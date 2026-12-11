@@ -184,6 +184,22 @@
   padding: var(--space-4) 0;
 }
 
+.work-preview.is-clamped {
+  max-height: 460px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+
+.work-preview .is-comment-located {
+  border-radius: var(--radius-xs);
+  background: var(--accent-surface-solid);
+  outline: 2px solid var(--accent-border);
+  outline-offset: 2px;
+  transition: background-color var(--motion-base) var(--motion-ease), outline-color var(--motion-base) var(--motion-ease);
+}
+
 .work-detail pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -313,7 +329,7 @@ html[data-theme] .work-products .btn {
 
 .work-comments {
   margin-top: var(--space-5);
-  padding-top: var(--space-2);
+  padding-top: var(--space-3);
   border-top: 1px solid var(--border-subtle);
 }
 
@@ -321,11 +337,62 @@ html[data-theme] .work-products .btn {
   margin: 0;
 }
 
+.work-comments-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+}
+
+.work-comments-title-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.work-comments-batch-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+}
+
 .work-comment-form {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
   margin-bottom: var(--space-4);
+}
+
+.work-comment-form-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.work-comment-shortcut {
+  color: var(--ink-tertiary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.work-comment-filters {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  margin-bottom: var(--space-3);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-elevated);
 }
 
 .work-comment-quote-chip {
@@ -392,6 +459,16 @@ html[data-theme] .work-products .btn {
   background: var(--surface-subtle);
 }
 
+.work-comment-item.is-resolved {
+  background: var(--surface-canvas);
+  border-color: var(--border-subtle);
+}
+
+.work-comment-item.is-resolved .work-comment-body {
+  color: var(--ink-tertiary);
+  text-decoration: line-through;
+}
+
 .work-comment-meta {
   display: flex;
   flex-wrap: wrap;
@@ -409,6 +486,7 @@ html[data-theme] .work-products .btn {
   background: var(--surface-canvas);
   color: var(--ink-secondary);
   font-size: var(--text-xs);
+  overflow-wrap: anywhere;
 }
 
 .work-comment-body {
@@ -416,6 +494,23 @@ html[data-theme] .work-products .btn {
   color: var(--ink-primary);
   font-size: var(--text-sm);
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.work-comment-item-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  margin-top: var(--space-2);
+  padding-top: var(--space-1);
+  border-top: 1px solid var(--border-subtle);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .work-preview .is-comment-located {
+    transition: none;
+  }
 }
 
 @media (min-width: 961px) {

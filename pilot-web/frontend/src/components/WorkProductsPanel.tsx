@@ -13,7 +13,14 @@ import { SandboxFrame } from './SandboxFrame.jsx';
 import { StructuredDocumentView, isStructuredDocumentFormat } from './files/StructuredDocumentView.jsx';
 import { formatDateTime } from '../lib/date-format.js';
 import { ActionButton } from './ui/ActionButton.js';
-import { ArtifactCommentsSection, WorkPlanApprovalBar, findPendingPlanApproval } from './ArtifactCommentsSection.js';
+import { ArtifactCommentsSection, WorkPlanApprovalBar } from './ArtifactCommentsSection.js';
+import {
+  findPendingPlanApproval,
+  inferSelectionAnchor,
+  locateCommentInPreview,
+  parseCommentLineNumber,
+  scrollAndHighlightCommentTarget
+} from '../lib/artifact-comments.js';
 import { EmptyState } from './ui/EmptyState.js';
 import { IconActionButton } from './ui/IconActionButton.js';
 import { PanelHeader } from './ui/PanelHeader.js';
@@ -21,13 +28,8 @@ import { StatusPill, type StatusPillTone } from './ui/StatusPill.js';
 import './work-products.css';
 
 const STATUS: Record<string, string> = {
-  PENDING: '待审核',
-  APPROVED: '已接受',
-  REJECTED: '已拒绝',
-  REVERTED: '已撤回',
-  CONFLICT: '版本冲突',
-  APPROVING: '正在接受',
-  REVERTING: '正在撤回'
+  PENDING: '待审核', APPROVED: '已接受', REJECTED: '已拒绝', REVERTED: '已撤回',
+  CONFLICT: '版本冲突', APPROVING: '正在接受', REVERTING: '正在撤回'
 };
 
 function mapVerdictTone(tone: string): StatusPillTone {
@@ -95,6 +97,12 @@ export default function WorkProductsPanel() {
     );
 }
 
+function draftTone(status: string): StatusPillTone {
+  if (status === 'APPROVED') return 'ok';
+  if (status === 'CONFLICT') return 'warn';
+  return 'neutral';
+}
+
 function SessionProducts({ session }: { session: string }) {
   const running = useStore((s) => s.running);
   const panel = useRef<HTMLElement>(null), lastSelection = useRef<string | null>(null);
@@ -155,7 +163,7 @@ function SessionProducts({ session }: { session: string }) {
       const created = await api.generateWalkthrough(session);
       refresh();
       if (created?.id) setSelected({ kind: 'product', id: created.id });
-      useStore.getState().showNotice('已生成最新走查文档（Walkthrough）');
+      useStore.getState().showNotice('已生成最新走查文档');
     } catch (err) {
       setError(errorInfo(err).message || '生成走查文档失败');
     }
@@ -184,14 +192,7 @@ function SessionProducts({ session }: { session: string }) {
         }
         actions={
           <div className="work-toolbar-actions">
-            <IconActionButton
-              size="sm"
-              variant="ghost"
-              label="刷新成果"
-              disabled={loading}
-              icon={<Icon name="refresh" />}
-              onClick={refresh}
-            />
+            <IconActionButton size="sm" variant="ghost" label="刷新成果" disabled={loading} icon={<Icon name="refresh" />} onClick={refresh} />
             <div className="work-more-menu" data-workbench-menu-open={moreOpen || undefined}>
               <DropdownMenu
                 aria-label="更多成果操作"
@@ -201,15 +202,7 @@ function SessionProducts({ session }: { session: string }) {
                 presentation={anchored ? 'popover' : 'bottom-sheet'}
                 isMenuOpen={moreOpen}
                 onOpenChange={setMoreOpen}
-                renderTrigger={(props) => (
-                  <IconActionButton
-                    {...props}
-                    size="sm"
-                    variant="ghost"
-                    label="更多操作"
-                    icon={<Icon name="more" />}
-                  />
-                )}
+                renderTrigger={(props) => <IconActionButton {...props} size="sm" variant="ghost" label="更多操作" icon={<Icon name="more" />} />}
                 items={[
                   { id: 'walkthrough', label: '生成走查文档', icon: <Icon name="note" />, onClick: () => { void generateWalkthrough(); } },
                   { id: 'completion', label: '查看完成凭证', icon: <Icon name="note" />, onClick: openCompletionDoc },
@@ -222,111 +215,127 @@ function SessionProducts({ session }: { session: string }) {
       />
       {error && <p className="work-error" role="alert">加载失败：{error}。可刷新重试。</p>}
       {loading && !products.length && !drafts.length && <p role="status">正在读取成果…</p>}
-      {product ? <ProductDetail key={product.id} session={session} product={product} />
-        : draft ? <DraftDetail key={draft.id} session={session} draft={draft} onChange={(updated) => { setDrafts((items) => items.map((item) => item.id === updated.id ? updated : item)); }} onRefresh={refresh} />
-          : (
+      {product && <ProductDetail key={product.id} session={session} product={product} />}
+      {!product && draft && (
+        <DraftDetail
+          key={draft.id}
+          session={session}
+          draft={draft}
+          onChange={(updated) => setDrafts((items) => items.map((item) => item.id === updated.id ? updated : item))}
+          onRefresh={refresh}
+        />
+      )}
+      {!product && !draft && (
+        <>
+          {drafts.length > 0 && (
+            <div className="work-seg-group" role="tablist" aria-label="成果与草稿分类">
+              <ActionButton role="tab" aria-selected={section === 'products'} size="xs" variant="subtle" className={`work-seg-btn${section === 'products' ? ' is-active' : ''}`} label={`交付文件 (${products.length})`} onClick={() => setSection('products')} />
+              <ActionButton role="tab" aria-selected={section === 'drafts'} size="xs" variant="subtle" className={`work-seg-btn${section === 'drafts' ? ' is-active' : ''}`} label={`技能草稿 (${drafts.length})`} onClick={() => setSection('drafts')} />
+            </div>
+          )}
+          {(section === 'products' || drafts.length === 0) && (
             <>
-              {drafts.length > 0 && (
-                <div className="work-seg-group" role="tablist" aria-label="成果与草稿分类">
-                  <ActionButton
-                    role="tab"
-                    aria-selected={section === 'products'}
-                    size="xs"
-                    variant="subtle"
-                    className={`work-seg-btn${section === 'products' ? ' is-active' : ''}`}
-                    label={`交付文件 (${products.length})`}
-                    onClick={() => setSection('products')}
-                  />
-                  <ActionButton
-                    role="tab"
-                    aria-selected={section === 'drafts'}
-                    size="xs"
-                    variant="subtle"
-                    className={`work-seg-btn${section === 'drafts' ? ' is-active' : ''}`}
-                    label={`技能草稿 (${drafts.length})`}
-                    onClick={() => setSection('drafts')}
-                  />
+              {!products.length && !loading && !error && (
+                <div className="work-empty">
+                  <EmptyState borderless title="暂无交付文件" description="还没有交付文件。可以让 Pilot 调研一个问题，或把资料整理成报告、表格，完成后会出现在这里。" />
                 </div>
               )}
-
-              {(section === 'products' || drafts.length === 0) && (
-                <>
-                  {!products.length && !loading && !error && (
-                    <div className="work-empty">
-                      <EmptyState
-                        borderless
-                        title="暂无交付文件"
-                        description="还没有交付文件。可以让 Pilot 调研一个问题，或把资料整理成报告、表格，完成后会出现在这里。"
-                      />
-                    </div>
-                  )}
-                  <ul className="work-list">
-                    {products.map((item) => (
-                      <li key={item.id}>
-                        <ActionButton
-                          variant="ghost"
-                          className="work-list-btn"
-                          data-work-key={`product:${item.id}`}
-                          label={`${item.title} ${item.filename}`.trim()}
-                          onClick={() => setSelected({ kind: 'product', id: item.id })}
-                        >
-                          <strong>
-                            <span>{item.title}</span>
-                            {artifactKindLabel(item.kind) && <StatusPill size="sm" tone="info">{artifactKindLabel(item.kind)}</StatusPill>}
-                            <VerificationBadge status={item.verification?.status} />
-                          </strong>
-                          <span>{item.summary || item.filename}</span>
-                          <small>{item.filename} · {Math.max(1, Math.round(item.bytes / 1024))} KB · {dateText(item.createdAt)}</small>
-                        </ActionButton>
-                      </li>
-                    ))}
-                  </ul>
-                </>
-              )}
-
-              {drafts.length > 0 && section === 'drafts' && (
-                <>
-                  <p className="work-hint">先核对步骤与依据，接受后才会加入当前项目的技能。</p>
-                  <ul className="work-list">
-                    {drafts.map((item) => (
-                      <li key={item.id}>
-                        <ActionButton
-                          variant="ghost"
-                          className="work-list-btn"
-                          data-work-key={`draft:${item.id}`}
-                          label={`${item.name} ${STATUS[item.status] || item.status}`.trim()}
-                          onClick={() => setSelected({ kind: 'draft', id: item.id })}
-                        >
-                          <strong>
-                            {item.name}
-                            <StatusPill size="sm" tone={item.status === 'APPROVED' ? 'ok' : item.status === 'CONFLICT' ? 'warn' : 'neutral'} className="work-state">
-                              {STATUS[item.status] || item.status}
-                            </StatusPill>
-                          </strong>
-                          <span>{item.description}</span>
-                        </ActionButton>
-                      </li>
-                    ))}
-                  </ul>
-                </>
-              )}
+              <ul className="work-list">
+                {products.map((item) => (
+                  <li key={item.id}>
+                    <ActionButton variant="ghost" className="work-list-btn" data-work-key={`product:${item.id}`} label={`${item.title} ${item.filename}`.trim()} onClick={() => setSelected({ kind: 'product', id: item.id })}>
+                      <strong>
+                        <span>{item.title}</span>
+                        {artifactKindLabel(item.kind) && <StatusPill size="sm" tone="info">{artifactKindLabel(item.kind)}</StatusPill>}
+                        <VerificationBadge status={item.verification?.status} />
+                      </strong>
+                      <span>{item.summary || item.filename}</span>
+                      <small>{item.filename} · {Math.max(1, Math.round(item.bytes / 1024))} KB · {dateText(item.createdAt)}</small>
+                    </ActionButton>
+                  </li>
+                ))}
+              </ul>
             </>
           )}
+          {drafts.length > 0 && section === 'drafts' && (
+            <>
+              <p className="work-hint">先核对步骤与依据，接受后才会加入当前项目的技能。</p>
+              <ul className="work-list">
+                {drafts.map((item) => (
+                  <li key={item.id}>
+                    <ActionButton variant="ghost" className="work-list-btn" data-work-key={`draft:${item.id}`} label={`${item.name} ${STATUS[item.status] || item.status}`.trim()} onClick={() => setSelected({ kind: 'draft', id: item.id })}>
+                      <strong>
+                        {item.name}
+                        <StatusPill size="sm" tone={draftTone(item.status)} className="work-state">{STATUS[item.status] || item.status}</StatusPill>
+                      </strong>
+                      <span>{item.description}</span>
+                    </ActionButton>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </>
+      )}
     </section>
   );
+}
+
+function renderPreviewBody(
+  session: string,
+  product: S.WorkProductServiceProduct,
+  preview: S.WorkProductServicePreview,
+  flags: { isImage: boolean; isHtml: boolean; isSvg: boolean }
+) {
+  if (flags.isImage) {
+    return (
+      <img
+        className="work-preview-image"
+        src={`/api/sessions/${encodeURIComponent(session)}/products/${encodeURIComponent(product.id)}/raw`}
+        alt={product.title || product.filename}
+        loading="lazy"
+      />
+    );
+  }
+  if (preview.format === 'markdown') return <MarkdownBody text={preview.text} />;
+  if (!preview.text) return null;
+  if (flags.isHtml || flags.isSvg) {
+    const title = product.title || product.filename;
+    return (
+      <SandboxFrame
+        source={preview.text}
+        title={title}
+        fileName={product.filename}
+        mode="inline"
+        centerSvg={flags.isSvg}
+        onFullscreen={() => useStore.getState().setUi({ sandboxModal: { source: preview.text, title, fileName: product.filename, centerSvg: flags.isSvg } })}
+      />
+    );
+  }
+  if (isStructuredDocumentFormat(product.filename)) return <StructuredDocumentView text={preview.text} filename={product.filename} />;
+  return <pre>{preview.text}</pre>;
 }
 
 function ProductDetail({ session, product }: { session: string; product: S.WorkProductServiceProduct }) {
   const [preview, setPreview] = useState<S.WorkProductServicePreview | null>(null), [error, setError] = useState('');
   const [downloading, setDownloading] = useState(false), [retry, setRetry] = useState(0);
-  const [pendingQuote, setPendingQuote] = useState('');
+  const [pendingQuote, setPendingQuote] = useState(''), [pendingAnchor, setPendingAnchor] = useState('');
+  const [previewExpanded, setPreviewExpanded] = useState(false);
   const alive = useRef(true), downloadAbort = useRef<AbortController | null>(null);
-  const previewRef = useRef<HTMLDivElement>(null);
+  const previewRef = useRef<HTMLDivElement>(null), locateTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const locatedEl = useRef<HTMLElement | null>(null);
   const isPlanProduct = product.kind === 'implementation_plan' || product.kind === 'plan';
   const pendingPlanCallId = useStore((state) => findPendingPlanApproval(state, session)?.callId ?? null);
   const pendingPlanBusy = useStore((state) => findPendingPlanApproval(state, session)?.busy ?? false);
 
-  useEffect(() => { alive.current = true; return () => { alive.current = false; downloadAbort.current?.abort(); }; }, []);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      downloadAbort.current?.abort();
+      if (locateTimer.current) clearTimeout(locateTimer.current);
+    };
+  }, []);
 
   const capturePreviewSelection = useCallback(() => {
     const container = previewRef.current;
@@ -337,7 +346,10 @@ function ProductDetail({ session, product }: { session: string; product: S.WorkP
     const focusInPreview = Boolean(selection.focusNode && container.contains(selection.focusNode));
     if (!anchorInPreview && !focusInPreview) return;
     const text = selection.toString().replace(/\s+/g, ' ').trim().slice(0, 300);
-    if (text) setPendingQuote(text);
+    if (!text) return;
+    setPendingQuote(text);
+    const inferred = inferSelectionAnchor(container, selection);
+    if (inferred) setPendingAnchor(inferred);
   }, []);
 
   useEffect(() => {
@@ -346,7 +358,11 @@ function ProductDetail({ session, product }: { session: string; product: S.WorkP
     return () => document.removeEventListener('selectionchange', capturePreviewSelection);
   }, [capturePreviewSelection]);
 
-  useEffect(() => { setPendingQuote(''); }, [product.id]);
+  useEffect(() => {
+    setPendingQuote('');
+    setPendingAnchor('');
+    setPreviewExpanded(false);
+  }, [product.id]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -389,13 +405,11 @@ function ProductDetail({ session, product }: { session: string; product: S.WorkP
   const isImageProduct = Boolean(preview?.format === 'image' || /\.(png|jpe?g|webp)$/i.test(product.filename));
   const isMarkdownProduct = Boolean(preview?.format === 'markdown' || /\.(md|markdown|mdx)$/i.test(product.filename));
   const canOpenPreviewCanvas = Boolean(product.sourcePath || ((isHtmlProduct || isSvgProduct || isMarkdownProduct) && preview?.text));
+  const isLongPreview = Boolean(!isImageProduct && !isHtmlProduct && !isSvgProduct && (preview?.text?.length || 0) > 1200);
 
   const openInPreviewCanvas = () => {
     const sourcePath = String(product.sourcePath || '').trim();
-    if (sourcePath) {
-      void useStore.getState().openPreview(sourcePath);
-      return;
-    }
+    if (sourcePath) { void useStore.getState().openPreview(sourcePath); return; }
     if (!preview?.text) return;
     useStore.setState((draftState) => {
       draftState._previewRequest = (draftState._previewRequest || 0) + 1;
@@ -410,6 +424,35 @@ function ProductDetail({ session, product }: { session: string; product: S.WorkP
     });
   };
 
+  const handleLocateComment = useCallback((comment: { anchor: string; quote: string; body: string }) => {
+    const container = previewRef.current;
+    const match = locateCommentInPreview(container, comment);
+    if (match) {
+      setPreviewExpanded(true);
+      locatedEl.current = scrollAndHighlightCommentTarget(
+        match,
+        locatedEl.current,
+        () => { if (locateTimer.current) clearTimeout(locateTimer.current); },
+        (clearHighlight) => {
+          locateTimer.current = setTimeout(() => {
+            clearHighlight();
+            if (locatedEl.current === match.element) locatedEl.current = null;
+          }, 2400);
+        }
+      );
+      useStore.getState().showNotice(match.line ? `已定位到第 ${match.line} 行附近` : '已定位到对应原文段落');
+      return;
+    }
+    const sourcePath = String(product.sourcePath || '').trim();
+    if (sourcePath) {
+      void useStore.getState().openPreview(sourcePath, parseCommentLineNumber(comment.anchor));
+      return;
+    }
+    const reduced = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    container?.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
+    useStore.getState().showNotice('当前预览中未找到精确匹配段落，已定位至文档顶部');
+  }, [product.sourcePath]);
+
   return (
     <article className="work-detail">
       <h2 tabIndex={-1}>{product.title}</h2>
@@ -420,12 +463,17 @@ function ProductDetail({ session, product }: { session: string; product: S.WorkP
           productId={product.id}
           pendingPlanCallId={pendingPlanCallId}
           pendingPlanBusy={pendingPlanBusy}
+          expanded={previewExpanded}
+          onToggleExpand={isLongPreview ? () => setPreviewExpanded((open) => !open) : undefined}
         />
       )}
       <VerificationBlock verification={product.verification} />
       <div className="work-toolbar">
         <small>{product.filename} · {dateText(product.createdAt)}</small>
         <div className="work-toolbar-actions">
+          {isLongPreview && (
+            <ActionButton size="sm" variant="ghost" label={previewExpanded ? '收起全文' : '展开全文'} onClick={() => setPreviewExpanded((open) => !open)} />
+          )}
           {canOpenPreviewCanvas && (
             <ActionButton size="sm" variant="secondary" label="在预览画布打开" onClick={openInPreviewCanvas} />
           )}
@@ -443,38 +491,12 @@ function ProductDetail({ session, product }: { session: string; product: S.WorkP
       {preview && (
         <>
           <p className="work-hint">{preview.notice}{preview.truncated ? ' 预览已截断，完整内容请下载。' : ''}</p>
-          <div ref={previewRef} className="work-preview" onMouseUp={capturePreviewSelection}>
-            {isImageProduct ? (
-              <img
-                className="work-preview-image"
-                src={`/api/sessions/${encodeURIComponent(session)}/products/${encodeURIComponent(product.id)}/raw`}
-                alt={product.title || product.filename}
-                loading="lazy"
-              />
-            ) : preview.format === 'markdown' ? <MarkdownBody text={preview.text} />
-              : preview.text ? (
-                (isHtmlProduct || isSvgProduct)
-                  ? (
-                    <SandboxFrame
-                      source={preview.text}
-                      title={product.title || product.filename}
-                      fileName={product.filename}
-                      mode="inline"
-                      centerSvg={isSvgProduct}
-                      onFullscreen={() => useStore.getState().setUi({
-                        sandboxModal: {
-                          source: preview.text,
-                          title: product.title || product.filename,
-                          fileName: product.filename,
-                          centerSvg: isSvgProduct
-                        }
-                      })}
-                    />
-                  )
-                  : isStructuredDocumentFormat(product.filename)
-                    ? <StructuredDocumentView text={preview.text} filename={product.filename} />
-                    : <pre>{preview.text}</pre>
-              ) : null}
+          <div
+            ref={previewRef}
+            className={`work-preview${isLongPreview && !previewExpanded ? ' is-clamped' : ''}`}
+            onMouseUp={capturePreviewSelection}
+          >
+            {renderPreviewBody(session, product, preview, { isImage: isImageProduct, isHtml: isHtmlProduct, isSvg: isSvgProduct })}
           </div>
         </>
       )}
@@ -483,7 +505,9 @@ function ProductDetail({ session, product }: { session: string; product: S.WorkP
         productId={product.id}
         productMeta={product}
         pendingQuote={pendingQuote}
-        onClearPendingQuote={() => setPendingQuote('')}
+        pendingAnchor={pendingAnchor}
+        onClearPendingQuote={() => { setPendingQuote(''); setPendingAnchor(''); }}
+        onLocateComment={handleLocateComment}
         pendingPlanCallId={pendingPlanCallId}
       />
       <h3>引用来源</h3>
@@ -516,10 +540,7 @@ function VerificationBlock({ verification }: { verification: S.WorkProductServic
           variant="secondary"
           className="work-reverify"
           label="重新验证"
-          onClick={() => {
-            // 让会话重新跑一次验证，产生新证据；这里不重置任何状态，等新证据回来自然覆盖结论。
-            void useStore.getState().submitInput(reverifyPrompt(verification?.reason));
-          }}
+          onClick={() => void useStore.getState().submitInput(reverifyPrompt(verification?.reason))}
         />
       )}
     </section>
@@ -560,18 +581,7 @@ function DraftDetail({ session, draft, onChange, onRefresh }: { session: string;
         {draft.status === 'PENDING' && <ActionButton size="sm" variant="primary" label="接受技能" disabled={busy} onClick={() => void decide('approve')} />}
         {['PENDING', 'CONFLICT'].includes(draft.status) && <ActionButton size="sm" variant="ghost" label="拒绝草稿" disabled={busy} onClick={() => void decide('reject')} />}
         {draft.status === 'APPROVED' && (
-          <ActionButton
-            size="sm"
-            variant="danger"
-            label="撤回此版本"
-            disabled={busy}
-            onClick={() => useStore.getState().askConfirm({
-              title: '撤回技能版本？',
-              message: '已有技能将恢复为接受前的内容。如果之后另有修改，撤回会停止。',
-              confirmText: '确认撤回',
-              onConfirm: () => decide('revert')
-            })}
-          />
+          <ActionButton size="sm" variant="danger" label="撤回此版本" disabled={busy} onClick={() => useStore.getState().askConfirm({ title: '撤回技能版本？', message: '已有技能将恢复为接受前的内容。如果之后另有修改，撤回会停止。', confirmText: '确认撤回', onConfirm: () => decide('revert') })} />
         )}
         {busy && <span role="status">正在保存审核结果…</span>}
       </div>

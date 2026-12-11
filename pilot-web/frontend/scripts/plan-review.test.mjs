@@ -1,5 +1,34 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+
+if (typeof globalThis.window === 'undefined') {
+  const storage = new Map();
+  const mockStorage = {
+    get length() { return storage.size; },
+    key: (index) => [...storage.keys()][index] ?? null,
+    getItem: (key) => (storage.has(key) ? storage.get(key) : null),
+    setItem: (key, value) => storage.set(key, String(value)),
+    removeItem: (key) => storage.delete(key),
+    clear: () => storage.clear()
+  };
+  globalThis.localStorage = mockStorage;
+  globalThis.sessionStorage = mockStorage;
+  globalThis.window = {
+    fetch: async () => new Response('{}', { status: 200 }),
+    localStorage: mockStorage,
+    sessionStorage: mockStorage,
+    location: { origin: 'http://127.0.0.1:8080', pathname: '/', search: '', hash: '', href: 'http://127.0.0.1:8080/' },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} })
+  };
+  globalThis.document ??= { title: '', hidden: false, querySelector: () => null };
+}
 
 import {
   PLAN_APPROVE_EXECUTE_PROMPT,
@@ -8,6 +37,9 @@ import {
   normalizePlanAnnotation,
   planStepKey
 } from '../src/lib/plan-review.ts';
+
+const { PlanCard, PlanReplyReview, PlanReviewBar } = await import('../src/components/thread/PlanReview.tsx');
+const frontendRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 test('extractMarkdownPlanSteps 提取有序步骤与任务清单并忽略代码块内容', () => {
   const md = [
@@ -66,4 +98,57 @@ test('formatPlanReviewFeedback 按步骤顺序稳定格式化修订与执行指�
   assert.equal(formatPlanReviewFeedback([]), '');
   assert.equal(planStepKey(1, ' 核对构建 '), '1:核对构建');
   assert.ok(PLAN_APPROVE_EXECUTE_PROMPT.includes('执行模式'));
+});
+
+test('PlanReview 渲染清晰审批操作（批准执行 / 带修改意见打回 / 展开全文）并严格遵守设计门禁', () => {
+  const barHtml = renderToStaticMarkup(React.createElement(PlanReviewBar, {
+    annotations: [],
+    canApprove: true,
+    fullExpanded: false,
+    onToggleFull: () => {},
+    onClear: () => {},
+    onSubmitted: () => {}
+  }));
+  assert.match(barHtml, /批准并按此执行/);
+  assert.match(barHtml, /带修改意见打回/);
+  assert.match(barHtml, /展开全文/);
+  assert.doesNotMatch(barHtml, /request_plan_approval|update_plan|executionMode/);
+
+  const replyHtml = renderToStaticMarkup(React.createElement(PlanReplyReview, {
+    scopeKey: 's1:b1',
+    text: '1. 梳理核心接口\n2. 实现并验证'
+  }));
+  assert.match(replyHtml, /按步骤批注修订（2 步）/);
+  assert.match(replyHtml, /展开全文/);
+  assert.match(replyHtml, /带修改意见打回/);
+  assert.match(replyHtml, /批准并按此执行/);
+
+  const cardHtml = renderToStaticMarkup(React.createElement(PlanCard, {
+    row: {
+      key: 'plan-1',
+      type: 'plan',
+      items: [
+        { step: '整理上下文', status: 'pending', verification: 'npm run check' },
+        { step: '完成核心修改', status: 'pending' },
+        { step: '补充单测', status: 'pending' },
+        { step: '执行回归验证', status: 'pending' }
+      ]
+    }
+  }));
+  assert.match(cardHtml, /执行计划|待确认方案/);
+
+  // 门禁护栏：无裸 <button>、<= 600 行、work-products.css 无 !important/硬编码色/blur
+  for (const rel of [
+    'src/components/thread/PlanReview.tsx',
+    'src/components/ArtifactCommentsSection.tsx',
+    'src/components/WorkProductsPanel.tsx'
+  ]) {
+    const src = readFileSync(resolve(frontendRoot, rel), 'utf8');
+    assert.equal(/<button\b/i.test(src), false, `${rel} 不允许裸 <button>`);
+    assert.ok(src.split('\n').length <= 600, `${rel} 行数不能超过 600 行，实际 ${src.split('\n').length}`);
+  }
+  const css = readFileSync(resolve(frontendRoot, 'src/components/work-products.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.equal(/!important/i.test(css), false, 'work-products.css 不允许使用 !important');
+  assert.equal(/#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?)\s*\(/i.test(css), false, 'work-products.css 不允许硬编码色值');
+  assert.equal(/backdrop-filter\s*:\s*[^;]*blur/i.test(css), false, 'work-products.css 不允许 backdrop-filter: blur');
 });

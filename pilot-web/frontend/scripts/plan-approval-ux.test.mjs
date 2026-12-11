@@ -39,9 +39,18 @@ const { filterServerReferenceMentions } = await import('../src/lib/mention.js');
 const { ApprovalDock } = await import('../src/components/composer/ApprovalDock.tsx');
 const {
   ArtifactCommentsSection,
+  WorkPlanApprovalBar,
   buildArtifactCommentsPrompt,
   deliverArtifactComments,
-  findPendingPlanApproval
+  fillArtifactCommentsToComposer,
+  findPendingPlanApproval,
+  formatCommentSubmitShortcut,
+  locateCommentInPreview,
+  parseCommentLineNumber,
+  readCommentStatusOverrides,
+  resolveCommentDisplayStatus,
+  shouldSubmitCommentOnKeyDown,
+  writeCommentStatusOverrides
 } = await import('../src/components/ArtifactCommentsSection.tsx');
 const { MultiFileDiffView } = await import('../src/components/inspector/changes/MultiFileDiffView.tsx');
 
@@ -243,4 +252,156 @@ test('deliverArtifactComments 挂起计划审批时直连 resolveApproval，且�
   assert.equal(res3.delivered, false);
   assert.equal(res3.viaPlanApproval, false);
   assert.equal(markedOnSubmitFail, false);
+
+  // 4. 空列表或纯空白批注拒绝投递；重开已提交批注且省略 markSubmitted 时不额外调用服务端提交接口
+  const resEmpty = await deliverArtifactComments({
+    session: 'ses-1',
+    currentSessionId: 'ses-1',
+    pendingPlanCallId: null,
+    comments: [{ anchor: '', quote: '', body: '   ' }],
+    productMeta: meta,
+    resolveApproval: async () => true,
+    submitInput: async () => true
+  });
+  assert.equal(resEmpty.delivered, false);
+  assert.equal(resEmpty.count, 0);
+
+  const resReopened = await deliverArtifactComments({
+    session: 'ses-1',
+    currentSessionId: 'ses-1',
+    pendingPlanCallId: null,
+    comments: sampleComments,
+    productMeta: meta,
+    resolveApproval: async () => false,
+    submitInput: async () => true
+  });
+  assert.equal(resReopened.delivered, true);
+  assert.equal(resReopened.count, 1);
+  assert.equal(resReopened.markError, undefined);
+});
+
+test('批注行号解析、Cmd/Ctrl+Enter IME 守卫、跨平台快捷键文案与多条批注打包/填入输入框', () => {
+  // 行号解析：识别显式行号，不误命中章节编号
+  assert.equal(parseCommentLineNumber('第 42 行'), 42);
+  assert.equal(parseCommentLineNumber('第7行'), 7);
+  assert.equal(parseCommentLineNumber('行 15'), 15);
+  assert.equal(parseCommentLineNumber('L18'), 18);
+  assert.equal(parseCommentLineNumber('L18-L24'), 18);
+  assert.equal(parseCommentLineNumber('Line: 99'), 99);
+  assert.equal(parseCommentLineNumber('plan.md:12'), 12);
+  assert.equal(parseCommentLineNumber('第 2 节 / 数据库设计'), null);
+  assert.equal(parseCommentLineNumber('阶段 3'), null);
+  assert.equal(parseCommentLineNumber('L0'), null);
+
+  // Cmd/Ctrl+Enter 与 IME/AltGr 守卫
+  assert.equal(shouldSubmitCommentOnKeyDown({ key: 'Enter', metaKey: true }), true);
+  assert.equal(shouldSubmitCommentOnKeyDown({ key: 'Enter', ctrlKey: true }), true);
+  assert.equal(shouldSubmitCommentOnKeyDown({ key: 'Enter' }), false);
+  assert.equal(shouldSubmitCommentOnKeyDown({ key: 'Enter', metaKey: true, shiftKey: true }), false);
+  assert.equal(shouldSubmitCommentOnKeyDown({ key: 'Enter', ctrlKey: true, altKey: true }), false);
+  assert.equal(shouldSubmitCommentOnKeyDown({ key: 'Enter', ctrlKey: true, getModifierState: (k) => k === 'AltGraph' }), false);
+  assert.equal(shouldSubmitCommentOnKeyDown({ key: 'Enter', metaKey: true, isComposing: true }), false);
+  assert.equal(shouldSubmitCommentOnKeyDown({ key: 'Enter', ctrlKey: true, keyCode: 229 }), false);
+  assert.equal(shouldSubmitCommentOnKeyDown({ key: 'Enter', metaKey: true }, true), false);
+
+  assert.equal(formatCommentSubmitShortcut({ platform: 'MacIntel' }), '⌘+Enter');
+  assert.equal(formatCommentSubmitShortcut({ platform: 'Win32' }), 'Ctrl+Enter');
+  assert.equal(formatCommentSubmitShortcut({ platform: 'Linux x86_64' }), 'Ctrl+Enter');
+
+  // 多条多行批注打包与填入输入框（含追加与去重）
+  const multiPrompt = buildArtifactCommentsPrompt([
+    { anchor: '第 1 节', quote: '旧接口  \n 同步阻塞', body: '改为异步流式\n并补充超时重试' },
+    { anchor: 'L42', quote: 'return data;', body: '补充空值校验' }
+  ], { title: '改造计划', kind: 'implementation_plan', filename: 'plan.md' });
+  assert.match(multiPrompt, /以下 2 条评审评论/);
+  assert.match(multiPrompt, /1\. 【位置：第 1 节】改为异步流式\n   并补充超时重试\n   > 原文摘录：旧接口 同步阻塞/);
+  assert.match(multiPrompt, /2\. 【位置：L42】补充空值校验\n   > 原文摘录：return data;/);
+  assert.equal(buildArtifactCommentsPrompt([]), '');
+
+  let text = '';
+  let focused = 0;
+  const bridge = {
+    getText: () => text,
+    setText: (next) => { text = next; },
+    appendText: (extra) => { text += extra; },
+    focus: () => { focused += 1; }
+  };
+  const firstFill = fillArtifactCommentsToComposer({
+    comments: [{ anchor: 'L42', quote: 'return data;', body: '补充空值校验' }],
+    productMeta: { title: '改造计划', kind: 'implementation_plan', filename: 'plan.md' },
+    composerApi: bridge
+  });
+  assert.equal(firstFill.filled, true);
+  assert.equal(firstFill.deduplicated, false);
+  assert.equal(focused, 1);
+  assert.match(text, /补充空值校验/);
+
+  const dupFill = fillArtifactCommentsToComposer({
+    comments: [{ anchor: 'L42', quote: 'return data;', body: '补充空值校验' }],
+    productMeta: { title: '改造计划', kind: 'implementation_plan', filename: 'plan.md' },
+    composerApi: bridge
+  });
+  assert.equal(dupFill.filled, true);
+  assert.equal(dupFill.deduplicated, true);
+  assert.equal(focused, 2);
+  assert.equal(text.split('补充空值校验').length - 1, 1, '重复点击填入输入框不应重复拼接同一批注块');
+});
+
+test('批注状态覆盖持久化、原文定位与 ArtifactCommentsSection / WorkPlanApprovalBar SSR 渲染无裸 button 且无术语噪音', () => {
+  // 状态覆盖（含已解决与重开已提交批注）
+  globalThis.localStorage.clear();
+  writeCommentStatusOverrides('ses-9', 'prod-9', { c1: 'resolved', c2: 'open' });
+  const loaded = readCommentStatusOverrides('ses-9', 'prod-9');
+  assert.deepEqual(loaded, { c1: 'resolved', c2: 'open' });
+  assert.equal(resolveCommentDisplayStatus({ id: 'c1', status: 'open' }, loaded), 'resolved');
+  assert.equal(resolveCommentDisplayStatus({ id: 'c2', status: 'submitted' }, loaded), 'open');
+  assert.equal(resolveCommentDisplayStatus({ id: 'c3', status: 'submitted' }, loaded), 'submitted');
+  assert.equal(resolveCommentDisplayStatus({ id: 'c4', status: 'open' }, loaded), 'open');
+
+  // 模拟 DOM 定位：摘录匹配 > 多段章节标题匹配 > pre 行号匹配
+  const heading = { tagName: 'H2', textContent: '数据库设计' };
+  const paragraph = { tagName: 'P', textContent: '这一段详细描述了增量同步与超时重试策略。' };
+  const pre = { tagName: 'PRE', textContent: 'line1\nline2\nline3' };
+  const mockContainer = {
+    querySelectorAll: (selector) => (selector.includes('p,') ? [heading, paragraph, pre] : [heading]),
+    querySelector: (selector) => (selector === 'pre' ? pre : null)
+  };
+  assert.equal(locateCommentInPreview(mockContainer, { anchor: '', quote: '增量同步与超时重试' })?.element, paragraph);
+  assert.equal(locateCommentInPreview(mockContainer, { anchor: '第 2 节 / 数据库设计', quote: '' })?.element, heading);
+  assert.deepEqual(
+    locateCommentInPreview(mockContainer, { anchor: 'L42', quote: '' }),
+    { element: pre, line: 42, matchedBy: 'line' }
+  );
+
+  // SSR 渲染带未处理/已解决批注的完整视图
+  const commentsHtml = renderToStaticMarkup(React.createElement(ArtifactCommentsSection, {
+    session: 'ses-ssr',
+    productId: 'prod-ssr',
+    pendingQuote: '同步阻塞',
+    pendingAnchor: '第 2 节 / 数据库设计',
+    onLocateComment: () => {},
+    initialComments: [
+      { id: 'c_open', anchor: 'L42', quote: 'return data;', body: '补充空值校验', status: 'open', createdAt: '2026-12-11T04:00:00Z' },
+      { id: 'c_done', anchor: '数据库设计', quote: '', body: '已确认索引方案', status: 'resolved', createdAt: '2026-12-11T04:05:00Z' }
+    ]
+  }));
+  assert.match(commentsHtml, /打包 1 条交回修订/);
+  assert.match(commentsHtml, /填入输入框/);
+  assert.match(commentsHtml, /定位到第 42 行/);
+  assert.match(commentsHtml, /标为已解决/);
+  assert.match(commentsHtml, /标为未处理/);
+  assert.match(commentsHtml, /提交批注/);
+
+  const barHtml = renderToStaticMarkup(React.createElement(WorkPlanApprovalBar, {
+    session: 'ses-ssr',
+    productId: 'prod-ssr',
+    pendingPlanCallId: 'call_plan_1',
+    pendingPlanBusy: false,
+    expanded: false,
+    onToggleExpand: () => {}
+  }));
+  assert.match(barHtml, /批准执行/);
+  assert.match(barHtml, /带修改意见打回/);
+  assert.match(barHtml, /展开全文/);
+  assert.doesNotMatch(barHtml, /解锁代码修改工具/, '审批文案不得暴露内部工具实现术语');
 });
