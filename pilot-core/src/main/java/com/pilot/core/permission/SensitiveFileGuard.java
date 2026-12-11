@@ -17,6 +17,10 @@ public final class SensitiveFileGuard {
         ".git-credentials", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "authorized_keys");
     private static final Set<String> SENSITIVE_EXTENSIONS =
         Set.of(".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".kdbx");
+    /** 普通源码与文档后缀不触发 credentials/secret 名称启发式，避免误伤 SecretScrubber.java 等业务源码。 */
+    private static final Set<String> NON_SECRET_SOURCE_EXTENSIONS = Set.of(".java", ".kt", ".kts", ".groovy", ".scala",
+        ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".py", ".go", ".rs", ".c", ".cc", ".cpp", ".h",
+        ".hpp", ".cs", ".rb", ".php", ".swift", ".md", ".rst", ".adoc", ".html", ".htm", ".css", ".scss", ".less");
 
     private SensitiveFileGuard() {
     }
@@ -43,7 +47,19 @@ public final class SensitiveFileGuard {
             || normalized.startsWith(".aws/") || normalized.contains("/.gnupg/") || normalized.startsWith(".gnupg/")) {
             return true;
         }
+        if (isSourceOrDocExtension(name)) {
+            return false;
+        }
         return name.contains("credentials") || name.contains("secret");
+    }
+
+    private static boolean isSourceOrDocExtension(String lowerFileName) {
+        for (String ext : NON_SECRET_SOURCE_EXTENSIONS) {
+            if (lowerFileName.endsWith(ext)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public static boolean containsSensitivePath(Collection<String> paths) {

@@ -1,6 +1,9 @@
 package com.pilot.server.agent;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.session.SessionService;
@@ -46,9 +49,10 @@ public final class SearchHistoryTool extends BoundTool.ParallelReadOnly<SearchHi
         }
         String query = args.query() == null ? "" : args.query().strip();
         int max = args.limit() == null || args.limit() <= 0 ? 10 : Math.min(args.limit(), 25);
-        List<Session> matched = library.searchSessions(query, args.project_id(), max);
         MessageLibrary.Page hits = query.isBlank() ? new MessageLibrary.Page(List.of(), false, 0)
             : library.search(query, null, false, 0, null, args.project_id());
+        List<Session> matched = query.isBlank() ? library.searchSessions("", args.project_id(), max)
+            : resolveMatchedSessions(query, args.project_id(), hits.items(), max);
         if (matched.isEmpty() && hits.items().isEmpty()) {
             return "未找到匹配的历史对话或消息记录。";
         }
@@ -71,5 +75,29 @@ public final class SearchHistoryTool extends BoundTool.ParallelReadOnly<SearchHi
             }
         }
         return out.toString().strip();
+    }
+
+    /** 复用单次 FTS5 命中与会话标题匹配，避免重复执行两次全文检索。 */
+    private List<Session> resolveMatchedSessions(String query, String projectId, List<MessageLibrary.Hit> hits,
+        int max) {
+        Map<String, Session> byId = new LinkedHashMap<>();
+        String needle = query.toLowerCase(Locale.ROOT);
+        for (Session item : sessions.list()) {
+            if (projectId != null && !projectId.isBlank() && !projectId.equals(item.projectId())) {
+                continue;
+            }
+            String title = item.title() == null ? "" : item.title().toLowerCase(Locale.ROOT);
+            String ws = item.workspace() == null ? "" : item.workspace().toLowerCase(Locale.ROOT);
+            if (title.contains(needle) || ws.contains(needle)) {
+                byId.putIfAbsent(item.id(), item);
+            }
+        }
+        for (MessageLibrary.Hit hit : hits) {
+            if (byId.size() >= max) {
+                break;
+            }
+            sessions.find(hit.sessionId()).ifPresent(found -> byId.putIfAbsent(found.id(), found));
+        }
+        return byId.values().stream().limit(max).toList();
     }
 }

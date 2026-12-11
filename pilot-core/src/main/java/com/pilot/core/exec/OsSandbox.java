@@ -64,8 +64,7 @@ public final class OsSandbox {
         return switch (Family.current()) {
             case MAC -> Files.isExecutable(Path.of("/usr/bin/sandbox-exec")) ? "macOS Seatbelt 就绪"
                 : "macOS 未检测到 /usr/bin/sandbox-exec";
-            case LINUX ->
-                Files.isExecutable(Path.of("/usr/bin/bwrap")) ? "Linux bubblewrap 就绪" : "Linux 未检测到 bubblewrap (bwrap)";
+            case LINUX -> findBwrap(null) != null ? "Linux bubblewrap 就绪" : "Linux 未检测到 bubblewrap (bwrap)";
             case WINDOWS -> hasWindowsRunnerConfigured() ? "Windows 受限令牌运行器就绪"
                 : "Windows 当前在本机执行（配置 pilot.windows.sandbox.runner 可启用受限令牌）";
         };

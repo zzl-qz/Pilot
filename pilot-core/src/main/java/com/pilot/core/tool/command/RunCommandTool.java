@@ -20,6 +20,7 @@ import com.pilot.core.exec.OsSandbox;
 import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
+import com.pilot.core.permission.SensitiveFileGuard;
 import com.pilot.core.prompt.PromptLibrary;
 import com.pilot.core.tool.ProducesCheck;
 import com.pilot.core.tool.Tool;
@@ -332,12 +333,6 @@ public final class RunCommandTool implements Tool, ProducesCheck {
                 "ERROR: 该命令需要临时脱离 OS 沙箱在宿主机执行（" + prepared.unsandboxedReason() + "），必须经过用户逐次明确审批；当前调用未获得用户批准，已拒绝执行。");
         }
         String raw = commandArgs.command();
-        if (enforceDedicatedTools) {
-            String dedicatedRedirect = DedicatedToolGuard.check(raw);
-            if (dedicatedRedirect != null) {
-                return ToolResult.text(dedicatedRedirect);
-            }
-        }
         String cacheKey = raw + "\n" + prepared.workdir();
         String repeated = repeatedLook(raw);
         if (repeated != null) {
@@ -487,6 +482,12 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         String raw = args.command();
         if (raw == null) {
             return Preparation.error("ERROR: 缺少参数 command");
+        }
+        if (enforceDedicatedTools) {
+            String dedicatedRedirect = DedicatedToolGuard.check(raw);
+            if (dedicatedRedirect != null) {
+                return Preparation.error(dedicatedRedirect);
+            }
         }
         CommandChain.Parsed parsed = CommandChain.parse(raw);
         if (parsed.error() != null) {
@@ -802,6 +803,10 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         }
         String hostInstallReason = CommandPolicy.hostInstallEscalationReason(effectiveTokens);
         String confirmReason = CommandPolicy.confirmReason(effectiveTokens, stdinText);
+        if (confirmReason == null && segment.redirectTo() != null
+            && SensitiveFileGuard.isSensitivePath(segment.redirectTo())) {
+            confirmReason = "高危命令需二次确认：重定向输出目标属于疑似敏感凭据或密钥文件（" + segment.redirectTo() + "）";
+        }
         if (confirmReason == null) {
             String forbidden = CommandPolicy.forbidden(effectiveTokens);
             if (forbidden != null) {

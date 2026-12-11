@@ -64,19 +64,31 @@ final class LoopContextFitter {
             .withToolLookup(name -> tools.find(name).orElse(null)).withTokenLimit(this::admissionLimit)
             .withCharLimit(this::contextLimit).withObservedCacheHit(observedCacheHit::get);
         this.budget = new ContextBudget((messages, charLimit, tokenLimit) -> {
-            firePreCompactHook(messages);
-            return compactor.compact(messages, charLimit, tokenLimit);
+            if (!compactor.wouldCompact(messages, charLimit, tokenLimit)) {
+                return ContextCompactor.Outcome.none(ContextCompactor.totalChars(messages));
+            }
+            String focus = firePreCompactHook(messages);
+            return compactor.compact(messages, charLimit, tokenLimit, focus);
         });
     }
 
-    private void firePreCompactHook(List<Message> messages) {
+    private String firePreCompactHook(List<Message> messages) {
         Hooks hooks = callbacks.hooksSupplier().get();
         if (hooks == null || !hooks.hasHooks(Hooks.Event.PRE_COMPACT)) {
-            return;
+            return null;
         }
-        toolExecutor.runLifecycleHook(Hooks.Event.PRE_COMPACT, "compact",
+        Hooks.Result result = toolExecutor.runLifecycleHook(Hooks.Event.PRE_COMPACT, "compact",
             Map.of("message_count", messages.size(), "char_count", ContextCompactor.totalChars(messages)), activeEvents,
             callbacks.beforeHookGuard());
+        if (result == null) {
+            return null;
+        }
+        String extra = result.additionalContext().strip();
+        if (!extra.isEmpty()) {
+            return extra;
+        }
+        String out = result.output().strip();
+        return out.isEmpty() ? null : out;
     }
 
     void setShrinkListener(Runnable listener) {

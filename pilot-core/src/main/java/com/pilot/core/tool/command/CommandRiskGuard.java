@@ -8,6 +8,7 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Pattern;
 
+import com.pilot.core.permission.SensitiveFileGuard;
 import com.pilot.core.util.HostOs;
 import com.pilot.core.util.SecretScrubber;
 import com.pilot.core.workspace.PathValidator;
@@ -175,6 +176,10 @@ final class CommandRiskGuard {
         if (exfilReason != null) {
             return exfilReason;
         }
+        String sensitiveFileReason = sensitiveFileAccessReason(tokens);
+        if (sensitiveFileReason != null) {
+            return sensitiveFileReason;
+        }
         String executable = CommandPolicy.leaf(tokens.getFirst());
         String script = inlineShellScript(tokens);
         if ((script != null && INLINE_FORCE_PUSH.matcher(script).find()) || (SHELL_WRAPPERS.contains(executable)
@@ -210,6 +215,27 @@ final class CommandRiskGuard {
         }
         if (touchesSecret && sendsNetwork) {
             return "高危命令需二次确认：检测到管道或串联命令可能外发敏感凭证或密钥文件";
+        }
+        return null;
+    }
+
+    /** 检测单条 shell 命令直接读/写/删/复制敏感凭据或私钥文件（如 cat .env / rm .env / cp id_rsa）。 */
+    private static String sensitiveFileAccessReason(List<String> tokens) {
+        if (tokens == null || tokens.size() < 2) {
+            return null;
+        }
+        String executable = CommandPolicy.leaf(tokens.getFirst()).toLowerCase(Locale.ROOT);
+        if ("git".equals(executable) || "ls".equals(executable) || "stat".equals(executable)) {
+            return null;
+        }
+        for (int i = 1; i < tokens.size(); i++) {
+            String raw = stripQuotes(tokens.get(i));
+            if (raw.isEmpty() || raw.startsWith("-")) {
+                continue;
+            }
+            if (SensitiveFileGuard.isSensitivePath(raw)) {
+                return "高危命令需二次确认：命令访问或操作疑似敏感凭据/密钥文件（" + raw + "）";
+            }
         }
         return null;
     }
@@ -493,10 +519,8 @@ final class CommandRiskGuard {
         if (SENSITIVE_FILENAMES.contains(leaf)) {
             return true;
         }
-        if (leaf.startsWith(".env.")) {
-            return SAFE_ENV_SUFFIXES.stream().noneMatch(leaf::endsWith);
-        }
-        return leaf.endsWith(".pem") || leaf.endsWith(".key") || leaf.endsWith(".p12") || leaf.endsWith(".pfx");
+        return (leaf.startsWith(".env.") && SAFE_ENV_SUFFIXES.stream().noneMatch(leaf::endsWith))
+            || leaf.endsWith(".pem") || leaf.endsWith(".key") || leaf.endsWith(".p12") || leaf.endsWith(".pfx");
     }
 
     private static String inlineRuntimeScript(List<String> tokens) {
@@ -568,9 +592,8 @@ final class CommandRiskGuard {
 
     private static String stripQuotes(String value) {
         String s = value == null ? "" : value.strip();
-        if (s.length() >= 2 && ((s.startsWith("\"") && s.endsWith("\"")) || (s.startsWith("'") && s.endsWith("'")))) {
-            return s.substring(1, s.length() - 1).strip();
-        }
-        return s;
+        boolean quoted =
+            s.length() >= 2 && ((s.startsWith("\"") && s.endsWith("\"")) || (s.startsWith("'") && s.endsWith("'")));
+        return quoted ? s.substring(1, s.length() - 1).strip() : s;
     }
 }

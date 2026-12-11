@@ -57,29 +57,38 @@ public final class DedicatedToolGuard {
     }
 
     private static String checkSegment(CommandChain.Segment segment, List<String> tokens, boolean downstreamPipe) {
-        int start = skipEnvAssignments(tokens);
-        if (start >= tokens.size()) {
+        List<String> effective = CommandPolicy.unwrapWrappers(tokens).tokens();
+        if (effective.isEmpty()) {
             return null;
         }
-        String leaf = CommandPolicy.leaf(tokens.get(start)).toLowerCase(Locale.ROOT);
+        String leaf = CommandPolicy.leaf(effective.getFirst()).toLowerCase(Locale.ROOT);
         if ("cd".equals(leaf)) {
             return null;
         }
-        // 识别 powershell -Command "Get-Content ..." / cmd /c "type ..." 等内联壳封装
+        // 识别 powershell -Command "Get-Content ..." / cmd /c "type ..." / bash -ec "cat ..." 等内联壳封装
         if (!downstreamPipe && isShellWrapper(leaf)) {
-            String nested = extractInlineShellScript(tokens, start + 1);
+            String nested = extractInlineShellScript(effective, 1);
             if (nested != null && !nested.isBlank()) {
                 return check(nested);
             }
         }
-        if (isInPlaceEdit(leaf, tokens, start)) {
+        if (isInPlaceEdit(leaf, effective, 0)) {
             return "ERROR: 请改用专用工具 `edit_file` 或 `apply_patch` 修改工作区文件，禁止通过 `run_command` 执行 `" + leaf
                 + "` 进行文本替换或就地编辑。";
         }
         if (downstreamPipe) {
+            return checkDownstreamPipe(leaf, effective);
+        }
+        if ("cat".equals(leaf) && (segment.stdinText() != null || segment.redirectTo() != null)) {
             return null;
         }
-        if ("cat".equals(leaf) && segment.stdinText() != null) {
+        if ("tail".equals(leaf) && hasFollowFlag(effective)) {
+            return null;
+        }
+        if ("type".equals(leaf) && isPosixTypeLookup(effective)) {
+            return null;
+        }
+        if ("find".equals(leaf) && hasFindActionFlag(effective)) {
             return null;
         }
         if (READ_COMMANDS.contains(leaf)) {
@@ -97,10 +106,78 @@ public final class DedicatedToolGuard {
         return null;
     }
 
+    /** 管道下游放行常见过滤（如 git diff | head -20、ps | grep java），但拦住空管道绕过（如 echo | find . / echo | cat README.md）。 */
+    private static String checkDownstreamPipe(String leaf, List<String> tokens) {
+        if (DISCOVERY_COMMANDS.contains(leaf) && !("find".equals(leaf) && hasFindActionFlag(tokens))) {
+            return "ERROR: 请改用专用工具 `glob_files` 或 `list_dir` 查找与列举工作区文件，禁止通过管道绕过执行 `" + leaf + "`。";
+        }
+        if ("cat".equals(leaf) && hasExplicitFileArg(tokens)) {
+            return "ERROR: 请改用专用工具 `read_file` 读取工作区文件，禁止通过管道绕过执行 `cat` 读取文件。";
+        }
+        return null;
+    }
+
+    private static boolean hasExplicitFileArg(List<String> tokens) {
+        for (int i = 1; i < tokens.size(); i++) {
+            String tok = tokens.get(i);
+            if (!tok.startsWith("-") && !"-".equals(tok)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasFollowFlag(List<String> tokens) {
+        for (int i = 1; i < tokens.size(); i++) {
+            String tok = tokens.get(i);
+            if ("-f".equals(tok) || "-F".equals(tok) || "--follow".equals(tok) || tok.startsWith("--follow=")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasFindActionFlag(List<String> tokens) {
+        for (int i = 1; i < tokens.size(); i++) {
+            String tok = tokens.get(i);
+            if ("-delete".equals(tok) || "-exec".equals(tok) || "-execdir".equals(tok) || "-ok".equals(tok)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** POSIX `type node` / `type -a mvn` 用于查命令路径，放行；带路径或文件扩展名（如 `type pom.xml`）按 Windows 读文件拦截。 */
+    private static boolean isPosixTypeLookup(List<String> tokens) {
+        if (tokens.size() < 2) {
+            return true;
+        }
+        for (int i = 1; i < tokens.size(); i++) {
+            String tok = tokens.get(i);
+            if (tok.startsWith("-")) {
+                continue;
+            }
+            if (tok.contains(".") || tok.contains("/") || tok.contains("\\")) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private static boolean isInPlaceEdit(String leaf, List<String> tokens, int start) {
         if ("sed".equals(leaf)) {
             for (int i = start + 1; i < tokens.size(); i++) {
                 String tok = tokens.get(i);
+                if ("--".equals(tok)) {
+                    break;
+                }
+                if ("-e".equals(tok) || "-f".equals(tok)) {
+                    i++;
+                    continue;
+                }
+                if (!tok.startsWith("-")) {
+                    break;
+                }
                 if ("-i".equals(tok) || tok.startsWith("-i") || "--in-place".equals(tok)
                     || tok.startsWith("--in-place=")) {
                     return true;
@@ -111,7 +188,17 @@ public final class DedicatedToolGuard {
         if ("perl".equals(leaf)) {
             for (int i = start + 1; i < tokens.size(); i++) {
                 String tok = tokens.get(i);
-                if (tok.startsWith("-") && !tok.startsWith("--") && tok.contains("i")) {
+                if ("--".equals(tok)) {
+                    break;
+                }
+                if ("-e".equals(tok) || "-E".equals(tok)) {
+                    i++;
+                    continue;
+                }
+                if (!tok.startsWith("-")) {
+                    break;
+                }
+                if (!tok.startsWith("--") && tok.contains("i")) {
                     return true;
                 }
             }
@@ -127,18 +214,12 @@ public final class DedicatedToolGuard {
     private static String extractInlineShellScript(List<String> tokens, int from) {
         for (int i = from; i < tokens.size() - 1; i++) {
             String flag = tokens.get(i).toLowerCase(Locale.ROOT);
-            if ("-c".equals(flag) || "/c".equals(flag) || "-command".equals(flag) || "-lc".equals(flag)) {
+            if ("-c".equals(flag) || "/c".equals(flag) || "/k".equals(flag) || "-command".equals(flag)
+                || "-lc".equals(flag)
+                || (flag.startsWith("-") && !flag.startsWith("--") && flag.endsWith("c") && flag.length() <= 4)) {
                 return tokens.get(i + 1);
             }
         }
         return null;
-    }
-
-    private static int skipEnvAssignments(List<String> tokens) {
-        int i = 0;
-        while (i < tokens.size() && tokens.get(i).matches("[A-Za-z_][A-Za-z0-9_]*=.*")) {
-            i++;
-        }
-        return i;
     }
 }

@@ -3,6 +3,7 @@ package com.pilot.server.agent;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -17,6 +18,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import com.pilot.core.message.Message;
+import com.pilot.core.permission.SensitiveFileGuard;
 import com.pilot.core.session.SessionService;
 import com.pilot.core.session.model.Session;
 import com.pilot.core.session.repository.ConversationRepository;
@@ -41,8 +43,9 @@ import lombok.extern.slf4j.Slf4j;
 @Service
 @Slf4j
 public class ContextMentionResolver {
+    /** 支持中文与 Unicode 路径/关键词（如 @history:登录、@文档/设计.md），同时排除邮箱地址（foo@bar.com）。 */
     private static final Pattern MENTION_PATTERN =
-        Pattern.compile("(?<![A-Za-z0-9_./\\\\@-])@([A-Za-z0-9_./:\\\\-]{1,160})");
+        Pattern.compile("(?<![\\p{L}\\p{N}_./\\\\@-])@([^\\s,;，；。！？()\\[\\]{}\"'<>`]{1,160})");
     private static final Set<String> SKIPPED_DIRS = Set.of(".git", "node_modules", "target", "dist", "build", ".idea");
     private static final int MAX_MENTIONS_PER_TURN = 6;
     private static final int MAX_FILE_LINES = 100;
@@ -142,17 +145,25 @@ public class ContextMentionResolver {
         if (validator == null || relPath == null || relPath.isBlank()) {
             return null;
         }
-        Path file = safeResolve(validator, relPath.strip());
+        String trimmed = relPath.strip();
+        if (SensitiveFileGuard.isSensitivePath(trimmed)) {
+            return "### @file:" + trimmed + "\n（检测到疑似敏感凭据或密钥文件，已拒绝自动内联；如确需查看请改用 read_file 并人工确认）";
+        }
+        Path file = safeResolve(validator, trimmed);
         if (file == null || !Files.isRegularFile(file)) {
             return null;
+        }
+        String display = validator.display(file);
+        if (SensitiveFileGuard.isSensitivePath(display)) {
+            return "### @file:" + display + "\n（检测到疑似敏感凭据或密钥文件，已拒绝自动内联；如确需查看请改用 read_file 并人工确认）";
         }
         try {
             byte[] bytes = Files.readAllBytes(file);
             if (bytes.length > 512 * 1024 || looksBinary(bytes)) {
-                return "### @file:" + validator.display(file) + "\n（二进制或大文件，已跳过正文内联）";
+                return "### @file:" + display + "\n（二进制或大文件，已跳过正文内联）";
             }
             List<String> lines = new String(bytes, StandardCharsets.UTF_8).lines().toList();
-            StringBuilder out = new StringBuilder("### @file:").append(validator.display(file)).append('\n');
+            StringBuilder out = new StringBuilder("### @file:").append(display).append('\n');
             int max = Math.min(lines.size(), MAX_FILE_LINES);
             for (int i = 0; i < max; i++) {
                 out.append(i + 1).append(": ").append(lines.get(i)).append('\n');
@@ -175,7 +186,7 @@ public class ContextMentionResolver {
             return null;
         }
         List<String> entries = new ArrayList<>();
-        collectTree(dir, dir, 0, entries);
+        collectTree(dir, dir, validator, 0, entries);
         StringBuilder out = new StringBuilder("### @folder:").append(validator.display(dir)).append('\n');
         if (entries.isEmpty()) {
             out.append("（空目录）");
@@ -190,7 +201,7 @@ public class ContextMentionResolver {
         return out.toString().strip();
     }
 
-    private void collectTree(Path root, Path current, int depth, List<String> out) {
+    private void collectTree(Path root, Path current, PathValidator validator, int depth, List<String> out) {
         if (depth > 3 || out.size() >= MAX_FOLDER_ENTRIES) {
             return;
         }
@@ -201,14 +212,17 @@ public class ContextMentionResolver {
                     return;
                 }
                 String name = child.getFileName().toString();
-                if (SKIPPED_DIRS.contains(name)) {
+                if (SKIPPED_DIRS.contains(name) || Files.isSymbolicLink(child)) {
+                    continue;
+                }
+                if (safeResolve(validator, child.toString()) == null) {
                     continue;
                 }
                 String rel = root.relativize(child).toString().replace('\\', '/');
-                boolean isDir = Files.isDirectory(child);
+                boolean isDir = Files.isDirectory(child, LinkOption.NOFOLLOW_LINKS);
                 out.add(isDir ? rel + "/" : rel);
                 if (isDir && depth < 2) {
-                    collectTree(root, child, depth + 1, out);
+                    collectTree(root, child, validator, depth + 1, out);
                 }
             }
         } catch (IOException e) {

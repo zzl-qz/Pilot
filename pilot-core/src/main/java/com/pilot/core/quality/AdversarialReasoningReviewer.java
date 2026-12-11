@@ -46,6 +46,8 @@ public final class AdversarialReasoningReviewer {
     private static final int MAX_TOTAL_TOOL_CHARS = 8_000;
     private static final int MAX_CHALLENGES = 3;
 
+    private static final Pattern THINK_BLOCK = Pattern.compile("(?is)<think>.*?</think>");
+    private static final Pattern FENCED_JSON = Pattern.compile("(?is)```(?:json)?\\s*(\\{.*?\\})\\s*```");
     private static final Pattern COMPLEX_DIAGNOSTIC_SIGNAL =
         Pattern.compile("(排查|根因|定位|诊断|线上|生产|事故|故障|崩溃|死锁|内存泄漏|泄漏|性能瓶颈|慢查询|架构|方案设计|技术选型|重构方案|权衡|复盘|"
             + "debug|root\\s*cause|incident|outage|deadlock|memory\\s*leak|architecture|design\\s*decision|"
@@ -101,7 +103,8 @@ public final class AdversarialReasoningReviewer {
         if (COMPLEX_DIAGNOSTIC_SIGNAL.matcher(normalizedGoal).find() && toolCalls >= 2 && text.length() >= 160) {
             return true;
         }
-        return toolCalls >= 5 && text.length() >= 240;
+        // 非排查/架构类的常规编码任务避免在 5 次工具调用时误触发额外审查，仅在超长深度调研时兜底介入。
+        return toolCalls >= 12 && text.length() >= 500;
     }
 
     /**
@@ -126,20 +129,31 @@ public final class AdversarialReasoningReviewer {
 
     /** 在独立虚拟线程上异步执行干净上下文对抗审查，失败或取消时安全降级（fail-open）。 */
     public CompletableFuture<ReviewOutcome> reviewAsync(EvidencePacket packet) {
-        if (packet == null || cancelled.getAsBoolean()) {
+        return reviewAsync(packet, null);
+    }
+
+    /** 允许调用方附带单次超时取消开关，超时后及时丢弃晚到响应。 */
+    public CompletableFuture<ReviewOutcome> reviewAsync(EvidencePacket packet, BooleanSupplier extraCancelled) {
+        BooleanSupplier isCancelled =
+            extraCancelled == null ? cancelled : () -> cancelled.getAsBoolean() || extraCancelled.getAsBoolean();
+        if (packet == null || isCancelled.getAsBoolean()) {
             return CompletableFuture.completedFuture(ReviewOutcome.skipped("cancelled_or_empty"));
         }
-        return CompletableFuture.supplyAsync(() -> review(packet), ASYNC_POOL);
+        return CompletableFuture.supplyAsync(() -> review(packet, isCancelled), ASYNC_POOL);
     }
 
     public ReviewOutcome review(EvidencePacket packet) {
-        if (packet == null || cancelled.getAsBoolean()) {
+        return review(packet, cancelled);
+    }
+
+    private ReviewOutcome review(EvidencePacket packet, BooleanSupplier isCancelled) {
+        if (packet == null || isCancelled.getAsBoolean()) {
             return ReviewOutcome.skipped("cancelled_or_empty");
         }
         try {
             List<Message> cleanMessages = List.of(Message.system(SYSTEM_PROMPT), Message.user(renderPacket(packet)));
             ModelResponse response = modelClient.chat(cleanMessages, List.of());
-            if (cancelled.getAsBoolean()) {
+            if (isCancelled.getAsBoolean()) {
                 return ReviewOutcome.skipped("cancelled");
             }
             return parseResponse(response == null ? "" : response.content());
@@ -200,16 +214,26 @@ public final class AdversarialReasoningReviewer {
                     if (challengeText.isEmpty()) {
                         continue;
                     }
+                    String action = item.path("required_action").asString("").strip();
+                    if (action.isEmpty()) {
+                        action = item.path("requiredAction").asString("请补充客观证据验证或修正原结论").strip();
+                    }
                     challenges.add(new Challenge(item.path("fallacy").asString("逻辑漏洞").strip(),
-                        item.path("claim").asString("").strip(), challengeText,
-                        item.path("required_action").asString("请补充客观证据验证或修正原结论").strip()));
+                        item.path("claim").asString("").strip(), challengeText, action));
                 }
             }
-            if ("CHALLENGE_REQUIRED".equals(verdictText) && !challenges.isEmpty()) {
+            if (("CHALLENGE_REQUIRED".equals(verdictText) || "CHALLENGE".equals(verdictText)
+                || "REJECT".equals(verdictText) || "FAIL".equals(verdictText) || "FAILED".equals(verdictText))
+                && !challenges.isEmpty()) {
                 return new ReviewOutcome(Verdict.CHALLENGE_REQUIRED, List.copyOf(challenges),
                     formatGuidance(challenges), "");
             }
-            return ReviewOutcome.passed();
+            if ("PASSED".equals(verdictText) || "PASS".equals(verdictText) || "OK".equals(verdictText)
+                || "APPROVED".equals(verdictText)
+                || ("CHALLENGE_REQUIRED".equals(verdictText) && challenges.isEmpty())) {
+                return ReviewOutcome.passed();
+            }
+            return ReviewOutcome.failed("unknown_verdict: " + verdictText);
         } catch (RuntimeException e) {
             return ReviewOutcome.failed("parse_error: " + e.getMessage());
         }
@@ -265,13 +289,39 @@ public final class AdversarialReasoningReviewer {
     }
 
     private static String extractJsonObject(String raw) {
-        String trimmed = raw.strip();
-        int start = trimmed.indexOf('{');
-        int end = trimmed.lastIndexOf('}');
-        if (start < 0 || end <= start) {
-            return null;
+        String cleaned = THINK_BLOCK.matcher(raw).replaceAll("").strip();
+        var fenced = FENCED_JSON.matcher(cleaned);
+        if (fenced.find()) {
+            return fenced.group(1).strip();
         }
-        return trimmed.substring(start, end + 1);
+        int start = cleaned.indexOf('{');
+        while (start >= 0) {
+            int depth = 0;
+            boolean inString = false;
+            boolean escaped = false;
+            for (int i = start; i < cleaned.length(); i++) {
+                char c = cleaned.charAt(i);
+                if (escaped) {
+                    escaped = false;
+                    continue;
+                }
+                if (c == '\\' && inString) {
+                    escaped = true;
+                    continue;
+                }
+                if (c == '"') {
+                    inString = !inString;
+                } else if (!inString) {
+                    if (c == '{') {
+                        depth++;
+                    } else if (c == '}' && --depth == 0) {
+                        return cleaned.substring(start, i + 1);
+                    }
+                }
+            }
+            start = cleaned.indexOf('{', start + 1);
+        }
+        return null;
     }
 
     private static String clip(String text, int max) {

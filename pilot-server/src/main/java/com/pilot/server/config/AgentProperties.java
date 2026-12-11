@@ -39,7 +39,8 @@ public record AgentProperties(String workspace, PermissionMode permissionMode, i
     Boolean completionChecks, Boolean goalModeEnabled, Integer directMaxRequests, Long directMaxInputTokens,
     Long directMaxOutputTokens, Long directMaxActiveMillis, Long goalMaxInputTokens, Long goalMaxOutputTokens,
     Long goalMaxActiveMillis, Boolean lintGateEnabled, String lintOnFailure, Boolean preflightLocalizationEnabled,
-    String repositoryBrief, Boolean selfReviewEnabled, Boolean independentReviewEnabled, Boolean shallowLintEnabled) {
+    String repositoryBrief, Boolean selfReviewEnabled, Boolean independentReviewEnabled, Boolean shallowLintEnabled,
+    Boolean adversarialReviewEnabled) {
     private static final Set<String> REPOSITORY_BRIEF_MODES = Set.of("full", "brief", "off");
     private static final int DEFAULT_MAX_STEPS = 1_000;
     /** 单个普通任务的模型请求收敛上限；对齐 OpenHands 的 max_iterations 默认值 500，继续执行会开新一段额度。 */
@@ -51,13 +52,13 @@ public record AgentProperties(String workspace, PermissionMode permissionMode, i
     public AgentProperties(String workspace, PermissionMode mode, int steps, Integer remind, Integer abort, int timeout,
         int threads, Integer chars, Boolean checks) {
         this(workspace, mode, steps, remind, abort, timeout, threads, chars, checks, false, null, null, null, null,
-            null, null, null, null, null, null, null, null, null, null);
+            null, null, null, null, null, null, null, null, null, null, null);
     }
 
     public AgentProperties(String workspace, PermissionMode mode, int steps, Integer remind, Integer abort, int timeout,
         int threads, Integer chars, Boolean checks, Boolean goals) {
         this(workspace, mode, steps, remind, abort, timeout, threads, chars, checks, goals, null, null, null, null,
-            null, null, null, null, null, null, null, null, null, null);
+            null, null, null, null, null, null, null, null, null, null, null);
     }
 
     public AgentProperties(String workspace, PermissionMode mode, int steps, Integer remind, Integer abort, int timeout,
@@ -66,7 +67,7 @@ public record AgentProperties(String workspace, PermissionMode permissionMode, i
         Long goalMaxActiveMillis, Boolean lintGateEnabled, String lintOnFailure) {
         this(workspace, mode, steps, remind, abort, timeout, threads, chars, checks, goals, directMaxRequests,
             directMaxInputTokens, directMaxOutputTokens, directMaxActiveMillis, goalMaxInputTokens, goalMaxOutputTokens,
-            goalMaxActiveMillis, lintGateEnabled, lintOnFailure, null, null, null, null, null);
+            goalMaxActiveMillis, lintGateEnabled, lintOnFailure, null, null, null, null, null, null);
     }
 
     /** 显式指定仓库快照档位的装配入口；其余字段照旧走默认值。 */
@@ -76,7 +77,7 @@ public record AgentProperties(String workspace, PermissionMode permissionMode, i
         Long goalMaxActiveMillis, Boolean lintGateEnabled, String lintOnFailure, String repositoryBrief) {
         this(workspace, mode, steps, remind, abort, timeout, threads, chars, checks, goals, directMaxRequests,
             directMaxInputTokens, directMaxOutputTokens, directMaxActiveMillis, goalMaxInputTokens, goalMaxOutputTokens,
-            goalMaxActiveMillis, lintGateEnabled, lintOnFailure, null, repositoryBrief, null, null, null);
+            goalMaxActiveMillis, lintGateEnabled, lintOnFailure, null, repositoryBrief, null, null, null, null);
     }
 
     /** 保留 21 参兼容构造，可选的高摩擦审查门禁默认关闭。 */
@@ -88,7 +89,20 @@ public record AgentProperties(String workspace, PermissionMode permissionMode, i
         this(workspace, mode, steps, remind, abort, timeout, threads, chars, checks, goals, directMaxRequests,
             directMaxInputTokens, directMaxOutputTokens, directMaxActiveMillis, goalMaxInputTokens, goalMaxOutputTokens,
             goalMaxActiveMillis, lintGateEnabled, lintOnFailure, preflightLocalizationEnabled, repositoryBrief, null,
-            null, null);
+            null, null, null);
+    }
+
+    /** 保留 24 参兼容构造，异步对抗性审查默认开启。 */
+    public AgentProperties(String workspace, PermissionMode mode, int steps, Integer remind, Integer abort, int timeout,
+        int threads, Integer chars, Boolean checks, Boolean goals, Integer directMaxRequests, Long directMaxInputTokens,
+        Long directMaxOutputTokens, Long directMaxActiveMillis, Long goalMaxInputTokens, Long goalMaxOutputTokens,
+        Long goalMaxActiveMillis, Boolean lintGateEnabled, String lintOnFailure, Boolean preflightLocalizationEnabled,
+        String repositoryBrief, Boolean selfReviewEnabled, Boolean independentReviewEnabled,
+        Boolean shallowLintEnabled) {
+        this(workspace, mode, steps, remind, abort, timeout, threads, chars, checks, goals, directMaxRequests,
+            directMaxInputTokens, directMaxOutputTokens, directMaxActiveMillis, goalMaxInputTokens, goalMaxOutputTokens,
+            goalMaxActiveMillis, lintGateEnabled, lintOnFailure, preflightLocalizationEnabled, repositoryBrief,
+            selfReviewEnabled, independentReviewEnabled, shallowLintEnabled, null);
     }
 
     public boolean goalModeEnabledValue() {
@@ -153,6 +167,10 @@ public record AgentProperties(String workspace, PermissionMode permissionMode, i
         }
         if (shallowLintEnabled == null) {
             shallowLintEnabled = systemFlagTrue("pilot.agent.shallow-lint-enabled");
+        }
+        if (adversarialReviewEnabled == null) {
+            String flag = System.getProperty("pilot.agent.adversarial-review-enabled");
+            adversarialReviewEnabled = flag == null || flag.isBlank() || !"false".equalsIgnoreCase(flag.strip());
         }
         // 仓库快照档位：写错就启动失败，不静默当成 brief 或 full。
         // 默认 brief：目录树模型一条 list_dir 就能拿到更新的，没必要每会话先塞一份。
@@ -220,6 +238,11 @@ public record AgentProperties(String workspace, PermissionMode permissionMode, i
     /** 无仓库 lint 时的内置裸数字/重复字符串与启发式 ReuseScan/SiblingHints；默认关闭。 */
     public boolean shallowLintEnabledValue() {
         return Boolean.TRUE.equals(shallowLintEnabled);
+    }
+
+    /** 异步对抗性审查（Devil's Advocate）默认开启，复杂排查/架构决策时异步质疑逻辑漏洞；可显式关闭。 */
+    public boolean adversarialReviewEnabledValue() {
+        return !Boolean.FALSE.equals(adversarialReviewEnabled);
     }
 
     /** 通用收尾检查门默认关闭；Goal 模式独立核验与 Stop 钩子始终生效。 */

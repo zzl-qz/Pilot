@@ -1,5 +1,6 @@
 package com.pilot.server.permission;
 
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -17,18 +18,21 @@ import org.springframework.web.server.ResponseStatusException;
 import com.pilot.core.approval.ApprovalBroker;
 import com.pilot.core.approval.PendingApproval;
 import com.pilot.core.browser.BrowserCommand;
+import com.pilot.core.hook.HookTrustStore;
 import com.pilot.kit.util.Checks;
 import com.pilot.server.browser.BrowserDomainTrustStore;
 
-/** 客户端 → 服务端的审批入口：唤醒在 callId 上阻塞的 Agent 线程，并在放行前原子写入域名白名单授权。 */
+/** 客户端 → 服务端的审批入口：唤醒在 callId 上阻塞的 Agent 线程，并在放行前原子写入域名或钩子信任授权。 */
 @RestController
 @RequestMapping("/api/approvals")
 public class ApprovalController {
     private static final String SCOPE_SESSION_DOMAIN = "session_domain";
     private static final String SCOPE_ALWAYS_DOMAIN = "always_domain";
+    private static final String SCOPE_ALWAYS_HOOK = "always_hook";
 
     private final ApprovalBroker approvals;
     private BrowserDomainTrustStore browserDomainTrust;
+    private HookTrustStore hookTrustStore;
 
     public ApprovalController(ApprovalBroker approvals) {
         this.approvals = approvals;
@@ -39,6 +43,11 @@ public class ApprovalController {
         this.browserDomainTrust = browserDomainTrust;
     }
 
+    @Autowired(required = false)
+    public void setHookTrustStore(HookTrustStore hookTrustStore) {
+        this.hookTrustStore = hookTrustStore;
+    }
+
     @PostMapping("/{callId}")
     public ApprovalResponse resolve(@PathVariable String callId,
         @RequestBody(required = false) ApprovalRequest request) {
@@ -47,6 +56,7 @@ public class ApprovalController {
         PendingApproval pending = request.approved() ? approvals.find(callId).orElse(null) : null;
         if (pending != null) {
             applyBrowserDomainTrust(pending, request.trustScope());
+            applyHookTrust(pending, request.trustScope());
         }
         boolean resolved = approvals.resolve(callId, request.approved(), request.reason());
         Checks.isTrue(resolved, () -> new ResponseStatusException(HttpStatus.NOT_FOUND,
@@ -57,6 +67,22 @@ public class ApprovalController {
     @GetMapping
     public List<PendingApproval> pending() {
         return approvals.pending();
+    }
+
+    private void applyHookTrust(PendingApproval pending, String rawScope) {
+        if (hookTrustStore == null || rawScope == null || rawScope.isBlank() || pending.args() == null) {
+            return;
+        }
+        String scope = rawScope.strip().toLowerCase(Locale.ROOT);
+        if (!SCOPE_ALWAYS_HOOK.equals(scope) && !"trust_hook".equals(scope) && !"always".equals(scope)) {
+            return;
+        }
+        Object rawFingerprint = pending.args().get("hookFingerprint");
+        Object rawWorkspace = pending.args().get("hookWorkspace");
+        if (rawFingerprint instanceof String fp && !fp.isBlank() && rawWorkspace instanceof String ws
+            && !ws.isBlank()) {
+            hookTrustStore.trust(Path.of(ws.strip()), fp.strip());
+        }
     }
 
     private void applyBrowserDomainTrust(PendingApproval pending, String rawScope) {

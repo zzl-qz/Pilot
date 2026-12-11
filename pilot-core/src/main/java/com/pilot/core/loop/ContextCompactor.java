@@ -199,15 +199,10 @@ public final class ContextCompactor {
 
     public Outcome compact(List<Message> messages, int targetChars, int targetTokens, String focusInstruction) {
         int beforeChars = totalChars(messages);
-        int beforeTokens = estimateTokens(messages);
-        if (beforeChars <= targetChars && beforeTokens <= targetTokens) {
+        if (!wouldCompact(messages, targetChars, targetTokens)) {
             return Outcome.none(beforeChars);
         }
         List<int[]> groups = groups(messages);
-        if (groups.size() <= minKeepGroups) {
-            return Outcome.none(beforeChars);
-        }
-
         int start = compactionStartGroup(messages, groups, targetChars, targetTokens);
         if (start <= 0 || start >= groups.size()) {
             return Outcome.none(beforeChars);
@@ -266,6 +261,24 @@ public final class ContextCompactor {
         messages.subList(1, end).clear();
         messages.add(1, Message.user(replacement, pinned.kept()));
         return new Outcome(covered, beforeChars, totalChars(messages), summary);
+    }
+
+    /** 预判本次调用是否真的需要折叠历史，避免无操作压缩误触发 PreCompact 钩子。 */
+    public boolean wouldCompact(List<Message> messages, int targetChars, int targetTokens) {
+        if (messages == null || messages.size() <= 1) {
+            return false;
+        }
+        int beforeChars = totalChars(messages);
+        int beforeTokens = estimateTokens(messages);
+        if (beforeChars <= targetChars && beforeTokens <= targetTokens) {
+            return false;
+        }
+        List<int[]> groups = groups(messages);
+        if (groups.size() <= minKeepGroups) {
+            return false;
+        }
+        int start = compactionStartGroup(messages, groups, targetChars, targetTokens);
+        return start > 0 && start < groups.size();
     }
 
     private int compactionStartGroup(List<Message> messages, List<int[]> groups, int targetChars, int targetTokens) {
@@ -334,8 +347,9 @@ public final class ContextCompactor {
                 continue;
             }
             String target = calls.getOrDefault(message.toolCallId(), "工具");
-            messages.set(i, Message.tool(message.toolCallId(),
-                PRUNED_PREFIX + "：" + target + "，约 " + length + " 字符]" + archiveReference(message.content())));
+            String hookTail = extractHookFeedback(message.content(), 1_200);
+            messages.set(i, Message.tool(message.toolCallId(), PRUNED_PREFIX + "：" + target + "，约 " + length + " 字符]"
+                + archiveReference(message.content()) + (hookTail.isEmpty() ? "" : "\n" + hookTail)));
             pruned++;
         }
         return pruned;
@@ -439,12 +453,31 @@ public final class ContextCompactor {
                 || isUnarchivedToolOutput(message) || ToolNames.USE_SKILL.equals(toolNames.get(message.toolCallId()))) {
                 continue;
             }
-            String trimmed = content.substring(0, TRUNCATE_HEAD_CHARS) + "\n" + TRUNCATE_MARK + "\n"
-                + content.substring(content.length() - TRUNCATE_TAIL_CHARS);
+            String tail = content.substring(content.length() - TRUNCATE_TAIL_CHARS);
+            String hookTail = extractHookFeedback(content, 1_600);
+            String trimmed = content.substring(0, TRUNCATE_HEAD_CHARS) + "\n" + TRUNCATE_MARK + "\n" + tail
+                + (!hookTail.isEmpty() && !tail.contains(hookTail) ? "\n" + hookTail : "");
             messages.set(i, Message.tool(message.toolCallId(), trimmed));
             changed++;
         }
         return changed;
+    }
+
+    /** 截断或清理工具输出时保留尾部 [PostToolUse] / [PostToolUseFailure] 钩子反馈，防止校验提示被静默裁掉。 */
+    private static String extractHookFeedback(String content, int maxChars) {
+        if (content == null || content.isEmpty()) {
+            return "";
+        }
+        int idx = Math.max(content.lastIndexOf("\n[PostToolUse]"), content.lastIndexOf("\n[PostToolUseFailure]"));
+        if (idx < 0) {
+            if (content.startsWith("[PostToolUse]") || content.startsWith("[PostToolUseFailure]")) {
+                idx = 0;
+            } else {
+                return "";
+            }
+        }
+        String section = content.substring(idx).strip();
+        return section.length() <= maxChars ? section : section.substring(0, maxChars) + "…";
     }
 
     /**

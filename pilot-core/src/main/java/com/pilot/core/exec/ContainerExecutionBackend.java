@@ -132,9 +132,11 @@ public final class ContainerExecutionBackend implements ExecutionBackend {
         ExecutionLimits limits = request.limits();
         ExecutionResult cliResult;
         try {
-            cliResult = cli.run(new ExecutionRequest(argv, "", root, root, Map.of(), false,
+            ExecutionRequest cliRequest = new ExecutionRequest(argv, "", root, root, Map.of(), false,
                 new ExecutionLimits(Math.max(1, limits.timeoutSeconds()), limits.maxOutputBytes(), limits.memoryMb(),
-                    limits.cpus(), limits.pidsLimit())));
+                    limits.cpus(), limits.pidsLimit()))
+                .withStdin(request.stdin());
+            cliResult = cli.run(cliRequest);
         } finally {
             // 杀掉 docker 客户端不等于终止容器。只清理本次生成的名字，不接触用户容器。
             boolean interrupted = Thread.interrupted();
@@ -163,6 +165,9 @@ public final class ContainerExecutionBackend implements ExecutionBackend {
         argv.add(runtime);
         argv.add("run");
         argv.add("--rm");
+        if (request.stdin() != null && !request.stdin().isEmpty()) {
+            argv.add("-i");
+        }
         argv.add("--pull=never");
         argv.add("--init");
         argv.add("--network=" + (request.network() ? "bridge" : "none"));

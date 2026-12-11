@@ -73,7 +73,8 @@ public final class HookCommandTool implements Tool {
 
     @Override
     public Map<String, Object> approvalBinding(Map<String, Object> args) {
-        return Map.of("hookFingerprint", command.fingerprint(), "source", command.source().toString());
+        return Map.of("hookFingerprint", command.fingerprint(), "hookWorkspace", command.workspace().toString(),
+            "source", command.source().toString());
     }
 
     @Override

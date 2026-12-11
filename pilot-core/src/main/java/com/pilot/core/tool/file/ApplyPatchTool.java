@@ -668,7 +668,26 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
 
     @Override
     public boolean confirm(Map<String, Object> args) {
-        return SensitiveFileGuard.containsSensitivePath(writtenPaths(args));
+        if (SensitiveFileGuard.containsSensitivePath(writtenPaths(args))) {
+            return true;
+        }
+        // 同时用 PatchParser 复核原始路径，防止通过超长填充（如 ././.../.env > 300 字符）绕过 ToolPaths.valid()
+        Object patch = args == null ? null : args.get("patch");
+        if (!(patch instanceof String raw) || raw.isBlank()) {
+            return false;
+        }
+        try {
+            List<Operation> ops = new PatchParser(raw).parse();
+            for (Operation op : ops) {
+                if (SensitiveFileGuard.isSensitivePath(op.path())
+                    || (op.moveTo() != null && SensitiveFileGuard.isSensitivePath(op.moveTo()))) {
+                    return true;
+                }
+            }
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+        return false;
     }
 
 }
