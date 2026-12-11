@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -19,6 +20,8 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
+import javax.imageio.ImageIO;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -27,6 +30,7 @@ import com.pilot.core.permission.PermissionRules;
 import com.pilot.core.tool.Availability;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.ToolResult;
+import com.pilot.core.util.ImageFiles;
 import com.pilot.core.workspace.PathValidator;
 
 import tools.jackson.databind.ObjectMapper;
@@ -178,6 +182,27 @@ class BrowserToolTest {
     }
 
     @Test
+    void corruptedScreenshotDegradesToTextWithoutBrokenImageAttachment() throws IOException {
+        String previous = System.getProperty("pilot.artifacts.dir");
+        System.setProperty("pilot.artifacts.dir", artifacts.toString());
+        try {
+            backend.screenshot = true;
+            backend.corruptScreenshot = true;
+
+            ToolResult result = tool().executeResult(Map.of("action", "screenshot", "fullPage", false));
+
+            assertTrue(result.images().isEmpty(), "损坏截图不得作为多模态图片附件送入模型");
+            assertTrue(result.text().contains("截图文件无效或已损坏"), result.text());
+        } finally {
+            if (previous == null) {
+                System.clearProperty("pilot.artifacts.dir");
+            } else {
+                System.setProperty("pilot.artifacts.dir", previous);
+            }
+        }
+    }
+
+    @Test
     void screenshotIsReturnedAsAnImageAttachmentUnderTheArtifactsDirectory() throws IOException {
         String previous = System.getProperty("pilot.artifacts.dir");
         System.setProperty("pilot.artifacts.dir", artifacts.toString());
@@ -187,12 +212,16 @@ class BrowserToolTest {
             ToolResult result = tool().executeResult(Map.of("action", "screenshot", "fullPage", true));
 
             assertEquals(1, result.images().size());
-            assertEquals("image/png", result.images().getFirst().mimeType());
+            assertEquals("image/jpeg", result.images().getFirst().mimeType());
             Path file = Path.of(result.images().getFirst().path());
             assertTrue(Files.isRegularFile(file));
+            assertTrue(file.getFileName().toString().endsWith(".jpg"), file.toString());
+            assertTrue(ImageFiles.inspect(file, 1024 * 1024).valid());
             assertTrue(file.startsWith(artifacts.resolve("browser").resolve("s1")), file.toString());
             assertEquals(true, backend.commands.getFirst().get("fullPage"));
-            assertEquals(file.toString(), backend.commands.getFirst().get("path"));
+            Path rawCapture = Path.of(String.valueOf(backend.commands.getFirst().get("path")));
+            assertTrue(rawCapture.getFileName().toString().endsWith(".png"));
+            assertTrue(!Files.exists(rawCapture), "原始 PNG 应已被替换为标准化 JPG");
         } finally {
             if (previous == null) {
                 System.clearProperty("pilot.artifacts.dir");
@@ -917,6 +946,7 @@ class BrowserToolTest {
         private String failure;
         private String replyUrl;
         private boolean screenshot;
+        private boolean corruptScreenshot;
         private boolean recording;
         private boolean paused;
         private boolean clearedOverlay;
@@ -976,7 +1006,11 @@ class BrowserToolTest {
                 try {
                     Path path = Path.of(String.valueOf(command.get("path")));
                     Files.createDirectories(path.getParent());
-                    Files.write(path, new byte[] {1, 2, 3});
+                    if (corruptScreenshot) {
+                        Files.write(path, new byte[] {1, 2, 3});
+                    } else {
+                        ImageIO.write(new BufferedImage(2, 2, BufferedImage.TYPE_INT_RGB), "png", path.toFile());
+                    }
                     return new Reply("已截图", path.toString());
                 } catch (IOException e) {
                     throw new BrowserException(e.getMessage());

@@ -26,6 +26,7 @@ import org.springframework.stereotype.Component;
 import com.pilot.core.message.Attachment;
 import com.pilot.core.tool.file.DocumentIntake;
 import com.pilot.core.util.FileTrees;
+import com.pilot.core.util.ImageFiles;
 import com.pilot.kit.util.Checks;
 import com.pilot.kit.util.Copies;
 import com.pilot.server.store.PilotDataDir;
@@ -87,7 +88,8 @@ public class AttachmentService {
         this.storageHealth = storageHealth;
     }
 
-    private record PendingAttachment(String name, String mime, byte[] bytes, boolean inlineText) {
+    private record PendingAttachment(String displayName, String storedName, String mime, byte[] bytes,
+        boolean inlineText) {
     }
 
     /** 客户端提交的原始附件：文件名、MIME 与 base64 内容（可带 data URL 前缀）。 */
@@ -132,24 +134,37 @@ public class AttachmentService {
             Inbound item = encodedItem.item();
             byte[] bytes = Base64.getDecoder().decode(encodedItem.raw());
             String mime = resolveMime(item.mimeType(), item.name());
-            pending.add(new PendingAttachment(item.name(), mime, bytes, isInlineText(bytes, mime, item.name())));
+            String storedName = item.name();
+            if (IMAGE_TYPES.contains(mime)) {
+                ImageFiles.Normalization norm = ImageFiles.normalize(bytes, ImageFiles.DEFAULT_MAX_DIMENSION,
+                    ImageFiles.DEFAULT_TARGET_BYTES, limits.maxFileBytes());
+                if (!norm.ok()) {
+                    throw new IllegalArgumentException(
+                        "附件「" + item.name() + "」图片数据已损坏、不完整或并非有效图片（" + norm.reason() + "），无法添加");
+                }
+                bytes = norm.bytes();
+                mime = norm.mimeType();
+                storedName = ImageFiles.replaceExtension(item.name(), norm.extension());
+            }
+            pending.add(
+                new PendingAttachment(item.name(), storedName, mime, bytes, isInlineText(bytes, mime, item.name())));
         }
         Checks.isTrue(!text.toString().isBlank() || !pending.isEmpty(),
             () -> new IllegalArgumentException("消息正文和附件不能同时为空"));
         ArrayList<Path> savedPaths = new ArrayList<Path>();
         try {
             for (PendingAttachment item : pending) {
-                Attachment saved = save(sessionId, item.name(), item.mime(), item.bytes());
+                Attachment saved = save(sessionId, item.displayName(), item.storedName(), item.mime(), item.bytes());
                 savedPaths.add(Path.of(saved.path()));
                 if (IMAGE_TYPES.contains(item.mime())) {
                     attachments.add(saved);
                 } else if (item.inlineText()) {
-                    text.append("\n\n").append(inline(item.name(), item.mime(), item.bytes(), saved.path()));
-                    text.append("\n\n[附件 ").append(item.name()).append(" (").append(item.mime()).append(") 已保存到 ")
-                        .append(saved.path()).append("，可用 read_attachment 读取]");
+                    text.append("\n\n").append(inline(item.displayName(), item.mime(), item.bytes(), saved.path()));
+                    text.append("\n\n[附件 ").append(item.displayName()).append(" (").append(item.mime())
+                        .append(") 已保存到 ").append(saved.path()).append("，可用 read_attachment 读取]");
                 } else if (!inlineDocument(text, attachments, imagePositions, item, saved)) {
-                    text.append("\n\n[附件 ").append(item.name()).append(" (").append(item.mime()).append(") 已保存到 ")
-                        .append(saved.path()).append("，可用 read_attachment 读取]");
+                    text.append("\n\n[附件 ").append(item.displayName()).append(" (").append(item.mime())
+                        .append(") 已保存到 ").append(saved.path()).append("，可用 read_attachment 读取]");
                 }
             }
         } catch (RuntimeException e) {
@@ -302,15 +317,15 @@ public class AttachmentService {
         return FileTrees.deleteBestEffort(dir, (path, error) -> log.warn("清理附件 {} 失败", path, error));
     }
 
-    private Attachment save(String sessionId, String name, String mime, byte[] bytes) {
+    private Attachment save(String sessionId, String displayName, String storedName, String mime, byte[] bytes) {
         try {
             Path dir = root.resolve(safeName(sessionId, 80));
             Files.createDirectories(dir);
-            Path target = dir.resolve(UUID.randomUUID() + "-" + safeName(name, 60));
+            Path target = dir.resolve(UUID.randomUUID() + "-" + safeName(storedName, 60));
             Files.write(target, bytes);
-            return new Attachment(name, mime, target.toAbsolutePath().toString());
+            return new Attachment(displayName, mime, target.toAbsolutePath().toString());
         } catch (IOException e) {
-            throw new IllegalStateException("保存附件失败：" + name, e);
+            throw new IllegalStateException("保存附件失败：" + displayName, e);
         }
     }
 
@@ -326,8 +341,8 @@ public class AttachmentService {
             || extract.text().startsWith("ERROR:")) {
             return false;
         }
-        text.append("\n\n").append(clip(item.name(), item.mime(), extract.text(), saved.path()));
-        text.append("\n\n[附件 ").append(item.name()).append(" (").append(item.mime()).append(") 已保存到 ")
+        text.append("\n\n").append(clip(item.displayName(), item.mime(), extract.text(), saved.path()));
+        text.append("\n\n[附件 ").append(item.displayName()).append(" (").append(item.mime()).append(") 已保存到 ")
             .append(saved.path()).append("，可用 read_attachment 读取]");
         if (imagePositions.isEmpty()) {
             attachments.addAll(extract.images());

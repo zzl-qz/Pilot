@@ -31,6 +31,7 @@ import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.ToolSchemas;
 import com.pilot.core.tool.ToolSupport;
 import com.pilot.core.tool.runtime.ToolArtifacts;
+import com.pilot.core.util.ImageFiles;
 import com.pilot.core.workspace.PathValidator;
 
 /**
@@ -621,12 +622,50 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
             return ToolResult.text(reply.text() + suffix);
         }
         Path file = Path.of(reply.screenshot());
-        String mime =
-            file.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".png") ? "image/png" : "image/jpeg";
-        prune(file.getParent(), MAX_SCREENSHOTS_KEPT);
-        recordEvidence(action, "ok", url, title, reply.text(), file.toString(), meta, gateKind);
-        return ToolResult.withImages(reply.text() + "\n截图文件: " + file + suffix,
-            List.of(new Attachment(file.getFileName().toString(), mime, file.toString())));
+        String invalidReason = null;
+        ImageFiles.Normalization norm = null;
+        try {
+            if (!Files.isRegularFile(file)) {
+                invalidReason = "图片文件不存在";
+            } else {
+                long size = Files.size(file);
+                if (size <= 0) {
+                    invalidReason = "图片文件为空";
+                } else if (size > 16L * 1024 * 1024) {
+                    invalidReason = "图片超过大小上限";
+                } else {
+                    norm = ImageFiles.normalize(Files.readAllBytes(file));
+                    if (!norm.ok()) {
+                        invalidReason = norm.reason();
+                    }
+                }
+            }
+        } catch (IOException | SecurityException e) {
+            invalidReason = "读取图片失败：" + e.getMessage();
+        }
+        if (norm == null || !norm.ok()) {
+            prune(file.getParent(), MAX_SCREENSHOTS_KEPT);
+            recordEvidence(action, "ok", url, title, reply.text(), null, meta, gateKind);
+            return ToolResult.text(reply.text() + "\n[截图文件无效或已损坏（" + (invalidReason == null ? "图片数据无效" : invalidReason)
+                + "），未附带图片: " + file + "]" + suffix);
+        }
+        Path stored = file.resolveSibling(ImageFiles.replaceExtension(file.getFileName().toString(), norm.extension()));
+        try {
+            if (norm.reencoded() || !stored.equals(file)) {
+                Files.write(stored, norm.bytes());
+                if (!stored.equals(file)) {
+                    Files.deleteIfExists(file);
+                }
+            }
+        } catch (IOException e) {
+            prune(file.getParent(), MAX_SCREENSHOTS_KEPT);
+            recordEvidence(action, "ok", url, title, reply.text(), null, meta, gateKind);
+            return ToolResult.text(reply.text() + "\n[截图标准化写入失败（" + e.getMessage() + "），未附带图片: " + file + "]" + suffix);
+        }
+        prune(stored.getParent(), MAX_SCREENSHOTS_KEPT);
+        recordEvidence(action, "ok", url, title, reply.text(), stored.toString(), meta, gateKind);
+        return ToolResult.withImages(reply.text() + "\n截图文件: " + stored + suffix,
+            List.of(new Attachment(stored.getFileName().toString(), norm.mimeType(), stored.toString())));
     }
 
     /**

@@ -12,6 +12,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
@@ -22,6 +24,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+
+import javax.imageio.ImageIO;
 
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.Test;
@@ -440,7 +444,10 @@ class SessionApiTest {
     @Test
     void servesStoredImagesOnlyForTheOwningSession() throws Exception {
         String sessionId = createSession();
-        byte[] png = {(byte)0x89, 'P', 'N', 'G', 1, 2, 3};
+        BufferedImage img = new BufferedImage(4, 4, BufferedImage.TYPE_INT_RGB);
+        ByteArrayOutputStream pngOut = new ByteArrayOutputStream();
+        assertTrue(ImageIO.write(img, "png", pngOut));
+        byte[] png = pngOut.toByteArray();
         String body = json.writeValueAsString(Map.of("content", "看图", "attachments",
             List.of(
                 Map.of("name", "shot.png", "mimeType", "image/png", "dataBase64",
@@ -459,15 +466,15 @@ class SessionApiTest {
         String docx;
         try (var files = Files.list(dir)) {
             List<String> names = files.map(path -> path.getFileName().toString()).toList();
-            image = names.stream().filter(name -> name.endsWith("-shot.png")).findFirst().orElseThrow();
+            image = names.stream().filter(name -> name.endsWith("-shot.jpg")).findFirst().orElseThrow();
             binary = names.stream().filter(name -> name.endsWith("-payload.bin")).findFirst().orElseThrow();
             docx = names.stream().filter(name -> name.endsWith("-report.docx")).findFirst().orElseThrow();
         }
 
         byte[] served = mvc.perform(get("/api/sessions/{id}/attachments/{file}", sessionId, image))
-            .andExpect(status().isOk()).andExpect(MockMvcResultMatchers.content().contentType(MediaType.IMAGE_PNG))
+            .andExpect(status().isOk()).andExpect(MockMvcResultMatchers.content().contentType(MediaType.IMAGE_JPEG))
             .andReturn().getResponse().getContentAsByteArray();
-        assertEquals(png.length, served.length);
+        assertArrayEquals(Files.readAllBytes(dir.resolve(image)), served);
 
         byte[] downloaded =
             mvc.perform(get("/api/sessions/{id}/attachments/{file}", sessionId, binary).param("name", "报告.docx"))

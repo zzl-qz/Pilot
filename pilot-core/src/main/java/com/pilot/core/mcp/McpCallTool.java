@@ -17,6 +17,7 @@ import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.ToolSchemas;
 import com.pilot.core.tool.ToolSupport;
 import com.pilot.core.tool.runtime.ToolArtifacts;
+import com.pilot.core.util.ImageFiles;
 import com.pilot.core.util.Texts;
 
 import tools.jackson.databind.JsonNode;
@@ -355,13 +356,16 @@ public final class McpCallTool extends PromptedTool {
             if (bytes.length == 0 || bytes.length > MAX_IMAGE_BYTES) {
                 return "[图片大小异常，已忽略]";
             }
+            ImageFiles.Normalization norm = ImageFiles.normalize(bytes);
+            if (!norm.ok()) {
+                return "[图片数据无效或已损坏（" + norm.reason() + "），已忽略]";
+            }
             Path dir = ToolArtifacts.directory("mcp/" + server.replaceAll("[^A-Za-z0-9._-]", "_"));
-            Path file =
-                dir.resolve("image-" + System.currentTimeMillis() + "-" + images.incrementAndGet() + "." + extension);
-            Files.write(file, bytes);
+            Path file = dir.resolve(
+                "image-" + System.currentTimeMillis() + "-" + images.incrementAndGet() + "." + norm.extension());
+            Files.write(file, norm.bytes());
             imageBytes[0] += bytes.length;
-            attachments.add(new Attachment(file.getFileName().toString(),
-                mime.equals("image/jpg") ? "image/jpeg" : mime, file.toString()));
+            attachments.add(new Attachment(file.getFileName().toString(), norm.mimeType(), file.toString()));
             return "[图片 " + file.getFileName() + "]";
         } catch (IllegalArgumentException | IOException e) {
             return "[图片无法保存：" + e.getMessage() + "]";

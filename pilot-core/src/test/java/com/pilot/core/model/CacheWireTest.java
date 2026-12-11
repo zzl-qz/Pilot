@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
@@ -19,6 +20,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+
+import javax.imageio.ImageIO;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -125,7 +128,7 @@ class CacheWireTest {
         HttpServer server = recordingServer(bodies);
         server.start();
         Path image = Files.createTempFile("pilot-cache-wire", ".png");
-        Files.write(image, new byte[] {(byte)0x89, 'P', 'N', 'G'});
+        ImageIO.write(new BufferedImage(2, 2, BufferedImage.TYPE_INT_ARGB), "png", image.toFile());
         try {
             URI endpoint = URI.create("http://127.0.0.1:" + server.getAddress().getPort());
             var raw = client(endpoint);

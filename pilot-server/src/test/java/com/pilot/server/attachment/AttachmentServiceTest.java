@@ -5,6 +5,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.awt.AlphaComposite;
+import java.awt.Color;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -14,9 +18,12 @@ import java.nio.file.attribute.FileTime;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.List;
+
+import javax.imageio.ImageIO;
 
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
@@ -77,23 +84,24 @@ class AttachmentServiceTest {
     @Test
     void storesImageAttachmentOnDisk() throws IOException {
         AttachmentService service = new AttachmentService(root);
-        byte[] png = {(byte)0x89, 'P', 'N', 'G'};
 
         AttachmentService.Prepared prepared = service.prepare("ses_1", "看图",
-            List.of(new AttachmentService.Inbound("shot.png", "image/png", Base64.getEncoder().encodeToString(png))));
+            List.of(new AttachmentService.Inbound("shot.png", "image/png", validOpaquePngBase64(8, 8))));
 
         assertEquals(1, prepared.attachments().size());
         Attachment attachment = prepared.attachments().get(0);
-        assertEquals("image/png", attachment.mimeType());
+        assertEquals("shot.png", attachment.name());
+        assertEquals("image/jpeg", attachment.mimeType());
+        assertTrue(attachment.path().endsWith("-shot.jpg"), attachment.path());
         assertTrue(Files.exists(Path.of(attachment.path())), "图片应落盘而不是塞进对话记忆");
-        assertTrue(Files.readAllBytes(Path.of(attachment.path())).length == png.length);
+        assertTrue(ImageIO.read(Path.of(attachment.path()).toFile()) != null);
     }
 
     @Test
-    void imagePositionsCountOnlyImageAttachments() {
+    void imagePositionsCountOnlyImageAttachments() throws IOException {
         AttachmentService service = new AttachmentService(root);
         AttachmentService.Prepared prepared = service.prepare("ses_1", "beforeafter",
-            List.of(new AttachmentService.Inbound("shot.png", "image/png", base64("png")),
+            List.of(new AttachmentService.Inbound("shot.png", "image/png", validOpaquePngBase64(4, 4)),
                 new AttachmentService.Inbound("notes.txt", "text/plain", base64("note"))),
             List.of(6));
 
@@ -113,22 +121,22 @@ class AttachmentServiceTest {
     }
 
     @Test
-    void inventsPromptWhenOnlyImageHasNoText() {
+    void inventsPromptWhenOnlyImageHasNoText() throws IOException {
         AttachmentService service = new AttachmentService(root);
 
         AttachmentService.Prepared prepared = service.prepare("ses_1", "  ",
-            List.of(new AttachmentService.Inbound("shot.png", "image/png", base64("png"))));
+            List.of(new AttachmentService.Inbound("shot.png", "image/png", validOpaquePngBase64(4, 4))));
 
         assertTrue(prepared.content().contains("请看随消息附上的文件"));
         assertTrue(prepared.content().contains("shot.png"));
     }
 
     @Test
-    void inventsPromptWhenOnlyImageHasTextPositions() {
+    void inventsPromptWhenOnlyImageHasTextPositions() throws IOException {
         AttachmentService service = new AttachmentService(root);
 
         AttachmentService.Prepared prepared = service.prepare("ses_1", "",
-            List.of(new AttachmentService.Inbound("shot.png", "image/png", base64("png"))), List.of(0));
+            List.of(new AttachmentService.Inbound("shot.png", "image/png", validOpaquePngBase64(4, 4))), List.of(0));
 
         assertTrue(prepared.content().contains("请看随消息附上的文件"));
         assertTrue(prepared.content().contains("shot.png"));
@@ -149,11 +157,12 @@ class AttachmentServiceTest {
     }
 
     @Test
-    void acceptsSixtyFourImageAttachments() {
+    void acceptsSixtyFourImageAttachments() throws IOException {
         AttachmentService service = new AttachmentService(root);
+        String png = validOpaquePngBase64(4, 4);
         List<AttachmentService.Inbound> many = new ArrayList<>();
         for (int i = 0; i < 64; i++) {
-            many.add(new AttachmentService.Inbound("f" + i + ".png", "image/png", base64("png")));
+            many.add(new AttachmentService.Inbound("f" + i + ".png", "image/png", png));
         }
 
         AttachmentService.Prepared prepared = service.prepare("ses_1", "看这些图", many);
@@ -313,11 +322,11 @@ class AttachmentServiceTest {
     }
 
     @Test
-    void normalizesAliasImageMimeTypesSoPositionsLineUp() {
+    void normalizesAliasImageMimeTypesSoPositionsLineUp() throws IOException {
         AttachmentService service = new AttachmentService(root);
         // 浏览器可能给 image/jpg：必须和多模态支持的 image/jpeg 视为同一类
         AttachmentService.Prepared prepared = service.prepare("ses_mime", "看图",
-            List.of(new AttachmentService.Inbound("shot.jpg", "image/jpg", base64("jpeg"))), List.of(1));
+            List.of(new AttachmentService.Inbound("shot.jpg", "image/jpg", validJpegBase64(4, 4))), List.of(1));
 
         assertEquals(1, prepared.attachments().size());
         assertEquals("image/jpeg", prepared.attachments().getFirst().mimeType());
@@ -465,11 +474,110 @@ class AttachmentServiceTest {
 
         assertThrows(IllegalArgumentException.class,
             () -> service.prepare("ses_1", "hi",
-                List.of(new AttachmentService.Inbound("image.png", "image/png", base64("png")),
+                List.of(new AttachmentService.Inbound("image.png", "image/png", validOpaquePngBase64(4, 4)),
                     new AttachmentService.Inbound("broken.png", "image/png", "!!!not-base64!!!"))));
 
         Path sessionDir = root.resolve("ses_1");
         assertFalse(Files.exists(sessionDir), "验证失败时不应写入任何附件");
+    }
+
+    @Test
+    void correctsDeclaredImageMimeFromMagicBytesWhileKeepingPositions() throws IOException {
+        AttachmentService service = new AttachmentService(root);
+
+        AttachmentService.Prepared prepared = service.prepare("ses_sniff", "看图",
+            List.of(new AttachmentService.Inbound("misnamed.png", "image/png", validJpegBase64(4, 4))), List.of(1));
+
+        assertEquals(1, prepared.attachments().size());
+        assertEquals("image/jpeg", prepared.attachments().getFirst().mimeType());
+        assertTrue(prepared.attachments().getFirst().path().endsWith("-misnamed.jpg"));
+        assertEquals(List.of(1), prepared.imagePositions());
+    }
+
+    @Test
+    void normalizesOpaquePngToCleanJpegAndCapsResolution() throws IOException {
+        AttachmentService service = new AttachmentService(root);
+
+        AttachmentService.Prepared prepared = service.prepare("ses_norm", "看高清图",
+            List.of(new AttachmentService.Inbound("wide.png", "image/png", validOpaquePngBase64(2400, 1200))));
+
+        assertEquals(1, prepared.attachments().size());
+        Attachment saved = prepared.attachments().getFirst();
+        assertEquals("wide.png", saved.name());
+        assertEquals("image/jpeg", saved.mimeType());
+        assertTrue(saved.path().endsWith("-wide.jpg"), saved.path());
+        BufferedImage decoded = ImageIO.read(Path.of(saved.path()).toFile());
+        assertEquals(2048, decoded.getWidth());
+        assertEquals(1024, decoded.getHeight());
+    }
+
+    @Test
+    void preservesTransparentPngAsCleanPng() throws IOException {
+        AttachmentService service = new AttachmentService(root);
+
+        AttachmentService.Prepared prepared = service.prepare("ses_trans", "看透明图",
+            List.of(new AttachmentService.Inbound("logo.png", "image/png", validTransparentPngBase64(16, 16))));
+
+        assertEquals(1, prepared.attachments().size());
+        Attachment saved = prepared.attachments().getFirst();
+        assertEquals("image/png", saved.mimeType());
+        assertTrue(saved.path().endsWith("-logo.png"), saved.path());
+        BufferedImage decoded = ImageIO.read(Path.of(saved.path()).toFile());
+        assertEquals(0, (decoded.getRGB(0, 0) >>> 24) & 0xFF);
+    }
+
+    @Test
+    void rejectsCorruptedOrTruncatedImageAtomicallyBeforeSavingAnyFiles() throws IOException {
+        AttachmentService service = new AttachmentService(root);
+        byte[] png = Base64.getDecoder().decode(validOpaquePngBase64(16, 16));
+        byte[] truncated = Arrays.copyOf(png, png.length - 8);
+
+        IllegalArgumentException err = assertThrows(IllegalArgumentException.class,
+            () -> service.prepare("ses_corrupt", "hi",
+                List.of(new AttachmentService.Inbound("valid.txt", "text/plain", base64("hello")),
+                    new AttachmentService.Inbound("broken.png", "image/png",
+                        Base64.getEncoder().encodeToString(truncated)))));
+
+        assertTrue(err.getMessage().contains("已损坏") || err.getMessage().contains("不完整"), err.getMessage());
+        assertFalse(Files.exists(service.sessionDir("ses_corrupt")), "任一图片失败时不得在磁盘写入同批其他附件");
+    }
+
+    private static String validOpaquePngBase64(int width, int height) throws IOException {
+        BufferedImage img = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
+        var g = img.createGraphics();
+        try {
+            g.setColor(Color.BLUE);
+            g.fillRect(0, 0, width, height);
+        } finally {
+            g.dispose();
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        assertTrue(ImageIO.write(img, "png", out));
+        return Base64.getEncoder().encodeToString(out.toByteArray());
+    }
+
+    private static String validTransparentPngBase64(int width, int height) throws IOException {
+        BufferedImage img = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
+        var g = img.createGraphics();
+        try {
+            g.setComposite(AlphaComposite.Clear);
+            g.fillRect(0, 0, width, height);
+            g.setComposite(AlphaComposite.SrcOver);
+            g.setColor(Color.RED);
+            g.fillRect(4, 4, Math.max(1, width / 2), Math.max(1, height / 2));
+        } finally {
+            g.dispose();
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        assertTrue(ImageIO.write(img, "png", out));
+        return Base64.getEncoder().encodeToString(out.toByteArray());
+    }
+
+    private static String validJpegBase64(int width, int height) throws IOException {
+        BufferedImage img = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        assertTrue(ImageIO.write(img, "jpeg", out));
+        return Base64.getEncoder().encodeToString(out.toByteArray());
     }
 
     private static String base64(String text) {

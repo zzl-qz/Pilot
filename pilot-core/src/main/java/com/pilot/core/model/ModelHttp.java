@@ -1,11 +1,5 @@
 package com.pilot.core.model;
 
-import java.awt.Color;
-import java.awt.Graphics2D;
-import java.awt.RenderingHints;
-import java.awt.image.BufferedImage;
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.net.URI;
@@ -23,7 +17,6 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Base64;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -34,16 +27,11 @@ import java.util.function.ToLongFunction;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import javax.imageio.IIOImage;
-import javax.imageio.ImageIO;
-import javax.imageio.ImageWriteParam;
-import javax.imageio.ImageWriter;
-import javax.imageio.stream.MemoryCacheImageOutputStream;
-
 import com.pilot.core.http.BoundedHttp;
 import com.pilot.core.message.Attachment;
 import com.pilot.core.message.Message;
 import com.pilot.core.model.diagnostics.ModelRequestDumper;
+import com.pilot.core.util.ImageFiles;
 import com.pilot.core.util.SecretScrubber;
 import com.pilot.core.util.Texts;
 import com.pilot.kit.provider.SseReader;
@@ -376,10 +364,9 @@ final class ModelHttp {
      */
     static final int MAX_INLINE_IMAGE_BYTES = 3_500_000;
     static final int HARD_MAX_IMAGE_BYTES = 5 * 1024 * 1024;
-    private static final int[] IMAGE_SCALE_DIMENSIONS = {2048, 1536, 1024, 768};
-    private static final float[] IMAGE_JPEG_QUALITIES = {0.82f, 0.72f, 0.60f, 0.50f};
+    static final int MAX_INLINE_IMAGE_DIMENSION = ImageFiles.DEFAULT_MAX_DIMENSION;
 
-    /** 图片文件丢失时降级为文字占位；超大图片自动缩放压缩为 JPEG，避免整段历史发不出去。 */
+    /** 图片文件丢失或损坏无法解码时降级为文字占位；真实 MIME 自动纠偏、超限图片缩放转码为 JPEG，避免整段历史发不出去。 */
     static ContentPart imagePart(Attachment image) {
         return imagePart(image, MAX_INLINE_IMAGE_BYTES, HARD_MAX_IMAGE_BYTES);
     }
@@ -391,86 +378,22 @@ final class ModelHttp {
         }
         try {
             byte[] bytes = Files.readAllBytes(path);
-            if (bytes.length <= softLimitBytes) {
-                return new ImagePart(image.mimeType(), Base64.getEncoder().encodeToString(bytes));
+            ImageFiles.Inspection info = ImageFiles.inspect(bytes);
+            if (!info.valid()) {
+                return new TextPart("[图片数据损坏或无法解码，已跳过：" + image.name() + "（" + info.reason() + "）]");
             }
-            byte[] compressed = compressLargeImage(bytes, softLimitBytes);
-            if (compressed != null && compressed.length <= hardLimitBytes) {
-                return new ImagePart("image/jpeg", Base64.getEncoder().encodeToString(compressed));
+            boolean oversizedDim = Math.max(info.width(), info.height()) > MAX_INLINE_IMAGE_DIMENSION;
+            if (!info.needsTranscode() && !oversizedDim && bytes.length <= softLimitBytes) {
+                return new ImagePart(info.detectedMime(), Base64.getEncoder().encodeToString(bytes));
             }
-            if (bytes.length <= hardLimitBytes) {
-                return new ImagePart(image.mimeType(), Base64.getEncoder().encodeToString(bytes));
+            ImageFiles.Normalization norm =
+                ImageFiles.normalize(bytes, MAX_INLINE_IMAGE_DIMENSION, softLimitBytes, hardLimitBytes);
+            if (norm.ok()) {
+                return new ImagePart(norm.mimeType(), Base64.getEncoder().encodeToString(norm.bytes()));
             }
             return new TextPart("[图片超过单图大小上限且无法自动压缩：" + image.name() + "]");
         } catch (IOException e) {
             throw new ModelClientException(ModelFailureKind.PERMANENT, "读取图片附件失败：" + image.name(), e);
-        }
-    }
-
-    private static byte[] compressLargeImage(byte[] rawBytes, int targetBytes) {
-        try {
-            BufferedImage source = ImageIO.read(new ByteArrayInputStream(rawBytes));
-            if (source == null || source.getWidth() <= 0 || source.getHeight() <= 0) {
-                return null;
-            }
-            byte[] best = null;
-            for (int i = 0; i < IMAGE_SCALE_DIMENSIONS.length; i++) {
-                int maxDim = IMAGE_SCALE_DIMENSIONS[i];
-                BufferedImage scaled = scaleToRgb(source, maxDim);
-                byte[] jpeg = encodeJpeg(scaled, IMAGE_JPEG_QUALITIES[i]);
-                if (jpeg != null) {
-                    if (best == null || jpeg.length < best.length) {
-                        best = jpeg;
-                    }
-                    if (jpeg.length <= targetBytes) {
-                        return jpeg;
-                    }
-                }
-            }
-            return best;
-        } catch (IOException | RuntimeException ignored) {
-            return null;
-        }
-    }
-
-    private static BufferedImage scaleToRgb(BufferedImage source, int maxDimension) {
-        int width = source.getWidth();
-        int height = source.getHeight();
-        double ratio = Math.min(1.0, (double)maxDimension / Math.max(width, height));
-        int targetWidth = Math.max(1, (int)Math.round(width * ratio));
-        int targetHeight = Math.max(1, (int)Math.round(height * ratio));
-        BufferedImage rgb = new BufferedImage(targetWidth, targetHeight, BufferedImage.TYPE_INT_RGB);
-        Graphics2D g = rgb.createGraphics();
-        try {
-            g.setColor(Color.WHITE);
-            g.fillRect(0, 0, targetWidth, targetHeight);
-            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-            g.drawImage(source, 0, 0, targetWidth, targetHeight, null);
-        } finally {
-            g.dispose();
-        }
-        return rgb;
-    }
-
-    private static byte[] encodeJpeg(BufferedImage image, float quality) throws IOException {
-        Iterator<ImageWriter> writers = ImageIO.getImageWritersByFormatName("jpeg");
-        if (!writers.hasNext()) {
-            return null;
-        }
-        ImageWriter writer = writers.next();
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        try (MemoryCacheImageOutputStream stream = new MemoryCacheImageOutputStream(out)) {
-            writer.setOutput(stream);
-            ImageWriteParam param = writer.getDefaultWriteParam();
-            if (param.canWriteCompressed()) {
-                param.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
-                param.setCompressionQuality(quality);
-            }
-            writer.write(null, new IIOImage(image, null, null), param);
-            stream.flush();
-            return out.toByteArray();
-        } finally {
-            writer.dispose();
         }
     }
 

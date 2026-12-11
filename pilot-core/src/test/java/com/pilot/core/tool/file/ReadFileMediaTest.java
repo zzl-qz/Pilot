@@ -149,4 +149,20 @@ class ReadFileMediaTest {
         assertEquals("1 | hello\n… 显示第 1 到第 1 行，文件共 1 行 …", result.text());
         assertTrue(result.images().isEmpty());
     }
+
+    @Test
+    void corruptedOrDisguisedImagesAreHandledSafely() throws IOException {
+        Path broken = workspace.resolve("broken.png");
+        Files.write(broken, new byte[] {(byte)0x89, 'P', 'N', 'G', 0, 1, 2});
+        ToolResult brokenResult = tool.executeResult(Map.of("path", "broken.png"));
+        assertTrue(brokenResult.text().startsWith("ERROR:"), brokenResult.text());
+        assertTrue(brokenResult.images().isEmpty());
+
+        Path misnamed = workspace.resolve("misnamed.png");
+        ImageIO.write(new BufferedImage(6, 6, BufferedImage.TYPE_INT_RGB), "jpeg", misnamed.toFile());
+        ToolResult fixedResult = tool.executeResult(Map.of("path", "misnamed.png"));
+        assertTrue(fixedResult.text().contains("image/jpeg"), fixedResult.text());
+        assertEquals(1, fixedResult.images().size());
+        assertEquals("image/jpeg", fixedResult.images().getFirst().mimeType());
+    }
 }

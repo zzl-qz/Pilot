@@ -346,7 +346,7 @@ class OpenAiCompatibleModelClientTest {
     @Test
     void sendsImageAttachmentAsMultimodalParts() throws IOException {
         Path image = Files.createTempFile("pilot-attach", ".png");
-        Files.write(image, new byte[] {(byte)0x89, 'P', 'N', 'G'});
+        writePng(image);
         AtomicReference<String> captured = new AtomicReference<String>();
         HttpServer server = startServer(captured, 200, """
             {"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"看到了"}}]}
@@ -376,7 +376,7 @@ class OpenAiCompatibleModelClientTest {
     @Test
     void preservesImagePositionBetweenText() throws IOException {
         Path image = Files.createTempFile("pilot-position", ".png");
-        Files.write(image, new byte[] {1, 2, 3});
+        writePng(image);
         try {
             Message message = Message.user("beforeafter",
                 List.of(new Attachment("image.png", "image/png", image.toString())), List.of(6));
@@ -931,7 +931,12 @@ class OpenAiCompatibleModelClientTest {
         Files.write(corruptHuge, new byte[2048]);
         var corruptAtt = new Attachment("corrupt.png", "image/png", corruptHuge.toString());
         ModelHttp.ContentPart degraded = ModelHttp.imagePart(corruptAtt, 512, 1024);
-        assertTrue(degraded instanceof ModelHttp.TextPart text && text.text().contains("超过单图大小上限"));
+        assertTrue(degraded instanceof ModelHttp.TextPart text && text.text().contains("无法解码"));
+    }
+
+    private static void writePng(Path target) throws IOException {
+        BufferedImage img = new BufferedImage(2, 2, BufferedImage.TYPE_INT_ARGB);
+        ImageIO.write(img, "png", target.toFile());
     }
 
     @Test

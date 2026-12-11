@@ -1,7 +1,9 @@
 package com.pilot.server.session;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Locale;
 import java.util.Map;
@@ -22,6 +24,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 import com.pilot.core.session.SessionService;
 import com.pilot.core.tool.office.DocumentRenderer;
+import com.pilot.core.util.ImageFiles;
 import com.pilot.kit.util.Checks;
 import com.pilot.server.attachment.AttachmentReferences;
 import com.pilot.server.session.lookup.SessionLookup;
@@ -47,10 +50,16 @@ public class SessionAttachmentController {
         } catch (IllegalArgumentException e) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "附件不存在");
         }
-        String lower = file.toLowerCase(Locale.ROOT);
-        MediaType type = lower.endsWith(".png") ? MediaType.IMAGE_PNG
-            : lower.endsWith(".jpg") || lower.endsWith(".jpeg") ? MediaType.IMAGE_JPEG : lower.endsWith(".gif")
-                ? MediaType.IMAGE_GIF : lower.endsWith(".webp") ? MediaType.parseMediaType("image/webp") : null;
+        MediaType type;
+        String sniffed = sniffImageMime(path);
+        if (sniffed != null) {
+            type = MediaType.parseMediaType(sniffed);
+        } else {
+            String lower = file.toLowerCase(Locale.ROOT);
+            type = lower.endsWith(".png") ? MediaType.IMAGE_PNG
+                : lower.endsWith(".jpg") || lower.endsWith(".jpeg") ? MediaType.IMAGE_JPEG : lower.endsWith(".gif")
+                    ? MediaType.IMAGE_GIF : lower.endsWith(".webp") ? MediaType.parseMediaType("image/webp") : null;
+        }
         ResponseEntity.BodyBuilder response = ResponseEntity.ok().header("X-Content-Type-Options", "nosniff")
             .header("Cache-Control", "private, max-age=86400");
         if (type != null) {
@@ -81,6 +90,14 @@ public class SessionAttachmentController {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, e.getMessage());
         } catch (IOException e) {
             throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "附件内容无法读取", e);
+        }
+    }
+
+    private static String sniffImageMime(Path path) {
+        try (InputStream in = Files.newInputStream(path)) {
+            return ImageFiles.sniffSupportedImageMime(in.readNBytes(16));
+        } catch (IOException ignored) {
+            return null;
         }
     }
 

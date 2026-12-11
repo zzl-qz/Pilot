@@ -15,6 +15,7 @@ import com.pilot.core.message.Attachment;
 import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.office.OfficeSupport;
 import com.pilot.core.util.FileNames;
+import com.pilot.core.util.ImageFiles;
 
 /**
  * {@code read_file} 的图片与 PDF 分支：图片原样交给模型，PDF 抽取文本，扫描件按页渲染成图片。
@@ -68,7 +69,12 @@ final class MediaFileReader {
         if (size == 0) {
             return ToolResult.text("ERROR: 图片文件为空: " + display);
         }
-        String mime = IMAGE_TYPES.get(FileNames.extension(file));
+        byte[] bytes = Files.readAllBytes(file);
+        ImageFiles.Inspection info = ImageFiles.inspect(bytes);
+        if (!info.valid()) {
+            return ToolResult.text("ERROR: 图片 " + display + " 数据已损坏、不完整或并非有效图片（" + info.reason() + "），无法作为图片读取。");
+        }
+        String mime = info.detectedMime();
         String text = "图片 " + display + "（" + mime + "，" + Math.max(1, size / 1024) + " KB）。"
             + "图片内容附在本批工具结果之后的消息里，请直接观察，不要再用 read_file 重复读取。";
         return ToolResult.withImages(text,

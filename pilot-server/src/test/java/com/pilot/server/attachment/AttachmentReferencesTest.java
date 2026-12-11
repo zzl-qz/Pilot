@@ -4,12 +4,17 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
 import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+
+import javax.imageio.ImageIO;
 
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
@@ -42,8 +47,11 @@ class AttachmentReferencesTest {
         String source = sessions.createSession("来源").id();
         String fork = sessions.createSession("分支").id();
         String unrelated = sessions.createSession("无关").id();
-        var prepared = attachments.prepare(source, "",
-            List.of(new AttachmentService.Inbound("notes.png", "image/png", "iVBORw==")));
+        BufferedImage png = new BufferedImage(2, 2, BufferedImage.TYPE_INT_RGB);
+        ByteArrayOutputStream pngOut = new ByteArrayOutputStream();
+        ImageIO.write(png, "png", pngOut);
+        var prepared = attachments.prepare(source, "", List.of(new AttachmentService.Inbound("notes.png", "image/png",
+            Base64.getEncoder().encodeToString(pngOut.toByteArray()))));
         Path saved;
         try (var files = Files.list(attachments.sessionDir(source))) {
             saved = files.findFirst().orElseThrow();
