@@ -13,6 +13,7 @@ import { ChangesStatusBanners, ChangesTotalsMeta, deriveChangesSummary, DiffMode
 import { DiffView } from './changes/DiffView.jsx';
 import { MultiFileDiffView, type QueuedDiffComment } from './changes/MultiFileDiffView.jsx';
 import { GitCommitBar, GitHistoryDrawer, GitToolsDrawer, useGitTools } from './changes/GitPanels.jsx';
+import { GitActionsBar, useBranchReview } from './changes/GitActionsBar.jsx';
 import { readReviewedSet, useChangesKeyboard, writeReviewedSet, type ReviewReport } from './changes/shared.jsx';
 import './inspector.css';
 import './universal-preview.css';
@@ -29,8 +30,10 @@ export function ChangesPanel() {
   const isGit = workspaceReport?.gitRepository !== false;
   const runId = reviewRunId || lastRunId;
   const scope = reviewRunId && reviewRunId !== lastRunId ? 'selected' : reviewRunId || !isGit ? 'run' : preferredScope;
+  const isBranchScope = scope === 'branch';
   const scoped = scope !== 'workspace';
-  const runActive = Boolean(runId && activeRunId === runId);
+  const runScoped = scoped && !isBranchScope;
+  const runActive = Boolean(!isBranchScope && runId && activeRunId === runId);
   const [runReview, setRunReview] = useState<{ runId: string; epoch: number; report?: ReviewReport; error?: string } | null>(null);
   const [refresh, setRefresh] = useState(0);
   const state = useStore((state) => state.changesState);
@@ -39,11 +42,16 @@ export function ChangesPanel() {
   const view = useStore((state) => state.ui.changeView);
   const sessionEpoch = useStore((state) => state.sessionEpoch);
   const workspace = useStore((state) => state.workspace);
+  const { branchMeta, branchReport, branchLoading, branchError } = useBranchReview(sessionId, isBranchScope, refresh);
   const currentReview = runReview?.runId === runId && runReview?.epoch === sessionEpoch && !runActive ? runReview : null;
-  const runReport = currentReview?.report;
-  const runError = currentReview?.error;
-  const report = scoped ? runReport ?? null : workspaceReport;
-  const loading = scoped ? Boolean(runId && !runActive && !currentReview) : state === 'loading';
+  const runReport = isBranchScope ? branchReport ?? undefined : currentReview?.report;
+  const runError = isBranchScope ? branchError || undefined : currentReview?.error;
+  let report: typeof branchReport | typeof workspaceReport = workspaceReport;
+  if (isBranchScope) report = branchReport;
+  else if (scoped) report = runReport ?? null;
+  let loading = state === 'loading';
+  if (isBranchScope) loading = branchLoading;
+  else if (scoped) loading = Boolean(runId && !runActive && !currentReview);
   const [showUntracked, setShowUntracked] = useState(() => {
     const initial = countChangeFiles(report);
     return initial.tracked === 0 && initial.untracked > 0;
@@ -103,9 +111,11 @@ export function ChangesPanel() {
   const empty = counts.total === 0;
   const restoring = state === 'restoring';
   const canUndo = !scoped && isGit && !empty && state !== 'error';
-  const { emptyMessage, totalSummary } = deriveChangesSummary({
-    scoped, runReport, runId, runActive, loading, runError, changesState: state
+  const derivedSummary = deriveChangesSummary({
+    scoped, runReport, runId: isBranchScope ? 'branch' : runId, runActive, loading, runError, changesState: state
   });
+  const emptyMessage = isBranchScope && !loading && !branchError ? '当前分支相对基线暂无已提交改动' : derivedSummary.emptyMessage;
+  const totalSummary = isBranchScope && !loading && !branchError ? '0 个文件' : derivedSummary.totalSummary;
 
   const trackedPaths = useMemo(() => tracked.map((file) => file.path), [tracked]);
   const untrackedPaths = useMemo(() => untracked.map((file) => file.path), [untracked]);
@@ -170,7 +180,7 @@ export function ChangesPanel() {
   }, [counts.tracked, counts.untracked, contextKey]);
 
   useEffect(() => {
-    if (!scoped || !runId || runActive) return;
+    if (!runScoped || !runId || runActive) return;
     let alive = true;
     setRunReview(null);
     api.runChanges(runId).then((data) => {
@@ -180,7 +190,7 @@ export function ChangesPanel() {
       if (alive) setRunReview({ runId, epoch: sessionEpoch, error: '读取本轮改动失败，请刷新重试。' });
     });
     return () => { alive = false; };
-  }, [scoped, runId, runActive, sessionEpoch, refresh]);
+  }, [runScoped, runId, runActive, sessionEpoch, refresh]);
 
   // 自动选中首个有实质差异的文件；若用户主动点击 × 关闭当前文件，记住意图直至切换会话/范围或手动打开其他文件
   useEffect(() => {
@@ -249,6 +259,20 @@ export function ChangesPanel() {
     setConfirm(null);
     useStore.getState().setUi({ changeView: null, reviewRunId: null });
   }, []);
+  const handleToggleBranchScope = useCallback(() => {
+    setPreferredScope((prev) => (prev === 'branch' ? 'workspace' : 'branch'));
+    setConfirm(null);
+    useStore.getState().setUi({ changeView: null, reviewRunId: null });
+  }, []);
+  const handleGitMutated = useCallback(() => {
+    useStore.getState().loadChanges();
+    setRefresh((value) => value + 1);
+    bumpHistory();
+    void loadGitTools();
+  }, [bumpHistory, loadGitTools]);
+  const branchSummary = branchMeta?.branch
+    ? `${branchMeta.branch} → ${branchMeta.baseRef || 'HEAD'} · ${branchMeta.commitCount} 提交`
+    : '';
 
   const primaryFiles = counts.tracked > 0 ? tracked : untracked;
   const reviewedCount = useMemo(() => primaryFiles.filter((file) => reviewedPaths.has(file.path)).length, [primaryFiles, reviewedPaths]);
@@ -270,7 +294,7 @@ export function ChangesPanel() {
     <div id="panel-changes" className={`panel${expanded ? ' is-expanded' : ''}`}>
       <div className="changes-bar">
         <ChangesTotalsMeta
-          scope={scope} isGit={isGit} lastRunId={lastRunId} empty={empty} loading={loading}
+          scope={isBranchScope ? 'workspace' : scope} isGit={isGit} lastRunId={lastRunId} empty={empty} loading={loading}
           totalSummary={totalSummary} counts={counts} reviewedCount={reviewedCount}
           trackedCount={tracked.length} totals={totals} onScopeChange={handleScopeChange}
         />
@@ -299,6 +323,10 @@ export function ChangesPanel() {
           />
         </div>
       </div>
+      <GitActionsBar
+        sessionId={sessionId} isGit={isGit} isBranchScope={isBranchScope} branchSummary={branchSummary}
+        running={running} onToggleBranchScope={handleToggleBranchScope} onGitMutated={handleGitMutated}
+      />
       <ChangesStatusBanners
         scoped={scoped} scope={scope} runReport={runReport} runError={runError} fileCount={files.length}
         gitError={gitError} gitFeedback={gitFeedback} restoring={restoring} changesState={state} empty={empty}

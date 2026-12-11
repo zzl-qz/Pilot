@@ -7,28 +7,40 @@ import {
   extractWorkspaceFolders,
   filterServerReferenceMentions,
   filterSmartContextMentions,
+  filterSymbolReferenceMentions,
+  isMentionSubPickerTrigger,
   isSmartContextMention,
+  parseMentionSubQuery,
   rankFileMatches,
   type SmartContextMention,
   type SmartMentionSnapshot
 } from '../../lib/mention.js';
 import { filterQuickCommands, expandQuickCommand, stripSlashCommandPrefix } from '../../lib/commands.js';
 import { ActionButton } from '../ui/ActionButton.js';
+import {
+  MentionSubPicker,
+  decorateSubPickerChip,
+  isSubPickerOption,
+  replaceAtTriggerWithText,
+  useMentionSubPicker,
+  type SubPickerOption,
+  type SubPickerState
+} from './MentionSubPicker.js';
 
-export type RefSuggestionItem = string | SmartContextMention;
+export type RefSuggestionItem = string | SmartContextMention | SubPickerOption;
 
 export interface ReferenceMenu {
   items: RefSuggestionItem[];
   message?: string;
   loading?: boolean;
   fileNotice?: string;
+  subPicker?: SubPickerState;
 }
 
 export type SuggestionItem = RefSuggestionItem | QuickCommand;
-
 export { isSmartContextMention };
 
-/** 组合 `@` 候选列表：命中的智能实时上下文与规则/历史引用排在工作区文件与目录之前。 */
+/** 组合 `@` 候选列表：命中的智能实时上下文与规则/历史/符号引用排在工作区文件与目录之前。 */
 export function buildRefSuggestionItems(
   query: string,
   files: readonly string[] | null | undefined,
@@ -37,13 +49,15 @@ export function buildRefSuggestionItems(
 ): RefSuggestionItem[] {
   const contexts = filterSmartContextMentions(query, snapshot);
   const serverRefs = filterServerReferenceMentions(query);
+  const hasFiles = Array.isArray(files) && files.length > 0;
+  const symbolRefs = filterSymbolReferenceMentions(query, hasFiles);
   const needle = String(query || '').trim().replace(/^@+/, '').toLowerCase();
   const folderCandidates = needle && (needle.startsWith('folder') || needle.includes('/'))
     ? rankFileMatches(extractWorkspaceFolders(files), needle.replace(/^folder:?/, ''), 4)
     : [];
   const rankedFiles = rankFileMatches(files, query, fileLimit).slice(0, fileLimit);
   const mergedPaths = Array.from(new Set([...folderCandidates, ...rankedFiles])).slice(0, fileLimit);
-  return [...contexts, ...serverRefs, ...mergedPaths];
+  return [...contexts, ...serverRefs, ...symbolRefs, ...mergedPaths];
 }
 
 const EMPTY_ITEMS: readonly SuggestionItem[] = [];
@@ -57,7 +71,7 @@ export interface UseComposerSuggestionsOptions {
 
 type SlashCategoryKey = 'mode' | 'skill' | 'command';
 
-export interface SlashCategoryMeta {
+interface SlashCategoryMeta {
   key: SlashCategoryKey;
   groupTitle: string;
   badge: string;
@@ -71,12 +85,12 @@ const SLASH_CATEGORIES: Readonly<Record<SlashCategoryKey, SlashCategoryMeta>> = 
 
 const SLASH_CATEGORY_ORDER: readonly SlashCategoryKey[] = ['mode', 'skill', 'command'];
 
-export interface SlashCommandGroup {
+interface SlashCommandGroup {
   meta: SlashCategoryMeta;
   entries: { command: QuickCommand; index: number }[];
 }
 
-export interface SlashCommandSelection {
+interface SlashCommandSelection {
   ordered: QuickCommand[];
   groups: SlashCommandGroup[];
   hiddenOnDemandCount: number;
@@ -86,26 +100,13 @@ export interface SlashCommandSelection {
 const slashHiddenCounts = new WeakMap<readonly SuggestionItem[], number>();
 const slashHiddenAdvancedModes = new WeakMap<readonly SuggestionItem[], string[]>();
 
-function commandDisplayName(command: QuickCommand): string {
-  return command.name.startsWith('/') ? command.name : '/' + command.name;
-}
-
-function isOnDemandSkill(command: QuickCommand): boolean {
-  return command.kind === 'skill' && command.eager === false;
-}
-
-function isAdvancedModeCommand(command: QuickCommand): boolean {
-  return command.kind === 'mode' && 'advanced' in command && command.advanced === true;
-}
+const commandDisplayName = (command: QuickCommand) => (command.name.startsWith('/') ? command.name : '/' + command.name);
+const isOnDemandSkill = (command: QuickCommand) => command.kind === 'skill' && command.eager === false;
+const isAdvancedModeCommand = (command: QuickCommand) => command.kind === 'mode' && 'advanced' in command && command.advanced === true;
 
 export function getSlashCommandCategory(command: QuickCommand): SlashCategoryMeta {
-  if (command.kind === 'skill' || ('skill' in command && Boolean(command.skill))) {
-    return SLASH_CATEGORIES.skill;
-  }
-  if (command.kind === 'mode') {
-    return SLASH_CATEGORIES.mode;
-  }
-  return SLASH_CATEGORIES.command;
+  if (command.kind === 'skill' || ('skill' in command && Boolean(command.skill))) return SLASH_CATEGORIES.skill;
+  return command.kind === 'mode' ? SLASH_CATEGORIES.mode : SLASH_CATEGORIES.command;
 }
 
 /** 按「模式 → 技能（常驻优先于按需） → 快捷」分桶并产出与键盘索引一致的扁平序列。 */
@@ -113,23 +114,14 @@ export function groupSlashCommands(commands: readonly QuickCommand[]): {
   ordered: QuickCommand[];
   groups: SlashCommandGroup[];
 } {
-  const buckets: Record<SlashCategoryKey, QuickCommand[]> = {
-    mode: [],
-    skill: [],
-    command: []
-  };
+  const buckets: Record<SlashCategoryKey, QuickCommand[]> = { mode: [], skill: [], command: [] };
   const onDemandSkills: QuickCommand[] = [];
   for (const command of commands) {
     const key = getSlashCommandCategory(command).key;
-    if (key === 'skill' && isOnDemandSkill(command)) {
-      onDemandSkills.push(command);
-    } else {
-      buckets[key].push(command);
-    }
+    if (key === 'skill' && isOnDemandSkill(command)) onDemandSkills.push(command);
+    else buckets[key].push(command);
   }
-  if (onDemandSkills.length) {
-    buckets.skill.push(...onDemandSkills);
-  }
+  if (onDemandSkills.length) buckets.skill.push(...onDemandSkills);
   const ordered: QuickCommand[] = [];
   const groups: SlashCommandGroup[] = [];
   for (const key of SLASH_CATEGORY_ORDER) {
@@ -145,29 +137,16 @@ export function groupSlashCommands(commands: readonly QuickCommand[]): {
   return { ordered, groups };
 }
 
-/**
- * 渐进式 `/` 菜单裁剪：
- * - 裸 `/`（空查询）仅展示高频核心模式、常驻技能和快捷指令，折叠低频高级编排模式与按需内置技能；
- * - 输入关键词后全量检索全部模式与已启用技能，常驻/项目/用户技能仍排在按需内置之前。
- */
-export function selectVisibleSlashCommands(
-  allCommands: readonly QuickCommand[],
-  query: string
-): SlashCommandSelection {
+/** 渐进式 `/` 菜单裁剪：裸 `/` 折叠低频高级编排与按需技能，有关键词时全量检索。 */
+export function selectVisibleSlashCommands(allCommands: readonly QuickCommand[], query: string): SlashCommandSelection {
   const needle = String(query || '').trim();
   if (!needle) {
     let hiddenOnDemandCount = 0;
     const hiddenAdvancedModes: string[] = [];
     const visible: QuickCommand[] = [];
     for (const command of allCommands || []) {
-      if (isOnDemandSkill(command)) {
-        hiddenOnDemandCount += 1;
-        continue;
-      }
-      if (isAdvancedModeCommand(command)) {
-        hiddenAdvancedModes.push(commandDisplayName(command));
-        continue;
-      }
+      if (isOnDemandSkill(command)) { hiddenOnDemandCount += 1; continue; }
+      if (isAdvancedModeCommand(command)) { hiddenAdvancedModes.push(commandDisplayName(command)); continue; }
       visible.push(command);
     }
     const { ordered, groups } = groupSlashCommands(visible);
@@ -175,18 +154,13 @@ export function selectVisibleSlashCommands(
     if (hiddenAdvancedModes.length > 0) slashHiddenAdvancedModes.set(ordered, hiddenAdvancedModes);
     return { ordered, groups, hiddenOnDemandCount, hiddenAdvancedModes };
   }
-  // 签名是 filterQuickCommands(query, commands)：参数写反会让命令菜单永远是空的
-  const matched = filterQuickCommands(needle, allCommands || []);
-  const { ordered, groups } = groupSlashCommands(matched);
+  const { ordered, groups } = groupSlashCommands(filterQuickCommands(needle, allCommands || []));
   return { ordered, groups, hiddenOnDemandCount: 0, hiddenAdvancedModes: [] };
 }
 
 /** 计算选中某条斜杠指令时插入输入框的文本。 */
 export function resolveSlashSelection(command: QuickCommand): string {
-  if (command.kind === 'skill' || ('skill' in command && Boolean(command.skill))) {
-    return `${commandDisplayName(command)} `;
-  }
-  if (command.keepPrefix) {
+  if (command.kind === 'skill' || ('skill' in command && Boolean(command.skill)) || command.keepPrefix) {
     return `${commandDisplayName(command)} `;
   }
   return expandQuickCommand(command, '');
@@ -194,27 +168,21 @@ export function resolveSlashSelection(command: QuickCommand): string {
 
 function commandDescription(command: QuickCommand): string {
   const raw = String(command.hint || '').trim();
-  if (command.kind === 'skill') {
-    return raw.replace(/（技能）$/, '').trim();
-  }
-  return raw;
+  return command.kind === 'skill' ? raw.replace(/（技能）$/, '').trim() : raw;
 }
 
 function suggestionAriaLabel(item: SuggestionItem): string {
   if (typeof item === 'string') return item;
-  if (isSmartContextMention(item)) {
-    return `${item.token} · ${item.label} · ${item.status}`;
-  }
+  if (isSubPickerOption(item)) return `${item.title} · ${item.status}`;
+  if (isSmartContextMention(item)) return `${item.token} · ${item.label} · ${item.status}`;
   const desc = commandDescription(item) || item.label;
   return desc ? `${commandDisplayName(item)} · ${desc}` : commandDisplayName(item);
 }
 
 function referenceEmptyText(refMenu: ReferenceMenu): string {
-  if (refMenu.loading) return '正在读取文件…';
-  return refMenu.message || '没有匹配的文件';
+  return refMenu.loading ? '正在读取文件…' : refMenu.message || '没有匹配的文件';
 }
 
-/** 复用 contenteditable mention 芯片节点：保持序列化为 `@id`，仅把展示徽标与名称升级为实时上下文样式。 */
 function decorateSmartContextChip(root: HTMLElement | null | undefined, item: SmartContextMention) {
   if (!root) return;
   const chips = root.querySelectorAll<HTMLElement>(`[data-chip="mention"][data-path="${item.id}"]:not([data-context])`);
@@ -224,17 +192,12 @@ function decorateSmartContextChip(root: HTMLElement | null | undefined, item: Sm
   chip.dataset.context = item.id;
   chip.title = `${item.token} · ${item.label}（${item.description}）`;
   const badge = chip.querySelector<HTMLElement>('.chip-badge');
-  if (badge) {
-    badge.className = 'chip-badge is-context';
-    badge.textContent = item.token;
-  }
+  if (badge) { badge.className = 'chip-badge is-context'; badge.textContent = item.token; }
   const name = chip.querySelector<HTMLElement>('.chip-name');
   if (name) name.textContent = item.label;
 }
 
-/**
- * 管理输入区 `@` 实时上下文/文件引用与 `/` 快捷指令候选菜单的数据拉取、过滤与键盘导航。
- */
+/** 管理输入区 `@` 上下文/子选择器/文件引用与 `/` 快捷指令的数据拉取、过滤与键盘导航。 */
 export function useComposerSuggestions({
   inputRef,
   sessionId,
@@ -242,21 +205,36 @@ export function useComposerSuggestions({
   workspace
 }: UseComposerSuggestionsOptions) {
   const referenceRequest = useRef(0);
-  const [refMenu, setRefMenu] = useState<ReferenceMenu | null>(null);
+  const [baseRefMenu, setBaseRefMenu] = useState<ReferenceMenu | null>(null);
   const [slashMenu, setSlashMenu] = useState<{ items: QuickCommand[]; query: string; hiddenOnDemandCount: number } | null>(null);
   const [menuIndex, setMenuIndex] = useState(0);
+  const subPicker = useMentionSubPicker();
 
   async function openRefMenu(query: string) {
+    const subQuery = parseMentionSubQuery(query);
+    if (subQuery) {
+      referenceRequest.current += 1;
+      setBaseRefMenu(null);
+      setSlashMenu(null);
+      setMenuIndex(0);
+      subPicker.open(subQuery.kind, subQuery.query);
+      return;
+    }
+    subPicker.clear();
     const state = useStore.getState();
     const owner = state.sessionId;
     const activeWorkspace = state.workspace || state.draftSession?.workspace;
     const key = owner || activeWorkspace ? `${owner || 'draft'}:${activeWorkspace || ''}` : '';
     const request = ++referenceRequest.current;
-    const contextItems = filterSmartContextMentions(query, state);
+    const contextItems = [
+      ...filterSmartContextMentions(query, state),
+      ...filterServerReferenceMentions(query),
+      ...filterSymbolReferenceMentions(query, false)
+    ];
     setSlashMenu(null);
     setMenuIndex(0);
     if (!key) {
-      setRefMenu(
+      setBaseRefMenu(
         contextItems.length
           ? { items: contextItems, fileNotice: '先选择工作区，再引用文件' }
           : { items: [], message: '先选择工作区，再引用文件' }
@@ -266,10 +244,10 @@ export function useComposerSuggestions({
     const cachedFiles = state.fileIndex.key === key ? state.fileIndex.items : null;
     if (cachedFiles) {
       const merged = buildRefSuggestionItems(query, cachedFiles, state);
-      setRefMenu(merged.length ? { items: merged } : { items: [], message: '没有匹配的文件' });
+      setBaseRefMenu(merged.length ? { items: merged } : { items: [], message: '没有匹配的文件' });
       return;
     }
-    setRefMenu({
+    setBaseRefMenu({
       items: contextItems,
       loading: true,
       ...(contextItems.length ? { fileNotice: '正在读取文件…' } : {})
@@ -280,13 +258,13 @@ export function useComposerSuggestions({
       if (request !== referenceRequest.current) return;
       useStore.setState({ fileIndex: { items, key, sessionId: owner, loading: false } });
       const merged = buildRefSuggestionItems(query, items, useStore.getState());
-      setRefMenu(merged.length ? { items: merged } : { items: [], message: '没有匹配的文件' });
+      setBaseRefMenu(merged.length ? { items: merged } : { items: [], message: '没有匹配的文件' });
     } catch {
       if (request !== referenceRequest.current) return;
-      const fallbackContexts = filterSmartContextMentions(query, useStore.getState());
-      setRefMenu(
-        fallbackContexts.length
-          ? { items: fallbackContexts, fileNotice: '读取文件失败，可继续选择实时上下文或重新输入 @ 重试' }
+      const fallback = buildRefSuggestionItems(query, [], useStore.getState());
+      setBaseRefMenu(
+        fallback.length
+          ? { items: fallback, fileNotice: '读取文件失败，可继续选择实时上下文或重新输入 @ 重试' }
           : { items: [], message: '读取文件失败，请重新输入 @ 重试' }
       );
     }
@@ -294,11 +272,10 @@ export function useComposerSuggestions({
 
   function openSlashMenu(query = '') {
     referenceRequest.current += 1;
+    subPicker.clear();
     const selection = selectVisibleSlashCommands(useStore.getState().quickCommands || [], query);
-    if (selection.hiddenOnDemandCount > 0) {
-      slashHiddenCounts.set(selection.ordered, selection.hiddenOnDemandCount);
-    }
-    setRefMenu(null);
+    if (selection.hiddenOnDemandCount > 0) slashHiddenCounts.set(selection.ordered, selection.hiddenOnDemandCount);
+    setBaseRefMenu(null);
     setSlashMenu(
       selection.ordered.length || selection.hiddenOnDemandCount > 0
         ? { items: selection.ordered, query, hiddenOnDemandCount: selection.hiddenOnDemandCount }
@@ -312,21 +289,28 @@ export function useComposerSuggestions({
     const textBefore = inputRef.current?.textBeforeCaret?.() || '';
     referenceRequest.current += 1;
     const atMatch = textBefore.match(/(^|\s)@([^\s@\uFFFC]*)$/);
-    if (atMatch) {
-      void openRefMenu(atMatch[2]);
-      return;
-    }
+    if (atMatch) { void openRefMenu(atMatch[2]); return; }
     const slashMatch = textBefore.match(/(^|\s)\/([^\s/\uFFFC]*)$/);
-    if (slashMatch) {
-      openSlashMenu(slashMatch[2]);
-      return;
-    }
-    setRefMenu(null);
+    if (slashMatch) { openSlashMenu(slashMatch[2]); return; }
+    subPicker.clear();
+    setBaseRefMenu(null);
     setSlashMenu(null);
   }
 
   function pickRef(item: RefSuggestionItem) {
     const input = inputRef.current;
+    if (isSubPickerOption(item)) {
+      input?.insertMention(item.insertValue);
+      decorateSubPickerChip(input?.root, item);
+      input?.focus();
+      clearSuggestions();
+      return;
+    }
+    if (isSmartContextMention(item) && isMentionSubPickerTrigger(item.id)) {
+      replaceAtTriggerWithText(input, `@${item.id}:`);
+      void openRefMenu(`${item.id}:`);
+      return;
+    }
     if (isSmartContextMention(item)) {
       input?.insertMention(item.id);
       decorateSmartContextChip(input?.root, item);
@@ -334,8 +318,7 @@ export function useComposerSuggestions({
       input?.insertMention(item);
     }
     input?.focus();
-    referenceRequest.current += 1;
-    setRefMenu(null);
+    clearSuggestions();
   }
 
   function pickSlash(command: QuickCommand) {
@@ -343,13 +326,11 @@ export function useComposerSuggestions({
     const input = inputRef.current;
     if (expansion && input) {
       if (!input.replaceCommand(expansion)) {
-        // 通过 `/` 按钮在已有斜杠命令草稿上打开菜单时，替换首段斜杠命令并保留 @mention 节点
         const root = input.root;
         if (root?.querySelector('[data-chip="mention"]')) {
           const first = root.firstChild;
           if (first && first.nodeType === 3) {
-            const value = first.nodeValue || '';
-            const rest = stripSlashCommandPrefix(value).trimStart();
+            const rest = stripSlashCommandPrefix(first.nodeValue || '').trimStart();
             first.nodeValue = rest ? `${expansion.trimEnd()} ${rest}` : expansion;
           } else {
             root.insertBefore(root.ownerDocument.createTextNode(expansion), first);
@@ -369,7 +350,8 @@ export function useComposerSuggestions({
 
   function clearSuggestions() {
     referenceRequest.current += 1;
-    setRefMenu(null);
+    subPicker.clear();
+    setBaseRefMenu(null);
     setSlashMenu(null);
   }
 
@@ -377,8 +359,15 @@ export function useComposerSuggestions({
     clearSuggestions();
   }, [sessionId, sessionEpoch, workspace]);
 
+  const refMenu: ReferenceMenu | null = subPicker.state
+    ? { items: subPicker.state.items, loading: subPicker.state.loading, subPicker: subPicker.state }
+    : baseRefMenu;
   const items: readonly SuggestionItem[] = refMenu?.items || slashMenu?.items || EMPTY_ITEMS;
   const open = Boolean(refMenu || slashMenu);
+
+  useEffect(() => {
+    if (menuIndex >= items.length && items.length > 0) setMenuIndex(0);
+  }, [items.length, menuIndex]);
 
   function handleKeyDown(event: React.KeyboardEvent<HTMLDivElement>): boolean {
     if (!open) return false;
@@ -388,7 +377,7 @@ export function useComposerSuggestions({
       clearSuggestions();
       return true;
     }
-    if (refMenu?.loading && event.key === 'Enter' && !event.shiftKey) {
+    if (refMenu?.loading && !items.length && event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
       return true;
     }
@@ -401,7 +390,7 @@ export function useComposerSuggestions({
     if ((event.key === 'Enter' || event.key === 'Tab') && !event.shiftKey && items.length) {
       event.preventDefault();
       const item = items[Math.min(menuIndex, items.length - 1)];
-      if (typeof item === 'string' || isSmartContextMention(item)) pickRef(item);
+      if (typeof item === 'string' || isSmartContextMention(item) || isSubPickerOption(item)) pickRef(item);
       else pickSlash(item);
       return true;
     }
@@ -409,54 +398,29 @@ export function useComposerSuggestions({
   }
 
   return {
-    open,
-    slashOpen: Boolean(slashMenu),
-    refMenu,
-    items,
+    open, slashOpen: Boolean(slashMenu), refMenu, items,
     hiddenOnDemandCount: slashMenu?.hiddenOnDemandCount ?? 0,
-    menuIndex,
-    setMenuIndex,
-    openSlashMenu,
-    onInput,
-    clearSuggestions,
-    handleKeyDown,
-    pickRef,
-    pickSlash
+    menuIndex, setMenuIndex, openSlashMenu, onInput, clearSuggestions, handleKeyDown, pickRef, pickSlash
   };
 }
 
 export interface ComposerSuggestionsProps {
-  open: boolean;
-  refMenu: ReferenceMenu | null;
-  items: readonly SuggestionItem[];
-  hiddenOnDemandCount?: number;
-  menuIndex: number;
-  onHoverIndex: (index: number) => void;
-  onPickRef: (item: RefSuggestionItem) => void;
+  open: boolean; refMenu: ReferenceMenu | null; items: readonly SuggestionItem[];
+  hiddenOnDemandCount?: number; menuIndex: number;
+  onHoverIndex: (index: number) => void; onPickRef: (item: RefSuggestionItem) => void;
   onPickSlash: (command: QuickCommand) => void;
 }
 
 export function ComposerSuggestions({
-  open,
-  refMenu,
-  items,
-  hiddenOnDemandCount,
-  menuIndex,
-  onHoverIndex,
-  onPickRef,
-  onPickSlash
+  open, refMenu, items, hiddenOnDemandCount, menuIndex, onHoverIndex, onPickRef, onPickSlash
 }: ComposerSuggestionsProps) {
   const menuRef = useRef<HTMLDivElement>(null);
 
-  /* 方向键只滚动候选列表，保持消息区和输入框的位置。 */
   useEffect(() => {
     if (!open) return;
     const menu = menuRef.current;
     if (!menu) return;
-    if (menuIndex === 0) {
-      menu.scrollTop = 0;
-      return;
-    }
+    if (menuIndex === 0) { menu.scrollTop = 0; return; }
     const item = menu.querySelector('[aria-selected="true"]');
     if (!item) return;
     const bounds = menu.getBoundingClientRect();
@@ -466,6 +430,15 @@ export function ComposerSuggestions({
   }, [menuIndex, open, refMenu, items]);
 
   if (!open) return null;
+
+  if (refMenu?.subPicker) {
+    return (
+      <MentionSubPicker
+        state={refMenu.subPicker} menuIndex={menuIndex} menuRef={menuRef}
+        onHoverIndex={onHoverIndex} onPick={onPickRef}
+      />
+    );
+  }
 
   if (refMenu && !refMenu.items.length) {
     return (
@@ -479,27 +452,16 @@ export function ComposerSuggestions({
     const contextEntries: { item: SmartContextMention; index: number }[] = [];
     const fileEntries: { path: string; index: number }[] = [];
     items.forEach((item, index) => {
-      if (isSmartContextMention(item)) {
-        contextEntries.push({ item, index });
-      } else if (typeof item === 'string') {
-        fileEntries.push({ path: item, index });
-      }
+      if (isSmartContextMention(item)) contextEntries.push({ item, index });
+      else if (typeof item === 'string') fileEntries.push({ path: item, index });
     });
     const showGroups = contextEntries.length > 0;
     const renderFileOption = (path: string, index: number) => (
       <ActionButton
-        key={path}
-        id={'composer-option-' + index}
-        label={suggestionAriaLabel(path)}
-        className="ref-item"
-        size="sm"
-        variant="ghost"
-        width="100%"
-        role="option"
-        aria-selected={index === menuIndex}
-        tabIndex={-1}
-        onMouseDown={(event) => event.preventDefault()}
-        onMouseEnter={() => onHoverIndex(index)}
+        key={path} id={'composer-option-' + index} label={suggestionAriaLabel(path)}
+        className="ref-item" size="sm" variant="ghost" width="100%" role="option"
+        aria-selected={index === menuIndex} tabIndex={-1}
+        onMouseDown={(event) => event.preventDefault()} onMouseEnter={() => onHoverIndex(index)}
         onClick={() => onPickRef(path)}
       >
         <span className="composer-option-label">{path}</span>
@@ -507,35 +469,17 @@ export function ComposerSuggestions({
     );
 
     return (
-      <div
-        className={`composer-suggestions composer-flyout${showGroups ? ' is-ref-grouped' : ''}`}
-        onMouseDown={(event) => event.preventDefault()}
-      >
-        <div
-          id="composer-suggestions"
-          role="listbox"
-          aria-label={showGroups ? '实时上下文与文件引用' : '文件引用'}
-          ref={menuRef}
-        >
+      <div className={`composer-suggestions composer-flyout${showGroups ? ' is-ref-grouped' : ''}`} onMouseDown={(event) => event.preventDefault()}>
+        <div id="composer-suggestions" role="listbox" aria-label={showGroups ? '实时上下文与文件引用' : '文件引用'} ref={menuRef}>
           {contextEntries.length > 0 && (
             <div className="composer-suggestions-group" role="group" aria-labelledby="composer-suggestions-group-context">
-              <div id="composer-suggestions-group-context" className="composer-suggestions-group-label" aria-hidden="true">
-                实时上下文
-              </div>
+              <div id="composer-suggestions-group-context" className="composer-suggestions-group-label" aria-hidden="true">实时上下文</div>
               {contextEntries.map(({ item, index }) => (
                 <ActionButton
-                  key={item.token}
-                  id={'composer-option-' + index}
-                  label={suggestionAriaLabel(item)}
+                  key={item.token} id={'composer-option-' + index} label={suggestionAriaLabel(item)}
                   className={`ref-item is-context${item.active ? ' is-live' : ' is-empty'}`}
-                  size="sm"
-                  variant="ghost"
-                  width="100%"
-                  role="option"
-                  aria-selected={index === menuIndex}
-                  tabIndex={-1}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onMouseEnter={() => onHoverIndex(index)}
+                  size="sm" variant="ghost" width="100%" role="option" aria-selected={index === menuIndex} tabIndex={-1}
+                  onMouseDown={(event) => event.preventDefault()} onMouseEnter={() => onHoverIndex(index)}
                   onClick={() => onPickRef(item)}
                 >
                   <span className="composer-context-option">
@@ -550,29 +494,21 @@ export function ComposerSuggestions({
               ))}
             </div>
           )}
-          {fileEntries.length > 0 && (
-            showGroups ? (
-              <div className="composer-suggestions-group" role="group" aria-labelledby="composer-suggestions-group-files">
-                <div id="composer-suggestions-group-files" className="composer-suggestions-group-label" aria-hidden="true">
-                  工作区文件
-                </div>
-                {fileEntries.map(({ path, index }) => renderFileOption(path, index))}
-              </div>
-            ) : (
-              fileEntries.map(({ path, index }) => renderFileOption(path, index))
-            )
-          )}
+          {fileEntries.length > 0 && (showGroups ? (
+            <div className="composer-suggestions-group" role="group" aria-labelledby="composer-suggestions-group-files">
+              <div id="composer-suggestions-group-files" className="composer-suggestions-group-label" aria-hidden="true">工作区文件</div>
+              {fileEntries.map(({ path, index }) => renderFileOption(path, index))}
+            </div>
+          ) : fileEntries.map(({ path, index }) => renderFileOption(path, index)))}
         </div>
-        {refMenu.fileNotice && (
-          <div className="composer-ref-footer" role="status">
-            {refMenu.fileNotice}
-          </div>
-        )}
+        {refMenu.fileNotice && <div className="composer-ref-footer" role="status">{refMenu.fileNotice}</div>}
       </div>
     );
   }
 
-  const slashItems = items.filter((item): item is QuickCommand => typeof item !== 'string' && !isSmartContextMention(item));
+  const slashItems = items.filter((item): item is QuickCommand =>
+    typeof item !== 'string' && !isSmartContextMention(item) && !isSubPickerOption(item)
+  );
   const groups = groupSlashCommands(slashItems).groups;
   const foldedOnDemandCount = hiddenOnDemandCount ?? slashHiddenCounts.get(items) ?? 0;
   const foldedAdvancedModes = slashHiddenAdvancedModes.get(items) ?? [];
@@ -587,26 +523,16 @@ export function ComposerSuggestions({
           const groupLabelId = `composer-suggestions-group-${group.meta.key}`;
           return (
             <div key={group.meta.key} className="composer-suggestions-group" role="group" aria-labelledby={groupLabelId}>
-              <div id={groupLabelId} className="composer-suggestions-group-label" aria-hidden="true">
-                {group.meta.groupTitle}
-              </div>
+              <div id={groupLabelId} className="composer-suggestions-group-label" aria-hidden="true">{group.meta.groupTitle}</div>
               {group.entries.map(({ command, index }) => {
                 const desc = commandDescription(command);
                 const onDemand = isOnDemandSkill(command);
                 return (
                   <ActionButton
-                    key={command.name}
-                    id={'composer-option-' + index}
-                    label={suggestionAriaLabel(command)}
-                    className="ref-item is-slash"
-                    size="sm"
-                    variant="ghost"
-                    width="100%"
-                    role="option"
-                    aria-selected={index === menuIndex}
-                    tabIndex={-1}
-                    onMouseDown={(event) => event.preventDefault()}
-                    onMouseEnter={() => onHoverIndex(index)}
+                    key={command.name} id={'composer-option-' + index} label={suggestionAriaLabel(command)}
+                    className="ref-item is-slash" size="sm" variant="ghost" width="100%" role="option"
+                    aria-selected={index === menuIndex} tabIndex={-1}
+                    onMouseDown={(event) => event.preventDefault()} onMouseEnter={() => onHoverIndex(index)}
                     onClick={() => onPickSlash(command)}
                   >
                     <span className="composer-slash-option">
@@ -615,15 +541,12 @@ export function ComposerSuggestions({
                         <span className={`composer-slash-tag is-${group.meta.key}${onDemand ? ' is-ondemand' : ''}`}>
                           {onDemand ? '按需' : group.meta.badge}
                         </span>
-                        {command.argumentHint && (
-                          <span className="composer-slash-args">{command.argumentHint}</span>
-                        )}
+                        {command.argumentHint && <span className="composer-slash-args">{command.argumentHint}</span>}
                       </span>
                       {(command.label || desc) && (
                         <span className="composer-slash-desc">
                           {command.label && <strong className="composer-slash-title">{command.label}</strong>}
-                          {command.label && desc ? ' · ' : ''}
-                          {desc}
+                          {command.label && desc ? ' · ' : ''}{desc}
                         </span>
                       )}
                     </span>

@@ -7,22 +7,68 @@ import {
 } from '@astryxdesign/core/CommandPalette';
 import type { SearchSource, SearchableItem } from '@astryxdesign/core/Typeahead';
 import { Kbd } from '@astryxdesign/core/Kbd';
+import type { MessageLibraryHit, MessageLibraryPage } from '../types/server.js';
+import { apiJson } from '../api.js';
 import { useStore } from '../store.js';
 import { buildPaletteEntries, type PaletteEntry } from '../lib/commands.js';
 import { isShortcutModifier, restoreFocus } from '../lib/interaction.js';
 
-interface PaletteSearchItem extends SearchableItem<{ group: string; entry: PaletteEntry }> {
+const MESSAGE_SEARCH_DEBOUNCE_MS = 180;
+const MESSAGE_SEARCH_LIMIT = 12;
+
+interface PaletteRenderEntry {
   id: string;
+  group: string;
   label: string;
-  auxiliaryData: { group: string; entry: PaletteEntry };
+  description?: string;
+  badge?: string;
+  shortcutKeys?: string;
 }
 
-function toSearchItems(entries: readonly PaletteEntry[]): PaletteSearchItem[] {
+interface PaletteSearchItem extends SearchableItem<{ group: string; entry: PaletteRenderEntry }> {
+  id: string;
+  label: string;
+  auxiliaryData: { group: string; entry: PaletteRenderEntry };
+}
+
+function toSearchItems(entries: readonly PaletteRenderEntry[]): PaletteSearchItem[] {
   return entries.map((entry) => ({
     id: entry.id,
     label: entry.label,
     auxiliaryData: { group: entry.group, entry }
   }));
+}
+
+function formatMessageSnippet(text: string, maxLength = 108): string {
+  const singleLine = String(text || '').replace(/\s+/g, ' ').trim();
+  if (singleLine.length <= maxLength) return singleLine;
+  return `${singleLine.slice(0, Math.max(1, maxLength - 1))}…`;
+}
+
+function formatMessageRoleBadge(hit: MessageLibraryHit): string {
+  let roleLabel = '会话';
+  if (hit.role === 'assistant') roleLabel = '助手';
+  else if (hit.role === 'user') roleLabel = '你';
+  return hit.sequence > 0 ? `${roleLabel} · #${hit.sequence}` : roleLabel;
+}
+
+function toMessageHitItem(hit: MessageLibraryHit): { id: string; item: PaletteSearchItem } {
+  const id = `msg:${hit.sessionId}:${hit.sequence}:${hit.blockId || hit.anchor}`;
+  const entry: PaletteRenderEntry = {
+    id,
+    group: '历史对话正文',
+    label: hit.title || '未命名对话',
+    description: formatMessageSnippet(hit.text),
+    badge: formatMessageRoleBadge(hit)
+  };
+  return {
+    id,
+    item: {
+      id,
+      label: entry.label,
+      auxiliaryData: { group: entry.group, entry }
+    }
+  };
 }
 
 /**
@@ -47,7 +93,7 @@ function PaletteInput() {
     <CommandPaletteInput
       id="palette-input"
       label="搜索命令或对话"
-      placeholder="搜索会话、切换 Plan/Act 或权限、打开审阅面板与设置…"
+      placeholder="搜索会话、历史对话正文、切换 Plan/Act 或权限、打开审阅面板与设置…"
       onKeyDown={(event) => {
         if (event.nativeEvent.isComposing || event.keyCode === 229) return;
         if (event.key === 'Enter' && ctx && ctx.highlightedIndex < 0) {
@@ -73,7 +119,23 @@ export function CommandPaletteModal({ onRunCommand }: { onRunCommand: (action: s
   const inspectorTab = useStore((state) => state.ui.inspectorTab);
 
   const entryMapRef = useRef(new Map<string, PaletteEntry>());
+  const messageHitMapRef = useRef(new Map<string, MessageLibraryHit>());
+  const requestSeqRef = useRef(0);
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const abortRef = useRef<AbortController | null>(null);
   const sideChatIds = useMemo(() => new Set((sideChatItems || []).map((item) => item.id)), [sideChatItems]);
+
+  const cancelAsyncSearch = useCallback(() => {
+    requestSeqRef.current += 1;
+    clearTimeout(debounceTimerRef.current);
+    debounceTimerRef.current = undefined;
+    abortRef.current?.abort();
+    abortRef.current = null;
+  }, []);
+
+  useEffect(() => () => {
+    cancelAsyncSearch();
+  }, [cancelAsyncSearch]);
 
   const snapshot = useMemo(() => ({
     sessions,
@@ -86,7 +148,7 @@ export function CommandPaletteModal({ onRunCommand }: { onRunCommand: (action: s
   }), [sessions, sideChatIds, currentSessionId, executionMode, permissionMode, inspectorOpen, inspectorTab]);
 
   const searchSource = useMemo<SearchSource<PaletteSearchItem>>(() => {
-    const queryItems = (query: string) => {
+    const queryLocalItems = (query: string) => {
       const entries = buildPaletteEntries(query, snapshot);
       const map = new Map<string, PaletteEntry>();
       for (const entry of entries) map.set(entry.id, entry);
@@ -94,10 +156,63 @@ export function CommandPaletteModal({ onRunCommand }: { onRunCommand: (action: s
       return toSearchItems(entries);
     };
     return {
-      bootstrap: () => queryItems(''),
-      search: (query) => queryItems(query)
+      cancel: cancelAsyncSearch,
+      bootstrap: () => {
+        cancelAsyncSearch();
+        messageHitMapRef.current = new Map();
+        return queryLocalItems('');
+      },
+      search: (query: string) => {
+        const localItems = queryLocalItems(query);
+        const trimmed = String(query || '').trim();
+        cancelAsyncSearch();
+        if (trimmed.length < 2) {
+          messageHitMapRef.current = new Map();
+          return localItems;
+        }
+        const seq = requestSeqRef.current;
+        const controller = new AbortController();
+        abortRef.current = controller;
+        return new Promise<PaletteSearchItem[]>((resolve) => {
+          const finishWithLocal = () => resolve(localItems);
+          controller.signal.addEventListener('abort', finishWithLocal, { once: true });
+          debounceTimerRef.current = setTimeout(() => {
+            debounceTimerRef.current = undefined;
+            if (seq !== requestSeqRef.current || controller.signal.aborted) {
+              finishWithLocal();
+              return;
+            }
+            const params = new URLSearchParams({
+              q: trimmed,
+              sessionId: '',
+              saved: 'false',
+              offset: '0'
+            });
+            apiJson<MessageLibraryPage>('/api/library/search?' + params, { signal: controller.signal })
+              .then((page) => {
+                if (seq !== requestSeqRef.current || controller.signal.aborted) {
+                  finishWithLocal();
+                  return;
+                }
+                const hits = Array.isArray(page?.items) ? page.items.slice(0, MESSAGE_SEARCH_LIMIT) : [];
+                const hitMap = new Map<string, MessageLibraryHit>();
+                const messageItems: PaletteSearchItem[] = [];
+                for (const hit of hits) {
+                  const built = toMessageHitItem(hit);
+                  hitMap.set(built.id, hit);
+                  messageItems.push(built.item);
+                }
+                messageHitMapRef.current = hitMap;
+                resolve([...localItems, ...messageItems]);
+              })
+              .catch(() => {
+                finishWithLocal();
+              });
+          }, MESSAGE_SEARCH_DEBOUNCE_MS);
+        });
+      }
     };
-  }, [snapshot]);
+  }, [snapshot, cancelAsyncSearch]);
 
   const close = useCallback(() => {
     useStore.getState().setUi({ paletteOpen: false });
@@ -117,6 +232,27 @@ export function CommandPaletteModal({ onRunCommand }: { onRunCommand: (action: s
   }, []);
 
   const execute = useCallback((id: string) => {
+    const hit = messageHitMapRef.current.get(id);
+    if (hit) {
+      const state = useStore.getState();
+      state.setUi({ paletteOpen: false });
+      void (async () => {
+        const activated = hit.sessionId === state.sessionId ? true : await state.activate(hit.sessionId);
+        if (activated === false) return;
+        const targetSequence = hit.blockId ? hit.sequence : hit.anchor;
+        if (targetSequence > 0) {
+          useStore.getState().setUi({
+            navigationTarget: {
+              sessionId: hit.sessionId,
+              sequence: targetSequence,
+              blockId: hit.blockId ?? null,
+              around: true
+            }
+          });
+        }
+      })();
+      return;
+    }
     const entry = entryMapRef.current.get(id);
     if (!entry) return;
     const state = useStore.getState();

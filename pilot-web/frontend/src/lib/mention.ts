@@ -3,7 +3,8 @@ import { commandStatusLabel, commandTaskTone, stripAnsi } from './command-tasks.
 import { normalizePath } from './diff.js';
 
 export type SmartContextId = 'diff' | 'errors' | 'browser' | 'plan';
-type ReferenceContextId = SmartContextId | 'rules' | 'history';
+export type MentionSubPickerKind = 'rules' | 'history' | 'symbol';
+type ReferenceContextId = SmartContextId | MentionSubPickerKind;
 
 export interface SmartContextChangeFile {
   path: string;
@@ -112,6 +113,16 @@ export const SERVER_REFERENCE_SPECS: readonly SmartContextSpec[] = [
     keywords: ['history', 'session', 'past', 'chat', '历史', '对话', '会话']
   }
 ];
+
+const SYMBOL_REFERENCE_SPEC: SmartContextSpec = {
+  id: 'symbol',
+  token: '@symbol',
+  label: '代码符号',
+  description: '检索工作区类、接口、函数与方法定义（支持 @symbol:名称）',
+  keywords: ['symbol', 'sym', 'class', 'interface', 'func', 'function', 'method', '符号', '函数', '类', '方法']
+};
+
+const SUB_PICKER_QUERY_PATTERN = /^(rules|history|symbol):(.*)$/i;
 
 const DEFAULT_FALLBACK_IDS: ReadonlySet<ReferenceContextId> = new Set(['diff', 'errors']);
 const SMART_TOKEN_PATTERN = /@(diff|errors|browser|plan)(?![A-Za-z0-9_/@\\-]|\.[A-Za-z0-9_])/gi;
@@ -371,6 +382,35 @@ export function filterServerReferenceMentions(query: unknown): SmartContextMenti
   });
   scored.sort((a, b) => a.score - b.score || a.order - b.order);
   return scored.map((entry) => entry.item);
+}
+
+/** 解析 `@rules:` / `@history:` / `@symbol:` 子选择器触发前缀及后续过滤词。 */
+export function parseMentionSubQuery(rawQuery: unknown): { kind: MentionSubPickerKind; query: string } | null {
+  const cleaned = String(rawQuery || '').replace(/^@+/, '');
+  const match = SUB_PICKER_QUERY_PATTERN.exec(cleaned);
+  if (!match) return null;
+  return {
+    kind: match[1].toLowerCase() as MentionSubPickerKind,
+    query: match[2]
+  };
+}
+
+/** 判断智能上下文令牌是否应展开为异步子选择器（插入 `@kind:` 而不直接关闭菜单）。 */
+export function isMentionSubPickerTrigger(id: string): id is MentionSubPickerKind {
+  return id === 'rules' || id === 'history' || id === 'symbol';
+}
+
+/** 过滤 `@symbol` 工作区代码符号引用项；无工作区文件且裸 `@` 时不额外插入以保持既有契约。 */
+export function filterSymbolReferenceMentions(query: unknown, includeOnEmpty: boolean): SmartContextMention[] {
+  const needle = String(query || '').trim().replace(/^@+/, '').toLowerCase();
+  const item: SmartContextMention = {
+    ...SYMBOL_REFERENCE_SPEC,
+    kind: 'context',
+    active: true,
+    status: '工作区索引'
+  };
+  if (!needle) return includeOnEmpty ? [item] : [];
+  return matchSmartContextScore(item, needle) !== null ? [item] : [];
 }
 
 /** 从工作区文件索引提取目录候选（以 `/` 结尾），便于 `@folder/` 直接引用整个目录。 */
