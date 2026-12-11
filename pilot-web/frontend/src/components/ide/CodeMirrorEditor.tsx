@@ -16,7 +16,12 @@ import { Icon } from '../Icon.js';
 import { buildPreviewPairPrompt, extractSelectedCodeSnippet, formatLineSelectionLabel, formatPathLineReference } from '../inspector/preview-pair.js';
 import { ActionButton, EmptyState, IconActionButton, StatusPill } from '../ui/index.js';
 import { IdeFileIcon, IdeIcon } from './IdeIcons.js';
+import { IdeBreakpointPopover, IdeGutterRunPopover, type BreakpointPopoverState } from './IdeGutterRunPopover.js';
 import { IdeTabBar } from './IdeTabBar.js';
+import {
+  buildDefaultImportFoldEffect, detectGutterRunnables, setGutterRunnablesEffect,
+  type GutterRunClickPayload
+} from './ide-code-folding.js';
 import {
   createIdeBaseReadonlyExtensions, createIdeEditableExtensions, detectLanguageId,
   extractWordAtPosition, loadLanguageExtension, setBreakpointsEffect, setPausedLineEffect,
@@ -26,7 +31,6 @@ import './ide.css';
 
 type SelectionPromptKind = 'ask' | 'explain' | 'review' | 'revise';
 interface SelectionSnapshot { startLine: number; endLine: number; chars: number; snippet: string }
-interface BreakpointPopoverState { line: number; top: number; left: number; condition: string; logMessage: string; enabled: boolean }
 interface CodeMirrorEditorProps { sessionId: string | null; workspace: string; onSendToChat?: (prompt: string) => void | Promise<void> }
 
 const EMPTY_BREAKPOINTS: BreakpointSpec[] = [];
@@ -72,7 +76,6 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
     : null;
 
   const hostRef = useRef<HTMLDivElement | null>(null);
-  const bpPopoverRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const mergeRef = useRef<MergeView | null>(null);
   const languageCompartment = useRef(new Compartment());
@@ -86,6 +89,8 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
   const [askInput, setAskInput] = useState('');
   const [sendingAi, setSendingAi] = useState(false);
   const [bpPopover, setBpPopover] = useState<BreakpointPopoverState | null>(null);
+  const [runPopover, setRunPopover] = useState<GutterRunClickPayload | null>(null);
+  const autoFoldedPathsRef = useRef<Set<string>>(new Set());
 
   const activePath = activeTab?.path ?? '';
   const activeDiffMode: IdeDiffMode = activeTab?.diffMode ?? 'code';
@@ -181,6 +186,7 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
     }
     setSelection(null);
     setBpPopover(null);
+    setRunPopover(null);
     destroyInstances();
 
     const updateListener = EditorView.updateListener.of((update) => {
@@ -240,6 +246,7 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
       readOnlyCompartment: readOnlyCompartment.current,
       breakpointHandlers: bpHandlers,
       navHandlers,
+      onGutterRun: (payload) => { setBpPopover(null); setRunPopover(payload); },
       extra: [cmdClickHandler, updateListener]
     });
 
@@ -263,6 +270,14 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
         state: EditorState.create({ doc: latestContentRef.current, extensions })
       });
     }
+    // JetBrains IDEA 习惯：首次打开代码文件时默认自动收起顶部 import 块（不遮挡目标跳转行）
+    if (viewRef.current && activeDiffMode === 'code' && !autoFoldedPathsRef.current.has(activePath)) {
+      const currentTab = useIdeStore.getState().tabs.find((t) => t.path === activePath);
+      const focusLine = currentTab && currentTab.revealNonce > 0 ? currentTab.cursorLine : undefined;
+      const foldEff = buildDefaultImportFoldEffect(viewRef.current.state.doc, focusLine);
+      if (foldEff) viewRef.current.dispatch({ effects: foldEff });
+      autoFoldedPathsRef.current.add(activePath);
+    }
     return () => { destroyInstances(); };
   }, [
     activePath, activeDiffMode, activeLoading, effectiveDiffBase,
@@ -277,15 +292,6 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
       ])
     });
   }, [activeReadOnly, activePath, activeDiffMode, activeLoading]);
-
-  useEffect(() => {
-    if (!bpPopover || typeof document === 'undefined') return;
-    const onPointerDown = (event: PointerEvent) => {
-      if (bpPopoverRef.current && !bpPopoverRef.current.contains(event.target as Node)) setBpPopover(null);
-    };
-    document.addEventListener('pointerdown', onPointerDown);
-    return () => document.removeEventListener('pointerdown', onPointerDown);
-  }, [bpPopover]);
 
   useEffect(() => {
     if (!activePath || activeLoading) return;
@@ -313,6 +319,13 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
     const view = viewRef.current;
     if (view && activePath) view.dispatch({ effects: setBreakpointsEffect.of(fileBreakpoints) });
   }, [fileBreakpoints, activePath, activeDiffMode, activeLoading]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || !activePath || activeLoading) return;
+    const runnables = detectGutterRunnables(activePath, view.state.doc);
+    view.dispatch({ effects: setGutterRunnablesEffect.of(runnables) });
+  }, [activePath, activeTab?.content, activeDiffMode, activeLoading]);
 
   useEffect(() => {
     const view = viewRef.current;
@@ -439,45 +452,20 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
               <div ref={hostRef} className="ide-cm-host" data-diff-mode={activeDiffMode} />
             )}
 
-            {bpPopover && (
-              <div
-                ref={bpPopoverRef}
-                className="ide-bp-popover" role="dialog" aria-label={`编辑第 ${bpPopover.line} 行断点`}
-                style={{ top: `${bpPopover.top}px`, left: `${bpPopover.left}px` }}
-                onKeyDown={(event) => {
-                  if (isImeComposing(event)) return;
-                  if (event.key === 'Escape') { event.preventDefault(); setBpPopover(null); }
-                  if (event.key === 'Enter') { event.preventDefault(); handleSaveBpPopover(); }
-                }}
-              >
-                <div className="ide-bp-popover-head">
-                  <span>第 {bpPopover.line} 行断点设置</span>
-                  <IconActionButton size="xs" variant="ghost" label="关闭断点设置" icon={<Icon name="close" />} onClick={() => setBpPopover(null)} />
-                </div>
-                <label className="ide-bp-field">
-                  <span>条件表达式（满足时暂停）</span>
-                  <input type="text" value={bpPopover.condition} placeholder="例如 i == 3 或 user != null"
-                    onChange={(e) => setBpPopover((prev) => (prev ? { ...prev, condition: e.target.value } : null))} />
-                </label>
-                <label className="ide-bp-field">
-                  <span>日志断点消息（不暂停输出）</span>
-                  <input type="text" value={bpPopover.logMessage} placeholder="例如 hit count={count}"
-                    onChange={(e) => setBpPopover((prev) => (prev ? { ...prev, logMessage: e.target.value } : null))} />
-                </label>
-                <label className="ide-bp-toggle">
-                  <input type="checkbox" checked={bpPopover.enabled}
-                    onChange={(e) => setBpPopover((prev) => (prev ? { ...prev, enabled: e.target.checked } : null))} />
-                  <span>启用该断点</span>
-                </label>
-                <div className="ide-bp-popover-actions">
-                  <ActionButton size="xs" variant="danger" onClick={handleDeleteBpPopover}>删除断点</ActionButton>
-                  <div className="ide-bp-popover-right">
-                    <ActionButton size="xs" variant="ghost" onClick={() => setBpPopover(null)}>取消</ActionButton>
-                    <ActionButton size="xs" variant="primary" onClick={handleSaveBpPopover}>保存</ActionButton>
-                  </div>
-                </div>
-              </div>
-            )}
+            <IdeBreakpointPopover
+              value={bpPopover}
+              onChange={setBpPopover}
+              onSave={handleSaveBpPopover}
+              onDelete={handleDeleteBpPopover}
+              onClose={() => setBpPopover(null)}
+            />
+
+            <IdeGutterRunPopover
+              sessionId={sessionId}
+              filePath={activePath}
+              target={runPopover}
+              onClose={() => setRunPopover(null)}
+            />
 
             {selection && (
               <aside className="ide-selection-bar" aria-label="选区 AI 结对操作条">

@@ -129,7 +129,11 @@ test('Design system & quality hygiene: zero bare <button>, zero hardcoded colors
     'src/lib/ide/ide-persistence.ts',
     'src/lib/ide/ide-store.ts',
     'src/components/ide/codemirror-theme.ts',
+    'src/components/ide/ide-code-folding.ts',
     'src/components/ide/CodeMirrorEditor.tsx',
+    'src/components/ide/IdeGutterRunPopover.tsx',
+    'src/components/ide/IdeRunBar.tsx',
+    'src/components/ide/IdeRunBarPopovers.tsx',
     'src/components/ide/IdeTabBar.tsx',
     'src/components/ide/IdeFindInFilesModal.tsx',
     'src/components/ide/IdeGoToLineModal.tsx',
@@ -148,6 +152,9 @@ test('Design system & quality hygiene: zero bare <button>, zero hardcoded colors
 
   for (const rel of [
     'src/components/ide/CodeMirrorEditor.tsx',
+    'src/components/ide/IdeGutterRunPopover.tsx',
+    'src/components/ide/IdeRunBar.tsx',
+    'src/components/ide/IdeRunBarPopovers.tsx',
     'src/components/ide/IdeTabBar.tsx',
     'src/components/ide/IdeFindInFilesModal.tsx',
     'src/components/ide/IdeGoToLineModal.tsx',
@@ -791,4 +798,101 @@ test('Pure IDEA navigation, Find in Files API, FS CRUD, Tab persistence & contex
     useIdeStore.getInitialState = origInit;
     useIdeStore.getState().resetIdeState();
   }
+});
+
+test('ide-code-folding: auto-folds multi-language import groups and detects IDEA gutter runnable entries', async () => {
+  const { Text } = await import('@codemirror/state');
+  const {
+    findImportFoldRange,
+    buildDefaultImportFoldEffect,
+    detectGutterRunnables
+  } = await import('../src/components/ide/ide-code-folding.js');
+
+  // Java grouped imports with blank lines (matches user screenshot layout)
+  const javaDoc = Text.of([
+    'package com.rst.crm.opportunity.controller;',
+    '',
+    'import com.rst.crm.common.api.ApiResponse;',
+    'import com.rst.crm.opportunity.service.OpportunityService;',
+    'import org.springframework.web.bind.annotation.RestController;',
+    '',
+    'import java.util.ArrayList;',
+    'import java.util.List;',
+    'import java.util.Map;',
+    '',
+    '@RestController',
+    'public class OpportunityController {}'
+  ]);
+  const javaRange = findImportFoldRange(javaDoc);
+  assert.ok(javaRange);
+  assert.equal(javaRange.firstLine, 3);
+  assert.equal(javaRange.lastLine, 9);
+  assert.equal(javaRange.importCount, 6);
+  assert.ok(buildDefaultImportFoldEffect(javaDoc), 'should fold imports by default on file open');
+  assert.equal(buildDefaultImportFoldEffect(javaDoc, 5), null, 'should not fold when reveal target is inside imports');
+  assert.ok(buildDefaultImportFoldEffect(javaDoc, 12), 'should still fold when reveal target is below imports');
+
+  // TypeScript multiline import + block license header
+  const tsDoc = Text.of([
+    '/*',
+    ' * Copyright',
+    ' */',
+    "import { useEffect, useState } from 'react';",
+    'import {',
+    '  alpha,',
+    '  beta',
+    "} from './helpers.js';",
+    'export const x = 1;'
+  ]);
+  const tsRange = findImportFoldRange(tsDoc);
+  assert.ok(tsRange);
+  assert.equal(tsRange.firstLine, 4);
+  assert.equal(tsRange.lastLine, 8);
+  assert.equal(tsRange.importCount, 2);
+
+  // Single-line import should NOT fold
+  assert.equal(findImportFoldRange(Text.of(["import React from 'react';", 'export const A = 1;'])), null);
+
+  // Go grouped import (...) & Python / Rust imports
+  const goRange = findImportFoldRange(Text.of(['package main', '', 'import (', '  "fmt"', '  "os"', ')', 'func main() {}']));
+  assert.ok(goRange && goRange.firstLine === 3 && goRange.lastLine === 6);
+  const pyRange = findImportFoldRange(Text.of(['import os', 'from pathlib import Path', '', 'if __name__ == "__main__":', '  pass']));
+  assert.ok(pyRange && pyRange.firstLine === 1 && pyRange.lastLine === 2 && pyRange.importCount === 2);
+
+  // Gutter runnable markers: Spring Boot + main + @Test + comments ignored + package.json scripts + Kotlin/Py/Go/Rust
+  const bootDoc = Text.of([
+    'package com.rst.crm;',
+    '/* public static void main(String[] args) {} */',
+    '// public static void main(String[] args) {}',
+    '@SpringBootApplication',
+    'public class CrmApplication {',
+    '    public static void main(String[] args) {}',
+    '    @Test',
+    '    void verifiesLaunch() {}',
+    '}'
+  ]);
+  const javaEntries = detectGutterRunnables('backend/src/main/java/com/rst/crm/CrmApplication.java', bootDoc);
+  assert.deepEqual(
+    javaEntries.map((e) => ({ line: e.line, kind: e.kind, symbol: e.symbol })),
+    [
+      { line: 5, kind: 'spring_boot', symbol: 'CrmApplication' },
+      { line: 6, kind: 'spring_boot', symbol: 'CrmApplication' },
+      { line: 8, kind: 'java_test', symbol: 'CrmApplication#verifiesLaunch' }
+    ]
+  );
+
+  const pkgEntries = detectGutterRunnables('frontend/package.json', Text.of([
+    '{',
+    '  "scripts": {',
+    '    "dev": "vite",',
+    '    "prebuild": "echo skip",',
+    '    "build": "vite build"',
+    '  }',
+    '}'
+  ]));
+  assert.deepEqual(pkgEntries.map((e) => e.symbol), ['dev', 'build']);
+  assert.equal(detectGutterRunnables('src/Main.kt', Text.of(['fun main() { println("hi") }'])).length, 1);
+  assert.equal(detectGutterRunnables('app.py', Text.of(['if __name__ == "__main__":', '  run()'])).length, 1);
+  assert.equal(detectGutterRunnables('main.go', Text.of(['func main() {}'])).length, 1);
+  assert.equal(detectGutterRunnables('src/main.rs', Text.of(['fn main() {}'])).length, 1);
 });

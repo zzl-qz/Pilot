@@ -2,7 +2,10 @@ import {
   copyLineDown, defaultKeymap, deleteLine, history, historyKeymap,
   indentWithTab, moveLineDown, moveLineUp, toggleBlockComment, toggleComment
 } from '@codemirror/commands';
-import { HighlightStyle, bracketMatching, foldGutter, foldKeymap, indentOnInput, syntaxHighlighting } from '@codemirror/language';
+import {
+  HighlightStyle, bracketMatching, foldAll, foldCode, foldGutter, foldKeymap,
+  indentOnInput, syntaxHighlighting, unfoldAll, unfoldCode
+} from '@codemirror/language';
 import { lintGutter, lintKeymap, linter, type Diagnostic } from '@codemirror/lint';
 import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from '@codemirror/search';
 import { EditorState, Prec, RangeSet, StateEffect, StateField, type Compartment, type Extension, type Text } from '@codemirror/state';
@@ -23,6 +26,11 @@ import {
 import { tags } from '@lezer/highlight';
 import type { BreakpointSpec, IdeDiagnostic, IdeDiagnosticSeverity } from '../../lib/ide/ide-api.js';
 import type { IdeKeymapScheme } from '../../lib/ide/ide-keymap.js';
+import {
+  createGutterRunExtension,
+  createIdeCodeFoldingExtension,
+  type GutterRunClickPayload
+} from './ide-code-folding.js';
 
 export type IdeLanguageId =
   | 'java' | 'typescript' | 'tsx' | 'javascript' | 'jsx'
@@ -370,6 +378,7 @@ export function createIdeBaseReadonlyExtensions(languageCompartment: Compartment
   return [
     lineNumbers(),
     highlightSpecialChars(),
+    createIdeCodeFoldingExtension(),
     foldGutter(),
     createPilotEditorTheme(),
     languageCompartment.of([]),
@@ -385,6 +394,7 @@ export function createIdeEditableExtensions(options: {
   readOnlyCompartment: Compartment;
   breakpointHandlers: BreakpointGutterHandlers;
   navHandlers: IdeEditorNavHandlers;
+  onGutterRun?: (payload: GutterRunClickPayload) => void;
   extra: Extension[];
 }): Extension[] {
   const { keymapScheme: scheme, navHandlers } = options;
@@ -397,6 +407,10 @@ export function createIdeEditableExtensions(options: {
     { key: 'Shift-Alt-ArrowDown', run: moveLineDown },
     { key: 'Mod-/', run: toggleComment },
     { key: 'Mod-Shift-/', run: toggleBlockComment },
+    { key: 'Mod--', run: foldCode },
+    { key: 'Mod-=', run: unfoldCode },
+    { key: 'Mod-Shift--', run: foldAll },
+    { key: 'Mod-Shift-=', run: unfoldAll },
     { key: 'Mod-f', run: openSearchPanel },
     { key: 'Mod-Shift-f', run: () => { if (!navHandlers.onFindInFiles) return false; navHandlers.onFindInFiles(); return true; } },
     { key: 'Alt-w', run: () => { if (!navHandlers.onCloseTab) return false; navHandlers.onCloseTab(); return true; } },
@@ -412,10 +426,12 @@ export function createIdeEditableExtensions(options: {
   }
   return [
     createBreakpointGutterExtension(options.breakpointHandlers),
+    createGutterRunExtension(options.onGutterRun),
     lineNumbers(),
     highlightActiveLineGutter(),
     highlightSpecialChars(),
     history(),
+    createIdeCodeFoldingExtension(),
     foldGutter(),
     drawSelection(),
     dropCursor(),

@@ -7,7 +7,7 @@ import { useStore } from '../../store.js';
 import { Icon } from '../Icon.js';
 import { ActionButton, IconActionButton, StatusPill } from '../ui/index.js';
 import { IdeIcon, IdeRunKindIcon } from './IdeIcons.js';
-import { IdeAttachPopover, IdeRunConfigEditorPopover } from './IdeRunBarPopovers.js';
+import { IdeAttachPopover, IdeRunConfigEditorPopover, IdeRunConfigMenu } from './IdeRunBarPopovers.js';
 import {
   extractStartedRuns,
   findActiveRunForConfig,
@@ -24,7 +24,14 @@ interface IdeRunBarProps {
   onToggleLeft: () => void;
   agentOpen: boolean;
   onToggleAgent: () => void;
+  onSendToChat?: (prompt: string) => void | Promise<void>;
 }
+
+const AI_DETECT_RUN_PROMPT = [
+  '请检查当前项目目录的构建文件（如 pom.xml / build.gradle / package.json / README / docker-compose），',
+  '识别如何正确编译和启动本项目（含所需环境变量或子模块参数），',
+  '并将可直接一键运行/调试的配置写入 `.pilot/run-configs.json`，完成后告诉我怎么启动。'
+].join('');
 
 type PopoverMode = 'configs' | 'attach' | 'edit' | null;
 
@@ -41,7 +48,8 @@ export function IdeRunBar({
   leftCollapsed,
   onToggleLeft,
   agentOpen,
-  onToggleAgent
+  onToggleAgent,
+  onSendToChat
 }: IdeRunBarProps) {
   const runConfigs = useIdeStore((s) => s.runConfigs) as ExtendedRunConfig[];
   const activeRuns = useIdeStore((s) => s.activeRuns);
@@ -200,19 +208,45 @@ export function IdeRunBar({
     }
   }, [attachWithRetry, debugKind, syncAfterRunChange]);
 
+  const resolveSessionId = useCallback(async (): Promise<string | null> => {
+    const existing = sessionId || useStore.getState().sessionId;
+    if (existing) return existing;
+    if (!workspace || typeof useStore.getState().ensureSession !== 'function') return null;
+    try {
+      return await useStore.getState().ensureSession();
+    } catch {
+      return null;
+    }
+  }, [sessionId, workspace]);
+
   const handleStart = useCallback(async (mode: 'run' | 'debug') => {
-    if (!sessionId || !selectedConfig || busyAction) return;
-    if (mode === 'debug' && !canDebugSelected) {
-      useIdeStore.getState().setNotice({
+    if (busyAction) return;
+    const ide = useIdeStore.getState();
+    const configs = ide.runConfigs as ExtendedRunConfig[];
+    const targetConfig = configs.find((c) => c.id === ide.selectedConfigId) ?? configs[0] ?? selectedConfig;
+    const sid = await resolveSessionId();
+    if (!sid) {
+      ide.setNotice({ tone: 'warn', text: '请先在左上角绑定项目目录后再启动运行' });
+      return;
+    }
+    if (!targetConfig) {
+      setPopover('configs');
+      void ide.loadRunConfigs(sid).catch((e) => { void e; });
+      ide.setNotice({ tone: 'info', text: '请先选择、新建或让 Pilot 自动识别启动配置' });
+      return;
+    }
+    const targetDebugKind = resolveRunDebugKind(targetConfig, configs);
+    if (mode === 'debug' && targetDebugKind !== 'java_jdi' && targetDebugKind !== 'node_inspector') {
+      ide.setNotice({
         tone: 'warn',
-        text: `当前配置 (${runConfigKindBadge(selectedConfig.kind)}) 不支持直接断点调试，可使用 Attach 连接调试端口`
+        text: `当前配置 (${runConfigKindBadge(targetConfig.kind)}) 不支持直接断点调试，可使用 Attach 连接调试端口`
       });
       return;
     }
     setBusyAction(mode);
     try {
-      const raw = await ideApi.startRunConfig(sessionId, selectedConfig.id, { mode });
-      await applyStartedRuns(sessionId, selectedConfig, raw, mode);
+      const raw = await ideApi.startRunConfig(sid, targetConfig.id, { mode });
+      await applyStartedRuns(sid, targetConfig, raw, mode);
     } catch (err) {
       useIdeStore.getState().setNotice({
         tone: 'danger',
@@ -221,17 +255,19 @@ export function IdeRunBar({
     } finally {
       setBusyAction(null);
     }
-  }, [sessionId, selectedConfig, busyAction, canDebugSelected, applyStartedRuns]);
+  }, [busyAction, selectedConfig, resolveSessionId, applyStartedRuns]);
 
   const handleRestart = async () => {
-    if (!sessionId || !selectedConfig || busyAction) return;
+    if (!selectedConfig || busyAction) return;
+    const sid = await resolveSessionId();
+    if (!sid) return;
     const restartMode: 'run' | 'debug' = selectedActiveRun?.mode === 'debug' ? 'debug' : 'run';
     setBusyAction('restart');
     attachCancelRef.current += 1;
     setAttachProgress('');
     try {
-      const raw = await ideApi.restartRunConfig(sessionId, selectedConfig.id, { mode: restartMode });
-      await applyStartedRuns(sessionId, selectedConfig, raw, restartMode);
+      const raw = await ideApi.restartRunConfig(sid, selectedConfig.id, { mode: restartMode });
+      await applyStartedRuns(sid, selectedConfig, raw, restartMode);
     } catch (err) {
       useIdeStore.getState().setNotice({ tone: 'danger', text: `重启失败：${errorInfo(err).message}` });
     } finally {
@@ -240,23 +276,25 @@ export function IdeRunBar({
   };
 
   const handleStop = useCallback(async () => {
-    if (!sessionId || !selectedConfig || busyAction) return;
+    if (!selectedConfig || busyAction) return;
+    const sid = await resolveSessionId();
+    if (!sid) return;
     setBusyAction('stop');
     attachCancelRef.current += 1;
     setAttachProgress('');
     try {
-      await useIdeStore.getState().stopRunConfig(sessionId, selectedConfig.id);
+      await useIdeStore.getState().stopRunConfig(sid, selectedConfig.id);
       if (selectedActiveRun?.mode === 'debug' && activeDebugId) {
-        await useIdeStore.getState().controlDebugSession(sessionId, 'terminate');
+        await useIdeStore.getState().controlDebugSession(sid, 'terminate');
       }
-      await syncAfterRunChange(sessionId);
+      await syncAfterRunChange(sid);
       useIdeStore.getState().setNotice({ tone: 'info', text: `已停止：${selectedConfig.name}` });
     } catch (err) {
       useIdeStore.getState().setNotice({ tone: 'danger', text: `停止失败：${errorInfo(err).message}` });
     } finally {
       setBusyAction(null);
     }
-  }, [sessionId, selectedConfig, busyAction, selectedActiveRun, activeDebugId, syncAfterRunChange]);
+  }, [selectedConfig, busyAction, resolveSessionId, selectedActiveRun, activeDebugId, syncAfterRunChange]);
 
   // 响应 IDEA 全局快捷键 ⌃R / Shift+F10（运行）、⌃D / Shift+F9（调试）、⌘F2 / Ctrl+F2（停止）
   useEffect(() => {
@@ -268,14 +306,29 @@ export function IdeRunBar({
   }, [runCommandRequest, handleStart, handleStop, selectedActiveRun]);
 
   const handleDeleteConfig = async (config: ExtendedRunConfig) => {
-    if (!sessionId) return;
+    const sid = await resolveSessionId();
+    if (!sid) return;
     try {
-      await useIdeStore.getState().deleteRunConfig(sessionId, config.id);
+      await useIdeStore.getState().deleteRunConfig(sid, config.id);
       useIdeStore.getState().setNotice({ tone: 'info', text: `已删除配置：${config.name}` });
     } catch (err) {
       useIdeStore.getState().setNotice({ tone: 'danger', text: `删除配置失败：${errorInfo(err).message}` });
     }
   };
+
+  const handleRefreshConfigs = () => {
+    void resolveSessionId().then((sid) => {
+      if (sid) return useIdeStore.getState().loadRunConfigs(sid);
+      return undefined;
+    });
+  };
+
+  const handleAiDetectRun = onSendToChat
+    ? () => {
+      setPopover(null);
+      void onSendToChat(AI_DETECT_RUN_PROMPT);
+    }
+    : undefined;
 
   const searchHint = formatIdeShortcut('search-everywhere', 'jetbrains');
   const findFilesHint = formatIdeShortcut('find-in-files', 'jetbrains');
@@ -345,95 +398,26 @@ export function IdeRunBar({
             {selectedActiveRun && <span className="ide-run-dot is-running" aria-label="运行中" />}
             <IdeRunKindIcon kind={selectedConfig?.kind ?? 'shell'} />
             <span className="ide-config-name">
-              {selectedConfig ? selectedConfig.name : '暂无运行配置'}
+              {selectedConfig ? selectedConfig.name : '选择或新建启动方式…'}
             </span>
             <Icon name="chevron" className="ide-config-chevron" />
           </ActionButton>
 
           {popover === 'configs' && (
-            <div className="ide-popover ide-config-menu" role="listbox" aria-label="运行配置列表">
-              <div className="ide-config-menu-list">
-                {runConfigs.length === 0 ? (
-                  <div className="ide-config-empty">工作区未探测到默认配置，可点击下方新建。</div>
-                ) : runConfigs.map((cfg) => {
-                  const isSelected = cfg.id === selectedConfig?.id;
-                  const isRunning = Boolean(findActiveRunForConfig(cfg, runningByConfig, runConfigs));
-                  const cfgDebugKind = resolveRunDebugKind(cfg, runConfigs);
-                  return (
-                    <div key={cfg.id} className={`ide-config-option-row${isSelected ? ' is-selected' : ''}`}>
-                      <ActionButton
-                        role="option"
-                        size="xs"
-                        variant="ghost"
-                        aria-selected={isSelected}
-                        className="ide-config-option-btn"
-                        onClick={() => {
-                          useIdeStore.getState().selectRunConfig(cfg.id);
-                          setPopover(null);
-                        }}
-                      >
-                        <span className={`ide-run-dot${isRunning ? ' is-running' : ''}`} aria-hidden="true" />
-                        <IdeRunKindIcon kind={cfg.kind} />
-                        <span className="ide-config-option-text">
-                          <span className="ide-config-option-title">{cfg.name}</span>
-                          <span className="ide-config-option-sub">
-                            {cfg.command || (cfg.kind === 'compound' ? `复合 (${cfg.compoundIds?.length ?? 0} 项)` : cfg.kind)}
-                          </span>
-                        </span>
-                        {cfgDebugKind !== 'none' && <StatusPill tone="info" size="sm">Debug</StatusPill>}
-                        {cfg.autoDetected && <StatusPill tone="neutral" size="sm">自动</StatusPill>}
-                      </ActionButton>
-                      <div className="ide-config-option-ops">
-                        <IconActionButton
-                          size="xs"
-                          variant="ghost"
-                          label={`编辑 ${cfg.name}`}
-                          title={cfg.autoDetected ? '基于此自动探测配置创建自定义副本' : '编辑配置'}
-                          icon={<Icon name="edit" />}
-                          onClick={() => {
-                            setEditingConfig(cfg);
-                            setPopover('edit');
-                          }}
-                        />
-                        {!cfg.autoDetected && (
-                          <IconActionButton
-                            size="xs"
-                            variant="ghost"
-                            label={`删除 ${cfg.name}`}
-                            title="删除自定义配置"
-                            icon={<Icon name="trash" />}
-                            onClick={() => { void handleDeleteConfig(cfg); }}
-                          />
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-              <div className="ide-config-menu-foot">
-                <ActionButton
-                  size="xs"
-                  variant="subtle"
-                  icon={<Icon name="plus" />}
-                  onClick={() => {
-                    setEditingConfig(null);
-                    setPopover('edit');
-                  }}
-                >
-                  新建运行配置…
-                </ActionButton>
-                {sessionId && (
-                  <IconActionButton
-                    size="xs"
-                    variant="ghost"
-                    label="重新探测运行配置"
-                    title="重新探测工作区运行配置"
-                    icon={<Icon name="refresh" />}
-                    onClick={() => { void useIdeStore.getState().loadRunConfigs(sessionId); }}
-                  />
-                )}
-              </div>
-            </div>
+            <IdeRunConfigMenu
+              runConfigs={runConfigs}
+              selectedConfigId={selectedConfig?.id ?? null}
+              runningByConfig={runningByConfig}
+              canRefresh={Boolean(sessionId || workspace)}
+              runHint={runHint}
+              debugHint={debugHint}
+              onSelect={(id) => { useIdeStore.getState().selectRunConfig(id); setPopover(null); }}
+              onEdit={(cfg) => { setEditingConfig(cfg); setPopover('edit'); }}
+              onDelete={(cfg) => { void handleDeleteConfig(cfg); }}
+              onCreate={() => { setEditingConfig(null); setPopover('edit'); }}
+              onRefresh={handleRefreshConfigs}
+              onAiDetect={handleAiDetectRun}
+            />
           )}
         </div>
 
@@ -443,9 +427,9 @@ export function IdeRunBar({
             size="xs"
             variant="subtle"
             className="ide-btn-run"
-            disabled={!sessionId || !selectedConfig || busyAction !== null}
+            disabled={(!sessionId && !workspace) || busyAction !== null}
             icon={<IdeIcon name="play" />}
-            title={selectedConfig ? `运行 ${selectedConfig.name} (${runHint})` : '请先选择运行配置'}
+            title={selectedConfig ? `运行 ${selectedConfig.name} (${runHint})` : '点击选择、新建或让 Pilot 自动识别启动方式'}
             onClick={() => { void handleStart('run'); }}
           >
             运行
@@ -456,7 +440,7 @@ export function IdeRunBar({
             size="xs"
             variant="subtle"
             className="ide-btn-debug"
-            disabled={!sessionId || !selectedConfig || !canDebugSelected || busyAction !== null}
+            disabled={(!sessionId && !workspace) || !selectedConfig || !canDebugSelected || busyAction !== null}
             icon={<IdeIcon name="bug" />}
             title={debugDisabledReason}
             onClick={() => { void handleStart('debug'); }}
@@ -471,7 +455,7 @@ export function IdeRunBar({
             className="ide-btn-restart"
             label="重启当前配置"
             title="重启当前运行配置"
-            disabled={!sessionId || !selectedConfig || busyAction !== null}
+            disabled={(!sessionId && !workspace) || !selectedConfig || busyAction !== null}
             icon={<IdeIcon name="restart" />}
             onClick={() => { void handleRestart(); }}
           />
@@ -483,7 +467,7 @@ export function IdeRunBar({
             className="ide-btn-stop"
             label="停止当前配置"
             title={`停止当前运行配置 (${stopHint})`}
-            disabled={!sessionId || !selectedConfig || !selectedActiveRun || busyAction !== null}
+            disabled={(!sessionId && !workspace) || !selectedConfig || !selectedActiveRun || busyAction !== null}
             icon={<IdeIcon name="stop" />}
             onClick={() => { void handleStop(); }}
           />

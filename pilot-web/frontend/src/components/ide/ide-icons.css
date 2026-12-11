@@ -77,3 +77,100 @@
 .ide-btn-resume.pilot-icon-btn:not(:disabled) .ide-icon { color: var(--status-ok-ink); }
 .ide-btn-pause.pilot-icon-btn:not(:disabled) .ide-icon { color: var(--status-warn-ink); }
 .ide-btn-restart.pilot-icon-btn:not(:disabled) .ide-icon { color: var(--status-ok-ink); }
+
+/* JetBrains IDEA 代码折叠胶囊（默认收起 import 块与代码块折叠） */
+.ide-fold-pill {
+  display: inline-flex;
+  align-items: center;
+  margin-inline: 4px;
+  padding: 0 6px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-default);
+  background-color: var(--surface-subtle);
+  color: var(--ink-tertiary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.35;
+  cursor: pointer;
+  vertical-align: baseline;
+}
+
+.ide-fold-pill:hover {
+  background-color: var(--surface-hover);
+  border-color: var(--border-strong);
+  color: var(--ink-primary);
+}
+
+.ide-fold-pill.is-import {
+  color: var(--ink-secondary);
+  background-color: var(--accent-surface);
+  border-color: var(--accent-border);
+}
+
+/* JetBrains IDEA 编辑器行号槽绿色启动三角（▶）与快捷启动菜单 */
+.cm-ide-run-gutter { width: 18px; }
+.cm-ide-run-gutter .cm-gutterElement { display: flex; align-items: center; justify-content: center; padding: 0; }
+
+.ide-gutter-run-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border-radius: var(--radius-xs);
+  color: var(--status-ok-ink);
+  cursor: pointer;
+}
+
+.ide-gutter-run-btn:hover {
+  background-color: var(--status-ok-bg);
+}
+
+.ide-gutter-run-popover {
+  position: absolute;
+  z-index: 40;
+  min-width: 196px;
+  padding: var(--space-1);
+  background-color: var(--surface-popover);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-modal);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ide-btn-run.pilot-btn:not(:disabled) {
+  background-color: var(--status-ok-bg);
+  border-color: var(--status-ok-border);
+  color: var(--status-ok-ink);
+  font-weight: 600;
+}
+
+.ide-btn-run.pilot-btn:not(:disabled):hover {
+  background-color: color-mix(in srgb, var(--status-ok-ink) 16%, transparent);
+}
+
+.ide-run-guide-foot {
+  padding: 5px var(--space-2);
+  border-top: 1px solid var(--border-subtle);
+  background-color: var(--surface-subtle);
+  color: var(--ink-tertiary);
+  font-size: var(--text-xs);
+  line-height: 1.45;
+}
+
+.ide-config-foot-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ide-config-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: var(--space-2);
+}
+

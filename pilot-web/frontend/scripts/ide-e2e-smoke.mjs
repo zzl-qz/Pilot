@@ -23,6 +23,23 @@ const SAMPLE_CODE = [
   'console.log(sumArray([10, 20, 30]));'
 ].join('\n');
 
+const SAMPLE_JAVA = [
+  'package com.demo;',
+  '',
+  'import org.springframework.boot.SpringApplication;',
+  'import org.springframework.boot.autoconfigure.SpringBootApplication;',
+  '',
+  'import java.util.List;',
+  'import java.util.Map;',
+  '',
+  '@SpringBootApplication',
+  'public class DemoApp {',
+  '    public static void main(String[] args) {',
+  '        SpringApplication.run(DemoApp.class, args);',
+  '    }',
+  '}'
+].join('\n');
+
 const SAMPLE_DIFF = [
   'diff --git a/src/calc.mjs b/src/calc.mjs',
   '--- a/src/calc.mjs',
@@ -46,13 +63,17 @@ import { initialThread } from '/src/thread-reducer.js';
 import '/src/styles.css';
 
 const sampleCode = ${JSON.stringify(SAMPLE_CODE)};
+const sampleJava = ${JSON.stringify(SAMPLE_JAVA)};
 const sampleDiff = ${JSON.stringify(SAMPLE_DIFF)};
 for (const key of Object.keys(api)) {
   if (typeof api[key] === 'function') api[key] = async () => ({});
 }
-api.files = async () => ({ entries: [{ name: 'src', path: 'src', dir: true }, { name: 'calc.mjs', path: 'src/calc.mjs', dir: false }] });
-api.filesFlat = async () => ({ files: ['src/calc.mjs'] });
-api.file = async () => ({ path: 'src/calc.mjs', content: sampleCode, sha256: 'sha-1', kind: 'text', size: sampleCode.length });
+api.files = async () => ({ entries: [{ name: 'src', path: 'src', dir: true }, { name: 'calc.mjs', path: 'src/calc.mjs', dir: false }, { name: 'DemoApp.java', path: 'src/DemoApp.java', dir: false }] });
+api.filesFlat = async () => ({ files: ['src/calc.mjs', 'src/DemoApp.java'] });
+api.file = async (_sid, path) => {
+  if (path === 'src/DemoApp.java') return { path, content: sampleJava, sha256: 'sha-java', kind: 'text', size: sampleJava.length };
+  return { path: 'src/calc.mjs', content: sampleCode, sha256: 'sha-1', kind: 'text', size: sampleCode.length };
+};
 api.fileDiff = async () => ({ path: 'src/calc.mjs', status: 'M', diff: sampleDiff });
 api.changes = async () => ({ gitRepository: true, files: [{ path: 'src/calc.mjs', status: 'M', added: 3, removed: 2 }], diff: sampleDiff });
 api.commands = async () => [];
@@ -243,6 +264,28 @@ async function runSuite(page, label, url) {
   await page.waitForSelector('.ide-context-menu[role="menu"]');
   await page.keyboard.press('Escape');
   await page.waitForSelector('.ide-context-menu', { state: 'detached' });
+
+  // 2c. Open Java file -> verify IDEA default auto-folded import pill + click expand + green gutter ▶ run popover
+  await page.evaluate(async () => {
+    await window.__ideStore.getState().openFile('ide-smoke-1', '/workspace/demo', 'src/DemoApp.java');
+  });
+  await page.waitForSelector('.ide-fold-pill.is-import');
+  assert.match((await page.textContent('.ide-fold-pill.is-import')) || '', /4 imports/, `${label}: expected default folded 4 imports pill`);
+  await page.click('.ide-fold-pill.is-import');
+  await page.waitForSelector('.ide-fold-pill.is-import', { state: 'detached' });
+  await page.waitForSelector('.ide-gutter-run-btn');
+  await page.locator('.ide-gutter-run-btn').first().click();
+  await page.waitForSelector('.ide-gutter-run-popover[role="menu"]');
+  const popVisible = await page.evaluate(() => {
+    const stage = document.querySelector('.ide-editor-stage')?.getBoundingClientRect();
+    const pop = document.querySelector('.ide-gutter-run-popover')?.getBoundingClientRect();
+    return Boolean(stage && pop && pop.top >= stage.top && pop.bottom <= stage.bottom + 8);
+  });
+  assert.equal(popVisible, true, `${label}: gutter run popover must anchor inside visible editor stage`);
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.ide-gutter-run-popover', { state: 'detached' });
+  await page.click('.ide-tab-item:has-text("calc.mjs")');
+  await page.waitForSelector('.cm-editor .cm-content');
 
   // 3. Verify Side-by-Side Diff + back to Code + Gutter breakpoint
   await page.click('.ide-mode-group button:has-text("并排 Diff")');

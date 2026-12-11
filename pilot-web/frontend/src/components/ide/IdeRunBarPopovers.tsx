@@ -1,15 +1,19 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from 'react';
 import { errorInfo } from '../../lib/errors.js';
 import { isImeComposing } from '../../lib/ime-guard.js';
-import type { BreakpointSpec } from '../../lib/ide/ide-api.js';
+import type { ActiveRun, BreakpointSpec } from '../../lib/ide/ide-api.js';
 import { useIdeStore } from '../../lib/ide/ide-store.js';
+import { useStore } from '../../store.js';
 import { Icon } from '../Icon.js';
-import { ActionButton, IconActionButton } from '../ui/index.js';
+import { ActionButton, IconActionButton, StatusPill } from '../ui/index.js';
+import { IdeRunKindIcon } from './IdeIcons.js';
 import {
   DEBUG_KIND_OPTIONS,
   RUN_CONFIG_KIND_OPTIONS,
   buildSaveRunConfigPayload,
   createEmptyRunConfigDraft,
+  findActiveRunForConfig,
+  resolveRunDebugKind,
   type ExtendedRunConfig,
   type RunConfigFormDraft
 } from './ide-helpers.js';
@@ -315,8 +319,9 @@ export function IdeRunConfigEditorPopover({
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!sessionId) {
-      setError('当前尚无活跃会话，无法保存运行配置。');
+    const sid = sessionId || useStore.getState().sessionId || await useStore.getState().ensureSession().catch(() => null);
+    if (!sid) {
+      setError('请先绑定项目目录后再保存运行配置。');
       return;
     }
     if (!draft.name.trim()) {
@@ -335,7 +340,7 @@ export function IdeRunConfigEditorPopover({
     setError('');
     try {
       const payload = buildSaveRunConfigPayload(draft);
-      const saved = await useIdeStore.getState().saveRunConfig(sessionId, payload);
+      const saved = await useIdeStore.getState().saveRunConfig(sid, payload);
       useIdeStore.getState().setNotice({ tone: 'ok', text: `已保存运行配置：${saved.name}` });
       onClose();
     } catch (err) {
@@ -473,6 +478,98 @@ export function IdeRunConfigEditorPopover({
           </ActionButton>
         </div>
       </form>
+    </div>
+  );
+}
+
+interface IdeRunConfigMenuProps {
+  runConfigs: readonly ExtendedRunConfig[];
+  selectedConfigId: string | null;
+  runningByConfig: ReadonlyMap<string, ActiveRun>;
+  canRefresh: boolean;
+  runHint: string;
+  debugHint: string;
+  onSelect: (id: string) => void;
+  onEdit: (cfg: ExtendedRunConfig) => void;
+  onDelete: (cfg: ExtendedRunConfig) => void;
+  onCreate: () => void;
+  onRefresh: () => void;
+  onAiDetect?: () => void;
+}
+
+/** 运行配置下拉菜单：含自动探测列表、AI 一键识别启动方式与 IDEA 快捷键指引。 */
+export function IdeRunConfigMenu(props: IdeRunConfigMenuProps) {
+  const { runConfigs, selectedConfigId, runningByConfig, canRefresh, runHint, debugHint } = props;
+  return (
+    <div className="ide-popover ide-config-menu" role="listbox" aria-label="运行配置列表">
+      <div className="ide-config-menu-list">
+        {runConfigs.length === 0 ? (
+          <div className="ide-config-empty">
+            <div>暂未自动探测到启动入口，可新建配置、让 Pilot 识别，或直接打开 main() / @SpringBootApplication 点击行号槽绿色 ▶ 启动。</div>
+            <div className="ide-config-empty-actions">
+              <ActionButton size="xs" variant="primary" icon={<Icon name="plus" />} onClick={props.onCreate}>新建运行配置…</ActionButton>
+              {props.onAiDetect && (
+                <ActionButton size="xs" variant="secondary" onClick={props.onAiDetect}>让 Pilot 自动识别如何启动</ActionButton>
+              )}
+            </div>
+          </div>
+        ) : runConfigs.map((cfg) => {
+          const isSelected = cfg.id === selectedConfigId;
+          const isRunning = Boolean(findActiveRunForConfig(cfg, runningByConfig, runConfigs));
+          const cfgDebugKind = resolveRunDebugKind(cfg, runConfigs);
+          return (
+            <div key={cfg.id} className={`ide-config-option-row${isSelected ? ' is-selected' : ''}`}>
+              <ActionButton
+                role="option" size="xs" variant="ghost" aria-selected={isSelected}
+                className="ide-config-option-btn" onClick={() => props.onSelect(cfg.id)}
+              >
+                <span className={`ide-run-dot${isRunning ? ' is-running' : ''}`} aria-hidden="true" />
+                <IdeRunKindIcon kind={cfg.kind} />
+                <span className="ide-config-option-text">
+                  <span className="ide-config-option-title">{cfg.name}</span>
+                  <span className="ide-config-option-sub">
+                    {cfg.command || (cfg.kind === 'compound' ? `复合 (${cfg.compoundIds?.length ?? 0} 项)` : cfg.kind)}
+                  </span>
+                </span>
+                {cfgDebugKind !== 'none' && <StatusPill tone="info" size="sm">Debug</StatusPill>}
+                {cfg.autoDetected && <StatusPill tone="neutral" size="sm">自动</StatusPill>}
+              </ActionButton>
+              <div className="ide-config-option-ops">
+                <IconActionButton
+                  size="xs" variant="ghost" label={`编辑 ${cfg.name}`}
+                  title={cfg.autoDetected ? '基于此自动探测配置创建自定义副本' : '编辑配置'}
+                  icon={<Icon name="edit" />} onClick={() => props.onEdit(cfg)}
+                />
+                {!cfg.autoDetected && (
+                  <IconActionButton
+                    size="xs" variant="ghost" label={`删除 ${cfg.name}`}
+                    title="删除自定义配置" icon={<Icon name="trash" />} onClick={() => props.onDelete(cfg)}
+                  />
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      <div className="ide-config-menu-foot">
+        <div className="ide-config-foot-actions">
+          <ActionButton size="xs" variant="subtle" icon={<Icon name="plus" />} onClick={props.onCreate}>新建运行配置…</ActionButton>
+          {props.onAiDetect && runConfigs.length > 0 && (
+            <ActionButton size="xs" variant="ghost" title="让右侧 Pilot Agent 检查仓库并补全 .pilot/run-configs.json" onClick={props.onAiDetect}>
+              AI 识别启动
+            </ActionButton>
+          )}
+        </div>
+        {canRefresh && (
+          <IconActionButton
+            size="xs" variant="ghost" label="重新探测运行配置" title="重新探测工作区运行配置"
+            icon={<Icon name="refresh" />} onClick={props.onRefresh}
+          />
+        )}
+      </div>
+      <div className="ide-run-guide-foot">
+        快捷键：{runHint} 运行 · {debugHint} 调试 · 源码 main() / @SpringBootApplication 行号槽也可直接点 ▶
+      </div>
     </div>
   );
 }

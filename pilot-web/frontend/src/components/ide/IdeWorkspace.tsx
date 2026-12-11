@@ -41,7 +41,8 @@ export function IdeWorkspace({
 }: IdeWorkspaceProps) {
   const sessionId = useStore((s) => s.sessionId);
   const workspace = useStore((s) => s.workspace);
-  const draftWorkspace = useStore((s) => s.draftSession?.workspace || '');
+  const draftSession = useStore((s) => s.draftSession);
+  const draftWorkspace = draftSession?.workspace || '';
   const previewRequest = useStore((s) => s._previewRequest || 0);
 
   const bottomDockOpen = useIdeStore((s) => s.bottomDockOpen);
@@ -77,12 +78,17 @@ export function IdeWorkspace({
     return () => { delete document.documentElement.dataset.ideDebugActive; };
   }, [activeDebugId, keymap]);
 
-  // 同步工作区上下文并初始化运行配置、Git 变更与命令任务列表
+  // 同步工作区上下文；若用户直接从草稿会话进入 IDE 且已绑定项目目录，自动创建会话以便立刻探测运行配置、搜代码与启动调试
   useEffect(() => {
     if (effectiveWorkspace) {
       useIdeStore.getState().setWorkspace(effectiveWorkspace);
     }
-  }, [effectiveWorkspace]);
+    if (!sessionId && draftSession?.workspace && typeof useStore.getState().ensureSession === 'function') {
+      void useStore.getState().ensureSession().catch((err) => {
+        console.debug('[ide-ensure-session]', err);
+      });
+    }
+  }, [effectiveWorkspace, sessionId, draftSession?.workspace]);
 
   useEffect(() => {
     const prev = prevSessionIdRef.current;
@@ -254,6 +260,7 @@ export function IdeWorkspace({
           onToggleLeft={() => setPrefs((prev) => ({ ...prev, leftCollapsed: !prev.leftCollapsed }))}
           agentOpen={agentOpen}
           onToggleAgent={onToggleAgent}
+          onSendToChat={sendToPilotAgent}
         />
       </ErrorBoundary>
 
