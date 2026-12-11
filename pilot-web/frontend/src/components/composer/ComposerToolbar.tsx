@@ -18,6 +18,7 @@ import { resolveComposerAction } from '../../lib/composer-state.js';
 import { ErrorBoundary } from '../ErrorBoundary.jsx';
 import { Icon } from '../Icon.jsx';
 import { VoiceInput } from '../VoiceInput.jsx';
+import { VoiceConversationDock } from '../VoiceConversationDock.js';
 import { ActionButton, IconActionButton } from '../ui/index.js';
 import { ComposerEffortChip } from './ComposerEffortChip.js';
 import { lazyPreloadable } from '../../lib/lazy-preload.js';
@@ -534,6 +535,7 @@ export function ComposerToolbar({
           onBusy={onVoiceBusy}
           onText={onVoiceText}
         />
+        <VoiceConversationDock disabled={submitting} feedbackRef={voiceFeedbackRef} />
         {showDedicatedStop && (
           <span title="停止当前任务 (Esc)">
             <IconActionButton
