@@ -507,11 +507,12 @@ export const api = {
   filesFlat: (id: string) => apiJson<ApiResults['filesFlat']>(`${sessionBase(id)}/files/flat`),
   workspaceFiles: (path: string) => apiJson<ApiResults['workspaceFiles']>(`/api/workspaces/files/flat?path=${encodeURIComponent(path)}`),
   file: (id: string, path: string) => apiJson<ApiResults['file']>(`${sessionBase(id)}/file?path=${encodeURIComponent(path)}`),
-  fileRawUrl: (sessionId: string | null, workspace: string, path: string, download = false) => {
+  fileRawUrl: (sessionId: string | null, workspace: string, path: string, download = false, headBytes?: number) => {
     const dl = download ? '&download=true' : '';
+    const head = headBytes && headBytes > 0 ? `&headBytes=${Math.trunc(headBytes)}` : '';
     return sessionId
-      ? `${sessionBase(sessionId)}/file/raw?path=${encodeURIComponent(path)}${dl}`
-      : `/api/workspaces/file/raw?root=${encodeURIComponent(workspace)}&path=${encodeURIComponent(path)}${dl}`;
+      ? `${sessionBase(sessionId)}/file/raw?path=${encodeURIComponent(path)}${dl}${head}`
+      : `/api/workspaces/file/raw?root=${encodeURIComponent(workspace)}&path=${encodeURIComponent(path)}${dl}${head}`;
   },
   openFileNative: (
     sessionId: string | null,

@@ -39,11 +39,13 @@ import {
   createIdeLspExtension,
   type IdeLspExtensionHandlers
 } from './ide-lsp-extensions.js';
+import { buildStreamLanguageExtension, type StreamLanguageKey } from './ide-stream-languages.js';
 
 export type IdeLanguageId =
   | 'java' | 'typescript' | 'tsx' | 'javascript' | 'jsx'
   | 'python' | 'go' | 'rust' | 'cpp' | 'css'
-  | 'html' | 'json' | 'markdown' | 'sql' | 'xml' | 'yaml';
+  | 'html' | 'json' | 'markdown' | 'sql' | 'xml' | 'yaml'
+  | StreamLanguageKey;
 
 export interface BreakpointGutterHandlers {
   onToggle: (line: number) => void;
@@ -82,7 +84,13 @@ export function extractWordAtPosition(
 export function detectLanguageId(path: string): IdeLanguageId | null {
   const clean = String(path || '').trim().toLowerCase();
   const base = clean.split(/[\\/]/).pop() || clean;
-  if (base === 'pom.xml' || base.endsWith('.xml') || base.endsWith('.svg') || base.endsWith('.xsd')) return 'xml';
+  if (base === 'pom.xml' || base.endsWith('.xml') || base.endsWith('.svg') || base.endsWith('.xsd') || base.endsWith('.xsl') || base.endsWith('.plist')) return 'xml';
+  if (base === 'dockerfile' || base.startsWith('dockerfile.')) return 'dockerfile';
+  if (base === 'makefile' || base === 'gnumakefile' || base === 'mvnw' || base === 'gradlew') return 'shell';
+  if (base === '.gitignore' || base === '.gitattributes' || base === '.dockerignore' || base === '.editorconfig' || base === '.npmrc' || base.startsWith('.env')) return 'toml';
+  if (base === 'go.mod' || base === 'go.sum') return 'go';
+  if (base === 'cargo.toml' || base === 'cargo.lock' || base === 'pyproject.toml') return 'toml';
+  if (base === '.eslintrc' || base === '.prettierrc') return 'json';
   const dot = base.lastIndexOf('.');
   if (dot < 0) return null;
   const ext = base.slice(dot + 1);
@@ -96,11 +104,29 @@ export function detectLanguageId(path: string): IdeLanguageId | null {
   if (ext === 'rs') return 'rust';
   if (['c', 'h', 'cc', 'cpp', 'cxx', 'hpp', 'hh'].includes(ext)) return 'cpp';
   if (ext === 'css' || ext === 'scss' || ext === 'less') return 'css';
-  if (ext === 'html' || ext === 'htm') return 'html';
-  if (ext === 'json' || ext === 'jsonc') return 'json';
+  if (ext === 'html' || ext === 'htm' || ext === 'xhtml' || ext === 'vue' || ext === 'svelte' || ext === 'astro') return 'html';
+  if (['json', 'jsonc', 'jsonl', 'ndjson', 'geojson', 'ipynb'].includes(ext)) return 'json';
   if (ext === 'md' || ext === 'markdown' || ext === 'mdx') return 'markdown';
   if (ext === 'sql') return 'sql';
   if (ext === 'yml' || ext === 'yaml') return 'yaml';
+  if (['sh', 'bash', 'zsh', 'fish', 'ps1', 'psm1', 'bat', 'cmd'].includes(ext)) return 'shell';
+  if (['toml', 'ini', 'conf', 'cfg', 'properties', 'env'].includes(ext)) return 'toml';
+  if (ext === 'diff' || ext === 'patch') return 'diff';
+  if (ext === 'log') return 'log';
+  if (ext === 'kt' || ext === 'kts') return 'kotlin';
+  if (ext === 'cs') return 'csharp';
+  if (ext === 'swift') return 'swift';
+  if (ext === 'dart') return 'dart';
+  if (ext === 'rb') return 'ruby';
+  if (ext === 'php') return 'php';
+  if (ext === 'proto') return 'protobuf';
+  if (ext === 'graphql' || ext === 'gql') return 'graphql';
+  if (ext === 'prisma') return 'prisma';
+  if (ext === 'tf' || ext === 'hcl' || ext === 'tfvars') return 'hcl';
+  if (ext === 'lua') return 'lua';
+  if (ext === 'mmd' || ext === 'mermaid') return 'mermaid';
+  if (ext === 'scala' || ext === 'groovy' || ext === 'gradle') return 'java';
+  if (ext === 'csv' || ext === 'tsv') return null;
   return null;
 }
 
@@ -123,6 +149,7 @@ async function importLanguage(id: IdeLanguageId): Promise<Extension | null> {
       case 'sql': return (await import('@codemirror/lang-sql')).sql();
       case 'xml': return (await import('@codemirror/lang-xml')).xml();
       case 'yaml': return (await import('@codemirror/lang-yaml')).yaml();
+      default: return buildStreamLanguageExtension(id);
     }
   } catch (error) {
     void error;

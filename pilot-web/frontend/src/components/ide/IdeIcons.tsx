@@ -112,60 +112,85 @@ export function IdeIcon({
 interface FileVisualSpec {
   tone: ToneName;
   badge?: string;
-  shape?: 'json' | 'xml' | 'yaml' | 'css' | 'sql' | 'image' | 'docker' | 'config' | 'generic';
+  shape?:
+    | 'json' | 'xml' | 'yaml' | 'css' | 'sql' | 'image' | 'svg'
+    | 'audio' | 'video' | 'archive' | 'font' | 'table' | 'binary'
+    | 'lock' | 'text' | 'docker' | 'config' | 'generic';
 }
 
-const FILE_EXT_SPECS: Record<string, FileVisualSpec> = {
-  java: { tone: 'data', badge: 'J' },
-  kt: { tone: 'violet', badge: 'Kt' },
-  kts: { tone: 'violet', badge: 'Kt' },
-  ts: { tone: 'code', badge: 'TS' },
-  mts: { tone: 'code', badge: 'TS' },
-  cts: { tone: 'code', badge: 'TS' },
-  tsx: { tone: 'code', badge: 'TX' },
-  js: { tone: 'warn', badge: 'JS' },
-  mjs: { tone: 'warn', badge: 'JS' },
-  cjs: { tone: 'warn', badge: 'JS' },
-  jsx: { tone: 'warn', badge: 'JX' },
-  py: { tone: 'code', badge: 'Py' },
-  go: { tone: 'code', badge: 'Go' },
-  rs: { tone: 'data', badge: 'Rs' },
-  c: { tone: 'code', badge: 'C' },
-  h: { tone: 'violet', badge: 'H' },
-  cpp: { tone: 'code', badge: 'C+' },
-  hpp: { tone: 'violet', badge: 'H+' },
-  sh: { tone: 'doc', badge: 'SH' },
-  zsh: { tone: 'doc', badge: 'SH' },
-  bash: { tone: 'doc', badge: 'SH' },
-  bat: { tone: 'doc', badge: 'SH' },
-  ps1: { tone: 'code', badge: 'PS' },
-  md: { tone: 'doc', badge: 'MD' },
-  mdx: { tone: 'doc', badge: 'MD' },
-  json: { tone: 'warn', shape: 'json' },
-  jsonc: { tone: 'warn', shape: 'json' },
-  yml: { tone: 'violet', shape: 'yaml' },
-  yaml: { tone: 'violet', shape: 'yaml' },
-  toml: { tone: 'data', shape: 'config' },
-  properties: { tone: 'doc', shape: 'config' },
-  env: { tone: 'warn', shape: 'config' },
-  ini: { tone: 'archive', shape: 'config' },
-  conf: { tone: 'archive', shape: 'config' },
-  gradle: { tone: 'doc', badge: 'Gr' },
-  xml: { tone: 'data', shape: 'xml' },
-  html: { tone: 'danger', shape: 'xml' },
-  htm: { tone: 'danger', shape: 'xml' },
-  svg: { tone: 'image', shape: 'image' },
-  png: { tone: 'image', shape: 'image' },
-  jpg: { tone: 'image', shape: 'image' },
-  jpeg: { tone: 'image', shape: 'image' },
-  gif: { tone: 'image', shape: 'image' },
-  webp: { tone: 'image', shape: 'image' },
-  ico: { tone: 'image', shape: 'image' },
-  css: { tone: 'violet', shape: 'css' },
-  scss: { tone: 'violet', shape: 'css' },
-  less: { tone: 'violet', shape: 'css' },
-  sql: { tone: 'code', shape: 'sql' }
-};
+const FILE_EXT_SPECS: Record<string, FileVisualSpec> = {};
+
+function registerExts(exts: string[], spec: FileVisualSpec): void {
+  for (const ext of exts) FILE_EXT_SPECS[ext] = spec;
+}
+
+registerExts(['java'], { tone: 'data', badge: 'J' });
+registerExts(['kt', 'kts'], { tone: 'violet', badge: 'Kt' });
+registerExts(['scala'], { tone: 'danger', badge: 'Sc' });
+registerExts(['groovy'], { tone: 'code', badge: 'Gv' });
+registerExts(['gradle'], { tone: 'doc', badge: 'Gr' });
+registerExts(['ts', 'mts', 'cts'], { tone: 'code', badge: 'TS' });
+registerExts(['tsx'], { tone: 'code', badge: 'TX' });
+registerExts(['js', 'mjs', 'cjs'], { tone: 'warn', badge: 'JS' });
+registerExts(['jsx'], { tone: 'warn', badge: 'JX' });
+registerExts(['vue'], { tone: 'doc', badge: 'V' });
+registerExts(['svelte'], { tone: 'danger', badge: 'Sv' });
+registerExts(['astro'], { tone: 'violet', badge: 'As' });
+registerExts(['py', 'pyi'], { tone: 'code', badge: 'Py' });
+registerExts(['ipynb'], { tone: 'data', badge: 'NB' });
+registerExts(['go'], { tone: 'code', badge: 'Go' });
+registerExts(['rs'], { tone: 'data', badge: 'Rs' });
+registerExts(['c'], { tone: 'code', badge: 'C' });
+registerExts(['h'], { tone: 'violet', badge: 'H' });
+registerExts(['cpp', 'cc', 'cxx'], { tone: 'code', badge: 'C+' });
+registerExts(['hpp', 'hh'], { tone: 'violet', badge: 'H+' });
+registerExts(['cs'], { tone: 'violet', badge: 'C#' });
+registerExts(['swift'], { tone: 'data', badge: 'Sw' });
+registerExts(['dart'], { tone: 'code', badge: 'Dt' });
+registerExts(['rb'], { tone: 'danger', badge: 'Rb' });
+registerExts(['php'], { tone: 'violet', badge: 'Ph' });
+registerExts(['lua'], { tone: 'code', badge: 'Lu' });
+registerExts(['r'], { tone: 'code', badge: 'R' });
+registerExts(['zig'], { tone: 'warn', badge: 'Zg' });
+registerExts(['sh', 'zsh', 'bash', 'fish', 'bat', 'cmd'], { tone: 'doc', badge: 'SH' });
+registerExts(['ps1', 'psm1'], { tone: 'code', badge: 'PS' });
+registerExts(['md', 'markdown'], { tone: 'doc', badge: 'MD' });
+registerExts(['mdx'], { tone: 'doc', badge: 'MX' });
+registerExts(['mmd', 'mermaid'], { tone: 'violet', badge: 'MM' });
+registerExts(['txt', 'log'], { tone: 'muted', shape: 'text' });
+registerExts(['diff', 'patch'], { tone: 'warn', badge: 'DF' });
+registerExts(['json', 'jsonc', 'jsonl', 'ndjson'], { tone: 'warn', shape: 'json' });
+registerExts(['geojson'], { tone: 'doc', shape: 'json' });
+registerExts(['yml', 'yaml'], { tone: 'violet', shape: 'yaml' });
+registerExts(['toml'], { tone: 'data', shape: 'config' });
+registerExts(['properties'], { tone: 'doc', shape: 'config' });
+registerExts(['env'], { tone: 'warn', shape: 'config' });
+registerExts(['ini', 'conf', 'cfg'], { tone: 'archive', shape: 'config' });
+registerExts(['proto'], { tone: 'code', badge: 'PB' });
+registerExts(['graphql', 'gql'], { tone: 'violet', badge: 'GQ' });
+registerExts(['prisma'], { tone: 'code', badge: 'Pr' });
+registerExts(['tf', 'hcl', 'tfvars'], { tone: 'violet', badge: 'TF' });
+registerExts(['xml', 'xsd', 'xsl', 'plist'], { tone: 'data', shape: 'xml' });
+registerExts(['html', 'htm', 'xhtml'], { tone: 'danger', shape: 'xml' });
+registerExts(['svg'], { tone: 'data', shape: 'svg' });
+registerExts(['png', 'apng', 'jpg', 'jpeg', 'jfif', 'gif', 'webp', 'bmp', 'ico', 'cur', 'avif', 'tif', 'tiff'], { tone: 'image', shape: 'image' });
+registerExts(['pdf'], { tone: 'danger', badge: 'PD' });
+registerExts(['doc', 'docx'], { tone: 'code', badge: 'W' });
+registerExts(['xls', 'xlsx', 'csv', 'tsv'], { tone: 'doc', shape: 'table' });
+registerExts(['ppt', 'pptx'], { tone: 'data', badge: 'P' });
+registerExts(['mp3', 'wav', 'ogg', 'opus', 'weba', 'm4a', 'flac', 'aac', 'wma', 'aiff', 'aif'], { tone: 'violet', shape: 'audio' });
+registerExts(['mp4', 'm4v', 'webm', 'mov', 'ogv', 'mkv', 'avi'], { tone: 'accent', shape: 'video' });
+registerExts(['woff2', 'woff', 'ttf', 'otf'], { tone: 'violet', shape: 'font' });
+registerExts(['zip'], { tone: 'archive', shape: 'archive' });
+registerExts(['jar', 'war', 'ear', 'xpi'], { tone: 'data', shape: 'archive' });
+registerExts(['epub', 'apk', 'aar'], { tone: 'doc', shape: 'archive' });
+registerExts(['whl', 'vsix', 'crx', 'nupkg'], { tone: 'code', shape: 'archive' });
+registerExts(['sqlite', 'sqlite3', 'db', 'sql'], { tone: 'code', shape: 'sql' });
+registerExts(['css', 'scss', 'less'], { tone: 'violet', shape: 'css' });
+registerExts(['lock', 'pem', 'crt', 'key'], { tone: 'warn', shape: 'lock' });
+registerExts(['wasm'], { tone: 'violet', shape: 'binary' });
+registerExts(['class'], { tone: 'data', shape: 'binary' });
+registerExts(['exe', 'dll', 'so', 'dylib', 'bin'], { tone: 'muted', shape: 'binary' });
 
 function resolveFolderTone(name: string): { tone: ToneName; accentDot: boolean } {
   const lower = name.trim().toLowerCase();
@@ -175,8 +200,14 @@ function resolveFolderTone(name: string): { tone: ToneName; accentDot: boolean }
   if (lower === 'test' || lower === 'tests' || lower === '__tests__' || lower === 'spec') {
     return { tone: 'doc', accentDot: true };
   }
-  if (lower === 'resources' || lower === 'config' || lower === '.pilot' || lower === '.github') {
+  if (lower === 'resources' || lower === 'config' || lower === '.pilot' || lower === '.github' || lower === 'scripts' || lower === 'tools') {
     return { tone: 'data', accentDot: true };
+  }
+  if (lower === 'docs' || lower === 'docs-public') {
+    return { tone: 'doc', accentDot: true };
+  }
+  if (lower === 'images' || lower === 'assets' || lower === 'fonts' || lower === 'media') {
+    return { tone: 'image', accentDot: true };
   }
   return { tone: 'archive', accentDot: false };
 }
@@ -186,11 +217,17 @@ function resolveFileVisual(name: string): FileVisualSpec {
   const lower = base.toLowerCase();
   if (lower === 'pom.xml') return { tone: 'danger', badge: 'M' };
   if (lower === 'dockerfile' || lower.startsWith('dockerfile.')) return { tone: 'code', shape: 'docker' };
+  if (lower.startsWith('docker-compose')) return { tone: 'code', shape: 'docker' };
   if (lower === 'package.json') return { tone: 'doc', shape: 'json' };
+  if (lower === 'package-lock.json' || lower === 'yarn.lock' || lower === 'pnpm-lock.yaml' || lower === 'cargo.lock') return { tone: 'warn', shape: 'lock' };
   if (lower === 'tsconfig.json' || lower.startsWith('tsconfig.')) return { tone: 'code', badge: 'TS' };
-  if (lower === '.gitignore' || lower === '.gitattributes') return { tone: 'danger', shape: 'config' };
+  if (lower === 'readme.md' || lower === 'agents.md' || lower === 'contributing.md') return { tone: 'accent', badge: 'MD' };
+  if (lower === 'license' || lower === 'license.md' || lower === 'license.txt') return { tone: 'warn', shape: 'lock' };
+  if (lower === '.gitignore' || lower === '.gitattributes' || lower === '.dockerignore') return { tone: 'danger', shape: 'config' };
+  if (lower === '.editorconfig' || lower === '.prettierrc' || lower === '.eslintrc') return { tone: 'violet', shape: 'config' };
   if (lower.startsWith('.env')) return { tone: 'warn', shape: 'config' };
-  if (lower === 'makefile') return { tone: 'data', badge: 'Mk' };
+  if (lower === 'makefile' || lower === 'gnumakefile') return { tone: 'data', badge: 'Mk' };
+  if (lower === 'mvnw' || lower === 'mvnw.cmd' || lower === 'gradlew' || lower === 'gradlew.bat') return { tone: 'doc', badge: 'SH' };
   const dot = lower.lastIndexOf('.');
   if (dot > 0 && dot < lower.length - 1) {
     const ext = lower.slice(dot + 1);
@@ -243,6 +280,74 @@ function renderFileShape(shape: NonNullable<FileVisualSpec['shape']>) {
           <rect x="2" y="2.6" width="12" height="10.8" rx="2" className="ide-file-icon-bg" />
           <circle cx="5.6" cy="5.9" r="1.1" fill="currentColor" />
           <path d="M3.2 11.8 6.4 8.4l2.2 2 2-2.2 2.2 3.6" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
+        </>
+      );
+    case 'svg':
+      return (
+        <>
+          <rect x="1.8" y="1.8" width="12.4" height="12.4" rx="2.6" className="ide-file-icon-bg" />
+          <path d="M4.2 11.4 8 4.4l3.8 7" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
+          <circle cx="8" cy="4.4" r="1.1" fill="currentColor" />
+          <circle cx="4.2" cy="11.4" r="1.1" fill="currentColor" />
+          <circle cx="11.8" cy="11.4" r="1.1" fill="currentColor" />
+        </>
+      );
+    case 'audio':
+      return (
+        <>
+          <rect x="1.8" y="1.8" width="12.4" height="12.4" rx="2.8" className="ide-file-icon-bg" />
+          <path d="M6.4 10.6V5.1l4.8-1v5.6" fill="none" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" />
+          <circle cx="5.2" cy="10.8" r="1.3" fill="currentColor" />
+          <circle cx="10" cy="9.8" r="1.3" fill="currentColor" />
+        </>
+      );
+    case 'video':
+      return (
+        <>
+          <rect x="1.8" y="2.6" width="12.4" height="10.8" rx="2.2" className="ide-file-icon-bg" />
+          <path d="M6.4 5.5 10.8 8 6.4 10.5Z" fill="currentColor" />
+        </>
+      );
+    case 'archive':
+      return (
+        <>
+          <rect x="2" y="2" width="12" height="12" rx="2.4" className="ide-file-icon-bg" />
+          <path d="M8 2.4v2M8 6v2M8 9.6v2.2 M6.2 4.4h3.6" fill="none" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
+        </>
+      );
+    case 'font':
+      return (
+        <>
+          <rect x="1.8" y="1.8" width="12.4" height="12.4" rx="2.6" className="ide-file-icon-bg" />
+          <path d="M4.6 11.4 8 4.4l3.4 7 M5.8 9.2h4.4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+        </>
+      );
+    case 'table':
+      return (
+        <>
+          <rect x="2" y="2.4" width="12" height="11.2" rx="2" className="ide-file-icon-bg" />
+          <path d="M2.4 6.2h11.2 M2.4 9.8h11.2 M6.5 2.8v10.4" fill="none" stroke="currentColor" strokeWidth="1.15" />
+        </>
+      );
+    case 'binary':
+      return (
+        <>
+          <rect x="1.8" y="1.8" width="12.4" height="12.4" rx="2.4" className="ide-file-icon-bg" />
+          <path d="M4.6 4.8h1.8v2.4H4.6Z M9.6 4.8v2.4 M4.6 9.2v2.4 M9.6 9.2h1.8v2.4H9.6Z" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
+        </>
+      );
+    case 'lock':
+      return (
+        <>
+          <rect x="3.2" y="7" width="9.6" height="6.8" rx="1.8" className="ide-file-icon-bg" />
+          <path d="M5.4 7V5.2a2.6 2.6 0 0 1 5.2 0V7 M8 9.8v1.6" fill="none" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
+        </>
+      );
+    case 'text':
+      return (
+        <>
+          <rect x="2.4" y="1.8" width="11.2" height="12.4" rx="2" className="ide-file-icon-bg" />
+          <path d="M4.8 5.2h6.4 M4.8 8h6.4 M4.8 10.8h4.2" fill="none" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
         </>
       );
     case 'docker':

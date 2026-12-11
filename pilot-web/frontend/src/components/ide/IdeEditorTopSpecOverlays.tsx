@@ -130,7 +130,7 @@ interface IdeStatusTopSpecControlsProps {
 
 function mapLangToLspKey(langId: string | null): string {
   if (!langId) return '';
-  if (langId === 'typescript' || langId === 'javascript') return 'typescript';
+  if (langId === 'typescript' || langId === 'javascript' || langId === 'tsx' || langId === 'jsx') return 'typescript';
   if (langId === 'cpp') return 'cpp';
   return langId;
 }

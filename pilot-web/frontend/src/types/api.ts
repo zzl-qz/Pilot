@@ -214,7 +214,7 @@ export interface WorkbenchAnnotation {
   id: string; fileId: string; page: number; anchor: string; text: string; createdAt: string; status: string;
 }
 export interface WorkbenchOpenResult { ok: boolean; reason: string; alternative: string }
-export type UniversalPreviewKind = 'text' | 'image' | 'pdf' | 'audio' | 'video' | 'docx' | 'xlsx' | 'pptx' | 'archive' | 'binary';
+export type UniversalPreviewKind = 'text' | 'image' | 'pdf' | 'audio' | 'video' | 'font' | 'docx' | 'xlsx' | 'pptx' | 'archive' | 'sqlite' | 'binary';
 export interface UniversalDocBlock { type: 'paragraph' | 'table'; level: number; text: string; rows?: string[][] | null }
 export interface UniversalSheetData { name: string; rows: string[][]; totalRows: number; truncated: boolean }
 export interface UniversalSlideData { index: number; title: string; paragraphs: string[]; tables?: string[][][] | null; notes?: string | null }

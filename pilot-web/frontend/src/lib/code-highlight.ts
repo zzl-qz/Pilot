@@ -3,14 +3,17 @@ export interface CodeToken { kind: CodeTokenKind; text: string }
 export interface HighlightedDiffSpan { kind: CodeTokenKind; text: string; changed: boolean }
 
 const EXT_LANG: Record<string, string> = {
-  java: 'java', kt: 'java', kts: 'java', cs: 'java',
-  ts: 'ts', tsx: 'ts', js: 'ts', jsx: 'ts', mjs: 'ts', cjs: 'ts', vue: 'xml', svelte: 'xml',
-  py: 'py', go: 'go', rs: 'rust',
-  c: 'c', h: 'c', cpp: 'c', cc: 'c', hpp: 'c',
-  json: 'json', jsonc: 'json', yml: 'yaml', yaml: 'yaml', toml: 'yaml',
+  java: 'java', kt: 'java', kts: 'java', cs: 'java', scala: 'java', groovy: 'java', gradle: 'java', swift: 'java', dart: 'java',
+  ts: 'ts', tsx: 'ts', js: 'ts', jsx: 'ts', mjs: 'ts', cjs: 'ts', mts: 'ts', cts: 'ts',
+  vue: 'xml', svelte: 'xml', astro: 'xml', xsd: 'xml', xsl: 'xml', plist: 'xml',
+  py: 'py', pyi: 'py', rb: 'py',
+  go: 'go', rs: 'rust',
+  c: 'c', h: 'c', cpp: 'c', cc: 'c', cxx: 'c', hpp: 'c', hh: 'c', php: 'ts', proto: 'ts', prisma: 'ts',
+  json: 'json', jsonc: 'json', jsonl: 'json', ndjson: 'json', geojson: 'json', ipynb: 'json',
+  yml: 'yaml', yaml: 'yaml', toml: 'yaml', ini: 'yaml', conf: 'yaml', cfg: 'yaml', properties: 'yaml', env: 'yaml',
   xml: 'xml', html: 'xml', htm: 'xml', svg: 'xml', xhtml: 'xml',
-  css: 'css', scss: 'css', less: 'css', sql: 'sql',
-  sh: 'sh', bash: 'sh', zsh: 'sh', ps1: 'sh', cmd: 'sh', bat: 'sh',
+  css: 'css', scss: 'css', less: 'css', sql: 'sql', graphql: 'sql', gql: 'sql',
+  sh: 'sh', bash: 'sh', zsh: 'sh', ps1: 'sh', cmd: 'sh', bat: 'sh', dockerfile: 'sh',
   md: 'md', markdown: 'md', mdx: 'md'
 };
 
