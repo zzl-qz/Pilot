@@ -164,7 +164,7 @@ public class InteractiveTerminalService {
         term.cols = Math.clamp(cols, MIN_COLS, MAX_COLS);
         term.rows = Math.clamp(rows, MIN_ROWS, MAX_ROWS);
         if (term.alive) {
-            launcher.resize(term.launched.resizeFile(), term.cols, term.rows);
+            launcher.resize(term.launched, term.cols, term.rows);
         }
         return term.snapshot();
     }

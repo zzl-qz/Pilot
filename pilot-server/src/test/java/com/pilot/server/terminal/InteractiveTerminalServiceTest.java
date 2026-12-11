@@ -166,6 +166,18 @@ class InteractiveTerminalServiceTest {
         var pipe = launcher.resolveCommandSpec(false, "/bin/sh", "", 100, 30, null);
         assertEquals(TerminalPtyLauncher.MODE_PIPE, pipe.ptyMode());
 
+        // 原生 pty4j 跨平台命令构造（Windows ConPTY PowerShell/cmd 与 POSIX interactive shell）
+        assertEquals(List.of("C:\\Program Files\\PowerShell\\7\\pwsh.exe", "-NoLogo"),
+            List.of(TerminalPtyLauncher.nativePtyCommand(true, "C:\\Program Files\\PowerShell\\7\\pwsh.exe")));
+        assertEquals(List.of("cmd.exe"), List.of(TerminalPtyLauncher.nativePtyCommand(true, "cmd.exe")));
+        assertEquals(List.of("/bin/zsh", "-i"), List.of(TerminalPtyLauncher.nativePtyCommand(false, "/bin/zsh")));
+
+        // 降级路径 resize(LaunchResult) 安全写入控制文件且支持 null 保护
+        launcher.resize((TerminalPtyLauncher.LaunchResult)null, 120, 40);
+        launcher.resize(new TerminalPtyLauncher.LaunchResult(new StubProcess(), "/bin/sh", TerminalPtyLauncher.MODE_PTY,
+            dummyResize, null), 132, 36);
+        assertTrue(Files.exists(dummyResize));
+
         Map<String, String> env = launcher.sanitizeEnvironment(Map.of("PATH", "/usr/bin", "HOME", "/tmp/home",
             "OPENAI_API_KEY", "sk-secret", "PILOT_AUTH_TOKEN", "tok-123", "DB_PASSWORD", "pwd"), 120, 40);
         assertEquals("xterm-256color", env.get("TERM"));

@@ -21,11 +21,13 @@ import org.slf4j.LoggerFactory;
 import com.pilot.core.exec.EnvironmentSanitizer;
 import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.util.HostOs;
+import com.pty4j.PtyProcess;
+import com.pty4j.PtyProcessBuilder;
+import com.pty4j.WinSize;
 
 /**
- * 跨平台交互式终端启动器：POSIX 优先通过 Python 3 PTY 桥接真实伪终端（支持行规程、色彩与实时 resize），
- * 缺失 Python 3 时自动降级管道模式；Windows 显式按 {@code pwsh.exe -> powershell.exe -> cmd.exe}
- * 解析并声明 {@code windows-pipe} 模式，避免静默假装支持 PTY。
+ * 跨平台交互式终端启动器：优先在 macOS / Windows（原生 ConPTY）/ Linux 使用 JetBrains {@code pty4j}
+ * 启动原生伪终端（支持真实色彩、TUI 与 0ms 窗口 resize）；若原生库受限则自动降级 POSIX Python 3 PTY 或管道模式。
  */
 public class TerminalPtyLauncher {
     public static final String MODE_PTY = "pty";
@@ -111,12 +113,17 @@ public class TerminalPtyLauncher {
     record CommandSpec(List<String> command, String shell, String ptyMode, String initInput) {
     }
 
-    /** 在指定工作区启动交互式终端进程，环境变量经 {@link EnvironmentSanitizer} 严格净化。 */
+    /** 在指定工作区启动交互式终端进程，优先使用三端原生 pty4j，失败时安全降级并净化环境变量。 */
     public LaunchResult launch(Path workspace, int cols, int rows) throws IOException {
         Path workdir = (workspace != null && Files.isDirectory(workspace) ? workspace
             : Path.of(System.getProperty("user.dir", "."))).toAbsolutePath().normalize();
         boolean windows = HostOs.isWindows();
         String shell = windows ? resolveWindowsShell(System.getenv("PATH")) : resolvePosixShell(System.getenv("SHELL"));
+        Map<String, String> cleanEnv = sanitizeEnvironment(System.getenv(), cols, rows);
+        LaunchResult nativePty = tryLaunchNativePty(workdir, windows, shell, cleanEnv, cols, rows);
+        if (nativePty != null) {
+            return nativePty;
+        }
         String python3 = windows ? "" : resolvePython3();
         Path resizeFile = null;
         if (!windows && !python3.isEmpty()) {
@@ -129,12 +136,54 @@ public class TerminalPtyLauncher {
                 new ProcessBuilder(spec.command()).directory(workdir.toFile()).redirectErrorStream(true);
             Map<String, String> env = builder.environment();
             env.clear();
-            env.putAll(sanitizeEnvironment(System.getenv(), cols, rows));
+            env.putAll(cleanEnv);
             return new LaunchResult(builder.start(), spec.shell(), spec.ptyMode(), resizeFile, spec.initInput());
         } catch (IOException | RuntimeException e) {
             cleanup(resizeFile);
             throw e;
         }
+    }
+
+    /** 尝试通过 JetBrains pty4j 在 macOS / Windows ConPTY / Linux 上拉起原生伪终端，受限时返回 null 交由降级路径处理。 */
+    private LaunchResult tryLaunchNativePty(Path workdir, boolean windows, String shell, Map<String, String> env,
+        int cols, int rows) {
+        try {
+            String[] cmd = nativePtyCommand(windows, shell);
+            PtyProcess process =
+                new PtyProcessBuilder(cmd).setDirectory(workdir.toString()).setEnvironment(env).setInitialColumns(cols)
+                    .setInitialRows(rows).setRedirectErrorStream(true).setUseWinConPty(true).start();
+            return new LaunchResult(process, shell, MODE_PTY, null, null);
+        } catch (IOException | LinkageError | RuntimeException error) {
+            LOG.debug("原生 pty4j 启动不可用，回退兼容 PTY/管道实现（shell={}）：{}", shell, error.getMessage());
+            return null;
+        }
+    }
+
+    static String[] nativePtyCommand(boolean windows, String shell) {
+        if (windows) {
+            String lower = shell.toLowerCase(Locale.ROOT);
+            if (lower.endsWith("pwsh.exe") || lower.endsWith("powershell.exe")) {
+                return new String[] {shell, "-NoLogo"};
+            }
+            return new String[] {shell};
+        }
+        return new String[] {shell, "-i"};
+    }
+
+    /** 同步终端尺寸：原生 pty4j 直接调用 setWinSize，降级模式走控制文件。 */
+    public void resize(LaunchResult launched, int cols, int rows) {
+        if (launched == null) {
+            return;
+        }
+        if (launched.process() instanceof PtyProcess pty) {
+            try {
+                pty.setWinSize(new WinSize(cols, rows));
+            } catch (RuntimeException error) {
+                LOG.debug("更新原生 pty4j 窗口尺寸失败：{}", error.getMessage());
+            }
+            return;
+        }
+        resize(launched.resizeFile(), cols, rows);
     }
 
     /** 将新的终端尺寸写入临时控制文件，由 POSIX Python PTY 桥接进程异步同步并发送 SIGWINCH。 */
