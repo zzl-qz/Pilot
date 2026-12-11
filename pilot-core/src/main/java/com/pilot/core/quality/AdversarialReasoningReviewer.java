@@ -97,6 +97,9 @@ public final class AdversarialReasoningReviewer {
             return false;
         }
         String normalizedGoal = goal == null ? "" : goal.strip();
+        if (VerificationCheck.isRoutineVcsTask(normalizedGoal)) {
+            return false;
+        }
         if (HIGH_STAKES_DECISION_SIGNAL.matcher(normalizedGoal).find() && text.length() >= 180) {
             return true;
         }

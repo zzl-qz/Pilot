@@ -2,8 +2,11 @@ package com.pilot.core.verify;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -25,7 +28,7 @@ import com.pilot.kit.wire.Jsons;
  */
 public final class ProjectTestDetector {
     private static final Logger LOG = LoggerFactory.getLogger(ProjectTestDetector.class);
-    private static final int MAX_SCAN_DEPTH = 6;
+    private static final int MAX_SCAN_DEPTH = 16;
     private static final Set<String> IGNORED_DIRS = Set.of(".git", "node_modules", "target", "build", "dist", "out",
         ".idea", ".gradle", ".venv", "venv", "__pycache__", ".pilot");
 
@@ -96,7 +99,7 @@ public final class ProjectTestDetector {
                     "在受影响子项目 " + rel + "/ 中" + nested.detail(), sub);
             }
         }
-        if (!mavenModules.isEmpty() && subprojectDirs.isEmpty() && hasRootPom) {
+        if (!mavenModules.isEmpty() && hasRootPom) {
             return buildScopedMavenSuite(root, mavenModules, windows);
         }
         return null;
@@ -128,9 +131,13 @@ public final class ProjectTestDetector {
     private static DetectedTestSuite buildScopedMavenSuite(Path root, Set<String> mavenModules, boolean windows) {
         String baseCmd = mavenCommand(root, windows);
         String moduleList = String.join(",", mavenModules);
+        boolean skipFrontend = fileContains(root.resolve("pom.xml"), "<skipFrontend>")
+            && mavenModules.stream()
+                .noneMatch(m -> Files.isRegularFile(root.resolve(m).resolve("frontend/package.json")));
+        String cmd = baseCmd + " -pl " + moduleList + " -am" + (skipFrontend ? " -DskipFrontend=true" : "");
         boolean hasTests = mavenModules.stream()
             .anyMatch(mod -> hasMatchingFiles(root.resolve(mod), ProjectTestDetector::isJvmTestFile));
-        return new DetectedTestSuite("maven", baseCmd + " -pl " + moduleList + " -am", hasTests,
+        return new DetectedTestSuite("maven", cmd, hasTests,
             hasTests ? "检测到受影响 Maven 模块（" + moduleList + "）与单元测试" : "检测到 Maven 模块（" + moduleList + "），但尚无单元测试文件", root);
     }
 
@@ -438,22 +445,38 @@ public final class ProjectTestDetector {
     }
 
     private static boolean hasMatchingFiles(Path root, Predicate<Path> matcher) {
-        try (Stream<Path> walk = Files.walk(root, MAX_SCAN_DEPTH)) {
-            return walk.filter(Files::isRegularFile).filter(p -> !isInsideIgnoredDir(root, p)).anyMatch(matcher);
-        } catch (IOException e) {
-            LOG.debug("扫描测试文件失败 ({}): {}", root, e.getMessage());
+        if (root == null || !Files.isDirectory(root)) {
             return false;
         }
-    }
+        boolean[] found = {false};
+        try {
+            Files.walkFileTree(root, Set.of(), MAX_SCAN_DEPTH, new SimpleFileVisitor<Path>() {
+                @Override
+                public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+                    if (!dir.equals(root) && IGNORED_DIRS.contains(dir.getFileName().toString())) {
+                        return FileVisitResult.SKIP_SUBTREE;
+                    }
+                    return FileVisitResult.CONTINUE;
+                }
 
-    private static boolean isInsideIgnoredDir(Path root, Path file) {
-        Path rel = root.relativize(file);
-        for (int i = 0; i < rel.getNameCount() - 1; i++) {
-            if (IGNORED_DIRS.contains(rel.getName(i).toString())) {
-                return true;
-            }
+                @Override
+                public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                    if (matcher.test(file)) {
+                        found[0] = true;
+                        return FileVisitResult.TERMINATE;
+                    }
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult visitFileFailed(Path file, IOException exc) {
+                    return FileVisitResult.CONTINUE;
+                }
+            });
+        } catch (IOException e) {
+            LOG.debug("扫描测试文件失败 ({}): {}", root, e.getMessage());
         }
-        return false;
+        return found[0];
     }
 
     private static boolean fileContains(Path file, String needle) {

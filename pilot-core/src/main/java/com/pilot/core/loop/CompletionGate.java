@@ -76,6 +76,10 @@ final class CompletionGate {
     private final Map<String, Boolean> latestCheckPassedByCommand = new LinkedHashMap<>();
     /** 记录最近一次代码修改之后是否出现过失败的构建/测试，避免旧版本已修复的失败记录污染最新版本的分类。 */
     private boolean failingCheckSinceLastCodeChange;
+    /** 记录最近一次代码修改之后是否真实跑通过至少一条 TEST 类命令，供独立验证门禁直接采信定向测试。 */
+    private boolean passingTestSinceLastCodeChange;
+    /** 标记本轮确实通过直接文件编辑工具改过可验证源码（区别于纯 Git 命令导致的暂存/检出工作区变化）。 */
+    private boolean editedCodeDirectly;
     private String lastFailureDigest = "";
     private String lastFailureSignature = "";
     private int sameFailureSignatureCount;
@@ -118,6 +122,15 @@ final class CompletionGate {
         toolCalls++;
     }
 
+    /** 标记本轮确实通过直接文件编辑工具改过可验证源码（区别于纯 Git 命令导致的暂存/检出工作区变化）。 */
+    void markDirectCodeEdit() {
+        editedCodeDirectly = true;
+    }
+
+    private boolean isPureRoutineVcsRun() {
+        return !editedCodeDirectly && VerificationCheck.isRoutineVcsTask(goal);
+    }
+
     boolean isReadOnlySession() {
         return readOnlySession || GoalIntent.isExplicitReadOnly(goal);
     }
@@ -153,9 +166,12 @@ final class CompletionGate {
         if (codeChanged) {
             codeDirtySincePassingCheck = true;
             failingCheckSinceLastCodeChange = false;
+            passingTestSinceLastCodeChange = false;
             latestCheckPassedByCommand.clear();
         }
         boolean passedNow = !nestedSandboxFailure && outcomeChecks != null && hasPassingCheck(outcomeChecks);
+        boolean passedTestNow = !nestedSandboxFailure && outcomeChecks != null
+            && outcomeChecks.stream().anyMatch(c -> VerificationCheck.passingKind(c) == VerificationCheck.Kind.TEST);
         boolean failedNow = !nestedSandboxFailure && outcomeChecks != null && hasFailingCheck(outcomeChecks);
         boolean unresolvedFailure =
             !nestedSandboxFailure && VerificationCheck.updateCommandStatuses(latestCheckPassedByCommand, outcomeChecks);
@@ -164,6 +180,9 @@ final class CompletionGate {
         } else if (passedNow && !codeChanged) {
             codeDirtySincePassingCheck = false;
             failingCheckSinceLastCodeChange = false;
+            if (passedTestNow) {
+                passingTestSinceLastCodeChange = true;
+            }
             lastFailureDigest = "";
             lastFailureSignature = "";
             sameFailureSignatureCount = 0;
@@ -294,28 +313,33 @@ final class CompletionGate {
         if (!enabled.getAsBoolean() || changedFiles == null || changedFiles.isEmpty()) {
             return null;
         }
-        Path workspace =
-            workspaceRoot != null ? workspaceRoot : codeReviewer == null ? null : codeReviewer.workspaceRoot();
-        LintGate.LintAssessment lint = lintGate.assess(workspace, changedFiles, false);
-        if (lint.kind() == LintGate.LintAssessment.Kind.BLOCKED) {
-            if (lint.integrityViolation()) {
-                return new Nudge(lint.prompt(), lint.reason(), 1, 1, HaltKind.LINT_BLOCKED);
+        boolean pureVcsRun = isPureRoutineVcsRun();
+        if (!pureVcsRun) {
+            Path workspace =
+                workspaceRoot != null ? workspaceRoot : codeReviewer == null ? null : codeReviewer.workspaceRoot();
+            LintGate.LintAssessment lint = lintGate.assess(workspace, changedFiles, false);
+            if (lint.kind() == LintGate.LintAssessment.Kind.BLOCKED) {
+                if (lint.integrityViolation()) {
+                    return new Nudge(lint.prompt(), lint.reason(), 1, 1, HaltKind.LINT_BLOCKED);
+                }
+                if (lintGate.stopsOnFailure()) {
+                    return new Nudge(lint.prompt(), lint.reason(), 1, 1, HaltKind.LINT_STOP);
+                }
             }
-            if (lintGate.stopsOnFailure()) {
+            if ((lint.kind() == LintGate.LintAssessment.Kind.FINDINGS || lint.kind() == LintGate.LintAssessment.Kind.FAILED)
+                && lintGate.stopsOnFailure()) {
                 return new Nudge(lint.prompt(), lint.reason(), 1, 1, HaltKind.LINT_STOP);
             }
-        }
-        if ((lint.kind() == LintGate.LintAssessment.Kind.FINDINGS || lint.kind() == LintGate.LintAssessment.Kind.FAILED)
-            && lintGate.stopsOnFailure()) {
-            return new Nudge(lint.prompt(), lint.reason(), 1, 1, HaltKind.LINT_STOP);
         }
         if (touchesCode(changedFiles) && needsVerification(checks)) {
             if (hasCurrentVersionFailure(checks)) {
                 return new Nudge("当前版本的构建或测试验证失败。停止并如实报告已完成项与验证失败原因。", "上下文接近上限且构建或测试验证仍失败，已停止", MAX_VERIFY_PROMPTS,
                     MAX_VERIFY_PROMPTS, HaltKind.VERIFICATION_FAILED);
             }
-            return new Nudge("代码改动仍没有当前版本的通过验证。停止并如实报告已完成改动及验证阻碍。", "上下文接近上限且改动尚未验证，已停止", MAX_VERIFY_PROMPTS,
-                MAX_VERIFY_PROMPTS, HaltKind.VERIFICATION_MISSING);
+            if (!pureVcsRun) {
+                return new Nudge("代码改动仍没有当前版本的通过验证。停止并如实报告已完成改动及验证阻碍。", "上下文接近上限且改动尚未验证，已停止", MAX_VERIFY_PROMPTS,
+                    MAX_VERIFY_PROMPTS, HaltKind.VERIFICATION_MISSING);
+            }
         }
         return null;
     }
@@ -367,7 +391,7 @@ final class CompletionGate {
         // 实现类目标却一个文件都没改就想收尾，先温和提醒一次；若模型确认用户意在提问或无需改动而再次收尾，则尊重结论放行。
         // 具备独立目标核验（Goal 模式）时，是否满足目标条件交由 GoalExecutionPolicy 按 criteria 核验，不按动词启发式强制改仓库文件。
         if (readOnlyTask || ctx.review().independentReview() || ctx.changed() || researching
-            || !GoalIntent.looksLikeAction(goal) || GoalIntent.looksLikeResearch(goal)) {
+            || isPureRoutineVcsRun() || !GoalIntent.looksLikeAction(goal) || GoalIntent.looksLikeResearch(goal)) {
             return null;
         }
         if (actionPrompts < MAX_ACTION_PROMPTS) {
@@ -394,7 +418,7 @@ final class CompletionGate {
     }
 
     private Nudge checkLint(GateContext ctx) {
-        if (!ctx.changed()) {
+        if (!ctx.changed() || isPureRoutineVcsRun()) {
             return null;
         }
         boolean verified = isCurrentVersionVerified(ctx.checks());
@@ -433,7 +457,8 @@ final class CompletionGate {
     }
 
     private Nudge checkVerification(GateContext ctx, boolean needsVerify) {
-        if (!ctx.changed() || !touchesCode(ctx.changedFiles()) || !needsVerify) {
+        if (!ctx.changed() || !touchesCode(ctx.changedFiles()) || !needsVerify
+            || (isPureRoutineVcsRun() && !hasCurrentVersionFailure(ctx.checks()))) {
             return null;
         }
         // 续跑继承上一执行段的失败检查且本轮未修改代码：不再反复催促重跑，但绝不能将失败基线放行为已完成。
@@ -478,7 +503,7 @@ final class CompletionGate {
     }
 
     private Nudge checkEvidence(GateContext ctx, boolean readOnlyTask, boolean needsVerify) {
-        if (readOnlyTask || evidencePrompts >= MAX_EVIDENCE_PROMPTS) {
+        if (readOnlyTask || isPureRoutineVcsRun() || evidencePrompts >= MAX_EVIDENCE_PROMPTS) {
             return null;
         }
         String evidenceIssue = evidenceGate.evaluate(ctx.workspace(), ctx.changedFiles(), ctx.review().qualityChanges(),
@@ -492,7 +517,8 @@ final class CompletionGate {
 
     private Nudge checkIndependentReview(GateContext ctx, boolean needsVerify) {
         ReviewScope review = ctx.review();
-        if (review.independentReview() || !ctx.changed() || review.codeReviewer() == null || independentCodeReviewed) {
+        if (review.independentReview() || !ctx.changed() || review.codeReviewer() == null || independentCodeReviewed
+            || isPureRoutineVcsRun()) {
             return null;
         }
         independentCodeReviewed = true;
@@ -515,7 +541,8 @@ final class CompletionGate {
     }
 
     private Nudge checkSelfReview(GateContext ctx) {
-        if (!selfReviewEnabled || ctx.review().independentReview() || reviewPrompts >= MAX_REVIEW_PROMPTS) {
+        if (!selfReviewEnabled || ctx.review().independentReview() || reviewPrompts >= MAX_REVIEW_PROMPTS
+            || isPureRoutineVcsRun()) {
             return null;
         }
         reviewPrompts++;
@@ -578,6 +605,13 @@ final class CompletionGate {
 
     private boolean isCurrentVersionVerified(List<String> checks) {
         return hasPassingCheck(checks) && !codeDirtySincePassingCheck && !failingCheckSinceLastCodeChange;
+    }
+
+    /** 当前代码版本在最后一次源码改动后是否已真实跑通至少一条测试命令，且无未恢复的失败检查。 */
+    boolean hasPassingTestForCurrentVersion(List<String> checks) {
+        return passingTestSinceLastCodeChange && !codeDirtySincePassingCheck && !failingCheckSinceLastCodeChange
+            && checks != null
+            && checks.stream().anyMatch(c -> VerificationCheck.passingKind(c) == VerificationCheck.Kind.TEST);
     }
 
     private boolean needsVerification(List<String> checks) {

@@ -245,4 +245,24 @@ class VerificationCheckTest {
         assertEquals(VerificationCheck.Kind.OTHER, VerificationCheck.classifySummary(null));
         assertEquals(VerificationCheck.Kind.OTHER, VerificationCheck.classifySummary("   "));
     }
+
+    @Test
+    void detectsRoutineVcsTasksWithoutMatchingCodingOrDiagnosticGoals() {
+        assertTrue(VerificationCheck.isRoutineVcsTask("把代码按照功能提交推送一下"));
+        assertTrue(VerificationCheck.isRoutineVcsTask("把代码提交一下"));
+        assertTrue(VerificationCheck.isRoutineVcsTask("按照功能拆分多个提交"));
+        assertTrue(VerificationCheck.isRoutineVcsTask("把当前改动提交并推送到 master"));
+        assertTrue(VerificationCheck.isRoutineVcsTask("git commit and push changes by feature"));
+        assertTrue(VerificationCheck.isRoutineVcsTask("git push origin master"));
+
+        assertFalse(VerificationCheck.isRoutineVcsTask("排查线上死锁后修复并提交代码"));
+        assertFalse(VerificationCheck.isRoutineVcsTask("修复登录 bug 并推送到 dev"));
+        assertFalse(VerificationCheck.isRoutineVcsTask("重构验证门禁后按功能提交代码"));
+        assertFalse(VerificationCheck.isRoutineVcsTask("优化代码后提交"));
+        assertFalse(VerificationCheck.isRoutineVcsTask("新增单测并提交"));
+        assertFalse(VerificationCheck.isRoutineVcsTask("修复表单提交按钮样式"));
+        assertFalse(VerificationCheck.isRoutineVcsTask("给登录页加个提交按钮"));
+        assertFalse(VerificationCheck.isRoutineVcsTask(""));
+        assertFalse(VerificationCheck.isRoutineVcsTask(null));
+    }
 }

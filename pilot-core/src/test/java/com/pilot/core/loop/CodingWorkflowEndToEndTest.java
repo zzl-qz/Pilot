@@ -35,7 +35,9 @@ import com.pilot.core.permission.PermissionMode;
 import com.pilot.core.permission.PolicyPermissionGate;
 import com.pilot.core.plan.PlanItem;
 import com.pilot.core.tool.SnapshotSink;
+import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolRegistry;
+import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.agent.UpdatePlanTool;
 import com.pilot.core.tool.file.CreateFileTool;
 import com.pilot.core.tool.file.EditFileTool;
@@ -236,6 +238,156 @@ class CodingWorkflowEndToEndTest {
         Files.writeString(pyDir.resolve("test_calc.py"), "def test_ok(): assert True");
         assertEquals("pytest -q", ProjectTestDetector.detect(pyDir, false).command());
         assertTrue(ProjectTestDetector.detect(pyDir, false).hasExistingTests());
+    }
+
+    @Test
+    void detectsDeepNestedMavenTestsAndScopedMixedMonorepo() throws Exception {
+        Path repo = Files.createDirectories(tempDir.resolve("mixed-monorepo"));
+        Files.writeString(repo.resolve("pom.xml"), "<project><properties><skipFrontend>false</skipFrontend></properties></project>",
+            StandardCharsets.UTF_8);
+        Files.writeString(repo.resolve("mvnw.cmd"), "@echo off\n", StandardCharsets.UTF_8);
+        Files.writeString(repo.resolve("mvnw"), "#!/bin/sh\n", StandardCharsets.UTF_8);
+        Files.writeString(Files.createDirectories(repo.resolve("pilot-core")).resolve("pom.xml"), "<project/>",
+            StandardCharsets.UTF_8);
+        Path deepTestDir = Files.createDirectories(repo.resolve("pilot-core/src/test/java/com/pilot/core/util/nested"));
+        Files.writeString(deepTestDir.resolve("DeepUnitTest.java"), "class DeepUnitTest {}", StandardCharsets.UTF_8);
+        Path pilotWeb = Files.createDirectories(repo.resolve("pilot-web"));
+        Files.writeString(pilotWeb.resolve("pom.xml"), "<project/>", StandardCharsets.UTF_8);
+        Path frontend = Files.createDirectories(pilotWeb.resolve("frontend"));
+        Files.writeString(frontend.resolve("package.json"), "{\"name\":\"fe\",\"scripts\":{\"test\":\"vitest run\"}}",
+            StandardCharsets.UTF_8);
+
+        ProjectTestDetector.DetectedTestSuite rootWin = ProjectTestDetector.detect(repo, true);
+        assertTrue(rootWin.hasExistingTests(), "深层嵌套 Java 测试路径（深度 >= 8）必须被正常扫描到");
+        ProjectTestDetector.DetectedTestSuite rootUnix = ProjectTestDetector.detect(repo, false);
+        assertEquals("./mvnw test", rootUnix.command());
+
+        List<String> mixedChanged = List.of("pilot-core/src/main/java/A.java", "pilot-web/frontend/src/App.tsx");
+        ProjectTestDetector.DetectedTestSuite scopedWin = ProjectTestDetector.detect(repo, mixedChanged, true);
+        assertTrue(scopedWin.hasExistingTests());
+        assertTrue(scopedWin.command().contains("-pl pilot-core -am"), scopedWin.command());
+        assertTrue(scopedWin.command().contains("-DskipFrontend=true"), scopedWin.command());
+
+        ProjectTestDetector.DetectedTestSuite scopedUnix = ProjectTestDetector.detect(repo, mixedChanged, false);
+        assertEquals("./mvnw test -pl pilot-core -am -DskipFrontend=true", scopedUnix.command());
+    }
+
+    @Test
+    void independentVerificationGateAcceptsAgentVerifiedTestsAndSkipsPureVcsRuns() throws Exception {
+        // Sub-case A: CompletionGate.hasPassingTestForCurrentVersion
+        CompletionGate completionGate = new CompletionGate(true, "修复单测并验证");
+        completionGate.recordOutcome(List.of("src/App.java"), List.of());
+        assertFalse(completionGate.hasPassingTestForCurrentVersion(List.of()));
+        completionGate.recordOutcome(List.of(), List.of("mvn compile → exit 0"));
+        assertFalse(completionGate.hasPassingTestForCurrentVersion(List.of("mvn compile → exit 0")),
+            "仅 compile 属于 BUILD，不构成测试通过证据");
+        completionGate.recordOutcome(List.of(), List.of("mvn test -Dtest=AppTest → exit 0"));
+        assertTrue(
+            completionGate.hasPassingTestForCurrentVersion(List.of("mvn compile → exit 0", "mvn test -Dtest=AppTest → exit 0")));
+        completionGate.recordOutcome(List.of("src/App.java"), List.of());
+        assertFalse(
+            completionGate.hasPassingTestForCurrentVersion(List.of("mvn test -Dtest=AppTest → exit 0")),
+            "再次改码后旧版测试通过记录必须失效");
+        completionGate.recordOutcome(List.of(), List.of("mvn test -Dtest=AppTest → exit 0"));
+        completionGate.recordOutcome(List.of(), List.of("mvn test -Dtest=OtherTest → exit 1"));
+        assertFalse(
+            completionGate.hasPassingTestForCurrentVersion(
+                List.of("mvn test -Dtest=AppTest → exit 0", "mvn test -Dtest=OtherTest → exit 1")),
+            "存在失败测试时不能掩盖并放行");
+
+        // Sub-case B: IndependentVerificationGate 采信当前版本已通过的定向测试
+        Path verifyWorkspace = Files.createDirectories(tempDir.resolve("verified-ws"));
+        AtomicInteger runnerCalls = new AtomicInteger();
+        IndependentVerificationGate trustedGate = IndependentVerificationGate.create(verifyWorkspace, "ses-agent-verified",
+            "修复 AppTest 并验证", 3, 2, (dir, cmd) -> {
+                runnerCalls.incrementAndGet();
+                throw new AssertionError("Should not invoke CommandRunner when agent already verified current code");
+            });
+        trustedGate.onCodeChanged();
+        IndependentVerificationGate.Outcome trustedOutcome =
+            trustedGate.evaluate(Set.of("src/App.java"), List.of("mvn test -Dtest=AppTest → exit 0"), true);
+        assertEquals(IndependentVerificationGate.Status.PASS, trustedOutcome.status());
+        assertEquals(0, runnerCalls.get(), "当前版本已有通过定向测试时不应对外重跑全量测试");
+        Path verifyRecord = WorkflowRecordStore.verificationPath(verifyWorkspace, "ses-agent-verified");
+        assertTrue(Files.isRegularFile(verifyRecord));
+        assertTrue(readUtf8(verifyRecord).contains("**PASSED**"));
+
+        // Sub-case C: AgentLoop 执行纯 Git 提交推送任务（仅 run_command，无直接编辑文件）时跳过验证与自审门禁
+        Path vcsWorkspace = Files.createDirectories(tempDir.resolve("vcs-ws"));
+        ToolRegistry vcsTools = new ToolRegistry();
+        vcsTools.register(new Tool() {
+            @Override
+            public String name() {
+                return ToolNames.RUN_COMMAND;
+            }
+
+            @Override
+            public String description() {
+                return "Mock run_command";
+            }
+
+            @Override
+            public Map<String, Object> parameters() {
+                return Map.of("type", "object");
+            }
+
+            @Override
+            public boolean readOnly() {
+                return false;
+            }
+
+            @Override
+            public String execute(Map<String, Object> args) {
+                return "Committed and pushed";
+            }
+
+            @Override
+            public ToolResult executeResult(Map<String, Object> args) {
+                return new ToolResult("Committed and pushed", List.of("src/App.java"), List.of());
+            }
+        });
+        AtomicInteger vcsVerifyRuns = new AtomicInteger();
+        IndependentVerificationGate vcsVerifyGate = IndependentVerificationGate.create(vcsWorkspace, "ses-vcs",
+            "把代码按照功能提交推送一下", 3, 2, (dir, cmd) -> {
+                vcsVerifyRuns.incrementAndGet();
+                return new IndependentVerificationGate.CommandExecution(0, "ok");
+            });
+        AtomicInteger vcsTurns = new AtomicInteger();
+        ModelClient vcsModel = (List<Message> msgs, List<ToolDefinition> defs) -> {
+            if (vcsTurns.incrementAndGet() == 1) {
+                return new ModelResponse("按功能提交并推送", List.of(new ToolCall("cmd1", ToolNames.RUN_COMMAND,
+                    Map.of("command", "git commit -m feat && git push"))));
+            }
+            return new ModelResponse("已按功能拆分提交并推送完成。", List.of());
+        };
+        AgentLoop vcsLoop = new AgentLoop(vcsModel, vcsTools, new PolicyPermissionGate(PermissionMode.AUTO),
+            (id, name, summary, args) -> CompletableFuture.completedFuture(true),
+            new AgentLoop.Config(10, 3, 5, "test-system", List::of, 60_000, true))
+            .withLintGate(LintGate.disabled())
+            .withQualityWorkspace(vcsWorkspace)
+            .withSelfReview(true)
+            .withWorkflowGuard(WorkflowGuard.disabled())
+            .withIndependentVerificationGate(vcsVerifyGate);
+        AgentLoop.Result vcsResult = vcsLoop.run("把代码按照功能提交推送一下", List.of(), e -> {
+        });
+        assertNull(vcsResult.failureCode());
+        assertEquals(0, vcsVerifyRuns.get(), "纯 VCS 任务不应触发独立验证重跑");
+        assertEquals(2, vcsTurns.get(), "纯 VCS 任务不应被 CompletionGate 自审或验证催办打回");
+
+        // Sub-case D: 纯 VCS 任务仍拦截显式失败检查；且一旦发生直接代码编辑立即恢复完整验证门禁
+        CompletionGate vcsGate = new CompletionGate(true, "把代码按照功能提交推送一下", LintGate.disabled(), false, true);
+        vcsGate.recordOutcome(List.of("src/App.java"), List.of());
+        assertNull(vcsGate.evaluate(Set.of("src/App.java"), List.of(), List.of(), List.of()));
+        vcsGate.recordOutcome(List.of(), List.of("mvn test → exit 1"));
+        assertTrue(vcsGate.evaluate(Set.of("src/App.java"), List.of("mvn test → exit 1"), List.of(), List.of()) != null,
+            "纯 VCS 任务中主动运行检查且失败时仍必须阻断收尾");
+
+        CompletionGate directEditGate =
+            new CompletionGate(true, "把代码按照功能提交推送一下", LintGate.disabled(), false, true);
+        directEditGate.markDirectCodeEdit();
+        directEditGate.recordOutcome(List.of("src/App.java"), List.of());
+        assertTrue(directEditGate.evaluate(Set.of("src/App.java"), List.of(), List.of(), List.of()) != null,
+            "一旦通过编辑工具直接修改源码，必须重新启用完整验证与自审门禁");
     }
 
     private static ModelResponse codingScenarioTurn(int turn, List<Message> msgs) {

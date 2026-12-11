@@ -88,6 +88,18 @@ public final class VerificationCheck {
     /** 纯仓库元信息文件（非可执行代码），改动不强制跑构建或测试。 */
     private static final Set<String> META_FILE_NAMES = Set.of(".gitignore", ".gitattributes", ".editorconfig",
         ".dockerignore", ".npmignore", "license", "license.txt", "notice", "authors", "changelog");
+    private static final Pattern ROUTINE_VCS_GOAL = Pattern.compile(
+        "(?:提交(?:代码|改动|变更)|(?:把|将)?(?:代码|改动|变更).{0,10}(?:提交|推送)"
+            + "|按(?:照)?功能.{0,8}(?:拆分.{0,4})?提交|拆分.{0,8}提交|提交.{0,6}推送"
+            + "|推送.{0,12}(?:分支|远程|master|dev|代码|上去|一下)|合并分支|切换分支|拉取(?:代码|最新)|整理提交"
+            + "|git\\s*(?:提交|推送|拉取|合并|变基|切分支)"
+            + "|\\bgit\\s+(?:commit|push|pull|merge|rebase|cherry-pick|branch|tag|stash|reset|checkout)\\b"
+            + "|\\b(?:commit\\s+(?:and\\s+)?push|split\\s+commits?|push\\s+(?:to\\s+)?(?:origin|remote|master|main|dev))\\b)",
+        Pattern.CASE_INSENSITIVE);
+    private static final Pattern VCS_CODING_OR_DIAGNOSTIC_OVERRIDE = Pattern.compile(
+        "(?:修复|实现|新增|重构|开发|改造|优化|添加|增加|补全|完善|编写|升级|排查|根因|架构|选型|复盘|事故|诊断"
+            + "|\\b(?:fix|implement|refactor|debug|optimize|upgrade|root\\s*cause|architecture|incident|postmortem|bug)\\b)",
+        Pattern.CASE_INSENSITIVE);
 
     private VerificationCheck() {
     }
@@ -122,6 +134,15 @@ public final class VerificationCheck {
             }
         }
         return statusByCommand.values().stream().anyMatch(passed -> !passed);
+    }
+
+    /** 判断任务目标是否属于纯 Git/VCS 操作（提交、拆分提交、推送、合分支等），未包含编码修改或排障诊断意图。 */
+    public static boolean isRoutineVcsTask(String goal) {
+        if (goal == null || goal.isBlank()) {
+            return false;
+        }
+        return ROUTINE_VCS_GOAL.matcher(goal).find()
+            && !VCS_CODING_OR_DIAGNOSTIC_OVERRIDE.matcher(goal).find();
     }
 
     /** 改动里是否包含需要构建/测试验证的代码文件；纯文档、元信息、非代码资源、独立静态展示 HTML 与临时文件不强制校验。 */

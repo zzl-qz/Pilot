@@ -210,6 +210,7 @@ public final class AgentLoop {
     private int lastCompletedPlanSteps;
     private int adversarialChallengeRounds;
     private boolean researchConvergenceNudged;
+    private boolean editedCodeDirectly;
     private String activeGoal = "";
     private BiConsumer<ToolCall, ToolExecutor.Outcome> outcomeListener;
     private Hooks hooks = Hooks.none();
@@ -674,6 +675,7 @@ public final class AgentLoop {
         stopHookBlocks = 0;
         adversarialChallengeRounds = 0;
         researchConvergenceNudged = false;
+        editedCodeDirectly = false;
 
         Result loopOutcome = null;
         try {
@@ -1221,12 +1223,13 @@ public final class AgentLoop {
     private VerifyGateOutcome handleIndependentVerification(String content, String reasoning, PlanSummary planSummary,
         LoopContext context) {
         if (!independentVerificationGate.enabled()
-            || !VerificationCheck.touchesVerifiableCode(context.changedFiles())) {
+            || !VerificationCheck.touchesVerifiableCode(context.changedFiles())
+            || (!editedCodeDirectly && VerificationCheck.isRoutineVcsTask(activeGoal))) {
             return VerifyGateOutcome.pass("", "");
         }
         workflowGuard.enterVerifying();
-        IndependentVerificationGate.Outcome outcome =
-            independentVerificationGate.evaluate(context.changedFiles(), context.checks());
+        IndependentVerificationGate.Outcome outcome = independentVerificationGate.evaluate(context.changedFiles(),
+            context.checks(), completionGate.hasPassingTestForCurrentVersion(context.checks()));
         boolean verifyFailed = outcome.status() != IndependentVerificationGate.Status.PASS;
         if (!outcome.executedCheckLine().isBlank() && !context.checks().contains(outcome.executedCheckLine())) {
             context.checks().add(outcome.executedCheckLine());
@@ -1523,6 +1526,10 @@ public final class AgentLoop {
                 }
             }
             if (!outcome.changedPaths().isEmpty() && VerificationCheck.touchesVerifiableCode(outcome.changedPaths())) {
+                if (ToolNames.FILE_EDITS.contains(call.name())) {
+                    editedCodeDirectly = true;
+                    completionGate.markDirectCodeEdit();
+                }
                 workflowGuard.recordCodeEdit(outcome.changedPaths());
                 independentVerificationGate.onCodeChanged();
             }

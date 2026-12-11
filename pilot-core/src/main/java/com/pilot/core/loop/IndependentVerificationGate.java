@@ -3,9 +3,11 @@ package com.pilot.core.loop;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -132,11 +134,39 @@ public final class IndependentVerificationGate {
 
     /** 执行独立验证门禁：无代码改动直接放行；有代码改动则强制探测并真实运行项目测试。 */
     public synchronized Outcome evaluate(Set<String> changedFiles, List<String> checks) {
+        return evaluate(changedFiles, checks, false);
+    }
+
+    /**
+     * 执行独立验证门禁。
+     *
+     * @param verifiedTestsAlreadyPassed 当前代码版本是否已在本轮由执行者真实跑通过定向测试且无失败项；
+     *                                   为 {@code true} 时直接采信既有真实测试证据，避免重复跑全仓库测试。
+     */
+    public synchronized Outcome evaluate(Set<String> changedFiles, List<String> checks,
+        boolean verifiedTestsAlreadyPassed) {
         if (!enabled || workspace == null || !VerificationCheck.touchesVerifiableCode(changedFiles)) {
             return Outcome.pass("", "", lastVerificationPath);
         }
         if (verifiedCodeVersion == codeVersion && !lastCheckLine.isBlank()) {
             return Outcome.pass(lastCheckLine, lastReportSummary, lastVerificationPath);
+        }
+        if (verifiedTestsAlreadyPassed && checks != null) {
+            List<String> passingTests = checks.stream()
+                .filter(c -> VerificationCheck.passingKind(c) == VerificationCheck.Kind.TEST).toList();
+            if (!passingTests.isEmpty()) {
+                String latestTest = passingTests.getLast();
+                attempts.add(new WorkflowRecordStore.VerificationAttempt(attempts.size() + 1, latestTest, 0, true, "",
+                    "沿用本轮当前代码版本已通过的定向测试证据", String.join("\n", passingTests)));
+                verifiedCodeVersion = codeVersion;
+                sameFailureStreak = 0;
+                lastFailureFingerprint = "";
+                lastCheckLine = latestTest;
+                lastReportSummary = "";
+                lastVerificationPath = saveReport(new ProjectTestDetector.DetectedTestSuite("agent-verified",
+                    latestTest, true, "本轮已在当前代码版本运行定向测试并全部通过", workspace), changedFiles, "PASSED");
+                return Outcome.pass("", "", lastVerificationPath);
+            }
         }
         ProjectTestDetector.DetectedTestSuite detected = ProjectTestDetector.detect(workspace, changedFiles);
         if (!detected.hasExistingTests() || !detected.hasCommand()) {
@@ -293,6 +323,13 @@ public final class IndependentVerificationGate {
             Map.of("CI", "true", "TERM", "dumb", "FORCE_COLOR", "0"));
         env.clear();
         env.putAll(sanitized);
+        if (isJvmBuildCommand(command)
+            && (sanitized.get("JAVA_HOME") == null || sanitized.get("JAVA_HOME").isBlank())) {
+            String javaHome = System.getProperty("java.home");
+            if (javaHome != null && !javaHome.isBlank() && Files.isDirectory(Path.of(javaHome))) {
+                env.put("JAVA_HOME", javaHome);
+            }
+        }
         Process process = null;
         try {
             process = pb.start();
@@ -324,6 +361,15 @@ public final class IndependentVerificationGate {
             LOG.warn("独立验证命令启动失败 ({}): {}", command, e.getMessage());
             return new CommandExecution(127, "无法启动测试命令 `" + command + "`：" + e.getMessage());
         }
+    }
+
+    private static boolean isJvmBuildCommand(String command) {
+        if (command == null || command.isBlank()) {
+            return false;
+        }
+        String lower = command.stripLeading().toLowerCase(Locale.ROOT);
+        return lower.startsWith("mvnw") || lower.startsWith("./mvnw") || lower.startsWith("mvn ")
+            || lower.startsWith("gradlew") || lower.startsWith("./gradlew") || lower.startsWith("gradle ");
     }
 
     private static void closeQuietly(Process process) {
