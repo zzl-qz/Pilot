@@ -3,6 +3,7 @@ package com.pilot.server.ide.run;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
@@ -14,6 +15,7 @@ import java.util.stream.Collectors;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.xml.sax.SAXException;
 
 class RunConfigurationDetectorTest {
     private final RunConfigurationDetector detector = new RunConfigurationDetector();
@@ -40,13 +42,14 @@ class RunConfigurationDetectorTest {
         Path bootFile = repo.resolve("backend/src/main/java/com/demo/ApiApplication.java");
         Files.createDirectories(bootFile.getParent());
         Files.writeString(bootFile, """
-            package com.demo;
-            import org.springframework.boot.autoconfigure.SpringBootApplication;
-            @SpringBootApplication
-            public class ApiApplication {
-                public static void main(String[] args) {}
-            }
-            """);
+                        package com.demo;
+                        import org.springframework.boot.autoconfigure.SpringBootApplication;
+            import org.xml.sax.SAXException;
+                        @SpringBootApplication
+                        public class ApiApplication {
+                            public static void main(String[] args) {}
+                        }
+                        """);
         // 注释中的注解与 main 不应被误判为真实入口
         Path commentOnly = repo.resolve("backend/src/main/java/com/demo/CommentOnly.java");
         Files.writeString(commentOnly, """
@@ -99,12 +102,21 @@ class RunConfigurationDetectorTest {
 
     @Test
     void guardsPomXmlAgainstXxeAndFallsBackSafely() throws Exception {
-        Path repo = Files.createDirectories(temp.resolve("xxe-repo"));
-        Files.writeString(repo.resolve("pom.xml"), """
+        // 标准合法 pom.xml 必须通过 DOM 安全解析（绝不能因未知 XML 特性回退正则）
+        var doc = BuildModuleScanner
+            .parseXmlSafely("<project><modules><module>api</module><module>web</module></modules></project>");
+        assertEquals(2, doc.getElementsByTagName("module").getLength());
+
+        // 含 DOCTYPE 的 XXE 负载必须被 SAXException 拦截（而非 ParserConfigurationException）
+        String xxePom = """
             <?xml version="1.0" encoding="UTF-8"?>
             <!DOCTYPE foo [ <!ENTITY xxe SYSTEM "file:///etc/passwd"> ]>
             <project><modules><module>app</module></modules></project>
-            """);
+            """;
+        assertThrows(SAXException.class, () -> BuildModuleScanner.parseXmlSafely(xxePom));
+
+        Path repo = Files.createDirectories(temp.resolve("xxe-repo"));
+        Files.writeString(repo.resolve("pom.xml"), xxePom);
         Path mainFile = repo.resolve("app/src/main/java/App.java");
         Files.createDirectories(mainFile.getParent());
         Files.writeString(mainFile, "public class App { public static void main(String[] args) {} }");
