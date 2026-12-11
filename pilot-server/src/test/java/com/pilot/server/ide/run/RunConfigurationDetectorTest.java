@@ -1,0 +1,271 @@
+package com.pilot.server.ide.run;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+class RunConfigurationDetectorTest {
+    private final RunConfigurationDetector detector = new RunConfigurationDetector();
+
+    @TempDir
+    Path temp;
+
+    @Test
+    void detectsMultiModuleMavenSpringBootJavaMainAndCrossPlatformWrappers() throws Exception {
+        Path repo = Files.createDirectories(temp.resolve("maven-repo"));
+        Files.writeString(repo.resolve("pom.xml"), """
+            <project>
+              <modelVersion>4.0.0</modelVersion>
+              <modules>
+                <module>backend</module>
+                <module>cli</module>
+                <module>../outside-evil</module>
+              </modules>
+            </project>
+            """);
+        Files.writeString(repo.resolve("mvnw"), "#!/bin/sh\n");
+        Files.writeString(repo.resolve("mvnw.cmd"), "@echo off\n");
+
+        Path bootFile = repo.resolve("backend/src/main/java/com/demo/ApiApplication.java");
+        Files.createDirectories(bootFile.getParent());
+        Files.writeString(bootFile, """
+            package com.demo;
+            import org.springframework.boot.autoconfigure.SpringBootApplication;
+            @SpringBootApplication
+            public class ApiApplication {
+                public static void main(String[] args) {}
+            }
+            """);
+        // 注释中的注解与 main 不应被误判为真实入口
+        Path commentOnly = repo.resolve("backend/src/main/java/com/demo/CommentOnly.java");
+        Files.writeString(commentOnly, """
+            package com.demo;
+            /* @SpringBootApplication
+               public static void main(String[] args) {} */
+            public class CommentOnly {}
+            """);
+        Path cliFile = repo.resolve("cli/src/main/java/com/demo/CliTool.java");
+        Files.createDirectories(cliFile.getParent());
+        Files.writeString(cliFile, """
+            package com.demo;
+            public class CliTool {
+                public static void main(String... args) {}
+            }
+            """);
+
+        Map<String, RunConfiguration> posix = byId(detector.detect(repo, false));
+        RunConfiguration boot = posix.get("auto:spring_boot:backend:com.demo.apiapplication");
+        assertNotNull(boot);
+        assertEquals("Spring Boot: ApiApplication", boot.name());
+        assertEquals(RunConfiguration.KIND_SPRING_BOOT, boot.kind());
+        assertEquals("./mvnw -pl backend spring-boot:run", boot.command());
+        assertTrue(boot.debugCommand().contains(
+            "-Dspring-boot.run.jvmArguments=-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:{{DEBUG_PORT}}"));
+        assertEquals(RunConfiguration.DEBUG_JAVA_JDI, boot.debugKind());
+        assertEquals("com.demo.ApiApplication", boot.mainClass());
+        assertEquals("backend", boot.modulePath());
+        assertFalse(posix.containsKey("auto:spring_boot:backend:com.demo.commentonly"));
+
+        RunConfiguration cli = posix.get("auto:java_main:cli:com.demo.clitool");
+        assertNotNull(cli);
+        assertEquals("Java Main: CliTool", cli.name());
+        assertEquals("./mvnw -pl cli -am -DskipTests compile", cli.beforeLaunchCommand());
+        assertTrue(cli.debugCommand().contains("{{DEBUG_PORT}}"));
+
+        assertEquals("./mvnw test", posix.get("auto:maven:test").command());
+        assertEquals("./mvnw compile", posix.get("auto:maven:compile").command());
+
+        Map<String, RunConfiguration> windows = byId(detector.detect(repo, true));
+        assertEquals("mvnw.cmd -pl backend spring-boot:run",
+            windows.get("auto:spring_boot:backend:com.demo.apiapplication").command());
+        assertEquals("mvnw.cmd test", windows.get("auto:maven:test").command());
+
+        Files.delete(repo.resolve("mvnw"));
+        Files.delete(repo.resolve("mvnw.cmd"));
+        assertEquals("mvn test", byId(detector.detect(repo, false)).get("auto:maven:test").command());
+        assertEquals("mvn test", byId(detector.detect(repo, true)).get("auto:maven:test").command());
+    }
+
+    @Test
+    void guardsPomXmlAgainstXxeAndFallsBackSafely() throws Exception {
+        Path repo = Files.createDirectories(temp.resolve("xxe-repo"));
+        Files.writeString(repo.resolve("pom.xml"), """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!DOCTYPE foo [ <!ENTITY xxe SYSTEM "file:///etc/passwd"> ]>
+            <project><modules><module>app</module></modules></project>
+            """);
+        Path mainFile = repo.resolve("app/src/main/java/App.java");
+        Files.createDirectories(mainFile.getParent());
+        Files.writeString(mainFile, "public class App { public static void main(String[] args) {} }");
+
+        Map<String, RunConfiguration> configs = byId(detector.detect(repo, false));
+        assertTrue(configs.containsKey("auto:java_main:app:app"));
+        assertTrue(configs.containsKey("auto:maven:test"));
+    }
+
+    @Test
+    void detectsGradleWithCrossPlatformWrapperAndSpringBootPlugin() throws Exception {
+        Path repo = Files.createDirectories(temp.resolve("gradle-repo"));
+        Files.writeString(repo.resolve("build.gradle.kts"), """
+            plugins {
+                id("org.springframework.boot") version "4.0.0"
+            }
+            """);
+        Files.writeString(repo.resolve("gradlew"), "#!/bin/sh\n");
+        Files.writeString(repo.resolve("gradlew.bat"), "@echo off\n");
+        Path boot = repo.resolve("src/main/java/demo/BootApp.java");
+        Files.createDirectories(boot.getParent());
+        Files.writeString(boot, "package demo; @SpringBootApplication public class BootApp {}");
+
+        Map<String, RunConfiguration> posix = byId(detector.detect(repo, false));
+        assertEquals("./gradlew bootRun", posix.get("auto:gradle:run").command());
+        assertEquals("./gradlew test", posix.get("auto:gradle:test").command());
+        assertNotNull(posix.get("auto:spring_boot:demo.bootapp"));
+
+        Map<String, RunConfiguration> win = byId(detector.detect(repo, true));
+        assertEquals("gradlew.bat bootRun", win.get("auto:gradle:run").command());
+        assertEquals("gradlew.bat test", win.get("auto:gradle:test").command());
+    }
+
+    @Test
+    void detectsNodeUpToDepthTwoWithNodeInspectorAndPackageManager() throws Exception {
+        Path repo = Files.createDirectories(temp.resolve("node-repo"));
+        Files.writeString(repo.resolve("pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+        Path frontend = Files.createDirectories(repo.resolve("pilot-web/frontend"));
+        Files.writeString(frontend.resolve("package.json"), """
+            {
+              "name": "frontend",
+              "scripts": {
+                "dev": "vite",
+                "start": "node src/server.mjs",
+                "build": "vite build",
+                "test": "vitest run",
+                "check": "tsc --noEmit",
+                "prebuild": "echo pre"
+              }
+            }
+            """);
+        // 深度 3 与 node_modules 均不应被扫描
+        Path tooDeep = Files.createDirectories(repo.resolve("a/b/c"));
+        Files.writeString(tooDeep.resolve("package.json"), "{\"scripts\":{\"dev\":\"vite\"}}");
+        Path ignored = Files.createDirectories(repo.resolve("node_modules/pkg"));
+        Files.writeString(ignored.resolve("package.json"), "{\"scripts\":{\"dev\":\"vite\"}}");
+
+        Map<String, RunConfiguration> configs = byId(detector.detect(repo, false));
+        RunConfiguration dev = configs.get("auto:npm:pilot-web-frontend:dev");
+        assertNotNull(dev);
+        assertEquals("pnpm run dev", dev.command());
+        assertEquals("pilot-web/frontend", dev.workdir());
+        assertEquals(RunConfiguration.DEBUG_NONE, dev.debugKind());
+
+        RunConfiguration start = configs.get("auto:npm:pilot-web-frontend:start");
+        assertNotNull(start);
+        assertEquals("node --inspect-brk=127.0.0.1:{{DEBUG_PORT}} src/server.mjs", start.debugCommand());
+        assertEquals(RunConfiguration.DEBUG_NODE_INSPECTOR, start.debugKind());
+
+        assertTrue(configs.containsKey("auto:npm:pilot-web-frontend:build"));
+        assertTrue(configs.containsKey("auto:npm:pilot-web-frontend:test"));
+        assertTrue(configs.containsKey("auto:npm:pilot-web-frontend:check"));
+        assertFalse(configs.containsKey("auto:npm:pilot-web-frontend:prebuild"));
+        assertFalse(configs.containsKey("auto:npm:a-b-c:dev"));
+        assertFalse(configs.containsKey("auto:npm:node_modules-pkg:dev"));
+    }
+
+    @Test
+    void detectsPythonGoRustAndSuggestsFullstackCompound() throws Exception {
+        Path repo = Files.createDirectories(temp.resolve("polyglot-repo"));
+        Files.writeString(repo.resolve("pyproject.toml"), "[project]\nname = \"demo\"\n");
+        Files.writeString(repo.resolve("main.py"), "print('hi')\n");
+        Files.writeString(repo.resolve("app.py"), "print('app')\n");
+        Path posixVenv = repo.resolve(".venv/bin/python");
+        Files.createDirectories(posixVenv.getParent());
+        Files.writeString(posixVenv, "#!/bin/sh\n");
+        Path winVenv = repo.resolve(".venv/Scripts/python.exe");
+        Files.createDirectories(winVenv.getParent());
+        Files.writeString(winVenv, "exe");
+        Files.writeString(repo.resolve("go.mod"), "module example.com/demo\n");
+        Files.writeString(repo.resolve("Cargo.toml"), "[package]\nname = \"demo\"\n");
+        Path web = Files.createDirectories(repo.resolve("web"));
+        Files.writeString(web.resolve("package.json"), "{\"scripts\":{\"dev\":\"vite\"}}");
+
+        Map<String, RunConfiguration> posix = byId(detector.detect(repo, false));
+        assertEquals(".venv/bin/python main.py", posix.get("auto:python:main.py").command());
+        assertEquals(".venv/bin/python app.py", posix.get("auto:python:app.py").command());
+        assertEquals(".venv/bin/python -m pytest", posix.get("auto:python:pytest").command());
+        assertEquals("go run .", posix.get("auto:go:run").command());
+        assertEquals("go test ./...", posix.get("auto:go:test").command());
+        assertEquals("cargo run", posix.get("auto:rust:run").command());
+        assertEquals("cargo test", posix.get("auto:rust:test").command());
+
+        RunConfiguration compound = posix.get("auto:compound:fullstack");
+        assertNotNull(compound);
+        assertEquals("全栈联调（后端 + 前端）", compound.name());
+        assertEquals(RunConfiguration.KIND_COMPOUND, compound.kind());
+        assertEquals(2, compound.compoundIds().size());
+        assertTrue(compound.compoundIds().contains("auto:npm:web:dev"));
+
+        Map<String, RunConfiguration> win = byId(detector.detect(repo, true));
+        assertEquals(".venv\\Scripts\\python.exe main.py", win.get("auto:python:main.py").command());
+    }
+
+    @Test
+    void detectsRealPilotWorkspaceIncludingSpringBootFrontendAndFullstackCompound() {
+        Path pilotRoot = Path.of(System.getProperty("basedir", ".")).resolve("..").toAbsolutePath().normalize();
+        if (!Files.isRegularFile(pilotRoot.resolve("pom.xml"))) {
+            return;
+        }
+        Map<String, RunConfiguration> configs = byId(detector.detect(pilotRoot));
+        RunConfiguration server = configs.get("auto:spring_boot:pilot-server:com.pilot.server.pilotserverapplication");
+        assertNotNull(server, "应在真实 Pilot 仓库探测到 PilotServerApplication");
+        assertEquals("Spring Boot: PilotServerApplication", server.name());
+        assertTrue(configs.containsKey("auto:npm:pilot-web-frontend:dev-ui"), "应探测到 pilot-web/frontend 的 dev:ui 脚本");
+        RunConfiguration feBuild = configs.get("auto:npm:pilot-web-frontend:build");
+        assertNotNull(feBuild, "应探测到 pilot-web/frontend 的 build 脚本");
+        assertEquals(RunConfiguration.DEBUG_NODE_INSPECTOR, feBuild.debugKind());
+        RunConfiguration fullstack = configs.get("auto:compound:fullstack");
+        assertNotNull(fullstack, "应自动生成全栈联调复合配置");
+        assertEquals(List.of(server.id(), "auto:npm:pilot-web-frontend:dev-ui"), fullstack.compoundIds());
+    }
+
+    @Test
+    void detectsSubdirectoryMavenBackendWithFrontendMonorepo() throws Exception {
+        Path mono = Files.createDirectories(temp.resolve("monorepo"));
+        Path backend = Files.createDirectories(mono.resolve("backend"));
+        Files.writeString(backend.resolve("pom.xml"), "<project><modelVersion>4.0.0</modelVersion></project>");
+        Files.writeString(backend.resolve("mvnw"), "#!/bin/sh\n");
+        Files.writeString(backend.resolve("mvnw.cmd"), "@echo off\n");
+        Path app = backend.resolve("src/main/java/com/acme/ServerApp.java");
+        Files.createDirectories(app.getParent());
+        Files.writeString(app, "package com.acme; @SpringBootApplication public class ServerApp {}");
+        Path frontend = Files.createDirectories(mono.resolve("frontend"));
+        Files.writeString(frontend.resolve("package.json"), "{\"scripts\":{\"dev\":\"vite\"}}");
+
+        Map<String, RunConfiguration> posix = byId(detector.detect(mono, false));
+        RunConfiguration boot = posix.get("auto:spring_boot:backend:com.acme.serverapp");
+        assertNotNull(boot);
+        assertEquals("backend", boot.workdir());
+        assertEquals("./mvnw spring-boot:run", boot.command());
+        assertEquals("backend", posix.get("auto:maven:backend:test").workdir());
+        RunConfiguration compound = posix.get("auto:compound:fullstack");
+        assertNotNull(compound);
+        assertEquals(List.of(boot.id(), "auto:npm:frontend:dev"), compound.compoundIds());
+
+        Map<String, RunConfiguration> win = byId(detector.detect(mono, true));
+        assertEquals("mvnw.cmd spring-boot:run", win.get(boot.id()).command());
+    }
+
+    private static Map<String, RunConfiguration> byId(List<RunConfiguration> configs) {
+        return configs.stream().collect(Collectors.toMap(RunConfiguration::id, Function.identity()));
+    }
+}
