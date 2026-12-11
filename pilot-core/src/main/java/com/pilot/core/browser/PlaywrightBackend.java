@@ -64,12 +64,13 @@ public final class PlaywrightBackend implements BrowserBackend, AutoCloseable {
     private static final long IDLE_SHUTDOWN_MS = 10 * 60_000L;
 
     /** {@code browser-sidecar.mjs} 运行所需的全部同目录 ES 模块清单（单一事实源，供运行期解包与测试复用）。 */
-    public static final List<String> SIDECAR_SUPPORT_FILES = List.of("browser-policy.mjs", "trimodal-anchor.mjs",
-        "settle-engine.mjs", "input-clipboard.mjs", "cdp-stealth-engine.mjs", "script-runner.mjs",
-        "sidecar-helpers.mjs", "layout-audit.mjs", "control-overlay.mjs", "snapshot-script.mjs",
-        "mirror-screencast.mjs", "snapshot-engine.mjs", "target-locator.mjs", "form-actions.mjs",
-        "browser-launcher.mjs", "session-page.mjs", "session-lifecycle.mjs", "actions-lifecycle.mjs",
-        "actions-observe.mjs", "actions-interact.mjs", "actions-transfer.mjs", "actions-advanced.mjs");
+    public static final List<String> SIDECAR_SUPPORT_FILES =
+        List.of("browser-policy.mjs", "trimodal-anchor.mjs", "settle-engine.mjs", "input-clipboard.mjs",
+            "cdp-stealth-engine.mjs", "script-runner.mjs", "sidecar-helpers.mjs", "layout-audit.mjs",
+            "control-overlay.mjs", "snapshot-script.mjs", "mirror-screencast.mjs", "snapshot-engine.mjs",
+            "target-locator.mjs", "form-actions.mjs", "browser-launcher.mjs", "session-page.mjs",
+            "session-lifecycle.mjs", "actions-lifecycle.mjs", "actions-observe.mjs", "actions-interact.mjs",
+            "actions-transfer.mjs", "actions-advanced.mjs", "actions-human.mjs", "actions-perf.mjs");
 
     private final Path node;
     private final Path script;

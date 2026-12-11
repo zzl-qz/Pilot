@@ -45,6 +45,8 @@ import { createObserveHandlers } from './actions-observe.mjs';
 import { createInteractHandlers } from './actions-interact.mjs';
 import { createTransferHandlers } from './actions-transfer.mjs';
 import { createAdvancedHandlers } from './actions-advanced.mjs';
+import { createHumanHandlers } from './actions-human.mjs';
+import { createPerfHandlers } from './actions-perf.mjs';
 
 // 把 console.* 全部改道到 stderr，避免污染协议通道。
 for (const method of ['log', 'info', 'warn', 'debug']) {
@@ -148,7 +150,9 @@ const handlers = {
   ...createObserveHandlers(sidecarCtx),
   ...createInteractHandlers(sidecarCtx),
   ...createTransferHandlers(sidecarCtx),
-  ...createAdvancedHandlers(sidecarCtx)
+  ...createAdvancedHandlers(sidecarCtx),
+  ...createHumanHandlers(sidecarCtx),
+  ...createPerfHandlers(sidecarCtx)
 };
 
 async function dispatch(request) {
@@ -347,7 +351,7 @@ async function handle(request) {
 
 // 同一会话的操作串行，不同会话并行；停止控制与停止加载信号不排队，立即抢占中止。
 function enqueue(request) {
-  if (request.op === 'stop-control' || request.op === 'stop') {
+  if (request.op === 'stop-control' || request.op === 'stop' || request.op === 'stop_tab' || request.op === 'stop_lane') {
     handle(request);
     return;
   }

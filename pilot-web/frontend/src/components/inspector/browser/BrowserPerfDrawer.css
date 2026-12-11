@@ -1,0 +1,205 @@
+/* 浏览器性能审计抽屉（100% 语义 Token，零硬编码色值、零 !important、零 backdrop-filter） */
+
+.browser-perf-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  background: var(--surface-canvas);
+  color: var(--ink-primary);
+  font-size: var(--text-sm);
+  overflow-y: auto;
+}
+
+.browser-perf-empty {
+  padding: var(--space-6) var(--space-3);
+}
+
+.browser-perf-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+}
+
+.browser-perf-head,
+.browser-perf-cwv-top,
+.browser-perf-artifact {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.browser-perf-title-wrap,
+.browser-perf-btn-group,
+.browser-perf-diag-head {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.browser-perf-title {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.browser-perf-actions,
+.browser-perf-throttle-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.browser-perf-label {
+  min-width: 34px;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--ink-tertiary);
+}
+
+.browser-perf-cwv-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(104px, 1fr));
+  gap: var(--space-2);
+}
+
+.browser-perf-cwv-card,
+.browser-perf-score-card,
+.browser-perf-diag-item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-canvas);
+}
+
+.browser-perf-cwv-name,
+.browser-perf-score-label {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.browser-perf-cwv-val {
+  font-size: var(--text-md);
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.browser-perf-summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  padding-top: var(--space-1);
+  border-top: 1px solid var(--border-subtle);
+  font-size: var(--text-xs);
+  color: var(--ink-secondary);
+}
+
+.browser-perf-summary .is-danger {
+  color: var(--status-danger-ink);
+  font-weight: 600;
+}
+
+.browser-perf-summary .is-warn {
+  color: var(--status-warn-ink);
+  font-weight: 600;
+}
+
+.browser-perf-score-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+.browser-perf-score-card {
+  align-items: center;
+}
+
+.browser-perf-note,
+.browser-perf-diag-detail {
+  margin: 0;
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  color: var(--ink-tertiary);
+}
+
+.browser-perf-diag-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.browser-perf-diag-title {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.browser-perf-artifact {
+  padding: var(--space-2);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface-canvas);
+  font-size: var(--text-xs);
+  color: var(--ink-secondary);
+}
+
+.browser-perf-link {
+  color: var(--accent-primary);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.browser-perf-link:hover {
+  text-decoration: underline;
+}
+
+.browser-perf-alert {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+
+.browser-perf-alert.is-danger {
+  border: 1px solid var(--status-danger-border);
+  background: var(--status-danger-bg);
+  color: var(--status-danger-ink);
+}
+
+.browser-perf-alert.is-warn {
+  border: 1px solid var(--status-warn-border);
+  background: var(--status-warn-bg);
+  color: var(--status-warn-ink);
+}
+
+.browser-perf-hint {
+  display: inline-block;
+  padding: 2px var(--space-2);
+  border-radius: var(--radius-xs);
+  background: var(--surface-canvas);
+  color: var(--ink-primary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}

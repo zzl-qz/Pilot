@@ -6,7 +6,7 @@ import type {
 } from '../../../types/api.js';
 import { humanizeError } from '../../../lib/errors.js';
 import { formatBrowserStatusLabel } from '../../../lib/browser-mirror.js';
-import { api } from '../../../api.js';
+import { api, apiJson } from '../../../api.js';
 import { ActionButton } from '../../ui/ActionButton.js';
 import { EmptyState } from '../../ui/EmptyState.js';
 import {
@@ -35,6 +35,8 @@ export function RecordingReplayModal({
   const [speed, setSpeed] = useState<0.5 | 1 | 2>(1);
   const [dragBox, setDragBox] = useState<DragRect | null>(null);
   const [feedbackNote, setFeedbackNote] = useState('');
+  const [exportingFormat, setExportingFormat] = useState<'mp4' | 'webm' | null>(null);
+  const [exportStatus, setExportStatus] = useState<{ ok: boolean; text: string; url?: string } | null>(null);
   const pointerStartedInsideRef = useRef(false);
   const dialogRef = useBrowserOverlayDialog(true, onClose);
 
@@ -365,6 +367,42 @@ export function RecordingReplayModal({
               >
                 插入该帧坐标反馈到对话
               </ActionButton>
+              <ActionButton
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={Boolean(exportingFormat)}
+                onClick={() => {
+                  void (async () => {
+                    setExportingFormat('mp4');
+                    setExportStatus(null);
+                    try {
+                      const res = await apiJson<{ ok: boolean; downloadUrl?: string; filename?: string; fallbackReason?: string }>(
+                        `/api/sessions/${encodeURIComponent(sessionId)}/browser/recordings/${encodeURIComponent(item.id)}/export`,
+                        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ format: 'mp4' }) }
+                      );
+                      if (res?.ok && res.downloadUrl) {
+                        setExportStatus({ ok: true, text: `已导出 ${res.filename || 'recording.mp4'}`, url: res.downloadUrl });
+                      } else {
+                        setExportStatus({ ok: false, text: res?.fallbackReason || '当前环境未检测到 ffmpeg，已保留逐帧录像' });
+                      }
+                    } catch (err) {
+                      setExportStatus({ ok: false, text: humanizeError(err, { fallback: '导出 MP4 失败' }).message });
+                    } finally {
+                      setExportingFormat(null);
+                    }
+                  })();
+                }}
+              >
+                {exportingFormat === 'mp4' ? '导出中…' : '导出 MP4'}
+              </ActionButton>
+              {exportStatus && (
+                <span className="browser-replay-action-status" role="status">
+                  {exportStatus.url ? (
+                    <a href={exportStatus.url} download>{exportStatus.text}</a>
+                  ) : exportStatus.text}
+                </span>
+              )}
             </form>
           </>
         )}

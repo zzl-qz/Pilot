@@ -523,6 +523,96 @@
         }
       }
     },
+    "/api/browser/profiles": {
+      "get": {
+        "operationId": "BrowserHumanAndProfileController.listProfiles",
+        "tags": [
+          "BrowserHumanAndProfile"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "post": {
+        "operationId": "BrowserHumanAndProfileController.createProfile",
+        "tags": [
+          "BrowserHumanAndProfile"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/browser/profiles/{profileId}": {
+      "delete": {
+        "operationId": "BrowserHumanAndProfileController.deleteProfile",
+        "tags": [
+          "BrowserHumanAndProfile"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "profileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/browser/profiles/{profileId}/bind-site": {
+      "put": {
+        "operationId": "BrowserHumanAndProfileController.bindSite",
+        "tags": [
+          "BrowserHumanAndProfile"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "profileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/deliveries": {
       "get": {
         "operationId": "DeliveryController.list",
@@ -3040,6 +3130,85 @@
         }
       }
     },
+    "/api/sessions/{id}/browser/cert": {
+      "get": {
+        "operationId": "BrowserHumanAndProfileController.certInfo",
+        "tags": [
+          "BrowserHumanAndProfile"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/sessions/{id}/browser/clear-site-data": {
+      "post": {
+        "operationId": "BrowserHumanAndProfileController.clearSiteData",
+        "tags": [
+          "BrowserHumanAndProfile"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sessions/{id}/browser/downloads": {
+      "get": {
+        "operationId": "BrowserHumanAndProfileController.listDownloads",
+        "tags": [
+          "BrowserHumanAndProfile"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
     "/api/sessions/{id}/browser/emulate": {
       "post": {
         "operationId": "BrowserControlController.emulate",
@@ -3149,6 +3318,37 @@
           },
           {
             "name": "evidenceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/sessions/{id}/browser/exports/{filename}": {
+      "get": {
+        "operationId": "BrowserPerfController.downloadExport",
+        "tags": [
+          "BrowserPerf"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "filename",
             "in": "path",
             "required": true,
             "schema": {
@@ -3290,6 +3490,80 @@
         }
       }
     },
+    "/api/sessions/{id}/browser/handoffs/{handoffId}/resume-with-profile": {
+      "post": {
+        "operationId": "BrowserHumanAndProfileController.resumeWithProfile",
+        "tags": [
+          "BrowserHumanAndProfile"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "handoffId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sessions/{id}/browser/heap-snapshot": {
+      "post": {
+        "operationId": "BrowserPerfController.heapSnapshot",
+        "tags": [
+          "BrowserPerf"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/sessions/{id}/browser/keys": {
       "post": {
         "operationId": "BrowserControlController.keys",
@@ -3328,6 +3602,80 @@
         "operationId": "BrowserControlController.selectLane",
         "tags": [
           "BrowserControl"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sessions/{id}/browser/lanes/{lane}/stop": {
+      "post": {
+        "operationId": "BrowserControlController.stopLane",
+        "tags": [
+          "BrowserControl"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "lane",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sessions/{id}/browser/lighthouse": {
+      "post": {
+        "operationId": "BrowserPerfController.lighthouse",
+        "tags": [
+          "BrowserPerf"
         ],
         "responses": {
           "200": {
@@ -3455,6 +3803,39 @@
         }
       }
     },
+    "/api/sessions/{id}/browser/perf-audit": {
+      "post": {
+        "operationId": "BrowserPerfController.perfAudit",
+        "tags": [
+          "BrowserPerf"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/sessions/{id}/browser/pick": {
       "post": {
         "operationId": "BrowserControlController.pick",
@@ -3502,6 +3883,47 @@
         "parameters": [
           {
             "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sessions/{id}/browser/recordings/{recordingId}/export": {
+      "post": {
+        "operationId": "BrowserPerfController.exportRecording",
+        "tags": [
+          "BrowserPerf"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "recordingId",
             "in": "path",
             "required": true,
             "schema": {
@@ -3592,6 +4014,39 @@
         "operationId": "BrowserControlController.resume",
         "tags": [
           "BrowserControl"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sessions/{id}/browser/save-image": {
+      "post": {
+        "operationId": "BrowserHumanAndProfileController.saveImage",
+        "tags": [
+          "BrowserHumanAndProfile"
         ],
         "responses": {
           "200": {
@@ -3849,6 +4304,80 @@
         "operationId": "BrowserControlController.switchTab",
         "tags": [
           "BrowserControl"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sessions/{id}/browser/tabs/{tabId}/stop": {
+      "post": {
+        "operationId": "BrowserControlController.stopTab",
+        "tags": [
+          "BrowserControl"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tabId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sessions/{id}/browser/throttle": {
+      "post": {
+        "operationId": "BrowserPerfController.throttle",
+        "tags": [
+          "BrowserPerf"
         ],
         "responses": {
           "200": {
@@ -5508,6 +6037,128 @@
         }
       }
     },
+    "/api/sessions/{id}/ide/lsp/code-actions": {
+      "post": {
+        "operationId": "IdeLspController.codeActions",
+        "tags": [
+          "IdeLsp"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sessions/{id}/ide/lsp/diagnostics": {
+      "post": {
+        "operationId": "IdeLspController.liveDiagnostics",
+        "tags": [
+          "IdeLsp"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sessions/{id}/ide/lsp/hover": {
+      "post": {
+        "operationId": "IdeLspController.hover",
+        "tags": [
+          "IdeLsp"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sessions/{id}/ide/lsp/status": {
+      "get": {
+        "operationId": "IdeLspController.status",
+        "tags": [
+          "IdeLsp"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
     "/api/sessions/{id}/ide/outline": {
       "get": {
         "operationId": "IdeIntelligenceController.outline",
@@ -5589,6 +6240,78 @@
         "parameters": [
           {
             "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sessions/{id}/ide/run-configs/port/{port}": {
+      "get": {
+        "operationId": "RunConfigurationController.inspectPort",
+        "tags": [
+          "RunConfiguration"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "port",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/sessions/{id}/ide/run-configs/port/{port}/release": {
+      "post": {
+        "operationId": "RunConfigurationController.releasePort",
+        "tags": [
+          "RunConfiguration"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "port",
             "in": "path",
             "required": true,
             "schema": {
