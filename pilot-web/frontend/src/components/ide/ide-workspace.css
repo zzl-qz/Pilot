@@ -364,6 +364,7 @@
 .ide-tree-row.pilot-btn,
 .ide-outline-row.pilot-btn {
   width: 100%;
+  max-width: 100%;
   min-height: var(--control-xs);
   height: auto;
   padding: 3px var(--space-2);
@@ -372,6 +373,27 @@
   gap: 5px;
   color: var(--ink-secondary);
   font-size: var(--text-sm);
+  overflow: hidden;
+}
+
+.ide-tree-row.pilot-btn > span,
+.ide-tree-row.pilot-btn > span > span,
+.ide-outline-row.pilot-btn > span,
+.ide-outline-row.pilot-btn > span > span,
+.ide-change-main.pilot-btn > span,
+.ide-change-main.pilot-btn > span > span,
+.ide-config-option-btn.pilot-btn > span,
+.ide-config-option-btn.pilot-btn > span > span {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.stage.is-ide-mode > .thread-pane.is-ide-agent-pane .conversation-prompts {
+  grid-template-columns: 1fr;
 }
 
 .ide-tree-row.pilot-btn.is-active { background-color: var(--accent-surface); color: var(--ink-primary); font-weight: 500; }

@@ -97,6 +97,19 @@ export function IdeDebugPanel({ sessionId, workspace, onSendToChat }: IdeDebugPa
     return visibleFrames[0]?.id ?? pausedLocation?.frameId ?? null;
   }, [selectedFrameId, visibleFrames, pausedLocation?.frameId]);
 
+  const effectiveFrameIndex = useMemo(() => {
+    if (effectiveFrameId === null) return -1;
+    return visibleFrames.findIndex((f) => f.id === effectiveFrameId);
+  }, [visibleFrames, effectiveFrameId]);
+
+  const effectiveFrameMeta = useMemo(() => {
+    if (effectiveFrameIndex >= 0) {
+      const frame = visibleFrames[effectiveFrameIndex];
+      return `#${effectiveFrameIndex} · ${frame.name}`;
+    }
+    return effectiveFrameId !== null ? `Frame #${String(effectiveFrameId).slice(0, 12)}` : '';
+  }, [effectiveFrameIndex, visibleFrames, effectiveFrameId]);
+
   const rootVariables = effectiveFrameId !== null ? (variablesByRef[frameRootVarKey(effectiveFrameId)] ?? []) : [];
 
   const appendOutput = useCallback((category: DebugConsoleEntry['category'], text: string) => {
@@ -467,8 +480,8 @@ export function IdeDebugPanel({ sessionId, workspace, onSendToChat }: IdeDebugPa
         <section className="ide-debug-col" aria-label="变量树">
           <div className="ide-debug-col-head">
             <span>变量 ({rootVariables.length})</span>
-            {effectiveFrameId !== null && (
-              <span className="ide-debug-col-meta">Frame #{String(effectiveFrameId)}</span>
+            {effectiveFrameMeta && (
+              <span className="ide-debug-col-meta" title={effectiveFrameMeta}>{effectiveFrameMeta}</span>
             )}
           </div>
           <div className="ide-debug-col-body">

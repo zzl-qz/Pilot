@@ -13,6 +13,8 @@ import { samePath } from '../../lib/project/sessions.js';
 import { supportsAnchoredLayers } from '../../lib/theme.js';
 import { saveTextFile } from '../../lib/transcript.js';
 import { useStore } from '../../store.js';
+import { useIdeStore } from '../../lib/ide/ide-store.js';
+import { setWorkbenchIdeMode } from '../shell/useWorkbenchShell.js';
 import { Icon } from '../Icon.jsx';
 import { MarkdownBody } from '../MarkdownBody.jsx';
 import { SandboxFrame } from '../SandboxFrame.js';
@@ -592,15 +594,30 @@ export function PreviewPanel() {
     });
   };
 
+  const openInPilotIde = useCallback(() => {
+    if (!activePath || virtualFile) return;
+    const targetLine = selectedRange?.start ?? (line && line > 0 ? line : undefined);
+    setWorkbenchIdeMode(true);
+    void useIdeStore.getState().openFile(sessionId, workspace, activePath, { line: targetLine });
+  }, [activePath, virtualFile, selectedRange?.start, line, sessionId, workspace]);
+
   const overflowItems: DropdownMenuItemData[] = useMemo(() => {
     const items: DropdownMenuItemData[] = [];
     if (!virtualFile && activePath) {
-      items.push({
-        id: 'refresh',
-        label: '刷新文件',
-        icon: <Icon name="refresh" />,
-        onClick: () => { void useStore.getState().openPreview(activePath, line); }
-      });
+      items.push(
+        {
+          id: 'open-pilot-ide',
+          label: '在内置 IDE 中编辑',
+          icon: <Icon name="code" />,
+          onClick: openInPilotIde
+        },
+        {
+          id: 'refresh',
+          label: '刷新文件',
+          icon: <Icon name="refresh" />,
+          onClick: () => { void useStore.getState().openPreview(activePath, line); }
+        }
+      );
     }
     if (isSandboxable && content) {
       items.push({
@@ -622,7 +639,7 @@ export function PreviewPanel() {
       items.push(
         {
           id: 'open-ide',
-          label: '在 IDE 中打开',
+          label: '在外部 IDE 中打开',
           icon: <Icon name="code" />,
           isDisabled: openingNative,
           onClick: () => { void openNative('ide'); }
@@ -652,7 +669,7 @@ export function PreviewPanel() {
       });
     }
     return items;
-  }, [activePath, line, isSandboxable, content, canEdit, virtualFile, hasPreviewSourceSwitch, openingNative]);
+  }, [activePath, line, isSandboxable, content, canEdit, virtualFile, hasPreviewSourceSwitch, openingNative, openInPilotIde]);
 
   const clearLineSelection = useCallback(() => {
     setLineSelection(null);
@@ -1071,14 +1088,25 @@ export function PreviewPanel() {
           )}
 
           {canEdit && !editing && (!hasPreviewSourceSwitch || viewMode === 'source') && !virtualFile && (
-            <ActionButton
-              id="preview-edit"
-              size="xs"
-              variant="ghost"
-              label="编辑"
-              title="直接微调当前文本文件"
-              onClick={startEdit}
-            />
+            <>
+              <ActionButton
+                id="preview-open-ide"
+                size="xs"
+                variant="subtle"
+                icon={<Icon name="code" />}
+                label="IDE"
+                title="切换到 Pilot 内置 IDE 在 CodeMirror 6 中编辑与调试此文件"
+                onClick={openInPilotIde}
+              />
+              <ActionButton
+                id="preview-edit"
+                size="xs"
+                variant="ghost"
+                label="编辑"
+                title="直接微调当前文本文件"
+                onClick={startEdit}
+              />
+            </>
           )}
 
           {editing && (

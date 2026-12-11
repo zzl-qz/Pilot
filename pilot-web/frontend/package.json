@@ -39,6 +39,7 @@
     "test:project-folders": "node --import ./scripts/register-typescript.mjs --test scripts/project-folders.test.mjs && node scripts/project-folders-smoke.mjs",
     "test:style": "node scripts/workbench-style-smoke.mjs",
     "test:products": "node scripts/work-products-smoke.mjs",
+    "test:ide": "node --import ./scripts/register-typescript.mjs --test scripts/ide-editor.test.mjs scripts/ide-workspace.test.mjs && node scripts/ide-e2e-smoke.mjs",
     "test:rich-ui": "node --import ./scripts/register-typescript.mjs --test scripts/sandbox-widget.test.mjs scripts/plan-review.test.mjs scripts/ask-user.test.mjs && node scripts/rich-ui-e2e.mjs",
     "generate:schema": "node ../../scripts/gen-schema.mjs",
     "check:schema": "node ../../scripts/gen-schema.mjs --check",

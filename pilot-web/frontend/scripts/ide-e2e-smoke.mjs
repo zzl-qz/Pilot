@@ -1,0 +1,291 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createServer } from 'vite';
+import { chromium, _electron } from 'playwright-core';
+import { browserOptions } from './browser-options.mjs';
+import { electronBinary } from '../../../pilot-desktop/brand-host.mjs';
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+const temp = await mkdtemp(join(tmpdir(), 'pilot-ide-smoke-'));
+
+const SAMPLE_CODE = [
+  'function sumArray(nums) {',
+  '  let total = 0;',
+  '  for (let i = 0; i < nums.length - 1; i += 1) {',
+  '    const current = nums[i];',
+  '    total += current;',
+  '  }',
+  '  return total;',
+  '}',
+  'console.log(sumArray([10, 20, 30]));'
+].join('\n');
+
+const SAMPLE_DIFF = [
+  'diff --git a/src/calc.mjs b/src/calc.mjs',
+  '--- a/src/calc.mjs',
+  '+++ b/src/calc.mjs',
+  '@@ -3,3 +3,4 @@ function sumArray(nums) {',
+  '-  for (let i = 0; i < nums.length; i += 1) {',
+  '-    total += nums[i];',
+  '+  for (let i = 0; i < nums.length - 1; i += 1) {',
+  '+    const current = nums[i];',
+  '+    total += current;'
+].join('\n');
+
+const fixture = `<html lang="zh-CN" data-theme="dark"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:,"></head><body><div id="root"></div><script type="module">
+import React from 'react';
+import { createRoot } from 'react-dom/client';
+import App from '/src/components/App.jsx';
+import { useStore } from '/src/store.js';
+import { useIdeStore } from '/src/lib/ide/ide-store.js';
+import { api } from '/src/api.js';
+import { initialThread } from '/src/thread-reducer.js';
+import '/src/styles.css';
+
+const sampleCode = ${JSON.stringify(SAMPLE_CODE)};
+const sampleDiff = ${JSON.stringify(SAMPLE_DIFF)};
+for (const key of Object.keys(api)) {
+  if (typeof api[key] === 'function') api[key] = async () => ({});
+}
+api.files = async () => ({ entries: [{ name: 'src', path: 'src', dir: true }, { name: 'calc.mjs', path: 'src/calc.mjs', dir: false }] });
+api.filesFlat = async () => ({ files: ['src/calc.mjs'] });
+api.file = async () => ({ path: 'src/calc.mjs', content: sampleCode, sha256: 'sha-1', kind: 'text', size: sampleCode.length });
+api.fileDiff = async () => ({ path: 'src/calc.mjs', status: 'M', diff: sampleDiff });
+api.changes = async () => ({ gitRepository: true, files: [{ path: 'src/calc.mjs', status: 'M', added: 3, removed: 2 }], diff: sampleDiff });
+api.commands = async () => [];
+api.results = async () => ({ items: [] });
+api.schedules = async () => [];
+api.notifications = async () => ({ items: [] });
+
+useStore.setState({
+  init: async () => {},
+  ready: true,
+  sessionId: 'ide-smoke-1',
+  sessionTitle: 'IDE 烟雾验证',
+  workspace: '/workspace/demo',
+  projects: [],
+  sessions: [],
+  changeReport: { gitRepository: true, files: [{ path: 'src/calc.mjs', status: 'M', added: 3, removed: 2 }], diff: sampleDiff },
+  thread: initialThread(),
+  submitInput: async (text) => { window.__sentPrompts.push(text); return true; }
+});
+window.__sentPrompts = [];
+window.__ideStore = useIdeStore;
+useStore.getState().setUi({ sidebarOpen: false, inspectorOpen: false, ideMode: false, themeMode: 'dark' });
+createRoot(document.getElementById('root')).render(React.createElement(App));
+</script></body></html>`;
+
+const server = await createServer({
+  root,
+  publicDir: '../src/main/resources/static',
+  server: { host: '127.0.0.1', port: 0, hmr: false, proxy: {} },
+  plugins: [{
+    name: 'ide-smoke-fixture',
+    configureServer(s) {
+      s.middlewares.use('/__ide', async (_req, res) => {
+        res.setHeader('Content-Type', 'text/html');
+        res.end(await s.transformIndexHtml('/__ide', fixture));
+      });
+    }
+  }]
+});
+
+async function runSuite(page, label, url) {
+  page.setDefaultTimeout(10000);
+  const errors = [];
+  page.on('pageerror', (err) => errors.push(err.message));
+
+  await page.route('**/api/sessions/ide-smoke-1/ide/**', async (route) => {
+    const pathname = new URL(route.request().url()).pathname;
+    if (pathname.endsWith('/run-configs')) {
+      return route.fulfill({
+        json: {
+          configs: [
+            { id: 'auto:spring', name: 'Spring Boot: DemoApp', kind: 'spring_boot', command: 'mvn spring-boot:run', debugKind: 'java_jdi', autoDetected: true },
+            { id: 'auto:compound', name: '全栈联调（后端 + 前端）', kind: 'compound', compoundIds: ['auto:spring'], debugKind: 'none', autoDetected: true }
+          ],
+          activeRuns: []
+        }
+      });
+    }
+    if (pathname.endsWith('/search-everywhere')) {
+      return route.fulfill({
+        json: {
+          query: 'calc', scope: 'all', totalMatches: 2, truncated: false,
+          items: [
+            { type: 'file', name: 'calc.mjs', kind: 'file', path: 'src/calc.mjs', line: 1, column: 1, score: 1000 },
+            { type: 'symbol', name: 'sumArray', kind: 'function', path: 'src/calc.mjs', line: 1, column: 1, containerName: 'src/calc.mjs', score: 900 }
+          ]
+        }
+      });
+    }
+    if (pathname.endsWith('/outline')) {
+      return route.fulfill({
+        json: { path: 'src/calc.mjs', language: 'javascript', lineCount: 9, symbols: [{ name: 'sumArray', kind: 'function', startLine: 1, endLine: 8 }] }
+      });
+    }
+    if (pathname.endsWith('/analyze-stacktrace')) {
+      return route.fulfill({
+        json: {
+          language: 'javascript',
+          summary: 'RangeError: off by one',
+          causes: ['RangeError: off by one'],
+          inProjectCount: 1,
+          frames: [
+            { raw: 'at sumArray (src/calc.mjs:5:5)', language: 'javascript', symbol: 'sumArray', fileName: 'calc.mjs', path: 'src/calc.mjs', line: 5, column: 5, inProject: true, rootCause: true },
+            { raw: 'at ModuleJob.run (node:internal/modules/esm/module_job:343:25)', language: 'javascript', symbol: 'ModuleJob.run', fileName: 'module_job', path: '', line: 343, column: 25, inProject: false, rootCause: false }
+          ],
+          snippets: [],
+          aiPrompt: 'STACKTRACE_AI_PROMPT'
+        }
+      });
+    }
+    if (pathname.endsWith('/debug/sessions')) return route.fulfill({ json: [] });
+    if (pathname.endsWith('/debug/launch')) {
+      return route.fulfill({
+        json: {
+          debugId: 'dbg-smoke', sessionId: 'ide-smoke-1', runtime: 'node', mode: 'launch', state: 'paused',
+          label: 'src/calc.mjs', currentThreadId: 'main',
+          currentLocation: { frameId: 'v8-hash-99999999999.1.0', name: 'sumArray', sourcePath: 'src/calc.mjs', line: 5, inProject: true }
+        }
+      });
+    }
+    if (pathname.endsWith('/debug/dbg-smoke/events')) {
+      return route.fulfill({
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' },
+        body: `event: paused\ndata: ${JSON.stringify({ seq: 1, type: 'paused', debugId: 'dbg-smoke', reason: 'breakpoint', threadId: 'main', location: { frameId: 'v8-hash-99999999999.1.0', name: 'sumArray', sourcePath: 'src/calc.mjs', line: 5, inProject: true }, payload: {} })}\n\n`
+      });
+    }
+    if (pathname.endsWith('/debug/dbg-smoke')) {
+      return route.fulfill({
+        json: {
+          summary: { debugId: 'dbg-smoke', runtime: 'node', mode: 'launch', state: 'paused', currentThreadId: 'main', currentLocation: { frameId: 'v8-hash-99999999999.1.0', name: 'sumArray', sourcePath: 'src/calc.mjs', line: 5, inProject: true } },
+          threads: [{ id: 'main', name: 'main', status: 'paused', suspended: true, current: true }],
+          frames: [{ frameId: 'v8-hash-99999999999.1.0', name: 'sumArray', sourcePath: 'src/calc.mjs', line: 5, inProject: true }],
+          breakpoints: {},
+          recentOutput: [{ seq: 1, timestamp: 1, stream: 'stdout', text: 'debug started\n' }]
+        }
+      });
+    }
+    if (pathname.endsWith('/debug/dbg-smoke/breakpoints')) {
+      return route.fulfill({ json: [{ id: 'bp-1', path: 'src/calc.mjs', line: 5, verified: true, message: '' }] });
+    }
+    if (pathname.endsWith('/debug/dbg-smoke/frames')) {
+      return route.fulfill({ json: [{ frameId: 'v8-hash-99999999999.1.0', name: 'sumArray', sourcePath: 'src/calc.mjs', line: 5, inProject: true }] });
+    }
+    if (pathname.endsWith('/debug/dbg-smoke/variables')) {
+      return route.fulfill({ json: [{ name: 'current', value: '10', type: 'number', expandable: false }, { name: 'total', value: '0', type: 'number', expandable: false }] });
+    }
+    if (pathname.endsWith('/debug/dbg-smoke/evaluate')) {
+      return route.fulfill({ json: { ok: true, value: '70', type: 'number', expandable: false } });
+    }
+    if (pathname.endsWith('/debug/dbg-smoke/ai-snapshot')) {
+      return route.fulfill({ json: { debugId: 'dbg-smoke', runtime: 'node', state: 'paused', reason: 'breakpoint', prompt: 'DEBUG_AI_SNAPSHOT_PROMPT' } });
+    }
+    if (pathname.endsWith('/debug/dbg-smoke/terminate')) {
+      return route.fulfill({ json: { debugId: 'dbg-smoke', state: 'terminated' } });
+    }
+    return route.fulfill({ json: {} });
+  });
+
+  await page.goto(url, { waitUntil: 'networkidle' });
+  await page.waitForSelector('#workbench-mode-ide');
+
+  // 1. Enter IDE Mode via topbar button
+  await page.click('#workbench-mode-ide');
+  await page.waitForSelector('#ide-workspace');
+  await page.waitForFunction(() => document.querySelector('#ide-run-config-select')?.textContent?.includes('PilotServerApplication') || document.querySelector('#ide-run-config-select')?.textContent?.includes('DemoApp'));
+
+  // 2. Double Shift -> Search Everywhere -> open src/calc.mjs
+  await page.keyboard.press('Shift');
+  await page.waitForTimeout(60);
+  await page.keyboard.press('Shift');
+  await page.waitForSelector('.ide-se-dialog');
+  await page.fill('.ide-se-input', 'calc');
+  await page.waitForSelector('.ide-se-item');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('.cm-editor .cm-content');
+
+  // 3. Verify Side-by-Side Diff + back to Code + Gutter breakpoint
+  await page.click('.ide-mode-group button:has-text("并排 Diff")');
+  await page.waitForSelector('.cm-mergeView');
+  await page.click('.ide-mode-group button:has-text("代码")');
+  await page.waitForSelector('.cm-ide-bp-gutter');
+  const pos = await page.evaluate(() => {
+    const gutter = document.querySelector('.cm-ide-bp-gutter');
+    const lineEl = document.querySelectorAll('.cm-line')[4];
+    if (!gutter || !lineEl) return null;
+    const g = gutter.getBoundingClientRect();
+    const l = lineEl.getBoundingClientRect();
+    return { x: g.left + g.width / 2, y: l.top + l.height / 2 };
+  });
+  assert.ok(pos, `${label}: breakpoint gutter rect missing`);
+  await page.mouse.click(pos.x, pos.y);
+  await page.waitForSelector('.ide-bp-dot');
+
+  // 4. Launch Debug via Launch tab -> paused line + clean #0 · sumArray header + Evaluate + AI Snapshot
+  await page.click('#ide-btn-attach');
+  await page.click('.ide-attach-popover button:has-text("直接启动 (Launch)")');
+  assert.equal(await page.inputValue('#ide-debug-launch-script'), 'src/calc.mjs');
+  await page.click('#ide-debug-popover-submit');
+  await page.waitForSelector('.cm-ide-paused-line');
+  await page.waitForSelector('.ide-frame-row');
+  await page.waitForSelector('.ide-var-row');
+  const frameHeader = await page.textContent('.ide-debug-col-meta');
+  assert.equal(frameHeader?.trim(), '#0 · sumArray', `${label}: expected clean frame header, got ${frameHeader}`);
+  await page.fill('.ide-eval-input', 'current * 7');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.querySelector('.ide-debug-col:nth-child(3)')?.textContent?.includes('70'));
+  await page.click('#ide-dbg-ai-snapshot');
+  await page.waitForFunction(() => window.__sentPrompts.includes('DEBUG_AI_SNAPSHOT_PROMPT'));
+
+  // 5. StackTrace tab separates project vs external frames
+  await page.click('#ide-dock-tab-stacktrace');
+  await page.fill('#ide-stacktrace-textarea', 'RangeError\n at sumArray (src/calc.mjs:5:5)');
+  await page.click('#ide-stacktrace-analyze-btn');
+  await page.waitForSelector('.ide-st-frame.is-project');
+  assert.equal(await page.locator('.ide-st-frame.is-project').count(), 1);
+  assert.match((await page.textContent('.ide-st-ext-toggle')) || '', /\(1\)/);
+
+  // 6. Clean exit back to Chat mode
+  await page.click('#workbench-mode-chat');
+  await page.waitForSelector('#ide-workspace', { state: 'detached' });
+  assert.deepEqual(errors, [], `${label}: unexpected page errors: ${errors.join('; ')}`);
+  console.log(`[ide-e2e-smoke] ${label}: PASS`);
+}
+
+let browser;
+let electron;
+try {
+  await server.listen();
+  const { port } = server.httpServer.address();
+  const url = `http://127.0.0.1:${port}/__ide`;
+
+  browser = await chromium.launch(browserOptions());
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await ctx.newPage();
+  await runSuite(page, 'Chromium', url);
+  await ctx.close();
+
+  const mainJs = join(temp, 'main.cjs');
+  await writeFile(mainJs, `
+    const { app, BrowserWindow } = require('electron');
+    app.whenReady().then(() => {
+      const win = new BrowserWindow({ width: 1440, height: 900, show: false, webPreferences: { contextIsolation: true } });
+      win.loadURL(${JSON.stringify(url)});
+    });
+  `);
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+  electron = await _electron.launch({ executablePath: electronBinary(), args: [mainJs], env });
+  const ePage = await electron.firstWindow();
+  await runSuite(ePage, 'Electron', url);
+} finally {
+  if (electron) await electron.close().catch(() => {});
+  if (browser) await browser.close().catch(() => {});
+  await server.close();
+}

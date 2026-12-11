@@ -150,7 +150,7 @@ export function IdeStackTraceTab({
     <div className="ide-stacktrace-tab" aria-label="堆栈分析面板">
       <div className="ide-stacktrace-input-col">
         <div className="ide-stacktrace-head">
-          <span>粘贴外部 / 生产环境报错堆栈</span>
+          <span>粘贴异常堆栈</span>
           <div className="ide-stacktrace-head-actions">
             <ActionButton size="xs" variant="ghost" onClick={() => { void handlePasteFromClipboard(); }}>
               粘贴剪贴板

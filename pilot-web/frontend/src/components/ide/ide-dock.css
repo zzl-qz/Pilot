@@ -339,6 +339,7 @@
 
 .ide-st-frame.pilot-btn {
   width: 100%;
+  max-width: 100%;
   height: auto;
   min-height: var(--control-sm);
   padding: 4px var(--space-2);
@@ -349,12 +350,37 @@
   font-size: var(--text-xs);
   background-color: var(--accent-surface);
   border-color: var(--accent-border);
+  overflow: hidden;
+}
+
+.ide-frame-row.pilot-btn,
+.ide-problem-main.pilot-btn,
+.ide-bp-jump.pilot-btn {
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.ide-frame-row.pilot-btn > span,
+.ide-frame-row.pilot-btn > span > span,
+.ide-st-frame.pilot-btn > span,
+.ide-st-frame.pilot-btn > span > span,
+.ide-problem-main.pilot-btn > span,
+.ide-problem-main.pilot-btn > span > span,
+.ide-bp-jump.pilot-btn > span,
+.ide-bp-jump.pilot-btn > span > span {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .ide-st-frame.pilot-btn.is-root-cause { background-color: var(--status-danger-bg); border-color: var(--status-danger-border); }
-.ide-st-frame-main { display: inline-flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto; }
+.ide-st-frame-main { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto; overflow: hidden; }
 .ide-st-frame-sym { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-primary); }
-.ide-st-frame-loc { flex: none; color: var(--accent-primary); }
+.ide-st-frame-loc { flex: none; max-width: 48%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--accent-primary); }
 .ide-stacktrace-ext-list { display: flex; flex-direction: column; gap: 2px; padding: var(--space-1) var(--space-2); border-left: 2px solid var(--border-subtle); }
 .ide-st-ext-line { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--ink-tertiary); white-space: pre-wrap; word-break: break-word; }
 

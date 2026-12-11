@@ -115,6 +115,19 @@ export function IdeWorkspace({
     void useStore.getState().loadChanges();
   }, [sessionId, ideNotice]);
 
+  // 初次进入 IDE 视角时，若尚无打开标签但对话审阅面板已有预览文件，自动无缝衔接打开
+  useEffect(() => {
+    const ide = useIdeStore.getState();
+    if (ide.tabs.length > 0) return;
+    const state = useStore.getState();
+    const targetPath = state.ui.previewPath;
+    const isVirtual = Boolean(state._previewData && state._previewData.sha256 === '');
+    if (!targetPath || isVirtual || (!sessionId && !effectiveWorkspace)) return;
+    void ide.openFile(sessionId, effectiveWorkspace, targetPath, {
+      line: state._previewLine ?? undefined
+    });
+  }, [sessionId, effectiveWorkspace]);
+
   // IDE 模式下点击右侧 Agent 对话中的文件链接时，直接落入中央 CodeMirror 6 多 Tab 编辑器
   useEffect(() => {
     if (previewRequest <= lastPreviewReqRef.current) return;
