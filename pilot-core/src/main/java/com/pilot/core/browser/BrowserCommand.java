@@ -46,6 +46,8 @@ public final class BrowserCommand {
     private static final int MAX_BATCH_STEPS = 50;
     private static final int MAX_FILL_FORM_FIELDS = 40;
     private static final int MAX_SCRIPT_CHARS = 32_000;
+    private static final int MAX_OWNERSHIP_ID_CHARS = 128;
+    public static final Set<String> OPENED_BY_VALUES = Set.of("user", "agent", "subagent");
     private static final Set<String> WAIT_LOAD_STATES = Set.of("domcontentloaded", "load", "networkidle");
     private static final Set<String> SNAPSHOT_SCOPES = Set.of("viewport", "subtree", "full_page");
     private static final Set<String> TASK_SPACE_MODES = Set.of("status", "adopt", "release", "finish");
@@ -55,8 +57,8 @@ public final class BrowserCommand {
     private static final Set<String> BATCH_ACTIONS = Set.of("click", "dblclick", "right_click", "hover", "fill", "type",
         "press", "paste", "select", "check", "uncheck", "scroll", "drag", "wait", "dialog");
     private static final Set<String> EXTERNAL_NO_EXPECTED_URL =
-        Set.of("navigate", "new_tab", "observe", "snapshot", "screenshot", "inspect", "console", "network", "text",
-            "links", "tabs", "wait", "scroll", "hover", "close", "task_space");
+        Set.of("navigate", "new_tab", "open", "observe", "snapshot", "screenshot", "inspect", "console", "network",
+            "text", "links", "tabs", "wait", "scroll", "hover", "close", "task_space", "stop_lane", "stop_tab");
     private static final Set<String> OBSERVE_AFTER_ACTIONS =
         Set.of("navigate", "click", "dblclick", "right_click", "fill", "fill_form", "type", "press", "paste", "select",
             "check", "uncheck", "scroll", "drag", "batch", "emulate");
@@ -77,10 +79,91 @@ public final class BrowserCommand {
             }
         }
         String result = dispatch(action, args, command, paths);
+        if (result == null) {
+            result = applyOwnership(args, command);
+        }
         if (result == null && OBSERVE_AFTER_ACTIONS.contains(action)) {
             copyFlag(args, command, "observeAfter");
         }
         return result;
+    }
+
+    /** 校验并拷贝可选标签所有权与后台打开字段（background / openedBy / agentId / profileId / lane / busy）。 */
+    public static String applyOwnership(Map<String, Object> args, Map<String, Object> command) {
+        if (args == null || command == null) {
+            return null;
+        }
+        Object rawBackground = args.get("background");
+        if (rawBackground != null) {
+            if (!(rawBackground instanceof Boolean background)) {
+                return "background 必须是布尔值 true/false";
+            }
+            command.put("background", background);
+        }
+        Object rawBusy = args.get("busy");
+        if (rawBusy != null) {
+            if (!(rawBusy instanceof Boolean busy)) {
+                return "busy 必须是布尔值 true/false";
+            }
+            command.put("busy", busy);
+        }
+        Object rawOpenedBy = args.get("openedBy");
+        if (rawOpenedBy != null) {
+            String normalized = normalizeOption(rawOpenedBy);
+            if (!OPENED_BY_VALUES.contains(normalized)) {
+                return "openedBy 必须是 user、agent 或 subagent";
+            }
+            command.put("openedBy", normalized);
+        }
+        copyBounded(args, command, "agentId", MAX_OWNERSHIP_ID_CHARS);
+        copyBounded(args, command, "profileId", MAX_OWNERSHIP_ID_CHARS);
+        copyBounded(args, command, "lane", MAX_OWNERSHIP_ID_CHARS);
+        return null;
+    }
+
+    /** 基于已有命令附加标签所有权与后台打开选项，不修改入参 Map。 */
+    public static Map<String, Object> withOwnership(Map<String, Object> base, Boolean background, String openedBy,
+        String agentId, String profileId, String lane) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        if (base != null) {
+            base.forEach((k, v) -> {
+                if (k != null && v != null) {
+                    out.put(k, v);
+                }
+            });
+        }
+        if (background != null) {
+            out.put("background", background);
+        }
+        if (openedBy != null && !openedBy.isBlank()) {
+            String normalized = openedBy.strip().toLowerCase(Locale.ROOT);
+            if (OPENED_BY_VALUES.contains(normalized)) {
+                out.put("openedBy", normalized);
+            }
+        }
+        putBounded(out, "agentId", agentId, MAX_OWNERSHIP_ID_CHARS);
+        putBounded(out, "profileId", profileId, MAX_OWNERSHIP_ID_CHARS);
+        putBounded(out, "lane", lane, MAX_OWNERSHIP_ID_CHARS);
+        return out;
+    }
+
+    /** 构造定向停止单个子代理泳道的 sidecar 命令。 */
+    public static Map<String, Object> stopLaneCommand(String lane) {
+        Map<String, Object> command = new LinkedHashMap<>();
+        command.put("op", "stop_lane");
+        command.put("userInitiated", true);
+        putBounded(command, "lane", lane, MAX_OWNERSHIP_ID_CHARS);
+        return command;
+    }
+
+    /** 构造定向停止单个标签页的 sidecar 命令。 */
+    public static Map<String, Object> stopTabCommand(String tabId, String lane) {
+        Map<String, Object> command = new LinkedHashMap<>();
+        command.put("op", "stop_tab");
+        command.put("userInitiated", true);
+        putBounded(command, "tabId", tabId, MAX_OWNERSHIP_ID_CHARS);
+        putBounded(command, "lane", lane, MAX_OWNERSHIP_ID_CHARS);
+        return command;
     }
 
     /** 外网动作先要 purpose；高影响交互还要用 expected_url 绑定审批时的页面。 */
@@ -119,10 +202,11 @@ public final class BrowserCommand {
         PathValidator paths) {
         return switch (action) {
             case "navigate" -> navigateUrl(args, command, true);
-            case "new_tab" -> navigateUrl(args, command, false);
+            case "new_tab", "open" -> navigateUrl(args, command, false);
             case "click", "dblclick", "right_click" -> click(action, args, command);
             case "hover" -> hover(args, command);
-            case "switch_tab", "close_tab", "press", "evaluate" -> requiredArgument(action, args, command);
+            case "switch_tab", "close_tab", "stop_tab", "press", "evaluate" -> requiredArgument(action, args, command);
+            case "stop_lane" -> stopLane(args, command);
             case "fill", "type" -> text(action, args, command);
             case "paste" -> paste(args, command);
             case "cdp" -> cdp(args, command);
@@ -164,6 +248,7 @@ public final class BrowserCommand {
     }
 
     private static String navigateUrl(Map<String, Object> args, Map<String, Object> command, boolean required) {
+        copy(args, command, "tabId");
         String url = ToolSupport.stringArg(args, "url");
         if (url == null) {
             return required ? "navigate 需要 url" : null;
@@ -173,6 +258,18 @@ public final class BrowserCommand {
             return problem;
         }
         command.put("url", url);
+        return null;
+    }
+
+    private static String stopLane(Map<String, Object> args, Map<String, Object> command) {
+        String lane = ToolSupport.stringArg(args, "lane");
+        if (lane == null) {
+            lane = ToolSupport.stringArg(args, "agentId");
+        }
+        if (lane == null) {
+            return "stop_lane 需要 lane";
+        }
+        putBounded(command, "lane", lane, MAX_OWNERSHIP_ID_CHARS);
         return null;
     }
 
@@ -841,6 +938,18 @@ public final class BrowserCommand {
         if (value != null) {
             command.put(key, value);
         }
+    }
+
+    private static void copyBounded(Map<String, Object> args, Map<String, Object> command, String key, int maxChars) {
+        putBounded(command, key, ToolSupport.stringArg(args, key), maxChars);
+    }
+
+    private static void putBounded(Map<String, Object> command, String key, String raw, int maxChars) {
+        if (raw == null || raw.isBlank()) {
+            return;
+        }
+        String trimmed = raw.strip();
+        command.put(key, trimmed.length() > maxChars ? trimmed.substring(0, maxChars) : trimmed);
     }
 
     private static void copyFlag(Map<String, Object> args, Map<String, Object> command, String key) {

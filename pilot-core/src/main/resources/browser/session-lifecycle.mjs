@@ -1,32 +1,24 @@
 // 浏览器会话创建（桌面/外部 CDP/持久档案/独立上下文）、路由安全门禁与活跃页维护（从 browser-sidecar 拆出）。
 import { randomUUID } from 'node:crypto';
 import { externalAgentHostAllowed, externalRequestAllowed, hostDecision, loopbackOrigin, publicHttps, resolvePersistentProfileDir, sameSiteHost, sanitizeDiagnosticText, sanitizeDiagnosticUrl } from './browser-policy.mjs';
-import { ACTION_TIMEOUT_MS, DEFAULT_MIRROR_QUALITY, DEFAULT_MIRROR_WIDTH, DEFAULT_VIEWPORT, NAVIGATION_TIMEOUT_MS, isHttpPage, isTopLevelNavigationRequest, matchMockRoute, pushLimited, recordBlockedOrigin, registerLocalTab, sameLoopbackPort, syncExternalTabs } from './sidecar-helpers.mjs';
+import { ACTION_TIMEOUT_MS, DEFAULT_MIRROR_QUALITY, DEFAULT_MIRROR_WIDTH, DEFAULT_VIEWPORT, NAVIGATION_TIMEOUT_MS, isHttpPage, isTopLevelNavigationRequest, matchMockRoute, pushLimited, recordBlockedOrigin, registerLocalTab, sameLoopbackPort, sessionBackendMode, syncExternalTabs } from './sidecar-helpers.mjs';
+
+const OPENED_BY_VALUES = new Set(['user', 'agent', 'subagent']);
 
 export function createSessionLifecycle(ctx) {
   const { ALLOW_LOCAL_CROSS_PORT, EXTERNAL_CDP, HOST_RULES, OAUTH_REDIRECT_HOSTS, mirrorCapture, mirrorRequested, sessions } = ctx;
-  const attachPage = (...a) => ctx.attachPage(...a);
-  const buildLocalContextOptions = (...a) => ctx.buildLocalContextOptions(...a);
-  const clearMirrorRefresh = (...a) => ctx.clearMirrorRefresh(...a);
-  const connectDesktop = (...a) => ctx.connectDesktop(...a);
-  const connectExternal = (...a) => ctx.connectExternal(...a);
-  const desktopRequest = (...a) => ctx.desktopRequest(...a);
-  const desktopTabsForSession = (...a) => ctx.desktopTabsForSession(...a);
-  const ensureScreencast = (...a) => ctx.ensureScreencast(...a);
-  const externalBlockedReason = (...a) => ctx.externalBlockedReason(...a);
-  const getBrowser = (...a) => ctx.getBrowser(...a);
-  const getHeadedBrowser = (...a) => ctx.getHeadedBrowser(...a);
-  const headlessMode = (...a) => ctx.headlessMode(...a);
-  const launchPersistentContextManaged = (...a) => ctx.launchPersistentContextManaged(...a);
-  const openAndAttachDesktopTab = (...a) => ctx.openAndAttachDesktopTab(...a);
-  const openDesktopTab = (...a) => ctx.openDesktopTab(...a);
-  const readDesktop = (...a) => ctx.readDesktop(...a);
-  const reportNavigation = (...a) => ctx.reportNavigation(...a);
-  const resetExternalConnection = (...a) => ctx.resetExternalConnection(...a);
-  const scheduleMirrorRefresh = (...a) => ctx.scheduleMirrorRefresh(...a);
-  const send = (...a) => ctx.send(...a);
-  const syncControlOverlay = (...a) => ctx.syncControlOverlay(...a);
-  const waitForDesktopPage = (...a) => ctx.waitForDesktopPage(...a);
+  const baseCollectTabsSnapshot = typeof ctx.collectTabsSnapshot === 'function' ? ctx.collectTabsSnapshot : null;
+  const baseReportTabs = typeof ctx.reportTabs === 'function' ? ctx.reportTabs : null;
+  const bindCtx = (name) => (...a) => ctx[name](...a);
+  const [attachPage, buildLocalContextOptions, clearMirrorRefresh, connectDesktop, connectExternal,
+    ensureScreencast, externalBlockedReason, getBrowser, getHeadedBrowser, headlessMode,
+    launchPersistentContextManaged, openAndAttachDesktopTab, openDesktopTab, readDesktop,
+    reportNavigation, resetExternalConnection, scheduleMirrorRefresh, send] = [
+    'attachPage', 'buildLocalContextOptions', 'clearMirrorRefresh', 'connectDesktop', 'connectExternal',
+    'ensureScreencast', 'externalBlockedReason', 'getBrowser', 'getHeadedBrowser', 'headlessMode',
+    'launchPersistentContextManaged', 'openAndAttachDesktopTab', 'openDesktopTab', 'readDesktop',
+    'reportNavigation', 'resetExternalConnection', 'scheduleMirrorRefresh', 'send'
+  ].map(bindCtx);
 
   function createSessionState(id, context, page, overrides = {}) {
     context?.setDefaultTimeout?.(ACTION_TIMEOUT_MS);
@@ -36,6 +28,9 @@ export function createSessionLifecycle(ctx) {
       desktop: false, external: false, persistent: false, desktopTabId: null,
       ownedPages: new Set(page ? [page] : []), adoptedPages: new WeakSet(), mockRoutes: [],
       tabs: new Map(), pageToTabId: new WeakMap(), activeTabId: null, tabSeq: 0,
+      tabMetadata: new Map(), pageMetadata: new WeakMap(),
+      abortedLanes: new Set(), abortedTabs: new Set(),
+      laneAbortControllers: new Map(), tabAbortControllers: new Map(), openingBackgroundTab: 0,
       allowedLoopbackOrigins: new Set(), allowedExternalOrigins: new Set(), currentLoopbackOrigin: null, blockedOrigins: [], downloadResponses: new Map(),
       inflightRequests: new Map(), lastSnapshotUrl: null, lastSnapshotItems: null,
       mirror: false, capture: false,
@@ -341,9 +336,9 @@ export function createSessionLifecycle(ctx) {
         socket.close();
       });
       context.on('page', (page) => {
-        if (context.__pilotSession && !context.__pilotSession.dead) {
-          attachPage(context.__pilotSession, page);
-        }
+        const cur = context.__pilotSession;
+        if (!cur || cur.dead || cur.openingBackgroundTab > 0) return;
+        attachPage(cur, page);
       });
     }
     // 持久上下文启动时自带初始页，直接复用避免多余空白标签。
@@ -429,9 +424,163 @@ export function createSessionLifecycle(ctx) {
     return current.page;
   }
 
+  function inferOpenedBy(session, page, overrides = {}) {
+    const raw = String(overrides.openedBy || '').trim().toLowerCase();
+    if (OPENED_BY_VALUES.has(raw)) return raw;
+    if (overrides.userInitiated) return 'user';
+    if (String(overrides.agentId || '').trim() || isSubagentBrowserSession(session?.id)) return 'subagent';
+    const origin = String((page && session?.tabOrigins?.get(page)) || '').trim().toLowerCase();
+    if (OPENED_BY_VALUES.has(origin)) return origin;
+    if (page && session?.adoptedPages?.has(page)) return 'user';
+    return page && session?.ownedPages?.has(page) ? 'agent' : 'user';
+  }
+  function defaultTabOwnership(session, page, overrides = {}) {
+    const sid = String(session?.id || '');
+    const marker = sid.indexOf('::browser::');
+    const openedBy = inferOpenedBy(session, page, overrides);
+    const agentId = String(overrides.agentId || (openedBy === 'subagent' && marker > 0 ? sid.slice(marker + 11) : '') || '').trim();
+    const lane = String(overrides.lane || '').trim() || (openedBy === 'user' ? '' : (agentId || sid));
+    const profileId = String(overrides.profileId || session?.profileId || '').trim();
+    const busy = overrides.busy !== undefined ? Boolean(overrides.busy) : Boolean(page?.__pilotLoading);
+    return { openedBy, agentId, lane, profileId, background: Boolean(overrides.background), busy };
+  }
+  function abortKey(map, key, reason) {
+    let ctrl = map.get(key);
+    if (!ctrl) { ctrl = new AbortController(); map.set(key, ctrl); }
+    if (!ctrl.signal.aborted) ctrl.abort(new Error(reason));
+  }
+  function isTabOrLaneAborted(session, { tabId = '', lane = '' } = {}) {
+    const tid = String(tabId || '').trim();
+    const ln = String(lane || '').trim();
+    if (tid && (session?.abortedTabs?.has(tid) || session?.tabAbortControllers?.get(tid)?.signal?.aborted)) return true;
+    return Boolean(ln && (session?.abortedLanes?.has(ln) || session?.laneAbortControllers?.get(ln)?.signal?.aborted));
+  }
+  function setTabMetadata(session, tabId, page = null, patch = {}) {
+    if (!session) return defaultTabOwnership(session, page, patch);
+    session.tabMetadata ||= new Map();
+    session.pageMetadata ||= new WeakMap();
+    const base = (tabId && session.tabMetadata.get(tabId)) || (page && session.pageMetadata.get(page)) || defaultTabOwnership(session, page, patch);
+    const next = { ...base };
+    const cleanBy = String(patch.openedBy || '').trim().toLowerCase();
+    if (patch.openedBy !== undefined && OPENED_BY_VALUES.has(cleanBy)) next.openedBy = cleanBy;
+    for (const field of ['agentId', 'lane', 'profileId']) { if (patch[field] !== undefined) next[field] = String(patch[field] || '').trim(); }
+    if (patch.background !== undefined) next.background = Boolean(patch.background);
+    if (patch.busy !== undefined) next.busy = Boolean(patch.busy);
+    if (tabId) session.tabMetadata.set(String(tabId), next);
+    if (page) { session.pageMetadata.set(page, next); session.tabOrigins ||= new WeakMap(); session.tabOrigins.set(page, next.openedBy); }
+    return next;
+  }
+  function getTabMetadata(session, tabId, page = null) {
+    const stored = (tabId && session?.tabMetadata?.get(String(tabId))) || (page && session?.pageMetadata?.get(page));
+    const meta = stored ? { ...stored } : defaultTabOwnership(session, page);
+    meta.busy = isTabOrLaneAborted(session, { tabId, lane: meta.lane }) ? false : Boolean(meta.busy || page?.__pilotLoading);
+    return meta;
+  }
+  function shouldOpenInBackground(args = {}, current) {
+    if (typeof args.background === 'boolean') return args.background;
+    if (!current?.page || current.page.isClosed?.() || args.userInitiated) return false;
+    const lane = String(args.lane || '').trim();
+    return String(args.openedBy || '').trim().toLowerCase() === 'subagent' || Boolean(String(args.agentId || '').trim())
+      || (Boolean(lane) && lane !== String(current.id || '')) || isSubagentBrowserSession(current.id);
+  }
+  function registerBackgroundTab(session, page, args = {}) {
+    if (session.page && !session.page.isClosed?.() && !session.activeTabId) registerLocalTab(session, session.page, { activate: true });
+    const tabId = registerLocalTab(session, page, { activate: false });
+    const meta = defaultTabOwnership(session, page, { ...args, background: true });
+    if (meta.openedBy !== 'user') { session.ownedPages ||= new Set(); session.ownedPages.add(page); }
+    setTabMetadata(session, tabId, page, meta);
+    session.attachedPages ||= new WeakSet();
+    if (!session.attachedPages.has(page) && typeof page.on === 'function') {
+      session.attachedPages.add(page);
+      page.on('close', () => { session.ownedPages?.delete(page); if (tabId) { session.tabs?.delete(tabId); session.tabMetadata?.delete(tabId); } });
+    }
+    return { tabId, meta };
+  }
+  async function collectTabsSnapshot(current) {
+    let snap = baseCollectTabsSnapshot ? await baseCollectTabsSnapshot(current) : null;
+    if (!snap) {
+      const tabs = [];
+      for (const [id, p] of [...(current.tabs || new Map()).entries()]) {
+        if (!p || p.isClosed?.()) continue;
+        tabs.push({ id, title: (ctx.pageTitle ? await ctx.pageTitle(p) : '') || '', url: sanitizeDiagnosticUrl(p.url?.() || ''), active: p === current.page || id === current.activeTabId });
+      }
+      const activeEntry = tabs.find((item) => item.active);
+      snap = { activeTabId: activeEntry ? activeEntry.id : (current.activeTabId || null), tabs, desktopConnected: true };
+    }
+    const enriched = (snap.tabs || []).map((tab) => ({ ...tab, ...getTabMetadata(current, tab.id, current.tabs?.get(tab.id) || (tab.active ? current.page : null)) }));
+    return { ...snap, tabs: enriched };
+  }
+  const listTabs = async (current) => (await collectTabsSnapshot(current)).tabs;
+  async function reportTabs(session, precomputed = null) {
+    if (!session || session.dead) return;
+    const snap = precomputed || await collectTabsSnapshot(session).catch(() => null);
+    if (!snap || session.dead) return;
+    if (baseReportTabs) { await baseReportTabs(session, snap); return; }
+    send({ event: 'tabs', session: session.id, activeTabId: snap.activeTabId || '', tabs: snap.tabs || [], backendMode: sessionBackendMode(session), ts: Date.now() });
+  }
+  async function haltTabPage(session, tabId, page, reason) {
+    session.abortedTabs ||= new Set();
+    session.tabAbortControllers ||= new Map();
+    session.abortedTabs.add(tabId);
+    abortKey(session.tabAbortControllers, tabId, reason);
+    const meta = getTabMetadata(session, tabId, page);
+    setTabMetadata(session, tabId, page, { ...meta, busy: false });
+    if (page && !page.isClosed?.()) {
+      page.__pilotStopRequested = true; page.__pilotLoading = false; page.__pilotAbortNav?.();
+      if (ctx.removeControlOverlay) await ctx.removeControlOverlay(page).catch(() => {});
+    }
+    return meta;
+  }
+  async function clearForegroundControl(session) {
+    session.agentControlled = false; session.controlStatus = '';
+    if (ctx.notifyDesktopControl) await ctx.notifyDesktopControl(session).catch(() => {});
+  }
+  async function stopTabInSession(session, rawTabId, source = 'ui') {
+    const tabId = String(rawTabId || '').trim();
+    if (!tabId) throw new Error('stop_tab 需要 tabId。');
+    const page = session.tabs?.get(tabId) || (session.activeTabId === tabId ? session.page : null);
+    const meta = await haltTabPage(session, tabId, page, `标签 ${tabId} 已被停止`);
+    if (page && session.page === page) await clearForegroundControl(session);
+    const snap = await collectTabsSnapshot(session);
+    await reportTabs(session, snap);
+    send({ event: 'tab-stopped', session: session.id, tabId, lane: meta.lane || '', source, ts: Date.now() });
+    return { text: `已停止标签 ${tabId}`, stopped: true, tabId, lane: meta.lane || '', activeTabId: snap.activeTabId, tabs: snap.tabs };
+  }
+  async function stopLaneInSession(session, rawLane, source = 'ui') {
+    const lane = String(rawLane || '').trim();
+    if (!lane) throw new Error('stop_lane 需要 lane。');
+    session.abortedLanes ||= new Set(); session.laneAbortControllers ||= new Map();
+    session.abortedLanes.add(lane);
+    abortKey(session.laneAbortControllers, lane, `子代理通道 ${lane} 已被停止`);
+    const stoppedTabIds = [];
+    for (const [tid, page] of [...(session.tabs || new Map()).entries()]) {
+      const meta = getTabMetadata(session, tid, page);
+      const matchSub = lane === session.id && isSubagentBrowserSession(session.id) && meta.openedBy !== 'user';
+      if (meta.lane !== lane && meta.agentId !== lane && !matchSub) continue;
+      await haltTabPage(session, tid, page, `子代理通道 ${lane} 已被停止`);
+      stoppedTabIds.push(tid);
+    }
+    if (lane === session.id && isSubagentBrowserSession(session.id)) {
+      session.controlAborted = true;
+      await clearForegroundControl(session);
+      if (session.page && !session.page.isClosed?.() && getTabMetadata(session, session.activeTabId, session.page).openedBy !== 'user' && ctx.removeControlOverlay) {
+        await ctx.removeControlOverlay(session.page).catch(() => {});
+      }
+      ctx.emitControlState?.(session, 'control-stopped', { source, lane });
+    } else if (session.activeTabId && stoppedTabIds.includes(session.activeTabId)) {
+      await clearForegroundControl(session);
+    }
+    const snap = await collectTabsSnapshot(session);
+    await reportTabs(session, snap);
+    send({ event: 'lane-stopped', session: session.id, lane, stoppedTabIds, source, ts: Date.now() });
+    return { text: `已停止子代理通道 ${lane}`, stopped: true, lane, stoppedTabIds, activeTabId: snap.activeTabId, tabs: snap.tabs };
+  }
+
   return {
     createSessionState, createDesktopSession, createExternalSession, refuseExternalTarget,
     agentMayTouchPage, refuseOffAllowlist, createSession, tryCreatePersistentSession,
-    setupLocalSessionOnContext, createLocalSession, session, ensureActivePage, pageOf
+    setupLocalSessionOnContext, createLocalSession, session, ensureActivePage, pageOf,
+    setTabMetadata, getTabMetadata, shouldOpenInBackground, registerBackgroundTab,
+    isTabOrLaneAborted, collectTabsSnapshot, listTabs, reportTabs, stopTabInSession, stopLaneInSession
   };
 }

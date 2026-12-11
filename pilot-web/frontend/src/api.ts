@@ -60,6 +60,12 @@ export interface BrowserTabItem {
   title: string;
   url: string;
   active: boolean;
+  openedBy?: string;
+  agentId?: string;
+  lane?: string;
+  profileId?: string;
+  background?: boolean;
+  busy?: boolean;
 }
 
 export interface BrowserTabsPayload {

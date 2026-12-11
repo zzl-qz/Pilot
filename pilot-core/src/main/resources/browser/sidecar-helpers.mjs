@@ -417,7 +417,8 @@ const AGENT_DRIVING_OPS = new Set([
 ]);
 
 const CONTROL_ONLY_OPS = new Set([
-  'mirror-start', 'mirror-stop', 'focus', 'clear-overlay', 'invalidate-refs', 'control-state', 'stop-control', 'stop'
+  'mirror-start', 'mirror-stop', 'focus', 'clear-overlay', 'invalidate-refs', 'control-state',
+  'stop-control', 'stop', 'stop_tab', 'stop_lane'
 ]);
 
 function humanTargetHint(request = {}) {

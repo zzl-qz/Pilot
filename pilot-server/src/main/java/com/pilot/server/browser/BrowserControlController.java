@@ -27,6 +27,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
+import com.pilot.core.browser.BrowserCommand;
 import com.pilot.core.session.SessionService;
 import com.pilot.server.session.lookup.SessionLookup;
 
@@ -205,6 +206,13 @@ public class BrowserControlController {
         return browser.selectLane(id, target);
     }
 
+    /** 独立停止指定浏览器子代理泳道，不影响用户前台标签与其他并行通道。 */
+    @PostMapping("/{id}/browser/lanes/{lane}/stop")
+    public Map<String, Object> stopLane(@PathVariable String id, @PathVariable String lane) {
+        requireSession(id);
+        return browser.stopLane(id, lane);
+    }
+
     /** 查询本会话的浏览器宿主机证据清单。 */
     @GetMapping("/{id}/browser/evidence")
     public Map<String, Object> evidence(@PathVariable String id, @RequestParam(required = false) String runId,
@@ -376,7 +384,7 @@ public class BrowserControlController {
         return browser.userAction(id, target, "tabs", Map.of());
     }
 
-    /** 在当前浏览器会话中新建标签页；传入 url 时自动补齐协议并打开。 */
+    /** 在当前浏览器会话中新建标签页；传入 url 时自动补齐协议并打开，支持后台打开与所有权透传。 */
     @PostMapping("/{id}/browser/tabs/new")
     public Map<String, Object> newTab(@PathVariable String id,
         @RequestBody(required = false) Map<String, Object> body) {
@@ -386,7 +394,19 @@ public class BrowserControlController {
         if (!rawUrl.isEmpty()) {
             args.put("url", withScheme(rawUrl));
         }
+        String ownershipError = BrowserCommand.applyOwnership(body, args);
+        if (ownershipError != null) {
+            return Map.of("ok", false, "error", ownershipError);
+        }
         return browser.userAction(id, browserSessionId(body), "new_tab", args);
+    }
+
+    /** 独立停止指定标签页上的智能体操作，不影响用户前台与其他并行标签。 */
+    @PostMapping("/{id}/browser/tabs/{tabId}/stop")
+    public Map<String, Object> stopTab(@PathVariable String id, @PathVariable String tabId,
+        @RequestBody(required = false) Map<String, Object> body) {
+        requireSession(id);
+        return browser.stopTab(id, tabId, browserSessionId(body));
     }
 
     /** 切换到指定标签页。 */

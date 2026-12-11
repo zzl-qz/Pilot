@@ -6,45 +6,49 @@ import { DEFAULT_MIRROR_QUALITY, DEFAULT_MIRROR_WIDTH, DEFAULT_VIEWPORT, NAVIGAT
 export function createLifecycleHandlers(ctx) {
   const { ENGINE_CAPABILITIES, EXTERNAL_CDP, HOST_RULES, managedBrowsers, require } = ctx;
   const handlers = new Proxy({}, { get: (_t, prop) => ctx.handlers[prop] });
-  const attachPage = (...a) => ctx.attachPage(...a);
-  const clearMirrorRefresh = (...a) => ctx.clearMirrorRefresh(...a);
-  const collectTabsSnapshot = (...a) => ctx.collectTabsSnapshot(...a);
-  const connectDesktop = (...a) => ctx.connectDesktop(...a);
-  const connectExternal = (...a) => ctx.connectExternal(...a);
-  const describePage = (...a) => ctx.describePage(...a);
-  const desktopRequest = (...a) => ctx.desktopRequest(...a);
-  const desktopTabsForSession = (...a) => ctx.desktopTabsForSession(...a);
-  const detectHumanGate = (...a) => ctx.detectHumanGate(...a);
-  const emitControlState = (...a) => ctx.emitControlState(...a);
-  const ensureActivePage = (...a) => ctx.ensureActivePage(...a);
-  const ensureScreencast = (...a) => ctx.ensureScreencast(...a);
-  const externalBlockedReason = (...a) => ctx.externalBlockedReason(...a);
-  const finishNavigate = (...a) => ctx.finishNavigate(...a);
-  const getBrowser = (...a) => ctx.getBrowser(...a);
-  const getHeadedBrowser = (...a) => ctx.getHeadedBrowser(...a);
-  const loadPlaywright = (...a) => ctx.loadPlaywright(...a);
-  const navigateHistory = (...a) => ctx.navigateHistory(...a);
-  const notifyDesktopControl = (...a) => ctx.notifyDesktopControl(...a);
-  const openAndAttachDesktopTab = (...a) => ctx.openAndAttachDesktopTab(...a);
-  const pageMetadata = (...a) => ctx.pageMetadata(...a);
-  const pageOf = (...a) => ctx.pageOf(...a);
-  const pageTitle = (...a) => ctx.pageTitle(...a);
-  const publishSnapshot = (...a) => ctx.publishSnapshot(...a);
-  const readDesktop = (...a) => ctx.readDesktop(...a);
-  const recordBlockedOrigin = (...a) => ctx.recordBlockedOrigin(...a);
-  const refuseExternalTarget = (...a) => ctx.refuseExternalTarget(...a);
-  const removeControlOverlay = (...a) => ctx.removeControlOverlay(...a);
-  const reportNavigation = (...a) => ctx.reportNavigation(...a);
-  const reportTabs = (...a) => ctx.reportTabs(...a);
-  const scheduleMirrorRefresh = (...a) => ctx.scheduleMirrorRefresh(...a);
-  const settle = (...a) => ctx.settle(...a);
-  const shouldRenderPageOverlay = (...a) => ctx.shouldRenderPageOverlay(...a);
-  const smartGoto = (...a) => ctx.smartGoto(...a);
-  const stealthSessionOf = (...a) => ctx.stealthSessionOf(...a);
-  const stopScreencast = (...a) => ctx.stopScreencast(...a);
-  const syncControlOverlay = (...a) => ctx.syncControlOverlay(...a);
-  const triggerControlStop = (...a) => ctx.triggerControlStop(...a);
-  const waitForDesktopPage = (...a) => ctx.waitForDesktopPage(...a);
+  const bind = (name) => (...a) => ctx[name](...a);
+  const [attachPage, clearMirrorRefresh, collectTabsSnapshot, connectDesktop, connectExternal, describePage,
+    desktopRequest, desktopTabsForSession, detectHumanGate, emitControlState, ensureActivePage, ensureScreencast,
+    externalBlockedReason, finishNavigate, getBrowser, getHeadedBrowser, loadPlaywright, navigateHistory,
+    notifyDesktopControl, openAndAttachDesktopTab, pageMetadata, pageOf, pageTitle, publishSnapshot, readDesktop,
+    recordBlockedOrigin, refuseExternalTarget, removeControlOverlay, reportNavigation, reportTabs,
+    scheduleMirrorRefresh, settle, shouldRenderPageOverlay, smartGoto, stealthSessionOf, stopScreencast,
+    syncControlOverlay, triggerControlStop, waitForDesktopPage] = [
+    'attachPage', 'clearMirrorRefresh', 'collectTabsSnapshot', 'connectDesktop', 'connectExternal', 'describePage',
+    'desktopRequest', 'desktopTabsForSession', 'detectHumanGate', 'emitControlState', 'ensureActivePage',
+    'ensureScreencast', 'externalBlockedReason', 'finishNavigate', 'getBrowser', 'getHeadedBrowser', 'loadPlaywright',
+    'navigateHistory', 'notifyDesktopControl', 'openAndAttachDesktopTab', 'pageMetadata', 'pageOf', 'pageTitle',
+    'publishSnapshot', 'readDesktop', 'recordBlockedOrigin', 'refuseExternalTarget', 'removeControlOverlay',
+    'reportNavigation', 'reportTabs', 'scheduleMirrorRefresh', 'settle', 'shouldRenderPageOverlay', 'smartGoto',
+    'stealthSessionOf', 'stopScreencast', 'syncControlOverlay', 'triggerControlStop', 'waitForDesktopPage'
+  ].map(bind);
+
+  async function resolveNavTarget(args, current) {
+    if (args._targetPage && !args._targetPage.isClosed?.()) {
+      const targetTabId = String(args.tabId || current.pageToTabId?.get(args._targetPage) || '');
+      return { active: current, page: args._targetPage, targetTabId, isBg: Boolean(args.background || args._targetPage !== current.page) };
+    }
+    const explicitId = args.tabId ? String(args.tabId).trim() : '';
+    if (explicitId && current.tabs?.has(explicitId)) {
+      const target = current.tabs.get(explicitId);
+      if (target && !target.isClosed?.()) {
+        return { active: current, page: target, targetTabId: explicitId, isBg: Boolean(args.background || target !== current.page) };
+      }
+    }
+    const ensured = await ensureActivePage(current);
+    const targetTabId = ensured.current.pageToTabId?.get(ensured.page) || ensured.current.activeTabId || '';
+    return { active: ensured.current, page: ensured.page, targetTabId, isBg: false };
+  }
+
+  async function finishBackgroundNav(active, page, response, targetTabId) {
+    page.__pilotLoading = false;
+    const status = response ? response.status() : 0;
+    const title = await pageTitle(page);
+    return {
+      text: `已在后台打开（HTTP ${status || '未知'}）：${title || '(无标题)'} <${sanitizeDiagnosticUrl(page.url())}>`,
+      url: page.url(), title, loading: false, background: true, tabId: targetTabId || undefined
+    };
+  }
 
   return {
   async open_window() {
@@ -107,27 +111,27 @@ export function createLifecycleHandlers(ctx) {
   },
 
   async navigate(args, current) {
+    if (ctx.isTabOrLaneAborted?.(current, { tabId: args.tabId, lane: args.lane })) {
+      throw new Error('该标签页或子代理通道已停止，已取消导航。');
+    }
     if (current.external) {
       // 外部浏览器是用户的真实浏览器：智能体只去放行清单里的主机；用户本人手动导航仅拦截显式黑名单和非 http(s) 协议。
       if (!args.url) throw new Error('navigate 需要 url。');
       if (args.userInitiated) {
         let parsed;
         try { parsed = new URL(String(args.url)); } catch { throw new Error(`无效网址：${args.url}`); }
-        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-          throw new Error(`只允许打开 http(s) 地址：${args.url}`);
-        }
-        if (hostDecision(parsed.hostname, HOST_RULES) === 'deny') {
-          throw new Error(`主机 ${parsed.hostname} 在禁止清单中，已拦截导航。`);
-        }
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error(`只允许打开 http(s) 地址：${args.url}`);
+        if (hostDecision(parsed.hostname, HOST_RULES) === 'deny') throw new Error(`主机 ${parsed.hostname} 在禁止清单中，已拦截导航。`);
       } else {
         refuseExternalTarget(args.url, args._effectiveHostRules || HOST_RULES);
       }
-      const { current: active, page } = await ensureActivePage(current);
+      const { active, page, targetTabId, isBg } = await resolveNavTarget(args, current);
       if (active.context && typeof active.context.newCDPSession === 'function') {
         await stealthSessionOf(active, page).applyAntiFingerprint().catch(() => {});
       }
       page.__pilotLoading = true;
       page.__pilotStopRequested = false;
+      ctx.setTabMetadata?.(active, targetTabId, page, { ...args, background: isBg, busy: true });
       const navTimeout = Math.max(1000, Math.min(NAVIGATION_TIMEOUT_MS, Number(args.timeoutMs) || NAVIGATION_TIMEOUT_MS));
       let externalResponse;
       try {
@@ -135,21 +139,22 @@ export function createLifecycleHandlers(ctx) {
       } catch (error) {
         const text = String(error.message || error).split('\n')[0];
         if (page.__pilotStopRequested && /ERR_ABORTED|aborted/i.test(text)) {
-          return finishNavigate(active, page, null, args);
+          return isBg ? finishBackgroundNav(active, page, null, targetTabId) : finishNavigate(active, page, null, args);
         }
         throw new Error(`外部浏览器打开 ${args.url} 失败：${text}`);
       } finally {
         page.__pilotLoading = false;
         page.__pilotStopRequested = false;
+        ctx.setTabMetadata?.(active, targetTabId, page, { busy: Boolean(args.busy) });
       }
-      return finishNavigate(active, page, externalResponse, args);
+      return isBg ? finishBackgroundNav(active, page, externalResponse, targetTabId) : finishNavigate(active, page, externalResponse, args);
     }
     const navHostRules = args._effectiveHostRules || HOST_RULES;
     if (args.approvedExternal) {
       if (!await publicHttps(args.url, undefined, navHostRules)) throw new Error(externalBlockedReason(args.url));
       const nextOrigin = new URL(args.url).origin;
       current.externalOrigin = nextOrigin;
-      if (!current.allowedExternalOrigins) current.allowedExternalOrigins = new Set();
+      current.allowedExternalOrigins ||= new Set();
       current.allowedExternalOrigins.add(nextOrigin);
     } else {
       const origin = args.url ? loopbackOrigin(args.url) : null;
@@ -163,13 +168,14 @@ export function createLifecycleHandlers(ctx) {
       current.allowedLoopbackOrigins.add(origin);
       current.currentLoopbackOrigin = origin;
     }
-    const { current: active, page } = await ensureActivePage(current);
+    const { active, page, targetTabId, isBg } = await resolveNavTarget(args, current);
     if (active.context && typeof active.context.newCDPSession === 'function') {
       await stealthSessionOf(active, page).applyAntiFingerprint().catch(() => {});
     }
     let response;
     page.__pilotLoading = true;
     page.__pilotStopRequested = false;
+    ctx.setTabMetadata?.(active, targetTabId, page, { ...args, background: isBg, busy: true });
     const navTimeout = Math.max(1000, Math.min(NAVIGATION_TIMEOUT_MS, Number(args.timeoutMs) || NAVIGATION_TIMEOUT_MS));
     try {
       const currentHref = page.url();
@@ -178,13 +184,11 @@ export function createLifecycleHandlers(ctx) {
       if (!sameTarget) {
         try { sameTarget = new URL(currentHref).href === new URL(targetHref).href; } catch (ignored) { /* ignore */ void ignored; }
       }
-      if (!sameTarget) {
-        response = await smartGoto(page, targetHref, active, navTimeout);
-      }
+      if (!sameTarget) response = await smartGoto(page, targetHref, active, navTimeout);
     } catch (error) {
       const text = String(error.message || error).split('\n')[0];
       if (page.__pilotStopRequested && /ERR_ABORTED|aborted/i.test(text)) {
-        return finishNavigate(active, page, null, args);
+        return isBg ? finishBackgroundNav(active, page, null, targetTabId) : finishNavigate(active, page, null, args);
       }
       if (/ERR_CONNECTION_REFUSED/.test(text)) {
         throw new Error(`无法连接 ${args.url}：连接被拒绝。服务可能没有启动或端口不对；先用 run_command 后台启动并确认就绪。`);
@@ -197,6 +201,7 @@ export function createLifecycleHandlers(ctx) {
     } finally {
       page.__pilotLoading = false;
       page.__pilotStopRequested = false;
+      ctx.setTabMetadata?.(active, targetTabId, page, { busy: Boolean(args.busy) });
     }
     const landedUrl = page.url();
     if (active.externalOrigin) {
@@ -204,10 +209,9 @@ export function createLifecycleHandlers(ctx) {
       let expectedParsed = null;
       try { landedParsed = new URL(landedUrl); expectedParsed = new URL(active.externalOrigin); } catch (ignored) { /* ignore */ void ignored; }
       if (landedParsed && expectedParsed && landedParsed.origin !== expectedParsed.origin) {
-        if (sameSiteHost(landedParsed.hostname, expectedParsed.hostname)
-          && hostDecision(landedParsed.hostname, navHostRules) === 'allow') {
+        if (sameSiteHost(landedParsed.hostname, expectedParsed.hostname) && hostDecision(landedParsed.hostname, navHostRules) === 'allow') {
           active.externalOrigin = landedParsed.origin;
-          if (!active.allowedExternalOrigins) active.allowedExternalOrigins = new Set();
+          active.allowedExternalOrigins ||= new Set();
           active.allowedExternalOrigins.add(landedParsed.origin);
         } else {
           recordBlockedOrigin(active, args.url, landedUrl, 'cross_origin_redirect');
@@ -221,7 +225,12 @@ export function createLifecycleHandlers(ctx) {
         throw new Error(`已拦截跨端口重定向：当前仅允许 ${active.currentLoopbackOrigin}，跳转目标 ${sanitizeDiagnosticUrl(landedUrl)}。`);
       }
     }
-    return finishNavigate(active, page, response, args);
+    return isBg ? finishBackgroundNav(active, page, response, targetTabId) : finishNavigate(active, page, response, args);
+  },
+
+  async open(args, current) {
+    const useNewTab = Boolean(args.newTab) || Boolean(ctx.shouldOpenInBackground?.(args, current)) || !current.page || current.page.isClosed?.();
+    return useNewTab ? handlers.new_tab(args, current) : handlers.navigate(args, current);
   },
 
   async reload(args, current) {
@@ -254,54 +263,72 @@ export function createLifecycleHandlers(ctx) {
   forward: (_args, current) => navigateHistory(current, 'goForward', '已前进', '没有可前进的历史'),
 
   async new_tab(args, current) {
+    if (ctx.isTabOrLaneAborted?.(current, { lane: args.lane || args.agentId })) {
+      throw new Error('该子代理通道已停止，已取消新建标签页。');
+    }
+    const isBg = ctx.shouldOpenInBackground ? ctx.shouldOpenInBackground(args, current) : Boolean(args.background);
+    let page;
+    let tabId;
     if (current.desktop) {
       const desktop = readDesktop();
       if (!desktop) throw new Error('桌面浏览器未连接。');
-      const viewport = current.page?.viewportSize() || DEFAULT_VIEWPORT;
-      const { created, page } = await openAndAttachDesktopTab(desktop, current, {
-        sessionId: current.id,
-        fresh: true,
-        background: Boolean(args.background),
-        agentId: args.agentId || null,
-        label: args.label || null
-      }, { viewport });
-      if (args.url) {
-        const nav = await handlers.navigate({ ...args, url: args.url }, current);
-        const snap = await collectTabsSnapshot(current);
-        await reportTabs(current, snap);
-        return { ...nav, tabId: created.tabId, activeTabId: snap.activeTabId, tabs: snap.tabs, text: `已新建标签 ${created.tabId} 并打开\n${await describePage(current)}` };
+      const body = {
+        sessionId: current.id, fresh: true, background: isBg,
+        agentId: args.agentId || null, lane: args.lane || null, profileId: args.profileId || null,
+        openedBy: args.openedBy || null, label: args.label || null
+      };
+      if (isBg && current.page && !current.page.isClosed?.() && ctx.openDesktopTab) {
+        const res = await ctx.openDesktopTab(desktop, body, '新建后台桌面标签失败');
+        page = res.page;
+        tabId = String(res.created.tabId);
+        current.tabs ||= new Map();
+        current.tabs.set(tabId, page);
+        ctx.setTabMetadata?.(current, tabId, page, { ...args, background: true });
+      } else {
+        const viewport = current.page?.viewportSize() || DEFAULT_VIEWPORT;
+        const res = await openAndAttachDesktopTab(desktop, current, body, { viewport });
+        page = res.page;
+        tabId = String(res.created.tabId);
+        ctx.setTabMetadata?.(current, tabId, page, { ...args, background: false });
       }
-      const snap = await collectTabsSnapshot(current);
-      await reportTabs(current, snap);
-      return { text: `已新建标签 ${created.tabId}`, tabId: created.tabId, activeTabId: snap.activeTabId, tabs: snap.tabs, url: page.url() };
+    } else if (isBg) {
+      current.openingBackgroundTab = (current.openingBackgroundTab || 0) + 1;
+      try { page = await current.context.newPage(); } finally { current.openingBackgroundTab = Math.max(0, (current.openingBackgroundTab || 1) - 1); }
+      const registered = ctx.registerBackgroundTab(current, page, args);
+      tabId = registered.tabId;
+    } else {
+      page = await current.context.newPage();
+      attachPage(current, page, { owned: !args.userInitiated });
+      tabId = current.activeTabId;
+      ctx.setTabMetadata?.(current, tabId, page, { ...args, background: false });
     }
-    const page = await current.context.newPage();
-    attachPage(current, page, { owned: true });
-    const tabId = current.activeTabId;
+    let nav = null;
     if (args.url) {
-      const nav = await handlers.navigate({ ...args, url: args.url }, current);
-      const snap = await collectTabsSnapshot(current);
-      await reportTabs(current, snap);
-      return { ...nav, tabId, activeTabId: snap.activeTabId, tabs: snap.tabs, text: `已新建并切换到标签 ${tabId}\n${await describePage(current)}` };
+      nav = await handlers.navigate({ ...args, url: args.url, background: isBg, tabId, _targetPage: isBg ? page : undefined }, current);
+    } else if (!isBg && !current.desktop) {
+      await reportNavigation(current, page.url());
+      await publishSnapshot(current);
     }
-    await reportNavigation(current, page.url());
-    await publishSnapshot(current);
     const snap = await collectTabsSnapshot(current);
     await reportTabs(current, snap);
-    return { text: `已新建并切换到标签 ${tabId}`, tabId, activeTabId: snap.activeTabId, tabs: snap.tabs, url: page.url() };
+    const label = isBg ? `已在后台新建标签 ${tabId}` : `已新建并切换到标签 ${tabId}`;
+    const text = nav && !isBg ? `${label}\n${await describePage(current)}` : label;
+    return { ...(nav || {}), text, tabId, activeTabId: snap.activeTabId, tabs: snap.tabs, url: page.url(), background: isBg };
   },
 
   async tabs(args, current) {
     const snap = await collectTabsSnapshot(current);
-    if (!snap.desktopConnected) {
-      return { text: '桌面浏览器未连接。', activeTabId: null, tabs: [] };
-    }
-    if (!snap.tabs.length) {
-      return { text: '还没有标签。', activeTabId: snap.activeTabId, tabs: [] };
-    }
+    if (!snap.desktopConnected) return { text: '桌面浏览器未连接。', activeTabId: null, tabs: [] };
+    if (!snap.tabs.length) return { text: '还没有标签。', activeTabId: snap.activeTabId, tabs: [] };
     const lines = snap.tabs.map((tab) => `${tab.id}${tab.active ? '  当前' : ''}  ${tab.title || '(无标题)'}  ${tab.url}`);
     return { text: lines.join('\n'), activeTabId: snap.activeTabId, tabs: snap.tabs };
   },
+
+  listTabs: (args, current) => handlers.tabs(args, current),
+
+  stop_tab: (args, current) => ctx.stopTabInSession(current, args.tabId, args.source || 'ui'),
+
+  stop_lane: (args, current) => ctx.stopLaneInSession(current, args.lane || args.agentId || current.id, args.source || 'ui'),
 
   async switch_tab(args, current) {
     if (!args.tabId) throw new Error('switch_tab 需要 tabId。');
@@ -316,11 +343,8 @@ export function createLifecycleHandlers(ctx) {
       const page = await waitForDesktopPage(browser, tab.id, tab.targetId);
       current.desktopTabId = tab.id;
       if (!args.background) {
-        await desktopRequest(desktop, '/tabs/select', {
-          method: 'POST',
-          body: { tabId: tab.id },
-          errorPrefix: '切换桌面标签失败'
-        }).catch(() => {});
+        await desktopRequest(desktop, '/tabs/select', { method: 'POST', body: { tabId: tab.id }, errorPrefix: '切换桌面标签失败' }).catch(() => {});
+        ctx.setTabMetadata?.(current, tab.id, page, { background: false });
       }
       attachPage(current, page);
       await reportNavigation(current, page.url());
@@ -328,20 +352,16 @@ export function createLifecycleHandlers(ctx) {
       await reportTabs(current, snap);
       return {
         text: args.background ? `已在后台使用标签 ${tab.id}。` : `已切换到标签 ${tab.id}\n${await describePage(current)}`,
-        url: page.url(),
-        title: await pageTitle(page),
-        activeTabId: snap.activeTabId,
-        tabs: snap.tabs
+        url: page.url(), title: await pageTitle(page), activeTabId: snap.activeTabId, tabs: snap.tabs
       };
     }
-    if (current.external && !current.tabs?.has(tabId)) {
-      syncExternalTabs(current);
-    }
+    if (current.external && !current.tabs?.has(tabId)) syncExternalTabs(current);
     const target = current.tabs?.get(tabId);
     if (!target || target.isClosed()) throw new Error('标签不属于当前会话或已关闭。');
     current.activeTabId = tabId;
+    if (!args.background) ctx.setTabMetadata?.(current, tabId, target, { background: false });
     attachPage(current, target, { owned: !current.adoptedPages?.has(target) });
-    if (current.external && typeof target.bringToFront === 'function') await target.bringToFront().catch(() => {});
+    if (!args.background && current.external && typeof target.bringToFront === 'function') await target.bringToFront().catch(() => {});
     const switchedOrigin = loopbackOrigin(target.url());
     if (switchedOrigin && !current.externalOrigin) {
       current.currentLoopbackOrigin = switchedOrigin;
@@ -360,13 +380,7 @@ export function createLifecycleHandlers(ctx) {
     await publishSnapshot(current);
     const snap = await collectTabsSnapshot(current);
     await reportTabs(current, snap);
-    return {
-      text: `已切换到标签 ${tabId}\n${await describePage(current)}`,
-      url: target.url(),
-      title: await pageTitle(target),
-      activeTabId: snap.activeTabId,
-      tabs: snap.tabs
-    };
+    return { text: `已切换到标签 ${tabId}\n${await describePage(current)}`, url: target.url(), title: await pageTitle(target), activeTabId: snap.activeTabId, tabs: snap.tabs };
   },
 
   async close_tab(args, current) {
@@ -377,21 +391,17 @@ export function createLifecycleHandlers(ctx) {
       if (!desktop) throw new Error('桌面浏览器未连接。');
       const { tabs: mine } = await desktopTabsForSession(desktop, current.id);
       if (!mine.some((tab) => tab.id === tabId)) throw new Error('标签不属于当前会话。');
-      await desktopRequest(desktop, '/tabs/close', {
-        method: 'POST',
-        body: { tabId },
-        errorPrefix: '关闭桌面标签失败'
-      });
+      await desktopRequest(desktop, '/tabs/close', { method: 'POST', body: { tabId }, errorPrefix: '关闭桌面标签失败' });
+      current.tabMetadata?.delete(tabId);
       const snap = await collectTabsSnapshot(current);
       await reportTabs(current, snap);
       return { text: `已关闭标签 ${tabId}`, activeTabId: snap.activeTabId, tabs: snap.tabs };
     }
-    if (current.external && !current.tabs?.has(tabId)) {
-      syncExternalTabs(current);
-    }
+    if (current.external && !current.tabs?.has(tabId)) syncExternalTabs(current);
     const target = current.tabs?.get(tabId);
     if (!target) throw new Error('标签不属于当前会话。');
     current.tabs.delete(tabId);
+    current.tabMetadata?.delete(tabId);
     if (!target.isClosed()) await target.close().catch(() => {});
     if (current.page === target || !current.page || current.page.isClosed()) {
       const remaining = [...current.tabs.entries()].filter(([, page]) => page && !page.isClosed());
@@ -408,11 +418,7 @@ export function createLifecycleHandlers(ctx) {
     }
     const snap = await collectTabsSnapshot(current);
     await reportTabs(current, snap);
-    return {
-      text: `已关闭标签 ${tabId}${current.activeTabId ? `（当前标签：${current.activeTabId}）` : ''}`,
-      activeTabId: snap.activeTabId,
-      tabs: snap.tabs
-    };
+    return { text: `已关闭标签 ${tabId}${current.activeTabId ? `（当前标签：${current.activeTabId}）` : ''}`, activeTabId: snap.activeTabId, tabs: snap.tabs };
   },
 
   async resize(args, current) {

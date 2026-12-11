@@ -21,6 +21,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import com.pilot.core.browser.BrowserBackend;
+import com.pilot.core.browser.BrowserCommand;
 import com.pilot.core.browser.BrowserEventListener;
 import com.pilot.core.browser.BrowserEvidenceRecord;
 import com.pilot.core.browser.BrowserHandoffBroker;
@@ -431,6 +432,83 @@ public class BrowserControlService implements BrowserEventListener {
         return Map.of("ok", true, "browserSessionId", target, "paused", true, "agentControlled", false);
     }
 
+    /** 独立停止单个子代理浏览器泳道：仅取消目标泳道并清理其控制态，不暂停主会话或其他并行泳道。 */
+    public Map<String, Object> stopLane(String sessionId, String lane) {
+        if (lane == null || lane.isBlank()) {
+            return Map.of("ok", false, "error", "请先指定要停止的子代理通道 lane");
+        }
+        String cleanLane = lane.strip();
+        String target = resolveLaneTarget(sessionId, cleanLane);
+        if (target == null) {
+            return Map.of("ok", false, "error", "目标浏览器通道不属于当前会话");
+        }
+        boolean childLane = !target.equals(sessionId);
+        String effectiveLane = childLane ? target : cleanLane;
+        Map<String, Object> command = BrowserCommand.stopLaneCommand(effectiveLane);
+        BrowserBackend.Reply reply;
+        try {
+            reply = runtime.execute(target, command, USER_COMMAND_TIMEOUT);
+        } catch (RuntimeException e) {
+            log.debug("Browser stopLane({}) failed: {}", target, e.getMessage());
+            return Map.of("ok", false, "error", e.getMessage() == null ? "停止子代理通道失败" : e.getMessage(), "lane",
+                cleanLane, "browserSessionId", target);
+        }
+        if (childLane) {
+            runtime.recordControlState(target, false, "");
+            runtime.setInteractionsPaused(target, true);
+        } else if (cleanLane.equals(sessionId)) {
+            runtime.recordControlState(sessionId, false, "");
+        }
+        Map<String, Object> meta = reply == null ? Map.of() : reply.metadata();
+        updateTabsCacheFromMetadata(sessionId, target, meta);
+        broadcastScopedStop(sessionId, target, "lane-stopped", Map.of("lane", cleanLane, "stopped", true));
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("ok", true);
+        result.put("stopped", true);
+        result.put("lane", cleanLane);
+        result.put("browserSessionId", target);
+        result.put("text", reply == null || reply.text() == null ? "" : reply.text());
+        putNavMetadata(result, meta);
+        return result;
+    }
+
+    /** 独立停止指定标签页上的智能体操作，不干扰用户前台标签与其他并行标签/泳道。 */
+    public Map<String, Object> stopTab(String sessionId, String tabId) {
+        return stopTab(sessionId, tabId, null);
+    }
+
+    /** 独立停止指定标签页上的智能体操作（可显式指定所属浏览器子通道）。 */
+    public Map<String, Object> stopTab(String sessionId, String tabId, String targetBrowserSessionId) {
+        if (tabId == null || tabId.isBlank()) {
+            return Map.of("ok", false, "error", "请先指定要停止的标签页 tabId");
+        }
+        String cleanTabId = tabId.strip();
+        String target = resolveTabTarget(sessionId, cleanTabId, targetBrowserSessionId);
+        if (target == null) {
+            return Map.of("ok", false, "error", "目标浏览器通道不属于当前会话");
+        }
+        Map<String, Object> command = BrowserCommand.stopTabCommand(cleanTabId, null);
+        BrowserBackend.Reply reply;
+        try {
+            reply = runtime.execute(target, command, USER_COMMAND_TIMEOUT);
+        } catch (RuntimeException e) {
+            log.debug("Browser stopTab({}, {}) failed: {}", target, cleanTabId, e.getMessage());
+            return Map.of("ok", false, "error", e.getMessage() == null ? "停止标签页失败" : e.getMessage(), "tabId",
+                cleanTabId, "browserSessionId", target);
+        }
+        Map<String, Object> meta = reply == null ? Map.of() : reply.metadata();
+        updateTabsCacheFromMetadata(sessionId, target, meta);
+        broadcastScopedStop(sessionId, target, "tab-stopped", Map.of("tabId", cleanTabId, "stopped", true));
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("ok", true);
+        result.put("stopped", true);
+        result.put("tabId", cleanTabId);
+        result.put("browserSessionId", target);
+        result.put("text", reply == null || reply.text() == null ? "" : reply.text());
+        putNavMetadata(result, meta);
+        return result;
+    }
+
     @Override
     public void onEvent(String sessionId, String kind, JsonNode payload) {
         String parentId = "browser-closed".equals(kind) ? "" : runtime.parentSessionOf(sessionId);
@@ -519,6 +597,7 @@ public class BrowserControlService implements BrowserEventListener {
                     }
                 }
             }
+            case "tab-stopped", "lane-stopped" -> handleScopedStopEvent(parentId, sessionId, kind, payload);
             case "browser-closed" -> {
                 // 进程级事件：浏览器断了（空闲回收/崩溃/用户手关），提示所有会话并清掉缓存帧与导航缓存。
                 navCaches.clear();
@@ -758,6 +837,104 @@ public class BrowserControlService implements BrowserEventListener {
         return null;
     }
 
+    private String resolveLaneTarget(String sessionId, String cleanLane) {
+        if (cleanLane.equals(sessionId)) {
+            return sessionId;
+        }
+        if (cleanLane.contains("::browser::")) {
+            return sessionId.equals(runtime.parentSessionOf(cleanLane)) ? cleanLane : null;
+        }
+        List<BrowserRuntime.LaneInfo> lanes = runtime.activeLanes(sessionId);
+        if (lanes != null) {
+            for (BrowserRuntime.LaneInfo info : lanes) {
+                if (cleanLane.equals(info.browserSessionId()) || cleanLane.equals(info.agentId())) {
+                    return info.browserSessionId();
+                }
+            }
+        }
+        return sessionId;
+    }
+
+    private String resolveTabTarget(String sessionId, String cleanTabId, String requestedBrowserSessionId) {
+        if (requestedBrowserSessionId != null && !requestedBrowserSessionId.isBlank()) {
+            return resolveTargetBrowserSession(sessionId, requestedBrowserSessionId);
+        }
+        State state = states.get(sessionId);
+        if (state != null) {
+            synchronized (state) {
+                for (Map.Entry<String, JsonNode> entry : state.laneTabs.entrySet()) {
+                    if (containsTabId(entry.getValue(), cleanTabId)) {
+                        return entry.getKey();
+                    }
+                }
+            }
+        }
+        return activeLaneOf(sessionId);
+    }
+
+    private static boolean containsTabId(JsonNode tabsPayload, String tabId) {
+        if (tabsPayload == null) {
+            return false;
+        }
+        JsonNode tabs = tabsPayload.path("tabs");
+        if (!tabs.isArray()) {
+            return false;
+        }
+        for (JsonNode item : tabs) {
+            if (tabId.equals(item.path("id").asString(""))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void updateTabsCacheFromMetadata(String sessionId, String target, Map<String, Object> meta) {
+        if (meta == null || !meta.containsKey("tabs")) {
+            return;
+        }
+        State state = states.get(sessionId);
+        if (state == null) {
+            return;
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("event", "tabs");
+        body.put("session", target);
+        body.put("browserSessionId", target);
+        body.put("activeTabId", meta.getOrDefault("activeTabId", ""));
+        body.put("tabs", meta.get("tabs"));
+        JsonNode node = mapper.valueToTree(body);
+        synchronized (state) {
+            state.laneTabs.put(target, node);
+            if (target.equals(state.activeLane)) {
+                broadcast(state, "tabs", node.toString());
+            }
+        }
+    }
+
+    private void broadcastScopedStop(String sessionId, String target, String eventName, Map<String, Object> extra) {
+        State state = states.get(sessionId);
+        if (state == null) {
+            return;
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("event", eventName);
+        body.put("session", target);
+        body.put("browserSessionId", target);
+        body.putAll(extra);
+        broadcast(state, eventName, mapper.writeValueAsString(body));
+        broadcast(state, "state", statePayload(sessionId));
+    }
+
+    private void handleScopedStopEvent(String parentId, String sessionId, String kind, JsonNode payload) {
+        recordBackendMode(parentId, sessionId, payload);
+        JsonNode enriched = withBrowserSessionId(payload, sessionId);
+        State state = states.get(parentId);
+        if (state != null) {
+            broadcast(state, kind, enriched.toString());
+            broadcast(state, "state", statePayload(parentId));
+        }
+    }
+
     private String activeLaneOf(String sessionId) {
         State state = states.get(sessionId);
         if (state == null) {
@@ -961,7 +1138,8 @@ public class BrowserControlService implements BrowserEventListener {
     }
 
     private static final List<String> USER_ACTION_METADATA_KEYS = List.of("url", "title", "loading", "canGoBack",
-        "canGoForward", "tabs", "activeTabId", "tabId", "consoleErrors", "failedRequests", "blockedOrigins");
+        "canGoForward", "tabs", "activeTabId", "tabId", "consoleErrors", "failedRequests", "blockedOrigins", "stopped",
+        "lane", "stoppedTabIds", "background", "openedBy", "agentId", "profileId", "busy");
 
     private static void putNavMetadata(Map<String, Object> target, Map<String, Object> meta) {
         if (meta == null || meta.isEmpty()) {
