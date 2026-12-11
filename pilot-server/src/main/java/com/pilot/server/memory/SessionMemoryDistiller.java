@@ -5,8 +5,11 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.regex.Pattern;
 
 import org.springframework.stereotype.Service;
 
@@ -14,6 +17,7 @@ import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.tool.ToolResults;
+import com.pilot.core.util.SecretScrubber;
 import com.pilot.core.util.Texts;
 
 import lombok.extern.slf4j.Slf4j;
@@ -23,7 +27,7 @@ import lombok.extern.slf4j.Slf4j;
  * 同时驱动 {@link WorkflowSkillSynthesizer} 检测跨会话重复流程并自动生成/更新 {@code SKILL.md}。
  *
  * <ol>
- *   <li><b>踩过的坑（pitfall）</b>：本轮遇到工具/命令报错随后成功修复的错误模式与有效解法；</li>
+ *   <li><b>踩过的坑（pitfall）</b>：本轮遇到工具/命令报错随后经修复并验证通过的错误模式与有效解法；</li>
  *   <li><b>关键决策（decision）</b>：任务目标下的架构/实现决策与用户中途纠偏约束；</li>
  *   <li><b>关键发现（finding）</b>：本轮验证通过的构建测试命令与核心变更模块摘要。</li>
  * </ol>
@@ -31,7 +35,23 @@ import lombok.extern.slf4j.Slf4j;
 @Service
 @Slf4j
 public class SessionMemoryDistiller {
+    private static final Pattern NON_ZERO_EXIT_CODE = Pattern.compile("(?m)^退出码:\\s*(?!-?0\\b)-?\\d+");
+    private static final Set<String> READ_ONLY_TOOLS =
+        Set.of(ToolNames.READ_FILE, ToolNames.LIST_DIR, ToolNames.GLOB_FILES, ToolNames.SEARCH_TEXT,
+            ToolNames.READ_SYMBOL, ToolNames.IMPACT_RADIUS, ToolNames.READ_TOOL_OUTPUT, ToolNames.USE_SKILL,
+            ToolNames.SEARCH_HISTORY, ToolNames.SEARCH_MEMORY, ToolNames.UPDATE_PLAN, ToolNames.CLASSIFY_REQUEST);
+    private static final Set<String> READ_ONLY_SHELL_VERBS = Set.of("ls", "dir", "pwd", "cat", "head", "tail", "less",
+        "more", "echo", "printf", "grep", "rg", "find", "which", "where", "whoami", "id", "env", "printenv");
+    private static final Set<String> READ_ONLY_GIT_SUBCOMMANDS =
+        Set.of("status", "diff", "log", "show", "branch", "rev-parse");
+
     public record DistillationResult(int savedMemories, Optional<Path> synthesizedSkillPath) {
+    }
+
+    private record PendingFailure(String toolName, String summary, String fixStep) {
+        PendingFailure withFix(String step) {
+            return new PendingFailure(toolName, summary, step);
+        }
     }
 
     private final MemoryIndexStore indexStore;
@@ -77,6 +97,47 @@ public class SessionMemoryDistiller {
     }
 
     private static List<String> extractPitfalls(List<Message> conversation) {
+        Map<String, ToolCall> callsById = indexToolCalls(conversation);
+        List<String> pitfalls = new ArrayList<>();
+        PendingFailure pending = null;
+        for (Message msg : conversation) {
+            if (!"tool".equals(msg.role())) {
+                continue;
+            }
+            ToolCall call = callsById.get(msg.toolCallId());
+            if (call == null) {
+                continue;
+            }
+            String toolName = call.name();
+            String body = msg.content() == null ? "" : msg.content();
+            if (ToolResults.isDenied(body) || ToolResults.isSkipped(body)) {
+                continue;
+            }
+            if (isToolFailure(toolName, body)) {
+                String detail = Texts.oneLine(SecretScrubber.scrub(body), 140);
+                pending = new PendingFailure(toolName, describeCall(call) + " 失败（" + detail + "）", null);
+                continue;
+            }
+            if (pending == null || READ_ONLY_TOOLS.contains(toolName)) {
+                continue;
+            }
+            if (isFixTool(toolName)) {
+                pending = pending.withFix(describeCall(call));
+                continue;
+            }
+            if (ToolNames.RUN_COMMAND.equals(toolName) && !isReadOnlyShellCommand(call) && pending.fixStep() != null) {
+                pitfalls
+                    .add(pending.summary() + " → 经 " + pending.fixStep() + " 修复并通过 " + describeCall(call) + " 恢复成功");
+                pending = null;
+                if (pitfalls.size() >= 3) {
+                    break;
+                }
+            }
+        }
+        return List.copyOf(pitfalls);
+    }
+
+    private static Map<String, ToolCall> indexToolCalls(List<Message> conversation) {
         Map<String, ToolCall> callsById = new LinkedHashMap<>();
         for (Message msg : conversation) {
             if ("assistant".equals(msg.role()) && msg.toolCalls() != null) {
@@ -87,27 +148,43 @@ public class SessionMemoryDistiller {
                 }
             }
         }
-        List<String> pitfalls = new ArrayList<>();
-        String pendingFailure = null;
-        for (Message msg : conversation) {
-            if (!"tool".equals(msg.role())) {
-                continue;
-            }
-            ToolCall call = callsById.get(msg.toolCallId());
-            String label = describeCall(call);
-            String body = msg.content() == null ? "" : msg.content();
-            boolean failed = ToolResults.isError(body) || body.contains("退出码: 1") || body.contains("BUILD FAILURE");
-            if (failed) {
-                pendingFailure = label + " 失败（" + Texts.oneLine(body, 140) + "）";
-            } else if (pendingFailure != null) {
-                pitfalls.add(pendingFailure + " → 后续通过 " + label + " 恢复成功");
-                pendingFailure = null;
-                if (pitfalls.size() >= 3) {
-                    break;
-                }
-            }
+        return callsById;
+    }
+
+    private static boolean isToolFailure(String toolName, String body) {
+        if (toolName == null || READ_ONLY_TOOLS.contains(toolName)) {
+            return false;
         }
-        return List.copyOf(pitfalls);
+        if (ToolNames.RUN_COMMAND.equals(toolName)) {
+            return ToolResults.isError(body) || NON_ZERO_EXIT_CODE.matcher(commandHeader(body)).find();
+        }
+        return ToolResults.isError(body);
+    }
+
+    private static String commandHeader(String body) {
+        int outputIdx = body.indexOf("\n输出:\n");
+        return outputIdx >= 0 ? body.substring(0, outputIdx) : body;
+    }
+
+    private static boolean isFixTool(String toolName) {
+        return ToolNames.FILE_EDITS.contains(toolName) || ToolNames.PREPARE_RUNTIME.equals(toolName);
+    }
+
+    private static boolean isReadOnlyShellCommand(ToolCall call) {
+        if (call.args() == null || call.args().get("command") == null) {
+            return false;
+        }
+        String raw = String.valueOf(call.args().get("command")).strip();
+        if (raw.isEmpty()) {
+            return false;
+        }
+        String[] parts = raw.split("\\s+");
+        String verb = parts[0].toLowerCase(Locale.ROOT);
+        if (READ_ONLY_SHELL_VERBS.contains(verb)) {
+            return true;
+        }
+        return "git".equals(verb) && parts.length >= 2
+            && READ_ONLY_GIT_SUBCOMMANDS.contains(parts[1].toLowerCase(Locale.ROOT));
     }
 
     private static List<String> extractDecisions(String goal, List<Message> conversation, List<String> changedFiles) {

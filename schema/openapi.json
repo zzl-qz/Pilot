@@ -1113,6 +1113,42 @@
         ]
       }
     },
+    "/api/memory/episodic": {
+      "get": {
+        "operationId": "MemoryController.listEpisodic",
+        "tags": [
+          "Memory"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/memory/episodic/{id}": {
+      "delete": {
+        "operationId": "MemoryController.deleteEpisodic",
+        "tags": [
+          "Memory"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
     "/api/memory/search": {
       "get": {
         "operationId": "MemoryController.search",

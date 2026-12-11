@@ -1,5 +1,6 @@
 package com.pilot.core.tool.agent;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -79,7 +80,7 @@ public final class UseSkillTool extends BoundTool.ReadOnly<UseSkillTool.Args> {
         }
         if (file == null) {
             // 正文上限已由目录校验；目录路径用于解析指引中的脚本、模板等相对引用。
-            return "技能目录：" + skill.manifest().directory() + "\n\n" + skill.body() + filesFooter(skill);
+            return "技能目录：" + skill.manifest().directory() + "\n\n" + skill.body() + filesFooter(catalog, skill);
         }
         try {
             return catalog.readFile(skill, file);
@@ -205,19 +206,37 @@ public final class UseSkillTool extends BoundTool.ReadOnly<UseSkillTool.Args> {
     }
 
     /** Level 3 的发现入口：正文加载完即告诉模型目录里还有什么可读与可执行的 scripts/ 资源。 */
-    private String filesFooter(Skill skill) {
+    private String filesFooter(SkillCatalog catalog, Skill skill) {
         List<String> files = skill.files();
         if (files.isEmpty()) {
             return "";
         }
         StringBuilder out = new StringBuilder("\n\n本技能目录内文件（用 file 参数按需读取）：\n");
+        int included = 0;
         for (String file : files) {
-            out.append("- ").append(file);
             if (file.startsWith("scripts/") && skill.manifest().source() != SkillSource.BUILTIN) {
-                out.append("（脚本路径：").append(skill.manifest().directory().resolve(file).normalize()).append('）');
+                Path resolved = safeResolveScriptPath(catalog, skill, file);
+                if (resolved == null) {
+                    continue;
+                }
+                out.append("- ").append(file).append("（脚本路径：").append(resolved).append("）\n");
+                included++;
+                continue;
             }
-            out.append('\n');
+            if (!catalog.isSafeFileEntry(skill, file)) {
+                continue;
+            }
+            out.append("- ").append(file).append('\n');
+            included++;
         }
-        return out.toString().stripTrailing();
+        return included == 0 ? "" : out.toString().stripTrailing();
+    }
+
+    private static Path safeResolveScriptPath(SkillCatalog catalog, Skill skill, String file) {
+        try {
+            return catalog.resolveScriptPath(skill, file);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 }

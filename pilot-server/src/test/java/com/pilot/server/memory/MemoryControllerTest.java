@@ -13,6 +13,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
@@ -26,7 +27,9 @@ import com.pilot.core.memory.MemoryType;
 import com.pilot.core.permission.PermissionMode;
 import com.pilot.server.api.GlobalApiExceptionHandler;
 import com.pilot.server.config.AgentProperties;
+import com.pilot.server.store.AutomationStore;
 import com.pilot.server.store.PilotDataDir;
+import com.pilot.server.store.SqliteStore;
 import com.pilot.server.workspace.WorkspaceService;
 
 import tools.jackson.databind.JsonNode;
@@ -131,6 +134,52 @@ class MemoryControllerTest {
 
         f.mvc().perform(get("/api/memory/drafts/count").param("workspace", f.workspace().toString()))
             .andExpect(status().isOk()).andExpect(jsonPath("$.count").value(1));
+    }
+
+    @Test
+    void listsFiltersAndDeletesEpisodicMemoriesViaHttp() throws Exception {
+        Path wsA = Files.createDirectories(temp.resolve("ws-a"));
+        Path wsB = Files.createDirectories(temp.resolve("ws-b"));
+        Path data = Files.createDirectories(temp.resolve("ep-data"));
+        PilotDataDir dataDir = new PilotDataDir(data.toString());
+        WorkspaceService workspaces = new WorkspaceService();
+        AgentProperties properties =
+            new AgentProperties(wsA.toString(), PermissionMode.AUTO, 20, null, null, 30, 1, null, null);
+        MemoryIndexStore indexStore =
+            new MemoryIndexStore(new AutomationStore(new SqliteStore(temp.resolve("ep.db"))), JSON);
+        MemoryService service = new MemoryService(dataDir, workspaces, properties);
+        service.setIndexStore(indexStore);
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(new MemoryController(service, indexStore, workspaces, properties))
+            .setControllerAdvice(new GlobalApiExceptionHandler()).build();
+
+        MemoryIndexStore.EpisodicMemory pitfall = indexStore.upsertMemory(wsA, "s1", MemoryIndexStore.TYPE_PITFALL,
+            "单测需开启 UTF-8", "配置 file.encoding=UTF-8", List.of("pitfall"));
+        MemoryIndexStore.EpisodicMemory decision = indexStore.upsertMemory(wsA, "s2", MemoryIndexStore.TYPE_DECISION,
+            "统一用 BigDecimal", "金额统一 HALF_UP", List.of("decision"));
+        MemoryIndexStore.EpisodicMemory otherWs =
+            indexStore.upsertMemory(wsB, "s3", MemoryIndexStore.TYPE_FINDING, "其他仓库记忆", "不应跨区暴露", List.of("finding"));
+
+        mvc.perform(get("/api/memory/episodic").param("workspace", wsA.toString())).andExpect(status().isOk())
+            .andExpect(jsonPath("$", hasSize(2)));
+
+        mvc.perform(get("/api/memory/episodic").param("workspace", wsA.toString()).param("kind", "pitfall"))
+            .andExpect(status().isOk()).andExpect(jsonPath("$", hasSize(1)))
+            .andExpect(jsonPath("$[0].id").value(pitfall.id()));
+
+        mvc.perform(get("/api/memory/episodic").param("workspace", wsA.toString()).param("limit", "1"))
+            .andExpect(status().isOk()).andExpect(jsonPath("$", hasSize(1)));
+
+        mvc.perform(delete("/api/memory/episodic/{id}", otherWs.id()).param("workspace", wsA.toString()))
+            .andExpect(status().isNotFound());
+
+        mvc.perform(delete("/api/memory/episodic/{id}", pitfall.id()).param("workspace", wsA.toString()))
+            .andExpect(status().isNoContent());
+
+        mvc.perform(delete("/api/memory/episodic/{id}", pitfall.id()).param("workspace", wsA.toString()))
+            .andExpect(status().isNotFound());
+
+        mvc.perform(get("/api/memory/episodic").param("workspace", wsA.toString())).andExpect(status().isOk())
+            .andExpect(jsonPath("$", hasSize(1))).andExpect(jsonPath("$[0].id").value(decision.id()));
     }
 
     private record Fixture(MockMvc mvc, Path workspace, MemoryStore store) {

@@ -4,6 +4,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -167,10 +169,8 @@ public final class SkillCatalog {
             Path virtualDir = Path.of("builtin", slug);
             SkillManifest manifest = new SkillManifest(slug, parsed.description(), command, parsed.argumentHint(),
                 parsed.allowedTools(), parsed.requires(), parsed.requiresOptional(), virtualDir, SkillSource.BUILTIN);
-            byName.put(slug, Skill.lazy(manifest, () -> {
-                String reloaded = readClasspathText(loader, resource);
-                return reloaded == null ? "" : SkillFrontmatter.parse(reloaded).body();
-            }, () -> listBuiltinFiles(loader, slug)));
+            String parsedBody = parsed.body();
+            byName.put(slug, Skill.lazy(manifest, () -> parsedBody, () -> listBuiltinFiles(loader, slug)));
         }
     }
 
@@ -263,18 +263,11 @@ public final class SkillCatalog {
             problems.add(new SkillProblem(dirName, dir.toString(), "缺少必需契约，未加载：" + required.describe()));
             return;
         }
-        // 渐进式加载：扫描阶段只校验元数据与上限，不在目录索引阶段提前遍历 scripts/references 子树，也不把正文常驻内存。
+        // 渐进式加载：扫描阶段只读取并解析一次 SKILL.md 校验元数据与上限，复用已解析正文延迟暴露，不提前遍历 scripts/references 子树。
         SkillManifest manifest = new SkillManifest(dirName, parsed.description(), parsed.command(),
             parsed.argumentHint(), parsed.allowedTools(), parsed.requires(), parsed.requiresOptional(), dir, source);
-        byName.put(dirName, Skill.lazy(manifest, () -> loadBodyLazy(skillMd), () -> listFiles(dir)));
-    }
-
-    private static String loadBodyLazy(Path skillMd) {
-        try {
-            return SkillFrontmatter.parse(Files.readString(skillMd, StandardCharsets.UTF_8)).body();
-        } catch (IOException | IllegalArgumentException e) {
-            return "";
-        }
+        String parsedBody = parsed.body();
+        byName.put(dirName, Skill.lazy(manifest, () -> parsedBody, () -> listFiles(dir)));
     }
 
     /**
@@ -294,7 +287,8 @@ public final class SkillCatalog {
             return List.of();
         }
         try (Stream<Path> walk = Files.walk(realDir, 6)) {
-            walk.filter(Files::isRegularFile).filter(path -> !path.getFileName().toString().equals("SKILL.md"))
+            walk.filter(path -> isContainedRegularFile(realDir, path))
+                .filter(path -> !path.getFileName().toString().equals("SKILL.md"))
                 .filter(path -> !insideGit(realDir, path)).limit(MAX_FILES)
                 .forEach(path -> files.add(realDir.relativize(path).toString().replace('\\', '/')));
         } catch (IOException e) {
@@ -302,6 +296,17 @@ public final class SkillCatalog {
         }
         files.sort(String::compareTo);
         return List.copyOf(files);
+    }
+
+    private static boolean isContainedRegularFile(Path realDir, Path path) {
+        if (!Files.isRegularFile(path)) {
+            return false;
+        }
+        try {
+            return path.toRealPath().startsWith(realDir);
+        } catch (IOException e) {
+            return false;
+        }
     }
 
     /** 相对路径里任一段是 {@code .git} 即命中（含 {@code .git} 里的文件与其深层子目录）。 */
@@ -351,33 +356,35 @@ public final class SkillCatalog {
      *                                  疑似二进制、读取失败；调用方把原因转成工具错误信息
      */
     public String readFile(Skill skill, String file) {
-        String cleaned = file == null ? "" : file.strip().replace('\\', '/');
-        Checks.isTrue(
-            !cleaned.isEmpty() && !cleaned.startsWith("/") && !cleaned.contains("../") && !cleaned.equals(".."),
-            () -> new IllegalArgumentException("非法的文件路径：" + file));
+        Checks.isNotNull(skill, () -> new IllegalArgumentException("技能不能为空"));
+        Path normalizedRel = normalizeRelativeFile(file, "非法的文件路径：" + file);
+        String normalizedPath = normalizedRel.toString().replace('\\', '/');
         if (skill.manifest().source() == SkillSource.BUILTIN) {
-            String resource = "skills/" + skill.manifest().name() + "/" + cleaned;
+            String resource = "skills/" + skill.manifest().name() + "/" + normalizedPath;
             String text = readClasspathText(SkillCatalog.class.getClassLoader(), resource);
-            Checks.isNotNull(text, () -> new IllegalArgumentException("文件不存在或无法访问：" + cleaned));
+            Checks.isNotNull(text, () -> new IllegalArgumentException("文件不存在或无法访问：" + normalizedPath));
             return text;
         }
-        Path root = skill.manifest().directory();
-        Path target = root.resolve(cleaned).normalize();
+        Path root = skill.manifest().directory().toAbsolutePath().normalize();
+        Path target = root.resolve(normalizedRel).normalize();
         Checks.isTrue(target.startsWith(root), () -> new IllegalArgumentException("文件路径越出技能目录：" + file));
+        Path realTarget;
         try {
             // 符号链接可能指向技能目录之外，与 PathValidator 同思路做 realpath 复核
-            Checks.isTrue(target.toRealPath().startsWith(root.toRealPath()),
+            Path realRoot = root.toRealPath();
+            realTarget = target.toRealPath();
+            Checks.isTrue(realTarget.startsWith(realRoot) && Files.isRegularFile(realTarget),
                 () -> new IllegalArgumentException("文件路径越出技能目录（符号链接）：" + file));
         } catch (IOException e) {
             throw new IllegalArgumentException("文件不存在或无法访问：" + file);
         }
         byte[] raw;
         try {
-            raw = Files.readAllBytes(target);
+            raw = Files.readAllBytes(realTarget);
         } catch (IOException | OutOfMemoryError e) {
-            throw new IllegalArgumentException("读取文件失败：" + cleaned);
+            throw new IllegalArgumentException("读取文件失败：" + normalizedPath);
         }
-        Checks.isTrue(!Texts.isBinary(raw), () -> new IllegalArgumentException("疑似二进制文件，不进入提示词：" + cleaned));
+        Checks.isTrue(!Texts.isBinary(raw), () -> new IllegalArgumentException("疑似二进制文件，不进入提示词：" + normalizedPath));
         String text = new String(raw, StandardCharsets.UTF_8);
         List<String> lines = text.lines().toList();
         if (lines.size() > MAX_FILE_LINES || raw.length > MAX_FILE_BYTES) {
@@ -388,26 +395,95 @@ public final class SkillCatalog {
     }
 
     /**
-     * 安全解析技能目录下的 {@code scripts/} 脚本绝对路径（拒绝路径穿越与符号链接逃逸），
+     * 安全解析技能目录下的 {@code scripts/} 脚本绝对路径（规范化 {@code ..} 片段并拒绝路径穿越与符号链接逃逸），
      * 供模型确认并经既有命令权限门禁执行。
      */
     public Path resolveScriptPath(Skill skill, String scriptFile) {
+        Checks.isNotNull(skill, () -> new IllegalArgumentException("技能不能为空"));
         Checks.isTrue(skill.manifest().source() != SkillSource.BUILTIN,
             () -> new IllegalArgumentException("内置技能没有本地 scripts 目录：" + skill.manifest().name()));
-        String cleaned = scriptFile == null ? "" : scriptFile.strip().replace('\\', '/');
-        Checks.isTrue(cleaned.startsWith("scripts/") && !cleaned.contains("../") && !cleaned.endsWith("/"),
+        Path normalizedRel = normalizeRelativeFile(scriptFile, "仅允许引用技能目录 scripts/ 下的脚本文件：" + scriptFile);
+        Checks.isTrue(normalizedRel.getNameCount() >= 2 && "scripts".equals(normalizedRel.getName(0).toString()),
             () -> new IllegalArgumentException("仅允许引用技能目录 scripts/ 下的脚本文件：" + scriptFile));
-        Path root = skill.manifest().directory();
-        Path target = root.resolve(cleaned).normalize();
-        Checks.isTrue(target.startsWith(root), () -> new IllegalArgumentException("脚本路径越出技能目录：" + scriptFile));
+        Path root = skill.manifest().directory().toAbsolutePath().normalize();
+        Path scriptsRoot = root.resolve("scripts").normalize();
+        Path target = root.resolve(normalizedRel).normalize();
+        Checks.isTrue(target.startsWith(root) && target.startsWith(scriptsRoot),
+            () -> new IllegalArgumentException("脚本路径越出技能目录：" + scriptFile));
         try {
             Path realRoot = root.toRealPath();
+            Path realScripts = scriptsRoot.toRealPath();
             Path realTarget = target.toRealPath();
-            Checks.isTrue(realTarget.startsWith(realRoot) && Files.isRegularFile(realTarget),
+            Checks.isTrue(
+                realScripts.startsWith(realRoot) && realTarget.startsWith(realRoot)
+                    && realTarget.startsWith(realScripts) && Files.isRegularFile(realTarget),
                 () -> new IllegalArgumentException("脚本不存在或符号链接越出技能目录：" + scriptFile));
             return realTarget;
         } catch (IOException e) {
             throw new IllegalArgumentException("脚本不存在或无法访问：" + scriptFile);
         }
+    }
+
+    /** 校验技能附属资源清单中的路径不会越出技能目录（含符号链接检查）。 */
+    public boolean isSafeFileEntry(Skill skill, String file) {
+        if (skill == null || file == null || file.isBlank()) {
+            return false;
+        }
+        Path normalizedRel;
+        try {
+            normalizedRel = normalizeRelativeFile(file, "非法的文件路径");
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+        if (skill.manifest().source() == SkillSource.BUILTIN) {
+            return true;
+        }
+        Path root = skill.manifest().directory().toAbsolutePath().normalize();
+        Path target = root.resolve(normalizedRel).normalize();
+        if (!target.startsWith(root)) {
+            return false;
+        }
+        if (!Files.exists(target, LinkOption.NOFOLLOW_LINKS) && !Files.exists(target)) {
+            return false;
+        }
+        try {
+            Path realRoot = root.toRealPath();
+            Path realTarget = target.toRealPath();
+            return realTarget.startsWith(realRoot) && Files.isRegularFile(realTarget);
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    private static Path normalizeRelativeFile(String raw, String errorMessage) {
+        String cleaned = raw == null ? "" : raw.strip().replace('\\', '/');
+        Checks.isTrue(
+            !cleaned.isEmpty() && !cleaned.startsWith("/") && !cleaned.endsWith("/") && !hasWindowsDrive(cleaned),
+            () -> new IllegalArgumentException(errorMessage));
+        Path parsed;
+        try {
+            parsed = Path.of(cleaned);
+        } catch (InvalidPathException e) {
+            throw new IllegalArgumentException(errorMessage);
+        }
+        Checks.isTrue(!parsed.isAbsolute(), () -> new IllegalArgumentException(errorMessage));
+        Path normalized = parsed.normalize();
+        String text = normalized.toString().replace('\\', '/');
+        Checks.isTrue(!text.isEmpty() && !".".equals(text) && !hasParentSegment(normalized),
+            () -> new IllegalArgumentException(errorMessage));
+        return normalized;
+    }
+
+    private static boolean hasWindowsDrive(String path) {
+        return path.length() >= 2 && path.charAt(1) == ':';
+    }
+
+    private static boolean hasParentSegment(Path path) {
+        for (Path part : path) {
+            if ("..".equals(part.toString())) {
+                return true;
+            }
+        }
+        return false;
     }
 }

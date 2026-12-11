@@ -2,17 +2,21 @@ package com.pilot.server.memory;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import com.pilot.core.memory.MemoryStore;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
@@ -108,17 +112,185 @@ class PersistentMemoryAndSkillSynthesisTest {
         String firstText = Files.readString(created);
         assertTrue(firstText.contains("pilot-auto-skill:"), firstText);
 
-        // 第三次执行更新同一自动生成技能（增加新踩坑记录）
+        // 第三次执行更新同一自动生成技能（增量合并历史踩坑记录，而非覆盖丢失）
         Path updated =
             synthesizer.observeAndSynthesize(workspace, "s_3", "任务3", flow, List.of("必须切 JDK 25")).orElseThrow();
         assertEquals(created, updated);
-        assertTrue(Files.readString(updated).contains("必须切 JDK 25"));
+        String updatedText = Files.readString(updated);
+        assertTrue(updatedText.contains("先清缓存再跑 verify"), "历史踩坑必须跨会话保留合并：" + updatedText);
+        assertTrue(updatedText.contains("必须切 JDK 25"), updatedText);
 
         // 若用户手工改写了该 SKILL.md（移除自动标记），绝不覆盖
         String manual = "---\nname: manual\ndescription: hand-authored\n---\n# 手工维护技能\n";
         Files.writeString(created, manual);
         assertTrue(synthesizer.observeAndSynthesize(workspace, "s_4", "任务4", flow, List.of("新踩坑")).isEmpty());
         assertEquals(manual, Files.readString(created));
+    }
+
+    @Test
+    void synthesizesValidYamlWithSpecialCharsLongSlugAndScrubbedSecrets() throws Exception {
+        Path workspace = Files.createDirectories(tempDir.resolve("repo3"));
+        ObjectMapper mapper = JsonMapper.builder().build();
+        MemoryIndexStore indexStore =
+            new MemoryIndexStore(new AutomationStore(new SqliteStore(tempDir.resolve("mem3.db"))), mapper);
+        WorkflowSkillSynthesizer synthesizer = new WorkflowSkillSynthesizer(indexStore);
+
+        String longExecutable = "/opt/very-long-company-build-toolchain/sub-module-runner/v2/execute-release-pipeline";
+        String specialCmd =
+            longExecutable + " -H \"Authorization: Bearer sk-secret-token-1234567890\" --tag \"v1: beta\" # release";
+        List<Message> flow = List.of(Message.user("执行发布"),
+            Message.assistant("s1",
+                List.of(new ToolCall("a1", ToolNames.READ_FILE, Map.of("path", "pom.xml")),
+                    new ToolCall("a2", ToolNames.RUN_COMMAND, Map.of("command", specialCmd)))),
+            Message.tool("a1", "ok"), Message.tool("a2", "退出码: 0"),
+            Message.assistant("s2", List.of(new ToolCall("a3", ToolNames.EDIT_FILE, Map.of("path", "README.md")))),
+            Message.tool("a3", "ok"), Message.assistant("done", List.of()));
+
+        String goalWithSecret = "部署服务: 含 # 注释\n换行与凭据 postgres://admin:superpass@db.internal/app";
+        assertTrue(synthesizer.observeAndSynthesize(workspace, "s_1", goalWithSecret, flow,
+            List.of("坑1: 忘记设置 token=ghp_1234567890abcdef")).isEmpty());
+
+        Path skillFile =
+            synthesizer.observeAndSynthesize(workspace, "s_2", "第二次执行", flow, List.of("坑2: 需先清理缓存")).orElseThrow();
+        String slug = skillFile.getParent().getFileName().toString();
+        assertTrue(slug.length() <= 64, "生成的 slug 不得超过 64 字符：" + slug);
+        assertFalse(slug.endsWith("-"), "slug 不得含尾部连字符：" + slug);
+
+        String content = Files.readString(skillFile);
+        assertFalse(content.contains("sk-secret-token-1234567890"), "密钥必须被脱敏：" + content);
+        assertFalse(content.contains("superpass"), "数据库口令必须被脱敏：" + content);
+        assertFalse(content.contains("ghp_1234567890abcdef"), "Token 必须被脱敏：" + content);
+        assertTrue(content.contains("坑1:") && content.contains("坑2:"), "两次会话踩坑应合并保留：" + content);
+
+        // 第三次无新踩坑时仍保留前两次合并的历史踩坑，且 YAML frontmatter 可被 SkillCatalog 无错解析
+        synthesizer.observeAndSynthesize(workspace, "s_3", "第三次执行", flow, List.of()).orElseThrow();
+        String afterThird = Files.readString(skillFile);
+        assertTrue(afterThird.contains("坑1:") && afterThird.contains("坑2:"), afterThird);
+
+        SkillCatalog catalog =
+            SkillCatalog.scan(List.of(new SkillCatalog.Root(workspace.resolve(".pilot/skills"), SkillSource.PROJECT)));
+        assertTrue(catalog.invalid().isEmpty(), "特殊字符 YAML frontmatter 必须正确转义：" + catalog.invalid());
+        assertEquals(1, catalog.list().size());
+    }
+
+    @Test
+    void avoidsFalsePositivePitfallsAndRequiresRealRecovery() throws Exception {
+        Path workspace = Files.createDirectories(tempDir.resolve("repo4"));
+        ObjectMapper mapper = JsonMapper.builder().build();
+        MemoryIndexStore indexStore =
+            new MemoryIndexStore(new AutomationStore(new SqliteStore(tempDir.resolve("mem4.db"))), mapper);
+        SessionMemoryDistiller distiller =
+            new SessionMemoryDistiller(indexStore, new WorkflowSkillSynthesizer(indexStore));
+
+        // 1) read_file / search_text 文本里含 BUILD FAILURE / 退出码: 1 不应误报踩坑；退出码: 0 的日志输出也不应误报
+        List<Message> readOnlyNoise = List.of(Message.user("查看构建失败日志代码"),
+            Message.assistant("读文件并搜文本",
+                List.of(new ToolCall("r1", ToolNames.READ_FILE, Map.of("path", "Distiller.java")),
+                    new ToolCall("r2", ToolNames.SEARCH_TEXT, Map.of("query", "BUILD FAILURE")),
+                    new ToolCall("r3", ToolNames.RUN_COMMAND, Map.of("command", "cat build.log")))),
+            Message.tool("r1", "if (body.contains(\"BUILD FAILURE\"))\n退出码: 1"),
+            Message.tool("r2", "Distiller.java:99: BUILD FAILURE\n退出码: 1"),
+            Message.tool("r3", "命令: cat build.log\n退出码: 0\n输出:\n退出码: 1\nBUILD FAILURE"),
+            Message.assistant("修改注释并测试",
+                List.of(new ToolCall("e1", ToolNames.EDIT_FILE, Map.of("path", "Distiller.java")),
+                    new ToolCall("t1", ToolNames.RUN_COMMAND, Map.of("command", "mvn test")))),
+            Message.tool("e1", "ok"), Message.tool("t1", "命令: mvn test\n退出码: 0\n输出:\nBUILD SUCCESS"),
+            Message.assistant("完成", List.of()));
+        distiller.distill(workspace, "s_noise", "阅读源码", readOnlyNoise, List.of(), List.of());
+        assertTrue(
+            indexStore.listMemories(workspace).stream().noneMatch(m -> MemoryIndexStore.TYPE_PITFALL.equals(m.kind())),
+            "只读输出与零退出码命令不得误记踩坑");
+
+        // 2) 未修复或仅 edit 未重跑验证、或仅跑 git status 的失败不得记为踩坑
+        List<Message> unrecovered = List.of(Message.user("跑单测"),
+            Message.assistant("执行", List.of(new ToolCall("c1", ToolNames.RUN_COMMAND, Map.of("command", "mvn test")))),
+            Message.tool("c1", "命令: mvn test\n退出码: 2\n输出:\nTest failed"),
+            Message.assistant("查看状态并编辑但未重测",
+                List.of(new ToolCall("c2", ToolNames.RUN_COMMAND, Map.of("command", "git status")),
+                    new ToolCall("e2", ToolNames.EDIT_FILE, Map.of("path", "App.java")))),
+            Message.tool("c2", "命令: git status\n退出码: 0\n输出:\nclean"), Message.tool("e2", "ok"),
+            Message.assistant("先暂停", List.of()));
+        distiller.distill(workspace, "s_unrec", "未恢复失败", unrecovered, List.of(), List.of());
+        assertTrue(
+            indexStore.listMemories(workspace).stream().noneMatch(m -> MemoryIndexStore.TYPE_PITFALL.equals(m.kind())),
+            "未通过真实修复与复测验证不得记录踩坑");
+
+        // 3) 非 0 退出码（如退出码: 2）经 edit_file 修复并重跑通过后，应准确记录踩坑
+        List<Message> recovered = List.of(Message.user("修复 pytest"),
+            Message.assistant("先跑测试",
+                List.of(new ToolCall("p1", ToolNames.RUN_COMMAND, Map.of("command", "pytest -q")))),
+            Message.tool("p1", "命令: pytest -q\n退出码: 2\n输出:\nAssertionError: mismatch"),
+            Message.assistant("改代码并复测",
+                List.of(new ToolCall("p2", ToolNames.EDIT_FILE, Map.of("path", "app.py")),
+                    new ToolCall("p3", ToolNames.RUN_COMMAND, Map.of("command", "pytest -q")))),
+            Message.tool("p2", "ok"), Message.tool("p3", "命令: pytest -q\n退出码: 0\n输出:\n1 passed"),
+            Message.assistant("已修复", List.of()));
+        distiller.distill(workspace, "s_rec", "修复 pytest", recovered, List.of("app.py"), List.of("pytest -> 0"));
+        assertEquals(1, indexStore.listMemories(workspace).stream()
+            .filter(m -> MemoryIndexStore.TYPE_PITFALL.equals(m.kind())).count(), "非零退出码经修复且复测通过后应记录 1 条踩坑记忆");
+    }
+
+    @Test
+    void isolatesWorkspaceEpisodicMemoriesBeyond500AndHandlesLegacyIds() throws Exception {
+        Path wsA = Files.createDirectories(tempDir.resolve("wsA"));
+        Path wsB = Files.createDirectories(tempDir.resolve("wsB"));
+        ObjectMapper mapper = JsonMapper.builder().build();
+        AutomationStore autoStore = new AutomationStore(new SqliteStore(tempDir.resolve("iso.db")));
+        MemoryIndexStore indexStore = new MemoryIndexStore(autoStore, mapper);
+
+        MemoryIndexStore.EpisodicMemory kept =
+            indexStore.upsertMemory(wsA, "sa", MemoryIndexStore.TYPE_DECISION, "A 项目规范", "内容 A", List.of("a"));
+        String projectKeyA = MemoryStore.projectKey(wsA);
+        assertTrue(kept.id().startsWith(projectKeyA + ":"), "新建记忆 id 必须带 projectKey 前缀：" + kept.id());
+
+        // 注入一条旧版无前缀 episodic 记忆，验证读写删除均向下兼容
+        String legacyId = "mem_legacy1234567890abcd";
+        MemoryIndexStore.EpisodicMemory legacy = new MemoryIndexStore.EpisodicMemory(legacyId, projectKeyA, "old",
+            MemoryIndexStore.TYPE_FINDING, "旧版记录", "兼容内容", List.of(), 1, Instant.now());
+        assertTrue(autoStore.put("episodic-memory", legacyId, 0L, mapper.writeValueAsString(legacy)));
+
+        // 在另一个工作区写入超过 500 条记忆，不应把 wsA 的记忆挤出查询结果
+        for (int i = 0; i < 510; i++) {
+            indexStore.upsertMemory(wsB, "sb", MemoryIndexStore.TYPE_FINDING, "B 记录 " + i, "内容 " + i, List.of());
+        }
+
+        List<MemoryIndexStore.EpisodicMemory> wsAMemories = indexStore.listMemories(wsA);
+        assertEquals(2, wsAMemories.size(), "其他工作区写入 >500 条记忆不得挤出当前工作区记忆");
+        assertFalse(indexStore.deleteMemory(wsB, kept.id()), "不得跨工作区删除记忆");
+        assertTrue(indexStore.deleteMemory(wsA, legacyId), "应支持删除历史无前缀记忆");
+        assertEquals(1, indexStore.listMemories(wsA).size());
+    }
+
+    @Test
+    void retriesOptimisticLockConflictsUpToThreeTimes() throws Exception {
+        Path workspace = Files.createDirectories(tempDir.resolve("retry-ws"));
+        ObjectMapper mapper = JsonMapper.builder().build();
+
+        AtomicInteger remainingFails = new AtomicInteger(2);
+        AutomationStore flakyStore = new AutomationStore((SqliteStore)null) {
+            @Override
+            public synchronized boolean put(String kind, String id, long expected, String payload) {
+                if (remainingFails.getAndDecrement() > 0) {
+                    return false;
+                }
+                return super.put(kind, id, expected, payload);
+            }
+        };
+        MemoryIndexStore recovering = new MemoryIndexStore(flakyStore, mapper);
+        MemoryIndexStore.EpisodicMemory saved =
+            recovering.upsertMemory(workspace, "s1", MemoryIndexStore.TYPE_FINDING, "冲突重试", "正文", List.of());
+        assertEquals(1, recovering.listMemories(workspace).size());
+        assertEquals("冲突重试", saved.title());
+
+        AutomationStore alwaysConflicting = new AutomationStore((SqliteStore)null) {
+            @Override
+            public synchronized boolean put(String kind, String id, long expected, String payload) {
+                return false;
+            }
+        };
+        MemoryIndexStore failing = new MemoryIndexStore(alwaysConflicting, mapper);
+        assertThrows(IllegalStateException.class,
+            () -> failing.upsertMemory(workspace, "s1", MemoryIndexStore.TYPE_FINDING, "持续冲突", "正文", List.of()));
     }
 
     private static List<Message> buildFixAndTestConversation(String userPrompt, String filePath, String testCommand,

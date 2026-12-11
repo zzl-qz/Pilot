@@ -1,8 +1,13 @@
 package com.pilot.server.memory;
 
+import java.nio.file.Path;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.NoSuchElementException;
 
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -16,15 +21,40 @@ import org.springframework.web.bind.annotation.RestController;
 
 import com.pilot.core.memory.MemoryStore;
 import com.pilot.kit.util.Checks;
+import com.pilot.server.config.AgentProperties;
+import com.pilot.server.workspace.WorkspaceService;
 
-import lombok.RequiredArgsConstructor;
-
-/** 外置记忆候选区与项目/个人记忆管理接口。 */
+/** 外置记忆候选区、项目/个人记忆与自动提炼持久记忆管理接口。 */
 @RestController
 @RequestMapping("/api/memory")
-@RequiredArgsConstructor
 public class MemoryController {
     private final MemoryService memories;
+    private final MemoryIndexStore indexStore;
+    private final WorkspaceService workspaces;
+    private final AgentProperties properties;
+
+    @Autowired
+    public MemoryController(MemoryService memories, ObjectProvider<MemoryIndexStore> indexStoreProvider,
+        ObjectProvider<WorkspaceService> workspacesProvider, ObjectProvider<AgentProperties> propertiesProvider) {
+        this(memories, indexStoreProvider.getIfAvailable(), workspacesProvider.getIfAvailable(),
+            propertiesProvider.getIfAvailable());
+    }
+
+    public MemoryController(MemoryService memories) {
+        this(memories, (MemoryIndexStore)null, (WorkspaceService)null, (AgentProperties)null);
+    }
+
+    public MemoryController(MemoryService memories, MemoryIndexStore indexStore) {
+        this(memories, indexStore, (WorkspaceService)null, (AgentProperties)null);
+    }
+
+    public MemoryController(MemoryService memories, MemoryIndexStore indexStore, WorkspaceService workspaces,
+        AgentProperties properties) {
+        this.memories = Checks.isNotNull(memories, () -> new IllegalArgumentException("MemoryService 不能为空"));
+        this.indexStore = indexStore;
+        this.workspaces = workspaces;
+        this.properties = properties;
+    }
 
     public record ApproveRequest(String workspace, String scope, String type, String title, String note, String why) {
     }
@@ -42,6 +72,38 @@ public class MemoryController {
         @RequestParam(name = "workspace", required = false) String workspace,
         @RequestParam(name = "limit", defaultValue = "8") int limit) {
         return memories.search(workspace, query, limit);
+    }
+
+    @GetMapping("/episodic")
+    public List<MemoryIndexStore.EpisodicMemory> listEpisodic(
+        @RequestParam(name = "workspace", required = false) String workspace,
+        @RequestParam(name = "kind", required = false) String kind,
+        @RequestParam(name = "limit", required = false) Integer limit) {
+        Path resolved = resolveWorkspace(workspace);
+        if (indexStore == null) {
+            return List.of();
+        }
+        List<MemoryIndexStore.EpisodicMemory> items = indexStore.listMemories(resolved);
+        if (kind != null && !kind.isBlank()) {
+            String normalizedKind = kind.strip().toLowerCase(Locale.ROOT);
+            items = items.stream().filter(item -> normalizedKind.equals(item.kind())).toList();
+        }
+        if (limit != null && limit > 0 && items.size() > limit) {
+            return List.copyOf(items.subList(0, limit));
+        }
+        return items;
+    }
+
+    @DeleteMapping("/episodic/{id}")
+    public ResponseEntity<Void> deleteEpisodic(@PathVariable String id,
+        @RequestParam(name = "workspace", required = false) String workspace) {
+        Checks.isNotBlank(id, () -> new IllegalArgumentException("记忆 id 不能为空"));
+        Path resolved = resolveWorkspace(workspace);
+        boolean deleted = indexStore != null && indexStore.deleteMemory(resolved, id);
+        if (!deleted) {
+            throw new NoSuchElementException("自动提炼记忆不存在：" + id);
+        }
+        return ResponseEntity.noContent().build();
     }
 
     @GetMapping("/drafts/count")
@@ -83,5 +145,18 @@ public class MemoryController {
         @RequestParam(name = "scope", defaultValue = "project") String scope) {
         memories.deleteEntry(workspace, scope, slug);
         return ResponseEntity.noContent().build();
+    }
+
+    private Path resolveWorkspace(String rawWorkspace) {
+        if (workspaces != null) {
+            String candidate = rawWorkspace;
+            if (candidate == null || candidate.isBlank()) {
+                candidate = properties == null ? null : properties.workspace();
+            }
+            if (candidate != null && !candidate.isBlank()) {
+                return workspaces.requireDirectory(candidate);
+            }
+        }
+        return Path.of(memories.overview(rawWorkspace).workspace());
     }
 }

@@ -30,7 +30,12 @@ import lombok.extern.slf4j.Slf4j;
 public class MemoryIndexStore {
     private static final String MEMORY_KIND = "episodic-memory";
     private static final String WORKFLOW_KIND = "workflow-pattern";
-    private static final int MAX_LIST = 500;
+    private static final String LEGACY_MEMORY_PREFIX = "mem_";
+    private static final int MAX_WORKFLOW_COMMANDS = 8;
+    private static final int MAX_WORKFLOW_GOALS = 5;
+    private static final int MAX_WORKFLOW_PITFALLS = 10;
+    private static final int MAX_CONFLICT_RETRIES = 3;
+    private static final long RETRY_BACKOFF_MS = 15L;
 
     public static final String TYPE_FINDING = "finding";
     public static final String TYPE_DECISION = "decision";
@@ -50,12 +55,13 @@ public class MemoryIndexStore {
 
     public record WorkflowPattern(String id, String projectKey, String fingerprint, String slug, String title,
         List<String> toolSequence, List<String> sampleCommands, List<String> sampleGoals, List<String> sessionIds,
-        String skillPath, Instant updatedAt) {
+        List<String> pitfalls, String skillPath, Instant updatedAt) {
         public WorkflowPattern {
             toolSequence = Copies.list(toolSequence);
             sampleCommands = Copies.list(sampleCommands);
             sampleGoals = Copies.list(sampleGoals);
             sessionIds = Copies.list(sessionIds);
+            pitfalls = Copies.list(pitfalls);
             skillPath = Copies.trimmed(skillPath);
             updatedAt = updatedAt == null ? Instant.now() : updatedAt;
         }
@@ -73,28 +79,52 @@ public class MemoryIndexStore {
         this.mapper = Checks.isNotNull(mapper, () -> new IllegalArgumentException("ObjectMapper 不能为空"));
     }
 
-    /** 幂等写入或累计一条提炼记忆（同项目同标题/内容指纹自动去重并递增出现次数）。 */
-    public synchronized EpisodicMemory upsertMemory(Path workspace, String sessionId, String kind, String title,
-        String content, List<String> tags) {
+    /** 幂等写入或累计一条提炼记忆（同项目同标题/内容指纹自动去重并递增出现次数，写冲突自动退避重试）。 */
+    public EpisodicMemory upsertMemory(Path workspace, String sessionId, String kind, String title, String content,
+        List<String> tags) {
         String projectKey = MemoryStore.projectKey(workspace);
+        String normalizedKind = kind == null || kind.isBlank() ? TYPE_FINDING : kind.strip().toLowerCase(Locale.ROOT);
         String cleanTitle = clip(title, 120);
         String cleanContent = clip(content, 1_200);
-        String id =
-            "mem_" + Sha256.hex(projectKey + "\0" + kind + "\0" + cleanTitle.toLowerCase(Locale.ROOT)).substring(0, 20);
-        Optional<AutomationStore.Document> existingDoc = store.get(MEMORY_KIND, id);
-        long version = existingDoc.map(AutomationStore.Document::version).orElse(0L);
-        int occurrences =
-            existingDoc.map(doc -> readMemory(doc)).filter(m -> m != null).map(m -> m.occurrences() + 1).orElse(1);
-        EpisodicMemory next = new EpisodicMemory(id, projectKey, Copies.trimmed(sessionId), kind, cleanTitle,
-            cleanContent, tags, occurrences, Instant.now());
-        store.put(MEMORY_KIND, id, version, mapper.writeValueAsString(next));
-        return next;
+        String suffix = memorySuffix(projectKey, normalizedKind, cleanTitle);
+        String prefixedId = projectKey + ":" + suffix;
+
+        for (int attempt = 0; attempt <= MAX_CONFLICT_RETRIES; attempt++) {
+            Optional<AutomationStore.Document> existingDoc = store.get(MEMORY_KIND, prefixedId);
+            Optional<AutomationStore.Document> legacyDoc =
+                existingDoc.isEmpty() ? findLegacyMemory(projectKey, suffix) : Optional.empty();
+            long version = existingDoc.map(AutomationStore.Document::version).orElse(0L);
+            EpisodicMemory previous =
+                existingDoc.map(this::readMemory).orElseGet(() -> legacyDoc.map(this::readMemory).orElse(null));
+            int occurrences = previous == null ? 1 : previous.occurrences() + 1;
+            EpisodicMemory next = new EpisodicMemory(prefixedId, projectKey, Copies.trimmed(sessionId), normalizedKind,
+                cleanTitle, cleanContent, tags, occurrences, Instant.now());
+            if (store.put(MEMORY_KIND, prefixedId, version, mapper.writeValueAsString(next))) {
+                cleanupLegacyMemory(legacyDoc);
+                return next;
+            }
+            backoffOrFail(MEMORY_KIND, prefixedId, attempt);
+        }
+        throw new IllegalStateException("记忆索引并发更新冲突：" + prefixedId);
     }
 
     public List<EpisodicMemory> listMemories(Path workspace) {
         String projectKey = MemoryStore.projectKey(workspace);
+        String prefix = projectKey + ":";
         List<EpisodicMemory> out = new ArrayList<>();
-        for (AutomationStore.Document doc : store.latest(MEMORY_KIND, MAX_LIST)) {
+        LinkedHashSet<String> seenSuffixes = new LinkedHashSet<>();
+        for (AutomationStore.Document doc : store.list(MEMORY_KIND, prefix)) {
+            EpisodicMemory parsed = readMemory(doc);
+            if (parsed != null && projectKey.equals(parsed.projectKey())) {
+                out.add(parsed);
+                seenSuffixes.add(stripProjectPrefix(doc.id(), prefix));
+            }
+        }
+        // 兼容历史未加 projectKey 前缀的 episodic 记忆，避免升级后旧记录丢失
+        for (AutomationStore.Document doc : store.list(MEMORY_KIND, LEGACY_MEMORY_PREFIX)) {
+            if (seenSuffixes.contains(doc.id())) {
+                continue;
+            }
             EpisodicMemory parsed = readMemory(doc);
             if (parsed != null && projectKey.equals(parsed.projectKey())) {
                 out.add(parsed);
@@ -104,50 +134,71 @@ public class MemoryIndexStore {
         return List.copyOf(out);
     }
 
-    public record WorkflowObservation(String fingerprint, String slug, String title, List<String> toolSequence,
-        List<String> commands, String goal, String sessionId) {
+    /** 按工作区隔离删除一条自动提炼记忆（兼容带 projectKey 前缀与历史无前缀 ID），冲突时自动重试。 */
+    public boolean deleteMemory(Path workspace, String memoryId) {
+        String cleanId = Checks.isNotBlank(memoryId, () -> new IllegalArgumentException("记忆 id 不能为空")).strip();
+        String projectKey = MemoryStore.projectKey(workspace);
+        for (int attempt = 0; attempt <= MAX_CONFLICT_RETRIES; attempt++) {
+            Optional<AutomationStore.Document> target = findScopedMemory(projectKey, cleanId);
+            if (target.isEmpty()) {
+                return false;
+            }
+            AutomationStore.Document doc = target.get();
+            if (store.delete(MEMORY_KIND, doc.id(), doc.version())) {
+                return true;
+            }
+            backoffOrFail(MEMORY_KIND, doc.id(), attempt);
+        }
+        throw new IllegalStateException("记忆索引并发删除冲突：" + cleanId);
     }
 
-    public synchronized WorkflowPattern upsertWorkflow(Path workspace, WorkflowObservation observation) {
+    public record WorkflowObservation(String fingerprint, String slug, String title, List<String> toolSequence,
+        List<String> commands, String goal, String sessionId, List<String> pitfalls) {
+        public WorkflowObservation {
+            toolSequence = Copies.list(toolSequence);
+            commands = Copies.list(commands);
+            pitfalls = Copies.list(pitfalls);
+        }
+
+        public WorkflowObservation(String fingerprint, String slug, String title, List<String> toolSequence,
+            List<String> commands, String goal, String sessionId) {
+            this(fingerprint, slug, title, toolSequence, commands, goal, sessionId, List.of());
+        }
+    }
+
+    public WorkflowPattern upsertWorkflow(Path workspace, WorkflowObservation observation) {
         String projectKey = MemoryStore.projectKey(workspace);
         String id = "wf_" + Sha256.hex(projectKey + "\0" + observation.fingerprint()).substring(0, 20);
-        Optional<AutomationStore.Document> existingDoc = store.get(WORKFLOW_KIND, id);
-        long version = existingDoc.map(AutomationStore.Document::version).orElse(0L);
-        WorkflowPattern existing = existingDoc.map(this::readWorkflow).orElse(null);
-
-        LinkedHashSet<String> sessions = new LinkedHashSet<>(existing == null ? List.of() : existing.sessionIds());
-        if (observation.sessionId() != null && !observation.sessionId().isBlank()) {
-            sessions.add(observation.sessionId().strip());
-        }
-        LinkedHashSet<String> mergedCommands =
-            new LinkedHashSet<>(existing == null ? List.of() : existing.sampleCommands());
-        for (String cmd : observation.commands()) {
-            if (mergedCommands.size() < 8 && cmd != null && !cmd.isBlank()) {
-                mergedCommands.add(cmd.strip());
+        for (int attempt = 0; attempt <= MAX_CONFLICT_RETRIES; attempt++) {
+            Optional<AutomationStore.Document> existingDoc = store.get(WORKFLOW_KIND, id);
+            long version = existingDoc.map(AutomationStore.Document::version).orElse(0L);
+            WorkflowPattern existing = existingDoc.map(this::readWorkflow).orElse(null);
+            WorkflowPattern next = mergeWorkflow(id, projectKey, existing, observation);
+            if (store.put(WORKFLOW_KIND, id, version, mapper.writeValueAsString(next))) {
+                return next;
             }
+            backoffOrFail(WORKFLOW_KIND, id, attempt);
         }
-        LinkedHashSet<String> mergedGoals = new LinkedHashSet<>(existing == null ? List.of() : existing.sampleGoals());
-        if (observation.goal() != null && !observation.goal().isBlank() && mergedGoals.size() < 5) {
-            mergedGoals.add(clip(observation.goal(), 140));
-        }
-        String skillPath = existing == null ? "" : existing.skillPath();
-        WorkflowPattern next = new WorkflowPattern(id, projectKey, observation.fingerprint(),
-            existing == null ? observation.slug() : existing.slug(),
-            existing == null ? observation.title() : existing.title(), observation.toolSequence(),
-            List.copyOf(mergedCommands), List.copyOf(mergedGoals), List.copyOf(sessions), skillPath, Instant.now());
-        store.put(WORKFLOW_KIND, id, version, mapper.writeValueAsString(next));
-        return next;
+        throw new IllegalStateException("工作流模式并发更新冲突：" + id);
     }
 
-    public synchronized void markWorkflowSkill(WorkflowPattern pattern, String skillPath) {
-        Optional<AutomationStore.Document> existingDoc = store.get(WORKFLOW_KIND, pattern.id());
-        if (existingDoc.isEmpty()) {
-            return;
+    public void markWorkflowSkill(WorkflowPattern pattern, String skillPath) {
+        for (int attempt = 0; attempt <= MAX_CONFLICT_RETRIES; attempt++) {
+            Optional<AutomationStore.Document> existingDoc = store.get(WORKFLOW_KIND, pattern.id());
+            if (existingDoc.isEmpty()) {
+                return;
+            }
+            WorkflowPattern current = readWorkflow(existingDoc.get());
+            WorkflowPattern base = current == null ? pattern : current;
+            WorkflowPattern updated = new WorkflowPattern(base.id(), base.projectKey(), base.fingerprint(), base.slug(),
+                base.title(), base.toolSequence(), base.sampleCommands(), base.sampleGoals(), base.sessionIds(),
+                base.pitfalls(), skillPath, Instant.now());
+            if (store.put(WORKFLOW_KIND, base.id(), existingDoc.get().version(), mapper.writeValueAsString(updated))) {
+                return;
+            }
+            backoffOrFail(WORKFLOW_KIND, base.id(), attempt);
         }
-        WorkflowPattern updated = new WorkflowPattern(pattern.id(), pattern.projectKey(), pattern.fingerprint(),
-            pattern.slug(), pattern.title(), pattern.toolSequence(), pattern.sampleCommands(), pattern.sampleGoals(),
-            pattern.sessionIds(), skillPath, Instant.now());
-        store.put(WORKFLOW_KIND, pattern.id(), existingDoc.get().version(), mapper.writeValueAsString(updated));
+        throw new IllegalStateException("工作流技能标记并发更新冲突：" + pattern.id());
     }
 
     /** 联合检索 SQLite 提炼记忆与外置 Markdown 记忆主题，按关键词相关性、踩坑权重与新近度排序。 */
@@ -186,6 +237,103 @@ public class MemoryIndexStore {
         hits.sort(Comparator.comparingInt(MemoryHit::score).reversed().thenComparing(MemoryHit::updatedAt,
             Comparator.reverseOrder()));
         return hits.size() <= cap ? List.copyOf(hits) : List.copyOf(hits.subList(0, cap));
+    }
+
+    private WorkflowPattern mergeWorkflow(String id, String projectKey, WorkflowPattern existing,
+        WorkflowObservation observation) {
+        LinkedHashSet<String> sessions = new LinkedHashSet<>(existing == null ? List.of() : existing.sessionIds());
+        if (observation.sessionId() != null && !observation.sessionId().isBlank()) {
+            sessions.add(observation.sessionId().strip());
+        }
+        LinkedHashSet<String> mergedCommands =
+            new LinkedHashSet<>(existing == null ? List.of() : existing.sampleCommands());
+        for (String cmd : observation.commands()) {
+            if (mergedCommands.size() < MAX_WORKFLOW_COMMANDS && cmd != null && !cmd.isBlank()) {
+                mergedCommands.add(cmd.strip());
+            }
+        }
+        LinkedHashSet<String> mergedGoals = new LinkedHashSet<>(existing == null ? List.of() : existing.sampleGoals());
+        if (observation.goal() != null && !observation.goal().isBlank() && mergedGoals.size() < MAX_WORKFLOW_GOALS) {
+            mergedGoals.add(clip(observation.goal(), 140));
+        }
+        LinkedHashSet<String> mergedPitfalls = new LinkedHashSet<>(existing == null ? List.of() : existing.pitfalls());
+        for (String pitfall : observation.pitfalls()) {
+            if (pitfall != null && !pitfall.isBlank()) {
+                mergedPitfalls.add(clip(pitfall, 200));
+            }
+        }
+        String skillPath = existing == null ? "" : existing.skillPath();
+        return new WorkflowPattern(id, projectKey, observation.fingerprint(),
+            existing == null ? observation.slug() : existing.slug(),
+            existing == null ? observation.title() : existing.title(), observation.toolSequence(),
+            List.copyOf(mergedCommands), List.copyOf(mergedGoals), List.copyOf(sessions),
+            boundTail(mergedPitfalls, MAX_WORKFLOW_PITFALLS), skillPath, Instant.now());
+    }
+
+    private Optional<AutomationStore.Document> findLegacyMemory(String projectKey, String legacyId) {
+        return store.get(MEMORY_KIND, legacyId).filter(doc -> {
+            EpisodicMemory parsed = readMemory(doc);
+            return parsed != null && projectKey.equals(parsed.projectKey());
+        });
+    }
+
+    private void cleanupLegacyMemory(Optional<AutomationStore.Document> legacyDoc) {
+        if (legacyDoc.isEmpty()) {
+            return;
+        }
+        AutomationStore.Document doc = legacyDoc.get();
+        if (!store.delete(MEMORY_KIND, doc.id(), doc.version())) {
+            log.debug("清理历史未前缀记忆文档 {} 时版本已变更，跳过", doc.id());
+        }
+    }
+
+    private Optional<AutomationStore.Document> findScopedMemory(String projectKey, String cleanId) {
+        String prefix = projectKey + ":";
+        if (cleanId.startsWith(prefix)) {
+            return store.get(MEMORY_KIND, cleanId).filter(doc -> {
+                EpisodicMemory parsed = readMemory(doc);
+                return parsed == null || projectKey.equals(parsed.projectKey());
+            });
+        }
+        if (cleanId.indexOf(':') >= 0) {
+            return Optional.empty();
+        }
+        Optional<AutomationStore.Document> prefixed = store.get(MEMORY_KIND, prefix + cleanId);
+        if (prefixed.isPresent()) {
+            return prefixed;
+        }
+        return findLegacyMemory(projectKey, cleanId);
+    }
+
+    private void backoffOrFail(String kind, String id, int attempt) {
+        if (attempt >= MAX_CONFLICT_RETRIES) {
+            throw new IllegalStateException("记忆索引并发更新冲突（" + kind + "/" + id + "），已重试 " + MAX_CONFLICT_RETRIES + " 次");
+        }
+        long delayMs = RETRY_BACKOFF_MS * (attempt + 1L);
+        log.debug("记忆索引写入发生版本冲突，{}ms 后进行第 {} 次重试: kind={}, id={}", delayMs, attempt + 1, kind, id);
+        try {
+            Thread.sleep(delayMs);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("记忆索引并发冲突退避等待被中断", e);
+        }
+    }
+
+    private static List<String> boundTail(LinkedHashSet<String> items, int max) {
+        if (items.size() <= max) {
+            return List.copyOf(items);
+        }
+        List<String> list = new ArrayList<>(items);
+        return List.copyOf(list.subList(list.size() - max, list.size()));
+    }
+
+    private static String memorySuffix(String projectKey, String kind, String cleanTitle) {
+        return LEGACY_MEMORY_PREFIX
+            + Sha256.hex(projectKey + "\0" + kind + "\0" + cleanTitle.toLowerCase(Locale.ROOT)).substring(0, 20);
+    }
+
+    private static String stripProjectPrefix(String id, String prefix) {
+        return id.startsWith(prefix) ? id.substring(prefix.length()) : id;
     }
 
     private EpisodicMemory readMemory(AutomationStore.Document doc) {

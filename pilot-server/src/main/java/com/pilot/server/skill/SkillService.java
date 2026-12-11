@@ -233,18 +233,54 @@ public class SkillService {
      * @return 渲染结果；技能不存在或无效时返回 null，调用方注入说明而不是静默忽略
      */
     public String activateText(SkillCatalog catalog, String name) {
+        if (catalog == null) {
+            return null;
+        }
         Skill skill = catalog.find(name).orElse(null);
         if (skill == null) {
             return null;
         }
         StringBuilder body = new StringBuilder();
         body.append("技能目录：").append(skill.manifest().directory()).append("\n\n").append(skill.body());
-        if (!skill.files().isEmpty()) {
-            body.append("\n\n本技能附属资源（可用 use_skill(name=\"").append(name).append("\", file=\"...\") 按需读取）：\n");
-            for (String file : skill.files()) {
-                body.append("- ").append(file).append('\n');
-            }
+        String resources = formatResources(catalog, skill, name);
+        if (!resources.isEmpty()) {
+            body.append(resources);
         }
         return PROMPTS.render("skills/activate", Map.of("name", name, "body", body.toString().strip())).strip();
+    }
+
+    private static String formatResources(SkillCatalog catalog, Skill skill, String name) {
+        List<String> files = skill.files();
+        if (files.isEmpty()) {
+            return "";
+        }
+        StringBuilder section =
+            new StringBuilder("\n\n本技能附属资源（可用 use_skill(name=\"").append(name).append("\", file=\"...\") 按需读取）：\n");
+        int included = 0;
+        for (String file : files) {
+            if (file.startsWith("scripts/") && skill.manifest().source() != SkillSource.BUILTIN) {
+                Path resolved = safeResolveScriptPath(catalog, skill, file);
+                if (resolved == null) {
+                    continue;
+                }
+                section.append("- ").append(file).append("（脚本路径：").append(resolved).append("）\n");
+                included++;
+                continue;
+            }
+            if (!catalog.isSafeFileEntry(skill, file)) {
+                continue;
+            }
+            section.append("- ").append(file).append('\n');
+            included++;
+        }
+        return included == 0 ? "" : section.toString();
+    }
+
+    private static Path safeResolveScriptPath(SkillCatalog catalog, Skill skill, String file) {
+        try {
+            return catalog.resolveScriptPath(skill, file);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 }

@@ -9,12 +9,15 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
 
 import org.springframework.stereotype.Service;
 
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
+import com.pilot.core.util.FileTrees;
+import com.pilot.core.util.SecretScrubber;
 import com.pilot.core.util.Sha256;
 
 import lombok.extern.slf4j.Slf4j;
@@ -28,6 +31,9 @@ import lombok.extern.slf4j.Slf4j;
 public class WorkflowSkillSynthesizer {
     static final int DEFAULT_REPEAT_THRESHOLD = 2;
     private static final String AUTO_MARKER_PREFIX = "<!-- pilot-auto-skill: ";
+    private static final int MAX_SLUG_LENGTH = 64;
+    private static final int MAX_RENDERED_PITFALLS = 8;
+    private static final Set<String> YAML_KEYWORDS = Set.of("true", "false", "null", "yes", "no", "on", "off");
 
     private final MemoryIndexStore indexStore;
 
@@ -49,21 +55,26 @@ public class WorkflowSkillSynthesizer {
         if (extracted == null) {
             return Optional.empty();
         }
-        MemoryIndexStore.WorkflowPattern pattern =
-            indexStore.upsertWorkflow(workspace, new MemoryIndexStore.WorkflowObservation(extracted.fingerprint(),
-                extracted.slug(), extracted.title(), extracted.toolSequence(), extracted.commands(), goal, sessionId));
+        String safeGoal = SecretScrubber.scrub(goal);
+        List<String> safePitfalls = scrubList(pitfalls);
+        MemoryIndexStore.WorkflowPattern pattern = indexStore.upsertWorkflow(workspace,
+            new MemoryIndexStore.WorkflowObservation(extracted.fingerprint(), extracted.slug(), extracted.title(),
+                extracted.toolSequence(), extracted.commands(), safeGoal, sessionId, safePitfalls));
         if (pattern.sessionIds().size() < Math.max(2, threshold)) {
             return Optional.empty();
         }
-        return writeOrUpdateAutoSkill(workspace, pattern, pitfalls);
+        return writeOrUpdateAutoSkill(workspace, pattern);
     }
 
-    private Optional<Path> writeOrUpdateAutoSkill(Path workspace, MemoryIndexStore.WorkflowPattern pattern,
-        List<String> pitfalls) {
+    private Optional<Path> writeOrUpdateAutoSkill(Path workspace, MemoryIndexStore.WorkflowPattern pattern) {
         Path skillDir = workspace.resolve(".pilot").resolve("skills").resolve(pattern.slug());
         Path skillFile = skillDir.resolve("SKILL.md");
         String marker = AUTO_MARKER_PREFIX + pattern.fingerprint() + " -->";
         try {
+            if (Files.isSymbolicLink(skillDir) || Files.isSymbolicLink(skillFile)) {
+                log.warn("跳过写入符号链接技能路径: {}", skillFile);
+                return Optional.empty();
+            }
             if (Files.isRegularFile(skillFile)) {
                 String existing = Files.readString(skillFile, StandardCharsets.UTF_8);
                 // 绝不覆盖用户手工编写的同名 SKILL.md
@@ -71,8 +82,7 @@ public class WorkflowSkillSynthesizer {
                     return Optional.empty();
                 }
             }
-            Files.createDirectories(skillDir);
-            Files.writeString(skillFile, renderSkillMarkdown(pattern, pitfalls, marker), StandardCharsets.UTF_8);
+            FileTrees.writeAtomic(skillFile, renderSkillMarkdown(pattern, marker));
             indexStore.markWorkflowSkill(pattern, workspace.relativize(skillFile).toString().replace('\\', '/'));
             log.info("已根据跨会话重复流程（{} 次）自动沉淀/更新技能：{}", pattern.sessionIds().size(), skillFile);
             return Optional.of(skillFile);
@@ -82,22 +92,23 @@ public class WorkflowSkillSynthesizer {
         }
     }
 
-    private static String renderSkillMarkdown(MemoryIndexStore.WorkflowPattern pattern, List<String> pitfalls,
-        String marker) {
+    static String renderSkillMarkdown(MemoryIndexStore.WorkflowPattern pattern, String marker) {
         String cmdSummary = pattern.sampleCommands().isEmpty() ? String.join(" -> ", pattern.toolSequence())
-            : String.join(" / ", pattern.sampleCommands().stream().limit(2).toList());
-        String description = "复现并执行本仓库高频研发流程（" + sanitizeOneLine(cmdSummary, 80) + "）；当任务涉及同类开发、构建或回归验证时启用。";
+            : String.join(" / ", pattern.sampleCommands().stream().limit(2).map(SecretScrubber::scrub).toList());
+        String description =
+            SecretScrubber.scrub("复现并执行本仓库高频研发流程（" + sanitizeOneLine(cmdSummary, 80) + "）；当任务涉及同类开发、构建或回归验证时启用。");
+        String title = SecretScrubber.scrub(sanitizeOneLine(pattern.title(), 140));
         StringBuilder body = new StringBuilder();
         body.append("---\n");
-        body.append("name: ").append(pattern.slug()).append('\n');
-        body.append("description: ").append(description).append('\n');
+        body.append("name: ").append(yamlScalar(pattern.slug())).append('\n');
+        body.append("description: ").append(yamlScalar(description)).append('\n');
         body.append("---\n\n");
         body.append(marker).append('\n');
-        body.append("# ").append(pattern.title()).append("\n\n");
+        body.append("# ").append(title).append("\n\n");
         body.append("> 该技能由 Pilot 持久记忆层根据 ").append(pattern.sessionIds().size()).append(" 次跨会话重复执行自动沉淀并持续更新。\n\n");
         body.append("## 适用场景\n");
         for (String sampleGoal : pattern.sampleGoals()) {
-            body.append("- ").append(sampleGoal).append('\n');
+            body.append("- ").append(sanitizeOneLine(SecretScrubber.scrub(sampleGoal), 160)).append('\n');
         }
         body.append("\n## 标准执行步骤\n");
         for (int i = 0; i < pattern.toolSequence().size(); i++) {
@@ -106,13 +117,13 @@ public class WorkflowSkillSynthesizer {
         if (!pattern.sampleCommands().isEmpty()) {
             body.append("\n## 已验证常用命令\n");
             for (String cmd : pattern.sampleCommands()) {
-                body.append("- `").append(cmd).append("`\n");
+                body.append("- `").append(sanitizeOneLine(SecretScrubber.scrub(cmd), 140)).append("`\n");
             }
         }
-        if (pitfalls != null && !pitfalls.isEmpty()) {
+        if (!pattern.pitfalls().isEmpty()) {
             body.append("\n## 历史踩坑与避坑要点\n");
-            for (String pitfall : pitfalls.stream().limit(5).toList()) {
-                body.append("- ").append(sanitizeOneLine(pitfall, 180)).append('\n');
+            for (String pitfall : pattern.pitfalls().stream().limit(MAX_RENDERED_PITFALLS).toList()) {
+                body.append("- ").append(sanitizeOneLine(SecretScrubber.scrub(pitfall), 180)).append('\n');
             }
         }
         return body.toString();
@@ -139,7 +150,7 @@ public class WorkflowSkillSynthesizer {
                 if (ToolNames.RUN_COMMAND.equals(tool) && call.args() != null) {
                     Object cmd = call.args().get("command");
                     if (cmd != null && !cmd.toString().isBlank()) {
-                        commands.add(normalizeCommand(cmd.toString()));
+                        commands.add(normalizeCommand(SecretScrubber.scrub(cmd.toString())));
                     }
                 }
                 // 合并连续重复工具调用，抽取高层流程骨架
@@ -158,10 +169,87 @@ public class WorkflowSkillSynthesizer {
         String primaryVerb = cmdList.isEmpty() ? boundedSteps.getFirst() : cmdList.getFirst().split("\\s+")[0];
         String signatureSource = String.join(">", boundedSteps) + "|" + primaryVerb.toLowerCase(Locale.ROOT);
         String fp = Sha256.hex(signatureSource).substring(0, 12);
-        String cleanVerb = primaryVerb.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", "-").replaceAll("^-|-$", "");
-        String slug = "auto-" + (cleanVerb.isEmpty() ? "workflow" : cleanVerb) + "-" + fp.substring(0, 6);
-        String title = "自动沉淀工作流：" + (cmdList.isEmpty() ? String.join(" → ", boundedSteps) : cmdList.getFirst());
+        String slug = buildSlug(primaryVerb, fp);
+        String title = "自动沉淀工作流："
+            + (cmdList.isEmpty() ? String.join(" → ", boundedSteps) : SecretScrubber.scrub(cmdList.getFirst()));
         return new ExtractedWorkflow(fp, slug, title, boundedSteps, cmdList);
+    }
+
+    static String buildSlug(String primaryVerb, String fingerprint) {
+        String prefix = "auto-";
+        String suffix = "-" + fingerprint.substring(0, 6);
+        int maxVerbLen = MAX_SLUG_LENGTH - prefix.length() - suffix.length();
+        String scrubbedVerb = SecretScrubber.scrub(primaryVerb == null ? "" : primaryVerb);
+        String cleanVerb =
+            scrubbedVerb.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", "-").replaceAll("^-+|-+$", "");
+        if (cleanVerb.length() > maxVerbLen) {
+            cleanVerb = cleanVerb.substring(0, maxVerbLen).replaceAll("-+$", "");
+        }
+        if (cleanVerb.isEmpty()) {
+            cleanVerb = "workflow";
+        }
+        String slug = prefix + cleanVerb + suffix;
+        return slug.length() <= MAX_SLUG_LENGTH ? slug : slug.substring(0, MAX_SLUG_LENGTH).replaceAll("-+$", "");
+    }
+
+    static String yamlScalar(String value) {
+        String text = value == null ? "" : value;
+        if (isSafePlainYamlScalar(text)) {
+            return text;
+        }
+        StringBuilder out = new StringBuilder(text.length() + 4);
+        out.append('"');
+        for (int i = 0; i < text.length(); i++) {
+            char ch = text.charAt(i);
+            switch (ch) {
+                case '\\' -> out.append("\\\\");
+                case '"' -> out.append("\\\"");
+                case '\n' -> out.append("\\n");
+                case '\r' -> out.append("\\r");
+                case '\t' -> out.append("\\t");
+                default -> {
+                    if (ch < 0x20 || ch == 0x7f || ch == '\u0085' || ch == '\u2028' || ch == '\u2029') {
+                        out.append(String.format(Locale.ROOT, "\\u%04x", (int)ch));
+                    } else {
+                        out.append(ch);
+                    }
+                }
+            }
+        }
+        out.append('"');
+        return out.toString();
+    }
+
+    private static boolean isSafePlainYamlScalar(String text) {
+        if (text.isEmpty() || YAML_KEYWORDS.contains(text.toLowerCase(Locale.ROOT))) {
+            return false;
+        }
+        char first = text.charAt(0);
+        if (!((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z'))) {
+            return false;
+        }
+        for (int i = 1; i < text.length(); i++) {
+            char ch = text.charAt(i);
+            boolean allowed = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')
+                || ch == '-' || ch == '_';
+            if (!allowed) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static List<String> scrubList(List<String> items) {
+        if (items == null || items.isEmpty()) {
+            return List.of();
+        }
+        List<String> out = new ArrayList<>(items.size());
+        for (String item : items) {
+            if (item != null && !item.isBlank()) {
+                out.add(SecretScrubber.scrub(item));
+            }
+        }
+        return List.copyOf(out);
     }
 
     private static String normalizeCommand(String raw) {

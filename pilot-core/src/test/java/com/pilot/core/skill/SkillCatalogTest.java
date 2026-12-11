@@ -412,4 +412,64 @@ class SkillCatalogTest {
         SkillCatalog withBuiltins = SkillCatalog.scan(roots(fullRoot, dir.resolve("missing")), true);
         assertTrue(withBuiltins.find("code-review").isPresent(), "内置技能应拥有独立配额，不被外部技能数量上限挤掉");
     }
+
+    @Test
+    void scanParsesSkillMdOnceAndReusesParsedBodyLazily() throws Exception {
+        Path root = Files.createDirectories(dir.resolve("single-parse"));
+        Path skillDir = write(root, "once-skill", "---\ndescription: 单次解析验证。\n", "已解析正文内容");
+
+        SkillCatalog catalog = SkillCatalog.scan(roots(noProject(), root));
+        Skill skill = catalog.find("once-skill").orElseThrow();
+        assertFalse(skill.isBodyLoaded());
+
+        // 扫描完成后移除磁盘文件，验证 body() 复用扫描阶段已解析正文而非二次读盘/重解析
+        Files.delete(skillDir.resolve("SKILL.md"));
+        assertEquals("已解析正文内容", skill.body());
+        assertTrue(skill.isBodyLoaded());
+    }
+
+    @Test
+    void resolveScriptPathNormalizesDotDotAndRejectsTraversalAndSymlinkEscapes() throws Exception {
+        Path root = Files.createDirectories(dir.resolve("script-sec"));
+        Path skillDir = write(root, "runner", "---\ndescription: 脚本安全测试。\n", "运行脚本");
+        Files.createDirectories(skillDir.resolve("scripts/sub"));
+        Path script = skillDir.resolve("scripts/check.mjs");
+        Files.writeString(script, "console.log('safe');");
+        Path outside = Files.createDirectories(dir.resolve("outside-scripts"));
+        Path outsideScript = outside.resolve("evil.sh");
+        Files.writeString(outsideScript, "echo evil");
+
+        SkillCatalog catalog = SkillCatalog.scan(roots(noProject(), root));
+        Skill skill = catalog.find("runner").orElseThrow();
+
+        assertEquals(script.toRealPath(), catalog.resolveScriptPath(skill, "scripts/sub/../check.mjs"));
+        assertEquals(script.toRealPath(), catalog.resolveScriptPath(skill, "scripts/./check.mjs"));
+        assertThrows(IllegalArgumentException.class, () -> catalog.resolveScriptPath(skill, "scripts/.."));
+        assertThrows(IllegalArgumentException.class, () -> catalog.resolveScriptPath(skill, "scripts/sub/.."));
+        assertThrows(IllegalArgumentException.class, () -> catalog.resolveScriptPath(skill, "scripts/../SKILL.md"));
+        assertThrows(IllegalArgumentException.class,
+            () -> catalog.resolveScriptPath(skill, "scripts/sub/../../SKILL.md"));
+        assertThrows(IllegalArgumentException.class,
+            () -> catalog.resolveScriptPath(skill, "scripts/sub/../../../outside-scripts/evil.sh"));
+        assertThrows(IllegalArgumentException.class, () -> catalog.resolveScriptPath(skill, "/etc/passwd"));
+        assertThrows(IllegalArgumentException.class, () -> catalog.resolveScriptPath(skill, "C:/scripts/check.mjs"));
+        assertThrows(IllegalArgumentException.class, () -> catalog.resolveScriptPath(skill, "scripts/check.mjs/"));
+
+        Path escapeOut = skillDir.resolve("scripts/escape-out.sh");
+        Path escapeSkillMd = skillDir.resolve("scripts/escape-skillmd.sh");
+        try {
+            Files.createSymbolicLink(escapeOut, outsideScript);
+            Files.createSymbolicLink(escapeSkillMd, skillDir.resolve("SKILL.md"));
+        } catch (IOException | UnsupportedOperationException e) {
+            Assumptions.assumeTrue(false, "本机不支持创建符号链接");
+            return;
+        }
+        SkillCatalog rescanned = SkillCatalog.scan(roots(noProject(), root));
+        Skill rescannedSkill = rescanned.find("runner").orElseThrow();
+        assertThrows(IllegalArgumentException.class,
+            () -> rescanned.resolveScriptPath(rescannedSkill, "scripts/escape-out.sh"));
+        assertThrows(IllegalArgumentException.class,
+            () -> rescanned.resolveScriptPath(rescannedSkill, "scripts/escape-skillmd.sh"));
+        assertFalse(rescannedSkill.files().contains("scripts/escape-out.sh"), "越出技能目录的符号链接不应出现在资源清单中");
+    }
 }
