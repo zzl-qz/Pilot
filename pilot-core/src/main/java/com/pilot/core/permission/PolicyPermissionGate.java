@@ -64,12 +64,13 @@ public final class PolicyPermissionGate implements PermissionGate {
             return mode() == PermissionMode.READ_ONLY ? PermissionResult.deny("READ_ONLY 模式禁止执行 " + toolName, tier)
                 : PermissionResult.ask("这项操作有破坏性，需要你确认后才执行", tier);
         }
+        // 只读探查与确定会被工具层硬拒绝的命令（readOnly=true 且 confirm=false）直接放行到执行层，避免先弹审批卡再报错。
+        if (tool.readOnly(args)) {
+            return PermissionResult.allow(tier);
+        }
         if (tier == PermissionTier.OUT_OF_SANDBOX_IRREVERSIBLE) {
             return mode() == PermissionMode.READ_ONLY ? PermissionResult.deny("READ_ONLY 模式禁止执行 " + toolName, tier)
                 : PermissionResult.ask("这项操作超出沙箱且不可逆，必须经人工确认后才执行", tier);
-        }
-        if (tool.readOnly(args)) {
-            return PermissionResult.allow(tier);
         }
         return switch (mode()) {
             case READ_ONLY -> PermissionResult.deny("READ_ONLY 模式禁止执行 " + toolName, tier);

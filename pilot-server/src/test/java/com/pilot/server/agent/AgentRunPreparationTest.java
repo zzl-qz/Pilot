@@ -30,10 +30,12 @@ import com.pilot.core.approval.InMemoryApprovalBroker;
 import com.pilot.core.browser.BrowserHandoffBroker;
 import com.pilot.core.message.Attachment;
 import com.pilot.core.message.Message;
+import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.model.ModelClient;
 import com.pilot.core.model.ModelResponse;
 import com.pilot.core.model.NativeCapability;
+import com.pilot.core.permission.PermissionDecision;
 import com.pilot.core.permission.PermissionMode;
 import com.pilot.core.permission.PolicyPermissionGate;
 import com.pilot.core.plan.PlanSink;
@@ -46,6 +48,7 @@ import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.WritesFiles;
 import com.pilot.core.tool.command.CommandTaskManager;
+import com.pilot.core.tool.command.RunCommandTool;
 import com.pilot.core.tool.file.EditFileTool;
 import com.pilot.core.tool.file.ReadFileTool;
 import com.pilot.core.workspace.AgentScope;
@@ -674,6 +677,37 @@ class AgentRunPreparationTest {
             assertTrue(prepared.tools().enable(List.of(ToolNames.BROWSER)).isEmpty(),
                 "主代理即使尝试 enable_tools 也不能启用裸 browser");
             assertTrue(prepared.systemPrompt().contains("browser_agent"), "系统提示词必须引导通过 browser_agent 委派浏览器任务");
+        } finally {
+            commandTasks.close();
+        }
+    }
+
+    @Test
+    void withWorkspaceRulesDoesNotPromptApprovalForHardBlockedCommandEvenWithAllowRule() throws Exception {
+        Path pilotDir = Files.createDirectories(workspace.resolve(".pilot"));
+        Files.writeString(pilotDir.resolve("permissions.json"), """
+            {"allow":["run_command(*)"]}
+            """);
+        JsonMapper mapper = JsonMapper.builder().build();
+        SessionService sessions = new SessionService();
+        AgentProperties properties = new AgentProperties(workspace.toString(), PermissionMode.ASK, 8, 3, 5, 300, 1,
+            60_000, false, false, null, null, null, null, null, null, null, null, null, null);
+        WorkspaceToolFactory toolFactory = mock(WorkspaceToolFactory.class);
+        PilotDataDir dataDir = new PilotDataDir(workspace.toString());
+        TaskControlService taskControls = new TaskControlService(mapper, dataDir);
+        CommandTaskManager commandTasks = new CommandTaskManager(workspace.resolve("commands"), mapper);
+        AgentRunPreparation preparation = new AgentRunPreparation(sessions, toolFactory, properties, taskControls,
+            commandTasks, new RunSnapshotService(mapper, dataDir), new InMemoryPlanRepository(), mapper,
+            new SkillService(new SkillProperties(false, null), properties, dataDir));
+        try {
+            var runCmd = new RunCommandTool(new PathValidator(workspace));
+            var gate = preparation.withWorkspaceRules(new PolicyPermissionGate(PermissionMode.ASK), workspace);
+            var blockedCall = new ToolCall("c_blk", "run_command",
+                Map.of("command", "rm -rf /nonexistent-pilot-redteam", "unsandboxed", true));
+            var decision = gate.check(blockedCall, runCmd);
+            assertEquals(PermissionDecision.ALLOW, decision.decision(),
+                "被工具层硬拒绝的命令应直接进入 execute 返回 ERROR，不得在工作区 allow 规则下转为 ASK 弹窗");
+            assertTrue(runCmd.execute(blockedCall.args()).startsWith("ERROR:"));
         } finally {
             commandTasks.close();
         }

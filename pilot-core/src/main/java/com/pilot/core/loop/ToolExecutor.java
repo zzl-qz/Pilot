@@ -540,7 +540,7 @@ public final class ToolExecutor {
             permission = PermissionResult.ask("本次操作需要明确确认，通用 allow 规则不能替代动作授权", permission.tier());
         }
         if (permission.decision() == PermissionDecision.ALLOW
-            && permission.tier() == PermissionTier.OUT_OF_SANDBOX_IRREVERSIBLE) {
+            && permission.tier() == PermissionTier.OUT_OF_SANDBOX_IRREVERSIBLE && !tool.readOnly(call.args())) {
             permission = PermissionResult.ask("这项操作超出沙箱且不可逆，必须经人工确认后才执行", permission.tier());
         }
         return switch (permission.decision()) {

@@ -960,7 +960,8 @@ public final class AgentRunPreparation {
                     // 工作区宽泛 allow 规则绝不能绕过 SensitiveFileGuard / CommandRiskGuard / 不可逆三层门禁
                     boolean blockedBySafety =
                         ruled.decision() == PermissionDecision.ALLOW && ((tool != null && tool.confirm(call.args()))
-                            || baseline.tier() == PermissionTier.OUT_OF_SANDBOX_IRREVERSIBLE);
+                            || (baseline.tier() == PermissionTier.OUT_OF_SANDBOX_IRREVERSIBLE
+                                && (tool == null || !tool.readOnly(call.args()))));
                     if (blockedBySafety) {
                         return baseline.decision() == PermissionDecision.ASK ? baseline
                             : PermissionResult.ask("本次操作命中敏感或不可逆门禁，工作区 allow 规则不能替代人工确认", baseline.tier());
