@@ -234,6 +234,8 @@ async function runSuite(page, label, url) {
 
   // 2. Double Shift -> Search Everywhere -> open src/calc.mjs + verify JetBrains New UI icons & pure IDEA toolbar
   assert.equal(await page.locator('#ide-btn-keymap').count(), 0, `${label}: VS Code keymap switcher should be removed`);
+  assert.equal(await page.locator('#ide-btn-new-config').count(), 0, `${label}: redundant topbar +配置 button should be folded into dropdown`);
+  assert.equal(await page.locator('#ide-btn-pilot-launch').count(), 1, `${label}: Pilot 启动 button should exist on topbar`);
   assert.ok(await page.locator('svg.ide-run-kind-icon').count() >= 1, `${label}: Run kind icon missing`);
   await page.keyboard.press('Shift');
   await page.waitForTimeout(60);

@@ -180,6 +180,7 @@ function buildOnDemandConfig(filePath: string, entry: GutterRunnableEntry): RunC
       command: runCmd,
       debugCommand: `${runCmd} "-Dspring-boot.run.jvmArguments=-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:{{DEBUG_PORT}}"`,
       debugKind: 'java_jdi',
+      beforeLaunchCommand: quotedMod ? `mvn -pl ${quotedMod} -am -DskipTests install` : '',
       workdir: ''
     };
   }

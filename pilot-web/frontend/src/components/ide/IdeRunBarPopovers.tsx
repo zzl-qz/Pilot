@@ -505,18 +505,20 @@ export function IdeRunConfigMenu(props: IdeRunConfigMenuProps) {
       <div className="ide-config-menu-list">
         {runConfigs.length === 0 ? (
           <div className="ide-config-empty">
-            <div>暂未自动探测到启动入口，可新建配置、让 Pilot 识别，或直接打开 main() / @SpringBootApplication 点击行号槽绿色 ▶ 启动。</div>
+            <div>暂未探测到默认运行配置，可直接让 Pilot 帮你配置并启动，或像在 IDEA 中一样手动新建。</div>
             <div className="ide-config-empty-actions">
-              <ActionButton size="xs" variant="primary" icon={<Icon name="plus" />} onClick={props.onCreate}>新建运行配置…</ActionButton>
               {props.onAiDetect && (
-                <ActionButton size="xs" variant="secondary" onClick={props.onAiDetect}>让 Pilot 自动识别如何启动</ActionButton>
+                <ActionButton size="xs" variant="primary" onClick={props.onAiDetect}>Pilot 帮我启动</ActionButton>
               )}
+              <ActionButton size="xs" variant="secondary" icon={<Icon name="plus" />} onClick={props.onCreate}>手动新建配置…</ActionButton>
             </div>
           </div>
         ) : runConfigs.map((cfg) => {
           const isSelected = cfg.id === selectedConfigId;
           const isRunning = Boolean(findActiveRunForConfig(cfg, runningByConfig, runConfigs));
           const cfgDebugKind = resolveRunDebugKind(cfg, runConfigs);
+          const subCmd = cfg.command || (cfg.kind === 'compound' ? `多模块组合 (${cfg.compoundIds?.length ?? 0} 项)` : cfg.kind);
+          const subLine = cfg.modulePath && !cfg.name.includes(cfg.modulePath) ? `[${cfg.modulePath}] ${subCmd}` : subCmd;
           return (
             <div key={cfg.id} className={`ide-config-option-row${isSelected ? ' is-selected' : ''}`}>
               <ActionButton
@@ -527,9 +529,7 @@ export function IdeRunConfigMenu(props: IdeRunConfigMenuProps) {
                 <IdeRunKindIcon kind={cfg.kind} />
                 <span className="ide-config-option-text">
                   <span className="ide-config-option-title">{cfg.name}</span>
-                  <span className="ide-config-option-sub">
-                    {cfg.command || (cfg.kind === 'compound' ? `复合 (${cfg.compoundIds?.length ?? 0} 项)` : cfg.kind)}
-                  </span>
+                  <span className="ide-config-option-sub">{subLine}</span>
                 </span>
                 {cfgDebugKind !== 'none' && <StatusPill tone="info" size="sm">Debug</StatusPill>}
                 {cfg.autoDetected && <StatusPill tone="neutral" size="sm">自动</StatusPill>}
@@ -552,14 +552,9 @@ export function IdeRunConfigMenu(props: IdeRunConfigMenuProps) {
         })}
       </div>
       <div className="ide-config-menu-foot">
-        <div className="ide-config-foot-actions">
-          <ActionButton size="xs" variant="subtle" icon={<Icon name="plus" />} onClick={props.onCreate}>新建运行配置…</ActionButton>
-          {props.onAiDetect && runConfigs.length > 0 && (
-            <ActionButton size="xs" variant="ghost" title="让右侧 Pilot Agent 检查仓库并补全 .pilot/run-configs.json" onClick={props.onAiDetect}>
-              AI 识别启动
-            </ActionButton>
-          )}
-        </div>
+        <ActionButton size="xs" variant="subtle" icon={<Icon name="plus" />} onClick={props.onCreate}>
+          新建 / 组合运行配置…
+        </ActionButton>
         {canRefresh && (
           <IconActionButton
             size="xs" variant="ghost" label="重新探测运行配置" title="重新探测工作区运行配置"
@@ -568,7 +563,7 @@ export function IdeRunConfigMenu(props: IdeRunConfigMenuProps) {
         )}
       </div>
       <div className="ide-run-guide-foot">
-        快捷键：{runHint} 运行 · {debugHint} 调试 · 源码 main() / @SpringBootApplication 行号槽也可直接点 ▶
+        {runHint} 运行 · {debugHint} 调试 · 源码 main() / @SpringBootApplication 行号槽可直接点 ▶
       </div>
     </div>
   );

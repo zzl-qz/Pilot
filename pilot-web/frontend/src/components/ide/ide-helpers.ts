@@ -118,7 +118,7 @@ export const RUN_CONFIG_KIND_OPTIONS: ReadonlyArray<{ value: string; label: stri
   { value: 'go', label: 'Go', short: 'Go' },
   { value: 'rust', label: 'Rust / Cargo', short: 'Rust' },
   { value: 'shell', label: 'Shell 命令', short: 'Shell' },
-  { value: 'compound', label: 'Compound 复合配置', short: 'Compound' }
+  { value: 'compound', label: '多模块组合 (Compound)', short: 'Compound' }
 ];
 
 export const DEBUG_KIND_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
@@ -279,6 +279,7 @@ function normalizeActiveRunRecord(raw: unknown, fallbackConfigId = '', fallbackM
     status: strField(raw, 'status') || 'RUNNING',
     taskId: taskId || undefined,
     debugId: strField(raw, 'debugId') || undefined,
+    debugKind: strField(raw, 'debugKind') || undefined,
     debugPort: numField(raw, 'debugPort', 'port'),
     pid: numField(raw, 'pid'),
     startedAt: strField(raw, 'startedAt') || undefined,

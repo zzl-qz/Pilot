@@ -151,6 +151,17 @@
   background-color: color-mix(in srgb, var(--status-ok-ink) 16%, transparent);
 }
 
+.ide-btn-pilot-launch.pilot-btn:not(:disabled) {
+  background-color: var(--accent-surface);
+  border-color: var(--accent-border);
+  color: var(--accent-primary);
+  font-weight: 500;
+}
+
+.ide-btn-pilot-launch.pilot-btn:not(:disabled):hover {
+  background-color: color-mix(in srgb, var(--accent-primary) 18%, transparent);
+}
+
 .ide-run-guide-foot {
   padding: 5px var(--space-2);
   border-top: 1px solid var(--border-subtle);

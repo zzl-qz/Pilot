@@ -28,9 +28,9 @@ interface IdeRunBarProps {
 }
 
 const AI_DETECT_RUN_PROMPT = [
-  '请检查当前项目目录的构建文件（如 pom.xml / build.gradle / package.json / README / docker-compose），',
-  '识别如何正确编译和启动本项目（含所需环境变量或子模块参数），',
-  '并将可直接一键运行/调试的配置写入 `.pilot/run-configs.json`，完成后告诉我怎么启动。'
+  '请检查当前项目（包括多模块 Maven/Gradle/前端子目录之间的构建顺序、依赖与端口），',
+  '整理可直接复用的运行配置写入 `.pilot/run-configs.json`，并直接帮我把项目启动起来；',
+  '启动完成后告诉我访问地址和各模块状态。'
 ].join('');
 
 type PopoverMode = 'configs' | 'attach' | 'edit' | null;
@@ -128,22 +128,20 @@ export function IdeRunBar({
     sid: string,
     port: number,
     kind: string,
-    label: string
-  ) => {
-    const token = ++attachCancelRef.current;
+    label: string,
+    token: number
+  ): Promise<boolean> => {
     const ide = useIdeStore.getState();
     const breakpoints: BreakpointSpec[] = Object.values(ide.breakpoints).flat().filter((bp) => bp.enabled);
     let lastErr: unknown = null;
     for (let attempt = 0; attempt < ATTACH_RETRY_DELAYS_MS.length; attempt += 1) {
-      if (attachCancelRef.current !== token) return;
-      setAttachProgress(`等待端口 ${port} (${attempt + 1}/${ATTACH_RETRY_DELAYS_MS.length})…`);
+      if (attachCancelRef.current !== token) return false;
+      setAttachProgress(`连接调试 ${label} :${port} (${attempt + 1}/${ATTACH_RETRY_DELAYS_MS.length})…`);
       try {
         await ide.attachDebugSession(sid, { runtime: kind, kind, host: '127.0.0.1', port, name: label, breakpoints });
-        if (attachCancelRef.current !== token) return;
-        setAttachProgress('');
+        if (attachCancelRef.current !== token) return false;
         ide.setBottomDock(true, 'debug');
-        ide.setNotice({ tone: 'ok', text: `已连接调试器：${label} (:${port})` });
-        return;
+        return true;
       } catch (err) {
         lastErr = err;
         if (attempt < ATTACH_RETRY_DELAYS_MS.length - 1) {
@@ -152,12 +150,12 @@ export function IdeRunBar({
       }
     }
     if (attachCancelRef.current === token) {
-      setAttachProgress('');
       useIdeStore.getState().setNotice({
         tone: 'warn',
-        text: `进程已启动但暂未能附着端口 ${port}：${errorInfo(lastErr).message || '可稍后点击 Attach 手动连接'}`
+        text: `进程已启动但暂未能附着 ${label} (:${port})：${errorInfo(lastErr).message || '可稍后点击 Attach 手动连接'}`
       });
     }
+    return false;
   }, []);
 
   const syncAfterRunChange = useCallback(async (sid: string) => {
@@ -175,11 +173,13 @@ export function IdeRunBar({
   ) => {
     const startedRuns = extractStartedRuns(rawResult, config.id, mode);
     const ide = useIdeStore.getState();
+    const allConfigs = ide.runConfigs as ExtendedRunConfig[];
+    const nameById = new Map(allConfigs.map((c) => [c.id, c.name]));
     useIdeStore.setState((prev) => {
       const nextRuns = [...prev.activeRuns];
       let nextDebugId = prev.activeDebugId;
       for (const run of startedRuns) {
-        const named: ActiveRun = { ...run, name: run.name || config.name };
+        const named: ActiveRun = { ...run, name: nameById.get(run.configId) || run.name || config.name };
         const idx = nextRuns.findIndex((item) => item.runId === named.runId || item.configId === named.configId);
         if (idx >= 0) nextRuns[idx] = named;
         else nextRuns.unshift(named);
@@ -195,11 +195,34 @@ export function IdeRunBar({
     void syncAfterRunChange(sid);
 
     if (mode === 'debug') {
-      const debugRun = startedRuns.find((r) => r.debugPort != null || r.debugId) ?? startedRuns[0];
-      if (debugRun && !debugRun.debugId && debugRun.debugPort != null) {
-        const effectiveKind = debugKind !== 'none' ? debugKind : 'java_jdi';
-        await attachWithRetry(sid, debugRun.debugPort, effectiveKind, config.name);
-      } else if (debugRun?.debugId) {
+      // 多模块复合调试时并发附着所有已分配调试端口的子服务，避免第二个 suspend=y 服务卡住等待
+      const pendingAttach = startedRuns.filter((r) => !r.debugId && r.debugPort != null);
+      if (pendingAttach.length > 0) {
+        const token = ++attachCancelRef.current;
+        const results = await Promise.all(pendingAttach.map((run) => {
+          const childCfg = allConfigs.find((c) => c.id === run.configId);
+          let effectiveKind = run.debugKind && run.debugKind !== 'none'
+            ? run.debugKind
+            : resolveRunDebugKind(childCfg, allConfigs);
+          if (effectiveKind === 'none') {
+            effectiveKind = debugKind !== 'none' ? debugKind : 'java_jdi';
+          }
+          const label = childCfg?.name || run.name || config.name;
+          return attachWithRetry(sid, run.debugPort!, effectiveKind, label, token);
+        }));
+        if (attachCancelRef.current === token) {
+          setAttachProgress('');
+          const okCount = results.filter(Boolean).length;
+          if (okCount > 0) {
+            ide.setNotice({
+              tone: 'ok',
+              text: pendingAttach.length > 1
+                ? `已连接 ${okCount}/${pendingAttach.length} 个模块的调试器：${config.name}`
+                : `已连接调试器：${config.name} (:${pendingAttach[0].debugPort})`
+            });
+          }
+        }
+      } else if (startedRuns.some((r) => Boolean(r.debugId))) {
         await ide.syncActiveDebugBreakpoints(sid);
         ide.setNotice({ tone: 'ok', text: `已启动调试：${config.name}` });
       }
@@ -284,8 +307,15 @@ export function IdeRunBar({
     setAttachProgress('');
     try {
       await useIdeStore.getState().stopRunConfig(sid, selectedConfig.id);
-      if (selectedActiveRun?.mode === 'debug' && activeDebugId) {
-        await useIdeStore.getState().controlDebugSession(sid, 'terminate');
+      if (selectedActiveRun?.mode === 'debug') {
+        const ide = useIdeStore.getState();
+        let activeIds: string[] = [];
+        if (selectedConfig.kind === 'compound') activeIds = ide.debugSessions.map((d) => d.id).filter(Boolean);
+        else if (activeDebugId) activeIds = [activeDebugId];
+        await Promise.allSettled(activeIds.map((dbgId) => ideApi.debugAction(sid, dbgId, 'terminate')));
+        if (activeIds.length > 0) {
+          useIdeStore.setState({ activeDebugId: null, pausedLocation: null, frames: [], variablesByRef: {} });
+        }
       }
       await syncAfterRunChange(sid);
       useIdeStore.getState().setNotice({ tone: 'info', text: `已停止：${selectedConfig.name}` });
@@ -350,33 +380,22 @@ export function IdeRunBar({
     <div className="ide-runbar" role="toolbar" aria-label="IDE 运行与调试工具栏">
       <div className="ide-runbar-left">
         <IconActionButton
-          size="xs"
-          variant="ghost"
-          active={!leftCollapsed}
+          size="xs" variant="ghost" active={!leftCollapsed}
           label={leftCollapsed ? '展开项目探索栏' : '收起项目探索栏'}
           title={leftCollapsed ? '展开项目探索栏' : '收起项目探索栏'}
-          icon={<IdeIcon name="panel-left" />}
-          onClick={onToggleLeft}
+          icon={<IdeIcon name="panel-left" />} onClick={onToggleLeft}
         />
 
         <div className="ide-nav-history" role="group" aria-label="光标导航历史">
           <IconActionButton
-            id="ide-btn-nav-back"
-            size="xs"
-            variant="ghost"
-            label="光标后退"
-            title={`后退到上一光标位置 (${backHint})`}
-            disabled={!canGoBack}
+            id="ide-btn-nav-back" size="xs" variant="ghost" label="光标后退"
+            title={`后退到上一光标位置 (${backHint})`} disabled={!canGoBack}
             icon={<IdeIcon name="nav-back" />}
             onClick={() => { void useIdeStore.getState().navigateBack(sessionId, workspace); }}
           />
           <IconActionButton
-            id="ide-btn-nav-forward"
-            size="xs"
-            variant="ghost"
-            label="光标前进"
-            title={`前进到下一光标位置 (${forwardHint})`}
-            disabled={!canGoForward}
+            id="ide-btn-nav-forward" size="xs" variant="ghost" label="光标前进"
+            title={`前进到下一光标位置 (${forwardHint})`} disabled={!canGoForward}
             icon={<IdeIcon name="nav-forward" />}
             onClick={() => { void useIdeStore.getState().navigateForward(sessionId, workspace); }}
           />
@@ -419,94 +438,6 @@ export function IdeRunBar({
               onAiDetect={handleAiDetectRun}
             />
           )}
-        </div>
-
-        <div className="ide-run-actions" role="group" aria-label="进程控制">
-          <ActionButton
-            id="ide-btn-run"
-            size="xs"
-            variant="subtle"
-            className="ide-btn-run"
-            disabled={(!sessionId && !workspace) || busyAction !== null}
-            icon={<IdeIcon name="play" />}
-            title={selectedConfig ? `运行 ${selectedConfig.name} (${runHint})` : '点击选择、新建或让 Pilot 自动识别启动方式'}
-            onClick={() => { void handleStart('run'); }}
-          >
-            运行
-          </ActionButton>
-
-          <ActionButton
-            id="ide-btn-debug"
-            size="xs"
-            variant="subtle"
-            className="ide-btn-debug"
-            disabled={(!sessionId && !workspace) || !selectedConfig || !canDebugSelected || busyAction !== null}
-            icon={<IdeIcon name="bug" />}
-            title={debugDisabledReason}
-            onClick={() => { void handleStart('debug'); }}
-          >
-            Debug
-          </ActionButton>
-
-          <IconActionButton
-            id="ide-btn-restart"
-            size="xs"
-            variant="ghost"
-            className="ide-btn-restart"
-            label="重启当前配置"
-            title="重启当前运行配置"
-            disabled={(!sessionId && !workspace) || !selectedConfig || busyAction !== null}
-            icon={<IdeIcon name="restart" />}
-            onClick={() => { void handleRestart(); }}
-          />
-
-          <IconActionButton
-            id="ide-btn-stop"
-            size="xs"
-            variant="ghost"
-            className="ide-btn-stop"
-            label="停止当前配置"
-            title={`停止当前运行配置 (${stopHint})`}
-            disabled={(!sessionId && !workspace) || !selectedConfig || !selectedActiveRun || busyAction !== null}
-            icon={<IdeIcon name="stop" />}
-            onClick={() => { void handleStop(); }}
-          />
-        </div>
-
-        <span className="ide-runbar-sep" aria-hidden="true" />
-
-        <div className="ide-runbar-pop-anchor">
-          <ActionButton
-            id="ide-btn-attach"
-            size="xs"
-            variant="ghost"
-            active={popover === 'attach'}
-            icon={<IdeIcon name="attach" />}
-            title="附着到本机 Java JDWP (5005) / Node Inspector (9229) 进程，或直接启动脚本/主类调试"
-            onClick={() => setPopover((prev) => (prev === 'attach' ? null : 'attach'))}
-          >
-            Attach
-          </ActionButton>
-          {popover === 'attach' && (
-            <IdeAttachPopover sessionId={sessionId} onClose={() => setPopover(null)} />
-          )}
-        </div>
-
-        <div className="ide-runbar-pop-anchor">
-          <ActionButton
-            id="ide-btn-new-config"
-            size="xs"
-            variant="ghost"
-            active={popover === 'edit'}
-            icon={<Icon name="plus" />}
-            title="新建或编辑 .pilot/run-configs.json 运行配置"
-            onClick={() => {
-              setEditingConfig(null);
-              setPopover((prev) => (prev === 'edit' ? null : 'edit'));
-            }}
-          >
-            配置
-          </ActionButton>
           {popover === 'edit' && (
             <IdeRunConfigEditorPopover
               key={editingConfig?.id ?? '__new__'}
@@ -516,6 +447,63 @@ export function IdeRunBar({
               onClose={() => setPopover(null)}
             />
           )}
+        </div>
+
+        <div className="ide-run-actions" role="group" aria-label="进程控制">
+          <ActionButton
+            id="ide-btn-run" size="xs" variant="subtle" className="ide-btn-run"
+            disabled={(!sessionId && !workspace) || busyAction !== null}
+            icon={<IdeIcon name="play" />}
+            title={selectedConfig ? `手动运行 ${selectedConfig.name} (${runHint})` : '选择或新建运行配置'}
+            onClick={() => { void handleStart('run'); }}
+          >
+            运行
+          </ActionButton>
+          <ActionButton
+            id="ide-btn-debug" size="xs" variant="subtle" className="ide-btn-debug"
+            disabled={(!sessionId && !workspace) || !selectedConfig || !canDebugSelected || busyAction !== null}
+            icon={<IdeIcon name="bug" />} title={debugDisabledReason}
+            onClick={() => { void handleStart('debug'); }}
+          >
+            Debug
+          </ActionButton>
+          <IconActionButton
+            id="ide-btn-restart" size="xs" variant="ghost" className="ide-btn-restart"
+            label="重启当前配置" title="重启当前运行配置"
+            disabled={(!sessionId && !workspace) || !selectedConfig || busyAction !== null}
+            icon={<IdeIcon name="restart" />} onClick={() => { void handleRestart(); }}
+          />
+          <IconActionButton
+            id="ide-btn-stop" size="xs" variant="ghost" className="ide-btn-stop"
+            label="停止当前配置" title={`停止当前运行配置 (${stopHint})`}
+            disabled={(!sessionId && !workspace) || !selectedConfig || !selectedActiveRun || busyAction !== null}
+            icon={<IdeIcon name="stop" />} onClick={() => { void handleStop(); }}
+          />
+        </div>
+
+        <span className="ide-runbar-sep" aria-hidden="true" />
+
+        {handleAiDetectRun && (
+          <ActionButton
+            id="ide-btn-pilot-launch" size="xs" variant="subtle" className="ide-btn-pilot-launch"
+            disabled={!sessionId && !workspace} icon={<Icon name="skill" />}
+            title="让 Pilot 自动识别多模块依赖与端口，写入 .pilot/run-configs.json 并直接帮你启动项目"
+            onClick={handleAiDetectRun}
+          >
+            Pilot 启动
+          </ActionButton>
+        )}
+
+        <div className="ide-runbar-pop-anchor">
+          <ActionButton
+            id="ide-btn-attach" size="xs" variant="ghost" active={popover === 'attach'}
+            icon={<IdeIcon name="attach" />}
+            title="附着到已在运行的 Java JDWP (5005) / Node Inspector (9229) 进程进行断点调试"
+            onClick={() => setPopover((prev) => (prev === 'attach' ? null : 'attach'))}
+          >
+            Attach
+          </ActionButton>
+          {popover === 'attach' && <IdeAttachPopover sessionId={sessionId} onClose={() => setPopover(null)} />}
         </div>
 
         {attachProgress && (
