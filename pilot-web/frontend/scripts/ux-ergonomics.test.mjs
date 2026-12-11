@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { registerHooks } from 'node:module';
+import * as nodeModule from 'node:module';
 import test from 'node:test';
 
-registerHooks({
+nodeModule.registerHooks?.({
   load(url, context, nextLoad) {
     if (url.endsWith('.css')) return { format: 'module', shortCircuit: true, source: 'export default {};' };
     return nextLoad(url, context);

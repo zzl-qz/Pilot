@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { registerHooks } from 'node:module';
+import * as nodeModule from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import React from 'react';
@@ -16,7 +16,7 @@ import {
   splitTextWithFileLinks
 } from '../src/lib/command-tasks.js';
 
-registerHooks({
+nodeModule.registerHooks?.({
   load(url, context, nextLoad) {
     if (url.endsWith('.css')) return { format: 'module', shortCircuit: true, source: 'export default {};' };
     return nextLoad(url, context);

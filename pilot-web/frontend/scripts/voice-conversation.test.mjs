@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { registerHooks } from 'node:module';
+import * as nodeModule from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import React from 'react';
@@ -16,8 +16,8 @@ import {
   parseVerbalApprovalIntent
 } from '../src/lib/voice-conversation.ts';
 
-if (typeof registerHooks === 'function') {
-  registerHooks({
+if (typeof nodeModule.registerHooks === 'function') {
+  nodeModule.registerHooks({
     load(url, context, nextLoad) {
       if (url.endsWith('.css')) {
         return { format: 'module', source: '', shortCircuit: true };
