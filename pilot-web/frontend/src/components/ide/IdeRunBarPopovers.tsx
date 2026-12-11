@@ -37,10 +37,19 @@ interface AttachPopoverProps {
 }
 
 export function IdeAttachPopover({ sessionId, onClose, onAttached }: AttachPopoverProps) {
-  const [kind, setKind] = useState<'java_jdi' | 'node_inspector'>('java_jdi');
+  const activeTabPath = useIdeStore((s) => s.activeTabPath);
+  const initialScript = activeTabPath && /\.(m?js|cjs|ts|mts)$/i.test(activeTabPath) ? activeTabPath : '';
+
+  const [mode, setMode] = useState<'attach' | 'launch'>('attach');
+  const [kind, setKind] = useState<'java_jdi' | 'node_inspector'>(initialScript ? 'node_inspector' : 'java_jdi');
   const [host, setHost] = useState('127.0.0.1');
-  const [port, setPort] = useState('5005');
+  const [port, setPort] = useState(initialScript ? '9229' : '5005');
   const [name, setName] = useState('');
+  const [script, setScript] = useState(initialScript);
+  const [mainClass, setMainClass] = useState('');
+  const [classpath, setClasspath] = useState('');
+  const [workdir, setWorkdir] = useState('');
+  const [stopOnEntry, setStopOnEntry] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const boxRef = useRef<HTMLDivElement | null>(null);
@@ -59,6 +68,43 @@ export function IdeAttachPopover({ sessionId, onClose, onAttached }: AttachPopov
       setError('当前尚无活跃会话，请先打开或发送一条消息建立会话。');
       return;
     }
+    const ide = useIdeStore.getState();
+    const breakpoints: BreakpointSpec[] = Object.values(ide.breakpoints).flat().filter((bp) => bp.enabled);
+
+    if (mode === 'launch') {
+      if (kind === 'node_inspector' && !script.trim()) {
+        setError('请输入要调试的 Node.js 脚本相对路径（如 scripts/demo.mjs）。');
+        return;
+      }
+      if (kind === 'java_jdi' && !mainClass.trim()) {
+        setError('请输入要调试的 Java 主类名（如 com.example.App）。');
+        return;
+      }
+      setSubmitting(true);
+      setError('');
+      try {
+        await ide.launchDebugSession(sessionId, {
+          runtime: kind === 'java_jdi' ? 'java' : 'node',
+          kind,
+          script: kind === 'node_inspector' ? script.trim() : undefined,
+          mainClass: kind === 'java_jdi' ? mainClass.trim() : undefined,
+          classpath: kind === 'java_jdi' && classpath.trim() ? classpath.trim() : undefined,
+          workdir: workdir.trim() || undefined,
+          stopOnEntry,
+          breakpoints
+        });
+        ide.setBottomDock(true, 'debug');
+        ide.setNotice({ tone: 'ok', text: `已启动调试会话：${kind === 'node_inspector' ? script.trim() : mainClass.trim()}` });
+        onAttached?.();
+        onClose();
+      } catch (err) {
+        setError(errorInfo(err).message || '启动调试失败，请检查脚本/类路径与工作目录。');
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
     const portNum = Number(port.trim());
     if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
       setError('端口号必须是 1–65535 之间的整数。');
@@ -67,9 +113,8 @@ export function IdeAttachPopover({ sessionId, onClose, onAttached }: AttachPopov
     setSubmitting(true);
     setError('');
     try {
-      const ide = useIdeStore.getState();
-      const breakpoints: BreakpointSpec[] = Object.values(ide.breakpoints).flat().filter((bp) => bp.enabled);
       await ide.attachDebugSession(sessionId, {
+        runtime: kind === 'java_jdi' ? 'java' : 'node',
         kind,
         host: host.trim() || '127.0.0.1',
         port: portNum,
@@ -87,19 +132,32 @@ export function IdeAttachPopover({ sessionId, onClose, onAttached }: AttachPopov
     }
   };
 
+  let submitLabel = '立即附着';
+  if (mode === 'launch') submitLabel = submitting ? '启动中…' : '启动调试';
+  else if (submitting) submitLabel = '附着中…';
+
   return (
     <div
       ref={boxRef}
       className="ide-popover ide-attach-popover"
       role="dialog"
-      aria-label="附着到运行中的调试进程"
+      aria-label="附着或启动调试会话"
       onKeyDown={(event) => handlePopoverEscape(event, onClose)}
     >
       <div className="ide-popover-head">
-        <span>附着调试进程 (Attach)</span>
-        <IconActionButton size="xs" variant="ghost" label="关闭附着弹层" icon={<Icon name="close" />} onClick={onClose} />
+        <span>调试会话 ({mode === 'attach' ? 'Attach' : 'Launch'})</span>
+        <IconActionButton size="xs" variant="ghost" label="关闭调试弹层" icon={<Icon name="close" />} onClick={onClose} />
       </div>
       <form className="ide-popover-form" onSubmit={(e) => { void handleSubmit(e); }}>
+        <div className="ide-segmented" role="group" aria-label="调试连接方式">
+          <ActionButton size="xs" variant="ghost" active={mode === 'attach'} onClick={() => setMode('attach')}>
+            附着进程 (Attach)
+          </ActionButton>
+          <ActionButton size="xs" variant="ghost" active={mode === 'launch'} onClick={() => setMode('launch')}>
+            直接启动 (Launch)
+          </ActionButton>
+        </div>
+
         <div className="ide-segmented" role="group" aria-label="调试运行时">
           <ActionButton
             size="xs"
@@ -107,7 +165,7 @@ export function IdeAttachPopover({ sessionId, onClose, onAttached }: AttachPopov
             active={kind === 'java_jdi'}
             onClick={() => handleKindChange('java_jdi')}
           >
-            Java JDWP (5005)
+            Java JDWP
           </ActionButton>
           <ActionButton
             size="xs"
@@ -115,49 +173,106 @@ export function IdeAttachPopover({ sessionId, onClose, onAttached }: AttachPopov
             active={kind === 'node_inspector'}
             onClick={() => handleKindChange('node_inspector')}
           >
-            Node Inspector (9229)
+            Node Inspector
           </ActionButton>
         </div>
 
-        <div className="ide-form-row-2">
-          <label className="ide-field">
-            <span>主机</span>
-            <input
-              type="text"
-              value={host}
-              placeholder="127.0.0.1"
-              onChange={(e) => setHost(e.target.value)}
-            />
-          </label>
-          <label className="ide-field">
-            <span>端口</span>
-            <input
-              type="number"
-              min={1}
-              max={65535}
-              value={port}
-              placeholder={kind === 'java_jdi' ? '5005' : '9229'}
-              onChange={(e) => setPort(e.target.value)}
-            />
-          </label>
-        </div>
-
-        <label className="ide-field">
-          <span>会话名称（可选）</span>
-          <input
-            type="text"
-            value={name}
-            placeholder={kind === 'java_jdi' ? '例如 本地 Spring Boot' : '例如 本地 Node 服务'}
-            onChange={(e) => setName(e.target.value)}
-          />
-        </label>
+        {mode === 'attach' ? (
+          <>
+            <div className="ide-form-row-2">
+              <label className="ide-field">
+                <span>主机</span>
+                <input
+                  type="text"
+                  value={host}
+                  placeholder="127.0.0.1"
+                  onChange={(e) => setHost(e.target.value)}
+                />
+              </label>
+              <label className="ide-field">
+                <span>端口</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={65535}
+                  value={port}
+                  placeholder={kind === 'java_jdi' ? '5005' : '9229'}
+                  onChange={(e) => setPort(e.target.value)}
+                />
+              </label>
+            </div>
+            <label className="ide-field">
+              <span>会话名称（可选）</span>
+              <input
+                type="text"
+                value={name}
+                placeholder={kind === 'java_jdi' ? '例如 本地 Spring Boot' : '例如 本地 Node 服务'}
+                onChange={(e) => setName(e.target.value)}
+              />
+            </label>
+          </>
+        ) : (
+          <>
+            {kind === 'node_inspector' ? (
+              <label className="ide-field">
+                <span>脚本路径（相对工作区）</span>
+                <input
+                  id="ide-debug-launch-script"
+                  type="text"
+                  className="is-mono"
+                  value={script}
+                  placeholder="例如 scripts/app.mjs"
+                  onChange={(e) => setScript(e.target.value)}
+                />
+              </label>
+            ) : (
+              <>
+                <label className="ide-field">
+                  <span>主类名 (Main Class)</span>
+                  <input
+                    id="ide-debug-launch-main"
+                    type="text"
+                    className="is-mono"
+                    value={mainClass}
+                    placeholder="例如 com.example.Main"
+                    onChange={(e) => setMainClass(e.target.value)}
+                  />
+                </label>
+                <label className="ide-field">
+                  <span>Classpath（相对工作区，可选）</span>
+                  <input
+                    type="text"
+                    className="is-mono"
+                    value={classpath}
+                    placeholder="例如 target/classes"
+                    onChange={(e) => setClasspath(e.target.value)}
+                  />
+                </label>
+              </>
+            )}
+            <label className="ide-field">
+              <span>工作目录（相对项目根，可选）</span>
+              <input
+                type="text"
+                className="is-mono"
+                value={workdir}
+                placeholder="留空默认项目根"
+                onChange={(e) => setWorkdir(e.target.value)}
+              />
+            </label>
+            <label className="ide-checkbox-row">
+              <input type="checkbox" checked={stopOnEntry} onChange={(e) => setStopOnEntry(e.target.checked)} />
+              <span>在入口首行暂停 (stopOnEntry)</span>
+            </label>
+          </>
+        )}
 
         {error && <div className="ide-form-error" role="alert">{error}</div>}
 
         <div className="ide-popover-actions">
           <ActionButton size="xs" variant="ghost" onClick={onClose}>取消</ActionButton>
-          <ActionButton type="submit" size="xs" variant="primary" disabled={submitting}>
-            {submitting ? '附着中…' : '立即附着'}
+          <ActionButton id="ide-debug-popover-submit" type="submit" size="xs" variant="primary" disabled={submitting}>
+            {submitLabel}
           </ActionButton>
         </div>
       </form>

@@ -20,6 +20,12 @@ interface UseDebugEventStreamOptions {
   onOutput: (category: DebugConsoleEntry['category'], text: string) => void;
 }
 
+function normalizeStreamCategory(stream: string): DebugConsoleEntry['category'] {
+  if (stream === 'stderr') return 'stderr';
+  if (stream === 'console' || stream === 'logpoint') return 'console';
+  return 'stdout';
+}
+
 const MAX_SSE_RECONNECTS = 5;
 const SSE_EVENT_NAMES = [
   'paused',
@@ -30,7 +36,8 @@ const SSE_EVENT_NAMES = [
   'terminated',
   'exited',
   'state',
-  'breakpoint'
+  'breakpoint',
+  'breakpoint_verified'
 ] as const;
 
 /** 订阅调试会话 SSE 事件流：支持命名事件与通用 message、退避重连、重连态校准与完整卸载清理。 */
@@ -53,6 +60,7 @@ export function useDebugEventStream({
     let source: EventSource | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let attempts = 0;
+    const seenOutputSeq = new Set<number>();
 
     const handleParsed = (eventName: string, rawData: string) => {
       if (closed) return;
@@ -122,6 +130,11 @@ export function useDebugEventStream({
         return;
       }
 
+      if (parsed.kind === 'breakpoint' && parsed.path && parsed.line) {
+        ide.updateBreakpoint(parsed.path, parsed.line, { verified: true });
+        return;
+      }
+
       if (parsed.kind === 'state' && parsed.sessionPatch) {
         ide.applyDebugSession({ ...currentSession, ...parsed.sessionPatch });
       }
@@ -137,9 +150,14 @@ export function useDebugEventStream({
         if (closed) return;
         attempts = 0;
         setSseStatus('connected');
-        void ideApi.getDebugState(sessionId, activeDebugId)
-          .then((fresh) => {
+        void ideApi.getDebugDetail(sessionId, activeDebugId)
+          .then(({ session: fresh, recentOutput }) => {
             if (closed || !fresh.id) return;
+            for (const entry of recentOutput) {
+              if (entry.seq > 0 && seenOutputSeq.has(entry.seq)) continue;
+              if (entry.seq > 0) seenOutputSeq.add(entry.seq);
+              onOutput(normalizeStreamCategory(entry.stream), entry.text);
+            }
             useIdeStore.getState().applyDebugSession(fresh);
             if (fresh.status === 'paused' || (fresh.pausedPath && fresh.pausedLine)) {
               void onPaused(sessionId, activeDebugId, {

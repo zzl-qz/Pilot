@@ -7,6 +7,7 @@ import { hasDiffTruncation, normalizePath, parseDiff } from '../diff.js';
 import { errorInfo } from '../errors.js';
 import { safeLocalStorage } from '../safe-storage.js';
 import {
+  extractNormalizedRuns,
   ideApi,
   type ActiveRun, type BreakpointSpec, type DebugAiSnapshot, type DebugAttachPayload,
   type DebugControlAction, type DebugEvaluateResult, type DebugFrame, type DebugLaunchPayload,
@@ -455,23 +456,28 @@ const ideStoreApi = createStore<IdeState>()(
       });
     },
     async startRunConfig(sessionId, configId, opts) {
-      const run = await ideApi.startRunConfig(sessionId, configId, opts);
+      const raw = await ideApi.startRunConfig(sessionId, configId, opts);
+      const nameByConfig = new Map(get().runConfigs.map((c) => [c.id, c.name]));
+      const mode: 'run' | 'debug' = opts?.mode === 'debug' ? 'debug' : 'run';
+      const started = extractNormalizedRuns(raw, configId, mode, nameByConfig);
+      const first: ActiveRun = started[0] ?? { runId: configId, configId, name: nameByConfig.get(configId) ?? configId, mode, status: 'RUNNING' };
       set((d) => {
-        const idx = d.activeRuns.findIndex((item) => item.runId === run.runId || item.configId === run.configId);
-        if (idx >= 0) d.activeRuns[idx] = run; else d.activeRuns.unshift(run);
+        for (const run of started) {
+          const idx = d.activeRuns.findIndex((item) => item.runId === run.runId || item.configId === run.configId);
+          if (idx >= 0) d.activeRuns[idx] = run; else d.activeRuns.unshift(run);
+          if (run.debugId) d.activeDebugId = run.debugId;
+        }
         d.bottomDockOpen = true;
-        d.bottomDockTab = run.mode === 'debug' ? 'debug' : 'run';
-        if (run.debugId) d.activeDebugId = run.debugId;
+        d.bottomDockTab = first.mode === 'debug' ? 'debug' : 'run';
       });
-      return run;
+      return first;
     },
     async stopRunConfig(sessionId, configId) {
       const stopped = await ideApi.stopRunConfig(sessionId, configId);
+      const stoppedIds = new Set(stopped.map((r) => r.configId));
+      stoppedIds.add(configId);
       set((d) => {
-        if (stopped) {
-          const idx = d.activeRuns.findIndex((item) => item.configId === configId);
-          if (idx >= 0) d.activeRuns[idx] = stopped;
-        } else d.activeRuns = d.activeRuns.filter((item) => item.configId !== configId);
+        d.activeRuns = d.activeRuns.filter((item) => !stoppedIds.has(item.configId));
       });
     },
     selectRunConfig(configId) { set((d) => { d.selectedConfigId = configId; }); },

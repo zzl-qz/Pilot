@@ -379,7 +379,9 @@ export function normalizeRichStacktrace(raw: unknown, rawText: string): RichStac
     if (!isRecord(item)) continue;
     const rawPath = strField(item, 'path', 'file', 'relativePath');
     const cleanPath = rawPath ? normalizePath(rawPath) : '';
-    const inWorkspace = item.inProject === true || item.inWorkspace === true || Boolean(cleanPath);
+    let inWorkspace = Boolean(cleanPath);
+    if (typeof item.inProject === 'boolean') inWorkspace = item.inProject;
+    else if (typeof item.inWorkspace === 'boolean') inWorkspace = item.inWorkspace;
     frames.push({
       raw: strField(item, 'raw', 'text', 'lineText') || cleanPath,
       language: strField(item, 'language') || undefined,
@@ -518,11 +520,17 @@ export function parseDebugSseEvent(eventName: string, rawData: string): ParsedDe
   let locRec: JsonRecord | null = null;
   if (isRecord(payload.location)) locRec = payload.location;
   else if (isRecord(payload.pausedLocation)) locRec = payload.pausedLocation;
-  const pathRaw = strField(payload, 'path', 'pausedPath', 'file') || (locRec ? strField(locRec, 'path', 'file') : '');
+  else if (isRecord(payload.currentLocation)) locRec = payload.currentLocation;
+  const nested = isRecord(payload.payload) ? payload.payload : null;
+  const pathRaw = strField(payload, 'path', 'pausedPath', 'sourcePath', 'file')
+    || (locRec ? strField(locRec, 'sourcePath', 'path', 'file') : '')
+    || (nested ? strField(nested, 'path', 'sourcePath', 'file') : '');
   const path = pathRaw ? normalizePath(pathRaw) : undefined;
-  const line = numField(payload, 'line', 'pausedLine') ?? (locRec ? numField(locRec, 'line') : undefined);
-  const frameId = (payload.frameId ?? payload.pausedFrameId ?? locRec?.frameId) as string | number | undefined;
-  const threadId = (payload.threadId ?? locRec?.threadId) as string | number | undefined;
+  const line = numField(payload, 'line', 'pausedLine')
+    ?? (locRec ? numField(locRec, 'line') : undefined)
+    ?? (nested ? numField(nested, 'line') : undefined);
+  const frameId = (payload.frameId ?? payload.pausedFrameId ?? locRec?.frameId ?? locRec?.id) as string | number | undefined;
+  const threadId = (payload.threadId ?? payload.currentThreadId ?? locRec?.threadId) as string | number | undefined;
 
   if (typeRaw === 'paused' || typeRaw === 'stopped' || typeRaw === 'breakpoint_hit') {
     return {
@@ -547,18 +555,24 @@ export function parseDebugSseEvent(eventName: string, rawData: string): ParsedDe
     };
   }
   if (typeRaw === 'output' || typeRaw === 'console' || typeRaw === 'log') {
-    const rawCat = strField(payload, 'category', 'stream', 'level').toLowerCase();
+    const rawCat = (
+      strField(payload, 'category', 'stream', 'level')
+      || (nested ? strField(nested, 'stream', 'category', 'level') : '')
+      || strField(payload, 'reason')
+    ).toLowerCase();
     let category: DebugConsoleEntry['category'] = 'stdout';
     if (rawCat === 'stderr' || rawCat === 'error') category = 'stderr';
-    else if (rawCat === 'console' || rawCat === 'debug') category = 'console';
+    else if (rawCat === 'console' || rawCat === 'debug' || rawCat === 'logpoint') category = 'console';
     else if (rawCat === 'system') category = 'system';
+    const text = strField(payload, 'output', 'text', 'message', 'data')
+      || (nested ? strField(nested, 'text', 'output', 'message', 'data') : '');
     return {
       kind: 'output',
       category,
-      text: strField(payload, 'output', 'text', 'message', 'data')
+      text
     };
   }
-  if (typeRaw === 'breakpoint') {
+  if (typeRaw === 'breakpoint' || typeRaw === 'breakpoint_verified') {
     return { kind: 'breakpoint', path, line };
   }
   if (typeRaw === 'state' || typeRaw === 'session') {

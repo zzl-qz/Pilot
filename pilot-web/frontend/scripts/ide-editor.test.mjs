@@ -563,3 +563,128 @@ test('CodeMirrorEditor & IdeSearchEverywhere: pure helpers and Node SSR renderin
     useIdeStore.getState().resetIdeState();
   }
 });
+
+test('ideApi: exact Java controller wire contracts (DebugSessionDetail, StackFrameInfo, StartRunResult, BreakpointResult merge, SearchItem)', async () => {
+  const sentBodies = [];
+  fetchHandler = async (url, _method, body) => {
+    if (body) sentBodies.push({ url, body: JSON.parse(body) });
+    if (url.includes('/search-everywhere')) {
+      return jsonResponse({
+        query: 'RunConfig', scope: 'all', totalMatches: 2, truncated: false,
+        items: [
+          { type: 'symbol', name: 'RunConfiguration', kind: 'record', path: 'pilot-server/RunConfiguration.java', line: 22, column: 1, containerName: 'com.pilot.server.ide.run', score: 980 },
+          { type: 'file', name: 'RunConfiguration.java', kind: 'file', path: 'pilot-server/RunConfiguration.java', line: 1, column: 1, score: 900 }
+        ]
+      });
+    }
+    if (url.includes('/run-configs/auto%3Aapp/start')) {
+      return jsonResponse({
+        configId: 'auto:app', mode: 'debug',
+        runs: [{ configId: 'auto:app', taskId: 'task-9', mode: 'debug', debugPort: 51234, debugKind: 'java_jdi', status: 'RUNNING', startedAt: '2026-12-11T00:00:00Z' }]
+      });
+    }
+    if (url.includes('/run-configs/auto%3Aapp/stop')) {
+      return jsonResponse({
+        configId: 'auto:app',
+        stoppedRuns: [{ configId: 'auto:app', taskId: 'task-9', mode: 'debug', status: 'STOPPED' }]
+      });
+    }
+    if (url.endsWith('/debug/launch') || url.endsWith('/debug/attach')) {
+      return jsonResponse({
+        debugId: 'dbg-real', sessionId: 's1', runtime: 'node', mode: 'launch', state: 'paused',
+        label: 'demo.mjs', currentThreadId: 'main',
+        currentLocation: { frameId: 'f0', name: 'compute', className: 'demo.mjs', sourcePath: 'scripts/demo.mjs', line: 14, inProject: true }
+      });
+    }
+    if (url.endsWith('/debug/dbg-real')) {
+      return jsonResponse({
+        summary: {
+          debugId: 'dbg-real', sessionId: 's1', runtime: 'node', mode: 'launch', state: 'paused',
+          label: 'demo.mjs', currentThreadId: 'main',
+          currentLocation: { frameId: 'f0', name: 'compute', sourcePath: 'scripts/demo.mjs', line: 14, inProject: true }
+        },
+        threads: [{ id: 'main', name: 'main', status: 'paused', suspended: true, current: true }],
+        frames: [{ frameId: 'f0', name: 'compute', className: 'demo.mjs', sourcePath: 'scripts/demo.mjs', line: 14, inProject: true }],
+        breakpoints: {},
+        recentOutput: [{ seq: 1, timestamp: 100, stream: 'stdout', text: 'hello debug\n' }]
+      });
+    }
+    if (url.includes('/debug/dbg-real/breakpoints')) {
+      return jsonResponse([{ id: 'bp-1', path: 'scripts/demo.mjs', line: 14, verified: true, message: '' }]);
+    }
+    if (url.includes('/debug/dbg-real/frames')) {
+      return jsonResponse([{ frameId: 'f0', name: 'compute', className: 'demo.mjs', sourcePath: 'scripts/demo.mjs', line: 14, inProject: true }]);
+    }
+    if (url.includes('/debug/dbg-real/ai-snapshot')) {
+      return jsonResponse({
+        debugId: 'dbg-real', runtime: 'node', state: 'paused', reason: 'breakpoint', threadId: 'main',
+        location: { frameId: 'f0', name: 'compute', sourcePath: 'scripts/demo.mjs', line: 14, inProject: true },
+        callStack: [{ frameId: 'f0', name: 'compute', sourcePath: 'scripts/demo.mjs', line: 14, inProject: true }],
+        locals: [{ name: 'total', value: '42', type: 'number', variablesReference: null, expandable: false }],
+        prompt: '### Debug Breakpoint Snapshot\ntotal = 42'
+      });
+    }
+    return jsonResponse({});
+  };
+
+  const se = await ideApi.searchEverywhere('s1', 'RunConfig');
+  assert.equal(se.items[0].kind, 'symbol');
+  assert.equal(se.items[0].symbolKind, 'record');
+  assert.equal(se.items[0].detail, 'com.pilot.server.ide.run');
+  assert.equal(se.items[1].kind, 'file');
+
+  const launched = await ideApi.launchDebug('s1', {
+    kind: 'node_inspector', script: 'scripts/demo.mjs', cwd: 'sub', stopOnEntry: true,
+    breakpoints: [{ path: './scripts/demo.mjs', line: 14, enabled: true, condition: 'x > 1' }]
+  });
+  assert.equal(launched.id, 'dbg-real');
+  assert.equal(launched.status, 'paused');
+  assert.equal(launched.pausedPath, 'scripts/demo.mjs');
+  assert.equal(launched.pausedLine, 14);
+  assert.equal(launched.pausedFrameId, 'f0');
+  assert.equal(launched.threadId, 'main');
+  const launchWire = sentBodies.find((s) => s.url.endsWith('/debug/launch'))?.body;
+  assert.equal(launchWire.runtime, 'node');
+  assert.equal(launchWire.workdir, 'sub');
+  assert.equal(launchWire.initialBreakpoints['scripts/demo.mjs'][0].condition, 'x > 1');
+
+  await ideApi.attachDebug('s1', { kind: 'java_jdi', port: 5005, breakpoints: [{ path: 'App.java', line: 9, enabled: true }] });
+  const attachWire = sentBodies.find((s) => s.url.endsWith('/debug/attach'))?.body;
+  assert.equal(attachWire.runtime, 'java');
+  assert.equal(attachWire.initialBreakpoints['App.java'][0].line, 9);
+
+  const detail = await ideApi.getDebugDetail('s1', 'dbg-real');
+  assert.equal(detail.session.id, 'dbg-real');
+  assert.equal(detail.session.pausedPath, 'scripts/demo.mjs');
+  assert.equal(detail.recentOutput[0].text, 'hello debug\n');
+
+  const mergedBps = await ideApi.syncBreakpoints('s1', 'dbg-real', 'scripts/demo.mjs', [
+    { path: 'scripts/demo.mjs', line: 14, enabled: true, condition: 'x > 1', logMessage: 'hit' }
+  ]);
+  assert.equal(mergedBps[0].verified, true);
+  assert.equal(mergedBps[0].enabled, true);
+  assert.equal(mergedBps[0].condition, 'x > 1');
+  assert.equal(mergedBps[0].logMessage, 'hit');
+
+  const frames = await ideApi.debugFrames('s1', 'dbg-real', 'main');
+  assert.equal(frames[0].id, 'f0');
+  assert.equal(frames[0].path, 'scripts/demo.mjs');
+  assert.equal(frames[0].inProject, true);
+
+  const snap = await ideApi.debugAiSnapshot('s1', 'dbg-real', 'f0');
+  assert.equal(snap.path, 'scripts/demo.mjs');
+  assert.equal(snap.line, 14);
+  assert.equal(snap.frames?.[0].id, 'f0');
+  assert.equal(snap.variables?.[0].name, 'total');
+  assert.match(snap.prompt, /total = 42/);
+
+  // Store startRunConfig & stopRunConfig unwrap StartRunResult / StopRunResult
+  useIdeStore.getState().resetIdeState();
+  useIdeStore.setState({ runConfigs: [{ id: 'auto:app', name: 'DemoApp', kind: 'spring_boot', command: 'mvn spring-boot:run' }] });
+  const started = await useIdeStore.getState().startRunConfig('s1', 'auto:app', { mode: 'debug' });
+  assert.equal(started.taskId, 'task-9');
+  assert.equal(started.debugPort, 51234);
+  assert.equal(useIdeStore.getState().activeRuns.length, 1);
+  await useIdeStore.getState().stopRunConfig('s1', 'auto:app');
+  assert.equal(useIdeStore.getState().activeRuns.length, 0);
+});

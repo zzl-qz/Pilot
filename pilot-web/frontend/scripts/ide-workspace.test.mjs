@@ -268,6 +268,33 @@ test('ide-helpers: SSE parser, rich StackTrace analyzer, Diagnostics & Debug AI 
   assert.equal(terminated.kind, 'terminated');
   assert.equal(terminated.text, 'VM exited');
 
+  // Exact Java DebugModels.DebugEvent payloads (location.sourcePath + nested payload.text/stream + breakpoint_verified)
+  const javaPaused = parseDebugSseEvent('paused', JSON.stringify({
+    seq: 2, type: 'paused', timestamp: 1000, debugId: 'dbg-1', reason: 'breakpoint', threadId: 'main',
+    location: { frameId: '0', name: 'App.run', className: 'com.demo.App', sourcePath: 'src/App.java', line: 27, inProject: true },
+    payload: {}
+  }));
+  assert.equal(javaPaused.kind, 'paused');
+  assert.equal(javaPaused.path, 'src/App.java');
+  assert.equal(javaPaused.line, 27);
+  assert.equal(javaPaused.frameId, '0');
+
+  const javaOut = parseDebugSseEvent('output', JSON.stringify({
+    seq: 3, type: 'output', timestamp: 1001, debugId: 'dbg-1', reason: 'stderr',
+    payload: { seq: 1, stream: 'stderr', text: 'boom stacktrace\n' }
+  }));
+  assert.equal(javaOut.kind, 'output');
+  assert.equal(javaOut.category, 'stderr');
+  assert.equal(javaOut.text, 'boom stacktrace\n');
+
+  const bpVerified = parseDebugSseEvent('breakpoint_verified', JSON.stringify({
+    seq: 4, type: 'breakpoint_verified', reason: 'script_parsed',
+    payload: { path: 'scripts/demo.mjs', line: 12, verified: true }
+  }));
+  assert.equal(bpVerified.kind, 'breakpoint');
+  assert.equal(bpVerified.path, 'scripts/demo.mjs');
+  assert.equal(bpVerified.line, 12);
+
   // Expandable variable check
   assert.equal(hasExpandableChildren({ name: 'list', value: 'Array(3)', variablesReference: 12 }), true);
   assert.equal(hasExpandableChildren({ name: 'obj', value: 'Map', variablesReference: 'ref-4' }), true);

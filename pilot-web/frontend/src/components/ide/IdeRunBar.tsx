@@ -27,7 +27,7 @@ interface IdeRunBarProps {
 
 type PopoverMode = 'configs' | 'attach' | 'edit' | null;
 
-const ATTACH_RETRY_DELAYS_MS = [260, 450, 700, 1000, 1400, 1800];
+const ATTACH_RETRY_DELAYS_MS = [260, 450, 700, 1000, 1400, 1800, 2200, 2600, 3000];
 
 function waitMs(ms: number): Promise<void> {
   return new Promise((resolve) => { setTimeout(resolve, ms); });
@@ -125,7 +125,7 @@ export function IdeRunBar({
       if (attachCancelRef.current !== token) return;
       setAttachProgress(`等待端口 ${port} (${attempt + 1}/${ATTACH_RETRY_DELAYS_MS.length})…`);
       try {
-        await ide.attachDebugSession(sid, { kind, host: '127.0.0.1', port, name: label, breakpoints });
+        await ide.attachDebugSession(sid, { runtime: kind, kind, host: '127.0.0.1', port, name: label, breakpoints });
         if (attachCancelRef.current !== token) return;
         setAttachProgress('');
         ide.setBottomDock(true, 'debug');
@@ -218,7 +218,7 @@ export function IdeRunBar({
     attachCancelRef.current += 1;
     setAttachProgress('');
     try {
-      const raw = await ideApi.restartRunConfig(sessionId, selectedConfig.id);
+      const raw = await ideApi.restartRunConfig(sessionId, selectedConfig.id, { mode: restartMode });
       await applyStartedRuns(sessionId, selectedConfig, raw, restartMode);
     } catch (err) {
       useIdeStore.getState().setNotice({ tone: 'danger', text: `重启失败：${errorInfo(err).message}` });
@@ -445,7 +445,7 @@ export function IdeRunBar({
             variant="ghost"
             active={popover === 'attach'}
             icon={<IdeIcon name="attach" />}
-            title="附着到本机运行中的 Java JDWP (5005) 或 Node Inspector (9229) 进程"
+            title="附着到本机 Java JDWP (5005) / Node Inspector (9229) 进程，或直接启动脚本/主类调试"
             onClick={() => setPopover((prev) => (prev === 'attach' ? null : 'attach'))}
           >
             Attach
