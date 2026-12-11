@@ -34,7 +34,7 @@ test('SshHostsSettings CSS 与 TSX 严格遵守设计系统、纯语义 Token �
   const lineCount = tsx.split('\n').length;
   assert.ok(lineCount <= 480, `SshHostsSettings.tsx 行数 ${lineCount} 超过 480 上限`);
   assert.equal(/<button\b/.test(tsx), false, 'TSX 禁止裸 <button>，必须复用 ui primitives');
-  assert.match(tsx, /from ['"]\.\.\/ui\/index\.js['"]/, 'TSX 必须从 ../ui/index.js 引入原语组件');
+  assert.match(tsx, /from ['"]\.\.\/ui\/(?:index|ActionButton)\.js['"]/, 'TSX 必须从 ../ui/* 引入原语组件');
 });
 
 test('草稿校验阻断 SSH 选项注入、非法端口与路径控制字符', () => {

@@ -179,11 +179,11 @@ test('Settings 更新技能说明并支持左侧导航即时搜索过滤', async
   assert.deepEqual(byDesc.map((item) => item.id), ['skills']);
 
   const byId = filterSettingsGroups(SECTION_GROUPS, 'mcp').flatMap((g) => g.items);
-  assert.deepEqual(byId.map((item) => item.id), ['mcp']);
+  assert.deepEqual(byId.map((item) => item.id), ['plugins', 'mcp']);
 
   assert.deepEqual(filterSettingsGroups(SECTION_GROUPS, '绝对不存在的关键词'), []);
   assert.match(settingsSrc, /id="settings-nav-search"/);
-  assert.match(settingsSrc, /placeholder="查找设置…"/);
+  assert.match(settingsSrc, /placeholder="查找设置或控件…"/);
   assert.match(settingsSrc, /setNavQuery\(''\)/);
 });
 

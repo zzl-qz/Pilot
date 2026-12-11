@@ -157,7 +157,7 @@ async function runChecks(page, name) {
   const scopeSelect = page.getByLabel('审阅范围');
   assert.match(await scopeSelect.getAttribute('title') || '', /未提交改动/, '审阅范围说明应放入 select title');
 
-  const commitHeadBox = await page.locator('.git-commit-head').boundingBox();
+  const commitHeadBox = await page.locator('.git-commit-head:has(.git-commit-count)').boundingBox();
   assert.ok(commitHeadBox && commitHeadBox.height >= 32 && commitHeadBox.height <= 38, `GitCommitBar 收折行高应为 32–36px，实际 ${commitHeadBox?.height}`);
   assert.equal(await page.getByLabel('Git 提交说明').count(), 0, 'GitCommitBar 默认收折不渲染 textarea');
   assert.match(await page.locator('.git-commit-count').innerText(), /已选 2\/3 个改动文件/);

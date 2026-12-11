@@ -150,6 +150,7 @@ async function run(page, name, url) {
   await page.getByText(/^还没有交付文件。/).waitFor(); assert.equal(await page.getByText('技术选型调研报告',{exact:true}).count(),0);
   await page.route('**/api/access/login',route=>route.fulfill({status:401,json:{message:'访问令牌错误'}}));
   await page.goto(new URL('/connect',url).href);
+  await page.getByRole('button',{name:'访问令牌',exact:true}).click();
   await page.getByLabel('访问令牌').fill('wrong-token'); await page.getByRole('button',{name:'连接',exact:true}).click();
   await page.getByRole('alert').filter({hasText:'访问令牌错误'}).waitFor(); assert.equal(new URL(page.url()).search,'');
   if(capture)await page.screenshot({animations:'disabled',path:join(output,`${name}-connect-390.png`)});

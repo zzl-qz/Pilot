@@ -27,7 +27,7 @@ test('ref 身份校验拦住「属性被复制到别的元素」的误点', () =
 
 test('browser-sidecar 默认镜像分辨率与画质达到清晰可读标准', () => {
   assert.equal(DEFAULT_MIRROR_WIDTH, 1280);
-  assert.equal(DEFAULT_MIRROR_QUALITY, 72);
+  assert.equal(DEFAULT_MIRROR_QUALITY, 78);
 });
 
 test('computeHistoryFlags 正确计算前进/后退可用性并忽略初始 about:blank', () => {

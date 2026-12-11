@@ -268,7 +268,7 @@ browser = await chromium.launch(browserOptions({ headless: true }));
 
   const env = {...process.env, PILOT_URL:url, PILOT_BROWSER_HOME:join(output,'browser')};
   delete env.ELECTRON_RUN_AS_NODE; delete env.PILOT_DESKTOP_SMOKE;
-  desktop = await _electron.launch({executablePath:prepareDevelopmentHost(),args:[desktopRoot,`--user-data-dir=${join(output,'profile')}`],env});
+  desktop = await _electron.launch({executablePath:await prepareDevelopmentHost(),args:[desktopRoot,`--user-data-dir=${join(output,'profile')}`],env});
   const shell = await desktop.firstWindow(); await routes(shell);
   await desktop.evaluate(async ({clipboard, ClipboardItem}) => {
     globalThis.savedClipboard = await Promise.all((await clipboard.read()).map(async item =>
