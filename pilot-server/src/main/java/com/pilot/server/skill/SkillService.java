@@ -14,6 +14,7 @@ import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
+import com.pilot.core.plugin.PluginBundle;
 import com.pilot.core.prompt.PromptLibrary;
 import com.pilot.core.skill.Skill;
 import com.pilot.core.skill.SkillCatalog;
@@ -23,6 +24,7 @@ import com.pilot.core.util.FileTrees;
 import com.pilot.kit.util.Checks;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.config.SkillProperties;
+import com.pilot.server.plugin.PluginBundleService;
 import com.pilot.server.store.PilotDataDir;
 
 /**
@@ -42,6 +44,7 @@ public class SkillService {
     private final AgentProperties agentProperties;
     private final PilotDataDir dataDir;
     private final SkillPreferencesStore preferences;
+    private PluginBundleService pluginBundles;
 
     @Autowired
     public SkillService(SkillProperties properties, AgentProperties agentProperties, PilotDataDir dataDir,
@@ -54,6 +57,12 @@ public class SkillService {
 
     public SkillService(SkillProperties properties, AgentProperties agentProperties, PilotDataDir dataDir) {
         this(properties, agentProperties, dataDir, new SkillPreferencesStore(dataDir));
+    }
+
+    /** 可选挂载插件包服务：已启用插件包的 {@code skills/} 自动并入技能扫描。 */
+    @Autowired(required = false)
+    public void setPluginBundles(PluginBundleService pluginBundles) {
+        this.pluginBundles = pluginBundles;
     }
 
     /** 技能体系总开关（安装器同样受它约束）。 */
@@ -88,6 +97,15 @@ public class SkillService {
             roots.add(new SkillCatalog.Root(projectDir, SkillSource.PROJECT));
         }
         roots.add(new SkillCatalog.Root(userRootOf(), SkillSource.USER));
+        if (pluginBundles != null) {
+            for (PluginBundle bundle : pluginBundles.activeBundles(workspace)) {
+                SkillSource source =
+                    PluginBundle.SCOPE_WORKSPACE.equals(bundle.scope()) ? SkillSource.PROJECT : SkillSource.USER;
+                for (Path dir : bundle.components().skillDirs()) {
+                    roots.add(new SkillCatalog.Root(dir, source));
+                }
+            }
+        }
         return SkillCatalog.scan(roots, Boolean.TRUE.equals(properties.builtin()));
     }
 

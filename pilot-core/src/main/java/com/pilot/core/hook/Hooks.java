@@ -6,11 +6,14 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 import com.pilot.core.contract.Contracts;
+import com.pilot.core.plugin.PluginBundleRegistry;
 import com.pilot.core.util.Sha256;
 import com.pilot.kit.util.Copies;
 import com.pilot.kit.wire.Jsons;
@@ -150,6 +153,11 @@ public final class Hooks {
     }
 
     public static Hooks load(Path workspace, Path userHome) {
+        return load(workspace, userHome, List.of());
+    }
+
+    /** 读取用户级、工作区级、活跃插件包与附加钩子配置并合并；任何读取或格式问题不阻断运行。 */
+    public static Hooks load(Path workspace, Path userHome, List<Path> extraHookFiles) {
         Map<Event, List<Command>> merged = new LinkedHashMap<>();
         List<Skipped> skipped = new ArrayList<>();
         merge(merged, userHome.resolve(".pilot").resolve("settings.json"), workspace, false, skipped);
@@ -157,6 +165,19 @@ public final class Hooks {
         if (workspace != null) {
             merge(merged, workspace.resolve(".pilot").resolve("settings.json"), workspace, true, skipped);
             merge(merged, workspace.resolve(".pilot").resolve("settings.local.json"), workspace, true, skipped);
+        }
+        Set<Path> bundleHooks = new LinkedHashSet<>();
+        Path userPlugins = userHome == null ? null : userHome.resolve(".pilot").resolve("plugins");
+        bundleHooks.addAll(PluginBundleRegistry.forWorkspace(userPlugins, workspace).activeHookFiles());
+        if (extraHookFiles != null) {
+            for (Path extra : extraHookFiles) {
+                if (extra != null) {
+                    bundleHooks.add(extra.toAbsolutePath().normalize());
+                }
+            }
+        }
+        for (Path hookFile : bundleHooks) {
+            merge(merged, hookFile, workspace, false, skipped);
         }
         return merged.isEmpty() && skipped.isEmpty() ? none() : new Hooks(merged, skipped);
     }
@@ -174,7 +195,8 @@ public final class Hooks {
             return;
         }
         Object hooks = root == null ? null : root.get("hooks");
-        if (!(hooks instanceof Map<?, ?> groups)) {
+        Map<?, ?> groups = hooks instanceof Map<?, ?> nested ? nested : root;
+        if (groups == null || groups.isEmpty()) {
             return;
         }
         for (Map.Entry<?, ?> entry : groups.entrySet()) {

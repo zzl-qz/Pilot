@@ -25,6 +25,7 @@ import com.pilot.core.tool.plugin.ExternalPluginTool;
 import com.pilot.kit.ext.PluginHost;
 import com.pilot.kit.ext.PluginManifest;
 import com.pilot.kit.ext.PluginToolSpec;
+import com.pilot.server.plugin.PluginBundleService;
 import com.pilot.server.store.PilotDataDir;
 
 import tools.jackson.databind.ObjectMapper;
@@ -60,7 +61,9 @@ public final class ExternalPluginService implements AutoCloseable {
     private final Path globalPluginsDir;
     private final PluginHost host;
     private final Map<String, String> loadErrors = new ConcurrentHashMap<>();
+    private final Set<Path> discoveredBundleToolDirs = ConcurrentHashMap.newKeySet();
     private volatile boolean globalDiscovered;
+    private PluginBundleService pluginBundles;
 
     @Autowired
     public ExternalPluginService(PilotDataDir dataDir, ObjectMapper mapper,
@@ -71,6 +74,12 @@ public final class ExternalPluginService implements AutoCloseable {
     public ExternalPluginService(Path globalPluginsDir, ObjectMapper mapper, Set<String> allowedPermissions) {
         this.globalPluginsDir = Objects.requireNonNull(globalPluginsDir, "globalPluginsDir must not be null");
         this.host = ExternalPluginTool.createHost(mapper, allowedPermissions);
+    }
+
+    /** 可选挂载插件包服务：已启用插件包的 {@code tools/} 目录会在工作区工具装配时自动发现。 */
+    @Autowired(required = false)
+    public void setPluginBundles(PluginBundleService pluginBundles) {
+        this.pluginBundles = pluginBundles;
     }
 
     private static Set<String> parsePermissions(String raw) {
@@ -99,19 +108,23 @@ public final class ExternalPluginService implements AutoCloseable {
             List<Path> manifests = entries.filter(Files::isDirectory).map(dir -> dir.resolve("manifest.json"))
                 .filter(Files::isRegularFile).sorted().toList();
             for (Path manifest : manifests) {
-                try {
-                    PluginHost.LoadedPlugin loaded = host.loadFromManifest(manifest, manifest.getParent());
-                    loadErrors.remove(loaded.manifest().id());
-                    log.info("已加载外部插件 {}@{}（{} 个工具）", loaded.manifest().id(), loaded.manifest().version(),
-                        loaded.tools().size());
-                } catch (IOException | RuntimeException e) {
-                    String key = manifest.getParent().getFileName().toString();
-                    loadErrors.put(key, e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
-                    log.warn("加载外部插件失败（{}）：{}", manifest, e.getMessage());
-                }
+                loadManifestEntry(manifest, manifest.getParent(), "外部插件");
             }
         } catch (IOException e) {
             log.warn("扫描插件目录失败（{}）：{}", rootDir, e.getMessage());
+        }
+    }
+
+    private void loadManifestEntry(Path manifest, Path workdir, String label) {
+        try {
+            PluginHost.LoadedPlugin loaded = host.loadFromManifest(manifest, workdir);
+            loadErrors.remove(loaded.manifest().id());
+            log.info("已加载{}{}@{}（{} 个工具）", label, loaded.manifest().id(), loaded.manifest().version(),
+                loaded.tools().size());
+        } catch (IOException | RuntimeException e) {
+            String key = workdir.getFileName().toString();
+            loadErrors.put(key, e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+            log.warn("加载{}失败（{}）：{}", label, manifest, e.getMessage());
         }
     }
 
@@ -134,9 +147,30 @@ public final class ExternalPluginService implements AutoCloseable {
         return host.unload(pluginId.strip());
     }
 
+    /** 发现并加载来自已启用插件包的外部工具目录（每个目录直接包含 {@code manifest.json}）。 */
+    public synchronized void discoverToolDirs(List<Path> toolDirs) {
+        if (toolDirs == null || toolDirs.isEmpty()) {
+            return;
+        }
+        for (Path dir : toolDirs) {
+            if (dir == null) {
+                continue;
+            }
+            Path normalized = dir.toAbsolutePath().normalize();
+            Path manifest = normalized.resolve("manifest.json");
+            if (!Files.isRegularFile(manifest) || !discoveredBundleToolDirs.add(normalized)) {
+                continue;
+            }
+            loadManifestEntry(manifest, normalized, "插件包外部工具 ");
+        }
+    }
+
     /** 导出当前存活外部插件的全部工具，供会话工具注册表按需启用。 */
     public List<Tool> toolsForWorkspace(Path workspace) {
         discoverGlobalOnce();
+        if (pluginBundles != null) {
+            discoverToolDirs(pluginBundles.activeToolDirs(workspace));
+        }
         return ExternalPluginTool.toolsOf(host);
     }
 

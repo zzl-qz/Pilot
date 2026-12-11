@@ -19,6 +19,7 @@ import java.util.regex.Pattern;
 
 import com.pilot.core.memory.MemoryStore;
 import com.pilot.core.permission.PermissionRules;
+import com.pilot.core.plugin.PluginBundleRegistry;
 import com.pilot.core.prompt.PromptLibrary;
 import com.pilot.server.workspace.ProjectRulesFile;
 
@@ -43,6 +44,10 @@ final class ProjectRuleLoader {
     }
 
     static String load(Path workspace, PromptLibrary prompts) {
+        return load(workspace, prompts, List.of());
+    }
+
+    static String load(Path workspace, PromptLibrary prompts, List<Path> extraRuleFiles) {
         if (workspace == null) {
             return "";
         }
@@ -66,41 +71,38 @@ final class ProjectRuleLoader {
             }
             base = prompts.render("system/project-rules", Map.of("source", file.toString(), "rules", text)).strip();
         }
-        return join(base, scoped(normalizedWorkspace, List.of(), prompts, false));
+        return join(base, scoped(normalizedWorkspace, List.of(), prompts, false, extraRuleFiles));
     }
 
     /** 有 globs 的规则及触及路径对应的 Monorepo 子目录 AGENTS.md 只在本次碰到匹配路径时返回。无 globs 的规则由 {@link #load} 放入基础约定。 */
     static String scoped(Path workspace, List<String> touched, PromptLibrary prompts) {
-        return scoped(workspace, touched, prompts, true);
+        return scoped(workspace, touched, prompts, true, List.of());
     }
 
-    private static String scoped(Path workspace, List<String> touched, PromptLibrary prompts, boolean matchedOnly) {
+    static String scoped(Path workspace, List<String> touched, PromptLibrary prompts, List<Path> extraRuleFiles) {
+        return scoped(workspace, touched, prompts, true, extraRuleFiles);
+    }
+
+    private static String scoped(Path workspace, List<String> touched, PromptLibrary prompts, boolean matchedOnly,
+        List<Path> extraRuleFiles) {
         if (workspace == null) {
             return "";
         }
         Path normalizedWorkspace = workspace.toAbsolutePath().normalize();
         StringBuilder out = new StringBuilder();
         int total = 0;
-        Path dir = normalizedWorkspace.resolve(".pilot").resolve("rules");
-        if (Files.isDirectory(dir)) {
-            try (var files = Files.list(dir)) {
-                for (Path file : files.filter(path -> path.getFileName().toString().endsWith(".md")).sorted()
-                    .toList()) {
-                    CachedRule rule = loadScopedRule(file);
-                    if (rule == null || rule.content().isEmpty()) {
-                        continue;
-                    }
-                    boolean matched = rule.globs().isEmpty() ? !matchedOnly : matches(rule.globs(), touched);
-                    if (!matched) {
-                        continue;
-                    }
-                    total = appendRuleBody(out, normalizedWorkspace, file, rule.content(), total);
-                    if (total >= 12_000) {
-                        break;
-                    }
-                }
-            } catch (IOException ignored) {
-                // 目录不可读时不阻断子目录 AGENTS.md 加载
+        for (Path file : collectRuleFiles(normalizedWorkspace, extraRuleFiles)) {
+            CachedRule rule = loadScopedRule(file);
+            if (rule == null || rule.content().isEmpty()) {
+                continue;
+            }
+            boolean matched = rule.globs().isEmpty() ? !matchedOnly : matches(rule.globs(), touched);
+            if (!matched) {
+                continue;
+            }
+            total = appendRuleBody(out, normalizedWorkspace, file, rule.content(), total);
+            if (total >= 12_000) {
+                break;
             }
         }
         if (matchedOnly && total < 12_000 && touched != null && !touched.isEmpty()) {
@@ -118,6 +120,30 @@ final class ProjectRuleLoader {
             }
         }
         return out.toString().strip();
+    }
+
+    private static List<Path> collectRuleFiles(Path normalizedWorkspace, List<Path> extraRuleFiles) {
+        LinkedHashSet<Path> candidates = new LinkedHashSet<>();
+        Path dir = normalizedWorkspace.resolve(".pilot").resolve("rules");
+        if (Files.isDirectory(dir)) {
+            try (var files = Files.list(dir)) {
+                files.filter(path -> path.getFileName().toString().endsWith(".md")).sorted()
+                    .map(path -> path.toAbsolutePath().normalize()).forEach(candidates::add);
+            } catch (IOException e) {
+                // 目录不可读时不阻断工作区插件规则与子目录 AGENTS.md 加载
+                return List.copyOf(candidates);
+            }
+        }
+        Path workspacePlugins = normalizedWorkspace.resolve(".pilot").resolve("plugins");
+        new PluginBundleRegistry(null, workspacePlugins).activeRuleFiles().forEach(candidates::add);
+        if (extraRuleFiles != null) {
+            for (Path extra : extraRuleFiles) {
+                if (extra != null && extra.getFileName().toString().endsWith(".md")) {
+                    candidates.add(extra.toAbsolutePath().normalize());
+                }
+            }
+        }
+        return List.copyOf(candidates);
     }
 
     private static int appendRuleBody(StringBuilder out, Path workspace, Path file, String rawContent, int total) {

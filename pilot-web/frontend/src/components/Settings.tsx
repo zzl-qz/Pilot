@@ -21,6 +21,7 @@ import { VoiceSettings } from "./model/VoiceSettingsSection.js";
 import { PermissionSettings } from "./settings/PermissionSettings.js";
 import { AlertSettings } from "./settings/AlertSettings.js";
 import { SkillsSettings } from "./settings/SkillsSettings.js";
+import { PluginsSettings } from "./settings/PluginsSettings.js";
 import { AgentProfilesSettings } from "./settings/AgentProfilesSettings.js";
 import { MemorySettings } from "./settings/MemorySettings.js";
 import { McpSettings } from "./settings/McpSettings.js";
@@ -73,6 +74,7 @@ export const SECTION_GROUPS: readonly SettingsGroup[] = [
     items: [
       { id: 'permission', label: '权限与模式', icon: 'shield', description: '一键切换工作模式组合，或按需微调权限档位、规则与安全隔离。', keywords: ['自动', '只读', '审批', '门禁', '放行', '规则', '收尾', '组合', '预设'], Content: PermissionSettings },
       { id: 'skills', label: '技能', icon: 'skill', description: '管理常驻技能、按需内置技能库与外部技能安装。', keywords: ['斜杠', '按需', '内置', '安装', '常驻', 'SKILL'], Content: SkillsSettings },
+      { id: 'plugins', label: '插件包', icon: 'plug', description: '统一安装、启停与卸载打包 skills / agents / rules / mcp / hooks 的插件目录包。', keywords: ['插件', 'plugin', 'bundle', '五件套', 'hooks', 'rules', '安装', '启停'], Content: PluginsSettings },
       { id: 'mcp', label: 'MCP', icon: 'plug', description: '管理 MCP 服务器与信任关系，接入外部工具。', keywords: ['服务器', '信任', 'stdio', 'HTTP', '外部工具', 'JSON'], Content: McpSettings },
       { id: 'browser', label: '浏览器', icon: 'globe', description: '配置本机 Chrome 远程调试（CDP）接入或内置 Chromium 浏览器。', keywords: ['Chrome', 'Chromium', 'CDP', '调试端口', '9222', '内置浏览器', '登录态', '接管'], Content: BrowserSettings },
       { id: 'ssh', label: 'SSH 主机', icon: 'code', description: '管理远程 Linux 开发机连接、测试连通性、执行远程命令与终端桥接。', keywords: ['SSH', 'Linux', '远程', '服务器', '私钥', '终端', '开发机'], Content: SshHostsSettings },
