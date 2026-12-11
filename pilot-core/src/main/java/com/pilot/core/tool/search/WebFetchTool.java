@@ -39,8 +39,6 @@ public final class WebFetchTool extends BoundTool.ParallelReadOnly<WebFetchTool.
 
     private static final int MAX_BYTES = 2 * 1024 * 1024;
     private static final int DEFAULT_MAX_CHARS = 20_000;
-    private static final int MIN_MAX_CHARS = 1_000;
-    private static final int MAX_MAX_CHARS = 40_000;
     private static final int MAX_REDIRECTS = 5;
     private static final int MIN_MAIN_BLOCK_CHARS = 200;
     /** 整个抓取流程（含全部重定向跳数）的总时限。 */

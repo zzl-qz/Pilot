@@ -281,8 +281,7 @@ export function formatFoldHint({ scroll = {}, offscreenInteractive = 0, scope = 
 
 /**
  * 浏览器内单次扫描收集三模态重锚定候选并支持按索引直接盖章 data-pilot-ref。
- * 作为纯自包含函数导出，既可直接传给 Playwright `evaluate(reanchorScanInPage, payload)`，
- * 也可通过 `REANCHOR_SCAN_SCRIPT` 在 Stealth CDP Isolated World 中执行。
+ * 作为纯自包含函数导出，可直接传给 Playwright `evaluate(reanchorScanInPage, payload)` 执行。
  */
 export function reanchorScanInPage(payload) {
   const INTERACTIVE = 'a[href],button,input,select,textarea,[role="button"],[role="link"],[role="textbox"],[role="searchbox"],[role="combobox"],[role="checkbox"],[role="radio"],[role="switch"],[role="tab"],[role="menuitem"],[role="option"],[contenteditable="true"],[tabindex]:not([tabindex="-1"])';
@@ -377,5 +376,3 @@ export function reanchorScanInPage(payload) {
     })
   };
 }
-
-export const REANCHOR_SCAN_SCRIPT = `(${reanchorScanInPage.toString()})`;

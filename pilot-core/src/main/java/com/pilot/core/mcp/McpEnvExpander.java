@@ -1,9 +1,5 @@
 package com.pilot.core.mcp;
 
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -33,27 +29,5 @@ final class McpEnvExpander {
         }
         matcher.appendTail(out);
         return out.toString();
-    }
-
-    static List<String> expandList(List<String> values, Function<String, String> envLookup) {
-        if (values == null || values.isEmpty()) {
-            return List.of();
-        }
-        List<String> expanded = new ArrayList<>(values.size());
-        for (String item : values) {
-            expanded.add(expand(item, envLookup));
-        }
-        return List.copyOf(expanded);
-    }
-
-    static Map<String, String> expandMap(Map<String, String> values, Function<String, String> envLookup) {
-        if (values == null || values.isEmpty()) {
-            return Map.of();
-        }
-        Map<String, String> expanded = new LinkedHashMap<>(values.size());
-        for (Map.Entry<String, String> entry : values.entrySet()) {
-            expanded.put(entry.getKey(), expand(entry.getValue(), envLookup));
-        }
-        return Map.copyOf(expanded);
     }
 }

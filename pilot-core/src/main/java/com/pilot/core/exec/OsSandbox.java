@@ -573,15 +573,6 @@ public final class OsSandbox {
         return List.copyOf(result);
     }
 
-    private static boolean hasAncestor(Path candidate, List<Path> ancestors) {
-        for (Path dir : ancestors) {
-            if (candidate.startsWith(dir)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     private static boolean overlapsWritable(Path candidate, List<Path> workspaceRoots) {
         for (Path root : workspaceRoots) {
             if (root.startsWith(candidate) || candidate.startsWith(root)) {

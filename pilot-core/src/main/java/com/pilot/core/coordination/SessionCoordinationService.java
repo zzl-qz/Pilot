@@ -618,12 +618,6 @@ public final class SessionCoordinationService {
             .withProject(claim.projectId()).withDetail("claimId", claim.id()).withDetail("reason", reason);
     }
 
-    private WorkspaceEventDraft claimEvent(CoordinationClaim claim) {
-        return WorkspaceEventDraft
-            .of(WorkspaceEventType.FILE_CLAIMED, claim.sessionId(), claim.path(), "占用 " + claim.path())
-            .withProject(claim.projectId()).withDetail("claimId", claim.id());
-    }
-
     private WorkspaceEventDraft handoffEvent(CoordinationHandoff handoff, String decision, Session actor) {
         String sessionId = actor == null ? handoff.toSessionId() : actor.id();
         return WorkspaceEventDraft

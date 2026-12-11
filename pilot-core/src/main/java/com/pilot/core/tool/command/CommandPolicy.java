@@ -7,7 +7,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.stream.Stream;
 
 import com.pilot.core.exec.OsSandbox;
 import com.pilot.core.workspace.PathValidator;
@@ -97,15 +96,6 @@ final class CommandPolicy {
             }
         }
         return lower;
-    }
-
-    static boolean knownExecutable(String executable) {
-        String leaf = leaf(executable);
-        return INSPECTION.contains(leaf) || FILE_MUTATORS.contains(leaf) || DEVELOPMENT.contains(leaf);
-    }
-
-    static List<String> allExecutables() {
-        return Stream.of(INSPECTION, FILE_MUTATORS, DEVELOPMENT).flatMap(Set::stream).sorted().toList();
     }
 
     /** 隔离容器子任务中禁止的动作：发布包、全局安装。返回错误文本，允许时返回 null。 */

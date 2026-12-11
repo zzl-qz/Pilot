@@ -78,11 +78,6 @@ async function cachedLookup(host) {
   return pending;
 }
 
-export function clearDnsCache() {
-  dnsCache.clear();
-  dnsInflight.clear();
-}
-
 const INTRANET_HOST_SUFFIXES = ['.localhost', '.local', '.internal', '.lan', '.home', '.arpa', '.localdomain'];
 
 /** Clash / Mihomo / Surge / Sing-Box 等透明代理 TUN Fake-IP 网段（RFC 2544 198.18.0.0/15）。 */

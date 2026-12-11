@@ -49,14 +49,6 @@ final class EditableText {
     private EditableText() {
     }
 
-    static String readForReplacement(Path file, String displayPath) throws IOException {
-        return readDecodedForReplacement(file, displayPath).text();
-    }
-
-    static String readForPatch(Path file, String displayPath) throws IOException {
-        return readDecodedForPatch(file, displayPath).text();
-    }
-
     static DecodedText readDecodedForReplacement(Path file, String displayPath) throws IOException {
         return readDecoded(file, "，无法整份替换。", "二进制文件，无法编辑: " + displayPath);
     }
