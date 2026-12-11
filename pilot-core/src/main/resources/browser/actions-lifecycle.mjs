@@ -38,6 +38,7 @@ export function createLifecycleHandlers(ctx) {
   const reportTabs = (...a) => ctx.reportTabs(...a);
   const scheduleMirrorRefresh = (...a) => ctx.scheduleMirrorRefresh(...a);
   const settle = (...a) => ctx.settle(...a);
+  const shouldRenderPageOverlay = (...a) => ctx.shouldRenderPageOverlay(...a);
   const smartGoto = (...a) => ctx.smartGoto(...a);
   const stealthSessionOf = (...a) => ctx.stealthSessionOf(...a);
   const stopScreencast = (...a) => ctx.stopScreencast(...a);
@@ -494,6 +495,9 @@ export function createLifecycleHandlers(ctx) {
     await removeControlOverlay(current.page);
     await notifyDesktopControl(current);
     emitControlState(current);
+    if (current.mirror && current.capture !== false) {
+      await publishSnapshot(current);
+    }
     return { text: '已清理控制指示覆盖层' };
   },
 
@@ -509,11 +513,17 @@ export function createLifecycleHandlers(ctx) {
     }
     await notifyDesktopControl(current);
     emitControlState(current);
+    if (!current.agentControlled && current.mirror && current.capture !== false) {
+      await publishSnapshot(current);
+    }
     return { text: current.agentControlled ? `已开启控制锁定：${current.controlStatus}` : '已释放控制锁定' };
   },
 
   async 'stop-control'(args, current) {
     await triggerControlStop(current, args.source || 'ui');
+    if (current.mirror && current.capture !== false) {
+      await publishSnapshot(current);
+    }
     return { text: '已停止智能体控制' };
   },
 
@@ -538,11 +548,21 @@ export function createLifecycleHandlers(ctx) {
     current.mirror = true;
     current.capture = args.capture !== false;
     if (current.capture) {
+      // 无头镜像接管渲染后立刻清掉先前可能已挂载的页内 DOM 覆层，避免首帧及后续录像出现双层重影。
+      if (!shouldRenderPageOverlay(current) && current.page && !current.page.isClosed()) {
+        await removeControlOverlay(current.page);
+      }
       await ensureScreencast(current);
       await publishSnapshot(current);
     } else {
       clearMirrorRefresh(current);
       await stopScreencast(current);
+      if (current.agentControlled && current.page && !current.page.isClosed()) {
+        await syncControlOverlay(current, current.page);
+      }
+    }
+    if (current.agentControlled) {
+      emitControlState(current);
     }
     await reportNavigation(current, current.page && !current.page.isClosed() ? current.page.url() : '');
     await reportTabs(current);
@@ -553,6 +573,10 @@ export function createLifecycleHandlers(ctx) {
     current.mirror = false;
     clearMirrorRefresh(current);
     await stopScreencast(current);
+    if (current.agentControlled && current.page && !current.page.isClosed()) {
+      await syncControlOverlay(current, current.page);
+      emitControlState(current);
+    }
     return { text: '镜像已停止' };
   },
 

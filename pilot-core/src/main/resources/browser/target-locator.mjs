@@ -6,6 +6,8 @@ import { pickDeterministicReanchor, reanchorScanInPage } from './trimodal-anchor
 
 export function createTargetLocator(ctx) {
   const send = (...a) => ctx.send(...a);
+  const emitControlState = (...a) => ctx.emitControlState?.(...a);
+  const shouldRenderPageOverlay = (...a) => (typeof ctx.shouldRenderPageOverlay === 'function' ? ctx.shouldRenderPageOverlay(...a) : true);
   const pageOf = (...a) => ctx.pageOf(...a);
   const showAgentAction = (...a) => ctx.showAgentAction(...a);
   const syncControlOverlay = (...a) => ctx.syncControlOverlay(...a);
@@ -14,6 +16,11 @@ export function createTargetLocator(ctx) {
 
   async function emitActionEvent(session, page, { kind, status, x, y, box, ref, viewport }) {
     const vp = viewport || page?.viewportSize() || DEFAULT_VIEWPORT;
+    const pageOverlay = shouldRenderPageOverlay(session);
+    if (session.agentControlled && status && session.controlStatus !== status) {
+      session.controlStatus = status;
+      emitControlState(session);
+    }
     recordActionMarker(session, { kind, status, url: page?.url() || '', ref, x, y, box });
     if (session.recording && !session.cdp) await captureRecordingFrame(session, kind);
     send({
@@ -23,6 +30,7 @@ export function createTargetLocator(ctx) {
       viewportWidth: vp.width,
       viewportHeight: vp.height,
       backendMode: sessionBackendMode(session),
+      pageOverlay,
       ref,
       ts: Date.now()
     });

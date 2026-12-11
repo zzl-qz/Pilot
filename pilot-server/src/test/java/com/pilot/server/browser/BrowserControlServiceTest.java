@@ -436,7 +436,7 @@ class BrowserControlServiceTest {
     }
 
     @Test
-    void defaultMirrorConfigUses1280WidthAnd72Quality(@TempDir Path temp) {
+    void defaultMirrorConfigUses1280WidthAnd78Quality(@TempDir Path temp) {
         new ApplicationContextRunner().withInitializer(new ConfigDataApplicationContextInitializer())
             .withBean(PilotDataDir.class, () -> new PilotDataDir(temp.toString()))
             .withBean(ObjectMapper.class, ObjectMapper::new).withBean(RuntimeMirrors.class, RuntimeMirrors::defaults)
@@ -461,7 +461,7 @@ class BrowserControlServiceTest {
                 ArgumentCaptor<Integer> quality = ArgumentCaptor.forClass(Integer.class);
                 verify(mockRt, timeout(2000)).mirrorControl(eq("s1"), eq(true), width.capture(), quality.capture());
                 Assertions.assertEquals(1280, width.getValue());
-                Assertions.assertEquals(72, quality.getValue());
+                Assertions.assertEquals(78, quality.getValue());
                 defaultService.shutdown();
             });
     }

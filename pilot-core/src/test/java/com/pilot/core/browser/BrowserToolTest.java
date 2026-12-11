@@ -550,7 +550,7 @@ class BrowserToolTest {
 
         assertEquals("ok", backend.execute("s1", Map.of("op", "snapshot"), Duration.ofSeconds(1)).text());
         assertTrue(backend.controlActive);
-        assertEquals("输入 e2", backend.controlStatus);
+        assertEquals("输入文本", backend.controlStatus);
 
         assertTrue(browser.execute(Map.of("action", "scroll", "direction", "diagonal")).startsWith("ERROR:"));
         assertTrue(browser.execute(Map.of("action", "wait", "state", "invalid")).startsWith("ERROR:"));

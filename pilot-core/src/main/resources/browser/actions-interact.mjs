@@ -13,6 +13,7 @@ export function createInteractHandlers(ctx) {
   const fillOnLocator = (...a) => ctx.fillOnLocator(...a);
   const frameScopeFor = (...a) => ctx.frameScopeFor(...a);
   const headlessMode = (...a) => ctx.headlessMode(...a);
+  const moveOverlayCursor = (...a) => ctx.moveOverlayCursor?.(...a);
   const pageOf = (...a) => ctx.pageOf(...a);
   const prepareCoordinates = (...a) => ctx.prepareCoordinates(...a);
   const prepareTarget = (...a) => ctx.prepareTarget(...a);
@@ -22,9 +23,20 @@ export function createInteractHandlers(ctx) {
   const selectOnLocator = (...a) => ctx.selectOnLocator(...a);
   const setCheckedState = (...a) => ctx.setCheckedState(...a);
   const settle = (...a) => ctx.settle(...a);
+  const shouldRenderPageOverlay = (...a) => (typeof ctx.shouldRenderPageOverlay === 'function' ? ctx.shouldRenderPageOverlay(...a) : true);
   const stopIfPageGone = (...a) => ctx.stopIfPageGone(...a);
   const syncControlOverlay = (...a) => ctx.syncControlOverlay(...a);
   const toggleOnLocator = (...a) => ctx.toggleOnLocator(...a);
+
+  function smoothPointerOptions(current, page) {
+    if (current?.agentControlled && shouldRenderPageOverlay(current)) {
+      return {
+        stepDelayMs: 5,
+        onStep: (pt) => moveOverlayCursor(current, page, pt.x, pt.y)
+      };
+    }
+    return { stepDelayMs: 4 };
+  }
 
   return {
   async mouse(args, current) {
@@ -91,7 +103,7 @@ export function createInteractHandlers(ctx) {
       if (clickCount === 2) kind = 'dblclick';
       else if (button === 'right') kind = 'right_click';
       const { page, x, y, hitSummary } = await prepareCoordinates(current, args.x, args.y, kind);
-      await movePointerSmoothly(page, x, y, current, { stepDelayMs: 2 }).catch(() => {});
+      await movePointerSmoothly(page, x, y, current, smoothPointerOptions(current, page)).catch(() => {});
       await stopIfPageGone(page, () => page.mouse.click(x, y, { button, clickCount }), current);
       await settle(page, current);
       const diagAfter = sessionDiagnostics(current);
@@ -104,7 +116,7 @@ export function createInteractHandlers(ctx) {
     }
     const { locator, page, hitPosition, recovered, reanchor, x, y } = await prepareTarget(current, args, 'click', { requireHitTest: true });
     if (Number.isFinite(x) && Number.isFinite(y)) {
-      await movePointerSmoothly(page, x, y, current, { stepDelayMs: 2 }).catch(() => {});
+      await movePointerSmoothly(page, x, y, current, smoothPointerOptions(current, page)).catch(() => {});
     }
     const clickOpts = { timeout: ACTION_TIMEOUT_MS, button, clickCount };
     if (hitPosition) clickOpts.position = hitPosition;
@@ -152,10 +164,14 @@ export function createInteractHandlers(ctx) {
     const hasLocatorArg = Boolean(args.ref || args.selector || args.targetText || args.role);
     if (!hasLocatorArg && Number.isFinite(Number(args.x)) && Number.isFinite(Number(args.y))) {
       const { page, x, y, hitSummary } = await prepareCoordinates(current, args.x, args.y, 'hover');
+      await movePointerSmoothly(page, x, y, current, smoothPointerOptions(current, page)).catch(() => {});
       await stopIfPageGone(page, () => page.mouse.move(x, y), current);
       return { text: `已按坐标悬停 (${x}, ${y})${hitSummary ? `（命中 ${hitSummary}）` : ''}\n${await describePage(current)}` };
     }
-    const { locator, page, hitPosition, recovered } = await prepareTarget(current, args, 'hover', { requireHitTest: true });
+    const { locator, page, hitPosition, recovered, x, y } = await prepareTarget(current, args, 'hover', { requireHitTest: true });
+    if (Number.isFinite(x) && Number.isFinite(y)) {
+      await movePointerSmoothly(page, x, y, current, smoothPointerOptions(current, page)).catch(() => {});
+    }
     const hoverOpts = { timeout: ACTION_TIMEOUT_MS };
     if (hitPosition) hoverOpts.position = hitPosition;
     try {
@@ -421,18 +437,57 @@ export function createInteractHandlers(ctx) {
       return { text: `已在 (${x}, ${y}) 处向 ${dir} 滚动 ${step}px\n${await describePage(current)}` };
     }
 
-    const pos = await page.evaluate(({ dx: deltaX, dy: deltaY }) => {
-      window.scrollBy({ left: deltaX, top: deltaY, behavior: 'instant' });
-      return {
-        scrollX: Math.round(window.scrollX),
-        scrollY: Math.round(window.scrollY),
-        maxY: Math.max(0, Math.round(document.documentElement.scrollHeight - window.innerHeight))
-      };
-    }, { dx, dy });
+    const smoothSteps = Math.max(1, Math.min(6, Math.round(Math.max(Math.abs(dx), Math.abs(dy)) / 90)));
+    let pos = null;
+    if (smoothSteps <= 1) {
+      pos = await page.evaluate(({ dx: deltaX, dy: deltaY }) => {
+        window.scrollBy({ left: deltaX, top: deltaY, behavior: 'instant' });
+        return {
+          scrollX: Math.round(window.scrollX),
+          scrollY: Math.round(window.scrollY),
+          maxY: Math.max(0, Math.round(document.documentElement.scrollHeight - window.innerHeight))
+        };
+      }, { dx, dy });
+    } else {
+      let movedX = 0;
+      let movedY = 0;
+      for (let i = 1; i <= smoothSteps; i += 1) {
+        if (current.controlAborted || page.isClosed()) break;
+        const t = i / smoothSteps;
+        // easeOutCubic：起滚灵敏、收尾柔和，避免录像与镜像画面瞬跳
+        const eased = 1 - Math.pow(1 - t, 3);
+        const targetX = i === smoothSteps ? dx : Math.round(dx * eased);
+        const targetY = i === smoothSteps ? dy : Math.round(dy * eased);
+        const stepX = targetX - movedX;
+        const stepY = targetY - movedY;
+        movedX = targetX;
+        movedY = targetY;
+        pos = await page.evaluate(({ dx: sx, dy: sy }) => {
+          window.scrollBy({ left: sx, top: sy, behavior: 'instant' });
+          return {
+            scrollX: Math.round(window.scrollX),
+            scrollY: Math.round(window.scrollY),
+            maxY: Math.max(0, Math.round(document.documentElement.scrollHeight - window.innerHeight))
+          };
+        }, { dx: stepX, dy: stepY });
+        if (i < smoothSteps) {
+          await new Promise((r) => setTimeout(r, 28));
+        }
+      }
+      if (!pos) {
+        pos = await page.evaluate(() => ({
+          scrollX: Math.round(window.scrollX),
+          scrollY: Math.round(window.scrollY),
+          maxY: Math.max(0, Math.round(document.documentElement.scrollHeight - window.innerHeight))
+        }));
+      }
+    }
     if (current.agentControlled) {
       const cx = Math.round(vp.width / 2);
       const cy = Math.round(vp.height / 2);
-      const scrollStatus = `向 ${dir} 滚动（${pos.scrollY}/${pos.maxY}）`;
+      const dirLabels = { up: '向上', left: '向左', right: '向右' };
+      const dirText = dirLabels[dir] || '向下';
+      const scrollStatus = `${dirText}滚动（${pos.scrollY}/${pos.maxY}）`;
       await syncControlOverlay(current, page, { x: cx, y: cy, box: null, status: scrollStatus, pulse: false });
       await emitActionEvent(current, page, { kind: 'scroll', status: scrollStatus, x: cx, y: cy, box: null, ref: '', viewport: vp });
     }

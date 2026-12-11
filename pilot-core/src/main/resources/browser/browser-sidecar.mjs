@@ -31,7 +31,7 @@ import {
   cleanPageTitle, computeHistoryFlags, computeSnapshotDiff, controlStatusLabel,
   frameMatchesViewport, isTopLevelNavigationRequest, jpegSize, normalizePointerCommand,
   recordBlockedOrigin, recordFallbackHistory, refFingerprintDrifted, registerLocalTab,
-  scopedDiagnosticEntries, sessionBackendMode, sessionDiagnostics, syncExternalTabs
+  scopedDiagnosticEntries, sessionBackendMode, sessionDiagnostics, shouldRenderPageOverlay, syncExternalTabs
 } from './sidecar-helpers.mjs';
 import { createBrowserLauncher } from './browser-launcher.mjs';
 import { createSessionPageTools } from './session-page.mjs';
@@ -80,6 +80,7 @@ function emitMirrorFrame(session, frame, w, h, url, ts = Date.now()) {
     frame, w, h, width: w, height: h,
     url: sanitizeDiagnosticUrl(url),
     backendMode: sessionBackendMode(session),
+    pageOverlay: shouldRenderPageOverlay(session, launcher.headlessMode()),
     ts
   });
 }
@@ -91,6 +92,7 @@ function emitControlState(session, event = 'control-state', extra = {}) {
     agentControlled: Boolean(session.agentControlled),
     controlStatus: String(session.controlStatus || ''),
     backendMode: sessionBackendMode(session),
+    pageOverlay: shouldRenderPageOverlay(session, launcher.headlessMode()),
     ...extra,
     ts: Date.now()
   });
@@ -100,6 +102,7 @@ const sidecarCtx = {
   ALLOW_LOCAL_CROSS_PORT, EXTERNAL_CDP, HOST_RULES, MAX_DOWNLOAD_BYTES, OAUTH_REDIRECT_HOSTS,
   SENSITIVE_RULES, managedBrowsers, mirrorCapture, mirrorRequested, require, sessions,
   emitControlState, emitMirrorFrame, recordBlockedOrigin, send,
+  shouldRenderPageOverlay: (s) => shouldRenderPageOverlay(s, launcher.headlessMode()),
   get handlers() { return handlers; }
 };
 
@@ -110,7 +113,9 @@ const { externalBlockedReason, getBrowser } = launcher;
 const overlay = createControlOverlay({
   readDesktop: launcher.readDesktop,
   desktopRequest: launcher.desktopRequest,
-  emitControlState
+  emitControlState,
+  shouldRenderPageOverlay: (s) => shouldRenderPageOverlay(s, launcher.headlessMode()),
+  scheduleMirrorRefresh: (...a) => sidecarCtx.scheduleMirrorRefresh?.(...a)
 });
 Object.assign(sidecarCtx, overlay);
 const { notifyDesktopControl, removeControlOverlay, syncControlOverlay } = overlay;
@@ -382,6 +387,7 @@ export {
   scopedDiagnosticEntries,
   sessionDiagnostics,
   settle,
+  shouldRenderPageOverlay,
   snapshotData,
   summarizeLayoutAudit,
   syncExternalTabs

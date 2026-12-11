@@ -52,10 +52,14 @@ export async function movePointerSmoothly(page, x1, y1, current = null, options 
   const pts = start && !options.instant
     ? computeMinimumJerkPath(start.x, start.y, x1, y1, options)
     : [{ x: Math.round(x1), y: Math.round(y1) }];
-  const stepDelayMs = Math.max(0, Math.min(12, Number(options.stepDelayMs) ?? 3));
+  const stepDelayMs = Math.max(0, Math.min(18, Number(options.stepDelayMs) ?? 4));
+  const onStep = typeof options.onStep === 'function' ? options.onStep : null;
   for (let i = 0; i < pts.length; i += 1) {
     if (current?.controlAborted || page.isClosed?.()) break;
     await page.mouse.move(pts[i].x, pts[i].y);
+    if (onStep && (i === 0 || i === pts.length - 1 || i % 2 === 0)) {
+      await onStep(pts[i]).catch(() => {});
+    }
     if (stepDelayMs > 0 && i < pts.length - 1) {
       await new Promise((r) => setTimeout(r, stepDelayMs));
     }

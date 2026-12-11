@@ -1,7 +1,7 @@
 // CDP 画面镜像截帧、视口自适配与 stdout 背压合并（从 browser-sidecar 拆出）。
 import { DEFAULT_VIEWPORT, frameMatchesViewport } from './sidecar-helpers.mjs';
 
-export const MIRROR_MIN_FRAME_MS = 50;
+export const MIRROR_MIN_FRAME_MS = 33;
 
 export function createMirrorController(ctx) {
   const appendRecordingFrameData = (...a) => ctx.appendRecordingFrameData(...a);
@@ -38,8 +38,11 @@ export function createMirrorController(ctx) {
         try {
           await cdp.send('Page.screencastFrameAck', { sessionId: frame.sessionId });
         } catch (ignored) { /* 会话已关 */ void ignored; }
-        if (!wanted() || session.cdp !== cdp) return;
+        if (!wanted() || session.cdp !== cdp || session.suppressMirrorCapture) return;
         const now = Date.now();
+        if (session.suppressMirrorUntil && now < session.suppressMirrorUntil) return;
+        const frameTsMs = Number(frame?.metadata?.timestamp) ? Number(frame.metadata.timestamp) * 1000 : 0;
+        if (frameTsMs > 1e12 && session.somClearedAt && frameTsMs < session.somClearedAt) return;
         if (now - session.lastFrameAt < MIRROR_MIN_FRAME_MS) return; // 限流：新帧稍后自然到来
         session.lastFrameAt = now;
         const vp = page.viewportSize();
@@ -100,7 +103,7 @@ export function createMirrorController(ctx) {
    * 旧尺寸的帧上（看着像「画面没变」）。这里补一帧，让尺寸立刻跟上。
    */
   async function publishSnapshot(session) {
-    if (!session || !session.mirror || session.capture === false || session.dead || session.publishingSnapshot) return;
+    if (!session || !session.mirror || session.capture === false || session.dead || session.publishingSnapshot || session.suppressMirrorCapture) return;
     const page = session.page;
     if (!page || page.isClosed()) return;
     session.publishingSnapshot = true;
@@ -111,7 +114,7 @@ export function createMirrorController(ctx) {
           : null)
         || DEFAULT_VIEWPORT;
       const shot = await page.screenshot({ type: 'jpeg', quality: session.mirrorQuality });
-      if (!session.mirror || session.capture === false || session.dead || session.page !== page) return;
+      if (!session.mirror || session.capture === false || session.dead || session.suppressMirrorCapture || session.page !== page) return;
       session.lastFrameAt = Date.now();
       emitMirrorFrame(session, shot.toString('base64'), viewport.width, viewport.height, page.url());
     } catch (ignored) { /* 下一帧 screencast 会补上 */ void ignored; } finally {

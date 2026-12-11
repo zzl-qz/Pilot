@@ -78,7 +78,7 @@ public class BrowserControlService implements BrowserEventListener {
     public BrowserControlService(BrowserRuntime runtime, ObjectMapper mapper,
         @Value("${pilot.browser.mirror.enabled:true}") boolean enabled,
         @Value("${pilot.browser.mirror.max-width:1280}") int maxWidth,
-        @Value("${pilot.browser.mirror.quality:72}") int quality) {
+        @Value("${pilot.browser.mirror.quality:78}") int quality) {
         this.runtime = runtime;
         this.mapper = mapper;
         this.enabled = enabled;

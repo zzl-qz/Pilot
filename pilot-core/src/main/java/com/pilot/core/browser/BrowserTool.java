@@ -849,56 +849,67 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
     }
 
     private static String controlLabel(String action, Map<String, Object> args) {
-        String target = ToolSupport.stringArg(args, "ref");
-        if (target == null) {
-            target = ToolSupport.stringArg(args, "selector");
-        }
-        if (target == null) {
-            target = ToolSupport.stringArg(args, "targetText");
-        }
-        if (target == null) {
-            target = ToolSupport.stringArg(args, "role");
-        }
-        String suffix = target == null ? "" : " " + target;
+        String target = humanControlTarget(args);
+        String suffix = target.isEmpty() ? "" : "：" + target;
         return switch (action) {
             case "navigate" -> "打开页面";
             case "new_tab" -> "新建标签";
             case "reload" -> "刷新页面";
-            case "back" -> "后退一页";
-            case "forward" -> "前进一页";
-            case "click", "dblclick", "right_click" -> "点击" + suffix;
-            case "hover" -> "查看" + suffix;
-            case "fill" -> "填写" + suffix;
+            case "back" -> "返回上一页";
+            case "forward" -> "前进下一页";
+            case "click", "dblclick", "right_click" -> target.isEmpty() ? "点击元素" : "点击" + suffix;
+            case "hover" -> target.isEmpty() ? "查看元素" : "查看" + suffix;
+            case "fill" -> target.isEmpty() ? "填写内容" : "填写" + suffix;
             case "fill_form" -> "批量填写表单";
-            case "type" -> "输入" + suffix;
+            case "type" -> target.isEmpty() ? "输入文本" : "输入" + suffix;
             case "press" -> {
                 String key = ToolSupport.stringArg(args, "key");
                 yield key == null ? "按键" : "按键 " + key;
             }
-            case "select" -> "选择" + suffix;
-            case "check" -> "勾选" + suffix;
-            case "uncheck" -> "取消勾选" + suffix;
-            case "scroll" -> {
-                String dir = ToolSupport.stringArg(args, "direction");
-                yield dir == null ? "滚动" + suffix : "滚动 " + dir;
-            }
-            case "drag" -> "拖拽" + suffix;
-            case "dialog" -> "预设弹窗";
+            case "select" -> target.isEmpty() ? "选择选项" : "选择" + suffix;
+            case "check" -> target.isEmpty() ? "勾选选项" : "勾选" + suffix;
+            case "uncheck" -> target.isEmpty() ? "取消勾选" : "取消勾选" + suffix;
+            case "scroll" -> scrollDirectionLabel(ToolSupport.stringArg(args, "direction"));
+            case "drag" -> target.isEmpty() ? "拖拽元素" : "拖拽" + suffix;
+            case "dialog" -> "处理弹窗";
             case "batch" -> "批量操作";
             case "script" -> "执行编排脚本";
-            case "paste" -> "粘贴内容" + suffix;
+            case "paste" -> target.isEmpty() ? "粘贴内容" : "粘贴" + suffix;
             case "cdp" -> "执行 CDP 指令";
             case "fetch" -> "执行页内请求";
             case "task_space" -> "管理任务空间";
             case "record" -> "操作录像";
-            case "upload" -> "上传文件" + suffix;
-            case "download" -> "下载文件" + suffix;
-            case "evaluate" -> "执行页面脚本";
+            case "upload" -> target.isEmpty() ? "上传文件" : "上传文件" + suffix;
+            case "download" -> target.isEmpty() ? "下载文件" : "下载文件" + suffix;
+            case "evaluate" -> "执行检查脚本";
             case "switch_tab" -> "切换标签";
             case "close_tab" -> "关闭标签";
             case "resize" -> "调整视口";
             case "emulate" -> "模拟设备/主题";
             default -> "正在执行 " + action;
+        };
+    }
+
+    private static String humanControlTarget(Map<String, Object> args) {
+        for (String key : List.of("label", "targetText", "role")) {
+            String value = ToolSupport.stringArg(args, key);
+            if (value != null && !value.isBlank() && !value.matches("(?i)^e\\d+$")) {
+                String compact = value.replaceAll("\\s+", " ").strip();
+                return compact.length() > 32 ? compact.substring(0, 32) : compact;
+            }
+        }
+        return "";
+    }
+
+    private static String scrollDirectionLabel(String direction) {
+        if (direction == null) {
+            return "向下滚动";
+        }
+        return switch (direction.trim().toLowerCase(Locale.ROOT)) {
+            case "up" -> "向上滚动";
+            case "left" -> "向左滚动";
+            case "right" -> "向右滚动";
+            default -> "向下滚动";
         };
     }
 }

@@ -29,7 +29,7 @@ const SENSITIVE_FIELD_SELECTOR = [
 const AGENT_OVERLAY_STYLE = '[data-pilot-agent-overlay] { visibility: hidden !important; }';
 const DEFAULT_VIEWPORT = Object.freeze({ width: 1280, height: 800 });
 const DEFAULT_MIRROR_WIDTH = 1280;
-const DEFAULT_MIRROR_QUALITY = 72;
+const DEFAULT_MIRROR_QUALITY = 78;
 const CAPTCHA_FRAME_URL_RE = /recaptcha|hcaptcha|challenges\.cloudflare\.com|turnstile|arkoselabs|funcaptcha|geetest|altcha/i;
 const CUSTOM_OPTION_SELECTOR = [
   '[role="option"]',
@@ -420,36 +420,56 @@ const CONTROL_ONLY_OPS = new Set([
   'mirror-start', 'mirror-stop', 'focus', 'clear-overlay', 'invalidate-refs', 'control-state', 'stop-control', 'stop'
 ]);
 
-function controlStatusLabel(op, request) {
-  const target = request.ref || request.selector || request.targetText || request.role
-    || (Number.isFinite(Number(request.x)) ? `(${request.x},${request.y})` : '');
-  const suffix = target ? ` ${String(target).slice(0, 32)}` : '';
+function humanTargetHint(request = {}) {
+  const candidates = [request.label, request.targetText, request.role];
+  for (const raw of candidates) {
+    const text = String(raw || '').replace(/\s+/g, ' ').trim();
+    if (text && !/^e\d+$/i.test(text)) return text.slice(0, 32);
+  }
+  if (Number.isFinite(Number(request.x)) && Number.isFinite(Number(request.y))) {
+    return `(${Math.round(Number(request.x))}, ${Math.round(Number(request.y))})`;
+  }
+  return '';
+}
+
+function scrollDirectionLabel(dir) {
+  switch (String(dir || 'down').toLowerCase()) {
+    case 'up': return '向上滚动';
+    case 'left': return '向左滚动';
+    case 'right': return '向右滚动';
+    default: return '向下滚动';
+  }
+}
+
+function controlStatusLabel(op, request = {}) {
+  const target = humanTargetHint(request);
+  const suffix = target ? `：${target}` : '';
   switch (op) {
     case 'navigate': return '打开页面';
     case 'new_tab': return '新建标签';
     case 'reload': return '刷新页面';
     case 'back': return '返回上一页';
     case 'forward': return '前进下一页';
-    case 'click': return `点击${suffix}`;
-    case 'hover': return `悬停${suffix}`;
-    case 'fill': return `填写${suffix}`;
+    case 'click': return target ? `点击${suffix}` : '点击元素';
+    case 'hover': return target ? `查看${suffix}` : '查看元素';
+    case 'fill': return target ? `填写${suffix}` : '填写内容';
     case 'fill_form': return `填写表单（${Array.isArray(request.fields) ? request.fields.length : 0} 项）`;
-    case 'type': return `输入${suffix}`;
+    case 'type': return target ? `输入${suffix}` : '输入文本';
     case 'press': return `按键 ${String(request.key || '')}`.trim();
-    case 'select': return `选择${suffix}`;
-    case 'check': return `勾选${suffix}`;
-    case 'uncheck': return `取消勾选${suffix}`;
-    case 'scroll': return `滚动 ${String(request.direction || '页面')}`;
-    case 'drag': return `拖拽${suffix}`;
-    case 'dialog': return '预设弹窗处理';
+    case 'select': return target ? `选择${suffix}` : '选择选项';
+    case 'check': return target ? `勾选${suffix}` : '勾选选项';
+    case 'uncheck': return target ? `取消勾选${suffix}` : '取消勾选';
+    case 'scroll': return scrollDirectionLabel(request.direction);
+    case 'drag': return target ? `拖拽${suffix}` : '拖拽元素';
+    case 'dialog': return '处理弹窗';
     case 'batch': return `批量执行 ${Array.isArray(request.steps) ? request.steps.length : 0} 步`;
     case 'script': return '执行编排脚本';
-    case 'paste': return `粘贴内容${suffix}`;
+    case 'paste': return target ? `粘贴${suffix}` : '粘贴内容';
     case 'cdp': return `执行 CDP ${String(request.method || '').slice(0, 32)}`.trim();
     case 'fetch': return '执行页内请求';
     case 'task_space': return `管理任务空间 (${String(request.mode || 'status')})`;
-    case 'upload': return `上传文件${suffix}`;
-    case 'download': return `下载文件${suffix}`;
+    case 'upload': return target ? `上传文件${suffix}` : '上传文件';
+    case 'download': return target ? `下载文件${suffix}` : '下载文件';
     case 'evaluate': return '执行检查脚本';
     case 'switch_tab': return '切换标签';
     case 'close_tab': return '关闭标签';
@@ -457,6 +477,21 @@ function controlStatusLabel(op, request) {
     case 'emulate': return `切换模拟环境${request.device ? ` ${String(request.device)}` : ''}`.trim();
     default: return '正在自动执行操作';
   }
+}
+
+/**
+ * 决定是否由 sidecar 在页面 DOM 内绘制受控覆层。
+ *
+ * <p>无头模式且前端实时镜像画布已接管渲染时（mirror=true & capture!=false），页内 DOM 覆层关闭，
+ * 改由前端矢量层以 60fps 原生清晰度绘制光晕、光标、波纹与可点击悬浮停止胶囊，彻底杜绝双重重影并保证录像帧纯净；
+ * 有头窗口、桌面原生标签、外部 Chrome CDP 或无镜像测试模式仍保留页内 DOM 覆层。
+ */
+function shouldRenderPageOverlay(session, headlessDefault = true) {
+  if (!session) return true;
+  if (session.desktop || session.external) return true;
+  const isHeadless = Boolean(session.browser?.__headless ?? headlessDefault);
+  if (isHeadless && session.mirror && session.capture !== false) return false;
+  return true;
 }
 
 function sessionBackendMode(session) {
@@ -478,5 +513,5 @@ export {
   itemsToMap, jpegSize, matchMockRoute, normalizePointerCommand, parseBooleanValue, pushLimited,
   readHeadBytes, recordBlockedOrigin, recordFallbackHistory, redirectChainOf, refFingerprintDrifted,
   registerLocalTab, safeRequestFrame, sameLoopbackPort, scopedDiagnosticEntries, sensitiveMessage,
-  sessionBackendMode, sessionDiagnostics, syncExternalTabs
+  sessionBackendMode, sessionDiagnostics, shouldRenderPageOverlay, syncExternalTabs
 };

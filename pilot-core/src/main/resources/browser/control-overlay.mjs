@@ -251,7 +251,13 @@ const TARGET_PROBE_FN = new Function('el', `
 `);
 
 
-export function createControlOverlay({ readDesktop, desktopRequest, emitControlState }) {
+export function createControlOverlay({
+  readDesktop,
+  desktopRequest,
+  emitControlState,
+  shouldRenderPageOverlay = () => true,
+  scheduleMirrorRefresh = () => {}
+}) {
   async function notifyDesktopControl(session) {
     if (!session || !session.desktop) return;
     const desktop = readDesktop();
@@ -281,6 +287,7 @@ export function createControlOverlay({ readDesktop, desktopRequest, emitControlS
     await removeControlOverlay(session.page);
     await notifyDesktopControl(session);
     emitControlState(session, 'control-stopped', { source });
+    scheduleMirrorRefresh(session, 0);
   }
 
   async function ensureStopBinding(session, page) {
@@ -309,15 +316,42 @@ export function createControlOverlay({ readDesktop, desktopRequest, emitControlS
     return pending;
   }
 
+  async function moveOverlayCursor(session, page, x, y) {
+    if (!session || !page || page.isClosed() || !session.agentControlled || !shouldRenderPageOverlay(session)) return;
+    await page.evaluate(({ cx, cy }) => {
+      const overlay = document.querySelector('[data-pilot-agent-overlay]');
+      if (!overlay) return;
+      const cursorEl = overlay.querySelector('[data-pilot-agent-cursor]');
+      if (!cursorEl) return;
+      cursorEl.style.display = 'block';
+      cursorEl.style.left = `${cx}px`;
+      cursorEl.style.top = `${cy}px`;
+      const tagEl = cursorEl.querySelector('[data-pilot-agent-cursor-tag]');
+      if (tagEl) {
+        const flipX = cx > innerWidth * 0.66;
+        const flipY = cy > innerHeight * 0.80;
+        tagEl.style.left = flipX ? 'auto' : '18px';
+        tagEl.style.right = flipX ? '14px' : 'auto';
+        tagEl.style.top = flipY ? 'auto' : '16px';
+        tagEl.style.bottom = flipY ? '18px' : 'auto';
+      }
+    }, { cx: Math.round(x), cy: Math.round(y) }).catch(() => {});
+  }
+
   async function syncControlOverlay(session, page, cursorInfo = null) {
     if (!session || !page || page.isClosed()) return;
     if (!session.agentControlled) {
       await removeControlOverlay(page);
       return;
     }
-    await ensureStopBinding(session, page);
     const status = String(cursorInfo?.status || session.controlStatus || '正在自动执行操作');
     session.controlStatus = status;
+    // 无头实时镜像由前端矢量层以 60fps 独立渲染光晕、光标与悬浮停止胶囊，不往页面 DOM 烘焙低清覆层。
+    if (!shouldRenderPageOverlay(session)) {
+      await removeControlOverlay(page);
+      return;
+    }
+    await ensureStopBinding(session, page);
     await page.evaluate(({ status: statusText, token, cursor }) => {
       const root = document.documentElement || document.body;
       if (!root) return;
@@ -328,68 +362,82 @@ export function createControlOverlay({ readDesktop, desktopRequest, emitControlS
         overlay.setAttribute('aria-hidden', 'true');
         overlay.style.cssText = [
           'position:fixed', 'inset:0', 'z-index:2147483647', 'pointer-events:none', 'user-select:none',
-          'box-shadow:inset 0 0 0 3px #3b82f6, inset 0 0 22px rgba(59,130,246,.34)'
+          'animation:pilotEdgeGlow 2.8s ease-in-out infinite'
         ].join(';');
 
         const styleEl = document.createElement('style');
         styleEl.textContent = [
-          '@keyframes pilotRipple{0%{transform:translate(-50%,-50%) scale(.35);opacity:.9}100%{transform:translate(-50%,-50%) scale(2.2);opacity:0}}',
-          '@keyframes pilotDotPulse{0%,100%{box-shadow:0 0 0 3px rgba(96,165,250,.28)}50%{box-shadow:0 0 0 6px rgba(96,165,250,.12)}}'
+          '@keyframes pilotEdgeGlow{0%,100%{box-shadow:inset 0 0 0 2px rgba(59,130,246,.72),inset 0 0 26px rgba(59,130,246,.22)}50%{box-shadow:inset 0 0 0 2.5px rgba(96,165,250,.92),inset 0 0 40px rgba(59,130,246,.34)}}',
+          '@keyframes pilotRipple{0%{transform:translate(-50%,-50%) scale(.32);opacity:.92}100%{transform:translate(-50%,-50%) scale(2.45);opacity:0}}',
+          '@keyframes pilotRippleInner{0%{transform:translate(-50%,-50%) scale(.2);opacity:.78}100%{transform:translate(-50%,-50%) scale(1.6);opacity:0}}',
+          '@keyframes pilotDotPulse{0%,100%{box-shadow:0 0 0 3px rgba(96,165,250,.32)}50%{box-shadow:0 0 0 7px rgba(96,165,250,.08)}}',
+          '@media (prefers-reduced-motion:reduce){[data-pilot-agent-overlay],[data-pilot-agent-overlay] *{animation:none!important;transition:none!important}}'
         ].join('');
 
         const boxEl = document.createElement('div');
         boxEl.dataset.pilotAgentTargetBox = 'true';
         boxEl.style.cssText = [
           'position:fixed', 'display:none', 'pointer-events:none',
-          'border:2px solid #3b82f6', 'background:rgba(59,130,246,.12)',
-          'border-radius:6px', 'box-shadow:0 0 0 2px rgba(255,255,255,.75)',
-          'transition:left 140ms cubic-bezier(.22,1,.36,1),top 140ms cubic-bezier(.22,1,.36,1),width 140ms ease,height 140ms ease'
+          'border:1.5px solid rgba(59,130,246,.88)', 'background:rgba(59,130,246,.10)',
+          'border-radius:8px', 'box-shadow:0 0 0 3px rgba(59,130,246,.18), 0 0 14px rgba(59,130,246,.22)',
+          'transition:left 220ms cubic-bezier(.22,1,.36,1),top 220ms cubic-bezier(.22,1,.36,1),width 180ms ease,height 180ms ease'
         ].join(';');
 
         const rippleEl = document.createElement('div');
         rippleEl.dataset.pilotAgentRipple = 'true';
         rippleEl.style.cssText = [
-          'position:fixed', 'display:none', 'width:26px', 'height:26px', 'border-radius:50%',
-          'border:2.5px solid #2563eb', 'background:rgba(59,130,246,.22)', 'pointer-events:none'
+          'position:fixed', 'display:none', 'width:30px', 'height:30px', 'border-radius:50%',
+          'border:2px solid rgba(37,99,235,.92)', 'background:rgba(59,130,246,.18)', 'pointer-events:none'
+        ].join(';');
+
+        const rippleInnerEl = document.createElement('div');
+        rippleInnerEl.dataset.pilotAgentRippleInner = 'true';
+        rippleInnerEl.style.cssText = [
+          'position:fixed', 'display:none', 'width:18px', 'height:18px', 'border-radius:50%',
+          'border:1.5px solid rgba(96,165,250,.95)', 'pointer-events:none'
         ].join(';');
 
         const cursorEl = document.createElement('div');
         cursorEl.dataset.pilotAgentCursor = 'true';
         cursorEl.style.cssText = [
-          'position:fixed', 'display:none', 'pointer-events:none', 'transform:translate(-2px,-2px)',
-          'transition:left 140ms cubic-bezier(.22,1,.36,1),top 140ms cubic-bezier(.22,1,.36,1)',
-          'filter:drop-shadow(0 2px 6px rgba(15,23,42,.38))'
+          'position:fixed', 'display:none', 'pointer-events:none', 'transform:translate(-3px,-2px)',
+          'transition:left 220ms cubic-bezier(.22,1,.36,1),top 220ms cubic-bezier(.22,1,.36,1)',
+          'filter:drop-shadow(0 3px 8px rgba(15,23,42,.34))'
         ].join(';');
         cursorEl.innerHTML = '<svg width="24" height="24" viewBox="0 0 24 24" fill="none">'
-          + '<path d="M4.5 3.2L19.2 10.6L12.3 12.7L9.7 19.6L4.5 3.2Z" fill="#2563eb" stroke="#ffffff" stroke-width="1.8" stroke-linejoin="round"/>'
+          + '<path d="M4.5 3.2L19.2 10.6L12.3 12.7L9.7 19.6L4.5 3.2Z" fill="#2563eb" stroke="#ffffff" stroke-width="1.85" stroke-linejoin="round"/>'
           + '</svg>';
 
         const cursorTag = document.createElement('span');
         cursorTag.dataset.pilotAgentCursorTag = 'true';
         cursorTag.style.cssText = [
-          'position:absolute', 'left:18px', 'top:16px', 'display:none', 'padding:2px 8px',
-          'border-radius:999px', 'background:rgba(15,23,42,.92)', 'color:#f8fafc',
-          'border:1px solid rgba(96,165,250,.6)', 'font:600 11px/1.35 system-ui,-apple-system,sans-serif',
-          'white-space:nowrap', 'max-width:180px', 'overflow:hidden', 'text-overflow:ellipsis'
+          'position:absolute', 'left:18px', 'top:16px', 'display:none', 'padding:3px 10px',
+          'border-radius:999px', 'background:rgba(15,23,42,.86)', 'backdrop-filter:blur(10px)',
+          'color:#f8fafc', 'border:1px solid rgba(147,197,253,.45)',
+          'box-shadow:0 4px 14px rgba(15,23,42,.26)',
+          'font:500 11.5px/1.35 system-ui,-apple-system,sans-serif',
+          'white-space:nowrap', 'max-width:210px', 'overflow:hidden', 'text-overflow:ellipsis'
         ].join(';');
         cursorEl.appendChild(cursorTag);
 
         const bar = document.createElement('div');
         bar.dataset.pilotControlBar = 'true';
         bar.style.cssText = [
-          'position:fixed', 'left:50%', 'bottom:14px', 'transform:translateX(-50%)',
-          'display:flex', 'align-items:center', 'gap:10px', 'padding:6px 10px 6px 12px',
-          'border-radius:999px', 'background:rgba(15,23,42,.92)', 'color:#f8fafc',
-          'border:1px solid rgba(96,165,250,.55)', 'box-shadow:0 8px 24px rgba(15,23,42,.35)',
-          'font:600 12px/1.3 system-ui,-apple-system,sans-serif', 'pointer-events:auto'
+          'position:fixed', 'left:50%', 'bottom:16px', 'transform:translateX(-50%)',
+          'display:flex', 'align-items:center', 'gap:10px', 'padding:6px 8px 6px 14px',
+          'border-radius:999px', 'background:rgba(15,23,42,.82)', 'backdrop-filter:blur(14px) saturate(160%)',
+          'color:#f8fafc', 'border:1px solid rgba(147,197,253,.42)',
+          'box-shadow:0 10px 30px rgba(15,23,42,.28), 0 0 0 1px rgba(255,255,255,.06) inset',
+          'font:500 12px/1.3 system-ui,-apple-system,sans-serif', 'pointer-events:auto',
+          'transition:top 220ms cubic-bezier(.22,1,.36,1),bottom 220ms cubic-bezier(.22,1,.36,1)'
         ].join(';');
 
         const dot = document.createElement('span');
-        dot.style.cssText = 'width:8px;height:8px;border-radius:50%;background:#60a5fa;animation:pilotDotPulse 1.5s ease-in-out infinite;flex-shrink:0';
+        dot.style.cssText = 'width:7px;height:7px;border-radius:50%;background:#60a5fa;animation:pilotDotPulse 1.6s ease-in-out infinite;flex-shrink:0';
 
         const textEl = document.createElement('span');
         textEl.dataset.pilotAgentStatus = 'true';
-        textEl.style.cssText = 'max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+        textEl.style.cssText = 'max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
 
         const stopBtn = document.createElement('button');
         stopBtn.type = 'button';
@@ -397,8 +445,8 @@ export function createControlOverlay({ readDesktop, desktopRequest, emitControlS
         stopBtn.textContent = '停止控制';
         stopBtn.style.cssText = [
           'border:none', 'border-radius:999px', 'padding:4px 12px', 'cursor:pointer',
-          'background:#dc2626', 'color:#fff', 'font:600 12px/1.2 system-ui,-apple-system,sans-serif',
-          'flex-shrink:0'
+          'background:#dc2626', 'color:#fff', 'font:600 11.5px/1.25 system-ui,-apple-system,sans-serif',
+          'flex-shrink:0', 'box-shadow:0 2px 8px rgba(220,38,38,.35)'
         ].join(';');
         stopBtn.addEventListener('click', (event) => {
           if (!event.isTrusted) return;
@@ -412,7 +460,7 @@ export function createControlOverlay({ readDesktop, desktopRequest, emitControlS
         });
 
         bar.append(dot, textEl, stopBtn);
-        overlay.append(styleEl, boxEl, rippleEl, cursorEl, bar);
+        overlay.append(styleEl, boxEl, rippleEl, rippleInnerEl, cursorEl, bar);
         root.appendChild(overlay);
       }
 
@@ -427,13 +475,14 @@ export function createControlOverlay({ readDesktop, desktopRequest, emitControlS
 
       const bar = overlay.querySelector('[data-pilot-control-bar]');
       if (bar) {
-        const targetBottom = cursor?.box ? (cursor.box.y + cursor.box.height) : 0;
-        const targetTop = cursor?.box ? cursor.box.y : 0;
-        if (cursor?.box && targetBottom > innerHeight - 96 && targetTop > 96) {
-          bar.style.top = '14px';
+        const cursorY = typeof cursor?.y === 'number' ? cursor.y : 0;
+        const targetBottom = cursor?.box ? (cursor.box.y + cursor.box.height) : cursorY;
+        const targetTop = cursor?.box ? cursor.box.y : cursorY;
+        if (targetBottom > innerHeight - 108 && targetTop > 96) {
+          bar.style.top = '16px';
           bar.style.bottom = 'auto';
         } else {
-          bar.style.bottom = '14px';
+          bar.style.bottom = '16px';
           bar.style.top = 'auto';
         }
       }
@@ -453,6 +502,7 @@ export function createControlOverlay({ readDesktop, desktopRequest, emitControlS
 
       const cursorEl = overlay.querySelector('[data-pilot-agent-cursor]');
       const rippleEl = overlay.querySelector('[data-pilot-agent-ripple]');
+      const rippleInnerEl = overlay.querySelector('[data-pilot-agent-ripple-inner]');
       if (cursorEl) {
         if (cursor && typeof cursor.x === 'number' && typeof cursor.y === 'number') {
           const cx = Math.round(cursor.x);
@@ -465,6 +515,12 @@ export function createControlOverlay({ readDesktop, desktopRequest, emitControlS
             const label = String(cursor.status || '').trim();
             tagEl.textContent = label;
             tagEl.style.display = label ? 'inline-block' : 'none';
+            const flipX = cx > innerWidth * 0.66;
+            const flipY = cy > innerHeight * 0.80;
+            tagEl.style.left = flipX ? 'auto' : '18px';
+            tagEl.style.right = flipX ? '14px' : 'auto';
+            tagEl.style.top = flipY ? 'auto' : '16px';
+            tagEl.style.bottom = flipY ? '18px' : 'auto';
           }
           if (rippleEl && cursor.pulse) {
             rippleEl.style.left = `${cx}px`;
@@ -472,13 +528,22 @@ export function createControlOverlay({ readDesktop, desktopRequest, emitControlS
             rippleEl.style.display = 'block';
             rippleEl.style.animation = 'none';
             void rippleEl.offsetWidth;
-            rippleEl.style.animation = 'pilotRipple 420ms ease-out forwards';
+            rippleEl.style.animation = 'pilotRipple 460ms cubic-bezier(.16,1,.3,1) forwards';
+          }
+          if (rippleInnerEl && cursor.pulse) {
+            rippleInnerEl.style.left = `${cx}px`;
+            rippleInnerEl.style.top = `${cy}px`;
+            rippleInnerEl.style.display = 'block';
+            rippleInnerEl.style.animation = 'none';
+            void rippleInnerEl.offsetWidth;
+            rippleInnerEl.style.animation = 'pilotRippleInner 360ms cubic-bezier(.16,1,.3,1) forwards';
           }
         } else if (cursor === null) {
           // 仅刷新状态条时保留光标当前位置，避免连续步骤间光标反复闪烁消失。
         } else {
           cursorEl.style.display = 'none';
           if (rippleEl) rippleEl.style.display = 'none';
+          if (rippleInnerEl) rippleInnerEl.style.display = 'none';
         }
       }
     }, { status, token: session.controlToken, cursor: cursorInfo }).catch(() => {});
@@ -502,7 +567,10 @@ export function createControlOverlay({ readDesktop, desktopRequest, emitControlS
     return { status, box, x, y };
   }
 
-  return { notifyDesktopControl, removeControlOverlay, triggerControlStop, ensureStopBinding, syncControlOverlay, showAgentAction };
+  return {
+    notifyDesktopControl, removeControlOverlay, triggerControlStop, ensureStopBinding,
+    moveOverlayCursor, syncControlOverlay, showAgentAction
+  };
 }
 
 export {

@@ -52,6 +52,8 @@ import com.pilot.kit.schema.Param;
 import com.pilot.kit.tool.ToolMeta;
 import com.pilot.server.browser.BrowserRuntime;
 
+import lombok.extern.slf4j.Slf4j;
+
 /**
  * {@code browser_agent}：独立隔离的浏览器子代理工具。
  *
@@ -60,6 +62,7 @@ import com.pilot.server.browser.BrowserRuntime;
  * 执行完毕后仅将简洁结论与宿主机核验摘要 {@code <browser_host_facts>} 回传给主代理
  * （不把原始页面截图、完整 HTML 或 DOM 树塞进主对话上下文）。
  */
+@Slf4j
 @ToolMeta(name = ToolNames.BROWSER_AGENT, parallelSafe = true)
 public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<BrowserSubagentTool.Args> {
     public record Args(@Param(desc = "要由浏览器子代理完成的页面任务、验证步骤或验收要求") String task,
@@ -276,6 +279,11 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
         } finally {
             if (recordingStarted) {
                 stopProcessRecording(browserSessionId, agentId, localRecorder, false);
+            }
+            try {
+                backend.setAgentControl(browserSessionId, false, "", false);
+            } catch (RuntimeException releaseError) {
+                log.debug("释放浏览器子代理控制态失败（可能已关闭）: session={}", browserSessionId, releaseError);
             }
             if (slotHeld) {
                 parallelSlots.release();

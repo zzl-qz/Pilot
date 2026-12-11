@@ -16,10 +16,31 @@ export function createObserveHandlers(ctx) {
   const locatorFor = (...a) => ctx.locatorFor(...a);
   const pageOf = (...a) => ctx.pageOf(...a);
   const pageTitle = (...a) => ctx.pageTitle(...a);
+  const scheduleMirrorRefresh = (...a) => ctx.scheduleMirrorRefresh?.(...a);
   const screenshotMasks = (...a) => ctx.screenshotMasks(...a);
   const sessionLogPath = (...a) => ctx.sessionLogPath(...a);
   const snapshot = (...a) => ctx.snapshot(...a);
   const snapshotData = (...a) => ctx.snapshotData(...a);
+
+  // 清除 SoM 调试编号后等待浏览器完成两帧干净重绘，再通过时间窗口拦住任何在标注期间入队的异步 CDP screencast 帧，
+  // 杜绝 e1..e10 内部编号闪现到实时画布或回放录像里。
+  async function finishSomCapture(current, page) {
+    await clearSomMarks(page);
+    await page.evaluate(() => new Promise((resolve) => {
+      const timer = setTimeout(resolve, 60);
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        clearTimeout(timer);
+        resolve();
+      }));
+    })).catch(() => {});
+    const clearedAt = Date.now();
+    current.somClearedAt = clearedAt;
+    current.suppressMirrorUntil = clearedAt + 120;
+    current.suppressMirrorCapture = false;
+    if (current.mirror && current.capture !== false) {
+      scheduleMirrorRefresh(current, 130);
+    }
+  }
 
   return {
   async snapshot(args, current) {
@@ -67,14 +88,19 @@ export function createObserveHandlers(ctx) {
     };
     const drawMarks = !sensitive && args.annotate !== false && marks.length > 0;
     try {
-      if (drawMarks) await drawSomMarks(page, marks);
+      if (drawMarks) {
+        current.suppressMirrorCapture = true;
+        await drawSomMarks(page, marks);
+      }
       await page.screenshot(shotOpts);
       if (statSync(shotPath).size > MAX_SCREENSHOT_BYTES) {
         shotPath = shotPath.replace(/\.png$/i, '') + '.jpg';
         await page.screenshot({ ...shotOpts, path: shotPath, type: 'jpeg', quality: 72 });
       }
     } finally {
-      if (drawMarks) await clearSomMarks(page);
+      if (drawMarks) {
+        await finishSomCapture(current, page);
+      }
     }
     const somHint = drawMarks
       ? `\n[视觉标注] 截图已用彩色编号标出视口内 ${marks.length} 个可交互元素（e1..e${marks.length}），编号与下方 [ref=eN] 一一对应。`
@@ -212,7 +238,10 @@ export function createObserveHandlers(ctx) {
         const snap = await snapshotData(current, { includeAria: false, viewportOnly: true });
         const marks = snap.raw?.marks || [];
         markCount = marks.length;
-        if (markCount > 0) await drawSomMarks(page, marks);
+        if (markCount > 0) {
+          current.suppressMirrorCapture = true;
+          await drawSomMarks(page, marks);
+        }
       }
       await capture(options);
       if (statSync(path).size > MAX_SCREENSHOT_BYTES) {
@@ -220,7 +249,9 @@ export function createObserveHandlers(ctx) {
         await capture({ ...options, path, type: 'jpeg', quality: 70 });
       }
     } finally {
-      if (drawMarks && markCount > 0) await clearSomMarks(page);
+      if (drawMarks && markCount > 0) {
+        await finishSomCapture(current, page);
+      }
     }
     let shotNote = '';
     if (sensitive) shotNote = '（敏感登录/支付页已整页遮挡）';
@@ -286,15 +317,17 @@ export function createObserveHandlers(ctx) {
         startedAt: Date.now(),
         width: vp.width,
         height: vp.height,
-        quality: Math.min(75, Math.max(30, Math.round(Number(args.quality) || 55))),
-        maxFrames: 180,
-        minIntervalMs: 250,
+        quality: Math.min(80, Math.max(35, Math.round(Number(args.quality) || 65))),
+        maxFrames: 240,
+        minIntervalMs: 120,
         lastFrameAt: 0,
         capturing: false,
         frames: [],
         actions: []
       };
-      if (page) {
+      // 跳过尚未打开任何页面的 about:blank 首帧，避免录像回放开场白屏。
+      const initialUrl = page ? String(page.url() || '') : '';
+      if (page && initialUrl && initialUrl !== 'about:blank') {
         await captureRecordingFrame(current, 'record-start', true);
       }
       return {
@@ -317,6 +350,11 @@ export function createObserveHandlers(ctx) {
       current.recording = null;
       const endedAt = Date.now();
       let frames = rec.frames.slice();
+      // 若录像开头残留空白导航过渡帧且后续已有真实页面帧，自动裁去开头空白帧，保证回放首屏即有效画面。
+      const firstRealIdx = frames.findIndex((f) => f && f.url && f.url !== 'about:blank');
+      if (firstRealIdx > 0) {
+        frames = frames.slice(firstRealIdx);
+      }
       const buildPayload = (frameList) => JSON.stringify({
         version: 1,
         startedAt: rec.startedAt,

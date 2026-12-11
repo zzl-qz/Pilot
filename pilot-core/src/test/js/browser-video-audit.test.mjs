@@ -4,10 +4,12 @@ import test from 'node:test';
 
 import {
   cleanPageTitle,
+  controlStatusLabel,
   frameMatchesViewport,
   jpegSize,
   scopedDiagnosticEntries,
-  sessionDiagnostics
+  sessionDiagnostics,
+  shouldRenderPageOverlay
 } from '../../main/resources/browser/browser-sidecar.mjs';
 import { sessionBackendMode } from '../../main/resources/browser/sidecar-helpers.mjs';
 
@@ -74,4 +76,24 @@ test('sessionBackendMode 准确区分 desktop / isolated / external-cdp / local'
   assert.equal(sessionBackendMode({ desktop: true }), 'desktop');
   assert.equal(sessionBackendMode({ externalOrigin: 'https://demo.playwright.dev' }), 'isolated');
   assert.equal(sessionBackendMode({}), 'local');
+});
+
+test('防重影协议：无头实时镜像由前端渲染矢量覆层，有头/桌面/CDP/无镜像会话保留页内覆层', () => {
+  // 无头且实时镜像推流中：关闭页内 DOM 覆层，消除双重光标与录像重影
+  assert.equal(shouldRenderPageOverlay({ mirror: true, capture: true, browser: { __headless: true } }, true), false);
+  assert.equal(shouldRenderPageOverlay({ mirror: true, capture: true, externalOrigin: 'https://example.com' }, true), false);
+  // 桌面原生标签、外部 Chrome CDP、有头窗口或无镜像单测：保留页内 DOM 覆层
+  assert.equal(shouldRenderPageOverlay({ mirror: false, capture: true }, true), true);
+  assert.equal(shouldRenderPageOverlay({ mirror: true, capture: false }, true), true);
+  assert.equal(shouldRenderPageOverlay({ mirror: true, capture: true, desktop: true }, true), true);
+  assert.equal(shouldRenderPageOverlay({ mirror: true, capture: true, external: true }, true), true);
+  assert.equal(shouldRenderPageOverlay({ mirror: true, capture: true, browser: { __headless: false } }, false), true);
+});
+
+test('controlStatusLabel 过滤内部 ref 编号（e1/e10），向用户呈现可读中文语义', () => {
+  assert.equal(controlStatusLabel('click', { ref: 'e10' }), '点击元素');
+  assert.equal(controlStatusLabel('hover', { ref: 'e1' }), '查看元素');
+  assert.equal(controlStatusLabel('click', { ref: 'e10', targetText: '提交任务' }), '点击：提交任务');
+  assert.equal(controlStatusLabel('scroll', { direction: 'down' }), '向下滚动');
+  assert.equal(controlStatusLabel('scroll', { direction: 'up' }), '向上滚动');
 });
