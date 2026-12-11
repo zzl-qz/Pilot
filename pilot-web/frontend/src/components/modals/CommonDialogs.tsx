@@ -3,6 +3,7 @@ import { Modal } from '../Modal.jsx';
 import { ActionButton } from '../ui/ActionButton.js';
 import { useStore } from '../../store.js';
 import { altShortcut, shortcut } from '../../lib/interaction.js';
+import { formatIdeShortcut, isMacPlatform } from '../../lib/ide/ide-keymap.js';
 
 export function ModalLoadError({ name, close }: { name: string; close: () => void }) {
   return (
@@ -126,8 +127,25 @@ export function ConfirmDialog() {
 
 export function ShortcutsModal() {
   const sendKey = useStore((state) => state.alertPrefs.sendKey);
+  const ideMode = useStore((state) => Boolean(state.ui.ideMode));
   const close = () => useStore.getState().setUi({ shortcutsOpen: false });
-  const groups = [
+  const ideGroup = {
+    title: 'AI-Native IDE（JetBrains IDEA 键位）',
+    items: [
+      ['切换对话 / IDE 视角', formatIdeShortcut('toggle-ide-mode', 'jetbrains')],
+      ['万能搜索（文件 / 符号 / 运行配置）', formatIdeShortcut('search-everywhere', 'jetbrains')],
+      ['全局代码搜索（Find in Files）', formatIdeShortcut('find-in-files', 'jetbrains')],
+      ['最近打开的文件 / 文件结构大纲', `${formatIdeShortcut('recent-files', 'jetbrains')} / ${formatIdeShortcut('file-structure', 'jetbrains')}`],
+      ['跳转到定义 / 查找所有引用', `${formatIdeShortcut('go-to-definition', 'jetbrains')} / ${formatIdeShortcut('find-references', 'jetbrains')}`],
+      ['光标后退 / 前进', `${formatIdeShortcut('navigate-back', 'jetbrains')} / ${formatIdeShortcut('navigate-forward', 'jetbrains')}`],
+      ['跳转到指定行:列', formatIdeShortcut('goto-line', 'jetbrains')],
+      ['复制行 / 删除行 / 上下移动行', isMacPlatform() ? '⌘D / ⌘⌫ / ⇧⌥↑↓' : 'Ctrl+D / Ctrl+Y / Shift+Alt+↑↓'],
+      ['行注释 / 块注释 / 关闭标签页', isMacPlatform() ? '⌘/ · ⌘⇧/ · ⌥W' : 'Ctrl+/ · Ctrl+Shift+/ · Alt+W'],
+      ['运行 / 调试 / 停止', `${formatIdeShortcut('run-current', 'jetbrains')} / ${formatIdeShortcut('debug-current', 'jetbrains')} / ${formatIdeShortcut('stop-current', 'jetbrains')}`],
+      ['切换断点 / 继续 / 步过 / 步入 / 步出', `${formatIdeShortcut('toggle-breakpoint', 'jetbrains')} · F9 · F8 · F7 · ⇧F8`]
+    ]
+  };
+  const baseGroups = [
     {
       title: '输入与对话控制',
       items: [
@@ -163,10 +181,12 @@ export function ShortcutsModal() {
       ]
     }
   ];
+  const groups = ideMode ? [ideGroup, ...baseGroups] : [...baseGroups, ideGroup];
   return (
     <Modal
       id="shortcuts-modal"
       title="键盘快捷键速查"
+      width={ideMode ? 680 : undefined}
       onClose={close}
       footer={<ActionButton label="关闭" variant="primary" onClick={close} />}
     >

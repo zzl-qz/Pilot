@@ -1,12 +1,13 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { api } from '../../api.js';
 import { statusKind } from '../../lib/changes.js';
 import { normalizePath } from '../../lib/diff.js';
 import { errorInfo } from '../../lib/errors.js';
 import type { SessionFilesControllerEntry } from '../../types/server.js';
-import { FileIcon, Icon } from '../Icon.js';
+import { Icon } from '../Icon.js';
 import { statusLetter } from '../inspector/diff-format.js';
 import { ActionButton } from '../ui/index.js';
+import { IdeFileIcon, IdeIcon } from './IdeIcons.js';
 
 type TreeEntry = SessionFilesControllerEntry & { type?: string };
 
@@ -17,16 +18,30 @@ interface DirectoryState {
   truncated?: boolean;
 }
 
-interface IdeTreeBranchProps {
+export interface TreeContextTarget {
+  path: string;
+  name: string;
+  directory: boolean;
+  x: number;
+  y: number;
+}
+
+interface TreeContextProps {
   sessionId: string | null;
   workspace: string;
-  dirPath: string;
-  depth: number;
   revision: number;
+  collapseNonce: number;
+  locateTarget: { path: string; nonce: number } | null;
   activeTabPath: string | null;
   gitStatuses: Map<string, string>;
   dirtyDirs: Set<string>;
   onOpenFile: (path: string) => void;
+  onContextMenu?: (target: TreeContextTarget) => void;
+}
+
+interface IdeTreeBranchProps extends TreeContextProps {
+  dirPath: string;
+  depth: number;
 }
 
 function isDirEntry(entry: TreeEntry): boolean {
@@ -72,19 +87,10 @@ function useIdeDirectory(
   return state;
 }
 
-/** 工作区懒加载折叠目录树分支，带 Git 文件/目录修改标记。 */
-export function IdeTreeBranch({
-  sessionId,
-  workspace,
-  dirPath,
-  depth,
-  revision,
-  activeTabPath,
-  gitStatuses,
-  dirtyDirs,
-  onOpenFile
-}: IdeTreeBranchProps) {
-  const data = useIdeDirectory(sessionId, workspace, dirPath, true, revision);
+/** JetBrains New UI 工作区懒加载目录树：彩色语言/语义目录图标、定位展开、全部折叠与右键菜单。 */
+export function IdeTreeBranch(props: IdeTreeBranchProps) {
+  const { dirPath, depth, ...ctx } = props;
+  const data = useIdeDirectory(ctx.sessionId, ctx.workspace, dirPath, true, ctx.revision);
   if (data.status === 'loading' && data.entries.length === 0) {
     return <div className="ide-tree-note" style={{ paddingLeft: `${12 + depth * 14}px` }}>加载中…</div>;
   }
@@ -97,18 +103,7 @@ export function IdeTreeBranch({
   return (
     <div role="group" className="ide-tree-group">
       {data.entries.map((entry) => (
-        <IdeTreeNode
-          key={entry.path}
-          entry={entry}
-          depth={depth}
-          sessionId={sessionId}
-          workspace={workspace}
-          revision={revision}
-          activeTabPath={activeTabPath}
-          gitStatuses={gitStatuses}
-          dirtyDirs={dirtyDirs}
-          onOpenFile={onOpenFile}
-        />
+        <IdeTreeNode key={entry.path} entry={entry} depth={depth} {...ctx} />
       ))}
       {data.truncated && (
         <div className="ide-tree-note" style={{ paddingLeft: `${12 + depth * 14}px` }}>部分条目已省略，可使用顶部搜索定位</div>
@@ -117,30 +112,16 @@ export function IdeTreeBranch({
   );
 }
 
-interface TreeNodeProps {
+interface TreeNodeProps extends TreeContextProps {
   entry: TreeEntry;
   depth: number;
-  sessionId: string | null;
-  workspace: string;
-  revision: number;
-  activeTabPath: string | null;
-  gitStatuses: Map<string, string>;
-  dirtyDirs: Set<string>;
-  onOpenFile: (path: string) => void;
 }
 
-function IdeTreeNode({
-  entry,
-  depth,
-  sessionId,
-  workspace,
-  revision,
-  activeTabPath,
-  gitStatuses,
-  dirtyDirs,
-  onOpenFile
-}: TreeNodeProps) {
+function IdeTreeNode(props: TreeNodeProps) {
+  const { entry, depth, ...ctx } = props;
+  const { collapseNonce, locateTarget, activeTabPath, gitStatuses, dirtyDirs, onOpenFile, onContextMenu } = ctx;
   const [expanded, setExpanded] = useState(false);
+  const nodeRef = useRef<HTMLDivElement | null>(null);
   const directory = isDirEntry(entry);
   const cleanPath = normalizePath(entry.path);
   const isActive = !directory && activeTabPath === cleanPath;
@@ -149,8 +130,38 @@ function IdeTreeNode({
   const badgeLetter = gitStatus ? statusLetter(gitStatus) : '';
   const badgeKind = gitStatus ? statusKind(gitStatus) : '';
 
+  // 全部折叠信号
+  useEffect(() => {
+    if (collapseNonce > 0) setExpanded(false);
+  }, [collapseNonce]);
+
+  // 定位当前打开文件：若本目录是目标文件祖先则自动展开；若本节点即目标文件则滚动居中高亮
+  useEffect(() => {
+    if (!locateTarget?.path) return;
+    const target = normalizePath(locateTarget.path);
+    if (directory && target.startsWith(`${cleanPath}/`)) {
+      setExpanded(true);
+    } else if (!directory && target === cleanPath) {
+      nodeRef.current?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+    }
+  }, [locateTarget, directory, cleanPath]);
+
+  const handleContextMenu = (event: ReactMouseEvent) => {
+    if (!onContextMenu) return;
+    event.preventDefault();
+    const maxX = typeof window !== 'undefined' ? Math.max(12, window.innerWidth - 210) : event.clientX;
+    const maxY = typeof window !== 'undefined' ? Math.max(12, window.innerHeight - 240) : event.clientY;
+    onContextMenu({
+      path: cleanPath,
+      name: entry.name,
+      directory,
+      x: Math.max(8, Math.min(event.clientX, maxX)),
+      y: Math.max(8, Math.min(event.clientY, maxY))
+    });
+  };
+
   return (
-    <div className="ide-tree-node">
+    <div ref={nodeRef} className="ide-tree-node" onContextMenu={handleContextMenu}>
       <ActionButton
         role="treeitem"
         variant="ghost"
@@ -168,7 +179,7 @@ function IdeTreeNode({
         <span className={`ide-tree-caret${directory ? '' : ' is-leaf'}${expanded ? ' is-open' : ''}`} aria-hidden="true">
           {directory && <Icon name="chevron" />}
         </span>
-        <FileIcon name={entry.name} directory={directory} open={expanded} />
+        <IdeFileIcon name={entry.name} directory={directory} open={expanded} />
         <span className="ide-tree-name">{entry.name}</span>
         {badgeLetter && (
           <span className={`ide-git-badge is-${badgeKind}`} aria-label={`Git 状态 ${badgeLetter}`}>
@@ -180,18 +191,127 @@ function IdeTreeNode({
         )}
       </ActionButton>
       {directory && expanded && (
-        <IdeTreeBranch
-          sessionId={sessionId}
-          workspace={workspace}
-          dirPath={entry.path}
-          depth={depth + 1}
-          revision={revision}
-          activeTabPath={activeTabPath}
-          gitStatuses={gitStatuses}
-          dirtyDirs={dirtyDirs}
-          onOpenFile={onOpenFile}
-        />
+        <IdeTreeBranch dirPath={entry.path} depth={depth + 1} {...ctx} />
       )}
+    </div>
+  );
+}
+
+interface IdeTreeContextMenuProps {
+  target: TreeContextTarget | null;
+  canMutate: boolean;
+  onClose: () => void;
+  onOpen: (path: string) => void;
+  onCreateFile: (baseDir: string) => void;
+  onCreateDir: (baseDir: string) => void;
+  onRename: (path: string) => void;
+  onCopyPath: (path: string) => void;
+  onDelete: (target: TreeContextTarget) => void;
+}
+
+/** 项目树节点右键菜单（新建文件/目录、重命名、复制相对路径、安全删除）。 */
+export function IdeTreeContextMenu({
+  target,
+  canMutate,
+  onClose,
+  onOpen,
+  onCreateFile,
+  onCreateDir,
+  onRename,
+  onCopyPath,
+  onDelete
+}: IdeTreeContextMenuProps) {
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!target || typeof document === 'undefined') return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) onClose();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [target, onClose]);
+
+  if (!target) return null;
+
+  return (
+    <div
+      ref={menuRef}
+      className="ide-context-menu"
+      role="menu"
+      aria-label="文件树操作菜单"
+      data-workbench-menu-open="true"
+      style={{ top: `${target.y}px`, left: `${target.x}px` }}
+    >
+      {!target.directory && (
+        <ActionButton
+          role="menuitem" size="xs" variant="ghost" className="ide-ctx-item"
+          onClick={() => { onOpen(target.path); onClose(); }}
+        >
+          <span>打开文件</span>
+        </ActionButton>
+      )}
+      {target.directory && (
+        <>
+          <ActionButton
+            role="menuitem" size="xs" variant="ghost" className="ide-ctx-item"
+            disabled={!canMutate}
+            onClick={() => onCreateFile(target.path)}
+          >
+            <span className="ide-ctx-label">
+              <IdeIcon name="file-plus" />
+              <span>在此目录新建文件…</span>
+            </span>
+          </ActionButton>
+          <ActionButton
+            role="menuitem" size="xs" variant="ghost" className="ide-ctx-item"
+            disabled={!canMutate}
+            onClick={() => onCreateDir(target.path)}
+          >
+            <span className="ide-ctx-label">
+              <IdeIcon name="folder-plus" />
+              <span>在此目录新建文件夹…</span>
+            </span>
+          </ActionButton>
+        </>
+      )}
+      <ActionButton
+        role="menuitem" size="xs" variant="ghost" className="ide-ctx-item"
+        disabled={!canMutate}
+        onClick={() => onRename(target.path)}
+      >
+        <span className="ide-ctx-label">
+          <Icon name="edit" />
+          <span>重命名…</span>
+        </span>
+      </ActionButton>
+      <ActionButton
+        role="menuitem" size="xs" variant="ghost" className="ide-ctx-item"
+        onClick={() => { onCopyPath(target.path); onClose(); }}
+      >
+        <span className="ide-ctx-label">
+          <Icon name="copy" />
+          <span>复制相对路径</span>
+        </span>
+      </ActionButton>
+      <div className="ide-ctx-sep" role="separator" />
+      <ActionButton
+        role="menuitem" size="xs" variant="ghost" className="ide-ctx-item is-danger"
+        disabled={!canMutate}
+        onClick={() => onDelete(target)}
+      >
+        <span className="ide-ctx-label">
+          <Icon name="trash" />
+          <span>删除</span>
+        </span>
+      </ActionButton>
     </div>
   );
 }

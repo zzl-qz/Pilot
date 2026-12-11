@@ -5,6 +5,8 @@ import { ErrorBoundary } from '../ErrorBoundary.js';
 import { ActionButton, StatusPill } from '../ui/index.js';
 import { CodeMirrorEditor } from './CodeMirrorEditor.js';
 import { IdeBottomDock } from './IdeBottomDock.js';
+import { IdeFindInFilesModal } from './IdeFindInFilesModal.js';
+import { IdeGoToLineModal } from './IdeGoToLineModal.js';
 import { IdeIcon } from './IdeIcons.js';
 import { IdeLeftSidebar } from './IdeLeftSidebar.js';
 import { IdeRunBar } from './IdeRunBar.js';
@@ -61,8 +63,8 @@ export function IdeWorkspace({
   const lastPreviewReqRef = useRef(previewRequest);
   const prevSessionIdRef = useRef<string | null>(sessionId);
 
-  // 挂载全局 JetBrains Double Shift / 快捷键；Mod+Shift+E 由 useWorkbenchShell 统一处理避免重复触发
-  useIdeGlobalShortcuts({ enabled: true, sessionId });
+  // 挂载全局 JetBrains IDEA Double Shift / 快捷键；Mod+Shift+E 与 Mod+Shift+F 由 useWorkbenchShell 协调
+  useIdeGlobalShortcuts({ enabled: true, sessionId, workspace: effectiveWorkspace });
 
   // 当处于 VS Code 键位且有活跃调试会话时，告知全局快捷键层放行 F5 给调试继续而非刷新页面
   useEffect(() => {
@@ -115,16 +117,19 @@ export function IdeWorkspace({
     void useStore.getState().loadChanges();
   }, [sessionId, ideNotice]);
 
-  // 初次进入 IDE 视角时，若尚无打开标签但对话审阅面板已有预览文件，自动无缝衔接打开
+  // 初次进入 IDE 视角时，优先恢复上次打开的标签页；若无保存标签则衔接审阅面板正在预览的文件
   useEffect(() => {
     const ide = useIdeStore.getState();
-    if (ide.tabs.length > 0) return;
-    const state = useStore.getState();
-    const targetPath = state.ui.previewPath;
-    const isVirtual = Boolean(state._previewData && state._previewData.sha256 === '');
-    if (!targetPath || isVirtual || (!sessionId && !effectiveWorkspace)) return;
-    void ide.openFile(sessionId, effectiveWorkspace, targetPath, {
-      line: state._previewLine ?? undefined
+    if (ide.tabs.length > 0 || (!sessionId && !effectiveWorkspace)) return;
+    void ide.restoreSavedTabs(sessionId, effectiveWorkspace).then((restored) => {
+      if (restored || useIdeStore.getState().tabs.length > 0) return;
+      const state = useStore.getState();
+      const targetPath = state.ui.previewPath;
+      const isVirtual = Boolean(state._previewData && state._previewData.sha256 === '');
+      if (!targetPath || isVirtual) return;
+      void useIdeStore.getState().openFile(sessionId, effectiveWorkspace, targetPath, {
+        line: state._previewLine ?? undefined
+      });
     });
   }, [sessionId, effectiveWorkspace]);
 
@@ -244,6 +249,7 @@ export function IdeWorkspace({
       <ErrorBoundary name="运行工具栏">
         <IdeRunBar
           sessionId={sessionId}
+          workspace={effectiveWorkspace}
           leftCollapsed={prefs.leftCollapsed}
           onToggleLeft={() => setPrefs((prev) => ({ ...prev, leftCollapsed: !prev.leftCollapsed }))}
           agentOpen={agentOpen}
@@ -303,11 +309,11 @@ export function IdeWorkspace({
                 <span>运行日志</span>
                 {runningCount > 0 && <span className="ide-run-dot is-running" aria-hidden="true" />}
               </ActionButton>
-              <ActionButton size="xs" variant="ghost" icon={<IdeIcon name="bug" />} onClick={() => openDockTab('debug')}>
+              <ActionButton size="xs" variant="ghost" icon={<IdeIcon name="bug" colored />} onClick={() => openDockTab('debug')}>
                 <span>调试</span>
                 {pausedLocation && <StatusPill tone="warn" size="sm">暂停</StatusPill>}
               </ActionButton>
-              <ActionButton size="xs" variant="ghost" icon={<IdeIcon name="alert" />} onClick={() => openDockTab('problems')}>
+              <ActionButton size="xs" variant="ghost" icon={<IdeIcon name="alert" colored={errorCount > 0} />} onClick={() => openDockTab('problems')}>
                 <span>问题</span>
                 {errorCount > 0 && <StatusPill tone="danger" mono size="sm">{errorCount}</StatusPill>}
               </ActionButton>
@@ -325,6 +331,18 @@ export function IdeWorkspace({
           workspace={effectiveWorkspace}
           onToggleIdeMode={onExitIdeMode}
         />
+      </ErrorBoundary>
+
+      <ErrorBoundary name="全局代码搜索">
+        <IdeFindInFilesModal
+          sessionId={sessionId}
+          workspace={effectiveWorkspace}
+          onSendToChat={sendToPilotAgent}
+        />
+      </ErrorBoundary>
+
+      <ErrorBoundary name="跳转到行">
+        <IdeGoToLineModal />
       </ErrorBoundary>
     </div>
   );

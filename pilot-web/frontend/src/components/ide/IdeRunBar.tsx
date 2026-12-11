@@ -6,7 +6,7 @@ import { useIdeStore } from '../../lib/ide/ide-store.js';
 import { useStore } from '../../store.js';
 import { Icon } from '../Icon.js';
 import { ActionButton, IconActionButton, StatusPill } from '../ui/index.js';
-import { IdeIcon } from './IdeIcons.js';
+import { IdeIcon, IdeRunKindIcon } from './IdeIcons.js';
 import { IdeAttachPopover, IdeRunConfigEditorPopover } from './IdeRunBarPopovers.js';
 import {
   extractStartedRuns,
@@ -19,6 +19,7 @@ import {
 
 interface IdeRunBarProps {
   sessionId: string | null;
+  workspace: string;
   leftCollapsed: boolean;
   onToggleLeft: () => void;
   agentOpen: boolean;
@@ -36,6 +37,7 @@ function waitMs(ms: number): Promise<void> {
 /** JetBrains IDEA 风格顶部运行与调试工具栏。 */
 export function IdeRunBar({
   sessionId,
+  workspace,
   leftCollapsed,
   onToggleLeft,
   agentOpen,
@@ -46,7 +48,9 @@ export function IdeRunBar({
   const selectedConfigId = useIdeStore((s) => s.selectedConfigId);
   const activeDebugId = useIdeStore((s) => s.activeDebugId);
   const pausedLocation = useIdeStore((s) => s.pausedLocation);
-  const keymap = useIdeStore((s) => s.keymap);
+  const navHistory = useIdeStore((s) => s.navHistory);
+  const navIndex = useIdeStore((s) => s.navIndex);
+  const runCommandRequest = useIdeStore((s) => s.runCommandRequest);
   const bottomDockOpen = useIdeStore((s) => s.bottomDockOpen);
   const diagnostics = useIdeStore((s) => s.diagnostics);
 
@@ -57,6 +61,7 @@ export function IdeRunBar({
 
   const dropdownRef = useRef<HTMLDivElement | null>(null);
   const attachCancelRef = useRef(0);
+  const lastRunCmdNonceRef = useRef(runCommandRequest?.nonce ?? 0);
 
   useEffect(() => () => { attachCancelRef.current += 1; }, []);
 
@@ -195,8 +200,15 @@ export function IdeRunBar({
     }
   }, [attachWithRetry, debugKind, syncAfterRunChange]);
 
-  const handleStart = async (mode: 'run' | 'debug') => {
+  const handleStart = useCallback(async (mode: 'run' | 'debug') => {
     if (!sessionId || !selectedConfig || busyAction) return;
+    if (mode === 'debug' && !canDebugSelected) {
+      useIdeStore.getState().setNotice({
+        tone: 'warn',
+        text: `当前配置 (${runConfigKindBadge(selectedConfig.kind)}) 不支持直接断点调试，可使用 Attach 连接调试端口`
+      });
+      return;
+    }
     setBusyAction(mode);
     try {
       const raw = await ideApi.startRunConfig(sessionId, selectedConfig.id, { mode });
@@ -209,7 +221,7 @@ export function IdeRunBar({
     } finally {
       setBusyAction(null);
     }
-  };
+  }, [sessionId, selectedConfig, busyAction, canDebugSelected, applyStartedRuns]);
 
   const handleRestart = async () => {
     if (!sessionId || !selectedConfig || busyAction) return;
@@ -227,7 +239,7 @@ export function IdeRunBar({
     }
   };
 
-  const handleStop = async () => {
+  const handleStop = useCallback(async () => {
     if (!sessionId || !selectedConfig || busyAction) return;
     setBusyAction('stop');
     attachCancelRef.current += 1;
@@ -244,7 +256,16 @@ export function IdeRunBar({
     } finally {
       setBusyAction(null);
     }
-  };
+  }, [sessionId, selectedConfig, busyAction, selectedActiveRun, activeDebugId, syncAfterRunChange]);
+
+  // 响应 IDEA 全局快捷键 ⌃R / Shift+F10（运行）、⌃D / Shift+F9（调试）、⌘F2 / Ctrl+F2（停止）
+  useEffect(() => {
+    if (!runCommandRequest || runCommandRequest.nonce <= lastRunCmdNonceRef.current) return;
+    lastRunCmdNonceRef.current = runCommandRequest.nonce;
+    if (runCommandRequest.kind === 'run') void handleStart('run');
+    else if (runCommandRequest.kind === 'debug') void handleStart('debug');
+    else if (runCommandRequest.kind === 'stop' && selectedActiveRun) void handleStop();
+  }, [runCommandRequest, handleStart, handleStop, selectedActiveRun]);
 
   const handleDeleteConfig = async (config: ExtendedRunConfig) => {
     if (!sessionId) return;
@@ -256,11 +277,19 @@ export function IdeRunBar({
     }
   };
 
-  const searchHint = formatIdeShortcut('search-everywhere', keymap);
+  const searchHint = formatIdeShortcut('search-everywhere', 'jetbrains');
+  const findFilesHint = formatIdeShortcut('find-in-files', 'jetbrains');
+  const backHint = formatIdeShortcut('navigate-back', 'jetbrains');
+  const forwardHint = formatIdeShortcut('navigate-forward', 'jetbrains');
+  const runHint = formatIdeShortcut('run-current', 'jetbrains');
+  const debugHint = formatIdeShortcut('debug-current', 'jetbrains');
+  const stopHint = formatIdeShortcut('stop-current', 'jetbrains');
+  const canGoBack = navIndex > 0;
+  const canGoForward = navIndex >= 0 && navIndex < navHistory.length - 1;
   let debugDisabledReason = '请先选择或新建一个运行配置';
   if (selectedConfig) {
     debugDisabledReason = canDebugSelected
-      ? `以调试模式启动 ${selectedConfig.name}`
+      ? `以调试模式启动 ${selectedConfig.name} (${debugHint})`
       : `当前配置 (${runConfigKindBadge(selectedConfig.kind)}) 未配置 Java JDI 或 Node Inspector 调试命令`;
   }
 
@@ -277,6 +306,31 @@ export function IdeRunBar({
           onClick={onToggleLeft}
         />
 
+        <div className="ide-nav-history" role="group" aria-label="光标导航历史">
+          <IconActionButton
+            id="ide-btn-nav-back"
+            size="xs"
+            variant="ghost"
+            label="光标后退"
+            title={`后退到上一光标位置 (${backHint})`}
+            disabled={!canGoBack}
+            icon={<IdeIcon name="nav-back" />}
+            onClick={() => { void useIdeStore.getState().navigateBack(sessionId, workspace); }}
+          />
+          <IconActionButton
+            id="ide-btn-nav-forward"
+            size="xs"
+            variant="ghost"
+            label="光标前进"
+            title={`前进到下一光标位置 (${forwardHint})`}
+            disabled={!canGoForward}
+            icon={<IdeIcon name="nav-forward" />}
+            onClick={() => { void useIdeStore.getState().navigateForward(sessionId, workspace); }}
+          />
+        </div>
+
+        <span className="ide-runbar-sep" aria-hidden="true" />
+
         <div ref={dropdownRef} className="ide-config-picker">
           <ActionButton
             id="ide-run-config-select"
@@ -289,9 +343,7 @@ export function IdeRunBar({
             onClick={() => setPopover((prev) => (prev === 'configs' ? null : 'configs'))}
           >
             {selectedActiveRun && <span className="ide-run-dot is-running" aria-label="运行中" />}
-            <span className="ide-config-kind-badge">
-              {selectedConfig ? runConfigKindBadge(selectedConfig.kind) : 'Run'}
-            </span>
+            <IdeRunKindIcon kind={selectedConfig?.kind ?? 'shell'} />
             <span className="ide-config-name">
               {selectedConfig ? selectedConfig.name : '暂无运行配置'}
             </span>
@@ -321,7 +373,7 @@ export function IdeRunBar({
                         }}
                       >
                         <span className={`ide-run-dot${isRunning ? ' is-running' : ''}`} aria-hidden="true" />
-                        <span className="ide-config-kind-badge">{runConfigKindBadge(cfg.kind)}</span>
+                        <IdeRunKindIcon kind={cfg.kind} />
                         <span className="ide-config-option-text">
                           <span className="ide-config-option-title">{cfg.name}</span>
                           <span className="ide-config-option-sub">
@@ -393,7 +445,7 @@ export function IdeRunBar({
             className="ide-btn-run"
             disabled={!sessionId || !selectedConfig || busyAction !== null}
             icon={<IdeIcon name="play" />}
-            title={selectedConfig ? `运行 ${selectedConfig.name}` : '请先选择运行配置'}
+            title={selectedConfig ? `运行 ${selectedConfig.name} (${runHint})` : '请先选择运行配置'}
             onClick={() => { void handleStart('run'); }}
           >
             运行
@@ -416,6 +468,7 @@ export function IdeRunBar({
             id="ide-btn-restart"
             size="xs"
             variant="ghost"
+            className="ide-btn-restart"
             label="重启当前配置"
             title="重启当前运行配置"
             disabled={!sessionId || !selectedConfig || busyAction !== null}
@@ -429,7 +482,7 @@ export function IdeRunBar({
             variant="ghost"
             className="ide-btn-stop"
             label="停止当前配置"
-            title="停止当前运行配置"
+            title={`停止当前运行配置 (${stopHint})`}
             disabled={!sessionId || !selectedConfig || !selectedActiveRun || busyAction !== null}
             icon={<IdeIcon name="stop" />}
             onClick={() => { void handleStop(); }}
@@ -493,6 +546,18 @@ export function IdeRunBar({
 
       <div className="ide-runbar-right">
         <ActionButton
+          id="ide-btn-find-in-files"
+          size="xs"
+          variant="ghost"
+          icon={<IdeIcon name="find-in-files" colored />}
+          title={`全局代码搜索 (${findFilesHint})`}
+          onClick={() => useIdeStore.getState().setSearchModal('find-in-files')}
+        >
+          <span>搜代码</span>
+          <kbd className="ide-kbd">{findFilesHint}</kbd>
+        </ActionButton>
+
+        <ActionButton
           id="ide-btn-search-everywhere"
           size="xs"
           variant="subtle"
@@ -502,17 +567,6 @@ export function IdeRunBar({
         >
           <span>搜索</span>
           <kbd className="ide-kbd">{searchHint}</kbd>
-        </ActionButton>
-
-        <ActionButton
-          id="ide-btn-keymap"
-          size="xs"
-          variant="ghost"
-          icon={<IdeIcon name="keyboard" />}
-          title="切换 JetBrains / VS Code 快捷键方案"
-          onClick={() => useIdeStore.getState().setKeymap(keymap === 'jetbrains' ? 'vscode' : 'jetbrains')}
-        >
-          {keymap === 'jetbrains' ? 'JetBrains' : 'VS Code'}
         </ActionButton>
 
         <ActionButton

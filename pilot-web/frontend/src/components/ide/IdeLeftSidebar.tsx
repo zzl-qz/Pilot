@@ -3,13 +3,16 @@ import { api } from '../../api.js';
 import { countChangeFiles, sortChangeFiles, splitPath, statusKind, sumChangeLines } from '../../lib/changes.js';
 import { normalizePath } from '../../lib/diff.js';
 import { errorInfo } from '../../lib/errors.js';
+import { ideApi } from '../../lib/ide/ide-api.js';
 import { useIdeStore } from '../../lib/ide/ide-store.js';
+import { isImeComposing } from '../../lib/ime-guard.js';
 import { useStore } from '../../store.js';
 import type { ChangeFile } from '../../types/core.js';
-import { FileIcon, Icon } from '../Icon.js';
+import { Icon } from '../Icon.js';
 import { statusLetter } from '../inspector/diff-format.js';
 import { ActionButton, EmptyState, IconActionButton, StatusPill } from '../ui/index.js';
-import { IdeTreeBranch } from './IdeFileTree.js';
+import { IdeTreeBranch, IdeTreeContextMenu, type TreeContextTarget } from './IdeFileTree.js';
+import { IdeFileIcon, IdeIcon, IdeSymbolBadge } from './IdeIcons.js';
 import { flattenOutlineSymbols } from './IdeSearchEverywhere.js';
 
 interface IdeLeftSidebarProps {
@@ -17,40 +20,68 @@ interface IdeLeftSidebarProps {
   workspace: string;
 }
 
-function outlineKindBadge(kind: string): string {
-  const lower = String(kind || '').toLowerCase();
-  if (lower.includes('interface')) return 'I';
-  if (lower.includes('class') || lower.includes('record') || lower.includes('struct')) return 'C';
-  if (lower.includes('enum')) return 'E';
-  if (lower.includes('method') || lower.includes('constructor')) return 'M';
-  if (lower.includes('func')) return 'F';
-  if (lower.includes('field') || lower.includes('prop') || lower.includes('const')) return 'V';
-  return 'S';
+type FsPromptState =
+  | { kind: 'create-file'; baseDir: string; value: string }
+  | { kind: 'create-dir'; baseDir: string; value: string }
+  | { kind: 'rename'; fromPath: string; value: string };
+
+async function copyRelPath(path: string): Promise<boolean> {
+  try {
+    if (navigator?.clipboard?.writeText) {
+      await navigator.clipboard.writeText(path);
+      return true;
+    }
+  } catch (error) {
+    void error;
+  }
+  return false;
 }
 
-/** IDE 左侧项目探索栏：文件树 / Git 变更 / 当前文件符号大纲。 */
+/** JetBrains New UI 左侧项目探索栏：文件树 CRUD/定位 + Git 变更 + 彩色符号大纲。 */
 export function IdeLeftSidebar({ sessionId, workspace }: IdeLeftSidebarProps) {
   const leftTab = useIdeStore((s) => s.leftSidebarTab);
   const activeTabPath = useIdeStore((s) => s.activeTabPath);
   const tabs = useIdeStore((s) => s.tabs);
   const outlineByFile = useIdeStore((s) => s.outlineByFile);
+  const treeLocateRequest = useIdeStore((s) => s.treeLocateRequest);
 
   const changeReport = useStore((s) => s.changeReport);
   const changesState = useStore((s) => s.changesState);
   const filesRevision = useStore((s) => s.ui.filesRevision || 0);
 
   const [localRevision, setLocalRevision] = useState(0);
+  const [collapseNonce, setCollapseNonce] = useState(0);
   const [fileFilter, setFileFilter] = useState('');
   const [flatFiles, setFlatFiles] = useState<string[] | null>(null);
   const [flatLoading, setFlatLoading] = useState(false);
   const [outlineFilter, setOutlineFilter] = useState('');
   const [outlineLoading, setOutlineLoading] = useState(false);
   const [outlineError, setOutlineError] = useState('');
-  const outlineSeqRef = useRef(0);
+  const [ctxMenu, setCtxMenu] = useState<TreeContextTarget | null>(null);
+  const [fsPrompt, setFsPrompt] = useState<FsPromptState | null>(null);
+  const [fsBusy, setFsBusy] = useState(false);
+  const [fsError, setFsError] = useState('');
 
+  const outlineSeqRef = useRef(0);
+  const fsInputRef = useRef<HTMLInputElement | null>(null);
   const revision = localRevision + filesRevision;
 
-  // 工作区变更映射（同时收集父目录脏状态集合）
+  useEffect(() => {
+    if (!fsPrompt) return;
+    const raf = typeof requestAnimationFrame === 'function'
+      ? requestAnimationFrame(() => {
+        fsInputRef.current?.focus();
+        fsInputRef.current?.select();
+      })
+      : 0;
+    return () => { if (raf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf); };
+  }, [fsPrompt?.kind, fsPrompt && 'fromPath' in fsPrompt ? fsPrompt.fromPath : fsPrompt?.baseDir]);
+
+  // 定位请求时清空筛选，确保目录树分支可见并展开
+  useEffect(() => {
+    if (treeLocateRequest?.path && fileFilter) setFileFilter('');
+  }, [treeLocateRequest?.nonce]);
+
   const { changeFiles, gitStatuses, dirtyDirs, changeCounts, changeTotals } = useMemo(() => {
     const raw: ChangeFile[] = Array.isArray(changeReport?.files) ? changeReport.files : [];
     const sorted = sortChangeFiles(raw);
@@ -61,9 +92,7 @@ export function IdeLeftSidebar({ sessionId, workspace }: IdeLeftSidebarProps) {
       if (!clean) continue;
       statusMap.set(clean, file.status || 'M');
       const parts = clean.split('/');
-      for (let i = 1; i < parts.length; i += 1) {
-        dirs.add(parts.slice(0, i).join('/'));
-      }
+      for (let i = 1; i < parts.length; i += 1) dirs.add(parts.slice(0, i).join('/'));
     }
     const tracked = sorted.filter((f) => f.status !== '??');
     return {
@@ -75,31 +104,20 @@ export function IdeLeftSidebar({ sessionId, workspace }: IdeLeftSidebarProps) {
     };
   }, [changeReport]);
 
-  useEffect(() => {
-    setFlatFiles(null);
-  }, [sessionId, workspace, revision]);
+  useEffect(() => { setFlatFiles(null); }, [sessionId, workspace, revision]);
 
-  // 过滤输入非空时按需加载扁平文件列表
   useEffect(() => {
     if (leftTab !== 'files' || !fileFilter.trim() || flatFiles !== null || (!sessionId && !workspace)) return;
     let alive = true;
     setFlatLoading(true);
     const req = sessionId ? api.filesFlat(sessionId) : api.workspaceFiles(workspace);
     req
-      .then((res) => {
-        if (alive) setFlatFiles(Array.isArray(res?.files) ? res.files.map(normalizePath) : []);
-      })
-      .catch((err) => {
-        console.debug('[ide-files-flat]', err);
-        if (alive) setFlatFiles([]);
-      })
-      .finally(() => {
-        if (alive) setFlatLoading(false);
-      });
+      .then((res) => { if (alive) setFlatFiles(Array.isArray(res?.files) ? res.files.map(normalizePath) : []); })
+      .catch((err) => { console.debug('[ide-files-flat]', err); if (alive) setFlatFiles([]); })
+      .finally(() => { if (alive) setFlatLoading(false); });
     return () => { alive = false; };
   }, [leftTab, fileFilter, flatFiles, sessionId, workspace]);
 
-  // 切换到大纲标签或切换活跃文件时自动加载大纲
   const refreshOutline = useCallback(async (targetPath: string) => {
     if (!sessionId || !targetPath) return;
     const seq = ++outlineSeqRef.current;
@@ -124,10 +142,7 @@ export function IdeLeftSidebar({ sessionId, workspace }: IdeLeftSidebarProps) {
     const needle = fileFilter.trim().toLowerCase();
     if (!needle || !flatFiles) return [];
     const tokens = needle.split(/\s+/).filter(Boolean);
-    return flatFiles.filter((filePath) => {
-      const lower = filePath.toLowerCase();
-      return tokens.every((tok) => lower.includes(tok));
-    }).slice(0, 120);
+    return flatFiles.filter((p) => tokens.every((tok) => p.toLowerCase().includes(tok))).slice(0, 120);
   }, [fileFilter, flatFiles]);
 
   const flatOutline = useMemo(() => {
@@ -144,7 +159,77 @@ export function IdeLeftSidebar({ sessionId, workspace }: IdeLeftSidebarProps) {
     void useIdeStore.getState().openFile(sessionId, workspace, path, diffMode ? { diffMode } : undefined);
   }, [sessionId, workspace]);
 
+  const refreshWorkspaceTree = useCallback(() => {
+    setLocalRevision((v) => v + 1);
+    if (sessionId) void useStore.getState().loadChanges();
+  }, [sessionId]);
+
+  const startCreatePrompt = (kind: 'create-file' | 'create-dir', baseDir = '') => {
+    setFsError('');
+    setCtxMenu(null);
+    const prefix = baseDir ? `${normalizePath(baseDir)}/` : '';
+    setFsPrompt({ kind, baseDir, value: prefix });
+  };
+
+  const startRenamePrompt = (targetPath: string) => {
+    setFsError('');
+    setCtxMenu(null);
+    setFsPrompt({ kind: 'rename', fromPath: targetPath, value: targetPath });
+  };
+
+  const submitFsPrompt = async () => {
+    if (!fsPrompt || !sessionId || fsBusy) return;
+    const rawPath = normalizePath(fsPrompt.value.trim());
+    if (!rawPath) { setFsError('路径不能为空'); return; }
+    setFsBusy(true);
+    setFsError('');
+    try {
+      if (fsPrompt.kind === 'rename') {
+        const res = await ideApi.renamePath(sessionId, fsPrompt.fromPath, rawPath);
+        useIdeStore.getState().renameOpenTab(fsPrompt.fromPath, res.path);
+        useIdeStore.getState().setNotice({ tone: 'ok', text: `已重命名为 ${res.path}` });
+      } else {
+        const isDir = fsPrompt.kind === 'create-dir';
+        const res = await ideApi.createPath(sessionId, rawPath, isDir);
+        useIdeStore.getState().setNotice({ tone: 'ok', text: isDir ? `已新建目录 ${res.path}` : `已新建文件 ${res.path}` });
+        if (!isDir) void openFileInEditor(res.path);
+      }
+      setFsPrompt(null);
+      refreshWorkspaceTree();
+    } catch (err) {
+      setFsError(errorInfo(err).message || '文件操作失败');
+    } finally {
+      setFsBusy(false);
+    }
+  };
+
+  const confirmDeleteTarget = (target: TreeContextTarget) => {
+    setCtxMenu(null);
+    if (!sessionId) return;
+    useStore.getState().setUi({
+      confirm: {
+        title: target.directory ? '删除目录' : '删除文件',
+        message: `确认永久删除 ${target.path}${target.directory ? ' 及其全部子文件' : ''}？此操作不可撤销。`,
+        confirmText: '确认删除',
+        danger: true,
+        onConfirm: async () => {
+          try {
+            await ideApi.deletePath(sessionId, target.path);
+            useIdeStore.getState().closeDeletedPaths(target.path);
+            useIdeStore.getState().setNotice({ tone: 'info', text: `已删除 ${target.path}` });
+            refreshWorkspaceTree();
+          } catch (err) {
+            useIdeStore.getState().setNotice({ tone: 'danger', text: `删除失败：${errorInfo(err).message}` });
+          }
+        }
+      }
+    });
+  };
+
   const activeTitle = tabs.find((t) => t.path === activeTabPath)?.title ?? '';
+  const activeDir = activeTabPath && activeTabPath.includes('/')
+    ? activeTabPath.slice(0, activeTabPath.lastIndexOf('/'))
+    : '';
 
   const renderFilesBody = () => {
     if (!workspace && !sessionId) {
@@ -172,7 +257,7 @@ export function IdeLeftSidebar({ sessionId, workspace }: IdeLeftSidebarProps) {
                 className={`ide-tree-row ide-flat-row${isActive ? ' is-active' : ''}`}
                 onClick={() => openFileInEditor(filePath)}
               >
-                <FileIcon name={name} />
+                <IdeFileIcon name={name} />
                 <span className="ide-flat-text">
                   <span className="ide-tree-name">{name}</span>
                   {dir && <span className="ide-flat-dir">{dir}</span>}
@@ -193,10 +278,13 @@ export function IdeLeftSidebar({ sessionId, workspace }: IdeLeftSidebarProps) {
         dirPath=""
         depth={0}
         revision={revision}
+        collapseNonce={collapseNonce}
+        locateTarget={treeLocateRequest}
         activeTabPath={activeTabPath}
         gitStatuses={gitStatuses}
         dirtyDirs={dirtyDirs}
         onOpenFile={(p) => openFileInEditor(p)}
+        onContextMenu={(target) => setCtxMenu(target)}
       />
     );
   };
@@ -205,12 +293,8 @@ export function IdeLeftSidebar({ sessionId, workspace }: IdeLeftSidebarProps) {
     if (!activeTabPath) {
       return <EmptyState title="尚未打开文件" description="在编辑器中打开代码文件后即可查看类、方法与函数大纲。" />;
     }
-    if (outlineLoading) {
-      return <div className="ide-tree-note">正在解析 {activeTitle} 的符号结构…</div>;
-    }
-    if (outlineError) {
-      return <div className="ide-tree-note is-error">{outlineError}</div>;
-    }
+    if (outlineLoading) return <div className="ide-tree-note">正在解析 {activeTitle} 的符号结构…</div>;
+    if (outlineError) return <div className="ide-tree-note is-error">{outlineError}</div>;
     if (flatOutline.length === 0) {
       return <EmptyState title="暂无符号" description="当前文件未提取到类、接口、方法或函数符号。" />;
     }
@@ -224,11 +308,9 @@ export function IdeLeftSidebar({ sessionId, workspace }: IdeLeftSidebarProps) {
             className="ide-outline-row"
             style={{ paddingLeft: `${10 + Math.min(depth, 5) * 14}px` }}
             title={symbol.signature ? `${symbol.signature} (L${symbol.line})` : `${symbol.name} (L${symbol.line})`}
-            onClick={() => {
-              useIdeStore.getState().revealTabLine(activeTabPath, symbol.line, symbol.column ?? 1);
-            }}
+            onClick={() => useIdeStore.getState().revealTabLine(activeTabPath, symbol.line, symbol.column ?? 1)}
           >
-            <span className="ide-outline-badge" aria-hidden="true">{outlineKindBadge(symbol.kind)}</span>
+            <IdeSymbolBadge kind={symbol.kind} />
             <span className="ide-outline-name">{symbol.name}</span>
             <StatusPill tone="neutral" mono size="sm">L{symbol.line}</StatusPill>
           </ActionButton>
@@ -241,20 +323,14 @@ export function IdeLeftSidebar({ sessionId, workspace }: IdeLeftSidebarProps) {
     <aside className="ide-left-sidebar" aria-label="IDE 探索侧栏">
       <div className="ide-sidebar-tabs" role="tablist" aria-label="探索栏视图">
         <ActionButton
-          role="tab"
-          size="xs"
-          variant="ghost"
-          aria-selected={leftTab === 'files'}
+          role="tab" size="xs" variant="ghost" aria-selected={leftTab === 'files'}
           className={`ide-sidebar-tab${leftTab === 'files' ? ' is-active' : ''}`}
           onClick={() => useIdeStore.getState().setLeftSidebarTab('files')}
         >
           文件
         </ActionButton>
         <ActionButton
-          role="tab"
-          size="xs"
-          variant="ghost"
-          aria-selected={leftTab === 'changes'}
+          role="tab" size="xs" variant="ghost" aria-selected={leftTab === 'changes'}
           className={`ide-sidebar-tab${leftTab === 'changes' ? ' is-active' : ''}`}
           onClick={() => {
             useIdeStore.getState().setLeftSidebarTab('changes');
@@ -265,10 +341,7 @@ export function IdeLeftSidebar({ sessionId, workspace }: IdeLeftSidebarProps) {
           {changeCounts.total > 0 && <span className="ide-tab-count">{changeCounts.total}</span>}
         </ActionButton>
         <ActionButton
-          role="tab"
-          size="xs"
-          variant="ghost"
-          aria-selected={leftTab === 'outline'}
+          role="tab" size="xs" variant="ghost" aria-selected={leftTab === 'outline'}
           className={`ide-sidebar-tab${leftTab === 'outline' ? ' is-active' : ''}`}
           onClick={() => useIdeStore.getState().setLeftSidebarTab('outline')}
         >
@@ -278,6 +351,75 @@ export function IdeLeftSidebar({ sessionId, workspace }: IdeLeftSidebarProps) {
 
       {leftTab === 'files' && (
         <div className="ide-sidebar-panel" role="tabpanel" aria-label="工作区文件树">
+          <div className="ide-tree-toolbar">
+            <div className="ide-tree-toolbar-ops">
+              <IconActionButton
+                id="ide-tree-new-file"
+                size="xs" variant="ghost" label="新建文件" title="新建文件"
+                disabled={!sessionId}
+                icon={<IdeIcon name="file-plus" />}
+                onClick={() => startCreatePrompt('create-file', activeDir)}
+              />
+              <IconActionButton
+                id="ide-tree-new-dir"
+                size="xs" variant="ghost" label="新建文件夹" title="新建文件夹"
+                disabled={!sessionId}
+                icon={<IdeIcon name="folder-plus" />}
+                onClick={() => startCreatePrompt('create-dir', activeDir)}
+              />
+              <IconActionButton
+                id="ide-tree-locate"
+                size="xs" variant="ghost" label="定位当前打开文件" title="在项目树中定位当前打开文件 (Select Opened File)"
+                disabled={!activeTabPath}
+                icon={<IdeIcon name="locate-file" colored={Boolean(activeTabPath)} />}
+                onClick={() => useIdeStore.getState().requestLocateInTree()}
+              />
+              <IconActionButton
+                id="ide-tree-collapse"
+                size="xs" variant="ghost" label="折叠全部目录" title="折叠全部目录 (Collapse All)"
+                icon={<IdeIcon name="collapse-all" />}
+                onClick={() => setCollapseNonce((v) => v + 1)}
+              />
+              <IconActionButton
+                size="xs" variant="ghost" label="刷新文件树" title="刷新工作区文件树"
+                icon={<Icon name="refresh" />}
+                onClick={refreshWorkspaceTree}
+              />
+            </div>
+          </div>
+
+          {fsPrompt && (
+            <div className="ide-fs-prompt">
+              <div className="ide-fs-prompt-head">
+                <span>
+                  {fsPrompt.kind === 'create-file' && '新建文件'}
+                  {fsPrompt.kind === 'create-dir' && '新建目录'}
+                  {fsPrompt.kind === 'rename' && '重命名'}
+                </span>
+                <IconActionButton size="xs" variant="ghost" label="取消" icon={<Icon name="close" />} onClick={() => setFsPrompt(null)} />
+              </div>
+              <div className="ide-fs-prompt-row">
+                <input
+                  ref={fsInputRef}
+                  type="text"
+                  className="ide-sidebar-input"
+                  value={fsPrompt.value}
+                  placeholder="输入相对路径，如 src/App.java"
+                  onChange={(e) => { setFsPrompt({ ...fsPrompt, value: e.target.value }); if (fsError) setFsError(''); }}
+                  onKeyDown={(e) => {
+                    if (isImeComposing(e)) return;
+                    if (e.key === 'Escape') { e.preventDefault(); setFsPrompt(null); }
+                    if (e.key === 'Enter') { e.preventDefault(); void submitFsPrompt(); }
+                  }}
+                />
+                <ActionButton size="xs" variant="primary" disabled={fsBusy} onClick={() => { void submitFsPrompt(); }}>
+                  确定
+                </ActionButton>
+              </div>
+              {fsError && <div className="ide-inline-error">{fsError}</div>}
+            </div>
+          )}
+
           <div className="ide-sidebar-search">
             <Icon name="search" className="ide-sidebar-search-icon" />
             <input
@@ -289,22 +431,8 @@ export function IdeLeftSidebar({ sessionId, workspace }: IdeLeftSidebarProps) {
               onChange={(e) => setFileFilter(e.target.value)}
             />
             {fileFilter && (
-              <IconActionButton
-                size="xs"
-                variant="ghost"
-                label="清空筛选"
-                icon={<Icon name="close" />}
-                onClick={() => setFileFilter('')}
-              />
+              <IconActionButton size="xs" variant="ghost" label="清空筛选" icon={<Icon name="close" />} onClick={() => setFileFilter('')} />
             )}
-            <IconActionButton
-              size="xs"
-              variant="ghost"
-              label="刷新文件树"
-              title="刷新工作区文件树"
-              icon={<Icon name="refresh" />}
-              onClick={() => setLocalRevision((v) => v + 1)}
-            />
           </div>
 
           <div className="ide-sidebar-scroll" role="tree" aria-label="项目目录树">
@@ -326,10 +454,7 @@ export function IdeLeftSidebar({ sessionId, workspace }: IdeLeftSidebarProps) {
               )}
             </span>
             <IconActionButton
-              size="xs"
-              variant="ghost"
-              label="刷新变更列表"
-              title="刷新 Git 工作区变更"
+              size="xs" variant="ghost" label="刷新变更列表" title="刷新 Git 工作区变更"
               disabled={!sessionId || changesState === 'loading'}
               icon={<Icon name="refresh" />}
               onClick={() => { if (sessionId) void useStore.getState().loadChanges(); }}
@@ -338,10 +463,7 @@ export function IdeLeftSidebar({ sessionId, workspace }: IdeLeftSidebarProps) {
 
           <div className="ide-sidebar-scroll">
             {changeFiles.length === 0 ? (
-              <EmptyState
-                title="工作区很干净"
-                description="当前没有未提交的 Git 变更文件。"
-              />
+              <EmptyState title="工作区很干净" description="当前没有未提交的 Git 变更文件。" />
             ) : (
               <div className="ide-changes-list">
                 {changeFiles.map((file) => {
@@ -353,43 +475,24 @@ export function IdeLeftSidebar({ sessionId, workspace }: IdeLeftSidebarProps) {
                   return (
                     <div key={cleanPath} className={`ide-change-row${isActive ? ' is-active' : ''}`}>
                       <ActionButton
-                        size="xs"
-                        variant="ghost"
-                        title={`点击并排 Diff 查看 ${cleanPath}`}
+                        size="xs" variant="ghost" title={`点击并排 Diff 查看 ${cleanPath}`}
                         className="ide-change-main"
                         onClick={() => openFileInEditor(cleanPath, 'split')}
                       >
+                        <IdeFileIcon name={name} />
                         <span className={`ide-git-badge is-${kind}`}>{letter}</span>
                         <span className="ide-flat-text">
                           <span className="ide-tree-name">{name}</span>
                           {dir && <span className="ide-flat-dir">{dir}</span>}
                         </span>
                         <span className="ide-change-stats">
-                          {typeof file.added === 'number' && file.added > 0 && (
-                            <span className="is-add">+{file.added}</span>
-                          )}
-                          {typeof file.removed === 'number' && file.removed > 0 && (
-                            <span className="is-del">-{file.removed}</span>
-                          )}
+                          {typeof file.added === 'number' && file.added > 0 && <span className="is-add">+{file.added}</span>}
+                          {typeof file.removed === 'number' && file.removed > 0 && <span className="is-del">-{file.removed}</span>}
                         </span>
                       </ActionButton>
                       <div className="ide-change-quick-modes">
-                        <ActionButton
-                          size="xs"
-                          variant="ghost"
-                          title="以纯代码视图打开"
-                          onClick={() => openFileInEditor(cleanPath, 'code')}
-                        >
-                          代码
-                        </ActionButton>
-                        <ActionButton
-                          size="xs"
-                          variant="ghost"
-                          title="以行内 Diff 打开"
-                          onClick={() => openFileInEditor(cleanPath, 'inline')}
-                        >
-                          行内
-                        </ActionButton>
+                        <ActionButton size="xs" variant="ghost" title="以纯代码视图打开" onClick={() => openFileInEditor(cleanPath, 'code')}>代码</ActionButton>
+                        <ActionButton size="xs" variant="ghost" title="以行内 Diff 打开" onClick={() => openFileInEditor(cleanPath, 'inline')}>行内</ActionButton>
                       </div>
                     </div>
                   );
@@ -413,21 +516,34 @@ export function IdeLeftSidebar({ sessionId, workspace }: IdeLeftSidebarProps) {
               onChange={(e) => setOutlineFilter(e.target.value)}
             />
             <IconActionButton
-              size="xs"
-              variant="ghost"
-              label="刷新符号大纲"
-              title="重新解析当前文件符号"
+              size="xs" variant="ghost" label="刷新符号大纲" title="重新解析当前文件符号"
               disabled={!activeTabPath || outlineLoading}
               icon={<Icon name="refresh" />}
               onClick={() => { if (activeTabPath) void refreshOutline(activeTabPath); }}
             />
           </div>
-
-          <div className="ide-sidebar-scroll">
-            {renderOutlineBody()}
-          </div>
+          <div className="ide-sidebar-scroll">{renderOutlineBody()}</div>
         </div>
       )}
+
+      <IdeTreeContextMenu
+        target={ctxMenu}
+        canMutate={Boolean(sessionId)}
+        onClose={() => setCtxMenu(null)}
+        onOpen={(p) => openFileInEditor(p)}
+        onCreateFile={(dir) => startCreatePrompt('create-file', dir)}
+        onCreateDir={(dir) => startCreatePrompt('create-dir', dir)}
+        onRename={startRenamePrompt}
+        onCopyPath={(p) => {
+          void copyRelPath(p).then((ok) => {
+            useIdeStore.getState().setNotice({
+              tone: ok ? 'ok' : 'warn',
+              text: ok ? `已复制路径：${p}` : `路径：${p}`
+            });
+          });
+        }}
+        onDelete={confirmDeleteTarget}
+      />
     </aside>
   );
 }

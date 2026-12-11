@@ -1,4 +1,7 @@
-import { copyLineDown, defaultKeymap, history, historyKeymap, indentWithTab, toggleComment } from '@codemirror/commands';
+import {
+  copyLineDown, defaultKeymap, deleteLine, history, historyKeymap,
+  indentWithTab, moveLineDown, moveLineUp, toggleBlockComment, toggleComment
+} from '@codemirror/commands';
 import { HighlightStyle, bracketMatching, foldGutter, foldKeymap, indentOnInput, syntaxHighlighting } from '@codemirror/language';
 import { lintGutter, lintKeymap, linter, type Diagnostic } from '@codemirror/lint';
 import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from '@codemirror/search';
@@ -38,6 +41,9 @@ export interface IdeEditorNavHandlers {
   onToggleBp: (view: EditorView) => void;
   onOutline: () => void;
   onRecent: () => void;
+  onGoToLine?: () => void;
+  onFindInFiles?: () => void;
+  onCloseTab?: () => void;
 }
 
 const LANGUAGE_CACHE = new Map<IdeLanguageId, Promise<Extension | null>>();
@@ -385,8 +391,15 @@ export function createIdeEditableExtensions(options: {
   const navBindings = [
     { key: 'Mod-s', run: () => { navHandlers.onSave(); return true; } },
     { key: 'Mod-d', run: copyLineDown },
+    { key: 'Mod-Backspace', run: deleteLine },
+    { key: 'Ctrl-y', run: deleteLine },
+    { key: 'Shift-Alt-ArrowUp', run: moveLineUp },
+    { key: 'Shift-Alt-ArrowDown', run: moveLineDown },
     { key: 'Mod-/', run: toggleComment },
+    { key: 'Mod-Shift-/', run: toggleBlockComment },
     { key: 'Mod-f', run: openSearchPanel },
+    { key: 'Mod-Shift-f', run: () => { if (!navHandlers.onFindInFiles) return false; navHandlers.onFindInFiles(); return true; } },
+    { key: 'Alt-w', run: () => { if (!navHandlers.onCloseTab) return false; navHandlers.onCloseTab(); return true; } },
     { key: scheme === 'vscode' ? 'F12' : 'Mod-b', run: (v: EditorView) => { navHandlers.onDefinition(v); return true; } },
     { key: scheme === 'vscode' ? 'Shift-F12' : 'Alt-F7', run: (v: EditorView) => { navHandlers.onReferences(v); return true; } },
     { key: scheme === 'vscode' ? 'F9' : 'Mod-F8', run: (v: EditorView) => { navHandlers.onToggleBp(v); return true; } },
@@ -394,6 +407,8 @@ export function createIdeEditableExtensions(options: {
   ];
   if (scheme === 'jetbrains') {
     navBindings.push({ key: 'Mod-e', run: () => { navHandlers.onRecent(); return true; } });
+    navBindings.push({ key: 'Mod-l', run: () => { if (!navHandlers.onGoToLine) return false; navHandlers.onGoToLine(); return true; } });
+    navBindings.push({ key: 'Ctrl-g', run: () => { if (!navHandlers.onGoToLine) return false; navHandlers.onGoToLine(); return true; } });
   }
   return [
     createBreakpointGutterExtension(options.breakpointHandlers),

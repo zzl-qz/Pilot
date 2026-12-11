@@ -217,3 +217,33 @@ export interface DebugAiSnapshot {
   frames?: DebugFrame[];
   variables?: DebugVariable[];
 }
+
+export interface TextSearchMatch {
+  path: string;
+  line: number;
+  column: number;
+  matchLength: number;
+  lineText: string;
+  beforeLines: string[];
+  afterLines: string[];
+}
+
+export interface FindInFilesResponse {
+  query: string;
+  totalMatches: number;
+  fileCount: number;
+  truncated: boolean;
+  items: TextSearchMatch[];
+}
+
+export interface FsMutationResult {
+  path: string;
+  directory?: boolean;
+  action?: string;
+}
+
+export interface IdeNavLocation {
+  path: string;
+  line: number;
+  column: number;
+}

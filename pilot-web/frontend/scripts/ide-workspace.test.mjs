@@ -395,7 +395,8 @@ test('Dual-view wiring: default ideMode=false, setWorkbenchIdeMode sidebar memor
   assert.match(shellSrc, /ideDebugActive/, 'useWorkbenchShell.ts must let VS Code F5 pass through when debugging');
 
   const wsSrc = readFileSync(resolve(ROOT, 'src/components/ide/IdeWorkspace.tsx'), 'utf8');
-  assert.match(wsSrc, /useIdeGlobalShortcuts\(\{\s*enabled:\s*true,\s*sessionId\s*\}\)/, 'IdeWorkspace must not duplicate Mod+Shift+E handler in useIdeGlobalShortcuts');
+  assert.match(wsSrc, /useIdeGlobalShortcuts\(\{\s*enabled:\s*true,\s*sessionId/, 'IdeWorkspace must wire useIdeGlobalShortcuts');
+  assert.doesNotMatch(wsSrc, /useIdeGlobalShortcuts\(\{[^}]*onToggleIdeMode/, 'IdeWorkspace must not duplicate Mod+Shift+E handler in useIdeGlobalShortcuts');
 });
 
 test('IDE Workspace components SSR: IdeRunBar, IdeLeftSidebar, IdeDebugPanel, IdeConsoleTab, IdeProblemsTab, IdeStackTraceTab, IdeBottomDock & IdeWorkspace', () => {
@@ -468,25 +469,32 @@ test('IDE Workspace components SSR: IdeRunBar, IdeLeftSidebar, IdeDebugPanel, Id
   withLiveSsrStores(() => {
     const runBarHtml = renderToStaticMarkup(
       React.createElement(IdeRunBar, {
-        sessionId: 'sess-ide-1', leftCollapsed: false, onToggleLeft: () => {}, agentOpen: true, onToggleAgent: () => {}
+        sessionId: 'sess-ide-1', workspace: '/workspace/pilot', leftCollapsed: false, onToggleLeft: () => {}, agentOpen: true, onToggleAgent: () => {}
       })
     );
     assert.match(runBarHtml, /PilotServer/);
     assert.match(runBarHtml, /id="ide-btn-run"/);
     assert.match(runBarHtml, /id="ide-btn-debug"/);
     assert.match(runBarHtml, /id="ide-btn-attach"/);
+    assert.match(runBarHtml, /id="ide-btn-find-in-files"/);
+    assert.match(runBarHtml, /id="ide-btn-nav-back"/);
+    assert.match(runBarHtml, /id="ide-btn-nav-forward"/);
+    assert.match(runBarHtml, /ide-run-kind-icon/);
+    assert.doesNotMatch(runBarHtml, /id="ide-btn-keymap"/, 'Pure IDEA mode removes VS Code keymap switch noise');
     assert.match(runBarHtml, /断点暂停 L42/);
 
     // Left sidebar across all 3 tabs
     useIdeStore.setState({ leftSidebarTab: 'changes' });
     const changesHtml = renderToStaticMarkup(React.createElement(IdeLeftSidebar, { sessionId: 'sess-ide-1', workspace: '/workspace/pilot' }));
     assert.match(changesHtml, /App\.java/);
+    assert.match(changesHtml, /ide-file-icon/);
     assert.match(changesHtml, /\+14/);
     assert.match(changesHtml, /-3/);
 
     useIdeStore.setState({ leftSidebarTab: 'outline' });
     const outlineHtml = renderToStaticMarkup(React.createElement(IdeLeftSidebar, { sessionId: 'sess-ide-1', workspace: '/workspace/pilot' }));
     assert.match(outlineHtml, /handleRequest/);
+    assert.match(outlineHtml, /ide-sym-badge/);
     assert.match(outlineHtml, /L38/);
 
     // Debug panel SSR

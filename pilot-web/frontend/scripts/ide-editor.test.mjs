@@ -124,11 +124,17 @@ const LEGACY_CSS_VARS = new Set([
 test('Design system & quality hygiene: zero bare <button>, zero hardcoded colors, zero !important, zero blur, <= 600 lines', () => {
   const ideFiles = [
     'src/lib/ide/ide-api.ts',
+    'src/lib/ide/ide-api-normalizers.ts',
     'src/lib/ide/ide-keymap.ts',
+    'src/lib/ide/ide-persistence.ts',
     'src/lib/ide/ide-store.ts',
     'src/components/ide/codemirror-theme.ts',
     'src/components/ide/CodeMirrorEditor.tsx',
+    'src/components/ide/IdeTabBar.tsx',
+    'src/components/ide/IdeFindInFilesModal.tsx',
+    'src/components/ide/IdeGoToLineModal.tsx',
     'src/components/ide/IdeSearchEverywhere.tsx',
+    'src/components/ide/ide-icons.css',
     'src/components/ide/ide.css'
   ];
 
@@ -140,13 +146,19 @@ test('Design system & quality hygiene: zero bare <button>, zero hardcoded colors
     assert.equal(/from\s+['"]@astryxdesign\/core['"]/.test(raw), false, `${rel} must not import root @astryxdesign/core`);
   }
 
-  for (const rel of ['src/components/ide/CodeMirrorEditor.tsx', 'src/components/ide/IdeSearchEverywhere.tsx']) {
+  for (const rel of [
+    'src/components/ide/CodeMirrorEditor.tsx',
+    'src/components/ide/IdeTabBar.tsx',
+    'src/components/ide/IdeFindInFilesModal.tsx',
+    'src/components/ide/IdeGoToLineModal.tsx',
+    'src/components/ide/IdeSearchEverywhere.tsx'
+  ]) {
     const clean = readFileSync(resolve(ROOT, rel), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
     assert.equal(/<button\b/.test(clean), false, `${rel} must not contain raw <button>`);
     assert.equal(/role=['"](?:tab|option|menuitem)['"][^>]*\bactive=/.test(clean), false, `${rel} must not pass active with role=tab/option`);
   }
 
-  for (const rel of ['src/components/ide/ide.css', 'src/components/ide/codemirror-theme.ts']) {
+  for (const rel of ['src/components/ide/ide.css', 'src/components/ide/ide-icons.css', 'src/components/ide/codemirror-theme.ts']) {
     const clean = readFileSync(resolve(ROOT, rel), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
     assert.equal(/#[0-9a-f]{3,8}\b/i.test(clean), false, `${rel} must not contain hardcoded hex colors`);
     assert.equal(/\b(?:rgb|rgba|hsl|hsla)\s*\(/i.test(clean), false, `${rel} must not contain hardcoded rgb/hsl colors`);
@@ -233,14 +245,35 @@ test('ide-keymap: JetBrains & VS Code shortcuts match accurately across macOS an
   assert.equal(matchIdeShortcut({ key: 'b', ctrlKey: true, getModifierState: (k) => k === 'AltGraph' }, 'jetbrains', 'Win32'), null);
   assert.equal(matchIdeShortcut({ key: 'b', metaKey: true, keyCode: 229 }, 'jetbrains', 'MacIntel'), null);
 
+  // JetBrains veteran shortcuts: Find in Files, Go to Line, Back/Forward, Close Tab, Run/Debug/Stop
+  assert.equal(matchIdeShortcut({ key: 'F', metaKey: true, shiftKey: true }, 'jetbrains', 'MacIntel'), 'find-in-files');
+  assert.equal(matchIdeShortcut({ key: 'F', ctrlKey: true, shiftKey: true }, 'jetbrains', 'Win32'), 'find-in-files');
+  assert.equal(matchIdeShortcut({ key: 'l', metaKey: true }, 'jetbrains', 'MacIntel'), 'goto-line');
+  assert.equal(matchIdeShortcut({ key: 'g', ctrlKey: true }, 'jetbrains', 'Win32'), 'goto-line');
+  assert.equal(matchIdeShortcut({ key: '[', metaKey: true }, 'jetbrains', 'MacIntel'), 'navigate-back');
+  assert.equal(matchIdeShortcut({ key: ']', metaKey: true }, 'jetbrains', 'MacIntel'), 'navigate-forward');
+  assert.equal(matchIdeShortcut({ key: 'ArrowLeft', ctrlKey: true, altKey: true }, 'jetbrains', 'Win32'), 'navigate-back');
+  assert.equal(matchIdeShortcut({ key: 'ArrowRight', ctrlKey: true, altKey: true }, 'jetbrains', 'Win32'), 'navigate-forward');
+  assert.equal(matchIdeShortcut({ key: 'w', altKey: true }, 'jetbrains', 'MacIntel'), 'close-tab');
+  assert.equal(matchIdeShortcut({ key: 'r', ctrlKey: true }, 'jetbrains', 'MacIntel'), 'run-current');
+  assert.equal(matchIdeShortcut({ key: 'd', ctrlKey: true }, 'jetbrains', 'MacIntel'), 'debug-current');
+  assert.equal(matchIdeShortcut({ key: 'F10', shiftKey: true }, 'jetbrains', 'Win32'), 'run-current');
+  assert.equal(matchIdeShortcut({ key: 'F9', shiftKey: true }, 'jetbrains', 'Win32'), 'debug-current');
+  assert.equal(matchIdeShortcut({ key: 'F2', metaKey: true }, 'jetbrains', 'MacIntel'), 'stop-current');
+  assert.equal(matchIdeShortcut({ key: 'F2', ctrlKey: true }, 'jetbrains', 'Linux x86_64'), 'stop-current');
+
   // Human-readable labels
   assert.equal(formatShortcutSpec('Double Shift', 'MacIntel'), '⇧⇧');
   assert.equal(formatShortcutSpec('Double Shift', 'Win32'), 'Shift×2');
   assert.equal(formatIdeShortcut('find-references', 'jetbrains', 'MacIntel'), '⌥F7');
   assert.equal(formatIdeShortcut('find-references', 'jetbrains', 'Linux'), 'Alt+F7');
+  assert.equal(formatIdeShortcut('goto-line', 'jetbrains', 'MacIntel'), '⌘L');
+  assert.equal(formatIdeShortcut('goto-line', 'jetbrains', 'Win32'), 'Ctrl+G');
+  assert.equal(formatIdeShortcut('run-current', 'jetbrains', 'MacIntel'), '⌃R');
+  assert.equal(formatIdeShortcut('run-current', 'jetbrains', 'Win32'), 'Shift+F10');
   assert.equal(formatIdeShortcut('toggle-ide-mode', 'jetbrains', 'MacIntel'), '⌘⇧E');
   assert.equal(formatIdeShortcut('toggle-ide-mode', 'jetbrains', 'Win32'), 'Ctrl+Shift+E');
-  assert.equal(getIdeShortcutBindings('jetbrains', 'MacIntel').length, 12);
+  assert.equal(getIdeShortcutBindings('jetbrains', 'MacIntel').length, 20);
 
   // Persistence
   storageMap.clear();
@@ -687,4 +720,75 @@ test('ideApi: exact Java controller wire contracts (DebugSessionDetail, StackFra
   assert.equal(useIdeStore.getState().activeRuns.length, 1);
   await useIdeStore.getState().stopRunConfig('s1', 'auto:app');
   assert.equal(useIdeStore.getState().activeRuns.length, 0);
+});
+
+test('Pure IDEA navigation, Find in Files API, FS CRUD, Tab persistence & context operations', async () => {
+  const { IdeFindInFilesModal } = await import('../src/components/ide/IdeFindInFilesModal.js');
+  const { IdeGoToLineModal } = await import('../src/components/ide/IdeGoToLineModal.js');
+
+  fetchHandler = async (url) => {
+    if (url.includes('/ide/find-in-files')) {
+      return jsonResponse({
+        query: 'Order', totalMatches: 1, fileCount: 1, truncated: false,
+        items: [{ path: 'src/Order.java', line: 12, column: 5, matchLength: 5, lineText: '    Order o = null;', beforeLines: ['  void f() {'], afterLines: ['  }'] }]
+      });
+    }
+    if (url.includes('/ide/fs/create')) return jsonResponse({ path: 'src/NewFile.java', directory: false, action: 'created' });
+    if (url.includes('/ide/fs/rename')) return jsonResponse({ path: 'src/Renamed.java', directory: false, action: 'renamed' });
+    if (url.includes('/ide/fs/delete')) return jsonResponse({ path: 'src/Renamed.java', directory: false, action: 'deleted' });
+    if (url.includes('/file?')) {
+      const target = new URL(url, 'http://127.0.0.1').searchParams.get('path') || 'src/A.java';
+      return jsonResponse({ path: target, content: `// ${target}\nline2\nline3`, sha256: `sha-${target}` });
+    }
+    return jsonResponse({});
+  };
+
+  const fif = await ideApi.findInFiles('s1', 'Order', { caseSensitive: true, wholeWord: true, glob: '*.java' });
+  assert.equal(fif.totalMatches, 1);
+  assert.equal(fif.items[0].beforeLines[0], '  void f() {');
+  assert.equal((await ideApi.createPath('s1', 'src/NewFile.java', false)).action, 'created');
+  assert.equal((await ideApi.renamePath('s1', 'src/NewFile.java', 'src/Renamed.java')).action, 'renamed');
+  assert.equal((await ideApi.deletePath('s1', 'src/Renamed.java')).action, 'deleted');
+
+  storageMap.clear();
+  useIdeStore.getState().resetIdeState();
+  await useIdeStore.getState().openFile('s1', '/repo/idea', 'src/A.java', { line: 1 });
+  await useIdeStore.getState().openFile('s1', '/repo/idea', 'src/B.java', { line: 2 });
+  await useIdeStore.getState().openFile('s1', '/repo/idea', 'src/C.java', { line: 3 });
+
+  // Cursor Back / Forward history
+  await useIdeStore.getState().navigateBack('s1', '/repo/idea');
+  assert.equal(useIdeStore.getState().activeTabPath, 'src/B.java');
+  await useIdeStore.getState().navigateForward('s1', '/repo/idea');
+  assert.equal(useIdeStore.getState().activeTabPath, 'src/C.java');
+
+  // Rename & Delete tab synchronization
+  useIdeStore.getState().renameOpenTab('src/B.java', 'src/B2.java');
+  assert.ok(useIdeStore.getState().tabs.some((t) => t.path === 'src/B2.java'));
+  useIdeStore.getState().closeTabsToRight('src/A.java');
+  assert.deepEqual(useIdeStore.getState().tabs.map((t) => t.path), ['src/A.java']);
+
+  // Tab persistence restore across reloads
+  useIdeStore.setState({ tabs: [], activeTabPath: null });
+  const restored = await useIdeStore.getState().restoreSavedTabs('s1', '/repo/idea');
+  assert.equal(restored, true);
+  assert.deepEqual(useIdeStore.getState().tabs.map((t) => t.path), ['src/A.java']);
+
+  // SSR render of Find in Files & Go to Line modals
+  const origInit = useIdeStore.getInitialState;
+  useIdeStore.getInitialState = useIdeStore.getState;
+  try {
+    useIdeStore.setState({ searchModal: 'find-in-files' });
+    const fifHtml = renderToStaticMarkup(React.createElement(IdeFindInFilesModal, { sessionId: 's1', workspace: '/repo/idea' }));
+    assert.match(fifHtml, /id="ide-find-in-files-modal"/);
+    assert.match(fifHtml, /Find in Files/);
+
+    useIdeStore.setState({ searchModal: 'goto-line' });
+    const gotoHtml = renderToStaticMarkup(React.createElement(IdeGoToLineModal));
+    assert.match(gotoHtml, /id="ide-goto-line-modal"/);
+    assert.match(gotoHtml, /跳转到行:列/);
+  } finally {
+    useIdeStore.getInitialState = origInit;
+    useIdeStore.getState().resetIdeState();
+  }
 });

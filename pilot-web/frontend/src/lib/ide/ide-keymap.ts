@@ -5,10 +5,18 @@ export type IdeKeymapScheme = 'jetbrains' | 'vscode';
 
 export type IdeShortcutAction =
   | 'search-everywhere'
+  | 'find-in-files'
   | 'recent-files'
   | 'file-structure'
+  | 'goto-line'
+  | 'navigate-back'
+  | 'navigate-forward'
   | 'go-to-definition'
   | 'find-references'
+  | 'close-tab'
+  | 'run-current'
+  | 'debug-current'
+  | 'stop-current'
   | 'toggle-breakpoint'
   | 'debug-resume'
   | 'debug-step-over'
@@ -86,7 +94,6 @@ export function writeIdeKeymap(
 /**
  * 跨平台 Double Shift 状态机：
  * 要求两次独立的 Shift 按下并松开（间隔 <= windowMs），期间无其他键按下、无长按 repeat、无 IME 组合。
- * 在第二次干净松开 Shift 时触发，避免 "轻点 Shift 后立即输入 Shift+A" 产生误触。
  */
 export function createDoubleShiftTracker(windowMs = 380): DoubleShiftTracker {
   const limit = Math.max(120, Math.trunc(windowMs));
@@ -119,7 +126,6 @@ export function createDoubleShiftTracker(windowMs = 380): DoubleShiftTracker {
       return false;
     }
     if (shiftActive) {
-      // 同时按下左右两个 Shift 时不计为一次干净单击。
       tainted = true;
       lastTapAt = 0;
       return false;
@@ -168,14 +174,23 @@ export function matchIdeShortcut(
   if (!event || isImeComposing(event) || event.getModifierState?.('AltGraph')) return null;
 
   const mac = isMacPlatform(platform);
-  const mod = mac ? Boolean(event.metaKey && !event.ctrlKey) : Boolean(event.ctrlKey && !event.metaKey);
-  const otherPrimary = mac ? Boolean(event.ctrlKey) : Boolean(event.metaKey);
+  const ctrl = Boolean(event.ctrlKey);
+  const meta = Boolean(event.metaKey);
+  const mod = mac ? (meta && !ctrl) : (ctrl && !meta);
+  const otherPrimary = mac ? ctrl : meta;
   const alt = Boolean(event.altKey);
   const shift = Boolean(event.shiftKey);
+
+  // macOS JetBrains IDEA 经典运行/调试快捷键：⌃R 运行 / ⌃D 调试（使用 Ctrl 而非 Cmd）
+  if (keymap === 'jetbrains' && mac && ctrl && !meta && !alt && !shift) {
+    if (isLetterKey(event, 'r')) return 'run-current';
+    if (isLetterKey(event, 'd')) return 'debug-current';
+  }
 
   if (otherPrimary) return null;
 
   if (mod && shift && !alt && isLetterKey(event, 'e')) return 'toggle-ide-mode';
+  if (mod && shift && !alt && isLetterKey(event, 'f')) return 'find-in-files';
 
   if (keymap === 'vscode') {
     if (mod && !shift && !alt && isLetterKey(event, 'p')) return 'search-everywhere';
@@ -192,11 +207,20 @@ export function matchIdeShortcut(
     return null;
   }
 
-  // JetBrains 默认键位映射
+  // JetBrains IDEA 键位映射（macOS / Windows / Linux 完整对照）
   if (mod && !shift && !alt && isLetterKey(event, 'e')) return 'recent-files';
   if (mod && !shift && !alt && isFunctionKey(event, 'F12')) return 'file-structure';
   if (mod && !shift && !alt && isLetterKey(event, 'b')) return 'go-to-definition';
   if (!mod && !shift && alt && isFunctionKey(event, 'F7')) return 'find-references';
+  if (mod && !shift && !alt && isLetterKey(event, mac ? 'l' : 'g')) return 'goto-line';
+  if (mac && mod && !shift && !alt && (event.code === 'BracketLeft' || event.key === '[')) return 'navigate-back';
+  if (mac && mod && !shift && !alt && (event.code === 'BracketRight' || event.key === ']')) return 'navigate-forward';
+  if (!mac && mod && alt && !shift && event.key === 'ArrowLeft') return 'navigate-back';
+  if (!mac && mod && alt && !shift && event.key === 'ArrowRight') return 'navigate-forward';
+  if (!mod && !shift && alt && isLetterKey(event, 'w')) return 'close-tab';
+  if (!mac && !mod && shift && !alt && isFunctionKey(event, 'F10')) return 'run-current';
+  if (!mac && !mod && shift && !alt && isFunctionKey(event, 'F9')) return 'debug-current';
+  if (mod && !shift && !alt && isFunctionKey(event, 'F2')) return 'stop-current';
   if (mod && !shift && !alt && isFunctionKey(event, 'F8')) return 'toggle-breakpoint';
   if (!mod && !shift && !alt && isFunctionKey(event, 'F9')) return 'debug-resume';
   if (!mod && !shift && !alt && isFunctionKey(event, 'F8')) return 'debug-step-over';
@@ -206,50 +230,87 @@ export function matchIdeShortcut(
   return null;
 }
 
-const SHORTCUT_SPECS: Record<IdeKeymapScheme, Record<IdeShortcutAction, string>> = {
-  jetbrains: {
-    'search-everywhere': 'Double Shift',
-    'recent-files': 'Mod+E',
-    'file-structure': 'Mod+F12',
-    'go-to-definition': 'Mod+B',
-    'find-references': 'Alt+F7',
-    'toggle-breakpoint': 'Mod+F8',
-    'debug-resume': 'F9',
-    'debug-step-over': 'F8',
-    'debug-step-into': 'F7',
-    'debug-step-out': 'Shift+F8',
-    'debug-evaluate': 'Alt+F8',
-    'toggle-ide-mode': 'Mod+Shift+E'
-  },
-  vscode: {
-    'search-everywhere': 'Mod+P',
-    'recent-files': 'Mod+Tab',
-    'file-structure': 'Mod+Shift+O',
-    'go-to-definition': 'F12',
-    'find-references': 'Shift+F12',
-    'toggle-breakpoint': 'F9',
-    'debug-resume': 'F5',
-    'debug-step-over': 'F10',
-    'debug-step-into': 'F11',
-    'debug-step-out': 'Shift+F11',
-    'debug-evaluate': 'Mod+Alt+E',
-    'toggle-ide-mode': 'Mod+Shift+E'
-  }
+const JETBRAINS_MAC_SPECS: Record<IdeShortcutAction, string> = {
+  'search-everywhere': 'Double Shift',
+  'find-in-files': 'Mod+Shift+F',
+  'recent-files': 'Mod+E',
+  'file-structure': 'Mod+F12',
+  'goto-line': 'Mod+L',
+  'navigate-back': 'Mod+[',
+  'navigate-forward': 'Mod+]',
+  'go-to-definition': 'Mod+B',
+  'find-references': 'Alt+F7',
+  'close-tab': 'Alt+W',
+  'run-current': 'Ctrl+R',
+  'debug-current': 'Ctrl+D',
+  'stop-current': 'Mod+F2',
+  'toggle-breakpoint': 'Mod+F8',
+  'debug-resume': 'F9',
+  'debug-step-over': 'F8',
+  'debug-step-into': 'F7',
+  'debug-step-out': 'Shift+F8',
+  'debug-evaluate': 'Alt+F8',
+  'toggle-ide-mode': 'Mod+Shift+E'
 };
+
+const JETBRAINS_WIN_SPECS: Record<IdeShortcutAction, string> = {
+  ...JETBRAINS_MAC_SPECS,
+  'goto-line': 'Mod+G',
+  'navigate-back': 'Mod+Alt+←',
+  'navigate-forward': 'Mod+Alt+→',
+  'run-current': 'Shift+F10',
+  'debug-current': 'Shift+F9'
+};
+
+const VSCODE_SPECS: Record<IdeShortcutAction, string> = {
+  'search-everywhere': 'Mod+P',
+  'find-in-files': 'Mod+Shift+F',
+  'recent-files': 'Mod+Tab',
+  'file-structure': 'Mod+Shift+O',
+  'goto-line': 'Ctrl+G',
+  'navigate-back': 'Alt+←',
+  'navigate-forward': 'Alt+→',
+  'go-to-definition': 'F12',
+  'find-references': 'Shift+F12',
+  'close-tab': 'Alt+W',
+  'run-current': 'Shift+F10',
+  'debug-current': 'Shift+F9',
+  'stop-current': 'Mod+F2',
+  'toggle-breakpoint': 'F9',
+  'debug-resume': 'F5',
+  'debug-step-over': 'F10',
+  'debug-step-into': 'F11',
+  'debug-step-out': 'Shift+F11',
+  'debug-evaluate': 'Mod+Alt+E',
+  'toggle-ide-mode': 'Mod+Shift+E'
+};
+
+function resolveSpecs(keymap: IdeKeymapScheme, platform?: string): Record<IdeShortcutAction, string> {
+  if (keymap === 'vscode') return VSCODE_SPECS;
+  return isMacPlatform(platform) ? JETBRAINS_MAC_SPECS : JETBRAINS_WIN_SPECS;
+}
 
 const ACTION_LABELS: Record<IdeShortcutAction, string> = {
   'search-everywhere': '万能搜索 (Search Everywhere)',
+  'find-in-files': '全局代码搜索 (Find in Files)',
   'recent-files': '最近打开的文件',
-  'file-structure': '当前文件大纲',
+  'file-structure': '当前文件结构大纲',
+  'goto-line': '跳转到指定行:列',
+  'navigate-back': '光标后退 (Back)',
+  'navigate-forward': '光标前进 (Forward)',
   'go-to-definition': '跳转到定义',
   'find-references': '查找所有引用',
+  'close-tab': '关闭当前标签页',
+  'run-current': '运行当前配置',
+  'debug-current': '调试当前配置',
+  'stop-current': '停止当前运行/调试',
   'toggle-breakpoint': '切换当前行断点',
   'debug-resume': '继续执行 (Resume)',
   'debug-step-over': '单步跳过 (Step Over)',
   'debug-step-into': '步入函数 (Step Into)',
   'debug-step-out': '跳出函数 (Step Out)',
   'debug-evaluate': '求值表达式',
-  'toggle-ide-mode': '切换 IDE 工作台模式'
+  'toggle-ide-mode': '切换对话 / IDE 工作台'
 };
 
 export function formatShortcutSpec(spec: string, platform?: string): string {
@@ -277,14 +338,14 @@ export function formatIdeShortcut(
   keymap: IdeKeymapScheme = 'jetbrains',
   platform?: string
 ): string {
-  return formatShortcutSpec(SHORTCUT_SPECS[keymap][action], platform);
+  return formatShortcutSpec(resolveSpecs(keymap, platform)[action], platform);
 }
 
 export function getIdeShortcutBindings(
   keymap: IdeKeymapScheme = 'jetbrains',
   platform?: string
 ): IdeShortcutBinding[] {
-  const specs = SHORTCUT_SPECS[keymap];
+  const specs = resolveSpecs(keymap, platform);
   return (Object.keys(ACTION_LABELS) as IdeShortcutAction[]).map((action) => ({
     action,
     label: ACTION_LABELS[action],

@@ -3,50 +3,53 @@ import { createStore, type StoreApi } from 'zustand/vanilla';
 import type { UseBoundStore } from 'zustand';
 import { immer } from 'zustand/middleware/immer';
 import { api, ApiError } from '../../api.js';
-import { hasDiffTruncation, normalizePath, parseDiff } from '../diff.js';
+import { normalizePath } from '../diff.js';
 import { errorInfo } from '../errors.js';
-import { safeLocalStorage } from '../safe-storage.js';
 import {
   extractNormalizedRuns,
   ideApi,
   type ActiveRun, type BreakpointSpec, type DebugAiSnapshot, type DebugAttachPayload,
   type DebugControlAction, type DebugEvaluateResult, type DebugFrame, type DebugLaunchPayload,
   type DebugSession, type DebugVariable, type DefinitionLocation, type IdeDiagnostic,
-  type OutlineSymbol, type ReferencesResponse, type RunConfig, type RunConfigInput,
-  type StacktraceAnalysis
+  type OutlineSymbol, type ReferencesResponse, type RunConfig,
+  type RunConfigInput, type StacktraceAnalysis
 } from './ide-api.js';
-import { readIdeKeymap, writeIdeKeymap, type IdeKeymapScheme } from './ide-keymap.js';
+import { writeIdeKeymap, type IdeKeymapScheme } from './ide-keymap.js';
+import {
+  clampPos, cleanWsKey, createInitialIdeState, fileTitle, groupDiagnostics, ideLocalStore,
+  pushNavEntry, pushRecent, readBreakpoints, readRecent, readSavedTabs, reconstructOriginalFromPatch,
+  writeBreakpoints, writeRecent, writeSavedTabs,
+  type IdeBottomDockTab, type IdeDiffMode, type IdeLeftSidebarTab,
+  type IdeNotice, type IdeRunCommandKind, type IdeSearchModalKind, type IdeTab, type PausedLocation
+} from './ide-persistence.js';
 
-export type IdeDiffMode = 'code' | 'split' | 'inline';
-export type IdeBottomDockTab = 'run' | 'debug' | 'problems' | 'stacktrace' | 'console';
-type IdeLeftSidebarTab = 'files' | 'changes' | 'outline';
-export type IdeSearchModalKind = 'everywhere' | 'recent' | 'outline' | 'references';
+export { reconstructOriginalFromPatch };
+export type { IdeBottomDockTab, IdeDiffMode, IdeNotice, IdeRunCommandKind, IdeSearchModalKind, IdeTab, PausedLocation };
 
-export interface IdeTab {
-  path: string; title: string; content: string; savedContent: string; baseContent: string | null;
-  sha256: string; dirty: boolean; loading: boolean; saving: boolean; error: string;
-  diffMode: IdeDiffMode; cursorLine: number; cursorCol: number; revealNonce: number;
-  binary?: boolean; truncated?: boolean; readOnly?: boolean;
-}
-
-export interface PausedLocation { path: string; line: number; frameId: string | number; threadId: string | number }
-interface DebugWatchItem { id: string; expression: string; result?: string; type?: string; error?: string }
-export interface IdeNotice { tone: 'info' | 'ok' | 'warn' | 'danger'; text: string }
-
-type OpenFileOpts = { line?: number; column?: number; diffMode?: IdeDiffMode; reload?: boolean };
+type OpenFileOpts = { line?: number; column?: number; diffMode?: IdeDiffMode; reload?: boolean; skipNavHistory?: boolean };
 type SymbolQuery = { path: string; line: number; column?: number; symbol?: string };
 type ToggleBpOpts = { condition?: string; logMessage?: string; enabled?: boolean; sessionId?: string | null };
 type StartRunOpts = { mode?: 'run' | 'debug'; debugPort?: number };
 
-export type IdeState = ReturnType<typeof initialBaseState> & {
+export type IdeState = ReturnType<typeof createInitialIdeState> & {
   setWorkspace: (workspace: string) => void;
   openFile: (sessionId: string | null, workspace: string, path: string, opts?: OpenFileOpts) => Promise<void>;
+  restoreSavedTabs: (sessionId: string | null, workspace: string) => Promise<boolean>;
   closeTab: (path: string) => void;
+  closeOtherTabs: (keepPath: string) => void;
+  closeTabsToRight: (fromPath: string) => void;
+  closeAllTabs: () => void;
+  renameOpenTab: (fromPath: string, toPath: string) => void;
+  closeDeletedPaths: (targetPath: string) => void;
   setActiveTab: (path: string) => void;
   setTabDiffMode: (path: string, mode: IdeDiffMode) => void;
   updateTabDraft: (path: string, content: string) => void;
   updateTabCursor: (path: string, line: number, col: number) => void;
   revealTabLine: (path: string, line: number, col?: number) => void;
+  navigateBack: (sessionId: string | null, workspace: string) => Promise<void>;
+  navigateForward: (sessionId: string | null, workspace: string) => Promise<void>;
+  requestLocateInTree: (path?: string) => void;
+  triggerRunCommand: (kind: IdeRunCommandKind) => void;
   saveActiveTab: (sessionId: string | null, workspace: string, targetPath?: string) => Promise<boolean>;
   toggleBreakpoint: (path: string, line: number, opts?: ToggleBpOpts) => void;
   updateBreakpoint: (path: string, line: number, patch: Partial<Omit<BreakpointSpec, 'path' | 'line'>>, sessionId?: string | null) => void;
@@ -83,140 +86,14 @@ export type IdeState = ReturnType<typeof initialBaseState> & {
   resetIdeState: () => void;
 };
 
-const MAX_RECENT = 40;
-const BP_PREFIX = 'pilot.ide.breakpoints.';
-const RECENT_PREFIX = 'pilot.ide.recent.';
-const localStore = safeLocalStorage();
 const openRequestSeq = new Map<string, number>();
-
-const cleanWsKey = (ws: string) => String(ws || '').trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase() || 'default';
-const fileTitle = (path: string) => normalizePath(path).split('/').pop() || normalizePath(path);
-const clampPos = (n?: number) => Math.max(1, Math.trunc(n ?? 1));
 const findTab = (tabs: IdeTab[], path: string) => tabs.find((item) => item.path === path);
-
-function readJson<T>(key: string, fallback: T): T {
-  try {
-    const raw = localStore.getItem(key);
-    return raw ? (JSON.parse(raw) as T) : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-function writeJson(key: string, value: unknown): void {
-  try {
-    localStore.trySetItem(key, JSON.stringify(value));
-  } catch (error) {
-    void error;
-  }
-}
-
-function readBreakpoints(wsKey: string): Record<string, BreakpointSpec[]> {
-  const parsed = readJson<unknown>(`${BP_PREFIX}${wsKey}`, null);
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-  const out: Record<string, BreakpointSpec[]> = {};
-  for (const [key, list] of Object.entries(parsed as Record<string, unknown>)) {
-    if (!Array.isArray(list)) continue;
-    const cleanKey = normalizePath(key);
-    const valid: BreakpointSpec[] = [];
-    for (const item of list) {
-      if (!item || typeof item !== 'object') continue;
-      const rec = item as Record<string, unknown>;
-      const line = typeof rec.line === 'number' && Number.isFinite(rec.line) ? Math.max(1, Math.trunc(rec.line)) : 0;
-      if (!line) continue;
-      valid.push({
-        path: cleanKey, line, enabled: rec.enabled !== false,
-        condition: typeof rec.condition === 'string' && rec.condition.trim() ? rec.condition.trim() : undefined,
-        logMessage: typeof rec.logMessage === 'string' && rec.logMessage.trim() ? rec.logMessage.trim() : undefined
-      });
-    }
-    if (valid.length > 0) out[cleanKey] = valid.sort((a, b) => a.line - b.line);
-  }
-  return out;
-}
-
-function readRecent(wsKey: string): string[] {
-  const parsed = readJson<unknown>(`${RECENT_PREFIX}${wsKey}`, []);
-  if (!Array.isArray(parsed)) return [];
-  return parsed.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).map(normalizePath).slice(0, MAX_RECENT);
-}
-
-function pushRecent(list: string[], path: string): string[] {
-  const clean = normalizePath(path);
-  return clean ? [clean, ...list.filter((item) => item !== clean)].slice(0, MAX_RECENT) : list;
-}
-
-function groupDiagnostics(list: IdeDiagnostic[]): Record<string, IdeDiagnostic[]> {
-  const map: Record<string, IdeDiagnostic[]> = {};
-  for (const item of list) {
-    const key = normalizePath(item.path);
-    if (key) (map[key] ??= []).push(item);
-  }
-  return map;
-}
-
-/** 根据当前内容与 Git 统一补丁反向还原修改前基线文本（兼容 CRLF/LF），供 @codemirror/merge 展示真实变更。 */
-export function reconstructOriginalFromPatch(
-  currentContent: string,
-  diffText: string | null | undefined,
-  status?: string
-): string | null {
-  if (status === 'A' || status === '??' || status === 'added') return '';
-  if (!diffText || !diffText.trim() || hasDiffTruncation(diffText)) return null;
-  const file = parseDiff(diffText.replace(/\r\n/g, '\n'))[0];
-  if (!file) return null;
-  if (file.lines.some((l) => l.kind === 'meta' && (l.text.startsWith('new file') || l.text === '--- /dev/null'))) return '';
-  if (!file.lines.some((l) => l.kind === 'hunk')) return null;
-
-  const eol = currentContent.includes('\r\n') ? '\r\n' : '\n';
-  const normalized = currentContent.replace(/\r\n/g, '\n');
-  const newLines = normalized === '' ? [] : normalized.split('\n');
-  const oldLines: string[] = [];
-  let cursor = 0;
-  let inHunk = false;
-  for (const line of file.lines) {
-    if (line.kind === 'hunk') {
-      const m = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line.text);
-      if (!m) return null;
-      const newCount = m[4] === undefined ? 1 : Number(m[4]);
-      const targetIdx = newCount === 0 ? Number(m[3]) : Math.max(0, Number(m[3]) - 1);
-      if (targetIdx < cursor || targetIdx > newLines.length) return null;
-      while (cursor < targetIdx) oldLines.push(newLines[cursor++]);
-      inHunk = true;
-      continue;
-    }
-    if (!inHunk) continue;
-    if (line.kind === 'ctx') { oldLines.push(line.text); cursor += 1; }
-    else if (line.kind === 'del') oldLines.push(line.text);
-    else if (line.kind === 'add') cursor += 1;
-  }
-  if (cursor > newLines.length + 1) return null;
-  while (cursor < newLines.length) oldLines.push(newLines[cursor++]);
-  return oldLines.join(eol);
-}
-
-function initialBaseState() {
-  const workspaceKey = 'default';
-  return {
-    workspaceKey, tabs: [] as IdeTab[], activeTabPath: null as string | null,
-    recentFiles: readRecent(workspaceKey), keymap: readIdeKeymap(localStore),
-    breakpoints: readBreakpoints(workspaceKey), diagnostics: [] as IdeDiagnostic[],
-    diagnosticsByFile: {} as Record<string, IdeDiagnostic[]>, diagnosticsLoading: false, diagnosticsError: '',
-    outlineByFile: {} as Record<string, OutlineSymbol[]>, runConfigs: [] as RunConfig[],
-    activeRuns: [] as ActiveRun[], selectedConfigId: null as string | null,
-    debugSessions: [] as DebugSession[], activeDebugId: null as string | null,
-    pausedLocation: null as PausedLocation | null, frames: [] as DebugFrame[],
-    variablesByRef: {} as Record<string, DebugVariable[]>, watches: [] as DebugWatchItem[],
-    lastAiSnapshot: null as DebugAiSnapshot | null, stacktraceAnalysis: null as StacktraceAnalysis | null,
-    bottomDockOpen: false, bottomDockTab: 'run' as IdeBottomDockTab,
-    leftSidebarTab: 'files' as IdeLeftSidebarTab, searchModal: null as IdeSearchModalKind | null,
-    referencesResult: null as ReferencesResponse | null, notice: null as IdeNotice | null
-  };
-}
+const persistTabs = (s: Pick<IdeState, 'workspaceKey' | 'tabs' | 'activeTabPath'>) =>
+  writeSavedTabs(s.workspaceKey, s.tabs.map((t) => t.path), s.activeTabPath);
 
 const ideStoreApi = createStore<IdeState>()(
   immer((set, get) => ({
-    ...initialBaseState(),
+    ...createInitialIdeState(),
 
     setWorkspace(workspace) {
       const nextKey = cleanWsKey(workspace);
@@ -225,6 +102,8 @@ const ideStoreApi = createStore<IdeState>()(
         d.workspaceKey = nextKey;
         d.breakpoints = readBreakpoints(nextKey);
         d.recentFiles = readRecent(nextKey);
+        d.navHistory = [];
+        d.navIndex = -1;
       });
     },
 
@@ -232,13 +111,33 @@ const ideStoreApi = createStore<IdeState>()(
       const cleanPath = normalizePath(path);
       if (!cleanPath) return;
       if (workspace) get().setWorkspace(workspace);
-      const existing = findTab(get().tabs, cleanPath);
-      const nextRecent = pushRecent(get().recentFiles, cleanPath);
-      writeJson(`${RECENT_PREFIX}${get().workspaceKey}`, nextRecent);
+      const prevState = get();
+      const prevActive = prevState.activeTabPath ? findTab(prevState.tabs, prevState.activeTabPath) : null;
+      const existing = findTab(prevState.tabs, cleanPath);
+      const targetLine = clampPos(opts?.line ?? existing?.cursorLine);
+      const targetCol = clampPos(opts?.column ?? existing?.cursorCol);
+      const nextRecent = pushRecent(prevState.recentFiles, cleanPath);
+      writeRecent(prevState.workspaceKey, nextRecent);
+
+      const recordNavigation = (d: IdeState) => {
+        if (opts?.skipNavHistory) return;
+        let hist = d.navHistory;
+        let idx = d.navIndex;
+        if (prevActive && (prevActive.path !== cleanPath || opts?.line != null)) {
+          const seeded = pushNavEntry(hist, idx, { path: prevActive.path, line: prevActive.cursorLine, column: prevActive.cursorCol });
+          hist = seeded.history;
+          idx = seeded.index;
+        }
+        const pushed = pushNavEntry(hist, idx, { path: cleanPath, line: targetLine, column: targetCol });
+        d.navHistory = pushed.history;
+        d.navIndex = pushed.index;
+      };
+
       if (existing && !opts?.reload && !existing.error) {
         set((d) => {
           d.activeTabPath = cleanPath;
           d.recentFiles = nextRecent;
+          recordNavigation(d);
           const t = findTab(d.tabs, cleanPath);
           if (!t) return;
           if (opts?.diffMode) t.diffMode = opts.diffMode;
@@ -248,6 +147,7 @@ const ideStoreApi = createStore<IdeState>()(
             t.revealNonce += 1;
           }
         });
+        persistTabs(get());
         return;
       }
       const seq = (openRequestSeq.get(cleanPath) ?? 0) + 1;
@@ -255,6 +155,7 @@ const ideStoreApi = createStore<IdeState>()(
       set((d) => {
         d.activeTabPath = cleanPath;
         d.recentFiles = nextRecent;
+        recordNavigation(d);
         const found = findTab(d.tabs, cleanPath);
         if (found) {
           found.loading = true; found.error = '';
@@ -263,10 +164,11 @@ const ideStoreApi = createStore<IdeState>()(
           d.tabs.push({
             path: cleanPath, title: fileTitle(cleanPath), content: '', savedContent: '', baseContent: null,
             sha256: '', dirty: false, loading: true, saving: false, error: '', diffMode: opts?.diffMode ?? 'code',
-            cursorLine: clampPos(opts?.line), cursorCol: clampPos(opts?.column), revealNonce: opts?.line != null ? 1 : 0
+            cursorLine: targetLine, cursorCol: targetCol, revealNonce: opts?.line != null ? 1 : 0
           });
         }
       });
+      persistTabs(get());
       try {
         const res = sessionId ? await api.file(sessionId, cleanPath) : await api.workspaceFile(workspace, cleanPath);
         if (openRequestSeq.get(cleanPath) !== seq) return;
@@ -300,6 +202,20 @@ const ideStoreApi = createStore<IdeState>()(
       }
     },
 
+    async restoreSavedTabs(sessionId, workspace) {
+      if (workspace) get().setWorkspace(workspace);
+      if (get().tabs.length > 0) return false;
+      const saved = readSavedTabs(get().workspaceKey);
+      if (saved.paths.length === 0 || (!sessionId && !workspace)) return false;
+      for (const tabPath of saved.paths) {
+        await get().openFile(sessionId, workspace, tabPath, { skipNavHistory: true });
+      }
+      if (saved.active && findTab(get().tabs, saved.active)) {
+        get().setActiveTab(saved.active);
+      }
+      return get().tabs.length > 0;
+    },
+
     closeTab(path) {
       const cleanPath = normalizePath(path);
       openRequestSeq.set(cleanPath, (openRequestSeq.get(cleanPath) ?? 0) + 1);
@@ -309,30 +225,115 @@ const ideStoreApi = createStore<IdeState>()(
         d.tabs.splice(idx, 1);
         if (d.activeTabPath === cleanPath) d.activeTabPath = (d.tabs[idx] ?? d.tabs[idx - 1])?.path ?? null;
       });
+      persistTabs(get());
+    },
+    closeOtherTabs(keepPath) {
+      const clean = normalizePath(keepPath);
+      set((d) => { d.tabs = d.tabs.filter((t) => t.path === clean || t.dirty); if (!d.tabs.some((t) => t.path === d.activeTabPath)) d.activeTabPath = d.tabs[0]?.path ?? null; });
+      persistTabs(get());
+    },
+    closeTabsToRight(fromPath) {
+      const clean = normalizePath(fromPath);
+      set((d) => {
+        const idx = d.tabs.findIndex((t) => t.path === clean);
+        if (idx < 0) return;
+        d.tabs = d.tabs.filter((t, i) => i <= idx || t.dirty);
+        if (!d.tabs.some((t) => t.path === d.activeTabPath)) d.activeTabPath = d.tabs[Math.min(idx, d.tabs.length - 1)]?.path ?? null;
+      });
+      persistTabs(get());
+    },
+    closeAllTabs() {
+      set((d) => { d.tabs = d.tabs.filter((t) => t.dirty); d.activeTabPath = d.tabs[0]?.path ?? null; });
+      persistTabs(get());
+    },
+    renameOpenTab(fromPath, toPath) {
+      const fromClean = normalizePath(fromPath);
+      const toClean = normalizePath(toPath);
+      if (!fromClean || !toClean || fromClean === toClean) return;
+      const prefix = `${fromClean}/`;
+      const remap = (p: string) => {
+        if (p === fromClean) return toClean;
+        if (p.startsWith(prefix)) return `${toClean}/${p.slice(prefix.length)}`;
+        return p;
+      };
+      set((d) => {
+        for (const tab of d.tabs) { const next = remap(tab.path); if (next !== tab.path) { tab.path = next; tab.title = fileTitle(next); } }
+        if (d.activeTabPath) d.activeTabPath = remap(d.activeTabPath);
+        d.recentFiles = d.recentFiles.map(remap);
+        d.navHistory = d.navHistory.map((item) => ({ ...item, path: remap(item.path) }));
+      });
+      writeRecent(get().workspaceKey, get().recentFiles);
+      persistTabs(get());
+    },
+    closeDeletedPaths(targetPath) {
+      const clean = normalizePath(targetPath);
+      if (!clean) return;
+      const prefix = `${clean}/`;
+      const matches = (p: string) => p === clean || p.startsWith(prefix);
+      set((d) => {
+        d.tabs = d.tabs.filter((t) => !matches(t.path));
+        if (d.activeTabPath && matches(d.activeTabPath)) d.activeTabPath = d.tabs[0]?.path ?? null;
+        d.recentFiles = d.recentFiles.filter((p) => !matches(p));
+        d.navHistory = d.navHistory.filter((item) => !matches(item.path));
+        if (d.navIndex >= d.navHistory.length) d.navIndex = d.navHistory.length - 1;
+      });
+      writeRecent(get().workspaceKey, get().recentFiles);
+      persistTabs(get());
     },
     setActiveTab(path) {
       const cleanPath = normalizePath(path);
-      if (!findTab(get().tabs, cleanPath)) return;
+      const target = findTab(get().tabs, cleanPath);
+      if (!target) return;
       const nextRecent = pushRecent(get().recentFiles, cleanPath);
-      writeJson(`${RECENT_PREFIX}${get().workspaceKey}`, nextRecent);
-      set((d) => { d.activeTabPath = cleanPath; d.recentFiles = nextRecent; });
+      writeRecent(get().workspaceKey, nextRecent);
+      set((d) => {
+        d.activeTabPath = cleanPath; d.recentFiles = nextRecent;
+        const pushed = pushNavEntry(d.navHistory, d.navIndex, { path: cleanPath, line: target.cursorLine, column: target.cursorCol });
+        d.navHistory = pushed.history; d.navIndex = pushed.index;
+      });
+      persistTabs(get());
     },
     setTabDiffMode(path, mode) { set((d) => { const t = findTab(d.tabs, normalizePath(path)); if (t) t.diffMode = mode; }); },
     updateTabDraft(path, content) {
       set((d) => {
         const t = findTab(d.tabs, normalizePath(path));
         if (!t || t.readOnly) return;
-        t.content = content;
-        t.dirty = content !== t.savedContent;
+        t.content = content; t.dirty = content !== t.savedContent;
         if (t.error) t.error = '';
       });
     },
-    updateTabCursor(path, line, col) {
-      set((d) => { const t = findTab(d.tabs, normalizePath(path)); if (t) { t.cursorLine = clampPos(line); t.cursorCol = clampPos(col); } });
-    },
+    updateTabCursor(path, line, col) { set((d) => { const t = findTab(d.tabs, normalizePath(path)); if (t) { t.cursorLine = clampPos(line); t.cursorCol = clampPos(col); } }); },
     revealTabLine(path, line, col = 1) {
-      set((d) => { const t = findTab(d.tabs, normalizePath(path)); if (t) { t.cursorLine = clampPos(line); t.cursorCol = clampPos(col); t.revealNonce += 1; } });
+      const clean = normalizePath(path);
+      const nextLine = clampPos(line);
+      const nextCol = clampPos(col);
+      set((d) => {
+        const t = findTab(d.tabs, clean);
+        if (!t) return;
+        t.cursorLine = nextLine; t.cursorCol = nextCol; t.revealNonce += 1;
+        const pushed = pushNavEntry(d.navHistory, d.navIndex, { path: clean, line: nextLine, column: nextCol });
+        d.navHistory = pushed.history; d.navIndex = pushed.index;
+      });
     },
+    async navigateBack(sessionId, workspace) {
+      const { navIndex, navHistory } = get();
+      const entry = navIndex > 0 ? navHistory[navIndex - 1] : null;
+      if (!entry) return;
+      set((d) => { d.navIndex = navIndex - 1; });
+      await get().openFile(sessionId, workspace, entry.path, { line: entry.line, column: entry.column, skipNavHistory: true });
+    },
+    async navigateForward(sessionId, workspace) {
+      const { navIndex, navHistory } = get();
+      const entry = navIndex >= 0 && navIndex < navHistory.length - 1 ? navHistory[navIndex + 1] : null;
+      if (!entry) return;
+      set((d) => { d.navIndex = navIndex + 1; });
+      await get().openFile(sessionId, workspace, entry.path, { line: entry.line, column: entry.column, skipNavHistory: true });
+    },
+    requestLocateInTree(path) {
+      const target = normalizePath(path ?? get().activeTabPath ?? '');
+      if (target) set((d) => { d.leftSidebarTab = 'files'; d.treeLocateRequest = { path: target, nonce: (d.treeLocateRequest?.nonce ?? 0) + 1 }; });
+    },
+    triggerRunCommand(kind) { set((d) => { d.runCommandRequest = { kind, nonce: (d.runCommandRequest?.nonce ?? 0) + 1 }; }); },
     async saveActiveTab(sessionId, workspace, targetPath) {
       const path = normalizePath(targetPath ?? get().activeTabPath ?? '');
       const tab = findTab(get().tabs, path);
@@ -374,7 +375,7 @@ const ideStoreApi = createStore<IdeState>()(
           d.breakpoints[cleanPath] = list.sort((a, b) => a.line - b.line);
         }
       });
-      writeJson(`${BP_PREFIX}${get().workspaceKey}`, get().breakpoints);
+      writeBreakpoints(get().workspaceKey, get().breakpoints);
       if (opts?.sessionId && get().activeDebugId) void get().syncActiveDebugBreakpoints(opts.sessionId, cleanPath);
     },
     updateBreakpoint(path, line, patch, sessionId) {
@@ -394,13 +395,13 @@ const ideStoreApi = createStore<IdeState>()(
         if (existing) Object.assign(existing, next);
         else { list.push(next); d.breakpoints[cleanPath] = list.sort((a, b) => a.line - b.line); }
       });
-      writeJson(`${BP_PREFIX}${get().workspaceKey}`, get().breakpoints);
+      writeBreakpoints(get().workspaceKey, get().breakpoints);
       if (sessionId && get().activeDebugId) void get().syncActiveDebugBreakpoints(sessionId, cleanPath);
     },
     clearBreakpoints(path, sessionId) {
       const cleanPath = path ? normalizePath(path) : '';
       set((d) => { if (cleanPath) delete d.breakpoints[cleanPath]; else d.breakpoints = {}; });
-      writeJson(`${BP_PREFIX}${get().workspaceKey}`, get().breakpoints);
+      writeBreakpoints(get().workspaceKey, get().breakpoints);
       if (sessionId && get().activeDebugId) void get().syncActiveDebugBreakpoints(sessionId, cleanPath || undefined);
     },
     async loadDiagnostics(sessionId, path) {
@@ -474,11 +475,8 @@ const ideStoreApi = createStore<IdeState>()(
     },
     async stopRunConfig(sessionId, configId) {
       const stopped = await ideApi.stopRunConfig(sessionId, configId);
-      const stoppedIds = new Set(stopped.map((r) => r.configId));
-      stoppedIds.add(configId);
-      set((d) => {
-        d.activeRuns = d.activeRuns.filter((item) => !stoppedIds.has(item.configId));
-      });
+      const stoppedIds = new Set([...stopped.map((r) => r.configId), configId]);
+      set((d) => { d.activeRuns = d.activeRuns.filter((item) => !stoppedIds.has(item.configId)); });
     },
     selectRunConfig(configId) { set((d) => { d.selectedConfigId = configId; }); },
     async syncActiveDebugBreakpoints(sessionId, path) {
@@ -507,10 +505,7 @@ const ideStoreApi = createStore<IdeState>()(
       const debugId = get().activeDebugId;
       if (!debugId) return;
       const next = await ideApi.debugAction(sessionId, debugId, action);
-      if (action === 'terminate') {
-        set((d) => { d.activeDebugId = null; d.pausedLocation = null; d.frames = []; d.variablesByRef = {}; });
-        return;
-      }
+      if (action === 'terminate') { set((d) => { d.activeDebugId = null; d.pausedLocation = null; d.frames = []; d.variablesByRef = {}; }); return; }
       if (next) get().applyDebugSession(next);
     },
     applyDebugSession(session) {
@@ -521,8 +516,7 @@ const ideStoreApi = createStore<IdeState>()(
         d.activeDebugId = session.id;
         if (session.pausedPath && session.pausedLine) {
           d.pausedLocation = { path: normalizePath(session.pausedPath), line: session.pausedLine, frameId: session.pausedFrameId ?? 0, threadId: session.threadId ?? 0 };
-          d.bottomDockOpen = true;
-          d.bottomDockTab = 'debug';
+          d.bottomDockOpen = true; d.bottomDockTab = 'debug';
         } else if (session.status !== 'paused') d.pausedLocation = null;
       });
     },
@@ -531,8 +525,7 @@ const ideStoreApi = createStore<IdeState>()(
     setVariables(refKey, vars) { set((d) => { d.variablesByRef[refKey] = vars; }); },
     addWatch(expression) {
       const trimmed = expression.trim();
-      if (!trimmed) return;
-      set((d) => { if (!d.watches.some((item) => item.expression === trimmed)) d.watches.push({ id: `watch-${Date.now()}-${d.watches.length}`, expression: trimmed }); });
+      if (trimmed) set((d) => { if (!d.watches.some((item) => item.expression === trimmed)) d.watches.push({ id: `watch-${Date.now()}-${d.watches.length}`, expression: trimmed }); });
     },
     removeWatch(id) { set((d) => { d.watches = d.watches.filter((item) => item.id !== id); }); },
     async evaluateWatches(sessionId, frameId) {
@@ -564,13 +557,13 @@ const ideStoreApi = createStore<IdeState>()(
       set((d) => { d.stacktraceAnalysis = analysis; d.bottomDockOpen = true; d.bottomDockTab = 'stacktrace'; });
       return analysis;
     },
-    setKeymap(keymap) { const saved = writeIdeKeymap(keymap, localStore); set((d) => { d.keymap = saved; }); },
+    setKeymap(keymap) { const saved = writeIdeKeymap(keymap, ideLocalStore); set((d) => { d.keymap = saved; }); },
     setBottomDock(open, tab) { set((d) => { d.bottomDockOpen = open; if (tab) d.bottomDockTab = tab; }); },
     setLeftSidebarTab(tab) { set((d) => { d.leftSidebarTab = tab; }); },
     setSearchModal(modal) { set((d) => { d.searchModal = modal; }); },
     setReferencesResult(result) { set((d) => { d.referencesResult = result; }); },
     setNotice(notice) { set((d) => { d.notice = notice; }); },
-    resetIdeState() { openRequestSeq.clear(); set((d) => { Object.assign(d, initialBaseState()); }); }
+    resetIdeState() { openRequestSeq.clear(); set((d) => { Object.assign(d, createInitialIdeState()); }); }
   }))
 );
 

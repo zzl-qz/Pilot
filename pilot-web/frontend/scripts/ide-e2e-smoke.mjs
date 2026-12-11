@@ -127,6 +127,17 @@ async function runSuite(page, label, url) {
         json: { path: 'src/calc.mjs', language: 'javascript', lineCount: 9, symbols: [{ name: 'sumArray', kind: 'function', startLine: 1, endLine: 8 }] }
       });
     }
+    if (pathname.endsWith('/find-in-files')) {
+      return route.fulfill({
+        json: {
+          query: 'total', totalMatches: 2, fileCount: 1, truncated: false,
+          items: [
+            { path: 'src/calc.mjs', line: 2, column: 7, matchLength: 5, lineText: '  let total = 0;', beforeLines: ['function sumArray(nums) {'], afterLines: ['  for (let i = 0; i < nums.length - 1; i += 1) {'] },
+            { path: 'src/calc.mjs', line: 7, column: 10, matchLength: 5, lineText: '  return total;', beforeLines: ['  }'], afterLines: ['}'] }
+          ]
+        }
+      });
+    }
     if (pathname.endsWith('/analyze-stacktrace')) {
       return route.fulfill({
         json: {
@@ -200,7 +211,9 @@ async function runSuite(page, label, url) {
   await page.waitForSelector('#ide-workspace');
   await page.waitForFunction(() => document.querySelector('#ide-run-config-select')?.textContent?.includes('PilotServerApplication') || document.querySelector('#ide-run-config-select')?.textContent?.includes('DemoApp'));
 
-  // 2. Double Shift -> Search Everywhere -> open src/calc.mjs
+  // 2. Double Shift -> Search Everywhere -> open src/calc.mjs + verify JetBrains New UI icons & pure IDEA toolbar
+  assert.equal(await page.locator('#ide-btn-keymap').count(), 0, `${label}: VS Code keymap switcher should be removed`);
+  assert.ok(await page.locator('svg.ide-run-kind-icon').count() >= 1, `${label}: Run kind icon missing`);
   await page.keyboard.press('Shift');
   await page.waitForTimeout(60);
   await page.keyboard.press('Shift');
@@ -209,11 +222,33 @@ async function runSuite(page, label, url) {
   await page.waitForSelector('.ide-se-item');
   await page.keyboard.press('Enter');
   await page.waitForSelector('.cm-editor .cm-content');
+  assert.ok(await page.locator('.ide-tabbar svg.ide-file-icon').count() >= 1, `${label}: Tab file icon missing`);
+
+  // 2b. Find in Files dual-pane modal + preview + Go to Line modal + Tab context menu
+  await page.click('#ide-btn-find-in-files');
+  await page.waitForSelector('#ide-find-in-files-modal');
+  await page.fill('#ide-fif-input', 'total');
+  await page.waitForSelector('.ide-fif-row');
+  await page.waitForSelector('.ide-fif-preview-code');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('#ide-find-in-files-modal', { state: 'detached' });
+
+  await page.click('.ide-editor-status button:has-text("Ln ")');
+  await page.waitForSelector('#ide-goto-line-modal');
+  await page.fill('#ide-goto-line-input', '7:3');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('#ide-goto-line-modal', { state: 'detached' });
+
+  await page.click('.ide-tab-item', { button: 'right' });
+  await page.waitForSelector('.ide-context-menu[role="menu"]');
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.ide-context-menu', { state: 'detached' });
 
   // 3. Verify Side-by-Side Diff + back to Code + Gutter breakpoint
   await page.click('.ide-mode-group button:has-text("并排 Diff")');
   await page.waitForSelector('.cm-mergeView');
   await page.click('.ide-mode-group button:has-text("代码")');
+  await page.waitForSelector('.cm-mergeView', { state: 'detached' });
   await page.waitForSelector('.cm-ide-bp-gutter');
   const pos = await page.evaluate(() => {
     const gutter = document.querySelector('.cm-ide-bp-gutter');
@@ -272,8 +307,10 @@ try {
   await ctx.close();
 
   const mainJs = join(temp, 'main.cjs');
+  const electronUserData = join(temp, 'electron-userdata');
   await writeFile(mainJs, `
     const { app, BrowserWindow } = require('electron');
+    app.setPath('userData', ${JSON.stringify(electronUserData)});
     app.whenReady().then(() => {
       const win = new BrowserWindow({ width: 1440, height: 900, show: false, webPreferences: { contextIsolation: true } });
       win.loadURL(${JSON.stringify(url)});

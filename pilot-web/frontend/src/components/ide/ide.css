@@ -285,11 +285,35 @@
   font-family: var(--font-mono);
 }
 
-.ide-status-left, .ide-status-right { display: inline-flex; align-items: center; gap: var(--space-3); min-width: 0; }
+.ide-status-left, .ide-status-right { display: inline-flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.ide-status-btn.pilot-btn { height: 22px; min-height: 22px; padding-inline: var(--space-1); color: var(--ink-secondary); font-family: var(--font-mono); font-size: var(--text-xs); gap: 4px; }
+.ide-status-meta { color: var(--ink-tertiary); font-family: var(--font-mono); font-size: var(--text-xs); padding-inline: 2px; }
+.ide-empty-actions { display: inline-flex; align-items: center; flex-wrap: wrap; justify-content: center; gap: var(--space-2); }
 .ide-status-notice { font-family: var(--font-sans); color: var(--ink-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ide-status-notice.is-ok { color: var(--status-ok-ink); }
 .ide-status-notice.is-warn { color: var(--status-warn-ink); }
 .ide-status-notice.is-danger { color: var(--status-danger-ink); }
+
+/* === 6b. Context Menus (Tab Bar & Project Tree) === */
+.ide-context-menu {
+  position: fixed;
+  z-index: 95;
+  min-width: 196px;
+  padding: var(--space-1);
+  background-color: var(--surface-popover);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-modal);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ide-ctx-item.pilot-btn { width: 100%; justify-content: space-between; padding: 4px var(--space-2); font-size: var(--text-xs); color: var(--ink-primary); }
+.ide-ctx-item.pilot-btn > span, .ide-ctx-item.pilot-btn > span > span { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); width: 100%; }
+.ide-ctx-label { display: inline-flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.ide-ctx-item.pilot-btn.is-danger { color: var(--status-danger-ink); }
+.ide-ctx-sep { height: 1px; margin: 2px var(--space-1); background-color: var(--border-subtle); }
 
 /* === 7. Search Everywhere / Recent / Outline / References Modal === */
 .ide-se-backdrop {
@@ -451,6 +475,107 @@
   color: var(--ink-tertiary);
   font-size: var(--text-xs);
 }
+
+/* === 8. Find in Files Dual-Pane Modal & Go to Line Modal === */
+.ide-fif-dialog { max-width: 820px; max-height: 82vh; }
+.ide-goto-dialog { max-width: 440px; }
+.ide-fif-title { display: inline-flex; align-items: center; gap: var(--space-1); font-size: var(--text-sm); font-weight: 600; color: var(--ink-primary); }
+.ide-fif-controls { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.ide-fif-query-wrap { flex: 1 1 320px; }
+.ide-fif-flags { display: inline-flex; align-items: center; gap: 2px; flex: none; }
+.ide-fif-glob-wrap { display: inline-flex; align-items: center; gap: var(--space-1); flex: 0 1 180px; }
+.ide-fif-glob-label { font-size: var(--text-xs); color: var(--ink-tertiary); flex: none; }
+
+.ide-fif-glob-input {
+  width: 100%;
+  min-width: 90px;
+  height: var(--control-lg);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background-color: var(--surface-canvas);
+  color: var(--ink-primary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+
+.ide-fif-glob-input:focus-visible { outline: none; border-color: var(--border-focus); box-shadow: var(--focus-shadow); }
+.ide-fif-list { max-height: 280px; }
+
+.ide-fif-row.pilot-btn {
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  min-height: 30px;
+  padding: 4px var(--space-2);
+  justify-content: space-between;
+  text-align: left;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  overflow: hidden;
+}
+
+.ide-fif-row.pilot-btn > span,
+.ide-fif-row.pilot-btn > span > span {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.ide-fif-row.is-active { background-color: var(--accent-surface); border-color: var(--accent-border); color: var(--ink-primary); }
+.ide-fif-row-code { display: inline-flex; align-items: center; gap: var(--space-2); min-width: 0; flex: 1 1 auto; overflow: hidden; }
+.ide-fif-line-snippet { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-primary); }
+.ide-fif-row-loc { flex: none; max-width: 38%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-tertiary); }
+
+.ide-fif-mark {
+  background-color: var(--status-warn-bg);
+  color: var(--status-warn-ink);
+  border-radius: 2px;
+  padding: 0 2px;
+  font-weight: 600;
+}
+
+.ide-fif-preview {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--border-default);
+  background-color: var(--surface-canvas);
+}
+
+.ide-fif-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-3);
+  background-color: var(--surface-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--ink-secondary);
+}
+
+.ide-fif-preview-path { display: inline-flex; align-items: center; gap: var(--space-1); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ide-fif-preview-ops { display: inline-flex; align-items: center; gap: var(--space-1); flex: none; }
+
+.ide-fif-preview-code {
+  margin: 0;
+  padding: var(--space-2) 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.55;
+  overflow-x: auto;
+  max-height: 148px;
+}
+
+.ide-fif-ctx-line { display: flex; gap: var(--space-3); padding: 0 var(--space-3); white-space: pre; color: var(--ink-secondary); }
+.ide-fif-ctx-line.is-hit { background-color: var(--accent-surface); color: var(--ink-primary); }
+.ide-fif-ln { flex: none; min-width: 34px; text-align: right; color: var(--ink-tertiary); user-select: none; }
+.ide-goto-hint { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--ink-tertiary); }
 
 @media (prefers-reduced-motion: reduce) {
   .ide-tab-item { transition: none; }

@@ -22,8 +22,9 @@ import {
   type IdeShortcutBinding
 } from '../../lib/ide/ide-keymap.js';
 import { useIdeStore, type IdeSearchModalKind } from '../../lib/ide/ide-store.js';
-import { FileIcon, Icon } from '../Icon.js';
+import { Icon } from '../Icon.js';
 import { ActionButton, IconActionButton, StatusPill } from '../ui/index.js';
+import { IdeFileIcon, IdeIcon, IdeRunKindIcon, IdeSymbolBadge } from './IdeIcons.js';
 import './ide.css';
 
 type EverywhereTab = 'all' | 'files' | 'symbols' | 'actions';
@@ -40,6 +41,8 @@ interface ModalEntry {
   title: string;
   subtitle: string;
   badge?: string;
+  symbolKind?: string;
+  runKind?: string;
   shortcut?: string;
   line?: number;
   column?: number;
@@ -94,13 +97,14 @@ function matchesTerm(term: string, ...fields: Array<string | undefined>): boolea
   return fields.some((field) => Boolean(field && field.toLowerCase().includes(lower)));
 }
 
-/** 挂载全局 JetBrains Double Shift 与跨平台 IDE 快捷键监听器。 */
+/** 挂载全局 JetBrains IDEA Double Shift 与完整跨平台 IDEA 快捷键监听器。 */
 export function useIdeGlobalShortcuts(options: {
   enabled: boolean;
   sessionId: string | null;
+  workspace?: string;
   onToggleIdeMode?: () => void;
 }): void {
-  const { enabled, sessionId, onToggleIdeMode } = options;
+  const { enabled, sessionId, workspace = '', onToggleIdeMode } = options;
   useEffect(() => {
     if (!enabled || typeof window === 'undefined') return;
     const tracker: DoubleShiftTracker = createDoubleShiftTracker(380);
@@ -108,8 +112,16 @@ export function useIdeGlobalShortcuts(options: {
     const handleAction = (action: IdeShortcutAction) => {
       const ide = useIdeStore.getState();
       if (action === 'search-everywhere') { ide.setSearchModal('everywhere'); return; }
+      if (action === 'find-in-files') { ide.setSearchModal('find-in-files'); return; }
       if (action === 'recent-files') { ide.setSearchModal('recent'); return; }
       if (action === 'file-structure') { ide.setSearchModal('outline'); return; }
+      if (action === 'goto-line') { if (ide.activeTabPath) ide.setSearchModal('goto-line'); return; }
+      if (action === 'navigate-back') { void ide.navigateBack(sessionId, workspace); return; }
+      if (action === 'navigate-forward') { void ide.navigateForward(sessionId, workspace); return; }
+      if (action === 'close-tab') { if (ide.activeTabPath) ide.closeTab(ide.activeTabPath); return; }
+      if (action === 'run-current') { ide.triggerRunCommand('run'); return; }
+      if (action === 'debug-current') { ide.triggerRunCommand('debug'); return; }
+      if (action === 'stop-current') { ide.triggerRunCommand('stop'); return; }
       if (action === 'toggle-ide-mode') { onToggleIdeMode?.(); return; }
       if (!sessionId) return;
       if (action === 'debug-resume') { void ide.controlDebugSession(sessionId, 'resume'); return; }
@@ -124,10 +136,10 @@ export function useIdeGlobalShortcuts(options: {
       tracker.onKeyDown(keyEvent);
       const ide = useIdeStore.getState();
       if (ide.searchModal || isModalBlockingShortcuts()) return;
-      const action = matchIdeShortcut(keyEvent, ide.keymap);
+      const action = matchIdeShortcut(keyEvent, 'jetbrains');
       if (!action) return;
       if (['go-to-definition', 'find-references', 'toggle-breakpoint'].includes(action)) return;
-      if (action.startsWith('debug-') && !ide.activeDebugId) return;
+      if (action.startsWith('debug-') && action !== 'debug-current' && !ide.activeDebugId) return;
       event.preventDefault();
       handleAction(action);
     };
@@ -149,7 +161,7 @@ export function useIdeGlobalShortcuts(options: {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [enabled, sessionId, onToggleIdeMode]);
+  }, [enabled, sessionId, workspace, onToggleIdeMode]);
 }
 
 function toApiScope(tab: EverywhereTab): SearchEverywhereScope {
@@ -162,12 +174,6 @@ function emptyModalText(mode: IdeSearchModalKind): string {
   if (mode === 'references') return '未找到引用结果';
   if (mode === 'outline') return '当前文件暂无可展示的符号结构';
   return '未找到匹配项';
-}
-
-function entryIconName(kind: ModalEntry['kind']): string {
-  if (kind === 'run') return 'pulse';
-  if (kind === 'action') return 'settings';
-  return 'code';
 }
 
 function modalHeaderInfo(mode: IdeSearchModalKind, activeTitle: string, refSymbol: string) {
@@ -185,7 +191,6 @@ export function IdeSearchEverywhere({ sessionId, workspace, onToggleIdeMode }: I
   const runConfigs = useIdeStore((s) => s.runConfigs);
   const outlineByFile = useIdeStore((s) => s.outlineByFile);
   const referencesResult = useIdeStore((s) => s.referencesResult);
-  const keymap = useIdeStore((s) => s.keymap);
 
   const [scopeTab, setScopeTab] = useState<EverywhereTab>('all');
   const [query, setQuery] = useState('');
@@ -280,19 +285,20 @@ export function IdeSearchEverywhere({ sessionId, workspace, onToggleIdeMode }: I
   }, [modal, sessionId, scopeTab, parsedQuery.term]);
 
   const builtInActions = useMemo<ModalEntry[]>(() => {
-    const bindings: IdeShortcutBinding[] = getIdeShortcutBindings(keymap);
+    const bindings: IdeShortcutBinding[] = getIdeShortcutBindings('jetbrains');
     const shortcutOf = (act: IdeShortcutAction) => bindings.find((b) => b.action === act)?.shortcut;
     return [
+      { id: 'act:find-in-files', kind: 'action', title: '全局代码搜索 (Find in Files)', subtitle: '按关键词、全词、正则与文件掩码跨工作区检索代码', badge: '搜索', shortcut: shortcutOf('find-in-files'), actionId: 'find-in-files' },
+      { id: 'act:goto-line', kind: 'action', title: '跳转到指定行:列 (Go to Line)', subtitle: '快速定位当前编辑器中的目标行与列', badge: '导航', shortcut: shortcutOf('goto-line'), actionId: 'goto-line' },
       { id: 'act:diagnostics', kind: 'action', title: '刷新项目代码诊断', subtitle: '运行静态检查并同步红黄波浪线与问题面板', badge: '操作', actionId: 'diagnostics' },
       { id: 'act:diff-split', kind: 'action', title: '切换并排 Diff 对比视图', subtitle: '以双栏 MergeView 对比修改前后代码', badge: '视图', actionId: 'diff-split' },
       { id: 'act:diff-inline', kind: 'action', title: '切换行内 Diff 对比视图', subtitle: '在当前编辑器内嵌展示增删变更块', badge: '视图', actionId: 'diff-inline' },
       { id: 'act:outline', kind: 'action', title: '查看当前文件大纲', subtitle: '快速跳转到类、函数与方法定义', badge: '导航', shortcut: shortcutOf('file-structure'), actionId: 'outline' },
       { id: 'act:recent', kind: 'action', title: '查看最近打开的文件', subtitle: '快速在最近编辑的文件间切换', badge: '导航', shortcut: shortcutOf('recent-files'), actionId: 'recent' },
-      { id: 'act:keymap', kind: 'action', title: `切换快捷键方案（当前 ${keymap === 'jetbrains' ? 'JetBrains' : 'VS Code'}）`, subtitle: '在 JetBrains 与 VS Code 键位间即时切换', badge: '设置', actionId: 'toggle-keymap' },
       { id: 'act:dock', kind: 'action', title: '切换底部运行/调试面板', subtitle: '展开或收起 Run / Debug / Problems / Stacktrace', badge: '面板', actionId: 'toggle-dock' },
       ...(onToggleIdeMode ? [{ id: 'act:ide-mode', kind: 'action' as const, title: '切换 IDE 工作台模式', subtitle: '在对话视图与 IDE 工作台之间切换', badge: '视图', shortcut: shortcutOf('toggle-ide-mode'), actionId: 'toggle-ide-mode' }] : [])
     ];
-  }, [keymap, onToggleIdeMode]);
+  }, [onToggleIdeMode]);
 
   const entries = useMemo<ModalEntry[]>(() => {
     if (!modal) return [];
@@ -318,7 +324,7 @@ export function IdeSearchEverywhere({ sessionId, workspace, onToggleIdeMode }: I
         .filter(({ symbol }) => matchesTerm(term, symbol.name, symbol.kind, symbol.signature))
         .map(({ symbol, depth }, idx) => ({
           id: `outline:${symbol.name}:${symbol.line}:${idx}`, kind: 'symbol', title: symbol.name,
-          subtitle: symbol.signature || `第 ${symbol.line} 行`, badge: symbol.kind,
+          subtitle: symbol.signature || `第 ${symbol.line} 行`, badge: symbol.kind, symbolKind: symbol.kind,
           line: symbol.line, column: symbol.column, depth, path: activeTabPath ?? undefined
         }));
     }
@@ -347,6 +353,7 @@ export function IdeSearchEverywhere({ sessionId, workspace, onToggleIdeMode }: I
             title: item.name,
             subtitle: item.detail ? `${item.path} · ${item.detail}` : item.path,
             badge: item.kind === 'symbol' ? (item.symbolKind || '符号') : '文件',
+            symbolKind: item.symbolKind,
             path: item.path,
             line: parsedQuery.line ?? item.line,
             column: parsedQuery.column ?? item.column,
@@ -374,7 +381,7 @@ export function IdeSearchEverywhere({ sessionId, workspace, onToggleIdeMode }: I
         if (!matchesTerm(term, cfg.name, cfg.command, cfg.kind)) continue;
         list.push({
           id: `run:${cfg.id}`, kind: 'run', title: `运行 ${cfg.name}`,
-          subtitle: cfg.command || cfg.mainClass || cfg.kind, badge: '运行', configId: cfg.id
+          subtitle: cfg.command || cfg.mainClass || cfg.kind, badge: '运行', runKind: cfg.kind, configId: cfg.id
         });
       }
       for (const act of builtInActions) {
@@ -404,6 +411,8 @@ export function IdeSearchEverywhere({ sessionId, workspace, onToggleIdeMode }: I
     if (entry.kind === 'action' && entry.actionId) {
       if (entry.actionId === 'outline') { ide.setSearchModal('outline'); return; }
       if (entry.actionId === 'recent') { ide.setSearchModal('recent'); return; }
+      if (entry.actionId === 'find-in-files') { ide.setSearchModal('find-in-files'); return; }
+      if (entry.actionId === 'goto-line') { ide.setSearchModal('goto-line'); return; }
       close();
       if (entry.actionId === 'diagnostics' && sessionId) {
         ide.setBottomDock(true, 'problems');
@@ -412,8 +421,6 @@ export function IdeSearchEverywhere({ sessionId, workspace, onToggleIdeMode }: I
         ide.setTabDiffMode(ide.activeTabPath, 'split');
       } else if (entry.actionId === 'diff-inline' && ide.activeTabPath) {
         ide.setTabDiffMode(ide.activeTabPath, 'inline');
-      } else if (entry.actionId === 'toggle-keymap') {
-        ide.setKeymap(ide.keymap === 'jetbrains' ? 'vscode' : 'jetbrains');
       } else if (entry.actionId === 'toggle-dock') {
         ide.setBottomDock(!ide.bottomDockOpen);
       } else if (entry.actionId === 'toggle-ide-mode') {
@@ -428,7 +435,7 @@ export function IdeSearchEverywhere({ sessionId, workspace, onToggleIdeMode }: I
     }
   }, [sessionId, workspace, close, onToggleIdeMode]);
 
-  if (!modal) return null;
+  if (!modal || modal === 'find-in-files' || modal === 'goto-line') return null;
 
   const activeTabTitle = tabs.find((t) => t.path === activeTabPath)?.title ?? '';
   const header = modalHeaderInfo(modal, activeTabTitle, referencesResult?.symbol ?? '');
@@ -484,7 +491,7 @@ export function IdeSearchEverywhere({ sessionId, workspace, onToggleIdeMode }: I
             <span className="ide-se-title">{header.title}</span>
             <div className="ide-se-header-meta">
               {modal === 'everywhere' && (
-                <span className="ide-se-hint">Tab 切换分类 · {formatIdeShortcut('search-everywhere', keymap)}</span>
+                <span className="ide-se-hint">Tab 切换分类 · {formatIdeShortcut('search-everywhere', 'jetbrains')}</span>
               )}
               <IconActionButton size="xs" variant="ghost" label="关闭弹窗" icon={<Icon name="close" />} onClick={close} />
             </div>
@@ -551,7 +558,12 @@ export function IdeSearchEverywhere({ sessionId, workspace, onToggleIdeMode }: I
               >
                 <span className="ide-se-item-main">
                   <span className="ide-se-item-icon">
-                    {entry.kind === 'file' ? <FileIcon name={entry.title} /> : <Icon name={entryIconName(entry.kind)} />}
+                    {(entry.kind === 'file' || entry.kind === 'reference') && (
+                      <IdeFileIcon name={entry.path?.split('/').pop() || entry.title} />
+                    )}
+                    {entry.kind === 'symbol' && <IdeSymbolBadge kind={entry.symbolKind || entry.badge || 'symbol'} />}
+                    {entry.kind === 'run' && <IdeRunKindIcon kind={entry.runKind || 'shell'} />}
+                    {entry.kind === 'action' && <IdeIcon name={entry.actionId === 'find-in-files' ? 'find-in-files' : 'sparkle'} colored />}
                   </span>
                   <span className="ide-se-item-text">
                     <span className="ide-se-item-title">

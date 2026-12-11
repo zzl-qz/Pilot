@@ -3,6 +3,7 @@ import { errorInfo } from '../../lib/errors.js';
 import { closeStreams, useStore } from '../../store.js';
 import { isCommandActive } from '../../lib/command-tasks.js';
 import { isShortcutModifier, isModalBlockingShortcuts, isSideChatShortcut } from '../../lib/interaction.js';
+import { useIdeStore } from '../../lib/ide/ide-store.js';
 import { installSoundUnlock, isDndActive } from '../../lib/sound.js';
 import { watchWorkbench } from '../../lib/workbench-sync.js';
 
@@ -287,7 +288,11 @@ export function useWorkbenchShortcuts() {
       }
       if (mod && event.shiftKey && !event.altKey && !event.repeat && event.key.toLowerCase() === 'f') {
         event.preventDefault();
-        useStore.getState().setUi({ searchOpen: !useStore.getState().ui.searchOpen });
+        if (useStore.getState().ui.ideMode) {
+          useIdeStore.getState().setSearchModal('find-in-files');
+        } else {
+          useStore.getState().setUi({ searchOpen: !useStore.getState().ui.searchOpen });
+        }
         return;
       }
       if (mod && !event.shiftKey && !event.altKey && !event.repeat && event.key.toLowerCase() === 'k') {

@@ -12,9 +12,11 @@ import {
   type IdeState, type IdeTab, type PausedLocation
 } from '../../lib/ide/ide-store.js';
 import { useStore } from '../../store.js';
-import { FileIcon, Icon } from '../Icon.js';
+import { Icon } from '../Icon.js';
 import { buildPreviewPairPrompt, extractSelectedCodeSnippet, formatLineSelectionLabel, formatPathLineReference } from '../inspector/preview-pair.js';
 import { ActionButton, EmptyState, IconActionButton, StatusPill } from '../ui/index.js';
+import { IdeFileIcon, IdeIcon } from './IdeIcons.js';
+import { IdeTabBar } from './IdeTabBar.js';
 import {
   createIdeBaseReadonlyExtensions, createIdeEditableExtensions, detectLanguageId,
   extractWordAtPosition, loadLanguageExtension, setBreakpointsEffect, setPausedLineEffect,
@@ -225,7 +227,10 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
         useIdeStore.getState().toggleBreakpoint(activePath, lineNo, { sessionId });
       },
       onOutline: () => useIdeStore.getState().setSearchModal('outline'),
-      onRecent: () => useIdeStore.getState().setSearchModal('recent')
+      onRecent: () => useIdeStore.getState().setSearchModal('recent'),
+      onGoToLine: () => useIdeStore.getState().setSearchModal('goto-line'),
+      onFindInFiles: () => useIdeStore.getState().setSearchModal('find-in-files'),
+      onCloseTab: () => useIdeStore.getState().closeTab(activePath)
     };
 
     const editableExtensions = createIdeEditableExtensions({
@@ -360,46 +365,23 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
   };
 
   const langId: IdeLanguageId | null = activeTab ? detectLanguageId(activeTab.path) : null;
-  const searchHint = formatIdeShortcut('search-everywhere', keymapScheme);
-  const outlineHint = formatIdeShortcut('file-structure', keymapScheme);
+  const lineEnding = activeTab?.content.includes('\r\n') ? 'CRLF' : 'LF';
+  const searchHint = formatIdeShortcut('search-everywhere', 'jetbrains');
+  const findFilesHint = formatIdeShortcut('find-in-files', 'jetbrains');
+  const outlineHint = formatIdeShortcut('file-structure', 'jetbrains');
+  const gotoHint = formatIdeShortcut('goto-line', 'jetbrains');
   const saveHint = formatShortcutSpec('Mod+S');
+  const shortcutsHint = formatShortcutSpec('Mod+/');
 
   return (
     <section className="ide-editor-shell" aria-label="代码编辑器">
-      <div className="ide-tabbar" role="tablist" aria-label="已打开文件标签">
-        {tabs.map((tab) => {
-          const isActive = tab.path === activeTab?.path;
-          return (
-            <div
-              key={tab.path}
-              className={`ide-tab-item ${isActive ? 'is-active' : ''}`}
-              onAuxClick={(event) => {
-                if (event.button === 1) { event.preventDefault(); useIdeStore.getState().closeTab(tab.path); }
-              }}
-            >
-              <ActionButton
-                role="tab" variant="ghost" size="xs" aria-selected={isActive} title={tab.path}
-                className={`ide-tab-btn ${isActive ? 'is-active' : ''}`}
-                onClick={() => useIdeStore.getState().setActiveTab(tab.path)}
-              >
-                <FileIcon name={tab.title} />
-                <span className="ide-tab-title">{tab.title}</span>
-                {tab.dirty && <span className="ide-tab-dirty" aria-label="未保存修改" />}
-              </ActionButton>
-              <IconActionButton
-                size="xs" variant="ghost" label={`关闭 ${tab.title}`} title={`关闭 ${tab.title}`}
-                className="ide-tab-close" icon={<Icon name="close" />}
-                onClick={() => useIdeStore.getState().closeTab(tab.path)}
-              />
-            </div>
-          );
-        })}
-      </div>
+      <IdeTabBar tabs={tabs} activePath={activeTab?.path ?? null} />
 
       {activeTab ? (
         <>
           <header className="ide-editor-toolbar">
             <div className="ide-toolbar-crumb" title={activeTab.path}>
+              <IdeFileIcon name={activeTab.title} />
               <span className="ide-crumb-path">{activeTab.path}</span>
               {langId && <StatusPill tone="neutral" mono size="sm">{langId}</StatusPill>}
               {activeTab.readOnly && <StatusPill tone="warn" size="sm">只读</StatusPill>}
@@ -534,18 +516,40 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
 
           <footer className="ide-editor-status">
             <div className="ide-status-left">
-              <span>Ln {activeTab.cursorLine}, Col {activeTab.cursorCol}</span>
+              <ActionButton
+                size="xs"
+                variant="ghost"
+                className="ide-status-btn"
+                title={`跳转到行:列 (${gotoHint})`}
+                onClick={() => useIdeStore.getState().setSearchModal('goto-line')}
+              >
+                Ln {activeTab.cursorLine}, Col {activeTab.cursorCol}
+              </ActionButton>
               {selection && <span>已选 {selection.chars} 字符</span>}
-              <span>断点 {fileBreakpoints.length}</span>
+              <ActionButton
+                size="xs"
+                variant="ghost"
+                className="ide-status-btn"
+                title="查看并管理当前工作区断点"
+                onClick={() => openDock('debug')}
+              >
+                断点 {fileBreakpoints.length}
+              </ActionButton>
               {pausedLineInTab != null && <StatusPill tone="warn" size="sm">已暂停于 L{pausedLineInTab}</StatusPill>}
               {notice && <span className={`ide-status-notice is-${notice.tone}`}>{notice.text}</span>}
             </div>
             <div className="ide-status-right">
+              <span className="ide-status-meta">UTF-8</span>
+              <span className="ide-status-meta">{lineEnding}</span>
               <ActionButton
-                size="xs" variant="ghost" title="切换 JetBrains / VS Code 快捷键方案"
-                onClick={() => useIdeStore.getState().setKeymap(keymapScheme === 'jetbrains' ? 'vscode' : 'jetbrains')}
+                size="xs"
+                variant="ghost"
+                className="ide-status-btn"
+                icon={<IdeIcon name="keyboard" />}
+                title={`查看 JetBrains IDEA 快捷键速查表 (${shortcutsHint})`}
+                onClick={() => useStore.getState().setUi({ shortcutsOpen: true })}
               >
-                键位: {keymapScheme === 'jetbrains' ? 'JetBrains' : 'VS Code'}
+                IDEA 快捷键 {shortcutsHint}
               </ActionButton>
             </div>
           </footer>
@@ -553,12 +557,22 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
       ) : (
         <EmptyState
           title="尚未打开代码文件"
-          description={`按 ${searchHint} 万能搜索文件或符号，或从左侧项目树选择文件开始编辑与调试。`}
+          description={`双击 Shift (${searchHint}) 万能搜索文件或符号，按 ${findFilesHint} 全局搜代码，或从左侧项目树选择文件开始阅读与调试。`}
           icon={<Icon name="code" />}
           action={(
-            <ActionButton size="sm" variant="primary" onClick={() => useIdeStore.getState().setSearchModal('everywhere')}>
-              打开万能搜索 ({searchHint})
-            </ActionButton>
+            <div className="ide-empty-actions">
+              <ActionButton size="sm" variant="primary" onClick={() => useIdeStore.getState().setSearchModal('everywhere')}>
+                万能搜索 ({searchHint})
+              </ActionButton>
+              <ActionButton
+                size="sm"
+                variant="secondary"
+                icon={<IdeIcon name="find-in-files" colored />}
+                onClick={() => useIdeStore.getState().setSearchModal('find-in-files')}
+              >
+                全局搜代码 ({findFilesHint})
+              </ActionButton>
+            </div>
           )}
         />
       )}
