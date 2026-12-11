@@ -37,11 +37,17 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import com.pilot.core.approval.ApprovalBroker;
+import com.pilot.core.approval.PendingApproval;
+import com.pilot.core.event.ApprovalDecision;
+import com.pilot.core.event.ApprovalRequired;
+import com.pilot.core.event.ApprovalResolved;
 import com.pilot.core.event.RunCompleted;
 import com.pilot.core.event.RunFailureCode;
 import com.pilot.core.event.SessionEvent;
 import com.pilot.core.event.SubagentFinished;
 import com.pilot.core.event.SubagentStarted;
+import com.pilot.core.event.ToolCompleted;
+import com.pilot.core.event.ToolStarted;
 import com.pilot.core.loop.AgentLoop;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
@@ -309,14 +315,49 @@ public class SubagentService {
         }
     }
 
+    /** 单个子代理当前挂起等待人工确认的工具审批项。 */
+    public record PendingSubagentApproval(String callId, String toolName, String argsSummary, String safetyTier,
+        String reversibilityNote, String requestedAt) {
+        public PendingSubagentApproval {
+            callId = SubagentSupport.text(callId);
+            toolName = SubagentSupport.text(toolName);
+            argsSummary = Copies.text(argsSummary);
+            safetyTier = SubagentSupport.text(safetyTier);
+            reversibilityNote = Copies.text(reversibilityNote);
+            requestedAt = SubagentSupport.text(requestedAt);
+        }
+    }
+
+    /** 就地审批处理结果。 */
+    public record ApprovalResolution(String callId, boolean resolved, SubagentSummary agent) {
+    }
+
     public record SubagentSummary(String agentId, String parentSessionId, String childSessionId, String name,
         String role, String mode, String isolation, String workspace, String worktreePath, String worktreeBranch,
         String task, String status, String stopReason, String summary, List<String> changedFiles, List<String> checks,
         boolean background, boolean live, boolean hasUnmergedWorktree, String createdAt, String updatedAt,
-        String finishedAt, List<String> ownedPaths) {
+        String finishedAt, List<String> ownedPaths, List<PendingSubagentApproval> pendingApprovals,
+        int pendingApprovalCount, String currentStep) {
+        public SubagentSummary {
+            pendingApprovals = Copies.list(pendingApprovals);
+            pendingApprovalCount = pendingApprovals.size();
+            currentStep = Copies.text(currentStep);
+        }
     }
 
-    public record SubagentDetail(SubagentSummary agent, List<Message> messages, GitWorktrees.Preview worktreePreview) {
+    public record SubagentDetail(SubagentSummary agent, List<Message> messages, GitWorktrees.Preview worktreePreview,
+        List<PendingSubagentApproval> pendingApprovals, int pendingApprovalCount, String currentStep) {
+        public SubagentDetail {
+            messages = Copies.list(messages);
+            pendingApprovals = Copies.list(pendingApprovals);
+            pendingApprovalCount = pendingApprovals.size();
+            currentStep = Copies.text(currentStep);
+        }
+
+        public SubagentDetail(SubagentSummary agent, List<Message> messages, GitWorktrees.Preview worktreePreview) {
+            this(agent, messages, worktreePreview, agent == null ? List.of() : agent.pendingApprovals(),
+                agent == null ? 0 : agent.pendingApprovalCount(), agent == null ? "" : agent.currentStep());
+        }
     }
 
     public record MergeResult(String agentId, String base, int files, String note, boolean threeWay,
@@ -755,22 +796,61 @@ public class SubagentService {
 
     /** 查询单个子代理的完整详情（含真实子会话对话历史与实时 Worktree Diff 预览）。 */
     public Optional<SubagentDetail> detail(String parentSessionId, String agentId) {
+        return detail(parentSessionId, agentId, true);
+    }
+
+    /** 查询单个子代理详情（支持 full=true 返回全部轮次无截断对话与每条工具调用，并携带待审批列表与当前步骤摘要）。 */
+    public Optional<SubagentDetail> detail(String parentSessionId, String agentId, boolean full) {
         SubagentRecord record = store.find(agentId).orElse(null);
         if (record == null || !record.parentSessionId().equals(parentSessionId)) {
             return Optional.empty();
         }
-        List<Message> messages = conversations == null || record.childSessionId().isEmpty() ? List.of()
-            : conversations.load(record.childSessionId());
-        GitWorktrees.Preview preview = null;
-        if (worktrees != null && !record.worktreePath().isEmpty()
-            && Files.isDirectory(Path.of(record.worktreePath()))) {
-            try {
-                preview = worktrees.preview(Path.of(record.worktreePath()));
-            } catch (RuntimeException e) {
-                log.debug("读取子代理 {} Worktree 预览失败：{}", agentId, e.getMessage());
-            }
+        List<Message> messages = loadDetailMessages(record, full);
+        GitWorktrees.Preview preview = loadWorktreePreview(record, agentId);
+        SubagentSummary summary = toSummary(record);
+        return Optional.of(new SubagentDetail(summary, messages, preview, summary.pendingApprovals(),
+            summary.pendingApprovalCount(), summary.currentStep()));
+    }
+
+    /** 就地批准或拒绝指定子代理挂起中的待审批工具调用，委托底层 ApprovalBroker 唤醒阻塞线程并清理状态。 */
+    public ApprovalResolution resolveApproval(String parentSessionId, String rawAgentId, String rawCallId,
+        boolean approved, String reason) {
+        String agentId = SubagentSupport.text(rawAgentId);
+        String callId = SubagentSupport.text(rawCallId);
+        SubagentRecord record = store.find(agentId).filter(item -> parentSessionId.equals(item.parentSessionId()))
+            .orElseThrow(() -> new NoSuchElementException("没有找到子代理：" + agentId));
+        LiveAgent live = liveAgents.get(agentId);
+        if (live == null || !parentSessionId.equals(live.parentSessionId)) {
+            throw new NoSuchElementException("子代理 " + agentId + " 当前没有待审批项：" + callId);
         }
-        return Optional.of(new SubagentDetail(toSummary(record), messages, preview));
+        String namespacedCallId = SubagentSupport.namespaceCallId(agentId, callId);
+        boolean resolved = live.resolveApproval(namespacedCallId, approved, reason);
+        if (!resolved) {
+            throw new NoSuchElementException("没有找到待审批项：" + callId + "（可能已超时或已处理）");
+        }
+        return new ApprovalResolution(namespacedCallId, true, toSummary(record));
+    }
+
+    private List<Message> loadDetailMessages(SubagentRecord record, boolean full) {
+        List<Message> persisted = conversations == null || record.childSessionId().isEmpty() ? List.of()
+            : conversations.load(record.childSessionId());
+        LiveAgent live = liveAgents.get(record.agentId());
+        List<Message> liveMessages = live == null ? List.of() : live.latestMessagesSnapshot();
+        List<Message> effective = liveMessages.size() > persisted.size() ? liveMessages : persisted;
+        return full ? List.copyOf(effective) : effective;
+    }
+
+    private GitWorktrees.Preview loadWorktreePreview(SubagentRecord record, String agentId) {
+        if (worktrees == null || record.worktreePath().isEmpty()
+            || !Files.isDirectory(Path.of(record.worktreePath()))) {
+            return null;
+        }
+        try {
+            return worktrees.preview(Path.of(record.worktreePath()));
+        } catch (RuntimeException e) {
+            log.debug("读取子代理 {} Worktree 预览失败：{}", agentId, e.getMessage());
+            return null;
+        }
     }
 
     /** 把子代理独立 Worktree 分支的改动三方合入主工作区（受 GitWorktrees + RunRegistry 锁保护）。 */
@@ -889,8 +969,10 @@ public class SubagentService {
 
         Semaphore depthSlots = runSession.slotsForDepth(ctx.nesting().depth());
         try {
+            live.currentStep = "等待并发槽位";
             depthSlots.acquire();
             slotHeld = true;
+            live.currentStep = "思考中";
 
             int childDepth = ctx.nesting().depth() + 1;
             boolean allowNestedSpawn = childDepth < ctx.nesting().maxDepth();
@@ -908,15 +990,18 @@ public class SubagentService {
             }
             PermissionGate baseChildGate =
                 scopedPermissionGate(ctx.permissionGate(), effectiveScope, plan.role(), allowNestedSpawn);
-            // 前台子代理阻塞父代理并允许逐个交互审批（按 agentId 隔离 callId 防并行碰撞）；后台子代理并行运行，未预审批工具自动拒绝，绝不阻塞挂起。
-            PermissionGate childGate = plan.background() ? backgroundAutoDenyGate(baseChildGate) : baseChildGate;
-            ApprovalBroker childApprovals = plan.background() ? ApprovalBroker.denyAll()
-                : SubagentSupport.namespacedApprovals(ctx.approvals(), plan.agentId());
-            boolean forwardApprovals = !plan.background();
+            // 当主会话存在 ApprovalBroker 时，前后台子代理均支持按 agentId 归组的可挂起审批；仅无 broker 的 headless 后台场景默认自动拒绝。
+            boolean hasBroker = ctx.approvals() != null;
+            PermissionGate childGate =
+                plan.background() && !hasBroker ? backgroundAutoDenyGate(baseChildGate) : baseChildGate;
+            ApprovalBroker childApprovals =
+                hasBroker ? trackSubagentApprovals(ctx.approvals(), plan.agentId(), live) : ApprovalBroker.denyAll();
+            boolean forwardApprovals = hasBroker;
+            live.configureApprovals(childApprovals, forwardApprovals);
 
             int effectiveMaxSteps = resolveMaxSteps(plan.profile(), ctx.budget());
             AgentLoop.Config childConfig = buildChildConfig(ctx.parentConfig(), effectiveMaxSteps, plan, effectiveScope,
-                childDepth, ctx.nesting().maxDepth());
+                childDepth, ctx.nesting().maxDepth(), hasBroker);
 
             BooleanSupplier childCancelled = () -> live.cancelled.get() || ctx.parentCancelled().getAsBoolean();
             ModelClient bounded = SubagentSupport.boundedClient(plan.client(), effectiveMaxSteps + 1,
@@ -924,9 +1009,7 @@ public class SubagentService {
                 ctx.budget().maxRequestsPerRun(),
                 "本轮所有子代理累计模型请求已达到 " + ctx.budget().maxRequestsPerRun() + "，请由父代理合并已有证据并收尾。", ctx.usageSink());
 
-            Consumer<SessionEvent> childSink = event -> emit(runSession,
-                e -> SubagentSupport.forwardChildEvent(ctx.events(), e, plan.agentId(), completion, forwardApprovals),
-                event);
+            Consumer<SessionEvent> childSink = event -> handleChildEvent(ctx, runSession, live, completion, event);
             if (allowNestedSpawn) {
                 RunContext nestedCtx = new RunContext(plan.childSessionId(), ctx.parentRunId(), finalWorkspace,
                     childExtraRoots, ctx.planMode() || !"write".equals(plan.mode()), plan.client(),
@@ -951,7 +1034,11 @@ public class SubagentService {
             boolean swarmOn =
                 ctx.nesting().swarmActive() || (swarmBoard != null && swarmBoard.hasActivity(rootSessionId));
             String prompt = buildPrompt(plan, swarmOn);
-            Consumer<List<Message>> checkpoint = msgs -> saveConversation(plan.childSessionId(), msgs);
+            live.seedMessages(prior, prompt);
+            Consumer<List<Message>> checkpoint = msgs -> {
+                live.updateMessages(msgs);
+                saveConversation(plan.childSessionId(), msgs);
+            };
 
             AgentLoop.Result result;
             AutoCloseable snapshotScope =
@@ -1079,6 +1166,8 @@ public class SubagentService {
             if (plan.sharedWriterAcquired()) {
                 releaseSharedWriter(ctx.nesting().effectiveRootSessionId(ctx.parentSessionId()), plan.agentId());
             }
+            live.clearPendingApprovals("子代理已结束");
+            live.currentStep = "";
             SubagentRecord current = store.find(plan.agentId()).orElse(plan.initialRecord());
             store.save(current.withFinished(finalStatus, finalStopReason, finalSummary, finalChanged, finalChecks,
                 finalWorkspace, finalWorktreePath, finalWorktreeBranch));
@@ -1223,14 +1312,17 @@ public class SubagentService {
     }
 
     private static AgentLoop.Config buildChildConfig(AgentLoop.Config parent, int maxSteps, ExecutionPlan plan,
-        AgentScope scope, int childDepth, int maxDepth) {
+        AgentScope scope, int childDepth, int maxDepth, boolean hasApprovalBroker) {
         String isolationPrompt = "write".equals(plan.mode()) ? WRITE_ISOLATION_PROMPT
             : (!scope.allowCommands().isEmpty() ? VERIFY_ISOLATION_PROMPT : READ_ISOLATION_PROMPT);
         String depthClause = childDepth < maxDepth
             ? " 当前嵌套深度 " + childDepth + "/" + maxDepth + "（必要时可继续派生子代理，受总深度 " + maxDepth + " 层上限约束）。"
             : " 当前已达最大嵌套深度 " + childDepth + "/" + maxDepth + "，严禁再派生子代理。";
-        String approvalClause =
-            plan.background() ? " 你正在后台并行模式下运行：未预审批的工具将被自动拒绝且不会弹窗等待，如遇权限限制请改用只读/已授权工具并在结论中汇报阻塞。" : "";
+        String approvalClause = "";
+        if (plan.background()) {
+            approvalClause = hasApprovalBroker ? " 你正在后台并行模式下运行：需要确认的工具会挂起到子代理操控台等待用户就地审批，请清晰说明操作意图并避免无谓的高风险调用。"
+                : " 你正在后台并行模式下运行：未预审批的工具将被自动拒绝且不会弹窗等待，如遇权限限制请改用只读/已授权工具并在结论中汇报阻塞。";
+        }
         AgentLoop.Config base =
             SubagentSupport.subagentConfig(parent, maxSteps, isolationPrompt + depthClause + approvalClause);
         if (plan.profile() == null || plan.profile().prompt().isBlank()) {
@@ -1400,11 +1492,96 @@ public class SubagentService {
         boolean isLive = live != null && !live.completion.isDone();
         boolean hasUnmerged = !record.worktreePath().isEmpty() && Files.isDirectory(Path.of(record.worktreePath()));
         String status = isLive ? "running" : record.status();
+        List<PendingSubagentApproval> pending = isLive ? live.pendingApprovalsSnapshot() : List.of();
+        String step = isLive ? live.currentStep : "";
         return new SubagentSummary(record.agentId(), record.parentSessionId(), record.childSessionId(), record.name(),
             record.role(), record.mode(), record.isolation(), record.workspace(), record.worktreePath(),
             record.worktreeBranch(), record.task(), status, record.stopReason(), record.summary(),
             record.changedFiles(), record.checks(), record.background(), isLive, hasUnmerged, record.createdAt(),
-            record.updatedAt(), record.finishedAt(), record.ownedPaths());
+            record.updatedAt(), record.finishedAt(), record.ownedPaths(), pending, pending.size(), step);
+    }
+
+    private static void handleChildEvent(RunContext ctx, RunSession runSession, LiveAgent live,
+        AtomicReference<RunCompleted> completion, SessionEvent event) {
+        if (event instanceof ToolStarted started) {
+            live.currentStep = SubagentSupport.stepSummary(started);
+        } else if (event instanceof ApprovalRequired req) {
+            if (live.forwardApprovals) {
+                live.recordPendingApproval(SubagentSupport.enrichApprovalRequired(req, live.agentId));
+            }
+        } else if (event instanceof ApprovalResolved res) {
+            if (live.forwardApprovals) {
+                live.removePendingApproval(SubagentSupport.namespaceCallId(live.agentId, res.callId()), res.decision());
+            }
+        } else if (event instanceof ToolCompleted) {
+            live.onToolCompleted();
+        } else if (event instanceof RunCompleted) {
+            live.currentStep = "收尾汇总中";
+        }
+        emit(runSession,
+            e -> SubagentSupport.forwardChildEvent(ctx.events(), e, live.agentId, completion, live.forwardApprovals),
+            event);
+    }
+
+    private static ApprovalBroker trackSubagentApprovals(ApprovalBroker parentApprovals, String agentId,
+        LiveAgent live) {
+        ApprovalBroker namespaced = SubagentSupport.namespacedApprovals(parentApprovals, agentId);
+        return new ApprovalBroker() {
+            @Override
+            public CompletableFuture<Boolean> register(String callId, String toolName, String argsSummary,
+                Map<String, Object> args) {
+                return registerTracked("", callId, toolName, argsSummary, args, false);
+            }
+
+            @Override
+            public CompletableFuture<Boolean> register(String sessionId, String callId, String toolName,
+                String argsSummary, Map<String, Object> args) {
+                return registerTracked(sessionId, callId, toolName, argsSummary, args, true);
+            }
+
+            private CompletableFuture<Boolean> registerTracked(String sessionId, String callId, String toolName,
+                String argsSummary, Map<String, Object> args, boolean withSession) {
+                if (live.cancelled.get()) {
+                    return CompletableFuture.completedFuture(false);
+                }
+                String namespacedCallId = SubagentSupport.namespaceCallId(agentId, callId);
+                CompletableFuture<Boolean> future =
+                    withSession ? namespaced.register(sessionId, callId, toolName, argsSummary, args)
+                        : namespaced.register(callId, toolName, argsSummary, args);
+                live.pendingFutures.put(namespacedCallId, future);
+                future.whenComplete((approved, error) -> live.pendingFutures.remove(namespacedCallId, future));
+                if (live.cancelled.get()) {
+                    namespaced.resolve(callId, false, "子代理已中止");
+                    future.complete(false);
+                }
+                return future;
+            }
+
+            @Override
+            public boolean resolve(String callId, boolean approved) {
+                return namespaced.resolve(callId, approved);
+            }
+
+            @Override
+            public boolean resolve(String callId, boolean approved, String reason) {
+                return namespaced.resolve(callId, approved, reason);
+            }
+
+            @Override
+            public String takeRejectionReason(String callId) {
+                return namespaced.takeRejectionReason(callId);
+            }
+
+            @Override
+            public List<PendingApproval> pending() {
+                return namespaced.pending();
+            }
+
+            @Override
+            public Optional<PendingApproval> find(String callId) {
+                return namespaced.find(callId);
+            }
+        };
     }
 
     private String acquireSharedWriter(String parentSessionId, String agentId, List<String> ownedPaths) {
@@ -1582,6 +1759,13 @@ public class SubagentService {
         private final AtomicBoolean cancelled = new AtomicBoolean();
         private final ConcurrentLinkedQueue<Message> steeringQueue = new ConcurrentLinkedQueue<>();
         private final CompletableFuture<SubagentOutcome> completion = new CompletableFuture<>();
+        private final Object pendingLock = new Object();
+        private final Map<String, PendingSubagentApproval> pendingApprovals = new LinkedHashMap<>();
+        private final ConcurrentMap<String, CompletableFuture<Boolean>> pendingFutures = new ConcurrentHashMap<>();
+        private volatile ApprovalBroker approvalBroker;
+        private volatile boolean forwardApprovals;
+        private volatile String currentStep = "启动中";
+        private volatile List<Message> latestMessages = List.of();
         private volatile Thread workerThread;
 
         private LiveAgent(String agentId, String parentSessionId, String rootSessionId, String parentRunId,
@@ -1594,8 +1778,117 @@ public class SubagentService {
             this.displayName = displayName == null ? "" : displayName;
         }
 
+        private void configureApprovals(ApprovalBroker broker, boolean forward) {
+            this.approvalBroker = broker;
+            this.forwardApprovals = forward;
+        }
+
+        private void recordPendingApproval(ApprovalRequired enriched) {
+            if (cancelled.get()) {
+                return;
+            }
+            PendingSubagentApproval item = new PendingSubagentApproval(enriched.callId(), enriched.name(),
+                enriched.argsSummary(), enriched.safetyTier(), enriched.reversibilityNote(), Instant.now().toString());
+            synchronized (pendingLock) {
+                pendingApprovals.put(enriched.callId(), item);
+            }
+            currentStep = SubagentSupport.approvalStepSummary(enriched);
+        }
+
+        private void removePendingApproval(String namespacedCallId, ApprovalDecision decision) {
+            PendingSubagentApproval remaining;
+            synchronized (pendingLock) {
+                pendingApprovals.remove(namespacedCallId);
+                remaining = pendingApprovals.values().stream().findFirst().orElse(null);
+            }
+            if (remaining != null) {
+                currentStep = "等待审批：" + remaining.toolName();
+            } else if (decision == ApprovalDecision.APPROVED) {
+                currentStep = "审批通过，继续执行";
+            } else {
+                currentStep = "审批已拒绝，等待调整";
+            }
+        }
+
+        private boolean resolveApproval(String namespacedCallId, boolean approved, String reason) {
+            ApprovalBroker broker = approvalBroker;
+            boolean resolved = broker != null && broker.resolve(namespacedCallId, approved, reason);
+            if (!resolved) {
+                CompletableFuture<Boolean> tracked = pendingFutures.remove(namespacedCallId);
+                if (tracked != null && !tracked.isDone()) {
+                    resolved = tracked.complete(approved);
+                }
+            }
+            if (resolved) {
+                pendingFutures.remove(namespacedCallId);
+                removePendingApproval(namespacedCallId, approved ? ApprovalDecision.APPROVED : ApprovalDecision.DENIED);
+            }
+            return resolved;
+        }
+
+        private void clearPendingApprovals(String reason) {
+            Set<String> ids = new LinkedHashSet<>();
+            synchronized (pendingLock) {
+                ids.addAll(pendingApprovals.keySet());
+                pendingApprovals.clear();
+            }
+            ids.addAll(pendingFutures.keySet());
+            ApprovalBroker broker = approvalBroker;
+            for (String callId : ids) {
+                if (broker != null) {
+                    try {
+                        broker.resolve(callId, false, reason);
+                    } catch (RuntimeException e) {
+                        log.debug("清理子代理 {} 待审批项 {} 失败：{}", agentId, callId, e.getMessage());
+                    }
+                }
+                CompletableFuture<Boolean> tracked = pendingFutures.remove(callId);
+                if (tracked != null && !tracked.isDone()) {
+                    tracked.complete(false);
+                }
+            }
+        }
+
+        private List<PendingSubagentApproval> pendingApprovalsSnapshot() {
+            synchronized (pendingLock) {
+                return List.copyOf(pendingApprovals.values());
+            }
+        }
+
+        private void onToolCompleted() {
+            boolean hasPending;
+            synchronized (pendingLock) {
+                hasPending = !pendingApprovals.isEmpty();
+            }
+            if (!hasPending) {
+                currentStep = "整理结果中";
+            }
+        }
+
+        private void seedMessages(List<Message> prior, String prompt) {
+            List<Message> combined = new ArrayList<>();
+            if (prior != null) {
+                combined.addAll(prior);
+            }
+            if (prompt != null && !prompt.isBlank()) {
+                combined.add(Message.user(prompt));
+            }
+            latestMessages = List.copyOf(combined);
+        }
+
+        private void updateMessages(List<Message> messages) {
+            if (messages != null && !messages.isEmpty()) {
+                latestMessages = List.copyOf(messages);
+            }
+        }
+
+        private List<Message> latestMessagesSnapshot() {
+            return latestMessages;
+        }
+
         private void cancel() {
             cancelled.set(true);
+            clearPendingApprovals("子代理已中止");
             Thread thread = workerThread;
             if (thread != null) {
                 thread.interrupt();

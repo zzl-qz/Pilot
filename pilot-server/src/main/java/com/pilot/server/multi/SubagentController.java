@@ -38,10 +38,27 @@ public class SubagentController {
     }
 
     @GetMapping("/{agentId}")
-    public SubagentService.SubagentDetail detail(@PathVariable String id, @PathVariable String agentId) {
+    public SubagentService.SubagentDetail detail(@PathVariable String id, @PathVariable String agentId,
+        @RequestParam(value = "full", defaultValue = "false") boolean full) {
         SessionLookup.require(sessions, id);
-        return Checks.isNotNull(subagents.detail(id, agentId).orElse(null),
+        return Checks.isNotNull(subagents.detail(id, agentId, full).orElse(null),
             () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "没有找到子代理：" + agentId));
+    }
+
+    @PostMapping("/{agentId}/approvals/{callId}")
+    public SubagentApprovalResponse resolveApproval(@PathVariable String id, @PathVariable String agentId,
+        @PathVariable String callId, @RequestBody(required = false) SubagentApprovalRequest request) {
+        SessionLookup.require(sessions, id);
+        Checks.isTrue(request != null && request.approved() != null,
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "body with approved=true/false is required"));
+        boolean approved = Boolean.TRUE.equals(request.approved());
+        try {
+            SubagentService.ApprovalResolution result =
+                subagents.resolveApproval(id, agentId, callId, approved, request.reason());
+            return new SubagentApprovalResponse(agentId, result.callId(), approved, result.resolved(), result.agent());
+        } catch (NoSuchElementException e) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, e.getMessage());
+        }
     }
 
     @PostMapping("/{agentId}/cancel")
@@ -128,5 +145,15 @@ public class SubagentController {
     }
 
     public record CancelResponse(String agentId, String message, SubagentService.SubagentSummary agent) {
+    }
+
+    public record SubagentApprovalRequest(Boolean approved, String reason) {
+        public SubagentApprovalRequest(Boolean approved) {
+            this(approved, null);
+        }
+    }
+
+    public record SubagentApprovalResponse(String agentId, String callId, boolean approved, boolean resolved,
+        SubagentService.SubagentSummary agent) {
     }
 }

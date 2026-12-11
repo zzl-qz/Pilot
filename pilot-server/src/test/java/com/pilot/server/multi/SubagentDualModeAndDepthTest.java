@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -14,11 +15,15 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import com.pilot.core.approval.ApprovalBroker;
+import com.pilot.core.approval.InMemoryApprovalBroker;
+import com.pilot.core.event.ApprovalRequired;
+import com.pilot.core.event.SessionEvent;
 import com.pilot.core.loop.AgentLoop;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
@@ -61,7 +66,7 @@ class SubagentDualModeAndDepthTest {
     }
 
     @Test
-    void foregroundAllowsInteractiveApprovalWhileBackgroundAutoDeniesAndNotifiesParent() throws Exception {
+    void foregroundAndBackgroundSupportInteractiveApprovalWhileHeadlessBackgroundAutoDenies() throws Exception {
         Path workspace = Files.createDirectories(tempDir.resolve("ws"));
         Files.writeString(workspace.resolve("a.txt"), "hello");
         SessionService sessions = new SessionService(Clock.systemUTC());
@@ -70,12 +75,13 @@ class SubagentDualModeAndDepthTest {
 
         String parentSessionId = sessions.createSession("主会话", workspace.toString()).id();
         AtomicInteger approvalPrompts = new AtomicInteger();
+        List<SessionEvent> fgEvents = new CopyOnWriteArrayList<>();
         ApprovalBroker interactiveBroker = (callId, toolName, summary, args) -> {
             approvalPrompts.incrementAndGet();
             return CompletableFuture.completedFuture(true);
         };
 
-        // ASK 模式下写工具需要审批：前台子代理阻塞并弹窗审批通过；后台子代理自动拒绝且完成后通知父代理
+        // 1) ASK 模式下前台子代理阻塞并弹窗审批通过，且 ApprovalRequired 携带 agentId / safetyTier / reversibilityNote
         AtomicInteger fgTurns = new AtomicInteger();
         ModelClient fgModel = (List<Message> msgs, List<ToolDefinition> defs) -> {
             if (fgTurns.incrementAndGet() == 1) {
@@ -84,12 +90,11 @@ class SubagentDualModeAndDepthTest {
             }
             return new ModelResponse("前台写入已批准完成", List.of());
         };
-        SubagentService.RunContext fgCtx =
-            new SubagentService.RunContext(parentSessionId, "run_fg", workspace.toString(), List.of(), false, fgModel,
-                Map.of(), () -> "", name -> null, new ToolRegistry(), new PolicyPermissionGate(PermissionMode.ASK),
-                interactiveBroker, new AgentLoop.Config(6, 0, 3, "sys"), List::of, ignored -> {
-                }, () -> false, SpawnAgentTool.UsageSink.none(), AgentProfileCatalog.EMPTY,
-                SpawnAgentTool.Budget.DEFAULT, null, SubagentService.Nesting.ROOT);
+        SubagentService.RunContext fgCtx = new SubagentService.RunContext(parentSessionId, "run_fg",
+            workspace.toString(), List.of(), false, fgModel, Map.of(), () -> "", name -> null, new ToolRegistry(),
+            new PolicyPermissionGate(PermissionMode.ASK), interactiveBroker, new AgentLoop.Config(6, 0, 3, "sys"),
+            List::of, fgEvents::add, () -> false, SpawnAgentTool.UsageSink.none(), AgentProfileCatalog.EMPTY,
+            SpawnAgentTool.Budget.DEFAULT, null, SubagentService.Nesting.ROOT);
 
         ToolResult fgResult = subagents.spawn(fgCtx,
             new SubagentService.SpawnRequest("创建 fg.txt", "", "fg-worker", "write", "none", false, "none", "", ""));
@@ -97,40 +102,89 @@ class SubagentDualModeAndDepthTest {
         assertTrue(Files.exists(workspace.resolve("fg.txt")));
         assertTrue(fgResult.text().contains("depth: 1"), fgResult.text());
         assertTrue(fgResult.text().contains("background: false"), fgResult.text());
+        ApprovalRequired fgApproval = fgEvents.stream().filter(ApprovalRequired.class::isInstance)
+            .map(ApprovalRequired.class::cast).findFirst().orElseThrow();
+        assertTrue(fgApproval.agentId() != null && fgApproval.agentId().startsWith("agent_"),
+            "子代理 ApprovalRequired 必须携带 agentId：" + fgApproval);
+        assertTrue(fgApproval.safetyTier() != null && !fgApproval.safetyTier().isBlank(),
+            "子代理 ApprovalRequired 必须携带 safetyTier：" + fgApproval);
+        assertTrue(fgApproval.reversibilityNote() != null && !fgApproval.reversibilityNote().isBlank(),
+            "子代理 ApprovalRequired 必须携带 reversibilityNote：" + fgApproval);
 
-        // 后台模式：未预审批的写工具应被自动拒绝且不触达 interactiveBroker，完成后主动通知父代理
-        approvalPrompts.set(0);
-        CountDownLatch notified = new CountDownLatch(1);
-        List<String> notifications = new CopyOnWriteArrayList<>();
-        AtomicInteger bgTurns = new AtomicInteger();
-        ModelClient bgModel = (List<Message> msgs, List<ToolDefinition> defs) -> {
-            if (bgTurns.incrementAndGet() == 1) {
+        // 2) 无 broker 的 headless 后台模式：未预审批写工具自动拒绝，完成后通知父代理
+        CountDownLatch headlessNotified = new CountDownLatch(1);
+        List<String> headlessNotifications = new CopyOnWriteArrayList<>();
+        AtomicInteger headlessTurns = new AtomicInteger();
+        ModelClient headlessModel = (List<Message> msgs, List<ToolDefinition> defs) -> {
+            if (headlessTurns.incrementAndGet() == 1) {
                 return new ModelResponse("尝试后台写文件",
                     List.of(new ToolCall("bg1", ToolNames.CREATE_FILE, Map.of("path", "bg.txt", "content", "nope"))));
             }
             String lastTool =
                 msgs.stream().filter(m -> "tool".equals(m.role())).map(Message::content).reduce("", (a, b) -> b);
-            assertTrue(lastTool.contains("自动拒绝"), "后台未预审批工具应立即自动拒绝：" + lastTool);
+            assertTrue(lastTool.contains("自动拒绝"), "headless 后台未预审批工具应立即自动拒绝：" + lastTool);
             return new ModelResponse("后台检测到写权限未预审批，已安全汇报阻塞。", List.of());
         };
-        SubagentService.RunContext bgCtx =
-            new SubagentService.RunContext(parentSessionId, "run_bg", workspace.toString(), List.of(), false, bgModel,
-                Map.of(), () -> "", name -> null, new ToolRegistry(), new PolicyPermissionGate(PermissionMode.ASK),
-                interactiveBroker, new AgentLoop.Config(6, 0, 3, "sys"), List::of, ignored -> {
-                }, () -> false, SpawnAgentTool.UsageSink.none(), AgentProfileCatalog.EMPTY,
-                SpawnAgentTool.Budget.DEFAULT, null, SubagentService.Nesting.root(notice -> {
-                    notifications.add(notice);
-                    notified.countDown();
-                }));
+        SubagentService.RunContext headlessCtx = new SubagentService.RunContext(parentSessionId, "run_bg_headless",
+            workspace.toString(), List.of(), false, headlessModel, Map.of(), () -> "", name -> null, new ToolRegistry(),
+            new PolicyPermissionGate(PermissionMode.ASK), null, new AgentLoop.Config(6, 0, 3, "sys"), List::of,
+            ignored -> {
+            }, () -> false, SpawnAgentTool.UsageSink.none(), AgentProfileCatalog.EMPTY, SpawnAgentTool.Budget.DEFAULT,
+            null, SubagentService.Nesting.root(notice -> {
+                headlessNotifications.add(notice);
+                headlessNotified.countDown();
+            }));
 
-        ToolResult bgHandle = subagents.spawn(bgCtx,
-            new SubagentService.SpawnRequest("后台创建 bg.txt", "", "bg-worker", "write", "none", true, "none", "", ""));
+        ToolResult headlessHandle = subagents.spawn(headlessCtx,
+            new SubagentService.SpawnRequest("后台创建 bg.txt", "", "bg-headless", "write", "none", true, "none", "", ""));
+        assertTrue(headlessHandle.text().contains("子代理已在后台启动"), headlessHandle.text());
+        assertTrue(headlessNotified.await(10, TimeUnit.SECONDS), "headless 后台子代理完成后必须通知父代理");
+        assertFalse(Files.exists(workspace.resolve("bg.txt")), "headless 后台未预审批写文件不得落盘");
+        assertTrue(headlessNotifications.getFirst().contains("[后台子代理完成通知]")
+            && headlessNotifications.getFirst().contains("已安全汇报阻塞"), headlessNotifications.getFirst());
+
+        // 3) 存在主 ApprovalBroker 的后台模式：可挂起等待就地审批，批准后继续执行落盘并通知父代理
+        InMemoryApprovalBroker broker = new InMemoryApprovalBroker(Duration.ofSeconds(30));
+        CountDownLatch approvalArrived = new CountDownLatch(1);
+        CountDownLatch bgNotified = new CountDownLatch(1);
+        AtomicReference<ApprovalRequired> capturedApproval = new AtomicReference<>();
+        AtomicInteger bgTurns = new AtomicInteger();
+        ModelClient bgModel = (List<Message> msgs, List<ToolDefinition> defs) -> {
+            if (bgTurns.incrementAndGet() == 1) {
+                return new ModelResponse("后台写入文件", List.of(
+                    new ToolCall("bg_ok", ToolNames.CREATE_FILE, Map.of("path", "bg_approved.txt", "content", "yes"))));
+            }
+            return new ModelResponse("后台写入经就地批准后完成。", List.of());
+        };
+        SubagentService.RunContext bgCtx = new SubagentService.RunContext(parentSessionId, "run_bg_interactive",
+            workspace.toString(), List.of(), false, bgModel, Map.of(), () -> "", name -> null, new ToolRegistry(),
+            new PolicyPermissionGate(PermissionMode.ASK), broker, new AgentLoop.Config(6, 0, 3, "sys"), List::of,
+            event -> {
+                if (event instanceof ApprovalRequired req) {
+                    capturedApproval.set(req);
+                    approvalArrived.countDown();
+                }
+            }, () -> false, SpawnAgentTool.UsageSink.none(), AgentProfileCatalog.EMPTY, SpawnAgentTool.Budget.DEFAULT,
+            null, SubagentService.Nesting.root(notice -> bgNotified.countDown()));
+
+        ToolResult bgHandle = subagents.spawn(bgCtx, new SubagentService.SpawnRequest("后台创建 bg_approved.txt", "",
+            "bg-worker", "write", "none", true, "none", "", ""));
         assertTrue(bgHandle.text().contains("子代理已在后台启动"), bgHandle.text());
-        assertTrue(notified.await(10, TimeUnit.SECONDS), "后台子代理完成后必须通知父代理");
-        assertEquals(0, approvalPrompts.get(), "后台子代理不得弹出交互式审批");
-        assertFalse(Files.exists(workspace.resolve("bg.txt")), "后台未预审批写文件不得落盘");
-        assertTrue(notifications.getFirst().contains("[后台子代理完成通知]") && notifications.getFirst().contains("已安全汇报阻塞"),
-            notifications.getFirst());
+        assertTrue(approvalArrived.await(10, TimeUnit.SECONDS), "有 broker 时后台子代理必须发出可挂起审批事件");
+
+        ApprovalRequired pendingReq = capturedApproval.get();
+        String bgAgentId = pendingReq.agentId();
+        assertTrue(bgAgentId != null && bgAgentId.startsWith("agent_"), "后台审批事件必须带 agentId");
+        SubagentService.SubagentDetail duringWait = subagents.detail(parentSessionId, bgAgentId, true).orElseThrow();
+        assertEquals(1, duringWait.pendingApprovalCount(), "挂起期间必须记入子代理 pendingApprovals");
+        assertEquals(pendingReq.callId(), duringWait.pendingApprovals().getFirst().callId());
+
+        SubagentService.ApprovalResolution resolved =
+            subagents.resolveApproval(parentSessionId, bgAgentId, pendingReq.callId(), true, null);
+        assertTrue(resolved.resolved());
+        assertEquals(0, resolved.agent().pendingApprovalCount());
+        assertTrue(bgNotified.await(10, TimeUnit.SECONDS), "就地批准后后台子代理必须继续完成并通知父代理");
+        assertEquals("yes", Files.readString(workspace.resolve("bg_approved.txt")));
     }
 
     @Test

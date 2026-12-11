@@ -27,6 +27,7 @@ import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.model.MeteredModelClient;
 import com.pilot.core.model.ModelClient;
+import com.pilot.core.permission.PermissionTier;
 import com.pilot.kit.util.Checks;
 
 /**
@@ -59,8 +60,7 @@ final class SubagentSupport {
             case TOOL_COMPLETED, SUBAGENT_STARTED, SUBAGENT_FINISHED -> sink.accept(event);
             case APPROVAL_REQUIRED -> {
                 if (forwardApprovals && event instanceof ApprovalRequired req) {
-                    sink.accept(new ApprovalRequired(namespaceCallId(agentId, req.callId()), req.name(),
-                        req.argsSummary(), req.args()));
+                    sink.accept(enrichApprovalRequired(req, agentId));
                 }
             }
             case APPROVAL_RESOLVED -> {
@@ -72,6 +72,63 @@ final class SubagentSupport {
             default -> {
             }
         }
+    }
+
+    /** 补全子代理归属与安全三层边界元数据，不再让前端仅靠 callId 字符串前缀猜测归属。 */
+    static ApprovalRequired enrichApprovalRequired(ApprovalRequired req, String agentId) {
+        String existingAgentId = text(req.agentId());
+        String fallbackAgentId = text(agentId);
+        String effectiveAgentId = existingAgentId;
+        if (effectiveAgentId.isEmpty()) {
+            effectiveAgentId = fallbackAgentId.isEmpty() ? null : fallbackAgentId;
+        }
+        PermissionTier resolvedTier = resolveSafetyTier(req);
+        String safetyTier = !text(req.safetyTier()).isEmpty() ? text(req.safetyTier()) : resolvedTier.name();
+        String reversibilityNote =
+            !text(req.reversibilityNote()).isEmpty() ? text(req.reversibilityNote()) : resolvedTier.reversibilityNote();
+        return new ApprovalRequired(namespaceCallId(agentId, req.callId()), req.name(), req.argsSummary(), req.args(),
+            effectiveAgentId, safetyTier, reversibilityNote);
+    }
+
+    private static PermissionTier resolveSafetyTier(ApprovalRequired req) {
+        PermissionTier parsed = PermissionTier.parse(req.safetyTier());
+        if (parsed != null) {
+            return parsed;
+        }
+        Map<String, Object> args = req.args();
+        boolean unsandboxed = args != null
+            && (Boolean.TRUE.equals(args.get("unsandboxed")) || "unsandboxed_once".equals(args.get("sandboxMode")));
+        boolean outsideWorkspace = args != null && Boolean.TRUE.equals(args.get("outsideWorkspace"));
+        return PermissionTier.classify(req.name(), args, true, false, unsandboxed, outsideWorkspace);
+    }
+
+    static String stepSummary(ToolStarted started) {
+        if (started == null) {
+            return "";
+        }
+        String name = text(started.name());
+        String summary = compactOneLine(started.summary(), 72);
+        if (name.isEmpty()) {
+            return summary;
+        }
+        return summary.isEmpty() ? "执行 " + name : "执行 " + name + " · " + summary;
+    }
+
+    static String approvalStepSummary(ApprovalRequired req) {
+        if (req == null) {
+            return "等待审批";
+        }
+        String name = text(req.name());
+        String summary = compactOneLine(req.argsSummary(), 60);
+        if (name.isEmpty()) {
+            return "等待审批";
+        }
+        return summary.isEmpty() ? "等待审批：" + name : "等待审批：" + name + " · " + summary;
+    }
+
+    private static String compactOneLine(String raw, int maxChars) {
+        String one = raw == null ? "" : raw.replaceAll("\\s+", " ").strip();
+        return one.length() <= maxChars ? one : one.substring(0, maxChars - 1) + "…";
     }
 
     static String namespaceCallId(String agentId, String callId) {
