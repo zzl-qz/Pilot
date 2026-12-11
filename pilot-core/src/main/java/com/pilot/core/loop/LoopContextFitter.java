@@ -7,6 +7,9 @@ import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import com.pilot.core.event.RunContinued;
 import com.pilot.core.event.SessionEvent;
@@ -27,9 +30,13 @@ final class LoopContextFitter {
     /** 预算压力下保留最近几条带图片的工具观察；更早的换成文字说明。 */
     private static final int MAX_TOOL_IMAGE_MESSAGES = 3;
     /** 低水位不逐轮改写旧工具图以保护 KV 前缀缓存，仅保留纯内存硬上限保险丝。 */
-    private static final int MAX_TOOL_IMAGE_MESSAGES_HARD = 12;
+    private static final int MAX_TOOL_IMAGE_MESSAGES_HARD = 3;
+    /** 正常对话流中最多随请求内联保留的已观察用户图片数，更早的用户原图自动退化为按路径读取的文本引用。 */
+    private static final int MAX_USER_IMAGES_HARD = 4;
     /** 服务端已用真实窗口拒绝超长输入时，按当前实际大小的这个比例强制收缩，一次留出重试余量。 */
     private static final double OVERFLOW_SHRINK_RATIO = 0.70;
+    private static final Pattern ERROR_MESSAGE_INDEX =
+        Pattern.compile("(?i)(?:messages|input|contents)\\s*(?:\\[|\\.)\\s*(\\d+)");
 
     record Callbacks(Supplier<Hooks> hooksSupplier, Supplier<String> beforeHookGuard,
         BiFunction<List<Message>, String, List<Message>> requestBuilder) {
@@ -114,6 +121,7 @@ final class LoopContextFitter {
         int beforeCompression = messages.size();
         int beforeChars = ContextCompactor.totalChars(messages);
         ContextCompactor.dropStaleToolImages(messages, MAX_TOOL_IMAGE_MESSAGES_HARD, observedThroughIndex);
+        ContextCompactor.dropStaleUserImages(messages, MAX_USER_IMAGES_HARD, observedThroughIndex);
         budget.apply(messages, admissionLimit(), contextLimit(), fixedOverheadTokens(messages), events,
             observedThroughIndex);
         shiftMessageBoundaries(beforeCompression, messages.size());
@@ -134,6 +142,8 @@ final class LoopContextFitter {
         if (!requestFits(messages, guidance)) {
             pruneObservedToolOutputs(messages);
             ContextCompactor.dropStaleToolImages(messages, MAX_TOOL_IMAGE_MESSAGES, observedThroughIndex);
+            ContextCompactor.dropStaleUserImages(messages, ContextCompactor.MAX_PINNED_USER_IMAGES,
+                observedThroughIndex);
             ContextCompactor.truncateLongToolOutputs(messages, messages.size());
         }
         if (!requestFits(messages, guidance) && historyCanShrink(messages)) {
@@ -169,6 +179,7 @@ final class LoopContextFitter {
         int targetChars = Math.max(1, (int)(before * OVERFLOW_SHRINK_RATIO));
         int targetTokens = Math.max(1, (int)(ContextCompactor.estimateTokens(messages) * OVERFLOW_SHRINK_RATIO));
         ContextCompactor.dropStaleToolImages(messages, MAX_TOOL_IMAGE_MESSAGES, observedThroughIndex);
+        ContextCompactor.dropStaleUserImages(messages, ContextCompactor.MAX_PINNED_USER_IMAGES, observedThroughIndex);
         ContextCompactor.pruneToolOutputs(messages, targetTokens, targetChars, observedThroughIndex);
         ContextCompactor.truncateLongToolOutputs(messages, messages.size());
         if (overTarget(messages, targetChars, targetTokens)) {
@@ -330,6 +341,86 @@ final class LoopContextFitter {
             return true;
         }
         return false;
+    }
+
+    boolean stripRejectedImagesForServerError(List<Message> messages, String errorMessage, boolean stripAll) {
+        if (messages == null || messages.size() <= 1) {
+            return false;
+        }
+        boolean stripped = false;
+        if (!stripAll && errorMessage != null) {
+            Matcher matcher = ERROR_MESSAGE_INDEX.matcher(errorMessage);
+            if (matcher.find()) {
+                try {
+                    int hint = Integer.parseInt(matcher.group(1));
+                    for (int delta : new int[] {0, 1, -1, 2, -2, 3, -3}) {
+                        int idx = hint + delta;
+                        if (idx >= 1 && idx < messages.size() && hasImageAttachments(messages.get(idx))) {
+                            stripImagesAt(messages, idx);
+                            stripped = true;
+                            break;
+                        }
+                    }
+                } catch (NumberFormatException ignored) {
+                    // 忽略异常索引，回退按倒序清理最近图片消息
+                }
+            }
+        }
+        if (!stripped && stripAll) {
+            for (int i = 1; i < messages.size(); i++) {
+                if (hasImageAttachments(messages.get(i))) {
+                    stripImagesAt(messages, i);
+                    stripped = true;
+                }
+            }
+        } else if (!stripped) {
+            for (int i = messages.size() - 1; i >= 1; i--) {
+                if (hasImageAttachments(messages.get(i))) {
+                    stripImagesAt(messages, i);
+                    stripped = true;
+                    break;
+                }
+            }
+        }
+        if (stripped) {
+            notifyContextShrink();
+        }
+        return stripped;
+    }
+
+    boolean stripAllImagesForTextOnlyModel(List<Message> messages) {
+        if (messages == null || messages.size() <= 1) {
+            return false;
+        }
+        boolean stripped = false;
+        for (int i = 1; i < messages.size(); i++) {
+            if (hasImageAttachments(messages.get(i))) {
+                stripImagesAt(messages, i, "\n[当前模型不支持图片输入，已降级为纯文本引用：", true);
+                stripped = true;
+            }
+        }
+        if (stripped) {
+            notifyContextShrink();
+        }
+        return stripped;
+    }
+
+    private static boolean hasImageAttachments(Message message) {
+        return message != null && message.attachments().stream().anyMatch(Attachment::image);
+    }
+
+    private static void stripImagesAt(List<Message> messages, int index) {
+        stripImagesAt(messages, index, "\n[图片因模型接口无法解码已移除：", false);
+    }
+
+    private static void stripImagesAt(List<Message> messages, int index, String notePrefix, boolean includePath) {
+        Message message = messages.get(index);
+        String summary = message.attachments().stream().filter(Attachment::image)
+            .map(a -> includePath ? a.name() + " (" + a.path() + ")" : a.name()).collect(Collectors.joining(", "));
+        List<Attachment> remaining = message.attachments().stream().filter(att -> !att.image()).toList();
+        messages.set(index,
+            new Message(message.role(), ContextPins.appendBodyNote(message.content(), notePrefix + summary + "]"),
+                message.toolCalls(), message.toolCallId(), remaining, List.of(), message.reasoningContent()));
     }
 
     private boolean historyCanShrink(List<Message> messages) {

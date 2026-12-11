@@ -745,6 +745,8 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         ModelFailureKind kind;
         if (ModelFailureSignals.contextOverflow(400, probe)) {
             kind = ModelFailureKind.CONTEXT_OVERFLOW;
+        } else if (ModelFailureSignals.invalidImage(400, probe)) {
+            kind = ModelFailureKind.INVALID_IMAGE;
         } else if (ModelFailureSignals.billingOrQuota(probe)) {
             kind = ModelFailureKind.PERMANENT;
         } else if (probe.contains("rate_limit") || probe.contains("overloaded") || probe.contains("server_error")

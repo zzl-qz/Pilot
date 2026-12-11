@@ -24,6 +24,22 @@ public final class ModelFailureSignals {
             "exceeds the maximum size", "payload too large", "request entity too large",
             "reduce the length of the messages", "上下文超限", "上下文长度");
 
+    private static final List<String> INVALID_IMAGE_MARKERS =
+        List.of("invalid image", "invalid_image", "image_parse_error", "corrupted or truncated", "could not be decoded",
+            "could not process image", "unable to process input image", "failed to decode image", "cannot decode image",
+            "unsupported image", "malformed image", "image data is corrupted", "invalid base64 image",
+            "invalid media_type", "图片损坏", "无法解码图片", "无效图片");
+
+    private static final List<String> UNSUPPORTED_VISION_MARKERS =
+        List.of("unknown variant `image_url`", "unknown variant 'image_url'", "unknown variant \"image_url\"",
+            "unknown variant `input_image`", "unknown variant 'input_image'", "image_url is not supported",
+            "input_image is not supported", "does not support image", "do not support image", "does not support vision",
+            "do not support vision", "does not support multimodal", "do not support multimodal", "not support image",
+            "not support vision", "not support multimodal", "images are not supported", "image input is not supported",
+            "image inputs are not supported", "vision is not supported", "multimodal is not supported",
+            "not a vision model", "not a multimodal model", "cannot read image", "cannot accept image",
+            "model does not support images", "不支持图片", "不支持图像", "不支持视觉", "不支持多模态", "仅支持文本", "纯文本模型");
+
     private ModelFailureSignals() {
     }
 
@@ -54,8 +70,50 @@ public final class ModelFailureSignals {
         if (contextOverflow(statusCode, body)) {
             return ModelFailureKind.CONTEXT_OVERFLOW;
         }
+        if (invalidImage(statusCode, body)) {
+            return ModelFailureKind.INVALID_IMAGE;
+        }
         return statusCode == 408 || statusCode == 429 || statusCode >= 500 ? ModelFailureKind.TRANSIENT
             : ModelFailureKind.PERMANENT;
+    }
+
+    /** 上游模型接口明确拒绝损坏、截断、格式不匹配或当前纯文本模型不支持的图片输入（常见 HTTP 400 / 422）。 */
+    public static boolean invalidImage(int statusCode, String body) {
+        if (unsupportedImageInput(statusCode, body)) {
+            return true;
+        }
+        if ((statusCode != 400 && statusCode != 422) || body == null || body.isBlank()) {
+            return false;
+        }
+        String lower = body.toLowerCase(Locale.ROOT);
+        if (!lower.contains("image") && !lower.contains("media_type") && !lower.contains("图片")) {
+            return false;
+        }
+        for (String marker : INVALID_IMAGE_MARKERS) {
+            if (lower.contains(marker)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 当前模型端点或纯文本模型不支持多模态视觉输入（如 DeepSeek、纯文本 Ollama 等返回 HTTP 400/422）。 */
+    public static boolean unsupportedImageInput(int statusCode, String body) {
+        if ((statusCode != 400 && statusCode != 422) || body == null || body.isBlank()) {
+            return false;
+        }
+        String lower = body.toLowerCase(Locale.ROOT);
+        for (String marker : UNSUPPORTED_VISION_MARKERS) {
+            if (lower.contains(marker)) {
+                return true;
+            }
+        }
+        if ((lower.contains("image_url") || lower.contains("input_image"))
+            && (lower.contains("unknown variant") || lower.contains("invalid type") || lower.contains("not supported")
+                || lower.contains("unsupported") || lower.contains("expected a string"))) {
+            return true;
+        }
+        return lower.contains("invalid type: sequence, expected a string") && lower.contains("content");
     }
 
     /**

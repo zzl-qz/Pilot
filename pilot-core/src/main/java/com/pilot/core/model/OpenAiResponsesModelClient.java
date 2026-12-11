@@ -231,6 +231,10 @@ public final class OpenAiResponsesModelClient implements ModelClient {
             return new ModelClientException(ModelFailureKind.CONTEXT_OVERFLOW,
                 "模型上下文超限：" + ModelHttp.snippet(rawDetail));
         }
+        if (ModelFailureSignals.invalidImage(400, rawDetail)) {
+            return new ModelClientException(ModelFailureKind.INVALID_IMAGE,
+                "模型请求包含损坏或无法解码的图片：" + ModelHttp.snippet(rawDetail));
+        }
         if ("rate_limit_exceeded".equals(code) || "server_error".equals(code) || "internal_error".equals(code)
             || "overloaded".equals(code) || "timeout".equals(code) || lower.contains("rate_limit")
             || lower.contains("overloaded") || lower.contains("temporarily unavailable")

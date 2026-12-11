@@ -21,6 +21,8 @@ public enum ModelFailureKind {
      * 服务端明确拒绝「输入太长」。普通重试不会变好，要先收缩历史再发，而且最多试两次。
      */
     CONTEXT_OVERFLOW(false),
+    /** 请求里附带的图片损坏、截断或格式不匹配；剥离问题图片后可在当前轮次自愈重试。 */
+    INVALID_IMAGE(false),
     /** 鉴权、权限、余额或额度耗尽、模型不支持、请求非法、响应结构非法：重试不会变好，立刻失败。 */
     PERMANENT(false);
 

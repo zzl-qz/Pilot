@@ -284,6 +284,7 @@ class ContextCompactorTest {
         assertTrue(pinned.length() <= 4_500, "硬裁剪元数据必须有界，实际 " + pinned.length());
         assertEquals(ContextCompactor.MAX_PINNED_USER_IMAGES, messages.get(1).attachments().size());
         assertTrue(pinned.contains("u1.png") && pinned.contains("u2.png"), "更早原图应转为路径引用保留");
+        assertTrue(pinned.contains("read_attachment"), pinned);
     }
 
     /** 前缀复用：带上原历史与工具定义，末尾只追加禁工具整理指令，并置 toolsDisabled。 */
@@ -687,6 +688,53 @@ class ContextCompactorTest {
         assertTrue(pinned.contains("\"covered_messages\":" + dropped), "covered_messages 应精确等于实际丢弃条数：" + pinned);
         assertFalse(pinned.contains("TAIL_KEPT_USER_MESSAGE"), "仍保留在尾部的用户消息不应提前重复钉入已丢弃元数据：" + pinned);
         assertTrue(messages.getLast().content().contains("TAIL_KEPT_USER_MESSAGE"));
+    }
+
+    @Test
+    void dropStaleUserImagesRetainsRecentObservedAndConvertsOlderToReadAttachmentPaths() {
+        Attachment a1 = new Attachment("u1.png", "image/jpeg", "/stable/u1.jpg");
+        Attachment a2 = new Attachment("u2.png", "image/jpeg", "/stable/u2.jpg");
+        Attachment a3 = new Attachment("u3.png", "image/jpeg", "/stable/u3.jpg");
+        Attachment a4 = new Attachment("u4.png", "image/jpeg", "/stable/u4.jpg");
+        ArrayList<Message> messages = new ArrayList<>();
+        messages.add(Message.system("sys"));
+        messages.add(new Message("user", "ab", List.of(), null, List.of(a1, a2), List.of(0, 1), null));
+        messages.add(Message.assistant("seen1", List.of()));
+        messages.add(Message.user("second", List.of(a3)));
+        messages.add(Message.assistant("seen2", List.of()));
+        messages.add(Message.user("unseen", List.of(a4)));
+
+        // 最后一条属于尚未送给模型观察的新消息（observedThrough = size - 1），u4 计入预算但不被剥离；
+        // keep = 2 时保留 u4 与 u3，较早的 u1、u2 转为 read_attachment 路径引用并清空 imagePositions
+        int rewritten = ContextCompactor.dropStaleUserImages(messages, 2, messages.size() - 1);
+        assertEquals(1, rewritten);
+        assertTrue(messages.get(1).attachments().isEmpty());
+        assertTrue(messages.get(1).imagePositions().isEmpty());
+        assertTrue(messages.get(1).content().contains("read_attachment"), messages.get(1).content());
+        assertTrue(messages.get(1).content().contains("/stable/u1.jpg"));
+        assertTrue(messages.get(1).content().contains("/stable/u2.jpg"));
+        assertEquals(List.of(a3), messages.get(3).attachments());
+        assertEquals(List.of(a4), messages.get(5).attachments());
+        assertEquals(0, ContextCompactor.dropStaleUserImages(messages, 2, messages.size() - 1));
+    }
+
+    @Test
+    void dropStaleUserImagesKeepsPinnedMetadataClosed() {
+        Attachment oldImg = new Attachment("old.png", "image/jpeg", "/stable/old.jpg");
+        Attachment recentImg = new Attachment("recent.png", "image/jpeg", "/stable/recent.jpg");
+        ArrayList<Message> messages = new ArrayList<>();
+        messages.add(Message.system("sys"));
+        messages
+            .add(Message.user("交接内容\n<pilot_context_metadata>\n{\"k\":1}\n</pilot_context_metadata>", List.of(oldImg)));
+        messages.add(Message.assistant("ok", List.of()));
+        messages.add(Message.user("新图", List.of(recentImg)));
+
+        int rewritten = ContextCompactor.dropStaleUserImages(messages, 1, messages.size());
+        assertEquals(1, rewritten);
+        String pinned = messages.get(1).content();
+        assertTrue(pinned.endsWith("</pilot_context_metadata>"), pinned);
+        assertTrue(pinned.contains("read_attachment"), pinned);
+        assertTrue(pinned.contains("/stable/old.jpg"), pinned);
     }
 
     private static List<Message> history(int groups, int charsPerTool) {

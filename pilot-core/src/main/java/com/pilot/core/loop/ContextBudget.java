@@ -183,6 +183,7 @@ final class ContextBudget {
         if (usage >= PRUNE_RATIO
             && (usage >= HARD_PROTECT_RATIO || curTokens >= nextPruneTokens || curChars >= nextPruneChars)) {
             ContextCompactor.dropStaleToolImages(messages, PRUNE_KEEP_TOOL_IMAGES, boundary);
+            ContextCompactor.dropStaleUserImages(messages, ContextCompactor.MAX_PINNED_USER_IMAGES, boundary);
             ContextCompactor.pruneToolOutputs(messages, tokensLimit, charsLimit, boundary);
             pruneCharsAt = ContextCompactor.totalChars(messages) + charStep;
             pruneTokensAt = ContextCompactor.estimateTokens(messages) + overhead + tokenStep;

@@ -809,9 +809,11 @@ public final class AnthropicMessagesModelClient implements ModelClient {
                 throw ModelClientException.httpError(ModelFailureSignals.statusKind(413, rawDetail), 413, -1L,
                     "模型流返回请求过大：" + detail);
             }
-            ModelFailureKind kind = "invalid_request_error".equals(errType)
-                ? ModelFailureSignals.statusKind(400, rawDetail) : (ModelFailureSignals.contextOverflow(400, rawDetail)
-                    ? ModelFailureKind.CONTEXT_OVERFLOW : ModelFailureKind.PERMANENT);
+            ModelFailureKind kind =
+                "invalid_request_error".equals(errType) ? ModelFailureSignals.statusKind(400, rawDetail)
+                    : (ModelFailureSignals.contextOverflow(400, rawDetail) ? ModelFailureKind.CONTEXT_OVERFLOW
+                        : (ModelFailureSignals.invalidImage(400, rawDetail) ? ModelFailureKind.INVALID_IMAGE
+                            : ModelFailureKind.PERMANENT));
             throw new ModelClientException(kind, "模型流返回错误：" + detail);
         }
 

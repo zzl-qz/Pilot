@@ -423,12 +423,70 @@ public final class ContextCompactor {
             if (++kept <= Math.max(0, keep) || i >= observedThrough) {
                 continue;
             }
-            String names = message.attachments().stream().map(Attachment::name).collect(Collectors.joining(", "));
-            messages.set(i,
-                new Message("user", Message.TOOL_IMAGE_MARKER + " 较早的图片已省略（" + names + "）；需要当前状态请重新截图或读取。"));
+            String refs = message.attachments().stream().map(a -> a.name() + " (" + a.path() + ")")
+                .collect(Collectors.joining(", "));
+            messages.set(i, new Message("user",
+                Message.TOOL_IMAGE_MARKER + " 较早的图片已省略（" + refs + "）；需要再查看请按路径用 read_file / read_attachment 读取或重新截图。"));
             dropped++;
         }
         return dropped;
+    }
+
+    /**
+     * 用户附件图片同样只保留最近 {@code keepImages} 张内联（且仅转换模型已观察过的较早轮次），
+     * 更早的图片改为带路径引用的文字提示，需要复看时由模型按路径用 {@code read_attachment} / {@code read_file} 读取。
+     *
+     * @return 被去掉图片附件的消息条数
+     */
+    public static int dropStaleUserImages(List<Message> messages, int keepImages) {
+        return dropStaleUserImages(messages, keepImages, observedPrefix(messages));
+    }
+
+    public static int dropStaleUserImages(List<Message> messages, int keepImages, int observedThrough) {
+        if (messages == null || messages.size() <= 1) {
+            return 0;
+        }
+        int keepBudget = Math.max(0, keepImages);
+        int kept = 0;
+        int updated = 0;
+        for (int i = messages.size() - 1; i >= 1; i--) {
+            Message message = messages.get(i);
+            if (message == null || message.isToolImages() || message.attachments().isEmpty()) {
+                continue;
+            }
+            List<Attachment> images = message.attachments().stream().filter(Attachment::image).toList();
+            if (images.isEmpty()) {
+                continue;
+            }
+            if (i >= observedThrough) {
+                kept += images.size();
+                continue;
+            }
+            int allow = Math.max(0, keepBudget - kept);
+            if (images.size() <= allow) {
+                kept += images.size();
+                continue;
+            }
+            int split = images.size() - allow;
+            List<Attachment> omitted = images.subList(0, split);
+            List<Attachment> retainedImages = images.subList(split, images.size());
+            kept += retainedImages.size();
+            ArrayList<Attachment> remaining = new ArrayList<>();
+            for (Attachment attachment : message.attachments()) {
+                if (!attachment.image()) {
+                    remaining.add(attachment);
+                }
+            }
+            remaining.addAll(retainedImages);
+            String refs = omitted.stream().map(a -> a.name() + " (" + a.mimeType() + ", " + a.path() + ")")
+                .collect(Collectors.joining(", "));
+            String updatedContent = ContextPins.appendBodyNote(message.content(),
+                "\n[较早的用户图片已转为路径引用，需要复看请用 read_attachment 读取：" + refs + "]");
+            messages.set(i, new Message(message.role(), updatedContent, message.toolCalls(), message.toolCallId(),
+                List.copyOf(remaining), List.of(), message.reasoningContent()));
+            updated++;
+        }
+        return updated;
     }
 
     /**
@@ -966,8 +1024,10 @@ public final class ContextCompactor {
         int split = all.size() - MAX_PINNED_USER_IMAGES;
         List<Attachment> omitted = all.subList(0, split);
         List<Attachment> kept = List.copyOf(all.subList(split, all.size()));
-        String names = omitted.stream().map(a -> a.name() + " (" + a.path() + ")").collect(Collectors.joining(", "));
-        return new PinnedAttachments(kept, "\n[更早的用户附件已转为路径引用，需要时可用 read_file 查看：" + names + "]");
+        String names = omitted.stream().map(a -> a.name() + " (" + a.mimeType() + ", " + a.path() + ")")
+            .collect(Collectors.joining(", "));
+        return new PinnedAttachments(kept,
+            "\n[更早的用户附件已转为路径引用，需要时可用 read_attachment（会话附件）或 read_file（工作区文件）查看：" + names + "]");
     }
 
     private record PinnedAttachments(List<Attachment> kept, String omittedNote) {

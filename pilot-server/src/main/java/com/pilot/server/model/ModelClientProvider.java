@@ -167,7 +167,7 @@ public final class ModelClientProvider implements ModelClient {
         RuntimeException runtimeFailure = failure instanceof RuntimeException re ? re : new RuntimeException(failure);
         ModelFailureKind kind = ModelRetryPolicy.classify(runtimeFailure);
         if (kind == ModelFailureKind.INTERRUPTED || kind == ModelFailureKind.CONTEXT_OVERFLOW
-            || kind == ModelFailureKind.MALFORMED_TOOL_CALL) {
+            || kind == ModelFailureKind.INVALID_IMAGE || kind == ModelFailureKind.MALFORMED_TOOL_CALL) {
             return false;
         }
         if (kind == ModelFailureKind.NETWORK || kind == ModelFailureKind.TRANSIENT

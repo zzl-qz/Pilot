@@ -150,6 +150,8 @@ class ModelFailoverTest {
             "主模型下线返回 404 时应允许切换备用预设");
         assertFalse(ModelClientProvider.isFailoverEligible(
             new ModelClientException(ModelFailureKind.CONTEXT_OVERFLOW, "context_length_exceeded")));
+        assertFalse(ModelClientProvider.isFailoverEligible(
+            ModelClientException.httpError(ModelFailureKind.INVALID_IMAGE, 400, -1L, "invalid image")));
         assertFalse(ModelClientProvider
             .isFailoverEligible(new ModelClientException(ModelFailureKind.INTERRUPTED, "cancelled")));
     }

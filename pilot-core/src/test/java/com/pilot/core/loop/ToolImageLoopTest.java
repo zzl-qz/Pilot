@@ -4,16 +4,22 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import com.pilot.core.event.RunContinued;
+import com.pilot.core.event.RunFailureCode;
 import com.pilot.core.event.SessionEvent;
 import com.pilot.core.message.Attachment;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
+import com.pilot.core.model.ModelClientException;
+import com.pilot.core.model.ModelFailureKind;
 import com.pilot.core.model.ToolDefinition;
 import com.pilot.core.permission.PermissionMode;
 import com.pilot.core.permission.PolicyPermissionGate;
@@ -70,6 +76,8 @@ class ToolImageLoopTest {
         assertEquals("s4.png", remaining.get(1).attachments().getFirst().name());
         Message oldest = messages.get(1);
         assertTrue(oldest.content().startsWith(Message.TOOL_IMAGE_MARKER), oldest.content());
+        assertTrue(oldest.content().contains("/tmp/s0.png"), oldest.content());
+        assertTrue(oldest.content().contains("read_file"), oldest.content());
         assertTrue(oldest.attachments().isEmpty());
         // 再次执行是幂等的。
         assertEquals(0, ContextCompactor.dropStaleToolImages(messages, 2));
@@ -93,5 +101,99 @@ class ToolImageLoopTest {
         assertEquals("tool", toolMessage.role());
         assertTrue(toolMessage.content().startsWith("ERROR: 工具 browser 当前不可用：未检测到 Chrome"), toolMessage.content());
         assertFalse(client.requests().get(1).stream().anyMatch(Message::isToolImages));
+    }
+
+    @Test
+    void recoversFromServerInvalidImage400ByStrippingTargetedMessageAndRetrying() {
+        ToolRegistry registry = new ToolRegistry();
+        registry.register(FakeTool.image("screenshot_a", "/tmp/shot_a.png"));
+        ScriptedModel client = ScriptedModel.of().thenToolCall("c1", "screenshot_a", Map.of())
+            .thenError(ModelClientException.httpError(ModelFailureKind.INVALID_IMAGE, 400, -1L,
+                "模型接口返回 HTTP 400：{\"error\":{\"message\":\".messages[4].content[1]: You have uploaded an invalid image. The image data is corrupted or truncated and could not be decoded.\"}}"))
+            .thenText("已去掉异常截图并完成分析。");
+        AgentLoop loop = new AgentLoop(client, registry, new PolicyPermissionGate(PermissionMode.READ_ONLY),
+            new AgentLoop.Config(8, 3, "测试"));
+        List<Attachment> userImages = List.of(new Attachment("user.png", "image/png", "/tmp/user.png"));
+
+        AgentLoop.Result result = loop.run("对比这两张图", userImages, List.of(), events::add, ignored -> {
+        });
+
+        assertEquals(null, result.failureCode());
+        assertEquals("已去掉异常截图并完成分析。", result.finalText());
+        assertTrue(events.stream().anyMatch(e -> e instanceof RunContinued c && c.reason().contains("移除损坏图片")));
+        List<Message> retried = client.requests().get(2);
+        assertTrue(retried.get(1).attachments().stream().anyMatch(a -> "user.png".equals(a.name())),
+            "精确定位第 4 条消息时不应误伤第 1 条用户附图");
+        assertTrue(retried.get(4).attachments().isEmpty(), "被服务端拒绝的图片消息应已被清理");
+        assertTrue(retried.get(4).content().contains("图片因模型接口无法解码已移除"));
+    }
+
+    @Test
+    void twoConsecutiveInvalidImage400StripsAllRemainingImagesAndRecovers() {
+        ToolRegistry registry = new ToolRegistry();
+        registry.register(FakeTool.image("screenshot_a", "/tmp/shot_a.png"));
+        ModelClientException invalidErr = ModelClientException.httpError(ModelFailureKind.INVALID_IMAGE, 400, -1L,
+            ".messages[4].content[1]: You have uploaded an invalid image. The image data is corrupted or truncated and could not be decoded.");
+        ScriptedModel client = ScriptedModel.of().thenToolCall("c1", "screenshot_a", Map.of()).thenError(invalidErr)
+            .thenError(invalidErr).thenText("全部问题图片移除后已正常恢复。");
+        AgentLoop loop = new AgentLoop(client, registry, new PolicyPermissionGate(PermissionMode.READ_ONLY),
+            new AgentLoop.Config(8, 3, "测试"));
+        List<Attachment> userImages = List.of(new Attachment("user.png", "image/png", "/tmp/user.png"));
+
+        AgentLoop.Result result = loop.run("检查页面", userImages, List.of(), events::add, ignored -> {
+        });
+
+        assertEquals(null, result.failureCode());
+        assertEquals("全部问题图片移除后已正常恢复。", result.finalText());
+        List<Message> finalRequest = client.requests().get(3);
+        assertFalse(finalRequest.stream().anyMatch(m -> m.attachments().stream().anyMatch(Attachment::image)),
+            "第二次仍报图片 400 时应兜底清掉全部残留图片附件");
+    }
+
+    @Test
+    void invalidImage400WithoutImagesFailsImmediatelyInsteadOfRetrying(@TempDir Path unused) {
+        ScriptedModel client = ScriptedModel.of().thenError(ModelClientException
+            .httpError(ModelFailureKind.INVALID_IMAGE, 400, -1L, "invalid image could not be decoded"));
+        AgentLoop loop = new AgentLoop(client, new ToolRegistry(), new PolicyPermissionGate(PermissionMode.READ_ONLY),
+            new AgentLoop.Config(4, 3, "测试"));
+
+        AgentLoop.Result result = loop.run("纯文本请求", List.of(), events::add);
+
+        assertTrue(RunFailureCode.MODEL_ERROR.is(result.failureCode()), String.valueOf(result.failureCode()));
+        assertEquals(1, client.requests().size());
+    }
+
+    @Test
+    void textOnlyModelRejectionDegradesAllImagesImmediatelyAndSkipsImagesOnLaterTurns() {
+        ToolRegistry registry = new ToolRegistry();
+        registry.register(FakeTool.image("screenshot_a", "/tmp/shot_a.jpg"));
+        ScriptedModel client = ScriptedModel.of().thenError(ModelClientException.httpError(
+            ModelFailureKind.INVALID_IMAGE, 400, -1L,
+            "模型接口返回 HTTP 400：{\"error\":{\"message\":\"messages[1]: unknown variant `image_url`, expected `text`\"}}"))
+            .thenToolCall("c1", "screenshot_a", Map.of()).thenText("已纯文本方式完成后续分析。");
+        AgentLoop loop = new AgentLoop(client, registry, new PolicyPermissionGate(PermissionMode.READ_ONLY),
+            new AgentLoop.Config(8, 3, "测试"));
+        List<Attachment> userImages = List.of(new Attachment("u1.jpg", "image/jpeg", "/tmp/u1.jpg"),
+            new Attachment("u2.jpg", "image/jpeg", "/tmp/u2.jpg"));
+
+        AgentLoop.Result result = loop.run("检查这两张图", userImages, List.of(), events::add, ignored -> {
+        });
+
+        assertEquals(null, result.failureCode());
+        assertEquals("已纯文本方式完成后续分析。", result.finalText());
+        assertTrue(events.stream().anyMatch(e -> e instanceof RunContinued c && c.reason().contains("纯文本模式")));
+        assertEquals(3, client.requests().size(), "仅首轮降级触发 1 次重试，后续工具出图前应提前按纯文本处理，不得再撞 400");
+
+        List<Message> afterFirstRetry = client.requests().get(1);
+        assertFalse(afterFirstRetry.stream().anyMatch(m -> m.attachments().stream().anyMatch(Attachment::image)),
+            "纯文本拒收应在第一次重试就一次剥离全部图片");
+        String userText = afterFirstRetry.get(1).content();
+        assertTrue(userText.contains("当前模型不支持图片输入"), userText);
+        assertTrue(userText.contains("/tmp/u1.jpg") && userText.contains("/tmp/u2.jpg"), userText);
+
+        List<Message> afterToolTurn = client.requests().get(2);
+        assertFalse(afterToolTurn.stream().anyMatch(m -> m.attachments().stream().anyMatch(Attachment::image)),
+            "同一运行记住纯文本降级后，后续工具产出的新图片也不应再发给模型");
+        assertTrue(afterToolTurn.stream().anyMatch(m -> m.content().contains("/tmp/shot_a.jpg")));
     }
 }

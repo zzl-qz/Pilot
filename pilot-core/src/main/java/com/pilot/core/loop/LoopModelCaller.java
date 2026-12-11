@@ -13,6 +13,7 @@ import com.pilot.core.event.SessionEvent;
 import com.pilot.core.message.Message;
 import com.pilot.core.model.ModelClient;
 import com.pilot.core.model.ModelFailureKind;
+import com.pilot.core.model.ModelFailureSignals;
 import com.pilot.core.model.ModelResponse;
 import com.pilot.core.model.RequestBudget;
 import com.pilot.core.plan.PlanItem;
@@ -31,6 +32,8 @@ final class LoopModelCaller {
     private static final int MAX_REPEAT_ABORTS = 2;
     /** 同一请求里允许模型因非法工具调用 JSON 纠偏重试的最大次数。 */
     private static final int MAX_MALFORMED_TOOL_RETRIES = 3;
+    /** 同一请求里因损坏图片被模型接口 HTTP 400 拒绝后，自动剥离并重试的最大次数。 */
+    private static final int MAX_INVALID_IMAGE_RETRIES = 2;
     /** 墙钟与单调钟（或预期休眠片）差值达到此阈值时判定发生系统休眠唤醒。 */
     private static final long SLEEP_JUMP_THRESHOLD_MS = 15_000L;
     /** 系统休眠唤醒后给网络接口重新关联（Wi-Fi/DHCP/DNS）的最小稳定等待。 */
@@ -85,6 +88,8 @@ final class LoopModelCaller {
     private LongSupplier monoClock = System::nanoTime;
     /** 同一端点连续连接级失败的次数；成功一次就清零，避免跨故障累积。 */
     private int connectionFailures;
+    /** 当前运行已确认所选模型不支持视觉输入时，后续轮次提前剥离图片附件并保留路径引用。 */
+    private boolean textOnlyModelFallback;
 
     LoopModelCaller(ModelClient client, ToolRegistry tools, LoopContextFitter fitter, Host host,
         AgentLoop.Pause retryPause) {
@@ -120,6 +125,9 @@ final class LoopModelCaller {
                 String policyGuidance = preparePolicyGuidance(messages);
                 if (host.cancelled()) {
                     return new ModelTurn(null, host.stopForCancellation(messages, events));
+                }
+                if (textOnlyModelFallback) {
+                    fitter.stripAllImagesForTextOnlyModel(messages);
                 }
                 List<Message> request = prepareModelRequest(messages, events, runtimeGuidance, policyGuidance, state);
                 host.blockAssembler().onBeforeModelCall(events);
@@ -265,6 +273,9 @@ final class LoopModelCaller {
         if (kind == ModelFailureKind.CONTEXT_OVERFLOW) {
             return handleContextOverflow(messages, events, state);
         }
+        if (kind == ModelFailureKind.INVALID_IMAGE) {
+            return handleInvalidImage(e, messages, events, state);
+        }
         if (kind == ModelFailureKind.MALFORMED_TOOL_CALL) {
             handleMalformedToolCall(events, runtimeGuidance, state);
             return null;
@@ -331,6 +342,32 @@ final class LoopModelCaller {
         return null;
     }
 
+    private ModelTurn handleInvalidImage(RuntimeException e, List<Message> messages, Consumer<SessionEvent> events,
+        CallState state) {
+        state.invalidImageRetries++;
+        String reason = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+        if (ModelFailureSignals.unsupportedImageInput(400, reason)) {
+            textOnlyModelFallback = true;
+            if (state.invalidImageRetries > MAX_INVALID_IMAGE_RETRIES
+                || !fitter.stripAllImagesForTextOnlyModel(messages)) {
+                throw new ExecutionPolicy.Stop(RunFailureCode.MODEL_ERROR, "模型调用失败：" + Texts.oneLine(reason, 300));
+            }
+            host.blockAssembler().onRetryOrAbort(events);
+            events.accept(
+                new RunContinued(state.invalidImageRetries, MAX_INVALID_IMAGE_RETRIES, "当前模型不支持图片输入，已自动降级为纯文本模式并继续"));
+            return null;
+        }
+        boolean stripAll = state.invalidImageRetries >= MAX_INVALID_IMAGE_RETRIES;
+        if (state.invalidImageRetries > MAX_INVALID_IMAGE_RETRIES
+            || !fitter.stripRejectedImagesForServerError(messages, reason, stripAll)) {
+            throw new ExecutionPolicy.Stop(RunFailureCode.MODEL_ERROR, "模型调用失败：" + Texts.oneLine(reason, 300));
+        }
+        host.blockAssembler().onRetryOrAbort(events);
+        events.accept(
+            new RunContinued(state.invalidImageRetries, MAX_INVALID_IMAGE_RETRIES, "模型接口无法解码请求中的图片，已自动移除损坏图片并继续"));
+        return null;
+    }
+
     private void handleMalformedToolCall(Consumer<SessionEvent> events, RuntimeGuidance runtimeGuidance,
         CallState state) {
         state.malformedToolRetries++;
@@ -350,6 +387,7 @@ final class LoopModelCaller {
         }
         retryBudget.reset();
         connectionFailures = 0;
+        textOnlyModelFallback = false;
         host.blockAssembler().onRetryOrAbort(events);
         events.accept(new RunContinued(1, 1, "主模型不可用，已自动切换备用预设：" + switched));
         return true;
@@ -436,6 +474,7 @@ final class LoopModelCaller {
         private int attempt;
         private int repeatAborts;
         private int overflowRetries;
+        private int invalidImageRetries;
         private int malformedToolRetries;
         private boolean planRequestCounted;
         private String retainedGuidance;
