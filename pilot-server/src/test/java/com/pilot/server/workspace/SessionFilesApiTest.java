@@ -8,6 +8,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileSystemException;
 import java.nio.file.Files;
@@ -17,6 +18,7 @@ import java.util.Map;
 
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -303,6 +305,30 @@ class SessionFilesApiTest {
             String badBody = json.writeValueAsString(Map.of("path", badPath, "content", "x"));
             mvc.perform(post("/api/sessions/{id}/file/save", sessionId).contentType(MediaType.APPLICATION_JSON)
                 .content(badBody)).andExpect(status().isBadRequest());
+        }
+    }
+
+    @Test
+    void createSessionUnderProjectAcceptsSymlinkAliasOfProjectFolder() throws Exception {
+        Path alias = workspace.getParent().resolve("symlink-alias-" + System.nanoTime());
+        try {
+            Files.createSymbolicLink(alias, workspace);
+        } catch (UnsupportedOperationException | IOException e) {
+            Assumptions.assumeTrue(false, "当前环境不支持创建符号链接: " + e.getMessage());
+        }
+        try {
+            String projBody =
+                json.writeValueAsString(Map.of("name", "symlink-proj", "folders", List.of(alias.toString())));
+            String projResp =
+                mvc.perform(post("/api/projects").contentType(MediaType.APPLICATION_JSON).content(projBody))
+                    .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+            String projectId = json.readTree(projResp).get("id").asString();
+
+            String sessBody = json.writeValueAsString(Map.of("projectId", projectId, "workspace", alias.toString()));
+            mvc.perform(post("/api/sessions").contentType(MediaType.APPLICATION_JSON).content(sessBody))
+                .andExpect(status().isOk());
+        } finally {
+            Files.deleteIfExists(alias);
         }
     }
 

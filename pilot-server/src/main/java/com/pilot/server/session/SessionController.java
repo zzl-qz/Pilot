@@ -1,5 +1,6 @@
 package com.pilot.server.session;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Instant;
@@ -224,20 +225,28 @@ public class SessionController {
         }
     }
 
-    /** 把路径规范化为项目里登记的写法；不属于该项目时 400。 */
+    /** 把路径规范化为项目里登记的写法（解析符号链接，兼容 macOS /var -> /private/var 等别名）；不属于该项目时 400。 */
     private String insideProject(Project project, String raw) {
         Path candidate;
         try {
-            candidate = Path.of(raw).toAbsolutePath().normalize();
+            candidate = canonicalPath(Path.of(raw));
         } catch (RuntimeException e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "路径不合法: " + raw);
         }
         for (String folder : project.folders()) {
-            if (Path.of(folder).toAbsolutePath().normalize().equals(candidate)) {
+            if (canonicalPath(Path.of(folder)).equals(candidate)) {
                 return folder;
             }
         }
         throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "该目录不在项目绑定的文件夹里: " + raw);
+    }
+
+    private static Path canonicalPath(Path path) {
+        try {
+            return path.toRealPath();
+        } catch (IOException e) {
+            return path.toAbsolutePath().normalize();
+        }
     }
 
     private Project requireProject(String projectId) {
