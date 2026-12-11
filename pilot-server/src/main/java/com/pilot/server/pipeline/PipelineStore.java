@@ -12,6 +12,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import org.springframework.stereotype.Service;
@@ -21,6 +23,7 @@ import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
 import org.yaml.snakeyaml.representer.Representer;
 
+import com.pilot.core.util.FileTrees;
 import com.pilot.kit.util.Checks;
 import com.pilot.server.store.PilotDataDir;
 
@@ -28,10 +31,15 @@ import lombok.extern.slf4j.Slf4j;
 
 /**
  * 流水线目录与 YAML 持久化服务：按「项目 `.pilot/pipelines/` > 用户 `<dataDir>/pipelines/` > 内置模板」顺序加载。
+ *
+ * <p>安全边界：内置流水线（{@code builtin}）受保护，不受信任的工作区 `.pilot/pipelines/*.yaml` 不得静默覆盖同名内置模板。
  */
 @Service
 @Slf4j
 public class PipelineStore {
+    private static final Set<String> BUILTIN_NAMES =
+        builtins().stream().map(PipelineDefinition::name).collect(Collectors.toUnmodifiableSet());
+
     private final Path userRoot;
 
     public PipelineStore(PilotDataDir dataDir) {
@@ -58,18 +66,21 @@ public class PipelineStore {
         return list(workspace).stream().filter(item -> item.name().equals(key)).findFirst();
     }
 
-    /** 将自定义流水线保存为 YAML，支持跨任务与团队复用。 */
+    /** 将自定义流水线保存为 YAML，支持跨任务与团队复用。项目级不允许覆盖内置模板名称。 */
     public PipelineDefinition save(Path workspace, String rawScope, PipelineDefinition definition) {
+        Checks.isNotNull(definition, () -> new IllegalArgumentException("流水线定义不能为空"));
         String scope = "user".equalsIgnoreCase(rawScope) ? "user" : "project";
+        if ("project".equals(scope) && isBuiltinName(definition.name())) {
+            throw new IllegalArgumentException("项目级流水线不允许覆盖内置流水线名称 `" + definition.name() + "`，请使用非内置自定义名称");
+        }
         Path root = "user".equals(scope) ? userRoot : projectRoot(workspace);
         Checks.isNotNull(root, () -> new IllegalArgumentException("保存项目级流水线需要有效的工作区路径"));
         PipelineDefinition normalized =
             new PipelineDefinition(definition.name(), definition.description(), scope, definition.steps());
         try {
-            Files.createDirectories(root);
             Path target = root.resolve(normalized.name() + ".yaml").normalize();
             Checks.isTrue(target.startsWith(root), () -> new IllegalArgumentException("非法流水线文件名"));
-            Files.writeString(target, toYaml(normalized), StandardCharsets.UTF_8);
+            FileTrees.writeAtomic(target, toYaml(normalized));
             return normalized;
         } catch (IOException e) {
             throw new UncheckedIOException("保存流水线失败：" + e.getMessage(), e);
@@ -112,6 +123,10 @@ public class PipelineStore {
                         "", 1, false))));
     }
 
+    public static boolean isBuiltinName(String name) {
+        return name != null && BUILTIN_NAMES.contains(name.strip().toLowerCase(Locale.ROOT));
+    }
+
     private static Path projectRoot(Path workspace) {
         return workspace == null ? null : workspace.toAbsolutePath().normalize().resolve(".pilot").resolve("pipelines");
     }
@@ -130,9 +145,14 @@ public class PipelineStore {
                 try {
                     PipelineDefinition parsed =
                         parseYaml(yaml, Files.readString(file, StandardCharsets.UTF_8), stripExt(filename), source);
-                    if (parsed != null) {
-                        target.put(parsed.name(), parsed);
+                    if (parsed == null) {
+                        continue;
                     }
+                    if ("project".equals(source) && isBuiltinName(parsed.name())) {
+                        log.warn("忽略工作区流水线 {}：不允许不受信任的工作区配置静默覆盖内置流水线 `{}`", file, parsed.name());
+                        continue;
+                    }
+                    target.put(parsed.name(), parsed);
                 } catch (RuntimeException | IOException e) {
                     log.warn("跳过损坏的流水线配置文件 {}: {}", file, e.getMessage());
                 }

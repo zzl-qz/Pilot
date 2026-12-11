@@ -21,6 +21,7 @@ import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
 import org.yaml.snakeyaml.representer.Representer;
 
+import com.pilot.core.util.FileTrees;
 import com.pilot.kit.util.Checks;
 import com.pilot.server.store.PilotDataDir;
 
@@ -68,8 +69,9 @@ public class SelectorStore {
             definition.pattern(), definition.symbolKind(), definition.contextLines(), definition.maxCandidates(),
             projectScope ? "project" : "user");
         try {
-            Files.createDirectories(dir);
-            Files.writeString(dir.resolve(slug + ".yaml"), toYaml(normalized), StandardCharsets.UTF_8);
+            Path target = dir.resolve(slug + ".yaml").normalize();
+            Checks.isTrue(target.startsWith(dir), () -> new IllegalArgumentException("非法选择器文件名：" + slug));
+            FileTrees.writeAtomic(target, toYaml(normalized));
             return normalized;
         } catch (IOException e) {
             throw new UncheckedIOException("保存选择器失败：" + slug, e);
@@ -79,9 +81,14 @@ public class SelectorStore {
     public boolean delete(Path workspace, String scope, String name) {
         String slug = sanitizeName(name);
         Path dir = resolveTargetDir(workspace, !"user".equalsIgnoreCase(scope));
-        Path target = dir.resolve(slug + ".yaml");
+        Path yamlTarget = dir.resolve(slug + ".yaml").normalize();
+        Path ymlTarget = dir.resolve(slug + ".yml").normalize();
+        Checks.isTrue(yamlTarget.startsWith(dir) && ymlTarget.startsWith(dir),
+            () -> new IllegalArgumentException("非法选择器文件名：" + slug));
         try {
-            return Files.deleteIfExists(target);
+            boolean removedYaml = Files.deleteIfExists(yamlTarget);
+            boolean removedYml = Files.deleteIfExists(ymlTarget);
+            return removedYaml || removedYml;
         } catch (IOException e) {
             throw new UncheckedIOException("删除选择器失败：" + slug, e);
         }

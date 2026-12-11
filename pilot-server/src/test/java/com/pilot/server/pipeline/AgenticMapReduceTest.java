@@ -2,16 +2,22 @@ package com.pilot.server.pipeline;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.message.Message;
 import com.pilot.core.model.ModelClient;
 import com.pilot.core.model.ModelResponse;
@@ -121,5 +127,124 @@ class AgenticMapReduceTest {
         assertTrue(report.contains("候选 5 / 分片 3 / 去重后 2 项"), report);
         assertTrue(report.contains("统一迁移至 ProcessBuilder"), report);
         assertFalse(report.contains("Runtime.getRuntime().exec(\"x\")"), "主对话不得被原始源码片段污染");
+    }
+
+    @Test
+    void selectorEngineHardensBinaryProbingGlobFilteringAndMetavariableFallback() throws Exception {
+        // 1. ast-grep 必须优先于 sg 探测，且拒绝 Linux shadow-utils 的 /usr/bin/sg
+        List<String> posixCandidates = DeterministicSelectorEngine.astGrepBinaryCandidates(false);
+        assertEquals(List.of("ast-grep", "sg"), posixCandidates);
+        List<String> probed = new ArrayList<>();
+        String rejected = DeterministicSelectorEngine.resolveAstGrepBinary(posixCandidates, bin -> {
+            probed.add(bin);
+            if ("sg".equals(bin)) {
+                return new ProcessSupport.CapturedOutput(0, "Usage: sg [-] [group [[-c ] command]]");
+            }
+            return null;
+        });
+        assertNull(rejected, "sg --version 不含 ast-grep 时必须拒绝（避免误撞 Linux setgid sg）");
+        assertEquals(List.of("ast-grep", "sg"), probed);
+
+        String acceptedSg = DeterministicSelectorEngine.resolveAstGrepBinary(posixCandidates,
+            bin -> "sg".equals(bin) ? new ProcessSupport.CapturedOutput(0, "ast-grep 0.31.0") : null);
+        assertEquals("sg", acceptedSg);
+
+        // 2. ast-grep JSON 结果必须统一归一化路径并应用 includeGlobs / excludeGlobs
+        Path workspace = Files.createDirectories(root.resolve("ws-ast"));
+        SelectorDefinition astSel = new SelectorDefinition("exec-ast", "1.0", "AST 审计",
+            SelectorDefinition.KIND_AST_GREP, "java", List.of("src/main/**"), List.of("**/test/**", "**/*Test.java"),
+            "Runtime.getRuntime().exec($CMD)", "", 1, 50, "project");
+        String fakeJson =
+            """
+                [
+                  {"file": ".\\\\src\\\\main\\\\App.java", "range": {"start": {"line": 2}, "end": {"line": 2}}, "text": "Runtime.getRuntime().exec(cmd)"},
+                  {"file": "./src/test/AppTest.java", "range": {"start": {"line": 4}, "end": {"line": 4}}, "text": "Runtime.getRuntime().exec(x)"},
+                  {"file": "../outside/Leak.java", "range": {"start": {"line": 1}, "end": {"line": 1}}, "text": "Runtime.getRuntime().exec(y)"}
+                ]
+                """;
+        var parsedAst = DeterministicSelectorEngine.parseAstGrepJson(workspace, fakeJson, astSel);
+        assertEquals(1, parsedAst.candidates().size());
+        assertEquals("src/main/App.java", parsedAst.candidates().getFirst().file());
+
+        // 3. ast-grep 元变量（$VAR / $$$ARGS / $$$BODY）在回退正则时可安全编译并准确命中
+        Pattern execPattern =
+            Pattern.compile(DeterministicSelectorEngine.astGrepPatternToRegex("Runtime.getRuntime().exec($CMD)"));
+        assertTrue(execPattern.matcher("Runtime.getRuntime().exec(userInput);").find());
+        Pattern logPattern =
+            Pattern.compile(DeterministicSelectorEngine.astGrepPatternToRegex("logger.error($MSG, $$$ARGS)"));
+        assertTrue(logPattern.matcher("logger.error(\"fail\", ex);").find());
+        assertTrue(logPattern.matcher("logger.error(\"only msg\");").find());
+        Pattern blockPattern =
+            Pattern.compile(DeterministicSelectorEngine.astGrepPatternToRegex("if ($COND) { $$$BODY }"));
+        assertTrue(blockPattern.matcher("if (ok) {}").find());
+        assertTrue(blockPattern.matcher("if (ready) {\n  run();\n}").find());
+    }
+
+    @Test
+    void mapReduceTracksFailedShardsDroppedCandidatesCancellationAndHardenedJsonParsing() throws Exception {
+        Path workspace = Files.createDirectories(root.resolve("ws-mr-hard"));
+        Path src = Files.createDirectories(workspace.resolve("src"));
+        for (int i = 1; i <= 20; i++) {
+            Files.writeString(src.resolve(String.format("Svc%02d.java", i)),
+                "class Svc" + i + " { void f() throws Exception { Runtime.getRuntime().exec(\"x\"); } }\n");
+        }
+        SelectorDefinition sel = new SelectorDefinition("exec-all", "1.0", "扫描全部 exec", SelectorDefinition.KIND_REGEX,
+            "java", List.of("**/*.java"), List.of(), "Runtime\\.getRuntime\\(\\)\\.exec", "", 1, 200, "project");
+        DeterministicSelectorEngine engine = new DeterministicSelectorEngine();
+        AgenticMapReduceRunner runner = new AgenticMapReduceRunner(engine);
+
+        // 1. 失败分片 + 超出 MAX_SHARDS(16) 的丢弃候选数，绝不能声称"未发现需要处理的有效问题"
+        ModelClient failingModel = (msgs, defs) -> {
+            throw new IllegalStateException("upstream 503");
+        };
+        var failedReport = runner.execute(new AgenticMapReduceRunner.MapReduceRequest(workspace, sel, "audit", "reduce",
+            1, failingModel, () -> false));
+        assertEquals(16, failedReport.shardCount());
+        assertEquals(16, failedReport.failedShards());
+        assertEquals(4, failedReport.droppedCandidates());
+        assertFalse(failedReport.reducedReport().contains("经并行分片复核，未发现需要处理的有效问题"), failedReport.reducedReport());
+        assertTrue(failedReport.reducedReport().contains("警告"), failedReport.reducedReport());
+        assertTrue(failedReport.reducedReport().contains("4 处候选"), failedReport.reducedReport());
+
+        // 2. 中途取消时应及时取消剩余分片并记录失败分片数
+        AtomicBoolean cancelled = new AtomicBoolean(false);
+        ModelClient slowModel = (msgs, defs) -> {
+            cancelled.set(true);
+            try {
+                Thread.sleep(300);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return new ModelResponse("[]", List.of());
+        };
+        var cancelledReport = runner.execute(new AgenticMapReduceRunner.MapReduceRequest(workspace, sel, "audit",
+            "reduce", 2, slowModel, cancelled::get));
+        assertTrue(cancelledReport.failedShards() > 0, "取消后应记录未完成分片数");
+
+        // 3. 加固 JSON 提取：<think>、fenced json、干扰方括号、对象包装、字符串内方括号
+        List<DeterministicSelectorEngine.Candidate> shard = List
+            .of(new DeterministicSelectorEngine.Candidate("c1", "src/A.java", 10, 12, "f", "method", "code", "abc"));
+        var fromThink =
+            AgenticMapReduceRunner.parseFindings("<think>checking [1] and {noise}</think>\nNote [2]:\n```json\n"
+                + "[{\"file\":\"src/A.java\",\"line\":10,\"severity\":\"HIGH\",\"category\":\"sec\","
+                + "\"summary\":\"array [0] command exec\",\"fix\":\"use ProcessBuilder\"}]\n```\nRef [3].", shard);
+        assertEquals(1, fromThink.size());
+        assertEquals("array [0] command exec", fromThink.getFirst().summary());
+
+        var fromWrapper = AgenticMapReduceRunner
+            .parseFindings("Analysis done:\n{\"findings\":[{\"file\":\"src/B.java\",\"line\":4,\"severity\":\"LOW\","
+                + "\"category\":\"cleanup\",\"summary\":\"legacy helper\",\"fix\":\"inline\"}]}", shard);
+        assertEquals(1, fromWrapper.size());
+        assertEquals("src/B.java", fromWrapper.getFirst().file());
+
+        // 4. SelectorStore 原子写入不残留 .tmp 文件
+        SelectorStore store = new SelectorStore(new PilotDataDir(root.resolve("data-atomic").toString()));
+        store.save(workspace, "project", sel);
+        store.save(workspace, "project", new SelectorDefinition("exec-all", "2.0", "更新版", SelectorDefinition.KIND_REGEX,
+            "java", List.of("**/*.java"), List.of(), "Runtime\\.getRuntime\\(\\)\\.exec", "", 1, 200, "project"));
+        assertEquals("2.0", store.find(workspace, "exec-all").orElseThrow().version());
+        try (Stream<Path> files = Files.list(workspace.resolve(".pilot/selectors"))) {
+            assertTrue(files.noneMatch(p -> p.getFileName().toString().endsWith(".tmp")), "原子写入不应残留临时文件");
+        }
     }
 }

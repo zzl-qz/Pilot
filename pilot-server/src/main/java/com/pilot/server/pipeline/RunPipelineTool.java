@@ -46,6 +46,16 @@ public final class RunPipelineTool extends BoundTool<RunPipelineTool.Args> {
     }
 
     @Override
+    public boolean readOnly(Map<String, Object> args) {
+        if (args == null) {
+            return true;
+        }
+        Object action = args.get("action");
+        String norm = action == null ? "list" : String.valueOf(action).strip().toLowerCase(Locale.ROOT);
+        return "list".equals(norm);
+    }
+
+    @Override
     public String execute(Args args) {
         String action = args == null || args.action() == null ? "list" : args.action().strip().toLowerCase(Locale.ROOT);
         try {

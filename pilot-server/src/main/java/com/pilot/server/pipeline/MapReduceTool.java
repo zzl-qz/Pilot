@@ -3,6 +3,7 @@ package com.pilot.server.pipeline;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.function.BooleanSupplier;
 
 import com.pilot.core.message.ToolNames;
@@ -52,6 +53,16 @@ public final class MapReduceTool extends BoundTool<MapReduceTool.Args> {
         this.workspace = workspace;
         this.workerModel = workerModel;
         this.cancelled = cancelled == null ? () -> false : cancelled;
+    }
+
+    @Override
+    public boolean readOnly(Map<String, Object> args) {
+        if (args == null) {
+            return true;
+        }
+        Object action = args.get("action");
+        String norm = action == null ? "" : String.valueOf(action).strip().toLowerCase(Locale.ROOT);
+        return !"save_selector".equals(norm);
     }
 
     @Override
