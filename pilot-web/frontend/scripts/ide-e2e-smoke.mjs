@@ -311,6 +311,48 @@ async function runSuite(page, label, url) {
   await page.click('.ide-tab-item:has-text("calc.mjs")');
   await page.waitForSelector('.cm-editor .cm-content');
 
+  // 2c-ii. Verify seamless active tab (no inner box border) + vertical mouse wheel scrolls overflowing tabbar horizontally + overflow dropdown
+  const activeTabBorder = await page.evaluate(() => {
+    const btn = document.querySelector('.ide-tab-btn.is-active');
+    return btn ? getComputedStyle(btn).borderTopWidth : '';
+  });
+  assert.equal(activeTabBorder, '0px', `${label}: active tab inner button must have 0px border`);
+  const wheelScrolled = await page.evaluate(async () => {
+    const ide = window.__ideStore.getState();
+    const extra = [
+      'src/AcquisitionImportBatch.java', 'src/AcquisitionImportResult.java',
+      'src/ProspectService.java', 'src/OpportunityController.java',
+      'order-service/pom.xml', 'payment-service/pom.xml'
+    ];
+    for (const p of extra) await ide.openFile('ide-smoke-1', '/workspace/demo', p);
+    ide.setActiveTab('src/calc.mjs');
+    await new Promise((r) => setTimeout(r, 80));
+    const track = document.querySelector('.ide-tabbar-track');
+    if (!track) return { overflow: false, delta: 0 };
+    track.scrollLeft = 0;
+    const before = track.scrollLeft;
+    track.dispatchEvent(new WheelEvent('wheel', { deltaY: 160, deltaX: 0, bubbles: true, cancelable: true }));
+    const after = track.scrollLeft;
+    return { overflow: track.scrollWidth > track.clientWidth, delta: after - before };
+  });
+  assert.equal(wheelScrolled.overflow, true, `${label}: expected overflowing tabbar track`);
+  assert.ok(wheelScrolled.delta > 0, `${label}: vertical mouse wheel deltaY must scroll tabbar horizontally (delta=${wheelScrolled.delta})`);
+  await page.waitForSelector('#ide-tabbar-overflow-btn');
+  await page.click('#ide-tabbar-overflow-btn');
+  await page.waitForSelector('.ide-tabbar-overflow-menu');
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.ide-tabbar-overflow-menu', { state: 'detached' });
+  await page.evaluate(() => {
+    const ide = window.__ideStore.getState();
+    for (const p of [
+      'src/AcquisitionImportBatch.java', 'src/AcquisitionImportResult.java',
+      'src/ProspectService.java', 'src/OpportunityController.java',
+      'order-service/pom.xml', 'payment-service/pom.xml'
+    ]) ide.closeTab(p);
+    ide.setActiveTab('src/calc.mjs');
+  });
+  await page.waitForSelector('.cm-editor .cm-content');
+
   // 2d. Verify Wave 4 Top-Spec: inline red/green hunk Accept/Reject widget + LSP & Fast Tab Model status pills
   await page.waitForSelector('.ide-hunk-review-banner');
   await page.waitForSelector('.ide-inline-hunk-widget');

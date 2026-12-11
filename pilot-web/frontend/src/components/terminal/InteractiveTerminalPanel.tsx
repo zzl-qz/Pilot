@@ -6,6 +6,7 @@ import { apiJson } from '../../api.js';
 import { errorInfo } from '../../lib/errors.js';
 import { Icon } from '../Icon.js';
 import { IdeIcon } from '../ide/IdeIcons.js';
+import { scrollActiveChildIntoView, useHorizontalWheelScroll } from '../ide/ide-scroll-strip.js';
 import { ActionButton, EmptyState, IconActionButton, StatusPill } from '../ui/index.js';
 import {
   clearTerminalBuffer, createTerminalBuffer, extractOscTitle, feedTerminalBuffer, renderTerminalLines,
@@ -83,6 +84,7 @@ export function InteractiveTerminalPanel({ sessionId, workspace, compact = false
   const [renderVersion, setRenderVersion] = useState(0);
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
+  const termTabsRef = useRef<HTMLDivElement | null>(null);
   const measureRef = useRef<HTMLSpanElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const composingRef = useRef(false);
@@ -350,6 +352,12 @@ export function InteractiveTerminalPanel({ sessionId, workspace, compact = false
     return cache ? renderTerminalLines(cache.buffer) : [];
   }, [activeTermId, renderVersion]);
 
+  useHorizontalWheelScroll(termTabsRef, terminals.length);
+
+  useEffect(() => {
+    scrollActiveChildIntoView(termTabsRef.current, '.term-tab-item.is-active');
+  }, [activeTermId, terminals.length]);
+
   useEffect(() => {
     const host = viewportRef.current;
     if (host && stickyBottomRef.current) host.scrollTop = host.scrollHeight;
@@ -358,13 +366,22 @@ export function InteractiveTerminalPanel({ sessionId, workspace, compact = false
   return (
     <section className={`term-panel${compact ? ' is-compact' : ''}${focused ? ' is-focused' : ''}`} aria-label="交互式终端">
       <header className="term-header">
-        <div className="term-tabs" role="tablist" aria-label="交互终端标签">
+        <div ref={termTabsRef} className="term-tabs" role="tablist" aria-label="交互终端标签">
           {terminals.map((term) => {
             const isSelected = term.id === activeTermId;
             const titleText = term.title || shellBaseName(term.shell);
             const tip = `${titleText} · ${term.shell}（${ptyModeLabel(term.ptyMode)}）· ${term.cols}×${term.rows}`;
             return (
-              <div key={term.id} className={`term-tab-item${isSelected ? ' is-active' : ''}`}>
+              <div
+                key={term.id}
+                className={`term-tab-item${isSelected ? ' is-active' : ''}`}
+                onAuxClick={(event) => {
+                  if (event.button === 1) {
+                    event.preventDefault();
+                    void handleCloseTab(term.id);
+                  }
+                }}
+              >
                 <ActionButton
                   role="tab"
                   size="xs"

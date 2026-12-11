@@ -39,6 +39,7 @@ export type IdeState = ReturnType<typeof createInitialIdeState> & {
   closeOtherTabs: (keepPath: string) => void;
   closeTabsToRight: (fromPath: string) => void;
   closeAllTabs: () => void;
+  reorderTab: (fromPath: string, toPath: string) => void;
   renameOpenTab: (fromPath: string, toPath: string) => void;
   closeDeletedPaths: (targetPath: string) => void;
   setActiveTab: (path: string) => void;
@@ -224,7 +225,7 @@ const ideStoreApi = createStore<IdeState>()(
       openRequestSeq.set(cleanPath, (openRequestSeq.get(cleanPath) ?? 0) + 1);
       set((d) => {
         const idx = d.tabs.findIndex((item) => item.path === cleanPath);
-        if (idx === -1) return;
+        if (idx < 0) return;
         d.tabs.splice(idx, 1);
         if (d.activeTabPath === cleanPath) d.activeTabPath = (d.tabs[idx] ?? d.tabs[idx - 1])?.path ?? null;
       });
@@ -245,8 +246,14 @@ const ideStoreApi = createStore<IdeState>()(
       });
       persistTabs(get());
     },
-    closeAllTabs() {
-      set((d) => { d.tabs = d.tabs.filter((t) => t.dirty); d.activeTabPath = d.tabs[0]?.path ?? null; });
+    closeAllTabs() { set((d) => { d.tabs = d.tabs.filter((t) => t.dirty); d.activeTabPath = d.tabs[0]?.path ?? null; }); persistTabs(get()); },
+    reorderTab(fromPath, toPath) {
+      const fromClean = normalizePath(fromPath), toClean = normalizePath(toPath);
+      if (!fromClean || !toClean || fromClean === toClean) return;
+      set((d) => {
+        const fi = d.tabs.findIndex((t) => t.path === fromClean), ti = d.tabs.findIndex((t) => t.path === toClean);
+        if (fi >= 0 && ti >= 0 && fi !== ti) d.tabs.splice(ti, 0, d.tabs.splice(fi, 1)[0]);
+      });
       persistTabs(get());
     },
     renameOpenTab(fromPath, toPath) {
@@ -550,13 +557,13 @@ const ideStoreApi = createStore<IdeState>()(
       const results: DebugEvaluateResult[] = [];
       for (const watch of get().watches) {
         try {
-          const evaluated = await ideApi.debugEvaluate(sessionId, debugId, frameId, watch.expression);
-          results.push(evaluated);
-          set((d) => { const target = d.watches.find((item) => item.id === watch.id); if (target) Object.assign(target, { result: evaluated.result, type: evaluated.type, error: evaluated.error }); });
+          const ev = await ideApi.debugEvaluate(sessionId, debugId, frameId, watch.expression);
+          results.push(ev);
+          set((d) => { const t = d.watches.find((item) => item.id === watch.id); if (t) Object.assign(t, { result: ev.result, type: ev.type, error: ev.error }); });
         } catch (error) {
           const msg = errorInfo(error).message || '求值失败';
           results.push({ expression: watch.expression, result: '', error: msg });
-          set((d) => { const target = d.watches.find((item) => item.id === watch.id); if (target) target.error = msg; });
+          set((d) => { const t = d.watches.find((item) => item.id === watch.id); if (t) t.error = msg; });
         }
       }
       return results;
@@ -564,14 +571,12 @@ const ideStoreApi = createStore<IdeState>()(
     async fetchDebugAiSnapshot(sessionId, frameId) {
       const debugId = get().activeDebugId;
       if (!debugId) return null;
-      const snapshot = await ideApi.debugAiSnapshot(sessionId, debugId, frameId);
-      set((d) => { d.lastAiSnapshot = snapshot; });
-      return snapshot;
+      const s = await ideApi.debugAiSnapshot(sessionId, debugId, frameId);
+      set((d) => { d.lastAiSnapshot = s; }); return s;
     },
     async analyzeStacktrace(sessionId, text) {
-      const analysis = await ideApi.analyzeStacktrace(sessionId, text);
-      set((d) => { d.stacktraceAnalysis = analysis; d.bottomDockOpen = true; d.bottomDockTab = 'stacktrace'; });
-      return analysis;
+      const a = await ideApi.analyzeStacktrace(sessionId, text);
+      set((d) => { d.stacktraceAnalysis = a; d.bottomDockOpen = true; d.bottomDockTab = 'stacktrace'; }); return a;
     },
     setKeymap(keymap) { const saved = writeIdeKeymap(keymap, ideLocalStore); set((d) => { d.keymap = saved; }); },
     setBottomDock(open, tab) { set((d) => { d.bottomDockOpen = open; if (tab) d.bottomDockTab = tab; }); },

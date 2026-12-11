@@ -22,6 +22,7 @@ import {
   IdeHunkReviewBanner, IdeSelectionAiBar, IdeStatusTopSpecControls, useIdeTopSpecEditor
 } from './IdeEditorTopSpecOverlays.js';
 import { IdeTabBar } from './IdeTabBar.js';
+import { splitBreadcrumbPath } from './ide-scroll-strip.js';
 import { createTabCompletionExtension } from './ide-tab-completion.js';
 import {
   buildDefaultImportFoldEffect, detectGutterRunnables, setGutterRunnablesEffect,
@@ -422,6 +423,7 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
   const gotoHint = formatIdeShortcut('goto-line', 'jetbrains');
   const saveHint = formatShortcutSpec('Mod+S');
   const shortcutsHint = formatShortcutSpec('Mod+/');
+  const breadcrumb = activeTab ? splitBreadcrumbPath(activeTab.path) : { dir: '', name: '' };
 
   return (
     <section className="ide-editor-shell" aria-label="代码编辑器">
@@ -432,7 +434,10 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
           <header className="ide-editor-toolbar">
             <div className="ide-toolbar-crumb" title={activeTab.path}>
               <IdeFileIcon name={activeTab.title} />
-              <span className="ide-crumb-path">{activeTab.path}</span>
+              <span className="ide-crumb-path">
+                {breadcrumb.dir && <span className="ide-crumb-dir">{breadcrumb.dir}/</span>}
+                <span className="ide-crumb-name">{breadcrumb.name}</span>
+              </span>
               {langId && <StatusPill tone="neutral" mono size="sm">{langId}</StatusPill>}
               {activeTab.readOnly && <StatusPill tone="warn" size="sm">只读</StatusPill>}
               {(errorCount > 0 || warnCount > 0) && (

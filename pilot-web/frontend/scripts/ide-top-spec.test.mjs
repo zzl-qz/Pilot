@@ -33,6 +33,12 @@ const {
   parseHoverBlocks
 } = await import('../src/components/ide/ide-lsp-extensions.js');
 const { detectConsolePortConflict } = await import('../src/components/ide/IdeConsoleTab.js');
+const {
+  computeHorizontalWheelDelta,
+  disambiguateTabPaths,
+  splitBreadcrumbPath
+} = await import('../src/components/ide/ide-scroll-strip.js');
+const { useIdeStore } = await import('../src/lib/ide/ide-store.js');
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -127,6 +133,45 @@ test('IdeConsoleTab: detects cross-ecosystem port conflicts and rejects privileg
   assert.equal(detectConsolePortConflict('OSError: [Errno 48] Address already in use :9090'), 9090);
   assert.equal(detectConsolePortConflict('Port 80 was already in use.'), null, 'privileged port < 1024 must be ignored');
   assert.equal(detectConsolePortConflict('Started OrderApplication in 1.2s'), null);
+});
+
+test('ide-scroll-strip: maps vertical mouse wheel to horizontal scroll, disambiguates duplicate tab names, and splits breadcrumbs', () => {
+  // Standard mouse wheel vertical scroll -> horizontal delta (pixel / line / page modes)
+  assert.equal(computeHorizontalWheelDelta({ deltaX: 0, deltaY: 120, deltaMode: 0 }, 500), 120);
+  assert.equal(computeHorizontalWheelDelta({ deltaX: 0, deltaY: -3, deltaMode: 1 }, 500), -96);
+  assert.equal(computeHorizontalWheelDelta({ deltaX: 0, deltaY: 1, deltaMode: 2 }, 400), 340);
+  // Native trackpad horizontal swipe (|deltaX| >= |deltaY|) stays untouched
+  assert.equal(computeHorizontalWheelDelta({ deltaX: 40, deltaY: 12, deltaMode: 0 }, 500), 0);
+  assert.equal(computeHorizontalWheelDelta({ deltaX: 0, deltaY: 0, deltaMode: 0 }, 500), 0);
+
+  // Duplicate filename parent directory disambiguation
+  const hints = disambiguateTabPaths([
+    { path: 'order-service/pom.xml', title: 'pom.xml' },
+    { path: 'payment-service/pom.xml', title: 'pom.xml' },
+    { path: 'src/App.tsx', title: 'App.tsx' }
+  ]);
+  assert.equal(hints['order-service/pom.xml'], 'order-service');
+  assert.equal(hints['payment-service/pom.xml'], 'payment-service');
+  assert.equal(hints['src/App.tsx'], undefined);
+
+  // Deep breadcrumb preserves tail filename
+  assert.deepEqual(
+    splitBreadcrumbPath('src/main/java/com/rst/crm/OpportunityController.java'),
+    { dir: 'src/main/java/com/rst/crm', name: 'OpportunityController.java' }
+  );
+  assert.deepEqual(splitBreadcrumbPath('pom.xml'), { dir: '', name: 'pom.xml' });
+
+  // Store tab reordering via drag-and-drop
+  useIdeStore.setState({
+    tabs: [
+      { path: 'a.java', title: 'a.java', content: '', savedContent: '', baseContent: '', sha256: '', dirty: false, loading: false, saving: false, error: '', diffMode: 'code', cursorLine: 1, cursorCol: 1, revealNonce: 0 },
+      { path: 'b.java', title: 'b.java', content: '', savedContent: '', baseContent: '', sha256: '', dirty: false, loading: false, saving: false, error: '', diffMode: 'code', cursorLine: 1, cursorCol: 1, revealNonce: 0 },
+      { path: 'c.java', title: 'c.java', content: '', savedContent: '', baseContent: '', sha256: '', dirty: false, loading: false, saving: false, error: '', diffMode: 'code', cursorLine: 1, cursorCol: 1, revealNonce: 0 }
+    ],
+    activeTabPath: 'a.java'
+  });
+  useIdeStore.getState().reorderTab('c.java', 'a.java');
+  assert.deepEqual(useIdeStore.getState().tabs.map((t) => t.path), ['c.java', 'a.java', 'b.java']);
 });
 
 test('Wave 4 top-spec files obey strict design-system & <= 600-line hygiene', () => {

@@ -24,6 +24,7 @@ import type { CommandTask } from '../../types/store.js';
 import { ActionButton, EmptyState, IconActionButton, StatusPill } from '../ui/index.js';
 import { IdeIcon } from './IdeIcons.js';
 import { analyzeStacktraceRich, isActiveRunStatus } from './ide-helpers.js';
+import { scrollActiveChildIntoView, useHorizontalWheelScroll } from './ide-scroll-strip.js';
 
 interface IdeConsoleTabProps {
   sessionId: string | null;
@@ -103,6 +104,7 @@ export function IdeConsoleTab({
   const [portOccupant, setPortOccupant] = useState<{ port: number; occupied: boolean; pid?: number; processName?: string; selfProcess?: boolean } | null>(null);
 
   const preRef = useRef<HTMLDivElement | null>(null);
+  const taskTabsRef = useRef<HTMLDivElement | null>(null);
   const offsetMapRef = useRef<Record<string, number>>({});
 
   // 合并 RunConfiguration activeRuns 与全局 commandTasks，优先展示友好的运行配置名称
@@ -364,6 +366,11 @@ export function IdeConsoleTab({
     }
   };
 
+  useHorizontalWheelScroll(taskTabsRef, tasks.length);
+  useEffect(() => {
+    scrollActiveChildIntoView(taskTabsRef.current, '.ide-console-task-btn.is-active');
+  }, [currentTask?.taskId, tasks.length]);
+
   if (tasks.length === 0) {
     return (
       <div className="ide-dock-empty">
@@ -380,7 +387,7 @@ export function IdeConsoleTab({
   return (
     <div className="ide-console-tab" aria-label="运行日志控制台">
       <div className="ide-console-head">
-        <div className="ide-console-task-tabs" role="tablist" aria-label="运行任务标签">
+        <div ref={taskTabsRef} className="ide-console-task-tabs" role="tablist" aria-label="运行任务标签">
           {tasks.map((task) => {
             const isSelected = task.taskId === currentTask?.taskId;
             const tone = commandTaskTone(task);

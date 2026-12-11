@@ -34,8 +34,13 @@
   align-items: center;
   gap: var(--space-1);
   overflow-x: auto;
-  scrollbar-width: thin;
+  overflow-y: hidden;
+  scrollbar-width: none;
 }
+
+.term-tabs::-webkit-scrollbar { height: 2px; }
+.term-tabs::-webkit-scrollbar-thumb { background: transparent; border-radius: var(--radius-pill); }
+.term-header:hover .term-tabs::-webkit-scrollbar-thumb { background: var(--border-strong); }
 
 .term-tab-item {
   flex: none;
@@ -58,17 +63,25 @@
   border-color: var(--border-default);
 }
 
-.term-tab-btn.pilot-btn {
+.term-tab-btn.pilot-btn,
+.term-tab-btn.pilot-btn.is-active,
+.term-tab-btn.pilot-btn:hover:not(:disabled) {
   min-width: 0;
   max-width: 188px;
   padding: 0 var(--space-2);
   gap: 6px;
+  border: 0;
+  background-color: transparent;
   font-size: var(--text-xs);
   color: var(--ink-secondary);
 }
 
+.term-tab-item:hover .term-tab-btn.pilot-btn,
 .term-tab-btn.pilot-btn.is-active {
   color: var(--ink-primary);
+}
+
+.term-tab-btn.pilot-btn.is-active {
   font-weight: 600;
 }
 

@@ -28,12 +28,27 @@
   background-color: var(--surface-sidebar);
 }
 
-.ide-dock-tabs, .ide-dock-controls { display: inline-flex; align-items: center; gap: var(--space-1); }
+.ide-dock-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.ide-dock-tabs::-webkit-scrollbar { height: 2px; }
+.ide-dock-tabs::-webkit-scrollbar-thumb { background: transparent; border-radius: var(--radius-pill); }
+.ide-dock-header:hover .ide-dock-tabs::-webkit-scrollbar-thumb { background: var(--border-strong); }
+.ide-dock-controls { display: inline-flex; align-items: center; gap: var(--space-1); flex: none; }
 
 .ide-dock-tab.pilot-btn {
+  flex: none;
   color: var(--ink-tertiary);
   font-size: var(--text-xs);
   gap: 5px;
+  border: 0;
   border-bottom: 2px solid transparent;
   border-radius: var(--radius-xs) var(--radius-xs) 0 0;
 }
@@ -41,6 +56,7 @@
 .ide-dock-tab.pilot-btn.is-active {
   color: var(--ink-primary);
   background-color: var(--surface-canvas);
+  border-color: transparent;
   border-bottom-color: var(--accent-primary);
   font-weight: 600;
 }
@@ -76,7 +92,21 @@
   background-color: var(--surface-subtle);
 }
 
-.ide-console-task-tabs,
+.ide-console-task-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 160px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.ide-console-task-tabs::-webkit-scrollbar { height: 2px; }
+.ide-console-task-tabs::-webkit-scrollbar-thumb { background: transparent; border-radius: var(--radius-pill); }
+.ide-console-head:hover .ide-console-task-tabs::-webkit-scrollbar-thumb { background: var(--border-strong); }
+
 .ide-problems-filters,
 .ide-debug-controls {
   display: inline-flex;

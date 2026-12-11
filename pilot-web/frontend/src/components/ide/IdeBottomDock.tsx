@@ -1,4 +1,4 @@
-import { useMemo, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { useIdeStore, type IdeBottomDockTab } from '../../lib/ide/ide-store.js';
 import { Icon } from '../Icon.js';
 import { ActionButton, IconActionButton, StatusPill } from '../ui/index.js';
@@ -9,6 +9,7 @@ import { IdeProblemsTab } from './IdeProblemsTab.js';
 import { IdeStackTraceTab } from './IdeStackTraceTab.js';
 import { InteractiveTerminalPanel } from '../terminal/InteractiveTerminalPanel.js';
 import { isActiveRunStatus } from './ide-helpers.js';
+import { useHorizontalWheelScroll } from './ide-scroll-strip.js';
 import './ide-dock.css';
 
 interface IdeBottomDockProps {
@@ -46,6 +47,8 @@ export function IdeBottomDock({
 
   const [seededStacktrace, setSeededStacktrace] = useState('');
   const [terminalMounted, setTerminalMounted] = useState(false);
+  const dockTabsRef = useRef<HTMLDivElement | null>(null);
+  useHorizontalWheelScroll(dockTabsRef, bottomDockTab);
 
   const activeTab = normalizeDockTab(bottomDockTab);
   const keepTerminalMounted = terminalMounted || activeTab === 'terminal';
@@ -85,8 +88,13 @@ export function IdeBottomDock({
         onPointerDown={onStartResize}
       />
 
-      <header className="ide-dock-header">
-        <div className="ide-dock-tabs" role="tablist" aria-label="底部工具窗页签">
+      <header
+        className="ide-dock-header"
+        onDoubleClick={(e) => {
+          if (e.target === e.currentTarget) onToggleMaximize();
+        }}
+      >
+        <div ref={dockTabsRef} className="ide-dock-tabs" role="tablist" aria-label="底部工具窗页签">
           <ActionButton
             id="ide-dock-tab-run"
             role="tab"
