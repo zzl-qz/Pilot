@@ -38,16 +38,19 @@ test('command palette actions search keywords and shortcuts', () => {
 });
 
 test('核心斜杠模式置顶排布并具备完整元数据与参数提示检索', () => {
+  const expectedModes = ['/goal', '/plan', '/review', '/browser', '/teamwork', '/swarm', '/pipeline', '/compact', '/schedule'];
   assert.deepEqual(
-    QUICK_COMMANDS.slice(0, 6).map((command) => command.name),
-    ['/goal', '/plan', '/review', '/browser', '/compact', '/schedule']
+    QUICK_COMMANDS.slice(0, expectedModes.length).map((command) => command.name),
+    expectedModes
   );
-  for (const name of ['/goal', '/plan', '/review', '/browser', '/compact', '/schedule']) {
+  for (const name of expectedModes) {
     const cmd = QUICK_COMMANDS.find((item) => item.name === name);
     assert.equal(cmd.kind, 'mode', `${name} 应标记为 mode`);
     assert.equal(cmd.keepPrefix, true, `${name} 应保留前缀`);
     assert.ok(cmd.argumentHint && cmd.argumentHint.length > 0, `${name} 应提供参数提示`);
   }
+  assert.equal(QUICK_COMMANDS.find((item) => item.name === '/swarm')?.advanced, true);
+  assert.equal(QUICK_COMMANDS.find((item) => item.name === '/pipeline')?.advanced, true);
   for (const name of ['/test', '/fix', '/run', '/explain']) {
     const cmd = QUICK_COMMANDS.find((item) => item.name === name);
     assert.equal(cmd.kind, 'command', `${name} 应标记为 command`);
@@ -56,16 +59,22 @@ test('核心斜杠模式置顶排布并具备完整元数据与参数提示检�
   assert.equal(filterQuickCommands('mubiao')[0].name, '/goal');
   assert.equal(filterQuickCommands('长期目标')[0].name, '/goal');
   assert.equal(filterQuickCommands('规划')[0].name, '/plan');
+  assert.equal(filterQuickCommands('团队')[0].name, '/teamwork');
+  assert.equal(filterQuickCommands('蜂群')[0].name, '/swarm');
+  assert.equal(filterQuickCommands('流水线')[0].name, '/pipeline');
   assert.equal(filterQuickCommands('保留重点')[0].name, '/compact');
   assert.equal(filterQuickCommands('cron')[0].name, '/schedule');
   assert.equal(filterQuickCommands('网页验收')[0].name, '/browser');
 });
 
-test('/goal、/plan、/browser、/compact、/schedule 展开时保留命令原文', () => {
+test('/goal、/plan、/browser、/teamwork、/swarm、/pipeline、/compact、/schedule 展开时保留命令原文', () => {
   for (const [name, args] of [
     ['/goal', '端到端交付登录改造'],
     ['/plan', '分析依赖升级风险'],
     ['/browser', 'https://example.com 验收首页'],
+    ['/teamwork', '并行改造前后端模块'],
+    ['/swarm', '跨模块协同排查性能'],
+    ['/pipeline', 'review src/'],
     ['/compact', '保留接口契约'],
     ['/schedule', '每天 9 点检查构建']
   ]) {
@@ -87,6 +96,9 @@ test('parseSlashCommand 与 resolveActiveSlashMode 严格遵守词边界与大�
   assert.equal(resolveActiveSlashMode('/plan')?.badge, '只读规划');
   assert.equal(resolveActiveSlashMode('/review src/')?.badge, '独立审查');
   assert.equal(resolveActiveSlashMode('/browser https://a.test')?.badge, '浏览器任务');
+  assert.equal(resolveActiveSlashMode('/teamwork 并行拆分')?.badge, '团队分工');
+  assert.equal(resolveActiveSlashMode('/swarm 多模块')?.badge, '蜂群协同');
+  assert.equal(resolveActiveSlashMode('/pipeline review')?.badge, '流水线编排');
   assert.equal(resolveActiveSlashMode('/compact 保留重点')?.badge, '压缩上下文');
   assert.equal(resolveActiveSlashMode('/schedule')?.badge, '定时任务');
 

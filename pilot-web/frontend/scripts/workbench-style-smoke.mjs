@@ -138,7 +138,7 @@ async function run(page,name){
  assert.equal(await page.locator('.preview-wrap').getAttribute('aria-pressed'),'false','代码预览默认保持源码行结构');
  assert.equal(await page.locator('#preview-body').evaluate(el=>getComputedStyle(el).whiteSpace),'pre','代码预览默认横向滚动，不把源码挤成窄列');
  await page.screenshot({path:join(output,`${name}-preview-desktop.png`),timeout:20000,animations:'disabled'});
- for(const width of [1440,1100,961,768,390]){
+ for(const width of [1440,1100,961,768,640,390]){
   await page.setViewportSize({width,height:900});
   await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
   await page.waitForFunction(()=>![...document.querySelector('.activity.inspector')?.getAnimations()||[]].some(animation=>animation.playState==='running'));
@@ -148,8 +148,19 @@ async function run(page,name){
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),`预览面板在 ${width}px 不制造横向溢出`);
   if(width===1440)assert.ok(panel.width>=450,`桌面预览面板获得源码可读宽度，实际 ${panel.width}px`);
   if(width<=960){
-   const layout=await page.locator('.activity.inspector').evaluate(el=>({className:el.parentElement?.parentElement?.className,viewport:innerWidth,inline:el.parentElement?.parentElement?.getAttribute('style'),position:getComputedStyle(el).position,width:getComputedStyle(el).width,activity:el.getBoundingClientRect().width,rail:getComputedStyle(document.querySelector('.navigation-rail')).display}));
-   assert.ok(Math.abs(panel.x)<1&&Math.abs(panel.width-width)<1,`窄屏预览进入单面板布局，实际 ${panel.x}/${panel.width}，布局 ${JSON.stringify(layout)}`);
+   const layout=await page.locator('.activity.inspector').evaluate(el=>{
+    const scrim=document.querySelector('.inspector-scrim');
+    const scrimStyle=scrim?getComputedStyle(scrim):null;
+    return {className:el.parentElement?.parentElement?.className,viewport:innerWidth,inline:el.parentElement?.parentElement?.getAttribute('style'),position:getComputedStyle(el).position,width:getComputedStyle(el).width,activity:el.getBoundingClientRect().width,rail:getComputedStyle(document.querySelector('.navigation-rail')).display,scrimDisplay:scrimStyle?.display??null,scrimZ:scrimStyle?.zIndex??null};
+   });
+   assert.equal(layout.position,'fixed',`${width}px 窄屏预览应使用 fixed 抽屉层`);
+   if(width<=640){
+    assert.ok(Math.abs(panel.x)<1&&Math.abs(panel.width-width)<1,`超窄屏（<=640px）预览进入单面板铺满布局，实际 ${panel.x}/${panel.width}，布局 ${JSON.stringify(layout)}`);
+   }else{
+    const expectedWidth=Math.min(620,width*0.94);
+    assert.ok(Math.abs(panel.x+panel.width-width)<1&&Math.abs(panel.width-expectedWidth)<2&&panel.x>0,`平板宽度（641~960px）预览采用右侧宽抽屉并保留左侧遮罩区，实际 ${panel.x}/${panel.width}，布局 ${JSON.stringify(layout)}`);
+    assert.equal(layout.scrimDisplay,'block',`${width}px 平板预览抽屉应展示点击关闭遮罩`);
+   }
    if(width===390)await page.screenshot({path:join(output,`${name}-preview-mobile.png`),timeout:20000,animations:'disabled'});
   }
  }

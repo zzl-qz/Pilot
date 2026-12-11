@@ -110,7 +110,7 @@ async function run(page,name,url) {
   await input.press('Escape');await page.evaluate(()=>resolveFiles({files:['late.txt']}));await page.waitForTimeout(50);
   assert.equal(await page.locator('.composer-suggestions').count(),0);
   // Popovers: only one open, outside click / Escape close before global task cancellation.
-  await page.evaluate(()=>store.setState({sessionId:'test-a',running:true,runId:'run-a'}));
+  await page.evaluate(()=>store.setState({sessionId:'test-a',running:true,runId:'run-a',lastRunId:'run-a'}));
   for(const id of ['perm','model','context']) {
     await page.locator(`#${id}-chip`).click();await page.keyboard.press('Escape');
     assert.equal(await page.locator(`#${id}-chip`).getAttribute('aria-expanded'),'false');
@@ -162,7 +162,7 @@ async function run(page,name,url) {
   await approval.getByRole('button',{name:'批准',exact:true}).press('Enter');
   await approval.getByRole('status').filter({hasText:'正在确认审批'}).waitFor();
   assert.deepEqual(await page.evaluate(()=>calls.filter(call=>call.name==='approval').map(call=>call.args)),[
-    ['approval-ui',false],['approval-ui',true]
+    ['approval-ui',false,undefined,undefined],['approval-ui',true,undefined,undefined]
   ]);
   await page.evaluate(async()=>{
     const {applyEvent}=await import('/src/thread-reducer.js');
@@ -197,24 +197,26 @@ async function run(page,name,url) {
   assert.equal(await page.getByLabel('运行中发送方式').count(),0);
   assert.equal(await page.locator('#task-live-controls').count(),0);
   await input.fill('排队要求');await page.locator('#send').click();
+  await page.waitForFunction(()=>calls.filter(c=>c.name==='sendMessage').length===1);
   assert.equal(await page.evaluate(()=>calls.filter(c=>c.name==='sendMessage').length),1);
-  await page.evaluate(()=>{store.setState({queueEntries:[{text:'按图优化'}],queueRevision:'v1'});api.steerQueueItem=async(...args)=>{calls.push({name:'steerQueueItem',args});};});
-  await page.getByRole('button',{name:'插到当前这轮里做'}).click();
+  await page.evaluate(()=>{api.queue=async()=>({entries:[{content:'按图优化'}],revision:'v1'});store.setState({running:true,runId:'run-a',cancelling:false,queueEntries:[{text:'按图优化'}],queueRevision:'v1'});api.steerQueueItem=async(...args)=>{calls.push({name:'steerQueueItem',args});return {entries:[],revision:'v2'};};});
+  await page.getByRole('button',{name:'立即发送',exact:true}).click();
   assert.equal(await page.evaluate(()=>calls.filter(c=>c.name==='steerQueueItem').length),1);
   assert.deepEqual(await page.evaluate(()=>calls.find(c=>c.name==='steerQueueItem').args),['test-a',0,{runId:'run-a',revision:'v1'}]);
   await page.evaluate(()=>{store.setState({queueEntries:[{text:'失败时保留'}],queueRevision:'v2'});api.queue=async()=>({entries:[{content:'失败时保留'}],revision:'v2'});api.steerQueueItem=async()=>{throw Error('任务已结束');};});
-  await page.getByRole('button',{name:'插到当前这轮里做'}).click();await page.waitForFunction(()=>!store.getState().queueBusy);
+  await page.getByRole('button',{name:'立即发送',exact:true}).click();await page.waitForFunction(()=>!store.getState().queueBusy);
   assert.match(await page.locator('.queue-text').innerText(),/失败时保留/);
-  assert.match(await page.locator('#notice').innerText(),/插到当前这轮失败/);
+  assert.match(await page.locator('#notice').innerText(),/立即发送失败/);
   await page.evaluate(()=>api.queue=async()=>({items:[]}));
   await paste();await input.press('Escape');assert.equal(await chips.count(),1,'停止任务保留草稿附件');
-  // Queue edit failure / blank / success, then draft remains usable.
-  await clear();await page.evaluate(()=>{store.setState({running:false,queueEntries:[{text:'queued'}]});api.queue=async()=>({entries:[{content:'queued'}]});api.updateQueueItem=async()=>{throw Error('offline');};});
-  await page.getByRole('button',{name:'改这条'}).click();await page.getByLabel('编辑排队消息').fill('changed');await page.locator('#queue-edit').getByText('保存',{exact:true}).click();
-  assert.equal(await page.getByLabel('编辑排队消息').inputValue(),'changed');
-  await page.getByLabel('编辑排队消息').fill(' ');assert.equal(await page.locator('#queue-edit').getByText('保存',{exact:true}).isDisabled(),true);
-  await page.getByLabel('编辑排队消息').fill('saved');await page.evaluate(()=>{api.updateQueueItem=async()=>{api.queue=async()=>({entries:[]});return {};};});
-  await page.locator('#queue-edit').getByText('保存',{exact:true}).click();await page.waitForFunction(()=>store.getState().ui.queueEdit===null);
+  // Queue takeback failure rollback / success restores editable draft in composer.
+  await clear();await page.evaluate(()=>{store.setState({running:false,queueEntries:[{text:'queued'}],queueRevision:'v3'});api.queue=async()=>({entries:[{content:'queued'}],revision:'v3'});api.deleteQueueItem=async()=>{throw Error('offline');};});
+  await page.getByRole('button',{name:'收回',exact:true}).click();await page.waitForFunction(()=>!store.getState().queueTakingBack&&!store.getState().queueBusy);
+  assert.match(await page.locator('.queue-text').innerText(),/queued/);
+  await page.evaluate(()=>{api.deleteQueueItem=async()=>{api.queue=async()=>({entries:[]});return {entries:[]};};});
+  await page.getByRole('button',{name:'收回',exact:true}).click();await page.waitForFunction(()=>store.getState().queueEntries.length===0&&!store.getState().queueTakingBack);
+  assert.match(await input.innerText(),/queued/);
+  await clear();
   // In-flight send, switch session, late failure cannot mutate the new conversation or lose original draft.
   await input.fill('slow original');await paste('slow.txt');
   await page.evaluate(()=>{api.sendMessage=()=>new Promise((resolve,reject)=>{window.rejectSend=reject;window.resolveSend=resolve;});});

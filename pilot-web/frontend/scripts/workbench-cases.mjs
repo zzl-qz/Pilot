@@ -119,7 +119,10 @@ export async function checkWorkbench(page, name, output) {
   });
   await page.getByRole('button', { name: '更多功能', exact: true }).click();
   await page.locator('#settings-open').click();
-  for (const section of ['外观', '模型', '权限', '技能', '用量', '诊断', '关于']) {
+  if (await page.locator('#settings-system-toggle').getAttribute('aria-expanded') === 'false') {
+    await page.locator('#settings-system-toggle').click();
+  }
+  for (const section of ['外观', '模型', '权限与模式', '技能', '用量', '诊断', '关于']) {
     await page.locator('.settings-nav').getByRole('button', { name: section, exact: true }).click();
     assert.equal(await page.locator('.settings-body').evaluate(el => el.scrollWidth <= el.clientWidth + 1), true, section + ' 无横向溢出');
   }

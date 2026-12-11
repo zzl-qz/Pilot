@@ -12,7 +12,7 @@ export async function checkQueue(page, name, temp) {
     window.guidanceTwo = store.getState().steerQueueItem(0);
   });
   assert.equal(await page.evaluate(() => pendingGuidanceCalls), 1, '并发点击只提交一次');
-  assert.equal(await page.getByRole('button', { name: '插到当前这轮里做' }).first().isEnabled(), false);
+  assert.equal(await page.getByRole('button', { name: '立即发送', exact: true }).first().isEnabled(), false);
   await page.evaluate(async () => { api.queue = async () => ({ entries: [{ content: '之后测试' }], revision: 'two' }); resolveGuidance({}); await Promise.all([guidanceOne, guidanceTwo]); });
   // 旧的读取不能覆盖较新的队列，更不能写入切换后的会话。
   await page.evaluate(() => {
@@ -40,8 +40,8 @@ export async function checkQueue(page, name, temp) {
     if (width <= 960) await page.waitForFunction(() => document.querySelector('#sidebar').getBoundingClientRect().right <= 1);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
     assert.equal(await page.locator('.queue-actions').first().evaluate(el => getComputedStyle(el).opacity), '1', '操作始终可见');
-    assert.equal(await page.getByRole('button', { name: '上移', exact: true }).first().isEnabled(), false);
-    const box = await page.getByRole('button', { name: '上移', exact: true }).first().boundingBox();
+    assert.equal(await page.getByRole('button', { name: '收回', exact: true }).first().isEnabled(), true);
+    const box = await page.getByRole('button', { name: '收回', exact: true }).first().boundingBox();
     assert.ok(box.x >= 0 && box.x + box.width <= width + 1 && box.y >= 0);
     await page.screenshot({ path: join(temp, `${name}-queue-${width}.png`) });
   }
@@ -78,25 +78,24 @@ export async function checkQueue(page, name, temp) {
   assert.deepEqual(scrollFacts.chain, ['composer-docks'], '队列面板只有 composer-docks 一层滚动容器');
   assert.equal(scrollFacts.lastReachable, true, '滚到底能看到最后一条排队消息');
   assert.equal(scrollFacts.headStaysVisible, true, '滚到中间时队列头部停在可见顶部，收起和暂停仍可点');
-  // 编辑文件消息只改正文；Esc 先关闭编辑器，不停止正在运行的任务。
+  // 收回含附件的排队消息时保留正文与附件卡片，且不触发停止任务。
+  await page.route('**/api/sessions/queue-new/attachments/*', (route) =>
+    route.fulfill({ status: 200, contentType: 'text/plain', body: '保留原始文件内容' })
+  );
   await page.evaluate(() => {
-    window.queuedFileBlock = '[附件 notes.txt (text/plain)]\n保留原始文件内容\n[附件结束 notes.txt]';
-    store.setState({queueEntries:[{content:'检查附件\n\n'+queuedFileBlock}],queueRevision:'file'});
-    api.updateQueueItem=async(_id,_index,body)=>{window.savedQueueBody=body;};
-    api.queue=async()=>({entries:[{content:window.savedQueueBody?.content || '检查附件\n\n'+queuedFileBlock}],revision:'file2'});
+    const saved = '[附件 notes.txt (text/plain) 已保存到 /home/u/.pilot/attachments/queue-new/12345678-1234-1234-1234-123456789abc-notes.txt，需要时用工具读取]';
+    store.getState().composerApi?.setText('');
+    store.setState({queueEntries:[{content:'检查附件\n\n'+saved}],queueRevision:'file'});
+    api.deleteQueueItem=async()=>{api.queue=async()=>({entries:[]});return {entries:[]};};
   });
   const cancelled = await page.evaluate(()=>calls.filter(c=>c.name==='cancelRun').length);
-  await page.getByRole('button',{name:'改这条'}).click();
-  assert.equal(await page.getByLabel('编辑排队消息').inputValue(),'检查附件');
-  await page.getByLabel('编辑排队消息').press('Escape');
-  assert.equal(await page.locator('#queue-edit').count(),0);
+  await page.getByRole('button',{name:'收回',exact:true}).click();
+  await page.waitForFunction(()=>store.getState().queueEntries.length===0&&!store.getState().queueTakingBack);
   assert.equal(await page.evaluate(()=>calls.filter(c=>c.name==='cancelRun').length),cancelled);
-  await page.getByRole('button',{name:'改这条'}).click();
-  await page.getByLabel('编辑排队消息').fill('新的引导内容');
-  await page.locator('#queue-edit').getByRole('button',{name:'保存',exact:true}).click();
-  await page.waitForFunction(()=>!store.getState().queueBusy);
-  assert.match(await page.evaluate(()=>savedQueueBody.content),/新的引导内容/);
-  assert.match(await page.evaluate(()=>savedQueueBody.content),/保留原始文件内容/);
+  assert.match(await page.evaluate(()=>store.getState().composerApi?.getText() || ''),/检查附件/);
+  assert.equal(await page.locator('[data-chip=attachment]').count(),1,'收回含附件排队消息应恢复附件卡片');
+  await page.unroute('**/api/sessions/queue-new/attachments/*');
+  await page.evaluate(()=>{store.getState().composerApi?.setText('');});
   // 引导事件回放里的图片要真正渲染；不能出现不适用的编辑/分支按钮。
   await page.evaluate(() => {
     store.setState(s => { s.thread.rows = [{ key: 'guidance', type: 'user', sequence: 2, steered: true, text: '按图修改', imagePositions: [1], attachments: [{ name: '参考.png', mimeType: 'image/png', dataBase64: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aBv8AAAAASUVORK5CYII=' }] }]; });
