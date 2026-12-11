@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import com.pilot.core.tool.code.LocalCodeChecker;
+import com.pilot.core.workspace.PathValidator;
 import com.pilot.core.workspace.WorkspaceViolationException;
 
 import tools.jackson.databind.ObjectMapper;
@@ -316,6 +317,65 @@ class IdeIntelligenceServiceTest {
             assertTrue(outline.symbols().stream().noneMatch(s -> "IllegalStateException".equals(s.name())),
                 "throw new IllegalStateException(...) 不应被误判为 Java 方法大纲");
         }
+    }
+
+    @Test
+    void findInFilesSupportsCaseWholeWordRegexGlobAndPreviewLines() throws Exception {
+        Path src = Files.createDirectories(workspace.resolve("src"));
+        Files.writeString(src.resolve("OrderService.java"), """
+            class OrderService {
+                void processOrder() {
+                    int orderTotal = 100;
+                    int order = 1;
+                }
+            }
+            """);
+        Files.writeString(src.resolve("notes.md"), "Order notes\n");
+
+        try (IdeIntelligenceService service = new IdeIntelligenceService(noLspBridge(), LocalCodeChecker::installed)) {
+            var validator = new PathValidator(workspace);
+            var whole = IdeTextSearch.search(validator, service.symbolCache(), "order",
+                new IdeTextSearch.SearchOptions(true, true, false, "*.java", 50));
+            assertEquals(1, whole.totalMatches());
+            assertEquals(4, whole.items().get(0).line());
+            assertFalse(whole.items().get(0).beforeLines().isEmpty());
+
+            var regexRes = IdeTextSearch.search(validator, service.symbolCache(), "order\\w+",
+                new IdeTextSearch.SearchOptions(false, false, true, "", 50));
+            assertEquals(2, regexRes.totalMatches());
+            assertEquals(1, regexRes.fileCount());
+
+            var crossFile = IdeTextSearch.search(validator, service.symbolCache(), "order",
+                new IdeTextSearch.SearchOptions(false, false, false, "", 50));
+            assertEquals(5, crossFile.totalMatches());
+            assertEquals(2, crossFile.fileCount());
+        }
+    }
+
+    @Test
+    void ideFileOperationsCreateRenameDeleteAndBlockProtectedPaths() throws Exception {
+        var validator = new PathValidator(workspace);
+        var dirRes = IdeFileOperations.create(validator, "src/newpkg", true);
+        assertTrue(dirRes.directory());
+        assertTrue(Files.isDirectory(workspace.resolve("src/newpkg")));
+
+        var fileRes = IdeFileOperations.create(validator, "src/newpkg/Helper.java", false);
+        assertFalse(fileRes.directory());
+        assertTrue(Files.isRegularFile(workspace.resolve("src/newpkg/Helper.java")));
+
+        var renamed = IdeFileOperations.rename(validator, "src/newpkg/Helper.java", "src/newpkg/Utils.java");
+        assertEquals("src/newpkg/Utils.java", renamed.path());
+        assertFalse(Files.exists(workspace.resolve("src/newpkg/Helper.java")));
+        assertTrue(Files.isRegularFile(workspace.resolve("src/newpkg/Utils.java")));
+
+        IdeFileOperations.delete(validator, "src/newpkg");
+        assertFalse(Files.exists(workspace.resolve("src/newpkg")));
+
+        assertThrows(WorkspaceViolationException.class,
+            () -> IdeFileOperations.create(validator, ".pilot/evil.txt", false));
+        assertThrows(WorkspaceViolationException.class, () -> IdeFileOperations.delete(validator, ".git/config"));
+        assertThrows(WorkspaceViolationException.class,
+            () -> IdeFileOperations.create(validator, "../outside.txt", false));
     }
 
     @Test

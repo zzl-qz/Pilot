@@ -5246,6 +5246,128 @@
         }
       }
     },
+    "/api/sessions/{id}/ide/find-in-files": {
+      "get": {
+        "operationId": "IdeIntelligenceController.findInFiles",
+        "tags": [
+          "IdeIntelligence"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/sessions/{id}/ide/fs/create": {
+      "post": {
+        "operationId": "IdeIntelligenceController.createPath",
+        "tags": [
+          "IdeIntelligence"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sessions/{id}/ide/fs/delete": {
+      "post": {
+        "operationId": "IdeIntelligenceController.deletePath",
+        "tags": [
+          "IdeIntelligence"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sessions/{id}/ide/fs/rename": {
+      "post": {
+        "operationId": "IdeIntelligenceController.renamePath",
+        "tags": [
+          "IdeIntelligence"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/sessions/{id}/ide/outline": {
       "get": {
         "operationId": "IdeIntelligenceController.outline",

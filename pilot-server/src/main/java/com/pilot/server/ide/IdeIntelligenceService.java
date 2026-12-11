@@ -223,6 +223,11 @@ public class IdeIntelligenceService implements AutoCloseable {
             result.timedOut(), result.durationMs(), result.rawSummary());
     }
 
+    /** 供同包全文搜索与文件操作复用和失效工作区符号缓存。 */
+    WorkspaceSymbolCache symbolCache() {
+        return symbolCache;
+    }
+
     /** 供单测断言符号缓存命中与变更失效行为。 */
     long cacheParseCount(Path workspace) {
         return symbolCache.parseCount(workspace);

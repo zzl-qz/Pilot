@@ -98,6 +98,26 @@ class IdeIntelligenceControllerTest {
             .andExpect(jsonPath("$.inProjectCount").value(1))
             .andExpect(jsonPath("$.snippets[0].path").value("src/main/java/com/demo/CommandTaskManager.java"))
             .andExpect(jsonPath("$.aiPrompt").value(Matchers.containsString("CommandTaskManager.java:4")));
+
+        // 7. Find in Files (全文代码搜索)
+        mvc.perform(get("/api/sessions/{id}/ide/find-in-files", sessionId).param("q", "launchTask")
+            .param("caseSensitive", "true").param("wholeWord", "true").param("glob", "*.java"))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.totalMatches").value(2))
+            .andExpect(jsonPath("$.fileCount").value(2));
+
+        // 8. File Tree CRUD (新建/重命名/删除)
+        mvc.perform(post("/api/sessions/{id}/ide/fs/create", sessionId).contentType(MediaType.APPLICATION_JSON)
+            .content(json.writeValueAsString(Map.of("path", "src/main/java/com/demo/Draft.java", "directory", false))))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.path").value("src/main/java/com/demo/Draft.java"))
+            .andExpect(jsonPath("$.action").value("created"));
+        mvc.perform(post("/api/sessions/{id}/ide/fs/rename", sessionId).contentType(MediaType.APPLICATION_JSON)
+            .content(json.writeValueAsString(Map.of("fromPath", "src/main/java/com/demo/Draft.java", "toPath",
+                "src/main/java/com/demo/Final.java"))))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.path").value("src/main/java/com/demo/Final.java"))
+            .andExpect(jsonPath("$.action").value("renamed"));
+        mvc.perform(post("/api/sessions/{id}/ide/fs/delete", sessionId).contentType(MediaType.APPLICATION_JSON)
+            .content(json.writeValueAsString(Map.of("path", "src/main/java/com/demo/Final.java"))))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.action").value("deleted"));
     }
 
     @Test

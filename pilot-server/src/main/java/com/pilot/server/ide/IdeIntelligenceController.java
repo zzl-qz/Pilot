@@ -70,6 +70,53 @@ public class IdeIntelligenceController {
         return ide.references(workspace, path, line, column, symbol);
     }
 
+    @GetMapping("/find-in-files")
+    public IdeTextSearch.FindInFilesResponse findInFiles(@PathVariable String id,
+        @RequestParam(name = "q") String query,
+        @RequestParam(name = "caseSensitive", required = false, defaultValue = "false") boolean caseSensitive,
+        @RequestParam(name = "wholeWord", required = false, defaultValue = "false") boolean wholeWord,
+        @RequestParam(name = "regex", required = false, defaultValue = "false") boolean regex,
+        @RequestParam(name = "glob", required = false) String glob,
+        @RequestParam(name = "limit", required = false, defaultValue = "120") Integer limit) {
+        Path workspace = requireWorkspace(id);
+        IdeTextSearch.SearchOptions options =
+            new IdeTextSearch.SearchOptions(caseSensitive, wholeWord, regex, glob, limit);
+        return IdeTextSearch.search(new PathValidator(workspace), ide.symbolCache(), query, options);
+    }
+
+    @PostMapping("/fs/create")
+    public IdeFileOperations.FsMutationResult createPath(@PathVariable String id,
+        @RequestBody(required = false) FsCreateRequest request) {
+        Path workspace = requireWorkspace(id);
+        Checks.isNotNull(request, () -> new IllegalArgumentException("缺少请求参数"));
+        IdeFileOperations.FsMutationResult result = IdeFileOperations.create(new PathValidator(workspace),
+            request.path(), Boolean.TRUE.equals(request.directory()));
+        ide.symbolCache().invalidate(workspace);
+        return result;
+    }
+
+    @PostMapping("/fs/rename")
+    public IdeFileOperations.FsMutationResult renamePath(@PathVariable String id,
+        @RequestBody(required = false) FsRenameRequest request) {
+        Path workspace = requireWorkspace(id);
+        Checks.isNotNull(request, () -> new IllegalArgumentException("缺少请求参数"));
+        IdeFileOperations.FsMutationResult result =
+            IdeFileOperations.rename(new PathValidator(workspace), request.fromPath(), request.toPath());
+        ide.symbolCache().invalidate(workspace);
+        return result;
+    }
+
+    @PostMapping("/fs/delete")
+    public IdeFileOperations.FsMutationResult deletePath(@PathVariable String id,
+        @RequestBody(required = false) FsDeleteRequest request) {
+        Path workspace = requireWorkspace(id);
+        Checks.isNotNull(request, () -> new IllegalArgumentException("缺少请求参数"));
+        IdeFileOperations.FsMutationResult result =
+            IdeFileOperations.delete(new PathValidator(workspace), request.path());
+        ide.symbolCache().invalidate(workspace);
+        return result;
+    }
+
     @PostMapping("/diagnostics")
     public IdeIntelligenceService.DiagnosticsResponse diagnostics(@PathVariable String id,
         @RequestBody(required = false) DiagnosticsRequest request) {
@@ -102,5 +149,14 @@ public class IdeIntelligenceController {
     }
 
     public record StackTraceRequest(String text) {
+    }
+
+    public record FsCreateRequest(String path, Boolean directory) {
+    }
+
+    public record FsRenameRequest(String fromPath, String toPath) {
+    }
+
+    public record FsDeleteRequest(String path) {
     }
 }
