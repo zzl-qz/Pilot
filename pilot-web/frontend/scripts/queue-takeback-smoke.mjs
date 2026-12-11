@@ -87,7 +87,7 @@ browser = await chromium.launch(browserOptions({ headless: true }));
 
   // 1) 纯文本 + 已有草稿：正文追加到新行，已有附件保留
   await page.evaluate(() => window.setEntries([{ content: '取回的正文', text: '取回的正文', attachments: [], imagePositions: [] }]));
-  await page.getByRole('button', { name: '放回输入框' }).click();
+  await page.getByRole('button', { name: '收回' }).click();
   await page.waitForFunction(() => window.calls.length === 1);
   assert.equal(await page.evaluate(() => window.draftText), '已有草稿\n取回的正文');
   assert.equal(await page.evaluate(() => window.draftFiles.length), 1, '已有附件保留');
@@ -104,7 +104,7 @@ browser = await chromium.launch(browserOptions({ headless: true }));
       imagePositions: [0]
     }]);
   });
-  await page.getByRole('button', { name: '放回输入框' }).click();
+  await page.getByRole('button', { name: '收回' }).click();
   await page.waitForFunction(() => window.calls.length === 2);
   assert.equal(await page.evaluate(() => window.draftText), '看图');
   assert.deepEqual(await page.evaluate(() => window.draftFiles.map(item => item.name)), ['a.png']);
@@ -124,7 +124,7 @@ browser = await chromium.launch(browserOptions({ headless: true }));
       imagePositions: [0], mode: 'plan', skill: 'code-review'
     }]);
   });
-  await page.getByRole('button', { name: '放回输入框' }).click();
+  await page.getByRole('button', { name: '收回' }).click();
   await page.waitForFunction(() => window.calls.length === 3);
   assert.equal(await page.evaluate(() => window.store.getState().ui.executionMode), 'plan');
   assert.equal(await page.evaluate(() => window.draftText), '/review-code 检查结果');
@@ -141,7 +141,7 @@ browser = await chromium.launch(browserOptions({ headless: true }));
       imagePositions: [0]
     }]);
   });
-  await page.getByRole('button', { name: '放回输入框' }).click();
+  await page.getByRole('button', { name: '收回' }).click();
   await page.waitForFunction(() => window.notices.some(text => /仍在队列中/.test(text)));
   assert.equal(await page.evaluate(() => window.calls.length), 3, '读取失败不应删除队列');
   assert.equal(await page.evaluate(() => window.draftText), '保留的草稿');

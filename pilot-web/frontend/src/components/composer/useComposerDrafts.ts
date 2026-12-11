@@ -14,6 +14,7 @@ import {
 import type { ComposerInputHandle } from './useComposerAttachments.js';
 
 const MAX_SESSION_DRAFTS = 20;
+const DRAFT_SAVE_DELAY_MS = 250;
 
 export interface SessionDraftEntry {
   html: string;
@@ -63,8 +64,11 @@ export function useComposerDrafts({
 }: UseComposerDraftsOptions) {
   const sessionDraftsRef = useRef(new Map<string | null, SessionDraftEntry>());
   const previousSessionRef = useRef(sessionId);
+  const draftTimer = useRef<number | null>(null);
+  const pendingDraftSessionRef = useRef<string | null>(null);
   const snapshotTimer = useRef<number | null>(null);
   const snapshotWarnedRef = useRef(false);
+  const hadAttachmentsRef = useRef(false);
 
   const currentDraftFilesRef = useRef(currentDraftFiles);
   currentDraftFilesRef.current = currentDraftFiles;
@@ -93,6 +97,28 @@ export function useComposerDrafts({
     }
   }
 
+  /** 立即刷盘防抖中的草稿文本（切换会话、发送、卸载前调用，避免每个按键同步读写 localStorage）。 */
+  function flushDraftText(sessionKey?: string | null) {
+    if (draftTimer.current) {
+      window.clearTimeout(draftTimer.current);
+      draftTimer.current = null;
+      const input = inputRef.current;
+      if (input) {
+        writeDraft(localStore, sessionKey !== undefined ? sessionKey : pendingDraftSessionRef.current, input.getText());
+      }
+    }
+  }
+
+  function scheduleDraftWrite(sessionKey: string | null) {
+    pendingDraftSessionRef.current = sessionKey;
+    if (draftTimer.current) window.clearTimeout(draftTimer.current);
+    draftTimer.current = window.setTimeout(() => {
+      draftTimer.current = null;
+      const input = inputRef.current;
+      if (input) writeDraft(localStore, sessionKey, input.getText());
+    }, DRAFT_SAVE_DELAY_MS);
+  }
+
   /** 附件副本体积可能不小，输入时合并写入，避免每个按键都序列化图片。 */
   function scheduleSnapshot() {
     if (snapshotTimer.current) window.clearTimeout(snapshotTimer.current);
@@ -115,20 +141,26 @@ export function useComposerDrafts({
       onPreview: (next) => onPreviewRef.current(next),
       onChange: () => {
         const currentSession = useStore.getState().sessionId;
-        writeDraft(localStore, currentSession, input.getText());
-        if (!input.attachmentIds().length) {
+        scheduleDraftWrite(currentSession);
+        const hasAttachments = input.attachmentIds().length > 0;
+        if (!hasAttachments) {
           if (snapshotTimer.current) {
             window.clearTimeout(snapshotTimer.current);
             snapshotTimer.current = null;
           }
-          dropDraftSnapshot(localStore, currentSession);
+          if (hadAttachmentsRef.current) {
+            hadAttachmentsRef.current = false;
+            dropDraftSnapshot(localStore, currentSession);
+          }
         } else {
+          hadAttachmentsRef.current = true;
           scheduleSnapshot();
         }
         onDraftChangeRef.current();
       }
     });
     const flushSnapshotOnUnload = () => {
+      flushDraftText(useStore.getState().sessionId);
       if (snapshotTimer.current) {
         window.clearTimeout(snapshotTimer.current);
         snapshotTimer.current = null;
@@ -150,6 +182,7 @@ export function useComposerDrafts({
           if (voiceBusyRef.current) return { ok: false, reason: '请先结束语音输入，再重新载入。' };
           if (submittingRef.current || pendingFilesRef.current) return { ok: false, reason: '正在发送或读取附件，请完成后重新载入。' };
           if (input.attachmentIds().length) return { ok: false, reason: '有未发送的附件，请先发送或移除，再重新载入。' };
+          flushDraftText(useStore.getState().sessionId);
           const text = input.getText();
           writeDraft(localStore, useStore.getState().sessionId, text);
           if (text.trim() && readDraft(localStore, useStore.getState().sessionId) !== text) {
@@ -177,6 +210,7 @@ export function useComposerDrafts({
     });
     return () => {
       window.removeEventListener('pagehide', flushSnapshotOnUnload);
+      flushDraftText(useStore.getState().sessionId);
       if (snapshotTimer.current) {
         window.clearTimeout(snapshotTimer.current);
         snapshotTimer.current = null;
@@ -200,7 +234,8 @@ export function useComposerDrafts({
       return;
     }
     if (previous !== sessionId && input) {
-      // 先把上一个会话的附件副本落盘，再切换编辑区
+      // 先把上一个会话的草稿文本与附件副本落盘，再切换编辑区
+      flushDraftText(previous);
       if (snapshotTimer.current) {
         window.clearTimeout(snapshotTimer.current);
         snapshotTimer.current = null;
@@ -255,6 +290,11 @@ export function useComposerDrafts({
   }
 
   function clearPersistedDraft(ownerSession: string | null, currentSession: string | null) {
+    if (draftTimer.current) {
+      window.clearTimeout(draftTimer.current);
+      draftTimer.current = null;
+    }
+    hadAttachmentsRef.current = false;
     draftFilesRef.current.clear();
     sessionDraftsRef.current.delete(ownerSession);
     dropDraft(localStore, currentSession);

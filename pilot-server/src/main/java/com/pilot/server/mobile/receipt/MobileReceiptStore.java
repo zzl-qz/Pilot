@@ -12,9 +12,13 @@ import java.time.Duration;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
+
+import jakarta.servlet.ServletException;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -54,6 +58,33 @@ public class MobileReceiptStore {
     private long lastCleanup;
     private int lastRemoved;
     private volatile String maintenanceError = "";
+    /** 按请求标识分段的并发锁，避免单个慢写请求阻塞其他请求的令牌签发、确认与消息提交。 */
+    private final ConcurrentHashMap<String, RequestLock> requestLocks = new ConcurrentHashMap<>();
+
+    private static final class RequestLock {
+        private final AtomicInteger refs = new AtomicInteger();
+    }
+
+    @FunctionalInterface
+    interface CheckedRunnable {
+        void run() throws IOException, ServletException;
+    }
+
+    void withRequestLock(String id, CheckedRunnable action) throws IOException, ServletException {
+        RequestLock lock = requestLocks.compute(id, (key, existing) -> {
+            RequestLock entry = existing == null ? new RequestLock() : existing;
+            entry.refs.incrementAndGet();
+            return entry;
+        });
+        try {
+            synchronized (lock) {
+                action.run();
+            }
+        } finally {
+            requestLocks.computeIfPresent(id,
+                (key, existing) -> existing.refs.decrementAndGet() <= 0 ? null : existing);
+        }
+    }
 
     @Autowired
     public MobileReceiptStore(PilotDataDir data, ObjectMapper mapper,
@@ -112,7 +143,6 @@ public class MobileReceiptStore {
         validatePeer(peer);
         initialize();
         checkCapacity();
-        checkpoint();
         String unsigned = "r3." + Math.addExact(now(), lifetime) + "." + UUID.randomUUID();
         return unsigned + "." + sign(peer, unsigned);
     }
@@ -121,11 +151,14 @@ public class MobileReceiptStore {
         Checks.isTrue(peer != null && peer.matches("[a-f0-9]{64}"), () -> new Rejected(Rejection.INVALID_DEVICE));
     }
 
-    long validateNew(String id) throws IOException {
+    synchronized long validateNew(String id) throws IOException {
         verifySignature(id);
-        checkpoint();
         long expiry = Long.parseLong(id.split(":", 2)[1].split("\\.")[1]);
-        Checks.isTrue(expiry > now(), () -> new Rejected(Rejection.REQUEST_EXPIRED));
+        if (expiry <= now()) {
+            // 仅在拒绝过期令牌时持久化时间下限，避免正常热路径每次发消息额外 fsync state.json。
+            checkpoint();
+            throw new Rejected(Rejection.REQUEST_EXPIRED);
+        }
         checkCapacity();
         return expiry;
     }
@@ -184,13 +217,13 @@ public class MobileReceiptStore {
         return Math.max(clock.millis(), state.floor());
     }
 
-    Receipt get(String id) throws IOException {
+    synchronized Receipt get(String id) throws IOException {
         initialize();
         Path file = path(id);
         return Files.exists(file) ? read(file) : null;
     }
 
-    void save(String id, Receipt receipt) throws IOException {
+    synchronized void save(String id, Receipt receipt) throws IOException {
         initialize();
         Path file = path(id);
         boolean existed = Files.exists(file);

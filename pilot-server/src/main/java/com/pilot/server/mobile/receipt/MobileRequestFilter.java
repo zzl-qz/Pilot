@@ -74,7 +74,7 @@ public class MobileRequestFilter extends OncePerRequestFilter {
         }
         String fingerprint = MobileReceiptStore.digest((request.getMethod() + " " + request.getRequestURI() + "?"
             + request.getQueryString() + "\n" + MobileReceiptStore.digest(body)).getBytes(StandardCharsets.UTF_8));
-        synchronized (receipts) {
+        receipts.withRequestLock(id, () -> {
             try {
                 MobileReceiptStore.Receipt saved = receipts.get(id);
                 if (saved != null) {
@@ -111,7 +111,7 @@ public class MobileRequestFilter extends OncePerRequestFilter {
                 response.setHeader("X-Pilot-Receipt-Error", e.code());
                 failure(response, e.status(), e.getMessage(), e.uncertain());
             }
-        }
+        });
     }
 
     private static HttpServletRequest repeatable(HttpServletRequest request, byte[] bytes) {

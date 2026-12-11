@@ -139,30 +139,62 @@ export function createInputActions({ set, get }: StoreContext): StoreSlice<'regi
         return false;
       }
       const pendingKey = `pending:${Date.now()}:${Math.random()}`;
-      let queueInstead = get().running || options?.conflictPolicy === 'queue';
-      const result = await submissions.submit(sessionId, body, () => {
-        if (get().sessionEpoch !== ownerEpoch || get().sessionId !== sessionId || !get().modelReady()) return false;
-        queueInstead = get().running || options?.conflictPolicy === 'queue';
-        const remembered = rememberInput(DRAFT_STORAGE, sessionId, text);
-        if (!queueInstead) {
-          set((draft) => {
-            draft.pendingInputs.push(payloadContent);
-            appendUserRow(draft, payloadContent, null, { attachments, imagePositions, pendingKey });
-            draft.ui.bottomSignal += 1;
-            if (remembered) {
-              draft.inputHistory = remembered;
-              draft.inputHistoryIndex = -1;
-              draft.inputHistoryDraft = '';
-            }
-          });
-        } else if (remembered) {
-          set((draft) => {
+      const queueInstead = get().running || options?.conflictPolicy === 'queue';
+      const optimisticQueueIndex = queueInstead ? get().queueEntries.length : -1;
+      const remembered = rememberInput(DRAFT_STORAGE, sessionId, text);
+      // 0ms 乐观渲染：不等 /api/submissions/token 和 /messages 往返就先反馈到界面，失败时回滚
+      if (!queueInstead) {
+        set((draft) => {
+          draft.pendingInputs.push(payloadContent);
+          appendUserRow(draft, payloadContent, null, { attachments, imagePositions, pendingKey });
+          draft.ui.bottomSignal += 1;
+          if (remembered) {
             draft.inputHistory = remembered;
             draft.inputHistoryIndex = -1;
             draft.inputHistoryDraft = '';
+          }
+        });
+      } else {
+        set((draft) => {
+          draft.queue.push(payloadContent);
+          draft.queueEntries.push({
+            content: payloadContent,
+            text: payloadContent,
+            attachments: (attachments || []).map((item) => ({
+              name: item.name,
+              mimeType: item.mimeType,
+              size: item.size
+            })),
+            imagePositions: imagePositions || [],
+            mode,
+            skill: skillCall?.skill || ''
           });
-        }
-        return true;
+          if (remembered) {
+            draft.inputHistory = remembered;
+            draft.inputHistoryIndex = -1;
+            draft.inputHistoryDraft = '';
+          }
+        });
+      }
+      const rollbackOptimistic = () => {
+        if (get().sessionId !== sessionId || get().sessionEpoch !== ownerEpoch) return;
+        set((draft) => {
+          if (!queueInstead) {
+            const index = draft.thread.rows.findIndex(row => row.key === pendingKey && (!('sequence' in row) || row.sequence == null));
+            if (index >= 0) {
+              draft.thread.rows.splice(index, 1);
+              const pending = draft.pendingInputs.findIndex(item => sameUserInput(item, payloadContent));
+              if (pending >= 0) draft.pendingInputs.splice(pending, 1);
+            }
+          } else if (optimisticQueueIndex >= 0 && draft.queueEntries.length > optimisticQueueIndex
+              && (draft.queueEntries[optimisticQueueIndex]?.content === payloadContent)) {
+            draft.queueEntries.splice(optimisticQueueIndex, 1);
+            draft.queue.splice(optimisticQueueIndex, 1);
+          }
+        });
+      };
+      const result = await submissions.submit(sessionId, body, () => {
+        return get().sessionEpoch === ownerEpoch && get().sessionId === sessionId && get().modelReady();
       });
       if (result.state === 'accepted') {
         if (result.response?.workspace && get().sessionId === sessionId && get().sessionEpoch === ownerEpoch) {
@@ -177,9 +209,9 @@ export function createInputActions({ set, get }: StoreContext): StoreSlice<'regi
         } else if (options?.conflictPolicy === 'queue' && !result.response?.runId && get().sessionId === sessionId) {
           get().showNotice('已加入等待队列，待当前工作区空闲后自动开始');
         }
-        // 接收结果已确定；列表刷新失败不能把已执行的任务重新标成发送失败。
+        // 接收结果已确定；列表与队列刷新走后台对账，不阻塞发送返回。
         void get().loadSessions().catch(() => get().showNotice('消息已接收，会话列表刷新失败，请稍后刷新。'));
-        if (queueInstead && get().sessionId === sessionId && get().sessionEpoch === ownerEpoch) {
+        if ((queueInstead || !result.response?.runId) && get().sessionId === sessionId && get().sessionEpoch === ownerEpoch) {
           void get().loadQueue().catch(() => get().showNotice('消息已接收，队列刷新失败，请稍后刷新。'));
         }
         if (get().sessionId === sessionId && get().sessionEpoch === ownerEpoch && readDraft(DRAFT_STORAGE, sessionId) === text) {
@@ -187,16 +219,10 @@ export function createInputActions({ set, get }: StoreContext): StoreSlice<'regi
         }
         return true;
       }
-      if (result.state === 'rejected' && get().sessionId === sessionId && get().sessionEpoch === ownerEpoch) {
-        set((draft) => {
-          const index = draft.thread.rows.findIndex(row => row.key === pendingKey && (!('sequence' in row) || row.sequence == null));
-          if (index >= 0) {
-            draft.thread.rows.splice(index, 1);
-            const pending = draft.pendingInputs.findIndex(item => sameUserInput(item, payloadContent));
-            if (pending >= 0) draft.pendingInputs.splice(pending, 1);
-          }
-        });
-        if (result.payload && result.payload.code === 'WORKSPACE_BUSY') {
+      if (result.state === 'rejected' || result.state === 'blocked') {
+        rollbackOptimistic();
+        if (result.state === 'rejected' && result.payload && result.payload.code === 'WORKSPACE_BUSY'
+            && get().sessionId === sessionId && get().sessionEpoch === ownerEpoch) {
           const conflict = parseWorkspaceConflict(result.payload, result.message || '工作区正被其他会话写入');
           get().setUi({ workspaceConflict: { conflict, text, attachments, imagePositions } });
           return false;

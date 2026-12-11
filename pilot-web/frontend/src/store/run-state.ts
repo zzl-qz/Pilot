@@ -1,14 +1,20 @@
 import type { StoreContext, StoreSlice } from './context.js';
+import type { ApiResults } from '../types/api.js';
 import { activeAttentionKind } from '../thread-reducer.js';
 import { api, ApiError } from '../api.js';
+import { splitAttachmentMarkers } from '../lib/attachments/attachments.js';
 import { writeDraft, DRAFT_STORAGE } from '../lib/drafts.js';
 import { errorInfo } from '../lib/errors.js';
-import { buildTakeBackDraftText, fetchQueuedDraft, locateQueueTarget, queueEntryKey } from '../lib/queue.js';
+import { buildTakeBackDraftText, fetchQueuedDraft, locateQueueTarget } from '../lib/queue.js';
 import { formatSkillPrefix } from '../lib/skills.js';
 import { dismissDesktopAlert } from './shared.js';
 import { applyPlanSnapshot, applyQueueSnapshot } from './session-snapshot.js';
 
 type PendingKind = 'approval' | 'question';
+
+function hasQueueSnapshot(data: unknown): data is ApiResults['queue'] {
+  return Boolean(data && typeof data === 'object' && Array.isArray((data as { entries?: unknown }).entries));
+}
 
 /** 运行面板的数据同步：计划、队列、任务契约和上下文各自保留现有响应归属检查。 */
 export function createRunStateActions({ set, get }: StoreContext): StoreSlice<'resolveApproval' | 'resolveApprovalWithTrust' | 'resolveApprovalWithRule' | 'answerQuestion' | 'loadPlan' | 'loadQueue' | 'mutateQueue' | 'setQueueHeld' | 'takeBackQueueItem' | 'steerQueueItem' | 'saveQueueItem' | 'removeQueueItem' | 'moveQueueItem' | 'loadTask' | 'saveTask' | 'refreshContext' | 'refreshActiveRun'> {
@@ -67,6 +73,17 @@ export function createRunStateActions({ set, get }: StoreContext): StoreSlice<'r
     return false;
   }
 
+  async function syncQueueResult(data: unknown, current: () => boolean): Promise<boolean> {
+    if (!current()) return false;
+    if (hasQueueSnapshot(data)) {
+      queueLoadSequence++;
+      set((draft) => { applyQueueSnapshot(draft, data); });
+    } else {
+      await get().loadQueue();
+    }
+    return current();
+  }
+
   return {
     /* ---------- 审批 / 仲裁 / 提问 ---------- */
     async resolveApproval(callId, approved, targetSessionId, reason, trustScope) {
@@ -92,6 +109,8 @@ export function createRunStateActions({ set, get }: StoreContext): StoreSlice<'r
           get().showNotice(`已在本对话内允许访问 ${domain}`);
         } else if (approved && trustScope === 'always_domain' && domain) {
           get().showNotice(`已将 ${domain} 加入浏览器永久白名单`);
+        } else if (approved && trustScope === 'always_hook') {
+          get().showNotice('已批准本次执行，并将该工作区钩子加入信任列表');
         } else if (isBackground) {
           get().showNotice(approved ? '已在后台会话批准操作' : '已在后台会话拒绝操作');
         }
@@ -254,58 +273,96 @@ export function createRunStateActions({ set, get }: StoreContext): StoreSlice<'r
     },
 
     /**
-     * 取回队列项：先读出正文与附件，再按最新版本移出队列，最后放回输入框。
-     * 任何一步失败都保留队列与原文，不会出现「队列删了、草稿又没拿到」。
+     * 收回排队消息：纯文本直接 0ms 乐观放回输入框并移出队列、单次 DELETE 对账；
+     * 带附件的消息先确保附件读取成功再移出，避免附件失败时丢失排队项。
      */
     async takeBackQueueItem(index) {
-      const { sessionId, sessionEpoch, queueEntries } = get();
-      if (!sessionId || get().queueTakingBack) return false;
+      const { sessionId, sessionEpoch, queueEntries, queue, queueRevision } = get();
+      if (!sessionId || get().queueTakingBack || get().queueBusy) return false;
       const entry = queueEntries[index];
       if (!entry) return false;
       const current = () => get().sessionId === sessionId && get().sessionEpoch === sessionEpoch;
+      const rawText = entry.text ?? entry.content ?? '';
+      const spoken = splitAttachmentMarkers(rawText);
+      const hasAttachment = (Array.isArray(entry.attachments) && entry.attachments.length > 0) || spoken.files.length > 0;
       set((draft) => { draft.queueTakingBack = true; });
       try {
         let restored;
-        try {
-          restored = await fetchQueuedDraft(sessionId, entry);
-        } catch (error) {
-          if (current()) get().showNotice('取回排队消息失败：' + errorInfo(error).message + '；消息仍在队列中。');
-          return false;
+        if (hasAttachment) {
+          try {
+            restored = await fetchQueuedDraft(sessionId, entry);
+          } catch (error) {
+            if (current()) get().showNotice('收回排队消息失败：' + errorInfo(error).message + '；消息仍在队列中。');
+            return false;
+          }
+          if (!current()) return false;
+        } else {
+          restored = { text: spoken.body, files: [], imagePositions: [] };
         }
-        if (!current()) return false;
-        // 队列可能已被另一窗口或运行取走：按内容指纹重新定位，不用旧下标
-        await get().loadQueue();
-        if (!current()) return false;
-        const key = queueEntryKey(entry);
-        const at = get().queueEntries.findIndex(item => queueEntryKey(item) === key);
-        if (at < 0) {
-          get().showNotice('这条排队消息已经开始或已被移除，未取回；请核对队列与运行历史。');
-          return false;
-        }
-        const removed = await get().mutateQueue((id, revision) => api.deleteQueueItem(id, at, revision),
-          '取回排队消息失败：');
-        if (!removed || !current()) return false;
+        const prevQueue = [...queue];
+        const prevEntries = [...queueEntries];
         const bridge = get().composerApi;
-        if (!bridge) {
-          get().showNotice('输入框暂不可用，排队消息已移除；请检查草稿或历史。');
-          return false;
-        }
-        const existing = bridge.getText();
+        const existingText = bridge ? bridge.getText() : '';
         const skillCommand = formatSkillPrefix(entry.skill, get().skills);
-        const nextText = buildTakeBackDraftText(existing, restored.text, skillCommand);
-        if (nextText !== existing) {
-          if (bridge.replaceText) bridge.replaceText(nextText);
-          else bridge.setText(nextText);
+        const nextText = buildTakeBackDraftText(existingText, restored.text, skillCommand);
+        const prevExecutionMode = get().ui.executionMode;
+
+        // 0ms 乐观更新：先放回输入框并移出列表，后端仅发 1 次 DELETE 并直接消费返回的最新队列快照
+        set((draft) => {
+          draft.queueBusy = true;
+          draft.queueEntries.splice(index, 1);
+          draft.queue.splice(index, 1);
+        });
+        if (bridge) {
+          if (nextText !== existingText) {
+            if (bridge.replaceText) bridge.replaceText(nextText);
+            else bridge.setText(nextText);
+          }
+          if (restored.files.length) bridge.insertAttachments?.(restored.files);
+          if (entry.mode === 'plan' || entry.mode === 'act') get().setUi({ executionMode: entry.mode });
+          writeDraft(DRAFT_STORAGE, sessionId, bridge.getText());
+          bridge.focus?.();
         }
-        if (restored.files.length) bridge.insertAttachments?.(restored.files);
-        if (entry.mode === 'plan' || entry.mode === 'act') get().setUi({ executionMode: entry.mode });
-      writeDraft(DRAFT_STORAGE, sessionId, bridge.getText());
-        const details: string[] = [];
-        if (entry.mode === 'plan') details.push('分析模式');
-        if (skillCommand) details.push(skillCommand);
-        if (restored.files.length) details.push(`含 ${restored.files.length} 个附件`);
-        get().showNotice('已放回输入框' + (details.length ? `（${details.join('，')}）` : '') + '，可继续编辑后发送。');
-        return true;
+        try {
+          const data = await api.deleteQueueItem(sessionId, index, queueRevision);
+          if (!current()) return false;
+          if (hasQueueSnapshot(data)) {
+            queueLoadSequence++;
+            set((draft) => { applyQueueSnapshot(draft, data); });
+          }
+          const details: string[] = [];
+          if (entry.mode === 'plan') details.push('分析模式');
+          if (skillCommand) details.push(skillCommand);
+          if (restored.files.length) details.push(`含 ${restored.files.length} 个附件`);
+          get().showNotice(bridge
+            ? '已放回输入框' + (details.length ? `（${details.join('，')}）` : '')
+            : '输入框暂不可用，排队消息已移除；请检查草稿或历史。');
+          return Boolean(bridge);
+        } catch (error) {
+          if (!current()) return false;
+          const stale = error instanceof ApiError && (error.status === 404 || error.status === 409);
+          // 若用户尚未继续改输入框，回滚乐观写入的文本与模式
+          if (bridge && bridge.getText() === nextText && nextText !== existingText) {
+            if (bridge.replaceText) bridge.replaceText(existingText);
+            else bridge.setText(existingText);
+            writeDraft(DRAFT_STORAGE, sessionId, existingText);
+          }
+          if (entry.mode === 'plan' || entry.mode === 'act') get().setUi({ executionMode: prevExecutionMode });
+          if (stale) {
+            get().showNotice('这条排队消息已经开始或已被移除，已同步最新队列。');
+            void get().loadQueue();
+          } else {
+            set((draft) => {
+              draft.queue = prevQueue;
+              draft.queueEntries = prevEntries;
+              draft.queueRevision = queueRevision;
+            });
+            get().showNotice('收回排队消息失败：' + errorInfo(error).message + '；消息仍在队列中。');
+          }
+          return false;
+        } finally {
+          if (current()) set((draft) => { draft.queueBusy = false; });
+        }
       } finally {
         if (current()) set((draft) => { draft.queueTakingBack = false; });
       }
@@ -317,9 +374,8 @@ export function createRunStateActions({ set, get }: StoreContext): StoreSlice<'r
       set(draft => { draft.queueBusy = true; });
       const current = () => get().sessionId === sessionId && get().sessionEpoch === sessionEpoch;
       try {
-        await operation(sessionId, queueRevision);
-        if (current()) await get().loadQueue();
-        return current();
+        const data = await operation(sessionId, queueRevision);
+        return await syncQueueResult(data, current);
       } catch (error) {
         if (current()) {
           get().showNotice(failure + errorInfo(error).message + '。队列没有变，可以再试一次。');
@@ -334,26 +390,54 @@ export function createRunStateActions({ set, get }: StoreContext): StoreSlice<'r
     async steerQueueItem(index) {
       const { runId, running } = get();
       if (!running || !runId) return false;
-      return get().mutateQueue((id, revision) => api.steerQueueItem(id, index, { runId, revision }), '插到当前这轮失败：');
+      return get().mutateQueue((id, revision) => api.steerQueueItem(id, index, { runId, revision }), '立即发送失败：');
     },
     async saveQueueItem(target, text, requirements) {
       if (!text?.trim()) { get().showNotice('排队消息不能为空'); return false; }
       const { sessionId, sessionEpoch } = get();
       if (!sessionId) return false;
-      // 先取最新队列：编辑期间队首可能被自动取走、另一端可能删除或移动
-      await get().loadQueue();
-      if (get().sessionId !== sessionId || get().sessionEpoch !== sessionEpoch) return false;
       const index = locateQueueTarget(get().queueEntries, target);
       if (index < 0) {
+        await get().loadQueue();
+        if (get().sessionId !== sessionId || get().sessionEpoch !== sessionEpoch) return false;
+      }
+      const resolvedIndex = locateQueueTarget(get().queueEntries, target);
+      if (resolvedIndex < 0) {
         get().showNotice('原来的排队消息已被发送、删除或修改，本次没有保存。输入仍保留，可复制后重新选择目标。');
         return false;
       }
-      return get().mutateQueue((id, revision) => api.updateQueueItem(id, index, {
+      return get().mutateQueue((id, revision) => api.updateQueueItem(id, resolvedIndex, {
         content: text, revision, constraints: requirements?.constraints, acceptance: requirements?.acceptance
       }), '修改排队消息失败：');
     },
     async removeQueueItem(index) {
-      return get().mutateQueue((id, revision) => api.deleteQueueItem(id, index, revision), '删除排队消息失败：');
+      const { sessionId, sessionEpoch, queueRevision, queueBusy, queue, queueEntries } = get();
+      if (!sessionId || queueBusy || index < 0 || index >= queueEntries.length) return false;
+      const prevQueue = [...queue];
+      const prevEntries = [...queueEntries];
+      const current = () => get().sessionId === sessionId && get().sessionEpoch === sessionEpoch;
+      set((draft) => {
+        draft.queueBusy = true;
+        draft.queueEntries.splice(index, 1);
+        draft.queue.splice(index, 1);
+      });
+      try {
+        const data = await api.deleteQueueItem(sessionId, index, queueRevision);
+        return await syncQueueResult(data, current);
+      } catch (error) {
+        if (current()) {
+          set((draft) => {
+            draft.queue = prevQueue;
+            draft.queueEntries = prevEntries;
+            draft.queueRevision = queueRevision;
+          });
+          get().showNotice('删除排队消息失败：' + errorInfo(error).message + '。');
+          void get().loadQueue();
+        }
+        return false;
+      } finally {
+        if (current()) set((draft) => { draft.queueBusy = false; });
+      }
     },
     async moveQueueItem(from, to) {
       return get().mutateQueue((id, revision) => api.moveQueueItem(id, from, to, revision), '调整顺序失败：');

@@ -324,3 +324,82 @@ test('TaskContract GOAL mode badge and ThreadEmptyState slash shortcuts render c
   assert.match(emptyHtml, /\/browser/);
   assert.match(emptyHtml, /浏览器任务/);
 });
+
+test('ComposerToolbar keeps dedicated stop button visible while typing during active run (Antigravity parity)', async () => {
+  ensureNodeBrowserGlobals();
+  const React = (await import('react')).default;
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { useStore } = await import('../src/store.js');
+  const { resolveComposerAction } = await import('../src/lib/composer-state.js');
+  const { ComposerToolbar } = await import('../src/components/composer/ComposerToolbar.tsx');
+
+  const saved = useStore.getState();
+  useStore.setState({
+    running: true,
+    cancelling: false,
+    permissionMode: 'AUTO',
+    settingsData: { model: 'deepseek-flash', modelEndpoint: 'https://api.deepseek.com', modelApiKeySet: true }
+  });
+  try {
+    const queueAction = resolveComposerAction({ running: true, hasText: true, composerEnabled: true });
+    assert.equal(queueAction.mode, 'queue');
+    assert.equal(queueAction.stop, false);
+
+    const html = renderToStaticMarkup(React.createElement(ComposerToolbar, {
+      sessionId: 'ses-1',
+      sessionEpoch: 1,
+      workspace: '/tmp/ws',
+      executionMode: 'act',
+      submitting: false,
+      pendingFiles: 0,
+      voiceBusy: false,
+      steerPending: false,
+      hasDraftText: true,
+      attachmentCount: 0,
+      sendAction: queueAction,
+      sendTitle: '加入队列 (Enter)',
+      sendShortcut: 'Enter',
+      voiceFeedbackRef: { current: null },
+      openContextRef: { current: null },
+      onAddFiles: () => {},
+      onClearSuggestions: () => {},
+      onTriggerSlash: () => {},
+      onSteer: async () => {},
+      onVoiceBusy: () => {},
+      onVoiceText: () => {}
+    }));
+    assert.match(html, /id="stop-run"/, '运行中输入草稿时仍保留独立停止按钮');
+    assert.match(html, /id="send"/, '运行中输入草稿时发送/排队按钮同时可见');
+    assert.doesNotMatch(html, /id="steer-current"/, '底栏不再弹出重复的「纠正本轮」按钮');
+
+    const stopAction = resolveComposerAction({ running: true, hasText: false, composerEnabled: true });
+    assert.equal(stopAction.stop, true);
+    const stopOnlyHtml = renderToStaticMarkup(React.createElement(ComposerToolbar, {
+      sessionId: 'ses-1',
+      sessionEpoch: 1,
+      workspace: '/tmp/ws',
+      executionMode: 'act',
+      submitting: false,
+      pendingFiles: 0,
+      voiceBusy: false,
+      steerPending: false,
+      hasDraftText: false,
+      attachmentCount: 0,
+      sendAction: stopAction,
+      sendTitle: stopAction.title,
+      sendShortcut: 'Escape',
+      voiceFeedbackRef: { current: null },
+      openContextRef: { current: null },
+      onAddFiles: () => {},
+      onClearSuggestions: () => {},
+      onTriggerSlash: () => {},
+      onSteer: async () => {},
+      onVoiceBusy: () => {},
+      onVoiceText: () => {}
+    }));
+    assert.doesNotMatch(stopOnlyHtml, /id="stop-run"/, '运行中草稿为空时主按钮本身就是停止键，不重复渲染 #stop-run');
+    assert.match(stopOnlyHtml, /id="send"[^>]*aria-label="停止当前任务"/, '运行中草稿为空时 #send 切换为停止当前任务');
+  } finally {
+    useStore.setState(saved);
+  }
+});

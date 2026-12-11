@@ -6,7 +6,7 @@ import { isLocalEndpoint, isModelConfigured } from '../../lib/model-settings.js'
 import { PERMISSION_MODES, normalizePermission, permissionLabel, type PermissionMode } from '../../lib/permission.js';
 import { usageBudgetTitle, usageLevel } from '../../lib/context-usage.js';
 import { isImeComposing } from '../../lib/ime-guard.js';
-import { resolveComposerAction, resolveSteerEntry } from '../../lib/composer-state.js';
+import { resolveComposerAction } from '../../lib/composer-state.js';
 import { ErrorBoundary } from '../ErrorBoundary.jsx';
 import { Icon } from '../Icon.jsx';
 import { VoiceInput } from '../VoiceInput.jsx';
@@ -106,9 +106,7 @@ export function ComposerToolbar({
   onVoiceText
 }: ComposerToolbarProps) {
   const running = useStore((state) => state.running);
-  const steering = useStore((state) => state.steering);
   const cancelling = useStore((state) => state.cancelling);
-  const editTarget = useStore((state) => state._editTarget);
   const permissionMode = useStore((state) => normalizePermission(state.permissionMode));
   const modelOptions = useStore((state) => state.modelOptions);
   const settingsData = useStore((state) => state.settingsData);
@@ -200,14 +198,13 @@ export function ComposerToolbar({
     if (next !== undefined) items[next]?.focus();
   }
 
-  const steerAction = resolveSteerEntry({
-    running,
-    editing: editTarget != null,
-    hasText: hasDraftText,
-    attachmentCount,
-    steering,
-    pending: steerPending
-  });
+  // 对齐 Antigravity：运行中有草稿时，停止按钮（■）保持独立常驻，不被发送/排队键顶掉；
+  // 插队引导统一收口在上方极简队列条的「立即发送」，不再在底栏反复弹出「纠正本轮」。
+  const showDedicatedStop = (running || sendAction.mode === 'queue') && !sendAction.stop;
+  void steerPending;
+  void hasDraftText;
+  void attachmentCount;
+  void onSteer;
 
   return (
     <div className="composer-bar">
@@ -472,16 +469,24 @@ export function ComposerToolbar({
           onBusy={onVoiceBusy}
           onText={onVoiceText}
         />
-        {steerAction.visible && (
-          <span title={steerAction.title}>
-            <ActionButton
-              id="steer-current"
-              className="composer-choice"
+        {showDedicatedStop && (
+          <span title="停止当前任务 (Esc)">
+            <IconActionButton
+              id="stop-run"
+              className="composer-stop"
+              variant="ghost"
               size="sm"
-              variant="subtle"
-              label={steerAction.label}
-              disabled={steerAction.disabled}
-              onClick={() => void onSteer()}
+              type="button"
+              label={cancelling ? '停止中…' : '停止当前任务'}
+              aria-keyshortcuts="Escape"
+              isLoading={cancelling}
+              disabled={cancelling}
+              onClick={() => void useStore.getState().cancelRun()}
+              icon={
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <rect x="4.6" y="4.6" width="6.8" height="6.8" rx="1.6" fill="currentColor" />
+                </svg>
+              }
             />
           </span>
         )}

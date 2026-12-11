@@ -646,6 +646,25 @@ html[data-theme] .composer-wrap.conversation-composer #steer-current.composer-ch
   border-color: var(--border-default);
 }
 
+html[data-theme] .composer-wrap.conversation-composer #stop-run.composer-stop {
+  width: var(--composer-send-size);
+  min-width: var(--composer-send-size);
+  height: var(--composer-send-size);
+  min-height: var(--composer-send-size);
+  padding: 0;
+  border: 1px solid var(--status-danger-border);
+  border-radius: var(--radius-md);
+  background: var(--status-danger-bg);
+  color: var(--status-danger-ink);
+  flex: none;
+}
+
+html[data-theme] .composer-wrap.conversation-composer #stop-run.composer-stop:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--status-danger-ink) 18%, transparent);
+  border-color: var(--status-danger-ink);
+  color: var(--status-danger-ink);
+}
+
 /* Primary Send / Stop CTA — Monochrome Linear high-contrast, zero gradient */
 html[data-theme] .composer-wrap.conversation-composer #send.composer-primary {
   width: var(--composer-send-size);
@@ -1269,6 +1288,41 @@ html[data-theme] .composer-wrap.conversation-composer .approval-card + .approval
 html[data-theme] .composer-wrap.conversation-composer .approval-card.is-high-risk {
   background: color-mix(in srgb, var(--status-danger-bg) 50%, var(--surface-subtle));
   box-shadow: inset 2px 0 0 var(--status-danger-ink);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .approval-card.is-plan-approval {
+  background: var(--surface-subtle);
+  box-shadow: inset 2px 0 0 var(--accent-primary);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .approval-plan-card {
+  margin-top: var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-canvas);
+  overflow: hidden;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .approval-plan-summary {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-subtle);
+  color: var(--ink-secondary);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  line-height: 1.45;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .approval-plan-body {
+  max-height: min(360px, 42vh);
+  overflow-y: auto;
+  padding: var(--space-3);
+  color: var(--ink-primary);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
 }
 
 html[data-theme] .composer-wrap.conversation-composer .approval-title {
@@ -2478,6 +2532,13 @@ html[data-theme] .message-queue.message-queue .queue-edit-field {
 
 /* Container queries placed AFTER viewport media queries so ultra-narrow panes (280px x 150% zoom) win cleanly */
 @container composer (max-width: 480px) {
+  html[data-theme] .composer-wrap.conversation-composer .composer-model-picker,
+  html[data-theme] .composer-wrap.conversation-composer .composer #model-chip {
+    max-width: min(140px, 100%);
+  }
+}
+
+@container composer (max-width: 390px) {
   html[data-theme] .composer-wrap.conversation-composer .composer .composer-bar {
     flex-wrap: wrap;
   }

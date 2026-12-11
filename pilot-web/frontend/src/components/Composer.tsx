@@ -130,6 +130,8 @@ export function Composer() {
   const [activeSlashMode, setActiveSlashMode] = useState<ActiveSlashMode | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [voiceBusy, setVoiceBusy] = useState(false);
+  const [hasDraftText, setHasDraftText] = useState(false);
+  const [attachmentCount, setAttachmentCount] = useState(0);
   const [steerPending, setSteerPending] = useState<{ runId: string; text: string; baseline: number } | null>(null);
   const steeredCount = useStore((state) => (steerPending ? countSteeredRows(state.thread?.rows) : 0));
 
@@ -144,14 +146,15 @@ export function Composer() {
 
   const suggestions = useComposerSuggestions({ inputRef, sessionId, sessionEpoch, workspace });
 
-  function sendState() {
+  function sendState(draftText?: string, draftAttachments?: number) {
     const state = useStore.getState();
-    const text = inputRef.current?.getText() || '';
+    const text = draftText ?? (inputRef.current?.getText() || '');
+    const count = draftAttachments ?? (inputRef.current ? (inputRef.current.attachmentIds?.()?.length || 0) : 0);
     return resolveComposerAction({
       running: state.running,
       editing: state._editTarget != null,
       hasText: Boolean(text.trim()),
-      attachmentCount: inputRef.current ? (inputRef.current.attachmentIds?.()?.length || 0) : 0,
+      attachmentCount: count,
       composerEnabled: state.ui.composerEnabled !== false,
       steering: state.steering,
       pausing: state.pausing,
@@ -161,9 +164,27 @@ export function Composer() {
     });
   }
 
+  function applySendAction(next: ComposerAction) {
+    setSendAction((prev) => (
+      prev.mode === next.mode
+      && prev.stop === next.stop
+      && prev.disabled === next.disabled
+      && prev.label === next.label
+      && prev.ariaLabel === next.ariaLabel
+      && prev.title === next.title
+        ? prev
+        : next
+    ));
+  }
+
   function syncDraftState() {
-    setSendAction(sendState());
-    const nextMode = resolveActiveSlashMode(inputRef.current?.getText() || '');
+    const text = inputRef.current?.getText() || '';
+    const count = inputRef.current ? (inputRef.current.attachmentIds?.()?.length || 0) : 0;
+    const nextHasText = Boolean(text.trim());
+    setHasDraftText((prev) => (prev === nextHasText ? prev : nextHasText));
+    setAttachmentCount((prev) => (prev === count ? prev : count));
+    applySendAction(sendState(text, count));
+    const nextMode = resolveActiveSlashMode(text);
     setActiveSlashMode((current) => (current?.command === nextMode?.command ? current : nextMode));
   }
 
@@ -223,7 +244,7 @@ export function Composer() {
   });
 
   useEffect(() => {
-    setSendAction(sendState());
+    applySendAction(sendState());
   }, [running, queueHeld, lastOutcome, pendingInputs.length, steering, pausing, cancelling, editTarget, modelSaving, composerEnabled]);
 
   async function submit() {
@@ -235,9 +256,15 @@ export function Composer() {
     const state = useStore.getState();
     if (!text.trim() && !attachments.length) return;
     const outgoingText = expandSmartContextMentions(text, state);
+    const optimisticClear = Boolean(state.sessionId && state._editTarget == null && !attachments.length && state.modelReady());
     submittingRef.current = true;
     submittingEpochRef.current = state.sessionEpoch;
-    setSubmitting(true);
+    // 已有会话的纯文本发送/排队走 0ms 乐观清空，不转圈也不把底栏图标变灰
+    if (!optimisticClear) setSubmitting(true);
+    if (optimisticClear) {
+      input.setText('');
+      syncDraftState();
+    }
     let sent;
     try {
       if (state._editTarget != null) {
@@ -246,17 +273,25 @@ export function Composer() {
       } else {
         sent = await state.submitInput(outgoingText, attachments, imagePositions);
       }
-      if (sent !== true) return;
       const latest = useStore.getState();
-      if (latest.sessionEpoch === state.sessionEpoch && (latest.sessionId === state.sessionId || !state.sessionId)) {
-        input.setText('');
+      const sameSession = latest.sessionEpoch === state.sessionEpoch
+        && (latest.sessionId === state.sessionId || !state.sessionId);
+      if (sent !== true) {
+        if (optimisticClear && sameSession && !input.getText().trim()) {
+          input.setText(text);
+          syncDraftState();
+        }
+        return;
+      }
+      if (sameSession) {
+        if (!optimisticClear) input.setText('');
         clearPersistedDraft(state.sessionId, latest.sessionId);
       } else {
         clearSessionDraft(state.sessionId);
       }
     } finally {
       submittingRef.current = false;
-      setSubmitting(false);
+      if (!optimisticClear) setSubmitting(false);
     }
   }
   submitRef.current = submit;
@@ -362,8 +397,6 @@ export function Composer() {
   const sendTitle = sendAction.stop ? sendAction.title : defaultSendTitle;
   const defaultSendShortcut = sendKey === 'mod-enter' ? 'Control+Enter Meta+Enter' : 'Enter';
   const sendShortcut = sendAction.stop ? 'Escape' : defaultSendShortcut;
-  const hasDraftText = Boolean(inputRef.current?.getText().trim());
-  const attachmentCount = inputRef.current?.attachmentIds?.().length || 0;
 
   return (
     <div className="composer-wrap conversation-composer">
@@ -445,12 +478,11 @@ export function Composer() {
         <div
           id="input-flow"
           className="input-flow"
-          contentEditable={!submitting}
+          contentEditable
           role="textbox"
           aria-label="消息输入框"
           aria-multiline="true"
-          aria-busy={pendingFiles > 0 || submitting}
-          aria-readonly={submitting || undefined}
+          aria-busy={pendingFiles > 0}
           tabIndex={0}
           aria-autocomplete="list"
           aria-controls={suggestions.items.length ? 'composer-suggestions' : undefined}

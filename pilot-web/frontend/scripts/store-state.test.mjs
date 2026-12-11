@@ -991,3 +991,102 @@ test('严格收尾门禁设置读取、切换防乱序覆盖与失败反馈正�
     assert.match(notices.at(-1), /保存严格收尾门禁失败.*设置存储只读/);
   } finally { fetchHandler = previousFetch; useStore.setState(saved); }
 });
+
+test('排队消息收回与删除采用 0ms 乐观更新且只发 1 次 DELETE，不再额外轮询 GET /queue', async () => {
+  reset();
+  const saved = useStore.getState();
+  const { api } = await import('../src/api.js');
+  const original = { ...api };
+  const notices = [];
+  let draftText = '';
+  let loadQueueCalls = 0;
+  let deleteCalls = 0;
+  const gate = deferred();
+  api.queue = async () => {
+    loadQueueCalls += 1;
+    return { entries: [], revision: 'r-reloaded', held: false, waitingReason: '' };
+  };
+  api.deleteQueueItem = async (_id, index, revision) => {
+    deleteCalls += 1;
+    assert.equal(index, 0);
+    assert.equal(revision, 'r1');
+    return gate.promise;
+  };
+  useStore.setState({
+    queue: ['第一条排队', '第二条排队'],
+    queueEntries: [
+      { content: '第一条排队', text: '第一条排队', attachments: [], imagePositions: [] },
+      { content: '第二条排队', text: '第二条排队', attachments: [], imagePositions: [] }
+    ],
+    queueRevision: 'r1',
+    showNotice: message => notices.push(message),
+    composerApi: {
+      getText: () => draftText,
+      setText: value => { draftText = value; },
+      replaceText: value => { draftText = value; },
+      appendText: value => { draftText += value; },
+      getDraft: () => ({ text: draftText, imagePositions: [] }),
+      focus: () => {}
+    }
+  });
+  try {
+    // 收回：点击当下即放回输入框并移出队列（无需等 DELETE 返回）
+    const takeBackPromise = useStore.getState().takeBackQueueItem(0);
+    assert.equal(draftText, '第一条排队', '点击收回当下即填回输入框');
+    assert.deepEqual(useStore.getState().queue, ['第二条排队'], '点击收回当下即乐观移出队列');
+    gate.resolve({
+      entries: [{ content: '第二条排队', attachments: [], imagePositions: [] }],
+      revision: 'r2',
+      held: false,
+      waitingReason: ''
+    });
+    assert.equal(await takeBackPromise, true);
+    assert.equal(deleteCalls, 1);
+    assert.equal(loadQueueCalls, 0, '直接消费 DELETE 返回的队列快照，不再多余 GET /queue');
+    assert.equal(useStore.getState().queueRevision, 'r2');
+
+    // 删除：点击当下即乐观移出，且直接消费 DELETE 响应
+    const removeGate = deferred();
+    api.deleteQueueItem = async (_id, index, revision) => {
+      deleteCalls += 1;
+      assert.equal(index, 0);
+      assert.equal(revision, 'r2');
+      return removeGate.promise;
+    };
+    const removePromise = useStore.getState().removeQueueItem(0);
+    assert.deepEqual(useStore.getState().queue, [], '点击删除当下即乐观移除');
+    removeGate.resolve({ entries: [], revision: 'r3', held: false, waitingReason: '' });
+    assert.equal(await removePromise, true);
+    assert.equal(deleteCalls, 2);
+    assert.equal(loadQueueCalls, 0);
+    assert.equal(useStore.getState().queueRevision, 'r3');
+  } finally { Object.assign(api, original); useStore.setState(saved); }
+});
+
+test('运行中发送排队消息在 /token 返回前即乐观入队，拒绝时干净回滚', async () => {
+  reset();
+  const saved = useStore.getState();
+  const originalStorage = globalThis.localStorage;
+  const { api, ApiError } = await import('../src/api.js');
+  const original = { ...api };
+  const data = new Map();
+  globalThis.localStorage = {
+    get length() { return data.size; },
+    key: i => [...data.keys()][i],
+    getItem: k => data.get(k) ?? null,
+    setItem: (k, v) => data.set(k, v),
+    removeItem: k => data.delete(k)
+  };
+  const tokenGate = deferred();
+  api.submissionToken = () => tokenGate.promise;
+  api.sendMessage = async () => { throw new ApiError('被拒测试', 400); };
+  api.acknowledgeSubmission = async () => ({});
+  useStore.setState({ running: true, modelReady: () => true, showNotice: () => {} });
+  try {
+    const sending = useStore.getState().submitInput('马上排队');
+    assert.deepEqual(useStore.getState().queue, ['马上排队'], '不等 /token 返回即先乐观展示在队列中');
+    tokenGate.resolve({ requestId: 'opt-q-1' });
+    assert.equal(await sending, false);
+    assert.deepEqual(useStore.getState().queue, [], '服务端拒绝后自动回滚乐观排队条目');
+  } finally { Object.assign(api, original); globalThis.localStorage = originalStorage; useStore.setState(saved); }
+});
