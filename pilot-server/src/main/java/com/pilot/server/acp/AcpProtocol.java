@@ -1,0 +1,333 @@
+package com.pilot.server.acp;
+
+import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
+import java.util.Locale;
+import java.util.Map;
+
+import com.pilot.kit.util.Checks;
+
+import tools.jackson.core.StreamReadConstraints;
+import tools.jackson.core.json.JsonFactory;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * ACP（Agent Client Protocol）JSON-RPC 2.0 线缆编解码与帧解析。
+ *
+ * <p>同时兼容 ACP 默认的 NDJSON（按行分隔）和 LSP 风格的 {@code Content-Length} 帧头，
+ * 让 Zed、JetBrains ACP 客户端、Neovim 等编辑器都能直接通过 stdio 通信。
+ */
+public final class AcpProtocol {
+    public static final String JSONRPC_VERSION = "2.0";
+    public static final int PROTOCOL_VERSION = 1;
+
+    public static final int ERR_PARSE = -32700;
+    public static final int ERR_INVALID_REQUEST = -32600;
+    public static final int ERR_METHOD_NOT_FOUND = -32601;
+    public static final int ERR_INVALID_PARAMS = -32602;
+    public static final int ERR_INTERNAL = -32603;
+    public static final int ERR_RESOURCE_NOT_FOUND = -32002;
+    public static final int ERR_WORKSPACE_VIOLATION = -32003;
+    public static final int ERR_SESSION_NOT_FOUND = -32004;
+
+    public static final int MAX_FRAME_BYTES = 8 * 1024 * 1024;
+    private static final int MAX_HEADER_LINE_BYTES = 8192;
+    private static final int MAX_HEADER_LINES = 32;
+    private static final String CONTENT_LENGTH_PREFIX = "content-length:";
+    private static final String CONTENT_TYPE_PREFIX = "content-type:";
+
+    public enum Framing {
+        NDJSON, CONTENT_LENGTH
+    }
+
+    public record Frame(byte[] payload, Framing framing) {
+    }
+
+    /** JSON-RPC 2.0 结构化错误，统一映射为带标准错误码的错误响应。 */
+    public static final class RpcException extends RuntimeException {
+        private final int code;
+        private final transient Object data;
+
+        public RpcException(int code, String message) {
+            this(code, message, null);
+        }
+
+        public RpcException(int code, String message, Object data) {
+            super(message == null ? "RPC error " + code : message);
+            this.code = code;
+            this.data = data;
+        }
+
+        public int code() {
+            return code;
+        }
+
+        public Object data() {
+            return data;
+        }
+    }
+
+    private AcpProtocol() {
+    }
+
+    /** 构建带解析上限保护的 Jackson ObjectMapper，防止恶意深层嵌套或超大载荷耗尽内存。 */
+    public static ObjectMapper createMapper() {
+        return JsonMapper.builder(JsonFactory.builder()
+            .streamReadConstraints(StreamReadConstraints.builder().maxNestingDepth(64)
+                .maxDocumentLength(MAX_FRAME_BYTES).maxStringLength(MAX_FRAME_BYTES).maxNameLength(4096)
+                .maxNumberLength(128).maxTokenCount(200_000).build())
+            .build()).build();
+    }
+
+    /**
+     * 读取下一条 JSON-RPC 帧；遇到干净 EOF 时返回 {@code null}。
+     *
+     * <p>首行若为 {@code Content-Length:} 或 {@code Content-Type:} 头部，则按 LSP 风格读取定长载荷；
+     * 否则按单行 NDJSON 处理。跳过帧之间的空白行。
+     */
+    public static Frame readFrame(BufferedInputStream in) throws IOException {
+        byte[] firstLine = readNonEmptyLine(in);
+        if (firstLine == null) {
+            return null;
+        }
+        String headerCandidate = new String(firstLine, StandardCharsets.UTF_8).strip();
+        String lower = headerCandidate.toLowerCase(Locale.ROOT);
+        if (lower.startsWith(CONTENT_LENGTH_PREFIX) || lower.startsWith(CONTENT_TYPE_PREFIX)) {
+            byte[] body = readContentLengthBody(in, headerCandidate);
+            return new Frame(body, Framing.CONTENT_LENGTH);
+        }
+        return new Frame(firstLine, Framing.NDJSON);
+    }
+
+    private static byte[] readNonEmptyLine(BufferedInputStream in) throws IOException {
+        while (true) {
+            byte[] line = readRawLine(in, MAX_FRAME_BYTES);
+            if (line == null) {
+                return null;
+            }
+            if (!isBlankLine(line)) {
+                return line;
+            }
+        }
+    }
+
+    private static byte[] readContentLengthBody(BufferedInputStream in, String firstHeader) throws IOException {
+        int contentLength = parseContentLengthHeader(firstHeader, -1);
+        for (int count = 1; count < MAX_HEADER_LINES; count++) {
+            byte[] next = readRawLine(in, MAX_HEADER_LINE_BYTES);
+            if (next == null) {
+                throw new RpcException(ERR_PARSE, "Unexpected EOF while reading JSON-RPC headers");
+            }
+            if (next.length == 0) {
+                break;
+            }
+            String header = new String(next, StandardCharsets.UTF_8).strip();
+            contentLength = parseContentLengthHeader(header, contentLength);
+        }
+        int expectedLength = contentLength;
+        Checks.isTrue(expectedLength > 0 && expectedLength <= MAX_FRAME_BYTES,
+            () -> new RpcException(ERR_PARSE, "Invalid Content-Length: " + expectedLength));
+        byte[] payload = in.readNBytes(expectedLength);
+        Checks.isTrue(payload.length == expectedLength,
+            () -> new RpcException(ERR_PARSE, "Truncated JSON-RPC Content-Length payload"));
+        return payload;
+    }
+
+    private static int parseContentLengthHeader(String header, int current) {
+        String lower = header.toLowerCase(Locale.ROOT);
+        if (!lower.startsWith(CONTENT_LENGTH_PREFIX)) {
+            return current;
+        }
+        String raw = header.substring(CONTENT_LENGTH_PREFIX.length()).strip();
+        try {
+            return Integer.parseInt(raw);
+        } catch (NumberFormatException e) {
+            throw new RpcException(ERR_PARSE, "Malformed Content-Length header: " + raw);
+        }
+    }
+
+    private static byte[] readRawLine(BufferedInputStream in, int maxBytes) throws IOException {
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream(256);
+        int b;
+        boolean sawAny = false;
+        while ((b = in.read()) != -1) {
+            sawAny = true;
+            if (b == '\n') {
+                return stripTrailingCr(buffer);
+            }
+            Checks.isTrue(buffer.size() < maxBytes,
+                () -> new RpcException(ERR_PARSE, "JSON-RPC frame exceeds max byte limit: " + maxBytes));
+            buffer.write(b);
+        }
+        if (!sawAny) {
+            return null;
+        }
+        return stripTrailingCr(buffer);
+    }
+
+    private static byte[] stripTrailingCr(ByteArrayOutputStream buffer) {
+        byte[] raw = buffer.toByteArray();
+        if (raw.length > 0 && raw[raw.length - 1] == '\r') {
+            byte[] trimmed = new byte[raw.length - 1];
+            System.arraycopy(raw, 0, trimmed, 0, trimmed.length);
+            return trimmed;
+        }
+        return raw;
+    }
+
+    private static boolean isBlankLine(byte[] bytes) {
+        for (byte value : bytes) {
+            if (value != ' ' && value != '\t' && value != '\r') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** 将消息按指定帧格式写入输出流并立即刷新；调用方须负责同步访问。 */
+    public static void writeMessage(OutputStream out, ObjectMapper mapper, Object message, Framing framing)
+        throws IOException {
+        byte[] jsonBytes = mapper.writeValueAsBytes(message);
+        if (framing == Framing.CONTENT_LENGTH) {
+            String header = "Content-Length: " + jsonBytes.length + "\r\n\r\n";
+            out.write(header.getBytes(StandardCharsets.US_ASCII));
+            out.write(jsonBytes);
+        } else {
+            out.write(jsonBytes);
+            out.write('\n');
+        }
+        out.flush();
+    }
+
+    public static JsonNode parsePayload(ObjectMapper mapper, byte[] payload) {
+        try {
+            JsonNode node = mapper.readTree(payload);
+            Checks.isNotNull(node, () -> new RpcException(ERR_PARSE, "Empty JSON-RPC payload"));
+            return node;
+        } catch (RpcException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            throw new RpcException(ERR_PARSE, "Malformed JSON: " + e.getMessage());
+        }
+    }
+
+    public static boolean hasMethod(JsonNode message) {
+        JsonNode method = message.get("method");
+        return method != null && method.isTextual() && !method.asText().isBlank();
+    }
+
+    public static boolean isResponse(JsonNode message) {
+        return !hasMethod(message) && message.has("id") && (message.has("result") || message.has("error"));
+    }
+
+    /** 把 JSON-RPC id 转为不会在字符串与数字间冲突的稳定查找键。 */
+    public static String idKey(JsonNode id) {
+        if (id == null || id.isNull()) {
+            return "null";
+        }
+        if (id.isTextual()) {
+            return "s:" + id.asText();
+        }
+        if (id.isNumber()) {
+            return "n:" + id.asText();
+        }
+        return "o:" + id.toString();
+    }
+
+    public static String idKey(Object id) {
+        if (id == null) {
+            return "null";
+        }
+        if (id instanceof String text) {
+            return "s:" + text;
+        }
+        if (id instanceof Number number) {
+            return "n:" + number;
+        }
+        return "o:" + id;
+    }
+
+    public static Map<String, Object> response(JsonNode id, Object result) {
+        Map<String, Object> envelope = new LinkedHashMap<>();
+        envelope.put("jsonrpc", JSONRPC_VERSION);
+        envelope.put("id", id);
+        envelope.put("result", result == null ? Map.of() : result);
+        return envelope;
+    }
+
+    public static Map<String, Object> errorResponse(JsonNode id, int code, String message, Object data) {
+        Map<String, Object> error = new LinkedHashMap<>();
+        error.put("code", code);
+        error.put("message", message == null ? "Unknown error" : message);
+        if (data != null) {
+            error.put("data", data);
+        }
+        Map<String, Object> envelope = new LinkedHashMap<>();
+        envelope.put("jsonrpc", JSONRPC_VERSION);
+        envelope.put("id", id);
+        envelope.put("error", error);
+        return envelope;
+    }
+
+    public static Map<String, Object> notification(String method, Object params) {
+        Map<String, Object> envelope = new LinkedHashMap<>();
+        envelope.put("jsonrpc", JSONRPC_VERSION);
+        envelope.put("method", method);
+        if (params != null) {
+            envelope.put("params", params);
+        }
+        return envelope;
+    }
+
+    public static Map<String, Object> request(Object id, String method, Object params) {
+        Map<String, Object> envelope = new LinkedHashMap<>();
+        envelope.put("jsonrpc", JSONRPC_VERSION);
+        envelope.put("id", id);
+        envelope.put("method", method);
+        if (params != null) {
+            envelope.put("params", params);
+        }
+        return envelope;
+    }
+
+    public static String requireString(JsonNode params, String field) {
+        Checks.isTrue(params != null && params.isObject(),
+            () -> new RpcException(ERR_INVALID_PARAMS, "Missing params object"));
+        JsonNode value = params.get(field);
+        Checks.isTrue(value != null && value.isTextual() && !value.asText().isBlank(),
+            () -> new RpcException(ERR_INVALID_PARAMS, "Missing required string parameter: " + field));
+        return value.asText();
+    }
+
+    public static String optionalString(JsonNode params, String field, String fallback) {
+        if (params == null || !params.isObject()) {
+            return fallback;
+        }
+        JsonNode value = params.get(field);
+        if (value == null || value.isNull()) {
+            return fallback;
+        }
+        Checks.isTrue(value.isTextual(),
+            () -> new RpcException(ERR_INVALID_PARAMS, "Parameter must be a string: " + field));
+        return value.asText();
+    }
+
+    public static Integer optionalInt(JsonNode params, String field) {
+        if (params == null || !params.isObject()) {
+            return null;
+        }
+        JsonNode value = params.get(field);
+        if (value == null || value.isNull()) {
+            return null;
+        }
+        Checks.isTrue(value.isIntegralNumber(),
+            () -> new RpcException(ERR_INVALID_PARAMS, "Parameter must be an integer: " + field));
+        return value.intValue();
+    }
+}
