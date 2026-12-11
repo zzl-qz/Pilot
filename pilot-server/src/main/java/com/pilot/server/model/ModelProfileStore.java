@@ -266,6 +266,20 @@ public class ModelProfileStore {
         }
     }
 
+    /** 按预设 ID 或名称查找对应的完整模型快照（支持跨端点/跨供应商规划-执行拆模与定时任务指定模型档）。 */
+    public synchronized Optional<ModelSettings.Snapshot> findSnapshot(String idOrName) {
+        if (Texts.isBlank(idOrName)) {
+            return Optional.empty();
+        }
+        String target = idOrName.strip();
+        for (StoredProfile profile : profiles) {
+            if (profile.id().equals(target) || profile.name().equalsIgnoreCase(target)) {
+                return Optional.of(toSnapshot(profile));
+            }
+        }
+        return Optional.empty();
+    }
+
     private static ModelSettings.Snapshot toSnapshot(StoredProfile profile) {
         return new ModelSettings.Snapshot(profile.endpoint(), profile.model(), profile.apiKey(),
             profile.contextTokens(), profile.maxOutputTokens(), profile.childModel());

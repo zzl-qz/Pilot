@@ -31,7 +31,10 @@ import com.pilot.core.event.ContextCompacted;
 import com.pilot.core.event.EventEnvelope;
 import com.pilot.core.event.EventType;
 import com.pilot.core.event.ExecutionUpdated;
+import com.pilot.core.event.HypothesisUpdated;
+import com.pilot.core.event.ModelPhaseChanged;
 import com.pilot.core.event.ModelRequestCompleted;
+import com.pilot.core.event.PipelineUpdated;
 import com.pilot.core.event.PlanUpdated;
 import com.pilot.core.event.RunCancelled;
 import com.pilot.core.event.RunCompleted;
@@ -120,7 +123,7 @@ class SchemaContractRoundTripTest {
         ModelPricing.Cost cost = new ModelPricing.Cost("USD", new BigDecimal("0.012"), new BigDecimal("0.008"),
             new BigDecimal("0.001"), new BigDecimal("0.001"), new BigDecimal("0.002"), "catalog", "estimated");
         RequestReport report = new RequestReport("req_1", "main", "gpt-5", "openai", 1700000000000L, 420L, 120L, "ok",
-            usage, composition, cost, new RequestReport.Prefix("append_only", "fp123", 4, ""));
+            usage, composition, cost, new RequestReport.Prefix("append_only", "fp123", 4, ""), "high", "PLANNING");
         AssistantBlockToolCall toolCall =
             new AssistantBlockToolCall("call_1", "read_file", "{\"path\":\"a.java\"}", "ok", "body", "12ms", null);
 
@@ -141,6 +144,9 @@ class SchemaContractRoundTripTest {
             new ApprovalRequired("call_4", "run_command", "mvn test", Map.of("command", "mvn test")),
             new ApprovalResolved("call_3", ApprovalDecision.APPROVED),
             new ApprovalResolved("call_4", ApprovalDecision.DENIED, "用户拒绝"), new ToolCompleted("call_1", "ok", 18L),
+            new PipelineUpdated("pipe_1", "release", "RUNNING", 1, 2, "构建", "command", "RUNNING", 1, 120L, "构建中", ""),
+            new ModelPhaseChanged("PLANNING", "EXECUTION", "gpt-5-mini", "计划已定"),
+            new HypothesisUpdated("H1", "缓存未命中导致超时", "SUPPORTED", "关闭缓存后耗时无变化", "已复现", 1),
             new RunFailed(RunFailureCode.MODEL_ERROR, "网络断开", true), new RunCancelled("用户取消"),
             new RunCompleted("全部完成", List.of("A.java"), List.of("mvn test"), 2, 2, List.of()),
             new RunEnded(RunOutcome.PARTIAL, "TASK_INCOMPLETE", "部分交付", List.of("A.java"), List.of(), 1, 2,

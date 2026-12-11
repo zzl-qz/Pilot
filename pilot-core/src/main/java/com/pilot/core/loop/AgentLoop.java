@@ -197,6 +197,7 @@ public final class AgentLoop {
     private CompletionGate completionGate;
     private boolean readOnlySession;
     private boolean selfReviewEnabled = true;
+    private boolean boostMode;
     private final List<String> touchedPaths = new ArrayList<>();
     private int emptyBrowserSnapshots;
     private int idleDedupRounds;
@@ -609,6 +610,11 @@ public final class AgentLoop {
     /** 是否在收尾前强制追加一轮模型自审；关闭后通过验证的改动可直接交付，避免撤回流式草稿重跑。 */
     public AgentLoop withSelfReview(boolean selfReviewEnabled) {
         this.selfReviewEnabled = selfReviewEnabled;
+        return this;
+    }
+
+    public AgentLoop withBoostMode(boolean boostMode) {
+        this.boostMode = boostMode;
         return this;
     }
 
@@ -1066,8 +1072,10 @@ public final class AgentLoop {
     private PostGateDecision runAdversarialGate(String content, String reasoning, int step, LoopContext context) {
         List<Message> runSlice = contextFitter.runMessagesSlice(context.messages());
         int runToolCalls = (int)runSlice.stream().filter(msg -> "tool".equals(msg.role())).count();
-        if (adversarialReviewer == null || adversarialChallengeRounds >= 1 || step >= config.maxSteps()
-            || !AdversarialReasoningReviewer.shouldReview(activeGoal, runToolCalls, content)) {
+        int maxAdversarialRounds = boostMode ? 2 : 1;
+        if (adversarialReviewer == null || adversarialChallengeRounds >= maxAdversarialRounds
+            || step >= config.maxSteps()
+            || (!boostMode && !AdversarialReasoningReviewer.shouldReview(activeGoal, runToolCalls, content))) {
             return PostGateDecision.PASS;
         }
         AdversarialReasoningReviewer.ReviewOutcome challengeOutcome =

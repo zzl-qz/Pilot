@@ -123,7 +123,8 @@ public class InteractionHub {
         List<PendingQuestionView> questionViews = rawQuestions.stream().map(item -> {
             String sid = clean(item.sessionId());
             return new PendingQuestionView(item.callId(), sid, sessionTitle(sid, titles), item.question(),
-                item.options(), item.requestedAt(), item.expiresAt());
+                item.options(), item.requestedAt(), item.expiresAt(), item.recommendedIndex(), item.rationales(),
+                item.multiSelect(), item.stepHint());
         }).toList();
         return new PendingSnapshot(approvalViews, questionViews);
     }
@@ -462,7 +463,13 @@ public class InteractionHub {
     }
 
     public record PendingQuestionView(String callId, String sessionId, String sessionTitle, String question,
-        List<String> options, Instant requestedAt, Instant expiresAt) {
+        List<String> options, Instant requestedAt, Instant expiresAt, Integer recommendedIndex, List<String> rationales,
+        boolean multiSelect, String stepHint) {
+        public PendingQuestionView(String callId, String sessionId, String sessionTitle, String question,
+            List<String> options, Instant requestedAt, Instant expiresAt) {
+            this(callId, sessionId, sessionTitle, question, options, requestedAt, expiresAt, null, List.of(), false,
+                "");
+        }
     }
 
     public record PendingSnapshot(List<PendingApprovalView> approvals, List<PendingQuestionView> questions) {

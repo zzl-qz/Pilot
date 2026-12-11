@@ -60,6 +60,7 @@ public final class ToolNames {
     public static final String SEARCH_MEMORY = "search_memory";
     public static final String PROMOTE_GOAL = "promote_goal";
     public static final String RECORD_RESEARCH = "record_research";
+    public static final String RECORD_HYPOTHESIS = "record_hypothesis";
     public static final String WAIT_UNTIL = "wait_until";
 
     /** 会直接改工作区文件的工具。 */

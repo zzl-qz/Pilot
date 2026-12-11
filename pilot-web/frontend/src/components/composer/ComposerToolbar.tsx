@@ -19,6 +19,7 @@ import { ErrorBoundary } from '../ErrorBoundary.jsx';
 import { Icon } from '../Icon.jsx';
 import { VoiceInput } from '../VoiceInput.jsx';
 import { ActionButton, IconActionButton } from '../ui/index.js';
+import { ComposerEffortChip } from './ComposerEffortChip.js';
 import { lazyPreloadable } from '../../lib/lazy-preload.js';
 
 type ComposerAction = ReturnType<typeof resolveComposerAction>;
@@ -26,7 +27,7 @@ type ComposerAction = ReturnType<typeof resolveComposerAction>;
 const ContextUsagePanel = lazyPreloadable(() => import('../RequestUsage.jsx').then((m) => ({ default: m.ContextUsagePanel })), { idle: true });
 const ModelPicker = lazyPreloadable(() => import('../model/ModelPicker.jsx').then((m) => ({ default: m.ModelPicker })), { idle: true });
 
-type ToolbarPanel = 'perm' | 'model' | 'context' | null;
+type ToolbarPanel = 'perm' | 'model' | 'effort' | 'context' | null;
 
 const EXECUTION_MODE_ITEMS = [
   { mode: 'act' as const, label: '执行模式', hint: '按下方权限档位修改文件与运行命令' },
@@ -136,12 +137,14 @@ export function ComposerToolbar({
   const permTriggerRef = useRef<HTMLButtonElement>(null);
   const permMenuRef = useRef<HTMLDivElement>(null);
   const modelTriggerRef = useRef<HTMLButtonElement>(null);
+  const effortTriggerRef = useRef<HTMLButtonElement>(null);
   const contextTriggerRef = useRef<HTMLButtonElement>(null);
 
   const [toolbarPanel, setToolbarPanel] = useState<ToolbarPanel>(null);
   const [customPermOpen, setCustomPermOpen] = useState(false);
   const permOpen = toolbarPanel === 'perm';
   const modelOpen = toolbarPanel === 'model';
+  const effortOpen = toolbarPanel === 'effort';
   const contextOpen = toolbarPanel === 'context';
   const activeWorkflowPreset = resolveActiveWorkflowPreset({ executionMode, permissionMode, completionChecks });
   const showCustomPermSection = customPermOpen || activeWorkflowPreset === null;
@@ -162,7 +165,7 @@ export function ComposerToolbar({
   }
 
   function focusToolbarTrigger(panel: Exclude<ToolbarPanel, null>) {
-    const ref = { perm: permTriggerRef, model: modelTriggerRef, context: contextTriggerRef }[panel];
+    const ref = { perm: permTriggerRef, model: modelTriggerRef, effort: effortTriggerRef, context: contextTriggerRef }[panel];
     ref.current?.focus({ preventScroll: true });
   }
 
@@ -442,6 +445,13 @@ export function ComposerToolbar({
             </ErrorBoundary>
           )}
         </div>
+        <ComposerEffortChip
+          effortOpen={effortOpen}
+          running={running}
+          effortTriggerRef={effortTriggerRef}
+          onToggle={() => toggleToolbarPanel('effort')}
+          onClose={() => setToolbarPanel(null)}
+        />
       </div>
       <div className="composer-actions">
         <div className="perm-picker composer-context-picker">

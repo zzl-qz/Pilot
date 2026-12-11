@@ -32,6 +32,7 @@ import com.pilot.core.coordination.CoordinationSessionView;
 import com.pilot.core.coordination.CoordinationSnapshot;
 import com.pilot.core.coordination.SessionCoordinationService;
 import com.pilot.core.event.ExecutionUpdated;
+import com.pilot.core.event.ModelPhaseChanged;
 import com.pilot.core.event.SessionEvent;
 import com.pilot.core.flow.ClassifyRequestTool;
 import com.pilot.core.flow.RequestPlanApprovalTool;
@@ -55,6 +56,8 @@ import com.pilot.core.permission.PermissionMode;
 import com.pilot.core.permission.PermissionResult;
 import com.pilot.core.permission.PermissionRuleStore;
 import com.pilot.core.permission.PermissionRules;
+import com.pilot.core.permission.PermissionTier;
+import com.pilot.core.permission.PolicyPermissionGate;
 import com.pilot.core.plan.PlanItem;
 import com.pilot.core.plan.PlanSink;
 import com.pilot.core.project.Project;
@@ -108,7 +111,9 @@ import com.pilot.server.multi.SubagentService;
 import com.pilot.server.multi.SwarmBoardTool;
 import com.pilot.server.multi.WaitAgentsTool;
 import com.pilot.server.multi.WorkspaceOverviewService;
+import com.pilot.server.permission.EffectivePermissionResolver;
 import com.pilot.server.permission.PermissionSettings;
+import com.pilot.server.permission.SessionPermissionMemory;
 import com.pilot.server.pipeline.AgenticMapReduceRunner;
 import com.pilot.server.pipeline.DeterministicSelectorEngine;
 import com.pilot.server.pipeline.MapReduceTool;
@@ -116,8 +121,10 @@ import com.pilot.server.pipeline.PipelineRunner;
 import com.pilot.server.pipeline.PipelineStore;
 import com.pilot.server.pipeline.RunPipelineTool;
 import com.pilot.server.pipeline.SelectorStore;
+import com.pilot.server.run.BoostMode;
 import com.pilot.server.run.BrowserMode;
 import com.pilot.server.run.GoalMode;
+import com.pilot.server.run.GrillMode;
 import com.pilot.server.run.PipelineMode;
 import com.pilot.server.run.PlanSlashMode;
 import com.pilot.server.run.ReviewMode;
@@ -315,9 +322,19 @@ public final class AgentRunPreparation {
         this.browserHandoffs = browserHandoffs;
     }
 
+    private volatile EffectivePermissionResolver effectivePermissions;
+    private volatile SessionPermissionMemory sessionPermissionMemory;
+
     @Autowired(required = false)
     public void setBrowserDomainTrust(BrowserDomainTrustStore browserDomainTrust) {
         this.browserDomainTrust = browserDomainTrust;
+    }
+
+    @Autowired(required = false)
+    public void setPermissionExtensions(EffectivePermissionResolver effectivePermissions,
+        SessionPermissionMemory sessionPermissionMemory) {
+        this.effectivePermissions = effectivePermissions;
+        this.sessionPermissionMemory = sessionPermissionMemory;
     }
 
     /** 运行彻底结束时释放该会话及子通道残留的浏览器智能体控制态。 */
@@ -335,31 +352,63 @@ public final class AgentRunPreparation {
             prepared.systemPrompt(), () -> plans.load(sessionId), properties.contextMaxChars(), completionChecks);
     }
 
+    /** 主模型路由覆盖参数：全局模型设置、单轮模型预设覆盖与规划/执行阶段切换监听。 */
+    public record MainModelRouting(ModelSettings modelSettings, String modelProfileOverride,
+        Consumer<ModelPhaseChanged> phaseListener) {
+        public static final MainModelRouting EMPTY = new MainModelRouting(null, null, null);
+    }
+
     public ModelClient meteredMainClient(PreparedRun prepared, ModelClient delegate, String sessionId, String runId,
         Consumer<RequestReport> reports) {
-        return meteredMainClient(prepared, delegate, sessionId, runId, reports, null);
+        return meteredMainClient(prepared, delegate, sessionId, runId, reports, MainModelRouting.EMPTY);
     }
 
     public ModelClient meteredMainClient(PreparedRun prepared, ModelClient delegate, String sessionId, String runId,
         Consumer<RequestReport> reports, ModelSettings modelSettings) {
-        if (delegate instanceof ModelClientProvider provider && modelSettings != null) {
-            ModelSettings.Snapshot snap = modelSettings.snapshot();
-            if (prepared.planMode() && !snap.planningModel().isBlank()) {
-                return new MeteredModelClient(provider.forRunModel(snap.planningModel()), sessionId + ":planning",
-                    "planning", prepared.promptSources(), reports).withRunContext(sessionId, runId);
-            }
-            if (!prepared.review().active() && !prepared.planMode() && snap.hasDualModelRouting()) {
-                ModelClient planner =
-                    new MeteredModelClient(provider.forRunModel(snap.effectivePlanningModel()), sessionId + ":planning",
-                        "planning", prepared.promptSources(), reports).withRunContext(sessionId, runId);
-                ModelClient executor = new MeteredModelClient(provider.forRunModel(snap.effectiveExecutionModel()),
-                    sessionId + ":execution", "execution", prepared.promptSources(), reports)
+        return meteredMainClient(prepared, delegate, sessionId, runId, reports,
+            new MainModelRouting(modelSettings, null, null));
+    }
+
+    public ModelClient meteredMainClient(PreparedRun prepared, ModelClient delegate, String sessionId, String runId,
+        Consumer<RequestReport> reports, MainModelRouting routing) {
+        MainModelRouting effective = routing == null ? MainModelRouting.EMPTY : routing;
+        ModelSettings modelSettings = effective.modelSettings();
+        String modelProfileOverride = effective.modelProfileOverride();
+        Consumer<ModelPhaseChanged> phaseListener = effective.phaseListener();
+        if (delegate instanceof ModelClientProvider provider) {
+            if (modelProfileOverride != null && !modelProfileOverride.isBlank()) {
+                return new MeteredModelClient(provider.forRunModel(modelProfileOverride),
+                    sessionId + ":profile:" + modelProfileOverride.strip(), "main", prepared.promptSources(), reports)
                     .withRunContext(sessionId, runId);
-                return new PhaseRoutingModelClient(planner, executor);
             }
+            if (modelSettings != null) {
+                ModelSettings.Snapshot snap = modelSettings.snapshot();
+                if (prepared.planMode() && !snap.planningModel().isBlank()) {
+                    return new MeteredModelClient(provider.forRunModel(snap.planningModel()), sessionId + ":planning",
+                        "planning", prepared.promptSources(), reports).withRunContext(sessionId, runId);
+                }
+                if (!prepared.review().active() && !prepared.planMode() && snap.hasDualModelRouting()) {
+                    ModelClient planner = new MeteredModelClient(provider.forRunModel(snap.effectivePlanningModel()),
+                        sessionId + ":planning", "planning", prepared.promptSources(), reports)
+                        .withRunContext(sessionId, runId);
+                    ModelClient executor = new MeteredModelClient(provider.forRunModel(snap.effectiveExecutionModel()),
+                        sessionId + ":execution", "execution", prepared.promptSources(), reports)
+                        .withRunContext(sessionId, runId);
+                    PhaseRoutingModelClient router = new PhaseRoutingModelClient(planner, executor);
+                    if (phaseListener != null) {
+                        router.withTransitionListener(transition -> {
+                            String activeModel = router.profile() != null ? router.profile().model() : "";
+                            phaseListener.accept(new ModelPhaseChanged(transition.from().name(), transition.to().name(),
+                                activeModel, transition.reason()));
+                        });
+                    }
+                    return router;
+                }
+            }
+            return new MeteredModelClient(provider.forRun(), sessionId, "main", prepared.promptSources(), reports)
+                .withRunContext(sessionId, runId);
         }
-        ModelClient runScoped = delegate instanceof ModelClientProvider provider ? provider.forRun() : delegate;
-        return new MeteredModelClient(runScoped, sessionId, "main", prepared.promptSources(), reports)
+        return new MeteredModelClient(delegate, sessionId, "main", prepared.promptSources(), reports)
             .withRunContext(sessionId, runId);
     }
 
@@ -382,6 +431,34 @@ public final class AgentRunPreparation {
     /** 返回当前运行时生效的权限模式（优先使用用户在线切换的 PermissionSettings，避免陈旧启动值）。 */
     PermissionMode effectivePermissionMode() {
         return permissionSettings != null ? permissionSettings.mode() : properties.permissionMode();
+    }
+
+    /** 按会话 > 项目安全预设 > 全局默认解析该会话生效的权限模式。 */
+    PermissionMode effectivePermissionMode(String sessionId) {
+        EffectivePermissionResolver resolver = this.effectivePermissions;
+        if (resolver != null && sessionId != null && !sessionId.isBlank()) {
+            return resolver.resolveMode(sessionId);
+        }
+        return effectivePermissionMode();
+    }
+
+    /** 为会话装配完整权限门禁：项目级预设 + 三层安全模型 + 工作区规则 + 会话临时允许记忆。 */
+    PermissionGate sessionPermissionGate(String sessionId, boolean planMode, boolean unattendedFullAccess,
+        PermissionGate fallbackGate, Path workspace) {
+        PermissionGate base;
+        EffectivePermissionResolver resolver = this.effectivePermissions;
+        if (resolver != null && sessionId != null && !sessionId.isBlank()) {
+            PermissionMode explicitMode =
+                planMode ? PermissionMode.READ_ONLY : (unattendedFullAccess ? PermissionMode.AUTO : null);
+            base = resolver.gateForSession(sessionId, explicitMode, null);
+        } else if (planMode) {
+            base = new PolicyPermissionGate(PermissionMode.READ_ONLY);
+        } else if (unattendedFullAccess) {
+            base = new PolicyPermissionGate(PermissionMode.AUTO);
+        } else {
+            base = fallbackGate;
+        }
+        return withWorkspaceRules(base, workspace, sessionId);
     }
 
     /** 将编码前实施计划以只读内联产物发布到会话产物栏，便于前端浏览与评论。 */
@@ -411,6 +488,31 @@ public final class AgentRunPreparation {
         }
     }
 
+    private List<String> resolveModeDeferredTools(PreparationInput input, String rawInput, boolean reviewActive,
+        boolean browserModeActive, boolean multiAgentActive, boolean pipelineModeActive) {
+        List<String> base =
+            reviewActive ? List.of() : inheritedDeferredTools(input.deferredToolSnapshot(), input.history());
+        ArrayList<String> combined = new ArrayList<>(base);
+        if (browserModeActive && !combined.contains(ToolNames.BROWSER_AGENT)) {
+            combined.add(ToolNames.BROWSER_AGENT);
+        }
+        if (multiAgentActive) {
+            for (String toolName : List.of(ToolNames.SEND_AGENT_MESSAGE, ToolNames.WAIT_AGENTS, ToolNames.CLOSE_AGENT,
+                ToolNames.MERGE_AGENT_WORKTREE, ToolNames.SWARM_BOARD)) {
+                if (!combined.contains(toolName)) {
+                    combined.add(toolName);
+                }
+            }
+        }
+        if (pipelineModeActive && !combined.contains(ToolNames.RUN_PIPELINE)) {
+            combined.add(ToolNames.RUN_PIPELINE);
+        }
+        if (hasAttachmentContext(input, rawInput) && !combined.contains("read_attachment")) {
+            combined.add("read_attachment");
+        }
+        return List.copyOf(combined);
+    }
+
     public AgentProfileCatalog profilesFor(String workspace) {
         return agentProfiles == null ? AgentProfileCatalog.EMPTY : agentProfiles.catalogFor(workspace);
     }
@@ -421,20 +523,32 @@ public final class AgentRunPreparation {
 
     public PreparedRun prepare(PreparationInput input, PlanSink planSink, Consumer<ToolRegistry> toolConfigurer,
         boolean requestedPlanMode) {
-        String workspace = sessions.find(input.sessionId()).map(Session::workspace).orElse(null);
+        return prepare(input, planSink, toolConfigurer, requestedPlanMode, false);
+    }
+
+    public PreparedRun prepare(PreparationInput input, PlanSink planSink, Consumer<ToolRegistry> toolConfigurer,
+        boolean requestedPlanMode, boolean requestedBoost) {
+        Session currentSession = sessions.find(input.sessionId()).orElse(null);
+        String workspace = currentSession == null ? null : currentSession.workspace();
+        boolean sideSession = currentSession != null && currentSession.isSide();
         Path resolvedWorkspace = toolFactory.resolve(workspace);
         List<Path> extraRoots = projectFolders(input.sessionId(), resolvedWorkspace, this.worktrees);
         PathValidator workspaceValidator = new PathValidator(resolvedWorkspace, extraRoots);
         String rawInput = input.unattended() ? input.automationGoal() : input.input();
         ReviewMode review = ReviewMode.parse(rawInput);
         PlanSlashMode planSlash = PlanSlashMode.parse(rawInput);
+        GrillMode grillMode = GrillMode.parse(rawInput, input.requestedSkill());
+        BoostMode boostMode = BoostMode.parse(rawInput);
         BrowserMode browserMode = BrowserMode.parse(rawInput);
         TeamworkMode teamworkMode = TeamworkMode.parse(rawInput);
         SwarmMode swarmMode = SwarmMode.parse(rawInput);
         PipelineMode pipelineMode = PipelineMode.parse(rawInput);
         String goalSource = rawInput != null ? rawInput : (input.continuation() ? input.automationGoal() : null);
         GoalMode parsedGoal = GoalMode.parse(goalSource);
-        boolean planMode = (requestedPlanMode || planSlash.active()) && !review.active();
+        // 侧边旁路问答（/btw）与 /grill-me 面试阶段强锁只读，绝不越权修改文件或阻塞主工作区写锁。
+        boolean planMode =
+            (requestedPlanMode || planSlash.active() || sideSession || grillMode.active()) && !review.active();
+        boolean boostActive = (requestedBoost || boostMode.active()) && !review.active() && !sideSession;
         boolean browserModeActive = browserMode.active() && !review.active() && !planMode;
         boolean teamworkModeActive = teamworkMode.active() && !review.active() && !planMode;
         boolean swarmModeActive = swarmMode.active() && !review.active() && !planMode;
@@ -446,40 +560,8 @@ public final class AgentRunPreparation {
         GoalMode goalMode = goalModeActive ? parsedGoal : new GoalMode(false, "");
         ToolRegistry tools = review.active() ? reviewTools(workspace, extraRoots)
             : sessionTools(input.sessionId(), input.runId(), workspace, planSink, extraRoots);
-        List<String> baseDeferred =
-            review.active() ? List.of() : inheritedDeferredTools(input.deferredToolSnapshot(), input.history());
-        List<String> inheritedDeferred = baseDeferred;
-        if (browserModeActive) {
-            ArrayList<String> combined = new ArrayList<>(baseDeferred);
-            if (!combined.contains(ToolNames.BROWSER_AGENT)) {
-                combined.add(ToolNames.BROWSER_AGENT);
-            }
-            inheritedDeferred = List.copyOf(combined);
-        }
-        if (teamworkModeActive || swarmModeActive) {
-            ArrayList<String> combined = new ArrayList<>(inheritedDeferred);
-            for (String toolName : List.of(ToolNames.SEND_AGENT_MESSAGE, ToolNames.WAIT_AGENTS, ToolNames.CLOSE_AGENT,
-                ToolNames.MERGE_AGENT_WORKTREE, ToolNames.SWARM_BOARD)) {
-                if (!combined.contains(toolName)) {
-                    combined.add(toolName);
-                }
-            }
-            inheritedDeferred = List.copyOf(combined);
-        }
-        if (pipelineModeActive) {
-            ArrayList<String> combined = new ArrayList<>(inheritedDeferred);
-            if (!combined.contains(ToolNames.RUN_PIPELINE)) {
-                combined.add(ToolNames.RUN_PIPELINE);
-            }
-            inheritedDeferred = List.copyOf(combined);
-        }
-        if (hasAttachmentContext(input, rawInput)) {
-            ArrayList<String> combined = new ArrayList<>(inheritedDeferred);
-            if (!combined.contains("read_attachment")) {
-                combined.add("read_attachment");
-            }
-            inheritedDeferred = List.copyOf(combined);
-        }
+        List<String> inheritedDeferred = resolveModeDeferredTools(input, rawInput, review.active(), browserModeActive,
+            teamworkModeActive || swarmModeActive || boostActive, pipelineModeActive);
         tools.enable(inheritedDeferred);
 
         SkillCatalog catalog = skills.catalogFor(workspace);
@@ -500,13 +582,13 @@ public final class AgentRunPreparation {
         Set<String> promptTools =
             review.active() ? availableTools : stablePromptTools(tools, planMode, browserModeActive);
         PromptModes modes = new PromptModes(review, planMode, browserModeActive, goalModeActive, teamworkModeActive,
-            swarmModeActive, pipelineModeActive ? pipelineMode : null);
+            swarmModeActive, pipelineModeActive ? pipelineMode : null, grillMode.active(), boostActive, sideSession);
         List<ContextComposition.Source> promptSources = systemPromptParts(workspace, promptTools, catalog, modes);
         String systemPrompt =
             promptSources.stream().map(ContextComposition.Source::text).collect(Collectors.joining("\n\n"));
         return new PreparedRun(workspace, resolvedWorkspace, workspaceValidator, review, tools, availableTools,
             promptSources, systemPrompt, inheritedDeferred, planMode, browserModeActive, goalMode, teamworkModeActive,
-            swarmModeActive);
+            swarmModeActive, boostActive, grillMode.active());
     }
 
     /** 按本轮用户输入召回工作区情景记忆，挂接在当前轮输入上下文而非系统提示，防止击穿多轮 KV 前缀缓存。 */
@@ -656,7 +738,7 @@ public final class AgentRunPreparation {
                 : (role, name, task, writeMode) -> spawnAgent.execute(new SpawnAgentTool.Args(task, role, name,
                     writeMode ? "write" : "read", "none", List.of(), false, "none", null, null));
             tools.register(new RunPipelineTool(pipelineStore, pipelineRunner, sessionId, runId,
-                toolFactory.resolve(workspace), pipelineDispatcher));
+                toolFactory.resolve(workspace), pipelineDispatcher).withRuntime(ctx.approvals(), ctx.sink()));
         }
         if (selectorStore != null && selectorEngine != null && mapReduceRunner != null) {
             tools.register(new MapReduceTool(selectorStore, selectorEngine, mapReduceRunner,
@@ -860,7 +942,12 @@ public final class AgentRunPreparation {
     }
 
     public PermissionGate withWorkspaceRules(PermissionGate base, Path workspace) {
+        return withWorkspaceRules(base, workspace, null);
+    }
+
+    public PermissionGate withWorkspaceRules(PermissionGate base, Path workspace, String sessionId) {
         Supplier<PermissionRules> rules = PermissionRuleStore.cachedRules(workspace);
+        SessionPermissionMemory memory = this.sessionPermissionMemory;
         return new PermissionGate() {
             @Override
             public PermissionResult check(ToolCall call, Tool tool) {
@@ -870,12 +957,20 @@ public final class AgentRunPreparation {
                 }
                 var ruled = rules.get().evaluate(call);
                 if (ruled != null) {
-                    // 工作区宽泛 allow 规则绝不能绕过 SensitiveFileGuard / CommandRiskGuard / 浏览器高敏动作的强制确认
-                    if (ruled.decision() == PermissionDecision.ALLOW && tool != null && tool.confirm(call.args())) {
+                    // 工作区宽泛 allow 规则绝不能绕过 SensitiveFileGuard / CommandRiskGuard / 不可逆三层门禁
+                    boolean blockedBySafety =
+                        ruled.decision() == PermissionDecision.ALLOW && ((tool != null && tool.confirm(call.args()))
+                            || baseline.tier() == PermissionTier.OUT_OF_SANDBOX_IRREVERSIBLE);
+                    if (blockedBySafety) {
                         return baseline.decision() == PermissionDecision.ASK ? baseline
-                            : PermissionResult.ask("本次操作命中敏感或高危动作门禁，工作区 allow 规则不能替代人工确认");
+                            : PermissionResult.ask("本次操作命中敏感或不可逆门禁，工作区 allow 规则不能替代人工确认", baseline.tier());
                     }
-                    return ruled;
+                    return ruled.withTier(baseline.tier());
+                }
+                if (baseline.decision() == PermissionDecision.ASK && memory != null && sessionId != null
+                    && !sessionId.isBlank() && baseline.tier().allowsBatchOrAutoAllow()
+                    && (tool == null || !tool.confirm(call.args())) && memory.isAllowed(sessionId, call)) {
+                    return PermissionResult.allow(baseline.tier());
                 }
                 return baseline;
             }
@@ -1014,7 +1109,8 @@ public final class AgentRunPreparation {
     }
 
     private record PromptModes(ReviewMode review, boolean planMode, boolean browserMode, boolean goalMode,
-        boolean teamworkMode, boolean swarmMode, PipelineMode pipelineMode) {
+        boolean teamworkMode, boolean swarmMode, PipelineMode pipelineMode, boolean grillMode, boolean boostMode,
+        boolean sideSession) {
     }
 
     private List<ContextComposition.Source> systemPromptParts(String workspace, Set<String> availableTools,
@@ -1037,6 +1133,12 @@ public final class AgentRunPreparation {
         if (modes.review().active()) {
             staticParts.add(new ContextComposition.Source("system",
                 PROMPTS.render("review/protocol", Map.of("scope", modes.review().scopeText())).strip()));
+        } else if (modes.sideSession()) {
+            staticParts.add(new ContextComposition.Source("system",
+                "当前处于旁路只读问答模式（/btw）：直接基于已有上下文与只读代码事实简洁回答用户的支线问题；严禁修改文件或执行副作用命令，不打断主线任务。"));
+        } else if (modes.grillMode()) {
+            staticParts.add(new ContextComposition.Source("system",
+                "当前处于 /grill-me 开工前逐题追问模式（已强锁只读）：先做必要的只读调研，再使用 ask_user 每次只问 1 个关键决策问题，必须填写 recommendedIndex（推荐项 0 基索引）、rationales（各选项简短权衡）与 stepHint（如 1/4）；严禁一次抛出长列表追问，也不要修改文件，等关键分歧全部收敛后给出结构化决策摘要。"));
         } else if (modes.planMode()) {
             staticParts.add(new ContextComposition.Source("system",
                 "当前处于只读分析与规划模式（plan）：只读代码、分析问题与制定可执行方案或计划；写工具已剥离，不得修改工作区文件或运行写命令。"));
@@ -1076,6 +1178,10 @@ public final class AgentRunPreparation {
         }
         if (modes.goalMode()) {
             staticParts.add(new ContextComposition.Source("system", PROMPTS.render("goal/protocol", Map.of()).strip()));
+        }
+        if (modes.boostMode()) {
+            staticParts.add(new ContextComposition.Source("system",
+                "当前通过 /boost 显式启用深度多假设推理与对抗验证模式：1) 针对复杂根因或架构抉择，先提出至少 2 个竞争假设并用 record_hypothesis 登记（含证伪标准）；2) 必要时用 spawn_agent 并行验证/证伪各假设；3) 每个假设在标为 CONFIRMED 或 REFUTED 时必须附带文件:行号或真实命令证据；4) 最终结论须经多轮对抗复查，不凭直觉拍板。"));
         }
         if (modes.pipelineMode() != null && modes.pipelineMode().active()) {
             String target = modes.pipelineMode().pipelineName();
@@ -1331,12 +1437,22 @@ public final class AgentRunPreparation {
     public record PreparedRun(String workspace, Path resolvedWorkspace, PathValidator workspaceValidator,
         ReviewMode review, ToolRegistry tools, Set<String> availableTools,
         List<ContextComposition.Source> promptSources, String systemPrompt, List<String> inheritedDeferredTools,
-        boolean planMode, boolean browserMode, GoalMode goalMode, boolean teamworkMode, boolean swarmMode) {
+        boolean planMode, boolean browserMode, GoalMode goalMode, boolean teamworkMode, boolean swarmMode,
+        boolean boostMode, boolean grillMode) {
         public PreparedRun {
             availableTools = Set.copyOf(availableTools);
             promptSources = List.copyOf(promptSources);
             inheritedDeferredTools = List.copyOf(inheritedDeferredTools);
             goalMode = goalMode == null ? new GoalMode(false, "") : goalMode;
+        }
+
+        public PreparedRun(String workspace, Path resolvedWorkspace, PathValidator workspaceValidator,
+            ReviewMode review, ToolRegistry tools, Set<String> availableTools,
+            List<ContextComposition.Source> promptSources, String systemPrompt, List<String> inheritedDeferredTools,
+            boolean planMode, boolean browserMode, GoalMode goalMode, boolean teamworkMode, boolean swarmMode) {
+            this(workspace, resolvedWorkspace, workspaceValidator, review, tools, availableTools, promptSources,
+                systemPrompt, inheritedDeferredTools, planMode, browserMode, goalMode, teamworkMode, swarmMode, false,
+                false);
         }
 
         public PreparedRun(String workspace, Path resolvedWorkspace, PathValidator workspaceValidator,

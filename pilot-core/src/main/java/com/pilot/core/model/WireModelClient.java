@@ -159,8 +159,14 @@ public final class WireModelClient implements ModelClient {
             if (thinkingBudgetTokens > 0) {
                 attrs.put("thinkingBudgetTokens", thinkingBudgetTokens);
             }
-            if (!reasoningEffort.isBlank()) {
-                attrs.put("reasoningEffort", reasoningEffort);
+            String scopedEffort = ModelRequestScope.current().reasoningEffort();
+            String effectiveEffort = reasoningEffort;
+            if (scopedEffort != null && !scopedEffort.isBlank()) {
+                String normalized = scopedEffort.strip().toLowerCase(Locale.ROOT);
+                effectiveEffort = ("off".equals(normalized) || "none".equals(normalized)) ? "" : normalized;
+            }
+            if (!effectiveEffort.isBlank()) {
+                attrs.put("reasoningEffort", effectiveEffort);
             }
         }
         return new WireRequest(model, wireMessages, wireTools, requestTimeout, idleTimeout, attrs);

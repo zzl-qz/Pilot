@@ -327,11 +327,13 @@ public final class OpenAiResponsesModelClient implements ModelClient {
         body.put("max_output_tokens", capacity.outputTokens());
         body.put("store", false);
         body.put("input", input);
-        if (!reasoningParametersDisabled && (isReasoningModel(model) || !reasoningEffort.isEmpty())) {
+        String effectiveEffort =
+            ModelRequestScope.resolveOpenAiEffort(scope.reasoningEffort(), reasoningEffort, VALID_EFFORTS);
+        if (!reasoningParametersDisabled && (isReasoningModel(model) || !effectiveEffort.isEmpty())) {
             body.put("include", List.of("reasoning.encrypted_content"));
-            if (!reasoningEffort.isEmpty()) {
+            if (!effectiveEffort.isEmpty()) {
                 Map<String, Object> reasoning = new LinkedHashMap<>();
-                reasoning.put("effort", reasoningEffort);
+                reasoning.put("effort", effectiveEffort);
                 reasoning.put("summary", "auto");
                 body.put("reasoning", reasoning);
             }

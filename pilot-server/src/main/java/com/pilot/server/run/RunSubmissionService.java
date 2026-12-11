@@ -24,7 +24,8 @@ public final class RunSubmissionService {
         RunStarter.StartOptions options) {
         RunStarter.StartOptions opts =
             options == null ? new RunStarter.StartOptions(List.of(), List.of(), null, null, null) : options;
-        submit(sessions, runs, sessionId, runId, new RunStarted(input, opts.attachments(), opts.imagePositions()),
+        submit(sessions, runs, sessionId, runId,
+            new RunStarted(input, opts.attachments(), opts.imagePositions(), opts.reasoningEffort()),
             () -> runs.start(sessionId, runId, input, opts));
     }
 

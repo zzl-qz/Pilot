@@ -729,7 +729,9 @@ export function applyEvent(draft: ReducerState, event: EventEnvelope, { live }: 
         args: event.payload.argsSummary,
         requestedAt,
         expiresAt: requestedAt + DEFAULT_APPROVAL_TIMEOUT_MS,
-        structuredArgs: event.payload.args || null
+        structuredArgs: event.payload.args || null,
+        safetyTier: event.payload.safetyTier || null,
+        reversibilityNote: event.payload.reversibilityNote || null
       };
       record(draft, event, {
         kind: 'approval', tone: 'warn', status: '待审批',
@@ -760,6 +762,75 @@ export function applyEvent(draft: ReducerState, event: EventEnvelope, { live }: 
         kind: 'approval', tone: approved ? 'ok' : 'error',
         status: approved ? '已批准' : '已拒绝', title: event.payload?.callId, detail: reason || null
       });
+      break;
+    }
+
+    case 'pipeline.updated': {
+      const p = event.payload || {};
+      const pipelineId = String(p.pipelineId || event.runId || 'pipeline');
+      const prev = draft.pipelineLive && draft.pipelineLive.pipelineId === pipelineId
+        ? draft.pipelineLive
+        : { pipelineId, pipelineName: String(p.pipelineName || '流水线'), status: 'RUNNING', totalSteps: Number(p.totalSteps || 0), steps: {}, updatedAt: Date.now() };
+      const stepIndex = Number(p.stepIndex ?? -1);
+      const nextSteps = { ...prev.steps };
+      if (stepIndex >= 0) {
+        nextSteps[stepIndex] = {
+          stepIndex,
+          stepName: String(p.stepName || `步骤 ${stepIndex + 1}`),
+          stepType: String(p.stepType || ''),
+          stepStatus: String(p.stepStatus || p.status || 'RUNNING'),
+          attempt: Number(p.attempt || 1),
+          durationMs: Number(p.durationMs || 0),
+          summary: String(p.summary || ''),
+          waitingApprovalCallId: p.waitingApprovalCallId ? String(p.waitingApprovalCallId) : ''
+        };
+      }
+      draft.pipelineLive = {
+        pipelineId,
+        pipelineName: String(p.pipelineName || prev.pipelineName || '流水线'),
+        status: String(p.status || prev.status || 'RUNNING'),
+        totalSteps: Number(p.totalSteps || prev.totalSteps || Object.keys(nextSteps).length),
+        steps: nextSteps,
+        updatedAt: eventTimestamp(event)
+      };
+      break;
+    }
+
+    case 'model.phase': {
+      const p = event.payload || {};
+      draft.modelPhase = {
+        fromPhase: String(p.fromPhase || ''),
+        toPhase: String(p.toPhase || ''),
+        model: String(p.model || ''),
+        reason: String(p.reason || ''),
+        at: eventTimestamp(event)
+      };
+      record(draft, event, {
+        kind: 'system',
+        tone: p.toPhase === 'REPLAN' ? 'warn' : 'info',
+        status: `模型阶段：${String(p.toPhase || '')}`,
+        title: String(p.model || '双模型路由'),
+        detail: String(p.reason || '')
+      });
+      break;
+    }
+
+    case 'hypothesis.updated': {
+      const p = event.payload || {};
+      const id = String(p.hypothesisId || '');
+      if (id) {
+        draft.hypotheses = {
+          ...(draft.hypotheses || {}),
+          [id]: {
+            hypothesisId: id,
+            title: String(p.title || ''),
+            status: String(p.status || 'OPEN'),
+            falsificationCriteria: String(p.falsificationCriteria || ''),
+            evidence: String(p.evidence || ''),
+            round: Number(p.round || 1)
+          }
+        };
+      }
       break;
     }
 

@@ -31,21 +31,36 @@ public final class QuestionBroker {
         return register(callId, "", "", List.of(), null);
     }
 
+    /** 结构化提问展示参数：推荐选项、理由、多选与进度提示。 */
+    public record Options(Integer recommendedIndex, List<String> rationales, boolean multiSelect, String stepHint) {
+        public static final Options EMPTY = new Options(null, List.of(), false, "");
+    }
+
     public CompletableFuture<String> register(String callId, String sessionId, String question, List<String> options,
         Duration timeout) {
+        return register(callId, sessionId, question, options, timeout, Options.EMPTY);
+    }
+
+    public CompletableFuture<String> register(String callId, String sessionId, String question, List<String> options,
+        Duration timeout, Options extra) {
+        Options opts = extra == null ? Options.EMPTY : extra;
         Checks.isNotBlank(callId, () -> new IllegalArgumentException("callId must not be blank"));
         String cleanCallId = callId.strip();
         String cleanSessionId = sessionId == null ? "" : sessionId.strip();
         String cleanQuestion = question == null ? "" : question.strip();
         List<String> cleanOptions = options == null ? List.of()
             : options.stream().filter(Objects::nonNull).map(String::strip).filter(s -> !s.isBlank()).toList();
+        Integer cleanRecommended = opts.recommendedIndex() != null && opts.recommendedIndex() >= 0
+            && opts.recommendedIndex() < cleanOptions.size() ? opts.recommendedIndex() : null;
+        List<String> cleanRationales = opts.rationales() == null ? List.of()
+            : opts.rationales().stream().map(value -> value == null ? "" : value.strip()).toList();
+        String cleanStepHint = opts.stepHint() == null ? "" : opts.stepHint().strip();
         Instant requestedAt = clock.instant();
         Instant expiresAt =
             timeout != null && !timeout.isNegative() && !timeout.isZero() ? requestedAt.plus(timeout) : null;
         CompletableFuture<String> future = new CompletableFuture<>();
-        Entry entry = new Entry(
-            new PendingQuestion(cleanCallId, cleanSessionId, cleanQuestion, cleanOptions, requestedAt, expiresAt),
-            future);
+        Entry entry = new Entry(new PendingQuestion(cleanCallId, cleanSessionId, cleanQuestion, cleanOptions,
+            requestedAt, expiresAt, cleanRecommended, cleanRationales, opts.multiSelect(), cleanStepHint), future);
         Entry existing = waiting.putIfAbsent(cleanCallId, entry);
         Checks.isTrue(existing == null, () -> new IllegalStateException("问题已经在等待：" + cleanCallId));
         future.whenComplete((ignored, error) -> {
@@ -120,7 +135,12 @@ public final class QuestionBroker {
     }
 
     public record PendingQuestion(String callId, String sessionId, String question, List<String> options,
-        Instant requestedAt, Instant expiresAt) {
+        Instant requestedAt, Instant expiresAt, Integer recommendedIndex, List<String> rationales, boolean multiSelect,
+        String stepHint) {
+        public PendingQuestion(String callId, String sessionId, String question, List<String> options,
+            Instant requestedAt, Instant expiresAt) {
+            this(callId, sessionId, question, options, requestedAt, expiresAt, null, List.of(), false, "");
+        }
     }
 
     private record Entry(PendingQuestion question, CompletableFuture<String> future) {

@@ -39,6 +39,7 @@ public final class ModelClientProvider implements ModelClient {
     private final java.util.function.Supplier<String> revision;
     private volatile Function<ModelSettings.Snapshot, Optional<ModelProfileStore.FallbackTarget>> fallbackResolver =
         ignored -> Optional.empty();
+    private volatile Function<String, Optional<ModelSettings.Snapshot>> profileResolver = ignored -> Optional.empty();
     private volatile Clock clock = Clock.systemUTC();
     private volatile Duration failbackCooldown = DEFAULT_FAILBACK_COOLDOWN;
 
@@ -113,6 +114,11 @@ public final class ModelClientProvider implements ModelClient {
         return this;
     }
 
+    public ModelClientProvider withProfileResolver(Function<String, Optional<ModelSettings.Snapshot>> resolver) {
+        this.profileResolver = resolver == null ? ignored -> Optional.empty() : resolver;
+        return this;
+    }
+
     ModelClientProvider withFailbackPolicy(Clock clock, Duration cooldown) {
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
         this.failbackCooldown = Objects.requireNonNull(cooldown, "cooldown must not be null");
@@ -128,19 +134,30 @@ public final class ModelClientProvider implements ModelClient {
         return new RunFailoverClient(this::snapshot);
     }
 
-    /** 为子代理指定模型创建具备同样故障转移兜底能力的运行级客户端。 */
-    public ModelClient forRunModel(String model) {
-        ModelClient resolved = clientFor(model);
+    /**
+     * 按预设 ID/名称或当前端点模型名解析运行级客户端：若命中跨端点/跨供应商模型预设，
+     * 直接用该预设的 endpoint + apiKey + model 构建客户端；否则在当前端点切换模型名。
+     */
+    public ModelClient forRunModel(String modelOrProfile) {
+        ModelClient resolved = clientFor(modelOrProfile);
         return new RunFailoverClient(() -> resolved);
     }
 
-    /** 用当前端点和密钥换一个模型名。名字为空时仍用主模型；切换其他模型时不误拷主模型的显式窗口覆盖。 */
-    public ModelClient clientFor(String model) {
-        ModelSettings.Snapshot current = settings.snapshot();
-        if (model == null || model.isBlank() || model.equals(current.model())) {
+    /** 优先解析跨供应商模型预设（按 ID 或名称），未命中时回落为当前端点下切换模型名。 */
+    public ModelClient clientFor(String modelOrProfile) {
+        if (modelOrProfile == null || modelOrProfile.isBlank()) {
             return client();
         }
-        return factory.apply(current.withChildModel(model.strip()));
+        String key = modelOrProfile.strip();
+        Optional<ModelSettings.Snapshot> profileSnap = profileResolver.apply(key);
+        if (profileSnap.isPresent()) {
+            return factory.apply(profileSnap.get());
+        }
+        ModelSettings.Snapshot current = settings.snapshot();
+        if (key.equals(current.model())) {
+            return client();
+        }
+        return factory.apply(current.withChildModel(key));
     }
 
     static boolean isFailoverEligible(Throwable failure) {

@@ -471,10 +471,10 @@ function ModelSettings() {
             <TextInput id="settings-model-browser" label="浏览器子代理模型（推荐轻快模型）" size="lg" width="100%" value={browserModel} onChange={setBrowserModel}
               isDisabled={saving} hasSpellCheck={false} autoComplete="off" placeholder="留空沿用子代理模型或主模型（如 gemini-2.5-flash / gpt-4.1-mini）" />
           </div>
-          <TextInput id="settings-model-planning" label="规划模型（强推理）" size="lg" width="100%" value={planningModel} onChange={setPlanningModel}
-            isDisabled={saving} hasSpellCheck={false} autoComplete="off" placeholder="留空用主模型；规划与卡住回退时启用" />
-          <TextInput id="settings-model-execution" label="执行模型（轻快）" size="lg" width="100%" value={executionModel} onChange={setExecutionModel}
-            isDisabled={saving} hasSpellCheck={false} autoComplete="off" placeholder="留空用主模型；计划落定后自动切换" />
+          <TextInput id="settings-model-planning" label="规划模型（强推理，支持预设名/ID）" size="lg" width="100%" value={planningModel} onChange={setPlanningModel}
+            isDisabled={saving} hasSpellCheck={false} autoComplete="off" placeholder="留空用主模型；支持模型名或跨供应商预设名/ID" />
+          <TextInput id="settings-model-execution" label="执行模型（轻快，支持预设名/ID）" size="lg" width="100%" value={executionModel} onChange={setExecutionModel}
+            isDisabled={saving} hasSpellCheck={false} autoComplete="off" placeholder="留空用主模型；计划落定后自动切换，支持跨供应商预设" />
           <div className="settings-field-wide">
             <TextInput id="settings-model-endpoint" label="API 端点" size="lg" width="100%" value={endpoint} onChange={setEndpoint}
               isDisabled={saving} inputMode="url" hasSpellCheck={false} autoComplete="off" />

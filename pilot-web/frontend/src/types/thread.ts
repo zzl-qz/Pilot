@@ -99,6 +99,8 @@ export interface PendingApproval {
   requestedAt?: string | number | null;
   expiresAt?: string | number | null;
   structuredArgs?: Record<string, unknown> | null;
+  safetyTier?: string | null;
+  reversibilityNote?: string | null;
 }
 export interface PendingQuestion {
   callId: string;
@@ -109,6 +111,43 @@ export interface PendingQuestion {
   answered?: string;
   requestedAt?: string | number | null;
   expiresAt?: string | number | null;
+  recommendedIndex?: number | null;
+  rationales?: string[];
+  multiSelect?: boolean;
+  stepHint?: string;
+}
+interface PipelineLiveStep {
+  stepIndex: number;
+  stepName: string;
+  stepType: string;
+  stepStatus: string;
+  attempt: number;
+  durationMs: number;
+  summary: string;
+  waitingApprovalCallId?: string;
+}
+interface PipelineLiveState {
+  pipelineId: string;
+  pipelineName: string;
+  status: string;
+  totalSteps: number;
+  steps: Record<number, PipelineLiveStep>;
+  updatedAt: number;
+}
+export interface HypothesisEntry {
+  hypothesisId: string;
+  title: string;
+  status: string;
+  falsificationCriteria: string;
+  evidence: string;
+  round: number;
+}
+interface ModelPhaseState {
+  fromPhase: string;
+  toPhase: string;
+  model: string;
+  reason: string;
+  at: number;
 }
 export interface Notice { text: string; at: number; actionLabel?: string }
 export interface ModelRetryInfo {
@@ -149,4 +188,7 @@ export interface ReducerState {
   streamCard?: string | null;
   timeline: TimelineItem[];
   runChangesFetch?: string | null;
+  pipelineLive?: PipelineLiveState | null;
+  modelPhase?: ModelPhaseState | null;
+  hypotheses?: Record<string, HypothesisEntry>;
 }

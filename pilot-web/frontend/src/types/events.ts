@@ -3,13 +3,16 @@ import type { MessageAttachment } from './runtime.js';
 
 /** 与 EventType 的线上名称、SessionEvent 的 record 载荷一一对应；额外字段兼容旧记录。 */
 export interface EventPayloads {
-  'approval.required': S.ApprovalRequired & { agentId?: string };
+  'approval.required': S.ApprovalRequired & { agentId?: string | null; safetyTier?: string | null; reversibilityNote?: string | null };
   'approval.resolved': S.ApprovalResolved & { reason?: string | null };
   'assistant.block': S.AssistantBlockEvent;
   'assistant.block.preview': S.AssistantBlockPreview;
   'context.compacted': S.ContextCompacted;
   'execution.updated': S.ExecutionUpdated;
+  'hypothesis.updated': S.HypothesisUpdated;
+  'model.phase': S.ModelPhaseChanged;
   'model.request': S.ModelRequestCompleted;
+  'pipeline.updated': S.PipelineUpdated;
   'plan.updated': S.PlanUpdated;
   'run.cancelled': S.RunCancelled;
   'run.completed': S.RunCompleted;

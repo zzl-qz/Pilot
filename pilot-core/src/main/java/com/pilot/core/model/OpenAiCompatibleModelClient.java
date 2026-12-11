@@ -219,8 +219,10 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         if (sendOutputLimit()) {
             body.put(outputParameter, capacity.outputTokens());
         }
-        if (!reasoningParametersDisabled && !reasoningEffort.isBlank()) {
-            body.put("reasoning_effort", reasoningEffort);
+        String effectiveEffort = ModelRequestScope.resolveOpenAiEffort(ModelRequestScope.current().reasoningEffort(),
+            reasoningEffort, VALID_EFFORTS);
+        if (!reasoningParametersDisabled && !effectiveEffort.isBlank()) {
+            body.put("reasoning_effort", effectiveEffort);
         }
         body.put("messages", items);
         if (streaming) {

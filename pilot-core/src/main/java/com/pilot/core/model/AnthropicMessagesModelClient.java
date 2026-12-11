@@ -298,7 +298,7 @@ public final class AnthropicMessagesModelClient implements ModelClient {
     }
 
     private void applyThinkingConfig(Map<String, Object> body, int maxTokens, boolean toolsDisabled) {
-        ThinkingConfig cfg = thinkingConfig;
+        ThinkingConfig cfg = resolveEffectiveThinking();
         if (thinkingParametersDisabled || cfg == null || !cfg.active()) {
             return;
         }
@@ -313,6 +313,22 @@ public final class AnthropicMessagesModelClient implements ModelClient {
                 body.put("output_config", Map.of("effort", cfg.effort()));
             }
         }
+    }
+
+    private ThinkingConfig resolveEffectiveThinking() {
+        String scoped = com.pilot.core.model.diagnostics.ModelRequestScope.current().reasoningEffort();
+        if (scoped == null || scoped.isBlank()) {
+            return thinkingConfig;
+        }
+        String normalized = scoped.strip().toLowerCase(Locale.ROOT);
+        if ("off".equals(normalized) || "none".equals(normalized)) {
+            return ThinkingConfig.OFF;
+        }
+        String mapped = "xhigh".equals(normalized) ? "max" : normalized;
+        if (VALID_EFFORTS.contains(mapped)) {
+            return ThinkingConfig.adaptive(mapped);
+        }
+        return thinkingConfig;
     }
 
     private List<Map<String, Object>> encodeConversation(List<Message> messages, List<String> tailGuidance,

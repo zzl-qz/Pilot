@@ -54,15 +54,38 @@ public interface RunStarter extends WorkspaceLockPort {
 
     /** 启动选项参数对象，避免长参数列表继续膨胀。 */
     record StartOptions(List<Attachment> attachments, List<Integer> imagePositions,
-        TaskControlService.Requirements task, String skill, String mode, boolean collaborative) {
+        TaskControlService.Requirements task, String skill, String mode, boolean collaborative, String reasoningEffort,
+        String modelProfileId, boolean boost) {
         public StartOptions {
             attachments = Copies.list(attachments);
             imagePositions = Copies.list(imagePositions);
+            reasoningEffort = reasoningEffort == null || reasoningEffort.isBlank() ? null : reasoningEffort.strip();
+            modelProfileId = modelProfileId == null || modelProfileId.isBlank() ? null : modelProfileId.strip();
         }
 
         public StartOptions(List<Attachment> attachments, List<Integer> imagePositions,
             TaskControlService.Requirements task, String skill, String mode) {
-            this(attachments, imagePositions, task, skill, mode, false);
+            this(attachments, imagePositions, task, skill, mode, false, null, null, false);
+        }
+
+        public StartOptions(List<Attachment> attachments, List<Integer> imagePositions,
+            TaskControlService.Requirements task, String skill, String mode, boolean collaborative) {
+            this(attachments, imagePositions, task, skill, mode, collaborative, null, null, false);
+        }
+
+        public StartOptions withReasoningEffort(String effort) {
+            return new StartOptions(attachments, imagePositions, task, skill, mode, collaborative, effort,
+                modelProfileId, boost);
+        }
+
+        public StartOptions withModelProfileId(String profileId) {
+            return new StartOptions(attachments, imagePositions, task, skill, mode, collaborative, reasoningEffort,
+                profileId, boost);
+        }
+
+        public StartOptions withBoost(boolean enabled) {
+            return new StartOptions(attachments, imagePositions, task, skill, mode, collaborative, reasoningEffort,
+                modelProfileId, enabled);
         }
     }
 

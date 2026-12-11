@@ -155,6 +155,10 @@ export interface GlobalPendingQuestion {
   options: string[];
   requestedAt: string;
   expiresAt?: string | null;
+  recommendedIndex?: number | null;
+  rationales?: string[];
+  multiSelect?: boolean;
+  stepHint?: string;
 }
 export interface PendingInteractionsSnapshot {
   approvals: GlobalPendingApproval[];
@@ -188,6 +192,9 @@ export interface InputMessage {
   skill?: string;
   mode?: ExecutionMode;
   conflictPolicy?: ConflictPolicy;
+  reasoningEffort?: string;
+  modelProfileId?: string;
+  boost?: boolean;
 }
 export interface SubmissionResult {
   state: 'accepted' | 'rejected' | 'unknown';

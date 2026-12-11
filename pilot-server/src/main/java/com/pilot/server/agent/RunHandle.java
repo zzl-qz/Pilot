@@ -28,6 +28,12 @@ final class RunHandle {
     final String journalGroupId;
     /** 续跑前检查点的更新时间，用于 ReadGuard 安全预热（仅登记未变文件）。 */
     final Instant previousCheckpointAt;
+    /** 本轮按次覆盖的推理力度（low/medium/high/max），为空时沿用全局设置。 */
+    final String reasoningEffort;
+    /** 本轮按次指定的模型预设 ID 或模型名（供定时任务/单轮覆写），为空时沿用全局设置。 */
+    final String modelProfileId;
+    /** 本轮是否显式激活 /boost 多假设深推理模式。 */
+    final boolean boostMode;
     volatile boolean accepting = true;
     volatile boolean paused;
     volatile boolean sawRetryOrWakeup;
@@ -43,13 +49,28 @@ final class RunHandle {
     volatile Future<?> future;
     volatile Thread workerThread;
 
+    record ExecutionTuning(String reasoningEffort, String modelProfileId, boolean boostMode) {
+        static final ExecutionTuning DEFAULT = new ExecutionTuning(null, null, false);
+    }
+
     RunHandle(String sessionId, String skill, boolean planMode, boolean collaborative, String journalGroupId,
         Instant previousCheckpointAt) {
+        this(sessionId, skill, planMode, collaborative, journalGroupId, previousCheckpointAt, ExecutionTuning.DEFAULT);
+    }
+
+    RunHandle(String sessionId, String skill, boolean planMode, boolean collaborative, String journalGroupId,
+        Instant previousCheckpointAt, ExecutionTuning tuning) {
+        ExecutionTuning effective = tuning == null ? ExecutionTuning.DEFAULT : tuning;
         this.sessionId = sessionId;
         this.skill = skill == null || skill.isBlank() ? null : skill.strip();
         this.planMode = planMode;
         this.collaborative = collaborative;
         this.journalGroupId = journalGroupId;
         this.previousCheckpointAt = previousCheckpointAt;
+        this.reasoningEffort = effective.reasoningEffort() == null || effective.reasoningEffort().isBlank() ? null
+            : effective.reasoningEffort().strip();
+        this.modelProfileId = effective.modelProfileId() == null || effective.modelProfileId().isBlank() ? null
+            : effective.modelProfileId().strip();
+        this.boostMode = effective.boostMode();
     }
 }

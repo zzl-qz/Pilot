@@ -78,6 +78,60 @@ export function createInputActions({ set, get }: StoreContext): StoreSlice<'regi
         get().showNotice('已切换至只读规划模式，可继续描述要规划的任务');
         return true;
       }
+      if (slashCall?.command === '/effort' && !hasAttachments) {
+        const tokens = (slashCall.args || '').trim().split(/\s+/).filter(Boolean);
+        const level = (tokens[0] || '').toLowerCase();
+        const validLevels = new Set(['off', 'low', 'medium', 'high', 'max', 'default', 'auto']);
+        if (tokens.length === 1 && validLevels.has(level)) {
+          const nextEffort = level === 'default' || level === 'auto' ? '' : level;
+          get().setUi({ reasoningEffort: nextEffort });
+          get().showNotice(nextEffort ? `已设置本轮推理力度：${nextEffort}` : '已恢复默认推理力度');
+          return true;
+        }
+      }
+      if (slashCall?.command === '/btw' && !hasAttachments) {
+        if (!slashCall.args) {
+          void get().createSideChat();
+          get().showNotice('已打开旁路只读问答，不会打断当前主任务');
+          return true;
+        }
+        const activeSessionId = get().sessionId;
+        if (activeSessionId) {
+          try {
+            const resp = await fetch(`/api/sessions/${encodeURIComponent(activeSessionId)}/btw`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ content: slashCall.args, reasoningEffort: get().ui.reasoningEffort || undefined })
+            });
+            if (!resp.ok) {
+              const errData = await resp.json().catch(() => ({}));
+              throw new Error(errData?.message || `HTTP ${resp.status}`);
+            }
+            const data = await resp.json() as { sideSessionId?: string };
+            if (data.sideSessionId) {
+              set((draft) => {
+                if (!draft.sideChats.items.some((item) => item.id === data.sideSessionId)) {
+                  draft.sideChats.items.push({
+                    id: data.sideSessionId!,
+                    parentId: activeSessionId,
+                    title: '旁路追问',
+                    workspace: draft.workspace || null,
+                    projectId: draft.currentProjectId || null
+                  });
+                }
+                draft.sideChats.activeId = data.sideSessionId!;
+                draft.ui.inspectorOpen = true;
+                draft.ui.inspectorTab = 'chat';
+              });
+              get().showNotice('已在旁路只读通道开始回答，不影响当前主任务');
+              return true;
+            }
+          } catch (error) {
+            get().showNotice('旁路追问失败：' + humanizeError(error).message);
+            return false;
+          }
+        }
+      }
 
       if (!get().modelReady()) return false;
       const ownerEpoch = get().sessionEpoch;
@@ -120,13 +174,23 @@ export function createInputActions({ set, get }: StoreContext): StoreSlice<'regi
         payloadContent = slashCall.args;
       } else if (slashCall?.command === '/schedule' && slashCall.args) {
         payloadContent = `请帮我创建或规划以下定时任务，并在确认时间表达式、工作区与执行要求后完成配置：${slashCall.args}`;
-      } else if (slashCall?.command === '/goal' || slashCall?.command === '/browser') {
+      } else if (slashCall?.command === '/grill-me') {
+        mode = options?.mode ?? 'plan';
+        payloadContent = text;
+      } else if (slashCall?.command === '/goal' || slashCall?.command === '/browser' || slashCall?.command === '/boost') {
         mode = options?.mode ?? 'act';
         payloadContent = text;
       } else {
         payloadContent = text;
       }
       const body: InputMessage = { content: payloadContent, attachments: attachments || [], imagePositions: imagePositions || [], mode };
+      const uiEffort = get().ui.reasoningEffort;
+      if (uiEffort) {
+        body.reasoningEffort = uiEffort;
+      }
+      if (slashCall?.command === '/boost') {
+        body.boost = true;
+      }
       if (skillCall) {
         body.skill = skillCall.skill;
       }

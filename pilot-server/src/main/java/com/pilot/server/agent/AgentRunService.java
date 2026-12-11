@@ -56,7 +56,6 @@ import com.pilot.core.model.RequestReport;
 import com.pilot.core.model.ToolDefinition;
 import com.pilot.core.permission.PermissionGate;
 import com.pilot.core.permission.PermissionMode;
-import com.pilot.core.permission.PolicyPermissionGate;
 import com.pilot.core.plan.PlanItem;
 import com.pilot.core.plan.PlanSink;
 import com.pilot.core.quality.IndependentCodeReviewer;
@@ -297,14 +296,15 @@ public class AgentRunService implements RunStarter {
         start(sessionId, runId, input, new StartOptions(attachments, imagePositions, task, skill, null));
     }
 
-    /** 带显式执行模式（plan / act，缺省按 act）的完整启动入口。 */
+    /** 带显式执行模式（plan / act，缺省按 act）、按轮推理力度、模型预设与 /boost 的完整启动入口。 */
     @Override
     public void start(String sessionId, String runId, String input, StartOptions options) {
         StartOptions opts = options == null ? new StartOptions(List.of(), List.of(), null, null, null, false) : options;
         preparation.resetNegotiationForSession(sessionId);
         launch(sessionId, runId, input, opts.attachments(), opts.imagePositions(), opts.task(),
             LaunchOptions.begin().skill(opts.skill() == null || opts.skill().isBlank() ? null : opts.skill().strip())
-                .planMode("plan".equalsIgnoreCase(opts.mode())).collaborative(opts.collaborative()));
+                .planMode("plan".equalsIgnoreCase(opts.mode())).collaborative(opts.collaborative())
+                .reasoningEffort(opts.reasoningEffort()).modelProfileId(opts.modelProfileId()).boost(opts.boost()));
     }
 
     @Override
@@ -676,38 +676,57 @@ public class AgentRunService implements RunStarter {
 
     /** 一次启动的模式位；用静态工厂表达常见组合，避免多层重载。 */
     record LaunchOptions(boolean continuation, boolean regenerate, String skill, boolean planMode,
-        boolean collaborative, String journalGroupId, java.time.Instant previousCheckpointAt) {
+        boolean collaborative, String journalGroupId, java.time.Instant previousCheckpointAt, String reasoningEffort,
+        String modelProfileId, boolean boost) {
         static LaunchOptions begin() {
-            return new LaunchOptions(false, false, null, false, false, null, null);
+            return new LaunchOptions(false, false, null, false, false, null, null, null, null, false);
         }
 
         static LaunchOptions resume(String skill, boolean planMode, String journalGroupId,
             java.time.Instant previousCheckpointAt) {
-            return new LaunchOptions(true, false, skill, planMode, false, journalGroupId, previousCheckpointAt);
+            return new LaunchOptions(true, false, skill, planMode, false, journalGroupId, previousCheckpointAt, null,
+                null, false);
         }
 
         static LaunchOptions continuation(RunHandle handle) {
             return new LaunchOptions(true, false, handle.skill, handle.planMode, handle.collaborative,
-                handle.journalGroupId, java.time.Instant.now());
+                handle.journalGroupId, java.time.Instant.now(), handle.reasoningEffort, handle.modelProfileId,
+                handle.boostMode);
         }
 
         LaunchOptions skill(String value) {
             return new LaunchOptions(continuation, regenerate, value, planMode, collaborative, journalGroupId,
-                previousCheckpointAt);
+                previousCheckpointAt, reasoningEffort, modelProfileId, boost);
         }
 
         LaunchOptions planMode(boolean value) {
             return new LaunchOptions(continuation, regenerate, skill, value, collaborative, journalGroupId,
-                previousCheckpointAt);
+                previousCheckpointAt, reasoningEffort, modelProfileId, boost);
         }
 
         LaunchOptions collaborative(boolean value) {
             return new LaunchOptions(continuation, regenerate, skill, planMode, value, journalGroupId,
-                previousCheckpointAt);
+                previousCheckpointAt, reasoningEffort, modelProfileId, boost);
+        }
+
+        LaunchOptions reasoningEffort(String value) {
+            return new LaunchOptions(continuation, regenerate, skill, planMode, collaborative, journalGroupId,
+                previousCheckpointAt, value, modelProfileId, boost);
+        }
+
+        LaunchOptions modelProfileId(String value) {
+            return new LaunchOptions(continuation, regenerate, skill, planMode, collaborative, journalGroupId,
+                previousCheckpointAt, reasoningEffort, value, boost);
+        }
+
+        LaunchOptions boost(boolean value) {
+            return new LaunchOptions(continuation, regenerate, skill, planMode, collaborative, journalGroupId,
+                previousCheckpointAt, reasoningEffort, modelProfileId, value);
         }
 
         LaunchOptions regeneration() {
-            return new LaunchOptions(false, true, skill, planMode, collaborative, journalGroupId, previousCheckpointAt);
+            return new LaunchOptions(false, true, skill, planMode, collaborative, journalGroupId, previousCheckpointAt,
+                reasoningEffort, modelProfileId, boost);
         }
     }
 
@@ -716,15 +735,19 @@ public class AgentRunService implements RunStarter {
         boolean continuation = options.continuation();
         boolean regenerate = options.regenerate();
         String skill = options.skill();
-        boolean planMode = options.planMode()
+        boolean sideSession = sessions.find(sessionId).map(Session::isSide).orElse(false);
+        boolean grillActive = !continuation && com.pilot.server.run.GrillMode.parse(input, skill).active();
+        boolean planMode = options.planMode() || sideSession || grillActive
             || (!continuation && PlanSlashMode.parse(input).active() && !ReviewMode.parse(input).active());
         boolean collaborative = options.collaborative();
         String journalGroupId = options.journalGroupId();
+        boolean boostMode = options.boost() || (!continuation && com.pilot.server.run.BoostMode.parse(input).active());
         sessionQueue.withLock(sessionId, () -> {
             String effectiveJournalGroup =
                 journalGroupId == null || journalGroupId.isBlank() ? runId : journalGroupId.strip();
             RunHandle handle = new RunHandle(sessionId, skill, planMode, collaborative, effectiveJournalGroup,
-                options.previousCheckpointAt());
+                options.previousCheckpointAt(),
+                new RunHandle.ExecutionTuning(options.reasoningEffort(), options.modelProfileId(), boostMode));
             handle.continuation = continuation;
             runs.put(runId, handle);
             boolean leaseClaimed = false;
@@ -1379,15 +1402,13 @@ public class AgentRunService implements RunStarter {
             if (unattended && !effectivePlanMode) {
                 extensions.registerWakeTool(sessionId, tools);
             }
-        }, handle.planMode);
+        }, handle.planMode, handle.boostMode);
         resolvedWorkspaceRef.set(prepared.resolvedWorkspace());
         workspaceValidatorRef.set(prepared.workspaceValidator());
         Path resolvedWorkspace = toolFactory.resolve(prepared.workspace());
-        PermissionGate baseGate = prepared.planMode() ? new PolicyPermissionGate(PermissionMode.READ_ONLY)
-            : unattended && executionTask.automation().fullAccess() ? new PolicyPermissionGate(PermissionMode.AUTO)
-                : permissionGate;
-        // 无论规划模式还是无人值守 fullAccess，显式用户/工作区 deny 与 ask 规则均持续生效，且保留并行只读预检能力。
-        PermissionGate sessionGate = preparation.withWorkspaceRules(baseGate, resolvedWorkspace);
+        boolean unattendedFullAccess = unattended && executionTask.automation().fullAccess();
+        PermissionGate sessionGate = preparation.sessionPermissionGate(sessionId, prepared.planMode(),
+            unattendedFullAccess, permissionGate, resolvedWorkspace);
         List<Message> activatedHistory = continuation ? history
             : preparation.activateSkill(repositoryContext.withRepositoryBrief(history, prepared.workspace(), sessionId),
                 prepared.workspace(), handle.skill);
@@ -1424,8 +1445,16 @@ public class AgentRunService implements RunStarter {
                 publish(sessionId, runId, runUsage.request(report));
             }
         };
-        ModelClient measuredMain =
-            preparation.meteredMainClient(prepared, modelClient, sessionId, runId, reports, modelSettings);
+        ModelClient measuredMain = preparation.meteredMainClient(prepared, modelClient, sessionId, runId, reports,
+            new AgentRunPreparation.MainModelRouting(modelSettings, handle.modelProfileId,
+                phaseEvent -> publish(sessionId, runId, phaseEvent)));
+        if (prepared.boostMode()
+            && prepared.tools().find(com.pilot.core.message.ToolNames.RECORD_HYPOTHESIS).isEmpty()) {
+            prepared.tools()
+                .register(new com.pilot.core.tool.agent.RecordHypothesisTool(
+                    entry -> sink.accept(new com.pilot.core.event.HypothesisUpdated(entry.hypothesisId(), entry.title(),
+                        entry.status(), entry.falsificationCriteria(), entry.evidence(), entry.round()))));
+        }
         ModelClient runChildBase = modelClient instanceof com.pilot.server.model.ModelClientProvider provider
             ? provider.forRun() : modelClient;
         ModelClient measuredChild =
@@ -1491,8 +1520,9 @@ public class AgentRunService implements RunStarter {
         AgentLoop loop = new AgentLoop(executionClient, tools, sessionGate, sessionApprovals, config,
             () -> handle.cancelled.get() || runStates != null && runStates.leaseLost(runId), () -> null, traceRecorder)
             .withReadOnlySession(prepared.planMode() || review.active()
-                || preparation.effectivePermissionMode() == PermissionMode.READ_ONLY)
-            .withSelfReview(properties.selfReviewEnabledValue()).withPendingMessages(() -> pollSteering(sessionId))
+                || preparation.effectivePermissionMode(sessionId) == PermissionMode.READ_ONLY)
+            .withBoostMode(prepared.boostMode()).withSelfReview(properties.selfReviewEnabledValue())
+            .withPendingMessages(() -> pollSteering(sessionId))
             .withObservationMessages(() -> pollObservation(sessionId))
             .withBlockAssembler(new com.pilot.core.block.assembly.AssistantBlockAssembler(runId))
             .withTaskContext(runContext.taskContextSource())
@@ -1556,8 +1586,13 @@ public class AgentRunService implements RunStarter {
                 }
             }
             int turnHistoryStart = runContext.activatedHistory().size();
-            AgentLoop.Result result = continuation ? loop.resume(history, sink, checkpoint, completionGoal)
-                : loop.run(modelInput, attachments, imagePositions, runContext.activatedHistory(), sink, checkpoint);
+            String effectiveEffort =
+                handle.reasoningEffort != null ? handle.reasoningEffort : (prepared.boostMode() ? "high" : null);
+            String finalModelInput = modelInput;
+            AgentLoop.Result result = com.pilot.core.model.diagnostics.ModelRequestScope.withReasoningEffort(
+                effectiveEffort,
+                () -> continuation ? loop.resume(history, sink, checkpoint, completionGoal) : loop.run(finalModelInput,
+                    attachments, imagePositions, runContext.activatedHistory(), sink, checkpoint));
             conversations.save(sessionId, result.conversation());
             runContext.logPreflightTelemetry().accept(result);
             log.info("Agent run {} completed: failureCode={}, messages={}, workspace={}", runId, result.failureCode(),
@@ -1578,7 +1613,8 @@ public class AgentRunService implements RunStarter {
                     }
                 }
                 if (result.failureCode() == null && !review.active() && !prepared.planMode()
-                    && preparation.effectivePermissionMode() != PermissionMode.READ_ONLY && memoryDistiller != null) {
+                    && preparation.effectivePermissionMode(sessionId) != PermissionMode.READ_ONLY
+                    && memoryDistiller != null) {
                     try {
                         String effectiveGoal =
                             (completionGoal != null && !completionGoal.isBlank()) ? completionGoal : input;

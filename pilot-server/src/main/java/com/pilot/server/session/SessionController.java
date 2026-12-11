@@ -7,6 +7,7 @@ import java.time.LocalDate;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
 
 import jakarta.servlet.http.HttpServletRequest;
 
@@ -42,6 +43,7 @@ import com.pilot.kit.util.Checks;
 import com.pilot.server.attachment.AttachmentService;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.git.GitWorktrees;
+import com.pilot.server.run.GrillMode;
 import com.pilot.server.run.RunStarter;
 import com.pilot.server.run.RunSubmissionService;
 import com.pilot.server.run.TaskControlService;
@@ -144,6 +146,39 @@ public class SessionController {
             throw e;
         }
         return SessionResponse.of(side, 0);
+    }
+
+    /**
+     * 旁路只读追问（对齐 Antigravity `/btw`）：不占用主轮、不改文件、不撞工作区写锁，
+     * 在主任务运行期间也可并发基于父会话上下文回答支线问题。
+     */
+    @PostMapping("/{id}/btw")
+    public ResponseEntity<BtwResponse> askBtw(@PathVariable String id, @RequestBody BtwRequest request) {
+        Session parent = requireSession(id);
+        Checks.isTrue(!parent.isSide(), () -> new ResponseStatusException(HttpStatus.CONFLICT, "侧边对话里不能再开旁路追问，请回到主对话"));
+        Checks.isTrue(request != null && request.content() != null && !request.content().isBlank(),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "content must not be blank"));
+        requireContentWithinLimit(request.content());
+        String cleanQuestion = request.content().strip();
+        String effort = normalizeReasoningEffort(request.reasoningEffort());
+        Session side = sessions.createSession("旁路追问", parent.workspace(), parent.projectId(), false, parent.id());
+        try {
+            conversations.save(side.id(), conversations.load(parent.id()));
+            String runId = runStarter.claimRun(side.id(), "plan")
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT, "旁路追问启动失败，请重试"));
+            RunSubmissionService.start(sessions, runStarter, side.id(), runId, cleanQuestion,
+                new RunStarter.StartOptions(List.of(), List.of(), null, null, "plan", false, effort, null, false));
+            return ResponseEntity.ok(new BtwResponse(side.id(), runId));
+        } catch (RuntimeException e) {
+            cleanup.delete(side.id());
+            throw e;
+        }
+    }
+
+    public record BtwRequest(String content, String reasoningEffort) {
+    }
+
+    public record BtwResponse(String sideSessionId, String runId) {
     }
 
     /** 归档 / 取消归档：归档的对话不进主列表，但历史与事件都保留。 */
@@ -543,6 +578,16 @@ public class SessionController {
         requireContentWithinLimit(request.content());
         String skill = request.skill() == null || request.skill().isBlank() ? null : request.skill().strip();
         String mode = normalizeMode(request.mode());
+        String reasoningEffort = normalizeReasoningEffort(request.reasoningEffort());
+        String modelProfileId = request.modelProfileId() == null || request.modelProfileId().isBlank() ? null
+            : request.modelProfileId().strip();
+        boolean boost = Boolean.TRUE.equals(request.boost());
+        String rawContent = request.content();
+        EffortCommand parsedEffort = parseEffortPrefix(rawContent);
+        if (parsedEffort != null) {
+            reasoningEffort = parsedEffort.effort();
+            rawContent = parsedEffort.remainingContent();
+        }
         if (skill != null) {
             // 激活是启动期行为，排队消息无法携带；错误信息直接给出可行动的原因
             var catalog = skills.catalogFor(session.workspace());
@@ -558,13 +603,13 @@ public class SessionController {
                 request.task().acceptance().stream().map(TaskControlService.Acceptance::text).toList());
         AttachmentService.Prepared prepared;
         try {
-            prepared = attachments.prepare(id, request.content(), request.attachments(), request.imagePositions(),
+            prepared = attachments.prepare(id, rawContent, request.attachments(), request.imagePositions(),
                 httpRequest.getHeader("X-Pilot-Device-Id") != null);
         } catch (IllegalArgumentException e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
         }
         String conflictPolicy = normalizeConflictPolicy(request.conflictPolicy());
-        if ("plan".equals(conflictPolicy)) {
+        if ("plan".equals(conflictPolicy) || session.isSide() || GrillMode.parse(prepared.content(), skill).active()) {
             mode = "plan";
         }
         if (activeRun != null) {
@@ -588,8 +633,9 @@ public class SessionController {
             }
             throw new ResponseStatusException(HttpStatus.CONFLICT, "该会话仍有运行在进行");
         }
-        RunSubmissionService.start(sessions, runStarter, id, runId, prepared.content(), new RunStarter.StartOptions(
-            prepared.attachments(), prepared.imagePositions(), request.task(), skill, mode));
+        RunSubmissionService.start(sessions, runStarter, id, runId, prepared.content(),
+            new RunStarter.StartOptions(prepared.attachments(), prepared.imagePositions(), request.task(), skill, mode,
+                false, reasoningEffort, modelProfileId, boost));
         return ResponseEntity.ok().body(new MessageResponse(id, runId));
     }
 
@@ -721,22 +767,61 @@ public class SessionController {
     public record CompactRequest(String focus) {
     }
 
+    private record EffortCommand(String effort, String remainingContent) {
+    }
+
+    private static EffortCommand parseEffortPrefix(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String trimmed = raw.strip();
+        if (!trimmed.toLowerCase(Locale.ROOT).startsWith("/effort ")) {
+            return null;
+        }
+        String after = trimmed.substring("/effort ".length()).strip();
+        int space = after.indexOf(' ');
+        String levelToken = space < 0 ? after : after.substring(0, space);
+        String normalized = normalizeReasoningEffort(levelToken);
+        if (normalized == null) {
+            return null;
+        }
+        String rest = space < 0 ? "" : after.substring(space + 1).strip();
+        return new EffortCommand(normalized, rest.isBlank() ? trimmed : rest);
+    }
+
+    private static String normalizeReasoningEffort(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String normalized = raw.strip().toLowerCase(Locale.ROOT);
+        if (Set.of("off", "none", "minimal", "low", "medium", "high", "max", "xhigh").contains(normalized)) {
+            return normalized;
+        }
+        return null;
+    }
+
     public record MessageRequest(String content, List<AttachmentService.Inbound> attachments,
         TaskControlService.Requirements task, String skill, List<Integer> imagePositions, String mode,
-        String conflictPolicy) {
+        String conflictPolicy, String reasoningEffort, String modelProfileId, Boolean boost) {
         public MessageRequest(String content, List<AttachmentService.Inbound> attachments,
             TaskControlService.Requirements task) {
-            this(content, attachments, task, null, List.of(), null, null);
+            this(content, attachments, task, null, List.of(), null, null, null, null, null);
         }
 
         public MessageRequest(String content, List<AttachmentService.Inbound> attachments,
             TaskControlService.Requirements task, String skill, List<Integer> imagePositions) {
-            this(content, attachments, task, skill, imagePositions, null, null);
+            this(content, attachments, task, skill, imagePositions, null, null, null, null, null);
         }
 
         public MessageRequest(String content, List<AttachmentService.Inbound> attachments,
             TaskControlService.Requirements task, String skill, List<Integer> imagePositions, String mode) {
-            this(content, attachments, task, skill, imagePositions, mode, null);
+            this(content, attachments, task, skill, imagePositions, mode, null, null, null, null);
+        }
+
+        public MessageRequest(String content, List<AttachmentService.Inbound> attachments,
+            TaskControlService.Requirements task, String skill, List<Integer> imagePositions, String mode,
+            String conflictPolicy) {
+            this(content, attachments, task, skill, imagePositions, mode, conflictPolicy, null, null, null);
         }
     }
 

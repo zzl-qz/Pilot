@@ -130,6 +130,46 @@ export const QUICK_COMMANDS: BuiltinCommand[] = [
     hint: '解释文件、模块或调用链',
     aliases: ['explain'],
     prompt: (args) => `解释当前工作区中的代码${args ? `，重点说明：${args}` : ''}，涵盖核心逻辑、调用链和潜在风险。`
+  },
+  {
+    name: '/btw',
+    kind: 'mode',
+    keepPrefix: true,
+    label: '旁路追问',
+    hint: '不打断主任务、不改文件，后台只读快答支线问题',
+    argumentHint: '<支线问题>',
+    aliases: ['btw', '旁路', '支线'],
+    prompt: (args) => `/btw${args ? ` ${args}` : ''}`
+  },
+  {
+    name: '/effort',
+    kind: 'mode',
+    keepPrefix: true,
+    label: '推理力度',
+    hint: '临时覆盖本轮模型推理力度（low / medium / high / max）',
+    argumentHint: 'low|medium|high|max [任务]',
+    aliases: ['effort', '力度', '深度'],
+    prompt: (args) => `/effort${args ? ` ${args}` : ''}`
+  },
+  {
+    name: '/grill-me',
+    kind: 'mode',
+    keepPrefix: true,
+    label: '开工前逐题追问',
+    hint: '强锁只读，每次只问一题并给出推荐项，收敛后再实施',
+    argumentHint: '[待梳理需求或设计方案]',
+    aliases: ['grill', 'grill-me', '逐题', '面试'],
+    prompt: (args) => `/grill-me${args ? ` ${args}` : ''}`
+  },
+  {
+    name: '/boost',
+    kind: 'mode',
+    keepPrefix: true,
+    label: '深度多假设推理',
+    hint: '拉起对照假设验证、多轮对抗审查并记录假设证据账本',
+    argumentHint: '[复杂疑难问题或架构抉择]',
+    aliases: ['boost', '深推理', '假设'],
+    prompt: (args) => `/boost${args ? ` ${args}` : ''}`
   }
 ];
 

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { DropdownMenu } from '@astryxdesign/core/DropdownMenu';
 import { useStore } from '../store.js';
 import { Icon } from './Icon.jsx';
@@ -20,6 +20,8 @@ import { CommandsPanel } from './inspector/CommandsPanel.js';
 import { CapabilitiesPanel } from './inspector/CapabilitiesPanel.js';
 import { BrowserPanel } from './inspector/BrowserPanel.js';
 import { WorkspaceOverviewPanel } from './inspector/WorkspaceOverviewPanel.js';
+import { SubagentConsolePanel } from './inspector/SubagentConsolePanel.js';
+import { PipelineLivePanel } from './inspector/PipelineLivePanel.js';
 import './inspector/inspector.css';
 
 /** 顶部一级页签：右侧工作区单行顶栏，五大高频视图直达。 */
@@ -34,6 +36,8 @@ const TABS = [
 /** 「⋯」里收的低频旁支视图：保持菜单首项为「能力」，与键盘导航契约一致。 */
 const MORE_TABS = [
   { id: 'capabilities', label: '能力', title: '当前生效的工具、技能与 MCP 服务器' },
+  { id: 'agents', label: '子代理操控台', title: '统一查看子代理状态、完整对话、待审批与就地操控' },
+  { id: 'pipelines', label: '流水线直播', title: '查看 YAML 流水线实时阶段进度、卡点与步骤审批' },
   { id: 'activity', label: '活动', title: '事件时间线' },
   { id: 'research', label: '开源参考', title: '已阅读来源、复用决定与许可证说明' },
   { id: 'overview', label: '会话看板', title: '同一工作区里所有会话在做什么；只读汇总，改动仍回各自会话处理' },
@@ -45,8 +49,8 @@ const PRIMARY_TAB_IDS = new Set<string>(TABS.map((item) => item.id));
 /** 面板标题：一级页签与旁支视图统一语义映射。 */
 const PANEL_TITLES: Record<string, string> = {
   changes: '变更', preview: '文件', browser: '浏览器', commands: '命令', products: '成果',
-  capabilities: '能力', activity: '活动', research: '开源参考', overview: '会话看板',
-  files: '交付物工作台', chat: '侧边对话'
+  capabilities: '能力', agents: '子代理操控台', pipelines: '流水线直播', activity: '活动', research: '开源参考',
+  overview: '会话看板', files: '交付物工作台', chat: '侧边对话'
 };
 
 /** 选择器默认值必须稳定，否则每次返回新数组会让 zustand 反复触发重渲染。 */
@@ -220,6 +224,8 @@ export function Inspector() {
             {tab === 'preview' && <PreviewPanel />}
             {tab === 'commands' && <CommandsPanel />}
             {tab === 'capabilities' && <CapabilitiesPanel />}
+            {tab === 'agents' && <SubagentConsolePanel sessionId={sessionId} />}
+            {tab === 'pipelines' && <PipelineLiveInspectorBridge sessionId={sessionId} />}
             {tab === 'overview' && <WorkspaceOverviewPanel />}
             {tab === 'browser' && <BrowserPanel toolsMenuOpen={moreOpen} />}
             {tab === 'products' && <WorkProductsPanel />}
@@ -243,6 +249,8 @@ function RailIcon({ id }: { id: string }) {
   if (id === 'preview') return <svg {...common}><path d="M4 2.6h5l3 3v7.8H4zM9 2.6v3h3M6.2 8h3.6M6.2 10.4h2.4" {...stroke} /></svg>;
   if (id === 'commands') return <svg {...common}><path d="M3.5 5.2 6.2 8 3.5 10.8M7.4 11h5" {...stroke} /></svg>;
   if (id === 'capabilities') return <svg {...common}><circle cx="8" cy="8" r="2" {...stroke} /><path d="M8 2.8v1.6M8 11.6v1.6M2.8 8h1.6M11.6 8h1.6" {...stroke} /></svg>;
+  if (id === 'agents') return <svg {...common}><circle cx="6" cy="5.5" r="2" {...stroke} /><circle cx="11.5" cy="6.5" r="1.5" {...stroke} /><path d="M2.8 12.6c.4-2 1.8-3.1 3.2-3.1s2.8 1.1 3.2 3.1M9.8 12.2c.3-1.3 1.2-2.1 2.2-2.1.7 0 1.4.4 1.8 1.2" {...stroke} /></svg>;
+  if (id === 'pipelines') return <svg {...common}><circle cx="3.5" cy="8" r="1.4" {...stroke} /><circle cx="8" cy="4.5" r="1.4" {...stroke} /><circle cx="12.5" cy="8" r="1.4" {...stroke} /><path d="M4.8 7.2 6.8 5.4M9.2 5.4l2 1.8" {...stroke} /></svg>;
   if (id === 'browser') return <svg {...common}><circle cx="8" cy="8" r="5" {...stroke} /><path d="M3 8h10M8 3c1.6 1.8 1.6 8.2 0 10M8 3c-1.6 1.8-1.6 8.2 0 10" {...stroke} /></svg>;
   if (id === 'overview') return <svg {...common}><rect x="2.5" y="3" width="4.4" height="10" rx="1" {...stroke} /><rect x="9.1" y="3" width="4.4" height="6.5" rx="1" {...stroke} /></svg>;
   if (id === 'files') return <svg {...common}><path d="M2.8 4.4h4l1.3 1.4h5.1v6.8H2.8z" {...stroke} /></svg>;
@@ -266,4 +274,13 @@ function ChangeBadge() {
 function CommandDot() {
   const tasks = useStore((state) => state.commandTasks || NO_TASKS);
   return tasks.some((task) => isCommandActive(task)) ? <span className="tab-dot is-pulse" aria-hidden="true" /> : null;
+}
+
+function PipelineLiveInspectorBridge({ sessionId }: { sessionId: string | null }) {
+  const windowEvents = useStore((state) => state.thread.windowEvents);
+  const pipelineEvents = useMemo(
+    () => windowEvents.filter((event) => event.type === 'pipeline.updated'),
+    [windowEvents]
+  );
+  return <PipelineLivePanel sessionId={sessionId} events={pipelineEvents} />;
 }

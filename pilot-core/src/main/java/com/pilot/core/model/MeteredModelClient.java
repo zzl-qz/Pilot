@@ -156,9 +156,13 @@ public final class MeteredModelClient extends DelegatingModelClient {
                 usage = new ModelUsage(Math.max(composition.totalTokens(), usage.inputTokens()), usage.outputTokens(),
                     usage.reasoningTokens(), false);
             }
+            String effectiveEffort = ModelRequestScope.current().reasoningEffort();
+            String effectivePhase =
+                target instanceof PhaseRoutingModelClient phased ? phased.currentPhase().name() : actualPurpose;
             RequestReport report = new RequestReport(UUID.randomUUID().toString(), actualPurpose, profile.model(),
                 profile.provider(), startedAt, elapsed(started), first.get() < 0 ? null : first.get(), status, usage,
-                composition, profile.pricing().estimate(usage), prefix);
+                composition, profile.pricing().estimate(usage), prefix,
+                effectiveEffort == null || effectiveEffort.isBlank() ? null : effectiveEffort, effectivePhase);
             try {
                 sink.accept(report);
             } catch (RuntimeException failure) {

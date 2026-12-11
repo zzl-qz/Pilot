@@ -35,7 +35,7 @@ class RequestReportCodecTest {
         var pricing = new ModelPricing("USD", BigDecimal.ONE, BigDecimal.ONE, BigDecimal.ONE, BigDecimal.TEN, "test");
         var report = new RequestReport("id", "subagent", "model", "generic", 123, 456, null, "completed", usage,
             new ContextComposition(1000, true, 0, List.of(new ContextComposition.Part("system", "系统提示", 1000))),
-            pricing.estimate(usage), new RequestReport.Prefix("implicit", "digest", 1, "append_only"));
+            pricing.estimate(usage), new RequestReport.Prefix("implicit", "digest", 1, "append_only"), null, null);
         var event = new ModelRequestCompleted(report);
         assertEquals(event, codec.decode("model.request", codec.encode(event)));
         var totals = new RequestTotals();

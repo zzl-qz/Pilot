@@ -48,10 +48,16 @@ public final class PhaseRoutingModelClient implements ModelClient {
     private final AtomicInteger replanTurnsUsed = new AtomicInteger();
     private final AtomicInteger escalationCount = new AtomicInteger();
     private final List<Transition> transitions = new CopyOnWriteArrayList<>();
+    private volatile Consumer<Transition> transitionListener;
 
     public PhaseRoutingModelClient(ModelClient plannerClient, ModelClient executorClient) {
         this.plannerClient = Objects.requireNonNull(plannerClient, "plannerClient must not be null");
         this.executorClient = Objects.requireNonNull(executorClient, "executorClient must not be null");
+    }
+
+    public PhaseRoutingModelClient withTransitionListener(Consumer<Transition> listener) {
+        this.transitionListener = listener;
+        return this;
     }
 
     public Phase currentPhase() {
@@ -148,8 +154,13 @@ public final class PhaseRoutingModelClient implements ModelClient {
     }
 
     private void recordTransition(Phase from, Phase to, String reason) {
-        transitions.add(new Transition(from, to, reason));
+        Transition transition = new Transition(from, to, reason);
+        transitions.add(transition);
         LOGGER.info("模型阶段切换: {} -> {} ({})", from, to, reason);
+        Consumer<Transition> listener = this.transitionListener;
+        if (listener != null) {
+            listener.accept(transition);
+        }
     }
 
     @Override

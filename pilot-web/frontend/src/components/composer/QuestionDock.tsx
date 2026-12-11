@@ -91,14 +91,42 @@ function QuestionCard({
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const customInputRef = useRef<HTMLInputElement>(null);
   const options = item.options || [];
-  const parsedOptions = useMemo(() => options.map((opt) => parseQuestionOption(opt)), [options]);
-  const [selectedIndex, setSelectedIndex] = useState(() => defaultQuestionOptionIndex(options));
+  const rationales = item.rationales || [];
+  const multiSelect = Boolean(item.multiSelect);
+  const parsedOptions = useMemo(() => options.map((opt, idx) => {
+    const parsed = parseQuestionOption(opt);
+    const structuredRec = typeof item.recommendedIndex === 'number' && item.recommendedIndex === idx;
+    return {
+      ...parsed,
+      recommended: structuredRec || parsed.recommended,
+      rationale: rationales[idx] || ''
+    };
+  }), [options, item.recommendedIndex, rationales]);
+  const initialSelected = useMemo(() => {
+    if (typeof item.recommendedIndex === 'number' && item.recommendedIndex >= 0 && item.recommendedIndex < options.length) {
+      return item.recommendedIndex;
+    }
+    return defaultQuestionOptionIndex(options);
+  }, [item.recommendedIndex, options]);
+  const [selectedIndex, setSelectedIndex] = useState(initialSelected);
+  const [checkedIndices, setCheckedIndices] = useState<number[]>(() => (multiSelect ? [initialSelected] : []));
   const selectedIndexRef = useRef(selectedIndex);
   selectedIndexRef.current = selectedIndex;
 
   useEffect(() => {
-    setSelectedIndex(defaultQuestionOptionIndex(options));
-  }, [item.callId, options.length]);
+    setSelectedIndex(initialSelected);
+    setCheckedIndices(multiSelect ? [initialSelected] : []);
+  }, [item.callId, initialSelected, multiSelect]);
+
+  const toggleMultiIndex = useCallback((idx: number) => {
+    setCheckedIndices((prev) => (prev.includes(idx) ? prev.filter((itemIdx) => itemIdx !== idx) : [...prev, idx].sort((a, b) => a - b)));
+  }, []);
+
+  const submitMultiChoice = useCallback(() => {
+    if (!checkedIndices.length) return;
+    const joined = checkedIndices.map((idx) => options[idx]).filter(Boolean).join('；');
+    if (joined) void onSubmit(item.callId, joined);
+  }, [checkedIndices, item.callId, onSubmit, options]);
 
   useEffect(() => {
     if (item.busy) return;
@@ -150,6 +178,16 @@ function QuestionCard({
         <StatusPill tone="info" size="sm" className="question-badge">
           <Icon name="info" /> 需要你的选择
         </StatusPill>
+        {item.stepHint && (
+          <StatusPill tone="neutral" size="sm" className="question-step-pill">
+            {item.stepHint}
+          </StatusPill>
+        )}
+        {multiSelect && (
+          <StatusPill tone="neutral" size="sm" className="question-step-pill">
+            可多选
+          </StatusPill>
+        )}
         <div className="question-meta">
           <DockMetaBadges index={index} total={total} expiresAt={item.expiresAt} now={now} />
         </div>
@@ -158,7 +196,7 @@ function QuestionCard({
       {parsedOptions.length > 0 && (
         <ul className="question-options" aria-label="候选选项">
           {parsedOptions.map((option, optIndex) => {
-            const selected = optIndex === selectedIndex;
+            const selected = multiSelect ? checkedIndices.includes(optIndex) : optIndex === selectedIndex;
             const altAttr = optIndex < 9 ? `Alt+${optIndex + 1}` : undefined;
             const keyTip = optIndex < 9 ? `按 ${optIndex + 1} 勾选并按 Enter 确认，或 ${altShortcut(String(optIndex + 1))} 直选` : undefined;
             return (
@@ -177,17 +215,18 @@ function QuestionCard({
                   title={keyTip}
                   aria-keyshortcuts={altAttr}
                   onFocus={() => setSelectedIndex(optIndex)}
-                  onClick={() => void onSubmit(item.callId, option.raw)}
+                  onClick={() => (multiSelect ? toggleMultiIndex(optIndex) : void onSubmit(item.callId, option.raw))}
                 >
                   <span className="ask-option-index" aria-hidden="true">{optIndex + 1}</span>
                   <span className="ask-option-body">
                     <span className="ask-option-text">{option.label}</span>
                     {option.recommended && <StatusPill tone="info" size="sm" className="ask-option-recommended">推荐</StatusPill>}
+                    {option.rationale && <span className="ask-option-rationale">{option.rationale}</span>}
                   </span>
                   {selected && (
                     <span className="ask-option-confirm-hint" aria-hidden="true">
                       <Icon name="check" />
-                      <span>Enter</span>
+                      <span>{multiSelect ? '已选' : 'Enter'}</span>
                     </span>
                   )}
                 </ActionButton>
@@ -195,6 +234,17 @@ function QuestionCard({
             );
           })}
         </ul>
+      )}
+      {multiSelect && parsedOptions.length > 0 && (
+        <div className="question-multi-actions">
+          <ActionButton
+            size="sm"
+            variant="primary"
+            label={`确认提交已选（${checkedIndices.length} 项）`}
+            disabled={!checkedIndices.length || Boolean(item.busy)}
+            onClick={submitMultiChoice}
+          />
+        </div>
       )}
       <form
         className="question-form"

@@ -26,7 +26,8 @@ public class ModelClientConfiguration {
     @Bean
     ModelClient modelClient(ModelSettings settings, ModelProfileStore profiles, ObjectMapper objectMapper,
         ModelRuntimeSettings runtime, @Qualifier("modelHttpClient") HttpClient httpClient) {
-        return modelClientProvider(settings, objectMapper, runtime, httpClient).withFallback(profiles::fallbackTarget);
+        return modelClientProvider(settings, objectMapper, runtime, httpClient).withFallback(profiles::fallbackTarget)
+            .withProfileResolver(profiles::findSnapshot);
     }
 
     ModelClient modelClient(ModelSettings settings, ObjectMapper objectMapper, ModelRuntimeSettings runtime,

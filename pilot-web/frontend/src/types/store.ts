@@ -99,6 +99,8 @@ export interface UiState {
   navigationTarget?: { sessionId: string; sequence: number; blockId?: string | null; around?: boolean } | null; changeCount?: number;
   /** 执行模式：act 允许修改文件与运行命令，plan 为只读分析/规划模式。 */
   executionMode: ExecutionMode;
+  /** 按轮覆盖的模型推理力度（'' 表示跟随默认，可选 low/medium/high/max/off）。 */
+  reasoningEffort?: string;
   /** 是否始终高亮显示每轮用量与缓存条；默认关闭，悬停或展开时仍可查看。 */
   showTurnStats?: boolean;
   /** 是否显示结果下方的「检查记录」折叠卡；默认隐藏，可在设置的外观里打开。 */

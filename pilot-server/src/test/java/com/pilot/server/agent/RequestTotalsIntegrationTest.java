@@ -44,7 +44,7 @@ class RequestTotalsIntegrationTest {
         totals.request(report("main", "USD"));
         var failed = new RequestReport("failed", "main", "test", "generic", 1, 2, null, "failed",
             new ModelUsage(200, 0, 0, false), new ContextComposition(200, true, 0, List.of()),
-            ModelPricing.Cost.unknown("USD", "failed"), null);
+            ModelPricing.Cost.unknown("USD", "failed"), null, null, null);
         var current = totals.request(failed);
         assertEquals(2, current.modelRequests());
         assertFalse(current.exact());
@@ -60,6 +60,6 @@ class RequestTotalsIntegrationTest {
             usage, new ContextComposition(100, true, 0, List.of()),
             new ModelPricing(currency, BigDecimal.ONE, BigDecimal.ONE, BigDecimal.ONE, BigDecimal.ONE, "test")
                 .estimate(usage),
-            null);
+            null, null, null);
     }
 }

@@ -7,6 +7,7 @@ import { NavigationRail } from './NavigationRail.jsx';
 import { Sidebar } from './Sidebar.jsx';
 import { Thread } from './Thread.jsx';
 import { Composer } from './Composer.jsx';
+import { HypothesisLedgerStrip } from './HypothesisLedgerStrip.js';
 import { SelectionQuote } from './SelectionQuote.jsx';
 import { PetCompanion } from './PetCompanion.js';
 import { ErrorBoundary } from './ErrorBoundary.jsx';
@@ -54,6 +55,11 @@ function readIdeAgentWidth(): number {
     console.debug('[ide-agent-width-read]', error);
   }
   return DEFAULT_IDE_AGENT_WIDTH;
+}
+
+function ThreadHypothesisBridge() {
+  const hypotheses = useStore((state) => state.hypotheses);
+  return <HypothesisLedgerStrip hypotheses={hypotheses} />;
 }
 
 function IdeWorkspacePlaceholder({ failed = false }: { failed?: boolean }) {
@@ -288,6 +294,7 @@ function Workbench() {
           >
             <ErrorBoundary name="任务契约"><DeferredTaskContract /></ErrorBoundary>
             <ErrorBoundary name="消息流"><Thread /></ErrorBoundary>
+            <ErrorBoundary name="假设账本"><ThreadHypothesisBridge /></ErrorBoundary>
             <ErrorBoundary name="输入框"><Composer /></ErrorBoundary>
           </section>
           {!ideMode && (

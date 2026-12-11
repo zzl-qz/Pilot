@@ -237,6 +237,9 @@ export const useStore = create<StoreState>()(immer((set, get) => {
   queueEntries: [],
   pendingApprovals: {},
   pendingQuestions: {},
+  pipelineLive: null,
+  modelPhase: null,
+  hypotheses: {},
   agents: {},
   task: null,
   taskDirty: false,
@@ -404,6 +407,17 @@ export const useStore = create<StoreState>()(immer((set, get) => {
     set((draft) => {
       draft.globalPendingApprovals = approvals;
       draft.globalPendingQuestions = questions;
+      if (draft.sessionId && draft.pendingQuestions) {
+        for (const q of questions) {
+          if (q.sessionId === draft.sessionId && draft.pendingQuestions[q.callId]) {
+            const target = draft.pendingQuestions[q.callId];
+            if (typeof q.recommendedIndex === 'number') target.recommendedIndex = q.recommendedIndex;
+            if (Array.isArray(q.rationales) && q.rationales.length > 0) target.rationales = q.rationales;
+            if (typeof q.multiSelect === 'boolean') target.multiSelect = q.multiSelect;
+            if (q.stepHint) target.stepHint = q.stepHint;
+          }
+        }
+      }
     });
 
     const after = get();

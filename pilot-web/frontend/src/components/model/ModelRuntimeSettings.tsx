@@ -123,7 +123,8 @@ export function ModelRuntimeSettings({ model, endpoint }: { model: string; endpo
             <option value="low">低（Low · 更快）</option>
             <option value="medium">中（Medium · 均衡）</option>
             <option value="high">高（High · 复杂任务）</option>
-            <option value="xhigh">极高（XHigh · 深度推理）</option>
+            <option value="max">最高（Max · Anthropic 极限推理）</option>
+            <option value="xhigh">极高（XHigh · OpenAI 深度推理）</option>
             <option value="off">关闭</option>
           </select></label>
         </div>

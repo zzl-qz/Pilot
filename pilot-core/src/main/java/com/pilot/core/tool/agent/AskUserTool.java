@@ -21,7 +21,14 @@ public final class AskUserTool extends BoundTool.ReadOnly<AskUserTool.Args> {
     public static final String NAME = ToolNames.ASK_USER;
     private static final long WAIT_MINUTES = 10;
 
-    public record Args(@Param(desc = "要问的问题") String question, @Param(desc = "至少两个选项") List<String> options) {
+    public record Args(@Param(desc = "要问的问题") String question, @Param(desc = "至少两个选项") List<String> options,
+        @Param(desc = "推荐选项的 0 基索引（可选）", required = false) Integer recommendedIndex,
+        @Param(desc = "各选项的简要权衡/理由，与 options 一一对应（可选）", required = false) List<String> rationales,
+        @Param(desc = "是否允许多选（默认 false）", required = false) Boolean multiSelect,
+        @Param(desc = "追问步骤进度，例如 1/4（可选）", required = false) String stepHint) {
+        public Args(String question, List<String> options) {
+            this(question, options, null, List.of(), false, "");
+        }
     }
 
     private final QuestionBroker broker;
@@ -67,7 +74,10 @@ public final class AskUserTool extends BoundTool.ReadOnly<AskUserTool.Args> {
         Duration effectiveTimeout = waitTimeout == null || waitTimeout.isNegative() || waitTimeout.isZero()
             ? Duration.ofMinutes(WAIT_MINUTES) : waitTimeout;
         try {
-            String choice = broker.register(callId, sessionId, question, options, effectiveTimeout)
+            QuestionBroker.Options extra = new QuestionBroker.Options(args.recommendedIndex(),
+                args.rationales() == null ? List.of() : args.rationales(), Boolean.TRUE.equals(args.multiSelect()),
+                args.stepHint());
+            String choice = broker.register(callId, sessionId, question, options, effectiveTimeout, extra)
                 .get(effectiveTimeout.toMillis(), TimeUnit.MILLISECONDS);
             return choice == null || choice.isBlank() ? "ERROR: 等待用户选择已取消" : "用户选择：" + choice;
         } catch (InterruptedException e) {
