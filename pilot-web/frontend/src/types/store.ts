@@ -163,7 +163,7 @@ export interface StoreActions {
   submitInput(text: string, attachments?: DraftAttachment[], imagePositions?: number[], options?: { conflictPolicy?: ConflictPolicy; mode?: ExecutionMode }): Promise<boolean>;
   steer(text: string, attachments?: DraftAttachment[]): Promise<boolean>; pauseRun(): Promise<void>; cancelRun(): Promise<void>;
   continueRun(): Promise<boolean>; resendMessage(sequence: number, text: string, attachments?: DraftAttachment[]): Promise<boolean>;
-  resolveApproval(id: string, approved: boolean, sessionId?: string, reason?: string, trustScope?: 'once' | 'session_domain' | 'always_domain'): Promise<boolean>;
+  resolveApproval(id: string, approved: boolean, sessionId?: string, reason?: string, trustScope?: 'once' | 'session_domain' | 'always_domain' | 'always_hook'): Promise<boolean>;
   resolveApprovalWithTrust(id: string, approved: boolean, trust: { action: string; server: string; tool?: string; configHash?: string; toolHash?: string }): Promise<void>;
   resolveApprovalWithRule(callId: string, rule: string): Promise<void>;
   answerQuestion(callId: string, choice: string, sessionId?: string): Promise<boolean>;

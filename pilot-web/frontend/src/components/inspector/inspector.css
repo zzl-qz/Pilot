@@ -3576,3 +3576,90 @@ html[data-theme] #panel-browser .browser-evidence-modal-foot input {
     opacity: 1;
   }
 }
+
+#panel-changes .multi-file-diff {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  overflow-y: auto;
+  min-width: 0;
+}
+
+#panel-changes .multi-diff-batch-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--status-warn-border);
+  border-radius: var(--radius-sm);
+  background: var(--status-warn-bg);
+}
+
+#panel-changes .multi-diff-file {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-canvas);
+  overflow: hidden;
+}
+
+#panel-changes .multi-diff-file-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-subtle);
+}
+
+#panel-changes .multi-diff-file-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--ink-primary);
+}
+
+#panel-changes .multi-diff-file-body .diff-line .multi-diff-gutter-btn.pilot-btn {
+  flex: 0 0 44px;
+  width: 44px;
+  min-width: 44px;
+  height: auto;
+  min-height: 22px;
+  padding: 1px 6px 1px 4px;
+  border: 0;
+  border-right: 1px solid var(--border-subtle);
+  border-radius: 0;
+  justify-content: flex-end;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.65;
+  color: var(--ink-tertiary);
+}
+
+#panel-changes .multi-diff-comment-draft {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-top: 1px solid var(--border-subtle);
+  background: var(--surface-subtle);
+}
+
+#panel-changes .multi-diff-comment-draft textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: var(--space-2);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface-canvas);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+}

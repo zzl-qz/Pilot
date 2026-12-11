@@ -298,9 +298,13 @@ export const api = {
     callId: string,
     approved: boolean,
     reason?: string,
-    trustScope?: 'once' | 'session_domain' | 'always_domain'
+    trustScope?: 'once' | 'session_domain' | 'always_domain' | 'always_hook'
   ) => {
-    const payload: { approved: boolean; reason?: string; trustScope?: 'once' | 'session_domain' | 'always_domain' } = { approved };
+    const payload: {
+      approved: boolean;
+      reason?: string;
+      trustScope?: 'once' | 'session_domain' | 'always_domain' | 'always_hook';
+    } = { approved };
     if (reason && reason.trim()) payload.reason = reason.trim();
     if (trustScope) payload.trustScope = trustScope;
     return apiJson<ApiResults['approval']>(`/api/approvals/${encodeURIComponent(callId)}`, jsonBody('POST', payload));

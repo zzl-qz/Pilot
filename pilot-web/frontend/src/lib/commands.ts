@@ -46,6 +46,36 @@ export const QUICK_COMMANDS: BuiltinCommand[] = [
     prompt: (args) => `/browser${args ? ` ${args}` : ''}`
   },
   {
+    name: '/teamwork',
+    kind: 'mode',
+    keepPrefix: true,
+    label: '团队分工',
+    hint: '多子代理分工协作：定契约、隔离 Worktree 并行编码并独立审查',
+    argumentHint: '[要并行拆分协作的复杂任务]',
+    aliases: ['teamwork', 'team', '团队', '协作'],
+    prompt: (args) => `/teamwork${args ? ` ${args}` : ''}`
+  },
+  {
+    name: '/swarm',
+    kind: 'mode',
+    keepPrefix: true,
+    label: '蜂群协同',
+    hint: '共享消息板协同：多子代理 @mention 沟通并自主认领推进子任务',
+    argumentHint: '[多模块长周期协同目标]',
+    aliases: ['swarm', '蜂群', '协同'],
+    prompt: (args) => `/swarm${args ? ` ${args}` : ''}`
+  },
+  {
+    name: '/pipeline',
+    kind: 'mode',
+    keepPrefix: true,
+    label: '流水线编排',
+    hint: '运行可复用多 Agent 审查或先测后修流水线（可指定名称与范围）',
+    argumentHint: '[流水线名称 可选参数]',
+    aliases: ['pipeline', 'pipe', '流水线'],
+    prompt: (args) => `/pipeline${args ? ` ${args}` : ''}`
+  },
+  {
     name: '/compact',
     kind: 'mode',
     keepPrefix: true,
@@ -151,7 +181,16 @@ export function parseSlashCommand(text: unknown): ParsedSlashCommand | null {
   };
 }
 
-export type SlashModeCommand = '/goal' | '/plan' | '/review' | '/browser' | '/compact' | '/schedule';
+export type SlashModeCommand =
+  | '/goal'
+  | '/plan'
+  | '/review'
+  | '/browser'
+  | '/teamwork'
+  | '/swarm'
+  | '/pipeline'
+  | '/compact'
+  | '/schedule';
 
 export interface ActiveSlashMode {
   command: SlashModeCommand;
@@ -183,6 +222,24 @@ const ACTIVE_SLASH_MODES: Readonly<Record<SlashModeCommand, ActiveSlashMode>> = 
     command: '/browser',
     badge: '浏览器任务',
     summary: '启用浏览器与独立子代理完成网页操作或验收',
+    tone: 'accent'
+  },
+  '/teamwork': {
+    command: '/teamwork',
+    badge: '团队分工',
+    summary: '多子代理在隔离 Worktree 中分工编码、串行合入并独立审查',
+    tone: 'accent'
+  },
+  '/swarm': {
+    command: '/swarm',
+    badge: '蜂群协同',
+    summary: '主协调者与子代理通过共享消息板协同推进多模块任务',
+    tone: 'accent'
+  },
+  '/pipeline': {
+    command: '/pipeline',
+    badge: '流水线编排',
+    summary: '按预设或自定义 YAML 流水线执行多 Agent 审查与验证',
     tone: 'accent'
   },
   '/compact': {

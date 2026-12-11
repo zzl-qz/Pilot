@@ -282,6 +282,142 @@ html[data-theme] .work-products .btn {
   border: 1px solid var(--border-subtle);
 }
 
+.work-plan-approval {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-4);
+  padding: var(--space-3);
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+}
+
+.work-plan-approval-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--ink-primary);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
+.work-plan-reject-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.work-comments {
+  margin-top: var(--space-5);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.work-comments h3 {
+  margin: 0;
+}
+
+.work-comment-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-bottom: var(--space-4);
+}
+
+.work-comment-quote-chip {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-sm);
+  background: var(--accent-surface);
+  color: var(--ink-primary);
+  font-size: var(--text-xs);
+  min-width: 0;
+}
+
+.work-comment-quote-chip-label {
+  flex: none;
+  font-weight: 600;
+  color: var(--accent-primary);
+}
+
+.work-comment-quote-chip-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-secondary);
+}
+
+.work-comment-anchor,
+.work-comment-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: var(--space-2);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface-canvas);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
+.work-comment-anchor:focus-visible,
+.work-comment-input:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: -1px;
+}
+
+.work-comment-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.work-comment-item {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+}
+
+.work-comment-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-1);
+  color: var(--ink-tertiary);
+  font-size: var(--text-xs);
+}
+
+.work-comment-quote {
+  margin: var(--space-1) 0;
+  padding: var(--space-1) var(--space-2);
+  border-inline-start: 2px solid var(--accent-primary);
+  background: var(--surface-canvas);
+  color: var(--ink-secondary);
+  font-size: var(--text-xs);
+}
+
+.work-comment-body {
+  margin: var(--space-1) 0 0;
+  color: var(--ink-primary);
+  font-size: var(--text-sm);
+  white-space: pre-wrap;
+}
+
 @media (min-width: 961px) {
   html .app:has(.products-inspector) {
     --activity-w: clamp(400px, 42vw, 640px);

@@ -2,12 +2,27 @@ import { useEffect, useState } from 'react';
 import { StatusDot } from '@astryxdesign/core/StatusDot';
 import type { PendingApproval } from '../../types/thread.js';
 import { useStore } from '../../store.js';
-import { classifyApprovalRisk, suggestAllowRule } from '../../lib/attention.js';
+import { classifyApprovalRisk, isBatchApprovableApproval, suggestAllowRule } from '../../lib/attention.js';
 import { toolArgsText, toolLabel } from '../../lib/tool-meta.js';
 import { altShortcut } from '../../lib/interaction.js';
 import { detectCodeLanguage, tokenizeCodeLine } from '../../lib/code-highlight.js';
+import { MarkdownBody } from '../MarkdownBody.jsx';
 import { ActionButton, StatusPill } from '../ui/index.js';
 import { DockMetaBadges, isAltDockShortcut, useExpiryTick, useImeEnterGuard } from './dock-helpers.js';
+
+type ApprovalTrustScope = 'once' | 'session_domain' | 'always_domain' | 'always_hook';
+
+/** 兼容事件流里的 structuredArgs 与直接透传的对象形 args 字段。 */
+function readApprovalArg(item: PendingApproval, key: string): string {
+  const structured = item.structuredArgs;
+  if (structured && typeof structured[key] === 'string') return structured[key] as string;
+  const rawArgs = item.args as unknown;
+  if (rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)) {
+    const candidate = (rawArgs as Record<string, unknown>)[key];
+    if (typeof candidate === 'string') return candidate;
+  }
+  return '';
+}
 
 /** 底部审批 dock：需要人工批准的工具调用。 */
 function formatApprovalArgs(name: string, raw: unknown): string {
@@ -27,9 +42,17 @@ function previewDiffLineClass(line: string): string {
   return '';
 }
 
-export function ApprovalDock() {
-  const pending = useStore((state) => state.pendingApprovals);
-  const workspace = useStore((state) => state.workspace);
+export function ApprovalDock({
+  pendingApprovals: pendingProp,
+  workspace: workspaceProp
+}: {
+  pendingApprovals?: Record<string, PendingApproval>;
+  workspace?: string;
+} = {}) {
+  const storePending = useStore((state) => state.pendingApprovals);
+  const storeWorkspace = useStore((state) => state.workspace);
+  const pending = pendingProp ?? storePending;
+  const workspace = workspaceProp ?? storeWorkspace;
   const resolve = useStore((state) => state.resolveApproval);
   const resolveWithTrust = useStore((state) => state.resolveApprovalWithTrust);
   const resolveWithRule = useStore((state) => state.resolveApprovalWithRule);
@@ -60,7 +83,7 @@ export function ApprovalDock() {
   const safeBatch = entries.filter((item) => {
     if (item.busy) return false;
     const toolName = item.name || (item as { tool?: string }).tool || '';
-    return !classifyApprovalRisk(toolName, item.args, item.structuredArgs).highRisk;
+    return isBatchApprovableApproval(toolName, item.args, item.structuredArgs);
   });
 
   return (
@@ -112,7 +135,7 @@ function ApprovalCard({
   total: number;
   now: number;
   workspace: string;
-  resolve: (id: string, approved: boolean, sessionId?: string, reason?: string, trustScope?: 'once' | 'session_domain' | 'always_domain') => Promise<boolean>;
+  resolve: (id: string, approved: boolean, sessionId?: string, reason?: string, trustScope?: ApprovalTrustScope) => Promise<boolean>;
   resolveWithTrust: (id: string, approved: boolean, trust: { action: string; server: string; tool?: string; configHash?: string; toolHash?: string }) => Promise<void>;
   resolveWithRule: (callId: string, rule: string) => Promise<void>;
 }) {
@@ -121,23 +144,30 @@ function ApprovalCard({
   const ime = useImeEnterGuard();
 
   // 绑定信息来自审批事件：配置/工具哈希确保用户信任的是卡片上展示的那一版
-  const server = typeof item.structuredArgs?.server === 'string' ? item.structuredArgs.server as string : '';
-  const tool = typeof item.structuredArgs?.tool === 'string' ? item.structuredArgs.tool as string : '';
-  const configHash = typeof item.structuredArgs?.configHash === 'string' ? item.structuredArgs.configHash : '';
-  const toolHash = typeof item.structuredArgs?.toolHash === 'string' ? item.structuredArgs.toolHash : '';
-  const previewDiff = typeof item.structuredArgs?.previewDiff === 'string' ? item.structuredArgs.previewDiff : '';
-  const previewPath = typeof item.structuredArgs?.path === 'string' ? item.structuredArgs.path : '';
+  const server = readApprovalArg(item, 'server');
+  const tool = readApprovalArg(item, 'tool');
+  const configHash = readApprovalArg(item, 'configHash');
+  const toolHash = readApprovalArg(item, 'toolHash');
+  const previewDiff = readApprovalArg(item, 'previewDiff');
+  const previewPath = readApprovalArg(item, 'path');
+  const hookFingerprint = readApprovalArg(item, 'hookFingerprint');
   const toolName = item.name || (item as { tool?: string }).tool || '';
+  const isPlanApproval = toolName === 'request_plan_approval';
+  const planMarkdown = isPlanApproval ? readApprovalArg(item, 'planMarkdown') : '';
+  const hasPlanMarkdown = Boolean(isPlanApproval && planMarkdown.trim());
   const formattedArgs = formatApprovalArgs(toolName, item.args);
   const isMcp = toolName === 'mcp_tools' || toolName === 'mcp_call';
-  const browserDomain = typeof item.structuredArgs?.browserDomain === 'string' ? item.structuredArgs.browserDomain : '';
+  const browserDomain = readApprovalArg(item, 'browserDomain');
   const isBrowserDomainApproval = toolName === 'browser' && Boolean(item.structuredArgs?.browserDomainApproval) && Boolean(browserDomain);
   const isUnsandboxedOnce = Boolean(item.structuredArgs?.unsandboxed) || item.structuredArgs?.sandboxMode === 'unsandboxed_once';
   let approveLabel = '批准';
-  if (isUnsandboxedOnce) approveLabel = '允许本次出沙箱执行';
+  if (isPlanApproval) approveLabel = '批准并开始编码';
+  else if (isUnsandboxedOnce) approveLabel = '允许本次出沙箱执行';
   else if (isBrowserDomainApproval) approveLabel = '仅本次允许';
   const risk = classifyApprovalRisk(toolName, item.args, item.structuredArgs);
-  const allowSuggestion = !isMcp && !isBrowserDomainApproval && !isUnsandboxedOnce && workspace ? suggestAllowRule(toolName, item.args, item.structuredArgs) : null;
+  const allowSuggestion = !isPlanApproval && !isMcp && !isBrowserDomainApproval && !isUnsandboxedOnce && !hookFingerprint && workspace
+    ? suggestAllowRule(toolName, item.args, item.structuredArgs)
+    : null;
 
   const submitRejectWithReason = () => {
     if (ime.composingRef.current || item.busy) return;
@@ -146,17 +176,32 @@ function ApprovalCard({
   };
 
   return (
-    <article className={`approval-card${risk.highRisk ? ' is-high-risk' : ''}`} data-tool-name={toolName} aria-busy={item.busy}>
+    <article
+      className={`approval-card${risk.highRisk ? ' is-high-risk' : ''}${isPlanApproval ? ' is-plan-approval' : ''}`}
+      data-tool-name={toolName}
+      aria-busy={item.busy}
+    >
       <header className="approval-head">
         <h3 className="approval-title"><StatusDot variant="warning" label="待审批" aria-hidden="true" />需要你批准：{toolLabel(toolName)}</h3>
         <div className="approval-badges">
-          <StatusPill tone="neutral" size="sm" className="approval-category">{risk.category}</StatusPill>
+          <StatusPill tone={isPlanApproval ? 'info' : 'neutral'} size="sm" className="approval-category">{risk.category}</StatusPill>
           {risk.highRisk && <StatusPill tone="danger" size="sm" className="approval-risk-badge">高风险操作</StatusPill>}
           <DockMetaBadges index={index} total={total} expiresAt={item.expiresAt} now={now} />
         </div>
       </header>
-      {formattedArgs && <pre className="approval-args" tabIndex={0} aria-label="操作参数">{formattedArgs}</pre>}
-      {previewDiff && (() => {
+      {hasPlanMarkdown ? (
+        <div className="approval-plan-card" aria-label="实施计划内容">
+          {typeof item.args === 'string' && formattedArgs && (
+            <p className="approval-plan-summary">{formattedArgs}</p>
+          )}
+          <div className="approval-plan-body" tabIndex={0}>
+            <MarkdownBody text={planMarkdown} />
+          </div>
+        </div>
+      ) : (
+        formattedArgs && <pre className="approval-args" tabIndex={0} aria-label="操作参数">{formattedArgs}</pre>
+      )}
+      {!hasPlanMarkdown && previewDiff && (() => {
         const diffLines = previewDiff.split('\n');
         const diffLang = detectCodeLanguage(previewPath);
         return (
@@ -190,28 +235,46 @@ function ApprovalCard({
           <input
             className="question-custom"
             value={rejectReason}
-            placeholder="说明拒绝原因或期望做法（如：改用 pnpm，别改此文件）…"
-            aria-label="拒绝原因或改法建议"
+            placeholder={isPlanApproval
+              ? '说明需要修订的计划步骤、技术方案或验证方式…'
+              : '说明拒绝原因或期望做法（如：改用 pnpm，别改此文件）…'}
+            aria-label={isPlanApproval ? '计划修订意见' : '拒绝原因或改法建议'}
             disabled={item.busy}
             onChange={(event) => setRejectReason(event.target.value)}
             {...ime.inputProps}
           />
-          <ActionButton type="submit" size="sm" variant="primary" label="提交拒绝" disabled={item.busy} />
+          <ActionButton
+            type="submit"
+            size="sm"
+            variant="primary"
+            label={isPlanApproval ? '提交修订意见' : '提交拒绝'}
+            disabled={item.busy}
+          />
         </form>
       )}
       {item.error && <p className="approval-error" role="alert">{item.error}</p>}
       <div className="approval-actions">
         <div className="approval-actions-primary">
           {item.busy && <span role="status">正在确认审批…</span>}
-          <ActionButton
-            label="拒绝"
-            size="sm"
-            variant="ghost"
-            disabled={item.busy}
-            title={index === 0 ? `拒绝 (${altShortcut('N')})` : undefined}
-            aria-keyshortcuts={index === 0 ? 'Alt+N' : undefined}
-            onClick={() => resolve(item.callId, false)}
-          />
+          {isPlanApproval ? (
+            <ActionButton
+              label={rejectOpen ? '收起修订意见' : '提出修订意见'}
+              size="sm"
+              variant="secondary"
+              disabled={item.busy}
+              onClick={() => setRejectOpen((open) => !open)}
+            />
+          ) : (
+            <ActionButton
+              label="拒绝"
+              size="sm"
+              variant="ghost"
+              disabled={item.busy}
+              title={index === 0 ? `拒绝 (${altShortcut('N')})` : undefined}
+              aria-keyshortcuts={index === 0 ? 'Alt+N' : undefined}
+              onClick={() => resolve(item.callId, false)}
+            />
+          )}
           <ActionButton
             label={approveLabel}
             size="sm"
@@ -223,13 +286,35 @@ function ApprovalCard({
           />
         </div>
         <div className="approval-actions-secondary">
-          <ActionButton
-            label={rejectOpen ? '收起说明' : '拒绝并说明'}
-            size="sm"
-            variant="ghost"
-            disabled={item.busy}
-            onClick={() => setRejectOpen((open) => !open)}
-          />
+          {isPlanApproval ? (
+            <ActionButton
+              label="直接驳回"
+              size="sm"
+              variant="ghost"
+              disabled={item.busy}
+              title={index === 0 ? `拒绝 (${altShortcut('N')})` : undefined}
+              aria-keyshortcuts={index === 0 ? 'Alt+N' : undefined}
+              onClick={() => resolve(item.callId, false)}
+            />
+          ) : (
+            <ActionButton
+              label={rejectOpen ? '收起说明' : '拒绝并说明'}
+              size="sm"
+              variant="ghost"
+              disabled={item.busy}
+              onClick={() => setRejectOpen((open) => !open)}
+            />
+          )}
+          {hookFingerprint && (
+            <ActionButton
+              label="批准并始终信任此钩子"
+              size="sm"
+              variant="subtle"
+              disabled={item.busy}
+              title="批准本次执行，并记住此工作区钩子指纹，内容未变更前不再询问"
+              onClick={() => resolve(item.callId, true, undefined, undefined, 'always_hook')}
+            />
+          )}
           {isBrowserDomainApproval && (
             <>
               <ActionButton

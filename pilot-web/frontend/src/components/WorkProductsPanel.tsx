@@ -4,7 +4,7 @@ import type * as S from '../types/server.js';
 import { errorInfo } from '../lib/errors.js';
 import { supportsAnchoredLayers } from '../lib/theme.js';
 import { verificationNeedsAttention, verificationStatusDetail, verificationStatusLabel, verificationStatusTone, reverifyPrompt, shortFingerprint } from '../lib/verification/products.js';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { useStore } from '../store.js';
 import { Icon } from './Icon.jsx';
@@ -13,7 +13,7 @@ import { SandboxFrame } from './SandboxFrame.jsx';
 import { StructuredDocumentView, isStructuredDocumentFormat } from './files/StructuredDocumentView.jsx';
 import { formatDateTime } from '../lib/date-format.js';
 import { ActionButton } from './ui/ActionButton.js';
-import { ArtifactCommentsSection } from './ArtifactCommentsSection.js';
+import { ArtifactCommentsSection, WorkPlanApprovalBar, findPendingPlanApproval } from './ArtifactCommentsSection.js';
 import { EmptyState } from './ui/EmptyState.js';
 import { IconActionButton } from './ui/IconActionButton.js';
 import { PanelHeader } from './ui/PanelHeader.js';
@@ -319,9 +319,34 @@ function SessionProducts({ session }: { session: string }) {
 function ProductDetail({ session, product }: { session: string; product: S.WorkProductServiceProduct }) {
   const [preview, setPreview] = useState<S.WorkProductServicePreview | null>(null), [error, setError] = useState('');
   const [downloading, setDownloading] = useState(false), [retry, setRetry] = useState(0);
+  const [pendingQuote, setPendingQuote] = useState('');
   const alive = useRef(true), downloadAbort = useRef<AbortController | null>(null);
+  const previewRef = useRef<HTMLDivElement>(null);
+  const isPlanProduct = product.kind === 'implementation_plan' || product.kind === 'plan';
+  const pendingPlanCallId = useStore((state) => findPendingPlanApproval(state, session)?.callId ?? null);
+  const pendingPlanBusy = useStore((state) => findPendingPlanApproval(state, session)?.busy ?? false);
 
   useEffect(() => { alive.current = true; return () => { alive.current = false; downloadAbort.current?.abort(); }; }, []);
+
+  const capturePreviewSelection = useCallback(() => {
+    const container = previewRef.current;
+    if (!container || typeof window === 'undefined') return;
+    const selection = window.getSelection();
+    if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return;
+    const anchorInPreview = Boolean(selection.anchorNode && container.contains(selection.anchorNode));
+    const focusInPreview = Boolean(selection.focusNode && container.contains(selection.focusNode));
+    if (!anchorInPreview && !focusInPreview) return;
+    const text = selection.toString().replace(/\s+/g, ' ').trim().slice(0, 300);
+    if (text) setPendingQuote(text);
+  }, []);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    document.addEventListener('selectionchange', capturePreviewSelection);
+    return () => document.removeEventListener('selectionchange', capturePreviewSelection);
+  }, [capturePreviewSelection]);
+
+  useEffect(() => { setPendingQuote(''); }, [product.id]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -389,6 +414,14 @@ function ProductDetail({ session, product }: { session: string; product: S.WorkP
     <article className="work-detail">
       <h2 tabIndex={-1}>{product.title}</h2>
       <p>{product.summary}</p>
+      {isPlanProduct && pendingPlanCallId && (
+        <WorkPlanApprovalBar
+          session={session}
+          productId={product.id}
+          pendingPlanCallId={pendingPlanCallId}
+          pendingPlanBusy={pendingPlanBusy}
+        />
+      )}
       <VerificationBlock verification={product.verification} />
       <div className="work-toolbar">
         <small>{product.filename} · {dateText(product.createdAt)}</small>
@@ -410,7 +443,7 @@ function ProductDetail({ session, product }: { session: string; product: S.WorkP
       {preview && (
         <>
           <p className="work-hint">{preview.notice}{preview.truncated ? ' 预览已截断，完整内容请下载。' : ''}</p>
-          <div className="work-preview">
+          <div ref={previewRef} className="work-preview" onMouseUp={capturePreviewSelection}>
             {isImageProduct ? (
               <img
                 className="work-preview-image"
@@ -445,7 +478,14 @@ function ProductDetail({ session, product }: { session: string; product: S.WorkP
           </div>
         </>
       )}
-      <ArtifactCommentsSection session={session} productId={product.id} />
+      <ArtifactCommentsSection
+        session={session}
+        productId={product.id}
+        productMeta={product}
+        pendingQuote={pendingQuote}
+        onClearPendingQuote={() => setPendingQuote('')}
+        pendingPlanCallId={pendingPlanCallId}
+      />
       <h3>引用来源</h3>
       {product.sources?.length ? (
         <ul className="work-sources">

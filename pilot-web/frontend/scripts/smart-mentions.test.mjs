@@ -5,6 +5,7 @@ import {
   SMART_CONTEXT_SPECS,
   expandSmartContextMentions,
   extractSmartContextIds,
+  filterServerReferenceMentions,
   filterSmartContextMentions,
   isSmartContextMention
 } from '../src/lib/mention.ts';
@@ -249,9 +250,12 @@ test('ComposerSuggestions 融合智能上下文与工作区文件，支持无工
   assert.match(mixedHtml, /composer-context-status is-live[^>]*>3 个文件</);
   assert.match(mixedHtml, /id="composer-option-1"[^>]*aria-label="src\/lib\/diff\.ts"/, '文件项必须保留精确路径作为 option 可访问名称');
 
-  // 2. 工作区未打开/文件列表为空时依然能选智能上下文并给出温和提示
+  // 2. 工作区未打开/文件列表为空时依然能选智能上下文与服务端引用（@rules / @history）并给出温和提示
   const noWorkspaceItems = buildRefSuggestionItems('', [], {});
-  assert.deepEqual(noWorkspaceItems.map((item) => item.token), ['@diff', '@errors']);
+  assert.deepEqual(noWorkspaceItems.map((item) => item.token), ['@diff', '@errors', '@rules', '@history']);
+  assert.deepEqual(filterServerReferenceMentions('').map((item) => item.token), ['@rules', '@history']);
+  assert.deepEqual(filterServerReferenceMentions('rules').map((item) => item.token), ['@rules']);
+  assert.deepEqual(filterServerReferenceMentions('历史').map((item) => item.token), ['@history']);
   const noWorkspaceHtml = renderToStaticMarkup(React.createElement(ComposerSuggestions, {
     open: true,
     refMenu: { items: noWorkspaceItems, fileNotice: '先选择工作区，再引用文件' },

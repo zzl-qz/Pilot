@@ -40,6 +40,8 @@ const TOOL_LABELS: Record<string, string> = {
   mcp_tools: 'MCP 工具',
   mcp_call: 'MCP 调用',
   update_plan: '计划',
+  classify_request: '请求分类',
+  request_plan_approval: '计划审批',
   use_skill: '技能',
   read_tool_output: '读输出',
   spawn_agent: '子代理',
@@ -531,7 +533,7 @@ function iconKindForTool(name: string): ToolIconKind {
     || name === 'glob_files' || name === 'find_files') return 'search';
   if (name === 'list_dir') return 'folder';
   if (name === 'browser' || name === 'browser_agent' || name === 'web_search' || name === 'web_fetch') return 'browser';
-  if (name === 'update_plan' || name === 'promote_goal') return 'plan';
+  if (name === 'update_plan' || name === 'promote_goal' || name === 'request_plan_approval') return 'plan';
   if (name === 'spawn_agent' || name === 'send_agent_message' || name === 'wait_agents' || name === 'close_agent' || name === 'dispatch_agents') return 'agent';
   return 'tool';
 }

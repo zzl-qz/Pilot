@@ -1,13 +1,14 @@
 import { memo, useMemo, useState } from 'react';
 import type { ChangeFile, DiffFile } from '../../../types/core.js';
 import { normalizePath, parseDiff } from '../../../lib/diff.js';
+import { errorInfo } from '../../../lib/errors.js';
 import { useStore } from '../../../store.js';
 import { ActionButton } from '../../ui/ActionButton.js';
 import { EmptyState } from '../../ui/EmptyState.js';
 import { StatusPill } from '../../ui/StatusPill.js';
 import type { ReviewReport } from './shared.jsx';
 
-interface QueuedDiffComment {
+export interface QueuedDiffComment {
   id: string;
   path: string;
   line: number | string;
@@ -20,6 +21,9 @@ interface MultiFileDiffViewProps {
   files: ChangeFile[];
   scoped: boolean;
   reviewedPaths: Set<string>;
+  comments: QueuedDiffComment[];
+  onAddComment: (comment: QueuedDiffComment) => void;
+  onClearComments: () => void;
   onToggleReviewed: (path: string) => void;
   onSelectSingleFile: (path: string) => void;
 }
@@ -30,14 +34,17 @@ export const MultiFileDiffView = memo(function MultiFileDiffView({
   files,
   scoped,
   reviewedPaths,
+  comments,
+  onAddComment,
+  onClearComments,
   onToggleReviewed,
   onSelectSingleFile
 }: MultiFileDiffViewProps) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [draftTarget, setDraftTarget] = useState<{ path: string; line: number | string; snippet: string } | null>(null);
   const [draftBody, setDraftBody] = useState('');
-  const [comments, setComments] = useState<QueuedDiffComment[]>([]);
   const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState('');
 
   const parsedMap = useMemo(() => {
     const byPath = new Map<string, DiffFile>();
@@ -63,23 +70,22 @@ export const MultiFileDiffView = memo(function MultiFileDiffView({
   const addDraftComment = () => {
     const text = draftBody.trim();
     if (!draftTarget || !text) return;
-    setComments((prev) => [
-      ...prev,
-      {
-        id: `${draftTarget.path}:${draftTarget.line}:${Date.now()}`,
-        path: draftTarget.path,
-        line: draftTarget.line,
-        snippet: draftTarget.snippet,
-        body: text
-      }
-    ]);
+    onAddComment({
+      id: `${draftTarget.path}:${draftTarget.line}:${Date.now()}`,
+      path: draftTarget.path,
+      line: draftTarget.line,
+      snippet: draftTarget.snippet,
+      body: text
+    });
     setDraftBody('');
     setDraftTarget(null);
+    setSubmitError('');
   };
 
   const submitAllComments = async () => {
     if (!comments.length || submitting) return;
     setSubmitting(true);
+    setSubmitError('');
     try {
       const lines = [
         `请根据以下 ${comments.length} 条跨文件 Diff 评审意见修改代码并重新验证：`,
@@ -89,9 +95,17 @@ export const MultiFileDiffView = memo(function MultiFileDiffView({
           return `${idx + 1}. \`${item.path}:${item.line}\`：${item.body}${quote}`;
         })
       ];
-      await useStore.getState().submitInput(lines.join('\n'));
+      const accepted = await useStore.getState().submitInput(lines.join('\n'));
+      if (!accepted) {
+        setSubmitError('未能将评审意见发送给 Agent，待提交评论已保留，请重试。');
+        return;
+      }
       useStore.getState().showNotice(`已提交 ${comments.length} 条跨文件 Diff 评论给 Agent`);
-      setComments([]);
+      onClearComments();
+    } catch (error) {
+      const message = errorInfo(error).message || '提交跨文件 Diff 评论失败，请重试。';
+      setSubmitError(message);
+      useStore.getState().showNotice(`提交失败：${message}`);
     } finally {
       setSubmitting(false);
     }
@@ -107,7 +121,7 @@ export const MultiFileDiffView = memo(function MultiFileDiffView({
         <div className="multi-diff-batch-bar">
           <StatusPill size="sm" tone="warn">待提交跨文件评论：{comments.length} 条</StatusPill>
           <div className="work-toolbar-actions">
-            <ActionButton size="xs" variant="ghost" label="清空" onClick={() => setComments([])} />
+            <ActionButton size="xs" variant="ghost" label="清空" disabled={submitting} onClick={onClearComments} />
             <ActionButton
               size="xs"
               variant="primary"
@@ -118,6 +132,7 @@ export const MultiFileDiffView = memo(function MultiFileDiffView({
           </div>
         </div>
       )}
+      {submitError && <p className="changes-progress changes-alert" role="alert">{submitError}</p>}
       {files.map((file) => {
         const diff = parsedMap.get(normalizePath(file.path));
         const isCollapsed = Boolean(collapsed[file.path]);
@@ -159,7 +174,7 @@ export const MultiFileDiffView = memo(function MultiFileDiffView({
               </div>
             </header>
             {!isCollapsed && (
-              <div className="multi-diff-file-body">
+              <div className="multi-diff-file-body change-diff">
                 {diff && diff.lines.length > 0 ? (
                   <div className="diff-unified-table">
                     {diff.lines.slice(0, 600).map((line, index) => {
@@ -167,23 +182,25 @@ export const MultiFileDiffView = memo(function MultiFileDiffView({
                       let sign = '';
                       if (line.kind === 'add') sign = '+';
                       else if (line.kind === 'del') sign = '−';
+                      const targetLine = lineNo ?? index + 1;
                       return (
                         <div key={index} className={`diff-line is-${line.kind}`}>
                           {line.kind === 'hunk' ? (
                             <span className="n" aria-hidden="true" />
                           ) : (
-                            <button
-                              type="button"
-                              className={`n${line.kind === 'del' ? ' is-old' : ''}`}
+                            <ActionButton
+                              size="xs"
+                              variant="ghost"
+                              className={`n multi-diff-gutter-btn${line.kind === 'del' ? ' is-old' : ''}`}
+                              label={String(lineNo ?? '')}
+                              aria-label={`评论 ${file.path} 第 ${targetLine} 行`}
                               title="点击行号添加跨文件评论"
                               onClick={() => setDraftTarget({
                                 path: file.path,
-                                line: lineNo ?? index + 1,
+                                line: targetLine,
                                 snippet: line.text
                               })}
-                            >
-                              {lineNo}
-                            </button>
+                            />
                           )}
                           {line.kind !== 'hunk' && <span className="diff-sign" aria-hidden="true">{sign}</span>}
                           <code className="diff-code">{line.text}</code>

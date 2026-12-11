@@ -81,6 +81,10 @@ export function classifyApprovalRisk(
   const name = String(toolName || '').trim();
   const command = typeof structuredArgs?.command === 'string' ? structuredArgs.command : '';
   const summary = command || (typeof argsSummary === 'string' ? argsSummary.trim() : '');
+  if (name === 'request_plan_approval') {
+    // 实施计划审批仅审查方案，不触发 Shell 高风险命令正则误判。
+    return { category: '实施计划', highRisk: false, summary };
+  }
   const unsandboxedOnce = Boolean(structuredArgs?.unsandboxed) || structuredArgs?.sandboxMode === 'unsandboxed_once';
   let category = '工具操作';
   if (unsandboxedOnce) category = '脱离沙箱（仅本次）';
@@ -107,6 +111,17 @@ export function classifyApprovalRisk(
   const highRisk = unsandboxedOnce || Boolean(structuredArgs?.highRisk) || browserHighRisk
     || HIGH_RISK_PATTERNS.some((pattern) => pattern.test(textToInspect));
   return { category, highRisk, summary };
+}
+
+/** 判断审批项是否允许纳入「批量批准低风险」：实施计划必须显式单独审阅确认。 */
+export function isBatchApprovableApproval(
+  toolName: string,
+  argsSummary: unknown,
+  structuredArgs?: Record<string, unknown> | null
+): boolean {
+  const name = String(toolName || '').trim();
+  if (name === 'request_plan_approval') return false;
+  return !classifyApprovalRisk(name, argsSummary, structuredArgs).highRisk;
 }
 
 export function formatCountdown(

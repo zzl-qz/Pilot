@@ -354,13 +354,18 @@ export function filterSmartContextMentions(
   return scored.map((entry) => entry.item);
 }
 
-/** 过滤 `@rules` / `@history` 服务端引用项，仅在显式匹配关键词时插入候选列表。 */
+/** 过滤 `@rules` / `@history` 服务端引用项；裸 `@` 默认展示便于发现，有查询词时按令牌/标题/关键词匹配。 */
 export function filterServerReferenceMentions(query: unknown): SmartContextMention[] {
   const needle = String(query || '').trim().replace(/^@+/, '').toLowerCase();
-  if (!needle) return [];
+  const all = SERVER_REFERENCE_SPECS.map((spec): SmartContextMention => ({
+    ...spec,
+    kind: 'context',
+    active: true,
+    status: '服务端解析'
+  }));
+  if (!needle) return all;
   const scored: { item: SmartContextMention; score: number; order: number }[] = [];
-  SERVER_REFERENCE_SPECS.forEach((spec, order) => {
-    const item: SmartContextMention = { ...spec, kind: 'context', active: true, status: '服务端解析' };
+  all.forEach((item, order) => {
     const score = matchSmartContextScore(item, needle);
     if (score !== null) scored.push({ item, score, order });
   });

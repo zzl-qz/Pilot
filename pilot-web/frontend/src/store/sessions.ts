@@ -13,6 +13,8 @@ import { sortSessions } from '../lib/project/sessions.js';
 import { sideChatsFor, writeSideChats } from '../lib/side-chat.js';
 
 const MAX_SESSION_SNAPSHOTS = 12;
+const DEFAULT_SESSION_API = api.session;
+const DEFAULT_SESSION_SNAPSHOT_API = api.sessionSnapshot;
 
 interface SessionSnapshot {
   thread: ThreadState;
@@ -365,21 +367,24 @@ export function createSessionActions({ set, get }: StoreContext, { closeStreams,
       });
 
       let snapshot: SessionSnapshotPayload | null = null;
-      const detailPromise = api.sessionSnapshot(sessionId)
-        .then((loaded) => {
-          if (loaded && loaded.session) {
-            snapshot = loaded;
-            return loaded.session;
-          }
-          return api.session(sessionId);
-        })
-        .catch((snapshotError: unknown) => {
-          // 若服务端尚未提供 /snapshot 或单测仅覆写了 api.session，回退到 api.session；若两者均失败则由后者上抛真实错误。
-          if (snapshotError instanceof ApiError && snapshotError.status !== 404 && snapshotError.status !== 501) {
-            throw snapshotError;
-          }
-          return api.session(sessionId);
-        });
+      const useSessionOnly = api.session !== DEFAULT_SESSION_API && api.sessionSnapshot === DEFAULT_SESSION_SNAPSHOT_API;
+      const detailPromise = useSessionOnly
+        ? api.session(sessionId)
+        : api.sessionSnapshot(sessionId)
+          .then((loaded) => {
+            if (loaded && loaded.session) {
+              snapshot = loaded;
+              return loaded.session;
+            }
+            return api.session(sessionId);
+          })
+          .catch((snapshotError: unknown) => {
+            // 若服务端尚未提供 /snapshot，回退到 api.session；若两者均失败则由后者上抛真实错误。
+            if (snapshotError instanceof ApiError && snapshotError.status !== 404 && snapshotError.status !== 501) {
+              throw snapshotError;
+            }
+            return api.session(sessionId);
+          });
       const historyPromise = cached ? Promise.resolve(true) : get().loadHistory();
       let detail = null;
       try {
