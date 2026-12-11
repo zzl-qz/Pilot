@@ -1,9 +1,12 @@
 package com.pilot.server.ide.run;
 
+import static com.pilot.server.ide.run.BuildModuleScanner.MAX_CONFIG_FILE_BYTES;
+import static com.pilot.server.ide.run.BuildModuleScanner.MAX_MODULES;
+import static com.pilot.server.ide.run.BuildModuleScanner.firstExistingFile;
+import static com.pilot.server.ide.run.BuildModuleScanner.isRegularNonLink;
+import static com.pilot.server.ide.run.BuildModuleScanner.readBoundedUtf8;
+
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.StringReader;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -18,21 +21,10 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
-import javax.xml.XMLConstants;
-import javax.xml.parsers.DocumentBuilderFactory;
-import javax.xml.parsers.ParserConfigurationException;
-
 import org.springframework.stereotype.Service;
-import org.w3c.dom.Document;
-import org.w3c.dom.Element;
-import org.w3c.dom.Node;
-import org.w3c.dom.NodeList;
-import org.xml.sax.InputSource;
-import org.xml.sax.SAXException;
 
 import com.pilot.core.util.HostOs;
 import com.pilot.core.workspace.PathValidator;
-import com.pilot.core.workspace.WorkspaceViolationException;
 import com.pilot.kit.wire.Jsons;
 
 import tools.jackson.databind.JsonNode;
@@ -48,11 +40,9 @@ public class RunConfigurationDetector {
     private static final int MAX_SCAN_FILES = 2_000;
     private static final int MAX_JAVA_SCAN_DEPTH = 16;
     private static final int MAX_PACKAGE_JSON_DEPTH = 2;
-    private static final int MAX_MODULES = 64;
     private static final int MAX_JAVA_MAINS_PER_MODULE = 12;
     private static final int MAX_NODE_SCRIPTS_PER_PACKAGE = 8;
     private static final int MAX_JAVA_FILE_BYTES = 256 * 1024;
-    private static final int MAX_CONFIG_FILE_BYTES = 512 * 1024;
 
     private static final Set<String> IGNORED_DIRS = Set.of(".git", ".pilot", ".idea", ".vscode", "node_modules",
         "target", "build", "dist", "out", ".gradle", ".mvn", "__pycache__", ".venv", "venv", ".tox", ".mypy_cache",
@@ -67,7 +57,6 @@ public class RunConfigurationDetector {
     private static final Pattern JAVA_MAIN_METHOD = Pattern
         .compile("\\bpublic\\s+static\\s+void\\s+main\\s*\\(\\s*String(?:\\s*\\[\\s*\\]|\\s*\\.\\.\\.)\\s+\\w+\\s*\\)"
             + "|\\bpublic\\s+static\\s+void\\s+main\\s*\\(\\s*String\\s+\\w+\\s*\\[\\s*\\]\\s*\\)");
-    private static final Pattern XML_MODULE_FALLBACK = Pattern.compile("<module>\\s*([^<\\s][^<]*?)\\s*</module>");
     private static final Pattern PURE_NODE_SCRIPT = Pattern.compile("^node(?:\\.exe)?\\s+(.+)$");
     private static final Pattern SHELL_CHAIN = Pattern.compile("(&&|\\|\\||[|;<>`])");
 
@@ -92,7 +81,7 @@ public class RunConfigurationDetector {
         AtomicInteger scanBudget = new AtomicInteger(MAX_SCAN_FILES);
 
         boolean hasMaven = detectMaven(root, validator, windows, scanBudget, configs);
-        detectGradle(root, hasMaven, windows, scanBudget, configs);
+        detectGradle(root, validator, hasMaven, windows, scanBudget, configs);
         detectNodeProjects(root, configs);
         detectPython(root, windows, configs);
         detectGoAndRust(root, configs);
@@ -104,14 +93,14 @@ public class RunConfigurationDetector {
 
     private boolean detectMaven(Path root, PathValidator validator, boolean windows, AtomicInteger scanBudget,
         Map<String, RunConfiguration> configs) {
-        List<Path> mavenRoots = findMavenRoots(root);
+        List<Path> mavenRoots = BuildModuleScanner.findMavenRoots(root, IGNORED_DIRS);
         if (mavenRoots.isEmpty()) {
             return false;
         }
         for (Path projectDir : mavenRoots) {
             String workdirRel = RunConfiguration.normalizeRelativePath(root.relativize(projectDir).toString());
             String mvn = resolveWrapper(projectDir, windows, "mvnw.cmd", "./mvnw", "mvnw", "mvn");
-            for (String subMod : collectMavenModules(projectDir, projectDir.resolve("pom.xml"), validator)) {
+            for (String subMod : BuildModuleScanner.collectMavenModules(projectDir, validator, IGNORED_DIRS)) {
                 Path modDir = subMod.isEmpty() ? projectDir : projectDir.resolve(subMod);
                 scanMavenEntries(new MavenTarget(root, modDir, workdirRel, subMod, joinRel(workdirRel, subMod), mvn),
                     scanBudget, configs);
@@ -125,83 +114,6 @@ public class RunConfigurationDetector {
                 mvn + " compile", workdirRel, src);
         }
         return true;
-    }
-
-    private static List<Path> findMavenRoots(Path root) {
-        if (isRegularNonLink(root.resolve("pom.xml"))) {
-            return List.of(root);
-        }
-        List<Path> subProjects = new ArrayList<>();
-        try (Stream<Path> children = Files.list(root)) {
-            children.filter(Files::isDirectory).filter(c -> !Files.isSymbolicLink(c) && !isIgnoredDir(c.getFileName()))
-                .sorted().filter(c -> isRegularNonLink(c.resolve("pom.xml"))).limit(MAX_MODULES)
-                .forEach(subProjects::add);
-        } catch (IOException | RuntimeException error) {
-            log.warn("扫描一级子目录 pom.xml 失败（{}）：{}", root, error.getMessage());
-        }
-        return subProjects;
-    }
-
-    private List<String> collectMavenModules(Path projectDir, Path pomFile, PathValidator validator) {
-        LinkedHashSet<String> modules = new LinkedHashSet<>();
-        modules.add("");
-        for (String rawModule : parseMavenModules(pomFile)) {
-            if (modules.size() >= MAX_MODULES) {
-                break;
-            }
-            String normalized = RunConfiguration.normalizeRelativePath(rawModule);
-            if (normalized.isEmpty()) {
-                continue;
-            }
-            try {
-                Path resolved = validator.resolve(projectDir.resolve(normalized).normalize().toString());
-                if (Files.isDirectory(resolved) && !Files.isSymbolicLink(resolved) && resolved.startsWith(projectDir)) {
-                    modules.add(RunConfiguration.normalizeRelativePath(projectDir.relativize(resolved).toString()));
-                }
-            } catch (WorkspaceViolationException | IllegalArgumentException error) {
-                log.warn("忽略越界或非法的 Maven 子模块声明 '{}'：{}", rawModule, error.getMessage());
-            }
-        }
-        return List.copyOf(modules);
-    }
-
-    private List<String> parseMavenModules(Path pomFile) {
-        String content = readBoundedUtf8(pomFile, MAX_CONFIG_FILE_BYTES);
-        if (content.isBlank()) {
-            return List.of();
-        }
-        List<String> modules = new ArrayList<>();
-        try {
-            Document doc = parseXmlSafely(content);
-            NodeList nodes = doc.getElementsByTagName("module");
-            for (int i = 0; i < nodes.getLength() && modules.size() < MAX_MODULES; i++) {
-                Node node = nodes.item(i);
-                if (node.getParentNode() instanceof Element parent && "modules".equals(parent.getTagName())
-                    && node.getTextContent() != null && !node.getTextContent().isBlank()) {
-                    modules.add(node.getTextContent().strip());
-                }
-            }
-        } catch (ParserConfigurationException | SAXException | IOException error) {
-            log.warn("安全解析 pom.xml 失败，回退正则提取子模块（{}）：{}", pomFile.getFileName(), error.getMessage());
-            Matcher matcher = XML_MODULE_FALLBACK.matcher(content);
-            while (matcher.find() && modules.size() < MAX_MODULES) {
-                modules.add(matcher.group(1).strip());
-            }
-        }
-        return modules;
-    }
-
-    private static Document parseXmlSafely(String content)
-        throws ParserConfigurationException, SAXException, IOException {
-        DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
-        factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
-        factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
-        factory.setFeature("http://xml.org/features/external-general-entities", false);
-        factory.setFeature("http://xml.org/features/external-parameter-entities", false);
-        factory.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false);
-        factory.setXIncludeAware(false);
-        factory.setExpandEntityReferences(false);
-        return factory.newDocumentBuilder().parse(new InputSource(new StringReader(content)));
     }
 
     private void scanMavenEntries(MavenTarget target, AtomicInteger scanBudget, Map<String, RunConfiguration> configs) {
@@ -240,28 +152,42 @@ public class RunConfigurationDetector {
                 .debugKind(RunConfiguration.DEBUG_JAVA_JDI).autoDetected(true).build());
     }
 
-    private void detectGradle(Path root, boolean hasMaven, boolean windows, AtomicInteger scanBudget,
-        Map<String, RunConfiguration> configs) {
-        String sourceFile = firstExistingFile(root, List.of("build.gradle.kts", "build.gradle"));
-        if (sourceFile.isEmpty()) {
-            return;
+    private void detectGradle(Path root, PathValidator validator, boolean hasMaven, boolean windows,
+        AtomicInteger scanBudget, Map<String, RunConfiguration> configs) {
+        for (Path projectDir : BuildModuleScanner.findGradleRoots(root, IGNORED_DIRS)) {
+            String workdirRel = RunConfiguration.normalizeRelativePath(root.relativize(projectDir).toString());
+            String sourceFile = firstExistingFile(projectDir,
+                List.of("build.gradle.kts", "build.gradle", "settings.gradle.kts", "settings.gradle"));
+            if (sourceFile.isEmpty()) {
+                continue;
+            }
+            String gradle = resolveWrapper(projectDir, windows, "gradlew.bat", "./gradlew", "gradlew", "gradle");
+            boolean rootBoot = readBoundedUtf8(projectDir.resolve(sourceFile), MAX_CONFIG_FILE_BYTES)
+                .contains("org.springframework.boot");
+            if (!hasMaven) {
+                for (String subMod : BuildModuleScanner.collectGradleModules(projectDir, validator)) {
+                    Path modDir = subMod.isEmpty() ? projectDir : projectDir.resolve(subMod);
+                    String taskPrefix = subMod.isEmpty() ? "" : ":" + subMod.replace('/', ':') + ":";
+                    String fullMod = joinRel(workdirRel, subMod);
+                    scanJavaEntries(root, modDir, scanBudget).stream().filter(JavaEntry::springBoot)
+                        .forEach(entry -> addSpringBootConfig(configs, workdirRel, fullMod, entry,
+                            gradle + " " + taskPrefix + "bootRun"));
+                }
+            }
+            String prefix = workdirRel.isEmpty() ? "auto:gradle" : "auto:gradle:" + RunConfiguration.slug(workdirRel);
+            String suffix = workdirRel.isEmpty() ? "" : " (" + workdirRel + ")";
+            String runCmd = gradle + (rootBoot ? " bootRun" : " run");
+            String dbgCmd = rootBoot ? runCmd + " \"-Dspring-boot.run.jvmArguments=" + RunConfiguration.JDWP_ARG + "\""
+                : runCmd + " --debug-jvm";
+            String relSrc = joinRel(workdirRel, sourceFile);
+            configs.putIfAbsent(prefix + ":run",
+                RunConfiguration.builder().id(prefix + ":run").name("Gradle Run" + suffix)
+                    .kind(RunConfiguration.KIND_GRADLE).command(runCmd).debugCommand(dbgCmd).workdir(workdirRel)
+                    .modulePath(workdirRel).sourceFile(relSrc).debugKind(RunConfiguration.DEBUG_JAVA_JDI)
+                    .autoDetected(true).build());
+            addAuto(configs, prefix + ":test", "Gradle Test" + suffix, RunConfiguration.KIND_GRADLE, gradle + " test",
+                workdirRel, relSrc);
         }
-        String gradle = resolveWrapper(root, windows, "gradlew.bat", "./gradlew", "gradlew", "gradle");
-        boolean springBoot =
-            readBoundedUtf8(root.resolve(sourceFile), MAX_CONFIG_FILE_BYTES).contains("org.springframework.boot");
-        if (!hasMaven) {
-            scanJavaEntries(root, root, scanBudget).stream().filter(JavaEntry::springBoot)
-                .forEach(entry -> addSpringBootConfig(configs, "", "", entry, gradle + " bootRun"));
-        }
-        String runCmd = gradle + (springBoot ? " bootRun" : " run");
-        String dbgCmd = springBoot ? runCmd + " \"-Dspring-boot.run.jvmArguments=" + RunConfiguration.JDWP_ARG + "\""
-            : runCmd + " --debug-jvm";
-        configs.putIfAbsent("auto:gradle:run",
-            RunConfiguration.builder().id("auto:gradle:run").name("Gradle Run").kind(RunConfiguration.KIND_GRADLE)
-                .command(runCmd).debugCommand(dbgCmd).sourceFile(sourceFile).debugKind(RunConfiguration.DEBUG_JAVA_JDI)
-                .autoDetected(true).build());
-        addAuto(configs, "auto:gradle:test", "Gradle Test", RunConfiguration.KIND_GRADLE, gradle + " test", "",
-            sourceFile);
     }
 
     private List<JavaEntry> scanJavaEntries(Path root, Path moduleDir, AtomicInteger scanBudget) {
@@ -508,7 +434,7 @@ public class RunConfigurationDetector {
     private static boolean isRunnableBackendFallback(RunConfiguration config) {
         return switch (config.kind()) {
             case RunConfiguration.KIND_JAVA_MAIN, RunConfiguration.KIND_NODE -> true;
-            case RunConfiguration.KIND_GRADLE -> "auto:gradle:run".equals(config.id());
+            case RunConfiguration.KIND_GRADLE -> config.id().endsWith(":run");
             case RunConfiguration.KIND_GO -> "auto:go:run".equals(config.id());
             case RunConfiguration.KIND_RUST -> "auto:rust:run".equals(config.id());
             case RunConfiguration.KIND_PYTHON -> !"auto:python:pytest".equals(config.id());
@@ -545,10 +471,6 @@ public class RunConfigurationDetector {
                 .build());
     }
 
-    private static String firstExistingFile(Path root, List<String> names) {
-        return names.stream().filter(name -> isRegularNonLink(root.resolve(name))).findFirst().orElse("");
-    }
-
     private static String resolveWrapper(Path root, boolean windows, String winFile, String posixCmd, String posixFile,
         String fallback) {
         if (windows) {
@@ -570,21 +492,7 @@ public class RunConfigurationDetector {
     }
 
     private static boolean isIgnoredDir(Path name) {
-        return name == null || name.toString().startsWith(".") || IGNORED_DIRS.contains(name.toString());
-    }
-
-    private static boolean isRegularNonLink(Path path) {
-        return path != null && Files.isRegularFile(path) && !Files.isSymbolicLink(path);
-    }
-
-    private static String readBoundedUtf8(Path file, int maxBytes) {
-        try (InputStream input =
-            Files.size(file) > maxBytes ? InputStream.nullInputStream() : Files.newInputStream(file)) {
-            return new String(input.readNBytes(maxBytes), StandardCharsets.UTF_8);
-        } catch (IOException error) {
-            log.warn("读取探测文件失败（{}）：{}", file, error.getMessage());
-            return "";
-        }
+        return BuildModuleScanner.isIgnoredDir(name, IGNORED_DIRS);
     }
 
     private record MavenTarget(Path root, Path moduleDir, String workdirRel, String subMod, String fullMod,

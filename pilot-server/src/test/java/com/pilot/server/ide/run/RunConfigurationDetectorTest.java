@@ -268,6 +268,61 @@ class RunConfigurationDetectorTest {
         assertEquals("mvnw.cmd spring-boot:run", win.get(boot.id()).command());
     }
 
+    @Test
+    void detectsNestedMultiLevelMavenModulesAndFallbackChildPomDirs() throws Exception {
+        // 场景 A：多层嵌套 Maven 聚合工程 parent -> services -> crm-app
+        Path nested = Files.createDirectories(temp.resolve("nested-maven"));
+        Files.writeString(nested.resolve("pom.xml"), "<project><modules><module>services</module></modules></project>");
+        Path services = Files.createDirectories(nested.resolve("services"));
+        Files.writeString(services.resolve("pom.xml"),
+            "<project><modules><module>crm-app</module></modules></project>");
+        Path crmApp = nested.resolve("services/crm-app/src/main/java/com/rst/crm/CrmApplication.java");
+        Files.createDirectories(crmApp.getParent());
+        Files.writeString(crmApp, "package com.rst.crm; @SpringBootApplication public class CrmApplication {}");
+
+        Map<String, RunConfiguration> nestedConfigs = byId(detector.detect(nested, false));
+        RunConfiguration crmBoot = nestedConfigs.get("auto:spring_boot:services-crm-app:com.rst.crm.crmapplication");
+        assertNotNull(crmBoot, "应递归探测到 2 层嵌套 Maven 子模块中的 Spring Boot 入口");
+        assertEquals("mvn -pl services/crm-app spring-boot:run", crmBoot.command());
+        assertEquals("services/crm-app", crmBoot.modulePath());
+
+        // 场景 B：根 pom 未声明 <modules>，兜底扫描一级子目录 pom.xml
+        Path fallback = Files.createDirectories(temp.resolve("fallback-maven"));
+        Files.writeString(fallback.resolve("pom.xml"), "<project><modelVersion>4.0.0</modelVersion></project>");
+        Path apiDir = Files.createDirectories(fallback.resolve("crm-api"));
+        Files.writeString(apiDir.resolve("pom.xml"), "<project><modelVersion>4.0.0</modelVersion></project>");
+        Path apiBoot = apiDir.resolve("src/main/java/com/rst/ApiApp.java");
+        Files.createDirectories(apiBoot.getParent());
+        Files.writeString(apiBoot, "package com.rst; @SpringBootApplication public class ApiApp {}");
+
+        Map<String, RunConfiguration> fallbackConfigs = byId(detector.detect(fallback, false));
+        RunConfiguration foundApi = fallbackConfigs.get("auto:spring_boot:crm-api:com.rst.apiapp");
+        assertNotNull(foundApi, "父 pom 未列出 modules 时仍应补扫一级子目录 pom.xml");
+        assertEquals("mvn -pl crm-api spring-boot:run", foundApi.command());
+    }
+
+    @Test
+    void detectsSubdirectoryAndMultiProjectGradleSpringBoot() throws Exception {
+        Path mono = Files.createDirectories(temp.resolve("gradle-mono"));
+        Path backend = Files.createDirectories(mono.resolve("backend"));
+        Files.writeString(backend.resolve("settings.gradle.kts"), "include(\":crm-server\", \":crm-common\")\n");
+        Files.writeString(backend.resolve("gradlew"), "#!/bin/sh\n");
+        Files.writeString(backend.resolve("gradlew.bat"), "@echo off\n");
+        Path app = backend.resolve("crm-server/src/main/java/com/rst/CrmGradleApp.java");
+        Files.createDirectories(app.getParent());
+        Files.writeString(app, "package com.rst; @SpringBootApplication public class CrmGradleApp {}");
+
+        Map<String, RunConfiguration> posix = byId(detector.detect(mono, false));
+        RunConfiguration boot = posix.get("auto:spring_boot:backend-crm-server:com.rst.crmgradleapp");
+        assertNotNull(boot, "应探测到 backend/settings.gradle.kts 中的子项目 Spring Boot 入口");
+        assertEquals("backend", boot.workdir());
+        assertEquals("./gradlew :crm-server:bootRun", boot.command());
+        assertEquals("backend", posix.get("auto:gradle:backend:test").workdir());
+
+        Map<String, RunConfiguration> win = byId(detector.detect(mono, true));
+        assertEquals("gradlew.bat :crm-server:bootRun", win.get(boot.id()).command());
+    }
+
     private static Map<String, RunConfiguration> byId(List<RunConfiguration> configs) {
         return configs.stream().collect(Collectors.toMap(RunConfiguration::id, Function.identity()));
     }
