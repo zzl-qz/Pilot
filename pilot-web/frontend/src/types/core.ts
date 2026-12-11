@@ -20,6 +20,10 @@ export interface SessionSummary {
   archived?: boolean;
   pinned?: boolean;
   unread?: boolean;
+  forkedFromSessionId?: string | null;
+  forkedAtSequence?: number;
+  forkedFromTitle?: string | null;
+  scratch?: boolean;
 }
 
 export interface ChangeFile {

@@ -137,6 +137,11 @@ public final class SessionService implements AutoCloseable {
             Checks.isNotBlank(workspace, () -> new IllegalArgumentException("workspace must not be blank")));
     }
 
+    /** 标记或取消项目外临时随手会话。 */
+    public boolean updateScratch(String sessionId, boolean scratch) {
+        return repository.updateScratch(sessionId, scratch);
+    }
+
     public Optional<Session> find(String sessionId) {
         return sessionId == null ? Optional.empty() : repository.find(sessionId);
     }
@@ -158,6 +163,12 @@ public final class SessionService implements AutoCloseable {
 
     public boolean updatePreferences(String sessionId, Boolean pinned, Boolean unread) {
         return repository.updatePreferences(sessionId, pinned, unread);
+    }
+
+    /** 记录检查点分叉来源血缘，用于并排对照与源对话互跳。 */
+    public boolean updateForkOrigin(String sessionId, String forkedFromSessionId, long forkedAtSequence,
+        String forkedFromTitle) {
+        return repository.updateForkOrigin(sessionId, forkedFromSessionId, forkedAtSequence, forkedFromTitle);
     }
 
     public boolean touch(String sessionId) {

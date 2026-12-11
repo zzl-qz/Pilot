@@ -226,6 +226,7 @@ public class CheckpointController {
         }
         Session fork = sessions.createSession(source.title() + " · 分支", forkWorkspace, source.projectId(), false);
         try {
+            sessions.updateForkOrigin(fork.id(), source.id(), request.sequence(), source.title());
             for (EventEnvelope event : selection.events()) {
                 if (event.sequence() >= request.sequence()) {
                     break;
@@ -250,7 +251,7 @@ public class CheckpointController {
             throw e;
         }
         return new ForkResponse(fork.id(), fork.title(), fork.workspace(), selection.input(),
-            isolated == null ? "" : isolated.worktreeBranch());
+            isolated == null ? "" : isolated.worktreeBranch(), source.id(), request.sequence(), source.title());
     }
 
     private SessionEvent copyForkEvent(String sourceSessionId, SessionEvent payload) {
@@ -388,9 +389,14 @@ public class CheckpointController {
     public record UndoRestoreResponse(boolean applied, List<String> restored, List<String> deleted, String message) {
     }
 
-    public record ForkResponse(String sessionId, String title, String workspace, String input, String worktreeBranch) {
+    public record ForkResponse(String sessionId, String title, String workspace, String input, String worktreeBranch,
+        String forkedFromSessionId, long forkedAtSequence, String forkedFromTitle) {
         public ForkResponse(String sessionId, String title, String workspace, String input) {
-            this(sessionId, title, workspace, input, "");
+            this(sessionId, title, workspace, input, "", null, 0L, null);
+        }
+
+        public ForkResponse(String sessionId, String title, String workspace, String input, String worktreeBranch) {
+            this(sessionId, title, workspace, input, worktreeBranch, null, 0L, null);
         }
     }
 }

@@ -346,7 +346,10 @@ export interface CheckpointControllerForkResponse {
   title: string;
   workspace: string;
   input: string;
-  worktreeBranch?: string;
+  worktreeBranch?: string | null;
+  forkedFromSessionId?: string | null;
+  forkedAtSequence?: number;
+  forkedFromTitle?: string | null;
 }
 
 /** CheckpointController.java / Preview */
@@ -1095,6 +1098,10 @@ export interface SessionControllerSessionResponse {
   unread: boolean;
   titleManual: boolean;
   historyRevision?: number;
+  forkedFromSessionId?: string | null;
+  forkedAtSequence?: number;
+  forkedFromTitle?: string | null;
+  scratch?: boolean;
 }
 
 /** SessionFilesController.java / Entry */

@@ -845,12 +845,14 @@ public class SessionController {
 
     public record SessionResponse(String id, String title, Instant createdAt, SessionStatus status, String workspace,
         String projectId, boolean isBlank, boolean archived, int eventCount, String parentSessionId, Instant updatedAt,
-        boolean pinned, boolean unread, boolean titleManual, long historyRevision) {
+        boolean pinned, boolean unread, boolean titleManual, long historyRevision, String forkedFromSessionId,
+        long forkedAtSequence, String forkedFromTitle, boolean scratch) {
         static SessionResponse of(Session session, int eventCount) {
             return new SessionResponse(session.id(), session.title(), session.createdAt(), session.status(),
                 session.workspace(), session.projectId(), session.isBlank(), session.archived(), eventCount,
                 session.parentSessionId(), session.updatedAt(), session.pinned(), session.unread(),
-                session.titleManual(), session.historyRevision());
+                session.titleManual(), session.historyRevision(), session.forkedFromSessionId(),
+                session.forkedAtSequence(), session.forkedFromTitle(), session.scratch());
         }
     }
 }
