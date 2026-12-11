@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -14,6 +15,8 @@ import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
+
+import javax.imageio.ImageIO;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -77,6 +80,12 @@ class BrowserSubagentToolTest {
         assertTrue(result.text().contains("<browser_host_facts>"), result.text());
         assertTrue(result.text().contains("visited_origins: [http://127.0.0.1:5173]"), result.text());
         assertTrue(result.text().contains("screenshots_saved_in_evidence: 1"), result.text());
+        String latestScreenshotLine =
+            result.text().lines().filter(l -> l.startsWith("latest_screenshot_path: ")).findFirst().orElse("");
+        assertTrue(!latestScreenshotLine.isBlank(), result.text());
+        Path latestShot = Path.of(latestScreenshotLine.substring("latest_screenshot_path: ".length()).strip());
+        assertTrue(latestShot.getFileName().toString().endsWith(".jpg"), latestShot.toString());
+        assertTrue(Files.isRegularFile(latestShot), latestShot.toString());
         assertTrue(result.images().isEmpty(), "主代理上下文不得混入原始页面截图附件（截图保存在证据面板中）");
         assertEquals(1, backend.commands.size(), "evaluate 被禁用后不得发往后端，只有 screenshot 到达后端");
         assertEquals("screenshot", backend.commands.getFirst().get("op"));
@@ -236,7 +245,7 @@ class BrowserSubagentToolTest {
                 try {
                     Path path = Path.of(String.valueOf(command.get("path")));
                     Files.createDirectories(path.getParent());
-                    Files.write(path, new byte[] {1, 2, 3, 4});
+                    ImageIO.write(new BufferedImage(2, 2, BufferedImage.TYPE_INT_RGB), "png", path.toFile());
                     return new Reply("已截图", path.toString(), Map.of("url", "http://127.0.0.1:5173/", "title", "Demo"));
                 } catch (IOException e) {
                     throw new BrowserException(e.getMessage());

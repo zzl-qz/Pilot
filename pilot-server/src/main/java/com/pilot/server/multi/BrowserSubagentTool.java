@@ -452,6 +452,7 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
         int consoleErrors = 0;
         int failedRequests = 0;
         int screenshotCount = 0;
+        String latestScreenshot = "";
         String latestRecording = "";
         for (BrowserEvidenceRecord rec : records) {
             if (!rec.url().isBlank()) {
@@ -472,6 +473,7 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
             }
             if (!rec.screenshotPath().isBlank() && Files.isRegularFile(Path.of(rec.screenshotPath()))) {
                 screenshotCount++;
+                latestScreenshot = rec.screenshotPath();
             }
             if (!rec.recordingPath().isBlank() && Files.isRegularFile(Path.of(rec.recordingPath()))) {
                 latestRecording = rec.recordingPath();
@@ -480,10 +482,11 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
         String modelLabel = routedModel == null || routedModel.isBlank() ? "default" : routedModel.strip();
         return "\n\n<browser_host_facts>\n" + "agent_id: " + agentId + "\n" + "browser_session_id: " + browserSessionId
             + "\n" + "model: " + modelLabel + "\n" + "steps_recorded: " + records.size() + "\n"
-            + "screenshots_saved_in_evidence: " + screenshotCount + "\n" + "visited_origins: " + visitedOrigins + "\n"
-            + "blocked_origins: " + blockedOrigins + "\n" + "console_errors: " + consoleErrors + "\n"
-            + "failed_requests: " + failedRequests + "\n" + "downloads: " + downloads + "\n" + "handoffs: " + handoffs
-            + "\n" + "recording_path: " + latestRecording + "\n" + "</browser_host_facts>";
+            + "screenshots_saved_in_evidence: " + screenshotCount + "\n" + "latest_screenshot_path: " + latestScreenshot
+            + "\n" + "visited_origins: " + visitedOrigins + "\n" + "blocked_origins: " + blockedOrigins + "\n"
+            + "console_errors: " + consoleErrors + "\n" + "failed_requests: " + failedRequests + "\n" + "downloads: "
+            + downloads + "\n" + "handoffs: " + handoffs + "\n" + "recording_path: " + latestRecording + "\n"
+            + "</browser_host_facts>";
     }
 
     /** 防止子代理把整页原始 HTML 或 base64 图片直接粘贴进最终结论，污染主代理对话上下文。 */
