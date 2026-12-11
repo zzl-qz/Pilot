@@ -25,6 +25,7 @@ import { AgentProfilesSettings } from "./settings/AgentProfilesSettings.js";
 import { MemorySettings } from "./settings/MemorySettings.js";
 import { McpSettings } from "./settings/McpSettings.js";
 import { BrowserSettings } from "./settings/BrowserSettings.js";
+import { SshHostsSettings } from "./settings/SshHostsSettings.js";
 import { WebSearchSettings } from "./settings/WebSearchSettings.js";
 import { UsageSettings } from "./settings/UsageSettings.js";
 import { DiagnosticsSettings } from "./settings/DiagnosticsSettings.js";
@@ -74,6 +75,7 @@ export const SECTION_GROUPS: readonly SettingsGroup[] = [
       { id: 'skills', label: '技能', icon: 'skill', description: '管理常驻技能、按需内置技能库与外部技能安装。', keywords: ['斜杠', '按需', '内置', '安装', '常驻', 'SKILL'], Content: SkillsSettings },
       { id: 'mcp', label: 'MCP', icon: 'plug', description: '管理 MCP 服务器与信任关系，接入外部工具。', keywords: ['服务器', '信任', 'stdio', 'HTTP', '外部工具', 'JSON'], Content: McpSettings },
       { id: 'browser', label: '浏览器', icon: 'globe', description: '配置本机 Chrome 远程调试（CDP）接入或内置 Chromium 浏览器。', keywords: ['Chrome', 'Chromium', 'CDP', '调试端口', '9222', '内置浏览器', '登录态', '接管'], Content: BrowserSettings },
+      { id: 'ssh', label: 'SSH 主机', icon: 'code', description: '管理远程 Linux 开发机连接、测试连通性、执行远程命令与终端桥接。', keywords: ['SSH', 'Linux', '远程', '服务器', '私钥', '终端', '开发机'], Content: SshHostsSettings },
       { id: 'memory', label: '记忆', icon: 'note', description: '审阅候选记忆，管理当前项目与个人全局记忆。', keywords: ['偏好', '规范', '审阅', '候选', '全局', '习惯'], Content: MemorySettings },
       { id: 'agents', label: '子代理', icon: 'agents', description: '查看内置、项目级与用户级子代理角色。', keywords: ['角色', '覆写', '隔离', '白名单', '黑名单'], Content: AgentProfilesSettings }
     ]
