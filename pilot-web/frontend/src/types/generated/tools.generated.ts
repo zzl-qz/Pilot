@@ -60,6 +60,7 @@ export const GENERATED_TOOLS: readonly GeneratedToolMetadata[] = [
   {"name":"update_plan","readOnly":true,"parallelSafe":false,"typed":true,"params":["explanation","plan"],"source":"pilot-core/src/main/java/com/pilot/core/tool/agent/UpdatePlanTool.java"},
   {"name":"use_skill","readOnly":true,"parallelSafe":false,"typed":true,"params":["name","file","query"],"source":"pilot-core/src/main/java/com/pilot/core/tool/agent/UseSkillTool.java"},
   {"name":"wait_agents","readOnly":true,"parallelSafe":false,"typed":true,"params":["agent_ids","timeout_seconds","mode"],"source":"pilot-server/src/main/java/com/pilot/server/multi/WaitAgentsTool.java"},
+  {"name":"wait_until","readOnly":true,"parallelSafe":false,"typed":false,"params":["run_at","reason"],"source":"pilot-server/src/main/java/com/pilot/server/schedule/ScheduleWakeTool.java"},
   {"name":"web_search","readOnly":true,"parallelSafe":true,"typed":true,"params":["query","count","category","time_range","language","site","page"],"source":"pilot-core/src/main/java/com/pilot/core/tool/search/WebSearchTool.java"},
   {"name":"workspace_overview","readOnly":true,"parallelSafe":false,"typed":true,"params":[],"source":"pilot-server/src/main/java/com/pilot/server/agent/WorkspaceOverviewTool.java"},
 ] as const;

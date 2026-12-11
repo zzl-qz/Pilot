@@ -100,6 +100,60 @@ class ScheduleApiTest {
     }
 
     @Test
+    void scheduleAndSeriesModelOptionsPersistUpdateAndValidate() throws Exception {
+        String source = sessions.createSession("模型档接口测试").id();
+        String future = Instant.now().plusSeconds(86400).toString();
+        var created = mvc
+            .perform(post("/api/schedules").contentType("application/json")
+                .content(mapper.writeValueAsString(Map.of("sourceSessionId", source, "isolated", false, "name", "高推理检查",
+                    "content", "执行复杂分析", "runAt", future, "modelProfileId", "prof_deep", "reasoningEffort", "high"))))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.modelProfileId").value("prof_deep"))
+            .andExpect(jsonPath("$.reasoningEffort").value("high")).andReturn();
+        String id = mapper.readTree(created.getResponse().getContentAsString()).get("id").asText();
+        mvc.perform(put("/api/schedules/" + id).contentType("application/json")
+            .content(mapper.writeValueAsString(Map.of("modelProfileId", "prof_fast", "reasoningEffort", "low"))))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.modelProfileId").value("prof_fast"))
+            .andExpect(jsonPath("$.reasoningEffort").value("low"));
+        mvc.perform(put("/api/schedules/" + id).contentType("application/json")
+            .content(mapper.writeValueAsString(Map.of("reasoningEffort", "ultra")))).andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.message").isNotEmpty());
+        mvc.perform(post("/api/schedules").contentType("application/json")
+            .content(mapper.writeValueAsString(Map.of("sourceSessionId", source, "isolated", false, "content", "非法力度",
+                "runAt", future, "reasoningEffort", "extreme"))))
+            .andExpect(status().isBadRequest());
+
+        var task = Map.of("name", "每日分析", "sourceSessionId", source, "content", "检查变更", "runAt", future, "timezone",
+            "Asia/Shanghai", "isolated", false, "modelProfileId", "prof_deep", "reasoningEffort", "max");
+        var seriesResp = mvc
+            .perform(post("/api/automation/series").contentType("application/json")
+                .content(mapper.writeValueAsString(Map.of("task", task, "cron", "0 0 9 * * *", "misfire", "ONCE"))))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.modelProfileId").value("prof_deep"))
+            .andExpect(jsonPath("$.reasoningEffort").value("max"))
+            .andExpect(jsonPath("$.task.modelProfileId").value("prof_deep"))
+            .andExpect(jsonPath("$.task.reasoningEffort").value("max")).andReturn();
+        String seriesId = mapper.readTree(seriesResp.getResponse().getContentAsString()).get("id").asText();
+        var updatedTask = Map.of("name", "每日分析", "sourceSessionId", source, "content", "检查变更", "runAt", future,
+            "timezone", "Asia/Shanghai", "isolated", false, "modelProfileId", "prof_fast", "reasoningEffort", "medium");
+        mvc.perform(put("/api/automation/series/" + seriesId).contentType("application/json")
+            .content(mapper.writeValueAsString(
+                Map.of("version", 1, "task", updatedTask, "cron", "0 0 10 * * *", "misfire", "SKIP"))))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.modelProfileId").value("prof_fast"))
+            .andExpect(jsonPath("$.reasoningEffort").value("medium"));
+        mvc.perform(put("/api/automation/series/" + seriesId).contentType("application/json")
+            .content(mapper.writeValueAsString(Map.of("version", 2, "task", updatedTask, "cron", "0 0 10 * * *",
+                "misfire", "SKIP", "reasoningEffort", "turbo"))))
+            .andExpect(status().isBadRequest());
+        // 暂停中的周期计划拒绝 run_now
+        mvc.perform(post("/api/automation/series/" + seriesId).contentType("application/json")
+            .content("{\"version\":2,\"action\":\"pause\"}")).andExpect(status().isOk());
+        mvc.perform(post("/api/automation/series/" + seriesId + "/run-now")).andExpect(status().isConflict());
+        // 取消后的一次性任务拒绝 run_now
+        mvc.perform(post("/api/schedules/" + id + "/control").contentType("application/json")
+            .content("{\"action\":\"cancel\"}")).andExpect(status().isOk());
+        mvc.perform(post("/api/schedules/" + id + "/run-now")).andExpect(status().isConflict());
+    }
+
+    @Test
     void resultRoutesPersistReadStateAndRejectStaleActions() throws Exception {
         String source = sessions.createSession("收件测试").id();
         sessions.publish(source, "result_api_run", new RunCompleted("完成验证", List.of("a.java"), List.of("test")));

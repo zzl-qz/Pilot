@@ -1,6 +1,12 @@
 package com.pilot.server.schedule;
 
 import java.time.Duration;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+
+import com.pilot.kit.util.Checks;
+import com.pilot.server.run.TaskControlService;
 
 /**
  * 定时计划和周期计划共用的边界与默认值。
@@ -14,8 +20,11 @@ final class ScheduleLimits {
 
     static final int MAX_CONTENT_CHARS = 100_000;
     static final int MAX_NAME_CHARS = 120;
+    static final int MAX_MODEL_PROFILE_ID_CHARS = 120;
     /** 没填名称时，取任务目标开头这么多字当名称。 */
     static final int DEFAULT_NAME_CHARS = 40;
+    /** 定时任务允许显式指定的推理力度档位；留空表示跟随全局默认。 */
+    static final Set<String> REASONING_EFFORTS = Set.of("low", "medium", "high", "max");
 
     /** 同一个计划最多被唤醒这么多次。 */
     static final int MAX_WAKE_ATTEMPTS = 100;
@@ -39,5 +48,48 @@ final class ScheduleLimits {
     static final int PREVIEW_OCCURRENCES = 4;
 
     private ScheduleLimits() {
+    }
+
+    static String normalizeModelProfileId(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String normalized = raw.strip();
+        Checks.isTrue(normalized.length() <= MAX_MODEL_PROFILE_ID_CHARS,
+            () -> new IllegalArgumentException("模型预设标识最多 " + MAX_MODEL_PROFILE_ID_CHARS + " 个字符"));
+        Checks.isTrue(normalized.chars().noneMatch(Character::isISOControl),
+            () -> new IllegalArgumentException("模型预设标识包含非法字符"));
+        return normalized;
+    }
+
+    static String normalizeReasoningEffort(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String normalized = raw.strip().toLowerCase(Locale.ROOT);
+        Checks.isTrue(REASONING_EFFORTS.contains(normalized),
+            () -> new IllegalArgumentException("不支持的推理力度，可选值：low、medium、high、max"));
+        return normalized;
+    }
+
+    static String firstNonBlank(String primary, String fallback) {
+        if (primary != null && !primary.isBlank()) {
+            return primary.strip();
+        }
+        if (fallback != null && !fallback.isBlank()) {
+            return fallback.strip();
+        }
+        return null;
+    }
+
+    static TaskControlService.Requirements buildRequirements(ScheduleService.Create request, String occurrenceId) {
+        var req = request.requirements() == null ? new TaskControlService.Requirements(List.of(), List.of())
+            : request.requirements();
+        boolean requireResearch = request.requireResearch() != null ? request.requireResearch()
+            : req.automation() != null && req.automation().requireResearch();
+        return new TaskControlService.Requirements(req.constraints(),
+            req.acceptance().stream().map(a -> new TaskControlService.Acceptance(a.text(), false, "")).toList(),
+            new TaskControlService.Automation(occurrenceId, !Boolean.FALSE.equals(request.fullAccess()),
+                requireResearch));
     }
 }

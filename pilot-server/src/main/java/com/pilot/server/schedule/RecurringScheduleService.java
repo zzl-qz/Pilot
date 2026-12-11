@@ -34,12 +34,22 @@ import lombok.extern.slf4j.Slf4j;
 public class RecurringScheduleService {
     public record Series(String id, String name, ScheduleService.Create task, String cron, String timezone,
         String misfire, String state, Instant nextAt, String activeId, int occurrences, String message, long version,
-        String sourceWorkspace) {
+        String sourceWorkspace, String modelProfileId, String reasoningEffort) {
+        public Series {
+            modelProfileId = ScheduleLimits.firstNonBlank(modelProfileId, task == null ? null : task.modelProfileId());
+            reasoningEffort =
+                ScheduleLimits.firstNonBlank(reasoningEffort, task == null ? null : task.reasoningEffort());
+        }
     }
 
-    public record Create(ScheduleService.Create task, String cron, String misfire, String workspace) {
+    public record Create(ScheduleService.Create task, String cron, String misfire, String workspace,
+        String modelProfileId, String reasoningEffort) {
+        public Create(ScheduleService.Create task, String cron, String misfire, String workspace) {
+            this(task, cron, misfire, workspace, null, null);
+        }
+
         public Create(ScheduleService.Create task, String cron, String misfire) {
-            this(task, cron, misfire, null);
+            this(task, cron, misfire, null, null, null);
         }
     }
 
@@ -100,6 +110,11 @@ public class RecurringScheduleService {
         Checks.isNotNull(input, () -> new IllegalArgumentException("缺少周期配置"));
         ScheduleService.Create resolvedTask = resolveSourceTask(input);
         validateTask(resolvedTask);
+        String modelProfileId = ScheduleLimits.normalizeModelProfileId(
+            ScheduleLimits.firstNonBlank(input.modelProfileId(), resolvedTask.modelProfileId()));
+        String reasoningEffort = ScheduleLimits.normalizeReasoningEffort(
+            ScheduleLimits.firstNonBlank(input.reasoningEffort(), resolvedTask.reasoningEffort()));
+        resolvedTask = withModelOptions(resolvedTask, modelProfileId, reasoningEffort);
         ZoneId zone =
             ZoneId.of(resolvedTask.timezone() == null ? ScheduleLimits.DEFAULT_TIMEZONE : resolvedTask.timezone());
         Instant firstRunAt = resolvedTask.runAt();
@@ -121,13 +136,13 @@ public class RecurringScheduleService {
             () -> new IllegalArgumentException("请选择错过执行策略"));
         Series row = new Series(SERIES_ID_PREFIX + UUID.randomUUID(), resolvedTask.name(), resolvedTask, cron,
             zone.getId(), input.misfire(), SeriesState.ACTIVE.name(), firstRunAt, null, 0, "等待首次执行", 1,
-            sessions.find(resolvedTask.sourceSessionId()).orElseThrow().workspace());
+            sessions.find(resolvedTask.sourceSessionId()).orElseThrow().workspace(), modelProfileId, reasoningEffort);
         Checks.isTrue(store.put(SERIES_KIND, row.id(), 0, mapper.writeValueAsString(row)),
             () -> new IllegalStateException("周期计划已存在"));
         return row;
     }
 
-    /** 原地更新周期任务的表达式、任务指令、工作区与错过策略，无需删除重建。 */
+    /** 原地更新周期任务的表达式、任务指令、模型配置、工作区与错过策略，无需删除重建。 */
     public synchronized Series update(String id, long version, Create input) {
         var old = get(id);
         Checks.isTrue(old.version() == version, () -> new IllegalStateException("周期计划已变化，请刷新"));
@@ -135,8 +150,12 @@ public class RecurringScheduleService {
         Checks.isNotNull(input, () -> new IllegalArgumentException("缺少周期配置"));
         Checks.isNotNull(input.task(), () -> new IllegalArgumentException("请填写有效任务目标"));
         validateTaskFields(input.task());
+        String modelProfileId = ScheduleLimits.normalizeModelProfileId(
+            ScheduleLimits.firstNonBlank(input.modelProfileId(), input.task().modelProfileId()));
+        String reasoningEffort = ScheduleLimits.normalizeReasoningEffort(
+            ScheduleLimits.firstNonBlank(input.reasoningEffort(), input.task().reasoningEffort()));
         ZoneId zone = ZoneId.of(input.task().timezone() == null ? old.timezone() : input.task().timezone());
-        ScheduleService.Create mergedTask = input.task();
+        ScheduleService.Create mergedTask = withModelOptions(input.task(), modelProfileId, reasoningEffort);
         Instant nextAt = mergedTask.runAt();
         String cron;
         if (nextAt == null) {
@@ -157,7 +176,8 @@ public class RecurringScheduleService {
         mergedTask = withSourceSession(mergedTask, sourceSessionId);
         String workspace = sessions.find(sourceSessionId).orElseThrow().workspace();
         Series updated = new Series(old.id(), mergedTask.name(), mergedTask, cron, zone.getId(), input.misfire(),
-            old.state(), nextAt, old.activeId(), old.occurrences(), "周期配置已更新", old.version() + 1, workspace);
+            old.state(), nextAt, old.activeId(), old.occurrences(), "周期配置已更新", old.version() + 1, workspace,
+            modelProfileId, reasoningEffort);
         Checks.isTrue(store.put(SERIES_KIND, updated.id(), old.version(), mapper.writeValueAsString(updated)),
             () -> new IllegalStateException("周期计划已变化，请刷新"));
         return updated;
@@ -209,12 +229,21 @@ public class RecurringScheduleService {
 
     private static ScheduleService.Create withSourceSession(ScheduleService.Create task, String sourceSessionId) {
         return new ScheduleService.Create(task.name(), sourceSessionId, task.content(), task.runAt(), task.timezone(),
-            task.requirements(), task.skill(), task.fullAccess(), task.isolated(), task.requireResearch());
+            task.requirements(), task.skill(), task.fullAccess(), task.isolated(), task.requireResearch(),
+            task.modelProfileId(), task.reasoningEffort());
     }
 
     private static ScheduleService.Create withRunAt(ScheduleService.Create task, Instant runAt) {
         return new ScheduleService.Create(task.name(), task.sourceSessionId(), task.content(), runAt, task.timezone(),
-            task.requirements(), task.skill(), task.fullAccess(), task.isolated(), task.requireResearch());
+            task.requirements(), task.skill(), task.fullAccess(), task.isolated(), task.requireResearch(),
+            task.modelProfileId(), task.reasoningEffort());
+    }
+
+    private static ScheduleService.Create withModelOptions(ScheduleService.Create task, String modelProfileId,
+        String reasoningEffort) {
+        return new ScheduleService.Create(task.name(), task.sourceSessionId(), task.content(), task.runAt(),
+            task.timezone(), task.requirements(), task.skill(), task.fullAccess(), task.isolated(),
+            task.requireResearch(), modelProfileId, reasoningEffort);
     }
 
     private void validateTask(ScheduleService.Create task) {
@@ -302,26 +331,62 @@ public class RecurringScheduleService {
         return new Times(first, List.copyOf(next), timezone);
     }
 
+    /** 立刻为活跃周期计划生成并派发一次即时任务；绝不打乱原 Cron 下次计划时间。 */
+    public synchronized ScheduledTask runNow(String seriesId) {
+        return triggerImmediate(get(seriesId));
+    }
+
     public synchronized Series control(String id, long version, String action) {
         var old = get(id);
         Checks.isTrue(old.version() == version, () -> new IllegalStateException("周期计划已变化，请刷新"));
         Checks.isTrue(!SeriesState.CANCELLED.is(old.state()), () -> new IllegalStateException("计划已取消"));
         Checks.isNotNull(action, () -> new IllegalArgumentException("缺少操作"));
-        SeriesState state = switch (ScheduleAction.parse(action)) {
+        ScheduleAction parsed = ScheduleAction.parse(action);
+        if (parsed == ScheduleAction.RUN_NOW) {
+            triggerImmediate(old);
+            return get(id);
+        }
+        SeriesState state = switch (parsed) {
             case PAUSE -> SeriesState.PAUSED;
             case RESUME -> SeriesState.ACTIVE;
             case CANCEL -> SeriesState.CANCELLED;
             // 周期计划不支持改时间，和不认识的操作一样拒绝。
-            case RESCHEDULE -> throw new IllegalArgumentException("不支持的操作");
+            default -> throw new IllegalArgumentException("不支持的操作");
         };
         // 控制未来轮次，不中止当前任务；当前轮次在定时任务列表单独暂停/取消。
         return replace(old, state, old.nextAt(), old.activeId(), old.occurrences(),
             state == SeriesState.ACTIVE ? "已恢复；按错过策略继续" : "未来轮次已" + (state == SeriesState.PAUSED ? "暂停" : "取消"));
     }
 
+    private ScheduledTask triggerImmediate(Series row) {
+        Checks.isTrue(!SeriesState.CANCELLED.is(row.state()), () -> new IllegalStateException("计划已取消"));
+        Checks.isTrue(SeriesState.ACTIVE.is(row.state()), () -> new IllegalStateException("只有启用的周期计划可以立即运行"));
+        if (row.activeId() != null && !schedules.occurrenceFinished(row.activeId())) {
+            throw new IllegalStateException("该周期计划已有正在执行的轮次，请等待当前轮次结束");
+        }
+        if (row.activeId() != null) {
+            schedules.cleanupOccurrenceWorkspace(row.activeId());
+        }
+        var task = row.task();
+        var source = sessions.find(task.sourceSessionId()).orElseThrow(() -> new IllegalArgumentException("来源对话已删除"));
+        Checks.isTrue(Objects.equals(source.workspace(), row.sourceWorkspace()),
+            () -> new IllegalArgumentException("来源工作区已改变，请核对后重建周期计划"));
+        Instant now = clock.instant();
+        String key = row.id() + "_manual_" + UUID.randomUUID();
+        var created = schedules.createOccurrence(new ScheduleService.Create(task.name(), task.sourceSessionId(),
+            task.content(), now, row.timezone(), task.requirements(), task.skill(), task.fullAccess(), task.isolated(),
+            task.requireResearch(), row.modelProfileId(), row.reasoningEffort()), key, true);
+        var dispatched = schedules.runNow(created.id());
+        // 保留原 nextAt 不变，确保手动触发绝不打乱 Cron 周期排期。
+        replace(row, SeriesState.ACTIVE, row.nextAt(), dispatched.id(), row.occurrences() + 1,
+            "已立即触发第 " + (row.occurrences() + 1) + " 轮；下次计划时间不变");
+        return dispatched;
+    }
+
     private Series replace(Series old, SeriesState state, Instant next, String active, int count, String message) {
         var row = new Series(old.id(), old.name(), old.task(), old.cron(), old.timezone(), old.misfire(), state.name(),
-            next, active, count, message, old.version() + 1, old.sourceWorkspace());
+            next, active, count, message, old.version() + 1, old.sourceWorkspace(), old.modelProfileId(),
+            old.reasoningEffort());
         Checks.isTrue(store.put(SERIES_KIND, row.id(), old.version(), mapper.writeValueAsString(row)),
             () -> new IllegalStateException("周期计划已变化，请刷新"));
         return row;
@@ -360,8 +425,10 @@ public class RecurringScheduleService {
         }
     }
 
-    private void advance(Series row) {
-        if (!SeriesState.ACTIVE.is(row.state())) {
+    private synchronized void advance(Series snapshot) {
+        var row =
+            store.get(SERIES_KIND, snapshot.id()).map(d -> mapper.readValue(d.payload(), Series.class)).orElse(null);
+        if (row == null || !SeriesState.ACTIVE.is(row.state())) {
             return;
         }
         Instant now = clock.instant();
@@ -401,7 +468,7 @@ public class RecurringScheduleService {
             () -> new IllegalArgumentException("来源工作区已改变，请核对后重建周期计划"));
         var job = schedules.createOccurrence(new ScheduleService.Create(task.name(), task.sourceSessionId(),
             task.content(), now.plusSeconds(1), row.timezone(), task.requirements(), task.skill(), task.fullAccess(),
-            task.isolated(), task.requireResearch()), key, true);
+            task.isolated(), task.requireResearch(), row.modelProfileId(), row.reasoningEffort()), key, true);
         replace(row, SeriesState.ACTIVE, next.toInstant(), job.id(), row.occurrences() + 1,
             "已创建第 " + (row.occurrences() + 1) + " 轮；同一计划不重叠执行");
     }
@@ -414,13 +481,16 @@ public class RecurringScheduleService {
         Checks.isTrue(task != null && task.content() != null && !task.content().isBlank()
             && task.content().length() <= ScheduleLimits.MAX_CONTENT_CHARS && name != null && !name.isBlank()
             && name.length() <= ScheduleLimits.MAX_NAME_CHARS, () -> new IllegalArgumentException("请填写模板名称和目标"));
+        String modelProfileId = ScheduleLimits.normalizeModelProfileId(task.modelProfileId());
+        String reasoningEffort = ScheduleLimits.normalizeReasoningEffort(task.reasoningEffort());
         if (id == null) {
             Checks.isTrue(version == 0, () -> new IllegalArgumentException("新模板版本应为 0"));
             id = TEMPLATE_ID_PREFIX + UUID.randomUUID();
         }
         // 模板只保存内容和策略，不绑定来源会话或旧执行时间。
         var payload = new ScheduleService.Create(task.name(), null, task.content(), null, task.timezone(),
-            task.requirements(), task.skill(), task.fullAccess(), task.isolated(), task.requireResearch());
+            task.requirements(), task.skill(), task.fullAccess(), task.isolated(), task.requireResearch(),
+            modelProfileId, reasoningEffort);
         var row = new Template(id, name, version + 1, payload, clock.instant());
         Checks.isTrue(store.put(TEMPLATE_KIND, id, version, mapper.writeValueAsString(row)),
             () -> new IllegalStateException("模板已更新，请刷新后重试"));

@@ -41,7 +41,8 @@ class ScheduleVocabularyTest {
         assertEquals(ScheduleAction.PAUSE, ScheduleAction.parse("pause"));
         assertEquals(ScheduleAction.RESUME, ScheduleAction.parse("resume"));
         assertEquals(ScheduleAction.RESCHEDULE, ScheduleAction.parse("reschedule"));
-        for (String rejected : new String[] {"Cancel", "PAUSE", " resume", "", null}) {
+        assertEquals(ScheduleAction.RUN_NOW, ScheduleAction.parse("run_now"));
+        for (String rejected : new String[] {"Cancel", "PAUSE", "RUN_NOW", "run-now", " resume", "", null}) {
             assertEquals("不支持的操作",
                 assertThrows(IllegalArgumentException.class, () -> ScheduleAction.parse(rejected)).getMessage());
         }

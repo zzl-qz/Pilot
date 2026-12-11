@@ -9,12 +9,22 @@ import { TextInput } from '@astryxdesign/core/TextInput';
 import { api } from '../../api.js';
 import { errorInfo } from '../../lib/errors.js';
 import { useStore } from '../../store.js';
-import type { ScheduleDraft } from '../../types/api.js';
-import type { ScheduledTask, RecurringScheduleServiceTemplate } from '../../types/server.js';
+import type { ScheduledTask } from '../../types/server.js';
 import { ActionButton } from '../ui/ActionButton.js';
 import { EmptyState } from '../ui/EmptyState.js';
 import { StatusPill } from '../ui/StatusPill.js';
 import { AutomationDialog } from './AutomationDialog.jsx';
+import { ScheduleModelFields } from './ScheduleModelFields.jsx';
+import {
+  formatModelSummary,
+  normalizeReasoningEffort,
+  updateScheduleOptions,
+  useModelProfiles,
+  type ReasoningEffort,
+  type RecurringTemplateWithModel,
+  type ScheduleDraftWithModel,
+  type ScheduledTaskWithModel
+} from './schedule-api.js';
 import { useAutomationList } from './useAutomationList.js';
 
 const labels: Record<string, string> = {
@@ -25,8 +35,16 @@ const filters = [['all', '全部'], ['active', '未结束'], ['attention', '需�
 const periods = [['once', '仅一次'], ['daily', '每天'], ['weekdays', '工作日'], ['weekly', '每周同一天'], ['custom', '自定义 cron']] as const;
 const misfires = [['ONCE', '合并补执行一次'], ['SKIP', '跳过，等下一次']] as const;
 const presets = [[10, '10 分钟后'], [60, '1 小时后'], [1440, '24 小时后']] as const;
-type ErrorArea = 'form' | 'time' | 'template' | 'detail';
+type ErrorArea = 'form' | 'time' | 'template' | 'list' | 'detail';
 const ended = (job: ScheduledTask) => ['COMPLETED', 'CANCELLED', 'NEEDS_ATTENTION'].includes(job.state);
+const canRunNow = (job: ScheduledTask) => job.state === 'SCHEDULED' || job.state === 'PAUSED';
+const canEditSchedule = (job: ScheduledTask) => ['SCHEDULED', 'WAITING', 'PAUSED'].includes(job.state);
+
+function pillTone(state: string): 'warn' | 'ok' | 'neutral' {
+  if (state === 'NEEDS_ATTENTION') return 'warn';
+  if (state === 'COMPLETED') return 'ok';
+  return 'neutral';
+}
 
 export function localTime(date: number | string, zone?: string) {
   const d = new Date(date);
@@ -86,8 +104,9 @@ export default function Schedules() {
 }
 
 function ScheduleDialog({ seed }: { seed?: string | null }) {
-  const jobs = useAutomationList(api.schedules, 5000);
-  const templates = useAutomationList(api.templates);
+  const jobs = useAutomationList<ScheduledTaskWithModel>(api.schedules, 5000);
+  const templates = useAutomationList<RecurringTemplateWithModel>(api.templates);
+  const profiles = useModelProfiles();
   const [filter, setFilter] = useState('all');
   const [selected, setSelected] = useState(() => useStore.getState().ui.scheduleTarget || null);
   const [editing, setEditing] = useState(seed != null);
@@ -111,7 +130,11 @@ function ScheduleDialog({ seed }: { seed?: string | null }) {
   const [isolated, setIsolated] = useState(true);
   const [fullAccess, setFullAccess] = useState(true);
   const [requireResearch, setRequireResearch] = useState(false);
+  const [modelProfileId, setModelProfileId] = useState('');
+  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>('');
   const [changedTime, setChangedTime] = useState('');
+  const [editProfileId, setEditProfileId] = useState('');
+  const [editEffort, setEditEffort] = useState<ReasoningEffort>('');
 
   const alive = useRef(true);
   const pending = useRef(false);
@@ -138,6 +161,11 @@ function ScheduleDialog({ seed }: { seed?: string | null }) {
     alive.current = true;
     return () => { alive.current = false; };
   }, []);
+
+  useEffect(() => {
+    setEditProfileId(job?.modelProfileId ?? '');
+    setEditEffort(normalizeReasoningEffort(job?.reasoningEffort));
+  }, [job?.id, job?.modelProfileId, job?.reasoningEffort]);
 
   useLayoutEffect(() => {
     if (editing) {
@@ -201,12 +229,13 @@ function ScheduleDialog({ seed }: { seed?: string | null }) {
     return `0 ${minute} ${hour} * * ${days}`;
   }
 
-  function draft(sourceSessionId: string | null): ScheduleDraft {
+  function draft(sourceSessionId: string | null): ScheduleDraftWithModel {
     const lines = (value: string) => value.split('\n').map(line => line.trim()).filter(Boolean);
     return {
       name: name.trim() || content.trim().slice(0, 40), sourceSessionId, content, timezone: zone.trim(),
       requirements: { constraints: lines(constraints), acceptance: lines(acceptance).map(text => ({ text, checked: false, evidence: '' })) },
-      skill: skill.trim() || null, fullAccess, isolated, requireResearch
+      skill: skill.trim() || null, fullAccess, isolated, requireResearch,
+      modelProfileId: modelProfileId.trim() || null, reasoningEffort: reasoningEffort || null
     };
   }
 
@@ -260,9 +289,11 @@ function ScheduleDialog({ seed }: { seed?: string | null }) {
     setFullAccess(row.task.fullAccess !== false);
     setRequireResearch(row.task.requireResearch ?? row.task.requirements?.automation?.requireResearch ?? false);
     setIsolated(row.task.isolated !== false);
+    setModelProfileId(row.task.modelProfileId || '');
+    setReasoningEffort(normalizeReasoningEffort(row.task.reasoningEffort));
   }
 
-  function saveTemplate(previous?: RecurringScheduleServiceTemplate) {
+  function saveTemplate(previous?: RecurringTemplateWithModel) {
     void act(async () => {
       setTemplateStatus('');
       const row = required(await api.saveTemplate({
@@ -276,7 +307,7 @@ function ScheduleDialog({ seed }: { seed?: string | null }) {
     }, 'template');
   }
 
-  function askToDeleteTemplate(row: RecurringScheduleServiceTemplate) {
+  function askToDeleteTemplate(row: RecurringTemplateWithModel) {
     setConfirm({
       title: `删除“${row.name}”？`,
       description: '删除后无法再使用这个模板。已创建的任务和周期计划会继续执行。',
@@ -293,13 +324,23 @@ function ScheduleDialog({ seed }: { seed?: string | null }) {
     });
   }
 
-  async function control(row: ScheduledTask, action: string, at?: string) {
+  async function control(row: ScheduledTaskWithModel, action: string, at?: string) {
     const runAt = at === undefined ? undefined : await futureTime(at, row.timezone || 'UTC');
     const updated = required(await api.controlSchedule(row.id, { action, ...(runAt ? { runAt } : {}) }));
     if (!alive.current) return;
     jobs.setRows(rows => rows?.map(item => item.id === row.id ? updated : item) ?? [updated]);
     setChangedTime('');
     if (action === 'cancel') detailTitle.current?.focus({ preventScroll: true });
+    await jobs.refresh();
+  }
+
+  async function saveModelConfig(row: ScheduledTaskWithModel) {
+    const updated = required(await updateScheduleOptions(row.id, {
+      modelProfileId: editProfileId.trim() || null,
+      reasoningEffort: editEffort || null
+    }));
+    if (!alive.current) return;
+    jobs.setRows(rows => rows?.map(item => item.id === row.id ? updated : item) ?? [updated]);
     await jobs.refresh();
   }
 
@@ -312,6 +353,8 @@ function ScheduleDialog({ seed }: { seed?: string | null }) {
 
   const newTask = <ActionButton label="新建任务" variant="primary" ref={createButton} onClick={startEditing} />;
   const templateWritable = !busy && !!content.trim() && content.length <= 100000 && !!templateName.trim();
+  const detailModelSummary = job ? formatModelSummary(job.modelProfileId, job.reasoningEffort, profiles) : null;
+  const modelConfigDirty = !!job && (editProfileId !== (job.modelProfileId ?? '') || editEffort !== normalizeReasoningEffort(job.reasoningEffort));
 
   return (
     <AutomationDialog titleId="schedule-title" title="定时任务" width={1120} bodyRef={body} onClose={close}
@@ -398,7 +441,11 @@ function ScheduleDialog({ seed }: { seed?: string | null }) {
             <p className="automation-meta">Pilot 服务在线时执行。一次性任务离线后补执行。夏令时重复时刻只执行第一次；周期中不存在的本地时刻跳过。</p>
           </section>
           <section className="schedule-editor-fields schedule-editor-policy" aria-labelledby="schedule-policy-title">
-            <h2 id="schedule-policy-title">工作区与权限</h2>
+            <h2 id="schedule-policy-title">模型与权限策略</h2>
+            <div className="schedule-policy-full">
+              <ScheduleModelFields profiles={profiles} modelProfileId={modelProfileId} reasoningEffort={reasoningEffort}
+                onModelProfileChange={setModelProfileId} onReasoningEffortChange={setReasoningEffort} disabled={busy} />
+            </div>
             <CheckboxInput label="使用独立工作区" value={isolated} onChange={setIsolated} isDisabled={busy}
               description={isolated ? `从${repeat === 'once' ? '创建计划' : '每轮触发'}时已提交的 Git HEAD 开始，未提交和忽略的文件留在原目录。需要已有提交的仓库，可从结果中预览并交回改动。` : '直接在原目录执行，任务改动会影响当前工作区。'} />
             <CheckboxInput label="自主执行，允许所有已提供的工具" value={fullAccess} onChange={setFullAccess} isDisabled={busy}
@@ -435,6 +482,7 @@ function ScheduleDialog({ seed }: { seed?: string | null }) {
             endContent={<ActionButton variant="secondary" size="sm" label="重新加载" disabled={busy || jobs.loading} onClick={() => { void jobs.refresh(); }} />} />}
           {missingTask && <Banner status="warning" role="status" className="automation-message" title="未找到这轮任务"
             description="可以刷新列表，或选择其他任务查看。" />}
+          {feedback('list')}
           <div className={`schedule-layout${visible.length ? ' has-rows' : ''}`}>
             <section className="schedule-list" aria-label="定时任务列表" aria-busy={jobs.loading}>
               {!jobs.loading && !jobs.error && visible.length === 0 && (
@@ -447,26 +495,29 @@ function ScheduleDialog({ seed }: { seed?: string | null }) {
               )}
               {visible.map(row => {
                 const stateLabel = labels[row.state] || row.state || '待执行';
+                const rowModel = formatModelSummary(row.modelProfileId, row.reasoningEffort, profiles);
                 return (
-                  <ActionButton
-                    key={row.id}
-                    variant="ghost"
-                    className="automation-task-row"
-                    label={`${row.name} ${row.message || ''} ${stateLabel}`.trim()}
-                    disabled={busy}
-                    aria-pressed={row.id === selected}
-                    onClick={event => {
-                      lastRow.current = event.currentTarget;
-                      listScroll.current = body.current?.scrollTop || 0;
-                      setSelected(row.id);
-                      setChangedTime('');
-                      setError(null);
-                    }}
-                  >
-                    <span className="schedule-row-name"><strong>{row.name}</strong><small className="automation-meta">{row.message}</small></span>
-                    <span className="schedule-row-date"><time dateTime={row.runAt}>{stamp(row.runAt, row.timezone)}</time><small className="automation-meta">{row.timezone || 'UTC'}</small></span>
-                    <StatusPill size="sm" tone={row.state === 'NEEDS_ATTENTION' ? 'warn' : row.state === 'COMPLETED' ? 'ok' : 'neutral'}>{stateLabel}</StatusPill>
-                  </ActionButton>
+                  <div className="schedule-list-item" key={row.id}>
+                    <ActionButton variant="ghost" className="automation-task-row"
+                      label={`${row.name} ${row.message || ''} ${stateLabel}`.trim()} disabled={busy} aria-pressed={row.id === selected}
+                      onClick={event => {
+                        lastRow.current = event.currentTarget;
+                        listScroll.current = body.current?.scrollTop || 0;
+                        setSelected(row.id);
+                        setChangedTime('');
+                        setError(null);
+                      }}>
+                      <span className="schedule-row-name">
+                        <strong>{row.name}</strong>
+                        <small className="automation-meta">{row.message}</small>
+                        {rowModel && <small className="automation-meta schedule-row-model">{rowModel}</small>}
+                      </span>
+                      <span className="schedule-row-date"><time dateTime={row.runAt}>{stamp(row.runAt, row.timezone)}</time><small className="automation-meta">{row.timezone || 'UTC'}</small></span>
+                      <StatusPill size="sm" tone={pillTone(row.state)}>{stateLabel}</StatusPill>
+                    </ActionButton>
+                    {canRunNow(row) && <ActionButton className="schedule-row-run-now" size="sm" variant="secondary" label="立即运行"
+                      title={`立即运行“${row.name}”`} disabled={busy} onClick={() => void act(() => control(row, 'run_now'), 'list')} />}
+                  </div>
                 );
               })}
             </section>
@@ -483,6 +534,7 @@ function ScheduleDialog({ seed }: { seed?: string | null }) {
                 <dl className="schedule-facts">
                   <dt>当前状态</dt><dd>{labels[job.state] || job.state}{job.message && ` · ${job.message}`}</dd>
                   <dt>执行时间</dt><dd><time dateTime={job.runAt}>{stamp(job.runAt, job.timezone)}</time> · {job.timezone || 'UTC'}</dd>
+                  <dt>模型与推理</dt><dd>{detailModelSummary || '默认（跟随全局）'}</dd>
                   <dt>执行策略</dt><dd>{job.requirements?.automation?.requireResearch ? '先调研开源 · ' : ''}自动核验 · {job.requirements?.automation?.fullAccess ? '自主执行' : '沿用权限'}</dd>
                   {job.workspace && <>
                     <dt>{job.workspace.mode === 'ISOLATED' ? '独立工作区' : '原目录执行'}</dt><dd>{job.workspace.path || '默认工作区'}</dd>
@@ -490,6 +542,8 @@ function ScheduleDialog({ seed }: { seed?: string | null }) {
                   </>}
                 </dl>
                 <div className="automation-actions">
+                  {canEditSchedule(job) && <ActionButton variant="primary" label="立即运行" disabled={busy}
+                    onClick={() => void act(() => control(job, 'run_now'))} />}
                   {['COMPLETED', 'NEEDS_ATTENTION'].includes(job.state) && <ActionButton variant="primary" label="查看结果" disabled={busy}
                     onClick={() => useStore.getState().setUi({ ...closeState, resultsOpen: true, resultTarget: job.id })} />}
                   <ActionButton label="打开执行对话" variant="secondary" disabled={busy} onClick={() => void act(async () => {
@@ -505,13 +559,23 @@ function ScheduleDialog({ seed }: { seed?: string | null }) {
                     })} />
                   </>}
                 </div>
-                {['SCHEDULED', 'WAITING', 'PAUSED'].includes(job.state) && <form className="schedule-reschedule" onSubmit={event => {
-                  event.preventDefault();
-                  void act(() => control(job, 'reschedule', changedTime));
-                }}>
-                  <ScheduleTimeField label="修改执行时间" description={`时区 ${job.timezone || 'UTC'}`} value={changedTime} onChange={setChangedTime} disabled={busy} />
-                  <ActionButton variant="secondary" label="保存时间" type="submit" disabled={busy || !changedTime} />
-                </form>}
+                {canEditSchedule(job) && <>
+                  <form className="schedule-reschedule" onSubmit={event => {
+                    event.preventDefault();
+                    void act(() => control(job, 'reschedule', changedTime));
+                  }}>
+                    <ScheduleTimeField label="修改执行时间" description={`时区 ${job.timezone || 'UTC'}`} value={changedTime} onChange={setChangedTime} disabled={busy} />
+                    <ActionButton variant="secondary" label="保存时间" type="submit" disabled={busy || !changedTime} />
+                  </form>
+                  <form className="schedule-model-edit" onSubmit={event => {
+                    event.preventDefault();
+                    void act(() => saveModelConfig(job));
+                  }}>
+                    <ScheduleModelFields profiles={profiles} modelProfileId={editProfileId} reasoningEffort={editEffort}
+                      onModelProfileChange={setEditProfileId} onReasoningEffortChange={setEditEffort} disabled={busy} />
+                    <ActionButton variant="secondary" label="保存模型配置" type="submit" disabled={busy || !modelConfigDirty} />
+                  </form>
+                </>}
                 <h3>执行记录</h3>
                 {job.history?.length ? <ol className="schedule-history-log">
                   {job.history.map(item => <li key={item.runId}><time dateTime={item.startedAt}>{stamp(item.startedAt, job.timezone)}</time><span>{labels[item.status] || item.status}</span></li>)}

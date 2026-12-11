@@ -10,6 +10,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.pilot.kit.util.Checks;
+
 import lombok.RequiredArgsConstructor;
 
 @RestController
@@ -28,14 +30,18 @@ public class AutomationController {
         return service.create(input);
     }
 
-    public record UpdateInput(long version, ScheduleService.Create task, String cron, String misfire,
-        String workspace) {
+    public record UpdateInput(long version, ScheduleService.Create task, String cron, String misfire, String workspace,
+        String modelProfileId, String reasoningEffort) {
+        public UpdateInput(long version, ScheduleService.Create task, String cron, String misfire, String workspace) {
+            this(version, task, cron, misfire, workspace, null, null);
+        }
     }
 
     @PutMapping("/series/{id}")
     public Object update(@PathVariable String id, @RequestBody UpdateInput input) {
-        return service.update(id, input.version(),
-            new RecurringScheduleService.Create(input.task(), input.cron(), input.misfire(), input.workspace()));
+        Checks.isNotNull(input, () -> new IllegalArgumentException("缺少周期配置"));
+        return service.update(id, input.version(), new RecurringScheduleService.Create(input.task(), input.cron(),
+            input.misfire(), input.workspace(), input.modelProfileId(), input.reasoningEffort()));
     }
 
     @GetMapping("/starters")
@@ -48,7 +54,13 @@ public class AutomationController {
 
     @PostMapping("/series/{id}")
     public Object control(@PathVariable String id, @RequestBody Control input) {
+        Checks.isTrue(input != null && input.action() != null, () -> new IllegalArgumentException("缺少操作"));
         return service.control(id, input.version(), input.action());
+    }
+
+    @PostMapping("/series/{id}/run-now")
+    public ScheduledTask runNow(@PathVariable String id) {
+        return service.runNow(id);
     }
 
     public record TimeInput(String localTime, String timezone, String cron) {

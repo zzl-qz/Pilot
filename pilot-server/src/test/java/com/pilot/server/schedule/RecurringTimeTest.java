@@ -125,7 +125,7 @@ class RecurringTimeTest {
         var old = create("2026-11-01T05:30:00Z", "ONCE");
         var legacy = new RecurringScheduleService.Series(old.id(), old.name(), old.task(), old.cron(), old.timezone(),
             old.misfire(), old.state(), Instant.parse("2026-11-01T06:30:00Z"), null, 1, "旧版待执行", 2,
-            old.sourceWorkspace());
+            old.sourceWorkspace(), old.modelProfileId(), old.reasoningEffort());
         assertTrue(store.put("series", old.id(), 1, mapper.writeValueAsString(legacy)));
         clock.at = legacy.nextAt();
         recurring.tick();

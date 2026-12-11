@@ -6,6 +6,7 @@ import java.util.List;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -28,6 +29,16 @@ public class ScheduleController {
     @PostMapping
     public ScheduledTask create(@RequestBody ScheduleService.Create request) {
         return schedules.create(request);
+    }
+
+    @PutMapping("/{id}")
+    public ScheduledTask update(@PathVariable String id, @RequestBody ScheduleService.Update request) {
+        return schedules.update(id, request);
+    }
+
+    @PostMapping("/{id}/run-now")
+    public ScheduledTask runNow(@PathVariable String id) {
+        return schedules.runNow(id);
     }
 
     @GetMapping("/{id}/handoff")

@@ -204,13 +204,22 @@
   gap: var(--space-6);
 }
 
+.schedule-list-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  border-bottom: 1px solid var(--border-subtle);
+  min-width: 0;
+}
+
 .schedule-list .automation-task-row.pilot-btn {
+  flex: 1 1 auto;
   width: 100%;
+  min-width: 0;
   height: auto;
   min-height: 64px;
   padding: 10px var(--space-2);
   border: 0;
-  border-bottom: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   color: var(--ink-primary);
   background: transparent;
@@ -218,6 +227,14 @@
   font-weight: 400;
   text-align: start;
   justify-content: stretch;
+}
+
+.schedule-row-run-now {
+  flex: none;
+}
+
+.schedule-row-model {
+  color: var(--ink-secondary);
 }
 
 .schedule-list .automation-task-row.pilot-btn > span {
@@ -403,8 +420,38 @@
 }
 
 .schedule-editor-policy h2,
+.schedule-policy-full,
 .schedule-policy-note {
   grid-column: 1 / -1;
+}
+
+.schedule-model-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.schedule-model-edit {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.schedule-model-edit > .schedule-model-grid {
+  width: 100%;
+}
+
+.recurring-edit-form {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border-subtle);
+  min-width: 0;
 }
 
 .schedule-editor-fields p {
@@ -584,8 +631,16 @@
     gap: 2px var(--space-2);
     text-align: start;
   }
-  .schedule-timezone {
+  .schedule-timezone,
+  .schedule-model-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .schedule-list-item {
+    flex-wrap: wrap;
+    padding-bottom: var(--space-2);
+  }
+  .schedule-row-run-now {
+    margin-inline-start: var(--space-2);
   }
   .recurring-facts {
     grid-template-columns: minmax(0, 1fr);

@@ -8,7 +8,10 @@ import type {
   AssistantBlockPreview,
   ContextCompacted,
   ExecutionUpdated,
+  HypothesisUpdated,
+  ModelPhaseChanged,
   ModelRequestCompleted,
+  PipelineUpdated,
   PlanUpdated,
   RunCancelled,
   RunCompleted,
@@ -44,6 +47,9 @@ export type EventTypeWireName =
   | 'approval.required'
   | 'approval.resolved'
   | 'tool.completed'
+  | 'pipeline.updated'
+  | 'model.phase'
+  | 'hypothesis.updated'
   | 'run.failed'
   | 'run.cancelled'
   | 'run.completed'
@@ -71,6 +77,9 @@ export interface SessionEventPayloadMap {
   'approval.required': ApprovalRequired;
   'approval.resolved': ApprovalResolved;
   'tool.completed': ToolCompleted;
+  'pipeline.updated': PipelineUpdated;
+  'model.phase': ModelPhaseChanged;
+  'hypothesis.updated': HypothesisUpdated;
   'run.failed': RunFailed;
   'run.cancelled': RunCancelled;
   'run.completed': RunCompleted;

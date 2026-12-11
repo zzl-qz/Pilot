@@ -44,6 +44,9 @@
         "approval.required",
         "approval.resolved",
         "tool.completed",
+        "pipeline.updated",
+        "model.phase",
+        "hypothesis.updated",
         "run.failed",
         "run.cancelled",
         "run.completed",
@@ -228,6 +231,36 @@
     {
       "properties": {
         "type": {
+          "const": "pipeline.updated"
+        },
+        "payload": {
+          "$ref": "#/$defs/PipelineUpdated"
+        }
+      }
+    },
+    {
+      "properties": {
+        "type": {
+          "const": "model.phase"
+        },
+        "payload": {
+          "$ref": "#/$defs/ModelPhaseChanged"
+        }
+      }
+    },
+    {
+      "properties": {
+        "type": {
+          "const": "hypothesis.updated"
+        },
+        "payload": {
+          "$ref": "#/$defs/HypothesisUpdated"
+        }
+      }
+    },
+    {
+      "properties": {
+        "type": {
           "const": "run.failed"
         },
         "payload": {
@@ -285,6 +318,24 @@
             "null"
           ],
           "additionalProperties": true
+        },
+        "agentId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "safetyTier": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reversibilityNote": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -597,6 +648,62 @@
       ],
       "additionalProperties": true
     },
+    "HypothesisUpdated": {
+      "type": "object",
+      "properties": {
+        "hypothesisId": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "falsificationCriteria": {
+          "type": "string"
+        },
+        "evidence": {
+          "type": "string"
+        },
+        "round": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "hypothesisId",
+        "title",
+        "status",
+        "falsificationCriteria",
+        "evidence",
+        "round"
+      ],
+      "additionalProperties": true
+    },
+    "ModelPhaseChanged": {
+      "type": "object",
+      "properties": {
+        "fromPhase": {
+          "type": "string"
+        },
+        "toPhase": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "fromPhase",
+        "toPhase",
+        "model",
+        "reason"
+      ],
+      "additionalProperties": true
+    },
     "ModelPricingCost": {
       "type": "object",
       "properties": {
@@ -686,6 +793,62 @@
         "exact",
         "cacheReadObserved",
         "cacheWriteObserved"
+      ],
+      "additionalProperties": true
+    },
+    "PipelineUpdated": {
+      "type": "object",
+      "properties": {
+        "pipelineId": {
+          "type": "string"
+        },
+        "pipelineName": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "stepIndex": {
+          "type": "integer"
+        },
+        "totalSteps": {
+          "type": "integer"
+        },
+        "stepName": {
+          "type": "string"
+        },
+        "stepType": {
+          "type": "string"
+        },
+        "stepStatus": {
+          "type": "string"
+        },
+        "attempt": {
+          "type": "integer"
+        },
+        "durationMs": {
+          "type": "integer"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "waitingApprovalCallId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "pipelineId",
+        "pipelineName",
+        "status",
+        "stepIndex",
+        "totalSteps",
+        "stepName",
+        "stepType",
+        "stepStatus",
+        "attempt",
+        "durationMs",
+        "summary",
+        "waitingApprovalCallId"
       ],
       "additionalProperties": true
     },
@@ -1020,6 +1183,12 @@
           "items": {
             "type": "integer"
           }
+        },
+        "reasoningEffort": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -1139,6 +1308,18 @@
         },
         "prefix": {
           "$ref": "#/$defs/RequestReportPrefix"
+        },
+        "reasoningEffort": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "modelPhase": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

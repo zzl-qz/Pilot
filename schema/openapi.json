@@ -217,6 +217,39 @@
         }
       }
     },
+    "/api/automation/series/{id}/run-now": {
+      "post": {
+        "operationId": "AutomationController.runNow",
+        "tags": [
+          "Automation"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/automation/starters": {
       "get": {
         "operationId": "AutomationController.starters",
@@ -1386,6 +1419,29 @@
         }
       }
     },
+    "/api/permission-rules/allow-session": {
+      "post": {
+        "operationId": "PermissionRulesController.allowForSession",
+        "tags": [
+          "PermissionRules"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/pipelines": {
       "get": {
         "operationId": "PipelineController.list",
@@ -1416,6 +1472,32 @@
                 "type": "object"
               }
             }
+          }
+        }
+      }
+    },
+    "/api/pipelines/runs": {
+      "get": {
+        "operationId": "PipelineController.recentRuns",
+        "tags": [
+          "Pipeline"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/pipelines/runs/active": {
+      "get": {
+        "operationId": "PipelineController.activeRuns",
+        "tags": [
+          "Pipeline"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
           }
         }
       }
@@ -1609,6 +1691,39 @@
     "/api/projects/{id}/folders": {
       "put": {
         "operationId": "ProjectController.updateFolders",
+        "tags": [
+          "Project"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{id}/security-preset": {
+      "put": {
+        "operationId": "ProjectController.updateSecurityPreset",
         "tags": [
           "Project"
         ],
@@ -1995,6 +2110,39 @@
         }
       }
     },
+    "/api/schedules/{id}": {
+      "put": {
+        "operationId": "ScheduleController.update",
+        "tags": [
+          "Schedule"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/schedules/{id}/control": {
       "post": {
         "operationId": "ScheduleController.control",
@@ -2052,6 +2200,39 @@
       },
       "post": {
         "operationId": "ScheduleController.handoff",
+        "tags": [
+          "Schedule"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/schedules/{id}/run-now": {
+      "post": {
+        "operationId": "ScheduleController.runNow",
         "tags": [
           "Schedule"
         ],
@@ -3297,6 +3478,39 @@
         "operationId": "BrowserControlController.switchTab",
         "tags": [
           "BrowserControl"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sessions/{id}/btw": {
+      "post": {
+        "operationId": "SessionController.askBtw",
+        "tags": [
+          "Session"
         ],
         "responses": {
           "200": {
@@ -6525,6 +6739,55 @@
         ]
       }
     },
+    "/api/sessions/{id}/subagents/{agentId}/approvals/{callId}": {
+      "post": {
+        "operationId": "SubagentController.resolveApproval",
+        "tags": [
+          "Subagent"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "agentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "callId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/sessions/{id}/subagents/{agentId}/cancel": {
       "post": {
         "operationId": "SubagentController.cancel",
@@ -9466,6 +9729,24 @@
               "null"
             ],
             "additionalProperties": true
+          },
+          "agentId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "safetyTier": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reversibilityNote": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -9778,6 +10059,62 @@
         ],
         "additionalProperties": true
       },
+      "HypothesisUpdated": {
+        "type": "object",
+        "properties": {
+          "hypothesisId": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "falsificationCriteria": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "string"
+          },
+          "round": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "hypothesisId",
+          "title",
+          "status",
+          "falsificationCriteria",
+          "evidence",
+          "round"
+        ],
+        "additionalProperties": true
+      },
+      "ModelPhaseChanged": {
+        "type": "object",
+        "properties": {
+          "fromPhase": {
+            "type": "string"
+          },
+          "toPhase": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "fromPhase",
+          "toPhase",
+          "model",
+          "reason"
+        ],
+        "additionalProperties": true
+      },
       "ModelPricingCost": {
         "type": "object",
         "properties": {
@@ -9867,6 +10204,62 @@
           "exact",
           "cacheReadObserved",
           "cacheWriteObserved"
+        ],
+        "additionalProperties": true
+      },
+      "PipelineUpdated": {
+        "type": "object",
+        "properties": {
+          "pipelineId": {
+            "type": "string"
+          },
+          "pipelineName": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "stepIndex": {
+            "type": "integer"
+          },
+          "totalSteps": {
+            "type": "integer"
+          },
+          "stepName": {
+            "type": "string"
+          },
+          "stepType": {
+            "type": "string"
+          },
+          "stepStatus": {
+            "type": "string"
+          },
+          "attempt": {
+            "type": "integer"
+          },
+          "durationMs": {
+            "type": "integer"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "waitingApprovalCallId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "pipelineId",
+          "pipelineName",
+          "status",
+          "stepIndex",
+          "totalSteps",
+          "stepName",
+          "stepType",
+          "stepStatus",
+          "attempt",
+          "durationMs",
+          "summary",
+          "waitingApprovalCallId"
         ],
         "additionalProperties": true
       },
@@ -10201,6 +10594,12 @@
             "items": {
               "type": "integer"
             }
+          },
+          "reasoningEffort": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -10320,6 +10719,18 @@
           },
           "prefix": {
             "$ref": "#/$defs/RequestReportPrefix"
+          },
+          "reasoningEffort": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "modelPhase": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [

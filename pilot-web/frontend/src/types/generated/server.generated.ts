@@ -9,6 +9,9 @@ export interface ApprovalRequired {
   name: string;
   argsSummary: string;
   args?: Record<string, unknown> | null;
+  agentId?: string | null;
+  safetyTier?: string | null;
+  reversibilityNote?: string | null;
 }
 
 /** ApprovalResolved.java / ApprovalResolved */
@@ -471,6 +474,40 @@ export interface ExecutionUpdated {
   gap: string;
 }
 
+/** HypothesisUpdated.java / HypothesisUpdated */
+export interface HypothesisUpdated {
+  hypothesisId: string;
+  title: string;
+  status: string;
+  falsificationCriteria: string;
+  evidence: string;
+  round: number;
+}
+
+/** ModelPhaseChanged.java / ModelPhaseChanged */
+export interface ModelPhaseChanged {
+  fromPhase: string;
+  toPhase: string;
+  model: string;
+  reason: string;
+}
+
+/** PipelineUpdated.java / PipelineUpdated */
+export interface PipelineUpdated {
+  pipelineId: string;
+  pipelineName: string;
+  status: string;
+  stepIndex: number;
+  totalSteps: number;
+  stepName: string;
+  stepType: string;
+  stepStatus: string;
+  attempt: number;
+  durationMs: number;
+  summary: string;
+  waitingApprovalCallId: string;
+}
+
 /** GitWorktrees.java / Preview */
 export interface GitWorktreesPreview {
   base: string;
@@ -678,6 +715,8 @@ export interface ProjectControllerProjectResponse {
   createdAt: string;
   updatedAt: string;
   lastActiveAt: string;
+  permissionMode?: string | null;
+  sandboxEnabled?: boolean | null;
 }
 
 /** ProjectController.java / AgentsFile */
@@ -712,6 +751,8 @@ export interface RecurringScheduleServiceSeries {
   message: string;
   version: number;
   sourceWorkspace: string;
+  modelProfileId?: string | null;
+  reasoningEffort?: string | null;
 }
 
 /** RecurringScheduleService.java / Template */
@@ -752,6 +793,8 @@ export interface ServerRequestReport {
   context: ContextComposition;
   cost: ModelPricingCost;
   prefix: RequestReportPrefix;
+  reasoningEffort?: string | null;
+  modelPhase?: string | null;
 }
 
 /** RequestTotals.java / Summary */
@@ -924,6 +967,7 @@ export interface RunStarted {
   input: string;
   attachments: (Attachment)[];
   imagePositions: (number)[];
+  reasoningEffort?: string | null;
 }
 
 /** RunStateTracker.java / RecoveryEntry */
@@ -969,6 +1013,8 @@ export interface ScheduleServiceCreate {
   fullAccess: boolean;
   isolated: boolean;
   requireResearch: boolean;
+  modelProfileId?: string | null;
+  reasoningEffort?: string | null;
 }
 
 /** ScheduledTask.java / Invocation */
@@ -999,6 +1045,8 @@ export interface ScheduledTask {
   version: number;
   workspace: ScheduledTaskWorkspace;
   endedAt: string;
+  modelProfileId?: string | null;
+  reasoningEffort?: string | null;
 }
 
 /** ScheduledTask.java / Workspace */
@@ -1292,6 +1340,16 @@ export interface SubagentStarted {
   ownedPaths?: (string)[];
 }
 
+/** SubagentService.java / PendingSubagentApproval */
+export interface SubagentServicePendingApproval {
+  callId: string;
+  toolName: string;
+  argsSummary: string;
+  safetyTier?: string | null;
+  reversibilityNote?: string | null;
+  requestedAt?: string | null;
+}
+
 /** SubagentService.java / SubagentSummary */
 export interface SubagentServiceSummary {
   agentId: string;
@@ -1317,6 +1375,9 @@ export interface SubagentServiceSummary {
   updatedAt: string;
   finishedAt?: string | null;
   ownedPaths?: (string)[];
+  pendingApprovals?: (SubagentServicePendingApproval)[];
+  pendingApprovalCount?: number;
+  currentStep?: string | null;
 }
 
 /** Message.java / Message */
@@ -1331,6 +1392,9 @@ export interface SubagentServiceDetail {
   agent: SubagentServiceSummary;
   messages: (SubagentServiceMessage)[];
   worktreePreview?: { base: string; path: string; commit: string; files: string[]; diff: string; truncated: boolean; revision: string; conflict: string; } | null;
+  pendingApprovals: (SubagentServicePendingApproval)[];
+  pendingApprovalCount: number;
+  currentStep: string;
 }
 
 /** SubagentService.java / MergeResult */
