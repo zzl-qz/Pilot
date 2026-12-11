@@ -245,6 +245,13 @@ class SessionFilesApiTest {
                 .andExpect(header().string("Content-Security-Policy", "default-src 'none'; sandbox"))
                 .andExpect(header().string("Content-Disposition", containsString("attachment")));
         }
+
+        mvc.perform(get("/api/sessions/{id}/file/raw", sessionId).param("path", "docs/diagram.svg").param("headBytes", "16"))
+            .andExpect(status().isOk())
+            .andExpect(header().string("Content-Type", "application/octet-stream"))
+            .andExpect(header().string("X-Content-Type-Options", "nosniff"))
+            .andExpect(header().string("Content-Security-Policy", "default-src 'none'; sandbox"))
+            .andExpect(header().string("X-Pilot-Truncated", "true"));
     }
 
     @Test

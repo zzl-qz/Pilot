@@ -53,8 +53,9 @@ public class WorkspaceController {
 
     @GetMapping("/file/raw")
     public ResponseEntity<Resource> raw(@RequestParam("root") String root, @RequestParam("path") String path,
-        @RequestParam(name = "download", defaultValue = "false") boolean download) {
-        return SessionFilesController.rawWorkspace(safeWorkspace(root, path), path, download);
+        @RequestParam(name = "download", defaultValue = "false") boolean download,
+        @RequestParam(name = "headBytes", required = false) Integer headBytes) {
+        return SessionFilesController.rawWorkspace(safeWorkspace(root, path), path, download, headBytes);
     }
 
     @PostMapping("/file/open")

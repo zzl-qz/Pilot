@@ -7,7 +7,15 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Enumeration;
 import java.util.List;
 import java.util.Locale;
@@ -15,6 +23,7 @@ import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
+import org.sqlite.SQLiteConfig;
 import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.DataFormatter;
 import org.apache.poi.ss.usermodel.FormulaEvaluator;
@@ -37,6 +46,7 @@ import org.apache.poi.xwpf.usermodel.XWPFParagraph;
 import org.apache.poi.xwpf.usermodel.XWPFTable;
 import org.apache.poi.xwpf.usermodel.XWPFTableCell;
 import org.apache.poi.xwpf.usermodel.XWPFTableRow;
+import org.springframework.core.io.ByteArrayResource;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.HttpHeaders;
@@ -61,15 +71,21 @@ import com.pilot.server.browser.BrowserRuntime;
 public final class UniversalFilePreviewService {
     static final long MAX_OFFICE_BYTES = 30L * 1024 * 1024;
     static final long MAX_ARCHIVE_BYTES = 200L * 1024 * 1024;
+    static final long MAX_SQLITE_BYTES = 100L * 1024 * 1024;
     static final long MAX_RAW_BYTES = 200L * 1024 * 1024;
+    static final int MAX_HEAD_BYTES = 65_536;
     private static final int MAX_DOCX_BLOCKS = 600;
     private static final int MAX_SHEETS = 20;
     private static final int MAX_SHEET_ROWS = 300;
     private static final int MAX_SHEET_COLS = 40;
+    private static final int MAX_SQLITE_TABLES = 20;
+    private static final int MAX_SQLITE_ROWS = 200;
+    private static final int MAX_SQLITE_COLS = 40;
     private static final int MAX_SLIDES = 120;
     private static final int MAX_ARCHIVE_ENTRIES = 500;
-    private static final Set<String> INLINE_IMAGE_TYPES =
-        Set.of("image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "image/x-icon", "image/avif");
+    private static final byte[] SQLITE_MAGIC = "SQLite format 3\0".getBytes(StandardCharsets.US_ASCII);
+    private static final Set<String> INLINE_IMAGE_TYPES = Set.of("image/png", "image/jpeg", "image/gif", "image/webp",
+        "image/bmp", "image/x-icon", "image/avif", "image/apng");
     private static final Set<String> DANGEROUS_OPEN_EXTENSIONS = Set.of("exe", "bat", "cmd", "com", "msi", "scr", "pif",
         "vbs", "vbe", "js", "jse", "wsf", "wsh", "ps1", "psm1", "sh", "bash", "zsh", "command", "app", "dmg", "pkg",
         "deb", "rpm", "appimage", "run", "jar", "lnk", "reg", "hta", "cpl", "msc", "desktop", "url", "webloc");
@@ -81,31 +97,52 @@ public final class UniversalFilePreviewService {
         String ext = FileNames.extension(file);
         return switch (ext) {
             case "png" -> new PreviewMeta("image", "image/png");
-            case "jpg", "jpeg" -> new PreviewMeta("image", "image/jpeg");
+            case "apng" -> new PreviewMeta("image", "image/apng");
+            case "jpg", "jpeg", "jfif" -> new PreviewMeta("image", "image/jpeg");
             case "gif" -> new PreviewMeta("image", "image/gif");
             case "webp" -> new PreviewMeta("image", "image/webp");
             case "bmp" -> new PreviewMeta("image", "image/bmp");
-            case "ico" -> new PreviewMeta("image", "image/x-icon");
+            case "ico", "cur" -> new PreviewMeta("image", "image/x-icon");
             case "avif" -> new PreviewMeta("image", "image/avif");
-            case "html", "htm" -> new PreviewMeta("text", "text/html");
+            case "tif", "tiff" -> new PreviewMeta("image", "image/tiff");
+            case "html", "htm", "xhtml" -> new PreviewMeta("text", "text/html");
             case "svg" -> new PreviewMeta("text", "image/svg+xml");
+            case "md", "markdown", "mdx" -> new PreviewMeta("text", "text/markdown");
+            case "csv" -> new PreviewMeta("text", "text/csv");
+            case "tsv" -> new PreviewMeta("text", "text/tab-separated-values");
+            case "json", "jsonc", "ipynb", "geojson" -> new PreviewMeta("text", "application/json");
+            case "xml", "xsd", "xsl", "plist" -> new PreviewMeta("text", "application/xml");
+            case "css", "scss", "less" -> new PreviewMeta("text", "text/css");
+            case "yml", "yaml" -> new PreviewMeta("text", "application/yaml");
             case "pdf" -> new PreviewMeta("pdf", "application/pdf");
             case "mp3" -> new PreviewMeta("audio", "audio/mpeg");
             case "wav" -> new PreviewMeta("audio", "audio/wav");
-            case "ogg" -> new PreviewMeta("audio", "audio/ogg");
+            case "ogg", "opus" -> new PreviewMeta("audio", "audio/ogg");
+            case "weba" -> new PreviewMeta("audio", "audio/webm");
             case "m4a" -> new PreviewMeta("audio", "audio/mp4");
             case "flac" -> new PreviewMeta("audio", "audio/flac");
             case "aac" -> new PreviewMeta("audio", "audio/aac");
+            case "wma" -> new PreviewMeta("audio", "audio/x-ms-wma");
+            case "aiff", "aif" -> new PreviewMeta("audio", "audio/aiff");
             case "mp4", "m4v" -> new PreviewMeta("video", "video/mp4");
             case "webm" -> new PreviewMeta("video", "video/webm");
             case "mov" -> new PreviewMeta("video", "video/quicktime");
             case "ogv" -> new PreviewMeta("video", "video/ogg");
+            case "mkv" -> new PreviewMeta("video", "video/x-matroska");
+            case "avi" -> new PreviewMeta("video", "video/x-msvideo");
+            case "woff2" -> new PreviewMeta("font", "font/woff2");
+            case "woff" -> new PreviewMeta("font", "font/woff");
+            case "ttf" -> new PreviewMeta("font", "font/ttf");
+            case "otf" -> new PreviewMeta("font", "font/otf");
             case "docx" ->
                 new PreviewMeta("docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
             case "xlsx" -> new PreviewMeta("xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+            case "xls" -> new PreviewMeta("xlsx", "application/vnd.ms-excel");
             case "pptx" ->
                 new PreviewMeta("pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation");
-            case "zip", "jar", "war", "epub" -> new PreviewMeta("archive", "application/zip");
+            case "zip", "jar", "war", "ear", "epub", "apk", "aar", "whl", "vsix", "crx", "nupkg", "xpi" ->
+                new PreviewMeta("archive", "application/zip");
+            case "sqlite", "sqlite3", "db" -> new PreviewMeta("sqlite", "application/vnd.sqlite3");
             default -> new PreviewMeta("binary", "application/octet-stream");
         };
     }
@@ -117,6 +154,7 @@ public final class UniversalFilePreviewService {
                 case "xlsx" -> parseXlsx(file, size);
                 case "pptx" -> parsePptx(file, size);
                 case "archive" -> parseArchive(file, size);
+                case "sqlite" -> parseSqlite(file, size);
                 default -> null;
             };
         } catch (Exception e) {
@@ -126,10 +164,27 @@ public final class UniversalFilePreviewService {
     }
 
     public static ResponseEntity<Resource> rawResponse(Path file, boolean download) {
+        return rawResponse(file, download, null);
+    }
+
+    public static ResponseEntity<Resource> rawResponse(Path file, boolean download, Integer headBytes) {
         Checks.isTrue(Files.isRegularFile(file),
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "不是文件: " + file.getFileName()));
         try {
             long size = Files.size(file);
+            if (headBytes != null && headBytes > 0) {
+                int limit = Math.min(headBytes, MAX_HEAD_BYTES);
+                byte[] slice;
+                try (InputStream in = Files.newInputStream(file)) {
+                    slice = in.readNBytes(limit);
+                }
+                return ResponseEntity.ok().contentType(MediaType.APPLICATION_OCTET_STREAM)
+                    .header("X-Content-Type-Options", "nosniff").header("Cache-Control", "no-store")
+                    .header("Content-Security-Policy", "default-src 'none'; sandbox")
+                    .header("X-Pilot-Total-Size", Long.toString(size))
+                    .header("X-Pilot-Truncated", Boolean.toString(size > slice.length))
+                    .body(new ByteArrayResource(slice));
+            }
             Checks.isTrue(download || size <= MAX_RAW_BYTES,
                 () -> new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "文件超过 200 MB，请改用下载或系统默认应用打开"));
             PreviewMeta meta = classify(file);
@@ -228,7 +283,7 @@ public final class UniversalFilePreviewService {
 
     private static boolean isSafeInline(String mime) {
         return INLINE_IMAGE_TYPES.contains(mime) || mime.startsWith("audio/") || mime.startsWith("video/")
-            || "application/pdf".equals(mime);
+            || mime.startsWith("font/") || "application/pdf".equals(mime);
     }
 
     private static boolean isDangerousOpenFile(Path file) {
@@ -436,6 +491,107 @@ public final class UniversalFilePreviewService {
             }
         }
         return new StructuredPreview("archive", truncated, null, null, null, null, items);
+    }
+
+    private static StructuredPreview parseSqlite(Path file, long size) throws IOException, SQLException {
+        if (!hasSqliteMagic(file)) {
+            return null;
+        }
+        if (size > MAX_SQLITE_BYTES) {
+            return StructuredPreview.error("sqlite", "SQLite 数据库超过 100 MB，请使用「系统打开」或下载后用专业工具查看。");
+        }
+        SQLiteConfig config = new SQLiteConfig();
+        config.setReadOnly(true);
+        config.setBusyTimeout(2000);
+        String url = "jdbc:sqlite:" + file.toAbsolutePath().normalize();
+        List<SheetData> tables = new ArrayList<>();
+        boolean truncated = false;
+        try (Connection conn = DriverManager.getConnection(url, config.toProperties())) {
+            List<String> tableNames = new ArrayList<>();
+            try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT name FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY type, name")) {
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        if (tableNames.size() >= MAX_SQLITE_TABLES) {
+                            truncated = true;
+                            break;
+                        }
+                        String name = rs.getString(1);
+                        if (name != null && !name.isBlank()) {
+                            tableNames.add(name);
+                        }
+                    }
+                }
+            }
+            for (String tableName : tableNames) {
+                SheetData sheet = readSqliteTable(conn, tableName);
+                if (sheet.truncated()) {
+                    truncated = true;
+                }
+                tables.add(sheet);
+            }
+        }
+        return new StructuredPreview("sqlite", truncated, null, null, tables, null, null);
+    }
+
+    private static boolean hasSqliteMagic(Path file) throws IOException {
+        try (InputStream in = Files.newInputStream(file)) {
+            byte[] header = in.readNBytes(SQLITE_MAGIC.length);
+            return Arrays.equals(header, SQLITE_MAGIC);
+        }
+    }
+
+    private static SheetData readSqliteTable(Connection conn, String tableName) throws SQLException {
+        String quoted = "\"" + tableName.replace("\"", "\"\"") + "\"";
+        int totalRows = 0;
+        try (Statement st = conn.createStatement();
+             ResultSet countRs = st.executeQuery("SELECT COUNT(*) FROM " + quoted)) {
+            if (countRs.next()) {
+                totalRows = Math.max(0, countRs.getInt(1));
+            }
+        }
+        List<List<String>> rows = new ArrayList<>();
+        boolean tableTruncated = false;
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT * FROM " + quoted + " LIMIT " + (MAX_SQLITE_ROWS + 1))) {
+            ResultSetMetaData meta = rs.getMetaData();
+            int totalCols = meta.getColumnCount();
+            int colLimit = Math.min(totalCols, MAX_SQLITE_COLS);
+            if (totalCols > MAX_SQLITE_COLS) {
+                tableTruncated = true;
+            }
+            List<String> headers = new ArrayList<>(colLimit);
+            for (int c = 1; c <= colLimit; c++) {
+                String label = meta.getColumnLabel(c);
+                headers.add(label == null || label.isEmpty() ? ("col_" + c) : label);
+            }
+            rows.add(headers);
+            int fetched = 0;
+            while (rs.next()) {
+                if (fetched >= MAX_SQLITE_ROWS) {
+                    tableTruncated = true;
+                    break;
+                }
+                List<String> record = new ArrayList<>(colLimit);
+                for (int c = 1; c <= colLimit; c++) {
+                    Object value = rs.getObject(c);
+                    record.add(formatSqliteValue(value));
+                }
+                rows.add(record);
+                fetched++;
+            }
+        }
+        return new SheetData(tableName, rows, Math.max(totalRows, Math.max(0, rows.size() - 1)), tableTruncated);
+    }
+
+    private static String formatSqliteValue(Object value) {
+        if (value == null) {
+            return "";
+        }
+        if (value instanceof byte[] bytes) {
+            return "<BLOB " + bytes.length + " bytes>";
+        }
+        return String.valueOf(value);
     }
 
     private static String probeContentType(Path file) {

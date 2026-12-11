@@ -31,7 +31,7 @@ final class MultiLanguageSymbolExtractor {
     private static final Set<String> C_FAMILY_EXTS = Set.of("c", "h", "cc", "cpp", "cxx", "hpp", "hh", "cs");
     private static final Set<String> SUPPORTED_EXTS = Set.of("java", "ts", "tsx", "mts", "cts", "js", "jsx", "mjs",
         "cjs", "py", "go", "rs", "css", "scss", "less", "json", "jsonc", "kt", "kts", "c", "h", "cc", "cpp", "cxx",
-        "hpp", "hh", "cs", "md", "markdown", "yml", "yaml");
+        "hpp", "hh", "cs", "md", "markdown", "mdx", "yml", "yaml", "toml");
     private static final Set<String> CONTROL_KEYWORDS = Set.of("if", "else", "for", "while", "switch", "case", "catch",
         "try", "finally", "return", "throw", "new", "super", "this", "await", "delete", "typeof", "void");
 
@@ -74,6 +74,8 @@ final class MultiLanguageSymbolExtractor {
             + "(class|struct|interface|enum|namespace)\\s+([A-Za-z_][A-Za-z0-9_:]*)");
     private static final Pattern MD_HEADING = Pattern.compile("^(#{1,4})\\s+(.+?)\\s*#*$");
     private static final Pattern YAML_KEY = Pattern.compile("^([A-Za-z_][A-Za-z0-9_.-]*)\\s*:(?:\\s|$)");
+    private static final Pattern TOML_SECTION = Pattern.compile("^\\s*(\\[\\[?[^\\[\\]]+\\]\\]?)\\s*(?:#.*)?$");
+    private static final Pattern TOML_KEY = Pattern.compile("^([A-Za-z_][A-Za-z0-9_.-]*)\\s*=");
 
     private final JavaSymbolExtractor javaExtractor = new JavaSymbolExtractor();
     private final TypeScriptSymbolExtractor tsExtractor = new TypeScriptSymbolExtractor();
@@ -101,8 +103,9 @@ final class MultiLanguageSymbolExtractor {
             case "kt", "kts" -> "kotlin";
             case "c", "h", "cc", "cpp", "cxx", "hpp", "hh" -> "cpp";
             case "cs" -> "csharp";
-            case "md", "markdown" -> "markdown";
+            case "md", "markdown", "mdx" -> "markdown";
             case "yml", "yaml" -> "yaml";
+            case "toml" -> "toml";
             default -> "text";
         };
     }
@@ -374,11 +377,14 @@ final class MultiLanguageSymbolExtractor {
     }
 
     private List<ExtractedSymbol> extractSupplemental(String ext, String path, List<String> lines) {
-        if ("md".equals(ext) || "markdown".equals(ext)) {
+        if ("md".equals(ext) || "markdown".equals(ext) || "mdx".equals(ext)) {
             return extractMarkdown(path, lines);
         }
         if ("yml".equals(ext) || "yaml".equals(ext)) {
             return extractYaml(path, lines);
+        }
+        if ("toml".equals(ext)) {
+            return extractToml(path, lines);
         }
         if ("kt".equals(ext) || "kts".equals(ext)) {
             return extractKotlin(path, lines);
@@ -416,6 +422,25 @@ final class MultiLanguageSymbolExtractor {
             Matcher matcher = YAML_KEY.matcher(raw);
             if (matcher.find()) {
                 symbols.add(new ExtractedSymbol(matcher.group(1), "key", path, i + 1, i + 1, clip(raw), ""));
+            }
+        }
+        return List.copyOf(symbols);
+    }
+
+    private List<ExtractedSymbol> extractToml(String path, List<String> lines) {
+        List<ExtractedSymbol> symbols = new ArrayList<>();
+        String currentSection = "";
+        for (int i = 0; i < lines.size(); i++) {
+            String raw = lines.get(i);
+            Matcher sec = TOML_SECTION.matcher(raw);
+            if (sec.find()) {
+                currentSection = sec.group(1).strip();
+                symbols.add(new ExtractedSymbol(currentSection, "section", path, i + 1, i + 1, clip(raw), ""));
+                continue;
+            }
+            Matcher key = TOML_KEY.matcher(raw);
+            if (key.find()) {
+                symbols.add(new ExtractedSymbol(key.group(1), "key", path, i + 1, i + 1, clip(raw), currentSection));
             }
         }
         return List.copyOf(symbols);

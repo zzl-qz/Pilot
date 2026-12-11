@@ -285,4 +285,78 @@ class UniversalFilePreviewServiceTest {
         assertEquals(List.of("open", "-a", appsDir.resolve("Visual Studio Code.app").toString(), "--", file.toString()),
             macOpenApp.command());
     }
+
+    @Test
+    void classifiesExtendedMediaFontsPackagesSqliteAndStreamsBoundedHeadBytes() throws Exception {
+        assertEquals(new UniversalFilePreviewService.PreviewMeta("image", "image/apng"),
+            UniversalFilePreviewService.classify(workspace.resolve("anim.apng")));
+        assertEquals(new UniversalFilePreviewService.PreviewMeta("image", "image/jpeg"),
+            UniversalFilePreviewService.classify(workspace.resolve("photo.jfif")));
+        assertEquals(new UniversalFilePreviewService.PreviewMeta("audio", "audio/ogg"),
+            UniversalFilePreviewService.classify(workspace.resolve("voice.opus")));
+        assertEquals(new UniversalFilePreviewService.PreviewMeta("video", "video/x-matroska"),
+            UniversalFilePreviewService.classify(workspace.resolve("clip.mkv")));
+        assertEquals(new UniversalFilePreviewService.PreviewMeta("font", "font/woff2"),
+            UniversalFilePreviewService.classify(workspace.resolve("plex.woff2")));
+        assertEquals(new UniversalFilePreviewService.PreviewMeta("archive", "application/zip"),
+            UniversalFilePreviewService.classify(workspace.resolve("app.apk")));
+        assertEquals(new UniversalFilePreviewService.PreviewMeta("archive", "application/zip"),
+            UniversalFilePreviewService.classify(workspace.resolve("pkg.whl")));
+        assertEquals(new UniversalFilePreviewService.PreviewMeta("xlsx", "application/vnd.ms-excel"),
+            UniversalFilePreviewService.classify(workspace.resolve("legacy.xls")));
+        assertEquals(new UniversalFilePreviewService.PreviewMeta("text", "text/markdown"),
+            UniversalFilePreviewService.classify(workspace.resolve("README.md")));
+        assertEquals(new UniversalFilePreviewService.PreviewMeta("text", "text/csv"),
+            UniversalFilePreviewService.classify(workspace.resolve("data.csv")));
+
+        Path font = Files.write(workspace.resolve("plex.woff2"), new byte[] {'w', 'O', 'F', '2', 0, 1, 2, 3});
+        SessionFilesController.FileResponse fontRes = SessionFilesController.fileWorkspace(workspace, "plex.woff2");
+        assertEquals("font", fontRes.kind());
+        assertEquals("font/woff2", fontRes.mimeType());
+        ResponseEntity<Resource> rawFont = SessionFilesController.rawWorkspace(workspace, "plex.woff2", false);
+        assertEquals("font/woff2", rawFont.getHeaders().getContentType().toString());
+
+        // Real SQLite DB parsed in read-only mode
+        Path db = workspace.resolve("store.sqlite");
+        try (var conn = java.sql.DriverManager.getConnection("jdbc:sqlite:" + db);
+             var st = conn.createStatement()) {
+            st.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, payload BLOB)");
+            st.execute("INSERT INTO users VALUES (1, 'Alice', X'DEADBEEF')");
+        }
+        SessionFilesController.FileResponse dbRes = SessionFilesController.fileWorkspace(workspace, "store.sqlite");
+        assertEquals("sqlite", dbRes.kind());
+        assertNotNull(dbRes.structured());
+        assertEquals(1, dbRes.structured().sheets().size());
+        assertEquals("users", dbRes.structured().sheets().getFirst().name());
+        assertEquals(List.of("id", "name", "payload"), dbRes.structured().sheets().getFirst().rows().getFirst());
+        assertEquals("Alice", dbRes.structured().sheets().getFirst().rows().get(1).get(1));
+        assertEquals("<BLOB 4 bytes>", dbRes.structured().sheets().getFirst().rows().get(1).get(2));
+
+        // Fake .db file without SQLite magic falls back cleanly to binary instead of crashing
+        Files.write(workspace.resolve("not_sqlite.db"), new byte[] {0, 1, 2, 3, 4});
+        SessionFilesController.FileResponse fakeDbRes = SessionFilesController.fileWorkspace(workspace, "not_sqlite.db");
+        assertTrue(fakeDbRes.binary());
+        assertEquals("binary", fakeDbRes.kind());
+
+        // Large > 512 KB binary file must be detected as binary, not truncated text
+        byte[] bigBin = new byte[600 * 1024];
+        bigBin[0] = 0x7f;
+        bigBin[1] = 'E';
+        bigBin[2] = 'L';
+        bigBin[3] = 'F';
+        bigBin[16] = 0;
+        Files.write(workspace.resolve("app.bin"), bigBin);
+        SessionFilesController.FileResponse bigBinRes = SessionFilesController.fileWorkspace(workspace, "app.bin");
+        assertTrue(bigBinRes.binary());
+        assertFalse(bigBinRes.truncated());
+        assertEquals("binary", bigBinRes.kind());
+
+        // headBytes returns bounded slice with metadata headers
+        ResponseEntity<Resource> headSlice = SessionFilesController.rawWorkspace(workspace, "app.bin", false, 64);
+        assertEquals("application/octet-stream", headSlice.getHeaders().getContentType().toString());
+        assertEquals(Integer.toString(bigBin.length), headSlice.getHeaders().getFirst("X-Pilot-Total-Size"));
+        assertEquals("true", headSlice.getHeaders().getFirst("X-Pilot-Truncated"));
+        assertEquals(64, headSlice.getBody().contentLength());
+        assertNotNull(font);
+    }
 }

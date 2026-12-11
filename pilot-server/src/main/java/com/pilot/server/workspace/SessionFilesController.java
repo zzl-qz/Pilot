@@ -1,6 +1,7 @@
 package com.pilot.server.workspace;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
@@ -197,13 +198,14 @@ public class SessionFilesController {
         return fileWorkspace(root, path);
     }
 
-    /** 工作区原始文件流，供图片、PDF、音视频原生预览及附件下载（自动支持 HTTP Range）。 */
+    /** 工作区原始文件流，供图片、PDF、音视频、字体原生预览及附件下载（自动支持 HTTP Range 与有界头部读取）。 */
     @GetMapping("/{id}/file/raw")
     public ResponseEntity<Resource> raw(@PathVariable String id, @RequestParam("path") String path,
-        @RequestParam(name = "download", defaultValue = "false") boolean download) {
+        @RequestParam(name = "download", defaultValue = "false") boolean download,
+        @RequestParam(name = "headBytes", required = false) Integer headBytes) {
         Path root = paths(id).root();
         workspaceService.requireSafeWorkspaceFile(root, path);
-        return rawWorkspace(root, path, download);
+        return rawWorkspace(root, path, download, headBytes);
     }
 
     /** 使用本机默认应用、系统文件夹、外部终端或 IDE 打开工作区文件或目录（跨 Windows/macOS/Linux）。 */
@@ -299,8 +301,12 @@ public class SessionFilesController {
     }
 
     static ResponseEntity<Resource> rawWorkspace(Path workspace, String path, boolean download) {
+        return rawWorkspace(workspace, path, download, null);
+    }
+
+    static ResponseEntity<Resource> rawWorkspace(Path workspace, String path, boolean download, Integer headBytes) {
         PathValidator paths = new PathValidator(workspace);
-        return UniversalFilePreviewService.rawResponse(paths.resolve(path), download);
+        return UniversalFilePreviewService.rawResponse(paths.resolve(path), download, headBytes);
     }
 
     static UniversalFilePreviewService.OpenResult openWorkspace(Path workspace, String path, String mode) {
@@ -349,12 +355,28 @@ public class SessionFilesController {
                 return new FileResponse(path, size, false, structured != null && structured.truncated(), null,
                     meta.kind(), meta.mimeType(), structured, null);
             }
+            if ("sqlite".equals(meta.kind())) {
+                UniversalFilePreviewService.StructuredPreview structured =
+                    UniversalFilePreviewService.parseStructured(file, meta.kind(), size);
+                if (structured != null) {
+                    return new FileResponse(path, size, false, structured.truncated(), null, meta.kind(),
+                        meta.mimeType(), structured, null);
+                }
+            }
             if ("image".equals(meta.kind()) || "pdf".equals(meta.kind()) || "audio".equals(meta.kind())
-                || "video".equals(meta.kind())) {
+                || "video".equals(meta.kind()) || "font".equals(meta.kind())) {
                 return new FileResponse(path, size, false, false, null, meta.kind(), meta.mimeType(), null, null);
             }
             String textMime = "text".equals(meta.kind()) ? meta.mimeType() : "text/plain";
             if (size > MAX_PREVIEW_BYTES) {
+                byte[] head;
+                try (InputStream in = Files.newInputStream(file)) {
+                    head = in.readNBytes(Texts.BINARY_SAMPLE_BYTES);
+                }
+                if (Texts.isBinary(head)) {
+                    return new FileResponse(path, size, true, false, null, "binary", "application/octet-stream", null,
+                        null);
+                }
                 return new FileResponse(path, size, false, true, null, "text", textMime, null, null);
             }
             byte[] bytes = Files.readAllBytes(file);
