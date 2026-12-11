@@ -107,6 +107,8 @@ export interface UiState {
   showPet?: boolean;
   /** 文件工作台要聚焦的工作区文件 id；不改文件本身，只影响面板选中项。 */
   workbenchFileId?: string | null;
+  /** 是否处于 Antigravity + JetBrains 风格 AI-Native IDE 双视角工作台模式。 */
+  ideMode?: boolean;
 }
 /** 命令面板也接受历史版本的 id 字段。 */
 export type CommandTask = Partial<S.CommandTaskManagerTask> & { id?: string };

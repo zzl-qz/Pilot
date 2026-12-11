@@ -6,6 +6,26 @@ import { isShortcutModifier, isModalBlockingShortcuts, isSideChatShortcut } from
 import { installSoundUnlock, isDndActive } from '../../lib/sound.js';
 import { watchWorkbench } from '../../lib/workbench-sync.js';
 
+let sidebarOpenBeforeIde: boolean | null = null;
+
+/** 在「对话视角」与「AI-Native IDE 视角」之间切换：进入 IDE 时自动隐藏旧对话侧栏，退出时按桌面视口恢复。 */
+export function setWorkbenchIdeMode(next?: boolean): void {
+  useStore.getState().setUi((ui) => {
+    const target = next === undefined ? !ui.ideMode : next;
+    if (Boolean(ui.ideMode) === target) return {};
+    if (target) {
+      sidebarOpenBeforeIde = ui.sidebarOpen;
+      return { ideMode: true, sidebarOpen: false };
+    }
+    const narrow = typeof window !== 'undefined'
+      && typeof window.matchMedia === 'function'
+      && window.matchMedia('(max-width: 960px)').matches;
+    const restoreSidebar = narrow ? false : (sidebarOpenBeforeIde ?? ui.sidebarOpen);
+    sidebarOpenBeforeIde = null;
+    return { ideMode: false, sidebarOpen: restoreSidebar };
+  });
+}
+
 /** 工作台生命周期与桌面壳桥接：初始化、桌面 IPC、窗口焦点、命令轮询、三平台标题栏安全区。 */
 export function useWorkbenchBridge(ready: boolean) {
   useEffect(() => window.pilotDesktop?.onMobileConnection?.(() => {
@@ -242,7 +262,9 @@ export function useWorkbenchShortcuts() {
         metaKey: event.metaKey,
         getModifierState: event.getModifierState?.bind(event)
       });
-      const refreshKey = event.key === 'F5' || (refreshMod && event.key.toLowerCase() === 'r');
+      const debugUsesF5 = typeof document !== 'undefined' && document.documentElement?.dataset?.ideDebugActive === 'true';
+      const isPlainF5 = event.key === 'F5' && !event.shiftKey && !debugUsesF5;
+      const refreshKey = isPlainF5 || (event.key === 'F5' && event.shiftKey) || (refreshMod && event.key.toLowerCase() === 'r');
       if (!event.altKey && !event.getModifierState?.('AltGraph') && refreshKey) {
         event.preventDefault();
         if (event.isComposing || event.keyCode === 229) return;
@@ -250,6 +272,12 @@ export function useWorkbenchShortcuts() {
           if (event.key === 'F5' && !event.shiftKey) useStore.getState().refreshWorkbench();
           else useStore.getState().reloadWorkbench();
         }
+        return;
+      }
+      if (mod && event.shiftKey && !event.altKey && !event.repeat && (event.code === 'KeyE' || event.key.toLowerCase() === 'e')) {
+        event.preventDefault();
+        event.stopPropagation();
+        setWorkbenchIdeMode();
         return;
       }
       if (isSideChatShortcut(event) && mod) {

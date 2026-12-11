@@ -1,6 +1,7 @@
-import React, { Suspense, useEffect, useRef, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useStore } from '../store.js';
 import { dragWidth, readLayout, writeLayout } from '../lib/layout.js';
+import { safeLocalStorage } from '../lib/safe-storage.js';
 import { UiProvider } from './UiProvider.js';
 import { NavigationRail } from './NavigationRail.jsx';
 import { Sidebar } from './Sidebar.jsx';
@@ -24,19 +25,49 @@ import {
 } from './shell/WorkbenchDeferred.js';
 import {
   DesktopRuntimeSync,
+  setWorkbenchIdeMode,
   useDrawerFocusTrap,
   useWorkbenchBridge,
   useWorkbenchShortcuts
 } from './shell/useWorkbenchShell.js';
 import '../harness.css';
 import './workbench-shell.css';
+import './ide/ide-workspace.css';
 
-type ResizeKind = 'sidebar' | 'activity';
+const IdeWorkspace = lazy(() => import('./ide/IdeWorkspace.js').then((module) => ({ default: module.IdeWorkspace })));
 
-const DEFAULT_PANEL_WIDTHS: Record<ResizeKind, number> = {
+type ResizeKind = 'sidebar' | 'activity' | 'ide-agent';
+
+const DEFAULT_PANEL_WIDTHS: Record<'sidebar' | 'activity', number> = {
   sidebar: 248,
   activity: 356
 };
+
+const IDE_AGENT_WIDTH_KEY = 'pilot.ide.agentWidth';
+const DEFAULT_IDE_AGENT_WIDTH = 390;
+
+function readIdeAgentWidth(): number {
+  try {
+    const raw = Number(safeLocalStorage().getItem(IDE_AGENT_WIDTH_KEY));
+    if (Number.isFinite(raw) && raw >= 300 && raw <= 680) return Math.round(raw);
+  } catch (error) {
+    console.debug('[ide-agent-width-read]', error);
+  }
+  return DEFAULT_IDE_AGENT_WIDTH;
+}
+
+function IdeWorkspacePlaceholder({ failed = false }: { failed?: boolean }) {
+  return (
+    <div className="ide-workspace-placeholder" role={failed ? 'alert' : 'status'}>
+      <span>{failed ? 'IDE 工作台加载失败，请重试或切回对话视角。' : '正在加载 AI-Native IDE 工作台…'}</span>
+      {failed && (
+        <ActionButton size="sm" variant="secondary" onClick={() => setWorkbenchIdeMode(false)}>
+          返回对话视角
+        </ActionButton>
+      )}
+    </div>
+  );
+}
 
 /** 应用外壳：左栏 + 主区（topbar / 通知 / 对话 / 输入） + 右侧工作区 + 弹层。 */
 export default function App() {
@@ -48,15 +79,18 @@ export default function App() {
 }
 
 function Workbench() {
-  // 壳体网格仅订阅 5 个布局必需的标量切片，保持 60fps 零无关重渲染。
+  // 壳体网格仅订阅布局必需的标量切片，保持 60fps 零无关重渲染。
   const ready = useStore((state) => state.ready);
   const sidebarOpen = useStore((state) => state.ui.sidebarOpen);
   const inspectorOpen = useStore((state) => state.ui.inspectorOpen);
   const inspectorTab = useStore((state) => state.ui.inspectorTab);
   const showPet = useStore((state) => Boolean(state.ui.showPet));
-  const reviewExpanded = useStore((state) => state.ui.reviewExpanded && state.ui.inspectorOpen && state.ui.inspectorTab === 'changes');
+  const ideMode = useStore((state) => Boolean(state.ui.ideMode));
+  const reviewExpanded = useStore((state) => !state.ui.ideMode && state.ui.reviewExpanded && state.ui.inspectorOpen && state.ui.inspectorTab === 'changes');
 
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
+  const [ideAgentOpen, setIdeAgentOpen] = useState(true);
+  const [ideAgentWidth, setIdeAgentWidth] = useState(readIdeAgentWidth);
   const [narrowViewport, setNarrowViewport] = useState(() => window.matchMedia('(max-width: 960px)').matches);
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
   /** 两侧面板宽度：拖过才写内联变量，没拖过就用 CSS 里的默认/自适应值。 */
@@ -104,6 +138,12 @@ function Workbench() {
     document.body.classList.add('is-resizing');
     const onMove = (event: PointerEvent) => {
       const appWidth = appRef.current?.getBoundingClientRect().width || window.innerWidth;
+      if (resizing.kind === 'ide-agent') {
+        const maxAgent = Math.max(320, Math.min(680, Math.round(appWidth * 0.52)));
+        const nextW = Math.max(300, Math.min(maxAgent, Math.round(resizing.startWidth - (event.clientX - resizing.startX))));
+        setIdeAgentWidth(nextW);
+        return;
+      }
       const sidebarWidth = resizing.kind === 'activity' && sidebarOpen
         ? appRef.current?.querySelector('.sidebar')?.getBoundingClientRect().width || 0
         : 0;
@@ -130,9 +170,18 @@ function Workbench() {
     if (!resizing && (layout.sidebarW || layout.activityW)) writeLayout(layout);
   }, [resizing, layout]);
 
+  useEffect(() => {
+    if (!resizing) safeLocalStorage().trySetItem(IDE_AGENT_WIDTH_KEY, String(ideAgentWidth));
+  }, [resizing, ideAgentWidth]);
+
   function startResize(kind: ResizeKind, event: React.PointerEvent) {
     if (event.button !== undefined && event.button !== 0) return;
     event.preventDefault();
+    if (kind === 'ide-agent') {
+      const actualWidth = appRef.current?.querySelector('#thread-pane')?.getBoundingClientRect().width;
+      setResizing({ kind, startX: event.clientX, startWidth: actualWidth || ideAgentWidth });
+      return;
+    }
     const app = appRef.current;
     const styles = app ? window.getComputedStyle(app) : null;
     const actualActivityWidth = app?.querySelector('.activity.inspector')?.getBoundingClientRect().width;
@@ -162,10 +211,14 @@ function Workbench() {
     appStyle['--activity-w'] = `${layout.activityW}px`;
   }
 
+  const stageStyle: React.CSSProperties & { '--ide-agent-w'?: string } = ideMode
+    ? { '--ide-agent-w': `${ideAgentWidth}px` }
+    : {};
+
   return (
     <div
       ref={appRef}
-      className={`app${sidebarOpen ? ' sidebar-open' : ' sidebar-collapsed'}${inspectorOpen ? '' : ' inspector-collapsed'}${inspectorTab === 'preview' ? ' inspector-preview' : ''}${resizing ? ' is-resizing' : ''}${reviewExpanded ? ' review-expanded' : ''}`}
+      className={`app${sidebarOpen ? ' sidebar-open' : ' sidebar-collapsed'}${inspectorOpen && !ideMode ? '' : ' inspector-collapsed'}${inspectorTab === 'preview' && !ideMode ? ' inspector-preview' : ''}${resizing ? ' is-resizing' : ''}${reviewExpanded ? ' review-expanded' : ''}${ideMode ? ' ide-mode' : ''}`}
       style={appStyle}
     >
       <DesktopRuntimeSync />
@@ -201,21 +254,53 @@ function Workbench() {
       <main className="main">
         <NoticeBanner />
         <BackgroundAttentionBar />
-        <div className="stage">
-          <section id="thread-pane" className="thread-pane">
+        <div
+          className={`stage${ideMode ? ' is-ide-mode' : ''}${ideMode && !ideAgentOpen ? ' ide-agent-collapsed' : ''}`}
+          style={stageStyle}
+        >
+          {ideMode && (
+            <ErrorBoundary name="IDE 工作台" fallback={<IdeWorkspacePlaceholder failed />}>
+              <Suspense fallback={<IdeWorkspacePlaceholder />}>
+                <IdeWorkspace
+                  agentOpen={ideAgentOpen}
+                  onToggleAgent={() => setIdeAgentOpen((open) => !open)}
+                  onOpenAgent={() => setIdeAgentOpen(true)}
+                  onExitIdeMode={() => setWorkbenchIdeMode(false)}
+                />
+              </Suspense>
+            </ErrorBoundary>
+          )}
+          {ideMode && ideAgentOpen && (
+            <div
+              id="ide-gutter-agent"
+              className="ide-resize-handle ide-resize-handle--vertical"
+              role="separator"
+              aria-orientation="vertical"
+              title="拖动调整右侧 Pilot Agent 宽度"
+              onPointerDown={(event) => startResize('ide-agent', event)}
+            />
+          )}
+          <section
+            key="thread-pane"
+            id="thread-pane"
+            className={`thread-pane${ideMode ? ' is-ide-agent-pane' : ''}`}
+            aria-hidden={ideMode && !ideAgentOpen ? true : undefined}
+          >
             <ErrorBoundary name="任务契约"><DeferredTaskContract /></ErrorBoundary>
             <ErrorBoundary name="消息流"><Thread /></ErrorBoundary>
             <ErrorBoundary name="输入框"><Composer /></ErrorBoundary>
           </section>
-          <div
-            id="gutter-right"
-            className="gutter gutter-right"
-            role="separator"
-            aria-orientation="vertical"
-            title="拖动调整审阅面板宽度"
-            onPointerDown={(event) => startResize('activity', event)}
-          />
-          {inspectorOpen && narrowViewport && (
+          {!ideMode && (
+            <div
+              id="gutter-right"
+              className="gutter gutter-right"
+              role="separator"
+              aria-orientation="vertical"
+              title="拖动调整审阅面板宽度"
+              onPointerDown={(event) => startResize('activity', event)}
+            />
+          )}
+          {!ideMode && inspectorOpen && narrowViewport && (
             <ActionButton
               variant="ghost"
               className="inspector-scrim"
@@ -226,7 +311,7 @@ function Workbench() {
               {''}
             </ActionButton>
           )}
-          {inspectorOpen && (
+          {!ideMode && inspectorOpen && (
             <ErrorBoundary name="右侧面板" fallback={<InspectorPlaceholder failed />}>
               <Suspense fallback={<InspectorPlaceholder />}><Inspector /></Suspense>
             </ErrorBoundary>

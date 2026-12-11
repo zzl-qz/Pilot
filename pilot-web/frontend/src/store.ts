@@ -69,6 +69,7 @@ export const initialUi = (): UiState => ({
   showChecksSummary: localStore.getItem('pilot.showChecksSummary') === '1',
   showPet: readPetEnabled(localStore),
   workbenchFileId: null,
+  ideMode: false,
   shortcutsOpen: false,
   reviewExpanded: false,
   filters: 'all',

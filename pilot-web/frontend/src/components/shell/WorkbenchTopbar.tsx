@@ -1,11 +1,12 @@
 import { Kbd } from '@astryxdesign/core/Kbd';
 import { useStore } from '../../store.js';
 import { countChangeFiles } from '../../lib/changes.js';
-import { shortcut } from '../../lib/interaction.js';
+import { platformModifier, shortcut } from '../../lib/interaction.js';
 import { Icon } from '../Icon.jsx';
 import { ActionButton } from '../ui/ActionButton.js';
 import { IconActionButton } from '../ui/IconActionButton.js';
 import { RunStatus } from './RunStatus.js';
+import { setWorkbenchIdeMode } from './useWorkbenchShell.js';
 
 interface WorkbenchTopbarProps {
   narrowViewport: boolean;
@@ -35,9 +36,11 @@ export function WorkbenchTopbar({
   const refreshing = useStore((state) => state.ui.refreshing);
   const syncError = useStore((state) => state.ui.syncError);
   const inspectorOpen = useStore((state) => state.ui.inspectorOpen);
+  const ideMode = useStore((state) => Boolean(state.ui.ideMode));
   const trackedCount = useStore((state) => countChangeFiles(state.changeReport).tracked);
   const untrackedCount = useStore((state) => countChangeFiles(state.changeReport).untracked);
   const changeCount = trackedCount > 0 ? trackedCount : untrackedCount;
+  const ideModeShortcut = platformModifier() === '⌘' ? '⌘⇧E' : 'Ctrl+Shift+E';
 
   const workspaceShort = workspace ? workspace.split(/[\\/]/).filter(Boolean).pop() || workspace : '选择工作区';
   const badgeAriaLabel = trackedCount > 0
@@ -94,6 +97,31 @@ export function WorkbenchTopbar({
       </div>
 
       <div className="topbar-right">
+        <div className="workbench-mode-switch" role="group" aria-label="对话与 IDE 双视角切换">
+          <ActionButton
+            id="workbench-mode-chat"
+            className={`workbench-mode-btn${!ideMode ? ' is-selected' : ''}`}
+            variant="ghost"
+            size="xs"
+            active={!ideMode}
+            title={`对话视角 (${ideModeShortcut})`}
+            onClick={() => setWorkbenchIdeMode(false)}
+          >
+            对话
+          </ActionButton>
+          <ActionButton
+            id="workbench-mode-ide"
+            className={`workbench-mode-btn${ideMode ? ' is-selected' : ''}`}
+            variant="ghost"
+            size="xs"
+            active={ideMode}
+            icon={<Icon name="code" />}
+            title={`AI-Native IDE 视角 (${ideModeShortcut})`}
+            onClick={() => setWorkbenchIdeMode(true)}
+          >
+            IDE
+          </ActionButton>
+        </div>
         {agentCount > 0 && (
           <ActionButton
             id="agents-chip"
@@ -144,13 +172,23 @@ export function WorkbenchTopbar({
           isIconOnly={narrowViewport}
           aria-pressed={inspectorOpen}
           title={reviewTooltip}
-          onClick={() => useStore.getState().setUi((ui) => {
-            if (ui.inspectorOpen) return { inspectorOpen: false, reviewExpanded: false };
-            const inspectorTab = changeCount > 0 ? 'changes' : (ui.inspectorTab || 'changes');
-            return narrowViewport
-              ? { inspectorOpen: true, inspectorTab, sidebarOpen: false }
-              : { inspectorOpen: true, inspectorTab };
-          })}
+          onClick={() => {
+            if (useStore.getState().ui.ideMode) {
+              setWorkbenchIdeMode(false);
+              useStore.getState().setUi((ui) => ({
+                inspectorOpen: true,
+                inspectorTab: changeCount > 0 ? 'changes' : (ui.inspectorTab || 'changes')
+              }));
+              return;
+            }
+            useStore.getState().setUi((ui) => {
+              if (ui.inspectorOpen) return { inspectorOpen: false, reviewExpanded: false };
+              const inspectorTab = changeCount > 0 ? 'changes' : (ui.inspectorTab || 'changes');
+              return narrowViewport
+                ? { inspectorOpen: true, inspectorTab, sidebarOpen: false }
+                : { inspectorOpen: true, inspectorTab };
+            });
+          }}
         >
           审阅
         </ActionButton>
