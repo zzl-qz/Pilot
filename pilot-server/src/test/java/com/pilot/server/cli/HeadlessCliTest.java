@@ -57,6 +57,7 @@ class HeadlessCliTest {
         assertEquals(HeadlessCli.EXIT_OK, helpCode);
         String helpText = out.toString(StandardCharsets.UTF_8);
         assertTrue(helpText.contains("Pilot Headless CLI"));
+        assertTrue(helpText.contains("java -jar pilot.jar acp"));
         assertTrue(helpText.contains("--completion-checks"));
         assertTrue(helpText.contains("--no-completion-checks"));
 

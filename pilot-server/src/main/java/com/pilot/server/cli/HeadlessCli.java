@@ -724,6 +724,7 @@ public final class HeadlessCli {
         out.println("  java -jar pilot.jar exec [选项] \"任务提示词\"");
         out.println("  java -jar pilot.jar -p \"任务提示词\" [选项]");
         out.println("  java -jar pilot.jar repl [选项]                  启动多轮交互式可恢复 REPL");
+        out.println("  java -jar pilot.jar acp [选项]                   启动 Stdio ACP（Agent Client Protocol）服务端");
         out.println("  java -jar pilot.jar --resume <id|latest> [选项]  恢复指定或最近一次 CLI 会话");
         out.println("  java -jar pilot.jar --list-sessions [选项]       列出当前工作区已保存的 CLI 会话");
         out.println();
