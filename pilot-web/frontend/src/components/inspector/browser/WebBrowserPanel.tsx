@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { DropdownMenu, type DropdownMenuItemData } from '@astryxdesign/core/DropdownMenu';
 import { humanizeError } from '../../../lib/errors.js';
 import { useStore } from '../../../store.js';
@@ -77,7 +77,8 @@ export function WebBrowserPanel({
   const [viewMode, setViewMode] = useState<'stage' | 'evidence'>('stage');
   const [address, setAddress] = useState(mirror.url || '');
   const [editing, setEditing] = useState(false);
-  const [frameSrc, setFrameSrc] = useState('');
+  const [hasFrame, setHasFrame] = useState(false);
+  const [framePageOverlay, setFramePageOverlay] = useState(false);
   const [frameSize, setFrameSize] = useState({ width: 0, height: 0 });
   const [naturalSize, setNaturalSize] = useState({ width: 0, height: 0 });
   const [pickMode, setPickMode] = useState(false);
@@ -96,7 +97,7 @@ export function WebBrowserPanel({
   const [tabsBusy, setTabsBusy] = useState(false);
   const [emulatedScheme, setEmulatedScheme] = useState<'system' | 'dark' | 'light'>('system');
   const [emulatedOffline, setEmulatedOffline] = useState(false);
-  const [viewportPreset, setViewportPreset] = useState<'desktop' | 'tablet' | 'mobile'>('desktop');
+  const [viewportPreset, setViewportPreset] = useState<'desktop' | 'tablet' | 'mobile' | 'fit'>('desktop');
   const [launching, setLaunching] = useState(false);
   const [launchNote, setLaunchNote] = useState('');
   const [navPending, setNavPending] = useState(false);
@@ -104,10 +105,17 @@ export function WebBrowserPanel({
   const [streamError, setStreamError] = useState(false);
   const [streamNonce, setStreamNonce] = useState(0);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [takeoverNudge, setTakeoverNudge] = useState(false);
 
   const stageRef = useRef<HTMLDivElement>(null);
   const imeRef = useRef<HTMLTextAreaElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
+  const latestFrameSrcRef = useRef('');
+  const frameSizeRef = useRef({ width: 0, height: 0 });
+  const naturalSizeRef = useRef({ width: 0, height: 0 });
+  const streamErrorRef = useRef(false);
+  const framePageOverlayRef = useRef(false);
+  const nudgeTimerRef = useRef<number | null>(null);
   const addressRef = useRef<HTMLInputElement>(null);
   const mountedRef = useRef(true);
   const imeComposingRef = useRef(false);
@@ -155,7 +163,7 @@ export function WebBrowserPanel({
   }, []);
 
   const hasValidUrl = Boolean(mirror.url && mirror.url !== 'about:blank');
-  const hasActivePage = Boolean(sessionId && (frameSrc || hasValidUrl || mirror.mode === 'live'));
+  const hasActivePage = Boolean(sessionId && (hasFrame || hasValidUrl || mirror.mode === 'live'));
   const isLoading = Boolean(navPending || (mirror.mode !== 'closed' && (mirror.loading ?? statusMeta?.loading)));
   const canGoBack = Boolean(sessionId && hasActivePage && (mirror.canGoBack ?? statusMeta?.canGoBack));
   const canGoForward = Boolean(sessionId && hasActivePage && (mirror.canGoForward ?? statusMeta?.canGoForward));
@@ -164,6 +172,17 @@ export function WebBrowserPanel({
   const stageImgWidth = naturalSize.width > 0 ? naturalSize.width : (frameSize.width || 1280);
   const stageImgHeight = naturalSize.height > 0 ? naturalSize.height : (frameSize.height || 800);
   const [viewportRef, fittedCanvasBox] = useContainedStageBox(stageImgWidth, stageImgHeight);
+
+  const clearLiveFrame = useCallback(() => {
+    latestFrameSrcRef.current = '';
+    frameSizeRef.current = { width: 0, height: 0 };
+    naturalSizeRef.current = { width: 0, height: 0 };
+    framePageOverlayRef.current = false;
+    setHasFrame(false);
+    setFramePageOverlay(false);
+    setFrameSize({ width: 0, height: 0 });
+    setNaturalSize({ width: 0, height: 0 });
+  }, []);
 
   const clearWheelBatch = useCallback(() => {
     if (wheelTimerRef.current !== null) {
@@ -179,8 +198,18 @@ export function WebBrowserPanel({
       mountedRef.current = false;
       navAbortRef.current?.abort();
       navAbortRef.current = null;
+      if (nudgeTimerRef.current !== null) {
+        window.clearTimeout(nudgeTimerRef.current);
+        nudgeTimerRef.current = null;
+      }
     };
   }, []);
+
+  useLayoutEffect(() => {
+    if (hasFrame && imgRef.current && latestFrameSrcRef.current && imgRef.current.src !== latestFrameSrcRef.current) {
+      imgRef.current.src = latestFrameSrcRef.current;
+    }
+  }, [hasFrame, mirror.url]);
 
   useEffect(() => clearWheelBatch, [clearWheelBatch, sessionId, activeLane]);
 
@@ -189,9 +218,7 @@ export function WebBrowserPanel({
     navAbortRef.current = null;
     tabsSeqRef.current += 1;
     logsSeqRef.current += 1;
-    setFrameSrc('');
-    setFrameSize({ width: 0, height: 0 });
-    setNaturalSize({ width: 0, height: 0 });
+    clearLiveFrame();
     setPickMode(false);
     setConsoleOpen(false);
     setConsoleText('');
@@ -206,8 +233,9 @@ export function WebBrowserPanel({
     setEmulatedOffline(false);
     setViewportPreset('desktop');
     setActionError('');
+    streamErrorRef.current = false;
     setStreamError(false);
-  }, [sessionId]);
+  }, [sessionId, clearLiveFrame]);
 
   useEffect(() => {
     tabsSeqRef.current += 1;
@@ -287,9 +315,7 @@ export function WebBrowserPanel({
     const prevMode = prevMirrorModeRef.current;
     prevMirrorModeRef.current = mirror.mode;
     if (mirror.mode === 'closed') {
-      setFrameSrc('');
-      setFrameSize({ width: 0, height: 0 });
-      setNaturalSize({ width: 0, height: 0 });
+      clearLiveFrame();
       setTabs([]);
       setActiveTabId('');
       if (externalCdp && !settingsOpen) {
@@ -301,7 +327,7 @@ export function WebBrowserPanel({
     if (prevMode === 'closed' && mirror.mode === 'live') {
       void useStore.getState().loadBrowserStatus();
     }
-  }, [mirror.mode, externalCdp, settingsOpen]);
+  }, [mirror.mode, externalCdp, settingsOpen, clearLiveFrame]);
 
   // 按需懒启动完成后若本地状态仍停留在旧的 capable=false / available=false，立刻刷新解锁实时画面流。
   useEffect(() => {
@@ -334,13 +360,22 @@ export function WebBrowserPanel({
     }
     let source: EventSource | null = null;
     const onOpen = () => {
-      setStreamError(false);
+      if (streamErrorRef.current) {
+        streamErrorRef.current = false;
+        setStreamError(false);
+      }
     };
     const onError = () => {
-      setStreamError(true);
+      if (!streamErrorRef.current) {
+        streamErrorRef.current = true;
+        setStreamError(true);
+      }
     };
     const onFrame = (message: MessageEvent<string>) => {
-      setStreamError(false);
+      if (streamErrorRef.current) {
+        streamErrorRef.current = false;
+        setStreamError(false);
+      }
       try {
         const data = JSON.parse(message.data) as {
           frame?: string;
@@ -349,14 +384,32 @@ export function WebBrowserPanel({
           height?: number;
           w?: number;
           h?: number;
+          pageOverlay?: boolean;
         };
         const raw = data.frame || data.data || '';
         if (raw) {
-          setFrameSrc(raw.startsWith('data:') ? raw : `data:image/jpeg;base64,${raw}`);
+          const nextSrc = raw.startsWith('data:') ? raw : `data:image/jpeg;base64,${raw}`;
+          const hadFrame = Boolean(latestFrameSrcRef.current);
+          latestFrameSrcRef.current = nextSrc;
+          // 高频帧直接写入 <img> DOM，避免每秒 30 次触发整个 1700 行面板的 React 重渲染。
+          if (imgRef.current) {
+            imgRef.current.src = nextSrc;
+          }
+          if (!hadFrame) {
+            setHasFrame(true);
+          }
+        }
+        if (typeof data.pageOverlay === 'boolean' && data.pageOverlay !== framePageOverlayRef.current) {
+          framePageOverlayRef.current = data.pageOverlay;
+          setFramePageOverlay(data.pageOverlay);
         }
         const width = Number(data.width ?? data.w);
         const height = Number(data.height ?? data.h);
-        if (Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0) {
+        if (
+          Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0
+          && (width !== frameSizeRef.current.width || height !== frameSizeRef.current.height)
+        ) {
+          frameSizeRef.current = { width, height };
           setFrameSize({ width, height });
         }
       } catch { /* 忽略格式异常帧 */ }
@@ -365,7 +418,10 @@ export function WebBrowserPanel({
     const stateListeners: Array<[string, EventListener]> = stateKinds.map((kind) => [
       kind,
       ((message: MessageEvent<string>) => {
-        setStreamError(false);
+        if (streamErrorRef.current) {
+          streamErrorRef.current = false;
+          setStreamError(false);
+        }
         useStore.getState().handleMirrorEvent?.(kind, message.data);
       }) as EventListener
     ]);
@@ -544,8 +600,17 @@ export function WebBrowserPanel({
     }
   }
 
+  const pulseTakeoverNudge = useCallback(() => {
+    setTakeoverNudge(true);
+    if (nudgeTimerRef.current !== null) window.clearTimeout(nudgeTimerRef.current);
+    nudgeTimerRef.current = window.setTimeout(() => {
+      nudgeTimerRef.current = null;
+      if (mountedRef.current) setTakeoverNudge(false);
+    }, 680);
+  }, []);
+
   function handleStagePointerDown(event: React.PointerEvent<HTMLImageElement>) {
-    if (event.button !== 0 || !sessionId || !frameSrc || mirror.agentControlled || pickMode) {
+    if (event.button !== 0 || !sessionId || !hasFrame || mirror.agentControlled || pickMode) {
       dragStartRef.current = null;
       return;
     }
@@ -569,7 +634,7 @@ export function WebBrowserPanel({
     const start = dragStartRef.current;
     dragStartRef.current = null;
     releaseDragCapture(event);
-    if (!start || event.button !== 0 || !sessionId || !frameSrc || mirror.agentControlled || pickMode) return;
+    if (!start || event.button !== 0 || !sessionId || !hasFrame || mirror.agentControlled || pickMode) return;
     const end = pointerCoords(event.clientX, event.clientY);
     if (!end) return;
     const dist = Math.hypot(end.x - start.x, end.y - start.y);
@@ -599,7 +664,11 @@ export function WebBrowserPanel({
       suppressClickRef.current = false;
       return;
     }
-    if (!sessionId || mirror.agentControlled) return;
+    if (!sessionId) return;
+    if (mirror.agentControlled) {
+      pulseTakeoverNudge();
+      return;
+    }
     const coords = pointerCoords(event.clientX, event.clientY);
     if (!coords) return;
     setActionError('');
@@ -626,7 +695,7 @@ export function WebBrowserPanel({
   }
 
   async function handleStageDoubleClick(event: React.MouseEvent<HTMLImageElement>) {
-    if (!sessionId || !frameSrc || mirror.agentControlled || pickMode) return;
+    if (!sessionId || !hasFrame || mirror.agentControlled || pickMode) return;
     focusMirrorInput();
     const coords = pointerCoords(event.clientX, event.clientY);
     if (!coords) return;
@@ -640,7 +709,7 @@ export function WebBrowserPanel({
   }
 
   async function handleStageContextMenu(event: React.MouseEvent<HTMLImageElement>) {
-    if (!sessionId || !frameSrc || mirror.agentControlled || pickMode) return;
+    if (!sessionId || !hasFrame || mirror.agentControlled || pickMode) return;
     const coords = pointerCoords(event.clientX, event.clientY);
     if (!coords) return;
     event.preventDefault();
@@ -682,7 +751,7 @@ export function WebBrowserPanel({
   }
 
   function handleWheel(event: React.WheelEvent<HTMLDivElement>) {
-    if (!sessionId || !frameSrc || mirror.agentControlled) return;
+    if (!sessionId || !hasFrame || mirror.agentControlled) return;
     const coords = pointerCoords(event.clientX, event.clientY);
     if (!coords) return;
     const current = wheelBatchRef.current;
@@ -707,7 +776,7 @@ export function WebBrowserPanel({
   }
 
   const sendMirrorKeyCommand = useCallback(async (cmd: { key?: string; text?: string }) => {
-    if (!sessionId || !frameSrc || mirror.agentControlled) return;
+    if (!sessionId || !hasFrame || mirror.agentControlled) return;
     try {
       const res = await api.browserKeys(sessionId, { ...cmd, browserSessionId: activeLane });
       if (mountedRef.current && res && res.ok === false) setActionError(res.error || '按键未生效');
@@ -716,7 +785,7 @@ export function WebBrowserPanel({
         setActionError(humanizeError(failure, { fallback: '发送按键失败，请重试' }).message);
       }
     }
-  }, [sessionId, frameSrc, mirror.agentControlled, activeLane]);
+  }, [sessionId, hasFrame, mirror.agentControlled, activeLane]);
 
   function handleImeCompositionStart() {
     imeComposingRef.current = true;
@@ -765,7 +834,7 @@ export function WebBrowserPanel({
       setPickMode(false);
       return;
     }
-    if (!sessionId || !frameSrc || mirror.agentControlled) return;
+    if (!sessionId || !hasFrame || mirror.agentControlled) return;
     const active = document.activeElement;
     const stageFocused = active === stageRef.current || active === imeRef.current;
     if (!stageFocused || isModalBlockingShortcuts()) return;
@@ -846,9 +915,7 @@ export function WebBrowserPanel({
       setTabs(res.tabs);
       setActiveTabId(res.activeTabId || res.tabs.find((item) => item.active)?.id || '');
       if (res.tabs.length === 0) {
-        setFrameSrc('');
-        setFrameSize({ width: 0, height: 0 });
-        setNaturalSize({ width: 0, height: 0 });
+        clearLiveFrame();
         setDiagCounts({ consoleErrors: 0, failedRequests: 0 });
         if (!editing) setAddress('');
       }
@@ -1156,7 +1223,7 @@ export function WebBrowserPanel({
     [commandTasks, changedFiles, hasValidUrl, mirror.url, pageTitle, currentOrigin]
   );
 
-  const resizeViewport = useCallback(async (width: number, height: number, preset: 'desktop' | 'tablet' | 'mobile') => {
+  const resizeViewport = useCallback(async (width: number, height: number, preset: 'desktop' | 'tablet' | 'mobile' | 'fit') => {
     if (!sessionId || mirror.agentControlled) return;
     setActionError('');
     try {
@@ -1168,8 +1235,27 @@ export function WebBrowserPanel({
     }
   }, [sessionId, activeLane, mirror.agentControlled]);
 
+  const fitViewportToStage = useCallback(() => {
+    const rect = stageRef.current?.getBoundingClientRect();
+    if (!rect || rect.width < 120 || rect.height < 120) {
+      void resizeViewport(1280, 800, 'fit');
+      return;
+    }
+    const aspect = rect.width / rect.height;
+    const width = Math.max(960, Math.min(1440, Math.round(Math.max(rect.width, 1080))));
+    const height = Math.max(560, Math.min(1120, Math.round(width / aspect)));
+    void resizeViewport(width, height, 'fit');
+  }, [resizeViewport]);
+
   const overflowItems: DropdownMenuItemData[] = useMemo(() => {
     const items: DropdownMenuItemData[] = [
+      {
+        id: 'viewport-fit',
+        label: viewportPreset === 'fit' ? '✓ 适配面板画布' : '适配面板画布',
+        icon: <Icon name="browser" />,
+        isDisabled: !sessionId || !hasActivePage || mirror.agentControlled,
+        onClick: () => { fitViewportToStage(); }
+      },
       {
         id: 'viewport-desktop',
         label: viewportPreset === 'desktop' ? '✓ 桌面视口 (1280×800)' : '桌面视口 (1280×800)',
@@ -1276,7 +1362,7 @@ export function WebBrowserPanel({
       onClick: () => { void useStore.getState().loadBrowserStatus(); }
     });
     return items;
-  }, [sessionId, hasActivePage, mirror.agentControlled, viewportPreset, emulatedScheme, emulatedOffline, consoleOpen, networkLog, launching, externalUrl, resizeViewport, applyEmulation, toggleLogs, openDesktopWindow, openBrowserSettings]);
+  }, [sessionId, hasActivePage, mirror.agentControlled, viewportPreset, emulatedScheme, emulatedOffline, consoleOpen, networkLog, launching, externalUrl, fitViewportToStage, resizeViewport, applyEmulation, toggleLogs, openDesktopWindow, openBrowserSettings]);
 
   const diagIssueCount = diagCounts.consoleErrors + diagCounts.failedRequests;
   let emptyStageTitle = externalCdp ? '本机 Chrome 已就绪' : '内置浏览器就绪';
@@ -1293,6 +1379,13 @@ export function WebBrowserPanel({
   } else if (mirror.url === 'about:blank') {
     emptyStageTitle = '新标签页';
   }
+  const hasLiveCanvas = Boolean(hasFrame && mirror.url !== 'about:blank');
+  const hasPageOverlay = Boolean(mirror.pageOverlay ?? framePageOverlay);
+  const targetNearBottom = Boolean(
+    mirror.agentControlled
+    && ((actionBox && vpH > 0 && (actionBox.y + actionBox.height) / vpH > 0.76)
+      || (typeof cursorY === 'number' && vpH > 0 && cursorY / vpH > 0.76))
+  );
   const showTabStrip = Boolean(sessionId && (hasActivePage || tabs.length > 0 || externalCdp));
   // 标签列表同步有延迟：当前标签的标题与地址以实时导航事件为准，避免页面已加载完标签仍停在临时标题。
   const stripTabs = useMemo(() => tabs.map((tab) => (tab.id === activeTabId && liveTitle && hasValidUrl
@@ -1420,7 +1513,7 @@ export function WebBrowserPanel({
               className="browser-pick-icon-btn"
               label={pickMode ? '取消选元素' : '选元素'}
               title={pickMode ? '取消选元素 (Esc)' : '选择页面元素引用到对话'}
-              disabled={!sessionId || !frameSrc || mirror.agentControlled}
+              disabled={!sessionId || !hasFrame || mirror.agentControlled}
               onClick={() => setPickMode((v) => !v)}
               icon={(
                 <svg viewBox="0 0 16 16" aria-hidden="true">
@@ -1486,7 +1579,7 @@ export function WebBrowserPanel({
         </div>
       )}
 
-      <AgentControlBar />
+      {!hasLiveCanvas && <AgentControlBar />}
       <HandoffBanner />
 
       {viewMode === 'evidence'
@@ -1494,7 +1587,7 @@ export function WebBrowserPanel({
         : (
           <>
             {actionError && <p className="browser-reason is-error" role="alert">{actionError}</p>}
-            {streamError && frameSrc && (
+            {streamError && hasFrame && (
               <div className="browser-stream-banner" role="alert">
                 <span>实时画面连接中断</span>
                 <ActionButton
@@ -1578,23 +1671,27 @@ export function WebBrowserPanel({
                 onInput={handleImeInput}
                 onPaste={handleImePaste}
               />
-              {frameSrc && mirror.url !== 'about:blank'
+              {hasLiveCanvas
                 ? (
                   <div ref={viewportRef} className="mirror-stage-viewport">
                     <div
                       className="mirror-stage-canvas"
                       style={fittedCanvasBox
                         ? { width: `${fittedCanvasBox.width}px`, height: `${fittedCanvasBox.height}px` }
-                        : undefined}
+                        : { aspectRatio: `${stageImgWidth} / ${stageImgHeight}`, width: '100%' }}
                     >
                       <img
                         ref={imgRef}
                         className="mirror-frame"
-                        src={frameSrc}
+                        src={latestFrameSrcRef.current || undefined}
                         alt="浏览器实时画面"
                         onLoad={(event) => {
                           const { naturalWidth, naturalHeight } = event.currentTarget;
-                          if (naturalWidth > 0 && naturalHeight > 0) {
+                          if (
+                            naturalWidth > 0 && naturalHeight > 0
+                            && (naturalWidth !== naturalSizeRef.current.width || naturalHeight !== naturalSizeRef.current.height)
+                          ) {
+                            naturalSizeRef.current = { width: naturalWidth, height: naturalHeight };
                             setNaturalSize({ width: naturalWidth, height: naturalHeight });
                           }
                         }}
@@ -1606,7 +1703,7 @@ export function WebBrowserPanel({
                         onContextMenu={handleStageContextMenu}
                         draggable={false}
                       />
-                      {mirror.agentControlled && (
+                      {mirror.agentControlled && !hasPageOverlay && (
                         <AgentTargetOverlay
                           box={actionBox}
                           x={cursorX}
@@ -1619,6 +1716,7 @@ export function WebBrowserPanel({
                         />
                       )}
                     </div>
+                    <AgentControlBar floating avoidBottom={targetNearBottom} nudged={takeoverNudge} />
                   </div>
                 )
                 : (

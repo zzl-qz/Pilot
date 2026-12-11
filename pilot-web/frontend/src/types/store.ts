@@ -37,6 +37,7 @@ export interface MirrorState {
   paused: boolean;
   agentControlled: boolean;
   controlStatus: string;
+  pageOverlay?: boolean;
   backendMode?: string;
   activeLane: string;
   lanes: BrowserLane[];

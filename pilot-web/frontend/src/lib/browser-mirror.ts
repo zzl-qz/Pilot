@@ -432,6 +432,7 @@ export function browserStateUpdate(
       title: ''
     };
     if (current?.backendMode) reset.backendMode = '';
+    if (current?.pageOverlay) reset.pageOverlay = false;
     if (current?.tabs?.length) reset.tabs = [];
     if (current?.activeTabId) reset.activeTabId = '';
     return reset;
@@ -440,9 +441,10 @@ export function browserStateUpdate(
     return {};
   }
   const data = payload as Record<string, unknown>;
-  const modePatch: Partial<MirrorState> = typeof data.backendMode === 'string' && data.backendMode
-    ? { backendMode: data.backendMode }
-    : {};
+  const modePatch: Partial<MirrorState> = {
+    ...(typeof data.backendMode === 'string' && data.backendMode ? { backendMode: data.backendMode } : {}),
+    ...(typeof data.pageOverlay === 'boolean' ? { pageOverlay: data.pageOverlay } : {})
+  };
   if (kind === 'action') {
     return { ...modePatch, lastAction: data as unknown as BrowserActionEvent };
   }
@@ -461,7 +463,9 @@ export function browserStateUpdate(
     };
   }
   if (kind === 'control-stopped') {
-    return { ...modePatch, agentControlled: false, controlStatus: '', paused: true };
+    const stopped: Partial<MirrorState> = { ...modePatch, agentControlled: false, controlStatus: '', paused: true };
+    if (current?.pageOverlay) stopped.pageOverlay = false;
+    return stopped;
   }
   if (kind === 'evidence') {
     return {

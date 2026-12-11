@@ -7,7 +7,15 @@ import { ActionButton } from '../../ui/ActionButton.js';
 import { StatusPill } from '../../ui/StatusPill.js';
 import { ACTION_TEXT } from './shared.js';
 
-export function AgentControlBar() {
+export function AgentControlBar({
+  floating = false,
+  avoidBottom = false,
+  nudged = false
+}: {
+  floating?: boolean;
+  avoidBottom?: boolean;
+  nudged?: boolean;
+} = {}) {
   const sessionId = useStore((state) => state.sessionId);
   const mirror = useStore((state) => state.ui.mirror);
   const [toggling, setToggling] = useState(false);
@@ -21,7 +29,7 @@ export function AgentControlBar() {
   const lastAction = mirror.lastAction;
   const rawActionKind = lastAction?.action || lastAction?.kind || '';
   const actionLabel = rawActionKind ? ACTION_TEXT[rawActionKind] || rawActionKind : '';
-  const actionSummary = lastAction?.summary || lastAction?.status || '';
+  const actionSummary = (lastAction?.summary || lastAction?.status || '').trim();
   const activeLane = mirror.activeLane || sessionId || '';
 
   async function togglePause() {
@@ -62,20 +70,32 @@ export function AgentControlBar() {
     }
   }
 
-  const summaryDetail = mirror.controlStatus
-    || (lastAction ? [actionLabel, actionSummary].filter(Boolean).join(' · ') : '');
+  const cleanControlStatus = (mirror.controlStatus || '').trim();
+  const fallbackActionDetail = actionSummary && actionLabel && actionSummary.startsWith(actionLabel)
+    ? actionSummary
+    : [actionLabel, actionSummary].filter(Boolean).join(' · ');
+  const summaryDetail = cleanControlStatus || (lastAction ? fallbackActionDetail : '');
   const childLaneCount = lanes.filter((lane) => Boolean(lane.agentId)).length;
   let barTone = 'is-lanes';
   if (mirror.paused) barTone = 'is-paused';
   else if (mirror.agentControlled) barTone = 'is-controlled';
   let statusTitle = childLaneCount > 1 ? `并行子代理 (${childLaneCount})` : `执行泳道 (${lanes.length})`;
-  if (mirror.paused) statusTitle = '已接管（暂停自动化）';
+  if (mirror.paused) statusTitle = floating ? '已接管 · 可直接操作页面' : '已接管（暂停自动化）';
   else if (mirror.agentControlled) {
-    statusTitle = childLaneCount > 1 ? `并行子代理控制中 (${childLaneCount})` : '智能体控制中';
+    if (floating) statusTitle = childLaneCount > 1 ? `Pilot 并行控制 (${childLaneCount})` : 'Pilot 正在控制';
+    else statusTitle = childLaneCount > 1 ? `并行子代理控制中 (${childLaneCount})` : '智能体控制中';
   }
 
+  const barClasses = [
+    'browser-agent-bar',
+    barTone,
+    floating ? 'is-floating' : '',
+    floating && avoidBottom ? 'is-top' : '',
+    floating && nudged ? 'is-nudged' : ''
+  ].filter(Boolean).join(' ');
+
   return (
-    <div className={`browser-agent-bar ${barTone}`} role="status">
+    <div className={barClasses} role="status">
       <div className="browser-agent-status">
         <span
           className={`browser-control-dot${mirror.agentControlled && !mirror.paused ? ' is-pulsing' : ''}`}
@@ -84,7 +104,7 @@ export function AgentControlBar() {
         <span className="browser-agent-title">
           {statusTitle}
         </span>
-        {summaryDetail && (
+        {summaryDetail && mirror.agentControlled && !mirror.paused && (
           <span className="browser-action-badge" title={summaryDetail}>
             {`· ${summaryDetail}`}
           </span>
@@ -114,15 +134,26 @@ export function AgentControlBar() {
       )}
       <div className="browser-agent-actions">
         {mirror.agentControlled && (
-          <ActionButton
-            variant="danger"
-            size="xs"
-            className="browser-stop-btn"
-            disabled={!sessionId || stopping}
-            onClick={stopControl}
-          >
-            {stopping ? '正在停止…' : '停止控制'}
-          </ActionButton>
+          <>
+            <ActionButton
+              variant="secondary"
+              size="xs"
+              className="browser-ctrl-btn browser-takeover-btn"
+              disabled={!sessionId || toggling}
+              onClick={togglePause}
+            >
+              {toggling ? '接管中…' : '接管'}
+            </ActionButton>
+            <ActionButton
+              variant="danger"
+              size="xs"
+              className="browser-stop-btn"
+              disabled={!sessionId || stopping}
+              onClick={stopControl}
+            >
+              {stopping ? '正在停止…' : '停止控制'}
+            </ActionButton>
+          </>
         )}
         {(mirror.paused || !mirror.agentControlled) && (
           <ActionButton

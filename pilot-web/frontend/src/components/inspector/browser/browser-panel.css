@@ -469,53 +469,167 @@
   animation: pulse 1.4s ease-in-out infinite;
 }
 
-/* Antigravity 对齐：智能体矢量光标、点击波纹与伴随动作徽标 */
+/* Antigravity 对齐：环境呼吸光晕边框、60fps 弹簧矢量光标、双环点击波纹、四象限防裁切徽标与悬浮磨砂接管胶囊 */
 @keyframes pilot-agent-ripple {
   0% {
-    transform: translate(-50%, -50%) scale(0.35);
+    transform: translate(-50%, -50%) scale(0.32);
     opacity: 0.92;
   }
   100% {
-    transform: translate(-50%, -50%) scale(2.3);
+    transform: translate(-50%, -50%) scale(2.45);
     opacity: 0;
   }
 }
 
-#panel-browser .browser-agent-ripple {
-  position: absolute;
-  width: 26px;
-  height: 26px;
-  border-radius: var(--radius-full);
-  border: 2px solid var(--accent-primary);
-  background: var(--accent-surface);
-  pointer-events: none;
-  animation: pilot-agent-ripple 440ms ease-out forwards;
+@keyframes pilot-agent-ripple-inner {
+  0% {
+    transform: translate(-50%, -50%) scale(0.2);
+    opacity: 0.8;
+  }
+  100% {
+    transform: translate(-50%, -50%) scale(1.55);
+    opacity: 0;
+  }
 }
 
-#panel-browser .browser-agent-cursor {
+@keyframes pilot-cursor-press {
+  0% {
+    transform: scale(1);
+  }
+  38% {
+    transform: scale(0.84);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes pilot-agent-aura {
+  0%, 100% {
+    box-shadow:
+      0 0 0 1.5px color-mix(in srgb, var(--accent-primary) 72%, transparent),
+      0 0 18px color-mix(in srgb, var(--accent-primary) 20%, transparent);
+  }
+  50% {
+    box-shadow:
+      0 0 0 2px color-mix(in srgb, var(--accent-primary) 92%, transparent),
+      0 0 28px color-mix(in srgb, var(--accent-primary) 34%, transparent);
+  }
+}
+
+@keyframes pilot-agent-inset-glow {
+  0%, 100% {
+    box-shadow:
+      inset 0 0 0 1.5px color-mix(in srgb, var(--accent-primary) 62%, transparent),
+      inset 0 0 22px color-mix(in srgb, var(--accent-primary) 16%, transparent);
+  }
+  50% {
+    box-shadow:
+      inset 0 0 0 2px color-mix(in srgb, var(--accent-primary) 86%, transparent),
+      inset 0 0 36px color-mix(in srgb, var(--accent-primary) 28%, transparent);
+  }
+}
+
+@keyframes pilot-capsule-nudge {
+  0%, 100% {
+    transform: translateX(-50%) scale(1);
+  }
+  35% {
+    transform: translateX(-50%) scale(1.035);
+  }
+}
+
+#panel-browser .browser-target-box,
+.browser-replay-modal .browser-target-box {
+  position: absolute;
+  border: 1.5px solid color-mix(in srgb, var(--accent-primary) 90%, transparent);
+  background: color-mix(in srgb, var(--accent-primary) 11%, transparent);
+  border-radius: var(--radius-sm);
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--accent-primary) 16%, transparent),
+    0 0 14px color-mix(in srgb, var(--accent-primary) 20%, transparent);
+  pointer-events: none;
+  z-index: 2;
+  transition:
+    left 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    top 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+#panel-browser .browser-agent-ripple,
+.browser-replay-modal .browser-agent-ripple {
+  position: absolute;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-full);
+  border: 2px solid var(--accent-primary);
+  background: color-mix(in srgb, var(--accent-primary) 18%, transparent);
+  pointer-events: none;
+  z-index: 3;
+  animation: pilot-agent-ripple 460ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+#panel-browser .browser-agent-ripple-inner,
+.browser-replay-modal .browser-agent-ripple-inner {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  border-radius: var(--radius-full);
+  border: 1.5px solid color-mix(in srgb, var(--accent-primary) 78%, var(--ink-inverse));
+  pointer-events: none;
+  z-index: 3;
+  animation: pilot-agent-ripple-inner 360ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+#panel-browser .browser-agent-cursor,
+.browser-replay-modal .browser-agent-cursor {
   position: absolute;
   pointer-events: none;
   transform: translate(-3px, -2px);
   transition:
-    left 140ms cubic-bezier(0.22, 1, 0.36, 1),
-    top 140ms cubic-bezier(0.22, 1, 0.36, 1);
+    left 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    top 220ms cubic-bezier(0.22, 1, 0.36, 1);
   z-index: 4;
 }
 
-#panel-browser .browser-agent-cursor-svg {
-  display: block;
-  filter: drop-shadow(0 2px 5px color-mix(in srgb, var(--ink-primary) 28%, transparent));
+#panel-browser .browser-agent-cursor-halo,
+.browser-replay-modal .browser-agent-cursor-halo {
+  position: absolute;
+  left: 3px;
+  top: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: var(--radius-full);
+  transform: translate(-50%, -50%);
+  background: color-mix(in srgb, var(--accent-primary) 26%, transparent);
+  filter: blur(3px);
+  pointer-events: none;
 }
 
-#panel-browser .browser-agent-cursor-label {
+#panel-browser .browser-agent-cursor-svg,
+.browser-replay-modal .browser-agent-cursor-svg {
+  position: relative;
+  display: block;
+  transform-origin: 4px 3px;
+  filter: drop-shadow(0 3px 7px color-mix(in srgb, var(--ink-primary) 30%, transparent));
+}
+
+#panel-browser .browser-agent-cursor.is-clicking .browser-agent-cursor-svg,
+.browser-replay-modal .browser-agent-cursor.is-clicking .browser-agent-cursor-svg {
+  animation: pilot-cursor-press 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+#panel-browser .browser-agent-cursor-label,
+.browser-replay-modal .browser-agent-cursor-label {
   position: absolute;
-  left: 16px;
-  top: 15px;
-  max-width: 180px;
-  padding: 2px 8px;
-  border: 1px solid var(--accent-border);
+  left: 17px;
+  top: 16px;
+  max-width: 196px;
+  padding: 3px 9px;
+  border: 1px solid color-mix(in srgb, var(--accent-primary) 42%, var(--border-default));
   border-radius: var(--radius-pill);
-  background: var(--surface-popover);
+  background: color-mix(in srgb, var(--surface-popover) 96%, var(--surface-canvas));
   color: var(--ink-primary);
   box-shadow: var(--shadow-pop);
   font-size: var(--text-xs);
@@ -526,19 +640,136 @@
   text-overflow: ellipsis;
 }
 
+#panel-browser .browser-agent-cursor-label.is-left,
+.browser-replay-modal .browser-agent-cursor-label.is-left {
+  left: auto;
+  right: 12px;
+}
+
+#panel-browser .browser-agent-cursor-label.is-top,
+.browser-replay-modal .browser-agent-cursor-label.is-top {
+  top: auto;
+  bottom: 18px;
+}
+
+/* Antigravity 单一环境呼吸流光边框（替代旧的三重硬蓝线） */
 #panel-browser .mirror-stage.is-agent-controlled .mirror-stage-canvas {
+  border-color: color-mix(in srgb, var(--accent-primary) 80%, transparent);
+  animation: pilot-agent-aura 2.8s ease-in-out infinite;
+}
+
+#panel-browser .mirror-stage.is-agent-controlled .mirror-stage-canvas::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 5;
+  animation: pilot-agent-inset-glow 2.8s ease-in-out infinite;
+}
+
+/* Antigravity 悬浮磨砂控制胶囊（直接浮于实时画面底/顶部，不挤压垂直高度、智能避让操作目标） */
+#panel-browser .browser-agent-bar.is-floating {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  top: auto;
+  transform: translateX(-50%);
+  z-index: 6;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  min-height: 34px;
+  padding: 5px 7px 5px 12px;
+  flex-wrap: nowrap;
+  gap: var(--space-2);
+  border: 1px solid color-mix(in srgb, var(--accent-primary) 42%, var(--border-default));
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--surface-popover) 96%, var(--surface-canvas));
+  box-shadow: var(--shadow-pop);
+  transition:
+    top 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    bottom 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color var(--motion-fast) var(--ease-standard),
+    background-color var(--motion-fast) var(--ease-standard);
+}
+
+#panel-browser .browser-agent-bar.is-floating.is-top {
+  top: 14px;
+  bottom: auto;
+}
+
+#panel-browser .browser-agent-bar.is-floating.is-paused {
+  border-color: color-mix(in srgb, var(--status-warn-ink) 42%, var(--border-default));
+  background: color-mix(in srgb, var(--surface-popover) 88%, var(--status-warn-bg));
+}
+
+#panel-browser .browser-agent-bar.is-floating.is-lanes {
+  border-color: var(--border-default);
+  background: color-mix(in srgb, var(--surface-popover) 94%, var(--surface-canvas));
+}
+
+#panel-browser .browser-agent-bar.is-lanes .browser-control-dot {
+  background: var(--ink-tertiary);
+}
+
+#panel-browser .browser-agent-bar.is-floating.is-nudged {
   border-color: var(--accent-primary);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-primary) 24%, transparent);
+  animation: pilot-capsule-nudge 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+#panel-browser .browser-agent-bar.is-floating .browser-agent-status {
+  flex: 0 1 auto;
+  min-width: 0;
+  gap: 6px;
+}
+
+#panel-browser .browser-agent-bar.is-floating .browser-agent-title {
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+
+#panel-browser .browser-agent-bar.is-floating .browser-action-badge {
+  max-width: 190px;
+}
+
+#panel-browser .browser-agent-bar.is-floating .browser-lanes {
+  flex-wrap: nowrap;
+  flex: none;
+  padding-left: var(--space-1);
+  border-left: 1px solid var(--border-subtle);
+}
+
+#panel-browser .browser-agent-bar.is-floating .browser-agent-actions {
+  flex-wrap: nowrap;
+  flex: none;
+  gap: 5px;
+}
+
+#panel-browser .browser-agent-bar.is-floating .browser-takeover-btn.pilot-btn {
+  border-radius: var(--radius-pill);
+  padding-inline: 9px;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  #panel-browser .browser-agent-ripple {
+  #panel-browser .browser-agent-ripple,
+  #panel-browser .browser-agent-ripple-inner,
+  .browser-replay-modal .browser-agent-ripple,
+  .browser-replay-modal .browser-agent-ripple-inner {
     animation: none;
     opacity: 0.45;
   }
-  #panel-browser .browser-agent-cursor {
+  #panel-browser .browser-agent-cursor,
+  #panel-browser .browser-target-box,
+  #panel-browser .browser-agent-bar.is-floating,
+  .browser-replay-modal .browser-agent-cursor,
+  .browser-replay-modal .browser-target-box {
     transition: none;
   }
+  #panel-browser .browser-agent-cursor.is-clicking .browser-agent-cursor-svg,
+  .browser-replay-modal .browser-agent-cursor.is-clicking .browser-agent-cursor-svg,
+  #panel-browser .mirror-stage.is-agent-controlled .mirror-stage-canvas,
+  #panel-browser .mirror-stage.is-agent-controlled .mirror-stage-canvas::after,
+  #panel-browser .browser-agent-bar.is-floating.is-nudged,
   #panel-browser .browser-desktop-mode-dot {
     animation: none;
   }

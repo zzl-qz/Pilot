@@ -2808,7 +2808,7 @@ html[data-theme] #panel-browser .browser-handoff-note {
 }
 
 #panel-browser .mirror-stage.is-agent-controlled {
-  box-shadow: inset 0 0 0 2px var(--accent-primary);
+  box-shadow: none;
 }
 
 #panel-browser .mirror-stage-viewport {
@@ -2819,7 +2819,7 @@ html[data-theme] #panel-browser .browser-handoff-note {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: var(--space-2);
+  padding: 6px;
 }
 
 #panel-browser .mirror-stage-canvas {
@@ -2829,8 +2829,11 @@ html[data-theme] #panel-browser .browser-handoff-note {
   max-height: 100%;
   background: var(--surface-canvas);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   overflow: hidden;
+  transition:
+    border-color var(--motion-normal) var(--ease-standard),
+    box-shadow var(--motion-normal) var(--ease-standard);
 }
 
 #panel-browser .mirror-frame {
@@ -2847,7 +2850,7 @@ html[data-theme] #panel-browser .browser-handoff-note {
 }
 
 #panel-browser .mirror-stage.is-agent-controlled .mirror-frame {
-  cursor: not-allowed;
+  cursor: default;
 }
 
 #panel-browser .mirror-empty {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   BrowserEvidenceItem,
   BrowserRecordingAction,
@@ -61,33 +61,74 @@ export function RecordingReplayModal({
     return () => { alive = false; };
   }, [sessionId, item.id]);
 
-  const frames = replay?.frames || [];
+  // 跳过开场约 0s 的 about:blank 空白过渡帧，确保录像打开首屏即为真实页面画面。
+  const frames = useMemo(() => {
+    const raw = replay?.frames || [];
+    const firstReal = raw.findIndex((frame) => frame && frame.url && frame.url !== 'about:blank');
+    return firstReal > 0 ? raw.slice(firstReal) : raw;
+  }, [replay?.frames]);
   const actions = replay?.actions || [];
   const safeIdx = frames.length ? Math.min(frameIdx, frames.length - 1) : 0;
   const curFrame = frames[safeIdx] || null;
+  const startOffsetMs = frames[0]?.offsetMs ?? 0;
+  const totalDurationMs = Math.max(
+    replay?.durationMs ?? 0,
+    frames.length ? frames[frames.length - 1].offsetMs : 0
+  );
 
+  // 基于 requestAnimationFrame 的真实时间轴推进：按真实帧时间戳对齐，避免老式 120ms 阶梯卡顿。
   useEffect(() => {
-    if (!playing || frames.length <= 1) return;
+    if (!playing || frames.length <= 1) return undefined;
     if (safeIdx >= frames.length - 1) {
       setPlaying(false);
-      return;
+      return undefined;
     }
-    const cur = frames[safeIdx];
-    const next = frames[safeIdx + 1];
-    const delta = cur && next ? Math.max(0, next.offsetMs - cur.offsetMs) : 450;
-    const waitMs = Math.max(120, Math.min(2000, Math.round((delta || 450) / speed)));
-    const timer = window.setTimeout(() => {
-      setFrameIdx((prev) => Math.min(frames.length - 1, prev + 1));
-    }, waitMs);
-    return () => { window.clearTimeout(timer); };
-  }, [playing, safeIdx, speed, frames]);
+    let rafId = 0;
+    let lastNow = performance.now();
+    let virtualMs = frames[safeIdx]?.offsetMs ?? 0;
+    let cursorIdx = safeIdx;
+    const endMs = frames[frames.length - 1]?.offsetMs ?? virtualMs;
+
+    const tick = (now: number) => {
+      const elapsed = Math.min(120, Math.max(0, now - lastNow));
+      lastNow = now;
+      virtualMs += elapsed * speed;
+
+      // 若两帧之间空闲超过 1.6s，压缩等待上限使回放紧凑流畅。
+      const nextFrame = frames[cursorIdx + 1];
+      if (nextFrame) {
+        const curOffset = frames[cursorIdx]?.offsetMs ?? 0;
+        const maxGap = 1600;
+        if (nextFrame.offsetMs - curOffset > maxGap && virtualMs > curOffset + maxGap) {
+          virtualMs = nextFrame.offsetMs;
+        }
+      }
+
+      let nextIdx = cursorIdx;
+      while (nextIdx + 1 < frames.length && frames[nextIdx + 1].offsetMs <= virtualMs) {
+        nextIdx += 1;
+      }
+      if (nextIdx !== cursorIdx) {
+        cursorIdx = nextIdx;
+        setFrameIdx(nextIdx);
+      }
+      if (cursorIdx >= frames.length - 1 || virtualMs >= endMs) {
+        setFrameIdx(frames.length - 1);
+        setPlaying(false);
+        return;
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => { cancelAnimationFrame(rafId); };
+  }, [playing, speed, frames]);
 
   let activeAction: BrowserRecordingAction | null = null;
   if (curFrame && actions.length) {
     for (const action of actions) {
-      if (action.offsetMs <= curFrame.offsetMs + 120) activeAction = action;
+      if (action.offsetMs <= curFrame.offsetMs + 140) activeAction = action;
     }
-    if (!activeAction) activeAction = actions[0] || null;
   }
 
   const stageW = curFrame?.w || replay?.viewport?.width || 1280;
@@ -148,11 +189,28 @@ export function RecordingReplayModal({
         aria-modal="true"
         aria-label="浏览器操作过程回放"
         onKeyDown={(event) => {
-          if (event.key !== 'Escape') return;
-          event.stopPropagation();
           if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-          event.preventDefault();
-          onClose();
+          if (event.key === 'Escape') {
+            event.stopPropagation();
+            event.preventDefault();
+            onClose();
+            return;
+          }
+          const target = event.target as HTMLElement | null;
+          if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+          if (event.key === ' ' && frames.length > 1) {
+            event.preventDefault();
+            if (safeIdx >= frames.length - 1) setFrameIdx(0);
+            setPlaying((prev) => !prev);
+          } else if (event.key === 'ArrowLeft' && frames.length > 1) {
+            event.preventDefault();
+            setPlaying(false);
+            setFrameIdx((prev) => Math.max(0, prev - 1));
+          } else if (event.key === 'ArrowRight' && frames.length > 1) {
+            event.preventDefault();
+            setPlaying(false);
+            setFrameIdx((prev) => Math.min(frames.length - 1, prev + 1));
+          }
         }}
       >
         <div className="browser-evidence-modal-head">
@@ -160,7 +218,7 @@ export function RecordingReplayModal({
             操作过程录像回放
             {replay && curFrame && (
               <span className="mono tabular-nums">
-                {` · ${(curFrame.offsetMs / 1000).toFixed(1)}s / ${(replay.durationMs / 1000).toFixed(1)}s`}
+                {` · ${(Math.max(0, curFrame.offsetMs - startOffsetMs) / 1000).toFixed(1)}s / ${(Math.max(0, totalDurationMs - startOffsetMs) / 1000).toFixed(1)}s`}
               </span>
             )}
             {dragBox && (
@@ -238,14 +296,19 @@ export function RecordingReplayModal({
                   onDragStart={() => setPlaying(false)}
                   onDragBoxChange={setDragBox}
                 >
-                  <AgentTargetOverlay
-                    box={activeAction?.box}
-                    x={activeAction?.x}
-                    y={activeAction?.y}
-                    stageWidth={stageW}
-                    stageHeight={stageH}
-                    minBoxPct={0.8}
-                  />
+                  {activeAction && (
+                    <AgentTargetOverlay
+                      box={activeAction.box}
+                      x={activeAction.x}
+                      y={activeAction.y}
+                      stageWidth={stageW}
+                      stageHeight={stageH}
+                      minBoxPct={0.8}
+                      actionKind={activeAction.kind}
+                      actionLabel={activeAction.status}
+                      actionTs={activeAction.ts}
+                    />
+                  )}
                 </EvidenceCanvas>
               </div>
               <aside className="browser-replay-timeline" aria-label="操作步骤时间轴">
@@ -253,7 +316,7 @@ export function RecordingReplayModal({
                 {actions.map((action, idx) => {
                   const actionLabel = ACTION_TEXT[action.kind] || action.kind;
                   const statusLabel = formatBrowserStatusLabel(action.status);
-                  const timeText = `${(action.offsetMs / 1000).toFixed(1)}s`;
+                  const timeText = `${(Math.max(0, action.offsetMs - startOffsetMs) / 1000).toFixed(1)}s`;
                   return (
                     <ActionButton
                       key={`${action.ts}-${idx}`}

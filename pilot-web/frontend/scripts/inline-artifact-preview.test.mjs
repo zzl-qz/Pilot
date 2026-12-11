@@ -480,6 +480,6 @@ test('视频走查回归：预览扩展名只解析文件名且过滤运行时�
   assert.doesNotMatch(diagPrompt, /完整日志:/);
   assert.match(diagPrompt, /\[error\] boom/);
   assert.match(browserSharedSrc, /!focused\s*&&\s*!value\s*&&\s*<kbd className="browser-address-kbd"/);
-  assert.match(webBrowserSrc, /frameSrc\s*&&\s*mirror\.url\s*!==\s*'about:blank'/);
+  assert.match(webBrowserSrc, /(?:frameSrc|hasFrame)\s*&&\s*mirror\.url\s*!==\s*'about:blank'/);
   assert.match(webBrowserSrc, /emulatedOffline\s*\?\s*'✓ 关闭离线模式'\s*:\s*'开启离线模式'/);
 });

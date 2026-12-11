@@ -843,3 +843,52 @@ test('桌面端用户正在查看真实网页时，后台并行浏览器子代�
   assert.match(dockSource, /session_domain/);
   assert.match(dockSource, /always_domain/);
 });
+
+test('Antigravity 对齐：四象限边缘防裁切徽标、双环波纹、防重影 pageOverlay 与零重渲染视频流', () => {
+  // 1. 右下角目标自动向左上方翻转徽标，避免被画布边缘裁切；点击动作触发双环波纹与按压态
+  const cornerHtml = renderToStaticMarkup(
+    React.createElement(AgentTargetOverlay, {
+      box: { x: 1120, y: 700, width: 110, height: 36 },
+      x: 1175,
+      y: 718,
+      stageWidth: 1280,
+      stageHeight: 800,
+      actionKind: 'click',
+      actionLabel: '点击：提交任务',
+      actionTs: 999999
+    })
+  );
+  assert.match(cornerHtml, /browser-agent-cursor-label is-left is-top/);
+  assert.match(cornerHtml, /browser-agent-ripple-inner/);
+  assert.match(cornerHtml, /browser-agent-cursor is-clicking/);
+  assert.match(cornerHtml, /browser-agent-cursor-halo/);
+
+  // 2. browserStateUpdate 正确同步 pageOverlay，并在 control-stopped / closed 时清零
+  const overlayOff = browserStateUpdate('control-state', {
+    agentControlled: true,
+    controlStatus: '点击：提交任务',
+    pageOverlay: false
+  });
+  assert.equal(overlayOff.pageOverlay, false);
+  const overlayOn = browserStateUpdate('action', {
+    kind: 'click',
+    x: 100,
+    y: 200,
+    pageOverlay: true
+  });
+  assert.equal(overlayOn.pageOverlay, true);
+  assert.equal(browserStateUpdate('control-stopped', {}, { pageOverlay: true }).pageOverlay, false);
+  assert.equal(browserStateUpdate('closed', null, { pageOverlay: true }).pageOverlay, false);
+
+  // 3. 零重渲染视频舞台 + 悬浮避让控制胶囊 + 平滑 rAF 录像回放
+  const webSrc = readRel('src/components/inspector/browser/WebBrowserPanel.tsx');
+  const controlSrc = readRel('src/components/inspector/browser/AgentControlBar.tsx');
+  const replaySrc = readRel('src/components/inspector/browser/RecordingReplayModal.tsx');
+  assert.match(webSrc, /imgRef\.current\.src\s*=\s*nextSrc/);
+  assert.doesNotMatch(webSrc, /setFrameSrc\(/);
+  assert.match(webSrc, /!hasPageOverlay/);
+  assert.match(webSrc, /<AgentControlBar floating avoidBottom=\{targetNearBottom\}/);
+  assert.match(controlSrc, /browser-takeover-btn/);
+  assert.match(replaySrc, /requestAnimationFrame\(tick\)/);
+  assert.match(replaySrc, /frame\.url !== 'about:blank'/);
+});

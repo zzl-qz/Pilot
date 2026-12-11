@@ -516,10 +516,19 @@ export function AgentTargetOverlay(props: {
   const { box, x, y, stageWidth, stageHeight, minBoxPct = 0, actionKind, actionLabel, actionTs } = props;
   if (stageWidth <= 0 || stageHeight <= 0) return null;
   const hasPointer = typeof x === 'number' && typeof y === 'number';
-  const leftPct = hasPointer ? `${(x / stageWidth) * 100}%` : '0%';
-  const topPct = hasPointer ? `${(y / stageHeight) * 100}%` : '0%';
+  const relX = hasPointer ? Math.max(0, Math.min(1, x / stageWidth)) : 0;
+  const relY = hasPointer ? Math.max(0, Math.min(1, y / stageHeight)) : 0;
+  const leftPct = `${relX * 100}%`;
+  const topPct = `${relY * 100}%`;
+  const flipLeft = hasPointer && relX > 0.64;
+  const flipTop = hasPointer && relY > 0.80;
   const showRipple = hasPointer && Boolean(actionKind && PULSE_ACTION_KINDS.has(actionKind));
   const pillText = (actionLabel || (actionKind ? ACTION_TEXT[actionKind] || actionKind : '')).trim();
+  const labelClasses = [
+    'browser-agent-cursor-label',
+    flipLeft ? 'is-left' : '',
+    flipTop ? 'is-top' : ''
+  ].filter(Boolean).join(' ');
   return (
     <>
       {box && (
@@ -534,30 +543,46 @@ export function AgentTargetOverlay(props: {
         />
       )}
       {showRipple && (
-        <div
-          key={`ripple-${actionTs ?? 0}`}
-          className="browser-agent-ripple"
-          style={{ left: leftPct, top: topPct }}
-          aria-hidden="true"
-        />
+        <>
+          <div
+            key={`ripple-outer-${actionTs ?? 0}`}
+            className="browser-agent-ripple"
+            style={{ left: leftPct, top: topPct }}
+            aria-hidden="true"
+          />
+          <div
+            key={`ripple-inner-${actionTs ?? 0}`}
+            className="browser-agent-ripple-inner"
+            style={{ left: leftPct, top: topPct }}
+            aria-hidden="true"
+          />
+        </>
       )}
       {hasPointer && (
         <div
-          className="browser-agent-cursor"
+          className={`browser-agent-cursor${showRipple ? ' is-clicking' : ''}`}
           style={{ left: leftPct, top: topPct }}
           aria-hidden="true"
         >
-          <svg className="browser-agent-cursor-svg" width="22" height="22" viewBox="0 0 24 24" fill="none">
+          <span className="browser-agent-cursor-halo" />
+          <svg
+            key={showRipple ? `cursor-press-${actionTs ?? 0}` : 'cursor-idle'}
+            className="browser-agent-cursor-svg"
+            width="23"
+            height="23"
+            viewBox="0 0 24 24"
+            fill="none"
+          >
             <path
               d="M4.5 3.2L19.2 10.6L12.3 12.7L9.7 19.6L4.5 3.2Z"
               fill="var(--accent-primary)"
               stroke="var(--ink-inverse)"
-              strokeWidth="1.8"
+              strokeWidth="1.85"
               strokeLinejoin="round"
             />
           </svg>
           {pillText && (
-            <span className="browser-agent-cursor-label">{pillText}</span>
+            <span className={labelClasses}>{pillText}</span>
           )}
         </div>
       )}
