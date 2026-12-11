@@ -35,14 +35,15 @@ import com.pilot.core.workspace.PathValidator;
 final class WorkspaceSymbolCache {
     private static final Logger LOGGER = LoggerFactory.getLogger(WorkspaceSymbolCache.class);
     private static final int MAX_WORKSPACES = 16;
-    private static final int MAX_WORKSPACE_FILES = 10_000;
+    private static final int MAX_WORKSPACE_FILES = 30_000;
     private static final int MAX_WALK_DEPTH = 16;
     static final long MAX_SYMBOL_FILE_BYTES = 512L * 1024L;
 
+    private static final Set<String> ALLOWED_DOT_DIRS = Set.of(".github", ".mvn");
     private static final Set<String> SKIPPED_DIRS = Set.of(".git", ".gradle", ".idea", ".vscode", "node_modules",
         "target", "build", "dist", "out", ".next", ".nuxt", ".svelte-kit", ".turbo", ".cache", ".playwright-cli",
-        ".pilot", ".pilot-eval", ".pilot-maintenance", ".pilot-tmp", ".venv", "venv", "__pycache__", ".pytest_cache",
-        ".mypy_cache", ".ruff_cache", ".pnpm-store", ".yarn", "coverage", "logs");
+        ".pilot", ".pilot-eval", ".pilot-maintenance", ".pilot-tmp", ".tmp-check", ".venv", "venv", "__pycache__",
+        ".pytest_cache", ".mypy_cache", ".ruff_cache", ".pnpm-store", ".yarn", "coverage", "logs");
     private static final Set<String> SKIPPED_FILES = Set.of(".ds_store", "thumbs.db", "desktop.ini");
 
     private final MultiLanguageSymbolExtractor extractor;
@@ -138,7 +139,14 @@ final class WorkspaceSymbolCache {
     }
 
     static boolean isSkippedDirectoryName(String name) {
-        return name != null && SKIPPED_DIRS.contains(name.toLowerCase(Locale.ROOT));
+        if (name == null || name.isEmpty()) {
+            return false;
+        }
+        String lower = name.toLowerCase(Locale.ROOT);
+        if (SKIPPED_DIRS.contains(lower)) {
+            return true;
+        }
+        return lower.startsWith(".") && !ALLOWED_DOT_DIRS.contains(lower);
     }
 
     private void walkWorkspace(PathValidator validator, WorkspaceEntry workspace, boolean includeSymbols,

@@ -292,6 +292,33 @@ class IdeIntelligenceServiceTest {
     }
 
     @Test
+    void skipsArbitraryHiddenCacheDirsAndDoesNotTreatThrowNewAsJavaMethod() throws Exception {
+        Path hidden = Files.createDirectories(workspace.resolve(".tmp-check/nested"));
+        Files.writeString(hidden.resolve("Noise.java"), "public class Noise {}");
+        Path real = Files.createDirectories(workspace.resolve("src"));
+        Files.writeString(real.resolve("Guard.java"), """
+            public class Guard {
+                public void check(boolean ok) {
+                    if (!ok) {
+                        throw new IllegalStateException("boom");
+                    }
+                    return;
+                }
+            }
+            """);
+
+        try (IdeIntelligenceService service = new IdeIntelligenceService(noLspBridge(), LocalCodeChecker::installed)) {
+            var se = service.searchEverywhere(workspace, "Noise", "all", 10);
+            assertTrue(se.items().isEmpty(), ".tmp-check 等隐藏临时目录不应进入工作区符号索引");
+
+            var outline = service.outline(workspace, "src/Guard.java");
+            assertTrue(outline.symbols().stream().anyMatch(s -> "check".equals(s.name())));
+            assertTrue(outline.symbols().stream().noneMatch(s -> "IllegalStateException".equals(s.name())),
+                "throw new IllegalStateException(...) 不应被误判为 Java 方法大纲");
+        }
+    }
+
+    @Test
     void definitionAndReferencesPreferLspAndGracefullyFallbackToIndexEngine() throws Exception {
         Path srcDir = Files.createDirectories(workspace.resolve("src"));
         Path defFile = srcDir.resolve("BillingService.java");

@@ -97,7 +97,9 @@ public class RunConfigurationDetector {
         detectPython(root, windows, configs);
         detectGoAndRust(root, configs);
         suggestFullstackCompound(configs);
-        return List.copyOf(configs.values());
+        List<RunConfiguration> ordered = new ArrayList<>(configs.values());
+        ordered.sort(Comparator.comparingInt(RunConfiguration::displayPriority));
+        return List.copyOf(ordered);
     }
 
     private boolean detectMaven(Path root, PathValidator validator, boolean windows, AtomicInteger scanBudget,

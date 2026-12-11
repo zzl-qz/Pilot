@@ -28,8 +28,9 @@ public final class DebugModels {
                 throw new IllegalArgumentException("必须指定调试运行时 runtime（java 或 node）");
             }
             return switch (raw.strip().toLowerCase(Locale.ROOT)) {
-                case "java", "jvm", "jdwp", "jdi" -> JAVA;
-                case "node", "nodejs", "js", "javascript", "ts", "typescript" -> NODE;
+                case "java", "jvm", "jdwp", "jdi", "java_jdi", "java-jdi" -> JAVA;
+                case "node", "nodejs", "js", "javascript", "ts", "typescript", "node_inspector", "node-inspector",
+                    "cdp", "v8" -> NODE;
                 default -> throw new IllegalArgumentException("不支持的调试运行时: " + raw);
             };
         }

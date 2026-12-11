@@ -84,6 +84,25 @@ public record RunConfiguration(String id, String name, String kind, String comma
         return !isCompound() && (!DEBUG_NONE.equals(debugKind) || !debugCommand.isBlank());
     }
 
+    /** 探测列表默认展示优先级：优先 Spring Boot 主入口与全栈联调，其次前端 dev 脚本、常规入口与构建测试命令。 */
+    public int displayPriority() {
+        return switch (kind) {
+            case KIND_SPRING_BOOT -> 0;
+            case KIND_COMPOUND -> 1;
+            case KIND_NPM -> isDevScriptId(id) ? 2 : 5;
+            case KIND_NODE, KIND_GO, KIND_RUST, KIND_PYTHON -> 3;
+            case KIND_JAVA_MAIN -> 4;
+            case KIND_MAVEN, KIND_GRADLE -> 5;
+            default -> 6;
+        };
+    }
+
+    private static boolean isDevScriptId(String configId) {
+        String lower = Copies.trimmed(configId).toLowerCase(Locale.ROOT);
+        return lower.endsWith(":dev") || lower.contains(":dev-") || lower.contains(":dev:") || lower.endsWith(":start")
+            || lower.contains(":start-");
+    }
+
     public RunConfiguration withAutoDetected(boolean flag) {
         return new RunConfiguration(id, name, kind, command, debugCommand, workdir, env, mainClass, modulePath,
             compoundIds, flag, sourceFile, debugKind, beforeLaunchCommand);

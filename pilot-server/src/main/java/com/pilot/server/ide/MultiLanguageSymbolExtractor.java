@@ -167,13 +167,26 @@ final class MultiLanguageSymbolExtractor {
             }
             Matcher abstractMethod = JAVA_ABSTRACT_METHOD.matcher(maskedLine);
             if (abstractMethod.find() && !CONTROL_KEYWORDS.contains(abstractMethod.group(1))
-                && !maskedLine.contains("=")) {
+                && !maskedLine.contains("=") && !maskedLine.contains("->") && !isJavaStatementLine(maskedLine)) {
                 symbols.add(new ExtractedSymbol(abstractMethod.group(1), "method", path, lineNo, lineNo,
                     clip(lines.get(i)), container));
             }
         }
         symbols.sort((a, b) -> Integer.compare(a.startLine(), b.startLine()));
         return List.copyOf(symbols);
+    }
+
+    private static final Set<String> JAVA_STATEMENT_KEYWORDS = Set.of("if", "else", "for", "while", "switch", "case",
+        "catch", "try", "finally", "return", "throw", "new", "super", "this", "assert", "yield");
+
+    private static boolean isJavaStatementLine(String maskedLine) {
+        String trimmed = maskedLine.stripLeading();
+        if (trimmed.contains(" new ") || trimmed.startsWith("new ")) {
+            return true;
+        }
+        int space = trimmed.indexOf(' ');
+        String firstWord = space > 0 ? trimmed.substring(0, space) : trimmed;
+        return JAVA_STATEMENT_KEYWORDS.contains(firstWord);
     }
 
     private List<ExtractedSymbol> extractTypeScriptAndJs(String path, List<String> lines) {

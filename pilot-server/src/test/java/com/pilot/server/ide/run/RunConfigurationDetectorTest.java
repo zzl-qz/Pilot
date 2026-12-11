@@ -225,16 +225,19 @@ class RunConfigurationDetectorTest {
         if (!Files.isRegularFile(pilotRoot.resolve("pom.xml"))) {
             return;
         }
-        Map<String, RunConfiguration> configs = byId(detector.detect(pilotRoot));
+        List<RunConfiguration> ordered = detector.detect(pilotRoot);
+        Map<String, RunConfiguration> configs = byId(ordered);
         RunConfiguration server = configs.get("auto:spring_boot:pilot-server:com.pilot.server.pilotserverapplication");
         assertNotNull(server, "应在真实 Pilot 仓库探测到 PilotServerApplication");
         assertEquals("Spring Boot: PilotServerApplication", server.name());
+        assertEquals(server.id(), ordered.get(0).id(), "Spring Boot 主入口应排在默认运行配置首位");
         assertTrue(configs.containsKey("auto:npm:pilot-web-frontend:dev-ui"), "应探测到 pilot-web/frontend 的 dev:ui 脚本");
         RunConfiguration feBuild = configs.get("auto:npm:pilot-web-frontend:build");
         assertNotNull(feBuild, "应探测到 pilot-web/frontend 的 build 脚本");
         assertEquals(RunConfiguration.DEBUG_NODE_INSPECTOR, feBuild.debugKind());
         RunConfiguration fullstack = configs.get("auto:compound:fullstack");
         assertNotNull(fullstack, "应自动生成全栈联调复合配置");
+        assertEquals(fullstack.id(), ordered.get(1).id(), "全栈联调复合配置应排在次位");
         assertEquals(List.of(server.id(), "auto:npm:pilot-web-frontend:dev-ui"), fullstack.compoundIds());
     }
 
