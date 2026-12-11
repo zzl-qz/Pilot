@@ -65,7 +65,7 @@ public class IdeCompletionService {
     };
 
     public record CompletionRequest(String workspace, String path, String language, String prefix, String suffix,
-        Integer cursorLine, Integer cursorColumn, Integer maxLines) {
+        Integer cursorLine, Integer cursorColumn, Integer maxLines, String model) {
     }
 
     public record CompletionResponse(String completion, String model, boolean cached, long latencyMs, String status) {
@@ -102,7 +102,8 @@ public class IdeCompletionService {
         if (rawPrefix.isBlank() && rawSuffix.isBlank()) {
             return new CompletionResponse("", "", false, elapsedMs(startNanos), STATUS_EMPTY);
         }
-        ResolvedClient resolved = resolveClient(modelSettings == null ? null : modelSettings.snapshot());
+        ResolvedClient resolved =
+            resolveClient(modelSettings == null ? null : modelSettings.snapshot(), request.model());
         if (resolved == null) {
             return new CompletionResponse("", "", false, elapsedMs(startNanos), STATUS_UNCONFIGURED);
         }
@@ -154,12 +155,23 @@ public class IdeCompletionService {
         return text.isBlank() ? "" : text;
     }
 
-    private ResolvedClient resolveClient(ModelSettings.Snapshot snapshot) {
+    private ResolvedClient resolveClient(ModelSettings.Snapshot snapshot, String requestedModel) {
         if (modelClient == null || (snapshot != null && !isConfigured(snapshot))) {
             return null;
         }
-        String preferred = snapshot == null ? "" : snapshot.effectiveExecutionModel();
         String mainModel = snapshot == null ? "" : Copies.trimmed(snapshot.model());
+        String override = sanitizeMeta(requestedModel);
+        String preferred = override;
+        if (preferred.isEmpty() && snapshot != null) {
+            String execModel = snapshot.effectiveExecutionModel();
+            if (!execModel.isBlank() && !execModel.equals(mainModel)) {
+                preferred = execModel;
+            } else if (!snapshot.childModel().isBlank()) {
+                preferred = snapshot.childModel();
+            } else {
+                preferred = execModel;
+            }
+        }
         ModelClient target;
         if (modelClient instanceof ModelClientProvider provider) {
             target = !preferred.isBlank() && !preferred.equals(mainModel) ? provider.forRunModel(preferred)

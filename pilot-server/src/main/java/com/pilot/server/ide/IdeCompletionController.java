@@ -61,10 +61,10 @@ public class IdeCompletionController {
             return null;
         }
         return new IdeCompletionService.CompletionRequest(workspace, body.path(), body.language(), body.prefix(),
-            body.suffix(), body.cursorLine(), body.cursorColumn(), body.maxLines());
+            body.suffix(), body.cursorLine(), body.cursorColumn(), body.maxLines(), body.model());
     }
 
     public record CompleteRequest(String workspace, String path, String language, String prefix, String suffix,
-        Integer cursorLine, Integer cursorColumn, Integer maxLines) {
+        Integer cursorLine, Integer cursorColumn, Integer maxLines, String model) {
     }
 }

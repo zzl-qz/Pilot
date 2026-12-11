@@ -61,7 +61,7 @@ class IdeCompletionServiceTest {
 
         IdeCompletionService service = new IdeCompletionService(fakeClient, settings, fixedClock(1_000L));
         CompletionRequest request = new CompletionRequest("/ws", "src/Demo.java", "java",
-            "public int add(int a, int b) {\n    return ", "\n}", 2, 12, 8);
+            "public int add(int a, int b) {\n    return ", "\n}", 2, 12, 8, null);
 
         CompletionResponse response = service.complete("sess-42", request);
 
@@ -114,7 +114,7 @@ class IdeCompletionServiceTest {
         });
 
         IdeCompletionService service = new IdeCompletionService(provider, settings, fixedClock(10_000L));
-        CompletionRequest req = new CompletionRequest("/ws", "src/App.ts", "typescript", "run", "", 1, 4, null);
+        CompletionRequest req = new CompletionRequest("/ws", "src/App.ts", "typescript", "run", "", 1, 4, null, null);
 
         CompletionResponse execRes = service.complete("s1", req);
         assertEquals("fast-exec", requestedModel.get());
@@ -127,6 +127,18 @@ class IdeCompletionServiceTest {
         assertEquals("strong-main", requestedModel.get());
         assertEquals("strong-main", mainRes.model());
         assertFalse(mainRes.cached(), "切换生效模型后不应复用旧模型缓存");
+
+        // 显式指定 Tab 独立快模时优先路由到指定模型，且与主模型缓存隔离
+        CompletionRequest explicitFastReq =
+            new CompletionRequest("/ws", "src/App.ts", "typescript", "run", "", 1, 4, null, "qwen2.5-coder-flash");
+        CompletionResponse fastRes = service.complete("s1", explicitFastReq);
+        assertEquals("qwen2.5-coder-flash", requestedModel.get());
+        assertEquals("qwen2.5-coder-flash", fastRes.model());
+        assertFalse(fastRes.cached(), "独立快模应与主模型缓存键隔离");
+
+        CompletionResponse fastHit = service.complete("s1", explicitFastReq);
+        assertTrue(fastHit.cached(), "相同独立快模与上下文应命中缓存");
+        assertEquals("qwen2.5-coder-flash", fastHit.model());
     }
 
     @Test
@@ -158,7 +170,7 @@ class IdeCompletionServiceTest {
         ModelClient fakeClient = (messages, tools) -> new ModelResponse("v" + calls.incrementAndGet() + ";", List.of());
 
         IdeCompletionService service = new IdeCompletionService(fakeClient, settings, mutableClock);
-        CompletionRequest req = new CompletionRequest("/ws", "src/A.java", "java", "int x = ", "\n", 1, 9, null);
+        CompletionRequest req = new CompletionRequest("/ws", "src/A.java", "java", "int x = ", "\n", 1, 9, null, null);
 
         CompletionResponse first = service.complete("s1", req);
         assertEquals("v1;", first.completion());
@@ -182,7 +194,7 @@ class IdeCompletionServiceTest {
         // 填充超过 64 条独立键触发 LRU 淘汰最早一条
         for (int i = 0; i < IdeCompletionService.CACHE_MAX_ENTRIES + 1; i++) {
             CompletionRequest distinct =
-                new CompletionRequest("/ws", "src/F" + i + ".java", "java", "int n" + i + " = ", "", 1, 10, null);
+                new CompletionRequest("/ws", "src/F" + i + ".java", "java", "int n" + i + " = ", "", 1, 10, null, null);
             service.complete("s1", distinct);
         }
         int callsBefore = calls.get();
@@ -207,8 +219,8 @@ class IdeCompletionServiceTest {
         IdeCompletionService service = new IdeCompletionService(fakeClient, settings, fixedClock(1_000L));
 
         // 空白输入直接跳过模型调用
-        CompletionResponse blankRes =
-            service.complete("s1", new CompletionRequest("/ws", "a.ts", "typescript", "   \n  ", "  ", 1, 1, null));
+        CompletionResponse blankRes = service.complete("s1",
+            new CompletionRequest("/ws", "a.ts", "typescript", "   \n  ", "  ", 1, 1, null, null));
         assertEquals(IdeCompletionService.STATUS_EMPTY, blankRes.status());
         assertEquals("", blankRes.completion());
         assertEquals(0, calls.get());
@@ -221,7 +233,7 @@ class IdeCompletionServiceTest {
         String hugePrefix = "A".repeat(2_000) + "B".repeat(IdeCompletionService.MAX_PREFIX_CHARS);
         String hugeSuffix = "C".repeat(IdeCompletionService.MAX_SUFFIX_CHARS) + "D".repeat(1_500);
         CompletionResponse bounded = service.complete("s1",
-            new CompletionRequest("/ws", "src/Big.ts", "typescript", hugePrefix, hugeSuffix, 10, 1, 4));
+            new CompletionRequest("/ws", "src/Big.ts", "typescript", hugePrefix, hugeSuffix, 10, 1, 4, null));
         assertEquals(IdeCompletionService.STATUS_OK, bounded.status());
         assertEquals(4, bounded.completion().split("\n", -1).length);
         assertTrue(capturedUserPrompt.get().contains("<PREFIX>" + "B".repeat(IdeCompletionService.MAX_PREFIX_CHARS)));
@@ -252,7 +264,7 @@ class IdeCompletionServiceTest {
         ModelSettings cloudNoKey = configuredSettings("https://api.openai.com/v1", "gpt-4o-mini", "", "");
         IdeCompletionService unconfiguredService =
             new IdeCompletionService(flakyClient, cloudNoKey, fixedClock(1_000L));
-        CompletionRequest req = new CompletionRequest("/ws", "src/Main.java", "java", "foo.", "", 1, 5, null);
+        CompletionRequest req = new CompletionRequest("/ws", "src/Main.java", "java", "foo.", "", 1, 5, null, null);
         CompletionResponse unconfigured = unconfiguredService.complete("s1", req);
         assertEquals(IdeCompletionService.STATUS_UNCONFIGURED, unconfigured.status());
         assertEquals("", unconfigured.completion());
@@ -288,8 +300,8 @@ class IdeCompletionServiceTest {
         Session session = sessions.createSession("Demo", "/tmp/demo-ws");
         IdeCompletionController controller = new IdeCompletionController(sessions, service);
 
-        IdeCompletionController.CompleteRequest body =
-            new IdeCompletionController.CompleteRequest(null, "src/A.java", "java", "int answer = ", "", 1, 14, 6);
+        IdeCompletionController.CompleteRequest body = new IdeCompletionController.CompleteRequest(null, "src/A.java",
+            "java", "int answer = ", "", 1, 14, 6, null);
 
         CompletionResponse sessionRes = controller.completeForSession(session.id(), body);
         assertEquals(IdeCompletionService.STATUS_OK, sessionRes.status());
@@ -297,7 +309,7 @@ class IdeCompletionServiceTest {
         assertEquals(session.id(), seenSession.get());
 
         CompletionResponse draftRes = controller.completeDraft(new IdeCompletionController.CompleteRequest("/tmp/draft",
-            "Draft.ts", "typescript", "const x = ", "", 1, 11, 6));
+            "Draft.ts", "typescript", "const x = ", "", 1, 11, 6, null));
         assertEquals(IdeCompletionService.STATUS_OK, draftRes.status());
         assertEquals("", seenSession.get());
 
