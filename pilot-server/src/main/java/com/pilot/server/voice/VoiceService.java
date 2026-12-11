@@ -9,6 +9,7 @@ import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
@@ -165,73 +166,45 @@ public class VoiceService {
         return URI.create(uri.getScheme() + "://" + uri.getRawAuthority() + path);
     }
 
+    record TranscriptionResult(String text, String rawText, boolean contextApplied) {
+    }
+
     public String transcribe(byte[] audio, String contentType) {
+        return transcribe(audio, contentType, null, List.of());
+    }
+
+    public String transcribe(byte[] audio, String contentType, String contextPrompt, List<String> terms) {
+        return transcribeDetailed(audio, contentType, contextPrompt, terms).text();
+    }
+
+    TranscriptionResult transcribeDetailed(byte[] audio, String contentType, String contextPrompt, List<String> terms) {
         Checks.isTrue(audio != null && audio.length > 0, () -> new IllegalArgumentException("录音为空，请重新录音"));
         Checks.isTrue(!limits.exceedsUploadLimit(audio.length),
             () -> new IllegalArgumentException(limits.uploadLimitMessage()));
         String mime = contentType == null ? "" : contentType.split(";", 2)[0].strip().toLowerCase(Locale.ROOT);
-        String extension = switch (mime) {
-            case "audio/webm" -> "webm";
-            case "audio/mp4", "audio/x-m4a" -> "mp4";
-            case "audio/ogg" -> "ogg";
-            case "audio/wav", "audio/x-wav" -> "wav";
-            default -> throw new IllegalArgumentException("不支持的录音格式，请使用 WebM、MP4、Ogg 或 WAV");
-        };
-        URI endpoint;
-        String apiKey;
-        String model;
-        synchronized (this) {
-            var chat = models.snapshot();
-            String configured = settings().endpoint();
-            endpoint = transcriptionEndpoint(configured.isBlank() ? chat.endpoint() : configured);
-            // 独立服务必须填写自己的 Key；不默认复制聊天服务的密钥。
-            apiKey = key().isBlank() && configured.isBlank() ? chat.apiKey() : key();
-            model = model();
-        }
+        String extension = resolveAudioExtension(mime);
+        ProviderConfig config = resolveProviderConfig();
+        String safePrompt = VoiceContextBuilder.sanitizePrompt(contextPrompt);
         String boundary = "pilot-voice-" + UUID.randomUUID();
-        ByteArrayOutputStream body = new ByteArrayOutputStream(audio.length + 1024);
         try {
-            body.write(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n" + model + "\r\n"
-                + "--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"recording."
-                + extension + "\"\r\n" + "Content-Type: " + mime + "\r\n\r\n").getBytes(StandardCharsets.UTF_8));
-            body.write(audio);
-            body.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
-            var request = HttpRequest.newBuilder(endpoint).timeout(TRANSCRIBE_TIMEOUT).header("Content-Type",
+            byte[] payload = buildMultipartBody(boundary, config.model(), safePrompt, extension, mime, audio);
+            var request = HttpRequest.newBuilder(config.endpoint()).timeout(TRANSCRIBE_TIMEOUT).header("Content-Type",
                 "multipart/form-data; boundary=" + boundary);
-            if (apiKey != null && !apiKey.isBlank()) {
-                request.header("Authorization", "Bearer " + apiKey);
+            if (config.apiKey() != null && !config.apiKey().isBlank()) {
+                request.header("Authorization", "Bearer " + config.apiKey());
             }
-            var response = client.send(request.POST(HttpRequest.BodyPublishers.ofByteArray(body.toByteArray())).build(),
+            var response = client.send(request.POST(HttpRequest.BodyPublishers.ofByteArray(payload)).build(),
                 HttpResponse.BodyHandlers.ofInputStream());
             byte[] result;
             try (var input = response.body()) {
                 result = input.readNBytes(256 * 1024 + 1);
             }
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                // 中转站的 503 通常是「没有该模型的渠道」，把上游原因带出来才排查得动。
-                String upstream = upstreamError(result);
-                log.warn("语音转写失败：HTTP {}，端点 {}，模型 {}{}", response.statusCode(), endpoint, model,
-                    upstream.isBlank() ? "" : "，上游：" + upstream);
-                throw new VoiceException(withUpstream(switch (response.statusCode()) {
-                    case 401, 403 -> "语音服务鉴权失败，请检查设置中的语音 API Key";
-                    case 404, 405 -> "当前服务不支持语音转写，请在设置 → 模型 → 语音输入中配置支持转写的端点和模型";
-                    // 中转/兼容网关常常没有 /audio/transcriptions 这条路由，或该模型没有可用渠道。
-                    case 500, 502, 503, 504 ->
-                        "语音服务不可用（HTTP " + response.statusCode() + "）。端点可能不提供转写能力，请在设置 → 模型 → 语音输入中配置独立的转写端点与模型";
-                    case 429 -> "语音服务请求过多或额度不足，请稍后重试";
-                    default -> "语音服务未能完成转写（HTTP " + response.statusCode() + "），请检查语音模型配置后重试";
-                }, upstream));
+                throw upstreamFailure(response.statusCode(), config, result);
             }
-            Checks.isTrue(result.length <= 256 * 1024, () -> new VoiceException("语音服务返回内容过大，请缩短录音后重试"));
-            String text;
-            try {
-                text = mapper.readTree(result).path("text").asText("").strip();
-            } catch (RuntimeException e) {
-                throw new VoiceException("语音服务返回格式不正确，请检查转写端点");
-            }
-            Checks.isTrue(!text.isEmpty(), () -> new VoiceException("没有识别到文字，请重试或重新录音"));
-            Checks.isTrue(text.length() <= 20000, () -> new VoiceException("转写文字过长，请缩短录音后重试"));
-            return text;
+            String rawText = parseTranscriptionText(result);
+            String corrected = VoiceContextBuilder.applyGlossaryCorrection(rawText, terms);
+            return new TranscriptionResult(corrected, rawText, !safePrompt.isBlank());
         } catch (HttpTimeoutException e) {
             throw new VoiceException("语音转写超时，请重试");
         } catch (InterruptedException e) {
@@ -240,6 +213,73 @@ public class VoiceService {
         } catch (IOException e) {
             throw new VoiceException("无法连接语音服务，请检查端点或网络后重试");
         }
+    }
+
+    private static String resolveAudioExtension(String mime) {
+        return switch (mime) {
+            case "audio/webm" -> "webm";
+            case "audio/mp4", "audio/x-m4a" -> "mp4";
+            case "audio/ogg" -> "ogg";
+            case "audio/wav", "audio/x-wav" -> "wav";
+            default -> throw new IllegalArgumentException("不支持的录音格式，请使用 WebM、MP4、Ogg 或 WAV");
+        };
+    }
+
+    private synchronized ProviderConfig resolveProviderConfig() {
+        var chat = models.snapshot();
+        String configured = settings().endpoint();
+        URI endpoint = transcriptionEndpoint(configured.isBlank() ? chat.endpoint() : configured);
+        // 独立服务必须填写自己的 Key；不默认复制聊天服务的密钥。
+        String apiKey = key().isBlank() && configured.isBlank() ? chat.apiKey() : key();
+        return new ProviderConfig(endpoint, apiKey, model());
+    }
+
+    private static byte[] buildMultipartBody(String boundary, String model, String prompt, String extension,
+        String mime, byte[] audio) throws IOException {
+        ByteArrayOutputStream body = new ByteArrayOutputStream(audio.length + prompt.length() + 1024);
+        body.write(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n" + model + "\r\n")
+            .getBytes(StandardCharsets.UTF_8));
+        if (!prompt.isBlank()) {
+            body.write(
+                ("--" + boundary + "\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\n" + prompt + "\r\n")
+                    .getBytes(StandardCharsets.UTF_8));
+        }
+        body.write(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"recording."
+            + extension + "\"\r\nContent-Type: " + mime + "\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+        body.write(audio);
+        body.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
+        return body.toByteArray();
+    }
+
+    private VoiceException upstreamFailure(int statusCode, ProviderConfig config, byte[] result) {
+        // 中转站的 503 通常是「没有该模型的渠道」，把上游原因带出来才排查得动。
+        String upstream = upstreamError(result);
+        log.warn("语音转写失败：HTTP {}，端点 {}，模型 {}{}", statusCode, config.endpoint(), config.model(),
+            upstream.isBlank() ? "" : "，上游：" + upstream);
+        return new VoiceException(withUpstream(switch (statusCode) {
+            case 401, 403 -> "语音服务鉴权失败，请检查设置中的语音 API Key";
+            case 404, 405 -> "当前服务不支持语音转写，请在设置 → 模型 → 语音输入中配置支持转写的端点和模型";
+            // 中转/兼容网关常常没有 /audio/transcriptions 这条路由，或该模型没有可用渠道。
+            case 500, 502, 503, 504 -> "语音服务不可用（HTTP " + statusCode + "）。端点可能不提供转写能力，请在设置 → 模型 → 语音输入中配置独立的转写端点与模型";
+            case 429 -> "语音服务请求过多或额度不足，请稍后重试";
+            default -> "语音服务未能完成转写（HTTP " + statusCode + "），请检查语音模型配置后重试";
+        }, upstream));
+    }
+
+    private String parseTranscriptionText(byte[] result) {
+        Checks.isTrue(result.length <= 256 * 1024, () -> new VoiceException("语音服务返回内容过大，请缩短录音后重试"));
+        String text;
+        try {
+            text = mapper.readTree(result).path("text").asText("").strip();
+        } catch (RuntimeException e) {
+            throw new VoiceException("语音服务返回格式不正确，请检查转写端点");
+        }
+        Checks.isTrue(!text.isEmpty(), () -> new VoiceException("没有识别到文字，请重试或重新录音"));
+        Checks.isTrue(text.length() <= 20000, () -> new VoiceException("转写文字过长，请缩短录音后重试"));
+        return text;
+    }
+
+    private record ProviderConfig(URI endpoint, String apiKey, String model) {
     }
 
     /** 上游报错原因：OpenAI 风格 {@code {"error":{"message":…}}} 和 one-api/new-api 的 {@code {"message":…}} 都覆盖。 */

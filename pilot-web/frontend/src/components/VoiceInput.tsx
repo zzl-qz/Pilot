@@ -6,10 +6,30 @@ import { IconButton } from '@astryxdesign/core/IconButton';
 import { Spinner } from '@astryxdesign/core/Spinner';
 import { StatusDot } from '@astryxdesign/core/StatusDot';
 import { api } from '../api.js';
-import { createVoiceInput } from '../lib/voice-input.js';
+import {
+  buildVoiceDictationContext,
+  createVoiceInput,
+  hasVoiceDictationContext,
+  readActiveCursorText,
+  type VoiceDictationContext
+} from '../lib/voice-input.js';
+import { useStore } from '../store.js';
 import { Icon } from './Icon.jsx';
 
 const clock = (ms: number) => Math.floor(ms / 60000) + ':' + String(Math.floor(ms / 1000) % 60).padStart(2, '0');
+
+function collectDictationContext(): VoiceDictationContext {
+  const snap = useStore.getState();
+  const fallbackDraft = snap.composerApi?.getText?.() || '';
+  const cursorText = readActiveCursorText(typeof document !== 'undefined' ? document : null, fallbackDraft);
+  return buildVoiceDictationContext({
+    workspace: snap.workspace,
+    changedFiles: snap.changedFiles,
+    fileIndexItems: snap.fileIndex?.items,
+    threadRows: snap.thread?.rows,
+    cursorText
+  });
+}
 
 interface VoiceInputProps {
   ownerKey: string;
@@ -21,6 +41,7 @@ interface VoiceInputProps {
 
 export function VoiceInput({ ownerKey, disabled, feedbackRef, onBusy, onText }: VoiceInputProps) {
   const [state, setState] = useState<VoiceState>({ phase: 'idle' });
+  const [contextActive, setContextActive] = useState(false);
   const callbacks = useRef({ onBusy, onText });
   callbacks.current = { onBusy, onText };
   const voice = useRef<ReturnType<typeof createVoiceInput> | null>(null);
@@ -39,9 +60,16 @@ export function VoiceInput({ ownerKey, disabled, feedbackRef, onBusy, onText }: 
           return 'auto';
         }
       },
-      transcribe: (...args) => api.transcribeVoice(...args),
+      getContext: () => {
+        const ctx = collectDictationContext();
+        setContextActive(hasVoiceDictationContext(ctx));
+        return ctx;
+      },
+      transcribe: (audio, signal, context) => api.transcribeVoice(audio, signal, context),
+      correctText: (payload, signal) => api.correctVoiceText(payload, signal),
       onState: next => {
         setState(next);
+        if (next.phase === 'idle') setContextActive(false);
         callbacks.current.onBusy(next.phase !== 'idle' && next.phase !== 'error');
       },
       onText: text => callbacks.current.onText(text)
@@ -87,6 +115,15 @@ export function VoiceInput({ ownerKey, disabled, feedbackRef, onBusy, onText }: 
     error: state.error || '语音输入失败，请重试。'
   }[state.phase];
   const label = recording ? '完成录音' : '语音输入';
+  let recordingHint = `最长 ${clock((state.maxSeconds ?? 0) * 1000)} · 转写后可编辑再发送`;
+  if (state.engine === 'browser') {
+    recordingHint = state.interim
+      ? `实时识别：${state.interim}`
+      : '浏览器原生免密钥识别中 · 说完点「完成并转写」';
+  }
+  if (contextActive) {
+    recordingHint += ' · 已载入项目术语与近期对话纠偏';
+  }
 
   return <>
     <span title={recording ? '完成录音并转为文字' : '录音将发送到已配置的语音服务，转为草稿'}>
@@ -108,11 +145,10 @@ export function VoiceInput({ ownerKey, disabled, feedbackRef, onBusy, onText }: 
             <span className="voice-status" role={failed ? 'alert' : 'status'}>{status}</span>
             {recording && <span className="voice-timer" aria-hidden="true">{clock(elapsed)}</span>}
           </div>
-          {recording && <p className="voice-hint">
-            {state.engine === 'browser'
-              ? (state.interim ? `实时识别：${state.interim}` : '浏览器原生免密钥识别中 · 说完点「完成并转写」')
-              : `最长 ${clock((state.maxSeconds ?? 0) * 1000)} · 转写后可编辑再发送`}
-          </p>}
+          {recording && <p className="voice-hint">{recordingHint}</p>}
+          {state.phase === 'transcribing' && contextActive && (
+            <p className="voice-hint">已载入项目术语与近期对话纠偏</p>
+          )}
         </div>
         <div className="voice-panel-actions">
           {recording && <Button size="sm" label="完成并转写" onClick={() => {

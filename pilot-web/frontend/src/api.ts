@@ -1,7 +1,7 @@
 import type { ActionResponse, ApiResults, BrowserRecordingReplay, InputMessage, ModelProfileSaveRequest, SessionSnapshotPayload, SkillStateRequest, SubmissionResult, Update, ScheduleDraft, ScheduleInput, WebSearchSettingsUpdate, WebSearchTestRequest, WorkbenchSnapshotPayload } from './types/api.js';
 import type * as S from './types/server.js';
 import { errorInfo } from './lib/errors.js';
-import { voiceFilename } from './lib/voice-input.js';
+import { voiceFilename, type VoiceDictationContext } from './lib/voice-input.js';
 
 export interface BrowserSettingsPayload {
   cdpEndpoint: string;
@@ -273,10 +273,26 @@ export const api = {
   retryDelivery: (id: string, version: number) => apiJson<ApiResults['retryDelivery']>(`/api/deliveries/${encodeURIComponent(id)}/retry`, jsonBody('POST', { version })),
   voiceSettings: () => apiJson<ApiResults['voiceSettings']>('/api/voice/settings'),
   saveVoiceSettings: (body: Update<S.VoiceServiceUpdate>) => apiJson<ApiResults['saveVoiceSettings']>('/api/voice/settings', jsonBody('PUT', body)),
-  transcribeVoice: (blob: Blob, signal?: AbortSignal) => {
-    const body = new FormData(); body.append('file', blob, voiceFilename(blob.type));
-    return apiJson<ApiResults['transcribeVoice']>('/api/voice/transcriptions', { method: 'POST', body, signal }, 75000);
+  transcribeVoice: (blob: Blob, signal?: AbortSignal, context?: VoiceDictationContext) => {
+    const body = new FormData();
+    body.append('file', blob, voiceFilename(blob.type));
+    if (context?.terms?.length) body.append('terms', JSON.stringify(context.terms));
+    if (context?.recentContext?.trim()) body.append('recentContext', context.recentContext.trim());
+    if (context?.cursorText?.trim()) body.append('cursorText', context.cursorText.trim());
+    return apiJson<ApiResults['transcribeVoice'] & { rawText?: string; contextApplied?: string }>(
+      '/api/voice/transcriptions',
+      { method: 'POST', body, signal },
+      75000
+    );
   },
+  correctVoiceText: (
+    payload: { text: string; terms?: string[]; cursorText?: string; recentContext?: string },
+    signal?: AbortSignal
+  ) => apiJson<{ text: string; rawText?: string; changed?: string }>(
+    '/api/voice/correct',
+    { ...jsonBody('POST', payload), signal },
+    10000
+  ),
   health: () => apiFetch('/api/health'),
   workbenchBootstrap: () => apiJson<WorkbenchSnapshotPayload>('/api/workbench/snapshot'),
   openBrowserWindow: () => apiJson<ApiResults['openBrowserWindow']>('/api/desktop/browser-window', { method: 'POST' }, 70000),

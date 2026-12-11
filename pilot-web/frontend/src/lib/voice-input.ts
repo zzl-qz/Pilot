@@ -3,6 +3,189 @@ import type { VoiceLimitsBudget } from '../types/server.js';
 import { formatBytes } from './attachments/attachments.js';
 import { errorInfo } from './errors.js';
 const FORMATS = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
+const MAX_VOICE_TERMS = 40, MAX_VOICE_TERM_LEN = 80, MAX_RECENT_CONTEXT_CHARS = 200, MAX_CURSOR_TEXT_CHARS = 160, MAX_FILE_INDEX_TERMS = 15;
+const CAMEL_SPLIT_RE = /(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/;
+const KNOWN_CODE_EXT_RE = /\.(?:java|ts|tsx|js|jsx|mjs|cjs|py|go|rs|kt|vue|css|scss|html|json|yaml|yml|xml|sql|md|sh)$/i;
+const ASCII_TERM_RE = /^[A-Za-z0-9._-]+$/;
+const ACRONYM_TERM_RE = /^[A-Z][A-Z0-9]{2,7}$/;
+const CODE_FILENAME_RE = /(?<![A-Za-z0-9_])([A-Za-z][A-Za-z0-9_-]{1,60}\.(?:java|ts|tsx|js|jsx|mjs|cjs|py|go|rs|kt|vue|css|scss|html|json|yaml|yml|xml|sql|md|sh))(?![A-Za-z0-9_])/g;
+const CODE_CAMEL_RE = /(?<![A-Za-z0-9_])([A-Za-z][A-Za-z0-9]*[a-z0-9][A-Z][A-Za-z0-9]*)(?![A-Za-z0-9_])/g;
+const CODE_SNAKE_RE = /(?<![A-Za-z0-9_])([A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+)(?![A-Za-z0-9_])/g;
+const BUILTIN_VOICE_TERMS = [
+  'TypeScript', 'JavaScript', 'Playwright', 'WebSocket', 'GraphQL', 'PostgreSQL', 'SQLite', 'OpenAI', 'GitHub', 'GitLab',
+  'FastAPI', 'Node.js', 'Next.js', 'MySQL', 'MongoDB', 'Redis', 'Tailwind', 'Electron', 'Kubernetes', 'Webpack', 'ESLint',
+  'Vitest', 'Zustand', 'Immer', 'Checkstyle', 'Spotless', 'Mockito', 'JUnit', 'Maven', 'Gradle'
+];
+
+export interface VoiceDictationContext { terms?: string[]; recentContext?: string; cursorText?: string; workspaceName?: string }
+
+function collapseSpaces(value: string | null | undefined, maxChars: number): string {
+  if (!value) return '';
+  const cleaned = value.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return cleaned.length <= maxChars ? cleaned : cleaned.slice(0, maxChars).trimEnd();
+}
+
+function pathBasename(raw: string | null | undefined): string {
+  if (!raw) return '';
+  const parts = raw.trim().split(/[/\\]+/).filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : '';
+}
+
+const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const hasMixedCase = (value: string) => /[A-Z]/.test(value) && /[a-z]/.test(value);
+
+function isGlossaryEligible(term: string): boolean {
+  if (term.length < 3 || term.length > MAX_VOICE_TERM_LEN || !ASCII_TERM_RE.test(term)) return false;
+  return /[A-Za-z]/.test(term) && (hasMixedCase(term) || /[._-]/.test(term) || ACRONYM_TERM_RE.test(term));
+}
+
+function compileGlossaryPattern(canonical: string): RegExp | null {
+  const dotSegments = canonical.split('.');
+  const hasDot = dotSegments.length > 1;
+  const regexParts: string[] = [];
+  for (const segment of dotSegments) {
+    if (!segment) return null;
+    const subParts = segment.split(/[-_]+/).flatMap(chunk => (chunk ? chunk.split(CAMEL_SPLIT_RE).filter(Boolean) : []));
+    if (subParts.length <= 1) { regexParts.push(escapeRegex(segment)); continue; }
+    const joiner = hasMixedCase(segment) || hasDot ? '[\\s_-]*' : '[\\s_-]+';
+    regexParts.push(subParts.map(escapeRegex).join(joiner));
+  }
+  return new RegExp(`(?<![A-Za-z0-9_])${regexParts.join('\\.')}(?![A-Za-z0-9_])`, 'gi');
+}
+
+function addTermWithStem(target: Map<string, string>, raw: string | null | undefined, limit: number) {
+  if (!raw || target.size >= limit) return;
+  const base = collapseSpaces(pathBasename(raw) || raw, MAX_VOICE_TERM_LEN);
+  if (!base) return;
+  if (!target.has(base.toLowerCase())) target.set(base.toLowerCase(), base);
+  if (target.size >= limit) return;
+  const match = KNOWN_CODE_EXT_RE.exec(base);
+  if (match) {
+    const stem = base.slice(0, match.index);
+    if (stem.length >= 3 && !target.has(stem.toLowerCase())) target.set(stem.toLowerCase(), stem);
+  }
+}
+
+function extractIdentifiersFromText(text: string | null | undefined): string[] {
+  if (!text) return [];
+  const found: string[] = [];
+  for (const pattern of [CODE_FILENAME_RE, CODE_CAMEL_RE, CODE_SNAKE_RE]) {
+    pattern.lastIndex = 0;
+    for (let match = pattern.exec(text); match !== null; match = pattern.exec(text)) found.push(match[1]);
+  }
+  return found;
+}
+
+export function hasVoiceDictationContext(context?: VoiceDictationContext | null): boolean {
+  return Boolean(context && (context.terms?.length || context.recentContext?.trim() || context.cursorText?.trim()));
+}
+
+/** 轻量级客户端术语纠偏：按最长非重叠原则还原项目标识符和常见技术术语大小写，不改动中文正文。 */
+export function normalizeVoiceTranscriptWithTerms(rawText: string, terms?: readonly string[] | null): string {
+  if (!rawText || !rawText.trim()) return rawText;
+  const entries = new Map<string, { canonical: string; explicit: boolean }>();
+  for (const builtin of BUILTIN_VOICE_TERMS) entries.set(builtin.toLowerCase(), { canonical: builtin, explicit: false });
+  const expanded = new Map<string, string>();
+  for (const term of terms || []) addTermWithStem(expanded, term, MAX_VOICE_TERMS * 2);
+  for (const term of expanded.values()) {
+    if (isGlossaryEligible(term)) entries.set(term.toLowerCase(), { canonical: term, explicit: true });
+  }
+  const sorted = [...entries.values()].sort((a, b) =>
+    b.canonical.length !== a.canonical.length ? b.canonical.length - a.canonical.length : Number(b.explicit) - Number(a.explicit));
+  const claimed = new Uint8Array(rawText.length);
+  const spans: Array<{ start: number; end: number; replacement: string }> = [];
+  for (const entry of sorted) {
+    const pattern = compileGlossaryPattern(entry.canonical);
+    if (!pattern) continue;
+    for (let match = pattern.exec(rawText); match !== null; match = pattern.exec(rawText)) {
+      const start = match.index;
+      const end = start + match[0].length;
+      if (claimed.subarray(start, end).some(flag => flag !== 0)) continue;
+      claimed.fill(1, start, end);
+      if (match[0] !== entry.canonical) spans.push({ start, end, replacement: entry.canonical });
+    }
+  }
+  if (!spans.length) return rawText;
+  spans.sort((a, b) => a.start - b.start);
+  let cursor = 0, result = '';
+  for (const span of spans) {
+    result += rawText.slice(cursor, span.start) + span.replacement;
+    cursor = span.end;
+  }
+  return result + rawText.slice(cursor);
+}
+
+/** 读取当前聚焦输入框（textarea/input/contenteditable）光标附近文本；忽略密码框，兼容无 DOM 单测环境。 */
+export function readActiveCursorText(
+  doc?: Pick<Document, 'activeElement' | 'defaultView'> | null,
+  fallbackDraft?: string | null
+): string {
+  const active = doc?.activeElement as
+    | (Element & { value?: string; type?: string; selectionStart?: number | null; isContentEditable?: boolean })
+    | null | undefined;
+  if (active && typeof active.value === 'string') {
+    if (active.type === 'password') return '';
+    const pos = typeof active.selectionStart === 'number' ? active.selectionStart : active.value.length;
+    const cleaned = collapseSpaces(active.value.slice(Math.max(0, pos - 100), Math.min(active.value.length, pos + 60)), MAX_CURSOR_TEXT_CHARS);
+    if (cleaned) return cleaned;
+  }
+  if (active && (active.isContentEditable || active.getAttribute?.('contenteditable') === 'true')) {
+    const raw = active.textContent || '';
+    const cleaned = collapseSpaces(raw.slice(-MAX_CURSOR_TEXT_CHARS), MAX_CURSOR_TEXT_CHARS);
+    if (cleaned) return cleaned;
+  }
+  return fallbackDraft ? collapseSpaces(fallbackDraft.slice(-MAX_CURSOR_TEXT_CHARS), MAX_CURSOR_TEXT_CHARS) : '';
+}
+
+/** 从会话状态组装语音听写上下文：近期 3 条对话、变更文件与工作区符号、光标附近草稿。 */
+export function buildVoiceDictationContext(source: {
+  workspace?: string | null;
+  changedFiles?: ReadonlyArray<{ path?: string | null } | string> | null;
+  fileIndexItems?: readonly string[] | null;
+  threadRows?: ReadonlyArray<{ type?: string; text?: string | null; reply?: { text?: string | null } | null }> | null;
+  cursorText?: string | null;
+  extraTerms?: readonly string[] | null;
+}): VoiceDictationContext {
+  const workspaceName = collapseSpaces(pathBasename(source.workspace), MAX_VOICE_TERM_LEN);
+  const cursorText = collapseSpaces(source.cursorText, MAX_CURSOR_TEXT_CHARS);
+  const recentSnippets: string[] = [];
+  const rows = source.threadRows || [];
+  for (let i = rows.length - 1; i >= 0 && recentSnippets.length < 3; i--) {
+    const row = rows[i];
+    let text = '';
+    if (row?.type === 'user') text = row.text || '';
+    else if (row?.type === 'turn') text = row.reply?.text || '';
+    const cleaned = collapseSpaces(text, 80);
+    if (cleaned) recentSnippets.push(cleaned);
+  }
+  recentSnippets.reverse();
+  const recentContext = collapseSpaces(recentSnippets.join(' | '), MAX_RECENT_CONTEXT_CHARS);
+
+  const termMap = new Map<string, string>();
+  for (const item of source.changedFiles || []) addTermWithStem(termMap, typeof item === 'string' ? item : item?.path, MAX_VOICE_TERMS);
+  for (const token of extractIdentifiersFromText(cursorText)) addTermWithStem(termMap, token, MAX_VOICE_TERMS);
+  for (const snippet of recentSnippets) {
+    for (const token of extractIdentifiersFromText(snippet)) addTermWithStem(termMap, token, MAX_VOICE_TERMS);
+  }
+  for (const term of source.extraTerms || []) addTermWithStem(termMap, term, MAX_VOICE_TERMS);
+  if (workspaceName.length >= 3) addTermWithStem(termMap, workspaceName, MAX_VOICE_TERMS);
+  let indexedAdded = 0;
+  for (const path of source.fileIndexItems || []) {
+    if (termMap.size >= MAX_VOICE_TERMS || indexedAdded >= MAX_FILE_INDEX_TERMS) break;
+    const base = pathBasename(path);
+    if (base && (KNOWN_CODE_EXT_RE.test(base) || hasMixedCase(base))) {
+      const before = termMap.size;
+      addTermWithStem(termMap, base, MAX_VOICE_TERMS);
+      if (termMap.size > before) indexedAdded++;
+    }
+  }
+  const context: VoiceDictationContext = {};
+  if (termMap.size) context.terms = [...termMap.values()];
+  if (recentContext) context.recentContext = recentContext;
+  if (cursorText) context.cursorText = cursorText;
+  if (workspaceName) context.workspaceName = workspaceName;
+  return context;
+}
 export function voiceFormat(Recorder: Pick<typeof MediaRecorder, 'isTypeSupported'> | null | undefined) {
   return FORMATS.find(type => Recorder?.isTypeSupported?.(type)) || '';
 }
@@ -91,7 +274,13 @@ function browserSpeechError(code: string | undefined): string {
 }
 
 /** 录音与转写共用代次：取消、切换会话后迟到的权限/转写结果不会回填。 */
-export function createVoiceInput({ environment = globalThis as unknown as VoiceEnvironment, loadLimits, loadMode, transcribe, onState, onText }: VoiceOptions) {
+export function createVoiceInput({
+  environment = globalThis as unknown as VoiceEnvironment, loadLimits, loadMode, transcribe, getContext, correctText, onState, onText
+}: Omit<VoiceOptions, 'transcribe'> & {
+  transcribe: (audio: Blob, signal: AbortSignal, context?: VoiceDictationContext) => Promise<{ text?: string | null; rawText?: string | null; contextApplied?: string | boolean } | null>;
+  getContext?: () => VoiceDictationContext | null | undefined;
+  correctText?: (payload: { text: string; terms?: string[]; cursorText?: string; recentContext?: string }, signal?: AbortSignal) => Promise<{ text?: string | null } | null>;
+}) {
   let generation = 0, phase: VoicePhase = 'idle';
   let stream: MediaStream | null | undefined, recorder: MediaRecorder | null | undefined;
   let recognition: SpeechRecognitionLike | null = null;
@@ -101,6 +290,20 @@ export function createVoiceInput({ environment = globalThis as unknown as VoiceE
   let chunks: Blob[] = [], bytes = 0, started = 0;
   let speechFinal = '', speechInterim = '', speechStoppedByUser = false;
   let activeMode: VoiceMode = 'auto';
+  let dictationContext: VoiceDictationContext | undefined;
+
+  const snapshotContext = (fallback?: VoiceDictationContext): VoiceDictationContext | undefined => {
+    if (!getContext) return fallback;
+    try {
+      const fresh = getContext() || undefined;
+      if (!fresh) return fallback;
+      if (!fresh.cursorText && fallback?.cursorText) return { ...fresh, cursorText: fallback.cursorText };
+      return fresh;
+    } catch (error) {
+      console.debug('读取语音上下文失败', error);
+      return fallback;
+    }
+  };
 
   const emit = (next: VoicePhase, extra: Partial<VoiceState> = {}) => { phase = next; onState({ phase, ...extra }); };
   const releaseTimers = () => {
@@ -129,6 +332,7 @@ export function createVoiceInput({ environment = globalThis as unknown as VoiceE
     recorder = null;
     releaseRecognition(true);
     release(); chunks = []; recording = null; speechFinal = ''; speechInterim = ''; speechStoppedByUser = false;
+    dictationContext = undefined;
     emit('idle');
   }
 
@@ -143,14 +347,17 @@ export function createVoiceInput({ environment = globalThis as unknown as VoiceE
   async function upload(token: number) {
     controller = new AbortController(); emit('transcribing', { engine: 'server' });
     try {
+      const ctx = snapshotContext(dictationContext);
+      dictationContext = ctx;
       let audio = recording!;
       try { audio = await toWav(recording!, environment, limits.maxBytes); }
       catch { /* 解码不了就按原格式上传，服务端会给出明确原因 */ }
       if (token !== generation) return;
-      const result = await transcribe(audio, controller.signal);
+      const result = await transcribe(audio, controller.signal, ctx);
       if (token !== generation) return;
-      const text = result?.text?.trim();
-      if (!text) throw new Error('没有识别到文字，可以重试或重新录音。');
+      const raw = result?.text?.trim();
+      if (!raw) throw new Error('没有识别到文字，可以重试或重新录音。');
+      const text = normalizeVoiceTranscriptWithTerms(raw, ctx?.terms);
       recording = null; onText(text); emit('idle');
     } catch (error) {
       if (token === generation) {
@@ -158,6 +365,25 @@ export function createVoiceInput({ environment = globalThis as unknown as VoiceE
         emit('error', { error: voiceError(error), retry: true, engine: 'server', browserFallback: canFallback });
       }
     }
+  }
+
+  async function finalizeBrowserText(token: number, fastCorrected: string, ctx?: VoiceDictationContext) {
+    controller = new AbortController();
+    emit('transcribing', { engine: 'browser' });
+    let finalText = fastCorrected;
+    try {
+      const result = await correctText!(
+        { text: fastCorrected, terms: ctx?.terms, cursorText: ctx?.cursorText, recentContext: ctx?.recentContext },
+        controller.signal
+      );
+      if (token !== generation) return;
+      finalText = result?.text?.trim() || fastCorrected;
+    } catch (error) {
+      console.debug('浏览器语音服务端纠偏回退本地结果', error);
+      if (token !== generation) return;
+    } finally { controller = null; }
+    onText(finalText);
+    emit('idle');
   }
 
   function startBrowserSpeech(token: number, maxSeconds = DEFAULT_BROWSER_MAX_SECONDS) {
@@ -187,7 +413,12 @@ export function createVoiceInput({ environment = globalThis as unknown as VoiceE
         if (token !== generation) return;
         const elapsed = Date.now() - started;
         if (elapsed >= maxSeconds * 1000) stop();
-        else emit('recording', { elapsed, maxSeconds, engine: 'browser', interim: (speechFinal + speechInterim).trim() });
+        else emit('recording', {
+          elapsed,
+          maxSeconds,
+          engine: 'browser',
+          interim: normalizeVoiceTranscriptWithTerms((speechFinal + speechInterim).trim(), dictationContext?.terms)
+        });
       }, 1000);
     };
     rec.onresult = event => {
@@ -202,7 +433,12 @@ export function createVoiceInput({ environment = globalThis as unknown as VoiceE
       }
       speechFinal = committed;
       speechInterim = interim;
-      emit('recording', { elapsed: started ? Date.now() - started : 0, maxSeconds, engine: 'browser', interim: (speechFinal + speechInterim).trim() });
+      emit('recording', {
+        elapsed: started ? Date.now() - started : 0,
+        maxSeconds,
+        engine: 'browser',
+        interim: normalizeVoiceTranscriptWithTerms((speechFinal + speechInterim).trim(), dictationContext?.terms)
+      });
     };
     rec.onerror = event => {
       if (token !== generation) return;
@@ -216,14 +452,21 @@ export function createVoiceInput({ environment = globalThis as unknown as VoiceE
       if (token !== generation || hadError) return;
       releaseTimers();
       recognition = null;
-      const text = (speechFinal + speechInterim).trim();
+      const raw = (speechFinal + speechInterim).trim();
       speechFinal = '';
       speechInterim = '';
-      if (!text) {
+      if (!raw) {
         emit('error', { error: '没有识别到文字，请靠近麦克风重试。', retry: false, engine: 'browser' });
         return;
       }
-      onText(text);
+      const ctx = snapshotContext(dictationContext);
+      dictationContext = ctx;
+      const fastCorrected = normalizeVoiceTranscriptWithTerms(raw, ctx?.terms);
+      if (correctText) {
+        void finalizeBrowserText(token, fastCorrected, ctx);
+        return;
+      }
+      onText(fastCorrected);
       emit('idle');
     };
     try {
@@ -236,6 +479,7 @@ export function createVoiceInput({ environment = globalThis as unknown as VoiceE
   async function start(forceEngine?: 'browser' | 'server') {
     if (!['idle', 'error'].includes(phase)) return;
     cancel(); const token = generation;
+    dictationContext = snapshotContext();
     let mode: VoiceMode = 'auto';
     if (!forceEngine && loadMode) {
       controller = new AbortController();
