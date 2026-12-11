@@ -801,10 +801,13 @@ test('Pure IDEA navigation, Find in Files API, FS CRUD, Tab persistence & contex
 });
 
 test('ide-code-folding: auto-folds multi-language import groups and detects IDEA gutter runnable entries', async () => {
-  const { Text } = await import('@codemirror/state');
+  const { EditorState, Text } = await import('@codemirror/state');
+  const { unfoldEffect } = await import('@codemirror/language');
   const {
+    createIdeCodeFoldingExtension,
     findImportFoldRange,
     buildDefaultImportFoldEffect,
+    isImportBlockFolded,
     detectGutterRunnables
   } = await import('../src/components/ide/ide-code-folding.js');
 
@@ -831,6 +834,18 @@ test('ide-code-folding: auto-folds multi-language import groups and detects IDEA
   assert.ok(buildDefaultImportFoldEffect(javaDoc), 'should fold imports by default on file open');
   assert.equal(buildDefaultImportFoldEffect(javaDoc, 5), null, 'should not fold when reveal target is inside imports');
   assert.ok(buildDefaultImportFoldEffect(javaDoc, 12), 'should still fold when reveal target is below imports');
+
+  // Fold state detection across fold/unfold (used to preserve per-tab fold preference when switching tabs)
+  let javaState = EditorState.create({ doc: javaDoc, extensions: [createIdeCodeFoldingExtension()] });
+  assert.equal(isImportBlockFolded(javaState), false, 'fresh state starts unfolded before default effect');
+  const eff = buildDefaultImportFoldEffect(javaState.doc);
+  assert.ok(eff);
+  javaState = javaState.update({ effects: eff }).state;
+  assert.equal(isImportBlockFolded(javaState), true, 'import block should report folded after default fold effect');
+  javaState = javaState.update({ effects: unfoldEffect.of({ from: javaRange.from, to: javaRange.to }) }).state;
+  assert.equal(isImportBlockFolded(javaState), false, 'import block should report unfolded after user expands');
+  const noImportState = EditorState.create({ doc: 'public class Plain {}', extensions: [createIdeCodeFoldingExtension()] });
+  assert.equal(isImportBlockFolded(noImportState), null, 'files without import block return null');
 
   // TypeScript multiline import + block license header
   const tsDoc = Text.of([

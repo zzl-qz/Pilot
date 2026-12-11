@@ -1,5 +1,5 @@
-import { codeFolding, foldEffect, foldService } from '@codemirror/language';
-import { RangeSet, StateEffect, StateField, type Extension, type Text } from '@codemirror/state';
+import { codeFolding, foldEffect, foldService, foldedRanges } from '@codemirror/language';
+import { RangeSet, StateEffect, StateField, type EditorState, type Extension, type Text } from '@codemirror/state';
 import { GutterMarker, gutter } from '@codemirror/view';
 
 interface ImportFoldRange {
@@ -194,6 +194,17 @@ export function buildDefaultImportFoldEffect(doc: Pick<Text, 'lines' | 'line'>, 
   if (!range) return null;
   if (focusLine != null && focusLine >= range.firstLine && focusLine <= range.lastLine) return null;
   return foldEffect.of({ from: range.from, to: range.to });
+}
+
+/** 检测文档是否存在可折叠 import 块以及它当前是否处于折叠状态；无 import 块时返回 null。 */
+export function isImportBlockFolded(state: EditorState): boolean | null {
+  const range = findImportFoldRange(state.doc);
+  if (!range) return null;
+  let folded = false;
+  foldedRanges(state).between(range.from, range.to, (from, to) => {
+    if (from === range.from && to === range.to) folded = true;
+  });
+  return folded;
 }
 
 /** 扫描当前文档可从编辑器行号槽直接点击 ▶ 运行的入口行（Spring Boot / main / @Test / npm scripts）。 */

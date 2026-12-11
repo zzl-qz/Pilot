@@ -25,7 +25,7 @@ import { IdeTabBar } from './IdeTabBar.js';
 import { splitBreadcrumbPath } from './ide-scroll-strip.js';
 import { createTabCompletionExtension } from './ide-tab-completion.js';
 import {
-  buildDefaultImportFoldEffect, detectGutterRunnables, setGutterRunnablesEffect,
+  buildDefaultImportFoldEffect, detectGutterRunnables, isImportBlockFolded, setGutterRunnablesEffect,
   type GutterRunClickPayload
 } from './ide-code-folding.js';
 import {
@@ -101,7 +101,7 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
   }, []);
   const [bpPopover, setBpPopover] = useState<BreakpointPopoverState | null>(null);
   const [runPopover, setRunPopover] = useState<GutterRunClickPayload | null>(null);
-  const autoFoldedPathsRef = useRef<Set<string>>(new Set());
+  const importFoldPrefsRef = useRef<Map<string, boolean>>(new Map());
 
   const activePath = activeTab?.path ?? '';
   const activeDiffMode: IdeDiffMode = activeTab?.diffMode ?? 'code';
@@ -309,15 +309,21 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
     }
     // 立即同步原地逐块 Accept/Reject 装饰器到刚挂载的 EditorView（避免先跑子 hook useEffect 时 viewRef 尚未就绪）
     if (viewRef.current) topSpecRef.current.syncHunksToView(viewRef.current);
-    // JetBrains IDEA 习惯：首次打开代码文件时默认自动收起顶部 import 块（不遮挡目标跳转行）
-    if (viewRef.current && activeDiffMode === 'code' && !autoFoldedPathsRef.current.has(activePath)) {
+    // JetBrains IDEA 习惯：打开或切回代码文件时默认保持顶部 import 块收起；若用户曾手动展开则记住展开偏好
+    if (viewRef.current && activeDiffMode === 'code' && importFoldPrefsRef.current.get(activePath) !== false) {
       const currentTab = useIdeStore.getState().tabs.find((t) => t.path === activePath);
       const focusLine = currentTab && currentTab.revealNonce > 0 ? currentTab.cursorLine : undefined;
       const foldEff = buildDefaultImportFoldEffect(viewRef.current.state.doc, focusLine);
       if (foldEff) viewRef.current.dispatch({ effects: foldEff });
-      autoFoldedPathsRef.current.add(activePath);
     }
-    return () => { setInlineEdit(null); destroyInstances(); };
+    return () => {
+      if (viewRef.current && activeDiffMode === 'code') {
+        const folded = isImportBlockFolded(viewRef.current.state);
+        if (folded !== null) importFoldPrefsRef.current.set(activePath, folded);
+      }
+      setInlineEdit(null);
+      destroyInstances();
+    };
   }, [
     activePath, activeDiffMode, activeLoading, effectiveDiffBase,
     keymapScheme, sessionId, workspace, destroyInstances, openBpEditor, openInlineEdit, triggerDefinition, triggerReferences
