@@ -846,7 +846,7 @@ export function BrowserSettings() {
           <p className="settings-status">
             本机回环地址（localhost / 127.0.0.1）默认放行；外部站点在审批时点击「始终允许」会自动加入永久白名单，也可在此手动增删。
           </p>
-          <div className="settings-inline-actions">
+          <div className="settings-inline-actions is-field-row">
             <TextInput
               id="browser-trusted-domain-input"
               label="添加永久允许域名"

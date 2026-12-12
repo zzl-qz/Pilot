@@ -329,7 +329,6 @@ function AppearanceSettings() {
           <SegmentedControlItem value="knowledge" label="知识工作布局" />
         </SegmentedControl>
       </div>
-      <p className="settings-knowledge-layout-hint">知识工作布局（隐藏 Git/IDE/命令，专注对话、文档与产物），切换后即时保存并生效。</p>
     </section>
     <section className="settings-group settings-row">
       <div><h3>每轮用量显示</h3><p>简洁模式下默认淡化每轮耗时与缓存条，悬停或展开时清晰呈现。</p></div>

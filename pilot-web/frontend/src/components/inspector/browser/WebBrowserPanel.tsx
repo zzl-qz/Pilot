@@ -1804,7 +1804,7 @@ export function WebBrowserPanel({
                     <EmptyState
                       borderless
                       compact
-                      icon={<Icon name="search" />}
+                      icon={<Icon name="globe" />}
                       title={emptyStageTitle}
                       description={emptyStageDesc}
                       action={streamError

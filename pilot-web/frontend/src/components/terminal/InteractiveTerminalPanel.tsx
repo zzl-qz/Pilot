@@ -495,7 +495,7 @@ export function InteractiveTerminalPanel({ sessionId, workspace, compact = false
       {activeTerm && (
         <footer className="term-footer">
           <div className="term-footer-left">
-            <StatusPill tone={activeTerm.alive ? 'ok' : 'neutral'} size="sm" mono>
+            <StatusPill tone={activeTerm.alive ? 'ok' : (activeTerm.exitCode ? 'danger' : 'neutral')} size="sm" mono>
               {activeTerm.alive ? ptyModeLabel(activeTerm.ptyMode) : `已退出 (${activeTerm.exitCode ?? 0})`}
             </StatusPill>
             {streamState === 'reconnecting' && activeTerm.alive && <StatusPill tone="warn" size="sm">重连中…</StatusPill>}

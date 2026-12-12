@@ -265,12 +265,12 @@ html[data-theme] .work-products .btn {
 .work-seg-group {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: var(--space-1);
   padding: 2px;
   margin-bottom: var(--space-3);
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
-  background: var(--surface-elevated);
+  background: var(--surface-subtle);
 }
 
 .work-seg-btn.pilot-btn {

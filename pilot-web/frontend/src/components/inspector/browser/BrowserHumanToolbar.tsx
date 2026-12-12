@@ -67,14 +67,24 @@ function certBadge(cert: CertPayload | null): { tone: 'ok' | 'warn' | 'neutral';
   return { tone: 'neutral', label: '未激活' };
 }
 
-function SecurityIcon({ secure }: { secure: boolean }) {
-  return secure ? (
+function SecurityIcon({ state }: { state: 'secure' | 'warn' | 'neutral' }) {
+  if (state === 'secure') {
+    return (
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+        <rect x="3.5" y="7" width="9" height="6.5" rx="1.5" /><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" />
+      </svg>
+    );
+  }
+  if (state === 'warn') {
+    return (
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+        <path d="M8 2.5 14 13H2L8 2.5Z" /><path d="M8 6.5v3M8 11.2h.01" />
+      </svg>
+    );
+  }
+  return (
     <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
-      <rect x="3.5" y="7" width="9" height="6.5" rx="1.5" /><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" />
-    </svg>
-  ) : (
-    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
-      <path d="M8 2.5 14 13H2L8 2.5Z" /><path d="M8 6.5v3M8 11.2h.01" />
+      <circle cx="8" cy="8" r="5.5" /><path d="M8 7v3.5M8 4.8h.01" />
     </svg>
   );
 }
@@ -276,6 +286,9 @@ export function BrowserHumanToolbar({
   };
 
   const isHttps = urlParts.protocol === 'https:';
+  const isLocalHttp = urlParts.protocol === 'http:' && /^(localhost|127\.0\.0\.1|\[::1\])$/i.test(urlParts.host);
+  const isInsecureHttp = urlParts.protocol === 'http:' && !isLocalHttp;
+  const tlsState: 'secure' | 'warn' | 'neutral' = isHttps ? 'secure' : (isInsecureHttp ? 'warn' : 'neutral');
   const currentProfileObj = profiles.find((p) => p.id === recommendedProfile) || profiles[0];
   const badge = certBadge(cert);
 
@@ -284,11 +297,11 @@ export function BrowserHumanToolbar({
       <div className="browser-human-bar" role="toolbar" aria-label="浏览器安全与账号工具条">
         <IconActionButton
           variant="ghost" size="xs"
-          className={isHttps ? 'browser-human-tls-btn is-secure' : 'browser-human-tls-btn is-warn'}
+          className={tlsState === 'secure' ? 'browser-human-tls-btn is-secure' : (tlsState === 'warn' ? 'browser-human-tls-btn is-warn' : 'browser-human-tls-btn')}
           label="证书与站点数据"
-          title={isHttps ? '查看 TLS 证书与站点数据' : '非 HTTPS 连接，查看站点数据'}
+          title={tlsState === 'secure' ? '查看 TLS 证书与站点数据' : (tlsState === 'warn' ? '非 HTTPS 连接，查看站点数据' : (isLocalHttp ? '本机开发连接，查看站点数据' : '查看站点数据'))}
           active={openPop === 'cert'}
-          icon={<SecurityIcon secure={isHttps} />}
+          icon={<SecurityIcon state={tlsState} />}
           onClick={() => togglePopover('cert')}
         />
         <ActionButton variant="ghost" size="xs" className="browser-human-pill-btn" active={openPop === 'profiles'} onClick={() => togglePopover('profiles')}>

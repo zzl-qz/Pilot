@@ -337,7 +337,7 @@ export function SubagentConsolePanel({
 
   return (
     <div className="subagent-console" data-testid="subagent-console">
-      <PanelHeader compact headingAs="div" title="子代理操控台" count={derived.enriched.length}
+      <PanelHeader compact headingAs="div" title="子代理" count={derived.enriched.length}
         meta={derived.totalPending > 0 ? (
           <StatusPill size="sm" tone="warn" dot pulse data-testid="subagent-console-total-pending">待审批 {derived.totalPending} 项</StatusPill>
         ) : undefined}
