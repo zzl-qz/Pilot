@@ -1,0 +1,86 @@
+package com.pilot.core.model;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.List;
+import java.util.Map;
+
+import org.junit.jupiter.api.Test;
+
+import com.pilot.core.message.Message;
+import com.pilot.core.message.ToolCall;
+
+class TextToolCallProtocolTest {
+    private static final List<ToolDefinition> TOOLS = List.of(
+        new ToolDefinition("read_file", "读取文件", Map.of("type", "object")),
+        new ToolDefinition("list_dir", "列出目录", Map.of("type", "object")));
+
+    @Test
+    void parsesSingleAndMultipleToolCallsAndStripsTags() {
+        ModelResponse raw = new ModelResponse(
+            "我先查看文件并列出目录：\n<tool_call>{\"name\":\"read_file\",\"arguments\":{\"path\":\"README.md\"}}</tool_call>\n"
+                + "<TOOL_CALL>{\"name\":\"list_dir\",\"args\":{\"path\":\"src\",}}</TOOL_CALL>\n请稍等。",
+            List.of());
+
+        ModelResponse parsed = TextToolCallProtocol.parseResponse(raw, TOOLS);
+
+        assertEquals(ModelResponse.FinishReason.TOOL_CALLS, parsed.finishReason());
+        assertEquals(2, parsed.toolCalls().size());
+        assertEquals("text_call_1", parsed.toolCalls().get(0).callId());
+        assertEquals("read_file", parsed.toolCalls().get(0).name());
+        assertEquals("README.md", parsed.toolCalls().get(0).args().get("path"));
+        assertEquals("text_call_2", parsed.toolCalls().get(1).callId());
+        assertEquals("list_dir", parsed.toolCalls().get(1).name());
+        assertEquals("src", parsed.toolCalls().get(1).args().get("path"));
+        assertFalse(parsed.content().contains("<tool_call>"));
+        assertTrue(parsed.content().contains("我先查看文件并列出目录"));
+        assertTrue(parsed.content().contains("请稍等。"));
+    }
+
+    @Test
+    void ignoresToolCallsInsideMarkdownFencesAndUnknownTools() {
+        String content = """
+            示例用法如下，请勿直接执行：
+            ```xml
+            <tool_call>{"name":"read_file","arguments":{"path":"fake.txt"}}</tool_call>
+            ```
+            ~~~json
+            <tool_call>{"name":"list_dir","arguments":{"path":"fake"}}</tool_call>
+            ~~~
+            """;
+        assertFalse(TextToolCallProtocol.containsToolCallTag(content));
+        ModelResponse fencedOnly = TextToolCallProtocol.parseResponse(new ModelResponse(content, List.of()), TOOLS);
+        assertEquals(0, fencedOnly.toolCalls().size());
+        assertEquals(ModelResponse.FinishReason.STOP, fencedOnly.finishReason());
+
+        ModelResponse unknownOnly = TextToolCallProtocol.parseResponse(
+            new ModelResponse("<tool_call>{\"name\":\"unknown_tool\",\"arguments\":{}}</tool_call>", List.of()), TOOLS);
+        assertEquals(0, unknownOnly.toolCalls().size());
+        assertEquals(ModelResponse.FinishReason.STOP, unknownOnly.finishReason());
+    }
+
+    @Test
+    void adaptsAssistantToolCallsAndToolMessagesToTextProtocol() {
+        List<Message> history = List.of(
+            Message.system("系统提示"),
+            Message.user("检查 README"),
+            Message.assistant("读取中", List.of(new ToolCall("c1", "read_file", Map.of("path", "README.md")))),
+            Message.tool("c1", "Pilot README body"));
+
+        List<Message> adapted = TextToolCallProtocol.adaptRequest(history, TOOLS);
+
+        assertEquals(5, adapted.size());
+        assertEquals("assistant", adapted.get(2).role());
+        assertTrue(adapted.get(2).toolCalls().isEmpty());
+        assertTrue(adapted.get(2).content().contains("<tool_call>"));
+        assertTrue(adapted.get(2).content().contains("read_file"));
+        assertEquals("user", adapted.get(3).role());
+        assertTrue(adapted.get(3).content().contains("<tool_result call_id=\"c1\">"));
+        assertTrue(adapted.get(3).content().contains("Pilot README body"));
+        assertEquals("user", adapted.get(4).role());
+        assertTrue(adapted.get(4).content().contains("[文本工具调用协议]"));
+        assertTrue(adapted.get(4).content().contains("read_file"));
+    }
+}

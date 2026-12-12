@@ -15,7 +15,6 @@ public final class ModelFailureSignals {
     private static final List<String> BILLING_MARKERS = List.of("insufficient_quota", "exceeded your current quota",
         "billing_not_active", "billing hard limit", "payment required", "insufficient balance",
         "credit balance is too low", "quota has been exhausted", "余额不足", "额度已用尽", "额度已耗尽", "欠费");
-
     private static final List<String> CONTEXT_OVERFLOW_MARKERS =
         List.of("context_length_exceeded", "maximum context length", "prompt is too long", "too many tokens",
             "input is too long", "exceeds the context", "exceed context limit", "exceeds context limit",
@@ -23,13 +22,11 @@ public final class ModelFailureSignals {
             "prompt token count", "input token count", "token count exceeds", "request_too_large", "request too large",
             "exceeds the maximum size", "payload too large", "request entity too large",
             "reduce the length of the messages", "上下文超限", "上下文长度");
-
     private static final List<String> INVALID_IMAGE_MARKERS =
         List.of("invalid image", "invalid_image", "image_parse_error", "corrupted or truncated", "could not be decoded",
             "could not process image", "unable to process input image", "failed to decode image", "cannot decode image",
             "unsupported image", "malformed image", "image data is corrupted", "invalid base64 image",
             "invalid media_type", "图片损坏", "无法解码图片", "无效图片");
-
     private static final List<String> UNSUPPORTED_VISION_MARKERS =
         List.of("unknown variant `image_url`", "unknown variant 'image_url'", "unknown variant \"image_url\"",
             "unknown variant `input_image`", "unknown variant 'input_image'", "image_url is not supported",
@@ -39,6 +36,11 @@ public final class ModelFailureSignals {
             "image inputs are not supported", "vision is not supported", "multimodal is not supported",
             "not a vision model", "not a multimodal model", "cannot read image", "cannot accept image",
             "model does not support images", "不支持图片", "不支持图像", "不支持视觉", "不支持多模态", "仅支持文本", "纯文本模型");
+    private static final List<String> UNSUPPORTED_TOOLS_MARKERS =
+        List.of("does not support tools", "do not support tools", "tools is not supported", "tools are not supported",
+            "does not support function calling", "do not support function calling", "function calling is not supported",
+            "tool calling is not supported", "tool_choice is not supported", "unsupported parameter: 'tools'",
+            "unsupported parameter: \"tools\"", "unknown field `tools`", "不支持工具调用", "不支持函数调用");
 
     private ModelFailureSignals() {
     }
@@ -131,6 +133,30 @@ public final class ModelFailureSignals {
         }
         String lower = body.toLowerCase(Locale.ROOT);
         for (String marker : CONTEXT_OVERFLOW_MARKERS) {
+            if (lower.contains(marker)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 异常链中是否明确提示模型或服务端不支持原生工具/函数调用。 */
+    public static boolean unsupportedToolCalling(Throwable error) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (unsupportedToolCalling(cause.getMessage())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 错误文本是否明确提示模型或服务端不支持原生工具/函数调用。 */
+    public static boolean unsupportedToolCalling(String text) {
+        if (text == null || text.isBlank()) {
+            return false;
+        }
+        String lower = text.toLowerCase(Locale.ROOT);
+        for (String marker : UNSUPPORTED_TOOLS_MARKERS) {
             if (lower.contains(marker)) {
                 return true;
             }

@@ -15,7 +15,7 @@ function shortPathName(path: string): string {
 }
 
 export interface TurnOutputItem {
-  id: 'agents' | 'plan' | 'products' | 'changes' | 'preview' | 'commands';
+  id: 'agents' | 'plan' | 'products' | 'changes' | 'preview' | 'commands' | 'instructions';
   label: string;
   countText?: string;
   title: string;
@@ -32,6 +32,7 @@ export function buildTurnOutputItems(input: {
   previewPath?: string;
   commandsTotal: number;
   commandsRunning: number;
+  showInstructions?: boolean;
 }): TurnOutputItem[] {
   const items: TurnOutputItem[] = [];
   if (input.agentsTotal > 0) {
@@ -88,6 +89,14 @@ export function buildTurnOutputItems(input: {
       inspectorTab: 'commands'
     });
   }
+  if (input.showInstructions) {
+    items.push({
+      id: 'instructions',
+      label: '项目说明',
+      title: '编辑工作区根目录 AGENTS.md，查看 .pilot/rules 规则',
+      inspectorTab: 'instructions'
+    });
+  }
   return items;
 }
 
@@ -114,6 +123,7 @@ function countThreadArtifactBlocks(rows: readonly ThreadRow[]): number {
 /** 对话右上角/顶部紧凑本轮产出清单：仅列出非空产出项，点击直接打开对应侧栏页签。 */
 export function TurnOutputsStrip() {
   const sessionId = useStore((state) => state.sessionId);
+  const workspace = useStore((state) => state.workspace || state.draftSession?.workspace || '');
   const workbenchLayout = useStore((state) => state.ui.workbenchLayout || 'coding');
   const changeCount = useStore((state) => countChangeFiles(state.changeReport).display);
   const previewPath = useStore((state) => state.ui.previewPath || '');
@@ -148,6 +158,14 @@ export function TurnOutputsStrip() {
     ? 0
     : commandTasks.filter((task) => isCommandActive(task)).length;
   const productCount = Math.max(fetchedProducts, threadArtifactCount);
+  const hasOutputs =
+    agentsTotal > 0
+    || planTotal > 0
+    || productCount > 0
+    || (workbenchLayout !== 'knowledge' && changeCount > 0)
+    || Boolean(previewPath.trim())
+    || commandsTotal > 0;
+  const showInstructions = Boolean(hasOutputs || sessionId || workspace.trim());
 
   const items = buildTurnOutputItems({
     agentsTotal,
@@ -158,7 +176,8 @@ export function TurnOutputsStrip() {
     changeCount: workbenchLayout === 'knowledge' ? 0 : changeCount,
     previewPath,
     commandsTotal,
-    commandsRunning
+    commandsRunning,
+    showInstructions
   });
 
   if (items.length === 0) return null;

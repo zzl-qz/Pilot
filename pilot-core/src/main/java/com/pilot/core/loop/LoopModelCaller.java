@@ -14,8 +14,11 @@ import com.pilot.core.message.Message;
 import com.pilot.core.model.ModelClient;
 import com.pilot.core.model.ModelFailureKind;
 import com.pilot.core.model.ModelFailureSignals;
+import com.pilot.core.model.ModelProfile;
 import com.pilot.core.model.ModelResponse;
 import com.pilot.core.model.RequestBudget;
+import com.pilot.core.model.TextToolCallProtocol;
+import com.pilot.core.model.ToolDefinition;
 import com.pilot.core.plan.PlanItem;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.util.Texts;
@@ -82,7 +85,6 @@ final class LoopModelCaller {
     private final LoopContextFitter fitter;
     private final Host host;
     private final AgentLoop.Pause retryPause;
-
     private RetryBudget retryBudget = RetryBudget.fromSystemProperties();
     private LongSupplier wallClock = System::currentTimeMillis;
     private LongSupplier monoClock = System::nanoTime;
@@ -90,6 +92,8 @@ final class LoopModelCaller {
     private int connectionFailures;
     /** 当前运行已确认所选模型不支持视觉输入时，后续轮次提前剥离图片附件并保留路径引用。 */
     private boolean textOnlyModelFallback;
+    /** 当前通用模型端点已切换为文本标签工具协议降级。 */
+    private boolean textToolFallback;
 
     LoopModelCaller(ModelClient client, ToolRegistry tools, LoopContextFitter fitter, Host host,
         AgentLoop.Pause retryPause) {
@@ -98,6 +102,10 @@ final class LoopModelCaller {
         this.fitter = fitter;
         this.host = host;
         this.retryPause = retryPause == null ? Thread::sleep : retryPause;
+    }
+
+    private boolean isGenericProfile() {
+        return client.profile() != null && ModelProfile.PROVIDER_GENERIC.equals(client.profile().provider());
     }
 
     void setRetryBudget(RetryBudget budget) {
@@ -211,7 +219,11 @@ final class LoopModelCaller {
     private ModelResponse streamModelResponse(List<Message> request, Consumer<SessionEvent> events) {
         StreamRepeatGuard repeatGuard = new StreamRepeatGuard();
         StreamRepeatGuard reasoningRepeatGuard = new StreamRepeatGuard();
-        return client.chat(request, tools.definitions(), delta -> {
+        boolean useTextProtocol = textToolFallback && !tools.definitions().isEmpty();
+        List<Message> effectiveMessages =
+            useTextProtocol ? TextToolCallProtocol.adaptRequest(request, tools.definitions()) : request;
+        List<ToolDefinition> effectiveTools = useTextProtocol ? List.of() : tools.definitions();
+        ModelResponse raw = client.chat(effectiveMessages, effectiveTools, delta -> {
             if (delta == null || delta.isEmpty()) {
                 return;
             }
@@ -226,6 +238,18 @@ final class LoopModelCaller {
             Checks.isTrue(repeated <= 0, StreamRepeatException::new);
             forwardLiveReasoning(delta, events);
         });
+        if (useTextProtocol) {
+            return TextToolCallProtocol.parseResponse(raw, tools.definitions());
+        }
+        if (isGenericProfile() && !tools.definitions().isEmpty() && raw.toolCalls().isEmpty()
+            && TextToolCallProtocol.containsToolCallTag(raw.content())) {
+            ModelResponse parsed = TextToolCallProtocol.parseResponse(raw, tools.definitions());
+            if (!parsed.toolCalls().isEmpty()) {
+                textToolFallback = true;
+                return parsed;
+            }
+        }
+        return raw;
     }
 
     private void forwardLiveText(String delta, Consumer<SessionEvent> events) {
@@ -267,6 +291,13 @@ final class LoopModelCaller {
         }
         if (client.disableRejectedNativeTools(e)) {
             events.accept(new RunContinued(1, 1, "服务端拒绝原生工具，已自动恢复 Pilot 工具继续当前任务"));
+            return null;
+        }
+        if (isGenericProfile() && !textToolFallback && !tools.definitions().isEmpty()
+            && ModelFailureSignals.unsupportedToolCalling(e)) {
+            textToolFallback = true;
+            host.blockAssembler().onRetryOrAbort(events);
+            events.accept(new RunContinued(1, 1, "当前通用模型端点不支持原生工具调用，已自动切换文本工具协议继续"));
             return null;
         }
         ModelFailureKind kind = ModelRetryPolicy.classify(e);
@@ -372,6 +403,13 @@ final class LoopModelCaller {
         CallState state) {
         state.malformedToolRetries++;
         host.blockAssembler().onRetryOrAbort(events);
+        if (isGenericProfile() && !textToolFallback && state.malformedToolRetries >= 2
+            && !tools.definitions().isEmpty()) {
+            textToolFallback = true;
+            events.accept(new RunContinued(state.malformedToolRetries, MAX_MALFORMED_TOOL_RETRIES,
+                "通用模型连续工具调用格式异常，已切换文本工具协议重试"));
+            return;
+        }
         Checks.isTrue(state.malformedToolRetries <= MAX_MALFORMED_TOOL_RETRIES,
             () -> new ExecutionPolicy.Stop(RunFailureCode.MODEL_ERROR,
                 "模型连续 " + state.malformedToolRetries + " 次返回非法工具调用参数 JSON，已停止重试；进度和对话已保存，可继续执行。"));
@@ -388,6 +426,7 @@ final class LoopModelCaller {
         retryBudget.reset();
         connectionFailures = 0;
         textOnlyModelFallback = false;
+        textToolFallback = false;
         host.blockAssembler().onRetryOrAbort(events);
         events.accept(new RunContinued(1, 1, "主模型不可用，已自动切换备用预设：" + switched));
         return true;

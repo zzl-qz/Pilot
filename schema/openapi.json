@@ -6894,6 +6894,60 @@
         ]
       }
     },
+    "/api/sessions/{id}/instructions": {
+      "get": {
+        "operationId": "ProjectInstructionsController.sessionInstructions",
+        "tags": [
+          "ProjectInstructions"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "put": {
+        "operationId": "ProjectInstructionsController.saveSessionInstructions",
+        "tags": [
+          "ProjectInstructions"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/sessions/{id}/lineage": {
       "get": {
         "operationId": "SessionCompareController.lineage",
@@ -11208,6 +11262,40 @@
         "responses": {
           "200": {
             "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/workspaces/instructions": {
+      "get": {
+        "operationId": "ProjectInstructionsController.workspaceInstructions",
+        "tags": [
+          "ProjectInstructions"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "put": {
+        "operationId": "ProjectInstructionsController.saveWorkspaceInstructions",
+        "tags": [
+          "ProjectInstructions"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
           }
         }
       }

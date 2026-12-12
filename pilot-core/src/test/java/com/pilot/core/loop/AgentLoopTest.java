@@ -57,6 +57,7 @@ import com.pilot.core.model.ModelCapacity;
 import com.pilot.core.model.ModelClient;
 import com.pilot.core.model.ModelClientException;
 import com.pilot.core.model.ModelFailureKind;
+import com.pilot.core.model.ModelProfile;
 import com.pilot.core.model.ModelResponse;
 import com.pilot.core.model.ModelUsage;
 import com.pilot.core.model.ToolDefinition;
@@ -3244,5 +3245,125 @@ class AgentLoopTest {
         assertFalse(goalEvents.stream().anyMatch(RunEnded.class::isInstance));
         assertEquals(0, goalEvents.stream().filter(RunContinued.class::isInstance).count(),
             "Goal 模式不因陈旧计划或无改动启发式产生额外撤回催办");
+    }
+
+    @Test
+    void genericModelSwitchesToTextToolProtocolAfterUnsupportedToolsError() {
+        CountingTool tool = new CountingTool("list_dir", "src/\nREADME.md");
+        List<List<ToolDefinition>> seenTools = new ArrayList<>();
+        AtomicInteger calls = new AtomicInteger();
+        ModelClient client = new ModelClient() {
+            @Override
+            public ModelProfile profile() {
+                return ModelProfile.generic();
+            }
+
+            @Override
+            public ModelResponse chat(List<Message> messages, List<ToolDefinition> defs) {
+                seenTools.add(List.copyOf(defs));
+                int step = calls.getAndIncrement();
+                if (step == 0) {
+                    throw ModelClientException.httpError(ModelFailureKind.PERMANENT, 400, -1L,
+                        "HTTP 400: local model does not support tools");
+                }
+                if (step == 1) {
+                    return new ModelResponse("<tool_call>{\"name\":\"list_dir\",\"arguments\":{\"path\":\".\"}}</tool_call>",
+                        List.of());
+                }
+                assertTrue(messages.stream().anyMatch(m -> "user".equals(m.role()) && m.content().contains("<tool_result")),
+                    "切换文本协议后 tool 结果应以 <tool_result> user 消息送回");
+                return new ModelResponse("已完成目录查看：包含 src 和 README.md。", List.of());
+            }
+        };
+        AgentLoop loop = new AgentLoop(client, registry(tool), readOnlyGate(), config(8, 3));
+
+        AgentLoop.Result result = loop.run("查看工作区", List.of(), events::add);
+
+        assertNull(result.failureCode());
+        assertEquals("已完成目录查看：包含 src 和 README.md。", result.finalText());
+        assertEquals(1, tool.executions.get());
+        assertFalse(seenTools.get(0).isEmpty());
+        assertTrue(seenTools.get(1).isEmpty(), "降级后不应再传原生 tools schema");
+        assertTrue(seenTools.get(2).isEmpty());
+        assertTrue(events.stream().anyMatch(e -> e instanceof RunContinued c && c.reason().contains("文本工具协议")));
+    }
+
+    @Test
+    void genericModelFallsBackToTextToolProtocolAfterConsecutiveMalformedToolCalls() {
+        CountingTool tool = new CountingTool("list_dir", "ok.txt");
+        AtomicInteger calls = new AtomicInteger();
+        List<List<ToolDefinition>> seenTools = new ArrayList<>();
+        ModelClient client = new ModelClient() {
+            @Override
+            public ModelProfile profile() {
+                return ModelProfile.generic();
+            }
+
+            @Override
+            public ModelResponse chat(List<Message> messages, List<ToolDefinition> defs) {
+                seenTools.add(List.copyOf(defs));
+                int step = calls.getAndIncrement();
+                if (step < 2) {
+                    throw new ModelClientException(ModelFailureKind.MALFORMED_TOOL_CALL, "工具调用参数不是合法 JSON");
+                }
+                if (step == 2) {
+                    return new ModelResponse("检查一下\n<tool_call>{\"name\":\"list_dir\",\"arguments\":{}}</tool_call>",
+                        List.of());
+                }
+                return new ModelResponse("文本协议降级执行成功。", List.of());
+            }
+        };
+        AgentLoop loop = new AgentLoop(client, registry(tool), readOnlyGate(), config(8, 3));
+
+        AgentLoop.Result result = loop.run("列出目录", List.of(), events::add);
+
+        assertNull(result.failureCode());
+        assertEquals("文本协议降级执行成功。", result.finalText());
+        assertEquals(1, tool.executions.get());
+        assertTrue(seenTools.get(2).isEmpty());
+        assertTrue(events.stream().anyMatch(e -> e instanceof RunContinued c && c.reason().contains("连续工具调用格式异常")));
+    }
+
+    @Test
+    void genericModelParsesInlineTextToolCallWhileOfficialOpenAiProfileDoesNot() {
+        CountingTool genericTool = new CountingTool("list_dir", "found.java");
+        AtomicInteger genericStep = new AtomicInteger();
+        ModelClient genericClient = new ModelClient() {
+            @Override
+            public ModelProfile profile() {
+                return ModelProfile.generic();
+            }
+
+            @Override
+            public ModelResponse chat(List<Message> messages, List<ToolDefinition> defs) {
+                if (genericStep.getAndIncrement() == 0) {
+                    return new ModelResponse("<tool_call>{\"name\":\"list_dir\",\"arguments\":{}}</tool_call>", List.of());
+                }
+                return new ModelResponse("已找到 found.java。", List.of());
+            }
+        };
+        AgentLoop genericLoop = new AgentLoop(genericClient, registry(genericTool), readOnlyGate(), config(8, 3));
+        AgentLoop.Result genericResult = genericLoop.run("查文件", List.of(), events::add);
+        assertNull(genericResult.failureCode());
+        assertEquals(1, genericTool.executions.get());
+
+        CountingTool officialTool = new CountingTool("list_dir", "unused");
+        ModelProfile official = ModelProfile.resolve(java.net.URI.create("https://api.openai.com/v1/responses"), "gpt-5",
+            ModelProfile.PROVIDER_OPENAI, ModelProfile.AUTO, "", null, null, ModelProfile.COMPACTION_SHORT, null);
+        ModelClient officialClient = new ModelClient() {
+            @Override
+            public ModelProfile profile() {
+                return official;
+            }
+
+            @Override
+            public ModelResponse chat(List<Message> messages, List<ToolDefinition> defs) {
+                return new ModelResponse("示例：<tool_call>{\"name\":\"list_dir\",\"arguments\":{}}</tool_call>", List.of());
+            }
+        };
+        AgentLoop officialLoop = new AgentLoop(officialClient, registry(officialTool), readOnlyGate(), config(8, 3));
+        AgentLoop.Result officialResult = officialLoop.run("展示格式", List.of(), events::add);
+        assertNull(officialResult.failureCode());
+        assertEquals(0, officialTool.executions.get(), "官方模型正常路径不得把正文 <tool_call> 当成工具调用");
     }
 }

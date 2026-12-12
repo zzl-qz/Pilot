@@ -518,6 +518,24 @@ export interface ApiResults {
   metrics: S.MetricsControllerMetricsResponse;
   regenerate: S.SessionControllerMessageResponse;
   deleteSession: null;
+  instructions: ProjectInstructionsPayload;
+}
+
+export interface ProjectInstructionRule {
+  name: string;
+  path: string;
+  size: number;
+  preview: string;
+}
+
+export interface ProjectInstructionsPayload {
+  workspace: string;
+  path: string;
+  exists: boolean;
+  content: string;
+  truncated: boolean;
+  maxChars: number;
+  rules: ProjectInstructionRule[];
 }
 
 /** 模板尚未绑定会话/时间；提交任务时这两项必须存在。验收自动化由服务端补齐。 */
