@@ -84,6 +84,7 @@ try {
   const pageErrors = [];
   page.on('pageerror', (err) => pageErrors.push(err.message));
   page.setDefaultTimeout(6000);
+  await page.route('**/api/library/search*', (route) => route.fulfill({ json: { items: [] } }));
 
   await page.goto(url);
   await page.locator('#input-flow').waitFor();
@@ -341,7 +342,7 @@ try {
   // 搜索权限模式并用方向键选中后回车触发 savePermissionMode
   await page.keyboard.press(`${mod}+k`);
   await page.locator('#palette-input').fill('权限');
-  await page.waitForTimeout(60);
+  await page.locator('#palette').getByText('权限模式 · 逐次批准').waitFor();
   await page.locator('#palette-input').press('ArrowDown');
   await page.locator('#palette-input').press('ArrowDown');
   await page.locator('#palette-input').press('Enter');
@@ -351,7 +352,7 @@ try {
   // 搜索并切换会话
   await page.keyboard.press(`${mod}+k`);
   await page.locator('#palette-input').fill('会话任务 5');
-  await page.waitForTimeout(60);
+  await page.locator('#palette').getByText('会话任务 5').waitFor();
   await page.locator('#palette-input').press('Enter');
   await page.locator('#palette').waitFor({ state: 'detached' });
   await page.waitForFunction(() => store.getState().sessionId === 'sess-5');
