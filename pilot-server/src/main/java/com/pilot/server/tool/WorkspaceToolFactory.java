@@ -110,7 +110,8 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
             return size() > CACHE_LIMIT;
         }
     };
-    private final LspPool lspPool = new LspPool();
+    private volatile LspPool lspPool = new LspPool();
+    private boolean ownsLspPool = true;
     private final Map<String, InlineCodeDiagnostics.SharedState> inlineDiagnosticStates =
         java.util.Collections.synchronizedMap(new LinkedHashMap<>(16, 0.75f, true) {
             @Override
@@ -190,6 +191,22 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
         this.localSearchRuntime = localSearchRuntime;
     }
 
+    /** 注入全局共享 {@link LspPool}，避免工具工厂与 IDE 各自持有独立语言服务器进程池。 */
+    @Autowired(required = false)
+    public synchronized void setLspPool(LspPool sharedLspPool) {
+        if (sharedLspPool == null || sharedLspPool == this.lspPool) {
+            return;
+        }
+        LspPool previous = this.lspPool;
+        boolean previousOwned = this.ownsLspPool;
+        this.lspPool = sharedLspPool;
+        this.ownsLspPool = false;
+        this.cache.clear();
+        if (previousOwned && previous != null) {
+            previous.close();
+        }
+    }
+
     private WebSearchConfig ensureLocalSearchIfNeeded(WebSearchConfig config) {
         if (config != null && localSearchRuntime != null && (config.provider() == WebSearchProvider.SEARXNG
             || (config.provider() == WebSearchProvider.AUTO && config.configuredApiProviders().isEmpty()))) {
@@ -234,9 +251,11 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
     }
 
     @PreDestroy
-    void closeWebClient() {
+    public synchronized void closeWebClient() {
         webClient.close();
-        lspPool.close();
+        if (ownsLspPool) {
+            lspPool.close();
+        }
         inlineDiagnosticStates.clear();
         codeIndexes.clear();
     }
@@ -528,6 +547,9 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
         LocalCodeChecker code = LocalCodeChecker.installed(root);
         LspManager lsp = cacheWorkspaceResources ? lspManagerFor(validator.root())
             : lspPool.createTransientManager(validator.root());
+        if (!cacheWorkspaceResources && lsp != null) {
+            registry.onClose(() -> lspPool.releaseTransientManager(lsp));
+        }
         InlineCodeDiagnostics.SharedState diagState = cacheWorkspaceResources
             ? inlineDiagnosticStateFor(validator.root()) : new InlineCodeDiagnostics.SharedState();
         PostEditDiagnostics inlineDiagnostics = new InlineCodeDiagnostics(validator, code, lsp, diagState);

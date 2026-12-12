@@ -2,11 +2,9 @@ package com.pilot.core.tool.code;
 
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
-import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -42,6 +40,7 @@ import tools.jackson.databind.json.JsonMapper;
  * 悬停类型、文档符号与 {@code textDocument/publishDiagnostics} 诊断采集。
  */
 public final class LspClient implements AutoCloseable {
+    private static final org.slf4j.Logger LOGGER = org.slf4j.LoggerFactory.getLogger(LspClient.class);
     private static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(10);
     private static final int MAX_FRAME_BYTES = 16 * 1024 * 1024;
 
@@ -60,6 +59,7 @@ public final class LspClient implements AutoCloseable {
     private final Object docSyncLock = new Object();
     private final Object diagnosticMonitor = new Object();
     private final AtomicBoolean closed = new AtomicBoolean(false);
+    private final AtomicBoolean closing = new AtomicBoolean(false);
     private final AtomicBoolean readerStopped = new AtomicBoolean(false);
     private final Thread readerThread;
 
@@ -79,7 +79,7 @@ public final class LspClient implements AutoCloseable {
         ProcessBuilder builder = new ProcessBuilder(command).directory(workspace.toFile());
         Process process = builder.start();
         // 持续排空 stderr，防止子进程写满缓冲区卡死
-        Thread.ofVirtual().name("lsp-stderr-drain").start(() -> drainQuietly(process.getErrorStream()));
+        Thread.ofVirtual().name("lsp-stderr-drain").start(() -> LspClientIo.drainQuietly(process.getErrorStream()));
         LspClient client = new LspClient(workspace, process, process.getInputStream(), process.getOutputStream(),
             timeout == null ? DEFAULT_TIMEOUT : timeout);
         try {
@@ -152,7 +152,7 @@ public final class LspClient implements AutoCloseable {
     private SyncState syncDocumentTracked(Path file, String languageId, String contentOverride) throws IOException {
         Path normalized = file.toAbsolutePath().normalize();
         String uri = normalized.toUri().toString();
-        String uriKey = canonicalUriKey(uri);
+        String uriKey = LspClientIo.canonicalUriKey(uri);
         synchronized (docSyncLock) {
             String text =
                 contentOverride != null ? contentOverride : Files.readString(normalized, StandardCharsets.UTF_8);
@@ -182,12 +182,29 @@ public final class LspClient implements AutoCloseable {
         }
     }
 
+    /** 通知语言服务器文档已落盘保存（触发增量重新校验）。 */
+    public void didSave(Path file, String text) throws IOException {
+        String uri = file.toAbsolutePath().normalize().toUri().toString();
+        Map<String, Object> doc = Map.of("uri", uri);
+        notify("textDocument/didSave",
+            text == null ? Map.of("textDocument", doc) : Map.of("textDocument", doc, "text", text));
+    }
+
+    /** 通知语言服务器文档已关闭并清理客户端打开状态。 */
+    public void didClose(Path file) throws IOException {
+        String uri = file.toAbsolutePath().normalize().toUri().toString();
+        synchronized (docSyncLock) {
+            openedDocuments.remove(LspClientIo.canonicalUriKey(uri));
+        }
+        notify("textDocument/didClose", Map.of("textDocument", Map.of("uri", uri)));
+    }
+
     /** 0ms 读取最近已缓存的 publishDiagnostics 快照；尚未收到该文件诊断时返回 {@code null}。 */
     public List<JsonNode> cachedDiagnostics(Path file) {
         if (file == null) {
             return null;
         }
-        String uriKey = canonicalUriKey(file.toAbsolutePath().normalize().toUri().toString());
+        String uriKey = LspClientIo.canonicalUriKey(file.toAbsolutePath().normalize().toUri().toString());
         DiagnosticSnapshot snapshot = diagnosticsByUri.get(uriKey);
         return snapshot == null ? null : snapshot.items();
     }
@@ -466,7 +483,7 @@ public final class LspClient implements AutoCloseable {
                     Integer docVersion =
                         versionNode != null && versionNode.isIntegralNumber() ? versionNode.asInt() : null;
                     long seq = diagnosticSeq.incrementAndGet();
-                    diagnosticsByUri.put(canonicalUriKey(uri),
+                    diagnosticsByUri.put(LspClientIo.canonicalUriKey(uri),
                         new DiagnosticSnapshot(seq, docVersion, List.copyOf(items)));
                     synchronized (diagnosticMonitor) {
                         diagnosticMonitor.notifyAll();
@@ -498,35 +515,23 @@ public final class LspClient implements AutoCloseable {
         }
     }
 
-    private static void drainQuietly(InputStream stream) {
-        if (stream == null) {
-            return;
-        }
-        try (stream) {
-            byte[] buf = new byte[2048];
-            while (stream.read(buf) != -1) {
-                // 丢弃语言服务器调试 stderr，避免阻塞管道
-            }
-        } catch (IOException ignored) {
-            // 退出时关闭
-        }
-    }
-
     @Override
     public void close() {
-        if (!closed.compareAndSet(false, true)) {
+        if (!closing.compareAndSet(false, true)) {
             return;
         }
         try {
-            if (process == null || process.isAlive()) {
-                Map<String, Object> exit = Map.of("jsonrpc", "2.0", "method", "exit");
-                writeMessage(exit);
+            if (isAlive()) {
+                sendShutdownQuietly();
+                writeMessage(Map.of("jsonrpc", "2.0", "method", "exit"));
             }
-        } catch (IOException ignored) {
-            // 退出阶段忽略管道已关
+        } catch (IOException error) {
+            LOGGER.debug("关闭 LSP 客户端发送退出帧时连接已关闭: {}", error.getMessage());
+        } finally {
+            closed.set(true);
         }
-        closeQuietly(output);
-        closeQuietly(input);
+        LspClientIo.closeQuietly(output);
+        LspClientIo.closeQuietly(input);
         if (process != null) {
             ProcessSupport.terminate(process);
         }
@@ -537,29 +542,19 @@ public final class LspClient implements AutoCloseable {
         failAllPending(new IOException("LSP 客户端已关闭"));
     }
 
-    /** 统一 URI 索引键：解决 macOS /var 与 /private/var 符号链接及 Windows 盘符大小写差异。 */
-    private static String canonicalUriKey(String rawUri) {
-        if (rawUri == null || rawUri.isBlank()) {
-            return "";
-        }
+    private void sendShutdownQuietly() {
+        int id = idSeq.getAndIncrement();
+        CompletableFuture<JsonNode> future = new CompletableFuture<>();
+        pending.put(id, future);
         try {
-            Path path = Path.of(URI.create(rawUri));
-            Path normalized = Files.exists(path) ? path.toRealPath() : path.toAbsolutePath().normalize();
-            String canonical = normalized.toUri().toString();
-            return com.pilot.core.util.HostOs.isWindows() ? canonical.toLowerCase(Locale.ROOT) : canonical;
-        } catch (IOException | RuntimeException e) {
-            return rawUri;
-        }
-    }
-
-    private static void closeQuietly(Closeable closeable) {
-        if (closeable == null) {
-            return;
-        }
-        try {
-            closeable.close();
-        } catch (IOException ignored) {
-            // 忽略关闭异常
+            writeMessage(Map.of("jsonrpc", "2.0", "id", id, "method", "shutdown"));
+            future.get(250, TimeUnit.MILLISECONDS);
+        } catch (IOException | TimeoutException | ExecutionException error) {
+            LOGGER.debug("LSP shutdown 握手未完成，直接发送 exit: {}", error.getMessage());
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        } finally {
+            pending.remove(id);
         }
     }
 }

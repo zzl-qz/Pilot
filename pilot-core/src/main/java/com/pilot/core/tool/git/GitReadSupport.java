@@ -103,6 +103,15 @@ final class GitReadSupport {
     }
 
     static RunResult run(Path workspace, List<String> gitArgs) {
+        return execute(workspace, gitArgs, false);
+    }
+
+    /** 执行可能触发仓库 Hooks 的 Git 写命令（如 git commit 需运行 pre-commit / commit-msg 校验）。 */
+    static RunResult runWithHooks(Path workspace, List<String> gitArgs) {
+        return execute(workspace, gitArgs, true);
+    }
+
+    private static RunResult execute(Path workspace, List<String> gitArgs, boolean allowHooks) {
         List<String> command = new ArrayList<>(gitArgs.size() + 12);
         command.add("git");
         command.add("-c");
@@ -111,8 +120,10 @@ final class GitReadSupport {
         command.add("core.fsmonitor=false");
         command.add("-c");
         command.add("diff.external=");
-        command.add("-c");
-        command.add("core.hooksPath=");
+        if (!allowHooks) {
+            command.add("-c");
+            command.add("core.hooksPath=");
+        }
         if (!gitArgs.isEmpty() && "diff".equals(gitArgs.getFirst())) {
             command.add("diff");
             command.add("--no-ext-diff");

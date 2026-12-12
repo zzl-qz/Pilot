@@ -5,6 +5,8 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -26,6 +28,7 @@ public final class EditTransaction {
     private final String transactionId;
     private final Map<Path, String> stagedTexts = new LinkedHashMap<>();
     private final Map<Path, byte[]> stagedBytes = new LinkedHashMap<>();
+    private final Map<Path, byte[]> baselineHashes = new LinkedHashMap<>();
     private boolean hasCommitted;
 
     /**
@@ -156,6 +159,7 @@ public final class EditTransaction {
     }
 
     private TransactionJournal writeStagedFilesAtomically() throws IOException {
+        verifyBaselinesUnchanged();
         List<FileBackup> appliedBackups = new ArrayList<>(stagedBytes.size());
         List<Path> modifiedPaths = new ArrayList<>(stagedBytes.size());
         try {
@@ -170,6 +174,32 @@ public final class EditTransaction {
         } catch (IOException | RuntimeException failure) {
             revertAfterCommitFailure(appliedBackups, failure);
             throw failure;
+        }
+    }
+
+    private void verifyBaselinesUnchanged() throws IOException {
+        for (Path target : stagedBytes.keySet()) {
+            byte[] expected = baselineHashes.get(target);
+            if (expected == null) {
+                continue;
+            }
+            if (!Files.isRegularFile(target)) {
+                throw new IllegalStateException(
+                    "Target file \"" + target + "\" changed on disk since staging: no longer a regular file");
+            }
+            byte[] current = sha256(Files.readAllBytes(target));
+            if (!MessageDigest.isEqual(expected, current)) {
+                throw new IllegalStateException(
+                    "Target file \"" + target + "\" changed on disk since staging: re-read before editing");
+            }
+        }
+    }
+
+    private static byte[] sha256(byte[] bytes) {
+        try {
+            return MessageDigest.getInstance("SHA-256").digest(bytes);
+        } catch (NoSuchAlgorithmException error) {
+            throw new IllegalStateException("SHA-256 algorithm unavailable", error);
         }
     }
 
@@ -224,7 +254,9 @@ public final class EditTransaction {
         }
         Checks.isTrue(Files.isRegularFile(normalized), () -> new IllegalArgumentException(
             "Target file \"" + normalized + "\" does not exist: expected an existing regular file"));
-        return Files.readString(normalized, StandardCharsets.UTF_8);
+        byte[] diskBytes = Files.readAllBytes(normalized);
+        baselineHashes.putIfAbsent(normalized, sha256(diskBytes));
+        return new String(diskBytes, StandardCharsets.UTF_8);
     }
 
     private void ensureMutable() {

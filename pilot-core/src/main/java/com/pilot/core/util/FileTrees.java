@@ -37,9 +37,9 @@ public final class FileTrees {
         writeAtomic(target, content.getBytes(StandardCharsets.UTF_8));
     }
 
-    /** 原子写文件：父目录不存在时自动创建，移动失败时清理临时文件。 */
+    /** 原子写文件：父目录不存在时自动创建，保留已有文件权限，移动失败时清理临时文件。 */
     public static void writeAtomic(Path target, byte[] bytes) throws IOException {
-        writeAtomicInternal(target, bytes, false, false, null, MoveMode.FALLBACK_REPLACE, null);
+        writeAtomicInternal(target, bytes, false, true, null, MoveMode.FALLBACK_REPLACE, null);
     }
 
     /** 原子写文件并在替换前 {@code fsync} 临时文件，供需要崩溃一致性的状态落盘使用。 */

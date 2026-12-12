@@ -1,6 +1,7 @@
 package com.pilot.core.tool.code;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -17,6 +18,7 @@ import java.util.function.Function;
 import com.pilot.core.runtime.ExecutablePath;
 import com.pilot.core.util.FileNames;
 import com.pilot.core.util.HostOs;
+import com.pilot.core.util.Sha256;
 import com.pilot.kit.util.Checks;
 import com.pilot.kit.util.Copies;
 
@@ -150,12 +152,12 @@ public final class LspManager implements AutoCloseable {
             }
             case "python" -> {
                 for (String bin : List.of("basedpyright-langserver", "pyright-langserver")) {
-                    Path resolved = resolveOnPath(bin);
+                    Path resolved = resolvePythonServer(bin);
                     if (resolved != null) {
                         yield wrapExecutable(resolved, List.of("--stdio"));
                     }
                 }
-                Path pylsp = resolveOnPath("pylsp");
+                Path pylsp = resolvePythonServer("pylsp");
                 yield pylsp != null ? wrapExecutable(pylsp, List.of()) : List.of();
             }
             case "go" -> {
@@ -172,10 +174,33 @@ public final class LspManager implements AutoCloseable {
             }
             case "java" -> {
                 Path jdtls = resolveOnPath("jdtls");
-                yield jdtls != null ? wrapExecutable(jdtls, List.of()) : List.of();
+                if (jdtls == null) {
+                    yield List.of();
+                }
+                Path dataDir = jdtlsDataDir(workspace);
+                yield wrapExecutable(jdtls, dataDir == null ? List.of() : List.of("-data", dataDir.toString()));
             }
             default -> List.of();
         };
+    }
+
+    private Path resolvePythonServer(String binary) {
+        List<Path> venvDirs = List.of(workspace.resolve(".venv").resolve(WINDOWS ? "Scripts" : "bin"),
+            workspace.resolve("venv").resolve(WINDOWS ? "Scripts" : "bin"));
+        Path local = ExecutablePath.executableCandidates(venvDirs.stream(), binary, WINDOWS)
+            .filter(Files::isRegularFile).findFirst().orElse(null);
+        return local != null ? local : resolveOnPath(binary);
+    }
+
+    private static Path jdtlsDataDir(Path workspaceRoot) {
+        String hash = Sha256.hex(workspaceRoot.toString().getBytes(StandardCharsets.UTF_8)).substring(0, 16);
+        Path dir = Path.of(System.getProperty("java.io.tmpdir"), "pilot-jdtls-data", hash);
+        try {
+            Files.createDirectories(dir);
+            return dir;
+        } catch (IOException e) {
+            return null;
+        }
     }
 
     private static Path resolveOnPath(String binary) {

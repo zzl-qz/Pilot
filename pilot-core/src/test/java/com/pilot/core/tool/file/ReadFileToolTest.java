@@ -15,6 +15,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import com.pilot.core.edit.LineFingerprint;
 import com.pilot.core.tool.SnapshotSink;
 import com.pilot.core.tool.runtime.ReadTracker;
 import com.pilot.core.workspace.PathValidator;
@@ -337,5 +338,26 @@ class ReadFileToolTest {
         EditFileTool edit = new EditFileTool(new PathValidator(workspace), SnapshotSink.none(), new ReadTracker());
         assertTrue(read.confirm(Map.of("path", "alias.txt")), "指向 .env 的符号链接读取必须触发确认");
         assertTrue(edit.confirm(Map.of("path", "alias.txt")), "指向 .env 的符号链接编辑必须触发确认");
+    }
+
+    @Test
+    void rendersLineAnchorsAndReadsSinglePassTailWindow() throws IOException {
+        Path file = workspace.resolve("Tail.java");
+        StringBuilder body = new StringBuilder("\uFEFF");
+        for (int i = 1; i <= 25; i++) {
+            body.append("line-").append(i).append('\n');
+        }
+        Files.writeString(file, body.toString(), StandardCharsets.UTF_8);
+
+        String anchored =
+            tool.execute(Map.of("path", "Tail.java", "start_line", 1, "line_count", 2, "show_anchors", true));
+        assertTrue(anchored.contains(LineFingerprint.formatLine(1, "line-1")), anchored);
+        assertTrue(anchored.contains(LineFingerprint.formatLine(2, "line-2")), anchored);
+
+        String tail =
+            tool.execute(Map.of("path", "Tail.java", "start_line", -4, "line_count", 2, "show_anchors", true));
+        assertTrue(tail.contains(LineFingerprint.formatLine(22, "line-22")), tail);
+        assertTrue(tail.contains(LineFingerprint.formatLine(23, "line-23")), tail);
+        assertTrue(tail.contains("显示第 22 到第 23 行，文件共 25 行"), tail);
     }
 }

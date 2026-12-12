@@ -1,6 +1,8 @@
 // 已遵守 Clean Code 规范版本：v1.0
 package com.pilot.core.tool.git;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -10,6 +12,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.pilot.core.message.ToolNames;
+import com.pilot.core.permission.SensitiveFileGuard;
 import com.pilot.core.tool.Availability;
 import com.pilot.core.tool.BoundTool;
 import com.pilot.core.tool.ToolResult;
@@ -29,8 +32,13 @@ public final class GitCommitTool extends BoundTool<GitCommitTool.Args> {
 
     /** {@code git_commit} 工具参数。 */
     public record Args(@Param(desc = "提交信息（不能为空）") String message,
-        @Param(required = false, desc = "可选：本次要暂存的工作区相对文件路径列表；为空时仅提交已暂存改动") List<String> paths, @Param(required = false,
-            name = "amend", strict = true, desc = "可选：是否改写上一次提交（--amend），为 true 时需要人工确认") boolean isAmend) {
+        @Param(required = false, desc = "可选：本次要暂存的工作区相对文件路径列表；为空时仅提交已暂存改动") List<String> paths,
+        @Param(required = false, name = "amend", strict = true,
+            desc = "可选：是否改写上一次提交（--amend），为 true 时需要人工确认") boolean isAmend,
+        @Param(required = false, desc = "可选：为 true 时仅提交 paths 列表中的文件（git commit --only），需同时传 paths") Boolean only) {
+        public Args(String message, List<String> paths, boolean isAmend) {
+            this(message, paths, isAmend, null);
+        }
     }
 
     private final PathValidator pathValidator;
@@ -76,17 +84,61 @@ public final class GitCommitTool extends BoundTool<GitCommitTool.Args> {
 
     private ToolResult stageAndCommit(Args args) {
         String cleanMessage = requireValidMessage(args.message());
+        boolean commitOnly = Boolean.TRUE.equals(args.only());
+        List<String> stagedPaths = List.of();
         if (args.paths() != null && !args.paths().isEmpty()) {
-            List<String> stagedPaths = GitWriteSupport.resolveWritableRelativePaths(pathValidator, args.paths());
+            stagedPaths = GitWriteSupport.resolveWritableRelativePaths(pathValidator, args.paths());
             String addError = stagePaths(stagedPaths);
             if (addError != null) {
                 return ToolResult.text(addError);
             }
+        } else if (commitOnly) {
+            return ToolResult.text("ERROR: 指定 only=true 时必须同时提供非空 paths 列表");
         }
-        List<String> commitCommand = buildCommitCommand(cleanMessage, args.isAmend());
-        GitReadSupport.RunResult commitResult = GitReadSupport.run(pathValidator.root(), commitCommand);
+        String sensitiveError = rejectSensitiveTargets(commitOnly ? stagedPaths : List.of());
+        if (sensitiveError != null) {
+            return ToolResult.text(sensitiveError);
+        }
+        List<String> commitCommand =
+            buildCommitCommand(cleanMessage, args.isAmend(), commitOnly ? stagedPaths : List.of());
+        GitReadSupport.RunResult commitResult = GitReadSupport.runWithHooks(pathValidator.root(), commitCommand);
         // git commit 不修改工作区源码，返回空 changedPaths 避免触发 CompletionGate/LintGate 误判。
         return ToolResult.text(GitWriteSupport.formatResult("commit", commitResult, "提交已完成。"));
+    }
+
+    private String rejectSensitiveTargets(List<String> onlyPaths) {
+        List<String> candidates = new ArrayList<>();
+        if (!onlyPaths.isEmpty()) {
+            candidates.addAll(onlyPaths);
+        } else {
+            GitReadSupport.RunResult staged =
+                GitReadSupport.run(pathValidator.root(), List.of("diff", "--cached", "--name-only", "-z"));
+            if (staged.ok() && staged.output() != null && !staged.output().isEmpty()) {
+                for (String entry : staged.output().split("\0")) {
+                    if (!entry.isEmpty()) {
+                        candidates.add(entry);
+                    }
+                }
+            }
+        }
+        for (String relPath : candidates) {
+            if (isSensitiveCommitPath(relPath)) {
+                return "ERROR: 提交内容包含敏感文件（请先移除或取消暂存）：" + relPath;
+            }
+        }
+        return null;
+    }
+
+    private boolean isSensitiveCommitPath(String relPath) {
+        if (SensitiveFileGuard.isSensitivePath(relPath)) {
+            return true;
+        }
+        try {
+            Path resolved = pathValidator.root().resolve(relPath);
+            return Files.exists(resolved) && SensitiveFileGuard.isSensitivePath(resolved.toRealPath().toString());
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     private static String requireValidMessage(String rawMessage) {
@@ -108,14 +160,23 @@ public final class GitCommitTool extends BoundTool<GitCommitTool.Args> {
         return false;
     }
 
-    private static List<String> buildCommitCommand(String cleanMessage, boolean isAmend) {
+    private static List<String> buildCommitCommand(String cleanMessage, boolean isAmend, List<String> onlyPaths) {
         List<String> commitCommand = new ArrayList<>();
         commitCommand.add("commit");
         if (isAmend) {
             commitCommand.add("--amend");
         }
+        if (!onlyPaths.isEmpty()) {
+            commitCommand.add("--only");
+        }
         commitCommand.add("-m");
         commitCommand.add(cleanMessage);
+        if (!onlyPaths.isEmpty()) {
+            commitCommand.add("--");
+            for (String relativePath : onlyPaths) {
+                commitCommand.add(":(literal)" + relativePath);
+            }
+        }
         return commitCommand;
     }
 

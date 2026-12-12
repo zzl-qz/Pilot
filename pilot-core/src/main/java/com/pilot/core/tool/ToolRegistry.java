@@ -27,7 +27,8 @@ import com.pilot.kit.util.Checks;
  * {@link #definitions()} 与 {@link #names()} 只包含当前可用的工具，
  * 即「向模型声明的能力」以运行时实际握手结果为准，而不是以注册为准。
  */
-public final class ToolRegistry {
+public final class ToolRegistry implements AutoCloseable {
+    private static final org.slf4j.Logger LOGGER = org.slf4j.LoggerFactory.getLogger(ToolRegistry.class);
     /**
      * 低频与按需工具不进首轮请求的 schema，保持日常高频原语在首轮稳定可调用、低频工具按需激活，
      * 既避免日常文件/Git/命令状态激活中途打破 KV 前缀缓存，又防止冷门工具撑大首轮上下文。
@@ -53,6 +54,7 @@ public final class ToolRegistry {
      * 顺序就是请求里的追加顺序：中途打开一个工具只在末尾新增一项，前面已有的定义一个字节都不动。
      */
     private final CopyOnWriteArrayList<String> enabled = new CopyOnWriteArrayList<>();
+    private final CopyOnWriteArrayList<AutoCloseable> closeHooks = new CopyOnWriteArrayList<>();
 
     public record EnableResult(List<String> opened, Map<String, String> unavailable, List<String> alreadyCore,
         List<String> unknown) {
@@ -250,6 +252,32 @@ public final class ToolRegistry {
 
     public Map<String, Tool> asMap() {
         return Map.copyOf(tools);
+    }
+
+    /** 登记注册表关闭时需一并释放的关联资源（如临时 LSP 管理器）。 */
+    public void onClose(AutoCloseable hook) {
+        if (hook != null) {
+            closeHooks.add(hook);
+        }
+    }
+
+    /** 迁移子视图派生的关闭钩子。 */
+    public void copyCloseHooksFrom(ToolRegistry source) {
+        if (source != null && source != this) {
+            closeHooks.addAll(source.closeHooks);
+        }
+    }
+
+    @Override
+    public void close() {
+        for (AutoCloseable hook : closeHooks) {
+            try {
+                hook.close();
+            } catch (Exception error) {
+                LOGGER.warn("释放工具关闭钩子失败", error);
+            }
+        }
+        closeHooks.clear();
     }
 
     /** 能力探测抛异常按不可用处理：宁可少声明，也不能让注册表读取失败拖垮请求。 */

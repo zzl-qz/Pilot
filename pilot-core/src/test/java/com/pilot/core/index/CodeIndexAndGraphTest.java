@@ -10,6 +10,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 
@@ -134,5 +135,43 @@ class CodeIndexAndGraphTest {
         Path target = workspace.resolve(relativePath);
         Files.createDirectories(target.getParent());
         return Files.writeString(target, content, StandardCharsets.UTF_8);
+    }
+
+    @Test
+    void extractsTypeScriptGenericsClassMethodsTemplateLiteralsAndRespectsCooldown() throws Exception {
+        String longNonMatch = "a ".repeat(260) + "notAMethod";
+        writeFile("src/Big.java", "public class Big {\n  // " + longNonMatch + "\n  String " + longNonMatch + "\n}\n");
+        writeFile("src/widget.ts", """
+            export class StoreClient {
+              async fetchItem<T>(id: string): Promise<T> {
+                const tpl = `prefix ${ helper({ id }) }
+                  still inside template ${fallback}`;
+                return tpl as unknown as T;
+              }
+            }
+            export function wrapValue<T>(v: T): T { return v; }
+            export const makeTag: <T>(x: T) => string = <T>(x: T): string => {
+              return String(x);
+            };
+            """);
+        CodeIndex index = new CodeIndex(workspace);
+        int refreshed = index.refreshWorkspace(Duration.ofSeconds(10));
+        assertTrue(refreshed >= 2);
+        assertEquals(1, index.findDefinitions("fetchItem").size());
+        assertEquals("StoreClient", index.findDefinitions("fetchItem").getFirst().containerName());
+        assertEquals(1, index.findDefinitions("wrapValue").size());
+        assertEquals(1, index.findDefinitions("makeTag").size());
+
+        List<String> masked = BraceBlockSupport
+            .stripCommentsAndStrings(List.of("const s = `a ${helper({ k: `inner ${bar}` })}", "  world`;"));
+        assertTrue(masked.get(0).contains("helper"));
+        assertTrue(masked.get(0).contains("bar"));
+        assertFalse(masked.get(1).contains("world"));
+
+        writeFile("src/AddedLater.ts", "export function addedLater() {}\n");
+        assertEquals(0, index.refreshWorkspace(Duration.ofMinutes(1)));
+        assertTrue(index.findDefinitions("addedLater").isEmpty());
+        assertTrue(index.refreshWorkspace() >= 1);
+        assertEquals(1, index.findDefinitions("addedLater").size());
     }
 }
