@@ -24,7 +24,10 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.stream.Stream;
 
+import com.pilot.core.exec.EnvironmentSanitizer;
+import com.pilot.core.exec.OsSandbox;
 import com.pilot.core.exec.ProcessSupport;
+import com.pilot.core.tool.command.TerminalCommandPolicy;
 import com.pilot.core.util.HostOs;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.core.workspace.WorkspaceViolationException;
@@ -120,12 +123,16 @@ public interface AcpSessionBridge extends AutoCloseable {
     void close();
 
     static AcpSessionBridge local(PrintStream err) {
-        return new LocalBridge(err, LocalBridge::defaultPrompt);
+        return new LocalBridge(err, LocalBridge::defaultPrompt, null);
     }
 
     static AcpSessionBridge local(PrintStream err, PromptExecutor promptExecutor) {
+        return local(err, promptExecutor, null);
+    }
+
+    static AcpSessionBridge local(PrintStream err, PromptExecutor promptExecutor, BooleanSupplier sandboxEnabled) {
         PromptExecutor effective = promptExecutor == null ? LocalBridge::defaultPrompt : promptExecutor;
-        return new LocalBridge(err, effective);
+        return new LocalBridge(err, effective, sandboxEnabled);
     }
 
     /**
@@ -175,13 +182,15 @@ public interface AcpSessionBridge extends AutoCloseable {
 
         private final PrintStream err;
         private final PromptExecutor promptExecutor;
+        private final BooleanSupplier sandboxEnabled;
         private final Map<String, ManagedTerminal> terminals = new ConcurrentHashMap<>();
         private final AtomicLong terminalSeq = new AtomicLong();
         private final AtomicBoolean closed = new AtomicBoolean();
 
-        private LocalBridge(PrintStream err, PromptExecutor promptExecutor) {
+        private LocalBridge(PrintStream err, PromptExecutor promptExecutor, BooleanSupplier sandboxEnabled) {
             this.err = err;
             this.promptExecutor = promptExecutor;
+            this.sandboxEnabled = sandboxEnabled;
         }
 
         @Override
@@ -308,15 +317,27 @@ public interface AcpSessionBridge extends AutoCloseable {
             throws IOException {
             Checks.isTrue(!closed.get(),
                 () -> new AcpProtocol.RpcException(AcpProtocol.ERR_INTERNAL, "ACP bridge is closed"));
-            Path workDir = (request.cwd() == null || request.cwd().isBlank()) ? canonicalRoot(workspace)
+            Path root = canonicalRoot(workspace);
+            Path workDir = (request.cwd() == null || request.cwd().isBlank()) ? root
                 : resolveWorkspacePath(workspace, request.cwd(), false);
             Checks.isTrue(Files.isDirectory(workDir), () -> new AcpProtocol.RpcException(AcpProtocol.ERR_INVALID_PARAMS,
                 "Terminal cwd is not a directory: " + workDir));
+            String policyError =
+                TerminalCommandPolicy.validate(root, workDir, request.command(), request.args(), request.env());
+            Checks.isTrue(policyError == null,
+                () -> new AcpProtocol.RpcException(AcpProtocol.ERR_WORKSPACE_VIOLATION, policyError));
             int limit = clampOutputLimit(request.outputByteLimit());
             List<String> commandLine = buildCommandLine(request.command(), request.args());
-            ProcessBuilder builder = new ProcessBuilder(commandLine);
+            Boolean sandboxOverride = sandboxEnabled == null ? null : sandboxEnabled.getAsBoolean();
+            OsSandbox.Launch sandbox = OsSandbox.wrap(commandLine, root, List.of(), sandboxOverride);
+            Checks.isTrue(!sandbox.command().isEmpty(),
+                () -> new AcpProtocol.RpcException(AcpProtocol.ERR_WORKSPACE_VIOLATION, sandbox.label()));
+            ProcessBuilder builder = new ProcessBuilder(sandbox.command());
             builder.directory(workDir.toFile());
             builder.redirectErrorStream(true);
+            Map<String, String> inherited = EnvironmentSanitizer.defaults().inherit(builder.environment());
+            builder.environment().clear();
+            builder.environment().putAll(inherited);
             if (request.env() != null && !request.env().isEmpty()) {
                 builder.environment().putAll(request.env());
             }
@@ -413,6 +434,13 @@ public interface AcpSessionBridge extends AutoCloseable {
             terminals.clear();
             for (ManagedTerminal term : snapshot) {
                 term.release();
+            }
+            if (promptExecutor instanceof AutoCloseable closeable) {
+                try {
+                    closeable.close();
+                } catch (Exception e) {
+                    logErr("Failed to close prompt executor: " + e.getMessage());
+                }
             }
         }
 

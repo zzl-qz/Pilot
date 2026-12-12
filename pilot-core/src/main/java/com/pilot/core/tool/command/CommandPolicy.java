@@ -722,7 +722,7 @@ final class CommandPolicy {
         return new Prefix(Map.copyOf(env), List.copyOf(tokens.subList(index, tokens.size())), null);
     }
 
-    private static String unsafeEnv(String name) {
+    static String unsafeEnv(String name) {
         String upper = name.toUpperCase(Locale.ROOT);
         if (BLOCKED_PREFIX_ENV.contains(upper) || upper.startsWith("DYLD_") || upper.startsWith("LD_")
             || upper.startsWith("GIT_CONFIG_") || upper.startsWith("BASH_FUNC_") || upper.startsWith("PILOT_")) {
