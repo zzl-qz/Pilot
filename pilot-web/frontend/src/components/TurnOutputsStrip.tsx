@@ -123,7 +123,6 @@ function countThreadArtifactBlocks(rows: readonly ThreadRow[]): number {
 /** 对话右上角/顶部紧凑本轮产出清单：仅列出非空产出项，点击直接打开对应侧栏页签。 */
 export function TurnOutputsStrip() {
   const sessionId = useStore((state) => state.sessionId);
-  const workspace = useStore((state) => state.workspace || state.draftSession?.workspace || '');
   const workbenchLayout = useStore((state) => state.ui.workbenchLayout || 'coding');
   const changeCount = useStore((state) => countChangeFiles(state.changeReport).display);
   const previewPath = useStore((state) => state.ui.previewPath || '');
@@ -165,7 +164,7 @@ export function TurnOutputsStrip() {
     || (workbenchLayout !== 'knowledge' && changeCount > 0)
     || Boolean(previewPath.trim())
     || commandsTotal > 0;
-  const showInstructions = Boolean(hasOutputs || sessionId || workspace.trim());
+  const showInstructions = Boolean(hasOutputs);
 
   const items = buildTurnOutputItems({
     agentsTotal,

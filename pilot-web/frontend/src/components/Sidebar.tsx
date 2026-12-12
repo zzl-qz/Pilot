@@ -745,7 +745,8 @@ const SessionRow = memo(function SessionRow({ session, isActive, visible, onActi
     : [session.title, statusLabel ? `状态：${statusLabel}` : '', session.workspace || ''].filter(Boolean).join('\n');
 
   const dotStatus = hasPendingApproval || hasPendingQuestion ? 'waiting_approval' : (status || 'idle');
-  const showUnreadDot = Boolean(session.unread && status !== 'running');
+  const hasActiveStatusDot = !pendingBadge && !['idle', 'completed', 'done', 'ready'].includes(dotStatus);
+  const showUnreadDot = Boolean(session.unread && !hasActiveStatusDot && !pendingBadge);
   const endMeta = !blank ? (
     <span className="session-meta">
       {pendingBadge ? (

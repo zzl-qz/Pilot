@@ -273,6 +273,7 @@ html[data-theme] body .sidebar .project-name.pilot-btn > span > span:has(.projec
   text-overflow: ellipsis;
 }
 
+html[data-theme] body .sidebar .project-head:is(:hover, :focus-within) .project-name.pilot-btn,
 html[data-theme] body .sidebar .project-name.pilot-btn:hover {
   background: var(--surface-hover);
   color: var(--ink-primary);
@@ -308,7 +309,7 @@ html[data-theme] body .sidebar .project-head .project-actions {
   align-items: center;
   gap: 2px;
   padding-inline-start: var(--space-1);
-  background: var(--surface-sidebar);
+  background: transparent;
   background-image: none;
   opacity: 0;
   pointer-events: none;
@@ -345,7 +346,8 @@ html[data-theme] body .sidebar .nav-head .icon-btn svg {
 
 html[data-theme] body .sidebar .project-sessions {
   margin-left: var(--space-3);
-  padding: 2px 0;
+  padding: 2px 0 2px var(--space-2);
+  border-left: 1px solid var(--border-subtle);
   gap: 2px;
 }
 
@@ -384,11 +386,6 @@ html[data-theme] body .sidebar .session-item.pilot-btn {
 
 html[data-theme] body .sidebar .session-row .session-item.pilot-btn {
   padding-right: var(--space-2);
-}
-
-html[data-theme] body .sidebar .session-row:is(:hover, :focus-within) .session-item.pilot-btn,
-html[data-theme] body .sidebar .session-row:has(.session-more[aria-expanded="true"]) .session-item.pilot-btn {
-  padding-right: 38px;
 }
 
 html[data-theme] body .sidebar .session-item.pilot-btn > span {
@@ -458,7 +455,8 @@ html[data-theme] body .sidebar .session-time {
 
 html[data-theme] body .sidebar .session-row:is(:hover, :focus-within) .session-time,
 html[data-theme] body .sidebar .session-row:has(.session-more[aria-expanded="true"]) .session-time {
-  display: none;
+  opacity: 0;
+  pointer-events: none;
 }
 
 html[data-theme] body .sidebar .session-pending-badge.pilot-status-pill {

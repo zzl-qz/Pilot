@@ -14,11 +14,22 @@
   transition:
     background-color var(--duration-fast) var(--ease-standard),
     border-color var(--duration-fast) var(--ease-standard),
-    color var(--duration-fast) var(--ease-standard);
+    color var(--duration-fast) var(--ease-standard),
+    transform var(--duration-fast) var(--ease-standard);
 }
 
 .pilot-btn:is(:hover, :active):not(:disabled, [aria-disabled="true"]) {
   background-image: none;
+}
+
+.pilot-btn:active:not(:disabled, [aria-disabled="true"]) {
+  transform: scale(0.985);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pilot-btn:active:not(:disabled, [aria-disabled="true"]) {
+    transform: none;
+  }
 }
 
 .pilot-btn--xs {
@@ -225,11 +236,6 @@
 
 .pilot-status-pill__dot.is-pulsing {
   animation: pulse 1.4s ease-in-out infinite;
-}
-
-.pilot-status-pill__label {
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 /* === 3. PanelHeader === */

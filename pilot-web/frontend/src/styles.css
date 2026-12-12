@@ -2132,6 +2132,11 @@ html[data-theme] .app > .main {
   border-radius: var(--radius-lg);
   overflow: hidden;
 }
+@media (min-width: 961px) {
+  html[data-theme] .app.sidebar-collapsed > .main {
+    margin-left: var(--space-2);
+  }
+}
 html[data-theme] .app.sidebar-collapsed .sidebar { visibility: hidden; padding-inline: 0; }
 html[data-theme] .gutter-left { top: var(--shell-top); left: calc(var(--sidebar-w) - 3px); }
 html[data-theme] .crumb-root {
