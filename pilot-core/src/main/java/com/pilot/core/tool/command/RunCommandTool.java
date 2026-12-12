@@ -68,6 +68,10 @@ public final class RunCommandTool implements Tool, ProducesCheck {
     private static final List<String> SEARCH_COMMANDS = List.of("rg", "grep");
     /** 启动失败里代表「可执行文件不存在」的两种写法（Windows 与 POSIX）。 */
     private static final Pattern MISSING_EXECUTABLE = Pattern.compile("CreateProcess error=2|Cannot run program");
+    /** Windows 受限令牌下子进程 DLL 初始化失败（0xC0000142）。 */
+    private static final int TOKEN_INIT_FAILURE = -1073741502;
+    private static final String SANDBOX_TOKEN_LABEL = "Windows 受限令牌";
+    private static final String HOST_FALLBACK_NOTE = "注意：Windows 受限令牌无法启动该程序（0xC0000142），本条命令已改在本机执行，写入不受限。";
     /**
      * Windows PowerShell 5.1 链式脚本里每个管道单元执行后的退出码捕获。必须先置 null 的
      * {@code $global:LASTEXITCODE}：块内赋值不加 {@code global:} 只会建块内局部变量，原生命令写入的值盖不住，
@@ -379,6 +383,7 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             text = run(prepared.command(), prepared.displayTokens(), prepared.workdir(), prepared.timeoutMs(),
                 prepared.env(), prepared.unsandboxed(), prepared.discardStderr(), prepared.stdinText());
             terminal = true;
+            text = retryOnHostWhenSandboxCannotStart(prepared, text);
         } else {
             ManagedRun managed = runManaged(prepared.command(), prepared.displayTokens(), prepared.workdir(),
                 prepared.background(), prepared.timeoutMs(), tracking, prepared.env(), prepared.interactive(),
@@ -466,6 +471,32 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             return false;
         }
         return text.contains("退出码: 0") || text.contains("状态: COMPLETED");
+    }
+
+    /**
+     * 受限令牌建得出进程、却起不来子程序（{@code 0xC0000142}，设备如 {@code NUL} 被写限制拒绝）时，
+     * 整条命令等于什么都没跑。这种失败要能识别出来改在本机执行，否则 node、python、git 这类程序永远跑不起来。
+     */
+    static boolean sandboxChildInitFailed(String text) {
+        if (text == null || !text.contains(SANDBOX_TOKEN_LABEL)) {
+            return false;
+        }
+        Matcher matcher = EXIT_CODE.matcher(text);
+        Integer code = null;
+        while (matcher.find()) {
+            code = Integer.parseInt(matcher.group(1));
+        }
+        return code != null && code == TOKEN_INIT_FAILURE;
+    }
+
+    /** 受限令牌起不来子程序时改在本机重跑一次：第一次根本没有进程跑起来，重跑不会重复副作用。 */
+    private String retryOnHostWhenSandboxCannotStart(Prepared prepared, String text) {
+        if (prepared.unsandboxed() || !sandboxChildInitFailed(text)) {
+            return text;
+        }
+        String retried = run(prepared.command(), prepared.displayTokens(), prepared.workdir(), prepared.timeoutMs(),
+            prepared.env(), true, prepared.discardStderr(), prepared.stdinText());
+        return HOST_FALLBACK_NOTE + "\n" + retried;
     }
 
     private static String withTrackingWarning(String text, String warning) {
