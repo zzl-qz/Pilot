@@ -18,6 +18,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiPredicate;
 import java.util.function.BooleanSupplier;
@@ -246,23 +247,18 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
         boolean recordingStarted = false;
         String routedModelName = "";
         try {
-            parallelSlots.acquire();
-            slotHeld = true;
+            slotHeld = acquireParallelSlot();
+            if (!slotHeld) {
+                return finishCancelledSlotWait(agentId);
+            }
             recordingStarted = startProcessRecording(browserSessionId);
             ToolRegistry childTools = isolatedChildTools(browserSessionId, agentId, localRecorder);
-            AgentLoop.Config baseChildConfig = SubagentSupport.subagentConfig(parentConfig, budget.maxSteps(),
-                PROMPTS.get("subagent/browser").strip());
-            int browserRepeatRemind =
-                baseChildConfig.repeatRemindAt() > 0 ? Math.min(baseChildConfig.repeatRemindAt(), 2) : 2;
-            int browserRepeatAbort =
-                baseChildConfig.repeatAbortAt() > 0 ? Math.min(baseChildConfig.repeatAbortAt(), 4) : 4;
-            AgentLoop.Config childConfig = new AgentLoop.Config(baseChildConfig.maxSteps(), browserRepeatRemind,
-                Math.max(browserRepeatRemind + 1, browserRepeatAbort), baseChildConfig.systemPrompt(), List::of,
-                baseChildConfig.contextLimit(), false);
+            AgentLoop.Config childConfig = buildChildConfig();
             String requestedModel = childRoute.get();
             ModelClient childClient = SubagentSupport.resolveRoutedClient(client, requestedModel, routedModels);
             routedModelName = childClient == client ? "default" : requestedModel.strip();
-            AgentLoop loop = new AgentLoop(boundedClient(childClient), childTools, permissionGate, approvals,
+            ApprovalBroker childApprovals = SubagentSupport.namespacedApprovals(approvals, agentId);
+            AgentLoop loop = new AgentLoop(boundedClient(childClient), childTools, permissionGate, childApprovals,
                 childConfig, cancelled::getAsBoolean);
             String prompt = buildPrompt(task, url, invocation.background(), external, purpose, resumed != null);
             AgentLoop.Result result = loop.run(prompt, priorHistory,
@@ -296,6 +292,32 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
                 parallelSlots.release();
             }
         }
+    }
+
+    private boolean acquireParallelSlot() throws InterruptedException {
+        while (!cancelled.getAsBoolean()) {
+            if (parallelSlots.tryAcquire(100, TimeUnit.MILLISECONDS)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private ToolResult finishCancelledSlotWait(String agentId) {
+        String report = "ERROR: 浏览器子代理等待执行槽位时已取消";
+        events.accept(new SubagentFinished(agentId, report, false, "CANCELLED", false));
+        return ToolResult.text(report);
+    }
+
+    private AgentLoop.Config buildChildConfig() {
+        AgentLoop.Config baseChildConfig =
+            SubagentSupport.subagentConfig(parentConfig, budget.maxSteps(), PROMPTS.get("subagent/browser").strip());
+        int browserRepeatRemind =
+            baseChildConfig.repeatRemindAt() > 0 ? Math.min(baseChildConfig.repeatRemindAt(), 2) : 2;
+        int browserRepeatAbort = baseChildConfig.repeatAbortAt() > 0 ? Math.min(baseChildConfig.repeatAbortAt(), 4) : 4;
+        return new AgentLoop.Config(baseChildConfig.maxSteps(), browserRepeatRemind,
+            Math.max(browserRepeatRemind + 1, browserRepeatAbort), baseChildConfig.systemPrompt(), List::of,
+            baseChildConfig.contextLimit(), false);
     }
 
     private ToolResult completeSubagent(AgentLoop.Result result, Invocation invocation, String routedModelName,

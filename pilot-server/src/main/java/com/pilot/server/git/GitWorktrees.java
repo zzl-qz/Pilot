@@ -1,5 +1,6 @@
 package com.pilot.server.git;
 
+import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
@@ -40,6 +41,8 @@ import com.pilot.server.store.PilotDataDir;
  */
 @Component
 public class GitWorktrees {
+    private static final System.Logger LOG = System.getLogger(GitWorktrees.class.getName());
+    private static final int PATHSPEC_BATCH_SIZE = 100;
     private final PilotDataDir dataDir;
     private RunRegistry registry;
     private CommandTaskManager commands;
@@ -166,18 +169,12 @@ public class GitWorktrees {
             Files.delete(index);
             var env = Map.of("GIT_INDEX_FILE", index.toAbsolutePath().toString());
             checked(command(root, env, null, "read-tree", baseCommit));
-            checked(command(root, env, null, "add", "--all", "--", "."));
-            String modes = checked(command(root, env, null, "diff", "--cached", "--raw", baseCommit, "--"));
-            if (Pattern.compile("(?m)^:(?:160000 [0-9]{6}|[0-9]{6} 160000) ").matcher(modes).find()) {
-                return "";
-            }
-            String names = checked(command(root, env, null, "diff", "--cached", "--name-only", "-z", baseCommit, "--"));
-            for (String name : Arrays.stream(names.split("\\u0000")).filter(n -> !n.isEmpty()).toList()) {
-                if (Files.isSymbolicLink(root.resolve(name))) {
-                    return "";
-                }
-            }
-            return checked(command(root, env, null, "diff", "--cached", "--binary", "--full-index", baseCommit, "--"));
+            checked(command(root, env, null, "add", "-u", "--", "."));
+            skipTrackedSpecialEntries(root, env, baseCommit);
+            List<String> untracked = collectSafeUntracked(root, env);
+            runBatchedPathCommand(root, env, List.of("--literal-pathspecs", "add", "--"), untracked);
+            return checked(command(root, env, null, "diff", "--cached", "--binary", "--full-index", "--no-renames",
+                baseCommit, "--"));
         } catch (IOException e) {
             throw new IllegalArgumentException("无法读取当前未提交改动：" + e.getMessage(), e);
         } finally {
@@ -189,6 +186,91 @@ public class GitWorktrees {
                 }
             }
         }
+    }
+
+    private static void skipTrackedSpecialEntries(Path root, Map<String, String> env, String baseCommit) {
+        String raw =
+            checked(command(root, env, null, "diff", "--cached", "--raw", "--no-renames", "-z", baseCommit, "--"));
+        if (raw.isEmpty()) {
+            return;
+        }
+        String[] tokens = raw.split("\\u0000");
+        List<String> skipped = new ArrayList<>();
+        for (int i = 0; i + 1 < tokens.length; i++) {
+            String meta = tokens[i];
+            if (!meta.startsWith(":")) {
+                continue;
+            }
+            String path = tokens[++i];
+            if (path.isEmpty()) {
+                continue;
+            }
+            String[] parts = meta.substring(1).split(" ");
+            String srcMode = parts.length > 0 ? parts[0] : "";
+            String dstMode = parts.length > 1 ? parts[1] : "";
+            boolean specialMode = "160000".equals(srcMode) || "160000".equals(dstMode) || "120000".equals(srcMode)
+                || "120000".equals(dstMode);
+            if (specialMode || hasSymlinkComponent(root, path) || isSubmoduleOrNestedRepo(root, path)) {
+                skipped.add(path);
+            }
+        }
+        runBatchedPathCommand(root, env, List.of("--literal-pathspecs", "reset", "-q", baseCommit, "--"), skipped);
+    }
+
+    private static List<String> collectSafeUntracked(Path root, Map<String, String> env) {
+        String raw = checked(command(root, env, null, "ls-files", "--others", "--exclude-standard", "-z", "--", "."));
+        if (raw.isEmpty()) {
+            return List.of();
+        }
+        Path normalizedRoot = root.toAbsolutePath().normalize();
+        List<String> safe = new ArrayList<>();
+        for (String path : raw.split("\\u0000")) {
+            if (path.isEmpty() || path.endsWith("/")) {
+                continue;
+            }
+            Path resolved = normalizedRoot.resolve(path).normalize();
+            if (!resolved.startsWith(normalizedRoot) || hasSymlinkComponent(normalizedRoot, path)
+                || isSubmoduleOrNestedRepo(normalizedRoot, path)
+                || !Files.isRegularFile(resolved, LinkOption.NOFOLLOW_LINKS)) {
+                continue;
+            }
+            safe.add(path);
+        }
+        return safe;
+    }
+
+    private static void runBatchedPathCommand(Path root, Map<String, String> env, List<String> prefix,
+        List<String> paths) {
+        for (int i = 0; i < paths.size(); i += PATHSPEC_BATCH_SIZE) {
+            List<String> batch = paths.subList(i, Math.min(paths.size(), i + PATHSPEC_BATCH_SIZE));
+            List<String> args = new ArrayList<>(prefix.size() + batch.size());
+            args.addAll(prefix);
+            args.addAll(batch);
+            checked(command(root, env, null, args.toArray(String[]::new)));
+        }
+    }
+
+    private static boolean hasSymlinkComponent(Path root, String relativePath) {
+        Path current = root.toAbsolutePath().normalize();
+        for (String part : relativePath.split("/")) {
+            if (part.isEmpty() || ".".equals(part)) {
+                continue;
+            }
+            current = current.resolve(part);
+            if (Files.isSymbolicLink(current)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isSubmoduleOrNestedRepo(Path root, String relativePath) {
+        if (relativePath.endsWith("/")) {
+            return true;
+        }
+        Path target = root.resolve(relativePath);
+        return Files.isDirectory(target, LinkOption.NOFOLLOW_LINKS)
+            && Files.exists(target.resolve(".git"), LinkOption.NOFOLLOW_LINKS);
     }
 
     private void cleanupFailedCreate(Path root, Path destination, String id, String worktreeBranch,
@@ -305,15 +387,15 @@ public class GitWorktrees {
                 () -> new IllegalStateException("预览后文件已变化，请重新预览再交回"));
             if (!patch.diff.isBlank()) {
                 Path basePath = Path.of(meta.base);
+                List<String> existingConflicts = existingConflicts(basePath, patch.files);
+                Checks.isTrue(existingConflicts.isEmpty(), () -> new IllegalArgumentException(
+                    "原目录存在未解决的合并冲突（" + String.join("、", existingConflicts) + "），请先处理后再交回"));
                 if (patch.conflict.isBlank()) {
                     Exec applied = command(basePath, Map.of(), patch.diff, "apply", "--binary", "--whitespace=nowarn");
                     Checks.isTrue(applied.exit == 0,
                         () -> new IllegalArgumentException("交回失败，请检查原目录：" + applied.output.strip()));
                 } else {
                     Checks.isTrue(opts.threeWay(), () -> new IllegalArgumentException(patch.conflict));
-                    List<String> existingUnmerged = unmergedFiles(basePath, Map.of());
-                    Checks.isTrue(existingUnmerged.isEmpty(), () -> new IllegalArgumentException(
-                        "原目录存在未解决的合并冲突（" + String.join("、", existingUnmerged) + "），请先处理后再交回"));
                     Map<Path, byte[]> backup = snapshotTargets(basePath, patch.files);
                     ThreeWayOutcome outcome = applyThreeWayWithTempIndex(basePath, patch.diff, patch.files);
                     mergedThreeWay = true;
@@ -397,6 +479,49 @@ public class GitWorktrees {
             return List.of();
         }
         return Arrays.stream(exec.output.split("\\R")).map(String::strip).filter(s -> !s.isEmpty()).toList();
+    }
+
+    private static List<String> existingConflicts(Path basePath, List<String> targetFiles) {
+        LinkedHashSet<String> conflicts = new LinkedHashSet<>(unmergedFiles(basePath, Map.of()));
+        Path normalizedBase = basePath.toAbsolutePath().normalize();
+        for (String name : targetFiles) {
+            Path target = normalizedBase.resolve(name).normalize();
+            if (target.startsWith(normalizedBase) && hasConflictMarkers(target)) {
+                conflicts.add(name);
+            }
+        }
+        return List.copyOf(conflicts);
+    }
+
+    private static boolean hasConflictMarkers(Path file) {
+        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+            return false;
+        }
+        try {
+            if (Files.size(file) > 10_000_000L) {
+                return false;
+            }
+        } catch (IOException e) {
+            LOG.log(System.Logger.Level.DEBUG, "读取文件大小跳过冲突标记检查: " + file, e);
+            return false;
+        }
+        boolean sawStart = false;
+        boolean sawMid = false;
+        try (BufferedReader reader = Files.newBufferedReader(file, StandardCharsets.ISO_8859_1)) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (!sawStart && (line.equals("<<<<<<<") || line.startsWith("<<<<<<< "))) {
+                    sawStart = true;
+                } else if (sawStart && !sawMid && "=======".equals(line)) {
+                    sawMid = true;
+                } else if (sawStart && sawMid && (line.equals(">>>>>>>") || line.startsWith(">>>>>>> "))) {
+                    return true;
+                }
+            }
+        } catch (IOException e) {
+            LOG.log(System.Logger.Level.DEBUG, "读取文件内容跳过冲突标记检查: " + file, e);
+        }
+        return false;
     }
 
     private static Map<Path, byte[]> snapshotTargets(Path basePath, List<String> files) {

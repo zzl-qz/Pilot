@@ -352,7 +352,11 @@ public final class McpManager implements AutoCloseable {
             return existing;
         }
         if (existing != null) {
-            existing.close();
+            if (existing.crashed()) {
+                existing.closeCrashed();
+            } else {
+                existing.close();
+            }
         }
         return startClient(workspace, server, key, selected, config);
     }
@@ -372,7 +376,10 @@ public final class McpManager implements AutoCloseable {
     }
 
     private void validateRunningPermission(String server, McpClient existing, Selection expected, boolean allowStart) {
-        Checks.isTrue(allowStart || (existing != null && existing == expected.client() && existing.running()),
+        boolean sameOrCrashedReconnect = existing != null
+            && (existing == expected.client() || (expected.client() != null && expected.client().crashed()))
+            && (existing.running() || existing.crashed());
+        Checks.isTrue(allowStart || sameOrCrashedReconnect,
             () -> new McpException("MCP 连接状态已变化或尚未启动；请先用 mcp_tools 重新发现并按权限确认，未执行本次调用"));
     }
 
@@ -411,6 +418,28 @@ public final class McpManager implements AutoCloseable {
     public List<McpToolInfo> knownTools(Path workspace, String server) {
         Selection selected = selection(workspace, server);
         return current(selected) && selected.client().running() ? selected.client().cachedTools() : List.of();
+    }
+
+    boolean availableForInvocation(Path workspace, String server) {
+        Selection selected = selection(workspace, server);
+        return current(selected) && (selected.client().running() || selected.client().crashed());
+    }
+
+    McpClient currentRunningClient(Path workspace, String server, Selection expected) {
+        if (closed) {
+            return null;
+        }
+        Selection selected = selection(workspace, server);
+        if (expected != null) {
+            validateExpected(selected, expected);
+        }
+        return current(selected) && selected.client().running() ? selected.client() : null;
+    }
+
+    List<McpToolInfo> knownToolsForPolicy(Path workspace, String server) {
+        Selection selected = selection(workspace, server);
+        return current(selected) && (selected.client().running() || selected.client().crashed())
+            ? selected.client().lastKnownTools() : List.of();
     }
 
     public List<McpToolInfo> tools(Path workspace, String server) {
@@ -507,18 +536,18 @@ public final class McpManager implements AutoCloseable {
         return client(workspace, server, expected, allowStart).getPrompt(promptName, arguments, LIST_TIMEOUT);
     }
 
-    /** 为当前工作区已运行 MCP 服务器的工具生成带原生 JSON Schema 的延迟适配器。 */
+    /** 为当前工作区已运行（或可自动重连）的 MCP 服务器工具生成带原生 JSON Schema 的延迟适配器，并消除重名冲突。 */
     public List<McpNativeToolAdapter> runningNativeTools(Path workspace) {
         List<McpNativeToolAdapter> adapters = new ArrayList<>();
         for (String server : servers(workspace).keySet()) {
-            if (!running(workspace, server)) {
+            if (!availableForInvocation(workspace, server)) {
                 continue;
             }
-            for (McpToolInfo info : knownTools(workspace, server)) {
+            for (McpToolInfo info : knownToolsForPolicy(workspace, server)) {
                 adapters.add(new McpNativeToolAdapter(this, workspace, server, info));
             }
         }
-        return List.copyOf(adapters);
+        return McpNativeToolAdapter.disambiguate(adapters);
     }
 
     private static boolean hasParseFailure(Map<String, McpServerConfig> configs) {
@@ -534,7 +563,7 @@ public final class McpManager implements AutoCloseable {
     }
 
     private McpPermissionPolicy permissionPolicy(String server, Selection selected) {
-        if (userConfig == null || !current(selected) || !selected.client().running()) {
+        if (userConfig == null || !current(selected) || !(selected.client().running() || selected.client().crashed())) {
             return McpPermissionPolicy.UNTRUSTED;
         }
         try {
@@ -563,12 +592,12 @@ public final class McpManager implements AutoCloseable {
 
     ReadOnlyGrant readOnlyGrant(Path workspace, String server, String tool) {
         Selection selected = selection(workspace, server);
-        if (!current(selected) || !selected.client().running()) {
+        if (!current(selected) || !(selected.client().running() || selected.client().crashed())) {
             return null;
         }
         McpPermissionPolicy policy = permissionPolicy(server, selected);
         long revision = selected.client().catalogRevision();
-        List<McpToolInfo> tools = selected.client().cachedTools();
+        List<McpToolInfo> tools = selected.client().lastKnownTools();
         return tools.stream().anyMatch(info -> info.name().equals(tool) && policy.readOnly(info))
             ? new ReadOnlyGrant(selected.client(), policy, tools, revision) : null;
     }
@@ -578,11 +607,33 @@ public final class McpManager implements AutoCloseable {
     }
 
     JsonNode call(Path workspace, String server, String tool, Map<String, Object> arguments, ReadOnlyGrant grant) {
-        McpClient client = client(workspace, server, selection(workspace, server), false);
-        Checks.isTrue(
-            grant == null || (grant.equals(readOnlyGrant(workspace, server, tool)) && grant.client() == client),
+        Selection before = selection(workspace, server);
+        boolean crashedBefore = before.client() != null && before.client().crashed();
+        McpClient client = client(workspace, server, before, false);
+        Checks.isTrue(grantMatchesAfterCallStart(workspace, server, tool, grant, client, crashedBefore),
             () -> new McpException("MCP 本地只读策略、连接或工具列表已变化，请重新检查权限；未执行本次调用"));
         return client.call(tool, arguments, CALL_TIMEOUT);
+    }
+
+    private boolean grantMatchesAfterCallStart(Path workspace, String server, String tool, ReadOnlyGrant grant,
+        McpClient client, boolean crashedBefore) {
+        if (grant == null) {
+            return true;
+        }
+        ReadOnlyGrant currentGrant = readOnlyGrant(workspace, server, tool);
+        if (currentGrant == null || currentGrant.client() != client) {
+            return false;
+        }
+        if (grant.equals(currentGrant)) {
+            return true;
+        }
+        return crashedBefore && Objects.equals(grant.policy(), currentGrant.policy())
+            && Objects.equals(toolHash(grant.tools(), tool), toolHash(currentGrant.tools(), tool));
+    }
+
+    private static String toolHash(List<McpToolInfo> tools, String tool) {
+        return tools.stream().filter(info -> info.name().equals(tool)).findFirst().map(McpTrustStore::hash)
+            .orElse(null);
     }
 
     @Override

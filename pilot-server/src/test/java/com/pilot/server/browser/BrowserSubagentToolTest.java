@@ -13,7 +13,11 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import javax.imageio.ImageIO;
@@ -22,8 +26,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import com.pilot.core.approval.ApprovalBroker;
+import com.pilot.core.approval.InMemoryApprovalBroker;
 import com.pilot.core.browser.BrowserBackend;
 import com.pilot.core.browser.BrowserHandoffBroker;
+import com.pilot.core.event.ApprovalRequired;
 import com.pilot.core.event.SessionEvent;
 import com.pilot.core.event.SubagentFinished;
 import com.pilot.core.event.SubagentStarted;
@@ -212,6 +218,66 @@ class BrowserSubagentToolTest {
                 System.setProperty("pilot.artifacts.dir", prevArtifacts);
             }
         }
+    }
+
+    @Test
+    void namespacesChildBrowserApprovalsToAvoidCollisionAndDeadlock() throws Exception {
+        FakeBackend backend = new FakeBackend();
+        InMemoryApprovalBroker sharedApprovals = new InMemoryApprovalBroker(Duration.ofSeconds(10));
+        CopyOnWriteArrayList<ApprovalRequired> requiredEvents = new CopyOnWriteArrayList<>();
+        CountDownLatch twoArrived = new CountDownLatch(2);
+
+        ModelClient modelA = newModelEmittingDuplicateCallId("任务A完成");
+        ModelClient modelB = newModelEmittingDuplicateCallId("任务B完成");
+
+        BrowserSubagentTool toolA =
+            createTool(backend, "ses_ns", "run_a", modelA, sharedApprovals, requiredEvents, twoArrived);
+        BrowserSubagentTool toolB =
+            createTool(backend, "ses_ns", "run_b", modelB, sharedApprovals, requiredEvents, twoArrived);
+
+        try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<ToolResult> futureA = pool.submit(() -> toolA
+                .executeResult(new BrowserSubagentTool.Args("点击提交A", null, null, null, null, null, "browserA")));
+            Future<ToolResult> futureB = pool.submit(() -> toolB
+                .executeResult(new BrowserSubagentTool.Args("点击提交B", null, null, null, null, null, "browserB")));
+
+            assertTrue(twoArrived.await(5, TimeUnit.SECONDS), "两个并发浏览器子代理都应发出审批事件且不冲突");
+            assertEquals(2, sharedApprovals.pending().size(), "共享 ApprovalBroker 中两个子代理同名 call_1 必须带独立命名空间共存");
+            List<String> ids = requiredEvents.stream().map(ApprovalRequired::callId).toList();
+            assertEquals(2, ids.stream().distinct().count(), ids.toString());
+            assertTrue(ids.stream().allMatch(id -> id.startsWith("bagent_") && id.endsWith(":dup_call_1")),
+                ids.toString());
+
+            assertTrue(sharedApprovals.resolve(ids.get(0), true));
+            assertEquals(1, sharedApprovals.pending().size(), "放行一个子代理不应错误消耗另一个子代理的审批");
+            assertTrue(sharedApprovals.resolve(ids.get(1), true));
+
+            ToolResult resA = futureA.get(5, TimeUnit.SECONDS);
+            ToolResult resB = futureB.get(5, TimeUnit.SECONDS);
+            assertTrue(resA.text().contains("任务A完成"), resA.text());
+            assertTrue(resB.text().contains("任务B完成"), resB.text());
+        }
+    }
+
+    private BrowserSubagentTool createTool(FakeBackend backend, String sessionId, String runId, ModelClient model,
+        ApprovalBroker approvals, List<ApprovalRequired> captured, CountDownLatch latch) {
+        return new BrowserSubagentTool(new BrowserSubagentTool.Dependencies(backend, sessionId, runId,
+            new PathValidator(temp), model, new PolicyPermissionGate(PermissionMode.ASK), approvals,
+            new AgentLoop.Config(6, 0, 3, "sys"), event -> {
+                if (event instanceof ApprovalRequired req) {
+                    captured.add(req);
+                    latch.countDown();
+                }
+            }, () -> false, SpawnAgentTool.UsageSink.none(), new BrowserHandoffBroker(), record -> {
+            }));
+    }
+
+    private static ModelClient newModelEmittingDuplicateCallId(String conclusion) {
+        AtomicInteger turn = new AtomicInteger();
+        return (messages, toolDefs) -> turn.incrementAndGet() == 1
+            ? new ModelResponse("点击操作",
+                List.of(new ToolCall("dup_call_1", "browser", Map.of("action", "click", "selector", "#go"))))
+            : new ModelResponse(conclusion, List.of());
     }
 
     private static final class FakeBackend implements BrowserBackend {

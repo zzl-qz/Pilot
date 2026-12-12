@@ -135,7 +135,7 @@ public final class McpCallTool extends PromptedTool {
             text.append("显式 env 键：").append(String.join(", ", config.env().keySet())).append('\n');
         }
         McpToolInfo observed = null;
-        for (McpToolInfo info : manager.knownTools(workspace, server)) {
+        for (McpToolInfo info : manager.knownToolsForPolicy(workspace, server)) {
             if (info.name().equals(tool)) {
                 observed = info;
                 break;
@@ -188,7 +188,7 @@ public final class McpCallTool extends PromptedTool {
         binding.put("server", server);
         binding.put("tool", tool);
         binding.put("configHash", McpTrustStore.hash(config));
-        for (McpToolInfo info : manager.knownTools(workspace, server)) {
+        for (McpToolInfo info : manager.knownToolsForPolicy(workspace, server)) {
             if (info.name().equals(tool)) {
                 binding.put("toolHash", McpTrustStore.hash(info));
                 break;

@@ -113,72 +113,95 @@ final class McpHttpTransport implements AutoCloseable {
         return McpAppResource.initializeParams(McpClient.PROTOCOL_VERSION);
     }
 
+    private record RetryState(boolean expiredSession, boolean unauthorized, String overrideToken) {
+    }
+
     private JsonNode postStreamable(long id, String method, Map<String, Object> params, long deadline,
         AtomicBoolean dispatched, boolean retryExpiredSession) {
+        return postStreamable(id, method, params, deadline, dispatched,
+            new RetryState(retryExpiredSession, true, null));
+    }
+
+    private JsonNode postStreamable(long id, String method, Map<String, Object> params, long deadline,
+        AtomicBoolean dispatched, RetryState retry) {
         byte[] payload = encodeRequest(id, method, params);
-        HttpRequest.Builder req = baseRequest(baseUri, remainingDuration(deadline))
-            .header("Content-Type", "application/json").header("Accept", "application/json, text/event-stream")
-            .header("MCP-Protocol-Version", McpClient.PROTOCOL_VERSION)
-            .POST(HttpRequest.BodyPublishers.ofByteArray(payload));
-        String sentSessionId = sessionId;
-        if (sentSessionId != null && !sentSessionId.isBlank()) {
-            req.header("Mcp-Session-Id", sentSessionId);
-        }
-        String sentEventId = lastEventId;
-        if (sentEventId != null && !sentEventId.isBlank()) {
-            req.header("Last-Event-ID", sentEventId);
-        }
+        PreparedRequest prepared = buildJsonRpcPost(payload, deadline, true, retry.overrideToken());
         dispatched.set(true);
-        HttpResponse<InputStream> response = send(req.build(), method);
+        HttpResponse<InputStream> response = send(prepared.request(), method);
+        boolean refreshUnauthorized = false;
         try (InputStream body = response.body()) {
             int code = response.statusCode();
-            Checks.isTrue(!(code == 404 && retryExpiredSession && sentSessionId != null && !sentSessionId.isBlank()),
-                () -> new ExpiredSessionException(sentSessionId));
-            response.headers().firstValue("Mcp-Session-Id").filter(v -> !v.isBlank())
-                .ifPresent(v -> sessionId = v.strip());
-            Checks.isTrue(!(code >= 300 && code < 400), () -> {
-                String location = response.headers().firstValue("Location").orElse("");
-                return new McpException("远程 MCP 服务器返回重定向（HTTP " + code + (location.isBlank() ? "" : " -> " + location)
-                    + "），为避免泄露认证头已停止跟随，请填写最终地址");
-            });
-            Checks.isTrue(code >= 200 && code < 300, () -> {
-                String snippet = readErrorSnippet(body);
-                return new McpException(
-                    "远程 MCP 服务器 " + name + " 返回 HTTP " + code + (snippet.isBlank() ? "" : "：" + snippet));
-            });
-            String contentType = response.headers().firstValue("Content-Type").orElse("").toLowerCase(Locale.ROOT);
-            if (contentType.contains("text/event-stream")) {
-                return readSseResponse(body, id, deadline);
+            if (code == 401 && retry.unauthorized() && prepared.oauthToken() != null) {
+                refreshUnauthorized = true;
+            } else {
+                return consumeStreamableResponse(response, body, id, deadline, prepared.sentSessionId(),
+                    retry.expiredSession());
             }
-            byte[] bytes = readBounded(body, McpJson.MAX_FRAME_BYTES);
-            return extractRpcResult(bytes, id);
         } catch (IOException e) {
             throw new McpException("读取远程 MCP 响应失败：" + e.getMessage());
         }
+        if (refreshUnauthorized) {
+            String refreshed = oauthProvider.refreshBearerToken(prepared.oauthToken());
+            return postStreamable(id, method, params, deadline, dispatched,
+                new RetryState(retry.expiredSession(), false, refreshed));
+        }
+        throw new McpException("读取远程 MCP 响应失败");
+    }
+
+    private JsonNode consumeStreamableResponse(HttpResponse<InputStream> response, InputStream body, long id,
+        long deadline, String sentSessionId, boolean retryExpiredSession) throws IOException {
+        int code = response.statusCode();
+        Checks.isTrue(!(code == 404 && retryExpiredSession && sentSessionId != null && !sentSessionId.isBlank()),
+            () -> new ExpiredSessionException(sentSessionId));
+        response.headers().firstValue("Mcp-Session-Id").filter(v -> !v.isBlank()).ifPresent(v -> sessionId = v.strip());
+        Checks.isTrue(!(code >= 300 && code < 400), () -> {
+            String location = response.headers().firstValue("Location").orElse("");
+            return new McpException("远程 MCP 服务器返回重定向（HTTP " + code + (location.isBlank() ? "" : " -> " + location)
+                + "），为避免泄露认证头已停止跟随，请填写最终地址");
+        });
+        Checks.isTrue(code >= 200 && code < 300, () -> {
+            String snippet = readErrorSnippet(body);
+            return new McpException(
+                "远程 MCP 服务器 " + name + " 返回 HTTP " + code + (snippet.isBlank() ? "" : "：" + snippet));
+        });
+        String contentType = response.headers().firstValue("Content-Type").orElse("").toLowerCase(Locale.ROOT);
+        if (contentType.contains("text/event-stream")) {
+            return readSseResponse(body, id, deadline);
+        }
+        byte[] bytes = readBounded(body, McpJson.MAX_FRAME_BYTES);
+        return extractRpcResult(bytes, id);
     }
 
     private void sendNotification(String method, long deadline) {
+        sendNotification(method, deadline, true, null);
+    }
+
+    private void sendNotification(String method, long deadline, boolean retryUnauthorized, String overrideToken) {
         Map<String, Object> message = new LinkedHashMap<>();
         message.put("jsonrpc", "2.0");
         message.put("method", method);
-        byte[] payload = encodeRaw(message);
-        HttpRequest.Builder req = baseRequest(baseUri, remainingDuration(deadline))
-            .header("Content-Type", "application/json").header("Accept", "application/json, text/event-stream")
-            .header("MCP-Protocol-Version", McpClient.PROTOCOL_VERSION)
-            .POST(HttpRequest.BodyPublishers.ofByteArray(payload));
-        if (sessionId != null && !sessionId.isBlank()) {
-            req.header("Mcp-Session-Id", sessionId);
-        }
-        HttpResponse<InputStream> response = send(req.build(), method);
+        PreparedRequest prepared = buildJsonRpcPost(encodeRaw(message), deadline, false, overrideToken);
+        HttpResponse<InputStream> response = send(prepared.request(), method);
+        boolean refreshUnauthorized = false;
         try (InputStream body = response.body()) {
             int code = response.statusCode();
-            Checks.isTrue(code >= 200 && code < 300, () -> {
-                String snippet = readErrorSnippet(body);
-                return new McpException(
-                    "远程 MCP 通知 " + method + " 失败（HTTP " + code + (snippet.isBlank() ? "" : "：" + snippet) + "）");
-            });
-        } catch (IOException ignored) {
-            // 通知本身无需响应体
+            if (code == 401 && retryUnauthorized && prepared.oauthToken() != null) {
+                refreshUnauthorized = true;
+            } else {
+                Checks.isTrue(code >= 200 && code < 300, () -> {
+                    String snippet = readErrorSnippet(body);
+                    return new McpException(
+                        "远程 MCP 通知 " + method + " 失败（HTTP " + code + (snippet.isBlank() ? "" : "：" + snippet) + "）");
+                });
+            }
+        } catch (IOException e) {
+            if (!refreshUnauthorized) {
+                throw new McpException("关闭远程 MCP 通知响应失败：" + e.getMessage());
+            }
+        }
+        if (refreshUnauthorized) {
+            String refreshed = oauthProvider.refreshBearerToken(prepared.oauthToken());
+            sendNotification(method, deadline, false, refreshed);
         }
     }
 
@@ -384,7 +407,48 @@ final class McpHttpTransport implements AutoCloseable {
         };
     }
 
+    private PreparedRequest buildJsonRpcPost(byte[] payload, long deadline, boolean includeEventId,
+        String overrideBearerToken) {
+        HttpRequest.Builder req = baseRequest(baseUri, remainingDuration(deadline), false)
+            .header("Content-Type", "application/json").header("Accept", "application/json, text/event-stream")
+            .header("MCP-Protocol-Version", McpClient.PROTOCOL_VERSION)
+            .POST(HttpRequest.BodyPublishers.ofByteArray(payload));
+        String oauthUsed = null;
+        if (overrideBearerToken != null) {
+            req.header("Authorization", "Bearer " + overrideBearerToken);
+            oauthUsed = overrideBearerToken;
+        } else if (!hasConfiguredAuthorization() && oauthProvider != null) {
+            oauthUsed = oauthProvider.bearerToken();
+            req.header("Authorization", "Bearer " + oauthUsed);
+        }
+        String sentSessionId = sessionId;
+        if (sentSessionId != null && !sentSessionId.isBlank()) {
+            req.header("Mcp-Session-Id", sentSessionId);
+        }
+        if (includeEventId) {
+            String sentEventId = lastEventId;
+            if (sentEventId != null && !sentEventId.isBlank()) {
+                req.header("Last-Event-ID", sentEventId);
+            }
+        }
+        return new PreparedRequest(req.build(), sentSessionId, oauthUsed);
+    }
+
+    private boolean hasConfiguredAuthorization() {
+        for (Map.Entry<String, String> entry : config.headers().entrySet()) {
+            String key = entry.getKey() == null ? "" : entry.getKey().strip();
+            if ("authorization".equalsIgnoreCase(key) && entry.getValue() != null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private HttpRequest.Builder baseRequest(URI target, Duration timeout) {
+        return baseRequest(target, timeout, true);
+    }
+
+    private HttpRequest.Builder baseRequest(URI target, Duration timeout, boolean attachOAuth) {
         HttpRequest.Builder builder = HttpRequest.newBuilder(target);
         if (timeout != null) {
             builder.timeout(timeout);
@@ -401,10 +465,13 @@ final class McpHttpTransport implements AutoCloseable {
             }
             builder.header(key, value);
         }
-        if (!hasAuthorization && oauthProvider != null) {
+        if (attachOAuth && !hasAuthorization && oauthProvider != null) {
             builder.header("Authorization", "Bearer " + oauthProvider.bearerToken());
         }
         return builder;
+    }
+
+    private record PreparedRequest(HttpRequest request, String sentSessionId, String oauthToken) {
     }
 
     private byte[] encodeRequest(long id, String method, Map<String, Object> params) {

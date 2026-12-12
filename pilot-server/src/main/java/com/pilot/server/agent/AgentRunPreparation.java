@@ -709,6 +709,9 @@ public final class AgentRunPreparation {
             PathValidator.WriteGuard childGuard = collaborativeWriteGuard(sessionId, resolvedWorkspace);
             Consumer<String> parentNotifier =
                 ctx.peerNotifier() == null ? null : notice -> ctx.peerNotifier().notifyPeer(sessionId, notice);
+            if (parentNotifier != null) {
+                subagents.registerCoordinator(sessionId, runId, parentNotifier);
+            }
             boolean swarmActive = ctx.prepared().swarmMode() || ctx.prepared().teamworkMode();
             SubagentService.Nesting rootNesting =
                 SubagentService.Nesting.root(parentNotifier, sessionId, ctx.writesAllowed(), swarmActive);
@@ -723,7 +726,7 @@ public final class AgentRunPreparation {
                 ctx.routedChild() == null ? () -> "" : () -> ctx.modelSettings().snapshot().childModel(),
                 ctx.routedChild() == null ? name -> null : ctx.routedChild(), tools, ctx.sessionGate(), ctx.approvals(),
                 ctx.config(), () -> ctx.conversations().load(sessionId), ctx.sink(), ctx.cancelled(), ctx.childUsage(),
-                ctx.profiles(), new SpawnAgentTool.Budget(24, 60, 12), childGuard, rootNesting);
+                ctx.profiles(), new SpawnAgentTool.Budget(24, 12, 60), childGuard, rootNesting);
             spawnAgent.withRuntime(subagents, runContext);
             tools.register(spawnAgent);
             tools.register(new SendAgentMessageTool(subagents, runContext));
@@ -756,7 +759,7 @@ public final class AgentRunPreparation {
         }
         if (selectorStore != null && selectorEngine != null && mapReduceRunner != null) {
             tools.register(new MapReduceTool(selectorStore, selectorEngine, mapReduceRunner,
-                toolFactory.resolve(workspace), ctx.measuredChild(), ctx.cancelled()));
+                toolFactory.resolve(workspace), ctx.measuredChild(), ctx.cancelled()).withUsageSink(ctx.childUsage()));
         }
         if (coordination != null) {
             tools.register(new CoordinateSessionTool(coordination, workspaceOverview, sessions,
