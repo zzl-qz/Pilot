@@ -1,6 +1,7 @@
 import { build, preview } from 'vite';
 import { chromium, _electron } from 'playwright-core';
 import { browserOptions } from './browser-options.mjs';
+import { checkWorkbenchOverview } from './workbench-overview-cases.mjs';
 import { electronBinary } from '../../../pilot-desktop/brand-host.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, rm, cp } from 'node:fs/promises';
@@ -48,6 +49,7 @@ let browser,electron;
 async function run(page,name){
  page.setDefaultTimeout(7000);const errors=[];page.on('pageerror',e=>errors.push(e.message));
  await page.route('**/api/**',route=>route.fulfill({json:{}}));
+ await checkWorkbenchOverview(page,url,join(output,`${name}-overview.png`));
  await page.setViewportSize({width:1440,height:900});
  await page.goto(url+'?citation');
  for(const [label,line] of [['查看校验',120],['另一处',35]]){
@@ -243,6 +245,11 @@ try{
 browser=await chromium.launch(browserOptions({headless:true}));await run(await browser.newPage(),'chromium');
  const touchContext=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
  const touchPage=await touchContext.newPage();await touchPage.route('**/api/**',route=>route.fulfill({json:{}}));await touchPage.goto(url);
+ await touchPage.getByRole('button',{name:'工作台概览',exact:true}).tap();
+ const touchOverview=touchPage.getByRole('dialog',{name:'工作台概览'});
+ await touchOverview.getByRole('button',{name:'文件',exact:true}).tap();
+ await touchOverview.waitFor({state:'hidden'});
+ assert.equal(await touchPage.evaluate(()=>store.getState().ui.inspectorTab),'preview','触屏概览卡可打开文件面板');
  await touchPage.evaluate(()=>store.getState().setUi({inspectorOpen:true,inspectorTab:'preview'}));
  await touchPage.locator('#panel-tabs').waitFor();
  assert.ok((await touchPage.getByRole('tab',{name:'文件',exact:true}).boundingBox()).height>=44,'触屏设备保留可见面板名称和足够的点击面积');

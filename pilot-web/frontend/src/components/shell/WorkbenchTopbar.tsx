@@ -6,6 +6,7 @@ import { Icon } from '../Icon.jsx';
 import { ActionButton } from '../ui/ActionButton.js';
 import { IconActionButton } from '../ui/IconActionButton.js';
 import { RunStatus } from './RunStatus.js';
+import { WorkbenchOverview } from './WorkbenchOverview.js';
 import { setWorkbenchIdeMode } from './useWorkbenchShell.js';
 
 interface WorkbenchTopbarProps {
@@ -220,6 +221,8 @@ export function WorkbenchTopbar({
           title={syncError ? `同步失败：${syncError}，点击重试` : '刷新工作台数据，保留草稿与附件 (F5)'}
           onClick={() => useStore.getState().refreshWorkbench()}
         />
+      </div>
+      <div className="topbar-status">
         <RunStatus />
         <ActionButton
           id="toggle-activity"
@@ -252,6 +255,7 @@ export function WorkbenchTopbar({
         >
           审阅
         </ActionButton>
+        <WorkbenchOverview narrow={narrowViewport} />
       </div>
     </header>
   );

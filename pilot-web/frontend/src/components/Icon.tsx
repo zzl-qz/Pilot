@@ -6,6 +6,8 @@ const paths: Record<string, string> = {
   home: 'M2 7 8 2l6 5v7H9v-4H7v4H2Z',
   phone: 'M5 1h6a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1Z M7 12h2',
   sidebar: 'M2 3h12v10H2Z M6 3v10',
+  overview: 'M2 2.5h5v11H2Z M9.5 2.5H14v4H9.5Z M9.5 9H14v4.5H9.5Z',
+  terminal: 'M1.5 3h13v10h-13z M4 6l2 2-2 2 M8 10h3',
   inbox: 'M3 3h10l2 7v4H1v-4Z M1 10h4l1 2h4l1-2h4',
   clock: 'M8 4v4l3 2 M14 8A6 6 0 1 1 2 8a6 6 0 0 1 12 0',
   settings: 'M2 4h4m4 0h4 M2 8h7m4 0h1 M2 12h2m4 0h6 M6 2v4 M9 6v4 M4 10v4',
