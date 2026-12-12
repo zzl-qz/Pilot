@@ -31,7 +31,7 @@ const gateway=createServer(async(req,res)=>{
 });
 try{
   await new Promise(resolve=>gateway.listen(0,'127.0.0.1',resolve));
-  const endpoint=`http://127.0.0.1:${gateway.address().port}/relay/v1/chat/completions`;
+  const endpoint=`http://127.0.0.1:${gateway.address().port}/relay/v1`;
   const java=resolveJava();
   child=spawn(java,['--enable-native-access=ALL-UNNAMED','-jar',join(root,'pilot-server/target/pilot-server-0.0.1-SNAPSHOT.jar'),
     '--spring.profiles.active=test','--server.address=127.0.0.1','--server.port=0',`--pilot.data.dir=${join(temp,'data')}`,
@@ -71,6 +71,15 @@ try{
   status=await api('/api/settings/model/runtime');
   assert.deepEqual(status.nativeCapabilities,[]);assert.equal(status.options.webSearchMode,'local');
   assert.equal(probes,2,'明确本地模式不能继续发起能力探测');
+  await api('/api/settings/model','PUT',{endpoint:endpoint+'/chat/completions',model:'gpt-5.4',apiKey:nextKey});
+  for (let i=0;i<8;i++) {
+    status=await api('/api/settings/model/runtime');
+    assert.equal(status.effectiveProtocol,'chat-completions');
+    assert.equal(status.effective.provider,'generic');
+    assert.deepEqual(status.nativeCapabilities,[]);
+    assert.ok(!JSON.stringify(status).includes(nextKey));
+  }
+  assert.equal(probes,2,'填写完整 Chat 路径后不能因 GPT 别名而探测其他协议');
   console.log('PASS: 真实后台启动自动验证、只填地址密钥模型、无按钮触发、凭证/模型变化自动重验、缓存复用、状态不泄露密钥、手动本地模式；所有模型请求均由本机中转夹具处理');
 }catch(error){
   console.error(logs.replaceAll(key,'[密钥已隐藏]').replaceAll(nextKey,'[密钥已隐藏]').replaceAll(token,'[令牌已隐藏]'));

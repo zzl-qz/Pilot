@@ -33,6 +33,66 @@ import tools.jackson.databind.json.JsonMapper;
 
 class ModelRuntimeSettingsTest {
     @Test
+    void modelOptionsAreIsolatedByRouteAndResetEvenWhenSavingIdenticalOptions() {
+        var store = new InMemorySettingsStore();
+        var models =
+            new ModelSettings(new ModelProperties("first", "https://api.deepseek.com", "deepseek-flash", null), store);
+        var runtime = new ModelRuntimeSettings(store, models, new JsonMapper());
+        var view = runtime.current();
+        assertEquals("chat-completions", view.effectiveProtocol());
+        assertEquals("high", view.effectiveReasoningEffort());
+        assertEquals(List.of("off", "low", "high", "max"), view.supportedReasoningEfforts());
+        var ds = models.snapshot();
+        var state = runtime.parameters(ds, view.effectiveProtocol());
+        state.reject("reasoning_effort");
+        assertTrue(runtime.current().rejectedParameters().contains("reasoning_effort"));
+        assertEquals("auto", runtime.current().effectiveReasoningEffort());
+        assertTrue(runtime.parameters(ds, "openai-responses").rejected().isEmpty());
+        for (var other : List.of(new ModelSettings.Snapshot(ds.endpoint(), ds.model(), "rotated"),
+            new ModelSettings.Snapshot(ds.endpoint(), "other", ds.apiKey()),
+            new ModelSettings.Snapshot("https://relay.test", ds.model(), ds.apiKey()))) {
+            assertTrue(runtime.parameters(other, view.effectiveProtocol()).rejected().isEmpty());
+        }
+        assertTrue(runtime.update(ds.model(), ds.endpoint(), view.options()).rejectedParameters().isEmpty());
+        state.reject("stream_options");
+        assertTrue(runtime.current().rejectedParameters().isEmpty());
+    }
+
+    @Test
+    void officialGptToolRoutesDoNotOverrideExplicitRelayChoices() {
+        var store = new InMemorySettingsStore();
+        String model = "gpt-6-sol";
+        var models = new ModelSettings(new ModelProperties("key", "https://api.openai.com/v1", model, null), store);
+        var runtime = new ModelRuntimeSettings(store, models, new JsonMapper());
+        assertEquals("openai-responses", runtime.current().effectiveProtocol());
+        models.update("https://relay.test/v1", model, null);
+        assertEquals("chat-completions", runtime.current().effectiveProtocol());
+        var forced = runtime.update(model, models.snapshot().endpoint(), new ModelRuntimeSettings.Options("openai",
+            "auto", "", null, null, "short", "chat-completions", null, null, null, "enabled", null, "high"));
+        assertEquals("off", forced.options().reasoningEffort());
+        assertEquals("chat-completions", forced.effectiveProtocol());
+        assertEquals(List.of("off"), forced.supportedReasoningEfforts());
+        assertEquals("off", forced.effectiveReasoningEffort());
+    }
+
+    @Test
+    void messagesProtocolAndModelFamilyAreIndependent() {
+        var store = new InMemorySettingsStore();
+        String endpoint = "https://api.z.ai/api/anthropic";
+        var models = new ModelSettings(new ModelProperties("key", endpoint, "glm-5.4", null), store);
+        var runtime = new ModelRuntimeSettings(store, models, new JsonMapper());
+        assertEquals("anthropic-messages", runtime.current().effectiveProtocol());
+        assertEquals(endpoint + "/v1/messages",
+            ModelCapabilityDiscovery.endpoint(endpoint, "anthropic-messages").toString());
+        var options = new ModelRuntimeSettings.Options("glm", "auto", "", null, null, "short", "chat-completions", null,
+            null, null, "off", null, "off");
+        var actual = runtime.update("glm-5.4", endpoint, options);
+        assertEquals("chat-completions", actual.effectiveProtocol());
+        assertEquals("low", actual.effectiveReasoningEffort());
+        assertFalse(actual.supportedReasoningEfforts().contains("off"));
+    }
+
+    @Test
     void persistsPerEndpointAndModelAndRejectsStaleOrInvalidUpdates() {
         var store = new InMemorySettingsStore();
         var models = new ModelSettings(

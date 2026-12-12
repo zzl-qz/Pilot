@@ -146,27 +146,7 @@ public final class ConversationProtocolSanitizer {
     }
 
     private static String remapGeminiReasoning(String stored, Map<String, String> idMap) {
-        if (stored == null || stored.isEmpty() || idMap.isEmpty()) {
-            return stored == null ? "" : stored;
-        }
-        Map<String, String> signatures = ReasoningEnvelope.decodeGeminiSignatures(Jsons.mapper(), stored);
-        if (signatures.isEmpty()) {
-            return stored;
-        }
-        boolean remappedAny = false;
-        Map<String, String> updated = new LinkedHashMap<>(signatures.size());
-        for (Map.Entry<String, String> entry : signatures.entrySet()) {
-            String mappedKey = idMap.getOrDefault(entry.getKey(), entry.getKey());
-            if (!mappedKey.equals(entry.getKey())) {
-                remappedAny = true;
-            }
-            updated.put(mappedKey, entry.getValue());
-        }
-        if (!remappedAny) {
-            return stored;
-        }
-        String thinking = ReasoningEnvelope.displayText(stored);
-        return ReasoningEnvelope.encodeGeminiThought(Jsons.mapper(), thinking, updated);
+        return ReasoningEnvelope.remapGeminiSignatures(Jsons.mapper(), stored, idMap);
     }
 
     static String normalizeId(String rawId, ProviderKind kind, Map<String, String> usedIdOwners) {

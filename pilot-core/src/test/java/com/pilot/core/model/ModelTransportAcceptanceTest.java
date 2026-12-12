@@ -261,6 +261,23 @@ class ModelTransportAcceptanceTest {
     }
 
     @Test
+    void keepsTheServerCooldownAndIgnoresResetTimesForNonExhaustedBuckets() {
+        var now = Instant.parse("2026-11-23T01:00:00Z");
+        var longHint = HttpHeaders.of(Map.of("Retry-After", List.of("180")), (a, b) -> true);
+        assertEquals(180_000L, ModelHttp.retryAfterMs(longHint, now));
+        var conflicting =
+            HttpHeaders.of(Map.of("Retry-After", List.of("7"), "retry-after-ms", List.of("3000")), (a, b) -> true);
+        assertEquals(7_000L, ModelHttp.retryAfterMs(conflicting, now));
+        var available = HttpHeaders.of(
+            Map.of("x-ratelimit-remaining-tokens", List.of("20000"), "x-ratelimit-reset-tokens", List.of("9m")),
+            (a, b) -> true);
+        assertEquals(-1L, ModelHttp.retryAfterMs(available, now));
+        var malformed = HttpHeaders
+            .of(Map.of("retry-after", List.of("oops"), "x-ratelimit-reset-after", List.of("0.9s")), (a, b) -> true);
+        assertEquals(900L, ModelHttp.retryAfterMs(malformed, now));
+    }
+
+    @Test
     void recognizesAnthropicGeminiHttp413AndLongBodyContextOverflow() {
         assertEquals(ModelFailureKind.CONTEXT_OVERFLOW,
             ModelFailureSignals.statusKind(400, "{\"error\":{\"message\":\"input tokens exceed context limit\"}}"));

@@ -6,13 +6,100 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
+import com.pilot.core.approval.ApprovalBroker;
+import com.pilot.core.event.RunSteered;
+import com.pilot.core.message.Message;
+import com.pilot.core.model.ModelClient;
 import com.pilot.core.model.ModelClientException;
 import com.pilot.core.model.ModelFailureKind;
+import com.pilot.core.model.ModelProfile;
+import com.pilot.core.model.ModelResponse;
+import com.pilot.core.model.ToolDefinition;
+import com.pilot.core.permission.PermissionMode;
+import com.pilot.core.permission.PolicyPermissionGate;
+import com.pilot.core.tool.ToolRegistry;
 
 class ModelRetryPolicyTest {
+    @Test
+    void recognizesWrappedHttpRateLimitsWithoutParsingArbitraryDigitStrings() {
+        RuntimeException wrapped = new RuntimeException("调用失败", new ModelClientException("HTTP/1.1 429"));
+        assertEquals(ModelFailureKind.TRANSIENT, ModelRetryPolicy.classify(wrapped));
+        assertEquals(RetryBudget.Tier.RATE_LIMIT, ModelRetryPolicy.tierOf(wrapped));
+        assertFalse(ModelRetryPolicy.isTransient(new RuntimeException("HTTP 429000000000000001")));
+        assertFalse(ModelRetryPolicy.isTransient(new RuntimeException("HTTP 999")));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"glm, 1302, 2", "glm, 1305, 2", "glm, 1113, 1", "glm, 1309, 1", "glm, 1310, 1", "glm, 1311, 1",
+        "glm, 1319, 1", "generic, 1309, 2", "deepseek, 1311, 2"})
+    void glmSubscriptionFailuresStopOnlyForConfirmedGlmRoutes(String provider, String code, int attempts) {
+        AtomicInteger calls = new AtomicInteger();
+        ModelClient client = new ModelClient() {
+            @Override
+            public ModelProfile profile() {
+                return ModelProfile.resolve(null, "alias", provider, "auto", "", null, null, null, null);
+            }
+
+            @Override
+            public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools) {
+                if (calls.incrementAndGet() == 1) {
+                    throw ModelClientException.httpError(ModelFailureKind.TRANSIENT, 429, -1L,
+                        "模型接口返回 HTTP 429：{\"error\":{\"message\":\"请求受限\",\"code\":\"" + code + "\"}}");
+                }
+                return new ModelResponse("完成", List.of());
+            }
+        };
+        AgentLoop loop = new AgentLoop(client, new ToolRegistry(), new PolicyPermissionGate(PermissionMode.READ_ONLY),
+            ApprovalBroker.denyAll(), new AgentLoop.Config(8, 3, "代理"), Cancellation.none(), () -> null,
+            (call, result, latency) -> {
+            }, millis -> {
+            });
+        var result = loop.run("你好", List.of(), event -> {
+        });
+        assertEquals(attempts, calls.get());
+        assertEquals(attempts == 1 ? "MODEL_ERROR" : null, result.failureCode());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"429, 9000", "503, -1"})
+    void acceptsSteeringDuringBackoffAndNeverBypassesServerCooldown(int status, long cooldown) {
+        AtomicInteger calls = new AtomicInteger();
+        AtomicLong waited = new AtomicLong();
+        AtomicLong appliedAt = new AtomicLong(-1);
+        AtomicReference<String> pending = new AtomicReference<>();
+        ModelClient client = (messages, tools) -> {
+            if (calls.incrementAndGet() == 1) {
+                throw ModelClientException.httpError(ModelFailureKind.TRANSIENT, status, cooldown, "请稍后");
+            }
+            assertEquals(1, messages.stream().filter(m -> "只读分析".equals(m.content())).count());
+            return new ModelResponse("完成", List.of());
+        };
+        AgentLoop loop = new AgentLoop(client, new ToolRegistry(), new PolicyPermissionGate(PermissionMode.READ_ONLY),
+            ApprovalBroker.denyAll(), new AgentLoop.Config(8, 3, "代理"), Cancellation.none(),
+            () -> pending.getAndSet(null), (call, result, latency) -> {
+            }, millis -> {
+                if (waited.getAndAdd(millis) == 0) {
+                    pending.set("只读分析");
+                }
+            });
+        loop.run("执行", List.of(), event -> {
+            if (event instanceof RunSteered) {
+                appliedAt.set(waited.get());
+            }
+        });
+        assertEquals(2, calls.get());
+        assertTrue(appliedAt.get() > 0 && appliedAt.get() <= 250, "纠偏生效耗时 " + appliedAt.get());
+        assertTrue(cooldown > 0 ? waited.get() >= cooldown : waited.get() <= 250);
+    }
 
     @Test
     void backsOffExponentiallyUpToACap() {

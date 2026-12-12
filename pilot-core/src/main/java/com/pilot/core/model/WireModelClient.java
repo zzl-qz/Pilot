@@ -35,6 +35,7 @@ public final class WireModelClient implements ModelClient {
     private final WireClient wireClient;
     private final ObjectMapper mapper;
     private final String model;
+    private final String source;
     private final Duration requestTimeout;
     private volatile Duration idleTimeout;
     private volatile ModelProfile profile;
@@ -50,7 +51,13 @@ public final class WireModelClient implements ModelClient {
 
     public WireModelClient(WireClient wireClient, ObjectMapper mapper, String model, Duration requestTimeout,
         ModelProfile profile) {
+        this(wireClient, mapper, model, requestTimeout, profile, null);
+    }
+
+    private WireModelClient(WireClient wireClient, ObjectMapper mapper, String model, Duration requestTimeout,
+        ModelProfile profile, String source) {
         this.wireClient = Objects.requireNonNull(wireClient, "wireClient must not be null");
+        this.source = source;
         this.mapper = mapper == null ? JsonMapper.builder().build() : mapper;
         this.model = Objects.requireNonNull(model, "model must not be null");
         this.requestTimeout = requestTimeout == null ? DEFAULT_TIMEOUT : requestTimeout;
@@ -63,8 +70,11 @@ public final class WireModelClient implements ModelClient {
         String model, Duration timeout) {
         WireAdapter adapter = new GeminiGenerateContentAdapter(mapper, endpoint, apiKey);
         WireClient wire = new WireClient(httpClient, adapter, List.of());
-        return new WireModelClient(wire, mapper, model, timeout,
-            ModelProfile.resolve(endpoint, model, ModelProfile.PROVIDER_GEMINI, null, null, null, null, null, null));
+        ModelProfile resolvedProfile = ModelProfile.resolve(endpoint, model, ModelProfile.PROVIDER_GEMINI,
+            ModelProfile.AUTO, "", null, null, ModelProfile.COMPACTION_SHORT, null);
+        String source =
+            ReasoningEnvelope.source(endpoint, "gemini-generate-content", ModelProfile.PROVIDER_GEMINI, model, apiKey);
+        return new WireModelClient(wire, mapper, model, timeout, resolvedProfile, source);
     }
 
     public static WireModelClient of(HttpClient httpClient, WireAdapter adapter, List<WireMiddleware> middlewares,
@@ -165,8 +175,8 @@ public final class WireModelClient implements ModelClient {
     }
 
     WireRequest toWireRequest(List<Message> messages, List<ToolDefinition> tools) {
-        List<Message> guarded =
-            messages == null || messages.isEmpty() ? List.of() : RequestBudget.enforce(messages, tools, capacity());
+        List<Message> guarded = messages == null || messages.isEmpty() ? List.of()
+            : RequestBudget.enforce(messages, tools, capacity(), source);
         guarded = ConversationProtocolSanitizer.sanitize(guarded,
             ModelProfile.PROVIDER_GEMINI.equals(profile.provider()) ? ConversationProtocolSanitizer.ProviderKind.GEMINI
                 : ConversationProtocolSanitizer.ProviderKind.GENERIC);
@@ -199,7 +209,9 @@ public final class WireModelClient implements ModelClient {
     }
 
     private WireRequest.WireMessage toWireMessage(Message msg) {
-        Map<String, String> signatures = ReasoningEnvelope.decodeGeminiSignatures(mapper, msg.reasoningContent());
+        String stored = source == null && !ReasoningEnvelope.bound(msg.reasoningContent()) ? msg.reasoningContent()
+            : ReasoningEnvelope.forSource(msg.reasoningContent(), source);
+        Map<String, String> signatures = ReasoningEnvelope.decodeGeminiSignatures(mapper, stored);
         List<WireRequest.WireToolCall> calls = msg.toolCalls() == null ? List.of()
             : msg.toolCalls().stream().map(tc -> new WireRequest.WireToolCall(tc.callId(), tc.name(), tc.args(),
                 signatures.getOrDefault(tc.callId(), ""))).toList();
@@ -222,7 +234,7 @@ public final class WireModelClient implements ModelClient {
             }
         }
         return new WireRequest.WireMessage(msg.role(), content.toString(), calls, msg.toolCallId(),
-            ReasoningEnvelope.displayText(msg.reasoningContent()), attachments);
+            ReasoningEnvelope.displayText(stored), attachments);
     }
 
     private ModelResponse toModelResponse(WireResponse res) {
@@ -238,11 +250,12 @@ public final class WireModelClient implements ModelClient {
         WireResponse.WireUsage wu = res.usage();
         ModelUsage usage =
             wu != null && wu.reported() ? new ModelUsage(wu.inputTokens(), wu.outputTokens(), wu.reasoningTokens(),
-                wu.cachedInputTokens(), 0L, true, wu.cachedInputTokens() > 0, false) : ModelUsage.unknown();
+                wu.cachedInputTokens(), 0L, true, wu.cacheReadObserved(), false) : ModelUsage.unknown();
         ModelResponse.FinishReason finish = !calls.isEmpty() ? ModelResponse.FinishReason.TOOL_CALLS
             : ModelResponse.FinishReason.fromWire(res.finishReason());
         String reasoning = ReasoningEnvelope.encodeGeminiThought(mapper, res.reasoning(), signatures);
-        return new ModelResponse(res.content(), calls, usage, finish, reasoning);
+        return new ModelResponse(res.content(), calls, usage, finish,
+            source == null ? reasoning : ReasoningEnvelope.bind(reasoning, source));
     }
 
     private static ModelClientException translateFailure(RuntimeException error) {

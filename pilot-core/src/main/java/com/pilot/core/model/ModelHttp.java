@@ -47,6 +47,12 @@ import tools.jackson.databind.ObjectMapper;
 final class ModelHttp {
     private static final Pattern REJECTED_CACHE_400 = Pattern.compile(
         "(?s).*(unknown|unsupported|unrecognized|unexpected|not allowed|not permitted|extra inputs|invalid|不支持).*");
+    private static final Pattern PARAMETER = Pattern.compile("[\"']param(?:eter)?[\"']\\s*:\\s*[\"']([^\"']+)[\"']");
+    private static final Pattern UNSUPPORTED = Pattern.compile(
+        "(?:unknown|unsupported|unrecogni[sz]ed|unexpected) (?:request )?(?:keyword )?(?:field|parameter|argument)"
+            + "(?: supplied)?\\s*:?\\s*[\"'\\x60]([\\w.\\[\\]-]+)[\"'\\x60]"
+            + "|unknown (?:field|parameter|argument)|unsupported(?![ _]value)|unrecogni[sz]ed|unexpected (?:field|keyword|argument|parameter)|"
+            + "not (?:supported|allowed|permitted)|does not support|extra inputs|extra_forbidden|不支持|未知参数");
     private static final Pattern DURATION_PART = Pattern.compile("(\\d+(?:\\.\\d+)?)(ms|s|m|h)");
 
     sealed interface ContentPart permits TextPart, ImagePart {}
@@ -161,6 +167,29 @@ final class ModelHttp {
             throwNativeHttpError(response.statusCode(), response.headers(), response.body());
         }
         return response;
+    }
+
+    static boolean rejectsParameter(Throwable failure, String field) {
+        if (!(failure instanceof ModelClientException error) || error.getMessage() == null) {
+            return false;
+        }
+        String message = error.getMessage().toLowerCase(Locale.ROOT);
+        int code = error.statusCode();
+        if (code != 400 && code != 422 && !(code == 0 && message.matches("(?s)^http (400|422)\\b.*"))) {
+            return false;
+        }
+        Matcher unsupported = UNSUPPORTED.matcher(message);
+        if (!unsupported.find() || message.contains("unsupported_value") || message.contains("unsupported value")) {
+            return false;
+        }
+        Matcher param = PARAMETER.matcher(message);
+        if (param.find()) {
+            return field.equals(param.group(1));
+        }
+        if (unsupported.group(1) != null) {
+            return field.equals(unsupported.group(1));
+        }
+        return Pattern.compile("(?<![\\w.-])" + Pattern.quote(field) + "(?![\\w-]|\\.\\w|\\[)").matcher(message).find();
     }
 
     static boolean isRejectedCache400(Throwable failure) {
@@ -394,9 +423,6 @@ final class ModelHttp {
         }
     }
 
-    /** 服务端 Retry-After 提示上限（2 分钟），防止异常网关返回超大值卡死重试。 */
-    static final long MAX_RETRY_AFTER_MS = 120_000L;
-
     /**
      * 从响应头解析服务端退避提示（支持 retry-after-ms、Retry-After 秒数/HTTP 日期、
      * x-ratelimit-reset-after、OpenAI x-ratelimit-reset-* 时长、Anthropic anthropic-ratelimit-*-reset）。
@@ -410,25 +436,18 @@ final class ModelHttp {
             return -1L;
         }
         Instant clock = now == null ? Instant.now() : now;
-        Optional<String> millis = headers.firstValue("retry-after-ms");
-        if (millis.isPresent()) {
-            long parsed = parseNonNegativeMillis(millis.get(), 1.0);
-            if (parsed >= 0) {
-                return Math.min(MAX_RETRY_AFTER_MS, parsed);
-            }
-        }
-        Optional<String> retryAfter = headers.firstValue("retry-after");
-        if (retryAfter.isPresent()) {
-            long parsed = parseRetryAfterValue(retryAfter.get(), clock);
-            if (parsed >= 0) {
-                return Math.min(MAX_RETRY_AFTER_MS, parsed);
-            }
+        // 不在传输层截短服务端的冷却下限。预算不足时由重试策略停止或切换端点。
+        long millis = headers.firstValue("retry-after-ms").map(value -> parseNonNegativeMillis(value, 1.0)).orElse(-1L);
+        long retryAfter =
+            headers.firstValue("retry-after").map(value -> parseRetryAfterValue(value, clock)).orElse(-1L);
+        if (millis >= 0 || retryAfter >= 0) {
+            return Math.max(millis, retryAfter);
         }
         Optional<String> resetAfter = headers.firstValue("x-ratelimit-reset-after");
         if (resetAfter.isPresent()) {
             long parsed = parseDurationMillis(resetAfter.get());
             if (parsed >= 0) {
-                return Math.min(MAX_RETRY_AFTER_MS, parsed);
+                return parsed;
             }
         }
         long openAiReset = parsePairedRateLimitHeaders(headers,
@@ -436,7 +455,7 @@ final class ModelHttp {
                 new String[] {"x-ratelimit-remaining-tokens", "x-ratelimit-reset-tokens"}),
             ModelHttp::parseDurationMillis);
         if (openAiReset >= 0) {
-            return Math.min(MAX_RETRY_AFTER_MS, openAiReset);
+            return openAiReset;
         }
         long anthropicReset = parsePairedRateLimitHeaders(headers, List.of(
             new String[] {"anthropic-ratelimit-requests-remaining", "anthropic-ratelimit-requests-reset"},
@@ -445,7 +464,7 @@ final class ModelHttp {
             new String[] {"anthropic-ratelimit-output-tokens-remaining", "anthropic-ratelimit-output-tokens-reset"}),
             raw -> parseIsoInstantDelayMs(raw, clock));
         if (anthropicReset >= 0) {
-            return Math.min(MAX_RETRY_AFTER_MS, anthropicReset);
+            return anthropicReset;
         }
         return -1L;
     }
@@ -466,7 +485,7 @@ final class ModelHttp {
             Optional<String> remaining = headers.firstValue(pair[0]);
             if (remaining.isPresent() && "0".equals(remaining.get().strip())) {
                 exhaustedDelay = Math.max(exhaustedDelay, delay);
-            } else {
+            } else if (remaining.isEmpty()) {
                 fallbackDelay = Math.max(fallbackDelay, delay);
             }
         }

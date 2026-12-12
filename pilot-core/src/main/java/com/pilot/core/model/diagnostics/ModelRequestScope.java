@@ -42,16 +42,22 @@ public final class ModelRequestScope {
 
     /** 将本轮作用域中的推理力度映射到 OpenAI 支持的档位，未指定或非法时回落到客户端默认值。 */
     public static String resolveOpenAiEffort(String scopedEffort, String fallbackEffort, Set<String> validEfforts) {
+        String fallback = fallbackEffort == null ? "" : fallbackEffort.strip().toLowerCase(Locale.ROOT);
+        if ("max".equals(fallback)) {
+            fallback = "xhigh";
+        }
+        if (validEfforts == null || !validEfforts.contains(fallback)) {
+            fallback = "";
+        }
         if (scopedEffort == null || scopedEffort.isBlank()) {
-            return fallbackEffort == null ? "" : fallbackEffort;
+            return fallback;
         }
         String normalized = scopedEffort.strip().toLowerCase(Locale.ROOT);
         if ("off".equals(normalized) || "none".equals(normalized)) {
             return "";
         }
         String mapped = "max".equals(normalized) ? "xhigh" : normalized;
-        return validEfforts != null && validEfforts.contains(mapped) ? mapped
-            : (fallbackEffort == null ? "" : fallbackEffort);
+        return validEfforts.contains(mapped) ? mapped : fallback;
     }
 
     public static <T> T within(String purpose, String group, boolean toolsDisabled, String sessionId, String runId,

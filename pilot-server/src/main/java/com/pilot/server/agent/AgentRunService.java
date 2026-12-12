@@ -427,8 +427,8 @@ public class AgentRunService implements RunStarter {
     /** 续跑：不追加用户消息，用落盘的记忆与上次检查点的模式/技能/账本组/延迟工具接着跑。 */
     @Override
     public void resume(String sessionId, String runId) {
-        com.pilot.core.session.model.RunCheckpoint previous =
-            runStates == null ? null : runStates.latest(sessionId).orElse(null);
+        com.pilot.core.session.model.RunCheckpoint previous = runStates == null ? null
+            : runStates.latest(sessionId).filter(state -> sessionId.equals(state.sessionId())).orElse(null);
         boolean planMode = previous != null && previous.isPlanMode();
         String skill = previous == null ? null : previous.skill();
         String journalGroupId = previous == null ? runId : previous.journalGroupId();
@@ -436,7 +436,8 @@ public class AgentRunService implements RunStarter {
             deferredTools.remember(sessionId, previous.deferredTools());
         }
         launch(sessionId, runId, null, List.of(), List.of(), null,
-            LaunchOptions.resume(skill, planMode, journalGroupId, previous == null ? null : previous.updatedAt()));
+            LaunchOptions.resume(skill, planMode, journalGroupId, previous == null ? null : previous.updatedAt())
+                .restoreSelection(sessionId, previous == null ? null : snapshots.conversation(previous.runId())));
     }
 
     @Override
@@ -703,16 +704,17 @@ public class AgentRunService implements RunStarter {
     @Override
     public boolean followup(String sessionId, String text, List<Attachment> attachments, List<Integer> imagePositions,
         RunStarter.QueueRequirements requirements, String mode, String skill) {
-        boolean hasAttachments = attachments != null && !attachments.isEmpty();
-        if ((text == null || text.isBlank()) && !hasAttachments) {
+        return followup(sessionId, new QueuedMessage(text, attachments, imagePositions, requirements, mode, skill));
+    }
+
+    @Override
+    public boolean followup(String sessionId, QueuedMessage message) {
+        if (message.content().isBlank() && message.attachments().isEmpty()) {
             return false;
         }
-        String content = text == null ? "" : text.strip();
-        String normalizedMode = "plan".equalsIgnoreCase(mode) ? "plan" : null;
-        String normalizedSkill = skill == null || skill.isBlank() ? null : skill.strip();
+        String encoded = QueuedMessageCodec.encode(message.withContent(message.content().strip()));
         // 与运行结束后的队列交接共用同一把队列锁，避免检查完活动运行后才入队，消息无人接走。
-        return sessionQueue.enqueue(sessionId, QueuedMessageCodec.encode(
-            new QueuedMessage(content, attachments, imagePositions, requirements, normalizedMode, normalizedSkill)));
+        return sessionQueue.enqueue(sessionId, encoded);
     }
 
     @Override
@@ -817,6 +819,15 @@ public class AgentRunService implements RunStarter {
                 null, false);
         }
 
+        LaunchOptions restoreSelection(String sessionId, RunSnapshotService.ConversationCheckpoint checkpoint) {
+            RunSnapshotService.RunSelection selection = checkpoint == null ? null : checkpoint.selection();
+            if (selection == null || !sessionId.equals(selection.sessionId())) {
+                return this;
+            }
+            return reasoningEffort(selection.reasoningEffort()).modelProfileId(selection.modelProfileId())
+                .boost(selection.boost());
+        }
+
         static LaunchOptions continuation(RunHandle handle) {
             return new LaunchOptions(true, false, handle.skill, handle.planMode, handle.collaborative,
                 handle.journalGroupId, java.time.Instant.now(), handle.reasoningEffort, handle.modelProfileId,
@@ -891,7 +902,8 @@ public class AgentRunService implements RunStarter {
                     leaseClaimed = true;
                 }
                 snapshots.saveConversation(runId, conversations.load(sessionId), plans.load(sessionId),
-                    planMode ? "plan" : "act", skill);
+                    planMode ? "plan" : "act", skill, new RunSnapshotService.RunSelection(sessionId,
+                        handle.reasoningEffort, handle.modelProfileId, handle.boostMode));
                 taskControls.snapshot(sessionId, runId);
                 TaskControlService.TaskContract previous = taskControls.load(sessionId);
                 boolean priorWasPlan = Boolean.TRUE.equals(lastRunWasPlanMode.get(sessionId));
@@ -1136,13 +1148,16 @@ public class AgentRunService implements RunStarter {
     @Override
     public boolean enqueueWaitingForWorkspace(String sessionId, String text, List<Attachment> attachments,
         List<Integer> imagePositions, QueueRequirements requirements, String mode, String skill) {
-        boolean hasAttachments = attachments != null && !attachments.isEmpty();
-        if ((text == null || text.isBlank()) && !hasAttachments) {
+        return enqueueWaitingForWorkspace(sessionId,
+            new QueuedMessage(text, attachments, imagePositions, requirements, mode, skill));
+    }
+
+    @Override
+    public boolean enqueueWaitingForWorkspace(String sessionId, QueuedMessage message) {
+        if (message.content().isBlank() && message.attachments().isEmpty()) {
             return false;
         }
-        String content = text == null ? "" : text.strip();
-        String normalizedMode = "plan".equalsIgnoreCase(mode) ? "plan" : null;
-        String normalizedSkill = skill == null || skill.isBlank() ? null : skill.strip();
+        String encoded = QueuedMessageCodec.encode(message.withContent(message.content().strip()));
         return sessionQueue.withQueue(sessionId, queue -> {
             if (registry.activeRun(sessionId).isPresent()) {
                 return false;
@@ -1150,8 +1165,7 @@ public class AgentRunService implements RunStarter {
             if (registry.writeOccupier(sessionWorkspaces(sessionId), sessionId).isEmpty()) {
                 return false;
             }
-            queue.offer(QueuedMessageCodec.encode(new QueuedMessage(content, attachments, imagePositions, requirements,
-                normalizedMode, normalizedSkill)));
+            queue.offer(encoded);
             sessionQueue.persist(sessionId, queue);
             workspaceWaiters.add(sessionId);
             // 双重检查：若入队瞬间对方刚好释放了锁，立刻拉起避免漏唤醒
@@ -1376,7 +1390,8 @@ public class AgentRunService implements RunStarter {
             TaskControlService.Requirements requirements =
                 next.requirements() == null ? null : next.requirements().toRequirements();
             launch(sessionId, runId, next.content(), next.attachments(), next.imagePositions(), requirements,
-                LaunchOptions.begin().skill(next.skill()).planMode("plan".equalsIgnoreCase(next.mode())));
+                LaunchOptions.begin().skill(next.skill()).planMode("plan".equalsIgnoreCase(next.mode()))
+                    .reasoningEffort(next.reasoningEffort()).modelProfileId(next.modelProfileId()).boost(next.boost()));
         } catch (RuntimeException e) {
             registry.unregister(runId);
             publish(sessionId, runId, new RunFailed(RunFailureCode.QUEUE_START_FAILED, "排队消息启动失败，消息已保留", false));

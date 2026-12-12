@@ -6,9 +6,15 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.URI;
+import java.net.http.HttpClient;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+
+import tools.jackson.databind.json.JsonMapper;
 
 /** 供应商、缓存、压缩这些取值都存进了用户设置，常量的值和自动识别结果不能变。 */
 class ModelProfileTest {
@@ -42,6 +48,90 @@ class ModelProfileTest {
     }
 
     @Test
+    void officialEndpointsAndExplicitOverridesAreIndependentOfGatewayAliases() {
+        assertEquals("glm", auto("https://api.z.ai/api/paas/v4").provider());
+        assertEquals("glm", auto("https://open.bigmodel.cn/api/coding/paas/v4").provider());
+        assertEquals("generic", auto("https://api.z.ai.example.test/api/paas/v4").provider());
+        for (String name : List.of("gpt-5.5", "gpt-6", "gpt-6.2", "gpt-5.3-codex")) {
+            ModelProfile direct = ModelProfile.resolve(URI.create("https://api.openai.com/v1"), name, "auto", "auto",
+                "", null, null, null, null);
+            ModelProfile relay = ModelProfile.resolve(URI.create("https://relay.example.test/v1"), name, "auto", "auto",
+                "", null, null, null, null);
+            assertEquals(name.startsWith("gpt-5."), direct.cacheKey(), name);
+            Assertions.assertTrue(direct.streamUsage(), name);
+            Assertions.assertFalse(relay.cacheKey() || relay.streamUsage(), name);
+        }
+    }
+
+    @Test
+    void rejectionRequiresAnExplicitFieldAndPermanentParameterError() {
+        var refusal = ModelClientException.httpError(ModelFailureKind.PERMANENT, 422, 0,
+            "{\"param\":\"thinking.clear_thinking\",\"message\":\"unsupported parameter for thinking\"}");
+        Assertions.assertTrue(ModelHttp.rejectsParameter(refusal, "thinking.clear_thinking"));
+        for (var other : List.of("thinking", "clear_thinking", "tool_stream")) {
+            Assertions.assertFalse(ModelHttp.rejectsParameter(refusal, other));
+        }
+        for (int status : new int[] {401, 403, 429, 503}) {
+            Assertions.assertFalse(ModelHttp.rejectsParameter(
+                ModelClientException.httpError(ModelFailureKind.PERMANENT, status, 0, "unsupported tool_stream"),
+                "tool_stream"));
+        }
+        Assertions.assertFalse(ModelHttp
+            .rejectsParameter(new ModelClientException("HTTP 400 invalid value for tool_choice"), "tool_choice"));
+        Assertions.assertTrue(ModelHttp.rejectsParameter(
+            new ModelClientException("HTTP 400 'stream_options' is not supported"), "stream_options"));
+    }
+
+    @Test
+    void gptEffortAndCatalogDependOnTheSelectedProviderAndGeneration() {
+        for (String name : List.of("gpt-5", "gpt-5.1")) {
+            assertEquals("high", OpenAiParameters.effectiveEffort(name, "max"));
+        }
+        assertEquals("low", OpenAiParameters.effectiveEffort("gpt-5.3-codex", "off"));
+        assertEquals("xhigh", OpenAiParameters.effectiveEffort("gpt-5.4", "max"));
+        assertEquals("max", OpenAiParameters.effectiveEffort("gpt-5.6", "max"));
+        assertEquals("max", OpenAiParameters.effectiveEffort("gpt-6-sol", "max"));
+        assertEquals("xhigh", OpenAiParameters.effectiveEffort("alias-gpt-5.6", "max"));
+        assertEquals("https://api.groq.com/openai/v1/models",
+            ModelCatalog.resolveModelsUri(URI.create("https://api.groq.com")).toString());
+        assertEquals("https://api.z.ai/api/paas/v4/models",
+            ModelCatalog.resolveModelsUri(URI.create("https://api.z.ai")).toString());
+        assertEquals("https://openrouter.ai/api/v1/models",
+            ModelCatalog.resolveModelsUri(URI.create("https://openrouter.ai")).toString());
+        var body = new LinkedHashMap<String, Object>();
+        OpenAiParameters.applyChat(body, "gpt-5.5", "off");
+        assertEquals("none", body.get("reasoning_effort"));
+        body.put("tools", List.of("search"));
+        OpenAiParameters.applyChat(body, "gpt-6-sol", "");
+        assertEquals("none", body.get("reasoning_effort"));
+        Assertions.assertThrows(IllegalArgumentException.class,
+            () -> OpenAiParameters.applyChat(body, "gpt-6-sol", "high"));
+    }
+
+    @Test
+    void toolsRequireAnAcceptedEffortAndUnverifiedResponsesUseGenericLevels() {
+        var glm = new ModelAdapter("glm", "glm-5.4", "openai-responses", "max");
+        assertEquals("xhigh", glm.effectiveEffort());
+        var client = new OpenAiCompatibleModelClient(HttpClient.newHttpClient(), new JsonMapper(),
+            URI.create("https://api.openai.com/v1"), "k", "gpt-6-sol");
+        var tool = new ToolDefinition("inspect", "read", Map.of("type", "object"));
+        var request = client.requestBody(List.of(), List.of(tool), true);
+        assertEquals("none", request.get("reasoning_effort"));
+        Assertions.assertFalse(
+            client.disableRejectedCache(new ModelClientException("HTTP 400 unsupported reasoning_effort")));
+    }
+
+    @Test
+    void glmBasesKeepPlanAndQueryWhenResolvingChat() {
+        for (String path : List.of("/api/coding/paas/v4", "/api/paas/v4")) {
+            assertEquals("https://api.z.ai" + path + "/chat/completions?region=global", OpenAiCompatibleModelClient
+                .resolveEndpoint(URI.create("https://api.z.ai" + path + "/?region=global")).toString());
+        }
+        var custom = URI.create("https://gateway.invalid/custom/paas/v4");
+        assertEquals(custom, OpenAiCompatibleModelClient.resolveEndpoint(custom));
+    }
+
+    @Test
     void autoCacheModeFollowsProvider() {
         assertEquals("implicit", auto("https://api.openai.com/v1/chat/completions").cacheMode());
         assertEquals("explicit", auto("https://api.anthropic.com/v1/messages").cacheMode());
@@ -69,8 +159,8 @@ class ModelProfileTest {
     @Test
     void enablesStreamUsageByDefaultForMainstreamGatewaysWhileKeepingGenericProviderAndExplicitOverride() {
         List<String> gatewayHosts = List.of("openrouter.ai", "api.groq.com", "api.x.ai", "dashscope.aliyuncs.com",
-            "dashscope-intl.aliyuncs.com", "api.moonshot.cn", "api.moonshot.ai", "open.bigmodel.cn",
-            "api.siliconflow.cn", "api.together.xyz", "api.fireworks.ai", "api.minimax.chat", "api.minimaxi.com");
+            "dashscope-intl.aliyuncs.com", "api.moonshot.cn", "api.moonshot.ai", "api.siliconflow.cn",
+            "api.together.xyz", "api.fireworks.ai", "api.minimax.chat", "api.minimaxi.com");
 
         for (String host : gatewayHosts) {
             ModelProfile resolved = ModelProfile.resolve(URI.create("https://" + host + "/v1/chat/completions"), "m",

@@ -27,6 +27,7 @@ import org.junit.jupiter.api.Test;
 import com.pilot.core.message.Attachment;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
+import com.pilot.kit.test.SseFixtureServer;
 import com.sun.net.httpserver.HttpServer;
 
 import tools.jackson.databind.JsonNode;
@@ -180,6 +181,63 @@ class WireModelClientTest {
             assertTrue(idleErr.getMessage().contains("空闲超时"), idleErr.getMessage());
         } finally {
             server.stop(0);
+        }
+    }
+
+    @Test
+    void isolatesSignedAndUnsignedThoughtsAcrossGeminiCredentialsAndOtherProtocols() throws Exception {
+        try (var server = SseFixtureServer.start()) {
+            URI endpoint = URI.create(server.url("/v1beta"));
+            String model = "gemini-2.5-pro";
+            var client = WireModelClient.gemini(HTTP, MAPPER, endpoint, "key-A", model, Duration.ofSeconds(5));
+            server.enqueueJson(200,
+                """
+                    {"candidates":[{"content":{"parts":[{"thought":true,"text":"内部摘要"},
+                      {"functionCall":{"id":"c","name":"read_file","args":{"path":"p"}},"thoughtSignature":"opaque-signature"}]},
+                      "finishReason":"STOP"}]}
+                    """);
+            server.enqueueJson(200,
+                """
+                    {"candidates":[{"content":{"parts":[{"thought":true,"text":"无签名推理"},{"text":"结果"}]},"finishReason":"STOP"}]}
+                    """);
+            var first = client.chat(List.of(Message.user("查看")), List.of());
+            var saved = Message.assistant("", first.toolCalls(), first.reasoningContent());
+            var history = List.of(Message.user("查看"), saved, Message.tool("c", "ok"));
+            var second = client.chat(history, List.of());
+            assertEquals("内部摘要", ReasoningEnvelope.displayText(first.reasoningContent()));
+            assertEquals("无签名推理", ReasoningEnvelope.displayText(second.reasoningContent()));
+            assertTrue(server.requests().getLast().body().contains("opaque-signature"));
+            for (String key : List.of("key-A", "key-B")) {
+                var other = WireModelClient.gemini(HTTP, MAPPER, endpoint, key, model, Duration.ofSeconds(5));
+                String wire = MAPPER.writeValueAsString(other.toWireRequest(history, List.of()));
+                assertEquals("key-A".equals(key), wire.contains("opaque-signature"));
+                assertEquals("key-A".equals(key), wire.contains("内部摘要"));
+            }
+            var chat = new OpenAiCompatibleModelClient(HTTP, MAPPER, endpoint, "key-A", model);
+            var unsigned = Message.assistant(second.content(), List.of(), second.reasoningContent());
+            String input =
+                MAPPER.writeValueAsString(chat.requestBody(List.of(Message.user("问题"), unsigned), List.of(), false));
+            assertFalse(input.contains("无签名推理"));
+            assertTrue(input.contains("结果"));
+        }
+    }
+
+    @Test
+    void geminiSeparatesMissingCacheUsageFromReportedMissesAndHits() throws Exception {
+        try (var server = SseFixtureServer.start()) {
+            var client = WireModelClient.gemini(HTTP, MAPPER, URI.create(server.url("/v1beta")), "test",
+                "gemini-2.5-pro", Duration.ofSeconds(5));
+            for (int value : List.of(-1, 0, 35)) {
+                String cached = value < 0 ? "" : ",\"cachedContentTokenCount\":" + value;
+                server.enqueueJson(200, """
+                    {"candidates":[{"content":{"parts":[{"text":"结果"}]},"finishReason":"STOP"}],
+                     "usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":7%s}}
+                    """.formatted(cached));
+                var usage = client.chat(List.of(Message.user("提问")), List.of()).usage();
+                assertEquals(value >= 0, usage.cacheReadObserved());
+                assertEquals(Math.max(0, value), usage.cachedInputTokens());
+                assertEquals(100, usage.inputTokens());
+            }
         }
     }
 

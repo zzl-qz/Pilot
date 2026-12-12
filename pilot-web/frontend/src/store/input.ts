@@ -2,7 +2,7 @@ import type { StoreContext, StoreSlice } from './context.js';
 import { attachmentBatchError, requireAttachmentLimits } from '../lib/attachments/attachments.js';
 import type { InputMessage, WorkspaceConflictInfo } from '../types/api.js';
 import { humanizeError } from '../lib/errors.js';
-import { isModelConfigured } from '../lib/model-settings.js';
+import { EFFORT_LABELS, isModelConfigured } from '../lib/model-settings.js';
 import { submissions } from '../lib/submissions.js';
 import { api } from '../api.js';
 import { appendUserRow } from '../thread-reducer.js';
@@ -78,16 +78,28 @@ export function createInputActions({ set, get }: StoreContext): StoreSlice<'regi
         get().showNotice('已切换至只读规划模式，可继续描述要规划的任务');
         return true;
       }
-      if (slashCall?.command === '/effort' && !hasAttachments) {
-        const tokens = (slashCall.args || '').trim().split(/\s+/).filter(Boolean);
-        const level = (tokens[0] || '').toLowerCase();
-        const validLevels = new Set(['off', 'low', 'medium', 'high', 'max', 'default', 'auto']);
-        if (tokens.length === 1 && validLevels.has(level)) {
-          const nextEffort = level === 'default' || level === 'auto' ? '' : level;
-          get().setUi({ reasoningEffort: nextEffort });
-          get().showNotice(nextEffort ? `已设置本轮推理力度：${nextEffort}` : '已恢复默认推理力度');
+      let messageEffort: string | undefined;
+      let messageTask: string | undefined;
+      if (slashCall?.command === '/effort') {
+        const [level] = slashCall.args.split(/\s+/, 1);
+        const requested = level.toLowerCase();
+        if (!['default', 'auto', 'none'].includes(requested) && !Object.hasOwn(EFFORT_LABELS, requested)) {
+          get().showNotice(`请输入 /effort auto 或选择档位 ${Object.keys(EFFORT_LABELS).join('、')}，后面可加任务正文。`);
+          return false;
+        }
+        messageEffort = requested === 'none' ? 'off' : requested;
+        if (requested === 'auto' || requested === 'default') messageEffort = '';
+        const task = slashCall.args.slice(level.length).trim();
+        if (!task) {
+          if (hasAttachments) {
+            get().showNotice('请在推理档位后补充任务正文，或移除附件后再设置档位。');
+            return false;
+          }
+          get().setUi({ reasoningEffort: messageEffort });
+          get().showNotice(messageEffort ? `已请求推理力度 ${messageEffort}，可用档位取决于模型与端点。` : '已恢复跟随模型设置');
           return true;
         }
+        messageTask = task;
       }
       if (slashCall?.command === '/btw' && !hasAttachments) {
         if (!slashCall.args) {
@@ -181,10 +193,10 @@ export function createInputActions({ set, get }: StoreContext): StoreSlice<'regi
         mode = options?.mode ?? 'act';
         payloadContent = text;
       } else {
-        payloadContent = text;
+        payloadContent = messageTask ?? text;
       }
       const body: InputMessage = { content: payloadContent, attachments: attachments || [], imagePositions: imagePositions || [], mode };
-      const uiEffort = get().ui.reasoningEffort;
+      const uiEffort = messageEffort ?? get().ui.reasoningEffort;
       if (uiEffort) {
         body.reasoningEffort = uiEffort;
       }

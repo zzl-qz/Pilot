@@ -14,6 +14,7 @@ public record ModelProfile(String provider, String model, String cacheMode, Stri
 
     public static final String PROVIDER_OPENAI = "openai";
     public static final String PROVIDER_DEEPSEEK = "deepseek";
+    public static final String PROVIDER_GLM = "glm";
     public static final String PROVIDER_ANTHROPIC = "anthropic";
     public static final String PROVIDER_ANTHROPIC_COMPATIBLE = "anthropic-compatible";
     public static final String PROVIDER_GEMINI = "gemini";
@@ -34,13 +35,10 @@ public record ModelProfile(String provider, String model, String cacheMode, Stri
     public static final String COMPACTION_SHORT = "short";
     public static final String COMPACTION_PREFIX = "prefix";
 
-    private static final Set<String> PROVIDERS = Set.of(PROVIDER_OPENAI, PROVIDER_DEEPSEEK, PROVIDER_ANTHROPIC,
-        PROVIDER_ANTHROPIC_COMPATIBLE, PROVIDER_GEMINI, PROVIDER_GENERIC);
     /** 默认支持 OpenAI 兼容 {@code stream_options.include_usage} 的主流多模型网关主机名。 */
-    private static final Set<String> STREAM_USAGE_GATEWAYS =
-        Set.of("openrouter.ai", "api.groq.com", "api.x.ai", "dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com",
-            "api.moonshot.cn", "api.moonshot.ai", "open.bigmodel.cn", "api.siliconflow.cn", "api.together.xyz",
-            "api.fireworks.ai", "api.minimax.chat", "api.minimaxi.com");
+    private static final Set<String> STREAM_USAGE_GATEWAYS = Set.of("openrouter.ai", "api.groq.com", "api.x.ai",
+        "dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com", "api.moonshot.cn", "api.moonshot.ai",
+        "api.siliconflow.cn", "api.together.xyz", "api.fireworks.ai", "api.minimax.chat", "api.minimaxi.com");
 
     public ModelProfile {
         pricing = pricing == null ? ModelPricing.unknown() : pricing;
@@ -68,14 +66,18 @@ public record ModelProfile(String provider, String model, String cacheMode, Stri
             compactionMode, pricing);
     }
 
+    public static boolean glmHost(URI endpoint) {
+        String host = endpoint == null ? null : endpoint.getHost();
+        return "api.z.ai".equalsIgnoreCase(host) || "open.bigmodel.cn".equalsIgnoreCase(host);
+    }
+
     public static ModelProfile resolve(URI endpoint, String model, String provider, String cacheMode, String ttl,
         Boolean instructionMessages, Boolean streamUsage, String compactionMode, ModelPricing pricing) {
         String host = endpoint == null || endpoint.getHost() == null ? "" : endpoint.getHost().toLowerCase(Locale.ROOT);
-        String detected = HOST_OPENAI.equals(host) ? PROVIDER_OPENAI
-            : HOST_DEEPSEEK.equals(host) ? PROVIDER_DEEPSEEK : HOST_ANTHROPIC.equals(host) ? PROVIDER_ANTHROPIC
-                : HOST_GEMINI.equals(host) ? PROVIDER_GEMINI : PROVIDER_GENERIC;
+        String detected = ModelAdapter.detectProvider(endpoint);
         String actual = provider == null || provider.equals(AUTO) ? detected : provider;
-        Checks.isTrue(PROVIDERS.contains(actual), () -> new IllegalArgumentException("不支持的模型端点类型"));
+        Checks.isTrue(!AUTO.equals(actual) && ModelAdapter.providerOptions().containsKey(actual),
+            () -> new IllegalArgumentException("不支持的模型端点类型"));
         String mode = cacheMode == null ? AUTO : cacheMode;
         Checks.isTrue(Set.of(AUTO, CACHE_EXPLICIT, CACHE_NONE).contains(mode),
             () -> new IllegalArgumentException("不支持的缓存策略"));
@@ -97,7 +99,7 @@ public record ModelProfile(String provider, String model, String cacheMode, Stri
         Checks.isTrue(Set.of(COMPACTION_SHORT, COMPACTION_PREFIX).contains(compact),
             () -> new IllegalArgumentException("不支持的压缩策略"));
         boolean key = actual.equals(PROVIDER_OPENAI) && model != null
-            && model.matches("(?:gpt-4.*|gpt-5(?:[.-](?:[0-5](?:[.-].*)?|mini|nano|codex).*)?|o[134].*)");
+            && model.matches("(?:gpt-4.*|gpt-5(?:[.][0-5])?(?:-.*)?|o[134].*)");
         boolean defaultStreamUsage = actual.equals(PROVIDER_OPENAI) || actual.equals(PROVIDER_DEEPSEEK)
             || (actual.equals(PROVIDER_GENERIC) && STREAM_USAGE_GATEWAYS.contains(host));
         return new ModelProfile(actual, model == null ? "" : model, mode, lifetime,

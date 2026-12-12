@@ -276,6 +276,26 @@ test('submitInput routes /compact, /schedule, /plan, /goal, and /browser with st
     assert.equal(useStore.getState().ui.executionMode, 'act');
     assert.equal(sent.at(-1).body.mode, 'act');
     assert.equal(sent.at(-1).body.content, '/planner 说明');
+
+    const beforeEffort = sent.length;
+    for (const level of ['minimal', 'xhigh', 'off', 'low', 'medium', 'max']) {
+      assert.equal(await useStore.getState().submitInput(`/effort ${level}`), true);
+      assert.equal(useStore.getState().ui.reasoningEffort, level);
+    }
+    assert.equal(await useStore.getState().submitInput('/effort'), false);
+    assert.equal(await useStore.getState().submitInput('/effort hihg 不应发送'), false);
+    assert.equal(await useStore.getState().submitInput('/effort low', [{ name: 'note.txt' }]), false);
+    assert.equal(sent.length, beforeEffort, '设置档位、误拼和有附件无正文时不能当普通任务发出');
+    assert.equal(await useStore.getState().submitInput('/effort XHIGH\n仅此一条\n保留换行'), true);
+    assert.equal(sent.at(-1).body.content, '仅此一条\n保留换行');
+    assert.equal(sent.at(-1).body.reasoningEffort, 'xhigh');
+    assert.equal(await useStore.getState().submitInput('/effort auto 跟随模型'), true);
+    assert.equal(sent.at(-1).body.reasoningEffort, undefined);
+    assert.equal(useStore.getState().ui.reasoningEffort, 'max');
+    assert.equal(await useStore.getState().submitInput('/effort none'), true);
+    assert.equal(useStore.getState().ui.reasoningEffort, 'off');
+    assert.equal(await useStore.getState().submitInput('/effort auto'), true);
+    assert.equal(useStore.getState().ui.reasoningEffort, '');
   } finally {
     Object.assign(api, originalApi);
     useStore.setState(savedStore);

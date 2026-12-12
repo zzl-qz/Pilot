@@ -72,12 +72,19 @@ class PromptPrefixByteStabilityTest {
             new RuntimePromptAssembler.Input(baseTurn1, "控制说明\n\n" + Message.RUNTIME_CHECKPOINT_MARKER + " 优先验证根因",
                 "<candidate-targets>\n- auth.ts\n</candidate-targets>", "[路径规则]\n只改 src/auth"));
 
-        String anthThinking = ReasoningEnvelope.encodeAnthropicBlocks(mapper,
-            List.of(Map.of("type", "thinking", "thinking", "先读 auth.ts", "signature", "sig-1")));
+        String anthThinking = ReasoningEnvelope.encodeAnthropicOutput(mapper,
+            List.of(Map.of("type", "thinking", "thinking", "先读 auth.ts", "signature", "sig-1"),
+                Map.of("type", "tool_use", "id", "c1")),
+            "", List.of(new ToolCall("c1", "read_file", Map.of("path", "auth.ts"))), ReasoningEnvelope
+                .source(ANTHROPIC_URI, "anthropic-messages", anthropicExplicit.provider(), "claude-sonnet-4-6", "key"));
         String respThinking = ReasoningEnvelope.encodeOpenAiReasoningItems(mapper,
             List.of(Map.of("type", "reasoning", "id", "rs_1", "summary", List.of(), "encrypted_content", "enc-1")));
+        respThinking = ReasoningEnvelope.bind(respThinking,
+            ReasoningEnvelope.source(OPENAI_RESP_URI, "responses", responsesProfile.provider(), "gpt-5.1", "key"));
 
         String gemThinking = ReasoningEnvelope.encodeGeminiThought(mapper, "先读 auth.ts", Map.of("c1", "gem-sig-1"));
+        gemThinking = ReasoningEnvelope.bind(gemThinking, ReasoningEnvelope.source(GEMINI_URI,
+            "gemini-generate-content", ModelProfile.PROVIDER_GEMINI, "gemini-2.5-pro", "key"));
 
         List<Message> baseTurn2Anthropic = append(baseTurn1,
             Message.assistant("", List.of(new ToolCall("c1", "read_file", Map.of("path", "auth.ts"))), anthThinking),

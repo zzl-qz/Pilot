@@ -88,6 +88,11 @@ class CacheWireTest {
         assertFalse(raw.disableRejectedCache(new ModelClientException("HTTP 401 unsupported cache_control")));
         assertFalse(raw.disableRejectedCache(new ModelClientException("HTTP 400 invalid messages")));
         assertFalse(raw.disableRejectedCache(new IllegalStateException("HTTP 400 unsupported cache_control")));
+        assertFalse(raw.disableRejectedCache(new ModelClientException("HTTP 400 unsupported cache_control")),
+            "没有发送该参数时不记录拒绝");
+        raw.withProfile(ModelProfile.resolve(URI.create("https://gateway.test"), "alias", "anthropic-compatible",
+            "auto", "", null, null, "short", null));
+        raw.requestBody(List.of(Message.system("system"), Message.user("hi")), List.of(), false);
         assertTrue(raw.disableRejectedCache(new ModelClientException("HTTP 400 unsupported cache_control")));
         assertFalse(raw.disableRejectedCache(new ModelClientException("HTTP 400 unsupported cache_control")));
     }
@@ -231,12 +236,9 @@ class CacheWireTest {
         }
     }
 
-    /**
-     * 老会话的历史消息没有保存过思考（列是后加的），回放档补不出任何东西：
-     * 这时必须补占位让请求合法，而不是把整轮任务判成模型错误。
-     */
+    /** 没保存过的历史思考不能由客户端编造。 */
     @Test
-    void patchesMissingThinkingWhenHistoryHasNoSavedReasoning() throws Exception {
+    void missingReasoningIsNotInventedOrRetriedUnchanged() throws Exception {
         List<String> bodies = new ArrayList<>();
         HttpServer server = strictReasoningServer(bodies);
         server.start();
@@ -247,14 +249,11 @@ class CacheWireTest {
                 List.of(Message.system("rules"), Message.user("第一问"), Message.assistant("先看 A.java", List.of()),
                     Message.user("第二问"), Message.assistant("", List.of(new ToolCall("c2", "read_file", Map.of())), ""));
 
-            assertEquals("ok", raw.chat(history, List.of()).content());
-
-            assertEquals(2, bodies.size(), "没有可回放的思考时应直接补占位，不重发同一份请求");
-            JsonNode patched = messages(bodies.get(1));
-            assertEquals(OpenAiCompatibleModelClient.MISSING_REASONING,
-                patched.get(2).path("reasoning_content").asString(), "历史里没保存思考的 assistant 消息要补占位");
-            assertEquals(OpenAiCompatibleModelClient.MISSING_REASONING,
-                patched.get(4).path("reasoning_content").asString(), "当前轮没返回思考的 assistant 消息同样要补，否则端点继续拒绝");
+            ModelClientException failure =
+                Assertions.assertThrows(ModelClientException.class, () -> raw.chat(history, List.of()));
+            assertEquals(1, bodies.size());
+            assertTrue(failure.getMessage().contains("历史思考"));
+            assertFalse(messages(bodies.getFirst()).get(2).has("reasoning_content"));
         } finally {
             server.stop(0);
         }
@@ -275,7 +274,7 @@ class CacheWireTest {
 
             assertEquals(ModelFailureKind.PERMANENT, failure.kind());
             assertTrue(failure.getMessage().contains("回传历史思考内容"), "失败消息要说明端点要求回传思考：" + failure.getMessage());
-            assertEquals(3, bodies.size(), "回放历史、补占位各试一次，之后不再重发同样的请求");
+            assertEquals(2, bodies.size(), "只允许重放保存过的思考一次");
         } finally {
             server.stop(0);
         }

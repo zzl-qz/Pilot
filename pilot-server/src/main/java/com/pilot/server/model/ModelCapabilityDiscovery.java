@@ -105,15 +105,20 @@ public final class ModelCapabilityDiscovery implements AutoCloseable {
         }
     }
 
-    public synchronized Report inspect(ModelSettings.Snapshot target, String hint) {
+    synchronized Report cached(ModelSettings.Snapshot target, String hint) {
         if (!enabled) {
             return report("disabled", "", Set.of(), "自动验证已关闭，当前使用 Pilot 工具", 0, 0, 0);
         }
-        String key = key(target, hint);
-        Report previous = cache.get(key);
-        if (previous != null && previous.expiresAt() > clock.millis()) {
+        var existing = cache.get(key(target, hint));
+        return existing != null && existing.expiresAt() > clock.millis() ? existing : null;
+    }
+
+    public synchronized Report inspect(ModelSettings.Snapshot target, String hint) {
+        Report previous = cached(target, hint);
+        if (previous != null) {
             return previous;
         }
+        String key = key(target, hint);
         if (closed || !slots.tryAcquire()) {
             return report(Report.UNKNOWN, "", Set.of(), "后台验证繁忙，当前使用 Pilot 工具", 0, 0, 0);
         }
@@ -332,7 +337,9 @@ public final class ModelCapabilityDiscovery implements AutoCloseable {
         String path = original.getRawPath() == null ? "" : original.getRawPath().replaceAll("/+$", "");
         boolean explicitProtocol = path.matches(".*/(?:chat/completions|responses|messages|models)$");
         path = path.replaceFirst("/(?:chat/completions|responses|messages|models)$", "");
-        if (path.isEmpty() && !explicitProtocol) {
+        if (ModelProtocols.ANTHROPIC_MESSAGES.equals(protocol) && path.endsWith("/anthropic") && !explicitProtocol) {
+            path += "/v1";
+        } else if (path.isEmpty() && !explicitProtocol) {
             path = "/v1";
         }
         String tail = switch (protocol) {

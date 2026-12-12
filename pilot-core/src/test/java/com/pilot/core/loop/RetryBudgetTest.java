@@ -98,6 +98,29 @@ class RetryBudgetTest {
     }
 
     @Test
+    void neverShortensACooldownWhenItDoesNotFitTheRemainingBudget() {
+        AtomicLong clock = new AtomicLong();
+        var budget = budget(new RetryBudget.Settings(5, 10_000, 100, 1_000, 0), clock, 0.0);
+        assertTrue(budget.afterFailure("HTTP 429", RetryBudget.Tier.RATE_LIMIT, 2_000).retry());
+        clock.addAndGet(8_500);
+        var decision = budget.afterFailure("HTTP 429", RetryBudget.Tier.RATE_LIMIT, 2_000);
+        assertFalse(decision.retry());
+        assertEquals(0, decision.delayMs());
+        assertTrue(decision.reason().contains("冷却"));
+    }
+
+    @Test
+    void hintedRateLimitRetriesStillSpreadOutAfterTheEarliestAllowedTime() {
+        var settings = new RetryBudget.Settings(3, 120_000, 1_000, 30_000, 0);
+        long first = budget(settings, new AtomicLong(), 0.0)
+            .afterFailure("HTTP 429", RetryBudget.Tier.RATE_LIMIT, 30_000).delayMs();
+        long second = budget(settings, new AtomicLong(), 0.9)
+            .afterFailure("HTTP 429", RetryBudget.Tier.RATE_LIMIT, 30_000).delayMs();
+        assertTrue(first >= 30_000 && second >= 30_000);
+        assertTrue(first < second && second <= 31_000);
+    }
+
+    @Test
     void appliesTieredBackoffForRateLimitServerErrorAndNetworkAndRespectsRetryAfter() {
         AtomicLong clock = new AtomicLong();
         RetryBudget rateLimit = budget(new RetryBudget.Settings(10, 600_000, 1_000, 30_000, 0), clock, 1.0);
@@ -118,16 +141,15 @@ class RetryBudgetTest {
         // Retry-After 提示优先作为退避下限，且受上限与剩余总时长约束
         RetryBudget.Decision hinted = rateLimit.afterFailure("HTTP 429", RetryBudget.Tier.RATE_LIMIT, 12_000L);
         assertTrue(hinted.retry());
-        assertEquals(12_000L, hinted.delayMs());
+        assertTrue(hinted.delayMs() >= 12_000 && hinted.delayMs() <= 13_000);
 
         RetryBudget.Decision hugeHint = rateLimit.afterFailure("HTTP 429", RetryBudget.Tier.RATE_LIMIT, 999_000L);
-        assertEquals(120_000L, hugeHint.delayMs(), "429 超大 Retry-After 应封顶到 120s");
+        assertFalse(hugeHint.retry(), "超过 120 秒等待上限时停止，不能提早重发");
 
         RetryBudget serverHint = budget(new RetryBudget.Settings(10, 600_000, 1_000, 30_000, 0), clock, 1.0);
-        assertEquals(15_000L, serverHint.afterFailure("HTTP 504", RetryBudget.Tier.SERVER_ERROR, 120_000L).delayMs(),
-            "5xx 网关超时首次重试不应因 Retry-After 干等 120s");
-        assertEquals(30_000L, serverHint.afterFailure("HTTP 504", RetryBudget.Tier.SERVER_ERROR, 120_000L).delayMs(),
-            "5xx 后续重试 Retry-After 封顶 30s");
+        assertEquals(15_000L, serverHint.afterFailure("HTTP 504", RetryBudget.Tier.SERVER_ERROR, 15_000L).delayMs());
+        assertEquals(30_000L, serverHint.afterFailure("HTTP 504", RetryBudget.Tier.SERVER_ERROR, 30_000L).delayMs());
+        assertFalse(serverHint.afterFailure("HTTP 504", RetryBudget.Tier.SERVER_ERROR, 120_000L).retry());
     }
 
     @Test

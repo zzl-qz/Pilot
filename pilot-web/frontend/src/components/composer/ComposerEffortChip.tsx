@@ -1,26 +1,37 @@
-import type { RefObject } from 'react';
+import { useEffect, useState, type RefObject } from 'react';
+import { api } from '../../api.js';
+import { EFFORT_LABELS, modelRuntimeControls } from '../../lib/model-settings.js';
+import type { ModelRuntimeSettingsView } from '../../types/server.js';
 import { useStore } from '../../store.js';
 import { Icon } from '../Icon.jsx';
 import { ActionButton } from '../ui/index.js';
 
-export const EFFORT_ITEMS = [
-  { value: '', label: '默认', hint: '跟随模型运行时设置' },
-  { value: 'low', label: '低 (Low)', hint: '快速响应，减少思考耗时' },
-  { value: 'medium', label: '中 (Medium)', hint: '日常开发均衡档位' },
-  { value: 'high', label: '高 (High)', hint: '复杂排查与架构推理' },
-  { value: 'max', label: '最高 (Max)', hint: '极限深度推理与多步验证' },
-  { value: 'off', label: '关闭', hint: '禁用扩展思考，直出结果' }
-] as const;
-
-export function effortChipLabel(effort: string): string {
-  switch (effort) {
-    case 'low': return '低';
-    case 'medium': return '中';
-    case 'high': return '高';
-    case 'max': return '最高';
-    case 'off': return '关';
-    default: return '力度';
+export function useComposerEffort(open: boolean) {
+  const model = useStore(state => state.settingsData?.model);
+  const endpoint = useStore(state => state.settingsData?.modelEndpoint);
+  const reasoningEffort = useStore(state => state.ui.reasoningEffort || '');
+  const [runtime, setRuntime] = useState<ModelRuntimeSettingsView | null>();
+  useEffect(() => {
+    setRuntime(undefined);
+    if (!open || !model || !endpoint) return;
+    let live = true;
+    api.modelRuntime().then(data => {
+      if (live) setRuntime(data?.model === model && data.endpoint === endpoint ? data : null);
+    }).catch(() => { if (live) setRuntime(null); });
+    return () => { live = false; };
+  }, [open, model, endpoint]);
+  const controls = runtime && runtime.model === model && runtime.endpoint === endpoint ? modelRuntimeControls(runtime) : null;
+  const choices = controls?.efforts.filter(item => item.value && (!controls.legacy || item.value !== 'xhigh')) || [];
+  const items = [{ value: '', label: '跟随设置' }, ...choices];
+  const selected = items.find(item => item.value === reasoningEffort);
+  const label = selected?.label || EFFORT_LABELS[reasoningEffort] || reasoningEffort;
+  let hint = '正在读取可用档位…';
+  if (!model || !endpoint) hint = '请先配置模型。';
+  else if (runtime === null) hint = '无法确认当前模型档位，重新打开菜单可重试。';
+  else if (controls) {
+    hint = [controls.summary && `模型设置 · ${controls.summary}`, !selected && '原请求档位当前不可选。', controls.hint].filter(Boolean).join(' ');
   }
+  return { reasoningEffort, items, label, hint };
 }
 
 export function modelPhaseLabel(phase: string): string {
@@ -44,7 +55,7 @@ export function ComposerEffortChip({
   onToggle,
   onClose
 }: ComposerEffortChipProps) {
-  const reasoningEffort = useStore((s) => s.ui.reasoningEffort || '');
+  const { reasoningEffort, items, label, hint } = useComposerEffort(effortOpen);
   const modelPhase = useStore((s) => s.modelPhase);
 
   return (
@@ -56,27 +67,28 @@ export function ComposerEffortChip({
           className={`composer-choice composer-effort${reasoningEffort ? ' is-active' : ''}`}
           size="sm"
           variant="ghost"
-          label={`推理力度：${effortChipLabel(reasoningEffort)}`}
-          title={reasoningEffort ? `本轮推理力度覆盖：${reasoningEffort}（也可使用 /effort 切换）` : '调整本轮推理力度（/effort）'}
+          label={`推理力度：${label}`}
+          title={reasoningEffort ? `已请求推理力度：${reasoningEffort}（也可使用 /effort 切换）` : '调整推理力度（/effort）'}
           aria-haspopup="menu"
           aria-expanded={effortOpen}
           aria-controls={effortOpen ? 'effort-menu' : undefined}
           endContent={<Icon name="chevron" className="composer-chevron" />}
           onClick={onToggle}
         >
-          <span>{effortChipLabel(reasoningEffort)}</span>
+          <span>{label}</span>
         </ActionButton>
         {effortOpen && (
           <div id="effort-menu" className="composer-permissions composer-flyout" role="menu" aria-label="推理力度">
-            <p className="composer-popover-label" aria-hidden="true">本轮推理力度 (/effort)</p>
-            {EFFORT_ITEMS.map((item) => (
+            <p className="composer-popover-label">推理力度 (/effort)</p>
+            <p className="composer-popover-label" role="status">{hint}</p>
+            {items.map((item) => (
               <ActionButton
                 key={item.value || 'default'}
                 className="composer-permission-option"
                 variant="ghost"
                 size="sm"
                 width="100%"
-                label={`${item.label} · ${item.hint}`}
+                label={item.label}
                 role="menuitemradio"
                 aria-checked={reasoningEffort === item.value}
                 onClick={() => {
@@ -86,7 +98,7 @@ export function ComposerEffortChip({
                 }}
               >
                 <span className="composer-permission-content">
-                  <span className="composer-permission-text"><strong>{item.label}</strong><span>{item.hint}</span></span>
+                  <span className="composer-permission-text"><strong>{item.label}</strong></span>
                   {reasoningEffort === item.value && <Icon name="check" />}
                 </span>
               </ActionButton>

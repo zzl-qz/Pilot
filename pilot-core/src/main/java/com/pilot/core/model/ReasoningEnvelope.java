@@ -1,9 +1,16 @@
 package com.pilot.core.model;
 
+import java.net.URI;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+
+import com.pilot.core.message.Message;
+import com.pilot.core.message.ToolCall;
+import com.pilot.core.util.Sha256;
+import com.pilot.kit.wire.Jsons;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -18,6 +25,8 @@ import tools.jackson.databind.json.JsonMapper;
  * </ul>
  */
 public final class ReasoningEnvelope {
+    private static final String SOURCE_PREFIX = "\u001e[pilot:source]";
+    private static final int SOURCE_END = SOURCE_PREFIX.length() + 64;
     static final String ANTHROPIC_BLOCKS_PREFIX = "\u001e[pilot:anthropic-blocks]";
     static final String OPENAI_REASONING_PREFIX = "\u001e[pilot:openai-reasoning]";
     static final String GEMINI_THOUGHT_PREFIX = "\u001e[pilot:gemini-thought]";
@@ -26,10 +35,51 @@ public final class ReasoningEnvelope {
     private ReasoningEnvelope() {
     }
 
+    /** 同一协议的不同租户也可能使用相同模型名。持久化只保留摘要，不另存路由或凭证。 */
+    public static String source(URI endpoint, String protocol, String provider, String model, String apiKey) {
+        return Sha256.hex(
+            Jsons.mapper().writeValueAsBytes(List.of(endpoint.normalize().toString(), Objects.toString(protocol, ""),
+                Objects.toString(provider, ""), Objects.toString(model, ""), Objects.toString(apiKey, "").strip())));
+    }
+
+    public static String bind(String stored, String source) {
+        if (stored == null || stored.isBlank()) {
+            return "";
+        }
+        if (source == null || !source.matches("[0-9a-f]{64}") || bound(stored)) {
+            throw new IllegalArgumentException("无效的推理来源或重复绑定");
+        }
+        return SOURCE_PREFIX + source + ":" + stored;
+    }
+
+    public static boolean bound(String stored) {
+        return stored != null && stored.startsWith(SOURCE_PREFIX);
+    }
+
+    /** 未绑定的旧记录仍可显示，但不得猜测其原始模型、凭证或服务地址。 */
+    public static String forSource(String stored, String source) {
+        if (!bound(stored) || source == null || source.length() != 64
+            || !stored.startsWith(source, SOURCE_PREFIX.length())) {
+            return "";
+        }
+        return unbound(stored);
+    }
+
+    private static String unbound(String stored) {
+        if (stored.length() <= SOURCE_END || stored.charAt(SOURCE_END) != ':') {
+            return "";
+        }
+        String payload = stored.substring(SOURCE_END + 1);
+        return bound(payload) ? "" : payload;
+    }
+
     /** 提取适合界面展示及透传给 OpenAI 兼容层 {@code reasoning_content} 的纯人类可读推理文本。 */
     public static String displayText(String stored) {
         if (stored == null || stored.isEmpty()) {
             return "";
+        }
+        if (bound(stored)) {
+            stored = unbound(stored);
         }
         if (stored.startsWith(ANTHROPIC_BLOCKS_PREFIX)) {
             return extractJsonText(stored.substring(ANTHROPIC_BLOCKS_PREFIX.length()), false);
@@ -40,7 +90,7 @@ public final class ReasoningEnvelope {
         if (stored.startsWith(GEMINI_THOUGHT_PREFIX)) {
             return extractGeminiText(stored.substring(GEMINI_THOUGHT_PREFIX.length()));
         }
-        return stored;
+        return stored.startsWith("\u001e[pilot:") ? "" : stored;
     }
 
     /** 将 Gemini 思考文本与 functionCall 的 thoughtSignature 映射编码到单字符串字段中，供多轮无损回放。 */
@@ -88,6 +138,34 @@ public final class ReasoningEnvelope {
         }
     }
 
+    /** 在保持来源绑定的前提下，按 callId 映射表重映射 Gemini thoughtSignature 键。 */
+    static String remapGeminiSignatures(ObjectMapper mapper, String stored, Map<String, String> idMap) {
+        if (stored == null || stored.isEmpty() || idMap == null || idMap.isEmpty()) {
+            return stored == null ? "" : stored;
+        }
+        String source = bound(stored) && stored.length() > SOURCE_END && stored.charAt(SOURCE_END) == ':'
+            ? stored.substring(SOURCE_PREFIX.length(), SOURCE_END) : null;
+        String payload = source == null ? stored : unbound(stored);
+        Map<String, String> signatures = decodeGeminiSignatures(mapper, payload);
+        if (signatures.isEmpty()) {
+            return stored;
+        }
+        boolean remappedAny = false;
+        Map<String, String> updated = new LinkedHashMap<>(signatures.size());
+        for (Map.Entry<String, String> entry : signatures.entrySet()) {
+            String mappedKey = idMap.getOrDefault(entry.getKey(), entry.getKey());
+            if (!mappedKey.equals(entry.getKey())) {
+                remappedAny = true;
+            }
+            updated.put(mappedKey, entry.getValue());
+        }
+        if (!remappedAny) {
+            return stored;
+        }
+        String reencoded = encodeGeminiThought(mapper, displayText(payload), updated);
+        return source == null ? reencoded : bind(reencoded, source);
+    }
+
     /** 将 Anthropic 响应中的 thinking / redacted_thinking 块列表编码到单字符串字段中。 */
     public static String encodeAnthropicBlocks(ObjectMapper mapper, List<Map<String, Object>> blocks) {
         if (blocks == null || blocks.isEmpty()) {
@@ -96,42 +174,116 @@ public final class ReasoningEnvelope {
         return ANTHROPIC_BLOCKS_PREFIX + mapper.writeValueAsString(blocks);
     }
 
-    /** 将保存的 Anthropic 思考数据解码为可直接回传的 content 块列表（跳过非 Anthropic 协议的数据）。 */
+    /** 只读提取已签名和脱敏块。发送请求时用 decodeAnthropicOutput 核对来源、附属消息及顺序。 */
     public static List<Map<String, Object>> decodeAnthropicBlocks(ObjectMapper mapper, String stored) {
+        if (bound(stored)) {
+            stored = unbound(stored);
+        }
         if (stored == null || !stored.startsWith(ANTHROPIC_BLOCKS_PREFIX)) {
             return List.of();
         }
         String raw = stored.substring(ANTHROPIC_BLOCKS_PREFIX.length());
         try {
             JsonNode array = mapper.readTree(raw);
+            if (array != null && array.isObject()) {
+                array = array.path("items");
+            }
             if (array == null || !array.isArray()) {
                 return List.of();
             }
             List<Map<String, Object>> out = new ArrayList<>();
             for (JsonNode item : array) {
-                String type = ModelHttp.text(item.get("type"));
-                if ("thinking".equals(type)) {
-                    String sig = ModelHttp.text(item.get("signature"));
-                    if (!sig.isBlank()) {
-                        Map<String, Object> block = new LinkedHashMap<>();
-                        block.put("type", "thinking");
-                        block.put("thinking", ModelHttp.text(item.get("thinking")));
-                        block.put("signature", sig);
-                        out.add(block);
-                    }
-                } else if ("redacted_thinking".equals(type)) {
-                    String data = ModelHttp.text(item.get("data"));
-                    if (!data.isBlank()) {
-                        Map<String, Object> block = new LinkedHashMap<>();
-                        block.put("type", "redacted_thinking");
-                        block.put("data", data);
-                        out.add(block);
-                    }
-                }
+                appendThinking(out, item, false);
             }
             return List.copyOf(out);
         } catch (RuntimeException ignored) {
             return List.of();
+        }
+    }
+
+    /** 保留签名块相对正文、工具的顺序。正文及工具输入由 Message 提供，不存第二份。 */
+    public static String encodeAnthropicOutput(ObjectMapper mapper, List<Map<String, Object>> orderedBlocks,
+        String text, List<ToolCall> calls, String source) {
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (var block : orderedBlocks) {
+            switch (Objects.toString(block.get("type"), "")) {
+                case "text" -> {
+                    String part = Objects.toString(block.get("text"), "");
+                    if (!part.isEmpty()) {
+                        items.add(Map.of("type", "text", "size", part.length()));
+                    }
+                }
+                case "tool_use" -> items.add(Map.of("type", "tool_use", "id", Objects.toString(block.get("id"), "")));
+                case "thinking", "redacted_thinking" -> items.add(block);
+                default -> {
+                    // 原生服务端操作不映射成本地工具调用。
+                }
+            }
+        }
+        if (items.isEmpty() || (items.size() == 1 && "text".equals(items.getFirst().get("type")))) {
+            return "";
+        }
+        var payload = Map.of("items", items, "digest", outputDigest(mapper, text, calls));
+        return bind(ANTHROPIC_BLOCKS_PREFIX + mapper.writeValueAsString(payload), source);
+    }
+
+    public static List<Map<String, Object>> decodeAnthropicOutput(ObjectMapper mapper, Message message, String source,
+        boolean allowUnsigned) {
+        JsonNode items = decodeOutput(mapper, message, source, ANTHROPIC_BLOCKS_PREFIX);
+        if (items == null) {
+            return List.of();
+        }
+        List<Map<String, Object>> blocks = new ArrayList<>();
+        int offset = 0;
+        int nextCall = 0;
+        for (JsonNode item : items) {
+            switch (ModelHttp.text(item.get("type"))) {
+                case "text" -> {
+                    int size = item.path("size").asInt(-1);
+                    if (size <= 0 || size > message.content().length() - offset) {
+                        return List.of();
+                    }
+                    blocks.add(Map.of("type", "text", "text", message.content().substring(offset, offset + size)));
+                    offset += size;
+                }
+                case "tool_use" -> {
+                    if (nextCall >= message.toolCalls().size()) {
+                        return List.of();
+                    }
+                    ToolCall call = message.toolCalls().get(nextCall++);
+                    if (!call.callId().equals(ModelHttp.text(item.get("id")))) {
+                        return List.of();
+                    }
+                    blocks.add(Map.of("type", "tool_use", "id", call.callId(), "name", call.name(), "input",
+                        call.args() == null ? Map.of() : call.args()));
+                }
+                default -> appendThinking(blocks, item, allowUnsigned);
+            }
+        }
+        if (nextCall != message.toolCalls().size()) {
+            return List.of();
+        }
+        if (offset < message.content().length()) {
+            blocks.add(Map.of("type", "text", "text", message.content().substring(offset)));
+        }
+        return List.copyOf(blocks);
+    }
+
+    private static void appendThinking(List<Map<String, Object>> blocks, JsonNode item, boolean allowUnsigned) {
+        String type = ModelHttp.text(item.get("type"));
+        if ("thinking".equals(type)) {
+            String sig = ModelHttp.text(item.get("signature"));
+            String text = ModelHttp.text(item.get("thinking"));
+            if (!sig.isBlank()) {
+                blocks.add(Map.of("type", type, "thinking", text, "signature", sig));
+            } else if (allowUnsigned && !text.isBlank()) {
+                blocks.add(Map.of("type", type, "thinking", text));
+            }
+        } else if ("redacted_thinking".equals(type)) {
+            String data = ModelHttp.text(item.get("data"));
+            if (!data.isBlank()) {
+                blocks.add(Map.of("type", type, "data", data));
+            }
         }
     }
 
@@ -143,14 +295,62 @@ public final class ReasoningEnvelope {
         return OPENAI_REASONING_PREFIX + mapper.writeValueAsString(items);
     }
 
-    /** 将保存的 OpenAI Responses 推理项解码为 input 数组元素（跳过非 OpenAI 协议的数据）。 */
+    /** 只存消息分段和调用顺序，正文及参数仍以 Message 为准，压缩过的正文不会被旧信封恢复。 */
+    static String encodeOpenAiOutput(ObjectMapper mapper, List<Map<String, Object>> items, String text,
+        List<ToolCall> calls, String source) {
+        if (items.isEmpty()) {
+            return "";
+        }
+        var payload = Map.of("items", items, "digest", outputDigest(mapper, text, calls));
+        return bind(OPENAI_REASONING_PREFIX + mapper.writeValueAsString(payload), source);
+    }
+
+    private static String outputDigest(ObjectMapper mapper, String text, List<ToolCall> calls) {
+        var arguments = calls.stream()
+            .map(call -> List.of(call.callId(), call.name(), call.args() == null ? Map.of() : call.args())).toList();
+        return Sha256.hex(mapper.writeValueAsBytes(CanonicalJson.ordered(List.of(text, arguments))));
+    }
+
+    static JsonNode decodeOpenAiOutput(ObjectMapper mapper, Message message, String source) {
+        return decodeOutput(mapper, message, source, OPENAI_REASONING_PREFIX);
+    }
+
+    private static JsonNode decodeOutput(ObjectMapper mapper, Message message, String source, String prefix) {
+        String stored = forSource(message.reasoningContent(), source);
+        if (!stored.startsWith(prefix) || !message.attachments().isEmpty()) {
+            return null;
+        }
+        try {
+            JsonNode root = mapper.readTree(stored.substring(prefix.length()));
+            if (root != null && root.isArray()) {
+                return root;
+            }
+            if (root != null && root.path("items").isArray()
+                && outputDigest(mapper, message.content(), message.toolCalls())
+                    .equals(root.path("digest").asString())) {
+                return root.path("items");
+            }
+        } catch (RuntimeException ignored) {
+            // 历史损坏或版本不同，保留可见消息和现存的工具链。
+            return null;
+        }
+        return null;
+    }
+
+    /** 只读提取 Responses 推理项。发送请求时用 decodeOpenAiOutput 核对来源及附属消息。 */
     public static List<Map<String, Object>> decodeOpenAiReasoningItems(ObjectMapper mapper, String stored) {
+        if (bound(stored)) {
+            stored = unbound(stored);
+        }
         if (stored == null || !stored.startsWith(OPENAI_REASONING_PREFIX)) {
             return List.of();
         }
         String raw = stored.substring(OPENAI_REASONING_PREFIX.length());
         try {
             JsonNode array = mapper.readTree(raw);
+            if (array != null && array.isObject()) {
+                array = array.path("items");
+            }
             if (array == null || !array.isArray()) {
                 return List.of();
             }
@@ -170,16 +370,28 @@ public final class ReasoningEnvelope {
     private static String extractJsonText(String rawJson, boolean openAiFormat) {
         try {
             JsonNode array = new JsonMapper().readTree(rawJson);
+            if (array != null && array.isObject()) {
+                array = array.path("items");
+            }
             if (array == null || !array.isArray()) {
                 return "";
             }
             StringBuilder out = new StringBuilder();
             for (JsonNode item : array) {
                 if (openAiFormat) {
-                    JsonNode summary = item.path("summary");
+                    boolean deepSeek = "deepseek_reasoning".equals(ModelHttp.text(item.get("type")));
+                    if (!deepSeek && !"reasoning".equals(ModelHttp.text(item.get("type")))) {
+                        continue;
+                    }
+                    JsonNode summary = item.path(deepSeek ? "content" : "summary");
                     if (summary.isArray()) {
                         for (JsonNode part : summary) {
-                            String piece = ModelHttp.text(part.get("text"));
+                            if (!part.path("text").isString()
+                                || (part.has("type") && !(deepSeek ? "reasoning_text" : "summary_text")
+                                    .equals(ModelHttp.text(part.get("type"))))) {
+                                continue;
+                            }
+                            String piece = part.path("text").asString();
                             if (!piece.isEmpty()) {
                                 if (!out.isEmpty()) {
                                     out.append('\n');
@@ -201,6 +413,53 @@ public final class ReasoningEnvelope {
             return out.toString();
         } catch (RuntimeException ignored) {
             return "";
+        }
+    }
+
+    /** 只估算可回放块，跳过本地来源摘要、正文位置和工具参数。Responses 的原生历史项可跨用户轮保留。 */
+    static int replayTokens(Message message, String source, boolean includeThinking) {
+        String stored = message.reasoningContent();
+        if (stored == null || stored.isBlank()) {
+            return 0;
+        }
+        boolean tagged = bound(stored);
+        String raw = tagged ? (source == null ? unbound(stored) : forSource(stored, source)) : stored;
+        boolean responses = raw.startsWith(OPENAI_REASONING_PREFIX);
+        if (!includeThinking && !(tagged && responses)) {
+            return 0;
+        }
+        if (!responses && !raw.startsWith(ANTHROPIC_BLOCKS_PREFIX)) {
+            return TokenEstimate
+                .of(raw.startsWith(GEMINI_THOUGHT_PREFIX) ? raw.substring(GEMINI_THOUGHT_PREFIX.length()) : raw);
+        }
+        try {
+            String prefix = responses ? OPENAI_REASONING_PREFIX : ANTHROPIC_BLOCKS_PREFIX;
+            JsonNode items;
+            if (tagged) {
+                // 预算预检还没有选定路由时，按原来源核对正文与调用摘要；发送前再校验实际路由。
+                String origin = source == null ? stored.substring(SOURCE_PREFIX.length(), SOURCE_END) : source;
+                items = decodeOutput(Jsons.mapper(), message, origin, prefix);
+                if (items == null) {
+                    return 0;
+                }
+            } else {
+                JsonNode root = Jsons.mapper().readTree(raw.substring(prefix.length()));
+                items = root.isArray() ? root : root.path("items");
+            }
+            int tokens = 0;
+            for (JsonNode item : items) {
+                switch (ModelHttp.text(item.get("type"))) {
+                    case "reasoning", "deepseek_reasoning", "thinking", "redacted_thinking", "web_search_call" ->
+                        tokens += TokenEstimate.of(item.toString());
+                    default -> {
+                        // 正文和本地工具已由 ContextComposition 计入。
+                    }
+                }
+            }
+            return tokens;
+        } catch (RuntimeException ignored) {
+            // 与协议解码保持一致，无法还原的信封不会下发。
+            return 0;
         }
     }
 }

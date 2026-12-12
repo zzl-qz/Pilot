@@ -1,14 +1,44 @@
 package com.pilot.core.model;
 
+import java.net.URI;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicReference;
 
 import com.pilot.kit.util.Checks;
 
-/** 显式运行容量策略；不根据模型别名猜测厂商真实窗口。字符内存上限另由上下文策略管理。 */
-public record ModelCapacity(long contextTokens, long inputTokens, int outputTokens, long marginTokens,
-    int imageTokens) {
+/** 模型容量和输入限制。只有已核验的官方端点与型号可采用厂商窗口，字符上限仍由上下文策略管理。 */
+public record ModelCapacity(long contextTokens, long inputTokens, int outputTokens, long marginTokens, int imageTokens,
+    Limits limits) {
+    /** DeepSeek 的 models 接口提供精确计数。GLM 文档仅列 1M、200K、128K，按十进制保守取值。 */
+    public enum Limits {
+        CUSTOM(0, 0, Integer.MAX_VALUE), DEEPSEEK_FLASH(1_048_576, 393_216, 600), DEEPSEEK_PRO(1_048_576, 393_216, 0),
+        GLM_47(200_000, 128_000, 0), GLM_52_53(1_000_000, 128_000, 0), GLM_54(1_000_000, 128_000, Integer.MAX_VALUE);
+
+        private final long context;
+        private final int output;
+        final int maxImages;
+
+        Limits(long context, int output, int maxImages) {
+            this.context = context;
+            this.output = output;
+            this.maxImages = maxImages;
+        }
+
+        boolean preservesThinking(boolean tools) {
+            return switch (this) {
+                case DEEPSEEK_FLASH, DEEPSEEK_PRO -> tools;
+                case GLM_47, GLM_52_53, GLM_54 -> true;
+                case CUSTOM -> false;
+            };
+        }
+    }
+
+    public ModelCapacity(long contextTokens, long inputTokens, int outputTokens, long marginTokens, int imageTokens) {
+        this(contextTokens, inputTokens, outputTokens, marginTokens, imageTokens, Limits.CUSTOM);
+    }
+
     public ModelCapacity {
+        limits = limits == null ? Limits.CUSTOM : limits;
         Checks.isTrue(
             contextTokens >= 1 && inputTokens >= 1 && outputTokens >= 1 && marginTokens >= 0 && imageTokens >= 1
                 && outputTokens < contextTokens && marginTokens < contextTokens - outputTokens,
@@ -17,6 +47,64 @@ public record ModelCapacity(long contextTokens, long inputTokens, int outputToke
 
     public long inputBudget() {
         return Math.min(inputTokens, contextTokens - outputTokens - marginTokens);
+    }
+
+    /** 保留用户或进程缩小的预算。官方输出上限只用于夹取配置，不自动增大输出预留。 */
+    public static ModelCapacity forEndpoint(String endpoint, String model, Long contextTokens, Integer outputTokens) {
+        Limits limits = limitsFor(endpoint, model);
+        if (limits == Limits.CUSTOM) {
+            return of(contextTokens, outputTokens);
+        }
+        long context = Math.min(limits.context,
+            contextTokens == null || contextTokens < 1 ? value("context-tokens", limits.context) : contextTokens);
+        long input = Math.min(context, value("input-tokens", context));
+        int output = (int)Math.min(limits.output,
+            outputTokens == null || outputTokens < 1 ? value("output-tokens", 16_000) : outputTokens);
+        ModelCapacity configured = of(context, input, output);
+        int image =
+            limits == Limits.DEEPSEEK_FLASH ? Math.toIntExact(value("image-tokens", 1024)) : configured.imageTokens();
+        return new ModelCapacity(context, input, configured.outputTokens(), configured.marginTokens(), image, limits);
+    }
+
+    private static URI standardHttpsEndpoint(String endpoint) {
+        if (endpoint == null) {
+            return null;
+        }
+        URI uri;
+        try {
+            uri = URI.create(endpoint.strip());
+        } catch (IllegalArgumentException ignored) {
+            return null;
+        }
+        if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null || uri.getRawUserInfo() != null
+            || (uri.getPort() != -1 && uri.getPort() != 443)) {
+            return null;
+        }
+        return uri;
+    }
+
+    private static Limits limitsFor(String endpoint, String model) {
+        URI uri = standardHttpsEndpoint(endpoint);
+        if (uri == null || model == null) {
+            return Limits.CUSTOM;
+        }
+        String path = uri.getRawPath().replaceFirst("/$", "");
+        String name = model.strip().toLowerCase(Locale.ROOT);
+        if (ModelProfile.HOST_DEEPSEEK.equalsIgnoreCase(uri.getHost()) && DeepSeekParameters.preserved(name)
+            && (path.matches("(?:/v1|/beta)?(?:/chat/completions|/responses)?")
+                || path.matches("/anthropic(?:/v1)?(?:/messages)?"))) {
+            return "deepseek-v4-pro".equals(name) ? Limits.DEEPSEEK_PRO : Limits.DEEPSEEK_FLASH;
+        }
+        if (ModelProfile.glmHost(uri) && (path.matches("/api/(?:coding/)?paas/v4(?:/chat/completions)?")
+            || path.matches("/api/anthropic(?:/v1)?(?:/messages)?") || path.matches("/api/v1(?:/responses)?"))) {
+            return switch (name) {
+                case "glm-4.7", "glm-4.7-flash", "glm-4.7-flashx" -> Limits.GLM_47;
+                case "glm-5.2", "glm-5.3" -> Limits.GLM_52_53;
+                case "glm-5.4" -> Limits.GLM_54;
+                default -> Limits.CUSTOM;
+            };
+        }
+        return Limits.CUSTOM;
     }
 
     /**

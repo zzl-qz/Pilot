@@ -122,7 +122,42 @@ async function run(page,name){
   await page.locator('#context-chip').click(); assert.equal(await panel.locator('.request-overview dd').first().innerText(),'0%');
   assert.equal(await panel.locator('.request-overview dd').nth(2).innerText(),'—');
   await page.keyboard.press('Escape');
-  await page.evaluate(()=>renderSettings());
+  await page.evaluate(()=>{
+    window.runtimeValues[runtimeKey()] = {
+      effective:{provider:'glm'},providerOptions:{auto:'自动识别',glm:'智谱 GLM',newProvider:'新厂商'},
+      options:{provider:'auto',webSearchMode:'auto',reasoningEffort:'off',pricing:{currency:'USD'}},
+      effectiveProtocol:'chat-completions',effectiveReasoningEffort:'low',
+      supportedReasoningEfforts:['low','high','max'],rejectedParameters:['thinking.clear_thinking']
+    };
+    store.getState().setUi({reasoningEffort:'off'});
+  });
+  await page.locator('#composer-plus-chip').click();
+  const effortMenu=page.locator('#effort-menu');
+  await effortMenu.getByText(/无法关闭/).waitFor();
+  assert.deepEqual(await effortMenu.getByRole('menuitemradio').allTextContents(), ['跟随设置','低','高','最高']);
+  await effortMenu.getByText('跟随设置',{exact:true}).click();
+  assert.equal(await page.evaluate(()=>store.getState().ui.reasoningEffort),'');
+  await page.evaluate(()=>{window.runtimeValues[runtimeKey()].endpoint='https://stale.test/v1';});
+  await page.locator('#composer-plus-chip').click();
+  await effortMenu.getByText(/无法确认当前模型档位/).waitFor();
+  assert.deepEqual(await effortMenu.getByRole('menuitemradio').allTextContents(),['跟随设置'],'旧端点返回的档位不可沿用');
+  await page.locator('#composer-plus-chip').click();
+  await page.evaluate(()=>{delete window.runtimeValues[runtimeKey()].endpoint;renderSettings();});
+  const runtime=page.locator('.request-runtime-settings');
+  await runtime.getByText(/智谱 GLM.*Chat Completions.*推理低/).waitFor();
+  await runtime.getByText(/thinking\.clear_thinking/).waitFor();
+  const provider=runtime.getByLabel('模型供应商');
+  assert.equal(await provider.locator('option[value="newProvider"]').textContent(),'新厂商');
+  const effort=runtime.getByLabel('推理力度');
+  assert.deepEqual(await effort.locator('option:enabled').evaluateAll(list=>list.map(el=>el.value)),['','low','high','max']);
+  assert.equal(await effort.inputValue(),'off','保留旧设置直到用户主动调整');
+  await runtime.getByLabel('协议与网页搜索').selectOption('chat-completions');
+  await provider.selectOption('glm');
+  await runtime.getByRole('button',{name:'恢复自动'}).click();
+  assert.equal(await provider.inputValue(),'auto');assert.equal(await effort.inputValue(),'');
+  assert.equal(await runtime.getByLabel('协议与网页搜索').inputValue(),'auto');
+  const pricing=runtime.getByText('等待时限与计价',{exact:true});
+  await pricing.click();
   const input=page.getByLabel('普通输入每百万 token 单价'); await input.waitFor(); await input.fill('1.5');
   await page.getByLabel('缓存读取每百万 token 单价').fill('0');
   const totalLimit=page.getByLabel('单次请求总时限（秒）'),idleLimit=page.getByLabel('无数据等待时限（秒）');
@@ -141,12 +176,22 @@ async function run(page,name){
     await page.screenshot({path:join(temp,`${name}-settings-${width}.png`),fullPage:true});
   }
   await page.evaluate(()=>{runtimeTarget.model='another-model';renderSettings();});
+  assert.equal(await runtime.getByLabel('思考模式').inputValue(),'auto','旧版仍提供思考模式');
+  assert.equal(await provider.locator('option[value="glm"]').count(),0);
+  assert.equal(await runtime.getByLabel('协议与网页搜索').locator('option[value="chat-completions"]').count(),0);
+  await runtime.getByLabel('思考模式').selectOption('adaptive');
+  await effort.selectOption('high');
+  assert.equal(await runtime.getByLabel('思考模式').inputValue(),'adaptive','旧版单独调整力度不能重置思考模式');
+  await pricing.click();
   await totalLimit.waitFor();assert.equal(await totalLimit.inputValue(),'');assert.equal(await idleLimit.inputValue(),'');
   await page.evaluate(()=>{runtimeTarget.model='test-model';runtimeTarget.endpoint='https://another.test/v1';renderSettings();});
+  await pricing.click();
   await totalLimit.waitFor();assert.equal(await totalLimit.inputValue(),'');
   await page.evaluate(()=>{runtimeTarget.endpoint='https://example.test/v1';renderSettings();});
+  await pricing.click();
   await totalLimit.waitFor();assert.equal(await totalLimit.inputValue(),'1200');assert.equal(await idleLimit.inputValue(),'0');
-  await page.evaluate(()=>window.saved=null);await totalLimit.fill('1.5');await save.click();
+  await page.evaluate(()=>window.saved=null);await totalLimit.fill('1.5');await pricing.click();await save.click();
+  await totalLimit.waitFor();
   assert.equal(await page.evaluate(()=>window.saved),null,'无效整数被表单拒绝');
   await totalLimit.fill('');await idleLimit.fill('');await save.click();
   await page.getByText('已保存的有效时限：总计 900 秒，无数据 600 秒。',{exact:false}).waitFor();
@@ -159,12 +204,45 @@ async function run(page,name){
     renderSettings();
   });
   await page.getByText('正在自动验证，无需手动配置。',{exact:false}).waitFor();
+  await pricing.click();
   await input.fill('7.25');
   await totalLimit.fill('800');
   await page.evaluate(()=>{window.capabilityReport={state:'verified',message:'已自动验证服务端搜索',probeRequests:1,expiresAt:Date.now()+3600000};});
   await page.getByText('已自动验证服务端搜索',{exact:false}).waitFor();
   assert.equal(await input.inputValue(),'7.25','后台能力刷新不能覆盖未保存的报价');
   assert.equal(await totalLimit.inputValue(),'800','后台能力刷新不能覆盖未保存的等待时限');
+  await page.evaluate(()=>{
+    window.capabilityReport=null;
+    window.runtimeValues[runtimeKey()] = {
+      effective:{provider:'anthropic'},effectiveProtocol:'anthropic-messages',effectiveReasoningEffort:'auto',
+      options:{provider:'auto',reasoningEffort:'auto',pricing:{currency:'USD'}},supportedReasoningEfforts:[],rejectedParameters:['thinking']
+    };
+    renderSettings();
+  });
+  await runtime.getByText(/不支持指定推理力度.*thinking/).waitFor();
+  assert.equal(await effort.inputValue(),'','显式 auto 和空档位均显示自动');
+  assert.equal(await effort.isDisabled(),true);
+  assert.equal(await runtime.getByLabel('思考模式').count(),0,'不提供已被端点拒绝的思考开关');
+  await page.evaluate(()=>{
+    Object.assign(window.runtimeValues[runtimeKey()],{effectiveProtocol:'gemini-generate-content',effective:{provider:'gemini'},rejectedParameters:[]});
+    renderSettings();
+  });
+  await runtime.getByText(/Gemini GenerateContent/).first().waitFor();
+  assert.equal(await effort.count(),0,'Gemini 不展示无效的力度');
+  const thinking=runtime.getByLabel('思考模式');
+  await thinking.selectOption('enabled');
+  await page.evaluate(()=>{
+    Object.assign(window.runtimeValues[runtimeKey()],{effectiveProtocol:'anthropic-messages',effective:{provider:'anthropic'},supportedReasoningEfforts:['off','low','medium','high','max']});
+    renderSettings();
+  });
+  await effort.selectOption('high');
+  assert.equal(await thinking.inputValue(),'adaptive');
+  await thinking.selectOption('enabled');
+  assert.equal(await effort.inputValue(),'','固定预算与自适应力度不能同时选中');
+  await effort.selectOption('off');
+  assert.equal(await thinking.inputValue(),'off');
+  await effort.selectOption('');
+  assert.equal(await thinking.inputValue(),'auto');
   await page.evaluate(()=>{api.modelRuntime=async()=>({});renderSettings();});
   await page.getByText('端点未提供完整的缓存与计价配置，请刷新或升级服务端。').waitFor();
   assert.equal(await page.getByRole('button',{name:'重试',exact:true}).count(),1);

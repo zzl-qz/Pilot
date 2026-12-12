@@ -47,9 +47,10 @@ public final class ModelCatalog {
         if (isGeminiEndpoint(endpoint)) {
             return resolveGeminiModelsUri(endpoint);
         }
+        endpoint = ModelAdapter.chatEndpoint(endpoint);
         String path = endpoint.getPath();
         if (path == null || path.isEmpty() || "/".equals(path)) {
-            return appendPath(endpoint, "/v1/models");
+            return appendPath(endpoint, ModelProfile.glmHost(endpoint) ? "/api/paas/v4/models" : "/v1/models");
         }
         if (path.endsWith("/v1") || path.endsWith("/v1/")) {
             return appendPath(endpoint, "/models");

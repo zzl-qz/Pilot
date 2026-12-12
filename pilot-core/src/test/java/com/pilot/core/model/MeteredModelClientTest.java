@@ -6,12 +6,45 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import com.pilot.core.message.Message;
 
 class MeteredModelClientTest {
+
+    @Test
+    void neverReplaysAfterDeliveringAnyContent() {
+        AtomicInteger attempts = new AtomicInteger();
+        ModelClient delegate = new ModelClient() {
+            @Override
+            public boolean disableRejectedCache(Throwable failure) {
+                return true;
+            }
+
+            @Override
+            public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools) {
+                throw new AssertionError();
+            }
+
+            @Override
+            public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools, Consumer<String> text,
+                Consumer<String> thinking) {
+                attempts.incrementAndGet();
+                text.accept("partial");
+                throw new ModelClientException("HTTP 400 unsupported stream_options");
+            }
+        };
+        var client = new MeteredModelClient(delegate, "session", "main", List.of(), report -> {
+        });
+        var content = new StringBuilder();
+        Assertions.assertThrows(ModelClientException.class,
+            () -> client.chat(List.of(Message.user("hi")), List.of(), content::append));
+        assertEquals(1, attempts.get());
+        assertEquals("partial", content.toString());
+    }
 
     /** 400 缓存参数拒绝必须能穿透记账包装：由底层客户端决定去掉优化参数后自动重试一次。 */
     @Test

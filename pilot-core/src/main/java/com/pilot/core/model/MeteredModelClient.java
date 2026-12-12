@@ -104,10 +104,12 @@ public final class MeteredModelClient extends DelegatingModelClient {
             previousModel = model;
         }
         for (int attempt = 0;; attempt++) {
+            AtomicLong first = new AtomicLong(-1);
             try {
-                return attempt(target, outbound, tools, text, reasoning, streaming);
+                return attempt(target, outbound, tools, text, reasoning, streaming, first);
             } catch (RuntimeException failure) {
-                if (attempt != 0 || !target.disableRejectedCache(failure)) {
+                if (attempt != 0 || first.get() >= 0 || Thread.currentThread().isInterrupted()
+                    || !target.disableRejectedCache(failure)) {
                     throw failure;
                 }
             }
@@ -115,11 +117,10 @@ public final class MeteredModelClient extends DelegatingModelClient {
     }
 
     private ModelResponse attempt(ModelClient target, List<Message> messages, List<ToolDefinition> tools,
-        Consumer<String> text, Consumer<String> reasoning, boolean streaming) {
+        Consumer<String> text, Consumer<String> reasoning, boolean streaming, AtomicLong first) {
         ModelProfile profile = target.profile();
         long startedAt = System.currentTimeMillis();
         long started = System.nanoTime();
-        AtomicLong first = new AtomicLong(-1);
         ContextComposition composition = ContextComposition.estimate(messages, tools, sources);
         String actualPurpose =
             ModelRequestScope.current().purpose().isBlank() ? purpose : ModelRequestScope.current().purpose();

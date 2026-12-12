@@ -3,6 +3,8 @@ package com.pilot.core.model;
 import java.util.List;
 import java.util.Locale;
 
+import com.pilot.kit.wire.Jsons;
+
 /**
  * HTTP 状态码与错误文本里的失败信号。
  *
@@ -57,6 +59,25 @@ public final class ModelFailureSignals {
             }
         }
         return false;
+    }
+
+    /** 仅由已确认的 GLM 端点在 HTTP 429 时调用。并发限流 1302 和临时过载 1305 仍可重试。 */
+    public static boolean glmSubscriptionBlocked(String detail) {
+        int start = detail == null ? -1 : detail.indexOf('{');
+        if (start < 0) {
+            return false;
+        }
+        try {
+            var code = Jsons.mapper().readTree(detail.substring(start)).path("error").path("code");
+            return switch (code.asString("")) {
+                case "1113", "1309", "1310", "1311", "1313", "1314", "1315", "1316", "1317", "1318", "1319", "1320",
+                    "1321" -> true;
+                default -> false;
+            };
+        } catch (RuntimeException ignored) {
+            // 兼容层返回的截断 JSON 或普通文本无法确认厂商错误码。
+            return false;
+        }
     }
 
     /**
