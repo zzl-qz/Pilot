@@ -6,7 +6,6 @@
  * 生成物（禁止手改；通过 `--check` 在 CI 与本地校验新鲜度）：
  * - pilot-web/frontend/src/types/generated/server.generated.ts
  * - pilot-web/frontend/src/types/generated/events.generated.ts
- * - pilot-web/frontend/src/types/generated/tools.generated.ts
  * - schema/events.schema.json
  *
  * 用法：
@@ -617,115 +616,6 @@ function generateEventsJsonSchema(events, manifest, index) {
   return JSON.stringify(schema, null, 2) + '\n';
 }
 
-function loadToolNamesMap(repoRoot) {
-  const filePath = path.join(repoRoot, 'pilot-core/src/main/java/com/pilot/core/message/ToolNames.java');
-  const map = new Map();
-  if (!fs.existsSync(filePath)) return map;
-  const src = stripJavaComments(fs.readFileSync(filePath, 'utf8'));
-  for (const m of src.matchAll(/static\s+final\s+String\s+(\w+)\s*=\s*"([^"]+)"\s*;/g)) {
-    map.set(m[1], m[2]);
-  }
-  return map;
-}
-
-function generateToolsTs(repoRoot, allJavaFiles) {
-  const toolNames = loadToolNamesMap(repoRoot);
-  const tools = [];
-  for (const filePath of allJavaFiles) {
-    const raw = fs.readFileSync(filePath, 'utf8');
-    if (!/\b(implements\s+[^{]*\bTool(?:\.(?:ReadOnly|ParallelReadOnly))?\b|extends\s+(?:PromptedTool|CreateFileOperation|EditFileOperation|GitReadTool|FileWriteTool|BoundTool(?:\.(?:ReadOnly|ParallelReadOnly))?)\b)/.test(raw)) {
-      continue;
-    }
-    if (/\b(abstract\s+class|interface)\b/.test(raw)) continue;
-    const src = stripJavaComments(raw);
-    const localConsts = new Map();
-    for (const cm of src.matchAll(/static\s+final\s+String\s+(\w+)\s*=\s*"([^"]+)"\s*;/g)) {
-      localConsts.set(cm[1], cm[2]);
-    }
-    let toolName = null;
-    const toolMetaMatch = src.match(/@ToolMeta\s*\(([\s\S]*?)\)/);
-    const toolMetaBody = toolMetaMatch ? toolMetaMatch[1] : '';
-    if (toolMetaBody) {
-      const metaLit = toolMetaBody.match(/\bname\s*=\s*"([^"]+)"/);
-      if (metaLit) toolName = metaLit[1];
-      else {
-        const metaRef = toolMetaBody.match(/\bname\s*=\s*(?:[\w.]+\.)?(\w+)/);
-        if (metaRef) toolName = localConsts.get(metaRef[1]) || toolNames.get(metaRef[1]) || null;
-      }
-    }
-    if (!toolName) {
-      const litMatch = src.match(/public\s+String\s+name\s*\(\s*\)\s*\{\s*return\s+"([^"]+)"\s*;/);
-      if (litMatch) {
-        toolName = litMatch[1];
-      } else {
-        const refMatch = src.match(/public\s+String\s+name\s*\(\s*\)\s*\{\s*return\s+(?:ToolNames\.)?(\w+)\s*;/);
-        if (refMatch) {
-          toolName = localConsts.get(refMatch[1]) || toolNames.get(refMatch[1]) || null;
-        }
-      }
-    }
-    if (!toolName) {
-      const superLit = src.match(/super\s*\(\s*"([a-z][a-z0-9_]+)"/);
-      if (superLit) toolName = superLit[1];
-      else {
-        const superRef = src.match(/super\s*\(\s*(?:ToolNames\.)?(\w+)/);
-        if (superRef) toolName = localConsts.get(superRef[1]) || toolNames.get(superRef[1]) || null;
-      }
-    }
-    if (!toolName && localConsts.has('NAME')) toolName = localConsts.get('NAME');
-    if (!toolName) continue;
-
-    const metaParallel = /\bparallelSafe\s*=\s*true\b/.test(toolMetaBody);
-    const metaReadOnly = metaParallel || /\breadOnly\s*=\s*true\b/.test(toolMetaBody);
-    const parallelReadOnly = metaParallel || /\b(?:Tool|BoundTool)\.ParallelReadOnly\b|\bextends\s+GitReadTool\b/.test(src);
-    const readOnlyMarker = parallelReadOnly || metaReadOnly || /\b(?:Tool|BoundTool)\.ReadOnly\b/.test(src);
-    const readOnly = readOnlyMarker || /public\s+boolean\s+readOnly\s*\(\s*\)\s*\{\s*return\s+true\s*;/.test(src);
-    const parallelSafe = parallelReadOnly || /public\s+boolean\s+parallelSafe\s*\(\s*\)\s*\{\s*return\s+true\s*;/.test(src);
-    const boundMatch = src.match(/extends\s+(?:BoundTool(?:\.(?:ReadOnly|ParallelReadOnly))?|GitReadTool|FileWriteTool)\s*<\s*([\w.]+)\s*>/);
-
-    let params = [];
-    if (boundMatch) {
-      const argsRecName = boundMatch[1].split('.').pop();
-      if (argsRecName !== 'EmptyArgs') {
-        const defs = parseJavaFile(raw, filePath);
-        const argsRec = defs.find(d => d.kind === 'record' && d.name === argsRecName);
-        if (argsRec) params = argsRec.fields.map(f => f.name);
-      }
-    } else {
-      const propMatches = [...src.matchAll(/"([a-zA-Z0-9_]+)"\s*,\s*(?:ToolSchemas\.\w+|Map\.of)\s*\(/g)];
-      params = [...new Set(propMatches.map(m => m[1]))].filter(k => !['type', 'properties', 'required', 'additionalProperties', 'items', 'enum'].includes(k));
-    }
-
-    const rel = path.relative(repoRoot, filePath).split(path.sep).join('/');
-    tools.push({ name: toolName, readOnly, parallelSafe, typed: Boolean(boundMatch), params, source: rel });
-  }
-  const seen = new Set();
-  const deduped = tools.sort((a, b) => a.name.localeCompare(b.name)).filter(t => {
-    if (seen.has(t.name)) return false;
-    seen.add(t.name);
-    return true;
-  });
-
-  const out = [GENERATED_BANNER];
-  out.push('export interface GeneratedToolMetadata {');
-  out.push('  readonly name: string;');
-  out.push('  readonly readOnly: boolean;');
-  out.push('  readonly parallelSafe: boolean;');
-  out.push('  readonly typed: boolean;');
-  out.push('  readonly params: readonly string[];');
-  out.push('  readonly source: string;');
-  out.push('}\n');
-  out.push('export const GENERATED_TOOLS: readonly GeneratedToolMetadata[] = [');
-  for (const t of deduped) {
-    out.push(`  ${JSON.stringify(t)},`);
-  }
-  out.push('] as const;\n');
-  out.push('export const GENERATED_TOOL_MAP: Record<string, GeneratedToolMetadata> = Object.fromEntries(');
-  out.push('  GENERATED_TOOLS.map(item => [item.name, item])');
-  out.push(');\n');
-  return out.join('\n');
-}
-
 export function generateAll(repoRoot = REPO_ROOT) {
   const manifestPath = path.join(repoRoot, 'config/schema-types.json');
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
@@ -736,7 +626,6 @@ export function generateAll(repoRoot = REPO_ROOT) {
   return {
     'pilot-web/frontend/src/types/generated/server.generated.ts': generateServerTs(manifest, index),
     'pilot-web/frontend/src/types/generated/events.generated.ts': generateEventsTs(events),
-    'pilot-web/frontend/src/types/generated/tools.generated.ts': generateToolsTs(repoRoot, index.allJavaFiles),
     'schema/events.schema.json': eventsJsonSchema,
     'schema/openapi.json': generateOpenApiJson(repoRoot, index.allJavaFiles, eventsJsonSchema),
     'pilot-mobile/transport/src/main/kotlin/com/pilot/mobile/transport/generated/WireTypes.generated.kt':

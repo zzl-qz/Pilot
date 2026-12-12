@@ -1,6 +1,5 @@
 /** 工具图标 / 文案 / 状态说明：给用户看的短中文，不把协议字段原样甩出去。 */
 import { isImeComposing } from './ime-guard.js';
-import { GENERATED_TOOL_MAP, type GeneratedToolMetadata } from '../types/generated/tools.generated';
 
 export function parseTimestamp(value: string | number | null | undefined): number | undefined {
   const parsed = typeof value === 'number' ? value : value ? Date.parse(value) : NaN;
@@ -76,10 +75,6 @@ const TOOL_LABELS: Record<string, string> = {
   remember: '记记忆',
   workspace_overview: '工作区概览'
 };
-
-export function toolMetadata(name: string): GeneratedToolMetadata | undefined {
-  return GENERATED_TOOL_MAP[name];
-}
 
 export function parseAsk(args: string) {
   const text = String(args || '');
