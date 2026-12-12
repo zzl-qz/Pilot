@@ -92,6 +92,52 @@ class BuildToolEnvironmentTest {
         assertEquals(older.toString(), environment.get("JAVA_HOME"));
     }
 
+    @Test
+    void disablesIncrementalCompilationWhenBuildWritesIntoRunningClasspath() throws IOException {
+        Path project = Files.createDirectory(workspace.resolve("project"));
+        Path classes = Files.createDirectories(project.resolve("pilot-core/target/classes"));
+        List<String> command = List.of("mvnw.cmd", "-q", "-pl", "pilot-core", "compile");
+
+        List<String> protectedCommand =
+            BuildToolEnvironment.protectRunningClasspath(command, project, classes.toString());
+
+        assertEquals(List.of("mvnw.cmd", "-q", "-pl", "pilot-core", "compile",
+            "-Dmaven.compiler.useIncrementalCompilation=false"), protectedCommand);
+    }
+
+    @Test
+    void leavesBuildsOutsideRunningClasspathAlone() throws IOException {
+        Path project = Files.createDirectory(workspace.resolve("project"));
+        Path classes = Files.createDirectories(workspace.resolve("elsewhere/target/classes"));
+        List<String> command = List.of("mvnw.cmd", "-q", "compile");
+
+        List<String> untouched = BuildToolEnvironment.protectRunningClasspath(command, project, classes.toString());
+
+        assertEquals(command, untouched);
+    }
+
+    @Test
+    void keepsExistingIncrementalFlag() throws IOException {
+        Path project = Files.createDirectory(workspace.resolve("project"));
+        Path classes = Files.createDirectories(project.resolve("pilot-core/target/classes"));
+        List<String> command = List.of("mvn", "compile", "-Dmaven.compiler.useIncrementalCompilation=false");
+
+        List<String> untouched = BuildToolEnvironment.protectRunningClasspath(command, project, classes.toString());
+
+        assertEquals(command, untouched);
+    }
+
+    @Test
+    void protectsOnlyMavenBuilds() throws IOException {
+        Path project = Files.createDirectory(workspace.resolve("project"));
+        Path classes = Files.createDirectories(project.resolve("pilot-core/target/classes"));
+        List<String> gradle = List.of("gradlew.bat", "build");
+        List<String> node = List.of("node", "--test", "x.mjs");
+
+        assertEquals(gradle, BuildToolEnvironment.protectRunningClasspath(gradle, project, classes.toString()));
+        assertEquals(node, BuildToolEnvironment.protectRunningClasspath(node, project, classes.toString()));
+    }
+
     private static Map<String, String> environment(String javaHome) {
         Map<String, String> environment = new LinkedHashMap<>();
         environment.put("JAVA_HOME", javaHome);

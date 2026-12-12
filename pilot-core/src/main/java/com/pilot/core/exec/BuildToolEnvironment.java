@@ -6,6 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -25,6 +26,8 @@ import com.pilot.core.util.HostOs;
 public final class BuildToolEnvironment {
     private static final Set<String> BUILD_TOOLS =
         Set.of("mvn", "mvn.cmd", "mvnw", "mvnw.cmd", "gradle", "gradle.bat", "gradlew", "gradlew.bat");
+    private static final Set<String> MAVEN_TOOLS = Set.of("mvn", "mvn.cmd", "mvnw", "mvnw.cmd");
+    private static final String INCREMENTAL_OFF = "-Dmaven.compiler.useIncrementalCompilation=false";
     private static final Pattern LEADING_VERSION = Pattern.compile("^\\d+");
     private static final String VERSION_KEY = "JAVA_VERSION=";
 
@@ -53,7 +56,51 @@ public final class BuildToolEnvironment {
         environment.put(pathKey, current.isBlank() ? bin : bin + File.pathSeparator + current);
     }
 
+    /**
+     * 命中「构建产物就是 Pilot 自己正在加载的类目录」时关掉 Maven 增量编译。
+     *
+     * <p>maven-compiler-plugin 增量编译会先删掉模块上一批 class 再全量重编；构建一旦失败或被打断，模块输出就被掏空，
+     * 仍在运行的服务随后 {@code NoClassDefFoundError}。关掉增量后失败只会留下旧 class，不会破坏在跑的服务。
+     *
+     * @param workdir 命令工作目录；只有它能覆盖到 Pilot 的 classpath 目录时才介入
+     */
+    public static List<String> protectRunningClasspath(List<String> command, Path workdir) {
+        return protectRunningClasspath(command, workdir, System.getProperty("java.class.path", ""));
+    }
+
+    static List<String> protectRunningClasspath(List<String> command, Path workdir, String classpath) {
+        if (command == null || command.isEmpty() || workdir == null)
+            return command;
+        if (!containsTool(command, MAVEN_TOOLS) || command.contains(INCREMENTAL_OFF))
+            return command;
+        if (!writesIntoRunningClasspath(workdir, classpath))
+            return command;
+        ArrayList<String> protectedCommand = new ArrayList<>(command);
+        protectedCommand.add(INCREMENTAL_OFF);
+        return protectedCommand;
+    }
+
+    private static boolean writesIntoRunningClasspath(Path workdir, String classpath) {
+        Path root = workdir.toAbsolutePath().normalize();
+        for (String entry : classpath.split(File.pathSeparator)) {
+            if (entry == null || entry.isBlank())
+                continue;
+            try {
+                Path dir = Path.of(entry).toAbsolutePath().normalize();
+                if (Files.isDirectory(dir) && dir.startsWith(root))
+                    return true;
+            } catch (InvalidPathException ignored) {
+                // 非文件系统路径（例如 URL）不参与判断
+            }
+        }
+        return false;
+    }
+
     static boolean isBuildTool(List<String> command) {
+        return containsTool(command, BUILD_TOOLS);
+    }
+
+    private static boolean containsTool(List<String> command, Set<String> tools) {
         for (String token : command) {
             if (token == null)
                 continue;
@@ -61,7 +108,7 @@ public final class BuildToolEnvironment {
             int cut = Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\'));
             if (cut >= 0)
                 name = name.substring(cut + 1);
-            if (BUILD_TOOLS.contains(name.toLowerCase(Locale.ROOT)))
+            if (tools.contains(name.toLowerCase(Locale.ROOT)))
                 return true;
         }
         return false;

@@ -790,9 +790,10 @@ public final class LocalCodeChecker {
     private static ProcessOutcome runProcessOutcomeMillis(Path directory, List<String> command, long timeoutMillis) {
         Process process = null;
         try {
+            List<String> effective = BuildToolEnvironment.protectRunningClasspath(command, directory);
             ProcessBuilder builder =
-                new ProcessBuilder(command).directory(directory.toFile()).redirectErrorStream(true);
-            BuildToolEnvironment.applyTo(builder.environment(), command);
+                new ProcessBuilder(effective).directory(directory.toFile()).redirectErrorStream(true);
+            BuildToolEnvironment.applyTo(builder.environment(), effective);
             process = builder.start();
             try {
                 process.getOutputStream().close();

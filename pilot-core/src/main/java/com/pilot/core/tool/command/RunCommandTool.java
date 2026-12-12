@@ -1306,6 +1306,7 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             actualCommand = sandbox.command();
             label = sandbox.label();
         }
+        actualCommand = BuildToolEnvironment.protectRunningClasspath(actualCommand, workdir);
         ProcessBuilder builder = new ProcessBuilder(actualCommand).directory(workdir.toFile());
         if (discardStderr) {
             builder.redirectErrorStream(false).redirectError(ProcessBuilder.Redirect.DISCARD);
