@@ -594,7 +594,7 @@ export function ResultCard({ row, duplicate, hasPrecedingReply = false, hasFollo
       onOpen={(file) => {
         const state = useStore.getState();
         const runId = row.runIds.at(-1);
-        if (runId) state.setUi({ inspectorOpen: true, inspectorTab: 'changes', reviewRunId: runId, changeView: file.path });
+        if (runId) state.setUi({ inspectorOpen: true, inspectorTab: 'changes', reviewRunId: runId, changeView: file.path, ideMode: false });
         else state.openPreview(file.path);
       }}
     />

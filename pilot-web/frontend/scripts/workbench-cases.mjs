@@ -13,8 +13,9 @@ export async function checkWorkbench(page, name, output) {
       return { path: path || '/workspace', parent: path === '/workspace' ? '/' : '/workspace', directories: path === '/workspace' ? [{ name: 'demo', path: '/workspace/demo' }] : [] };
     };
     store.setState({ workspace: '/workspace/demo', sessionId: 'ui-audit', running: false,
+      changeReport: null, runChanges: null,
       projects: [{ id: 'existing-project', name: '现有项目', folders: ['D:\\项目 空格', '/workspace/demo'] }] });
-    store.getState().setUi({ sidebarOpen: true, inspectorOpen: false, reviewExpanded: false });
+    store.getState().setUi({ sidebarOpen: true, inspectorOpen: false, reviewExpanded: false, returnInspectorTab: null });
   });
   await page.evaluate(() => store.getState().setUi({ projectEditor: { id: 'existing-project' } }));
   await page.locator('#project-name').waitFor();

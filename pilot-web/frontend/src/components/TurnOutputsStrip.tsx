@@ -196,7 +196,15 @@ export function TurnOutputsStrip() {
         });
         return;
       }
-      useStore.getState().setUi({ inspectorOpen: true, inspectorTab: item.inspectorTab, ideMode: false });
+      const state = useStore.getState();
+      const keepChanges = state.ui.inspectorOpen
+        && (state.ui.inspectorTab === 'changes' || state.ui.returnInspectorTab === 'changes');
+      state.setUi({
+        inspectorOpen: true,
+        inspectorTab: item.inspectorTab,
+        ideMode: false,
+        ...(item.id === 'preview' ? { returnInspectorTab: keepChanges ? 'changes' : null } : null)
+      });
       return;
     }
     if (item.id === 'plan') {

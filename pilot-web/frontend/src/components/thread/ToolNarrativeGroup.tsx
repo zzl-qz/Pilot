@@ -587,7 +587,7 @@ const ToolRow = memo(function ToolRow({ tool }: { tool: ToolView }) {
                       label="查看差异"
                       onClick={() => {
                         const state = useStore.getState();
-                        if (tool.runId) state.setUi({ inspectorOpen: true, inspectorTab: 'changes', reviewRunId: tool.runId, changeView: display.filePath });
+                        if (tool.runId) state.setUi({ inspectorOpen: true, inspectorTab: 'changes', reviewRunId: tool.runId, changeView: display.filePath, ideMode: false });
                         else state.openPreview(display.filePath);
                       }}
                     />

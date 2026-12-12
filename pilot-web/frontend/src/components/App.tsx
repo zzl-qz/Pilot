@@ -232,7 +232,7 @@ function Workbench() {
     const vwRatio = isBrowserTab ? 0.42 : 0.38;
     const available = narrowViewport
       ? Math.max(280, viewportWidth)
-      : Math.min(760, Math.max(280, viewportWidth - (sidebarOpen ? 240 : 0) - 420));
+      : Math.min(1040, Math.max(280, viewportWidth - (sidebarOpen ? 240 : 0) - 420));
     const preferred = narrowViewport
       ? available
       : Math.min(maxTarget, Math.max(minTarget, Math.round(viewportWidth * vwRatio)));

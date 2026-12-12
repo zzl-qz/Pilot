@@ -66,6 +66,7 @@ export function resetFilePreview(draft: StoreState) {
   draft._previewLine = null;
   draft._previewLoading = false;
   draft.ui.previewPath = '';
+  draft.ui.returnInspectorTab = null;
 }
 
 function resetSessionState(draft: StoreState) {

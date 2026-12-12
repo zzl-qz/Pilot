@@ -167,7 +167,10 @@ export function createPanelActions({
       set((draft) => {
         draft._previewRequest = request;
         draft._previewLine = line && Number.isSafeInteger(line) && line > 0 ? line : null;
-        if (draft.ui.inspectorOpen && draft.ui.inspectorTab === 'changes') {
+        if (
+          draft.ui.inspectorOpen &&
+          (draft.ui.inspectorTab === 'changes' || draft.ui.returnInspectorTab === 'changes')
+        ) {
           draft.ui.returnInspectorTab = 'changes';
         } else if (draft.ui.inspectorTab !== 'preview') {
           draft.ui.returnInspectorTab = null;
@@ -216,8 +219,17 @@ export function createPanelActions({
         draft._previewRequest = (draft._previewRequest || 0) + 1;
         draft._previewLoading = false;
         draft._previewLine = null;
+        if (
+          draft.ui.inspectorOpen &&
+          (draft.ui.inspectorTab === 'changes' || draft.ui.returnInspectorTab === 'changes')
+        ) {
+          draft.ui.returnInspectorTab = 'changes';
+        } else if (draft.ui.inspectorTab !== 'preview') {
+          draft.ui.returnInspectorTab = null;
+        }
         draft.ui.previewPath = virtualPath;
         draft.ui.previewEdit = false;
+        draft.ui.ideMode = false;
         draft.ui.inspectorTab = 'preview';
         draft.ui.inspectorOpen = true;
         draft.ui.reviewExpanded = false;

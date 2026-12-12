@@ -82,12 +82,13 @@ export function selectVisiblePrimaryTabs(options: {
   hasCommands: boolean;
   hasProducts: boolean;
   hasAgents?: boolean;
+  keepChangesTab?: boolean;
 }): PrimaryTabDef[] {
   const layoutAllowed: PrimaryTabDef[] = options.workbenchLayout === 'knowledge'
     ? TABS.filter((item) => item.id !== 'changes' && item.id !== 'commands')
     : [...TABS];
   const nonEmpty: Record<string, boolean> = {
-    changes: options.hasChanges,
+    changes: options.hasChanges || Boolean(options.keepChangesTab),
     preview: options.hasPreview,
     browser: options.hasBrowser,
     commands: options.hasCommands,
@@ -102,11 +103,29 @@ export function selectVisiblePrimaryTabs(options: {
   return layoutAllowed.filter((item) => item.id === fallbackId);
 }
 
+/** 右侧工作区足够宽且从审阅路径点开文件时，并行展示「变更」与「文件」两栏；窄窗回退为单栏页签切换。 */
+export function shouldSplitChangesAndPreview(options: {
+  inspectorWidth: number;
+  activeTab: string;
+  hasChangesTab: boolean;
+  hasPreview: boolean;
+  returnInspectorTab?: string | null;
+}): boolean {
+  return (
+    options.inspectorWidth >= 820
+    && options.hasChangesTab
+    && options.hasPreview
+    && options.returnInspectorTab === 'changes'
+    && (options.activeTab === 'preview' || options.activeTab === 'changes')
+  );
+}
+
 /** 右侧工作区：紧凑单行顶栏（一级页签 + 侧边对话 / 更多视图 / 关闭），保持内容区完整宽度。 */
 export function Inspector() {
   const tab = useStore((state) => state.ui.inspectorTab);
   const open = useStore((state) => state.ui.inspectorOpen);
   const selectedSubagentId = useStore((state) => state.ui.selectedSubagentId ?? null);
+  const returnInspectorTab = useStore((state) => state.ui.returnInspectorTab ?? null);
   const sessionId = useStore((state) => state.sessionId);
   const workspace = useStore((state) => state.workspace);
   const workbenchLayout = useStore((state) => state.ui.workbenchLayout || 'coding');
@@ -127,7 +146,34 @@ export function Inspector() {
     )
   )));
   const lastRunId = useStore((state) => state.lastRunId);
+  const asideRef = useRef<HTMLElement>(null);
+  const [inspectorWidth, setInspectorWidth] = useState(0);
+  const [changesVisited, setChangesVisited] = useState(() => tab === 'changes');
   const [fetchedProductsCount, setFetchedProductsCount] = useState(0);
+
+  useEffect(() => {
+    setChangesVisited(tab === 'changes');
+  }, [sessionId]);
+
+  useEffect(() => {
+    if (tab === 'changes') setChangesVisited(true);
+  }, [tab]);
+
+  useEffect(() => {
+    if (!open) {
+      setInspectorWidth(0);
+      return;
+    }
+    const el = asideRef.current;
+    if (!el) return;
+    const measure = () => setInspectorWidth(Math.round(el.getBoundingClientRect().width || 0));
+    measure();
+    if (typeof ResizeObserver !== 'function') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [open]);
+
   useEffect(() => {
     if (!open || !sessionId) {
       setFetchedProductsCount(0);
@@ -151,6 +197,8 @@ export function Inspector() {
     || state.ui.browserStatus?.paused
     || state.ui.browserStatus?.agentControlled
   ));
+  const keepChangesTab = workbenchLayout !== 'knowledge'
+    && (changesVisited || returnInspectorTab === 'changes');
   const visiblePrimaryTabs = selectVisiblePrimaryTabs({
     workbenchLayout,
     activeTab: tab,
@@ -159,7 +207,8 @@ export function Inspector() {
     hasBrowser,
     hasCommands,
     hasProducts: hasThreadProducts || fetchedProductsCount > 0,
-    hasAgents
+    hasAgents,
+    keepChangesTab
   });
   const visibleMoreTabs = workbenchLayout === 'knowledge'
     ? MORE_TABS.filter((item) => item.id !== 'terminal')
@@ -170,6 +219,16 @@ export function Inspector() {
   const anchored = supportsAnchoredLayers();
 
   const isPrimaryTab = PRIMARY_TAB_IDS.has(tab) || tab === 'agents';
+  const hasChangesTab = visiblePrimaryTabs.some((item) => item.id === 'changes');
+  const splitReviewPreview = workbenchLayout !== 'knowledge' && shouldSplitChangesAndPreview({
+    inspectorWidth,
+    activeTab: tab,
+    hasChangesTab,
+    hasPreview,
+    returnInspectorTab
+  });
+  const keepChangesMounted = workbenchLayout !== 'knowledge'
+    && (tab === 'changes' || splitReviewPreview || changesVisited || returnInspectorTab === 'changes');
 
   useEffect(() => {
     if (isPrimaryTab) lastPrimaryTabRef.current = tab;
@@ -192,7 +251,7 @@ export function Inspector() {
   const openTab = (id: string) => useStore.getState().setUi({ inspectorTab: id });
 
   return (
-    <aside id="activity" className={`activity inspector is-open${tab === 'products' ? ' products-inspector' : ''}`} aria-label="工作区面板">
+    <aside ref={asideRef} id="activity" className={`activity inspector is-open${tab === 'products' ? ' products-inspector' : ''}`} aria-label="工作区面板">
       <div className="inspector-main">
         <header className="inspector-header">
           <div className="inspector-header-nav">
@@ -319,31 +378,58 @@ export function Inspector() {
           </div>
         </header>
         {tab === 'activity' && <div className="inspector-head"><Filters /></div>}
-        <div className="inspector-body" id={`inspector-panel-${tab}`} role="tabpanel" aria-labelledby="inspector-title">
+        <div
+          className={`inspector-body${splitReviewPreview ? ' is-split-review' : ''}`}
+          id={`inspector-panel-${tab}`}
+          role="tabpanel"
+          aria-labelledby="inspector-title"
+        >
           {/* 每个面板单独兜底：某个页签渲染出错时只废掉这一块，别把整页卸载成白屏 */}
-          <ErrorBoundary key={tab} name={panelTitle || '面板'} onReset={() => useStore.getState().setUi({ inspectorTab: 'changes' })}>
-            {tab === 'chat' && <SideChatPanel />}
-            {tab === 'changes' && <ChangesPanel />}
-            {tab === 'preview' && <PreviewPanel />}
-            {tab === 'commands' && <CommandsPanel />}
-            {tab === 'capabilities' && <CapabilitiesPanel />}
-            {tab === 'instructions' && <ProjectInstructionsPanel />}
-            {tab === 'terminal' && <InteractiveTerminalPanel sessionId={sessionId} workspace={workspace} compact />}
-            {tab === 'agents' && (
-              <SubagentConsolePanel
-                sessionId={sessionId}
-                initialAgentId={selectedSubagentId}
-                onSelectAgent={(agentId) => useStore.getState().setUi({ selectedSubagentId: agentId })}
-              />
-            )}
-            {tab === 'pipelines' && <PipelineLiveInspectorBridge sessionId={sessionId} />}
-            {tab === 'overview' && <WorkspaceOverviewPanel />}
-            {tab === 'browser' && <BrowserPanel toolsMenuOpen={moreOpen} />}
-            {tab === 'products' && <WorkProductsPanel />}
-            {tab === 'files' && <FileWorkbench key={sessionId} />}
-            {tab === 'research' && <ResearchPanel />}
-            {tab === 'activity' && <ActivityPanel />}
-          </ErrorBoundary>
+          {keepChangesMounted && (
+            <div
+              className={`inspector-pane-slot${splitReviewPreview ? ' is-split-changes' : tab !== 'changes' ? ' is-hidden' : ''}`}
+              hidden={!splitReviewPreview && tab !== 'changes'}
+              aria-hidden={!splitReviewPreview && tab !== 'changes' ? true : undefined}
+            >
+              <ErrorBoundary name="变更" onReset={() => useStore.getState().setUi({ inspectorTab: 'changes' })}>
+                <ChangesPanel />
+              </ErrorBoundary>
+            </div>
+          )}
+          {(splitReviewPreview || tab !== 'changes') && (
+            <div className={`inspector-pane-slot${splitReviewPreview ? ' is-split-preview' : ''}`}>
+              <ErrorBoundary
+                key={splitReviewPreview ? 'preview' : tab}
+                name={splitReviewPreview ? '文件' : (panelTitle || '面板')}
+                onReset={() => useStore.getState().setUi({ inspectorTab: 'changes' })}
+              >
+                {splitReviewPreview ? <PreviewPanel /> : (
+                  <>
+                    {tab === 'chat' && <SideChatPanel />}
+                    {tab === 'preview' && <PreviewPanel />}
+                    {tab === 'commands' && <CommandsPanel />}
+                    {tab === 'capabilities' && <CapabilitiesPanel />}
+                    {tab === 'instructions' && <ProjectInstructionsPanel />}
+                    {tab === 'terminal' && <InteractiveTerminalPanel sessionId={sessionId} workspace={workspace} compact />}
+                    {tab === 'agents' && (
+                      <SubagentConsolePanel
+                        sessionId={sessionId}
+                        initialAgentId={selectedSubagentId}
+                        onSelectAgent={(agentId) => useStore.getState().setUi({ selectedSubagentId: agentId })}
+                      />
+                    )}
+                    {tab === 'pipelines' && <PipelineLiveInspectorBridge sessionId={sessionId} />}
+                    {tab === 'overview' && <WorkspaceOverviewPanel />}
+                    {tab === 'browser' && <BrowserPanel toolsMenuOpen={moreOpen} />}
+                    {tab === 'products' && <WorkProductsPanel />}
+                    {tab === 'files' && <FileWorkbench key={sessionId} />}
+                    {tab === 'research' && <ResearchPanel />}
+                    {tab === 'activity' && <ActivityPanel />}
+                  </>
+                )}
+              </ErrorBoundary>
+            </div>
+          )}
         </div>
       </div>
     </aside>

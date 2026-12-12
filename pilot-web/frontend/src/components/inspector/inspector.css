@@ -3880,3 +3880,31 @@ html[data-theme] #panel-browser .browser-evidence-modal-foot input {
   font-size: var(--text-xs);
   line-height: 1.45;
 }
+
+/* 宽侧栏并行预览（变更 + 文件）及页签保活容器 */
+html[data-theme] #activity .inspector-pane-slot {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+html[data-theme] #activity .inspector-pane-slot > .panel {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+html[data-theme] #activity .inspector-pane-slot.is-hidden {
+  display: none;
+}
+
+html[data-theme] #activity .inspector-body.is-split-review {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+html[data-theme] #activity .inspector-body.is-split-review > .inspector-pane-slot.is-split-changes {
+  border-right: 1px solid var(--border-subtle);
+}
