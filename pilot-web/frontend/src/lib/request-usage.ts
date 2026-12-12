@@ -1,18 +1,38 @@
 import type { CacheMetrics, ContextStatus, RequestReport, RequestGroup } from '../types/runtime.js';
 /** 缓存命中率只用有观测的请求作分母，未知数据不补零。 */
-export function cacheRatio(value: CacheMetrics | null | undefined) {
+export function cacheCounts(value: CacheMetrics | null | undefined) {
   if (!value) return null;
   const observed = value.observedCacheRequests != null
     ? Number(value.observedCacheRequests) > 0 : value.cacheReadObserved === true;
-  const input = Number(value.observedCacheInputTokens ?? value.inputTokens);
-  const cached = Number(value.cacheReadTokens ?? value.cachedInputTokens);
-  if (!observed || !Number.isFinite(input) || input <= 0 || !Number.isFinite(cached)) return null;
-  return Math.max(0, Math.min(1, cached / input));
+  const aggregate = value.observedCacheRequests != null;
+  const total = aggregate ? value.observedCacheInputTokens : value.inputTokens;
+  const read = aggregate ? value.cacheReadTokens : value.cachedInputTokens;
+  if (!observed || total == null || read == null || !String(read).trim()) return null;
+  const input = Number(total), cached = Number(read);
+  if (!Number.isSafeInteger(input) || input <= 0 || !Number.isSafeInteger(cached) || cached < 0 || cached > input) return null;
+  return { input, cached, missed: input - cached };
+}
+
+export function cacheRatio(value: CacheMetrics | null | undefined) {
+  const counts = cacheCounts(value);
+  return counts ? counts.cached / counts.input : null;
 }
 
 export function formatCache(value: CacheMetrics | null | undefined) {
   const ratio = cacheRatio(value);
-  return ratio == null ? '—' : `${(ratio * 100).toFixed(1).replace(/\.0$/, '')}%`;
+  if (ratio == null) return '—';
+  if (ratio === 1) return '100%';
+  if (ratio > 0 && ratio < 0.0005) return '<0.1%';
+  const percent = ratio * 100;
+  if (percent >= 99.95) return percent > 99.99 ? '>99.99%' : percent.toFixed(2) + '%';
+  return percent.toFixed(1).replace(/\.0$/, '') + '%';
+}
+
+export function cacheBreakdown(value: CacheMetrics | null | undefined) {
+  const counts = cacheCounts(value);
+  if (!counts) return '端点未提供完整缓存用量';
+  const { input, cached, missed } = counts;
+  return `已观测输入 ${input.toLocaleString()} tokens，命中 ${cached.toLocaleString()}，未命中 ${missed.toLocaleString()}`;
 }
 
 export function formatCost(value: unknown, currency = 'USD') {

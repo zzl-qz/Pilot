@@ -34,7 +34,23 @@ class CompactionPrefixGateTest {
     private static final int REAL_WIRE_BUDGET = 104_000;
     private static final int REAL_CHAR_BUDGET = 400_000;
     private static final ModelProfile DEEPSEEK = ModelProfile.resolve(URI.create("https://api.deepseek.com"),
-        "deepseek-flash", null, null, "", null, null, null, null);
+        "deepseek-flash", null, null, "", null, null, ModelProfile.COMPACTION_PREFIX, null);
+
+    @Test
+    void automaticFlashCompactionKeepsTheSameWorkloadLocal() {
+        ModelProfile profile = ModelProfile.resolve(URI.create("https://api.deepseek.com"), "deepseek-flash", null,
+            null, "", null, null, null, null);
+        assertEquals(ModelProfile.COMPACTION_LOCAL, profile.compactionMode());
+        RecordingClient client = new RecordingClient(profile);
+        ContextCompactor compactor =
+            new ContextCompactor(client, 2).withTools(CompactionPrefixGateTest::toolDefinitions)
+                .withTokenLimit(() -> REAL_WIRE_BUDGET).withCharLimit(() -> REAL_CHAR_BUDGET);
+
+        for (int size : List.of(70_000, 110_000)) {
+            assertTrue(compactor.compact(history(size), REAL_CHAR_BUDGET, 52_000).compacted());
+            assertEquals(0, client.requests.get());
+        }
+    }
 
     @Test
     void realDeepSeekBudgetStillAllowsPrefixReuse() {

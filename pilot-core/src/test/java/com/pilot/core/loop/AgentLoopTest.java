@@ -202,6 +202,39 @@ class AgentLoopTest {
     }
 
     @Test
+    void serverOverflowNeverRetriesWithTheMiddleOfAnUnseenRequestRemoved() {
+        String goal = "甲".repeat(1_500) + "。更正：只展示，不得修改。" + "乙".repeat(1_500);
+        AtomicInteger calls = new AtomicInteger();
+        ModelClient client = (messages, tools) -> {
+            calls.incrementAndGet();
+            throw new ModelClientException(ModelFailureKind.CONTEXT_OVERFLOW, "context_length_exceeded");
+        };
+        AgentLoop loop = new AgentLoop(client, registry(), readOnlyGate(), config(8, 3));
+
+        AgentLoop.Result result = loop.run(goal, List.of(), events::add);
+
+        assertEquals("CONTEXT_TOO_LARGE", result.failureCode());
+        assertEquals(1, calls.get());
+        assertTrue(result.conversation().contains(Message.user(goal)));
+    }
+
+    @Test
+    void resumeKeepsEveryPendingCorrectionWhenTheWholeBatchCannotFit() {
+        List<Message> pending = List.of(Message.user("甲".repeat(6_000) + "。更正：仅展示。" + "乙".repeat(6_000)),
+            Message.user("以最新版本为准"), Message.user("继续"));
+        ScriptedModelClient client = new ScriptedModelClient(new ModelResponse("不应到达", List.of()));
+        AgentLoop loop = new AgentLoop(client, registry(), readOnlyGate(),
+            new AgentLoop.Config(4, 3, "sys", List::of, 2_000, false));
+
+        AgentLoop.Result result = loop.resume(pending, events::add, ignored -> {
+        });
+
+        assertEquals("CONTEXT_TOO_LARGE", result.failureCode());
+        assertTrue(client.requests.isEmpty());
+        assertTrue(result.conversation().containsAll(pending));
+    }
+
+    @Test
     void foldsEarlierHistoryWhenTheWireBudgetIsExceeded() {
         ScriptedModelClient client =
             new ScriptedModelClient(new ModelResponse("交接摘要", List.of()), new ModelResponse("继续做", List.of()));

@@ -22,6 +22,8 @@ import java.util.stream.Collectors;
 
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.model.ContextComposition.Source;
+import com.pilot.core.model.ModelProfile;
+import com.pilot.core.model.ToolDefinition;
 import com.pilot.kit.util.Checks;
 
 /**
@@ -39,6 +41,7 @@ import com.pilot.kit.util.Checks;
  * prompts/system/orchestration.md   证据与风险（对单 Agent 也成立的条款）
  * prompts/system/dispatch.md        多智能体调度（requires: dispatch_agents）
  * prompts/system/output.md          结论格式
+ * prompts/model/deepseek-coding.md  DeepSeek 编码请求的固定补充指引
  * prompts/context/repository.md     仓库快照（顶层结构 / git / 构建方式）
  * prompts/system/project-rules.md   项目约定（只认 AGENTS.md）
  * prompts/system/plan-context.md    计划注入（{{planItems}}）
@@ -77,6 +80,8 @@ public final class PromptLibrary {
 
     public static final String DIR_PROPERTY = "pilot.prompts.dir";
     public static final String DIR_ENV = "PILOT_PROMPTS_DIR";
+    private static final Set<String> CODING_WORKFLOW_TOOLS =
+        Set.of(ToolNames.READ_FILE, ToolNames.EDIT_FILE, ToolNames.CLASSIFY_REQUEST, ToolNames.REQUEST_PLAN_APPROVAL);
 
     /**
      * 系统提示词注册表：按 order 稀疏分配拼接顺序，requiresTools 声明依赖
@@ -145,6 +150,20 @@ public final class PromptLibrary {
      */
     public String system(Map<String, String> variables, Set<String> availableTools) {
         return systemParts(variables, availableTools).stream().map(Source::text).collect(Collectors.joining("\n\n"));
+    }
+
+    /** 仅对当前路由的请求副本追加固定指引，历史和其他厂商始终沿用原系统提示。 */
+    public String withModelGuidance(String systemPrompt, ModelProfile profile, List<ToolDefinition> definitions) {
+        if (profile == null || !ModelProfile.PROVIDER_DEEPSEEK.equals(profile.provider()) || systemPrompt == null
+            || systemPrompt.isBlank() || definitions == null || definitions.isEmpty()) {
+            return systemPrompt;
+        }
+        Set<String> names = definitions.stream().map(ToolDefinition::name).collect(Collectors.toSet());
+        if (!names.containsAll(CODING_WORKFLOW_TOOLS)) {
+            return systemPrompt;
+        }
+        String guidance = render("model/deepseek-coding", Map.of()).strip();
+        return guidance.isEmpty() || systemPrompt.endsWith(guidance) ? systemPrompt : systemPrompt + "\n\n" + guidance;
     }
 
     /** 同一份实际渲染结果供请求与上下文分项使用，避免 UI 猜测标题或重复计算。 */

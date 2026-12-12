@@ -13,6 +13,9 @@ public record BrowserEvidenceRecord(String id, String sessionId, String browserS
     String downloadPath, String downloadName, String downloadMime, long downloadBytes, List<String> blockedOrigins,
     int consoleErrors, int failedRequests, String gateKind, String recordingPath, String tabId) {
 
+    /** 已执行的操作和未完成的追加观察分开结算，后续只需补观察。 */
+    public static final String OBSERVATION_FAILED = "动作已执行，追加观察失败。请单独 observe 核对结果，不要重放原动作。";
+
     public BrowserEvidenceRecord(String id, String sessionId, String browserSessionId, String runId, String agentId,
         Instant timestamp, String action, String status, String url, String title, String summary,
         String screenshotPath, String downloadPath, String downloadName, String downloadMime, long downloadBytes,

@@ -9,6 +9,8 @@ import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
@@ -581,6 +583,24 @@ class ContextPinsTest {
             assertTrue(listField(pins, "truncated_fields").contains("user_requests"), pins);
             pins = ContextPins.limit(
                 ContextPins.capture(List.of(Message.system("s"), Message.user("[上下文交接摘要]" + pins)), 2, "hash"), 850);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"更正，导出格式改为 CSV", "改成CSV", "请改为按分计算"})
+    void keepsAnExplicitChangeOfPlanWhenAcknowledgementsDisplaceTheOriginalTurn(String correction) {
+        var messages = new ArrayList<>(List.of(Message.system("sys"), Message.user("导出订单为 JSON。"),
+            Message.user(correction + "。"), Message.user("~~~text\n更正，输出示例。\n~~~\n改成 XML 吗？")));
+        for (int index = 0; index < 14; index++) {
+            messages.add(Message.user("第 " + index + " 轮补充背景" + "说明".repeat(140)));
+        }
+        String pins = ContextPins.limit(ContextPins.capture(messages, messages.size(), "h"), 900);
+        for (int round = 0; round < 2; round++) {
+            assertEquals(List.of(correction), listField(pins, "user_constraints"), pins);
+            assertEquals("导出订单为 JSON。", requests(pins).getFirst());
+            assertTrue(pins.contains("read_task_history"));
+            pins = ContextPins.limit(
+                ContextPins.capture(List.of(Message.system("sys"), Message.user("[上下文交接摘要]" + pins)), 2, "h"), 900);
         }
     }
 

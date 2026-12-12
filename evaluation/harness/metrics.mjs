@@ -38,10 +38,11 @@ const succeeded = r => r.success === true && r.acceptanceRan === true && r.accep
 const cacheSample = item => {
   const details = item.usageDetails;
   const observed = details ? Number(details.observedCacheRequests) > 0 : item.cacheReadObserved === true;
-  const denominator = Number(details?.observedCacheInputTokens ?? item.inputTokens);
-  const numerator = Number(details?.cacheReadTokens ?? item.cachedInputTokens);
-  if (!observed || !Number.isFinite(denominator) || denominator <= 0 || !Number.isFinite(numerator)) return null;
-  return { input: denominator, cached: Math.min(denominator, Math.max(0, numerator)) };
+  const input = details ? details.observedCacheInputTokens : item.inputTokens;
+  const cached = details ? details.cacheReadTokens : item.cachedInputTokens;
+  if (!observed || !Number.isSafeInteger(input) || input <= 0
+    || !Number.isSafeInteger(cached) || cached < 0 || cached > input) return null;
+  return { input, cached };
 };
 const UPSTREAM_CODES = new Set([
   'MODEL_ERROR', 'MODEL_INCOMPLETE', 'OUTPUT_LIMIT', 'INTERNAL_ERROR',

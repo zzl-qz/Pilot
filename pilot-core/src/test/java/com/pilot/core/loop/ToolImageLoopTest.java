@@ -8,6 +8,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -29,6 +30,117 @@ import com.pilot.core.tool.ToolRegistry;
 
 class ToolImageLoopTest {
     private final List<SessionEvent> events = new ArrayList<>();
+
+    @Test
+    void skipsAlreadyRemovedToolImagesAndKeepsNonImageAttachmentsRecoverable() {
+        var old = new Attachment("before.png", "image/png", "artifacts/before.png");
+        var file = new Attachment("report.pdf", "application/pdf", "artifacts/report.pdf");
+        var placeholder = Message.toolImages("旧图已转为引用", List.of());
+        var history = new ArrayList<>(
+            List.of(Message.system("sys"), placeholder, Message.user("历史对照", List.of(file, old), List.of(1))));
+        var fitter = new LoopContextFitter(ScriptedModel.of(), new ToolRegistry(),
+            new AgentLoop.Config(4, 3, "sys", List::of, 2_000, false), null, new AtomicBoolean(),
+            new LoopContextFitter.Callbacks(() -> null, () -> "", (messages, guidance) -> messages));
+        fitter.markObserved(history.size());
+        fitter.setRunStartIndex(history.size());
+        fitter.fitHistoryToInputBudget(history, events::add, null);
+
+        assertEquals(placeholder, history.get(1));
+        assertEquals(List.of(file), history.getLast().attachments());
+        assertTrue(history.getLast().imagePositions().isEmpty());
+        assertTrue(history.getLast().content().contains(old.path()));
+        assertTrue(fitter.assessBudget(history).fits());
+    }
+
+    @Test
+    void serverOverflowCanRecoverByReducingOnlyHistoricalImageTokens() {
+        var old = new Attachment("before.png", "image/png", "artifacts/before.png");
+        var current = new Attachment("after.png", "image/png", "artifacts/after.png");
+        var client = ScriptedModel.of()
+            .thenError(new ModelClientException(ModelFailureKind.CONTEXT_OVERFLOW, "context_length_exceeded"))
+            .thenText("已核对");
+        var loop = new AgentLoop(client, new ToolRegistry(), new PolicyPermissionGate(PermissionMode.READ_ONLY),
+            new AgentLoop.Config(4, 3, "sys", List::of, 20_000, false));
+        var result = loop.run("核对新版", List.of(current), List.of(2), List.of(Message.user("旧版", List.of(old))),
+            events::add, ignored -> {
+            });
+
+        assertEquals(null, result.failureCode());
+        assertEquals(2, client.callCount());
+        var retried = client.requests().getLast();
+        assertTrue(retried.get(1).attachments().isEmpty());
+        assertTrue(retried.get(1).content().contains(old.path()));
+        assertEquals(Message.user("核对新版", List.of(current), List.of(2)), retried.getLast());
+    }
+
+    @Test
+    void resumeAfterAnOverflowCannotDiscardAnUnseenImageAndClaimSuccess() {
+        var image = new Attachment("required.png", "image/png", "artifacts/required.png");
+        var pending = Message.user("核对新版", List.of(image), List.of(2));
+        var client = ScriptedModel.of()
+            .thenError(new ModelClientException(ModelFailureKind.CONTEXT_OVERFLOW, "context_length_exceeded"))
+            .thenText("已核对");
+        var loop = new AgentLoop(client, new ToolRegistry(), new PolicyPermissionGate(PermissionMode.READ_ONLY),
+            new AgentLoop.Config(4, 3, "sys", List::of, 20_000, false));
+        var result = loop.resume(List.of(pending, Message.user("继续")), events::add, ignored -> {
+        });
+
+        assertTrue(RunFailureCode.CONTEXT_TOO_LARGE.is(result.failureCode()));
+        assertEquals(1, client.callCount());
+        assertTrue(result.conversation().contains(pending));
+    }
+
+    @Test
+    void resumeCanShrinkObservedHistoryAndRetryWithTheWholePendingBatch() {
+        var image = new Attachment("page.png", "image/png", "artifacts/page.png");
+        var correction = Message.user("a".repeat(2_000) + "。更正：仅核对界面。" + "b".repeat(2_000));
+        var pending = Message.user("看新版", List.of(image), List.of(1));
+        var history = List.of(Message.assistant("x".repeat(3_000), List.of()), correction, pending);
+        var client = ScriptedModel.of()
+            .thenError(new ModelClientException(ModelFailureKind.CONTEXT_OVERFLOW, "context_length_exceeded"))
+            .thenText("已核对");
+        var loop = new AgentLoop(client, new ToolRegistry(), new PolicyPermissionGate(PermissionMode.READ_ONLY),
+            new AgentLoop.Config(4, 3, "sys", List::of, 20_000, false));
+        var result = loop.resume(history, events::add, ignored -> {
+        });
+
+        assertEquals(null, result.failureCode());
+        assertEquals(2, client.callCount());
+        var retried = client.requests().getLast();
+        assertTrue(retried.get(1).content().length() < 3_000);
+        assertEquals(List.of(correction, pending), retried.subList(2, 4));
+    }
+
+    @Test
+    void previousServerOverflowDoesNotShrinkTheNextIndependentImageRequest() {
+        var image = new Attachment("page.png", "image/png", "artifacts/page.png");
+        var client = ScriptedModel.of()
+            .thenError(new ModelClientException(ModelFailureKind.CONTEXT_OVERFLOW, "context_length_exceeded"))
+            .thenText("已恢复").thenText("看到了页面");
+        var loop = new AgentLoop(client, new ToolRegistry(), new PolicyPermissionGate(PermissionMode.READ_ONLY),
+            new AgentLoop.Config(4, 3, "sys", List::of, 20_000, false));
+        var first = loop.run("继续", List.of(Message.assistant("x".repeat(1_800), List.of())), events::add);
+        assertEquals(null, first.failureCode());
+
+        var second = loop.run("核对页面", List.of(image), List.of(), events::add, ignored -> {
+        });
+        assertEquals(null, second.failureCode());
+        assertEquals(List.of(image), client.requests().getLast().getLast().attachments());
+    }
+
+    @Test
+    void cannotClaimToHaveInspectedANewImageThatDidNotFitEvenOnce() {
+        var image = new Attachment("required.png", "image/png", "artifacts/required.png");
+        var client = ScriptedModel.of().thenText("看完了");
+        var loop = new AgentLoop(client, new ToolRegistry(), new PolicyPermissionGate(PermissionMode.READ_ONLY),
+            new AgentLoop.Config(4, 3, "sys", List::of, 1_000, false));
+        var result = loop.run("解释这张图", List.of(image), List.of(), events::add, ignored -> {
+        });
+
+        assertEquals(0, client.callCount());
+        assertTrue(RunFailureCode.CONTEXT_TOO_LARGE.is(result.failureCode()));
+        assertTrue(result.conversation().stream().anyMatch(message -> message.attachments().contains(image)));
+    }
 
     @Test
     void toolImagesArriveAsOneUserMessageAfterAllToolResults() {

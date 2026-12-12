@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.math.BigDecimal;
+import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
@@ -179,6 +180,21 @@ class ModelUsageParserTest {
         assertEquals(1000, usage.inputTokens());
         assertEquals(800, usage.cachedInputTokens());
         assertEquals(200, usage.fullPriceInputTokens());
+    }
+
+    @Test
+    void contradictoryCacheBucketsAreNotEvidenceOfAHit() {
+        for (String read : List.of("100.5", "123", "99", "9223372036854775808")) {
+            ModelUsage usage = parse("{\"prompt_tokens\":100,\"completion_tokens\":10," + "\"prompt_cache_hit_tokens\":"
+                + read + ",\"prompt_cache_miss_tokens\":0}");
+            assertTrue(usage.exact());
+            assertFalse(usage.cacheReadObserved(), read);
+            assertEquals(0, usage.cacheHitRatio());
+        }
+        ModelUsage full = parse("{\"prompt_tokens\":100,\"completion_tokens\":10,"
+            + "\"prompt_cache_hit_tokens\":100,\"prompt_cache_miss_tokens\":0}");
+        assertTrue(full.cacheReadObserved());
+        assertEquals(1d, full.cacheHitRatio());
     }
 
     @Test

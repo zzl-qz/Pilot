@@ -59,7 +59,9 @@ class ModelUsageTest {
         assertEquals(100, usage.cachedInputTokens() + usage.cacheWriteTokens(), "缓存之和必须钳到总输入内");
         assertEquals(100, usage.cachedInputTokens(), "先保命中，余量才算写入");
         assertEquals(0, usage.cacheWriteTokens());
-        assertTrue(usage.cacheHitRatio() <= 1.0);
+        assertFalse(usage.cacheReadObserved(), "异常读数不能按 100% 命中展示");
+        assertFalse(usage.cacheWriteObserved());
+        assertEquals(0d, usage.cacheHitRatio());
         assertEquals(0, usage.fullPriceInputTokens());
     }
 
@@ -69,6 +71,8 @@ class ModelUsageTest {
 
         assertEquals(200, usage.cachedInputTokens(), "命中优先保留");
         assertEquals(100, usage.cacheWriteTokens(), "余下的额度才归写入");
+        assertTrue(usage.cacheReadObserved());
+        assertFalse(usage.cacheWriteObserved(), "超出余额的计费项未知");
     }
 
     @Test
@@ -80,6 +84,8 @@ class ModelUsageTest {
         assertEquals(0, usage.reasoningTokens());
         assertEquals(0, usage.cachedInputTokens());
         assertEquals(0, usage.cacheWriteTokens());
+        assertFalse(usage.cacheReadObserved());
+        assertFalse(usage.cacheWriteObserved());
     }
 
     @Test

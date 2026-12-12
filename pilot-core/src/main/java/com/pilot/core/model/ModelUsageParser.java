@@ -26,7 +26,9 @@ public final class ModelUsageParser {
         if (input == 0 && output == 0 && reasoning == 0 && !reportsTotalInput(node)) {
             return null;
         }
-        return new ModelUsage(input, output, reasoning, read, write, complete(node), readTokens != null,
+        boolean consistent =
+            !number(node, "prompt_cache_miss_tokens") || value(node, "prompt_cache_miss_tokens") == input - read;
+        return new ModelUsage(input, output, reasoning, read, write, complete(node), readTokens != null && consistent,
             writeTokens != null);
     }
 
@@ -111,7 +113,7 @@ public final class ModelUsageParser {
 
     private static boolean number(JsonNode node, String name) {
         JsonNode value = node == null ? null : node.get(name);
-        return value != null && value.isNumber() && value.asDouble() >= 0;
+        return value != null && value.canConvertToExactIntegral() && value.canConvertToLong() && value.asLong() >= 0;
     }
 
     private static long value(JsonNode node, String name) {

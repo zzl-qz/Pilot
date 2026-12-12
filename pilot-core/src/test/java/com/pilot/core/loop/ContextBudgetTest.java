@@ -17,8 +17,32 @@ import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.model.ModelClient;
 import com.pilot.core.model.ModelClientException;
+import com.pilot.core.model.ModelResponse;
+import com.pilot.core.model.RequestBudget;
 
 class ContextBudgetTest {
+
+    @Test
+    void hardDropAfterSuccessfulSummaryUsesTheNewBoundaryAndNeverTouchesThePendingBatch() {
+        List<Message> history = toolHistory(10, 2_100);
+        int observed = history.size();
+        var pending = List.of(
+            Message.assistant("",
+                List.of(new ToolCall("a", "read_file", Map.of("path", "a")),
+                    new ToolCall("b", "read_file", Map.of("path", "b")))),
+            Message.tool("a", "a".repeat(5_100)), Message.tool("b", "b".repeat(5_100)),
+            Message.toolImages("尚未观察", List.of()), Message.user("更正，只核对权限问题。"));
+        history.addAll(pending);
+        ModelClient summarizer = (request, tools) -> new ModelResponse("已读取早期文件。", List.of());
+        ContextBudget budget = new ContextBudget(new ContextCompactor(summarizer, 2)::compact);
+        List<SessionEvent> events = new ArrayList<>();
+
+        assertTrue(budget.apply(history, 10_000, events::add, observed));
+
+        assertFalse(events.isEmpty());
+        assertEquals(pending, history.subList(history.size() - pending.size(), history.size()));
+        RequestBudget.validateProtocol(history);
+    }
 
     @Test
     void leavesHistoryAloneWellUnderBudget() {

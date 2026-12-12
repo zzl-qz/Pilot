@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createSnapshotEngine } from '../../main/resources/browser/snapshot-engine.mjs';
+import { createObserveHandlers } from '../../main/resources/browser/actions-observe.mjs';
 
 import {
   auditPageLayout,
@@ -287,4 +289,59 @@ test('大 DOM 遵守节点扫描上限并正确标记 truncated', () => {
   const raw = auditPageLayout({ maxNodes: 15 });
   assert.equal(raw.scannedNodes, 15);
   assert.equal(raw.truncated, true);
+  assert.equal(summarizeLayoutAudit(raw).layoutAudit.pass, false, '部分扫描不能证明完整布局通过');
+});
+
+test('复查只使用当前标签页和当前文档的诊断，保留本页真实失败', () => {
+  const page = { __pilotDiagSince: 100 };
+  const session = {
+    page,
+    console: [
+      { page, ts: 99, type: 'error', text: '过期错误' },
+      { page: {}, ts: 110, type: 'pageerror', text: '其他标签页' }
+    ],
+    network: [
+      { page, ts: 90, method: 'GET', url: '/obsolete', status: 500 },
+      { page: {}, ts: 110, method: 'GET', url: '/other', status: 404 }
+    ]
+  };
+  assert.equal(summarizeLayoutAudit({}, collectRuntimeAudit(session)).layoutAudit.pass, true);
+  session.network.push({ page, ts: 110, method: 'POST', url: '/save', status: 503 });
+  const runtime = collectRuntimeAudit(session);
+  assert.deepEqual(runtime.failedRequests, ['503 POST /save']);
+  assert.equal(summarizeLayoutAudit({}, runtime).layoutAudit.pass, false);
+  assert.equal(session.network.length, 3, '审计不得清空其他标签的诊断');
+});
+
+test('已执行动作的后续观察失败只建议复查，不重发；停止控制优先', async () => {
+  const engine = createSnapshotEngine({ handlers: { observe: async () => { throw new Error('个人路径'); } } });
+  const args = { observeAfter: true, observePath: 'shot.png' };
+  const clicked = { text: '已点击保存' };
+  const result = await engine.attachObserveAfter({}, args, clicked);
+  assert.equal(result.observationFailed, true);
+  assert.match(result.text, /已点击保存.*\n.*单独 observe.*不要重放/);
+  assert.doesNotMatch(result.text, /个人路径/);
+  await assert.rejects(engine.attachObserveAfter({ controlAborted: true }, args, clicked));
+});
+
+test('检查过程中切换标签、改变视口或停止控制会作废本次截图', async () => {
+  for (const change of ['tab', 'viewport', 'stop']) {
+    const page = {
+      url: () => 'http://localhost/check',
+      evaluate: async (fn) => {
+        if (fn === auditPageLayout) return { totals: {} };
+        if (String(fn).includes('performance.timeOrigin ===')) return change !== 'viewport';
+        return { timeOrigin: 1, viewport: { width: 390, height: 844 } };
+      },
+      screenshot: async () => {
+        if (change === 'tab') current.page = {};
+        if (change === 'stop') current.controlAborted = true;
+        return Buffer.from('not a real screenshot');
+      }
+    };
+    const current = { page, activeTabId: 'tab-1' };
+    const handlers = createObserveHandlers({ pageOf: () => page, pageTitle: () => '', screenshotMasks: () => [] });
+    await assert.rejects(handlers.inspect({ layout: true, observeAfter: true, observePath: 'shot.png' }, current),
+      /页面或视口已变化|用户已停止自动控制/);
+  }
 });

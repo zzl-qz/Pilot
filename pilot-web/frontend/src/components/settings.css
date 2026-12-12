@@ -1413,6 +1413,9 @@
 }
 
 #settings .usage-session-meta {
+  display: grid;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   white-space: normal;
   text-align: right;
   font-variant-numeric: tabular-nums;

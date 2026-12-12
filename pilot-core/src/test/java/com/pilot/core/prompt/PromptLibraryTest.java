@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -17,10 +18,50 @@ import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import com.pilot.core.model.ModelProfile;
+import com.pilot.core.model.ToolDefinition;
+
 class PromptLibraryTest {
 
     private static final Map<String, String> VARS = Map.of("platform", "Windows 11", "today", "2026-10-27", "workspace",
         "pilot", "skills", "- commit-review：审阅未提交改动");
+
+    @Test
+    void deepSeekCodingGuidanceKeepsApprovalAndVerificationBeforeCompletion() {
+        String guidance = PromptLibrary.classpathOnly().render("model/deepseek-coding", Map.of());
+        assertTrue(guidance.contains("只读"));
+        assertTrue(guidance.contains("classify_request"));
+        assertTrue(guidance.contains("PLANNING"));
+        assertTrue(guidance.contains("审批"));
+        assertTrue(guidance.contains("验证"));
+        assertTrue(guidance.contains("未通过"));
+        assertTrue(guidance.contains("直接答复"));
+    }
+
+    @Test
+    void modelGuidanceFollowsTheActualProviderAndNeedsTheCodingWorkflow() {
+        PromptLibrary prompts = PromptLibrary.classpathOnly();
+        var tools = List.of("read_file", "edit_file", "classify_request", "request_plan_approval").stream()
+            .map(name -> new ToolDefinition(name, name, Map.of())).toList();
+        String base = prompts.system(VARS);
+        ModelProfile deepSeek =
+            ModelProfile.resolve(null, "relay-model", "deepseek", null, null, null, null, null, null);
+        String guided = prompts.withModelGuidance(base, deepSeek, tools);
+        assertEquals(base + "\n\n" + prompts.get("model/deepseek-coding").strip(), guided);
+        assertEquals(guided, prompts.withModelGuidance(guided, deepSeek, tools));
+        assertEquals(base, prompts.withModelGuidance(base, deepSeek, List.of()));
+        assertEquals(base, prompts.withModelGuidance(base, deepSeek, tools.subList(0, 2)));
+        assertEquals(base, prompts.withModelGuidance(base, deepSeek, null));
+        assertEquals(base, prompts.withModelGuidance(base, null, tools));
+        for (String provider : List.of("auto", "generic", "openai", "anthropic", "gemini", "glm")) {
+            var other = ModelProfile.resolve(null, "deepseek-flash", provider, null, null, null, null, null, null);
+            assertEquals(base, prompts.withModelGuidance(base, other, tools), provider);
+        }
+        var extended = new ArrayList<>(tools);
+        extended.add(new ToolDefinition("browser", "动态能力", Map.of()));
+        assertEquals(guided, prompts.withModelGuidance(base, deepSeek, extended));
+        assertEquals(base, prompts.system(VARS));
+    }
 
     @Test
     void assemblesSystemPromptWithEnvironment() {

@@ -5,15 +5,19 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.IOException;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.model.ToolDefinition;
+import com.pilot.core.permission.PermissionRuleStore;
 import com.pilot.core.tool.agent.EnableToolsTool;
 
 class ToolRegistryTest {
@@ -34,6 +38,80 @@ class ToolRegistryTest {
     void rejectsDuplicateRegistration() {
         registry.register(tool("list_dir", "列目录"));
         assertThrows(IllegalArgumentException.class, () -> registry.register(tool("list_dir", "重复")));
+    }
+
+    @Test
+    void declarationsRespectOnlyUnconditionalDenialsAndKeepDeferredOrder(@TempDir Path workspace) throws IOException {
+        PermissionRuleStore.saveWorkspaceDenyAsk(workspace,
+            List.of("Apply_Patch", "edit_file(src/private/**)", "run_command(rm:*)", "browser", "mcp_hidden"),
+            List.of("read_file", "office"));
+        registry.withDeclarationDenials(() -> PermissionRuleStore.load(null, workspace).denyRules());
+        registry.register(tool("apply_patch", "补丁"));
+        registry.register(tool("edit_file", "编辑"));
+        registry.register(tool("read_file", "读文件"));
+        registry.register(tool("run_command", "运行命令"));
+        registry.register(tool("office", "办公"));
+        registry.register(tool("browser", "浏览器"));
+        registry.registerDeferred(tool("mcp_hidden", "动态扩展"));
+        registry.registerDeferred(tool("mcp_visible", "其他扩展"));
+
+        List<ToolDefinition> before = registry.definitions();
+        assertEquals(List.of("edit_file", "read_file", "run_command"),
+            before.stream().map(ToolDefinition::name).toList());
+        assertTrue(registry.find("apply_patch").isPresent());
+        assertFalse(registry.names().contains("apply_patch"));
+        assertEquals(List.of("mcp_visible", "office"), registry.searchDeferred("*").stream().map(Tool::name).toList());
+        var result = registry.enableDetailed(List.of("office", "browser", "apply_patch", "mcp_hidden", "mcp_visible"));
+        assertEquals(Set.of("browser", "apply_patch", "mcp_hidden"), result.unavailable().keySet());
+        assertEquals(List.of("office", "mcp_visible"), result.opened());
+        registry.enableIfDeferred("browser");
+        assertEquals(result.opened(), registry.enabledDeferredTools());
+        List<ToolDefinition> expanded = registry.definitions();
+        assertEquals(before, expanded.subList(0, before.size()));
+        assertEquals(List.of("office", "mcp_visible"),
+            expanded.stream().skip(before.size()).map(ToolDefinition::name).toList());
+    }
+
+    @Test
+    void changingAnExplicitDenyAffectsOnlyTheDeclaredSurface(@TempDir Path workspace) throws IOException {
+        registry.register(tool("edit_file", "编辑"));
+        registry.register(tool("browser", "浏览器"));
+        registry.register(tool("office", "离线", Availability.unavailable("尚未配置")));
+        registry.enable(List.of("browser"));
+        registry.withDeclarationDenials(() -> PermissionRuleStore.load(null, workspace).denyRules());
+        List<ToolDefinition> original = registry.definitions();
+
+        PermissionRuleStore.saveWorkspaceDenyAsk(workspace, List.of("*"), List.of());
+        assertTrue(registry.definitions().isEmpty());
+        assertTrue(registry.searchDeferred("*").isEmpty());
+        assertTrue(registry.find("browser").isPresent());
+        assertEquals(List.of("browser"), registry.enabledDeferredTools());
+
+        PermissionRuleStore.saveWorkspaceDenyAsk(workspace, List.of("*(private/**)"), List.of("browser"));
+        assertEquals(original, registry.definitions());
+        assertEquals(List.of("edit_file", "browser"), original.stream().map(ToolDefinition::name).toList());
+        assertTrue(registry.enable(List.of("office")).isEmpty());
+    }
+
+    @Test
+    void nestedRegistriesShareLiveDeclarationRulesButNotToolState(@TempDir Path workspace) throws IOException {
+        registry.withDeclarationDenials(() -> PermissionRuleStore.load(null, workspace).denyRules());
+        registry.register(tool("read_file", "仅父表注册"));
+        ToolRegistry child = new ToolRegistry(registry);
+        ToolRegistry leaf = new ToolRegistry(child);
+        leaf.register(tool("browser", "子代理浏览器"));
+        leaf.enable(List.of("browser"));
+        assertTrue(leaf.find("read_file").isEmpty());
+        assertTrue(registry.enabledDeferredTools().isEmpty());
+        assertTrue(child.find("browser").isEmpty());
+
+        PermissionRuleStore.saveWorkspaceDenyAsk(workspace, List.of("browser"), List.of());
+        assertTrue(leaf.definitions().isEmpty());
+        assertTrue(leaf.searchDeferred("*").isEmpty());
+        assertTrue(leaf.enable(List.of("browser")).isEmpty());
+        assertTrue(leaf.find("browser").isPresent(), "声明过滤不改变执行层查找");
+        PermissionRuleStore.saveWorkspaceDenyAsk(workspace, List.of(), List.of("browser"));
+        assertEquals(Set.of("browser"), leaf.names());
     }
 
     @Test

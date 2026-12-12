@@ -364,7 +364,7 @@ const BUDGET_STOP_CODES = new Set(['BUDGET_LIMITED', 'BUDGET_EXHAUSTED', 'MAX_ST
 const TOOL_ERROR_PREFIX = /^(?:ERROR\b|错误[:：]?|失败[:：]?)/i;
 
 /** Only count structured events; tool output prose is not a reliable error/repair label. */
-export async function collectTrace(args, sessionId) {
+export async function collectTrace(args, sessionId, capturedEvents = null) {
   let after = 0, toolCallCount = 0, modelRetryCount = 0, budgetStopObserved = false;
   let changeRecordObserved = false;
   let toolErrorCount = 0, editErrorCount = 0, compactionCount = 0, prefixChangeCount = 0;
@@ -377,7 +377,9 @@ export async function collectTrace(args, sessionId) {
   const modelRequestTrace = [];
   try {
     for (let page = 0; page < 100; page++) {
-      const history = await api(args, `/api/sessions/${sessionId}/history?after=${after}&limit=500`);
+      const history = capturedEvents === null
+        ? await api(args, `/api/sessions/${sessionId}/history?after=${after}&limit=500`)
+        : { events: capturedEvents, hasMore: false };
       if (!Array.isArray(history.events)) throw new Error('历史事件不可用');
       for (const event of history.events) {
         if (!Number.isSafeInteger(event.sequence) || event.sequence <= after || seen.has(event.sequence)) continue;

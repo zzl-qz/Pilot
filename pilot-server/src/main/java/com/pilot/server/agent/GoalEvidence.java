@@ -20,8 +20,16 @@ import com.pilot.core.util.WireEnum;
 import com.pilot.server.run.EvidenceStatus;
 import com.pilot.server.run.TaskControlService;
 
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
+
 /** 归并目标执行记录中的命令与验证证据。 */
 final class GoalEvidence {
+    private static final Set<String> CLICKS = Set.of("click", "dblclick", "right_click");
+    private static final Pattern LAYOUT_PASSED = Pattern.compile("^(?:[0-9]+×[0-9]+ )?DOM 和运行时检查通过(?:，|$)");
+    private static final Pattern LAYOUT_AUDIT =
+        Pattern.compile("布局审计|水平溢出|横向溢出|元素重叠|对比度不足|\\b(?:layout audit|horizontal overflow|low contrast)\\b");
+    private static final String TEXT_MARKER = "(?:(不再|不|未|没有)(?:显示|出现)|显示|出现|看到|提示)\\s*";
     private static final Pattern TASK_ID = Pattern.compile("(?m)^任务ID: ([A-Za-z0-9_-]+)$");
 
     private GoalEvidence() {
@@ -155,6 +163,18 @@ final class GoalEvidence {
         return browserObservationGap(criterion, text, observations);
     }
 
+    /** 直接调用先解析完整的单行 inspect JSON，避免截断后遗漏失败或误读网页文字、截图路径。 */
+    static boolean passedLayoutInspection(ObjectMapper mapper, String result) {
+        try {
+            var payload = mapper.readTree(result.lines().findFirst().orElse(""));
+            var audit = payload.path("layoutAudit");
+            return audit.path("pass").isBoolean() && audit.path("pass").asBoolean()
+                && !audit.path("truncated").asBoolean(false);
+        } catch (JacksonException invalid) {
+            return false;
+        }
+    }
+
     /** 仅保留本次委派的宿主动作和观察。接管后需重取证据，跨标签页不能拼接一次操作。 */
     static List<TaskControlService.Evidence> browserObservations(String session, TaskControlService.Evidence parent,
         List<BrowserEvidenceRecord> records) {
@@ -167,9 +187,14 @@ final class GoalEvidence {
                 observations.clear();
                 continue;
             }
-            if (!"ok".equals(record.status()) || !Set
-                .of("click", "dblclick", "right_click", "snapshot", "observe", "inspect", "screenshot", "text", "wait")
-                .contains(record.action())) {
+            boolean click = CLICKS.contains(record.action());
+            boolean observationOnlyFailed = click && "error".equals(record.status())
+                && BrowserEvidenceRecord.OBSERVATION_FAILED.equals(record.summary());
+            if (!"ok".equals(record.status()) && !observationOnlyFailed) {
+                continue;
+            }
+            if (!click
+                && !Set.of("snapshot", "observe", "inspect", "screenshot", "text", "wait").contains(record.action())) {
                 continue;
             }
             // 无标签编号时只能证明单步，不能推定点击和下一次观察来自同一页面。
@@ -185,11 +210,13 @@ final class GoalEvidence {
     private static String browserObservationGap(String criterion, String text,
         List<TaskControlService.Evidence> observations) {
         boolean click = text.contains("点击") || text.contains("click ");
-        boolean visible = text.matches("(?s).*(?:验证|确认|检查|看到|显示|出现|提示|可见|verify|confirm|visible|check ).*");
+        BrowserText expected = expectedBrowserText(criterion);
+        boolean audit = LAYOUT_AUDIT.matcher(text.replace(expected.literal().toLowerCase(Locale.ROOT), "")).find();
+        boolean visible = audit || text.matches("(?s).*(?:验证|确认|检查|看到|显示|出现|提示|可见|verify|confirm|visible|check ).*");
         if (!visible && !click) {
             return null;
         }
-        String literal = expectedBrowserText(criterion);
+        Map<String, List<TaskControlService.Evidence>> byTab = new LinkedHashMap<>();
         String clickedTab = null;
         for (var observation : observations) {
             if (!ToolNames.BROWSER.equals(observation.tool()) || !successfulEvidence(observation)) {
@@ -197,45 +224,88 @@ final class GoalEvidence {
             }
             String scope = observation.operationKey().startsWith("browser-tab:") ? observation.operationKey() : "";
             String action = observation.target();
-            if (Set.of("click", "dblclick", "right_click").contains(action)) {
+            String result = Objects.toString(observation.result(), "");
+            if (result.startsWith("敏感登录或支付页面已隐藏") || result.startsWith("用户已接管浏览器") || result.startsWith("已拦截敏感支付")
+                || "handoff".equals(action)) {
+                clickedTab = null;
+                byTab.clear();
+                continue;
+            }
+            if (CLICKS.contains(action)) {
                 clickedTab = scope;
                 if (!visible) {
                     return null;
                 }
-            } else if ((!click || scope.equals(clickedTab))
-                && observesBrowserText(action, Objects.toString(observation.result(), ""), literal)) {
-                return null;
+            } else if (!click || scope.equals(clickedTab)) {
+                byTab.computeIfAbsent(scope, ignored -> new ArrayList<>()).add(observation);
             }
         }
         if (click && clickedTab == null) {
             return "需引用真实浏览器的点击操作及后续观察";
         }
-        return "需引用" + (click ? "操作后" : "") + "的浏览器页面观察" + (literal.isEmpty() ? "" : "，核对“" + literal + "”");
+        boolean layout = text.matches("(?s).*(?:布局|溢出|重叠|对比度|断链图|layout|overflow|contrast).*");
+        if (byTab.values().stream().anyMatch(tab -> matchesObservation(tab, expected, layout, audit))) {
+            return null;
+        }
+        return expected.gap(click, audit);
     }
 
-    private static String expectedBrowserText(String criterion) {
-        Matcher quoted = Pattern.compile("(?:显示|出现|看到|提示)\\s*[“「\"]([^”」\"\\n]{1,100})[”」\"]").matcher(criterion);
+    private record BrowserText(String literal, boolean hidden) {
+        String gap(boolean click, boolean audit) {
+            String message = "需引用浏览器" + (click ? "操作后同一标签的" : "的") + "页面观察";
+            if (audit) {
+                message += "，需 inspect(layout=true) 检查通过";
+            }
+            if (!literal.isEmpty()) {
+                message += (hidden ? "，用 wait(state=hidden) 确认不再显示“" : "，核对“") + literal + "”";
+            }
+            return message + (click ? "。已记录点击，请单独观察，不要重复提交" : "");
+        }
+    }
+
+    private static BrowserText expectedBrowserText(String criterion) {
+        Matcher quoted = Pattern.compile(TEXT_MARKER + "[“「\"]([^”」\"\\n]{1,100})[”」\"]").matcher(criterion);
         if (quoted.find()) {
-            return quoted.group(1);
+            return new BrowserText(quoted.group(2), quoted.group(1) != null);
         }
         // 没有引号时只认明确的状态文案或显式标注的文本，不把“显示正常”等观察要求当成页面原文。
         Matcher plain =
             Pattern
-                .compile("(?:显示|出现|看到|提示)\\s*(?:(?:文字|文案|文本|消息)\\s*[：:]\\s*([^，。！？,;；\\n]{1,80})"
+                .compile(TEXT_MARKER + "(?:(?:文字|文案|文本|消息)\\s*[：:]\\s*([^，。！？,;；\\n]{1,80})"
                     + "|([\\p{IsHan}\\w-]{0,24}(?:成功|失败|完成|错误|超时|已保存|已提交))(?:的?提示)?(?=[，。！？,;；\\s]|$))")
                 .matcher(criterion);
-        return plain.find() ? Objects.requireNonNullElse(plain.group(1), plain.group(2)).strip() : "";
+        return plain.find() ? new BrowserText(Objects.requireNonNullElse(plain.group(2), plain.group(3)).strip(),
+            plain.group(1) != null) : new BrowserText("", false);
     }
 
-    private static boolean observesBrowserText(String action, String result, String literal) {
+    private static boolean matchesObservation(List<TaskControlService.Evidence> tab, BrowserText expected,
+        boolean layout, boolean audit) {
+        // 明确点名的布局检查与文案要求须在同一标签分别取得证据。
+        boolean passed = (audit || layout)
+            && tab.stream().anyMatch(e -> "inspect".equals(e.target()) && LAYOUT_PASSED.matcher(e.result()).find());
+        if (audit && !passed) {
+            return false;
+        }
+        if (passed && expected.literal().isEmpty()) {
+            return true;
+        }
+        return tab.stream().anyMatch(e -> observesBrowserText(e.target(), e.result(), expected));
+    }
+
+    private static boolean observesBrowserText(String action, String result, BrowserText expected) {
+        String literal = expected.literal();
+        if (expected.hidden()) {
+            return "wait".equals(action) && result.equals("文本状态已达成（hidden）：" + literal);
+        }
         if ("wait".equals(action)) {
             String prefix = "文本状态已达成（visible）：";
-            return result.startsWith(prefix) && result.substring(prefix.length()).contains(literal);
+            return result.startsWith(prefix) && !result.substring(prefix.length()).isBlank()
+                && result.substring(prefix.length()).contains(literal);
         }
         if ("evaluate".equals(action) && Set.of("undefined", "false", "null", "[]", "{}").contains(result.strip())) {
             return false;
         }
-        if (!Set.of("snapshot", "observe", "inspect", "screenshot", "evaluate", "text").contains(action)) {
+        if (!Set.of("snapshot", "observe", "evaluate", "text").contains(action)) {
             return false;
         }
         return !result.isBlank() && (literal.isEmpty() || result.contains(literal));

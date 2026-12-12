@@ -118,23 +118,25 @@ public class BrowserEvidenceService implements BrowserEvidenceRecorder {
 
     private Optional<Path> resolveArtifact(String sessionId, String evidenceId,
         Function<BrowserEvidenceRecord, String> extractor) {
-        Optional<BrowserEvidenceRecord> found = find(sessionId, evidenceId);
-        if (found.isEmpty()) {
-            return Optional.empty();
-        }
-        String rawPath = extractor.apply(found.get());
+        return find(sessionId, evidenceId).map(extractor).flatMap(this::availableArtifact);
+    }
+
+    private Optional<Path> availableArtifact(String rawPath) {
         if (rawPath == null || rawPath.isBlank()) {
             return Optional.empty();
         }
-        Path candidate = Path.of(rawPath).toAbsolutePath().normalize();
-        if (!Files.isRegularFile(candidate)) {
+        try {
+            Path candidate = Path.of(rawPath).toAbsolutePath().normalize();
+            Path root = candidate.startsWith(directory) ? directory
+                : ToolArtifacts.directory("browser").toAbsolutePath().normalize();
+            if (!candidate.startsWith(root) || !Files.isRegularFile(candidate)) {
+                return Optional.empty();
+            }
+            Path actual = candidate.toRealPath();
+            return actual.startsWith(root.toRealPath()) ? Optional.of(candidate) : Optional.empty();
+        } catch (IOException | IllegalArgumentException | SecurityException ignored) {
             return Optional.empty();
         }
-        Path browserArtifactsRoot = ToolArtifacts.directory("browser").toAbsolutePath().normalize();
-        if (!candidate.startsWith(browserArtifactsRoot) && !candidate.startsWith(directory)) {
-            return Optional.empty();
-        }
-        return Optional.of(candidate);
     }
 
     public Map<String, Object> summary(String sessionId, String runId) {
@@ -146,7 +148,7 @@ public class BrowserEvidenceService implements BrowserEvidenceRecorder {
         int handoffs = 0;
         Set<String> blockedOrigins = new LinkedHashSet<>();
         for (BrowserEvidenceRecord item : entries) {
-            if (!item.screenshotPath().isBlank()) {
+            if (availableArtifact(item.screenshotPath()).isPresent()) {
                 screenshots++;
             }
             if (!item.recordingPath().isBlank()) {

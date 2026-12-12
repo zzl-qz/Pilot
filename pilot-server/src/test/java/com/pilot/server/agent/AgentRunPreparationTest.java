@@ -41,8 +41,10 @@ import com.pilot.core.message.ToolNames;
 import com.pilot.core.model.ModelClient;
 import com.pilot.core.model.ModelResponse;
 import com.pilot.core.model.NativeCapability;
+import com.pilot.core.model.ToolDefinition;
 import com.pilot.core.permission.PermissionDecision;
 import com.pilot.core.permission.PermissionMode;
+import com.pilot.core.permission.PermissionRuleStore;
 import com.pilot.core.permission.PolicyPermissionGate;
 import com.pilot.core.plan.PlanSink;
 import com.pilot.core.project.InMemoryProjectRepository;
@@ -236,6 +238,73 @@ class AgentRunPreparationTest {
                 "工作区名应随动态任务上下文下发，而非硬编码在静态系统前缀开头");
         } finally {
             commandTasks.close();
+        }
+    }
+
+    @Test
+    void declarationsTrackUnconditionalDenialsWithoutChangingExecutionOrHistory() throws IOException {
+        PermissionRuleStore.saveWorkspaceDenyAsk(workspace,
+            List.of("APPLY_PATCH", "delete_file", "spawn_agent", "edit_file(private/**)", "WEB_SEARCH"),
+            List.of("run_command", "read_file", "web_fetch(https://example.test)"));
+        JsonMapper mapper = JsonMapper.builder().build();
+        SessionService sessions = new SessionService();
+        String sessionId = sessions.createSession("filtered", workspace.toString()).id();
+        AgentProperties properties = new AgentProperties(workspace.toString(), PermissionMode.ASK, 8, 3, 5, 300, 1,
+            60_000, false, false, null, null, null, null, null, null, null, null, null, null);
+        PilotDataDir data = new PilotDataDir(workspace.toString());
+        RunSnapshotService snapshots = new RunSnapshotService(mapper, data);
+        WorkspaceToolFactory factory =
+            new WorkspaceToolFactory(properties, new WebSearchProperties(false, "", "", ""), snapshots, mapper);
+        factory.setDataDir(data);
+        var history = List.of(Message.assistant("", List.of(new ToolCall("old", "delete_file", Map.of("path", "x")))),
+            Message.tool("old", "done"));
+        var input = new AgentRunPreparation.PreparationInput(sessionId, "run_policy", "允许使用 apply_patch", null, true,
+            history, false, null, false, Set.of(NativeCapability.WEB_SEARCH, NativeCapability.WEB_FETCH),
+            List.of("delete_file"));
+        try (var tasks = new CommandTaskManager(workspace.resolve("commands"), mapper)) {
+            var preparation = new AgentRunPreparation(sessions, factory, properties,
+                new TaskControlService(mapper, data), tasks, snapshots, new InMemoryPlanRepository(), mapper,
+                new SkillService(new SkillProperties(false, null), properties, data));
+            var run = preparation.prepare(input, (items, explanation) -> {
+            }, ignored -> {
+            });
+            ToolRegistry tools = run.tools();
+            List<String> names = tools.definitions().stream().map(d -> d.name()).toList();
+            assertFalse(names.contains("apply_patch"));
+            assertFalse(names.contains("delete_file"));
+            assertFalse(run.availableTools().contains("spawn_agent"));
+            assertFalse(run.availableTools().contains("web_search"));
+            assertFalse(run.availableTools().contains("web_fetch"));
+            assertFalse(run.systemPrompt().contains("spawn_agent"));
+            assertTrue(names.containsAll(List.of("edit_file", "run_command", "read_file")));
+            assertEquals(history, input.history());
+            var gate = preparation.withWorkspaceRules(new PolicyPermissionGate(PermissionMode.AUTO), workspace);
+            var patch = tools.find("apply_patch").orElseThrow();
+            var call = new ToolCall("new", "apply_patch", Map.of("patch", ""));
+            assertEquals(PermissionDecision.DENY, gate.check(call, patch).decision());
+
+            ModelClient endpoint = new ModelClient() {
+                @Override
+                public Set<NativeCapability> nativeCapabilities() {
+                    return input.nativeCapabilities();
+                }
+
+                @Override
+                public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools) {
+                    throw new AssertionError("不应请求真实模型");
+                }
+            };
+            var client = preparation.meteredMainClient(run, endpoint, sessionId, input.runId(), ignored -> {
+            });
+            assertTrue(client.nativeCapabilities().isEmpty());
+            PermissionRuleStore.saveWorkspaceDenyAsk(workspace, List.of("web_fetch(https://example.test)"), List.of());
+            assertEquals(Set.of(NativeCapability.WEB_SEARCH), client.nativeCapabilities());
+            PermissionRuleStore.saveWorkspaceDenyAsk(workspace, List.of(), List.of("*"));
+            assertTrue(client.nativeCapabilities().isEmpty());
+            PermissionRuleStore.saveWorkspaceDenyAsk(workspace, List.of("apply_patch(private/**)"), List.of());
+            assertEquals(input.nativeCapabilities(), client.nativeCapabilities());
+            assertTrue(tools.names().contains("apply_patch"));
+            assertEquals(PermissionDecision.ALLOW, gate.check(call, patch).decision());
         }
     }
 

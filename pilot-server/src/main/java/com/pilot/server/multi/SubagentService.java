@@ -1029,8 +1029,9 @@ public class SubagentService {
             List<Path> childExtraRoots = plan.worktreePath() != null ? List.of() : ctx.extraRoots();
             WriteGuard childWriteGuard =
                 plan.worktreePath() == null && "write".equals(plan.mode()) ? ctx.writeGuard() : null;
-            ToolRegistry childTools = withoutRecursion(toolFactory.scopedLocalRegistryFor(finalWorkspace,
-                effectiveScope, childExtraRoots, isolatedSnapshots, childWriteGuard));
+            ToolRegistry childTools =
+                withoutRecursion(ctx.parentTools(), toolFactory.scopedLocalRegistryFor(finalWorkspace, effectiveScope,
+                    childExtraRoots, isolatedSnapshots, childWriteGuard));
             String rootSessionId = ctx.nesting().effectiveRootSessionId(ctx.parentSessionId());
             if (swarmBoard != null) {
                 childTools.register(new SwarmBoardTool(swarmBoard, rootSessionId, plan.agentId()));
@@ -1514,8 +1515,8 @@ public class SubagentService {
         };
     }
 
-    private static ToolRegistry withoutRecursion(ToolRegistry source) {
-        ToolRegistry copy = new ToolRegistry();
+    private static ToolRegistry withoutRecursion(ToolRegistry parent, ToolRegistry source) {
+        ToolRegistry copy = new ToolRegistry(parent);
         source.tools().stream().filter(tool -> !FORBIDDEN_TOOLS.contains(tool.name())).forEach(copy::register);
         return copy;
     }

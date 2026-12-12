@@ -302,6 +302,11 @@ class BrowserIntegrationTest {
         BufferedImage screenshot = ImageIO.read(Path.of(result.images().getFirst().path()).toFile());
         assertEquals(0xFF171717, screenshot.getRGB(150, 120), "敏感输入框应被遮挡");
         assertEquals(0xFF171717, screenshot.getRGB(400, 130), "srcdoc iframe 应被遮挡");
+        var audit = tool.executeResult(Map.of("action", "inspect", "layout", true, "observeAfter", true));
+        assertFalse(audit.text().contains("secret-token-value"), audit.text());
+        BufferedImage auditImage = ImageIO.read(Path.of(audit.images().getFirst().path()).toFile());
+        assertEquals(0xFF171717, auditImage.getRGB(150, 120), "布局检查截图也必须遮挡敏感输入框");
+        assertEquals(0xFF171717, auditImage.getRGB(400, 130), "布局检查截图也必须遮挡 srcdoc iframe");
     }
 
     @Test
@@ -975,9 +980,37 @@ class BrowserIntegrationTest {
             "Pilot 控制覆盖层不得污染审计结果：" + auditJson);
         assertTrue(issues.path("runtime").path("pageErrors").toString().contains("layout-audit-pageerror"), auditJson);
 
+        var evidence = new ArrayList<BrowserEvidenceRecord>();
+        tool.withEvidenceRecorder(evidence::add);
+        var inspect = Map.<String, Object>of("action", "inspect", "layout", true, "observeAfter", true);
+        var brokenShot = tool.executeResult(inspect);
+        var failed = evidence.getLast();
+        assertEquals("error", failed.status(), failed.toString());
+        assertEquals(1, brokenShot.images().size(), brokenShot.text());
+        assertEquals(failed.screenshotPath(), brokenShot.images().getFirst().path());
+        assertTrue(brokenShot.text().contains(failed.id()), brokenShot.text());
+        assertTrue(failed.summary().contains("未通过"), failed.summary());
+        assertTrue(failed.summary().contains("溢出"), failed.summary());
+        assertTrue(failed.failedRequests() >= 1, failed.toString());
+        assertFalse(failed.tabId().isBlank());
+
+        run("navigate", "url", base + "layout-clean");
+        var corrected = tool.executeResult(inspect);
+        var checked = evidence.getLast();
+        assertEquals("ok", checked.status(), checked.toString());
+        assertEquals(failed.tabId(), checked.tabId());
+        assertEquals(1, corrected.images().size(), corrected.text());
+        assertFalse(failed.screenshotPath().equals(checked.screenshotPath()));
+        assertTrue(checked.summary().contains("未做视觉核验"), checked.summary());
+        assertEquals(0, checked.consoleErrors());
+        assertEquals(0, checked.failedRequests());
+
         // 验证敏感登录页拦截布局探测
         run("navigate", "url", base + "login");
-        String blocked = run("inspect", "layout", true);
+        var hidden = tool.executeResult(inspect);
+        String blocked = hidden.text();
+        assertTrue(hidden.images().isEmpty());
+        assertEquals("blocked", evidence.getLast().status());
         assertTrue(blocked.contains("已隐藏布局和元素信息"), "敏感页必须拦截布局审计：" + blocked);
         assertFalse(blocked.contains("layoutAudit"), "敏感页不得返回布局审计 JSON：" + blocked);
     }

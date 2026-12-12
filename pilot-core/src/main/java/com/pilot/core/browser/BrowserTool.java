@@ -94,7 +94,7 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
     private String parentSessionId;
     private String runId = "";
     private String agentId = "";
-    private BrowserEvidenceRecorder evidenceRecorder = BrowserEvidenceRecorder.none();
+    private BrowserEvidenceRecorder evidenceRecorder;
     private BrowserHandoffBroker handoffBroker;
     private BiPredicate<String, Map<String, Object>> siteTrust = (action, args) -> false;
     private Predicate<String> domainAllowed = host -> false;
@@ -123,7 +123,7 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
     }
 
     public BrowserTool withEvidenceRecorder(BrowserEvidenceRecorder recorder) {
-        this.evidenceRecorder = recorder == null ? BrowserEvidenceRecorder.none() : recorder;
+        this.evidenceRecorder = recorder;
         return this;
     }
 
@@ -232,8 +232,9 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
             ToolSchemas.bool("observe / snapshot 是否仅输出当前视口内可见元素；observe 默认 true，snapshot 默认 false"));
         properties.put("annotate", ToolSchemas
             .bool("observe / screenshot 是否在截图中叠加 Set-of-Marks 元素编号角标（e1..eN）；observe 默认 true，screenshot 默认 false"));
-        properties.put("observeAfter", ToolSchemas
-            .bool("navigate/click/fill/fill_form/scroll/batch/emulate 等执行后是否自动附带一次 observe 视口快照与编号截图，减少往返轮次；默认 false"));
+        properties.put("observeAfter",
+            ToolSchemas.bool("navigate/click/fill/fill_form/scroll/batch/emulate 等执行后附带 observe 视口快照与编号截图。"
+                + "inspect(layout=true) 时附同一视口的无编号截图，需另做视觉核验。默认 false"));
         properties.put("tabId", ToolSchemas.string("标签编号，来自 tabs 动作（用于 switch_tab / close_tab）"));
         properties.put("kind", Map.of("type", "string", "enum", List.of("auth", "captcha", "payment", "manual"),
             "description", "handoff 的接管类型：auth（登录/MFA）、captcha（人机验证）、payment（支付）、manual（人工协助）"));
@@ -255,8 +256,8 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
         properties.put("files", Map.of("type", "array", "items", Map.of("type", "string"), "description",
             "upload 的文件，工作区内的相对路径；ref 指向 <input type=file>"));
         properties.put("fullPage", ToolSchemas.bool("screenshot 是否截取整页，默认只截可视区域"));
-        properties.put("layout",
-            ToolSchemas.bool("inspect 是否执行 DOM 几何布局审计（水平溢出、文本截断、元素重叠、断链图片、零尺寸主容器、低对比度及控制台/网络错误摘要）；默认 false"));
+        properties.put("layout", ToolSchemas
+            .bool("inspect 是否检查 DOM 几何布局和当前页面的控制台、网络错误。建议配合 observeAfter=true 留图，" + "发现问题后在相同视口复查。默认 false"));
         properties.put("width", Map.of("type", "integer", "minimum", 280, "maximum", 1920, "description",
             "resize 的视口宽度（CSS 像素），如桌面 1440、平板 768、手机 390"));
         properties.put("height",
@@ -543,7 +544,7 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
         if ((INTERACTIONS.contains(action) || "evaluate".equals(action)) && BrowserCommand.isPaymentUrl(targetUrl)) {
             String blocked = "已拦截敏感支付或结账页面上的自动操作（" + targetUrl
                 + "）。请改用 browser(action=\"handoff\", kind=\"payment\", reason=\"请用户在页面上亲自完成支付或确认订单\") 交由用户完成。";
-            recordEvidence(action, "blocked", targetUrl, "", blocked, null, Map.of(), "payment");
+            recordEvidence(new EvidenceSource(action, targetUrl, "", Map.of(), "payment"), "blocked", blocked, null);
             return ToolResult.text(blocked);
         }
         // 用户接管：交互与导航被温和拦下（普通提示而非 ERROR，模型理解为等待用户，不会重试风暴）；
@@ -600,7 +601,7 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
             reply = backend.execute(sessionId, command, timeout(action, args));
         } catch (BrowserBackend.BrowserException e) {
             String message = e.getMessage() == null ? "浏览器操作失败" : e.getMessage();
-            recordEvidence(action, "error", targetUrl, "", message, null, Map.of(), "");
+            recordEvidence(new EvidenceSource(action, targetUrl, "", Map.of(), ""), "error", message, null);
             return ToolResult.text(formatBackendErrorWithAntiSpin(message));
         }
         if ("download".equals(action)) {
@@ -615,14 +616,41 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
         if (gateKind.isEmpty() && Boolean.TRUE.equals(meta.get("sensitive"))) {
             gateKind = "sensitive";
         }
+        var source = new EvidenceSource(action, url, title, meta, gateKind);
         String antiSpinNotice = observePageProgress(action, url, title, reply.text());
         if (antiSpinNotice != null && antiSpinNotice.startsWith("ERROR:")) {
-            recordEvidence(action, "blocked", url, title, antiSpinNotice, null, meta, gateKind);
+            recordEvidence(source, "blocked", antiSpinNotice, null);
             return ToolResult.text(antiSpinNotice);
         }
         String suffix = antiSpinNotice == null ? "" : antiSpinNotice;
-        if (reply.screenshot() == null) {
-            recordEvidence(action, "ok", url, title, reply.text(), null, meta, gateKind);
+        boolean audit = "inspect".equals(action) && Boolean.TRUE.equals(command.get("layout"));
+        boolean observationFailed = Boolean.TRUE.equals(meta.get("observationFailed"));
+        String summary = reply.text();
+        String status = "ok";
+        if ("inspect".equals(action) && Boolean.TRUE.equals(meta.get("sensitive"))) {
+            recordEvidence(source, "blocked", summary, null);
+            return ToolResult.text(reply.text() + suffix);
+        }
+        if (audit) {
+            if (!meta.containsKey("layoutPass")) {
+                String message = "ERROR: 未取得布局检查结果，请重新 inspect。";
+                recordEvidence(source, "error", message, null);
+                return ToolResult.text(message + suffix);
+            }
+            summary = str(meta.get("layoutSummary"));
+            if (!Boolean.TRUE.equals(meta.get("layoutPass")) || observationFailed) {
+                status = "error";
+            }
+        } else if (observationFailed) {
+            status = "error";
+            summary = BrowserEvidenceRecord.OBSERVATION_FAILED;
+        }
+        if (reply.screenshot() == null || reply.screenshot().isBlank()) {
+            if ("screenshot".equals(action) || "observe".equals(action)
+                || (audit && Boolean.TRUE.equals(command.get("observeAfter")))) {
+                return screenshotFailure(source, "未取得截图", summary, reply.text(), suffix);
+            }
+            recordEvidence(source, status, summary, null);
             return ToolResult.text(reply.text() + suffix);
         }
         Path file = Path.of(reply.screenshot());
@@ -649,9 +677,8 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
         }
         if (norm == null || !norm.ok()) {
             prune(file.getParent(), MAX_SCREENSHOTS_KEPT);
-            recordEvidence(action, "ok", url, title, reply.text(), null, meta, gateKind);
-            return ToolResult.text(reply.text() + "\n[截图文件无效或已损坏（" + (invalidReason == null ? "图片数据无效" : invalidReason)
-                + "），未附带图片: " + file + "]" + suffix);
+            return screenshotFailure(source, "截图文件无效或已损坏（" + (invalidReason == null ? "图片数据无效" : invalidReason) + "）",
+                summary, reply.text(), suffix);
         }
         Path stored = file.resolveSibling(ImageFiles.replaceExtension(file.getFileName().toString(), norm.extension()));
         try {
@@ -663,13 +690,24 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
             }
         } catch (IOException e) {
             prune(file.getParent(), MAX_SCREENSHOTS_KEPT);
-            recordEvidence(action, "ok", url, title, reply.text(), null, meta, gateKind);
-            return ToolResult.text(reply.text() + "\n[截图标准化写入失败（" + e.getMessage() + "），未附带图片: " + file + "]" + suffix);
+            return screenshotFailure(source, "截图标准化写入失败", summary, reply.text(), suffix);
         }
         prune(stored.getParent(), MAX_SCREENSHOTS_KEPT);
-        recordEvidence(action, "ok", url, title, reply.text(), stored.toString(), meta, gateKind);
-        return ToolResult.withImages(reply.text() + "\n截图文件: " + stored + suffix,
+        String id = recordEvidence(source, status, summary, stored.toString());
+        String receipt = id.isEmpty() ? "" : "证据 " + id + "，";
+        return ToolResult.withImages(reply.text() + "\n[" + receipt + "已截图，未做视觉核验]\n截图文件: " + stored + suffix,
             List.of(new Attachment(stored.getFileName().toString(), norm.mimeType(), stored.toString())));
+    }
+
+    private ToolResult screenshotFailure(EvidenceSource source, String reason, String summary, String text,
+        String suffix) {
+        String action = source.action();
+        boolean standalone = "screenshot".equals(action) || "observe".equals(action) || "inspect".equals(action);
+        String message = reason + (standalone ? "，请重新获取截图。" : "，请单独 observe 核对结果，不要重放原动作。");
+        recordEvidence(source, "error", standalone ? message + " " + summary : BrowserEvidenceRecord.OBSERVATION_FAILED,
+            null);
+        String details = "screenshot".equals(action) ? "" : "\n" + text;
+        return ToolResult.text((standalone ? "ERROR: " : "") + message + details + suffix);
     }
 
     /**
@@ -766,22 +804,23 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
             }
         }
         backend.clearOverlay(sessionId);
+        var source = new EvidenceSource("handoff", currentUrl, "", Map.of(), kind);
         if (handoffBroker == null) {
             String note = "已请求用户接管浏览器（" + kind + "：" + reason + "）。请用户在页面完成后告知继续；恢复后先重新 snapshot 验证状态。";
-            recordEvidence("handoff", "handoff", currentUrl, "", note, null, Map.of(), kind);
+            recordEvidence(source, "handoff", note, null);
             return ToolResult.text(note);
         }
         BrowserHandoffBroker.PendingHandoff pending =
             new BrowserHandoffBroker.PendingHandoff("hoff_" + UUID.randomUUID().toString().substring(0, 8),
                 parentSessionId, sessionId, agentId, kind, reason, currentUrl, Instant.now(), null);
-        recordEvidence("handoff", "handoff", currentUrl, "", reason, null, Map.of(), kind);
+        recordEvidence(source, "handoff", reason, null);
         try {
             BrowserHandoffBroker.Resolution resolution =
                 handoffBroker.request(pending, handoffTimeout).get(handoffTimeout.toMillis(), TimeUnit.MILLISECONDS);
             if (!resolution.completed()) {
                 String cancelled = "已取消浏览器接管" + (resolution.note().isBlank() ? "" : "：" + resolution.note())
                     + "。请向用户确认下一步计划，不要重复盲目发起接管。";
-                recordEvidence("handoff", "blocked", currentUrl, "", cancelled, null, Map.of(), kind);
+                recordEvidence(source, "blocked", cancelled, null);
                 return ToolResult.text(cancelled);
             }
             backend.invalidateRefs(sessionId);
@@ -799,8 +838,9 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
             String resumed = "用户已完成浏览器接管" + (resolution.note().isBlank() ? "" : "（说明：" + resolution.note() + "）")
                 + "。旧页面引用（ref）已全部失效，请先重新 snapshot 验证当前页面与登录状态，再继续操作。"
                 + (describeText.isBlank() ? "" : "\n" + describeText);
-            recordEvidence("handoff", "ok", afterUrl, afterTitle, resumed, null,
+            var resumedSource = new EvidenceSource("handoff", afterUrl, afterTitle,
                 after == null ? Map.of() : after.metadata(), afterGate);
+            recordEvidence(resumedSource, "ok", resumed, null);
             return ToolResult.text(resumed);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -815,9 +855,16 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
         }
     }
 
-    private void recordEvidence(String action, String status, String url, String title, String summary,
-        String screenshotPath, Map<String, Object> meta, String gateKind) {
+    private record EvidenceSource(String action, String url, String title, Map<String, Object> metadata,
+        String gateKind) {
+    }
+
+    private String recordEvidence(EvidenceSource source, String status, String summary, String screenshotPath) {
+        if (evidenceRecorder == null) {
+            return "";
+        }
         try {
+            Map<String, Object> meta = source.metadata();
             String dlPath = "";
             String dlName = "";
             String dlMime = "";
@@ -846,12 +893,15 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
             if (tabId.isEmpty()) {
                 tabId = str(meta.get("activeTabId"));
             }
-            evidenceRecorder.record(
-                new BrowserEvidenceRecord("ev_" + UUID.randomUUID().toString().substring(0, 12), parentSessionId,
-                    sessionId, runId, agentId, Instant.now(), action, status, url, title, shortSummary, screenshotPath,
-                    dlPath, dlName, dlMime, dlBytes, blocked, consoleErrors, failedRequests, gateKind, recPath, tabId));
+            String evidenceId = "ev_" + UUID.randomUUID().toString().substring(0, 12);
+            evidenceRecorder
+                .record(new BrowserEvidenceRecord(evidenceId, parentSessionId, sessionId, runId, agentId, Instant.now(),
+                    source.action(), status, source.url(), source.title(), shortSummary, screenshotPath, dlPath, dlName,
+                    dlMime, dlBytes, blocked, consoleErrors, failedRequests, source.gateKind(), recPath, tabId));
+            return evidenceId;
         } catch (RuntimeException ignored) {
             // 证据记录异常不阻断工具主执行
+            return "";
         }
     }
 

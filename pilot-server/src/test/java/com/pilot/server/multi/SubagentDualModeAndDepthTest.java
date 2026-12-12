@@ -33,6 +33,7 @@ import com.pilot.core.model.ModelResponse;
 import com.pilot.core.model.ToolDefinition;
 import com.pilot.core.multi.profile.AgentProfileCatalog;
 import com.pilot.core.permission.PermissionMode;
+import com.pilot.core.permission.PermissionRuleStore;
 import com.pilot.core.permission.PolicyPermissionGate;
 import com.pilot.core.session.SessionService;
 import com.pilot.core.session.repository.memory.InMemoryConversationRepository;
@@ -196,9 +197,16 @@ class SubagentDualModeAndDepthTest {
         SubagentService subagents = newSubagentService(workspace, sessions, conversations, "depth.db");
 
         String rootSessionId = sessions.createSession("根会话", workspace.toString()).id();
+        ToolRegistry parent = new ToolRegistry();
+        PermissionRuleStore.saveWorkspaceDenyAsk(workspace, List.of("list_dir", "web_fetch"), List.of());
+        parent.withDeclarationDenials(() -> PermissionRuleStore.load(null, workspace).denyRules());
+        List<List<String>> declarations = new CopyOnWriteArrayList<>();
         ModelClient nestedModel = (List<Message> msgs, List<ToolDefinition> defs) -> {
             boolean hasSpawn = defs.stream().anyMatch(d -> ToolNames.SPAWN_AGENT.equals(d.name()));
             boolean alreadyCalledTool = msgs.stream().anyMatch(m -> "tool".equals(m.role()));
+            if (!alreadyCalledTool) {
+                declarations.add(defs.stream().map(ToolDefinition::name).toList());
+            }
             if (!alreadyCalledTool && hasSpawn) {
                 return new ModelResponse("向下派发一层", List.of(new ToolCall("sp_" + msgs.size(), ToolNames.SPAWN_AGENT,
                     Map.of("task", "继续深入一层检查", "mode", "read"))));
@@ -210,18 +218,23 @@ class SubagentDualModeAndDepthTest {
             return new ModelResponse(hasSpawn ? "已汇总下层子代理结论" : "第 3 层叶子检查完成（已达深度上限）", List.of());
         };
 
-        SubagentService.RunContext rootCtx = new SubagentService.RunContext(rootSessionId, "run_depth",
-            workspace.toString(), List.of(), false, nestedModel, Map.of(), () -> "", name -> null, new ToolRegistry(),
-            new PolicyPermissionGate(PermissionMode.AUTO), ApprovalBroker.denyAll(),
-            new AgentLoop.Config(6, 0, 3, "sys"), List::of, ignored -> {
-            }, () -> false, SpawnAgentTool.UsageSink.none(), AgentProfileCatalog.EMPTY, SpawnAgentTool.Budget.DEFAULT,
-            null, SubagentService.Nesting.ROOT);
+        SubagentService.RunContext rootCtx =
+            new SubagentService.RunContext(rootSessionId, "run_depth", workspace.toString(), List.of(), false,
+                nestedModel, Map.of(), () -> "", name -> null, parent, new PolicyPermissionGate(PermissionMode.AUTO),
+                ApprovalBroker.denyAll(), new AgentLoop.Config(6, 0, 3, "sys"), List::of, ignored -> {
+                }, () -> false, SpawnAgentTool.UsageSink.none(), AgentProfileCatalog.EMPTY,
+                SpawnAgentTool.Budget.DEFAULT, null, SubagentService.Nesting.ROOT);
 
         // 0 -> 1 -> 2 -> 3 三层嵌套全部走通且不死锁，且第 3 层不再持有 spawn_agent 工具
         ToolResult res = subagents.spawn(rootCtx,
             new SubagentService.SpawnRequest("第 1 层任务", "", "depth-1", "read", "none", false, "none", "", ""));
         assertTrue(res.text().contains("已汇总下层子代理结论"), res.text());
         assertTrue(res.text().contains("depth: 1"), res.text());
+        assertEquals(3, declarations.size(), declarations.toString());
+        for (var names : declarations) {
+            assertTrue(names.contains("read_file"));
+            assertFalse(names.contains("list_dir") || names.contains("web_fetch"), names.toString());
+        }
         assertFalse(res.text().contains("RAW_SECRET_TOOL_OUTPUT_LINE"), "父代理只收结构化摘要，绝不透传子代理原始工具输出");
 
         // 直接在深度 3 尝试再次派生第 4 层，必须被硬拦截

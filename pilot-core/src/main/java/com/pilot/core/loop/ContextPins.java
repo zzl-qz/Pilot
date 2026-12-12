@@ -80,11 +80,14 @@ final class ContextPins {
             + "(?:^|[，,：:])\\s*(?:请|先|暂时|这次)?(?:取消|撤回|不再(?:做|实现|添加|需要|支持))|"
             + "(?i)\\b(?:do\\s+not|don't|must\\s+not|mustn't|never|forbid(?:den)?|prohibit(?:ed)?|read[- ]only|"
             + "avoid\\s+(?:modifying|changing|editing|touching|deleting|breaking|adding))\\b|^(?:please\\s+)?cancel\\b");
-    private static final Pattern REQUIREMENT = Pattern.compile("只允许|仅允许|只能(?:改|修改|编辑|动|用|在)|仅限|仅修改|只修改|只改|"
-        + "保持.{0,12}(?:不变|原样|兼容|稳定)|向后兼容|零破坏|必须(?:保持|保留|使用|遵守|满足|通过|兼容)|务必(?:保持|保留|使用|遵守)|"
-        + "(?i)\\b(?:only\\s+(?:modify|edit|change|touch|update|use)|"
-        + "keep\\s+\\S+(?:\\s+\\S+){0,4}\\s+(?:unchanged|intact|compatible|as-is)|"
-        + "backward[- ]compatible|must\\s+(?:keep|preserve|maintain|remain|use|follow))\\b");
+    private static final Pattern REQUIREMENT =
+        Pattern.compile("只允许|仅允许|只能(?:改|修改|编辑|动|用|在)|仅限|仅修改|只修改|只改|^(?:请)?(?:改为|改成).|"
+            + "^(?:请)?(?:更正|纠正|修正要求|变更要求)(?:[，,：:\\s]|.{1,30}(?:改为|改成))|"
+            + "(?i)^(?:correction|change of plan|updated requirement)\\s*[:,]|"
+            + "保持.{0,12}(?:不变|原样|兼容|稳定)|向后兼容|零破坏|必须(?:保持|保留|使用|遵守|满足|通过|兼容)|务必(?:保持|保留|使用|遵守)|"
+            + "(?i)\\b(?:only\\s+(?:modify|edit|change|touch|update|use)|"
+            + "keep\\s+\\S+(?:\\s+\\S+){0,4}\\s+(?:unchanged|intact|compatible|as-is)|"
+            + "backward[- ]compatible|must\\s+(?:keep|preserve|maintain|remain|use|follow))\\b");
     private static final Pattern MISSING_EXECUTABLE = Pattern.compile(
         "(?i)(?:CreateProcess error=2|Cannot run program|command not found|不是内部或外部命令|CommandNotFoundException)");
     private static final Pattern SHELL_MISSING_COMMAND = Pattern.compile("(?i)(?:不是内部或外部命令|CommandNotFoundException)");
@@ -167,6 +170,16 @@ final class ContextPins {
     static boolean isHandoff(String text) {
         return text != null && (text.startsWith(HANDOFF_PREFIX) || text.startsWith(MANUAL_HANDOFF_PREFIX)
             || text.startsWith(DROPPED_PREFIX));
+    }
+
+    /** 交接头和最后的元数据块由程序重新生成，旧正文才可作为历史摘录。 */
+    static String handoffBody(String text) {
+        int end = text.lastIndexOf(MARKER);
+        if (!isHandoff(text) || end < 0 || !text.endsWith(END)) {
+            return "";
+        }
+        int firstLine = text.indexOf('\n');
+        return firstLine < end ? text.substring(firstLine + 1, end).strip() : "";
     }
 
     /** 在正文末尾追加说明；若消息以闭合元数据块收尾，则插在元数据块之前以保持尾部锚定不破坏。 */
@@ -325,13 +338,40 @@ final class ContextPins {
         if (call == null || ToolResults.isSkipped(text)) {
             return;
         }
-        boolean commandTool = ToolNames.RUN_COMMAND.equals(call.name()) || ToolNames.COMMAND_STATUS.equals(call.name())
-            || ToolNames.STOP_COMMAND.equals(call.name());
-        if (commandTool) {
+        if (commandTool(call.name())) {
             processCommandToolResult(call, text, nestedSandbox, state);
             return;
         }
         processNonCommandToolResult(call, text, state, lookup);
+    }
+
+    static boolean commandTool(String name) {
+        return ToolNames.RUN_COMMAND.equals(name) || ToolNames.COMMAND_STATUS.equals(name)
+            || ToolNames.STOP_COMMAND.equals(name);
+    }
+
+    /** 只按命令头判定执行失败，输出区只能提供诊断文本，不参与状态判定。 */
+    static String localToolFailure(String tool, String text) {
+        if (ToolResults.isError(text)) {
+            return text;
+        }
+        if (!commandTool(tool) || ToolResults.isSkipped(text)) {
+            return "";
+        }
+        String normalized = ToolOutputPresenter.normalizeLineEndings(text);
+        String header = commandHeader(normalized);
+        Integer exit = extractExitCode(header);
+        String status = extractStatus(header);
+        if (CommandTaskStatus.active(status)
+            || ((exit == null || exit == 0) && (status == null || "COMPLETED".equals(status)))) {
+            return "";
+        }
+        String reason = exit == null || exit == 0 ? status : "exit " + exit;
+        String detail = normalized
+            .substring(header.length()).stripLeading().lines().skip(1).map(String::strip).filter(line -> !line.isBlank()
+                && !line.startsWith("[工具输出存档 ") && !line.equals("[关键摘要/错误行]") && !line.equals("[输出开头]"))
+            .findFirst().orElse("");
+        return detail.isEmpty() ? reason : reason + " · " + detail;
     }
 
     private static void processCommandToolResult(ToolCall call, String text, boolean nestedSandbox,

@@ -102,10 +102,14 @@ test('只使用观测值计算耗时分位数、工具失败和重试；零是�
   assert.equal(group.avgFailedCommands, 1); assert.equal(group.avgModelRetries, 1);
   assert.equal(percentile([], 0.5), null);
 });
-test('缓存命中率缺失不能稀释观测，异常缓存数有界', () => {
+test('缓存命中率缺失不能稀释观测，异常缓存数不冒充全命中', () => {
   assert.equal(cacheHitRate([record({ cachedInputTokens: 800 }), record({ cachedInputTokens: 0 })]), 0.4);
   assert.equal(cacheHitRate([record({ inputTokens: 0 })]), null);
-  assert.equal(cacheHitRate([record({ cachedInputTokens: 2000 })]), 1);
+  for (const cachedInputTokens of [2000, -1, 0.5, null, '']) {
+    assert.equal(cacheHitRate([record({ cachedInputTokens })]), null);
+  }
+  assert.equal(cacheHitRate([record({ cachedInputTokens: 1000 })]), 1);
+  assert.equal(cacheHitRate([record({ usageDetails: { observedCacheRequests: 1, cacheReadTokens: 300 } })]), null);
   assert.equal(cacheHitRate([record({ cachedInputTokens: 500 }), record({ cacheReadObserved: false })]), 0.5);
 });
 test('单次成功到失败仅标为可疑，不能断言退化或放行', () => {

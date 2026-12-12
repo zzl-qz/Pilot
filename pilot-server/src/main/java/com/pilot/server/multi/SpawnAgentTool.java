@@ -553,15 +553,15 @@ public final class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
         return profile == null ? this.tools : filterTools(this.tools, profile);
     }
 
-    private static ToolRegistry withoutRecursion(ToolRegistry source) {
-        ToolRegistry copy = new ToolRegistry();
+    private ToolRegistry withoutRecursion(ToolRegistry source) {
+        ToolRegistry copy = new ToolRegistry(tools);
         source.tools().stream().filter(tool -> !FORBIDDEN_TOOLS.contains(tool.name())).forEach(copy::register);
         return copy;
     }
 
     /** 在父工具注册表继续变化前就冻结一份能力快照，并移除所有派生/目标控制工具。 */
     private static ToolRegistry isolatedTools(ToolRegistry source) {
-        ToolRegistry isolated = new ToolRegistry();
+        ToolRegistry isolated = new ToolRegistry(source);
         source.tools().stream().filter(tool -> tool.readOnly() && !FORBIDDEN_TOOLS.contains(tool.name()))
             .forEach(isolated::register);
         return isolated;
@@ -569,7 +569,7 @@ public final class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
 
     /** 自定义代理的工具裁剪：在已隔离的表上按 profile 名单再过滤，名单外的工具不存在。 */
     static ToolRegistry filterTools(ToolRegistry source, AgentProfile profile) {
-        ToolRegistry filtered = new ToolRegistry();
+        ToolRegistry filtered = new ToolRegistry(source);
         source.tools().stream().filter(tool -> profile.scope().allowsTool(tool.name())).forEach(filtered::register);
         return filtered;
     }

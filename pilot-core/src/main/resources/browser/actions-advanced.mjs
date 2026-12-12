@@ -82,23 +82,21 @@ export function createAdvancedHandlers(ctx) {
       }
       return { text: `URL 已匹配：${sanitizeDiagnosticUrl(page.url())}` };
     }
-    if (args.text) {
-      const state = args.state === 'hidden' ? 'hidden' : 'visible';
+    if (args.text || args.selector) {
+      const state = ['hidden', 'attached', 'detached'].includes(args.state) ? args.state : 'visible';
+      const value = String(args.text || args.selector);
+      const kind = args.text ? '文本' : '元素';
       try {
-        await stopIfPageGone(page, () => page.getByText(String(args.text)).first().waitFor({ state, timeout: timeout || 8000 }), current);
+        await stopIfPageGone(page, () => {
+          const matches = args.text ? page.getByText(value) : page.locator(value);
+          // 可见性针对全部匹配项，DOM 挂载状态仍包括隐藏节点。
+          const targets = state === 'visible' || state === 'hidden' ? matches.filter({ visible: true }) : matches;
+          return targets.first().waitFor({ state, timeout: timeout || 8000 });
+        }, current);
       } catch (error) {
-        throw waitFailure(error, `等待文本 ${JSON.stringify(args.text)}（${state}）超时。`);
+        throw waitFailure(error, `等待${kind} ${JSON.stringify(value)}（${state}）超时。`);
       }
-      return { text: `文本状态已达成（${state}）：${args.text}` };
-    }
-    if (args.selector) {
-      const state = args.state === 'hidden' ? 'hidden' : 'visible';
-      try {
-        await stopIfPageGone(page, () => page.locator(String(args.selector)).first().waitFor({ state, timeout: timeout || 8000 }), current);
-      } catch (error) {
-        throw waitFailure(error, `等待元素 ${args.selector}（${state}）超时。`);
-      }
-      return { text: `元素状态已达成（${state}）：${args.selector}` };
+      return { text: `${kind}状态已达成（${state}）：${value}` };
     }
     await stopIfPageGone(page, () => page.waitForTimeout(timeout || 1000), current);
     return { text: `已等待 ${timeout || 1000}ms` };

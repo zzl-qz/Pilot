@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { formatCache, formatCost, totalCost, requestContext, groupRequests } from '../src/lib/request-usage.js';
+import { cacheBreakdown, formatCache, formatCost, totalCost, requestContext, groupRequests } from '../src/lib/request-usage.js';
 import { EVENT_TYPES } from '../src/event-types.js';
 
 test('cache coverage distinguishes missing, actual zero and weighted totals', () => {
@@ -9,6 +9,13 @@ test('cache coverage distinguishes missing, actual zero and weighted totals', ()
   assert.equal(formatCache({ inputTokens: 100, cachedInputTokens: 70, cacheReadObserved: true }), '70%');
   assert.equal(formatCache({ observedCacheRequests: 2, observedCacheInputTokens: 1000, cacheReadTokens: 800, inputTokens: 10000 }), '80%');
   assert.equal(formatCache({ inputTokens: 0, cachedInputTokens: 0, cacheReadObserved: true }), '—');
+  assert.equal(formatCache({ inputTokens: 10000, cachedInputTokens: 9999, cacheReadObserved: true }), '99.99%');
+  assert.equal(formatCache({ inputTokens: 1e9, cachedInputTokens: 1e9 - 1, cacheReadObserved: true }), '>99.99%');
+  assert.equal(formatCache({ inputTokens: 1e9, cachedInputTokens: 1e9, cacheReadObserved: true }), '100%');
+  assert.equal(formatCache({ inputTokens: 200, cachedInputTokens: 201, cacheReadObserved: true }), '—');
+  assert.equal(formatCache({ inputTokens: 200, cachedInputTokens: null, cacheReadObserved: true }), '—');
+  assert.match(cacheBreakdown({ observedCacheRequests: 1, observedCacheInputTokens: 99, cacheReadTokens: 80, inputTokens: 431 }), /输入 99 tokens，命中 80，未命中 19/);
+  assert.equal(formatCache({ observedCacheRequests: 1, inputTokens: 100, cacheReadTokens: 20 }), '—');
   assert.ok(EVENT_TYPES.includes('model.request'));
 });
 test('money never turns unknown into free and never sums different currencies', () => {

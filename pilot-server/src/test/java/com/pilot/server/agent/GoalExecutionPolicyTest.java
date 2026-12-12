@@ -1518,6 +1518,70 @@ class GoalExecutionPolicyTest {
     }
 
     @Test
+    void screenshotAndInspectionDiagnosticsDoNotProveVisibleBusinessText() {
+        String visible = "用浏览器检查提交结果";
+        String literal = "用浏览器确认页面显示“保存成功”";
+        for (String output : List.of("已截图", "已截图\n当前页面: 保存成功\n截图文件: /tmp/保存成功.png")) {
+            var shot = new TaskControlService.Evidence("shot", "browser", "screenshot", output, "v1", "");
+            assertNotNull(GoalEvidence.observationGap(visible, List.of(shot)));
+            assertNotNull(GoalEvidence.observationGap(literal, List.of(shot)));
+            assertNull(GoalEvidence.observationGap("用浏览器截图留存", List.of(shot)));
+        }
+        var audit =
+            new TaskControlService.Evidence("inspect", "browser", "inspect", "390×844 DOM 和运行时检查通过，未做视觉核验", "v1", "");
+        assertNull(GoalEvidence.observationGap("用浏览器检查页面布局", List.of(audit)));
+        assertNotNull(GoalEvidence.observationGap(visible, List.of(audit)));
+        assertNotNull(GoalEvidence.observationGap("用浏览器检查视觉效果", List.of(audit)));
+        var blocked =
+            new TaskControlService.Evidence("snapshot", "browser", "snapshot", "敏感登录或支付页面已隐藏页面内容，请由用户完成验证", "v1", "");
+        assertNotNull(GoalEvidence.observationGap(visible, List.of(blocked)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"failure", "passed", "truncated", "missing"})
+    void directLayoutInspectionUsesStructuredResultBeforeClipping(String mode) {
+        String criterion = "用浏览器检查页面布局";
+        var policy = policy((messages, tools) -> complete(), 20).withExplicitGoal(true, criterion);
+        policy.beforeRequest(history);
+        var call = new ToolCall("inspect", ToolNames.BROWSER, Map.of("action", "inspect", "layout", true));
+        policy.beforeTool(call);
+        String raw = "{\"title\":\"保存成功\",\"elements\":[{\"label\":\"" + "x".repeat(3200) + "\"}],"
+            + "\"layoutAudit\":{\"pass\":" + !"failure".equals(mode) + ",\"truncated\":" + "truncated".equals(mode)
+            + "}}\n[证据 ev_1，已截图，未做视觉核验]\n截图文件: shot.jpg";
+        policy.observed(call, new ToolExecutor.Outcome(call.name(), "missing".equals(mode) ? "已截图" : raw, null, null));
+        var evidence = tasks.load("s").execution().evidence();
+        assertEquals("passed".equals(mode), GoalEvidence.successfulEvidence(evidence.getLast()));
+        assertEquals("passed".equals(mode), GoalEvidence.observationGap(criterion, evidence) == null);
+        assertNotNull(GoalEvidence.observationGap("用浏览器验证显示“保存成功”", evidence));
+    }
+
+    @Test
+    void delegatedBrowserPreservesExecutedClickButNeedsANewObservationAfterCaptureFailed() {
+        String criterion = "用浏览器点击保存后确认显示“保存成功”";
+        var policy = policy((messages, tools) -> complete(), 20).withExplicitGoal(true, criterion);
+        policy.beforeRequest(history);
+        var call = new ToolCall("agent", ToolNames.BROWSER_AGENT, Map.of("task", "保存"));
+        var click = new BrowserEvidenceRecord("clicked", "s", "child", "run", "agent", Instant.now(), "click", "error",
+            "", "", "动作已执行，追加观察失败。请单独 observe 核对结果，不要重放原动作。", "", "", "", "", 0, List.of(), 0, 0, "", "", "tab-1");
+        var failed = new BrowserEvidenceRecord("failed", "s", "child", "run", "agent", Instant.now(), "inspect",
+            "error", "", "", "390×844 DOM 和运行时检查未通过", "failed.jpg", "", "", "", 0, List.of(), 1, 1, "", "", "tab-1");
+        var shot = new BrowserEvidenceRecord("shot", "s", "child", "run", "agent", Instant.now(), "screenshot", "ok",
+            "", "", "已截图，标题保存成功", "shot.jpg", "", "", "", 0, List.of(), 0, 0, "", "", "tab-1");
+        var visible = new BrowserEvidenceRecord("visible", "s", "child", "run", "agent", Instant.now(), "wait", "ok",
+            "", "", "文本状态已达成（visible）：保存成功", "", "", "", "", 0, List.of(), 0, 0, "", "", "tab-1");
+        policy.beforeTool(call);
+        policy.captureBrowserEvidence(call.callId(), List.of(click, failed, shot, visible));
+        policy.observed(call, new ToolExecutor.Outcome(call.name(), "保存成功", null, null));
+        var evidence = tasks.load("s").execution().evidence();
+        assertNull(GoalEvidence.observationGap(criterion, evidence));
+        var beforeWait = evidence.stream().filter(e -> !"visible".equals(e.id())).toList();
+        String gap = GoalEvidence.observationGap(criterion, beforeWait);
+        assertNotNull(gap);
+        assertTrue(gap.contains("不要重复"), gap);
+        assertNotNull(GoalEvidence.observationGap("用浏览器检查页面布局", beforeWait));
+    }
+
+    @Test
     void browserObservationBelongsToSameInvocationAndTabAsClick() {
         String criterion = "用浏览器点击提交，确认显示保存成功。";
         var click = new TaskControlService.Evidence("c", "browser", "click", "点击提交", "v1", null, "SUCCESS", "v1", "v1",
@@ -1579,6 +1643,65 @@ class GoalExecutionPolicyTest {
         }
         var wait = new TaskControlService.Evidence("b", "browser", "wait", "文本状态已达成（visible）：保存成功", "v1", "");
         assertNull(GoalEvidence.observationGap(criterion, List.of(wait)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"不再显示“提交中”", "不显示「提交中」", "不再出现提交失败"})
+    void hiddenStatusRequiresTheSameTextToDisappearAfterClick(String condition) {
+        String criterion = "用浏览器点击提交，验证页面" + condition;
+        String label = condition.contains("提交失败") ? "提交失败" : "提交中";
+        var click = new TaskControlService.Evidence("c", "browser", "click", "已点击", "v1", "");
+        for (String result : List.of("文本状态已达成（visible）：" + label, "文本状态已达成（hidden）：其他" + label)) {
+            var wrong = new TaskControlService.Evidence("w", "browser", "wait", result, "v1", "");
+            String gap = GoalEvidence.observationGap(criterion, List.of(click, wrong));
+            assertNotNull(gap, result);
+            assertTrue(gap.contains("hidden") && gap.contains("不要重复"), gap);
+        }
+        var snapshot = new TaskControlService.Evidence("s", "browser", "snapshot", label, "v1", "");
+        assertNotNull(GoalEvidence.observationGap(criterion, List.of(click, snapshot)));
+        var hidden = new TaskControlService.Evidence("h", "browser", "wait", "文本状态已达成（hidden）：" + label, "v1", "");
+        assertNotNull(GoalEvidence.observationGap(criterion, List.of(hidden, click)));
+        assertNull(GoalEvidence.observationGap(criterion, List.of(click, hidden)));
+    }
+
+    @Test
+    void explicitOverflowCheckCannotBeReplacedByAPageTextObservation() {
+        String criterion = "用浏览器检查页面布局，确保没有水平溢出";
+        var parent = new TaskControlService.Evidence("p", ToolNames.BROWSER_AGENT, "", "已检查", "v1", "");
+        var failed = new BrowserEvidenceRecord("failed", "s", "child", "run", "agent", Instant.now(), "inspect",
+            "error", "", "", "390×844 DOM 和运行时检查未通过，水平溢出 1", "", "", "", "", 0, List.of(), 0, 0, "", "", "tab-1");
+        var wait = new BrowserEvidenceRecord("w", "s", "child", "run", "agent", Instant.now(), "wait", "ok", "", "",
+            "文本状态已达成（visible）：提交中", "", "", "", "", 0, List.of(), 0, 0, "", "", "tab-1");
+        var observed = GoalEvidence.browserObservations("s", parent, List.of(failed, wait));
+        String gap = GoalEvidence.observationGap(criterion, observed);
+        assertNotNull(gap);
+        assertTrue(gap.contains("inspect"), gap);
+        var text = new TaskControlService.Evidence("t", "browser", "text", "页面没有可读文本", "v1", "");
+        assertNotNull(GoalEvidence.observationGap(criterion, List.of(text)));
+        var audit = new TaskControlService.Evidence("a", "browser", "inspect", "390×844 DOM 和运行时检查通过，未做视觉核验", "v1", "");
+        assertNull(GoalEvidence.observationGap(criterion, List.of(audit)));
+        var label = new TaskControlService.Evidence("l", "browser", "text", "水平溢出", "v1", "");
+        assertNull(GoalEvidence.observationGap("用浏览器确认页面显示“水平溢出”", List.of(label)));
+    }
+
+    @Test
+    void auditAndMessageMustBeVerifiedInTheSameTab() {
+        String criterion = "用浏览器点击提交，确认没有水平溢出且显示“保存成功”";
+        var click = new TaskControlService.Evidence("c", "browser", "click", "已点击", "v1", null, "SUCCESS", "v1", "v1",
+            1L, "browser-tab:first");
+        var text = new TaskControlService.Evidence("t", "browser", "text", "保存成功", "v1", null, "SUCCESS", "v1", "v1",
+            2L, "browser-tab:first");
+        var other = new TaskControlService.Evidence("b", "browser", "inspect", "DOM 和运行时检查通过", "v1", null, "SUCCESS",
+            "v1", "v1", 3L, "browser-tab:other");
+        var audit = new TaskControlService.Evidence("a", "browser", "inspect", "DOM 和运行时检查通过", "v1", null, "SUCCESS",
+            "v1", "v1", 4L, "browser-tab:first");
+        assertNotNull(GoalEvidence.observationGap(criterion, List.of(click, audit)));
+        assertNotNull(GoalEvidence.observationGap(criterion, List.of(audit, click, text)));
+        assertNotNull(GoalEvidence.observationGap(criterion, List.of(click, text, other)));
+        assertNull(GoalEvidence.observationGap(criterion, List.of(click, text, audit)));
+        String withoutClick = "用浏览器确认没有水平溢出且显示“保存成功”";
+        assertNotNull(GoalEvidence.observationGap(withoutClick, List.of(text, other)));
+        assertNull(GoalEvidence.observationGap(withoutClick, List.of(text, audit)));
     }
 
     @Test

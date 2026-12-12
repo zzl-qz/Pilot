@@ -6,6 +6,7 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -371,6 +372,7 @@ public final class AgentRunPreparation {
 
     public ModelClient meteredMainClient(PreparedRun prepared, ModelClient delegate, String sessionId, String runId,
         Consumer<RequestReport> reports, MainModelRouting routing) {
+        var nativePolicy = nativeToolPolicy(prepared.workspace());
         MainModelRouting effective = routing == null ? MainModelRouting.EMPTY : routing;
         ModelSettings modelSettings = effective.modelSettings();
         String modelProfileOverride = effective.modelProfileOverride();
@@ -379,21 +381,22 @@ public final class AgentRunPreparation {
             if (modelProfileOverride != null && !modelProfileOverride.isBlank()) {
                 return new MeteredModelClient(provider.forRunModel(modelProfileOverride),
                     sessionId + ":profile:" + modelProfileOverride.strip(), "main", prepared.promptSources(), reports)
-                    .withRunContext(sessionId, runId);
+                    .withRunContext(sessionId, runId).withNativeToolPolicy(nativePolicy);
             }
             if (modelSettings != null) {
                 ModelSettings.Snapshot snap = modelSettings.snapshot();
                 if (prepared.planMode() && !snap.planningModel().isBlank()) {
                     return new MeteredModelClient(provider.forRunModel(snap.planningModel()), sessionId + ":planning",
-                        "planning", prepared.promptSources(), reports).withRunContext(sessionId, runId);
+                        "planning", prepared.promptSources(), reports).withRunContext(sessionId, runId)
+                        .withNativeToolPolicy(nativePolicy);
                 }
                 if (!prepared.review().active() && !prepared.planMode() && snap.hasDualModelRouting()) {
                     ModelClient planner = new MeteredModelClient(provider.forRunModel(snap.effectivePlanningModel()),
                         sessionId + ":planning", "planning", prepared.promptSources(), reports)
-                        .withRunContext(sessionId, runId);
+                        .withRunContext(sessionId, runId).withNativeToolPolicy(nativePolicy);
                     ModelClient executor = new MeteredModelClient(provider.forRunModel(snap.effectiveExecutionModel()),
                         sessionId + ":execution", "execution", prepared.promptSources(), reports)
-                        .withRunContext(sessionId, runId);
+                        .withRunContext(sessionId, runId).withNativeToolPolicy(nativePolicy);
                     PhaseRoutingModelClient router = new PhaseRoutingModelClient(planner, executor);
                     if (phaseListener != null) {
                         router.withTransitionListener(transition -> {
@@ -406,10 +409,10 @@ public final class AgentRunPreparation {
                 }
             }
             return new MeteredModelClient(provider.forRun(), sessionId, "main", prepared.promptSources(), reports)
-                .withRunContext(sessionId, runId);
+                .withRunContext(sessionId, runId).withNativeToolPolicy(nativePolicy);
         }
         return new MeteredModelClient(delegate, sessionId, "main", prepared.promptSources(), reports)
-            .withRunContext(sessionId, runId);
+            .withRunContext(sessionId, runId).withNativeToolPolicy(nativePolicy);
     }
 
     /**
@@ -420,12 +423,18 @@ public final class AgentRunPreparation {
      */
     public static Function<String, ModelClient> meteredChildRoute(ModelClient configured, String sessionId,
         String runId, Consumer<RequestReport> reports) {
+        return meteredChildRoute(configured, sessionId, runId, reports, () -> Set.of(NativeCapability.values()));
+    }
+
+    static Function<String, ModelClient> meteredChildRoute(ModelClient configured, String sessionId, String runId,
+        Consumer<RequestReport> reports, Supplier<Set<NativeCapability>> nativePolicy) {
         if (!(configured instanceof ModelClientProvider provider)) {
             return null;
         }
         Map<String, ModelClient> routed = new ConcurrentHashMap<>();
-        return model -> routed.computeIfAbsent(model.strip(), name -> new MeteredModelClient(provider.forRunModel(name),
-            sessionId + ":subagent:" + name, "subagent", List.of(), reports).withRunContext(sessionId, runId));
+        return model -> routed.computeIfAbsent(model.strip(),
+            name -> new MeteredModelClient(provider.forRunModel(name), sessionId + ":subagent:" + name, "subagent",
+                List.of(), reports).withRunContext(sessionId, runId).withNativeToolPolicy(nativePolicy));
     }
 
     /** 返回当前运行时生效的权限模式（优先使用用户在线切换的 PermissionSettings，避免陈旧启动值）。 */
@@ -565,6 +574,8 @@ public final class AgentRunPreparation {
         List<String> inheritedDeferred = resolveModeDeferredTools(input, rawInput, review.active(), browserModeActive,
             teamworkModeActive || swarmModeActive || boostActive, pipelineModeActive);
         tools.enable(inheritedDeferred);
+        var workspaceRules = PermissionRuleStore.cachedRules(resolvedWorkspace);
+        tools.withDeclarationDenials(() -> workspaceRules.get().denyRules());
 
         SkillCatalog catalog = skills.catalogFor(workspace);
         if (!review.active() && (!catalog.list().isEmpty() || (skills.enabled() && skillInstaller != null))) {
@@ -579,10 +590,16 @@ public final class AgentRunPreparation {
 
         Set<String> availableTools =
             new LinkedHashSet<>(review.active() ? tools.names() : sessionTools(tools, planMode, browserModeActive));
-        addNativeToolNames(availableTools, input.nativeCapabilities());
+        // 会话预告的子代理等工具稍后才注册，提示词也应跳过明确拒绝的能力。
+        var denied = tools.declarationFilter().negate();
+        Set<NativeCapability> allowedNative = permittedNativeTools(workspaceRules.get());
+        input.nativeCapabilities().stream().filter(allowedNative::contains).map(NativeCapability::toolName)
+            .forEach(availableTools::add);
+        availableTools.removeIf(denied);
         // 顶层系统提示词只按会话稳定核心能力裁剪，避免中途激活延迟工具或每轮记忆召回改写 systemPrompt 击穿前缀缓存。
-        Set<String> promptTools =
-            review.active() ? availableTools : stablePromptTools(tools, planMode, browserModeActive);
+        Set<String> promptTools = review.active() ? availableTools
+            : new LinkedHashSet<>(stablePromptTools(tools, planMode, browserModeActive));
+        promptTools.removeIf(denied);
         PromptModes modes = new PromptModes(review, planMode, browserModeActive, goalModeActive, teamworkModeActive,
             swarmModeActive, pipelineModeActive ? pipelineMode : null, grillMode.active(), boostActive, sideSession);
         List<ContextComposition.Source> promptSources = systemPromptParts(workspace, promptTools, catalog, modes);
@@ -1212,13 +1229,15 @@ public final class AgentRunPreparation {
         }
     }
 
-    private static void addNativeToolNames(Set<String> names, Set<NativeCapability> capabilities) {
-        if (capabilities.contains(NativeCapability.WEB_SEARCH)) {
-            names.add(ToolNames.WEB_SEARCH);
-        }
-        if (capabilities.contains(NativeCapability.WEB_FETCH)) {
-            names.add(ToolNames.WEB_FETCH);
-        }
+    Supplier<Set<NativeCapability>> nativeToolPolicy(String workspace) {
+        var rules = PermissionRuleStore.cachedRules(toolFactory.resolve(workspace));
+        return () -> permittedNativeTools(rules.get());
+    }
+
+    private static Set<NativeCapability> permittedNativeTools(PermissionRules rules) {
+        var permitted = EnumSet.allOf(NativeCapability.class);
+        permitted.removeIf(capability -> rules.requiresLocalGate(capability.toolName()));
+        return Set.copyOf(permitted);
     }
 
     /** 会话所属项目绑定的其他文件夹；worktree 会话只隔离在自身检出目录内，不连带暴露主目录与共享目录。 */

@@ -11,6 +11,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 import com.pilot.core.browser.BrowserCommand;
 import com.pilot.core.message.ToolCall;
@@ -89,6 +90,12 @@ public final class PermissionRules {
 
     public List<String> askRules() {
         return renderRules(ask);
+    }
+
+    /** 原生联网由服务商直接执行。存在任意参数限制或审批要求时必须改走本地逐调用鉴权。 */
+    public boolean requiresLocalGate(String toolName) {
+        return Stream.concat(deny.stream(), ask.stream())
+            .anyMatch(rule -> "*".equals(rule.tool()) || rule.tool().equalsIgnoreCase(toolName));
     }
 
     static List<String> renderRules(List<Rule> rules) {

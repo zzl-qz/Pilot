@@ -130,7 +130,10 @@ final class ContextBudget {
             dropIfOverBudget(messages, charsLimit, tokensLimit, overhead, boundary);
             return false;
         }
+        // 摘要只替换已观察的前缀。后续本地裁剪仍须避开本次新工具结果和用户纠偏。
+        int pending = messages.size() - boundary;
         boolean reduced = runCompactionRounds(messages, tokensLimit, charsLimit, overhead, boundary, usage, events);
+        boundary = messages.size() - pending;
         if (!reduced && compactFirst) {
             // 摘要压缩没生效：回退本地清理，再让硬裁剪兜底
             pruneAndTruncate(messages, tokensLimit, charsLimit, overhead, boundary);

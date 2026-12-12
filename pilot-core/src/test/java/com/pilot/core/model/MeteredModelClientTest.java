@@ -1,19 +1,91 @@
 package com.pilot.core.model;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import com.pilot.core.message.Message;
+import com.pilot.core.model.diagnostics.ModelRequestScope;
+
+import tools.jackson.databind.ObjectMapper;
 
 class MeteredModelClientTest {
+
+    @Test
+    void nativeWebPolicyRechecksBothProtocolsAndKeepsLocalApprovalsAvailable() {
+        var mapper = new ObjectMapper();
+        var all = Set.of(NativeCapability.WEB_SEARCH, NativeCapability.WEB_FETCH);
+        var policy = new AtomicReference<>(all);
+        var prompt = List.of(Message.user("查找资料"));
+        var local = List.of(new ToolDefinition("web_search", "local search", Map.of("type", "object")),
+            new ToolDefinition("web_fetch", "local fetch", Map.of("type", "object")));
+        try (var http = HttpClient.newHttpClient()) {
+            URI endpoint = URI.create("https://fixture.invalid/v1");
+            var responses = new OpenAiResponsesModelClient(http, mapper, endpoint, "fixture", "fixture",
+                Duration.ofSeconds(1), ModelProfile.generic());
+            var messages = new AnthropicMessagesModelClient(http, mapper, endpoint, "fixture", "fixture",
+                Duration.ofSeconds(1), ModelProfile.generic(), all);
+            ModelClient encoder = (input, tools) -> {
+                var openai = mapper.valueToTree(responses.requestBody(input, tools)).path("tools");
+                var anthropic = mapper.valueToTree(messages.requestBody(input, tools)).path("tools");
+                return new ModelResponse(openai + "\n" + anthropic, List.of());
+            };
+            var client = new MeteredModelClient(encoder, "run", "main", List.of(), ignored -> {
+            }).withNativeToolPolicy(policy::get);
+            policy.set(Set.of());
+            assertFalse(client.chat(prompt, List.of()).content().contains("web_"));
+            var restricted = client.chat(prompt, local).content();
+            assertTrue(restricted.lines().allMatch(s -> s.contains("local search") && s.contains("local fetch")));
+            assertFalse(restricted.contains("web_search_20250305"));
+            assertFalse(restricted.contains("web_fetch_20250910"));
+            policy.set(Set.of(NativeCapability.WEB_FETCH));
+            var partial = client.chat(prompt, local).content();
+            assertTrue(partial.lines().allMatch(s -> s.contains("local search")));
+            assertTrue(partial.contains("web_fetch_20250910"));
+            policy.set(all);
+            var unrestricted = client.chat(prompt, local).content();
+            assertFalse(unrestricted.contains("local search"));
+            assertTrue(unrestricted.contains("web_search_20250305"));
+            assertTrue(unrestricted.contains("web_fetch_20250910"));
+            assertTrue(unrestricted.contains("\"type\":\"web_search\""));
+        }
+    }
+
+    @Test
+    void restrictedChildAndNestedRequestsCannotReopenParentToolsOrLeakToTheNextSession() {
+        var all = Set.of(NativeCapability.WEB_SEARCH, NativeCapability.WEB_FETCH);
+        var observed = new AtomicReference<Set<NativeCapability>>();
+        ModelClient endpoint = (input, tools) -> {
+            observed.set(NativeCapability.permitted(all));
+            return new ModelResponse("ok", List.of());
+        };
+        var child = new MeteredModelClient(endpoint, "child", "subagent", List.of(), ignored -> {
+        });
+        var prompt = List.of(Message.user("查找资料"));
+        var search = List.of(new ToolDefinition("web_search", "local", Map.of("type", "object")));
+        child.chat(prompt, List.of());
+        assertTrue(observed.get().isEmpty());
+        child.chat(prompt, search);
+        assertEquals(Set.of(NativeCapability.WEB_SEARCH), observed.get());
+        var parent = new ModelRequestScope.State("review", "parent", false, "one", "run", "high",
+            NativeCapability.WEB_FETCH.toolName()::equals);
+        ModelRequestScope.within(parent, () -> child.chat(prompt, search));
+        assertTrue(observed.get().isEmpty());
+        assertEquals(all, NativeCapability.permitted(all));
+    }
 
     @Test
     void neverReplaysAfterDeliveringAnyContent() {

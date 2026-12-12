@@ -444,15 +444,15 @@ public final class OpenAiResponsesModelClient implements ModelClient {
         }
         ModelRequestScope.State scope = ModelRequestScope.current();
         boolean toolsDisabled = scope.toolsDisabled();
+        Set<NativeCapability> activeNative = NativeCapability.permitted(capabilities);
         boolean hasDefinitions = definitions != null && !definitions.isEmpty();
         List<Map<String, Object>> requestTools = new ArrayList<>();
         if (hasDefinitions) {
-            definitions.stream()
-                .filter(definition -> !NativeToolNames.isHidden(definition.name(), nativeCapabilities()))
+            definitions.stream().filter(definition -> !NativeToolNames.isHidden(definition.name(), activeNative))
                 .forEach(definition -> requestTools.add(Map.of("type", "function", "name", definition.name(),
                     "description", definition.description(), "parameters", definition.parameters())));
         }
-        if ((!toolsDisabled || hasDefinitions) && capabilities.contains(NativeCapability.WEB_SEARCH)) {
+        if ((!toolsDisabled || hasDefinitions) && activeNative.contains(NativeCapability.WEB_SEARCH)) {
             requestTools.add(Map.of("type", "web_search"));
         }
         Map<String, Object> body = new LinkedHashMap<>();

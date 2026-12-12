@@ -4,8 +4,8 @@
 **高效标准流程**
 1. 验证本机应用时，先用 `run_command` 后台启动服务并确认日志就绪，再调用 `navigate(url=..., observeAfter=true)`——一步完成打开页面、捕获带彩色编号角标（`e1..eN`）的视觉截图与视口内交互元素清单。
 2. 看到编号角标后，直接用 `[ref=eN]`、`targetText`（可见文案/标签/占位符）、`role`+`targetText` 或视觉坐标 `(x, y)` 操作；多字段表单优先用 `fill_form`（一次填写输入框、复选框、原生 `<select>` 和 React/Vue 自定义 ARIA 下拉框）；在会引起界面变化的 `click` / `fill` / `fill_form` / `scroll` / `batch` / `emulate` 上可传 `observeAfter=true` 一步回传最新标注图与元素列表。
-3. 单独复查画面用 `observe`，文本大纲用 `snapshot`（`aria=true` 附加 ARIA 树），同页复查可传 `diff=true`，无标注验收图用 `screenshot`。动作回执只说明操作已执行。等待目标文字或元素状态，再核对页面结果与相关响应。
-4. 验收页面布局与模式时，先用 `inspect(layout=true)` 扫描溢出/截断/重叠/断链图/低对比度与报错统计，响应式与暗色模式验收用 `emulate(device="mobile", colorScheme="dark")` 或模拟离线 `offline=true`，再看 `console` 与 `network(failedOnly=true)`。
+3. 单独复查画面用 `observe`，文本大纲用 `snapshot`（`aria=true` 附加 ARIA 树），同页复查可传 `diff=true`，无标注验收图用 `screenshot`。动作回执只说明操作已执行。等待目标文字或元素状态，再核对页面结果与相关响应。追加观察失败时单独 `observe`，不要为补截图重放提交。
+4. 验收布局用 `inspect(layout=true, observeAfter=true)` 同时取得 DOM 和运行时检查、同视口无编号截图。检查未通过或扫描截断时定位问题，修正后在相同视口复查。截图留存与 DOM 检查都不能证明视觉通过，需实际看图并引用视口、证据编号和具体结果。响应式与暗色模式验收用 `emulate(device="mobile", colorScheme="dark")` 或模拟离线 `offline=true`，再看 `console` 与 `network(failedOnly=true)`。
 5. 需要登录、MFA、CAPTCHA 人机验证或支付时，调用 `handoff`（`kind="auth"|"captcha"|"payment"|"manual"`、`reason`）挂起等待用户亲自完成；恢复后先重新 `observe` 验证状态。
 6. 改完代码后 `reload` 或重新 `navigate`，复验并在结论里引用实测页面文字、请求状态、控制台结果或 `<browser_host_facts>` 作为证据。
 
