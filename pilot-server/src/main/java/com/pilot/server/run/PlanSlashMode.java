@@ -9,26 +9,11 @@ package com.pilot.server.run;
  * 确保直接键入或通过 API 发送 {@code /plan ...} 同样生效。
  */
 public record PlanSlashMode(boolean active, String prompt) {
-
     private static final String PREFIX = "/plan";
 
     /** @param input 用户消息原文；null 安全 */
     public static PlanSlashMode parse(String input) {
-        String text = input == null ? "" : input.strip();
-        if (text.length() < PREFIX.length() || !text.regionMatches(true, 0, PREFIX, 0, PREFIX.length())) {
-            return new PlanSlashMode(false, "");
-        }
-        String rest = text.substring(PREFIX.length());
-        if (rest.isEmpty()) {
-            return new PlanSlashMode(true, "");
-        }
-        char next = rest.charAt(0);
-        if (Character.isWhitespace(next)) {
-            return new PlanSlashMode(true, rest.strip());
-        }
-        if (next == ':' || next == '：') {
-            return new PlanSlashMode(true, rest.substring(1).strip());
-        }
-        return new PlanSlashMode(false, "");
+        String prompt = SlashPrefix.rest(input, PREFIX, true);
+        return prompt == null ? new PlanSlashMode(false, "") : new PlanSlashMode(true, prompt);
     }
 }

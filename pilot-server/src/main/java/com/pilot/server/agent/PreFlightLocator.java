@@ -44,11 +44,9 @@ final class PreFlightLocator {
     private static final int PATH_WALK_LIMIT = 3_000;
     private static final int CONTENT_WALK_LIMIT = 1_500;
     private static final long MAX_SCAN_FILE_BYTES = 512 * 1024L;
-
     private static final int TIER_PATH = 100;
     private static final int TIER_IDENTIFIER = 70;
     private static final int TIER_LITERAL = 50;
-
     private static final Pattern TRIVIAL_INPUT =
         Pattern.compile("^(?:你好|您好|嗨|hi|hello|ok|okay|好的|好|可以|继续|开始|开始吧|谢谢|thanks|thank you|收到|没问题)[！!。.~～\\s]*$",
             Pattern.CASE_INSENSITIVE);
@@ -69,7 +67,6 @@ final class PreFlightLocator {
     private static final Set<String> LINT_OR_GATE_NOISE = Set.of("quality-gate", "high-cyclomatic-complexity",
         "too-many-statements", "long-method", "too-many-parameters", "deep-nesting", "duplicate-code",
         "checkstyle-strict", "spotless-check", "checkstyle-check");
-
     private static final Set<String> STOP_WORDS = Set.of("error", "config", "service", "controller", "manager",
         "helper", "utils", "index", "main", "test", "tests", "readme", "build", "target", "status", "result", "state",
         "value", "default", "false", "true", "null", "string", "object", "number", "boolean", "button", "input",
@@ -167,7 +164,6 @@ final class PreFlightLocator {
         if (anchors.isEmpty()) {
             return Result.empty(elapsedMs(startedNs), 0, false, "no_anchors");
         }
-
         Path root = validator.root();
         Set<String> excluded = normalizeExcluded(excludePaths);
         long softDeadline = startedNs + TimeUnit.MILLISECONDS.toNanos(softBudgetMs);
@@ -176,11 +172,9 @@ final class PreFlightLocator {
         Map<String, Integer> scores = new LinkedHashMap<>();
         Map<String, LinkedHashSet<String>> reasons = new LinkedHashMap<>();
         ScanContext base = new ScanContext(root, validator, excluded, softDeadline, timedOut, scores, reasons);
-
         locatePathAndStemAnchors(base, anchors, startedNs);
         locateContentAnchors(base, anchors, hardDeadline);
         List<Candidate> ranked = rankCandidates(scores, reasons, excluded);
-
         long elapsed = elapsedMs(startedNs);
         if (ranked.isEmpty()) {
             return Result.empty(elapsed, anchors.size(), timedOut[0], timedOut[0] ? "timeout" : "below_threshold");
@@ -653,7 +647,7 @@ final class PreFlightLocator {
                             }
                             int pos = content.indexOf(anchor.text());
                             if (pos >= 0) {
-                                anchorFiles.putIfAbsent(display, lineNumberAt(content, pos));
+                                anchorFiles.putIfAbsent(display, Texts.lineNumberAt(content, pos));
                             }
                         }
                     } catch (IOException ignored) {
@@ -708,16 +702,6 @@ final class PreFlightLocator {
             return "相关候选";
         }
         return items.stream().limit(2).reduce((a, b) -> a + "、" + b).orElse("相关候选");
-    }
-
-    private static int lineNumberAt(String content, int offset) {
-        int line = 1;
-        for (int i = 0; i < offset && i < content.length(); i++) {
-            if (content.charAt(i) == '\n') {
-                line++;
-            }
-        }
-        return line;
     }
 
     private static boolean isSensitivePath(String displayPath) {

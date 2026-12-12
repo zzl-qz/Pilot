@@ -63,7 +63,6 @@ public class DeterministicSelectorEngine {
             + "\\$\\$?[A-Z_][A-Z0-9_]*|\\s+");
     private static final Set<String> SKIPPED_DIRS = Set.of(".git", "node_modules", "target", "build", "dist", ".gradle",
         ".idea", ".vscode", ".pilot", "__pycache__");
-
     private final List<LanguageSymbolExtractor> symbolExtractors =
         List.of(new JavaSymbolExtractor(), new TypeScriptSymbolExtractor(), new PythonSymbolExtractor());
 
@@ -83,7 +82,6 @@ public class DeterministicSelectorEngine {
             () -> new IllegalArgumentException("工作区目录不存在：" + workspace));
         Checks.isNotNull(selector, () -> new IllegalArgumentException("selector 不能为空"));
         Path root = workspace.toAbsolutePath().normalize();
-
         if (SelectorDefinition.KIND_AST_GREP.equals(selector.kind())) {
             SelectionResult external = tryAstGrepCli(root, selector);
             if (external != null) {
@@ -101,7 +99,6 @@ public class DeterministicSelectorEngine {
         List<PathMatcher> includes = compileMatchers(selector.includeGlobs());
         List<PathMatcher> excludes = compileMatchers(selector.excludeGlobs());
         List<Path> files = collectFiles(root, includes, excludes, selector.language());
-
         List<Candidate> candidates = new ArrayList<>();
         boolean truncated = false;
         int scanned = 0;
@@ -230,7 +227,7 @@ public class DeterministicSelectorEngine {
         List<Candidate> out = new ArrayList<>();
         int lastMatchedLine = -1;
         while (matcher.find()) {
-            int matchLine = lineNumberAt(joined, matcher.start());
+            int matchLine = Texts.lineNumberAt(joined, matcher.start());
             if (matchLine == lastMatchedLine) {
                 continue;
             }
@@ -518,16 +515,6 @@ public class DeterministicSelectorEngine {
             }
         }
         return out.toString();
-    }
-
-    private static int lineNumberAt(String text, int offset) {
-        int line = 1;
-        for (int i = 0; i < offset && i < text.length(); i++) {
-            if (text.charAt(i) == '\n') {
-                line++;
-            }
-        }
-        return line;
     }
 
     private static String clip(String snippet) {

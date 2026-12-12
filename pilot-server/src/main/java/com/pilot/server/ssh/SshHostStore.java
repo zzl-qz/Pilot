@@ -3,10 +3,8 @@ package com.pilot.server.ssh;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -16,6 +14,7 @@ import java.util.UUID;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
+import com.pilot.core.util.FileTrees;
 import com.pilot.kit.util.Checks;
 import com.pilot.kit.util.Copies;
 import com.pilot.kit.wire.Jsons;
@@ -34,7 +33,6 @@ public class SshHostStore {
     public static final String STORE_FILENAME = "ssh-hosts.json";
     private static final int SCHEMA_VERSION = 1;
     private static final long MAX_STORE_BYTES = 2L * 1024 * 1024;
-
     private final Path storageFile;
     private final ObjectMapper mapper;
     private final Object lock = new Object();
@@ -150,33 +148,9 @@ public class SshHostStore {
             Checks.isTrue(!Files.isSymbolicLink(parent) && !Files.isSymbolicLink(storageFile),
                 () -> new IOException("禁止向符号链接写入 SSH 主机配置"));
             String json = mapper.writerWithDefaultPrettyPrinter().writeValueAsString(state) + "\n";
-            Path temp = Files.createTempFile(parent, ".ssh-hosts-", ".tmp");
-            try {
-                Files.writeString(temp, json, StandardCharsets.UTF_8);
-                moveAtomically(temp, storageFile);
-            } catch (IOException | RuntimeException error) {
-                deleteTempQuietly(temp);
-                throw error;
-            }
+            FileTrees.writeAtomic(storageFile, json);
         } catch (IOException error) {
             throw new UncheckedIOException("持久化 SSH 主机配置失败：" + error.getMessage(), error);
-        }
-    }
-
-    private static void moveAtomically(Path temp, Path target) throws IOException {
-        try {
-            Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-        } catch (AtomicMoveNotSupportedException error) {
-            log.debug("文件系统不支持原子移动，回退普通替换写入：{}", error.getMessage());
-            Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
-        }
-    }
-
-    private static void deleteTempQuietly(Path temp) {
-        try {
-            Files.deleteIfExists(temp);
-        } catch (IOException error) {
-            log.warn("清理 SSH 主机配置临时文件失败（{}）：{}", temp, error.getMessage());
         }
     }
 

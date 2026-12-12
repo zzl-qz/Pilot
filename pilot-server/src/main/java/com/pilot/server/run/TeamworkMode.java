@@ -10,14 +10,7 @@ public record TeamworkMode(boolean active, String prompt) {
     private static final String PREFIX = "/teamwork";
 
     public static TeamworkMode parse(String input) {
-        String text = input == null ? "" : input.strip();
-        if (text.length() < PREFIX.length() || !text.regionMatches(true, 0, PREFIX, 0, PREFIX.length())) {
-            return new TeamworkMode(false, "");
-        }
-        String rest = text.substring(PREFIX.length());
-        if (!rest.isEmpty() && !Character.isWhitespace(rest.charAt(0))) {
-            return new TeamworkMode(false, "");
-        }
-        return new TeamworkMode(true, rest.strip());
+        String prompt = SlashPrefix.rest(input, PREFIX, false);
+        return prompt == null ? new TeamworkMode(false, "") : new TeamworkMode(true, prompt);
     }
 }

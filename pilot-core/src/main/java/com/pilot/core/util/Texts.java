@@ -22,6 +22,44 @@ public final class Texts {
         return single.length() <= maxChars ? single : single.substring(0, maxChars) + "\u2026";
     }
 
+    /** 忽略大小写查找。调用方传入的 needle 已经是小写。 */
+    public static boolean containsIgnoreCase(String text, String lowerNeedle) {
+        if (text == null || lowerNeedle == null) {
+            return false;
+        }
+        int len = lowerNeedle.length();
+        if (len == 0) {
+            return true;
+        }
+        int max = text.length() - len;
+        if (max < 0) {
+            return false;
+        }
+        char first = lowerNeedle.charAt(0);
+        char firstUpper = Character.toUpperCase(first);
+        for (int i = 0; i <= max; i++) {
+            char c = text.charAt(i);
+            if ((c == first || c == firstUpper) && text.regionMatches(true, i, lowerNeedle, 0, len)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 1 起始行号：offset 之前有多少个换行。 */
+    public static int lineNumberAt(String text, int offset) {
+        if (text == null || offset <= 0) {
+            return 1;
+        }
+        int line = 1;
+        for (int i = 0; i < offset && i < text.length(); i++) {
+            if (text.charAt(i) == '\n') {
+                line++;
+            }
+        }
+        return line;
+    }
+
     /** Treats a leading NUL byte as binary content; this is only a coarse probe. */
     public static boolean isBinary(byte[] bytes) {
         int limit = Math.min(bytes.length, BINARY_SAMPLE_BYTES);

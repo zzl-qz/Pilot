@@ -47,19 +47,16 @@ public final class FileOutline {
     static final long MAX_SCAN_FILE_BYTES = 512 * 1024;
     private static final int MAX_SIGNATURE_CHARS = 120;
     private static final Pattern VALID_SYMBOL_NAME = Pattern.compile("^[A-Za-z_$][A-Za-z0-9_$]{1,127}$");
-
     private static final Set<String> CONTROL_KEYWORDS = Set.of("if", "else", "for", "while", "switch", "case", "catch",
         "try", "finally", "synchronized", "return", "throw", "new", "super", "this", "assert", "yield", "do", "await",
         "typeof", "delete", "void", "constructor", "import", "export", "from", "package");
     static final Set<String> CODE_EXTENSIONS = Set.of("java", "kt", "kts", "ts", "tsx", "js", "jsx", "mjs", "cjs", "py",
         "go", "rs", "c", "h", "cc", "cpp", "cxx", "hpp", "hh", "cs", "rb", "php", "swift", "scala", "md", "markdown");
-
     private static final Pattern INLINE_ANNOTATION = Pattern.compile("^@[A-Za-z_][\\w$.]*(?:\\([^)]*\\))?\\s+");
     private static final Pattern C_FAMILY_TYPE = Pattern.compile(
         "^\\s*(?:(?:public|protected|private|internal|static|sealed|abstract|partial|readonly|ref|unsafe|extern|typedef|template\\s*<[^>]*>)\\s+)*(class|struct|interface|enum|record|namespace|union)\\s+([A-Za-z_][\\w:]*)");
     private static final Pattern C_FAMILY_FUNC = Pattern.compile(
         "^\\s*(?:(?:public|protected|private|internal|static|virtual|override|abstract|sealed|async|inline|constexpr|extern|friend|explicit|unsafe|const|unsigned|signed|struct|typename)\\s+)*(?:[A-Za-z_~][\\w:<>*&\\[\\],\\s]*?\\s+)([A-Za-z_~][\\w:~]*)\\s*\\(([^;{}]*?)\\)\\s*(?:const\\s*)?(?:noexcept\\s*)?(?:override\\s*)?(?:final\\s*)?(?:where\\s+[^{]+)?\\{");
-
     private static final Pattern JAVA_TYPE = Pattern.compile(
         "^\\s*(?:(?:public|protected|private|static|final|abstract|sealed|non-sealed|strictfp)\\s+)*(@?interface|class|record|enum)\\s+([A-Za-z_][\\w$]*)");
     private static final Pattern JAVA_METHOD = Pattern.compile(
@@ -84,7 +81,6 @@ public final class FileOutline {
     private static final Pattern MD_HEADING = Pattern.compile("^(#{1,3})\\s+(.+?)\\s*#*$");
     private static final Pattern GENERIC_DECL = Pattern.compile(
         "^\\s*(?:public\\s+|private\\s+|protected\\s+|export\\s+)?(class|interface|enum|struct|trait|func|function|def|fn|type)\\s+([A-Za-z_][\\w$]*)");
-
     private final PathValidator paths;
 
     public FileOutline(PathValidator paths) {
@@ -151,7 +147,6 @@ public final class FileOutline {
         String needle = query.strip();
         String needleLower = needle.toLowerCase(Locale.ROOT);
         String normalizedKind = normalizeKindFilter(kindFilter);
-
         List<Path> rootsToScan = new ArrayList<>();
         String rootError = resolveScanRoots(scopePath, rootsToScan);
         if (rootError != null) {
@@ -163,15 +158,12 @@ public final class FileOutline {
         } catch (IllegalArgumentException e) {
             return "ERROR: 无效的 glob 表达式: " + glob;
         }
-
         List<SearchHit> hits = new ArrayList<>();
         AtomicInteger scannedFiles = new AtomicInteger();
         AtomicBoolean capped = new AtomicBoolean();
         long deadline = System.nanoTime() + SEARCH_TIME_BUDGET_NANOS;
-
         walkFiles(rootsToScan, scannedFiles, capped, deadline,
             file -> scanSingleFile(file, needle, needleLower, normalizedKind, globFilter, hits, scannedFiles));
-
         if (hits.isEmpty()) {
             return "未找到匹配符号「" + needle + "」（已扫描 " + scannedFiles.get() + " 个文件"
                 + (capped.get() ? "，已达扫描上限，建议指定 path 或 glob 缩小范围" : "") + "）。";
@@ -210,7 +202,6 @@ public final class FileOutline {
         if (!VALID_SYMBOL_NAME.matcher(symbol).matches()) {
             return "ERROR: 非法符号名「" + symbol + "」：请传入不含空格或标点的合法标识符（如 OrderService、createOrder）";
         }
-
         List<Path> rootsToScan = new ArrayList<>();
         String rootError = resolveScanRoots(scopePath, rootsToScan);
         if (rootError != null) {
@@ -222,17 +213,14 @@ public final class FileOutline {
         } catch (IllegalArgumentException e) {
             return "ERROR: 无效的 glob 表达式: " + glob;
         }
-
         Pattern wordPattern = Pattern.compile("(?<![A-Za-z0-9_$])" + Pattern.quote(symbol) + "(?![A-Za-z0-9_$])");
         List<DefinitionHit> definitions = new ArrayList<>();
         List<FileReferences> refFiles = new ArrayList<>();
         AtomicInteger scannedFiles = new AtomicInteger();
         AtomicBoolean capped = new AtomicBoolean();
         long deadline = System.nanoTime() + SEARCH_TIME_BUDGET_NANOS;
-
         walkFiles(rootsToScan, scannedFiles, capped, deadline,
             file -> scanReferencesInFile(file, symbol, wordPattern, globFilter, definitions, refFiles, scannedFiles));
-
         return formatReferences(symbol, definitions, refFiles, scannedFiles.get(), capped.get());
     }
 
@@ -330,7 +318,7 @@ public final class FileOutline {
         scannedFiles.incrementAndGet();
         String content = readUtf8TextFile(file);
         // 大小写不敏感快速预过滤：文件内容完全不含查询子串时跳过正则提取
-        if (content == null || !containsIgnoreCase(content, needleLower)) {
+        if (content == null || !Texts.containsIgnoreCase(content, needleLower)) {
             return;
         }
         String[] lines = content.split("\\R", -1);
@@ -484,26 +472,22 @@ public final class FileOutline {
         definitions.sort(Comparator.comparing(DefinitionHit::path).thenComparingInt(DefinitionHit::line));
         refFiles.sort(Comparator.comparingInt((FileReferences f) -> f.lines().size()).reversed()
             .thenComparing(FileReferences::path));
-
         int totalDefs = definitions.size();
         int totalRefs = 0;
         for (FileReferences fileRef : refFiles) {
             totalRefs += fileRef.lines().size();
         }
         int refFileCount = refFiles.size();
-
         StringBuilder out = new StringBuilder();
         out.append("符号 ").append(symbol).append(" 影响面：发现 ").append(totalDefs).append(" 处定义，").append(totalRefs)
             .append(" 处引用（跨 ").append(refFileCount).append(" 个文件），已扫描 ").append(scannedFiles).append(" 个文件");
         if (capped) {
             out.append("，已达扫描上限");
         }
-
         if (totalDefs == 0 && totalRefs == 0) {
             out.append(capped ? "，建议指定 path 或 glob 缩小范围。" : "。");
             return out.toString();
         }
-
         out.append("\n\n定义（").append(totalDefs).append(" 处）：");
         if (definitions.isEmpty()) {
             out.append("\n（未在扫描范围内提取到同名类型或函数定义）");
@@ -519,13 +503,11 @@ public final class FileOutline {
                     .append(" 处已省略）");
             }
         }
-
         out.append("\n\n引用分布（").append(totalRefs).append(" 处，跨 ").append(refFileCount).append(" 个文件）：");
         if (refFiles.isEmpty()) {
             out.append("\n（未在扫描范围内发现其他引用）");
             return out.toString();
         }
-
         int shownLines = 0;
         int omittedFiles = 0;
         int omittedLinesFromSkippedFiles = 0;
@@ -553,23 +535,6 @@ public final class FileOutline {
                 .append(" 个文件共 ").append(omittedLinesFromSkippedFiles).append(" 处引用已省略（可传 path 或 glob 缩小范围）");
         }
         return out.toString();
-    }
-
-    private static boolean containsIgnoreCase(String text, String lowerNeedle) {
-        int len = lowerNeedle.length();
-        int max = text.length() - len;
-        if (max < 0) {
-            return false;
-        }
-        char first = lowerNeedle.charAt(0);
-        char firstUpper = Character.toUpperCase(first);
-        for (int i = 0; i <= max; i++) {
-            char c = text.charAt(i);
-            if ((c == first || c == firstUpper) && text.regionMatches(true, i, lowerNeedle, 0, len)) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private static int scoreMatch(Symbol symbol, String needle, String needleLower) {

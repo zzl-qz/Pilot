@@ -8,6 +8,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Collectors;
 
+import com.pilot.core.util.Texts;
 import com.pilot.kit.util.Checks;
 
 /**
@@ -214,7 +215,7 @@ final class ExactEditBatch {
             List<Integer> zeroBasedStarts = new ArrayList<>();
             int pos = start;
             while (pos >= 0 && oneBasedLines.size() < 8) {
-                int lineNo = lineNumberAt(normalized, pos);
+                int lineNo = Texts.lineNumberAt(normalized, pos);
                 oneBasedLines.add(lineNo);
                 zeroBasedStarts.add(lineNo - 1);
                 pos = normalized.indexOf(search, pos + Math.max(1, search.length()));
@@ -239,7 +240,6 @@ final class ExactEditBatch {
         if (windowSize > spans.size()) {
             return null;
         }
-
         // 档位 2：逐行忽略行尾空白
         List<Integer> trailingMatches = new ArrayList<>();
         for (int i = 0; i <= spans.size() - windowSize; i++) {
@@ -265,7 +265,6 @@ final class ExactEditBatch {
             int endOffset = last.end() + (endsWithNewline ? 1 : 0);
             return new Match(startOffset, endOffset, replacement, true);
         }
-
         // 档位 3：整体缩进偏移（至少包含一行非空内容，相对缩进必须完全一致）
         String searchBaseIndent = commonMinIndent(needleLines);
         if (searchBaseIndent == null) {
@@ -530,21 +529,18 @@ final class ExactEditBatch {
         if (totalWeight <= 0) {
             return "";
         }
-
         int lineCount = sourceLines.size();
         int windowSpan = Math.max(4, Math.min(24, searchLines.size() + 4));
         int[] candidateStarts = selectCandidateStarts(sourceLines, anchors, windowSpan);
         if (candidateStarts.length == 0) {
             return "";
         }
-
         String[] strippedCache = new String[lineCount];
         String[] lowerCache = new String[lineCount];
         long[][] trigramCache = new long[lineCount][];
         int bestLine = -1;
         double bestRawScore = 0.0;
         double bestEffectiveScore = 0.0;
-
         for (int start : candidateStarts) {
             int end = Math.min(lineCount, start + windowSpan);
             double weightedSum = 0.0;
@@ -587,18 +583,15 @@ final class ExactEditBatch {
                 bestLine = start;
             }
         }
-
         if (bestLine < 0 || bestRawScore < MIN_EXCERPT_SIMILARITY) {
             return "";
         }
-
         int matchSpan = Math.max(1, Math.min(18, searchLines.size()));
         int from = Math.max(0, bestLine - EXCERPT_CONTEXT_BEFORE);
         int to = Math.min(lineCount, bestLine + matchSpan + EXCERPT_CONTEXT_AFTER);
         if (to - from > MAX_EXCERPT_LINES) {
             to = Math.min(lineCount, from + MAX_EXCERPT_LINES);
         }
-
         StringBuilder out = new StringBuilder();
         for (int i = from; i < to; i++) {
             if (!out.isEmpty()) {
@@ -656,7 +649,7 @@ final class ExactEditBatch {
             }
             int matched = 0;
             for (String token : tokens) {
-                if (containsIgnoreCase(raw, token)) {
+                if (Texts.containsIgnoreCase(raw, token)) {
                     matched++;
                 }
             }
@@ -739,23 +732,6 @@ final class ExactEditBatch {
         return Character.isLetterOrDigit(c) || c == '_';
     }
 
-    private static boolean containsIgnoreCase(String text, String lowerNeedle) {
-        int len = lowerNeedle.length();
-        int max = text.length() - len;
-        if (max < 0) {
-            return false;
-        }
-        char first = lowerNeedle.charAt(0);
-        char firstUpper = Character.toUpperCase(first);
-        for (int i = 0; i <= max; i++) {
-            char c = text.charAt(i);
-            if ((c == first || c == firstUpper) && text.regionMatches(true, i, lowerNeedle, 0, len)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     private static String strippedAt(List<String> sourceLines, String[] cache, int index) {
         String cached = cache[index];
         if (cached == null) {
@@ -797,8 +773,8 @@ final class ExactEditBatch {
         }
         double containsScore = 0.0;
         if (minLen >= 4) {
-            boolean contained = candLen > needleLen ? containsIgnoreCase(candidate, anchor.lowerText())
-                : (candLen < needleLen && containsIgnoreCase(needle, lowerAt(candidate, lowerCache, lineIndex)));
+            boolean contained = candLen > needleLen ? Texts.containsIgnoreCase(candidate, anchor.lowerText())
+                : (candLen < needleLen && Texts.containsIgnoreCase(needle, lowerAt(candidate, lowerCache, lineIndex)));
             if (contained) {
                 containsScore = 0.25 + 0.70 * ((double)minLen / maxLen);
             }
@@ -897,16 +873,6 @@ final class ExactEditBatch {
 
     static String formatZeroBasedLines(List<Integer> zeroBasedLines) {
         return zeroBasedLines.stream().map(i -> String.valueOf(i + 1)).collect(Collectors.joining("、"));
-    }
-
-    private static int lineNumberAt(String text, int offset) {
-        int line = 1;
-        for (int i = 0; i < offset && i < text.length(); i++) {
-            if (text.charAt(i) == '\n') {
-                line++;
-            }
-        }
-        return line;
     }
 
     private static int commonPrefix(String left, String right) {

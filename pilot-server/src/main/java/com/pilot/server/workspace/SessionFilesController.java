@@ -3,10 +3,8 @@ package com.pilot.server.workspace;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayDeque;
@@ -37,6 +35,7 @@ import org.springframework.web.server.ResponseStatusException;
 import com.pilot.core.session.SessionService;
 import com.pilot.core.session.model.Session;
 import com.pilot.core.util.FileNames;
+import com.pilot.core.util.FileTrees;
 import com.pilot.core.util.Texts;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.core.workspace.WorkspaceViolationException;
@@ -68,7 +67,6 @@ public class SessionFilesController {
     private static final int MAX_FLAT_ENTRIES = 5_000;
     private static final int MAX_FLAT_LIMIT = 20_000;
     private static final int MAX_FLAT_DEPTH = 12;
-
     private final SessionService sessions;
     private final WorkspaceService workspaceService;
 
@@ -86,7 +84,6 @@ public class SessionFilesController {
         Path directory = path == null || path.isBlank() ? root : paths.resolve(path);
         Checks.isTrue(Files.isDirectory(directory),
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "不是目录: " + path));
-
         List<Entry> entries = new ArrayList<>();
         boolean truncated = false;
         try (Stream<Path> stream = Files.list(directory)) {
@@ -106,7 +103,6 @@ public class SessionFilesController {
         } catch (IOException e) {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "无法读取目录: " + path, e);
         }
-
         String parent = directory.equals(root) ? null : relative(root, directory.getParent());
         return new TreeResponse(relative(root, directory), parent, entries, truncated);
     }
@@ -253,7 +249,7 @@ public class SessionFilesController {
                     throw new ResponseStatusException(HttpStatus.CONFLICT, "文件已被外部修改，请重新读取后再保存");
                 }
             }
-            writeAtomically(file, nextBytes);
+            FileTrees.writeAtomic(file, nextBytes);
             return new SaveFileResponse(rel, nextBytes.length, sha256Hex(nextBytes));
         } catch (ResponseStatusException e) {
             throw e;
@@ -270,26 +266,6 @@ public class SessionFilesController {
             }
         }
         return false;
-    }
-
-    private static void writeAtomically(Path file, byte[] bytes) throws IOException {
-        Path parent = file.getParent();
-        if (parent == null) {
-            Files.write(file, bytes);
-            return;
-        }
-        Path tmp = Files.createTempFile(parent, ".pilot-edit-", ".tmp");
-        try {
-            Files.write(tmp, bytes);
-            try {
-                Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            } catch (AtomicMoveNotSupportedException e) {
-                Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
-            }
-        } catch (IOException e) {
-            Files.deleteIfExists(tmp);
-            throw e;
-        }
     }
 
     private static String sha256Hex(byte[] bytes) {

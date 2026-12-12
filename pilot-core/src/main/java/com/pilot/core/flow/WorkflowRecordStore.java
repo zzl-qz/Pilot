@@ -4,7 +4,6 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -16,6 +15,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.pilot.core.plan.PlanItem;
+import com.pilot.core.util.FileTrees;
 import com.pilot.kit.wire.Jsons;
 
 /**
@@ -207,17 +207,7 @@ public final class WorkflowRecordStore {
 
     private static void writeUtf8(Path target, String content) {
         try {
-            Path parent = target.getParent();
-            if (parent != null) {
-                Files.createDirectories(parent);
-            }
-            Path tmp = target.resolveSibling(target.getFileName() + ".tmp");
-            Files.writeString(tmp, content, StandardCharsets.UTF_8);
-            try {
-                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            } catch (IOException atomicUnsupported) {
-                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
-            }
+            FileTrees.writeAtomic(target, content);
         } catch (IOException e) {
             LOG.warn("写入工作流追溯文件失败 ({}): {}", target, e.getMessage());
         }

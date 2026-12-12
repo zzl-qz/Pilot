@@ -11,14 +11,7 @@ public record SwarmMode(boolean active, String prompt) {
     private static final String PREFIX = "/swarm";
 
     public static SwarmMode parse(String input) {
-        String text = input == null ? "" : input.strip();
-        if (text.length() < PREFIX.length() || !text.regionMatches(true, 0, PREFIX, 0, PREFIX.length())) {
-            return new SwarmMode(false, "");
-        }
-        String rest = text.substring(PREFIX.length());
-        if (!rest.isEmpty() && !Character.isWhitespace(rest.charAt(0))) {
-            return new SwarmMode(false, "");
-        }
-        return new SwarmMode(true, rest.strip());
+        String prompt = SlashPrefix.rest(input, PREFIX, false);
+        return prompt == null ? new SwarmMode(false, "") : new SwarmMode(true, prompt);
     }
 }

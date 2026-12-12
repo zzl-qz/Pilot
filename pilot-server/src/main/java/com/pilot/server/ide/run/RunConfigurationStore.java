@@ -3,10 +3,8 @@ package com.pilot.server.ide.run;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -18,6 +16,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import com.pilot.core.util.FileTrees;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.core.workspace.WorkspaceViolationException;
 import com.pilot.kit.util.Checks;
@@ -37,7 +36,6 @@ public class RunConfigurationStore {
     static final String STORE_RELATIVE_PATH = ".pilot/run-configs.json";
     private static final int SCHEMA_VERSION = 1;
     private static final long MAX_STORE_BYTES = 2L * 1024 * 1024;
-
     private final ObjectMapper mapper;
     private final Map<Path, Object> workspaceLocks = new ConcurrentHashMap<>();
 
@@ -213,33 +211,9 @@ public class RunConfigurationStore {
                 throw new WorkspaceViolationException("禁止向符号链接写入运行配置");
             }
             String json = mapper.writerWithDefaultPrettyPrinter().writeValueAsString(state) + "\n";
-            Path temp = Files.createTempFile(parent, ".run-configs-", ".tmp");
-            try {
-                Files.writeString(temp, json, StandardCharsets.UTF_8);
-                moveAtomically(temp, file);
-            } catch (IOException | RuntimeException error) {
-                deleteTempQuietly(temp);
-                throw error;
-            }
+            FileTrees.writeAtomic(file, json);
         } catch (IOException error) {
             throw new UncheckedIOException("持久化运行配置失败：" + error.getMessage(), error);
-        }
-    }
-
-    private static void moveAtomically(Path temp, Path target) throws IOException {
-        try {
-            Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-        } catch (AtomicMoveNotSupportedException error) {
-            log.debug("文件系统不支持原子移动，回退普通替换写入：{}", error.getMessage());
-            Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
-        }
-    }
-
-    private static void deleteTempQuietly(Path temp) {
-        try {
-            Files.deleteIfExists(temp);
-        } catch (IOException error) {
-            log.warn("清理运行配置临时文件失败（{}）：{}", temp, error.getMessage());
         }
     }
 
