@@ -928,12 +928,13 @@ async function main() {
     const display = (value, digits = 1) => value == null ? '未知' : value.toFixed(digits);
     const percent = value => value == null ? '未知' : `${(value * 100).toFixed(1)}%`;
     console.log('\n结果：');
+    const fraction = (count, total) => total ? (percent(count / total) + ' (' + count + '/' + total + ')') : '未知';
     for (const group of summary.groups) {
       const attribution = Object.entries(group.failureAttribution?.byCategory ?? {}).map(([k, v]) => `${k}=${v}`).join(', ') || '无';
       console.log(`  ${group.key}  ${group.uniqueTasks} 个任务 / ${group.tasks} 次运行  ` +
-        `端到端成功 ${percent(group.successRate)}  外部验收 ${percent(group.acceptancePassRate)}  ` +
-        `收尾假阴性 ${percent(group.closingFalseNegativeRate)}（状态准确 ${percent(group.closingStatusAccuracy)}）  ` +
-        `正常收尾但外部验收失败率 ${percent(group.falseCompletionRate)}  ` +
+        `端到端成功 ${fraction(group.successfulRuns, group.tasks)}  外部验收 ${fraction(group.acceptancePassCount, group.acceptanceObservedRuns)}  未核验 ${group.acceptanceUnobservedRuns}/${group.tasks}  ` +
+        `收尾假阴性 ${fraction(group.closingFalseNegativeCount, group.passedWithStatusRuns)}（状态准确 ${percent(group.closingStatusAccuracy)}）  ` +
+        `正常收尾但外部验收失败率 ${fraction(group.falseCompletionCount, group.checkedCompletions)}  ` +
         `缓存命中 ${percent(group.cacheHitRate)}  I/O比 ${display(group.inputOutputTokenRatio, 1)}  ` +
         `p50/p95 ${display(group.p50DurationSeconds)}/${display(group.p95DurationSeconds)}s  ` +
         `每成功任务成本 ${display(group.costPerSuccessfulTaskUsd, 4)}  失败归因 ${attribution}`);

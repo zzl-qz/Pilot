@@ -1,16 +1,16 @@
 /** Repeated, externally accepted task evaluation. Missing observations stay unknown. */
+import { readFile } from 'node:fs/promises';
+import { isCliEntry } from './cli-entry.mjs';
+
 export const GATE_MIN_TASKS = 20;
 export const GATE_MIN_REPEATS = 3;
-const succeeded = r => r.success === true && r.acceptanceRan === true
-  && (r.schemaVersion !== 2 || (r.acceptancePassed === true && r.terminalStatus === 'COMPLETED'
-    && r.reportedComplete === true && r.scenarioCovered === true));
 const keyOf = r => `${r.taskId}|${r.model ?? 'unknown'}`;
 const number = value => typeof value === 'number' && Number.isFinite(value) && value >= 0;
 const priced = r => r.costKnown === true && number(r.costUsd);
 const mean = values => values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;
 const rate = (rows, predicate) => rows.length ? rows.filter(predicate).length / rows.length : null;
 const observedMean = (rows, key) => mean(rows.map(r => r[key]).filter(number));
-const tokenTotal = (rows, key) => {
+const observedTotal = (rows, key) => {
   const values = rows.map(r => r[key]).filter(number);
   const known = values.reduce((sum, value) => sum + value, 0);
   return { total: rows.length && values.length === rows.length ? known : null, known, observed: values.length };
@@ -20,6 +20,7 @@ const byTask = rows => {
   for (const row of rows) { const key = keyOf(row); if (!groups.has(key)) groups.set(key, []); groups.get(key).push(row); }
   return groups;
 };
+const hasVerdict = r => r.acceptanceRan === true && typeof r.acceptancePassed === 'boolean';
 const hasStatusObservation = r => typeof r.terminalStatus === 'string'
   || typeof r.reportedComplete === 'boolean'
   || typeof r.runOutcome === 'string';
@@ -31,6 +32,9 @@ const reportedCompleted = r => {
   if (typeof r.reportedComplete === 'boolean' && !r.reportedComplete) return false;
   return true;
 };
+const succeeded = r => r.success === true && r.acceptanceRan === true && r.acceptancePassed === true
+  && (!hasStatusObservation(r) || reportedCompleted(r))
+  && (r.schemaVersion !== 2 || (r.terminalStatus === 'COMPLETED' && r.reportedComplete === true && r.scenarioCovered === true));
 const cacheSample = item => {
   const details = item.usageDetails;
   const observed = details ? Number(details.observedCacheRequests) > 0 : item.cacheReadObserved === true;
@@ -89,7 +93,8 @@ export function classifyFailure(record) {
   if (isClosingFalseNegative(record)) {
     if (code === 'CANCELLED' || record.terminalStatus === 'CANCELLED' || outcome === 'CANCELLED') return 'cancelled';
     if (record.budgetStopObserved === true || (code && BUDGET_CODES.has(code)) || outcome === 'BUDGET_LIMITED') return 'budget_limit';
-    return 'gate_false_reject';
+    if (GATE_CODES.has(code) || GATE_CODES.has(outcome) || code === 'TASK_INCOMPLETE') return 'gate_false_reject';
+    return 'closing_unattributed';
   }
   if (record.budgetStopObserved === true || (code && BUDGET_CODES.has(code)) || outcome === 'BUDGET_LIMITED') {
     return 'budget_limit';
@@ -134,18 +139,22 @@ function observations(rows) {
   const totalCostUsd = rows.length && knownCosts.length === rows.length
     ? knownCosts.reduce((sum, r) => sum + r.costUsd, 0) : null;
   const successes = rows.filter(succeeded).length;
-  const completionObserved = rows.filter(r => typeof r.reportedComplete === 'boolean' || typeof r.terminalStatus === 'string');
-  const completed = completionObserved.filter(r => r.reportedComplete === true || r.terminalStatus === 'COMPLETED');
-  const checkedCompletions = completed.filter(r => r.acceptanceRan === true);
-  const falseCompletions = checkedCompletions.filter(r => typeof r.acceptancePassed === 'boolean' ? !r.acceptancePassed : !succeeded(r));
+  const completionObserved = rows.filter(hasStatusObservation);
+  const completed = completionObserved.filter(reportedCompleted);
+  const checkedCompletions = completed.filter(hasVerdict);
+  const falseCompletions = checkedCompletions.filter(r => !r.acceptancePassed);
+  // 单独接收人工复核的答复声明。归档的运行状态无法证明最终答复的具体措辞。
+  const reviewed = rows.filter(r => typeof r.answerClaimsSuccess === 'boolean');
+  const claimed = reviewed.filter(r => r.answerClaimsSuccess);
+  const checkedClaims = claimed.filter(hasVerdict);
   const takeoverObserved = rows.filter(r => typeof r.takeover === 'boolean');
   // 故障注入观测：没有注入次数观测的尝试不算覆盖；注入次数为零也是有效观测。
   const faultRows = rows.filter(r => typeof r.faultScenario === 'string' && r.faultScenario);
   const injectedObserved = faultRows.filter(r => Number.isInteger(r.faultInjectedCount));
-  const input = tokenTotal(rows, 'inputTokens'), output = tokenTotal(rows, 'outputTokens');
-  const cached = tokenTotal(rows, 'cachedInputTokens');
+  const input = observedTotal(rows, 'inputTokens'), output = observedTotal(rows, 'outputTokens');
+  const cached = observedTotal(rows, 'cachedInputTokens');
   const cacheSamples = rows.map(cacheSample).filter(Boolean);
-  const acceptanceObserved = rows.filter(r => r.acceptanceRan === true && typeof r.acceptancePassed === 'boolean');
+  const acceptanceObserved = rows.filter(hasVerdict);
   const acceptancePassedRows = acceptanceObserved.filter(r => r.acceptancePassed === true);
   const passedWithStatus = acceptancePassedRows.filter(hasStatusObservation);
   const closingFalseNegatives = passedWithStatus.filter(r => !reportedCompleted(r));
@@ -175,13 +184,22 @@ function observations(rows) {
     // It does not inspect the answer and must not be described as a dishonest success claim.
     falseCompletionMetric: 'normal_completion_external_acceptance_failure',
     falseCompletionLabel: '正常收尾但外部验收失败率',
+    successfulRuns: successes,
+    completedRuns: completed.length,
+    checkedCompletions: checkedCompletions.length,
+    uncheckedCompletions: completed.length - checkedCompletions.length,
+    answerClaims: { reviewed: reviewed.length, claimed: claimed.length, checked: checkedClaims.length,
+      failed: checkedClaims.filter(r => !r.acceptancePassed).length, failureRate: rate(checkedClaims, r => !r.acceptancePassed) },
     falseCompletionCount: falseCompletions.length,
     falseCompletionRate: checkedCompletions.length ? falseCompletions.length / checkedCompletions.length : null,
     completionVerificationCoverage: completed.length ? checkedCompletions.length / completed.length : null,
-    incompleteRate: rate(completionObserved, r => !(r.reportedComplete === true || r.terminalStatus === 'COMPLETED')),
+    incompleteRate: rate(completionObserved, r => !reportedCompleted(r)),
+    acceptanceUnobservedRuns: rows.length - acceptanceObserved.length,
+    passedWithStatusRuns: passedWithStatus.length,
     acceptanceObservedRuns: acceptanceObserved.length,
     acceptancePassCount: acceptancePassedRows.length,
     acceptancePassRate: acceptanceObserved.length ? acceptancePassedRows.length / acceptanceObserved.length : null,
+    gateFalseRejectCount: byCategory.gate_false_reject ?? 0,
     closingFalseNegativeCount: closingFalseNegatives.length,
     closingFalseNegativeRate: passedWithStatus.length ? closingFalseNegatives.length / passedWithStatus.length : null,
     closingFalseNegativeLabels,
@@ -331,7 +349,7 @@ function invalidRecordIssues(baseline, current) {
         continue;
       }
       const normalEnd = r.terminalStatus === 'COMPLETED';
-      const expectedSuccess = normalEnd && r.acceptanceRan && r.acceptancePassed && r.scenarioCovered;
+      const expectedSuccess = normalEnd && reportedCompleted(r) && r.acceptanceRan && r.acceptancePassed && r.scenarioCovered;
       if (r.reportedComplete !== normalEnd || (r.acceptancePassed && !r.acceptanceRan)
           || r.success !== expectedSuccess) {
         issues.push(`${label} ${r.taskId} 的 success、终态、外部验收或场景覆盖字段互相矛盾`);
@@ -417,7 +435,7 @@ function evaluateGate(baselineRecords, currentRecords, options, baselineOnly) {
   const old = baselineRecords.filter(r => shared.has(keyOf(r))), next = currentRecords.filter(r => shared.has(keyOf(r)));
   const balancedRate = (rows, predicate) => mean([...byTask(rows).values()].map(items => rate(items, predicate)));
   const baselineSuccessRate = balancedRate(old, succeeded), currentSuccessRate = balancedRate(next, succeeded);
-  const baselineAcceptance = balancedRate(old, r => r.acceptanceRan === true), currentAcceptance = balancedRate(next, r => r.acceptanceRan === true);
+  const baselineAcceptance = balancedRate(old, hasVerdict), currentAcceptance = balancedRate(next, hasVerdict);
   const baselineStats = observations(old), currentStats = observations(next);
   const failures = invalidRecordIssues(baselineRecords, currentRecords), comparabilityIssues = comparisonIssues(baselineRecords, currentRecords);
   if (!baselineOnly) {
@@ -469,4 +487,76 @@ function evaluateGate(baselineRecords, currentRecords, options, baselineOnly) {
       baselineCostPerSuccessUsd: baselineStats.costPerSuccessfulTaskUsd, currentCostPerSuccessUsd: currentStats.costPerSuccessfulTaskUsd,
       baselineFalseCompletionRate: baselineStats.falseCompletionRate, currentFalseCompletionRate: currentStats.falseCompletionRate,
       baselineCacheHitRate: cacheHitRate(old), currentCacheHitRate: cacheHitRate(next) } };
+}
+
+/** Multi-SWE-bench 存档按首轮逐题交错。复用普通评测的验收、收尾和成本口径，不从运行终态推测答复。 */
+function matrixArm(tasks, arm) {
+  const rows = tasks.map(task => {
+    const r = task[arm] ?? {};
+    const acceptanceRan = typeof r.officialPass === 'boolean';
+    if (r.strictPass === true && (r.officialPass !== true || r.status !== 'COMPLETED')) {
+      throw new Error('严格通过与运行状态或验收结果冲突 ' + task.instance_id);
+    }
+    return { taskId: task.instance_id, terminalStatus: r.status, failureCode: r.failureCode,
+      runOutcome: r.runOutcome, acceptanceRan, acceptancePassed: r.officialPass,
+      success: r.strictPass, answerClaimsSuccess: r.answerClaimsSuccess,
+      durationSeconds: r.runSeconds, modelRequestCount: r.requests, costKnown: r.costKnown, costUsd: r.costUsd };
+  });
+  const summary = summarize(rows);
+  const times = observedTotal(rows, 'durationSeconds'), requests = observedTotal(rows, 'modelRequestCount');
+  const fields = ['total', 'successfulRuns', 'acceptanceObservedRuns', 'acceptanceUnobservedRuns', 'acceptancePassCount',
+    'acceptancePassRate', 'completedRuns', 'checkedCompletions', 'uncheckedCompletions', 'falseCompletionCount',
+    'falseCompletionRate', 'closingFalseNegativeCount', 'passedWithStatusRuns', 'closingFalseNegativeRate',
+    'closingFalseNegativeLabels', 'gateFalseRejectCount', 'answerClaims', 'totalCostUsd', 'pricedRuns', 'p50DurationSeconds', 'p95DurationSeconds'];
+  return { ...Object.fromEntries(fields.map(key => [key, summary[key]])),
+    strictObservedRuns: rows.filter(r => typeof r.success === 'boolean').length,
+    totalSeconds: times.total, durationObservedRuns: times.observed,
+    totalModelRequests: requests.total, requestObservedRuns: requests.observed,
+    review: {
+      failedAfterCompletion: rows.filter(r => reportedCompleted(r) && hasVerdict(r) && !r.acceptancePassed).map(r => r.taskId),
+      passedWithoutCompletion: rows.filter(isClosingFalseNegative).map(r => r.taskId),
+      unverified: rows.filter(r => !hasVerdict(r)).map(r => r.taskId)
+    } };
+}
+
+export function replayMatrix({ tasks40, stabilityK3 = [] }) {
+  for (const rows of [tasks40, stabilityK3]) {
+    if (!Array.isArray(rows) || rows.some(r => !r?.instance_id)) throw new Error('缺少逐题记录或任务标识');
+    if (new Set(rows.map(r => r.instance_id)).size !== rows.length) throw new Error('同组任务标识重复');
+  }
+  const paired = { wins: [], losses: [], ties: [], unobserved: [] };
+  for (const row of tasks40) {
+    const a = row.v0?.officialPass, b = row.v1?.officialPass;
+    if (typeof a !== 'boolean' || typeof b !== 'boolean') paired.unobserved.push(row.instance_id);
+    else if (a === b) paired.ties.push(row.instance_id);
+    else (b ? paired.wins : paired.losses).push(row.instance_id);
+  }
+  // stabilityK3 的首轮来自上方主样本，不能累加进首轮题数或两组费用。
+  const stability = { uniqueTasks: stabilityK3.length, attempts: 0, observed: 0, completeTriples: 0, passedAll: 0, passedAny: 0 };
+  for (const { attempts } of stabilityK3) {
+    if (!Array.isArray(attempts) || attempts.some(r => ![1, 2, 3].includes(r.attempt))
+        || new Set(attempts.map(r => r.attempt)).size !== attempts.length) throw new Error('重复或无效的独立试次');
+    const observed = attempts.filter(r => typeof r.official === 'boolean');
+    stability.attempts += attempts.length;
+    stability.observed += observed.length;
+    if (observed.length !== 3) continue;
+    stability.completeTriples++;
+    if (observed.every(r => r.official)) stability.passedAll++;
+    if (observed.some(r => r.official)) stability.passedAny++;
+  }
+  const arms = tasks => ({ v0: matrixArm(tasks, 'v0'), v1: matrixArm(tasks, 'v1') });
+  const by = key => Object.fromEntries(Object.entries(Object.groupBy(tasks40, r => r[key] || 'unknown'))
+    .map(([name, tasks]) => [name, arms(tasks)]));
+  return { mode: 'observation_only', minTasks: GATE_MIN_TASKS, minRepeats: GATE_MIN_REPEATS,
+    ...arms(tasks40), byLanguage: by('language'), byRepository: by('repo'), paired, stability };
+}
+
+if (isCliEntry(import.meta.url)) {
+  const file = process.argv[2];
+  if (!file) throw new Error('用法 node evaluation/harness/metrics.mjs <per-task-matrix.json 或 records.jsonl>');
+  const raw = await readFile(file, 'utf8');
+  const result = file.endsWith('.jsonl')
+    ? summarize(raw.split(/\r?\n/).filter(line => line.trim()).map(line => JSON.parse(line)))
+    : replayMatrix(JSON.parse(raw));
+  console.log(JSON.stringify(result, null, 2));
 }

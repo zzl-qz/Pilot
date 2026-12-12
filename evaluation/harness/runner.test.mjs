@@ -206,7 +206,13 @@ test('dry-run筛选与重复真实写出独立记录，已有输出拒绝覆盖'
   const tasksPath = join(root, 'tasks.json'), out = join(root, 'trials.jsonl');
   await writeFile(tasksPath, JSON.stringify({ tasks: [{ id: 'a' }, { id: 'b' }] }));
   const argv = ['evaluation/harness/runner.mjs', '--dry-run', '--tasks', tasksPath, '--out', out, '--repeat', '3', '--task', 'b'];
-  await promisify(execFile)(process.execPath, argv);
+  const { stdout } = await promisify(execFile)(process.execPath, argv);
+  assert.match(stdout, /外部验收 未知.*未核验 3\/3/);
+  const replay = await promisify(execFile)(process.execPath, ['evaluation/harness/metrics.mjs', out]);
+  const stats = JSON.parse(replay.stdout);
+  assert.equal(stats.acceptanceUnobservedRuns, 3);
+  assert.equal(stats.uniqueTasks, 1);
+  assert.equal(stats.costUsd, null);
   const records = (await readFile(out, 'utf8')).trim().split('\n').map(JSON.parse);
   assert.deepEqual(records.map(r => r.attempt), [1, 2, 3]);
   assert.ok(records.every(r => r.taskId === 'b' && r.costKnown === false && r.costUsd === null));

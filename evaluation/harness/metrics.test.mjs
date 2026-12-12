@@ -1,6 +1,7 @@
 import test from 'node:test';
+import { readFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
-import { aggregate, cacheHitRate, classifyFailure, compare, gate, inputOutputTokenRatio, isClosingFalseNegative, percentile, regressionProbability, summarize, validateBaseline } from './metrics.mjs';
+import { aggregate, cacheHitRate, classifyFailure, compare, gate, inputOutputTokenRatio, isClosingFalseNegative, percentile, regressionProbability, replayMatrix, summarize, validateBaseline } from './metrics.mjs';
 
 let sessionSequence = 0;
 function record(overrides = {}) {
@@ -401,4 +402,90 @@ test('失败归因基于结构化 failureCode 与轨迹信号准确分类', () =
     byCategory: { gate_false_reject: 1, edit_failure: 1 },
     byFailureCode: { TASK_INCOMPLETE: 1 }
   });
+});
+
+test('未核验、验收结论缺失和完成后隐藏测试失败分别入账', () => {
+  const rows = [
+    record({ answerClaimsSuccess: false }),
+    record({ success: false, acceptancePassed: false, answerClaimsSuccess: true }),
+    record({ success: false, acceptancePassed: null, answerClaimsSuccess: true }),
+    record({ acceptanceRan: false }),
+    record({ success: false, acceptancePassed: false, runOutcome: 'BLOCKED', failureCode: 'BLOCKED' })
+  ];
+  for (const summary of [summarize(rows), aggregate(rows)[0]]) {
+    assert.equal(summary.falseCompletionCount, 1);
+    assert.equal(summary.falseCompletionRate, 1 / 2);
+    assert.equal(summary.completedRuns, 4);
+    assert.equal(summary.checkedCompletions, 2);
+    assert.equal(summary.uncheckedCompletions, 2);
+    assert.equal(summary.acceptanceUnobservedRuns, 2);
+    assert.equal(summary.completionVerificationCoverage, 1 / 2);
+    assert.deepEqual(summary.answerClaims, { reviewed: 3, claimed: 2, checked: 1, failed: 1, failureRate: 1 });
+  }
+  assert.equal(summarize([record({ success: false, acceptancePassed: null })]).falseCompletionRate, null);
+});
+
+test('外部验收通过后的中断、取消与有明确依据的误拦分开统计', () => {
+  const interrupted = { success: false, acceptancePassed: true, terminalStatus: 'INTERRUPTED', reportedComplete: false };
+  const stats = summarize([record(interrupted), record({ ...interrupted, failureCode: 'CANCELLED' }),
+    record({ ...interrupted, failureCode: 'VERIFICATION_FAILED' }), record()]);
+  assert.equal(stats.passedWithStatusRuns, 4);
+  assert.equal(stats.closingFalseNegativeCount, 3);
+  assert.deepEqual(stats.failureAttribution.byCategory, { closing_unattributed: 1, cancelled: 1, gate_false_reject: 1 });
+  assert.equal(stats.answerClaims.failureRate, null);
+});
+
+test('真实 Multi-SWE-bench 归档按语言、仓库和逐题胜负复算，重复样本单列', async () => {
+  const path = new URL('../multi-swe-bench/results/2026-11-27-0caa2257-vs-9b862d35/per-task-matrix.json', import.meta.url);
+  const data = JSON.parse(await readFile(path, 'utf8'));
+  const report = replayMatrix(data);
+  assert.equal(report.mode, 'observation_only');
+  assert.equal(report.v0.acceptancePassCount, 20);
+  assert.equal(report.v1.total, 40);
+  assert.equal(report.v1.acceptancePassCount, 24);
+  assert.equal(report.v1.successfulRuns, 23);
+  assert.equal(report.v1.falseCompletionCount, 14);
+  assert.equal(report.v1.checkedCompletions, 37);
+  assert.equal(report.v1.closingFalseNegativeCount, 1);
+  assert.equal(report.v1.passedWithStatusRuns, 24);
+  assert.equal(report.v1.answerClaims.reviewed, 0);
+  assert.equal(report.v1.gateFalseRejectCount, 0);
+  assert.equal(report.v1.review.failedAfterCompletion.length, 14);
+  assert.equal(report.v1.review.passedWithoutCompletion.length, 1);
+  assert.equal(report.v1.answerClaims.failureRate, null);
+  assert.equal(report.v1.totalCostUsd, null);
+  assert.equal(report.v1.totalModelRequests, 924);
+  assert.equal(report.v1.totalSeconds, 15400);
+  assert.equal(report.byLanguage.java.v1.acceptancePassCount, 15);
+  assert.equal(report.byLanguage.typescript.v1.acceptancePassCount, 9);
+  assert.equal(report.byRepository['vuejs/core'].v1.total, 17);
+  assert.equal(report.paired.wins.length, 6);
+  assert.equal(report.paired.losses.length, 2);
+  assert.equal(report.paired.ties.length, 32);
+  assert.deepEqual(report.stability, { uniqueTasks: 12, attempts: 36, observed: 36,
+    completeTriples: 12, passedAll: 6, passedAny: 7 });
+});
+
+test('归档缺项不当成失败或免费，重复题目与伪造的重复试次不能放大样本', () => {
+  const passed = { status: 'COMPLETED', strictPass: true, officialPass: true, requests: 0, costKnown: true, costUsd: 0 };
+  const task = { instance_id: 'one', language: 'java', repo: 'example', v0: passed,
+    v1: { status: 'COMPLETED', strictPass: false, officialPass: null } };
+  const report = replayMatrix({ tasks40: [task] });
+  assert.deepEqual(report.paired.unobserved, ['one']);
+  assert.equal(report.v1.uncheckedCompletions, 1);
+  assert.deepEqual(report.v1.review.unverified, ['one']);
+  assert.equal(report.v1.falseCompletionRate, null);
+  assert.equal(report.v1.totalModelRequests, null);
+  assert.equal(report.v1.totalCostUsd, null);
+  assert.equal(report.v0.totalModelRequests, 0);
+  assert.equal(report.v0.totalCostUsd, 0);
+  assert.throws(() => replayMatrix({ tasks40: [task, task] }), /重复/);
+  const repeated = { instance_id: 'one', attempts: [{ attempt: 1, official: true }, { attempt: 1, official: true }] };
+  assert.throws(() => replayMatrix({ tasks40: [task], stabilityK3: [repeated] }), /重复/);
+});
+
+test('旧记录与结构化状态发生冲突时，不能把验收失败或拦截状态计为成功', () => {
+  const old = { success: true, terminalStatus: 'COMPLETED', acceptanceRan: true };
+  assert.equal(summarize([{ ...old, acceptancePassed: false }]).successRate, 0);
+  assert.equal(summarize([record({ runOutcome: 'BLOCKED' })]).successRate, 0);
 });
