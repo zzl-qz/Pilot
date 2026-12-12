@@ -17,6 +17,7 @@ import java.util.function.BooleanSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import com.pilot.core.exec.BuildToolEnvironment;
 import com.pilot.core.exec.OsSandbox;
 import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.message.ToolCall;
@@ -1312,6 +1313,7 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             builder.redirectErrorStream(true);
         }
         CommandRuntimeEnvironment.prepareEnvironment(builder.environment());
+        BuildToolEnvironment.applyTo(builder.environment(), actualCommand);
         // 显式前缀放在 JDK 默认值之后，并校验禁令前缀环境变量，防止经额外映射注入危险运行时变量。
         if (extra != null) {
             for (Map.Entry<String, String> entry : extra.entrySet()) {

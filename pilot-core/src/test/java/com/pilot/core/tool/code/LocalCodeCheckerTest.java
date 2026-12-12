@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import com.pilot.core.tool.ToolRegistry;
+import com.pilot.core.util.HostOs;
 
 class LocalCodeCheckerTest {
     @TempDir
@@ -72,9 +73,9 @@ class LocalCodeCheckerTest {
         Files.writeString(workspace.resolve("pom.xml"), "<project/>");
         Path frontend = workspace.resolve("pilot-web/frontend");
         Files.createDirectories(frontend.resolve("src"));
-        Files.createDirectories(frontend.resolve("node_modules/.bin"));
+        Path bin = Files.createDirectories(frontend.resolve("node_modules/.bin"));
         Files.writeString(frontend.resolve("tsconfig.json"), "{}");
-        Files.writeString(frontend.resolve("node_modules/.bin/tsc"), "#!/bin/sh\n");
+        Files.writeString(bin.resolve(tscShim()), "#!/bin/sh\n");
         Files.writeString(frontend.resolve("src/App.tsx"), "export const x = 1;\n");
         Files.writeString(frontend.resolve("src/Other.tsx"), "export const y = 2;\n");
 
@@ -212,5 +213,10 @@ class LocalCodeCheckerTest {
         assertFalse(escaped.available());
         assertTrue(escaped.entries().isEmpty());
         assertTrue(escaped.rawSummary().startsWith("ERROR:"));
+    }
+
+    /** npm 在 Windows 上装的是 {@code tsc.cmd}；只写无后缀 sh 脚本时调度器认不到。 */
+    private static String tscShim() {
+        return HostOs.isWindows() ? "tsc.cmd" : "tsc";
     }
 }
