@@ -36,24 +36,33 @@ api.sendMessage=async (id, body)=>{window.sent.push({id, body}); if(window.failS
 let browser, electron;
 async function checkToolbarLayout(page, name) {
   const saved = await page.evaluate(() => {
-    const { settingsData, contextStatus, runUsage } = store.getState();
-    return { settingsData, contextStatus, runUsage };
+    const { settingsData, contextStatus, runUsage, running, runId } = store.getState();
+    const draftText = store.getState().composerApi?.getText?.() || '';
+    return { settingsData, contextStatus, runUsage, running, runId, draftText };
   });
   const sizing = await page.addStyleTag({ content: '.composer-wrap { padding: 0 !important; zoom: var(--test-composer-zoom); } .composer { width: var(--test-composer-width); max-width: 100%; }' });
   try {
     for (const viewport of [1440, 768, 390]) {
       await page.setViewportSize({ width: viewport, height: 900 });
       for (const width of [280, 320, 480, 760].filter(width => width <= viewport)) {
-        for (const { longName, zoom } of [{ longName: false, zoom: 1 }, { longName: true, zoom: 1 }, { longName: true, zoom: 1.5 }]) {
-          await page.evaluate(({ width, longName, zoom }) => {
+        for (const { longName, zoom, running } of [
+          { longName: false, zoom: 1, running: false },
+          { longName: true, zoom: 1, running: false },
+          { longName: true, zoom: 1.5, running: false },
+          { longName: true, zoom: 1, running: true }
+        ]) {
+          await page.evaluate(({ width, longName, zoom, running }) => {
             document.documentElement.style.setProperty('--test-composer-width', `${width}px`);
             document.documentElement.style.setProperty('--test-composer-zoom', zoom);
             store.setState({
+              running,
+              runId: running ? 'run-layout' : null,
               settingsData: { ...store.getState().settingsData, model: longName ? 'provider/very-long-model-name-for-narrow-chat-panels-2026' : 'gpt-5.6-sol' },
               contextStatus: { usedTokens: 100000, limitTokens: 100000 },
               runUsage: { details: { observedCacheRequests: 1, observedCacheInputTokens: 100000, cacheReadTokens: 99900 } }
             });
-          }, { width, longName, zoom });
+            store.getState().composerApi?.setText(running ? '运行中补充下一步' : '');
+          }, { width, longName, zoom, running });
           await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
           const problems = await page.locator('.composer-bar').evaluate(bar => {
             const bounds = bar.getBoundingClientRect();
@@ -64,20 +73,27 @@ async function checkToolbarLayout(page, name) {
             }));
             return issues;
           });
-          assert.deepEqual(problems, [], `${name}: viewport=${viewport}, composer=${width}, longName=${longName}, zoom=${zoom}`);
-          if (viewport === 1440 && width === 320 && longName) await page.locator('.composer').screenshot({ path: join(temp, `${name}-narrow-toolbar-${zoom}.png`) });
+          assert.deepEqual(problems, [], `${name}: viewport=${viewport}, composer=${width}, longName=${longName}, zoom=${zoom}, running=${running}`);
+          if (running && width === 760) {
+            const sendText = await page.locator('#send').innerText();
+            assert.match(sendText, /加入下一步/);
+            assert.equal(await page.locator('#stop-run').count(), 1);
+            assert.equal(await page.locator('#context-chip').count(), 1);
+          }
+          if (!running && viewport === 1440 && width === 320 && longName) await page.locator('.composer').screenshot({ path: join(temp, `${name}-narrow-toolbar-${zoom}.png`) });
         }
       }
     }
   } finally {
     await sizing.evaluate(el => el.remove());
     await page.evaluate(saved => {
-      store.setState(saved);
+      store.setState({ settingsData: saved.settingsData, contextStatus: saved.contextStatus, runUsage: saved.runUsage, running: saved.running, runId: saved.runId });
+      store.getState().composerApi?.setText(saved.draftText);
       document.documentElement.style.removeProperty('--test-composer-width');
       document.documentElement.style.removeProperty('--test-composer-zoom');
     }, saved);
   }
-  console.log(`${name}: PASS toolbar bounds and non-overlap (desktop narrow pane/tablet/mobile/long model/cache usage/150% CSS zoom)`);
+  console.log(`${name}: PASS toolbar bounds and non-overlap (desktop narrow pane/tablet/mobile/long model/cache usage/running queue/150% CSS zoom)`);
 }
 async function run(page, name) {
   const errors=[]; page.on('pageerror', e=>{errors.push(e.message); console.error(e.message);});

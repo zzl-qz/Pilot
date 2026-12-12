@@ -577,10 +577,10 @@ export function Composer() {
     }
   }
 
-  const defaultSendTitle = sendKey === 'mod-enter'
-    ? `发送任务 (${modifierKey}+Enter · Shift+Tab 切模式)`
-    : '发送任务 (Enter · Shift+Tab 切模式)';
-  const sendTitle = sendAction.stop ? sendAction.title : defaultSendTitle;
+  const sendKeyHint = sendKey === 'mod-enter' ? `${modifierKey}+Enter` : 'Enter';
+  const sendTitle = sendAction.stop
+    ? sendAction.title
+    : `${sendAction.label} (${sendKeyHint} · Shift+Tab 切模式)`;
   const defaultSendShortcut = sendKey === 'mod-enter' ? 'Control+Enter Meta+Enter' : 'Enter';
   const sendShortcut = sendAction.stop ? 'Escape' : defaultSendShortcut;
 

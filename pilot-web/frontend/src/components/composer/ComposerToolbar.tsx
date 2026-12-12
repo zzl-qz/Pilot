@@ -18,10 +18,10 @@ import { isImeComposing } from '../../lib/ime-guard.js';
 import { resolveComposerAction } from '../../lib/composer-state.js';
 import { ErrorBoundary } from '../ErrorBoundary.jsx';
 import { Icon } from '../Icon.jsx';
-import { VoiceInput } from '../VoiceInput.jsx';
+import { VoiceInput, type VoiceInputHandle } from '../VoiceInput.jsx';
 import { VoiceConversationDock } from '../VoiceConversationDock.js';
 import { ActionButton, IconActionButton } from '../ui/index.js';
-import { EFFORT_ITEMS, effortChipLabel, modelPhaseLabel } from './ComposerEffortChip.js';
+import { EFFORT_ITEMS, effortChipLabel } from './ComposerEffortChip.js';
 import { lazyPreloadable } from '../../lib/lazy-preload.js';
 
 type ComposerAction = ReturnType<typeof resolveComposerAction>;
@@ -122,7 +122,6 @@ export function ComposerToolbar({
   const modelOptions = useStore((state) => state.modelOptions);
   const settingsData = useStore((state) => state.settingsData);
   const reasoningEffort = useStore((state) => state.ui.reasoningEffort || '');
-  const modelPhase = useStore((state) => state.modelPhase);
   // /api/settings 的字段是 model（字符串）+ modelEndpoint，不是嵌套对象
   const currentModel = typeof settingsData?.model === 'string' ? settingsData.model : '';
   const currentEndpoint = settingsData?.modelEndpoint || '';
@@ -142,10 +141,15 @@ export function ComposerToolbar({
   const permMenuRef = useRef<HTMLDivElement>(null);
   const modelTriggerRef = useRef<HTMLButtonElement>(null);
   const contextTriggerRef = useRef<HTMLButtonElement>(null);
+  const voiceInputRef = useRef<VoiceInputHandle | null>(null);
 
   const [toolbarPanel, setToolbarPanel] = useState<ToolbarPanel>(null);
   const [customPermOpen, setCustomPermOpen] = useState(false);
   const [voiceCallActive, setVoiceCallActive] = useState(false);
+  const [voicePhase, setVoicePhase] = useState<{ recording: boolean; waiting: boolean }>({
+    recording: false,
+    waiting: false
+  });
   const plusOpen = toolbarPanel === 'plus';
   const permOpen = toolbarPanel === 'perm';
   const modelOpen = toolbarPanel === 'model';
@@ -275,7 +279,7 @@ export function ComposerToolbar({
             variant="ghost"
             size="sm"
             label="更多输入操作"
-            title="添加文件、快捷指令、推理力度与定时任务"
+            title="添加文件、快捷指令、语音、推理力度与定时任务"
             aria-haspopup="menu"
             aria-expanded={plusOpen}
             aria-controls={plusOpen ? 'composer-plus-menu' : undefined}
@@ -345,6 +349,28 @@ export function ComposerToolbar({
                   <span className="composer-permission-text">
                     <strong>定时执行</strong>
                     <span>按当前内容创建定时或周期任务</span>
+                  </span>
+                </span>
+              </ActionButton>
+              <ActionButton
+                id="voice-input-menu-item"
+                className="composer-permission-option voice-input-trigger"
+                variant="ghost"
+                size="sm"
+                width="100%"
+                role="menuitem"
+                label={voicePhase.recording ? '完成录音' : '语音输入'}
+                disabled={submitting || voicePhase.waiting}
+                icon={<Icon name={voicePhase.recording ? 'check' : 'mic'} />}
+                onClick={() => {
+                  setToolbarPanel(null);
+                  voiceInputRef.current?.toggle();
+                }}
+              >
+                <span className="composer-permission-content">
+                  <span className="composer-permission-text">
+                    <strong>{voicePhase.recording ? '完成录音并转为文字' : '语音输入'}</strong>
+                    <span>录音转写后填入当前输入框</span>
                   </span>
                 </span>
               </ActionButton>
@@ -550,83 +576,62 @@ export function ComposerToolbar({
             </ErrorBoundary>
           )}
         </div>
-        {running && modelPhase?.toPhase && (
-          <span
-            className="composer-phase-badge"
-            title={`${modelPhase.model || ''} · ${modelPhase.reason || ''}`.trim()}
-          >
-            {modelPhaseLabel(modelPhase.toPhase)}
-          </span>
-        )}
       </div>
       <div className="composer-actions">
-        {!running && (
-          <>
-            <div className="perm-picker composer-context-picker">
-              <span title={usageBudgetTitle(context.used, context.limit)}>
-                <ActionButton
-                  id="context-chip"
-                  ref={contextTriggerRef}
-                  className={`composer-choice composer-context tabular-nums level-${usageLevel(contextUsagePercent)}`}
-                  size="sm"
-                  variant="ghost"
-                  label={`上下文用量 ${contextPercent(contextUsagePercent)}${runUsage?.details ? ` · 缓存命中 ${formatCache(runUsage.details)}` : ''}`}
-                  aria-haspopup="dialog"
-                  aria-expanded={contextOpen}
-                  aria-controls={contextOpen ? 'context-menu' : undefined}
-                  icon={
-                    <svg className="context-ring" viewBox="0 0 20 20" aria-hidden="true">
-                      <circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" opacity=".25" strokeWidth="2" />
-                      <circle
-                        cx="10"
-                        cy="10"
-                        r="7"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2"
-                        pathLength="100"
-                        strokeDasharray={`${contextUsagePercent ?? 0} 100`}
-                        transform="rotate(-90 10 10)"
-                      />
-                    </svg>
-                  }
-                  onClick={() => toggleToolbarPanel('context')}
-                >
-                  {contextPercent(contextUsagePercent)}
-                </ActionButton>
-              </span>
-              {contextOpen && (
-                <ErrorBoundary name="上下文用量" onReset={() => setToolbarPanel(null)}>
-                  <Suspense fallback={null}>
-                    <ContextUsagePanel
-                      status={contextStatus}
-                      compacting={compacting}
-                      report={latestContextReport}
-                      reports={requestReports}
-                      usage={runUsage}
-                      onClose={() => {
-                        setToolbarPanel(null);
-                        contextTriggerRef.current?.focus({ preventScroll: true });
-                      }}
-                      onCompact={(focus) => useStore.getState().compactContext(focus)}
-                      onSettings={() => {
-                        setToolbarPanel(null);
-                        useStore.getState().setUi({ settingsOpen: true, settingsSection: 'model' });
-                      }}
-                    />
-                  </Suspense>
-                </ErrorBoundary>
-              )}
-            </div>
-            <VoiceInput
-              ownerKey={`${sessionEpoch}:${sessionId || ''}:${workspace}`}
-              disabled={submitting}
-              feedbackRef={voiceFeedbackRef}
-              onBusy={onVoiceBusy}
-              onText={onVoiceText}
+        <div className="perm-picker composer-context-picker">
+          <span title={usageBudgetTitle(context.used, context.limit)}>
+            <IconActionButton
+              id="context-chip"
+              ref={contextTriggerRef}
+              className={`composer-icon composer-choice composer-context level-${usageLevel(contextUsagePercent)}`}
+              size="sm"
+              variant="ghost"
+              label={`上下文用量 ${contextPercent(contextUsagePercent)}${runUsage?.details ? ` · 缓存命中 ${formatCache(runUsage.details)}` : ''}`}
+              aria-haspopup="dialog"
+              aria-expanded={contextOpen}
+              aria-controls={contextOpen ? 'context-menu' : undefined}
+              icon={
+                <svg className="context-ring" viewBox="0 0 20 20" aria-hidden="true">
+                  <circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" opacity=".25" strokeWidth="2" />
+                  <circle
+                    cx="10"
+                    cy="10"
+                    r="7"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    pathLength="100"
+                    strokeDasharray={`${contextUsagePercent ?? 0} 100`}
+                    transform="rotate(-90 10 10)"
+                  />
+                </svg>
+              }
+              onClick={() => toggleToolbarPanel('context')}
             />
-          </>
-        )}
+          </span>
+          {contextOpen && (
+            <ErrorBoundary name="上下文用量" onReset={() => setToolbarPanel(null)}>
+              <Suspense fallback={null}>
+                <ContextUsagePanel
+                  status={contextStatus}
+                  compacting={compacting}
+                  report={latestContextReport}
+                  reports={requestReports}
+                  usage={runUsage}
+                  onClose={() => {
+                    setToolbarPanel(null);
+                    contextTriggerRef.current?.focus({ preventScroll: true });
+                  }}
+                  onCompact={(focus) => useStore.getState().compactContext(focus)}
+                  onSettings={() => {
+                    setToolbarPanel(null);
+                    useStore.getState().setUi({ settingsOpen: true, settingsSection: 'model' });
+                  }}
+                />
+              </Suspense>
+            </ErrorBoundary>
+          )}
+        </div>
         {showDedicatedStop && (
           <span title="停止当前任务 (Esc)">
             <IconActionButton
@@ -649,23 +654,18 @@ export function ComposerToolbar({
           </span>
         )}
         <span title={sendTitle}>
-          <IconActionButton
-            id="send"
-            className={`composer-primary${sendAction.stop ? ' is-running' : ''}`}
-            variant="primary"
-            size="sm"
-            type={sendAction.stop ? 'button' : 'submit'}
-            label={sendAction.ariaLabel}
-            aria-keyshortcuts={sendShortcut}
-            isLoading={sendAction.stop ? cancelling : submitting}
-            disabled={sendAction.disabled || (!sendAction.stop && (pendingFiles > 0 || submitting || voiceBusy))}
-            onClick={sendAction.stop ? () => useStore.getState().cancelRun() : undefined}
-            icon={
-              sendAction.stop ? (
-                <svg viewBox="0 0 16 16" aria-hidden="true">
-                  <rect x="4.6" y="4.6" width="6.8" height="6.8" rx="1.6" fill="currentColor" />
-                </svg>
-              ) : (
+          {sendAction.mode === 'queue' ? (
+            <ActionButton
+              id="send"
+              className="composer-primary is-queue"
+              variant="primary"
+              size="sm"
+              type="submit"
+              label={sendAction.ariaLabel}
+              aria-keyshortcuts={sendShortcut}
+              isLoading={submitting}
+              disabled={sendAction.disabled || pendingFiles > 0 || submitting || voiceBusy}
+              icon={
                 <svg viewBox="0 0 16 16" aria-hidden="true">
                   <path
                     d="M8 12.5V3.8M4.6 7.2 8 3.8l3.4 3.4"
@@ -676,11 +676,54 @@ export function ComposerToolbar({
                     fill="none"
                   />
                 </svg>
-              )
-            }
-          />
+              }
+            >
+              <span className="composer-send-label">{sendAction.label}</span>
+            </ActionButton>
+          ) : (
+            <IconActionButton
+              id="send"
+              className={`composer-primary${sendAction.stop ? ' is-running' : ''}`}
+              variant="primary"
+              size="sm"
+              type={sendAction.stop ? 'button' : 'submit'}
+              label={sendAction.ariaLabel}
+              aria-keyshortcuts={sendShortcut}
+              isLoading={sendAction.stop ? cancelling : submitting}
+              disabled={sendAction.disabled || (!sendAction.stop && (pendingFiles > 0 || submitting || voiceBusy))}
+              onClick={sendAction.stop ? () => useStore.getState().cancelRun() : undefined}
+              icon={
+                sendAction.stop ? (
+                  <svg viewBox="0 0 16 16" aria-hidden="true">
+                    <rect x="4.6" y="4.6" width="6.8" height="6.8" rx="1.6" fill="currentColor" />
+                  </svg>
+                ) : (
+                  <svg viewBox="0 0 16 16" aria-hidden="true">
+                    <path
+                      d="M8 12.5V3.8M4.6 7.2 8 3.8l3.4 3.4"
+                      stroke="currentColor"
+                      strokeWidth="1.7"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      fill="none"
+                    />
+                  </svg>
+                )
+              }
+            />
+          )}
         </span>
       </div>
+      <VoiceInput
+        hideTrigger
+        controllerRef={voiceInputRef}
+        ownerKey={`${sessionEpoch}:${sessionId || ''}:${workspace}`}
+        disabled={submitting}
+        feedbackRef={voiceFeedbackRef}
+        onBusy={onVoiceBusy}
+        onText={onVoiceText}
+        onStateChange={({ recording, waiting }) => setVoicePhase({ recording, waiting })}
+      />
       <VoiceConversationDock
         hideTrigger
         callActive={voiceCallActive}

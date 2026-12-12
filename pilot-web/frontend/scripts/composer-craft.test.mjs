@@ -334,6 +334,8 @@ test('ComposerToolbar keeps dedicated stop button visible while typing during ac
   const { ComposerToolbar } = await import('../src/components/composer/ComposerToolbar.tsx');
 
   const saved = useStore.getState();
+  const origUseSyncExternalStore = React.useSyncExternalStore;
+  React.useSyncExternalStore = (subscribe, getSnapshot) => origUseSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   useStore.setState({
     running: true,
     cancelling: false,
@@ -344,6 +346,7 @@ test('ComposerToolbar keeps dedicated stop button visible while typing during ac
     const queueAction = resolveComposerAction({ running: true, hasText: true, composerEnabled: true });
     assert.equal(queueAction.mode, 'queue');
     assert.equal(queueAction.stop, false);
+    assert.equal(queueAction.label, '加入下一步');
 
     const html = renderToStaticMarkup(React.createElement(ComposerToolbar, {
       sessionId: 'ses-1',
@@ -357,7 +360,7 @@ test('ComposerToolbar keeps dedicated stop button visible while typing during ac
       hasDraftText: true,
       attachmentCount: 0,
       sendAction: queueAction,
-      sendTitle: '加入队列 (Enter)',
+      sendTitle: '加入下一步 (Enter)',
       sendShortcut: 'Enter',
       voiceFeedbackRef: { current: null },
       openContextRef: { current: null },
@@ -368,9 +371,14 @@ test('ComposerToolbar keeps dedicated stop button visible while typing during ac
       onVoiceBusy: () => {},
       onVoiceText: () => {}
     }));
+    assert.match(html, /id="composer-plus-chip"/, '加号入口常驻');
+    assert.match(html, /id="perm-chip"[\s\S]*自动/, '权限短词常驻底栏');
+    assert.match(html, /id="model-chip"[\s\S]*deepseek-flash/, '模型名常驻底栏');
+    assert.match(html, /id="context-chip"/, '运行中保留紧凑用量圆环');
     assert.match(html, /id="stop-run"/, '运行中输入草稿时仍保留独立停止按钮');
-    assert.match(html, /id="send"/, '运行中输入草稿时发送/排队按钮同时可见');
+    assert.match(html, /id="send"[\s\S]*加入下一步/, '运行中输入草稿时发送按钮显示为「加入下一步」');
     assert.doesNotMatch(html, /id="steer-current"/, '底栏不再弹出重复的「纠正本轮」按钮');
+    assert.doesNotMatch(html, /voice-button|composer-phase-badge|effort-menu|schedule-compose/, '底栏不再直接堆放语音、阶段徽标、力度或定时开关');
 
     const stopAction = resolveComposerAction({ running: true, hasText: false, composerEnabled: true });
     assert.equal(stopAction.stop, true);
@@ -399,7 +407,14 @@ test('ComposerToolbar keeps dedicated stop button visible while typing during ac
     }));
     assert.doesNotMatch(stopOnlyHtml, /id="stop-run"/, '运行中草稿为空时主按钮本身就是停止键，不重复渲染 #stop-run');
     assert.match(stopOnlyHtml, /id="send"[^>]*aria-label="停止当前任务"/, '运行中草稿为空时 #send 切换为停止当前任务');
+    assert.match(stopOnlyHtml, /id="perm-chip"/, '运行中草稿为空时权限短词仍保留');
+    assert.match(stopOnlyHtml, /id="model-chip"/, '运行中草稿为空时模型名仍保留');
+    assert.match(stopOnlyHtml, /id="context-chip"/, '运行中草稿为空时紧凑用量圆环仍保留');
+
+    const toolbarSrc = await readFile(new URL('src/components/composer/ComposerToolbar.tsx', ROOT), 'utf8');
+    assert.match(toolbarSrc, /id="voice-input-menu-item"/, '语音输入收口在加号菜单内');
   } finally {
+    React.useSyncExternalStore = origUseSyncExternalStore;
     useStore.setState(saved);
   }
 });

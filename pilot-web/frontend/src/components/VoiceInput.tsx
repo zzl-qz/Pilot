@@ -31,19 +31,29 @@ function collectDictationContext(): VoiceDictationContext {
   });
 }
 
+export interface VoiceInputHandle {
+  toggle: () => void;
+  start: () => void;
+  stop: () => void;
+  cancel: () => void;
+}
+
 interface VoiceInputProps {
   ownerKey: string;
   disabled?: boolean;
+  hideTrigger?: boolean;
+  controllerRef?: RefObject<VoiceInputHandle | null>;
   feedbackRef: RefObject<HTMLDivElement | null>;
   onBusy: (busy: boolean) => void;
   onText: (text: string) => void;
+  onStateChange?: (info: { phase: VoiceState['phase']; active: boolean; recording: boolean; waiting: boolean }) => void;
 }
 
-export function VoiceInput({ ownerKey, disabled, feedbackRef, onBusy, onText }: VoiceInputProps) {
+export function VoiceInput({ ownerKey, disabled, hideTrigger = false, controllerRef, feedbackRef, onBusy, onText, onStateChange }: VoiceInputProps) {
   const [state, setState] = useState<VoiceState>({ phase: 'idle' });
   const [contextActive, setContextActive] = useState(false);
-  const callbacks = useRef({ onBusy, onText });
-  callbacks.current = { onBusy, onText };
+  const callbacks = useRef({ onBusy, onText, onStateChange });
+  callbacks.current = { onBusy, onText, onStateChange };
   const voice = useRef<ReturnType<typeof createVoiceInput> | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
 
@@ -83,10 +93,35 @@ export function VoiceInput({ ownerKey, disabled, feedbackRef, onBusy, onText }: 
   const failed = state.phase === 'error';
   const waiting = active && !recording && !failed;
 
+  function focusFallbackTrigger() {
+    const target = trigger.current || document.getElementById('composer-plus-chip') || document.getElementById('input-flow');
+    target?.focus({ preventScroll: true });
+  }
+
   function dismiss() {
     const restoreFocus = feedbackRef.current?.contains(document.activeElement);
     voice.current?.cancel();
-    if (restoreFocus) trigger.current?.focus({ preventScroll: true });
+    if (restoreFocus) focusFallbackTrigger();
+  }
+
+  useLayoutEffect(() => {
+    callbacks.current.onStateChange?.({ phase: state.phase, active, recording, waiting });
+  }, [state.phase, active, recording, waiting]);
+
+  if (controllerRef) {
+    controllerRef.current = {
+      toggle: () => {
+        if (recording) voice.current?.stop();
+        else if (!waiting) void voice.current?.start();
+      },
+      start: () => {
+        if (!recording && !waiting) void voice.current?.start();
+      },
+      stop: () => {
+        voice.current?.stop();
+      },
+      cancel: () => dismiss(),
+    };
   }
 
   useLayoutEffect(() => {
@@ -126,15 +161,17 @@ export function VoiceInput({ ownerKey, disabled, feedbackRef, onBusy, onText }: 
   }
 
   return <>
-    <span title={recording ? '完成录音并转为文字' : '录音将发送到已配置的语音服务，转为草稿'}>
-      <IconButton ref={trigger} className="composer-icon voice-button" variant="ghost" label={label}
-        icon={<Icon name={recording ? 'check' : 'mic'} />} isDisabled={disabled}
-        aria-disabled={disabled || waiting || undefined} aria-controls={active ? 'composer-voice-panel' : undefined}
-        onClick={() => {
-          if (recording) voice.current?.stop();
-          else if (!waiting) void voice.current?.start();
-        }} />
-    </span>
+    {!hideTrigger && (
+      <span title={recording ? '完成录音并转为文字' : '录音将发送到已配置的语音服务，转为草稿'}>
+        <IconButton ref={trigger} className="composer-icon voice-button" variant="ghost" label={label}
+          icon={<Icon name={recording ? 'check' : 'mic'} />} isDisabled={disabled}
+          aria-disabled={disabled || waiting || undefined} aria-controls={active ? 'composer-voice-panel' : undefined}
+          onClick={() => {
+            if (recording) voice.current?.stop();
+            else if (!waiting) void voice.current?.start();
+          }} />
+      </span>
+    )}
     {active && feedbackRef.current && createPortal(
       <section id="composer-voice-panel" className={'voice-panel composer-voice-panel is-' + state.phase} aria-label="语音输入状态">
         <div className="composer-voice-body">
@@ -152,15 +189,15 @@ export function VoiceInput({ ownerKey, disabled, feedbackRef, onBusy, onText }: 
         </div>
         <div className="voice-panel-actions">
           {recording && <Button size="sm" label="完成并转写" onClick={() => {
-            trigger.current?.focus({ preventScroll: true });
+            focusFallbackTrigger();
             voice.current?.stop();
           }} />}
           {state.retry && <Button size="sm" label="重试转写" onClick={() => {
-            trigger.current?.focus({ preventScroll: true });
+            focusFallbackTrigger();
             voice.current?.retry();
           }} />}
           {failed && state.browserFallback && <Button size="sm" label="改用浏览器免密钥识别" onClick={() => {
-            trigger.current?.focus({ preventScroll: true });
+            focusFallbackTrigger();
             voice.current?.startBrowserFallback();
           }} />}
           <Button size="sm" variant="ghost" label={failed ? '关闭' : '取消'} onClick={dismiss} />
