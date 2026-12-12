@@ -1348,7 +1348,6 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             actualCommand = sandbox.command();
             label = sandbox.label();
         }
-        actualCommand = BuildToolEnvironment.protectRunningClasspath(actualCommand, workdir);
         ProcessBuilder builder = new ProcessBuilder(actualCommand).directory(workdir.toFile());
         if (discardStderr) {
             builder.redirectErrorStream(false).redirectError(ProcessBuilder.Redirect.DISCARD);
@@ -1357,6 +1356,7 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         }
         CommandRuntimeEnvironment.prepareEnvironment(builder.environment());
         BuildToolEnvironment.applyTo(builder.environment(), actualCommand);
+        BuildToolEnvironment.applyMavenIncrementalGuard(builder.environment(), actualCommand, workdir);
         // 显式前缀放在 JDK 默认值之后，并校验禁令前缀环境变量，防止经额外映射注入危险运行时变量。
         if (extra != null) {
             for (Map.Entry<String, String> entry : extra.entrySet()) {

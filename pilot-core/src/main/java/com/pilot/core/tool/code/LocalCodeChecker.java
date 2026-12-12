@@ -790,10 +790,11 @@ public final class LocalCodeChecker {
     private static ProcessOutcome runProcessOutcomeMillis(Path directory, List<String> command, long timeoutMillis) {
         Process process = null;
         try {
-            List<String> effective = BuildToolEnvironment.protectRunningClasspath(command, directory);
+            List<String> effective = command;
             ProcessBuilder builder =
                 new ProcessBuilder(effective).directory(directory.toFile()).redirectErrorStream(true);
             BuildToolEnvironment.applyTo(builder.environment(), effective);
+            BuildToolEnvironment.applyMavenIncrementalGuard(builder.environment(), effective, directory);
             process = builder.start();
             try {
                 process.getOutputStream().close();

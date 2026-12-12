@@ -1,6 +1,7 @@
 package com.pilot.core.exec;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
@@ -93,49 +94,61 @@ class BuildToolEnvironmentTest {
     }
 
     @Test
-    void disablesIncrementalCompilationWhenBuildWritesIntoRunningClasspath() throws IOException {
+    void guardsInTreeMavenBuildAgainstClasspathWipe() throws IOException {
         Path project = Files.createDirectory(workspace.resolve("project"));
         Path classes = Files.createDirectories(project.resolve("pilot-core/target/classes"));
-        List<String> command = List.of("mvnw.cmd", "-q", "-pl", "pilot-core", "compile");
+        Map<String, String> environment = environment("/jdk");
+        List<String> command = List.of("cmd", "/c", "set JAVA_HOME=D:\\jdk-25&& mvnw.cmd -q -pl pilot-core compile");
 
-        List<String> protectedCommand =
-            BuildToolEnvironment.protectRunningClasspath(command, project, classes.toString());
+        BuildToolEnvironment.applyMavenIncrementalGuard(environment, command, project, classes.toString());
 
-        assertEquals(List.of("mvnw.cmd", "-q", "-pl", "pilot-core", "compile",
-            "-Dmaven.compiler.useIncrementalCompilation=false"), protectedCommand);
+        assertEquals("-Dmaven.compiler.useIncrementalCompilation=false", environment.get("MAVEN_ARGS"));
+    }
+
+    @Test
+    void keepsExistingMavenArgsWhenGuarding() throws IOException {
+        Path project = Files.createDirectory(workspace.resolve("project"));
+        Path classes = Files.createDirectories(project.resolve("pilot-core/target/classes"));
+        Map<String, String> environment = environment("/jdk");
+        environment.put("MAVEN_ARGS", "-X");
+
+        BuildToolEnvironment.applyMavenIncrementalGuard(environment, List.of("mvn", "compile"), project,
+            classes.toString());
+
+        assertEquals("-Dmaven.compiler.useIncrementalCompilation=false -X", environment.get("MAVEN_ARGS"));
     }
 
     @Test
     void leavesBuildsOutsideRunningClasspathAlone() throws IOException {
         Path project = Files.createDirectory(workspace.resolve("project"));
         Path classes = Files.createDirectories(workspace.resolve("elsewhere/target/classes"));
-        List<String> command = List.of("mvnw.cmd", "-q", "compile");
+        Map<String, String> environment = environment("/jdk");
 
-        List<String> untouched = BuildToolEnvironment.protectRunningClasspath(command, project, classes.toString());
+        BuildToolEnvironment.applyMavenIncrementalGuard(environment, List.of("mvn", "compile"), project,
+            classes.toString());
 
-        assertEquals(command, untouched);
+        assertFalse(environment.containsKey("MAVEN_ARGS"));
     }
 
     @Test
-    void keepsExistingIncrementalFlag() throws IOException {
+    void guardsOnlyMavenBuilds() throws IOException {
         Path project = Files.createDirectory(workspace.resolve("project"));
         Path classes = Files.createDirectories(project.resolve("pilot-core/target/classes"));
-        List<String> command = List.of("mvn", "compile", "-Dmaven.compiler.useIncrementalCompilation=false");
+        Map<String, String> gradle = environment("/jdk");
+        Map<String, String> node = environment("/jdk");
+        Map<String, String> guarded = environment("/jdk");
+        guarded.put("MAVEN_ARGS", "-Dmaven.compiler.useIncrementalCompilation=false");
 
-        List<String> untouched = BuildToolEnvironment.protectRunningClasspath(command, project, classes.toString());
+        BuildToolEnvironment.applyMavenIncrementalGuard(gradle, List.of("gradlew.bat", "build"), project,
+            classes.toString());
+        BuildToolEnvironment.applyMavenIncrementalGuard(node, List.of("node", "--test", "x.mjs"), project,
+            classes.toString());
+        BuildToolEnvironment.applyMavenIncrementalGuard(guarded, List.of("mvn", "compile"), project,
+            classes.toString());
 
-        assertEquals(command, untouched);
-    }
-
-    @Test
-    void protectsOnlyMavenBuilds() throws IOException {
-        Path project = Files.createDirectory(workspace.resolve("project"));
-        Path classes = Files.createDirectories(project.resolve("pilot-core/target/classes"));
-        List<String> gradle = List.of("gradlew.bat", "build");
-        List<String> node = List.of("node", "--test", "x.mjs");
-
-        assertEquals(gradle, BuildToolEnvironment.protectRunningClasspath(gradle, project, classes.toString()));
-        assertEquals(node, BuildToolEnvironment.protectRunningClasspath(node, project, classes.toString()));
+        assertFalse(gradle.containsKey("MAVEN_ARGS"));
+        assertFalse(node.containsKey("MAVEN_ARGS"));
+        assertEquals("-Dmaven.compiler.useIncrementalCompilation=false", guarded.get("MAVEN_ARGS"));
     }
 
     private static Map<String, String> environment(String javaHome) {

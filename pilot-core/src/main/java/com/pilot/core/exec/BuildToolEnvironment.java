@@ -6,7 +6,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -62,22 +61,28 @@ public final class BuildToolEnvironment {
      * <p>maven-compiler-plugin 增量编译会先删掉模块上一批 class 再全量重编；构建一旦失败或被打断，模块输出就被掏空，
      * 仍在运行的服务随后 {@code NoClassDefFoundError}。关掉增量后失败只会留下旧 class，不会破坏在跑的服务。
      *
+     * <p>参数走 {@code MAVEN_ARGS} 而不是拼命令行：命令常被 {@code cmd /c "..."} 或沙箱包成单个字符串，追加在
+     * 引号外的参数 Maven 根本看不到。
+     *
      * @param workdir 命令工作目录；只有它能覆盖到 Pilot 的 classpath 目录时才介入
      */
-    public static List<String> protectRunningClasspath(List<String> command, Path workdir) {
-        return protectRunningClasspath(command, workdir, System.getProperty("java.class.path", ""));
+    public static void applyMavenIncrementalGuard(Map<String, String> environment, List<String> command, Path workdir) {
+        applyMavenIncrementalGuard(environment, command, workdir, System.getProperty("java.class.path", ""));
     }
 
-    static List<String> protectRunningClasspath(List<String> command, Path workdir, String classpath) {
-        if (command == null || command.isEmpty() || workdir == null)
-            return command;
-        if (!containsTool(command, MAVEN_TOOLS) || command.contains(INCREMENTAL_OFF))
-            return command;
+    static void applyMavenIncrementalGuard(Map<String, String> environment, List<String> command, Path workdir,
+        String classpath) {
+        if (environment == null || command == null || command.isEmpty() || workdir == null)
+            return;
+        if (!containsTool(command, MAVEN_TOOLS))
+            return;
         if (!writesIntoRunningClasspath(workdir, classpath))
-            return command;
-        ArrayList<String> protectedCommand = new ArrayList<>(command);
-        protectedCommand.add(INCREMENTAL_OFF);
-        return protectedCommand;
+            return;
+        String key = findKey(environment, "MAVEN_ARGS");
+        String existing = environment.getOrDefault(key, "").strip();
+        if (existing.contains(INCREMENTAL_OFF))
+            return;
+        environment.put(key, existing.isEmpty() ? INCREMENTAL_OFF : INCREMENTAL_OFF + " " + existing);
     }
 
     private static boolean writesIntoRunningClasspath(Path workdir, String classpath) {
@@ -104,12 +109,13 @@ public final class BuildToolEnvironment {
         for (String token : command) {
             if (token == null)
                 continue;
-            String name = token.strip();
-            int cut = Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\'));
-            if (cut >= 0)
-                name = name.substring(cut + 1);
-            if (tools.contains(name.toLowerCase(Locale.ROOT)))
-                return true;
+            for (String part : token.split("[^A-Za-z0-9._-]+")) {
+                String name = part.toLowerCase(Locale.ROOT);
+                if (name.endsWith(".cmd") || name.endsWith(".bat"))
+                    name = name.substring(0, name.length() - 4);
+                if (tools.contains(name))
+                    return true;
+            }
         }
         return false;
     }
