@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { QueueEntry } from '../types/runtime.js';
 import { useStore } from '../store.js';
 import { splitAttachmentMarkers } from '../lib/attachments/attachments.js';
+import { isImeComposing } from '../lib/ime-guard.js';
 import { queueEntryBadges, queueEntryKey, queueHeader } from '../lib/queue.js';
 import { Icon } from './Icon.jsx';
 import { ActionButton } from './ui/ActionButton.js';
@@ -133,13 +134,31 @@ function QueueRow({
   const takingBack = useStore((state) => state.queueTakingBack);
   const skills = useStore((state) => state.skills);
   const [open, setOpen] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState('');
   const text = entry.text ?? entry.content ?? '';
   const spoken = splitAttachmentMarkers(text);
   const images = Array.isArray(entry.attachments) ? entry.attachments : [];
   const files = spoken.files || [];
-  const label = spoken.body || (images.length || files.length ? '这条没有文字，只有附件' : '这条没有文字');
+  let fallbackMediaLabel = '这条没有文字';
+  if (images.length || files.length) fallbackMediaLabel = '这条没有文字，只有附件';
+  const label = spoken.body || fallbackMediaLabel;
   const long = spoken.body.length > 80 || spoken.body.includes('\n');
   const badges = queueEntryBadges(entry, skills);
+  const entryKey = queueEntryKey(entry);
+
+  const commitEdit = async () => {
+    const trimmed = draft.trim();
+    if (!trimmed || busy) return;
+    const requirements = entry.requirements
+      ? {
+          constraints: entry.requirements.constraints || [],
+          acceptance: entry.requirements.acceptance || [],
+        }
+      : undefined;
+    const ok = await useStore.getState().saveQueueItem({ index, key: entryKey }, trimmed, requirements);
+    if (ok) setEditing(false);
+  };
 
   return (
     <>
@@ -147,14 +166,55 @@ function QueueRow({
         {index + 1}
       </span>
       <div className="queue-main">
-        <ActionButton
-          variant="ghost"
-          size="sm"
-          className={`queue-text${open || !long ? '' : ' is-clamped'}`}
-          label={label}
-          disabled={busy}
-          onClick={() => { if (long) setOpen((value) => !value); }}
-        />
+        {editing ? (
+          <div className="queue-edit-form">
+            <textarea
+              className="queue-edit-input"
+              rows={2}
+              aria-label={`编辑第 ${index + 1} 条排队消息`}
+              value={draft}
+              disabled={busy}
+              onChange={(event) => setDraft(event.target.value)}
+              onKeyDown={(event) => {
+                if (isImeComposing(event)) return;
+                if (event.key === 'Escape') {
+                  event.preventDefault();
+                  setEditing(false);
+                  return;
+                }
+                if ((event.metaKey || event.ctrlKey || !event.shiftKey) && event.key === 'Enter') {
+                  event.preventDefault();
+                  void commitEdit();
+                }
+              }}
+            />
+            <div className="queue-edit-actions">
+              <ActionButton
+                size="xs"
+                variant="primary"
+                label="保存"
+                disabled={busy || !draft.trim()}
+                onClick={() => void commitEdit()}
+              />
+              <ActionButton
+                size="xs"
+                variant="ghost"
+                label="取消"
+                disabled={busy}
+                onClick={() => setEditing(false)}
+              />
+            </div>
+          </div>
+        ) : (
+          <ActionButton
+            variant="ghost"
+            size="sm"
+            className={`queue-text${open || !long ? '' : ' is-clamped'}`}
+            label={label}
+            disabled={busy}
+            onClick={() => { if (long) setOpen((value) => !value); }}
+          />
+        )}
         {badges.length > 0 && (
           <div className="queue-meta-badges">
             {badges.map((badge) => (
@@ -194,6 +254,18 @@ function QueueRow({
             onClick={() => void useStore.getState().steerQueueItem(index)}
           />
         )}
+        <ActionButton
+          className="queue-edit"
+          label="编辑"
+          title="原地修改排队消息内容"
+          variant="ghost"
+          size="xs"
+          disabled={busy || takingBack || editing}
+          onClick={() => {
+            setDraft(text);
+            setEditing(true);
+          }}
+        />
         <ActionButton
           className="queue-takeback"
           label="收回"

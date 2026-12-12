@@ -3,6 +3,8 @@
 import './styles/layers.css';
 import { createRoot } from 'react-dom/client';
 import App from './components/App.jsx';
+import { ErrorBoundary, type ErrorBoundaryFallbackContext } from './components/ErrorBoundary.jsx';
+import { RootErrorFallback } from './components/RootErrorFallback.js';
 // 2) 全局布局与覆盖样式在 App（组件 CSS）之后加载，保持 late override 规则顺序不倒置。
 import './styles.css';
 import { useStore } from './store.js';
@@ -20,13 +22,21 @@ function configureMarkdownBridge(): void {
   });
 }
 
+function renderAppRootFallback(context: ErrorBoundaryFallbackContext) {
+  return <RootErrorFallback {...context} />;
+}
+
 function mountApplication(): void {
   configureMarkdownBridge();
   const rootElement = document.getElementById('root');
   if (!rootElement) {
     throw new Error('Missing mount container "#root": expected <div id="root"> in index.html');
   }
-  createRoot(rootElement).render(<App />);
+  createRoot(rootElement).render(
+    <ErrorBoundary name="应用根视图" fallbackRender={renderAppRootFallback}>
+      <App />
+    </ErrorBoundary>
+  );
 }
 
 mountApplication();

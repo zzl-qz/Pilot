@@ -8,7 +8,7 @@ import { countChangeFiles } from '../lib/changes.js';
 import { latestRunResult } from '../lib/events.js';
 import { latestThreadChecks, stripView } from '../lib/verification/strip.js';
 import type { BlockingDockKind } from './composer/ComposerDocks.js';
-import { resolveComposerAction } from '../lib/composer-state.js';
+import { resolveComposerAction, shouldAltEnterSteer } from '../lib/composer-state.js';
 import { resolveActiveSlashMode, stripSlashCommandPrefix, type ActiveSlashMode } from '../lib/commands.js';
 import { expandSmartContextMentions } from '../lib/mention.js';
 import { stepHistory } from '../lib/input-history.js';
@@ -566,6 +566,26 @@ export function Composer() {
       state.showNotice(nextMode === 'plan' ? '已切换为只读分析模式（Shift+Tab）' : '已切换为执行模式（Shift+Tab）');
       return;
     }
+    if (
+      shouldAltEnterSteer({
+        key: event.key,
+        altKey: event.altKey,
+        shiftKey: event.shiftKey,
+        metaKey: event.metaKey,
+        ctrlKey: event.ctrlKey,
+        altGraph: event.getModifierState?.('AltGraph'),
+        composing: Boolean(event.nativeEvent.isComposing || event.keyCode === 229),
+        running,
+        hasRunId: Boolean(runId),
+        hasText: Boolean((inputRef.current?.getText() || '').trim()),
+        attachmentCount: inputRef.current?.attachmentIds?.()?.length || 0,
+        editing: editTarget != null,
+      })
+    ) {
+      event.preventDefault();
+      void steerCurrent();
+      return;
+    }
     if (sendKey === 'mod-enter') {
       if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.getModifierState?.('AltGraph')) {
         event.preventDefault();
@@ -578,9 +598,12 @@ export function Composer() {
   }
 
   const sendKeyHint = sendKey === 'mod-enter' ? `${modifierKey}+Enter` : 'Enter';
-  const sendTitle = sendAction.stop
-    ? sendAction.title
-    : `${sendAction.label} (${sendKeyHint} · Shift+Tab 切模式)`;
+  let sendTitle = `${sendAction.label} (${sendKeyHint} · Shift+Tab 切模式)`;
+  if (sendAction.stop) {
+    sendTitle = sendAction.title;
+  } else if (running) {
+    sendTitle = `${sendAction.label} (${sendKeyHint} 排队 · Alt+Enter 纠正本轮 · Shift+Tab 切模式)`;
+  }
   const defaultSendShortcut = sendKey === 'mod-enter' ? 'Control+Enter Meta+Enter' : 'Enter';
   const sendShortcut = sendAction.stop ? 'Escape' : defaultSendShortcut;
 

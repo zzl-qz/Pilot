@@ -936,3 +936,13 @@ html[data-theme] body .sidebar .rail-foot .workspace-chip.pilot-btn:hover {
     animation: none;
   }
 }
+
+html[data-theme] body .sidebar .sidebar-sandbox-badge.pilot-status-pill {
+  flex: none;
+  font-size: var(--text-xs);
+}
+
+html[data-theme] body .sidebar .sidebar-kbd {
+  opacity: 0.65;
+  margin-inline-start: auto;
+}

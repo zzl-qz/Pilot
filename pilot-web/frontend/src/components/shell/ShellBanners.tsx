@@ -5,6 +5,126 @@ import { ActionButton } from '../ui/ActionButton.js';
 import { IconActionButton } from '../ui/IconActionButton.js';
 import { StatusPill } from '../ui/StatusPill.js';
 
+export interface ConnectionBannerModel {
+  kind: 'unauthorized' | 'error';
+  badge: string;
+  title: string;
+  detail: string;
+  actionLabel: string;
+  dismissible: boolean;
+}
+
+export function resolveConnectionBannerModel(input: {
+  unauthorized: string;
+  connStatus: string;
+  connText: string;
+  syncError: string;
+  reconnectAttempt: number;
+}): ConnectionBannerModel | null {
+  const unauthorized = (input.unauthorized || '').trim();
+  if (unauthorized) {
+    return {
+      kind: 'unauthorized',
+      badge: '401 未授权',
+      title: '访问认证已失效',
+      detail: unauthorized,
+      actionLabel: '重新认证并刷新',
+      dismissible: true
+    };
+  }
+  if (input.connStatus === 'error') {
+    const fallbackDetail = input.reconnectAttempt > 0
+      ? `第 ${input.reconnectAttempt} 次重连尝试中，恢复后会自动续订事件流。`
+      : '实时事件流连接中断，可等待自动重连或手动恢复。';
+    return {
+      kind: 'error',
+      badge: '连接异常',
+      title: input.connText || '事件流已断开',
+      detail: input.syncError || fallbackDetail,
+      actionLabel: '立即重连',
+      dismissible: false
+    };
+  }
+  if ((input.syncError || '').trim()) {
+    return {
+      kind: 'error',
+      badge: '同步异常',
+      title: '工作台数据同步失败',
+      detail: input.syncError.trim(),
+      actionLabel: '重试同步',
+      dismissible: false
+    };
+  }
+  return null;
+}
+
+/** HTTP 401 认证失效 / SSE 断线重连横幅：只订阅标量切片。 */
+export function ConnectionBanner() {
+  const unauthorized = useStore((state) => state.ui.unauthorized);
+  const connStatus = useStore((state) => state.ui.connection.status);
+  const connText = useStore((state) => state.ui.connection.text);
+  const syncError = useStore((state) => state.ui.syncError);
+  const reconnectAttempt = useStore((state) => state._reconnectAttempt || 0);
+  const model = resolveConnectionBannerModel({
+    unauthorized,
+    connStatus,
+    connText,
+    syncError,
+    reconnectAttempt
+  });
+  if (!model) return null;
+
+  const handlePrimaryAction = () => {
+    if (model.kind === 'unauthorized') {
+      if (typeof window !== 'undefined' && typeof window.location?.reload === 'function') {
+        window.location.reload();
+        return;
+      }
+    }
+    void useStore.getState().refreshWorkbench({ full: true, reconnect: true });
+  };
+
+  return (
+    <section
+      id="connection-banner"
+      className={`connection-banner is-${model.kind}`}
+      role={model.kind === 'unauthorized' ? 'alert' : 'status'}
+      aria-live={model.kind === 'unauthorized' ? 'assertive' : 'polite'}
+    >
+      <div className="connection-banner-copy">
+        <StatusPill
+          tone={model.kind === 'unauthorized' ? 'danger' : 'warn'}
+          size="sm"
+          className="connection-banner-badge"
+        >
+          {model.badge}
+        </StatusPill>
+        <strong className="connection-banner-title">{model.title}</strong>
+        <span className="connection-banner-detail">{model.detail}</span>
+      </div>
+      <div className="connection-banner-actions">
+        <ActionButton
+          id="connection-banner-retry"
+          size="xs"
+          variant={model.kind === 'unauthorized' ? 'danger' : 'secondary'}
+          label={model.actionLabel}
+          onClick={handlePrimaryAction}
+        />
+        {model.dismissible && (
+          <IconActionButton
+            id="connection-banner-dismiss"
+            size="xs"
+            variant="ghost"
+            label="暂不提示"
+            icon={<Icon name="close" />}
+            onClick={() => useStore.getState().clearUnauthorized()}
+          />
+        )}
+      </div>
+    </section>
+  );
+}
+
 /** 主区顶部的即时通知条：使用纯标量订阅隔离 store 变化。 */
 export function NoticeBanner() {
   const noticeText = useStore((state) => state.ui.notice?.text ?? null);

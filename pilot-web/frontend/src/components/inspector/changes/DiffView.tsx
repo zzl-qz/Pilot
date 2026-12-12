@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { DropdownMenu, type DropdownMenuItemData } from '@astryxdesign/core/DropdownMenu';
 import type { ChangeFile, DiffFile, DiffLine } from '../../../types/core.js';
 import { api } from '../../../api.js';
@@ -27,6 +27,12 @@ import { IconActionButton } from '../../ui/IconActionButton.js';
 import { StatusPill } from '../../ui/StatusPill.js';
 import { formatSelectedRangeLabel } from '../diff-format.js';
 import { DiffReviewFeedback } from './DiffReviewFeedback.jsx';
+import { DiffHunkLabel } from './DiffHunkLabel.jsx';
+import {
+  buildVisibleDiffEntries,
+  computeDiffWindow,
+  DIFF_WINDOW_THRESHOLD,
+} from './diff-window.js';
 import { type QueuedDiffComment } from './MultiFileDiffView.js';
 import { DIFF_LINE_LIMIT, executeHunkAction, lineStat, type ReviewReport } from './shared.jsx';
 /**
@@ -61,6 +67,11 @@ import { DIFF_LINE_LIMIT, executeHunkAction, lineStat, type ReviewReport } from 
     </button>
   );
 }
+const LINE_SIGN_CHAR: Record<string, string> = {
+  add: '+',
+  del: '−',
+};
+
 const DiffLinesBody = memo(function DiffLinesBody({
   diffMode,
   lines,
@@ -72,6 +83,10 @@ const DiffLinesBody = memo(function DiffLinesBody({
   busy,
   acceptingHunk,
   discardingHunk,
+  collapsedHunks,
+  scrollTop,
+  viewportHeight,
+  onToggleHunkCollapse,
   onSelectLine,
   onAcceptHunk,
   onDiscardHunk,
@@ -86,6 +101,10 @@ const DiffLinesBody = memo(function DiffLinesBody({
   busy: boolean;
   acceptingHunk: number | null;
   discardingHunk: number | null;
+  collapsedHunks: Readonly<Record<number, boolean>>;
+  scrollTop: number;
+  viewportHeight: number;
+  onToggleHunkCollapse: (hunkIndex: number) => void;
   onSelectLine: (lineIndex: number, shiftKey: boolean) => void;
   onAcceptHunk?: (hunkIndex: number) => void | Promise<void>;
   onDiscardHunk: (hunkIndex: number) => void | Promise<void>;
@@ -119,19 +138,61 @@ const DiffLinesBody = memo(function DiffLinesBody({
         />{' '}
       </span>
     );
+
+  const visibleSplitEntries = useMemo(
+    () =>
+      diffMode === 'split'
+        ? buildVisibleDiffEntries(
+            splitRows,
+            (row) => row.kind === 'hunk',
+            collapsedHunks,
+            (row) => (row.kind === 'hunk' ? row.index : -1),
+          )
+        : [],
+    [diffMode, splitRows, collapsedHunks],
+  );
+
+  const visibleUnifiedEntries = useMemo(
+    () =>
+      diffMode === 'unified'
+        ? buildVisibleDiffEntries(lines, (line) => line.kind === 'hunk', collapsedHunks)
+        : [],
+    [diffMode, lines, collapsedHunks],
+  );
+
   if (diffMode === 'split') {
+    const windowRange = computeDiffWindow({
+      total: visibleSplitEntries.length,
+      scrollTop,
+      viewportHeight,
+    });
+    const windowedEntries = visibleSplitEntries.slice(windowRange.start, windowRange.end);
     return (
-      <div className="diff-split-table" role="region" aria-label="左右分栏差异">
-        {' '}
-        {splitRows.map((row, rowIdx) => {
+      <div
+        className="diff-split-table"
+        role="region"
+        aria-label="左右分栏差异"
+        data-windowed={windowRange.virtualized ? 'true' : undefined}
+      >
+        {windowRange.topSpacerPx > 0 && (
+          <div className="diff-window-spacer" style={{ height: windowRange.topSpacerPx }} aria-hidden="true" />
+        )}
+        {windowedEntries.map((entry) => {
+          const row = entry.item;
           if (row.kind === 'hunk') {
             return (
-              <div key={rowIdx} className="diff-line is-hunk diff-split-hunk">
+              <div key={`hunk:${row.index}`} className="diff-line is-hunk diff-split-hunk">
                 {' '}
                 <span className="n" aria-hidden="true" />{' '}
-                <code className="diff-code" title={row.text}>
-                  {row.text}
-                </code>{' '}
+                <div className="diff-code diff-hunk-slot" title={row.text}>
+                  <DiffHunkLabel
+                    rawText={row.text}
+                    hunkIndex={row.index}
+                    collapsed={Boolean(collapsedHunks[row.index])}
+                    hiddenCount={entry.hiddenCount}
+                    onToggleCollapse={onToggleHunkCollapse}
+                  />
+                </div>{' '}
                 {renderHunkActions(row.index)}
               </div>
             );
@@ -139,7 +200,7 @@ const DiffLinesBody = memo(function DiffLinesBody({
           const leftSelected = isLineSelected(row.leftIndex);
           const rightSelected = isLineSelected(row.rightIndex);
           return (
-            <div key={rowIdx} className="diff-split-row">
+            <div key={`split:${entry.sourceIndex}`} className="diff-split-row">
               {' '}
               <div
                 className={`diff-line diff-split-cell ${
@@ -206,18 +267,39 @@ const DiffLinesBody = memo(function DiffLinesBody({
             </div>
           );
         })}
+        {windowRange.bottomSpacerPx > 0 && (
+          <div className="diff-window-spacer" style={{ height: windowRange.bottomSpacerPx }} aria-hidden="true" />
+        )}
       </div>
     );
   }
+
+  const windowRange = computeDiffWindow({
+    total: visibleUnifiedEntries.length,
+    scrollTop,
+    viewportHeight,
+  });
+  const windowedEntries = visibleUnifiedEntries.slice(windowRange.start, windowRange.end);
   return (
-    <div className="diff-unified-table" role="region" aria-label="统一差异">
-      {' '}
-      {lines.map((line, index) => {
-        const lineSelected = isLineSelected(index);
-        const sign = line.kind === 'add' ? '+' : line.kind === 'del' ? '−' : '';
+    <div
+      className="diff-unified-table"
+      role="region"
+      aria-label="统一差异"
+      data-windowed={windowRange.virtualized ? 'true' : undefined}
+    >
+      {windowRange.topSpacerPx > 0 && (
+        <div className="diff-window-spacer" style={{ height: windowRange.topSpacerPx }} aria-hidden="true" />
+      )}
+      {windowedEntries.map((entry) => {
+        const line = entry.item;
+        const lineIndex = entry.sourceIndex;
+        const lineSelected = isLineSelected(lineIndex);
+        const sign = LINE_SIGN_CHAR[line.kind] || '';
+        const targetArea = line.kind === 'del' ? '原文件' : '现文件';
+        const targetNo = line.kind === 'del' ? line.old : line.next;
         return (
           <div
-            key={index}
+            key={lineIndex}
             className={`diff-line is-${line.kind}${lineSelected ? ' is-selected' : ''}`}
           >
             {' '}
@@ -226,10 +308,10 @@ const DiffLinesBody = memo(function DiffLinesBody({
             ) : (
               <DiffLineGutterButton
                 className={`n${line.kind === 'del' ? ' is-old' : ''}`}
-                label={`选择${line.kind === 'del' ? '原文件' : '现文件'}第 ${line.kind === 'del' ? line.old : line.next} 行`}
+                label={`选择${targetArea}第 ${targetNo} 行`}
                 selected={lineSelected}
-                lineNumber={line.kind === 'del' ? line.old : line.next}
-                onClick={(shiftKey) => onSelectLine(index, shiftKey)}
+                lineNumber={targetNo}
+                onClick={(shiftKey) => onSelectLine(lineIndex, shiftKey)}
               />
             )}
             {line.kind !== 'hunk' && (
@@ -237,13 +319,29 @@ const DiffLinesBody = memo(function DiffLinesBody({
                 {sign}
               </span>
             )}
-            <code className="diff-code" title={line.kind === 'hunk' ? line.text : undefined}>
-              {renderedCodeLines[index] ?? line.text}
-            </code>{' '}
-            {line.kind === 'hunk' && renderHunkActions(index)}
+            {line.kind === 'hunk' ? (
+              <div className="diff-code diff-hunk-slot" title={line.text}>
+                <DiffHunkLabel
+                  rawText={line.text}
+                  hunkIndex={lineIndex}
+                  collapsed={Boolean(collapsedHunks[lineIndex])}
+                  hiddenCount={entry.hiddenCount}
+                  onToggleCollapse={onToggleHunkCollapse}
+                />
+              </div>
+            ) : (
+              <code className="diff-code">
+                {renderedCodeLines[lineIndex] ?? line.text}
+              </code>
+            )}
+            {' '}
+            {line.kind === 'hunk' && renderHunkActions(lineIndex)}
           </div>
         );
       })}
+      {windowRange.bottomSpacerPx > 0 && (
+        <div className="diff-window-spacer" style={{ height: windowRange.bottomSpacerPx }} aria-hidden="true" />
+      )}
     </div>
   );
 });
@@ -313,6 +411,11 @@ export const DiffView = memo(function DiffView({
   }, [scoped, change?.diff, preParsedFile, preParsedTruncated]);
   const [confirming, setConfirming] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [fileCollapsed, setFileCollapsed] = useState(false);
+  const [collapsedHunks, setCollapsedHunks] = useState<Record<number, boolean>>({});
+  const diffContainerRef = useRef<HTMLDivElement | null>(null);
+  const scrollRafRef = useRef<number | null>(null);
+  const [scrollMetrics, setScrollMetrics] = useState({ scrollTop: 0, viewportHeight: 640 });
   const [diffWrap, setDiffWrap] = useState<boolean>(
     () => safeLocalStorage().getItem('pilot.diffWrap') !== 'false',
   );
@@ -448,7 +551,64 @@ export const DiffView = memo(function DiffView({
   useEffect(() => {
     setSelection(null);
     setMoreOpen(false);
+    setFileCollapsed(false);
+    setCollapsedHunks({});
+    setScrollMetrics((prev) => ({ ...prev, scrollTop: 0 }));
   }, [path, report]);
+
+  const toggleHunkCollapse = useCallback((hunkIndex: number) => {
+    setCollapsedHunks((prev) => ({ ...prev, [hunkIndex]: !prev[hunkIndex] }));
+  }, []);
+
+  const totalRowCount = diffMode === 'split' ? splitRows.length : lines.length;
+  const shouldWindowRows = totalRowCount > DIFF_WINDOW_THRESHOLD;
+
+  useEffect(() => {
+    const container = diffContainerRef.current;
+    if (!container || fileCollapsed || !shouldWindowRows) return undefined;
+    const syncSize = () => {
+      setScrollMetrics({
+        scrollTop: container.scrollTop,
+        viewportHeight: container.clientHeight || 640,
+      });
+    };
+    syncSize();
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(syncSize);
+    observer.observe(container);
+    return () => {
+      observer.disconnect();
+    };
+  }, [fileCollapsed, shouldWindowRows, diffMode, path]);
+
+  useEffect(() => () => {
+    if (scrollRafRef.current != null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(scrollRafRef.current);
+    }
+  }, []);
+
+  const handleDiffScroll = useCallback(() => {
+    if (!shouldWindowRows) return;
+    const container = diffContainerRef.current;
+    if (!container) return;
+    if (typeof requestAnimationFrame !== 'function') {
+      setScrollMetrics({
+        scrollTop: container.scrollTop,
+        viewportHeight: container.clientHeight || 640,
+      });
+      return;
+    }
+    if (scrollRafRef.current != null) return;
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      const node = diffContainerRef.current;
+      if (!node) return;
+      setScrollMetrics({
+        scrollTop: node.scrollTop,
+        viewportHeight: node.clientHeight || 640,
+      });
+    });
+  }, [shouldWindowRows]);
   const selStart = selection ? Math.min(selection.anchor, selection.end) : -1;
   const selEnd = selection ? Math.max(selection.anchor, selection.end) : -1;
   const selectLine = useCallback((lineIndex: number, shiftKey: boolean) => {
@@ -649,6 +809,12 @@ export const DiffView = memo(function DiffView({
           : file);
   const viewStat = viewFile ? lineStat(viewFile, 'change-view-stat') : null;
   const { name: fileName, dir: fileDir } = splitPath(path);
+  let truncatedNote = '补丁超过展示上限，暂无可预览的片段。';
+  if (summaryTruncated && !scoped) {
+    truncatedNote = '工作区补丁超过展示上限，当前文件可能未显示完整。';
+  } else if (lines.length > 0) {
+    truncatedNote = '补丁超过展示上限，只显示了前一部分。';
+  }
   return (
     <div
       className="change-view"
@@ -667,6 +833,16 @@ export const DiffView = memo(function DiffView({
     >
       <div className="change-view-bar">
         <div className="change-view-file">
+          <IconActionButton
+            size="xs"
+            variant="ghost"
+            className={`change-file-collapse-btn${fileCollapsed ? ' is-collapsed' : ''}`}
+            icon={<Icon name="chevron" />}
+            label={fileCollapsed ? `展开 ${path} 差异` : `折叠 ${path} 差异`}
+            title={fileCollapsed ? '展开文件差异' : '折叠文件差异'}
+            aria-expanded={!fileCollapsed}
+            onClick={() => setFileCollapsed((prev) => !prev)}
+          />
           <span className="change-view-path" title={path}>
             {fileDir ? <span className="change-view-dir">{fileDir}</span> : null}
             <span className="change-view-name">{fileName}</span>
@@ -785,54 +961,74 @@ export const DiffView = memo(function DiffView({
           </div>
         )}
       </div>{' '}
-      <div
-        id="change-diff"
-        className={`change-diff${diffMode === 'split' ? ' is-split' : ''}${diffWrap ? '' : ' is-nowrap'}`}
-      >
-        {' '}
-        {change?.note && <p className="diff-empty">{change.note}</p>}
-        {truncated && (
-          <p className="diff-truncated" role="status">
-            {' '}
-            {summaryTruncated && !scoped
-              ? '工作区补丁超过展示上限，当前文件可能未显示完整。'
-              : lines.length
-                ? '补丁超过展示上限，只显示了前一部分。'
-                : '补丁超过展示上限，暂无可预览的片段。'}
-          </p>
-        )}
-        {file ? (
-          <>
-            {' '}
-            <DiffLinesBody
-              diffMode={diffMode}
-              lines={lines}
-              splitRows={splitRows}
-              renderedCodeLines={renderedCodeLines}
-              selStart={selStart}
-              selEnd={selEnd}
-              canDiscardHunk={canDiscardHunk}
-              busy={busy}
-              acceptingHunk={acceptingHunk}
-              discardingHunk={discardingHunk}
-              onSelectLine={selectLine}
-              onAcceptHunk={handleAcceptHunk}
-              onDiscardHunk={handleDiscardHunk}
-            />{' '}
-            {/* 生成出来的大文件动辄上万行，全铺出来会卡住滚动；先给一个明确的截断提示 */}
-            {displayableLines.length > DIFF_LINE_LIMIT && (
-              <p className="diff-truncated">
-                {' '}
-                只显示前 {DIFF_LINE_LIMIT}
-                行，还有 {displayableLines.length - DIFF_LINE_LIMIT}
-                行未渲染。{' '}
-              </p>
-            )}
-          </>
-        ) : (
-          renderNoDiffFallback()
-        )}
-      </div>{' '}
+      {fileCollapsed ? (
+        <div id="change-diff" className="change-diff is-collapsed">
+          <div className="diff-file-collapsed-note">
+            <span>{`已折叠 ${path}（共 ${totalRowCount} 行可展示差异）`}</span>
+            <ActionButton
+              size="xs"
+              variant="secondary"
+              label="展开差异"
+              onClick={() => setFileCollapsed(false)}
+            />
+          </div>
+        </div>
+      ) : (
+        <div
+          id="change-diff"
+          ref={diffContainerRef}
+          onScroll={handleDiffScroll}
+          className={`change-diff${diffMode === 'split' ? ' is-split' : ''}${diffWrap ? '' : ' is-nowrap'}`}
+        >
+          {' '}
+          {change?.note && <p className="diff-empty">{change.note}</p>}
+          {truncated && (
+            <p className="diff-truncated" role="status">
+              {truncatedNote}
+            </p>
+          )}
+          {file ? (
+            <>
+              {' '}
+              {shouldWindowRows && (
+                <p className="diff-window-banner" role="status">
+                  {`大差异已启用窗口化渲染（共 ${totalRowCount} 行，仅挂载可视区域）`}
+                </p>
+              )}
+              <DiffLinesBody
+                diffMode={diffMode}
+                lines={lines}
+                splitRows={splitRows}
+                renderedCodeLines={renderedCodeLines}
+                selStart={selStart}
+                selEnd={selEnd}
+                canDiscardHunk={canDiscardHunk}
+                busy={busy}
+                acceptingHunk={acceptingHunk}
+                discardingHunk={discardingHunk}
+                collapsedHunks={collapsedHunks}
+                scrollTop={scrollMetrics.scrollTop}
+                viewportHeight={scrollMetrics.viewportHeight}
+                onToggleHunkCollapse={toggleHunkCollapse}
+                onSelectLine={selectLine}
+                onAcceptHunk={handleAcceptHunk}
+                onDiscardHunk={handleDiscardHunk}
+              />{' '}
+              {/* 生成出来的大文件动辄上万行，全铺出来会卡住滚动；先给一个明确的截断提示 */}
+              {displayableLines.length > DIFF_LINE_LIMIT && (
+                <p className="diff-truncated">
+                  {' '}
+                  只显示前 {DIFF_LINE_LIMIT}
+                  行，还有 {displayableLines.length - DIFF_LINE_LIMIT}
+                  行未渲染。{' '}
+                </p>
+              )}
+            </>
+          ) : (
+            renderNoDiffFallback()
+          )}
+        </div>
+      )}{' '}
       {selection && (
         <DiffReviewFeedback
           selectionLabel={selectionLabel}

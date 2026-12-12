@@ -104,6 +104,7 @@ const RAW_CONTROLS: readonly RawControlEntry[] = [
 
   // 用量 (usage)
   ['usage-range', 'usage', '用量', 'Token 与费用统计范围（7 / 14 / 30 天）', '汇总模型请求次数、输入输出 Token、缓存命中率与多币种费用估算', ['token', 'cost', '费用', '成本', '缓存命中', '7 天', '14 天', '30 天'], '用量范围', '#usage-range'],
+  ['usage-budget', 'usage', '用量', '费用预算上限（单轮与每日封顶）', '设置单轮运行与单日累计美元上限，填 0 表示不限制', ['budget', 'cap', '预算', '上限', '额度', '限额', 'runCostCapUsd', 'dailyCostCapUsd'], '费用预算上限', '#usage-budget-section'],
   ['usage-daily', 'usage', '用量', '每日 Token 趋势与高消耗对话', '查看按天分布的 Token 柱状图、明细表及用量最多的会话排行', ['趋势', '明细', '用量最多的对话'], '每日 Token', '#usage-daily'],
 
   // 诊断 (diagnostics)

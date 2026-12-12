@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState, type RefObject } from 'react';
+import { Kbd } from '@astryxdesign/core/Kbd';
 import type { QuickCommand } from '../../types/input.js';
 import type { ComposerInputHandle } from './useComposerAttachments.js';
 import { api } from '../../api.js';
@@ -502,6 +503,11 @@ export function ComposerSuggestions({
           ) : fileEntries.map(({ path, index }) => renderFileOption(path, index)))}
         </div>
         {refMenu.fileNotice && <div className="composer-ref-footer" role="status">{refMenu.fileNotice}</div>}
+        <div className="composer-suggest-kbd-bar" role="note" aria-label="快捷按键提示">
+          <span className="composer-suggest-kbd-item"><Kbd keys="enter" /> 选择</span>
+          <span className="composer-suggest-kbd-item"><Kbd keys="tab" /> 补全</span>
+          <span className="composer-suggest-kbd-item"><Kbd keys="escape" /> 关闭</span>
+        </div>
       </div>
     );
   }
@@ -567,6 +573,11 @@ export function ComposerSuggestions({
           )}
         </div>
       )}
+      <div className="composer-suggest-kbd-bar" role="note" aria-label="快捷按键提示">
+        <span className="composer-suggest-kbd-item"><Kbd keys="enter" /> 插入</span>
+        <span className="composer-suggest-kbd-item"><Kbd keys="tab" /> 补全</span>
+        <span className="composer-suggest-kbd-item"><Kbd keys="escape" /> 关闭</span>
+      </div>
     </div>
   );
 }

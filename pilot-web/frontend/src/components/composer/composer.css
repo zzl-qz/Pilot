@@ -2788,3 +2788,100 @@ html[data-theme] .message-queue.message-queue .queue-edit-field {
     transition: none;
   }
 }
+
+/* === Codex/Antigravity Sandbox Chip, Live Cost / Context %, Queue Inline Edit & Suggestion Kbd === */
+html[data-theme] .composer-wrap.conversation-composer .composer-sandbox-chip.pilot-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--ink-tertiary);
+  font-size: var(--text-xs);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .composer-sandbox-chip.pilot-btn.is-enabled {
+  color: var(--status-ok-ink);
+  background: var(--status-ok-bg);
+  border-color: var(--status-ok-border);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .composer-usage-strip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .composer #context-chip.pilot-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding-inline: var(--space-2);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .composer-context-pct {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--ink-secondary);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .composer-cost-pill {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-subtle);
+  color: var(--ink-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .composer-suggest-kbd-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-3);
+  border-top: 1px solid var(--border-subtle);
+  background: var(--surface-subtle);
+  color: var(--ink-tertiary);
+  font-size: var(--text-xs);
+  flex: none;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .composer-suggest-kbd-item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+html[data-theme] .message-queue.message-queue .queue-edit-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: 100%;
+}
+
+html[data-theme] .message-queue.message-queue .queue-edit-input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 54px;
+  padding: var(--space-2);
+  border: 1px solid var(--border-focus);
+  border-radius: var(--radius-sm);
+  background: var(--surface-canvas);
+  color: var(--ink-primary);
+  font: var(--text-sm)/1.45 var(--font-sans);
+  resize: vertical;
+}
+
+html[data-theme] .message-queue.message-queue .queue-edit-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .approval-kbd {
+  opacity: 0.75;
+}

@@ -18,6 +18,7 @@ import { requireData } from './shared.js';
 const RECONNECT_BASE_MS = 800;
 const RECONNECT_MAX_MS = 15000;
 const CONNECTION_STABLE_MS = 10000;
+export const SSE_HEARTBEAT_TIMEOUT_MS = 45000;
 const MAX_STREAM_FAILURES = 3;
 const MAX_MIRROR_RETRIES = 6;
 
@@ -34,8 +35,10 @@ export function createSessionStreams(
   onRunAttention?: (payload: RunAttentionPayload) => void
 ) {
   let eventSource: EventSource | null = null;
+  let eventSourceSessionId: string | null = null;
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   let stableConnectionTimer: ReturnType<typeof setTimeout> | undefined;
+  let heartbeatTimer: ReturnType<typeof setTimeout> | undefined;
   let streamPaused = false;
   let circuitOpen = false;
   let streamFailures = 0;
@@ -138,9 +141,32 @@ export function createSessionStreams(
     cancelFlush();
   }
 
+  function clearHeartbeatTimer() {
+    clearTimeout(heartbeatTimer);
+    heartbeatTimer = undefined;
+  }
+
+  function armHeartbeatWatchdog(sessionId: string, source: EventSource) {
+    clearHeartbeatTimer();
+    if (isDocHidden()) return;
+    heartbeatTimer = setTimeout(() => {
+      heartbeatTimer = undefined;
+      if (eventSource !== source || get().sessionId !== sessionId || isDocHidden()) return;
+      console.warn('[sse] 心跳超时，主动断开并尝试重连', { sessionId, timeoutMs: SSE_HEARTBEAT_TIMEOUT_MS });
+      disconnectSse();
+      set((draft) => {
+        draft.ui.connection = { status: 'error', text: '心跳超时，重连中' };
+      });
+      get().scheduleReconnect(sessionId);
+    }, SSE_HEARTBEAT_TIMEOUT_MS);
+    unrefTimer(heartbeatTimer);
+  }
+
   function disconnectSse() {
     eventSource?.close();
     eventSource = null;
+    eventSourceSessionId = null;
+    clearHeartbeatTimer();
     clearTimeout(stableConnectionTimer);
     stableConnectionTimer = undefined;
   }
@@ -240,6 +266,7 @@ export function createSessionStreams(
 
   function onDocumentVisibility() {
     if (isDocHidden()) {
+      clearHeartbeatTimer();
       clearTimeout(mirrorReconnectTimer);
       mirrorReconnectTimer = undefined;
       if (mirrorSource) {
@@ -247,6 +274,9 @@ export function createSessionStreams(
         mirrorSource = null;
       }
       return;
+    }
+    if (eventSource && eventSourceSessionId && get().sessionId === eventSourceSessionId) {
+      armHeartbeatWatchdog(eventSourceSessionId, eventSource);
     }
     if (!externalMirrorStreamActive && get().sessionId && !mirrorSource) connectMirror();
   }
@@ -475,9 +505,15 @@ export function createSessionStreams(
       const revision = get().historyRevision;
       const source = new EventSource(`/api/sessions/${encodeURIComponent(sessionId)}/events?after=${cursor}${revision == null ? '' : `&revision=${revision}`}`);
       eventSource = source;
+      eventSourceSessionId = sessionId;
+      ensureVisibilityHook();
       const current = () => eventSource === source && get().sessionId === sessionId;
+      const touchHeartbeat = () => {
+        if (current()) armHeartbeatWatchdog(sessionId, source);
+      };
       const handle = (message: MessageEvent<string>) => {
         if (!current()) return;
+        touchHeartbeat();
         try {
           const raw = typeof message.data === 'string' ? message.data : '';
           const event = JSON.parse(raw) as EventEnvelope;
@@ -492,6 +528,9 @@ export function createSessionStreams(
         source.addEventListener(type, handle);
       }
       source.addEventListener('user.message', handle);
+      for (const pingType of ['heartbeat', 'stream.heartbeat', 'ping']) {
+        source.addEventListener(pingType, touchHeartbeat);
+      }
       source.addEventListener('stream.error', (message: MessageEvent<string>) => {
         if (!current()) return;
         disconnectSse();
@@ -504,6 +543,7 @@ export function createSessionStreams(
       });
       source.addEventListener('stream.preview', (message: MessageEvent<string>) => {
         if (!current()) return;
+        touchHeartbeat();
         try {
           const control = JSON.parse(message.data), snapshot = control.payload;
           if (control.sessionId !== sessionId || !snapshot || snapshot.historyRevision !== get().historyRevision
@@ -520,6 +560,7 @@ export function createSessionStreams(
       });
       source.addEventListener('stream.event', async (message: MessageEvent<string>) => {
         if (!current()) return;
+        touchHeartbeat();
         const epoch = get().sessionEpoch;
         try {
           const control = JSON.parse(message.data);
@@ -545,6 +586,7 @@ export function createSessionStreams(
       for (const kind of ['stream.ready', 'stream.reset']) {
         source.addEventListener(kind, (message: MessageEvent<string>) => {
           if (!current()) return;
+          touchHeartbeat();
           try {
             const control = JSON.parse(message.data);
             const revision = control.payload?.historyRevision;
@@ -557,8 +599,10 @@ export function createSessionStreams(
       }
       source.onopen = () => {
         if (!current()) return;
+        armHeartbeatWatchdog(sessionId, source);
         set((draft) => {
           draft.ui.connection = { status: 'ok', text: '已连接' };
+          draft.ui.unauthorized = '';
         });
         clearTimeout(stableConnectionTimer);
         stableConnectionTimer = setTimeout(() => {

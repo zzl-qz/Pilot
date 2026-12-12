@@ -28,6 +28,28 @@ export function totalCost(details: Partial<RequestGroup> | null | undefined) {
     ? costs.map(([currency, amount]) => formatCost(amount, currency)).join(' · ') : '—';
 }
 
+/** 优先读取当前运行明细费用，若无则汇总请求记录中的已计价开销。 */
+export function formatCompactSessionCost(
+  runUsage: { details?: Partial<RequestGroup> | null } | null | undefined,
+  requestReports: readonly (RequestReport | null | undefined)[] = [],
+): string | null {
+  const fromDetails = totalCost(runUsage?.details);
+  if (fromDetails !== '—') return fromDetails;
+  if (!requestReports.length) return null;
+  const groups = groupRequests(requestReports);
+  let pricedRequests = 0;
+  const costs: Record<string, number> = {};
+  for (const group of groups) {
+    pricedRequests += group.pricedRequests;
+    for (const [currency, amount] of Object.entries(group.costs)) {
+      costs[currency] = (costs[currency] || 0) + amount;
+    }
+  }
+  if (pricedRequests <= 0) return null;
+  const summary = totalCost({ pricedRequests, costs });
+  return summary === '—' ? null : summary;
+}
+
 export const REQUEST_PURPOSES: Record<string, string> = { main: '主任务', subagent: '子代理', compaction: '上下文压缩', review: '核验', finalization: '收尾' };
 
 /** 按请求用途归类，不能用子代理请求次数推算智能体个数。未知价格不记为零，不混加币种。 */
