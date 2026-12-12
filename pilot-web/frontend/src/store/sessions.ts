@@ -128,6 +128,7 @@ function resetSessionState(draft: StoreState) {
   draft.ui.checkpointDialog = null;
   draft.ui.changeView = null;
   draft.ui.reviewRunId = null;
+  draft.ui.selectedSubagentId = null;
   draft.changeReport = null;
   draft.changesState = '';
   draft.runChanges = null;

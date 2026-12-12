@@ -242,6 +242,22 @@ export function AgentDock(props?: AgentDockProps) {
                     <span className="agents-dock-item-right">
                       <span className="agents-dock-meta tabular-nums">{metaText}</span>
                       <span className={`agent-state is-${status}`}>{agentStatusLabel(status)}</span>
+                      <ActionButton
+                        variant="ghost"
+                        size="xs"
+                        className="agents-dock-open-inspector"
+                        label="侧栏查看"
+                        aria-label={`在侧栏查看 ${displayName}`}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          useStore.getState().setUi({
+                            inspectorOpen: true,
+                            inspectorTab: 'agents',
+                            selectedSubagentId: agent.id,
+                            ideMode: false
+                          });
+                        }}
+                      />
                       {hasDetail && (
                         <ActionButton
                           variant="ghost"

@@ -360,6 +360,7 @@ const INSPECTOR_TAB_ENTRIES: ReadonlyArray<{ tab: string; label: string; descrip
   { tab: 'commands', label: '审阅 · 命令与终端', description: '查看后台命令与终端输出', keywords: ['检查器', '终端', '命令', 'terminal', 'commands', 'shell', 'inspector', '审阅'] },
   { tab: 'browser', label: '审阅 · 浏览器', description: '查看受控浏览器画面与日志', keywords: ['检查器', '浏览器', '网页', 'browser', 'inspector', '审阅'] },
   { tab: 'products', label: '审阅 · 成果', description: '查看本会话沉淀的文档与产物', keywords: ['检查器', '成果', '产物', 'products', 'inspector', '审阅'] },
+  { tab: 'agents', label: '审阅 · 子代理', description: '查看子代理完整对话、实时状态与就地审批', keywords: ['检查器', '子代理', 'subagent', 'agents', '审批', 'inspector', '审阅'] },
   { tab: 'instructions', label: '审阅 · 项目说明 (AGENTS.md)', description: '编辑工作区根目录 AGENTS.md 并按仓库起草', keywords: ['检查器', '项目说明', 'instructions', 'agents', 'rules', 'inspector', '审阅'] },
   { tab: 'files', label: '审阅 · 交付物工作台', description: '高清预览、批注与回退交付物版本', keywords: ['检查器', '交付物', '工作台', '附件', '批注', 'file', 'files', 'workbench', 'inspector', '审阅'] },
   { tab: 'chat', label: '审阅 · 侧边对话', description: '独立追问而不打断主任务', keywords: ['检查器', '侧边', '对话', 'side', 'chat', 'inspector', '审阅'] },

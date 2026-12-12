@@ -15,7 +15,11 @@ export type UnifiedAnnotation =
   | { kind: 'webpage'; url: string; title?: string; quote: string; selector?: string; paragraph?: string; comment?: string; mode: 'comment' | 'quote' }
   | { kind: 'pdf'; path: string; page: number; quote: string; comment?: string; mode: 'comment' | 'quote' }
   | { kind: 'html'; title: string; path?: string; quote: string; selector?: string; comment?: string; mode: 'comment' | 'quote' }
-  | { kind: 'notebook'; path: string; cellIndex: number; cellType: 'code' | 'markdown' | 'raw'; quote: string; comment?: string; mode: 'comment' | 'quote' };
+  | { kind: 'notebook'; path: string; cellIndex: number; cellType: 'code' | 'markdown' | 'raw'; quote: string; comment?: string; mode: 'comment' | 'quote' }
+  | { kind: 'thread'; role?: 'user' | 'assistant'; sequence?: number | null; quote: string; comment?: string; mode: 'comment' | 'quote' }
+  | { kind: 'code'; path: string; startLine?: number | null; endLine?: number | null; quote: string; comment?: string; mode: 'comment' | 'quote' }
+  | { kind: 'diff'; path: string; line?: number | null; quote: string; comment?: string; mode: 'comment' | 'quote' }
+  | { kind: 'artifact'; title: string; path?: string; quote: string; comment?: string; mode: 'comment' | 'quote' };
 
 export interface SandboxUserActionEvent { action: string; label: string; payload: unknown }
 export interface SandboxAnnotateEvent { quote: string; selector: string; comment: string; mode: 'comment' | 'quote' }
@@ -83,6 +87,14 @@ function cellTypeLabel(cellType: 'code' | 'markdown' | 'raw'): string {
   return '原始';
 }
 
+function formatLineSpan(start?: number | null, end?: number | null): string {
+  const s = typeof start === 'number' && Number.isFinite(start) && start > 0 ? Math.floor(start) : null;
+  const e = typeof end === 'number' && Number.isFinite(end) && end > 0 ? Math.floor(end) : null;
+  if (s != null && e != null) return s === e ? `L${s}` : `L${Math.min(s, e)}-L${Math.max(s, e)}`;
+  if (s != null) return `L${s}`;
+  return '';
+}
+
 function formatAnchorLine(item: UnifiedAnnotation): string {
   if (item.kind === 'webpage') {
     const title = stripControlChars(item.title || '').trim();
@@ -102,6 +114,26 @@ function formatAnchorLine(item: UnifiedAnnotation): string {
     const path = stripControlChars(item.path || '').trim();
     const selector = stripControlChars(item.selector || '').trim();
     return `HTML 产物：${title}${path ? ` (\`${path}\`)` : ''}${selector ? ` · 选择器 \`${selector}\`` : ''}`;
+  }
+  if (item.kind === 'thread') {
+    const who = item.role === 'user' ? '用户' : '助手';
+    const seq = typeof item.sequence === 'number' && Number.isFinite(item.sequence) ? ` #${item.sequence}` : '';
+    return `对话记录（${who}${seq}）`;
+  }
+  if (item.kind === 'code') {
+    const path = stripControlChars(item.path || '').trim() || '当前文件';
+    const span = formatLineSpan(item.startLine, item.endLine);
+    return `工作区文件：\`${path}\`${span ? ` (${span})` : ''}`;
+  }
+  if (item.kind === 'diff') {
+    const path = stripControlChars(item.path || '').trim() || '工作区变更';
+    const lineNo = typeof item.line === 'number' && Number.isFinite(item.line) && item.line > 0 ? Math.floor(item.line) : null;
+    return `代码变更 Diff：\`${path}\`${lineNo ? ` · 第 ${lineNo} 行` : ''}`;
+  }
+  if (item.kind === 'artifact') {
+    const title = stripControlChars(item.title || '').trim() || '任务产物';
+    const path = stripControlChars(item.path || '').trim();
+    return `任务产物：${title}${path ? ` (\`${path}\`)` : ''}`;
   }
   const cellNo = Math.max(1, Math.floor(Number(item.cellIndex) || 0) + 1);
   return `Notebook：\`${stripControlChars(item.path).trim()}\` · Notebook 单元格 #${cellNo} (${cellTypeLabel(item.cellType)})`;

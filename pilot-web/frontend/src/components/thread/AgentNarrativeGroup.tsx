@@ -271,14 +271,27 @@ const AgentCard = memo(function AgentCard({ agent }: { agent: AgentView }) {
           )}
           <div className="agent-card-toolbar">
             {sessionId && (
-              <ActionButton
-                variant="ghost"
-                size="sm"
-                label={showDetail ? '收起子会话与 Diff' : '查看子会话与 Diff'}
-                isLoading={busy === 'detail'}
-                disabled={busy === 'cancel' || busy === 'merge' || busy === 'discard'}
-                onClick={toggleDetail}
-              />
+              <>
+                <ActionButton
+                  variant="ghost"
+                  size="sm"
+                  label="侧栏查看"
+                  onClick={() => useStore.getState().setUi({
+                    inspectorOpen: true,
+                    inspectorTab: 'agents',
+                    selectedSubagentId: agent.id,
+                    ideMode: false
+                  })}
+                />
+                <ActionButton
+                  variant="ghost"
+                  size="sm"
+                  label={showDetail ? '收起子会话与 Diff' : '查看子会话与 Diff'}
+                  isLoading={busy === 'detail'}
+                  disabled={busy === 'cancel' || busy === 'merge' || busy === 'discard'}
+                  onClick={toggleDetail}
+                />
+              </>
             )}
             {live && sessionId && (
               <ActionButton

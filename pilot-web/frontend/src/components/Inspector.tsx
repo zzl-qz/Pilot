@@ -58,6 +58,18 @@ const PANEL_TITLES: Record<string, string> = {
   overview: '会话看板', files: '交付物工作台', chat: '侧边对话'
 };
 
+export interface PrimaryTabDef {
+  id: string;
+  label: string;
+  title: string;
+}
+
+const AGENTS_PRIMARY_TAB: PrimaryTabDef = {
+  id: 'agents',
+  label: '子代理',
+  title: '在侧栏查看子代理对话与就地审批'
+};
+
 /** 选择器默认值必须稳定，否则每次返回新数组会让 zustand 反复触发重渲染。 */
 const NO_TASKS: never[] = [];
 
@@ -69,10 +81,11 @@ export function selectVisiblePrimaryTabs(options: {
   hasBrowser: boolean;
   hasCommands: boolean;
   hasProducts: boolean;
-}) {
-  const layoutAllowed = options.workbenchLayout === 'knowledge'
+  hasAgents?: boolean;
+}): PrimaryTabDef[] {
+  const layoutAllowed: PrimaryTabDef[] = options.workbenchLayout === 'knowledge'
     ? TABS.filter((item) => item.id !== 'changes' && item.id !== 'commands')
-    : TABS;
+    : [...TABS];
   const nonEmpty: Record<string, boolean> = {
     changes: options.hasChanges,
     preview: options.hasPreview,
@@ -81,6 +94,9 @@ export function selectVisiblePrimaryTabs(options: {
     products: options.hasProducts
   };
   const filtered = layoutAllowed.filter((item) => nonEmpty[item.id] || item.id === options.activeTab);
+  if (options.hasAgents || options.activeTab === 'agents') {
+    filtered.push(AGENTS_PRIMARY_TAB);
+  }
   if (filtered.length > 0) return filtered;
   const fallbackId = options.workbenchLayout === 'knowledge' ? 'products' : 'changes';
   return layoutAllowed.filter((item) => item.id === fallbackId);
@@ -90,6 +106,7 @@ export function selectVisiblePrimaryTabs(options: {
 export function Inspector() {
   const tab = useStore((state) => state.ui.inspectorTab);
   const open = useStore((state) => state.ui.inspectorOpen);
+  const selectedSubagentId = useStore((state) => state.ui.selectedSubagentId ?? null);
   const sessionId = useStore((state) => state.sessionId);
   const workspace = useStore((state) => state.workspace);
   const workbenchLayout = useStore((state) => state.ui.workbenchLayout || 'coding');
@@ -97,6 +114,12 @@ export function Inspector() {
   const hasRunChanges = useStore((state) => Boolean(state.runChanges?.files?.length));
   const hasPreview = useStore((state) => Boolean(state.ui.previewPath || state._previewData));
   const hasCommands = useStore((state) => (state.commandTasks || NO_TASKS).length > 0);
+  const agentsMap = useStore((state) => state.agents);
+  const pendingApprovalsMap = useStore((state) => state.pendingApprovals);
+  const agentList = Object.values(agentsMap || {});
+  const hasAgents = agentList.length > 0;
+  const agentsNeedAttention = agentList.some((item) => item.status === 'waiting_approval' || item.status === 'running')
+    || Object.values(pendingApprovalsMap || {}).some((entry) => Boolean((entry as { agentId?: string; agent?: string }).agentId || (entry as { agent?: string }).agent));
   const hasThreadProducts = useStore((state) => state.thread.rows.some((row) => (
     row.type === 'turn' && (
       row.tools.some((tool) => String(tool?.name || '').toLowerCase() === 'publish_artifact')
@@ -135,7 +158,8 @@ export function Inspector() {
     hasPreview,
     hasBrowser,
     hasCommands,
-    hasProducts: hasThreadProducts || fetchedProductsCount > 0
+    hasProducts: hasThreadProducts || fetchedProductsCount > 0,
+    hasAgents
   });
   const visibleMoreTabs = workbenchLayout === 'knowledge'
     ? MORE_TABS.filter((item) => item.id !== 'terminal')
@@ -145,7 +169,7 @@ export function Inspector() {
   const [moreOpen, setMoreOpen] = useState(false);
   const anchored = supportsAnchoredLayers();
 
-  const isPrimaryTab = PRIMARY_TAB_IDS.has(tab);
+  const isPrimaryTab = PRIMARY_TAB_IDS.has(tab) || tab === 'agents';
 
   useEffect(() => {
     if (isPrimaryTab) lastPrimaryTabRef.current = tab;
@@ -164,7 +188,7 @@ export function Inspector() {
 
   const panelTitle = PANEL_TITLES[tab] || '工作区';
   const sideChatOpen = tab === 'chat';
-  const moreActive = MORE_TABS.some((item) => item.id === tab);
+  const moreActive = !isPrimaryTab && MORE_TABS.some((item) => item.id === tab);
   const openTab = (id: string) => useStore.getState().setUi({ inspectorTab: id });
 
   return (
@@ -228,6 +252,7 @@ export function Inspector() {
                       {item.id === 'changes' && <ChangeBadge />}
                       {item.id === 'browser' && browserBusy && <span className="tab-dot is-live" aria-hidden="true" />}
                       {item.id === 'commands' && <CommandDot />}
+                      {item.id === 'agents' && agentsNeedAttention && <span className="tab-dot is-pulse" aria-hidden="true" />}
                     </ActionButton>
                   );
                 })}
@@ -304,7 +329,13 @@ export function Inspector() {
             {tab === 'capabilities' && <CapabilitiesPanel />}
             {tab === 'instructions' && <ProjectInstructionsPanel />}
             {tab === 'terminal' && <InteractiveTerminalPanel sessionId={sessionId} workspace={workspace} compact />}
-            {tab === 'agents' && <SubagentConsolePanel sessionId={sessionId} />}
+            {tab === 'agents' && (
+              <SubagentConsolePanel
+                sessionId={sessionId}
+                initialAgentId={selectedSubagentId}
+                onSelectAgent={(agentId) => useStore.getState().setUi({ selectedSubagentId: agentId })}
+              />
+            )}
             {tab === 'pipelines' && <PipelineLiveInspectorBridge sessionId={sessionId} />}
             {tab === 'overview' && <WorkspaceOverviewPanel />}
             {tab === 'browser' && <BrowserPanel toolsMenuOpen={moreOpen} />}

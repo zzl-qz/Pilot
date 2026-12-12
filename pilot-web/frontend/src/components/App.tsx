@@ -223,7 +223,8 @@ function Workbench() {
   const appStyle: React.CSSProperties & { '--sidebar-w'?: string; '--activity-w'?: string } = {};
   if (layout.sidebarW) appStyle['--sidebar-w'] = `${layout.sidebarW}px`;
   const wideInspector = inspectorTab === 'browser' || inspectorTab === 'preview' || inspectorTab === 'files'
-    || inspectorTab === 'commands' || inspectorTab === 'changes' || inspectorTab === 'products';
+    || inspectorTab === 'commands' || inspectorTab === 'changes' || inspectorTab === 'products'
+    || inspectorTab === 'agents';
   if (wideInspector && inspectorOpen) {
     const isBrowserTab = inspectorTab === 'browser';
     const minTarget = isBrowserTab ? 480 : 460;

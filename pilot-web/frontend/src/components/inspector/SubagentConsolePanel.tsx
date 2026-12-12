@@ -175,10 +175,22 @@ export function SubagentConsolePanel({
     finally { if (!silent) setLoadingDetail(false); }
   }, [sessionId]);
 
+  const initialAgentRef = useRef(initialAgentId);
+  initialAgentRef.current = initialAgentId;
+
   useEffect(() => {
-    setSelectedId(initialAgentId ?? null); setDetail(null); setNotice(''); setError('');
+    setSelectedId(initialAgentRef.current ?? null);
+    setDetail(null);
+    setNotice('');
+    setError('');
     void loadList(false);
-  }, [sessionId, initialAgentId, loadList]);
+  }, [sessionId, loadList]);
+
+  useEffect(() => {
+    if (!initialAgentId) return;
+    setSelectedId(initialAgentId);
+    setFilter((current) => (current === 'all' ? current : 'all'));
+  }, [initialAgentId]);
 
   useEffect(() => {
     if (!sessionId) return;

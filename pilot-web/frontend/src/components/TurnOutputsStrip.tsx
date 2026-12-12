@@ -184,6 +184,18 @@ export function TurnOutputsStrip() {
 
   const activateOutput = (item: TurnOutputItem) => {
     if (item.inspectorTab) {
+      if (item.id === 'agents') {
+        const preferred = agentValues.find((agent) => agent.status === 'waiting_approval')
+          || agentValues.find((agent) => agent.status === 'running')
+          || agentValues[0];
+        useStore.getState().setUi({
+          inspectorOpen: true,
+          inspectorTab: 'agents',
+          selectedSubagentId: preferred?.id ?? null,
+          ideMode: false
+        });
+        return;
+      }
       useStore.getState().setUi({ inspectorOpen: true, inspectorTab: item.inspectorTab, ideMode: false });
       return;
     }

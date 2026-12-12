@@ -1,5 +1,35 @@
 .side-quote-actions {
   max-width: calc(100vw - var(--space-4));
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.selection-comment-form {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1);
+  width: 100%;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.selection-comment-input {
+  flex: 1 1 180px;
+  min-width: 140px;
+  height: var(--control-xs);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface-canvas);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
+  outline: none;
+}
+
+.selection-comment-input:focus-visible {
+  border-color: var(--border-focus);
+  box-shadow: var(--focus-shadow);
 }
 
 html[data-theme] #panel-side-chat.side-chat-panel {
