@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
+import { Kbd } from '@astryxdesign/core/Kbd';
 import { StatusDot } from '@astryxdesign/core/StatusDot';
 import type { PendingApproval } from '../../types/thread.js';
 import { useStore } from '../../store.js';
@@ -52,6 +53,57 @@ function readReversibilityNote(item: TieredPendingApproval): string | null {
   }
   return '';
 }
+export const ApprovalDiffPreview = memo(function ApprovalDiffPreview({
+  previewDiff,
+  previewPath,
+}: {
+  previewDiff: string;
+  previewPath: string;
+}) {
+  const renderedLines = useMemo(() => {
+    const diffLines = previewDiff.split('\n');
+    const diffLang = detectCodeLanguage(previewPath);
+    return diffLines.map((line, index) => {
+      const cls = previewDiffLineClass(line);
+      const isCode = Boolean(diffLang && (cls === 'is-add' || cls === 'is-del' || cls === ''));
+      const prefix = isCode && (line.startsWith('+') || line.startsWith('-') || line.startsWith(' '))
+        ? line[0]
+        : '';
+      const codeBody = prefix ? line.slice(1) : line;
+      const tokens = isCode && diffLang ? tokenizeCodeLine(codeBody, diffLang) : null;
+      return { index, cls, line, prefix, tokens };
+    });
+  }, [previewDiff, previewPath]);
+
+  return (
+    <details className="approval-diff-preview" open>
+      <summary>改动差异{previewPath ? `（${previewPath}）` : ''}</summary>
+      <pre className="approval-diff-lines">
+        {renderedLines.map(({ index, cls, line, prefix, tokens }) => (
+          <span key={index} className={`approval-diff-line ${cls}`}>
+            {tokens ? (
+              <>
+                {prefix}
+                {tokens.map((tok, j) => {
+                  if (tok.kind === 'plain') return tok.text;
+                  return (
+                    <span key={j} className={`tok-${tok.kind}`}>
+                      {tok.text}
+                    </span>
+                  );
+                })}
+              </>
+            ) : (
+              line
+            )}
+            {'\n'}
+          </span>
+        ))}
+      </pre>
+    </details>
+  );
+});
+
 /** 底部审批 dock：需要人工批准的工具调用。 */ function formatApprovalArgs(
   name: string,
   raw: unknown,
@@ -416,7 +468,7 @@ function ApprovalCard({
           {tierMeta.reversibilityNote}
         </p>
       )}
-      {hasPlanMarkdown ? (
+      {hasPlanMarkdown && (
         <div className="approval-plan-card" aria-label="实施计划内容">
           {typeof item.args === 'string' && formattedArgs && (
             <p className="approval-plan-summary">{formattedArgs}</p>
@@ -425,51 +477,10 @@ function ApprovalCard({
             <MarkdownBody text={planMarkdown} />
           </div>
         </div>
-      ) : previewDiff ? (
+      )}
+      {!hasPlanMarkdown && previewDiff && (
         <>
-          {(() => {
-            const diffLines = previewDiff.split('\n');
-            const diffLang = detectCodeLanguage(previewPath);
-            return (
-              <details className="approval-diff-preview" open>
-                <summary>改动差异{previewPath ? `（${previewPath}）` : ''}</summary>
-                <pre className="approval-diff-lines">
-                  {diffLines.map((line, i) => {
-                    const cls = previewDiffLineClass(line);
-                    const isCode = diffLang && (cls === 'is-add' || cls === 'is-del' || cls === '');
-                    const prefix =
-                      isCode &&
-                      (line.startsWith('+') || line.startsWith('-') || line.startsWith(' '))
-                        ? line[0]
-                        : '';
-                    const codeBody = prefix ? line.slice(1) : line;
-                    const tokens = isCode ? tokenizeCodeLine(codeBody, diffLang) : null;
-                    return (
-                      <span key={i} className={`approval-diff-line ${cls}`}>
-                        {tokens ? (
-                          <>
-                            {prefix}
-                            {tokens.map((tok, j) =>
-                              tok.kind === 'plain' ? (
-                                tok.text
-                              ) : (
-                                <span key={j} className={`tok-${tok.kind}`}>
-                                  {tok.text}
-                                </span>
-                              ),
-                            )}
-                          </>
-                        ) : (
-                          line
-                        )}
-                        {'\n'}
-                      </span>
-                    );
-                  })}
-                </pre>
-              </details>
-            );
-          })()}
+          <ApprovalDiffPreview previewDiff={previewDiff} previewPath={previewPath} />
           {formattedArgs && (
             <details className="approval-args-details">
               <summary>查看参数详情</summary>
@@ -479,12 +490,11 @@ function ApprovalCard({
             </details>
           )}
         </>
-      ) : (
-        formattedArgs && (
-          <pre className="approval-args" tabIndex={0} aria-label="操作参数">
-            {formattedArgs}
-          </pre>
-        )
+      )}
+      {!hasPlanMarkdown && !previewDiff && formattedArgs && (
+        <pre className="approval-args" tabIndex={0} aria-label="操作参数">
+          {formattedArgs}
+        </pre>
       )}
       {rejectOpen && (
         <form
@@ -540,6 +550,7 @@ function ApprovalCard({
               disabled={cardBusy}
               title={index === 0 ? `拒绝 (${altShortcut('N')})` : undefined}
               aria-keyshortcuts={index === 0 ? 'Alt+N' : undefined}
+              endContent={index === 0 ? <Kbd keys="alt+n" className="approval-kbd" /> : undefined}
               onClick={() => resolve(item.callId, false)}
             />
           )}
@@ -550,6 +561,7 @@ function ApprovalCard({
             disabled={cardBusy}
             title={index === 0 ? `批准 (${altShortcut('Y')})` : undefined}
             aria-keyshortcuts={index === 0 ? 'Alt+Y' : undefined}
+            endContent={index === 0 ? <Kbd keys="alt+y" className="approval-kbd" /> : undefined}
             onClick={() =>
               resolve(
                 item.callId,

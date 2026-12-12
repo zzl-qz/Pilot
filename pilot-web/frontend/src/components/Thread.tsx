@@ -1,35 +1,4 @@
-import { lazy, Suspense, useMemo } from 'react';
-import type { ThreadRow, TurnRow } from '../types/thread.js';
-import { duplicateResult } from '../lib/interaction.js';
-import { extractLegacyHaltChecks } from '../lib/assistant-blocks.js';
-import type { DisplayThreadRow } from '../lib/thread-display.js';
-
-function rowHasChecks(row: DisplayThreadRow): boolean {
-  if (row.type !== 'result' || row.continued) return false;
-  return Boolean(row.checks?.length) || extractLegacyHaltChecks(row.detail || '').checks.length > 0;
-}
-
-function hasFollowingChecks(rows: readonly DisplayThreadRow[], index: number): boolean {
-  for (let i = index + 1; i < rows.length; i += 1) {
-    const candidate = rows[i];
-    if (candidate.type === 'user') break;
-    if (rowHasChecks(candidate)) return true;
-  }
-  return false;
-}
-
-/** 紧随其后的同轮结果卡是否为非正常完成（如运行失败 / 中止），用于消除原始错误兜底正文与错误卡的双重刷屏。 */
-function hasFollowingNonCompletedResult(rows: readonly DisplayThreadRow[], index: number): boolean {
-  for (let i = index + 1; i < rows.length; i += 1) {
-    const candidate = rows[i];
-    if (candidate.type === 'user') break;
-    if (candidate.type === 'result' && !candidate.continued && candidate.outcome !== 'COMPLETED') {
-      return true;
-    }
-  }
-  return false;
-}
-import { buildThreadDisplay } from '../lib/thread-display.js';
+import { lazy, memo, Suspense, useCallback, useMemo } from 'react';
 import { useStore } from '../store.js';
 import { formatTime } from '../thread-utils.js';
 import { ErrorBoundary } from './ErrorBoundary.jsx';
@@ -37,11 +6,38 @@ import { useThreadScroll, latestAnimation } from './thread/useThreadScroll.js';
 import { ThreadEmptyState } from './thread/ThreadEmptyState.js';
 import { RetryRow, ThreadBottomButton, ThreadLoadingSkeleton } from './thread/ThreadChrome.js';
 import { LiveTurnWaiting, RowView } from './thread/TurnRowView.js';
+import { buildThreadViewModel, type ThreadRowEntry } from './thread/thread-view-model.js';
 import './conversation.css';
 import './thread/thread-layout.css';
 import './thread/process-narrative.css';
 import './thread/markdown-prose.css';
 import './thread/outcome-plan.css';
+
+const ThreadRowList = memo(function ThreadRowList({
+  entries,
+  hasPinnedPlan,
+}: {
+  entries: readonly ThreadRowEntry[];
+  hasPinnedPlan: boolean;
+}) {
+  return (
+    <>
+      {entries.map((entry) => (
+        <RowView
+          key={entry.row.key}
+          row={entry.row}
+          duplicate={entry.duplicate}
+          hasPrecedingReply={entry.hasPrecedingReply}
+          hasFollowingResultChecks={entry.hasFollowingResultChecks}
+          hasFollowingErrorResult={entry.hasFollowingErrorResult}
+          isLast={entry.isLast}
+          isLastResult={entry.isLastResult}
+          hasPinnedPlan={hasPinnedPlan}
+        />
+      ))}
+    </>
+  );
+});
 
 const ThreadNavigator = lazy(() => import('./ThreadNavigator.jsx'));
 const PlanCard = lazy(() => import('./thread/PlanReview.jsx').then((m) => ({ default: m.PlanCard })));
@@ -70,20 +66,28 @@ export function Thread() {
     requestLaterHistory
   } = useThreadScroll(rows);
 
-  const display = useMemo(() => buildThreadDisplay(rows), [rows]);
+  const threadView = useMemo(() => buildThreadViewModel(rows), [rows]);
+
   const sessionLoading = useStore((state) => state.sessionLoading);
   const running = useStore((state) => state.running);
   const returnToLatest = useStore((state) => state.returnToLatest);
   const hasPendingApprovals = useStore((state) => Object.keys(state.pendingApprovals || {}).length > 0);
   const hasPendingQuestions = useStore((state) => Object.keys(state.pendingQuestions || {}).length > 0);
-  const bottomHint = hasPendingApprovals ? '等待批准' : hasPendingQuestions ? '等待选择' : running ? '有新输出' : '';
-  const lastResultRow = display.rows.findLast((row) => row.type === 'result');
-  const lastInteractionIndex = display.rows.findLastIndex((row) => row.type === 'turn' || row.type === 'user');
-  const lastInteractionRow = lastInteractionIndex >= 0 ? display.rows[lastInteractionIndex] : null;
-  const showPendingTurnPlaceholder = running && lastInteractionRow?.type === 'user';
-  const hasActivePinnedPlan = Boolean(
-    display.pinnedPlan && (display.pinnedPlan.items || []).some((item) => item.status !== 'completed' && item.status !== 'done')
-  );
+  let bottomHint = '';
+  if (hasPendingApprovals) bottomHint = '等待批准';
+  else if (hasPendingQuestions) bottomHint = '等待选择';
+  else if (running) bottomHint = '有新输出';
+
+  const showPendingTurnPlaceholder = running && threadView.lastInteractionRow?.type === 'user';
+
+  const handleBottomJump = useCallback(() => {
+    if (history.hasNewer) void returnToLatest();
+    else scrollToBottom({ animation: latestAnimation() });
+  }, [history.hasNewer, returnToLatest, scrollToBottom]);
+
+  const handleReturnLatest = useCallback(() => {
+    void returnToLatest();
+  }, [returnToLatest]);
 
   if (sessionLoading && !rows.length && !eventCount) {
     return <ThreadLoadingSkeleton />;
@@ -115,19 +119,7 @@ export function Thread() {
               ) : null}
             </div>
           )}
-          {display.rows.map((row, index) => (
-            <RowView
-              key={row.key}
-              row={row}
-              duplicate={row.type === 'result' && duplicateResult(display.rows as ThreadRow[], index)}
-              hasPrecedingReply={index > 0 && display.rows[index - 1]?.type === 'turn' && Boolean((display.rows[index - 1] as TurnRow).reply?.text)}
-              hasFollowingResultChecks={hasFollowingChecks(display.rows, index)}
-              hasFollowingErrorResult={row.type === 'turn' && hasFollowingNonCompletedResult(display.rows, index)}
-              isLast={index >= lastInteractionIndex}
-              isLastResult={Boolean(lastResultRow && row.key === lastResultRow.key)}
-              hasPinnedPlan={hasActivePinnedPlan}
-            />
-          ))}
+          <ThreadRowList entries={threadView.entries} hasPinnedPlan={threadView.hasActivePinnedPlan} />
           {showPendingTurnPlaceholder && <LiveTurnWaiting />}
           {history.hasNewer && history.forwardError && (
             <RetryRow label="加载更新失败，点击重试" onClick={() => { void requestLaterHistory({ force: true }); }} />
@@ -138,17 +130,14 @@ export function Thread() {
         visible={!isAtBottom}
         hasNewer={history.hasNewer}
         hint={bottomHint}
-        onJump={() => {
-          if (history.hasNewer) void returnToLatest();
-          else scrollToBottom({ animation: latestAnimation() });
-        }}
-        onReturnLatest={() => { void returnToLatest(); }}
+        onJump={handleBottomJump}
+        onReturnLatest={handleReturnLatest}
       />
-      {display.pinnedPlan && (
+      {threadView.pinnedPlan && (
         <div className="thread-pinned-plan">
           <ErrorBoundary name="执行计划">
             <Suspense fallback={null}>
-              <PlanCard row={display.pinnedPlan} />
+              <PlanCard row={threadView.pinnedPlan} />
             </Suspense>
           </ErrorBoundary>
         </div>

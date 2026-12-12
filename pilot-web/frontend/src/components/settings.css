@@ -2330,3 +2330,20 @@
   display: grid;
   gap: var(--space-2);
 }
+
+/* ---------- 费用预算上限卡片 ---------- */
+#settings .usage-budget-title-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+#settings .usage-budget-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: var(--space-3);
+}
+
+#settings .settings-status.is-error {
+  color: var(--status-danger-ink);
+}

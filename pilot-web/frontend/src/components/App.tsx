@@ -10,11 +10,12 @@ import { TurnOutputsStrip } from './TurnOutputsStrip.js';
 import { HypothesisLedgerStrip } from './HypothesisLedgerStrip.js';
 import { SelectionQuote } from './SelectionQuote.jsx';
 import { PetCompanion } from './PetCompanion.js';
-import { ErrorBoundary } from './ErrorBoundary.jsx';
+import { ErrorBoundary, type ErrorBoundaryFallbackContext } from './ErrorBoundary.jsx';
+import { RootErrorFallback } from './RootErrorFallback.js';
 import { ActionButton } from './ui/ActionButton.js';
 import { WorkbenchTopbar } from './shell/WorkbenchTopbar.js';
 import { WindowChrome } from './shell/WindowChrome.js';
-import { NoticeBanner, BackgroundAttentionBar } from './shell/ShellBanners.js';
+import { ConnectionBanner, NoticeBanner, BackgroundAttentionBar } from './shell/ShellBanners.js';
 import {
   DeferredModals,
   DeferredNotifications,
@@ -79,11 +80,17 @@ function IdeWorkspacePlaceholder({ failed = false }: { failed?: boolean }) {
   );
 }
 
+function renderRootFallback(context: ErrorBoundaryFallbackContext) {
+  return <RootErrorFallback {...context} />;
+}
+
 /** 应用外壳：左栏 + 主区（topbar / 通知 / 对话 / 输入） + 右侧工作区 + 弹层。 */
 export default function App() {
   return (
     <UiProvider>
-      <Workbench />
+      <ErrorBoundary name="工作台" fallbackRender={renderRootFallback}>
+        <Workbench />
+      </ErrorBoundary>
     </UiProvider>
   );
 }
@@ -282,6 +289,7 @@ function Workbench() {
         onOpenWorkspace={() => setWorkspaceOpen(true)}
       />
       <main className="main">
+        <ConnectionBanner />
         <NoticeBanner />
         <BackgroundAttentionBar />
         <div

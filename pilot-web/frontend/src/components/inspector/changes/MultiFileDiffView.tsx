@@ -1,4 +1,4 @@
-import { memo, useMemo, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { ChangeFile, DiffFile } from '../../../types/core.js';
 import { splitPath, statusKind } from '../../../lib/changes.js';
 import { detectCodeLanguage, tokenizeCodeLines } from '../../../lib/code-highlight.js';
@@ -13,7 +13,14 @@ import { IconActionButton } from '../../ui/IconActionButton.js';
 import { StatusPill } from '../../ui/StatusPill.js';
 import { statusLetter } from '../diff-format.js';
 import { DiffModeSwitch } from './ChangesStatusParts.jsx';
-import { executeHunkAction, type ReviewReport } from './shared.jsx';
+import { DiffHunkLabel } from './DiffHunkLabel.jsx';
+import { buildVisibleDiffEntries, computeDiffWindow, DIFF_WINDOW_THRESHOLD } from './diff-window.js';
+import { DIFF_LINE_LIMIT, executeHunkAction, type ReviewReport } from './shared.jsx';
+
+const LINE_SIGN_CHAR: Record<string, string> = {
+  add: '+',
+  del: '−',
+};
 export function formatQueuedDiffCommentsPrompt(comments: readonly QueuedDiffComment[]): string {
   if (!comments.length) return '';
   const lines = [
@@ -105,13 +112,48 @@ const MultiDiffFileCard = memo(function MultiDiffFileCard({
   onSubmitWithDraft: () => void;
 }) {
   const [busyHunk, setBusyHunk] = useState<string | null>(null);
+  const [collapsedHunks, setCollapsedHunks] = useState<Record<number, boolean>>({});
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const scrollRafRef = useRef<number | null>(null);
+  const [scrollMetrics, setScrollMetrics] = useState({ scrollTop: 0, viewportHeight: 520 });
   const { name, dir } = splitPath(file.path);
-  const displayLines = useMemo(() => (diff?.lines || []).filter((line) => line.kind !== 'meta').slice(0, 600), [diff]);
+  const allDisplayableLines = useMemo(() => (diff?.lines || []).filter((line) => line.kind !== 'meta'), [diff]);
+  const displayLines = useMemo(() => allDisplayableLines.slice(0, DIFF_LINE_LIMIT), [allDisplayableLines]);
   const tokens = useMemo(() => {
     const lang = detectCodeLanguage(file.path);
-    if (!lang || !displayLines.length) return null;
+    if (!lang || !displayLines.length || displayLines.length > 1200) return null;
     return tokenizeCodeLines(displayLines.map((line) => (line.kind === 'hunk' ? '' : line.text)), lang);
   }, [file.path, displayLines]);
+  const visibleEntries = useMemo(
+    () => buildVisibleDiffEntries(displayLines, (line) => line.kind === 'hunk', collapsedHunks),
+    [displayLines, collapsedHunks],
+  );
+  const shouldWindow = visibleEntries.length > DIFF_WINDOW_THRESHOLD;
+  const windowRange = computeDiffWindow({
+    total: visibleEntries.length,
+    scrollTop: scrollMetrics.scrollTop,
+    viewportHeight: scrollMetrics.viewportHeight,
+  });
+  const windowedEntries = visibleEntries.slice(windowRange.start, windowRange.end);
+  const toggleHunkCollapse = useCallback((hunkIdx: number) => {
+    setCollapsedHunks((prev) => ({ ...prev, [hunkIdx]: !prev[hunkIdx] }));
+  }, []);
+  const handleBodyScroll = useCallback(() => {
+    if (!shouldWindow || !bodyRef.current) return;
+    if (typeof requestAnimationFrame !== 'function') {
+      setScrollMetrics({ scrollTop: bodyRef.current.scrollTop, viewportHeight: bodyRef.current.clientHeight || 520 });
+      return;
+    }
+    if (scrollRafRef.current != null) return;
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      if (!bodyRef.current) return;
+      setScrollMetrics({ scrollTop: bodyRef.current.scrollTop, viewportHeight: bodyRef.current.clientHeight || 520 });
+    });
+  }, [shouldWindow]);
+  useEffect(() => () => {
+    if (scrollRafRef.current != null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(scrollRafRef.current);
+  }, []);
   const allowHunkActions = Boolean(canUndo && !scoped && file.status !== '??' && sessionId && diff);
 
   const runHunk = async (action: 'accept' | 'discard', lineIndex: number) => {
@@ -182,12 +224,26 @@ const MultiDiffFileCard = memo(function MultiDiffFileCard({
         </div>
       </header>
       {!isCollapsed && (
-        <div className="multi-diff-file-body change-diff">
+        <div
+          ref={bodyRef}
+          onScroll={handleBodyScroll}
+          className={`multi-diff-file-body change-diff${shouldWindow ? ' is-windowed' : ''}`}
+        >
           {diff && displayLines.length > 0 ? (
-            <div className="diff-unified-table">
-              {displayLines.map((line, index) => {
+            <div className="diff-unified-table" data-windowed={windowRange.virtualized ? 'true' : undefined}>
+              {shouldWindow && (
+                <p className="diff-window-banner" role="status">
+                  {`大文件已启用窗口化渲染（共 ${visibleEntries.length} 行）`}
+                </p>
+              )}
+              {windowRange.topSpacerPx > 0 && (
+                <div className="diff-window-spacer" style={{ height: windowRange.topSpacerPx }} aria-hidden="true" />
+              )}
+              {windowedEntries.map((entry) => {
+                const line = entry.item;
+                const index = entry.sourceIndex;
                 const lineNo = line.kind === 'del' ? line.old : line.next;
-                const sign = line.kind === 'add' ? '+' : line.kind === 'del' ? '−' : '';
+                const sign = LINE_SIGN_CHAR[line.kind] || '';
                 const targetLine = lineNo ?? index + 1;
                 return (
                   <div key={index} className={`diff-line is-${line.kind}`}>
@@ -215,9 +271,21 @@ const MultiDiffFileCard = memo(function MultiDiffFileCard({
                         {sign}
                       </span>
                     )}
-                    <code className="diff-code">
-                      {line.kind === 'hunk' ? line.text : renderPlainSyntaxLine(tokens?.[index], line.text)}
-                    </code>
+                    {line.kind === 'hunk' ? (
+                      <div className="diff-code diff-hunk-slot" title={line.text}>
+                        <DiffHunkLabel
+                          rawText={line.text}
+                          hunkIndex={index}
+                          collapsed={Boolean(collapsedHunks[index])}
+                          hiddenCount={entry.hiddenCount}
+                          onToggleCollapse={toggleHunkCollapse}
+                        />
+                      </div>
+                    ) : (
+                      <code className="diff-code">
+                        {renderPlainSyntaxLine(tokens?.[index], line.text)}
+                      </code>
+                    )}
                     {line.kind === 'hunk' && allowHunkActions && (
                       <span className="diff-hunk-actions">
                         <ActionButton
@@ -241,9 +309,12 @@ const MultiDiffFileCard = memo(function MultiDiffFileCard({
                   </div>
                 );
               })}
-              {diff.lines.filter((line) => line.kind !== 'meta').length > 600 && (
+              {windowRange.bottomSpacerPx > 0 && (
+                <div className="diff-window-spacer" style={{ height: windowRange.bottomSpacerPx }} aria-hidden="true" />
+              )}
+              {allDisplayableLines.length > DIFF_LINE_LIMIT && (
                 <p className="work-hint">
-                  该文件差异超过 600 行，点击右上角「单文件」查看完整补丁。
+                  {`该文件差异超过 ${DIFF_LINE_LIMIT} 行，点击右上角「单文件」查看完整补丁。`}
                 </p>
               )}
             </div>
