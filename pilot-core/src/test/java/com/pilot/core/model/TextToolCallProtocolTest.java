@@ -2,6 +2,7 @@ package com.pilot.core.model;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
@@ -12,10 +13,39 @@ import org.junit.jupiter.api.Test;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
 
+import tools.jackson.databind.ObjectMapper;
+
 class TextToolCallProtocolTest {
-    private static final List<ToolDefinition> TOOLS = List.of(
-        new ToolDefinition("read_file", "读取文件", Map.of("type", "object")),
-        new ToolDefinition("list_dir", "列出目录", Map.of("type", "object")));
+    private static final List<ToolDefinition> TOOLS =
+        List.of(new ToolDefinition("read_file", "读取文件", Map.of("type", "object")),
+            new ToolDefinition("list_dir", "列出目录", Map.of("type", "object")));
+
+    @Test
+    void declinesPartialBatchesDuplicateKeysAndFilteredCompletions() {
+        String valid = "<tool_call>{\"name\":\"read_file\",\"arguments\":{\"path\":\"a\"}}</tool_call>";
+        for (var reason : List.of(ModelResponse.FinishReason.ERROR, ModelResponse.FinishReason.UNKNOWN,
+            ModelResponse.FinishReason.CONTENT_FILTER, ModelResponse.FinishReason.LENGTH)) {
+            var raw = new ModelResponse(valid, List.of(), ModelUsage.unknown(), reason);
+            assertTrue(TextToolCallProtocol.parseResponse(raw, TOOLS).toolCalls().isEmpty());
+        }
+        for (String broken : List.of("<tool_call>{\"name\":\"read_file\",\"arguments\":{\"path\":",
+            "<tool_call>{\"name\":\"read_file\",\"arguments\":{\"path\":}}</tool_call>",
+            "<tool_call>{\"name\":\"read_file\",\"arguments\":{\"path\":\"a\",\"path\":\"b\"}}</tool_call>")) {
+            var raw = new ModelResponse(valid + "\n" + broken, List.of());
+            assertEquals(ModelFailureKind.MALFORMED_TOOL_CALL,
+                assertThrows(ModelClientException.class, () -> TextToolCallProtocol.parseResponse(raw, TOOLS)).kind());
+        }
+    }
+
+    @Test
+    void toolJsonRepairCannotExecuteTheFirstObjectInsideBrokenOrConcatenatedArguments() {
+        var json = new ObjectMapper();
+        for (String raw : List.of("[{\"path\":\"a\"}", "{\"path\":\"a\"}{\"path\":\"b\"}", "{\"path\":\"a\"}{\"path\":",
+            "{\"path\":\"a\",\"path\":\"b\"}")) {
+            assertEquals(ModelFailureKind.MALFORMED_TOOL_CALL,
+                assertThrows(ModelClientException.class, () -> ModelHttp.parseToolArgs(json, raw), raw).kind());
+        }
+    }
 
     @Test
     void parsesSingleAndMultipleToolCallsAndStripsTags() {
@@ -41,16 +71,17 @@ class TextToolCallProtocolTest {
 
     @Test
     void ignoresToolCallsInsideMarkdownFencesAndUnknownTools() {
-        String content = """
-            示例用法如下，请勿直接执行：
-            行内示例：`<tool_call>{"name":"read_file","arguments":{"path":"inline.txt"}}</tool_call>` 和 ``<tool_call>{"name":"list_dir","arguments":{"path":"inline2"}}</tool_call>``。
-            ```xml
-            <tool_call>{"name":"read_file","arguments":{"path":"fake.txt"}}</tool_call>
-            ```
-            ~~~json
-            <tool_call>{"name":"list_dir","arguments":{"path":"fake"}}</tool_call>
-            ~~~
-            """;
+        String content =
+            """
+                示例用法如下，请勿直接执行：
+                行内示例：`<tool_call>{"name":"read_file","arguments":{"path":"inline.txt"}}</tool_call>` 和 ``<tool_call>{"name":"list_dir","arguments":{"path":"inline2"}}</tool_call>``。
+                ```xml
+                <tool_call>{"name":"read_file","arguments":{"path":"fake.txt"}}</tool_call>
+                ```
+                ~~~json
+                <tool_call>{"name":"list_dir","arguments":{"path":"fake"}}</tool_call>
+                ~~~
+                """;
         assertFalse(TextToolCallProtocol.containsToolCallTag(content));
         ModelResponse fencedOnly = TextToolCallProtocol.parseResponse(new ModelResponse(content, List.of()), TOOLS);
         assertEquals(0, fencedOnly.toolCalls().size());
@@ -64,9 +95,7 @@ class TextToolCallProtocolTest {
 
     @Test
     void adaptsAssistantToolCallsAndToolMessagesToTextProtocol() {
-        List<Message> history = List.of(
-            Message.system("系统提示"),
-            Message.user("检查 README"),
+        List<Message> history = List.of(Message.system("系统提示"), Message.user("检查 README"),
             Message.assistant("读取中", List.of(new ToolCall("c1", "read_file", Map.of("path", "README.md")))),
             Message.tool("c1", "Pilot README body"));
 

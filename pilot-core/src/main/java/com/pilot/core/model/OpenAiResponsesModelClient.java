@@ -182,7 +182,9 @@ public final class OpenAiResponsesModelClient implements ModelClient {
                 Checks.isTrue(!id.isBlank() && !name.isBlank(),
                     () -> new ModelClientException(ModelFailureKind.PERMANENT,
                         "模型返回的 function_call 缺少 call_id 或 name"));
-                calls.add(new ToolCall(id, name, ModelHttp.parseToolArgs(mapper, item.get("arguments"))));
+                requireCompletedCall(item);
+                ModelHttp.addNativeToolCall(calls,
+                    new ToolCall(id, name, ModelHttp.parseToolArgs(mapper, item.get("arguments"))));
             }
         }
         if (text.isEmpty() && !refusal.isEmpty()) {
@@ -294,7 +296,7 @@ public final class OpenAiResponsesModelClient implements ModelClient {
                 input.add(Map.of("type", "function_call_output", "call_id", message.toolCallId(), "output",
                     message.content()));
             } else if ("assistant".equals(message.role())) {
-                if (index > lastUser) {
+                if (!reasoningParametersDisabled && index > lastUser) {
                     input.addAll(ReasoningEnvelope.decodeOpenAiReasoningItems(mapper, message.reasoningContent()));
                 }
                 if (message.hasToolCalls()) {
@@ -397,16 +399,51 @@ public final class OpenAiResponsesModelClient implements ModelClient {
         }
     }
 
-    private static final class StreamCall {
-        final String itemId;
-        String callId;
-        String name;
-        final StringBuilder arguments = new StringBuilder();
+    private static void requireCompletedCall(JsonNode item) {
+        String status = ModelHttp.text(item.get("status"));
+        if (!status.isBlank() && !"completed".equals(status)) {
+            throw new ModelClientException(ModelFailureKind.INCOMPLETE, "工具项尚未完成，未执行本次调用");
+        }
+    }
 
-        StreamCall(String itemId, String callId, String name) {
-            this.itemId = itemId;
-            this.callId = callId;
-            this.name = name;
+    private final class StreamCall {
+        String itemId = "";
+        int outputIndex = -1;
+        String callId = "";
+        String name = "";
+        final StringBuilder arguments = new StringBuilder();
+        String completeArguments = "";
+        boolean completed;
+
+        void acceptFinalArguments(String value) {
+            completed = true;
+            if (value.isBlank()) {
+                return;
+            }
+            if (!completeArguments.isEmpty() && !completeArguments.equals(value)
+                && !ModelHttp.parseToolArgs(mapper, completeArguments).equals(ModelHttp.parseToolArgs(mapper, value))) {
+                throw new ModelClientException(ModelFailureKind.MALFORMED_TOOL_CALL, "工具调用的多个完成事件参数不一致");
+            }
+            completeArguments = value;
+        }
+
+        ToolCall resolved() {
+            if (callId.isBlank() || name.isBlank()) {
+                throw new ModelClientException(ModelFailureKind.MALFORMED_TOOL_CALL,
+                    "流式 function_call 缺少 call_id 或 name");
+            }
+            String delta = arguments.toString();
+            if (!completed && delta.isBlank()) {
+                throw new ModelClientException(ModelFailureKind.INCOMPLETE, "仅收到工具调用起始事件，未收到参数或完成项");
+            }
+            if (completeArguments.isEmpty()) {
+                return new ToolCall(callId, name, ModelHttp.parseToolArgs(mapper, delta));
+            }
+            Map<String, Object> result = ModelHttp.parseToolArgs(mapper, completeArguments);
+            if (!completeArguments.startsWith(delta) && !result.equals(ModelHttp.parseToolArgs(mapper, delta))) {
+                throw new ModelClientException(ModelFailureKind.MALFORMED_TOOL_CALL, "工具调用分片与完成事件参数不一致");
+            }
+            return new ToolCall(callId, name, result);
         }
     }
 
@@ -415,7 +452,7 @@ public final class OpenAiResponsesModelClient implements ModelClient {
         private final Consumer<String> reasoningDelta;
         private final StringBuilder text = new StringBuilder();
         private final StringBuilder refusal = new StringBuilder();
-        private final Map<String, StreamCall> callsByKey = new LinkedHashMap<>();
+        private final List<StreamCall> streamCalls = new ArrayList<>();
         private final LinkedHashMap<String, String> citations = new LinkedHashMap<>();
         private final List<Map<String, Object>> reasoningItems = new ArrayList<>();
         private JsonNode completedResponse;
@@ -463,9 +500,21 @@ public final class OpenAiResponsesModelClient implements ModelClient {
                 case "response.refusal.delta" -> refusal.append(ModelHttp.text(root.get("delta")));
                 case "response.reasoning_summary_text.delta", "response.reasoning_text.delta" ->
                     ModelHttp.emit(reasoningDelta, ModelHttp.text(root.get("delta")));
-                case "response.output_item.added" -> onItemAdded(root);
-                case "response.function_call_arguments.delta" -> onArgsDelta(root);
-                case "response.function_call_arguments.done" -> onArgsDone(root);
+                case "response.output_item.added" -> {
+                    JsonNode item = root.path("item");
+                    if ("function_call".equals(ModelHttp.text(item.get("type")))) {
+                        mergeCall(item, root.path("output_index").asInt(-1), false);
+                    }
+                }
+                case "response.function_call_arguments.delta", "response.function_call_arguments.done" -> {
+                    StreamCall call =
+                        streamCall(ModelHttp.text(root.get("item_id")), root.path("output_index").asInt(-1));
+                    if (type.endsWith(".done")) {
+                        call.acceptFinalArguments(ModelHttp.text(root.get("arguments")));
+                    } else {
+                        ModelHttp.appendToolArguments(call.arguments, ModelHttp.text(root.get("delta")));
+                    }
+                }
                 case "response.output_item.done" -> onItemDone(root);
                 case "response.completed", "response.incomplete" -> completedResponse = root.path("response");
                 case "response.failed" -> {
@@ -480,34 +529,48 @@ public final class OpenAiResponsesModelClient implements ModelClient {
             }
         }
 
-        private void onItemAdded(JsonNode root) {
-            JsonNode item = root.path("item");
-            if (!"function_call".equals(ModelHttp.text(item.get("type")))) {
-                return;
+        /** 一些网关只在首尾事件给出 item.id，中间分片只有 output_index。两种标识须落到同一调用。 */
+        private StreamCall streamCall(String id, int index) {
+            for (StreamCall call : streamCalls) {
+                if (!id.isBlank() && id.equals(call.itemId)) {
+                    return call;
+                }
+                if (index >= 0 && call.outputIndex == index && (id.isBlank() || call.itemId.isBlank())) {
+                    if (!id.isBlank()) {
+                        call.itemId = id;
+                    }
+                    return call;
+                }
             }
-            String key = callKey(ModelHttp.text(item.get("id")), root.path("output_index").asInt(-1));
-            StreamCall entry = callsByKey.computeIfAbsent(key, ignored -> new StreamCall(ModelHttp.text(item.get("id")),
-                ModelHttp.text(item.get("call_id")), ModelHttp.text(item.get("name"))));
-            if (entry.callId.isBlank()) {
-                entry.callId = ModelHttp.text(item.get("call_id"));
-            }
-            if (entry.name.isBlank()) {
-                entry.name = ModelHttp.text(item.get("name"));
-            }
+            StreamCall call = new StreamCall();
+            call.itemId = id;
+            call.outputIndex = index;
+            streamCalls.add(call);
+            return call;
         }
 
-        private void onArgsDelta(JsonNode root) {
-            String key = callKey(ModelHttp.text(root.get("item_id")), root.path("output_index").asInt(-1));
-            StreamCall entry = callsByKey.computeIfAbsent(key, ignored -> new StreamCall(key, "", ""));
-            entry.arguments.append(ModelHttp.text(root.get("delta")));
-        }
-
-        private void onArgsDone(JsonNode root) {
-            String key = callKey(ModelHttp.text(root.get("item_id")), root.path("output_index").asInt(-1));
-            StreamCall entry = callsByKey.computeIfAbsent(key, ignored -> new StreamCall(key, "", ""));
-            String finalArgs = ModelHttp.text(root.get("arguments"));
-            if (!finalArgs.isEmpty() && entry.arguments.isEmpty()) {
-                entry.arguments.append(finalArgs);
+        private void mergeCall(JsonNode item, int index, boolean done) {
+            if (done) {
+                requireCompletedCall(item);
+            }
+            StreamCall call = streamCall(ModelHttp.text(item.get("id")), index);
+            String callId = ModelHttp.text(item.get("call_id"));
+            String name = ModelHttp.text(item.get("name"));
+            if ((!callId.isBlank() && !call.callId.isBlank() && !callId.equals(call.callId))
+                || (!name.isBlank() && !call.name.isBlank() && !name.equals(call.name))) {
+                throw new ModelClientException(ModelFailureKind.MALFORMED_TOOL_CALL, "工具调用标识或名称与先前分片冲突");
+            }
+            if (!callId.isBlank()) {
+                call.callId = callId;
+            }
+            if (!name.isBlank()) {
+                call.name = name;
+            }
+            String value = ModelHttp.text(item.get("arguments"));
+            if (done) {
+                call.acceptFinalArguments(value);
+            } else if (!value.isBlank()) {
+                ModelHttp.appendToolArguments(call.arguments, value);
             }
         }
 
@@ -520,20 +583,7 @@ public final class OpenAiResponsesModelClient implements ModelClient {
                     reasoningItems.add(preserved);
                 }
             } else if ("function_call".equals(itemType)) {
-                String key = callKey(ModelHttp.text(item.get("id")), root.path("output_index").asInt(-1));
-                StreamCall entry =
-                    callsByKey.computeIfAbsent(key, ignored -> new StreamCall(ModelHttp.text(item.get("id")),
-                        ModelHttp.text(item.get("call_id")), ModelHttp.text(item.get("name"))));
-                if (entry.callId.isBlank()) {
-                    entry.callId = ModelHttp.text(item.get("call_id"));
-                }
-                if (entry.name.isBlank()) {
-                    entry.name = ModelHttp.text(item.get("name"));
-                }
-                String doneArgs = ModelHttp.text(item.get("arguments"));
-                if (!doneArgs.isEmpty() && entry.arguments.isEmpty()) {
-                    entry.arguments.append(doneArgs);
-                }
+                mergeCall(item, root.path("output_index").asInt(-1), true);
             } else if ("message".equals(itemType)) {
                 for (JsonNode part : item.path("content")) {
                     if ("output_text".equals(ModelHttp.text(part.get("type")))) {
@@ -541,10 +591,6 @@ public final class OpenAiResponsesModelClient implements ModelClient {
                     }
                 }
             }
-        }
-
-        private String callKey(String itemId, int outputIndex) {
-            return !itemId.isBlank() ? itemId : "idx_" + outputIndex;
         }
 
         ModelResponse finish() {
@@ -557,25 +603,25 @@ public final class OpenAiResponsesModelClient implements ModelClient {
             ModelResponse.FinishReason reason = finishReasonOf(completedResponse);
             // 若某些代理只在 response.completed.output 中返回完整项而漏发中间 item.done，这里补收
             if (completedResponse.path("output").isArray()) {
+                int outputIndex = -1;
+                boolean missingText = text.isEmpty();
+                boolean missingReasoning = reasoningItems.isEmpty();
                 for (JsonNode item : completedResponse.path("output")) {
+                    outputIndex++;
                     String type = ModelHttp.text(item.get("type"));
-                    if ("reasoning".equals(type) && reasoningItems.isEmpty()) {
+                    if ("reasoning".equals(type) && missingReasoning) {
                         Map<String, Object> preserved = extractReasoningItem(item);
                         if (preserved != null) {
                             reasoningItems.add(preserved);
                         }
-                    } else if ("function_call".equals(type) && callsByKey.isEmpty()) {
-                        String id = ModelHttp.text(item.get("call_id"));
-                        StreamCall entry =
-                            new StreamCall(ModelHttp.text(item.get("id")), id, ModelHttp.text(item.get("name")));
-                        entry.arguments.append(ModelHttp.text(item.get("arguments")));
-                        callsByKey.put(id.isBlank() ? "idx_" + callsByKey.size() : id, entry);
+                    } else if ("function_call".equals(type) && reason == ModelResponse.FinishReason.STOP) {
+                        mergeCall(item, outputIndex, true);
                     } else if ("message".equals(type)) {
                         for (JsonNode part : item.path("content")) {
                             String partType = ModelHttp.text(part.get("type"));
                             if ("output_text".equals(partType)) {
                                 collectCitations(part.path("annotations"), citations);
-                                if (text.isEmpty()) {
+                                if (missingText) {
                                     String fallbackText = ModelHttp.text(part.get("text"));
                                     text.append(fallbackText);
                                     ModelHttp.emit(textDelta, fallbackText);
@@ -589,12 +635,8 @@ public final class OpenAiResponsesModelClient implements ModelClient {
             }
             List<ToolCall> calls = new ArrayList<>();
             if (reason == ModelResponse.FinishReason.STOP) {
-                for (StreamCall call : callsByKey.values()) {
-                    Checks.isTrue(!call.callId.isBlank() && !call.name.isBlank(),
-                        () -> new ModelClientException(ModelFailureKind.PERMANENT,
-                            "流式 function_call 缺少 call_id 或 name"));
-                    calls.add(new ToolCall(call.callId, call.name,
-                        ModelHttp.parseToolArgs(mapper, call.arguments.toString())));
+                for (StreamCall call : streamCalls) {
+                    ModelHttp.addNativeToolCall(calls, call.resolved());
                 }
             }
             if (text.isEmpty() && !refusal.isEmpty()) {

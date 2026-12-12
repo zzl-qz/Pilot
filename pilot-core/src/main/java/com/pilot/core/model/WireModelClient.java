@@ -150,7 +150,9 @@ public final class WireModelClient implements ModelClient {
         if (ModelRequestScope.current().toolsDisabled()) {
             attrs.put("toolsDisabled", true);
         }
-        if (thinkingParametersDisabled) {
+        String scopedEffort = ModelRequestScope.current().reasoningEffort();
+        if (thinkingParametersDisabled || "off".equalsIgnoreCase(scopedEffort)
+            || "none".equalsIgnoreCase(scopedEffort)) {
             attrs.put("thinkingMode", "off");
         } else {
             if (!thinkingMode.isBlank()) {
@@ -159,12 +161,8 @@ public final class WireModelClient implements ModelClient {
             if (thinkingBudgetTokens > 0) {
                 attrs.put("thinkingBudgetTokens", thinkingBudgetTokens);
             }
-            String scopedEffort = ModelRequestScope.current().reasoningEffort();
-            String effectiveEffort = reasoningEffort;
-            if (scopedEffort != null && !scopedEffort.isBlank()) {
-                String normalized = scopedEffort.strip().toLowerCase(Locale.ROOT);
-                effectiveEffort = ("off".equals(normalized) || "none".equals(normalized)) ? "" : normalized;
-            }
+            String effectiveEffort = scopedEffort == null || scopedEffort.isBlank() ? reasoningEffort
+                : scopedEffort.strip().toLowerCase(Locale.ROOT);
             if (!effectiveEffort.isBlank()) {
                 attrs.put("reasoningEffort", effectiveEffort);
             }

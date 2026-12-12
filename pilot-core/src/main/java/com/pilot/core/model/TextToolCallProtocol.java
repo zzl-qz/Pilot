@@ -25,21 +25,27 @@ public final class TextToolCallProtocol {
     private static final ObjectMapper JSON = Jsons.mapper();
     private static final Pattern TOOL_CALL_BLOCK = Pattern.compile("(?is)<tool_call\\b[^>]*>([\\s\\S]*?)</tool_call>");
 
-    private TextToolCallProtocol() {}
+    private static final Pattern OPEN_CALL = Pattern.compile("(?is)<tool_call\\b[^>]*>\\s*\\{");
+
+    private TextToolCallProtocol() {
+    }
 
     /**
      * 将包含工具调用与工具结果的消息历史转换为纯文本对话，并在尾部附带一次性文本工具协议说明。
      */
     public static List<Message> adaptRequest(List<Message> messages, List<ToolDefinition> tools) {
         List<Message> base = messages == null ? List.of() : messages;
-        if (tools == null || tools.isEmpty()) { return List.copyOf(base); }
+        if (tools == null || tools.isEmpty()) {
+            return List.copyOf(base);
+        }
         ArrayList<Message> adapted = new ArrayList<>(base.size() + 1);
         for (Message msg : base) {
             if ("assistant".equals(msg.role()) && !msg.toolCalls().isEmpty()) {
                 adapted.add(rewriteAssistantWithTextCalls(msg));
             } else if ("tool".equals(msg.role())) {
                 String callId = msg.toolCallId() == null ? "" : msg.toolCallId().replace("\"", "");
-                adapted.add(Message.user("<tool_result call_id=\"" + callId + "\">\n" + msg.content() + "\n</tool_result>"));
+                adapted.add(
+                    Message.user("<tool_result call_id=\"" + callId + "\">\n" + msg.content() + "\n</tool_result>"));
             } else {
                 adapted.add(msg);
             }
@@ -50,11 +56,15 @@ public final class TextToolCallProtocol {
 
     /** 检查正文在 Markdown 围栏代码块和行内反引号代码之外是否存在成对的 {@code <tool_call>...</tool_call>}。 */
     public static boolean containsToolCallTag(String content) {
-        if (content == null || content.isEmpty()) { return false; }
+        if (content == null || content.isEmpty()) {
+            return false;
+        }
         for (int[] span : parseableSpans(content)) {
             Matcher matcher = TOOL_CALL_BLOCK.matcher(content);
             matcher.region(span[0], span[1]);
-            if (matcher.find()) { return true; }
+            if (matcher.find()) {
+                return true;
+            }
         }
         return false;
     }
@@ -64,9 +74,14 @@ public final class TextToolCallProtocol {
      * 返回剥离有效调用块并置 {@link ModelResponse.FinishReason#TOOL_CALLS} 的新响应；无合法调用时原样返回。
      */
     public static ModelResponse parseResponse(ModelResponse response, List<ToolDefinition> allowedTools) {
-        if (response == null || response.finishReason() == ModelResponse.FinishReason.LENGTH) { return response; }
+        if (response == null || response.finishReason() != ModelResponse.FinishReason.STOP
+            || (response.toolCalls() != null && !response.toolCalls().isEmpty())) {
+            return response;
+        }
         String content = response.content();
-        if (content == null || content.isBlank() || allowedTools == null || allowedTools.isEmpty()) { return response; }
+        if (content == null || content.isBlank() || allowedTools == null || allowedTools.isEmpty()) {
+            return response;
+        }
         Set<String> allowed = allowedTools.stream().map(ToolDefinition::name).collect(Collectors.toSet());
         List<ToolCall> calls = new ArrayList<>();
         List<int[]> stripRanges = new ArrayList<>();
@@ -74,17 +89,27 @@ public final class TextToolCallProtocol {
         for (int[] span : parseableSpans(content)) {
             Matcher matcher = TOOL_CALL_BLOCK.matcher(content);
             matcher.region(span[0], span[1]);
+            int cursor = span[0];
             while (matcher.find()) {
+                cursor = matcher.end();
                 ToolCall parsed = parseSingleCall(matcher.group(1), allowed, seq + 1);
-                if (parsed == null) { continue; }
+                if (parsed == null) {
+                    continue;
+                }
                 seq++;
                 calls.add(parsed);
                 stripRanges.add(new int[] {matcher.start(), matcher.end()});
             }
+            if (OPEN_CALL.matcher(content).region(cursor, span[1]).find()) {
+                throw new ModelClientException(ModelFailureKind.MALFORMED_TOOL_CALL, "文本工具调用未闭合，整批调用均未执行");
+            }
         }
-        if (calls.isEmpty()) { return response; }
+        if (calls.isEmpty()) {
+            return response;
+        }
         String cleaned = stripRanges(content, stripRanges);
-        return new ModelResponse(cleaned, List.copyOf(calls), response.usage(), ModelResponse.FinishReason.TOOL_CALLS, response.reasoningContent());
+        return new ModelResponse(cleaned, List.copyOf(calls), response.usage(), ModelResponse.FinishReason.TOOL_CALLS,
+            response.reasoningContent());
     }
 
     private static Message rewriteAssistantWithTextCalls(Message msg) {
@@ -94,13 +119,17 @@ public final class TextToolCallProtocol {
         }
         for (int i = 0; i < msg.toolCalls().size(); i++) {
             ToolCall call = msg.toolCalls().get(i);
-            if (i > 0) { body.append('\n'); }
+            if (i > 0) {
+                body.append('\n');
+            }
             Map<String, Object> payload = new LinkedHashMap<>();
             payload.put("name", call.name());
             payload.put("arguments", call.args() == null ? Map.of() : call.args());
-            body.append("<tool_call>").append(JSON.writeValueAsString(CanonicalJson.ordered(payload))).append("</tool_call>");
+            body.append("<tool_call>").append(JSON.writeValueAsString(CanonicalJson.ordered(payload)))
+                .append("</tool_call>");
         }
-        return new Message(msg.role(), body.toString(), List.of(), msg.toolCallId(), msg.attachments(), msg.imagePositions(), msg.reasoningContent());
+        return new Message(msg.role(), body.toString(), List.of(), msg.toolCallId(), msg.attachments(),
+            msg.imagePositions(), msg.reasoningContent());
     }
 
     private static String buildInstruction(List<ToolDefinition> tools) {
@@ -123,39 +152,19 @@ public final class TextToolCallProtocol {
     }
 
     private static ToolCall parseSingleCall(String rawBody, Set<String> allowed, int nextSeq) {
-        JsonNode root = tryReadObject(rawBody);
-        if (root == null) { return null; }
+        JsonNode root = ModelHttp.parseToolObject(JSON, rawBody.strip());
         String name = firstText(root, "name", "tool", "function");
-        if (name.isBlank() || !allowed.contains(name)) { return null; }
+        if (name.isBlank() || !allowed.contains(name)) {
+            return null;
+        }
         JsonNode argsNode = root.get("arguments");
-        if (argsNode == null) { argsNode = root.get("args"); }
-        if (argsNode == null) { argsNode = root.get("parameters"); }
-        Map<String, Object> args;
-        try {
-            args = argsNode == null || argsNode.isNull() ? Map.of() : ModelHttp.parseToolArgs(JSON, argsNode);
-        } catch (RuntimeException ignored) {
-            return null;
+        if (argsNode == null) {
+            argsNode = root.get("args");
         }
-        return new ToolCall("text_call_" + nextSeq, name, args);
-    }
-
-    private static JsonNode tryReadObject(String raw) {
-        if (raw == null || raw.isBlank()) { return null; }
-        String stripped = raw.strip();
-        try {
-            JsonNode direct = JSON.readTree(stripped);
-            if (direct != null && direct.isObject()) { return direct; }
-        } catch (RuntimeException ignored) {
-            // 下方使用宽容修复器兜底
+        if (argsNode == null) {
+            argsNode = root.get("parameters");
         }
-        String repaired = ModelHttp.repairToolJson(stripped);
-        if (repaired == null) { return null; }
-        try {
-            JsonNode parsed = JSON.readTree(repaired);
-            return parsed != null && parsed.isObject() ? parsed : null;
-        } catch (RuntimeException ignored) {
-            return null;
-        }
+        return new ToolCall("text_call_" + nextSeq, name, ModelHttp.parseToolArgs(JSON, argsNode));
     }
 
     private static String firstText(JsonNode node, String... keys) {
@@ -163,7 +172,9 @@ public final class TextToolCallProtocol {
             JsonNode child = node.get(key);
             if (child != null && child.isString()) {
                 String value = child.asString().strip();
-                if (!value.isEmpty()) { return value; }
+                if (!value.isEmpty()) {
+                    return value;
+                }
             }
         }
         return "";
@@ -174,7 +185,9 @@ public final class TextToolCallProtocol {
      */
     private static List<int[]> parseableSpans(String text) {
         List<int[]> nonFenced = nonFencedSpans(text);
-        if (nonFenced.isEmpty()) { return List.of(); }
+        if (nonFenced.isEmpty()) {
+            return List.of();
+        }
         ArrayList<int[]> spans = new ArrayList<>(nonFenced.size());
         for (int[] block : nonFenced) {
             appendNonInlineCodeSpans(text, block[0], block[1], spans);
@@ -196,16 +209,22 @@ public final class TextToolCallProtocol {
                 i += openLen;
                 continue;
             }
-            if (i > cursor) { out.add(new int[] {cursor, i}); }
+            if (i > cursor) {
+                out.add(new int[] {cursor, i});
+            }
             i = closePos + openLen;
             cursor = i;
         }
-        if (cursor < end) { out.add(new int[] {cursor, end}); }
+        if (cursor < end) {
+            out.add(new int[] {cursor, end});
+        }
     }
 
     private static int backtickRunLength(String text, int pos, int end) {
         int run = 0;
-        while (pos + run < end && text.charAt(pos + run) == '`') { run++; }
+        while (pos + run < end && text.charAt(pos + run) == '`') {
+            run++;
+        }
         return run;
     }
 
@@ -217,7 +236,9 @@ public final class TextToolCallProtocol {
                 continue;
             }
             int run = backtickRunLength(text, i, end);
-            if (run == targetLen) { return i; }
+            if (run == targetLen) {
+                return i;
+            }
             i += run;
         }
         return -1;
@@ -237,7 +258,8 @@ public final class TextToolCallProtocol {
         while (idx < len) {
             int lineEnd = text.indexOf('\n', idx);
             int nextIdx = lineEnd >= 0 ? lineEnd + 1 : len;
-            int trimmedEnd = lineEnd >= 0 && lineEnd > idx && text.charAt(lineEnd - 1) == '\r' ? lineEnd - 1 : (lineEnd >= 0 ? lineEnd : len);
+            int trimmedEnd = lineEnd >= 0 && lineEnd > idx && text.charAt(lineEnd - 1) == '\r' ? lineEnd - 1
+                : (lineEnd >= 0 ? lineEnd : len);
             int fenceRun = leadingFenceRun(text, idx, trimmedEnd);
             if (!inFence) {
                 if (fenceRun >= 3) {
@@ -274,22 +296,36 @@ public final class TextToolCallProtocol {
 
     private static int leadingFenceRun(String text, int start, int end) {
         int i = skipIndent(text, start, end);
-        if (i >= end) { return 0; }
+        if (i >= end) {
+            return 0;
+        }
         char ch = text.charAt(i);
-        if (ch != '`' && ch != '~') { return 0; }
+        if (ch != '`' && ch != '~') {
+            return 0;
+        }
         int run = 0;
-        while (i + run < end && text.charAt(i + run) == ch) { run++; }
+        while (i + run < end && text.charAt(i + run) == ch) {
+            run++;
+        }
         return run;
     }
 
     private static boolean isClosingFence(String text, int start, int end, char fenceChar, int openLen) {
         int i = skipIndent(text, start, end);
-        if (i >= end || text.charAt(i) != fenceChar) { return false; }
+        if (i >= end || text.charAt(i) != fenceChar) {
+            return false;
+        }
         int run = 0;
-        while (i + run < end && text.charAt(i + run) == fenceChar) { run++; }
-        if (run < openLen) { return false; }
+        while (i + run < end && text.charAt(i + run) == fenceChar) {
+            run++;
+        }
+        if (run < openLen) {
+            return false;
+        }
         for (int k = i + run; k < end; k++) {
-            if (!Character.isWhitespace(text.charAt(k))) { return false; }
+            if (!Character.isWhitespace(text.charAt(k))) {
+                return false;
+            }
         }
         return true;
     }
@@ -298,10 +334,14 @@ public final class TextToolCallProtocol {
         StringBuilder out = new StringBuilder(content.length());
         int cursor = 0;
         for (int[] range : ranges) {
-            if (range[0] > cursor) { out.append(content, cursor, range[0]); }
+            if (range[0] > cursor) {
+                out.append(content, cursor, range[0]);
+            }
             cursor = Math.max(cursor, range[1]);
         }
-        if (cursor < content.length()) { out.append(content, cursor, content.length()); }
+        if (cursor < content.length()) {
+            out.append(content, cursor, content.length());
+        }
         return out.toString().strip();
     }
 }

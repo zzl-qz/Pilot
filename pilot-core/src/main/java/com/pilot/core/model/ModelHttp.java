@@ -30,6 +30,7 @@ import java.util.regex.Pattern;
 import com.pilot.core.http.BoundedHttp;
 import com.pilot.core.message.Attachment;
 import com.pilot.core.message.Message;
+import com.pilot.core.message.ToolCall;
 import com.pilot.core.model.diagnostics.ModelRequestDumper;
 import com.pilot.core.util.ImageFiles;
 import com.pilot.core.util.SecretScrubber;
@@ -37,6 +38,8 @@ import com.pilot.core.util.Texts;
 import com.pilot.kit.provider.SseReader;
 import com.pilot.kit.util.Checks;
 
+import tools.jackson.core.json.JsonReadFeature;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -177,21 +180,28 @@ final class ModelHttp {
         if (raw == null || raw.isBlank()) {
             return Map.of();
         }
+        return toObjectMap(mapper, parseToolObject(mapper, raw));
+    }
+
+    /** 工具参数只能有一个完整对象。重复字段与拼接对象会让不同解析器选中不同的操作目标。 */
+    static JsonNode parseToolObject(ObjectMapper mapper, String raw) {
+        var reader = mapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY).with(JsonReadFeature.ALLOW_TRAILING_COMMA);
         try {
-            JsonNode parsed = mapper.readTree(raw);
+            JsonNode parsed = reader.readTree(raw);
             Checks.isTrue(parsed != null && parsed.isObject(),
                 () -> new ModelClientException(ModelFailureKind.MALFORMED_TOOL_CALL,
                     "工具调用参数必须为 JSON 对象：" + snippet(raw)));
-            return toObjectMap(mapper, parsed);
+            return parsed;
         } catch (ModelClientException e) {
             throw e;
         } catch (RuntimeException primaryFailure) {
             String repaired = repairToolJson(raw);
-            if (repaired != null) {
+            if (repaired != null && !repaired.equals(raw)) {
                 try {
-                    JsonNode parsed = mapper.readTree(repaired);
+                    JsonNode parsed = reader.readTree(repaired);
                     if (parsed != null && parsed.isObject()) {
-                        return toObjectMap(mapper, parsed);
+                        return parsed;
                     }
                 } catch (RuntimeException ignored) {
                 }
@@ -201,8 +211,8 @@ final class ModelHttp {
         }
     }
 
-    /** 宽容清理本地/小模型常见格式瑕疵：外层 Markdown 代码块、对象/数组尾逗号及闭合括号后的多余说明文本。 */
-    static String repairToolJson(String raw) {
+    /** 宽容清理外层 Markdown 代码块及闭合括号后的多余说明文本。 */
+    private static String repairToolJson(String raw) {
         if (raw == null) {
             return null;
         }
@@ -216,22 +226,17 @@ final class ModelHttp {
                 }
             }
         }
-        String extracted = extractBalancedJsonObject(text);
-        if (extracted == null) {
-            return null;
-        }
-        return stripTrailingCommas(extracted);
+        return extractBalancedJsonObject(text);
     }
 
     private static String extractBalancedJsonObject(String text) {
-        int start = text.indexOf('{');
-        if (start < 0) {
+        if (!text.startsWith("{")) {
             return null;
         }
         int depth = 0;
         boolean inString = false;
         boolean escaped = false;
-        for (int i = start; i < text.length(); i++) {
+        for (int i = 0; i < text.length(); i++) {
             char c = text.charAt(i);
             if (inString) {
                 if (escaped) {
@@ -250,47 +255,16 @@ final class ModelHttp {
             } else if (c == '}') {
                 depth--;
                 if (depth == 0) {
-                    return text.substring(start, i + 1);
+                    String tail = text.substring(i + 1).stripLeading();
+                    if (tail.contains("{") || tail.contains("}") || tail.contains("[") || tail.contains("]")
+                        || tail.startsWith(",") || tail.startsWith("\"")) {
+                        return null;
+                    }
+                    return text.substring(0, i + 1);
                 }
             }
         }
         return null;
-    }
-
-    private static String stripTrailingCommas(String json) {
-        StringBuilder out = new StringBuilder(json.length());
-        boolean inString = false;
-        boolean escaped = false;
-        for (int i = 0; i < json.length(); i++) {
-            char c = json.charAt(i);
-            if (inString) {
-                out.append(c);
-                if (escaped) {
-                    escaped = false;
-                } else if (c == '\\') {
-                    escaped = true;
-                } else if (c == '"') {
-                    inString = false;
-                }
-                continue;
-            }
-            if (c == '"') {
-                inString = true;
-                out.append(c);
-                continue;
-            }
-            if (c == ',') {
-                int j = i + 1;
-                while (j < json.length() && Character.isWhitespace(json.charAt(j))) {
-                    j++;
-                }
-                if (j < json.length() && (json.charAt(j) == '}' || json.charAt(j) == ']')) {
-                    continue;
-                }
-            }
-            out.append(c);
-        }
-        return out.toString();
     }
 
     static Map<String, Object> parseToolArgs(ObjectMapper mapper, JsonNode node) {
@@ -301,6 +275,29 @@ final class ModelHttp {
             return toObjectMap(mapper, node);
         }
         return parseToolArgs(mapper, node.isString() ? node.asString() : node.toString());
+    }
+
+    /** 完整对象偶尔会原样重发，不能合并字符串内部恰巧重复的普通分片。 */
+    static void appendToolArguments(StringBuilder arguments, String piece) {
+        if (!arguments.isEmpty() && piece.contentEquals(arguments) && piece.stripLeading().startsWith("{")
+            && piece.stripTrailing().endsWith("}")) {
+            return;
+        }
+        arguments.append(piece);
+    }
+
+    /** 原生协议的调用 ID 关联唯一结果。相同事件只收一次，冲突事件整批交回模型纠正。 */
+    static void addNativeToolCall(List<ToolCall> calls, ToolCall call) {
+        for (ToolCall previous : calls) {
+            if (!previous.callId().equals(call.callId())) {
+                continue;
+            }
+            if (previous.equals(call)) {
+                return;
+            }
+            throw new ModelClientException(ModelFailureKind.MALFORMED_TOOL_CALL, "同一工具调用 ID 收到了相互冲突的参数");
+        }
+        calls.add(call);
     }
 
     static Map<String, Object> toObjectMap(ObjectMapper mapper, JsonNode node) {
