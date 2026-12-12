@@ -10,6 +10,7 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.DriverManager;
 import java.util.List;
 import java.util.Map;
 import java.util.zip.ZipEntry;
@@ -318,8 +319,7 @@ class UniversalFilePreviewServiceTest {
 
         // Real SQLite DB parsed in read-only mode
         Path db = workspace.resolve("store.sqlite");
-        try (var conn = java.sql.DriverManager.getConnection("jdbc:sqlite:" + db);
-             var st = conn.createStatement()) {
+        try (var conn = DriverManager.getConnection("jdbc:sqlite:" + db); var st = conn.createStatement()) {
             st.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, payload BLOB)");
             st.execute("INSERT INTO users VALUES (1, 'Alice', X'DEADBEEF')");
         }
@@ -334,7 +334,8 @@ class UniversalFilePreviewServiceTest {
 
         // Fake .db file without SQLite magic falls back cleanly to binary instead of crashing
         Files.write(workspace.resolve("not_sqlite.db"), new byte[] {0, 1, 2, 3, 4});
-        SessionFilesController.FileResponse fakeDbRes = SessionFilesController.fileWorkspace(workspace, "not_sqlite.db");
+        SessionFilesController.FileResponse fakeDbRes =
+            SessionFilesController.fileWorkspace(workspace, "not_sqlite.db");
         assertTrue(fakeDbRes.binary());
         assertEquals("binary", fakeDbRes.kind());
 

@@ -102,7 +102,9 @@ public interface RunStarter extends WorkspaceLockPort {
                 : acceptance.stream().filter(item -> item != null && !item.isBlank()).map(String::strip).toList();
         }
 
-        public boolean empty() { return constraints.isEmpty() && acceptance.isEmpty(); }
+        public boolean empty() {
+            return constraints.isEmpty() && acceptance.isEmpty();
+        }
 
         public TaskControlService.Requirements toRequirements() {
             return new TaskControlService.Requirements(constraints,
@@ -182,17 +184,23 @@ public interface RunStarter extends WorkspaceLockPort {
     }
 
     /** 暂停在当前安全步骤结束后生效，保留任务及排队消息。 */
-    default boolean pause(String runId) { return false; }
+    default boolean pause(String runId) {
+        return false;
+    }
 
     /**
      * 请求取消一次运行。
      *
      * @return 是否找到并接受了取消请求（未知或已结束的 run 返回 false）
      */
-    default boolean cancel(String runId) { return false; }
+    default boolean cancel(String runId) {
+        return false;
+    }
 
     /** 当前会话是否还有运行在进行，用于断线重连后的状态校准。 */
-    default Optional<String> activeRun(String sessionId) { return Optional.empty(); }
+    default Optional<String> activeRun(String sessionId) {
+        return Optional.empty();
+    }
 
     /**
      * 抢占式申请一次运行的槽位：同一会话已经有运行在跑时返回空。
@@ -206,7 +214,9 @@ public interface RunStarter extends WorkspaceLockPort {
      * @return 本次运行的 runId
      */
     default Optional<String> claimRun(String sessionId) {
-        if (activeRun(sessionId).isPresent()) { return Optional.empty(); }
+        if (activeRun(sessionId).isPresent()) {
+            return Optional.empty();
+        }
         return Optional.of("run_" + UUID.randomUUID());
     }
 
@@ -214,7 +224,9 @@ public interface RunStarter extends WorkspaceLockPort {
      * 按执行模式（{@code "plan"} 只读可并发 / {@code "act"} 写模式互斥）抢占运行槽位。
      * 默认转发到无模式版本，测试里的空实现不用改。
      */
-    default Optional<String> claimRun(String sessionId, String mode) { return claimRun(sessionId); }
+    default Optional<String> claimRun(String sessionId, String mode) {
+        return claimRun(sessionId);
+    }
 
     /** 支持同目录协同并行（{@code collaborative=true}）的运行槽位抢占；默认回落标准模式。 */
     default Optional<String> claimRun(String sessionId, String mode, boolean collaborative) {
@@ -236,7 +248,8 @@ public interface RunStarter extends WorkspaceLockPort {
     }
 
     /** 释放 {@link #claimRun(String)} 占到但没能启动的槽位。 */
-    default void abandon(String runId) {}
+    default void abandon(String runId) {
+    }
 
     /** 独占文件恢复/切分支期间的工作区，abandon 时释放；其他会话不能趁此启动。 */
     default boolean lockWorkspace(String operationId, Path workspace) {
@@ -254,16 +267,21 @@ public interface RunStarter extends WorkspaceLockPort {
      *
      * @return 人类可读的占用方；没有占用或实现方不关心时为空
      */
-    default Optional<String> workspaceOccupant(Path workspace) { return Optional.empty(); }
+    default Optional<String> workspaceOccupant(Path workspace) {
+        return Optional.empty();
+    }
 
     /** 删除会话时忘掉它留下的内存状态（队列、续跑计数等）。 */
-    default void forget(String sessionId) {}
+    default void forget(String sessionId) {
+    }
 
     /**
      * 重新生成：用上一次的用户输入再跑一遍。真实实现会先丢弃上一轮对话，
      * 避免把同一条用户消息重复放进历史。
      */
-    default void regenerate(String sessionId, String runId, String input) { start(sessionId, runId, input); }
+    default void regenerate(String sessionId, String runId, String input) {
+        start(sessionId, runId, input);
+    }
 
     /** 按上一轮检查点精确恢复模型记忆并重新生成（压缩后依然准确）；默认转发到三参版本。 */
     default void regenerate(String sessionId, String runId, String input, String targetRunId) {
@@ -280,10 +298,14 @@ public interface RunStarter extends WorkspaceLockPort {
      * 续跑：不追加用户消息，直接用已经落盘的对话记忆继续。
      * 与 {@link #regenerate} 的区别是它不改变历史语义，只恢复被中断的那一轮。
      */
-    default void resume(String sessionId, String runId) { start(sessionId, runId, "继续上一次未完成的任务"); }
+    default void resume(String sessionId, String runId) {
+        start(sessionId, runId, "继续上一次未完成的任务");
+    }
 
     /** 该会话是否存在可续跑的记忆。 */
-    default boolean resumable(String sessionId) { return false; }
+    default boolean resumable(String sessionId) {
+        return false;
+    }
 
     /** 返回上次可恢复运行的执行模式（{@code "plan"} 或 {@code "act"}），避免 /continue 静默提权。 */
     default String resumableExecutionMode(String sessionId) {
@@ -367,7 +389,9 @@ public interface RunStarter extends WorkspaceLockPort {
      *
      * @return false 表示当前没有活动运行，调用方应按普通消息处理
      */
-    default boolean steer(String sessionId, String text) { return false; }
+    default boolean steer(String sessionId, String text) {
+        return false;
+    }
 
     /** 将纠正绑定到用户所见的运行，任务交接后不转发给下一件事。 */
     default boolean steer(String sessionId, String expectedRunId, String text) {
@@ -379,31 +403,45 @@ public interface RunStarter extends WorkspaceLockPort {
         return false;
     }
 
-    static String queueRevision(List<QueuedMessage> messages) { return Sha256.hex(messages.toString()); }
+    static String queueRevision(List<QueuedMessage> messages) {
+        return Sha256.hex(messages.toString());
+    }
 
     /** 最后一项验收完成并释放编辑槽位后，尝试启动等待中的下一件事。 */
-    default void requirementsUpdated(String sessionId) {}
+    default void requirementsUpdated(String sessionId) {
+    }
 
     /** 等待当前任务结束后执行的用户消息，按入队顺序。 */
-    default List<String> queued(String sessionId) { return List.of(); }
+    default List<String> queued(String sessionId) {
+        return List.of();
+    }
 
     /** 队列是否被用户手动暂停；暂停只阻止「自动开始下一条」，不打断当前运行。 */
-    default boolean queueHeld(String sessionId) { return false; }
+    default boolean queueHeld(String sessionId) {
+        return false;
+    }
 
     /**
      * 暂停或恢复队列。恢复时若当前没有运行且验收条件已满足，只尝试启动队首一次。
      *
      * @return 是否成功切换（重复暂停/恢复保持幂等）
      */
-    default boolean setQueueHeld(String sessionId, boolean held) { return false; }
+    default boolean setQueueHeld(String sessionId, boolean held) {
+        return false;
+    }
 
     /** 给界面展示的等待原因：手动暂停 / 等待本轮结束 / 等待验收；能立即开始时为空。 */
-    default String queueWaitingReason(String sessionId) { return ""; }
+    default String queueWaitingReason(String sessionId) {
+        return "";
+    }
 
-    default void discardSteering(String sessionId) {}
+    default void discardSteering(String sessionId) {
+    }
 
     /** 改队列里的某一句。下标从 0 开始。 */
-    default boolean editQueued(String sessionId, int index, String text) { return false; }
+    default boolean editQueued(String sessionId, int index, String text) {
+        return false;
+    }
 
     default boolean editQueued(String sessionId, int index, String text, String revision) {
         return editQueued(sessionId, index, text, null, revision);
@@ -427,7 +465,9 @@ public interface RunStarter extends WorkspaceLockPort {
     }
 
     /** 把某一句往前挪一位（和前一句交换）。文字和图片作为一个整体移动。 */
-    default boolean moveQueuedUp(String sessionId, int index) { return false; }
+    default boolean moveQueuedUp(String sessionId, int index) {
+        return false;
+    }
 
     /** 把某一句挪到指定位置（拖拽排序用），一次完成。文字和图片作为一个整体移动。下标从 0 开始。 */
     default boolean moveQueued(String sessionId, int from, int to) {
@@ -435,8 +475,11 @@ public interface RunStarter extends WorkspaceLockPort {
     }
 
     /** 从队列里拿掉某一句。下标从 0 开始。 */
-    default boolean removeQueued(String sessionId, int index) { return false; }
+    default boolean removeQueued(String sessionId, int index) {
+        return false;
+    }
 
     /** 按 {@code targetRunId} 的对话检查点精确恢复模型记忆与计划状态。 */
-    default void rewindToRun(String sessionId, String targetRunId) {}
+    default void rewindToRun(String sessionId, String targetRunId) {
+    }
 }

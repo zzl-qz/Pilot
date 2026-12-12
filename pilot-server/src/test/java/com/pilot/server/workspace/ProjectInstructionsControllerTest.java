@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
@@ -36,7 +37,8 @@ class ProjectInstructionsControllerTest {
         Session created = sessions.createSession("测试项目说明", workspace.toString());
         AgentProperties properties =
             new AgentProperties(workspace.toString(), PermissionMode.AUTO, 120, 3, 5, 300, 4, 120_000, true);
-        ProjectInstructionsController ctrl = new ProjectInstructionsController(sessions, new WorkspaceService(), properties);
+        ProjectInstructionsController ctrl =
+            new ProjectInstructionsController(sessions, new WorkspaceService(), properties);
 
         Path rulesDir = Files.createDirectories(workspace.resolve(".pilot/rules/backend"));
         Files.writeString(rulesDir.resolve("java-style.md"), "# 规范\n优先使用 Checks 断言。\n");
@@ -73,8 +75,8 @@ class ProjectInstructionsControllerTest {
         ProjectInstructionsController ctrl = controller(workspace);
 
         String tooLong = "A".repeat(ProjectRulesFile.MAX_CHARS + 1);
-        ResponseStatusException sizeError = assertThrows(ResponseStatusException.class,
-            () -> ctrl.saveWorkspaceInstructions(workspace.toString(),
+        ResponseStatusException sizeError =
+            assertThrows(ResponseStatusException.class, () -> ctrl.saveWorkspaceInstructions(workspace.toString(),
                 new ProjectInstructionsController.SaveInstructionsRequest(tooLong)));
         assertEquals(400, sizeError.getStatusCode().value());
 
@@ -82,11 +84,11 @@ class ProjectInstructionsControllerTest {
         Files.writeString(outside, "external");
         try {
             Files.createSymbolicLink(workspace.resolve("AGENTS.md"), outside);
-        } catch (UnsupportedOperationException | SecurityException | java.io.IOException e) {
+        } catch (UnsupportedOperationException | SecurityException | IOException e) {
             Assumptions.assumeTrue(false, "当前文件系统不支持创建符号链接：" + e.getMessage());
         }
-        ResponseStatusException symlinkError = assertThrows(ResponseStatusException.class,
-            () -> ctrl.saveWorkspaceInstructions(workspace.toString(),
+        ResponseStatusException symlinkError =
+            assertThrows(ResponseStatusException.class, () -> ctrl.saveWorkspaceInstructions(workspace.toString(),
                 new ProjectInstructionsController.SaveInstructionsRequest("overwrite")));
         assertEquals(400, symlinkError.getStatusCode().value());
     }

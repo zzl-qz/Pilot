@@ -23,7 +23,6 @@ import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
-import org.sqlite.SQLiteConfig;
 import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.DataFormatter;
 import org.apache.poi.ss.usermodel.FormulaEvaluator;
@@ -54,6 +53,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.server.ResponseStatusException;
+import org.sqlite.SQLiteConfig;
 
 import com.pilot.core.tool.office.OfficeSupport;
 import com.pilot.core.util.FileNames;
@@ -545,7 +545,7 @@ public final class UniversalFilePreviewService {
         String quoted = "\"" + tableName.replace("\"", "\"\"") + "\"";
         int totalRows = 0;
         try (Statement st = conn.createStatement();
-             ResultSet countRs = st.executeQuery("SELECT COUNT(*) FROM " + quoted)) {
+            ResultSet countRs = st.executeQuery("SELECT COUNT(*) FROM " + quoted)) {
             if (countRs.next()) {
                 totalRows = Math.max(0, countRs.getInt(1));
             }
@@ -553,7 +553,7 @@ public final class UniversalFilePreviewService {
         List<List<String>> rows = new ArrayList<>();
         boolean tableTruncated = false;
         try (Statement st = conn.createStatement();
-             ResultSet rs = st.executeQuery("SELECT * FROM " + quoted + " LIMIT " + (MAX_SQLITE_ROWS + 1))) {
+            ResultSet rs = st.executeQuery("SELECT * FROM " + quoted + " LIMIT " + (MAX_SQLITE_ROWS + 1))) {
             ResultSetMetaData meta = rs.getMetaData();
             int totalCols = meta.getColumnCount();
             int colLimit = Math.min(totalCols, MAX_SQLITE_COLS);

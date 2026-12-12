@@ -56,7 +56,9 @@ public class CheckpointController {
     private GitWorktrees worktrees;
 
     @Autowired(required = false)
-    void setWorktrees(GitWorktrees worktrees) { this.worktrees = worktrees; }
+    void setWorktrees(GitWorktrees worktrees) {
+        this.worktrees = worktrees;
+    }
 
     @GetMapping
     public Preview preview(@PathVariable String id, @RequestParam long sequence) {
@@ -79,7 +81,9 @@ public class CheckpointController {
             String operationKey =
                 id + ":" + request.sequence() + ":" + request.mode() + ":" + request.revision() + ":" + force;
             var completed = historyEdits.completed(operationId, operationKey, RestoreResponse.class);
-            if (completed.isPresent()) { return completed.get(); }
+            if (completed.isPresent()) {
+                return completed.get();
+            }
             Selection selection = select(id, request.sequence());
             long historyRevision = sessions.historyRevision(id);
             checkRevision(selection, request.revision());
@@ -115,7 +119,9 @@ public class CheckpointController {
                             .map(change -> change.root().relativize(change.target()).toString()).toList(),
                         List.of(), List.of());
             }
-            if (withConversation) { changes.add(tasks.historyChange(id, selection.event().runId())); }
+            if (withConversation) {
+                changes.add(tasks.historyChange(id, selection.event().runId()));
+            }
             String undoToken = codeChanges.isEmpty() ? null : snapshots.saveUndoPoint(id, codeChanges);
             RestoreResponse result = new RestoreResponse(true, selection.input(), report, undoToken);
             try {
@@ -131,10 +137,14 @@ public class CheckpointController {
                     }
                 });
             } catch (RuntimeException failure) {
-                if (undoToken != null) { snapshots.clearUndoPoint(id); }
+                if (undoToken != null) {
+                    snapshots.clearUndoPoint(id);
+                }
                 throw failure;
             }
-            if (withConversation) { runs.discardSteering(id); }
+            if (withConversation) {
+                runs.discardSteering(id);
+            }
             return result;
         } finally {
             runs.abandon(slot);
@@ -156,7 +166,9 @@ public class CheckpointController {
             String operationId = HistoryEditCoordinator.operationId(request == null ? null : request.operationId());
             String operationKey = id + ":undo:" + (token == null ? "latest" : token) + ":" + force;
             var completed = historyEdits.completed(operationId, operationKey, UndoRestoreResponse.class);
-            if (completed.isPresent()) { return completed.get(); }
+            if (completed.isPresent()) {
+                return completed.get();
+            }
             List<HistoryFileChange> changes;
             try {
                 changes = snapshots.undoHistoryChanges(id, token, force);
@@ -216,7 +228,9 @@ public class CheckpointController {
         try {
             sessions.updateForkOrigin(fork.id(), source.id(), request.sequence(), source.title());
             for (EventEnvelope event : selection.events()) {
-                if (event.sequence() >= request.sequence()) { break; }
+                if (event.sequence() >= request.sequence()) {
+                    break;
+                }
                 sessions.publish(fork.id(), event.runId(), copyForkEvent(source.id(), event.payload()));
             }
             tasks.restoreTo(fork.id(), selection.event().runId());
@@ -264,7 +278,9 @@ public class CheckpointController {
     }
 
     private int resolveSummarizeStartIndex(Selection selection, List<Message> history) {
-        if (history == null || history.isEmpty()) { return -1; }
+        if (history == null || history.isEmpty()) {
+            return -1;
+        }
         String target = selection.input() == null ? "" : selection.input().strip();
         RunSnapshotService.ConversationCheckpoint checkpoint = snapshots.conversation(selection.event().runId());
         if (checkpoint != null && checkpoint.messages() != null) {
@@ -273,7 +289,9 @@ public class CheckpointController {
                 if ("user".equals(history.get(0).role()) && history.get(0).content().strip().equals(target)) {
                     return 0;
                 }
-            } else if (history.size() > size && history.subList(0, size).equals(checkpoint.messages())) { return size; }
+            } else if (history.size() > size && history.subList(0, size).equals(checkpoint.messages())) {
+                return size;
+            }
         }
         for (int i = history.size() - 1; i >= 0; i--) {
             Message msg = history.get(i);
@@ -286,7 +304,9 @@ public class CheckpointController {
     }
 
     private SessionEvent copyForkEvent(String sourceSessionId, SessionEvent payload) {
-        if (!(payload instanceof RunStarted started)) { return payload; }
+        if (!(payload instanceof RunStarted started)) {
+            return payload;
+        }
         List<Attachment> merged = mergeOwnedAttachments(sourceSessionId, started.input(), started.attachments());
         return merged == started.attachments() ? started
             : new RunStarted(started.input(), merged, started.imagePositions());
@@ -309,10 +329,16 @@ public class CheckpointController {
 
     private List<Attachment> mergeOwnedAttachments(String sourceSessionId, String text, List<Attachment> existing) {
         List<Attachment> inherited = attachmentReferences.ownedTextReferences(sourceSessionId, text);
-        if (inherited.isEmpty()) { return existing; }
+        if (inherited.isEmpty()) {
+            return existing;
+        }
         Map<String, Attachment> merged = new LinkedHashMap<>();
-        for (Attachment item : existing) { merged.put(item.path(), item); }
-        for (Attachment item : inherited) { merged.putIfAbsent(item.path(), item); }
+        for (Attachment item : existing) {
+            merged.put(item.path(), item);
+        }
+        for (Attachment item : inherited) {
+            merged.putIfAbsent(item.path(), item);
+        }
         return merged.size() == existing.size() ? existing : new ArrayList<>(merged.values());
     }
 
@@ -355,7 +381,9 @@ public class CheckpointController {
     }
 
     private static boolean sameWorkspace(String first, String second) {
-        if (first == null || second == null) { return Objects.equals(first, second); }
+        if (first == null || second == null) {
+            return Objects.equals(first, second);
+        }
         return Path.of(first).toAbsolutePath().normalize().equals(Path.of(second).toAbsolutePath().normalize());
     }
 
@@ -370,7 +398,9 @@ public class CheckpointController {
         return new Selection(session, selected, events, runIds, ((RunStarted)selected.payload()).input());
     }
 
-    private Session requireSession(String id) { return SessionLookup.require(sessions, id); }
+    private Session requireSession(String id) {
+        return SessionLookup.require(sessions, id);
+    }
 
     private record Selection(Session session, EventEnvelope event, List<EventEnvelope> events, List<String> runIds,
         String input) {
@@ -378,7 +408,9 @@ public class CheckpointController {
 
     public record Request(Long sequence, String mode, Long revision, String operationId, Boolean isolateWorktree,
         Boolean force) {
-        public Request(Long sequence, String mode, Long revision) { this(sequence, mode, revision, null, null, null); }
+        public Request(Long sequence, String mode, Long revision) {
+            this(sequence, mode, revision, null, null, null);
+        }
 
         public Request(Long sequence, String mode, Long revision, String operationId) {
             this(sequence, mode, revision, operationId, null, null);
@@ -418,7 +450,9 @@ public class CheckpointController {
     }
 
     public record SummarizeRequest(Long sequence, Long revision, String focus) {
-        public SummarizeRequest(Long sequence, Long revision) { this(sequence, revision, null); }
+        public SummarizeRequest(Long sequence, Long revision) {
+            this(sequence, revision, null);
+        }
     }
 
     public record SummarizeResponse(boolean compacted, int coveredMessages, int tokensBefore, int tokensAfter,
