@@ -4,11 +4,43 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
 class VerificationCheckTest {
+    @Test
+    void distinguishesExecutingTestsFromEnumeratingCompilingOrSkippingThem() {
+        for (String command : List.of("mvn test -DskipTests", ".\\mvnw.cmd -Dmaven.test.skip=true verify",
+            "./mvnw test -DskipTests=true", "npx jest --listTests", "npx playwright test --list",
+            "npm run test -- --listTests", "pytest --collect-only", "python -m pytest --co", "go test -list . ./...",
+            "go test -list=Test ./...", "cargo test --no-run", "cargo test -- --list", "./gradlew test --dry-run",
+            "dotnet test --list-tests", "npx vitest list", "ctest -N")) {
+            assertFalse(VerificationCheck.passingKind(command + " → exit 0") == VerificationCheck.Kind.TEST, command);
+        }
+        for (String command : List.of("mvn test -DskipTests=false", "mvn -Dmaven.test.skip=false verify",
+            "pytest -v tests/", "go test -v ./...", "pytest --collect-only && pytest tests/",
+            "npx jest --listTests=false", "cargo test --lib", "npx playwright test list.spec.ts")) {
+            assertEquals(VerificationCheck.Kind.TEST, VerificationCheck.passingKind(command + " → exit 0"), command);
+        }
+    }
+
+    @Test
+    void aRetryMustCoverTheSameCaseSensitiveTargetAndModule() {
+        for (String other : List.of("mvn -pl api test -Dtest=UrlTest", "mvn -pl web test -Dtest=URLTest",
+            "mvn -pl api test -Dtest=URLTest -Pother", "pytest tests/test_url.py")) {
+            var statuses = new LinkedHashMap<String, Boolean>();
+            assertTrue(VerificationCheck.updateCommandStatuses(statuses,
+                List.of("mvn -pl api test -Dtest=URLTest → exit 1", other + " → exit 0")), other);
+            assertFalse(VerificationCheck.updateCommandStatuses(statuses,
+                List.of("mvn -q -pl api test -Dtest=URLTest → exit 0")), other);
+        }
+        assertTrue(VerificationCheck.updateCommandStatuses(new HashMap<>(),
+            List.of("pytest tests/test_Login.py → exit 1", "pytest tests/test_login.py → exit 0")));
+    }
+
     @Test
     void requiresBothAQualifyingCommandAndSuccessfulFinalExitCode() {
         assertEquals(VerificationCheck.Kind.TEST, VerificationCheck.passingKind("mvn -Dlabel=exit_1 test → exit 0"));

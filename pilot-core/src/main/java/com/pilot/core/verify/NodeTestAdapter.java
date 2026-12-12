@@ -48,7 +48,14 @@ public final class NodeTestAdapter implements VerifyAdapter {
     public VerifyReport parseOutput(Path workspace, String rawOutput, int exitCode) {
         String output = ANSI_ESCAPE.matcher(Copies.text(rawOutput)).replaceAll("");
         if (JSON_PASSED_PATTERN.matcher(output).find() || JSON_FAILED_PATTERN.matcher(output).find()) {
-            return parseJestOrVitestJson(output, exitCode);
+            VerifyReport json = parseJestOrVitestJson(output, exitCode);
+            if (TAP_FAIL_PATTERN.matcher(output).find() || TAP_NOT_OK_PATTERN.matcher(output).find()) {
+                VerifyReport tap = parseTapOutput(output, exitCode);
+                if (tap.failedCount() > 0 || json.failedCount() == 0 && tap.isPassed()) {
+                    return tap;
+                }
+            }
+            return json;
         }
         if (hasTapMarkers(output)) {
             return parseTapOutput(output, exitCode);
@@ -121,42 +128,36 @@ public final class NodeTestAdapter implements VerifyAdapter {
     }
 
     private VerifyReport parseJestOrVitestJson(String output, int exitCode) {
-        int passed = extractFirstInt(JSON_PASSED_PATTERN, output);
-        int failed = extractFirstInt(JSON_FAILED_PATTERN, output);
-        int skipped = extractFirstInt(JSON_PENDING_PATTERN, output);
-        List<TestFailureDetail> failures = buildJsonFailures(passed, failed, skipped, exitCode);
+        int passed = sumCounts(JSON_PASSED_PATTERN, output);
+        int failed = sumCounts(JSON_FAILED_PATTERN, output);
+        int skipped = sumCounts(JSON_PENDING_PATTERN, output);
+        List<TestFailureDetail> failures = buildJsonFailures(failed, exitCode);
         int effectiveFailed = Math.max(failed, failures.size());
-        boolean isPassed = exitCode == 0 && effectiveFailed == 0 && (passed + skipped) > 0;
+        boolean isPassed = exitCode == 0 && effectiveFailed == 0 && passed > 0;
         String summary = "Node JSON: passed=" + passed + ", failed=" + effectiveFailed + ", skipped=" + skipped;
         return new VerifyReport(getAdapterName(), isPassed, passed, effectiveFailed, skipped, failures, summary);
     }
 
     private VerifyReport parseTapOutput(String output, int exitCode) {
-        int passed = extractFirstInt(TAP_PASS_PATTERN, output);
-        int failed = extractFirstInt(TAP_FAIL_PATTERN, output);
-        int skipped = extractFirstInt(TAP_SKIP_PATTERN, output);
+        int passed = sumCounts(TAP_PASS_PATTERN, output);
+        int failed = sumCounts(TAP_FAIL_PATTERN, output);
+        int skipped = sumCounts(TAP_SKIP_PATTERN, output);
         List<TestFailureDetail> failures = collectTapFailures(output);
         if (exitCode != 0 && failures.isEmpty()) {
             failures.add(new TestFailureDetail("node-tap", "", "", 0, "Node test runner exited with " + exitCode));
         }
-        if (exitCode == 0 && (passed + failed + skipped) == 0 && failures.isEmpty()) {
-            failures.add(new TestFailureDetail("node-tap", "", "", 0, "No test results detected in TAP output"));
-        }
         int effectiveFailed = Math.max(failed, failures.size());
-        boolean isPassed = exitCode == 0 && effectiveFailed == 0 && (passed + skipped) > 0;
+        boolean isPassed = exitCode == 0 && effectiveFailed == 0 && passed > 0;
         String summary = "Node TAP: passed=" + passed + ", failed=" + effectiveFailed + ", skipped=" + skipped;
         return new VerifyReport(getAdapterName(), isPassed, passed, effectiveFailed, skipped, failures, summary);
     }
 
-    private static List<TestFailureDetail> buildJsonFailures(int passed, int failed, int skipped, int exitCode) {
+    private static List<TestFailureDetail> buildJsonFailures(int failed, int exitCode) {
         if (failed > 0) {
             return List.of(new TestFailureDetail("node-json", "", "", 0, "Failed tests: " + failed));
         }
         if (exitCode != 0) {
             return List.of(new TestFailureDetail("node-json", "", "", 0, "Node test suite exited with " + exitCode));
-        }
-        if (passed + skipped == 0) {
-            return List.of(new TestFailureDetail("node-json", "", "", 0, "No test results detected in JSON output"));
         }
         return List.of();
     }
@@ -170,13 +171,22 @@ public final class NodeTestAdapter implements VerifyAdapter {
         return failures;
     }
 
-    private static int extractFirstInt(Pattern pattern, String text) {
+    static boolean recognizes(String text) {
+        return TAP_PASS_PATTERN.matcher(text).find() || TAP_FAIL_PATTERN.matcher(text).find()
+            || JSON_PASSED_PATTERN.matcher(text).find() || JSON_FAILED_PATTERN.matcher(text).find();
+    }
+
+    private static int sumCounts(Pattern pattern, String text) {
         Matcher matcher = pattern.matcher(text);
-        if (!matcher.find()) {
-            return 0;
-        }
+        long total = 0;
         try {
-            return Integer.parseInt(matcher.group(1));
+            while (matcher.find()) {
+                total += Integer.parseInt(matcher.group(1));
+                if (total >= Integer.MAX_VALUE) {
+                    return Integer.MAX_VALUE;
+                }
+            }
+            return (int)total;
         } catch (NumberFormatException overflow) {
             return Integer.MAX_VALUE;
         }

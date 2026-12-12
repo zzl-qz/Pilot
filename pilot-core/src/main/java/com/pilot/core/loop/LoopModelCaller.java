@@ -111,6 +111,7 @@ final class LoopModelCaller {
     /** 重置仅作用于单次运行的降级开关，避免通用模型文本工具协议跨轮污染。 */
     void beginRun() {
         textToolFallback = false;
+        textOnlyModelFallback = false;
     }
 
     void setRetryBudget(RetryBudget budget) {

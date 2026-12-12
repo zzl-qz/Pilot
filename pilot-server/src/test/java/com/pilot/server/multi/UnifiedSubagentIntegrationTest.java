@@ -202,9 +202,23 @@ class UnifiedSubagentIntegrationTest {
             .andExpect(jsonPath("$.messages.length()").value(Matchers.greaterThan(0)))
             .andExpect(jsonPath("$.worktreePreview.files.length()").value(3));
 
+        // 已经审阅过的候选版本发生变化时，即便允许写入冲突标记也不能交回另一个版本。
+        String reviewed = extractLine(output, "preview_revision: ");
+        Path candidate = Path.of(finished.worktreePath(), "New.java");
+        String original = Files.readString(candidate);
+        Files.writeString(candidate, "changed after review\n");
+        mvc.perform(post("/api/sessions/{id}/subagents/{agentId}/merge", parentSessionId, agentId)
+            .contentType(MediaType.APPLICATION_JSON)
+            .content(mapper.writeValueAsString(Map.of("expectedRevision", reviewed, "allowConflicts", true))))
+            .andExpect(status().isConflict());
+        assertFalse(Files.exists(repo.resolve("New.java")));
+        assertTrue(Files.readString(repo.resolve("App.java")).contains("v1"));
+        Files.writeString(candidate, original);
+
         // 经由 API 三方合入主工作区
         mvc.perform(post("/api/sessions/{id}/subagents/{agentId}/merge", parentSessionId, agentId)
-            .contentType(MediaType.APPLICATION_JSON).content("{\"allowConflicts\":false,\"deleteBranch\":false}"))
+            .contentType(MediaType.APPLICATION_JSON)
+            .content(mapper.writeValueAsString(Map.of("expectedRevision", reviewed, "deleteBranch", false))))
             .andExpect(status().isOk()).andExpect(jsonPath("$.files").value(3))
             .andExpect(jsonPath("$.cleaned").value(true));
 
@@ -219,6 +233,9 @@ class UnifiedSubagentIntegrationTest {
         String cleanOut =
             standaloneSpawn(cleanCtx).execute(Map.of("agent", "worker", "name", "空检查", "task", "评估是否需要改动"));
         assertTrue(cleanOut.contains("已自动清理临时分支"), cleanOut);
+        var clean = subagents.detail(parentSessionId, extractLine(cleanOut, "agent_id: ")).orElseThrow().agent();
+        assertTrue(clean.summary().contains("无可合入改动"), clean.summary());
+        assertTrue(clean.changedFiles().isEmpty());
         assertEquals(0, worktrees.list(List.of(repo)).size(), "无改动 Worktree 退出后不得残留目录或登记");
 
         // 不存在的子代理合入应返回 404

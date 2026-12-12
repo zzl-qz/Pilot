@@ -25,6 +25,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import com.pilot.core.browser.BrowserEvidenceRecord;
 import com.pilot.core.loop.ExecutionPolicy;
 import com.pilot.core.loop.ToolExecutor;
 import com.pilot.core.message.Message;
@@ -807,6 +808,16 @@ class GoalExecutionPolicyTest {
     }
 
     @Test
+    void passingIdenticallyNamedTestInAnotherModuleCannotClearFailure() {
+        var policy = policy((messages, tools) -> fail("no extra model call"), 20);
+        policy.beforeRequest(history);
+        check(policy, "mvn -pl api -Dtest=TokenTest test", ".", 1);
+        check(policy, "mvn -pl web -Dtest=TokenTest test", ".", 0);
+        policy.review(history, Set.of(), List.of());
+        assertEquals("CHECKS_FAILED", tasks.load("s").execution().phase());
+    }
+
+    @Test
     void sameTestSelectionRerunWithEquivalentSwitchesRecoversPriorFailureButAnotherSubsetDoesNot() throws Exception {
         var policy = policy((messages, tools) -> fail("no extra model call"), 20);
         policy.beforeRequest(history);
@@ -1091,13 +1102,16 @@ class GoalExecutionPolicyTest {
     @Test
     void subagentWorkCannotConsumeReviewerReserve() {
         AtomicInteger reviewerCalls = new AtomicInteger();
+        var delayedChild = new AtomicReference<SpawnAgentTool.UsageSink>();
         GoalExecutionPolicy policy = policy((messages, tools) -> {
             reviewerCalls.incrementAndGet();
+            assertThrows(ExecutionPolicy.Stop.class, delayedChild.get()::beforeRequest);
             return new ModelResponse("invalid reviewer output", List.of());
         }, 4);
         policy.beforeRequest(history);
         policy.promotionTool().execute(Map.of("reason", "需要闭环", "completion_conditions", List.of("获得真实结果")));
         SpawnAgentTool.UsageSink usage = policy.subagentUsageSink();
+        delayedChild.set(usage);
         for (int index = 0; index < 4; index++) {
             usage.beforeRequest();
             usage.afterRequest(1, ModelUsage.unknown());
@@ -1109,6 +1123,18 @@ class GoalExecutionPolicyTest {
         assertEquals("VERIFICATION_FAILED", stop.code());
         assertEquals(2, reviewerCalls.get());
         assertEquals(6, tasks.load("s").execution().requests(), "四次子工作请求后仍只能使用两次 reviewer 预留");
+    }
+
+    @Test
+    void delayedChildCannotUseTheParentsSingleFinalizationRequest() {
+        GoalExecutionPolicy policy = policy((messages, tools) -> new ModelResponse("完成", List.of()), 4);
+        policy.beforeRequest(history);
+        SpawnAgentTool.UsageSink child = policy.subagentUsageSink();
+        policy.beginFinalization();
+        assertThrows(ExecutionPolicy.Stop.class, child::beforeRequest);
+        assertEquals("完成", policy.budgetedClient().chat(history, List.of()).content());
+        assertThrows(ExecutionPolicy.Stop.class, () -> policy.budgetedClient().chat(history, List.of()));
+        assertEquals(1, tasks.load("s").execution().requests());
     }
 
     @Test
@@ -1421,6 +1447,147 @@ class GoalExecutionPolicyTest {
         assertNull(policy.review(history, Set.of(), List.of()));
         assertEquals(1, reviewerCalls.get(), "显式 /goal 收尾必须经过独立核验器");
         assertEquals("VERIFIED", tasks.load("s").execution().phase());
+    }
+
+    @Test
+    void emptyTestRunIsUnverifiedAndCannotHideARealFailure() {
+        var policy = policy((messages, tools) -> fail("不应增加额外调用"), 20);
+        policy.beforeRequest(history);
+        String empty = "npm test → NO_TESTS（未执行有效用例，进程退出码 0）";
+        observe(policy, "run_command", "", "0 tests", empty);
+        policy.review(history, Set.of(), List.of(empty));
+        assertEquals("UNVERIFIED", tasks.load("s").execution().phase());
+        assertTrue(tasks.load("s").execution().gap().contains("用例"));
+        String failed = "npm test → TEST_REPORT_FAILED（测试报告未通过，进程退出码 0）";
+        observe(policy, "run_command", "", "1 failed", failed);
+        policy.review(history, Set.of(), List.of(failed));
+        assertEquals("CHECKS_FAILED", tasks.load("s").execution().phase());
+        observe(policy, "run_command", "", "0 tests", empty);
+        policy.review(history, Set.of(), List.of(empty));
+        assertEquals("CHECKS_FAILED", tasks.load("s").execution().phase());
+        observe(policy, "run_command", "", "1 passed", "npm test → exit 0");
+        policy.review(history, Set.of(), List.of("npm test → exit 0"));
+        assertEquals("CHECKS_PASSED", tasks.load("s").execution().phase());
+    }
+
+    @Test
+    void explicitChecklistRetainsIndividualRequiredAndOptionalObservations() {
+        String request = "修复保存流程\n1. 请求失败后保留输入\n2. 用浏览器验证错误提示\n3. 最好附一张截图";
+        GoalExecutionPolicy policy = policy((messages, tools) -> complete(), 20).withExplicitGoal(true, request);
+        policy.beforeRequest(history);
+        var goals = tasks.load("s").execution().criteria();
+        assertEquals(List.of("修复保存流程", "请求失败后保留输入", "用浏览器验证错误提示", "最好附一张截图"),
+            goals.stream().map(TaskControlService.Criterion::outcome).toList());
+        assertEquals(List.of(true, true, true, false),
+            goals.stream().map(TaskControlService.Criterion::requiredValue).toList());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"read_file", "npm", "click", "before", "wrong", "after"})
+    void browserResultRequiresObservationAfterRequestedAction(String mode) {
+        var policy = policy((messages, tools) -> {
+            var refs = tasks.load("s").execution().evidence().stream().map(TaskControlService.Evidence::id).toList();
+            return decision(Map.of("decision", "COMPLETE", "gap", "", "next_action", "", "expected_observation", "",
+                "coverage", List.of(Map.of("criterion", 0, "satisfied", true, "evidence", refs))));
+        }, 20).withExplicitGoal(true, "用真实浏览器点击保存后验证页面显示“保存失败”");
+        policy.beforeRequest(history);
+        if (mode.equals("read_file")) {
+            observe(policy, "read_file", "form.ts", "保存失败", null);
+        } else if (mode.equals("npm")) {
+            observe(policy, "run_command", "", "1 passed", "npm test → exit 0");
+        } else {
+            var actions = switch (mode) {
+                case "before" -> List.of("snapshot", "click");
+                case "after", "wrong" -> List.of("click", "snapshot");
+                default -> List.of("click");
+            };
+            for (String action : actions) {
+                ToolCall call = new ToolCall(UUID.randomUUID().toString(), "browser", Map.of("action", action));
+                policy.beforeTool(call);
+                String output = action.equals("click") ? "已执行点击" : mode.equals("wrong") ? "页面仍在加载" : "提示 保存失败";
+                policy.observed(call, new ToolExecutor.Outcome("browser", output, null, null));
+            }
+        }
+        String gap = policy.review(history, Set.of(), List.of());
+        if (mode.equals("after")) {
+            assertNull(gap);
+        } else {
+            assertNotNull(gap, mode);
+            assertTrue(tasks.load("s").execution().gap().contains("浏览器"));
+        }
+    }
+
+    @Test
+    void browserObservationBelongsToSameInvocationAndTabAsClick() {
+        String criterion = "用浏览器点击提交，确认显示保存成功。";
+        var click = new TaskControlService.Evidence("c", "browser", "click", "点击提交", "v1", null, "SUCCESS", "v1", "v1",
+            10L, "browser-tab:first");
+        var unrelated = new TaskControlService.Evidence("u", "browser", "snapshot", "保存成功", "v1", null, "SUCCESS", "v1",
+            "v1", 11L, "browser-tab:other");
+        var actual = new TaskControlService.Evidence("a", "browser", "snapshot", "保存成功", "v1", null, "SUCCESS", "v1",
+            "v1", 12L, "browser-tab:first");
+        assertNotNull(GoalEvidence.observationGap(criterion, List.of(click, unrelated)));
+        assertNull(GoalEvidence.observationGap(criterion, List.of(click, unrelated, actual)));
+    }
+
+    @Test
+    void cancelledForeignAndPreHandoffBrowserActionsCannotCountTowardsGoal() {
+        var policy = policy((messages, tools) -> complete(), 20).withExplicitGoal(true, "用浏览器点击提交");
+        policy.beforeRequest(history);
+        var first = new ToolCall("b1", ToolNames.BROWSER_AGENT, Map.of("task", "提交"));
+        var second = new ToolCall("b2", ToolNames.BROWSER_AGENT, Map.of("task", "查看结果"));
+        policy.beforeTool(first);
+        policy.beforeTool(second);
+        var click = new BrowserEvidenceRecord("clicked", "s", "child", "run", "agent", Instant.now(), "click", "ok", "",
+            "", "已点击", "", "", "", "", 0, List.of(), 0, 0, "");
+        var foreign = new BrowserEvidenceRecord("foreign", "other", "child", "run", "agent", Instant.now(), "click",
+            "ok", "", "", "来自其他会话", "", "", "", "", 0, List.of(), 0, 0, "");
+        var handoff = new BrowserEvidenceRecord("control", "s", "child", "run", "agent", Instant.now(), "handoff", "ok",
+            "", "", "已归还控制权", "", "", "", "", 0, List.of(), 0, 0, "");
+        policy.captureBrowserEvidence(second.callId(), List.of(click, handoff, foreign));
+        policy.captureBrowserEvidence(first.callId(), List.of(click));
+        policy.observed(first, new ToolExecutor.Outcome(first.name(), "ERROR: 已取消", null, null));
+        policy.observed(second, new ToolExecutor.Outcome(second.name(), "已提交", null, null));
+        var evidence = tasks.load("s").execution().evidence();
+        assertTrue(evidence.stream().noneMatch(e -> ToolNames.BROWSER.equals(e.tool())));
+        assertNotNull(GoalEvidence.observationGap("用浏览器点击提交", evidence));
+    }
+
+    @Test
+    void unquotedBrowserMessageNeedsVisibleContentAfterClick() {
+        String criterion = "用浏览器点击提交，确认显示保存成功。";
+        var click = new TaskControlService.Evidence("a", "browser", "click", "已点击提交", "v1", "");
+        var wrong = new TaskControlService.Evidence("b", "browser", "snapshot", "表单仍在加载", "v1", "");
+        var visible = new TaskControlService.Evidence("c", "browser", "snapshot", "状态栏 保存成功", "v1", "");
+        assertNotNull(GoalEvidence.observationGap(criterion, List.of(click, wrong)));
+        assertNotNull(GoalEvidence.observationGap("用浏览器点击提交，确认显示已保存", List.of(click, wrong)));
+        assertNull(GoalEvidence.observationGap(criterion, List.of(click, visible)));
+        var failed = new TaskControlService.Evidence("d", "browser", "evaluate", "false", "v1", "");
+        assertNotNull(GoalEvidence.observationGap("用浏览器点击提交，确认显示正常", List.of(click, failed)));
+        assertNull(GoalEvidence.observationGap("用浏览器点击提交，检查页面布局是否正常", List.of(click, wrong)));
+        assertNull(GoalEvidence.observationGap("用浏览器点击提交，确认显示正常", List.of(click, visible)));
+        assertNull(GoalEvidence.observationGap("用浏览器点击提交", List.of(click)));
+    }
+
+    @Test
+    void onlyAWaitForVisibleTextCanProveADisplayedMessage() {
+        String criterion = "用浏览器验证页面显示“保存成功”";
+        for (String output : List.of("页面加载状态已达成：load", "已等待 500ms", "文本状态已达成（hidden）：保存成功", "元素状态已达成（visible）：#保存成功")) {
+            var wait = new TaskControlService.Evidence("a", "browser", "wait", output, "v1", "");
+            assertNotNull(GoalEvidence.observationGap(criterion, List.of(wait)), output);
+            assertNotNull(GoalEvidence.observationGap("用浏览器确认页面显示正常", List.of(wait)), output);
+        }
+        var wait = new TaskControlService.Evidence("b", "browser", "wait", "文本状态已达成（visible）：保存成功", "v1", "");
+        assertNull(GoalEvidence.observationGap(criterion, List.of(wait)));
+    }
+
+    @Test
+    void explicitlyRunningTestsNeedsARunAndNotJustCommandSource() {
+        var policy = policy((messages, tools) -> complete(), 20).withExplicitGoal(true, "运行单元测试并确认通过");
+        policy.beforeRequest(history);
+        observe(policy, "read_file", "package.json", "scripts.test", null);
+        assertNotNull(policy.review(history, Set.of(), List.of()));
+        assertTrue(tasks.load("s").execution().gap().contains("测试"));
     }
 
     @Test

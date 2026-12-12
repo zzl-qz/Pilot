@@ -21,6 +21,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import com.pilot.core.message.ToolCall;
+import com.pilot.core.quality.VerificationCheck;
 import com.pilot.core.tool.ToolResults;
 import com.pilot.core.workspace.AgentScope;
 import com.pilot.core.workspace.PathValidator;
@@ -349,6 +350,18 @@ class RunCommandToolTest {
 
     /** 失败和超时同样要留一行结果：否则「跑过但挂了」在收尾门和界面上都看不见。 */
     @Test
+    void commandEvidenceRejectsContradictorySuccessfulTestOutput() {
+        RunCommandTool tool = tool();
+        var call = new ToolCall("test", "run_command", Map.of("command", "npm test"));
+        for (String output : List.of("No tests found, exiting with code 0", "# pass 0\n# fail 0",
+            "Tests: 1 failed, 1 total")) {
+            String summary = tool.checkSummary(call, "命令: npm test\n退出码: 0\n输出:\n" + output);
+            assertFalse(summary.endsWith("→ exit 0"), summary);
+        }
+        assertEquals("npm test → exit 0", tool.checkSummary(call, "退出码: 0\n输出:\n# pass 1\n# fail 0"));
+    }
+
+    @Test
     void reportsCheckSummaryForSuccessAndFailure() {
         ToolCall call = new ToolCall("call_1", "run_command", Map.of("command", "mvn -q test"));
         RunCommandTool tool = tool();
@@ -358,6 +371,39 @@ class RunCommandToolTest {
         String timeout = tool.checkSummary(call, "ERROR: 命令超时（120 秒）已被终止");
         assertTrue(timeout != null && timeout.contains("超时"), String.valueOf(timeout));
         assertNull(tool.checkSummary(call, null));
+    }
+
+    @Test
+    void packageScriptNameDoesNotTurnAnEchoOrDiscoveryIntoPassingTests() throws Exception {
+        Path web = Files.createDirectories(workspace.resolve("项目/web UI"));
+        Files.writeString(web.resolve("package.json"), """
+            {"scripts":{"test":"echo OK", "test:unit":"vitest --list", "test:real":"vitest run"}}
+            """);
+        var runner = tool();
+        for (String command : List.of("npm test", "npm.cmd run test:unit", "pnpm test:unit", "yarn test")) {
+            var scoped = new ToolCall("scoped", "run_command", Map.of("command", command, "workdir", "项目/web UI"));
+            String check = runner.checkSummary(scoped, "退出码: 0\nOK");
+            assertTrue(check.contains(" → NO_TESTS"), check);
+        }
+        var scoped =
+            new ToolCall("real", "run_command", Map.of("command", "npm run test:real", "workdir", "项目/web UI"));
+        assertTrue(runner.checkSummary(scoped, "退出码: 0\n2 passed").endsWith(" → exit 0"));
+        assertEquals(VerificationCheck.Kind.TEST, VerificationCheck.classifyCommand("npm --prefix \"项目/web UI\" test"));
+    }
+
+    @Test
+    void commandEvidenceDistinguishesWorkdirAndHiddenTestSelectors() throws Exception {
+        RunCommandTool runner = tool();
+        Files.createDirectories(workspace.resolve("项目/web UI"));
+        var scoped = new ToolCall("scoped", "run_command", Map.of("command", "npm test", "workdir", "项目/web UI"));
+        assertEquals("cd \"项目/web UI\" && npm test → exit 0", runner.checkSummary(scoped, "退出码: 0\n# pass 1"));
+        String prefix = "mvn test -Dtest=" + "LongTest,".repeat(25);
+        String suffix = ",OtherTest".repeat(22);
+        String first = CommandToolSupport.summarizeCommand(prefix + "ATest" + suffix);
+        String second = CommandToolSupport.summarizeCommand(prefix + "BTest" + suffix);
+        assertFalse(first.equals(second), "截断不能丢掉区分用例的依据");
+        String skipped = CommandToolSupport.summarizeCommand(prefix + "XTest -DskipTests -Dextra=" + suffix);
+        assertFalse(VerificationCheck.classifyCommand(skipped) == VerificationCheck.Kind.TEST);
     }
 
     @Test

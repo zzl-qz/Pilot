@@ -5,7 +5,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -13,12 +12,15 @@ import java.util.regex.Pattern;
 
 import org.springframework.stereotype.Service;
 
+import com.pilot.core.loop.ContextCompactor;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
+import com.pilot.core.quality.VerificationCheck;
 import com.pilot.core.tool.ToolResults;
 import com.pilot.core.util.SecretScrubber;
 import com.pilot.core.util.Texts;
+import com.pilot.core.verify.VerifyCoordinator;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -28,7 +30,7 @@ import lombok.extern.slf4j.Slf4j;
  *
  * <ol>
  *   <li><b>踩过的坑（pitfall）</b>：本轮遇到工具/命令报错随后经修复并验证通过的错误模式与有效解法；</li>
- *   <li><b>关键决策（decision）</b>：任务目标下的架构/实现决策与用户中途纠偏约束；</li>
+ *   <li><b>关键决策（decision）</b>：用户明确提出的项目约定与纠偏约束；</li>
  *   <li><b>关键发现（finding）</b>：本轮验证通过的构建测试命令与核心变更模块摘要。</li>
  * </ol>
  */
@@ -40,17 +42,21 @@ public class SessionMemoryDistiller {
         Set.of(ToolNames.READ_FILE, ToolNames.LIST_DIR, ToolNames.GLOB_FILES, ToolNames.SEARCH_TEXT,
             ToolNames.READ_SYMBOL, ToolNames.IMPACT_RADIUS, ToolNames.READ_TOOL_OUTPUT, ToolNames.USE_SKILL,
             ToolNames.SEARCH_HISTORY, ToolNames.SEARCH_MEMORY, ToolNames.UPDATE_PLAN, ToolNames.CLASSIFY_REQUEST);
-    private static final Set<String> READ_ONLY_SHELL_VERBS = Set.of("ls", "dir", "pwd", "cat", "head", "tail", "less",
-        "more", "echo", "printf", "grep", "rg", "find", "which", "where", "whoami", "id", "env", "printenv");
-    private static final Set<String> READ_ONLY_GIT_SUBCOMMANDS =
-        Set.of("status", "diff", "log", "show", "branch", "rev-parse");
+    private static final Pattern ZERO_EXIT_CODE = Pattern.compile("(?m)^退出码:\\h*0(?:\\h|$)");
+    private static final Pattern UNFINISHED = Pattern.compile("(?m)^状态:\\h*(?!COMPLETED\\b)[A-Z_]+");
+    private static final Pattern TEMPORARY = Pattern.compile("(?i)EADDRINUSE|address already in use|端口.{0,12}(?:占用|冲突)"
+        + "|command not found|不是内部或外部命令|CommandNotFoundException|连接超时|ECONNREFUSED|ETIMEDOUT");
+    private static final Pattern EXPLICIT_DECISION = Pattern.compile("(?i)必须|务必|禁止|不得|只允许|不要|统一使用|改用|改为|更正|纠正"
+        + "|项目约定|仓库约定|以后|始终|请记住|\\b(?:must|never|always|do not|instead|remember)\\b");
+    private static final Pattern ONE_OFF =
+        Pattern.compile("(?i)本轮|本次|仅这次|这次|暂时|临时|今天|[？?]$" + "|\\b(?:this time|for now|temporarily|today)\\b");
 
     public record DistillationResult(int savedMemories, Optional<Path> synthesizedSkillPath) {
     }
 
-    private record PendingFailure(String toolName, String summary, String fixStep) {
+    private record PendingFailure(String target, String summary, String fixStep) {
         PendingFailure withFix(String step) {
-            return new PendingFailure(toolName, summary, step);
+            return new PendingFailure(target, summary, step);
         }
     }
 
@@ -67,6 +73,14 @@ public class SessionMemoryDistiller {
         if (workspace == null || conversation == null || conversation.size() < 2) {
             return new DistillationResult(0, Optional.empty());
         }
+        // 在截取标题、标签和命令样例前统一脱敏，避免截断后的凭据片段无法识别。
+        goal = SecretScrubber.scrub(goal);
+        if (changedFiles != null) {
+            changedFiles = changedFiles.stream().map(SecretScrubber::scrub).toList();
+        }
+        if (checks != null) {
+            checks = checks.stream().map(SecretScrubber::scrub).toList();
+        }
         int saved = 0;
         List<String> pitfalls = extractPitfalls(conversation);
         for (String pitfall : pitfalls) {
@@ -75,18 +89,18 @@ public class SessionMemoryDistiller {
             saved++;
         }
 
-        List<String> decisions = extractDecisions(goal, conversation, changedFiles);
-        for (String decision : decisions) {
+        Optional<String> decision = latestUserDecision(conversation);
+        if (decision.isPresent()) {
             indexStore.upsertMemory(workspace, sessionId, MemoryIndexStore.TYPE_DECISION,
-                "关键决策：" + Texts.oneLine(goal == null || goal.isBlank() ? decision : goal, 60), decision,
+                "关键决策：" + Texts.oneLine(goal.isBlank() ? decision.get() : goal, 60), decision.get(),
                 buildTags(goal, changedFiles, "decision"));
             saved++;
         }
 
-        Optional<String> finding = extractFinding(goal, changedFiles, checks);
+        Optional<String> finding = extractFinding(changedFiles, checks);
         if (finding.isPresent()) {
             indexStore.upsertMemory(workspace, sessionId, MemoryIndexStore.TYPE_FINDING,
-                "仓库发现：" + Texts.oneLine(goal == null || goal.isBlank() ? finding.get() : goal, 60), finding.get(),
+                "仓库发现：" + Texts.oneLine(goal.isBlank() ? finding.get() : goal, 60), finding.get(),
                 buildTags(goal, changedFiles, "finding"));
             saved++;
         }
@@ -97,14 +111,21 @@ public class SessionMemoryDistiller {
     }
 
     private static List<String> extractPitfalls(List<Message> conversation) {
-        Map<String, ToolCall> callsById = indexToolCalls(conversation);
+        Map<String, ToolCall> callsById = new LinkedHashMap<>();
         List<String> pitfalls = new ArrayList<>();
         PendingFailure pending = null;
         for (Message msg : conversation) {
+            // 文本协议每轮都会从 text_call_1 重新编号，结果只与前序调用配对。
+            if ("assistant".equals(msg.role())) {
+                for (ToolCall call : msg.toolCalls()) {
+                    callsById.put(call.callId(), call);
+                }
+                continue;
+            }
             if (!"tool".equals(msg.role())) {
                 continue;
             }
-            ToolCall call = callsById.get(msg.toolCallId());
+            ToolCall call = callsById.remove(msg.toolCallId());
             if (call == null) {
                 continue;
             }
@@ -113,9 +134,18 @@ public class SessionMemoryDistiller {
             if (ToolResults.isDenied(body) || ToolResults.isSkipped(body)) {
                 continue;
             }
+            String command = ToolNames.RUN_COMMAND.equals(toolName) && call.args() != null
+                && call.args().get("command") instanceof String text ? text : "";
+            String target = command.isBlank() ? ""
+                : VerificationCheck.commandKey(command) + "\n" + call.args().getOrDefault("workdir", ".");
             if (isToolFailure(toolName, body)) {
+                if (TEMPORARY.matcher(body).find() || ToolResults.isResultUnknown(body)
+                    || ToolResults.isNestedSandboxFailure(body)) {
+                    pending = null;
+                    continue;
+                }
                 String detail = Texts.oneLine(SecretScrubber.scrub(body), 140);
-                pending = new PendingFailure(toolName, describeCall(call) + " 失败（" + detail + "）", null);
+                pending = new PendingFailure(target, describeCall(call) + " 失败（" + detail + "）", null);
                 continue;
             }
             if (pending == null || READ_ONLY_TOOLS.contains(toolName)) {
@@ -125,7 +155,18 @@ public class SessionMemoryDistiller {
                 pending = pending.withFix(describeCall(call));
                 continue;
             }
-            if (ToolNames.RUN_COMMAND.equals(toolName) && !isReadOnlyShellCommand(call) && pending.fixStep() != null) {
+            if (command.isBlank() || pending.fixStep() == null
+                || (!pending.target().isEmpty() && !pending.target().equals(target))) {
+                continue;
+            }
+            String header = commandHeader(body);
+            if (!ZERO_EXIT_CODE.matcher(header).find() || UNFINISHED.matcher(header).find()
+                || ToolResults.isNestedSandboxFailure(body) || body.contains("这次不把结果算作验证")) {
+                continue;
+            }
+            VerificationCheck.Kind kind = VerificationCheck.classifyCommand(command);
+            if (kind.qualifies() && (kind != VerificationCheck.Kind.TEST
+                || VerificationCheck.passingKind(VerifyCoordinator.testCheck(command, 0, body)).qualifies())) {
                 pitfalls
                     .add(pending.summary() + " → 经 " + pending.fixStep() + " 修复并通过 " + describeCall(call) + " 恢复成功");
                 pending = null;
@@ -135,20 +176,6 @@ public class SessionMemoryDistiller {
             }
         }
         return List.copyOf(pitfalls);
-    }
-
-    private static Map<String, ToolCall> indexToolCalls(List<Message> conversation) {
-        Map<String, ToolCall> callsById = new LinkedHashMap<>();
-        for (Message msg : conversation) {
-            if ("assistant".equals(msg.role()) && msg.toolCalls() != null) {
-                for (ToolCall call : msg.toolCalls()) {
-                    if (call.callId() != null) {
-                        callsById.put(call.callId(), call);
-                    }
-                }
-            }
-        }
-        return callsById;
     }
 
     private static boolean isToolFailure(String toolName, String body) {
@@ -162,67 +189,46 @@ public class SessionMemoryDistiller {
     }
 
     private static String commandHeader(String body) {
-        int outputIdx = body.indexOf("\n输出:\n");
-        return outputIdx >= 0 ? body.substring(0, outputIdx) : body;
+        String normalized = body.replace("\r\n", "\n").replace('\r', '\n');
+        int outputIdx = normalized.indexOf("\n输出:");
+        int compactIdx = normalized.indexOf("\n输出（");
+        if (compactIdx >= 0 && (outputIdx < 0 || compactIdx < outputIdx)) {
+            outputIdx = compactIdx;
+        }
+        return outputIdx >= 0 ? normalized.substring(0, outputIdx) : normalized;
     }
 
     private static boolean isFixTool(String toolName) {
         return ToolNames.FILE_EDITS.contains(toolName) || ToolNames.PREPARE_RUNTIME.equals(toolName);
     }
 
-    private static boolean isReadOnlyShellCommand(ToolCall call) {
-        if (call.args() == null || call.args().get("command") == null) {
-            return false;
+    /** 同一目标只有一个决策槽。模型结论和临时问题不能覆盖用户最后一次明确纠正。 */
+    private static Optional<String> latestUserDecision(List<Message> conversation) {
+        String latest = null;
+        boolean hasGoal = false;
+        for (Message message : conversation) {
+            if (!message.isRealUserTurn()) {
+                continue;
+            }
+            String text = message.content().strip();
+            if (text.isBlank() || text.startsWith("## 仓库现状")) {
+                continue;
+            }
+            boolean followup = hasGoal;
+            hasGoal = true;
+            if (!followup || text.contains(ContextCompactor.CONTINUATION_NOTICE) || text.startsWith("[上下文交接摘要")
+                || text.contains("<pilot_context_metadata>")) {
+                continue;
+            }
+            if (EXPLICIT_DECISION.matcher(text).find() && !ONE_OFF.matcher(text).find()
+                && !TEMPORARY.matcher(text).find()) {
+                latest = "用户纠偏/约束：" + Texts.oneLine(SecretScrubber.scrub(text), 240);
+            }
         }
-        String raw = String.valueOf(call.args().get("command")).strip();
-        if (raw.isEmpty()) {
-            return false;
-        }
-        String[] parts = raw.split("\\s+");
-        String verb = parts[0].toLowerCase(Locale.ROOT);
-        if (READ_ONLY_SHELL_VERBS.contains(verb)) {
-            return true;
-        }
-        return "git".equals(verb) && parts.length >= 2
-            && READ_ONLY_GIT_SUBCOMMANDS.contains(parts[1].toLowerCase(Locale.ROOT));
+        return Optional.ofNullable(latest);
     }
 
-    private static List<String> extractDecisions(String goal, List<Message> conversation, List<String> changedFiles) {
-        List<String> out = new ArrayList<>();
-        // 抽取用户中途纠偏（从第 2 条真实用户消息起视为纠偏或补充约束）
-        int userTurns = 0;
-        for (Message msg : conversation) {
-            if ("user".equals(msg.role()) && !msg.isEphemeralRuntimeContext()
-                && !msg.content().startsWith("<system-reminder>") && !msg.content().startsWith("[上下文交接摘要")) {
-                userTurns++;
-                if (userTurns >= 2 && msg.content().length() >= 8) {
-                    out.add("用户纠偏/约束：" + Texts.oneLine(msg.content(), 240));
-                    if (out.size() >= 2) {
-                        break;
-                    }
-                }
-            }
-        }
-        // 提取最终结论中带明确方案/改动背景的收口决策
-        if (changedFiles != null && !changedFiles.isEmpty()) {
-            String lastAssistant = "";
-            for (int i = conversation.size() - 1; i >= 0; i--) {
-                Message msg = conversation.get(i);
-                if ("assistant".equals(msg.role()) && msg.content() != null && !msg.content().isBlank()) {
-                    lastAssistant = msg.content();
-                    break;
-                }
-            }
-            if (!lastAssistant.isBlank()) {
-                out.add("目标「" + Texts.oneLine(goal == null ? "" : goal, 80) + "」改动 "
-                    + String.join(", ", changedFiles.stream().limit(6).toList()) + "；结论："
-                    + Texts.oneLine(lastAssistant, 260));
-            }
-        }
-        return List.copyOf(out);
-    }
-
-    private static Optional<String> extractFinding(String goal, List<String> changedFiles, List<String> checks) {
+    private static Optional<String> extractFinding(List<String> changedFiles, List<String> checks) {
         boolean hasChecks = checks != null && !checks.isEmpty();
         boolean hasFiles = changedFiles != null && !changedFiles.isEmpty();
         if (!hasChecks && !hasFiles) {
@@ -246,10 +252,11 @@ public class SessionMemoryDistiller {
             return "tool";
         }
         if (ToolNames.RUN_COMMAND.equals(call.name()) && call.args() != null && call.args().get("command") != null) {
-            return "run_command(" + Texts.oneLine(String.valueOf(call.args().get("command")), 60) + ")";
+            return "run_command(" + Texts.oneLine(SecretScrubber.scrub(String.valueOf(call.args().get("command"))), 60)
+                + ")";
         }
         if (call.args() != null && call.args().get("path") != null) {
-            return call.name() + "(" + call.args().get("path") + ")";
+            return call.name() + "(" + SecretScrubber.scrub(String.valueOf(call.args().get("path"))) + ")";
         }
         return call.name();
     }
@@ -262,7 +269,7 @@ public class SessionMemoryDistiller {
                 if (tags.size() >= 8) {
                     break;
                 }
-                int slash = file.lastIndexOf('/');
+                int slash = Math.max(file.lastIndexOf('/'), file.lastIndexOf('\\'));
                 tags.add(slash >= 0 ? file.substring(slash + 1) : file);
             }
         }

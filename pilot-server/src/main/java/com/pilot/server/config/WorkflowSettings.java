@@ -7,7 +7,7 @@ import org.springframework.stereotype.Component;
 import com.pilot.core.loop.IndependentVerificationGate;
 
 /**
- * 强约束研发工作流配置：控制入口分流、编码前计划审批卡点、简单修改快车道、编码中阶段检查点与编码后独立验证门禁。
+ * 强约束研发工作流配置：控制入口分流、编码前计划审批卡点、简单修改快车道（及单文件精准修改）、编码中阶段检查点与编码后独立验证门禁。
  * 默认开启简单修改快车道（SIMPLE_EDIT 免弹窗直通实施），复杂任务仍经计划审批与独立测试验证。
  */
 @Component

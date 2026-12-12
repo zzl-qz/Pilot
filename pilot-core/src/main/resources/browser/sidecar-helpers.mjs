@@ -1,6 +1,6 @@
 // 浏览器 sidecar 公共常量与纯工具函数（从 browser-sidecar 拆出，零运行时全局状态）。
 import { closeSync, openSync, readSync } from 'node:fs';
-import { loopbackOrigin, sanitizeDiagnosticUrl, sensitivePageUrl, sensitiveRulesFromEnv } from './browser-policy.mjs';
+import { loopbackOrigin, sanitizeDiagnosticText, sanitizeDiagnosticUrl, sensitivePageUrl, sensitiveRulesFromEnv } from './browser-policy.mjs';
 
 const SENSITIVE_RULES = sensitiveRulesFromEnv();
 
@@ -91,6 +91,20 @@ function registerLocalTab(session, page, { activate = true } = {}) {
   return tabId;
 }
 
+export function activePageTabId(session) {
+  return session.desktopTabId || session.pageToTabId?.get(session.page) || session.activeTabId;
+}
+
+export function invalidateSnapshot(session) {
+  session.refPage = null;
+  session.refFrames = {};
+  session.refFingerprints = {};
+  session.crossFrames = {};
+  session.lastSnapshotUrl = null;
+  session.lastSnapshotItems = null;
+  session.lastSubtreeHashes = null;
+}
+
 function isHttpPage(page) {
   if (!page || page.isClosed()) return false;
   try {
@@ -152,14 +166,25 @@ function cleanPageTitle(raw) {
   return PROVISIONAL_TITLE_RE.test(title) ? '' : title;
 }
 
-/** 诊断只统计当前标签页、且自上次跨站导航以来的记录；缺少归属信息的条目（如拦截提示）始终保留。 */
-function scopedDiagnosticEntries(session, list) {
+/** 诊断只统计当前标签页、且自上次整页导航以来的记录。 */
+function scopedDiagnosticEntries(session, list, clear = false) {
   const page = session?.page;
   const since = Number(page?.__pilotDiagSince) || 0;
-  return (list || []).filter((entry) => {
+  const entries = (list || []).filter((entry) => {
     if (entry.page && page && entry.page !== page) return false;
     return !entry.ts || entry.ts >= since;
   });
+  if (clear && entries.length) {
+    const selected = new Set(entries);
+    list.splice(0, list.length, ...list.filter(entry => !selected.has(entry)));
+  }
+  return entries;
+}
+
+export function describeRequest(entry) {
+  const url = sanitizeDiagnosticUrl(entry.url).split(/[?#]/, 1)[0].slice(0, 160);
+  const status = entry.failure ? sanitizeDiagnosticText(entry.failure).slice(0, 60) : entry.status ?? '等待响应';
+  return `${entry.method} ${url} → ${status}`;
 }
 
 function sessionDiagnostics(session) {

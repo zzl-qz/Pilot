@@ -51,7 +51,7 @@ public class RunController {
             if (report == null) {
                 RunSnapshotService.SnapshotMeta meta = snapshots.meta(runId);
                 if (meta == null || !runId.equals(meta.runId())) {
-                    return new ChangeService.RunChangeReport(runId, null, false, List.of(), 0, 0, false, null);
+                    return new ChangeService.RunChangeReport(runId, null, false, List.of(), 0, 0, false);
                 }
                 report = changes.inspectRun(runId, Path.of(meta.workspace()),
                     meta.files().stream().map(RunSnapshotService.SnapshotEntry::path).toList());

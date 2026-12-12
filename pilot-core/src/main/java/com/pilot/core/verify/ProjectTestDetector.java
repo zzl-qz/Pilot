@@ -4,21 +4,26 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayList;
 import java.util.Collection;
-import java.util.LinkedHashSet;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.function.Predicate;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.pilot.core.quality.VerificationCheck;
 import com.pilot.core.util.HostOs;
 import com.pilot.kit.wire.Jsons;
 
@@ -28,6 +33,8 @@ import com.pilot.kit.wire.Jsons;
  */
 public final class ProjectTestDetector {
     private static final Logger LOG = LoggerFactory.getLogger(ProjectTestDetector.class);
+    private static final Pattern PACKAGE_SCRIPT = Pattern
+        .compile("(?i)^(?:npm|pnpm|yarn|bun)(?:\\.cmd|\\.exe)?\\s+(?:run(?:-script)?\\s+)?([\\w:.-]+)(?:\\s+.*)?$");
     private static final int MAX_SCAN_DEPTH = 16;
     private static final Set<String> IGNORED_DIRS = Set.of(".git", "node_modules", "target", "build", "dist", "out",
         ".idea", ".gradle", ".venv", "venv", "__pycache__", ".pilot");
@@ -61,70 +68,133 @@ public final class ProjectTestDetector {
     }
 
     public static DetectedTestSuite detect(Path workspace, Collection<String> changedFiles, boolean windows) {
+        return detectAll(workspace, changedFiles, windows).getFirst();
+    }
+
+    /** 按最近的项目清单归属改动，顺序稳定。自定义命令由项目明确指定，覆盖整个工作区。 */
+    public static List<DetectedTestSuite> detectAll(Path workspace, Collection<String> changedFiles, boolean windows) {
         if (workspace == null || !Files.isDirectory(workspace)) {
-            return new DetectedTestSuite("unknown", "", false, "工作区目录不存在", null);
+            return List.of(new DetectedTestSuite("unknown", "", false, "工作区目录不存在", null));
         }
         Path root = workspace.toAbsolutePath().normalize();
         String configured = readConfiguredTestCommand(root);
         if (!configured.isBlank()) {
-            return new DetectedTestSuite("custom", configured, true, "已从 .pilot/settings.json 读取自定义测试命令", root);
+            return List
+                .of(new DetectedTestSuite("custom", configured, true, "已从 .pilot/settings.json 读取自定义测试命令", root));
         }
-        DetectedTestSuite scoped = detectByChangedFiles(root, changedFiles, windows);
-        if (scoped != null) {
-            return scoped;
+        // 同一目录可以同时承载前端和后端。不能让其中一个入口覆盖其他受影响的测试。
+        Set<Project> projects =
+            new TreeSet<>(Comparator.comparing(Project::directory).thenComparing(Project::ecosystem));
+        Set<String> modules = new TreeSet<>();
+        boolean rootMaven = false;
+        boolean hasRootPom = Files.isRegularFile(root.resolve("pom.xml"));
+        for (String raw : changedFiles == null ? List.<String>of() : changedFiles) {
+            Path cursor = projectForFile(root, raw);
+            if (cursor == null) {
+                continue;
+            }
+            String ecosystem = affectedEcosystem(cursor, raw);
+            if (!hasRootPom || !"maven".equals(ecosystem)) {
+                projects.add(new Project(cursor, ecosystem));
+                continue;
+            }
+            String module = root.relativize(cursor).toString().replace('\\', '/');
+            // 模块名来自工作区，无法安全拼入 -pl 时回退到根构建。
+            if (module.matches("[\\p{L}\\p{N}_.][\\p{L}\\p{N}_./-]*")) {
+                modules.add(module);
+            } else {
+                rootMaven = true;
+            }
+        }
+        List<DetectedTestSuite> suites = new ArrayList<>();
+        if (rootMaven) {
+            suites.add(detectMaven(root, windows));
+        } else if (!modules.isEmpty()) {
+            suites.add(buildScopedMavenSuite(root, modules, windows));
+        }
+        for (Project target : projects) {
+            Path project = target.directory();
+            DetectedTestSuite suite = target.suite(windows);
+            if (suite == null) {
+                suites.add(new DetectedTestSuite("unknown", "", false, "改动文件没有对应的项目测试入口", project));
+                continue;
+            }
+            if (!project.equals(root)) {
+                String rel = root.relativize(project).toString().replace('\\', '/');
+                suite = new DetectedTestSuite(suite.ecosystem(), suite.command(), suite.hasExistingTests(),
+                    "在受影响子项目 " + rel + "/ 中" + suite.detail(), project);
+            }
+            suites.add(suite);
+        }
+        if (!suites.isEmpty()) {
+            return suites.stream().distinct().toList();
         }
         DetectedTestSuite direct = detectDirectory(root, windows);
-        if (direct != null) {
-            return direct;
-        }
-        return detectSingleSubproject(root, windows);
+        return List.of(direct != null ? direct : detectSingleSubproject(root, windows));
     }
 
-    private static DetectedTestSuite detectByChangedFiles(Path root, Collection<String> changedFiles, boolean windows) {
-        if (changedFiles == null || changedFiles.isEmpty()) {
+    private record Project(Path directory, String ecosystem) {
+        DetectedTestSuite suite(boolean windows) {
+            return switch (ecosystem) {
+                case "node" -> detectNode(directory, windows);
+                case "maven" -> detectMaven(directory, windows);
+                case "gradle" -> detectGradle(directory, windows);
+                case "go" -> detectGo(directory);
+                case "rust" -> detectRust(directory);
+                case "python" -> detectPython(directory, windows);
+                default -> detectDirectory(directory, windows);
+            };
+        }
+    }
+
+    /** 先用改动的文件类型和同目录清单配对。无法判定归属时沿用项目默认入口。 */
+    private static String affectedEcosystem(Path directory, String path) {
+        String normalized = path.strip().replace('\\', '/').toLowerCase(Locale.ROOT);
+        String file = normalized.substring(normalized.lastIndexOf('/') + 1);
+        if (file.matches(".*\\.(?:[cm]?[jt]sx?|vue|svelte|css|scss)|package(?:-lock)?\\.json")
+            && Files.isRegularFile(directory.resolve("package.json"))) {
+            return "node";
+        }
+        if (file.matches(".*\\.go|go\\.(?:mod|sum)") && Files.isRegularFile(directory.resolve("go.mod"))) {
+            return "go";
+        }
+        if (file.matches(".*\\.rs|cargo\\.(?:toml|lock)") && Files.isRegularFile(directory.resolve("Cargo.toml"))) {
+            return "rust";
+        }
+        if (file.matches(".*\\.py|pyproject\\.toml|pytest\\.ini|setup\\.cfg|requirements\\.txt")
+            && hasPythonManifest(directory)) {
+            return "python";
+        }
+        if (Files.isRegularFile(directory.resolve("pom.xml"))) {
+            return "maven";
+        }
+        if (file.matches(".*\\.(?:java|kts?|groovy|scala|gradle)") && hasGradleManifest(directory)) {
+            return "gradle";
+        }
+        return "auto";
+    }
+
+    private static Path projectForFile(Path root, String raw) {
+        if (!VerificationCheck.isVerifiableFile(raw)) {
             return null;
         }
-        Set<Path> subprojectDirs = new LinkedHashSet<>();
-        Set<String> mavenModules = new LinkedHashSet<>();
-        boolean hasRootPom = Files.isRegularFile(root.resolve("pom.xml"));
-        for (String raw : changedFiles) {
-            classifyChangedFileProject(root, raw, hasRootPom, subprojectDirs, mavenModules);
-        }
-        if (subprojectDirs.size() == 1 && mavenModules.isEmpty()) {
-            Path sub = subprojectDirs.iterator().next();
-            DetectedTestSuite nested = detectDirectory(sub, windows);
-            if (nested != null && nested.hasCommand()) {
-                String rel = root.relativize(sub).toString().replace('\\', '/');
-                return new DetectedTestSuite(nested.ecosystem(), nested.command(), nested.hasExistingTests(),
-                    "在受影响子项目 " + rel + "/ 中" + nested.detail(), sub);
+        try {
+            Path resolved = root.resolve(raw.strip().replace('\\', '/')).normalize();
+            if (!resolved.startsWith(root)) {
+                return null;
             }
-        }
-        if (!mavenModules.isEmpty() && hasRootPom) {
-            return buildScopedMavenSuite(root, mavenModules, windows);
-        }
-        return null;
-    }
-
-    private static void classifyChangedFileProject(Path root, String raw, boolean hasRootPom, Set<Path> subprojectDirs,
-        Set<String> mavenModules) {
-        if (raw == null || raw.isBlank()) {
-            return;
-        }
-        Path resolved = root.resolve(raw.strip().replace('\\', '/')).normalize();
-        if (!resolved.startsWith(root)) {
-            return;
-        }
-        Path cursor = Files.isDirectory(resolved) ? resolved : resolved.getParent();
-        while (cursor != null && cursor.startsWith(root) && !cursor.equals(root)) {
-            if (hasRootPom && Files.isRegularFile(cursor.resolve("pom.xml"))) {
-                mavenModules.add(root.relativize(cursor).toString().replace('\\', '/'));
-                return;
+            Path cursor = Files.isDirectory(resolved) ? resolved : resolved.getParent();
+            while (cursor != null && cursor.startsWith(root) && !cursor.equals(root)
+                && !hasOwnProjectManifest(cursor)) {
+                cursor = cursor.getParent();
             }
-            if (hasOwnProjectManifest(cursor)) {
-                subprojectDirs.add(cursor);
-                return;
+            if (cursor == null || !cursor.startsWith(root) || !cursor.toRealPath().startsWith(root.toRealPath())) {
+                return null;
             }
-            cursor = cursor.getParent();
+            return cursor;
+        } catch (InvalidPathException | IOException invalid) {
+            LOG.debug("无法确定受影响项目 {}", raw, invalid);
+            return null;
         }
     }
 
@@ -142,10 +212,19 @@ public final class ProjectTestDetector {
 
     private static boolean hasOwnProjectManifest(Path dir) {
         return Files.isRegularFile(dir.resolve("package.json")) || Files.isRegularFile(dir.resolve("go.mod"))
-            || Files.isRegularFile(dir.resolve("Cargo.toml")) || Files.isRegularFile(dir.resolve("pyproject.toml"))
-            || Files.isRegularFile(dir.resolve("pytest.ini")) || Files.isRegularFile(dir.resolve("build.gradle"))
-            || Files.isRegularFile(dir.resolve("build.gradle.kts"))
+            || Files.isRegularFile(dir.resolve("pom.xml")) || Files.isRegularFile(dir.resolve("Gemfile"))
+            || Files.isRegularFile(dir.resolve("Cargo.toml")) || hasPythonManifest(dir) || hasGradleManifest(dir)
             || Files.isRegularFile(dir.resolve("Package.swift"));
+    }
+
+    private static boolean hasGradleManifest(Path root) {
+        return Files.isRegularFile(root.resolve("build.gradle"))
+            || Files.isRegularFile(root.resolve("build.gradle.kts"));
+    }
+
+    private static boolean hasPythonManifest(Path root) {
+        return Files.isRegularFile(root.resolve("pyproject.toml")) || Files.isRegularFile(root.resolve("pytest.ini"))
+            || Files.isRegularFile(root.resolve("setup.cfg")) || Files.isRegularFile(root.resolve("requirements.txt"));
     }
 
     private static DetectedTestSuite detectDirectory(Path root, boolean windows) {
@@ -161,8 +240,7 @@ public final class ProjectTestDetector {
         if (Files.isRegularFile(root.resolve("pom.xml"))) {
             return detectMaven(root, windows);
         }
-        if (Files.isRegularFile(root.resolve("build.gradle"))
-            || Files.isRegularFile(root.resolve("build.gradle.kts"))) {
+        if (hasGradleManifest(root)) {
             return detectGradle(root, windows);
         }
         if (Files.isRegularFile(root.resolve("go.mod"))) {
@@ -171,9 +249,7 @@ public final class ProjectTestDetector {
         if (Files.isRegularFile(root.resolve("Cargo.toml"))) {
             return detectRust(root);
         }
-        if (Files.isRegularFile(root.resolve("pyproject.toml")) || Files.isRegularFile(root.resolve("pytest.ini"))
-            || Files.isRegularFile(root.resolve("setup.cfg"))
-            || Files.isRegularFile(root.resolve("requirements.txt"))) {
+        if (hasPythonManifest(root)) {
             return detectPython(root, windows);
         }
         if (hasPythonTestFiles(root)) {
@@ -201,32 +277,32 @@ public final class ProjectTestDetector {
     private static DetectedTestSuite detectNode(Path root, boolean windows) {
         String runner = detectNodePackageManager(root, windows);
         String testScript = readPackageJsonScript(root.resolve("package.json"), "test");
-        if (testScript.isBlank()) {
-            String fallbackScript = firstPresentScript(root.resolve("package.json"), List.of("test:unit", "check"));
+        String fallbackScript = "";
+        if (testScript.isBlank() || isPlaceholderNpmTest(testScript)) {
+            Path manifest = root.resolve("package.json");
+            for (String name : List.of("test:unit", "test:ci", "check")) {
+                String script = readPackageJsonScript(manifest, name);
+                if (!script.isBlank() && !isPlaceholderNpmTest(script) && (!name.equals("check")
+                    || VerificationCheck.classifyCommand(script) == VerificationCheck.Kind.TEST)) {
+                    fallbackScript = name;
+                    break;
+                }
+            }
             if (!fallbackScript.isBlank()) {
                 return new DetectedTestSuite("node", runner + " run " + fallbackScript, true,
                     "已识别 package.json scripts." + fallbackScript, root);
+            }
+            if (isPlaceholderNpmTest(testScript)) {
+                return new DetectedTestSuite("node", runner + " test", false,
+                    "package.json 的 scripts.test 未执行测试，请核对测试入口与筛选参数", root);
             }
             boolean hasFiles = hasMatchingFiles(root, ProjectTestDetector::isNodeTestFile);
             return new DetectedTestSuite("node", runner + " test", false,
                 hasFiles ? "package.json 未配置 scripts.test，请先配置测试脚本后再运行" : "package.json 未配置 scripts.test 且仓库中无测试文件",
                 root);
         }
-        if (isPlaceholderNpmTest(testScript)) {
-            return new DetectedTestSuite("node", runner + " test", false,
-                "package.json 的 scripts.test 为默认占位脚本（no test specified），请先编写测试并配置真实测试命令", root);
-        }
         return new DetectedTestSuite("node", runner + " test", true, "已识别 package.json scripts.test: " + testScript,
             root);
-    }
-
-    private static String firstPresentScript(Path packageJson, List<String> names) {
-        for (String name : names) {
-            if (!readPackageJsonScript(packageJson, name).isBlank()) {
-                return name;
-            }
-        }
-        return "";
     }
 
     private static DetectedTestSuite detectMaven(Path root, boolean windows) {
@@ -279,7 +355,7 @@ public final class ProjectTestDetector {
 
     private static DetectedTestSuite detectSingleSubproject(Path root, boolean windows) {
         try (Stream<Path> children = Files.list(root)) {
-            List<Path> subdirs = children.filter(Files::isDirectory)
+            List<Path> subdirs = children.filter(Files::isDirectory).filter(dir -> !Files.isSymbolicLink(dir))
                 .filter(dir -> !IGNORED_DIRS.contains(dir.getFileName().toString())).sorted().toList();
             for (Path sub : subdirs) {
                 DetectedTestSuite nested = detectDirectory(sub, windows);
@@ -327,10 +403,33 @@ public final class ProjectTestDetector {
         return "gradle test";
     }
 
+    /** 仅在命令直接使用当前项目脚本时核对脚本内容，不推断组合命令或读取工作区外的文件。 */
+    static boolean runsPlaceholderScript(Path directory, String command) {
+        if (directory == null || command == null || command.contains("&&")) {
+            return false;
+        }
+        var script = PACKAGE_SCRIPT.matcher(command.strip());
+        if (!script.matches()) {
+            return false;
+        }
+        Path manifest = directory.resolve("package.json");
+        if (!Files.isRegularFile(manifest) || Files.isSymbolicLink(manifest)) {
+            return false;
+        }
+        return isPlaceholderNpmTest(readPackageJsonScript(manifest, script.group(1)));
+    }
+
     private static boolean isPlaceholderNpmTest(String script) {
-        String lower = script.toLowerCase(Locale.ROOT);
-        return lower.contains("no test specified") || lower.equals("exit 1")
-            || lower.equals("echo \"error\" && exit 1");
+        String lower = script.strip().toLowerCase(Locale.ROOT);
+        if (lower.contains("no test specified") || lower.matches("(?:true|false|exit [01]|echo(?: [^&|;]*)?)")) {
+            return true;
+        }
+        var kind = VerificationCheck.classifyCommand(script);
+        // Node 包装脚本的 verify-/check- 文件名前缀不能证明它只做静态分析。
+        boolean wrapper = lower.matches("node(?:\\.exe)?\\s+[^-].*") && !lower.contains(" --check");
+        return kind != VerificationCheck.Kind.TEST && ((!wrapper && kind.qualifies())
+            || lower.matches(".*\\s(?:--list(?:tests|-tests)?|--collect-only|--dry-run)(?:\\s.*)?")
+            || lower.matches("(?:npx )?vitest list(?:\\s.*)?"));
     }
 
     @SuppressWarnings("unchecked")

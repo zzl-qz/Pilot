@@ -3,7 +3,7 @@ import { sanitizeDiagnosticText, sanitizeDiagnosticUrl, sensitivePageUrl } from 
 import { DEEP_ELEMENT_FROM_POINT_SOURCE, WITH_HIDDEN_OVERLAY_SOURCE } from './control-overlay.mjs';
 import {
   CAPTCHA_FRAME_URL_RE, MAX_SNAPSHOT_CHARS, MAX_SNAPSHOT_NODES, SENSITIVE_FIELD_SELECTOR,
-  computeSnapshotDiff, itemsToMap, sessionDiagnostics
+  computeSnapshotDiff, describeRequest, itemsToMap, scopedDiagnosticEntries, sessionDiagnostics
 } from './sidecar-helpers.mjs';
 import { SNAPSHOT_SCRIPT } from './snapshot-script.mjs';
 import { buildSubtreeHashes, formatFoldHint } from './trimodal-anchor.mjs';
@@ -218,6 +218,7 @@ export function createSnapshotEngine(ctx) {
         }, { script: SNAPSHOT_SCRIPT, args: { nodes: MAX_SNAPSHOT_NODES, chars: MAX_SNAPSHOT_CHARS, viewportOnly: false, frameId: cleanRoot, snapToken } }).catch(() => null);
       }
       if (sub) {
+        current.refPage = page;
         current.refFrames = { ...(current.refFrames || {}), ...(sub.refFrames || {}) };
         current.refFingerprints = { ...(current.refFingerprints || {}), ...(sub.refFingerprints || {}) };
         const lines = Array.isArray(sub.lines) ? sub.lines : [];
@@ -318,6 +319,7 @@ export function createSnapshotEngine(ctx) {
       }
     }
 
+    current.refPage = page;
     current.refFrames = result.refFrames;
     current.refFingerprints = result.refFingerprints;
     current.crossFrames = crossFrames;
@@ -397,6 +399,9 @@ export function createSnapshotEngine(ctx) {
       url: page && !page.isClosed() ? page.url() : '',
       consoleErrors: diag.consoleErrors,
       failedRequests: diag.failedRequests,
+      // 同一毫秒也可能有多个请求，日志有条数上限且会滚动，按条目身份划分动作前后。
+      previousRequests: new Set(current?.network),
+      previousConsole: new Set(current?.console),
       dialogCount: (current?.dialogs || []).length,
       tabCount,
       activeTabId: current?.activeTabId || null,
@@ -420,14 +425,24 @@ export function createSnapshotEngine(ctx) {
     } else if (baseline.activeTabId && current.activeTabId && current.activeTabId !== baseline.activeTabId) {
       notes.push(`切换标签 ${baseline.activeTabId} → ${current.activeTabId}`);
     }
-    const diag = sessionDiagnostics(current);
-    if (diag.consoleErrors > baseline.consoleErrors) {
-      const latestErr = (current.console || []).filter((e) => e.type === 'error' || e.type === 'pageerror').slice(-1)[0];
-      notes.push(`新增控制台报错 +${diag.consoleErrors - baseline.consoleErrors}${latestErr ? `（${sanitizeDiagnosticText(latestErr.text).slice(0, 100)}）` : ''}`);
+    if (sensitivePageUrl(nextUrl, SENSITIVE_RULES) || sensitivePageUrl(baseline.url, SENSITIVE_RULES)) {
+      notes.push('涉及敏感页面，已隐藏页面内容和请求明细。请由用户完成验证后重新观察。');
+      return '\n[动作变化] ' + notes.join('；');
     }
-    if (diag.failedRequests > baseline.failedRequests) {
-      const latestFail = (current.network || []).filter((e) => e.failure || (e.status && e.status >= 400)).slice(-1)[0];
-      notes.push(`新增失败请求 +${diag.failedRequests - baseline.failedRequests}${latestFail ? `（${latestFail.method} ${sanitizeDiagnosticUrl(latestFail.url)} → ${latestFail.status || latestFail.failure}）` : ''}`);
+    const requests = scopedDiagnosticEntries(current, current.network).filter(e => !baseline.previousRequests.has(e));
+    const writes = requests.filter(e => ['POST', 'PUT', 'PATCH', 'DELETE'].includes(e.method)
+      && ['fetch', 'xhr', 'document'].includes(e.type));
+    if (writes.length) {
+      const detail = writes.slice(0, 4).map(describeRequest).join('、');
+      notes.push(`动作期间当前标签新发写请求 ${writes.length} 条（${detail}${writes.length > 4 ? '，其余见 network' : ''}）`);
+    }
+    const errors = scopedDiagnosticEntries(current, current.console)
+      .filter(e => !baseline.previousConsole.has(e) && (e.type === 'error' || e.type === 'pageerror'));
+    if (errors.length) notes.push(`新增控制台报错 +${errors.length}（${sanitizeDiagnosticText(errors.at(-1).text).slice(0, 100)}）`);
+    const failures = requests.filter(e => e.failure || e.status >= 400);
+    if (failures.length) {
+      const latest = failures.at(-1);
+      notes.push(`新增失败请求 +${failures.length}${writes.slice(0, 4).includes(latest) ? '' : `（${describeRequest(latest)}）`}`);
     }
     const dialogs = current.dialogs || [];
     if (dialogs.length > baseline.dialogCount) {
@@ -529,9 +544,14 @@ export function createSnapshotEngine(ctx) {
       ...baseReply,
       text: `${baseReply.text}\n\n--- 操作后最新视口观察 ---\n${observed.text}`,
       screenshot: observed.screenshot || baseReply.screenshot,
+      tabId: observed.tabId,
       url: observed.url || baseReply.url,
       title: observed.title || baseReply.title,
-      gate: observed.gate || baseReply.gate
+      sensitive: observed.sensitive,
+      gate: observed.gate,
+      consoleErrors: observed.consoleErrors,
+      failedRequests: observed.failedRequests,
+      blockedOrigins: observed.blockedOrigins
     };
   }
 

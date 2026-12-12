@@ -26,6 +26,8 @@ public final class TextToolCallProtocol {
     private static final ObjectMapper JSON = Jsons.mapper();
     private static final Pattern TOOL_CALL_BLOCK = Pattern.compile("(?is)<tool_call\\b[^>]*>([\\s\\S]*?)</tool_call>");
 
+    private static final Pattern OPEN_CALL = Pattern.compile("(?is)<tool_call\\b[^>]*>\\s*\\{");
+
     private TextToolCallProtocol() {
     }
 
@@ -73,7 +75,8 @@ public final class TextToolCallProtocol {
      * 返回剥离有效调用块并置 {@link ModelResponse.FinishReason#TOOL_CALLS} 的新响应；无合法调用时原样返回。
      */
     public static ModelResponse parseResponse(ModelResponse response, List<ToolDefinition> allowedTools) {
-        if (response == null || response.finishReason() == ModelResponse.FinishReason.LENGTH) {
+        if (response == null || response.finishReason() != ModelResponse.FinishReason.STOP
+            || (response.toolCalls() != null && !response.toolCalls().isEmpty())) {
             return response;
         }
         String content = response.content();
@@ -87,7 +90,9 @@ public final class TextToolCallProtocol {
         for (int[] span : parseableSpans(content)) {
             Matcher matcher = TOOL_CALL_BLOCK.matcher(content);
             matcher.region(span[0], span[1]);
+            int cursor = span[0];
             while (matcher.find()) {
+                cursor = matcher.end();
                 ToolCall parsed = parseSingleCall(matcher.group(1), allowed, seq + 1);
                 if (parsed == null) {
                     continue;
@@ -95,6 +100,9 @@ public final class TextToolCallProtocol {
                 seq++;
                 calls.add(parsed);
                 stripRanges.add(new int[] {matcher.start(), matcher.end()});
+            }
+            if (OPEN_CALL.matcher(content).region(cursor, span[1]).find()) {
+                throw new ModelClientException(ModelFailureKind.MALFORMED_TOOL_CALL, "文本工具调用未闭合，整批调用均未执行");
             }
         }
         if (calls.isEmpty()) {
@@ -145,10 +153,7 @@ public final class TextToolCallProtocol {
     }
 
     private static ToolCall parseSingleCall(String rawBody, Set<String> allowed, int nextSeq) {
-        JsonNode root = tryReadObject(rawBody);
-        if (root == null) {
-            return null;
-        }
+        JsonNode root = ModelHttp.parseToolObject(JSON, rawBody.strip());
         String name = firstText(root, "name", "tool", "function");
         if (name.isBlank() || !allowed.contains(name)) {
             return null;
@@ -160,38 +165,8 @@ public final class TextToolCallProtocol {
         if (argsNode == null) {
             argsNode = root.get("parameters");
         }
-        Map<String, Object> args;
-        try {
-            args = argsNode == null || argsNode.isNull() ? Map.of() : ModelHttp.parseToolArgs(JSON, argsNode);
-        } catch (RuntimeException ignored) {
-            return null;
-        }
-        return new ToolCall("text_call_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12), name, args);
-    }
-
-    private static JsonNode tryReadObject(String raw) {
-        if (raw == null || raw.isBlank()) {
-            return null;
-        }
-        String stripped = raw.strip();
-        try {
-            JsonNode direct = JSON.readTree(stripped);
-            if (direct != null && direct.isObject()) {
-                return direct;
-            }
-        } catch (RuntimeException ignored) {
-            // 下方使用宽容修复器兜底
-        }
-        String repaired = ModelHttp.repairToolJson(stripped);
-        if (repaired == null) {
-            return null;
-        }
-        try {
-            JsonNode parsed = JSON.readTree(repaired);
-            return parsed != null && parsed.isObject() ? parsed : null;
-        } catch (RuntimeException ignored) {
-            return null;
-        }
+        return new ToolCall("text_call_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12), name,
+            ModelHttp.parseToolArgs(JSON, argsNode));
     }
 
     private static String firstText(JsonNode node, String... keys) {

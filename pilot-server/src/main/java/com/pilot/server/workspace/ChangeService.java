@@ -84,8 +84,8 @@ public class ChangeService {
     public record RunChangeReport(String runId, String workspace, boolean gitRepository, List<RunFileChange> files,
         int added, int removed, boolean truncated, String error, boolean snapshot) {
         public RunChangeReport(String runId, String workspace, boolean gitRepository, List<RunFileChange> files,
-            int added, int removed, boolean truncated, String error) {
-            this(runId, workspace, gitRepository, files, added, removed, truncated, error, false);
+            int added, int removed, boolean truncated) {
+            this(runId, workspace, gitRepository, files, added, removed, truncated, null, false);
         }
     }
 
@@ -197,7 +197,7 @@ public class ChangeService {
             }
         }
         if (wanted.isEmpty()) {
-            return new RunChangeReport(runId, root.toString(), gitRepository, List.of(), 0, 0, false, null);
+            return new RunChangeReport(runId, root.toString(), gitRepository, List.of(), 0, 0, false);
         }
         if (!gitRepository) {
             ArrayList<RunFileChange> files = new ArrayList<RunFileChange>();
@@ -205,7 +205,7 @@ public class ChangeService {
                 String status = Files.isRegularFile(root.resolve(path)) ? "M" : "D";
                 files.add(new RunFileChange(path, status, 0, 0, ""));
             }
-            return new RunChangeReport(runId, root.toString(), false, List.copyOf(files), 0, 0, false, null);
+            return new RunChangeReport(runId, root.toString(), false, List.copyOf(files), 0, 0, false);
         }
         boolean head = hasHead(root);
         StatusScan scan = statuses(root);
@@ -239,7 +239,7 @@ public class ChangeService {
                 budget.limit(resolved.diff())));
         }
         return new RunChangeReport(runId, root.toString(), true, List.copyOf(files), addedTotal, removedTotal,
-            truncated || budget.truncated(), null);
+            truncated || budget.truncated());
     }
 
     /** Git worktree 和分离的 Git 目录使用 .git 文件。 */

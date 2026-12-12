@@ -67,11 +67,20 @@ public final class EditFileTool extends EditFileOperation implements WritesFiles
                 reads.invalidateDeliveredView(file);
                 return "ERROR: " + e.getMessage();
             }
+            String unseen = reads.checkEdit(file, applied.changes());
+            if (!unseen.isEmpty()) {
+                return "ERROR: " + unseen;
+            }
             diagBaseline = PostEditDiagnostics.captureBaselineSafe(diagnostics, List.of(file));
             snapshots.beforeWrite(file);
+            // 诊断或快照期间用户可能已保存新版本，不能用先前准备的替换结果覆盖。
+            guardError = checkObserved(file, rawPath, true);
+            if (guardError != null) {
+                return guardError;
+            }
             FileTrees.writeAtomic(file, decoded.encode(applied.content()));
             snapshots.afterWrite(file);
-            reads.observed(file);
+            reads.observedEdit(file, applied.changes());
             reads.noteWrite();
             String note = applied.tolerantMatches() > 0 ? "，含 " + applied.tolerantMatches() + " 处缩进/行尾空白自动对齐" : "";
             String rangeNote = applied.lineRanges().isEmpty() ? "" : "，行段 " + String.join(", ", applied.lineRanges());

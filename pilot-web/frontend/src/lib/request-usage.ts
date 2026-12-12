@@ -50,7 +50,10 @@ export function formatCompactSessionCost(
   return summary === '—' ? null : summary;
 }
 
-export const REQUEST_PURPOSES: Record<string, string> = { main: '主任务', subagent: '子代理', compaction: '上下文压缩', review: '核验', finalization: '收尾' };
+export const REQUEST_PURPOSES: Record<string, string> = {
+  main: '主任务', planning: '规划', execution: '执行', subagent: '子代理', browser: '浏览器',
+  compaction: '上下文压缩', 'code-review': '代码复核', 'adversarial-review': '对抗复核', review: '核验', finalization: '收尾'
+};
 
 /** 按请求用途归类，不能用子代理请求次数推算智能体个数。未知价格不记为零，不混加币种。 */
 export function groupRequests(reports: readonly (RequestReport | null | undefined)[] = []) {
@@ -69,7 +72,7 @@ export function groupRequests(reports: readonly (RequestReport | null | undefine
       group.costs[currency] = (group.costs[currency] || 0) + Number(amount);
     }
   }
-  return ['main', 'subagent', 'compaction', 'review', 'finalization', 'other'].flatMap(key => groups.has(key) ? [groups.get(key)!] : []);
+  return [...Object.keys(REQUEST_PURPOSES), 'other'].flatMap(key => groups.has(key) ? [groups.get(key)!] : []);
 }
 
 export function requestContext(status: ContextStatus | null | undefined, report: RequestReport | null | undefined) {

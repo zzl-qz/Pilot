@@ -15,10 +15,13 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
+import com.pilot.core.quality.VerificationCheck;
 import com.pilot.core.tool.ToolResults;
+import com.pilot.core.util.Sha256;
 import com.pilot.core.util.WireEnum;
+import com.pilot.core.verify.VerifyCoordinator;
 
-/** 命令工具共用的状态表示；日志内容不参与判断验证是否通过。 */
+/** 进程状态来自任务记录。测试输出只能否决有冲突的通过记录，不能把失败进程改判成功。 */
 final class CommandToolSupport {
     static final Pattern SECRET_KEY = Pattern.compile("(?i)(key|token|secret|password|credential|passwd)");
     private static final Pattern TASK_ID = Pattern.compile("(?m)^任务ID: ([A-Za-z0-9_-]+)$");
@@ -85,7 +88,7 @@ final class CommandToolSupport {
         return result.toString();
     }
 
-    static String checkSummary(CommandTaskManager manager, String sessionId, String result) {
+    static String checkSummary(CommandTaskManager manager, String sessionId, String result, Path root) {
         if (result == null) {
             return null;
         }
@@ -102,11 +105,18 @@ final class CommandToolSupport {
         if (task == null || running(task) || task.exitCode() == null || !task.status().equals(status.group(1))) {
             return null;
         }
-        String command = summarizeCommand(task.command());
+        String command =
+            VerificationCheck.scopedCommand(root, Path.of(task.workdir()), summarizeCommand(task.command()));
         if (ToolResults.isChangeTrackingIncomplete(result)) {
             return command + " → CHANGE_TRACKING_INCOMPLETE";
         }
         if (WireEnum.in(task.status(), CommandTaskStatus.COMPLETED, CommandTaskStatus.FAILED)) {
+            if (task.exitCode() == 0
+                && VerificationCheck.classifyCommand(task.command()) == VerificationCheck.Kind.TEST) {
+                LogTail tail = readLogTail(manager, task, null, SANDBOX_LOG_TAIL_CHARS);
+                return VerifyCoordinator.testCheck(command, 0, tail == null ? result : tail.text(),
+                    manager.testReport(sessionId, task.taskId()), Path.of(task.workdir()), task.command());
+            }
             return command + " → exit " + task.exitCode();
         }
         // 超时或取消不是成功验证，即使恰好捕获到退出码 0，也不能满足收尾门。
@@ -127,7 +137,12 @@ final class CommandToolSupport {
         int boundary = single.indexOf(' ', tailStart);
         String tail = (boundary > 0 && boundary + 1 < single.length() ? single.substring(boundary + 1)
             : single.substring(tailStart)).stripLeading();
-        return head + " … " + tail;
+        String view = head + " … [" + Sha256.hex(VerificationCheck.commandKey(single)).substring(0, 16) + "] " + tail;
+        // 截断可能吞掉跳过参数或操作符。宁可放弃复用，也不能把未运行的测试变成通过证据。
+        if (VerificationCheck.classifyCommand(raw) != VerificationCheck.classifyCommand(view)) {
+            return "命令摘要 [" + Sha256.hex(single).substring(0, 16) + "]";
+        }
+        return view;
     }
 
     /** 确定性识别 macOS Seatbelt / Linux bwrap / Chromium 子进程嵌套沙箱失败，避免模型误将外层沙箱限制当成业务代码缺陷反复排错。 */

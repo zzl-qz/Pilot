@@ -826,9 +826,10 @@ export const api = {
     id: string,
     agentId: string,
     options: {
+      expectedRevision: string;
       allowConflicts?: boolean;
       deleteBranch?: boolean;
-    } = {},
+    },
   ) =>
     apiJson<ApiResults['subagentMerge']>(
       `${sessionBase(id)}/subagents/${encodeURIComponent(agentId)}/merge`,

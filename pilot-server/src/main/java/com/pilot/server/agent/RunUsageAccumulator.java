@@ -1,7 +1,9 @@
 package com.pilot.server.agent;
 
 import java.math.BigDecimal;
+import java.util.HashSet;
 import java.util.Objects;
+import java.util.Set;
 
 import com.pilot.core.event.RunUsageUpdated;
 import com.pilot.core.model.ModelUsage;
@@ -19,11 +21,16 @@ final class RunUsageAccumulator {
     private long childCachedInputTokens;
     private boolean childExact = true;
     private final RequestTotals observed = new RequestTotals();
+    private final Set<String> observedIds = new HashSet<>();
     private int latestContext;
 
     synchronized RunUsageUpdated request(RequestReport report) {
+        if (report.id() != null && !report.id().isBlank() && !observedIds.add(report.id())) {
+            return combined();
+        }
         observed.add(report);
-        if ("main".equals(report.purpose())) {
+        if ("main".equals(report.purpose()) || "planning".equals(report.purpose())
+            || "execution".equals(report.purpose())) {
             latestContext = (int)Math.min(Integer.MAX_VALUE, report.context().totalTokens());
         }
         return combined();

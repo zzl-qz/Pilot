@@ -109,6 +109,22 @@ class RunStateTrackerTest {
     }
 
     @Test
+    void startupScanDoesNotReleaseTheLeaseOfANewlyResumedRun() {
+        RunCheckpointRepository repository = new InMemoryRunCheckpointRepository();
+        RunStateTracker tracker = new RunStateTracker(repository, "instance-new");
+        repository.save(RunCheckpoint.start("old", "same-session", "/work", "instance-new",
+            Instant.now().minusSeconds(60), Duration.ofSeconds(30)));
+        tracker.begin("same-session", "resumed", "/work");
+
+        assertEquals(List.of("old"),
+            tracker.recoverAfterRestart().stream().map(RunStateTracker.RecoveryEntry::runId).toList());
+        RunCheckpoint current = tracker.checkpoint("resumed").orElseThrow();
+        assertEquals(RunCheckpoint.STATUS_RUNNING, current.status());
+        assertEquals("instance-new", current.owner());
+        assertTrue(current.leaseActive(Instant.now()));
+    }
+
+    @Test
     void recoveryReportsWhereEachRunStoppedAndReleasesItsLease() {
         RunCheckpointRepository repository = new InMemoryRunCheckpointRepository();
         // 模拟已过期的其他实例租约，以及仍活跃的其他实例租约

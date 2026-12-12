@@ -63,6 +63,40 @@ class VerifyCoordinatorTest {
     }
 
     @Test
+    void skippedOnlyRunsAndLaterFailingSummariesAreNotPassingTests() {
+        var node = new NodeTestAdapter();
+        assertFalse(node.parseOutput(workspace, "# pass 0\n# fail 0\n# skipped 6", 0).isPassed());
+        assertFalse(node.parseOutput(workspace, "{\"numPassedTests\":0,\"numPendingTests\":2}", 0).isPassed());
+        assertFalse(node.parseOutput(workspace, "# pass 1\n# fail 0\n# pass 3\n# fail 1", 0).isPassed());
+        assertTrue(node.parseOutput(workspace, "# pass 1\n# fail 0\n# skipped 1", 0).isPassed());
+        var maven = new MavenSurefireAdapter();
+        assertFalse(maven.parseOutput(null, "Tests run: 2, Failures: 0, Errors: 0, Skipped: 2", 0).isPassed());
+    }
+
+    @Test
+    void zeroCasesAreNotFailedAssertionsAndMixedFormatsCannotHideFailure() {
+        String json = "{\"numPassedTests\":0,\"numFailedTests\":0}";
+        for (String output : List.of("# pass 0\n# fail 0", json, "Tests run: 0, Failures: 0, Errors: 0, Skipped: 0",
+            "0 passed, 6 skipped in 0.03s")) {
+            String check = VerifyCoordinator.testCheck("npm test", 0, output);
+            assertTrue(check.contains(" → NO_TESTS"), check);
+        }
+        String mixed = "# pass 0\n# fail 1\n{\"numPassedTests\":2,\"numFailedTests\":0}";
+        assertTrue(VerifyCoordinator.testCheck("npm test", 0, mixed).contains(" → TEST_REPORT_FAILED"));
+        assertTrue(VerifyCoordinator.testCheck("npm test", 0, "2 passed, 6 skipped in 0.03s").endsWith("exit 0"));
+    }
+
+    @Test
+    void staleXmlCannotOverrideAnExplicitCurrentMavenFailure() throws IOException {
+        Path report = Files.createDirectories(workspace.resolve("target/surefire-reports")).resolve("TEST-Old.xml");
+        Files.writeString(report, "<testsuite tests='1' failures='0' errors='0' skipped='0'/>");
+        var maven = new MavenSurefireAdapter();
+        assertFalse(maven.parseOutput(workspace, "", 0).isPassed(), "没有运行归属的历史 XML 不能证明本次通过");
+        assertFalse(maven.parseOutput(workspace, "Tests run: 1, Failures: 1, Errors: 0, Skipped: 0", 0).isPassed());
+        assertFalse(maven.parseOutput(workspace, "Tests run: 0, Failures: 0, Errors: 0, Skipped: 0", 0).isPassed());
+    }
+
+    @Test
     void parsesIndentedTapFailuresAndFailsClosedOnZeroTestOutput() {
         NodeTestAdapter adapter = new NodeTestAdapter();
         VerifyReport indentedTap =

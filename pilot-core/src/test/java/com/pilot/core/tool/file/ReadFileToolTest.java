@@ -17,6 +17,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import com.pilot.core.edit.LineFingerprint;
 import com.pilot.core.tool.SnapshotSink;
+import com.pilot.core.tool.runtime.ReadGuard;
 import com.pilot.core.tool.runtime.ReadTracker;
 import com.pilot.core.workspace.PathValidator;
 
@@ -49,6 +50,34 @@ class ReadFileToolTest {
         assertTrue(tracked.execute(Map.of("path", "App.java")).contains("未变化"));
         Files.writeString(workspace.resolve("App.java"), "class Changed {}\n");
         assertTrue(tracked.execute(Map.of("path", "App.java")).contains("class Changed"));
+    }
+
+    @Test
+    void aVersionChangeDuringReadDoesNotUnlockEdits() throws IOException {
+        Path file = Files.writeString(workspace.resolve("App.java"), "class App { }\n");
+        ReadGuard changing = new ReadGuard() {
+            private boolean observed;
+            private int calls;
+
+            @Override
+            public void observed(Path path) {
+                observed = true;
+            }
+
+            @Override
+            public boolean isObserved(Path path) {
+                return observed;
+            }
+
+            @Override
+            public String observationStamp(Path path) {
+                return calls++ == 0 ? "old" : "new";
+            }
+        };
+        ReadFileTool tracked = new ReadFileTool(new PathValidator(workspace), changing);
+        String result = tracked.execute(Map.of("path", "App.java"));
+        assertTrue(result.startsWith("ERROR") && result.contains("重新"), result);
+        assertFalse(changing.isObserved(file));
     }
 
     @Test
@@ -107,6 +136,10 @@ class ReadFileToolTest {
         String overlap = tracked.execute(Map.of("path", "./App.java", "start_line", 15, "line_count", 190));
         assertTrue(overlap.startsWith("文件未变化"), overlap);
         assertTrue(overlap.contains("1-200"), overlap);
+        assertTrue(overlap.contains("201 | row-201") && overlap.contains("204 | row-204"), overlap);
+        assertFalse(overlap.contains("200 | row-200"), overlap);
+        String repeated = tracked.execute(Map.of("path", "App.java", "start_line", 201, "line_count", 4));
+        assertTrue(repeated.contains("100%"), repeated);
 
         // 合法的 10% 上下文衔接分页应放行
         String next = tracked.execute(Map.of("path", "App.java", "start_line", 181, "line_count", 200));

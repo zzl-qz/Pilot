@@ -219,7 +219,8 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
                 "record（start/stop/status）、storage_state（save/load/clear/list）或 mock_route（add/clear/list）的子模式"));
         properties.put("name", ToolSchemas.string("storage_state 的状态名称（1-64 位字母数字下划线连字符，默认 default）"));
         properties.put("urlPattern", ToolSchemas.string("mock_route(add) 要拦截的本地 URL 子串或含 * 的通配模式"));
-        properties.put("method", ToolSchemas.string("mock_route(add) HTTP 方法（默认 * 匹配全部）"));
+        properties.put("method",
+            ToolSchemas.string("network / wait(responseUrl) / mock_route(add) 的 HTTP 方法过滤，例如 POST。默认匹配全部"));
         properties.put("status", Map.of("type", "integer", "minimum", 100, "maximum", 599, "description",
             "mock_route(add) 返回的 HTTP 状态码（默认 200）"));
         properties.put("contentType", ToolSchemas.string("mock_route(add) 响应 Content-Type（默认 application/json）"));
@@ -250,7 +251,7 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
             "wait 等待 text/selector 达到的状态：visible（默认，出现）或 hidden（消失）"));
         properties.put("loadState", Map.of("type", "string", "enum", List.of("domcontentloaded", "load", "networkidle"),
             "description", "wait 等待页面状态：domcontentloaded / load / networkidle"));
-        properties.put("responseUrl", ToolSchemas.string("wait 等待匹配此 URL 子串的网络请求响应完成"));
+        properties.put("responseUrl", ToolSchemas.string("wait 等待后续匹配此 URL 子串的响应。已经返回的响应请用 network(filter, method) 查"));
         properties.put("files", Map.of("type", "array", "items", Map.of("type", "string"), "description",
             "upload 的文件，工作区内的相对路径；ref 指向 <input type=file>"));
         properties.put("fullPage", ToolSchemas.bool("screenshot 是否截取整页，默认只截可视区域"));
@@ -271,7 +272,7 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
         properties.put("filter", ToolSchemas.string("network 按 URL 子串过滤"));
         properties.put("failedOnly", ToolSchemas.bool("network 只看失败或 4xx/5xx 的请求"));
         properties.put("level", ToolSchemas.string("console 只看某一类：error、warning、log、pageerror 等"));
-        properties.put("clear", ToolSchemas.bool("type 输入前是否清空原内容；或 console / network 读取后清空记录"));
+        properties.put("clear", ToolSchemas.bool("type 输入前是否清空原内容，或 console / network 读取后清空当前标签该类记录（含未匹配项）"));
         properties.put("ms", ToolSchemas.integer("wait 的最长等待毫秒数（最大 15000）"));
         addEngineV2Parameters(properties);
         return ToolSchemas.object(properties, List.of("action"));
@@ -611,6 +612,9 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
         String url = str(meta.get("url")).isEmpty() ? targetUrl : str(meta.get("url"));
         String title = str(meta.get("title"));
         String gateKind = gateKindOf(meta.get("gate"));
+        if (gateKind.isEmpty() && Boolean.TRUE.equals(meta.get("sensitive"))) {
+            gateKind = "sensitive";
+        }
         String antiSpinNotice = observePageProgress(action, url, title, reply.text());
         if (antiSpinNotice != null && antiSpinNotice.startsWith("ERROR:")) {
             recordEvidence(action, "blocked", url, title, antiSpinNotice, null, meta, gateKind);
@@ -782,20 +786,21 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
             }
             backend.invalidateRefs(sessionId);
             String describeText = "";
-            String afterUrl = currentUrl;
+            String afterUrl = "";
             String afterTitle = "";
             String afterGate = "";
             BrowserBackend.Reply after = describeQuietly();
             if (after != null) {
                 describeText = after.text() == null ? "" : after.text();
-                afterUrl = str(after.metadata().get("url")).isEmpty() ? afterUrl : str(after.metadata().get("url"));
+                afterUrl = str(after.metadata().get("url"));
                 afterTitle = str(after.metadata().get("title"));
                 afterGate = gateKindOf(after.metadata().get("gate"));
             }
             String resumed = "用户已完成浏览器接管" + (resolution.note().isBlank() ? "" : "（说明：" + resolution.note() + "）")
                 + "。旧页面引用（ref）已全部失效，请先重新 snapshot 验证当前页面与登录状态，再继续操作。"
                 + (describeText.isBlank() ? "" : "\n" + describeText);
-            recordEvidence("handoff", "ok", afterUrl, afterTitle, resumed, null, Map.of(), afterGate);
+            recordEvidence("handoff", "ok", afterUrl, afterTitle, resumed, null,
+                after == null ? Map.of() : after.metadata(), afterGate);
             return ToolResult.text(resumed);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -837,10 +842,14 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
             if (meta.get("recording") instanceof Map<?, ?> rec) {
                 recPath = str(rec.get("path"));
             }
+            String tabId = str(meta.get("tabId"));
+            if (tabId.isEmpty()) {
+                tabId = str(meta.get("activeTabId"));
+            }
             evidenceRecorder.record(
                 new BrowserEvidenceRecord("ev_" + UUID.randomUUID().toString().substring(0, 12), parentSessionId,
                     sessionId, runId, agentId, Instant.now(), action, status, url, title, shortSummary, screenshotPath,
-                    dlPath, dlName, dlMime, dlBytes, blocked, consoleErrors, failedRequests, gateKind, recPath));
+                    dlPath, dlName, dlMime, dlBytes, blocked, consoleErrors, failedRequests, gateKind, recPath, tabId));
         } catch (RuntimeException ignored) {
             // 证据记录异常不阻断工具主执行
         }

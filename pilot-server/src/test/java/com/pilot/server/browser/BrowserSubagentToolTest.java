@@ -38,6 +38,7 @@ import com.pilot.core.loop.AgentLoop;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.model.ModelClient;
 import com.pilot.core.model.ModelResponse;
+import com.pilot.core.model.diagnostics.ModelRequestScope;
 import com.pilot.core.permission.PermissionMode;
 import com.pilot.core.permission.PolicyPermissionGate;
 import com.pilot.core.tool.Availability;
@@ -86,6 +87,9 @@ class BrowserSubagentToolTest {
         assertTrue(result.text().contains("<browser_host_facts>"), result.text());
         assertTrue(result.text().contains("visited_origins: [http://127.0.0.1:5173]"), result.text());
         assertTrue(result.text().contains("screenshots_saved_in_evidence: 1"), result.text());
+        assertTrue(result.text().contains("latest_screenshot_evidence: ev_"), result.text());
+        assertTrue(result.text().contains("run=run_1 tab=tab-1"), result.text());
+        assertTrue(result.text().contains("recent_steps: [tab-1/screenshot=ok]"), result.text());
         String latestScreenshotLine =
             result.text().lines().filter(l -> l.startsWith("latest_screenshot_path: ")).findFirst().orElse("");
         assertTrue(!latestScreenshotLine.isBlank(), result.text());
@@ -104,6 +108,29 @@ class BrowserSubagentToolTest {
     }
 
     @Test
+    void separatesClickExecutionFromPageOutcomeAndKeepsScreenshotOnItsOwnTab() {
+        FakeBackend backend = new FakeBackend();
+        AtomicInteger turn = new AtomicInteger();
+        ModelClient client = (request, definitions) -> switch (turn.getAndIncrement()) {
+            case 0 -> new ModelResponse("", List.of(new ToolCall("s", "browser", Map.of("action", "screenshot"))));
+            case 1 -> new ModelResponse("",
+                List.of(new ToolCall("c", "browser", Map.of("action", "click", "selector", "#save"))));
+            default -> new ModelResponse("保存成功", List.of());
+        };
+        BrowserSubagentTool subagent = new BrowserSubagentTool(new BrowserSubagentTool.Dependencies(backend,
+            "ses_click", "run_click", new PathValidator(temp), client, new PolicyPermissionGate(PermissionMode.AUTO),
+            ApprovalBroker.denyAll(), new AgentLoop.Config(6, 4, "parent"), event -> {
+            }, () -> false, SpawnAgentTool.UsageSink.none(), new BrowserHandoffBroker(), null));
+
+        String output = subagent.execute(Map.of("task", "验证保存"));
+        assertTrue(output.contains("recent_steps: [tab-1/screenshot=ok, tab-2/click=ok]"), output);
+        assertTrue(output.contains("run=run_click tab=tab-1"), output);
+        assertTrue(output.contains("failed_requests: 1"), output);
+        assertTrue(output.contains("动作已执行") && output.contains("业务结果"), output);
+        assertFalse(output.contains("private-data"), output);
+    }
+
+    @Test
     void usesCleanContextRoutesLightBrowserModelStripsRawHtmlAndSupportsParallelRuns() throws Exception {
         Path workspace = Files.createDirectories(temp.resolve("workspace-light"));
         FakeBackend backend = new FakeBackend();
@@ -115,6 +142,7 @@ class BrowserSubagentToolTest {
             throw new AssertionError("配置了轻量浏览器模型时，不应回退调用主模型");
         };
         ModelClient lightBrowserClient = (request, definitions) -> {
+            assertEquals("browser", ModelRequestScope.current().purpose());
             routedModelsUsed.add("gemini-2.5-flash");
             historySizes.add(request.size());
             promptsSeen.add(request.getLast().content());
@@ -141,6 +169,7 @@ class BrowserSubagentToolTest {
             assertTrue(r2.images().isEmpty());
             assertTrue(r1.text().contains("注册流程可走通"), r1.text());
             assertTrue(r1.text().contains("model: gemini-2.5-flash"), r1.text());
+            assertTrue(r1.text().contains("本轮没有浏览器操作证据"), r1.text());
             assertFalse(r1.text().contains("<!DOCTYPE html>"), "原始 HTML 不得泄漏进主代理上下文");
             assertEquals(2, routedModelsUsed.size());
             assertTrue(historySizes.stream().allMatch(size -> size == 2),
@@ -312,10 +341,15 @@ class BrowserSubagentToolTest {
                     Path path = Path.of(String.valueOf(command.get("path")));
                     Files.createDirectories(path.getParent());
                     ImageIO.write(new BufferedImage(2, 2, BufferedImage.TYPE_INT_RGB), "png", path.toFile());
-                    return new Reply("已截图", path.toString(), Map.of("url", "http://127.0.0.1:5173/", "title", "Demo"));
+                    return new Reply("已截图", path.toString(),
+                        Map.of("url", "http://127.0.0.1:5173/?q=private-data", "title", "Demo", "tabId", "tab-1"));
                 } catch (IOException e) {
                     throw new BrowserException(e.getMessage());
                 }
+            }
+            if ("click".equals(command.get("op"))) {
+                return new Reply("已点击 #save", null,
+                    Map.of("url", "http://127.0.0.1:5173/", "activeTabId", "tab-2", "failedRequests", 1));
             }
             if ("record".equals(command.get("op")) && "stop".equals(command.get("mode"))) {
                 try {

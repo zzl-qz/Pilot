@@ -122,9 +122,22 @@ node evaluation/harness/runner.mjs --dry-run --repeat 3 --task fix-failing-unit-
 node evaluation/harness/recovery-smoke.mjs pilot-server/target/pilot-server-0.0.1-SNAPSHOT.jar
 ```
 
-脚本使用本地确定性 HTTP 模型、临时工作区和独立端口，不读取用户模型密钥，不连接用户正在运行的 Pilot。它让两个会话同时完成第一步文件操作后等待，强制结束自己启动的 JVM，使用原数据重启，再分别恢复两个会话；检查已完成工具不重做、历史工具结果仍进入模型请求、完成诊断正确，以及 SSE 断开后按游标补发无遗漏和重复。它关闭自动完成检查以隔离恢复机制，不能作为真实模型能力或完成门验证。日志与 JSON 报告保留在打印出的临时目录。
+脚本使用本地确定性 HTTP 模型、临时工作区和独立端口，不读取用户模型密钥，不连接用户正在运行的 Pilot。脚本让两个会话分别分类和提交计划，使用临时工作台的会话凭据，只批准与这两个会话及调用编号对应的计划。两次首次写入完成后，脚本强制结束自己启动的 JVM，使用原数据重启，确认服务接收请求前已完成恢复。随后分别继续两个会话，核对计划不重复审批、每个文件只创建一次、历史工具结果进入模型请求、完成诊断正确，以及 SSE 断开后按游标补发无遗漏和重复。它关闭自动完成检查以隔离恢复机制，不能作为真实模型能力或完成门验证。日志与 JSON 报告保留在打印出的临时目录。
 
-使用标准 Node 子进程和路径 API；Linux 容器应带 `--init`，让退出父进程的子进程得到正常回收。macOS 与 Linux 已实际执行此测试；Windows 尚需实机验证。真实模型评测仍使用上面的固定任务、重复与外部验收流程。
+使用标准 Node 子进程和路径 API；Linux 容器应带 `--init`，让退出父进程的子进程得到正常回收。本轮在 macOS arm64 上复测。更新后的流程尚需在 Windows 和 Linux 上实机验证。真实模型评测仍使用上面的固定任务、重复与外部验收流程。
+
+## 离线回放历史评测
+
+在仓库根目录运行下列任一命令。脚本仅读取本地记录，向标准输出写入 JSON，不启动模型或重跑验收。
+
+```sh
+node evaluation/harness/metrics.mjs evaluation/multi-swe-bench/results/2026-11-27-0caa2257-vs-9b862d35/per-task-matrix.json
+node evaluation/harness/metrics.mjs evaluation/harness/baselines/2026-11-12-local-model/2026-11-11-local-baseline.jsonl
+```
+
+矩阵按语言和仓库分别汇总，`paired` 记录候选 v1 相对 v0 在同一题外部验收上的胜负、平局和缺失结果。用 `review` 内的题号复查正常收尾后未通过、验收通过却未收尾和未核验的样本。金额缺失时保留请求数与耗时。`stabilityK3` 的首次运行已包含在主样本里，重复表现单列，只有三次判词齐全的题目才计入全过和至少一次通过的分母。历史矩阵仅供观察，不能替代当前版本的重复对照。
+
+未执行验收或缺少明确判词的尝试计入 `acceptanceUnobservedRuns`。计算正常收尾后的失败率时，仅以有判词的收尾次数 `checkedCompletions` 为分母。`closingFalseNegativeCount` 包含验收通过后中断、取消等所有未正常收尾的尝试，`gateFalseRejectCount` 只统计有明确拦截或未完成判定的记录。若已人工核对最终答复，可在记录副本中用布尔值 `answerClaimsSuccess` 标注是否声称成功。`answerClaims.failureRate` 仅统计声称成功且有验收结果的尝试，没有标注时为 `null`。
 
 ## 指标口径
 

@@ -842,6 +842,7 @@ public final class BrowserCommand {
             copy(args, command, "level");
         } else {
             copy(args, command, "filter");
+            copy(args, command, "method");
             copyFlag(args, command, "failedOnly");
             copyFlag(args, command, "includeBody");
         }
@@ -859,6 +860,7 @@ public final class BrowserCommand {
                 return "wait 的 responseUrl 必须是非空字符串";
             }
             command.put("responseUrl", raw.strip());
+            copy(args, command, "method");
         }
         String state = ToolSupport.stringArg(args, "state");
         if (state != null) {

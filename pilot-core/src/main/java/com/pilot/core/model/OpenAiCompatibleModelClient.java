@@ -136,7 +136,10 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
             streamUsageDisabled = true;
             return true;
         }
-        if (!reasoningParametersDisabled && !reasoningEffort.isBlank() && message.contains("reasoning_effort")) {
+        if (!reasoningParametersDisabled && message.contains("reasoning_effort")
+            && !ModelRequestScope
+                .resolveOpenAiEffort(ModelRequestScope.current().reasoningEffort(), reasoningEffort, VALID_EFFORTS)
+                .isBlank()) {
             reasoningParametersDisabled = true;
             return true;
         }
@@ -696,28 +699,34 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
             return List.of();
         }
         ArrayList<ToolCall> calls = new ArrayList<ToolCall>();
-        java.util.Set<String> usedIds = new java.util.HashSet<>();
-        int ordinal = 0;
         for (JsonNode item : node) {
-            ordinal++;
             String callId = ModelHttp.text(item.get("id")).strip();
             JsonNode function = item.get("function");
             String name = Checks.isNotBlank(function == null ? "" : ModelHttp.text(function.get("name")),
                 () -> new ModelClientException(ModelFailureKind.PERMANENT, "模型返回的 tool_call 缺少 function.name"));
-            String resolvedId = uniqueCallId(callId, name, ordinal, usedIds);
-            calls.add(new ToolCall(resolvedId, name, ModelHttp.parseToolArgs(objectMapper, function.get("arguments"))));
+            calls.add(new ToolCall(callId, name, ModelHttp.parseToolArgs(objectMapper, function.get("arguments"))));
         }
-        return List.copyOf(calls);
+        return uniqueCalls(calls);
     }
 
-    private static String uniqueCallId(String rawId, String name, int ordinal, java.util.Set<String> usedIds) {
-        String base = rawId == null || rawId.isBlank() ? "call_" + ordinal + "_" + name : rawId;
-        String candidate = base;
-        int suffix = 2;
-        while (!usedIds.add(candidate)) {
-            candidate = base + "_" + suffix++;
+    /** 兼容网关有时漏发 ID 或给不同操作复用 ID。相同 ID 与完整载荷的回放只保留一次。 */
+    private static List<ToolCall> uniqueCalls(List<ToolCall> raw) {
+        var usedIds = new java.util.HashSet<String>();
+        var seen = new java.util.HashSet<ToolCall>();
+        List<ToolCall> result = new ArrayList<>();
+        for (ToolCall call : raw) {
+            if (!call.callId().isBlank() && !seen.add(call)) {
+                continue;
+            }
+            String base = call.callId().isBlank() ? "call_" + (result.size() + 1) + "_" + call.name() : call.callId();
+            String candidate = base;
+            int suffix = 2;
+            while (!usedIds.add(candidate)) {
+                candidate = base + "_" + suffix++;
+            }
+            result.add(new ToolCall(candidate, call.name(), call.args()));
         }
-        return candidate;
+        return List.copyOf(result);
     }
 
     private ModelUsage usage(JsonNode node, List<Message> messages, String content, List<ToolCall> calls) {
@@ -828,7 +837,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
             part.mergeName(namePiece);
             JsonNode argsNode = function.get("arguments");
             if (argsNode != null && !argsNode.isNull()) {
-                part.appendArguments(argsNode.isString() ? argsNode.asString() : argsNode.toString());
+                ModelHttp.appendToolArguments(part.arguments, ModelHttp.text(argsNode));
             }
         }
 
@@ -876,18 +885,15 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
             if (!usable(finishReason)) {
                 calls = List.of();
             } else {
-                java.util.Set<String> usedIds = new java.util.HashSet<>();
                 ArrayList<ToolCall> built = new ArrayList<>(toolParts.size());
-                int ordinal = 0;
                 for (StreamToolPart part : toolParts.values()) {
-                    ordinal++;
                     String name = Checks.isNotBlank(part.name,
-                        () -> new ModelClientException(ModelFailureKind.PERMANENT, "流式 tool_call 缺少 function.name"));
-                    String resolvedId = uniqueCallId(part.id.strip(), name, ordinal, usedIds);
-                    built.add(new ToolCall(resolvedId, name,
+                        () -> new ModelClientException(ModelFailureKind.MALFORMED_TOOL_CALL,
+                            "流式 tool_call 缺少 function.name"));
+                    built.add(new ToolCall(part.id.strip(), name,
                         ModelHttp.parseToolArgs(objectMapper, part.arguments.toString())));
                 }
-                calls = List.copyOf(built);
+                calls = uniqueCalls(built);
             }
             ModelUsage finalUsage =
                 reportedUsage != null ? reportedUsage : estimatedUsage(messages, content.toString(), calls);
@@ -906,12 +912,6 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
 
         private void mergeName(String piece) {
             name = mergeIdentifier(name, piece);
-        }
-
-        private void appendArguments(String piece) {
-            if (piece != null && !piece.isEmpty()) {
-                arguments.append(piece);
-            }
         }
 
         private static String mergeIdentifier(String current, String piece) {

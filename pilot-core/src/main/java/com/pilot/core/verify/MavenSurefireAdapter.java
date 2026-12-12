@@ -6,7 +6,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -23,6 +26,8 @@ import org.w3c.dom.Element;
 import org.w3c.dom.NodeList;
 import org.xml.sax.SAXException;
 
+import com.pilot.core.quality.VerificationCheck;
+import com.pilot.core.util.Sha256;
 import com.pilot.core.util.Texts;
 import com.pilot.kit.util.Checks;
 import com.pilot.kit.util.Copies;
@@ -59,11 +64,63 @@ public final class MavenSurefireAdapter implements VerifyAdapter {
 
     /** 解析 Surefire XML 与控制台摘要；指定 {@code notBefore} 时自动忽略早于本轮命令启动前的陈旧 XML 报告。 */
     public VerifyReport parseOutput(Path workspace, String rawOutput, int exitCode, Instant notBefore) {
+        // 控制台汇总属于本次进程。工作区内的 XML 可能是别的模块或上次运行留下的。
+        if (recognizes(Copies.text(rawOutput))) {
+            return parseConsoleSummary(rawOutput, exitCode);
+        }
         List<Path> reportFiles = findSurefireXmlFiles(workspace, notBefore);
         if (!reportFiles.isEmpty()) {
-            return parseXmlReports(reportFiles, exitCode);
+            VerifyReport xml = parseXmlReports(reportFiles, exitCode);
+            if (notBefore == null && xml.isPassed()) {
+                return new VerifyReport(getAdapterName(), false, 0, 0, 0, List.of(), "报告缺少本次运行的起始快照");
+            }
+            return xml;
         }
         return parseConsoleSummary(Copies.text(rawOutput), exitCode);
+    }
+
+    /** 启动前固定各报告的内容与时间，在进程结束时核对一次。轮询旧任务不能读到后来运行的报告。 */
+    public static Supplier<VerifyReport> trackReports(Path root, String command) {
+        var selected = VerificationCheck.mavenTestModules(command);
+        if (selected.isEmpty()) {
+            return () -> null;
+        }
+        List<String> modules = selected.get();
+        Map<Path, String> before = stamps(root, modules);
+        return () -> {
+            var after = stamps(root, modules);
+            List<Path> fresh = after.entrySet().stream().filter(e -> !e.getValue().equals(before.get(e.getKey())))
+                .map(Map.Entry::getKey).sorted().toList();
+            if (fresh.isEmpty()) {
+                return new VerifyReport("maven-surefire", false, 0, 0, 0, List.of(), "所选模块没有新测试报告");
+            }
+            return new MavenSurefireAdapter().parseXmlReports(fresh, 0);
+        };
+    }
+
+    private static Map<Path, String> stamps(Path root, List<String> modules) {
+        Map<Path, String> result = new HashMap<>();
+        List<Path> reports = new ArrayList<>();
+        if (modules.isEmpty()) {
+            reports.addAll(findSurefireXmlFiles(root));
+        } else {
+            for (String module : modules) {
+                String name = module.startsWith(":") ? module.substring(1) : module;
+                if (name.matches("[\\p{L}\\p{N}_./-]+") && root.resolve(name).normalize().startsWith(root)) {
+                    collectXmlFilesInDir(root.resolve(name).resolve("target/surefire-reports"), reports);
+                }
+            }
+        }
+        for (Path file : reports) {
+            try {
+                if (file.toRealPath().startsWith(root) && Files.size(file) <= 16L * 1024 * 1024) {
+                    result.put(file, Files.getLastModifiedTime(file) + "|" + Sha256.hex(file));
+                }
+            } catch (IOException transientReport) {
+                LOGGER.debug("未取得测试报告快照 {}", file, transientReport);
+            }
+        }
+        return result;
     }
 
     private VerifyReport parseXmlReports(List<Path> reportFiles, int exitCode) {
@@ -129,15 +186,11 @@ public final class MavenSurefireAdapter implements VerifyAdapter {
 
     private VerifyReport buildFinalReport(String sourceLabel, Counters counters, List<TestFailureDetail> failures,
         int exitCode) {
-        int totalObserved = counters.passed + counters.failed + counters.skipped;
         if (exitCode != 0 && failures.isEmpty()) {
             failures.add(new TestFailureDetail("maven", "", "", 0, "Maven exited with code " + exitCode));
         }
-        if (exitCode == 0 && totalObserved == 0) {
-            failures.add(new TestFailureDetail("maven", "", "", 0, "No Maven test results detected"));
-        }
         int effectiveFailed = Math.max(counters.failed, failures.size());
-        boolean isPassed = exitCode == 0 && effectiveFailed == 0 && totalObserved > 0;
+        boolean isPassed = exitCode == 0 && effectiveFailed == 0 && counters.passed > 0;
         String summary = sourceLabel + ": passed=" + counters.passed + ", failed=" + effectiveFailed + ", skipped="
             + counters.skipped;
         return new VerifyReport(getAdapterName(), isPassed, counters.passed, effectiveFailed, counters.skipped,
@@ -154,6 +207,10 @@ public final class MavenSurefireAdapter implements VerifyAdapter {
         collectSubmoduleXmlFiles(workspace, discovered, cutoff);
         discovered.sort(Path::compareTo);
         return discovered;
+    }
+
+    static boolean recognizes(String output) {
+        return SUMMARY_PATTERN.matcher(output).find();
     }
 
     private static void collectSubmoduleXmlFiles(Path workspace, List<Path> discovered, Instant cutoff) {

@@ -1,10 +1,10 @@
-package com.pilot.core.loop;
+package com.pilot.core.flow;
 
 import java.util.List;
 import java.util.Locale;
 
 /**
- * 基于用户目标文本的轻量意图判定，供 {@link CompletionGate} 与执行策略共享同一口径。
+ * 基于用户目标文本的轻量意图判定，供工作流、收尾门与执行策略共享同一口径。
  *
  * <p>调用方应优先使用结构性信号（显式会话模式 {@code mode="plan"}、{@code readOnlySession} 标志、
  * 可用工具能力集等）；只有在写工具可用且无显式会话模式时，才回退到这里区分「显式全局只读」

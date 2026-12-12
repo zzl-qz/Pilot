@@ -34,6 +34,11 @@ function send(res, payload) {
   res.writeHead(200, { 'Content-Type': 'text/event-stream' });
   res.end(`data: ${JSON.stringify(payload)}\n\ndata: [DONE]\n\n`);
 }
+function sendTool(res, id, name, args) {
+  send(res, { choices: [{ delta: { tool_calls: [{
+    index: 0, id, type: 'function', function: { name, arguments: JSON.stringify(args) }
+  }] }, finish_reason: 'tool_calls' }] });
+}
 const model = createServer(async (req, res) => {
   try {
     if (req.method !== 'POST') {
@@ -54,6 +59,20 @@ const model = createServer(async (req, res) => {
     const toolCalls = body.messages.flatMap(message => message.tool_calls ?? []);
     const before = toolCalls.find(call => call.id === `before-${marker}`);
     const after = toolCalls.find(call => call.id === `after-${marker}`);
+    if (!recovered && !toolCalls.some(call => call.id === `classify-${marker}`)) {
+      return sendTool(res, `classify-${marker}`, 'classify_request', {
+        category: 'COMPLEX_CODING', reason: '分两阶段创建两个文件', needsCodeChanges: true
+      });
+    }
+    if (!recovered && !toolCalls.some(call => call.id === `plan-${marker}`)) {
+      return sendTool(res, `plan-${marker}`, 'request_plan_approval', {
+        summary: `分阶段创建 before-${marker}.txt 和 after-${marker}.txt`,
+        testStrategy: '重启前后分别检查两个文件的内容与写入次数',
+        plan: ['before', 'after'].map(phase => ({
+          step: `创建 ${phase}-${marker}.txt`, verification: `读取文件确认内容为 ${phase}`
+        }))
+      });
+    }
     calls.push({ marker, recovered, before: !!before, after: !!after });
     if (before && !recovered) {
       held.add(marker);
@@ -67,9 +86,7 @@ const model = createServer(async (req, res) => {
     }
     if (!before || !after) {
       const phase = before ? 'after' : 'before';
-      send(res, { choices: [{ delta: { tool_calls: [{ index: 0, id: `${phase}-${marker}`, type: 'function', function: {
-        name: 'create_file', arguments: JSON.stringify({ path: `${phase}-${marker}.txt`, content: `${phase}\n` })
-      } }] }, finish_reason: 'tool_calls' }] });
+      sendTool(res, `${phase}-${marker}`, 'create_file', { path: `${phase}-${marker}.txt`, content: `${phase}\n` });
     } else {
       send(res, { choices: [{ delta: { content: '已完成两个阶段，文件已保存。' }, finish_reason: 'stop' }] });
     }
@@ -86,10 +103,10 @@ const port = portProbe.address().port;
 await new Promise(resolve => portProbe.close(resolve));
 base = `http://127.0.0.1:${port}`;
 
-async function api(path, body) {
+async function api(path, body, headers = {}) {
   const response = await fetch(base + path, {
     method: body === undefined ? 'GET' : 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...headers },
     body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(10000)
   });
   if (!response.ok) throw new Error(`${path}: ${response.status} ${(await response.text()).slice(0, 500)}`);
@@ -118,13 +135,14 @@ async function replayUntil(id, after, through) {
         const data = frame.split('\n').find(line => line.startsWith('data:'));
         if (!data) continue;
         const event = JSON.parse(data.slice(5));
+        assert.equal(event.sessionId, id);
         assert.notEqual(event.type, 'stream.error');
         assert.notEqual(event.type, 'stream.reset');
+        if (event.type === 'stream.ready' || event.type === 'stream.preview') continue;
         const sequence = event.type === 'stream.event' ? event.payload.sequence : event.sequence;
-        if (sequence > after) {
-          sequences.push(sequence);
-          if (sequence === through) return sequences;
-        }
+        assert.equal(sequence, (sequences.at(-1) ?? after) + 1, 'Replay must start after the cursor and advance once per event');
+        sequences.push(sequence);
+        if (sequence === through) return sequences;
       }
     }
   } finally {
@@ -168,6 +186,13 @@ async function start() {
 const sessions = [];
 try {
   await start();
+  const page = await fetch(base + '/', {
+    headers: { Accept: 'text/html' }, redirect: 'error', signal: AbortSignal.timeout(10000)
+  });
+  assert.equal(page.status, 200);
+  const cookie = page.headers.getSetCookie().find(value => value.startsWith('PILOT_LOCAL_GUARD='))?.split(';')[0];
+  await page.body?.cancel();
+  assert.ok(cookie, 'The isolated workbench must issue its own local control cookie');
   for (const marker of ['A', 'B']) {
     const session = await api('/api/sessions', { title: `RECOVERY-${marker}`, workspace });
     const id = session.sessionId ?? session.id;
@@ -177,16 +202,31 @@ try {
       conflictPolicy: 'coordinate'
     });
   }
-  await poll(() => held.size === 2, 'two sessions waiting concurrently after their first persisted tool');
-  for (const { marker } of sessions) assert.equal(await readFile(join(workspace, `before-${marker}.txt`), 'utf8'), 'before\n');
+  const pendingPlan = (items, { id, marker }) => items.some(item =>
+    item.sessionId === id && item.toolName === 'request_plan_approval' && item.callId === `plan-${marker}`);
+  await poll(async () => {
+    const pending = await api('/api/approvals');
+    return sessions.every(session => pendingPlan(pending, session));
+  }, 'both sessions awaiting their own plan approvals');
+  for (const session of sessions) {
+    const { marker } = session;
+    assert.ok(pendingPlan(await api('/api/approvals'), session));
+    await assert.rejects(readFile(join(workspace, `before-${marker}.txt`)), { code: 'ENOENT' });
+    await api(`/api/approvals/plan-${marker}`, { approved: true }, { Cookie: cookie });
+    await poll(() => held.has(marker), `first write in session ${marker}`);
+    assert.equal(await readFile(join(workspace, `before-${marker}.txt`), 'utf8'), 'before\n');
+  }
   await stop('SIGKILL');
   recovered = true;
   await start();
-  for (const { id } of sessions) {
+  assert.equal((await api('/api/recovery')).completed, true, 'Startup recovery must finish before accepting requests');
+  for (const { id, marker } of sessions) {
     const diagnostic = await api(`/api/sessions/${id}/diagnostics`);
-    assert.notEqual(diagnostic.sessionStatus, 'RUNNING', 'Startup must not leave a dead run active');
+    assert.equal(diagnostic.sessionStatus, 'INTERRUPTED');
+    assert.equal(await readFile(join(workspace, `before-${marker}.txt`), 'utf8'), 'before\n');
   }
   for (const { id, marker } of sessions) {
+    await assert.rejects(readFile(join(workspace, `after-${marker}.txt`)), { code: 'ENOENT' });
     await api(`/api/sessions/${id}/continue`, {});
     const result = await poll(async () => {
       const d = await api(`/api/sessions/${id}/diagnostics`);
@@ -196,17 +236,33 @@ try {
     assert.equal(result.retryAttempt, null);
     assert.equal(await readFile(join(workspace, `after-${marker}.txt`), 'utf8'), 'after\n');
     const history = await api(`/api/sessions/${id}/history?after=0&limit=500`);
-    const events = history.events ?? history;
-    assert.equal(events.filter(event => event.type === 'tool.started' && event.payload.callId === `before-${marker}`).length, 1, 'Already completed side effect must not execute again');
-    assert.equal(new Set(events.map(event => event.sequence)).size, events.length, 'History cursor remains unique after restart');
+    const { events } = history;
+    assert.equal(history.hasMore, false);
+    assert.equal(history.total, events.length);
+    assert.ok(events.every(event => event.sessionId === id));
+    const approvals = events.filter(event => event.type === 'approval.required' || event.type === 'approval.resolved');
+    assert.deepEqual(approvals.map(event => [event.type, event.payload.callId]), [
+      ['approval.required', `plan-${marker}`], ['approval.resolved', `plan-${marker}`]
+    ], 'The approved plan must survive restart without another prompt');
+    assert.equal(approvals[1].payload.decision, 'APPROVED');
+    const writes = events.filter(event => event.type === 'tool.started' && event.payload.name === 'create_file');
+    const writeIds = [`before-${marker}`, `after-${marker}`];
+    assert.deepEqual(writes.map(event => event.payload.callId), writeIds, 'Write once per phase');
+    assert.ok(approvals[1].sequence < writes[0].sequence, 'Approval must precede the first write');
+    const results = events.filter(event => event.type === 'tool.completed' && writeIds.includes(event.payload.callId));
+    assert.deepEqual(results.map(event => event.payload.callId), writeIds);
     const split = events[Math.floor(events.length / 2)].sequence;
     const first = await replayUntil(id, 0, split);
     const rest = await replayUntil(id, split, events.at(-1).sequence);
     assert.deepEqual([...first, ...rest], events.map(event => event.sequence), 'Disconnect and cursor replay must neither omit nor duplicate history');
-    if (marker === 'A') assert.notEqual((await api(`/api/sessions/${sessions[1].id}/diagnostics`)).sessionStatus, 'RUNNING', 'Resuming A must not start B');
+    if (marker === 'A') assert.equal((await api(`/api/sessions/${sessions[1].id}/diagnostics`)).sessionStatus, 'INTERRUPTED', 'Resuming A must not start B');
+  }
+  for (const { marker } of sessions) {
+    assert.equal(await readFile(join(workspace, `before-${marker}.txt`), 'utf8'), 'before\n');
+    assert.equal(await readFile(join(workspace, `after-${marker}.txt`), 'utf8'), 'after\n');
   }
   const result = { passed: true, platform: process.platform, arch: process.arch, launches, sessions: sessions.length,
-    assertions: ['two concurrently active sessions', 'hard process termination', 'durable tool results included on resume',
+    assertions: ['two concurrently active sessions', 'hard process termination', 'approved plans preserved', 'durable tool results included on resume',
       'no repeated completed tool side effects', 'independent session resume', 'complete terminal diagnostics',
       'unique persisted event cursors', 'SSE disconnect and cursor replay without missing or duplicate events'],
     model: 'deterministic local HTTP fixture; not a real-model score', completionChecks: false, requests: calls };

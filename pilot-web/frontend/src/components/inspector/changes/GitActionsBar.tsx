@@ -180,24 +180,28 @@ export const GitActionsBar = memo(function GitActionsBar({
 }) {
   const [preview, setPreview] = useState<PushPreview | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewAttempt, setPreviewAttempt] = useState(0);
+  const [compareUrl, setCompareUrl] = useState('');
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState('');
   const [form, setForm] = useState<ActionFormState>(EMPTY_FORM);
   const patchForm = useCallback(
-    (patch: Partial<ActionFormState>) => setForm((prev) => ({ ...prev, ...patch })),
+    (patch: Partial<ActionFormState>) => {
+      if ('prTitle' in patch || 'prBody' in patch || 'prBase' in patch) setCompareUrl('');
+      setForm((prev) => ({ ...prev, ...patch }));
+    },
     [],
   );
 
   useEffect(() => {
-    setPreview(null);
-    setLocalError('');
     setForm(EMPTY_FORM);
-  }, [sessionId]);
+  }, [sessionId, panel]);
 
   useEffect(() => {
     if (!sessionId) return;
     let alive = true;
-    setForm(EMPTY_FORM);
+    setPreview(null);
+    setCompareUrl('');
     setLocalError('');
     setPreviewLoading(true);
     apiJson<PushPreview>(
@@ -205,13 +209,18 @@ export const GitActionsBar = memo(function GitActionsBar({
     )
       .then((data) => {
         if (!alive) return;
+        if (data?.error || !data?.gitRepository) throw new Error(data?.error || '未读取到 Git 仓库信息');
+        if (!data.headSha) throw new Error('当前仓库尚无提交，请先提交改动后重新预检。');
+        if (panel !== 'amend' && (!data.branch || data.branch === 'HEAD')) {
+          throw new Error('当前处于游离 HEAD，请切换到具名分支后重新预检。');
+        }
         setPreview(data);
         setForm((prev) => ({
           ...prev,
-          ...(data?.requiresForce ? { pushForce: true } : {}),
-          ...(panel === 'pr' && data?.headSubject && !prev.prTitle
-            ? { prTitle: data.headSubject }
-            : {}),
+          confirmed: false,
+          forceConfirmed: false,
+          allowPushed: false,
+          prTitle: panel === 'pr' && data.headSubject && !prev.prTitle ? data.headSubject : prev.prTitle,
         }));
       })
       .catch((error) => {
@@ -223,13 +232,14 @@ export const GitActionsBar = memo(function GitActionsBar({
     return () => {
       alive = false;
     };
-  }, [sessionId, panel]);
+  }, [sessionId, panel, previewAttempt]);
 
   const baseUrl = `/api/sessions/${encodeURIComponent(sessionId)}/changes`;
   const alreadyPushed = Boolean(preview?.hasUpstream && preview.ahead === 0);
+  const canSubmit = Boolean(preview && !previewLoading && !busy && !running && form.confirmed);
 
   const runAmend = async () => {
-    if (!form.confirmed || (alreadyPushed && !form.allowPushed) || busy || running) return;
+    if (!canSubmit || (alreadyPushed && !form.allowPushed)) return;
     setBusy(true);
     setLocalError('');
     try {
@@ -252,7 +262,7 @@ export const GitActionsBar = memo(function GitActionsBar({
   };
 
   const runPush = async () => {
-    if (!form.confirmed || (form.pushForce && !form.forceConfirmed) || busy || running) return;
+    if (!canSubmit || (form.pushForce && !form.forceConfirmed)) return;
     setBusy(true);
     setLocalError('');
     try {
@@ -280,9 +290,10 @@ export const GitActionsBar = memo(function GitActionsBar({
   };
 
   const runCreatePr = async () => {
-    if (!form.confirmed || !form.prTitle.trim() || busy || running) return;
+    if (!canSubmit || !form.prTitle.trim()) return;
     setBusy(true);
     setLocalError('');
+    setCompareUrl('');
     try {
       const res = await postJson<CreatePrResult>(`${baseUrl}/pr`, {
         title: form.prTitle.trim(),
@@ -291,17 +302,15 @@ export const GitActionsBar = memo(function GitActionsBar({
         draft: form.prDraft,
         confirmed: true,
       });
-      setForm(EMPTY_FORM);
-      if (res?.created && res.url) {
-        onFeedback?.({ text: `PR 已创建：${res.title}`, linkUrl: res.url, linkLabel: '打开 PR' });
-        useStore.getState().showNotice('Pull Request 创建成功');
-      } else {
-        onFeedback?.({
-          text: res?.fallbackReason || '已生成浏览器对比链接，请在浏览器完成 PR 创建',
-          linkUrl: res?.compareUrl || undefined,
-          linkLabel: res?.compareUrl ? '打开对比页创建 PR' : undefined,
-        });
+      if (!res?.created) {
+        setLocalError(res?.fallbackReason || res?.output || '未能确认 PR 已创建，请先核对远端状态。');
+        if (res?.compareUrl && /^https?:\/\//i.test(res.compareUrl)) setCompareUrl(res.compareUrl);
+        patchForm({ confirmed: false });
+        return;
       }
+      setForm(EMPTY_FORM);
+      onFeedback?.({ text: `PR 已创建：${res.title}`, linkUrl: res.url || undefined, linkLabel: '打开 PR' });
+      useStore.getState().showNotice('Pull Request 创建成功');
       onClose();
     } catch (error) {
       setLocalError(errorInfo(error).message || '创建 PR 失败');
@@ -324,7 +333,7 @@ export const GitActionsBar = memo(function GitActionsBar({
         if (!event.nativeEvent.isComposing && event.keyCode !== 229 && event.key === 'Escape') {
           event.preventDefault();
           event.stopPropagation();
-          onClose();
+          if (!busy) onClose();
         }
       }}
     >
@@ -344,9 +353,16 @@ export const GitActionsBar = memo(function GitActionsBar({
           <p className="git-commit-feedback">正在读取分支与推送预检…</p>
         )}
         {localError && (
-          <p className="git-commit-feedback is-error" role="alert">
-            {localError}
-          </p>
+          <>
+            <p className="git-commit-feedback is-error" role="alert">{localError}</p>
+            <div className="git-commit-foot">
+              {compareUrl && (
+                <a href={compareUrl} target="_blank" rel="noopener noreferrer">打开对比页创建 PR</a>
+              )}
+              <ActionButton size="xs" variant="secondary" label="重新预检" disabled={previewLoading || busy}
+                onClick={() => setPreviewAttempt(value => value + 1)} />
+            </div>
+          </>
         )}
         {preview && (
           <div className="git-commit-summary">
@@ -414,7 +430,7 @@ export const GitActionsBar = memo(function GitActionsBar({
                 variant="primary"
                 label={busy ? '执行中…' : '确认修改上次提交'}
                 isLoading={busy}
-                disabled={busy || running || !form.confirmed || (alreadyPushed && !form.allowPushed)}
+                disabled={!canSubmit || (alreadyPushed && !form.allowPushed)}
                 onClick={() => void runAmend()}
               />
             </div>
@@ -473,9 +489,7 @@ export const GitActionsBar = memo(function GitActionsBar({
                 variant={form.pushForce ? 'danger' : 'primary'}
                 label={effectivePushLabel}
                 isLoading={busy}
-                disabled={
-                  busy || running || !form.confirmed || (form.pushForce && !form.forceConfirmed)
-                }
+                disabled={!canSubmit || (form.pushForce && !form.forceConfirmed)}
                 onClick={() => void runPush()}
               />
             </div>
@@ -533,7 +547,7 @@ export const GitActionsBar = memo(function GitActionsBar({
                 variant="primary"
                 label={busy ? '创建中…' : '确认创建 PR'}
                 isLoading={busy}
-                disabled={busy || running || !form.confirmed || !form.prTitle.trim()}
+                disabled={!canSubmit || !form.prTitle.trim()}
                 onClick={() => void runCreatePr()}
               />
             </div>

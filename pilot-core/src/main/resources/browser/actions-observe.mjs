@@ -2,9 +2,9 @@
 import { mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { sanitizeDiagnosticText, sanitizeDiagnosticUrl, sensitivePageUrl } from './browser-policy.mjs';
-import { PAGE_TEXT_FN } from './control-overlay.mjs';
+import { PAGE_TEXT_FN, TARGET_PROBE_FN } from './control-overlay.mjs';
 import { auditPageLayout, collectRuntimeAudit, summarizeLayoutAudit } from './layout-audit.mjs';
-import { AGENT_OVERLAY_STYLE, DEFAULT_VIEWPORT, MAX_AUDIT_ISSUES_PER_CATEGORY, MAX_AUDIT_NODES, MAX_SCREENSHOT_BYTES, SENSITIVE_MASK_COLOR, scopedDiagnosticEntries, sensitiveMessage, sessionDiagnostics } from './sidecar-helpers.mjs';
+import { AGENT_OVERLAY_STYLE, DEFAULT_VIEWPORT, MAX_AUDIT_ISSUES_PER_CATEGORY, MAX_AUDIT_NODES, MAX_SCREENSHOT_BYTES, SENSITIVE_MASK_COLOR, activePageTabId, scopedDiagnosticEntries, sensitiveMessage, sessionDiagnostics } from './sidecar-helpers.mjs';
 
 export function createObserveHandlers(ctx) {
   const { PICK_FN, SENSITIVE_RULES } = ctx;
@@ -59,6 +59,7 @@ export function createObserveHandlers(ctx) {
   async observe(args, current) {
     if (!args.path) throw new Error('observe 需要 path。');
     const page = pageOf(current);
+    const tabId = activePageTabId(current);
     const blocked = sensitiveMessage(page, '已隐藏页面内容');
     const gate = await detectHumanGate(page);
     const sensitive = Boolean(blocked);
@@ -108,11 +109,12 @@ export function createObserveHandlers(ctx) {
     return {
       text: `${snapText}${somHint}${gate ? `\n门控提示：${gate.reason}` : ''}`,
       screenshot: shotPath,
+      tabId,
       url: page.url(),
       title: await pageTitle(page),
       sensitive,
       gate,
-      ...sessionDiagnostics(current)
+      ...sessionDiagnostics({ ...current, page })
     };
   },
 
@@ -140,14 +142,18 @@ export function createObserveHandlers(ctx) {
       };
     });
     let element = null;
-    if (args.ref || args.selector) {
-      element = await locatorFor(current, args).evaluate(el => {
+    if (args.ref || args.selector || args.role || args.targetText) {
+      const target = locatorFor(current, args);
+      element = await target.evaluate(el => {
         const rect = el.getBoundingClientRect(), style = getComputedStyle(el);
         const properties = ['display', 'visibility', 'position', 'z-index', 'overflow-x', 'overflow-y',
           'color', 'background-color', 'font-size', 'line-height', 'padding', 'margin', 'transform'];
         return { tag: el.tagName.toLowerCase(), rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+          focused: el.matches(':focus'), disabled: el.matches(':disabled') || el.getAttribute('aria-disabled') === 'true',
           style: Object.fromEntries(properties.map(key => [key, style.getPropertyValue(key)])) };
       });
+      const hit = await target.evaluate(TARGET_PROBE_FN);
+      element.hitTest = { ok: hit.ok === true, offscreen: Boolean(hit.offscreen), occludedBy: hit.occludedBy || '' };
     }
     const cleanUrl = sanitizeDiagnosticUrl(page.url());
     const cleanTitle = await pageTitle(page);
@@ -216,6 +222,7 @@ export function createObserveHandlers(ctx) {
   async screenshot(args, current) {
     if (!args.path) throw new Error('screenshot 需要 path。');
     const page = pageOf(current);
+    const tabId = activePageTabId(current);
     mkdirSync(dirname(args.path), { recursive: true });
     let path = String(args.path);
     const sensitive = sensitivePageUrl(page.url(), SENSITIVE_RULES);
@@ -259,19 +266,19 @@ export function createObserveHandlers(ctx) {
     return {
       text: `已截图${shotNote}\n${await describePage(current)}`,
       screenshot: path,
+      tabId,
       url: page.url(),
       title: await pageTitle(page),
       sensitive,
-      ...sessionDiagnostics(current)
+      ...sessionDiagnostics({ ...current, page })
     };
   },
 
   async console(args, current) {
-    const entries = scopedDiagnosticEntries(current, current.console);
-    if (args.clear) current.console.length = 0;
+    const diag = sessionDiagnostics(current);
+    const entries = scopedDiagnosticEntries(current, current.console, args.clear);
     const filtered = args.level ? entries.filter((entry) => entry.type === args.level) : entries;
     const file = sessionLogPath(current);
-    const diag = sessionDiagnostics(current);
     if (filtered.length === 0) return { text: `控制台没有记录。\n完整日志: ${file}`, ...diag };
     const shown = filtered.slice(-100);
     return {
@@ -282,16 +289,17 @@ export function createObserveHandlers(ctx) {
   },
 
   async network(args, current) {
-    let entries = scopedDiagnosticEntries(current, current.network);
+    const diag = sessionDiagnostics(current);
+    let entries = scopedDiagnosticEntries(current, current.network, args.clear);
+    const method = String(args.method || '').trim().toUpperCase();
+    if (method && method !== '*') entries = entries.filter(entry => entry.method === method);
     if (args.failedOnly) entries = entries.filter((entry) => entry.failure || (entry.status && entry.status >= 400));
     if (args.filter) {
       const needle = String(args.filter).toLowerCase();
       entries = entries.filter((entry) => entry.url.toLowerCase().includes(needle));
     }
-    if (args.clear) current.network.length = 0;
     const includeBody = Boolean(args.includeBody);
     const file = sessionLogPath(current);
-    const diag = sessionDiagnostics(current);
     if (entries.length === 0) return { text: `没有匹配的网络请求。\n完整日志: ${file}`, ...diag };
     const shown = entries.slice(-100);
     return {

@@ -164,6 +164,40 @@ class ToolImageLoopTest {
     }
 
     @Test
+    void retriesOnlyTheRejectedImagePartAndKeepsTheOtherImageInPlace() {
+        ScriptedModel client =
+            ScriptedModel.of().thenError(ModelClientException.httpError(ModelFailureKind.INVALID_IMAGE, 400, -1L,
+                "messages[1].content[3]: invalid image could not be decoded")).thenText("只收到了第一张图。");
+        AgentLoop loop = new AgentLoop(client, new ToolRegistry(), new PolicyPermissionGate(PermissionMode.READ_ONLY),
+            new AgentLoop.Config(4, 3, "测试"));
+        var first = new Attachment("first.jpg", "image/jpeg", "first.jpg");
+        var second = new Attachment("second.jpg", "image/jpeg", "second.jpg");
+        var result = loop.run("甲乙丙", List.of(first, second), List.of(1, 2), List.of(), events::add, ignored -> {
+        });
+        assertEquals(null, result.failureCode());
+        Message retried = client.requests().get(1).get(1);
+        assertEquals(List.of(first), retried.attachments());
+        assertEquals(List.of(1), retried.imagePositions());
+        assertTrue(retried.content().contains("second.jpg"));
+        assertTrue(retried.content().contains("未看到"));
+    }
+
+    @Test
+    void textOnlyRejectionDoesNotStripNewImagesInAnIndependentRun() {
+        var client = ScriptedModel.of().thenError(ModelClientException.httpError(ModelFailureKind.INVALID_IMAGE, 400,
+            -1L, "messages[1]: unknown variant `image_url`, expected `text`")).thenText("未看到图片。").thenText("已收到图片。");
+        AgentLoop loop = new AgentLoop(client, new ToolRegistry(), new PolicyPermissionGate(PermissionMode.READ_ONLY),
+            new AgentLoop.Config(4, 3, "测试"));
+        var image = new Attachment("shot.jpg", "image/jpeg", "shot.jpg");
+        loop.run("检查图片", List.of(image), List.of(), events::add, ignored -> {
+        });
+        assertTrue(client.requests().get(1).get(1).content().contains("未看到"));
+        loop.run("重新检查", List.of(image), List.of(), events::add, ignored -> {
+        });
+        assertEquals(List.of(image), client.requests().get(2).get(1).attachments());
+    }
+
+    @Test
     void textOnlyModelRejectionDegradesAllImagesImmediatelyAndSkipsImagesOnLaterTurns() {
         ToolRegistry registry = new ToolRegistry();
         registry.register(FakeTool.image("screenshot_a", "/tmp/shot_a.jpg"));

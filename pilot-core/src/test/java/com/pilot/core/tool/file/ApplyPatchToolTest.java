@@ -22,6 +22,7 @@ import com.pilot.core.message.ToolCall;
 import com.pilot.core.tool.SnapshotSink;
 import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.runtime.ReadGuard;
+import com.pilot.core.tool.runtime.ReadTracker;
 import com.pilot.core.workspace.PathValidator;
 
 class ApplyPatchToolTest {
@@ -342,6 +343,63 @@ class ApplyPatchToolTest {
         assertFalse(result.text().contains("[代码质量提醒]"), "内置魔法值扫描已迁至 LintGate，写工具本身不附带伪质量提醒: " + result.text());
         assertEquals(List.of("src/main/Order.java"), result.changedPaths());
         assertTrue(Files.readString(workspace.resolve("src/main/Order.java")).contains("86400"));
+    }
+
+    @Test
+    void multiFilePatchChecksForUnseenHunksBeforeAnyWrites() throws IOException {
+        Path first = write("a.txt", "一\n");
+        Path second = write("b.txt", "第一行\n第二行\n");
+        ReadTracker reads = new ReadTracker();
+        PathValidator paths = new PathValidator(workspace);
+        ReadFileTool reader = new ReadFileTool(paths, reads);
+        reader.execute(Map.of("path", "a.txt"));
+        reader.execute(Map.of("path", "b.txt", "start_line", 1, "line_count", 1));
+        tool = new ApplyPatchTool(paths, file -> snapshots.add(file.toString()), reads);
+        String patch =
+            "*** Begin Patch\n*** Update File: a.txt\n-一\n+二\n*** Update File: b.txt\n-第二行\n+末尾\n*** End Patch";
+        ToolResult result = apply(patch);
+        assertTrue(result.text().contains("start_line=2"), result.text());
+        assertTrue(snapshots.isEmpty());
+        assertEquals("一\n", Files.readString(first));
+        assertEquals("第一行\n第二行\n", Files.readString(second));
+        reader.execute(Map.of("path", "b.txt", "start_line", 2, "line_count", 1));
+        assertFalse(apply(patch).text().startsWith("ERROR"));
+        assertEquals("第一行\n末尾\n", Files.readString(second));
+    }
+
+    @Test
+    void aConcurrentSaveDuringASecondPatchStepIsPreservedIncludingDuringRollback() throws IOException {
+        for (boolean changedEarlierFile : List.of(false, true)) {
+            Path first = write("first.txt", "one\n");
+            Path second = write("second.txt", "two\n");
+            tool = new ApplyPatchTool(new PathValidator(workspace), file -> {
+                if (file.endsWith("second.txt")) {
+                    try {
+                        Files.writeString(second, "user two\n");
+                        if (changedEarlierFile) {
+                            Files.writeString(first, "user one\n");
+                            throw new IllegalStateException("disk full");
+                        }
+                    } catch (IOException e) {
+                        throw new UncheckedIOException(e);
+                    }
+                }
+            }, ReadGuard.allowAll());
+            ToolResult result = apply("""
+                *** Begin Patch
+                *** Update File: first.txt
+                -one
+                +ONE
+                *** Update File: second.txt
+                -two
+                +TWO
+                *** End Patch
+                """);
+            assertTrue(result.text().startsWith("ERROR") && result.text().contains("外部"), result.text());
+            assertEquals(changedEarlierFile ? "user one\n" : "one\n", Files.readString(first));
+            assertEquals("user two\n", Files.readString(second));
+            assertEquals(changedEarlierFile, result.text().contains("部分回滚失败"), result.text());
+        }
     }
 
     @Test

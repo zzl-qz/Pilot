@@ -46,6 +46,7 @@ import com.pilot.core.block.AssistantBlockPhase;
 import com.pilot.core.event.AssistantBlockEvent;
 import com.pilot.core.event.AssistantBlockPreview;
 import com.pilot.core.event.EventEnvelope;
+import com.pilot.core.event.ModelRequestCompleted;
 import com.pilot.core.event.RunCompleted;
 import com.pilot.core.event.RunContinued;
 import com.pilot.core.event.RunFailed;
@@ -56,6 +57,7 @@ import com.pilot.core.loop.ModelRetryPolicy;
 import com.pilot.core.message.Attachment;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
+import com.pilot.core.model.MeteredModelClient;
 import com.pilot.core.model.ModelClient;
 import com.pilot.core.model.ModelClientException;
 import com.pilot.core.model.ModelFailureKind;
@@ -63,6 +65,7 @@ import com.pilot.core.model.ModelPricing;
 import com.pilot.core.model.ModelProfile;
 import com.pilot.core.model.ModelResponse;
 import com.pilot.core.model.ModelUsage;
+import com.pilot.core.model.RequestReport;
 import com.pilot.core.model.RequestTotals.Summary;
 import com.pilot.core.model.ToolDefinition;
 import com.pilot.core.model.diagnostics.ModelRequestScope;
@@ -98,6 +101,9 @@ import com.pilot.server.maintenance.backup.BackupService;
 import com.pilot.server.model.ModelProperties;
 import com.pilot.server.model.ModelSettings;
 import com.pilot.server.observability.RunMetrics;
+import com.pilot.server.pipeline.AgenticMapReduceRunner;
+import com.pilot.server.pipeline.DeterministicSelectorEngine;
+import com.pilot.server.pipeline.SelectorStore;
 import com.pilot.server.run.RunRegistry;
 import com.pilot.server.run.RunStarter;
 import com.pilot.server.run.TaskControlService;
@@ -194,6 +200,73 @@ class AgentRunServiceTest {
         } finally {
             release.countDown();
         }
+    }
+
+    @Test
+    void mapReduceAndAdversarialReviewConsumeTheSameBudgetAndAppearOnceInRunTotals() throws Exception {
+        Path source = Files.createDirectories(workspace.resolve("src")).resolve("Legacy.java");
+        Files.writeString(source, "public class Legacy { }");
+        AtomicInteger primary = new AtomicInteger();
+        ModelClient model = (messages, definitions) -> {
+            String text;
+            List<ToolCall> calls = List.of();
+            if (messages.getFirst().content().contains("对抗性审查 Agent")) {
+                text = "{\"verdict\":\"PASSED\",\"challenges\":[]}";
+            } else if ("subagent".equals(ModelRequestScope.current().purpose())) {
+                text = "[]";
+            } else if (primary.incrementAndGet() == 1) {
+                calls = List.of(new ToolCall("shard", "map_reduce",
+                    Map.of("action", "run", "selector_name", "deprecated-api-scan", "map_prompt", "检查过时接口")));
+                text = "";
+            } else {
+                text = "没有发现需要迁移的接口。";
+            }
+            return new ModelResponse(text, calls, new ModelUsage(10, 3, 0, true), ModelResponse.FinishReason.STOP);
+        };
+        try (Fixture fixture = new Fixture(model, 12, true, 1, PermissionMode.AUTO)) {
+            var data = new PilotDataDir(dataRoot.toString());
+            var engine = new DeterministicSelectorEngine();
+            fixture.preparation.setMapReduce(new SelectorStore(data), engine, new AgenticMapReduceRunner(engine));
+            fixture.startWithSkill("/boost 检查过时接口", null);
+            fixture.awaitFinished("COMPLETED");
+            var events = fixture.sessions.events(fixture.sessionId);
+            var reports = events.stream().map(EventEnvelope::payload).filter(ModelRequestCompleted.class::isInstance)
+                .map(ModelRequestCompleted.class::cast).map(ModelRequestCompleted::report).toList();
+            var totals = events.stream().map(EventEnvelope::payload).filter(RunUsageUpdated.class::isInstance)
+                .map(RunUsageUpdated.class::cast).toList().getLast();
+            var tasks = new TaskControlService(JsonMapper.builder().build(), data);
+            var execution = tasks.load(fixture.sessionId).execution();
+            assertEquals(4, reports.size(), reports.toString());
+            assertEquals(4, totals.modelRequests());
+            assertEquals(40, totals.inputTokens());
+            assertEquals(4, execution.requests(), "主任务、分片和复核都须计入根任务额度");
+            assertEquals(40, execution.usage().inputTokens());
+            assertEquals(12, execution.usage().outputTokens());
+            assertEquals(List.of("main", "subagent", "main", "adversarial-review"),
+                reports.stream().map(report -> report.purpose()).toList());
+            assertEquals(reports.get(2).context().totalTokens(), totals.contextTokens());
+        }
+    }
+
+    @Test
+    void replayingAnObservedRequestCannotDoubleChargeOrReplaceTheCurrentMainContext() {
+        var usage = new RunUsageAccumulator();
+        var reports = new ArrayList<RequestReport>();
+        ModelClient model = (messages, tools) -> new ModelResponse("完成", List.of(), new ModelUsage(9, 2, 0, true),
+            ModelResponse.FinishReason.STOP);
+        var client = new MeteredModelClient(model, "session", "main", List.of(), reports::add);
+        for (String purpose : List.of("planning", "execution", "browser", "code-review", "compaction")) {
+            ModelRequestScope.within(purpose, null, false,
+                () -> client.chat(List.of(Message.user(purpose.repeat(40))), List.of()));
+            usage.request(reports.getLast());
+        }
+        usage.child(new ModelUsage(9, 2, 0, true));
+        var replayed = usage.request(reports.getFirst());
+        assertEquals(5, replayed.modelRequests());
+        assertEquals(45, replayed.inputTokens());
+        assertEquals(10, replayed.outputTokens());
+        assertEquals(reports.get(1).context().totalTokens(), replayed.contextTokens());
+        assertEquals(0, replayed.details().pricedRequests());
     }
 
     @Test

@@ -437,6 +437,9 @@ export function createTargetLocator(ctx) {
     const scope = frameScopeFor(current, args);
     if (args.ref) {
       if (!/^e\d+$/.test(String(args.ref))) throw new Error(`ref 格式不对：${args.ref}（应形如 e3，来自最近一次 snapshot 或 observe）`);
+      if (current.refPage !== undefined && (current.refPage !== current.page || !current.refFingerprints?.[args.ref])) {
+        throw new Error(`旧引用 ${args.ref} 在当前标签已失效，请重新 snapshot 或 observe 后再操作。`);
+      }
       return scope.locator(`[data-pilot-ref="${args.ref}"]`).first();
     }
     if (args.selector) return scope.locator(String(args.selector)).first();

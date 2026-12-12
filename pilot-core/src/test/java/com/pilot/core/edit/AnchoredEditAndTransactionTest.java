@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -23,6 +24,7 @@ import com.pilot.core.tool.SnapshotSink;
 import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.file.AnchoredEditTool;
 import com.pilot.core.tool.file.PostEditDiagnostics;
+import com.pilot.core.tool.file.ReadFileTool;
 import com.pilot.core.tool.runtime.ReadTracker;
 import com.pilot.core.workspace.PathValidator;
 
@@ -94,6 +96,54 @@ class AnchoredEditAndTransactionTest {
         assertEquals(List.of("A.java", "B.java"), result.changedPaths());
         assertEquals("int value = 10;\n", Files.readString(first, StandardCharsets.UTF_8));
         assertEquals("int other = 20;\n", Files.readString(second, StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void concurrentSaveDuringSnapshotsRejectsTheEntireAnchoredTransaction() throws IOException {
+        Path first = Files.writeString(workspace.resolve("A.java"), "int value = 1;\n");
+        Path second = Files.writeString(workspace.resolve("B.java"), "int other = 2;\n");
+        PathValidator validator = new PathValidator(workspace);
+        ReadTracker reads = new ReadTracker();
+        reads.observed(validator.resolve("A.java"));
+        reads.observed(validator.resolve("B.java"));
+        AnchoredEditTool tool = new AnchoredEditTool(validator, file -> {
+            if (file.endsWith("B.java")) {
+                try {
+                    Files.writeString(first, "int user = 3;\n");
+                } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                }
+            }
+        }, reads, PostEditDiagnostics.none());
+        ToolResult result =
+            tool.executeResult(buildTwoFileArgs(LineFingerprint.anchorForLine(1, "int value = 1;").format(),
+                LineFingerprint.anchorForLine(1, "int other = 2;").format()));
+        assertTrue(result.text().startsWith("ERROR") && result.text().contains("A.java"), result.text());
+        assertTrue(result.changedPaths().isEmpty());
+        assertEquals("int user = 3;\n", Files.readString(first));
+        assertEquals("int other = 2;\n", Files.readString(second));
+    }
+
+    @Test
+    void matchingBoundaryAnchorsCannotReplaceAnUnreadMiddleLine() throws IOException {
+        String content = "alpha\r\n保留的原文\r\nomega\r\n";
+        Path source = Files.writeString(workspace.resolve("A.java"), content);
+        PathValidator validator = new PathValidator(workspace);
+        ReadTracker reads = new ReadTracker();
+        ReadFileTool reader = new ReadFileTool(validator, reads);
+        reader.execute(Map.of("path", "A.java", "start_line", 1, "line_count", 1));
+        reader.execute(Map.of("path", "A.java", "start_line", 3, "line_count", 1));
+        AnchoredEditTool tool = new AnchoredEditTool(validator, SnapshotSink.none(), reads, PostEditDiagnostics.none());
+        Map<String, Object> operation =
+            Map.of("action", "replace", "start_anchor", LineFingerprint.anchorForLine(1, "alpha").format(),
+                "end_anchor", LineFingerprint.anchorForLine(3, "omega").format(), "content", "changed");
+        Map<String, Object> args = Map.of("files", List.of(Map.of("path", "A.java", "operations", List.of(operation))));
+        String rejected = tool.execute(args);
+        assertTrue(rejected.contains("start_line=2"), rejected);
+        assertEquals(content, Files.readString(source));
+        reader.execute(Map.of("path", "A.java", "start_line", 2, "line_count", 1));
+        assertFalse(tool.execute(args).startsWith("ERROR"));
+        assertEquals("changed\r\n", Files.readString(source));
     }
 
     @Test

@@ -4,9 +4,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -20,10 +23,213 @@ import com.pilot.core.model.ModelResponse;
 import com.pilot.core.model.ToolDefinition;
 import com.pilot.core.permission.PermissionMode;
 import com.pilot.core.permission.PolicyPermissionGate;
+import com.pilot.core.testing.FakeTool;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolRegistry;
+import com.pilot.core.tool.ToolResult;
 
 class AdversarialReasoningReviewerTest {
+    private static final String COUNTEREXAMPLE = """
+        {"verdict":"CHALLENGE_REQUIRED","challenges":[{"challenge":"并发时同一个请求可能重复消费",
+        "required_action":"验证重复提交"}],"experiment":{"requirement":"并发只提交一次","target":"Submit.java",
+        "trigger":"同时提交相同 ID","expected":"只消费一次","test_command":"mvn test -Dtest=SubmitTest"}}
+        """;
+
+    @Test
+    void missingOrContradictoryChallengesNeverMeanReviewPassed() {
+        for (String invalid : List.of("{}", "不是 JSON", "{\"verdict\":\"CHALLENGE_REQUIRED\",\"challenges\":[]}",
+            "{\"verdict\":\"PASSED\",\"challenges\":[{\"challenge\":\"实际仍重复\"}]}")) {
+            assertEquals(AdversarialReasoningReviewer.Verdict.FAILED,
+                AdversarialReasoningReviewer.parseResponse(invalid).verdict());
+        }
+    }
+
+    @Test
+    void boostAsksForAScopedExperimentAndAcceptsOnlyActualVerifierChecks() {
+        var registry = new ToolRegistry();
+        registry.register(new FakeTool("spawn_agent", "委派", Map.of(), true, false,
+            args -> new ToolResult("验证者已返回", List.of(), List.of("mvn -q test -Dtest=SubmitTest → exit 0"))));
+        AtomicInteger turns = new AtomicInteger();
+        AtomicInteger reviews = new AtomicInteger();
+        ModelClient reviewer = (messages, defs) -> {
+            reviews.incrementAndGet();
+            assertTrue(defs.isEmpty());
+            return new ModelResponse(COUNTEREXAMPLE, List.of());
+        };
+        ModelClient model = (messages, defs) -> switch (turns.incrementAndGet()) {
+            case 1 -> new ModelResponse("初步判断已解决。", List.of());
+            case 2 -> {
+                String guidance = messages.getLast().content();
+                assertTrue(guidance.contains("verifier") && guidance.contains("同时提交相同 ID") && guidance.contains("只消费一次")
+                    && guidance.contains("SubmitTest"), guidance);
+                yield new ModelResponse("", List.of(new ToolCall("trial-1", "spawn_agent",
+                    Map.of("agent", "verifier", "mode", "read", "task", "测试并发只提交一次"))));
+            }
+            default -> new ModelResponse("并发请求已测试。", List.of());
+        };
+        var result = runBoost(registry, model, reviewer, 6, new AtomicBoolean());
+        assertFalse(result.failed());
+        assertEquals(1, reviews.get());
+        assertEquals(3, turns.get());
+        assertTrue(result.finalText().contains("trial-1") && result.finalText().contains("SubmitTest"),
+            result.finalText());
+    }
+
+    @Test
+    void inventedVerifierTextAndUnrelatedChecksLeaveAnExplicitGapWithoutLooping() {
+        for (List<String> checks : List.of(List.<String>of(), List.of("mvn test -Dtest=OtherTest → exit 0"),
+            List.of("mvn test -Dtest=SubmitTest -DskipTests → exit 0"),
+            List.of("mvn test -Dtest=SubmitTest → exit 1"))) {
+            var registry = new ToolRegistry();
+            registry.register(new FakeTool("spawn_agent", "委派", Map.of(), true, false,
+                args -> new ToolResult("mvn test -Dtest=SubmitTest → exit 0", List.of(), checks)));
+            var turns = new AtomicInteger();
+            ModelClient model = (messages, defs) -> turns.incrementAndGet() == 2
+                ? new ModelResponse("",
+                    List.of(new ToolCall("maybe", "spawn_agent",
+                        Map.of("agent", "verifier", "mode", "read", "task", "验证"))))
+                : new ModelResponse("我确认独立实验已经通过。", List.of());
+            var result = runBoost(registry, model, (messages, defs) -> new ModelResponse(COUNTEREXAMPLE, List.of()), 8,
+                new AtomicBoolean());
+            assertTrue(turns.get() <= 4);
+            assertTrue(result.finalText().contains("反例未通过核验") && result.finalText().contains("SubmitTest"),
+                result.finalText());
+        }
+    }
+
+    @Test
+    void cancelledUnavailableAndBudgetLimitedReviewsCannotLaunchWork() {
+        var tools = new ToolRegistry();
+        var verifier = FakeTool.readOnly("spawn_agent", "不应运行");
+        tools.register(verifier);
+        AtomicBoolean cancelled = new AtomicBoolean();
+        ModelClient main = (messages, defs) -> new ModelResponse("完成初查。", List.of());
+        var limited =
+            runBoost(tools, main, (messages, defs) -> new ModelResponse(COUNTEREXAMPLE, List.of()), 2, cancelled);
+        assertTrue(limited.finalText().contains("预算"), limited.finalText());
+        var failed = runBoost(tools, main, (messages, defs) -> new ModelResponse("not-json", List.of()), 6, cancelled);
+        assertTrue(failed.finalText().contains("复核未完成"), failed.finalText());
+        var stopped = runBoost(tools, main, (messages, defs) -> {
+            cancelled.set(true);
+            return new ModelResponse(COUNTEREXAMPLE, List.of());
+        }, 6, cancelled);
+        assertEquals("CANCELLED", stopped.failureCode());
+        assertEquals(0, verifier.executions());
+    }
+
+    @Test
+    void lastStepDoesNotScheduleAReviewOrSilentlyClaimCoverage() {
+        var result =
+            runBoost(new ToolRegistry(), (messages, defs) -> new ModelResponse("已检查。", List.of()), (messages, defs) -> {
+                throw new AssertionError("没有剩余步数，不能再请求审查");
+            }, 1, new AtomicBoolean());
+        assertTrue(result.finalText().contains("预算"), result.finalText());
+    }
+
+    @Test
+    void simpleCopyOrUnrelatedRequirementsDoNotLaunchAnExperiment() {
+        for (String requirement : List.of("修正文案", "另一个项目")) {
+            AtomicInteger turns = new AtomicInteger();
+            var tools = new ToolRegistry();
+            tools.register(FakeTool.readOnly("spawn_agent", "不应运行"));
+            ModelClient main = (messages, defs) -> {
+                turns.incrementAndGet();
+                return new ModelResponse("拼写已检查。", List.of());
+            };
+            ModelClient review =
+                (messages, defs) -> new ModelResponse(COUNTEREXAMPLE.replace("并发只提交一次", requirement), List.of());
+            var loop = new AgentLoop(main, tools, new PolicyPermissionGate(PermissionMode.AUTO),
+                new AgentLoop.Config(5, 3, "system", List::of, 60_000, false)).withBoostMode(true).withSelfReview(false)
+                .withAdversarialReviewer(new AdversarialReasoningReviewer(review, () -> false));
+            var result = loop.run("修正文案", List.of(), event -> {
+            });
+            assertEquals(1, turns.get());
+            assertEquals("拼写已检查。", result.finalText());
+        }
+    }
+
+    @Test
+    void boostGivesTheReviewerAScrubbedBaselineAndRecentCounterevidenceBeforeTheClaim() {
+        var messages = new ArrayList<Message>();
+        for (int i = 1; i <= 22; i++) {
+            messages.add(
+                Message.assistant("", List.of(new ToolCall("read-" + i, "read_file", Map.of("path", "handler.java")))));
+            messages.add(Message.tool("read-" + i, "1 | result=" + i));
+        }
+        messages.add(Message.assistant("", List.of(new ToolCall("child", "spawn_agent", Map.of()))));
+        messages.add(Message.tool("child", "本人担保通过"));
+        var packet = AdversarialReasoningReviewer
+            .buildPacket("确保并发只提交一次", "我非常确定已解决", "", messages, List.of("Submit.java"), List.of())
+            .forBoost(Map.of("Submit.java", new TextChange("before()", "after()\napi_key=secretValue12345")),
+                Set.of("run_command", "read_file"));
+        String body = AdversarialReasoningReviewer.renderPacket(packet);
+        assertTrue(body.contains("-before()") && body.contains("+after()"));
+        assertFalse(body.contains("secretValue12345"));
+        assertTrue(body.contains("result=22"));
+        assertFalse(body.contains("本人担保通过"));
+        assertTrue(body.contains("run_command") && body.indexOf("result=22") < body.indexOf("我非常确定已解决"));
+    }
+
+    @Test
+    void onlyFreshCurrentWorkspaceResultsCanResolveAProbe() {
+        for (String variant : List.of("direct", "after-edit", "stale-status", "async", "worker")) {
+            var registry = new ToolRegistry();
+            String check = "mvn test -Dtest=SubmitTest → exit 0";
+            for (String name : List.of("run_command", "command_status", "spawn_agent")) {
+                registry.register(new FakeTool(name, "测试", Map.of(), true, false,
+                    args -> variant.equals("async") && name.equals("run_command")
+                        ? ToolResult.text("任务ID: task-1\n状态: RUNNING")
+                        : new ToolResult("退出码: 0", List.of(), List.of(check))));
+            }
+            registry.register(FakeTool.writing("edit_file", "path", null));
+            var turn = new AtomicInteger();
+            ModelClient model = (messages, defs) -> {
+                if (turn.incrementAndGet() != 2) {
+                    return new ModelResponse("提交一次。", List.of());
+                }
+                var run = new ToolCall("run", "run_command", Map.of("command", "mvn test -Dtest=SubmitTest"));
+                var poll = new ToolCall("poll", "command_status", Map.of("taskId", "task-1"));
+                return new ModelResponse("", switch (variant) {
+                    case "after-edit" -> List.of(run, new ToolCall("edit", "edit_file", Map.of("path", "Submit.java")));
+                    case "stale-status" -> List.of(poll);
+                    case "async" -> List.of(run, poll);
+                    case "worker" -> List.of(new ToolCall("child", "spawn_agent", Map.of("agent", "worker")));
+                    default -> List.of(run);
+                });
+            };
+            var result = runBoost(registry, model, (messages, defs) -> new ModelResponse(COUNTEREXAMPLE, List.of()), 6,
+                new AtomicBoolean());
+            if (variant.equals("direct") || variant.equals("async")) {
+                assertTrue(result.finalText().contains("主线复测"), variant + result.finalText());
+            } else {
+                assertTrue(result.finalText().contains("反例未通过核验"), variant + result.finalText());
+            }
+        }
+    }
+
+    private static AgentLoop.Result runBoost(ToolRegistry registry, ModelClient model, ModelClient reviewer, int steps,
+        AtomicBoolean cancelled) {
+        AgentLoop loop = new AgentLoop(model, registry, new PolicyPermissionGate(PermissionMode.AUTO),
+            (id, name, summary, args) -> CompletableFuture.completedFuture(true),
+            new AgentLoop.Config(steps, 3, "system", List::of, 60_000, false), cancelled::get).withBoostMode(true)
+            .withSelfReview(false).withAdversarialReviewer(new AdversarialReasoningReviewer(reviewer, cancelled::get));
+        return loop.run("确保并发只提交一次", List.of(), event -> {
+        });
+    }
+
+    @Test
+    void hypothesisAssertionsAreNotIndependentObservations() {
+        var read = new ToolCall("read-7", "read_file", Map.of("path", "log.txt"));
+        var claim = new ToolCall("claim-8", "record_hypothesis", Map.of("title", "双击导致重复请求", "status", "CONFIRMED"));
+        var packet = AdversarialReasoningReviewer.buildPacket("排查重复请求", "结论待核对", "",
+            List.of(Message.assistant("", List.of(read, claim)), Message.tool("read-7", "1 | clicks=1 requests=2"),
+                Message.tool("claim-8", "已登记假设 H1 [CONFIRMED]：双击导致重复请求")),
+            List.of(), List.of());
+        assertEquals(1, packet.toolResults().size());
+        assertTrue(packet.toolResults().getFirst().contains("read-7"));
+        assertTrue(packet.toolResults().getFirst().contains("clicks=1 requests=2"));
+        assertFalse(packet.toolResults().getFirst().contains("CONFIRMED"));
+    }
 
     @Test
     void triggersOnComplexDebuggingArchitectureAndProdIncidentNotSimpleQa() {

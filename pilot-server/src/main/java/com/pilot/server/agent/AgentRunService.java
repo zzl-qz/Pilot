@@ -1615,7 +1615,9 @@ public class AgentRunService implements RunStarter {
             prepared.tools()
                 .register(new com.pilot.core.tool.agent.RecordHypothesisTool(
                     entry -> sink.accept(new com.pilot.core.event.HypothesisUpdated(entry.hypothesisId(), entry.title(),
-                        entry.status(), entry.falsificationCriteria(), entry.evidence(), entry.round()))));
+                        entry.status(), entry.falsificationCriteria(), entry.evidence(), entry.round(),
+                        entry.evidenceCallId(), entry.evidenceVersion(), entry.reason())),
+                    prepared.workspaceValidator()::resolve, runContext.readGuard()));
         }
         ModelClient runChildBase = modelClient instanceof com.pilot.server.model.ModelClientProvider provider
             ? provider.forRun() : modelClient;
@@ -1695,9 +1697,9 @@ public class AgentRunService implements RunStarter {
             .withScopedRules(paths -> com.pilot.server.agent.ProjectRuleLoader.scoped(resolvedWorkspace, paths,
                 com.pilot.core.prompt.PromptLibrary.standard()))
             .withIndependentCodeReviewer(review.active() || !properties.independentReviewEnabledValue() ? null
-                : new IndependentCodeReviewer(measuredMain, resolvedWorkspace, handle.cancelled::get))
+                : new IndependentCodeReviewer(executionClient, resolvedWorkspace, handle.cancelled::get))
             .withAdversarialReviewer(review.active() || !properties.adversarialReviewEnabledValue() ? null
-                : new com.pilot.core.quality.AdversarialReasoningReviewer(measuredMain, handle.cancelled::get))
+                : new com.pilot.core.quality.AdversarialReasoningReviewer(executionClient, handle.cancelled::get))
             // 编辑后自动格式化/lint 之类交给 .pilot/settings.json，不再占用模型注意力
             .withHooks(com.pilot.core.hook.Hooks.load(toolFactory.resolve(workspace)))
             .withHookExecution(toolFactory.executionSelection()).withHookTrustStore(resolveHookTrustStore())
@@ -1883,56 +1885,14 @@ public class AgentRunService implements RunStarter {
         if (execution.goalPolicy() != null) {
             execution.goalPolicy().withAllowEditNudge(guard::allowsInvestigationEditNudge);
         }
-        com.pilot.core.loop.IndependentVerificationGate verifyGate = com.pilot.core.loop.IndependentVerificationGate
-            .create(resolvedWorkspace, sessionId, goal, workflowSettings.maxVerifyRetries(),
-                workflowSettings.sameFailureLimit(), null)
-            .withSandboxEnabled(preparation.sandboxEnabledSupplier(sessionId))
-            .withCommandAuthorizer(command -> authorizeVerificationCommand(command, prepared, runContext,
-                sessionApprovals, execution.sink()));
+        com.pilot.core.loop.IndependentVerificationGate verifyGate =
+            com.pilot.core.loop.IndependentVerificationGate.create(resolvedWorkspace, sessionId, goal,
+                workflowSettings.maxVerifyRetries(), workflowSettings.sameFailureLimit(), null);
+        var policy = extensions.verificationPolicies();
+        if (policy != null) {
+            verifyGate.withProjectPolicy((files, checks) -> policy.deliveryGap(resolvedWorkspace, files, checks));
+        }
         loop.withWorkflowGuard(guard).withIndependentVerificationGate(verifyGate);
-    }
-
-    private static String authorizeVerificationCommand(String command, AgentRunPreparation.PreparedRun prepared,
-        PreparedRunContext runContext, ApprovalBroker sessionApprovals, Consumer<SessionEvent> sink) {
-        if (command == null || command.isBlank()) {
-            return "独立验证命令为空";
-        }
-        com.pilot.core.tool.Tool runTool =
-            prepared.tools().find(com.pilot.core.message.ToolNames.RUN_COMMAND).orElse(null);
-        PermissionGate gate = runContext.sessionGate();
-        if (gate == null || runTool == null) {
-            return null;
-        }
-        Map<String, Object> cmdArgs = Map.of("command", command);
-        com.pilot.core.message.ToolCall syntheticCall = new com.pilot.core.message.ToolCall(
-            "verify_" + UUID.randomUUID(), com.pilot.core.message.ToolNames.RUN_COMMAND, cmdArgs);
-        com.pilot.core.permission.PermissionResult check = gate.check(syntheticCall, runTool);
-        if (check.decision() == com.pilot.core.permission.PermissionDecision.DENY) {
-            return "独立验证命令被权限策略拒绝：" + check.reason();
-        }
-        boolean needsAsk =
-            check.decision() == com.pilot.core.permission.PermissionDecision.ASK || runTool.confirm(cmdArgs);
-        if (!needsAsk) {
-            return null;
-        }
-        if (sessionApprovals == null) {
-            return "独立验证命令需要用户审批，但当前上下文不支持交互审批";
-        }
-        String summary = "独立验证自动测试命令：" + command;
-        java.util.concurrent.CompletableFuture<Boolean> decision = sessionApprovals.register(syntheticCall.callId(),
-            com.pilot.core.message.ToolNames.RUN_COMMAND, summary, cmdArgs);
-        sink.accept(new ApprovalRequired(syntheticCall.callId(), com.pilot.core.message.ToolNames.RUN_COMMAND, summary,
-            cmdArgs, null, check.tier().name(), check.tier().reversibilityNote()));
-        boolean approved;
-        try {
-            approved = decision.join();
-        } catch (java.util.concurrent.CompletionException ignored) {
-            approved = false;
-        }
-        sink.accept(new ApprovalResolved(syntheticCall.callId(),
-            approved ? com.pilot.core.event.ApprovalDecision.APPROVED : com.pilot.core.event.ApprovalDecision.DENIED,
-            null));
-        return approved ? null : "用户拒绝执行独立验证命令：" + command;
     }
 
     private com.pilot.core.flow.WorkflowGuard.PlanApprovalHandler buildPlanApprovalHandler(String sessionId,
@@ -1979,6 +1939,12 @@ public class AgentRunService implements RunStarter {
                 com.pilot.core.flow.WorkflowGuard.RequestCategory.COMPLEX_CODING, resolvedWorkspace, sessionId, goal,
                 approvalHandler, planPublisher);
         }
+        if (preparation.effectivePermissionMode(sessionId) == PermissionMode.READ_ONLY
+            && !(runContext.unattended() && runContext.executionTask().automation().fullAccess())) {
+            return com.pilot.core.flow.WorkflowGuard.startAt(com.pilot.core.flow.WorkflowGuard.Phase.READ_ONLY_ANSWER,
+                com.pilot.core.flow.WorkflowGuard.RequestCategory.RESEARCH, resolvedWorkspace, sessionId, goal,
+                approvalHandler, planPublisher);
+        }
         if (handle.continuation) {
             return com.pilot.core.flow.WorkflowGuard.restoreForContinuation(resolvedWorkspace, sessionId, goal,
                 approvalHandler, planPublisher);
@@ -1988,8 +1954,14 @@ public class AgentRunService implements RunStarter {
                 com.pilot.core.flow.WorkflowGuard.RequestCategory.COMPLEX_CODING, resolvedWorkspace, sessionId, goal,
                 approvalHandler, planPublisher);
         }
-        return com.pilot.core.flow.WorkflowGuard.enforce(resolvedWorkspace, sessionId, goal, approvalHandler,
+        var guard = com.pilot.core.flow.WorkflowGuard.enforce(resolvedWorkspace, sessionId, goal, approvalHandler,
             planPublisher);
+        var task = runContext.executionTask();
+        if (task != null && task.constraints().isEmpty() && task.corrections().isEmpty() && task.acceptance().isEmpty()
+            && !prepared.browserMode() && !prepared.teamworkMode() && !prepared.swarmMode()) {
+            guard.withSingleFileEdits(() -> preparation.effectivePermissionMode(sessionId) == PermissionMode.AUTO);
+        }
+        return guard;
     }
 
     private boolean enqueueObservation(String targetSessionId, String notice) {
@@ -2065,9 +2037,11 @@ public class AgentRunService implements RunStarter {
                 try {
                     taskChildUsage.afterRequest(activeMillis, usage);
                 } finally {
-                    RunUsageUpdated merged = runUsage.child(usage);
-                    metrics.count("event." + merged.type().wireName());
-                    publish(sessionId, runId, merged);
+                    synchronized (runUsage) {
+                        RunUsageUpdated merged = runUsage.child(usage);
+                        metrics.count("event." + merged.type().wireName());
+                        publish(sessionId, runId, merged);
+                    }
                 }
             }
         };
@@ -2105,7 +2079,14 @@ public class AgentRunService implements RunStarter {
             } else if (event instanceof ToolCompleted completed) {
                 handle.pendingQuestions.remove(completed.callId());
             }
-            SessionEvent delivered = event instanceof RunUsageUpdated usage ? runUsage.main(usage) : event;
+            if (event instanceof RunUsageUpdated usage) {
+                // 与子代理及逐请求报告共用发布顺序，防止较小的累计值迟到后覆盖最终费用。
+                synchronized (runUsage) {
+                    deliverRunEvent(sessionId, runId, runUsage.main(usage));
+                }
+                return;
+            }
+            SessionEvent delivered = event;
             if (event instanceof RunCancelled) {
                 var stoppedTask = taskControls.load(sessionId);
                 boolean budgetLimited = handle.budgetExceededReason != null;
@@ -2139,19 +2120,23 @@ public class AgentRunService implements RunStarter {
             } else if (event instanceof RunCompleted completed) {
                 delivered = completedEvent(sessionId, planSink, completed);
             }
-            metrics.count("event." + delivered.type().wireName());
-            if (delivered instanceof RunCompleted || delivered instanceof RunFailed || delivered instanceof RunCancelled
-                || delivered instanceof RunEnded) {
-                // 收到终止事件的客户端会立即请求本轮补丁，先保存完成态。
-                finishSnapshots(runId);
-            }
-            // 事件落库同时推进可恢复检查点，重启后能说清「停在哪、下一步做什么」
-            if (runStates != null) {
-                runStates.onEvent(sessionId, runId, delivered);
-            }
-            publish(sessionId, runId, delivered);
-            extensions.notifyInteractionHub(sessionId, runId, delivered);
+            deliverRunEvent(sessionId, runId, delivered);
         };
+    }
+
+    private void deliverRunEvent(String sessionId, String runId, SessionEvent delivered) {
+        metrics.count("event." + delivered.type().wireName());
+        if (delivered instanceof RunCompleted || delivered instanceof RunFailed || delivered instanceof RunCancelled
+            || delivered instanceof RunEnded) {
+            // 收到终止事件的客户端会立即请求本轮补丁，先保存完成态。
+            finishSnapshots(runId);
+        }
+        // 事件落库同时推进可恢复检查点，重启后能说清「停在哪、下一步做什么」
+        if (runStates != null) {
+            runStates.onEvent(sessionId, runId, delivered);
+        }
+        publish(sessionId, runId, delivered);
+        extensions.notifyInteractionHub(sessionId, runId, delivered);
     }
 
     private void releaseWaiters(RunHandle handle, String browserCancelReason) {

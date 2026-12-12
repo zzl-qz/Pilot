@@ -116,12 +116,18 @@ const fixtures = {
     import { VerificationStrip } from '/src/components/VerificationStrip.jsx';
     import '/src/styles.css';
     const report = ${JSON.stringify(STRIP_REPORT)};
+    window.verificationRequests = [];
     useStore.setState({ init: async () => {}, sessionId: 's1', hasRun: true, notes: [],
-      submitInput: async () => true, validation: { report, recent: report.latest ? [report.latest] : [] },
+      submitInput: async text => { window.verificationRequests.push(text); return true; },
+      validation: { report, recent: report.latest ? [report.latest] : [] },
       // 运行中的 fixture 要带上能凑出「正在执行 · …」的条件，否则下面的断言分不清是删掉了还是本来就不画。
       runStartedAt: Date.now() - 60000,
       thread: { rows: [{ type: 'turn', tools: [{ status: 'run', name: 'run_command', args: { command: 'node scripts/check.mjs' } }] }] } });
     window.setRunning = (running) => useStore.setState({ running });
+    window.setChecks = checks => useStore.setState({
+      thread: { rows: [{ type: 'result', tone: 'ok', checks }] },
+      validation: { report: { code: 'no_changes', current: false, latest: null } }
+    });
     createRoot(document.getElementById('root')).render(React.createElement(VerificationStrip));`),
   '/__task': page('task', `
     import { TaskContract } from '/src/components/Modals.jsx';
@@ -229,7 +235,7 @@ await check('想法库独立于侧边对话，跨项目保存文字与附件', a
   const { view, pageErrors, context } = await open('ideas', '/__ideas');
   const dialog = view.getByRole('dialog', { name: '想法库' });
   const trigger = view.locator('#nav-ideas');
-  await view.getByRole('tab', { name: '侧边对话' }).waitFor();
+  await view.getByRole('button', { name: '侧边对话', exact: true }).waitFor();
   assert.equal(await view.locator('#panel-side-chat #idea-library').count(), 0);
   await view.getByRole('button', { name: '更多功能', exact: true }).click();
   await trigger.click();
@@ -261,6 +267,7 @@ await check('想法库独立于侧边对话，跨项目保存文字与附件', a
   await preview.waitFor({ state: 'detached' });
   assert.equal(await dialog.getByLabel('想法文字').isVisible(), true, '关闭大图后想法库仍在');
   await view.reload();
+  await view.getByRole('button', { name: '更多功能', exact: true }).click();
   await trigger.click();
   await dialog.getByText('之后再做的想法').waitFor();
   await dialog.getByRole('img', { name: '截图.png' }).waitFor();
@@ -279,7 +286,7 @@ await check('想法库独立于侧边对话，跨项目保存文字与附件', a
 // 4. 任务卡：过期的检查证据要与「未验证」分开，并提供重新验证
 await check('任务卡把过期证据单独标出并可重新验证', async () => {
   const { view, pageErrors, context } = await open('task', '/__task');
-  await view.getByText('任务目标').waitFor();
+  await view.getByText('目标推进', { exact: true }).waitFor();
   await view.locator('#task-contract-summary').click();
   const block = view.locator('.task-verification');
   await block.waitFor();
@@ -288,7 +295,7 @@ await check('任务卡把过期证据单独标出并可重新验证', async () =
   assert.match(await block.innerText(), /验证依据已变化/);
   assert.equal(await block.getByRole('button', { name: '重新验证' }).count(), 1);
   // 验收条件仍在，勾选状态没被界面擅自改动
-  assert.equal(await view.getByText('之前跑过').count(), 1, '用户写的证据要保留可见');
+  assert.match(await view.locator('#task-acceptance').inputValue(), /之前跑过/, '用户写的证据要保留可见');
   await view.screenshot({ path: join(output, 'task.png'), fullPage: true });
   assert.deepEqual(pageErrors, []);
   await context.close();
@@ -313,6 +320,18 @@ await check('主界面结论条显示过期状态并可展开依据', async () =
   await strip.getByRole('button', { name: '看依据' }).click();
   await strip.getByText(/node --test/).waitFor();
   await view.screenshot({ path: join(output, 'strip.png'), fullPage: true });
+  await view.evaluate(() => window.setChecks(['node --test → NO_TESTS（未执行有效用例，进程退出码 0）']));
+  await strip.getByText(/未执行有效用例/).first().waitFor();
+  assert.deepEqual(await view.evaluate(() => window.verificationRequests), []);
+  await strip.getByRole('button', { name: '重新验证' }).click();
+  await view.evaluate(() => window.setChecks(['npm test → TEST_REPORT_FAILED（测试报告未通过，进程退出码 0）',
+    'git push origin demo → exit 1']));
+  await strip.getByRole('button', { name: '重跑失败的检查' }).click();
+  const requests = await view.evaluate(() => window.verificationRequests);
+  assert.equal(requests.length, 2);
+  assert.match(requests[0], /重新运行验证/);
+  assert.match(requests[1], /npm test/);
+  assert.doesNotMatch(requests[1], /git push|TEST_REPORT_FAILED/);
   // 这一轮跑起来时整条收起：当前动作与耗时由顶栏的运行状态负责，不再重复占一行。
   await view.evaluate(() => window.setRunning(true));
   await strip.waitFor({ state: 'detached' });

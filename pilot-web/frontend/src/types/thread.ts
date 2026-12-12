@@ -134,14 +134,7 @@ interface PipelineLiveState {
   steps: Record<number, PipelineLiveStep>;
   updatedAt: number;
 }
-export interface HypothesisEntry {
-  hypothesisId: string;
-  title: string;
-  status: string;
-  falsificationCriteria: string;
-  evidence: string;
-  round: number;
-}
+export interface HypothesisEntry extends S.HypothesisUpdated { sequence?: number }
 interface ModelPhaseState {
   fromPhase: string;
   toPhase: string;

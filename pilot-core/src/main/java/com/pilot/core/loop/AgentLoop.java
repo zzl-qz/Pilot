@@ -11,6 +11,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -70,6 +71,7 @@ import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.ToolResults;
 import com.pilot.core.tool.ToolSupport;
 import com.pilot.core.tool.agent.ReadToolOutputTool;
+import com.pilot.core.tool.agent.RecordHypothesisTool;
 import com.pilot.core.tool.code.LocalCodeChecker;
 import com.pilot.core.tool.runtime.ToolCallJournal;
 import com.pilot.core.trace.TraceRecorder;
@@ -203,6 +205,7 @@ public final class AgentLoop {
     private boolean readOnlySession;
     private boolean selfReviewEnabled = true;
     private boolean boostMode;
+    private RecordHypothesisTool hypotheses;
     private final List<String> touchedPaths = new ArrayList<>();
     private int emptyBrowserSnapshots;
     private int idleDedupRounds;
@@ -215,6 +218,9 @@ public final class AgentLoop {
     private final RunLedger runLedger = new RunLedger();
     private int lastCompletedPlanSteps;
     private int adversarialChallengeRounds;
+    private Counterexample counterexample;
+    private String adversarialNote = "";
+    private Map<String, TextChange> adversarialChanges = Map.of();
     private boolean researchConvergenceNudged;
     private boolean editedCodeDirectly;
     private String activeGoal = "";
@@ -632,6 +638,9 @@ public final class AgentLoop {
 
     public AgentLoop withBoostMode(boolean boostMode) {
         this.boostMode = boostMode;
+        hypotheses =
+            boostMode && tools.find(ToolNames.RECORD_HYPOTHESIS).orElse(null) instanceof RecordHypothesisTool tool
+                ? tool : null;
         return this;
     }
 
@@ -695,6 +704,8 @@ public final class AgentLoop {
         this.activeContext = context;
         stopHookBlocks = 0;
         adversarialChallengeRounds = 0;
+        counterexample = null;
+        adversarialNote = "";
         researchConvergenceNudged = false;
         editedCodeDirectly = false;
 
@@ -1015,7 +1026,7 @@ public final class AgentLoop {
         if (wfOutcome.handled()) {
             return wfOutcome.result();
         }
-        VerifyGateOutcome verifyOutcome = handleIndependentVerification(content, reasoning, planSummary, context);
+        VerifyGateOutcome verifyOutcome = handleIndependentVerification(reasoning, planSummary, context);
         if (verifyOutcome.handled()) {
             return verifyOutcome.result();
         }
@@ -1032,6 +1043,9 @@ public final class AgentLoop {
         }
         // 仅在全部门禁通过、确认终态交付时附加独立验证摘要，避免写入被打回的中间草稿
         String finalContent = appendVerifyReport(content, verifyOutcome);
+        if (!adversarialNote.isBlank()) {
+            finalContent += "\n\n> " + adversarialNote;
+        }
         if (!finalContent.equals(content)) {
             messages.set(messages.size() - 1, Message.assistant(finalContent, List.of(), reasoning));
         }
@@ -1060,10 +1074,14 @@ public final class AgentLoop {
         IndependentCodeReviewer turnReviewer = independentCodeReviewer == null ? null
             : independentCodeReviewer.withEvidence(() -> IndependentCodeReviewer.ReviewEvidence
                 .from(contextFitter.runMessagesSlice(messages), context.changedFiles(), context.checks()));
+        Map<String, TextChange> changes = qualityChanges(context.changedFiles());
+        if (boostMode && adversarialReviewer != null) {
+            adversarialChanges = changes;
+        }
         CompletionGate.Nudge nudge = completionGate.evaluate(context.changedFiles(), context.checks(),
             planSummary.plan(), planSummary.openSteps(),
-            executionPolicy != null && executionPolicy.independentCompletionReview(context.changedFiles()),
-            qualityChanges(context.changedFiles()), qualityWorkspace, turnReviewer, content);
+            executionPolicy != null && executionPolicy.independentCompletionReview(context.changedFiles()), changes,
+            qualityWorkspace, turnReviewer, content);
         if (nudge != null && !nudge.halt() && shouldSkipNudgeUnderPressure(context)) {
             nudge = completionGate.evaluateUnderPressure(context.changedFiles(), context.checks(), qualityWorkspace,
                 independentCodeReviewer);
@@ -1098,31 +1116,139 @@ public final class AgentLoop {
     }
 
     private PostGateDecision runAdversarialGate(String content, String reasoning, int step, LoopContext context) {
-        List<Message> runSlice = contextFitter.runMessagesSlice(context.messages());
-        int runToolCalls = (int)runSlice.stream().filter(msg -> "tool".equals(msg.role())).count();
         int maxAdversarialRounds = boostMode ? 2 : 1;
-        if (adversarialReviewer == null || adversarialChallengeRounds >= maxAdversarialRounds
-            || step >= config.maxSteps()
-            || (!boostMode && !AdversarialReasoningReviewer.shouldReview(activeGoal, runToolCalls, content))) {
+        if (adversarialReviewer == null) {
             return PostGateDecision.PASS;
         }
-        AdversarialReasoningReviewer.ReviewOutcome challengeOutcome =
-            runAsyncAdversarialReview(content, reasoning, runSlice, context);
-        if (cancellation.cancelled()) {
-            return PostGateDecision.stop(stopForCancellation(context.messages(), context.events()));
+        String guidance = "";
+        String reason = "";
+        if (counterexample == null) {
+            if (adversarialChallengeRounds >= maxAdversarialRounds || step >= config.maxSteps()) {
+                if (boostMode && step >= config.maxSteps() && adversarialChallengeRounds == 0) {
+                    adversarialNote = "对抗复核未完成，本轮步骤预算已用尽。";
+                }
+                return PostGateDecision.PASS;
+            }
+            List<Message> runSlice = contextFitter.runMessagesSlice(context.messages());
+            int runToolCalls = (int)runSlice.stream().filter(msg -> "tool".equals(msg.role())).count();
+            if (!boostMode && !AdversarialReasoningReviewer.shouldReview(activeGoal, runToolCalls, content)) {
+                return PostGateDecision.PASS;
+            }
+            var review = runAsyncAdversarialReview(content, reasoning, runSlice, context);
+            if (cancellation.cancelled()) {
+                return PostGateDecision.stop(stopForCancellation(context.messages(), context.events()));
+            }
+            adversarialNote = "";
+            if (review.verdict() != AdversarialReasoningReviewer.Verdict.CHALLENGE_REQUIRED) {
+                if (boostMode && review.verdict() != AdversarialReasoningReviewer.Verdict.PASSED) {
+                    adversarialNote = review.verdict() == AdversarialReasoningReviewer.Verdict.SKIPPED
+                        ? "对抗复核未完成，等待超时或已中断。" : "对抗复核未完成，未获得有效审查结果。";
+                }
+                return PostGateDecision.PASS;
+            }
+            if (boostMode && review.experiment() != null) {
+                int latestInput = Message.lastRealUserTurnIndex(runSlice);
+                String requirement = latestInput < 0 ? activeGoal : runSlice.get(latestInput).content();
+                if (!review.experiment().appliesTo(requirement, context.changedFiles(), context.checks())) {
+                    return PostGateDecision.PASS;
+                }
+                counterexample = new Counterexample(review.experiment());
+            } else {
+                guidance = review.formattedGuidance();
+                reason = "对抗性审查提出 " + review.challenges().size() + " 条逻辑质疑，要求回应或修正";
+            }
         }
-        if (challengeOutcome.verdict() != AdversarialReasoningReviewer.Verdict.CHALLENGE_REQUIRED
-            || challengeOutcome.formattedGuidance().isBlank()) {
-            return PostGateDecision.PASS;
+        if (counterexample != null) {
+            String test = counterexample.request.testCommand();
+            if (!counterexample.check.isEmpty()
+                && completionGate.currentPassingTests().contains(counterexample.check)) {
+                adversarialNote = counterexample.source + "　" + counterexample.check;
+                return PostGateDecision.PASS;
+            }
+            Set<String> available = tools.names();
+            boolean canTest = available.contains(ToolNames.SPAWN_AGENT) || available.contains(ToolNames.RUN_COMMAND);
+            if (!canTest || step + 2 > config.maxSteps() || adversarialChallengeRounds >= maxAdversarialRounds) {
+                String gap = !canTest ? "缺少可用验证工具" : "本轮复核预算已用尽";
+                String result = counterexample.check.isEmpty() ? "缺少当前版本的定向测试记录 " + test
+                    : counterexample.source + "　" + counterexample.check;
+                adversarialNote = "反例未通过核验。" + gap + "，" + result + "。";
+                return PostGateDecision.PASS;
+            }
+            reason = "复核反例，核对当前版本的定向测试记录";
+            guidance = counterexample.request.guidance(available);
+            if (adversarialChallengeRounds > 0) {
+                guidance += counterexample.check.isEmpty() ? "\n尚无匹配的工具检查记录，文字说明不能替代实测。"
+                    : "\n上次实测记录　" + counterexample.source + "　" + counterexample.check;
+            }
         }
         adversarialChallengeRounds++;
         reopenForFix("对抗性审查提出逻辑质疑，交回规划模型重新核验");
         rejectDraftForContinuation(context.events());
-        context.runtimeGuidance().add(challengeOutcome.formattedGuidance());
-        context.events()
-            .accept(new RunContinued(1, 1, "对抗性审查提出 " + challengeOutcome.challenges().size() + " 条逻辑质疑，要求回应或修正"));
+        context.runtimeGuidance().add(guidance);
+        context.events().accept(new RunContinued(adversarialChallengeRounds, maxAdversarialRounds, reason));
         safeCheckpoint(context.checkpoint(), context.messages());
         return PostGateDecision.CONTINUE;
+    }
+
+    /** 一次只追踪一个具体反例。工具结果正文可能只是模型回复，只核对请求之后产生的结构化检查。 */
+    private static final class Counterexample {
+        private final AdversarialReasoningReviewer.Experiment request;
+        private final Set<String> pendingTasks = new LinkedHashSet<>();
+        private String source = "";
+        private String check = "";
+
+        private Counterexample(AdversarialReasoningReviewer.Experiment request) {
+            this.request = request;
+        }
+
+        private void observe(ToolCall call, ToolExecutor.Outcome outcome) {
+            if (!outcome.changedPaths().isEmpty() || ToolResults.isChangeTrackingIncomplete(outcome.result())) {
+                check = "";
+                source = "";
+                pendingTasks.clear();
+                return;
+            }
+            if (ToolNames.RUN_COMMAND.equals(call.name()) && outcome.status() == ToolExecutor.OutcomeStatus.RUNNING) {
+                String task = ToolResults.commandTaskId(outcome.result());
+                if (!task.isEmpty()) {
+                    pendingTasks.add(task);
+                }
+                return;
+            }
+            if (call.callId() == null || call.callId().isBlank() || outcome.checks().isEmpty()
+                || ToolResults.isNestedSandboxFailure(outcome.result())) {
+                return;
+            }
+            String origin = sourceOf(call);
+            if (origin.isEmpty()) {
+                return;
+            }
+            for (String line : outcome.checks()) {
+                if (VerificationCheck.commandKey(line).equals(VerificationCheck.commandKey(request.testCommand()))) {
+                    check = outcome.usableEvidence() || VerificationCheck.isFailing(line) ? line : "";
+                    source = origin + call.callId();
+                }
+            }
+        }
+
+        private String sourceOf(ToolCall call) {
+            if (ToolNames.RUN_COMMAND.equals(call.name())) {
+                return "主线复测 ";
+            }
+            if (ToolNames.COMMAND_STATUS.equals(call.name())
+                && ToolSupport.stringArg(call.args(), "ownerSessionId") == null
+                && pendingTasks.remove(ToolSupport.stringArg(call.args(), "taskId"))) {
+                return "主线复测 ";
+            }
+            boolean verifier = ToolNames.SPAWN_AGENT.equals(call.name())
+                && "verifier".equals(ToolSupport.stringArg(call.args(), "agent"))
+                && "read".equals(ToolSupport.stringArg(call.args(), "mode"))
+                && !"all".equals(ToolSupport.stringArg(call.args(), "fork_turns"))
+                && !"worktree".equals(ToolSupport.stringArg(call.args(), "isolation"))
+                && !"true".equalsIgnoreCase(ToolSupport.stringArg(call.args(), "background"))
+                && ToolSupport.stringArg(call.args(), "resumeAgentId") == null;
+            return verifier ? "只读验证者复测 " : "";
+        }
     }
 
     private PostGateDecision runExecutionPolicyReview(LoopContext context) {
@@ -1246,25 +1372,44 @@ public final class AgentLoop {
             conversation(context.messages()), changed, checksOut, planSummary.plan()));
     }
 
-    private VerifyGateOutcome handleIndependentVerification(String content, String reasoning, PlanSummary planSummary,
+    private VerifyGateOutcome handleIndependentVerification(String reasoning, PlanSummary planSummary,
         LoopContext context) {
-        if (!independentVerificationGate.enabled() || !VerificationCheck.touchesVerifiableCode(context.changedFiles())
-            || (!editedCodeDirectly && VerificationCheck.isRoutineVcsTask(activeGoal))) {
+        if (!independentVerificationGate.enabled() || context.changedFiles().isEmpty()) {
             return VerifyGateOutcome.pass("", "");
         }
         workflowGuard.enterVerifying();
-        IndependentVerificationGate.Outcome outcome = independentVerificationGate.evaluate(context.changedFiles(),
-            context.checks(), completionGate.hasPassingTestForCurrentVersion(context.checks()));
+        List<String> currentTests = completionGate.currentPassingTests();
+        var startGuard = new ToolStartGuard(cancellation, pendingInput);
+        // 纯 Git 操作不自动启动源码测试，显式配置的路径策略仍应在交付前核对。
+        var outcome = !editedCodeDirectly && VerificationCheck.isRoutineVcsTask(activeGoal)
+            ? IndependentVerificationGate.Outcome.pass("", "", "")
+            : independentVerificationGate.evaluate(context.changedFiles(), currentTests, !currentTests.isEmpty(),
+                workflowGuard.phase() == WorkflowGuard.Phase.SCOPED_EDIT && !isGoalActive(),
+                (dir, command) -> runVerificationCommand(dir, command, context, startGuard));
+        if (cancellation.cancelled()) {
+            return VerifyGateOutcome.stop(stopForCancellation(context.messages(), context.events()));
+        }
+        if (startGuard.correction() != null && startGuard.correction().hasInput()) {
+            rejectDraftForContinuation(context.events());
+            workflowGuard.returnToImplementingForFix();
+            applySteering(context.messages(), context.events(), startGuard.correction());
+            return VerifyGateOutcome.continueLoop();
+        }
+        if (independentVerificationGate.usesCustomRunner() && !outcome.executedCheckLine().isBlank()) {
+            if (!context.checks().contains(outcome.executedCheckLine())) {
+                context.checks().add(outcome.executedCheckLine());
+            }
+            completionGate.recordOutcome(List.of(), List.of(outcome.executedCheckLine()));
+        }
+        outcome = independentVerificationGate.checkProjectPolicy(outcome, context.changedFiles(),
+            completionGate.currentChecks(), workflowGuard.phase() != WorkflowGuard.Phase.SCOPED_EDIT);
         boolean verifyFailed = outcome.status() != IndependentVerificationGate.Status.PASS;
         List<String> verifyFailureSummaries =
             verifyFailed && !outcome.reason().isBlank() ? List.of(outcome.reason()) : List.of();
         runLedger
             .appendEntry(new LedgerEntry.VerificationEntry(new ToolOutcome.VerifyOutcome("independent-verification",
                 !verifyFailed, verifyFailed ? 0 : 1, verifyFailed ? 1 : 0, verifyFailureSummaries), "", Instant.now()));
-        if (!outcome.executedCheckLine().isBlank() && !context.checks().contains(outcome.executedCheckLine())) {
-            context.checks().add(outcome.executedCheckLine());
-            completionGate.recordOutcome(List.of(), List.of(outcome.executedCheckLine()), false);
-        } else if (!verifyFailed && independentVerificationGate.lastPassNoSuite()) {
+        if (!verifyFailed && independentVerificationGate.lastPassNoSuite()) {
             completionGate.markAssessedWithoutTestSuite();
         }
         if (outcome.status() == IndependentVerificationGate.Status.RETRY_FIX) {
@@ -1284,7 +1429,7 @@ public final class AgentLoop {
             workflowGuard.markVerificationFailed();
             List<String> changed = List.copyOf(context.changedFiles());
             List<String> checksOut = List.copyOf(context.checks());
-            String failedText = (content.isBlank() ? "" : content + "\n\n") + outcome.reportSummary();
+            String failedText = outcome.reportSummary().isBlank() ? outcome.reason() : outcome.reportSummary();
             context.messages().set(context.messages().size() - 1, Message.assistant(failedText, List.of(), reasoning));
             emitFinalTextBlock(failedText, reasoning, context.events());
             context.events()
@@ -1294,6 +1439,49 @@ public final class AgentLoop {
                 conversation(context.messages()), changed, checksOut, planSummary.plan()));
         }
         return VerifyGateOutcome.pass(outcome.reportSummary(), outcome.verificationPath());
+    }
+
+    /** 自动验证与手动命令使用同一权限、沙箱、钩子和变更追踪。后台释放后只查询原任务。 */
+    private IndependentVerificationGate.CommandExecution runVerificationCommand(Path directory, String command,
+        LoopContext context, ToolStartGuard guard) {
+        String workdir = directory.toString();
+        if (qualityWorkspace != null && directory.startsWith(qualityWorkspace.toAbsolutePath().normalize())) {
+            workdir = qualityWorkspace.toAbsolutePath().normalize().relativize(directory).toString();
+        }
+        Map<String, Object> args = new LinkedHashMap<>();
+        args.put("command", command);
+        if (!workdir.isBlank()) {
+            args.put("workdir", workdir);
+        }
+        args.put("timeoutSeconds", 180);
+        ToolCall call = new ToolCall("verify_" + UUID.randomUUID(), ToolNames.RUN_COMMAND, args);
+        List<Message> messages = context.messages();
+        Message draft = messages.removeLast();
+        try {
+            for (int waits = 0;; waits++) {
+                if (executionPolicy != null && !executionPolicy.permits(call)) {
+                    return new IndependentVerificationGate.CommandExecution(-1, executionPolicy.denialReason(call), "");
+                }
+                if (executionPolicy != null) {
+                    executionPolicy.beforeTool(call);
+                }
+                messages.add(Message.assistant("核对本次修改的测试结果。", List.of(call)));
+                ToolExecutor.Outcome result = toolExecutor.execute(call, context.events(), guard, true);
+                recordToolOutcome(call, result, context.changedFiles(), context.checks(), messages);
+                if (result.status() != ToolExecutor.OutcomeStatus.RUNNING || cancellation.cancelled()
+                    || guard.correction() != null || waits >= 7) {
+                    return IndependentVerificationGate.CommandExecution.fromTool(result);
+                }
+                String id = ToolResults.commandTaskId(result.result());
+                if (id.isEmpty()) {
+                    return IndependentVerificationGate.CommandExecution.fromTool(result);
+                }
+                call = new ToolCall("verify_" + UUID.randomUUID(), ToolNames.COMMAND_STATUS,
+                    Map.of("taskId", id, "waitSeconds", 30));
+            }
+        } finally {
+            messages.add(draft);
+        }
     }
 
     private void nudgeResearchConvergenceIfDue(LoopContext context) {
@@ -1348,8 +1536,12 @@ public final class AgentLoop {
 
     private AdversarialReasoningReviewer.ReviewOutcome runAsyncAdversarialReview(String content, String reasoning,
         List<Message> runSlice, LoopContext context) {
-        AdversarialReasoningReviewer.EvidencePacket packet = AdversarialReasoningReviewer.buildPacket(activeGoal,
-            content, reasoning, runSlice, context.changedFiles(), context.checks());
+        AdversarialReasoningReviewer.EvidencePacket packet =
+            AdversarialReasoningReviewer.buildPacket(activeGoal, content, reasoning, runSlice, context.changedFiles(),
+                context.checks(), hypotheses == null ? "" : hypotheses.reviewNotes());
+        if (boostMode) {
+            packet = packet.forBoost(adversarialChanges, tools.names());
+        }
         AtomicBoolean timedOut = new AtomicBoolean(false);
         CompletableFuture<AdversarialReasoningReviewer.ReviewOutcome> future =
             adversarialReviewer.reviewAsync(packet, timedOut::get);
@@ -1541,6 +1733,7 @@ public final class AgentLoop {
 
     private void recordToolOutcome(ToolCall call, ToolExecutor.Outcome outcome, Set<String> changedFiles,
         List<String> checks, List<Message> messages) {
+        outcome = completionGate.scopeCommandResult(call, outcome);
         if (!ToolResults.isSkipped(outcome.result())) {
             completionGate.recordTarget(call);
             completionGate.countToolCall();
@@ -1598,6 +1791,23 @@ public final class AgentLoop {
         }
         recordLedgerToolFact(call, outcome);
         messages.add(Message.tool(call.callId(), outcome.result()));
+        if (counterexample != null) {
+            counterexample.observe(call, outcome);
+        }
+        if (hypotheses != null) {
+            if (!outcome.changedPaths().isEmpty() || ToolResults.isChangeTrackingIncomplete(outcome.result())) {
+                hypotheses.invalidateObservations(null);
+            } else {
+                // 失败实验的真实输出可以推翻假设。拒绝、取消、超时和启动错误不提供执行证据。
+                boolean running = outcome.status() == ToolExecutor.OutcomeStatus.RUNNING;
+                boolean exited = ToolNames.RUN_COMMAND.equals(call.name())
+                    && outcome.status() == ToolExecutor.OutcomeStatus.PERMANENT_FAILURE && outcome.check() != null
+                    && (outcome.check().contains(" → exit ") || VerificationCheck.isFailing(outcome.check()));
+                if (outcome.usableEvidence() || running || exited) {
+                    hypotheses.observe(call, outcome.result(), running);
+                }
+            }
+        }
         stopIfBrowserHasNothingToClick(outcome.result());
         if (!outcome.images().isEmpty()) {
             pendingToolImages.add(new PendingToolImages(call, outcome.images()));
@@ -1696,9 +1906,15 @@ public final class AgentLoop {
             return false;
         }
         messages.add(input);
+        workflowGuard.onSteering(input.content());
         if (executionPolicy != null) {
             executionPolicy.onSteering();
         }
+        if (hypotheses != null) {
+            hypotheses.invalidateObservations(input.content());
+        }
+        counterexample = null;
+        adversarialNote = "";
         if (steeringHintProvider != null) {
             try {
                 refreshPhaseHint(steeringHintProvider.apply(input.content()));

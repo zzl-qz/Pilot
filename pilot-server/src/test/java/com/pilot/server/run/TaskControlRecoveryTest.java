@@ -10,6 +10,7 @@ import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.context.support.GenericApplicationContext;
 
 import com.pilot.core.session.SessionService;
 import com.pilot.server.store.PilotDataDir;
@@ -38,7 +39,10 @@ class TaskControlRecoveryTest {
         String blank = sessions.createSession("没有任务记录").id();
         TaskControlService restarted = new TaskControlService(mapper, data);
         TaskControlRecovery recovery = new TaskControlRecovery(sessions, restarted);
-        recovery.run(null);
+        try (var context = new GenericApplicationContext()) {
+            context.registerBean(TaskControlRecovery.class, () -> recovery);
+            context.refresh();
+        }
         for (Map.Entry<String, String> entry : ids.entrySet()) {
             TaskControlService.TaskContract task = restarted.load(entry.getValue());
             assertEquals(entry.getKey().equals("ACTIVE") ? "INTERRUPTED" : entry.getKey(), task.status());
@@ -49,7 +53,7 @@ class TaskControlRecoveryTest {
             assertEquals("已有观察记录", task.acceptance().getFirst().evidence());
         }
         assertNull(restarted.load(blank));
-        recovery.run(null);
+        recovery.afterSingletonsInstantiated();
         assertEquals("PAUSED", restarted.load(ids.get("PAUSED")).status());
         assertEquals("INTERRUPTED", restarted.load(ids.get("ACTIVE")).status());
     }

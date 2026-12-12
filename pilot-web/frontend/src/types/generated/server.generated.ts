@@ -489,6 +489,9 @@ export interface HypothesisUpdated {
   falsificationCriteria: string;
   evidence: string;
   round: number;
+  evidenceCallId?: string;
+  evidenceVersion?: number;
+  reason?: string;
 }
 
 /** ModelPhaseChanged.java / ModelPhaseChanged */

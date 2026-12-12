@@ -8,11 +8,22 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import com.pilot.core.message.ToolCall;
+import com.pilot.core.util.SecretScrubber;
+import com.pilot.core.util.Texts;
 import com.pilot.core.workspace.PathValidator;
 
 /** 工具实现的公共小工具：参数取值与参数签名。 */
 public final class ToolSupport {
     private ToolSupport() {
+    }
+
+    /** 工具观察写入事件或复核上下文前，统一去掉敏感值。 */
+    public static String scrubEvidence(String text) {
+        return SecretScrubber.scrub(text);
+    }
+
+    public static String evidencePreview(String text, int maxChars) {
+        return Texts.oneLine(scrubEvidence(text), maxChars);
     }
 
     /** 取字符串参数，空白视为未提供。 */

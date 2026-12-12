@@ -1,5 +1,6 @@
 package com.pilot.core.loop;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -37,7 +38,8 @@ final class LoopContextFitter {
     /** 服务端已用真实窗口拒绝超长输入时，按当前实际大小的这个比例强制收缩，一次留出重试余量。 */
     private static final double OVERFLOW_SHRINK_RATIO = 0.70;
     private static final Pattern ERROR_MESSAGE_INDEX =
-        Pattern.compile("(?i)(?:messages|input|contents)\\s*(?:\\[|\\.)\\s*(\\d+)");
+        Pattern.compile("(?i)(?:messages|input|contents)\\s*(?:\\[|\\.)\\s*(\\d+)"
+            + "(?:\\]?\\s*\\.\\s*(?:content|parts)\\s*(?:\\[|\\.)\\s*(\\d+))?");
 
     record Callbacks(Supplier<Hooks> hooksSupplier, Supplier<String> beforeHookGuard,
         BiFunction<List<Message>, String, List<Message>> requestBuilder) {
@@ -380,7 +382,10 @@ final class LoopContextFitter {
                     for (int delta : new int[] {0, 1, -1, 2, -2, 3, -3}) {
                         int idx = hint + delta;
                         if (idx >= 1 && idx < messages.size() && hasImageAttachments(messages.get(idx))) {
-                            stripImagesAt(messages, idx);
+                            int part = matcher.group(2) == null ? -1 : Integer.parseInt(matcher.group(2));
+                            if (part < 0 || !stripImagePart(messages, idx, part)) {
+                                stripImagesAt(messages, idx);
+                            }
                             stripped = true;
                             break;
                         }
@@ -433,6 +438,43 @@ final class LoopContextFitter {
         return message != null && message.attachments().stream().anyMatch(Attachment::image);
     }
 
+    /** 按 ModelHttp.contentParts 的文本/图片顺序定位，避免重读图片。消息偏移时仍可能有 system 消息被单独发送。 */
+    private static boolean stripImagePart(List<Message> messages, int index, int rejectedPart) {
+        Message message = messages.get(index);
+        List<Integer> positions = message.imagePositions();
+        int part = positions.isEmpty() && !message.content().isBlank() ? 1 : 0;
+        int cursor = 0;
+        int image = 0;
+        for (int i = 0; i < message.attachments().size(); i++) {
+            Attachment attachment = message.attachments().get(i);
+            if (!attachment.image()) {
+                continue;
+            }
+            if (!positions.isEmpty()) {
+                int position = Math.min(message.content().length(), positions.get(image));
+                if (position > cursor) {
+                    part++;
+                }
+                cursor = Math.max(cursor, position);
+            }
+            if (part == rejectedPart) {
+                List<Attachment> remaining = new ArrayList<>(message.attachments());
+                remaining.remove(i);
+                List<Integer> keptPositions = new ArrayList<>(positions);
+                if (!keptPositions.isEmpty()) {
+                    keptPositions.remove(image);
+                }
+                String note = "\n[图片因模型接口无法解码已移除：" + attachment.name() + "。本轮未看到该图片，请勿推断其内容。]";
+                messages.set(index, new Message(message.role(), ContextPins.appendBodyNote(message.content(), note),
+                    message.toolCalls(), message.toolCallId(), remaining, keptPositions, message.reasoningContent()));
+                return true;
+            }
+            part++;
+            image++;
+        }
+        return false;
+    }
+
     private static void stripImagesAt(List<Message> messages, int index) {
         stripImagesAt(messages, index, "\n[图片因模型接口无法解码已移除：", false);
     }
@@ -443,7 +485,8 @@ final class LoopContextFitter {
             .map(a -> includePath ? a.name() + " (" + a.path() + ")" : a.name()).collect(Collectors.joining(", "));
         List<Attachment> remaining = message.attachments().stream().filter(att -> !att.image()).toList();
         messages.set(index,
-            new Message(message.role(), ContextPins.appendBodyNote(message.content(), notePrefix + summary + "]"),
+            new Message(message.role(),
+                ContextPins.appendBodyNote(message.content(), notePrefix + summary + "。本轮未看到上述图片，请勿推断其内容。]"),
                 message.toolCalls(), message.toolCallId(), remaining, List.of(), message.reasoningContent()));
     }
 

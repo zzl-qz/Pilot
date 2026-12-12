@@ -486,16 +486,18 @@ public final class AgentRunPreparation {
         }
     }
 
-    /** 注册入口强制分流与编码前计划审批卡点工具（核心首轮可见，不延迟隐藏）。 */
+    /** 仅新任务需要分类。只读规划可以发布方案，已批准的执行和纯只读会话不再提示重新审批。 */
     void registerWorkflowTools(ToolRegistry tools, WorkflowGuard guard, PlanSink planSink,
         Supplier<List<PlanItem>> planSupplier) {
         if (tools == null || guard == null || !guard.enabled()) {
             return;
         }
-        if (tools.find(ToolNames.CLASSIFY_REQUEST).isEmpty()) {
+        WorkflowGuard.Phase phase = guard.phase();
+        if (phase == WorkflowGuard.Phase.CLASSIFYING && tools.find(ToolNames.CLASSIFY_REQUEST).isEmpty()) {
             tools.register(new ClassifyRequestTool(guard));
         }
-        if (tools.find(ToolNames.REQUEST_PLAN_APPROVAL).isEmpty()) {
+        if ((phase == WorkflowGuard.Phase.CLASSIFYING || phase == WorkflowGuard.Phase.PLAN_ONLY
+            || phase == WorkflowGuard.Phase.PLANNING) && tools.find(ToolNames.REQUEST_PLAN_APPROVAL).isEmpty()) {
             tools.register(new RequestPlanApprovalTool(guard, planSink, planSupplier));
         }
     }
@@ -625,6 +627,7 @@ public final class AgentRunPreparation {
         BooleanSupplier writesAllowed) {
         ExecutionToolsContext {
             writesAllowed = writesAllowed == null ? () -> true : writesAllowed;
+            childUsage = childUsage == null ? SpawnAgentTool.UsageSink.none() : childUsage;
         }
 
         ExecutionToolsContext(PreparedRun prepared, GoalExecutionPolicy goalPolicy, String sessionId, String runId,
@@ -778,6 +781,9 @@ public final class AgentRunPreparation {
             if (ctx.routedChild() != null) {
                 browserTool.withChildRoute(() -> ctx.modelSettings().snapshot().effectiveBrowserModel(),
                     ctx.routedChild());
+            }
+            if (ctx.goalPolicy() != null) {
+                browserTool.withHostObservations(ctx.goalPolicy()::captureBrowserEvidence);
             }
             tools.register(browserTool);
         }
@@ -1198,8 +1204,14 @@ public final class AgentRunPreparation {
             staticParts.add(new ContextComposition.Source("system", PROMPTS.render("goal/protocol", Map.of()).strip()));
         }
         if (modes.boostMode()) {
-            staticParts.add(new ContextComposition.Source("system",
-                "当前通过 /boost 显式启用深度多假设推理与对抗验证模式：1) 针对复杂根因或架构抉择，先提出至少 2 个竞争假设并用 record_hypothesis 登记（含证伪标准）；2) 必要时用 spawn_agent 并行验证/证伪各假设；3) 每个假设在标为 CONFIRMED 或 REFUTED 时必须附带文件:行号或真实命令证据；4) 最终结论须经多轮对抗复查，不凭直觉拍板。"));
+            staticParts.add(new ContextComposition.Source("system", """
+                /boost 深度排障
+                存在多个合理解释时，用 record_hypothesis 登记竞争假设和各自的证伪条件。简单错误直接核对即可。
+                先找能区分这些解释的最小实验。尽量在改动前复现，偶发问题记录种子或时序，再用相同条件验证修复。
+                CONFIRMED 或 REFUTED 需要 evidence 引用 read_file 实际读到的文件路径:行号，或命令输出中的一行原文。
+                引用有歧义时填写 evidenceCallId，推断放在 reason。改动或纠偏后重新取证，重开或改判要提高 round 并说明理由。
+                复核时主动寻找能推翻结论的反例。最终区分现象、直接证据、推断与未排除项，无法复现时保留不确定性。
+                """.strip()));
         }
         if (modes.pipelineMode() != null && modes.pipelineMode().active()) {
             String target = modes.pipelineMode().pipelineName();
@@ -1364,7 +1376,7 @@ public final class AgentRunPreparation {
             }
         }
         tools.register(commands);
-        tools.register(new CommandStatusTool(commandTasks, sessionId, snapshots));
+        tools.register(new CommandStatusTool(commandTasks, sessionId, snapshots, toolFactory.resolve(workspace)));
         tools.register(new CommandTasksTool(commandTasks));
         tools.register(new CommandLogsTool(commandTasks, sessionId));
         tools.register(new CommandInputTool(commandTasks, sessionId));

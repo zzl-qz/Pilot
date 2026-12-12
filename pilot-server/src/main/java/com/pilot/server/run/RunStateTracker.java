@@ -276,6 +276,9 @@ public class RunStateTracker {
         Instant now = Instant.now();
         List<RecoveryEntry> entries = new ArrayList<>();
         for (RunCheckpoint checkpoint : resumable()) {
+            if (activeRuns.containsKey(checkpoint.runId())) {
+                continue;
+            }
             boolean alreadyConverged = RunCheckpoint.STATUS_INTERRUPTED.equals(checkpoint.status());
             if (alreadyConverged && checkpoint.owner() == null) {
                 continue;

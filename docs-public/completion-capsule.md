@@ -51,7 +51,8 @@ Semantics:
 - Any edit matching a path pattern requires an exit-code `0` record for the corresponding command(s) during the run.
 - `require: all` enforces every matched command; `any` requires at least one.
 - `allowOverride: false` (default) blocks completion on missing checks (`VERIFICATION_FAILED`); malformed policy files **fail closed**.
-- Policies only trust commands recorded through Pilot's `run_command` tool.
+- The coding workflow checks the current revision before delivery and reports outstanding requirements. It allows one follow-up in the implementation phase. Restricted single-file edits report the gap immediately. The final ledger check still applies.
+- Pilot uses the latest recorded result for each command. Skipping tests or selecting a subset cannot satisfy a full test run. Listing a command in the policy does not execute it. Only results from Pilot's `run_command` tool count.
 
 ## 3. Task Capsules (Session Handoff)
 

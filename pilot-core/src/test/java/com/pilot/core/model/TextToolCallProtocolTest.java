@@ -2,6 +2,7 @@ package com.pilot.core.model;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
@@ -12,10 +13,39 @@ import org.junit.jupiter.api.Test;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
 
+import tools.jackson.databind.ObjectMapper;
+
 class TextToolCallProtocolTest {
     private static final List<ToolDefinition> TOOLS =
         List.of(new ToolDefinition("read_file", "读取文件", Map.of("type", "object")),
             new ToolDefinition("list_dir", "列出目录", Map.of("type", "object")));
+
+    @Test
+    void declinesPartialBatchesDuplicateKeysAndFilteredCompletions() {
+        String valid = "<tool_call>{\"name\":\"read_file\",\"arguments\":{\"path\":\"a\"}}</tool_call>";
+        for (var reason : List.of(ModelResponse.FinishReason.ERROR, ModelResponse.FinishReason.UNKNOWN,
+            ModelResponse.FinishReason.CONTENT_FILTER, ModelResponse.FinishReason.LENGTH)) {
+            var raw = new ModelResponse(valid, List.of(), ModelUsage.unknown(), reason);
+            assertTrue(TextToolCallProtocol.parseResponse(raw, TOOLS).toolCalls().isEmpty());
+        }
+        for (String broken : List.of("<tool_call>{\"name\":\"read_file\",\"arguments\":{\"path\":",
+            "<tool_call>{\"name\":\"read_file\",\"arguments\":{\"path\":}}</tool_call>",
+            "<tool_call>{\"name\":\"read_file\",\"arguments\":{\"path\":\"a\",\"path\":\"b\"}}</tool_call>")) {
+            var raw = new ModelResponse(valid + "\n" + broken, List.of());
+            assertEquals(ModelFailureKind.MALFORMED_TOOL_CALL,
+                assertThrows(ModelClientException.class, () -> TextToolCallProtocol.parseResponse(raw, TOOLS)).kind());
+        }
+    }
+
+    @Test
+    void toolJsonRepairCannotExecuteTheFirstObjectInsideBrokenOrConcatenatedArguments() {
+        var json = new ObjectMapper();
+        for (String raw : List.of("[{\"path\":\"a\"}", "{\"path\":\"a\"}{\"path\":\"b\"}", "{\"path\":\"a\"}{\"path\":",
+            "{\"path\":\"a\",\"path\":\"b\"}")) {
+            assertEquals(ModelFailureKind.MALFORMED_TOOL_CALL,
+                assertThrows(ModelClientException.class, () -> ModelHttp.parseToolArgs(json, raw), raw).kind());
+        }
+    }
 
     @Test
     void parsesSingleAndMultipleToolCallsAndStripsTags() {

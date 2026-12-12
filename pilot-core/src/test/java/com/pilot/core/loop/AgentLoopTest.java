@@ -1005,6 +1005,35 @@ class AgentLoopTest {
         assertEquals(2, events.stream().filter(RunContinued.class::isInstance).count());
     }
 
+    @Test
+    void backgroundTestsStartedBeforeEditingCannotValidateTheEditedCode(
+        @org.junit.jupiter.api.io.TempDir Path workspace) throws Exception {
+        Files.writeString(workspace.resolve("package.json"), "{\"scripts\":{\"test\":\"node --test\"}}");
+        for (boolean editAfterLaunch : List.of(true, false)) {
+            var launch = new SequencedTool("run_command", "任务ID: cmd_old\n状态: RUNNING\n命令: npm test");
+            var status = new WritingTool("command_status", null, "npm test → exit 0");
+            var edit = new WritingTool("edit_file", "app.js", null);
+            var start = new ModelResponse("",
+                List.of(new ToolCall("start", "run_command", Map.of("command", "npm test", "background", true))));
+            var change = new ModelResponse("", List.of(new ToolCall("edit", "edit_file", Map.of("path", "app.js"))));
+            var end =
+                new ModelResponse("", List.of(new ToolCall("end", "command_status", Map.of("taskId", "cmd_old"))));
+            var client = new ScriptedModelClient(editAfterLaunch ? start : change, editAfterLaunch ? change : start,
+                end, new ModelResponse("已核对。", List.of()), new ModelResponse("完成。", List.of()));
+            var reruns = new AtomicInteger();
+            var gate = IndependentVerificationGate.create(workspace, "late", "修复计算", 3, 2, (dir, command) -> {
+                reruns.incrementAndGet();
+                return new IndependentVerificationGate.CommandExecution(0, "# pass 1");
+            });
+            var loop =
+                new AgentLoop(client, registry(launch, status, edit), new PolicyPermissionGate(PermissionMode.AUTO),
+                    config(12, 3)).withSelfReview(false).withIndependentVerificationGate(gate);
+            var result = loop.run("修复 app.js 的计算", List.of(), events::add);
+            assertNull(result.failureCode());
+            assertEquals(editAfterLaunch ? 1 : 0, reruns.get(), "复用范围应由启动和完成之间的代码改动决定");
+        }
+    }
+
     /** 只改文档不强制跑构建，但同样要自审一轮。 */
     @Test
     void docOnlyChangeSkipsVerification() {

@@ -126,7 +126,7 @@ public final class AnthropicMessagesModelClient implements ModelClient {
             cacheParametersDisabled = true;
             return true;
         }
-        if (!thinkingParametersDisabled && thinkingConfig.active() && (message.contains("thinking")
+        if (!thinkingParametersDisabled && resolveEffectiveThinking().active() && (message.contains("thinking")
             || message.contains("output_config") || message.contains("budget_tokens"))) {
             thinkingParametersDisabled = true;
             return true;
@@ -220,7 +220,8 @@ public final class AnthropicMessagesModelClient implements ModelClient {
                 String name = ModelHttp.text(block.get("name"));
                 Checks.isTrue(!id.isBlank() && !name.isBlank(),
                     () -> new ModelClientException(ModelFailureKind.PERMANENT, "模型返回的 tool_use 缺少 id 或 name"));
-                calls.add(new ToolCall(id, name, ModelHttp.toObjectMap(mapper, block.get("input"))));
+                ModelHttp.addNativeToolCall(calls,
+                    new ToolCall(id, name, ModelHttp.parseToolArgs(mapper, block.get("input"))));
             } else if (type.startsWith("web_search") || type.startsWith("web_fetch")) {
                 handleServerToolBlock(block, text, citations);
             }
@@ -776,8 +777,11 @@ public final class AnthropicMessagesModelClient implements ModelClient {
                 if (block != null) {
                     block.signature.append(ModelHttp.text(delta.get("signature")));
                 }
-            } else if ("input_json_delta".equals(deltaType) && block != null) {
-                block.inputJson.append(ModelHttp.text(delta.get("partial_json")));
+            } else if ("input_json_delta".equals(deltaType)) {
+                if (block == null) {
+                    throw new ModelClientException(ModelFailureKind.MALFORMED_TOOL_CALL, "工具参数分片缺少对应内容块");
+                }
+                ModelHttp.appendToolArguments(block.inputJson, ModelHttp.text(delta.get("partial_json")));
             } else if ("citations_delta".equals(deltaType)) {
                 collectCitations(delta.get("citation"), citations);
             }
@@ -873,7 +877,7 @@ public final class AnthropicMessagesModelClient implements ModelClient {
                 }
                 Checks.isTrue(!block.id.isBlank() && !block.name.isBlank(),
                     () -> new ModelClientException(ModelFailureKind.PERMANENT, "模型返回的 tool_use 缺少 id 或 name"));
-                calls.add(new ToolCall(block.id, block.name, parseBlockInput(block)));
+                ModelHttp.addNativeToolCall(calls, new ToolCall(block.id, block.name, parseBlockInput(block)));
             }
             return calls;
         }
@@ -881,7 +885,7 @@ public final class AnthropicMessagesModelClient implements ModelClient {
         private Map<String, Object> parseBlockInput(StreamBlock block) {
             String raw = block.inputJson.toString();
             if (raw.isBlank()) {
-                return ModelHttp.toObjectMap(mapper, block.initialInput);
+                return ModelHttp.parseToolArgs(mapper, block.initialInput);
             }
             return ModelHttp.parseToolArgs(mapper, raw);
         }

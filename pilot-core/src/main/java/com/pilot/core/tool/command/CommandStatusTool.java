@@ -1,5 +1,6 @@
 package com.pilot.core.tool.command;
 
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
@@ -29,13 +30,19 @@ public final class CommandStatusTool extends BoundTool.ReadOnly<CommandStatusToo
     private final CommandTaskManager tasks;
     private final String sessionId;
     private final CommandChangeTracker changes;
+    private final Path root;
 
     public CommandStatusTool(CommandTaskManager tasks, String sessionId) {
         this(tasks, sessionId, CommandChangeTracker.none());
     }
 
     public CommandStatusTool(CommandTaskManager tasks, String sessionId, CommandChangeTracker changes) {
+        this(tasks, sessionId, changes, null);
+    }
+
+    public CommandStatusTool(CommandTaskManager tasks, String sessionId, CommandChangeTracker changes, Path root) {
         super(Args.class);
+        this.root = root;
         this.tasks = Objects.requireNonNull(tasks);
         this.sessionId = Objects.requireNonNull(sessionId);
         this.changes = changes == null ? CommandChangeTracker.none() : changes;
@@ -98,6 +105,6 @@ public final class CommandStatusTool extends BoundTool.ReadOnly<CommandStatusToo
 
     @Override
     public String checkSummary(ToolCall call, String result) {
-        return CommandToolSupport.checkSummary(tasks, sessionId, result);
+        return CommandToolSupport.checkSummary(tasks, sessionId, result, root);
     }
 }

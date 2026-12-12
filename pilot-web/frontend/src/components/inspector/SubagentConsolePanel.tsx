@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, apiJson } from '../../api.js';
 import { useStore } from '../../store.js';
 import { errorInfo } from '../../lib/errors.js';
-import { agentStatusLabel, agentTitle, cleanAgentTask, shortAgentId, spanText, splitSubagentResult } from '../../lib/agents.js';
+import { agentStatusLabel, agentTitle, cleanAgentTask, mergeReviewedWorktree, shortAgentId, spanText, splitSubagentResult } from '../../lib/agents.js';
 import { toolLabel } from '../../lib/tool-meta.js';
 import { formatTime } from '../../thread-utils.js';
 import type * as S from '../../types/server.js';
@@ -296,19 +296,17 @@ export function SubagentConsolePanel({
     if (!sessionId || !activeAgent) return;
     void runAction('merge', '合入', async () => {
       try {
-        const merged = await api.subagentMerge(sessionId, activeAgent.agentId, { allowConflicts: false, deleteBranch: true });
-        void useStore.getState().loadChanges(); return merged?.note || '已三方合入 Worktree 改动';
+        const merged = await mergeReviewedWorktree(
+          detailMatches?.worktreePreview?.revision,
+          options => api.subagentMerge(sessionId, activeAgent.agentId, options),
+          useStore.getState().askConfirm
+        );
+        if (!merged) return null;
+        void useStore.getState().loadChanges();
+        return merged.note || '已合入主工作区，请重新验证';
       } catch (mergeError) {
-        const info = errorInfo(mergeError);
-        const msg = info.message || '';
-        if (info.status !== 409 || !msg.includes('冲突')) throw mergeError;
-        const ok = await useStore.getState().askConfirm({
-          title: '合并存在文本冲突', message: `${msg}\n\n是否写入冲突标记并保留临时分支供人工解决？`,
-          confirmText: '写入冲突标记', danger: true
-        });
-        if (!ok) return null;
-        const retried = await api.subagentMerge(sessionId, activeAgent.agentId, { allowConflicts: true, deleteBranch: false });
-        void useStore.getState().loadChanges(); return retried?.note || '已写入冲突标记';
+        if (errorInfo(mergeError).status === 409) await loadDetail(activeAgent.agentId, true);
+        throw mergeError;
       }
     });
   };
@@ -466,10 +464,13 @@ export function SubagentConsolePanel({
                           {' · '}{detailMatches?.worktreePreview?.files?.length ?? activeAgent.changedFiles?.length ?? 0} 个文件待审阅
                         </span>
                         <div className="subagent-console-btn-row">
-                          <ActionButton size="sm" variant="primary" label={busyAction === 'merge' ? '合入中…' : '合入 Worktree'} disabled={Boolean(busyAction) || isRunning(activeAgent)} onClick={handleMerge} />
+                          <ActionButton size="sm" variant="primary" label={busyAction === 'merge' ? '合入中…' : '合入 Worktree'} disabled={Boolean(busyAction) || isRunning(activeAgent) || !detailMatches?.worktreePreview?.revision} onClick={handleMerge} />
                           <ActionButton size="sm" variant="ghost" label={busyAction === 'discard' ? '丢弃中…' : '丢弃 Worktree'} disabled={Boolean(busyAction) || isRunning(activeAgent)} onClick={() => void handleDiscard()} />
                         </div>
                       </div>
+                      {detailMatches && !detailMatches.worktreePreview?.revision && !loadingDetail && (
+                        <p role="status">无法读取合入预览，请检查独立工作区并刷新详情。</p>
+                      )}
                       {detailMatches?.worktreePreview?.diff && (
                         <details className="subagent-console-diff-details">
                           <summary>查看 Worktree Diff（{detailMatches.worktreePreview.files.join('、')}）</summary>

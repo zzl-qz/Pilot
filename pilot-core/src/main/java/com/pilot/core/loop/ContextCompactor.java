@@ -336,8 +336,8 @@ public final class ContextCompactor {
         if (!pinned.omittedNote().isEmpty()) {
             summary += pinned.omittedNote();
         }
-        String replacement =
-            "[自此处起上下文交接摘要] " + CONTINUATION_NOTICE + "（用户触发，已折叠后续 " + covered + " 条消息）\n" + summary + pins;
+        String replacement = ContextPins.MANUAL_HANDOFF_PREFIX + " " + CONTINUATION_NOTICE + "（用户触发，已折叠后续 " + covered
+            + " 条消息）\n" + summary + pins;
         messages.subList(start, end).clear();
         messages.add(start, Message.user(replacement, pinned.kept()));
         return new Outcome(covered, beforeChars, totalChars(messages), summary);
@@ -426,13 +426,33 @@ public final class ContextCompactor {
                 || ToolNames.USE_SKILL.equals(toolNames.get(message.toolCallId()))) {
                 continue;
             }
-            String target = calls.getOrDefault(message.toolCallId(), "工具");
+            String target = Texts.oneLine(calls.getOrDefault(message.toolCallId(), "工具"), 240);
             String hookTail = extractHookFeedback(message.content(), 1_200);
-            messages.set(i, Message.tool(message.toolCallId(), PRUNED_PREFIX + "：" + target + "，约 " + length + " 字符]"
-                + archiveReference(message.content()) + (hookTail.isEmpty() ? "" : "\n" + hookTail)));
+            String outcome = prunedOutcome(toolNames.get(message.toolCallId()), message.content());
+            messages.set(i, Message.tool(message.toolCallId(), outcome + PRUNED_PREFIX + "：" + target + "，约 " + length
+                + " 字符]" + (hookTail.isEmpty() ? "" : "\n" + hookTail) + archiveReference(message.content())));
             pruned++;
         }
         return pruned;
+    }
+
+    /** 后续压缩仍要区分失败、跳过和实际修改。命令只保留工具头，输出和钩子里的文本不能充当状态。 */
+    private static String prunedOutcome(String toolName, String content) {
+        if (ToolNames.RUN_COMMAND.equals(toolName) || ToolNames.COMMAND_STATUS.equals(toolName)
+            || ToolNames.STOP_COMMAND.equals(toolName)) {
+            String header = ContextPins.commandHeader(content);
+            if (header.length() <= TOOL_SNIPPET_CHARS) {
+                String veto = ContextPins.testVeto(header, content);
+                if (!veto.isEmpty()) {
+                    header += ContextPins.TEST_VETO_PREFIX + veto;
+                }
+                return header + "\n输出:\n";
+            }
+        }
+        if (ToolResults.isError(content) || ToolResults.isSkipped(content)) {
+            return Texts.oneLine(content.lines().findFirst().orElse(""), 160) + "\n";
+        }
+        return "";
     }
 
     /** 保留尾部整批调用、结果和图片，而不只是最后一条结果。 */

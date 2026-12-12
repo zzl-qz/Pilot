@@ -13,7 +13,7 @@ import com.pilot.kit.schema.Param;
 import com.pilot.kit.tool.ToolMeta;
 
 /**
- * {@code request_plan_approval}：编码前强制计划审批卡点工具。
+ * {@code request_plan_approval}：提交实施计划，等待用户确认。
  *
  * <p>校验计划非空且每一步均写明验证方式（{@code verification}），落盘至工作区
  * {@code .pilot/workflows/<sessionId>/plan.md} 后暂停等待用户明确确认；确认前不解锁任何写工具。

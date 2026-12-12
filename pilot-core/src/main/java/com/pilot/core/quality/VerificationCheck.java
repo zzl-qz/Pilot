@@ -1,8 +1,11 @@
 package com.pilot.core.quality;
 
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -10,6 +13,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import com.pilot.core.util.FileNames;
 
@@ -45,9 +49,14 @@ public final class VerificationCheck {
     private static final Set<String> SCRIPT_CHECKS = Set.of("lint", "typecheck", "check", "verify");
     private static final Set<String> INSPECTION_FLAGS = Set.of("-v", "--version", "-version", "version", "-h", "--help",
         "help", "--dry-run", "--list-tests", "--listtests");
+    private static final Set<String> DISCOVERY_FLAGS = Set.of("--list", "--listtests", "--list-tests", "--collect-only",
+        "--collectonly", "--co", "--no-run", "--dry-run", "--test-dry-run", "--showconfig");
+    private static final Pattern SKIP_TESTS = Pattern.compile("-d(?:skiptests|maven\\.test\\.skip)(?:=(?!false$).*)?");
     private static final Set<String> MAVEN_SKIP_TEST_FLAGS = Set.of("-dskiptests", "-dskiptests=true",
         "-dmaven.test.skip", "-dmaven.test.skip=true", "-dmaven.test.skip.exec", "-dmaven.test.skip.exec=true");
     private static final Set<String> PYTEST_DRY_RUN_FLAGS = Set.of("--collect-only", "--co");
+    private static final Set<String> MAVEN_OUTPUT_OPTIONS =
+        Set.of("-q", "--quiet", "-DfailIfNoTests=false", "-Dsurefire.failIfNoSpecifiedTests=false");
     private static final Set<String> SHELL_WRAPPERS = Set.of("bash", "sh", "zsh");
     private static final Set<String> BUILD_WRAPPER_SCRIPTS = Set.of("mvnw", "gradlew");
     private static final Set<String> ARTIFACT_DELIVERABLE_SUFFIXES =
@@ -112,12 +121,16 @@ public final class VerificationCheck {
             return "";
         }
         String text = checkLine.strip();
-        int arrow = text.indexOf('→');
-        if (arrow < 0) {
-            arrow = text.indexOf("->");
-        }
+        int arrow = Math.max(text.lastIndexOf('→'), text.lastIndexOf(" -> "));
         String cmd = arrow >= 0 ? text.substring(0, arrow).strip() : text;
-        return cmd.replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
+        // 保留模块、配置、路径与选择器的大小写。只折叠确定不改变所选测试的 Maven 参数。
+        String[] tokens = cmd.split("\\s+");
+        if (tokens.length < 2 || !Set.of("mvn", "mvnw").contains(bare(tokens[0].toLowerCase(Locale.ROOT)))
+            || cmd.contains("&&") || cmd.contains("\"") || cmd.contains("'")) {
+            return cmd;
+        }
+        return Arrays.stream(tokens).filter(arg -> !MAVEN_OUTPUT_OPTIONS.contains(arg))
+            .collect(Collectors.joining(" "));
     }
 
     /** 按命令维度更新最新通过/失败状态，返回是否仍存在未恢复的失败命令。 */
@@ -154,7 +167,7 @@ public final class VerificationCheck {
         return changedFiles.stream().anyMatch(VerificationCheck::isVerifiableFile);
     }
 
-    private static boolean isVerifiableFile(String path) {
+    public static boolean isVerifiableFile(String path) {
         if (path == null || path.isBlank() || scratchToken(path) != null) {
             return false;
         }
@@ -549,10 +562,146 @@ public final class VerificationCheck {
         return classifyCommand(matcher.group(1));
     }
 
-    /** Returns true when the summary records a qualifying verification command that exited non-zero. */
+    /** 目录只用于标识命令执行范围，显示文本不会传给 shell。 */
+    public static String scopedCommand(Path root, Path directory, String command) {
+        if (root == null || directory == null) {
+            return command;
+        }
+        Path base = root.toAbsolutePath().normalize();
+        Path dir = directory.toAbsolutePath().normalize();
+        if (dir.equals(base)) {
+            return command;
+        }
+        String path = (dir.startsWith(base) ? base.relativize(dir) : dir).toString().replace('\\', '/');
+        if (!path.matches("[\\p{L}\\p{N}_./-]+")) {
+            path = "\"" + path.replace("\"", "\\\"") + "\"";
+        }
+        return "cd " + path + " && " + command;
+    }
+
+    /** 只有工作目录、运行器和项目选择都匹配，才复用当前代码版本的定向测试。 */
+    public static boolean coversTestScope(Path workspace, Path directory, String ecosystem, String expected,
+        Collection<String> passingTests) {
+        Path root = workspace.toAbsolutePath().normalize();
+        Set<String> remaining = new HashSet<>(selectedModules(tokenizeQuoted(expected)));
+        for (String check : passingTests) {
+            String command = commandKey(check);
+            if (scopedCommand(root, directory, expected).equals(command)) {
+                return true;
+            }
+            if ("custom".equals(ecosystem) || command.contains(" … ")) {
+                continue;
+            }
+            Path cwd = root;
+            for (String segment : splitAndChain(command).orElse(List.of())) {
+                List<String> tokens = stripEnvPrefixQuoted(tokenizeQuoted(segment.replace('\\', '/')));
+                if (tokens.isEmpty()) {
+                    break;
+                }
+                String executable = bare(tokens.getFirst().toLowerCase(Locale.ROOT));
+                try {
+                    if (executable.equals("cd")) {
+                        if (tokens.size() != 2) {
+                            break;
+                        }
+                        cwd = cwd.resolve(tokens.get(1)).normalize();
+                        continue;
+                    }
+                    if (classifyCommand(segment) != Kind.TEST) {
+                        continue;
+                    }
+                    if (SHELL_WRAPPERS.contains(executable) && tokens.size() > 1) {
+                        executable = bare(tokens.get(1).toLowerCase(Locale.ROOT));
+                    }
+                    if (!matchesRunner(ecosystem, executable)) {
+                        continue;
+                    }
+                    if (!selectedProject(cwd, tokens).equals(directory)) {
+                        continue;
+                    }
+                } catch (InvalidPathException ignored) {
+                    break;
+                }
+                if (!"maven".equals(ecosystem)) {
+                    return true;
+                }
+                List<String> actual = selectedModules(tokens);
+                if (actual.isEmpty()) {
+                    return true;
+                }
+                if (!remaining.isEmpty() && remaining.removeAll(actual) && remaining.isEmpty()) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static Path selectedProject(Path cwd, List<String> tokens) {
+        Path project = cwd;
+        for (int i = 1; i < tokens.size(); i++) {
+            String flag = tokens.get(i);
+            if (Set.of("--prefix", "--dir", "--cwd", "-C", "-f", "--file", "--manifest-path", "--workspace", "-w",
+                "--filter").contains(flag) && i + 1 < tokens.size()) {
+                project = cwd.resolve(tokens.get(++i)).normalize();
+            } else if (flag.startsWith("--prefix=") || flag.startsWith("--workspace=") || flag.startsWith("--filter=")
+                || flag.startsWith("--file=")) {
+                project = cwd.resolve(flag.substring(flag.indexOf('=') + 1)).normalize();
+            }
+        }
+        return project;
+    }
+
+    /** 单条 Maven 测试命令选择的模块，空列表表示当前目录下的整个反应堆。 */
+    public static Optional<List<String>> mavenTestModules(String command) {
+        if (command == null || command.contains("&&") || classifyCommand(command) != Kind.TEST) {
+            return Optional.empty();
+        }
+        List<String> args = stripEnvPrefixQuoted(tokenizeQuoted(command.replace('\\', '/')));
+        if (args.isEmpty()) {
+            return Optional.empty();
+        }
+        String executable = bare(args.getFirst().toLowerCase(Locale.ROOT));
+        if (SHELL_WRAPPERS.contains(executable) && args.size() > 1) {
+            executable = bare(args.get(1).toLowerCase(Locale.ROOT));
+        }
+        return matchesRunner("maven", executable) ? Optional.of(selectedModules(args)) : Optional.empty();
+    }
+
+    private static List<String> selectedModules(List<String> tokens) {
+        for (int i = 0; i < tokens.size(); i++) {
+            String arg = tokens.get(i);
+            if (arg.equals("-pl") || arg.equals("--projects")) {
+                return i + 1 < tokens.size() ? List.of(tokens.get(i + 1).split(",")) : List.of("?");
+            }
+            if (arg.startsWith("-pl=") || arg.startsWith("--projects=")) {
+                return List.of(arg.substring(arg.indexOf('=') + 1).split(","));
+            }
+        }
+        return List.of();
+    }
+
+    private static boolean matchesRunner(String ecosystem, String executable) {
+        return switch (ecosystem) {
+            case "maven" -> executable.equals("mvn") || executable.equals("mvnw");
+            case "gradle" -> executable.equals("gradle") || executable.equals("gradlew");
+            case "node" -> Set.of("npm", "pnpm", "npx", "pnpx", "yarn", "node", "bun", "bunx", "vitest", "jest",
+                "mocha", "playwright").contains(executable);
+            case "python" -> Set.of("python", "python3", "pytest", "uv", "poetry").contains(executable);
+            case "rust" -> executable.equals("cargo");
+            case "ruby" -> executable.equals("bundle") || executable.equals("rspec");
+            case "unknown" -> true;
+            default -> ecosystem.equals(executable);
+        };
+    }
+
+    /** 测试报告明确失败时，不允许零退出码覆盖失败事实。 */
     public static boolean isFailing(String summary) {
         if (summary == null || summary.isBlank()) {
             return false;
+        }
+        if (summary.contains(" → TEST_REPORT_FAILED（")) {
+            return true;
         }
         Matcher matcher = SUMMARY.matcher(summary.strip());
         if (!matcher.matches() || "0".equals(matcher.group(2))) {
@@ -592,14 +741,40 @@ public final class VerificationCheck {
         }
         Kind best = Kind.OTHER;
         for (String segment : segments) {
-            List<String> tokens =
-                Arrays.stream(segment.strip().split("\\s+")).filter(token -> !token.isBlank()).toList();
+            List<String> tokens = tokenizeQuoted(segment.replace('\\', '/'));
             Kind kind = classifyTokens(tokens);
+            if (kind == Kind.TEST && doesNotExecuteTests(tokens)) {
+                continue;
+            }
             if (priority(kind) > priority(best)) {
                 best = kind;
             }
         }
         return best;
+    }
+
+    private static boolean doesNotExecuteTests(List<String> tokens) {
+        List<String> invocation = stripEnvPrefix(tokens);
+        String executable = bare(invocation.getFirst());
+        if (invocation.stream()
+            .anyMatch(arg -> DISCOVERY_FLAGS.contains(arg)
+                || (arg.endsWith("=true") && DISCOVERY_FLAGS.contains(arg.substring(0, arg.length() - 5)))
+                || SKIP_TESTS.matcher(arg).matches())) {
+            return true;
+        }
+        if (executable.equals("go")
+            && invocation.stream().anyMatch(a -> a.equals("-list") || a.startsWith("-list=") || a.equals("-c"))) {
+            return true;
+        }
+        if (executable.equals("ctest") && invocation.contains("-n")) {
+            return true;
+        }
+        for (int i = 1; i < invocation.size(); i++) {
+            if (bare(invocation.get(i - 1)).equals("vitest") && invocation.get(i).equals("list")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static int priority(Kind kind) {
@@ -678,7 +853,9 @@ public final class VerificationCheck {
 
         // A successful version/help probe only proves that a binary exists. Reject it before
         // dispatch so combinations such as `mvn --version test` cannot smuggle in a test token.
-        if (args.stream().anyMatch(INSPECTION_FLAGS::contains)) {
+        boolean verboseTest =
+            "pytest".equals(executable) || "go".equals(executable) && args.contains("test") || args.contains("pytest");
+        if (args.stream().anyMatch(arg -> INSPECTION_FLAGS.contains(arg) && !(verboseTest && arg.equals("-v")))) {
             return Kind.OTHER;
         }
         if (SHELL_WRAPPERS.contains(executable)) {

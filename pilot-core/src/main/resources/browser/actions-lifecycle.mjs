@@ -1,7 +1,7 @@
 // 生命周期、导航、标签页、视口与控制面操作处理器（从 browser-sidecar 拆出）。
 import { hostDecision, loopbackOrigin, publicHttps, sameSiteHost, sanitizeDiagnosticUrl } from './browser-policy.mjs';
 import { INVALIDATE_REFS_FN } from './control-overlay.mjs';
-import { DEFAULT_MIRROR_QUALITY, DEFAULT_MIRROR_WIDTH, DEFAULT_VIEWPORT, NAVIGATION_TIMEOUT_MS, sessionDiagnostics, syncExternalTabs } from './sidecar-helpers.mjs';
+import { DEFAULT_MIRROR_QUALITY, DEFAULT_MIRROR_WIDTH, DEFAULT_VIEWPORT, NAVIGATION_TIMEOUT_MS, invalidateSnapshot, sessionDiagnostics, syncExternalTabs } from './sidecar-helpers.mjs';
 
 export function createLifecycleHandlers(ctx) {
   const { ENGINE_CAPABILITIES, EXTERNAL_CDP, HOST_RULES, managedBrowsers, require } = ctx;
@@ -508,7 +508,10 @@ export function createLifecycleHandlers(ctx) {
   },
 
   async 'control-state'(args, current) {
-    if (args.resume) current.controlAborted = false;
+    if (args.resume) {
+      current.controlAborted = false;
+      await handlers['invalidate-refs']({}, current);
+    }
     if (current.controlAborted && args.agentControlled) {
       throw new Error('用户已点击停止控制，已暂停智能体操作。');
     }
@@ -534,9 +537,7 @@ export function createLifecycleHandlers(ctx) {
   },
 
   async 'invalidate-refs'(args, current) {
-    current.refFrames = {};
-    current.refFingerprints = {};
-    current.crossFrames = {};
+    invalidateSnapshot(current);
     const page = current.page;
     if (page && !page.isClosed()) {
       await page.evaluate(INVALIDATE_REFS_FN).catch(() => {});

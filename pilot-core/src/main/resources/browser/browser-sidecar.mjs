@@ -28,7 +28,7 @@ import { createControlOverlay } from './control-overlay.mjs';
 import { SNAPSHOT_SCRIPT } from './snapshot-script.mjs';
 import {
   AGENT_DRIVING_OPS, CONTROL_ONLY_OPS, DEFAULT_MIRROR_QUALITY, DEFAULT_MIRROR_WIDTH,
-  cleanPageTitle, computeHistoryFlags, computeSnapshotDiff, controlStatusLabel,
+  activePageTabId, cleanPageTitle, computeHistoryFlags, computeSnapshotDiff, controlStatusLabel,
   frameMatchesViewport, isTopLevelNavigationRequest, jpegSize, normalizePointerCommand,
   recordBlockedOrigin, recordFallbackHistory, refFingerprintDrifted, registerLocalTab,
   scopedDiagnosticEntries, sessionBackendMode, sessionDiagnostics, shouldRenderPageOverlay, syncExternalTabs
@@ -320,6 +320,7 @@ async function handle(request) {
     if (result && typeof result === 'object' && request.session && !['ping', 'probe', 'open_window', 'shutdown', 'close'].includes(request.op) && !CONTROL_ONLY_OPS.has(request.op)) {
       const current = sessions.get(request.session);
       if (current) {
+        if (result.tabId === undefined && current.page) result.tabId = activePageTabId(current);
         if (result.url === undefined || result.title === undefined || result.loading === undefined
           || result.canGoBack === undefined || result.canGoForward === undefined) {
           const meta = await pageMetadata(current);

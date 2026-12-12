@@ -31,6 +31,46 @@ class CommandTaskManagerTest {
     Path workspace;
 
     @Test
+    void managedTestUsesOnlyReportsWrittenForTheSelectedModule() throws Exception {
+        Path reports = Files.createDirectories(workspace.resolve("api/target/surefire-reports"));
+        Path report = reports.resolve("TEST-Api.xml");
+        Files.writeString(report, "<testsuite tests='2' failures='0' errors='0' skipped='0'/>");
+        Path other = Files.createDirectories(workspace.resolve("desktop/target/surefire-reports"));
+        Files.writeString(other.resolve("TEST-Desktop.xml"),
+            "<testsuite tests='1' failures='1' errors='0' skipped='0'/>");
+        try (var manager = manager()) {
+            for (String kind : List.of("fail", "pass", "skip", "other", "none")) {
+                var task = manager.start("session_a", "mvn -q -pl api test", process("report", kind), false, 10_000);
+                var finished = awaitDone(manager, "session_a", task.taskId());
+                assertEquals("COMPLETED", finished.status());
+                String check = CommandToolSupport.checkSummary(manager, "session_a",
+                    CommandToolSupport.render(finished), workspace.toRealPath());
+                if (kind.equals("fail")) {
+                    assertTrue(check.contains("TEST_REPORT_FAILED"), check);
+                } else if (kind.equals("pass")) {
+                    assertTrue(check.endsWith("→ exit 0"), check);
+                } else {
+                    assertTrue(check.contains("NO_TESTS"), kind + " " + check);
+                }
+            }
+        }
+    }
+
+    @Test
+    void rollingUtf8LogPreservesWholeCharactersAndBothEnds() throws Exception {
+        try (var manager = new CommandTaskManager(storage, JsonMapper.builder().build(), 1025, 1, 2, true)) {
+            var task = manager.start("session_a", "unicode", process("rolling"), true, 20_000);
+            assertEquals("COMPLETED", awaitDone(manager, "session_a", task.taskId()).status());
+            Path log = storage.resolve("session_a").resolve(task.taskId() + ".log");
+            assertTrue(Files.size(log) <= 1025);
+            String output = Files.readString(log);
+            assertTrue(output.startsWith("开始🔍"));
+            assertTrue(output.endsWith("结束✅"), output);
+            assertFalse(output.contains("�"));
+        }
+    }
+
+    @Test
     void logsArriveBeforeExitWithoutNewlinesAndUnicodePaginationPreservesTrailingOutput() throws Exception {
         Path release = workspace.resolve("release");
         String id;
@@ -428,6 +468,17 @@ class CommandTaskManagerTest {
     public static class Child {
         public static void main(String[] args) throws Exception {
             switch (args[0]) {
+                case "report" -> {
+                    Path file = args[1].equals("other") ? Path.of("desktop/target/surefire-reports/TEST-Desktop.xml")
+                        : Path.of("api/target/surefire-reports/TEST-Api.xml");
+                    if (!args[1].equals("none")) {
+                        var time = Files.getLastModifiedTime(file);
+                        Files.writeString(file, "<testsuite tests='2' failures='" + (args[1].equals("fail") ? 1 : 0)
+                            + "' errors='0' skipped='" + (args[1].equals("skip") ? 2 : 0) + "'/>");
+                        Files.setLastModifiedTime(file, time);
+                    }
+                }
+                case "rolling" -> System.out.print("开始🔍" + "点击🙂x".repeat(32_768) + "结束✅");
                 case "live" -> {
                     System.out.print("你好🧪live");
                     System.out.flush();

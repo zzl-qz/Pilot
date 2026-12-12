@@ -9,7 +9,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.regex.Matcher;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 import org.springframework.stereotype.Service;
@@ -18,6 +18,8 @@ import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
 import org.yaml.snakeyaml.error.YAMLException;
 
+import com.pilot.core.quality.VerificationCheck;
+import com.pilot.core.util.SecretScrubber;
 import com.pilot.core.util.Texts;
 import com.pilot.kit.util.Copies;
 
@@ -93,6 +95,14 @@ public class VerificationPolicyService {
             return PolicyReport.notConfigured();
         }
         String source = relative(root, file);
+        try {
+            file = file.toRealPath();
+            if (!file.startsWith(root.toRealPath())) {
+                return PolicyReport.malformed(source, "策略文件指向工作区之外");
+            }
+        } catch (IOException | SecurityException unavailable) {
+            return PolicyReport.malformed(source, "无法确认工作区内的策略文件路径");
+        }
         Parsed parsed = parse(file);
         if (!parsed.error().isBlank()) {
             return PolicyReport.malformed(source, parsed.error());
@@ -108,37 +118,48 @@ public class VerificationPolicyService {
             files.stream().filter(path -> globMatches(rule.pattern(), path)).forEach(matched::add);
             required.addAll(rule.commands());
         }
-        List<String> passing = passingCommands(checks);
-        List<String> satisfied = required.stream().filter(command -> covered(command, passing)).toList();
-        List<String> missing = required.stream().filter(command -> !covered(command, passing)).toList();
+        var passing = passingCommands(checks);
+        List<String> satisfied =
+            required.stream().filter(command -> passing.contains(normalizeCommand(command))).toList();
+        List<String> missing =
+            required.stream().filter(command -> !passing.contains(normalizeCommand(command))).toList();
         return new PolicyReport(true, source, parsed.requirement(), parsed.allowOverride(), List.copyOf(required),
             List.copyOf(matched), satisfied, missing, "");
     }
 
-    private static boolean covered(String required, List<String> passing) {
-        String wanted = normalizeCommand(required);
-        return passing.stream().anyMatch(command -> {
-            String actual = normalizeCommand(command);
-            return actual.equals(wanted) || actual.startsWith(wanted + " ");
-        });
+    /** 在模型交付前反馈项目必需检查的缺口，结束后的账本校验仍然保留。 */
+    public String deliveryGap(Path workspace, List<String> changedFiles, List<String> checks) {
+        PolicyReport report = evaluate(workspace, changedFiles, checks);
+        if (report.passed()) {
+            return "";
+        }
+        if (!report.error().isBlank()) {
+            return "无法核对 " + report.source() + "，" + Texts.oneLine(SecretScrubber.scrub(report.error()), 400);
+        }
+        String requirement = "any".equals(report.requirement()) ? "至少补验其中一项" : "仍需补验以下检查";
+        String missing = Texts.oneLine(SecretScrubber.scrub(String.join("、", report.missing())), 900);
+        return "当前改动尚未满足 " + report.source() + " 的要求，" + requirement + "。\n" + missing;
     }
 
-    private static List<String> passingCommands(List<String> checks) {
-        List<String> commands = new ArrayList<>();
+    /** 同一检查只认最新结果。参数可能跳过执行或缩小用例范围，不能仅比较命令前缀。 */
+    private static Set<String> passingCommands(List<String> checks) {
+        var commands = new LinkedHashSet<String>();
         for (String check : checks == null ? List.<String>of() : checks) {
-            Matcher matcher = EXIT_ZERO.matcher(check == null ? "" : check.strip());
-            if (matcher.matches()) {
-                String command = normalizeCommand(matcher.group(1));
-                if (!command.isBlank()) {
-                    commands.add(command);
-                }
+            if (check == null || check.isBlank()) {
+                continue;
+            }
+            String command = normalizeCommand(check);
+            if (EXIT_ZERO.matcher(check.strip()).matches()) {
+                commands.add(command);
+            } else {
+                commands.remove(command);
             }
         }
         return commands;
     }
 
     private static String normalizeCommand(String value) {
-        return Texts.oneLine(value, Integer.MAX_VALUE);
+        return VerificationCheck.commandKey(Texts.oneLine(value, Integer.MAX_VALUE));
     }
 
     private Path policyFile(Path workspace) {

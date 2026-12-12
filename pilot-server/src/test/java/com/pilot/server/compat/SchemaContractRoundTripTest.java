@@ -73,6 +73,19 @@ class SchemaContractRoundTripTest {
     private static final EventCodec CODEC = new EventCodec(MAPPER);
 
     @Test
+    void legacyHypothesisHasNoImplicitEvidenceSourceAndNewEventsRoundTrip() {
+        String legacy = """
+            {"hypothesisId":"H1","title":"请求重试","status":"OPEN","falsificationCriteria":"无重试",
+             "evidence":"原始观察","round":1}
+            """;
+        assertEquals(new HypothesisUpdated("H1", "请求重试", "OPEN", "无重试", "原始观察", 1),
+            CODEC.decode("hypothesis.updated", legacy));
+        var verified = new HypothesisUpdated("H1", "请求重试", "REFUTED", "无重试", "requests=1 retries=0", 2, "probe-1", 3,
+            "读取请求日志，未发生重试");
+        assertEquals(verified, CODEC.decode("hypothesis.updated", CODEC.encode(verified)));
+    }
+
+    @Test
     void allEventTypesMatchGeneratedSchemaAndRoundTripThroughEventCodec() throws Exception {
         JsonNode schema = MAPPER.readTree(Files.readString(locateEventsSchema(), StandardCharsets.UTF_8));
         Set<String> enumTypes = readStringSet(schema.path("properties").path("type").path("enum"));

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useStore } from '../store.js';
-import { REVERIFY_TEXT, latestThreadChecks, rerunFailedText, stripView } from '../lib/verification/strip.js';
+import { REVERIFY_TEXT, latestThreadChecks, rerunFailedText, stripView, usesThreadChecks } from '../lib/verification/strip.js';
 import type { ParsedCheckEntry } from '../lib/assistant-blocks.js';
 import { latestRunResult } from '../lib/events.js';
 import { ActionButton, StatusPill, type StatusPillTone } from './ui/index.js';
@@ -40,7 +40,7 @@ export function VerificationStrip() {
 
   const latestChecks = useMemo(
     () => (
-      !running && hasRun && !validation?.report?.latest && (!validation?.report?.code || validation.report.code === 'no_evidence' || validation.report.code === 'not_covered')
+      !running && hasRun && usesThreadChecks(validation)
         ? latestThreadChecks(rows)
         : EMPTY_CHECKS
     ),

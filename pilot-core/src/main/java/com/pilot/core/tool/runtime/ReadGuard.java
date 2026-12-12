@@ -126,8 +126,37 @@ public interface ReadGuard {
     /** 记录一个已被本运行观察过（读取 / 创建 / 编辑）的文件。 */
     void observed(Path file);
 
+    /** 仅在读取前后的文件版本相同时，登记本次实际交付的范围。 */
+    default boolean observedRead(Path file, String expectedStamp, int startLine, int endLine, int totalLines) {
+        if (!expectedStamp.equals(observationStamp(file))) {
+            return false;
+        }
+        observed(file);
+        recordDelivered(file, expectedStamp, startLine, endLine, totalLines);
+        return true;
+    }
+
+    /** 一批精确替换均以原文行号定位，lineDelta 是替换带来的换行数变化。 */
+    record LineChange(int start, int end, int lineDelta) {
+    }
+
+    /** 已知只读了部分行时，仅允许替换这些行。返回空字符串表示通过。 */
+    default String checkEdit(Path file, List<LineChange> changes) {
+        return "";
+    }
+
+    /** 精确编辑后，未读区域仍然未读，后续行号随替换结果移动。 */
+    default void observedEdit(Path file, List<LineChange> changes) {
+        observed(file);
+    }
+
     /** 该文件是否已在本运行观察过。 */
     boolean isObserved(Path file);
+
+    /** 上次实际观察时保存的内容摘要。仅查询已有记录，不重新读盘。 */
+    default String observedDigest(Path file) {
+        return "";
+    }
 
     /**
      * 文件此刻的内容指纹。读不到文件时返回空字符串。和上次读到的指纹相同就可以复用已交付区间。
