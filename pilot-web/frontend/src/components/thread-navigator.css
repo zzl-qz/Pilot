@@ -146,7 +146,7 @@
 .thread-nav-panel header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
 .thread-nav-panel header h2 { margin: 0; font-size: 15px; font-weight: 600; color: var(--ink-primary); }
 .thread-nav-filters { display: flex; gap: var(--space-1); margin-block: var(--space-2); }
-.thread-nav-list { overflow: auto; overscroll-behavior: contain; min-height: 0; }
+.thread-nav-list { overflow: auto; overscroll-behavior: contain; min-height: 0; padding-bottom: var(--space-1); }
 .thread-nav-list > p { margin: var(--space-2) 0; color: var(--ink-tertiary); }
 .thread-nav-item { display: flex; align-items: center; border-bottom: 1px solid var(--border-subtle); }
 .thread-nav-jump.pilot-btn {
@@ -191,7 +191,7 @@
   margin-top: 2px;
 }
 .thread-nav-item:hover { background: var(--surface-hover); }
-.thread-nav-panel footer { display: flex; flex-direction: column; gap: 6px; padding-top: 10px; }
+.thread-nav-panel footer { display: flex; flex-direction: column; gap: var(--space-2); margin-top: var(--space-1); padding-top: var(--space-2); border-top: 1px solid var(--border-subtle); }
 .thread-nav-retry { align-self: flex-start; }
 .thread-nav-error { display: flex; gap: var(--space-2); align-items: center; }
 .thread-nav-error p { margin: 0; overflow-wrap: anywhere; color: var(--status-danger-ink); font-size: var(--text-sm); }

@@ -208,15 +208,13 @@ export function ApprovalDock({
   });
   return (
     <section id="approval-dock" className="approval-dock" aria-label="待审批操作">
-      {' '}
       {entries.length > 1 && safeBatch.length >= 2 && (
         <div className="approval-batch-bar">
-          {' '}
           <span>
             共 {entries.length}
             项待审批（{safeBatch.length}
             项非高风险）
-          </span>{' '}
+          </span>
           <ActionButton
             size="xs"
             variant="secondary"
@@ -226,7 +224,7 @@ export function ApprovalDock({
                 void resolve(entry.callId, true);
               }
             }}
-          />{' '}
+          />
         </div>
       )}
       {entries.map((item, index) => (
@@ -381,15 +379,12 @@ function ApprovalCard({
       data-safety-tier={tierMeta.tier}
       aria-busy={cardBusy}
     >
-      {' '}
       <header className="approval-head">
-        {' '}
         <h3 className="approval-title">
           <StatusDot variant="warning" label="待审批" aria-hidden="true" />
           需要你批准：{toolLabel(toolName)}
-        </h3>{' '}
+        </h3>
         <div className="approval-badges">
-          {' '}
           {!isPlanApproval && (
             <StatusPill
               tone={tierMeta.tone}
@@ -398,7 +393,6 @@ function ApprovalCard({
               className="approval-tier-badge"
               data-safety-tier={tierMeta.tier}
             >
-              {' '}
               {tierMeta.label}
             </StatusPill>
           )}
@@ -408,53 +402,38 @@ function ApprovalCard({
             className="approval-category"
           >
             {risk.category}
-          </StatusPill>{' '}
+          </StatusPill>
           {isHighRisk && (
             <StatusPill tone="danger" size="sm" className="approval-risk-badge">
               高风险操作
             </StatusPill>
           )}
-          <DockMetaBadges index={index} total={total} expiresAt={item.expiresAt} now={now} />{' '}
-        </div>{' '}
-      </header>{' '}
+          <DockMetaBadges index={index} total={total} expiresAt={item.expiresAt} now={now} />
+        </div>
+      </header>
       {!isPlanApproval && tierMeta.reversibilityNote && (
-        <p
-          className="approval-reversibility-note"
-          data-safety-tier={tierMeta.tier}
-          style={{
-            margin: 'var(--space-1) 0 0',
-            fontSize: 'var(--text-xs)',
-            lineHeight: 1.45,
-            color: isIrreversible ? 'var(--status-danger-ink)' : 'var(--ink-secondary)',
-          }}
-        >
-          {' '}
+        <p className="approval-reversibility-note" data-safety-tier={tierMeta.tier}>
           {tierMeta.reversibilityNote}
         </p>
       )}
       {hasPlanMarkdown ? (
         <div className="approval-plan-card" aria-label="实施计划内容">
-          {' '}
           {typeof item.args === 'string' && formattedArgs && (
             <p className="approval-plan-summary">{formattedArgs}</p>
           )}
           <div className="approval-plan-body" tabIndex={0}>
-            {' '}
-            <MarkdownBody text={planMarkdown} />{' '}
-          </div>{' '}
+            <MarkdownBody text={planMarkdown} />
+          </div>
         </div>
       ) : previewDiff ? (
         <>
-          {' '}
           {(() => {
             const diffLines = previewDiff.split('\n');
             const diffLang = detectCodeLanguage(previewPath);
             return (
               <details className="approval-diff-preview" open>
-                {' '}
-                <summary>改动差异{previewPath ? `（${previewPath}）` : ''}</summary>{' '}
+                <summary>改动差异{previewPath ? `（${previewPath}）` : ''}</summary>
                 <pre className="approval-diff-lines">
-                  {' '}
                   {diffLines.map((line, i) => {
                     const cls = previewDiffLineClass(line);
                     const isCode = diffLang && (cls === 'is-add' || cls === 'is-del' || cls === '');
@@ -467,10 +446,8 @@ function ApprovalCard({
                     const tokens = isCode ? tokenizeCodeLine(codeBody, diffLang) : null;
                     return (
                       <span key={i} className={`approval-diff-line ${cls}`}>
-                        {' '}
                         {tokens ? (
                           <>
-                            {' '}
                             {prefix}
                             {tokens.map((tok, j) =>
                               tok.kind === 'plain' ? (
@@ -489,17 +466,16 @@ function ApprovalCard({
                       </span>
                     );
                   })}
-                </pre>{' '}
+                </pre>
               </details>
             );
           })()}
           {formattedArgs && (
             <details className="approval-args-details">
-              {' '}
-              <summary>查看参数详情</summary>{' '}
+              <summary>查看参数详情</summary>
               <pre className="approval-args" tabIndex={0} aria-label="操作参数">
                 {formattedArgs}
-              </pre>{' '}
+              </pre>
             </details>
           )}
         </>
@@ -518,7 +494,6 @@ function ApprovalCard({
             submitRejectWithReason();
           }}
         >
-          {' '}
           <input
             className="question-custom"
             value={rejectReason}
@@ -531,14 +506,14 @@ function ApprovalCard({
             disabled={cardBusy}
             onChange={(event) => setRejectReason(event.target.value)}
             {...ime.inputProps}
-          />{' '}
+          />
           <ActionButton
             type="submit"
             size="sm"
             variant="primary"
             label={isPlanApproval ? '提交修订意见' : '提交拒绝'}
             disabled={cardBusy}
-          />{' '}
+          />
         </form>
       )}
       {item.error && (
@@ -547,9 +522,7 @@ function ApprovalCard({
         </p>
       )}
       <div className="approval-actions">
-        {' '}
         <div className="approval-actions-primary">
-          {' '}
           {cardBusy && <span role="status">正在确认审批…</span>}
           {isPlanApproval ? (
             <ActionButton
@@ -586,10 +559,9 @@ function ApprovalCard({
                 isBrowserDomainApproval ? 'once' : undefined,
               )
             }
-          />{' '}
-        </div>{' '}
+          />
+        </div>
         <div className="approval-actions-secondary">
-          {' '}
           {isPlanApproval ? (
             <ActionButton
               label="直接驳回"
@@ -621,7 +593,6 @@ function ApprovalCard({
           )}
           {!isIrreversible && isBrowserDomainApproval && (
             <>
-              {' '}
               <ActionButton
                 label="本次对话允许该域名"
                 size="sm"
@@ -629,7 +600,7 @@ function ApprovalCard({
                 disabled={cardBusy}
                 title={`批准本次，并在当前对话内放行 ${browserDomain}（新对话后重新询问）`}
                 onClick={() => resolve(item.callId, true, undefined, undefined, 'session_domain')}
-              />{' '}
+              />
               <ActionButton
                 label="始终允许"
                 size="sm"
@@ -637,7 +608,7 @@ function ApprovalCard({
                 disabled={cardBusy}
                 title={`批准本次，并将 ${browserDomain} 加入永久白名单（登录/支付页、上传与敏感下载仍会确认）`}
                 onClick={() => resolve(item.callId, true, undefined, undefined, 'always_domain')}
-              />{' '}
+              />
             </>
           )}
           {!isIrreversible && isCommandOrFileRule && sessionRuleSpec && sessionId && (
@@ -690,8 +661,8 @@ function ApprovalCard({
               }
             />
           )}
-        </div>{' '}
-      </div>{' '}
+        </div>
+      </div>
     </article>
   );
 }

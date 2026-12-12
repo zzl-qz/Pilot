@@ -104,15 +104,11 @@ export interface PreviewPairBarProps {
   };
   return (
     <section id="preview-pair-bar" className="preview-pair-bar" aria-label="代码选行结对操作">
-      {' '}
       <div className="preview-pair-head">
-        {' '}
         <span className="preview-pair-location" title={fullRef}>
-          {' '}
           {locationLabel}
-        </span>{' '}
+        </span>
         <div className="preview-pair-actions">
-          {' '}
           <ActionButton
             id="preview-pair-explain"
             size="xs"
@@ -121,7 +117,7 @@ export interface PreviewPairBarProps {
             title="以高级架构师视角讲解选中代码的设计意图、数据流转与边界踩坑点"
             disabled={sending}
             onClick={onExplain}
-          />{' '}
+          />
           <ActionButton
             id="preview-pair-review"
             size="xs"
@@ -130,7 +126,7 @@ export interface PreviewPairBarProps {
             title="发起 /pair 结对代码审阅，按 P0/P1/P2 指出隐患与改进建议"
             disabled={sending}
             onClick={onReview}
-          />{' '}
+          />
           <ActionButton
             id="preview-pair-quote"
             size="xs"
@@ -139,7 +135,7 @@ export interface PreviewPairBarProps {
             title="将选中代码与精准行号引用插入主对话输入框"
             disabled={sending}
             onClick={onQuote}
-          />{' '}
+          />
           <ActionButton
             id="preview-pair-clear"
             size="xs"
@@ -148,11 +144,10 @@ export interface PreviewPairBarProps {
             title="取消选行 (Esc)"
             disabled={sending}
             onClick={onClear}
-          />{' '}
-        </div>{' '}
-      </div>{' '}
+          />
+        </div>
+      </div>
       <div className="preview-pair-ask">
-        {' '}
         <input
           id="preview-pair-input"
           type="text"
@@ -194,7 +189,7 @@ export interface PreviewPairBarProps {
               void submitQuestion();
             }
           }}
-        />{' '}
+        />
         <ActionButton
           id="preview-pair-send"
           size="xs"
@@ -206,8 +201,8 @@ export interface PreviewPairBarProps {
           onClick={() => {
             void submitQuestion();
           }}
-        />{' '}
-      </div>{' '}
+        />
+      </div>
     </section>
   );
 }
@@ -823,9 +818,7 @@ export function PreviewPanel() {
     const preClass = `preview-body${wrap ? '' : ' is-nowrap'}${withSourceClass ? ' preview-source' : ''}`;
     return (
       <pre ref={sourceRef} id="preview-body" className={preClass}>
-        {' '}
         <span className="preview-code-lines">
-          {' '}
           {lines.map((lineText, index) => {
             const lineNo = index + 1;
             const isTarget = Boolean(target && lineNo === target);
@@ -843,7 +836,6 @@ export function PreviewPanel() {
                 onMouseDown={handleLineMouseDown}
                 onClick={(event) => handleLineClick(lineNo, event.shiftKey)}
               >
-                {' '}
                 {lineTokens && lineTokens.length > 0
                   ? lineTokens.map((tok, idx) =>
                       tok.kind === 'plain' ? (
@@ -858,7 +850,7 @@ export function PreviewPanel() {
               </span>
             );
           })}
-        </span>{' '}
+        </span>
       </pre>
     );
   }
@@ -866,7 +858,6 @@ export function PreviewPanel() {
     const topCandidates = candidates.slice(0, 6);
     return (
       <div className="preview-empty-wrap">
-        {' '}
         <EmptyState
           className="preview-empty-card"
           icon={<Icon name="file" />}
@@ -880,17 +871,14 @@ export function PreviewPanel() {
               onClick={() => openSwitcher(true)}
             />
           }
-        />{' '}
+        />
         {topCandidates.length > 0 && (
           <section className="recent-files-card" aria-label="近期与候选文件">
-            {' '}
             <div className="recent-files-head">
-              {' '}
-              <span className="recent-files-heading">候选与近期文件</span>{' '}
-              <span className="recent-files-count tabular-nums">{candidates.length}</span>{' '}
-            </div>{' '}
+              <span className="recent-files-heading">候选与近期文件</span>
+              <span className="recent-files-count tabular-nums">{candidates.length}</span>
+            </div>
             <div className="recent-files-list">
-              {' '}
               {topCandidates.map((item) => (
                 <ActionButton
                   key={item.path}
@@ -900,20 +888,18 @@ export function PreviewPanel() {
                   label={item.path}
                   onClick={() => openSelectedPath(item.path)}
                 >
-                  {' '}
                   <span className="recent-file-main">
-                    {' '}
                     <span className="recent-file-name" title={item.path}>
                       {item.name}
-                    </span>{' '}
-                    <span className="recent-file-meta">{item.subtitle}</span>{' '}
-                  </span>{' '}
+                    </span>
+                    <span className="recent-file-meta">{item.subtitle}</span>
+                  </span>
                   <StatusPill size="sm" className="recent-file-badge">
                     {item.badge}
-                  </StatusPill>{' '}
+                  </StatusPill>
                 </ActionButton>
               ))}
-            </div>{' '}
+            </div>
           </section>
         )}
       </div>
@@ -923,8 +909,7 @@ export function PreviewPanel() {
     if (loading) {
       return (
         <div className="preview-loading-wrap" role="status">
-          {' '}
-          <span className="preview-loading-text">正在读取文件…</span>{' '}
+          <span className="preview-loading-text">正在读取文件…</span>
         </div>
       );
     }
@@ -934,11 +919,9 @@ export function PreviewPanel() {
     if (editing && canEdit) {
       return (
         <div className="preview-editor-wrap">
-          {' '}
           {saveError && (
             <div className="preview-editor-alert" role="alert">
-              {' '}
-              <span>{saveError}</span>{' '}
+              <span>{saveError}</span>
               {conflict && (
                 <ActionButton
                   size="xs"
@@ -988,7 +971,7 @@ export function PreviewPanel() {
             }}
             aria-label={`编辑 ${activePath}`}
             spellCheck={false}
-          />{' '}
+          />
         </div>
       );
     }
@@ -998,9 +981,7 @@ export function PreviewPanel() {
       }
       return (
         <div className={`preview-stage${viewport === 'mobile' ? ' is-mobile-viewport' : ''}`}>
-          {' '}
           <div className="preview-stage-frame">
-            {' '}
             <SandboxFrame
               source={content}
               title={activePath || '交互画布'}
@@ -1009,8 +990,8 @@ export function PreviewPanel() {
               showToolbar={false}
               centerSvg={isSvg}
               onShowSource={() => setViewMode('source')}
-            />{' '}
-          </div>{' '}
+            />
+          </div>
         </div>
       );
     }
@@ -1090,13 +1071,12 @@ export function PreviewPanel() {
       if (viewMode === 'source') return renderCodeLines(Boolean(target));
       return (
         <div id="preview-body" className="preview-body preview-markdown">
-          {' '}
           <MarkdownBody
             text={text}
             resolveImageUrl={resolveMdImageUrl}
             resolveLinkFile={resolveMdLinkFile}
             openFile={openMdFile}
-          />{' '}
+          />
         </div>
       );
     }
@@ -1123,11 +1103,8 @@ export function PreviewPanel() {
   );
   return (
     <div id="panel-preview" className={`panel${canRichPreview ? ' has-content' : ''}`}>
-      {' '}
       <div className="panel-toolbar preview-toolbar">
-        {' '}
         <div ref={switcherRef} className="preview-switcher-wrap">
-          {' '}
           <ActionButton
             size="sm"
             variant="subtle"
@@ -1138,17 +1115,14 @@ export function PreviewPanel() {
             title={activePath || '点击选择或输入工作区路径'}
             onClick={() => setDropdownOpen((open) => !open)}
           >
-            {' '}
-            <Icon name="file" />{' '}
+            <Icon name="file" />
             {switcherDir && <span className="preview-switcher-dir">{switcherDir}</span>}
-            <span className="preview-switcher-name">{switcherLabel}</span>{' '}
-            <Icon name="chevron" className="preview-switcher-caret" />{' '}
-          </ActionButton>{' '}
+            <span className="preview-switcher-name">{switcherLabel}</span>
+            <Icon name="chevron" className="preview-switcher-caret" />
+          </ActionButton>
           {dropdownOpen && (
             <div className="preview-dropdown" role="dialog" aria-label="切换预览文件">
-              {' '}
               <div className="preview-dropdown-search">
-                {' '}
                 <input
                   ref={pathInputRef}
                   id="preview-path"
@@ -1172,7 +1146,7 @@ export function PreviewPanel() {
                       else if (filteredItems[0]) openSelectedPath(filteredItems[0].path);
                     }
                   }}
-                />{' '}
+                />
                 <ActionButton
                   id="preview-refresh"
                   size="xs"
@@ -1180,10 +1154,9 @@ export function PreviewPanel() {
                   label="打开"
                   disabled={!pathQuery.trim()}
                   onClick={() => openSelectedPath(pathQuery)}
-                />{' '}
-              </div>{' '}
+                />
+              </div>
               <div className="preview-dropdown-list">
-                {' '}
                 {filteredItems.length > 0 ? (
                   filteredItems.map((item) => {
                     const current = Boolean(activePath && samePath(activePath, item.path));
@@ -1196,15 +1169,13 @@ export function PreviewPanel() {
                         label={item.path}
                         onClick={() => openSelectedPath(item.path)}
                       >
-                        {' '}
                         <span className="preview-dd-item-main">
-                          {' '}
-                          <span className="preview-dd-item-name">{item.name}</span>{' '}
-                          <span className="preview-dd-item-meta">{item.subtitle}</span>{' '}
-                        </span>{' '}
+                          <span className="preview-dd-item-name">{item.name}</span>
+                          <span className="preview-dd-item-meta">{item.subtitle}</span>
+                        </span>
                         <StatusPill size="sm" className="preview-dd-item-badge">
                           {item.badge}
-                        </StatusPill>{' '}
+                        </StatusPill>
                       </ActionButton>
                     );
                   })
@@ -1213,12 +1184,11 @@ export function PreviewPanel() {
                     未找到匹配的工作区文件，可直接输入完整相对路径并回车打开。
                   </div>
                 )}
-              </div>{' '}
+              </div>
             </div>
           )}
-        </div>{' '}
+        </div>
         <div className="preview-toolbar-actions">
-          {' '}
           {returnInspectorTab === 'changes' && (
             <ActionButton
               id="preview-back-changes"
@@ -1233,7 +1203,6 @@ export function PreviewPanel() {
           )}
           {hasPreviewSourceSwitch && !editing && (
             <div className="preview-seg-group" role="tablist" aria-label="视图模式">
-              {' '}
               <ActionButton
                 role="tab"
                 aria-selected={viewMode === 'preview'}
@@ -1242,7 +1211,7 @@ export function PreviewPanel() {
                 className={`preview-seg-btn${viewMode === 'preview' ? ' is-active' : ''}`}
                 label="预览"
                 onClick={() => setViewMode('preview')}
-              />{' '}
+              />
               <ActionButton
                 role="tab"
                 aria-selected={viewMode === 'source'}
@@ -1251,7 +1220,7 @@ export function PreviewPanel() {
                 className={`preview-seg-btn${viewMode === 'source' ? ' is-active' : ''}`}
                 label="源码"
                 onClick={() => setViewMode('source')}
-              />{' '}
+              />
             </div>
           )}
           {canEdit &&
@@ -1259,7 +1228,6 @@ export function PreviewPanel() {
             (!hasPreviewSourceSwitch || viewMode === 'source') &&
             !virtualFile && (
               <>
-                {' '}
                 <ActionButton
                   id="preview-open-ide"
                   size="xs"
@@ -1268,7 +1236,7 @@ export function PreviewPanel() {
                   label="IDE"
                   title="切换到 Pilot 内置 IDE 在 CodeMirror 6 中编辑与调试此文件"
                   onClick={openInPilotIde}
-                />{' '}
+                />
                 <ActionButton
                   id="preview-edit"
                   size="xs"
@@ -1276,12 +1244,11 @@ export function PreviewPanel() {
                   label="编辑"
                   title="直接微调当前文本文件"
                   onClick={startEdit}
-                />{' '}
+                />
               </>
             )}
           {editing && (
             <>
-              {' '}
               <ActionButton
                 size="xs"
                 variant="primary"
@@ -1291,14 +1258,14 @@ export function PreviewPanel() {
                 onClick={() => {
                   void saveEdit();
                 }}
-              />{' '}
+              />
               <ActionButton
                 size="xs"
                 variant="ghost"
                 label="取消"
                 disabled={saving}
                 onClick={cancelEdit}
-              />{' '}
+              />
             </>
           )}
           {showSourceToolbar && (
@@ -1326,7 +1293,6 @@ export function PreviewPanel() {
           )}
           {activePath && !editing && overflowItems.length > 0 && (
             <div className="preview-more-menu" data-workbench-menu-open={moreOpen || undefined}>
-              {' '}
               <DropdownMenu
                 aria-label="更多预览操作"
                 menuWidth={184}
@@ -1345,66 +1311,44 @@ export function PreviewPanel() {
                   />
                 )}
                 items={overflowItems}
-              />{' '}
+              />
             </div>
           )}
-        </div>{' '}
-      </div>{' '}
+        </div>
+      </div>
       {data && activePath && (
         <div className="preview-meta">
-          {' '}
           <div className="preview-meta-summary">
-            {' '}
-            <span className="preview-meta-path" title={activePath}>
-              {activePath}
-            </span>{' '}
             {kind === 'text' && (
               <>
-                {' '}
-                <span className="preview-meta-sep" aria-hidden="true">
-                  ·
-                </span>{' '}
-                <span className="preview-meta-item">{`${lines.length} 行`}</span>{' '}
+                <span className="preview-meta-item">{`${lines.length} 行`}</span>
+                <span className="preview-meta-sep" aria-hidden="true">·</span>
               </>
             )}
-            <span className="preview-meta-sep" aria-hidden="true">
-              ·
-            </span>{' '}
-            <span className="preview-meta-item">{formatBytes(data.size, '0 B')}</span>{' '}
+            <span className="preview-meta-item">{formatBytes(data.size, '0 B')}</span>
             {data.truncated && (
               <>
-                {' '}
-                <span className="preview-meta-sep" aria-hidden="true">
-                  ·
-                </span>{' '}
-                <span className="preview-meta-warn">已截断</span>{' '}
+                <span className="preview-meta-sep" aria-hidden="true">·</span>
+                <span className="preview-meta-warn">已截断</span>
               </>
             )}
             {editing && (
               <>
-                {' '}
-                <span className="preview-meta-sep" aria-hidden="true">
-                  ·
-                </span>{' '}
-                <span className="preview-meta-item">{dirty ? '未保存' : '编辑中'}</span>{' '}
+                <span className="preview-meta-sep" aria-hidden="true">·</span>
+                <span className="preview-meta-item">{dirty ? '未保存' : '编辑中'}</span>
               </>
             )}
             {line && kind === 'text' && !editing && (
               <>
-                {' '}
-                <span className="preview-meta-sep" aria-hidden="true">
-                  ·
-                </span>{' '}
+                <span className="preview-meta-sep" aria-hidden="true">·</span>
                 <span className={target ? 'preview-meta-line' : 'preview-meta-warn'}>
-                  {' '}
                   {target ? `第 ${target} 行` : `第 ${line} 行不在预览范围内`}
-                </span>{' '}
+                </span>
               </>
             )}
-          </div>{' '}
+          </div>
           {isSandboxable && !editing && viewMode === 'preview' && (
             <div className="preview-vp-group" role="group" aria-label="画布视口">
-              {' '}
               <ActionButton
                 size="xs"
                 variant="subtle"
@@ -1412,7 +1356,7 @@ export function PreviewPanel() {
                 aria-pressed={viewport === 'fluid'}
                 label="自适应"
                 onClick={() => setViewport('fluid')}
-              />{' '}
+              />
               <ActionButton
                 size="xs"
                 variant="subtle"
@@ -1421,7 +1365,7 @@ export function PreviewPanel() {
                 label="360px"
                 title="移动视口 (360px)"
                 onClick={() => setViewport('mobile')}
-              />{' '}
+              />
             </div>
           )}
         </div>
