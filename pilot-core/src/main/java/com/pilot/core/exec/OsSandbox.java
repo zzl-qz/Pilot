@@ -2,6 +2,7 @@ package com.pilot.core.exec;
 
 import java.io.File;
 import java.io.IOException;
+import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -35,6 +36,7 @@ import com.pilot.kit.PilotBrand;
  * <p>Windows 用独立运行器创建写入受限令牌，并通过 {@code --deny} 锁定工作区与附加目录的 git 元数据与配置。
  */
 public final class OsSandbox {
+    private static final String WINDOWS_RUNNER_NAME = "pilot-sandbox.exe";
     private static final List<String> CACHE_DIRS = List.of(".m2", ".gradle", ".npm", ".cache", ".cargo", ".nuget");
     private static final List<String> SENSITIVE_HOME_SUBPATHS =
         List.of(".ssh", ".aws", ".gnupg", ".kube", ".docker/config.json", ".netrc", ".git-credentials", ".npmrc",
@@ -46,6 +48,7 @@ public final class OsSandbox {
     private static final Pattern DESKTOP_PORT_JSON = Pattern.compile("\"(?:cdpPort|controlPort)\"\\s*:\\s*(\\d+)");
     private static final Set<Integer> PROTECTED_LOCAL_PORTS = ConcurrentHashMap.newKeySet();
     private static final Set<Path> REGISTERED_SENSITIVE_PATHS = ConcurrentHashMap.newKeySet();
+    private static final Set<String> WINDOWS_SMOKE_FAILURES = ConcurrentHashMap.newKeySet();
     private static volatile BooleanSupplier runtimeEnabledSupplier;
 
     private OsSandbox() {
@@ -67,8 +70,8 @@ public final class OsSandbox {
             case MAC -> Files.isExecutable(Path.of("/usr/bin/sandbox-exec")) ? "macOS Seatbelt 就绪"
                 : "macOS 未检测到 /usr/bin/sandbox-exec";
             case LINUX -> findBwrap(null) != null ? "Linux bubblewrap 就绪" : "Linux 未检测到 bubblewrap (bwrap)";
-            case WINDOWS -> hasWindowsRunnerConfigured() ? "Windows 受限令牌运行器就绪"
-                : "Windows 当前在本机执行（配置 pilot.windows.sandbox.runner 可启用受限令牌）";
+            case WINDOWS -> windowsRunner() != null ? "Windows 受限令牌运行器就绪"
+                : "Windows 当前在本机执行（未找到 pilot-sandbox.exe，可用 scripts/build-windows-sandbox.ps1 构建）";
         };
     }
 
@@ -202,6 +205,7 @@ public final class OsSandbox {
         return false;
     }
 
+    /** 只认显式配置：自动发现到运行器不会因此把默认关闭的沙箱悄悄打开，仍由界面开关决定。 */
     private static boolean hasWindowsRunnerConfigured() {
         String prop = System.getProperty("pilot.windows.sandbox.runner");
         if (prop != null && !prop.isBlank()) {
@@ -259,9 +263,10 @@ public final class OsSandbox {
         Path runner = windowsRunner();
         if (runner == null) {
             if (strictMode()) {
-                return refused("隔离：命令未启动（严格沙箱模式下未配置 Windows 受限令牌运行器 pilot.windows.sandbox.runner，拒绝在本机裸跑）");
+                return refused("隔离：命令未启动（严格沙箱模式下未找到 Windows 受限令牌运行器 pilot-sandbox.exe，拒绝在本机裸跑）");
             }
-            return new Launch(List.copyOf(command), "隔离：未启用（Windows 受限令牌运行器未配置，命令在本机执行，写入不受限）", false);
+            return new Launch(List.copyOf(command), "隔离：未启用（未找到 Windows 受限令牌运行器 pilot-sandbox.exe，命令在本机执行，写入不受限）",
+                false);
         }
         if (!Files.isRegularFile(runner)) {
             return refused("隔离：命令未启动（Windows 写入限制运行器缺失，沙箱未能建立）");
@@ -274,6 +279,11 @@ public final class OsSandbox {
         }
         if (status != 0) {
             return refused("隔离：命令未启动（Windows 受限令牌建立失败，沙箱未能建立，退出码 " + status + "）");
+        }
+        if (!smokePassed(runner)) {
+            String reason = "隔离：未启用（Windows 受限令牌无法启动子进程，命令在本机执行，写入不受限）";
+            return strictMode() ? refused("隔离：命令未启动（" + reason + "，严格沙箱模式下拒绝裸跑）")
+                : new Launch(List.copyOf(command), reason, false);
         }
         Path temp = real(Path.of(System.getProperty("java.io.tmpdir", "/tmp")))
             .resolve("pilot-sandbox-" + Integer.toUnsignedString(workspace.toString().hashCode()));
@@ -331,15 +341,89 @@ public final class OsSandbox {
         }
     }
 
+    /**
+     * 未显式配置时按产品目录约定自动寻找 runner：数据目录 {@code bin}、jar 同级 {@code bin}、jar 上级 {@code bin}。
+     *
+     * <p>自动发现会执行数据目录下的同名程序，{@code .pilot} 默认被 .gitignore 忽略；只认固定文件名和普通文件。
+     * 设 {@code -Dpilot.windows.sandbox.autodiscover=false} 可关闭自动发现，只认显式配置。
+     */
     static Path windowsRunner() {
         String configured = System.getProperty("pilot.windows.sandbox.runner", "");
         if (configured.isBlank()) {
             configured = System.getenv("PILOT_WINDOWS_SANDBOX_RUNNER");
         }
+        if (configured != null && !configured.isBlank()) {
+            return Path.of(configured);
+        }
+        if (!autodiscoverEnabled()) {
+            return null;
+        }
+        for (Path candidate : windowsRunnerCandidates()) {
+            if (Files.isRegularFile(candidate)) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    private static boolean autodiscoverEnabled() {
+        String property = System.getProperty("pilot.windows.sandbox.autodiscover");
+        return property == null || !"false".equalsIgnoreCase(property.strip());
+    }
+
+    private static List<Path> windowsRunnerCandidates() {
+        List<Path> candidates = new ArrayList<>();
+        Path data = dataDirectory();
+        if (data != null) {
+            candidates.add(data.resolve("bin").resolve(WINDOWS_RUNNER_NAME));
+        }
+        Path codeDir = codeSourceDirectory();
+        if (codeDir != null) {
+            candidates.add(codeDir.resolve("bin").resolve(WINDOWS_RUNNER_NAME));
+            Path parent = codeDir.getParent();
+            if (parent != null) {
+                candidates.add(parent.resolve("bin").resolve(WINDOWS_RUNNER_NAME));
+            }
+            // 源码态启动目录不一定是仓库根（例如从 scripts/ 启动），从 classes 向上找仓库根的 .pilot/bin。
+            Path cursor = codeDir;
+            for (int depth = 0; depth < 4 && cursor != null; depth++) {
+                candidates.add(cursor.resolve(".pilot").resolve("bin").resolve(WINDOWS_RUNNER_NAME));
+                cursor = cursor.getParent();
+            }
+        }
+        return candidates;
+    }
+
+    /** 当前代码来源目录：源码态是 classes 目录，发行包是 jar 所在目录。 */
+    private static Path codeSourceDirectory() {
+        try {
+            Path location = Path.of(OsSandbox.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+            return Files.isDirectory(location) ? location : location.getParent();
+        } catch (URISyntaxException | IllegalArgumentException | NullPointerException e) {
+            return null;
+        }
+    }
+
+    /** 数据目录：显式 pilot.data.dir / PILOT_DATA_DIR 优先，否则当前目录下的 .pilot。 */
+    private static Path dataDirectory() {
+        Path configured = configuredDataDirectory();
+        if (configured != null) {
+            return configured;
+        }
+        String userDir = System.getProperty("user.dir", "");
+        return userDir.isBlank() ? null : real(Path.of(userDir, ".pilot"));
+    }
+
+    /** 只认显式配置的数据目录；敏感路径屏蔽保持原语义，不因默认布局误伤工作区内的普通文件。 */
+    private static Path configuredDataDirectory() {
+        String configured = System.getProperty("pilot.data.dir", "");
+        if (configured.isBlank()) {
+            configured = System.getenv("PILOT_DATA_DIR");
+        }
         if (configured == null || configured.isBlank()) {
             return null;
         }
-        return Path.of(configured);
+        return real(Path.of(configured));
     }
 
     private static int probe(Path runner) throws IOException {
@@ -355,6 +439,51 @@ public final class OsSandbox {
             return -1;
         }
         return process.exitValue();
+    }
+
+    /**
+     * --probe 只证明能建令牌，不能证明子进程能初始化；实测一次 git 才能发现 NUL 权限这类环境不兼容。
+     * 失败结果按运行器路径缓存，避免每条命令都重试；{@code -Dpilot.windows.sandbox.smoke=false} 可跳过冒烟（测试用）。
+     */
+    private static boolean smokePassed(Path runner) {
+        if (!"true".equalsIgnoreCase(System.getProperty("pilot.windows.sandbox.smoke", "true"))) {
+            return true;
+        }
+        String key = runner.toString();
+        if (WINDOWS_SMOKE_FAILURES.contains(key)) {
+            return false;
+        }
+        if (runSmoke(runner)) {
+            return true;
+        }
+        WINDOWS_SMOKE_FAILURES.add(key);
+        return false;
+    }
+
+    private static boolean runSmoke(Path runner) {
+        Path dir = null;
+        try {
+            dir = Files.createTempDirectory("pilot-sandbox-smoke");
+            // 用 git 而不是 cmd 做冒烟：cmd 能启动不代表工具链可用，git 会打开 NUL 并加载 MSYS 运行时，
+            // 是受限令牌写限制最容易撞上的地方；git 起不来时沙箱对开发工作就是负收益。
+            Process process = new ProcessBuilder(runner.toString(), "--workspace", dir.toString(), "--temp",
+                dir.resolve("tmp").toString(), "--", "cmd", "/c", "git", "--version")
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectErrorStream(true).start();
+            if (!process.waitFor(15, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                return false;
+            }
+            return process.exitValue() == 0;
+        } catch (IOException e) {
+            return false;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        } finally {
+            if (dir != null) {
+                FileTrees.deleteBestEffort(dir);
+            }
+        }
     }
 
     private static Launch refused(String label) {
@@ -575,16 +704,12 @@ public final class OsSandbox {
                 candidates.add(real(home.resolve(sub)));
             }
         }
-        String dataDir = System.getProperty("pilot.data.dir", "");
-        if (dataDir.isBlank()) {
-            dataDir = System.getenv("PILOT_DATA_DIR");
-        }
-        if (dataDir != null && !dataDir.isBlank()) {
-            Path dir = real(Path.of(dataDir));
-            candidates.add(real(dir.resolve("run")));
-            candidates.add(real(dir.resolve("pilot.db")));
-            candidates.add(real(dir.resolve("pilot.db-wal")));
-            candidates.add(real(dir.resolve("pilot.db-shm")));
+        Path dataDir = configuredDataDirectory();
+        if (dataDir != null) {
+            candidates.add(real(dataDir.resolve("run")));
+            candidates.add(real(dataDir.resolve("pilot.db")));
+            candidates.add(real(dataDir.resolve("pilot.db-wal")));
+            candidates.add(real(dataDir.resolve("pilot.db-shm")));
         }
         candidates.addAll(desktopEndpointCandidates());
         candidates.addAll(REGISTERED_SENSITIVE_PATHS);

@@ -2,6 +2,7 @@ package com.pilot.core.exec;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -250,6 +251,7 @@ class OsSandboxTest {
     @Test
     void windowsRunsLocallyWhenNoRunnerIsConfigured() {
         String previous = System.getProperty("pilot.windows.sandbox.runner");
+        String previousAuto = disableAutoDiscovery();
         System.clearProperty("pilot.windows.sandbox.runner");
         try {
             OsSandbox.Launch launch = OsSandbox.wrap(List.of("mvn", "-v"), workspace, OsSandbox.Family.WINDOWS, true);
@@ -260,6 +262,7 @@ class OsSandboxTest {
             assertTrue(launch.label().contains("在本机执行"), launch.label());
         } finally {
             restoreRunner(previous);
+            restoreProperty("pilot.windows.sandbox.autodiscover", previousAuto);
         }
     }
 
@@ -276,6 +279,7 @@ class OsSandboxTest {
 
         String prevStrict = System.getProperty("pilot.sandbox.strict");
         String prevRunner = System.getProperty("pilot.windows.sandbox.runner");
+        String prevAuto = disableAutoDiscovery();
         System.setProperty("pilot.sandbox.strict", "true");
         System.clearProperty("pilot.windows.sandbox.runner");
         try {
@@ -290,6 +294,7 @@ class OsSandboxTest {
                 System.setProperty("pilot.sandbox.strict", prevStrict);
             }
             restoreRunner(prevRunner);
+            restoreProperty("pilot.windows.sandbox.autodiscover", prevAuto);
         }
     }
 
@@ -388,6 +393,7 @@ class OsSandboxTest {
         Files.createDirectories(root.resolve(".git"));
         Files.writeString(root.resolve(".git/config"), "seed\n");
         String previous = System.setProperty("pilot.windows.sandbox.runner", runner.toString());
+        String previousSmoke = System.setProperty("pilot.windows.sandbox.smoke", "false");
         try {
             OsSandbox.Launch launch = OsSandbox.wrap(
                 List.of("cmd", "/c", "echo ok>inside.txt&echo hacked>.git\\config&echo no>\"" + escape + "\""), root);
@@ -406,6 +412,53 @@ class OsSandboxTest {
             Files.deleteIfExists(escape);
         } finally {
             restoreRunner(previous);
+            restoreProperty("pilot.windows.sandbox.smoke", previousSmoke);
+        }
+    }
+
+    @Test
+    void windowsRunnerIsDiscoveredInTheDataDirectory() throws IOException {
+        Assumptions.assumeTrue(isBlank(System.getenv("PILOT_WINDOWS_SANDBOX_RUNNER")));
+        Path data = Files.createDirectories(workspace.resolve("data"));
+        Path bin = Files.createDirectories(data.resolve("bin"));
+        Files.writeString(bin.resolve("pilot-sandbox.exe"), "stub");
+        String previousDataDir = System.getProperty("pilot.data.dir");
+        String previousRunner = System.getProperty("pilot.windows.sandbox.runner");
+        System.setProperty("pilot.data.dir", data.toString());
+        System.clearProperty("pilot.windows.sandbox.runner");
+        try {
+            assertEquals(data.toRealPath().resolve("bin/pilot-sandbox.exe"), OsSandbox.windowsRunner());
+        } finally {
+            restoreProperty("pilot.data.dir", previousDataDir);
+            restoreRunner(previousRunner);
+        }
+    }
+
+    @Test
+    void windowsRunnerPrefersExplicitConfiguration() {
+        Path explicit = workspace.resolve("custom-runner.exe");
+        String previous = System.setProperty("pilot.windows.sandbox.runner", explicit.toString());
+        try {
+            assertEquals(explicit, OsSandbox.windowsRunner());
+        } finally {
+            restoreRunner(previous);
+        }
+    }
+
+    @Test
+    void windowsRunnerIsNullWhenNothingIsConfiguredOrDiscovered() throws IOException {
+        Assumptions.assumeTrue(isBlank(System.getenv("PILOT_WINDOWS_SANDBOX_RUNNER")));
+        String previousDataDir = System.getProperty("pilot.data.dir");
+        String previousRunner = System.getProperty("pilot.windows.sandbox.runner");
+        String previousAuto = disableAutoDiscovery();
+        System.clearProperty("pilot.data.dir");
+        System.clearProperty("pilot.windows.sandbox.runner");
+        try {
+            assertNull(OsSandbox.windowsRunner());
+        } finally {
+            restoreProperty("pilot.data.dir", previousDataDir);
+            restoreRunner(previousRunner);
+            restoreProperty("pilot.windows.sandbox.autodiscover", previousAuto);
         }
     }
 
@@ -420,11 +473,24 @@ class OsSandboxTest {
     }
 
     private static void restoreRunner(String previous) {
+        restoreProperty("pilot.windows.sandbox.runner", previous);
+    }
+
+    private static void restoreProperty(String key, String previous) {
         if (previous == null) {
-            System.clearProperty("pilot.windows.sandbox.runner");
+            System.clearProperty(key);
         } else {
-            System.setProperty("pilot.windows.sandbox.runner", previous);
+            System.setProperty(key, previous);
         }
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
+    }
+
+    /** 关闭自动发现，模拟产品目录里没有运行器的环境；返回旧值供 finally 恢复。 */
+    private static String disableAutoDiscovery() {
+        return System.setProperty("pilot.windows.sandbox.autodiscover", "false");
     }
 
     @Test
