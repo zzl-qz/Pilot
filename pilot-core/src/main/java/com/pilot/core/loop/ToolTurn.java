@@ -179,7 +179,8 @@ final class ToolTurn {
                 runtime.policy().beforeTool(call);
             }
         }
-        try (ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor()) {
+        ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor();
+        try {
             List<Future<ToolExecutor.Outcome>> futures = new ArrayList<>(calls.size());
             for (int index = 0; index < calls.size(); index++) {
                 ToolCall call = calls.get(index);
@@ -195,6 +196,15 @@ final class ToolTurn {
                 ToolExecutor.Outcome outcome = awaitParallelOutcome(calls.get(index), futures.get(index), workers);
                 stepOutcomes.add(outcome);
                 runtime.callbacks().recorded().accept(calls.get(index), outcome);
+            }
+        } finally {
+            workers.shutdownNow();
+            try {
+                if (!workers.awaitTermination(2, TimeUnit.SECONDS)) {
+                    LOGGER.warn("并行工具线程池在 2s 内未完全退出，已强制放弃等待以避免阻塞主循环");
+                }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
             }
         }
         return new Parallel(stepOutcomes, correctionDuringBatch.get());

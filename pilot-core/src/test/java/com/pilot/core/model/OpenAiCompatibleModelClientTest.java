@@ -962,6 +962,40 @@ class OpenAiCompatibleModelClientTest {
         }
     }
 
+    @Test
+    void streamsIncrementalToolNameAndIdWithoutDroppingPrefixMatchingSingleChars() throws Exception {
+        String sse =
+            """
+                data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_a","function":{"name":"git_","arguments":""}}]}}]}
+
+                data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"b","function":{"name":"g","arguments":"{}"}}]}}]}
+
+                data: {"choices":[{"finish_reason":"tool_calls","delta":{}}]}
+
+                data: [DONE]
+
+                """;
+        HttpServer sseServer = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
+        sseServer.createContext("/v1/chat/completions", exchange -> {
+            byte[] payload = sse.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+            exchange.sendResponseHeaders(200, payload.length);
+            try (OutputStream out = exchange.getResponseBody()) {
+                out.write(payload);
+            }
+        });
+        sseServer.start();
+        try {
+            ModelResponse resp = client(sseServer).chat(List.of(Message.user("run")), List.of(), d -> {
+            });
+            assertEquals(1, resp.toolCalls().size());
+            assertEquals("call_ab", resp.toolCalls().getFirst().callId());
+            assertEquals("git_g", resp.toolCalls().getFirst().name(), "当首片工具名以目标单字符开头时，后续增量单字符片段绝不得被错误丢弃");
+        } finally {
+            sseServer.stop(0);
+        }
+    }
+
     private static OpenAiCompatibleModelClient client(HttpServer server) {
         return new OpenAiCompatibleModelClient(HttpClient.newHttpClient(), JsonMapper.builder().build(),
             URI.create("http://localhost:" + server.getAddress().getPort() + "/v1/chat/completions"), "test-key",

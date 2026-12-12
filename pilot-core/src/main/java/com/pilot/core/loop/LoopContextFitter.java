@@ -18,6 +18,7 @@ import com.pilot.core.message.Attachment;
 import com.pilot.core.message.Message;
 import com.pilot.core.model.ModelClient;
 import com.pilot.core.model.RequestBudget;
+import com.pilot.core.model.TokenEstimate;
 import com.pilot.core.tool.ToolRegistry;
 
 /**
@@ -120,8 +121,12 @@ final class LoopContextFitter {
         } : events;
         int beforeCompression = messages.size();
         int beforeChars = ContextCompactor.totalChars(messages);
-        ContextCompactor.dropStaleToolImages(messages, MAX_TOOL_IMAGE_MESSAGES_HARD, observedThroughIndex);
-        ContextCompactor.dropStaleUserImages(messages, MAX_USER_IMAGES_HARD, observedThroughIndex);
+        int estimatedTokens = TokenEstimate.of(messages);
+        // 仅在接近上下文高水位（75% 字符或 token 预算）时淘汰旧图，防止低水位改写已观察历史击穿 KV 前缀缓存
+        if (beforeChars >= (long)(contextLimit() * 0.75) || estimatedTokens >= (long)(admissionLimit() * 0.75)) {
+            ContextCompactor.dropStaleToolImages(messages, MAX_TOOL_IMAGE_MESSAGES_HARD, observedThroughIndex);
+            ContextCompactor.dropStaleUserImages(messages, MAX_USER_IMAGES_HARD, observedThroughIndex);
+        }
         budget.apply(messages, admissionLimit(), contextLimit(), fixedOverheadTokens(messages), events,
             observedThroughIndex);
         shiftMessageBoundaries(beforeCompression, messages.size());

@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
@@ -35,6 +36,7 @@ import com.pilot.core.event.RunCompleted;
 import com.pilot.core.event.RunContinued;
 import com.pilot.core.event.RunEnded;
 import com.pilot.core.event.RunFailed;
+import com.pilot.core.event.RunFailureCode;
 import com.pilot.core.event.RunOutcome;
 import com.pilot.core.event.RunRetrying;
 import com.pilot.core.event.RunUsageUpdated;
@@ -71,6 +73,7 @@ import com.pilot.core.tool.ProducesCheck;
 import com.pilot.core.tool.SnapshotSink;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolRegistry;
+import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.WritesFiles;
 import com.pilot.core.tool.file.EditFileTool;
 import com.pilot.core.tool.file.PostEditDiagnostics;
@@ -3267,10 +3270,11 @@ class AgentLoopTest {
                         "HTTP 400: local model does not support tools");
                 }
                 if (step == 1) {
-                    return new ModelResponse("<tool_call>{\"name\":\"list_dir\",\"arguments\":{\"path\":\".\"}}</tool_call>",
-                        List.of());
+                    return new ModelResponse(
+                        "<tool_call>{\"name\":\"list_dir\",\"arguments\":{\"path\":\".\"}}</tool_call>", List.of());
                 }
-                assertTrue(messages.stream().anyMatch(m -> "user".equals(m.role()) && m.content().contains("<tool_result")),
+                assertTrue(
+                    messages.stream().anyMatch(m -> "user".equals(m.role()) && m.content().contains("<tool_result")),
                     "切换文本协议后 tool 结果应以 <tool_result> user 消息送回");
                 return new ModelResponse("已完成目录查看：包含 src 和 README.md。", List.of());
             }
@@ -3363,8 +3367,8 @@ class AgentLoopTest {
                 if (mixedStep.getAndIncrement() == 0) {
                     return new ModelResponse("", List.of(new ToolCall("native_1", "list_dir", Map.of())));
                 }
-                return new ModelResponse("说明完成，文中提及 <tool_call>{\"name\":\"list_dir\",\"arguments\":{}}</tool_call> 仅作示例。",
-                    List.of());
+                return new ModelResponse(
+                    "说明完成，文中提及 <tool_call>{\"name\":\"list_dir\",\"arguments\":{}}</tool_call> 仅作示例。", List.of());
             }
         };
         AgentLoop mixedLoop = new AgentLoop(mixedClient, registry(mixedTool), readOnlyGate(), config(8, 3));
@@ -3390,7 +3394,8 @@ class AgentLoopTest {
                 return new ModelResponse("<tool_call>{\"name\":\"list_dir\",\"arguments\":{}}</tool_call>", List.of());
             }
         };
-        AgentLoop onceLoop = new AgentLoop(onceMalformedClient, registry(onceMalformedTool), readOnlyGate(), config(8, 3));
+        AgentLoop onceLoop =
+            new AgentLoop(onceMalformedClient, registry(onceMalformedTool), readOnlyGate(), config(8, 3));
         AgentLoop.Result onceResult = onceLoop.run("重试一次", List.of(), events::add);
         assertNull(onceResult.failureCode());
         assertEquals(0, onceMalformedTool.executions.get(), "仅一次 JSON 异常不得切换文本协议");
@@ -3417,12 +3422,14 @@ class AgentLoopTest {
                             "HTTP 400: local model does not support tools");
                     }
                     if (step == 1) {
-                        return new ModelResponse("<tool_call>{\"name\":\"list_dir\",\"arguments\":{}}</tool_call>", List.of());
+                        return new ModelResponse("<tool_call>{\"name\":\"list_dir\",\"arguments\":{}}</tool_call>",
+                            List.of());
                     }
                     return new ModelResponse("首轮完成。", List.of());
                 }
                 run2Tools.add(List.copyOf(defs));
-                return new ModelResponse("第二轮正常说话 <tool_call>{\"name\":\"list_dir\",\"arguments\":{}}</tool_call>", List.of());
+                return new ModelResponse("第二轮正常说话 <tool_call>{\"name\":\"list_dir\",\"arguments\":{}}</tool_call>",
+                    List.of());
             }
         };
         AgentLoop scopedLoop = new AgentLoop(scopedClient, registry(scopedTool), readOnlyGate(), config(8, 3));
@@ -3440,26 +3447,32 @@ class AgentLoopTest {
 
     @Test
     void officialProvidersNeverSwitchToTextToolProtocol() {
-        record ProviderCase(String provider, String url, String model) {}
+        record ProviderCase(String provider, String url, String model) {
+        }
         List<ProviderCase> providers = List.of(
             new ProviderCase(ModelProfile.PROVIDER_OPENAI, "https://api.openai.com/v1/responses", "gpt-5"),
             new ProviderCase(ModelProfile.PROVIDER_ANTHROPIC, "https://api.anthropic.com/v1/messages", "claude-sonnet"),
-            new ProviderCase(ModelProfile.PROVIDER_GEMINI, "https://generativelanguage.googleapis.com/v1beta", "gemini-2.5-pro"),
-            new ProviderCase(ModelProfile.PROVIDER_DEEPSEEK, "https://api.deepseek.com/chat/completions", "deepseek-chat"));
+            new ProviderCase(ModelProfile.PROVIDER_GEMINI, "https://generativelanguage.googleapis.com/v1beta",
+                "gemini-2.5-pro"),
+            new ProviderCase(ModelProfile.PROVIDER_DEEPSEEK, "https://api.deepseek.com/chat/completions",
+                "deepseek-chat"));
         for (ProviderCase item : providers) {
             CountingTool tool = new CountingTool("list_dir", "unused");
-            ModelProfile profile = ModelProfile.resolve(java.net.URI.create(item.url()), item.model(),
-                item.provider(), ModelProfile.AUTO, "", null, null, ModelProfile.COMPACTION_SHORT, null);
+            ModelProfile profile = ModelProfile.resolve(URI.create(item.url()), item.model(), item.provider(),
+                ModelProfile.AUTO, "", null, null, ModelProfile.COMPACTION_SHORT, null);
 
             // 场景 A：正文包含 <tool_call> 不得触发
             ModelClient proseClient = new ModelClient() {
                 @Override
-                public ModelProfile profile() { return profile; }
+                public ModelProfile profile() {
+                    return profile;
+                }
 
                 @Override
                 public ModelResponse chat(List<Message> messages, List<ToolDefinition> defs) {
                     assertFalse(defs.isEmpty(), item.provider() + " 始终发送原生 tools schema");
-                    return new ModelResponse("示例：<tool_call>{\"name\":\"list_dir\",\"arguments\":{}}</tool_call>", List.of());
+                    return new ModelResponse("示例：<tool_call>{\"name\":\"list_dir\",\"arguments\":{}}</tool_call>",
+                        List.of());
                 }
             };
             AgentLoop.Result proseRes = new AgentLoop(proseClient, registry(tool), readOnlyGate(), config(8, 3))
@@ -3470,7 +3483,9 @@ class AgentLoopTest {
             // 场景 B：即便端点报错 unsupported tools 也不切换文本工具协议
             ModelClient errorClient = new ModelClient() {
                 @Override
-                public ModelProfile profile() { return profile; }
+                public ModelProfile profile() {
+                    return profile;
+                }
 
                 @Override
                 public ModelResponse chat(List<Message> messages, List<ToolDefinition> defs) {
@@ -3487,7 +3502,9 @@ class AgentLoopTest {
             AtomicInteger malformedStep = new AtomicInteger();
             ModelClient malformedClient = new ModelClient() {
                 @Override
-                public ModelProfile profile() { return profile; }
+                public ModelProfile profile() {
+                    return profile;
+                }
 
                 @Override
                 public ModelResponse chat(List<Message> messages, List<ToolDefinition> defs) {
@@ -3495,7 +3512,8 @@ class AgentLoopTest {
                     if (malformedStep.getAndIncrement() < 2) {
                         throw new ModelClientException(ModelFailureKind.MALFORMED_TOOL_CALL, "bad json");
                     }
-                    return new ModelResponse("<tool_call>{\"name\":\"list_dir\",\"arguments\":{}}</tool_call>", List.of());
+                    return new ModelResponse("<tool_call>{\"name\":\"list_dir\",\"arguments\":{}}</tool_call>",
+                        List.of());
                 }
             };
             AgentLoop.Result malformedRes = new AgentLoop(malformedClient, registry(tool), readOnlyGate(), config(8, 3))
@@ -3503,5 +3521,65 @@ class AgentLoopTest {
             assertNull(malformedRes.failureCode());
             assertEquals(0, tool.executions.get(), item.provider() + " 官方档连续 JSON 异常后也不得降级文本协议");
         }
+    }
+
+    @Test
+    void budgetExhaustionEmitsRunFailedAndPreservesChangedFiles() {
+        AtomicBoolean exhausted = new AtomicBoolean(false);
+        Cancellation budgetCancel = new Cancellation() {
+            @Override
+            public boolean cancelled() {
+                return exhausted.get();
+            }
+
+            @Override
+            public String reason() {
+                return exhausted.get() ? "BUDGET_EXHAUSTED: 成本超限" : null;
+            }
+        };
+        ToolRegistry reg = new ToolRegistry();
+        reg.register(new Tool() {
+            @Override
+            public String name() {
+                return "edit_file";
+            }
+
+            @Override
+            public String description() {
+                return "edit";
+            }
+
+            @Override
+            public Map<String, Object> parameters() {
+                return Map.of("type", "object");
+            }
+
+            @Override
+            public boolean readOnly() {
+                return false;
+            }
+
+            @Override
+            public ToolResult executeResult(Map<String, Object> args) {
+                exhausted.set(true);
+                return new ToolResult("写入成功", List.of("src/Demo.java"), List.of());
+            }
+
+            @Override
+            public String execute(Map<String, Object> args) {
+                return executeResult(args).text();
+            }
+        });
+        ScriptedModelClient client =
+            new ScriptedModelClient(new ModelResponse("", List.of(new ToolCall("c1", "edit_file", Map.of()))));
+        AgentLoop loop = new AgentLoop(client, reg, new PolicyPermissionGate(PermissionMode.AUTO),
+            ApprovalBroker.denyAll(), config(8, 3), budgetCancel);
+
+        AgentLoop.Result result = loop.run("修改演示文件", List.of(), events::add);
+        assertEquals(RunFailureCode.BUDGET_EXHAUSTED.name(), result.failureCode());
+        assertEquals(List.of("src/Demo.java"), result.changedFiles(), "预算耗尽停机时必须保留本轮已修改文件清单");
+        assertTrue(
+            events.stream().anyMatch(e -> e instanceof RunFailed f && RunFailureCode.BUDGET_EXHAUSTED.is(f.code())),
+            "预算耗尽时必须发射 RunFailed(BUDGET_EXHAUSTED) 事件");
     }
 }

@@ -258,21 +258,25 @@ class AgentRunPreparationTest {
                 }, ignored -> {
                 });
             List<String> coreNames = prepared.tools().definitions().stream().map(d -> d.name()).toList();
-            assertTrue(coreNames.size() >= 11 && coreNames.size() <= 14,
-                "全量真实工作区装配的首轮核心工具应收敛至 11~14 个，实际 " + coreNames.size() + " 个：" + coreNames);
-            // 延迟工具依然完整注册在 ToolRegistry 中，可随时按需激活
-            for (String deferred : List.of("git_status", "git_diff", "git_log", "move_file", "delete_file", "web_fetch",
-                "command_status", "command_tasks", "command_logs", "command_input", "stop_command", "read_task_history",
-                "workspace_overview", "process_list")) {
+            assertTrue(coreNames.size() >= 15 && coreNames.size() <= 24,
+                "常驻高频核心工具（含 delete/move_file、command_status/logs/stop 等，非 Git 目录下不含 git_status/diff/log）应保持稳定暴露，实际 "
+                    + coreNames.size() + " 个：" + coreNames);
+            for (String coreEveryday : List.of("delete_file", "move_file", "command_status", "command_logs",
+                "stop_command")) {
+                assertTrue(coreNames.contains(coreEveryday), "高频核心原语首轮应常驻暴露避免破 KV 前缀缓存：" + coreEveryday);
+            }
+            // 低频延迟工具依然完整注册在 ToolRegistry 中，可随时按需激活
+            for (String deferred : List.of("git_branch", "git_commit", "git_stash", "anchored_edit", "web_fetch",
+                "command_tasks", "command_input", "read_task_history", "workspace_overview", "process_list")) {
                 assertTrue(prepared.tools().find(deferred).isPresent(), "延迟工具必须保持已注册：" + deferred);
                 assertFalse(coreNames.contains(deferred), "延迟工具首轮不应暴露：" + deferred);
             }
             // 直调延迟工具自动激活且不改变前段核心工具顺序
-            prepared.tools().enableIfDeferred("delete_file");
+            prepared.tools().enableIfDeferred("command_tasks");
             prepared.tools().enableIfDeferred("web_fetch");
             List<String> afterActivate = prepared.tools().definitions().stream().map(d -> d.name()).toList();
             assertEquals(coreNames, afterActivate.subList(0, coreNames.size()));
-            assertEquals(List.of("delete_file", "web_fetch"),
+            assertEquals(List.of("command_tasks", "web_fetch"),
                 afterActivate.subList(coreNames.size(), afterActivate.size()));
         } finally {
             commandTasks.close();

@@ -29,4 +29,15 @@ class RepeatStateTest {
         assertEquals(1, state.record("sig", List.of(outcome("same"))));
         assertEquals(2, state.record("sig", List.of(outcome("same\n\n[自纠偏提示] 换个工具"))));
     }
+
+    @Test
+    void detectsPeriodTwoOscillationAcrossAlternatingCalls() {
+        RepeatState state = new RepeatState();
+        assertEquals(1, state.record("a", List.of(outcome("err1"))));
+        assertEquals(1, state.record("b", List.of(outcome("err2"))));
+        assertEquals(1, state.record("a", List.of(outcome("err1"))));
+        assertEquals(2, state.record("b", List.of(outcome("err2"))));
+        assertEquals(2, state.record("a", List.of(outcome("err1"))));
+        assertEquals(3, state.record("b", List.of(outcome("err2"))));
+    }
 }

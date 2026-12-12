@@ -911,16 +911,10 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         }
 
         private static String mergeIdentifier(String current, String piece) {
-            if (piece == null || piece.isEmpty()) {
+            if (piece == null || piece.isEmpty() || current.equals(piece)) {
                 return current;
             }
-            if (current.isEmpty()) {
-                return piece;
-            }
-            if (current.equals(piece) || current.startsWith(piece)) {
-                return current;
-            }
-            if (piece.startsWith(current)) {
+            if (current.isEmpty() || piece.startsWith(current)) {
                 return piece;
             }
             return current + piece;

@@ -21,6 +21,7 @@ public final class ReasoningEnvelope {
     static final String ANTHROPIC_BLOCKS_PREFIX = "\u001e[pilot:anthropic-blocks]";
     static final String OPENAI_REASONING_PREFIX = "\u001e[pilot:openai-reasoning]";
     static final String GEMINI_THOUGHT_PREFIX = "\u001e[pilot:gemini-thought]";
+    private static final JsonMapper FALLBACK_MAPPER = JsonMapper.builder().build();
 
     private ReasoningEnvelope() {
     }
@@ -80,7 +81,7 @@ public final class ReasoningEnvelope {
 
     private static String extractGeminiText(String rawJson) {
         try {
-            JsonNode root = new JsonMapper().readTree(rawJson);
+            JsonNode root = FALLBACK_MAPPER.readTree(rawJson);
             return root == null ? "" : ModelHttp.text(root.get("thinking"));
         } catch (RuntimeException ignored) {
             return "";

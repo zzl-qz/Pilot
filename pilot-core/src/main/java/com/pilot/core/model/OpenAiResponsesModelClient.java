@@ -557,14 +557,18 @@ public final class OpenAiResponsesModelClient implements ModelClient {
             ModelResponse.FinishReason reason = finishReasonOf(completedResponse);
             // 若某些代理只在 response.completed.output 中返回完整项而漏发中间 item.done，这里补收
             if (completedResponse.path("output").isArray()) {
+                boolean hadStreamReasoning = !reasoningItems.isEmpty();
+                boolean hadStreamCalls = !callsByKey.isEmpty();
+                boolean hadStreamText = !text.isEmpty();
+                boolean hadStreamRefusal = !refusal.isEmpty();
                 for (JsonNode item : completedResponse.path("output")) {
                     String type = ModelHttp.text(item.get("type"));
-                    if ("reasoning".equals(type) && reasoningItems.isEmpty()) {
+                    if ("reasoning".equals(type) && !hadStreamReasoning) {
                         Map<String, Object> preserved = extractReasoningItem(item);
                         if (preserved != null) {
                             reasoningItems.add(preserved);
                         }
-                    } else if ("function_call".equals(type) && callsByKey.isEmpty()) {
+                    } else if ("function_call".equals(type) && !hadStreamCalls) {
                         String id = ModelHttp.text(item.get("call_id"));
                         StreamCall entry =
                             new StreamCall(ModelHttp.text(item.get("id")), id, ModelHttp.text(item.get("name")));
@@ -575,12 +579,12 @@ public final class OpenAiResponsesModelClient implements ModelClient {
                             String partType = ModelHttp.text(part.get("type"));
                             if ("output_text".equals(partType)) {
                                 collectCitations(part.path("annotations"), citations);
-                                if (text.isEmpty()) {
+                                if (!hadStreamText) {
                                     String fallbackText = ModelHttp.text(part.get("text"));
                                     text.append(fallbackText);
                                     ModelHttp.emit(textDelta, fallbackText);
                                 }
-                            } else if ("refusal".equals(partType) && refusal.isEmpty()) {
+                            } else if ("refusal".equals(partType) && !hadStreamRefusal) {
                                 refusal.append(ModelHttp.text(part.get("refusal")));
                             }
                         }

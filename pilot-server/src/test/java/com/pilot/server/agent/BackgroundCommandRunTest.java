@@ -78,8 +78,10 @@ class BackgroundCommandRunTest {
                 // The first execution turn is the one that has not observed a tool result yet.
                 if (messages.stream().noneMatch(message -> "tool".equals(message.role()))) {
                     assertTrue(tools.stream().anyMatch(tool -> tool.name().equals("run_command")));
-                    assertTrue(tools.stream().noneMatch(tool -> tool.name().equals("command_status")),
-                        "command_status 首轮应延迟加载，首轮仅暴露核心原语");
+                    assertTrue(tools.stream().anyMatch(tool -> tool.name().equals("command_status")),
+                        "command_status 应作为常驻核心原语首轮直接暴露以保护 KV 前缀缓存");
+                    assertTrue(tools.stream().noneMatch(tool -> tool.name().equals("command_tasks")),
+                        "command_tasks 低频工具首轮应延迟加载");
                     return new ModelResponse("启动后台命令", List.of(new ToolCall("background-start", "run_command",
                         Map.of("command", command, "background", true))));
                 }

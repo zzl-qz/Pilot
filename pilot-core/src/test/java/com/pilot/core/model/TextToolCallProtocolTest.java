@@ -13,9 +13,9 @@ import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
 
 class TextToolCallProtocolTest {
-    private static final List<ToolDefinition> TOOLS = List.of(
-        new ToolDefinition("read_file", "读取文件", Map.of("type", "object")),
-        new ToolDefinition("list_dir", "列出目录", Map.of("type", "object")));
+    private static final List<ToolDefinition> TOOLS =
+        List.of(new ToolDefinition("read_file", "读取文件", Map.of("type", "object")),
+            new ToolDefinition("list_dir", "列出目录", Map.of("type", "object")));
 
     @Test
     void parsesSingleAndMultipleToolCallsAndStripsTags() {
@@ -28,10 +28,12 @@ class TextToolCallProtocolTest {
 
         assertEquals(ModelResponse.FinishReason.TOOL_CALLS, parsed.finishReason());
         assertEquals(2, parsed.toolCalls().size());
-        assertEquals("text_call_1", parsed.toolCalls().get(0).callId());
+        assertTrue(parsed.toolCalls().get(0).callId().startsWith("text_call_"));
         assertEquals("read_file", parsed.toolCalls().get(0).name());
         assertEquals("README.md", parsed.toolCalls().get(0).args().get("path"));
-        assertEquals("text_call_2", parsed.toolCalls().get(1).callId());
+        assertTrue(parsed.toolCalls().get(1).callId().startsWith("text_call_"));
+        assertFalse(parsed.toolCalls().get(0).callId().equals(parsed.toolCalls().get(1).callId()),
+            "同轮及跨轮生成的 text_call ID 不得冲突");
         assertEquals("list_dir", parsed.toolCalls().get(1).name());
         assertEquals("src", parsed.toolCalls().get(1).args().get("path"));
         assertFalse(parsed.content().contains("<tool_call>"));
@@ -41,16 +43,17 @@ class TextToolCallProtocolTest {
 
     @Test
     void ignoresToolCallsInsideMarkdownFencesAndUnknownTools() {
-        String content = """
-            示例用法如下，请勿直接执行：
-            行内示例：`<tool_call>{"name":"read_file","arguments":{"path":"inline.txt"}}</tool_call>` 和 ``<tool_call>{"name":"list_dir","arguments":{"path":"inline2"}}</tool_call>``。
-            ```xml
-            <tool_call>{"name":"read_file","arguments":{"path":"fake.txt"}}</tool_call>
-            ```
-            ~~~json
-            <tool_call>{"name":"list_dir","arguments":{"path":"fake"}}</tool_call>
-            ~~~
-            """;
+        String content =
+            """
+                示例用法如下，请勿直接执行：
+                行内示例：`<tool_call>{"name":"read_file","arguments":{"path":"inline.txt"}}</tool_call>` 和 ``<tool_call>{"name":"list_dir","arguments":{"path":"inline2"}}</tool_call>``。
+                ```xml
+                <tool_call>{"name":"read_file","arguments":{"path":"fake.txt"}}</tool_call>
+                ```
+                ~~~json
+                <tool_call>{"name":"list_dir","arguments":{"path":"fake"}}</tool_call>
+                ~~~
+                """;
         assertFalse(TextToolCallProtocol.containsToolCallTag(content));
         ModelResponse fencedOnly = TextToolCallProtocol.parseResponse(new ModelResponse(content, List.of()), TOOLS);
         assertEquals(0, fencedOnly.toolCalls().size());
@@ -64,9 +67,7 @@ class TextToolCallProtocolTest {
 
     @Test
     void adaptsAssistantToolCallsAndToolMessagesToTextProtocol() {
-        List<Message> history = List.of(
-            Message.system("系统提示"),
-            Message.user("检查 README"),
+        List<Message> history = List.of(Message.system("系统提示"), Message.user("检查 README"),
             Message.assistant("读取中", List.of(new ToolCall("c1", "read_file", Map.of("path", "README.md")))),
             Message.tool("c1", "Pilot README body"));
 

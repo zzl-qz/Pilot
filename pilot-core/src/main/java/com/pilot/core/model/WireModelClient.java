@@ -123,6 +123,8 @@ public final class WireModelClient implements ModelClient {
     public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools) {
         try {
             return toModelResponse(wireClient.call(toWireRequest(messages, tools)));
+        } catch (RequestBudget.BudgetExceeded budget) {
+            throw budget;
         } catch (RuntimeException e) {
             throw translateFailure(e);
         }
@@ -131,12 +133,34 @@ public final class WireModelClient implements ModelClient {
     @Override
     public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools, Consumer<String> textDelta,
         Consumer<String> reasoningDelta) {
+        RuntimeException[] callbackFailure = new RuntimeException[1];
+        Consumer<String> safeText = wrapCallback(textDelta, callbackFailure);
+        Consumer<String> safeReasoning = wrapCallback(reasoningDelta, callbackFailure);
         try {
-            WireResponse.DeltaSink sink = new WireResponse.DeltaSink(textDelta, reasoningDelta);
+            WireResponse.DeltaSink sink = new WireResponse.DeltaSink(safeText, safeReasoning);
             return toModelResponse(wireClient.stream(toWireRequest(messages, tools), sink));
+        } catch (RequestBudget.BudgetExceeded budget) {
+            throw budget;
         } catch (RuntimeException e) {
+            if (callbackFailure[0] != null) {
+                throw callbackFailure[0];
+            }
             throw translateFailure(e);
         }
+    }
+
+    private static Consumer<String> wrapCallback(Consumer<String> delegate, RuntimeException[] failure) {
+        if (delegate == null) {
+            return null;
+        }
+        return chunk -> {
+            try {
+                delegate.accept(chunk);
+            } catch (RuntimeException e) {
+                failure[0] = e;
+                throw e;
+            }
+        };
     }
 
     WireRequest toWireRequest(List<Message> messages, List<ToolDefinition> tools) {
@@ -210,8 +234,9 @@ public final class WireModelClient implements ModelClient {
             }
         }
         WireResponse.WireUsage wu = res.usage();
-        ModelUsage usage = wu != null && wu.reported() ? new ModelUsage(wu.inputTokens(), wu.outputTokens(), 0L,
-            wu.cachedInputTokens(), 0L, true, wu.cachedInputTokens() > 0, false) : ModelUsage.unknown();
+        ModelUsage usage =
+            wu != null && wu.reported() ? new ModelUsage(wu.inputTokens(), wu.outputTokens(), wu.reasoningTokens(),
+                wu.cachedInputTokens(), 0L, true, wu.cachedInputTokens() > 0, false) : ModelUsage.unknown();
         ModelResponse.FinishReason finish = !calls.isEmpty() ? ModelResponse.FinishReason.TOOL_CALLS
             : ModelResponse.FinishReason.fromWire(res.finishReason());
         String reasoning = ReasoningEnvelope.encodeGeminiThought(mapper, res.reasoning(), signatures);

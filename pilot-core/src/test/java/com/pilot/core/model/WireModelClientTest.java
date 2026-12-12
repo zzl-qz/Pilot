@@ -244,4 +244,45 @@ class WireModelClientTest {
             server.stop(0);
         }
     }
+
+    @Test
+    void mapsThoughtsTokenCountGeneratesUniqueCallIdsAndFlagsMissingFinishReasonAsIncomplete() throws Exception {
+        AtomicInteger callCount = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1beta", exchange -> {
+            int n = callCount.incrementAndGet();
+            String body = switch (n) {
+                case 1 ->
+                    "{\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"read_file\",\"args\":{\"path\":\"A.java\"}}}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":12,\"candidatesTokenCount\":5,\"thoughtsTokenCount\":77}}";
+                case 2 ->
+                    "{\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"read_file\",\"args\":{\"path\":\"B.java\"}}}]},\"finishReason\":\"STOP\"}]}";
+                default -> "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"半截回答\"}]}}]}";
+            };
+            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, bytes.length);
+            try (OutputStream out = exchange.getResponseBody()) {
+                out.write(bytes);
+            }
+        });
+        server.start();
+        try {
+            URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/v1beta");
+            WireModelClient client =
+                WireModelClient.gemini(HTTP, MAPPER, base, "k", "gemini-2.5-pro", Duration.ofSeconds(5));
+            ModelResponse turn1 = client.chat(List.of(Message.user("step1")), List.of());
+            ModelResponse turn2 = client.chat(List.of(Message.user("step2")), List.of());
+            ModelResponse missingFinish = client.chat(List.of(Message.user("step3")), List.of());
+
+            assertEquals(77L, turn1.usage().reasoningTokens(), "Gemini thoughtsTokenCount 必须映射为 reasoningTokens");
+            assertTrue(turn1.toolCalls().getFirst().callId().startsWith("gem_"));
+            assertTrue(turn2.toolCalls().getFirst().callId().startsWith("gem_"));
+            assertTrue(!turn1.toolCalls().getFirst().callId().equals(turn2.toolCalls().getFirst().callId()),
+                "缺失 id 的 Gemini functionCall 跨轮必须生成全局唯一 ID");
+            assertEquals(ModelResponse.FinishReason.UNKNOWN, missingFinish.finishReason(),
+                "缺失 finishReason 且无 toolCalls 时必须返回 UNKNOWN/incomplete 而非伪造 STOP");
+        } finally {
+            server.stop(0);
+        }
+    }
 }

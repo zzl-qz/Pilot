@@ -10,8 +10,13 @@ import com.pilot.kit.util.Copies;
  */
 public record WireResponse(String content, List<WireRequest.WireToolCall> toolCalls, String reasoning,
     String finishReason, WireUsage usage) {
-    public record WireUsage(long inputTokens, long outputTokens, long cachedInputTokens, boolean reported) {
-        public static final WireUsage EMPTY = new WireUsage(0, 0, 0, false);
+    public record WireUsage(long inputTokens, long outputTokens, long cachedInputTokens, long reasoningTokens,
+        boolean reported) {
+        public WireUsage(long inputTokens, long outputTokens, long cachedInputTokens, boolean reported) {
+            this(inputTokens, outputTokens, cachedInputTokens, 0L, reported);
+        }
+
+        public static final WireUsage EMPTY = new WireUsage(0, 0, 0, 0L, false);
     }
 
     public record DeltaSink(Consumer<String> text, Consumer<String> reasoning) {
