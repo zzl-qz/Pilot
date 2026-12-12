@@ -122,6 +122,13 @@ html[data-theme] body .app > .topbar .topbar-right {
   margin-left: auto;
 }
 
+.topbar-status {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+}
+
 html[data-theme] body .app > .topbar .topbar-spotlight.pilot-btn {
   flex: none;
   height: var(--control-sm);
@@ -625,6 +632,15 @@ html[data-theme] .workbench-workspace-heading h2:focus-visible { outline: none; 
   }
 
   html[data-theme] body .app > .topbar .topbar-right {
+    flex: 0 1 auto;
+    min-width: var(--control-touch);
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+  }
+
+  html[data-theme] body .app > .topbar .topbar-right,
+  .topbar-status {
     gap: var(--space-1);
   }
 
@@ -638,6 +654,7 @@ html[data-theme] .workbench-workspace-heading h2:focus-visible { outline: none; 
   }
 
   html[data-theme] body .app > .topbar .crumbs {
+    min-width: var(--control-touch);
     gap: var(--space-1);
   }
 
@@ -667,6 +684,10 @@ html[data-theme] .workbench-workspace-heading h2:focus-visible { outline: none; 
   .workbench-workspace-dialog button { min-height: var(--control-touch); }
   .workbench-workspace-heading button { min-width: var(--control-touch); }
   .workbench-worktree-form { grid-template-columns: 1fr; align-items: stretch; }
+}
+
+@media (max-width: 360px) {
+  html[data-theme] body .app > .topbar .run-state.pilot-status-pill { max-width: 64px; }
 }
 
 /* === 9. Desktop Window Chrome Layer (macOS / Windows native = one layer above the app) === */
