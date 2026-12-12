@@ -317,7 +317,6 @@ try {
     });
   });
   await aDock.waitFor();
-  await aDock.locator('.approval-diff-preview summary').click();
   await aDock.locator('.approval-diff-lines', { hasText: '+fixed()' }).waitFor();
   await aDock.getByRole('button', { name: '允许修改 src/', exact: true }).click();
   await page.waitForFunction(() => window.calls.some((c) => c.name === 'savePermissionRules' && c.args[0].allow.includes('edit_file(src/**)')));

@@ -90,6 +90,15 @@ api.discardUnstaged = async (_id, path) => {
   if (window.discardShouldFail) return { ok: false, error: '该文件没有未暂存改动' };
   return { ok: true, error: null };
 };
+window.hunkCalls = [];
+api.stageHunk = async (_id, path, hunkPatch) => {
+  window.hunkCalls.push(['stageHunk', path, hunkPatch]);
+  return { ok: true, error: null };
+};
+api.discardHunk = async (_id, path, hunkPatch) => {
+  window.hunkCalls.push(['discardHunk', path, hunkPatch]);
+  return { ok: true, error: null };
+};
 api.restoreChanges = async (_id, body) => {
   window.calls.push(['restore', body]);
   return { restored: [], deleted: body.paths || [], failed: [], error: null };
@@ -238,9 +247,18 @@ async function runChecks(page, name) {
 
   await page.locator('.diff-split-cell.is-add button.n').first().click();
   await page.getByRole('textbox', { name: '审阅意见' }).fill('检查配置参数边界');
+  await page.getByRole('button', { name: '按批注改', exact: true }).waitFor();
   await page.getByRole('button', { name: '引用到输入框', exact: true }).click();
   assert.equal(await page.locator('.review-feedback').count(), 0);
   assert.match(await page.evaluate(() => window.quoted), /检查配置参数边界/);
+
+  // 6b. 块级接受（stageHunk）/ 拒绝（discardHunk）与审阅底栏（#review-bottom-bar）
+  await page.locator('.diff-hunk-accept').first().click();
+  await page.waitForFunction(() => window.hunkCalls.some(([action]) => action === 'stageHunk'));
+  await page.locator('.diff-hunk-reject').first().click();
+  await page.waitForFunction(() => window.hunkCalls.some(([action]) => action === 'discardHunk'));
+  await page.locator('#review-bottom-bar').waitFor();
+  assert.equal(await page.locator('#review-bottom-bar').getByRole('button', { name: '推送', exact: true }).count(), 1);
 
   // 7. 点击「准备提交」展开 GitCommitBar、生成草稿、提交后自动收折
   await page.getByRole('button', { name: '准备提交', exact: true }).click();

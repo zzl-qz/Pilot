@@ -612,15 +612,15 @@ async function verify(page, name) {
     await page.waitForTimeout(60);
   }
 
-  // 选中一行并测试「直接发送修改」
+  // 选中一行并测试「按批注改」
   await page.locator('.diff-split-cell.is-add button.n').first().click();
   await page.locator('.review-feedback textarea').fill('请把重试上限改成 3 次');
-  await page.locator('.review-feedback button:has-text("直接发送修改")').click();
+  await page.locator('.review-feedback button:has-text("按批注改")').click();
   const sentFeedback = await page.evaluate(() => window.metrics.submittedInputs);
   assert.equal(sentFeedback.length, 1);
-  assert.ok(sentFeedback[0].includes('src/app.ts') && sentFeedback[0].includes('请把重试上限改成 3 次'), '直接发送修改应携带代码引用与批注');
+  assert.ok(sentFeedback[0].includes('src/app.ts') && sentFeedback[0].includes('请把重试上限改成 3 次'), '按批注改应携带代码引用与批注');
 
-  // 点击第 2 个 hunk 的「撤销此块」
+  // 点击第 2 个 hunk 的「拒绝」
   await page.locator('.diff-hunk-undo').nth(1).click();
   await page.waitForFunction(() => window.metrics.discardHunkCalls.length === 1);
   const hunkCall = await page.evaluate(() => window.metrics.discardHunkCalls[0]);

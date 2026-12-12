@@ -5608,6 +5608,72 @@
         }
       }
     },
+    "/api/sessions/{id}/diff/stage-hunk": {
+      "post": {
+        "operationId": "ChangeController.stageHunk",
+        "tags": [
+          "Change"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sessions/{id}/diff/unstage-hunk": {
+      "post": {
+        "operationId": "ChangeController.unstageHunk",
+        "tags": [
+          "Change"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/sessions/{id}/events": {
       "get": {
         "operationId": "SessionHistoryController.events",
