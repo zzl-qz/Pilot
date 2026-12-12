@@ -286,7 +286,7 @@ class OsSandboxTest {
             OsSandbox.Launch winStrict = OsSandbox.wrap(List.of("mvn", "-v"), root, OsSandbox.Family.WINDOWS, true);
             assertTrue(winStrict.command().isEmpty(), "严格沙箱模式下 Windows 缺运行器应 fail-closed：" + winStrict.label());
             assertFalse(winStrict.enforced());
-            assertTrue(winStrict.label().contains("严格沙箱"), winStrict.label());
+            assertTrue(winStrict.label().contains("命令未启动"), winStrict.label());
         } finally {
             if (prevStrict == null) {
                 System.clearProperty("pilot.sandbox.strict");
@@ -394,6 +394,8 @@ class OsSandboxTest {
         Files.writeString(root.resolve(".git/config"), "seed\n");
         String previous = System.setProperty("pilot.windows.sandbox.runner", runner.toString());
         String previousSmoke = System.setProperty("pilot.windows.sandbox.smoke", "false");
+        Path privateTemp = Files.createTempDirectory(workspace.getParent(), "pilot-sandbox-temp-");
+        String previousTempDir = System.setProperty("pilot.temp.dir", privateTemp.toString());
         try {
             OsSandbox.Launch launch = OsSandbox.wrap(
                 List.of("cmd", "/c", "echo ok>inside.txt&echo hacked>.git\\config&echo no>\"" + escape + "\""), root);
@@ -413,6 +415,7 @@ class OsSandboxTest {
         } finally {
             restoreRunner(previous);
             restoreProperty("pilot.windows.sandbox.smoke", previousSmoke);
+            restoreProperty("pilot.temp.dir", previousTempDir);
         }
     }
 

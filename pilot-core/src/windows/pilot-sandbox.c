@@ -29,6 +29,8 @@
 #define PILOT_MAX_WRITES 16
 #define PILOT_MAX_DENIES 64
 #define PILOT_MAX_COMMAND 32768
+/* runner 自身的失败（不是命令失败、也不是被沙箱拒绝）：Java 侧按这个退出码判「沙箱坏了」。 */
+#define PILOT_RUNNER_FAILURE 127
 
 static int fail(DWORD code) {
     return code == 0 ? 1 : (int) code;
@@ -55,22 +57,166 @@ static PSID capability_sid(const wchar_t *workspace) {
     return sid;
 }
 
-static HANDLE restricted_token(PSID capability) {
-    HANDLE current = NULL;
-    HANDLE restricted = NULL;
-    SID_AND_ATTRIBUTES only[1];
-    only[0].Sid = capability;
-    only[0].Attributes = 0;
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY,
-            &current)) {
+/* 取一个 well-known SID（Everyone / Low 完整性标签）；失败返回 NULL。 */
+static PSID well_known_sid(WELL_KNOWN_SID_TYPE type) {
+    DWORD length = SECURITY_MAX_SID_SIZE;
+    PSID sid = LocalAlloc(LPTR, length);
+    if (sid == NULL) {
         return NULL;
     }
-    if (!CreateRestrictedToken(current, DISABLE_MAX_PRIVILEGE | LUA_TOKEN | WRITE_RESTRICTED, 0, NULL, 0, NULL, 1,
-            only, &restricted)) {
+    if (!CreateWellKnownSid(type, NULL, sid, &length)) {
+        LocalFree(sid);
+        return NULL;
+    }
+    return sid;
+}
+
+/* 登录会话 SID（S-1-5-5-x-y）：受限令牌缺它时早启动阶段会 0xC0000142。 */
+static PSID logon_sid(HANDLE token) {
+    DWORD needed = 0;
+    GetTokenInformation(token, TokenGroups, NULL, 0, &needed);
+    if (needed == 0) {
+        return NULL;
+    }
+    TOKEN_GROUPS *groups = HeapAlloc(GetProcessHeap(), 0, needed);
+    if (groups == NULL) {
+        return NULL;
+    }
+    PSID copy = NULL;
+    if (GetTokenInformation(token, TokenGroups, groups, needed, &needed)) {
+        for (DWORD index = 0; index < groups->GroupCount; ++index) {
+            if ((groups->Groups[index].Attributes & SE_GROUP_LOGON_ID) != SE_GROUP_LOGON_ID) {
+                continue;
+            }
+            DWORD length = GetLengthSid(groups->Groups[index].Sid);
+            copy = LocalAlloc(LPTR, length);
+            if (copy != NULL && !CopySid(length, copy, groups->Groups[index].Sid)) {
+                LocalFree(copy);
+                copy = NULL;
+            }
+            break;
+        }
+    }
+    HeapFree(GetProcessHeap(), 0, groups);
+    return copy;
+}
+
+static PSID current_logon_sid(void) {
+    HANDLE token = NULL;
+    PSID copy = NULL;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
+        return NULL;
+    }
+    copy = logon_sid(token);
+    CloseHandle(token);
+    return copy;
+}
+
+/* 当前进程用户 SID；ACL 修复用它补完全控制。 */
+static PSID current_user_sid(void) {
+    HANDLE token = NULL;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
+        return NULL;
+    }
+    DWORD needed = 0;
+    GetTokenInformation(token, TokenUser, NULL, 0, &needed);
+    TOKEN_USER *user = needed == 0 ? NULL : HeapAlloc(GetProcessHeap(), 0, needed);
+    PSID copy = NULL;
+    if (user != NULL && GetTokenInformation(token, TokenUser, user, needed, &needed)) {
+        DWORD length = GetLengthSid(user->User.Sid);
+        copy = LocalAlloc(LPTR, length);
+        if (copy != NULL && !CopySid(length, copy, user->User.Sid)) {
+            LocalFree(copy);
+            copy = NULL;
+        }
+    }
+    if (user != NULL) {
+        HeapFree(GetProcessHeap(), 0, user);
+    }
+    CloseHandle(token);
+    return copy;
+}
+
+/*
+ * 限制 SID 列表 = [登录 SID, Everyone, 工作区能力 SID]。
+ *
+ * 只放能力 SID 时：早启动 DLL 初始化拿不到桌面/设备对象（0xC0000142），git/node 打开 NUL 也被
+ * 第二次写检查拒绝。Everyone 带来的宽泛写权限由「令牌降 Low + 授权目录 Low 标签」压回去：
+ * 没打标签的对象一律 no-write-up，所以 Everyone 授权不会变成实际可写。
+ */
+static HANDLE restricted_token(PSID capability, PSID logon, PSID world) {
+    HANDLE current = NULL;
+    HANDLE restricted = NULL;
+    SID_AND_ATTRIBUTES sids[3];
+    sids[0].Sid = logon;
+    sids[0].Attributes = 0;
+    sids[1].Sid = world;
+    sids[1].Attributes = 0;
+    sids[2].Sid = capability;
+    sids[2].Attributes = 0;
+    if (!OpenProcessToken(GetCurrentProcess(),
+            TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT, &current)) {
+        return NULL;
+    }
+    if (!CreateRestrictedToken(current, DISABLE_MAX_PRIVILEGE | WRITE_RESTRICTED, 0, NULL, 0, NULL, 3, sids,
+            &restricted)) {
         restricted = NULL;
     }
     CloseHandle(current);
     return restricted;
+}
+
+/* 令牌降到 Low 完整性；不降的话 Low 标签对它不起作用。 */
+static BOOL lower_integrity(HANDLE token, PSID low) {
+    DWORD sidLength = GetLengthSid(low);
+    DWORD length = sizeof(SID_AND_ATTRIBUTES) + sidLength;
+    BYTE *buffer = LocalAlloc(LPTR, length);
+    if (buffer == NULL) {
+        return FALSE;
+    }
+    SID_AND_ATTRIBUTES *label = (SID_AND_ATTRIBUTES *)buffer;
+    label->Sid = low;
+    label->Attributes = SE_GROUP_INTEGRITY;
+    CopyMemory(buffer + sizeof(SID_AND_ATTRIBUTES), low, sidLength);
+    BOOL ok = SetTokenInformation(token, TokenIntegrityLevel, buffer, length) != 0;
+    LocalFree(buffer);
+    return ok;
+}
+
+/*
+ * 默认 DACL 里没有限制 SID 时，子进程新建匿名管道会过不了第二次写检查（spawn EPERM）。
+ * 把限制 SID 的完全控制 ACE 合并进默认 DACL。
+ */
+static BOOL extend_default_dacl(HANDLE token, PSID sid) {
+    DWORD needed = 0;
+    GetTokenInformation(token, TokenDefaultDacl, NULL, 0, &needed);
+    if (needed == 0) {
+        return FALSE;
+    }
+    TOKEN_DEFAULT_DACL *info = HeapAlloc(GetProcessHeap(), 0, needed);
+    if (info == NULL) {
+        return FALSE;
+    }
+    BOOL ok = FALSE;
+    if (GetTokenInformation(token, TokenDefaultDacl, info, needed, &needed)) {
+        EXPLICIT_ACCESSW request;
+        ZeroMemory(&request, sizeof(request));
+        request.grfAccessPermissions = FILE_ALL_ACCESS;
+        request.grfAccessMode = GRANT_ACCESS;
+        request.grfInheritance = NO_INHERITANCE;
+        request.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+        request.Trustee.TrusteeType = TRUSTEE_IS_UNKNOWN;
+        request.Trustee.ptstrName = (LPWSTR)sid;
+        PACL updated = NULL;
+        if (SetEntriesInAclW(1, &request, info->DefaultDacl, &updated) == ERROR_SUCCESS) {
+            TOKEN_DEFAULT_DACL merged;
+            merged.DefaultDacl = updated;
+            ok = SetTokenInformation(token, TokenDefaultDacl, &merged, sizeof(merged)) != 0;
+            LocalFree(updated);
+        }
+    }
+    HeapFree(GetProcessHeap(), 0, info);
+    return ok;
 }
 
 static BOOL acl_has(PACL dacl, PSID sid, BOOL deny) {
@@ -130,61 +276,120 @@ static BOOL apply_ace(const wchar_t *path, PSID sid, BOOL deny, BOOL directory) 
     return applied;
 }
 
-static void grant_tree(const wchar_t *root, PSID sid) {
-    wchar_t pattern[PILOT_PATH_CHARS];
-    if (wcslen(root) + 3 >= PILOT_PATH_CHARS) {
-        return;
+/* 授权掩码：读写执行 + 删除（icacls 里显示的 Modify），不给 WRITE_DAC/WRITE_OWNER，子进程改不了自己的 ACL。 */
+#define PILOT_GRANT_MASK 0x1301BFu
+
+/* SACL 里是否已经有 Low 标签。 */
+static BOOL sacl_has(PACL sacl, PSID low) {
+    if (sacl == NULL) {
+        return FALSE;
     }
-    wcscpy(pattern, root);
-    wcscat(pattern, L"\\*");
-    WIN32_FIND_DATAW item;
-    HANDLE find = FindFirstFileW(pattern, &item);
-    if (find == INVALID_HANDLE_VALUE) {
-        return;
+    for (WORD index = 0; index < sacl->AceCount; ++index) {
+        LPVOID entry = NULL;
+        if (!GetAce(sacl, index, &entry)) {
+            continue;
+        }
+        SYSTEM_MANDATORY_LABEL_ACE *ace = (SYSTEM_MANDATORY_LABEL_ACE *)entry;
+        if (ace->Header.AceType == SYSTEM_MANDATORY_LABEL_ACE_TYPE && EqualSid((PSID)&ace->SidStart, low)) {
+            return TRUE;
+        }
     }
-    do {
-        if (wcscmp(item.cFileName, L".") == 0 || wcscmp(item.cFileName, L"..") == 0) {
-            continue;
-        }
-        wchar_t child[PILOT_PATH_CHARS];
-        if (wcslen(root) + wcslen(item.cFileName) + 2 >= PILOT_PATH_CHARS) {
-            continue;
-        }
-        wcscpy(child, root);
-        wcscat(child, L"\\");
-        wcscat(child, item.cFileName);
-        BOOL directory = (item.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-        if (acl_has_on_path(child, sid, FALSE)) {
-            continue;
-        }
-        if (!apply_ace(child, sid, FALSE, directory)) {
-            /* 权限不足的条目跳过：不让一个只读文件挡住整个工作区的授权。 */
-            continue;
-        }
-        // 符号链接和目录联接不跟进去，避免授权跑到工作区外面
-        if (directory && (item.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0) {
-            grant_tree(child, sid);
-        }
-    } while (FindNextFileW(find, &item));
-    FindClose(find);
+    return FALSE;
 }
 
-static BOOL authorize(const wchar_t *path, PSID sid) {
+/* 单条 Low 标签 ACL：继承到子容器和对象，未来新建的条目自动带标签。 */
+static BOOL build_low_label_acl(PSID low, PACL *out) {
+    DWORD sidLength = GetLengthSid(low);
+    DWORD length = sizeof(ACL) + sizeof(SYSTEM_MANDATORY_LABEL_ACE) - sizeof(DWORD) + sidLength;
+    PACL acl = LocalAlloc(LPTR, length);
+    if (acl == NULL) {
+        return FALSE;
+    }
+    if (!InitializeAcl(acl, length, ACL_REVISION)
+        || !AddMandatoryAce(acl, ACL_REVISION, OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE,
+            SYSTEM_MANDATORY_LABEL_NO_WRITE_UP, low)) {
+        LocalFree(acl);
+        return FALSE;
+    }
+    *out = acl;
+    return TRUE;
+}
+
+/*
+ * 一次合并写三件事：能力 SID 的 Modify ACE、world SID 的 FILE_DELETE_CHILD deny、Low 标签。
+ * 完全幂等：三样都在就直接返回，避免每次重铺整棵树。失败即返回 FALSE（上层 fail-closed），
+ * 不再像旧版那样跳过条目——跳过等于留下一个写不进去的工作区，问题只会更晚暴露。
+ */
+static BOOL grant_write(const wchar_t *path, PSID capability, PSID low, PSID world) {
     DWORD attributes = GetFileAttributesW(path);
     if (attributes == INVALID_FILE_ATTRIBUTES) {
         return FALSE;
     }
     BOOL directory = (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-    if (acl_has_on_path(path, sid, FALSE)) {
-        return TRUE;
-    }
-    if (!apply_ace(path, sid, FALSE, directory)) {
+    PACL dacl = NULL;
+    PACL sacl = NULL;
+    PSECURITY_DESCRIPTOR descriptor = NULL;
+    if (GetNamedSecurityInfoW((LPWSTR)path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION,
+            NULL, NULL, &dacl, &sacl, &descriptor) != ERROR_SUCCESS) {
+        fprintf(stderr, "pilot-sandbox: read security failed (%lu) on %ls\n", (unsigned long)GetLastError(), path);
         return FALSE;
     }
-    if (directory) {
-        grant_tree(path, sid);
+    BOOL complete = acl_has(dacl, capability, FALSE) && acl_has(dacl, world, TRUE) && sacl_has(sacl, low);
+    if (complete) {
+        LocalFree(descriptor);
+        return TRUE;
+    }
+    EXPLICIT_ACCESSW entries[2];
+    ZeroMemory(entries, sizeof(entries));
+    entries[0].grfAccessPermissions = FILE_DELETE_CHILD;
+    entries[0].grfAccessMode = DENY_ACCESS;
+    entries[0].grfInheritance = NO_INHERITANCE;
+    entries[0].Trustee.TrusteeForm = TRUSTEE_IS_SID;
+    entries[0].Trustee.TrusteeType = TRUSTEE_IS_UNKNOWN;
+    entries[0].Trustee.ptstrName = (LPWSTR)world;
+    entries[1].grfAccessPermissions = PILOT_GRANT_MASK;
+    entries[1].grfAccessMode = GRANT_ACCESS;
+    entries[1].grfInheritance = directory ? (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE) : NO_INHERITANCE;
+    entries[1].Trustee.TrusteeForm = TRUSTEE_IS_SID;
+    entries[1].Trustee.TrusteeType = TRUSTEE_IS_UNKNOWN;
+    entries[1].Trustee.ptstrName = (LPWSTR)capability;
+    PACL updated = NULL;
+    DWORD merge = SetEntriesInAclW(2, entries, dacl, &updated);
+    LocalFree(descriptor);
+    if (merge != ERROR_SUCCESS) {
+        fprintf(stderr, "pilot-sandbox: merge security failed (%lu) on %ls\n", (unsigned long)merge, path);
+        return FALSE;
+    }
+    DWORD applied = SetNamedSecurityInfoW((LPWSTR)path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, updated,
+        NULL);
+    LocalFree(updated);
+    if (applied != ERROR_SUCCESS) {
+        fprintf(stderr, "pilot-sandbox: set dacl failed (%lu) on %ls\n", (unsigned long)applied, path);
+        return FALSE;
+    }
+    // 标签单独写：DACL+LABEL 合在一次调用里会要求 SE_SECURITY_NAME，普通用户目录上直接被拒（5）；
+    // 只写 LABEL 时只要 WRITE_OWNER，和 icacls /setintegritylevel 的权限要求一致。
+    PACL labelAcl = NULL;
+    if (!build_low_label_acl(low, &labelAcl)) {
+        fprintf(stderr, "pilot-sandbox: build label failed (%lu) on %ls\n", (unsigned long)GetLastError(), path);
+        return FALSE;
+    }
+    DWORD labelApplied = SetNamedSecurityInfoW((LPWSTR)path, SE_FILE_OBJECT, LABEL_SECURITY_INFORMATION, NULL, NULL,
+        NULL, labelAcl);
+    LocalFree(labelAcl);
+    if (labelApplied != ERROR_SUCCESS) {
+        fprintf(stderr, "pilot-sandbox: set integrity label failed (%lu) on %ls\n", (unsigned long)labelApplied, path);
+        return FALSE;
     }
     return TRUE;
+}
+
+static BOOL authorize(const wchar_t *path, PSID capability, PSID low, PSID world) {
+    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) {
+        return FALSE;
+    }
+    // 只授根目录：Windows 会把可继承的 ACE 和 Low 标签传播到整棵子树（DSH 也是这个模型）。
+    return grant_write(path, capability, low, world);
 }
 
 /*
@@ -348,25 +553,241 @@ static wchar_t *child_environment(const wchar_t *temp) {
     return block;
 }
 
+/* 该 DACL 是否已经给用户 WRITE_DAC + WRITE_OWNER（打 Low 标签所需的最小权利）。 */
+static BOOL acl_grants_control(PACL dacl, PSID user) {
+    if (dacl == NULL) {
+        return FALSE;
+    }
+    for (WORD index = 0; index < dacl->AceCount; ++index) {
+        LPVOID entry = NULL;
+        if (!GetAce(dacl, index, &entry)) {
+            continue;
+        }
+        ACCESS_ALLOWED_ACE *ace = (ACCESS_ALLOWED_ACE *)entry;
+        if (ace->Header.AceType != ACCESS_ALLOWED_ACE_TYPE || !EqualSid((PSID)&ace->SidStart, user)) {
+            continue;
+        }
+        if ((ace->Mask & (WRITE_DAC | WRITE_OWNER)) == (WRITE_DAC | WRITE_OWNER)) {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+static BOOL path_has_control(const wchar_t *path, PSID user) {
+    BOOL present = FALSE;
+    PACL dacl = NULL;
+    PSECURITY_DESCRIPTOR descriptor = NULL;
+    if (GetNamedSecurityInfoW((LPWSTR)path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &dacl, NULL,
+            &descriptor) == ERROR_SUCCESS) {
+        present = acl_grants_control(dacl, user);
+        LocalFree(descriptor);
+    }
+    return present;
+}
+
+/* 给一个目录补当前用户完全控制（OI|CI），然后回读验证。 */
+static BOOL repair_directory(const wchar_t *path, PSID user) {
+    DWORD attributes = GetFileAttributesW(path);
+    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0
+        || (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        fprintf(stderr, "pilot-sandbox: repair refuses %ls (not a directory or a reparse point)\n", path);
+        return FALSE;
+    }
+    PACL existing = NULL;
+    PSECURITY_DESCRIPTOR descriptor = NULL;
+    if (GetNamedSecurityInfoW((LPWSTR)path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &existing, NULL,
+            &descriptor) != ERROR_SUCCESS) {
+        return FALSE;
+    }
+    EXPLICIT_ACCESSW request;
+    ZeroMemory(&request, sizeof(request));
+    request.grfAccessPermissions = FILE_ALL_ACCESS;
+    request.grfAccessMode = GRANT_ACCESS;
+    request.grfInheritance = OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE;
+    request.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+    request.Trustee.TrusteeType = TRUSTEE_IS_USER;
+    request.Trustee.ptstrName = (LPWSTR)user;
+    PACL updated = NULL;
+    DWORD merge = SetEntriesInAclW(1, &request, existing, &updated);
+    LocalFree(descriptor);
+    if (merge != ERROR_SUCCESS) {
+        fprintf(stderr, "pilot-sandbox: repair merge failed (%lu) on %ls\n", (unsigned long)merge, path);
+        return FALSE;
+    }
+    DWORD applied = SetNamedSecurityInfoW((LPWSTR)path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, updated,
+        NULL);
+    LocalFree(updated);
+    if (applied != ERROR_SUCCESS) {
+        fprintf(stderr, "pilot-sandbox: repair apply failed (%lu) on %ls\n", (unsigned long)applied, path);
+        return FALSE;
+    }
+    if (!path_has_control(path, user)) {
+        fprintf(stderr, "pilot-sandbox: repair verification failed on %ls\n", path);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+/* 从目标往上收集祖先（含目标），到 allow_root 或盘根为止；返回层数。 */
+static int collect_chain(const wchar_t *target, const wchar_t *allow_root, wchar_t chain[][PILOT_PATH_CHARS]) {
+    int count = 0;
+    wchar_t cursor[PILOT_PATH_CHARS];
+    wcsncpy(cursor, target, PILOT_PATH_CHARS - 1);
+    cursor[PILOT_PATH_CHARS - 1] = 0;
+    while (count < 64) {
+        wcsncpy(chain[count], cursor, PILOT_PATH_CHARS - 1);
+        chain[count][PILOT_PATH_CHARS - 1] = 0;
+        count++;
+        size_t length = wcslen(cursor);
+        if (length <= 3) {
+            break;
+        }
+        if (allow_root != NULL && _wcsicmp(cursor, allow_root) == 0) {
+            break;
+        }
+        while (length > 3 && cursor[length - 1] != L'\\') {
+            --length;
+        }
+        if (length <= 3) {
+            break;
+        }
+        cursor[length - 1] = 0;
+    }
+    return count;
+}
+
+/*
+ * 诊断并修复：链路上缺 WRITE_DAC/WRITE_OWNER 的目录补当前用户完全控制，逐条回读验证，
+ * 再对目标子树做有界扫描。只加权限、不动 owner、不删 deny、不跟 reparse point。
+ * 这是显式操作（脚本调用），不在每条命令的热路径上。
+ */
+static int repair_acl(const wchar_t *target, const wchar_t *allow_root) {
+    PSID user = current_user_sid();
+    if (user == NULL) {
+        fprintf(stderr, "pilot-sandbox: repair cannot read the current user SID\n");
+        return PILOT_RUNNER_FAILURE;
+    }
+    wchar_t chain[64][PILOT_PATH_CHARS];
+    int count = collect_chain(target, allow_root, chain);
+    int repaired = 0;
+    int verified = 0;
+    int failed = 0;
+    /* 从最上层往下修：父目录没有 WRITE_DAC 时，子目录的修复也会被拒绝。 */
+    for (int i = count - 1; i >= 0; --i) {
+        if (path_has_control(chain[i], user)) {
+            verified++;
+            printf("REPAIR ok %ls (already has control)\n", chain[i]);
+            continue;
+        }
+        if (repair_directory(chain[i], user)) {
+            repaired++;
+            verified++;
+            printf("REPAIR ok %ls (granted full control)\n", chain[i]);
+        } else {
+            failed++;
+            printf("REPAIR failed %ls\n", chain[i]);
+        }
+    }
+    /* 目标子树里有界扫描：只修缺控制权的目录，最多 5000 个。 */
+    if (GetFileAttributesW(target) != INVALID_FILE_ATTRIBUTES) {
+        wchar_t pattern[PILOT_PATH_CHARS];
+        if (wcslen(target) + 3 < PILOT_PATH_CHARS) {
+            wcscpy(pattern, target);
+            wcscat(pattern, L"\\*");
+            WIN32_FIND_DATAW item;
+            HANDLE find = FindFirstFileW(pattern, &item);
+            if (find != INVALID_HANDLE_VALUE) {
+                int scanned = 0;
+                do {
+                    if (scanned++ > 5000) {
+                        printf("REPAIR truncated subtree scan at %d entries\n", scanned);
+                        break;
+                    }
+                    if ((item.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0
+                        || (item.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+                        || wcscmp(item.cFileName, L".") == 0 || wcscmp(item.cFileName, L"..") == 0) {
+                        continue;
+                    }
+                    wchar_t child[PILOT_PATH_CHARS];
+                    if (wcslen(target) + wcslen(item.cFileName) + 2 >= PILOT_PATH_CHARS) {
+                        continue;
+                    }
+                    wcscpy(child, target);
+                    wcscat(child, L"\\");
+                    wcscat(child, item.cFileName);
+                    if (path_has_control(child, user)) {
+                        continue;
+                    }
+                    if (repair_directory(child, user)) {
+                        repaired++;
+                        verified++;
+                        printf("REPAIR ok %ls (granted full control)\n", child);
+                    } else {
+                        failed++;
+                        printf("REPAIR failed %ls\n", child);
+                    }
+                } while (FindNextFileW(find, &item));
+                FindClose(find);
+            }
+        }
+    }
+    printf("RECAP repaired=%d verified=%d failed=%d\n", repaired, verified, failed);
+    LocalFree(user);
+    return failed == 0 ? 0 : PILOT_RUNNER_FAILURE;
+}
+
 static int probe(void) {
-    int status = 1;
-    PSID sid = capability_sid(L"probe");
-    if (sid == NULL) {
-        return fail(GetLastError());
-    }
-    HANDLE token = restricted_token(sid);
-    if (token == NULL) {
-        status = fail(GetLastError());
+    int status = PILOT_RUNNER_FAILURE;
+    PSID capability = capability_sid(L"probe");
+    PSID world = well_known_sid(WinWorldSid);
+    PSID low = well_known_sid(WinLowLabelSid);
+    PSID logon = current_logon_sid();
+    if (capability != NULL && world != NULL && low != NULL && logon != NULL) {
+        HANDLE token = restricted_token(capability, logon, world);
+        if (token == NULL) {
+            status = fail(GetLastError());
+        } else if (!lower_integrity(token, low)) {
+            status = fail(GetLastError());
+        } else {
+            status = 0;
+        }
+        if (token != NULL) {
+            CloseHandle(token);
+        }
     } else {
-        status = 0;
-        CloseHandle(token);
+        status = fail(GetLastError());
     }
-    FreeSid(sid);
+    if (capability != NULL) {
+        FreeSid(capability);
+    }
+    if (world != NULL) {
+        LocalFree(world);
+    }
+    if (low != NULL) {
+        LocalFree(low);
+    }
+    if (logon != NULL) {
+        LocalFree(logon);
+    }
     return status;
 }
 
+/* child 是否等于 parent 或在其之下（大小写不敏感，按目录边界比较）。 */
+static BOOL path_inside(const wchar_t *child, const wchar_t *parent) {
+    size_t parentLength = wcslen(parent);
+    size_t childLength = wcslen(child);
+    if (parentLength == 0 || childLength < parentLength || _wcsnicmp(child, parent, parentLength) != 0) {
+        return FALSE;
+    }
+    if (childLength == parentLength) {
+        return TRUE;
+    }
+    return child[parentLength] == L'\\' || parent[parentLength - 1] == L'\\';
+}
+
 int main(void) {
-    int status = 1;
+    int status = PILOT_RUNNER_FAILURE;
     int argc = 0;
     wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     const wchar_t *workspace = NULL;
@@ -382,6 +803,9 @@ int main(void) {
     int write_count = 0;
     int deny_count = 0;
     PSID sid = NULL;
+    PSID world = NULL;
+    PSID low = NULL;
+    PSID logon = NULL;
     HANDLE token = NULL;
     wchar_t *command_line = NULL;
     wchar_t *environment = NULL;
@@ -390,6 +814,21 @@ int main(void) {
     }
     if (argc >= 2 && wcscmp(argv[1], L"--probe") == 0) {
         status = probe();
+        LocalFree(argv);
+        return status;
+    }
+    if (argc >= 3 && wcscmp(argv[1], L"--repair-acl") == 0) {
+        static wchar_t repair_path[PILOT_PATH_CHARS];
+        static wchar_t allow_root[PILOT_PATH_CHARS];
+        absolute_path(argv[2], repair_path);
+        const wchar_t *allow = NULL;
+        for (int i = 3; i + 1 < argc; ++i) {
+            if (wcscmp(argv[i], L"--allow-root") == 0) {
+                absolute_path(argv[i + 1], allow_root);
+                allow = allow_root;
+            }
+        }
+        status = repair_acl(repair_path, allow);
         LocalFree(argv);
         return status;
     }
@@ -438,33 +877,68 @@ int main(void) {
         fprintf(stderr, "pilot-sandbox: usage: --workspace DIR [--workdir DIR] [--temp DIR] [--write DIR]... [--deny PATH]... -- command args...\n");
         goto done;
     }
-    if (temp != NULL && !ensure_directory(temp)) {
-        fprintf(stderr, "pilot-sandbox: cannot create the private temp directory\n");
+    if (temp != NULL && path_inside(temp, workspace)) {
+        fprintf(stderr,
+            "pilot-sandbox: private temp directory must be outside the workspace (workspace=%ls temp=%ls); "
+            "set TEMP/TMP outside the workspace, or move the data directory\n",
+            workspace, temp);
         goto done;
+    }
+    if (temp != NULL && !ensure_directory(temp)) {
+        fprintf(stderr, "pilot-sandbox: cannot create the private temp directory (%lu)\n", (unsigned long)GetLastError());
+        goto done;
+    }
+    if (temp != NULL) {
+        // 私有临时目录是我们自己建的，先补当前用户完全控制：打 Low 标签需要 WRITE_OWNER，
+        // 而 owner 隐式只有 WRITE_DAC。失败就 fail-closed，不静默跳过。
+        PSID owner = current_user_sid();
+        BOOL ready = owner != NULL && repair_directory(temp, owner);
+        if (owner != NULL) {
+            LocalFree(owner);
+        }
+        if (!ready) {
+            fprintf(stderr, "pilot-sandbox: cannot prepare the private temp directory %ls\n", temp);
+            goto done;
+        }
     }
     sid = capability_sid(workspace);
-    if (sid == NULL) {
+    world = well_known_sid(WinWorldSid);
+    low = well_known_sid(WinLowLabelSid);
+    logon = current_logon_sid();
+    if (sid == NULL || world == NULL || low == NULL || logon == NULL) {
+        fprintf(stderr, "pilot-sandbox: cannot build the restricting SID list\n");
         status = fail(GetLastError());
         goto done;
     }
-    token = restricted_token(sid);
-    if (token == NULL) {
-        status = fail(GetLastError());
-        goto done;
-    }
-    if (!authorize(workspace, sid)) {
-        fprintf(stderr, "pilot-sandbox: cannot grant write access to the workspace\n");
+    if (!authorize(workspace, sid, low, world)) {
+        fprintf(stderr,
+            "pilot-sandbox: cannot grant write access to the workspace; run "
+            "scripts/repair-windows-sandbox-acl.ps1 -Path \"%ls\" to repair Windows file permissions "
+            "(if that fails, check the runner itself is not inside a Low-integrity directory: icacls \"%ls\")\n",
+            workspace, argv[0]);
         goto done;
     }
     for (int i = 0; i < write_count; ++i) {
-        if (!authorize(writes[i], sid)) {
-            fprintf(stderr, "pilot-sandbox: cannot grant write access to %ls\n", writes[i]);
+        if (!authorize(writes[i], sid, low, world)) {
+            fprintf(stderr,
+                "pilot-sandbox: cannot grant write access to %ls; run "
+                "scripts/repair-windows-sandbox-acl.ps1 -Path \"%ls\" to repair Windows file permissions\n",
+                writes[i], workspace);
             goto done;
         }
     }
     lock_git(workspace, sid);
     for (int i = 0; i < deny_count; ++i) {
         lock_path(denies[i], sid);
+    }
+    token = restricted_token(sid, logon, world);
+    if (token == NULL) {
+        fprintf(stderr, "pilot-sandbox: cannot create the restricted token (%lu)\n", (unsigned long)GetLastError());
+        goto done;
+    }
+    if (!lower_integrity(token, low) || !extend_default_dacl(token, sid) || !extend_default_dacl(token, world)) {
+        fprintf(stderr, "pilot-sandbox: cannot lower the restricted token (%lu)\n", (unsigned long)GetLastError());
+        goto done;
     }
     command_line = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, PILOT_MAX_COMMAND * sizeof(wchar_t));
     environment = child_environment(temp);
@@ -487,6 +961,15 @@ done:
     }
     if (sid != NULL) {
         FreeSid(sid);
+    }
+    if (world != NULL) {
+        LocalFree(world);
+    }
+    if (low != NULL) {
+        LocalFree(low);
+    }
+    if (logon != NULL) {
+        LocalFree(logon);
     }
     LocalFree(argv);
     return status;

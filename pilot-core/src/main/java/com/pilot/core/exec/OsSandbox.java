@@ -251,8 +251,10 @@ public final class OsSandbox {
     }
 
     /**
-     * Windows 写入限制。没有配置运行器时在本机执行并标明未隔离，和 macOS/Linux 找不到沙箱工具时一致；
-     * 配置了运行器但探测失败时返回空命令，调用方不得启动。
+     * Windows 写入限制（fail-closed）。
+     *
+     * <p>和 DSH 的 windows-acl 后端一致：运行器缺失、建不出令牌、或冒烟起不来子进程时，命令**不运行**，
+     * 交给调用方一条可行动的拒绝原因；绝不静默降级到本机裸跑。需要临时放开时走显式的 unsandboxed 审批。
      * 运行器参数：{@code --probe} 只建令牌；正式启动再带 {@code --workspace}、{@code --temp}、
      * 若干 {@code --write}、{@code --deny} 和命令。
      */
@@ -263,11 +265,8 @@ public final class OsSandbox {
     static Launch windows(List<String> command, Path workspace, List<Path> writable, List<Path> locked) {
         Path runner = windowsRunner();
         if (runner == null) {
-            if (strictMode()) {
-                return refused("隔离：命令未启动（严格沙箱模式下未找到 Windows 受限令牌运行器 pilot-sandbox.exe，拒绝在本机裸跑）");
-            }
-            return new Launch(List.copyOf(command), "隔离：未启用（未找到 Windows 受限令牌运行器 pilot-sandbox.exe，命令在本机执行，写入不受限）",
-                false);
+            return refused("隔离：命令未启动（未找到 Windows 受限令牌运行器 pilot-sandbox.exe，"
+                + "先运行 scripts/build-windows-sandbox.ps1；要让命令在本机执行请显式申请脱离沙箱）");
         }
         if (!Files.isRegularFile(runner)) {
             return refused("隔离：命令未启动（Windows 写入限制运行器缺失，沙箱未能建立）");
@@ -282,11 +281,10 @@ public final class OsSandbox {
             return refused("隔离：命令未启动（Windows 受限令牌建立失败，沙箱未能建立，退出码 " + status + "）");
         }
         if (!smokePassed(runner)) {
-            String reason = "隔离：未启用（Windows 受限令牌无法启动子进程，命令在本机执行，写入不受限）";
-            return strictMode() ? refused("隔离：命令未启动（" + reason + "，严格沙箱模式下拒绝裸跑）")
-                : new Launch(List.copyOf(command), reason, false);
+            return refused("隔离：命令未启动（Windows 受限令牌无法启动子进程，沙箱未能建立；"
+                + "运行 scripts/repair-windows-sandbox-acl.ps1 排查文件权限后重试）");
         }
-        Path temp = real(PilotTemp.directory("sandbox-" + Integer.toUnsignedString(workspace.toString().hashCode())));
+        Path temp = sandboxTempDirectory(workspace);
         List<String> argv = new ArrayList<>();
         argv.add(runner.toString());
         argv.add("--workspace");
@@ -306,6 +304,22 @@ public final class OsSandbox {
         argv.add("--");
         argv.addAll(command);
         return new Launch(List.copyOf(argv), "隔离：Windows 受限令牌（写入已限制，工作区、构建缓存与本次私有临时目录可写，读盘和网络仍按系统原样）", true);
+    }
+
+    /**
+     * 本次命令的私有临时目录。
+     *
+     * <p>运行器拒绝把临时目录放在工作区里（否则它直接继承工作区授权，私有临时目录形同虚设）。数据目录
+     * 默认是工作区下的 {@code .pilot}，这种情况退回系统临时目录；数据目录在别的盘（推荐配置）时用
+     * {@code <数据目录>/tmp}，不再往系统盘写。
+     */
+    static Path sandboxTempDirectory(Path workspace) {
+        String name = "sandbox-" + Integer.toUnsignedString(workspace.toString().hashCode());
+        Path root = real(PilotTemp.root());
+        if (!root.startsWith(real(workspace))) {
+            return real(PilotTemp.directory(name));
+        }
+        return real(Path.of(System.getProperty("java.io.tmpdir", "/tmp"))).resolve(name);
     }
 
     /**

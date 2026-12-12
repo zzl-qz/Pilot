@@ -1,4 +1,4 @@
-﻿param([Parameter(ValueFromRemainingArguments=$true)][string[]]$PilotArgs)
+param([Parameter(ValueFromRemainingArguments=$true)][string[]]$PilotArgs)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $root
@@ -97,7 +97,7 @@ $buildScript = Join-Path $root 'scripts/build-windows-sandbox.ps1'
 $build = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$buildScript"
 $buildExitCode = $LASTEXITCODE
 if ($buildExitCode -ne 0) { Write-Host "Pilot: sandbox runner build exited with $buildExitCode; commands run locally without write isolation." }
-$runner = Join-Path $root '.pilot/bin/pilot-sandbox.exe'
+$runner = if ($env:PILOT_DATA_DIR) { Join-Path $env:PILOT_DATA_DIR 'bin/pilot-sandbox.exe' } else { Join-Path $root '.pilot/bin/pilot-sandbox.exe' }
 if (Test-Path -LiteralPath $runner -PathType Leaf) { $env:PILOT_WINDOWS_SANDBOX_RUNNER = $runner }
 $java = Join-Path $selected 'bin/java.exe'
 $source = Join-Path $root 'pilot-core/src/main/java/com/pilot/core/runtime/bootstrap/SourceEnvironment.java'

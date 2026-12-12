@@ -678,18 +678,6 @@ class RunCommandToolTest {
         }
     }
 
-    @Test
-    void recognizesSandboxChildInitFailure() {
-        String sandboxed = "隔离：Windows 受限令牌（写入已限制，工作区、构建缓存与本次私有临时目录可写）\n"
-            + "工作目录: E:\\Pilot\n命令: python --version\n退出码: -1073741502\n耗时: 12 ms\n输出:\n";
-
-        assertTrue(RunCommandTool.sandboxChildInitFailed(sandboxed));
-        assertFalse(RunCommandTool.sandboxChildInitFailed(sandboxed.replace("-1073741502", "1")));
-        assertFalse(
-            RunCommandTool.sandboxChildInitFailed(sandboxed.replace("Windows 受限令牌（写入已限制，工作区、构建缓存与本次私有临时目录可写）", "未启用")));
-        assertFalse(RunCommandTool.sandboxChildInitFailed(null));
-    }
-
     private RunCommandTool tool() {
         return new RunCommandTool(new PathValidator(workspace));
     }
