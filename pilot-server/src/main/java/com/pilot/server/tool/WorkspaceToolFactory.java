@@ -94,7 +94,7 @@ import lombok.RequiredArgsConstructor;
  */
 @Component
 @RequiredArgsConstructor
-public class WorkspaceToolFactory implements WorkspaceToolLookup {
+public class WorkspaceToolFactory implements WorkspaceToolLookup, AutoCloseable {
     private static final Duration WEB_CONNECT_TIMEOUT = Duration.ofSeconds(5);
 
     private final AgentProperties properties;
@@ -251,7 +251,12 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
     }
 
     @PreDestroy
-    public synchronized void closeWebClient() {
+    public void closeWebClient() {
+        close();
+    }
+
+    @Override
+    public synchronized void close() {
         webClient.close();
         if (ownsLspPool) {
             lspPool.close();

@@ -1,0 +1,141 @@
+package com.pilot.core.tool.command;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+import com.pilot.core.workspace.PathValidator;
+
+/**
+ * ACP 受控终端的命令与环境变量安全校验（复用 {@link CommandPolicy}、{@link CommandChain} 与 {@link CommandRiskGuard}）。
+ */
+public final class TerminalCommandPolicy {
+    private static final int MAX_TOKENS = 64;
+
+    private TerminalCommandPolicy() {
+    }
+
+    /** 校验终端命令、参数、工作目录与附加环境变量；通过返回 {@code null}，否则返回拒绝原因。 */
+    public static String validate(Path workspace, Path workdir, String command, List<String> args,
+        Map<String, String> env) {
+        if (command == null || command.isBlank()) {
+            return "Terminal command must not be blank";
+        }
+        String envProblem = validateEnv(env);
+        if (envProblem != null) {
+            return envProblem;
+        }
+        PathValidator paths = new PathValidator(workspace);
+        if (args != null && !args.isEmpty()) {
+            List<String> tokens = new ArrayList<>(args.size() + 1);
+            tokens.add(command.strip());
+            tokens.addAll(args);
+            return validateSingleSegment(tokens, null, null, workdir, paths, null);
+        }
+        return validateShellCommand(command.strip(), workdir, paths);
+    }
+
+    private static String validateEnv(Map<String, String> env) {
+        if (env == null || env.isEmpty()) {
+            return null;
+        }
+        for (String key : env.keySet()) {
+            if (key == null || key.isBlank()) {
+                return "终端环境变量名不能为空";
+            }
+            String problem = CommandPolicy.unsafeEnv(key);
+            if (problem != null) {
+                return problem;
+            }
+        }
+        return null;
+    }
+
+    private static String validateShellCommand(String rawCommand, Path workdir, PathValidator paths) {
+        CommandChain.Parsed parsed = CommandChain.parse(rawCommand);
+        if (parsed.error() != null) {
+            return parsed.error();
+        }
+        List<CommandChain.Segment> segments = new ArrayList<>(parsed.segments());
+        List<String> operators = new ArrayList<>(parsed.operators());
+        Path activeDir = workdir;
+        while (!segments.isEmpty() && "cd".equals(segments.getFirst().tokens().getFirst())) {
+            List<String> cdTokens = segments.getFirst().tokens();
+            boolean validCd = segments.size() > 1 && cdTokens.size() == 2
+                && ("&&".equals(operators.getFirst()) || ";".equals(operators.getFirst()));
+            if (!validCd) {
+                return "cd 只能写成命令开头的 \"cd 目录 && 命令\"，且目录必须在工作区内";
+            }
+            activeDir = resolveSubdir(activeDir, cdTokens.get(1), paths);
+            if (activeDir == null) {
+                return "cd 目标目录无效或超出工作区：" + cdTokens.get(1);
+            }
+            segments.removeFirst();
+            operators.removeFirst();
+        }
+        List<List<String>> effectiveSegments = new ArrayList<>(segments.size());
+        for (CommandChain.Segment segment : segments) {
+            String error = validateSingleSegment(segment.tokens(), segment.stdinText(), segment.redirectTo(), activeDir,
+                paths, effectiveSegments);
+            if (error != null) {
+                return error;
+            }
+        }
+        return CommandRiskGuard.confirmChainReason(effectiveSegments);
+    }
+
+    private static Path resolveSubdir(Path baseDir, String target, PathValidator paths) {
+        try {
+            Path resolved = paths.resolve(baseDir.resolve(target).toString());
+            return Files.isDirectory(resolved) ? resolved : null;
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static String validateSingleSegment(List<String> rawTokens, String stdinText, String redirectTo,
+        Path workdir, PathValidator paths, List<List<String>> effectiveSegments) {
+        CommandPolicy.Prefix prefix = CommandPolicy.prefix(rawTokens);
+        if (prefix.error() != null) {
+            return prefix.error();
+        }
+        List<String> tokens = prefix.tokens();
+        if (tokens.size() > MAX_TOKENS) {
+            return "参数过多（上限 " + MAX_TOKENS + " 个）";
+        }
+        CommandPolicy.Unwrapped unwrapped = CommandPolicy.unwrapWrappers(tokens);
+        if (unwrapped.error() != null) {
+            return unwrapped.error();
+        }
+        List<String> effective = unwrapped.tokens().isEmpty() ? tokens : unwrapped.tokens();
+        String blocked = CommandPolicy.blocked(effective, workdir, paths, stdinText);
+        if (blocked != null) {
+            return blocked;
+        }
+        String selfProtection = SelfProtection.check(effective, stdinText);
+        if (selfProtection != null) {
+            return selfProtection;
+        }
+        String confirm = CommandPolicy.confirmReason(effective, stdinText);
+        if (confirm != null) {
+            return confirm;
+        }
+        String argsProblem = CommandPolicy.arguments(effective, workdir, paths);
+        if (argsProblem != null) {
+            return argsProblem;
+        }
+        if (redirectTo != null && !"/dev/null".equals(redirectTo) && !"nul".equalsIgnoreCase(redirectTo)) {
+            try {
+                paths.resolveWritable(workdir.resolve(redirectTo).toString());
+            } catch (RuntimeException e) {
+                return "输出重定向必须写在工作区内：" + redirectTo;
+            }
+        }
+        if (effectiveSegments != null) {
+            effectiveSegments.add(effective);
+        }
+        return null;
+    }
+}
