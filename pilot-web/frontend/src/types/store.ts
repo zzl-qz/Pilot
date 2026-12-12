@@ -77,6 +77,9 @@ export interface WorkspaceConflictDialog {
   attachments?: DraftAttachment[];
   imagePositions?: number[];
 }
+export type ThreadDensity = 'normal' | 'thinking' | 'verbose';
+export type NextStepSuggestionMode = 'auto' | 'on' | 'off';
+
 export interface UiState {
   exportCopy?: string | null;
   notice: Notice | null; noticeTimer: number | null;
@@ -121,6 +124,12 @@ export interface UiState {
   scratchModalOpen?: boolean;
   /** 工作台布局：coding（默认编码工作台）或 knowledge（隐藏 Git/IDE/命令，聚焦对话、文档与产物）。 */
   workbenchLayout?: 'coding' | 'knowledge';
+  /** 对话过程信息疏密档位：normal（收起步骤与思考）、thinking（展开思考笔记）、verbose（展开思考与每一步工具）。 */
+  threadDensity?: ThreadDensity;
+  /** 空输入框下一步灰色建议模式：auto（官方模型开启，通用/本机模型关闭）、on（始终开启）、off（关闭）。 */
+  nextStepSuggestionMode?: NextStepSuggestionMode;
+  /** 双击 Esc 打开的消息回退菜单开关。 */
+  rewindMenuOpen?: boolean;
 }
 /** 命令面板也接受历史版本的 id 字段。 */
 export type CommandTask = Partial<S.CommandTaskManagerTask> & { id?: string };
@@ -165,7 +174,7 @@ export interface StoreActions {
   refreshWorkbench(options?: RefreshOptions): Promise<boolean>;
   reloadWorkbench(): Promise<boolean>;
   showNotice(text: string, action?: { label: string; onAction: () => unknown; durationMs?: number }): void;
-  hideNotice(): void; runNoticeAction(): void; setTheme(mode: string): void; setAccent(accent: string): void; setShowTurnStats(show: boolean): void; setShowChecksSummary(show: boolean): void; setShowPet(show: boolean): void; setShowHypotheses(show: boolean): void;
+  hideNotice(): void; runNoticeAction(): void; setTheme(mode: string): void; setAccent(accent: string): void; setShowTurnStats(show: boolean): void; setShowChecksSummary(show: boolean): void; setShowPet(show: boolean): void; setShowHypotheses(show: boolean): void; setThreadDensity(density: ThreadDensity): void; cycleThreadDensity(): ThreadDensity; setNextStepSuggestionMode(mode: NextStepSuggestionMode): void;
   toggleNotify(): Promise<void>; setUi(patch: Partial<UiState> | ((ui: UiState) => Partial<UiState>)): void; setFilters(value: string): void;
   init(): Promise<void>;
   loadProjects(options?: StrictOptions): Promise<void>; loadSessions(options?: StrictOptions): Promise<SessionSummary[]>;
@@ -195,7 +204,7 @@ export interface StoreActions {
   refreshContext(options?: StrictOptions): Promise<void>; ensureMirror(): void; handleMirrorEvent(kind: string, rawData: string): void; setMirrorStreamActive(active: boolean): void; compactContext(focus?: string): Promise<boolean>;
   openCheckpoint(sequence: number): Promise<void>; restoreCheckpoint(sequence: number, mode: string, revision: number, force?: boolean): Promise<void>;
   undoRestoreCheckpoint(token?: string): Promise<void>;
-  forkCheckpoint(sequence: number, revision: number): Promise<void>; currentProject(): ProjectSummary | null;
+  forkCheckpoint(sequence: number, revision: number): Promise<void>; summarizeFromCheckpoint(sequence: number, revision?: number, focus?: string): Promise<boolean>; currentProject(): ProjectSummary | null;
   createSideChat(options?: ForceOptions): Promise<SideChatTab | null>; selectSideChat(id: string): void; closeSideChat(id: string): Promise<boolean>;
   setSideDraft(id: string, value: string | ((text: string) => string)): void; toggleSideChatPane(): void;
   askSideChat(text: string, quote?: boolean): Promise<void>; takeSideQuote(id: string): string | null;

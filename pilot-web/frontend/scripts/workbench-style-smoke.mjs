@@ -122,7 +122,22 @@ async function run(page,name){
   store.setState({_previewData:{path:'pilot-core/src/main/java/Example.java',content:'public class Example {\n  public static void main(String[] args) { System.out.println("a long line that should remain horizontally scrollable in code preview"); }\n}',size:140}});
  });
  await page.locator('#preview-body').waitFor();
- assert.equal(await page.locator('.inspector-tabs [role="tab"]').count(),5,'一级页签保持为五个高频面板');
+ assert.equal(await page.locator('.inspector-tabs [role="tab"]').count(),1,'空白旁支页签自动隐藏，仅显示有内容或当前页签');
+ await page.evaluate(()=>{
+  const state=store.getState();
+  state.handleEvent?.({type:'run.started',sequence:999,runId:'r-smoke',payload:{input:'demo'}});
+  store.setState({
+   changeReport:{gitRepository:true,files:[{path:'pilot-core/src/main/java/Example.java',status:'M',added:1,removed:0}],diff:''},
+   commandTasks:[{id:'cmd-1',command:'echo ok',status:'done'}],
+   ui:{...store.getState().ui,browserDot:true,inspectorTab:'preview'},
+   thread:{
+    ...store.getState().thread,
+    rows:[{key:'t-smoke',type:'turn',start:1,end:1,runIds:['r-smoke'],tools:[{callId:'art-1',name:'publish_artifact',args:'{}',status:'done',meta:'',body:'',agentId:null}],toolIndex:{},thinking:null,reply:{text:'ok',live:false},stats:null,agents:{}}]
+   }
+  });
+ });
+ await page.waitForFunction(()=>document.querySelectorAll('.inspector-tabs [role="tab"]').length===5);
+ assert.equal(await page.locator('.inspector-tabs [role="tab"]').count(),5,'各项均非空时恢复显示全部五个一级面板');
  assert.equal(await page.getByRole('tab',{name:'交付物工作台'}).count(),0,'交付物工作台不与一级页签并列');
  assert.equal(await page.getByRole('menuitem',{name:'活动',exact:true}).count(),0,'低频工具默认收起');
  await page.getByRole('button',{name:'更多视图',exact:true}).click();
@@ -230,7 +245,7 @@ browser=await chromium.launch(browserOptions({headless:true}));await run(await b
  const touchPage=await touchContext.newPage();await touchPage.route('**/api/**',route=>route.fulfill({json:{}}));await touchPage.goto(url);
  await touchPage.evaluate(()=>store.getState().setUi({inspectorOpen:true,inspectorTab:'preview'}));
  await touchPage.locator('#panel-tabs').waitFor();
- assert.ok((await touchPage.getByRole('tab',{name:'变更',exact:true}).boundingBox()).height>=44,'触屏设备保留可见面板名称和足够的点击面积');
+ assert.ok((await touchPage.getByRole('tab',{name:'文件',exact:true}).boundingBox()).height>=44,'触屏设备保留可见面板名称和足够的点击面积');
  await touchPage.getByRole('button',{name:'更多视图',exact:true}).click();
  const moreSheet=touchPage.getByRole('menu',{name:'更多视图'});
  const moreBox=await moreSheet.boundingBox();

@@ -125,9 +125,7 @@ class AgentRunServiceTest {
         try (Fixture fixture = new Fixture(model, 8)) {
             var resetDelivered = new CountDownLatch(1);
             try (var subscription = fixture.sessions.subscribe(fixture.sessionId, 0, event -> {
-                if (event.payload() instanceof AssistantBlockEvent b && b.isAborted()) {
-                    resetDelivered.countDown();
-                }
+                if (event.payload() instanceof AssistantBlockEvent b && b.isAborted()) { resetDelivered.countDown(); }
             })) {
                 fixture.start();
                 fixture.awaitFinished("COMPLETED");
@@ -564,12 +562,8 @@ class AgentRunServiceTest {
             int first = -1;
             int second = -1;
             for (int index = 0; index < inputs.size(); index++) {
-                if (first < 0 && inputs.get(index).contains("先发这条")) {
-                    first = index;
-                }
-                if (inputs.get(index).contains("再发这条")) {
-                    second = index;
-                }
+                if (first < 0 && inputs.get(index).contains("先发这条")) { first = index; }
+                if (inputs.get(index).contains("再发这条")) { second = index; }
             }
             assertTrue(first >= 0 && second > first, inputs.toString());
         } finally {
@@ -601,15 +595,9 @@ class AgentRunServiceTest {
             int inputAt = -1;
             for (int i = 0; i < first.size(); i++) {
                 Message message = first.get(i);
-                if (!"user".equals(message.role())) {
-                    continue;
-                }
-                if (snapshotAt < 0 && message.content().startsWith("## 仓库现状")) {
-                    snapshotAt = i;
-                }
-                if (inputAt < 0 && "原任务".equals(message.content())) {
-                    inputAt = i;
-                }
+                if (!"user".equals(message.role())) { continue; }
+                if (snapshotAt < 0 && message.content().startsWith("## 仓库现状")) { snapshotAt = i; }
+                if (inputAt < 0 && "原任务".equals(message.content())) { inputAt = i; }
             }
             assertTrue(inputAt >= 0, "用户输入应在快照之后");
             assertTrue(snapshotAt >= 0 && snapshotAt < inputAt, "快照应位于首条用户输入之前");
@@ -1034,15 +1022,9 @@ class AgentRunServiceTest {
             int input = -1;
             for (int i = 0; i < first.size(); i++) {
                 String text = first.get(i).content();
-                if (!"user".equals(first.get(i).role())) {
-                    continue;
-                }
-                if (text.startsWith("（用户为本任务指定了技能 demo")) {
-                    activation = i;
-                }
-                if ("正文任务".equals(text)) {
-                    input = i;
-                }
+                if (!"user".equals(first.get(i).role())) { continue; }
+                if (text.startsWith("（用户为本任务指定了技能 demo")) { activation = i; }
+                if ("正文任务".equals(text)) { input = i; }
             }
             assertTrue(activation >= 0, "激活指引应作为独立 user 消息注入");
             assertTrue(activation < input, "激活消息应位于用户输入之前");
@@ -1156,9 +1138,7 @@ class AgentRunServiceTest {
             if (tools.isEmpty() && messages.getLast().content().startsWith("[系统收尾要求]")) {
                 return new ModelResponse("进度已保存", List.of());
             }
-            if (calls.getAndIncrement() == 0) {
-                return readFile();
-            }
+            if (calls.getAndIncrement() == 0) { return readFile(); }
             current[0].plans.save(current[0].sessionId, List.of(new PlanItem("原任务计划", PlanItem.COMPLETED)));
             return done();
         };
@@ -1195,9 +1175,7 @@ class AgentRunServiceTest {
                 List.of(new PlanItem("第一步", PlanItem.PENDING), new PlanItem("仍未完成", PlanItem.PENDING)));
             fixture.start();
             fixture.awaitFinished("BUDGET_LIMITED");
-            if (completesStep) {
-                fixture.awaitFinished("BUDGET_LIMITED");
-            }
+            if (completesStep) { fixture.awaitFinished("BUDGET_LIMITED"); }
 
             assertEquals(completesStep ? 8 : 4, calls.get());
             assertEquals(completesStep ? 1 : 0, fixture.sessions.events(fixture.sessionId).stream().filter(
@@ -1427,9 +1405,7 @@ class AgentRunServiceTest {
         }
 
         void awaitFinished(String... statuses) throws InterruptedException {
-            for (String status : statuses) {
-                assertEquals(status, finished.poll(5, TimeUnit.SECONDS));
-            }
+            for (String status : statuses) { assertEquals(status, finished.poll(5, TimeUnit.SECONDS)); }
         }
 
         @Override
@@ -1782,6 +1758,37 @@ class AgentRunServiceTest {
     }
 
     @Test
+    void summarizeFromAndNextStepSuggestionRespectProfileAndForce() throws Exception {
+        ModelClient model = (messages, tools) -> {
+            String first = messages.getFirst().content();
+            if (first.contains("下一步输入建议")) { return new ModelResponse("运行测试确认回归通过", List.of()); }
+            return new ModelResponse("<summary>片段摘要完成</summary>", List.of());
+        };
+        try (Fixture fixture = new Fixture(model, 8)) {
+            fixture.conversations.save(fixture.sessionId, List.of(Message.user("首轮"),
+                Message.assistant("首轮答复", List.of()), Message.user("次轮"), Message.assistant("次轮答复", List.of())));
+
+            // 默认 generic profile 在非 force 下跳过建议请求
+            var skipped = fixture.service.suggestNextStep(fixture.sessionId, false);
+            assertTrue(skipped.skipped());
+            assertEquals("", skipped.suggestion());
+
+            var forced = fixture.service.suggestNextStep(fixture.sessionId, true);
+            assertFalse(forced.skipped());
+            assertEquals("运行测试确认回归通过", forced.suggestion());
+
+            var summarized = fixture.service.summarizeFrom(fixture.sessionId, 2, null);
+            assertTrue(summarized.compacted());
+            assertEquals(2, summarized.coveredMessages());
+            List<Message> updated = fixture.conversations.load(fixture.sessionId);
+            assertEquals(3, updated.size());
+            assertEquals("首轮", updated.get(0).content());
+            assertEquals("首轮答复", updated.get(1).content());
+            assertTrue(updated.get(2).content().contains("片段摘要完成"));
+        }
+    }
+
+    @Test
     void firstTurnExposesLeanCoreToolSurfaceAndActivatesDeferredToolsOnDirectCall() throws Exception {
         List<List<String>> seenToolNames = new CopyOnWriteArrayList<>();
         AtomicInteger calls = new AtomicInteger();
@@ -1882,9 +1889,7 @@ class AgentRunServiceTest {
                 }
                 return new ModelResponse("", List.of(new ToolCall("e1", "edit_file", Map.of("path", "src/A.java"))));
             }
-            if (turn == 1) {
-                return new ModelResponse("", List.of(new ToolCall("v1", "verify_cmd", Map.of())));
-            }
+            if (turn == 1) { return new ModelResponse("", List.of(new ToolCall("v1", "verify_cmd", Map.of()))); }
             return new ModelResponse("全部已完成并验证通过。", List.of());
         };
         try (Fixture fixture = new Fixture(verifiedModel, 10, false, 1, PermissionMode.AUTO, null, null, false, true)) {

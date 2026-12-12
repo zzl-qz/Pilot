@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { DropdownMenu } from '@astryxdesign/core/DropdownMenu';
+import { api } from '../api.js';
 import { useStore } from '../store.js';
 import { Icon } from './Icon.jsx';
 import { ErrorBoundary } from './ErrorBoundary.jsx';
@@ -58,6 +59,31 @@ const PANEL_TITLES: Record<string, string> = {
 /** 选择器默认值必须稳定，否则每次返回新数组会让 zustand 反复触发重渲染。 */
 const NO_TASKS: never[] = [];
 
+export function selectVisiblePrimaryTabs(options: {
+  workbenchLayout: 'coding' | 'knowledge';
+  activeTab: string;
+  hasChanges: boolean;
+  hasPreview: boolean;
+  hasBrowser: boolean;
+  hasCommands: boolean;
+  hasProducts: boolean;
+}) {
+  const layoutAllowed = options.workbenchLayout === 'knowledge'
+    ? TABS.filter((item) => item.id !== 'changes' && item.id !== 'commands')
+    : TABS;
+  const nonEmpty: Record<string, boolean> = {
+    changes: options.hasChanges,
+    preview: options.hasPreview,
+    browser: options.hasBrowser,
+    commands: options.hasCommands,
+    products: options.hasProducts
+  };
+  const filtered = layoutAllowed.filter((item) => nonEmpty[item.id] || item.id === options.activeTab);
+  if (filtered.length > 0) return filtered;
+  const fallbackId = options.workbenchLayout === 'knowledge' ? 'products' : 'changes';
+  return layoutAllowed.filter((item) => item.id === fallbackId);
+}
+
 /** 右侧工作区：紧凑单行顶栏（一级页签 + 侧边对话 / 更多视图 / 关闭），保持内容区完整宽度。 */
 export function Inspector() {
   const tab = useStore((state) => state.ui.inspectorTab);
@@ -65,13 +91,53 @@ export function Inspector() {
   const sessionId = useStore((state) => state.sessionId);
   const workspace = useStore((state) => state.workspace);
   const workbenchLayout = useStore((state) => state.ui.workbenchLayout || 'coding');
-  const visiblePrimaryTabs = workbenchLayout === 'knowledge'
-    ? TABS.filter((item) => item.id !== 'changes' && item.id !== 'commands')
-    : TABS;
+  const changeCount = useStore((state) => countChangeFiles(state.changeReport).display);
+  const hasRunChanges = useStore((state) => Boolean(state.runChanges?.files?.length));
+  const hasPreview = useStore((state) => Boolean(state.ui.previewPath || state._previewData));
+  const hasCommands = useStore((state) => (state.commandTasks || NO_TASKS).length > 0);
+  const hasThreadProducts = useStore((state) => state.thread.rows.some((row) => (
+    row.type === 'turn' && (
+      row.tools.some((tool) => String(tool?.name || '').toLowerCase() === 'publish_artifact')
+      || Boolean(row.blocks?.some((block) => String(block.toolCall?.name || '').toLowerCase() === 'publish_artifact'))
+    )
+  )));
+  const lastRunId = useStore((state) => state.lastRunId);
+  const [fetchedProductsCount, setFetchedProductsCount] = useState(0);
+  useEffect(() => {
+    if (!open || !sessionId) {
+      setFetchedProductsCount(0);
+      return;
+    }
+    const controller = new AbortController();
+    api.workProducts(sessionId, controller.signal)
+      .then((items) => {
+        if (!controller.signal.aborted && Array.isArray(items)) { setFetchedProductsCount(items.length); }
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [open, sessionId, lastRunId, hasThreadProducts]);
+
+  const browserBusy = useStore((state) => Boolean(state.ui.browserDot) || state.ui.mirror.mode === 'live');
+  const hasBrowser = useStore((state) => Boolean(
+    state.ui.browserDot
+    || state.ui.mirror.mode === 'live'
+    || state.ui.mirror.url
+    || (state.ui.mirror.tabs?.length ?? 0) > 0
+    || state.ui.browserStatus?.paused
+    || state.ui.browserStatus?.agentControlled
+  ));
+  const visiblePrimaryTabs = selectVisiblePrimaryTabs({
+    workbenchLayout,
+    activeTab: tab,
+    hasChanges: changeCount > 0 || hasRunChanges,
+    hasPreview,
+    hasBrowser,
+    hasCommands,
+    hasProducts: hasThreadProducts || fetchedProductsCount > 0
+  });
   const visibleMoreTabs = workbenchLayout === 'knowledge'
     ? MORE_TABS.filter((item) => item.id !== 'terminal')
     : MORE_TABS;
-  const browserBusy = useStore((state) => Boolean(state.ui.browserDot) || state.ui.mirror.mode === 'live');
   const navRef = useRef<HTMLDivElement>(null);
   const lastPrimaryTabRef = useRef<string>('changes');
   const [moreOpen, setMoreOpen] = useState(false);
@@ -90,7 +156,7 @@ export function Inspector() {
     const active = nav.querySelector<HTMLElement>('[aria-selected="true"]');
     if (active) active.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
     else nav.scrollTo?.({ left: 0, behavior: 'auto' });
-  }, [tab]);
+  }, [tab, visiblePrimaryTabs.length]);
 
   if (!open) return null;
 

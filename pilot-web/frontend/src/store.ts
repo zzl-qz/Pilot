@@ -27,6 +27,7 @@ import { immer } from 'zustand/middleware/immer';
 import { api } from './api.js';
 import { initialThread } from './thread-reducer.js';
 import { classifyApprovalRisk, faviconHref, isWindowBackgrounded, tabTitleWithCount } from './lib/attention.js';
+import { readNextStepSuggestionMode, writeNextStepSuggestionMode, type NextStepSuggestionMode } from './lib/next-step-suggestion.js';
 import { readPetEnabled, writePetEnabled } from './lib/pet-companion.js';
 import { readAlertPreferences, writeAlertPreferences } from './lib/sound.js';
 import { buildApprovalFloatingAlert, buildQuestionFloatingAlert, buildRunFloatingAlert, dispatchAttentionAlert } from './lib/alert-dispatcher.js';
@@ -61,7 +62,7 @@ export const initialUi = (): UiState => ({
   filesRevision: 0,
   themeMode: localStore.getItem('pilot.theme') || 'light',
   accent: localStore.getItem('pilot.accent') || 'sky',
-  sidebarOpen: typeof window.matchMedia === 'function' ? !window.matchMedia('(max-width: 960px)').matches : true,
+  sidebarOpen: typeof window !== 'undefined' && typeof window.matchMedia === 'function' ? !window.matchMedia('(max-width: 960px)').matches : true,
   inspectorOpen: false,
   inspectorTab: 'changes',
   executionMode: 'act',
@@ -69,6 +70,12 @@ export const initialUi = (): UiState => ({
   showChecksSummary: localStore.getItem('pilot.showChecksSummary') === '1',
   showPet: readPetEnabled(localStore),
   showHypotheses: localStore.getItem('pilot.showHypotheses') === '1',
+  threadDensity: (() => {
+    const saved = localStore.getItem('pilot.threadDensity');
+    return saved === 'thinking' || saved === 'verbose' ? saved : 'normal';
+  })(),
+  nextStepSuggestionMode: readNextStepSuggestionMode(localStore),
+  rewindMenuOpen: false,
   workbenchFileId: null,
   ideMode: false,
   agentManagerOpen: false,
@@ -348,6 +355,22 @@ export const useStore = create<StoreState>()(immer((set, get) => {
     localStore.setItem('pilot.showHypotheses', show ? '1' : '0');
     set((draft) => { draft.ui.showHypotheses = show; });
   },
+  setThreadDensity(density) {
+    const next = density === 'thinking' || density === 'verbose' ? density : 'normal';
+    localStore.setItem('pilot.threadDensity', next);
+    set((draft) => { draft.ui.threadDensity = next; });
+  },
+  cycleThreadDensity() {
+    const current = get().ui.threadDensity || 'normal';
+    const next = current === 'normal' ? 'thinking' : current === 'thinking' ? 'verbose' : 'normal';
+    get().setThreadDensity(next);
+    return next;
+  },
+  setNextStepSuggestionMode(mode: NextStepSuggestionMode) {
+    const normalized = mode === 'on' || mode === 'off' ? mode : 'auto';
+    writeNextStepSuggestionMode(normalized, localStore);
+    set((draft) => { draft.ui.nextStepSuggestionMode = normalized; });
+  },
   /** 桌面通知开关：打开时顺手申请一次浏览器权限（旧版 toggleNotifications 同语义）。 */
   async toggleNotify() {
     const next = !get().notifyEnabled;
@@ -510,9 +533,7 @@ export const useStore = create<StoreState>()(immer((set, get) => {
           });
           sessions = get().sessions;
           hasHydratedSnapshot = true;
-          if (snapshot.health.frontendStale) {
-            get().showNotice('界面资源不是最新构建，请刷新页面或重启应用。');
-          }
+          if (snapshot.health.frontendStale) { get().showNotice('界面资源不是最新构建，请刷新页面或重启应用。'); }
         } else {
           console.warn('[workbench-snapshot] 快照载荷结构不完整，回退到分接口初始化', snapshot);
           shouldFallbackLegacy = true;
@@ -546,9 +567,7 @@ export const useStore = create<StoreState>()(immer((set, get) => {
           health = response as { frontendStale?: boolean } | null;
         }
         set((draft) => { draft.ui.connection = { status: 'ok', text: '已连接' }; });
-        if (health?.frontendStale) {
-          get().showNotice('界面资源不是最新构建，请刷新页面或重启应用。');
-        }
+        if (health?.frontendStale) { get().showNotice('界面资源不是最新构建，请刷新页面或重启应用。'); }
       } catch (healthError) {
         console.warn('[health]', healthError);
         set((draft) => { draft.ui.connection = { status: 'error', text: '无法连接后端' }; });
@@ -799,6 +818,47 @@ export const useStore = create<StoreState>()(immer((set, get) => {
       });
     }
   },
+  async summarizeFromCheckpoint(sequence, revision, focus) {
+    const { sessionId, sessionEpoch } = get();
+    if (!sessionId) return false;
+    const current = () => get().sessionId === sessionId && get().sessionEpoch === sessionEpoch;
+    set((draft) => {
+      if (draft.ui.checkpointDialog) {
+        draft.ui.checkpointDialog = { ...draft.ui.checkpointDialog, applying: true, error: '' };
+      }
+    });
+    const pendingDialog = get().ui.checkpointDialog;
+    try {
+      const result = requireData(await api.summarizeCheckpoint(sessionId, {
+        sequence,
+        revision,
+        ...(focus?.trim() ? { focus: focus.trim() } : {})
+      }));
+      if (!current()) return false;
+      set((draft) => {
+        draft.ui.checkpointDialog = null;
+        draft.ui.rewindMenuOpen = false;
+      });
+      await get().loadHistory();
+      void get().refreshContext();
+      if (!current()) return false;
+      const summaryMsg = result?.message?.trim()
+        || (result?.compacted
+          ? `已从该消息起生成摘要，覆盖 ${result.coveredMessages} 条消息（${result.tokensBefore} -> ${result.tokensAfter} tokens）`
+          : '该位置之后暂无可摘要的对话内容');
+      get().showNotice(summaryMsg);
+      return Boolean(result?.compacted);
+    } catch (error) {
+      if (current() && pendingDialog && get().ui.checkpointDialog === pendingDialog) {
+        set((draft) => {
+          draft.ui.checkpointDialog = { ...(draft.ui.checkpointDialog || {}), applying: false, error: errorInfo(error).message };
+        });
+      } else {
+        get().showNotice('生成摘要失败：' + errorInfo(error).message);
+      }
+      return false;
+    }
+  },
 
   ...createSideChatActions({ set, get }),
 
@@ -856,18 +916,14 @@ export const useStore = create<StoreState>()(immer((set, get) => {
   async handoffWorktree(options) {
     const { sessionId, sessionEpoch } = get();
     const current = () => get().sessionId === sessionId && get().sessionEpoch === sessionEpoch;
-    if (!sessionId) {
-      return;
-    }
+    if (!sessionId) { return; }
     const opts = { threeWay: true, allowConflicts: false, cleanup: true, deleteBranch: true, verifyAfterHandoff: false, ...options };
     const applyResult = async (handed: Awaited<ReturnType<typeof api.worktreeHandoff>>) => {
       if (!current()) { await get().loadSessions(); return; }
       set((draft) => {
         draft.workspace = handed?.workspace || draft.workspace;
         const listed = draft.sessions.find((item) => item.id === sessionId);
-        if (listed) {
-          listed.workspace = draft.workspace;
-        }
+        if (listed) { listed.workspace = draft.workspace; }
       });
       await get().loadSessions();
       if (current()) {
@@ -1159,9 +1215,7 @@ function syncTabSignal(state: StoreState, kind: string, title: string): number {
   const effectiveKind = urgentCount > 0 ? 'attention' : kind;
   document.title = tabTitleWithCount(title || state.sessionTitle || '新任务', effectiveKind, urgentCount);
   const link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
-  if (link) {
-    link.href = faviconHref(effectiveKind);
-  }
+  if (link) { link.href = faviconHref(effectiveKind); }
   return urgentCount;
 }
 

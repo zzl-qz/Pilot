@@ -1,7 +1,9 @@
 import React, { Suspense, useEffect, useRef, useState } from 'react';
 import type { DraftAttachment } from '../types/input.js';
 import type { ThreadRow } from '../types/thread.js';
+import { api } from '../api.js';
 import { useStore } from '../store.js';
+import { shouldFetchNextStepSuggestion } from '../lib/next-step-suggestion.js';
 import { countChangeFiles } from '../lib/changes.js';
 import { latestRunResult } from '../lib/events.js';
 import { latestThreadChecks, stripView } from '../lib/verification/strip.js';
@@ -218,6 +220,11 @@ export function Composer() {
   const modelSaving = useStore((state) => state.modelSave.busy);
   const editTarget = useStore((state) => state._editTarget);
   const runId = useStore((state) => state.runId);
+  const lastRunId = useStore((state) => state.lastRunId);
+  const nextStepSuggestionMode = useStore((state) => state.ui.nextStepSuggestionMode || 'auto');
+  const settingsData = useStore((state) => state.settingsData);
+  const hasCompletedTurn = useStore((state) => state.thread.rows.some((row) => row.type === 'result' || (row.type === 'turn' && !row.reply.live)));
+  const hasUserMessages = useStore((state) => state.thread.rows.some((row) => row.type === 'user' && row.sequence != null));
 
   const flowRef = useRef<HTMLDivElement>(null);
   const railRef = useRef<HTMLDivElement>(null);
@@ -229,6 +236,7 @@ export function Composer() {
   const voiceBusyRef = useRef(false);
   const submitRef = useRef<(() => Promise<void>) | null>(null);
   const openContextRef = useRef<(() => void) | null>(null);
+  const lastEmptyEscAtRef = useRef(0);
 
   const [preview, setPreview] = useState<{ name: string; src: string } | null>(null);
   const [sendAction, setSendAction] = useState<ComposerAction>(INITIAL_SEND_ACTION);
@@ -237,8 +245,43 @@ export function Composer() {
   const [voiceBusy, setVoiceBusy] = useState(false);
   const [hasDraftText, setHasDraftText] = useState(false);
   const [attachmentCount, setAttachmentCount] = useState(0);
+  const [ghostSuggestion, setGhostSuggestion] = useState('');
   const [steerPending, setSteerPending] = useState<{ runId: string; text: string; baseline: number } | null>(null);
   const steeredCount = useStore((state) => (steerPending ? countSteeredRows(state.thread?.rows) : 0));
+
+  useEffect(() => {
+    if (
+      !sessionId
+      || running
+      || !hasCompletedTurn
+      || hasDraftText
+      || attachmentCount > 0
+      || editTarget != null
+      || !shouldFetchNextStepSuggestion(nextStepSuggestionMode, settingsData)
+    ) {
+      setGhostSuggestion('');
+      return;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      api.nextStepSuggestion(sessionId, {
+        force: nextStepSuggestionMode === 'on',
+        signal: controller.signal
+      })
+        .then((res) => {
+          if (controller.signal.aborted) return;
+          const nextText = !res?.skipped ? (res?.suggestion || '').trim() : '';
+          setGhostSuggestion(nextText);
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) setGhostSuggestion('');
+        });
+    }, 300);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [sessionId, lastRunId, running, hasCompletedTurn, hasDraftText, attachmentCount, editTarget, nextStepSuggestionMode, settingsData]);
 
   const {
     dragging,
@@ -470,10 +513,48 @@ export function Composer() {
     return true;
   }
 
+  const ghostVisible = Boolean(
+    ghostSuggestion && !hasDraftText && attachmentCount === 0 && !running && editTarget == null && !suggestions.open
+  );
+
   function onComposerKeydown(event: React.KeyboardEvent<HTMLDivElement>) {
     // 中文输入法组字期间的回车不是发送
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (suggestions.handleKeyDown(event)) return;
+    if (
+      ghostVisible
+      && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey && !event.repeat
+      && (event.key === 'Tab' || event.key === 'ArrowRight')
+    ) {
+      const input = inputRef.current;
+      if (input) {
+        event.preventDefault();
+        const accepted = ghostSuggestion;
+        setGhostSuggestion('');
+        input.setText(accepted);
+        syncDraftState();
+        input.focusEnd?.();
+        return;
+      }
+    }
+    if (
+      event.key === 'Escape'
+      && !event.repeat && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey
+    ) {
+      const emptyNow = !(inputRef.current?.getText() || '').trim() && (inputRef.current?.attachmentIds?.()?.length || 0) === 0;
+      const modalOpen = Boolean(document.querySelector('dialog[open], [aria-modal="true"], [data-workbench-menu-open]'));
+      if (emptyNow && !running && editTarget == null && hasUserMessages && !modalOpen) {
+        const now = Date.now();
+        if (now - lastEmptyEscAtRef.current <= 450) {
+          lastEmptyEscAtRef.current = 0;
+          event.preventDefault();
+          event.stopPropagation();
+          useStore.getState().setUi({ rewindMenuOpen: true });
+          return;
+        }
+        lastEmptyEscAtRef.current = now;
+      }
+    }
     if ((event.key === 'ArrowUp' || event.key === 'ArrowDown') && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
       if (handleHistoryKey(event)) return;
     }
@@ -565,25 +646,34 @@ export function Composer() {
             </ActionButton>
           </div>
         )}
-        <div
-          id="input-flow"
-          className="input-flow"
-          contentEditable
-          role="textbox"
-          aria-label="消息输入框"
-          aria-multiline="true"
-          aria-busy={pendingFiles > 0}
-          tabIndex={0}
-          aria-autocomplete="list"
-          aria-controls={suggestions.items.length ? 'composer-suggestions' : undefined}
-          aria-activedescendant={suggestions.items.length ? 'composer-option-' + suggestions.menuIndex : undefined}
-          ref={flowRef}
-          data-placeholder={executionMode === 'plan' ? '只读分析模式：提问、排查或规划方案，不会修改文件' : '描述任务，@ 引用文件，/ 快捷指令'}
-          onInput={suggestions.onInput}
-          onCompositionEnd={suggestions.onInput}
-          onKeyDown={onComposerKeydown}
-          onBlur={suggestions.clearSuggestions}
-        />
+        <div className="composer-input-shell">
+          <div
+            id="input-flow"
+            className="input-flow"
+            contentEditable
+            role="textbox"
+            aria-label="消息输入框"
+            aria-multiline="true"
+            aria-busy={pendingFiles > 0}
+            tabIndex={0}
+            aria-autocomplete="list"
+            aria-controls={suggestions.items.length ? 'composer-suggestions' : undefined}
+            aria-activedescendant={suggestions.items.length ? 'composer-option-' + suggestions.menuIndex : undefined}
+            ref={flowRef}
+            data-ghost-active={ghostVisible ? 'true' : undefined}
+            data-placeholder={executionMode === 'plan' ? '只读分析模式：提问、排查或规划方案，不会修改文件' : '描述任务，@ 引用文件，/ 快捷指令'}
+            onInput={suggestions.onInput}
+            onCompositionEnd={suggestions.onInput}
+            onKeyDown={onComposerKeydown}
+            onBlur={suggestions.clearSuggestions}
+          />
+          {ghostVisible && (
+            <div id="composer-ghost-hint" className="composer-ghost-hint" aria-hidden="true">
+              <span className="composer-ghost-text">{ghostSuggestion}</span>
+              <span className="composer-ghost-kbd">Tab</span>
+            </div>
+          )}
+        </div>
         <ComposerSuggestions
           open={suggestions.open}
           refMenu={suggestions.refMenu}

@@ -171,6 +171,19 @@ export async function checkWorkbench(page, name, output) {
   await page.keyboard.press('Escape');
   await page.waitForFunction(() => document.activeElement.id === 'sidebar-toggle');
   await page.setViewportSize({ width: 1440, height: 900 });
+  assert.equal(await page.locator('.inspector-tabs [role="tab"]').count(), 1, '空面板页签隐藏，只显示当前文件页签');
+  await page.evaluate(() => {
+    store.setState({
+      changeReport: { gitRepository: true, files: [{ path: 'src/组件 与空间.jsx', status: 'M', added: 1, removed: 0 }], diff: '' },
+      commandTasks: [{ id: 'cmd-case', command: 'npm test', status: 'done' }],
+      ui: { ...store.getState().ui, browserDot: true },
+      thread: {
+        ...store.getState().thread,
+        rows: [{ key: 't-case', type: 'turn', start: 1, end: 1, runIds: ['r-case'], tools: [{ callId: 'art-case', name: 'publish_artifact', args: '{}', status: 'done', meta: '', body: '', agentId: null }], toolIndex: {}, thinking: null, reply: { text: 'ok', live: false }, stats: null, agents: {} }]
+      }
+    });
+  });
+  await page.waitForFunction(() => document.querySelectorAll('.inspector-tabs [role="tab"]').length === 5);
   await page.locator('#inspector-tab-preview').press('Home');
   const firstTab = page.getByRole('tab', { name: '变更', exact: true });
   assert.equal(await firstTab.evaluate(tab => document.activeElement === tab), true);

@@ -165,9 +165,7 @@ export async function apiJson<T = unknown>(url: RequestInfo | URL, init?: Reques
   if (!response.ok) throw await readApiError(response);
   // 204 / 空响应没有 JSON 正文：直接 return response.json() 会抛「Unexpected end of JSON input」，
   // 让删除会话、删除项目这类「成功但无返回体」的接口看起来全部失败
-  if (response.status === 204 || response.headers?.get?.('content-length') === '0') {
-    return null;
-  }
+  if (response.status === 204 || response.headers?.get?.('content-length') === '0') { return null; }
   if (typeof response.text === 'function') {
     const text = await response.text();
     if (!text.trim()) return null;
@@ -355,6 +353,13 @@ export const api = {
   restoreCheckpoint: (id: string, body: { sequence: number; mode: string; revision?: number; operationId?: string; force?: boolean }) => apiJson<ApiResults['restoreCheckpoint']>(`${sessionBase(id)}/checkpoints/restore`, jsonBody('POST', body || {})),
   undoRestoreCheckpoint: (id: string, body?: { token?: string; force?: boolean; operationId?: string }) => apiJson<ApiResults['undoRestoreCheckpoint']>(`${sessionBase(id)}/checkpoints/undo-restore`, jsonBody('POST', body || {})),
   forkCheckpoint: (id: string, body: { sequence: number; revision?: number }) => apiJson<ApiResults['forkCheckpoint']>(`${sessionBase(id)}/checkpoints/fork`, jsonBody('POST', body || {})),
+  summarizeCheckpoint: (id: string, body: { sequence: number; revision?: number; focus?: string }) =>
+    apiJson<ApiResults['summarizeCheckpoint']>(`${sessionBase(id)}/checkpoints/summarize`, jsonBody('POST', body || {})),
+  nextStepSuggestion: (id: string, options: { force?: boolean; signal?: AbortSignal } = {}) =>
+    apiJson<ApiResults['nextStepSuggestion']>(
+      `${sessionBase(id)}/next-step-suggestion`,
+      { ...jsonBody('POST', { force: Boolean(options.force) }), signal: options.signal }
+    ),
   task: (id: string) => apiJson<ApiResults['task']>(`${sessionBase(id)}/task`),
   saveTask: (id: string, body: Update<S.TaskControlServiceRequirements>) => apiJson<ApiResults['saveTask']>(`${sessionBase(id)}/task`, jsonBody('PUT', body)),
   queue: (id: string) => apiJson<ApiResults['queue']>(`${sessionBase(id)}/queue`),

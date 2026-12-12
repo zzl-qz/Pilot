@@ -7,6 +7,7 @@ import { ErrorBoundary } from './ErrorBoundary.jsx';
 import { TaskContract } from './modals/TaskContract.jsx';
 import { WorkspacePicker } from './modals/WorkspacePickerModal.jsx';
 import { CheckpointDialog } from './modals/CheckpointDialog.jsx';
+import { RewindMenuModal } from './modals/RewindMenuModal.js';
 import { ConfirmDialog, ModalLoadError, ShortcutsModal, WorkspaceConflictModal } from './modals/CommonDialogs.jsx';
 import { runPaletteAction } from './modals/palette-actions.js';
 
@@ -31,6 +32,7 @@ export function Modals() {
   const exportCopy = useStore((state) => state.ui.exportCopy);
   const paletteOpen = useStore((state) => state.ui.paletteOpen);
   const checkpoint = useStore((state) => state.ui.checkpointDialog);
+  const rewindMenuOpen = useStore((state) => Boolean(state.ui.rewindMenuOpen));
   const confirm = useStore((state) => state.ui.confirm);
   const workspaceConflict = useStore((state) => state.ui.workspaceConflict);
   const mobileConnectionOpen = useStore((state) => state.ui.mobileConnectionOpen);
@@ -73,6 +75,7 @@ export function Modals() {
         </ErrorBoundary>
       )}
       {checkpoint && <CheckpointDialog key={checkpoint.sequence} />}
+      {rewindMenuOpen && <RewindMenuModal />}
       {confirm && <ConfirmDialog />}
       {workspaceConflict && <WorkspaceConflictModal />}
       {shortcutsOpen && <ShortcutsModal />}

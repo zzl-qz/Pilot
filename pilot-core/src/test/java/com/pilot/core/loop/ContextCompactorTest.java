@@ -190,9 +190,7 @@ class ContextCompactorTest {
 
     private static void assertToolPairsIntact(List<Message> messages) {
         for (int i = 0; i < messages.size(); i++) {
-            if (!"tool".equals(messages.get(i).role())) {
-                continue;
-            }
+            if (!"tool".equals(messages.get(i).role())) { continue; }
             Message previous = messages.get(i - 1);
             assertTrue(previous.hasToolCalls() || "tool".equals(previous.role()),
                 "tool 消息前面必须是 assistant(tool_calls) 或另一条 tool 消息");
@@ -735,6 +733,32 @@ class ContextCompactorTest {
         assertTrue(pinned.endsWith("</pilot_context_metadata>"), pinned);
         assertTrue(pinned.contains("read_attachment"), pinned);
         assertTrue(pinned.contains("/stable/old.jpg"), pinned);
+    }
+
+    @Test
+    void summarizeFromPreservesPrefixAndFoldsSuffixMessages() {
+        ArrayList<Message> messages = new ArrayList<>();
+        messages.add(Message.system("sys"));
+        messages.add(Message.user("首轮需求"));
+        messages.add(Message.assistant("首轮完成", List.of()));
+        messages.add(Message.user("第二轮需求"));
+        messages
+            .add(Message.assistant("step 2", List.of(new ToolCall("c2", "edit_file", Map.of("path", "src/B.java")))));
+        messages.add(Message.tool("c2", "已修改 src/B.java"));
+        messages.add(Message.assistant("第二轮总结", List.of()));
+
+        ContextCompactor.Outcome outcome =
+            new ContextCompactor(summarizing("已完成 src/B.java 改动")).summarizeFrom(messages, 3, "保留改动结论");
+
+        assertTrue(outcome.compacted());
+        assertEquals(4, outcome.coveredMessages());
+        assertEquals(4, messages.size());
+        assertEquals("首轮需求", messages.get(1).content());
+        assertEquals("首轮完成", messages.get(2).content());
+        assertEquals("user", messages.get(3).role());
+        assertTrue(messages.get(3).content().contains("自此处起上下文交接摘要"));
+        assertTrue(messages.get(3).content().contains("已完成 src/B.java 改动"));
+        assertTrue(messages.get(3).content().contains("<modified_files>\nsrc/B.java\n</modified_files>"));
     }
 
     private static List<Message> history(int groups, int charsPerTool) {

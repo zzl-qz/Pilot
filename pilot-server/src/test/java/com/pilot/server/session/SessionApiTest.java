@@ -117,9 +117,7 @@ class SessionApiTest {
 
         @Override
         public boolean steer(String sessionId, String text) {
-            if (!running.get() || text == null || text.isBlank()) {
-                return false;
-            }
+            if (!running.get() || text == null || text.isBlank()) { return false; }
             queue.add(text.strip());
             return true;
         }
@@ -174,10 +172,14 @@ class SessionApiTest {
         }
 
         @Override
+        public NextStepSuggestionResponse suggestNextStep(String sessionId, boolean force) {
+            if (!force) { return new NextStepSuggestionResponse("", true, "generic_model"); }
+            return new NextStepSuggestionResponse("继续运行单元测试验证边界条件", false, "");
+        }
+
+        @Override
         public boolean editQueued(String sessionId, int index, String text) {
-            if (text == null || text.isBlank() || index < 0 || index >= queue.size()) {
-                return false;
-            }
+            if (text == null || text.isBlank() || index < 0 || index >= queue.size()) { return false; }
             queue.set(index, text.strip());
             return true;
         }
@@ -185,13 +187,9 @@ class SessionApiTest {
         @Override
         public boolean editQueued(String sessionId, int index, String text, RunStarter.QueueRequirements value,
             String revision) {
-            if (!editQueued(sessionId, index, text)) {
-                return false;
-            }
+            if (!editQueued(sessionId, index, text)) { return false; }
             if (value != null) {
-                while (requirements.size() < queue.size()) {
-                    requirements.add(null);
-                }
+                while (requirements.size() < queue.size()) { requirements.add(null); }
                 requirements.set(index, value.empty() ? null : value);
             }
             return true;
@@ -200,13 +198,9 @@ class SessionApiTest {
         @Override
         public boolean followup(String sessionId, String text, List<com.pilot.core.message.Attachment> attachments,
             List<Integer> imagePositions, RunStarter.QueueRequirements value) {
-            while (requirements.size() < queue.size()) {
-                requirements.add(null);
-            }
+            while (requirements.size() < queue.size()) { requirements.add(null); }
             boolean added = followup(sessionId, text, attachments, imagePositions);
-            if (added) {
-                requirements.add(value == null || value.empty() ? null : value);
-            }
+            if (added) { requirements.add(value == null || value.empty() ? null : value); }
             return added;
         }
 
@@ -220,18 +214,14 @@ class SessionApiTest {
 
         @Override
         public boolean moveQueued(String sessionId, int from, int to) {
-            if (from < 0 || from >= queue.size() || to < 0 || to >= queue.size() || from == to) {
-                return false;
-            }
+            if (from < 0 || from >= queue.size() || to < 0 || to >= queue.size() || from == to) { return false; }
             queue.add(to, queue.remove(from));
             return true;
         }
 
         @Override
         public boolean removeQueued(String sessionId, int index) {
-            if (index < 0 || index >= queue.size()) {
-                return false;
-            }
+            if (index < 0 || index >= queue.size()) { return false; }
             queue.remove(index);
             return true;
         }
@@ -402,6 +392,12 @@ class SessionApiTest {
             .content("{\"focus\":\"保留接口契约\"}")).andExpect(status().isOk())
             .andExpect(jsonPath("$.compacted").value(true));
         assertEquals("保留接口契约", runStarter.lastCompactFocus.get());
+
+        mvc.perform(post("/api/sessions/{id}/next-step-suggestion", sessionId)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.skipped").value(true)).andExpect(jsonPath("$.suggestion").value(""));
+        mvc.perform(post("/api/sessions/{id}/next-step-suggestion", sessionId).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"force\":true}")).andExpect(status().isOk()).andExpect(jsonPath("$.skipped").value(false))
+            .andExpect(jsonPath("$.suggestion").value("继续运行单元测试验证边界条件"));
     }
 
     @Test
@@ -500,9 +496,7 @@ class SessionApiTest {
     @Test
     void pagesHistoryFromTheTail() throws Exception {
         String sessionId = createSession();
-        for (int i = 0; i < 5; i++) {
-            sessions.publish(sessionId, "run_hist", textBlock("run_hist", i, "片段" + i));
-        }
+        for (int i = 0; i < 5; i++) { sessions.publish(sessionId, "run_hist", textBlock("run_hist", i, "片段" + i)); }
 
         mvc.perform(get("/api/sessions/{id}/history", sessionId).param("limit", "2")).andExpect(status().isOk())
             .andExpect(jsonPath("$.total").value(5)).andExpect(jsonPath("$.hasMore").value(true))

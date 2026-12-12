@@ -5006,6 +5006,39 @@
         }
       }
     },
+    "/api/sessions/{id}/checkpoints/summarize": {
+      "post": {
+        "operationId": "CheckpointController.summarizeFrom",
+        "tags": [
+          "Checkpoint"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/sessions/{id}/checkpoints/undo-restore": {
       "post": {
         "operationId": "CheckpointController.undoRestore",
@@ -7096,6 +7129,39 @@
     "/api/sessions/{id}/messages": {
       "post": {
         "operationId": "SessionController.sendMessage",
+        "tags": [
+          "Session"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sessions/{id}/next-step-suggestion": {
+      "post": {
+        "operationId": "SessionController.nextStepSuggestion",
         "tags": [
           "Session"
         ],

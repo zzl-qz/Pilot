@@ -1,11 +1,16 @@
-import { memo, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import type { Thinking } from '../../types/thread.js';
+import { useStore } from '../../store.js';
 import { ProcessChevron, elapsedSeconds, useSecondTick } from './process-helpers.js';
 import { ProcessScrollViewport } from './ProcessScrollViewport.js';
 
 /** 思考块：实时思考时附带 2 行轻预览与克制流光；完成后自动收起为单行耗时摘要，展开呈柔和左竖线正文。 */
 export const ThinkingBlock = memo(function ThinkingBlock({ thinking }: { thinking: Thinking }) {
-  const [open, setOpen] = useState(false);
+  const threadDensity = useStore((state) => state.ui.threadDensity || 'normal');
+  const [open, setOpen] = useState(() => threadDensity !== 'normal');
+  useEffect(() => {
+    setOpen(threadDensity !== 'normal');
+  }, [threadDensity]);
   const live = Boolean(thinking.live);
   useSecondTick(live);
   if (!live && !thinking.text.trim()) return null;

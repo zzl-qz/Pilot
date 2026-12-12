@@ -142,9 +142,7 @@ export function useWorkbenchBridge(ready: boolean) {
         void state.answerQuestion(action.callId, action.choice, action.sessionId);
       } else if (action.action === 'focus-session') {
         void window.pilotDesktop?.focusMainWindow?.()?.catch?.(() => {});
-        if (action.sessionId && action.sessionId !== state.sessionId) {
-          void state.activate(action.sessionId);
-        }
+        if (action.sessionId && action.sessionId !== state.sessionId) { void state.activate(action.sessionId); }
       }
     });
     const offDesktopPref = window.pilotDesktop?.onDesktopPreferenceAction?.((action) => {
@@ -209,9 +207,7 @@ export function useDrawerFocusTrap(
     const toggle = document.getElementById('sidebar-toggle');
     const main = appRef.current?.querySelector('.main');
     if (!sidebarOpen) {
-      if (sidebar?.contains(document.activeElement)) {
-        toggle?.focus();
-      }
+      if (sidebar?.contains(document.activeElement)) { toggle?.focus(); }
       return;
     }
     if (!narrowViewport) return;
@@ -330,6 +326,39 @@ export function useWorkbenchShortcuts() {
         useStore.getState().setUi({ shortcutsOpen: !useStore.getState().ui.shortcutsOpen });
         return;
       }
+      // Ctrl+`：直接开关右侧交互终端页签（三平台统一 Ctrl+`）
+      if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !event.repeat
+        && !event.getModifierState?.('AltGraph') && (event.code === 'Backquote' || event.key === '`')) {
+        if (event.isComposing || event.keyCode === 229) return;
+        event.preventDefault();
+        const state = useStore.getState();
+        if (state.ui.workbenchLayout === 'knowledge') {
+          state.showNotice('知识工作布局下已隐藏终端');
+          return;
+        }
+        const alreadyOpen = Boolean(state.ui.inspectorOpen && !state.ui.ideMode && state.ui.inspectorTab === 'terminal');
+        if (alreadyOpen) {
+          state.setUi({ inspectorOpen: false, reviewExpanded: false });
+        } else {
+          state.setUi({ inspectorOpen: true, inspectorTab: 'terminal', ideMode: false });
+        }
+        return;
+      }
+      // Ctrl+O：在普通 / 思考 / 详细三档过程疏密间切换
+      if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !event.repeat
+        && !event.getModifierState?.('AltGraph') && event.key.toLowerCase() === 'o') {
+        if (event.isComposing || event.keyCode === 229) return;
+        event.preventDefault();
+        const state = useStore.getState();
+        const next = state.cycleThreadDensity();
+        const labels = {
+          normal: '对话疏密：普通（收起细节）',
+          thinking: '对话疏密：思考（展开思考块）',
+          verbose: '对话疏密：详细（展开思考与每一步工具）'
+        } as const;
+        state.showNotice(labels[next]);
+        return;
+      }
       /*
        * Esc 优先级：弹层 > 窄屏抽屉 > 展开审阅 > 取消运行。
        * 弹层各自监听 Esc，这里只在无弹层时向下处理，避免关闭弹层的同时误中止 Agent。
@@ -339,7 +368,7 @@ export function useWorkbenchShortcuts() {
       const overlayOpen = Boolean(
         state.ui.picker || state.ui.projectEditor || state.ui.settingsOpen
         || state.ui.searchOpen || state.ui.resultsOpen || state.ui.schedulesOpen || state.ui.recurringOpen || state.ui.ideasOpen
-        || state.ui.paletteOpen || state.ui.checkpointDialog || state.ui.skillsInstall || state.ui.confirm || state.ui.sandboxModal
+        || state.ui.paletteOpen || state.ui.checkpointDialog || state.ui.rewindMenuOpen || state.ui.skillsInstall || state.ui.confirm || state.ui.sandboxModal
         || state.ui.mobileConnectionOpen || state.ui.notificationsOpen || state.ui.shortcutsOpen
         || document.querySelector('dialog[open], [aria-modal="true"], [data-workbench-menu-open]')
       );

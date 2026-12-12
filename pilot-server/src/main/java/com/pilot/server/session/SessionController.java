@@ -77,19 +77,13 @@ public class SessionController {
     private MessageLibrary messageLibrary;
 
     @Autowired(required = false)
-    void setMessageLibrary(MessageLibrary messageLibrary) {
-        this.messageLibrary = messageLibrary;
-    }
+    void setMessageLibrary(MessageLibrary messageLibrary) { this.messageLibrary = messageLibrary; }
 
     @Autowired(required = false)
-    void setWorktrees(GitWorktrees worktrees) {
-        this.worktrees = worktrees;
-    }
+    void setWorktrees(GitWorktrees worktrees) { this.worktrees = worktrees; }
 
     @Autowired(required = false)
-    void setSnapshots(RunSnapshotService snapshots) {
-        this.snapshots = snapshots;
-    }
+    void setSnapshots(RunSnapshotService snapshots) { this.snapshots = snapshots; }
 
     /**
      * 在项目下新建对话。
@@ -207,17 +201,13 @@ public class SessionController {
             return Checks.isNotNull(folder,
                 () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "项目还没有绑定文件夹，请先在项目设置里添加目录"));
         }
-        if (raw == null) {
-            return agentProperties.workspace();
-        }
+        if (raw == null) { return agentProperties.workspace(); }
         try {
             Path dir = workspaces.requireDirectory(raw);
             // 普通「新建对话」不应继承某个旧会话的私有 worktree，自动回到其基础仓库目录
             if (worktrees != null) {
                 Optional<GitWorktrees.Meta> wt = worktrees.findByPath(dir);
-                if (wt.isPresent()) {
-                    return workspaces.requireDirectory(wt.get().base()).toString();
-                }
+                if (wt.isPresent()) { return workspaces.requireDirectory(wt.get().base()).toString(); }
             }
             return dir.toString();
         } catch (IllegalArgumentException e) {
@@ -234,9 +224,7 @@ public class SessionController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "路径不合法: " + raw);
         }
         for (String folder : project.folders()) {
-            if (canonicalPath(Path.of(folder)).equals(candidate)) {
-                return folder;
-            }
+            if (canonicalPath(Path.of(folder)).equals(candidate)) { return folder; }
         }
         throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "该目录不在项目绑定的文件夹里: " + raw);
     }
@@ -254,9 +242,7 @@ public class SessionController {
             () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "project not found: " + projectId));
     }
 
-    private static String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value.strip();
-    }
+    private static String blankToNull(String value) { return value == null || value.isBlank() ? null : value.strip(); }
 
     /**
      * 会话列表（按创建时间倒序），供侧栏展示。
@@ -266,9 +252,7 @@ public class SessionController {
      *
      * @param projectId 只看某个项目；传 {@code none} 表示未分组的历史会话；不传表示全部
      */
-    public List<SessionResponse> list(String projectId) {
-        return list(projectId, null);
-    }
+    public List<SessionResponse> list(String projectId) { return list(projectId, null); }
 
     @GetMapping
     public List<SessionResponse> list(@RequestParam(name = "projectId", required = false) String projectId,
@@ -284,12 +268,8 @@ public class SessionController {
     }
 
     private List<Session> loadSessionsByProject(String projectId) {
-        if (projectId == null) {
-            return sessions.list();
-        }
-        if ("none".equals(projectId)) {
-            return sessions.listByProject(null);
-        }
+        if (projectId == null) { return sessions.list(); }
+        if ("none".equals(projectId)) { return sessions.listByProject(null); }
         return sessions.listByProject(projectId);
     }
 
@@ -394,6 +374,18 @@ public class SessionController {
         }
     }
 
+    /** 空闲会话的空输入框下一步灰色建议；generic 或回环端点默认跳过以节省请求。 */
+    @PostMapping("/{id}/next-step-suggestion")
+    public RunStarter.NextStepSuggestionResponse nextStepSuggestion(@PathVariable String id,
+        @RequestBody(required = false) NextStepSuggestionRequest request) {
+        requireSession(id);
+        boolean force = request != null && Boolean.TRUE.equals(request.force());
+        return runStarter.suggestNextStep(id, force);
+    }
+
+    public record NextStepSuggestionRequest(Boolean force) {
+    }
+
     /** 用上一次的用户输入重跑一轮，优先按检查点精确恢复模型记忆，历史里不会重复这条用户消息。 */
     @PostMapping("/{id}/regenerate")
     public MessageResponse regenerate(@PathVariable String id,
@@ -414,12 +406,9 @@ public class SessionController {
         long historyRevision = sessions.historyRevision(id);
         String runId = claimRun(id, claimMode);
         launch(runId, () -> {
-            if (rollbackCode) {
-                rollbackRunsSince(id, lastUser.sequence());
-            }
+            if (rollbackCode) { rollbackRunsSince(id, lastUser.sequence()); }
             // 先从历史事件流截掉上一轮（含旧用户消息与旧回复），避免界面出现重复的用户气泡。
-            sessions.editHistory(id, lastUser.sequence(), historyRevision, () -> {
-            });
+            sessions.editHistory(id, lastUser.sequence(), historyRevision, () -> {});
             sessions.publish(id, runId, new RunStarted(input, attachments, imagePositions));
             runStarter.regenerate(id, runId, input, targetRunId, attachments, imagePositions);
         });
@@ -447,15 +436,11 @@ public class SessionController {
      * 抢占运行槽位。检查「有没有在跑」和真正启动之间不再是两步无锁操作，
      * 并发请求只有一个能拿到槽位，其余返回 409。
      */
-    private String claimRun(String sessionId) {
-        return claimRun(sessionId, "act");
-    }
+    private String claimRun(String sessionId) { return claimRun(sessionId, "act"); }
 
     private String claimRun(String sessionId, String mode) {
         Optional<String> claimed = runStarter.claimRun(sessionId, mode);
-        if (claimed.isPresent()) {
-            return claimed.get();
-        }
+        if (claimed.isPresent()) { return claimed.get(); }
         Optional<RunStarter.WorkspaceConflict> conflict = runStarter.workspaceWriteConflict(sessionId);
         Checks.isTrue(!conflict.isPresent(), () -> new WorkspaceBusyException(conflict.get()));
         throw new ResponseStatusException(HttpStatus.CONFLICT, "该会话仍有运行在进行");
@@ -500,9 +485,7 @@ public class SessionController {
         long historyRevision = sessions.historyRevision(id);
         String runId = claimRun(id);
         launch(runId, () -> {
-            if (rollbackCode) {
-                rollbackRunsSince(id, request.sequence());
-            }
+            if (rollbackCode) { rollbackRunsSince(id, request.sequence()); }
             sessions.editHistory(id, request.sequence(), historyRevision,
                 () -> runStarter.rewindToRun(id, rewindRunId));
             sessions.publish(id, runId, new RunStarted(content));
@@ -533,15 +516,11 @@ public class SessionController {
     }
 
     private void rollbackRunsSince(String sessionId, long sequence) {
-        if (snapshots == null) {
-            return;
-        }
+        if (snapshots == null) { return; }
         List<String> runIds = sessions.events(sessionId).stream().filter(event -> event.sequence() >= sequence)
             .map(EventEnvelope::runId)
             .filter(runId -> runId != null && !runId.isBlank() && !runId.startsWith("compact_")).distinct().toList();
-        if (runIds.isEmpty()) {
-            return;
-        }
+        if (runIds.isEmpty()) { return; }
         RunSnapshotService.RestorePreview preview = snapshots.preview(runIds);
         String previewReason = !preview.conflicts().isEmpty()
             ? "检测到外部修改，已拒绝自动覆盖：" + String.join("、", preview.conflicts()) : String.join("，", preview.unavailable());
@@ -624,17 +603,13 @@ public class SessionController {
         if (activeRun != null) {
             ResponseEntity<MessageResponse> queued =
                 tryFollowup(id, activeRun, prepared, queuedRequirements, mode, skill);
-            if (queued != null) {
-                return queued;
-            }
+            if (queued != null) { return queued; }
         }
         // 检查与启动之间可能刚好起了一个 run：本会话已占用时退化成追加输入；其他会话占工作区写锁时按冲突策略处理
         String runId = runStarter.claimRun(id, mode).orElse(null);
         if (runId == null) {
             ResponseEntity<MessageResponse> queued = tryFollowup(id, null, prepared, queuedRequirements, mode, skill);
-            if (queued != null) {
-                return queued;
-            }
+            if (queued != null) { return queued; }
             Optional<RunStarter.WorkspaceConflict> conflict = runStarter.workspaceWriteConflict(id);
             if (conflict.isPresent()) {
                 return handleWorkspaceConflict(session, conflict.get(), conflictPolicy, prepared, queuedRequirements,
@@ -721,13 +696,9 @@ public class SessionController {
     }
 
     private static String normalizeConflictPolicy(String raw) {
-        if (raw == null || raw.isBlank()) {
-            return "reject";
-        }
+        if (raw == null || raw.isBlank()) { return "reject"; }
         String normalized = raw.strip().toLowerCase(Locale.ROOT);
-        if (List.of("reject", "queue", "worktree", "plan", "coordinate").contains(normalized)) {
-            return normalized;
-        }
+        if (List.of("reject", "queue", "worktree", "plan", "coordinate").contains(normalized)) { return normalized; }
         throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
             "不支持的冲突处理策略: " + raw + "，可选: reject / queue / worktree / plan / coordinate");
     }
@@ -744,13 +715,9 @@ public class SessionController {
     }
 
     private static String normalizeMode(String raw) {
-        if (raw == null || raw.isBlank()) {
-            return "act";
-        }
+        if (raw == null || raw.isBlank()) { return "act"; }
         String normalized = raw.strip().toLowerCase(Locale.ROOT);
-        if ("plan".equals(normalized) || "act".equals(normalized)) {
-            return normalized;
-        }
+        if ("plan".equals(normalized) || "act".equals(normalized)) { return normalized; }
         throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "不支持的执行模式: " + raw + "，可选: plan / act");
     }
 
@@ -763,9 +730,7 @@ public class SessionController {
             ContentDisposition.attachment().filename(name, StandardCharsets.UTF_8).build().toString()).body(body);
     }
 
-    private Session requireSession(String id) {
-        return SessionLookup.require(sessions, id);
-    }
+    private Session requireSession(String id) { return SessionLookup.require(sessions, id); }
 
     public record CreateSessionRequest(String title, String workspace, String projectId, Boolean replaceBlank) {
     }
@@ -780,28 +745,20 @@ public class SessionController {
     }
 
     private static EffortCommand parseEffortPrefix(String raw) {
-        if (raw == null || raw.isBlank()) {
-            return null;
-        }
+        if (raw == null || raw.isBlank()) { return null; }
         String trimmed = raw.strip();
-        if (!trimmed.toLowerCase(Locale.ROOT).startsWith("/effort ")) {
-            return null;
-        }
+        if (!trimmed.toLowerCase(Locale.ROOT).startsWith("/effort ")) { return null; }
         String after = trimmed.substring("/effort ".length()).strip();
         int space = after.indexOf(' ');
         String levelToken = space < 0 ? after : after.substring(0, space);
         String normalized = normalizeReasoningEffort(levelToken);
-        if (normalized == null) {
-            return null;
-        }
+        if (normalized == null) { return null; }
         String rest = space < 0 ? "" : after.substring(space + 1).strip();
         return new EffortCommand(normalized, rest.isBlank() ? trimmed : rest);
     }
 
     private static String normalizeReasoningEffort(String raw) {
-        if (raw == null || raw.isBlank()) {
-            return null;
-        }
+        if (raw == null || raw.isBlank()) { return null; }
         String normalized = raw.strip().toLowerCase(Locale.ROOT);
         if (Set.of("off", "none", "minimal", "low", "medium", "high", "max", "xhigh").contains(normalized)) {
             return normalized;
@@ -835,18 +792,14 @@ public class SessionController {
     }
 
     public record ResendRequest(Long sequence, String content, Boolean rollbackCode) {
-        public ResendRequest(Long sequence, String content) {
-            this(sequence, content, false);
-        }
+        public ResendRequest(Long sequence, String content) { this(sequence, content, false); }
     }
 
     public record RegenerateRequest(Boolean rollbackCode) {
     }
 
     public record MessageResponse(String sessionId, String runId, String workspace, String worktreeBranch) {
-        public MessageResponse(String sessionId, String runId) {
-            this(sessionId, runId, null, null);
-        }
+        public MessageResponse(String sessionId, String runId) { this(sessionId, runId, null, null); }
     }
 
     public record ActiveRunResponse(String sessionId, String runId) {

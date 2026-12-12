@@ -55,6 +55,17 @@ export function CheckpointDialog() {
         <>
           <ActionButton variant="secondary" label="取消" disabled={busy} onClick={close} />
           <ActionButton
+            id="checkpoint-summarize"
+            variant="secondary"
+            label="从这里摘要"
+            disabled={!info || !canConversation || busy}
+            onClick={() => {
+              if (dialog?.sequence != null && info) {
+                void useStore.getState().summarizeFromCheckpoint(dialog.sequence, info.revision);
+              }
+            }}
+          />
+          <ActionButton
             id="checkpoint-fork"
             variant="secondary"
             label="另开对话"

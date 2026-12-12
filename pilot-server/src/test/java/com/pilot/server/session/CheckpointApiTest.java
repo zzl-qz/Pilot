@@ -265,6 +265,25 @@ class CheckpointApiTest {
         assertEquals("second", Files.readString(f.file));
     }
 
+    @Test
+    void summarizeEndpointValidatesRunningStateAndSuffix() throws Exception {
+        Fixture f = fixture();
+        mvc.perform(post("/api/sessions/{id}/checkpoints/summarize", f.id).contentType(MediaType.APPLICATION_JSON)
+            .content("{}")).andExpect(status().isBadRequest());
+
+        String slot = runs.claimRun(f.id).orElseThrow();
+        try {
+            mvc.perform(post("/api/sessions/{id}/checkpoints/summarize", f.id).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"sequence\":1}")).andExpect(status().isConflict());
+        } finally {
+            runs.abandon(slot);
+        }
+
+        // fixture() 最后把 conversations 重置成只有 1 条 system，无匹配起始消息应返回 409 冲突提示
+        mvc.perform(post("/api/sessions/{id}/checkpoints/summarize", f.id).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"sequence\":1}")).andExpect(status().isConflict());
+    }
+
     private ResultActions restore(Fixture f, long sequence, String mode) throws Exception {
         return mvc.perform(post("/api/sessions/{id}/checkpoints/restore", f.id).contentType(MediaType.APPLICATION_JSON)
             .content(mapper.writeValueAsString(Map.of("sequence", sequence, "mode", mode))));

@@ -223,6 +223,45 @@ html[data-theme] .composer-wrap.conversation-composer .input-flow {
   line-height: 1.55;
 }
 
+html[data-theme] .composer-wrap.conversation-composer .composer-input-shell {
+  position: relative;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .input-flow[data-ghost-active="true"][data-empty="true"]::before {
+  opacity: 0;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .composer-ghost-hint {
+  position: absolute;
+  inset: 0;
+  padding: 4px;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  pointer-events: none;
+  color: var(--ink-tertiary);
+  font-size: var(--text-base);
+  line-height: 1.55;
+  overflow: hidden;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .composer-ghost-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .composer-ghost-kbd {
+  flex: none;
+  padding: 0 4px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-tertiary);
+}
+
 html[data-theme] .composer-wrap.conversation-composer .input-flow[data-empty="true"]::before {
   color: var(--ink-tertiary);
 }

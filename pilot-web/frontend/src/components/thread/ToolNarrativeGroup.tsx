@@ -111,7 +111,11 @@ function diffLineKind(line: string) {
 }
 
 const ExploreCluster = memo(function ExploreCluster({ tools }: { tools: ToolView[] }) {
-  const [expanded, setExpanded] = useState(false);
+  const threadDensity = useStore((state) => state.ui.threadDensity || 'normal');
+  const [expanded, setExpanded] = useState(() => threadDensity === 'verbose');
+  useEffect(() => {
+    setExpanded(threadDensity === 'verbose');
+  }, [threadDensity]);
   const spanSeconds = computeToolSpanSeconds(tools, false);
   const durationLabel = spanSeconds != null && spanSeconds >= 1 ? formatProcessDuration(spanSeconds) : '';
   const summaryText = toolCounts(tools);
@@ -170,11 +174,20 @@ const ThinkingStepRow = memo(function ThinkingStepRow({
   startedAt?: number;
   finishedAt?: number | null;
 }) {
+  const threadDensity = useStore((state) => state.ui.threadDensity || 'normal');
+  const [open, setOpen] = useState(() => threadDensity !== 'normal');
+  useEffect(() => {
+    setOpen(threadDensity !== 'normal');
+  }, [threadDensity]);
   const preview = text.trim().split(/\r?\n/).find(Boolean) || '思考笔记';
   const sec = elapsedSeconds(startedAt, finishedAt);
   const dur = startedAt != null && finishedAt != null && sec >= 1 ? formatProcessDuration(sec) : '';
   return (
-    <details className="process-step-thinking">
+    <details
+      className="process-step-thinking"
+      open={open}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
       <summary className="process-step-thinking-head">
         <Icon name="note" className="tool-row-kind-icon" />
         <span className="process-step-thinking-label">思考笔记</span>
@@ -194,6 +207,7 @@ const ThinkingStepRow = memo(function ThinkingStepRow({
 export const ToolGroup = memo(function ToolGroup({ tools, steps, startedAt, finishedAt }: ToolGroupProps) {
   const hasActive = tools.some((tool) => tool.status === 'run');
   const sessionLive = useStore((state) => hasActive && state.running);
+  const threadDensity = useStore((state) => state.ui.threadDensity || 'normal');
   const running = sessionLive ? tools.filter((tool) => tool.status === 'run').length : 0;
   // 会话已停时，还停在 run 的行界面上会当成中断；组头统计也要跟显示一致，别再写「正在执行」。
   const attention = tools.filter((tool) => {
@@ -203,8 +217,11 @@ export const ToolGroup = memo(function ToolGroup({ tools, steps, startedAt, fini
   const needsAttention = attention.length > 0;
   const failed = attention.some((tool) => tool.status === 'error');
   const isPureExplore = tools.length > 0 && tools.every((tool) => EXPLORE_TOOL_NAMES.has(tool.name));
-  // 操作组一律收起，除非用户自己点开：滚动历史或新建回合时不自动撑开，避免把正在看的位置顶走。
-  const [open, setOpen] = useState(false);
+  // 操作组一律收起，除非用户自己点开或切换到详细密度：滚动历史或新建回合时不自动撑开。
+  const [open, setOpen] = useState(() => threadDensity === 'verbose');
+  useEffect(() => {
+    setOpen(threadDensity === 'verbose');
+  }, [threadDensity]);
   const [attentionOnly, setAttentionOnly] = useState(false);
   const [visibleLimit, setVisibleLimit] = useState(INITIAL_TOOL_SEGMENTS);
   const detailsRef = useRef<HTMLDetailsElement>(null);
@@ -339,7 +356,8 @@ export const ToolGroup = memo(function ToolGroup({ tools, steps, startedAt, fini
 const ToolRow = memo(function ToolRow({ tool }: { tool: ToolView }) {
   const sequence = tool.detailSequence;
   const autoReveal = sequence == null && AUTO_REVEAL_STATUS.has(tool.status);
-  const [open, setOpen] = useState(autoReveal);
+  const threadDensity = useStore((state) => state.ui.threadDensity || 'normal');
+  const [open, setOpen] = useState(() => autoReveal || threadDensity === 'verbose');
   const [detail, setDetail] = useState<{ key: string; state: 'loading' | 'error' | 'ready'; body?: string }>();
   const [copied, setCopied] = useState(false);
   const [bodyFilter, setBodyFilter] = useState('');
@@ -348,7 +366,9 @@ const ToolRow = memo(function ToolRow({ tool }: { tool: ToolView }) {
   const userToggled = useRef(false);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
-  useEffect(() => { if (autoReveal) setOpen(true); }, [autoReveal]);
+  useEffect(() => {
+    setOpen(autoReveal || threadDensity === 'verbose');
+  }, [autoReveal, threadDensity]);
   useEffect(() => () => clearTimeout(copyTimer.current), []);
 
   const sessionLive = useStore((state) => tool.status === 'run' && state.running);
@@ -442,9 +462,7 @@ const ToolRow = memo(function ToolRow({ tool }: { tool: ToolView }) {
       const overflow = box.bottom - (view.bottom - 16);
       const maxAdvance = Math.max(0, box.top - view.top - 12);
       container.scrollTop += Math.min(overflow, maxAdvance);
-    } else if (box.top < view.top + 8) {
-      container.scrollTop -= (view.top + 12) - box.top;
-    }
+    } else if (box.top < view.top + 8) { container.scrollTop -= (view.top + 12) - box.top; }
   }, [open, hasDetail]);
 
   const copyDetail = async () => {

@@ -282,6 +282,7 @@ function AppearanceSettings() {
   const showChecksSummary = useStore(state => Boolean(state.ui.showChecksSummary));
   const showPet = useStore(state => Boolean(state.ui.showPet));
   const showHypotheses = useStore(state => Boolean(state.ui.showHypotheses));
+  const nextStepSuggestionMode = useStore(state => state.ui.nextStepSuggestionMode || 'auto');
   const [workbenchLayout, setWorkbenchLayout] = useState<WorkbenchLayout>(readWorkbenchLayout);
 
   useEffect(() => {
@@ -360,6 +361,15 @@ function AppearanceSettings() {
         onChange={value => useStore.getState().setShowHypotheses(value === 'show')}>
         <SegmentedControlItem value="hide" label="关闭" />
         <SegmentedControlItem value="show" label="开启" />
+      </SegmentedControl>
+    </section>
+    <section className="settings-group settings-row">
+      <div><h3>下一步输入建议</h3><p>回复结束后在空输入框给出灰色下一步提示（Tab 或 → 采纳）；「智能」模式下通用与本地模型自动关闭，避免多打一轮请求。</p></div>
+      <SegmentedControl id="next-step-suggestion-options" label="下一步输入建议" value={nextStepSuggestionMode}
+        onChange={value => useStore.getState().setNextStepSuggestionMode(value === 'on' || value === 'off' ? value : 'auto')}>
+        <SegmentedControlItem value="auto" label="智能（推荐）" />
+        <SegmentedControlItem value="on" label="开启" />
+        <SegmentedControlItem value="off" label="关闭" />
       </SegmentedControl>
     </section>
   </>;

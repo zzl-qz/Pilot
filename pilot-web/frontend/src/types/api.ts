@@ -370,6 +370,19 @@ export interface ApiResults {
   restoreCheckpoint: S.CheckpointControllerRestoreResponse;
   undoRestoreCheckpoint: S.CheckpointControllerUndoRestoreResponse;
   forkCheckpoint: S.CheckpointControllerForkResponse;
+  summarizeCheckpoint: {
+    compacted: boolean;
+    coveredMessages: number;
+    tokensBefore: number;
+    tokensAfter: number;
+    message: string;
+    revision: number;
+  };
+  nextStepSuggestion: {
+    suggestion: string;
+    skipped: boolean;
+    reason: string;
+  };
   task: S.TaskControlServiceTaskContract;
   saveTask: S.TaskControlServiceTaskContract;
   queue: QueueResponse;

@@ -624,6 +624,14 @@ html[data-theme] .workbench-workspace-heading h2:focus-visible { outline: none; 
     gap: var(--space-1);
   }
 
+  html[data-theme] body .app > .topbar .topbar-right {
+    gap: var(--space-1);
+  }
+
+  html[data-theme] body .app > .topbar .workbench-mode-switch {
+    display: none;
+  }
+
   html[data-theme] body .app > .topbar .crumb-root.workbench-control {
     display: inline-flex;
     padding-inline: 0;
@@ -741,4 +749,87 @@ html[data-desktop-chrome="win32"] body .app > .window-chrome {
   border-left: 1px solid var(--border-default);
   background: var(--surface-canvas);
   overflow: hidden;
+}
+
+/* === 本轮产出条与双击 Esc 回退菜单 === */
+html[data-theme] .turn-outputs-strip {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 4px 16px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-canvas);
+  overflow-x: auto;
+}
+
+html[data-theme] .turn-outputs-title {
+  flex: none;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-tertiary);
+}
+
+html[data-theme] .turn-outputs-items {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+html[data-theme] .turn-output-pill.pilot-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+html[data-theme] .turn-output-count {
+  color: var(--ink-tertiary);
+}
+
+.rewind-menu-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.rewind-menu-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.rewind-menu-item.pilot-btn {
+  justify-content: flex-start;
+  text-align: left;
+  gap: 8px;
+}
+
+.rewind-menu-seq {
+  flex: none;
+  font-size: 12px;
+  font-weight: 500;
+  opacity: 0.72;
+}
+
+.rewind-menu-badge {
+  flex: none;
+  font-size: 11px;
+  font-weight: 500;
+  padding: 0 4px;
+  border-radius: 4px;
+  border: 1px solid var(--border-default);
+}
+
+.rewind-menu-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
