@@ -8,9 +8,9 @@ html[data-theme] #activity .inspector-header {
   align-items: stretch;
   justify-content: space-between;
   gap: var(--space-1);
-  height: var(--space-10);
-  min-height: var(--space-10);
-  padding: 0 var(--space-2) 0 var(--space-2);
+  height: var(--control-lg);
+  min-height: var(--control-lg);
+  padding: 0 var(--space-2);
   border-bottom: 1px solid var(--border-subtle);
   background: var(--surface-canvas);
 }
@@ -109,7 +109,7 @@ html[data-theme] #activity .inspector-tabs [role="tab"] {
   flex: 0 0 auto;
   height: 100%;
   min-height: 100%;
-  padding: 0 9px;
+  padding: 0 var(--space-2);
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -125,7 +125,7 @@ html[data-theme] #activity .inspector-tabs [role="tab"] {
 html[data-theme] #activity .inspector-tabs .pilot-btn.inspector-tab::before {
   content: '';
   position: absolute;
-  inset: 6px 2px;
+  inset: var(--space-1) 2px;
   border-radius: var(--radius-sm);
   background: transparent;
   transition: background-color var(--motion-fast) var(--motion-ease);
@@ -153,8 +153,8 @@ html[data-theme] #activity .inspector-tabs [role="tab"].is-on {
 html[data-theme] #activity .inspector-tabs [role="tab"].is-on::after {
   content: '';
   position: absolute;
-  left: 8px;
-  right: 8px;
+  left: var(--space-2);
+  right: var(--space-2);
   bottom: 0;
   height: 2px;
   border-radius: 2px 2px 0 0;
@@ -181,7 +181,7 @@ html[data-theme] #activity .inspector-tabs .pilot-btn.inspector-tab > span > spa
   flex-direction: row;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: var(--space-1);
   width: auto;
   min-width: 0;
   overflow: visible;
@@ -202,10 +202,10 @@ html[data-theme] #activity .inspector-tabs .tab-count {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 17px;
-  height: 17px;
+  min-width: var(--space-4);
+  height: var(--space-4);
   margin-left: 0;
-  padding: 0 5px;
+  padding: 0 var(--space-1);
   border-radius: var(--radius-full);
   background: var(--surface-subtle);
   color: var(--ink-secondary);

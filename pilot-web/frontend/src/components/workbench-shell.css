@@ -129,7 +129,7 @@ html[data-theme] body .app > .topbar .topbar-spotlight.pilot-btn {
   padding: 0 var(--space-2);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
-  background: var(--surface-canvas);
+  background: transparent;
   color: var(--ink-tertiary);
   font-size: var(--text-sm);
   font-weight: 500;
@@ -183,9 +183,9 @@ html[data-theme] body .app > .topbar .workbench-agents.pilot-btn {
 
 html[data-theme] body .app > .topbar .workbench-review.pilot-btn {
   position: relative;
-  height: var(--control-md);
-  min-height: var(--control-md);
-  padding-inline: 10px;
+  height: var(--control-sm);
+  min-height: var(--control-sm);
+  padding-inline: var(--space-2);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   background: transparent;
@@ -231,10 +231,10 @@ html[data-theme] body .app > .topbar .run-state.pilot-status-pill {
   --pill-border: var(--status-ok-border);
 
   flex: none;
-  height: 26px;
-  min-height: 26px;
-  gap: 6px;
-  padding: 0 10px;
+  height: var(--control-sm);
+  min-height: var(--control-sm);
+  gap: var(--space-1);
+  padding: 0 var(--space-2);
   border: 1px solid var(--pill-border);
   border-radius: var(--radius-full);
   background: var(--pill-bg);
@@ -302,7 +302,7 @@ html[data-theme] body .app > .topbar .run-state.pilot-status-pill[data-tone="run
 html[data-theme] body .app > .topbar .run-state .pilot-status-pill__label {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-1);
   min-width: 0;
   overflow: hidden;
 }
@@ -314,7 +314,7 @@ html[data-theme] body .app > .topbar .run-state .run-state-label {
 }
 
 html[data-theme] body .app > .topbar .run-state .run-state-time {
-  padding-left: 6px;
+  padding-left: var(--space-2);
   border-left: 1px solid color-mix(in srgb, currentColor 24%, transparent);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
@@ -356,7 +356,7 @@ html[data-theme] body .app .notice {
   max-width: min(460px, calc(100% - var(--space-6)));
   z-index: 30;
   margin: 0;
-  padding: 6px var(--space-3);
+  padding: var(--space-2) var(--space-3);
   border: 1px solid var(--border-default);
   border-radius: var(--radius-md);
   background: var(--surface-popover);
@@ -756,9 +756,9 @@ html[data-theme] .turn-outputs-strip {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
-  gap: 8px;
-  min-height: 36px;
-  padding: 4px 16px;
+  gap: var(--space-2);
+  min-height: var(--control-md);
+  padding: 0 var(--space-4);
   border-bottom: 1px solid var(--border-subtle);
   background: var(--surface-canvas);
   overflow-x: auto;
@@ -766,7 +766,7 @@ html[data-theme] .turn-outputs-strip {
 
 html[data-theme] .turn-outputs-title {
   flex: none;
-  font-size: 12px;
+  font-size: var(--text-sm);
   font-weight: 500;
   color: var(--ink-tertiary);
 }
@@ -774,20 +774,35 @@ html[data-theme] .turn-outputs-title {
 html[data-theme] .turn-outputs-items {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1);
   min-width: 0;
 }
 
 html[data-theme] .turn-output-pill.pilot-btn {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: 12px;
+  gap: var(--space-1);
+  height: var(--control-xs);
+  min-height: var(--control-xs);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-full);
+  background: var(--surface-subtle);
+  font-size: var(--text-sm);
   font-weight: 500;
+  white-space: nowrap;
+}
+
+html[data-theme] .turn-output-pill.pilot-btn:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-default);
 }
 
 html[data-theme] .turn-output-count {
+  margin-left: var(--space-1);
   color: var(--ink-tertiary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
 }
 
 .rewind-menu-body {
