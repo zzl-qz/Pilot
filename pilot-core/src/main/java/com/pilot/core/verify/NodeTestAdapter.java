@@ -81,18 +81,18 @@ public final class NodeTestAdapter implements VerifyAdapter {
         boolean hasMochaPass = MOCHA_PASSING_PATTERN.matcher(output).find();
         boolean hasMochaFail = MOCHA_FAILING_PATTERN.matcher(output).find();
         if (hasMochaPass || hasMochaFail) {
-            int passed = extractFirstInt(MOCHA_PASSING_PATTERN, output);
-            int failed = extractFirstInt(MOCHA_FAILING_PATTERN, output);
-            int skipped = extractFirstInt(MOCHA_PENDING_PATTERN, output);
+            int passed = sumCounts(MOCHA_PASSING_PATTERN, output);
+            int failed = sumCounts(MOCHA_FAILING_PATTERN, output);
+            int skipped = sumCounts(MOCHA_PENDING_PATTERN, output);
             return buildTextReport("Node Mocha", passed, failed, skipped, output, exitCode);
         }
         return null;
     }
 
     private VerifyReport buildSummaryReport(String label, String summaryLine, String fullOutput, int exitCode) {
-        int passed = extractFirstInt(COUNT_PASSED, summaryLine);
-        int failed = extractFirstInt(COUNT_FAILED, summaryLine);
-        int skipped = extractFirstInt(COUNT_SKIPPED, summaryLine);
+        int passed = sumCounts(COUNT_PASSED, summaryLine);
+        int failed = sumCounts(COUNT_FAILED, summaryLine);
+        int skipped = sumCounts(COUNT_SKIPPED, summaryLine);
         if (passed + failed + skipped == 0) {
             return null;
         }
@@ -110,7 +110,7 @@ public final class NodeTestAdapter implements VerifyAdapter {
             failures.add(new TestFailureDetail(label, "", "", 0, "No test results detected in output"));
         }
         int effectiveFailed = Math.max(failed, failures.size());
-        boolean isPassed = exitCode == 0 && effectiveFailed == 0 && (passed + skipped) > 0;
+        boolean isPassed = exitCode == 0 && effectiveFailed == 0 && passed > 0;
         String summary = label + ": passed=" + passed + ", failed=" + effectiveFailed + ", skipped=" + skipped;
         return new VerifyReport(getAdapterName(), isPassed, passed, effectiveFailed, skipped, failures, summary);
     }

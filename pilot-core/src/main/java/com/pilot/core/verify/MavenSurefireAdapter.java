@@ -102,12 +102,12 @@ public final class MavenSurefireAdapter implements VerifyAdapter {
         Map<Path, String> result = new HashMap<>();
         List<Path> reports = new ArrayList<>();
         if (modules.isEmpty()) {
-            reports.addAll(findSurefireXmlFiles(root));
+            reports.addAll(findSurefireXmlFiles(root, null));
         } else {
             for (String module : modules) {
                 String name = module.startsWith(":") ? module.substring(1) : module;
                 if (name.matches("[\\p{L}\\p{N}_./-]+") && root.resolve(name).normalize().startsWith(root)) {
-                    collectXmlFilesInDir(root.resolve(name).resolve("target/surefire-reports"), reports);
+                    collectXmlFilesInDir(root.resolve(name).resolve("target/surefire-reports"), reports, null);
                 }
             }
         }
