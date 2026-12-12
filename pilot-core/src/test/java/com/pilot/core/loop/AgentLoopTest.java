@@ -3325,10 +3325,10 @@ class AgentLoopTest {
     }
 
     @Test
-    void genericModelParsesInlineTextToolCallWhileOfficialOpenAiProfileDoesNot() {
-        CountingTool genericTool = new CountingTool("list_dir", "found.java");
-        AtomicInteger genericStep = new AtomicInteger();
-        ModelClient genericClient = new ModelClient() {
+    void genericModelNeverTriggersTextProtocolFromProseOrAfterSingleFailureAndResetsBetweenRuns() {
+        // 1. 通用模型直接在正文或行内代码引用 <tool_call>，未发生端点拒收或连续两次 JSON 异常：绝不切换也不执行
+        CountingTool genericProseTool = new CountingTool("list_dir", "found.java");
+        ModelClient proseClient = new ModelClient() {
             @Override
             public ModelProfile profile() {
                 return ModelProfile.generic();
@@ -3336,34 +3336,172 @@ class AgentLoopTest {
 
             @Override
             public ModelResponse chat(List<Message> messages, List<ToolDefinition> defs) {
-                if (genericStep.getAndIncrement() == 0) {
-                    return new ModelResponse("<tool_call>{\"name\":\"list_dir\",\"arguments\":{}}</tool_call>", List.of());
-                }
-                return new ModelResponse("已找到 found.java。", List.of());
+                return new ModelResponse(
+                    "格式说明：`<tool_call>{\"name\":\"list_dir\",\"arguments\":{}}</tool_call>` 或正文引用：\n"
+                        + "<tool_call>{\"name\":\"list_dir\",\"arguments\":{}}</tool_call>",
+                    List.of());
             }
         };
-        AgentLoop genericLoop = new AgentLoop(genericClient, registry(genericTool), readOnlyGate(), config(8, 3));
-        AgentLoop.Result genericResult = genericLoop.run("查文件", List.of(), events::add);
-        assertNull(genericResult.failureCode());
-        assertEquals(1, genericTool.executions.get());
+        AgentLoop proseLoop = new AgentLoop(proseClient, registry(genericProseTool), readOnlyGate(), config(8, 3));
+        AgentLoop.Result proseResult = proseLoop.run("说明工具调用格式", List.of(), events::add);
+        assertNull(proseResult.failureCode());
+        assertEquals(0, genericProseTool.executions.get(), "未触发切换前正文 <tool_call> 不得被当成工具调用");
 
-        CountingTool officialTool = new CountingTool("list_dir", "unused");
-        ModelProfile official = ModelProfile.resolve(java.net.URI.create("https://api.openai.com/v1/responses"), "gpt-5",
-            ModelProfile.PROVIDER_OPENAI, ModelProfile.AUTO, "", null, null, ModelProfile.COMPACTION_SHORT, null);
-        ModelClient officialClient = new ModelClient() {
+        // 2. 通用模型先走原生 tool call 成功一次，随后正文提及 <tool_call>：保持原生协议，不二次误触执行
+        CountingTool mixedTool = new CountingTool("list_dir", "ok.java");
+        AtomicInteger mixedStep = new AtomicInteger();
+        List<List<ToolDefinition>> mixedSeenTools = new ArrayList<>();
+        ModelClient mixedClient = new ModelClient() {
             @Override
             public ModelProfile profile() {
-                return official;
+                return ModelProfile.generic();
             }
 
             @Override
             public ModelResponse chat(List<Message> messages, List<ToolDefinition> defs) {
-                return new ModelResponse("示例：<tool_call>{\"name\":\"list_dir\",\"arguments\":{}}</tool_call>", List.of());
+                mixedSeenTools.add(List.copyOf(defs));
+                if (mixedStep.getAndIncrement() == 0) {
+                    return new ModelResponse("", List.of(new ToolCall("native_1", "list_dir", Map.of())));
+                }
+                return new ModelResponse("说明完成，文中提及 <tool_call>{\"name\":\"list_dir\",\"arguments\":{}}</tool_call> 仅作示例。",
+                    List.of());
             }
         };
-        AgentLoop officialLoop = new AgentLoop(officialClient, registry(officialTool), readOnlyGate(), config(8, 3));
-        AgentLoop.Result officialResult = officialLoop.run("展示格式", List.of(), events::add);
-        assertNull(officialResult.failureCode());
-        assertEquals(0, officialTool.executions.get(), "官方模型正常路径不得把正文 <tool_call> 当成工具调用");
+        AgentLoop mixedLoop = new AgentLoop(mixedClient, registry(mixedTool), readOnlyGate(), config(8, 3));
+        AgentLoop.Result mixedResult = mixedLoop.run("查目录并举例", List.of(), events::add);
+        assertNull(mixedResult.failureCode());
+        assertEquals(1, mixedTool.executions.get(), "原生成功一次后，后续正文引用不得触发额外执行");
+        assertFalse(mixedSeenTools.get(1).isEmpty());
+
+        // 3. 通用模型只发生 1 次非法工具 JSON（非连续两次）：仍停留在原生协议，之后正文里的 <tool_call> 不触发切换
+        CountingTool onceMalformedTool = new CountingTool("list_dir", "unused");
+        AtomicInteger onceStep = new AtomicInteger();
+        ModelClient onceMalformedClient = new ModelClient() {
+            @Override
+            public ModelProfile profile() {
+                return ModelProfile.generic();
+            }
+
+            @Override
+            public ModelResponse chat(List<Message> messages, List<ToolDefinition> defs) {
+                if (onceStep.getAndIncrement() == 0) {
+                    throw new ModelClientException(ModelFailureKind.MALFORMED_TOOL_CALL, "一次 JSON 异常");
+                }
+                return new ModelResponse("<tool_call>{\"name\":\"list_dir\",\"arguments\":{}}</tool_call>", List.of());
+            }
+        };
+        AgentLoop onceLoop = new AgentLoop(onceMalformedClient, registry(onceMalformedTool), readOnlyGate(), config(8, 3));
+        AgentLoop.Result onceResult = onceLoop.run("重试一次", List.of(), events::add);
+        assertNull(onceResult.failureCode());
+        assertEquals(0, onceMalformedTool.executions.get(), "仅一次 JSON 异常不得切换文本协议");
+
+        // 4. 降级仅影响当前 run：同一 AgentLoop 的下一轮重新从原生工具协议起步
+        CountingTool scopedTool = new CountingTool("list_dir", "ok.txt");
+        AtomicInteger run1Step = new AtomicInteger();
+        AtomicInteger activeRun = new AtomicInteger(1);
+        List<List<ToolDefinition>> run1Tools = new ArrayList<>();
+        List<List<ToolDefinition>> run2Tools = new ArrayList<>();
+        ModelClient scopedClient = new ModelClient() {
+            @Override
+            public ModelProfile profile() {
+                return ModelProfile.generic();
+            }
+
+            @Override
+            public ModelResponse chat(List<Message> messages, List<ToolDefinition> defs) {
+                if (activeRun.get() == 1) {
+                    run1Tools.add(List.copyOf(defs));
+                    int step = run1Step.getAndIncrement();
+                    if (step == 0) {
+                        throw ModelClientException.httpError(ModelFailureKind.PERMANENT, 400, -1L,
+                            "HTTP 400: local model does not support tools");
+                    }
+                    if (step == 1) {
+                        return new ModelResponse("<tool_call>{\"name\":\"list_dir\",\"arguments\":{}}</tool_call>", List.of());
+                    }
+                    return new ModelResponse("首轮完成。", List.of());
+                }
+                run2Tools.add(List.copyOf(defs));
+                return new ModelResponse("第二轮正常说话 <tool_call>{\"name\":\"list_dir\",\"arguments\":{}}</tool_call>", List.of());
+            }
+        };
+        AgentLoop scopedLoop = new AgentLoop(scopedClient, registry(scopedTool), readOnlyGate(), config(8, 3));
+        AgentLoop.Result r1 = scopedLoop.run("第一轮", List.of(), events::add);
+        assertNull(r1.failureCode());
+        assertEquals(1, scopedTool.executions.get());
+        assertTrue(run1Tools.get(1).isEmpty());
+
+        activeRun.set(2);
+        AgentLoop.Result r2 = scopedLoop.run("第二轮", List.of(), events::add);
+        assertNull(r2.failureCode());
+        assertEquals(1, scopedTool.executions.get(), "第二轮不得沿用上一轮的文本协议降级");
+        assertFalse(run2Tools.get(0).isEmpty(), "第二轮必须恢复传递原生 tools schema");
+    }
+
+    @Test
+    void officialProvidersNeverSwitchToTextToolProtocol() {
+        record ProviderCase(String provider, String url, String model) {}
+        List<ProviderCase> providers = List.of(
+            new ProviderCase(ModelProfile.PROVIDER_OPENAI, "https://api.openai.com/v1/responses", "gpt-5"),
+            new ProviderCase(ModelProfile.PROVIDER_ANTHROPIC, "https://api.anthropic.com/v1/messages", "claude-sonnet"),
+            new ProviderCase(ModelProfile.PROVIDER_GEMINI, "https://generativelanguage.googleapis.com/v1beta", "gemini-2.5-pro"),
+            new ProviderCase(ModelProfile.PROVIDER_DEEPSEEK, "https://api.deepseek.com/chat/completions", "deepseek-chat"));
+        for (ProviderCase item : providers) {
+            CountingTool tool = new CountingTool("list_dir", "unused");
+            ModelProfile profile = ModelProfile.resolve(java.net.URI.create(item.url()), item.model(),
+                item.provider(), ModelProfile.AUTO, "", null, null, ModelProfile.COMPACTION_SHORT, null);
+
+            // 场景 A：正文包含 <tool_call> 不得触发
+            ModelClient proseClient = new ModelClient() {
+                @Override
+                public ModelProfile profile() { return profile; }
+
+                @Override
+                public ModelResponse chat(List<Message> messages, List<ToolDefinition> defs) {
+                    assertFalse(defs.isEmpty(), item.provider() + " 始终发送原生 tools schema");
+                    return new ModelResponse("示例：<tool_call>{\"name\":\"list_dir\",\"arguments\":{}}</tool_call>", List.of());
+                }
+            };
+            AgentLoop.Result proseRes = new AgentLoop(proseClient, registry(tool), readOnlyGate(), config(8, 3))
+                .run("展示格式", List.of(), events::add);
+            assertNull(proseRes.failureCode());
+            assertEquals(0, tool.executions.get(), item.provider() + " 不得因正文 <tool_call> 切换或执行");
+
+            // 场景 B：即便端点报错 unsupported tools 也不切换文本工具协议
+            ModelClient errorClient = new ModelClient() {
+                @Override
+                public ModelProfile profile() { return profile; }
+
+                @Override
+                public ModelResponse chat(List<Message> messages, List<ToolDefinition> defs) {
+                    throw ModelClientException.httpError(ModelFailureKind.PERMANENT, 400, -1L,
+                        "HTTP 400: endpoint does not support tools");
+                }
+            };
+            AgentLoop.Result errorRes = new AgentLoop(errorClient, registry(tool), readOnlyGate(), config(8, 3))
+                .run("失败场景", List.of(), events::add);
+            assertEquals("MODEL_ERROR", errorRes.failureCode(), item.provider() + " 官方档不降级文本协议");
+            assertEquals(0, tool.executions.get());
+
+            // 场景 C：连续两次非法 JSON 也不切换文本工具协议，后续仍走原生 tools schema
+            AtomicInteger malformedStep = new AtomicInteger();
+            ModelClient malformedClient = new ModelClient() {
+                @Override
+                public ModelProfile profile() { return profile; }
+
+                @Override
+                public ModelResponse chat(List<Message> messages, List<ToolDefinition> defs) {
+                    assertFalse(defs.isEmpty(), item.provider() + " 连续非法 JSON 后仍保持原生 tools");
+                    if (malformedStep.getAndIncrement() < 2) {
+                        throw new ModelClientException(ModelFailureKind.MALFORMED_TOOL_CALL, "bad json");
+                    }
+                    return new ModelResponse("<tool_call>{\"name\":\"list_dir\",\"arguments\":{}}</tool_call>", List.of());
+                }
+            };
+            AgentLoop.Result malformedRes = new AgentLoop(malformedClient, registry(tool), readOnlyGate(), config(8, 3))
+                .run("JSON 重试场景", List.of(), events::add);
+            assertNull(malformedRes.failureCode());
+            assertEquals(0, tool.executions.get(), item.provider() + " 官方档连续 JSON 异常后也不得降级文本协议");
+        }
     }
 }

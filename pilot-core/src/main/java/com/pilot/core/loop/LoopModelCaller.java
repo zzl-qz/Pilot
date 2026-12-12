@@ -108,6 +108,11 @@ final class LoopModelCaller {
         return client.profile() != null && ModelProfile.PROVIDER_GENERIC.equals(client.profile().provider());
     }
 
+    /** 重置仅作用于单次运行的降级开关，避免通用模型文本工具协议跨轮污染。 */
+    void beginRun() {
+        textToolFallback = false;
+    }
+
     void setRetryBudget(RetryBudget budget) {
         this.retryBudget = Objects.requireNonNull(budget, "retry budget must not be null");
     }
@@ -240,14 +245,6 @@ final class LoopModelCaller {
         });
         if (useTextProtocol) {
             return TextToolCallProtocol.parseResponse(raw, tools.definitions());
-        }
-        if (isGenericProfile() && !tools.definitions().isEmpty() && raw.toolCalls().isEmpty()
-            && TextToolCallProtocol.containsToolCallTag(raw.content())) {
-            ModelResponse parsed = TextToolCallProtocol.parseResponse(raw, tools.definitions());
-            if (!parsed.toolCalls().isEmpty()) {
-                textToolFallback = true;
-                return parsed;
-            }
         }
         return raw;
     }

@@ -597,6 +597,7 @@ public final class AgentLoop {
             new CompletionGate(this::strictCompletionChecks, goal, lintGate, readOnlySession, selfReviewEnabled);
         lintGate.lock(qualityWorkspace);
         contextFitter.setRunStartIndex(messages.size());
+        modelCaller.beginRun();
         messages.add(Message.user(goal, attachments == null ? List.of() : attachments,
             imagePositions == null ? List.of() : imagePositions));
         return loop(messages, events, checkpoint);

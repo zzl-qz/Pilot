@@ -43,6 +43,7 @@ class TextToolCallProtocolTest {
     void ignoresToolCallsInsideMarkdownFencesAndUnknownTools() {
         String content = """
             示例用法如下，请勿直接执行：
+            行内示例：`<tool_call>{"name":"read_file","arguments":{"path":"inline.txt"}}</tool_call>` 和 ``<tool_call>{"name":"list_dir","arguments":{"path":"inline2"}}</tool_call>``。
             ```xml
             <tool_call>{"name":"read_file","arguments":{"path":"fake.txt"}}</tool_call>
             ```

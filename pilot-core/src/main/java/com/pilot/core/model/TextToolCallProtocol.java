@@ -17,9 +17,9 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * 通用模型文本工具协议降级：当 {@link ModelProfile#PROVIDER_GENERIC} 端点不支持原生 tools
- * 或连续输出非法工具 JSON，或直接在正文输出 {@code <tool_call>} 标签时，作为保底协议执行工具调用。
- * 官方供应商（OpenAI / Anthropic / Gemini / DeepSeek）正常路径绝不启用此类降级。
+ * 通用模型文本工具协议降级：仅对 {@link ModelProfile#PROVIDER_GENERIC} 生效，
+ * 且仅在当前运行内发生「端点明确拒绝原生 tools」或「连续两次返回非法工具调用 JSON」时切换；
+ * 官方供应商（OpenAI / Anthropic / Gemini / DeepSeek）与正常正文/代码示例绝不触发或解析此协议。
  */
 public final class TextToolCallProtocol {
     private static final ObjectMapper JSON = Jsons.mapper();
@@ -48,10 +48,10 @@ public final class TextToolCallProtocol {
         return List.copyOf(adapted);
     }
 
-    /** 检查正文在 Markdown 围栏代码块之外是否存在成对的 {@code <tool_call>...</tool_call>}。 */
+    /** 检查正文在 Markdown 围栏代码块和行内反引号代码之外是否存在成对的 {@code <tool_call>...</tool_call>}。 */
     public static boolean containsToolCallTag(String content) {
         if (content == null || content.isEmpty()) { return false; }
-        for (int[] span : nonFencedSpans(content)) {
+        for (int[] span : parseableSpans(content)) {
             Matcher matcher = TOOL_CALL_BLOCK.matcher(content);
             matcher.region(span[0], span[1]);
             if (matcher.find()) { return true; }
@@ -60,7 +60,7 @@ public final class TextToolCallProtocol {
     }
 
     /**
-     * 解析响应正文中围栏代码块之外的 {@code <tool_call>...</tool_call>} 块，
+     * 解析响应正文中 Markdown 围栏与行内反引号代码之外的 {@code <tool_call>...</tool_call>} 块，
      * 返回剥离有效调用块并置 {@link ModelResponse.FinishReason#TOOL_CALLS} 的新响应；无合法调用时原样返回。
      */
     public static ModelResponse parseResponse(ModelResponse response, List<ToolDefinition> allowedTools) {
@@ -71,7 +71,7 @@ public final class TextToolCallProtocol {
         List<ToolCall> calls = new ArrayList<>();
         List<int[]> stripRanges = new ArrayList<>();
         int seq = 0;
-        for (int[] span : nonFencedSpans(content)) {
+        for (int[] span : parseableSpans(content)) {
             Matcher matcher = TOOL_CALL_BLOCK.matcher(content);
             matcher.region(span[0], span[1]);
             while (matcher.find()) {
@@ -167,6 +167,60 @@ public final class TextToolCallProtocol {
             }
         }
         return "";
+    }
+
+    /**
+     * 按行追踪 Markdown 围栏代码块（``` / ~~~）与行内反引号代码片段，返回可解析文本工具标签的闭开区间列表。
+     */
+    private static List<int[]> parseableSpans(String text) {
+        List<int[]> nonFenced = nonFencedSpans(text);
+        if (nonFenced.isEmpty()) { return List.of(); }
+        ArrayList<int[]> spans = new ArrayList<>(nonFenced.size());
+        for (int[] block : nonFenced) {
+            appendNonInlineCodeSpans(text, block[0], block[1], spans);
+        }
+        return spans;
+    }
+
+    private static void appendNonInlineCodeSpans(String text, int start, int end, List<int[]> out) {
+        int cursor = start;
+        int i = start;
+        while (i < end) {
+            if (text.charAt(i) != '`') {
+                i++;
+                continue;
+            }
+            int openLen = backtickRunLength(text, i, end);
+            int closePos = findClosingBackticks(text, i + openLen, end, openLen);
+            if (closePos < 0) {
+                i += openLen;
+                continue;
+            }
+            if (i > cursor) { out.add(new int[] {cursor, i}); }
+            i = closePos + openLen;
+            cursor = i;
+        }
+        if (cursor < end) { out.add(new int[] {cursor, end}); }
+    }
+
+    private static int backtickRunLength(String text, int pos, int end) {
+        int run = 0;
+        while (pos + run < end && text.charAt(pos + run) == '`') { run++; }
+        return run;
+    }
+
+    private static int findClosingBackticks(String text, int from, int end, int targetLen) {
+        int i = from;
+        while (i < end) {
+            if (text.charAt(i) != '`') {
+                i++;
+                continue;
+            }
+            int run = backtickRunLength(text, i, end);
+            if (run == targetLen) { return i; }
+            i += run;
+        }
+        return -1;
     }
 
     /**
