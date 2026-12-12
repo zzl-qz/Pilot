@@ -57,6 +57,7 @@ const RAW_CONTROLS: readonly RawControlEntry[] = [
   ['appearance-turn-stats', 'appearance', '外观', '每轮用量显示', '控制每轮对话下方耗时与缓存命中条的简洁/始终高亮模式', ['耗时', '缓存条', '简洁', '始终高亮', 'stats'], '每轮用量显示', '#turn-stats-options'],
   ['appearance-checks', 'appearance', '外观', '检查记录卡', '控制结果下方的检查记录折叠条显示或隐藏', ['checks', '退出码', '折叠条', '核对命令'], '检查记录卡', '#checks-summary-options'],
   ['appearance-pet', 'appearance', '外观', '桌面伙伴（Doro）', '开启或关闭右下角随任务状态变化的交互桌宠', ['pet', 'doro', '桌宠', '伙伴'], '桌面伙伴（Doro）', '#pet-companion-options'],
+  ['appearance-hypotheses', 'appearance', '外观', '假设账本条', '开启或关闭输入区上方的假设状态跟踪条（默认关闭）', ['hypothesis', '假设', '账本', '调试'], '假设账本条', '#hypotheses-options'],
 
   // 搜索 (search)
   ['search-providers', 'search', '搜索', '联网搜索提供商', '选择自动路由、博查、Tavily、Brave、Serper、Exa 或公开只读知识源', ['provider', '博查', 'Bocha', 'Tavily', 'Brave', 'Serper', 'Exa', '联网搜索'], '搜索提供商', '#web-search-providers'],

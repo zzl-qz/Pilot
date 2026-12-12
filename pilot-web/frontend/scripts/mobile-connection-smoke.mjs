@@ -159,13 +159,9 @@ browser = await chromium.launch(browserOptions({ headless: true }));
       await page.setViewportSize({width, height:900});
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       if (await page.locator('#sidebar-toggle').getAttribute('aria-expanded') !== 'true') await page.locator('#sidebar-toggle').click();
-      await page.getByRole('button',{name:'更多功能',exact:true}).click();
-      const button = page.getByRole('menuitem', {name:'连接手机', exact:true});
+      const button = page.locator('#mobile-connect');
       await button.waitFor();
-      await button.evaluate(el => Promise.all((el.closest('[popover], dialog')?.getAnimations() || [])
-        .map(animation => animation.finished.catch(() => {}))));
-      assert.ok((await button.boundingBox()).height >= 44);
-      assert.equal(await page.locator('.sidebar #mobile-connect').count(), 0);
+      assert.ok((await button.boundingBox()).height >= (width <= 960 ? 44 : 24));
       await button.click();
       await page.getByAltText('用 Pilot 手机 App 扫描此配对二维码').waitFor();
       await page.screenshot({path:join(output,`browser-${width}-${theme}-qr.png`),animations:'disabled'});
@@ -182,7 +178,7 @@ browser = await chromium.launch(browserOptions({ headless: true }));
       await page.screenshot({path:join(output, `browser-${width}-${theme}-fallback.png`), animations:'disabled'});
       await page.keyboard.press('Escape');
       assert.equal(await page.locator('#mobile-connection').count(), 0);
-      assert.equal(await page.evaluate(() => document.activeElement.getAttribute('aria-label')), '更多功能', '关闭后回到可见的导航入口');
+      assert.equal(await page.evaluate(() => document.activeElement.getAttribute('aria-label')), '连接手机', '关闭后回到可见的导航入口');
     }
   }
   assert.equal(generation, 1, '关闭窗口再打开复用未过期配对码');

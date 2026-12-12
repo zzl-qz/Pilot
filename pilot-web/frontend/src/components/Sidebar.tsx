@@ -1,7 +1,11 @@
 import type { SessionSummary } from '../types/core.js';
+import type { UiState } from '../types/store.js';
 import { Kbd } from '@astryxdesign/core/Kbd';
 import { TextInput } from '@astryxdesign/core/TextInput';
-import { memo, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { apiJson } from '../api.js';
+import { errorInfo } from '../lib/errors.js';
+import { shortcut } from '../lib/interaction.js';
 import { useStore } from '../store.js';
 import { groupSessionsByProject } from '../lib/project/sessions.js';
 import { sideChatsFor } from '../lib/side-chat.js';
@@ -109,6 +113,12 @@ export function Sidebar() {
   const connectionText = useStore((state) => state.ui.connection.text);
   const syncError = useStore((state) => state.ui.syncError);
   const sidebarOpen = useStore((state) => state.ui.sidebarOpen);
+  const unread = useStore((state) => state.ui.resultUnread || 0);
+  const searchOpen = useStore((state) => state.ui.searchOpen);
+  const resultsOpen = useStore((state) => state.ui.resultsOpen);
+  const ideasOpen = useStore((state) => state.ui.ideasOpen);
+  const agentManagerOpen = useStore((state) => Boolean(state.ui.agentManagerOpen));
+  const themeMode = useStore((state) => state.ui.themeMode);
   const sideChats = useStore((state) => state.sideChats);
   const globalApprovals = useStore((state) => state.globalPendingApprovals);
   const globalQuestions = useStore((state) => state.globalPendingQuestions);
@@ -120,10 +130,67 @@ export function Sidebar() {
   const [collapsed, setCollapsed] = useState(() => new Set<string>());
   const [searchCollapsed, setSearchCollapsed] = useState(() => new Set<string>());
   const [dismissedDraftCount, setDismissedDraftCount] = useState<number | null>(null);
+  const moreRef = useRef<HTMLDetailsElement>(null);
+  const [moreOpen, setMoreOpen] = useState(false);
+
+  const pendingAttentionCount = (globalApprovals?.length || 0) + (globalQuestions?.length || 0);
+  const openUi = (patch: Partial<UiState>) => useStore.getState().setUi(patch);
+  const closeMore = (restoreFocus = false) => {
+    const details = moreRef.current;
+    if (!details?.open) return;
+    details.open = false;
+    setMoreOpen(false);
+    if (restoreFocus) details.querySelector('summary')?.focus();
+  };
+  const invokeMore = (fn: () => void) => {
+    closeMore(true);
+    fn();
+  };
+
+  useEffect(() => {
+    if (!moreOpen) return;
+    const outside = (event: Event) => {
+      if (moreRef.current?.contains(event.target as Node)) return;
+      closeMore();
+    };
+    const onWindowBlur = () => closeMore();
+    document.addEventListener('pointerdown', outside, true);
+    document.addEventListener('focusin', outside);
+    window.addEventListener('blur', onWindowBlur);
+    return () => {
+      document.removeEventListener('pointerdown', outside, true);
+      document.removeEventListener('focusin', outside);
+      window.removeEventListener('blur', onWindowBlur);
+    };
+  }, [moreOpen]);
+
+  const startScratchSession = () => {
+    void (async () => {
+      try {
+        const res = await apiJson<{ sessionId: string }>('/api/sessions/scratch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({})
+        });
+        const store = useStore.getState();
+        await store.loadSessions();
+        if (res?.sessionId) {
+          await store.activate(res.sessionId);
+          store.showNotice('已创建项目外随手会话（默认收紧为询问权限，结束后可选择导出或清理）');
+        }
+      } catch (error) {
+        useStore.getState().showNotice(errorInfo(error).message || '创建随手会话失败');
+      }
+    })();
+  };
 
   useEffect(() => {
     if (pendingMemoryDrafts <= 0) setDismissedDraftCount(null);
   }, [pendingMemoryDrafts]);
+
+  useEffect(() => {
+    if (!sidebarOpen) closeMore();
+  }, [sidebarOpen]);
 
   const showMemoryDraftBanner = pendingMemoryDrafts > 0 && dismissedDraftCount !== pendingMemoryDrafts;
 
@@ -200,6 +267,62 @@ export function Sidebar() {
       >
         <span className="new-task-label">新任务</span>
       </ActionButton>
+
+      <nav className="sidebar-nav" aria-label="工作台快捷入口">
+        <ActionButton
+          id="nav-message-search"
+          variant="ghost"
+          size="xs"
+          active={searchOpen}
+          className="sidebar-nav-item"
+          icon={<Icon name="search" />}
+          label="搜索消息与书签"
+          title="全文搜索消息与书签"
+          onClick={() => openUi({ searchOpen: true })}
+        >
+          <span>搜索</span>
+        </ActionButton>
+        <ActionButton
+          id="nav-inbox"
+          variant="ghost"
+          size="xs"
+          active={resultsOpen}
+          className="sidebar-nav-item"
+          icon={<Icon name="inbox" />}
+          label="任务收件箱"
+          title={unread > 0 ? `任务收件箱 · ${unread} 条未读` : '任务收件箱'}
+          endContent={unread > 0 ? <span className="sidebar-nav-badge tabular-nums" aria-label={`${unread} 条未读`}>{unread}</span> : undefined}
+          onClick={() => openUi({ resultsOpen: true, resultTarget: null })}
+        >
+          <span>收件箱</span>
+        </ActionButton>
+        <ActionButton
+          id="nav-agent-manager"
+          variant="ghost"
+          size="xs"
+          active={agentManagerOpen}
+          className="sidebar-nav-item"
+          icon={<Icon name="agents" />}
+          label="多任务总览"
+          title="多任务总览：跨工作区查看活跃任务、待审批与产物"
+          endContent={pendingAttentionCount > 0 ? <span className="sidebar-nav-badge tabular-nums">{pendingAttentionCount}</span> : undefined}
+          onClick={() => openUi({ agentManagerOpen: true })}
+        >
+          <span>多任务</span>
+        </ActionButton>
+        <ActionButton
+          id="nav-scratch-session"
+          variant="ghost"
+          size="xs"
+          className="sidebar-nav-item"
+          icon={<Icon name="spark" />}
+          label="随手会话"
+          title="不绑定项目，在独立临时目录开启收紧权限的一次性会话"
+          onClick={startScratchSession}
+        >
+          <span>随手聊</span>
+        </ActionButton>
+      </nav>
 
       <TextInput
         id="session-search"
@@ -344,6 +467,111 @@ export function Sidebar() {
           </div>
         </div>
       )}
+      <div className="sidebar-footer-nav" role="navigation" aria-label="全局功能">
+        <ActionButton
+          id="nav-schedules"
+          variant="ghost"
+          size="xs"
+          className="sidebar-footer-btn"
+          icon={<Icon name="clock" />}
+          label="定时任务"
+          title="定时任务"
+          onClick={() => openUi({ schedulesOpen: true, scheduleDraft: null })}
+        >
+          <span>定时</span>
+        </ActionButton>
+        <ActionButton
+          id="mobile-connect"
+          variant="ghost"
+          size="xs"
+          className="sidebar-footer-btn"
+          icon={<Icon name="phone" />}
+          label="连接手机"
+          title="连接手机"
+          onClick={() => openUi({ mobileConnectionOpen: true })}
+        >
+          <span>手机</span>
+        </ActionButton>
+        <ActionButton
+          id="settings-open"
+          variant="ghost"
+          size="xs"
+          className="sidebar-footer-btn"
+          icon={<Icon name="settings" />}
+          label={pendingMemoryDrafts > 0 ? `设置 (${shortcut(',')}) · 待审 ${pendingMemoryDrafts}` : `设置 (${shortcut(',')})`}
+          title={pendingMemoryDrafts > 0 ? `设置 (${shortcut(',')}) · ${pendingMemoryDrafts} 条待审记忆` : `设置 (${shortcut(',')})`}
+          endContent={pendingMemoryDrafts > 0 ? <span className="sidebar-nav-dot" aria-label={`${pendingMemoryDrafts} 条待审记忆`} /> : undefined}
+          onClick={() => openUi({ settingsOpen: true })}
+        >
+          <span>设置</span>
+        </ActionButton>
+        <details
+          className="navigation-rail-more sidebar-more"
+          ref={moreRef}
+          onToggle={(event) => setMoreOpen(event.currentTarget.open)}
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+            const details = event.currentTarget;
+            const summary = details.querySelector('summary');
+            if (event.key === 'Escape') {
+              if (!details.open) return;
+              event.preventDefault();
+              details.open = false;
+              setMoreOpen(false);
+              summary?.focus();
+              return;
+            }
+            if (event.target === summary && !details.open && ['Enter', ' ', 'ArrowDown'].includes(event.key)) {
+              event.preventDefault();
+              details.open = true;
+              setMoreOpen(true);
+              details.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
+              return;
+            }
+            if (!details.open || !['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+            const items = Array.from(details.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
+            if (!items.length) return;
+            event.preventDefault();
+            const index = items.indexOf(document.activeElement as HTMLButtonElement);
+            const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
+              : index < 0 ? 0 : (index + (event.key === 'ArrowUp' ? -1 : 1) + items.length) % items.length;
+            items[next]?.focus();
+          }}
+        >
+          <summary
+            className="sidebar-footer-btn sidebar-more-trigger"
+            role="button"
+            aria-label="更多功能"
+            aria-haspopup="menu"
+            aria-expanded={moreOpen}
+            aria-controls="navigation-more-menu"
+            title="更多功能"
+          >
+            <Icon name="more" />
+            <span>更多</span>
+          </summary>
+          <div id="navigation-more-menu" className="navigation-more-menu" role="menu" aria-label="更多功能">
+            <SidebarMenuButton
+              id="nav-ideas"
+              icon="note"
+              label="想法库"
+              active={ideasOpen}
+              onClick={() => invokeMore(() => openUi({ ideasOpen: true }))}
+            />
+            <SidebarMenuButton
+              icon="code"
+              label={`命令面板 (${shortcut('K')})`}
+              onClick={() => invokeMore(() => openUi({ paletteOpen: true }))}
+            />
+            <SidebarMenuButton
+              id="theme-toggle"
+              icon={themeMode === 'light' ? 'moon' : 'sun'}
+              label="切换明暗主题"
+              onClick={() => invokeMore(() => useStore.getState().setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'))}
+            />
+          </div>
+        </details>
+      </div>
       <div className="sidebar-foot rail-foot">
         <div id="connection" className={`conn is-${connectionStatus}`} role="status" title={syncError || connectionText}>
           <span className="dot" aria-hidden="true" />
@@ -370,6 +598,24 @@ export function Sidebar() {
         </ErrorBoundary>
       )}
     </aside>
+  );
+}
+
+function SidebarMenuButton({ id, icon, label, active, onClick }: {
+  id?: string; icon: string; label: string; active?: boolean; onClick: () => void;
+}) {
+  return (
+    <ActionButton
+      id={id}
+      variant="ghost"
+      size="sm"
+      width="100%"
+      role="menuitem"
+      className={`navigation-more-item${active ? ' is-active' : ''}`}
+      icon={<Icon name={icon} />}
+      label={label}
+      onClick={onClick}
+    />
   );
 }
 

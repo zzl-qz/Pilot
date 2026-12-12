@@ -96,7 +96,7 @@ const fixtures = {
     createRoot(document.getElementById('root')).render(React.createElement(CapabilitiesPanel));`),
   '/__ideas': page('ideas', `
     import IdeaLibrary from '/src/components/IdeaLibrary.jsx';
-    import { NavigationRail } from '/src/components/NavigationRail.jsx';
+    import { Sidebar } from '/src/components/Sidebar.jsx';
     import { Inspector } from '/src/components/Inspector.jsx';
     import '/src/styles.css';
     const setUi = useStore.getState().setUi;
@@ -107,10 +107,10 @@ const fixtures = {
     };
     function IdeasFixture() {
       const open = useStore(state => state.ui.ideasOpen);
-      return React.createElement(React.Fragment, null, React.createElement(NavigationRail), React.createElement(Inspector),
+      return React.createElement(React.Fragment, null, React.createElement(Sidebar), React.createElement(Inspector),
         open && React.createElement(IdeaLibrary, { onClose: () => setUi({ ideasOpen: false }) }));
     }
-    setUi({ inspectorOpen: true, inspectorTab: 'chat' });
+    setUi({ sidebarOpen: true, inspectorOpen: true, inspectorTab: 'chat' });
     createRoot(document.getElementById('root')).render(React.createElement(IdeasFixture));`),
   '/__strip': page('strip', `
     import { VerificationStrip } from '/src/components/VerificationStrip.jsx';
@@ -231,6 +231,7 @@ await check('想法库独立于侧边对话，跨项目保存文字与附件', a
   const trigger = view.locator('#nav-ideas');
   await view.getByRole('tab', { name: '侧边对话' }).waitFor();
   assert.equal(await view.locator('#panel-side-chat #idea-library').count(), 0);
+  await view.getByRole('button', { name: '更多功能', exact: true }).click();
   await trigger.click();
   await dialog.getByLabel('想法文字').fill('之后再做的想法');
   await dialog.getByLabel('想法附件').setInputFiles({ name: '记录.txt', mimeType: 'text/plain', buffer: Buffer.from('附件内容') });

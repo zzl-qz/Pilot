@@ -94,9 +94,11 @@ const freshStorage = {
   setItem: (key, value) => { freshMap.set(key, value); }
 };
 assert.equal(readPetEnabled(freshStorage), false, '新用户默认关闭桌宠');
-assert.equal(readPetEnabled(storage), true, '老用户保留既有位置记录时默认维持开启');
+assert.equal(readPetEnabled(storage), false, '未显式开启时默认关闭桌宠');
+writePetEnabled(true, storage);
+assert.equal(readPetEnabled(storage), true, '显式开启后生效');
 writePetEnabled(false, storage);
-assert.equal(readPetEnabled(storage), false, '老用户显式关闭后应隐藏');
+assert.equal(readPetEnabled(storage), false, '显式关闭后应隐藏');
 writePetEnabled(true, freshStorage);
 assert.equal(readPetEnabled(freshStorage), true, '新用户显式开启后生效');
 

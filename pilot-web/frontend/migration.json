@@ -259,7 +259,6 @@
         "components/Icon.jsx",
         "components/DialogHeader.jsx",
         "components/ErrorBoundary.jsx",
-        "components/NavigationRail.jsx",
         "components/Sidebar.jsx",
         "components/SessionMenu.jsx",
         "components/files/WorkspaceTree.jsx",

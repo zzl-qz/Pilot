@@ -281,6 +281,7 @@ function AppearanceSettings() {
   const showTurnStats = useStore(state => Boolean(state.ui.showTurnStats));
   const showChecksSummary = useStore(state => Boolean(state.ui.showChecksSummary));
   const showPet = useStore(state => Boolean(state.ui.showPet));
+  const showHypotheses = useStore(state => Boolean(state.ui.showHypotheses));
   const [workbenchLayout, setWorkbenchLayout] = useState<WorkbenchLayout>(readWorkbenchLayout);
 
   useEffect(() => {
@@ -349,6 +350,14 @@ function AppearanceSettings() {
       <div><h3>桌面伙伴（Doro）</h3><p>在右下角显示随任务状态变化的交互桌宠；默认关闭以保持编码界面简洁。</p></div>
       <SegmentedControl id="pet-companion-options" label="桌面伙伴（Doro）" value={showPet ? 'show' : 'hide'}
         onChange={value => useStore.getState().setShowPet(value === 'show')}>
+        <SegmentedControlItem value="hide" label="关闭" />
+        <SegmentedControlItem value="show" label="开启" />
+      </SegmentedControl>
+    </section>
+    <section className="settings-group settings-row">
+      <div><h3>假设账本条</h3><p>在输入区上方展示代理假设跟踪状态；默认关闭以减少对话上方遮挡。</p></div>
+      <SegmentedControl id="hypotheses-options" label="假设账本条" value={showHypotheses ? 'show' : 'hide'}
+        onChange={value => useStore.getState().setShowHypotheses(value === 'show')}>
         <SegmentedControlItem value="hide" label="关闭" />
         <SegmentedControlItem value="show" label="开启" />
       </SegmentedControl>

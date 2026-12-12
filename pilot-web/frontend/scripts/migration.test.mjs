@@ -7,11 +7,11 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 
-test('全部 72 个应用模块保持 TS/TSX 严格检查且没有 any 或检查豁免', async () => {
+test('全部 71 个应用模块保持 TS/TSX 严格检查且没有 any 或检查豁免', async () => {
   const root = fileURLToPath(new URL('..', import.meta.url));
   const manifest = JSON.parse(await readFile(join(root, 'migration.json'), 'utf8'));
   const files = manifest.batches.flatMap(batch => batch.files);
-  assert.equal(files.length, 72); assert.equal(new Set(files).size, 72);
+  assert.equal(files.length, 71); assert.equal(new Set(files).size, 71);
   for (const file of files) {
     await access(join(root, 'src', file.replace(/\.jsx?$/, extension => extension === '.jsx' ? '.tsx' : '.ts')));
     await assert.rejects(access(join(root, 'src', file)), { code: 'ENOENT' });

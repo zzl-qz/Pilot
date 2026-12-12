@@ -1,6 +1,6 @@
 /*
  * Pilot Workbench Shell Stylesheet
- * Covers: Shell Chrome, Topbar (44px), NavigationRail (52px), RunStatus,
+ * Covers: Shell Chrome, Topbar (44px), RunStatus,
  * NoticeBanner, BackgroundAttentionBar, Scrim, Gutters, WorkspaceDialog,
  * Multi-Platform Desktop Titlebar Safe Areas, and Responsive Breakpoints.
  *
@@ -32,7 +32,7 @@ html[data-theme] body .app > .topbar {
 }
 
 html[data-theme] body .app.sidebar-open:not(.review-expanded) > .topbar > .topbar-leading {
-  width: calc(var(--navigation-w) + var(--sidebar-w));
+  width: var(--sidebar-w);
   background: var(--surface-sidebar);
   border-right: 1px solid transparent;
 }
@@ -118,7 +118,7 @@ html[data-theme] body .app > .topbar .topbar-right {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-2);
   margin-left: auto;
 }
 
@@ -327,126 +327,7 @@ html[data-theme] body .app > .topbar .run-state .run-state-time {
   }
 }
 
-/* === 4. NavigationRail (locked --navigation-w: 52px) === */
-html[data-theme] body .app > .navigation-rail {
-  width: var(--navigation-w);
-  padding: var(--space-2) 6px;
-  background: var(--surface-sidebar);
-  border-right: 0;
-}
-
-html[data-theme] body .navigation-rail .rail-button,
-html[data-theme] body .navigation-rail .rail-button.pilot-icon-btn {
-  position: relative;
-  width: 34px;
-  min-width: 34px;
-  height: 34px;
-  min-height: 34px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--ink-tertiary);
-  transition: background-color var(--motion-fast) var(--motion-ease), color var(--motion-fast) var(--motion-ease);
-}
-
-html[data-theme] body .navigation-rail .rail-button:hover,
-html[data-theme] body .navigation-rail .rail-button.pilot-icon-btn:hover {
-  background: var(--surface-hover);
-  color: var(--ink-primary);
-}
-
-html[data-theme] body .navigation-rail .rail-button.is-active,
-html[data-theme] body .navigation-rail .rail-button.pilot-icon-btn.is-active,
-html[data-theme] body .navigation-rail .navigation-rail-more[open] > summary.rail-button {
-  background: var(--surface-active);
-  color: var(--ink-primary);
-  border-color: transparent;
-}
-
-html[data-theme] body .navigation-rail .rail-button.is-active::after {
-  display: none;
-}
-
-html[data-theme] body .navigation-rail .rail-button .ui-icon {
-  width: 17px;
-  height: 17px;
-}
-
-html[data-theme] body .navigation-rail .rail-unread {
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  width: 6px;
-  height: 6px;
-  min-width: 0;
-  padding: 0;
-  border-radius: var(--radius-full);
-  background: var(--accent-primary);
-  box-shadow: 0 0 0 1.5px var(--surface-sidebar);
-}
-
-html[data-theme] body .navigation-rail .rail-tooltip {
-  border: 1px solid var(--border-tooltip);
-  border-radius: var(--radius-sm);
-  background: var(--surface-tooltip);
-  color: var(--ink-tooltip);
-  font-size: var(--text-sm);
-  line-height: 1.45;
-  text-align: left;
-  white-space: normal;
-  text-wrap: wrap;
-  overflow-wrap: anywhere;
-  word-break: break-word;
-  box-shadow: var(--shadow-tooltip);
-}
-
-html[data-theme] body .navigation-more-menu {
-  padding: var(--space-1);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-md);
-  background: var(--surface-popover);
-  box-shadow: var(--shadow-pop);
-}
-
-html[data-theme] body .navigation-more-menu .navigation-more-item.pilot-btn {
-  width: 100%;
-  height: auto;
-  min-height: 34px;
-  padding: 6px var(--space-2);
-  border: 0;
-  border-radius: var(--radius-xs);
-  justify-content: flex-start;
-  color: var(--ink-secondary);
-  font-size: var(--text-md);
-  font-weight: 450;
-}
-
-html[data-theme] body .navigation-more-menu .navigation-more-item.pilot-btn > span {
-  width: 100%;
-  min-width: 0;
-  justify-content: flex-start;
-  gap: var(--space-2);
-}
-
-html[data-theme] body .navigation-more-menu .navigation-more-item.pilot-btn:hover,
-html[data-theme] body .navigation-more-menu .navigation-more-item.pilot-btn:focus-visible {
-  background: var(--surface-hover);
-  color: var(--ink-primary);
-}
-
-html[data-theme] body .navigation-more-menu .navigation-more-item .ui-icon {
-  flex: none;
-  width: 15px;
-  height: 15px;
-  color: var(--ink-tertiary);
-}
-
-html[data-theme] body .navigation-more-menu #mobile-connect.pilot-btn {
-  min-height: var(--control-touch);
-}
-
-/* === 5. Scrim & Split Gutters === */
+/* === 4. Sidebar Scrim & Split Gutters === */
 html[data-theme] body .app > .sidebar-scrim.pilot-btn,
 html[data-theme] body .app .inspector-scrim.pilot-btn {
   display: none;
@@ -661,7 +542,7 @@ html[data-theme] .workbench-workspace-heading h2:focus-visible { outline: none; 
     padding: 0;
     background: transparent;
     border-right: 0;
-    gap: 6px;
+    gap: var(--space-2);
   }
 
   html[data-theme] body .app > .main {
@@ -669,19 +550,6 @@ html[data-theme] .workbench-workspace-heading h2:focus-visible { outline: none; 
     border: 0;
     border-top: 1px solid var(--border-subtle);
     border-radius: 0;
-  }
-
-  html[data-theme] body .app > .navigation-rail {
-    background: var(--surface-sidebar);
-    border-right: 1px solid var(--border-subtle);
-  }
-
-  html[data-theme] body .navigation-rail .rail-button,
-  html[data-theme] body .navigation-rail .rail-button.pilot-icon-btn {
-    width: 40px;
-    min-width: 40px;
-    height: var(--control-touch);
-    min-height: var(--control-touch);
   }
 
   html[data-theme] body .app > .sidebar-scrim.pilot-btn,

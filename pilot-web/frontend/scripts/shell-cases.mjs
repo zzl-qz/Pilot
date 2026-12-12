@@ -38,35 +38,34 @@ export async function checkShell(page, name, output) {
     store.getState().setUi({ sidebarOpen: true, inspectorOpen: false, resultUnread: 3 });
   });
   await page.locator('[aria-current="page"].session-item').waitFor();
-  const rail = page.getByRole('navigation', { name: '全局功能' });
-  assert.equal(await rail.getByLabel('3 条未读', { exact: true }).count(), 1);
-  const top = await page.locator('.topbar').boundingBox(), side = await page.locator('#sidebar').boundingBox();
+  const sidebar = page.locator('#sidebar');
+  assert.equal(await page.locator('.navigation-rail').count(), 0, '移除独立 52px 图标轨');
+  assert.equal(await sidebar.getByLabel('3 条未读', { exact: true }).count(), 1);
+  const top = await page.locator('.topbar').boundingBox(), side = await sidebar.boundingBox();
   assert.equal(top.y, 0); assert.equal(side.y, top.height);
+  assert.ok(side.x <= 1, '会话栏紧贴左侧边缘');
   await page.getByRole('button', { name: '收起「Pilot」', exact: true }).click();
   assert.equal(await page.locator('.project-archived').isVisible(), false, '归档也跟随项目折叠');
   await page.getByRole('button', { name: '展开「Pilot」', exact: true }).click();
   await page.locator('#session-search').fill('不存在的对话');
   await page.getByText('没有标题或路径包含「不存在的对话」的对话。', { exact: true }).waitFor();
   await page.locator('#session-search').fill('');
-  await page.locator('#sidebar-toggle').click();
-  assert.equal(await page.locator('#sidebar-toggle').getAttribute('aria-expanded'), 'false');
-  assert.equal(await page.locator('#sidebar').isVisible(), false);
-  assert.equal(await rail.isVisible(), true, '收起项目侧栏后保留全局入口');
-  await rail.getByRole('button', { name: '任务收件箱', exact: true }).click();
+  await page.locator('#nav-inbox').click();
   await page.locator('dialog[open]').waitFor(); await page.keyboard.press('Escape');
-  await rail.getByRole('button', { name: '搜索消息与书签', exact: true }).click();
+  await page.locator('#nav-message-search').click();
   await page.locator('dialog[open]').waitFor(); await page.keyboard.press('Escape');
   await page.evaluate(() => { api.schedules = async () => { throw Error('离线测试'); }; });
-  await rail.getByRole('button', { name: '更多功能', exact: true }).click();
-  await rail.getByRole('menuitem', { name: '定时任务', exact: true }).click();
+  await page.locator('#nav-schedules').click();
   await page.getByRole('alert').filter({ hasText: '读取任务失败：离线测试' }).waitFor();
   await page.keyboard.press('Escape');
-  await rail.getByRole('button', { name: '更多功能', exact: true }).click();
   await page.locator('#settings-open').click(); await page.locator('#settings').waitFor();
-  await page.keyboard.press('Escape'); assert.equal(await page.evaluate(() => document.activeElement.getAttribute('aria-label')), '更多功能');
-  await rail.getByRole('button', { name: '更多功能', exact: true }).click();
-  await rail.getByRole('menuitem', { name: /命令面板/ }).click();
+  await page.keyboard.press('Escape'); assert.equal(await page.evaluate(() => document.activeElement.id), 'settings-open');
+  await sidebar.getByRole('button', { name: '更多功能', exact: true }).click();
+  await sidebar.getByRole('menuitem', { name: /命令面板/ }).click();
   await page.locator('.modal').waitFor(); await page.keyboard.press('Escape');
+  await page.locator('#sidebar-toggle').click();
+  assert.equal(await page.locator('#sidebar-toggle').getAttribute('aria-expanded'), 'false');
+  assert.equal(await sidebar.isVisible(), false);
   // 按当前平台测试主快捷键修饰键（macOS 用 Meta，Windows/Linux 用 Control）；输入法组合键与非本平台修饰键不能触发。
   const primaryModifier = process.platform === 'darwin' ? 'Meta' : 'Control';
   await page.keyboard.press(`${primaryModifier}+b`);
@@ -76,33 +75,32 @@ export async function checkShell(page, name, output) {
   await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', ctrlKey: true, metaKey: true, isComposing: true, bubbles: true })));
   assert.equal(await page.locator('#sidebar-toggle').getAttribute('aria-expanded'), 'false');
   await page.locator('#sidebar-toggle').click();
-  // 分隔条在新的三列布局中仍然跟随侧栏，宽度能够保存。
+  // 分隔条跟随侧栏，宽度能够保存。
   const gutter = await page.locator('#gutter-left').boundingBox();
   await page.mouse.move(gutter.x + 5, 240); await page.mouse.down(); await page.mouse.move(gutter.x + 65, 240); await page.mouse.up();
   assert.ok(await page.locator('#sidebar').evaluate(el => el.getBoundingClientRect().width) > side.width);
   assert.ok(await page.evaluate(() => JSON.parse(localStorage.getItem('pilot.layout')).sidebarW) > side.width);
   await page.mouse.move(gutter.x + 65, 240); await page.mouse.down(); await page.mouse.move(gutter.x + 5, 240); await page.mouse.up();
   await capture(`${name}-shell-desktop.png`);
-  await rail.getByRole('button', { name: '更多功能', exact: true }).click();
+  await sidebar.getByRole('button', { name: '更多功能', exact: true }).click();
   await page.locator('#theme-toggle').click(); assert.equal(await page.locator('html').getAttribute('data-theme'), 'light');
   await capture(`${name}-shell-light.png`);
-  await rail.getByRole('button', { name: '更多功能', exact: true }).click();
+  await sidebar.getByRole('button', { name: '更多功能', exact: true }).click();
   await page.locator('#theme-toggle').click();
   for (const width of [961, 768, 390]) {
     await page.setViewportSize({ width, height: 820 });
     await page.waitForFunction(() => document.documentElement.scrollWidth <= innerWidth);
     await capture(`${name}-shell-${width}.png`);
     if (width > 960) continue;
-    assert.equal(await rail.isVisible(), false);
     await page.locator('#sidebar-toggle').click();
     await page.waitForFunction(() => document.activeElement.id === 'new-session');
-    await page.waitForFunction(() => Math.abs(document.querySelector('#sidebar').getBoundingClientRect().x - 52) < 1);
+    await page.waitForFunction(() => Math.abs(document.querySelector('#sidebar').getBoundingClientRect().x) < 1);
     const drawer = await page.locator('#sidebar').boundingBox();
     assert.ok(drawer.width >= 240 && drawer.x + drawer.width <= width, '抽屉内容完整显示，给右侧遮罩留出关闭区域');
     assert.equal(await page.locator('.main').getAttribute('inert'), '');
     await capture(`${name}-shell-drawer-${width}.png`);
     for (let i = 0; i < 40; i++) await page.keyboard.press('Tab');
-    assert.ok(await page.evaluate(() => !!document.activeElement.closest('#sidebar, .navigation-rail, #sidebar-toggle')));
+    assert.ok(await page.evaluate(() => !!document.activeElement.closest('#sidebar, #sidebar-toggle')));
     await page.evaluate(() => store.setState({ running: true }));
     const cancelled = await page.evaluate(() => window.cancelled);
     await page.keyboard.press('Escape');
@@ -117,8 +115,7 @@ export async function checkShell(page, name, output) {
     assert.equal(await page.evaluate(() => document.activeElement.id), 'input-flow', '从抽屉切回桌面后主区仍可交互');
     await page.setViewportSize({ width, height: 820 });
   }
-  // 窄屏收起导航时主对话区占满全宽，不被侧栏或全局栏挤压。
+  // 窄屏收起导航时主对话区占满全宽，不被侧栏挤压。
   await page.waitForFunction(() => document.querySelector('.app')?.classList.contains('sidebar-collapsed') && document.querySelector('.main').getBoundingClientRect().width >= innerWidth - 1);
-  assert.equal(await rail.isVisible(), false);
   console.log(`${name}: PASS shell navigation, dialogs/errors, project collapse/search, shortcuts/IME, resize, themes, drawer/focus and narrow full-width view`);
 }

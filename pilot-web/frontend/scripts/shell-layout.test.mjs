@@ -17,11 +17,10 @@ async function listShellTsFiles() {
   return entries.filter((name) => /\.(ts|tsx)$/.test(name)).map((name) => `src/components/shell/${name}`);
 }
 
-test('Shell/Topbar/Sidebar/NavigationRail 领地内清零全部裸 <button>', async () => {
+test('Shell/Topbar/Sidebar 领地内清零全部裸 <button>', async () => {
   const files = [
     'src/components/App.tsx',
     'src/components/Sidebar.tsx',
-    'src/components/NavigationRail.tsx',
     ...(await listShellTsFiles())
   ];
   for (const file of files) {
@@ -96,13 +95,11 @@ test('关键 DOM ID、ARIA、桌面安全区与原语防坑契约', async () => 
   assert.ok(runStatus.includes('className="run-state-label"'), 'RunStatus 必须保留 .run-state-label');
   assert.equal(/\bdot\b|\bpulse\b/.test(runStatus), false, 'RunStatus 不应叠加 StatusPill dot/pulse 与 ::before 双点冲突');
 
-  const nav = await readText('src/components/NavigationRail.tsx');
-  assert.ok(nav.includes('<summary'), 'NavigationRail 必须保留 <summary> 披露语义契约');
-  assert.ok(nav.includes('aria-label="更多功能"'), 'NavigationRail 必须保留 aria-label="更多功能"');
-  assert.ok(nav.includes('aria-controls="navigation-more-menu"'), 'NavigationRail 必须保留 aria-controls="navigation-more-menu"');
-  assert.ok(nav.includes('id="mobile-connect"'), 'NavigationRail 必须保留 #mobile-connect');
-
   const sidebar = await readText('src/components/Sidebar.tsx');
+  assert.ok(sidebar.includes('<summary'), 'Sidebar 必须保留 <summary> 披露语义契约');
+  assert.ok(sidebar.includes('aria-label="更多功能"'), 'Sidebar 必须保留 aria-label="更多功能"');
+  assert.ok(sidebar.includes('aria-controls="navigation-more-menu"'), 'Sidebar 必须保留 aria-controls="navigation-more-menu"');
+  assert.ok(sidebar.includes('id="mobile-connect"'), 'Sidebar 必须保留 #mobile-connect');
   assert.ok(sidebar.includes('aria-current={isActive ? \'page\' : undefined}'), 'SessionRow 必须使用 aria-current="page"');
   assert.ok(sidebar.includes('id="session-empty"'), 'Sidebar 必须保留 #session-empty');
   assert.ok(sidebar.includes('id="workspace-chip"'), 'Sidebar 必须保留 #workspace-chip');

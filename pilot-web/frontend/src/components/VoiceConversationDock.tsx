@@ -18,15 +18,27 @@ function VoiceWaveIcon() {
   );
 }
 
-/** 与 Store 联动的双向语音通话入口：渲染工具栏触发按钮，激活后懒加载可打断通话浮条。 */
+/** 与 Store 联动的双向语音通话入口：渲染工具栏触发按钮或受控浮条，激活后懒加载可打断通话浮条。 */
 export function VoiceConversationDock({
   disabled = false,
-  feedbackRef
+  feedbackRef,
+  callActive: controlledActive,
+  onActiveChange,
+  hideTrigger = false
 }: {
   disabled?: boolean;
   feedbackRef?: RefObject<HTMLDivElement | null>;
+  callActive?: boolean;
+  onActiveChange?: (next: boolean) => void;
+  hideTrigger?: boolean;
 }) {
-  const [active, setActive] = useState(false);
+  const [internalActive, setInternalActive] = useState(false);
+  const active = controlledActive ?? internalActive;
+  const setActive = (next: boolean | ((prev: boolean) => boolean)) => {
+    const resolved = typeof next === 'function' ? next(active) : next;
+    if (controlledActive === undefined) setInternalActive(resolved);
+    onActiveChange?.(resolved);
+  };
   const running = useStore((state) => state.running);
   const pendingApprovals = useStore((state) => state.pendingApprovals);
 
@@ -70,17 +82,19 @@ export function VoiceConversationDock({
   const portalTarget = feedbackRef?.current || (typeof document !== 'undefined' ? document.body : null);
   return (
     <>
-      <IconActionButton
-        className={`composer-icon voice-call-trigger${active ? ' is-active' : ''}`}
-        variant={active ? 'primary' : 'ghost'}
-        size="sm"
-        active={active}
-        disabled={disabled}
-        label={active ? '结束双向语音通话' : '开启双向语音通话'}
-        title={active ? '点击结束双向语音通话' : '双向语音通话：可打断播报、定时汇报进度、口头审批低危操作（高危/支付/删除仍须点屏确认）'}
-        icon={<VoiceWaveIcon />}
-        onClick={() => setActive((prev) => !prev)}
-      />
+      {!hideTrigger && (
+        <IconActionButton
+          className={`composer-icon voice-call-trigger${active ? ' is-active' : ''}`}
+          variant={active ? 'primary' : 'ghost'}
+          size="sm"
+          active={active}
+          disabled={disabled}
+          label={active ? '结束双向语音通话' : '开启双向语音通话'}
+          title={active ? '点击结束双向语音通话' : '双向语音通话：可打断播报、定时汇报进度、口头审批低危操作（高危/支付/删除仍须点屏确认）'}
+          icon={<VoiceWaveIcon />}
+          onClick={() => setActive((prev) => !prev)}
+        />
+      )}
       {active && portalTarget && createPortal(
         <Suspense fallback={null}>
           <LazyVoiceConversationOverlay

@@ -3,7 +3,6 @@ import { useStore } from '../store.js';
 import { dragWidth, readLayout, writeLayout } from '../lib/layout.js';
 import { safeLocalStorage } from '../lib/safe-storage.js';
 import { UiProvider } from './UiProvider.js';
-import { NavigationRail } from './NavigationRail.jsx';
 import { Sidebar } from './Sidebar.jsx';
 import { Thread } from './Thread.jsx';
 import { Composer } from './Composer.jsx';
@@ -60,7 +59,9 @@ function readIdeAgentWidth(): number {
 }
 
 function ThreadHypothesisBridge() {
+  const showHypotheses = useStore((state) => Boolean(state.ui.showHypotheses));
   const hypotheses = useStore((state) => state.hypotheses);
+  if (!showHypotheses) return null;
   return <HypothesisLedgerStrip hypotheses={hypotheses} />;
 }
 
@@ -135,7 +136,7 @@ function Workbench() {
     const collapse = () => {
       setNarrowViewport(narrow.matches);
       if (!narrow.matches) return;
-      const focusedInNavigation = document.activeElement?.closest('.navigation-rail, #sidebar');
+      const focusedInNavigation = document.activeElement?.closest('#sidebar');
       useStore.getState().setUi({ sidebarOpen: false });
       if (focusedInNavigation) {
         cancelAnimationFrame(focusFrame);
@@ -174,7 +175,7 @@ function Workbench() {
       const sidebarWidth = resizing.kind === 'activity' && sidebarOpen
         ? appRef.current?.querySelector('.sidebar')?.getBoundingClientRect().width || 0
         : 0;
-      const width = appWidth - 52 - sidebarWidth;
+      const width = appWidth - sidebarWidth;
       const key = resizing.kind === 'sidebar' ? 'sidebarW' : 'activityW';
       setLayout((current) => ({
         ...current,
@@ -228,8 +229,8 @@ function Workbench() {
     const maxTarget = isBrowserTab ? 640 : 580;
     const vwRatio = isBrowserTab ? 0.42 : 0.38;
     const available = narrowViewport
-      ? Math.max(280, viewportWidth - 52)
-      : Math.min(760, Math.max(280, viewportWidth - 52 - (sidebarOpen ? 240 : 0) - 420));
+      ? Math.max(280, viewportWidth)
+      : Math.min(760, Math.max(280, viewportWidth - (sidebarOpen ? 240 : 0) - 420));
     const preferred = narrowViewport
       ? available
       : Math.min(maxTarget, Math.max(minTarget, Math.round(viewportWidth * vwRatio)));
@@ -252,7 +253,6 @@ function Workbench() {
       <DesktopRuntimeSync />
       {/* 各区块单独兜底：任何一块渲染异常都不该把整页卸载成白屏 */}
       <WindowChrome />
-      <NavigationRail key={narrowViewport && !sidebarOpen ? 'closed-drawer' : 'navigation'} />
       <ErrorBoundary name="侧栏"><Sidebar /></ErrorBoundary>
       {sidebarOpen && (
         <ActionButton

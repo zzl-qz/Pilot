@@ -288,22 +288,23 @@ async function run(page, name) {
   await page.waitForFunction(() => !document.querySelector('.submission-notice'));
   assert.equal(await page.evaluate(() => sent.length), 0, '核对结果不能执行消息');
   assert.match(await input.innerText(), /断线后只执行一次/, '核对不能擦掉用户草稿');
-  // 力度菜单必须向上浮出，不能因为缺少定位样式把工具栏撑开
+  // + 工具菜单（含附件、快捷指令、推理力度、定时、通话）必须向上浮出，不能因为缺少定位样式把工具栏撑开
   const barHeightBefore = await page.locator('.composer-bar').evaluate(el => el.getBoundingClientRect().height);
-  await page.locator('#effort-chip').click();
+  await page.locator('#composer-plus-chip').click();
+  await page.locator('#composer-plus-menu').waitFor();
   await page.locator('#effort-menu').waitFor();
-  const effortMenu = await page.locator('#effort-menu').evaluate(el => {
+  const plusMenu = await page.locator('#composer-plus-menu').evaluate(el => {
     const style = getComputedStyle(el);
     const rect = el.getBoundingClientRect();
     return { position: style.position, background: style.backgroundColor, width: rect.width, height: rect.height };
   });
-  assert.equal(effortMenu.position,'absolute','力度菜单要浮出而不是占用工具栏布局');
-  assert.doesNotMatch(effortMenu.background,/rgba\([^)]*,\s*0\)/,'力度菜单需要不透明面板背景');
-  assert.ok(effortMenu.width >= 200 && effortMenu.height >= 120,`力度菜单尺寸异常：${effortMenu.width}x${effortMenu.height}`);
+  assert.equal(plusMenu.position,'absolute','+ 工具菜单要浮出而不是占用工具栏布局');
+  assert.doesNotMatch(plusMenu.background,/rgba\([^)]*,\s*0\)/,'+ 工具菜单需要不透明面板背景');
+  assert.ok(plusMenu.width >= 200 && plusMenu.height >= 120,`+ 工具菜单尺寸异常：${plusMenu.width}x${plusMenu.height}`);
   const barHeightAfter = await page.locator('.composer-bar').evaluate(el => el.getBoundingClientRect().height);
-  assert.equal(barHeightAfter,barHeightBefore,'力度菜单不能撑高工具栏');
-  await page.locator('#effort-chip').click();
-  await page.locator('#effort-menu').waitFor({state:'hidden'});
+  assert.equal(barHeightAfter,barHeightBefore,'+ 工具菜单不能撑高工具栏');
+  await page.locator('#composer-plus-chip').click();
+  await page.locator('#composer-plus-menu').waitFor({state:'hidden'});
   await checkToolbarLayout(page, name);
   await page.setViewportSize({width:390,height:844}); await page.screenshot({path:join(temp,`${name}-mobile.png`)});
   await page.setViewportSize({width:1440,height:900}); await page.screenshot({path:join(temp,`${name}-desktop.png`)});

@@ -167,17 +167,13 @@ export const PET_ENABLED_KEY = 'pilot.pet.enabled';
 
 /**
  * 读取桌面伙伴显示开关：
- * - 显式保存过 `'1'` / `'0'` 时严格遵循用户选择；
- * - 新用户默认关闭以保持首屏专业简洁；
- * - 若检测到旧版已保存的位置记录（`pilot.pet`），则视为老用户平滑保留开启。
+ * - 显式保存过 `'1'` 时开启；
+ * - 默认关闭以保持编码界面简洁。
  */
 export function readPetEnabled(storage?: PetStorage | null): boolean {
   if (!storage || typeof storage.getItem !== 'function') return false;
   try {
-    const explicit = storage.getItem(PET_ENABLED_KEY);
-    if (explicit === '1') return true;
-    if (explicit === '0') return false;
-    return Boolean(storage.getItem(STORAGE_KEY));
+    return storage.getItem(PET_ENABLED_KEY) === '1';
   } catch {
     return false;
   }

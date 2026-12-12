@@ -64,10 +64,10 @@
   --duration-slow: var(--motion-slow);
   --ease-standard: var(--motion-ease);
 
-  /* Core Workbench Geometry (4px aligned; --navigation-w: 52px locked by shell tests) */
+  /* Core Workbench Geometry (4px aligned) */
   --sidebar-w: 248px;
   --activity-w: 356px;
-  --navigation-w: 52px;
+  --navigation-w: 0px;
   --toolbar-h: 44px;
   /* 桌面窗口层高度：只有 macOS/Windows 集成标题栏时才由 workbench-shell.css 撑开，网页与 Linux 为 0。 */
   --window-chrome-h: 0px;

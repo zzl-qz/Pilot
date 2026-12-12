@@ -8,6 +8,7 @@ import {
   WORKFLOW_PRESETS,
   normalizePermission,
   permissionLabel,
+  permissionShortLabel,
   resolveActiveWorkflowPreset,
   type PermissionMode,
   type WorkflowPreset
@@ -20,7 +21,7 @@ import { Icon } from '../Icon.jsx';
 import { VoiceInput } from '../VoiceInput.jsx';
 import { VoiceConversationDock } from '../VoiceConversationDock.js';
 import { ActionButton, IconActionButton } from '../ui/index.js';
-import { ComposerEffortChip } from './ComposerEffortChip.js';
+import { EFFORT_ITEMS, effortChipLabel, modelPhaseLabel } from './ComposerEffortChip.js';
 import { lazyPreloadable } from '../../lib/lazy-preload.js';
 
 type ComposerAction = ReturnType<typeof resolveComposerAction>;
@@ -28,7 +29,7 @@ type ComposerAction = ReturnType<typeof resolveComposerAction>;
 const ContextUsagePanel = lazyPreloadable(() => import('../RequestUsage.jsx').then((m) => ({ default: m.ContextUsagePanel })), { idle: true });
 const ModelPicker = lazyPreloadable(() => import('../model/ModelPicker.jsx').then((m) => ({ default: m.ModelPicker })), { idle: true });
 
-type ToolbarPanel = 'perm' | 'model' | 'effort' | 'context' | null;
+type ToolbarPanel = 'plus' | 'perm' | 'model' | 'context' | null;
 
 const EXECUTION_MODE_ITEMS = [
   { mode: 'act' as const, label: '执行模式', hint: '按下方权限档位修改文件与运行命令' },
@@ -36,8 +37,7 @@ const EXECUTION_MODE_ITEMS = [
 ];
 
 export function formatPermissionChipLabel(executionMode: 'act' | 'plan', permissionMode: PermissionMode): string {
-  const tier = permissionLabel(permissionMode);
-  return executionMode === 'plan' ? `规划 · ${tier}` : tier;
+  return executionMode === 'plan' ? '规划' : permissionShortLabel(permissionMode);
 }
 
 export function formatPermissionChipTitle(executionMode: 'act' | 'plan', permissionMode: PermissionMode): string {
@@ -121,6 +121,8 @@ export function ComposerToolbar({
   const completionChecks = useStore((state) => Boolean(state.completionChecks));
   const modelOptions = useStore((state) => state.modelOptions);
   const settingsData = useStore((state) => state.settingsData);
+  const reasoningEffort = useStore((state) => state.ui.reasoningEffort || '');
+  const modelPhase = useStore((state) => state.modelPhase);
   // /api/settings 的字段是 model（字符串）+ modelEndpoint，不是嵌套对象
   const currentModel = typeof settingsData?.model === 'string' ? settingsData.model : '';
   const currentEndpoint = settingsData?.modelEndpoint || '';
@@ -135,17 +137,18 @@ export function ComposerToolbar({
   const contextUsagePercent = context.percent == null ? null : Math.round(context.percent);
 
   const fileRef = useRef<HTMLInputElement>(null);
+  const plusTriggerRef = useRef<HTMLButtonElement>(null);
   const permTriggerRef = useRef<HTMLButtonElement>(null);
   const permMenuRef = useRef<HTMLDivElement>(null);
   const modelTriggerRef = useRef<HTMLButtonElement>(null);
-  const effortTriggerRef = useRef<HTMLButtonElement>(null);
   const contextTriggerRef = useRef<HTMLButtonElement>(null);
 
   const [toolbarPanel, setToolbarPanel] = useState<ToolbarPanel>(null);
   const [customPermOpen, setCustomPermOpen] = useState(false);
+  const [voiceCallActive, setVoiceCallActive] = useState(false);
+  const plusOpen = toolbarPanel === 'plus';
   const permOpen = toolbarPanel === 'perm';
   const modelOpen = toolbarPanel === 'model';
-  const effortOpen = toolbarPanel === 'effort';
   const contextOpen = toolbarPanel === 'context';
   const activeWorkflowPreset = resolveActiveWorkflowPreset({ executionMode, permissionMode, completionChecks });
   const showCustomPermSection = customPermOpen || activeWorkflowPreset === null;
@@ -166,7 +169,7 @@ export function ComposerToolbar({
   }
 
   function focusToolbarTrigger(panel: Exclude<ToolbarPanel, null>) {
-    const ref = { perm: permTriggerRef, model: modelTriggerRef, effort: effortTriggerRef, context: contextTriggerRef }[panel];
+    const ref = { plus: plusTriggerRef, perm: permTriggerRef, model: modelTriggerRef, context: contextTriggerRef }[panel];
     ref.current?.focus({ preventScroll: true });
   }
 
@@ -196,7 +199,9 @@ export function ComposerToolbar({
       setToolbarPanel(null);
       focusToolbarTrigger(toolbarPanel);
     };
-    const owned = `#${toolbarPanel}-chip, #${toolbarPanel}-menu`;
+    const owned = toolbarPanel === 'plus'
+      ? '#composer-plus-chip, #composer-plus-menu'
+      : `#${toolbarPanel}-chip, #${toolbarPanel}-menu`;
     const closeOutside = (event: Event) => {
       if (event.target instanceof Element && !event.target.closest(owned)) setToolbarPanel(null);
     };
@@ -209,6 +214,16 @@ export function ComposerToolbar({
       document.removeEventListener('focusin', closeOutside);
     };
   }, [toolbarPanel]);
+
+  function openScheduleFromMenu() {
+    const state = useStore.getState();
+    setToolbarPanel(null);
+    if (state.composerApi?.attachmentIds?.()?.length) {
+      state.showNotice('定时入口暂不携带附件。请将文件放入工作区，在目标中注明相对路径；当前草稿与附件已保留。');
+      return;
+    }
+    state.setUi({ schedulesOpen: true, scheduleDraft: state.composerApi?.getText() || '' });
+  }
 
   function movePermissionFocus(event: React.KeyboardEvent) {
     if (isImeComposing(event) || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
@@ -252,47 +267,136 @@ export function ComposerToolbar({
         }}
       />
       <div className="composer-left">
-        <span title="添加文件或图片，也可以拖入或粘贴">
+        <div className="perm-picker composer-plus-picker">
           <IconActionButton
-            id="attach-button"
-            className="composer-icon"
+            id="composer-plus-chip"
+            ref={plusTriggerRef}
+            className="composer-icon composer-plus-trigger"
             variant="ghost"
             size="sm"
-            label="添加文件或图片"
-            disabled={submitting}
-            onClick={() => fileRef.current?.click()}
-            icon={
-              <svg viewBox="0 0 16 16" aria-hidden="true">
-                <path
-                  d="M13.2 7.4 8.1 12.5a3.1 3.1 0 0 1-4.4-4.4l5.3-5.3a2.1 2.1 0 0 1 3 3L6.9 11a1.1 1.1 0 0 1-1.6-1.6l4.8-4.8"
-                  stroke="currentColor"
-                  strokeWidth="1.3"
-                  fill="none"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            }
+            label="更多输入操作"
+            title="添加文件、快捷指令、推理力度与定时任务"
+            aria-haspopup="menu"
+            aria-expanded={plusOpen}
+            aria-controls={plusOpen ? 'composer-plus-menu' : undefined}
+            icon={<Icon name="plus" />}
+            onClick={() => toggleToolbarPanel('plus')}
           />
-        </span>
-        <span title="插入 / 调出模式与技能菜单">
-          <IconActionButton
-            id="slash-chip"
-            className="composer-icon composer-slash-trigger"
-            variant="ghost"
-            size="sm"
-            label="快捷指令与技能"
-            aria-expanded={slashOpen}
-            aria-controls={slashOpen ? 'composer-suggestions' : undefined}
-            disabled={submitting}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => {
-              setToolbarPanel(null);
-              onTriggerSlash();
-            }}
-            icon={<span className="composer-slash-glyph" aria-hidden="true">/</span>}
-          />
-        </span>
+          {plusOpen && (
+            <div id="composer-plus-menu" className="composer-permissions composer-plus-menu composer-flyout" role="menu" aria-label="输入工具与操作">
+              <ActionButton
+                id="attach-button"
+                className="composer-permission-option"
+                variant="ghost"
+                size="sm"
+                width="100%"
+                role="menuitem"
+                label="添加文件或图片"
+                disabled={submitting}
+                icon={<Icon name="file" />}
+                onClick={() => {
+                  setToolbarPanel(null);
+                  fileRef.current?.click();
+                }}
+              >
+                <span className="composer-permission-content">
+                  <span className="composer-permission-text">
+                    <strong>添加文件或图片</strong>
+                    <span>上传文档、截图或日志，也可直接拖入/粘贴</span>
+                  </span>
+                </span>
+              </ActionButton>
+              <ActionButton
+                id="slash-chip"
+                className="composer-permission-option"
+                variant="ghost"
+                size="sm"
+                width="100%"
+                role="menuitem"
+                label="快捷指令与技能"
+                aria-expanded={slashOpen}
+                aria-controls={slashOpen ? 'composer-suggestions' : undefined}
+                disabled={submitting}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => {
+                  setToolbarPanel(null);
+                  onTriggerSlash();
+                }}
+              >
+                <span className="composer-permission-content">
+                  <span className="composer-permission-text">
+                    <strong>快捷指令与技能 (/)</strong>
+                    <span>切换工作模式、插入技能或执行命令</span>
+                  </span>
+                </span>
+              </ActionButton>
+              <ActionButton
+                className="composer-permission-option schedule-compose"
+                variant="ghost"
+                size="sm"
+                width="100%"
+                role="menuitem"
+                label="定时执行"
+                disabled={pendingFiles > 0 || submitting}
+                icon={<Icon name="clock" />}
+                onClick={openScheduleFromMenu}
+              >
+                <span className="composer-permission-content">
+                  <span className="composer-permission-text">
+                    <strong>定时执行</strong>
+                    <span>按当前内容创建定时或周期任务</span>
+                  </span>
+                </span>
+              </ActionButton>
+              <ActionButton
+                className="composer-permission-option voice-call-trigger"
+                variant="ghost"
+                size="sm"
+                width="100%"
+                role="menuitem"
+                label={voiceCallActive ? '结束双向语音通话' : '开启双向语音通话'}
+                disabled={submitting}
+                onClick={() => {
+                  setVoiceCallActive((prev) => !prev);
+                  setToolbarPanel(null);
+                }}
+              >
+                <span className="composer-permission-content">
+                  <span className="composer-permission-text">
+                    <strong>{voiceCallActive ? '结束双向语音通话' : '双向语音通话'}</strong>
+                    <span>语音汇报进度并口头确认低危操作</span>
+                  </span>
+                </span>
+              </ActionButton>
+              <div className="composer-popover-section" id="effort-menu" role="group" aria-label="推理力度">
+                <p className="composer-popover-label" aria-hidden="true">
+                  推理力度 (/effort) · 当前{effortChipLabel(reasoningEffort)}
+                </p>
+                <div className="composer-effort-grid">
+                  {EFFORT_ITEMS.map((item) => (
+                    <ActionButton
+                      key={item.value || 'default'}
+                      className="composer-effort-pill"
+                      variant="ghost"
+                      size="xs"
+                      label={`${item.label} · ${item.hint}`}
+                      title={item.hint}
+                      role="menuitemradio"
+                      aria-checked={reasoningEffort === item.value}
+                      onClick={() => {
+                        useStore.getState().setUi({ reasoningEffort: item.value });
+                        setToolbarPanel(null);
+                        plusTriggerRef.current?.focus({ preventScroll: true });
+                      }}
+                    >
+                      {item.label}
+                    </ActionButton>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
         <div className="perm-picker">
           <ActionButton
             id="perm-chip"
@@ -446,96 +550,83 @@ export function ComposerToolbar({
             </ErrorBoundary>
           )}
         </div>
-        <ComposerEffortChip
-          effortOpen={effortOpen}
-          running={running}
-          effortTriggerRef={effortTriggerRef}
-          onToggle={() => toggleToolbarPanel('effort')}
-          onClose={() => setToolbarPanel(null)}
-        />
+        {running && modelPhase?.toPhase && (
+          <span
+            className="composer-phase-badge"
+            title={`${modelPhase.model || ''} · ${modelPhase.reason || ''}`.trim()}
+          >
+            {modelPhaseLabel(modelPhase.toPhase)}
+          </span>
+        )}
       </div>
       <div className="composer-actions">
-        <div className="perm-picker composer-context-picker">
-          <span title={usageBudgetTitle(context.used, context.limit)}>
-            <ActionButton
-              id="context-chip"
-              ref={contextTriggerRef}
-              className={`composer-choice composer-context tabular-nums level-${usageLevel(contextUsagePercent)}`}
-              size="sm"
-              variant="ghost"
-              label={`上下文用量 ${contextPercent(contextUsagePercent)}${runUsage?.details ? ` · 缓存命中 ${formatCache(runUsage.details)}` : ''}`}
-              aria-haspopup="dialog"
-              aria-expanded={contextOpen}
-              aria-controls={contextOpen ? 'context-menu' : undefined}
-              icon={
-                <svg className="context-ring" viewBox="0 0 20 20" aria-hidden="true">
-                  <circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" opacity=".25" strokeWidth="2" />
-                  <circle
-                    cx="10"
-                    cy="10"
-                    r="7"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    pathLength="100"
-                    strokeDasharray={`${contextUsagePercent ?? 0} 100`}
-                    transform="rotate(-90 10 10)"
-                  />
-                </svg>
-              }
-              onClick={() => toggleToolbarPanel('context')}
-            >
-              {contextPercent(contextUsagePercent)}
-            </ActionButton>
-          </span>
-          {contextOpen && (
-            <ErrorBoundary name="上下文用量" onReset={() => setToolbarPanel(null)}>
-              <Suspense fallback={null}>
-                <ContextUsagePanel
-                  status={contextStatus}
-                  compacting={compacting}
-                  report={latestContextReport}
-                  reports={requestReports}
-                  usage={runUsage}
-                  onClose={() => {
-                    setToolbarPanel(null);
-                    contextTriggerRef.current?.focus({ preventScroll: true });
-                  }}
-                  onCompact={(focus) => useStore.getState().compactContext(focus)}
-                  onSettings={() => {
-                    setToolbarPanel(null);
-                    useStore.getState().setUi({ settingsOpen: true, settingsSection: 'model' });
-                  }}
-                />
-              </Suspense>
-            </ErrorBoundary>
-          )}
-        </div>
-        <IconActionButton
-          className="composer-icon schedule-compose"
-          variant="ghost"
-          size="sm"
-          label="定时执行"
-          title="定时执行"
-          icon={<Icon name="clock" />}
-          disabled={pendingFiles > 0 || submitting}
-          onClick={() => {
-            const state = useStore.getState();
-            if (state.composerApi?.attachmentIds?.()?.length) {
-              state.showNotice('定时入口暂不携带附件。请将文件放入工作区，在目标中注明相对路径；当前草稿与附件已保留。');
-              return;
-            }
-            state.setUi({ schedulesOpen: true, scheduleDraft: state.composerApi?.getText() || '' });
-          }}
-        />
-        <VoiceInput
-          ownerKey={`${sessionEpoch}:${sessionId || ''}:${workspace}`}
-          disabled={submitting}
-          feedbackRef={voiceFeedbackRef}
-          onBusy={onVoiceBusy}
-          onText={onVoiceText}
-        />
-        <VoiceConversationDock disabled={submitting} feedbackRef={voiceFeedbackRef} />
+        {!running && (
+          <>
+            <div className="perm-picker composer-context-picker">
+              <span title={usageBudgetTitle(context.used, context.limit)}>
+                <ActionButton
+                  id="context-chip"
+                  ref={contextTriggerRef}
+                  className={`composer-choice composer-context tabular-nums level-${usageLevel(contextUsagePercent)}`}
+                  size="sm"
+                  variant="ghost"
+                  label={`上下文用量 ${contextPercent(contextUsagePercent)}${runUsage?.details ? ` · 缓存命中 ${formatCache(runUsage.details)}` : ''}`}
+                  aria-haspopup="dialog"
+                  aria-expanded={contextOpen}
+                  aria-controls={contextOpen ? 'context-menu' : undefined}
+                  icon={
+                    <svg className="context-ring" viewBox="0 0 20 20" aria-hidden="true">
+                      <circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" opacity=".25" strokeWidth="2" />
+                      <circle
+                        cx="10"
+                        cy="10"
+                        r="7"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        pathLength="100"
+                        strokeDasharray={`${contextUsagePercent ?? 0} 100`}
+                        transform="rotate(-90 10 10)"
+                      />
+                    </svg>
+                  }
+                  onClick={() => toggleToolbarPanel('context')}
+                >
+                  {contextPercent(contextUsagePercent)}
+                </ActionButton>
+              </span>
+              {contextOpen && (
+                <ErrorBoundary name="上下文用量" onReset={() => setToolbarPanel(null)}>
+                  <Suspense fallback={null}>
+                    <ContextUsagePanel
+                      status={contextStatus}
+                      compacting={compacting}
+                      report={latestContextReport}
+                      reports={requestReports}
+                      usage={runUsage}
+                      onClose={() => {
+                        setToolbarPanel(null);
+                        contextTriggerRef.current?.focus({ preventScroll: true });
+                      }}
+                      onCompact={(focus) => useStore.getState().compactContext(focus)}
+                      onSettings={() => {
+                        setToolbarPanel(null);
+                        useStore.getState().setUi({ settingsOpen: true, settingsSection: 'model' });
+                      }}
+                    />
+                  </Suspense>
+                </ErrorBoundary>
+              )}
+            </div>
+            <VoiceInput
+              ownerKey={`${sessionEpoch}:${sessionId || ''}:${workspace}`}
+              disabled={submitting}
+              feedbackRef={voiceFeedbackRef}
+              onBusy={onVoiceBusy}
+              onText={onVoiceText}
+            />
+          </>
+        )}
         {showDedicatedStop && (
           <span title="停止当前任务 (Esc)">
             <IconActionButton
@@ -590,6 +681,13 @@ export function ComposerToolbar({
           />
         </span>
       </div>
+      <VoiceConversationDock
+        hideTrigger
+        callActive={voiceCallActive}
+        onActiveChange={setVoiceCallActive}
+        disabled={submitting}
+        feedbackRef={voiceFeedbackRef}
+      />
     </div>
   );
 }

@@ -68,6 +68,7 @@ export const initialUi = (): UiState => ({
   showTurnStats: localStore.getItem('pilot.showTurnStats') === '1',
   showChecksSummary: localStore.getItem('pilot.showChecksSummary') === '1',
   showPet: readPetEnabled(localStore),
+  showHypotheses: localStore.getItem('pilot.showHypotheses') === '1',
   workbenchFileId: null,
   ideMode: false,
   agentManagerOpen: false,
@@ -342,6 +343,10 @@ export const useStore = create<StoreState>()(immer((set, get) => {
   setShowPet(show) {
     writePetEnabled(show, localStore);
     set((draft) => { draft.ui.showPet = show; });
+  },
+  setShowHypotheses(show) {
+    localStore.setItem('pilot.showHypotheses', show ? '1' : '0');
+    set((draft) => { draft.ui.showHypotheses = show; });
   },
   /** 桌面通知开关：打开时顺手申请一次浏览器权限（旧版 toggleNotifications 同语义）。 */
   async toggleNotify() {

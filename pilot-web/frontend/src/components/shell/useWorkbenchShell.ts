@@ -207,10 +207,9 @@ export function useDrawerFocusTrap(
   useEffect(() => {
     const sidebar = document.getElementById('sidebar');
     const toggle = document.getElementById('sidebar-toggle');
-    const rail = document.querySelector('.navigation-rail');
     const main = appRef.current?.querySelector('.main');
     if (!sidebarOpen) {
-      if (sidebar?.contains(document.activeElement) || (narrowViewport && rail?.contains(document.activeElement))) {
+      if (sidebar?.contains(document.activeElement)) {
         toggle?.focus();
       }
       return;
@@ -220,7 +219,7 @@ export function useDrawerFocusTrap(
     const frame = requestAnimationFrame(() => document.getElementById('new-session')?.focus());
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Tab' || event.defaultPrevented || document.querySelector('dialog[open], [data-workbench-menu-open]')) return;
-      const items = [toggle, ...document.querySelectorAll<HTMLElement>('.navigation-rail :is(button, summary, [role="menuitem"]), #sidebar :is(button, input, summary, [tabindex="0"])')]
+      const items = [toggle, ...document.querySelectorAll<HTMLElement>('#sidebar :is(button, input, summary, [role="menuitem"], [tabindex="0"])')]
         .filter((el): el is HTMLElement => Boolean(el && el.tabIndex >= 0 && !el.matches(':disabled,[aria-disabled="true"]')
           && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden'));
       const index = items.findIndex((item) => item === document.activeElement);

@@ -50,6 +50,17 @@ export function permissionLabel(mode: unknown) {
   return permissionOf(mode).label;
 }
 
+const SHORT_PERMISSION_LABELS: Record<PermissionMode, string> = {
+  ASK: '询问',
+  AUTO_EDIT: '接受编辑',
+  AUTO: '自动',
+  READ_ONLY: '只读'
+};
+
+export function permissionShortLabel(mode: unknown): string {
+  return SHORT_PERMISSION_LABELS[normalizePermission(mode)];
+}
+
 export function permissionHint(mode: unknown) {
   return permissionOf(mode).hint;
 }

@@ -151,7 +151,7 @@ async function run(page,name){
    const layout=await page.locator('.activity.inspector').evaluate(el=>{
     const scrim=document.querySelector('.inspector-scrim');
     const scrimStyle=scrim?getComputedStyle(scrim):null;
-    return {className:el.parentElement?.parentElement?.className,viewport:innerWidth,inline:el.parentElement?.parentElement?.getAttribute('style'),position:getComputedStyle(el).position,width:getComputedStyle(el).width,activity:el.getBoundingClientRect().width,rail:getComputedStyle(document.querySelector('.navigation-rail')).display,scrimDisplay:scrimStyle?.display??null,scrimZ:scrimStyle?.zIndex??null};
+    return {className:el.parentElement?.parentElement?.className,viewport:innerWidth,inline:el.parentElement?.parentElement?.getAttribute('style'),position:getComputedStyle(el).position,width:getComputedStyle(el).width,activity:el.getBoundingClientRect().width,rail:document.querySelector('.navigation-rail') ? 'present' : 'absent',scrimDisplay:scrimStyle?.display??null,scrimZ:scrimStyle?.zIndex??null};
    });
    assert.equal(layout.position,'fixed',`${width}px 窄屏预览应使用 fixed 抽屉层`);
    if(width<=640){

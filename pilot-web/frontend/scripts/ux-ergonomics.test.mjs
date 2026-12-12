@@ -39,13 +39,12 @@ function ensureNodeBrowserGlobals() {
   globalThis.cancelAnimationFrame ??= () => {};
 }
 
-test('NavigationRail 与 Sidebar 区分全文搜索与会话列表筛选，并提供温和的待审记忆横幅', async () => {
+test('Sidebar 区分全文搜索与会话列表筛选，并提供温和的待审记忆横幅', async () => {
   ensureNodeBrowserGlobals();
-  const navSrc = await readFile(new URL('src/components/NavigationRail.tsx', ROOT), 'utf8');
   const sidebarSrc = await readFile(new URL('src/components/Sidebar.tsx', ROOT), 'utf8');
   const sidebarCss = await readFile(new URL('src/components/sidebar.css', ROOT), 'utf8');
 
-  assert.match(navSrc, /id="nav-message-search"[\s\S]*label="搜索消息与书签"[\s\S]*tooltip="全文搜索消息与书签"/);
+  assert.match(sidebarSrc, /id="nav-message-search"[\s\S]*label="搜索消息与书签"[\s\S]*title="全文搜索消息与书签"/);
   assert.match(sidebarSrc, /id="session-search"[\s\S]*label="搜索对话"[\s\S]*placeholder="筛选对话列表"/);
   assert.match(sidebarSrc, /id="sidebar-memory-banner"/);
   assert.match(sidebarSrc, /条新沉淀的规范记忆待审阅/);
@@ -57,16 +56,12 @@ test('NavigationRail 与 Sidebar 区分全文搜索与会话列表筛选，并�
 
   const React = (await import('react')).default;
   const { renderToStaticMarkup } = await import('react-dom/server');
-  const { NavigationRail } = await import('../src/components/NavigationRail.tsx');
   const { Sidebar } = await import('../src/components/Sidebar.tsx');
 
-  const navHtml = renderToStaticMarkup(React.createElement(NavigationRail));
-  assert.match(navHtml, /id="nav-message-search"/);
-  assert.match(navHtml, /aria-label="搜索消息与书签"/);
-  assert.match(navHtml, /title="全文搜索消息与书签"/);
-  assert.match(navHtml, /rail-tooltip[^>]*>全文搜索消息与书签</);
-
   const sidebarHtml = renderToStaticMarkup(React.createElement(Sidebar));
+  assert.match(sidebarHtml, /id="nav-message-search"/);
+  assert.match(sidebarHtml, /aria-label="搜索消息与书签"/);
+  assert.match(sidebarHtml, /title="全文搜索消息与书签"/);
   assert.match(sidebarHtml, /id="session-search"[^>]*placeholder="筛选对话列表"/);
   assert.doesNotMatch(sidebarHtml, /id="sidebar-memory-banner"/, '默认待审记忆为 0 时不显示横幅');
 });
@@ -87,11 +82,14 @@ test('ComposerToolbar 清晰区分执行模式与权限档位，支持 `/` 按�
   assert.equal(readOnly.label, '只读');
   assert.equal(readOnly.hint, '执行模式下也禁止改文件与跑写命令');
 
-  // 2. plan 模式下的组合标签与提示语
-  assert.equal(formatPermissionChipLabel('act', 'ASK'), '逐次批准');
-  assert.equal(formatPermissionChipLabel('plan', 'ASK'), '规划 · 逐次批准');
-  assert.equal(formatPermissionChipLabel('plan', 'AUTO'), '规划 · 完全放行');
-  assert.equal(formatPermissionChipLabel('plan', 'READ_ONLY'), '规划 · 只读');
+  // 2. plan 与执行模式下的短词标签及提示语
+  assert.equal(formatPermissionChipLabel('act', 'ASK'), '询问');
+  assert.equal(formatPermissionChipLabel('act', 'AUTO_EDIT'), '接受编辑');
+  assert.equal(formatPermissionChipLabel('act', 'AUTO'), '自动');
+  assert.equal(formatPermissionChipLabel('act', 'READ_ONLY'), '只读');
+  assert.equal(formatPermissionChipLabel('plan', 'ASK'), '规划');
+  assert.equal(formatPermissionChipLabel('plan', 'AUTO'), '规划');
+  assert.equal(formatPermissionChipLabel('plan', 'READ_ONLY'), '规划');
   assert.equal(
     formatPermissionChipTitle('plan', 'ASK'),
     '当前为只读规划模式（不改文件）；切回执行模式后将按「逐次批准」生效'
@@ -122,6 +120,7 @@ test('ComposerToolbar 清晰区分执行模式与权限档位，支持 `/` 按�
   // 5. 工具栏渲染与静态契约验证
   const toolbarSrc = await readFile(new URL('src/components/composer/ComposerToolbar.tsx', ROOT), 'utf8');
   assert.doesNotMatch(toolbarSrc, /id="notes-chip"/, 'ComposerToolbar 不再重复放置 #notes-chip');
+  assert.match(toolbarSrc, /id="composer-plus-chip"/);
   assert.match(toolbarSrc, /id="slash-chip"/);
   assert.match(toolbarSrc, /label="快捷指令与技能"/);
   assert.match(toolbarSrc, /权限档位（切回执行模式后生效）/);
@@ -154,8 +153,8 @@ test('ComposerToolbar 清晰区分执行模式与权限档位，支持 `/` 按�
     onVoiceBusy: () => {},
     onVoiceText: () => {}
   }));
-  assert.match(html, /id="slash-chip"/);
-  assert.match(html, /规划 · 完全放行/);
+  assert.match(html, /id="composer-plus-chip"/);
+  assert.match(html, />规划</);
   assert.match(html, /当前为只读规划模式（不改文件）；切回执行模式后将按「完全放行」生效/);
 });
 

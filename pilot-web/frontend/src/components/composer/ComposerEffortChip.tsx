@@ -3,7 +3,7 @@ import { useStore } from '../../store.js';
 import { Icon } from '../Icon.jsx';
 import { ActionButton } from '../ui/index.js';
 
-const EFFORT_ITEMS = [
+export const EFFORT_ITEMS = [
   { value: '', label: '默认', hint: '跟随模型运行时设置' },
   { value: 'low', label: '低 (Low)', hint: '快速响应，减少思考耗时' },
   { value: 'medium', label: '中 (Medium)', hint: '日常开发均衡档位' },
@@ -12,7 +12,7 @@ const EFFORT_ITEMS = [
   { value: 'off', label: '关闭', hint: '禁用扩展思考，直出结果' }
 ] as const;
 
-function effortChipLabel(effort: string): string {
+export function effortChipLabel(effort: string): string {
   switch (effort) {
     case 'low': return '低';
     case 'medium': return '中';
@@ -23,7 +23,7 @@ function effortChipLabel(effort: string): string {
   }
 }
 
-function modelPhaseLabel(phase: string): string {
+export function modelPhaseLabel(phase: string): string {
   if (phase === 'EXECUTION') return '执行模型';
   if (phase === 'REPLAN') return '回切规划';
   return '规划模型';

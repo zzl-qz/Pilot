@@ -3,6 +3,9 @@ import type { DraftAttachment } from '../types/input.js';
 import type { ThreadRow } from '../types/thread.js';
 import { useStore } from '../store.js';
 import { countChangeFiles } from '../lib/changes.js';
+import { latestRunResult } from '../lib/events.js';
+import { latestThreadChecks, stripView } from '../lib/verification/strip.js';
+import type { BlockingDockKind } from './composer/ComposerDocks.js';
 import { resolveComposerAction } from '../lib/composer-state.js';
 import { resolveActiveSlashMode, stripSlashCommandPrefix, type ActiveSlashMode } from '../lib/commands.js';
 import { expandSmartContextMentions } from '../lib/mention.js';
@@ -27,43 +30,145 @@ const ImagePreview = lazyPreloadable(() => import('./ImagePreview.jsx').then((m)
 const MessageQueue = lazyPreloadable(() => import('./MessageQueue.jsx').then((m) => ({ default: m.MessageQueue })), { idle: true });
 const ComposerTopDocks = lazyPreloadable(() => import('./composer/ComposerDocks.js').then((m) => ({ default: m.ComposerTopDocks })), { idle: true });
 const AgentDock = lazyPreloadable(() => import('./composer/ComposerDocks.js').then((m) => ({ default: m.AgentDock })), { idle: true });
+const BrowserControlDock = lazyPreloadable(() => import('./composer/ComposerDocks.js').then((m) => ({ default: m.BrowserControlDock })), { idle: true });
 const ComposerChangesStrip = lazyPreloadable(() => import('./composer/ComposerDocks.js').then((m) => ({ default: m.ComposerChangesStrip })), { idle: true });
 
-function DeferredTopDocks() {
-  const active = useStore((state) => Boolean(
-    Object.keys(state.pendingApprovals || {}).length
-    || Object.keys(state.pendingQuestions || {}).length
-    || state.ui.mirror.agentControlled
-    || state.ui.mirror.handoffs?.length
-    || state.lastOutcome === 'NEED_INPUT'
-    || state.thread?.rows?.length
-  ));
-  if (!active) return null;
-  return <ErrorBoundary name="输入区工具"><Suspense fallback={null}><ComposerTopDocks /></Suspense></ErrorBoundary>;
+type SecondaryDockKind = 'queue' | 'agents' | 'browser' | 'verification' | 'changes';
+type ActiveDockKind = BlockingDockKind | SecondaryDockKind;
+
+function DeferredTopDocks({ activeKind }: { activeKind?: BlockingDockKind | null }) {
+  return <ErrorBoundary name="输入区工具"><Suspense fallback={null}><ComposerTopDocks activeKind={activeKind} /></Suspense></ErrorBoundary>;
 }
 
 function DeferredMessageQueue() {
-  const active = useStore((state) => Boolean(
-    state.queueEntries.length || state.ui.queueEdit || state.queueHeld || state.queueWaitingReason
-  ));
-  if (!active) return null;
   return <ErrorBoundary name="消息队列"><Suspense fallback={null}><MessageQueue /></Suspense></ErrorBoundary>;
 }
 
 function DeferredAgentDock() {
-  const active = useStore((state) => {
-    const list = Object.values(state.agents || {});
-    if (!list.length) return false;
-    return Boolean(state.ui.agentsDockOpen || list.some((agent) => agent?.status === 'running'));
-  });
-  if (!active) return null;
   return <ErrorBoundary name="智能体面板"><Suspense fallback={null}><AgentDock /></Suspense></ErrorBoundary>;
 }
 
+function DeferredBrowserControlDock() {
+  return <ErrorBoundary name="浏览器控制"><Suspense fallback={null}><BrowserControlDock /></Suspense></ErrorBoundary>;
+}
+
 function DeferredChangesStrip() {
-  const active = useStore((state) => Boolean(!state.ui.inspectorOpen && countChangeFiles(state.changeReport).display > 0));
-  if (!active) return null;
   return <ErrorBoundary name="变更摘要"><Suspense fallback={null}><ComposerChangesStrip /></Suspense></ErrorBoundary>;
+}
+
+function ComposerDocksHost({
+  sessionId,
+  editTarget,
+  onClearEditTarget
+}: {
+  sessionId: string | null;
+  editTarget: number | null | undefined;
+  onClearEditTarget: () => void;
+}) {
+  const approvalCount = useStore((state) => Object.keys(state.pendingApprovals || {}).length);
+  const questionCount = useStore((state) => Object.keys(state.pendingQuestions || {}).length);
+  const browserOpen = useStore((state) => Boolean(state.ui.inspectorOpen && state.ui.inspectorTab === 'browser'));
+  const handoffCount = useStore((state) => (state.ui.inspectorOpen && state.ui.inspectorTab === 'browser') ? 0 : (state.ui.mirror.handoffs?.length || 0));
+  const browserControlled = useStore((state) => !(state.ui.inspectorOpen && state.ui.inspectorTab === 'browser') && Boolean(state.ui.mirror.agentControlled) && !(state.ui.mirror.handoffs?.length));
+  const resumeActive = useStore((state) => {
+    if (state.running) return false;
+    if (state.lastOutcome === 'NEED_INPUT') return true;
+    const latest = latestRunResult(state.thread?.rows);
+    return Boolean(latest?.resumable && !latest.continued);
+  });
+  const queueCount = useStore((state) => state.queueEntries.length);
+  const queueActive = useStore((state) => Boolean(state.queueEntries.length || state.ui.queueEdit || state.queueHeld || state.queueWaitingReason));
+  const agentsCount = useStore((state) => Object.keys(state.agents || {}).length);
+  const agentsActive = useStore((state) => {
+    const list = Object.values(state.agents || {});
+    return list.length > 0 && Boolean(state.ui.agentsDockOpen || list.some((agent) => agent?.status === 'running'));
+  });
+  const verificationActive = useStore((state) => {
+    if (state.running || state.lastOutcome === 'NEED_INPUT') return false;
+    const rows = state.thread?.rows;
+    const latest = latestRunResult(rows);
+    if (latest && !latest.continued && (latest.resumable || latest.tone === 'error')) return false;
+    const checks = state.hasRun && !state.validation?.report?.latest && (!state.validation?.report?.code || state.validation.report.code === 'no_evidence' || state.validation.report.code === 'not_covered')
+      ? latestThreadChecks(rows)
+      : [];
+    return stripView(state.validation, state.hasRun, state.running, checks).visible;
+  });
+  const changesCount = useStore((state) => {
+    if (state.ui.inspectorOpen) return 0;
+    const files = state.changeReport?.files;
+    const counts = countChangeFiles(files);
+    if (!files || counts.display === 0) return 0;
+    const primary = counts.tracked > 0 ? files.filter((f) => f && f.status !== '??') : files.filter((f) => f && f.status === '??');
+    const rows = state.thread?.rows;
+    const lastRow = rows?.[rows.length - 1];
+    const shown = lastRow?.type === 'result' ? lastRow.changedFiles : null;
+    if (shown?.length) {
+      const set = new Set(shown.map((item) => item.path));
+      if (primary.every((file) => set.has(file.path))) return 0;
+    }
+    return counts.display;
+  });
+
+  const present: { kind: ActiveDockKind; label: string; blocking?: boolean }[] = [];
+  if (approvalCount > 0) present.push({ kind: 'approval', label: `待批准 ${approvalCount}`, blocking: true });
+  if (questionCount > 0) present.push({ kind: 'question', label: `待选择 ${questionCount}`, blocking: true });
+  if (handoffCount > 0 && !browserOpen) present.push({ kind: 'handoff', label: `浏览器接管 ${handoffCount}`, blocking: true });
+  if (resumeActive) present.push({ kind: 'resume', label: '继续任务', blocking: true });
+  if (queueActive) present.push({ kind: 'queue', label: queueCount > 0 ? `排队 ${queueCount}` : '队列待发送' });
+  if (agentsActive) present.push({ kind: 'agents', label: `子代理 ${agentsCount}` });
+  if (browserControlled) present.push({ kind: 'browser', label: '浏览器控制' });
+  if (verificationActive) present.push({ kind: 'verification', label: '验证结论' });
+  if (changesCount > 0) present.push({ kind: 'changes', label: `变更 ${changesCount}` });
+
+  const blockingWinner = present.find((item) => item.blocking)?.kind ?? null;
+  const [overrideKind, setOverrideKind] = useState<ActiveDockKind | null>(null);
+  useEffect(() => {
+    setOverrideKind(null);
+  }, [sessionId, blockingWinner]);
+
+  const defaultKind = present[0]?.kind ?? null;
+  const activeKind = overrideKind && present.some((item) => item.kind === overrideKind) ? overrideKind : defaultKind;
+  const hiddenItems = activeKind ? present.filter((item) => item.kind !== activeKind) : [];
+
+  return (
+    <div className="composer-docks">
+      <SubmissionNotice key={sessionId || 'draft'} sessionId={sessionId} />
+      {editTarget != null && (
+        <div className="send-mode-label">
+          <span>正在编辑历史消息 · 发送将重新执行</span>
+          <ActionButton
+            size="xs"
+            variant="ghost"
+            label="作为新消息发送"
+            onClick={onClearEditTarget}
+          />
+        </div>
+      )}
+      {(activeKind === 'approval' || activeKind === 'question' || activeKind === 'handoff' || activeKind === 'resume') && (
+        <DeferredTopDocks activeKind={activeKind} />
+      )}
+      {activeKind === 'queue' && <DeferredMessageQueue />}
+      {activeKind === 'agents' && <DeferredAgentDock />}
+      {activeKind === 'browser' && <DeferredBrowserControlDock />}
+      {activeKind === 'verification' && <VerificationStrip />}
+      {activeKind === 'changes' && <DeferredChangesStrip />}
+      {hiddenItems.length > 0 && (
+        <div id="composer-dock-summary" className="composer-dock-summary" role="navigation" aria-label="其他待查看状态">
+          <span>其他状态</span>
+          {hiddenItems.map((item) => (
+            <ActionButton
+              key={item.kind}
+              size="xs"
+              variant="ghost"
+              className="composer-dock-summary-chip"
+              label={item.label}
+              onClick={() => setOverrideKind(item.kind === defaultKind ? null : item.kind)}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }
 
 function countSteeredRows(rows?: readonly ThreadRow[]): number {
@@ -400,29 +505,14 @@ export function Composer() {
 
   return (
     <div className="composer-wrap conversation-composer">
-      <div className="composer-docks">
-        <SubmissionNotice key={sessionId || 'draft'} sessionId={sessionId} />
-        {editTarget != null && (
-          <div className="send-mode-label">
-            <span>正在编辑历史消息 · 发送将重新执行</span>
-            <ActionButton
-              size="xs"
-              variant="ghost"
-              label="作为新消息发送"
-              onClick={() => {
-                useStore.setState({ _editTarget: null });
-                inputRef.current?.focus();
-              }}
-            />
-          </div>
-        )}
-        <DeferredTopDocks />
-        <DeferredMessageQueue />
-        <DeferredAgentDock />
-        {/* 验证结论放在输入框容器内侧：和输入框同宽，不会比它更靠外。 */}
-        <VerificationStrip />
-        <DeferredChangesStrip />
-      </div>
+      <ComposerDocksHost
+        sessionId={sessionId}
+        editTarget={editTarget}
+        onClearEditTarget={() => {
+          useStore.setState({ _editTarget: null });
+          inputRef.current?.focus();
+        }}
+      />
       <form
         id="composer"
         className={`composer${dragging ? ' is-dragging' : ''}${executionMode === 'plan' ? ' is-plan-mode' : ''}${activeSlashMode?.command === '/goal' ? ' is-goal-mode' : ''}`}
