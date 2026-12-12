@@ -19,6 +19,7 @@ import java.util.regex.Pattern;
 
 import com.pilot.core.util.FileTrees;
 import com.pilot.core.util.HostOs;
+import com.pilot.core.util.PilotTemp;
 import com.pilot.core.util.Sha256;
 import com.pilot.core.workspace.RealPaths;
 import com.pilot.kit.PilotBrand;
@@ -285,8 +286,7 @@ public final class OsSandbox {
             return strictMode() ? refused("隔离：命令未启动（" + reason + "，严格沙箱模式下拒绝裸跑）")
                 : new Launch(List.copyOf(command), reason, false);
         }
-        Path temp = real(Path.of(System.getProperty("java.io.tmpdir", "/tmp")))
-            .resolve("pilot-sandbox-" + Integer.toUnsignedString(workspace.toString().hashCode()));
+        Path temp = real(PilotTemp.directory("sandbox-" + Integer.toUnsignedString(workspace.toString().hashCode())));
         List<String> argv = new ArrayList<>();
         argv.add(runner.toString());
         argv.add("--workspace");
@@ -463,7 +463,7 @@ public final class OsSandbox {
     private static boolean runSmoke(Path runner) {
         Path dir = null;
         try {
-            dir = Files.createTempDirectory("pilot-sandbox-smoke");
+            dir = Files.createTempDirectory(PilotTemp.root(), "smoke-");
             // 用 git 而不是 cmd 做冒烟：cmd 能启动不代表工具链可用，git 会打开 NUL 并加载 MSYS 运行时，
             // 是受限令牌写限制最容易撞上的地方；git 起不来时沙箱对开发工作就是负收益。
             Process process = new ProcessBuilder(runner.toString(), "--workspace", dir.toString(), "--temp",
@@ -812,8 +812,7 @@ public final class OsSandbox {
             return real(Path.of(home)).resolve(".pilot").resolve("sandbox-profiles");
         }
         String user = System.getProperty("user.name", "pilot");
-        return real(Path.of(System.getProperty("java.io.tmpdir")))
-            .resolve(".pilot-sandbox-profiles-" + Integer.toUnsignedString(user.hashCode()));
+        return real(PilotTemp.directory("sandbox-profiles-" + Integer.toUnsignedString(user.hashCode())));
     }
 
     static Path profileFile(String profile) throws IOException {
