@@ -8,6 +8,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 import jakarta.annotation.PreDestroy;
@@ -420,6 +421,11 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
 
     public ToolRegistry scopedLocalRegistryFor(String workspace, AgentScope scope, List<Path> extraRoots,
         boolean isolatedSnapshots, PathValidator.WriteGuard writeGuard) {
+        return scopedLocalRegistryFor(workspace, scope, extraRoots, isolatedSnapshots, writeGuard, null);
+    }
+
+    public ToolRegistry scopedLocalRegistryFor(String workspace, AgentScope scope, List<Path> extraRoots,
+        boolean isolatedSnapshots, PathValidator.WriteGuard writeGuard, BooleanSupplier sandboxEnabled) {
         AgentScope view = scope == null ? AgentScope.readOnly(List.of(), List.of()) : scope;
         Path root = resolve(workspace);
         PathValidator validator = new PathValidator(root, extraRoots == null ? List.of() : extraRoots, view);
@@ -447,7 +453,7 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
         if ((view.writable() || !view.allowCommands().isEmpty()) && view.allowsTool(ToolNames.RUN_COMMAND)) {
             RunCommandTool cmd =
                 new RunCommandTool(validator, isolatedSnapshots ? CommandChangeTracker.none() : commandChanges())
-                    .withDedicatedToolEnforcement(true);
+                    .withDedicatedToolEnforcement(true).withSandboxEnabled(sandboxEnabled);
             if (readFile != null) {
                 cmd.withReads(readFile.guard());
             }

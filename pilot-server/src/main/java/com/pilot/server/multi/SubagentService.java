@@ -48,6 +48,7 @@ import com.pilot.core.event.SubagentFinished;
 import com.pilot.core.event.SubagentStarted;
 import com.pilot.core.event.ToolCompleted;
 import com.pilot.core.event.ToolStarted;
+import com.pilot.core.exec.OsSandbox;
 import com.pilot.core.loop.AgentLoop;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
@@ -72,6 +73,7 @@ import com.pilot.kit.util.Checks;
 import com.pilot.kit.util.Copies;
 import com.pilot.server.git.GitWorktrees;
 import com.pilot.server.multi.JdbcSubagentStore.SubagentRecord;
+import com.pilot.server.permission.EffectivePermissionResolver;
 import com.pilot.server.tool.WorkspaceToolFactory;
 
 import lombok.extern.slf4j.Slf4j;
@@ -120,6 +122,7 @@ public class SubagentService {
     private final Map<String, List<ActiveWriter>> activeSharedWriters = new LinkedHashMap<>();
     private GitWorktrees worktrees;
     private SwarmBoardService swarmBoard;
+    private EffectivePermissionResolver effectivePermissions;
 
     @Autowired
     public SubagentService(SessionService sessions, ConversationRepository conversations, JdbcSubagentStore store,
@@ -148,6 +151,11 @@ public class SubagentService {
             swarmBoard.addPostListener(
                 (rootId, msg) -> notifySwarmMentions(rootId, msg.sender(), msg.mentions(), msg.content()));
         }
+    }
+
+    @Autowired(required = false)
+    public void setEffectivePermissions(EffectivePermissionResolver effectivePermissions) {
+        this.effectivePermissions = effectivePermissions;
     }
 
     public SwarmBoardService swarmBoard() {
@@ -981,8 +989,10 @@ public class SubagentService {
             List<Path> childExtraRoots = plan.worktreePath() != null ? List.of() : ctx.extraRoots();
             WriteGuard childWriteGuard =
                 plan.worktreePath() == null && "write".equals(plan.mode()) ? ctx.writeGuard() : null;
+            BooleanSupplier sandboxEnabled = () -> effectivePermissions != null
+                ? effectivePermissions.resolve(ctx.parentSessionId()).sandboxEnabled() : OsSandbox.isSandboxEnabled();
             ToolRegistry childTools = withoutRecursion(toolFactory.scopedLocalRegistryFor(finalWorkspace,
-                effectiveScope, childExtraRoots, isolatedSnapshots, childWriteGuard));
+                effectiveScope, childExtraRoots, isolatedSnapshots, childWriteGuard, sandboxEnabled));
             String rootSessionId = ctx.nesting().effectiveRootSessionId(ctx.parentSessionId());
             if (swarmBoard != null) {
                 childTools.register(new SwarmBoardTool(swarmBoard, rootSessionId, plan.agentId()));

@@ -167,12 +167,16 @@ public class AgentRunService implements RunStarter {
     }
 
     private com.pilot.core.hook.HookTrustStore resolveHookTrustStore() {
-        if (hookTrustStore != null) { return hookTrustStore; }
+        if (hookTrustStore != null) {
+            return hookTrustStore;
+        }
         return dataDir == null ? null : new com.pilot.core.hook.HookTrustStore(dataDir.file("hook-trust.json"));
     }
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
-    public void setContextMentions(ContextMentionResolver contextMentions) { this.contextMentions = contextMentions; }
+    public void setContextMentions(ContextMentionResolver contextMentions) {
+        this.contextMentions = contextMentions;
+    }
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setWalkthroughs(com.pilot.server.work.products.WalkthroughService walkthroughs) {
@@ -311,12 +315,18 @@ public class AgentRunService implements RunStarter {
 
     @Override
     public boolean steer(String sessionId, String expectedRunId, String text) {
-        if (text == null || text.isBlank()) { return false; }
+        if (text == null || text.isBlank()) {
+            return false;
+        }
         return sessionQueue.withLock(sessionId, () -> {
             String runId = registry.activeRun(sessionId).orElse(null);
-            if (runId == null || !runId.equals(expectedRunId)) { return false; }
+            if (runId == null || !runId.equals(expectedRunId)) {
+                return false;
+            }
             RunHandle handle = runs.get(runId);
-            if (handle == null || !handle.accepting || handle.cancelled.get()) { return false; }
+            if (handle == null || !handle.accepting || handle.cancelled.get()) {
+                return false;
+            }
             taskControls.correct(sessionId, text.strip());
             sessionQueue.appendSteering(sessionId,
                 QueuedMessageCodec.encode(new QueuedMessage(text.strip(), List.of(), List.of())));
@@ -326,7 +336,9 @@ public class AgentRunService implements RunStarter {
     }
 
     @Override
-    public void discardSteering(String sessionId) { sessionQueue.clearSteering(sessionId); }
+    public void discardSteering(String sessionId) {
+        sessionQueue.clearSteering(sessionId);
+    }
 
     @Override
     public boolean steerQueued(String sessionId, String expectedRunId, int index, String revision) {
@@ -354,14 +366,18 @@ public class AgentRunService implements RunStarter {
 
     private Message pollSteering(String sessionId) {
         String raw = sessionQueue.pollSteeringRaw(sessionId);
-        if (raw == null) { return null; }
+        if (raw == null) {
+            return null;
+        }
         var item = QueuedMessageCodec.decode(raw);
         return Message.user(item.content(), item.attachments(), item.imagePositions());
     }
 
     private boolean claimCompletion(String sessionId, RunHandle handle) {
         return sessionQueue.withLock(sessionId, () -> {
-            if (handle.cancelled.get() || sessionQueue.hasSteering(sessionId)) { return false; }
+            if (handle.cancelled.get() || sessionQueue.hasSteering(sessionId)) {
+                return false;
+            }
             handle.accepting = false;
             return true;
         });
@@ -370,9 +386,13 @@ public class AgentRunService implements RunStarter {
     @Override
     public boolean pause(String runId) {
         RunHandle handle = runs.get(runId);
-        if (handle == null) { return false; }
+        if (handle == null) {
+            return false;
+        }
         return sessionQueue.withLock(handle.sessionId, () -> {
-            if (!handle.accepting) { return false; }
+            if (!handle.accepting) {
+                return false;
+            }
             handle.paused = true;
             handle.accepting = false;
             handle.cancelled.set(true);
@@ -405,7 +425,9 @@ public class AgentRunService implements RunStarter {
 
     @Override
     public String resumableExecutionMode(String sessionId) {
-        if (runStates == null) { return "act"; }
+        if (runStates == null) {
+            return "act";
+        }
         return runStates.latest(sessionId).filter(com.pilot.core.session.model.RunCheckpoint::isPlanMode)
             .map(ignored -> "plan").orElse("act");
     }
@@ -455,7 +477,9 @@ public class AgentRunService implements RunStarter {
         List<ContextStatus.Segment> segments = new ArrayList<>();
         for (String role : List.of("user", "assistant", "tool", "system")) {
             int[] totals = byRole.remove(role);
-            if (totals != null) { segments.add(new ContextStatus.Segment(role, totals[0], totals[1])); }
+            if (totals != null) {
+                segments.add(new ContextStatus.Segment(role, totals[0], totals[1]));
+            }
         }
         // 罕见的其他角色照实保留，不吞数据
         byRole.forEach((role, totals) -> segments.add(new ContextStatus.Segment(role, totals[0], totals[1])));
@@ -463,7 +487,9 @@ public class AgentRunService implements RunStarter {
     }
 
     @Override
-    public CompactionResult compactContext(String sessionId) { return compactContext(sessionId, null); }
+    public CompactionResult compactContext(String sessionId) {
+        return compactContext(sessionId, null);
+    }
 
     @Override
     public CompactionResult compactContext(String sessionId, String focus) {
@@ -484,7 +510,9 @@ public class AgentRunService implements RunStarter {
             SessionPrefixSnapshot prefix = resolveCompactionPrefix(sessionId, currentWorkspace, history);
             return new CompactionSnapshot(history, tokensBefore, prefix, null);
         });
-        if (snapshot.shortCircuit() != null) { return snapshot.shortCircuit(); }
+        if (snapshot.shortCircuit() != null) {
+            return snapshot.shortCircuit();
+        }
         ArrayList<Message> working = new ArrayList<>(snapshot.history().size() + 1);
         working.add(Message.system(snapshot.prefix().systemPrompt()));
         working.addAll(snapshot.history());
@@ -540,7 +568,9 @@ public class AgentRunService implements RunStarter {
             SessionPrefixSnapshot prefix = resolveCompactionPrefix(sessionId, currentWorkspace, history);
             return new SnapshotData(history, tokensBefore, prefix, null);
         });
-        if (snapshot.shortCircuit() != null) { return snapshot.shortCircuit(); }
+        if (snapshot.shortCircuit() != null) {
+            return snapshot.shortCircuit();
+        }
         ArrayList<Message> working = new ArrayList<>(snapshot.history().size() + 1);
         working.add(Message.system(snapshot.prefix().systemPrompt()));
         working.addAll(snapshot.history());
@@ -575,7 +605,9 @@ public class AgentRunService implements RunStarter {
 
     @Override
     public NextStepSuggestionResponse suggestNextStep(String sessionId, boolean force) {
-        if (registry.activeRun(sessionId).isPresent()) { return new NextStepSuggestionResponse("", true, "running"); }
+        if (registry.activeRun(sessionId).isPresent()) {
+            return new NextStepSuggestionResponse("", true, "running");
+        }
         ModelSettings.Snapshot snapshot = modelSettings.snapshot();
         ModelProfile profile = modelClient.profile();
         boolean isGeneric = profile == null || profile.provider() == null || profile.provider().isBlank()
@@ -585,16 +617,22 @@ public class AgentRunService implements RunStarter {
                 snapshot.isLocalEndpoint() ? "local_endpoint" : "generic_model");
         }
         List<Message> history = conversations.load(sessionId);
-        if (history == null || history.isEmpty()) { return new NextStepSuggestionResponse("", true, "empty_history"); }
+        if (history == null || history.isEmpty()) {
+            return new NextStepSuggestionResponse("", true, "empty_history");
+        }
         int from = Math.max(0, history.size() - 6);
         StringBuilder context = new StringBuilder();
         for (int i = from; i < history.size(); i++) {
             Message msg = history.get(i);
-            if (msg.isToolImages() || msg.content() == null || msg.content().isBlank()) { continue; }
+            if (msg.isToolImages() || msg.content() == null || msg.content().isBlank()) {
+                continue;
+            }
             String line = com.pilot.core.util.Texts.oneLine(msg.content(), 280);
             context.append('[').append(msg.role()).append("] ").append(line).append('\n');
         }
-        if (context.isEmpty()) { return new NextStepSuggestionResponse("", true, "empty_history"); }
+        if (context.isEmpty()) {
+            return new NextStepSuggestionResponse("", true, "empty_history");
+        }
         List<Message> request = List.of(
             Message
                 .system("你是编码助手，请基于最近对话提出一句不超过 28 个字的具体下一步输入建议（供空输入框 Tab 采纳）。仅输出这句建议本身，不要引号、序号或解释；若当前无需后续操作请只回复 NONE。"),
@@ -609,7 +647,9 @@ public class AgentRunService implements RunStarter {
             if (text.isBlank() || "NONE".equalsIgnoreCase(text)) {
                 return new NextStepSuggestionResponse("", true, "none");
             }
-            if (text.length() > 60) { text = text.substring(0, 60).strip(); }
+            if (text.length() > 60) {
+                text = text.substring(0, 60).strip();
+            }
             return new NextStepSuggestionResponse(text, false, "");
         } catch (RuntimeException failure) {
             log.debug("跳过下一步输入建议（session={}）：{}", sessionId, failure.getMessage());
@@ -618,7 +658,9 @@ public class AgentRunService implements RunStarter {
     }
 
     @Override
-    public boolean followup(String sessionId, String text) { return followup(sessionId, text, List.of(), List.of()); }
+    public boolean followup(String sessionId, String text) {
+        return followup(sessionId, text, List.of(), List.of());
+    }
 
     @Override
     public boolean followup(String sessionId, String text, List<Attachment> attachments, List<Integer> imagePositions) {
@@ -641,7 +683,9 @@ public class AgentRunService implements RunStarter {
     public boolean followup(String sessionId, String text, List<Attachment> attachments, List<Integer> imagePositions,
         RunStarter.QueueRequirements requirements, String mode, String skill) {
         boolean hasAttachments = attachments != null && !attachments.isEmpty();
-        if ((text == null || text.isBlank()) && !hasAttachments) { return false; }
+        if ((text == null || text.isBlank()) && !hasAttachments) {
+            return false;
+        }
         String content = text == null ? "" : text.strip();
         String normalizedMode = "plan".equalsIgnoreCase(mode) ? "plan" : null;
         String normalizedSkill = skill == null || skill.isBlank() ? null : skill.strip();
@@ -651,10 +695,14 @@ public class AgentRunService implements RunStarter {
     }
 
     @Override
-    public List<String> queued(String sessionId) { return sessionQueue.contents(sessionId); }
+    public List<String> queued(String sessionId) {
+        return sessionQueue.contents(sessionId);
+    }
 
     @Override
-    public List<QueuedMessage> queuedMessages(String sessionId) { return sessionQueue.messages(sessionId); }
+    public List<QueuedMessage> queuedMessages(String sessionId) {
+        return sessionQueue.messages(sessionId);
+    }
 
     @Override
     public boolean editQueued(String sessionId, int index, String text, String revision) {
@@ -665,11 +713,15 @@ public class AgentRunService implements RunStarter {
     public boolean editQueued(String sessionId, int index, String text, RunStarter.QueueRequirements requirements,
         String revision) {
         return sessionQueue.update(sessionId, revision, items -> {
-            if (text == null || text.isBlank() || index < 0 || index >= items.size()) { return false; }
+            if (text == null || text.isBlank() || index < 0 || index >= items.size()) {
+                return false;
+            }
             // 只改文字与要求，图片附件跟着这条消息走；requirements 为 null 表示保留原要求。
             QueuedMessage current = QueuedMessageCodec.decode(items.get(index));
             QueuedMessage next = current.withContent(text.strip());
-            if (requirements != null) { next = next.withRequirements(requirements.empty() ? null : requirements); }
+            if (requirements != null) {
+                next = next.withRequirements(requirements.empty() ? null : requirements);
+            }
             items.set(index, QueuedMessageCodec.encode(next));
             return true;
         });
@@ -678,7 +730,9 @@ public class AgentRunService implements RunStarter {
     @Override
     public boolean moveQueued(String sessionId, int from, int to, String revision) {
         return sessionQueue.update(sessionId, revision, items -> {
-            if (from < 0 || from >= items.size() || to < 0 || to >= items.size() || from == to) { return false; }
+            if (from < 0 || from >= items.size() || to < 0 || to >= items.size() || from == to) {
+                return false;
+            }
             items.add(to, items.remove(from));
             return true;
         });
@@ -687,7 +741,9 @@ public class AgentRunService implements RunStarter {
     @Override
     public boolean removeQueued(String sessionId, int index, String revision) {
         return sessionQueue.update(sessionId, revision, items -> {
-            if (index < 0 || index >= items.size()) { return false; }
+            if (index < 0 || index >= items.size()) {
+                return false;
+            }
             items.remove(index);
             return true;
         });
@@ -699,13 +755,19 @@ public class AgentRunService implements RunStarter {
     }
 
     @Override
-    public boolean moveQueuedUp(String sessionId, int index) { return moveQueued(sessionId, index, index - 1, null); }
+    public boolean moveQueuedUp(String sessionId, int index) {
+        return moveQueued(sessionId, index, index - 1, null);
+    }
 
     @Override
-    public boolean moveQueued(String sessionId, int from, int to) { return moveQueued(sessionId, from, to, null); }
+    public boolean moveQueued(String sessionId, int from, int to) {
+        return moveQueued(sessionId, from, to, null);
+    }
 
     @Override
-    public boolean removeQueued(String sessionId, int index) { return removeQueued(sessionId, index, null); }
+    public boolean removeQueued(String sessionId, int index) {
+        return removeQueued(sessionId, index, null);
+    }
 
     @Override
     public void rewindToRun(String sessionId, String targetRunId) {
@@ -830,7 +892,9 @@ public class AgentRunService implements RunStarter {
                         handle.planApprovedFromPriorTurn = true;
                     }
                 } else if (!continuation && !regenerate) {
-                    if (previous != null) { plans.delete(sessionId); }
+                    if (previous != null) {
+                        plans.delete(sessionId);
+                    }
                     com.pilot.core.flow.WorkflowRecordStore.clearState(sessionWorkspace(sessionId), sessionId);
                     taskControls.start(sessionId, input, requirements == null ? List.of() : requirements.constraints(),
                         requirements == null ? List.of() : requirements.acceptance());
@@ -871,7 +935,9 @@ public class AgentRunService implements RunStarter {
                 runs.remove(runId, handle);
                 releaseWaiters(handle, null);
                 registry.unregister(runId);
-                if (leaseClaimed) { runStates.finish(sessionId, runId, TaskControlStatus.FAILED.name()); }
+                if (leaseClaimed) {
+                    runStates.finish(sessionId, runId, TaskControlStatus.FAILED.name());
+                }
                 throw e;
             }
         });
@@ -908,7 +974,9 @@ public class AgentRunService implements RunStarter {
             String detail = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
             publish(sessionId, runId,
                 new RunFailed(RunFailureCode.INTERNAL_ERROR, "执行失败：" + detail, !(e instanceof Error)));
-            if (e instanceof Error error) { throw error; }
+            if (e instanceof Error error) {
+                throw error;
+            }
         } finally {
             synchronized (handle) {
                 handle.workerThread = null;
@@ -930,8 +998,12 @@ public class AgentRunService implements RunStarter {
             } catch (RuntimeException e) {
                 log.warn("记录 run {} 结束状态失败", runId, e);
             }
-            if (runStates != null) { runStates.finish(sessionId, runId, recordedStatus); }
-            if (!resultCaptured) { captureResult(sessionId, runId); }
+            if (runStates != null) {
+                runStates.finish(sessionId, runId, recordedStatus);
+            }
+            if (!resultCaptured) {
+                captureResult(sessionId, runId);
+            }
             extensions.cancelSubagents(runId);
             boolean finalContinued = continued;
             String finalStatus = status;
@@ -974,7 +1046,9 @@ public class AgentRunService implements RunStarter {
     }
 
     @Override
-    public java.util.Optional<String> claimRun(String sessionId) { return claimRun(sessionId, "act"); }
+    public java.util.Optional<String> claimRun(String sessionId) {
+        return claimRun(sessionId, "act");
+    }
 
     @Override
     public java.util.Optional<String> claimRun(String sessionId, String mode) {
@@ -995,7 +1069,9 @@ public class AgentRunService implements RunStarter {
     public Optional<WorkspaceConflict> workspaceWriteConflict(String sessionId) {
         List<Path> workspaces = sessionWorkspaces(sessionId);
         Optional<RunRegistry.Occupant> found = registry.writeOccupier(workspaces, sessionId);
-        if (found.isEmpty()) { return Optional.empty(); }
+        if (found.isEmpty()) {
+            return Optional.empty();
+        }
         RunRegistry.Occupant occupant = found.get();
         String occupantId = occupant.sessionId() == null ? "" : occupant.sessionId();
         String title = occupantId.isBlank() ? "" : sessions.find(occupantId).map(Session::title).orElse(occupantId);
@@ -1017,13 +1093,19 @@ public class AgentRunService implements RunStarter {
     public boolean enqueueWaitingForWorkspace(String sessionId, String text, List<Attachment> attachments,
         List<Integer> imagePositions, QueueRequirements requirements, String mode, String skill) {
         boolean hasAttachments = attachments != null && !attachments.isEmpty();
-        if ((text == null || text.isBlank()) && !hasAttachments) { return false; }
+        if ((text == null || text.isBlank()) && !hasAttachments) {
+            return false;
+        }
         String content = text == null ? "" : text.strip();
         String normalizedMode = "plan".equalsIgnoreCase(mode) ? "plan" : null;
         String normalizedSkill = skill == null || skill.isBlank() ? null : skill.strip();
         return sessionQueue.withQueue(sessionId, queue -> {
-            if (registry.activeRun(sessionId).isPresent()) { return false; }
-            if (registry.writeOccupier(sessionWorkspaces(sessionId), sessionId).isEmpty()) { return false; }
+            if (registry.activeRun(sessionId).isPresent()) {
+                return false;
+            }
+            if (registry.writeOccupier(sessionWorkspaces(sessionId), sessionId).isEmpty()) {
+                return false;
+            }
             queue.offer(QueuedMessageCodec.encode(new QueuedMessage(content, attachments, imagePositions, requirements,
                 normalizedMode, normalizedSkill)));
             sessionQueue.persist(sessionId, queue);
@@ -1031,7 +1113,9 @@ public class AgentRunService implements RunStarter {
             // 双重检查：若入队瞬间对方刚好释放了锁，立刻拉起避免漏唤醒
             if (registry.writeOccupier(sessionWorkspaces(sessionId), sessionId).isEmpty()) {
                 drainQueue(sessionId, queue);
-                if (queue.isEmpty()) { workspaceWaiters.remove(sessionId); }
+                if (queue.isEmpty()) {
+                    workspaceWaiters.remove(sessionId);
+                }
             }
             return true;
         });
@@ -1042,24 +1126,34 @@ public class AgentRunService implements RunStarter {
     }
 
     private List<Path> sessionWorkspaces(String sessionId) {
-        if (preparation != null) { return preparation.sessionWorkspaces(sessionId, extensions.worktrees()); }
+        if (preparation != null) {
+            return preparation.sessionWorkspaces(sessionId, extensions.worktrees());
+        }
         return List.of(sessionWorkspace(sessionId));
     }
 
     private static boolean hasGitMetadata(Path dir) {
-        if (dir == null) { return false; }
+        if (dir == null) {
+            return false;
+        }
         Path current = dir.toAbsolutePath().normalize();
         while (current != null) {
-            if (Files.exists(current.resolve(".git"))) { return true; }
+            if (Files.exists(current.resolve(".git"))) {
+                return true;
+            }
             current = current.getParent();
         }
         return false;
     }
 
     private void wakeWaitingWorkspaceSessions(String finishedSessionId, List<Path> releasedWorkspaces) {
-        if (workspaceWaiters.isEmpty()) { return; }
+        if (workspaceWaiters.isEmpty()) {
+            return;
+        }
         for (String waiterId : List.copyOf(workspaceWaiters)) {
-            if (waiterId.equals(finishedSessionId)) { continue; }
+            if (waiterId.equals(finishedSessionId)) {
+                continue;
+            }
             List<Path> waiterWorkspaces = sessionWorkspaces(waiterId);
             if (releasedWorkspaces != null && !releasedWorkspaces.isEmpty()
                 && !RunRegistry.pathsOverlap(releasedWorkspaces, waiterWorkspaces)) {
@@ -1070,10 +1164,14 @@ public class AgentRunService implements RunStarter {
                     workspaceWaiters.remove(waiterId);
                     return;
                 }
-                if (registry.activeRun(waiterId).isPresent() || sessionQueue.held(waiterId)) { return; }
+                if (registry.activeRun(waiterId).isPresent() || sessionQueue.held(waiterId)) {
+                    return;
+                }
                 try {
                     drainQueue(waiterId, waiterQueue);
-                    if (waiterQueue.isEmpty()) { workspaceWaiters.remove(waiterId); }
+                    if (waiterQueue.isEmpty()) {
+                        workspaceWaiters.remove(waiterId);
+                    }
                 } catch (RuntimeException e) {
                     log.error("唤醒等待工作区的会话 {} 失败，队列已保留", waiterId, e);
                 }
@@ -1111,13 +1209,17 @@ public class AgentRunService implements RunStarter {
     }
 
     @Override
-    public boolean queueHeld(String sessionId) { return sessionQueue.held(sessionId); }
+    public boolean queueHeld(String sessionId) {
+        return sessionQueue.held(sessionId);
+    }
 
     @Override
     public boolean setQueueHeld(String sessionId, boolean held) {
         return sessionQueue.withQueue(sessionId, queue -> {
             boolean current = sessionQueue.held(sessionId);
-            if (current == held) { return true; }
+            if (current == held) {
+                return true;
+            }
             sessionQueue.setHeld(sessionId, held);
             if (!held) {
                 // 空闲且验收已满足时只启动队首一次；运行中则等它结束时由 drainQueue 接手
@@ -1129,9 +1231,13 @@ public class AgentRunService implements RunStarter {
 
     /** 条件满足时在队列锁内尝试启动队首一次；不满足则静默等待常规交接。 */
     private void drainQueueIfIdle(String sessionId, Deque<String> queue, String failureLog) {
-        if (registry.activeRun(sessionId).isPresent()) { return; }
+        if (registry.activeRun(sessionId).isPresent()) {
+            return;
+        }
         TaskControlService.TaskContract task = taskControls.load(sessionId);
-        if (task == null || !TaskControlStatus.COMPLETED.is(task.status())) { return; }
+        if (task == null || !TaskControlStatus.COMPLETED.is(task.status())) {
+            return;
+        }
         try {
             drainQueue(sessionId, queue);
         } catch (RuntimeException e) {
@@ -1141,15 +1247,21 @@ public class AgentRunService implements RunStarter {
 
     @Override
     public String queueWaitingReason(String sessionId) {
-        if (sessionQueue.held(sessionId)) { return "队列已暂停，恢复后才会开始下一条"; }
-        if (registry.activeRun(sessionId).isPresent()) { return "等待本轮结束"; }
+        if (sessionQueue.held(sessionId)) {
+            return "队列已暂停，恢复后才会开始下一条";
+        }
+        if (registry.activeRun(sessionId).isPresent()) {
+            return "等待本轮结束";
+        }
         Optional<WorkspaceConflict> conflict = workspaceWriteConflict(sessionId);
         if (conflict.isPresent() && !queued(sessionId).isEmpty()) {
             String owner = conflict.get().occupantSessionTitle();
             return owner.isBlank() ? "等待工作区空闲" : "等待工作区空闲（当前被「" + owner + "」占用）";
         }
         TaskControlService.TaskContract task = taskControls.load(sessionId);
-        if (task == null || !TaskControlStatus.COMPLETED.is(task.status())) { return "等待验收"; }
+        if (task == null || !TaskControlStatus.COMPLETED.is(task.status())) {
+            return "等待验收";
+        }
         return "";
     }
 
@@ -1189,7 +1301,9 @@ public class AgentRunService implements RunStarter {
     /** 当前任务完整结束后，在队列锁内占位并启动下一条；失败、暂停、计划未完成时不消费。 */
     private void drainQueue(String sessionId, Deque<String> queue) {
         // 手动暂停时保留队列；当前运行照常继续，恢复后再走同一条启动路径
-        if (sessionQueue.held(sessionId)) { return; }
+        if (sessionQueue.held(sessionId)) {
+            return;
+        }
         QueuedMessage next = null;
         Iterator<String> iterator = queue.iterator();
         while (iterator.hasNext()) {
@@ -1199,10 +1313,14 @@ public class AgentRunService implements RunStarter {
                 break;
             }
         }
-        if (next == null) { return; }
+        if (next == null) {
+            return;
+        }
         String runId = claimRun(sessionId, next.mode()).orElse(null);
         if (runId == null) {
-            if (workspaceWriteConflict(sessionId).isPresent()) { workspaceWaiters.add(sessionId); }
+            if (workspaceWriteConflict(sessionId).isPresent()) {
+                workspaceWaiters.add(sessionId);
+            }
             return;
         }
         try {
@@ -1255,12 +1373,16 @@ public class AgentRunService implements RunStarter {
             launch(sessionId, runId, null, List.of(), List.of(), null, LaunchOptions.continuation(handle));
             return true;
         } catch (RuntimeException e) {
-            if (onFailure != null) { onFailure.run(); }
+            if (onFailure != null) {
+                onFailure.run();
+            }
             taskControls.status(sessionId, TaskControlStatus.FAILED);
             String detail = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
             publish(sessionId, runId, new RunFailed(RunFailureCode.INTERNAL_ERROR, failurePrefix + detail, true));
             registry.unregister(runId);
-            if (runStates != null) { runStates.finish(sessionId, runId, TaskControlStatus.FAILED.name()); }
+            if (runStates != null) {
+                runStates.finish(sessionId, runId, TaskControlStatus.FAILED.name());
+            }
             return false;
         }
     }
@@ -1268,7 +1390,9 @@ public class AgentRunService implements RunStarter {
     private boolean waitReconnectCooldown(RunHandle handle) {
         long remaining = networkReconnectDelayMs;
         while (remaining > 0L) {
-            if (handle.cancelled.get()) { return false; }
+            if (handle.cancelled.get()) {
+                return false;
+            }
             long slice = Math.min(200L, remaining);
             try {
                 Thread.sleep(slice);
@@ -1282,11 +1406,15 @@ public class AgentRunService implements RunStarter {
     }
 
     @Override
-    public java.util.Optional<String> activeRun(String sessionId) { return registry.activeRun(sessionId); }
+    public java.util.Optional<String> activeRun(String sessionId) {
+        return registry.activeRun(sessionId);
+    }
 
     /** 重新生成：先丢掉上一轮对话（含最后一条用户消息），再用同样的输入重跑，避免历史重复。 */
     @Override
-    public void regenerate(String sessionId, String runId, String input) { regenerate(sessionId, runId, input, null); }
+    public void regenerate(String sessionId, String runId, String input) {
+        regenerate(sessionId, runId, input, null);
+    }
 
     @Override
     public void regenerate(String sessionId, String runId, String input, String targetRunId) {
@@ -1319,7 +1447,9 @@ public class AgentRunService implements RunStarter {
                 break;
             }
         }
-        if (lastUser >= 0) { conversations.save(sessionId, history.subList(0, lastUser)); }
+        if (lastUser >= 0) {
+            conversations.save(sessionId, history.subList(0, lastUser));
+        }
         launch(sessionId, runId, originalInput, safeAttachments, safePositions, null,
             task != null ? LaunchOptions.begin().regeneration() : LaunchOptions.begin());
     }
@@ -1327,7 +1457,9 @@ public class AgentRunService implements RunStarter {
     @Override
     public boolean cancel(String runId) {
         RunHandle handle = runs.get(runId);
-        if (handle == null) { return false; }
+        if (handle == null) {
+            return false;
+        }
         boolean firstCancel;
         Thread worker;
         synchronized (handle) {
@@ -1375,7 +1507,9 @@ public class AgentRunService implements RunStarter {
                 nativeCapabilities, deferredTools.snapshot(sessionId), hasCurrentAttachments);
         boolean effectivePlanMode = handle.planMode || PlanSlashMode.parse(input).active();
         AgentRunPreparation.PreparedRun prepared = preparation.prepare(preparationInput, planSink, tools -> {
-            if (unattended && !effectivePlanMode) { extensions.registerWakeTool(sessionId, tools); }
+            if (unattended && !effectivePlanMode) {
+                extensions.registerWakeTool(sessionId, tools);
+            }
         }, handle.planMode, handle.boostMode);
         resolvedWorkspaceRef.set(prepared.resolvedWorkspace());
         workspaceValidatorRef.set(prepared.workspaceValidator());
@@ -1411,7 +1545,9 @@ public class AgentRunService implements RunStarter {
         AtomicReference<RunCompleted> lastCompleted = runContext.lastCompleted();
         Consumer<SessionEvent> sink = runContext.sink();
         Consumer<RequestReport> reports = report -> {
-            if (isWarmCacheReport(report)) { markPrefixWarm(sessionId); }
+            if (isWarmCacheReport(report)) {
+                markPrefixWarm(sessionId);
+            }
             synchronized (runUsage) {
                 publish(sessionId, runId, new ModelRequestCompleted(report));
                 publish(sessionId, runId, runUsage.request(report));
@@ -1454,7 +1590,9 @@ public class AgentRunService implements RunStarter {
                 runId, workspace, unattended, executionTask, measuredChild, routedChild, runContext.sessionGate(),
                 config, cancelled, childUsage, profiles, sink, sessionApprovals, conversations, modelSettings,
                 extensions.worktrees(), this::enqueueObservation, () -> handle.writesAllowed.get().getAsBoolean()));
-        if (!reviewActive) { recordPrefixSnapshot(sessionId, prepared); }
+        if (!reviewActive) {
+            recordPrefixSnapshot(sessionId, prepared);
+        }
         return new ExecutionRunContext(runContext, runUsage, lastCompleted, sink, measuredMain, config, goalPolicy,
             executionClient);
     }
@@ -1528,12 +1666,16 @@ public class AgentRunService implements RunStarter {
         if (measuredMain instanceof com.pilot.core.model.PhaseRoutingModelClient router) {
             loop.withPhaseRouter(router);
         }
-        if (goalPolicy != null) { loop.withExecutionPolicy(goalPolicy); }
+        if (goalPolicy != null) {
+            loop.withExecutionPolicy(goalPolicy);
+        }
         wireWorkflowAndVerification(sessionId, runId, input, handle, execution, sessionApprovals, loop);
         RunArtifactValidationTracker artifactTracker =
             validations == null ? null : new RunArtifactValidationTracker(sessionId, runId, resolvedWorkspace,
                 validations, snapshots, commandTasks);
-        if (artifactTracker != null) { loop.withOutcomeListener(artifactTracker::onToolOutcome); }
+        if (artifactTracker != null) {
+            loop.withOutcomeListener(artifactTracker::onToolOutcome);
+        }
         List<Path> extraRoots =
             prepared.workspaceValidator() == null || prepared.workspaceValidator().roots().size() <= 1 ? List.of()
                 : prepared.workspaceValidator().roots().subList(1, prepared.workspaceValidator().roots().size());
@@ -1547,7 +1689,9 @@ public class AgentRunService implements RunStarter {
                 ? contextMentions.resolve(sessionId, resolvedWorkspace, prepared.workspaceValidator(), input) : input;
             if (!continuation && !review.active()) {
                 String recalled = preparation.recallMemoryForTurn(resolvedWorkspace, input);
-                if (!recalled.isEmpty()) { modelInput = modelInput + "\n\n" + recalled; }
+                if (!recalled.isEmpty()) {
+                    modelInput = modelInput + "\n\n" + recalled;
+                }
             }
             int turnHistoryStart = runContext.activatedHistory().size();
             String effectiveEffort =
@@ -1596,13 +1740,19 @@ public class AgentRunService implements RunStarter {
                 TaskControlService.TaskContract task = taskControls.load(sessionId);
                 return task == null ? TaskControlStatus.COMPLETED.name() : task.status();
             }
-            if (handle.paused) { return TaskControlStatus.PAUSED.name(); }
+            if (handle.paused) {
+                return TaskControlStatus.PAUSED.name();
+            }
             // 部分交付不是失败：任务状态由 RunEnded 的 outcome 落到 AWAITING_REVIEW，
             // 外层只需要把这个码原样带回，让 runOnWorker 映射成可恢复的 run 状态。
-            if (RunFailureCode.TASK_INCOMPLETE.is(result.failureCode())) { return result.failureCode(); }
+            if (RunFailureCode.TASK_INCOMPLETE.is(result.failureCode())) {
+                return result.failureCode();
+            }
             // 步数触顶要单独返回，外层才会按未完成计划自动接下一轮。
             // 以前一律收成 FAILED，自动继续的判断永远进不去。
-            if (preservedAsTaskStatus(result.failureCode())) { return result.failureCode(); }
+            if (preservedAsTaskStatus(result.failureCode())) {
+                return result.failureCode();
+            }
             if (WireEnum.in(result.failureCode(), RunFailureCode.CANCELLED, RunFailureCode.MAX_STEPS)) {
                 return result.failureCode();
             }
@@ -1618,7 +1768,9 @@ public class AgentRunService implements RunStarter {
             if (!review.active()) {
                 List<String> enabledDeferred = tools.enabledDeferredTools();
                 deferredTools.remember(sessionId, enabledDeferred);
-                if (runStates != null) { runStates.updateDeferredTools(runId, enabledDeferred); }
+                if (runStates != null) {
+                    runStates.updateDeferredTools(runId, enabledDeferred);
+                }
                 refreshPrefixTools(sessionId, tools.definitions());
             }
             try {
@@ -1632,10 +1784,14 @@ public class AgentRunService implements RunStarter {
 
     private void wireWorkflowAndVerification(String sessionId, String runId, String input, RunHandle handle,
         ExecutionRunContext execution, ApprovalBroker sessionApprovals, AgentLoop loop) {
-        if (workflowSettings == null || !workflowSettings.enabled()) { return; }
+        if (workflowSettings == null || !workflowSettings.enabled()) {
+            return;
+        }
         PreparedRunContext runContext = execution.prepared();
         var prepared = runContext.prepared();
-        if (prepared.review().active()) { return; }
+        if (prepared.review().active()) {
+            return;
+        }
         Path resolvedWorkspace = prepared.resolvedWorkspace();
         TaskControlService.TaskContract activeTask = taskControls.load(sessionId);
         String goal = activeTask != null && activeTask.originalGoal() != null && !activeTask.originalGoal().isBlank()
@@ -1657,10 +1813,56 @@ public class AgentRunService implements RunStarter {
         if (execution.goalPolicy() != null) {
             execution.goalPolicy().withAllowEditNudge(guard::allowsInvestigationEditNudge);
         }
-        com.pilot.core.loop.IndependentVerificationGate verifyGate =
-            com.pilot.core.loop.IndependentVerificationGate.create(resolvedWorkspace, sessionId, goal,
-                workflowSettings.maxVerifyRetries(), workflowSettings.sameFailureLimit(), null);
+        com.pilot.core.loop.IndependentVerificationGate verifyGate = com.pilot.core.loop.IndependentVerificationGate
+            .create(resolvedWorkspace, sessionId, goal, workflowSettings.maxVerifyRetries(),
+                workflowSettings.sameFailureLimit(), null)
+            .withSandboxEnabled(preparation.sandboxEnabledSupplier(sessionId))
+            .withCommandAuthorizer(command -> authorizeVerificationCommand(command, prepared, runContext,
+                sessionApprovals, execution.sink()));
         loop.withWorkflowGuard(guard).withIndependentVerificationGate(verifyGate);
+    }
+
+    private static String authorizeVerificationCommand(String command, AgentRunPreparation.PreparedRun prepared,
+        PreparedRunContext runContext, ApprovalBroker sessionApprovals, Consumer<SessionEvent> sink) {
+        if (command == null || command.isBlank()) {
+            return "独立验证命令为空";
+        }
+        com.pilot.core.tool.Tool runTool =
+            prepared.tools().find(com.pilot.core.message.ToolNames.RUN_COMMAND).orElse(null);
+        PermissionGate gate = runContext.sessionGate();
+        if (gate == null || runTool == null) {
+            return null;
+        }
+        Map<String, Object> cmdArgs = Map.of("command", command);
+        com.pilot.core.message.ToolCall syntheticCall = new com.pilot.core.message.ToolCall(
+            "verify_" + UUID.randomUUID(), com.pilot.core.message.ToolNames.RUN_COMMAND, cmdArgs);
+        com.pilot.core.permission.PermissionResult check = gate.check(syntheticCall, runTool);
+        if (check.decision() == com.pilot.core.permission.PermissionDecision.DENY) {
+            return "独立验证命令被权限策略拒绝：" + check.reason();
+        }
+        boolean needsAsk =
+            check.decision() == com.pilot.core.permission.PermissionDecision.ASK || runTool.confirm(cmdArgs);
+        if (!needsAsk) {
+            return null;
+        }
+        if (sessionApprovals == null) {
+            return "独立验证命令需要用户审批，但当前上下文不支持交互审批";
+        }
+        String summary = "独立验证自动测试命令：" + command;
+        java.util.concurrent.CompletableFuture<Boolean> decision = sessionApprovals.register(syntheticCall.callId(),
+            com.pilot.core.message.ToolNames.RUN_COMMAND, summary, cmdArgs);
+        sink.accept(new ApprovalRequired(syntheticCall.callId(), com.pilot.core.message.ToolNames.RUN_COMMAND, summary,
+            cmdArgs, null, check.tier().name(), check.tier().reversibilityNote()));
+        boolean approved;
+        try {
+            approved = decision.join();
+        } catch (java.util.concurrent.CompletionException ignored) {
+            approved = false;
+        }
+        sink.accept(new ApprovalResolved(syntheticCall.callId(),
+            approved ? com.pilot.core.event.ApprovalDecision.APPROVED : com.pilot.core.event.ApprovalDecision.DENIED,
+            null));
+        return approved ? null : "用户拒绝执行独立验证命令：" + command;
     }
 
     private com.pilot.core.flow.WorkflowGuard.PlanApprovalHandler buildPlanApprovalHandler(String sessionId,
@@ -1687,7 +1889,9 @@ public class AgentRunService implements RunStarter {
                     approved ? com.pilot.core.event.ApprovalDecision.APPROVED
                         : com.pilot.core.event.ApprovalDecision.DENIED,
                     reason == null || reason.isBlank() ? null : reason));
-            if (approved) { return com.pilot.core.flow.WorkflowGuard.PlanApprovalDecision.approve(); }
+            if (approved) {
+                return com.pilot.core.flow.WorkflowGuard.PlanApprovalDecision.approve();
+            }
             if (handle.cancelled.get()) {
                 return com.pilot.core.flow.WorkflowGuard.PlanApprovalDecision.cancelled("运行已取消，计划审批中止且未修改文件。");
             }
@@ -1730,25 +1934,33 @@ public class AgentRunService implements RunStarter {
 
     private String pollObservation(String sessionId) {
         java.util.Queue<String> queue = sessionObservations.get(sessionId);
-        if (queue == null || queue.isEmpty()) { return ""; }
+        if (queue == null || queue.isEmpty()) {
+            return "";
+        }
         StringBuilder merged = new StringBuilder();
         String item;
         while ((item = queue.poll()) != null) {
-            if (!merged.isEmpty()) { merged.append("\n\n"); }
+            if (!merged.isEmpty()) {
+                merged.append("\n\n");
+            }
             merged.append(item);
         }
         return merged.toString();
     }
 
     private static boolean isPlanReviewReply(String input) {
-        if (input == null || input.isBlank()) { return false; }
+        if (input == null || input.isBlank()) {
+            return false;
+        }
         String trimmed = input.strip();
         return isPlanApprovalReply(trimmed) || trimmed.startsWith("针对上述方案") || trimmed.startsWith("请按以下批注修订")
             || trimmed.startsWith("请结合以下针对具体步骤的修订意见") || trimmed.startsWith("请先不要修改文件");
     }
 
     private static boolean isPlanApprovalReply(String input) {
-        if (input == null || input.isBlank()) { return false; }
+        if (input == null || input.isBlank()) {
+            return false;
+        }
         String trimmed = input.strip();
         if (trimmed.contains("？") || trimmed.contains("?") || trimmed.contains("别改") || trimmed.contains("不要改")
             || trimmed.contains("先不要修改") || trimmed.contains("暂不执行")) {
@@ -1774,7 +1986,9 @@ public class AgentRunService implements RunStarter {
             goalPolicy == null ? SpawnAgentTool.UsageSink.none() : goalPolicy.subagentUsageSink();
         return new SpawnAgentTool.UsageSink() {
             @Override
-            public void beforeRequest() { taskChildUsage.beforeRequest(); }
+            public void beforeRequest() {
+                taskChildUsage.beforeRequest();
+            }
 
             @Override
             public void afterRequest(long activeMillis, ModelUsage usage) {
@@ -1803,7 +2017,9 @@ public class AgentRunService implements RunStarter {
             } else if (event instanceof RunContinued continued && continued.reason().contains("休眠唤醒")) {
                 handle.sawRetryOrWakeup = true;
             }
-            if (event instanceof RunCompleted completed) { lastCompleted.set(completed); }
+            if (event instanceof RunCompleted completed) {
+                lastCompleted.set(completed);
+            }
             if (event instanceof ApprovalRequired approval) {
                 handle.pendingApprovals.add(approval.callId());
                 if (handle.cancelled.get() || sessionQueue.hasSteering(sessionId)) {
@@ -1813,8 +2029,12 @@ public class AgentRunService implements RunStarter {
                 handle.pendingApprovals.remove(approval.callId());
             } else if (event instanceof ToolStarted started && AskUserTool.NAME.equals(started.name())) {
                 handle.pendingQuestions.add(started.callId());
-                if (handle.cancelled.get() || sessionQueue.hasSteering(sessionId)) { cancelQuestion(started.callId()); }
-            } else if (event instanceof ToolCompleted completed) { handle.pendingQuestions.remove(completed.callId()); }
+                if (handle.cancelled.get() || sessionQueue.hasSteering(sessionId)) {
+                    cancelQuestion(started.callId());
+                }
+            } else if (event instanceof ToolCompleted completed) {
+                handle.pendingQuestions.remove(completed.callId());
+            }
             SessionEvent delivered = event instanceof RunUsageUpdated usage ? runUsage.main(usage) : event;
             if (event instanceof RunCancelled) {
                 var stoppedTask = taskControls.load(sessionId);
@@ -1849,7 +2069,9 @@ public class AgentRunService implements RunStarter {
                 finishSnapshots(runId);
             }
             // 事件落库同时推进可恢复检查点，重启后能说清「停在哪、下一步做什么」
-            if (runStates != null) { runStates.onEvent(sessionId, runId, delivered); }
+            if (runStates != null) {
+                runStates.onEvent(sessionId, runId, delivered);
+            }
             publish(sessionId, runId, delivered);
             extensions.notifyInteractionHub(sessionId, runId, delivered);
         };
@@ -1861,13 +2083,17 @@ public class AgentRunService implements RunStarter {
         extensions.cancelBrowserHandoffs(handle.sessionId, browserCancelReason);
     }
 
-    private void cancelQuestion(String callId) { extensions.cancelQuestion(callId); }
+    private void cancelQuestion(String callId) {
+        extensions.cancelQuestion(callId);
+    }
 
     private String failureTaskStatus(String code) {
         if (RunFailureCode.MAX_STEPS.is(code) && properties.goalModeEnabledValue()) {
             return TaskControlStatus.BUDGET_LIMITED.name();
         }
-        if (RunFailureCode.TASK_INCOMPLETE.is(code)) { return TaskControlStatus.AWAITING_REVIEW.name(); }
+        if (RunFailureCode.TASK_INCOMPLETE.is(code)) {
+            return TaskControlStatus.AWAITING_REVIEW.name();
+        }
         return preservedAsTaskStatus(code) ? code : TaskControlStatus.INTERRUPTED.name();
     }
 
@@ -1905,11 +2131,16 @@ public class AgentRunService implements RunStarter {
     private SessionPrefixSnapshot resolveCompactionPrefix(String sessionId, String currentWorkspace,
         List<Message> history) {
         SessionPrefixSnapshot cached = sessionPrefixes.get(sessionId);
-        if (cached != null && Objects.equals(cached.workspace(), currentWorkspace)) { return cached; }
-        AgentRunPreparation.PreparedRun prepared = preparation.prepare(
-            new AgentRunPreparation.PreparationInput(sessionId, "compact", "", null, true, history, false, null, false,
-                modelClient.nativeCapabilities(), deferredTools.snapshot(sessionId)),
-            (items, explanation) -> {}, tools -> {}, false);
+        if (cached != null && Objects.equals(cached.workspace(), currentWorkspace)) {
+            return cached;
+        }
+        AgentRunPreparation.PreparedRun prepared =
+            preparation.prepare(
+                new AgentRunPreparation.PreparationInput(sessionId, "compact", "", null, true, history, false, null,
+                    false, modelClient.nativeCapabilities(), deferredTools.snapshot(sessionId)),
+                (items, explanation) -> {
+                }, tools -> {
+                }, false);
         return new SessionPrefixSnapshot(prepared.workspace(), prepared.systemPrompt(), prepared.promptSources(),
             prepared.tools().definitions(), false);
     }
@@ -1934,7 +2165,9 @@ public class AgentRunService implements RunStarter {
     }
 
     private static boolean isWarmCacheReport(RequestReport report) {
-        if (report == null || !"main".equals(report.purpose()) || report.usage() == null) { return false; }
+        if (report == null || !"main".equals(report.purpose()) || report.usage() == null) {
+            return false;
+        }
         ModelUsage usage = report.usage();
         return (usage.cacheReadObserved() && usage.cachedInputTokens() > 0)
             || (usage.cacheWriteObserved() && usage.cacheWriteTokens() > 0);

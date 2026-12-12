@@ -207,7 +207,7 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
             }
             String file = line.substring(0, sep);
             Path matched = Files.isDirectory(base) ? base.resolve(file) : base;
-            if (!paths.allows(matched)) {
+            if (!paths.allows(matched) || isSensitiveFile(matched)) {
                 continue;
             }
             counts.merge(paths.display(matched), count, Integer::sum);
@@ -244,8 +244,8 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
                 continue;
             }
             Path matched = isDir ? base.resolve(parsed.file()) : base;
-            // 命中结果也要按子 Agent 视图过滤：rg 会搜遍整棵树
-            if (!paths.allows(matched)) {
+            // 命中结果也要按子 Agent 视图与敏感凭据守卫过滤：rg 会搜遍整棵树
+            if (!paths.allows(matched) || isSensitiveFile(matched)) {
                 continue;
             }
             if (pendingSeparator) {
@@ -392,7 +392,8 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
         Pattern compiledGlob = glob == null ? null : compileGlobSafe(glob);
         boolean basenameOnly = glob != null && !glob.replace('\\', '/').contains("/");
         if (Files.isRegularFile(base)) {
-            if (compiledGlob == null || compiledGlob.matcher(base.getFileName().toString()).matches()) {
+            if (!isSensitiveFile(base)
+                && (compiledGlob == null || compiledGlob.matcher(base.getFileName().toString()).matches())) {
                 stopAfter.test(base);
             }
             return WalkStatus.COMPLETE;
@@ -434,7 +435,8 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
                         capped[0] = true;
                         return FileVisitResult.TERMINATE;
                     }
-                    if (attributes.isSymbolicLink() || !paths.allows(file) || ignoreRules.isIgnored(file, false)) {
+                    if (attributes.isSymbolicLink() || !paths.allows(file) || isSensitiveFile(file)
+                        || ignoreRules.isIgnored(file, false)) {
                         return FileVisitResult.CONTINUE;
                     }
                     if (compiledGlob != null) {
@@ -746,6 +748,15 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
             return compact.substring(0, MAX_LINE_CHARS) + "…";
         }
         return compact;
+    }
+
+    private boolean isSensitiveFile(Path file) {
+        if (file == null) {
+            return false;
+        }
+        String display = paths.display(file);
+        return FileWriteTool.isSensitiveTarget(paths, display)
+            || FileWriteTool.isSensitiveTarget(paths, file.toString());
     }
 
     private record ParsedRgLine(String file, String lineNumber, String content, boolean context) {

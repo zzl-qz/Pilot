@@ -324,21 +324,111 @@ export async function runSandboxedBrowserScript({
   });
 
   const sandbox = Object.create(null);
-  sandbox.task = task;
-  sandbox.page = page;
-  sandbox.sleep = sleep;
-  sandbox.URL = URL;
-  sandbox.URLSearchParams = URLSearchParams;
-  sandbox.console = Object.freeze({
-    log: (...args) => pushLog('', args),
-    info: (...args) => pushLog('[info]', args),
-    warn: (...args) => pushLog('[warn]', args),
-    error: (...args) => pushLog('[error]', args)
-  });
-
   const context = vm.createContext(sandbox, {
     name: 'pilot-browser-script',
     codeGeneration: { strings: false, wasm: false }
+  });
+  const vmBuiltins = vm.runInContext('({ Promise, Error, Array, Object })', context);
+  const wrappedCache = new WeakMap();
+  const isPromiseLike = (v) => v !== null && (typeof v === 'object' || typeof v === 'function') && typeof v.then === 'function';
+  const BLOCKED_PROPS = new Set(['constructor', '__proto__', 'prototype', '__defineGetter__', '__defineSetter__', '__lookupGetter__', '__lookupSetter__']);
+
+  const sanitizeError = (err) => {
+    const out = new vmBuiltins.Error(sanitizeDiagnosticText(String(err?.message || err || 'Script error')));
+    if (err?.name) out.name = String(err.name);
+    if (err?.code !== undefined) out.code = String(err.code);
+    if (err?.stopped !== undefined) out.stopped = Boolean(err.stopped);
+    if (err?.mayHaveLateEffects !== undefined) out.mayHaveLateEffects = Boolean(err.mayHaveLateEffects);
+    if (err?.currentUrl !== undefined) out.currentUrl = sanitizeDiagnosticUrl(String(err.currentUrl));
+    return out;
+  };
+
+  const wrapValue = (value, seen = new WeakMap()) => {
+    if (value === null || value === undefined) return value;
+    const kind = typeof value;
+    if (kind !== 'object' && kind !== 'function') return value;
+    if (isPromiseLike(value)) {
+      return new vmBuiltins.Promise((resolve, reject) => {
+        Promise.resolve(value).then(
+          (res) => resolve(wrapValue(res)),
+          (err) => reject(sanitizeError(err))
+        );
+      });
+    }
+    if (Array.isArray(value)) {
+      if (seen.has(value)) return seen.get(value);
+      const arr = new vmBuiltins.Array();
+      seen.set(value, arr);
+      for (let i = 0; i < value.length; i += 1) {
+        arr.push(wrapValue(value[i], seen));
+      }
+      return arr;
+    }
+    if (wrappedCache.has(value)) return wrappedCache.get(value);
+    const isConstructible = value === URL || value === URLSearchParams;
+    let target;
+    if (isConstructible) {
+      target = function () {};
+    } else if (kind === 'function') {
+      target = () => {};
+    } else {
+      target = Object.create(null);
+    }
+    const proxy = new Proxy(target, {
+      getPrototypeOf: () => null,
+      setPrototypeOf: () => false,
+      get(_t, prop) {
+        if (BLOCKED_PROPS.has(prop)) return undefined;
+        const member = Reflect.get(value, prop, value);
+        if (typeof member === 'function') {
+          return wrapValue(member.bind(value));
+        }
+        return wrapValue(member, seen);
+      },
+      has(_t, prop) {
+        if (BLOCKED_PROPS.has(prop)) return false;
+        return Reflect.has(value, prop);
+      },
+      ownKeys(t) {
+        if (kind === 'function') return Reflect.ownKeys(t);
+        return Reflect.ownKeys(value).filter((k) => !BLOCKED_PROPS.has(k));
+      },
+      getOwnPropertyDescriptor(t, prop) {
+        if (kind === 'function') return Reflect.getOwnPropertyDescriptor(t, prop);
+        if (BLOCKED_PROPS.has(prop)) return undefined;
+        const desc = Reflect.getOwnPropertyDescriptor(value, prop);
+        if (!desc) return undefined;
+        return { configurable: true, enumerable: desc.enumerable, writable: false, value: proxy[prop] };
+      },
+      apply(_t, _thisArg, argArray) {
+        try {
+          return wrapValue(Reflect.apply(value, undefined, argArray));
+        } catch (err) {
+          throw sanitizeError(err);
+        }
+      },
+      construct(_t, argArray) {
+        try {
+          return wrapValue(Reflect.construct(value, argArray));
+        } catch (err) {
+          throw sanitizeError(err);
+        }
+      }
+    });
+    wrappedCache.set(value, proxy);
+    return proxy;
+  };
+
+  sandbox.task = wrapValue(task);
+  sandbox.page = wrapValue(page);
+  sandbox.sleep = wrapValue(sleep);
+  sandbox.URL = wrapValue(URL);
+  sandbox.URLSearchParams = wrapValue(URLSearchParams);
+  sandbox.console = Object.freeze({
+    log: wrapValue((...args) => pushLog('', args)),
+    info: wrapValue((...args) => pushLog('[info]', args)),
+    warn: wrapValue((...args) => pushLog('[warn]', args)),
+    error: wrapValue((...args) => pushLog('[error]', args))
   });
 
   // 包装为 async IIFE，支持顶层 await 与显式 return 值

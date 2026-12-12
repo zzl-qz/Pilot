@@ -22,7 +22,6 @@ import com.pilot.core.edit.LineAnchor;
 import com.pilot.core.edit.TransactionJournal;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
-import com.pilot.core.permission.SensitiveFileGuard;
 import com.pilot.core.tool.BoundTool;
 import com.pilot.core.tool.SnapshotSink;
 import com.pilot.core.tool.ToolResult;
@@ -222,6 +221,6 @@ public final class AnchoredEditTool extends BoundTool<AnchoredEditTool.Args> imp
 
     @Override
     public boolean confirm(Map<String, Object> args) {
-        return SensitiveFileGuard.containsSensitivePath(writtenPaths(args));
+        return writtenPaths(args).stream().anyMatch(path -> FileWriteTool.isSensitiveTarget(pathValidator, path));
     }
 }

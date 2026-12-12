@@ -13,6 +13,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -103,6 +104,7 @@ public final class RunCommandTool implements Tool, ProducesCheck {
     }
 
     private boolean enforceDedicatedTools;
+    private volatile BooleanSupplier sandboxEnabled;
 
     public RunCommandTool(PathValidator paths) {
         this(paths, null, null, CommandChangeTracker.none());
@@ -115,6 +117,12 @@ public final class RunCommandTool implements Tool, ProducesCheck {
     /** 和读文件共用一份观察记录，文件改过之后只读命令会重新执行。 */
     public RunCommandTool withReads(ReadGuard reads) {
         this.reads = reads == null ? ReadGuard.allowAll() : reads;
+        return this;
+    }
+
+    /** 绑定按项目/会话动态解析的 OS 沙箱开关；未设置时沿用全局 {@link OsSandbox#isSandboxEnabled()}。 */
+    public RunCommandTool withSandboxEnabled(BooleanSupplier sandboxEnabled) {
+        this.sandboxEnabled = sandboxEnabled;
         return this;
     }
 
@@ -1272,7 +1280,9 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             actualCommand = command;
             label = "隔离：已按用户本次批准临时脱离 OS 沙箱在宿主机执行（仅本条命令生效）";
         } else {
-            OsSandbox.Launch sandbox = OsSandbox.wrap(command, paths.root(), paths.roots());
+            BooleanSupplier supplier = this.sandboxEnabled;
+            Boolean sandboxOverride = supplier == null ? null : supplier.getAsBoolean();
+            OsSandbox.Launch sandbox = OsSandbox.wrap(command, paths.root(), paths.roots(), sandboxOverride);
             if (sandbox.command().isEmpty()) {
                 return new CommandLaunch(null, sandbox.label());
             }
@@ -1286,9 +1296,15 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             builder.redirectErrorStream(true);
         }
         CommandRuntimeEnvironment.prepareEnvironment(builder.environment());
-        // 显式前缀放在 JDK 默认值之后，这样 JAVA_HOME=/path mvn 才会用到用户指定的值。
+        // 显式前缀放在 JDK 默认值之后，并校验禁令前缀环境变量，防止经额外映射注入危险运行时变量。
         if (extra != null) {
-            builder.environment().putAll(extra);
+            for (Map.Entry<String, String> entry : extra.entrySet()) {
+                String key = entry.getKey();
+                if (key == null || entry.getValue() == null || CommandPolicy.isBlockedPrefixEnv(key)) {
+                    continue;
+                }
+                builder.environment().put(key, entry.getValue());
+            }
         }
         return new CommandLaunch(builder, label);
     }

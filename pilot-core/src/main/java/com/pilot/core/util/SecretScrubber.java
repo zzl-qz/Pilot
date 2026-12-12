@@ -17,18 +17,18 @@ public final class SecretScrubber {
         "(?i)\\b((?:https?|socks5?|ftp|postgres(?:ql)?|mysql|mongodb(?:\\+srv)?|rediss?|amqps?)://)([^:/@\\s]+):([^/@\\s]{2,})@");
     private static final Pattern JSON_SECRET = Pattern.compile(
         "(?i)(\"(?:api[_-]?key|apikey|x-api-key|x_api_key|access[_-]?token|refresh[_-]?token|secret|client[_-]?secret|"
-            + "private[_-]?key|password|passwd|authorization)\"\\s*:\\s*\")([^\"]{4,})(\")");
-    private static final Pattern QUOTED_SECRET = Pattern
-        .compile("(?i)((?:'|\")?(?:api[_-]?key|apikey|secret|token|password)(?:'|\")?\\s*:\\s*)(['\"])([^'\"]{4,})\\2");
+            + "private[_-]?key|password|passwd|authorization|cookie|set-cookie)\"\\s*:\\s*\")([^\"]{4,})(\")");
+    private static final Pattern QUOTED_SECRET = Pattern.compile(
+        "(?i)((?:'|\")?(?:api[_-]?key|apikey|secret|token|password|cookie)(?:'|\")?\\s*:\\s*)(['\"])([^'\"]{4,})\\2");
     private static final Pattern ESCAPED_JSON_SECRET = Pattern.compile(
-        "(?i)(\\\\\\\"(?:api[_-]?key|apikey|secret|token|password)\\\\\\\"\\s*:\\s*\\\\\\\")([^\\\\\\\"]{4,})(\\\\\\\")");
+        "(?i)(\\\\\\\"(?:api[_-]?key|apikey|secret|token|password|cookie|set-cookie)\\\\\\\"\\s*:\\s*\\\\\\\")([^\\\\\\\"]{4,})(\\\\\\\")");
     private static final Pattern CLI_FLAG =
         Pattern.compile("(?i)(?<![A-Za-z0-9_-])(--?(?:password|passwd|token|secret|api[-_]?key|access[-_]?key)[= \\t]+)"
             + "(?!\\\\?[\"']?\\*{3}\\\\?[\"']?(?=[\\s\"',;&}\\]（）()]|$))"
             + "(\\\\\"[^\\\\\"\\r\\n]+\\\\\"|\"(?!\\s*[,}\\]])[^\"\\r\\n]+\"|'[^'\\r\\n]+'|[^\\s\"',;&}\\]（）()]+)");
     private static final Pattern KEY_VALUE = Pattern
         .compile("(?i)((?:api[_-]?key|apikey|x-api-key|x_api_key|access[_-]?token|refresh[_-]?token|token|secret|"
-            + "client[_-]?secret|private[_-]?key|password|passwd|authorization|aws_secret_access_key)\\s*[=:]\\s*)([\\\"']?)([^\\s\\\"',;&}（）()]{4,})");
+            + "client[_-]?secret|private[_-]?key|password|passwd|authorization|cookie|set-cookie|aws_secret_access_key)\\s*[=:]\\s*)([\\\"']?)([^\\s\\\"',;&}（）()]{4,})");
     private static final Pattern AZURE_ACCOUNT_KEY =
         Pattern.compile("(?i)(?<![A-Za-z0-9_])(accountkey\\s*[=:]\\s*)([\"']?)([^\\s\"',;&}]{8,})");
     private static final Pattern SAS_SIGNATURE =
@@ -37,8 +37,9 @@ public final class SecretScrubber {
         Pattern.compile("eyJ[A-Za-z0-9_-]{8,}\\.eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}");
     private static final Pattern KNOWN_PREFIX = Pattern
         .compile("(?<![A-Za-z0-9_-])(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|"
-            + "AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{10,}|"
-            + "hf_[A-Za-z0-9]{12,})");
+            + "(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,}|"
+            + "glpat-[A-Za-z0-9_-]{10,}|hf_[A-Za-z0-9]{12,}|npm_[A-Za-z0-9]{12,}|pypi-[A-Za-z0-9_-]{16,}|"
+            + "(?:rk|sk)_(?:live|test)_[A-Za-z0-9]{12,}|whsec_[A-Za-z0-9]{12,})");
 
     private SecretScrubber() {
     }

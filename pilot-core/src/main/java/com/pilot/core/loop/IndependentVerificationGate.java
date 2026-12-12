@@ -12,11 +12,14 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
+import java.util.regex.Pattern;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.pilot.core.exec.EnvironmentSanitizer;
+import com.pilot.core.exec.OsSandbox;
 import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.flow.WorkflowRecordStore;
 import com.pilot.core.quality.VerificationCheck;
@@ -42,6 +45,8 @@ public final class IndependentVerificationGate {
     private static final int HEAD_CAPTURE_BYTES = 16 * 1024;
     private static final int TAIL_CAPTURE_BYTES = 128 * 1024;
     private static final int MAX_EXCERPT_CHARS = 2_400;
+    private static final Pattern DANGEROUS_CUSTOM_SCRIPT =
+        Pattern.compile("(?i)(?:\\b(?:curl|wget)\\b[^|\\n]*\\|\\s*(?:sh|bash|zsh|python3?|node)\\b|\\bsudo\\b)");
     private static final Logger LOG = LoggerFactory.getLogger(IndependentVerificationGate.class);
 
     public record CommandExecution(int exitCode, String output) {
@@ -77,7 +82,10 @@ public final class IndependentVerificationGate {
     private final int maxRetries;
     private final int sameFailureLimit;
     private final CommandRunner commandRunner;
+    private final boolean hasCustomRunner;
     private volatile BooleanSupplier cancelled = () -> false;
+    private volatile BooleanSupplier sandboxEnabled;
+    private volatile Function<String, String> commandAuthorizer;
 
     private final List<WorkflowRecordStore.VerificationAttempt> attempts = new ArrayList<>();
     private int codeVersion;
@@ -97,8 +105,9 @@ public final class IndependentVerificationGate {
         this.goal = goal == null ? "" : goal;
         this.maxRetries = Math.max(1, maxRetries);
         this.sameFailureLimit = Math.max(2, sameFailureLimit);
-        this.commandRunner =
-            customRunner == null ? (dir, cmd) -> runShellCommand(dir, cmd, this::isCancelled) : customRunner;
+        this.hasCustomRunner = customRunner != null;
+        this.commandRunner = customRunner == null
+            ? (dir, cmd) -> runShellCommand(dir, cmd, this::isCancelled, currentSandboxOverride()) : customRunner;
     }
 
     public static IndependentVerificationGate disabled() {
@@ -115,6 +124,23 @@ public final class IndependentVerificationGate {
     public IndependentVerificationGate withCancellation(BooleanSupplier cancelled) {
         this.cancelled = cancelled == null ? () -> false : cancelled;
         return this;
+    }
+
+    /** 绑定按项目/会话动态解析的 OS 沙箱开关，确保独立验证与普通命令遵循一致沙箱边界。 */
+    public IndependentVerificationGate withSandboxEnabled(BooleanSupplier sandboxEnabled) {
+        this.sandboxEnabled = sandboxEnabled;
+        return this;
+    }
+
+    /** 绑定执行前权限与风险审批校验回调（返回非空文本表示拦截原因，null 表示放行）。 */
+    public IndependentVerificationGate withCommandAuthorizer(Function<String, String> commandAuthorizer) {
+        this.commandAuthorizer = commandAuthorizer;
+        return this;
+    }
+
+    private Boolean currentSandboxOverride() {
+        BooleanSupplier supplier = this.sandboxEnabled;
+        return supplier == null ? null : supplier.getAsBoolean();
     }
 
     private boolean isCancelled() {
@@ -152,8 +178,8 @@ public final class IndependentVerificationGate {
             return Outcome.pass(lastCheckLine, lastReportSummary, lastVerificationPath);
         }
         if (verifiedTestsAlreadyPassed && checks != null) {
-            List<String> passingTests = checks.stream()
-                .filter(c -> VerificationCheck.passingKind(c) == VerificationCheck.Kind.TEST).toList();
+            List<String> passingTests =
+                checks.stream().filter(c -> VerificationCheck.passingKind(c) == VerificationCheck.Kind.TEST).toList();
             if (!passingTests.isEmpty()) {
                 String latestTest = passingTests.getLast();
                 attempts.add(new WorkflowRecordStore.VerificationAttempt(attempts.size() + 1, latestTest, 0, true, "",
@@ -197,6 +223,12 @@ public final class IndependentVerificationGate {
     private Outcome runDetectedTests(ProjectTestDetector.DetectedTestSuite detected, Set<String> changedFiles) {
         String command = detected.command();
         Path runDir = detected.workingDir() == null ? workspace : detected.workingDir();
+        String denied = authorizeVerificationCommand(command);
+        if (denied != null) {
+            lastVerificationPath = saveReport(detected, changedFiles, "VERIFICATION_BLOCKED");
+            return new Outcome(Status.HALT_FAILED, denied, "", "", denied, lastVerificationPath, fixAttempts,
+                maxRetries);
+        }
         CommandExecution execution = commandRunner.run(runDir, command);
         int exitCode = execution == null ? 1 : execution.exitCode();
         String rawOutput = execution == null || execution.output() == null ? "" : execution.output();
@@ -314,8 +346,31 @@ public final class IndependentVerificationGate {
         return runShellCommand(workspace, command, () -> false);
     }
 
+    private String authorizeVerificationCommand(String command) {
+        if (DANGEROUS_CUSTOM_SCRIPT.matcher(command == null ? "" : command).find()) {
+            return "独立验证命令包含高危远端管道执行或提权语法，已拒绝自动执行：" + command;
+        }
+        Function<String, String> authorizer = this.commandAuthorizer;
+        if (authorizer != null && !hasCustomRunner) {
+            String reason = authorizer.apply(command);
+            if (reason != null && !reason.isBlank()) {
+                return reason;
+            }
+        }
+        return null;
+    }
+
     static CommandExecution runShellCommand(Path workspace, String command, BooleanSupplier cancelled) {
-        ProcessBuilder pb = new ProcessBuilder(ProcessSupport.shell(command));
+        return runShellCommand(workspace, command, cancelled, null);
+    }
+
+    static CommandExecution runShellCommand(Path workspace, String command, BooleanSupplier cancelled,
+        Boolean sandboxOverride) {
+        OsSandbox.Launch sandbox = OsSandbox.wrap(ProcessSupport.shell(command), workspace, List.of(), sandboxOverride);
+        if (sandbox.command().isEmpty()) {
+            return new CommandExecution(126, sandbox.label());
+        }
+        ProcessBuilder pb = new ProcessBuilder(sandbox.command());
         pb.directory(workspace.toFile());
         pb.redirectErrorStream(true);
         Map<String, String> env = pb.environment();

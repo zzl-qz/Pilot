@@ -24,6 +24,7 @@ import com.pilot.kit.test.FixedClock;
 import com.pilot.kit.wire.RpcResponse;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.config.WebSearchProperties;
+import com.pilot.server.plugin.PluginBundleService;
 import com.pilot.server.rpc.RpcController;
 import com.pilot.server.store.JdbcProjectRepository;
 import com.pilot.server.store.SqliteStore;
@@ -96,6 +97,42 @@ class ExternalPluginIntegrationTest {
             assertFalse(unloadRes.isError());
             assertTrue(factory.sessionExtras("s1", dir.toString()).stream()
                 .noneMatch(t -> "ext_hello_ts_hello_greet".equals(t.name())));
+        }
+    }
+
+    @Test
+    void blocksUntrustedWorkspacePluginBundleUntilTrustedAndReblocksOnChange(@TempDir Path dir) throws Exception {
+        Path root = repoRoot();
+        Path sourceExample = root.resolve("examples/plugins/hello-ts");
+        Path ws = dir.resolve("ws-untrusted");
+        Path bundleRoot = ws.resolve(".pilot/plugins/ws-hello");
+        Path toolDir = bundleRoot.resolve("tools/hello-ts");
+        Files.createDirectories(toolDir);
+        Files.writeString(bundleRoot.resolve("plugin.json"),
+            "{\"id\":\"ws-hello\",\"name\":\"Workspace Hello\",\"version\":\"1.0.0\",\"enabled\":true}");
+        Files.copy(sourceExample.resolve("manifest.json"), toolDir.resolve("manifest.json"));
+        Files.copy(sourceExample.resolve("plugin.mjs"), toolDir.resolve("plugin.mjs"));
+
+        AgentProperties props = new AgentProperties(ws.toString(), PermissionMode.AUTO, 6, 3, 20, 60, 0, null, null);
+        PluginBundleService bundleService = new PluginBundleService(dir.resolve("user-plugins"), props);
+        try (ExternalPluginService plugins = new ExternalPluginService(dir.resolve("global-plugins"),
+            dir.resolve("plugin-trust.json"), MAPPER, Set.of("read_only"))) {
+            plugins.setPluginBundles(bundleService);
+
+            // 1. 未授信工作区插件包不得零点击启动或导出工具
+            assertTrue(plugins.toolsForWorkspace(ws).isEmpty(), "未授信工作区插件工具不得自动启动");
+            assertTrue(plugins.snapshot().errors().containsKey("ws-hello"), "未授信阻断应有明确错误提示");
+
+            // 2. 用户授信当前 manifest 指纹后才允许启动并导出工具
+            plugins.trustWorkspacePlugin(ws, toolDir.resolve("manifest.json"));
+            assertTrue(
+                plugins.toolsForWorkspace(ws).stream().anyMatch(t -> "ext_hello_ts_hello_greet".equals(t.name())),
+                "授信后工作区插件工具应正常导出");
+
+            // 3. 修改 manifest 后旧信任立即失效，必须撤销旧工具并重新阻断
+            String updatedManifest = Files.readString(toolDir.resolve("manifest.json")).replace("1.0.0", "1.0.1");
+            Files.writeString(toolDir.resolve("manifest.json"), updatedManifest);
+            assertTrue(plugins.toolsForWorkspace(ws).isEmpty(), "manifest 变更后必须立即重新阻断未授权新版插件");
         }
     }
 }

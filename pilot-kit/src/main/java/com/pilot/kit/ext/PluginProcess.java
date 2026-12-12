@@ -56,11 +56,21 @@ public final class PluginProcess implements AutoCloseable {
 
     /** 以跨平台直接参数列表（不经 shell）启动插件子进程。 */
     public static PluginProcess start(PluginManifest manifest, Path workdir, ObjectMapper mapper) throws IOException {
+        return start(manifest, workdir, mapper, null);
+    }
+
+    /** 以跨平台直接参数列表启动插件子进程，并可选用脱敏后的宿主环境替换默认继承环境。 */
+    public static PluginProcess start(PluginManifest manifest, Path workdir, ObjectMapper mapper,
+        Map<String, String> sanitizedHostEnv) throws IOException {
         ProcessBuilder pb = new ProcessBuilder(manifest.command());
         if (workdir != null) {
             pb.directory(workdir.toFile());
         }
         Map<String, String> env = pb.environment();
+        if (sanitizedHostEnv != null) {
+            env.clear();
+            env.putAll(sanitizedHostEnv);
+        }
         env.putAll(manifest.env());
         env.put("PILOT_PLUGIN_ID", manifest.id());
         Process proc = pb.start();

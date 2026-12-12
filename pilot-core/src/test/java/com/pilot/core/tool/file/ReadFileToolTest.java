@@ -322,4 +322,20 @@ class ReadFileToolTest {
         assertTrue(output.contains("空文件"), output);
         assertTrue(tracker.isObserved(empty.toRealPath()), "读取 0 字节文件后必须记录观察态，允许后续编辑/删除");
     }
+
+    @Test
+    void symlinkToSensitiveEnvStillRequiresExplicitConfirmation() throws IOException {
+        Path env = workspace.resolve(".env");
+        Files.writeString(env, "API_KEY=secret-123\n");
+        Path link = workspace.resolve("alias.txt");
+        try {
+            Files.createSymbolicLink(link, env.getFileName());
+        } catch (UnsupportedOperationException | IOException skipped) {
+            return;
+        }
+        ReadFileTool read = new ReadFileTool(new PathValidator(workspace));
+        EditFileTool edit = new EditFileTool(new PathValidator(workspace), SnapshotSink.none(), new ReadTracker());
+        assertTrue(read.confirm(Map.of("path", "alias.txt")), "指向 .env 的符号链接读取必须触发确认");
+        assertTrue(edit.confirm(Map.of("path", "alias.txt")), "指向 .env 的符号链接编辑必须触发确认");
+    }
 }

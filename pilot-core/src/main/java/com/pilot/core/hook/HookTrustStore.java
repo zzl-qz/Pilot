@@ -36,7 +36,12 @@ public final class HookTrustStore {
             return false;
         }
         Set<String> hashes = trustedByWorkspace.get(key(workspace));
-        return hashes != null && hashes.contains(fingerprint);
+        if (hashes != null && hashes.contains(fingerprint)) {
+            return true;
+        }
+        String fallbackKey = workspace.toAbsolutePath().normalize().toString();
+        Set<String> fallbackHashes = trustedByWorkspace.get(fallbackKey);
+        return fallbackHashes != null && fallbackHashes.contains(fingerprint);
     }
 
     public synchronized void trust(Path workspace, String fingerprint) {
@@ -87,7 +92,9 @@ public final class HookTrustStore {
                     }
                 }
                 if (!hashes.isEmpty()) {
-                    trustedByWorkspace.put(ws, hashes);
+                    String canonicalKey = canonicalWorkspaceKey(ws);
+                    trustedByWorkspace.computeIfAbsent(canonicalKey, ignored -> ConcurrentHashMap.newKeySet())
+                        .addAll(hashes);
                 }
             }
         } catch (IOException | RuntimeException ignored) {
@@ -112,7 +119,23 @@ public final class HookTrustStore {
         }
     }
 
+    private static String canonicalWorkspaceKey(String rawWorkspace) {
+        try {
+            return key(Path.of(rawWorkspace));
+        } catch (RuntimeException ignored) {
+            return rawWorkspace;
+        }
+    }
+
     private static String key(Path workspace) {
-        return workspace.toAbsolutePath().normalize().toString();
+        Path normalized = workspace.toAbsolutePath().normalize();
+        if (Files.exists(normalized)) {
+            try {
+                return normalized.toRealPath().toString();
+            } catch (IOException ignored) {
+                return normalized.toString();
+            }
+        }
+        return normalized.toString();
     }
 }

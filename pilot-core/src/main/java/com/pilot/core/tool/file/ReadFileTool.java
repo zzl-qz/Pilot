@@ -12,7 +12,6 @@ import java.util.Locale;
 import java.util.Map;
 
 import com.pilot.core.message.ToolNames;
-import com.pilot.core.permission.SensitiveFileGuard;
 import com.pilot.core.tool.BoundTool;
 import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.runtime.ReadGuard;
@@ -55,13 +54,13 @@ public final class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.
     @Override
     public boolean confirm(Map<String, Object> args) {
         Object rawPath = args == null ? null : args.get("path");
-        return rawPath instanceof String path && SensitiveFileGuard.isSensitivePath(path);
+        return rawPath instanceof String path && FileWriteTool.isSensitiveTarget(paths, path);
     }
 
     @Override
     public String approvalDescription(Map<String, Object> args) {
         Object rawPath = args == null ? null : args.get("path");
-        if (rawPath instanceof String path && SensitiveFileGuard.isSensitivePath(path)) {
+        if (rawPath instanceof String path && FileWriteTool.isSensitiveTarget(paths, path)) {
             return "读取疑似敏感凭据或密钥文件：" + path.strip() + "（确认后文件内容将进入模型上下文）";
         }
         return "";

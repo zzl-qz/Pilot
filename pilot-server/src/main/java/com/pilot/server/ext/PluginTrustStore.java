@@ -1,0 +1,156 @@
+package com.pilot.server.ext;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import com.pilot.core.util.FileTrees;
+import com.pilot.core.util.HostOs;
+import com.pilot.core.util.Sha256;
+import com.pilot.kit.wire.Jsons;
+
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+
+/**
+ * 工作区外部插件 SHA-256 指纹信任存储：禁止在用户显式确认前零点击启动仓库内 {@code .pilot/plugins/} 外部进程。
+ */
+public final class PluginTrustStore {
+    private static final Logger LOG = LoggerFactory.getLogger(PluginTrustStore.class);
+    private static final ObjectMapper MAPPER = Jsons.mapper();
+    private static final TypeReference<TrustDocument> DOCUMENT_TYPE = new TypeReference<>() {};
+
+    private record TrustDocument(int version, Map<String, List<String>> workspaces) {
+    }
+
+    private final Path file;
+    private final Map<String, Set<String>> trustedByWorkspace = new ConcurrentHashMap<>();
+
+    public PluginTrustStore(Path file) {
+        this.file = file == null ? null : file.toAbsolutePath().normalize();
+        load();
+    }
+
+    /** 计算工作区插件清单的稳定 SHA-256 指纹，清单或路径任一改动都会使旧信任失效。 */
+    public static String fingerprint(Path manifestPath) throws IOException {
+        Path canonical = canonicalPath(manifestPath);
+        byte[] content = Files.readAllBytes(canonical);
+        String contentHex = Sha256.hex(content);
+        return "sha256:" + Sha256.hex(canonical + "\0" + contentHex);
+    }
+
+    public boolean isTrusted(Path workspace, String fingerprint) {
+        if (workspace == null || fingerprint == null || fingerprint.isBlank()) {
+            return false;
+        }
+        Set<String> hashes = trustedByWorkspace.get(workspaceKey(workspace));
+        return hashes != null && hashes.contains(fingerprint);
+    }
+
+    public synchronized void trust(Path workspace, String fingerprint) {
+        if (workspace == null || fingerprint == null || fingerprint.isBlank()) {
+            return;
+        }
+        trustedByWorkspace.computeIfAbsent(workspaceKey(workspace), ignored -> ConcurrentHashMap.newKeySet())
+            .add(fingerprint);
+        save();
+    }
+
+    public synchronized void revoke(Path workspace, String fingerprint) {
+        if (workspace == null || fingerprint == null || fingerprint.isBlank()) {
+            return;
+        }
+        Set<String> hashes = trustedByWorkspace.get(workspaceKey(workspace));
+        if (hashes != null && hashes.remove(fingerprint)) {
+            if (hashes.isEmpty()) {
+                trustedByWorkspace.remove(workspaceKey(workspace));
+            }
+            save();
+        }
+    }
+
+    public synchronized void revokeWorkspace(Path workspace) {
+        if (workspace == null) {
+            return;
+        }
+        if (trustedByWorkspace.remove(workspaceKey(workspace)) != null) {
+            save();
+        }
+    }
+
+    private void load() {
+        if (file == null || !Files.isRegularFile(file)) {
+            return;
+        }
+        try {
+            TrustDocument doc = MAPPER.readValue(Files.readString(file, StandardCharsets.UTF_8), DOCUMENT_TYPE);
+            if (doc == null || doc.workspaces() == null) {
+                return;
+            }
+            doc.workspaces().forEach((ws, entries) -> {
+                if (ws != null && !ws.isBlank() && entries != null) {
+                    Set<String> set = ConcurrentHashMap.newKeySet();
+                    entries.stream().filter(s -> s != null && !s.isBlank()).map(String::strip).forEach(set::add);
+                    if (!set.isEmpty()) {
+                        trustedByWorkspace.put(ws, set);
+                    }
+                }
+            });
+        } catch (IOException | RuntimeException e) {
+            // 损坏或不可读的信任记录按全部未信任处理（fail-closed）
+            LOG.warn("读取工作区插件信任记录失败（将按未信任处理）：{} — {}", file, e.getMessage());
+        }
+    }
+
+    private void save() {
+        if (file == null) {
+            return;
+        }
+        Map<String, List<String>> snapshot = new LinkedHashMap<>();
+        trustedByWorkspace.forEach((ws, hashes) -> {
+            if (!hashes.isEmpty()) {
+                snapshot.put(ws, hashes.stream().sorted().toList());
+            }
+        });
+        try {
+            FileTrees.writeAtomic(file, MAPPER.writeValueAsString(new TrustDocument(1, snapshot)));
+            applyOwnerOnlyPermissions(file);
+        } catch (IOException e) {
+            LOG.warn("写入工作区插件信任记录失败：{} — {}", file, e.getMessage());
+        }
+    }
+
+    private static void applyOwnerOnlyPermissions(Path target) {
+        try {
+            Files.setPosixFilePermissions(target, PosixFilePermissions.fromString("rw-------"));
+        } catch (UnsupportedOperationException | IOException e) {
+            LOG.debug("设置工作区插件信任文件仅属主可读写权限跳过（{}）：{}", target, e.getMessage());
+        }
+    }
+
+    private static String workspaceKey(Path workspace) {
+        String key = canonicalPath(workspace).toString();
+        return HostOs.isWindows() ? key.toLowerCase(Locale.ROOT) : key;
+    }
+
+    private static Path canonicalPath(Path path) {
+        Path normalized = path.toAbsolutePath().normalize();
+        try {
+            return normalized.toRealPath();
+        } catch (IOException e) {
+            LOG.debug("解析插件路径真实地址回退至规范路径（{}）：{}", path, e.getMessage());
+            return normalized;
+        }
+    }
+}

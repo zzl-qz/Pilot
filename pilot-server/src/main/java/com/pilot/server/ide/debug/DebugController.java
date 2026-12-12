@@ -1,10 +1,14 @@
 package com.pilot.server.ide.debug;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -20,11 +24,14 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
+import com.pilot.core.project.Project;
+import com.pilot.core.project.ProjectRepository;
 import com.pilot.core.session.SessionService;
 import com.pilot.core.session.model.Session;
 import com.pilot.core.workspace.WorkspaceViolationException;
 import com.pilot.kit.util.Checks;
 import com.pilot.server.api.ApiErrors;
+import com.pilot.server.config.AgentProperties;
 import com.pilot.server.ide.debug.DebugModels.AiDebugSnapshot;
 import com.pilot.server.ide.debug.DebugModels.AttachRequest;
 import com.pilot.server.ide.debug.DebugModels.BreakpointResult;
@@ -42,18 +49,33 @@ import com.pilot.server.ide.debug.DebugModels.StackFrameInfo;
 import com.pilot.server.ide.debug.DebugModels.VariableInfo;
 import com.pilot.server.session.lookup.SessionLookup;
 
-import lombok.RequiredArgsConstructor;
-
 /** IDE 调试控制器：提供 Java JDI、Node Inspector 与 Stdio DAP 调试的 REST 控制接口、SSE 事件流与 AI 断点现场快照。 */
 @RestController
 @RequestMapping("/api")
-@RequiredArgsConstructor
 public class DebugController {
     private static final String SESSION_BASE = "/sessions/{id}/ide/debug";
     private static final String DIRECT_BASE = "/ide/debug/sessions";
 
     private final SessionService sessions;
     private final DebugSessionManager manager;
+    private final ProjectRepository projects;
+    private final AgentProperties properties;
+
+    @Autowired
+    public DebugController(SessionService sessions, DebugSessionManager manager,
+        ObjectProvider<ProjectRepository> projects, ObjectProvider<AgentProperties> properties) {
+        this.sessions = sessions;
+        this.manager = manager;
+        this.projects = projects == null ? null : projects.getIfAvailable();
+        this.properties = properties == null ? null : properties.getIfAvailable();
+    }
+
+    public DebugController(SessionService sessions, DebugSessionManager manager) {
+        this.sessions = sessions;
+        this.manager = manager;
+        this.projects = null;
+        this.properties = null;
+    }
 
     @GetMapping(SESSION_BASE + "/sessions")
     public List<DebugSessionSummary> listSessions(@PathVariable String id) {
@@ -73,6 +95,7 @@ public class DebugController {
 
     @PostMapping(DIRECT_BASE + "/launch")
     public DebugSessionSummary launchDirectAtomic(@RequestBody LaunchDebugRequest request) {
+        requireRegisteredDirectWorkspace(request);
         return manager.launchAndAttach(request);
     }
 
@@ -231,5 +254,58 @@ public class DebugController {
         String workspace = Checks.isNotBlank(session.workspace(),
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "该会话没有绑定工作区"));
         return Path.of(workspace);
+    }
+
+    /** Direct 调试接口仅允许在已注册会话工作区、项目绑定目录或默认配置工作区内启动目标进程，防止任意目录 RCE。 */
+    private void requireRegisteredDirectWorkspace(LaunchDebugRequest request) {
+        if (request == null || request.workspace() == null || request.workspace().isBlank()) {
+            throw new IllegalArgumentException("缺少启动工作区 workspace");
+        }
+        Path target = canonicalOrNull(request.workspace());
+        if (target == null || !Files.isDirectory(target)) {
+            throw new IllegalArgumentException("工作区目录不存在: " + request.workspace());
+        }
+        if (isAllowedDirectRoot(target)) {
+            return;
+        }
+        throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Direct 调试工作区未在已注册会话或项目中授权: " + request.workspace());
+    }
+
+    private boolean isAllowedDirectRoot(Path target) {
+        if (properties != null && isInsideRoot(target, properties.workspace())) {
+            return true;
+        }
+        for (Session session : sessions.list()) {
+            if (isInsideRoot(target, session.workspace())) {
+                return true;
+            }
+        }
+        if (projects != null) {
+            for (Project project : projects.list()) {
+                for (String folder : project.folders()) {
+                    if (isInsideRoot(target, folder)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean isInsideRoot(Path target, String rawRoot) {
+        Path root = canonicalOrNull(rawRoot);
+        return root != null && Files.isDirectory(root) && target.startsWith(root);
+    }
+
+    private static Path canonicalOrNull(String rawPath) {
+        if (rawPath == null || rawPath.isBlank()) {
+            return null;
+        }
+        try {
+            Path normalized = Path.of(rawPath.strip()).toAbsolutePath().normalize();
+            return Files.exists(normalized) ? normalized.toRealPath() : normalized;
+        } catch (RuntimeException | IOException ignored) {
+            return null;
+        }
     }
 }

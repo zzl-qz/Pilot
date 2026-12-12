@@ -171,6 +171,51 @@ test('单轮脚本沙箱：隔离 Node 宿主权限、支持多步编排、日�
     }),
     (err) => err.code === 'PILOT_SCRIPT_ABORTED'
   );
+
+  // 阻断通过宿主对象/Promise/Error 的 constructor 链逃逸到宿主 Function/process
+  const boomPage = {
+    ...fakePage,
+    async fail() { throw new Error('boom'); }
+  };
+  const escapeOut = await runSandboxedBrowserScript({
+    script: `
+      const u = new URL('https://example.com/a?b=1');
+      let errEscapeBlocked = false;
+      try {
+        await page.fail();
+      } catch (e) {
+        try {
+          e.constructor.constructor('return process')();
+        } catch (_blocked) {
+          errEscapeBlocked = true;
+        }
+      }
+      let promiseEscapeBlocked = false;
+      try {
+        page.click('e1').constructor.constructor('return process')();
+      } catch (_blocked) {
+        promiseEscapeBlocked = true;
+      }
+      return {
+        taskCtor: typeof task.constructor,
+        pageClickCtor: typeof page.click.constructor,
+        urlCtor: typeof u.constructor,
+        urlHost: u.hostname,
+        errEscapeBlocked,
+        promiseEscapeBlocked
+      };
+    `,
+    task: { spaceId: 's1' },
+    page: boomPage
+  });
+  assert.deepEqual(escapeOut.result, {
+    taskCtor: 'undefined',
+    pageClickCtor: 'undefined',
+    urlCtor: 'undefined',
+    urlHost: 'example.com',
+    errEscapeBlocked: true,
+    promiseEscapeBlocked: true
+  });
 });
 
 test('Action Receipts 与 page.fetch saveAs 路径白名单校验', async () => {

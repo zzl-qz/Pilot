@@ -66,7 +66,7 @@ abstract class CreateFileOperation extends PromptedTool {
     @Override
     public boolean confirm(Map<String, Object> args) {
         Object path = args == null ? null : args.get("path");
-        return path instanceof String value && com.pilot.core.permission.SensitiveFileGuard.isSensitivePath(value);
+        return path instanceof String value && FileWriteTool.isSensitiveTarget(paths, value);
     }
 
     abstract String create(Path file, String rawPath, String content);
