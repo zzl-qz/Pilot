@@ -25,6 +25,7 @@ import com.pilot.core.message.ToolNames;
 import com.pilot.core.permission.SensitiveFileGuard;
 import com.pilot.core.prompt.PromptLibrary;
 import com.pilot.core.quality.VerificationCheck;
+import com.pilot.core.runtime.ClasspathSelfHeal;
 import com.pilot.core.tool.ProducesCheck;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolCallScope;
@@ -379,6 +380,11 @@ public final class RunCommandTool implements Tool, ProducesCheck {
 
         String text;
         boolean terminal;
+        boolean healsClasspath = BuildToolEnvironment.isBuildTool(prepared.command());
+        if (healsClasspath) {
+            // 先拍照再跑构建：失败编译会删掉模块的 class，快照是运行中服务的最后一道保险。
+            ClasspathSelfHeal.ensureSnapshot();
+        }
         if (commandTasks == null) {
             text = run(prepared.command(), prepared.displayTokens(), prepared.workdir(), prepared.timeoutMs(),
                 prepared.env(), prepared.unsandboxed(), prepared.discardStderr(), prepared.stdinText());
@@ -392,6 +398,12 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             terminal = managed.terminal();
             if (terminal && !prepared.background()) {
                 text = retryOnHostWhenSandboxCannotStart(prepared, text, tracking, true);
+            }
+        }
+        if (healsClasspath && terminal && !prepared.background()) {
+            int restored = ClasspathSelfHeal.restoreMissing();
+            if (restored > 0) {
+                text = text + "\n注意：本次构建删掉了 " + restored + " 个运行中的 class 文件，已从启动快照恢复，服务无需重启。";
             }
         }
         // 三平台都在结果尾部标明这次交给谁执行：直接启动、cmd、PowerShell 或 /bin/sh。

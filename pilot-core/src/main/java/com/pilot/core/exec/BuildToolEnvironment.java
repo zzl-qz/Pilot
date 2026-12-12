@@ -101,7 +101,7 @@ public final class BuildToolEnvironment {
         return false;
     }
 
-    static boolean isBuildTool(List<String> command) {
+    public static boolean isBuildTool(List<String> command) {
         return containsTool(command, BUILD_TOOLS);
     }
 
