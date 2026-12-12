@@ -12,6 +12,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 
 import com.pilot.kit.wire.CanonicalJson;
 
@@ -360,7 +361,8 @@ public final class GeminiGenerateContentAdapter implements WireAdapter {
         private final StringBuilder text = new StringBuilder();
         private final StringBuilder reasoning = new StringBuilder();
         private final List<WireRequest.WireToolCall> calls = new ArrayList<>();
-        private String finishReason = "stop";
+        private String finishReason = "";
+        private boolean seenFinishReason;
         private WireResponse.WireUsage usage = WireResponse.WireUsage.EMPTY;
 
         private StreamState(WireResponse.DeltaSink sink) {
@@ -384,12 +386,14 @@ public final class GeminiGenerateContentAdapter implements WireAdapter {
                 JsonNode cached = meta.path("cachedContentTokenCount");
                 boolean observed = cached.isIntegralNumber() && cached.asLong() >= 0;
                 usage = new WireResponse.WireUsage(meta.path("promptTokenCount").asLong(0),
-                    meta.path("candidatesTokenCount").asLong(0), observed ? cached.asLong() : 0L, true, observed);
+                    meta.path("candidatesTokenCount").asLong(0), observed ? cached.asLong() : 0L,
+                    meta.path("thoughtsTokenCount").asLong(0), true, observed);
             }
             for (JsonNode cand : root.path("candidates")) {
                 String finish = cand.path("finishReason").asString("");
                 if (!finish.isBlank()) {
                     finishReason = finish.toLowerCase(Locale.ROOT);
+                    seenFinishReason = true;
                 }
                 for (JsonNode part : cand.path("content").path("parts")) {
                     if (part.path("thought").asBoolean(false) && part.has("text")) {
@@ -406,7 +410,7 @@ public final class GeminiGenerateContentAdapter implements WireAdapter {
                             mapper.getTypeFactory().constructMapType(LinkedHashMap.class, String.class, Object.class));
                         String callId = fc.path("id").asString("");
                         if (callId.isBlank()) {
-                            callId = "gem_" + (calls.size() + 1);
+                            callId = "gem_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
                         }
                         String thoughtSignature = part.path("thoughtSignature").asString("");
                         calls.add(new WireRequest.WireToolCall(callId, fc.path("name").asString(""),
@@ -418,7 +422,7 @@ public final class GeminiGenerateContentAdapter implements WireAdapter {
 
         @Override
         public WireResponse finish() {
-            String reason = !calls.isEmpty() ? "tool_calls" : finishReason;
+            String reason = !calls.isEmpty() ? "tool_calls" : (seenFinishReason ? finishReason : "incomplete");
             return new WireResponse(text.toString(), calls, reasoning.toString(), reason, usage);
         }
     }

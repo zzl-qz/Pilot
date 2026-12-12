@@ -1,5 +1,6 @@
 package com.pilot.server;
 
+import java.io.PrintStream;
 import java.util.Arrays;
 
 import org.springframework.boot.SpringApplication;
@@ -25,7 +26,14 @@ public class PilotServerApplication {
             return;
         }
         if (AcpCli.matches(args)) {
-            int status = AcpCli.run(args, System.in, System.out, System.err);
+            PrintStream protocolOut = System.out;
+            System.setOut(System.err);
+            int status;
+            try {
+                status = AcpCli.run(args, System.in, protocolOut, System.err);
+            } finally {
+                System.setOut(protocolOut);
+            }
             if (status != 0) {
                 System.exit(status);
             }

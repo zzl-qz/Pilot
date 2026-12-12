@@ -13,6 +13,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
@@ -712,6 +714,58 @@ class CodingWorkflowEndToEndTest {
         directEditGate.recordOutcome(List.of("src/App.java"), List.of());
         assertTrue(directEditGate.evaluate(Set.of("src/App.java"), List.of(), List.of(), List.of()) != null,
             "一旦通过编辑工具直接修改源码，必须重新启用完整验证与自审门禁");
+    }
+
+    @Test
+    void fastTrackSimpleEditAndUnknownEcosystemSoftPassAndRunLedgerWorkTogether() throws Exception {
+        Path workspace = Files.createDirectories(tempDir.resolve("script-folder"));
+        Files.writeString(workspace.resolve("helper.sh"), "#!/bin/sh\necho old\n", StandardCharsets.UTF_8);
+
+        CountDownLatch approvalEntered = new CountDownLatch(1);
+        CountDownLatch releaseApproval = new CountDownLatch(1);
+        WorkflowGuard nonBlocking = WorkflowGuard.enforce(workspace, "ses-lock", "复杂任务测试不持锁", (s, md, p) -> {
+            approvalEntered.countDown();
+            try {
+                releaseApproval.await(3, TimeUnit.SECONDS);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+            return WorkflowGuard.PlanApprovalDecision.approve();
+        }, null);
+        nonBlocking.recordClassification(WorkflowGuard.RequestCategory.COMPLEX_CODING, "需计划", true, List.of());
+        CompletableFuture<WorkflowGuard.PlanSubmissionResult> approvalFuture =
+            CompletableFuture.supplyAsync(() -> nonBlocking.submitPlanForApproval(
+                new WorkflowGuard.PlanSubmission("摘要", "运行测试", List.of(new PlanItem("步骤 1", "pending", "", "运行单测")))));
+        assertTrue(approvalEntered.await(2, TimeUnit.SECONDS));
+        assertEquals(WorkflowGuard.Phase.AWAITING_PLAN_APPROVAL, nonBlocking.phase(),
+            "等待用户审批期间不能持有 synchronized 锁阻塞状态读取");
+        releaseApproval.countDown();
+        assertTrue(approvalFuture.get(3, TimeUnit.SECONDS).approved());
+
+        // SIMPLE_EDIT 快车道 + 未知无测试配置目录平滑放行 + RunLedger 记录
+        WorkflowGuard fastGuard = WorkflowGuard
+            .enforce(workspace, "ses-fast", "把 helper.sh 里的 old 改为 new",
+                (s, md, p) -> WorkflowGuard.PlanApprovalDecision.reject("不应触发计划审批"), null)
+            .withFastTrackSimpleEdit(() -> true);
+        ToolRegistry tools = baseTools(workspace, fastGuard, new AtomicReference<>(List.of()));
+        IndependentVerificationGate gate =
+            IndependentVerificationGate.create(workspace, "ses-fast", "修改脚本", 3, 2, null);
+        AtomicInteger turns = new AtomicInteger();
+        ModelClient model = (msgs, defs) -> switch (turns.incrementAndGet()) {
+            case 1 -> new ModelResponse("分类为简单修改", List.of(new ToolCall("c1", ToolNames.CLASSIFY_REQUEST,
+                Map.of("category", "SIMPLE_EDIT", "reason", "单文件文案修改", "needsCodeChanges", true))));
+            case 2 -> new ModelResponse("直接读取并编辑",
+                List.of(new ToolCall("r1", ToolNames.READ_FILE, Map.of("path", "helper.sh")), new ToolCall("e1",
+                    ToolNames.EDIT_FILE, Map.of("path", "helper.sh", "old_string", "old", "new_string", "new"))));
+            default -> new ModelResponse("已将 helper.sh 更新为 new。", List.of());
+        };
+        AgentLoop loop = newLoop(model, tools, workspace, fastGuard, gate, List::of);
+        AgentLoop.Result result = loop.run("把 helper.sh 里的 old 改为 new", List.of(), e -> {
+        });
+        assertNull(result.failureCode());
+        assertEquals(List.of("helper.sh"), result.changedFiles());
+        assertEquals(Set.of("helper.sh"), loop.ledger().collectChangedPaths());
+        assertTrue(loop.ledger().hasPassingVerificationAfterLastEdit(), "无测试生态目录在独立验证软放行后应在 RunLedger 记录通过事实");
     }
 
     private static ModelResponse codingScenarioTurn(int turn, List<Message> msgs) {

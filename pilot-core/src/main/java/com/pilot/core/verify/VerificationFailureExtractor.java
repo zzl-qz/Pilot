@@ -1,6 +1,7 @@
 package com.pilot.core.verify;
 
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -37,14 +38,22 @@ public final class VerificationFailureExtractor {
     }
 
     public static FailureDigest extract(Path workspace, String checkSummary, String rawOutput) {
+        return extract(workspace, checkSummary, rawOutput, null);
+    }
+
+    public static FailureDigest extract(Path workspace, String checkSummary, String rawOutput, Instant notBefore) {
         int exitCode = parseExitCode(checkSummary);
         if (exitCode == 0) {
             return new FailureDigest("", List.of(), "", "");
         }
-        return extractForExitCode(workspace, rawOutput, exitCode);
+        return extractForExitCode(workspace, rawOutput, exitCode, notBefore);
     }
 
     public static FailureDigest extractForExitCode(Path workspace, String rawOutput, int exitCode) {
+        return extractForExitCode(workspace, rawOutput, exitCode, null);
+    }
+
+    public static FailureDigest extractForExitCode(Path workspace, String rawOutput, int exitCode, Instant notBefore) {
         if (exitCode == 0) {
             return new FailureDigest("", List.of(), "", "");
         }
@@ -73,7 +82,7 @@ public final class VerificationFailureExtractor {
         collectSurefireConsoleFailures(text, collected);
 
         if (collected.isEmpty() && workspace != null && new MavenSurefireAdapter().canVerifyWorkspace(workspace)) {
-            VerifyReport maven = new MavenSurefireAdapter().parseOutput(workspace, text, exitCode);
+            VerifyReport maven = new MavenSurefireAdapter().parseOutput(workspace, text, exitCode, notBefore);
             collected.addAll(filterRealDetails(maven.failures()));
             adapter = maven.adapterName();
         }

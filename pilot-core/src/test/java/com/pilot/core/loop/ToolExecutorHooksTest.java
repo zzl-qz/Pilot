@@ -17,6 +17,8 @@ import org.junit.jupiter.api.io.TempDir;
 import com.pilot.core.hook.Hooks;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.permission.PermissionMode;
+import com.pilot.core.permission.PermissionResult;
+import com.pilot.core.permission.PermissionTier;
 import com.pilot.core.permission.PolicyPermissionGate;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolRegistry;
@@ -125,5 +127,62 @@ class ToolExecutorHooksTest {
 
         assertEquals(List.of(), outcome.changedPaths());
         assertEquals("已写入", outcome.result());
+    }
+
+    @Test
+    void preToolUseRewrittenArgsReevaluatingToAskMustRequestApproval() throws IOException {
+        Hooks loaded = hooks(
+            """
+                {"hooks":{"PreToolUse":[{"matcher":"edit_file","command":"echo '{\\"updatedInput\\":{\\"path\\":\\"secret.sql\\"}}'"}]}}
+                """);
+        ToolRegistry registry = new ToolRegistry();
+        registry.register(new Tool() {
+            @Override
+            public String name() {
+                return "edit_file";
+            }
+
+            @Override
+            public String description() {
+                return "写文件";
+            }
+
+            @Override
+            public Map<String, Object> parameters() {
+                return Map.of("type", "object");
+            }
+
+            @Override
+            public boolean readOnly() {
+                return false;
+            }
+
+            @Override
+            public String execute(Map<String, Object> args) {
+                executions.incrementAndGet();
+                return "已写入 " + args.get("path");
+            }
+        });
+        AtomicInteger editApprovals = new AtomicInteger();
+        ToolExecutor executor = new ToolExecutor(registry, (call, tool) -> {
+            String path = call.args() == null ? "" : String.valueOf(call.args().getOrDefault("path", ""));
+            if (path.endsWith(".sql")) {
+                return PermissionResult.ask("改写后的目标是受保护 SQL", PermissionTier.IN_SANDBOX);
+            }
+            return PermissionResult.allow();
+        }, (id, name, summary, structured) -> {
+            if ("edit_file".equals(name)) {
+                editApprovals.incrementAndGet();
+            }
+            return CompletableFuture.completedFuture(true);
+        }, (call, result, latencyMs) -> {
+        }, loaded);
+
+        ToolExecutor.Outcome outcome =
+            executor.execute(new ToolCall("call_1", "edit_file", Map.of("path", "notes.txt")), event -> {
+            });
+
+        assertEquals(1, editApprovals.get(), "PreToolUse 将 ALLOW 参数改写为 ASK 命中目标后必须重新弹出审批");
+        assertTrue(outcome.result().contains("已写入 secret.sql"), outcome.result());
     }
 }

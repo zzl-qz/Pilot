@@ -183,6 +183,19 @@ class ModelUsageParserTest {
     }
 
     @Test
+    void malformedExplicitMissCountsCannotProveACacheHit() {
+        for (String miss : List.of("null", "-1", "79.2", "9223372036854775808", "\"80\"")) {
+            ModelUsage usage = parse("{\"prompt_tokens\":100,\"completion_tokens\":10,"
+                + "\"prompt_cache_hit_tokens\":20,\"prompt_cache_miss_tokens\":" + miss + "}");
+            assertTrue(usage.exact());
+            assertEquals(100, usage.inputTokens());
+            assertFalse(usage.cacheReadObserved(), miss);
+        }
+        assertTrue(parse("{\"prompt_tokens\":100,\"completion_tokens\":10,\"prompt_cache_hit_tokens\":20}")
+            .cacheReadObserved());
+    }
+
+    @Test
     void contradictoryCacheBucketsAreNotEvidenceOfAHit() {
         for (String read : List.of("100.5", "123", "99", "9223372036854775808")) {
             ModelUsage usage = parse("{\"prompt_tokens\":100,\"completion_tokens\":10," + "\"prompt_cache_hit_tokens\":"

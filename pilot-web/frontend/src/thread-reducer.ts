@@ -29,6 +29,7 @@ import {
 } from './lib/assistant-blocks.js';
 import { eventTimestamp, parseAsk, parseTimestamp, toolArgsText, toolLabel } from './lib/tool-meta.js';
 import { shortAgentId } from './lib/agents.js';
+import { MANUAL_COMPACTION } from './lib/request-usage.js';
 import { preview, sameUserInput } from './thread-utils.js';
 import { splitAttachmentMarkers } from './lib/attachments/attachments.js';
 
@@ -533,15 +534,16 @@ export function applyEvent(draft: ReducerState, event: EventEnvelope, { live }: 
       const report = event.payload?.report;
       if (!report?.id) break;
       const current = !draft.runId || !event.runId || event.runId === draft.runId;
-      const compaction = String(event.runId || '').startsWith('compact_');
-      if (current || compaction) {
+      const manualCompaction = String(event.runId || '').startsWith('compact_');
+      if (current || manualCompaction) {
         const reports = draft.requestReports || [];
-        if (!reports.some(item => item.id === report.id)) draft.requestReports = [...reports, report].slice(-200);
-        if (['main', 'planning', 'execution'].includes(report.purpose ?? '')
+        const entry = manualCompaction ? { ...report, purpose: MANUAL_COMPACTION } : report;
+        if (!reports.some(item => item.id === report.id)) draft.requestReports = [...reports, entry].slice(-200);
+        if (['main', 'planning', 'execution'].includes(entry.purpose ?? '')
           && (!draft.latestContextReport || report.startedAt >= draft.latestContextReport.startedAt!))
           draft.latestContextReport = report;
       }
-      if (!compaction) {
+      if (!manualCompaction) {
         const turn = draft.thread.rows.findLast((row): row is TurnRow => row.type === 'turn' && row.runIds.includes(event.runId!)) || (current ? ensureTurn(draft, event.runId) : null);
         if (turn && !(turn.requests || []).some(item => item.id === report.id)) turn.requests = [...(turn.requests || []), report].slice(-200);
       }
@@ -550,10 +552,8 @@ export function applyEvent(draft: ReducerState, event: EventEnvelope, { live }: 
 
     case 'run.usage': {
       const payload = event.payload || {};
-      if (String(event.runId || '').startsWith('compact_')) {
-        draft.runUsage = { ...payload, runId: event.runId, reported: true };
-        break;
-      }
+      // 手动压缩已在 model.request 独立分组，不能覆盖本轮汇总。
+      if (String(event.runId || '').startsWith('compact_')) break;
       if (draft.runId && event.runId && event.runId !== draft.runId) {
         // 后台子任务可能在下一轮开始后才结算。将用量归还原回合，保留当前上下文水位。
         const prior = draft.thread.rows.findLast((row): row is TurnRow => row.type === 'turn' && row.runIds.includes(event.runId!));

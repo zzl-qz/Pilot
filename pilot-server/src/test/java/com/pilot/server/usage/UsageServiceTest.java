@@ -2,6 +2,7 @@ package com.pilot.server.usage;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
+import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -82,6 +83,25 @@ class UsageServiceTest {
         assertEquals(0, report.sessions().getLast().details().observedCacheRequests());
         assertEquals(6, report.details().requests());
         assertEquals(990, report.details().cacheReadTokens());
+    }
+
+    @Test
+    void dailyBudgetAndCacheReportUseTheSameLastSnapshot() {
+        Instant now = Instant.now();
+        var first = new RunUsageUpdated(1, 100, 20, 50, 100, 120_000, true,
+            new Summary(1, 1, 100, 50, 0, 1, Map.of("USD", new BigDecimal("0.05")), true));
+        var last = new RunUsageUpdated(2, 300, 30, 200, 200, 120_000, true,
+            new Summary(2, 2, 300, 200, 0, 2, Map.of("USD", new BigDecimal("0.12")), true));
+        UsageRepository repository =
+            new UsageRepository(List.of(new EventEnvelope(1, now, "run.usage", "s1", "a", first),
+                new EventEnvelope(2, now, "run.usage", "s1", "a", last), envelope("s2", "b", now, 1, 10, 1)));
+        var service = new UsageService(repository, sessions(repository));
+
+        assertEquals(0.12, service.todayUsdCost());
+        Summary total = service.report(7).details();
+        assertEquals(new BigDecimal("0.12"), total.costs().get("USD"));
+        assertEquals(200, total.cacheReadTokens());
+        assertEquals(300, total.observedCacheInputTokens());
     }
 
     @Test

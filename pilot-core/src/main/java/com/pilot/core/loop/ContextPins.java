@@ -628,7 +628,8 @@ final class ContextPins {
                 }
             });
         }
-        inheritModifiedFilesFromBody(text, state.modifiedFiles);
+        // 旧版文件清单只在正文中查找，元数据里的用户原文可能恰好提及同名标签。
+        inheritModifiedFilesFromBody(text.substring(0, text.lastIndexOf(MARKER)), state.modifiedFiles);
         if (metadata.path("dead_ends").isArray()) {
             metadata.path("dead_ends").forEach(item -> inheritDeadEnd(item.asString(""), state.deadEnds));
         }

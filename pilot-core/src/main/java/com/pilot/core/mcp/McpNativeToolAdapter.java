@@ -1,13 +1,18 @@
 package com.pilot.core.mcp;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 import com.pilot.core.tool.Availability;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolResult;
+import com.pilot.core.util.Sha256;
 import com.pilot.kit.wire.Jsons;
 
 import tools.jackson.databind.JsonNode;
@@ -28,19 +33,84 @@ public final class McpNativeToolAdapter implements Tool {
     private final String toolName;
 
     public McpNativeToolAdapter(McpManager manager, Path workspace, String server, McpToolInfo info) {
+        this(manager, workspace, server, info,
+            nativeName(server, Objects.requireNonNull(info, "info must not be null").name()));
+    }
+
+    private McpNativeToolAdapter(McpManager manager, Path workspace, String server, McpToolInfo info, String toolName) {
         this.manager = Objects.requireNonNull(manager, "manager must not be null");
         this.workspace = Objects.requireNonNull(workspace, "workspace must not be null").toAbsolutePath().normalize();
         this.server = Objects.requireNonNull(server, "server must not be null");
         this.info = Objects.requireNonNull(info, "info must not be null");
         this.delegate = new McpCallTool(manager, this.workspace);
-        this.toolName = nativeName(server, info.name());
+        this.toolName = Objects.requireNonNull(toolName, "toolName must not be null");
     }
 
     public static String nativeName(String server, String tool) {
         String safeServer = server.replaceAll("[^A-Za-z0-9_-]", "_");
         String safeTool = tool.replaceAll("[^A-Za-z0-9_-]", "_");
         String combined = "mcp__" + safeServer + "__" + safeTool;
-        return combined.length() <= 64 ? combined : combined.substring(0, 64);
+        if (combined.length() <= 64) {
+            return combined;
+        }
+        String suffix = "_" + shortHash(server, tool);
+        return combined.substring(0, 64 - suffix.length()) + suffix;
+    }
+
+    /** 对重名（如非法字符归一化冲突或双下划线边界冲突）的原生适配器按确定性短哈希后缀消歧。 */
+    public static List<McpNativeToolAdapter> disambiguate(List<McpNativeToolAdapter> adapters) {
+        if (adapters == null || adapters.size() <= 1) {
+            return adapters == null ? List.of() : List.copyOf(adapters);
+        }
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        for (McpNativeToolAdapter adapter : adapters) {
+            counts.merge(adapter.name(), 1, Integer::sum);
+        }
+        Set<String> used = new HashSet<>();
+        for (McpNativeToolAdapter adapter : adapters) {
+            if (counts.getOrDefault(adapter.name(), 0) == 1) {
+                used.add(adapter.name());
+            }
+        }
+        List<McpNativeToolAdapter> resolved = new ArrayList<>(adapters.size());
+        for (McpNativeToolAdapter adapter : adapters) {
+            if (counts.getOrDefault(adapter.name(), 0) == 1) {
+                resolved.add(adapter);
+                continue;
+            }
+            String unique = uniqueSuffixedName(adapter.server, adapter.info.name(), adapter.name(), used);
+            used.add(unique);
+            resolved.add(
+                new McpNativeToolAdapter(adapter.manager, adapter.workspace, adapter.server, adapter.info, unique));
+        }
+        return List.copyOf(resolved);
+    }
+
+    private static String uniqueSuffixedName(String server, String tool, String baseName, Set<String> used) {
+        String digest = Sha256.hex(server + "\u0000" + tool);
+        for (int len = 8; len <= digest.length(); len += 4) {
+            String candidate = appendHashSuffix(baseName, digest.substring(0, len));
+            if (!used.contains(candidate)) {
+                return candidate;
+            }
+        }
+        for (int i = 2;; i++) {
+            String candidate = appendHashSuffix(baseName, digest.substring(0, 8) + "_" + i);
+            if (!used.contains(candidate)) {
+                return candidate;
+            }
+        }
+    }
+
+    private static String appendHashSuffix(String baseName, String suffixToken) {
+        String suffix = "_" + suffixToken;
+        int maxBase = Math.max(0, 64 - suffix.length());
+        String prefix = baseName.length() > maxBase ? baseName.substring(0, maxBase) : baseName;
+        return prefix + suffix;
+    }
+
+    private static String shortHash(String server, String tool) {
+        return Sha256.hex(server + "\u0000" + tool).substring(0, 8);
     }
 
     @Override
@@ -102,7 +172,7 @@ public final class McpNativeToolAdapter implements Tool {
 
     @Override
     public Availability availability() {
-        return manager.running(workspace, server) ? Availability.ready()
+        return manager.availableForInvocation(workspace, server) ? Availability.ready()
             : Availability.unavailable("MCP 服务器 " + server + " 未运行");
     }
 

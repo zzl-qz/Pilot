@@ -17,14 +17,24 @@ public final class TypeScriptSymbolExtractor implements LanguageSymbolExtractor 
     private static final Set<String> EXTENSIONS = Set.of("ts", "tsx", "js", "jsx", "mjs", "cjs");
     private static final Pattern TYPE_PATTERN = Pattern.compile("^\\s*(?:export\\s+)?(?:default\\s+)?(?:declare\\s+)?"
         + "(class|interface|type|enum)\\s+([A-Za-z_$][A-Za-z0-9_$]*)");
-    private static final Pattern FUNCTION_PATTERN = Pattern
-        .compile("^\\s*(?:export\\s+)?(?:default\\s+)?(?:async\\s+)?function\\s+([A-Za-z_$][A-Za-z0-9_$]*)\\s*\\(");
+    private static final Pattern FUNCTION_PATTERN = Pattern.compile(
+        "^\\s*(?:export\\s+)?(?:default\\s+)?(?:async\\s+)?function\\s+([A-Za-z_$][A-Za-z0-9_$]*)(?:\\s*<[^>]*+>)?\\s*\\(");
     private static final Pattern ARROW_CONST_PATTERN = Pattern.compile(
-        "^\\s*(?:export\\s+)?const\\s+([A-Za-z_$][A-Za-z0-9_$]*)\\s*=\\s*(?:async\\s+)?\\([^)]*\\)\\s*(?::[^=]+)?=>");
+        "^\\s*(?:export\\s+)?const\\s+([A-Za-z_$][A-Za-z0-9_$]*)\\s*(?::(?:[^=]|=>)+)?=\\s*(?:async\\s+)?(?:<[^>]*+>\\s*)?\\([^)]*\\)\\s*(?::(?:[^=]|=>)+)?=>");
+    private static final Pattern CLASS_METHOD_PATTERN =
+        Pattern.compile("^\\s+(?:(?:public|private|protected|static|async|override|readonly)\\s++)*"
+            + "(?:(?:get|set)\\s+)?([A-Za-z_$][A-Za-z0-9_$]*)(?:\\s*<[^>]*+>)?\\s*\\([^)]*+\\)\\s*(?::[^{;]+)?\\{");
+    private static final Set<String> CONTROL_KEYWORDS =
+        Set.of("if", "for", "while", "switch", "catch", "try", "else", "return", "throw", "new", "function");
     private static final Pattern TEST_CALL_PATTERN =
         Pattern.compile("^\\s*(?:test|it)\\s*\\(\\s*['\"`]([^'\"`]+)['\"`]");
 
     private static final Pattern MASKED_TEST_PREFIX = Pattern.compile("^\\s*(?:test|it)\\s*\\(");
+
+    private static final class ScanState {
+        String currentContainer = "";
+        int currentContainerEndLine;
+    }
 
     @Override
     public boolean canExtractFile(Path filePath) {
@@ -35,8 +45,12 @@ public final class TypeScriptSymbolExtractor implements LanguageSymbolExtractor 
     public List<SymbolEntry> extractSymbols(String relativePath, List<String> lines) {
         List<String> masked = BraceBlockSupport.stripCommentsAndStrings(lines);
         List<SymbolEntry> symbols = new ArrayList<>();
+        ScanState state = new ScanState();
         for (int i = 0; i < lines.size(); i++) {
-            SymbolEntry matched = matchLineSymbol(relativePath, lines, masked, i);
+            if (i + 1 > state.currentContainerEndLine) {
+                state.currentContainer = "";
+            }
+            SymbolEntry matched = matchLineSymbol(relativePath, lines, masked, i, state);
             if (matched != null) {
                 symbols.add(matched);
             }
@@ -45,7 +59,7 @@ public final class TypeScriptSymbolExtractor implements LanguageSymbolExtractor 
     }
 
     private static SymbolEntry matchLineSymbol(String relativePath, List<String> lines, List<String> masked,
-        int lineIndex) {
+        int lineIndex, ScanState state) {
         String rawLine = lines.get(lineIndex);
         String maskedLine = masked.get(lineIndex);
         if (MASKED_TEST_PREFIX.matcher(maskedLine).find()) {
@@ -59,14 +73,19 @@ public final class TypeScriptSymbolExtractor implements LanguageSymbolExtractor 
         Matcher typeMatcher = TYPE_PATTERN.matcher(maskedLine);
         if (typeMatcher.find()) {
             int endLine = BraceBlockSupport.findMatchingBraceEndLine(masked, lineIndex);
-            return new SymbolEntry(typeMatcher.group(2), mapTypeKind(typeMatcher.group(1)), relativePath, lineIndex + 1,
-                endLine, rawLine.strip(), "");
+            SymbolKind kind = mapTypeKind(typeMatcher.group(1));
+            if (kind == SymbolKind.CLASS || kind == SymbolKind.INTERFACE) {
+                state.currentContainer = typeMatcher.group(2);
+                state.currentContainerEndLine = endLine;
+            }
+            return new SymbolEntry(typeMatcher.group(2), kind, relativePath, lineIndex + 1, endLine, rawLine.strip(),
+                "");
         }
-        return matchFunctionSymbol(relativePath, rawLine, masked, lineIndex);
+        return matchFunctionSymbol(relativePath, rawLine, masked, lineIndex, state);
     }
 
     private static SymbolEntry matchFunctionSymbol(String relativePath, String rawLine, List<String> masked,
-        int lineIndex) {
+        int lineIndex, ScanState state) {
         String maskedLine = masked.get(lineIndex);
         Matcher functionMatcher = FUNCTION_PATTERN.matcher(maskedLine);
         if (functionMatcher.find()) {
@@ -79,6 +98,13 @@ public final class TypeScriptSymbolExtractor implements LanguageSymbolExtractor 
             int endLine = BraceBlockSupport.findMatchingBraceEndLine(masked, lineIndex);
             return new SymbolEntry(arrowMatcher.group(1), SymbolKind.FUNCTION, relativePath, lineIndex + 1, endLine,
                 rawLine.strip(), "");
+        }
+        Matcher methodMatcher = CLASS_METHOD_PATTERN.matcher(maskedLine);
+        if (!state.currentContainer.isEmpty() && methodMatcher.find()
+            && !CONTROL_KEYWORDS.contains(methodMatcher.group(1))) {
+            int endLine = BraceBlockSupport.findMatchingBraceEndLine(masked, lineIndex);
+            return new SymbolEntry(methodMatcher.group(1), SymbolKind.METHOD, relativePath, lineIndex + 1, endLine,
+                rawLine.strip(), state.currentContainer);
         }
         return null;
     }

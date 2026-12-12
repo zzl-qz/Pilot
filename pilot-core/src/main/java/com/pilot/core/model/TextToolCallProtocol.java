@@ -5,6 +5,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -164,7 +165,8 @@ public final class TextToolCallProtocol {
         if (argsNode == null) {
             argsNode = root.get("parameters");
         }
-        return new ToolCall("text_call_" + nextSeq, name, ModelHttp.parseToolArgs(JSON, argsNode));
+        return new ToolCall("text_call_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12), name,
+            ModelHttp.parseToolArgs(JSON, argsNode));
     }
 
     private static String firstText(JsonNode node, String... keys) {

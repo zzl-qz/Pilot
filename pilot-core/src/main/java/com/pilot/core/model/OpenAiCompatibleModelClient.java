@@ -176,6 +176,10 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         boolean preserve = adapter.preservesThinking(definitions != null && !definitions.isEmpty());
         messages = RequestBudget.enforce(messages, definitions, capacity, source,
             preserve || replay == ReasoningReplay.STORED);
+        messages = ConversationProtocolSanitizer.sanitize(messages,
+            ModelProfile.PROVIDER_OPENAI.equals(profile.provider())
+                ? ConversationProtocolSanitizer.ProviderKind.OPENAI_CHAT
+                : ConversationProtocolSanitizer.ProviderKind.GENERIC);
         List<Map<String, Object>> items = messageItems(messages, preserve ? ReasoningReplay.STORED : replay);
         List<Map<String, Object>> tools = definitions == null ? new ArrayList<>()
             : new ArrayList<>(definitions.stream().map(this::toolPayload).map(LinkedHashMap::new).toList());
@@ -882,16 +886,10 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         }
 
         private static String mergeIdentifier(String current, String piece) {
-            if (piece == null || piece.isEmpty()) {
+            if (piece == null || piece.isEmpty() || current.equals(piece)) {
                 return current;
             }
-            if (current.isEmpty()) {
-                return piece;
-            }
-            if (current.equals(piece) || current.startsWith(piece)) {
-                return current;
-            }
-            if (piece.startsWith(current)) {
+            if (current.isEmpty() || piece.startsWith(current)) {
                 return piece;
             }
             return current + piece;

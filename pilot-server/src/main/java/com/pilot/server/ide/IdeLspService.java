@@ -69,19 +69,23 @@ public class IdeLspService implements AutoCloseable {
     private final ConcurrentMap<String, Long> cooldownUntil = new ConcurrentHashMap<>();
 
     @Autowired
-    public IdeLspService(IdeIntelligenceService intelligence) {
+    public IdeLspService(LspPool sharedPool) {
+        this(sharedPool, false);
+    }
+
+    IdeLspService(IdeIntelligenceService intelligence) {
         LspPool shared = intelligence == null ? null : intelligence.lspPool();
         this.pool = shared != null ? shared : new LspPool();
         this.ownsPool = shared == null;
     }
 
     IdeLspService() {
-        this(new LspPool());
+        this(new LspPool(), true);
     }
 
-    IdeLspService(LspPool pool) {
+    IdeLspService(LspPool pool, boolean ownsPool) {
         this.pool = Objects.requireNonNull(pool, "pool must not be null");
-        this.ownsPool = true;
+        this.ownsPool = ownsPool;
     }
 
     /** 查询工作区各语言的 LSP 可用状态（running / available / not installed）及安装指引。 */

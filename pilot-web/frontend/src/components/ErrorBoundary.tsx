@@ -1,11 +1,18 @@
 import React from 'react';
 import { errorInfo, humanizeError } from '../lib/errors.js';
 import { writeClipboard } from '../lib/clipboard.js';
+export type ErrorBoundaryFallbackContext = {
+  error: unknown;
+  reset: () => void;
+  title: string;
+};
+
 type BoundaryProps = {
   name?: string;
   children?: React.ReactNode;
   onReset?: () => void;
   fallback?: React.ReactNode;
+  fallbackRender?: (context: ErrorBoundaryFallbackContext) => React.ReactNode;
   retryLabel?: string;
 };
 type BoundaryState = { error: unknown; copyState: 'idle' | 'ok' | 'fail' };
@@ -51,6 +58,9 @@ export class ErrorBoundary extends React.Component<BoundaryProps, BoundaryState>
     }
     if (this.props.fallback) return this.props.fallback;
     const title = this.props.name || '当前面板';
+    if (this.props.fallbackRender) {
+      return this.props.fallbackRender({ error, reset: this.reset, title });
+    }
     const raw = String(errorInfo(error).message || error || '');
     const view = humanizeError(error, { fallback: `「${title}」暂时遇到显示异常，不会影响已保存的对话与文件。` });
     const technical = view.detail || (raw && raw !== view.message ? raw : '');

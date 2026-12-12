@@ -48,9 +48,35 @@ export function totalCost(details: Partial<RequestGroup> | null | undefined) {
     ? costs.map(([currency, amount]) => formatCost(amount, currency)).join(' · ') : '—';
 }
 
+export const MANUAL_COMPACTION = 'manual-compaction';
+
+/** 优先读取本轮用量，缺失时汇总本轮已计价请求，手动压缩单独列在明细中。 */
+export function formatCompactSessionCost(
+  runUsage: { details?: Partial<RequestGroup> | null } | null | undefined,
+  requestReports: readonly (RequestReport | null | undefined)[] = [],
+): string | null {
+  const fromDetails = totalCost(runUsage?.details);
+  if (fromDetails !== '—') return fromDetails;
+  if (!requestReports.length) return null;
+  const groups = groupRequests(requestReports);
+  let pricedRequests = 0;
+  const costs: Record<string, number> = {};
+  for (const group of groups) {
+    if (group.purpose === MANUAL_COMPACTION) continue;
+    pricedRequests += group.pricedRequests;
+    for (const [currency, amount] of Object.entries(group.costs)) {
+      costs[currency] = (costs[currency] || 0) + amount;
+    }
+  }
+  if (pricedRequests <= 0) return null;
+  const summary = totalCost({ pricedRequests, costs });
+  return summary === '—' ? null : summary;
+}
+
 export const REQUEST_PURPOSES: Record<string, string> = {
   main: '主任务', planning: '规划', execution: '执行', subagent: '子代理', browser: '浏览器',
-  compaction: '上下文压缩', 'code-review': '代码复核', 'adversarial-review': '对抗复核', review: '核验', finalization: '收尾'
+  compaction: '上下文压缩', [MANUAL_COMPACTION]: '手动压缩',
+  'code-review': '代码复核', 'adversarial-review': '对抗复核', review: '核验', finalization: '收尾'
 };
 
 /** 按请求用途归类，不能用子代理请求次数推算智能体个数。未知价格不记为零，不混加币种。 */

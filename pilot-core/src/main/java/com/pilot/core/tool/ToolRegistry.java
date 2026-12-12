@@ -28,27 +28,26 @@ import com.pilot.kit.util.Checks;
  * {@link #definitions()} 与 {@link #names()} 只包含当前可用的工具，
  * 即「向模型声明的能力」以运行时实际握手结果为准，而不是以注册为准。
  */
-public final class ToolRegistry {
+public final class ToolRegistry implements AutoCloseable {
+    private static final org.slf4j.Logger LOGGER = org.slf4j.LoggerFactory.getLogger(ToolRegistry.class);
     /**
-     * 低频与按需工具不进首轮请求的 schema，收敛主会话首轮核心工具面到 ~11-14 个高信噪比原语。
-     * 模型需要时可调用 enable_tools，或直接点名调用，执行层通过 {@link #enableIfDeferred} 当场激活并照常执行。
-     * 名字放在这里作为静态单一真源，复制到新注册表后仍然生效。
+     * 低频与按需工具不进首轮请求的 schema，保持日常高频原语在首轮稳定可调用、低频工具按需激活，
+     * 既避免日常文件/Git/命令状态激活中途打破 KV 前缀缓存，又防止冷门工具撑大首轮上下文。
      */
     private static final Set<String> DEFERRED = Set.of(ToolNames.OFFICE, ToolNames.BROWSER, ToolNames.PREPARE_RUNTIME,
         "local_resources", "publish_artifact", "mcp_tools", "mcp_call", "remember", "read_memory", "lsp",
-        ToolNames.COMMAND_STATUS, "command_tasks", ToolNames.COMMAND_LOGS, ToolNames.COMMAND_INPUT,
-        ToolNames.STOP_COMMAND, "propose_skill", "install_skill", ToolNames.SEND_AGENT_MESSAGE, ToolNames.WAIT_AGENTS,
-        ToolNames.CLOSE_AGENT, ToolNames.MERGE_AGENT_WORKTREE, ToolNames.COORDINATE_SESSION, ToolNames.SWARM_BOARD,
-        ToolNames.RUN_PIPELINE, ToolNames.MAP_REDUCE, ToolNames.SEARCH_HISTORY, ToolNames.SEARCH_MEMORY,
-        "read_task_history", "workspace_overview", "process_list", ToolNames.READ_TOOL_OUTPUT, "read_attachment");
+        "command_tasks", ToolNames.COMMAND_INPUT, "propose_skill", "install_skill", ToolNames.SEND_AGENT_MESSAGE,
+        ToolNames.WAIT_AGENTS, ToolNames.CLOSE_AGENT, ToolNames.MERGE_AGENT_WORKTREE, ToolNames.COORDINATE_SESSION,
+        ToolNames.SWARM_BOARD, ToolNames.RUN_PIPELINE, ToolNames.MAP_REDUCE, ToolNames.SEARCH_HISTORY,
+        ToolNames.SEARCH_MEMORY, "read_task_history", "workspace_overview", "process_list", "read_attachment");
 
     /**
      * 主会话首轮延迟、但受 {@code AgentScope} 显式白名单约束的子代理与 review 模式仍可直接使用的低频工作区/搜索工具。
      * 由主会话装配层通过 {@link #registerDeferred(Tool)} 登记，避免影响无 {@code enable_tools} 的窄白名单子代理。
      */
-    public static final Set<String> SESSION_DEFERRED = Set.of("git_status", "git_diff", "git_log", ToolNames.GIT_BRANCH,
-        ToolNames.GIT_COMMIT, ToolNames.GIT_STASH, ToolNames.READ_SYMBOL, ToolNames.IMPACT_RADIUS,
-        ToolNames.ANCHORED_EDIT, ToolNames.DELETE_FILE, ToolNames.MOVE_FILE, ToolNames.WEB_SEARCH, ToolNames.WEB_FETCH);
+    public static final Set<String> SESSION_DEFERRED =
+        Set.of(ToolNames.GIT_BRANCH, ToolNames.GIT_COMMIT, ToolNames.GIT_STASH, ToolNames.READ_SYMBOL,
+            ToolNames.IMPACT_RADIUS, ToolNames.ANCHORED_EDIT, ToolNames.WEB_SEARCH, ToolNames.WEB_FETCH);
     private final Set<String> deferredNames = ConcurrentHashMap.newKeySet();
     private final ConcurrentMap<String, Tool> tools = new ConcurrentHashMap<>();
     private volatile Supplier<List<String>> declarationDenials = List::of;
@@ -57,6 +56,7 @@ public final class ToolRegistry {
      * 顺序就是请求里的追加顺序：中途打开一个工具只在末尾新增一项，前面已有的定义一个字节都不动。
      */
     private final CopyOnWriteArrayList<String> enabled = new CopyOnWriteArrayList<>();
+    private final CopyOnWriteArrayList<AutoCloseable> closeHooks = new CopyOnWriteArrayList<>();
 
     public record EnableResult(List<String> opened, Map<String, String> unavailable, List<String> alreadyCore,
         List<String> unknown) {
@@ -286,6 +286,32 @@ public final class ToolRegistry {
 
     public Map<String, Tool> asMap() {
         return Map.copyOf(tools);
+    }
+
+    /** 登记注册表关闭时需一并释放的关联资源（如临时 LSP 管理器）。 */
+    public void onClose(AutoCloseable hook) {
+        if (hook != null) {
+            closeHooks.add(hook);
+        }
+    }
+
+    /** 迁移子视图派生的关闭钩子。 */
+    public void copyCloseHooksFrom(ToolRegistry source) {
+        if (source != null && source != this) {
+            closeHooks.addAll(source.closeHooks);
+        }
+    }
+
+    @Override
+    public void close() {
+        for (AutoCloseable hook : closeHooks) {
+            try {
+                hook.close();
+            } catch (Exception error) {
+                LOGGER.warn("释放工具关闭钩子失败", error);
+            }
+        }
+        closeHooks.clear();
     }
 
     /** 能力探测抛异常按不可用处理：宁可少声明，也不能让注册表读取失败拖垮请求。 */

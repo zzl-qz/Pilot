@@ -66,6 +66,9 @@ export function inspectWire(bytes) {
     const completion = usage?.completion_tokens;
     const reasoning = usage?.completion_tokens_details?.reasoning_tokens ?? usage?.reasoning_tokens;
     const hits = usage?.prompt_cache_hit_tokens ?? usage?.prompt_tokens_details?.cached_tokens;
+    const misses = usage?.prompt_cache_miss_tokens;
+    const validCache = quantity(tokens) && quantity(hits) && hits <= tokens
+      && (misses === undefined || misses === tokens - hits);
     const calls = new Map();
     let text = false, hasMessage = false, malformed = 0;
     for (const part of parts) {
@@ -96,7 +99,7 @@ export function inspectWire(bytes) {
       tokens: quantity(tokens) ? tokens : null,
       completion: quantity(completion) ? completion : null,
       reasoning: quantity(reasoning) && (!quantity(completion) || reasoning <= completion) ? reasoning : null,
-      hits: quantity(tokens) && quantity(hits) && hits <= tokens ? hits : null,
+      hits: validCache ? hits : null,
       cost: finite(usage?.cost) ? usage.cost : null,
       currency: /^[A-Z]{3}$/.test(usage?.currency) ? usage.currency : null };
   } catch {

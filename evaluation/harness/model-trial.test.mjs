@@ -124,6 +124,35 @@ test('缓存未知与实测零值不同。按总输入加权，未知费用不�
   assert.equal(partial.providerCost, null);
 });
 
+test('网关仅在显式未命中量与命中量合计等于输入时计入缓存观测，保留其他用量', () => {
+  const usage = { prompt_tokens: 100, prompt_cache_hit_tokens: 20, completion_tokens: 7 };
+  const valid = streamed([{ content: '答' }], { ...usage, prompt_cache_miss_tokens: 80 });
+  for (const miss of [50, 81, -1, 79.5, '80', null]) {
+    const invalid = streamed([{ content: '答' }], { ...usage, prompt_cache_miss_tokens: miss });
+    const report = summarizeTrial([valid, invalid]);
+    assert.equal(report.cacheObservedRequests, 1, JSON.stringify(miss));
+    assert.equal(report.observedInputTokens, 100);
+    assert.equal(report.observedCachedInputTokens, 20);
+    assert.equal(report.observedCacheHitRatio, 0.2);
+    assert.equal(report.cacheHitRatio, null);
+    assert.equal(report.promptTokens, 200);
+    assert.equal(report.completionTokens, 14);
+    assert.equal(report.unobservedResponses, 0);
+  }
+});
+
+test('普通 JSON 的嵌套命中量同样核对未命中，缺省未命中字段仍兼容', () => {
+  const reply = (hits, misses) => inspectWire(Buffer.from(JSON.stringify({
+    choices: [{ message: { content: '答' } }],
+    usage: { prompt_tokens: 100, prompt_tokens_details: { cached_tokens: hits }, prompt_cache_miss_tokens: misses }
+  })));
+  assert.equal(reply(20, 50).hits, null);
+  assert.equal(reply(20).hits, 20);
+  assert.equal(reply(0, 100).hits, 0);
+  assert.equal(reply(100, 0).hits, 100);
+  assert.equal(reply(undefined, 80).hits, null);
+});
+
 test('重复指令按完整参数比较，工具分片、空回复、传输中断分开计数', () => {
   const call = arg => ({ tool_calls: [{ index: 0, function: { arguments: arg } }] });
   const name = { tool_calls: [{ index: 0, function: { name: 'read_file' } }] };

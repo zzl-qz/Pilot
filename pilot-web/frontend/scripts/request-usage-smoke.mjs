@@ -117,9 +117,12 @@ async function run(page,name){
   await page.keyboard.press('Escape');
   // 手动压缩不污染上一任务的用量卡片；压缩后清除失效的请求组成。
   const oldStats=await page.evaluate(()=>store.getState().thread.rows.find(row=>row.type==='turn').stats);
+  const beforeCompact=await page.evaluate(()=>store.getState().runUsage);
   await send('model.request',{report:{...report,id:'compact',purpose:'compaction'}},'compact_x');
   await send('run.usage',{modelRequests:1,inputTokens:100,outputTokens:10,contextTokens:100,contextLimit:1,exact:true,details:totals},'compact_x');
   assert.deepEqual(await page.evaluate(()=>store.getState().thread.rows.find(row=>row.type==='turn').stats),oldStats);
+  assert.deepEqual(await page.evaluate(()=>store.getState().runUsage),beforeCompact);
+  assert.equal(await page.evaluate(()=>store.getState().requestReports.at(-1)?.purpose),'manual-compaction');
   await send('context.compacted',{coveredMessages:4,charactersBefore:2000,charactersAfter:500,summary:'summary'},'compact_x');
   assert.equal(await page.evaluate(()=>store.getState().latestContextReport),null);
   // 同样的持久化事件按历史模式回放，零命中可显示，旧事件仍然未知。

@@ -3,6 +3,7 @@ package com.pilot.server.multi;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -14,8 +15,10 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -32,6 +35,7 @@ import com.pilot.core.model.ModelClient;
 import com.pilot.core.model.ModelResponse;
 import com.pilot.core.model.ToolDefinition;
 import com.pilot.core.multi.profile.AgentProfileCatalog;
+import com.pilot.core.multi.swarm.SwarmBoardService;
 import com.pilot.core.permission.PermissionMode;
 import com.pilot.core.permission.PermissionRuleStore;
 import com.pilot.core.permission.PolicyPermissionGate;
@@ -40,9 +44,13 @@ import com.pilot.core.session.repository.memory.InMemoryConversationRepository;
 import com.pilot.core.tool.SnapshotSink;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.ToolResult;
+import com.pilot.core.workspace.AgentScope;
+import com.pilot.core.workspace.PathValidator.WriteGuard;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.config.WebSearchProperties;
 import com.pilot.server.git.GitWorktrees;
+import com.pilot.server.permission.EffectivePermissionResolver;
+import com.pilot.server.permission.PermissionSettings;
 import com.pilot.server.store.SqliteStore;
 import com.pilot.server.tool.WorkspaceToolFactory;
 
@@ -247,5 +255,201 @@ class SubagentDualModeAndDepthTest {
         ToolResult blocked = subagents.spawn(depth3Ctx,
             new SubagentService.SpawnRequest("第 4 层任务", "", "depth-4", "read", "none", false, "none", "", ""));
         assertTrue(blocked.text().startsWith("ERROR:") && blocked.text().contains("最大派生深度上限（3 层）"), blocked.text());
+    }
+
+    @Test
+    void nestedCommandSandboxTracksRootSessionOverridesDuringTheRun() throws Exception {
+        Path workspace = Files.createDirectories(tempDir.resolve("ws-sandbox"));
+        SessionService sessions = new SessionService(Clock.systemUTC());
+        String root = sessions.createSession("主会话", workspace.toString()).id();
+        String middle = sessions.createSession("中间子代理", workspace.toString()).id();
+        var permissions = new EffectivePermissionResolver(mock(PermissionSettings.class), null, sessions, null);
+        permissions.setSessionOverride(root, null, true);
+        AtomicReference<BooleanSupplier> sandbox = new AtomicReference<>();
+        AgentProperties properties =
+            new AgentProperties(workspace.toString(), PermissionMode.AUTO, 30, 3, 5, 300, 2, 60_000, false);
+        try (var sqlite = new SqliteStore(tempDir.resolve("sandbox.db"));
+            var factory = new WorkspaceToolFactory(properties, new WebSearchProperties(false, "", "", ""),
+                SnapshotSink.none(), mapper) {
+                @Override
+                public ToolRegistry scopedLocalRegistryFor(String path, AgentScope scope, List<Path> extraRoots,
+                    boolean isolated, WriteGuard guard, BooleanSupplier enabled) {
+                    sandbox.set(enabled);
+                    return super.scopedLocalRegistryFor(path, scope, extraRoots, isolated, guard, enabled);
+                }
+            }) {
+            var service = new SubagentService(sessions, new InMemoryConversationRepository(),
+                new JdbcSubagentStore(sqlite, mapper), factory, (GitWorktrees)null);
+            service.setEffectivePermissions(permissions);
+            ModelClient model = (messages, tools) -> {
+                assertTrue(tools.stream().anyMatch(tool -> ToolNames.RUN_COMMAND.equals(tool.name())));
+                assertTrue(sandbox.get().getAsBoolean(), "二级子代理应继承根会话启用的命令沙箱");
+                permissions.setSessionOverride(middle, null, true);
+                permissions.setSessionOverride(root, null, false);
+                assertFalse(sandbox.get().getAsBoolean(), "运行期间切换根会话设置后，命令应立即使用新值");
+                return new ModelResponse("已核对沙箱设置", List.of());
+            };
+            var context =
+                new SubagentService.RunContext(middle, "run_sandbox", workspace.toString(), List.of(), false, model,
+                    Map.of(), () -> "", name -> null, new ToolRegistry(), new PolicyPermissionGate(PermissionMode.AUTO),
+                    ApprovalBroker.denyAll(), new AgentLoop.Config(4, 0, 2, "sys"), List::of, ignored -> {
+                    }, () -> false, SpawnAgentTool.UsageSink.none(), AgentProfileCatalog.EMPTY,
+                    SpawnAgentTool.Budget.DEFAULT, null, SubagentService.Nesting.ROOT.child(null, root));
+            try {
+                var result = service.spawn(context,
+                    new SubagentService.SpawnRequest("检查二级命令沙箱", "", "nested", "write", "none", false, "none", "", ""));
+                assertTrue(result.text().contains("已核对沙箱设置"), result.text());
+            } finally {
+                service.shutdown();
+            }
+        }
+    }
+
+    @Test
+    void interruptsDepthSlotWaitWhenParentCancelledWithoutInterrupt() throws Exception {
+        Path workspace = Files.createDirectories(tempDir.resolve("ws-slot-wait"));
+        SessionService sessions = new SessionService(Clock.systemUTC());
+        InMemoryConversationRepository conversations = new InMemoryConversationRepository();
+        SubagentService subagents = newSubagentService(workspace, sessions, conversations, "slot-wait.db");
+        String sessionId = sessions.createSession("槽位取消", workspace.toString()).id();
+
+        CountDownLatch slotsFull = new CountDownLatch(SpawnAgentTool.MAX_PARALLEL_SUBAGENTS);
+        CountDownLatch releaseHolders = new CountDownLatch(1);
+        ModelClient blockingModel = (msgs, defs) -> {
+            slotsFull.countDown();
+            try {
+                releaseHolders.await(10, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return new ModelResponse("done", List.of());
+        };
+        SubagentService.RunContext holdCtx = new SubagentService.RunContext(sessionId, "run_slot_hold",
+            workspace.toString(), List.of(), false, blockingModel, Map.of(), () -> "", name -> null, new ToolRegistry(),
+            new PolicyPermissionGate(PermissionMode.AUTO), ApprovalBroker.denyAll(),
+            new AgentLoop.Config(4, 0, 2, "sys"), List::of, ignored -> {
+            }, () -> false, SpawnAgentTool.UsageSink.none(), AgentProfileCatalog.EMPTY,
+            new SpawnAgentTool.Budget(24, 12, 60), null, SubagentService.Nesting.ROOT);
+
+        for (int i = 0; i < SpawnAgentTool.MAX_PARALLEL_SUBAGENTS; i++) {
+            subagents.spawn(holdCtx,
+                new SubagentService.SpawnRequest("占槽 " + i, "", "slot-" + i, "read", "none", true, "none", "", ""));
+        }
+        assertTrue(slotsFull.await(5, TimeUnit.SECONDS));
+
+        AtomicBoolean waiterCancelled = new AtomicBoolean(false);
+        SubagentService.RunContext waiterCtx = new SubagentService.RunContext(sessionId, "run_slot_hold",
+            workspace.toString(), List.of(), false, blockingModel, Map.of(), () -> "", name -> null, new ToolRegistry(),
+            new PolicyPermissionGate(PermissionMode.AUTO), ApprovalBroker.denyAll(),
+            new AgentLoop.Config(4, 0, 2, "sys"), List::of, ignored -> {
+            }, waiterCancelled::get, SpawnAgentTool.UsageSink.none(), AgentProfileCatalog.EMPTY,
+            new SpawnAgentTool.Budget(24, 12, 60), null, SubagentService.Nesting.ROOT);
+        CompletableFuture<ToolResult> waiting = CompletableFuture.supplyAsync(() -> subagents.spawn(waiterCtx,
+            new SubagentService.SpawnRequest("等待槽位", "", "waiter", "read", "none", false, "none", "", "")));
+        Thread.sleep(250);
+        waiterCancelled.set(true);
+        ToolResult cancelledRes = waiting.get(5, TimeUnit.SECONDS);
+        subagents.cancelRunAgents("run_slot_hold");
+        releaseHolders.countDown();
+        subagents.shutdown();
+        assertTrue(cancelledRes.text().contains("已取消"), cancelledRes.text());
+    }
+
+    @Test
+    void cancelsPipelineRunAgentsWhenMainRunCancels() throws Exception {
+        Path workspace = Files.createDirectories(tempDir.resolve("ws-pipe-cancel"));
+        SessionService sessions = new SessionService(Clock.systemUTC());
+        InMemoryConversationRepository conversations = new InMemoryConversationRepository();
+        SubagentService subagents = newSubagentService(workspace, sessions, conversations, "pipe-cancel.db");
+        String sessionId = sessions.createSession("流水线取消", workspace.toString()).id();
+
+        AtomicBoolean bgStarted = new AtomicBoolean();
+        CountDownLatch bgGate = new CountDownLatch(1);
+        ModelClient bgModel = (msgs, defs) -> {
+            bgStarted.set(true);
+            try {
+                bgGate.await(10, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return new ModelResponse("never", List.of());
+        };
+        SubagentService.RunContext bgPipeCtx = new SubagentService.RunContext(sessionId, "run_cancel_root:pipeline",
+            workspace.toString(), List.of(), false, bgModel, Map.of(), () -> "", name -> null, new ToolRegistry(),
+            new PolicyPermissionGate(PermissionMode.AUTO), ApprovalBroker.denyAll(),
+            new AgentLoop.Config(4, 0, 2, "sys"), List::of, ignored -> {
+            }, () -> false, SpawnAgentTool.UsageSink.none(), AgentProfileCatalog.EMPTY,
+            new SpawnAgentTool.Budget(24, 12, 60), null, SubagentService.Nesting.ROOT);
+        subagents.spawn(bgPipeCtx,
+            new SubagentService.SpawnRequest("后台流水线子代理", "", "bg-pipe", "read", "none", true, "none", "", ""));
+        long deadline = System.nanoTime() + Duration.ofSeconds(3).toNanos();
+        while (!bgStarted.get() && System.nanoTime() < deadline) {
+            Thread.sleep(20);
+        }
+        assertTrue(bgStarted.get());
+        subagents.cancelRunAgents("run_cancel_root");
+        bgGate.countDown();
+        subagents.shutdown();
+        List<SubagentService.SubagentSummary> listed = subagents.list(sessionId);
+        assertTrue(listed.stream().anyMatch(s -> "bg-pipe".equals(s.name()) && !"running".equals(s.status())),
+            listed.toString());
+    }
+
+    @Test
+    void routesSwarmCoordinatorAndAllMentionsWithoutSelfEcho() throws Exception {
+        Path workspace = Files.createDirectories(tempDir.resolve("ws-coord"));
+        SessionService sessions = new SessionService(Clock.systemUTC());
+        InMemoryConversationRepository conversations = new InMemoryConversationRepository();
+        SubagentService subagents = newSubagentService(workspace, sessions, conversations, "coord.db");
+        SwarmBoardService board = new SwarmBoardService();
+        subagents.setSwarmBoard(board);
+        String rootSessionId = sessions.createSession("协调路由", workspace.toString()).id();
+
+        CopyOnWriteArrayList<String> coordInbox = new CopyOnWriteArrayList<>();
+        subagents.registerCoordinator(rootSessionId, "run_coord", coordInbox::add);
+
+        CountDownLatch workerEntered = new CountDownLatch(1);
+        CountDownLatch releaseWorker = new CountDownLatch(1);
+        AtomicReference<String> childIdRef = new AtomicReference<>();
+        ModelClient workerModel = (msgs, defs) -> {
+            workerEntered.countDown();
+            try {
+                releaseWorker.await(10, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return new ModelResponse("done", List.of());
+        };
+        SubagentService.RunContext rootCtx = new SubagentService.RunContext(rootSessionId, "run_coord",
+            workspace.toString(), List.of(), false, workerModel, Map.of(), () -> "", name -> null, new ToolRegistry(),
+            new PolicyPermissionGate(PermissionMode.AUTO), ApprovalBroker.denyAll(),
+            new AgentLoop.Config(4, 0, 2, "sys"), List::of, ignored -> {
+            }, () -> false, SpawnAgentTool.UsageSink.none(), AgentProfileCatalog.EMPTY, SpawnAgentTool.Budget.DEFAULT,
+            null, SubagentService.Nesting.root(coordInbox::add, rootSessionId, () -> true, true));
+
+        String handle =
+            subagents
+                .spawn(rootCtx,
+                    new SubagentService.SpawnRequest("协作子代理", "", "worker-1", "read", "none", true, "none", "", ""))
+                .text();
+        String agentId = handle.lines().filter(l -> l.startsWith("agent_id: "))
+            .map(l -> l.substring("agent_id: ".length()).strip()).findFirst().orElseThrow();
+        childIdRef.set(agentId);
+        assertTrue(workerEntered.await(5, TimeUnit.SECONDS));
+
+        // 协调者自己发 @all 不得自回显给自己，但子代理触发 @coordinator 与 @all 必须触达协调者
+        board.post(rootSessionId, "coordinator", "decision", "@all 开始联调");
+        assertTrue(coordInbox.isEmpty(), "coordinator 发送 @all 时不应自回显: " + coordInbox);
+
+        board.post(rootSessionId, agentId, "blocker", "@coordinator 请求核对接口签名");
+        board.post(rootSessionId, agentId, "update", "@all 我已更新接口文档");
+        assertEquals(2, coordInbox.size(), coordInbox.toString());
+        assertTrue(coordInbox.get(0).contains("@" + agentId) && coordInbox.get(0).contains("请求核对接口签名"));
+        assertTrue(coordInbox.get(1).contains("@" + agentId) && coordInbox.get(1).contains("已更新接口文档"));
+
+        subagents.cancelRunAgents("run_coord");
+        releaseWorker.countDown();
+        subagents.shutdown();
+        assertEquals(0, subagents.notifySwarmMentions(rootSessionId, agentId, List.of("coordinator"), "结束后忽略"));
     }
 }

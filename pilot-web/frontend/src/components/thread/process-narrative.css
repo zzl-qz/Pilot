@@ -436,3 +436,38 @@ html[data-theme] .conversation-thread .turn-process .agent-transcript-role { fon
   html[data-theme] .conversation-thread .turn-process .process-live-shimmer.pilot-shimmer,
   html[data-theme] .conversation-thread .process-live-shimmer.pilot-shimmer { background-image: none; background-color: transparent; color: var(--ink-secondary); animation: none; }
 }
+
+/* Codex/Antigravity Thinking & Tool Narrative Group Framing */
+html[data-theme] .conversation-thread .turn-process .think-state-dot,
+html[data-theme] .conversation-thread .turn-process .tool-group-state-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: var(--radius-pill);
+  background: var(--ink-tertiary);
+}
+
+html[data-theme] .conversation-thread .turn-process .think-state-dot.is-live,
+html[data-theme] .conversation-thread .turn-process .tool-group-state-dot.is-live {
+  background: var(--accent-primary);
+}
+
+html[data-theme] .conversation-thread .turn-process .tool-group-state-dot.is-done {
+  background: var(--status-ok-ink);
+}
+
+html[data-theme] .conversation-thread .turn-process .tool-group-state-dot.is-attention {
+  background: var(--status-warn-ink);
+}
+
+html[data-theme] .conversation-thread .turn-process .tool-group-state-dot.is-error {
+  background: var(--status-danger-ink);
+}
+
+html[data-theme] .conversation-thread .turn-process .think-block[open],
+html[data-theme] .conversation-thread .turn-process .conversation-tools[open] {
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-canvas);
+  padding: var(--space-1) var(--space-2);
+}

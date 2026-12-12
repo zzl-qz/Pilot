@@ -26,8 +26,8 @@ public final class ModelUsageParser {
         if (input == 0 && output == 0 && reasoning == 0 && !reportsTotalInput(node)) {
             return null;
         }
-        boolean consistent =
-            !number(node, "prompt_cache_miss_tokens") || value(node, "prompt_cache_miss_tokens") == input - read;
+        boolean consistent = !node.has("prompt_cache_miss_tokens")
+            || (number(node, "prompt_cache_miss_tokens") && value(node, "prompt_cache_miss_tokens") == input - read);
         return new ModelUsage(input, output, reasoning, read, write, complete(node), readTokens != null && consistent,
             writeTokens != null);
     }

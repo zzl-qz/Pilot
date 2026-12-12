@@ -46,6 +46,8 @@ import lombok.extern.slf4j.Slf4j;
 public class RetentionService {
     /** 抢不到维护锁说明正在备份或恢复，稍等一下就放弃这一轮清理。 */
     private static final Duration MAINTENANCE_LOCK_WAIT = Duration.ofSeconds(2);
+    private static final Duration SCHEDULED_LOCK_WAIT = Duration.ofMillis(100);
+    private static final Duration INTERRUPTED_GRACE_WINDOW = Duration.ofHours(24);
     private static final long BYTES_PER_MEGABYTE = 1024L * 1024L;
 
     private final int retentionDays;
@@ -98,8 +100,8 @@ public class RetentionService {
         if (!enabled()) {
             return;
         }
-        try {
-            log.info("保留策略已执行：{}", purgeNow());
+        try (var ignored = dataDir.maintenance().exclusive(SCHEDULED_LOCK_WAIT)) {
+            log.info("保留策略已执行：{}", purge());
         } catch (DataMaintenance.Busy e) {
             log.info("暂缓清理：{}", e.getMessage());
         } catch (RuntimeException e) {
@@ -154,7 +156,7 @@ public class RetentionService {
         }
         Set<String> initialActive = new HashSet<>(running.keySet());
         if (sqlite != null) {
-            initialActive.addAll(sqlite.activeRunIds());
+            initialActive.addAll(sqlite.activeRunIds(Instant.now().minus(INTERRUPTED_GRACE_WINDOW)));
         }
         long maxBytes =
             snapshotsMaxMb > Long.MAX_VALUE / BYTES_PER_MEGABYTE ? Long.MAX_VALUE : snapshotsMaxMb * BYTES_PER_MEGABYTE;
@@ -170,7 +172,7 @@ public class RetentionService {
         }
         Set<String> activeRuns = new HashSet<>(running.keySet());
         if (sqlite != null) {
-            activeRuns.addAll(sqlite.activeRunIds());
+            activeRuns.addAll(sqlite.activeRunIds(Instant.now().minus(INTERRUPTED_GRACE_WINDOW)));
         }
         long maxBytes =
             snapshotsMaxMb > Long.MAX_VALUE / BYTES_PER_MEGABYTE ? Long.MAX_VALUE : snapshotsMaxMb * BYTES_PER_MEGABYTE;
@@ -193,15 +195,17 @@ public class RetentionService {
         SqliteStore sqlite = store.getIfAvailable();
         var running = registry.activeRuns();
         Set<String> activeSessions = new HashSet<>(running.values());
+        Instant checkpointProtectCutoff = retentionDays > 0 ? now.minus(retentionDays, ChronoUnit.DAYS)
+            : (validationDays > 0 ? now.minus(validationDays, ChronoUnit.DAYS) : now.minus(INTERRUPTED_GRACE_WINDOW));
         if (sqlite != null && (retentionDays > 0 || validationDays > 0)) {
-            activeSessions.addAll(sqlite.activeSessionIds());
+            activeSessions.addAll(sqlite.activeSessionIds(checkpointProtectCutoff));
         }
         if (retentionDays > 0) {
             Instant cutoff = now.minus(retentionDays, ChronoUnit.DAYS);
             Set<String> protectedRuns = new HashSet<>(running.keySet());
             Set<String> protectedTraces = new HashSet<>(activeSessions);
             if (sqlite != null) {
-                protectedRuns.addAll(sqlite.activeRunIds());
+                protectedRuns.addAll(sqlite.activeRunIds(cutoff));
                 events = sqlite.deleteEventsBefore(cutoff, Set.copyOf(running.values()));
                 var retained = sqlite.retainedEventReferences();
                 protectedRuns.addAll(retained.runs());

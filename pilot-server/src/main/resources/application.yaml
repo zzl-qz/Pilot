@@ -2,6 +2,8 @@
 # 以前的 properties 在 IDE 里常被当成 ISO-8859-1，中文注释会显示成乱码。
 
 server:
+  # 默认仅绑定本机回环网卡，避免局域网暴露；需要远程/容器监听时显式设置 PILOT_SERVER_ADDRESS
+  address: ${PILOT_SERVER_ADDRESS:127.0.0.1}
   # 本机页面和接口都走这个端口
   port: 9999
 

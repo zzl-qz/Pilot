@@ -178,4 +178,18 @@ class SearchToolTest {
         assertTrue(tool.execute(Map.of("pattern", "alpha", "context_lines", -1)).startsWith("ERROR:"));
         assertTrue(tool.execute(Map.of("pattern", "alpha", "context_lines", "abc")).startsWith("ERROR:"));
     }
+
+    @Test
+    void skipsSensitiveEnvAndKeyFilesInBothRipgrepAndFallback() throws IOException {
+        Files.writeString(workspace.resolve(".env"), "TOP_SECRET_CREDENTIAL=sk-test-99999\n");
+        Files.writeString(workspace.resolve("visible.txt"), "TOP_SECRET_CREDENTIAL=docs-only\n");
+        SearchTool fallback = new SearchTool(new PathValidator(workspace), false);
+
+        for (SearchTool candidate : List.of(tool, fallback)) {
+            String result = candidate.execute(Map.of("pattern", "TOP_SECRET_CREDENTIAL"));
+            assertTrue(result.contains("visible.txt"), result);
+            assertFalse(result.contains(".env"), "敏感凭据文件不得通过 search_grep 泄漏内容: " + result);
+            assertFalse(result.contains("sk-test-99999"), result);
+        }
+    }
 }

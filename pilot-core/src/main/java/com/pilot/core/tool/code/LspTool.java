@@ -102,8 +102,8 @@ public final class LspTool extends BoundTool.ParallelReadOnly<LspTool.Args> {
                 }
                 case "document_symbols" ->
                     formatSymbols(paths.display(file), client.documentSymbols(file, spec.languageId()));
-                case "diagnostics" ->
-                    formatDiagnostics(paths.display(file), client.diagnostics(file, spec.languageId()));
+                case "diagnostics" -> formatDiagnostics(paths.display(file),
+                    client.diagnostics(file, spec.languageId(), java.time.Duration.ofMillis(300)));
                 default -> "ERROR: 未知 action：" + action;
             };
         } catch (IllegalArgumentException e) {
@@ -226,7 +226,11 @@ public final class LspTool extends BoundTool.ParallelReadOnly<LspTool.Args> {
         }
     }
 
-    private static String formatDiagnostics(String displayPath, List<JsonNode> diagnostics) {
+    static String formatDiagnostics(String displayPath, java.util.Optional<List<JsonNode>> diagnosticsOpt) {
+        if (diagnosticsOpt == null || diagnosticsOpt.isEmpty()) {
+            return displayPath + "：LSP 等待诊断超时（服务器可能仍在后台分析，请稍后重试或改用 code_diagnostics）。";
+        }
+        List<JsonNode> diagnostics = diagnosticsOpt.get();
         if (diagnostics == null || diagnostics.isEmpty()) {
             return displayPath + "：无 LSP 诊断错误。";
         }

@@ -1,7 +1,9 @@
 // 已遵守 Clean Code 规范版本：v1.0
 package com.pilot.core.index;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -24,6 +26,7 @@ final class BraceBlockSupport {
     private static final class MaskState {
         boolean isInBlockComment;
         char activeQuote;
+        final Deque<Integer> templateExprDepths = new ArrayDeque<>();
     }
 
     private BraceBlockSupport() {
@@ -33,7 +36,9 @@ final class BraceBlockSupport {
         List<String> masked = new ArrayList<>(lines.size());
         MaskState state = new MaskState();
         for (String line : lines) {
-            state.activeQuote = 0;
+            if (state.activeQuote != '`') {
+                state.activeQuote = 0;
+            }
             masked.add(maskSingleLine(line, state));
         }
         return masked;
@@ -123,9 +128,16 @@ final class BraceBlockSupport {
 
     private static int consumeQuotedChar(String line, int cursor, MaskState state, StringBuilder cleaned) {
         char current = line.charAt(cursor);
+        char next = cursor + 1 < line.length() ? line.charAt(cursor + 1) : 0;
         cleaned.append(' ');
         if (current == '\\' && cursor + 1 < line.length()) {
             cleaned.append(' ');
+            return cursor + 2;
+        }
+        if (state.activeQuote == '`' && current == '$' && next == '{') {
+            cleaned.append(' ');
+            state.templateExprDepths.push(0);
+            state.activeQuote = 0;
             return cursor + 2;
         }
         if (current == state.activeQuote) {
@@ -149,6 +161,19 @@ final class BraceBlockSupport {
             state.activeQuote = current;
             cleaned.append(' ');
             return cursor + 1;
+        }
+        if (!state.templateExprDepths.isEmpty()) {
+            if (current == '{') {
+                state.templateExprDepths.push(state.templateExprDepths.pop() + 1);
+            } else if (current == '}') {
+                int nested = state.templateExprDepths.pop();
+                if (nested == 0) {
+                    state.activeQuote = '`';
+                    cleaned.append(' ');
+                    return cursor + 1;
+                }
+                state.templateExprDepths.push(nested - 1);
+            }
         }
         cleaned.append(current);
         return cursor + 1;

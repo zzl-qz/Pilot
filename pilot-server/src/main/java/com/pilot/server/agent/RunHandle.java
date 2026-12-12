@@ -8,6 +8,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 
+import com.pilot.server.usage.BudgetSettings.Snapshot;
+
 /**
  * 一次运行的会话内状态：取消与暂停标记、待批/待答集合、执行模式、幂等账本归属和检查点时间。
  *
@@ -46,6 +48,10 @@ final class RunHandle {
     final AtomicReference<BooleanSupplier> writesAllowed = new AtomicReference<>(() -> true);
     /** 非用户取消的中断原因（如服务重启）；为空表示普通取消/暂停。 */
     volatile String interruptedReason;
+    /** 成本预算上限触发原因；为空表示未因预算上限中止。 */
+    volatile String budgetExceededReason;
+    volatile Snapshot budgetCaps;
+    volatile double todayPriorUsd;
     volatile Future<?> future;
     volatile Thread workerThread;
 

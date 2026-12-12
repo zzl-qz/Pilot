@@ -214,13 +214,20 @@ public final class Hooks {
             } catch (IOException invalidSource) {
                 continue;
             }
-            boolean needsTrust =
-                workspaceConfig || workspace != null && source.startsWith(workspace.toAbsolutePath().normalize());
-            Path directory = workspace == null ? Path.of(System.getProperty("user.dir", ".")).toAbsolutePath()
-                : workspace.toAbsolutePath().normalize();
+            Path canonicalWorkspace = null;
+            if (workspace != null) {
+                try {
+                    canonicalWorkspace = workspace.toRealPath();
+                } catch (IOException ignored) {
+                    canonicalWorkspace = workspace.toAbsolutePath().normalize();
+                }
+            }
+            boolean needsTrust = workspaceConfig || canonicalWorkspace != null && source.startsWith(canonicalWorkspace);
+            Path directory = canonicalWorkspace == null
+                ? Path.of(System.getProperty("user.dir", ".")).toAbsolutePath().normalize() : canonicalWorkspace;
             for (Spec spec : parsed) {
                 target.computeIfAbsent(event, key -> new ArrayList<>())
-                    .add(new Command(spec, directory, source, needsTrust));
+                    .add(new Command(event, spec, directory, source, needsTrust));
             }
         }
     }
@@ -283,11 +290,16 @@ public final class Hooks {
     }
 
     /** 配置只描述命令；执行必须交给当前工具执行器进行权限、审批和隔离检查。 */
-    public record Command(Spec spec, Path workspace, Path source, boolean requiresTrust) {
-        /** 命令的稳定 SHA-256 指纹：配置文件、matcher、超时、阻断标记或命令任一改动都会触发重新审批。 */
+    public record Command(Event event, Spec spec, Path workspace, Path source, boolean requiresTrust) {
+        public Command(Spec spec, Path workspace, Path source, boolean requiresTrust) {
+            this(Event.PRE_TOOL_USE, spec, workspace, source, requiresTrust);
+        }
+
+        /** 命令的稳定 SHA-256 指纹：配置文件、事件类型、matcher、超时、阻断标记或命令任一改动都会触发重新审批。 */
         public String fingerprint() {
-            return "sha256:" + Sha256.hex(source + "\0" + spec.matcher() + "\0" + spec.command() + "\0"
-                + spec.blockOnFailure() + "\0" + spec.timeoutSeconds());
+            String eventName = event == null ? "" : event.wireName();
+            return "sha256:" + Sha256.hex(source + "\0" + eventName + "\0" + spec.matcher() + "\0" + spec.command()
+                + "\0" + spec.blockOnFailure() + "\0" + spec.timeoutSeconds());
         }
     }
 

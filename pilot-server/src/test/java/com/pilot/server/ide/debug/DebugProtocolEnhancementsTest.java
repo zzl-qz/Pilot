@@ -37,6 +37,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 
+import com.pilot.core.session.SessionService;
 import com.pilot.core.util.HostOs;
 import com.pilot.kit.wire.Jsons;
 import com.pilot.server.WindowsJdkLoopbackSensitive;
@@ -158,8 +159,14 @@ class DebugProtocolEnhancementsTest {
     @Autowired
     private ObjectMapper json;
 
+    @Autowired
+    private SessionService sessionService;
+
     @TempDir
     Path workspace;
+
+    @TempDir
+    Path unregisteredWorkspace;
 
     @Test
     void stdioDapAdapterFullProtocolLifecycleOverPipedStreams() throws Exception {
@@ -317,6 +324,7 @@ class DebugProtocolEnhancementsTest {
 
     @Test
     void nodeControllerExceptionBreakpointsSetVariableAndAtomicCleanup() throws Exception {
+        sessionService.createSession("debug-node", workspace.toString());
         Path pidFile = workspace.resolve("node-child.pid");
         Path script = workspace.resolve("mut.mjs");
         Files.writeString(script, """
@@ -379,6 +387,7 @@ class DebugProtocolEnhancementsTest {
 
     @Test
     void atomicLaunchRealStdioDapProcessAndTerminateOnDisconnect() throws Exception {
+        sessionService.createSession("debug-dap", workspace.toString());
         Path dapScript = workspace.resolve("mock-dap.mjs");
         Path pidFile = workspace.resolve("dap-child.pid");
         Files.writeString(dapScript, MOCK_DAP_MJS, StandardCharsets.UTF_8);
@@ -414,6 +423,14 @@ class DebugProtocolEnhancementsTest {
         } finally {
             mvc.perform(post("/api/ide/debug/sessions/{id}/terminate", debugId));
         }
+    }
+
+    @Test
+    void rejectsDirectLaunchForUnregisteredWorkspace() throws Exception {
+        String launchBody = json.writeValueAsString(
+            Map.of("runtime", "node", "workspace", unregisteredWorkspace.toString(), "command", "node -e 1"));
+        mvc.perform(post("/api/ide/debug/sessions/launch").contentType(MediaType.APPLICATION_JSON).content(launchBody))
+            .andExpect(status().isForbidden());
     }
 
     private Thread startInProcessDapServer(PipedInputStream in, PipedOutputStream out, Path sourceFile,

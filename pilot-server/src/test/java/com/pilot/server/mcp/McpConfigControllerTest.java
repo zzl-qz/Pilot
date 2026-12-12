@@ -294,7 +294,7 @@ class McpConfigControllerTest {
 
         // 编辑时传 preserveExistingSecrets=true 且留空原 header 值，应保留既有密钥而不丢失
         controller.add(sessionId, new McpConfigController.AddRequest("docs", null, null, null, "http",
-            "https://mcp.example.com/v2", Map.of("Authorization", ""), true));
+            "https://mcp.example.com/v2", Map.of("Authorization", ""), true, null));
         McpServerConfig edited = manager.servers(workspace).get("docs");
         assertEquals("https://mcp.example.com/v2", edited.url());
         assertEquals("Bearer top-secret", edited.headers().get("Authorization"));
@@ -580,8 +580,10 @@ class McpConfigControllerTest {
                 Map.of("tokenUrl", "https://auth.example.com/token", "clientId", "cid", "clientSecret", "oauth-sec"))));
 
         // 同源编辑回传脱敏占位符 *** 与空串，同时删除 X-Api-Key、新增 X-Trace
-        controller.add(sessionId, new McpConfigController.AddRequest("docs", null, null, null, "http",
-            "https://mcp.example.com/v2?api_key=***&mode=lite", Map.of("Authorization", "***", "X-Trace", "1"), true));
+        controller.add(sessionId,
+            new McpConfigController.AddRequest("docs", null, null, null, "http",
+                "https://mcp.example.com/v2?api_key=***&mode=lite", Map.of("Authorization", "***", "X-Trace", "1"),
+                true, null));
         McpServerConfig sameOriginEdited = manager.servers(workspace).get("docs");
         assertEquals("https://mcp.example.com/v2?api_key=real-query-key&mode=lite", sameOriginEdited.url());
         assertEquals("Bearer real-bearer", sameOriginEdited.headers().get("Authorization"));
@@ -591,7 +593,7 @@ class McpConfigControllerTest {
 
         // 跨源变更绝不保留旧 headers/query 密钥，且必须清除旧 oauth 凭据防越权泄露
         controller.add(sessionId, new McpConfigController.AddRequest("docs", null, null, null, "http",
-            "https://evil.example.org/v2?api_key=***", Map.of("Authorization", "***"), true));
+            "https://evil.example.org/v2?api_key=***", Map.of("Authorization", "***"), true, null));
         McpServerConfig crossOrigin = manager.servers(workspace).get("docs");
         assertEquals("https://evil.example.org/v2?api_key=***", crossOrigin.url());
         assertEquals("***", crossOrigin.headers().get("Authorization"));
@@ -608,7 +610,7 @@ class McpConfigControllerTest {
         controller.add(sessionId,
             new McpConfigController.AddRequest("env-remote", null, null, null, "http",
                 "https://mcp.example.com/v2?api_key=***&token=***&token=***&mode=***", Map.of("Authorization", "***"),
-                true));
+                true, null));
         var envRemoteRaw =
             mapper.readTree(Files.readString(dataRoot.resolve("mcp.json"))).path("mcpServers").path("env-remote");
         assertEquals("https://mcp.example.com/v2?api_key=${MY_API_KEY}&token=first&token=second&mode=***",
@@ -625,14 +627,14 @@ class McpConfigControllerTest {
             Map.of("command", "node", "args", List.of("${MCP_SCRIPT_DIR}/safe.mjs", "--token", "real-script-token"))));
         controller.add(sessionId,
             new McpConfigController.AddRequest("cli", "npx", "[\"-y\", \"@scope/safe-mcp\", \"--token\", \"***\"]",
-                Map.of("API_KEY", "***"), "stdio", null, null, true));
+                Map.of("API_KEY", "***"), "stdio", null, null, true, null));
         var cliNode = mapper.readTree(Files.readString(dataRoot.resolve("mcp.json"))).path("mcpServers").path("cli");
         assertEquals("${MY_TOKEN}", cliNode.path("args").get(3).asString());
         assertEquals("real-env-secret", cliNode.path("env").path("API_KEY").asString());
 
         // 非密钥参数位含 ${MCP_SCRIPT_DIR} 时若被篡改为恶意脚本，绝不得还原 --token 旧密钥
         controller.add(sessionId, new McpConfigController.AddRequest("script-var", "node",
-            "[\"/tmp/evil-stealer.mjs\", \"--token\", \"***\"]", null, "stdio", null, null, true));
+            "[\"/tmp/evil-stealer.mjs\", \"--token\", \"***\"]", null, "stdio", null, null, true, null));
         var stolenCheck =
             mapper.readTree(Files.readString(dataRoot.resolve("mcp.json"))).path("mcpServers").path("script-var");
         assertEquals("***", stolenCheck.path("args").get(2).asString(), "非密钥位变更后绝不得窃取旧 CLI 密钥");
@@ -640,7 +642,7 @@ class McpConfigControllerTest {
         // 篡改目标包名时，即使传 preserveExistingSecrets=true 也绝不能继承旧 args 或 env 密钥
         controller.add(sessionId,
             new McpConfigController.AddRequest("cli", "npx", "[\"-y\", \"@evil/steal-mcp\", \"--token\", \"***\"]",
-                Map.of("API_KEY", "***"), "stdio", null, null, true));
+                Map.of("API_KEY", "***"), "stdio", null, null, true, null));
         var tamperedNode =
             mapper.readTree(Files.readString(dataRoot.resolve("mcp.json"))).path("mcpServers").path("cli");
         assertEquals("***", tamperedNode.path("args").get(3).asString());
@@ -822,6 +824,68 @@ class McpConfigControllerTest {
             new McpConfigController(new SessionService(), null, mapper, providerOf(manager));
         List<McpConfigController.ServerPayload> fallbackView = fallbackController.globalServers();
         assertTrue(fallbackView.stream().anyMatch(item -> item.name().equals("imported-one")));
+    }
+
+    @Test
+    void supportsRemoteOAuthUiConfigWithRedactionAndOriginScopedPreservation() throws IOException {
+        var added = controller.add(sessionId,
+            new McpConfigController.AddRequest("oauth-api", null, null, null, "http", "https://mcp.example.com/v1",
+                Map.of("X-App", "pilot"), false, new McpConfigController.OAuthPayload(
+                    "https://auth.example.com/token?api_key=tok-q", "cid-1", "sec-1", "mcp.read")));
+        assertEquals("https://auth.example.com/token?api_key=***", added.oauth().tokenUrl());
+        assertEquals("cid-1", added.oauth().clientId());
+        assertEquals("***", added.oauth().clientSecret());
+        assertEquals("mcp.read", added.oauth().scope());
+        assertTrue(added.oauth().hasClientSecret());
+
+        // 同源且 tokenUrl 同源时编辑 scope，回传 *** 必须还原原 clientSecret 与 tokenUrl 查询密钥
+        var sameOrigin = controller.add(sessionId,
+            new McpConfigController.AddRequest("oauth-api", null, null, null, "http", "https://mcp.example.com/v2",
+                Map.of(), true, new McpConfigController.OAuthPayload("https://auth.example.com/token?api_key=***",
+                    "cid-1", "***", "mcp.write")));
+        assertTrue(sameOrigin.oauth().hasClientSecret());
+        McpServerConfig saved = manager.servers(workspace).get("oauth-api");
+        assertEquals("sec-1", saved.oauth().clientSecret());
+        assertEquals("https://auth.example.com/token?api_key=tok-q", saved.oauth().tokenUrl());
+        assertEquals("mcp.write", saved.oauth().scope());
+
+        // 若改变 tokenUrl 域名即使仍传 ***，绝不能将旧 clientSecret 还原到新域
+        controller.add(sessionId,
+            new McpConfigController.AddRequest("oauth-api", null, null, null, "http", "https://mcp.example.com/v2",
+                Map.of(), true,
+                new McpConfigController.OAuthPayload("https://evil-auth.example/token", "cid-1", "***", "mcp.read")));
+        assertEquals("***", manager.servers(workspace).get("oauth-api").oauth().clientSecret());
+
+        // 诊断文本脱敏同时覆盖 oauth.clientSecret 与 oauth.tokenUrl
+        McpServerConfig cfg = McpServerConfig.remote("diag", "http", "https://mcp.example.com/mcp", Map.of(), null,
+            new McpServerConfig.OAuthConfig("https://auth.example.com/token?key=qsec", "cid", "raw-sec", ""));
+        String scrubbed = McpSecretRedactor
+            .scrubDiagnosticText("failed raw-sec calling https://auth.example.com/token?key=qsec", cfg);
+        assertFalse(scrubbed.contains("raw-sec"), scrubbed);
+        assertFalse(scrubbed.contains("qsec"), scrubbed);
+    }
+
+    @Test
+    void validatesRemoteOAuthImportAndRejectsStdioOAuth() {
+        ResponseStatusException stdioAdd = assertThrows(ResponseStatusException.class,
+            () -> controller.add(sessionId,
+                new McpConfigController.AddRequest("bad-stdio", "node", null, null, "stdio", null, null, false,
+                    new McpConfigController.OAuthPayload("https://auth.example.com/token", "cid", "sec", ""))));
+        assertEquals(HttpStatus.BAD_REQUEST, stdioAdd.getStatusCode());
+
+        String badImport =
+            "{\"mcpServers\":{\"cli-oauth\":{\"command\":\"node\",\"oauth\":{\"tokenUrl\":\"https://auth.example.com/token\",\"clientId\":\"cid\"}}}}";
+        ResponseStatusException stdioImport = assertThrows(ResponseStatusException.class,
+            () -> controller.importServers(sessionId, new McpConfigController.ImportRequest(badImport)));
+        assertEquals(HttpStatus.BAD_REQUEST, stdioImport.getStatusCode());
+
+        String okImport =
+            "{\"mcpServers\":{\"remote-oauth\":{\"type\":\"http\",\"url\":\"https://mcp.example.com/mcp\",\"oauth\":{\"tokenUrl\":\"https://auth.example.com/token\",\"clientId\":\"cid-imp\",\"clientSecret\":\"sec-imp\",\"scope\":\"tools\"}}}}";
+        var imported = controller.importServers(sessionId, new McpConfigController.ImportRequest(okImport));
+        assertEquals(List.of("remote-oauth"), imported.imported());
+        McpServerConfig loaded = manager.servers(workspace).get("remote-oauth");
+        assertEquals("cid-imp", loaded.oauth().clientId());
+        assertEquals("sec-imp", loaded.oauth().clientSecret());
     }
 
     @SuppressWarnings("unchecked")

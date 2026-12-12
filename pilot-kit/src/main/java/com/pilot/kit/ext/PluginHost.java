@@ -14,6 +14,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 import com.pilot.kit.util.Checks;
 import com.pilot.kit.util.Copies;
@@ -35,6 +36,7 @@ public final class PluginHost implements AutoCloseable {
     private final ObjectMapper mapper;
     private final Function<List<String>, String> contractValidator;
     private final Set<String> allowedPermissions;
+    private final Supplier<Map<String, String>> hostEnvSupplier;
     private final Map<String, LoadedPlugin> loaded = new ConcurrentHashMap<>();
 
     /**
@@ -44,9 +46,18 @@ public final class PluginHost implements AutoCloseable {
      */
     public PluginHost(ObjectMapper mapper, Function<List<String>, String> contractValidator,
         Set<String> allowedPermissions) {
+        this(mapper, contractValidator, allowedPermissions, null);
+    }
+
+    /**
+     * @param hostEnvSupplier 可选的宿主环境变量筛选器（如 {@code EnvironmentSanitizer}），防止敏感密钥透传给外部插件进程
+     */
+    public PluginHost(ObjectMapper mapper, Function<List<String>, String> contractValidator,
+        Set<String> allowedPermissions, Supplier<Map<String, String>> hostEnvSupplier) {
         this.mapper = Objects.requireNonNull(mapper, "mapper must not be null");
         this.contractValidator = contractValidator == null ? req -> null : contractValidator;
         this.allowedPermissions = Copies.set(allowedPermissions);
+        this.hostEnvSupplier = hostEnvSupplier;
     }
 
     /** 从 manifest.json 加载插件并完成 {@code plugin.describe} 握手。 */
@@ -65,7 +76,8 @@ public final class PluginHost implements AutoCloseable {
             Checks.isTrue(allowedPermissions.contains(perm),
                 () -> new SecurityException("插件 " + manifest.id() + " 请求了未授权权限：" + perm));
         }
-        PluginProcess proc = PluginProcess.start(manifest, workdir, mapper);
+        Map<String, String> sanitizedEnv = hostEnvSupplier == null ? null : hostEnvSupplier.get();
+        PluginProcess proc = PluginProcess.start(manifest, workdir, mapper, sanitizedEnv);
         try {
             RpcResponse described =
                 proc.call("plugin.describe", Map.of(), Duration.ofSeconds(manifest.timeoutSeconds()));

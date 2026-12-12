@@ -6,13 +6,18 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.concurrent.TimeoutException;
 import java.util.regex.Pattern;
 
+import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.message.ToolNames;
+import com.pilot.core.runtime.ExecutablePath;
 import com.pilot.core.tool.BoundTool;
+import com.pilot.core.util.HostOs;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.kit.schema.Param;
 import com.pilot.kit.tool.ToolMeta;
@@ -73,40 +78,46 @@ public final class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesToo
         SearchTool.IgnoreRules ignoreRules = SearchTool.IgnoreRules.load(paths.root());
         List<Hit> hits = new ArrayList<>();
         int[] visited = {0};
-        try {
-            Files.walkFileTree(base, new SimpleFileVisitor<>() {
-                @Override
-                public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attributes) {
-                    if (!dir.equals(base) && (attributes.isSymbolicLink()
-                        || SearchTool.SKIPPED_DIRECTORIES.contains(dir.getFileName().toString())
-                        || !paths.allowsDirectory(dir) || ignoreRules.isIgnored(dir, true))) {
-                        return FileVisitResult.SKIP_SUBTREE;
-                    }
-                    return FileVisitResult.CONTINUE;
-                }
-
-                @Override
-                public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) {
-                    if (++visited[0] > MAX_VISITED) {
-                        return FileVisitResult.TERMINATE;
-                    }
-                    if (attributes.isSymbolicLink() || ignoreRules.isIgnored(file, false)) {
+        boolean usedRipgrep = tryRipgrepFiles(base, normalized, compiled, ignoreRules, hits);
+        if (!usedRipgrep) {
+            try {
+                Files.walkFileTree(base, new SimpleFileVisitor<>() {
+                    @Override
+                    public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attributes) {
+                        if (!dir.equals(base) && (attributes.isSymbolicLink()
+                            || SearchTool.SKIPPED_DIRECTORIES.contains(dir.getFileName().toString())
+                            || !paths.allowsDirectory(dir) || ignoreRules.isIgnored(dir, true))) {
+                            return FileVisitResult.SKIP_SUBTREE;
+                        }
                         return FileVisitResult.CONTINUE;
                     }
-                    String relative = base.relativize(file).toString().replace('\\', '/');
-                    if (compiled.matcher(relative).matches() && paths.allows(file)) {
-                        hits.add(new Hit(paths.display(file), attributes.lastModifiedTime().toMillis()));
-                    }
-                    return FileVisitResult.CONTINUE;
-                }
 
-                @Override
-                public FileVisitResult visitFileFailed(Path file, IOException exception) {
-                    return FileVisitResult.CONTINUE;
-                }
-            });
-        } catch (IOException e) {
-            return "ERROR: 遍历失败: " + e.getMessage();
+                    @Override
+                    public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) {
+                        if (++visited[0] > MAX_VISITED) {
+                            return FileVisitResult.TERMINATE;
+                        }
+                        if (attributes.isSymbolicLink() || ignoreRules.isIgnored(file, false)) {
+                            return FileVisitResult.CONTINUE;
+                        }
+                        String relative = base.relativize(file).toString().replace('\\', '/');
+                        if (compiled.matcher(relative).matches() && paths.allows(file)) {
+                            String display = paths.display(file);
+                            if (!FileWriteTool.isSensitiveTarget(paths, display)) {
+                                hits.add(new Hit(display, attributes.lastModifiedTime().toMillis()));
+                            }
+                        }
+                        return FileVisitResult.CONTINUE;
+                    }
+
+                    @Override
+                    public FileVisitResult visitFileFailed(Path file, IOException exception) {
+                        return FileVisitResult.CONTINUE;
+                    }
+                });
+            } catch (IOException e) {
+                return "ERROR: 遍历失败: " + e.getMessage();
+            }
         }
         if (hits.isEmpty()) {
             return "没有匹配的文件: " + pattern;
@@ -129,6 +140,71 @@ public final class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesToo
             out.append("\n… 目录过大，只扫描了前 ").append(MAX_VISITED).append(" 个文件");
         }
         return out.toString();
+    }
+
+    private boolean tryRipgrepFiles(Path base, String globPattern, Pattern compiled, SearchTool.IgnoreRules ignoreRules,
+        List<Hit> hits) {
+        String envPath = ExecutablePath.inherited(System.getenv());
+        Path rgBinary = envPath == null || envPath.isBlank() ? null
+            : ExecutablePath.executableCandidates(ExecutablePath.directories(envPath), "rg", HostOs.isWindows())
+                .filter(Files::isRegularFile).findFirst().orElse(null);
+        if (rgBinary == null) {
+            return false;
+        }
+        List<String> command = new ArrayList<>();
+        command.add(rgBinary.toString());
+        command.add("--files");
+        command.add("--hidden");
+        command.add("--color");
+        command.add("never");
+        command.add("--no-messages");
+        for (String skipped : SearchTool.SKIPPED_DIRECTORIES) {
+            command.add("--glob");
+            command.add("!" + skipped + "/**");
+        }
+        command.add("--glob");
+        command.add(globPattern);
+        try {
+            ProcessSupport.CapturedOutput captured = ProcessSupport.captureStdoutUtf8(
+                new ProcessBuilder(command).directory(base.toFile()), Duration.ofSeconds(8), 2 * 1024 * 1024);
+            if (captured.exitCode() > 1) {
+                return false;
+            }
+            for (String line : captured.output().lines().toList()) {
+                collectRipgrepFileHit(base, line, compiled, ignoreRules, hits);
+            }
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        } catch (IOException | TimeoutException e) {
+            return false;
+        }
+    }
+
+    private void collectRipgrepFileHit(Path base, String rawRelative, Pattern compiled,
+        SearchTool.IgnoreRules ignoreRules, List<Hit> hits) {
+        if (rawRelative == null || rawRelative.isBlank()) {
+            return;
+        }
+        String normalized = rawRelative.replace('\\', '/');
+        if (normalized.startsWith("./")) {
+            normalized = normalized.substring(2);
+        }
+        Path file = base.resolve(normalized).normalize();
+        if (!Files.isRegularFile(file) || Files.isSymbolicLink(file) || !compiled.matcher(normalized).matches()
+            || !paths.allows(file) || ignoreRules.isIgnored(file, false)) {
+            return;
+        }
+        String display = paths.display(file);
+        if (FileWriteTool.isSensitiveTarget(paths, display)) {
+            return;
+        }
+        try {
+            hits.add(new Hit(display, Files.getLastModifiedTime(file).toMillis()));
+        } catch (IOException ignored) {
+            hits.add(new Hit(display, 0L));
+        }
     }
 
     private record Hit(String path, long modified) {

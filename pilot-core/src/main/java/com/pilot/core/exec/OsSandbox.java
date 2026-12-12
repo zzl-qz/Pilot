@@ -36,9 +36,11 @@ import com.pilot.kit.PilotBrand;
  */
 public final class OsSandbox {
     private static final List<String> CACHE_DIRS = List.of(".m2", ".gradle", ".npm", ".cache", ".cargo", ".nuget");
-    private static final List<String> SENSITIVE_HOME_SUBPATHS = List.of(".ssh", ".aws", ".gnupg", ".kube",
-        ".docker/config.json", ".netrc", ".git-credentials", ".npmrc", ".pypirc", ".pilot/run", ".pilot/pilot.db",
-        ".pilot/pilot.db-wal", ".pilot/pilot.db-shm", ".pilot/settings.json", ".pilot/workspace-allow.json");
+    private static final List<String> SENSITIVE_HOME_SUBPATHS =
+        List.of(".ssh", ".aws", ".gnupg", ".kube", ".docker/config.json", ".netrc", ".git-credentials", ".npmrc",
+            ".pypirc", ".pgpass", ".config/gh", ".config/gcloud", ".azure", ".bash_history", ".zsh_history",
+            "Library/Keychains", ".pilot/run", ".pilot/pilot.db", ".pilot/pilot.db-wal", ".pilot/pilot.db-shm",
+            ".pilot/settings.json", ".pilot/workspace-allow.json");
     private static final List<String> DENIED_MAC_MACH_SERVICES = List.of("com.apple.coreservices.appleevents",
         "com.apple.appleevents", "com.apple.pasteboard.1", "com.apple.SecurityServer.authorization");
     private static final Pattern DESKTOP_PORT_JSON = Pattern.compile("\"(?:cdpPort|controlPort)\"\\s*:\\s*(\\d+)");
@@ -127,16 +129,28 @@ public final class OsSandbox {
 
     /** @param extraWritable 同一项目关联的其他目录：与工作区一样可写，{@code .git}/{@code .pilot} 元数据仍只读 */
     public static Launch wrap(List<String> command, Path workspace, List<Path> extraWritable) {
-        return wrap(command, workspace, Family.current(), networkAllowed(), extraWritable);
+        return wrap(command, workspace, Family.current(), networkAllowed(), extraWritable, null);
+    }
+
+    /**
+     * 按会话或项目覆盖开关决定是否套用 OS 沙箱（显式 {@code -Dpilot.os.sandbox} 与严格模式优先级更高）。
+     */
+    public static Launch wrap(List<String> command, Path workspace, List<Path> extraWritable, Boolean enabledOverride) {
+        return wrap(command, workspace, Family.current(), networkAllowed(), extraWritable, enabledOverride);
     }
 
     static Launch wrap(List<String> command, Path workspace, Family family, boolean network) {
-        return wrap(command, workspace, family, network, List.of());
+        return wrap(command, workspace, family, network, List.of(), null);
     }
 
     static Launch wrap(List<String> command, Path workspace, Family family, boolean network, List<Path> extraWritable) {
-        if (!enabled()) {
-            return new Launch(List.copyOf(command), "隔离：未启用（命令沙箱默认关闭，命令在本机执行，可在设置中开启）", false);
+        return wrap(command, workspace, family, network, extraWritable, null);
+    }
+
+    static Launch wrap(List<String> command, Path workspace, Family family, boolean network, List<Path> extraWritable,
+        Boolean enabledOverride) {
+        if (!enabled(enabledOverride)) {
+            return new Launch(List.copyOf(command), "隔离：未启用（命令沙箱未开启，命令在本机执行，可在设置中开启）", false);
         }
         Path root = real(workspace);
         List<Path> writable = writableRoots(root, family, extraWritable);
@@ -164,15 +178,25 @@ public final class OsSandbox {
     }
 
     private static boolean enabled() {
+        return enabled(null);
+    }
+
+    private static boolean enabled(Boolean enabledOverride) {
         String explicit = System.getProperty("pilot.os.sandbox");
         if (explicit != null && !explicit.isBlank()) {
             return !"false".equalsIgnoreCase(explicit.strip());
+        }
+        if (strictMode()) {
+            return true;
+        }
+        if (enabledOverride != null) {
+            return enabledOverride;
         }
         BooleanSupplier supplier = runtimeEnabledSupplier;
         if (supplier != null) {
             return supplier.getAsBoolean();
         }
-        if (strictMode() || hasWindowsRunnerConfigured()) {
+        if (hasWindowsRunnerConfigured()) {
             return true;
         }
         return false;
@@ -639,7 +663,7 @@ public final class OsSandbox {
         if (path == null || path.isBlank()) {
             return null;
         }
-        Path root = workspace.toAbsolutePath().normalize();
+        Path root = workspace == null ? null : workspace.toAbsolutePath().normalize();
         for (String dir : path.split(File.pathSeparator)) {
             if (dir.isBlank()) {
                 continue;
@@ -649,7 +673,7 @@ public final class OsSandbox {
                 continue;
             }
             Path resolved = real(candidate);
-            if (resolved.startsWith(root)) {
+            if (root != null && resolved.startsWith(root)) {
                 continue;
             }
             return resolved;

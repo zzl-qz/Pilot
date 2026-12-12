@@ -325,6 +325,40 @@ class OpenAiResponsesModelClientTest {
         }
     }
 
+    @Test
+    void streamsCompletedFallbackCollectsMultipleFunctionCalls() throws Exception {
+        String sse =
+            """
+                event: response.completed
+                data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"function_call","id":"fc_1","call_id":"call_1","name":"read_file","arguments":"{\\"path\\":\\"a.java\\"}"},{"type":"function_call","id":"fc_2","call_id":"call_2","name":"list_dir","arguments":"{\\"path\\":\\".\\"}"}]}}
+
+                """;
+        HttpServer sseServer = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
+        sseServer.createContext("/v1/responses", exchange -> {
+            byte[] payload = sse.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+            exchange.sendResponseHeaders(200, payload.length);
+            try (var out = exchange.getResponseBody()) {
+                out.write(payload);
+            }
+        });
+        sseServer.start();
+        try {
+            OpenAiResponsesModelClient c =
+                new OpenAiResponsesModelClient(HttpClient.newHttpClient(), JsonMapper.builder().build(),
+                    URI.create("http://localhost:" + sseServer.getAddress().getPort() + "/v1/responses"), "key",
+                    "gpt-5", Duration.ofSeconds(10), ModelProfile.generic());
+            ModelResponse resp = c.chat(List.of(Message.user("hi")), List.of(), d -> {
+            }, r -> {
+            });
+            assertEquals(2, resp.toolCalls().size(), "response.completed 兜底循环必须保留全部 function_call，不能只收第一项");
+            assertEquals("call_1", resp.toolCalls().get(0).callId());
+            assertEquals("call_2", resp.toolCalls().get(1).callId());
+        } finally {
+            sseServer.stop(0);
+        }
+    }
+
     private static OpenAiResponsesModelClient client(HttpServer server) {
         return new OpenAiResponsesModelClient(HttpClient.newHttpClient(), JsonMapper.builder().build(),
             URI.create("http://localhost:" + server.getAddress().getPort() + "/v1/chat/completions"), "key",

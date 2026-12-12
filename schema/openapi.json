@@ -10121,6 +10121,29 @@
         }
       }
     },
+    "/api/settings/budget": {
+      "put": {
+        "operationId": "SettingsController.updateBudget",
+        "tags": [
+          "Settings"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/settings/completion-checks": {
       "put": {
         "operationId": "SettingsController.updateCompletionChecks",

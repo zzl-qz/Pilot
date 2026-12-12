@@ -18,6 +18,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
@@ -217,6 +218,129 @@ class McpHttpTransportTest {
             }
         } finally {
             redirectServer.stop(0);
+        }
+    }
+
+    @Test
+    void refreshesOAuthTokenOnceAndRetriesOnceOnHttp401() throws Exception {
+        AtomicInteger tokenSeq = new AtomicInteger();
+        AtomicBoolean failNotificationsWith401 = new AtomicBoolean(true);
+        AtomicInteger callsWith401 = new AtomicInteger();
+        AtomicReference<String> rejectedSecondCallAuth = new AtomicReference<>();
+
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/oauth/token", exchange -> {
+            String tok = "tok-" + tokenSeq.incrementAndGet();
+            writeJson(exchange, Map.of("access_token", tok, "token_type", "Bearer", "expires_in", 3600));
+        });
+        server.createContext("/mcp", exchange -> {
+            String auth = exchange.getRequestHeaders().getFirst("Authorization");
+            if ("DELETE".equals(exchange.getRequestMethod())) {
+                exchange.sendResponseHeaders(204, -1);
+                exchange.close();
+                return;
+            }
+            JsonNode req = MAPPER.readTree(exchange.getRequestBody().readAllBytes());
+            String method = req.path("method").asString("");
+            long id = req.path("id").asLong(-1);
+            if ("initialize".equals(method) && "Bearer tok-1".equals(auth)) {
+                exchange.sendResponseHeaders(401, -1);
+                exchange.close();
+                return;
+            }
+            if ("notifications/initialized".equals(method)) {
+                if (failNotificationsWith401.getAndSet(false)) {
+                    exchange.sendResponseHeaders(401, -1);
+                    exchange.close();
+                    return;
+                }
+                exchange.sendResponseHeaders(202, -1);
+                exchange.close();
+                return;
+            }
+            if ("tools/call".equals(method)) {
+                String tool = req.path("params").path("name").asString("");
+                if ("refresh_ok".equals(tool) && "Bearer tok-3".equals(auth) && callsWith401.incrementAndGet() == 1) {
+                    exchange.sendResponseHeaders(401, -1);
+                    exchange.close();
+                    return;
+                }
+                if ("always_401".equals(tool)) {
+                    rejectedSecondCallAuth.set(auth);
+                    exchange.sendResponseHeaders(401, -1);
+                    exchange.close();
+                    return;
+                }
+            }
+            if ("tools/list".equals(method)) {
+                writeJson(exchange,
+                    Map.of("jsonrpc", "2.0", "id", id, "result",
+                        Map.of("tools", List.of(Map.of("name", "refresh_ok", "inputSchema", Map.of("type", "object")),
+                            Map.of("name", "always_401", "inputSchema", Map.of("type", "object"))))));
+            } else if ("tools/call".equals(method)) {
+                writeJson(exchange, Map.of("jsonrpc", "2.0", "id", id, "result",
+                    Map.of("content", List.of(Map.of("type", "text", "text", "auth=" + auth)))));
+            } else {
+                writeJson(exchange, Map.of("jsonrpc", "2.0", "id", id, "result", Map.of("capabilities", Map.of())));
+            }
+        });
+        server.start();
+        try {
+            int port = server.getAddress().getPort();
+            Files.writeString(workspace.resolve(".mcp.json"),
+                MAPPER.writeValueAsString(Map.of("mcpServers",
+                    Map.of("oauth-svc",
+                        Map.of("type", "http", "url", "http://127.0.0.1:" + port + "/mcp", "oauth", Map.of("tokenUrl",
+                            "http://127.0.0.1:" + port + "/oauth/token", "clientId", "cid", "clientSecret", "sec"))))));
+            try (McpManager manager = new McpManager(MAPPER, null, null, null)) {
+                assertEquals(2, manager.tools(workspace, "oauth-svc").size());
+                assertEquals(3, tokenSeq.get(), "initialize 与 notification 各 401 后应分别刷新拿到 tok-3");
+
+                String okText = manager.call(workspace, "oauth-svc", "refresh_ok", Map.of()).path("content").get(0)
+                    .path("text").asString();
+                assertEquals("auth=Bearer tok-4", okText);
+                assertEquals(4, tokenSeq.get(), "tools/call 401 后应再刷新 1 次拿到 tok-4 并重试");
+
+                McpException repeated401 = assertThrows(McpException.class,
+                    () -> manager.call(workspace, "oauth-svc", "always_401", Map.of()));
+                assertTrue(repeated401.getMessage().contains("HTTP 401"), repeated401.getMessage());
+                assertEquals("Bearer tok-5", rejectedSecondCallAuth.get());
+                assertEquals(5, tokenSeq.get(), "连续 401 时只允许刷新重试 1 次，不得无限循环");
+            }
+            assertFalse(failNotificationsWith401.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void doesNotRefreshOAuthWhenExplicitAuthorizationHeaderIsConfigured() throws Exception {
+        AtomicInteger tokenHits = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/oauth/token", exchange -> {
+            tokenHits.incrementAndGet();
+            writeJson(exchange, Map.of("access_token", "unused", "token_type", "Bearer", "expires_in", 3600));
+        });
+        server.createContext("/mcp", exchange -> {
+            exchange.sendResponseHeaders(401, -1);
+            exchange.close();
+        });
+        server.start();
+        try {
+            int port = server.getAddress().getPort();
+            Files.writeString(workspace.resolve(".mcp.json"),
+                MAPPER.writeValueAsString(Map.of("mcpServers",
+                    Map.of("explicit-auth",
+                        Map.of("type", "http", "url", "http://127.0.0.1:" + port + "/mcp", "headers",
+                            Map.of("Authorization", "Bearer static-tok"), "oauth",
+                            Map.of("tokenUrl", "http://127.0.0.1:" + port + "/oauth/token", "clientId", "cid"))))));
+            try (McpManager manager = new McpManager(MAPPER, null, null, null)) {
+                McpException ex = assertThrows(McpException.class, () -> manager.tools(workspace, "explicit-auth"));
+                assertTrue(ex.getMessage().contains("HTTP 401"), ex.getMessage());
+                assertEquals(0, tokenHits.get(), "显式配置 Authorization 头时遭遇 401 不得触发 OAuth 刷新");
+            }
+        } finally {
+            server.stop(0);
         }
     }
 

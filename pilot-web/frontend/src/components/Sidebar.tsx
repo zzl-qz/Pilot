@@ -123,6 +123,8 @@ export function Sidebar() {
   const globalApprovals = useStore((state) => state.globalPendingApprovals);
   const globalQuestions = useStore((state) => state.globalPendingQuestions);
   const pendingMemoryDrafts = useStore((state) => state.pendingMemoryDrafts);
+  const sandboxEnabled = useStore((state) => Boolean(state.sandboxEnabled));
+  const sandboxStatus = useStore((state) => state.sandboxStatus || '');
 
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<SessionFilter>('all');
@@ -278,6 +280,7 @@ export function Sidebar() {
           icon={<Icon name="search" />}
           label="搜索消息与书签"
           title="全文搜索消息与书签"
+          endContent={<Kbd keys="mod+shift+f" className="sidebar-kbd" />}
           onClick={() => openUi({ searchOpen: true })}
         >
           <span>搜索</span>
@@ -577,6 +580,17 @@ export function Sidebar() {
           <span className="dot" aria-hidden="true" />
           <span id="connection-text">{connectionText}</span>
         </div>
+        {sandboxEnabled && (
+          <StatusPill
+            id="sidebar-sandbox-badge"
+            tone="ok"
+            size="sm"
+            className="sidebar-sandbox-badge"
+            title={sandboxStatus || '已启用 OS 命令沙箱隔离'}
+          >
+            OS 沙箱
+          </StatusPill>
+        )}
         <ActionButton
           id="workspace-chip"
           variant="ghost"

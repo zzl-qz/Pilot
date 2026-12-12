@@ -146,6 +146,19 @@ public final class JdbcRunCheckpointRepository implements RunCheckpointRepositor
     }
 
     @Override
+    public int retirePriorForSession(String sessionId, String activeRunId) {
+        return store.update("""
+            UPDATE run_checkpoints
+               SET status = ?, owner = NULL, lease_expires_at = NULL
+             WHERE session_id = ? AND run_id <> ? AND status IN ('INTERRUPTED', 'PAUSED')
+            """, statement -> {
+            statement.setString(1, RunCheckpoint.STATUS_SUPERSEDED);
+            statement.setString(2, sessionId);
+            statement.setString(3, activeRunId);
+        }, "收敛会话历史中断检查点失败: " + sessionId);
+    }
+
+    @Override
     public int deleteBySession(String sessionId) {
         return store.update("DELETE FROM run_checkpoints WHERE session_id = ?",
             statement -> statement.setString(1, sessionId), "删除会话检查点失败: " + sessionId);

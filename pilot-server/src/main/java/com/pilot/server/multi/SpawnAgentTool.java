@@ -426,13 +426,14 @@ public final class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
             AtomicReference<RunCompleted> completion = new AtomicReference<>();
             boolean slotHeld = false;
             boolean finishedSent = false;
+            ToolRegistry effectiveTools = null;
             try {
                 parallelSlots.acquire();
                 slotHeld = true;
                 boolean writable = "write".equals(mode);
                 AgentScope effectiveScope = profile == null ? (writable ? AgentScope.readWrite(List.of(), List.of())
                     : AgentScope.readOnly(List.of(), List.of())) : profile.scope().withWritable(writable);
-                ToolRegistry effectiveTools = buildChildTools(checkoutPath, profile, effectiveScope);
+                effectiveTools = buildChildTools(checkoutPath, profile, effectiveScope);
                 PermissionGate effectiveGate = profile == null ? permissionGate
                     : SubagentService.scopedPermissionGate(permissionGate, effectiveScope, profile.name());
                 AgentLoop.Config baseConfig = buildStandaloneConfig(profile, writable, effectiveScope);
@@ -496,6 +497,9 @@ public final class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
                 }
                 return new ToolResult(report, artifacts.changedPaths(), artifacts.checks());
             } finally {
+                if (effectiveTools != null && effectiveTools != this.tools) {
+                    effectiveTools.close();
+                }
                 if (slotHeld) {
                     parallelSlots.release();
                 }
@@ -556,6 +560,7 @@ public final class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
     private ToolRegistry withoutRecursion(ToolRegistry source) {
         ToolRegistry copy = new ToolRegistry(tools);
         source.tools().stream().filter(tool -> !FORBIDDEN_TOOLS.contains(tool.name())).forEach(copy::register);
+        copy.copyCloseHooksFrom(source);
         return copy;
     }
 
@@ -571,6 +576,7 @@ public final class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
     static ToolRegistry filterTools(ToolRegistry source, AgentProfile profile) {
         ToolRegistry filtered = new ToolRegistry(source);
         source.tools().stream().filter(tool -> profile.scope().allowsTool(tool.name())).forEach(filtered::register);
+        filtered.copyCloseHooksFrom(source);
         return filtered;
     }
 

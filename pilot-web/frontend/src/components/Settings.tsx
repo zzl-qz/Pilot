@@ -86,7 +86,7 @@ export const SECTION_GROUPS: readonly SettingsGroup[] = [
     id: 'system',
     label: '高级与系统',
     items: [
-      { id: 'usage', label: '用量', icon: 'chart', description: '查看模型请求、Token 和可估算的费用。', keywords: ['Token', '费用', '成本', '缓存命中', '统计'], Content: UsageSettings },
+      { id: 'usage', label: '用量', icon: 'chart', description: '查看模型请求、Token、费用预算上限和可估算的费用。', keywords: ['Token', '费用', '成本', '预算', '上限', '额度', '缓存命中', '统计'], Content: UsageSettings },
       { id: 'diagnostics', label: '诊断', icon: 'pulse', description: '检查存储、启动恢复和当前对话的运行记录。', keywords: ['备份', '清理', '恢复', '日志', '脱敏', '兼容', '体检', '存储'], Content: DiagnosticsSettings },
       { id: 'about', label: '关于', icon: 'info', description: '查看本地工作环境和常用快捷键。', keywords: ['快捷键', '工作区', '连接', '环境'], Content: AboutSettings }
     ]

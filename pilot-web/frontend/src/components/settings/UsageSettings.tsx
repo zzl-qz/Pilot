@@ -8,6 +8,7 @@ import { useStore } from "../../store.js";
 import { api } from "../../api.js";
 import { formatCompactCount } from "../../thread-utils.js";
 import { ActionButton } from "../ui/ActionButton.js";
+import { CostBudgetSection } from "./CostBudgetSection.js";
 
 export function UsageSettings() {
   const usage = useStore(state => state.usageData);
@@ -68,6 +69,7 @@ export function UsageSettings() {
       <p className="settings-status" role="alert">读取近 {retryDays} 天的用量失败。{error}</p>
       <ActionButton variant="secondary" size="sm" label="重新加载用量" onClick={() => void load(retryDays)} />
     </div>}
+    <CostBudgetSection />
     {usage && totals && <>
       <section className="settings-group" aria-labelledby="usage-summary-heading">
         <h3 id="usage-summary-heading">近 {days} 天用量</h3>

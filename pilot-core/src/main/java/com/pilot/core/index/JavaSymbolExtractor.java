@@ -18,8 +18,9 @@ public final class JavaSymbolExtractor implements LanguageSymbolExtractor {
         Pattern.compile("^\\s*(?:(?:public|protected|private|static|final|abstract|sealed|non-sealed)\\s+)*"
             + "(class|interface|record|enum)\\s+([A-Za-z_][A-Za-z0-9_]*)\\b");
     private static final Pattern METHOD_PATTERN =
-        Pattern.compile("^\\s*(?:(?:public|protected|private|static|final|synchronized|default|abstract|native)\\s+)*"
-            + "(?:<[^>]+>\\s+)?(?:[A-Za-z_][A-Za-z0-9_.<>\\[\\], ?]*\\s+)+([a-zA-Z_][A-Za-z0-9_]*)\\s*\\([^)]*\\)?");
+        Pattern.compile("^\\s*(?:(?:public|protected|private|static|final|synchronized|default|abstract|native)\\s++)*"
+            + "(?:<[^>]*+>\\s++)?(?:[A-Za-z_$][A-Za-z0-9_.\\[\\]$]*+(?:<[^>]*+>)?+(?:\\[\\])*+\\s++)+([a-zA-Z_$][A-Za-z0-9_$]*)\\s*+\\([^)]*+\\)?");
+    private static final int MAX_METHOD_SIGNATURE_LINE_LENGTH = 500;
     private static final Set<String> CONTROL_KEYWORDS = Set.of("if", "for", "while", "switch", "catch", "try",
         "synchronized", "return", "new", "throw", "else", "super", "this");
 
@@ -93,7 +94,8 @@ public final class JavaSymbolExtractor implements LanguageSymbolExtractor {
 
     private static SymbolEntry matchMethodEntry(ScanState state, int lineIndex) {
         String maskedLine = state.masked.get(lineIndex);
-        if (!hasMethodBodyStart(state.masked, lineIndex) || maskedLine.contains("->")) {
+        if (maskedLine.length() > MAX_METHOD_SIGNATURE_LINE_LENGTH || !hasMethodBodyStart(state.masked, lineIndex)
+            || maskedLine.contains("->")) {
             return null;
         }
         Matcher matcher = METHOD_PATTERN.matcher(maskedLine);

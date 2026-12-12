@@ -61,6 +61,7 @@ final class McpClient implements AutoCloseable {
     private final Semaphore slots = new Semaphore(64);
     private final Map<CompletableFuture<Void>, Boolean> writes = new ConcurrentHashMap<>();
     private final AtomicBoolean closed = new AtomicBoolean();
+    private final AtomicBoolean explicitlyClosed = new AtomicBoolean();
     private final ThreadPoolExecutor writer =
         new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(64), task -> {
             Thread thread = new Thread(task, "pilot-mcp-writer");
@@ -72,6 +73,8 @@ final class McpClient implements AutoCloseable {
     private volatile OutputStream stdin;
     private volatile McpHttpTransport httpTransport;
     private volatile List<McpToolInfo> tools;
+    private volatile List<McpToolInfo> lastTools;
+    private volatile boolean started;
     private final AtomicLong toolsRevision = new AtomicLong();
     private final AtomicInteger consecutiveReadTimeouts = new AtomicInteger();
 
@@ -94,6 +97,15 @@ final class McpClient implements AutoCloseable {
         }
         Process current = process;
         return current != null && current.isAlive();
+    }
+
+    boolean crashed() {
+        return started && !config.isRemote() && !explicitlyClosed.get() && !running();
+    }
+
+    List<McpToolInfo> lastKnownTools() {
+        List<McpToolInfo> current = tools != null ? tools : lastTools;
+        return current == null ? List.of() : current;
     }
 
     static Path canonicalWorkspace(Path workspace) {
@@ -130,6 +142,7 @@ final class McpClient implements AutoCloseable {
             httpTransport = transport;
             try {
                 transport.start(ids.getAndIncrement(), McpAppResource.initializeParams(PROTOCOL_VERSION), deadline);
+                started = true;
             } catch (McpException e) {
                 close();
                 throw e;
@@ -166,6 +179,7 @@ final class McpClient implements AutoCloseable {
         try {
             request("initialize", McpAppResource.initializeParams(PROTOCOL_VERSION), remainingDuration(deadline));
             awaitWrite(Map.of("jsonrpc", "2.0", "method", "notifications/initialized"), deadline);
+            started = true;
         } catch (McpException e) {
             close();
             throw e;
@@ -209,6 +223,7 @@ final class McpClient implements AutoCloseable {
                 synchronized (toolsRevision) {
                     Checks.isTrue(toolsRevision.get() == revision, () -> new McpException("MCP 工具列表在发现期间已变化，请重新查询"));
                     tools = discovered;
+                    lastTools = discovered;
                 }
                 return discovered;
             }
@@ -500,7 +515,14 @@ final class McpClient implements AutoCloseable {
 
     @Override
     public void close() {
+        explicitlyClosed.set(true);
+        lastTools = null;
         terminate(new McpException("MCP 服务器 " + name + " 已关闭"));
+    }
+
+    void closeCrashed() {
+        lastTools = null;
+        terminate(new McpException("MCP 服务器 " + name + " 正在重连"));
     }
 
     /** 当前子进程句柄；仅用于关闭时等待进程真正退出（Windows 上目录句柄会阻止临时目录删除）。 */
@@ -513,6 +535,7 @@ final class McpClient implements AutoCloseable {
         synchronized (toolsRevision) {
             toolsRevision.incrementAndGet();
             tools = null;
+            lastTools = null;
         }
     }
 

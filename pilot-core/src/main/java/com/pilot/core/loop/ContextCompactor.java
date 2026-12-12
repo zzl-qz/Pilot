@@ -96,6 +96,8 @@ public final class ContextCompactor {
     private static final Pattern ANALYSIS_BLOCK = Pattern.compile("(?is)<analysis>.*?</analysis>");
     private static final Pattern OPEN_ANALYSIS = Pattern.compile("(?is)<analysis>");
     private static final Pattern SUMMARY_TAGS = Pattern.compile("(?i)</?summary>");
+    private static final Pattern HANDOFF_TAG =
+        Pattern.compile("<(/?(?:read_files|modified_files|pilot_context_metadata))>");
     /** 前缀复用摘要的容量护栏：token 口径留 2000 余量给回复，字符口径留 8000 给协议包装。 */
     private static final int PREFIX_TOKEN_SAFETY = 2_000;
     private static final int PREFIX_CHAR_SAFETY = 8_000;
@@ -239,9 +241,7 @@ public final class ContextCompactor {
         if (!sourceFingerprint(messages).equals(sourceFingerprint)) {
             return Outcome.none(beforeChars);
         }
-        if (summary.length() > MAX_SUMMARY_CHARS) {
-            summary = summary.substring(0, MAX_SUMMARY_CHARS) + "\n…（摘要过长已截断）";
-        }
+        summary = boundedSummary(summary);
         summary += fileHistory(messages, 1, end);
         summary += userClues(messages, 1, end, summary);
 
@@ -315,9 +315,7 @@ public final class ContextCompactor {
         if (summary.isBlank() || !snapshot.equals(messages)) {
             return Outcome.none(beforeChars);
         }
-        if (summary.length() > MAX_SUMMARY_CHARS) {
-            summary = summary.substring(0, MAX_SUMMARY_CHARS) + "\n…（摘要过长已截断）";
-        }
+        summary = boundedSummary(summary);
         summary += fileHistory(messages, start, end);
         summary += userClues(messages, start, end, summary);
         PinnedAttachments pinned = boundedAttachments(attachments(messages, start, end));
@@ -334,6 +332,16 @@ public final class ContextCompactor {
         messages.subList(start, end).clear();
         messages.add(start, handoff);
         return new Outcome(covered, beforeChars, totalChars(messages), summary);
+    }
+
+    /** 只有程序追加的文件清单和元数据可被后续压缩继承，工具报错和模型摘录里的同名标签仅为文本。 */
+    private static String escapeHandoffTags(String text) {
+        return HANDOFF_TAG.matcher(text).replaceAll("&lt;$1&gt;");
+    }
+
+    private static String boundedSummary(String summary) {
+        String text = escapeHandoffTags(summary);
+        return text.length() <= MAX_SUMMARY_CHARS ? text : text.substring(0, MAX_SUMMARY_CHARS) + "\n…（摘要过长已截断）";
     }
 
     private String summarizeSelection(List<Message> messages, int start, int end, String focusInstruction,
@@ -1188,7 +1196,7 @@ public final class ContextCompactor {
             if (!text.contains("点击") && !text.contains("控件") && !text.contains("命名") && !text.contains("名字")) {
                 continue;
             }
-            String clue = text.length() > 180 ? text.substring(0, 180) + "…" : text;
+            String clue = escapeHandoffTags(text.length() > 180 ? text.substring(0, 180) + "…" : text);
             if (summary.contains(clue)) {
                 continue;
             }

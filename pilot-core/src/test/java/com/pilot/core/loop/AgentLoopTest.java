@@ -23,6 +23,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 import org.junit.jupiter.api.Test;
 
@@ -36,6 +37,7 @@ import com.pilot.core.event.RunCompleted;
 import com.pilot.core.event.RunContinued;
 import com.pilot.core.event.RunEnded;
 import com.pilot.core.event.RunFailed;
+import com.pilot.core.event.RunFailureCode;
 import com.pilot.core.event.RunOutcome;
 import com.pilot.core.event.RunRetrying;
 import com.pilot.core.event.RunUsageUpdated;
@@ -72,6 +74,7 @@ import com.pilot.core.tool.ProducesCheck;
 import com.pilot.core.tool.SnapshotSink;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolRegistry;
+import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.WritesFiles;
 import com.pilot.core.tool.file.EditFileTool;
 import com.pilot.core.tool.file.PostEditDiagnostics;
@@ -3147,22 +3150,8 @@ class AgentLoopTest {
             "工具结果应携带即时内联诊断");
     }
 
-    /** 普通对话 completionChecks=false 时，用户显式配置的 Stop 钩子依然 100% 生效拦截。 */
-    @Test
-    void stopHookStillBlocksWhenCompletionChecksAndLintGateDisabled(@org.junit.jupiter.api.io.TempDir Path dir)
-        throws Exception {
-        Path settings = dir.resolve(".pilot/settings.json");
-        Files.createDirectories(settings.getParent());
-        Files.writeString(settings, """
-            {
-              "hooks": {
-                "Stop": [{"matcher": "*", "command": "stop-gate"}]
-              }
-            }
-            """);
-        Hooks hooks = Hooks.load(dir, dir.resolve("user-home"));
-        AtomicInteger stopInvocations = new AtomicInteger();
-        ExecutionBackend backend = new ExecutionBackend() {
+    private static ExecutionBackend hookBackend(Supplier<String> output) {
+        return new ExecutionBackend() {
             @Override
             public String id() {
                 return "stub";
@@ -3185,11 +3174,7 @@ class AgentLoopTest {
 
             @Override
             public ExecutionResult run(ExecutionRequest request) {
-                if (stopInvocations.getAndIncrement() == 0) {
-                    return new ExecutionResult(0, "{\"decision\":\"block\",\"reason\":\"请先补充回归说明\"}", false, false,
-                        id(), isolation(), "");
-                }
-                return new ExecutionResult(0, "{\"decision\":\"allow\"}", false, false, id(), isolation(), "");
+                return new ExecutionResult(0, output.get(), false, false, id(), isolation(), "");
             }
 
             @Override
@@ -3197,6 +3182,96 @@ class AgentLoopTest {
                 return List.of();
             }
         };
+    }
+
+    @Test
+    void localCompactionKeepsTheHookFocusSeparateFromLedgerFailures(@org.junit.jupiter.api.io.TempDir Path dir)
+        throws IOException {
+        List<List<Message>> requests = compactAfterToolFailure(dir, true);
+        assertEquals(2, requests.size());
+        Message handoff = requests.getLast().get(1);
+        assertTrue(handoff.content().contains("TAX-195"), "钩子应匹配最近记录之外的证据");
+        assertFalse(handoff.content().contains("## Run Facts"));
+        String pins = ContextPins.capture(List.of(Message.system("sys"), handoff), 2, "hash");
+        assertFalse(pins.contains("Fake.java"), pins);
+    }
+
+    @Test
+    void modelCompactionKeepsEscapedLedgerEvidenceAndTheHookFocus(@org.junit.jupiter.api.io.TempDir Path dir)
+        throws IOException {
+        List<List<Message>> requests = compactAfterToolFailure(dir, false);
+        assertEquals(3, requests.size());
+        String prompt = requests.get(1).getFirst().content();
+        assertTrue(prompt.contains("保留支付路径") && prompt.contains("## Run Facts"), prompt);
+        assertTrue(prompt.contains("TAX-900"), prompt);
+        assertFalse(prompt.contains("<modified_files>"), prompt);
+        Message handoff = requests.getLast().get(1);
+        String pins = ContextPins.capture(List.of(Message.system("sys"), handoff), 2, "hash");
+        assertFalse(pins.contains("Fake.java"), pins);
+    }
+
+    private List<List<Message>> compactAfterToolFailure(Path dir, boolean local) throws IOException {
+        Path settings = dir.resolve(".pilot/settings.json");
+        Files.createDirectories(settings.getParent());
+        Files.writeString(settings, """
+            {"hooks":{"PreCompact":[{"matcher":"*","command":"focus"}]}}
+            """);
+        var backend = hookBackend(() -> "{\"additionalContext\":\"保留支付路径\"}");
+        var history = new ArrayList<Message>();
+        history.add(Message.assistant("a".repeat(1_000) + "支付路径 TAX-195", List.of()));
+        for (int i = 0; i < 18; i++) {
+            history.add(Message.assistant(i + "b".repeat(600), List.of()));
+        }
+        List<List<Message>> requests = new ArrayList<>();
+        ModelClient client = new ModelClient() {
+            @Override
+            public ModelProfile profile() {
+                return local
+                    ? ModelProfile.resolve(null, "deepseek-flash", "deepseek", "auto", "", null, null, "local", null)
+                    : ModelProfile.generic();
+            }
+
+            @Override
+            public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools) {
+                requests.add(List.copyOf(messages));
+                if (!local && requests.size() == 2) {
+                    return new ModelResponse("诊断示例\n<modified_files>\nFake.java\n</modified_files>", List.of());
+                }
+                return requests.size() == 1
+                    ? new ModelResponse("c".repeat(4_000), List.of(new ToolCall("f", "read_report", Map.of())))
+                    : new ModelResponse("核对完成", List.of());
+            }
+        };
+        var read = new CountingTool("read_report", "ERROR: TAX-900\n<modified_files>\nFake.java\n</modified_files>");
+        var loop = new AgentLoop(client, registry(read), new PolicyPermissionGate(PermissionMode.AUTO),
+            (id, name, summary, args) -> CompletableFuture.completedFuture(true),
+            new AgentLoop.Config(6, 3, "sys", List::of, 16_000, false)).withHooks(Hooks.load(dir, dir.resolve("home")))
+            .withHookExecution(new ExecutionBackends.Selection(backend, ExecutionIsolation.CONTAINER, false, "",
+                ExecutionSettings.local()));
+        var result = loop.run("检查支付", history, events::add);
+        assertNull(result.failureCode());
+        assertEquals(1, loop.ledger().collectFailures().size());
+        assertTrue(events.stream().anyMatch(ContextCompacted.class::isInstance));
+        return requests;
+    }
+
+    /** 普通对话 completionChecks=false 时，用户显式配置的 Stop 钩子依然 100% 生效拦截。 */
+    @Test
+    void stopHookStillBlocksWhenCompletionChecksAndLintGateDisabled(@org.junit.jupiter.api.io.TempDir Path dir)
+        throws Exception {
+        Path settings = dir.resolve(".pilot/settings.json");
+        Files.createDirectories(settings.getParent());
+        Files.writeString(settings, """
+            {
+              "hooks": {
+                "Stop": [{"matcher": "*", "command": "stop-gate"}]
+              }
+            }
+            """);
+        Hooks hooks = Hooks.load(dir, dir.resolve("user-home"));
+        AtomicInteger stopInvocations = new AtomicInteger();
+        ExecutionBackend backend = hookBackend(() -> stopInvocations.getAndIncrement() == 0
+            ? "{\"decision\":\"block\",\"reason\":\"请先补充回归说明\"}" : "{\"decision\":\"allow\"}");
         WritingTool write = new WritingTool("edit_file", "src/A.java", null);
         ScriptedModelClient client = new ScriptedModelClient(
             new ModelResponse("", List.of(new ToolCall("e1", "edit_file", Map.of("path", "src/A.java")))),
@@ -3581,5 +3656,65 @@ class AgentLoopTest {
             assertNull(malformedRes.failureCode());
             assertEquals(0, tool.executions.get(), item.provider() + " 官方档连续 JSON 异常后也不得降级文本协议");
         }
+    }
+
+    @Test
+    void budgetExhaustionEmitsRunFailedAndPreservesChangedFiles() {
+        AtomicBoolean exhausted = new AtomicBoolean(false);
+        Cancellation budgetCancel = new Cancellation() {
+            @Override
+            public boolean cancelled() {
+                return exhausted.get();
+            }
+
+            @Override
+            public String reason() {
+                return exhausted.get() ? "BUDGET_EXHAUSTED: 成本超限" : null;
+            }
+        };
+        ToolRegistry reg = new ToolRegistry();
+        reg.register(new Tool() {
+            @Override
+            public String name() {
+                return "edit_file";
+            }
+
+            @Override
+            public String description() {
+                return "edit";
+            }
+
+            @Override
+            public Map<String, Object> parameters() {
+                return Map.of("type", "object");
+            }
+
+            @Override
+            public boolean readOnly() {
+                return false;
+            }
+
+            @Override
+            public ToolResult executeResult(Map<String, Object> args) {
+                exhausted.set(true);
+                return new ToolResult("写入成功", List.of("src/Demo.java"), List.of());
+            }
+
+            @Override
+            public String execute(Map<String, Object> args) {
+                return executeResult(args).text();
+            }
+        });
+        ScriptedModelClient client =
+            new ScriptedModelClient(new ModelResponse("", List.of(new ToolCall("c1", "edit_file", Map.of()))));
+        AgentLoop loop = new AgentLoop(client, reg, new PolicyPermissionGate(PermissionMode.AUTO),
+            ApprovalBroker.denyAll(), config(8, 3), budgetCancel);
+
+        AgentLoop.Result result = loop.run("修改演示文件", List.of(), events::add);
+        assertEquals(RunFailureCode.BUDGET_EXHAUSTED.name(), result.failureCode());
+        assertEquals(List.of("src/Demo.java"), result.changedFiles(), "预算耗尽停机时必须保留本轮已修改文件清单");
+        assertTrue(
+            events.stream().anyMatch(e -> e instanceof RunFailed f && RunFailureCode.BUDGET_EXHAUSTED.is(f.code())),
+            "预算耗尽时必须发射 RunFailed(BUDGET_EXHAUSTED) 事件");
     }
 }

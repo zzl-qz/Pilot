@@ -19,13 +19,14 @@ const execFileAsync = promisify(execFile);
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const DESKTOP_RUNTIME_FILES = [
   'package.json', 'main.mjs', 'preload.cjs', 'alert-preload.cjs', 'alert-window.html',
-  'brand-host.mjs', 'branded-launch.mjs', 'desktop-shell.mjs', 'desktop-alerts.mjs', 'browser-control.mjs',
-  'workbench-security.mjs', 'protocol.mjs', 'clipboard-files.mjs', 'platform-menu.mjs',
-  'offline-page.mjs', 'directory-picker.mjs', 'media-permission.mjs', 'session-export.mjs'
+  'brand-host.mjs', 'branded-launch.mjs', 'browser-control.mjs', 'clipboard-bridge.mjs',
+  'clipboard-files.mjs', 'desktop-alerts.mjs', 'desktop-paths.mjs', 'desktop-shell.mjs',
+  'directory-picker.mjs', 'endpoint-security.mjs', 'media-permission.mjs', 'offline-page.mjs',
+  'platform-menu.mjs', 'prepare-runtime.mjs', 'protocol.mjs', 'recent-filter.mjs',
+  'session-export.mjs', 'start.mjs', 'workbench-security.mjs'
 ];
 
-async function copyDesktopRuntime(target, version) {
-  const desktopDir = path.join(ROOT, 'pilot-desktop');
+export async function copyDesktopRuntime(target, version, { desktopDir = path.join(ROOT, 'pilot-desktop') } = {}) {
   const destination = path.join(target, 'pilot-desktop');
   await mkdir(destination, { recursive: true });
   for (const file of DESKTOP_RUNTIME_FILES) {
@@ -38,6 +39,21 @@ async function copyDesktopRuntime(target, version) {
   );
   try { await cp(path.join(desktopDir, 'assets'), path.join(destination, 'assets'), { recursive: true }); }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
+  const electronSource = path.join(desktopDir, 'node_modules', 'electron');
+  const electronDest = path.join(destination, 'node_modules', 'electron');
+  try {
+    await access(electronSource);
+    await rm(electronDest, { recursive: true, force: true });
+    await mkdir(path.dirname(electronDest), { recursive: true });
+    await cp(electronSource, electronDest, {
+      recursive: true,
+      verbatimSymlinks: true,
+      filter: (src) => !path.basename(src).startsWith('.dist-invalid-')
+    });
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    console.warn(`警告：未找到桌面运行时（${electronSource}），请先在 pilot-desktop 执行 npm ci。`);
+  }
   // 发布包的 package.json 版本要跟安装器一致；开发目录仍保留仓库里的默认版本。
   const manifestPath = path.join(destination, 'package.json');
   const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
@@ -129,12 +145,14 @@ if [ -f "$CDS_ARCHIVE" ]; then
     -XX:SharedArchiveFile="$CDS_ARCHIVE" \\
     -jar "$RESOURCES_DIR/app/pilot-server.jar" \\
     --server.address=127.0.0.1 \\
+    --pilot.security.local-control-strict=true \\
     "$@"
 fi
 exec "$RESOURCES_DIR/runtime/bin/java" \\
   --enable-native-access=ALL-UNNAMED \\
   -jar "$RESOURCES_DIR/app/pilot-server.jar" \\
   --server.address=127.0.0.1 \\
+  --pilot.security.local-control-strict=true \\
   "$@"
 `;
 }
@@ -147,7 +165,7 @@ export function windowsLauncherCmd() {
     'if "%PILOT_DATA_DIR%"=="" set "PILOT_DATA_DIR=%USERPROFILE%\\.pilot"',
     'set "PILOT_CDS_OPT="',
     'if exist "%PILOT_BUNDLE_DIR%app\\pilot-server.jsa" set "PILOT_CDS_OPT=-XX:SharedArchiveFile=%PILOT_BUNDLE_DIR%app\\pilot-server.jsa"',
-    '"%PILOT_BUNDLE_DIR%runtime\\bin\\java.exe" --enable-native-access=ALL-UNNAMED %PILOT_CDS_OPT% -jar "%PILOT_BUNDLE_DIR%app\\pilot-server.jar" --server.address=127.0.0.1 %*',
+    '"%PILOT_BUNDLE_DIR%runtime\\bin\\java.exe" --enable-native-access=ALL-UNNAMED %PILOT_CDS_OPT% -jar "%PILOT_BUNDLE_DIR%app\\pilot-server.jar" --server.address=127.0.0.1 --pilot.security.local-control-strict=true %*',
     ''
   ].join('\r\n');
 }
@@ -191,12 +209,14 @@ if [ -f "$CDS_ARCHIVE" ]; then
     -XX:SharedArchiveFile="$CDS_ARCHIVE" \\
     -jar "$HERE/usr/lib/pilot/app/pilot-server.jar" \\
     --server.address=127.0.0.1 \\
+    --pilot.security.local-control-strict=true \\
     "$@"
 fi
 exec "$HERE/usr/lib/pilot/runtime/bin/java" \\
   --enable-native-access=ALL-UNNAMED \\
   -jar "$HERE/usr/lib/pilot/app/pilot-server.jar" \\
   --server.address=127.0.0.1 \\
+  --pilot.security.local-control-strict=true \\
   "$@"
 `;
 }

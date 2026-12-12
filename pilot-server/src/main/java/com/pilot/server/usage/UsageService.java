@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -62,20 +63,10 @@ public class UsageService {
     public UsageReport report(int days) {
         int window = Math.max(1, Math.min(90, days));
         Instant since = Instant.now().minusSeconds((long)window * 24 * 3600);
-        List<EventEnvelope> events = repository.eventsOfType(EventType.RUN_USAGE_UPDATED.wireName(), since);
-
-        // 每 run 取最后一条快照（事件升序读入，覆盖即末值）
-        Map<String, EventEnvelope> lastByRun = new LinkedHashMap<>();
-        for (EventEnvelope event : events) {
-            if (event.payload() instanceof RunUsageUpdated) {
-                lastByRun.put(event.runId(), event);
-            }
-        }
-
         Map<LocalDate, Totals> byDay = new LinkedHashMap<>();
         Map<String, Totals> bySession = new LinkedHashMap<>();
         Totals all = new Totals();
-        for (EventEnvelope event : lastByRun.values()) {
+        for (EventEnvelope event : lastSnapshots(since)) {
             RunUsageUpdated usage = (RunUsageUpdated)event.payload();
             LocalDate date = LocalDate.ofInstant(event.timestamp(), ZONE);
             byDay.computeIfAbsent(date, ignored -> new Totals()).add(usage);
@@ -100,6 +91,29 @@ public class UsageService {
 
         return new UsageReport(window, daily, sessionTotals, all.requests, all.input, all.output, all.cached,
             all.details());
+    }
+
+    /** 今日预算和用量面板按同一规则去重，日期边界使用系统本地时区。 */
+    public double todayUsdCost() {
+        Instant startOfDay = LocalDate.now(ZONE).atStartOfDay(ZONE).toInstant();
+        Totals today = new Totals();
+        for (EventEnvelope event : lastSnapshots(startOfDay)) {
+            today.add((RunUsageUpdated)event.payload());
+        }
+        return today.costs.getOrDefault("USD", BigDecimal.ZERO).doubleValue();
+    }
+
+    private Collection<EventEnvelope> lastSnapshots(Instant since) {
+        List<EventEnvelope> events = repository.eventsOfType(EventType.RUN_USAGE_UPDATED.wireName(), since);
+
+        // 每 run 取最后一条快照（事件升序读入，覆盖即末值）
+        Map<String, EventEnvelope> lastByRun = new LinkedHashMap<>();
+        for (EventEnvelope event : events) {
+            if (event.payload() instanceof RunUsageUpdated) {
+                lastByRun.put(event.runId(), event);
+            }
+        }
+        return lastByRun.values();
     }
 
     /** 历史快照可能只记命中数。总量保留它们，命中率只使用同时有分子和分母的快照。 */
@@ -131,7 +145,9 @@ public class UsageService {
             observedInput += detail.observedCacheInputTokens();
             writes += detail.cacheWriteTokens();
             observedCached += detail.cacheReadTokens();
-            detail.costs().forEach((currency, cost) -> costs.merge(currency, cost, BigDecimal::add));
+            if (detail.costs() != null) {
+                detail.costs().forEach((currency, cost) -> costs.merge(currency, cost, BigDecimal::add));
+            }
         }
 
         int requestCount() {

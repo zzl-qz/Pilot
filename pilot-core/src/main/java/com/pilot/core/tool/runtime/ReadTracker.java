@@ -20,6 +20,7 @@ import com.pilot.core.util.Sha256;
  * 同时按规范化路径与内容指纹维护已交付闭区间表，只拦截高重叠重复读取，不误伤大文件顺次分页。
  */
 public final class ReadTracker implements ReadGuard {
+    private static final org.slf4j.Logger LOGGER = org.slf4j.LoggerFactory.getLogger(ReadTracker.class);
 
     private record FileStamp(long modifiedMillis, long sizeBytes, String digest) {
         String token() {
@@ -253,7 +254,33 @@ public final class ReadTracker implements ReadGuard {
     }
 
     private static Path normalize(Path file) {
-        return file.toAbsolutePath().normalize();
+        Path abs = file.toAbsolutePath().normalize();
+        try {
+            if (!Files.isSymbolicLink(abs) && Files.exists(abs)) {
+                return abs.toRealPath();
+            }
+            Path cursor = abs.getParent();
+            java.util.ArrayDeque<Path> tail = new java.util.ArrayDeque<>();
+            if (abs.getFileName() != null) {
+                tail.addFirst(abs.getFileName());
+            }
+            while (cursor != null && !Files.exists(cursor)) {
+                if (cursor.getFileName() != null) {
+                    tail.addFirst(cursor.getFileName());
+                }
+                cursor = cursor.getParent();
+            }
+            if (cursor != null) {
+                Path resolved = cursor.toRealPath();
+                for (Path segment : tail) {
+                    resolved = resolved.resolve(segment);
+                }
+                return resolved.normalize();
+            }
+        } catch (IOException error) {
+            LOGGER.debug("解析真实目录失败，回退规范路径: {}", file, error);
+        }
+        return abs;
     }
 
     private static FileStamp stamp(Path file) {

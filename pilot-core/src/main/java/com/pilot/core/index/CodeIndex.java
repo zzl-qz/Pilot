@@ -7,6 +7,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -31,7 +32,9 @@ public final class CodeIndex {
     private final Path workspaceRoot;
     private final List<LanguageSymbolExtractor> extractors;
     private final Map<String, FileIndexSnapshot> snapshots = new ConcurrentHashMap<>();
+    private final Map<String, List<SymbolEntry>> symbolsByName = new ConcurrentHashMap<>();
     private final Object refreshLock = new Object();
+    private volatile long lastRefreshNanos;
 
     /**
      * 使用默认语言提取器（Java / TypeScript / JavaScript / Python）构造工作区代码索引。
@@ -63,11 +66,22 @@ public final class CodeIndex {
      * <p>示例：{@code int updatedCount = index.refreshWorkspace();}
      */
     public int refreshWorkspace() throws IOException {
+        return refreshWorkspace(Duration.ZERO);
+    }
+
+    /** 带最小刷新冷却窗口的全工作区增量扫描；在冷却窗口内跳过重复遍历以降低热点工具调用开销。 */
+    public int refreshWorkspace(Duration cooldown) throws IOException {
         synchronized (refreshLock) {
+            if (cooldown != null && !cooldown.isZero() && !cooldown.isNegative() && lastRefreshNanos != 0L
+                && (System.nanoTime() - lastRefreshNanos) < cooldown.toNanos()) {
+                return 0;
+            }
             Set<String> seenPaths = new HashSet<>();
             WorkspaceIndexVisitor visitor = new WorkspaceIndexVisitor(seenPaths);
             Files.walkFileTree(workspaceRoot, visitor);
-            snapshots.keySet().removeIf(relativePath -> !seenPaths.contains(relativePath));
+            snapshots.keySet().stream().filter(path -> !seenPaths.contains(path)).toList()
+                .forEach(this::removeSnapshotLocked);
+            lastRefreshNanos = System.nanoTime();
             return visitor.reindexedCount;
         }
     }
@@ -85,7 +99,7 @@ public final class CodeIndex {
             assertInsideWorkspace(canonical);
             String relativePath = toRelativePath(canonical);
             if (!Files.isRegularFile(canonical)) {
-                return snapshots.remove(relativePath) != null ? 1 : 0;
+                return removeSnapshotLocked(relativePath) ? 1 : 0;
             }
             return indexRegularFile(canonical, relativePath, false);
         }
@@ -101,10 +115,11 @@ public final class CodeIndex {
             return List.of();
         }
         String target = symbolName.strip();
-        List<SymbolEntry> matches = new ArrayList<>();
-        for (FileIndexSnapshot snapshot : snapshots.values()) {
-            collectMatchingSymbols(snapshot, target, matches);
+        List<SymbolEntry> indexed = symbolsByName.get(target);
+        if (indexed == null || indexed.isEmpty()) {
+            return List.of();
         }
+        List<SymbolEntry> matches = new ArrayList<>(indexed);
         matches.sort(Comparator.comparing(SymbolEntry::relativePath).thenComparingInt(SymbolEntry::startLine));
         return List.copyOf(matches);
     }
@@ -228,7 +243,7 @@ public final class CodeIndex {
         Path realFile = file.toRealPath();
         assertInsideWorkspace(realFile);
         if (Files.size(realFile) > CodeIndexDiskReader.MAX_INDEXABLE_BYTES) {
-            snapshots.remove(relativePath);
+            removeSnapshotLocked(relativePath);
             return 0;
         }
         FileIndexSnapshot existing = snapshots.get(relativePath);
@@ -239,15 +254,41 @@ public final class CodeIndex {
         if (updated == null) {
             return 0;
         }
-        snapshots.put(relativePath, updated);
+        putSnapshotLocked(relativePath, updated);
         return 1;
     }
 
-    private static void collectMatchingSymbols(FileIndexSnapshot snapshot, String target, List<SymbolEntry> matches) {
-        for (SymbolEntry symbol : snapshot.symbols()) {
-            if (symbol.name().equals(target)) {
-                matches.add(symbol);
-            }
+    private void putSnapshotLocked(String relativePath, FileIndexSnapshot updated) {
+        removeIndexedSymbolsLocked(snapshots.put(relativePath, updated));
+        for (SymbolEntry symbol : updated.symbols()) {
+            symbolsByName.compute(symbol.name(), (ignored, current) -> {
+                List<SymbolEntry> next = current == null ? new ArrayList<>(1) : new ArrayList<>(current);
+                next.add(symbol);
+                return List.copyOf(next);
+            });
+        }
+    }
+
+    private boolean removeSnapshotLocked(String relativePath) {
+        FileIndexSnapshot previous = snapshots.remove(relativePath);
+        if (previous == null) {
+            return false;
+        }
+        removeIndexedSymbolsLocked(previous);
+        return true;
+    }
+
+    private void removeIndexedSymbolsLocked(FileIndexSnapshot previous) {
+        if (previous == null) {
+            return;
+        }
+        String targetPath = previous.relativePath();
+        for (SymbolEntry symbol : previous.symbols()) {
+            symbolsByName.computeIfPresent(symbol.name(), (ignored, current) -> {
+                List<SymbolEntry> kept =
+                    current.stream().filter(item -> !targetPath.equals(item.relativePath())).toList();
+                return kept.isEmpty() ? null : kept;
+            });
         }
     }
 

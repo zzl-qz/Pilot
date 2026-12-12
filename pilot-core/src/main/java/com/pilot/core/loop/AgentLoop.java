@@ -1,6 +1,7 @@
 package com.pilot.core.loop;
 
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -45,6 +46,10 @@ import com.pilot.core.exec.ExecutionBackends.Selection;
 import com.pilot.core.flow.WorkflowGuard;
 import com.pilot.core.hook.HookTrustStore;
 import com.pilot.core.hook.Hooks;
+import com.pilot.core.ledger.LedgerEntry;
+import com.pilot.core.ledger.LedgerModelProjector;
+import com.pilot.core.ledger.RunLedger;
+import com.pilot.core.ledger.ToolOutcome;
 import com.pilot.core.lint.LintGate;
 import com.pilot.core.lint.SourceFiles;
 import com.pilot.core.message.Attachment;
@@ -212,6 +217,7 @@ public final class AgentLoop {
     private AdversarialReasoningReviewer adversarialReviewer;
     private WorkflowGuard workflowGuard = WorkflowGuard.disabled();
     private IndependentVerificationGate independentVerificationGate = IndependentVerificationGate.disabled();
+    private final RunLedger runLedger = new RunLedger();
     private int lastCompletedPlanSteps;
     private int adversarialChallengeRounds;
     private Counterexample counterexample;
@@ -418,6 +424,7 @@ public final class AgentLoop {
     }
 
     private int stopHookBlocks;
+    private LoopContext activeContext;
 
     private Supplier<String> taskContext = () -> "";
     private BooleanSupplier completionClaim = () -> true;
@@ -494,6 +501,7 @@ public final class AgentLoop {
         this.contextFitter =
             new LoopContextFitter(this.client, this.tools, this.config, this.toolExecutor, this.observedCacheHit,
                 new LoopContextFitter.Callbacks(() -> this.hooks, this::beforeHookGuard, this::requestMessages));
+        this.contextFitter.setCompactionFactsSupplier(() -> LedgerModelProjector.renderCompactSummary(this.runLedger));
         this.modelCaller =
             new LoopModelCaller(this.client, this.tools, this.contextFitter, createModelCallerHost(), retryPause);
     }
@@ -598,10 +606,12 @@ public final class AgentLoop {
         Objects.requireNonNull(events, "events must not be null");
         Objects.requireNonNull(checkpoint, "checkpoint must not be null");
         String goal = Checks.isNotBlank(userInput, () -> new IllegalArgumentException("userInput must not be blank"));
-        this.activeGoal = goal;
         List<Message> messages = seed(history);
         contextFitter.seedObserved(messages, false);
         this.activeGoal = goal == null ? "" : goal;
+        if (!this.activeGoal.isBlank()) {
+            runLedger.appendEntry(new LedgerEntry.UserGoalEntry(this.activeGoal, List.of(), Instant.now()));
+        }
         this.completionGate =
             new CompletionGate(this::strictCompletionChecks, goal, lintGate, readOnlySession, selfReviewEnabled);
         lintGate.lock(qualityWorkspace);
@@ -610,6 +620,11 @@ public final class AgentLoop {
         messages.add(Message.user(goal, attachments == null ? List.of() : attachments,
             imagePositions == null ? List.of() : imagePositions));
         return loop(messages, events, checkpoint);
+    }
+
+    /** 返回当前运行的追加式结构化事实账本，供审计、验证与压缩投影使用。 */
+    public RunLedger ledger() {
+        return runLedger;
     }
 
     /** 显式只读会话（如 mode="plan" 或 review）：收尾门直接放行无改动结果，不依赖 GoalIntent 动词推断。 */
@@ -656,11 +671,15 @@ public final class AgentLoop {
         RequestBudget.closeDanglingToolCalls(messages);
         Checks.isTrue(messages.size() > 1, () -> new IllegalArgumentException("history is empty, nothing to resume"));
         this.activeGoal = goal == null ? "" : goal;
+        if (!this.activeGoal.isBlank()) {
+            runLedger.appendEntry(new LedgerEntry.UserGoalEntry(this.activeGoal, List.of(), Instant.now()));
+        }
         this.completionGate =
             new CompletionGate(this::strictCompletionChecks, goal, lintGate, readOnlySession, selfReviewEnabled);
         lintGate.lock(qualityWorkspace);
         contextFitter.setRunStartIndex(LoopContextFitter.locateResumeStartIndex(messages, goal));
         this.completionGate.restoreFrom(history);
+        modelCaller.beginRun();
         return loop(messages, events, checkpoint);
     }
 
@@ -685,6 +704,7 @@ public final class AgentLoop {
         LoopUsageTracker usage = new LoopUsageTracker(events, this::noteUsage, client::capacity);
         DynamicPollTracker dynamicPolls = new DynamicPollTracker(config.repeatRemindAt(), config.repeatAbortAt());
         LoopContext context = initLoopContext(messages, events, checkpoint);
+        this.activeContext = context;
         stopHookBlocks = 0;
         adversarialChallengeRounds = 0;
         counterexample = null;
@@ -776,6 +796,7 @@ public final class AgentLoop {
                 emitIntermediateResponse(content, reasoning, events);
                 Result cancelled = handleToolCalls(calls, context, repeatState, dynamicPolls);
                 if (cancelled != null) {
+                    loopOutcome = cancelled;
                     return cancelled;
                 }
                 // 每步落盘，进程被打断时最多丢当前这一步
@@ -801,7 +822,11 @@ public final class AgentLoop {
         } finally {
             // 不管从哪条路退出，都先落盘并确定性触发 SessionEnd 生命周期钩子
             safeCheckpoint(checkpoint, messages);
-            fireSessionEndHook(context, loopOutcome);
+            try {
+                fireSessionEndHook(context, loopOutcome);
+            } finally {
+                this.activeContext = null;
+            }
         }
     }
 
@@ -865,7 +890,7 @@ public final class AgentLoop {
             context.runtimeGuidance().add(observation.strip());
         }
         int remainingSteps = config.maxSteps() - step + 1;
-        if (remainingSteps <= Math.clamp(config.maxSteps() / 4, 1, 2)) {
+        if (config.maxSteps() >= 4 && remainingSteps <= Math.clamp(config.maxSteps() / 10, 2, 5)) {
             context.runtimeGuidance().add(LoopPromptCatalog.render("loop/budget-approaching", Map.of()));
         }
     }
@@ -1381,6 +1406,15 @@ public final class AgentLoop {
         }
         outcome = independentVerificationGate.checkProjectPolicy(outcome, context.changedFiles(),
             completionGate.currentChecks(), workflowGuard.phase() != WorkflowGuard.Phase.SCOPED_EDIT);
+        boolean verifyFailed = outcome.status() != IndependentVerificationGate.Status.PASS;
+        List<String> verifyFailureSummaries =
+            verifyFailed && !outcome.reason().isBlank() ? List.of(outcome.reason()) : List.of();
+        runLedger
+            .appendEntry(new LedgerEntry.VerificationEntry(new ToolOutcome.VerifyOutcome("independent-verification",
+                !verifyFailed, verifyFailed ? 0 : 1, verifyFailed ? 1 : 0, verifyFailureSummaries), "", Instant.now()));
+        if (!verifyFailed && independentVerificationGate.lastPassNoSuite()) {
+            completionGate.markAssessedWithoutTestSuite();
+        }
         if (outcome.status() == IndependentVerificationGate.Status.RETRY_FIX) {
             workflowGuard.returnToImplementingForFix();
             if (phaseRouter != null) {
@@ -1758,6 +1792,7 @@ public final class AgentLoop {
                 checks.add(check);
             }
         }
+        recordLedgerToolFact(call, outcome);
         messages.add(Message.tool(call.callId(), outcome.result()));
         if (counterexample != null) {
             counterexample.observe(call, outcome);
@@ -1786,6 +1821,29 @@ public final class AgentLoop {
         if (outcomeListener != null) {
             outcomeListener.accept(call, outcome);
         }
+    }
+
+    private void recordLedgerToolFact(ToolCall call, ToolExecutor.Outcome outcome) {
+        if (call == null || outcome == null || ToolResults.isSkipped(outcome.result())) {
+            return;
+        }
+        String callId = call.callId() == null || call.callId().isBlank() ? "call" : call.callId();
+        String toolName = call.name() == null || call.name().isBlank() ? "tool" : call.name();
+        ToolOutcome fact;
+        if (ToolResults.isError(outcome.result())) {
+            String snippet = outcome.result() == null ? "Tool failed" : outcome.result().strip();
+            String concise = snippet.length() > 240 ? snippet.substring(0, 240) + "…" : snippet;
+            fact = new ToolOutcome.FailureOutcome("TOOL_ERROR", concise.isEmpty() ? "Tool failed" : concise, true);
+        } else if (!outcome.changedPaths().isEmpty()) {
+            fact = new ToolOutcome.EditOutcome(callId, outcome.changedPaths(), List.of());
+        } else if (!outcome.checks().isEmpty()) {
+            String summary = outcome.checks().getLast();
+            int exitCode = VerificationCheck.isFailing(summary) ? 1 : 0;
+            fact = new ToolOutcome.CommandOutcome(toolName, ".", exitCode, false, summary, outcome.changedPaths());
+        } else {
+            return;
+        }
+        runLedger.appendEntry(new LedgerEntry.ToolFactEntry(callId, toolName, fact, Instant.now()));
     }
 
     /** 快照连续三次都是 0 个可点击元素时停手。读文件、跑检查这种重复不在这里中断。 */
@@ -2035,16 +2093,23 @@ public final class AgentLoop {
     }
 
     private Result stopForCancellation(List<Message> messages, Consumer<SessionEvent> events) {
+        LoopContext ctx = this.activeContext;
+        List<String> changed = ctx == null ? List.of() : List.copyOf(ctx.changedFiles());
+        List<String> checksOut = ctx == null ? List.of() : List.copyOf(ctx.checks());
+        List<PlanItem> plan = planSnapshot();
         String reason = cancellation.reason();
         if (reason != null && reason.startsWith(RunFailureCode.BUDGET_EXHAUSTED.name())) {
-            return new Result(null, RunFailureCode.BUDGET_EXHAUSTED.name(), conversation(messages));
+            events.accept(new RunFailed(RunFailureCode.BUDGET_EXHAUSTED, reason, false));
+            return new Result(null, RunFailureCode.BUDGET_EXHAUSTED.name(), conversation(messages), changed, checksOut,
+                plan);
         }
-        return cancel(messages, events);
+        return cancel(messages, events, changed, checksOut, plan);
     }
 
-    private Result cancel(List<Message> messages, Consumer<SessionEvent> events) {
+    private Result cancel(List<Message> messages, Consumer<SessionEvent> events, List<String> changed,
+        List<String> checksOut, List<PlanItem> plan) {
         events.accept(new RunCancelled("运行已被用户取消。"));
-        return new Result(null, RunFailureCode.CANCELLED.name(), conversation(messages));
+        return new Result(null, RunFailureCode.CANCELLED.name(), conversation(messages), changed, checksOut, plan);
     }
 
     /** 端点报告了缓存命中或写入（且用量确实来自端点）才认；估出来的缓存量不能当证据。 */

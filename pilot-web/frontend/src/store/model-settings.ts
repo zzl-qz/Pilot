@@ -21,7 +21,7 @@ function applySettings(draft: StoreState, data: ApiResults['settings'] | null) {
   draft.modelOptions = Array.isArray(data?.modelOptions) ? data.modelOptions : [];
 }
 
-export function createModelSettingsActions({ set, get }: StoreContext, tracker?: SettingsSequenceTracker): StoreSlice<'loadSettings' | 'savePermissionMode' | 'saveCompletionChecks' | 'saveSandboxEnabled' | 'clearModelKey' | 'resetModelFeedback' | 'saveModel' | 'probeModels'> {
+export function createModelSettingsActions({ set, get }: StoreContext, tracker?: SettingsSequenceTracker): StoreSlice<'loadSettings' | 'savePermissionMode' | 'saveCompletionChecks' | 'saveSandboxEnabled' | 'saveBudgetSettings' | 'clearModelKey' | 'resetModelFeedback' | 'saveModel' | 'probeModels'> {
   const nextSettingsSeq = () => tracker ? tracker.nextLoadSequence('settings') : ++fallbackSettingsSequence;
   const isSettingsCurrent = (seq: number) => tracker ? tracker.isLoadSequenceCurrent('settings', seq) : seq === fallbackSettingsSequence;
   return {
@@ -105,6 +105,35 @@ export function createModelSettingsActions({ set, get }: StoreContext, tracker?:
         return true;
       } catch (error) {
         get().showNotice('保存命令沙箱开关失败：' + humanizeError(error).message);
+        return false;
+      }
+    },
+    async saveBudgetSettings(body) {
+      nextSettingsSeq();
+      try {
+        const data = await api.saveBudgetSettings(body);
+        nextSettingsSeq();
+        set((draft) => {
+          if (data) {
+            applySettings(draft, data);
+          }
+          if (draft.settingsData) {
+            if (draft.settingsData.runCostCapUsd == null) {
+              draft.settingsData.runCostCapUsd = body.runCostCapUsd;
+            }
+            if (draft.settingsData.dailyCostCapUsd == null) {
+              draft.settingsData.dailyCostCapUsd = body.dailyCostCapUsd;
+            }
+            if (!data) {
+              draft.settingsData.runCostCapUsd = body.runCostCapUsd;
+              draft.settingsData.dailyCostCapUsd = body.dailyCostCapUsd;
+            }
+          }
+        });
+        get().showNotice('费用预算上限已保存');
+        return true;
+      } catch (error) {
+        get().showNotice('保存预算上限失败：' + humanizeError(error).message);
         return false;
       }
     },

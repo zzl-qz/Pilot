@@ -19,7 +19,6 @@ import java.util.function.UnaryOperator;
 
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
-import com.pilot.core.permission.SensitiveFileGuard;
 import com.pilot.core.tool.BoundTool;
 import com.pilot.core.tool.SnapshotSink;
 import com.pilot.core.tool.ToolPaths;
@@ -694,7 +693,7 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
 
     @Override
     public boolean confirm(Map<String, Object> args) {
-        if (SensitiveFileGuard.containsSensitivePath(writtenPaths(args))) {
+        if (writtenPaths(args).stream().anyMatch(path -> FileWriteTool.isSensitiveTarget(paths, path))) {
             return true;
         }
         // 同时用 PatchParser 复核原始路径，防止通过超长填充（如 ././.../.env > 300 字符）绕过 ToolPaths.valid()
@@ -705,8 +704,8 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
         try {
             List<Operation> ops = new PatchParser(raw).parse();
             for (Operation op : ops) {
-                if (SensitiveFileGuard.isSensitivePath(op.path())
-                    || (op.moveTo() != null && SensitiveFileGuard.isSensitivePath(op.moveTo()))) {
+                if (FileWriteTool.isSensitiveTarget(paths, op.path())
+                    || (op.moveTo() != null && FileWriteTool.isSensitiveTarget(paths, op.moveTo()))) {
                     return true;
                 }
             }

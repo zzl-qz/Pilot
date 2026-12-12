@@ -869,3 +869,117 @@ html[data-theme] .turn-output-count {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* === 8. Connection / Auth Banner & Root Error Shell === */
+.root-error-shell {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-6);
+  background: var(--surface-ground);
+  color: var(--ink-primary);
+}
+
+.root-error-card {
+  width: 100%;
+  max-width: 540px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-5);
+  border: 1px solid var(--status-danger-border);
+  border-radius: var(--radius-lg);
+  background: var(--surface-canvas);
+}
+
+.root-error-header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.root-error-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px var(--space-2);
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--status-danger-border);
+  background: var(--status-danger-bg);
+  color: var(--status-danger-ink);
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+
+.root-error-title {
+  margin: 0;
+  font-size: var(--text-base);
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.root-error-copy {
+  margin: 0;
+  font-size: var(--text-md);
+  line-height: 1.5;
+  color: var(--ink-secondary);
+}
+
+html[data-theme] body .app .connection-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--status-warn-border);
+  background: var(--status-warn-bg);
+  font-size: var(--text-sm);
+}
+
+html[data-theme] body .app .connection-banner.is-unauthorized {
+  border-bottom-color: var(--status-danger-border);
+  background: var(--status-danger-bg);
+}
+
+html[data-theme] body .app .connection-banner-copy {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+}
+
+html[data-theme] body .app .connection-banner-title {
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+
+html[data-theme] body .app .connection-banner-detail {
+  color: var(--ink-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+html[data-theme] body .app .connection-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: none;
+}
+
+html[data-theme] body .app .topbar-sandbox-badge.pilot-status-pill {
+  flex: none;
+  font-size: var(--text-xs);
+}
+
+html[data-theme] body .app .topbar-review-end {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+html[data-theme] body .app .topbar-review-kbd {
+  opacity: 0.72;
+}

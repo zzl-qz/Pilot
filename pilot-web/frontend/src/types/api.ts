@@ -462,14 +462,15 @@ export interface ApiResults {
   worktreePrune: S.GitWorktreesPruneResult;
   workspaceRoots: S.WorkspaceServiceRootEntry[];
   workspaceBrowse: S.WorkspaceServiceBrowseResult & { entries?: S.WorkspaceServiceDirectoryEntry[] };
-  settings: S.SettingsControllerSettingsResponse;
-  savePermissionMode: S.SettingsControllerSettingsResponse;
-  saveCompletionChecks: S.SettingsControllerSettingsResponse;
-  saveSandboxEnabled: S.SettingsControllerSettingsResponse;
+  settings: SettingsWithBudget;
+  savePermissionMode: SettingsWithBudget;
+  saveCompletionChecks: SettingsWithBudget;
+  saveSandboxEnabled: SettingsWithBudget;
+  saveBudgetSettings: SettingsWithBudget;
   permissionRules: S.PermissionRulesControllerRulesResponse;
   savePermissionRules: S.PermissionRulesControllerRulesResponse;
-  saveModel: S.SettingsControllerSettingsResponse;
-  clearModelKey: S.SettingsControllerSettingsResponse;
+  saveModel: SettingsWithBudget;
+  clearModelKey: SettingsWithBudget;
   modelProfiles: ModelProfilesView;
   createModelProfile: ModelProfilesView;
   updateModelProfile: ModelProfilesView;
@@ -703,6 +704,17 @@ export interface SessionSnapshotPayload {
   readonly activeRunId?: string | null;
 }
 
+/** Batch 4 后端补全 schema 前的前端预算上限扩展字段（0 表示不限制）。 */
+export type SettingsWithBudget = S.SettingsControllerSettingsResponse & {
+  runCostCapUsd?: number | null;
+  dailyCostCapUsd?: number | null;
+};
+
+export interface CostBudgetUpdateRequest {
+  runCostCapUsd: number;
+  dailyCostCapUsd: number;
+}
+
 /** 对应 HealthController.HealthResponse 的健康状态 DTO。 */
 interface HealthSnapshot {
   readonly status: string;
@@ -716,7 +728,7 @@ interface HealthSnapshot {
 /** 工作台首屏聚合快照响应体（对应 GET /api/workbench/snapshot，对齐后端单源 DTO）。 */
 export interface WorkbenchSnapshotPayload {
   readonly health: HealthSnapshot;
-  readonly settings: S.SettingsControllerSettingsResponse | null;
+  readonly settings: SettingsWithBudget | null;
   readonly projects: S.ProjectControllerProjectResponse[];
   readonly sessions: S.SessionControllerSessionResponse[];
 }
