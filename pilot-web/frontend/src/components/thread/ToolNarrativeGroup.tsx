@@ -200,23 +200,56 @@ const ThinkingStepRow = memo(function ThinkingStepRow({
   );
 });
 
+function resolveToolGroupTitle(options: {
+  running: number;
+  total: number;
+  needsAttention: boolean;
+  isPureExplore: boolean;
+}): string {
+  if (options.running > 0) return `${options.running} 项正在执行`;
+  if (options.needsAttention) return `${options.total} 项操作`;
+  if (options.isPureExplore) return `已探索工作区 · ${options.total} 项操作`;
+  return `已完成 ${options.total} 项操作`;
+}
+
+function resolveToolGroupTone(running: number, failed: boolean, needsAttention: boolean): string {
+  if (running > 0) return 'is-live';
+  if (failed) return 'is-error';
+  if (needsAttention) return 'is-attention';
+  return 'is-done';
+}
+
+function renderToolSegment(seg: ReturnType<typeof partitionToolSegments>[number]) {
+  if (seg.kind === 'cluster') return <ExploreCluster key={seg.key} tools={seg.tools} />;
+  if (seg.kind === 'thinking') {
+    return <ThinkingStepRow key={seg.key} text={seg.text} startedAt={seg.startedAt} finishedAt={seg.finishedAt} />;
+  }
+  return <ToolRow key={seg.tool.callId} tool={seg.tool} />;
+}
+
 /**
  * 操作组单独 memo：流式输出时只有 reply 在变，tools 与 steps 未变时直接跳过比对。
  * 默认收起为单行摘要，展开后按时间序呈现在思考笔记与操作记录，并在固定最大高度内滚动。
  */
 export const ToolGroup = memo(function ToolGroup({ tools, steps, startedAt, finishedAt }: ToolGroupProps) {
-  const hasActive = tools.some((tool) => tool.status === 'run');
+  const hasActive = useMemo(() => tools.some((tool) => tool.status === 'run'), [tools]);
   const sessionLive = useStore((state) => hasActive && state.running);
   const threadDensity = useStore((state) => state.ui.threadDensity || 'normal');
-  const running = sessionLive ? tools.filter((tool) => tool.status === 'run').length : 0;
+  const running = useMemo(
+    () => (sessionLive ? tools.filter((tool) => tool.status === 'run').length : 0),
+    [sessionLive, tools],
+  );
   // 会话已停时，还停在 run 的行界面上会当成中断；组头统计也要跟显示一致，别再写「正在执行」。
-  const attention = tools.filter((tool) => {
+  const attention = useMemo(() => tools.filter((tool) => {
     const status = tool.status === 'run' && !sessionLive ? 'interrupted' : tool.status;
     return ['error', 'wait', 'interrupted'].includes(status);
-  });
+  }), [tools, sessionLive]);
   const needsAttention = attention.length > 0;
-  const failed = attention.some((tool) => tool.status === 'error');
-  const isPureExplore = tools.length > 0 && tools.every((tool) => EXPLORE_TOOL_NAMES.has(tool.name));
+  const failed = useMemo(() => attention.some((tool) => tool.status === 'error'), [attention]);
+  const isPureExplore = useMemo(
+    () => tools.length > 0 && tools.every((tool) => EXPLORE_TOOL_NAMES.has(tool.name)),
+    [tools],
+  );
   // 操作组一律收起，除非用户自己点开或切换到详细密度：滚动历史或新建回合时不自动撑开。
   const [open, setOpen] = useState(() => threadDensity === 'verbose');
   useEffect(() => {
@@ -232,6 +265,7 @@ export const ToolGroup = memo(function ToolGroup({ tools, steps, startedAt, fini
     () => (filterAttention ? visibleTools.map((tool) => ({ kind: 'item' as const, tool })) : partitionToolSegments(visibleTools, sessionLive, steps)),
     [filterAttention, visibleTools, sessionLive, steps]
   );
+  const countsLabel = useMemo(() => toolCounts(tools), [tools]);
   const toolSpan = computeToolSpanSeconds(tools, running > 0);
   const spanEnd = running > 0 ? Date.now() : finishedAt;
   const overallSpan = startedAt != null && spanEnd != null ? Math.max(0, Math.round((spanEnd - startedAt) / 1000)) : null;
@@ -239,13 +273,13 @@ export const ToolGroup = memo(function ToolGroup({ tools, steps, startedAt, fini
   const durationLabel = spanSeconds != null && spanSeconds >= 1 ? formatProcessDuration(spanSeconds) : '';
   const activePeek = running > 0 ? summarizeActiveTool(tools) : '';
   const lastTool = tools[tools.length - 1];
-  const groupTitle = running > 0
-    ? `${running} 项正在执行`
-    : needsAttention
-      ? `${tools.length} 项操作`
-      : isPureExplore
-        ? `已探索工作区 · ${tools.length} 项操作`
-        : `已完成 ${tools.length} 项操作`;
+  const groupTitle = resolveToolGroupTitle({
+    running,
+    total: tools.length,
+    needsAttention,
+    isPureExplore,
+  });
+  const groupTone = resolveToolGroupTone(running, failed, needsAttention);
 
   const toggleAttentionFilter = (event: React.MouseEvent<HTMLButtonElement>) => {
     event.preventDefault();
@@ -278,12 +312,15 @@ export const ToolGroup = memo(function ToolGroup({ tools, steps, startedAt, fini
         open={open}
         onToggle={(event) => setOpen(event.currentTarget.open)}
       >
-        <summary className="tool-group-head">
+        <summary className="tool-group-head" aria-expanded={open}>
           {running > 0 && !needsAttention && <Spinner size="sm" shade="subtle" aria-hidden="true" />}
+          {!(running > 0 && !needsAttention) && (
+            <span className={`tool-group-state-dot ${groupTone}`} aria-hidden="true" />
+          )}
           <span className={`tool-group-label tabular-nums${running > 0 ? ' pilot-shimmer process-live-shimmer' : ''}`}>
             {groupTitle}
           </span>
-          <span className="tool-group-count">{toolCounts(tools)}</span>
+          <span className="tool-group-count">{countsLabel}</span>
           {durationLabel && <span className="tool-group-duration tabular-nums">{durationLabel}</span>}
           {!open && activePeek && <span className="tool-group-peek" title={activePeek}>{activePeek}</span>}
           {needsAttention && (
@@ -328,13 +365,7 @@ export const ToolGroup = memo(function ToolGroup({ tools, steps, startedAt, fini
                 onClick={() => setVisibleLimit((prev) => prev + TOOL_SEGMENT_STEP)}
               />
             )}
-            {renderedSegments.map((seg) => (
-              seg.kind === 'cluster'
-                ? <ExploreCluster key={seg.key} tools={seg.tools} />
-                : seg.kind === 'thinking'
-                  ? <ThinkingStepRow key={seg.key} text={seg.text} startedAt={seg.startedAt} finishedAt={seg.finishedAt} />
-                  : <ToolRow key={seg.tool.callId} tool={seg.tool} />
-            ))}
+            {renderedSegments.map((seg) => renderToolSegment(seg))}
           </ProcessScrollViewport>
         )}
       </details>

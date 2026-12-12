@@ -1,6 +1,7 @@
 package com.pilot.server.session;
 
 import java.nio.file.Path;
+import java.util.List;
 
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -37,6 +38,7 @@ import com.pilot.server.work.files.FileWorkbenchService;
 import com.pilot.server.work.products.ArtifactCommentService;
 import com.pilot.server.work.products.SkillDraftService;
 import com.pilot.server.work.products.WorkProductService;
+import com.pilot.server.workspace.RunSnapshotService;
 
 /**
  * 会话的级联删除：删一个会话要同时清掉它的事件、对话记忆、计划、运行记录、沙箱、文档工作台和内存队列。
@@ -75,6 +77,12 @@ public class SessionCleanupService {
     private ArtifactCommentService artifactComments;
     private EffectivePermissionResolver effectivePermissions;
     private SessionPermissionMemory sessionPermissionMemory;
+    private RunSnapshotService snapshots;
+
+    @Autowired(required = false)
+    public void setSnapshots(RunSnapshotService snapshots) {
+        this.snapshots = snapshots;
+    }
 
     @Autowired(required = false)
     public void setPermissionServices(EffectivePermissionResolver effectivePermissions,
@@ -205,9 +213,14 @@ public class SessionCleanupService {
         fileWorkbench.deleteBySession(sessionId);
         // 文档工作台的文档、版本、导出索引和 studio/<docId> 导出目录同样属于会话。
         documents.deleteBySession(sessionId);
+        List<String> sessionRunIds = runs.runIdsBySession(sessionId);
         conversations.delete(sessionId);
         plans.delete(sessionId);
         runs.deleteBySession(sessionId);
+        if (snapshots != null) {
+            snapshots.deleteRuns(sessionRunIds);
+            snapshots.clearUndoPoint(sessionId);
+        }
         // 队列、续跑计数、运行槽位这些都是内存状态，不清理会一直占着
         runStarter.forget(sessionId);
         taskControls.delete(sessionId);

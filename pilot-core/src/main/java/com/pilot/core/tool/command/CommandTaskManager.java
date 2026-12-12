@@ -187,8 +187,7 @@ public final class CommandTaskManager implements AutoCloseable {
         } catch (IOException | RuntimeException failure) {
             log.warn("命令启动失败（{}）：{}", displayCommand, failure.toString());
             if (entry.process != null) {
-                entry.process.descendants().forEach(ProcessHandle::destroyForcibly);
-                entry.process.destroyForcibly();
+                ProcessSupport.terminate(entry.process);
             }
             Task failed = state(entry.task, CommandTaskStatus.FAILED, pid(entry.process), null, Instant.now(),
                 redact("命令启动失败：" + failure.getMessage(), secrets));
@@ -701,7 +700,7 @@ public final class CommandTaskManager implements AutoCloseable {
         }
         if (elapsed >= 100 && entry.process.isAlive()) {
             if (elapsed >= 600) {
-                entry.process.destroyForcibly();
+                ProcessSupport.terminate(entry.process);
             } else {
                 entry.process.destroy();
             }

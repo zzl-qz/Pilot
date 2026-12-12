@@ -1,6 +1,7 @@
 package com.pilot.core.model;
 
 import java.net.URI;
+import java.util.Locale;
 import java.util.Set;
 
 import com.pilot.kit.util.Checks;
@@ -33,6 +34,11 @@ public record ModelProfile(String provider, String model, String cacheMode, Stri
     /** 压缩策略：整体重写成短摘要，或保留前缀以命中缓存。 */
     public static final String COMPACTION_SHORT = "short";
     public static final String COMPACTION_PREFIX = "prefix";
+
+    /** 默认支持 OpenAI 兼容 {@code stream_options.include_usage} 的主流多模型网关主机名。 */
+    private static final Set<String> STREAM_USAGE_GATEWAYS = Set.of("openrouter.ai", "api.groq.com", "api.x.ai",
+        "dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com", "api.moonshot.cn", "api.moonshot.ai",
+        "api.siliconflow.cn", "api.together.xyz", "api.fireworks.ai", "api.minimax.chat", "api.minimaxi.com");
 
     public ModelProfile {
         pricing = pricing == null ? ModelPricing.unknown() : pricing;
@@ -67,6 +73,7 @@ public record ModelProfile(String provider, String model, String cacheMode, Stri
 
     public static ModelProfile resolve(URI endpoint, String model, String provider, String cacheMode, String ttl,
         Boolean instructionMessages, Boolean streamUsage, String compactionMode, ModelPricing pricing) {
+        String host = endpoint == null || endpoint.getHost() == null ? "" : endpoint.getHost().toLowerCase(Locale.ROOT);
         String detected = ModelAdapter.detectProvider(endpoint);
         String actual = provider == null || provider.equals(AUTO) ? detected : provider;
         Checks.isTrue(!AUTO.equals(actual) && ModelAdapter.providerOptions().containsKey(actual),
@@ -93,9 +100,11 @@ public record ModelProfile(String provider, String model, String cacheMode, Stri
             () -> new IllegalArgumentException("不支持的压缩策略"));
         boolean key = actual.equals(PROVIDER_OPENAI) && model != null
             && model.matches("(?:gpt-4.*|gpt-5(?:[.][0-5])?(?:-.*)?|o[134].*)");
+        boolean defaultStreamUsage = actual.equals(PROVIDER_OPENAI) || actual.equals(PROVIDER_DEEPSEEK)
+            || (!actual.equals(PROVIDER_ANTHROPIC) && !actual.equals(PROVIDER_ANTHROPIC_COMPATIBLE)
+                && !actual.equals(PROVIDER_GEMINI) && STREAM_USAGE_GATEWAYS.contains(host));
         return new ModelProfile(actual, model == null ? "" : model, mode, lifetime,
             instructionMessages == null ? actual.equals(PROVIDER_OPENAI) : instructionMessages,
-            streamUsage == null ? actual.equals(PROVIDER_OPENAI) || actual.equals(PROVIDER_DEEPSEEK) : streamUsage,
-            key && !mode.equals(CACHE_NONE), compact, pricing);
+            streamUsage == null ? defaultStreamUsage : streamUsage, key && !mode.equals(CACHE_NONE), compact, pricing);
     }
 }

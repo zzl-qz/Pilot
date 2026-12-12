@@ -8,6 +8,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -20,9 +21,11 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 import org.junit.jupiter.api.Test;
@@ -40,6 +43,7 @@ import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.model.ModelClient;
 import com.pilot.core.model.ModelResponse;
+import com.pilot.core.model.ModelUsage;
 import com.pilot.core.model.NativeCapability;
 import com.pilot.core.permission.PermissionDecision;
 import com.pilot.core.permission.PermissionMode;
@@ -53,6 +57,7 @@ import com.pilot.core.tool.Availability;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolCallScope;
 import com.pilot.core.tool.ToolRegistry;
+import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.WritesFiles;
 import com.pilot.core.tool.command.CommandTaskManager;
 import com.pilot.core.tool.command.RunCommandTool;
@@ -67,7 +72,15 @@ import com.pilot.server.config.WebSearchProperties;
 import com.pilot.server.model.ModelProperties;
 import com.pilot.server.model.ModelSettings;
 import com.pilot.server.multi.SpawnAgentTool;
+import com.pilot.server.multi.SubagentService;
 import com.pilot.server.multi.WorkspaceOverviewService;
+import com.pilot.server.pipeline.AgenticMapReduceRunner;
+import com.pilot.server.pipeline.DeterministicSelectorEngine;
+import com.pilot.server.pipeline.PipelineDefinition;
+import com.pilot.server.pipeline.PipelineRunner;
+import com.pilot.server.pipeline.PipelineStore;
+import com.pilot.server.pipeline.SelectorDefinition;
+import com.pilot.server.pipeline.SelectorStore;
 import com.pilot.server.run.RunRegistry;
 import com.pilot.server.run.TaskControlService;
 import com.pilot.server.skill.SkillService;
@@ -265,21 +278,25 @@ class AgentRunPreparationTest {
                 }, ignored -> {
                 });
             List<String> coreNames = prepared.tools().definitions().stream().map(d -> d.name()).toList();
-            assertTrue(coreNames.size() >= 11 && coreNames.size() <= 14,
-                "全量真实工作区装配的首轮核心工具应收敛至 11~14 个，实际 " + coreNames.size() + " 个：" + coreNames);
-            // 延迟工具依然完整注册在 ToolRegistry 中，可随时按需激活
-            for (String deferred : List.of("git_status", "git_diff", "git_log", "move_file", "delete_file", "web_fetch",
-                "command_status", "command_tasks", "command_logs", "command_input", "stop_command", "read_task_history",
-                "workspace_overview", "process_list")) {
+            assertTrue(coreNames.size() >= 15 && coreNames.size() <= 24,
+                "常驻高频核心工具（含 delete/move_file、command_status/logs/stop 等，非 Git 目录下不含 git_status/diff/log）应保持稳定暴露，实际 "
+                    + coreNames.size() + " 个：" + coreNames);
+            for (String coreEveryday : List.of("delete_file", "move_file", "command_status", "command_logs",
+                "stop_command")) {
+                assertTrue(coreNames.contains(coreEveryday), "高频核心原语首轮应常驻暴露避免破 KV 前缀缓存：" + coreEveryday);
+            }
+            // 低频延迟工具依然完整注册在 ToolRegistry 中，可随时按需激活
+            for (String deferred : List.of("git_branch", "git_commit", "git_stash", "anchored_edit", "web_fetch",
+                "command_tasks", "command_input", "read_task_history", "workspace_overview", "process_list")) {
                 assertTrue(prepared.tools().find(deferred).isPresent(), "延迟工具必须保持已注册：" + deferred);
                 assertFalse(coreNames.contains(deferred), "延迟工具首轮不应暴露：" + deferred);
             }
             // 直调延迟工具自动激活且不改变前段核心工具顺序
-            prepared.tools().enableIfDeferred("delete_file");
+            prepared.tools().enableIfDeferred("command_tasks");
             prepared.tools().enableIfDeferred("web_fetch");
             List<String> afterActivate = prepared.tools().definitions().stream().map(d -> d.name()).toList();
             assertEquals(coreNames, afterActivate.subList(0, coreNames.size()));
-            assertEquals(List.of("delete_file", "web_fetch"),
+            assertEquals(List.of("command_tasks", "web_fetch"),
                 afterActivate.subList(coreNames.size(), afterActivate.size()));
         } finally {
             commandTasks.close();
@@ -795,5 +812,120 @@ class AgentRunPreparationTest {
         } finally {
             commandTasks.close();
         }
+    }
+
+    @Test
+    void configuresBalancedPipelineBudgetCoordinatorAndMapReduceUsageSink() throws Exception {
+        Path src = Files.createDirectories(workspace.resolve("src"));
+        Files.writeString(src.resolve("Demo.java"), "class Demo { void m() { System.gc(); } }\n");
+        JsonMapper mapper = JsonMapper.builder().build();
+        SessionService sessions = new SessionService();
+        String sessionId = sessions.createSession("pipe-cfg", workspace.toString()).id();
+        WorkspaceToolFactory toolFactory = mock(WorkspaceToolFactory.class);
+        when(toolFactory.resolve(anyString())).thenReturn(workspace);
+        when(toolFactory.registryFor(anyString(), anyList(), any(PlanSink.class))).thenReturn(new ToolRegistry());
+        when(toolFactory.sessionExtras(anyString(), anyString())).thenReturn(List.of());
+        PilotDataDir dataDir = new PilotDataDir(workspace.toString());
+        CommandTaskManager commandTasks = new CommandTaskManager(workspace.resolve("commands"), mapper);
+
+        SubagentService subagents = mock(SubagentService.class);
+        AtomicReference<SubagentService.RunContext> capturedPipeCtx = new AtomicReference<>();
+        when(subagents.spawn(any(), any())).thenAnswer(inv -> {
+            capturedPipeCtx.set(inv.getArgument(0));
+            return ToolResult.text("ok");
+        });
+        AtomicReference<Consumer<String>> capturedCoord = new AtomicReference<>();
+        doAnswer(inv -> {
+            capturedCoord.set(inv.getArgument(2));
+            return null;
+        }).when(subagents).registerCoordinator(eq(sessionId), eq("run_p5a"), any());
+
+        AgentRunPreparation preparation =
+            createPreparationWithPipelineAndMapReduce(sessions, mapper, toolFactory, dataDir, subagents, commandTasks);
+        List<String> coordinatorNotices = new ArrayList<>();
+        AtomicInteger usageBefore = new AtomicInteger();
+        AtomicInteger usageAfter = new AtomicInteger();
+        SpawnAgentTool.UsageSink childSink = countingSink(usageBefore, usageAfter);
+        try {
+            AgentRunPreparation.PreparedRun prepared =
+                preparation.prepare(new AgentRunPreparation.PreparationInput(sessionId, "run_p5a", "check", null, false,
+                    List.of(), false, null, false, Set.of(), List.of()), (items, explanation) -> {
+                    }, ignored -> {
+                    }, false);
+            ModelClient stubClient = (msgs, defs) -> new ModelResponse(msgs.getFirst().content().contains("Reducer")
+                ? "## Summary"
+                : "[{\"file\":\"src/Demo.java\",\"line\":1,\"severity\":\"LOW\",\"category\":\"gc\",\"summary\":\"gc\",\"fix\":\"none\"}]",
+                List.of(), new ModelUsage(5, 2, 0, true));
+            ModelSettings modelSettings =
+                new ModelSettings(new ModelProperties("k", "https://api.example.com/v1", "main-model", List.of()),
+                    new InMemorySettingsStore());
+            preparation.configureExecutionTools(new AgentRunPreparation.ExecutionToolsContext(prepared, null, sessionId,
+                "run_p5a", workspace.toString(), false, null, stubClient, name -> stubClient,
+                new PolicyPermissionGate(PermissionMode.AUTO), preparation.loopConfig(prepared, sessionId), () -> false,
+                childSink, null, event -> {
+                }, new InMemoryApprovalBroker(Duration.ofSeconds(30)), null, modelSettings, null,
+                (sid, msg) -> coordinatorNotices.add(msg), () -> true));
+
+            verify(subagents).registerCoordinator(eq(sessionId), eq("run_p5a"), any());
+            capturedCoord.get().accept("coord-ping");
+            assertEquals(List.of("coord-ping"), coordinatorNotices);
+
+            prepared.tools().enable(List.of(ToolNames.RUN_PIPELINE, ToolNames.MAP_REDUCE));
+            prepared.tools().find(ToolNames.RUN_PIPELINE).orElseThrow()
+                .execute(Map.of("action", "run", "name", "review"));
+            assertEquals("run_p5a:pipeline", capturedPipeCtx.get().parentRunId());
+            assertEquals(new SpawnAgentTool.Budget(24, 12, 60), capturedPipeCtx.get().budget());
+
+            String mrOut = prepared.tools().find(ToolNames.MAP_REDUCE).orElseThrow()
+                .execute(Map.of("action", "run", "selector_name", "gc", "map_prompt", "m", "reduce_prompt", "r"));
+            assertTrue(usageBefore.get() >= 2 && usageAfter.get() == usageBefore.get(),
+                "out=" + mrOut + ", before=" + usageBefore.get() + ", after=" + usageAfter.get());
+        } finally {
+            commandTasks.close();
+        }
+    }
+
+    private AgentRunPreparation createPreparationWithPipelineAndMapReduce(SessionService sessions, JsonMapper mapper,
+        WorkspaceToolFactory toolFactory, PilotDataDir dataDir, SubagentService subagents,
+        CommandTaskManager commandTasks) throws Exception {
+        AgentProperties properties = new AgentProperties(workspace.toString(), PermissionMode.AUTO, 8, 3, 5, 300, 1,
+            60_000, false, false, null, null, null, null, null, null, null, null, null, null);
+        PipelineStore pipelineStore = mock(PipelineStore.class);
+        when(pipelineStore.find(workspace, "review"))
+            .thenReturn(Optional.of(new PipelineDefinition("review", "r", "project", List.of(
+                new PipelineDefinition.Step("s1", "subagent", "t", "", "reviewer", "check", 1, false, false, "")))));
+        PipelineRunner pipelineRunner = mock(PipelineRunner.class);
+        when(pipelineRunner.execute(any(), any(), any())).thenAnswer(inv -> {
+            PipelineRunner.ExecutionRequest req = inv.getArgument(0);
+            String out = req.dispatcher().dispatch("reviewer", "s1", "check", false);
+            return new PipelineRunner.PipelineReport("review", true, List.of(), out);
+        });
+        SelectorStore selectorStore = new SelectorStore(dataDir);
+        selectorStore.save(workspace, "project",
+            new SelectorDefinition("gc", "1.0", "gc", SelectorDefinition.KIND_REGEX, "java", List.of("**/*.java"),
+                List.of(), "System\\.gc", "", 1, 20, "project"));
+        DeterministicSelectorEngine selectorEngine = new DeterministicSelectorEngine();
+        AgentRunPreparation preparation =
+            new AgentRunPreparation(sessions, toolFactory, properties, new TaskControlService(mapper, dataDir),
+                commandTasks, new RunSnapshotService(mapper, dataDir), new InMemoryPlanRepository(), mapper,
+                new SkillService(new SkillProperties(false, null), properties, dataDir));
+        preparation.setSubagents(subagents);
+        preparation.setPipelines(pipelineStore, pipelineRunner);
+        preparation.setMapReduce(selectorStore, selectorEngine, new AgenticMapReduceRunner(selectorEngine));
+        return preparation;
+    }
+
+    private static SpawnAgentTool.UsageSink countingSink(AtomicInteger before, AtomicInteger after) {
+        return new SpawnAgentTool.UsageSink() {
+            @Override
+            public void beforeRequest() {
+                before.incrementAndGet();
+            }
+
+            @Override
+            public void afterRequest(long activeMillis, ModelUsage usage) {
+                after.incrementAndGet();
+            }
+        };
     }
 }

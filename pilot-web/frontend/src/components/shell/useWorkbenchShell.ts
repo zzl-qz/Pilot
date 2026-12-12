@@ -2,7 +2,7 @@ import { useEffect, type RefObject } from 'react';
 import { errorInfo } from '../../lib/errors.js';
 import { closeStreams, useStore } from '../../store.js';
 import { isCommandActive } from '../../lib/command-tasks.js';
-import { isShortcutModifier, isModalBlockingShortcuts, isSideChatShortcut, hasVisibleOverlay } from '../../lib/interaction.js';
+import { isAltReviewShortcut, isShortcutModifier, isModalBlockingShortcuts, isSideChatShortcut, hasVisibleOverlay } from '../../lib/interaction.js';
 import { useIdeStore } from '../../lib/ide/ide-store.js';
 import { installSoundUnlock, isDndActive } from '../../lib/sound.js';
 import { watchWorkbench } from '../../lib/workbench-sync.js';
@@ -293,6 +293,24 @@ export function useWorkbenchShortcuts() {
       if (mod && !event.shiftKey && !event.altKey && !event.repeat && event.key.toLowerCase() === 'k') {
         event.preventDefault();
         useStore.getState().setUi({ paletteOpen: !useStore.getState().ui.paletteOpen });
+        return;
+      }
+      if (isAltReviewShortcut(event)) {
+        event.preventDefault();
+        const state = useStore.getState();
+        if (state.ui.ideMode) {
+          setWorkbenchIdeMode(false);
+          state.setUi((ui) => ({
+            inspectorOpen: true,
+            inspectorTab: ui.inspectorTab || 'changes',
+          }));
+          return;
+        }
+        state.setUi((ui) => (
+          ui.inspectorOpen
+            ? { inspectorOpen: false, reviewExpanded: false }
+            : { inspectorOpen: true, inspectorTab: ui.inspectorTab || 'changes' }
+        ));
         return;
       }
       if (mod && !event.shiftKey && !event.altKey && !event.repeat && event.key.toLowerCase() === 'j') {

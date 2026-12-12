@@ -84,6 +84,8 @@ final class CompletionGate {
     private final Set<String> launchedOnCurrentCode = new LinkedHashSet<>();
     /** 标记本轮确实通过直接文件编辑工具改过可验证源码（区别于纯 Git 命令导致的暂存/检出工作区变化）。 */
     private boolean editedCodeDirectly;
+    /** 独立验证门禁确认当前目录无标准工程测试配置并已软放行（若无失败检查，则不因“未跑测试”无限催办）。 */
+    private boolean assessedWithoutTestSuite;
     private String lastFailureDigest = "";
     private String lastFailureSignature = "";
     private int sameFailureSignatureCount;
@@ -199,6 +201,7 @@ final class CompletionGate {
             failingCheckSinceLastCodeChange = false;
             currentTests.clear();
             launchedOnCurrentCode.clear();
+            assessedWithoutTestSuite = false;
             latestCheckPassedByCommand.clear();
         }
         boolean passedNow = !nestedSandboxFailure && outcomeChecks != null && hasPassingCheck(outcomeChecks);
@@ -664,8 +667,15 @@ final class CompletionGate {
         return List.copyOf(currentChecks.values());
     }
 
+    /** 独立验证已确认当前目录无工程测试框架并允许收尾（仍受任何真实失败检查约束）。 */
+    void markAssessedWithoutTestSuite() {
+        if (!failingCheckSinceLastCodeChange) {
+            assessedWithoutTestSuite = true;
+        }
+    }
+
     private boolean needsVerification(List<String> checks) {
-        return !isCurrentVersionVerified(checks);
+        return !isCurrentVersionVerified(checks) && !(assessedWithoutTestSuite && !hasCurrentVersionFailure(checks));
     }
 
     private static boolean hasPassingCheck(List<String> checks) {

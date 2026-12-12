@@ -10,12 +10,23 @@ import com.pilot.kit.util.Copies;
  */
 public record WireResponse(String content, List<WireRequest.WireToolCall> toolCalls, String reasoning,
     String finishReason, WireUsage usage) {
-    public record WireUsage(long inputTokens, long outputTokens, long cachedInputTokens, boolean reported,
-        boolean cacheReadObserved) {
-        public static final WireUsage EMPTY = new WireUsage(0, 0, 0, false);
+    public record WireUsage(long inputTokens, long outputTokens, long cachedInputTokens, long reasoningTokens,
+        boolean reported, boolean cacheReadObserved) {
+        public static final WireUsage EMPTY = new WireUsage(0, 0, 0, 0L, false, false);
 
         public WireUsage(long inputTokens, long outputTokens, long cachedInputTokens, boolean reported) {
-            this(inputTokens, outputTokens, cachedInputTokens, reported, reported && cachedInputTokens > 0);
+            this(inputTokens, outputTokens, cachedInputTokens, 0L, reported, reported && cachedInputTokens > 0);
+        }
+
+        public WireUsage(long inputTokens, long outputTokens, long cachedInputTokens, boolean reported,
+            boolean cacheReadObserved) {
+            this(inputTokens, outputTokens, cachedInputTokens, 0L, reported, cacheReadObserved);
+        }
+
+        public WireUsage(long inputTokens, long outputTokens, long cachedInputTokens, long reasoningTokens,
+            boolean reported) {
+            this(inputTokens, outputTokens, cachedInputTokens, reasoningTokens, reported,
+                reported && cachedInputTokens > 0);
         }
     }
 

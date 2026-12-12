@@ -270,11 +270,12 @@ public class SessionHistoryController {
      */
     @GetMapping(value = "/{id}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public void events(@PathVariable String id, @RequestParam(name = "after", required = false) Long after,
-        @RequestHeader(name = "Last-Event-ID", required = false) Long lastEventId,
+        @RequestHeader(name = "Last-Event-ID", required = false) String lastEventId,
         @RequestParam(name = "revision", required = false) Long expectedRevision, HttpServletRequest request,
         HttpServletResponse response) throws IOException {
         SessionLookup.require(sessions, id);
-        long cursor = Math.max(0, after != null ? after : lastEventId != null ? lastEventId : 0L);
+        long parsedLastId = parseLastEventId(lastEventId);
+        long cursor = Math.max(0L, after != null ? after : parsedLastId);
         long revision = sessions.historyRevision(id);
         AtomicReference<EventSubscription> subscription = new AtomicReference<>();
         var registered = new CompletableFuture<Void>();
@@ -374,6 +375,17 @@ public class SessionHistoryController {
             return objectMapper.valueToTree(compact).asObject().put("detailAvailable", true);
         }
         return event;
+    }
+
+    private static long parseLastEventId(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return 0L;
+        }
+        try {
+            return Math.max(0L, Long.parseLong(raw.strip()));
+        } catch (NumberFormatException ignored) {
+            return 0L;
+        }
     }
 
     private static String compactPreviewLine(String summary) {

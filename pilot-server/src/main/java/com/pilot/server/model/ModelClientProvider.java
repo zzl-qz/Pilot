@@ -267,21 +267,41 @@ public final class ModelClientProvider implements ModelClient {
 
         @Override
         public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools) {
-            return callWithOptionalFailback(client -> client.chat(messages, tools));
+            return callWithOptionalFailback(client -> client.chat(messages, tools), null);
         }
 
         @Override
         public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools, Consumer<String> text) {
-            return callWithOptionalFailback(client -> client.chat(messages, tools, text));
+            java.util.concurrent.atomic.AtomicBoolean emitted = new java.util.concurrent.atomic.AtomicBoolean();
+            Consumer<String> tracked = trackConsumer(text, emitted);
+            return callWithOptionalFailback(client -> client.chat(messages, tools, tracked), emitted);
         }
 
         @Override
         public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools, Consumer<String> text,
             Consumer<String> reasoning) {
-            return callWithOptionalFailback(client -> client.chat(messages, tools, text, reasoning));
+            java.util.concurrent.atomic.AtomicBoolean emitted = new java.util.concurrent.atomic.AtomicBoolean();
+            Consumer<String> trackedText = trackConsumer(text, emitted);
+            Consumer<String> trackedReasoning = trackConsumer(reasoning, emitted);
+            return callWithOptionalFailback(client -> client.chat(messages, tools, trackedText, trackedReasoning),
+                emitted);
         }
 
-        private ModelResponse callWithOptionalFailback(Function<ModelClient, ModelResponse> invocation) {
+        private static Consumer<String> trackConsumer(Consumer<String> delegate,
+            java.util.concurrent.atomic.AtomicBoolean emitted) {
+            if (delegate == null) {
+                return null;
+            }
+            return chunk -> {
+                if (chunk != null && !chunk.isEmpty()) {
+                    emitted.set(true);
+                }
+                delegate.accept(chunk);
+            };
+        }
+
+        private ModelResponse callWithOptionalFailback(Function<ModelClient, ModelResponse> invocation,
+            java.util.concurrent.atomic.AtomicBoolean emitted) {
             ModelClient activeBackup = backup;
             if (activeBackup == null) {
                 return invocation.apply(primarySupplier.get());
@@ -299,7 +319,8 @@ public final class ModelClientProvider implements ModelClient {
                     }
                     return recovered;
                 } catch (RuntimeException probeFailure) {
-                    if (!isFailoverEligible(probeFailure)) {
+                    // 主模型回探已流出局部增量后绝不再改用备模型重放，避免前后两段流式输出拼接串台
+                    if ((emitted != null && emitted.get()) || !isFailoverEligible(probeFailure)) {
                         throw probeFailure;
                     }
                     synchronized (this) {

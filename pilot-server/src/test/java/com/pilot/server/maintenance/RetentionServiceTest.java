@@ -29,6 +29,7 @@ import com.pilot.core.event.RunStarted;
 import com.pilot.core.message.Attachment;
 import com.pilot.core.message.Message;
 import com.pilot.core.session.SessionService;
+import com.pilot.core.session.model.RunCheckpoint;
 import com.pilot.core.session.repository.memory.InMemorySessionRepository;
 import com.pilot.server.attachment.AttachmentLimits;
 import com.pilot.server.attachment.AttachmentReferences;
@@ -38,6 +39,7 @@ import com.pilot.server.run.RunRegistry;
 import com.pilot.server.store.DataMaintenance;
 import com.pilot.server.store.EventCodec;
 import com.pilot.server.store.JdbcConversationRepository;
+import com.pilot.server.store.JdbcRunCheckpointRepository;
 import com.pilot.server.store.JdbcSessionRepository;
 import com.pilot.server.store.PilotDataDir;
 import com.pilot.server.store.SqliteStore;
@@ -226,6 +228,43 @@ class RetentionServiceTest {
             assertTrue(wrapped.getCause() instanceof DataMaintenance.Busy,
                 "独占维护锁占用期间应报告 Busy，实际异常：" + wrapped.getCause());
         }
+    }
+
+    @Test
+    void staleAbandonedInterruptedCheckpointsDoNotLockOutEventAndSnapshotRetention() throws Exception {
+        PilotDataDir data = new PilotDataDir(temp.resolve("stale-data").toString());
+        var mapper = JsonMapper.builder().build();
+        SqliteStore sqlite = new SqliteStore(data.file("pilot.db"));
+        var checkpoints = new JdbcRunCheckpointRepository(sqlite);
+        var sessionsRepo = new JdbcSessionRepository(sqlite, new EventCodec(mapper));
+        Instant staleTime = Instant.now().minus(5, ChronoUnit.DAYS);
+        SessionService pastSessions = new SessionService(Clock.fixed(staleTime, ZoneOffset.UTC), sessionsRepo);
+        SessionService currentSessions = new SessionService(Clock.systemUTC(), sessionsRepo);
+        String abandonedSession = pastSessions.createSession("已遗弃中断").id();
+        pastSessions.publish(abandonedSession, "run_stale", new RunStarted("旧中断"));
+
+        checkpoints.save(new RunCheckpoint("run_stale", abandonedSession, RunCheckpoint.PHASE_MODEL, 2, "c1", "step",
+            "resume", "/ws", RunCheckpoint.STATUS_INTERRUPTED, null, null, staleTime, staleTime));
+
+        RunSnapshotService snapshots = new RunSnapshotService(mapper, data);
+        snapshots.saveConversation("run_stale", List.of(Message.user("旧消息")), List.of());
+        Files.setLastModifiedTime(data.file("snapshots", "run_stale"), FileTime.from(staleTime));
+
+        @SuppressWarnings("unchecked")
+        ObjectProvider<SqliteStore> provider = mock(ObjectProvider.class);
+        when(provider.getIfAvailable()).thenReturn(sqlite);
+        AttachmentService files = attachments();
+        var conversations = new JdbcConversationRepository(sqlite, mapper);
+        var service = new RetentionService(1, 0, 1, 1, provider, snapshots, mock(BackupService.class), data,
+            currentSessions, files, new ValidationLedger(data, mapper), new RunRegistry(),
+            new AttachmentReferences(provider, mapper, currentSessions, conversations, snapshots, files),
+            new StorageHealthService());
+
+        RetentionService.PurgeReport report = service.purgeNow();
+
+        assertEquals(1, report.events(), "超过保留期的孤立 INTERRUPTED 检查点不应阻止事件清理");
+        assertEquals(1, report.snapshotRuns(), "超过保留期的孤立 INTERRUPTED 检查点不应锁死快照目录清理");
+        assertFalse(Files.exists(data.file("snapshots", "run_stale")));
     }
 
     private AttachmentService attachments() {

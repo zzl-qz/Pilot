@@ -8,6 +8,7 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicLong;
 
 import com.pilot.core.message.Attachment;
@@ -43,9 +44,12 @@ public final class McpCallTool extends PromptedTool {
     private final McpManager manager;
     private final Path workspace;
     private final AtomicLong images = new AtomicLong();
-    /** 上一次审批时展示的配置哈希；只护住紧跟审批的那次执行，用于发现审批与执行之间的配置变化。 */
-    private volatile String approvedServer;
-    private volatile String approvedConfigHash;
+
+    /** 上一次审批时展示的配置哈希（按线程隔离）；只护住紧跟审批的那次执行，用于发现审批与执行之间的配置变化。 */
+    private record ApprovedConfig(String server, String configHash) {
+    }
+
+    private final ThreadLocal<ApprovedConfig> approvedConfig = new ThreadLocal<>();
     /** 返回数据的外部输入结束标记；每次实例化不同，降低服务器伪造结束边界的成功率。 */
     private final String fence = "MCP-DATA-" + java.util.UUID.randomUUID().toString().substring(0, 8);
 
@@ -106,8 +110,9 @@ public final class McpCallTool extends PromptedTool {
     /** 审批卡内容：目标服务器与工具、服务器命令行、工具定义与受信任版本的比对结果。 */
     @Override
     public String approvalDescription(Map<String, Object> args) {
-        // 明确审批是新的执行依据，不能沿用同一次调用先前的只读快照。
+        // 明确审批是新的执行依据，不能沿用同一次调用先前的只读或审批快照。
         checked.remove();
+        approvedConfig.remove();
         String server = ToolSupport.stringArg(args, "server");
         String tool = ToolSupport.stringArg(args, "tool");
         if (server == null || tool == null) {
@@ -117,8 +122,8 @@ public final class McpCallTool extends PromptedTool {
         if (config == null || !config.usable()) {
             return null;
         }
-        approvedServer = server;
-        approvedConfigHash = McpTrustStore.hash(config);
+        String configHash = McpTrustStore.hash(config);
+        approvedConfig.set(new ApprovedConfig(server, configHash));
         StringBuilder text = new StringBuilder("调用 MCP 服务器 ").append(server).append(" 的工具 ").append(tool).append('\n');
         if (config.isRemote()) {
             text.append("传输：").append(config.transport()).append('\n');
@@ -130,7 +135,7 @@ public final class McpCallTool extends PromptedTool {
             text.append("显式 env 键：").append(String.join(", ", config.env().keySet())).append('\n');
         }
         McpToolInfo observed = null;
-        for (McpToolInfo info : manager.knownTools(workspace, server)) {
+        for (McpToolInfo info : manager.knownToolsForPolicy(workspace, server)) {
             if (info.name().equals(tool)) {
                 observed = info;
                 break;
@@ -149,7 +154,7 @@ public final class McpCallTool extends PromptedTool {
         String pinState;
         if (record == null) {
             pinState = "服务器未信任";
-        } else if (!record.configHash().equals(approvedConfigHash)) {
+        } else if (!record.configHash().equals(configHash)) {
             pinState = "服务器命令与当时批准的不一致";
         } else {
             McpTrustStore.ToolPin pin = record.tools().get(tool);
@@ -183,7 +188,7 @@ public final class McpCallTool extends PromptedTool {
         binding.put("server", server);
         binding.put("tool", tool);
         binding.put("configHash", McpTrustStore.hash(config));
-        for (McpToolInfo info : manager.knownTools(workspace, server)) {
+        for (McpToolInfo info : manager.knownToolsForPolicy(workspace, server)) {
             if (info.name().equals(tool)) {
                 binding.put("toolHash", McpTrustStore.hash(info));
                 break;
@@ -226,14 +231,14 @@ public final class McpCallTool extends PromptedTool {
         }
         Map<String, Object> arguments = raw == null ? Map.of() : (Map<String, Object>)raw;
         // 动态信任没有 ReadOnlyGrant 凭证：执行前再确认一次，撤销信任/服务器重启后不能沿用旧结论
-        if (inspected != null && inspected.args() == args && inspected.trustAllowed()
+        if (inspected != null && Objects.equals(inspected.args(), args) && inspected.trustAllowed()
             && !McpTrustPolicy.callReadOnly(manager, workspace, server, tool)) {
             return ToolResult.text("ERROR: MCP 权限状态在检查后已变化，未执行本次调用；请重新确认");
         }
         JsonNode result;
         try {
             result = manager.call(workspace, server, tool, arguments,
-                inspected != null && inspected.args() == args ? inspected.grant() : null);
+                inspected != null && Objects.equals(inspected.args(), args) ? inspected.grant() : null);
         } catch (McpException e) {
             return ToolResult.text("ERROR: " + e.getMessage());
         }
@@ -394,18 +399,16 @@ public final class McpCallTool extends PromptedTool {
 
     /** 决策与执行之间若配置被改（含审批等待期间），放弃执行并要求重新批准。 */
     private String configChangedSinceApproval(String server) {
-        String expected = approvedConfigHash;
-        String approvedFor = approvedServer;
-        if (expected == null || approvedFor == null || !approvedFor.equals(server)) {
+        ApprovedConfig snapshot = approvedConfig.get();
+        approvedConfig.remove();
+        if (snapshot == null || snapshot.configHash() == null || !Objects.equals(snapshot.server(), server)) {
             return null;
         }
-        approvedServer = null;
-        approvedConfigHash = null;
         McpServerConfig config = manager.servers(workspace).get(server);
         if (config == null || !config.usable()) {
             return null;
         }
-        return expected.equals(McpTrustStore.hash(config)) ? null
+        return snapshot.configHash().equals(McpTrustStore.hash(config)) ? null
             : "ERROR: 服务器 " + server + " 的配置在你批准后发生了变化，需要重新批准后重试这次调用";
     }
 }

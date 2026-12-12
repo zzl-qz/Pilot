@@ -212,19 +212,24 @@ public final class ToolExecutor {
 
         tools.enableIfDeferred(call.name());
         Optional<Tool> tool = tools.find(call.name());
-        Invocation invocation = new Invocation();
-        ToolResult execution = dispatch(call, tool, events, beforeStart, argsSummary, invocation, verification);
+        Invocation invocation = new Invocation(argsSummary);
+        ToolResult execution = dispatch(call, tool, events, beforeStart, invocation, verification);
         return finishInvocation(call, tool, events, beforeStart, invocation, execution, startedAt);
     }
 
     private static final class Invocation {
+        private final String argsSummary;
         private boolean invoked;
         private String preContext = "";
         private ToolCallJournal.Recorded replayed;
+
+        private Invocation(String argsSummary) {
+            this.argsSummary = argsSummary;
+        }
     }
 
     private ToolResult dispatch(ToolCall call, Optional<Tool> tool, Consumer<SessionEvent> events,
-        Supplier<String> beforeStart, String argsSummary, Invocation invocation, boolean verification) {
+        Supplier<String> beforeStart, Invocation invocation, boolean verification) {
         ToolResult execution;
         Availability availability = tool.map(ToolRegistry::available).orElse(Availability.ready());
         if (tool.isEmpty()) {
@@ -246,7 +251,7 @@ public final class ToolExecutor {
                 execution = invocation.replayed != null
                     ? ToolResult.text(
                         invocation.replayed.result() + "\n\n[幂等重放] 这个调用在本次运行中已成功执行过，且文件内容仍与当时一致；" + "本次直接复用结果，没有重复写入。")
-                    : executeTool(call, tool.get(), argsSummary, events, beforeStart, userApproved,
+                    : executeTool(call, tool.get(), invocation.argsSummary, events, beforeStart, userApproved,
                         () -> invokeAfterHooks(call, tool.get(), events, beforeStart, userApproved, invocation,
                             verification));
             }
@@ -287,13 +292,16 @@ public final class ToolExecutor {
         }
         ToolCall finalCall = effectiveCall;
         boolean approvedForRun = userApproved.get();
+        boolean argsRewritten = pre != Result.NONE && !Objects.equals(call.args(), finalCall.args());
         Supplier<ToolResult> invoke = () -> {
             invocation.invoked = true;
             return run(tool, finalCall, approvedForRun);
         };
-        // 仅钩子可能引入新的审批等待；普通调用不重复调用自定义权限门。
+        // 仅钩子可能引入新的审批等待；PreToolUse 改写参数后按新参数重算权限并允许 ASK 触发审批。
         return pre == Result.NONE ? runIfCurrent(beforeStart, invoke)
-            : runWithCurrentPermission(finalCall, tool, beforeStart, invoke);
+            : runWithCurrentPermission(
+                new ApprovalContext(finalCall, tool, invocation.argsSummary, PermissionTier.IN_SANDBOX), argsRewritten,
+                events, beforeStart, userApproved, invoke);
     }
 
     private Outcome finishInvocation(ToolCall call, Optional<Tool> tool, Consumer<SessionEvent> events,
@@ -630,7 +638,7 @@ public final class ToolExecutor {
             if (userApproved != null) {
                 userApproved.set(true);
             }
-            return runWithCurrentPermission(call, tool, beforeStart, action);
+            return runWithCurrentPermission(context, false, events, beforeStart, userApproved, action);
         }
         String deniedText =
             ToolResults.USER_DENIED + "执行 " + tool.name() + "，文件未修改。" + (reason.isBlank() ? "" : " 用户说明：" + reason);
@@ -660,13 +668,34 @@ public final class ToolExecutor {
         return tier;
     }
 
-    private ToolResult runWithCurrentPermission(ToolCall call, Tool tool, Supplier<String> guard,
+    private ToolResult runWithCurrentPermission(ApprovalContext context, boolean reapproveOnAsk,
+        Consumer<SessionEvent> events, Supplier<String> guard, AtomicBoolean userApproved,
         Supplier<ToolResult> action) {
+        ToolCall call = context.call();
+        Tool tool = context.tool();
         return runIfCurrent(guard, () -> {
-            PermissionResult current = permissionGate.check(call, tool);
-            return current.decision() == PermissionDecision.DENY
-                ? ToolResult.text(ToolResults.PERMISSION_DENIED + "：" + current.reason()) : action.get();
+            PermissionResult current = evaluatePermission(call, tool);
+            if (current.decision() == PermissionDecision.DENY) {
+                return ToolResult.text(ToolResults.PERMISSION_DENIED + "：" + current.reason());
+            }
+            if (current.decision() == PermissionDecision.ASK && reapproveOnAsk) {
+                return awaitApproval(new ApprovalContext(call, tool, context.argsSummary(), current.tier()), events,
+                    guard, userApproved, action);
+            }
+            return action.get();
         });
+    }
+
+    private PermissionResult evaluatePermission(ToolCall call, Tool tool) {
+        PermissionResult permission = permissionGate.check(call, tool);
+        if (permission.decision() == PermissionDecision.ALLOW && tool.confirm(call.args())) {
+            permission = PermissionResult.ask("本次操作需要明确确认，通用 allow 规则不能替代动作授权", permission.tier());
+        }
+        if (permission.decision() == PermissionDecision.ALLOW
+            && permission.tier() == PermissionTier.OUT_OF_SANDBOX_IRREVERSIBLE && !tool.readOnly(call.args())) {
+            permission = PermissionResult.ask("这项操作超出沙箱且不可逆，必须经人工确认后才执行", permission.tier());
+        }
+        return permission;
     }
 
     private static ToolResult runIfCurrent(Supplier<String> beforeStart, Supplier<ToolResult> action) {

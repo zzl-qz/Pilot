@@ -37,6 +37,12 @@ public class ModelClientConfiguration {
 
     private ModelClientProvider modelClientProvider(ModelSettings settings, ObjectMapper objectMapper,
         ModelRuntimeSettings runtime, HttpClient httpClient) {
+        return createProvider(settings, runtime, objectMapper, httpClient);
+    }
+
+    /** 供无 Spring 的 CLI/ACP 入口构建复用协议发现与动态配置刷新的 {@link ModelClientProvider}。 */
+    public static ModelClientProvider createProvider(ModelSettings settings, ModelRuntimeSettings runtime,
+        ObjectMapper objectMapper, HttpClient httpClient) {
         return new ModelClientProvider(settings, snapshot -> {
             var limits = runtime.timeouts(snapshot);
             return new DiscoveredModelClient(snapshot, runtime, httpClient, objectMapper,

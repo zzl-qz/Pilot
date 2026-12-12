@@ -160,7 +160,7 @@ class HookPermissionsTest {
         tool.withHookExecution(new ExecutionBackends.Selection(backend, ExecutionIsolation.CONTAINER, false, "",
             ExecutionSettings.local()));
         assertTrue(read(tool).result().contains("isolated"));
-        assertEquals(workspace.toAbsolutePath(), captured.get().workspaceRoot());
+        assertEquals(workspace.toRealPath(), captured.get().workspaceRoot());
         assertFalse(captured.get().network());
         assertTrue(captured.get().limits().timeoutSeconds() <= 60);
         assertTrue(captured.get().limits().maxOutputBytes() <= 32000);

@@ -34,6 +34,7 @@ import com.pilot.core.coordination.SessionCoordinationService;
 import com.pilot.core.event.ExecutionUpdated;
 import com.pilot.core.event.ModelPhaseChanged;
 import com.pilot.core.event.SessionEvent;
+import com.pilot.core.exec.OsSandbox;
 import com.pilot.core.flow.ClassifyRequestTool;
 import com.pilot.core.flow.RequestPlanApprovalTool;
 import com.pilot.core.flow.WorkflowGuard;
@@ -433,6 +434,17 @@ public final class AgentRunPreparation {
         return permissionSettings != null ? permissionSettings.mode() : properties.permissionMode();
     }
 
+    BooleanSupplier sandboxEnabledSupplier(String sessionId) {
+        return () -> {
+            EffectivePermissionResolver resolver = this.effectivePermissions;
+            if (resolver != null && sessionId != null && !sessionId.isBlank()) {
+                return resolver.resolve(sessionId).sandboxEnabled();
+            }
+            PermissionSettings settings = this.permissionSettings;
+            return settings != null ? settings.sandboxEnabled() : OsSandbox.isSandboxEnabled();
+        };
+    }
+
     /** 按会话 > 项目安全预设 > 全局默认解析该会话生效的权限模式。 */
     PermissionMode effectivePermissionMode(String sessionId) {
         EffectivePermissionResolver resolver = this.effectivePermissions;
@@ -685,10 +697,12 @@ public final class AgentRunPreparation {
         String runId = ctx.runId();
         String workspace = ctx.workspace();
         boolean planMode = ctx.prepared().planMode();
+        BooleanSupplier sandboxSupplier = sandboxEnabledSupplier(sessionId);
         SpawnAgentTool spawnAgent = new SpawnAgentTool(ctx.measuredChild(), tools, ctx.sessionGate(), ctx.approvals(),
             ctx.config(), () -> ctx.conversations().load(sessionId), ctx.sink(), ctx.cancelled(), ctx.childUsage(),
-            ctx.profiles()).withScopedTools(
-                scope -> toolFactory.scopedLocalRegistryFor(workspace, scope, extraRoots, !scope.writable()));
+            ctx.profiles())
+            .withScopedTools(scope -> toolFactory.scopedLocalRegistryFor(workspace, scope, extraRoots,
+                !scope.writable(), null, sandboxSupplier));
         if (ctx.routedChild() != null) {
             spawnAgent.withChildRoute(() -> ctx.modelSettings().snapshot().childModel(), ctx.routedChild());
         }
@@ -698,6 +712,9 @@ public final class AgentRunPreparation {
             PathValidator.WriteGuard childGuard = collaborativeWriteGuard(sessionId, resolvedWorkspace);
             Consumer<String> parentNotifier =
                 ctx.peerNotifier() == null ? null : notice -> ctx.peerNotifier().notifyPeer(sessionId, notice);
+            if (parentNotifier != null) {
+                subagents.registerCoordinator(sessionId, runId, parentNotifier);
+            }
             boolean swarmActive = ctx.prepared().swarmMode() || ctx.prepared().teamworkMode();
             SubagentService.Nesting rootNesting =
                 SubagentService.Nesting.root(parentNotifier, sessionId, ctx.writesAllowed(), swarmActive);
@@ -712,7 +729,7 @@ public final class AgentRunPreparation {
                 ctx.routedChild() == null ? () -> "" : () -> ctx.modelSettings().snapshot().childModel(),
                 ctx.routedChild() == null ? name -> null : ctx.routedChild(), tools, ctx.sessionGate(), ctx.approvals(),
                 ctx.config(), () -> ctx.conversations().load(sessionId), ctx.sink(), ctx.cancelled(), ctx.childUsage(),
-                ctx.profiles(), new SpawnAgentTool.Budget(24, 60, 12), childGuard, rootNesting);
+                ctx.profiles(), new SpawnAgentTool.Budget(24, 12, 60), childGuard, rootNesting);
             spawnAgent.withRuntime(subagents, runContext);
             tools.register(spawnAgent);
             tools.register(new SendAgentMessageTool(subagents, runContext));
@@ -744,10 +761,8 @@ public final class AgentRunPreparation {
                 toolFactory.resolve(workspace), pipelineDispatcher).withRuntime(ctx.approvals(), ctx.sink()));
         }
         if (selectorStore != null && selectorEngine != null && mapReduceRunner != null) {
-            ModelClient worker = MeteredModelClient.observeUsage(ctx.measuredChild(), ctx.childUsage()::beforeRequest,
-                ctx.childUsage()::afterRequest);
             tools.register(new MapReduceTool(selectorStore, selectorEngine, mapReduceRunner,
-                toolFactory.resolve(workspace), worker, ctx.cancelled()));
+                toolFactory.resolve(workspace), ctx.measuredChild(), ctx.cancelled()).withUsageSink(ctx.childUsage()));
         }
         if (coordination != null) {
             tools.register(new CoordinateSessionTool(coordination, workspaceOverview, sessions,
@@ -1352,8 +1367,9 @@ public final class AgentRunPreparation {
             toolFactory.usePlan(null);
         }
         tools.register(new EnableToolsTool(tools));
-        RunCommandTool commands = new RunCommandTool(new PathValidator(toolFactory.resolve(workspace), extraRoots),
-            commandTasks, sessionId, snapshots).withDedicatedToolEnforcement(true);
+        RunCommandTool commands =
+            new RunCommandTool(new PathValidator(toolFactory.resolve(workspace), extraRoots), commandTasks, sessionId,
+                snapshots).withDedicatedToolEnforcement(true).withSandboxEnabled(sandboxEnabledSupplier(sessionId));
         for (Tool tool : tools.tools()) {
             if (tool instanceof ReadFileTool read) {
                 commands.withReads(read.guard());

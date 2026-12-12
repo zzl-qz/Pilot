@@ -1,10 +1,11 @@
 import { Kbd } from '@astryxdesign/core/Kbd';
 import { useStore } from '../../store.js';
 import { countChangeFiles } from '../../lib/changes.js';
-import { platformModifier, shortcut } from '../../lib/interaction.js';
+import { altShortcut, platformModifier, shortcut } from '../../lib/interaction.js';
 import { Icon } from '../Icon.jsx';
 import { ActionButton } from '../ui/ActionButton.js';
 import { IconActionButton } from '../ui/IconActionButton.js';
+import { StatusPill } from '../ui/StatusPill.js';
 import { RunStatus } from './RunStatus.js';
 import { WorkbenchOverview } from './WorkbenchOverview.js';
 import { setWorkbenchIdeMode } from './useWorkbenchShell.js';
@@ -47,16 +48,21 @@ export function WorkbenchTopbar({
   const isKnowledgeLayout = workbenchLayout === 'knowledge';
   const trackedCount = useStore((state) => countChangeFiles(state.changeReport).tracked);
   const untrackedCount = useStore((state) => countChangeFiles(state.changeReport).untracked);
+  const sandboxEnabled = useStore((state) => Boolean(state.sandboxEnabled));
+  const sandboxStatus = useStore((state) => state.sandboxStatus || '');
   const changeCount = trackedCount > 0 ? trackedCount : untrackedCount;
   const ideModeShortcut = platformModifier() === '⌘' ? '⌘⇧E' : 'Ctrl+Shift+E';
 
   const workspaceShort = workspace ? workspace.split(/[\\/]/).filter(Boolean).pop() || workspace : '选择工作区';
-  const badgeAriaLabel = trackedCount > 0
-    ? `${trackedCount} 个文件改动${untrackedCount > 0 ? `，另有 ${untrackedCount} 个未跟踪` : ''}`
-    : `${untrackedCount} 个未跟踪文件`;
+  let badgeAriaLabel = `${untrackedCount} 个未跟踪文件`;
+  if (trackedCount > 0) {
+    const untrackedSuffix = untrackedCount > 0 ? `，另有 ${untrackedCount} 个未跟踪` : '';
+    badgeAriaLabel = `${trackedCount} 个文件改动${untrackedSuffix}`;
+  }
+  const reviewShortcutText = `${altShortcut('R')} / ${shortcut('J')}`;
   const reviewTooltip = changeCount > 0
-    ? `审阅面板 · ${badgeAriaLabel} (${shortcut('J')})`
-    : `审阅面板 (${shortcut('J')})`;
+    ? `审阅面板 · ${badgeAriaLabel} (${reviewShortcutText})`
+    : `审阅面板 (${reviewShortcutText})`;
   const reviewBadge = changeCount > 0 ? (
     <span className="review-count-badge tabular-nums" aria-label={badgeAriaLabel}>
       {changeCount > 99 ? '99+' : changeCount}
@@ -223,6 +229,17 @@ export function WorkbenchTopbar({
         />
       </div>
       <div className="topbar-status">
+        {sandboxEnabled && (
+          <StatusPill
+            id="topbar-sandbox-badge"
+            tone="ok"
+            size="sm"
+            className="topbar-sandbox-badge"
+            title={sandboxStatus || '已启用 OS 命令沙箱隔离'}
+          >
+            沙箱隔离
+          </StatusPill>
+        )}
         <RunStatus />
         <ActionButton
           id="toggle-activity"
@@ -231,7 +248,12 @@ export function WorkbenchTopbar({
           size="sm"
           label="切换审阅面板"
           icon={narrowViewport ? <>{REVIEW_PANE_ICON}{reviewBadge}</> : REVIEW_PANE_ICON}
-          endContent={!narrowViewport ? reviewBadge : undefined}
+          endContent={!narrowViewport ? (
+            <span className="topbar-review-end">
+              {reviewBadge}
+              <Kbd keys="alt+r" className="topbar-review-kbd" />
+            </span>
+          ) : undefined}
           isIconOnly={narrowViewport}
           aria-pressed={inspectorOpen}
           title={reviewTooltip}

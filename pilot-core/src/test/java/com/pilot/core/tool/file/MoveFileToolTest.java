@@ -45,4 +45,34 @@ class MoveFileToolTest {
         var missing = tool.executeResult(Map.of("source", "missing.ts", "destination", "existing.ts"));
         assertTrue(missing.text().contains("源文件不存在"), missing.text());
     }
+
+    @Test
+    void requiresFreshReadForSourceAndOverwrittenDestination() throws Exception {
+        Path src = Files.writeString(root.resolve("src.ts"), "v1");
+        Path dst = Files.writeString(root.resolve("dst.ts"), "old");
+        PathValidator paths = new PathValidator(root);
+        ReadTracker reads = new ReadTracker();
+        MoveFileTool tool = new MoveFileTool(paths, SnapshotSink.none(), reads);
+
+        String unreadSrc =
+            tool.executeResult(Map.of("source", "src.ts", "destination", "dst.ts", "overwrite", true)).text();
+        assertTrue(unreadSrc.contains("请先读取源文件"), unreadSrc);
+
+        reads.observed(src);
+        String unreadDst =
+            tool.executeResult(Map.of("source", "src.ts", "destination", "dst.ts", "overwrite", true)).text();
+        assertTrue(unreadDst.contains("覆盖已有目标文件前请先读取"), unreadDst);
+
+        reads.observed(dst);
+        Files.writeString(src, "v2-modified-externally");
+        String staleSrc =
+            tool.executeResult(Map.of("source", "src.ts", "destination", "dst.ts", "overwrite", true)).text();
+        assertTrue(staleSrc.contains("已发生外部变更"), staleSrc);
+
+        reads.observed(src);
+        String ok = tool.executeResult(Map.of("source", "src.ts", "destination", "dst.ts", "overwrite", true)).text();
+        assertFalse(ok.startsWith("ERROR:"), ok);
+        assertEquals("v2-modified-externally", Files.readString(dst));
+        assertFalse(Files.exists(src));
+    }
 }

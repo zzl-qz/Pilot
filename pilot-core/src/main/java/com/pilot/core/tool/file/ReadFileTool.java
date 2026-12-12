@@ -6,13 +6,14 @@ import java.io.InputStream;
 import java.nio.charset.Charset;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
+import com.pilot.core.edit.LineFingerprint;
 import com.pilot.core.message.ToolNames;
-import com.pilot.core.permission.SensitiveFileGuard;
 import com.pilot.core.tool.BoundTool;
 import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.runtime.ReadGuard;
@@ -28,12 +29,18 @@ public final class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.
     public record Args(@Param(desc = "工作区内的相对文件路径") String path,
         @Param(desc = "起始行号。正数从 1 开始，负数从末尾数，-1 是最后一行。默认 1", required = false) Integer start_line,
         @Param(desc = "最多读取行数，默认 " + DEFAULT_LINES + "，最大 " + MAX_LINES, required = false) Integer line_count,
-        @Param(desc = "仅 PDF：页码或范围，例如 \"3\" 或 \"2-5\"，默认前 10 页，单次最多 30 页", required = false) String pages) {
+        @Param(desc = "仅 PDF：页码或范围，例如 \"3\" 或 \"2-5\"，默认前 10 页，单次最多 30 页", required = false) String pages,
+        @Param(desc = "是否以 line:hash|源码 格式输出行指纹锚点（便于配合 anchored_edit），默认 false",
+            required = false) Boolean show_anchors) {
+        public Args(String path, Integer startLine, Integer lineCount, String pages) {
+            this(path, startLine, lineCount, pages, null);
+        }
     }
 
     public static final int DEFAULT_LINES = 400;
     private static final int MAX_LINES = 2000;
     private static final int MAX_LINE_CHARS = 2000;
+    private static final int MAX_TAIL_BUFFER = 10_000;
 
     private final PathValidator paths;
     private final ReadGuard reads;
@@ -55,13 +62,13 @@ public final class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.
     @Override
     public boolean confirm(Map<String, Object> args) {
         Object rawPath = args == null ? null : args.get("path");
-        return rawPath instanceof String path && SensitiveFileGuard.isSensitivePath(path);
+        return rawPath instanceof String path && FileWriteTool.isSensitiveTarget(paths, path);
     }
 
     @Override
     public String approvalDescription(Map<String, Object> args) {
         Object rawPath = args == null ? null : args.get("path");
-        if (rawPath instanceof String path && SensitiveFileGuard.isSensitivePath(path)) {
+        if (rawPath instanceof String path && FileWriteTool.isSensitiveTarget(paths, path)) {
             return "读取疑似敏感凭据或密钥文件：" + path.strip() + "（确认后文件内容将进入模型上下文）";
         }
         return "";
@@ -158,7 +165,8 @@ public final class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.
             if (Files.size(file) > 16L * 1024 * 1024) {
                 return "ERROR: 文件超过 16 MB 文本读取上限（" + Files.size(file) + " 字节），请改用 search_text 定位或用脚本分段查看: " + rawPath;
             }
-            ReadResult slice = readSlice(file, startLine, lineCount);
+            boolean showAnchors = Boolean.TRUE.equals(args == null ? null : args.show_anchors());
+            ReadResult slice = readSlice(file, startLine, lineCount, showAnchors);
             // 实际返回文件行，或文件本身为 0 字节空文件（如 __init__.py）时，均记录观察态以允许编辑/删除；越界读取仍不解锁。
             if (slice.hasLines() || slice.totalLines() == 0) {
                 if (!reads.observedRead(file, seen, slice.startLine(), slice.endLine(), slice.totalLines())) {
@@ -185,9 +193,24 @@ public final class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.
         }
     }
 
-    private static ReadResult readSlice(Path file, int startLine, int lineCount) throws IOException {
+    private static ReadResult readSlice(Path file, int startLine, int lineCount, boolean showAnchors)
+        throws IOException {
         Charset charset = EditableText.detectCharset(file);
         if (startLine < 0) {
+            long tailKeep = -(long)startLine;
+            if (tailKeep <= MAX_TAIL_BUFFER) {
+                Slice tailSlice = scanTailSlice(file, charset, (int)tailKeep, lineCount);
+                if (tailSlice.total == 0) {
+                    return new ReadResult("(空文件，共 0 行)", false, 0, 0, 0);
+                }
+                long resolved = (long)tailSlice.total + startLine + 1;
+                boolean clamped = resolved < 1;
+                int start = clamped ? 1 : (int)resolved;
+                String clampNote = clamped ? "（负向起点超出文件开头，已从第 1 行读起）" : "";
+                int end = tailSlice.lines.isEmpty() ? 0 : start + tailSlice.lines.size() - 1;
+                return new ReadResult(render(start, tailSlice.lines, tailSlice.total, "", clampNote, showAnchors),
+                    !tailSlice.lines.isEmpty(), start, end, tailSlice.total);
+            }
             int total = countLines(file, charset);
             if (total == 0) {
                 return new ReadResult("(空文件，共 0 行)", false, 0, 0, 0);
@@ -198,7 +221,8 @@ public final class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.
             List<String> lines = collect(file, charset, start, lineCount);
             String clampNote = clamped ? "（负向起点超出文件开头，已从第 1 行读起）" : "";
             int end = lines.isEmpty() ? 0 : start + lines.size() - 1;
-            return new ReadResult(render(start, lines, total, "", clampNote), !lines.isEmpty(), start, end, total);
+            return new ReadResult(render(start, lines, total, "", clampNote, showAnchors), !lines.isEmpty(), start, end,
+                total);
         }
         Slice slice = scanSlice(file, charset, startLine, lineCount);
         if (slice.total == 0) {
@@ -209,7 +233,37 @@ public final class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.
                 slice.total);
         }
         int end = startLine + slice.lines.size() - 1;
-        return new ReadResult(render(startLine, slice.lines, slice.total, "", ""), true, startLine, end, slice.total);
+        return new ReadResult(render(startLine, slice.lines, slice.total, "", "", showAnchors), true, startLine, end,
+            slice.total);
+    }
+
+    private static Slice scanTailSlice(Path file, Charset charset, int tailKeep, int lineCount) throws IOException {
+        try (BufferedReader reader = Files.newBufferedReader(file, charset)) {
+            Scan scan = new Scan(reader);
+            ArrayDeque<String> ring = new ArrayDeque<>(Math.min(tailKeep, 256));
+            int seen = 0;
+            while (true) {
+                LineChunk chunk = scan.readLine();
+                if (chunk == null) {
+                    break;
+                }
+                seen++;
+                String line = seen == 1 ? stripLeadingBom(chunk.display()) : chunk.display();
+                if (ring.size() == tailKeep) {
+                    ring.removeFirst();
+                }
+                ring.addLast(line);
+            }
+            int take = Math.min(lineCount, ring.size());
+            List<String> window = new ArrayList<>(take);
+            for (String line : ring) {
+                if (window.size() >= take) {
+                    break;
+                }
+                window.add(line);
+            }
+            return new Slice(window, seen);
+        }
     }
 
     private static Slice scanSlice(Path file, Charset charset, int startLine, int lineCount) throws IOException {
@@ -267,7 +321,8 @@ public final class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.
         return line.startsWith("\uFEFF") ? line.substring(1) : line;
     }
 
-    private static String render(int startLine, List<String> lines, int total, String blockNote, String afterTotal) {
+    private static String render(int startLine, List<String> lines, int total, String blockNote, String afterTotal,
+        boolean showAnchors) {
         int endLine = startLine + lines.size() - 1;
         int width = String.valueOf(endLine).length();
         StringBuilder out = new StringBuilder();
@@ -275,7 +330,10 @@ public final class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.
             if (i > 0) {
                 out.append('\n');
             }
-            out.append(String.format(Locale.ROOT, "%" + width + "d | %s", startLine + i, lines.get(i)));
+            int lineNumber = startLine + i;
+            String text = lines.get(i);
+            out.append(showAnchors ? LineFingerprint.formatLine(lineNumber, text)
+                : String.format(Locale.ROOT, "%" + width + "d | %s", lineNumber, text));
         }
         out.append("\n… 显示第 ").append(startLine).append(" 到第 ").append(endLine).append(" 行");
         out.append(blockNote);

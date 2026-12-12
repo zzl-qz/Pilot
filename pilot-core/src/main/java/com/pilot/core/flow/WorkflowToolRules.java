@@ -16,7 +16,7 @@ import com.pilot.core.message.ToolNames;
 import com.pilot.core.permission.SensitiveFileGuard;
 import com.pilot.core.plan.PlanItem;
 
-/** 工作流守卫的工具参数判定辅助：识别只读内联计划、可写子代理、蜂群写操作与 MapReduce 选择器落盘。 */
+/** 工作流守卫的纯规则判定与解析辅助：参数归类、计划完整性校验、阶段阻断文案与枚举解析。 */
 final class WorkflowToolRules {
     /** 仅完整匹配简短的进度询问。附带任何其他指令都要重新核对任务范围。 */
     static final Pattern PROGRESS_QUERY =
@@ -192,5 +192,124 @@ final class WorkflowToolRules {
         }
         Object val = args.get(key);
         return val == null ? "" : String.valueOf(val).strip().toLowerCase(Locale.ROOT);
+    }
+
+    static WorkflowGuard.Phase parsePhase(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return WorkflowGuard.Phase.CLASSIFYING;
+        }
+        try {
+            return WorkflowGuard.Phase.valueOf(raw.strip().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException ignored) {
+            return WorkflowGuard.Phase.CLASSIFYING;
+        }
+    }
+
+    static WorkflowGuard.RequestCategory parseCategoryOrDefault(String raw, WorkflowGuard.RequestCategory fallback) {
+        if (raw == null || raw.isBlank()) {
+            return fallback;
+        }
+        try {
+            return WorkflowGuard.RequestCategory.parse(raw);
+        } catch (IllegalArgumentException ignored) {
+            return fallback;
+        }
+    }
+
+    static boolean requiresPlanReview(String goal) {
+        return goal != null && (GoalIntent.isExplicitReadOnly(goal)
+            || REVIEW_FIRST.matcher(NO_PLAN_REQUESTED.matcher(goal).replaceAll(" ")).find());
+    }
+
+    static String scopedEditMessage() {
+        return "已限定单文件修改（SCOPED_EDIT）。读过原文后只用 edit_file 修改用户指定的文件，无需列计划或等待确认。"
+            + "收尾时系统会校验源码改动并运行项目测试。若需扩大范围，先提交计划等待确认。";
+    }
+
+    static String fastTrackMessage(String reason) {
+        return "[请求分类已锁定] 类型=SIMPLE_EDIT（局部明确改动·快车道）| 原因：" + reason + "\n写工具已直接解锁。请先阅读相关上下文再精准编辑，并在完成后通过真实构建或测试验证。";
+    }
+
+    static String nonCodingClassificationMessage(WorkflowGuard.RequestCategory category, String reason) {
+        return switch (category) {
+            case PURE_QA -> "[请求分类已锁定] 类型=PURE_QA（无需写代码）| 原因：" + reason + "\n写文件与写命令已全程锁定，请直接清晰作答，无需多余工具调用。";
+            case RESEARCH -> "[请求分类已锁定] 类型=RESEARCH（无需写代码）| 原因：" + reason
+                + "\n写文件与写命令已全程锁定。请并发精准查阅最关键的一手文件或来源，拿到足以支撑结论的证据后尽快收敛作答，避免反复广撒网搜索或重复阅读同类内容。";
+            case NEEDS_CLARIFICATION -> "[请求分类已锁定] 类型=NEEDS_CLARIFICATION（边界模糊，先澄清）| 原因：" + reason
+                + "\n写文件与写命令已锁定，请向用户输出上述澄清问题并结束本轮等待回复，不要擅自改代码。";
+            default -> "";
+        };
+    }
+
+    static String planningClassificationMessage(WorkflowGuard.RequestCategory category, String reason) {
+        return "[请求分类已锁定] 类型=" + category + "（需要编码）| 原因：" + reason
+            + "\n当前进入计划阶段（PLANNING）。只读定位后用 request_plan_approval 提交含每步验证方式的计划。" + "已有 update_plan 清单可直接复用。确认前不得修改任何文件。";
+    }
+
+    static WorkflowGuard.GateAction planPendingNudge(WorkflowGuard.RequestCategory category) {
+        return new WorkflowGuard.GateAction(WorkflowGuard.GateActionType.NUDGE, "编码任务尚未完成计划审批卡点",
+            "[工作流硬门禁·编码前计划审批] 本任务已分类为 " + category + "（需要编码），但尚未提交计划并取得用户确认。\n"
+                + "请用 request_plan_approval 提交含每步验证方式的计划，等待确认。若查证后确实无需改代码，可改为 RESEARCH 或 NEEDS_CLARIFICATION。");
+    }
+
+    static WorkflowGuard.GateAction classifyPendingNudge() {
+        return new WorkflowGuard.GateAction(WorkflowGuard.GateActionType.NUDGE, "入口分类尚未完成，要求先调用 classify_request",
+            "[工作流硬门禁·不可跳过] 你尚未调用 classify_request 完成入口请求分类，不能直接结束。\n"
+                + "请先调用 classify_request 输出分类判断（PURE_QA / RESEARCH / NEEDS_CLARIFICATION / SIMPLE_EDIT / COMPLEX_CODING），再按对应通道处理。");
+    }
+
+    static WorkflowGuard.PlanSubmissionResult earlyPlanError(WorkflowGuard.Phase phase,
+        WorkflowGuard.RequestCategory category, String persistedPlanPath) {
+        return switch (phase) {
+            case CLASSIFYING -> new WorkflowGuard.PlanSubmissionResult(false, false,
+                "ERROR: 请先调用 classify_request 完成入口分类，再提交计划审批。", "");
+            case PLAN_DECLINED ->
+                new WorkflowGuard.PlanSubmissionResult(false, false, "ERROR: 计划未获批准，不要重复提交。", persistedPlanPath);
+            case READ_ONLY_ANSWER, CLARIFYING -> new WorkflowGuard.PlanSubmissionResult(false, false,
+                "ERROR: 当前分类为 " + category + "（非编码任务），不应提交编码计划。", "");
+            case IMPLEMENTING ->
+                new WorkflowGuard.PlanSubmissionResult(true, true, "当前计划已获批准并处于编码实施阶段。", persistedPlanPath);
+            default -> null;
+        };
+    }
+
+    static WorkflowGuard.PlanSubmissionResult planDecisionResult(boolean approved, boolean revise, String feedback,
+        String planPath) {
+        if (approved) {
+            return new WorkflowGuard.PlanSubmissionResult(true, true,
+                "[计划已获用户批准] 计划已落盘至 `" + planPath + "`，写工具已解锁，请按计划逐步实施并在完成后通过独立验证门禁。", planPath);
+        }
+        if (!revise) {
+            return new WorkflowGuard.PlanSubmissionResult(true, false, "[计划未获批准] 写工具仍锁定。请停止实施，不要重复请求确认。" + feedback,
+                planPath);
+        }
+        return new WorkflowGuard.PlanSubmissionResult(true, false, "[计划未获批准，写工具仍锁定] 用户反馈：" + feedback + "\n计划记录已更新至 `"
+            + planPath + "`。请根据反馈修订计划并重新调用 request_plan_approval，或若用户改为放弃编码请直接向用户确认说明。", planPath);
+    }
+
+    static WorkflowGuard.PlanSubmissionResult planOnlyResult(String planPath) {
+        return new WorkflowGuard.PlanSubmissionResult(true, false,
+            "[只读规划模式] 计划已落盘至 `" + planPath + "` 并发布到计划审查视图。当前为只读 /plan 模式，请直接向用户呈现计划并等待用户在界面批准执行。", planPath);
+    }
+
+    static String classificationInputError(WorkflowGuard.Phase phase, WorkflowGuard.RequestCategory nextCategory,
+        boolean needsCodeChanges, List<String> questions) {
+        if (phase == Phase.PLAN_ONLY || phase == Phase.CLARIFYING || phase == Phase.READ_ONLY_ANSWER
+            || phase == Phase.PLAN_DECLINED) {
+            return "ERROR: 当前处于 " + phase + " 阶段，不能通过重复分类改变任务范围。";
+        }
+        if (nextCategory.isCoding() && !needsCodeChanges) {
+            return "ERROR: 分类 " + nextCategory
+                + " 属于编码任务，needsCodeChanges 必须为 true；若不需要改代码，请改选 PURE_QA / RESEARCH / NEEDS_CLARIFICATION。";
+        }
+        if (!nextCategory.isCoding() && needsCodeChanges) {
+            return "ERROR: 分类 " + nextCategory
+                + " 属于非编码任务，严禁修改文件，needsCodeChanges 必须为 false；若确实需要改代码，请改选 SIMPLE_EDIT / COMPLEX_CODING。";
+        }
+        if (nextCategory == WorkflowGuard.RequestCategory.NEEDS_CLARIFICATION
+            && (questions == null || questions.stream().allMatch(q -> q == null || q.isBlank()))) {
+            return "ERROR: 分类为 NEEDS_CLARIFICATION 时必须在 clarificationQuestions 中列出至少 1 个具体的澄清问题。";
+        }
+        return null;
     }
 }

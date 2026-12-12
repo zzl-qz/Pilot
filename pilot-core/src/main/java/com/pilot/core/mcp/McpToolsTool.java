@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 import com.pilot.core.tool.Availability;
 import com.pilot.core.tool.Tool;
@@ -43,8 +44,12 @@ public final class McpToolsTool implements Tool {
         boolean trustedStart) {
     }
 
+    private record CachedTools(McpClient client, long revision, List<McpToolInfo> tools) {
+    }
+
     private final ThreadLocal<Checked> checked = new ThreadLocal<>();
     private final ThreadLocal<Checked> approval = new ThreadLocal<>();
+    private final Map<String, CachedTools> toolListCache = new ConcurrentHashMap<>();
 
     public McpToolsTool(McpManager manager, Path workspace) {
         this.manager = manager;
@@ -187,11 +192,11 @@ public final class McpToolsTool implements Tool {
             approval.remove();
             guard = approved != null && approved.args() == args ? approved
                 : inspected != null && inspected.args() == args ? inspected : null;
-            if (guard == null && !manager.running(workspace, server)) {
+            if (guard == null && !manager.availableForInvocation(workspace, server)) {
                 // 没有权限检查快照时不能顺手启动新进程：宁可失败也不能绕开审批
                 return "ERROR: 缺少本次调用的权限检查快照，请重新发起 mcp_tools 调用";
             }
-            if (guard != null && guard.trustedStart() && !manager.running(workspace, server)
+            if (guard != null && guard.trustedStart() && !manager.availableForInvocation(workspace, server)
                 && !McpTrustPolicy.trusted(manager, workspace, server)) {
                 // 动态信任没有启动凭证：检查后撤销信任/改配置时，执行前再确认一次
                 return "ERROR: MCP 权限状态在检查后已变化，未启动服务器；请重新确认";
@@ -206,13 +211,14 @@ public final class McpToolsTool implements Tool {
                 return "ERROR: 不支持的 kind：" + kind + "（仅支持 tools / resources / prompts）";
             }
         } catch (McpException e) {
+            toolListCache.remove(server);
             return "ERROR: " + e.getMessage();
         }
         List<McpToolInfo> tools;
         try {
-            tools = guard == null ? manager.tools(workspace, server)
-                : manager.tools(workspace, server, guard.selection(), guard.allowStart());
+            tools = resolveTools(server, guard);
         } catch (McpException e) {
+            toolListCache.remove(server);
             return "ERROR: " + e.getMessage();
         }
         if (tool != null) {
@@ -220,6 +226,35 @@ public final class McpToolsTool implements Tool {
                 .map(info -> describe(server, info))
                 .orElse("ERROR: 服务器 " + server + " 没有工具 " + tool + "；可用：" + names(tools));
         }
+        return renderToolList(server, tools, query);
+    }
+
+    private List<McpToolInfo> resolveTools(String server, Checked guard) {
+        McpClient live = manager.currentRunningClient(workspace, server, guard == null ? null : guard.selection());
+        if (live != null) {
+            long revision = live.catalogRevision();
+            CachedTools cached = toolListCache.get(server);
+            if (cached != null && cached.client() == live && cached.revision() == revision) {
+                return cached.tools();
+            }
+        }
+        List<McpToolInfo> fetched = guard == null ? manager.tools(workspace, server)
+            : manager.tools(workspace, server, guard.selection(), guard.allowStart());
+        McpClient current = manager.currentRunningClient(workspace, server, null);
+        if (current != null && fetched != null) {
+            toolListCache.put(server, new CachedTools(current, current.catalogRevision(), List.copyOf(fetched)));
+        } else {
+            toolListCache.remove(server);
+        }
+        return fetched;
+    }
+
+    boolean hasCachedRevision(String server, long revision) {
+        CachedTools cached = toolListCache.get(server);
+        return cached != null && cached.revision() == revision;
+    }
+
+    private String renderToolList(String server, List<McpToolInfo> tools, String query) {
         List<McpToolInfo> matched = tools;
         if (query != null) {
             String needle = query.toLowerCase(Locale.ROOT);

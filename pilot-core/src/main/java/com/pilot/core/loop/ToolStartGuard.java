@@ -25,7 +25,12 @@ final class ToolStartGuard implements Supplier<String> {
         if (cancellation.cancelledBeforeTool()) {
             return "运行已暂停或取消，本次调用未执行。";
         }
-        correction = pendingInput.get();
+        if (correction == null || !correction.hasInput()) {
+            Message next = pendingInput.get();
+            if (next != null) {
+                correction = next;
+            }
+        }
         if (cancellation.cancelledBeforeTool()) {
             return "运行已暂停或取消，本次调用未执行。";
         }

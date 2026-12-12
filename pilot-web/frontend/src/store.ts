@@ -24,7 +24,7 @@ import { errorInfo } from './lib/errors.js';
 import { applyDocumentTheme, resolveTheme } from './lib/theme.js';
 import { create } from 'zustand';
 import { immer } from 'zustand/middleware/immer';
-import { api } from './api.js';
+import { api, setApiAuthHandlers } from './api.js';
 import { initialThread } from './thread-reducer.js';
 import { classifyApprovalRisk, faviconHref, isWindowBackgrounded, tabTitleWithCount } from './lib/attention.js';
 import { readNextStepSuggestionMode, writeNextStepSuggestionMode, type NextStepSuggestionMode } from './lib/next-step-suggestion.js';
@@ -58,6 +58,7 @@ export const initialUi = (): UiState => ({
   noticeTimer: null,
   refreshing: false,
   syncError: '',
+  unauthorized: '',
   lastSyncedAt: 0,
   filesRevision: 0,
   themeMode: localStore.getItem('pilot.theme') || 'light',
@@ -327,6 +328,18 @@ export const useStore = create<StoreState>()(immer((set, get) => {
     if (cb) {
       try { void cb(); } catch { /* 回调异常不阻塞界面 */ }
     }
+  },
+  setUnauthorized(message) {
+    const normalized = (message || '').trim() || '当前访问未授权或令牌已失效（HTTP 401）';
+    set((draft) => {
+      draft.ui.unauthorized = normalized;
+    });
+  },
+  clearUnauthorized() {
+    if (!get().ui.unauthorized) return;
+    set((draft) => {
+      draft.ui.unauthorized = '';
+    });
   },
   setTheme(mode) {
     localStore.setItem('pilot.theme', mode);
@@ -1386,6 +1399,18 @@ function applyAttention(
     setDesktopWindowAttention({ urgentCount: 0, kind, bounce: false });
   }
 }
+
+setApiAuthHandlers({
+  onUnauthorized: (detail) => {
+    const suffix = detail && detail !== 'Unauthorized' ? `：${detail}` : '';
+    useStore.getState().setUnauthorized(`当前会话认证失效或缺少有效凭证（HTTP 401${suffix}）`);
+  },
+  onAuthorized: () => {
+    if (useStore.getState().ui.unauthorized) {
+      useStore.getState().clearUnauthorized();
+    }
+  }
+});
 
 /** 供页面卸载和隔离测试主动关闭当前 store 的连接。 */
 export function closeStreams() { storeRuntime.reset(); }

@@ -431,6 +431,8 @@ public final class OpenAiResponsesModelClient implements ModelClient {
     Map<String, Object> requestBody(List<Message> messages, List<ToolDefinition> definitions, boolean stream) {
         ModelCapacity capacity = capacity();
         messages = RequestBudget.enforce(messages, definitions, capacity, source);
+        messages = ConversationProtocolSanitizer.sanitize(messages,
+            ConversationProtocolSanitizer.ProviderKind.OPENAI_RESPONSES);
         List<Map<String, Object>> input = new ArrayList<>();
         for (Message message : messages) {
             if ("tool".equals(message.role())) {

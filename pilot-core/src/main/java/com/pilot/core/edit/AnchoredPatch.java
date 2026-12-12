@@ -27,23 +27,43 @@ public final class AnchoredPatch {
             () -> new IllegalArgumentException("Original content null is invalid: expected non-null string"));
         Checks.isTrue(operations != null && !operations.isEmpty(), () -> new IllegalArgumentException(
             "Operations list is empty: expected at least one AnchoredEditOperation"));
-        String lineSeparator = detectLineSeparator(originalContent);
-        boolean hasTrailingNewline = originalContent.endsWith("\n") || originalContent.endsWith("\r");
-        List<String> lines = splitIntoLines(originalContent);
+        boolean hasBom = originalContent.startsWith("\uFEFF");
+        String body = hasBom ? originalContent.substring(1) : originalContent;
+        String lineSeparator = detectLineSeparator(body);
+        boolean hasTrailingNewline = body.endsWith("\n") || body.endsWith("\r");
+        List<String> lines = splitIntoLines(body);
         validateAllAnchors(fileLabel, lines, operations);
         validateNonOverlapping(fileLabel, operations);
         applyOperationsBottomUp(lines, operations);
-        return joinLines(lines, lineSeparator, hasTrailingNewline);
+        String joined = joinLines(lines, lineSeparator, hasTrailingNewline);
+        return hasBom ? "\uFEFF" + joined : joined;
     }
 
     private static String detectLineSeparator(String content) {
-        if (content.contains("\r\n")) {
+        int crlf = 0;
+        int lf = 0;
+        int cr = 0;
+        int len = content.length();
+        for (int i = 0; i < len; i++) {
+            char ch = content.charAt(i);
+            if (ch == '\r') {
+                if (i + 1 < len && content.charAt(i + 1) == '\n') {
+                    crlf++;
+                    i++;
+                } else {
+                    cr++;
+                }
+            } else if (ch == '\n') {
+                lf++;
+            }
+        }
+        if (crlf > lf && crlf >= cr) {
             return "\r\n";
         }
-        if (content.contains("\n")) {
-            return "\n";
+        if (cr > lf && cr > crlf) {
+            return "\r";
         }
-        return content.contains("\r") ? "\r" : "\n";
+        return "\n";
     }
 
     private static List<String> splitIntoLines(String content) {

@@ -2,6 +2,7 @@ import type {
   ActionResponse,
   ApiResults,
   BrowserRecordingReplay,
+  CostBudgetUpdateRequest,
   InputMessage,
   ModelProfileSaveRequest,
   SessionSnapshotPayload,
@@ -106,6 +107,19 @@ declare module './types/api.js' {
 const NATIVE_FETCH = resolveDefaultFetch();
 const REQUEST_TIMEOUT_MS = 20000;
 const MODEL_SCAN_TIMEOUT_MS = 5000;
+
+interface ApiAuthHandlers {
+  onUnauthorized?: (detail: string) => void;
+  onAuthorized?: () => void;
+}
+
+let apiAuthHandlers: ApiAuthHandlers = {};
+
+/** 注册全局认证状态监听：当任意请求返回 HTTP 401 或随后恢复 2xx 时通知应用状态层。 */
+export function setApiAuthHandlers(handlers: ApiAuthHandlers): void {
+  apiAuthHandlers = handlers;
+}
+
 export async function apiFetch(
   input: RequestInfo | URL,
   init: RequestInit = {},
@@ -119,6 +133,19 @@ export async function apiFetch(
   try {
     controller.signal.throwIfAborted();
     const response = await NATIVE_FETCH(input, { ...init, signal: controller.signal });
+    if (response.status === 401) {
+      try {
+        apiAuthHandlers.onUnauthorized?.(response.statusText || 'Unauthorized');
+      } catch (listenerError) {
+        console.debug('[api] 401 handler ignored error', listenerError);
+      }
+    } else if (response.ok) {
+      try {
+        apiAuthHandlers.onAuthorized?.();
+      } catch (listenerError) {
+        console.debug('[api] authorized handler ignored error', listenerError);
+      }
+    }
     // Chromium 可能为无正文状态提供空流，Response 构造器仍要求正文为 null。
     if (!response.body || [204, 205, 304].includes(response.status)) return response;
     // fetch 收到响应头就会返回；在清理信号前读取正文，避免慢正文永久挂起。
@@ -1401,6 +1428,11 @@ export const api = {
     apiJson<ApiResults['saveSandboxEnabled']>(
       '/api/settings/sandbox',
       jsonBody('PUT', { enabled }),
+    ),
+  saveBudgetSettings: (body: CostBudgetUpdateRequest) =>
+    apiJson<ApiResults['saveBudgetSettings']>(
+      '/api/settings/budget',
+      jsonBody('PUT', body),
     ),
   /** 工作区 .pilot/settings.json 的 allow/deny/ask 规则；每次请求都重新读盘，改完立即生效。 */ permissionRules:
     (workspace: string, signal?: AbortSignal) =>

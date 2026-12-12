@@ -36,6 +36,7 @@ import com.pilot.core.event.RunCompleted;
 import com.pilot.core.event.RunContinued;
 import com.pilot.core.event.RunEnded;
 import com.pilot.core.event.RunFailed;
+import com.pilot.core.event.RunFailureCode;
 import com.pilot.core.event.RunOutcome;
 import com.pilot.core.event.RunRetrying;
 import com.pilot.core.event.RunUsageUpdated;
@@ -72,6 +73,7 @@ import com.pilot.core.tool.ProducesCheck;
 import com.pilot.core.tool.SnapshotSink;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolRegistry;
+import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.WritesFiles;
 import com.pilot.core.tool.file.EditFileTool;
 import com.pilot.core.tool.file.PostEditDiagnostics;
@@ -3548,5 +3550,65 @@ class AgentLoopTest {
             assertNull(malformedRes.failureCode());
             assertEquals(0, tool.executions.get(), item.provider() + " 官方档连续 JSON 异常后也不得降级文本协议");
         }
+    }
+
+    @Test
+    void budgetExhaustionEmitsRunFailedAndPreservesChangedFiles() {
+        AtomicBoolean exhausted = new AtomicBoolean(false);
+        Cancellation budgetCancel = new Cancellation() {
+            @Override
+            public boolean cancelled() {
+                return exhausted.get();
+            }
+
+            @Override
+            public String reason() {
+                return exhausted.get() ? "BUDGET_EXHAUSTED: 成本超限" : null;
+            }
+        };
+        ToolRegistry reg = new ToolRegistry();
+        reg.register(new Tool() {
+            @Override
+            public String name() {
+                return "edit_file";
+            }
+
+            @Override
+            public String description() {
+                return "edit";
+            }
+
+            @Override
+            public Map<String, Object> parameters() {
+                return Map.of("type", "object");
+            }
+
+            @Override
+            public boolean readOnly() {
+                return false;
+            }
+
+            @Override
+            public ToolResult executeResult(Map<String, Object> args) {
+                exhausted.set(true);
+                return new ToolResult("写入成功", List.of("src/Demo.java"), List.of());
+            }
+
+            @Override
+            public String execute(Map<String, Object> args) {
+                return executeResult(args).text();
+            }
+        });
+        ScriptedModelClient client =
+            new ScriptedModelClient(new ModelResponse("", List.of(new ToolCall("c1", "edit_file", Map.of()))));
+        AgentLoop loop = new AgentLoop(client, reg, new PolicyPermissionGate(PermissionMode.AUTO),
+            ApprovalBroker.denyAll(), config(8, 3), budgetCancel);
+
+        AgentLoop.Result result = loop.run("修改演示文件", List.of(), events::add);
+        assertEquals(RunFailureCode.BUDGET_EXHAUSTED.name(), result.failureCode());
+        assertEquals(List.of("src/Demo.java"), result.changedFiles(), "预算耗尽停机时必须保留本轮已修改文件清单");
+        assertTrue(
+            events.stream().anyMatch(e -> e instanceof RunFailed f && RunFailureCode.BUDGET_EXHAUSTED.is(f.code())),
+            "预算耗尽时必须发射 RunFailed(BUDGET_EXHAUSTED) 事件");
     }
 }

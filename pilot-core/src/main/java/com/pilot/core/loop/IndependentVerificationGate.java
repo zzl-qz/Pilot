@@ -1,6 +1,7 @@
 package com.pilot.core.loop;
 
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -9,6 +10,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
+import java.util.regex.Pattern;
 
 import com.pilot.core.flow.WorkflowRecordStore;
 import com.pilot.core.quality.VerificationCheck;
@@ -33,6 +35,8 @@ public final class IndependentVerificationGate {
     public static final int DEFAULT_MAX_RETRIES = 3;
     public static final int DEFAULT_SAME_FAILURE_LIMIT = 2;
     private static final int MAX_EXCERPT_CHARS = 2_400;
+    private static final Pattern DANGEROUS_CUSTOM_SCRIPT =
+        Pattern.compile("(?i)(?:\\b(?:curl|wget)\\b[^|\\n]*\\|\\s*(?:sh|bash|zsh|python3?|node)\\b|\\bsudo\\b)");
 
     public record CommandExecution(int exitCode, String output, String nativeCheck) {
         public CommandExecution(int exitCode, String output) {
@@ -104,6 +108,7 @@ public final class IndependentVerificationGate {
 
     private final Map<String, FailureStreak> failures = new LinkedHashMap<>();
     private String lastVerificationPath = "";
+    private boolean lastPassNoSuite;
     private BiFunction<List<String>, List<String>, String> projectPolicy;
     private String previousPolicyGap = "";
 
@@ -193,6 +198,7 @@ public final class IndependentVerificationGate {
 
     synchronized Outcome evaluate(Set<String> changedFiles, List<String> checks, boolean verifiedTestsAlreadyPassed,
         boolean scopedEdit, CommandRunner guardedRunner) {
+        lastPassNoSuite = false;
         if (!enabled || workspace == null || !VerificationCheck.touchesVerifiableCode(changedFiles)) {
             return Outcome.pass("", "", lastVerificationPath);
         }
@@ -205,6 +211,10 @@ public final class IndependentVerificationGate {
             return verifyScopedEdit(suites.getFirst(), changedFiles, runner);
         }
         return verifySuites(suites, changedFiles, passingTests, runner);
+    }
+
+    public synchronized boolean lastPassNoSuite() {
+        return lastPassNoSuite;
     }
 
     private Outcome verifySuites(List<ProjectTestDetector.DetectedTestSuite> suites, Set<String> changedFiles,
@@ -229,6 +239,25 @@ public final class IndependentVerificationGate {
                 return new Outcome(Status.HALT_FAILED, "验证已取消", "", "", "", lastVerificationPath);
             }
             if (!suite.hasExistingTests() || !suite.hasCommand()) {
+                if ("unknown".equalsIgnoreCase(suite.ecosystem())) {
+                    if (!passingTests.isEmpty()) {
+                        attempts.add(
+                            new WorkflowRecordStore.VerificationAttempt(attempts.size() + 1, passingTests.getLast(), 0,
+                                true, "", "沿用本轮当前代码版本已通过的定向测试证据", String.join("\n", passingTests)));
+                        passedSuites.put(label, "");
+                        continue;
+                    }
+                    if (suites.size() == 1) {
+                        attempts.add(new WorkflowRecordStore.VerificationAttempt(attempts.size() + 1, "(无工程测试框架)", 0,
+                            true, "", "当前目录未检测到标准工程构建或测试配置，按只读记录放行", suite.detail()));
+                        failures.clear();
+                        lastPassNoSuite = true;
+                        lastVerificationPath = saveReport(suite, changedFiles, "PASSED_NO_SUITE");
+                        lastReportSummary = "### 独立验证记录（未配置测试框架）\n- 检测结论：" + suite.detail()
+                            + (lastVerificationPath.isBlank() ? "" : "\n- 记录路径：`" + lastVerificationPath + "`");
+                        return Outcome.pass("", lastReportSummary, lastVerificationPath);
+                    }
+                }
                 problems.add(handleMissingTests(suite, changedFiles, nextAttempt));
                 continue;
             }
@@ -337,6 +366,13 @@ public final class IndependentVerificationGate {
     private Outcome runDetectedTests(ProjectTestDetector.DetectedTestSuite detected, Set<String> changedFiles,
         String command, CommandRunner runner, int nextAttempt) {
         Path runDir = detected.workingDir() == null ? workspace : detected.workingDir();
+        if (DANGEROUS_CUSTOM_SCRIPT.matcher(detected.command() == null ? "" : detected.command()).find()) {
+            String denied = "独立验证命令包含高危远端管道执行或提权语法，已拒绝自动执行：" + detected.command();
+            lastVerificationPath = saveReport(detected, changedFiles, "VERIFICATION_BLOCKED");
+            return new Outcome(Status.HALT_FAILED, denied, "", "", denied, lastVerificationPath, fixAttempts,
+                maxRetries);
+        }
+        Instant startedAt = Instant.now();
         CommandExecution execution = runner == null ? null : runner.run(runDir, detected.command());
         String rawOutput = execution == null || execution.output() == null ? "" : execution.output();
         String excerpt = excerptOutput(rawOutput);
@@ -373,7 +409,8 @@ public final class IndependentVerificationGate {
             return new Outcome(repeated ? Status.HALT_FAILED : Status.RETRY_FIX, reason, description, checkLine,
                 description, lastVerificationPath, fixAttempts, maxRetries);
         }
-        return handleFailedCheck(detected, changedFiles, command, execution, checkLine, excerpt, nextAttempt);
+        return handleFailedCheck(detected, changedFiles, command, execution, checkLine, excerpt, nextAttempt,
+            startedAt);
     }
 
     private static String incompleteReason(String checkLine, String output) {
@@ -403,12 +440,13 @@ public final class IndependentVerificationGate {
     }
 
     private Outcome handleFailedCheck(ProjectTestDetector.DetectedTestSuite detected, Set<String> changedFiles,
-        String command, CommandExecution execution, String checkLine, String excerpt, int nextAttempt) {
+        String command, CommandExecution execution, String checkLine, String excerpt, int nextAttempt,
+        Instant startedAt) {
         Path runDir = detected.workingDir() == null ? workspace : detected.workingDir();
         int exitCode = execution.exitCode();
         String rawOutput = execution.output();
         VerificationFailureExtractor.FailureDigest digest =
-            VerificationFailureExtractor.extract(runDir, checkLine, rawOutput);
+            VerificationFailureExtractor.extract(runDir, checkLine, rawOutput, startedAt);
         String fingerprint = digest.hasDetails() ? Sha256.hex(command + "\n" + digest.signature()).substring(0, 12)
             : fallbackFingerprint(command, exitCode, excerpt);
         FailureStreak previous = failures.get(command);
@@ -501,5 +539,4 @@ public final class IndependentVerificationGate {
         String tail = excerpt.length() > 160 ? excerpt.substring(excerpt.length() - 160) : excerpt;
         return Integer.toHexString((command + ":" + exitCode + ":" + tail).hashCode());
     }
-
 }

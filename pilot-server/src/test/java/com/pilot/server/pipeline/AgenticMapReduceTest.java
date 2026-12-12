@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -21,7 +22,9 @@ import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.message.Message;
 import com.pilot.core.model.ModelClient;
 import com.pilot.core.model.ModelResponse;
+import com.pilot.core.model.ModelUsage;
 import com.pilot.core.model.ToolDefinition;
+import com.pilot.server.multi.SpawnAgentTool;
 import com.pilot.server.store.PilotDataDir;
 
 class AgenticMapReduceTest {
@@ -246,5 +249,57 @@ class AgenticMapReduceTest {
         try (Stream<Path> files = Files.list(workspace.resolve(".pilot/selectors"))) {
             assertTrue(files.noneMatch(p -> p.getFileName().toString().endsWith(".tmp")), "原子写入不应残留临时文件");
         }
+    }
+
+    @Test
+    void mapReduceToolWiresUsageSinkToBeforeAndAfterRequest() throws Exception {
+        Path workspace = Files.createDirectories(root.resolve("ws-usage"));
+        Path src = Files.createDirectories(workspace.resolve("src"));
+        Files.writeString(src.resolve("One.java"), "class One { void f() { Runtime.getRuntime(); } }\n");
+        Files.writeString(src.resolve("Two.java"), "class Two { void g() { Runtime.getRuntime(); } }\n");
+
+        SelectorStore store = new SelectorStore(new PilotDataDir(root.resolve("data-usage").toString()));
+        DeterministicSelectorEngine engine = new DeterministicSelectorEngine();
+        AgenticMapReduceRunner runner = new AgenticMapReduceRunner(engine);
+        store.save(workspace, "project", new SelectorDefinition("rt-call", "1.0", "scan", SelectorDefinition.KIND_REGEX,
+            "java", List.of("**/*.java"), List.of(), "Runtime\\.getRuntime", "", 1, 50, "project"));
+
+        AtomicInteger beforeCount = new AtomicInteger();
+        AtomicInteger afterCount = new AtomicInteger();
+        AtomicLong inputTokens = new AtomicLong();
+        AtomicLong outputTokens = new AtomicLong();
+        SpawnAgentTool.UsageSink sink = new SpawnAgentTool.UsageSink() {
+            @Override
+            public void beforeRequest() {
+                beforeCount.incrementAndGet();
+            }
+
+            @Override
+            public void afterRequest(long activeMillis, ModelUsage usage) {
+                afterCount.incrementAndGet();
+                if (usage != null) {
+                    inputTokens.addAndGet(usage.inputTokens());
+                    outputTokens.addAndGet(usage.outputTokens());
+                }
+            }
+        };
+
+        ModelClient model = (msgs, defs) -> {
+            String system = msgs.getFirst().content();
+            String body = system.contains("Reducer") ? "## Summary\n- Checked 2 findings."
+                : "[{\"file\":\"src/One.java\",\"line\":1,\"severity\":\"LOW\",\"category\":\"rt\",\"summary\":\"ok\",\"fix\":\"none\"}]";
+            return new ModelResponse(body, List.of(), new ModelUsage(15, 7, 0, true));
+        };
+
+        MapReduceTool tool =
+            new MapReduceTool(store, engine, runner, workspace, model, () -> false).withUsageSink(sink);
+        String out = tool.execute(new MapReduceTool.Args("run", "rt-call", null, null, null, null, null, null, null,
+            null, null, "audit", "summarize", 1));
+        assertTrue(out.contains("Summary"), out);
+        // 2 个 map 分片 + 1 次 reduce = 3 次模型调用
+        assertEquals(3, beforeCount.get());
+        assertEquals(3, afterCount.get());
+        assertEquals(45L, inputTokens.get());
+        assertEquals(21L, outputTokens.get());
     }
 }

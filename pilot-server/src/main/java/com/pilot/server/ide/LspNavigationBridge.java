@@ -43,16 +43,23 @@ final class LspNavigationBridge implements AutoCloseable {
     }
 
     private final LspPool lspPool;
+    private final boolean ownsPool;
     private final QueryExecutor executor;
     private final ConcurrentMap<String, Long> cooldownUntil = new ConcurrentHashMap<>();
 
     LspNavigationBridge(LspPool lspPool) {
+        this(lspPool, lspPool == null);
+    }
+
+    LspNavigationBridge(LspPool lspPool, boolean ownsPool) {
         this.lspPool = lspPool == null ? new LspPool() : lspPool;
+        this.ownsPool = lspPool == null || ownsPool;
         this.executor = this::executeWithPool;
     }
 
     LspNavigationBridge(QueryExecutor customExecutor) {
         this.lspPool = null;
+        this.ownsPool = false;
         this.executor = customExecutor;
     }
 
@@ -240,7 +247,7 @@ final class LspNavigationBridge implements AutoCloseable {
     @Override
     public void close() {
         cooldownUntil.clear();
-        if (lspPool != null) {
+        if (ownsPool && lspPool != null) {
             lspPool.close();
         }
     }

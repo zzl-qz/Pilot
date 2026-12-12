@@ -39,6 +39,15 @@ export function isSideChatShortcut(event: Pick<KeyboardEvent, 'code' | 'altKey' 
   return event.code === 'KeyS' && event.altKey && (event.metaKey || event.ctrlKey);
 }
 
+/** Alt+R（Win/Linux）或 ⌥R（macOS）切换审阅面板。 */
+export function isAltReviewShortcut(
+  event: Partial<Pick<KeyboardEvent, 'isComposing' | 'key' | 'code' | 'keyCode' | 'altKey' | 'metaKey' | 'ctrlKey' | 'shiftKey' | 'repeat' | 'getModifierState'>> | null | undefined,
+): boolean {
+  if (!event || isImeComposing(event) || event.repeat || event.getModifierState?.('AltGraph')) return false;
+  if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false;
+  return event.code === 'KeyR' || (typeof event.key === 'string' && event.key.toLowerCase() === 'r');
+}
+
 export function shouldReorderQueueOnArrow(event: { key: string; targetTagName: string; altKey: boolean }) {
   if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return false;
   return event.targetTagName === 'BUTTON' || event.altKey;

@@ -53,8 +53,13 @@ public class IdeIntelligenceService implements AutoCloseable {
     private final Function<Path, LocalCodeChecker> checkerFactory;
 
     @Autowired
+    public IdeIntelligenceService(LspPool lspPool) {
+        this(new LspNavigationBridge(Objects.requireNonNull(lspPool, "lspPool must not be null"), false),
+            LocalCodeChecker::installed);
+    }
+
     public IdeIntelligenceService() {
-        this(new LspNavigationBridge(new LspPool()), LocalCodeChecker::installed);
+        this(new LspNavigationBridge(new LspPool(), true), LocalCodeChecker::installed);
     }
 
     IdeIntelligenceService(LspNavigationBridge lspBridge, Function<Path, LocalCodeChecker> checkerFactory) {

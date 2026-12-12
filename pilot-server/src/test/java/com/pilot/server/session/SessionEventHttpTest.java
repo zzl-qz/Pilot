@@ -269,6 +269,28 @@ class SessionEventHttpTest {
         }
     }
 
+    @Test
+    void malformedLastEventIdHeaderDegradesToReplayFromStartWithoutHttp400() throws Exception {
+        String id = sessions.createSession("异常 Last-Event-ID 重连").id();
+        sessions.sendMessage(id, "重连恢复消息");
+        try {
+            Socket socket = new Socket();
+            socket.connect(new InetSocketAddress("127.0.0.1", port));
+            socket.setSoTimeout(5000);
+            try (socket) {
+                socket.getOutputStream()
+                    .write(("GET /api/sessions/" + id + "/events?revision=0 HTTP/1.1\r\nHost: localhost:" + port
+                        + "\r\nLast-Event-ID: not-a-valid-number\r\nConnection: close\r\n\r\n")
+                        .getBytes(StandardCharsets.UTF_8));
+                String text = readUntil(socket, "重连恢复消息");
+                assertTrue(text.startsWith("HTTP/1.1 200"), text);
+                assertTrue(text.contains("event:run.started"), text);
+            }
+        } finally {
+            sessions.delete(id);
+        }
+    }
+
     private static void await(BooleanSupplier condition) throws Exception {
         long deadline = System.nanoTime() + Duration.ofSeconds(6).toNanos();
         while (!condition.getAsBoolean() && System.nanoTime() < deadline) {

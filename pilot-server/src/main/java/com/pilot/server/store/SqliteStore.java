@@ -607,10 +607,11 @@ public final class SqliteStore implements AutoCloseable {
             try (Connection connection = open();
                 PreparedStatement statement = connection.prepareStatement("DELETE FROM events WHERE created_at < ? "
                     + "AND NOT EXISTS (SELECT 1 FROM run_checkpoints c WHERE c.session_id = events.session_id "
-                    + "AND c.status IN (" + ACTIVE_CHECKPOINT_STATUSES + "))" + excludeLive
-                    + " RETURNING session_id")) {
+                    + "AND (c.status IN ('RUNNING', 'PAUSED') OR (c.status = 'INTERRUPTED' AND c.updated_at >= ?)))"
+                    + excludeLive + " RETURNING session_id")) {
                 statement.setString(1, timestamp);
-                int parameter = 2;
+                statement.setString(2, timestamp);
+                int parameter = 3;
                 for (String session : liveSessions) {
                     statement.setString(parameter++, session);
                 }
@@ -634,17 +635,30 @@ public final class SqliteStore implements AutoCloseable {
     }
 
     public Set<String> activeRunIds() {
-        return recoverableIds("run_id", "读取可恢复运行失败");
+        return recoverableIds("run_id", null, "读取可恢复运行失败");
+    }
+
+    public Set<String> activeRunIds(Instant interruptedNotBefore) {
+        return recoverableIds("run_id", interruptedNotBefore, "读取可恢复运行失败");
     }
 
     public Set<String> activeSessionIds() {
-        return recoverableIds("session_id", "读取可恢复会话失败");
+        return recoverableIds("session_id", null, "读取可恢复会话失败");
     }
 
-    private Set<String> recoverableIds(String column, String failure) {
-        return Set.copyOf(query(
-            "SELECT DISTINCT " + column + " FROM run_checkpoints WHERE status IN (" + ACTIVE_CHECKPOINT_STATUSES + ")",
-            rows -> rows.getString(1), failure));
+    public Set<String> activeSessionIds(Instant interruptedNotBefore) {
+        return recoverableIds("session_id", interruptedNotBefore, "读取可恢复会话失败");
+    }
+
+    private Set<String> recoverableIds(String column, Instant interruptedNotBefore, String failure) {
+        if (interruptedNotBefore == null) {
+            return Set.copyOf(query("SELECT DISTINCT " + column + " FROM run_checkpoints WHERE status IN ("
+                + ACTIVE_CHECKPOINT_STATUSES + ")", rows -> rows.getString(1), failure));
+        }
+        String cutoff = canonicalInstant(interruptedNotBefore);
+        return Set.copyOf(query("SELECT DISTINCT " + column
+            + " FROM run_checkpoints WHERE status IN ('RUNNING', 'PAUSED') OR (status = 'INTERRUPTED' AND updated_at >= ?)",
+            statement -> statement.setString(1, cutoff), rows -> rows.getString(1), failure));
     }
 
     public record EventReferences(Set<String> runs, Set<String> sessions) {

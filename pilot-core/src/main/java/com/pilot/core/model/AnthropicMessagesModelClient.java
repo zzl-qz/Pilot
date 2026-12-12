@@ -265,6 +265,8 @@ public final class AnthropicMessagesModelClient implements ModelClient {
         ModelCapacity capacity = capacity();
         messages = RequestBudget.enforce(messages, definitions, capacity, source,
             adapter().preservesThinking(definitions != null && !definitions.isEmpty()));
+        messages =
+            ConversationProtocolSanitizer.sanitize(messages, ConversationProtocolSanitizer.ProviderKind.ANTHROPIC);
         String topSystem =
             messages.isEmpty() || !"system".equals(messages.getFirst().role()) ? "" : messages.getFirst().content();
         ModelRequestScope.State scope = ModelRequestScope.current();

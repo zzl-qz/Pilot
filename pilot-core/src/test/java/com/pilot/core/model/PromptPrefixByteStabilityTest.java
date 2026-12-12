@@ -175,7 +175,7 @@ class PromptPrefixByteStabilityTest {
         registry.register(stubTool(ToolNames.SEARCH_TEXT, "搜代码"));
         registry.register(stubTool(ToolNames.RUN_COMMAND, "跑命令"));
         registry.registerDeferred(stubTool("git_status", "查看 git 状态"));
-        registry.register(stubTool(ToolNames.COMMAND_STATUS, "查询后台命令"));
+        registry.register(stubTool("command_tasks", "查询后台任务"));
 
         List<ToolDefinition> beforeEnable = registry.definitions();
         assertEquals(3, beforeEnable.size(), "延迟工具默认不进入首轮 schema");
@@ -184,7 +184,7 @@ class PromptPrefixByteStabilityTest {
         List<ToolDefinition> afterOne = registry.definitions();
         assertEquals(4, afterOne.size());
         // 重复启用不改序
-        registry.enable(List.of("git_status", ToolNames.COMMAND_STATUS));
+        registry.enable(List.of("git_status", "command_tasks"));
         List<ToolDefinition> afterTwo = registry.definitions();
         assertEquals(5, afterTwo.size());
 

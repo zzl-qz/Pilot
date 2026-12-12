@@ -47,6 +47,7 @@ import com.pilot.server.work.files.DocumentService;
 import com.pilot.server.work.files.FileWorkbenchService;
 import com.pilot.server.work.products.SkillDraftService;
 import com.pilot.server.work.products.WorkProductService;
+import com.pilot.server.workspace.RunSnapshotService;
 
 import tools.jackson.databind.ObjectMapper;
 
@@ -135,6 +136,40 @@ class SessionCleanupServiceTest {
         verify(backend).closeSessionTree(session.id());
         assertFalse(future.join().completed());
         assertTrue(evidence.list(session.id(), "", 10).isEmpty());
+    }
+
+    @Test
+    void deletesSessionRunSnapshotDirectoriesWithoutRemovingOtherSessionsSnapshots() throws Exception {
+        Path workspace = Files.createDirectory(temp.resolve("workspace-s"));
+        SessionService sessions = new SessionService();
+        Session target = sessions.createSession("cleanup-snap", workspace.toString());
+        PilotDataDir dataDir = new PilotDataDir(temp.resolve("snap-data").toString());
+        var snapshots = new RunSnapshotService(new ObjectMapper(), dataDir);
+        Path targetSnap = Files.createDirectories(dataDir.file("snapshots", "run_of_target"));
+        Files.writeString(targetSnap.resolve("meta.json"), "{}");
+        Path otherSnap = Files.createDirectories(dataDir.file("snapshots", "run_of_other"));
+        Files.writeString(otherSnap.resolve("meta.json"), "{}");
+        RunRepository runRepo = mock(RunRepository.class);
+        when(runRepo.runIdsBySession(target.id())).thenReturn(List.of("run_of_target"));
+        RunStarter runs = mock(RunStarter.class);
+        when(runs.activeRun(anyString())).thenReturn(Optional.empty());
+        @SuppressWarnings("unchecked")
+        ObjectProvider<BrowserBackend> browser = mock(ObjectProvider.class);
+        AttachmentReferences references = mock(AttachmentReferences.class);
+        when(references.retainedOwners()).thenReturn(Set.of());
+        DocumentService documents =
+            new DocumentService(new AutomationStore((SqliteStore)null), dataDir, mock(WorkProductService.class));
+        SessionCleanupService service =
+            new SessionCleanupService(sessions, mock(ConversationRepository.class), mock(PlanRepository.class), runRepo,
+                runs, mock(TaskControlService.class), mock(CommandTaskManager.class), browser,
+                mock(ValidationLedger.class), mock(ToolCallJournalFactory.class), mock(RunCheckpointRepository.class),
+                mock(WorkProductService.class), mock(SkillDraftService.class), mock(FileWorkbenchService.class),
+                documents, mock(AttachmentService.class), dataDir, references, new StorageHealthService());
+        service.setSnapshots(snapshots);
+
+        assertTrue(service.delete(target.id()));
+        assertFalse(Files.exists(targetSnap), "删除会话时应同步清理所属 run 的快照目录");
+        assertTrue(Files.exists(otherSnap), "其他会话的快照目录必须完整保留");
     }
 
     private SessionCleanupService cleanup(SessionService sessions, DocumentService documents, PilotDataDir dataDir,

@@ -288,6 +288,24 @@ class BackupServiceTest {
     }
 
     @Test
+    void backupIncludesShadowGitDirectoryAndVerifiesIntegrity() throws Exception {
+        Path root = dataDir.resolve(".pilot");
+        Files.createDirectories(root.resolve("shadow-git/objects/aa"));
+        Files.writeString(root.resolve("shadow-git/HEAD"), "ref: refs/heads/main\n");
+        Files.writeString(root.resolve("shadow-git/objects/aa/bb"), "blob-bytes");
+        SqliteStore store = new SqliteStore(root.resolve("pilot.db"));
+
+        BackupService backups = service(store);
+        BackupService.BackupReport report = backups.backup();
+
+        assertTrue(report.ok(), report.message());
+        Path target = Path.of(report.directory());
+        assertTrue(Files.isRegularFile(target.resolve("shadow-git/HEAD")));
+        assertTrue(Files.isRegularFile(target.resolve("shadow-git/objects/aa/bb")));
+        assertTrue(backups.verifyLatestBackup().valid());
+    }
+
+    @Test
     void refusesToPublishDatabaseWithMissingAttachment() {
         PilotDataDir data = new PilotDataDir(dataDir.resolve(".pilot").toString());
         SqliteStore sqlite = new SqliteStore(data.file("pilot.db"));

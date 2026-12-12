@@ -41,6 +41,7 @@ public final class AsyncEventStream implements AutoCloseable {
     private long pendingBytes;
     private long heartbeatAt = System.nanoTime();
     private boolean ending;
+    private boolean writePossible;
 
     private static final class Frame {
         final byte[] data;
@@ -86,6 +87,9 @@ public final class AsyncEventStream implements AutoCloseable {
         try {
             output.setWriteListener(new WriteListener() {
                 public void onWritePossible() {
+                    synchronized (lock) {
+                        writePossible = true;
+                    }
                     drain();
                 }
 
@@ -160,10 +164,19 @@ public final class AsyncEventStream implements AutoCloseable {
         boolean complete = false;
         try {
             synchronized (lock) {
-                while (!closed.get() && !queue.isEmpty() && output.isReady()) {
+                if (!writePossible) {
+                    return;
+                }
+                boolean wroteAny = false;
+                while (!closed.get() && !queue.isEmpty()) {
+                    if (!output.isReady()) {
+                        writePossible = false;
+                        return;
+                    }
                     Frame frame = queue.peek();
                     int count = Math.min(8192, frame.data.length - frame.offset);
                     output.write(frame.data, frame.offset, count);
+                    wroteAny = true;
                     frame.offset += count;
                     transport.sent(count);
                     if (frame.offset == frame.data.length) {
@@ -174,9 +187,17 @@ public final class AsyncEventStream implements AutoCloseable {
                         transport.frameSent(System.nanoTime() - frame.enqueued);
                     }
                 }
-                // 非阻塞 flush 仅在可写时执行，不能退回阻塞式 send。
-                if (!closed.get() && output.isReady()) {
+                // 非阻塞 flush 仅在本次确实写出且可写时执行，避免空流无效 flush 或异步写未就绪时提前 complete。
+                if (!closed.get() && wroteAny) {
+                    if (!output.isReady()) {
+                        writePossible = false;
+                        return;
+                    }
                     output.flush();
+                    if (!output.isReady()) {
+                        writePossible = false;
+                        return;
+                    }
                 }
                 complete = ending && queue.isEmpty();
             }

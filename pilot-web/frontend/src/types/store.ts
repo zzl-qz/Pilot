@@ -6,10 +6,12 @@ import type {
   BrowserLane,
   BrowserStatus,
   ConflictPolicy,
+  CostBudgetUpdateRequest,
   ExecutionMode,
   GlobalPendingApproval,
   GlobalPendingQuestion,
   PendingInteractionsSnapshot,
+  SettingsWithBudget,
   UniversalFileResponse,
   WorkspaceConflictInfo,
 } from './api.js';
@@ -126,6 +128,7 @@ export interface UiState {
   noticeTimer: number | null;
   refreshing: boolean;
   syncError: string;
+  unauthorized: string;
   lastSyncedAt: number;
   filesRevision: number;
   themeMode: string;
@@ -289,7 +292,7 @@ export interface StoreData extends Omit<ReducerState, 'ui'> {
   quickCommands: (BuiltinCommand | SkillCommand)[];
   modelOptions: string[];
   remoteModels: string[];
-  settingsData: S.SettingsControllerSettingsResponse | null;
+  settingsData: SettingsWithBudget | null;
   modelSave: {
     busy: boolean;
     message: string;
@@ -512,6 +515,7 @@ export interface StoreActions {
   savePermissionMode(mode: string): Promise<void>;
   saveCompletionChecks(enabled: boolean): Promise<boolean>;
   saveSandboxEnabled(enabled: boolean): Promise<boolean>;
+  saveBudgetSettings(body: CostBudgetUpdateRequest): Promise<boolean>;
   clearModelKey(): Promise<boolean>;
   resetModelFeedback(): void;
   saveModel(
@@ -530,5 +534,7 @@ export interface StoreActions {
   cancelBrowserHandoff(browserSessionId?: string, reason?: string): Promise<boolean>;
   stopBrowserControl(browserSessionId?: string): Promise<boolean>;
   refreshActiveRun(): Promise<void>;
+  setUnauthorized(message: string): void;
+  clearUnauthorized(): void;
 }
 export type StoreState = StoreData & StoreActions;

@@ -30,6 +30,7 @@ public final class ReasoningEnvelope {
     static final String ANTHROPIC_BLOCKS_PREFIX = "\u001e[pilot:anthropic-blocks]";
     static final String OPENAI_REASONING_PREFIX = "\u001e[pilot:openai-reasoning]";
     static final String GEMINI_THOUGHT_PREFIX = "\u001e[pilot:gemini-thought]";
+    private static final JsonMapper FALLBACK_MAPPER = JsonMapper.builder().build();
 
     private ReasoningEnvelope() {
     }
@@ -130,11 +131,39 @@ public final class ReasoningEnvelope {
 
     private static String extractGeminiText(String rawJson) {
         try {
-            JsonNode root = new JsonMapper().readTree(rawJson);
+            JsonNode root = FALLBACK_MAPPER.readTree(rawJson);
             return root == null ? "" : ModelHttp.text(root.get("thinking"));
         } catch (RuntimeException ignored) {
             return "";
         }
+    }
+
+    /** 在保持来源绑定的前提下，按 callId 映射表重映射 Gemini thoughtSignature 键。 */
+    static String remapGeminiSignatures(ObjectMapper mapper, String stored, Map<String, String> idMap) {
+        if (stored == null || stored.isEmpty() || idMap == null || idMap.isEmpty()) {
+            return stored == null ? "" : stored;
+        }
+        String source = bound(stored) && stored.length() > SOURCE_END && stored.charAt(SOURCE_END) == ':'
+            ? stored.substring(SOURCE_PREFIX.length(), SOURCE_END) : null;
+        String payload = source == null ? stored : unbound(stored);
+        Map<String, String> signatures = decodeGeminiSignatures(mapper, payload);
+        if (signatures.isEmpty()) {
+            return stored;
+        }
+        boolean remappedAny = false;
+        Map<String, String> updated = new LinkedHashMap<>(signatures.size());
+        for (Map.Entry<String, String> entry : signatures.entrySet()) {
+            String mappedKey = idMap.getOrDefault(entry.getKey(), entry.getKey());
+            if (!mappedKey.equals(entry.getKey())) {
+                remappedAny = true;
+            }
+            updated.put(mappedKey, entry.getValue());
+        }
+        if (!remappedAny) {
+            return stored;
+        }
+        String reencoded = encodeGeminiThought(mapper, displayText(payload), updated);
+        return source == null ? reencoded : bind(reencoded, source);
     }
 
     /** 将 Anthropic 响应中的 thinking / redacted_thinking 块列表编码到单字符串字段中。 */

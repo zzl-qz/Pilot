@@ -58,10 +58,12 @@ class TextToolCallProtocolTest {
 
         assertEquals(ModelResponse.FinishReason.TOOL_CALLS, parsed.finishReason());
         assertEquals(2, parsed.toolCalls().size());
-        assertEquals("text_call_1", parsed.toolCalls().get(0).callId());
+        assertTrue(parsed.toolCalls().get(0).callId().startsWith("text_call_"));
         assertEquals("read_file", parsed.toolCalls().get(0).name());
         assertEquals("README.md", parsed.toolCalls().get(0).args().get("path"));
-        assertEquals("text_call_2", parsed.toolCalls().get(1).callId());
+        assertTrue(parsed.toolCalls().get(1).callId().startsWith("text_call_"));
+        assertFalse(parsed.toolCalls().get(0).callId().equals(parsed.toolCalls().get(1).callId()),
+            "同轮及跨轮生成的 text_call ID 不得冲突");
         assertEquals("list_dir", parsed.toolCalls().get(1).name());
         assertEquals("src", parsed.toolCalls().get(1).args().get("path"));
         assertFalse(parsed.content().contains("<tool_call>"));

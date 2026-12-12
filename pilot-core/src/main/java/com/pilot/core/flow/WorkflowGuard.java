@@ -108,6 +108,8 @@ public final class WorkflowGuard {
     private volatile List<PlanItem> approvedPlan = List.of();
     private final boolean classificationAvailable;
     private volatile boolean allowBrowserAgent;
+    private volatile BooleanSupplier fastTrackSimpleEdit = () -> false;
+    private volatile Path recordsRoot;
     private volatile BooleanSupplier singleEditAllowed = () -> false;
     private volatile Path singleEditTarget;
     private volatile boolean writeAttemptedInTurn;
@@ -158,12 +160,12 @@ public final class WorkflowGuard {
         Optional<WorkflowRecordStore.WorkflowState> saved = WorkflowRecordStore.loadState(workspace, sessionId);
         if (saved.isPresent()) {
             WorkflowRecordStore.WorkflowState state = saved.get();
-            Phase restored = parsePhase(state.phase());
+            Phase restored = WorkflowToolRules.parsePhase(state.phase());
             if (restored == Phase.IMPLEMENTING || restored == Phase.VERIFYING
                 || restored == Phase.VERIFICATION_FAILED) {
-                RequestCategory cat = parseCategoryOrDefault(state.category(), RequestCategory.COMPLEX_CODING);
-                WorkflowGuard guard = startAt(Phase.IMPLEMENTING, cat, workspace, sessionId, goal, approvalHandler,
-                    planArtifactPublisher);
+                WorkflowGuard guard = startAt(Phase.IMPLEMENTING,
+                    WorkflowToolRules.parseCategoryOrDefault(state.category(), RequestCategory.COMPLEX_CODING),
+                    workspace, sessionId, goal, approvalHandler, planArtifactPublisher);
                 guard.categoryReason = state.categoryReason() == null ? "" : state.categoryReason();
                 guard.approvedSummary = state.summary() == null ? "" : state.summary();
                 guard.approvedTestStrategy = state.testStrategy() == null ? "" : state.testStrategy();
@@ -181,9 +183,25 @@ public final class WorkflowGuard {
         return this;
     }
 
+    /** 开启简单明确局部修改（SIMPLE_EDIT）快车道，直接进入 IMPLEMENTING，无需额外弹窗确认计划。 */
+    public WorkflowGuard withFastTrackSimpleEdit(BooleanSupplier fastTrack) {
+        this.fastTrackSimpleEdit = fastTrack == null ? () -> false : fastTrack;
+        return this;
+    }
+
+    /** 自定义工作流追溯文件根目录（plan.md / verification.md / state.json），默认落在 workspace 下。 */
+    public WorkflowGuard withRecordsRoot(Path recordsRoot) {
+        this.recordsRoot = recordsRoot;
+        return this;
+    }
+
+    private Path effectiveRecordsRoot() {
+        return recordsRoot != null ? recordsRoot : workspace;
+    }
+
     /** 仅由交互会话按当前有效权限启用。每次写入前仍须通过独立的工具权限检查。 */
     public WorkflowGuard withSingleFileEdits(BooleanSupplier allowed) {
-        this.singleEditAllowed = allowed;
+        this.singleEditAllowed = allowed == null ? () -> false : allowed;
         return this;
     }
 
@@ -279,21 +297,10 @@ public final class WorkflowGuard {
         if (!enabled) {
             return "工作流守卫未启用，已记录分类：" + nextCategory;
         }
-        if (phase == Phase.PLAN_ONLY || phase == Phase.CLARIFYING || phase == Phase.READ_ONLY_ANSWER
-            || phase == Phase.PLAN_DECLINED) {
-            return "ERROR: 当前处于 " + phase + " 阶段，不能通过重复分类改变任务范围。";
-        }
-        if (nextCategory.isCoding() && !needsCodeChanges) {
-            return "ERROR: 分类 " + nextCategory
-                + " 属于编码任务，needsCodeChanges 必须为 true；若不需要改代码，请改选 PURE_QA / RESEARCH / NEEDS_CLARIFICATION。";
-        }
-        if (!nextCategory.isCoding() && needsCodeChanges) {
-            return "ERROR: 分类 " + nextCategory
-                + " 属于非编码任务，严禁修改文件，needsCodeChanges 必须为 false；若确实需要改代码，请改选 SIMPLE_EDIT / COMPLEX_CODING。";
-        }
-        if (nextCategory == RequestCategory.NEEDS_CLARIFICATION
-            && (questions == null || questions.stream().allMatch(q -> q == null || q.isBlank()))) {
-            return "ERROR: 分类为 NEEDS_CLARIFICATION 时必须在 clarificationQuestions 中列出至少 1 个具体的澄清问题。";
+        String inputError =
+            WorkflowToolRules.classificationInputError(phase, nextCategory, needsCodeChanges, questions);
+        if (inputError != null) {
+            return inputError;
         }
         if (phase == Phase.IMPLEMENTING || phase == Phase.VERIFYING) {
             return "当前已处于 " + phase + " 阶段，无需重复分类。";
@@ -306,57 +313,68 @@ public final class WorkflowGuard {
         this.clarificationQuestions = questions == null ? List.of()
             : questions.stream().filter(q -> q != null && !q.isBlank()).map(String::strip).toList();
         return switch (nextCategory) {
-            case PURE_QA -> {
+            case PURE_QA, RESEARCH -> {
                 this.phase = Phase.READ_ONLY_ANSWER;
-                yield "[请求分类已锁定] 类型=PURE_QA（无需写代码）| 原因：" + this.categoryReason + "\n写文件与写命令已全程锁定，请直接清晰作答，无需多余工具调用。";
-            }
-            case RESEARCH -> {
-                this.phase = Phase.READ_ONLY_ANSWER;
-                yield "[请求分类已锁定] 类型=RESEARCH（无需写代码）| 原因：" + this.categoryReason
-                    + "\n写文件与写命令已全程锁定。请并发精准查阅最关键的一手文件或来源，拿到足以支撑结论的证据后尽快收敛作答，避免反复广撒网搜索或重复阅读同类内容。";
+                yield WorkflowToolRules.nonCodingClassificationMessage(nextCategory, this.categoryReason);
             }
             case NEEDS_CLARIFICATION -> {
                 this.phase = Phase.CLARIFYING;
-                yield "[请求分类已锁定] 类型=NEEDS_CLARIFICATION（边界模糊，先澄清）| 原因：" + this.categoryReason
-                    + "\n写文件与写命令已锁定，请向用户输出上述澄清问题并结束本轮等待回复，不要擅自改代码。";
+                yield WorkflowToolRules.nonCodingClassificationMessage(nextCategory, this.categoryReason);
             }
             case SIMPLE_EDIT, COMPLEX_CODING -> {
-                if (phase == Phase.CLASSIFYING && nextCategory == RequestCategory.SIMPLE_EDIT
-                    && singleEditAllowed.getAsBoolean()) {
-                    singleEditTarget = WorkflowToolRules.singleEditTarget(workspace, goal);
-                    if (singleEditTarget != null) {
-                        phase = Phase.SCOPED_EDIT;
-                        yield "已限定单文件修改（SCOPED_EDIT）。读过原文后只用 edit_file 修改用户指定的文件，无需列计划或等待确认。"
-                            + "收尾时系统会校验源码改动并运行项目测试。若需扩大范围，先提交计划等待确认。";
+                if (phase == Phase.CLASSIFYING && nextCategory == RequestCategory.SIMPLE_EDIT) {
+                    if (singleEditAllowed.getAsBoolean()) {
+                        singleEditTarget = WorkflowToolRules.singleEditTarget(workspace, goal);
+                        if (singleEditTarget != null) {
+                            phase = Phase.SCOPED_EDIT;
+                            yield WorkflowToolRules.scopedEditMessage();
+                        }
+                    }
+                    if (fastTrackSimpleEdit.getAsBoolean() && !WorkflowToolRules.requiresPlanReview(goal)) {
+                        this.phase = Phase.IMPLEMENTING;
+                        persistState();
+                        yield WorkflowToolRules.fastTrackMessage(this.categoryReason);
                     }
                 }
                 this.phase = Phase.PLANNING;
-                yield "[请求分类已锁定] 类型=" + nextCategory + "（需要编码）| 原因：" + this.categoryReason
-                    + "\n当前进入计划阶段（PLANNING）。只读定位后用 request_plan_approval 提交含每步验证方式的计划。"
-                    + "已有 update_plan 清单可直接复用。确认前不得修改任何文件。";
+                yield WorkflowToolRules.planningClassificationMessage(nextCategory, this.categoryReason);
             }
         };
     }
 
-    /** 校验计划完整性、落盘工作区 plan.md 并阻塞等待用户审批；仅审批通过才解锁写工具。 */
-    public synchronized PlanSubmissionResult submitPlanForApproval(PlanSubmission submission) {
+    /** 校验计划完整性、落盘工作区 plan.md 并等待用户审批；等待外部审批期间释放监视器锁，避免阻塞取消或只读查询。 */
+    public PlanSubmissionResult submitPlanForApproval(PlanSubmission submission) {
+        PendingPlan staged;
+        synchronized (this) {
+            staged = stagePendingPlanLocked(submission);
+        }
+        if (staged.earlyResult() != null) {
+            return staged.earlyResult();
+        }
+        PlanApprovalDecision decision =
+            approvalHandler.requestApproval(staged.summary(), staged.markdown(), staged.items());
+        synchronized (this) {
+            return applyPlanDecisionLocked(staged, decision);
+        }
+    }
+
+    private record PendingPlan(PlanSubmissionResult earlyResult, String summary, String testStrategy,
+        List<PlanItem> items, String markdown) {
+        static PendingPlan done(PlanSubmissionResult result) {
+            return new PendingPlan(result, "", "", List.of(), "");
+        }
+    }
+
+    private PendingPlan stagePendingPlanLocked(PlanSubmission submission) {
         if (!enabled) {
-            return new PlanSubmissionResult(true, true, "工作流守卫未启用，已放行。", "");
+            return PendingPlan.done(new PlanSubmissionResult(true, true, "工作流守卫未启用，已放行。", ""));
         }
         if (phase == Phase.PLAN_ONLY) {
-            return submitPlanOnly(submission);
+            return PendingPlan.done(submitPlanOnly(submission));
         }
-        if (phase == Phase.CLASSIFYING) {
-            return new PlanSubmissionResult(false, false, "ERROR: 请先调用 classify_request 完成入口分类，再提交计划审批。", "");
-        }
-        if (phase == Phase.PLAN_DECLINED) {
-            return new PlanSubmissionResult(false, false, "ERROR: 计划未获批准，不要重复提交。", persistedPlanPath);
-        }
-        if (phase == Phase.READ_ONLY_ANSWER || phase == Phase.CLARIFYING) {
-            return new PlanSubmissionResult(false, false, "ERROR: 当前分类为 " + category + "（非编码任务），不应提交编码计划。", "");
-        }
-        if (phase == Phase.IMPLEMENTING) {
-            return new PlanSubmissionResult(true, true, "当前计划已获批准并处于编码实施阶段。", persistedPlanPath);
+        PlanSubmissionResult early = WorkflowToolRules.earlyPlanError(phase, category, persistedPlanPath);
+        if (early != null) {
+            return PendingPlan.done(early);
         }
         if (phase == Phase.SCOPED_EDIT) {
             phase = Phase.PLANNING;
@@ -364,46 +382,47 @@ public final class WorkflowGuard {
         List<PlanItem> items = submission == null || submission.plan() == null ? List.of() : submission.plan();
         String validationError = WorkflowToolRules.validatePlanItems(items);
         if (validationError != null) {
-            return new PlanSubmissionResult(false, false, validationError, "");
+            return PendingPlan.done(new PlanSubmissionResult(false, false, validationError, ""));
         }
         String summary = submission.summary() == null ? "" : submission.summary().strip();
         String testStrategy = submission.testStrategy() == null ? "" : submission.testStrategy().strip();
         WorkflowRecordStore.PlanDocument pendingDoc = new WorkflowRecordStore.PlanDocument(sessionId, goal, category,
             categoryReason, summary, testStrategy, items, "PENDING_APPROVAL", "");
         String planMarkdown = WorkflowRecordStore.renderPlanMarkdown(pendingDoc);
-        this.persistedPlanPath = WorkflowRecordStore.savePlan(workspace, pendingDoc);
+        this.persistedPlanPath = WorkflowRecordStore.savePlan(effectiveRecordsRoot(), pendingDoc);
         if (planArtifactPublisher != null) {
             planArtifactPublisher.accept("implementation_plan", planMarkdown);
         }
         this.phase = Phase.AWAITING_PLAN_APPROVAL;
-        PlanApprovalDecision decision = approvalHandler.requestApproval(summary, planMarkdown, items);
+        return new PendingPlan(null, summary, testStrategy, List.copyOf(items), planMarkdown);
+    }
+
+    private PlanSubmissionResult applyPlanDecisionLocked(PendingPlan staged, PlanApprovalDecision decision) {
+        if (phase == Phase.IMPLEMENTING) {
+            return new PlanSubmissionResult(true, true, "当前计划已获批准并处于编码实施阶段。", persistedPlanPath);
+        }
         if (decision != null && decision.approved()) {
             this.singleEditTarget = null;
-            this.approvedSummary = summary;
-            this.approvedTestStrategy = testStrategy;
+            this.approvedSummary = staged.summary();
+            this.approvedTestStrategy = staged.testStrategy();
             this.approvalFeedback = decision.feedback();
-            this.approvedPlan = List.copyOf(items);
-            WorkflowRecordStore.PlanDocument approvedDoc = new WorkflowRecordStore.PlanDocument(sessionId, goal,
-                category, categoryReason, summary, testStrategy, items, "APPROVED", decision.feedback());
-            this.persistedPlanPath = WorkflowRecordStore.savePlan(workspace, approvedDoc);
+            this.approvedPlan = staged.items();
+            WorkflowRecordStore.PlanDocument approvedDoc =
+                new WorkflowRecordStore.PlanDocument(sessionId, goal, category, categoryReason, staged.summary(),
+                    staged.testStrategy(), staged.items(), "APPROVED", decision.feedback());
+            this.persistedPlanPath = WorkflowRecordStore.savePlan(effectiveRecordsRoot(), approvedDoc);
             this.phase = Phase.IMPLEMENTING;
             persistState();
-            return new PlanSubmissionResult(true, true,
-                "[计划已获用户批准] 计划已落盘至 `" + persistedPlanPath + "`，写工具已解锁，请按计划逐步实施并在完成后通过独立验证门禁。", persistedPlanPath);
+            return WorkflowToolRules.planDecisionResult(true, false, "", persistedPlanPath);
         }
         String feedback = decision == null || decision.feedback() == null ? "" : decision.feedback().strip();
         boolean revise = decision != null && !decision.cancelled() && !feedback.isEmpty();
-        WorkflowRecordStore.PlanDocument rejectedDoc = new WorkflowRecordStore.PlanDocument(sessionId, goal, category,
-            categoryReason, summary, testStrategy, items, revise ? "REVISION_REQUESTED" : "DECLINED", feedback);
-        this.persistedPlanPath = WorkflowRecordStore.savePlan(workspace, rejectedDoc);
-        if (!revise) {
-            this.phase = Phase.PLAN_DECLINED;
-            return new PlanSubmissionResult(true, false, "[计划未获批准] 写工具仍锁定。请停止实施，不要重复请求确认。" + feedback,
-                persistedPlanPath);
-        }
-        this.phase = Phase.PLANNING;
-        return new PlanSubmissionResult(true, false, "[计划未获批准，写工具仍锁定] 用户反馈：" + feedback + "\n计划记录已更新至 `"
-            + persistedPlanPath + "`。请根据反馈修订计划并重新调用 request_plan_approval，或若用户改为放弃编码请直接向用户确认说明。", persistedPlanPath);
+        WorkflowRecordStore.PlanDocument rejectedDoc =
+            new WorkflowRecordStore.PlanDocument(sessionId, goal, category, categoryReason, staged.summary(),
+                staged.testStrategy(), staged.items(), revise ? "REVISION_REQUESTED" : "DECLINED", feedback);
+        this.persistedPlanPath = WorkflowRecordStore.savePlan(effectiveRecordsRoot(), rejectedDoc);
+        this.phase = revise ? Phase.PLANNING : Phase.PLAN_DECLINED;
+        return WorkflowToolRules.planDecisionResult(false, revise, feedback, persistedPlanPath);
     }
 
     private PlanSubmissionResult submitPlanOnly(PlanSubmission submission) {
@@ -417,26 +436,24 @@ public final class WorkflowGuard {
         WorkflowRecordStore.PlanDocument planDoc = new WorkflowRecordStore.PlanDocument(sessionId, goal, category,
             categoryReason, summary, testStrategy, items, "PENDING_PLAN_REVIEW", "");
         String planMarkdown = WorkflowRecordStore.renderPlanMarkdown(planDoc);
-        this.persistedPlanPath = WorkflowRecordStore.savePlan(workspace, planDoc);
+        this.persistedPlanPath = WorkflowRecordStore.savePlan(effectiveRecordsRoot(), planDoc);
         if (planArtifactPublisher != null) {
             planArtifactPublisher.accept("implementation_plan", planMarkdown);
         }
-        return new PlanSubmissionResult(true, false,
-            "[只读规划模式] 计划已落盘至 `" + persistedPlanPath + "` 并发布到计划审查视图。当前为只读 /plan 模式，请直接向用户呈现计划并等待用户在界面批准执行。",
-            persistedPlanPath);
+        return WorkflowToolRules.planOnlyResult(persistedPlanPath);
     }
 
     /** 计划进度更新时同步刷新已落盘的 plan.md，保留已批准的摘要、验证策略与审批意见。 */
     public synchronized void syncPlanProgress(List<PlanItem> latestPlan) {
-        if (!enabled || workspace == null || latestPlan == null || latestPlan.isEmpty()) {
+        if (!enabled || effectiveRecordsRoot() == null || latestPlan == null || latestPlan.isEmpty()) {
             return;
         }
         if (phase != Phase.IMPLEMENTING && phase != Phase.VERIFYING && phase != Phase.DELIVERED) {
             return;
         }
         this.approvedPlan = List.copyOf(latestPlan);
-        WorkflowRecordStore.savePlan(workspace, new WorkflowRecordStore.PlanDocument(sessionId, goal, category,
-            categoryReason, approvedSummary, approvedTestStrategy, latestPlan, "APPROVED", approvalFeedback));
+        WorkflowRecordStore.savePlan(effectiveRecordsRoot(), new WorkflowRecordStore.PlanDocument(sessionId, goal,
+            category, categoryReason, approvedSummary, approvedTestStrategy, latestPlan, "APPROVED", approvalFeedback));
     }
 
     /** 编码中检查点追踪：记录已修改的可验证源码文件数。 */
@@ -488,20 +505,15 @@ public final class WorkflowGuard {
         }
         return switch (phase) {
             case CLASSIFYING -> handleClassifyingCompletion(changedFiles, finalText);
-            case PLAN_ONLY -> GateAction.allow();
             case PLAN_DECLINED -> new GateAction(GateActionType.HALT_BLOCKED, "计划未获批准，已停止实施", "");
             case PLANNING, AWAITING_PLAN_APPROVAL -> {
                 if (planNudges < MAX_STAGE_NUDGES) {
                     planNudges++;
-                    yield new GateAction(GateActionType.NUDGE, "编码任务尚未完成计划审批卡点", "[工作流硬门禁·编码前计划审批] 本任务已分类为 " + category
-                        + "（需要编码），但尚未提交计划并取得用户确认。\n"
-                        + "请用 request_plan_approval 提交含每步验证方式的计划，等待确认。若查证后确实无需改代码，可改为 RESEARCH 或 NEEDS_CLARIFICATION。");
+                    yield WorkflowToolRules.planPendingNudge(category);
                 }
                 yield new GateAction(GateActionType.HALT_BLOCKED, "编码计划未获用户确认，已停止推进", "");
             }
             case CLARIFYING -> new GateAction(GateActionType.HALT_CLARIFYING, "任务边界模糊，已向用户提出澄清问题并等待回复", "");
-            case READ_ONLY_ANSWER -> GateAction.allow();
-            case IMPLEMENTING, VERIFYING -> GateAction.allow();
             default -> GateAction.allow();
         };
     }
@@ -517,9 +529,7 @@ public final class WorkflowGuard {
         }
         if (classifyNudges < MAX_STAGE_NUDGES) {
             classifyNudges++;
-            return new GateAction(GateActionType.NUDGE, "入口分类尚未完成，要求先调用 classify_request",
-                "[工作流硬门禁·不可跳过] 你尚未调用 classify_request 完成入口请求分类，不能直接结束。\n"
-                    + "请先调用 classify_request 输出分类判断（PURE_QA / RESEARCH / NEEDS_CLARIFICATION / SIMPLE_EDIT / COMPLEX_CODING），再按对应通道处理。");
+            return WorkflowToolRules.classifyPendingNudge();
         }
         return new GateAction(GateActionType.HALT_BLOCKED, "连续未完成入口请求分类，已阻止未经分流直接结束", "");
     }
@@ -556,8 +566,9 @@ public final class WorkflowGuard {
     }
 
     private void persistState() {
+        Path storeRoot = effectiveRecordsRoot();
         // 单文件范围与本轮用户原话绑定，不能在验证失败后恢复为已有完整计划审批的实施态。
-        if (!enabled || workspace == null || singleEditTarget != null) {
+        if (!enabled || storeRoot == null || singleEditTarget != null) {
             return;
         }
         // 纯问答/只读调研/待澄清绝不在工作区落盘 .pilot/workflows，避免污染无改动目录。
@@ -566,31 +577,9 @@ public final class WorkflowGuard {
             || phase == Phase.CLARIFYING) {
             return;
         }
-        WorkflowRecordStore.saveState(workspace,
+        WorkflowRecordStore.saveState(storeRoot,
             new WorkflowRecordStore.WorkflowState(sessionId, phase.name(), category == null ? "" : category.name(),
                 categoryReason, approvedSummary, approvedTestStrategy, approvalFeedback, persistedPlanPath,
                 Instant.now().toString()));
-    }
-
-    private static Phase parsePhase(String raw) {
-        if (raw == null || raw.isBlank()) {
-            return Phase.CLASSIFYING;
-        }
-        try {
-            return Phase.valueOf(raw.strip().toUpperCase(Locale.ROOT));
-        } catch (IllegalArgumentException ignored) {
-            return Phase.CLASSIFYING;
-        }
-    }
-
-    private static RequestCategory parseCategoryOrDefault(String raw, RequestCategory fallback) {
-        if (raw == null || raw.isBlank()) {
-            return fallback;
-        }
-        try {
-            return RequestCategory.parse(raw);
-        } catch (IllegalArgumentException ignored) {
-            return fallback;
-        }
     }
 }

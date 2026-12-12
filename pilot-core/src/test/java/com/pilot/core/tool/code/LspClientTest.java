@@ -155,6 +155,8 @@ class LspClientTest {
                                     Map.of("line", 1, "character", 60)),
                                 "selectionRange", Map.of("start", Map.of("line", 1, "character", 16), "end",
                                     Map.of("line", 1, "character", 21))))));
+                } else if ("shutdown".equals(method)) {
+                    writeFrame(out, Map.of("jsonrpc", "2.0", "id", id, "result", Map.of()));
                 } else if ("exit".equals(method)) {
                     break;
                 }
@@ -164,7 +166,7 @@ class LspClientTest {
         }
     }
 
-    private static JsonNode readFrame(BufferedInputStream in) throws IOException {
+    static JsonNode readFrame(BufferedInputStream in) throws IOException {
         int length = -1;
         while (true) {
             ByteArrayOutputStream lineBuf = new ByteArrayOutputStream();
@@ -196,7 +198,7 @@ class LspClientTest {
         return body.length < length ? null : MAPPER.readTree(body);
     }
 
-    private static void writeFrame(OutputStream out, Object payload) throws IOException {
+    static void writeFrame(OutputStream out, Object payload) throws IOException {
         byte[] body = MAPPER.writeValueAsBytes(payload);
         byte[] header = ("Content-Length: " + body.length + "\r\n\r\n").getBytes(StandardCharsets.US_ASCII);
         out.write(header);

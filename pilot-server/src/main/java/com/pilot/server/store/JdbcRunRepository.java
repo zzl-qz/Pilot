@@ -36,6 +36,15 @@ public final class JdbcRunRepository implements RunRepository {
     }
 
     @Override
+    public List<String> runIdsBySession(String sessionId) {
+        if (sessionId == null || sessionId.isBlank()) {
+            return List.of();
+        }
+        return store.query("SELECT id FROM runs WHERE session_id = ?", statement -> statement.setString(1, sessionId),
+            rows -> rows.getString("id"), "查询会话运行记录失败: " + sessionId);
+    }
+
+    @Override
     public int deleteBySession(String sessionId) {
         return store.update("DELETE FROM runs WHERE session_id = ?", statement -> statement.setString(1, sessionId),
             "删除运行记录失败: " + sessionId);

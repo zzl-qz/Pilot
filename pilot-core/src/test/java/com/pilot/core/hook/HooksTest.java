@@ -98,4 +98,19 @@ class HooksTest {
 
         assertTrue(run(hooks, Hooks.Event.POST_TOOL_USE, "edit_file").output().contains("nested"));
     }
+
+    @Test
+    void fingerprintDistinguishesHookEventsForSameCommand() throws IOException {
+        settings("""
+            {"hooks":{
+              "PreToolUse":[{"matcher":"edit_file","command":"check-it"}],
+              "PostToolUse":[{"matcher":"edit_file","command":"check-it"}]
+            }}
+            """);
+        Hooks hooks = Hooks.load(workspace);
+        var commands = hooks.commands();
+        assertEquals(2, commands.size());
+        assertFalse(commands.get(0).fingerprint().equals(commands.get(1).fingerprint()),
+            "相同命令挂在不同钩子事件上必须生成不同的 SHA-256 指纹");
+    }
 }

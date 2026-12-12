@@ -19,6 +19,7 @@ import com.pilot.core.message.Attachment;
 import com.pilot.core.message.Message;
 import com.pilot.core.model.ModelClient;
 import com.pilot.core.model.RequestBudget;
+import com.pilot.core.model.TokenEstimate;
 import com.pilot.core.tool.ToolRegistry;
 
 /**
@@ -55,6 +56,7 @@ final class LoopContextFitter {
 
     private Runnable shrinkListener = () -> {
     };
+    private Supplier<String> compactionFactsSupplier = () -> "";
     /** Exclusive message index that was included in the last successful model request. */
     private int observedThroughIndex;
     /** 本轮对话在 messages 中的起始下标（排除同会话前序已结束轮次），随前缀压缩同步左移且最低保住 messages[1]。 */
@@ -76,9 +78,27 @@ final class LoopContextFitter {
             if (!compactor.wouldCompact(messages, charLimit, tokenLimit)) {
                 return ContextCompactor.Outcome.none(ContextCompactor.totalChars(messages));
             }
-            String focus = firePreCompactHook(messages);
+            String hookFocus = firePreCompactHook(messages);
+            String factsFocus = compactionFactsSupplier.get();
+            String focus = mergeCompactionFocus(hookFocus, factsFocus);
             return compactor.compact(messages, charLimit, tokenLimit, focus);
         });
+    }
+
+    void setCompactionFactsSupplier(Supplier<String> supplier) {
+        this.compactionFactsSupplier = supplier == null ? () -> "" : supplier;
+    }
+
+    private static String mergeCompactionFocus(String hookFocus, String factsFocus) {
+        String cleanHook = hookFocus == null ? "" : hookFocus.strip();
+        String cleanFacts = factsFocus == null ? "" : factsFocus.strip();
+        if (cleanHook.isEmpty()) {
+            return cleanFacts.isEmpty() ? null : cleanFacts;
+        }
+        if (cleanFacts.isEmpty()) {
+            return cleanHook;
+        }
+        return cleanHook + "\n\n" + cleanFacts;
     }
 
     private String firePreCompactHook(List<Message> messages) {
@@ -122,8 +142,12 @@ final class LoopContextFitter {
         } : events;
         int beforeCompression = messages.size();
         int beforeChars = ContextCompactor.totalChars(messages);
-        ContextCompactor.dropStaleToolImages(messages, MAX_TOOL_IMAGE_MESSAGES_HARD, observedThroughIndex);
-        ContextCompactor.dropStaleUserImages(messages, MAX_USER_IMAGES_HARD, observedThroughIndex);
+        int estimatedTokens = TokenEstimate.of(messages);
+        // 仅在接近上下文高水位（75% 字符或 token 预算）时淘汰旧图，防止低水位改写已观察历史击穿 KV 前缀缓存
+        if (beforeChars >= (long)(contextLimit() * 0.75) || estimatedTokens >= (long)(admissionLimit() * 0.75)) {
+            ContextCompactor.dropStaleToolImages(messages, MAX_TOOL_IMAGE_MESSAGES_HARD, observedThroughIndex);
+            ContextCompactor.dropStaleUserImages(messages, MAX_USER_IMAGES_HARD, observedThroughIndex);
+        }
         budget.apply(messages, admissionLimit(), contextLimit(), fixedOverheadTokens(messages), events,
             observedThroughIndex);
         shiftMessageBoundaries(beforeCompression, messages.size());

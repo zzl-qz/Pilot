@@ -28,7 +28,8 @@ export const ThinkingBlock = memo(function ThinkingBlock({ thinking }: { thinkin
         open={open}
         onToggle={(event) => setOpen(event.currentTarget.open)}
       >
-        <summary>
+        <summary aria-expanded={open}>
+          <span className={`think-state-dot${live ? ' is-live' : ''}`} aria-hidden="true" />
           <span className={`think-summary-text tabular-nums${live ? ' pilot-shimmer process-live-shimmer' : ''}`}>
             {live ? `思考中${duration}${action}` : `已思考${duration}`}
           </span>

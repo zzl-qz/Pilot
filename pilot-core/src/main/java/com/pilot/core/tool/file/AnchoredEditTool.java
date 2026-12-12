@@ -22,7 +22,6 @@ import com.pilot.core.edit.LineAnchor;
 import com.pilot.core.edit.TransactionJournal;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
-import com.pilot.core.permission.SensitiveFileGuard;
 import com.pilot.core.tool.BoundTool;
 import com.pilot.core.tool.SnapshotSink;
 import com.pilot.core.tool.ToolResult;
@@ -94,8 +93,26 @@ public final class AnchoredEditTool extends BoundTool<AnchoredEditTool.Args> imp
             return commitTransaction(args.files());
         } catch (IOException | RuntimeException failure) {
             LOGGER.warn("anchored_edit 执行失败", failure);
-            return ToolResult.text("ERROR: " + failure.getMessage());
+            return ToolResult.text("ERROR: " + formatFailureMessage(failure));
         }
+    }
+
+    private static String formatFailureMessage(Throwable failure) {
+        StringBuilder message = new StringBuilder();
+        message.append(failure.getMessage() == null ? failure.getClass().getSimpleName() : failure.getMessage());
+        Throwable[] suppressed = failure.getSuppressed();
+        if (suppressed != null && suppressed.length > 0) {
+            message.append(" (rollback errors: ");
+            for (int i = 0; i < suppressed.length; i++) {
+                if (i > 0) {
+                    message.append("; ");
+                }
+                Throwable err = suppressed[i];
+                message.append(err.getMessage() == null ? err.getClass().getSimpleName() : err.getMessage());
+            }
+            message.append(')');
+        }
+        return message.toString();
     }
 
     @Override
@@ -242,6 +259,6 @@ public final class AnchoredEditTool extends BoundTool<AnchoredEditTool.Args> imp
 
     @Override
     public boolean confirm(Map<String, Object> args) {
-        return SensitiveFileGuard.containsSensitivePath(writtenPaths(args));
+        return writtenPaths(args).stream().anyMatch(path -> FileWriteTool.isSensitiveTarget(pathValidator, path));
     }
 }
