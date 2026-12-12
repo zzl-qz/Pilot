@@ -31,7 +31,9 @@ public final class MergeAgentWorktreeTool extends BoundTool<MergeAgentWorktreeTo
         @Param(required = false, name = "allow_conflicts",
             desc = "遇到同行文本冲突时是否将标准 <<<<<<< / ======= / >>>>>>> 冲突标记写入主工作区（默认 false 先检测不改主仓；传 true 便于你读取冲突文件结合双方意图消解）") boolean allowConflicts,
         @Param(required = false, name = "delete_branch",
-            desc = "无冲突合入成功后是否同时删除临时 pilot/wt_* 分支（默认 true，保持本地分支干净；存在冲突时始终保留分支作备份）") Boolean deleteBranch) {
+            desc = "无冲突合入成功后是否同时删除临时 pilot/wt_* 分支（默认 true，保持本地分支干净；存在冲突时始终保留分支作备份）") Boolean deleteBranch,
+        @Param(required = false, name = "expected_revision",
+            desc = "经审阅的 preview_revision。省略时沿用本轮该子代理最近一次预览，版本变化须用 wait_agents 重新预览。") String expectedRevision) {
     }
 
     private final SubagentService subagents;
@@ -64,12 +66,18 @@ public final class MergeAgentWorktreeTool extends BoundTool<MergeAgentWorktreeTo
         if (context.planMode()) {
             return ToolResult.text("ERROR: 当前处于只读 Plan 模式，禁止把子代理 Worktree 合入主工作区。");
         }
+        if (context.parentCancelled().getAsBoolean() || Thread.currentThread().isInterrupted()) {
+            return ToolResult.text("ERROR: 父任务已取消，未合入子代理改动。");
+        }
+        if (!context.nesting().writesAllowed().getAsBoolean()) {
+            return ToolResult.text("ERROR: 当前未通过编码前计划审批，禁止合入子代理改动。");
+        }
         String agentId = args.agentId();
         boolean allowConflicts = args.allowConflicts();
         boolean deleteBranch = args.deleteBranch() == null || args.deleteBranch();
         try {
             SubagentService.MergeResult merged = subagents.mergeWorktree(context.parentSessionId(), agentId,
-                allowConflicts, deleteBranch, context.parentRunId());
+                allowConflicts, deleteBranch, context.parentRunId(), args.expectedRevision(), context);
             StringBuilder out = new StringBuilder();
             out.append("已将子代理 ").append(agentId).append(" 的 Worktree 改动合入主工作区。\n");
             out.append("- 说明：").append(merged.note()).append('\n');
@@ -103,7 +111,11 @@ public final class MergeAgentWorktreeTool extends BoundTool<MergeAgentWorktreeTo
             }
             return ToolResult.text("ERROR: " + msg);
         } catch (IllegalStateException e) {
-            return ToolResult.text("ERROR: " + e.getMessage());
+            String message = e.getMessage();
+            if (message != null && message.contains("重新预览")) {
+                message += "。调用 wait_agents(agent_ids=[\"" + agentId + "\"]) 查看当前差异后再决定是否合入。";
+            }
+            return ToolResult.text("ERROR: " + message);
         }
     }
 }

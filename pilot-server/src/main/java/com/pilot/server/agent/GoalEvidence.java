@@ -7,13 +7,14 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
+import com.pilot.core.browser.BrowserEvidenceRecord;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.quality.VerificationCheck;
+import com.pilot.core.util.SecretScrubber;
 import com.pilot.core.util.Sha256;
 import com.pilot.core.util.WireEnum;
 import com.pilot.server.run.EvidenceStatus;
@@ -22,9 +23,6 @@ import com.pilot.server.run.TaskControlService;
 /** 归并目标执行记录中的命令与验证证据。 */
 final class GoalEvidence {
     private static final Pattern TASK_ID = Pattern.compile("(?m)^任务ID: ([A-Za-z0-9_-]+)$");
-    /** 真正决定「跑哪些用例」的参数：同一批用例换开关重跑才能算覆盖，换用例不算。 */
-    private static final Pattern TEST_SELECTOR =
-        Pattern.compile("(?i)(?:-dtest[= ]|--tests[= ]|-dgroups[= ])([^\\s,]+(?:,[^\\s,]+)*)");
 
     private GoalEvidence() {
     }
@@ -106,6 +104,12 @@ final class GoalEvidence {
             String identity =
                 operation.startsWith("command:") ? operation.replaceFirst(":(?:check:[0-9]+|pending-check)$", "")
                     : "command:" + hash(Objects.toString(evidence.target(), "") + "\n" + command);
+            var previous = latest.get(identity);
+            if (emptyTestRun(evidence) && previous != null
+                && Objects.equals(previous.endVersion(), evidence.endVersion())
+                && EvidenceStatus.PERMANENT_FAILURE.is(previous.status()) && !emptyTestRun(previous)) {
+                continue;
+            }
             latest.put(identity, evidence);
         }
         return latest;
@@ -126,12 +130,118 @@ final class GoalEvidence {
     }
 
     private static String commandFromCheck(TaskControlService.Evidence evidence) {
-        String check = Objects.toString(evidence.check(), "");
-        int arrow = check.lastIndexOf(" → exit ");
-        return (arrow < 0 ? check : check.substring(0, arrow)).strip();
+        return VerificationCheck.commandKey(evidence.check());
     }
 
-    /** 按（规范化工作目录 + 检查类别）生成验证覆盖域，用于判断当前版本新检查是否已覆盖历史旧检查。 */
+    static boolean emptyTestRun(TaskControlService.Evidence evidence) {
+        return Objects.toString(evidence.check(), "").contains(" → NO_TESTS（");
+    }
+
+    /** 只对用户明确点名的实测行为施加约束；源码解释和静态核查仍可引用阅读结果。 */
+    static String observationGap(String criterion, List<TaskControlService.Evidence> observations) {
+        String text = criterion.toLowerCase(Locale.ROOT);
+        boolean explicitRun = text.matches("(?s).*(?:运行|执行|跑一下|跑完)(?:项目的?|全部|相关|定向|单元|集成|回归|端到端)*测试.*")
+            || text.matches("(?s).*\\brun (?:the )?(?:unit |integration )?tests\\b.*");
+        if (explicitRun && !text.matches("(?s).*(?:无需|不必|不用|不要|禁止|如何|怎么|do not|don't).{0,6}(?:跑|运行|执行|run).*")
+            && observations.stream()
+                .noneMatch(e -> VerificationCheck.passingKind(e.check()) == VerificationCheck.Kind.TEST)) {
+            return "需要引用当前版本实际运行并通过的测试记录";
+        }
+        boolean browser =
+            text.matches("(?s).*(?:(?:使用|用|在|打开|通过)(?:真实|本地)?浏览器|(?:in|using) (?:a |the )?(?:real )?browser).*");
+        if (!browser || text.matches("(?s).*(?:无需|不必|不用|不要|禁止|如何|怎么|do not|don't).{0,10}(?:浏览器|browser).*")) {
+            return null;
+        }
+        return browserObservationGap(criterion, text, observations);
+    }
+
+    /** 仅保留本次委派的宿主动作和观察。接管后需重取证据，跨标签页不能拼接一次操作。 */
+    static List<TaskControlService.Evidence> browserObservations(String session, TaskControlService.Evidence parent,
+        List<BrowserEvidenceRecord> records) {
+        List<TaskControlService.Evidence> observations = new ArrayList<>();
+        for (BrowserEvidenceRecord record : records) {
+            if (!session.equals(record.sessionId()) || record.browserSessionId().isBlank()) {
+                continue;
+            }
+            if ("handoff".equals(record.action()) || !record.gateKind().isBlank()) {
+                observations.clear();
+                continue;
+            }
+            if (!"ok".equals(record.status()) || !Set
+                .of("click", "dblclick", "right_click", "snapshot", "observe", "inspect", "screenshot", "text", "wait")
+                .contains(record.action())) {
+                continue;
+            }
+            // 无标签编号时只能证明单步，不能推定点击和下一次观察来自同一页面。
+            String tab = record.tabId().isBlank() ? "unknown:" + record.id() : "tab:" + record.tabId();
+            String scope = "browser-tab:" + hash(parent.id() + "\n" + record.browserSessionId() + "\n" + tab);
+            observations.add(new TaskControlService.Evidence(record.id(), ToolNames.BROWSER, record.action(),
+                SecretScrubber.scrub(record.summary()), parent.endVersion(), null, parent.status(),
+                parent.startVersion(), parent.endVersion(), record.timestamp().toEpochMilli(), scope));
+        }
+        return observations;
+    }
+
+    private static String browserObservationGap(String criterion, String text,
+        List<TaskControlService.Evidence> observations) {
+        boolean click = text.contains("点击") || text.contains("click ");
+        boolean visible = text.matches("(?s).*(?:验证|确认|检查|看到|显示|出现|提示|可见|verify|confirm|visible|check ).*");
+        if (!visible && !click) {
+            return null;
+        }
+        String literal = expectedBrowserText(criterion);
+        String clickedTab = null;
+        for (var observation : observations) {
+            if (!ToolNames.BROWSER.equals(observation.tool()) || !successfulEvidence(observation)) {
+                continue;
+            }
+            String scope = observation.operationKey().startsWith("browser-tab:") ? observation.operationKey() : "";
+            String action = observation.target();
+            if (Set.of("click", "dblclick", "right_click").contains(action)) {
+                clickedTab = scope;
+                if (!visible) {
+                    return null;
+                }
+            } else if ((!click || scope.equals(clickedTab))
+                && observesBrowserText(action, Objects.toString(observation.result(), ""), literal)) {
+                return null;
+            }
+        }
+        if (click && clickedTab == null) {
+            return "需引用真实浏览器的点击操作及后续观察";
+        }
+        return "需引用" + (click ? "操作后" : "") + "的浏览器页面观察" + (literal.isEmpty() ? "" : "，核对“" + literal + "”");
+    }
+
+    private static String expectedBrowserText(String criterion) {
+        Matcher quoted = Pattern.compile("(?:显示|出现|看到|提示)\\s*[“「\"]([^”」\"\\n]{1,100})[”」\"]").matcher(criterion);
+        if (quoted.find()) {
+            return quoted.group(1);
+        }
+        // 没有引号时只认明确的状态文案或显式标注的文本，不把“显示正常”等观察要求当成页面原文。
+        Matcher plain =
+            Pattern
+                .compile("(?:显示|出现|看到|提示)\\s*(?:(?:文字|文案|文本|消息)\\s*[：:]\\s*([^，。！？,;；\\n]{1,80})"
+                    + "|([\\p{IsHan}\\w-]{0,24}(?:成功|失败|完成|错误|超时|已保存|已提交))(?:的?提示)?(?=[，。！？,;；\\s]|$))")
+                .matcher(criterion);
+        return plain.find() ? Objects.requireNonNullElse(plain.group(1), plain.group(2)).strip() : "";
+    }
+
+    private static boolean observesBrowserText(String action, String result, String literal) {
+        if ("wait".equals(action)) {
+            String prefix = "文本状态已达成（visible）：";
+            return result.startsWith(prefix) && result.substring(prefix.length()).contains(literal);
+        }
+        if ("evaluate".equals(action) && Set.of("undefined", "false", "null", "[]", "{}").contains(result.strip())) {
+            return false;
+        }
+        if (!Set.of("snapshot", "observe", "inspect", "screenshot", "evaluate", "text").contains(action)) {
+            return false;
+        }
+        return !result.isBlank() && (literal.isEmpty() || result.contains(literal));
+    }
+
+    /** 按规范化工作目录和检查类别核对历史记录。 */
     static String verificationScope(TaskControlService.Evidence evidence) {
         String target = Objects.toString(evidence == null ? "" : evidence.target(), "").replace('\\', '/').strip();
         while (target.startsWith("./")) {
@@ -155,9 +265,7 @@ final class GoalEvidence {
             // 显示层截断过的命令看不出是不是同一批用例，只按这条证据自己算，禁止跨证据覆盖。
             return "truncated|" + Objects.toString(evidence.id(), "");
         }
-        String selectors = selectorSignature(command);
-        // 没有测试选择器时无法判断两条命令跑的是不是同一批用例，只能按命令原文算另一个目标。
-        return verificationScope(evidence) + "|" + (selectors.isEmpty() ? command : selectors);
+        return verificationScope(evidence) + "|" + VerificationCheck.commandKey(command);
     }
 
     /** 同一验证目标之后有更新的合格通过时，先前那条失败不再代表当前结论。 */
@@ -171,20 +279,6 @@ final class GoalEvidence {
             }
         }
         return false;
-    }
-
-    private static String selectorSignature(String command) {
-        Set<String> selectors = new TreeSet<>();
-        Matcher matcher = TEST_SELECTOR.matcher(Objects.toString(command, ""));
-        while (matcher.find()) {
-            for (String part : matcher.group(1).split(",")) {
-                String selector = part.replace("\"", "").replace("'", "").strip();
-                if (!selector.isEmpty()) {
-                    selectors.add(selector);
-                }
-            }
-        }
-        return String.join(",", selectors);
     }
 
     static boolean isQualifyingVerification(TaskControlService.Evidence evidence) {

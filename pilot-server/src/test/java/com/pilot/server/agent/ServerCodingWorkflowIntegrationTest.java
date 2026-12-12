@@ -1,6 +1,7 @@
 package com.pilot.server.agent;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -20,9 +21,11 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.beans.factory.support.DefaultListableBeanFactory;
 
 import com.pilot.core.approval.InMemoryApprovalBroker;
 import com.pilot.core.event.ApprovalRequired;
@@ -67,6 +70,7 @@ import com.pilot.server.store.PilotDataDir;
 import com.pilot.server.store.QueuedMessageRepository;
 import com.pilot.server.store.SqliteStore;
 import com.pilot.server.tool.WorkspaceToolFactory;
+import com.pilot.server.validation.VerificationPolicyService;
 import com.pilot.server.workspace.RunSnapshotService;
 
 import tools.jackson.databind.json.JsonMapper;
@@ -79,8 +83,7 @@ class ServerCodingWorkflowIntegrationTest {
     @TempDir
     Path tempDir;
 
-    @Test
-    void realServerEnforcesCodingWorkflowWithBrokerApprovalSqlitePlanAndRealNodeTestExecution() throws Exception {
+    private Path nodeWorkspace() throws Exception {
         Path workspace = Files.createDirectories(tempDir.resolve("real-node"));
         Files.writeString(workspace.resolve("package.json"), """
             {"name":"pilot-verify-demo","scripts":{"test":"node calc.test.js"}}
@@ -92,6 +95,112 @@ class ServerCodingWorkflowIntegrationTest {
             assert.strictEqual(sum(2, 3), 5);
             console.log('REAL_NODE_TEST_PASSED_OK');
             """, StandardCharsets.UTF_8);
+        return workspace;
+    }
+
+    @Test
+    void simpleNamedEditNeedsNoPlanAndStillRunsProjectTests() throws Exception {
+        Path workspace = nodeWorkspace();
+        AtomicInteger turns = new AtomicInteger();
+        ModelClient model = (List<Message> msgs, List<ToolDefinition> defs) -> switch (turns.incrementAndGet()) {
+            case 1 -> new ModelResponse("定位加法错误",
+                List.of(
+                    new ToolCall("c1", ToolNames.CLASSIFY_REQUEST,
+                        Map.of("category", "SIMPLE_EDIT", "reason", "修复单处运算符", "needsCodeChanges", true)),
+                    new ToolCall("r1", ToolNames.READ_FILE, Map.of("path", "calc.js"))));
+            case 2 -> new ModelResponse("修正一处运算符", List.of(new ToolCall("e1", ToolNames.EDIT_FILE,
+                Map.of("path", "calc.js", "old_string", "a - b", "new_string", "a + b"))));
+            default -> new ModelResponse("已将减号改为加号。", List.of());
+        };
+
+        try (Harness h = new Harness(workspace, model)) {
+            AtomicInteger approvals = new AtomicInteger();
+            h.sessions.subscribe(h.sessionId, 0L, env -> {
+                if (env.payload() instanceof ApprovalRequired req) {
+                    approvals.incrementAndGet();
+                    h.approvals.resolve(req.callId(), false);
+                }
+            });
+            String status = h.runAndWait("只把 calc.js 的 a - b 改成 a + b", false);
+            assertTrue(Files.readString(workspace.resolve("calc.js")).contains("a + b"));
+            assertEquals(TaskControlStatus.COMPLETED.name(), status);
+            assertEquals(3, turns.get());
+            assertEquals(0, approvals.get());
+            assertTrue(h.plans.load(h.sessionId).isEmpty());
+            assertFalse(Files.exists(WorkflowRecordStore.planPath(workspace, h.sessionId)));
+            String verified = Files.readString(WorkflowRecordStore.verificationPath(workspace, h.sessionId));
+            assertTrue(verified.contains("REAL_NODE_TEST_PASSED_OK"), verified);
+        }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"calc.js", "docs/example.md"})
+    void missingRequiredCheckIsVisibleBeforeDeliveryAndPolicyCannotExecuteShellText(String path) throws Exception {
+        Path workspace = nodeWorkspace();
+        if (path.startsWith("docs/")) {
+            Files.writeString(Files.createDirectory(workspace.resolve("docs")).resolve("example.md"), "a - b");
+        }
+        Files.writeString(workspace.resolve("pilot.policy.yaml"), """
+            checks:
+              "**/*.js": ["npm test", "node unexpected.js"]
+              "docs/**": ["node unexpected.js"]
+            """);
+        Files.writeString(workspace.resolve("unexpected.js"), "require('fs').writeFileSync('unexpected.txt', 'ran')");
+        AtomicInteger turns = new AtomicInteger();
+        ModelClient model = (List<Message> msgs, List<ToolDefinition> defs) -> switch (turns.incrementAndGet()) {
+            case 1 -> new ModelResponse("定位加法错误",
+                List.of(
+                    new ToolCall("c1", ToolNames.CLASSIFY_REQUEST,
+                        Map.of("category", "SIMPLE_EDIT", "reason", "修复一处运算符", "needsCodeChanges", true)),
+                    new ToolCall("r1", ToolNames.READ_FILE, Map.of("path", path))));
+            case 2 -> new ModelResponse("修正运算符", List.of(new ToolCall("e1", ToolNames.EDIT_FILE,
+                Map.of("path", path, "old_string", "a - b", "new_string", "a + b"))));
+            default -> new ModelResponse("已经全部通过。", List.of());
+        };
+        try (Harness harness = new Harness(workspace, model)) {
+            var beans = new DefaultListableBeanFactory();
+            beans.registerSingleton("policies", new VerificationPolicyService());
+            harness.service.setExtensions(new RunExtensions(beans));
+            String status = harness.runAndWait("只把 " + path + " 的 a - b 改成 a + b", false);
+            assertEquals(TaskControlStatus.VERIFICATION_FAILED.name(), status);
+            String report = Files.readString(WorkflowRecordStore.verificationPath(workspace, harness.sessionId));
+            assertTrue(report.contains("pilot.policy.yaml") && report.contains("node unexpected.js"), report);
+            assertFalse(report.contains("**PASSED**"), report);
+            assertFalse(Files.exists(workspace.resolve("unexpected.txt")));
+            assertTrue(turns.get() <= 4);
+        }
+    }
+
+    @Test
+    void scopedScriptEditWithoutTestsChecksSyntaxAndDoesNotCreateAProject() throws Exception {
+        Path workspace = Files.createDirectory(tempDir.resolve("single-file"));
+        Files.writeString(workspace.resolve("calc.js"), "exports.sum = (a, b) => a - b;\n");
+        AtomicInteger turns = new AtomicInteger();
+        ModelClient model = (List<Message> msgs, List<ToolDefinition> defs) -> switch (turns.incrementAndGet()) {
+            case 1 -> new ModelResponse("定位运算符",
+                List.of(
+                    new ToolCall("c1", ToolNames.CLASSIFY_REQUEST,
+                        Map.of("category", "SIMPLE_EDIT", "reason", "修复一处运算符", "needsCodeChanges", true)),
+                    new ToolCall("r1", ToolNames.READ_FILE, Map.of("path", "calc.js"))));
+            case 2 -> new ModelResponse("修正运算符", List.of(new ToolCall("e1", ToolNames.EDIT_FILE,
+                Map.of("path", "calc.js", "old_string", "a - b", "new_string", "a + b"))));
+            default -> new ModelResponse("已修正运算符。", List.of());
+        };
+        try (Harness harness = new Harness(workspace, model)) {
+            String status = harness.runAndWait("只把 calc.js 的 a - b 改成 a + b", false);
+            assertEquals(TaskControlStatus.COMPLETED.name(), status);
+            assertEquals(3, turns.get());
+            assertFalse(Files.exists(workspace.resolve("package.json")));
+            assertTrue(Files.readString(workspace.resolve("calc.js")).contains("a + b"));
+            String verified = Files.readString(WorkflowRecordStore.verificationPath(workspace, harness.sessionId));
+            assertTrue(verified.contains("node --check") && verified.contains("语法"), verified);
+            assertFalse(verified.contains("**PASSED**"), "语法检查不等于单元测试");
+        }
+    }
+
+    @Test
+    void realServerEnforcesCodingWorkflowWithBrokerApprovalSqlitePlanAndRealNodeTestExecution() throws Exception {
+        Path workspace = nodeWorkspace();
 
         AtomicInteger turns = new AtomicInteger();
         ModelClient model =
@@ -107,7 +216,7 @@ class ServerCodingWorkflowIntegrationTest {
                 }
             });
 
-            String status = h.runAndWait("修复 calc.js 的 sum 函数", false);
+            String status = h.runAndWait("修复 calc.js 的 sum 函数，先给计划，等我确认后再改", false);
             assertEquals(TaskControlStatus.COMPLETED.name(), status);
 
             // 验证 SQLite v3 持久化了 plan_items.verification 列
@@ -132,9 +241,12 @@ class ServerCodingWorkflowIntegrationTest {
     void approvingPlanFromPriorPlanModePreservesOriginalGoalAndPersistedPlan() throws Exception {
         Path workspace = Files.createDirectories(tempDir.resolve("plan-keep"));
         AtomicInteger callIndex = new AtomicInteger();
+        var planTools = new AtomicReference<List<String>>();
+        var executionTools = new AtomicReference<List<String>>();
         ModelClient model = (List<Message> msgs, List<ToolDefinition> defs) -> {
             int idx = callIndex.incrementAndGet();
             if (idx == 1) {
+                planTools.set(defs.stream().map(ToolDefinition::name).toList());
                 return new ModelResponse("先制定两步计划",
                     List.of(new ToolCall("u1", ToolNames.UPDATE_PLAN,
                         Map.of("explanation", "制定计划", "plan",
@@ -145,6 +257,7 @@ class ServerCodingWorkflowIntegrationTest {
                 return new ModelResponse("计划已整理完毕，请确认后执行。", List.of());
             }
             if (idx == 3) {
+                executionTools.set(defs.stream().map(ToolDefinition::name).toList());
                 return new ModelResponse("按已保留计划逐项收口",
                     List.of(new ToolCall("u2", ToolNames.UPDATE_PLAN,
                         Map.of("explanation", "完成计划步骤", "plan",
@@ -167,6 +280,25 @@ class ServerCodingWorkflowIntegrationTest {
             assertEquals(2, afterApproval.size(), "批准计划执行时绝不能删除已保存的 plan_items");
             assertEquals("运行 DiscountTest", afterApproval.getFirst().verification());
             assertEquals("重构支付折扣计算模块", h.taskControls.load(h.sessionId).originalGoal(), "批准计划执行时绝不能覆盖原始目标");
+            assertFalse(planTools.get().contains(ToolNames.CLASSIFY_REQUEST));
+            assertFalse(executionTools.get().contains(ToolNames.CLASSIFY_REQUEST));
+            assertFalse(executionTools.get().contains(ToolNames.REQUEST_PLAN_APPROVAL));
+        }
+    }
+
+    @Test
+    void readOnlyPermissionNeverRequestsACodingPlan() throws Exception {
+        Path workspace = Files.createDirectories(tempDir.resolve("readonly"));
+        var available = new AtomicReference<List<String>>();
+        ModelClient model = (List<Message> msgs, List<ToolDefinition> defs) -> {
+            available.set(defs.stream().map(ToolDefinition::name).toList());
+            return new ModelResponse("当前会话为只读，未修改文件。", List.of());
+        };
+        try (Harness h = new Harness(workspace, model, PermissionMode.READ_ONLY)) {
+            assertEquals(TaskControlStatus.COMPLETED.name(), h.runAndWait("修改 calc.js", false));
+            assertFalse(available.get().contains(ToolNames.CLASSIFY_REQUEST));
+            assertFalse(available.get().contains(ToolNames.REQUEST_PLAN_APPROVAL));
+            assertFalse(Files.exists(workspace.resolve(".pilot")));
         }
     }
 
@@ -232,6 +364,10 @@ class ServerCodingWorkflowIntegrationTest {
         final BlockingQueue<String> finished = new LinkedBlockingQueue<>();
 
         Harness(Path workspace, ModelClient model) throws Exception {
+            this(workspace, model, PermissionMode.AUTO);
+        }
+
+        Harness(Path workspace, ModelClient model, PermissionMode permission) throws Exception {
             Path dataPath = Files.createTempDirectory(tempDir, "pilot-data-");
             this.sqlite = new SqliteStore(dataPath.resolve("pilot.db"));
             this.plans = new JdbcPlanRepository(sqlite);
@@ -239,7 +375,7 @@ class ServerCodingWorkflowIntegrationTest {
             JsonMapper mapper = JsonMapper.builder().build();
             PilotDataDir dataDir = new PilotDataDir(dataPath.toString());
             AgentProperties props =
-                new AgentProperties(workspace.toString(), PermissionMode.AUTO, 30, 3, 5, 30, 2, 120_000, true, false);
+                new AgentProperties(workspace.toString(), permission, 30, 3, 5, 30, 2, 120_000, true, false);
             CommandTaskManager commandTasks = new CommandTaskManager(dataDir.file("commands"), mapper);
             WorkspaceToolFactory factory = mock(WorkspaceToolFactory.class, withSettings().mockMaker(SUBCLASS));
             when(factory.resolve(any())).thenReturn(workspace);
@@ -267,13 +403,13 @@ class ServerCodingWorkflowIntegrationTest {
             SkillService skills = new SkillService(new SkillProperties(true, null, false), props, dataDir);
             AgentRunPreparation prep = new AgentRunPreparation(sessions, factory, props, taskControls, commandTasks,
                 snapshots, plans, mapper, skills);
-            this.service = new AgentRunService(sessions, model, factory, new PolicyPermissionGate(PermissionMode.AUTO),
-                approvals, props,
-                new ModelSettings(new ModelProperties("", "http://localhost", "test", List.of()),
-                    new InMemorySettingsStore()),
-                snapshots, new RunRegistry(), RunRepository.noop(), new InMemoryConversationRepository(), plans, mapper,
-                dataDir, new QueuedMessageRepository(), metrics, taskControls, commandTasks, prep,
-                new DeferredToolRegistry(), null, null, null);
+            this.service =
+                new AgentRunService(sessions, model, factory, new PolicyPermissionGate(permission), approvals, props,
+                    new ModelSettings(new ModelProperties("", "http://localhost", "test", List.of()),
+                        new InMemorySettingsStore()),
+                    snapshots, new RunRegistry(), RunRepository.noop(), new InMemoryConversationRepository(), plans,
+                    mapper, dataDir, new QueuedMessageRepository(), metrics, taskControls, commandTasks, prep,
+                    new DeferredToolRegistry(), null, null, null);
             this.service.setWorkflowSettings(WorkflowSettings.defaults());
         }
 

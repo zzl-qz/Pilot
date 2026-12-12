@@ -5,6 +5,7 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Pattern;
 
 import com.pilot.core.index.CodeGraph;
 import com.pilot.core.ledger.LedgerEntry;
@@ -16,7 +17,50 @@ import com.pilot.kit.util.Checks;
  * 增量验证协调器：根据改动文件推导定向测试列表、选择合适的结构化解析器，并将事实写入 {@link RunLedger}。
  */
 public final class VerifyCoordinator {
+    private static final Pattern EMPTY = Pattern.compile("(?im)^\\s*(?:\\[info]\\s*)?(?:"
+        + "no tests? (?:found|ran|collected|to run)\\b|tests are skipped\\b|collected 0 items\\b"
+        + "|tests?\\s+0\\s*[;\\r\\n]|tests?:\\s*(?:0 passed,\\s*)?0 total\\b"
+        + "|tests?:\\s*\\d+ skipped,\\s*\\d+ total\\b|(?:0 passed,\\s*)?\\d+ skipped in [\\d.]+s\\b)");
+    private static final Pattern FAILED = Pattern.compile("(?im)^\\s*(?:tests?:?\\s+(?:[^\\n]*?[, ]+)?"
+        + "[1-9]\\d* failed\\b|[1-9]\\d* failed(?:,| in )|FAILURES!!!\\s*$)");
+    private static final Pattern ANSI = Pattern.compile("\\x1b\\[[0-9;]*m");
     private final List<VerifyAdapter> adapters;
+
+    /** 使用本次输出否决矛盾的零退出码。未知格式的自定义测试仍按项目约定使用退出码。 */
+    public static String testCheck(String command, int exitCode, String output) {
+        return testCheck(command, exitCode, output, null);
+    }
+
+    public static String testCheck(String command, int exitCode, String output, VerifyReport freshXml) {
+        return testCheck(command, exitCode, output, freshXml, null, null);
+    }
+
+    public static String testCheck(String command, int exitCode, String output, VerifyReport freshXml, Path directory,
+        String invocation) {
+        String check = command + " → exit " + exitCode;
+        if (exitCode != 0) {
+            return check;
+        }
+        String text = ANSI.matcher(output == null ? "" : output).replaceAll("");
+        List<VerifyReport> reports = new ArrayList<>();
+        if (MavenSurefireAdapter.recognizes(text)) {
+            reports.add(new MavenSurefireAdapter().parseOutput(null, text, exitCode));
+        }
+        if (NodeTestAdapter.recognizes(text)) {
+            reports.add(new NodeTestAdapter().parseOutput(null, text, exitCode));
+        }
+        if (freshXml != null && (reports.isEmpty() || freshXml.failedCount() + freshXml.skippedCount() > 0)) {
+            reports.add(freshXml);
+        }
+        if (FAILED.matcher(text).find() || reports.stream().anyMatch(r -> r.failedCount() > 0)) {
+            return command + " → TEST_REPORT_FAILED（测试报告未通过，进程退出码 0）";
+        }
+        if (ProjectTestDetector.runsPlaceholderScript(directory, invocation)
+            || (reports.isEmpty() ? EMPTY.matcher(text).find() : reports.stream().noneMatch(VerifyReport::isPassed))) {
+            return command + " → NO_TESTS（未执行有效用例，进程退出码 0）";
+        }
+        return check;
+    }
 
     /**
      * 使用默认适配器列表（Maven Surefire、Node/Vitest/Jest、通用编译器）构造协调器。

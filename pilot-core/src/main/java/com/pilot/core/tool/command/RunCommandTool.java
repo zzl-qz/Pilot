@@ -22,6 +22,7 @@ import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.permission.SensitiveFileGuard;
 import com.pilot.core.prompt.PromptLibrary;
+import com.pilot.core.quality.VerificationCheck;
 import com.pilot.core.tool.ProducesCheck;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolCallScope;
@@ -33,6 +34,7 @@ import com.pilot.core.tool.runtime.ReadGuard;
 import com.pilot.core.util.HostOs;
 import com.pilot.core.util.SecretScrubber;
 import com.pilot.core.util.Texts;
+import com.pilot.core.verify.VerifyCoordinator;
 import com.pilot.core.workspace.AgentScope;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.kit.util.Checks;
@@ -951,15 +953,29 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             return null;
         }
         if (commandTasks != null) {
-            return CommandToolSupport.checkSummary(commandTasks, sessionId, result);
+            return CommandToolSupport.checkSummary(commandTasks, sessionId, result, paths.root());
         }
-        String command = CommandToolSupport.summarizeCommand(
-            call == null || call.args() == null ? "" : String.valueOf(call.args().getOrDefault("command", "")));
+        String invocation =
+            call == null || call.args() == null ? "" : String.valueOf(call.args().getOrDefault("command", ""));
+        String command = CommandToolSupport.summarizeCommand(invocation);
+        Path directory = paths.root();
+        if (call != null && call.args() != null && call.args().get("workdir") instanceof String dir && !dir.isBlank()) {
+            try {
+                directory = paths.resolve(dir);
+                command = VerificationCheck.scopedCommand(paths.root(), directory, command);
+            } catch (RuntimeException invalidDirectory) {
+                return null;
+            }
+        }
         if (ToolResults.isChangeTrackingIncomplete(result)) {
             return command + " → CHANGE_TRACKING_INCOMPLETE";
         }
         Matcher matcher = EXIT_CODE.matcher(result);
         if (matcher.find()) {
+            if ("0".equals(matcher.group(1))
+                && VerificationCheck.classifyCommand(command) == VerificationCheck.Kind.TEST) {
+                return VerifyCoordinator.testCheck(command, 0, result, null, directory, invocation);
+            }
             return command + " → exit " + matcher.group(1);
         }
         // 超时、启动失败没有退出码，但同样是「验证没通过」，要留在记录里

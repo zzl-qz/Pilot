@@ -82,7 +82,8 @@ public class SubagentController {
         boolean deleteBranch =
             request == null || request.deleteBranch() == null || Boolean.TRUE.equals(request.deleteBranch());
         try {
-            return subagents.mergeWorktree(id, agentId, allowConflicts, deleteBranch);
+            return subagents.mergeWorktree(id, agentId, allowConflicts, deleteBranch, null,
+                request == null ? null : request.expectedRevision(), null);
         } catch (NoSuchElementException e) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, e.getMessage());
         } catch (IllegalStateException | IllegalArgumentException e) {
@@ -132,7 +133,7 @@ public class SubagentController {
         return board.post(id, "user", request.topic(), content);
     }
 
-    public record MergeRequest(Boolean allowConflicts, Boolean deleteBranch) {
+    public record MergeRequest(Boolean allowConflicts, Boolean deleteBranch, String expectedRevision) {
     }
 
     public record SteerRequest(String message) {

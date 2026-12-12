@@ -302,7 +302,7 @@ public class GitWorktrees {
                 () -> new IllegalStateException("执行目录或原目录仍有后台命令运行，请结束后交回"));
             patch = patch(worktree);
             Checks.isTrue(opts.expectedRevision() == null || opts.expectedRevision().equals(patch.revision),
-                () -> new IllegalStateException("预览后文件已变化，请重新预览再交回"));
+                () -> new IllegalStateException("预览后目标分支或文件已变化，请重新预览再交回"));
             if (!patch.diff.isBlank()) {
                 Path basePath = Path.of(meta.base);
                 if (patch.conflict.isBlank()) {
@@ -365,12 +365,9 @@ public class GitWorktrees {
                 checked(command(basePath, env, null, "read-tree", "HEAD"));
             }
             if (!files.isEmpty()) {
-                List<String> addArgs = new ArrayList<>();
-                addArgs.add("add");
-                addArgs.add("--all");
-                addArgs.add("--");
-                addArgs.addAll(files);
-                command(basePath, env, null, addArgs.toArray(String[]::new));
+                // 新文件在主目录和 HEAD 中都可能不存在，git add 会因单个路径不匹配而放弃整批本地修改。
+                String paths = String.join("\0", files) + "\0";
+                checked(command(basePath, env, paths, "update-index", "--add", "--remove", "-z", "--stdin"));
             }
             Exec merged = command(basePath, env, diff, "apply", "--3way", "--binary", "--whitespace=nowarn");
             List<String> conflicted = merged.exit == 0 ? List.of() : unmergedFiles(basePath, env);
@@ -392,11 +389,11 @@ public class GitWorktrees {
     }
 
     private static List<String> unmergedFiles(Path basePath, Map<String, String> env) {
-        Exec exec = command(basePath, env, null, "diff", "--name-only", "--diff-filter=U");
+        Exec exec = command(basePath, env, null, "diff", "--name-only", "-z", "--diff-filter=U");
         if (exec.exit != 0 || exec.output.isBlank()) {
             return List.of();
         }
-        return Arrays.stream(exec.output.split("\\R")).map(String::strip).filter(s -> !s.isEmpty()).toList();
+        return Arrays.stream(exec.output.split("\\u0000")).filter(s -> !s.isEmpty()).toList();
     }
 
     private static Map<Path, byte[]> snapshotTargets(Path basePath, List<String> files) {
@@ -446,12 +443,16 @@ public class GitWorktrees {
                 () -> new IllegalArgumentException("交回涉及子模块，请在 Git 中手动处理"));
             String diff =
                 checked(command(copy, env, null, "diff", "--cached", "--binary", "--full-index", meta.commit, "--"));
-            String names =
-                checked(command(copy, env, null, "diff", "--cached", "--name-only", "-z", meta.commit, "--"));
+            // 补丁保留 Git 的重命名信息，清单则必须同时覆盖旧路径和新路径，供权限检查、预览校验和冲突回滚使用。
+            String names = checked(
+                command(copy, env, null, "diff", "--cached", "--no-renames", "--name-only", "-z", meta.commit, "--"));
             List<String> files = Arrays.stream(names.split("\\u0000")).filter(n -> !n.isEmpty()).toList();
             var digest = Sha256.newDigest();
+            digest.update(meta.id.getBytes(StandardCharsets.UTF_8));
+            digest.update(meta.commit.getBytes(StandardCharsets.UTF_8));
             digest.update(diff.getBytes(StandardCharsets.UTF_8));
-            digest.update(checked(git(base, "rev-parse", "HEAD")).getBytes(StandardCharsets.UTF_8));
+            digest.update(checked(git(base, "rev-parse", "HEAD", "--symbolic-full-name", "HEAD"))
+                .getBytes(StandardCharsets.UTF_8));
             for (String name : files) {
                 Path destination = base.resolve(name).normalize();
                 Checks.isTrue(destination.startsWith(base.normalize()),

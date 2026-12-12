@@ -60,9 +60,13 @@ public final class ContextCompactor {
 
     /** @param coveredMessages 被折叠的消息条数；0 表示未压缩 */
     public record Outcome(int coveredMessages, int charactersBefore, int charactersAfter, String summary) {
-        public boolean compacted() { return coveredMessages > 0; }
+        public boolean compacted() {
+            return coveredMessages > 0;
+        }
 
-        static Outcome none(int characters) { return new Outcome(0, characters, characters, ""); }
+        static Outcome none(int characters) {
+            return new Outcome(0, characters, characters, "");
+        }
     }
 
     /** 无论如何都要留下的最近组数，保证压缩后仍能看到最近完整的行动—观察链。 */
@@ -160,7 +164,9 @@ public final class ContextCompactor {
         return this;
     }
 
-    public ContextCompactor(ModelClient client) { this(client, MIN_KEEP_GROUPS); }
+    public ContextCompactor(ModelClient client) {
+        this(client, MIN_KEEP_GROUPS);
+    }
 
     public ContextCompactor(ModelClient client, int minKeepGroups) {
         Checks.isNotNull(client, () -> new IllegalArgumentException("client must not be null"));
@@ -177,7 +183,9 @@ public final class ContextCompactor {
      *
      * @return {@code compacted() == false} 表示没动历史，调用方可以走截断 / 硬裁剪兜底
      */
-    public Outcome compact(List<Message> messages, int limit) { return compact(messages, limit, limit); }
+    public Outcome compact(List<Message> messages, int limit) {
+        return compact(messages, limit, limit);
+    }
 
     /**
      * 双预算版本：字符预算管英文，token 预算管中文（1 个汉字接近 1 token）。
@@ -191,10 +199,14 @@ public final class ContextCompactor {
 
     public Outcome compact(List<Message> messages, int targetChars, int targetTokens, String focusInstruction) {
         int beforeChars = totalChars(messages);
-        if (!wouldCompact(messages, targetChars, targetTokens)) { return Outcome.none(beforeChars); }
+        if (!wouldCompact(messages, targetChars, targetTokens)) {
+            return Outcome.none(beforeChars);
+        }
         List<int[]> groups = groups(messages);
         int start = compactionStartGroup(messages, groups, targetChars, targetTokens);
-        if (start <= 0 || start >= groups.size()) { return Outcome.none(beforeChars); }
+        if (start <= 0 || start >= groups.size()) {
+            return Outcome.none(beforeChars);
+        }
 
         int end = groups.get(start)[0];
         String pins = ContextPins.capture(messages, end, sourceFingerprint(messages.subList(0, end)), toolLookup);
@@ -204,7 +216,9 @@ public final class ContextCompactor {
             pins = ContextPins.limit(pins, pinLimit);
         }
         String transcript = pins + "\n" + transcript(messages, 1, end);
-        if (transcript.isBlank()) { return Outcome.none(beforeChars); }
+        if (transcript.isBlank()) {
+            return Outcome.none(beforeChars);
+        }
 
         List<Message> sourceSnapshot = List.copyOf(messages);
         String sourceFingerprint = sourceFingerprint(sourceSnapshot);
@@ -215,8 +229,12 @@ public final class ContextCompactor {
             // 摘要失败不能拖垮长任务：交给调用方的截断 / 硬裁剪兜底
             return Outcome.none(beforeChars);
         }
-        if (summary.isBlank()) { return Outcome.none(beforeChars); }
-        if (!sourceFingerprint(messages).equals(sourceFingerprint)) { return Outcome.none(beforeChars); }
+        if (summary.isBlank()) {
+            return Outcome.none(beforeChars);
+        }
+        if (!sourceFingerprint(messages).equals(sourceFingerprint)) {
+            return Outcome.none(beforeChars);
+        }
         if (summary.length() > MAX_SUMMARY_CHARS) {
             summary = summary.substring(0, MAX_SUMMARY_CHARS) + "\n…（摘要过长已截断）";
         }
@@ -226,7 +244,9 @@ public final class ContextCompactor {
         // 摘要可以替代旧文本，但不能替代图像本身。把被折叠消息中最近几张稳定原图引用
         // 挂到交接摘要上，更早原图在正文里保留文件名与路径供模型按需 read_file 查看。
         PinnedAttachments pinned = boundedAttachments(attachments(messages, 1, end));
-        if (!pinned.omittedNote().isEmpty()) { summary += pinned.omittedNote(); }
+        if (!pinned.omittedNote().isEmpty()) {
+            summary += pinned.omittedNote();
+        }
         int covered = end - 1;
         String head = header(covered);
         String replacement = head + summary + pins;
@@ -234,7 +254,9 @@ public final class ContextCompactor {
         int foldedTokens = tokens(messages, 1, end);
         double charGain = (foldedChars - replacement.length()) / (double)Math.max(1, targetChars);
         double tokenGain = (foldedTokens - estimateTokens(replacement)) / (double)Math.max(1, targetTokens);
-        if (Math.max(charGain, tokenGain) < MIN_GAIN_RATIO) { return Outcome.none(beforeChars); }
+        if (Math.max(charGain, tokenGain) < MIN_GAIN_RATIO) {
+            return Outcome.none(beforeChars);
+        }
 
         messages.subList(1, end).clear();
         messages.add(1, Message.user(replacement, pinned.kept()));
@@ -250,11 +272,15 @@ public final class ContextCompactor {
     }
 
     public Outcome summarizeFrom(List<Message> messages, int fromIndex, String focusInstruction) {
-        if (messages == null || messages.isEmpty()) { return Outcome.none(0); }
+        if (messages == null || messages.isEmpty()) {
+            return Outcome.none(0);
+        }
         int beforeChars = totalChars(messages);
         int minIndex = "system".equals(messages.get(0).role()) ? 1 : 0;
         int start = Math.max(minIndex, fromIndex);
-        if (start >= messages.size()) { return Outcome.none(beforeChars); }
+        if (start >= messages.size()) {
+            return Outcome.none(beforeChars);
+        }
         for (int[] group : groups(messages)) {
             if (start > group[0] && start < group[1]) {
                 start = group[0];
@@ -263,13 +289,19 @@ public final class ContextCompactor {
         }
         int end = messages.size();
         int covered = end - start;
-        if (covered <= 0) { return Outcome.none(beforeChars); }
+        if (covered <= 0) {
+            return Outcome.none(beforeChars);
+        }
         String pins = ContextPins.capture(messages, end, sourceFingerprint(messages.subList(start, end)), toolLookup);
         int charBudget = Math.max(4_000, charLimit.getAsInt());
         int pinLimit = Math.min(SUMMARY_INPUT_CHARS / 2, Math.max(4_000, charBudget / 3));
-        if (pins.length() > pinLimit) { pins = ContextPins.limit(pins, pinLimit); }
+        if (pins.length() > pinLimit) {
+            pins = ContextPins.limit(pins, pinLimit);
+        }
         String transcript = transcript(messages, start, end);
-        if (transcript.isBlank()) { return Outcome.none(beforeChars); }
+        if (transcript.isBlank()) {
+            return Outcome.none(beforeChars);
+        }
         String focus = focusNote(focusInstruction);
         List<Message> request =
             List.of(Message.system("请只生成从指定节点起至今的对话交接摘要，不调用工具。保留目标、已完成工作、关键结论与待办。\n" + SUMMARY_PROMPT + focus),
@@ -285,7 +317,9 @@ public final class ContextCompactor {
         try {
             ModelResponse response =
                 ModelRequestScope.within("compaction", null, true, () -> client.chat(request, List.of()));
-            if (!response.toolCalls().isEmpty()) { return Outcome.none(beforeChars); }
+            if (!response.toolCalls().isEmpty()) {
+                return Outcome.none(beforeChars);
+            }
             summary = extractSummary(response.content());
         } catch (RuntimeException e) {
             return Outcome.none(beforeChars);
@@ -299,9 +333,11 @@ public final class ContextCompactor {
         summary += fileHistory(messages, start, end);
         summary += userClues(messages, start, end, summary);
         PinnedAttachments pinned = boundedAttachments(attachments(messages, start, end));
-        if (!pinned.omittedNote().isEmpty()) { summary += pinned.omittedNote(); }
-        String replacement =
-            "[自此处起上下文交接摘要] " + CONTINUATION_NOTICE + "（用户触发，已折叠后续 " + covered + " 条消息）\n" + summary + pins;
+        if (!pinned.omittedNote().isEmpty()) {
+            summary += pinned.omittedNote();
+        }
+        String replacement = ContextPins.MANUAL_HANDOFF_PREFIX + " " + CONTINUATION_NOTICE + "（用户触发，已折叠后续 " + covered
+            + " 条消息）\n" + summary + pins;
         messages.subList(start, end).clear();
         messages.add(start, Message.user(replacement, pinned.kept()));
         return new Outcome(covered, beforeChars, totalChars(messages), summary);
@@ -309,12 +345,18 @@ public final class ContextCompactor {
 
     /** 预判本次调用是否真的需要折叠历史，避免无操作压缩误触发 PreCompact 钩子。 */
     public boolean wouldCompact(List<Message> messages, int targetChars, int targetTokens) {
-        if (messages == null || messages.size() <= 1) { return false; }
+        if (messages == null || messages.size() <= 1) {
+            return false;
+        }
         int beforeChars = totalChars(messages);
         int beforeTokens = estimateTokens(messages);
-        if (beforeChars <= targetChars && beforeTokens <= targetTokens) { return false; }
+        if (beforeChars <= targetChars && beforeTokens <= targetTokens) {
+            return false;
+        }
         List<int[]> groups = groups(messages);
-        if (groups.size() <= minKeepGroups) { return false; }
+        if (groups.size() <= minKeepGroups) {
+            return false;
+        }
         int start = compactionStartGroup(messages, groups, targetChars, targetTokens);
         return start > 0 && start < groups.size();
     }
@@ -368,7 +410,9 @@ public final class ContextCompactor {
         int pruned = 0;
         for (int i = messages.size() - 1; i >= 0; i--) {
             Message message = messages.get(i);
-            if (!"tool".equals(message.role())) { continue; }
+            if (!"tool".equals(message.role())) {
+                continue;
+            }
             int length = message.content().length();
             int tokens = estimateTokens(message.content());
             seenChars += length;
@@ -382,22 +426,48 @@ public final class ContextCompactor {
                 || ToolNames.USE_SKILL.equals(toolNames.get(message.toolCallId()))) {
                 continue;
             }
-            String target = calls.getOrDefault(message.toolCallId(), "工具");
+            String target = Texts.oneLine(calls.getOrDefault(message.toolCallId(), "工具"), 240);
             String hookTail = extractHookFeedback(message.content(), 1_200);
-            messages.set(i, Message.tool(message.toolCallId(), PRUNED_PREFIX + "：" + target + "，约 " + length + " 字符]"
-                + archiveReference(message.content()) + (hookTail.isEmpty() ? "" : "\n" + hookTail)));
+            String outcome = prunedOutcome(toolNames.get(message.toolCallId()), message.content());
+            messages.set(i, Message.tool(message.toolCallId(), outcome + PRUNED_PREFIX + "：" + target + "，约 " + length
+                + " 字符]" + (hookTail.isEmpty() ? "" : "\n" + hookTail) + archiveReference(message.content())));
             pruned++;
         }
         return pruned;
     }
 
+    /** 后续压缩仍要区分失败、跳过和实际修改。命令只保留工具头，输出和钩子里的文本不能充当状态。 */
+    private static String prunedOutcome(String toolName, String content) {
+        if (ToolNames.RUN_COMMAND.equals(toolName) || ToolNames.COMMAND_STATUS.equals(toolName)
+            || ToolNames.STOP_COMMAND.equals(toolName)) {
+            String header = ContextPins.commandHeader(content);
+            if (header.length() <= TOOL_SNIPPET_CHARS) {
+                String veto = ContextPins.testVeto(header, content);
+                if (!veto.isEmpty()) {
+                    header += ContextPins.TEST_VETO_PREFIX + veto;
+                }
+                return header + "\n输出:\n";
+            }
+        }
+        if (ToolResults.isError(content) || ToolResults.isSkipped(content)) {
+            return Texts.oneLine(content.lines().findFirst().orElse(""), 160) + "\n";
+        }
+        return "";
+    }
+
     /** 保留尾部整批调用、结果和图片，而不只是最后一条结果。 */
     public static int observedPrefix(List<Message> messages) {
         int end = messages.size();
-        while (end > 1 && messages.get(end - 1).isToolImages()) { end--; }
+        while (end > 1 && messages.get(end - 1).isToolImages()) {
+            end--;
+        }
         if (end > 1 && "tool".equals(messages.get(end - 1).role())) {
-            while (end > 1 && "tool".equals(messages.get(end - 1).role())) { end--; }
-            if (end > 1 && messages.get(end - 1).hasToolCalls()) { end--; }
+            while (end > 1 && "tool".equals(messages.get(end - 1).role())) {
+                end--;
+            }
+            if (end > 1 && messages.get(end - 1).hasToolCalls()) {
+                end--;
+            }
         }
         return end;
     }
@@ -447,8 +517,12 @@ public final class ContextCompactor {
         int dropped = 0;
         for (int i = messages.size() - 1; i >= 0; i--) {
             Message message = messages.get(i);
-            if (!message.isToolImages() || message.attachments().isEmpty()) { continue; }
-            if (++kept <= Math.max(0, keep) || i >= observedThrough) { continue; }
+            if (!message.isToolImages() || message.attachments().isEmpty()) {
+                continue;
+            }
+            if (++kept <= Math.max(0, keep) || i >= observedThrough) {
+                continue;
+            }
             String refs = message.attachments().stream().map(a -> a.name() + " (" + a.path() + ")")
                 .collect(Collectors.joining(", "));
             messages.set(i, new Message("user",
@@ -469,15 +543,21 @@ public final class ContextCompactor {
     }
 
     public static int dropStaleUserImages(List<Message> messages, int keepImages, int observedThrough) {
-        if (messages == null || messages.size() <= 1) { return 0; }
+        if (messages == null || messages.size() <= 1) {
+            return 0;
+        }
         int keepBudget = Math.max(0, keepImages);
         int kept = 0;
         int updated = 0;
         for (int i = messages.size() - 1; i >= 1; i--) {
             Message message = messages.get(i);
-            if (message == null || message.isToolImages() || message.attachments().isEmpty()) { continue; }
+            if (message == null || message.isToolImages() || message.attachments().isEmpty()) {
+                continue;
+            }
             List<Attachment> images = message.attachments().stream().filter(Attachment::image).toList();
-            if (images.isEmpty()) { continue; }
+            if (images.isEmpty()) {
+                continue;
+            }
             if (i >= observedThrough) {
                 kept += images.size();
                 continue;
@@ -493,7 +573,9 @@ public final class ContextCompactor {
             kept += retainedImages.size();
             ArrayList<Attachment> remaining = new ArrayList<>();
             for (Attachment attachment : message.attachments()) {
-                if (!attachment.image()) { remaining.add(attachment); }
+                if (!attachment.image()) {
+                    remaining.add(attachment);
+                }
             }
             remaining.addAll(retainedImages);
             String refs = omitted.stream().map(a -> a.name() + " (" + a.mimeType() + ", " + a.path() + ")")
@@ -521,7 +603,9 @@ public final class ContextCompactor {
         int changed = 0;
         for (int i = 0; i < Math.min(messages.size(), observedThroughIndex); i++) {
             Message message = messages.get(i);
-            if (!"tool".equals(message.role())) { continue; }
+            if (!"tool".equals(message.role())) {
+                continue;
+            }
             String content = message.content();
             if (content.length() <= TRUNCATE_TRIGGER_CHARS || content.startsWith(PRUNED_PREFIX)
                 || isUnarchivedToolOutput(message) || ToolNames.USE_SKILL.equals(toolNames.get(message.toolCallId()))) {
@@ -539,7 +623,9 @@ public final class ContextCompactor {
 
     /** 截断或清理工具输出时保留尾部 [PostToolUse] / [PostToolUseFailure] 钩子反馈，防止校验提示被静默裁掉。 */
     private static String extractHookFeedback(String content, int maxChars) {
-        if (content == null || content.isEmpty()) { return ""; }
+        if (content == null || content.isEmpty()) {
+            return "";
+        }
         int idx = Math.max(content.lastIndexOf("\n[PostToolUse]"), content.lastIndexOf("\n[PostToolUseFailure]"));
         if (idx < 0) {
             if (content.startsWith("[PostToolUse]") || content.startsWith("[PostToolUseFailure]")) {
@@ -568,9 +654,13 @@ public final class ContextCompactor {
         List<Message> snapshot = List.copyOf(messages);
         String pinnedState = ContextPins.capture(snapshot, snapshot.size(), sourceFingerprint(snapshot));
         int pinCap = Math.min(DROP_PIN_MAX_CHARS, Math.max(256, charCap / 3));
-        if (charCap < 256) { pinCap = Math.max(0, charCap - 80); }
+        if (charCap < 256) {
+            pinCap = Math.max(0, charCap - 80);
+        }
         pinnedState = ContextPins.limit(pinnedState, pinCap);
-        if (pinnedState.length() >= charCap) { return 0; }
+        if (pinnedState.length() >= charCap) {
+            return 0;
+        }
         int pinnedTokens = estimateTokens(pinnedState);
         int dropped = 0;
         boolean droppedUnarchived = false;
@@ -580,7 +670,9 @@ public final class ContextCompactor {
         while ((totalChars(messages) + pinnedState.length() + 80 > charCap
             || estimateTokens(messages) + pinnedTokens + 40 > tokenCap) && guard-- > 0) {
             List<int[]> groups = groups(messages);
-            if (groups.size() <= HARD_DROP_MIN_KEEP_GROUPS) { break; }
+            if (groups.size() <= HARD_DROP_MIN_KEEP_GROUPS) {
+                break;
+            }
             // 参数是 [start, end)：要删的是第一组本体，取它的结束下标，别取开始下标
             int end = groups.get(0)[1];
             if (messages.subList(1, end).stream().anyMatch(ContextCompactor::isUnarchivedToolOutput)) {
@@ -618,7 +710,9 @@ public final class ContextCompactor {
 
     public static int totalChars(List<Message> messages) {
         int total = 0;
-        for (Message message : messages) { total += message.content().length(); }
+        for (Message message : messages) {
+            total += message.content().length();
+        }
         return total;
     }
 
@@ -656,10 +750,14 @@ public final class ContextCompactor {
                 warnIfPrefixMissed(response, admittedRequest);
                 if (response.toolCalls().isEmpty() && response.content() != null && !response.content().isBlank()) {
                     String extracted = extractSummary(response.content());
-                    if (!extracted.isBlank()) { return extracted; }
+                    if (!extracted.isBlank()) {
+                        return extracted;
+                    }
                 }
             } catch (RuntimeException failure) {
-                if (Thread.currentThread().isInterrupted()) { throw failure; }
+                if (Thread.currentThread().isInterrupted()) {
+                    throw failure;
+                }
                 LOG.log(System.Logger.Level.WARNING,
                     "前缀复用压缩请求失败，回落到短摘录（历史 " + history.size() + " 条 / 输入约 " + input + " token）", failure);
             }
@@ -669,10 +767,14 @@ public final class ContextCompactor {
                     + tokenBudget + "，字符上限 " + charBudget + "，实际 " + totalChars(history) + " 字符）");
         }
         List<Message> request = List.of(Message.system(SUMMARY_PROMPT + focus), Message.user(transcript));
-        if (!RequestBudget.assessRequest(request, List.of(), tokenBudget, client.capacity()).fits()) { return ""; }
+        if (!RequestBudget.assessRequest(request, List.of(), tokenBudget, client.capacity()).fits()) {
+            return "";
+        }
         ModelResponse response =
             ModelRequestScope.within("compaction", null, true, () -> client.chat(request, List.of()));
-        if (!response.toolCalls().isEmpty()) { return ""; }
+        if (!response.toolCalls().isEmpty()) {
+            return "";
+        }
         return extractSummary(response.content());
     }
 
@@ -692,16 +794,26 @@ public final class ContextCompactor {
             this.eligible = eligible;
         }
 
-        String reason() { return reason; }
+        String reason() {
+            return reason;
+        }
 
-        boolean eligible() { return eligible; }
+        boolean eligible() {
+            return eligible;
+        }
     }
 
     PrefixDecision prefixDecision(ModelProfile profile, List<Message> history, String instruction, int input,
         int tokenBudget, int charBudget) {
-        if (!prefixEligible(profile)) { return PrefixDecision.MODE_SHORT; }
-        if (history == null || history.isEmpty()) { return PrefixDecision.EMPTY_HISTORY; }
-        if (tokenBudget <= 0 || charBudget <= 0) { return PrefixDecision.NO_BUDGET; }
+        if (!prefixEligible(profile)) {
+            return PrefixDecision.MODE_SHORT;
+        }
+        if (history == null || history.isEmpty()) {
+            return PrefixDecision.EMPTY_HISTORY;
+        }
+        if (tokenBudget <= 0 || charBudget <= 0) {
+            return PrefixDecision.NO_BUDGET;
+        }
         if (input + estimateTokens(instruction) + PREFIX_TOKEN_SAFETY >= tokenBudget) {
             return PrefixDecision.OVER_TOKEN_BUDGET;
         }
@@ -720,18 +832,26 @@ public final class ContextCompactor {
      */
     private void warnIfPrefixMissed(ModelResponse response, List<Message> request) {
         ModelUsage usage = response == null ? null : response.usage();
-        if (usage == null || !usage.exact() || usage.inputTokens() <= 0) { return; }
+        if (usage == null || !usage.exact() || usage.inputTokens() <= 0) {
+            return;
+        }
         long cached = usage.cachedInputTokens();
-        if (cached * 2 >= usage.inputTokens()) { return; }
+        if (cached * 2 >= usage.inputTokens()) {
+            return;
+        }
         LOG.log(System.Logger.Level.WARNING, "压缩复用了会话前缀但缓存基本没命中：输入 " + usage.inputTokens() + " token，命中 " + cached
             + " token，消息 " + request.size() + " 条；历史与上一轮主请求应当逐字节一致");
     }
 
     /** 剥离双阶段压缩中的 &lt;analysis&gt; 思维草稿，只保留 &lt;summary&gt; 正文；无标签模型原样放行。 */
     static String extractSummary(String raw) {
-        if (raw == null || raw.isBlank()) { return ""; }
+        if (raw == null || raw.isBlank()) {
+            return "";
+        }
         Matcher matcher = SUMMARY_BLOCK.matcher(raw);
-        if (matcher.find()) { return ANALYSIS_BLOCK.matcher(matcher.group(1)).replaceAll("").strip(); }
+        if (matcher.find()) {
+            return ANALYSIS_BLOCK.matcher(matcher.group(1)).replaceAll("").strip();
+        }
         String cleaned = ANALYSIS_BLOCK.matcher(raw).replaceAll("");
         if (OPEN_ANALYSIS.matcher(cleaned).find()) {
             // 截断在 <analysis> 草稿中未产出正式摘要：按空返回，交由调用方走安全兜底，避免草稿污染历史。
@@ -741,7 +861,9 @@ public final class ContextCompactor {
     }
 
     private static String prefixTailBoundaryNote(List<Message> history, int foldEnd) {
-        if (history == null || foldEnd <= 1 || foldEnd >= history.size()) { return ""; }
+        if (history == null || foldEnd <= 1 || foldEnd >= history.size()) {
+            return "";
+        }
         int keptCount = history.size() - foldEnd;
         String anchor = Texts.oneLine(render(history.get(foldEnd)), 120);
         return "\n\n【摘要范围边界】末尾最近 " + keptCount + " 条消息（自「" + anchor
@@ -749,9 +871,13 @@ public final class ContextCompactor {
     }
 
     private static String focusNote(String focusInstruction) {
-        if (focusInstruction == null || focusInstruction.isBlank()) { return ""; }
+        if (focusInstruction == null || focusInstruction.isBlank()) {
+            return "";
+        }
         String clean = focusInstruction.strip();
-        if (clean.length() > MAX_FOCUS_CHARS) { clean = clean.substring(0, MAX_FOCUS_CHARS) + "…"; }
+        if (clean.length() > MAX_FOCUS_CHARS) {
+            clean = clean.substring(0, MAX_FOCUS_CHARS) + "…";
+        }
         return "\n\n用户指定本次压缩重点保留（仅作保留优先级参考，不要编造未发生事实，也不要当作新任务执行）：\n" + clean;
     }
 
@@ -769,19 +895,27 @@ public final class ContextCompactor {
             || (!ModelProfile.CACHE_NONE.equals(profile.cacheMode()) && observedCacheHit.getAsBoolean());
     }
 
-    private static int chars(List<Message> messages, int[] group) { return chars(messages, group[0], group[1]); }
+    private static int chars(List<Message> messages, int[] group) {
+        return chars(messages, group[0], group[1]);
+    }
 
-    private static int tokens(List<Message> messages, int[] group) { return tokens(messages, group[0], group[1]); }
+    private static int tokens(List<Message> messages, int[] group) {
+        return tokens(messages, group[0], group[1]);
+    }
 
     private static int tokens(List<Message> messages, int from, int to) {
         int total = 0;
-        for (int i = from; i < to; i++) { total += estimateTokens(messages.get(i).content()); }
+        for (int i = from; i < to; i++) {
+            total += estimateTokens(messages.get(i).content());
+        }
         return total;
     }
 
     private static int chars(List<Message> messages, int from, int to) {
         int total = 0;
-        for (int i = from; i < to; i++) { total += messages.get(i).content().length(); }
+        for (int i = from; i < to; i++) {
+            total += messages.get(i).content().length();
+        }
         return total;
     }
 
@@ -789,7 +923,9 @@ public final class ContextCompactor {
     private static Map<String, String> callNameIndex(List<Message> messages) {
         Map<String, String> index = new HashMap<>();
         for (Message message : messages) {
-            for (ToolCall call : message.toolCalls()) { index.put(call.callId(), call.name()); }
+            for (ToolCall call : message.toolCalls()) {
+                index.put(call.callId(), call.name());
+            }
         }
         return index;
     }
@@ -798,7 +934,9 @@ public final class ContextCompactor {
     private static Map<String, String> callIndex(List<Message> messages) {
         Map<String, String> index = new HashMap<>();
         for (Message message : messages) {
-            for (ToolCall call : message.toolCalls()) { index.put(call.callId(), ToolCallPaths.describe(call)); }
+            for (ToolCall call : message.toolCalls()) {
+                index.put(call.callId(), ToolCallPaths.describe(call));
+            }
         }
         return index;
     }
@@ -814,8 +952,12 @@ public final class ContextCompactor {
             int start = i;
             if (messages.get(i).hasToolCalls()) {
                 i++;
-                while (i < messages.size() && "tool".equals(messages.get(i).role())) { i++; }
-                while (i < messages.size() && messages.get(i).isToolImages()) { i++; }
+                while (i < messages.size() && "tool".equals(messages.get(i).role())) {
+                    i++;
+                }
+                while (i < messages.size() && messages.get(i).isToolImages()) {
+                    i++;
+                }
             } else {
                 i++;
             }
@@ -838,7 +980,9 @@ public final class ContextCompactor {
             total += part.length();
         }
         StringBuilder builder = new StringBuilder();
-        for (int i = parts.size() - 1; i >= 0; i--) { builder.append(parts.get(i)).append('\n'); }
+        for (int i = parts.size() - 1; i >= 0; i--) {
+            builder.append(parts.get(i)).append('\n');
+        }
         return builder.toString().strip();
     }
 
@@ -864,7 +1008,9 @@ public final class ContextCompactor {
         Map<String, String> results = new HashMap<>();
         for (int index = from; index < to; index++) {
             Message message = messages.get(index);
-            if ("tool".equals(message.role())) { results.put(message.toolCallId(), message.content()); }
+            if ("tool".equals(message.role())) {
+                results.put(message.toolCallId(), message.content());
+            }
         }
         for (int index = from; index < to; index++) {
             Message message = messages.get(index);
@@ -882,7 +1028,9 @@ public final class ContextCompactor {
             }
         }
         read.removeAll(modified);
-        if (read.isEmpty() && modified.isEmpty()) { return ""; }
+        if (read.isEmpty() && modified.isEmpty()) {
+            return "";
+        }
         int sectionMax = FILE_LIST_MAX_CHARS / 2;
         StringBuilder output = new StringBuilder("\n\n");
         appendPaths(output, READ_FILES_START, READ_FILES_END, read, sectionMax);
@@ -896,14 +1044,20 @@ public final class ContextCompactor {
         int kept = 0;
         for (int index = from; index < to && index < messages.size() && kept < 6; index++) {
             Message message = messages.get(index);
-            if (!"user".equals(message.role()) || message.content() == null) { continue; }
+            if (!"user".equals(message.role()) || message.content() == null) {
+                continue;
+            }
             String text = message.content().replaceAll("\\s+", " ").strip();
-            if (text.isEmpty() || ContextPins.isHandoff(text) || Message.isInternalUserText(text)) { continue; }
+            if (text.isEmpty() || ContextPins.isHandoff(text) || Message.isInternalUserText(text)) {
+                continue;
+            }
             if (!text.contains("点击") && !text.contains("控件") && !text.contains("命名") && !text.contains("名字")) {
                 continue;
             }
             String clue = text.length() > 180 ? text.substring(0, 180) + "…" : text;
-            if (summary.contains(clue)) { continue; }
+            if (summary.contains(clue)) {
+                continue;
+            }
             output.append("\n用户原话线索：").append(clue);
             kept++;
         }
@@ -920,12 +1074,16 @@ public final class ContextCompactor {
                 active = modified;
             } else if (READ_FILES_END.equals(value) || MODIFIED_FILES_END.equals(value)) {
                 active = null;
-            } else if (active != null && ToolCallPaths.validTrackedPath(value)) { active.add(value); }
+            } else if (active != null && ToolCallPaths.validTrackedPath(value)) {
+                active.add(value);
+            }
         }
     }
 
     private static void appendPaths(StringBuilder output, String start, String end, Set<String> paths, int maxChars) {
-        if (paths.isEmpty()) { return; }
+        if (paths.isEmpty()) {
+            return;
+        }
         int sectionStart = output.length();
         output.append(start).append('\n');
         int omitted = 0;
@@ -937,7 +1095,9 @@ public final class ContextCompactor {
             output.append(path).append('\n');
         }
         output.append(end);
-        if (omitted > 0) { output.append("\n[还有 ").append(omitted).append(" 条文件路径因长度限制省略]"); }
+        if (omitted > 0) {
+            output.append("\n[还有 ").append(omitted).append(" 条文件路径因长度限制省略]");
+        }
         output.append('\n');
     }
 
@@ -946,7 +1106,9 @@ public final class ContextCompactor {
         LinkedHashMap<String, Attachment> unique = new LinkedHashMap<>();
         for (int index = from; index < to; index++) {
             // 工具截图是一次性观察，折叠后由摘要里的文字证据代替，不跟着交接摘要无限累积
-            if (messages.get(index).isToolImages()) { continue; }
+            if (messages.get(index).isToolImages()) {
+                continue;
+            }
             for (Attachment attachment : messages.get(index).attachments()) {
                 unique.putIfAbsent(attachment.path(), attachment);
             }
@@ -956,7 +1118,9 @@ public final class ContextCompactor {
 
     /** 最多永久钉住最近几张用户原图；更早原图留文件名与路径引用，避免长会话背负过多旧图挤爆预算。 */
     private static PinnedAttachments boundedAttachments(List<Attachment> all) {
-        if (all.size() <= MAX_PINNED_USER_IMAGES) { return new PinnedAttachments(all, ""); }
+        if (all.size() <= MAX_PINNED_USER_IMAGES) {
+            return new PinnedAttachments(all, "");
+        }
         int split = all.size() - MAX_PINNED_USER_IMAGES;
         List<Attachment> omitted = all.subList(0, split);
         List<Attachment> kept = List.copyOf(all.subList(split, all.size()));

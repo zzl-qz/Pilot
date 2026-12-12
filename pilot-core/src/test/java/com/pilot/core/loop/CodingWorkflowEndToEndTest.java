@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -39,6 +40,7 @@ import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.agent.UpdatePlanTool;
+import com.pilot.core.tool.command.RunCommandTool;
 import com.pilot.core.tool.file.CreateFileTool;
 import com.pilot.core.tool.file.EditFileTool;
 import com.pilot.core.tool.file.ReadFileTool;
@@ -243,8 +245,8 @@ class CodingWorkflowEndToEndTest {
     @Test
     void detectsDeepNestedMavenTestsAndScopedMixedMonorepo() throws Exception {
         Path repo = Files.createDirectories(tempDir.resolve("mixed-monorepo"));
-        Files.writeString(repo.resolve("pom.xml"), "<project><properties><skipFrontend>false</skipFrontend></properties></project>",
-            StandardCharsets.UTF_8);
+        Files.writeString(repo.resolve("pom.xml"),
+            "<project><properties><skipFrontend>false</skipFrontend></properties></project>", StandardCharsets.UTF_8);
         Files.writeString(repo.resolve("mvnw.cmd"), "@echo off\n", StandardCharsets.UTF_8);
         Files.writeString(repo.resolve("mvnw"), "#!/bin/sh\n", StandardCharsets.UTF_8);
         Files.writeString(Files.createDirectories(repo.resolve("pilot-core")).resolve("pom.xml"), "<project/>",
@@ -273,6 +275,335 @@ class CodingWorkflowEndToEndTest {
     }
 
     @Test
+    void automaticVerificationHonorsPolicyEvenWhenWorkspaceSuppliesACommand() throws Exception {
+        Files.writeString(tempDir.resolve("app.js"), "let answer = 41;");
+        Files.writeString(Files.createDirectory(tempDir.resolve(".pilot")).resolve("settings.json"),
+            "{\"verification\":{\"testCommand\":\"echo PILOT_VERIFY_MARKER\"}}");
+        var guard = WorkflowGuard.disabled();
+        var tools = baseTools(tempDir, guard, new AtomicReference<>(List.of()));
+        tools.register(new RunCommandTool(new PathValidator(tempDir)));
+        var attempts = new AtomicInteger();
+        var turns = new AtomicInteger();
+        ModelClient model = (messages, definitions) -> switch (turns.incrementAndGet()) {
+            case 1 -> new ModelResponse("", List.of(new ToolCall("r", ToolNames.READ_FILE, Map.of("path", "app.js"))));
+            case 2 -> new ModelResponse("", List.of(new ToolCall("e", ToolNames.EDIT_FILE,
+                Map.of("path", "app.js", "old_string", "41", "new_string", "42"))));
+            default -> new ModelResponse("全部测试均已通过", List.of());
+        };
+        var gate = IndependentVerificationGate.create(tempDir, "guarded", "修正返回值", 3, 2, null);
+        var policy = new ExecutionPolicy() {
+            @Override
+            public void beforeRequest(List<Message> history) {
+            }
+
+            @Override
+            public boolean permits(ToolCall call) {
+                if (!ToolNames.RUN_COMMAND.equals(call.name())) {
+                    return true;
+                }
+                attempts.incrementAndGet();
+                return false;
+            }
+
+            @Override
+            public String review(List<Message> history, Set<String> paths, List<String> checks) {
+                return null;
+            }
+        };
+        var loop = newLoop(model, tools, tempDir, guard, gate, List::of).withExecutionPolicy(policy);
+        var result = loop.run("修正 app.js 返回值", List.of(), e -> {
+        });
+        assertEquals(1, attempts.get());
+        assertEquals(RunFailureCode.VERIFICATION_FAILED.name(), result.failureCode());
+        assertFalse(result.finalText().contains("全部测试均已通过"));
+        assertFalse(result.checks().stream().anyMatch(check -> check.endsWith("exit 0")));
+    }
+
+    @Test
+    void passingOnlyAnotherSuiteCannotReviveTestsFromBeforeTheLastEdit() {
+        var gate = new CompletionGate(true, "修改前后端");
+        String frontend = "cd web && npm test → exit 0";
+        String backend = "mvn test → exit 0";
+        gate.recordOutcome(List.of("web/App.ts"), List.of());
+        gate.recordOutcome(List.of(), List.of(frontend));
+        gate.recordOutcome(List.of("src/App.java"), List.of());
+        gate.recordOutcome(List.of(), List.of(backend));
+        assertFalse(gate.hasPassingTestForCurrentVersion(List.of(frontend)));
+        assertTrue(gate.hasPassingTestForCurrentVersion(List.of(backend)));
+        gate.recordOutcome(List.of(), List.of("mvn test → NO_TESTS（未执行有效用例，进程退出码 0）"));
+        assertFalse(gate.hasPassingTestForCurrentVersion(List.of(backend)));
+    }
+
+    @Test
+    void scopedChecksCoverEveryChangedProjectAndOnlyReuseMatchingEvidence() throws Exception {
+        Path web = Files.createDirectories(tempDir.resolve("apps/web UI"));
+        Path lib = Files.createDirectories(tempDir.resolve("packages/shared"));
+        Path api = Files.createDirectories(tempDir.resolve("api/src/test/java"));
+        Files.writeString(tempDir.resolve("pom.xml"), "<project/>");
+        Files.writeString(tempDir.resolve("api/pom.xml"), "<project/>");
+        Files.writeString(api.resolve("ApiTest.java"), "class ApiTest {}");
+        for (Path dir : List.of(web, lib)) {
+            Files.writeString(dir.resolve("package.json"), "{\"scripts\":{\"test\":\"node --test\"}}");
+        }
+        var executed = new ArrayList<Path>();
+        var gate = IndependentVerificationGate.create(tempDir, "mono", "修改 API 与 Web", 3, 2, (dir, cmd) -> {
+            executed.add(dir);
+            return new IndependentVerificationGate.CommandExecution(0, "2 passed");
+        });
+        var mixed = Set.of("apps/web UI/src/view.ts", "api/src/Api.java");
+        String java = "mvn -pl api test -Dtest=ApiTest → exit 0";
+        String node = "cd \"apps/web UI\" && npm test → exit 0";
+        gate.onCodeChanged();
+        assertEquals(IndependentVerificationGate.Status.PASS, gate.evaluate(mixed, List.of(java), true).status());
+        assertEquals(List.of(web), executed, "后端单测只覆盖后端");
+        executed.clear();
+        gate.onCodeChanged();
+        assertEquals(IndependentVerificationGate.Status.PASS, gate.evaluate(mixed, List.of(java, node), true).status());
+        assertTrue(executed.isEmpty(), "已验证的两个模块不应重复执行");
+        gate.onCodeChanged();
+        gate.evaluate(mixed, List.of("mvn -pl other test → exit 0", node), true);
+        assertEquals(List.of(tempDir), executed, "不相关的 Maven 模块不能覆盖 api");
+        executed.clear();
+        gate.onCodeChanged();
+        var both = Set.of("apps/web UI/src/view.ts", "packages/shared/lib.ts");
+        assertEquals(IndependentVerificationGate.Status.PASS, gate.evaluate(both, List.of()).status());
+        assertEquals(List.of(web, lib), executed);
+        assertTrue(readUtf8(WorkflowRecordStore.verificationPath(tempDir, "mono")).contains("packages/shared"));
+        executed.clear();
+        gate.onCodeChanged();
+        gate.evaluate(both, List.of(node), true);
+        assertEquals(List.of(lib), executed);
+    }
+
+    @Test
+    void aPassingSiblingCannotClearAFailedSuiteOrCauseItToBeRepeated() throws Exception {
+        for (String sub : List.of("a", "b")) {
+            Files.writeString(Files.createDirectory(tempDir.resolve(sub)).resolve("package.json"),
+                "{\"scripts\":{\"test\":\"node --test\"}}");
+        }
+        var ran = new ArrayList<String>();
+        var gate = IndependentVerificationGate.create(tempDir, "two-nodes", "修复两个包", 3, 2, (dir, cmd) -> {
+            String name = dir.getFileName().toString();
+            ran.add(name);
+            return name.equals("a") ? new IndependentVerificationGate.CommandExecution(0, "# pass 3")
+                : new IndependentVerificationGate.CommandExecution(1, "AssertionError: wrong result");
+        });
+        gate.onCodeChanged();
+        var paths = Set.of("a/index.js", "b/index.js");
+        var first = gate.evaluate(paths, List.of());
+        assertEquals(IndependentVerificationGate.Status.RETRY_FIX, first.status());
+        assertEquals(List.of("a", "b"), ran);
+        assertTrue(first.guidance().contains("b/") || first.guidance().contains("cd b"));
+        assertEquals(IndependentVerificationGate.Status.HALT_FAILED, gate.evaluate(paths, List.of()).status());
+        assertEquals(List.of("a", "b", "b"), ran);
+    }
+
+    @Test
+    void rootCodeDoesNotBorrowUnrelatedSubprojectAndSharedDirectoryChecksBothEcosystems() throws Exception {
+        Path child = Files.createDirectory(tempDir.resolve("example"));
+        String manifest = "{\"scripts\":{\"test\":\"node --test\"}}";
+        Files.writeString(child.resolve("package.json"), manifest);
+        assertEquals(child, ProjectTestDetector.detect(tempDir).workingDir());
+        assertFalse(ProjectTestDetector.detect(tempDir, List.of("standalone.js")).hasExistingTests());
+        Files.writeString(tempDir.resolve("pom.xml"), "<project/>");
+        Files.writeString(tempDir.resolve("package.json"), manifest);
+        Files.writeString(Files.createDirectories(tempDir.resolve("src/test/java")).resolve("AppTest.java"),
+            "class AppTest {}");
+        for (boolean windows : List.of(false, true)) {
+            var mixed = ProjectTestDetector.detectAll(tempDir, List.of("src/App.java", "ui/app.ts"), windows);
+            assertEquals(List.of("maven", "node"),
+                mixed.stream().map(ProjectTestDetector.DetectedTestSuite::ecosystem).toList());
+            assertEquals(List.of("maven"), ProjectTestDetector.detectAll(tempDir, List.of("src/App.java"), windows)
+                .stream().map(ProjectTestDetector.DetectedTestSuite::ecosystem).toList());
+            assertEquals(List.of("node"), ProjectTestDetector.detectAll(tempDir, List.of("ui/App.ts"), windows).stream()
+                .map(ProjectTestDetector.DetectedTestSuite::ecosystem).toList());
+        }
+    }
+
+    @Test
+    void sharedGoAndNodeProjectChecksEachAffectedRunnerOnceAndHonorsCustomCommands() throws Exception {
+        Files.writeString(tempDir.resolve("go.mod"), "module example");
+        Files.writeString(tempDir.resolve("app_test.go"), "package example");
+        Files.writeString(tempDir.resolve("package.json"), "{\"scripts\":{\"test\":\"node --test\"}}");
+        var changed = List.of("ui\\app.ts", "app.go", "api.go", "ui/util.js");
+        for (boolean windows : List.of(false, true)) {
+            String nodeCommand = windows ? "npm.cmd test" : "npm test";
+            assertEquals(List.of("go test ./...", nodeCommand), ProjectTestDetector.detectAll(tempDir, changed, windows)
+                .stream().map(ProjectTestDetector.DetectedTestSuite::command).toList());
+            assertEquals(List.of("go test ./..."), ProjectTestDetector.detectAll(tempDir, List.of("app.go"), windows)
+                .stream().map(ProjectTestDetector.DetectedTestSuite::command).toList());
+            assertEquals(List.of(nodeCommand), ProjectTestDetector.detectAll(tempDir, List.of("ui/app.ts"), windows)
+                .stream().map(ProjectTestDetector.DetectedTestSuite::command).toList());
+        }
+        var ran = new ArrayList<String>();
+        var gate = IndependentVerificationGate.create(tempDir, "shared", "修复前后端", 3, 2, (dir, cmd) -> {
+            ran.add(cmd);
+            return new IndependentVerificationGate.CommandExecution(1, "FAIL example");
+        });
+        var result = gate.evaluate(Set.copyOf(changed), List.of("npm test → exit 0"), true);
+        assertEquals(IndependentVerificationGate.Status.RETRY_FIX, result.status());
+        assertEquals(List.of("go test ./..."), ran);
+        Files.writeString(Files.createDirectories(tempDir.resolve(".pilot")).resolve("settings.json"),
+            "{\"verification\":{\"testCommand\":\"make test\"}}");
+        assertEquals(List.of("make test"), ProjectTestDetector.detectAll(tempDir, changed, false).stream()
+            .map(ProjectTestDetector.DetectedTestSuite::command).toList());
+    }
+
+    @Test
+    void nestedProjectsKeepTheirBackendRunnerAlongsideNode() throws Exception {
+        for (var backend : Map
+            .of("pom.xml", "maven", "build.gradle", "gradle", "pyproject.toml", "python", "Cargo.toml", "rust")
+            .entrySet()) {
+            String name = backend.getValue();
+            Path project = Files.createDirectory(tempDir.resolve(name));
+            Files.writeString(project.resolve(backend.getKey()), "");
+            Files.writeString(project.resolve("package.json"), "{\"scripts\":{\"test\":\"node --test\"}}");
+            String source = switch (name) {
+                case "python" -> "app.py";
+                case "rust" -> "lib.rs";
+                default -> "App.java";
+            };
+            var mixed = ProjectTestDetector.detectAll(tempDir, List.of(name + "/" + source, name + "/ui.js"), false);
+            assertEquals(List.of(name, "node").stream().sorted().toList(),
+                mixed.stream().map(ProjectTestDetector.DetectedTestSuite::ecosystem).sorted().toList());
+            assertTrue(mixed.stream().allMatch(suite -> suite.workingDir().equals(project)));
+        }
+    }
+
+    @Test
+    void collectIndependentFailuresInOneRepairRoundAndStopOnCancellation() throws Exception {
+        for (String sub : List.of("a", "b", "c")) {
+            Files.writeString(Files.createDirectory(tempDir.resolve(sub)).resolve("package.json"),
+                "{\"scripts\":{\"test\":\"node --test\"}}");
+        }
+        List<String> ran = new ArrayList<>();
+        var paths = Set.of("a/index.js", "b/index.js", "c/index.js");
+        var gate = IndependentVerificationGate.create(tempDir, "all", "修复各包", 3, 2, (dir, cmd) -> {
+            String name = dir.getFileName().toString();
+            ran.add(name);
+            return name.equals("b") ? new IndependentVerificationGate.CommandExecution(0, "# pass 1")
+                : new IndependentVerificationGate.CommandExecution(1, "AssertionError: regression-" + name);
+        });
+        var first = gate.evaluate(paths, List.of());
+        assertEquals(List.of("a", "b", "c"), ran);
+        assertEquals(IndependentVerificationGate.Status.RETRY_FIX, first.status());
+        assertTrue(first.guidance().contains("regression-a") && first.guidance().contains("regression-c"));
+        assertEquals(1, first.attempt());
+        assertEquals(IndependentVerificationGate.Status.HALT_FAILED, gate.evaluate(paths, List.of()).status());
+        assertEquals(List.of("a", "b", "c", "a", "c"), ran);
+        ran.clear();
+        var cancelled = IndependentVerificationGate.create(tempDir, "stop", "修复各包", 3, 2, (dir, cmd) -> {
+            ran.add(dir.getFileName().toString());
+            return new IndependentVerificationGate.CommandExecution(1, "AssertionError: problem");
+        }).withCancellation(() -> !ran.isEmpty());
+        assertEquals(IndependentVerificationGate.Status.HALT_FAILED, cancelled.evaluate(paths, List.of()).status());
+        assertEquals(List.of("a"), ran);
+    }
+
+    @Test
+    void customNodeWrappersCanRunUnitTestsDespiteTheirFilenames() throws Exception {
+        Path manifest = tempDir.resolve("package.json");
+        for (String script : List.of("node scripts/verify-migration.mjs --unit-only", "node check-logic.js")) {
+            Files.writeString(manifest, "{\"scripts\":{\"test:unit\":\"" + script + "\"}}");
+            var suite = ProjectTestDetector.detect(tempDir, List.of("src/page.tsx"), false);
+            assertTrue(suite.hasExistingTests(), script);
+            assertEquals("npm run test:unit", suite.command());
+        }
+    }
+
+    @Test
+    void noOpScriptsCannotProveTestsAndSilentCustomChecksDiscloseTheirLimits() throws Exception {
+        Path manifest = tempDir.resolve("package.json");
+        for (String script : List.of("echo OK", "exit 0", "vitest --list", "tsc --noEmit", "node --check app.js")) {
+            Files.writeString(manifest, "{\"scripts\":{\"test\":\"" + script + "\"}}");
+            assertFalse(ProjectTestDetector.detect(tempDir).hasExistingTests(), script);
+        }
+        Files.writeString(Files.createDirectory(tempDir.resolve(".pilot")).resolve("settings.json"),
+            "{\"verification\":{\"testCommand\":\"npm run verify-integration\"}}");
+        var gate = IndependentVerificationGate.create(tempDir, "silent", "修复", 2, 2,
+            (dir, cmd) -> new IndependentVerificationGate.CommandExecution(0, ""));
+        var result = gate.evaluate(Set.of("src/app.js"), List.of());
+        assertEquals(IndependentVerificationGate.Status.PASS, result.status());
+        assertTrue(result.reportSummary().contains("未确认用例数"), result.reportSummary());
+    }
+
+    @Test
+    void repairBudgetDistinguishesFailedAssertionsFromUnavailableTools() throws Exception {
+        Files.writeString(tempDir.resolve("package.json"), "{\"scripts\":{\"test\":\"node --test\"}}");
+        var count = new AtomicInteger();
+        var gate = IndependentVerificationGate.create(tempDir, "budget", "验证加法", 1, 3, (dir, cmd) -> {
+            int n = count.incrementAndGet();
+            return new IndependentVerificationGate.CommandExecution(127, "AssertionError: expected " + n);
+        });
+        Set<String> paths = Set.of("app.js");
+        var first = gate.evaluate(paths, List.of());
+        assertEquals(1, first.attempt(), "单独的 127 不能说明未启动");
+        assertTrue(first.guidance().contains("断言"));
+        var last = gate.evaluate(paths, List.of());
+        assertEquals(IndependentVerificationGate.Status.HALT_FAILED, last.status());
+        assertEquals(last.maxAttempts(), last.attempt(), "不能显示 2/1");
+        for (String output : List.of("npm ERR! code ENOTFOUND", "Error: Cannot find module 'vitest'",
+            "ENOENT: missing binary", "error: missing package", "Permission denied: ./mvnw",
+            "Could not resolve dependencies for project demo")) {
+            var environment = IndependentVerificationGate.create(tempDir, "env", "验证", 1, 3,
+                (dir, cmd) -> new IndependentVerificationGate.CommandExecution(1, output));
+            var result = environment.evaluate(paths, List.of());
+            assertEquals(0, result.attempt(), output);
+            assertFalse(result.guidance().contains("修复代码或测试"), output);
+        }
+    }
+
+    @Test
+    void unknownScriptCannotReplaceUnitTestsAndDocsDoNotSelectSiblingProjects() throws Exception {
+        Path a = Files.createDirectory(tempDir.resolve("a"));
+        Path b = Files.createDirectory(tempDir.resolve("b"));
+        Files.writeString(a.resolve("package.json"), "{\"scripts\":{\"check\":\"tsc --noEmit\"}}");
+        Files.writeString(b.resolve("package.json"), "{\"scripts\":{\"test\":\"node --test\"}}");
+        assertFalse(ProjectTestDetector.detect(a).hasExistingTests(), "静态检查不可独自满足项目测试");
+        Files.writeString(a.resolve("package.json"),
+            "{\"scripts\":{\"test\":\"echo no test specified && exit 1\",\"test:unit\":\"vitest run\"}}");
+        assertEquals("npm run test:unit", ProjectTestDetector.detect(a, false).command());
+        var suites = ProjectTestDetector.detectAll(tempDir, List.of("a/README.md", "b/src/index.ts"), true);
+        assertEquals(List.of(b), suites.stream().map(ProjectTestDetector.DetectedTestSuite::workingDir).toList());
+        assertEquals("npm.cmd test", suites.getFirst().command());
+    }
+
+    @Test
+    void missingRunnerIsAnEnvironmentProblemRatherThanAnAssertionFailure() throws Exception {
+        Files.writeString(tempDir.resolve("package.json"), "{\"scripts\":{\"test\":\"node --test\"}}");
+        var gate = IndependentVerificationGate.create(tempDir, "no-bin", "验证", 3, 2,
+            (dir, cmd) -> new IndependentVerificationGate.CommandExecution(127, "npm: command not found"));
+        var outcome = gate.evaluate(Set.of("app.js"), List.of());
+        assertFalse(outcome.status() == IndependentVerificationGate.Status.PASS);
+        assertTrue(outcome.guidance().contains("环境") && !outcome.guidance().contains("修复代码或测试"));
+    }
+
+    @Test
+    void zeroExitCannotOverrideEmptySkippedOrFailingReports() throws Exception {
+        Files.writeString(tempDir.resolve("package.json"), "{\"scripts\":{\"test\":\"node --test\"}}");
+        for (String output : List.of("No tests found, exiting with code 0", "Tests: 3 skipped, 3 total",
+            "tests 0; pass 0; fail 0", "Tests: 1 failed, 1 total", "# pass 0\n# fail 0\n# skipped 1",
+            "{\"numPassedTests\":1,\"numFailedTests\":1}", "Tests run: 3, Failures: 1, Errors: 0, Skipped: 0",
+            "no tests ran in 0.03s", "Tests are skipped.", "Tests: 0 passed, 0 total")) {
+            var gate = IndependentVerificationGate.create(tempDir, "reports", "修复按钮", 3, 2,
+                (dir, cmd) -> new IndependentVerificationGate.CommandExecution(0, output));
+            gate.onCodeChanged();
+            var outcome = gate.evaluate(Set.of("src/app.js"), List.of());
+            assertEquals(IndependentVerificationGate.Status.RETRY_FIX, outcome.status(), output);
+            assertFalse(outcome.executedCheckLine().endsWith("→ exit 0"), output);
+            assertFalse(outcome.guidance().isBlank());
+        }
+        for (String output : List.of("Tests: 1 skipped, 2 passed, 3 total", "# pass 5\n# fail 0\n# skipped 1",
+            "Tests run: 0, Failures: 0, Errors: 0, Skipped: 0\nTests run: 2, Failures: 0, Errors: 0, Skipped: 1",
+            "✓ component renders 'No tests found'", "2 passed in 0.5s")) {
+            var gate = IndependentVerificationGate.create(tempDir, "reports", "修复按钮", 3, 2,
+                (dir, cmd) -> new IndependentVerificationGate.CommandExecution(0, output));
+            assertEquals(IndependentVerificationGate.Status.PASS,
+                gate.evaluate(Set.of("src/app.js"), List.of()).status(), output);
+        }
+    }
+
+    @Test
     void independentVerificationGateAcceptsAgentVerifiedTestsAndSkipsPureVcsRuns() throws Exception {
         // Sub-case A: CompletionGate.hasPassingTestForCurrentVersion
         CompletionGate completionGate = new CompletionGate(true, "修复单测并验证");
@@ -282,24 +613,21 @@ class CodingWorkflowEndToEndTest {
         assertFalse(completionGate.hasPassingTestForCurrentVersion(List.of("mvn compile → exit 0")),
             "仅 compile 属于 BUILD，不构成测试通过证据");
         completionGate.recordOutcome(List.of(), List.of("mvn test -Dtest=AppTest → exit 0"));
-        assertTrue(
-            completionGate.hasPassingTestForCurrentVersion(List.of("mvn compile → exit 0", "mvn test -Dtest=AppTest → exit 0")));
+        assertTrue(completionGate
+            .hasPassingTestForCurrentVersion(List.of("mvn compile → exit 0", "mvn test -Dtest=AppTest → exit 0")));
         completionGate.recordOutcome(List.of("src/App.java"), List.of());
-        assertFalse(
-            completionGate.hasPassingTestForCurrentVersion(List.of("mvn test -Dtest=AppTest → exit 0")),
+        assertFalse(completionGate.hasPassingTestForCurrentVersion(List.of("mvn test -Dtest=AppTest → exit 0")),
             "再次改码后旧版测试通过记录必须失效");
         completionGate.recordOutcome(List.of(), List.of("mvn test -Dtest=AppTest → exit 0"));
         completionGate.recordOutcome(List.of(), List.of("mvn test -Dtest=OtherTest → exit 1"));
-        assertFalse(
-            completionGate.hasPassingTestForCurrentVersion(
-                List.of("mvn test -Dtest=AppTest → exit 0", "mvn test -Dtest=OtherTest → exit 1")),
-            "存在失败测试时不能掩盖并放行");
+        assertFalse(completionGate.hasPassingTestForCurrentVersion(
+            List.of("mvn test -Dtest=AppTest → exit 0", "mvn test -Dtest=OtherTest → exit 1")), "存在失败测试时不能掩盖并放行");
 
         // Sub-case B: IndependentVerificationGate 采信当前版本已通过的定向测试
         Path verifyWorkspace = Files.createDirectories(tempDir.resolve("verified-ws"));
         AtomicInteger runnerCalls = new AtomicInteger();
-        IndependentVerificationGate trustedGate = IndependentVerificationGate.create(verifyWorkspace, "ses-agent-verified",
-            "修复 AppTest 并验证", 3, 2, (dir, cmd) -> {
+        IndependentVerificationGate trustedGate = IndependentVerificationGate.create(verifyWorkspace,
+            "ses-agent-verified", "修复 AppTest 并验证", 3, 2, (dir, cmd) -> {
                 runnerCalls.incrementAndGet();
                 throw new AssertionError("Should not invoke CommandRunner when agent already verified current code");
             });
@@ -347,26 +675,23 @@ class CodingWorkflowEndToEndTest {
             }
         });
         AtomicInteger vcsVerifyRuns = new AtomicInteger();
-        IndependentVerificationGate vcsVerifyGate = IndependentVerificationGate.create(vcsWorkspace, "ses-vcs",
-            "把代码按照功能提交推送一下", 3, 2, (dir, cmd) -> {
+        IndependentVerificationGate vcsVerifyGate =
+            IndependentVerificationGate.create(vcsWorkspace, "ses-vcs", "把代码按照功能提交推送一下", 3, 2, (dir, cmd) -> {
                 vcsVerifyRuns.incrementAndGet();
                 return new IndependentVerificationGate.CommandExecution(0, "ok");
             });
         AtomicInteger vcsTurns = new AtomicInteger();
         ModelClient vcsModel = (List<Message> msgs, List<ToolDefinition> defs) -> {
             if (vcsTurns.incrementAndGet() == 1) {
-                return new ModelResponse("按功能提交并推送", List.of(new ToolCall("cmd1", ToolNames.RUN_COMMAND,
-                    Map.of("command", "git commit -m feat && git push"))));
+                return new ModelResponse("按功能提交并推送", List.of(
+                    new ToolCall("cmd1", ToolNames.RUN_COMMAND, Map.of("command", "git commit -m feat && git push"))));
             }
             return new ModelResponse("已按功能拆分提交并推送完成。", List.of());
         };
         AgentLoop vcsLoop = new AgentLoop(vcsModel, vcsTools, new PolicyPermissionGate(PermissionMode.AUTO),
             (id, name, summary, args) -> CompletableFuture.completedFuture(true),
-            new AgentLoop.Config(10, 3, 5, "test-system", List::of, 60_000, true))
-            .withLintGate(LintGate.disabled())
-            .withQualityWorkspace(vcsWorkspace)
-            .withSelfReview(true)
-            .withWorkflowGuard(WorkflowGuard.disabled())
+            new AgentLoop.Config(10, 3, 5, "test-system", List::of, 60_000, true)).withLintGate(LintGate.disabled())
+            .withQualityWorkspace(vcsWorkspace).withSelfReview(true).withWorkflowGuard(WorkflowGuard.disabled())
             .withIndependentVerificationGate(vcsVerifyGate);
         AgentLoop.Result vcsResult = vcsLoop.run("把代码按照功能提交推送一下", List.of(), e -> {
         });
@@ -382,8 +707,7 @@ class CodingWorkflowEndToEndTest {
         assertTrue(vcsGate.evaluate(Set.of("src/App.java"), List.of("mvn test → exit 1"), List.of(), List.of()) != null,
             "纯 VCS 任务中主动运行检查且失败时仍必须阻断收尾");
 
-        CompletionGate directEditGate =
-            new CompletionGate(true, "把代码按照功能提交推送一下", LintGate.disabled(), false, true);
+        CompletionGate directEditGate = new CompletionGate(true, "把代码按照功能提交推送一下", LintGate.disabled(), false, true);
         directEditGate.markDirectCodeEdit();
         directEditGate.recordOutcome(List.of("src/App.java"), List.of());
         assertTrue(directEditGate.evaluate(Set.of("src/App.java"), List.of(), List.of(), List.of()) != null,

@@ -6,7 +6,7 @@ import { StealthCdpSession } from './cdp-stealth-engine.mjs';
 import { countBusinessInflight, predictiveSettle, resilientGoto } from './settle-engine.mjs';
 import {
   AGENT_OVERLAY_STYLE, CAPTCHA_FRAME_URL_RE, DEFAULT_VIEWPORT, NAVIGATION_TIMEOUT_MS, cleanPageTitle,
-  computeHistoryFlags, framePolicy, isTopLevelNavigationRequest, pushLimited, recordBlockedOrigin,
+  computeHistoryFlags, framePolicy, invalidateSnapshot, isTopLevelNavigationRequest, pushLimited, recordBlockedOrigin,
   recordFallbackHistory, redirectChainOf, registerLocalTab, safeRequestFrame, sessionBackendMode,
   sessionDiagnostics, syncExternalTabs
 } from './sidecar-helpers.mjs';
@@ -92,10 +92,7 @@ export function createSessionPageTools(ctx) {
   function attachPage(session, page, { owned = true } = {}) {
     const switchedPage = session.page && session.page !== page;
     session.page = page;
-    if (switchedPage) {
-      session.lastSnapshotUrl = null;
-      session.lastSnapshotItems = null;
-    }
+    if (switchedPage) invalidateSnapshot(session);
     session.ownedPages ||= new Set();
     session.adoptedPages ||= new WeakSet();
     session.tabOrigins ||= new WeakMap();
@@ -169,9 +166,7 @@ export function createSessionPageTools(ctx) {
     });
     page.on('framenavigated', (frame) => {
       if (frame !== page.mainFrame() || session.page !== page) return;
-      session.refFrames = {};
-      session.refFingerprints = {};
-      session.crossFrames = {};
+      invalidateSnapshot(session);
       page.__pilotNavStack = recordFallbackHistory(page.__pilotNavStack, frame.url(), Boolean(session.historyNavigating));
       reportNavigation(session, frame.url()).catch(() => {});
       if (session.agentControlled) syncControlOverlay(session, page).catch(() => {});

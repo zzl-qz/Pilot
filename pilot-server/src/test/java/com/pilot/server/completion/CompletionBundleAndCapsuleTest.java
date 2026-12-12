@@ -118,6 +118,33 @@ class CompletionBundleAndCapsuleTest {
     }
 
     @Test
+    void newPolicyInvalidatesAnOlderPassInTheBundleVerifyReportAndHandoff() throws Exception {
+        recordEvidence("mvn -q test → exit 0");
+        Path file = workspace.resolve("pilot.policy.yaml");
+        String checks = "checks:\n  \"src/**\": [\"mvn -q test\", \"npm run lint\"]\ncompletion:\n  ";
+        Files.writeString(file, checks + "require: all\n");
+        var bundle = completion.build(session.id());
+        assertFalse(bundle.verification().verified());
+        assertEquals("unverified", completion.verify(session.id()).status());
+        assertEquals("failed", completion.verify(session.id()).code());
+        assertTrue(bundle.verification().reason().contains("npm run lint"));
+        assertFalse(capsules.export(session.id()).completion().verification().verified());
+        assertEquals(ValidationEvidence.PASSED, ledger.recent(session.id()).getLast().status());
+
+        for (String rule : List.of("require: any", "allowOverride: true")) {
+            Files.writeString(file, checks + rule + "\n");
+            assertTrue(completion.build(session.id()).verification().verified());
+            assertEquals("verified", completion.verify(session.id()).status());
+        }
+        Files.delete(file);
+        assertTrue(completion.build(session.id()).verification().verified());
+        tasks.status(session.id(), TaskControlStatus.VERIFICATION_FAILED);
+        assertEquals("unverified", completion.verify(session.id()).status());
+        Files.writeString(workspace.resolve("src/App.java"), "class App { int changed; }\n");
+        assertEquals("stale", completion.verify(session.id()).status());
+    }
+
+    @Test
     void capsuleExportAndImportRestoreContractWithoutApplyingDiff() {
         recordEvidence("mvn -q test → exit 0");
 

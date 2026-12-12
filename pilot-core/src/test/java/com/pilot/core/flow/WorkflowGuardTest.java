@@ -1,0 +1,180 @@
+package com.pilot.core.flow;
+
+import static com.pilot.core.flow.WorkflowGuard.RequestCategory.COMPLEX_CODING;
+import static com.pilot.core.flow.WorkflowGuard.RequestCategory.NEEDS_CLARIFICATION;
+import static com.pilot.core.flow.WorkflowGuard.RequestCategory.PURE_QA;
+import static com.pilot.core.flow.WorkflowGuard.RequestCategory.RESEARCH;
+import static com.pilot.core.flow.WorkflowGuard.RequestCategory.SIMPLE_EDIT;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import com.pilot.core.message.ToolNames;
+import com.pilot.core.plan.PlanItem;
+
+class WorkflowGuardTest {
+    @TempDir
+    Path workspace;
+
+    @Test
+    void readOnlyClassificationCannotBeReplacedWithAnEditInTheSameTurn() {
+        for (var category : List.of(PURE_QA, RESEARCH, NEEDS_CLARIFICATION)) {
+            var guard = WorkflowGuard.enforce(workspace, "read", "解释 App.java", null, null);
+            guard.recordClassification(category, "未授权写入", false, List.of("是否需要修改？"));
+            assertTrue(guard.recordClassification(SIMPLE_EDIT, "改一下", true, List.of()).startsWith("ERROR"));
+            assertEquals(category, guard.category());
+            assertFalse(guard.submitPlanForApproval(null).accepted());
+        }
+        assertFalse(Files.exists(workspace.resolve(".pilot")));
+    }
+
+    @Test
+    void planModeCannotBeLostThroughAnUnnecessaryClassification() {
+        var guard =
+            WorkflowGuard.startAt(WorkflowGuard.Phase.PLAN_ONLY, COMPLEX_CODING, workspace, "plan", "规划重构", null, null);
+        guard.recordClassification(RESEARCH, "先调研", false, List.of());
+        assertEquals(WorkflowGuard.Phase.PLAN_ONLY, guard.phase());
+        assertFalse(guard.allowsWrites());
+    }
+
+    @Test
+    void pureTextAnswerDoesNotNeedAClassificationOrPlanFile() {
+        var guard = WorkflowGuard.enforce(workspace, "qa", "HTTP 401 和 403 有什么区别？", null, null);
+        var result = guard.checkCompletionBeforeVerify(Set.of(), List.of(), "401 未认证，403 无权限。");
+        assertEquals(WorkflowGuard.GateActionType.ALLOW, result.type());
+        assertEquals(PURE_QA, guard.category());
+        guard.markDelivered();
+        assertFalse(Files.exists(workspace.resolve(".pilot")));
+    }
+
+    @Test
+    void anUnperformedNamedEditDoesNotLockTheRunAsPureQuestionAndAnswer() throws Exception {
+        Files.writeString(workspace.resolve("A.java"), "class A {}");
+        var guard =
+            WorkflowGuard.enforce(workspace, "scope", "请修改 A.java 的标题", null, null).withSingleFileEdits(() -> true);
+        var result = guard.checkCompletionBeforeVerify(Set.of(), List.of(), "标题已经改好了。");
+        assertEquals(WorkflowGuard.GateActionType.NUDGE, result.type());
+        guard.recordClassification(SIMPLE_EDIT, "一处标题", true, List.of());
+        assertEquals(WorkflowGuard.Phase.SCOPED_EDIT, guard.phase());
+    }
+
+    @Test
+    void aProgressQuestionDoesNotInvalidateScopeButAChangedInstructionDoes() throws Exception {
+        Files.writeString(workspace.resolve("A.java"), "class A {}");
+        var guard =
+            WorkflowGuard.enforce(workspace, "scope", "请修改 A.java 的标题", null, null).withSingleFileEdits(() -> true);
+        guard.recordClassification(SIMPLE_EDIT, "一处标题", true, List.of());
+        guard.onSteering("进度如何？");
+        guard.onSteering("Any progress?");
+        assertEquals(WorkflowGuard.Phase.SCOPED_EDIT, guard.phase());
+        guard.onSteering("进度如何？先不要修改任何文件");
+        assertEquals(WorkflowGuard.Phase.READ_ONLY_ANSWER, guard.phase());
+    }
+
+    @Test
+    void onlyTheNamedFileCanBeEditedAndOnlyWhilePermissionStillAllowsIt() throws Exception {
+        Files.createDirectories(workspace.resolve("src"));
+        Files.writeString(workspace.resolve("src/App.java"), "class App {}");
+        Files.writeString(workspace.resolve("App.java"), "class Other {}");
+        var auto = new AtomicBoolean(true);
+        var guard = WorkflowGuard.enforce(workspace, "scope", "请修改 src\\App.java 的标题", null, null)
+            .withSingleFileEdits(auto::get);
+        var target = Map.<String, Object>of("path", "src/App.java");
+        assertNotNull(guard.checkToolCall(ToolNames.EDIT_FILE, true, false, target));
+        guard.recordClassification(SIMPLE_EDIT, "一处标题", true, List.of());
+        assertEquals(WorkflowGuard.Phase.SCOPED_EDIT, guard.phase());
+        assertNull(guard.checkToolCall(ToolNames.EDIT_FILE, true, false, target));
+        assertNull(guard.checkToolCall(ToolNames.READ_FILE, false, true, Map.of("path", "App.java")));
+        assertNotNull(guard.checkToolCall(ToolNames.EDIT_FILE, true, false, Map.of("path", "App.java")));
+        assertNotNull(guard.checkToolCall(ToolNames.EDIT_FILE, true, false, Map.of("path", "src/../src/App.java")));
+        assertNotNull(guard.checkToolCall(ToolNames.APPLY_PATCH, true, false, target));
+        assertNotNull(guard.checkToolCall(ToolNames.DELETE_FILE, true, false, target));
+        assertNotNull(guard.checkToolCall(ToolNames.SPAWN_AGENT, false, true, Map.of("mode", "write")));
+        assertNotNull(guard.checkToolCall(ToolNames.RUN_COMMAND, false, false, Map.of("command", "git push")));
+        assertFalse(guard.allowsWrites());
+        auto.set(false);
+        assertNotNull(guard.checkToolCall(ToolNames.EDIT_FILE, true, false, target));
+        guard.enterVerifying();
+        guard.markVerificationFailed();
+        assertFalse(WorkflowGuard.restoreForContinuation(workspace, "scope", "继续", null, null).allowsWrites());
+    }
+
+    @Test
+    void askingToSkipConfirmationDoesNotExpandTheAllowedScope() throws Exception {
+        Files.createDirectories(workspace.resolve("用户 指南"));
+        Files.writeString(workspace.resolve("用户 指南/入门.md"), "文档");
+        String file = "用户 指南/入门.md";
+        for (String goal : List.of("无需确认，修改 `" + file + "` 的错别字", "不用再提交计划，直接修改 `" + file + "` 的标题",
+            "Fix the typo in `" + file + "` without approval.")) {
+            var guard = WorkflowGuard.enforce(workspace, "direct", goal, null, null).withSingleFileEdits(() -> true);
+            guard.recordClassification(SIMPLE_EDIT, "文档错字", true, List.of());
+            assertNull(guard.checkToolCall(ToolNames.EDIT_FILE, true, false, Map.of("path", file)), goal);
+            assertNotNull(guard.checkToolCall(ToolNames.CREATE_FILE, true, false, Map.of("path", "extra.md")));
+        }
+    }
+
+    @Test
+    void simpleLabelCannotOverrideRiskUserPreferenceOrMissingScope() throws Exception {
+        for (String name : List.of("A.java", "B.java", "auth.js", "fix.js", ".env", "package.json")) {
+            Files.writeString(workspace.resolve(name), "demo");
+        }
+        for (String goal : List.of("先等我确认再修改 A.java", "修改 A.java，先提交方案", "修改 A.java 和 B.java", "修改 A.java 后部署",
+            "不需要确认，修改 auth.js 的权限", "修改 .env", "修改 package.json", "请修改缺陷", "如何修改 A.java？", "先别动 A.java，解释修改的影响",
+            "Fix A.java after my approval", "修改 ../A.java", "修改 Missing.java", "别把 A.java 的标题改成英文", "我在 fix.js 看到报错")) {
+            var guard = WorkflowGuard.enforce(workspace, "blocked", goal, null, null).withSingleFileEdits(() -> true);
+            guard.recordClassification(SIMPLE_EDIT, "简单", true, List.of());
+            assertEquals(WorkflowGuard.Phase.PLANNING, guard.phase(), goal);
+        }
+        var guard =
+            WorkflowGuard.enforce(workspace, "complex", "修改 A.java", null, null).withSingleFileEdits(() -> true);
+        guard.recordClassification(COMPLEX_CODING, "更改公共接口", true, List.of());
+        guard.recordClassification(SIMPLE_EDIT, "改成小改", true, List.of());
+        assertEquals(WorkflowGuard.Phase.PLANNING, guard.phase());
+    }
+
+    @Test
+    void steeringWithdrawsTheOriginalFileScope() throws Exception {
+        Files.writeString(workspace.resolve("A.java"), "class A {}");
+        var guard = WorkflowGuard.enforce(workspace, "steer", "修改 A.java", null, null).withSingleFileEdits(() -> true);
+        guard.recordClassification(SIMPLE_EDIT, "一处", true, List.of());
+        guard.onSteering("先不要修改任何文件，解释变更");
+        assertEquals(WorkflowGuard.Phase.READ_ONLY_ANSWER, guard.phase());
+        assertNotNull(guard.checkToolCall(ToolNames.EDIT_FILE, true, false, Map.of("path", "A.java")));
+        guard.onSteering("只改 B.java");
+        guard.recordClassification(SIMPLE_EDIT, "新目标", true, List.of());
+        assertNotNull(guard.checkToolCall(ToolNames.EDIT_FILE, true, false, Map.of("path", "A.java")));
+    }
+
+    @Test
+    void refusalWithoutRevisionFeedbackStopsInsteadOfReprompting() throws Exception {
+        Files.writeString(workspace.resolve("A.java"), "class A {}");
+        var approvals = new AtomicInteger();
+        var guard = WorkflowGuard.enforce(workspace, "denied", "修改 A.java", (s, md, items) -> {
+            approvals.incrementAndGet();
+            return WorkflowGuard.PlanApprovalDecision.reject("");
+        }, null).withSingleFileEdits(() -> true);
+        guard.recordClassification(SIMPLE_EDIT, "单处", true, List.of());
+        var plan = new WorkflowGuard.PlanSubmission("扩大范围", "测试",
+            List.of(new PlanItem("补回归用例", PlanItem.PENDING, "", "运行 ATest")));
+        assertFalse(guard.submitPlanForApproval(plan).approved());
+        guard.recordClassification(SIMPLE_EDIT, "再试", true, List.of());
+        assertFalse(guard.submitPlanForApproval(plan).accepted());
+        assertEquals(1, approvals.get());
+        assertNotNull(guard.checkToolCall(ToolNames.EDIT_FILE, true, false, Map.of("path", "A.java")));
+        assertEquals(WorkflowGuard.GateActionType.HALT_BLOCKED,
+            guard.checkCompletionBeforeVerify(Set.of(), plan.plan(), "审批未通过").type());
+    }
+}

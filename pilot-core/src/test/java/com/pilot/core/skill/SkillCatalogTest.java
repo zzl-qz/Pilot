@@ -20,6 +20,8 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import com.pilot.core.message.ToolNames;
+
 class SkillCatalogTest {
     @TempDir
     Path dir;
@@ -266,7 +268,7 @@ class SkillCatalogTest {
             "stop_command", "command_tasks", "prepare_runtime", "web_search", "web_fetch", "browser", "browser_agent",
             "office", "publish_artifact", "update_plan", "ask_user", "use_skill", "enable_tools", "remember",
             "read_memory", "propose_skill", "install_skill", "spawn_agent", "send_agent_message", "wait_agents",
-            "close_agent", "merge_agent_worktree", "coordinate_session", "swarm_board");
+            "close_agent", "merge_agent_worktree", "coordinate_session", "swarm_board", ToolNames.RECORD_HYPOTHESIS);
         Set<String> expandedSkills = Set.of("architect-mentor", "plan-interview", "deep-boost", "parallel-teamwork",
             "lesson-learn", "git-workflow", "api-design", "perf-profile", "a11y-polish", "release-readiness");
 
@@ -318,6 +320,8 @@ class SkillCatalogTest {
         assertEquals("/grill-me", builtins.find("plan-interview").orElseThrow().manifest().command());
         assertTrue(builtins.find("plan-interview").orElseThrow().body().contains("ask_user"));
         assertEquals("/boost", builtins.find("deep-boost").orElseThrow().manifest().command());
+        assertTrue(
+            builtins.find("deep-boost").orElseThrow().manifest().allowedTools().contains(ToolNames.RECORD_HYPOTHESIS));
         assertTrue(builtins.find("deep-boost").orElseThrow().body().contains("对抗"));
         assertEquals("/teamwork", builtins.find("parallel-teamwork").orElseThrow().manifest().command());
         assertTrue(builtins.find("parallel-teamwork").orElseThrow().body().contains("merge_agent_worktree"));

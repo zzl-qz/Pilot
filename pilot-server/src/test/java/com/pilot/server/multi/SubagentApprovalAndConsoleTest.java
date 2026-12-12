@@ -3,6 +3,7 @@ package com.pilot.server.multi;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -19,13 +20,16 @@ import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.Mockito;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -36,6 +40,7 @@ import com.pilot.core.event.ApprovalDecision;
 import com.pilot.core.event.ApprovalRequired;
 import com.pilot.core.event.ApprovalResolved;
 import com.pilot.core.event.SessionEvent;
+import com.pilot.core.event.SubagentFinished;
 import com.pilot.core.loop.AgentLoop;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
@@ -73,6 +78,170 @@ class SubagentApprovalAndConsoleTest {
         WorkspaceToolFactory factory = new WorkspaceToolFactory(agentProps, new WebSearchProperties(false, "", "", ""),
             SnapshotSink.none(), mapper);
         return new SubagentService(sessions, conversations, store, factory, (GitWorktrees)null);
+    }
+
+    @Test
+    void parentCancellationDuringWorktreeFinalizationDiscardsLateSuccess() throws Exception {
+        var fixture = mergeFixture();
+        var service =
+            newSubagentService(fixture.base(), fixture.sessions(), new InMemoryConversationRepository(), "late.db");
+        service.setWorktrees(fixture.worktrees());
+        Mockito.when(fixture.worktrees().isGitRepository(fixture.base())).thenReturn(true);
+        Mockito.when(fixture.worktrees().create(fixture.base(), "", GitWorktrees.CreateOptions.WITH_UNCOMMITTED))
+            .thenReturn(new GitWorktrees.Created("wt", fixture.copy().toString(), fixture.base().toString(), "main",
+                "base", "pilot/wt", false));
+        AtomicBoolean cancelled = new AtomicBoolean();
+        List<SessionEvent> events = new ArrayList<>();
+        Mockito.when(fixture.worktrees().preview(fixture.copy())).thenAnswer(invocation -> {
+            cancelled.set(true);
+            return fixture.preview("late", "src/App.java");
+        });
+        var ctx = new SubagentService.RunContext(fixture.parentId(), "run", fixture.base().toString(), List.of(), false,
+            (messages, tools) -> new ModelResponse("全部完成", List.of()), null, null, null, new ToolRegistry(),
+            new PolicyPermissionGate(PermissionMode.AUTO), ApprovalBroker.denyAll(),
+            new AgentLoop.Config(6, 0, 3, "sys"), List::of, events::add, cancelled::get, null, null, null);
+        var result = service.spawn(ctx,
+            new SubagentService.SpawnRequest("编辑文件", "", "late", "write", "worktree", false, "none", "", ""));
+        assertTrue(cancelled.get(), result.text());
+        var finished = events.stream().filter(SubagentFinished.class::isInstance).map(SubagentFinished.class::cast)
+            .findFirst().orElseThrow();
+        assertFalse(finished.ok(), result.text());
+        assertEquals("stopped", service.list(fixture.parentId()).getFirst().status());
+        assertTrue(result.checks().isEmpty());
+        fixture.verifyNoHandoff();
+    }
+
+    @Test
+    void repeatedWaitKeepsHistoryButOnlyForwardsChecksFromSuccessfulChildrenOfThisRun() {
+        var store = new JdbcSubagentStore((SqliteStore)null, mapper);
+        var service =
+            new SubagentService(null, null, store, Mockito.mock(WorkspaceToolFactory.class), (GitWorktrees)null);
+        var ctx = new SubagentService.RunContext("parent", "current", tempDir.toString(), List.of(), false, null, null,
+            null, null, null, null, null, null, null, null, null, null, null, null);
+        var ids = List.of("stopped", "partial", "failed", "running", "old", "done");
+        for (String id : ids) {
+            String run = "old".equals(id) ? "previous" : "current";
+            String status = "old".equals(id) ? "done" : id;
+            store.save(new JdbcSubagentStore.SubagentRecord(id, "parent", "", run, "", "verifier", "read", "none",
+                tempDir.toString(), "", "", "复测", status, "done".equals(status) ? "COMPLETED" : "CANCELLED",
+                "已有记录 " + id, "stopped".equals(id) ? List.of("App.java") : List.of(),
+                List.of("mvn test -Dtest=" + id + " → exit 0"), true, "", "", ""));
+        }
+        for (int read = 0; read < 2; read++) {
+            var result = service.waitAgents(ctx, ids, 1, false);
+            assertEquals(List.of("mvn test -Dtest=done → exit 0"), result.checks());
+            assertEquals(List.of("App.java"), result.changedPaths());
+            for (String id : ids) {
+                assertTrue(result.text().contains("已有记录 " + id));
+                assertEquals(1, store.find(id).orElseThrow().checks().size());
+            }
+        }
+    }
+
+    @Test
+    void mergeUsesReviewedRevisionAndNeverForwardsWorktreeChecks() throws Exception {
+        var fixture = mergeFixture();
+        var ctx = fixture.context(() -> false);
+        var tool = new MergeAgentWorktreeTool(fixture.service(), ctx);
+        var waited = fixture.service().waitAgents(ctx, List.of("agent"), 1, false);
+        assertTrue(waited.text().contains("preview_revision: candidate"), waited.text());
+        assertTrue(waited.text().contains("base_commit: base"), waited.text());
+        assertTrue(waited.checks().isEmpty());
+        var result = tool.executeResult(Map.of("agent_id", "agent"));
+        assertEquals(List.of("src/App.java"), result.changedPaths(), result.text());
+        assertTrue(result.checks().isEmpty());
+        Mockito.verify(fixture.worktrees()).handoff(fixture.copy(),
+            new GitWorktrees.HandoffOptions("candidate", "run", true, false, true, true));
+    }
+
+    @Test
+    void changedPreviewCannotBeForcedFromToolOrConsole() throws Exception {
+        var fixture = mergeFixture();
+        var ctx = fixture.context(() -> false);
+        fixture.service().waitAgents(ctx, List.of("agent"), 1, false);
+        Mockito.when(fixture.worktrees().preview(fixture.copy())).thenReturn(fixture.preview("later", "src/App.java"));
+        var tool = new MergeAgentWorktreeTool(fixture.service(), ctx);
+        var result = tool.executeResult(Map.of("agent_id", "agent", "allow_conflicts", true));
+        assertTrue(result.text().startsWith("ERROR:") && result.text().contains("重新预览"), result.text());
+        assertTrue(result.changedPaths().isEmpty());
+        MockMvc mvc =
+            MockMvcBuilders.standaloneSetup(new SubagentController(fixture.sessions(), fixture.service())).build();
+        mvc.perform(
+            post("/api/sessions/{id}/subagents/agent/merge", fixture.parentId()).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"allowConflicts\":true,\"expectedRevision\":\"candidate\"}"))
+            .andExpect(status().isConflict());
+        fixture.verifyNoHandoff();
+
+        var refreshed = fixture.service().waitAgents(ctx, List.of("agent"), 1, false);
+        assertTrue(refreshed.text().contains("preview_revision: later"), refreshed.text());
+        var oldReview = tool.executeResult(Map.of("agent_id", "agent", "expected_revision", "candidate"));
+        assertTrue(oldReview.text().contains("重新预览"), oldReview.text());
+        fixture.verifyNoHandoff();
+        var retried = tool.executeResult(Map.of("agent_id", "agent", "expected_revision", "later"));
+        assertEquals(List.of("src/App.java"), retried.changedPaths());
+    }
+
+    @Test
+    void mergeRejectsUnexpectedPathsAndNeverFallsBackToRecordedFiles() throws Exception {
+        var fixture = mergeFixture();
+        Mockito.when(fixture.worktrees().preview(fixture.copy()))
+            .thenReturn(fixture.preview("changed", "src/App.java", "outside.txt"))
+            .thenThrow(new IllegalStateException("无法生成预览"));
+        var outside = assertThrows(IllegalStateException.class,
+            () -> fixture.service().mergeWorktree(fixture.parentId(), "agent", true, true));
+        assertTrue(outside.getMessage().contains("outside.txt"), outside.getMessage());
+        assertThrows(IllegalStateException.class,
+            () -> fixture.service().mergeWorktree(fixture.parentId(), "agent", true, true));
+        fixture.verifyNoHandoff();
+    }
+
+    @Test
+    void mergeRefusesCancelledParentOrMovedWorkspace() throws Exception {
+        var fixture = mergeFixture();
+        var tool = new MergeAgentWorktreeTool(fixture.service(), fixture.context(() -> true));
+        var cancelled = tool.executeResult(Map.of("agent_id", "agent"));
+        assertTrue(cancelled.text().startsWith("ERROR:") && cancelled.text().contains("取消"), cancelled.text());
+        fixture.sessions().moveToWorkspace(fixture.parentId(),
+            Files.createDirectory(tempDir.resolve("other")).toString());
+        assertThrows(IllegalStateException.class,
+            () -> fixture.service().mergeWorktree(fixture.parentId(), "agent", false, true));
+        fixture.verifyNoHandoff();
+    }
+
+    private MergeFixture mergeFixture() throws Exception {
+        Path base = Files.createDirectory(tempDir.resolve("base"));
+        Path copy = Files.createDirectory(tempDir.resolve("copy"));
+        SessionService sessions = new SessionService(Clock.systemUTC());
+        String id = sessions.createSession("合入测试", base.toString()).id();
+        var store = new JdbcSubagentStore((SqliteStore)null, mapper);
+        store.save(new JdbcSubagentStore.SubagentRecord("agent", id, "", "run", "", "", "write", "worktree",
+            copy.toString(), copy.toString(), "pilot/wt_test", "编辑文件", "done", "COMPLETED", "完成", List.of("stale.txt"),
+            List.of("worktree test passed"), false, "", "", "", List.of("src/**")));
+        GitWorktrees worktrees = Mockito.mock(GitWorktrees.class);
+        var service = new SubagentService(sessions, null, store, Mockito.mock(WorkspaceToolFactory.class), worktrees);
+        var fixture = new MergeFixture(base, copy, sessions, id, worktrees, service);
+        Mockito.when(worktrees.preview(copy)).thenReturn(fixture.preview("candidate", "src/App.java"));
+        Mockito.when(worktrees.handoff(Mockito.eq(copy), Mockito.any(GitWorktrees.HandoffOptions.class)))
+            .thenReturn(new GitWorktrees.Handoff(base.toString(), 1, "合入成功", true, List.of(), "pilot/wt_test", true));
+        return fixture;
+    }
+
+    private record MergeFixture(Path base, Path copy, SessionService sessions, String parentId, GitWorktrees worktrees,
+        SubagentService service) {
+        private GitWorktrees.Preview preview(String revision, String... names) {
+            return new GitWorktrees.Preview(base.toString(), copy.toString(), "base", List.of(names), "diff", false,
+                revision, "");
+        }
+
+        private SubagentService.RunContext context(BooleanSupplier cancelled) {
+            return new SubagentService.RunContext(parentId, "run", base.toString(), List.of(), false, null, null, null,
+                null, null, null, null, null, null, null, cancelled, null, null, null);
+        }
+
+        private void verifyNoHandoff() {
+            Mockito.verify(worktrees, Mockito.never()).handoff(Mockito.any(),
+                Mockito.any(GitWorktrees.HandoffOptions.class));
+        }
     }
 
     @Test

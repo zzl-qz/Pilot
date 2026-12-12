@@ -4,7 +4,7 @@ import { movePointerSmoothly } from './input-clipboard.mjs';
 import { executePageFetch, runSandboxedBrowserScript } from './script-runner.mjs';
 import { resilientEvaluate } from './settle-engine.mjs';
 import { sanitizeDiagnosticText, sanitizeDiagnosticUrl } from './browser-policy.mjs';
-import { ACTION_TIMEOUT_MS, controlStatusLabel, sensitiveMessage } from './sidecar-helpers.mjs';
+import { ACTION_TIMEOUT_MS, controlStatusLabel, describeRequest, scopedDiagnosticEntries, sensitiveMessage } from './sidecar-helpers.mjs';
 
 export function createAdvancedHandlers(ctx) {
   const handlers = new Proxy({}, { get: (_t, prop) => ctx.handlers[prop] });
@@ -31,6 +31,16 @@ export function createAdvancedHandlers(ctx) {
   async wait(args, current) {
     const page = pageOf(current);
     const timeout = Math.min(Math.max(Number(args.ms) || 0, 0), 15000);
+    const waitFailure = (error, message) => {
+      if (current.controlAborted || page.isClosed() || page !== current.page) return error;
+      const blocked = sensitiveMessage(page, '已隐藏等待详情');
+      if (blocked) return new Error(blocked);
+      const pending = scopedDiagnosticEntries(current, current.network)
+        .filter(e => e.status == null && !e.failure && ['fetch', 'xhr', 'document'].includes(e.type));
+      const details = pending.slice(0, 3).map(describeRequest).join('、');
+      const url = sanitizeDiagnosticUrl(page.url()).split(/[?#]/, 1)[0];
+      return new Error(`${message} 当前页 ${url}，待响应 ${pending.length} 条${details ? '（' + details + '）' : ''}。可用 network 查询已返回的响应。`);
+    };
     if (args.loadState) {
       const state = String(args.loadState).trim().toLowerCase();
       if (!['domcontentloaded', 'load', 'networkidle'].includes(state)) {
@@ -39,22 +49,22 @@ export function createAdvancedHandlers(ctx) {
       try {
         await stopIfPageGone(page, () => page.waitForLoadState(state, { timeout: timeout || 8000 }), current);
       } catch (error) {
-        if (current?.controlAborted) throw error;
-        throw new Error(`等待页面加载状态 ${state} 超时。`);
+        throw waitFailure(error, `等待页面加载状态 ${state} 超时。`);
       }
       return { text: `页面加载状态已达成：${state}` };
     }
     if (args.responseUrl) {
       const needle = String(args.responseUrl);
+      const method = String(args.method || '').trim().toUpperCase();
       let resp;
       try {
         resp = await stopIfPageGone(page, () => page.waitForResponse(
-          (r) => String(r.url() || '').includes(needle),
+          (r) => String(r.url() || '').includes(needle)
+            && (!method || method === '*' || r.request().method() === method),
           { timeout: timeout || 8000 }
         ), current);
       } catch (error) {
-        if (current?.controlAborted) throw error;
-        throw new Error(`等待匹配 ${JSON.stringify(needle)} 的响应超时。`);
+        throw waitFailure(error, `等待匹配 ${JSON.stringify(needle.split(/[?#]/, 1)[0])} 的响应超时。`);
       }
       const status = typeof resp?.status === 'function' ? resp.status() : '';
       const respUrl = typeof resp?.url === 'function' ? sanitizeDiagnosticUrl(resp.url()) : needle;
@@ -68,8 +78,7 @@ export function createAdvancedHandlers(ctx) {
           return href === target || href.includes(target);
         }, { timeout: timeout || 8000 }), current);
       } catch (error) {
-        if (current?.controlAborted) throw error;
-        throw new Error(`等待 URL 包含 ${JSON.stringify(target)} 超时（当前：${sanitizeDiagnosticUrl(page.url())}）。`);
+        throw waitFailure(error, `等待 URL 包含 ${JSON.stringify(target.split(/[?#]/, 1)[0])} 超时。`);
       }
       return { text: `URL 已匹配：${sanitizeDiagnosticUrl(page.url())}` };
     }
@@ -78,8 +87,7 @@ export function createAdvancedHandlers(ctx) {
       try {
         await stopIfPageGone(page, () => page.getByText(String(args.text)).first().waitFor({ state, timeout: timeout || 8000 }), current);
       } catch (error) {
-        if (current?.controlAborted) throw error;
-        throw new Error(`等待文本 ${JSON.stringify(args.text)}（${state}）超时。`);
+        throw waitFailure(error, `等待文本 ${JSON.stringify(args.text)}（${state}）超时。`);
       }
       return { text: `文本状态已达成（${state}）：${args.text}` };
     }
@@ -88,8 +96,7 @@ export function createAdvancedHandlers(ctx) {
       try {
         await stopIfPageGone(page, () => page.locator(String(args.selector)).first().waitFor({ state, timeout: timeout || 8000 }), current);
       } catch (error) {
-        if (current?.controlAborted) throw error;
-        throw new Error(`等待元素 ${args.selector}（${state}）超时。`);
+        throw waitFailure(error, `等待元素 ${args.selector}（${state}）超时。`);
       }
       return { text: `元素状态已达成（${state}）：${args.selector}` };
     }

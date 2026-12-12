@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicReference;
@@ -14,6 +15,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 import com.pilot.core.message.Message;
+import com.pilot.core.message.ToolCall;
+import com.pilot.core.message.ToolNames;
 import com.pilot.core.model.ModelClient;
 import com.pilot.core.model.ModelPricing;
 import com.pilot.core.model.ModelProfile;
@@ -60,11 +63,16 @@ class Wave1AgentLoopUpgradeTest {
         String rejected = tool.execute(new RecordHypothesisTool.Args("H1", "线程池饥饿导致超时", "CONFIRMED", "", "", 1));
         assertTrue(rejected.startsWith("ERROR:"));
 
-        String confirmed = tool.execute(new RecordHypothesisTool.Args("H1", "线程池饥饿导致超时", "CONFIRMED", "压测无排队",
-            "AgentRunService.java:255 固定线程池队列积压", 2));
+        tool.observe(new ToolCall("read-log", ToolNames.READ_FILE, Map.of("path", "pool.log")),
+            "255 | active=100 queued=25 timeouts=5", false);
+        String confirmed =
+            tool.execute(new RecordHypothesisTool.Args("H1", null, "CONFIRMED", null, "pool.log:255", 2));
         assertTrue(confirmed.contains("CONFIRMED"));
         assertEquals(2, emitted.size());
         assertEquals("CONFIRMED", emitted.get(1).status());
+        assertEquals("read-log", emitted.get(1).evidenceCallId());
+        assertEquals(1, emitted.get(1).evidenceVersion());
+        assertTrue(emitted.get(1).evidence().contains("active=100 queued=25 timeouts=5"));
         assertEquals(2, emitted.get(1).round());
     }
 

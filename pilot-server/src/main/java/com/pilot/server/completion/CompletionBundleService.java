@@ -26,7 +26,6 @@ import com.pilot.server.validation.ValidationReason;
 import com.pilot.server.validation.ValidationSnapshot;
 import com.pilot.server.validation.ValidationStatusService;
 import com.pilot.server.validation.VerificationPolicyService;
-import com.pilot.server.validation.WorkspaceFingerprint;
 import com.pilot.server.workspace.ChangeService;
 import com.pilot.server.workspace.RunSnapshotService;
 
@@ -116,8 +115,8 @@ public class CompletionBundleService {
         ValidationEvidence latest = evidence.isEmpty() ? null : evidence.getLast();
         List<String> files = latest == null ? fallbackFiles(task) : latest.files();
         List<String> checks = latest == null ? List.of() : latest.checks();
-        ValidationSnapshot verification = validationStatus.snapshot(sessionId, workspace, null);
-        VerificationPolicyService.PolicyReport policy = policies.evaluate(workspace, files, checks);
+        var policy = currentPolicy(workspace, files, checks);
+        ValidationSnapshot verification = currentVerification(sessionId, workspace, task, policy);
         ChangeService.RunChangeReport report = latest == null ? null : changes(latest.runId());
         List<ChangeService.RunFileChange> changes = report == null ? List.of() : report.files();
         List<String> nextSteps = nextSteps(task, verification, policy);
@@ -139,16 +138,37 @@ public class CompletionBundleService {
         Path workspace = SessionLookup.workspaceOf(session);
         List<ValidationEvidence> evidence = validations.recent(sessionId);
         ValidationEvidence latest = evidence.isEmpty() ? null : evidence.getLast();
-        String current = latest == null ? "" : WorkspaceFingerprint.of(workspace, latest.files());
-        ValidationLedger.Report report = validations.report(sessionId, current);
-        VerificationPolicyService.PolicyReport policy = policies.evaluate(workspace,
-            latest == null ? List.of() : latest.files(), latest == null ? List.of() : latest.checks());
-        return new VerifyReport(
-            report.current() ? ValidationSnapshot.VERIFIED
-                : report.code().equals(ValidationReason.STALE_CANDIDATE) ? ValidationSnapshot.STALE
-                    : ValidationSnapshot.UNVERIFIED,
-            report.code(), report.reason(), current, latest == null ? "" : latest.candidateHash(),
-            latest == null ? "" : latest.runId(), policy, "仅核对现有证据与当前产物的指纹；要重新验证请让 Agent 重新执行策略里的命令。");
+        TaskControlService.TaskContract task = tasks.load(sessionId);
+        var policy = currentPolicy(workspace, latest == null ? fallbackFiles(task) : latest.files(),
+            latest == null ? List.of() : latest.checks());
+        var verification = currentVerification(sessionId, workspace, task, policy);
+        return new VerifyReport(verification.status(), verification.code(), verification.reason(),
+            verification.candidateHash(), latest == null ? "" : latest.candidateHash(),
+            latest == null ? "" : latest.runId(), policy, "仅核对现有证据与当前策略及产物指纹。重新验证需执行策略里的命令。");
+    }
+
+    private VerificationPolicyService.PolicyReport currentPolicy(Path workspace, List<String> files,
+        List<String> checks) {
+        var report = policies == null ? null : policies.evaluate(workspace, files, checks);
+        return report == null ? VerificationPolicyService.PolicyReport.notConfigured() : report;
+    }
+
+    /** 旧账本记录原样保留。文件未变时，仍需核对任务终态及新增的项目策略。 */
+    private ValidationSnapshot currentVerification(String sessionId, Path workspace,
+        TaskControlService.TaskContract task, VerificationPolicyService.PolicyReport policy) {
+        ValidationSnapshot snapshot = validationStatus.snapshot(sessionId, workspace, null);
+        if (!snapshot.verified()) {
+            return snapshot;
+        }
+        if (!policy.passed()) {
+            String reason = policy.error().isBlank() ? "缺少策略要求的检查：" + String.join("、", policy.missing())
+                : "验证策略错误：" + policy.error();
+            return ValidationSnapshot.unverified(reason, ValidationReason.FAILED, snapshot.candidateHash());
+        }
+        if (task != null && TaskControlStatus.VERIFICATION_FAILED.is(task.status())) {
+            return ValidationSnapshot.unverified("任务验证未通过", ValidationReason.FAILED, snapshot.candidateHash());
+        }
+        return snapshot;
     }
 
     /** 面向人阅读的交付凭证；内容与 JSON 同源。 */

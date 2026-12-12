@@ -19,9 +19,10 @@ import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.pilot.core.browser.BrowserEvidenceRecord;
 import com.pilot.core.event.RunFailureCode;
+import com.pilot.core.flow.GoalIntent;
 import com.pilot.core.loop.ExecutionPolicy;
-import com.pilot.core.loop.GoalIntent;
 import com.pilot.core.loop.ModelRetryPolicy;
 import com.pilot.core.loop.ToolExecutor;
 import com.pilot.core.message.Attachment;
@@ -103,6 +104,7 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
     private final Set<String> inheritedChangedPaths;
     /** Null in isolated policy tests; production supplies the actual per-run registry. */
     private Set<String> availableTools;
+    private final Map<String, List<BrowserEvidenceRecord>> browserEvidence = new LinkedHashMap<>();
     private final Map<String, String> toolStartVersions = new LinkedHashMap<>();
     private final Map<String, TaskControlService.TaskContract> toolStartRequirements = new LinkedHashMap<>();
     private java.util.function.Function<String, com.pilot.core.tool.command.CommandTaskManager.Task> commandLookup =
@@ -231,11 +233,26 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
         String target = !explicitGoalText.isBlank() ? explicitGoalText
             : current != null && !current.originalGoal().isBlank() ? current.originalGoal().strip() : "完成本轮显式目标";
         List<TaskControlService.Criterion> result = new ArrayList<>();
-        result.add(new TaskControlService.Criterion(target, "用与该目标直接相关的工具输出、当前版本验证或实查证据核验", true));
+        // 只拆用户自己列出的清单。代码块、普通段落与句内并列项保持原样。
+        String[] items = target.contains("```") ? new String[] {target}
+            : target.split("(?m)^\\h*(?:[-*•]|\\d{1,3}[.、)])\\h+(?:\\[[ xX]]\\h*)?");
+        for (String item : items) {
+            String outcome = item.strip();
+            if (outcome.isEmpty() || outcome.matches("^(?:要求|验收条件|任务清单)[：:]?$")) {
+                continue;
+            }
+            boolean optional =
+                items.length > 1 && outcome.matches("(?is)^(?:最好|如果方便|可选|加分项|optional\\b|nice to have\\b).*");
+            result.add(new TaskControlService.Criterion(outcome, "用与该目标直接相关的工具输出、当前版本验证或实查证据核验", !optional));
+        }
+        if (result.isEmpty() || result.stream().noneMatch(TaskControlService.Criterion::requiredValue)) {
+            result = new ArrayList<>(List.of(new TaskControlService.Criterion(target, "核对项目实际状态", true)));
+        }
         if (current != null) {
             for (TaskControlService.Acceptance item : current.acceptance()) {
                 String text = item.text().strip();
-                if (!text.isBlank() && !text.equals(target)) {
+                if (!text.isBlank() && !text.equals(target)
+                    && result.stream().noneMatch(c -> c.outcome().equals(text))) {
                     result.add(new TaskControlService.Criterion(text, "用用户验收条件要求的实际结果核验", true));
                 }
             }
@@ -383,20 +400,19 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
         return new Stop(RunFailureCode.BUDGET_LIMITED, reason + "\n\n" + budgetWindDown(state(), reason));
     }
 
-    private synchronized void chargeRequest() {
-        if (!finalizing && !reviewing) {
-            checkBudget();
-        }
-        if (reviewing) {
+    private synchronized void chargeRequest(boolean child) {
+        if (finalizing) {
+            Checks.isTrue(!child, () -> new Stop(RunFailureCode.BUDGET_LIMITED, "主任务已进入收尾，停止派生请求"));
+            Checks.isTrue(!finalizationUsed, () -> new Stop(RunFailureCode.BUDGET_LIMITED, "收尾请求已使用"));
+            finalizationUsed = true;
+        } else if (reviewing && !child) {
             TaskControlService.Execution state = state();
             long used = state.requests() - state.requestAllowance();
             long normalLimit = ExecutionMode.GOAL.is(state.mode()) ? requestBudget : directMaxRequests;
             Checks.isTrue(used < normalLimit + REVIEWER_RESERVED_REQUESTS,
                 () -> budgetStop("Goal 核验", "模型请求", used, normalLimit + REVIEWER_RESERVED_REQUESTS));
-        }
-        Checks.isTrue(!(finalizing && finalizationUsed), () -> new Stop(RunFailureCode.BUDGET_LIMITED, "收尾请求已使用"));
-        if (finalizing) {
-            finalizationUsed = true;
+        } else {
+            checkBudget();
         }
         commitExecution(current -> stamp(current.withRequests(current.requests() + 1)));
     }
@@ -418,7 +434,7 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
             @Override
             public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools,
                 java.util.function.Consumer<String> delta, java.util.function.Consumer<String> reasoning) {
-                chargeRequest();
+                chargeRequest(false);
                 updates.accept(state());
                 long started = System.nanoTime();
                 ModelResponse response = null;
@@ -445,7 +461,7 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
         return new SpawnAgentTool.UsageSink() {
             @Override
             public void beforeRequest() {
-                chargeRequest();
+                chargeRequest(true);
                 updates.accept(state());
             }
 
@@ -484,7 +500,7 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
     }
 
     @Override
-    public void beginFinalization() {
+    public synchronized void beginFinalization() {
         finalizing = true;
     }
 
@@ -659,9 +675,17 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
     }
 
     @Override
-    public void beforeTool(ToolCall call) {
+    public synchronized void beforeTool(ToolCall call) {
+        if (ToolNames.BROWSER_AGENT.equals(call.name())) {
+            browserEvidence.put(call.callId(), List.of());
+        }
         toolStartVersions.put(call.callId(), sourceVersion());
         toolStartRequirements.put(call.callId(), task());
+    }
+
+    /** 只接收本轮已登记且尚未结算的浏览器调用。子代理的文字报告不能提供动作证据。 */
+    synchronized void captureBrowserEvidence(String callId, List<BrowserEvidenceRecord> records) {
+        browserEvidence.replace(callId, records);
     }
 
     @Override
@@ -700,6 +724,7 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
 
     @Override
     public synchronized void observed(ToolCall call, ToolExecutor.Outcome outcome) {
+        List<BrowserEvidenceRecord> captured = browserEvidence.remove(call.callId());
         if (outcome == null) {
             return;
         }
@@ -716,6 +741,9 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
         String path = Objects.toString(
             call.args() == null ? null : call.args().get(ToolNames.WEB_FETCH.equals(call.name()) ? "url" : "path"), "")
             .strip();
+        if (ToolNames.BROWSER.equals(call.name()) && call.args() != null) {
+            path = Objects.toString(call.args().get("action"), "").strip();
+        }
         var command = commandMetadata(call, outcome.result());
         if (ToolNames.RUN_COMMAND.equals(call.name())) {
             path = commandWorkdir(command == null
@@ -775,6 +803,10 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
                 : clip(outcome.result() == null ? "" : outcome.result(), 3_000)),
             endVersion, null, currentRequirements ? outcome.status().name() : EvidenceStatus.STALE.name(), startVersion,
             endVersion, System.currentTimeMillis(), operation));
+        if (captured != null && ToolNames.BROWSER_AGENT.equals(call.name()) && currentRequirements
+            && outcome.status() == ToolExecutor.OutcomeStatus.SUCCESS && startVersion.equals(endVersion)) {
+            appendedEvidence.addAll(GoalEvidence.browserObservations(session, appendedEvidence.getFirst(), captured));
+        }
         // 结构化工具（例如 spawn_agent）可能汇总多次真实检查；从第 0 条起逐条入账。
         boolean nestedSandboxBlocked = ToolResults.isNestedSandboxFailure(outcome.result());
         for (int index = 0; index < outcome.checks().size(); index++) {
@@ -868,11 +900,14 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
     private boolean finishDirect(TaskControlService.Execution state, TaskControlService.TaskContract requirements) {
         Map<String, TaskControlService.Evidence> checks = GoalEvidence.latestChecks(state.evidence());
         String version = sourceVersion();
-        List<TaskControlService.Evidence> failedChecks = checks.values().stream()
-            .filter(e -> version.equals(e.endVersion())
-                && !WireEnum.in(e.status(), EvidenceStatus.STALE, EvidenceStatus.RUNNING)
-                && !GoalEvidence.isQualifyingVerification(e))
-            .toList();
+        boolean emptyRun =
+            checks.values().stream().anyMatch(e -> version.equals(e.endVersion()) && GoalEvidence.emptyTestRun(e));
+        List<TaskControlService.Evidence> failedChecks =
+            checks.values().stream().filter(e -> !GoalEvidence.emptyTestRun(e))
+                .filter(e -> version.equals(e.endVersion())
+                    && !WireEnum.in(e.status(), EvidenceStatus.STALE, EvidenceStatus.RUNNING)
+                    && !GoalEvidence.isQualifyingVerification(e))
+                .toList();
         // 同一批用例换开关重跑已通过时，先前那次失败不再代表当前结论；换测试子集的失败仍然算数。
         List<TaskControlService.Evidence> recoveredFailures =
             failedChecks.stream().filter(e -> GoalEvidence.recovered(e, checks.values())).toList();
@@ -890,10 +925,12 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
             checks.values().stream().filter(e -> EvidenceStatus.STALE.is(e.status()) || !version.equals(e.endVersion()))
                 .anyMatch(e -> !passedCurrentScopes.contains(GoalEvidence.verificationScope(e)));
         boolean verifiableCodeChanged = hasVerifiableCodeChanges(state);
-        ExecutionPhase phase = failed ? ExecutionPhase.CHECKS_FAILED : running ? ExecutionPhase.UNVERIFIED : stale
-            ? ExecutionPhase.CHECKS_STALE : checks.isEmpty() ? ExecutionPhase.UNVERIFIED : ExecutionPhase.CHECKS_PASSED;
-        String detail = directVerificationDetail(phase, realFailed.isEmpty() ? sandboxBlocked : realFailed,
-            sandboxBlocked, running, checks.isEmpty(), verifiableCodeChanged, recoveredFailures);
+        ExecutionPhase phase = failed ? ExecutionPhase.CHECKS_FAILED
+            : running || emptyRun ? ExecutionPhase.UNVERIFIED : stale ? ExecutionPhase.CHECKS_STALE
+                : checks.isEmpty() ? ExecutionPhase.UNVERIFIED : ExecutionPhase.CHECKS_PASSED;
+        String detail = !failed && !running && emptyRun ? "尚未运行有效用例，请检查筛选条件、跳过参数和测试入口。"
+            : directVerificationDetail(phase, realFailed.isEmpty() ? sandboxBlocked : realFailed, sandboxBlocked,
+                running, checks.isEmpty(), verifiableCodeChanged, recoveredFailures);
         var finished = stamp(state.withPhase(phase.name(), detail));
         if (!tasks.executionForRequirements(session, requirements, finished)) {
             return false;
@@ -1151,6 +1188,7 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
             18);
         addRecent(selected, all.stream().filter(e -> GoalEvidence.successfulEvidence(e)
             && Set.of(ToolNames.WEB_FETCH, ToolNames.READ_FILE).contains(e.tool())).toList(), 12);
+        addRecent(selected, all.stream().filter(e -> ToolNames.BROWSER.equals(e.tool())).toList(), 12);
         addRecent(selected, GoalEvidence.recentHistoricalWaits(all), 4);
         String currentVersion = sourceVersion();
         List<Map<String, Object>> rows = selected.values().stream().map(e -> {
@@ -1209,6 +1247,13 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
                 String issue = evidenceIssue(evidenceById.get(ref), version);
                 if (issue != null) {
                     return "条件 " + index + " 的证据 " + Texts.oneLine(ref, 80) + " 不可引用：" + issue;
+                }
+            }
+            if (satisfied && state.criteria().get(index).requiredValue()) {
+                var observations = state.evidence().stream().filter(e -> refs.contains(e.id())).toList();
+                String gap = GoalEvidence.observationGap(state.criteria().get(index).outcome(), observations);
+                if (gap != null) {
+                    return "条件 " + index + " " + gap;
                 }
             }
         }
@@ -1276,7 +1321,8 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
         if (!GoalEvidence.successfulEvidence(evidence)) {
             return false;
         }
-        if (Set.of(ToolNames.PROMOTE_GOAL, ToolNames.UPDATE_PLAN).contains(evidence.tool())) {
+        if (Set.of(ToolNames.PROMOTE_GOAL, ToolNames.UPDATE_PLAN, ToolNames.CLASSIFY_REQUEST,
+            ToolNames.REQUEST_PLAN_APPROVAL, ToolNames.RECORD_HYPOTHESIS).contains(evidence.tool())) {
             return false;
         }
         // check 证据必须真的是测试/构建/静态检查，任意 exit 0 不能充当验收依据。

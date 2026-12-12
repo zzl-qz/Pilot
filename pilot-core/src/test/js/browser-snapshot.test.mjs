@@ -716,6 +716,101 @@ test('buildActionDelta 报告新开标签、页面告警/校验错误、展开�
   assert.match(delta, /滚动变化: y=0 → 360px/);
 });
 
+test('动作回执只列本次同标签写请求，区分响应与等待，不串用后台标签错误', async () => {
+  const page = { url: () => 'http://localhost:5173/app', isClosed: () => false, evaluate: async () => null };
+  const other = { ...page };
+  const session = createSessionState('s-action', null, page);
+  const write = { page, type: 'fetch', method: 'POST', url: 'http://localhost:5173/api/save?token=private', status: 200 };
+  session.network.push({ ...write, url: 'http://localhost:5173/api/old', status: 500 });
+  const baseline = await captureActionBaseline(session);
+  session.network.push({ ...write, method: 'OPTIONS' }, { ...write, method: 'GET' },
+    { ...write, status: 500 }, { ...write, status: null },
+    { ...write, page: other, url: 'http://localhost:5173/api/other', status: 403 });
+  session.console.push({ page, type: 'error', text: '保存失败' }, { page: other, type: 'error', text: '后台错误' });
+  const delta = await buildActionDelta(session, baseline);
+  assert.match(delta, /保存失败/);
+  assert.match(delta, /写请求 2 条/);
+  assert.match(delta, /POST .*api\/save.*→ 500/);
+  assert.match(delta, /等待响应/);
+  assert.doesNotMatch(delta, /private|other|后台错误|OPTIONS|GET|api\/old/);
+  const retry = await captureActionBaseline(session);
+  session.network.push(write);
+  assert.match(await buildActionDelta(session, retry), /写请求 1 条.*POST .*→ 200/);
+});
+
+test('敏感跳转后动作回执不读取页面告警、焦点或请求明细', async () => {
+  let url = 'http://localhost:5173/app';
+  const page = { url: () => url, isClosed: () => false, evaluate: async () => ({ alerts: ['private alert'] }) };
+  const session = createSessionState('s-secret', null, page);
+  const baseline = await captureActionBaseline(session);
+  url = 'https://example.com/login';
+  session.network.push({ page, type: 'fetch', method: 'POST', url: 'https://example.com/private', status: 403 });
+  const delta = await buildActionDelta(session, baseline);
+  assert.match(delta, /敏感/);
+  assert.doesNotMatch(delta, /private/);
+});
+
+test('清空当前标签诊断不删除其他标签记录，按方法过滤排除预检与后台读取', async () => {
+  const page = { url: () => 'http://localhost:5173/app', isClosed: () => false };
+  const other = { ...page };
+  const session = createSessionState('s-logs', null, page);
+  const request = { page, type: 'fetch', method: 'POST', url: 'http://localhost:5173/api/save', status: 500 };
+  session.network.push(request, { ...request, method: 'OPTIONS', status: 204 },
+    { ...request, method: 'GET', status: 200 }, { ...request, page: other });
+  session.console.push({ page, type: 'error', text: '保存失败' }, { page: other, type: 'error', text: '后台错误' });
+  const result = await handlers.network({ method: 'post', filter: '/api/save', clear: true }, session);
+  assert.match(result.text, /网络请求 1 条/);
+  assert.match(result.text, /POST .*→ 500/);
+  assert.equal(result.failedRequests, 1);
+  assert.equal((await handlers.console({ clear: true }, session)).consoleErrors, 1);
+  session.page = other;
+  assert.match((await handlers.console({}, session)).text, /后台错误/);
+  assert.match((await handlers.network({}, session)).text, /POST .*→ 500/);
+});
+
+test('归还控制后清除同页增量基线，页面脚本未清掉的旧 ref 也不可用', async () => {
+  const page = {
+    url: () => 'http://localhost:5173/app', isClosed: () => false,
+    evaluate: async () => { throw new Error('正在跳转'); },
+    locator: () => ({ first() { return this; }, count: async () => 1 })
+  };
+  const session = createSessionState('s-handoff', null, page);
+  session.lastSnapshotUrl = page.url();
+  session.lastSnapshotItems = new Map([['e1', '旧状态']]);
+  session.refFingerprints.e1 = { tag: 'button', label: '提交' };
+  await handlers['invalidate-refs']({}, session);
+  assert.equal(session.lastSnapshotUrl, null);
+  assert.equal(session.lastSnapshotItems, null);
+  await assert.rejects(() => resolveTargetLocator(session, { ref: 'e1' }), /重新.*snapshot/);
+});
+
+test('等待指定方法的响应排除预检，超时保留当前标签待响应状态，停止后不再观察', async () => {
+  const url = 'http://localhost:5173/api/save?token=private';
+  const session = createSessionState('s-response', null, {
+    url: () => 'http://localhost:5173/app', isClosed: () => false, once() {}, off() {},
+    waitForResponse: async (predicate) => {
+      const responses = ['OPTIONS', 'GET', 'POST'].map((method, index) => ({
+        url: () => url, request: () => ({ method: () => method }), status: () => [204, 200, 500][index]
+      }));
+      return responses.find(predicate);
+    }
+  });
+  const args = { responseUrl: '/api/save', method: 'POST' };
+  const res = await handlers.wait(args, session);
+  assert.match(res.text, /HTTP 500 /);
+  assert.doesNotMatch(res.text, /private|OPTIONS|GET/);
+  session.page.waitForResponse = async () => { throw new Error('timeout'); };
+  const request = { page: session.page, type: 'fetch', method: 'POST', url, status: null };
+  session.network.push(request, { ...request, page: {}, url: 'http://localhost:5173/other' });
+  await assert.rejects(() => handlers.wait(args, session), error => {
+    assert.match(error.message, /超时.*待响应 1 条.*POST .*api\/save/);
+    assert.doesNotMatch(error.message, /other|private/);
+    return true;
+  });
+  session.controlAborted = true;
+  await assert.rejects(() => handlers.wait(args, session), /^Error: timeout$/);
+});
+
 test('handlers.select 支持原生 <select>、自定义 ARIA Combobox（展开+模糊匹配）及可搜索下拉过滤', async () => {
   // 1) 原生 <select>
   let nativePicked = null;

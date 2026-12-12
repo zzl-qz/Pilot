@@ -9,15 +9,14 @@ import com.pilot.kit.schema.Param;
 import com.pilot.kit.tool.ToolMeta;
 
 /**
- * {@code classify_request}：任务入口强制分流工具。
+ * {@code classify_request}：写入前区分用户意图。
  *
- * <p>在工作流守卫启用时，模型收到新任务后必须先调用本工具完成结构化分类（纯问答 / 调研 / 需澄清 / 简单修改 / 复杂编码），
- * 分类本身严格只读且不触碰工作区文件；仅分类为编码任务并在后续通过计划审批后才会解锁写工具。
+ * <p>分类只读。是否允许精确编辑由工作流结合会话权限和用户指定的路径判断。
  */
 @ToolMeta(name = ToolNames.CLASSIFY_REQUEST, readOnly = true)
 public final class ClassifyRequestTool extends BoundTool.ReadOnly<ClassifyRequestTool.Args> {
     public record Args(@Param(
-        desc = "任务类别：PURE_QA（纯知识问答/解释）、RESEARCH（只读调研/代码排查/方案分析）、NEEDS_CLARIFICATION（边界模糊需先澄清）、SIMPLE_EDIT（范围清晰的小改）、COMPLEX_CODING（复杂开发/重构/缺陷修复）",
+        desc = "任务类别：PURE_QA（问答）、RESEARCH（只读）、NEEDS_CLARIFICATION（需澄清）、SIMPLE_EDIT（点名文件的低风险小改）、COMPLEX_CODING（复杂、高风险或用户要求先确认）",
         enumValues = {
             "PURE_QA", "RESEARCH", "NEEDS_CLARIFICATION", "SIMPLE_EDIT", "COMPLEX_CODING"}) String category,
         @Param(desc = "简明分类依据（1-2 句）") String reason,

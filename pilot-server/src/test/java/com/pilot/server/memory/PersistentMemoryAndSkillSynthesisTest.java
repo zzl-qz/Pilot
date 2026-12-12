@@ -231,6 +231,86 @@ class PersistentMemoryAndSkillSynthesisTest {
     }
 
     @Test
+    void retainsLatestExplicitUserDecisionWithoutSavingGuessesTemporaryFailuresOrSecrets() throws Exception {
+        Path workspace = Files.createDirectories(tempDir.resolve("decisions"));
+        Path database = tempDir.resolve("decisions.db");
+        ObjectMapper mapper = JsonMapper.builder().build();
+        MemoryIndexStore index = new MemoryIndexStore(new AutomationStore(new SqliteStore(database)), mapper);
+        SessionMemoryDistiller distiller = new SessionMemoryDistiller(index, new WorkflowSkillSynthesizer(index));
+        String goal = "支付模块 token=sampleGoalValue";
+        String command = "mvn test --token sampleCmdValue";
+        List<Message> conversation = buildFixAndTestConversation(goal, "src/Pay.java", command, "必须使用 HALF_UP 舍入",
+            "退出码: 1\n输出:\n断言失败 password=sampleLogValue", "我猜生产环境端口 8080 被占用");
+        distiller.distill(workspace, "older", goal, conversation, List.of("src/Pay.java"),
+            List.of(command + " → exit 0"));
+        assertTrue(index.listMemories(workspace).stream().anyMatch(m -> m.content().contains("HALF_UP")));
+
+        List<Message> corrected = List.of(Message.user(goal), Message.user("更正，必须使用 HALF_EVEN。secret=sampleUserValue"),
+            Message.ephemeralRuntime("必须使用临时分支"), Message.toolImages("必须改成图片路径", List.of()),
+            Message.user("这次端口 8080 被占用，暂时不要使用。"), Message.user("顺便解释一下这个类？"),
+            Message.assistant("我猜生产环境端口 8080 被占用", List.of()));
+        distiller.distill(workspace, "newer", goal, corrected, List.of("src/Pay.java"), List.of(command + " → exit 0"));
+
+        MemoryIndexStore reopened = new MemoryIndexStore(new AutomationStore(new SqliteStore(database)), mapper);
+        var memories = reopened.listMemories(workspace);
+        String serialized = mapper.writeValueAsString(memories);
+        assertTrue(serialized.contains("HALF_EVEN"));
+        assertFalse(serialized.contains("HALF_UP"));
+        assertFalse(serialized.contains("8080") || serialized.contains("顺便解释") || serialized.contains("图片路径"));
+        assertFalse(serialized.contains("sample"));
+        assertTrue(memories.stream().anyMatch(m -> MemoryIndexStore.TYPE_PITFALL.equals(m.kind())));
+        assertTrue(reopened.listMemories(Files.createDirectories(tempDir.resolve("unrelated"))).isEmpty());
+    }
+
+    @Test
+    void requiresARealRerunOfTheFailedTargetBeforeLearningAFix() throws Exception {
+        Path workspace = Files.createDirectories(tempDir.resolve("retry"));
+        MemoryIndexStore index = new MemoryIndexStore(new AutomationStore(new SqliteStore(tempDir.resolve("retry.db"))),
+            JsonMapper.builder().build());
+        SessionMemoryDistiller distiller = new SessionMemoryDistiller(index, new WorkflowSkillSynthesizer(index));
+        String failed = "mvn -Dtest=PayTest test";
+        for (String attempt : List.of("命令: mvn -Dtest=TaxTest test\n退出码: 0", "命令: " + failed + "\n状态: RUNNING",
+            "命令: " + failed + "\n退出码: 0\n输出:\nNo tests found", "命令: " + failed + "\n退出码: 0\n输出:\n1 failed in 0.5s")) {
+            String retry = attempt.lines().findFirst().orElseThrow().substring("命令: ".length());
+            List<Message> replay = List.of(Message.user("修复支付"),
+                Message.assistant("", List.of(new ToolCall("bad", ToolNames.RUN_COMMAND, Map.of("command", failed)))),
+                Message.tool("bad", "命令: " + failed + "\n退出码: 1\n输出:\nAssertionError"),
+                Message.assistant("",
+                    List.of(new ToolCall("edit", ToolNames.EDIT_FILE, Map.of("path", "src/Pay.java")),
+                        new ToolCall("again", ToolNames.RUN_COMMAND, Map.of("command", retry)))),
+                Message.tool("edit", "已修改"), Message.tool("again", attempt));
+            distiller.distill(workspace, "session", "修复支付", replay, List.of(), List.of());
+            assertTrue(index.listMemories(workspace).isEmpty(), attempt);
+        }
+        List<Message> transientFailure = buildFixAndTestConversation("排查本地开发服务", "src/Pay.java", "npm test", null,
+            "退出码: 1\n输出:\nEADDRINUSE: address already in use :::8080", "重试已通过");
+        distiller.distill(workspace, "env", "排查本地开发服务", transientFailure, List.of(), List.of());
+        assertTrue(index.listMemories(workspace).isEmpty());
+    }
+
+    @Test
+    void repeatedTextProtocolIdsAreResolvedInConversationOrder() throws Exception {
+        Path workspace = Files.createDirectories(tempDir.resolve("reuse"));
+        MemoryIndexStore index = new MemoryIndexStore(new AutomationStore(new SqliteStore(tempDir.resolve("reuse.db"))),
+            JsonMapper.builder().build());
+        SessionMemoryDistiller distiller = new SessionMemoryDistiller(index, new WorkflowSkillSynthesizer(index));
+        for (String target : List.of("TaxTest", "PayTest")) {
+            String retry = "mvn -Dtest=" + target + " test";
+            List<Message> replay = List.of(Message.user("修复支付"), Message.assistant("",
+                List.of(
+                    new ToolCall("text_call_1", ToolNames.RUN_COMMAND, Map.of("command", "mvn -Dtest=PayTest test")))),
+                Message.tool("text_call_1", "命令: mvn -Dtest=PayTest test\n退出码: 1"),
+                Message.assistant("", List.of(new ToolCall("edit", ToolNames.EDIT_FILE, Map.of("path", "Pay.java")))),
+                Message.tool("edit", "已修改"),
+                Message.assistant("",
+                    List.of(new ToolCall("text_call_1", ToolNames.RUN_COMMAND, Map.of("command", retry)))),
+                Message.tool("text_call_1", "命令: " + retry + "\n退出码: 0"));
+            distiller.distill(workspace, target, "修复支付", replay, List.of(), List.of());
+            assertEquals(target.equals("PayTest") ? 1 : 0, index.listMemories(workspace).size());
+        }
+    }
+
+    @Test
     void isolatesWorkspaceEpisodicMemoriesBeyond500AndHandlesLegacyIds() throws Exception {
         Path wsA = Files.createDirectories(tempDir.resolve("wsA"));
         Path wsB = Files.createDirectories(tempDir.resolve("wsB"));

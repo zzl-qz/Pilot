@@ -11,7 +11,16 @@ import com.pilot.kit.util.Copies;
 public record BrowserEvidenceRecord(String id, String sessionId, String browserSessionId, String runId, String agentId,
     Instant timestamp, String action, String status, String url, String title, String summary, String screenshotPath,
     String downloadPath, String downloadName, String downloadMime, long downloadBytes, List<String> blockedOrigins,
-    int consoleErrors, int failedRequests, String gateKind, String recordingPath) {
+    int consoleErrors, int failedRequests, String gateKind, String recordingPath, String tabId) {
+
+    public BrowserEvidenceRecord(String id, String sessionId, String browserSessionId, String runId, String agentId,
+        Instant timestamp, String action, String status, String url, String title, String summary,
+        String screenshotPath, String downloadPath, String downloadName, String downloadMime, long downloadBytes,
+        List<String> blockedOrigins, int consoleErrors, int failedRequests, String gateKind, String recordingPath) {
+        this(id, sessionId, browserSessionId, runId, agentId, timestamp, action, status, url, title, summary,
+            screenshotPath, downloadPath, downloadName, downloadMime, downloadBytes, blockedOrigins, consoleErrors,
+            failedRequests, gateKind, recordingPath, "");
+    }
 
     public BrowserEvidenceRecord(String id, String sessionId, String browserSessionId, String runId, String agentId,
         Instant timestamp, String action, String status, String url, String title, String summary,
@@ -44,5 +53,6 @@ public record BrowserEvidenceRecord(String id, String sessionId, String browserS
         failedRequests = Math.max(0, failedRequests);
         gateKind = Copies.trimmed(gateKind);
         recordingPath = Copies.trimmed(recordingPath);
+        tabId = Copies.trimmed(tabId);
     }
 }

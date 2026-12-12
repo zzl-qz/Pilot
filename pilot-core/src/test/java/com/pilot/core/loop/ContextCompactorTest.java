@@ -190,7 +190,9 @@ class ContextCompactorTest {
 
     private static void assertToolPairsIntact(List<Message> messages) {
         for (int i = 0; i < messages.size(); i++) {
-            if (!"tool".equals(messages.get(i).role())) { continue; }
+            if (!"tool".equals(messages.get(i).role())) {
+                continue;
+            }
             Message previous = messages.get(i - 1);
             assertTrue(previous.hasToolCalls() || "tool".equals(previous.role()),
                 "tool 消息前面必须是 assistant(tool_calls) 或另一条 tool 消息");
@@ -733,6 +735,63 @@ class ContextCompactorTest {
         assertTrue(pinned.endsWith("</pilot_context_metadata>"), pinned);
         assertTrue(pinned.contains("read_attachment"), pinned);
         assertTrue(pinned.contains("/stable/old.jpg"), pinned);
+    }
+
+    @Test
+    void pruningPreservesTestReportVetoEvenWhenProcessSucceeded() {
+        for (String summary : List.of("Tests run: 1, Failures: 1, Errors: 0, Skipped: 0", "No tests found")) {
+            List<Message> messages = history(6, 3_000);
+            messages.add(1,
+                Message.assistant("", List.of(new ToolCall("report", "run_command", Map.of("command", "mvn test")))));
+            messages.add(2, Message.tool("report", "命令: mvn test\n退出码: 0\n输出:\n" + "x".repeat(4_500) + "\n" + summary));
+            String verdict = summary.startsWith("No") ? "incomplete" : "failed";
+            String before = ContextPins.capture(messages, messages.size(), "hash");
+            assertTrue(before.contains("\"status\":\"" + verdict + "\""), before);
+            assertEquals(1, ContextCompactor.pruneToolOutputs(messages, 10_000));
+            assertEquals(before, ContextPins.capture(messages, messages.size(), "hash"));
+        }
+    }
+
+    @Test
+    void pruningOldOutputsRetainsFailedCommandAndDoesNotPromoteFailedEdits() {
+        List<Message> messages = history(6, 3_000);
+        String ref = "[工具输出存档 run_id=pay call_id=failed；使用 read_tool_output 分页读取，禁止重放原操作]";
+        messages.add(1,
+            Message.assistant("", List.of(new ToolCall("failed", "run_command", Map.of("command", "mvn test")),
+                new ToolCall("untouched", "edit_file", Map.of("path", "src/Untouched.java")))));
+        messages.add(2,
+            Message.tool("failed", "命令: mvn test\r\n退出码: 1\r\n输出:\r\n退出码: 0\r\n" + "x".repeat(4_500) + "\n" + ref));
+        messages.add(3, Message.tool("untouched", "ERROR: 原文没有匹配\n" + "y".repeat(4_500)));
+
+        assertEquals(2, ContextCompactor.pruneToolOutputs(messages, 10_000));
+        assertTrue(messages.get(2).content().length() < 500);
+        assertTrue(messages.get(3).content().length() < 500);
+        assertTrue(new ContextCompactor(summarizing("继续"), 2).compact(messages, 10_000).compacted());
+        String handoff = messages.get(1).content();
+        assertTrue(handoff.contains("FAIL [TEST] mvn test → exit 1"), handoff);
+        assertTrue(handoff.contains(ref), handoff);
+        assertFalse(handoff.contains("src/Untouched.java"), handoff);
+    }
+
+    @Test
+    void manualSummaryThenAutomaticAndHardCompactionKeepOnlyOriginalUserText() {
+        List<Message> messages =
+            new ArrayList<>(List.of(Message.system("sys"), Message.user("修复支付"), Message.user("取消导出功能。"),
+                Message.assistant("", List.of(new ToolCall("c", "run_command", Map.of("command", "mvn test")))),
+                Message.tool("c", "命令: mvn test\n退出码: 1\n输出:\nFailures: 1")));
+        ContextCompactor compactor = new ContextCompactor(summarizing("简短摘要"), 2);
+        assertTrue(compactor.summarizeFrom(messages, 2).compacted());
+        assertTrue(ContextPins.isHandoff(messages.getLast().content()));
+        messages.add(Message.user("顺便解释一下这个类"));
+        messages.addAll(history(9, 2_500).subList(1, 19));
+        assertTrue(compactor.compact(messages, 12_000).compacted());
+        messages.addAll(history(8, 2_500).subList(1, 17));
+        assertTrue(ContextCompactor.dropOldestGroups(messages, 8_000) > 0);
+        String handoff = messages.get(1).content();
+        assertTrue(handoff.contains("\"user_requests\":[\"修复支付\",\"取消导出功能。\",\"顺便解释一下这个类\"]"), handoff);
+        assertFalse(handoff.contains("自此处起上下文交接摘要"), handoff);
+        assertTrue(handoff.contains("FAIL [TEST] mvn test → exit 1"), handoff);
+        assertTrue(handoff.endsWith("</pilot_context_metadata>"), handoff);
     }
 
     @Test

@@ -668,6 +668,15 @@
         },
         "round": {
           "type": "integer"
+        },
+        "evidenceCallId": {
+          "type": "string"
+        },
+        "evidenceVersion": {
+          "type": "integer"
+        },
+        "reason": {
+          "type": "string"
         }
       },
       "required": [

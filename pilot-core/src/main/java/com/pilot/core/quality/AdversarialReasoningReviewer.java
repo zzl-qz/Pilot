@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -18,9 +19,13 @@ import org.slf4j.LoggerFactory;
 
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
+import com.pilot.core.message.ToolNames;
 import com.pilot.core.model.ModelClient;
 import com.pilot.core.model.ModelResponse;
+import com.pilot.core.model.diagnostics.ModelRequestScope;
+import com.pilot.core.multi.UnifiedDiff;
 import com.pilot.core.prompt.PromptLibrary;
+import com.pilot.core.util.SecretScrubber;
 import com.pilot.core.util.Texts;
 import com.pilot.kit.wire.Jsons;
 
@@ -54,6 +59,9 @@ public final class AdversarialReasoningReviewer {
             + "trade[-\\s]?off|postmortem|troubleshoot|diagnos)", Pattern.CASE_INSENSITIVE);
     private static final Pattern HIGH_STAKES_DECISION_SIGNAL = Pattern.compile(
         "(架构决策|技术选型|根因分析|故障复盘|生产事故|postmortem|architecture\\s*decision|root\\s*cause)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern EXPERIMENT_RISK =
+        Pattern.compile("并发|竞态|死锁|幂等|双击|重复(提交|请求|消费)|协议|迁移|偶发|反复失败|跨模块|concurren|race condition|deadlock|idempoten"
+            + "|double.click|duplicat|migrat|protocol|intermittent|cross.module", Pattern.CASE_INSENSITIVE);
 
     public enum Verdict {
         PASSED, CHALLENGE_REQUIRED, SKIPPED, FAILED
@@ -62,8 +70,58 @@ public final class AdversarialReasoningReviewer {
     public record Challenge(String fallacy, String claim, String challenge, String requiredAction) {
     }
 
+    /** 审查模型只能提出实验，实际执行情况由主循环从工具的结构化结果核对。 */
+    public record Experiment(String requirement, String target, String trigger, String expected, String testCommand) {
+        private static Experiment parse(JsonNode node) {
+            String requirement = node.path("requirement").asString("").strip();
+            String target = node.path("target").asString("").strip();
+            String trigger = node.path("trigger").asString("").strip();
+            String expected = node.path("expected").asString("").strip();
+            String command = node.path("test_command").asString("").strip();
+            if (requirement.isBlank() || target.isBlank() || trigger.isBlank() || expected.isBlank()
+                || command.length() > 240 || command.contains("…") || SecretScrubber.containsSecretPattern(command)
+                || VerificationCheck.classifyCommand(command) != VerificationCheck.Kind.TEST) {
+                return null;
+            }
+            return new Experiment(requirement, target, trigger, expected, command);
+        }
+
+        public boolean appliesTo(String goal, Collection<String> changes, Collection<String> checks) {
+            if (goal == null || !goal.contains(requirement) || VerificationCheck.isRoutineVcsTask(goal)) {
+                return false;
+            }
+            boolean code = VerificationCheck.touchesVerifiableCode(changes);
+            if (!changes.isEmpty() && !code) {
+                return false;
+            }
+            return EXPERIMENT_RISK.matcher(goal).find()
+                || checks.stream().filter(VerificationCheck::isFailing).limit(2).count() == 2 || (code && checks
+                    .stream().noneMatch(line -> VerificationCheck.passingKind(line) == VerificationCheck.Kind.TEST));
+        }
+
+        public String guidance(Set<String> available) {
+            StringBuilder out = new StringBuilder("【待复现反例】尚未证实问题，先用当前版本测试，不能仅凭猜测修改实现。\n");
+            out.append("用户要求「").append(requirement).append("」。观察 ").append(target).append("，触发条件为 ").append(trigger)
+                .append("，预期 ").append(expected).append("。\n");
+            if (available.contains(ToolNames.SPAWN_AGENT)) {
+                out.append("用户允许委派时，优先用 spawn_agent(agent=\"verifier\", mode=\"read\", background=false) 在当前工作区独立复测。")
+                    .append("确需补测试且有授权时，用隔离 worktree 的 worker 并用 owned_paths 限定测试文件，合入后在主工作区复测。\n");
+            }
+            if (available.contains(ToolNames.RUN_COMMAND)) {
+                out.append("也可用 run_command 在主工作区定向复测，如实标明主线执行。\n");
+            }
+            return out.append("候选测试 ").append(testCommand).append("。先核对命令、目标和权限，保留原始输出，尽量对照修复前、修复后与正常输入。")
+                .append("禁止放宽断言。无法运行时说明缺口和原因。").toString();
+        }
+    }
+
     public record ReviewOutcome(Verdict verdict, List<Challenge> challenges, String formattedGuidance,
-        String errorDetail) {
+        String errorDetail, Experiment experiment) {
+        public ReviewOutcome(Verdict verdict, List<Challenge> challenges, String formattedGuidance,
+            String errorDetail) {
+            this(verdict, challenges, formattedGuidance, errorDetail, null);
+        }
+
         public static ReviewOutcome passed() {
             return new ReviewOutcome(Verdict.PASSED, List.of(), "", "");
         }
@@ -79,7 +137,26 @@ public final class AdversarialReasoningReviewer {
 
     /** 剥离主对话历史后的纯净客观证据包。 */
     public record EvidencePacket(String goal, String reasoningSummary, List<String> toolResults,
-        List<String> changedFiles, List<String> checks) {
+        List<String> changedFiles, List<String> checks, String candidateContext) {
+        public EvidencePacket(String goal, String reasoningSummary, List<String> toolResults, List<String> changedFiles,
+            List<String> checks) {
+            this(goal, reasoningSummary, toolResults, changedFiles, checks, "");
+        }
+
+        public EvidencePacket forBoost(Map<String, TextChange> changes, Set<String> available) {
+            StringBuilder candidate = new StringBuilder();
+            candidate.append("可用工具　").append(available.stream().sorted().toList()).append('\n');
+            for (String path : changes.keySet().stream().sorted().toList()) {
+                if (candidate.length() >= 4_000) {
+                    break;
+                }
+                TextChange change = changes.get(path);
+                String patch = UnifiedDiff.create(path, change.before(), change.after());
+                candidate.append(clip(SecretScrubber.scrub(patch), 1_500)).append('\n');
+            }
+            return new EvidencePacket(goal, reasoningSummary, toolResults, changedFiles, checks,
+                clip(candidate.toString(), 4_000));
+        }
     }
 
     private final ModelClient modelClient;
@@ -116,6 +193,11 @@ public final class AdversarialReasoningReviewer {
      */
     public static EvidencePacket buildPacket(String goal, String candidateAnswer, String reasoning,
         List<Message> runMessages, Collection<String> changedFiles, Collection<String> checks) {
+        return buildPacket(goal, candidateAnswer, reasoning, runMessages, changedFiles, checks, "");
+    }
+
+    public static EvidencePacket buildPacket(String goal, String candidateAnswer, String reasoning,
+        List<Message> runMessages, Collection<String> changedFiles, Collection<String> checks, String hypothesisNotes) {
         String cleanGoal = clip(goal, MAX_GOAL_CHARS);
         StringBuilder reasoningBuilder = new StringBuilder();
         if (reasoning != null && !reasoning.isBlank()) {
@@ -126,8 +208,11 @@ public final class AdversarialReasoningReviewer {
         List<String> toolResults = extractObjectiveToolResults(runMessages);
         List<String> files = changedFiles == null ? List.of() : List.copyOf(changedFiles);
         List<String> checkList = checks == null ? List.of() : List.copyOf(checks);
-        return new EvidencePacket(cleanGoal, clip(reasoningBuilder.toString().strip(), MAX_REASONING_CHARS),
-            toolResults, files, checkList);
+        String summary = clip(reasoningBuilder.toString().strip(), MAX_REASONING_CHARS);
+        if (!hypothesisNotes.isBlank()) {
+            summary += "\n\n### 待复核假设与纠偏\n" + clip(hypothesisNotes, 1_600);
+        }
+        return new EvidencePacket(cleanGoal, summary, toolResults, files, checkList);
     }
 
     /** 在独立虚拟线程上异步执行干净上下文对抗审查，失败或取消时安全降级（fail-open）。 */
@@ -155,7 +240,8 @@ public final class AdversarialReasoningReviewer {
         }
         try {
             List<Message> cleanMessages = List.of(Message.system(SYSTEM_PROMPT), Message.user(renderPacket(packet)));
-            ModelResponse response = modelClient.chat(cleanMessages, List.of());
+            ModelResponse response = ModelRequestScope.within("adversarial-review", null, false,
+                () -> modelClient.chat(cleanMessages, List.of()));
             if (isCancelled.getAsBoolean()) {
                 return ReviewOutcome.skipped("cancelled");
             }
@@ -170,8 +256,9 @@ public final class AdversarialReasoningReviewer {
         StringBuilder out = new StringBuilder();
         out.append("<task_goal>\n").append(packet.goal().isBlank() ? "（无）" : packet.goal())
             .append("\n</task_goal>\n\n");
-        out.append("<main_agent_reasoning_and_conclusion>\n").append(packet.reasoningSummary())
-            .append("\n</main_agent_reasoning_and_conclusion>\n\n");
+        if (!packet.candidateContext().isBlank()) {
+            out.append("<boost_candidate>\n").append(packet.candidateContext()).append("\n</boost_candidate>\n\n");
+        }
         out.append("<objective_tool_results>\n");
         if (packet.toolResults().isEmpty()) {
             out.append("（本轮未产生工具输出）\n");
@@ -189,6 +276,8 @@ public final class AdversarialReasoningReviewer {
             out.append("\n<verification_checks>\n").append(String.join("\n", packet.checks()))
                 .append("\n</verification_checks>\n");
         }
+        out.append("\n<main_agent_reasoning_and_conclusion>\n").append(packet.reasoningSummary())
+            .append("\n</main_agent_reasoning_and_conclusion>");
         return out.toString().strip();
     }
 
@@ -208,6 +297,9 @@ public final class AdversarialReasoningReviewer {
             String verdictText = root.path("verdict").asString("").strip().toUpperCase(Locale.ROOT);
             List<Challenge> challenges = new ArrayList<>();
             JsonNode list = root.path("challenges");
+            if (root.has("challenges") && !list.isArray()) {
+                return ReviewOutcome.failed("invalid_challenges");
+            }
             if (list.isArray()) {
                 for (JsonNode item : list) {
                     if (challenges.size() >= MAX_CHALLENGES) {
@@ -228,12 +320,15 @@ public final class AdversarialReasoningReviewer {
             if (("CHALLENGE_REQUIRED".equals(verdictText) || "CHALLENGE".equals(verdictText)
                 || "REJECT".equals(verdictText) || "FAIL".equals(verdictText) || "FAILED".equals(verdictText))
                 && !challenges.isEmpty()) {
+                Experiment experiment = Experiment.parse(root.path("experiment"));
+                if (experiment == null && root.hasNonNull("experiment")) {
+                    return ReviewOutcome.failed("invalid_experiment");
+                }
                 return new ReviewOutcome(Verdict.CHALLENGE_REQUIRED, List.copyOf(challenges),
-                    formatGuidance(challenges), "");
+                    formatGuidance(challenges), "", experiment);
             }
-            if ("PASSED".equals(verdictText) || "PASS".equals(verdictText) || "OK".equals(verdictText)
-                || "APPROVED".equals(verdictText)
-                || ("CHALLENGE_REQUIRED".equals(verdictText) && challenges.isEmpty())) {
+            if (("PASSED".equals(verdictText) || "PASS".equals(verdictText) || "OK".equals(verdictText)
+                || "APPROVED".equals(verdictText)) && list.isEmpty() && !root.hasNonNull("experiment")) {
                 return ReviewOutcome.passed();
             }
             return ReviewOutcome.failed("unknown_verdict: " + verdictText);
@@ -276,13 +371,18 @@ public final class AdversarialReasoningReviewer {
         }
         List<String> items = new ArrayList<>();
         int totalChars = 0;
-        for (Message msg : messages) {
+        // 从最近的实测结果开始选取，避免早期探索占满预算、遗漏后续反例。
+        for (Message msg : messages.reversed()) {
             if (!"tool".equals(msg.role())) {
                 continue;
             }
             ToolCall call = callsById.get(msg.toolCallId());
+            if (call == null || Set.of(ToolNames.RECORD_HYPOTHESIS, ToolNames.UPDATE_PLAN, ToolNames.SPAWN_AGENT,
+                ToolNames.WAIT_AGENTS, ToolNames.RECORD_RESEARCH).contains(call.name())) {
+                continue;
+            }
             String toolHeader =
-                call == null ? "tool" : call.name() + "(" + Texts.oneLine(String.valueOf(call.args()), 160) + ")";
+                call.name() + " [" + call.callId() + "] (" + Texts.oneLine(String.valueOf(call.args()), 160) + ")";
             String body = clip(msg.content(), MAX_SINGLE_TOOL_CHARS);
             String entry = toolHeader + "\n" + body;
             if (totalChars + entry.length() > MAX_TOTAL_TOOL_CHARS || items.size() >= MAX_TOOL_ENTRIES) {
@@ -291,7 +391,7 @@ public final class AdversarialReasoningReviewer {
             items.add(entry);
             totalChars += entry.length();
         }
-        return List.copyOf(items);
+        return List.copyOf(items.reversed());
     }
 
     private static String extractJsonObject(String raw) {

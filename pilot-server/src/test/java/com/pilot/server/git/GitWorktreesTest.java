@@ -155,6 +155,68 @@ class GitWorktreesTest {
     }
 
     @Test
+    void renameTracksBothPathsAndRejectsSourceEditsAfterPreview() throws Exception {
+        Path repo = repository();
+        git(repo, "config", "diff.renames", "true");
+        var service = new GitWorktrees(new PilotDataDir(root.resolve("data").toString()));
+        Path copy = Path.of(service.create(repo, "HEAD").path());
+        Files.move(copy.resolve("A.txt"), copy.resolve("新 文件.txt"));
+        var preview = service.preview(copy);
+        assertEquals(Set.of("A.txt", "新 文件.txt"), Set.copyOf(preview.files()));
+        Files.writeString(repo.resolve("A.txt"), "user\n");
+        assertThrows(IllegalStateException.class, () -> service.handoff(copy,
+            new GitWorktrees.HandoffOptions(preview.revision(), null, true, true, true, true)));
+        assertEquals("user\n", Files.readString(repo.resolve("A.txt")));
+        assertFalse(Files.exists(repo.resolve("新 文件.txt")));
+        assertTrue(Files.exists(copy));
+    }
+
+    @Test
+    void switchingTargetBranchAtSameCommitInvalidatesPreview() throws Exception {
+        Path repo = repository();
+        var service = new GitWorktrees(new PilotDataDir(root.resolve("data").toString()));
+        Path copy = Path.of(service.create(repo, "HEAD").path());
+        Files.writeString(copy.resolve("A.txt"), "changed\n");
+        var preview = service.preview(copy);
+        git(repo, "checkout", "-b", "other-target");
+        assertThrows(IllegalStateException.class, () -> service.handoff(copy, preview.revision()));
+        assertEquals("one\n", Files.readString(repo.resolve("A.txt")));
+    }
+
+    @Test
+    void threeWayHandoffCanMergeLocalEditAndBrandNewFileTogether() throws Exception {
+        Path repo = repository();
+        Files.writeString(repo.resolve("A.txt"), "one\ntwo\nthree\nfour\nfive\n");
+        git(repo, "commit", "-am", "fixture");
+        var service = new GitWorktrees(new PilotDataDir(root.resolve("data").toString()));
+        Path copy = Path.of(service.create(repo, "HEAD").path());
+        Files.writeString(repo.resolve("A.txt"), "one\nuser\nthree\nfour\nfive\n");
+        Files.writeString(copy.resolve("A.txt"), "one\ntwo\nthree\nagent\nfive\n");
+        Files.writeString(copy.resolve("新增 文件.txt"), "new\n");
+        var preview = service.preview(copy);
+        var merged =
+            service.handoff(copy, new GitWorktrees.HandoffOptions(preview.revision(), null, true, false, true, true));
+        assertTrue(merged.threeWay());
+        assertEquals("one\nuser\nthree\nagent\nfive\n", Files.readString(repo.resolve("A.txt")));
+        assertEquals("new\n", Files.readString(repo.resolve("新增 文件.txt")));
+        assertEquals("", gitOutput(repo, "diff", "--cached"));
+    }
+
+    @Test
+    void threeWayConflictReportsOriginalPathWhenGitQuotesUnicode() throws Exception {
+        Path repo = repository();
+        git(repo, "config", "core.quotepath", "true");
+        var service = new GitWorktrees(new PilotDataDir(root.resolve("data").toString()));
+        Path copy = Path.of(service.create(repo, "HEAD").path());
+        Files.writeString(copy.resolve("删除.txt"), "agent\n");
+        Files.writeString(repo.resolve("删除.txt"), "user\n");
+        var handed = service.handoff(copy, new GitWorktrees.HandoffOptions(null, null, true, true, true, true));
+        assertEquals(List.of("删除.txt"), handed.conflictedFiles());
+        assertTrue(Files.readString(repo.resolve("删除.txt")).contains("<<<<<<<"));
+        assertTrue(Files.exists(copy));
+    }
+
+    @Test
     void activeWorkspaceRefusesHandoffAndReleasesPartialLock() throws Exception {
         Path repo = repository();
         var registry = new RunRegistry();

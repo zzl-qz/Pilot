@@ -7,7 +7,7 @@ import com.pilot.core.loop.IndependentVerificationGate;
 
 /**
  * 强约束研发工作流配置：控制入口分流、编码前计划审批卡点、编码中阶段检查点与编码后独立验证门禁。
- * 生产环境默认全部开启，确保非编码任务不误改文件、编码前必审计划、编码后必跑真实测试。
+ * 默认开启。自动模式下可精确编辑用户点名的单个普通文件，扩大范围仍需计划审批。
  */
 @Component
 public class WorkflowSettings {

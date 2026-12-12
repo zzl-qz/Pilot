@@ -30,12 +30,15 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.util.FileTrees;
 import com.pilot.core.util.HostOs;
 import com.pilot.core.util.SecretScrubber;
 import com.pilot.core.util.WireEnum;
+import com.pilot.core.verify.MavenSurefireAdapter;
+import com.pilot.core.verify.VerifyReport;
 import com.pilot.kit.util.Checks;
 
 import tools.jackson.databind.ObjectMapper;
@@ -150,6 +153,7 @@ public final class CommandTaskManager implements AutoCloseable {
             if (builder.redirectError() != ProcessBuilder.Redirect.DISCARD) {
                 builder.redirectErrorStream(true);
             }
+            var reports = MavenSurefireAdapter.trackReports(workdir, displayCommand);
             entry.process = builder.start();
             // pid 必须立刻可见：状态查询、进程树停止和所有权判定都依赖它，
             // 不能等子进程发现做完，否则会读到 pid 为空的运行中任务。
@@ -179,7 +183,7 @@ public final class CommandTaskManager implements AutoCloseable {
             }
             entry.reader = workers.submit(() -> readOutput(entry));
             entry.discover();
-            workers.submit(() -> supervise(entry, timeoutMillis));
+            workers.submit(() -> supervise(entry, timeoutMillis, reports));
         } catch (IOException | RuntimeException failure) {
             log.warn("命令启动失败（{}）：{}", displayCommand, failure.toString());
             if (entry.process != null) {
@@ -429,7 +433,12 @@ public final class CommandTaskManager implements AutoCloseable {
         return entries.values().stream().anyMatch(entry -> running(entry.task));
     }
 
-    private void supervise(Entry entry, long timeoutMillis) {
+    VerifyReport testReport(String sessionId, String taskId) {
+        Entry entry = owned(sessionId, taskId);
+        return entry == null ? null : entry.testReport;
+    }
+
+    private void supervise(Entry entry, long timeoutMillis, Supplier<VerifyReport> reports) {
         long started = System.nanoTime();
         try {
             while (true) {
@@ -449,6 +458,9 @@ public final class CommandTaskManager implements AutoCloseable {
             // A process exit can precede the last output read; preserve the tail before publishing terminal state.
             awaitReader(entry);
             int exit = entry.process.exitValue();
+            if (exit == 0 && entry.stopStatus == null) {
+                entry.testReport = reports.get();
+            }
             synchronized (entry) {
                 CommandTaskStatus status = entry.stopStatus != null ? entry.stopStatus
                     : exit == 0 ? CommandTaskStatus.COMPLETED : CommandTaskStatus.FAILED;
@@ -580,12 +592,12 @@ public final class CommandTaskManager implements AutoCloseable {
             entry.rolledHead = headPrefixByBytes(combinedInitial, headBudget);
             entry.rolledTailBudget = tailBudget;
             entry.rolledTail = new StringBuilder();
-            appendBoundedTail(entry.rolledTail, combinedInitial, tailBudget);
+            appendBoundedTail(entry, combinedInitial, entry.logBytes + outputBytes);
             entry.lastOutputNanos = System.nanoTime();
             flushRolledLogLocked(entry, false);
             return;
         }
-        appendBoundedTail(entry.rolledTail, output, entry.rolledTailBudget);
+        appendBoundedTail(entry, output, outputBytes);
         entry.lastOutputNanos = System.nanoTime();
         flushRolledLogLocked(entry, false);
     }
@@ -605,7 +617,7 @@ public final class CommandTaskManager implements AutoCloseable {
             return;
         }
         entry.lastRolledFlushNanos = now;
-        String combined = entry.rolledHead + entry.rolledMarker + entry.rolledTail;
+        String combined = entry.rolledHead + entry.rolledMarker + entry.rolledTail.substring(entry.rolledTailStart);
         byte[] encoded = combined.getBytes(StandardCharsets.UTF_8);
         if (encoded.length > outputLimit) {
             combined = headPrefixByBytes(combined, outputLimit);
@@ -644,23 +656,22 @@ public final class CommandTaskManager implements AutoCloseable {
         return text.substring(0, end);
     }
 
-    private static void appendBoundedTail(StringBuilder tail, String chunk, long maxBytes) {
-        if (maxBytes <= 0 || chunk.isEmpty()) {
+    /** 按新增和移出字符增量维护 UTF-8 长度。每批输出只移动起点，避免每 4 KiB 都复制并重扫整段日志。 */
+    private static void appendBoundedTail(Entry entry, String chunk, long chunkBytes) {
+        if (entry.rolledTailBudget <= 0 || chunk.isEmpty()) {
             return;
         }
+        StringBuilder tail = entry.rolledTail;
         tail.append(chunk);
-        long bytes = utf8Bytes(tail.toString());
-        if (bytes <= maxBytes) {
-            return;
+        entry.rolledTailBytes += chunkBytes;
+        while (entry.rolledTailBytes > entry.rolledTailBudget && entry.rolledTailStart < tail.length()) {
+            int cp = tail.codePointAt(entry.rolledTailStart);
+            entry.rolledTailBytes -= cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
+            entry.rolledTailStart += Character.charCount(cp);
         }
-        int drop = 0;
-        while (drop < tail.length() && bytes > maxBytes) {
-            int cp = tail.codePointAt(drop);
-            bytes -= cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
-            drop += Character.charCount(cp);
-        }
-        if (drop > 0) {
-            tail.delete(0, drop);
+        if (entry.rolledTailStart >= Math.min(256 * 1024, entry.rolledTailBudget)) {
+            tail.delete(0, entry.rolledTailStart);
+            entry.rolledTailStart = 0;
         }
     }
 
@@ -938,6 +949,7 @@ public final class CommandTaskManager implements AutoCloseable {
         private final Object inputLock = new Object();
         private final Map<Long, OwnedProcess> descendants = new ConcurrentHashMap<>();
         private volatile CommandTaskStatus stopStatus;
+        private volatile VerifyReport testReport;
         private volatile String stopReason;
         private long stoppingAt;
         private long logBytes;
@@ -946,6 +958,8 @@ public final class CommandTaskManager implements AutoCloseable {
         private String rolledHead = "";
         private String rolledMarker = "";
         private long rolledTailBudget;
+        private long rolledTailBytes;
+        private int rolledTailStart;
         private StringBuilder rolledTail;
         private long lastRolledFlushNanos;
         private final long startedNanos = System.nanoTime();

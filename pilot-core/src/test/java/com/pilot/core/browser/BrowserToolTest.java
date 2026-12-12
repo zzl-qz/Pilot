@@ -132,6 +132,15 @@ class BrowserToolTest {
     }
 
     @Test
+    void forwardsMethodForNetworkAndResponseChecks() {
+        BrowserTool tool = tool();
+        tool.execute(Map.of("action", "network", "filter", "/api/save", "method", "POST"));
+        tool.execute(Map.of("action", "wait", "responseUrl", "/api/save", "method", "POST"));
+        assertEquals(Map.of("op", "network", "filter", "/api/save", "method", "POST"), backend.commands.get(0));
+        assertEquals(Map.of("op", "wait", "responseUrl", "/api/save", "method", "POST"), backend.commands.get(1));
+    }
+
+    @Test
     void rejectsBadArgumentsWithoutTouchingTheBrowser() {
         BrowserTool tool = tool();
 

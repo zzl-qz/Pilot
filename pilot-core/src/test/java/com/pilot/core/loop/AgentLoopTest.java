@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
@@ -1000,6 +1001,35 @@ class AgentLoopTest {
         assertTrue(lastContent(client.requests.get(2)).contains("收尾前验证"));
         assertTrue(lastContent(client.requests.get(4)).contains("收尾前自查"));
         assertEquals(2, events.stream().filter(RunContinued.class::isInstance).count());
+    }
+
+    @Test
+    void backgroundTestsStartedBeforeEditingCannotValidateTheEditedCode(
+        @org.junit.jupiter.api.io.TempDir Path workspace) throws Exception {
+        Files.writeString(workspace.resolve("package.json"), "{\"scripts\":{\"test\":\"node --test\"}}");
+        for (boolean editAfterLaunch : List.of(true, false)) {
+            var launch = new SequencedTool("run_command", "任务ID: cmd_old\n状态: RUNNING\n命令: npm test");
+            var status = new WritingTool("command_status", null, "npm test → exit 0");
+            var edit = new WritingTool("edit_file", "app.js", null);
+            var start = new ModelResponse("",
+                List.of(new ToolCall("start", "run_command", Map.of("command", "npm test", "background", true))));
+            var change = new ModelResponse("", List.of(new ToolCall("edit", "edit_file", Map.of("path", "app.js"))));
+            var end =
+                new ModelResponse("", List.of(new ToolCall("end", "command_status", Map.of("taskId", "cmd_old"))));
+            var client = new ScriptedModelClient(editAfterLaunch ? start : change, editAfterLaunch ? change : start,
+                end, new ModelResponse("已核对。", List.of()), new ModelResponse("完成。", List.of()));
+            var reruns = new AtomicInteger();
+            var gate = IndependentVerificationGate.create(workspace, "late", "修复计算", 3, 2, (dir, command) -> {
+                reruns.incrementAndGet();
+                return new IndependentVerificationGate.CommandExecution(0, "# pass 1");
+            });
+            var loop =
+                new AgentLoop(client, registry(launch, status, edit), new PolicyPermissionGate(PermissionMode.AUTO),
+                    config(12, 3)).withSelfReview(false).withIndependentVerificationGate(gate);
+            var result = loop.run("修复 app.js 的计算", List.of(), events::add);
+            assertNull(result.failureCode());
+            assertEquals(editAfterLaunch ? 1 : 0, reruns.get(), "复用范围应由启动和完成之间的代码改动决定");
+        }
     }
 
     /** 只改文档不强制跑构建，但同样要自审一轮。 */
@@ -3267,10 +3297,11 @@ class AgentLoopTest {
                         "HTTP 400: local model does not support tools");
                 }
                 if (step == 1) {
-                    return new ModelResponse("<tool_call>{\"name\":\"list_dir\",\"arguments\":{\"path\":\".\"}}</tool_call>",
-                        List.of());
+                    return new ModelResponse(
+                        "<tool_call>{\"name\":\"list_dir\",\"arguments\":{\"path\":\".\"}}</tool_call>", List.of());
                 }
-                assertTrue(messages.stream().anyMatch(m -> "user".equals(m.role()) && m.content().contains("<tool_result")),
+                assertTrue(
+                    messages.stream().anyMatch(m -> "user".equals(m.role()) && m.content().contains("<tool_result")),
                     "切换文本协议后 tool 结果应以 <tool_result> user 消息送回");
                 return new ModelResponse("已完成目录查看：包含 src 和 README.md。", List.of());
             }
@@ -3363,8 +3394,8 @@ class AgentLoopTest {
                 if (mixedStep.getAndIncrement() == 0) {
                     return new ModelResponse("", List.of(new ToolCall("native_1", "list_dir", Map.of())));
                 }
-                return new ModelResponse("说明完成，文中提及 <tool_call>{\"name\":\"list_dir\",\"arguments\":{}}</tool_call> 仅作示例。",
-                    List.of());
+                return new ModelResponse(
+                    "说明完成，文中提及 <tool_call>{\"name\":\"list_dir\",\"arguments\":{}}</tool_call> 仅作示例。", List.of());
             }
         };
         AgentLoop mixedLoop = new AgentLoop(mixedClient, registry(mixedTool), readOnlyGate(), config(8, 3));
@@ -3390,7 +3421,8 @@ class AgentLoopTest {
                 return new ModelResponse("<tool_call>{\"name\":\"list_dir\",\"arguments\":{}}</tool_call>", List.of());
             }
         };
-        AgentLoop onceLoop = new AgentLoop(onceMalformedClient, registry(onceMalformedTool), readOnlyGate(), config(8, 3));
+        AgentLoop onceLoop =
+            new AgentLoop(onceMalformedClient, registry(onceMalformedTool), readOnlyGate(), config(8, 3));
         AgentLoop.Result onceResult = onceLoop.run("重试一次", List.of(), events::add);
         assertNull(onceResult.failureCode());
         assertEquals(0, onceMalformedTool.executions.get(), "仅一次 JSON 异常不得切换文本协议");
@@ -3417,12 +3449,14 @@ class AgentLoopTest {
                             "HTTP 400: local model does not support tools");
                     }
                     if (step == 1) {
-                        return new ModelResponse("<tool_call>{\"name\":\"list_dir\",\"arguments\":{}}</tool_call>", List.of());
+                        return new ModelResponse("<tool_call>{\"name\":\"list_dir\",\"arguments\":{}}</tool_call>",
+                            List.of());
                     }
                     return new ModelResponse("首轮完成。", List.of());
                 }
                 run2Tools.add(List.copyOf(defs));
-                return new ModelResponse("第二轮正常说话 <tool_call>{\"name\":\"list_dir\",\"arguments\":{}}</tool_call>", List.of());
+                return new ModelResponse("第二轮正常说话 <tool_call>{\"name\":\"list_dir\",\"arguments\":{}}</tool_call>",
+                    List.of());
             }
         };
         AgentLoop scopedLoop = new AgentLoop(scopedClient, registry(scopedTool), readOnlyGate(), config(8, 3));
@@ -3440,26 +3474,32 @@ class AgentLoopTest {
 
     @Test
     void officialProvidersNeverSwitchToTextToolProtocol() {
-        record ProviderCase(String provider, String url, String model) {}
+        record ProviderCase(String provider, String url, String model) {
+        }
         List<ProviderCase> providers = List.of(
             new ProviderCase(ModelProfile.PROVIDER_OPENAI, "https://api.openai.com/v1/responses", "gpt-5"),
             new ProviderCase(ModelProfile.PROVIDER_ANTHROPIC, "https://api.anthropic.com/v1/messages", "claude-sonnet"),
-            new ProviderCase(ModelProfile.PROVIDER_GEMINI, "https://generativelanguage.googleapis.com/v1beta", "gemini-2.5-pro"),
-            new ProviderCase(ModelProfile.PROVIDER_DEEPSEEK, "https://api.deepseek.com/chat/completions", "deepseek-chat"));
+            new ProviderCase(ModelProfile.PROVIDER_GEMINI, "https://generativelanguage.googleapis.com/v1beta",
+                "gemini-2.5-pro"),
+            new ProviderCase(ModelProfile.PROVIDER_DEEPSEEK, "https://api.deepseek.com/chat/completions",
+                "deepseek-chat"));
         for (ProviderCase item : providers) {
             CountingTool tool = new CountingTool("list_dir", "unused");
-            ModelProfile profile = ModelProfile.resolve(java.net.URI.create(item.url()), item.model(),
-                item.provider(), ModelProfile.AUTO, "", null, null, ModelProfile.COMPACTION_SHORT, null);
+            ModelProfile profile = ModelProfile.resolve(URI.create(item.url()), item.model(), item.provider(),
+                ModelProfile.AUTO, "", null, null, ModelProfile.COMPACTION_SHORT, null);
 
             // 场景 A：正文包含 <tool_call> 不得触发
             ModelClient proseClient = new ModelClient() {
                 @Override
-                public ModelProfile profile() { return profile; }
+                public ModelProfile profile() {
+                    return profile;
+                }
 
                 @Override
                 public ModelResponse chat(List<Message> messages, List<ToolDefinition> defs) {
                     assertFalse(defs.isEmpty(), item.provider() + " 始终发送原生 tools schema");
-                    return new ModelResponse("示例：<tool_call>{\"name\":\"list_dir\",\"arguments\":{}}</tool_call>", List.of());
+                    return new ModelResponse("示例：<tool_call>{\"name\":\"list_dir\",\"arguments\":{}}</tool_call>",
+                        List.of());
                 }
             };
             AgentLoop.Result proseRes = new AgentLoop(proseClient, registry(tool), readOnlyGate(), config(8, 3))
@@ -3470,7 +3510,9 @@ class AgentLoopTest {
             // 场景 B：即便端点报错 unsupported tools 也不切换文本工具协议
             ModelClient errorClient = new ModelClient() {
                 @Override
-                public ModelProfile profile() { return profile; }
+                public ModelProfile profile() {
+                    return profile;
+                }
 
                 @Override
                 public ModelResponse chat(List<Message> messages, List<ToolDefinition> defs) {
@@ -3487,7 +3529,9 @@ class AgentLoopTest {
             AtomicInteger malformedStep = new AtomicInteger();
             ModelClient malformedClient = new ModelClient() {
                 @Override
-                public ModelProfile profile() { return profile; }
+                public ModelProfile profile() {
+                    return profile;
+                }
 
                 @Override
                 public ModelResponse chat(List<Message> messages, List<ToolDefinition> defs) {
@@ -3495,7 +3539,8 @@ class AgentLoopTest {
                     if (malformedStep.getAndIncrement() < 2) {
                         throw new ModelClientException(ModelFailureKind.MALFORMED_TOOL_CALL, "bad json");
                     }
-                    return new ModelResponse("<tool_call>{\"name\":\"list_dir\",\"arguments\":{}}</tool_call>", List.of());
+                    return new ModelResponse("<tool_call>{\"name\":\"list_dir\",\"arguments\":{}}</tool_call>",
+                        List.of());
                 }
             };
             AgentLoop.Result malformedRes = new AgentLoop(malformedClient, registry(tool), readOnlyGate(), config(8, 3))

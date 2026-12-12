@@ -22,12 +22,18 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import com.pilot.core.approval.InMemoryApprovalBroker;
+import com.pilot.core.browser.BrowserBackend;
 import com.pilot.core.browser.BrowserHandoffBroker;
+import com.pilot.core.loop.ToolExecutor;
 import com.pilot.core.message.Attachment;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
@@ -45,6 +51,7 @@ import com.pilot.core.session.repository.memory.InMemoryPlanRepository;
 import com.pilot.core.session.repository.memory.InMemorySessionRepository;
 import com.pilot.core.tool.Availability;
 import com.pilot.core.tool.Tool;
+import com.pilot.core.tool.ToolCallScope;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.WritesFiles;
 import com.pilot.core.tool.command.CommandTaskManager;
@@ -325,6 +332,16 @@ class AgentRunPreparationTest {
             }, false);
             assertFalse(actPrepared.planMode());
             assertTrue(actPrepared.tools().find("edit_file").isPresent(), "默认 act 模式应保留写文件工具");
+            assertFalse(actPrepared.systemPrompt().contains("record_hypothesis"));
+
+            AgentRunPreparation.PreparationInput boostInput = new AgentRunPreparation.PreparationInput(sessionId,
+                "run_boost", "/boost 排查请求重复", null, false, List.of(), false, null, false, Set.of(), List.of());
+            AgentRunPreparation.PreparedRun boost = preparation.prepare(boostInput, (items, explanation) -> {
+            }, ignored -> {
+            }, false);
+            assertTrue(boost.boostMode());
+            assertTrue(boost.systemPrompt().contains("evidenceCallId"));
+            assertTrue(boost.systemPrompt().contains("证伪"));
 
             AgentRunPreparation.PreparationInput browserInput = new AgentRunPreparation.PreparationInput(sessionId,
                 "run_browser", "/browser 检查首页布局", null, false, List.of(), false, null, false, Set.of(), List.of());
@@ -633,6 +650,74 @@ class AgentRunPreparationTest {
 
     @Test
     void mainAgentExposesOnlyBrowserAgentAndNeverRawBrowserTool() {
+        withBrowserAgent((messages, defs) -> new ModelResponse("ok", List.of()), mock(BrowserRuntime.class), run -> {
+            var prepared = run.prepared();
+            assertTrue(prepared.tools().names().contains(ToolNames.BROWSER_AGENT), "主代理必须直接看到 browser_agent");
+            assertFalse(prepared.tools().find(ToolNames.BROWSER).isPresent(), "主代理注册表不得暴露裸 browser 工具");
+            assertTrue(prepared.tools().enable(List.of(ToolNames.BROWSER)).isEmpty(),
+                "主代理即使尝试 enable_tools 也不能启用裸 browser");
+            assertTrue(prepared.systemPrompt().contains("browser_agent"), "系统提示词必须引导通过 browser_agent 委派浏览器任务");
+        });
+    }
+
+    private static final String BROWSER_GOAL = "用浏览器点击保存后确认显示“保存成功”";
+
+    @ParameterizedTest
+    @ValueSource(strings = {"text", "wrong", "otherTab", "missingTab", "visible"})
+    void browserSubagentSuppliesOnlyHostObservationsToGoal(String mode) {
+        BrowserRuntime runtime = mock(BrowserRuntime.class);
+        List<String> calls = new ArrayList<>();
+        String page = mode.equals("wrong") ? "页面仍在加载" : "状态栏 保存成功";
+        when(runtime.execute(anyString(), any(), any(Duration.class))).thenAnswer(inv -> {
+            Map<String, Object> command = inv.getArgument(1);
+            String action = (String)command.get("op");
+            calls.add(action);
+            boolean clicked = "click".equals(action);
+            String tab = mode.equals("otherTab") && !clicked ? "tab-2" : "tab-1";
+            return new BrowserBackend.Reply(clicked ? "已点击 #save" : page, null,
+                Map.of("url", "http://127.0.0.1:5173/", "tabId", mode.equals("missingTab") ? "" : tab));
+        });
+        var turn = new AtomicInteger();
+        ModelClient child = (messages, defs) -> switch (mode.equals("text") ? -1 : turn.getAndIncrement()) {
+            case 0 -> new ModelResponse("", List
+                .of(new ToolCall("child-click", ToolNames.BROWSER, Map.of("action", "click", "selector", "#save"))));
+            case 1 -> new ModelResponse("",
+                List.of(new ToolCall("child-snapshot", ToolNames.BROWSER, Map.of("action", "snapshot"))));
+            default -> new ModelResponse("我已点击保存并看到保存成功。", List.of());
+        };
+        withBrowserAgent(child, runtime, run -> {
+            var policy = run.policy();
+            policy.beforeRequest(List.of(Message.user(BROWSER_GOAL)));
+            ToolCall call = new ToolCall("parent-browser", ToolNames.BROWSER_AGENT, Map.of("task", BROWSER_GOAL));
+            policy.beforeTool(call);
+            String output;
+            ToolCallScope.bind(call.callId());
+            try {
+                output = run.prepared().tools().find(call.name()).orElseThrow().execute(call.args());
+            } finally {
+                ToolCallScope.clear();
+            }
+            policy.observed(call, new ToolExecutor.Outcome(call.name(), output, null, null));
+            assertTrue(output.contains("保存成功"), output);
+            var evidence = run.tasks().load(run.sessionId()).execution().evidence();
+            var actions = evidence.stream().filter(e -> ToolNames.BROWSER.equals(e.tool())).toList();
+            List<String> expected = mode.equals("text") ? List.of() : List.of("click", "snapshot");
+            assertEquals(expected, calls, output);
+            assertEquals(expected, actions.stream().map(TaskControlService.Evidence::target).toList(),
+                evidence.toString());
+            if (!actions.isEmpty()) {
+                assertTrue(actions.getLast().result().contains(page), actions.toString());
+            }
+            assertEquals(mode.equals("visible"), GoalEvidence.observationGap(BROWSER_GOAL, evidence) == null,
+                evidence.toString());
+        });
+    }
+
+    private record BrowserRun(AgentRunPreparation.PreparedRun prepared, TaskControlService tasks,
+        GoalExecutionPolicy policy, String sessionId) {
+    }
+
+    private void withBrowserAgent(ModelClient stubClient, BrowserRuntime runtime, Consumer<BrowserRun> check) {
         JsonMapper mapper = JsonMapper.builder().build();
         SessionService sessions = new SessionService();
         String sessionId = sessions.createSession("browser-subagent-only", workspace.toString()).id();
@@ -649,7 +734,6 @@ class AgentRunPreparationTest {
         PilotDataDir dataDir = new PilotDataDir(workspace.toString());
         TaskControlService taskControls = new TaskControlService(mapper, dataDir);
         CommandTaskManager commandTasks = new CommandTaskManager(workspace.resolve("commands"), mapper);
-        BrowserRuntime runtime = mock(BrowserRuntime.class);
         when(runtime.availability()).thenReturn(Availability.ready());
         AgentRunPreparation preparation = new AgentRunPreparation(sessions, toolFactory, properties, taskControls,
             commandTasks, new RunSnapshotService(mapper, dataDir), new InMemoryPlanRepository(), mapper,
@@ -657,26 +741,26 @@ class AgentRunPreparationTest {
         preparation.setBrowserServices(runtime, null, new BrowserHandoffBroker());
 
         try {
+            taskControls.start(sessionId, BROWSER_GOAL, List.of(), List.of());
+            var policy =
+                new GoalExecutionPolicy(stubClient, mapper, taskControls, sessionId, workspace, () -> false, 20)
+                    .withExplicitGoal(true, BROWSER_GOAL);
             AgentRunPreparation.PreparedRun prepared =
-                preparation.prepare(new AgentRunPreparation.PreparationInput(sessionId, "run_1", "帮我到这个网站把注册流程走一遍",
-                    null, false, List.of(), false, null, false, Set.of(), List.of()), (items, explanation) -> {
+                preparation.prepare(new AgentRunPreparation.PreparationInput(sessionId, "run_1", BROWSER_GOAL, null,
+                    false, List.of(), false, null, false, Set.of(), List.of()), (items, explanation) -> {
                     }, ignored -> {
                     }, false);
-            ModelClient stubClient = (messages, defs) -> new ModelResponse("ok", List.of());
             ModelSettings modelSettings =
                 new ModelSettings(new ModelProperties("k", "https://api.example.com/v1", "main-model", List.of()),
                     new InMemorySettingsStore());
-            preparation.configureExecutionTools(new AgentRunPreparation.ExecutionToolsContext(prepared, null, sessionId,
-                "run_1", workspace.toString(), false, null, stubClient, name -> stubClient,
-                new PolicyPermissionGate(PermissionMode.AUTO), preparation.loopConfig(prepared, sessionId), () -> false,
-                SpawnAgentTool.UsageSink.none(), null, event -> {
-                }, new InMemoryApprovalBroker(Duration.ofSeconds(30)), null, modelSettings, null));
+            preparation
+                .configureExecutionTools(new AgentRunPreparation.ExecutionToolsContext(prepared, policy, sessionId,
+                    "run_1", workspace.toString(), false, taskControls.load(sessionId), stubClient, name -> stubClient,
+                    new PolicyPermissionGate(PermissionMode.AUTO), preparation.loopConfig(prepared, sessionId),
+                    () -> false, SpawnAgentTool.UsageSink.none(), null, event -> {
+                    }, new InMemoryApprovalBroker(Duration.ofSeconds(30)), null, modelSettings, null));
 
-            assertTrue(prepared.tools().names().contains(ToolNames.BROWSER_AGENT), "主代理必须直接看到 browser_agent");
-            assertFalse(prepared.tools().find(ToolNames.BROWSER).isPresent(), "主代理注册表不得暴露裸 browser 工具");
-            assertTrue(prepared.tools().enable(List.of(ToolNames.BROWSER)).isEmpty(),
-                "主代理即使尝试 enable_tools 也不能启用裸 browser");
-            assertTrue(prepared.systemPrompt().contains("browser_agent"), "系统提示词必须引导通过 browser_agent 委派浏览器任务");
+            check.accept(new BrowserRun(prepared, taskControls, policy, sessionId));
         } finally {
             commandTasks.close();
         }

@@ -58,14 +58,19 @@ final class RunValidationRecorder {
                 return;
             }
             List<String> effectiveChecks = checks == null ? List.of() : checks;
-            if (shouldSkipEvidenceWrite(files, effectiveChecks, artifactTracker)) {
-                finalizePolicyAndAcceptance(sessionId, workspace, files, effectiveChecks, enforcePolicy);
-                return;
+            // 先收敛策略与任务状态，不能先写入通过证据再把同一轮标为验证失败。
+            boolean policyPassed =
+                !enforcePolicy || enforceVerificationPolicy(sessionId, resolvedWorkspace, files, effectiveChecks);
+            String status =
+                policyPassed ? resolveValidationStatus(sessionId, effectiveChecks, enforcePolicy, artifactTracker)
+                    : ValidationEvidence.FAILED;
+            if (ValidationEvidence.FAILED.equals(status)
+                || !shouldSkipEvidenceWrite(files, effectiveChecks, artifactTracker)) {
+                writeEvidence(
+                    new EvidenceContext(sessionId, runId, resolvedWorkspace, files, candidate, effectiveChecks), status,
+                    artifactTracker);
             }
-            String status = resolveValidationStatus(sessionId, effectiveChecks, enforcePolicy, artifactTracker);
-            writeEvidence(new EvidenceContext(sessionId, runId, resolvedWorkspace, files, candidate, effectiveChecks),
-                status, artifactTracker);
-            finalizePolicyAndAcceptance(sessionId, workspace, files, effectiveChecks, enforcePolicy);
+            revokeAcceptanceIfEvidenceStale(sessionId, resolvedWorkspace);
         } catch (RuntimeException e) {
             log.debug("记录校验证据失败：session={}, run={}", sessionId, runId, e);
         }
@@ -98,6 +103,7 @@ final class RunValidationRecorder {
         String phase =
             task == null || task.execution() == null ? ExecutionPhase.UNVERIFIED.name() : task.execution().phase();
         boolean failed = ExecutionPhase.CHECKS_FAILED.is(phase) || ExecutionPhase.VERIFICATION_FAILED.is(phase)
+            || (task != null && TaskControlStatus.VERIFICATION_FAILED.is(task.status()))
             || (!enforcePolicy && hasFailing);
         boolean dirtyCode = artifactTracker != null && artifactTracker.isCodeDirtySincePassingCheck();
         boolean staleOrIncomplete = ExecutionPhase.CHECKS_STALE.is(phase) || dirtyCode
@@ -126,19 +132,11 @@ final class RunValidationRecorder {
         }
     }
 
-    private void finalizePolicyAndAcceptance(String sessionId, String workspace, List<String> files,
-        List<String> effectiveChecks, boolean enforcePolicy) {
-        revokeAcceptanceIfEvidenceStale(sessionId, workspace);
-        if (enforcePolicy) {
-            enforceVerificationPolicy(sessionId, workspace, files, effectiveChecks);
-        }
-    }
-
-    private void revokeAcceptanceIfEvidenceStale(String sessionId, String workspace) {
+    private void revokeAcceptanceIfEvidenceStale(String sessionId, Path workspace) {
         if (validationStatus == null || taskControls == null) {
             return;
         }
-        var snapshot = validationStatus.snapshot(sessionId, toolFactory.resolve(workspace), null);
+        var snapshot = validationStatus.snapshot(sessionId, workspace, null);
         if (!snapshot.stale()) {
             return;
         }
@@ -148,21 +146,22 @@ final class RunValidationRecorder {
         }
     }
 
-    private void enforceVerificationPolicy(String sessionId, String workspace, List<String> files,
+    private boolean enforceVerificationPolicy(String sessionId, Path workspace, List<String> files,
         List<String> checks) {
-        VerificationPolicyService policies = policiesSupplier.get();
-        if (policies == null) {
-            return;
-        }
         try {
-            var report = policies.evaluate(toolFactory.resolve(workspace), files, checks);
-            if (report.configured() && !report.passed()) {
-                taskControls.status(sessionId, TaskControlStatus.VERIFICATION_FAILED);
-                log.info("验证策略未通过：session={}, missing={}", sessionId, report.missing());
+            VerificationPolicyService policies = policiesSupplier == null ? null : policiesSupplier.get();
+            if (policies == null) {
+                return true;
             }
+            var report = policies.evaluate(workspace, files, checks);
+            if (report == null || report.passed()) {
+                return true;
+            }
+            log.info("验证策略未通过：session={}, missing={}", sessionId, report.missing());
         } catch (RuntimeException e) {
-            taskControls.status(sessionId, TaskControlStatus.VERIFICATION_FAILED);
             log.warn("验证策略评估失败，任务标记为验证失败：session={}", sessionId, e);
         }
+        taskControls.status(sessionId, TaskControlStatus.VERIFICATION_FAILED);
+        return false;
     }
 }

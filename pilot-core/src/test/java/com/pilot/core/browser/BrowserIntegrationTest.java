@@ -168,6 +168,7 @@ class BrowserIntegrationTest {
             assertEquals(840, info.path("viewport").path("height").asInt());
             assertTrue(info.path("element").path("rect").path("width").asDouble() > 0);
             assertEquals("input", info.path("element").path("tag").asText());
+            assertTrue(info.path("element").path("hitTest").path("ok").asBoolean(), info.toString());
             assertTrue(info.path("elements").size() >= 3, "概览包含可见表单控件的布局");
             assertTrue(info.path("hint").asText().contains("不需要 evaluate"));
             ToolResult shot = tool.executeResult(Map.of("action", "screenshot"));
@@ -175,7 +176,58 @@ class BrowserIntegrationTest {
             assertEquals(width, png.getWidth());
             assertEquals(840, png.getHeight());
         }
+        run("evaluate", "expression", """
+            (() => {
+              document.querySelector('#title').focus();
+              const cover = document.createElement('div');
+              cover.style.cssText = 'position:fixed;inset:0;background:#fff;z-index:100';
+              document.body.append(cover);
+            })()
+            """);
+        JsonNode covered = mapper.readTree(run("inspect", "selector", "#title")).path("element");
+        assertTrue(covered.path("focused").asBoolean(), covered.toString());
+        assertFalse(covered.path("hitTest").path("ok").asBoolean(true), covered.toString());
+        assertFalse(covered.path("hitTest").path("occludedBy").asText().isBlank());
         assertTrue(run("inspect", "selector", "#missing").startsWith("ERROR:"));
+    }
+
+    @Test
+    void separatesACompletedClickFromFailedSaveAndSuccessfulRetry() {
+        AtomicInteger writes = new AtomicInteger();
+        server.createContext("/api/save", exchange -> {
+            int status = "POST".equals(exchange.getRequestMethod()) && writes.incrementAndGet() == 1 ? 500 : 200;
+            exchange.sendResponseHeaders(status, -1);
+            exchange.close();
+        });
+        run("navigate", "url", base);
+        run("evaluate", "expression", """
+            (() => {
+              const button = document.querySelector('#send');
+              const result = document.createElement('div');
+              result.setAttribute('role', 'status');
+              document.body.append(result);
+              button.onclick = async () => {
+                button.disabled = true;
+                await fetch('/api/save');
+                const response = await fetch('/api/save', {method:'POST'});
+                result.textContent = response.ok ? '保存完成' : '保存失败，请重试';
+                button.disabled = false;
+              };
+            })()
+            """);
+        run("fill", "selector", "#title", "text", "重试时保留");
+        String first = run("click", "selector", "#send");
+        assertTrue(first.contains("写请求 1 条") && first.contains("POST " + base + "api/save → 500"), first);
+        assertTrue(run("wait", "text", "保存失败，请重试").startsWith("文本状态已达成"));
+        assertTrue(run("snapshot").contains("重试时保留"));
+        String retry = run("click", "selector", "#send");
+        assertTrue(retry.contains("写请求 1 条") && retry.contains("POST " + base + "api/save → 200"), retry);
+        assertFalse(retry.contains("→ 500"), retry);
+        assertTrue(run("wait", "text", "保存完成").startsWith("文本状态已达成"));
+        String requests = run("network", "filter", "/api/save", "method", "POST");
+        assertTrue(requests.contains("网络请求 2 条"), requests);
+        assertFalse(requests.contains("GET "), requests);
+        assertEquals(2, writes.get());
     }
 
     @Test
@@ -313,6 +365,8 @@ class BrowserIntegrationTest {
             exchange.close();
         });
         otherPortServer.start();
+        List<BrowserEvidenceRecord> evidence = new ArrayList<>();
+        tool.withEvidenceRecorder(evidence::add);
         int otherPort = otherPortServer.getAddress().getPort();
         server.createContext("/redirect-cross-port", exchange -> {
             exchange.getRequestBody().readAllBytes();
@@ -324,9 +378,15 @@ class BrowserIntegrationTest {
             assertTrue(run("navigate", "url", base).startsWith("已打开"));
             String secondTab = run("new_tab", "url", base + "second");
             assertTrue(secondTab.contains("tab-2"), secondTab);
+            run("screenshot");
+            assertEquals("tab-2", evidence.getLast().tabId());
+            assertEquals(base + "second", evidence.getLast().url());
             String tabList = run("tabs");
             assertTrue(tabList.contains("tab-1") && tabList.contains("tab-2"), tabList);
             assertTrue(run("switch_tab", "tabId", "tab-1").contains("tab-1"));
+            run("observe");
+            assertEquals("tab-1", evidence.getLast().tabId());
+            assertEquals(base, evidence.getLast().url());
             assertTrue(run("close_tab", "tabId", "tab-2").contains("已关闭标签 tab-2"));
 
             String snap = run("snapshot");
@@ -335,6 +395,8 @@ class BrowserIntegrationTest {
             backend.invalidateRefs("it-session");
             String staleClick = run("click", "ref", sendRef);
             assertTrue(staleClick.startsWith("ERROR:"), "invalidateRefs 后旧 ref 必须失效：" + staleClick);
+            String fresh = run("snapshot", "diff", true);
+            assertTrue(run("click", "ref", ref(fresh, "button", "发送到队列")).startsWith("已点击"));
 
             String crossRedirect = run("navigate", "url", base + "redirect-cross-port");
             assertTrue(crossRedirect.startsWith("ERROR:") || !crossRedirect.contains("other port"),

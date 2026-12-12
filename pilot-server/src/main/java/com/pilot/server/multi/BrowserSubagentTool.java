@@ -19,6 +19,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiConsumer;
 import java.util.function.BiPredicate;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -41,10 +42,12 @@ import com.pilot.core.loop.AgentLoop;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.model.ModelClient;
+import com.pilot.core.model.diagnostics.ModelRequestScope;
 import com.pilot.core.permission.PermissionGate;
 import com.pilot.core.prompt.PromptLibrary;
 import com.pilot.core.tool.Availability;
 import com.pilot.core.tool.BoundTool;
+import com.pilot.core.tool.ToolCallScope;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.ToolResult;
 import com.pilot.core.workspace.PathValidator;
@@ -131,6 +134,7 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
     private final SpawnAgentTool.UsageSink usageSink;
     private final BrowserHandoffBroker handoffs;
     private final BrowserEvidenceRecorder evidenceSink;
+    private BiConsumer<String, List<BrowserEvidenceRecord>> hostObservations;
     private final Budget budget;
     private final Semaphore parallelSlots;
     private Supplier<String> childRoute = () -> "";
@@ -186,6 +190,11 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
         return this;
     }
 
+    public BrowserSubagentTool withHostObservations(BiConsumer<String, List<BrowserEvidenceRecord>> sink) {
+        this.hostObservations = sink;
+        return this;
+    }
+
     public BrowserSubagentTool withAutoApprove(BooleanSupplier autoApprove) {
         this.autoApprove = autoApprove == null ? () -> false : autoApprove;
         return this;
@@ -231,6 +240,8 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
         String browserSessionId = invocation.browserSessionId();
         String label = invocation.label();
         List<Message> priorHistory = invocation.priorHistory();
+        // 子循环绑定自己的调用编号，必须在进入前取得父调用的编号。
+        String parentCallId = ToolCallScope.callId();
         registerChildSession(browserSessionId, agentId, label);
 
         events.accept(new SubagentStarted(agentId, task, label));
@@ -265,9 +276,14 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
             AgentLoop loop = new AgentLoop(boundedClient(childClient), childTools, permissionGate, approvals,
                 childConfig, cancelled::getAsBoolean);
             String prompt = buildPrompt(task, url, invocation.background(), external, purpose, resumed != null);
-            AgentLoop.Result result = loop.run(prompt, priorHistory,
-                event -> SubagentSupport.forwardChildEvent(events, event, agentId, null, true));
-            return completeSubagent(result, invocation, routedModelName, captured, localRecorder, recordingStarted);
+            AgentLoop.Result result = ModelRequestScope.within("browser", null, false, () -> loop.run(prompt,
+                priorHistory, event -> SubagentSupport.forwardChildEvent(events, event, agentId, null, true)));
+            ToolResult completed =
+                completeSubagent(result, invocation, routedModelName, captured, localRecorder, recordingStarted);
+            if (hostObservations != null && !parentCallId.isBlank() && !result.failed() && !cancelled.getAsBoolean()) {
+                hostObservations.accept(parentCallId, List.copyOf(captured));
+            }
+            return completed;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             String report = "ERROR: 浏览器子代理等待执行槽位时被中断";
@@ -449,12 +465,21 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
         Set<String> blockedOrigins = new LinkedHashSet<>();
         List<String> downloads = new ArrayList<>();
         List<String> handoffs = new ArrayList<>();
+        Deque<String> recentSteps = new ArrayDeque<>();
         int consoleErrors = 0;
         int failedRequests = 0;
         int screenshotCount = 0;
         String latestScreenshot = "";
+        String screenshotEvidence = "";
         String latestRecording = "";
         for (BrowserEvidenceRecord rec : records) {
+            String tab = rec.tabId().isBlank() ? "?" : rec.tabId();
+            if (!"record".equals(rec.action())) {
+                recentSteps.addLast(tab + "/" + rec.action() + "=" + rec.status());
+                if (recentSteps.size() > 8) {
+                    recentSteps.removeFirst();
+                }
+            }
             if (!rec.url().isBlank()) {
                 String origin = BrowserCommand.originOf(rec.url());
                 if (origin != null && !origin.isBlank()) {
@@ -474,19 +499,24 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
             if (!rec.screenshotPath().isBlank() && Files.isRegularFile(Path.of(rec.screenshotPath()))) {
                 screenshotCount++;
                 latestScreenshot = rec.screenshotPath();
+                screenshotEvidence = rec.id() + " run=" + rec.runId() + " tab=" + tab + " at=" + rec.timestamp()
+                    + " action=" + rec.action() + (rec.gateKind().isBlank() ? "" : " gate=" + rec.gateKind());
             }
             if (!rec.recordingPath().isBlank() && Files.isRegularFile(Path.of(rec.recordingPath()))) {
                 latestRecording = rec.recordingPath();
             }
         }
         String modelLabel = routedModel == null || routedModel.isBlank() ? "default" : routedModel.strip();
+        String scope = recentSteps.isEmpty() ? "本轮没有浏览器操作证据，不能据此确认页面表现。"
+            : "ok 仅表示动作已执行。业务结果须核对同一标签的页面变化和相关响应。错误数是各次页面观测的峰值，含预期失败。";
         return "\n\n<browser_host_facts>\n" + "agent_id: " + agentId + "\n" + "browser_session_id: " + browserSessionId
-            + "\n" + "model: " + modelLabel + "\n" + "steps_recorded: " + records.size() + "\n"
-            + "screenshots_saved_in_evidence: " + screenshotCount + "\n" + "latest_screenshot_path: " + latestScreenshot
-            + "\n" + "visited_origins: " + visitedOrigins + "\n" + "blocked_origins: " + blockedOrigins + "\n"
-            + "console_errors: " + consoleErrors + "\n" + "failed_requests: " + failedRequests + "\n" + "downloads: "
-            + downloads + "\n" + "handoffs: " + handoffs + "\n" + "recording_path: " + latestRecording + "\n"
-            + "</browser_host_facts>";
+            + "\n" + "model: " + modelLabel + "\n" + "steps_recorded: " + records.size() + "\n" + "recent_steps: "
+            + recentSteps + "\n" + "evidence_scope: " + scope + "\n" + "screenshots_saved_in_evidence: "
+            + screenshotCount + "\n" + "latest_screenshot_path: " + latestScreenshot + "\n"
+            + "latest_screenshot_evidence: " + screenshotEvidence + "\n" + "visited_origins: " + visitedOrigins + "\n"
+            + "blocked_origins: " + blockedOrigins + "\n" + "console_errors: " + consoleErrors + "\n"
+            + "failed_requests: " + failedRequests + "\n" + "downloads: " + downloads + "\n" + "handoffs: " + handoffs
+            + "\n" + "recording_path: " + latestRecording + "\n" + "</browser_host_facts>";
     }
 
     /** 防止子代理把整页原始 HTML 或 base64 图片直接粘贴进最终结论，污染主代理对话上下文。 */

@@ -17,9 +17,11 @@ import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.pilot.core.flow.GoalIntent;
 import com.pilot.core.lint.LintGate;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
+import com.pilot.core.message.ToolNames;
 import com.pilot.core.plan.PlanItem;
 import com.pilot.core.quality.IndependentCodeReviewer;
 import com.pilot.core.quality.RefactorEvidenceGate;
@@ -76,8 +78,10 @@ final class CompletionGate {
     private final Map<String, Boolean> latestCheckPassedByCommand = new LinkedHashMap<>();
     /** 记录最近一次代码修改之后是否出现过失败的构建/测试，避免旧版本已修复的失败记录污染最新版本的分类。 */
     private boolean failingCheckSinceLastCodeChange;
-    /** 记录最近一次代码修改之后是否真实跑通过至少一条 TEST 类命令，供独立验证门禁直接采信定向测试。 */
-    private boolean passingTestSinceLastCodeChange;
+    /** 按命令记录最后一次改码后的最新结果，供定向测试复用与项目规则核对。 */
+    private final Map<String, String> currentChecks = new LinkedHashMap<>();
+    private final Map<String, String> currentTests = new LinkedHashMap<>();
+    private final Set<String> launchedOnCurrentCode = new LinkedHashSet<>();
     /** 标记本轮确实通过直接文件编辑工具改过可验证源码（区别于纯 Git 命令导致的暂存/检出工作区变化）。 */
     private boolean editedCodeDirectly;
     private String lastFailureDigest = "";
@@ -153,6 +157,28 @@ final class CompletionGate {
         recordOutcome(changedPaths, outcomeChecks, false);
     }
 
+    /** 轮询只报告进程当时测过的代码。启动后再改码，原进程的终态仍可读，但不能验证新版本。 */
+    ToolExecutor.Outcome scopeCommandResult(ToolCall call, ToolExecutor.Outcome outcome) {
+        if (ToolNames.RUN_COMMAND.equals(call.name()) && outcome.status() == ToolExecutor.OutcomeStatus.RUNNING) {
+            String id = ToolResults.commandTaskId(outcome.result());
+            if (!id.isBlank()) {
+                launchedOnCurrentCode.add(id);
+            }
+        }
+        if (!ToolNames.COMMAND_STATUS.equals(call.name()) || outcome.checks().isEmpty()
+            || !outcome.changedPaths().isEmpty()) {
+            return outcome;
+        }
+        Object id = call.args() == null ? null : call.args().get("taskId");
+        if (id instanceof String taskId && launchedOnCurrentCode.contains(taskId)) {
+            return outcome;
+        }
+        List<String> stale = outcome.checks().stream().map(VerificationCheck::commandKey)
+            .map(command -> command + " → STALE（验证期间源码发生变化或启动版本未知）").toList();
+        return new ToolExecutor.Outcome(call.name(), outcome.result() + "\n本次结果仅对应启动时的版本，请核对当前改动。",
+            outcome.changedPaths(), stale, outcome.status(), outcome.images());
+    }
+
     /**
      * 追踪代码改动与验证的先后顺序。
      *
@@ -162,16 +188,34 @@ final class CompletionGate {
      */
     void recordOutcome(Collection<String> changedPaths, List<String> outcomeChecks, boolean nestedSandboxFailure) {
         observedAnyOutcome = true;
-        boolean codeChanged = changedPaths != null && touchesCode(changedPaths);
+        boolean changed = changedPaths != null && !changedPaths.isEmpty();
+        boolean codeChanged = changed && touchesCode(changedPaths);
+        // 项目策略也能要求核对文档或配置。普通文档改动不撤销源码的测试结果。
+        if (changed) {
+            currentChecks.clear();
+        }
         if (codeChanged) {
             codeDirtySincePassingCheck = true;
             failingCheckSinceLastCodeChange = false;
-            passingTestSinceLastCodeChange = false;
+            currentTests.clear();
+            launchedOnCurrentCode.clear();
             latestCheckPassedByCommand.clear();
         }
         boolean passedNow = !nestedSandboxFailure && outcomeChecks != null && hasPassingCheck(outcomeChecks);
-        boolean passedTestNow = !nestedSandboxFailure && outcomeChecks != null
-            && outcomeChecks.stream().anyMatch(c -> VerificationCheck.passingKind(c) == VerificationCheck.Kind.TEST);
+        if (!changed && !nestedSandboxFailure && outcomeChecks != null) {
+            for (String line : outcomeChecks) {
+                String key = VerificationCheck.commandKey(line);
+                if (key.isBlank()) {
+                    continue;
+                }
+                currentChecks.put(key, line);
+                if (VerificationCheck.passingKind(line) == VerificationCheck.Kind.TEST) {
+                    currentTests.put(key, line);
+                } else if (currentTests.remove(key) != null && currentTests.isEmpty()) {
+                    codeDirtySincePassingCheck = true;
+                }
+            }
+        }
         boolean failedNow = !nestedSandboxFailure && outcomeChecks != null && hasFailingCheck(outcomeChecks);
         boolean unresolvedFailure =
             !nestedSandboxFailure && VerificationCheck.updateCommandStatuses(latestCheckPassedByCommand, outcomeChecks);
@@ -180,9 +224,6 @@ final class CompletionGate {
         } else if (passedNow && !codeChanged) {
             codeDirtySincePassingCheck = false;
             failingCheckSinceLastCodeChange = false;
-            if (passedTestNow) {
-                passingTestSinceLastCodeChange = true;
-            }
             lastFailureDigest = "";
             lastFailureSignature = "";
             sameFailureSignatureCount = 0;
@@ -326,8 +367,8 @@ final class CompletionGate {
                     return new Nudge(lint.prompt(), lint.reason(), 1, 1, HaltKind.LINT_STOP);
                 }
             }
-            if ((lint.kind() == LintGate.LintAssessment.Kind.FINDINGS || lint.kind() == LintGate.LintAssessment.Kind.FAILED)
-                && lintGate.stopsOnFailure()) {
+            if ((lint.kind() == LintGate.LintAssessment.Kind.FINDINGS
+                || lint.kind() == LintGate.LintAssessment.Kind.FAILED) && lintGate.stopsOnFailure()) {
                 return new Nudge(lint.prompt(), lint.reason(), 1, 1, HaltKind.LINT_STOP);
             }
         }
@@ -390,8 +431,8 @@ final class CompletionGate {
     private Nudge checkNoAction(GateContext ctx, boolean readOnlyTask, boolean researching) {
         // 实现类目标却一个文件都没改就想收尾，先温和提醒一次；若模型确认用户意在提问或无需改动而再次收尾，则尊重结论放行。
         // 具备独立目标核验（Goal 模式）时，是否满足目标条件交由 GoalExecutionPolicy 按 criteria 核验，不按动词启发式强制改仓库文件。
-        if (readOnlyTask || ctx.review().independentReview() || ctx.changed() || researching
-            || isPureRoutineVcsRun() || !GoalIntent.looksLikeAction(goal) || GoalIntent.looksLikeResearch(goal)) {
+        if (readOnlyTask || ctx.review().independentReview() || ctx.changed() || researching || isPureRoutineVcsRun()
+            || !GoalIntent.looksLikeAction(goal) || GoalIntent.looksLikeResearch(goal)) {
             return null;
         }
         if (actionPrompts < MAX_ACTION_PROMPTS) {
@@ -609,9 +650,18 @@ final class CompletionGate {
 
     /** 当前代码版本在最后一次源码改动后是否已真实跑通至少一条测试命令，且无未恢复的失败检查。 */
     boolean hasPassingTestForCurrentVersion(List<String> checks) {
-        return passingTestSinceLastCodeChange && !codeDirtySincePassingCheck && !failingCheckSinceLastCodeChange
-            && checks != null
-            && checks.stream().anyMatch(c -> VerificationCheck.passingKind(c) == VerificationCheck.Kind.TEST);
+        return checks != null && currentPassingTests().stream().anyMatch(checks::contains);
+    }
+
+    List<String> currentPassingTests() {
+        if (codeDirtySincePassingCheck || failingCheckSinceLastCodeChange) {
+            return List.of();
+        }
+        return List.copyOf(currentTests.values());
+    }
+
+    List<String> currentChecks() {
+        return List.copyOf(currentChecks.values());
     }
 
     private boolean needsVerification(List<String> checks) {

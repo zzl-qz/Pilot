@@ -9,6 +9,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -44,6 +45,27 @@ class VerificationPolicyServiceTest {
         var fail = service.evaluate(workspace, List.of("src/App.java"), List.of("mvn -q package → exit 0"));
         assertFalse(fail.passed());
         assertEquals(List.of("mvn -q test"), fail.missing());
+    }
+
+    @Test
+    void requiredCheckCannotBeReplacedByASkippedSubsetOrSupersededPass() throws IOException {
+        policy("""
+            checks:
+              "src/**": ["mvn test", "npm run lint"]
+            """);
+        var files = List.of("src/App.java");
+        String lint = "npm run lint → exit 0";
+        for (String check : List.of("mvn test -DskipTests → exit 0", "mvn test -Dtest=OtherTest → exit 0",
+            "mvn test || true → exit 0", "mvn test -pl unrelated → exit 0")) {
+            assertFalse(service.evaluate(workspace, files, List.of(lint, check)).passed(), check);
+        }
+        String pass = "mvn -q test → exit 0";
+        assertTrue(service.evaluate(workspace, files, List.of(lint, pass)).passed());
+        for (String status : List.of("exit 2", "NO_TESTS（未执行用例）", "TEST_REPORT_FAILED（失败）", "STALE")) {
+            String last = "mvn test → " + status;
+            assertFalse(service.evaluate(workspace, files, List.of(lint, pass, last)).passed(), status);
+            assertTrue(service.evaluate(workspace, files, List.of(lint, last, pass)).passed(), status);
+        }
     }
 
     @Test
@@ -104,6 +126,21 @@ class VerificationPolicyServiceTest {
         assertTrue(report.configured());
         assertFalse(report.error().isBlank());
         assertFalse(report.passed());
+    }
+
+    @Test
+    void policyOutsideWorkspaceCannotSupplyInstructions() throws IOException {
+        Path root = Files.createDirectories(workspace.resolve("project"));
+        policy("checks:\n  \"**\": \"outside-command\"\n");
+        try {
+            Files.createSymbolicLink(root.resolve("pilot.policy.yaml"), workspace.resolve("pilot.policy.yaml"));
+        } catch (UnsupportedOperationException | IOException denied) {
+            Assumptions.abort("当前系统无法创建符号链接");
+        }
+        var report = service.evaluate(root, List.of("App.java"), List.of());
+        assertFalse(report.passed());
+        assertTrue(report.required().isEmpty());
+        assertTrue(report.error().contains("工作区"));
     }
 
     @Test

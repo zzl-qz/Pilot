@@ -58,6 +58,16 @@ public final class ToolResults {
         return result != null && result.startsWith(CHANGE_TRACKING_INCOMPLETE);
     }
 
+    /** 任务 ID 只取命令元数据中的一行，程序打印的同名字段不属于运行时。 */
+    public static String commandTaskId(String result) {
+        if (result == null) {
+            return "";
+        }
+        return result.lines().takeWhile(line -> !"输出:".equals(line))
+            .filter(line -> line.matches("任务ID: [A-Za-z0-9_-]+")).map(line -> line.substring("任务ID: ".length()))
+            .findFirst().orElse("");
+    }
+
     /** 仅识别命令工具头部（输出正文之前）由运行时写入的嵌套 OS 沙箱环境提示，防止被命令输出内容伪造。 */
     public static boolean isNestedSandboxFailure(String result) {
         if (result == null || result.isEmpty()) {

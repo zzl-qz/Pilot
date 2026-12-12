@@ -30,6 +30,19 @@ import com.pilot.core.tool.ToolResults;
 
 class CompletionGateTest {
     @Test
+    void policyChecksExpireOnDocumentationEditsButUnchangedCodeTestsRemainReusable() {
+        var gate = new CompletionGate(true, "修改文档和代码");
+        String docs = "npm run docs:check → exit 0";
+        String code = "mvn test → exit 0";
+        gate.recordOutcome(List.of(), List.of(docs, code));
+        gate.recordOutcome(List.of("docs/example.md"), List.of());
+        assertTrue(gate.currentChecks().isEmpty());
+        assertEquals(List.of(code), gate.currentPassingTests());
+        gate.recordOutcome(List.of(), List.of(docs));
+        assertEquals(List.of(docs), gate.currentChecks());
+    }
+
+    @Test
     void openPlanNudgeExplicitlyInstructsCallingUpdatePlanForVerifiedSteps() {
         CompletionGate gate = new CompletionGate(true, "修复登录接口并跑通单测");
         List<PlanItem> plan = List.of(new PlanItem("补齐单测", PlanItem.IN_PROGRESS));

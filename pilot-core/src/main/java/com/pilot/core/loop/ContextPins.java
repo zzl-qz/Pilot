@@ -10,7 +10,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -22,8 +21,11 @@ import com.pilot.core.quality.VerificationCheck;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolPaths;
 import com.pilot.core.tool.ToolResults;
+import com.pilot.core.tool.command.CommandTaskStatus;
 import com.pilot.core.tool.runtime.ToolOutputArchiveReference;
+import com.pilot.core.util.Sha256;
 import com.pilot.core.util.Texts;
+import com.pilot.core.verify.VerifyCoordinator;
 import com.pilot.kit.wire.Jsons;
 
 import tools.jackson.databind.JsonNode;
@@ -34,6 +36,7 @@ final class ContextPins {
     private static final ObjectMapper JSON = Jsons.mapper();
     private static final String MARKER = "\n<pilot_context_metadata>";
     private static final String END = "</pilot_context_metadata>";
+    static final String MANUAL_HANDOFF_PREFIX = "[自此处起上下文交接摘要]";
     private static final String HANDOFF_PREFIX = "[上下文交接摘要";
     private static final String DROPPED_PREFIX = "[更早的 ";
     private static final String REPOSITORY_SNAPSHOT_PREFIX = "## 仓库现状";
@@ -42,6 +45,7 @@ final class ContextPins {
     private static final String TRUNCATED_GOAL_MARK = "\n…（超长目标已截断）\n";
     private static final String SHAVED_SUMMARY_MARK = "\n[中间已截断以留出上下文]\n";
     private static final String VERIFICATION_UNTRACKED_NOTE = "这次不把结果算作验证";
+    static final String TEST_VETO_PREFIX = "\n测试报告: ";
     /** 字段内截断的头部占比：首尾都留，任务名和验收条件才都在。 */
     private static final int GOAL_HEAD_PERCENT = 65;
     private static final int MAX_EVIDENCE_REFS = 24;
@@ -50,6 +54,7 @@ final class ContextPins {
     private static final int MAX_USER_CONSTRAINT_CHARS = 160;
     private static final int MAX_MODIFIED_FILES = 40;
     private static final int MAX_VERIFICATION_CHECKS = 6;
+    private static final int MAX_PENDING_COMMANDS = 8;
     private static final int MAX_VERIFICATION_CHECK_CHARS = 180;
     private static final int MAX_ENVIRONMENT_CONSTRAINTS = 8;
     private static final int MAX_DEAD_ENDS = 8;
@@ -63,25 +68,28 @@ final class ContextPins {
     private static final int REPEATED_FAILURE_THRESHOLD = 2;
 
     private static final Pattern EXIT_CODE_LINE = Pattern.compile("(?m)^退出码:\\s*(-?\\d+)\\s*$");
+    private static final Pattern WORKDIR_LINE = Pattern.compile("(?m)^工作目录:\\h*([^\\r\\n]+)$");
+    private static final Pattern TASK_ID_LINE = Pattern.compile("(?m)^任务ID: ([A-Za-z0-9_-]+)$");
     private static final Pattern STATUS_LINE = Pattern.compile("(?m)^状态:\\s*([A-Z_]+)\\s*$");
     private static final Pattern LIST_PREFIX = Pattern.compile("^(?:[-*•]\\s+|\\d+[.)、]\\s+|[a-zA-Z]\\)\\s+)");
     private static final Pattern CLAUSE_SPLIT = Pattern.compile("(?<=[。！？；])\\s*|(?<=[.!?])\\s+");
     private static final Pattern TRAILING_DELIM = Pattern.compile("[。！；]+$");
-    private static final Pattern CN_CONSTRAINT =
-        Pattern.compile("(?:(?<!要)不要|(?:^|[，,、：:\\s；])别(?:再|改|动|删|碰|加|用|破坏|修改|覆盖|提交|引入|新增|重构|升级|降级|去|把|让)|"
-            + "不得|禁止|严禁|切勿|千万别|绝不(?:要|能|允许)|不允许|只允许|仅允许|只能(?:改|修改|编辑|动|用|在)|仅限|仅修改|只修改|只改|"
-            + "保持.{0,12}(?:不变|原样|兼容|稳定)|向后兼容|零破坏|必须(?:保持|保留|使用|遵守|满足|通过|兼容)|务必(?:保持|保留|使用|遵守)|本轮只读|只读不改)");
-    private static final Pattern EN_CONSTRAINT =
-        Pattern.compile("(?i)\\b(?:do\\s+not|don't|must\\s+not|mustn't|never|forbid(?:den)?|prohibit(?:ed)?|"
-            + "avoid\\s+(?:modifying|changing|editing|touching|deleting|breaking|adding)|"
-            + "only\\s+(?:modify|edit|change|touch|update|use)|"
-            + "keep\\s+\\S+(?:\\s+\\S+){0,4}\\s+(?:unchanged|intact|compatible|as-is)|"
-            + "backward[- ]compatible|read[- ]only|must\\s+(?:keep|preserve|maintain|remain|use|follow))\\b");
+    private static final Pattern PROHIBITION =
+        Pattern.compile("(?<!要)不要|(?:^|[，,、：:\\s；])别(?:再|改|动|删|碰|加|用|破坏|修改|覆盖|提交|引入|新增|重构|升级|降级|去|把|让)|"
+            + "不得|禁止|严禁|切勿|千万别|绝不(?:要|能|允许)|不允许|本轮只读|只读不改|"
+            + "(?:^|[，,：:])\\s*(?:请|先|暂时|这次)?(?:取消|撤回|不再(?:做|实现|添加|需要|支持))|"
+            + "(?i)\\b(?:do\\s+not|don't|must\\s+not|mustn't|never|forbid(?:den)?|prohibit(?:ed)?|read[- ]only|"
+            + "avoid\\s+(?:modifying|changing|editing|touching|deleting|breaking|adding))\\b|^(?:please\\s+)?cancel\\b");
+    private static final Pattern REQUIREMENT = Pattern.compile("只允许|仅允许|只能(?:改|修改|编辑|动|用|在)|仅限|仅修改|只修改|只改|"
+        + "保持.{0,12}(?:不变|原样|兼容|稳定)|向后兼容|零破坏|必须(?:保持|保留|使用|遵守|满足|通过|兼容)|务必(?:保持|保留|使用|遵守)|"
+        + "(?i)\\b(?:only\\s+(?:modify|edit|change|touch|update|use)|"
+        + "keep\\s+\\S+(?:\\s+\\S+){0,4}\\s+(?:unchanged|intact|compatible|as-is)|"
+        + "backward[- ]compatible|must\\s+(?:keep|preserve|maintain|remain|use|follow))\\b");
     private static final Pattern MISSING_EXECUTABLE = Pattern.compile(
         "(?i)(?:CreateProcess error=2|Cannot run program|command not found|不是内部或外部命令|CommandNotFoundException)");
     private static final Pattern SHELL_MISSING_COMMAND = Pattern.compile("(?i)(?:不是内部或外部命令|CommandNotFoundException)");
     private static final Pattern VERIFICATION_ENTRY =
-        Pattern.compile("^(PASS|FAIL|STALE_PASS|STALE_FAIL)\\s+\\[([A-Z_]+)]\\s+(.+?)\\s+→\\s+(.+)$");
+        Pattern.compile("^(?:STALE_)?(PASS|FAIL|INCOMPLETE)\\s+\\[([A-Z_]+)]\\s+(.+)\\s+→\\s+(.+)$");
     private static final Pattern DEAD_END_ENTRY =
         Pattern.compile("^(denied|unavailable_tool|blocked_cmd|missing_path|repeated_fail):\\s+(.+?)\\s+—\\s+(.+)$");
     private static final List<String> WRITE_TOOLS = List.of(ToolNames.EDIT_FILE, ToolNames.CREATE_FILE,
@@ -96,15 +104,15 @@ final class ContextPins {
 
     static String capture(List<Message> messages, int end, String source, Function<String, Tool> toolLookup) {
         int safeEnd = messages == null ? 0 : Math.min(end, messages.size());
+        LimitSlots slots = new LimitSlots(1, source == null ? "" : source, Math.max(0, safeEnd - 1));
         if (safeEnd <= 1) {
-            return rendered(1, source == null ? "" : source, 0, List.of(), List.of(), List.of(), List.of(), List.of(),
-                List.of(), List.of(), List.of());
+            return slots.rendered();
         }
         Function<String, Tool> lookup = toolLookup == null ? name -> null : toolLookup;
         CaptureState state = new CaptureState();
         for (Message message : messages.subList(1, safeEnd)) {
             String text = message.content();
-            if (isHandoff(text)) {
+            if ("user".equals(message.role()) && isHandoff(text)) {
                 mergeHandoff(text, state);
             } else if ("user".equals(message.role())) {
                 addActivatedSkill(text, state.skills);
@@ -123,13 +131,42 @@ final class ContextPins {
                 processToolResult(message, text, state, lookup);
             }
         }
-        return rendered(1, source == null ? "" : source, safeEnd - 1, state.requests, state.references,
-            state.userConstraints.values(), state.modifiedFiles, state.verificationChecks.values(),
-            state.envConstraints, state.deadEnds.values(), state.skills);
+        slots.requests.addAll(state.requests);
+        slots.references.addAll(state.references);
+        slots.userConstraints.addAll(state.userConstraints.values());
+        slots.modifiedFiles.addAll(state.modifiedFiles);
+        slots.verificationChecks.addAll(state.verificationChecks.values());
+        slots.pendingCommands.putAll(state.pendingCommands);
+        slots.envConstraints.addAll(state.envConstraints);
+        slots.deadEnds.addAll(state.deadEnds.values());
+        slots.skills.addAll(state.skills);
+        slots.truncatedFields.addAll(state.truncatedFields);
+        // 先合并同一目标的重跑、重写，再对最终状态限额，防止后续通过提前挤掉唯一失败。
+        if (slots.userConstraints.size() > MAX_USER_CONSTRAINTS) {
+            slots.truncatedFields.add("user_constraints");
+            while (slots.userConstraints.size() > MAX_USER_CONSTRAINTS) {
+                evictConstraint(slots.userConstraints);
+            }
+        }
+        if (slots.modifiedFiles.size() > MAX_MODIFIED_FILES) {
+            slots.truncatedFields.add("modified_files");
+            slots.modifiedFiles.subList(0, slots.modifiedFiles.size() - MAX_MODIFIED_FILES).clear();
+        }
+        if (slots.pendingCommands.size() > MAX_PENDING_COMMANDS) {
+            slots.truncatedFields.add("pending_commands");
+            while (slots.pendingCommands.size() > MAX_PENDING_COMMANDS) {
+                slots.pendingCommands.pollFirstEntry();
+            }
+        }
+        while (slots.verificationChecks.size() > MAX_VERIFICATION_CHECKS) {
+            slots.evictVerification();
+        }
+        return slots.rendered();
     }
 
     static boolean isHandoff(String text) {
-        return text != null && (text.startsWith(HANDOFF_PREFIX) || text.startsWith(DROPPED_PREFIX));
+        return text != null && (text.startsWith(HANDOFF_PREFIX) || text.startsWith(MANUAL_HANDOFF_PREFIX)
+            || text.startsWith(DROPPED_PREFIX));
     }
 
     /** 在正文末尾追加说明；若消息以闭合元数据块收尾，则插在元数据块之前以保持尾部锚定不破坏。 */
@@ -195,11 +232,7 @@ final class ContextPins {
         return combined.length() <= maxChars ? combined : "";
     }
 
-    /**
-     * 按优先级优雅降级：先丢最旧证据引用 → 技能 → 中间较早请求 → 死路 → 环境限制 → 旧/非最新验证记录 → 已改文件，
-     * 死保原始目标、用户硬约束与最新用户指令；极端小上限下依次截断最新指令、精简硬约束、截断原始目标。
-     * 输出永远是闭合的元数据块且长度不超过 {@code max}，绝不在闭合标签外拼尾巴。
-     */
+    /** 按字段降级，避免截断 JSON。超长首轮和最新纠偏共享预算，任何一条都不能独占整块。 */
     static String limit(String pins, int max) {
         if (pins == null || max <= 0) {
             return "";
@@ -211,92 +244,69 @@ final class ContextPins {
         if (pins.startsWith(MARKER) && pins.endsWith(END) && pins.length() <= max) {
             return pins;
         }
+
         LimitSlots slots = LimitSlots.from(metadata);
         String fitted = slots.rendered();
         if (fitted.length() <= max) {
             return fitted;
         }
-        fitted = evictListBucket(slots, slots.references, max, fitted, list -> list.remove(0));
-        fitted = evictListBucket(slots, slots.skills, max, fitted, list -> list.remove(0));
         while (slots.requests.size() > 2 && fitted.length() > max) {
+            slots.truncatedFields.add("user_requests");
             slots.requests.remove(1);
             fitted = slots.rendered();
         }
-        fitted = evictListBucket(slots, slots.deadEnds, max, fitted, list -> list.remove(0));
-        fitted = evictListBucket(slots, slots.envConstraints, max, fitted, list -> list.remove(0));
-        fitted = evictListBucket(slots, slots.verificationChecks, max, fitted, ContextPins::evictOldestVerification);
-        fitted = evictListBucket(slots, slots.modifiedFiles, max, fitted, list -> list.remove(0));
         if (fitted.length() <= max) {
             return fitted;
         }
-        if (slots.requests.isEmpty()) {
-            fitted = evictListBucket(slots, slots.userConstraints, max, fitted, ContextPins::evictConstraint);
-            return fitted.length() <= max ? fitted : emptyMetadata(max);
-        }
-        if (slots.requests.size() == 2) {
-            String withLatest = truncateLatest(slots, slots.requests.get(0), slots.requests.get(1), max);
-            if (!withLatest.isEmpty()) {
-                return withLatest;
-            }
-            boolean oversizedGoal = slots.requests.get(0).length() > max / 2;
-            if (!oversizedGoal) {
-                while (!slots.userConstraints.isEmpty()) {
-                    evictConstraint(slots.userConstraints);
-                    fitted = slots.rendered();
-                    if (fitted.length() <= max) {
-                        return fitted;
-                    }
-                    withLatest = truncateLatest(slots, slots.requests.get(0), slots.requests.get(1), max);
-                    if (!withLatest.isEmpty()) {
-                        return withLatest;
-                    }
-                }
-            }
-            slots.requests.remove(1);
-            fitted = slots.rendered();
-            if (fitted.length() <= max) {
-                return fitted;
-            }
-        }
-        String goal = slots.requests.get(0);
-        if (goal.length() > max / 2 && !slots.userConstraints.isEmpty()) {
-            int constraintBudget = max / 3;
-            while (!slots.userConstraints.isEmpty() && jsonListLength(slots.userConstraints) > constraintBudget) {
-                evictConstraint(slots.userConstraints);
-            }
-            GoalFit withConstraints = truncateGoal(slots, goal, max);
-            if (withConstraints.keptChars() >= Math.min(32, goal.length())) {
-                return withConstraints.rendered();
-            }
-        }
-        fitted = evictListBucket(slots, slots.userConstraints, max, fitted, ContextPins::evictConstraint);
-        if (fitted.length() <= max) {
-            return fitted;
-        }
-        return truncateGoal(slots, goal, max).rendered();
-    }
 
-    /** 整桶快筛：清空整桶后仍超限时一次丢弃，避免在超大 goal 上逐项重复序列化上百次。 */
-    private static String evictListBucket(LimitSlots slots, List<String> bucket, int max, String currentFitted,
-        Consumer<List<String>> evictor) {
-        if (bucket.isEmpty() || currentFitted.length() <= max) {
-            return currentFitted;
-        }
-        if (bucket.size() > 2) {
-            List<String> backup = new ArrayList<>(bucket);
-            bucket.clear();
-            String emptyRendered = slots.rendered();
-            if (emptyRendered.length() > max) {
-                return emptyRendered;
-            }
-            bucket.addAll(backup);
-        }
-        String fitted = currentFitted;
-        while (!bucket.isEmpty() && fitted.length() > max) {
-            evictor.accept(bucket);
+        // 先为首尾两轮预留原文摘录。其余字段定型后，把剩余空间再还给两轮原文。
+        List<String> originals = List.copyOf(slots.requests);
+        int reserve = Math.max(32, max / 4 / Math.max(1, originals.size()));
+        if (originals.stream().anyMatch(request -> request.length() > reserve + TRUNCATED_GOAL_MARK.length())) {
+            slots.truncatedFields.add("user_requests");
+            slots.requests.replaceAll(request -> excerpt(request, reserve));
             fitted = slots.rendered();
         }
-        return fitted;
+        while (fitted.length() > max) {
+            if (!slots.references.isEmpty()) {
+                slots.references.removeFirst();
+            } else if (!slots.skills.isEmpty()) {
+                slots.skills.removeFirst();
+            } else if (!slots.deadEnds.isEmpty()) {
+                slots.deadEnds.removeFirst();
+            } else if (!slots.envConstraints.isEmpty()) {
+                slots.envConstraints.removeFirst();
+            } else if (!slots.modifiedFiles.isEmpty()) {
+                slots.truncatedFields.add("modified_files");
+                slots.modifiedFiles.removeFirst();
+            } else if (!slots.verificationChecks.isEmpty()) {
+                slots.evictVerification();
+            } else if (!slots.pendingCommands.isEmpty()) {
+                slots.truncatedFields.add("pending_commands");
+                slots.pendingCommands.pollFirstEntry();
+            } else if (!slots.userConstraints.isEmpty()) {
+                slots.truncatedFields.add("user_constraints");
+                evictConstraint(slots.userConstraints);
+            } else {
+                break;
+            }
+            fitted = slots.rendered();
+        }
+        if (fitted.length() <= max && originals.equals(slots.requests)) {
+            return fitted;
+        }
+        slots.truncatedFields.add("user_requests");
+        String result = slots.fitRequests(originals, max);
+        if (!result.isEmpty()) {
+            return result;
+        }
+        // 极小预算下宁可只保留用户原文，也不让溢出提示把目标全部挤掉。
+        slots.truncatedFields.clear();
+        result = slots.fitRequests(originals, max);
+        if (result.isEmpty() && originals.size() == 2) {
+            result = slots.fitRequests(List.of(originals.getFirst()), max);
+        }
+        return result.isEmpty() ? emptyMetadata(max) : result;
     }
 
     private static void processToolResult(Message message, String text, CaptureState state,
@@ -315,7 +325,8 @@ final class ContextPins {
         if (call == null || ToolResults.isSkipped(text)) {
             return;
         }
-        boolean commandTool = ToolNames.RUN_COMMAND.equals(call.name()) || ToolNames.COMMAND_STATUS.equals(call.name());
+        boolean commandTool = ToolNames.RUN_COMMAND.equals(call.name()) || ToolNames.COMMAND_STATUS.equals(call.name())
+            || ToolNames.STOP_COMMAND.equals(call.name());
         if (commandTool) {
             processCommandToolResult(call, text, nestedSandbox, state);
             return;
@@ -332,11 +343,19 @@ final class ContextPins {
             rawCmd = singleLine(argCmd);
         }
         String status = extractStatus(header);
-        if ("RUNNING".equals(status) || "STOPPING".equals(status)) {
+        Matcher task = TASK_ID_LINE.matcher(header);
+        if (task.find() && status != null) {
+            if (CommandTaskStatus.active(status)) {
+                String displayCmd = summarizeCommand(rawCmd, MAX_COMMAND_CHARS);
+                state.pendingCommands.putLast(task.group(1), (status + " " + displayCmd).strip());
+            } else {
+                state.pendingCommands.remove(task.group(1));
+            }
+        }
+        if (CommandTaskStatus.active(status) || ToolNames.STOP_COMMAND.equals(call.name())) {
             return;
         }
         Integer exitCode = extractExitCode(header);
-        String displayCmd = summarizeCommand(rawCmd, MAX_COMMAND_CHARS);
         if (ToolResults.isDenied(text)) {
             if (!nestedSandbox) {
                 String target = rawCmd.isEmpty() ? ToolCallPaths.describe(call) : rawCmd;
@@ -346,18 +365,46 @@ final class ContextPins {
         }
         // 必须先对未截断完整命令分类，防止长定向测试命令末尾的 test/verify 被切掉后误判为 OTHER。
         VerificationCheck.Kind kind = VerificationCheck.classifyCommand(rawCmd);
-        String cmdKey = normalizeCommandKey(displayCmd);
+        // 不同模块常在各自工作目录执行完全相同的测试命令，命令和目录一起继承、一起判定重跑。
+        Matcher directory = WORKDIR_LINE.matcher(header);
+        String workdir = directory.find() ? directory.group(1).strip()
+            : call.args() != null && call.args().get("workdir") instanceof String dir ? dir.strip() : "";
+        String scoped = workdir.isBlank() || ".".equals(workdir) ? rawCmd : rawCmd + " [workdir=" + workdir + "]";
+        String displayCmd = summarizeCommand(scoped, MAX_COMMAND_CHARS);
+        // 截掉的中段可能恰好是测试目标，写入稳定标识以便下一次压缩区分同首尾的长命令。
+        if (!displayCmd.equals(scoped)) {
+            displayCmd += " #" + Sha256.hex(VerificationCheck.commandKey(scoped)).substring(0, 16);
+        }
+        String cmdKey = VerificationCheck.commandKey(displayCmd);
         boolean untrackedVerify = text.contains(VERIFICATION_UNTRACKED_NOTE);
         boolean failed = ToolResults.isError(text) || ToolResults.isChangeTrackingIncomplete(text) || nestedSandbox
             || untrackedVerify || (exitCode != null && exitCode != 0)
             || (status != null && !"COMPLETED".equals(status));
-        boolean passed = !failed && (exitCode != null && exitCode == 0 || "COMPLETED".equals(status));
+        boolean passed = !failed && exitCode != null && exitCode == 0;
         if (kind.qualifies() && !cmdKey.isEmpty() && (passed || failed)) {
             String outcome = verificationOutcome(text, exitCode, status, passed, untrackedVerify);
-            String entry =
-                Texts.oneLine((passed ? "PASS" : "FAIL") + " [" + kind.name() + "] " + displayCmd + " → " + outcome,
-                    MAX_VERIFICATION_CHECK_CHARS);
-            putBoundedMap(state.verificationChecks, cmdKey, entry, MAX_VERIFICATION_CHECKS);
+            String result = passed ? "PASS" : "FAIL";
+            if (passed && kind == VerificationCheck.Kind.TEST) {
+                String veto = testVeto(header, text);
+                if (!veto.isEmpty()) {
+                    outcome = veto;
+                    result = "NO_TESTS".equals(veto) ? "INCOMPLETE" : "FAIL";
+                }
+            }
+            String entry = result + " [" + kind.name() + "] " + displayCmd + " → " + outcome;
+            String ref = ToolOutputArchiveReference.trailingReference(text);
+            if (ref != null && !"PASS".equals(result)) {
+                // 失败证据跟检查一起保留，避免后续大量读取把归档定位信息挤出 evidence_refs。
+                int end = ref.indexOf('；');
+                String locator = ref.substring("[工具输出存档 ".length(), end < 0 ? ref.length() - 1 : end);
+                if (entry.length() + locator.length() + 3 <= MAX_VERIFICATION_CHECK_CHARS) {
+                    entry += " [" + locator + "]";
+                }
+            }
+            String previous = state.verificationChecks.get(cmdKey);
+            if (!"INCOMPLETE".equals(result) || previous == null || !previous.startsWith("FAIL ")) {
+                state.verificationChecks.putLast(cmdKey, Texts.oneLine(entry, MAX_VERIFICATION_CHECK_CHARS));
+            }
         }
         if (passed && !rawCmd.isEmpty()) {
             healCommandDeadEnds(state, rawCmd);
@@ -378,6 +425,21 @@ final class ContextPins {
                 addDeadEnd(state.deadEnds, "repeated_fail", rawCmd, briefReason(text));
             }
         }
+    }
+
+    /** 清理工具正文前先沿用正式验证器判读测试报告，后续仅继承报告对零退出码的否决。 */
+    static String testVeto(String header, String text) {
+        if (header.endsWith(TEST_VETO_PREFIX + "TEST_REPORT_FAILED")) {
+            return "TEST_REPORT_FAILED";
+        }
+        if (header.endsWith(TEST_VETO_PREFIX + "NO_TESTS")) {
+            return "NO_TESTS";
+        }
+        String check = VerifyCoordinator.testCheck("", 0, text);
+        if (VerificationCheck.isFailing(check)) {
+            return "TEST_REPORT_FAILED";
+        }
+        return check.contains(" → NO_TESTS（") ? "NO_TESTS" : "";
     }
 
     private static void processNonCommandToolResult(ToolCall call, String text, CaptureState state,
@@ -417,93 +479,18 @@ final class ContextPins {
             healReadPathDeadEnds(state, path);
         }
         for (String path : written) {
-            addSlidingSet(state.modifiedFiles, path, MAX_MODIFIED_FILES);
+            state.modifiedFiles.addLast(path);
             healWritePathDeadEnds(state, path);
         }
         if (!written.isEmpty() && VerificationCheck.touchesVerifiableCode(written)) {
             markVerificationStale(state.verificationChecks);
+            state.truncatedFields.remove("verification_state.failures");
         }
-    }
-
-    /** 同时保留原始目标与最新用户指令的头尾摘录；空间放不下两条时返回空串，回落到只保留原始目标。 */
-    private static String truncateLatest(LimitSlots slots, String goal, String latest, int max) {
-        int minKeep = Math.min(32, latest.length());
-        if (minKeep <= 0 || slots.renderedWithRequests(List.of(goal, excerpt(latest, minKeep))).length() > max) {
-            return "";
-        }
-        int low = minKeep;
-        int high = latest.length();
-        String fitted = "";
-        while (low <= high) {
-            int keep = (low + high) >>> 1;
-            String candidate = slots.renderedWithRequests(List.of(goal, excerpt(latest, keep)));
-            if (candidate.length() <= max) {
-                fitted = candidate;
-                low = keep + 1;
-            } else {
-                high = keep - 1;
-            }
-        }
-        return fitted;
-    }
-
-    /** 单条目标自身就超限时只在字段内部截断，外层结构一个字都不动。 */
-    private static GoalFit truncateGoal(LimitSlots slots, String goal, int max) {
-        int low = 0;
-        int high = goal.length();
-        String fitted = "";
-        int bestKeep = 0;
-        while (low <= high) {
-            int keep = (low + high) >>> 1;
-            String candidate = slots.renderedWithRequests(List.of(excerpt(goal, keep)));
-            if (candidate.length() <= max) {
-                fitted = candidate;
-                bestKeep = keep;
-                low = keep + 1;
-            } else {
-                high = keep - 1;
-            }
-        }
-        return fitted.isEmpty() ? new GoalFit(emptyMetadata(max), 0) : new GoalFit(fitted, bestKeep);
-    }
-
-    private static String rendered(int schemaVersion, String source, int coveredMessages, Collection<String> requests,
-        Collection<String> references, Collection<String> userConstraints, Collection<String> modifiedFiles,
-        Collection<String> verificationChecks, Collection<String> envConstraints, Collection<String> deadEnds,
-        Collection<String> skills) {
-        Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("schema_version", schemaVersion);
-        payload.put("source_sha256", source);
-        payload.put("covered_messages", coveredMessages);
-        payload.put("user_requests", requests);
-        payload.put("evidence_refs", references);
-        if (!userConstraints.isEmpty()) {
-            payload.put("user_constraints", userConstraints);
-        }
-        if (!modifiedFiles.isEmpty()) {
-            payload.put("modified_files", modifiedFiles);
-        }
-        if (!verificationChecks.isEmpty()) {
-            Map<String, Object> verification = new LinkedHashMap<>();
-            verification.put("status", verificationStatus(verificationChecks));
-            verification.put("checks", verificationChecks);
-            payload.put("verification_state", verification);
-        }
-        if (!envConstraints.isEmpty()) {
-            payload.put("environment_constraints", envConstraints);
-        }
-        if (!deadEnds.isEmpty()) {
-            payload.put("dead_ends", deadEnds);
-        }
-        if (!skills.isEmpty()) {
-            payload.put("active_skills", skills);
-        }
-        return MARKER + JSON.writeValueAsString(payload) + END;
     }
 
     /** 首 65% + 截断标记 + 尾 35%：目标开头的任务名和结尾的验收条件都留下。 */
     private static String excerpt(String goal, int keep) {
-        if (keep >= goal.length()) {
+        if (keep + TRUNCATED_GOAL_MARK.length() >= goal.length()) {
             return goal;
         }
         int head = keep * GOAL_HEAD_PERCENT / 100;
@@ -578,6 +565,7 @@ final class ContextPins {
             }
             return;
         }
+        inheritStatus(metadata, state.truncatedFields, state.pendingCommands);
         metadata.path("evidence_refs")
             .forEach(item -> addSlidingSet(state.references, item.asString(""), MAX_EVIDENCE_REFS));
         if (metadata.path("environment_constraints").isArray()) {
@@ -596,7 +584,7 @@ final class ContextPins {
             metadata.path("modified_files").forEach(item -> {
                 String path = item.asString("").strip();
                 if (ToolCallPaths.validTrackedPath(path)) {
-                    addSlidingSet(state.modifiedFiles, path, MAX_MODIFIED_FILES);
+                    state.modifiedFiles.addLast(path);
                 }
             });
         }
@@ -609,8 +597,15 @@ final class ContextPins {
             verification.path("checks")
                 .forEach(item -> inheritVerificationCheck(item.asString(""), state.verificationChecks));
         }
+        // 手动摘要的旧格式包含界面上仍然保留的前缀。跳过相同前缀，不能对用户重复确认的指令做全局去重。
+        int prefix = text.startsWith(MANUAL_HANDOFF_PREFIX) ? state.requests.size() : 0;
+        int index = 0;
         for (JsonNode item : metadata.path("user_requests")) {
             String request = item.asString("");
+            if (index < prefix && request.equals(state.requests.get(index++))) {
+                continue;
+            }
+            prefix = 0;
             if (!isInternal(request)) {
                 state.requests.add(request);
             }
@@ -631,7 +626,7 @@ final class ContextPins {
         for (String line : block.lines().toList()) {
             String path = line.strip();
             if (ToolCallPaths.validTrackedPath(path)) {
-                addSlidingSet(modifiedFiles, path, MAX_MODIFIED_FILES);
+                modifiedFiles.addLast(path);
             }
         }
     }
@@ -657,14 +652,27 @@ final class ContextPins {
                 if (rawTrimmed.endsWith("?") || rawTrimmed.endsWith("？")) {
                     continue;
                 }
-                String clause =
-                    Texts.oneLine(TRAILING_DELIM.matcher(rawTrimmed).replaceFirst(""), MAX_USER_CONSTRAINT_CHARS);
-                if (clause.length() < MIN_CONSTRAINT_CHARS) {
-                    continue;
+                String clause = TRAILING_DELIM.matcher(rawTrimmed).replaceFirst("");
+                Matcher signal = PROHIBITION.matcher(clause);
+                if (!signal.find()) {
+                    signal = REQUIREMENT.matcher(clause);
+                    if (!signal.find()) {
+                        continue;
+                    }
                 }
-                if (CN_CONSTRAINT.matcher(clause).find() || EN_CONSTRAINT.matcher(clause).find()) {
-                    addUserConstraint(clause, constraints);
+                // 禁止项可能埋在一整行的中间。先定位再限长，保留一段前文说明适用对象。
+                if (clause.length() > MAX_USER_CONSTRAINT_CHARS) {
+                    int start = Math.max(0, signal.start() - MAX_USER_CONSTRAINT_CHARS / 4);
+                    if (Character.isLowSurrogate(clause.charAt(start))) {
+                        start++;
+                    }
+                    int end = Math.min(clause.length(), start + MAX_USER_CONSTRAINT_CHARS);
+                    if (Character.isHighSurrogate(clause.charAt(end - 1))) {
+                        end--;
+                    }
+                    clause = clause.substring(start, end);
                 }
+                addUserConstraint(clause, constraints);
             }
         }
     }
@@ -676,7 +684,6 @@ final class ContextPins {
             || line.startsWith("</");
     }
 
-    /** 满额时保住最早 2 条首轮硬约束与最近 6 条中途纠偏约束，淘汰中间最旧项。 */
     private static void addUserConstraint(String raw, LinkedHashMap<String, String> constraints) {
         String clause = Texts.oneLine(raw, MAX_USER_CONSTRAINT_CHARS);
         if (clause.length() < MIN_CONSTRAINT_CHARS) {
@@ -685,9 +692,6 @@ final class ContextPins {
         String key = normalizeConstraintKey(clause);
         if (key.isEmpty() || constraints.containsKey(key)) {
             return;
-        }
-        if (constraints.size() >= MAX_USER_CONSTRAINTS) {
-            removeAtIndex(constraints, PINNED_HEAD_CONSTRAINTS);
         }
         constraints.put(key, clause);
     }
@@ -779,25 +783,24 @@ final class ContextPins {
             return;
         }
         Matcher matcher = VERIFICATION_ENTRY.matcher(clean);
-        String key = matcher.matches() ? normalizeCommandKey(matcher.group(3)) : normalizeCommandKey(clean);
+        String key = VerificationCheck.commandKey(matcher.matches() ? matcher.group(3) : clean);
         if (!key.isEmpty()) {
-            putBoundedMap(checks, key, clean, MAX_VERIFICATION_CHECKS);
+            checks.putLast(key, clean);
         }
     }
 
     private static void markVerificationStale(LinkedHashMap<String, String> checks) {
         for (Map.Entry<String, String> entry : checks.entrySet()) {
             String value = entry.getValue();
-            if (value.startsWith("PASS ")) {
-                entry.setValue("STALE_PASS " + value.substring("PASS ".length()));
-            } else if (value.startsWith("FAIL ")) {
-                entry.setValue("STALE_FAIL " + value.substring("FAIL ".length()));
+            if (!value.startsWith("STALE_")) {
+                entry.setValue("STALE_" + value);
             }
         }
     }
 
     private static String verificationStatus(Collection<String> checks) {
         boolean anyPass = false;
+        boolean incomplete = false;
         for (String check : checks) {
             if (check.startsWith("FAIL ")) {
                 return "failed";
@@ -805,6 +808,12 @@ final class ContextPins {
             if (check.startsWith("PASS ")) {
                 anyPass = true;
             }
+            if (check.startsWith("INCOMPLETE ")) {
+                incomplete = true;
+            }
+        }
+        if (incomplete) {
+            return "incomplete";
         }
         return anyPass ? "verified" : "stale";
     }
@@ -1039,10 +1048,6 @@ final class ContextPins {
         return matcher.find() ? matcher.group(1) : null;
     }
 
-    private static String normalizeCommandKey(String raw) {
-        return raw == null || raw.isBlank() ? "" : singleLine(raw).replace('\\', '/').toLowerCase(Locale.ROOT);
-    }
-
     private static String normalizeKey(String raw) {
         return normalizeDeadEndTarget(raw).toLowerCase(Locale.ROOT);
     }
@@ -1083,57 +1088,29 @@ final class ContextPins {
         target.put(key, value);
     }
 
-    private static void removeAtIndex(LinkedHashMap<String, String> map, int index) {
-        int current = 0;
-        for (Iterator<String> iterator = map.keySet().iterator(); iterator.hasNext();) {
-            iterator.next();
-            if (current == index) {
-                iterator.remove();
+    /** 优先淘汰一般要求，保留用户的禁止项和取消指令。同级别保留开头两条与最新一次纠偏。 */
+    private static void evictConstraint(List<String> constraints) {
+        int middle = constraints.size() > PINNED_HEAD_CONSTRAINTS + 1 ? PINNED_HEAD_CONSTRAINTS : 0;
+        for (int i = 0; i < constraints.size(); i++) {
+            int index = (middle + i) % constraints.size();
+            if (!PROHIBITION.matcher(constraints.get(index)).find()) {
+                constraints.remove(index);
                 return;
             }
-            current++;
         }
+        constraints.remove(middle);
     }
 
-    /** 淘汰优先级：STALE_PASS → STALE_FAIL →（存在活跃 FAIL 时优先淘汰 PASS，杜绝失败反转为 verified）→ 最旧活跃项。 */
-    private static void evictOldestVerification(List<String> checks) {
-        if (removeFirstWithPrefix(checks, "STALE_PASS ") || removeFirstWithPrefix(checks, "STALE_FAIL ")) {
-            return;
+    private static void inheritStatus(JsonNode metadata, Set<String> truncated, LinkedHashMap<String, String> pending) {
+        metadata.path("truncated_fields").forEach(field -> truncated.add(field.asString("")));
+        JsonNode commands = metadata.path("pending_commands");
+        if (commands.isObject()) {
+            commands.properties().forEach(entry -> pending.putLast(entry.getKey(), entry.getValue().asString("")));
         }
-        boolean hasActiveFail = checks.stream().anyMatch(item -> item.startsWith("FAIL "));
-        if (hasActiveFail && removeFirstWithPrefix(checks, "PASS ")) {
-            return;
-        }
-        checks.remove(0);
-    }
-
-    private static boolean removeFirstWithPrefix(List<String> list, String prefix) {
-        for (int i = 0; i < list.size(); i++) {
-            if (list.get(i).startsWith(prefix)) {
-                list.remove(i);
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static void evictConstraint(List<String> constraints) {
-        if (constraints.size() > 2) {
-            constraints.remove(1);
-        } else {
-            constraints.remove(0);
-        }
-    }
-
-    private static int jsonListLength(List<String> items) {
-        return JSON.writeValueAsString(items).length();
-    }
-
-    private record GoalFit(String rendered, int keptChars) {
     }
 
     private static final class CaptureState {
-        private final LinkedHashSet<String> requests = new LinkedHashSet<>();
+        private final List<String> requests = new ArrayList<>();
         private final LinkedHashSet<String> references = new LinkedHashSet<>();
         private final LinkedHashMap<String, String> userConstraints = new LinkedHashMap<>();
         private final LinkedHashSet<String> modifiedFiles = new LinkedHashSet<>();
@@ -1141,6 +1118,8 @@ final class ContextPins {
         private final LinkedHashSet<String> envConstraints = new LinkedHashSet<>();
         private final LinkedHashMap<String, String> deadEnds = new LinkedHashMap<>();
         private final LinkedHashSet<String> skills = new LinkedHashSet<>();
+        private final LinkedHashMap<String, String> pendingCommands = new LinkedHashMap<>();
+        private final LinkedHashSet<String> truncatedFields = new LinkedHashSet<>();
         private final Map<String, ToolCall> callsById = new HashMap<>();
         private final Map<String, Integer> repeatFailureCounts = new HashMap<>();
     }
@@ -1158,6 +1137,9 @@ final class ContextPins {
         private final List<String> deadEnds = new ArrayList<>();
         private final List<String> skills = new ArrayList<>();
 
+        private final LinkedHashMap<String, String> pendingCommands = new LinkedHashMap<>();
+        private final LinkedHashSet<String> truncatedFields = new LinkedHashSet<>();
+
         private LimitSlots(int schemaVersion, String source, int coveredMessages) {
             this.schemaVersion = schemaVersion;
             this.source = source;
@@ -1167,6 +1149,7 @@ final class ContextPins {
         private static LimitSlots from(JsonNode metadata) {
             LimitSlots slots = new LimitSlots(metadata.path("schema_version").asInt(1),
                 metadata.path("source_sha256").asString(""), metadata.path("covered_messages").asInt(0));
+            inheritStatus(metadata, slots.truncatedFields, slots.pendingCommands);
             copyArray(metadata.path("evidence_refs"), slots.references);
             copyArray(metadata.path("user_requests"), slots.requests);
             copyArray(metadata.path("user_constraints"), slots.userConstraints);
@@ -1188,9 +1171,80 @@ final class ContextPins {
             return renderedWithRequests(requests);
         }
 
+        private String fitRequests(List<String> originals, int max) {
+            int low = 1;
+            int high = Math.min(max, originals.stream().mapToInt(String::length).max().orElse(0));
+            String best = "";
+            while (low <= high) {
+                int keep = (low + high) >>> 1;
+                List<String> excerpts = originals.stream().map(request -> excerpt(request, keep)).toList();
+                String candidate = renderedWithRequests(excerpts);
+                if (candidate.length() <= max) {
+                    best = candidate;
+                    low = keep + 1;
+                } else {
+                    high = keep - 1;
+                }
+            }
+            return best;
+        }
+
+        private void evictVerification() {
+            truncatedFields.add("verification_state.checks");
+            for (String prefix : List.of("STALE_PASS ", "STALE_INCOMPLETE ", "STALE_FAIL ", "PASS ", "INCOMPLETE ")) {
+                for (int i = 0; i < verificationChecks.size(); i++) {
+                    if (verificationChecks.get(i).startsWith(prefix)) {
+                        verificationChecks.remove(i);
+                        return;
+                    }
+                }
+            }
+            verificationChecks.removeFirst();
+            truncatedFields.add("verification_state.failures");
+        }
+
         private String renderedWithRequests(List<String> reqs) {
-            return ContextPins.rendered(schemaVersion, source, coveredMessages, reqs, references, userConstraints,
-                modifiedFiles, verificationChecks, envConstraints, deadEnds, skills);
+            Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("schema_version", schemaVersion);
+            payload.put("source_sha256", source);
+            payload.put("covered_messages", coveredMessages);
+            payload.put("user_requests", reqs);
+            payload.put("evidence_refs", references);
+            if (!userConstraints.isEmpty()) {
+                payload.put("user_constraints", userConstraints);
+            }
+            if (!modifiedFiles.isEmpty()) {
+                payload.put("modified_files", modifiedFiles);
+            }
+            if (!verificationChecks.isEmpty()) {
+                String status = verificationStatus(verificationChecks);
+                if ("verified".equals(status) && truncatedFields.contains("verification_state.failures")) {
+                    status = "incomplete";
+                }
+                Map<String, Object> verification = new LinkedHashMap<>();
+                verification.put("status", status);
+                verification.put("checks", verificationChecks);
+                payload.put("verification_state", verification);
+            }
+            if (!pendingCommands.isEmpty()) {
+                payload.put("pending_commands", pendingCommands);
+            }
+            if (!envConstraints.isEmpty()) {
+                payload.put("environment_constraints", envConstraints);
+            }
+            if (!deadEnds.isEmpty()) {
+                payload.put("dead_ends", deadEnds);
+            }
+            if (!skills.isEmpty()) {
+                payload.put("active_skills", skills);
+            }
+            if (!truncatedFields.isEmpty()) {
+                payload.put("truncated_fields", truncatedFields);
+            }
+            if (truncatedFields.contains("user_requests") || truncatedFields.contains("user_constraints")) {
+                payload.put("user_history_tool", "read_task_history");
+            }
+            return MARKER + JSON.writeValueAsString(payload) + END;
         }
     }
 }
