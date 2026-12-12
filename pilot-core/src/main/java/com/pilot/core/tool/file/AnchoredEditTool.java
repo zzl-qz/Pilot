@@ -4,12 +4,12 @@ package com.pilot.core.tool.file;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.HashSet;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -28,6 +28,7 @@ import com.pilot.core.tool.SnapshotSink;
 import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.WritesFiles;
 import com.pilot.core.tool.runtime.ReadGuard;
+import com.pilot.core.tool.runtime.ReadGuard.LineChange;
 import com.pilot.core.util.Texts;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.kit.schema.Param;
@@ -114,13 +115,18 @@ public final class AnchoredEditTool extends BoundTool<AnchoredEditTool.Args> imp
 
     private ToolResult commitTransaction(List<FilePatch> patches) throws IOException {
         EditTransaction transaction = new EditTransaction();
-        List<Path> resolvedFiles = stageAllPatches(transaction, patches);
+        Map<Path, List<LineChange>> changes = stageAllPatches(transaction, patches);
+        List<Path> resolvedFiles = List.copyOf(changes.keySet());
         Object baseline = PostEditDiagnostics.captureBaselineSafe(diagnostics, resolvedFiles);
         for (Path file : resolvedFiles) {
             snapshots.beforeWrite(file);
         }
+        // 所有文件完成诊断和快照后再统一复核，避免上一份快照完成后用户保存的内容被覆盖。
+        for (Path file : resolvedFiles) {
+            ensureFileObservedAndFresh(file, pathValidator.display(file));
+        }
         TransactionJournal journal = transaction.commit();
-        List<String> changedPaths = recordCommitEffects(journal.modifiedFiles());
+        List<String> changedPaths = recordCommitEffects(journal.modifiedFiles(), changes);
         String baseMessage = "Committed transaction " + journal.transactionId() + " across " + changedPaths.size()
             + " file(s): " + String.join(", ", changedPaths);
         String finalMessage =
@@ -128,30 +134,44 @@ public final class AnchoredEditTool extends BoundTool<AnchoredEditTool.Args> imp
         return new ToolResult(finalMessage, changedPaths, List.of());
     }
 
-    private List<Path> stageAllPatches(EditTransaction transaction, List<FilePatch> patches) throws IOException {
-        List<Path> resolvedFiles = new ArrayList<>(patches.size());
-        Set<Path> seenPaths = new HashSet<>();
+    private Map<Path, List<LineChange>> stageAllPatches(EditTransaction transaction, List<FilePatch> patches)
+        throws IOException {
+        Map<Path, List<LineChange>> changes = new LinkedHashMap<>();
         for (FilePatch patch : patches) {
             Path resolved = pathValidator.resolveWritable(patch.path());
-            Checks.isTrue(seenPaths.add(resolved), () -> new IllegalArgumentException("Duplicate target file \""
+            Checks.isTrue(!changes.containsKey(resolved), () -> new IllegalArgumentException("Duplicate target file \""
                 + patch.path() + "\" in anchored_edit batch: expected each file once per transaction"));
             ensureFileObservedAndFresh(resolved, patch.path());
-            stageSingleFile(transaction, resolved, patch);
-            resolvedFiles.add(resolved);
+            changes.put(resolved, stageSingleFile(transaction, resolved, patch));
         }
-        return resolvedFiles;
+        return changes;
     }
 
-    private void stageSingleFile(EditTransaction transaction, Path resolved, FilePatch patch) throws IOException {
+    private List<LineChange> stageSingleFile(EditTransaction transaction, Path resolved, FilePatch patch)
+        throws IOException {
         try {
+            List<AnchoredEditOperation> operations = parseOperations(patch.operations());
+            List<LineChange> changes = operations.stream().map(AnchoredEditTool::lineChange)
+                .sorted(Comparator.comparingInt(LineChange::start)).toList();
+            String unseen = readGuard.checkEdit(resolved, changes);
+            Checks.isTrue(unseen.isEmpty(), () -> new IllegalStateException(unseen));
             EditableText.DecodedText decoded = EditableText.readDecodedForReplacement(resolved, patch.path());
-            String updatedText =
-                AnchoredPatch.applyToContent(patch.path(), decoded.text(), parseOperations(patch.operations()));
+            String updatedText = AnchoredPatch.applyToContent(patch.path(), decoded.text(), operations);
             transaction.stageEncodedContent(resolved, updatedText, decoded.encode(updatedText));
+            return changes;
         } catch (RuntimeException failure) {
             readGuard.invalidateDeliveredView(resolved);
             throw failure;
         }
+    }
+
+    private static LineChange lineChange(AnchoredEditOperation operation) {
+        int start = operation.startAnchor().lineNumber();
+        int end = operation.endAnchor().lineNumber();
+        int removed = operation.action() == EditAction.INSERT_AFTER ? 0 : end - start + 1;
+        int added = operation.action() == EditAction.DELETE_RANGE ? 0
+            : Math.max(1, (int)operation.replacementText().lines().count());
+        return new LineChange(start, end, added - removed);
     }
 
     private void ensureFileObservedAndFresh(Path resolved, String rawPath) {
@@ -161,11 +181,11 @@ public final class AnchoredEditTool extends BoundTool<AnchoredEditTool.Args> imp
             + "\" changed on disk after last read: expected fresh read_file or read_symbol before editing"));
     }
 
-    private List<String> recordCommitEffects(List<Path> modifiedFiles) {
+    private List<String> recordCommitEffects(List<Path> modifiedFiles, Map<Path, List<LineChange>> changes) {
         List<String> displayPaths = new ArrayList<>(modifiedFiles.size());
         for (Path file : modifiedFiles) {
             snapshots.afterWrite(file);
-            readGuard.observed(file);
+            readGuard.observedEdit(file, changes.get(file));
             displayPaths.add(pathValidator.display(file));
         }
         readGuard.noteWrite();

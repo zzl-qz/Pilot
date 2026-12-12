@@ -3,9 +3,11 @@ package com.pilot.core.tool.file;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -28,6 +30,7 @@ import com.pilot.core.tool.file.PatchParser.Kind;
 import com.pilot.core.tool.file.PatchParser.Line;
 import com.pilot.core.tool.file.PatchParser.Operation;
 import com.pilot.core.tool.runtime.ReadGuard;
+import com.pilot.core.tool.runtime.ReadGuard.LineChange;
 import com.pilot.core.util.FileTrees;
 import com.pilot.core.util.Texts;
 import com.pilot.core.workspace.PathValidator;
@@ -117,19 +120,19 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
         Object diagBaseline = PostEditDiagnostics.captureBaselineSafe(diagnostics, writtenTargets);
 
         List<String> applied = new ArrayList<>();
-        List<AppliedStep> committed = new ArrayList<>();
+        List<Planned> committed = new ArrayList<>();
         Set<String> changed = new LinkedHashSet<>();
         try {
             for (Planned step : plan) {
-                committed.add(write(step));
+                write(step);
+                committed.add(step);
                 applied.add(step.summary());
                 changed.addAll(step.changed());
             }
         } catch (IOException | RuntimeException e) {
             List<String> rollbackErrors = rollback(committed);
             if (rollbackErrors.isEmpty()) {
-                return new ToolResult("ERROR: 写入失败: " + e.getMessage() + "。已自动回滚本次补丁的全部已写步骤，工作区文件已恢复原状。", List.of(),
-                    List.of());
+                return new ToolResult("ERROR: 写入失败: " + e.getMessage() + "。已自动回滚本次补丁的全部已写步骤。", List.of(), List.of());
             }
             String done = applied.isEmpty() ? "没有文件被修改" : "已写入：" + String.join("；", applied);
             return new ToolResult("ERROR: 写入失败: " + e.getMessage() + "。" + done + "；部分回滚失败（"
@@ -159,10 +162,7 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
     }
 
     private record Planned(Kind kind, Path file, Path target, byte[] originalBytes, byte[] encodedBytes, String summary,
-        List<String> changed) {
-    }
-
-    private record AppliedStep(Kind kind, Path file, Path target, byte[] originalBytes) {
+        List<String> changed, List<LineChange> changes) {
     }
 
     private List<Planned> plan(List<Operation> operations) throws IOException {
@@ -178,13 +178,13 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
                         () -> new PatchException("文件已存在: " + shown + "，修改请用 Update File"));
                     String content = String.join("\n", op.addLines()) + (op.addLines().isEmpty() ? "" : "\n");
                     plan.add(new Planned(Kind.ADD, file, null, null, content.getBytes(StandardCharsets.UTF_8),
-                        "新增 " + shown + "（" + op.addLines().size() + " 行）", List.of(shown)));
+                        "新增 " + shown + "（" + op.addLines().size() + " 行）", List.of(shown), List.of()));
                 }
                 case DELETE -> {
                     requireExistingFile(file, shown);
                     requireObserved(file, shown);
                     plan.add(new Planned(Kind.DELETE, file, null, Files.readAllBytes(file), null, "删除 " + shown,
-                        List.of(shown)));
+                        List.of(shown), List.of()));
                 }
                 case UPDATE -> {
                     Planned update = planUpdate(op, file, shown);
@@ -204,8 +204,8 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
     private Planned planUpdate(Operation op, Path file, String shown) throws IOException {
         requireExistingFile(file, shown);
         requireObserved(file, shown);
-        EditableText.DecodedText decoded = EditableText.readDecodedForPatch(file, shown);
-        byte[] originalBytes = Files.readAllBytes(file);
+        byte[] originalBytes = EditableText.readBytesForPatch(file, shown);
+        EditableText.DecodedText decoded = EditableText.decode(originalBytes);
         PatchedText updated;
         try {
             updated = applyHunks(decoded.text(), op.hunks(), shown);
@@ -214,6 +214,8 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
             throw e;
         }
 
+        String unseen = reads.checkEdit(file, updated.changes());
+        Checks.isTrue(unseen.isEmpty(), () -> new PatchException(unseen));
         Path target = file;
         String targetShown = shown;
         if (op.moveTo() != null && !op.moveTo().isBlank()) {
@@ -230,13 +232,13 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
         String summary = (moved ? "重命名 " + shown + " → " + targetShown : "修改 " + shown) + "（+" + updated.added() + " -"
             + updated.removed() + rangeNote + "）";
         return new Planned(Kind.UPDATE, file, moved ? target : null, originalBytes, decoded.encode(updated.text()),
-            summary, changed);
+            summary, changed, updated.changes());
     }
 
     private static final java.util.regex.Pattern UNIFIED_HEADER =
         java.util.regex.Pattern.compile("^-(\\d+)(?:,\\d+)?\\s+\\+\\d+(?:,\\d+)?(?:\\s*@@\\s*(.*))?$");
 
-    private record PatchedText(String text, int added, int removed, List<String> lineRanges) {
+    private record PatchedText(String text, int added, int removed, List<String> lineRanges, List<LineChange> changes) {
     }
 
     private record LocatedHunk(int position, String searchBaseIndent, String fileBaseIndent) {
@@ -260,6 +262,7 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
         int added = 0;
         int removed = 0;
         List<String> lineRanges = new ArrayList<>(hunks.size());
+        List<LineChange> changes = new ArrayList<>(hunks.size());
         for (int i = 0; i < hunks.size(); i++) {
             int hunkIndex = i;
             Hunk hunk = hunks.get(i);
@@ -283,6 +286,12 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
                 located = locate(lines, hunk, start, shown, i + 1);
             }
             int position = located.position();
+            int oldCount = hunk.oldLines().size();
+            // 上一处替换可能已推移后续行。纯插入核对插入点前一行。
+            int originalPosition = position - added + removed;
+            int oldStart = oldCount == 0 ? Math.max(1, originalPosition) : originalPosition + 1;
+            changes.add(new LineChange(oldStart, Math.max(oldStart, originalPosition + oldCount),
+                hunk.newLineCount() - oldCount));
             List<String> replacement = new ArrayList<>();
             int oldIndex = 0;
             for (Line line : hunk.ordered()) {
@@ -306,7 +315,7 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
             added += hunk.newLineCount();
         }
         String text = bom + String.join("\n", lines) + (trailingNewline && !lines.isEmpty() ? "\n" : "");
-        return new PatchedText(text.replace("\n", eol), added, removed, List.copyOf(lineRanges));
+        return new PatchedText(text.replace("\n", eol), added, removed, List.copyOf(lineRanges), List.copyOf(changes));
     }
 
     /**
@@ -558,11 +567,21 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
 
     // ---- 落盘 ----
 
-    private AppliedStep write(Planned step) throws IOException {
+    private void requireUnchanged(Path file, byte[] expected) throws IOException {
+        String shown = paths.display(file);
+        boolean samePath = paths.resolveWritable(shown).equals(file);
+        boolean same = samePath && (expected == null ? Files.notExists(file, LinkOption.NOFOLLOW_LINKS)
+            : Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) && Files.size(file) == expected.length
+                && Arrays.equals(Files.readAllBytes(file), expected));
+        Checks.isTrue(same, () -> new PatchException(shown + " 已被外部修改，请先 read_file 核对最新内容"));
+    }
+
+    private void write(Planned step) throws IOException {
         switch (step.kind()) {
             case ADD -> {
                 Files.createDirectories(step.file().getParent());
                 snapshots.beforeWrite(step.file());
+                requireUnchanged(step.file(), null);
                 boolean created = false;
                 try (var out =
                     Files.newOutputStream(step.file(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
@@ -577,27 +596,27 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
                 snapshots.afterWrite(step.file());
                 reads.observed(step.file());
                 reads.noteWrite();
-                return new AppliedStep(Kind.ADD, step.file(), null, null);
             }
             case DELETE -> {
                 snapshots.beforeWrite(step.file());
+                requireUnchanged(step.file(), step.originalBytes());
                 Files.delete(step.file());
                 snapshots.afterWrite(step.file());
                 reads.noteWrite();
-                return new AppliedStep(Kind.DELETE, step.file(), null, step.originalBytes());
             }
             case UPDATE -> {
                 if (step.target() == null) {
                     snapshots.beforeWrite(step.file());
+                    requireUnchanged(step.file(), step.originalBytes());
                     FileTrees.writeAtomic(step.file(), step.encodedBytes());
                     snapshots.afterWrite(step.file());
-                    reads.observed(step.file());
+                    reads.observedEdit(step.file(), step.changes());
                     reads.noteWrite();
-                    return new AppliedStep(Kind.UPDATE, step.file(), null, step.originalBytes());
                 } else {
                     Files.createDirectories(step.target().getParent());
                     snapshots.beforeWrite(step.file());
                     snapshots.beforeWrite(step.target());
+                    requireUnchanged(step.target(), null);
                     boolean created = false;
                     try (var out =
                         Files.newOutputStream(step.target(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
@@ -610,8 +629,10 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
                         throw e;
                     }
                     try {
+                        requireUnchanged(step.file(), step.originalBytes());
                         Files.delete(step.file());
-                    } catch (IOException e) {
+                    } catch (IOException | RuntimeException e) {
+                        requireUnchanged(step.target(), step.encodedBytes());
                         Files.deleteIfExists(step.target());
                         throw e;
                     }
@@ -619,18 +640,23 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
                     snapshots.afterWrite(step.target());
                     reads.observed(step.target());
                     reads.noteWrite();
-                    return new AppliedStep(Kind.UPDATE, step.file(), step.target(), step.originalBytes());
                 }
             }
             default -> throw new IllegalStateException("不支持的补丁操作类型：" + step.kind());
         }
     }
 
-    private List<String> rollback(List<AppliedStep> committed) {
+    private List<String> rollback(List<Planned> committed) {
         List<String> errors = new ArrayList<>();
         for (int i = committed.size() - 1; i >= 0; i--) {
-            AppliedStep step = committed.get(i);
+            Planned step = committed.get(i);
             try {
+                if (step.target() != null) {
+                    requireUnchanged(step.file(), null);
+                    requireUnchanged(step.target(), step.encodedBytes());
+                } else {
+                    requireUnchanged(step.file(), step.encodedBytes());
+                }
                 switch (step.kind()) {
                     case ADD -> {
                         Files.deleteIfExists(step.file());

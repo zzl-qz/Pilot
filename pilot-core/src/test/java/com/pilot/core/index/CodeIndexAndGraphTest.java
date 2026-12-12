@@ -18,6 +18,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import com.pilot.core.tool.code.ImpactRadiusTool;
 import com.pilot.core.tool.code.ReadSymbolTool;
+import com.pilot.core.tool.runtime.ReadGuard.LineRange;
 import com.pilot.core.tool.runtime.ReadTracker;
 import com.pilot.core.workspace.AgentScope;
 import com.pilot.core.workspace.PathValidator;
@@ -109,7 +110,9 @@ class CodeIndexAndGraphTest {
         ReadSymbolTool readTool = new ReadSymbolTool(validator, index, reads);
         String rendered = readTool.execute(new ReadSymbolTool.Args("addValues", null, 0));
         assertTrue(rendered.contains("METHOD addValues (src/Sample.java:2-4)"));
-        assertTrue(reads.isObserved(validator.resolve("src/Sample.java")));
+        Path resolved = validator.resolve("src/Sample.java");
+        assertTrue(reads.isObserved(resolved));
+        assertEquals(List.of(new LineRange(2, 4)), reads.deliveredRanges(resolved, reads.observationStamp(resolved)));
 
         String impactText = new ImpactRadiusTool(validator, index).execute(new ImpactRadiusTool.Args("addValues"));
         assertTrue(impactText.contains("Definitions (1):"));

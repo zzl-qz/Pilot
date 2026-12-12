@@ -90,13 +90,16 @@ public final class ReadSymbolTool extends BoundTool.ParallelReadOnly<ReadSymbolT
 
     private String renderMatchedSymbol(SymbolEntry entry, Integer rawContextLines) throws IOException {
         Path resolvedFile = pathValidator.resolve(entry.relativePath());
+        String stamp = readGuard.observationStamp(resolvedFile);
         List<String> lines = readNormalizedLines(resolvedFile);
         int padding = rawContextLines == null ? DEFAULT_CONTEXT_LINES : rawContextLines;
         int startLine = Math.max(1, entry.startLine() - padding);
         int endLine = Math.min(lines.size(), entry.endLine() + padding);
-        readGuard.observed(resolvedFile);
         String header = entry.kind() + " " + entry.name() + " (" + entry.formatLocation() + ")";
         String anchoredCode = LineFingerprint.formatWindow(lines, startLine, endLine);
+        if (startLine > endLine || !readGuard.observedRead(resolvedFile, stamp, startLine, endLine, lines.size())) {
+            return "ERROR: 读取期间文件已变化，请重新 read_symbol 核对原文: " + entry.relativePath();
+        }
         return header + "\n" + anchoredCode;
     }
 

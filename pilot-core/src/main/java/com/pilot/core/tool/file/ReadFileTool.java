@@ -130,13 +130,30 @@ public final class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.
             String seen = reads.observationStamp(file);
             ReadGuard.ReadCoverage coverage =
                 seen.isEmpty() ? ReadGuard.ReadCoverage.NONE : reads.checkDelivered(file, seen, startLine, lineCount);
+            String reuse = "";
             if (!seen.isEmpty() && coverage.overlapRatio() >= ReadTracker.OVERLAP_DEDUP_RATIO) {
-                int pct = (int)Math.round(coverage.overlapRatio() * 100);
+                int pct = (int)(coverage.overlapRatio() * 100);
                 String requested =
                     coverage.resolvedStart() == coverage.resolvedEnd() ? "第 " + coverage.resolvedStart() + " 行"
                         : "第 " + coverage.resolvedStart() + "-" + coverage.resolvedEnd() + " 行";
-                return "文件未变化，沿用刚才读过的 " + displayPath + "（请求" + requested + "已有 " + pct + "% 覆盖；已交付区间："
-                    + ReadGuard.LineRange.formatAll(coverage.delivered()) + "）。如需查看其他部分，请指定未覆盖的 start_line。";
+                reuse = "文件未变化，沿用刚才读过的 " + displayPath + "（请求" + requested + "已有 " + pct + "% 覆盖；已交付区间："
+                    + ReadGuard.LineRange.formatAll(coverage.delivered()) + "）。";
+                if (coverage.overlapRatio() == 1.0) {
+                    return reuse + "如需查看其他部分，请指定未覆盖的 start_line。";
+                }
+                // 两端已读部分可复用。中间有多段空缺时，一次补齐从首个缺口到最后一个缺口的连续区间。
+                startLine = coverage.resolvedStart();
+                int end = coverage.resolvedEnd();
+                for (ReadGuard.LineRange range : coverage.delivered()) {
+                    if (range.start() <= startLine && range.end() >= startLine) {
+                        startLine = range.end() + 1;
+                    }
+                    if (range.start() <= end && range.end() >= end) {
+                        end = range.start() - 1;
+                    }
+                }
+                lineCount = end - startLine + 1;
+                reuse += "以下补充缺失区间。\n";
             }
             if (Files.size(file) > 16L * 1024 * 1024) {
                 return "ERROR: 文件超过 16 MB 文本读取上限（" + Files.size(file) + " 字节），请改用 search_text 定位或用脚本分段查看: " + rawPath;
@@ -144,19 +161,19 @@ public final class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.
             ReadResult slice = readSlice(file, startLine, lineCount);
             // 实际返回文件行，或文件本身为 0 字节空文件（如 __init__.py）时，均记录观察态以允许编辑/删除；越界读取仍不解锁。
             if (slice.hasLines() || slice.totalLines() == 0) {
-                reads.observed(file);
+                if (!reads.observedRead(file, seen, slice.startLine(), slice.endLine(), slice.totalLines())) {
+                    return "ERROR: 读取期间文件已变化，请重新 read_file 核对原文: " + rawPath;
+                }
                 if (slice.hasLines()) {
-                    String currentStamp = reads.observationStamp(file);
-                    reads.recordDelivered(file, currentStamp, slice.startLine(), slice.endLine(), slice.totalLines());
                     int deliveredLines = slice.endLine() - slice.startLine() + 1;
                     if (deliveredLines <= ReadTracker.TINY_READ_LINES && slice.endLine() < slice.totalLines()
                         && coverage.tinyReadCount() + 1 >= ReadTracker.TINY_READ_HINT_AT) {
-                        return slice.text()
+                        return reuse + slice.text()
                             + "\n（提示：已多次小窗口读取此文件，建议增大 line_count（如 400–800）一次读取完整文件或函数区间，并尽量同轮并行读取多个文件）";
                     }
                 }
             }
-            return slice.text();
+            return reuse + slice.text();
         } catch (IOException e) {
             return "ERROR: 读取失败: " + e.getMessage();
         }

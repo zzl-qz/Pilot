@@ -8,6 +8,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Collectors;
 
+import com.pilot.core.tool.runtime.ReadGuard.LineChange;
 import com.pilot.core.util.Texts;
 import com.pilot.kit.util.Checks;
 
@@ -38,15 +39,8 @@ final class ExactEditBatch {
     record Edit(String oldText, String newText) {
     }
 
-    record Applied(String content, int count, int oldLines, int newLines, int tolerantMatches,
-        List<String> lineRanges) {
-        Applied(String content, int count, int oldLines, int newLines) {
-            this(content, count, oldLines, newLines, 0, List.of());
-        }
-
-        Applied(String content, int count, int oldLines, int newLines, int tolerantMatches) {
-            this(content, count, oldLines, newLines, tolerantMatches, List.of());
-        }
+    record Applied(String content, int count, int oldLines, int newLines, int tolerantMatches, List<String> lineRanges,
+        List<LineChange> changes) {
     }
 
     private record Match(int start, int end, String replacement, boolean tolerant) {
@@ -147,8 +141,10 @@ final class ExactEditBatch {
         }
         StringBuilder updated = new StringBuilder(normalized.length());
         List<String> lineRanges = new ArrayList<>(matches.size());
+        List<LineChange> changes = new ArrayList<>(matches.size());
         int cursor = 0;
         int lineNumber = 1;
+        int lineDelta = 0;
         for (Match match : matches) {
             String gap = normalized.substring(cursor, match.start());
             updated.append(gap);
@@ -157,6 +153,12 @@ final class ExactEditBatch {
             String repl = match.replacement();
             updated.append(repl);
             int addedNewlines = countNewlines(repl);
+            int removedNewlines = countNewlines(normalized.substring(match.start(), match.end()));
+            int oldStart = startLine - lineDelta;
+            boolean endsAtBreak = removedNewlines > 0 && normalized.charAt(match.end() - 1) == '\n';
+            int oldEnd = oldStart + removedNewlines - (endsAtBreak ? 1 : 0);
+            changes.add(new LineChange(oldStart, oldEnd, addedNewlines - removedNewlines));
+            lineDelta += addedNewlines - removedNewlines;
             int endLine = repl.isEmpty() ? startLine
                 : startLine + Math.max(0, repl.endsWith("\n") ? addedNewlines - 1 : addedNewlines);
             lineRanges.add(startLine == endLine ? "L" + startLine : "L" + startLine + "-L" + endLine);
@@ -165,7 +167,8 @@ final class ExactEditBatch {
         }
         updated.append(normalized, cursor, normalized.length());
         String result = bom + updated.toString().replace("\n", eol);
-        return new Applied(result, edits.size(), oldLines, newLines, tolerantMatches, List.copyOf(lineRanges));
+        return new Applied(result, edits.size(), oldLines, newLines, tolerantMatches, List.copyOf(lineRanges),
+            List.copyOf(changes));
     }
 
     static String dominantEol(String body) {

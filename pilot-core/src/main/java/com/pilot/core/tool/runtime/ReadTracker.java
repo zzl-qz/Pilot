@@ -5,6 +5,7 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -21,6 +22,9 @@ import com.pilot.core.util.Sha256;
 public final class ReadTracker implements ReadGuard {
 
     private record FileStamp(long modifiedMillis, long sizeBytes, String digest) {
+        String token() {
+            return modifiedMillis < 0 ? "" : modifiedMillis + ":" + sizeBytes + ":" + digest;
+        }
     }
 
     private record DeliveredState(String stamp, int totalLines, List<LineRange> ranges, int tinyReads) {
@@ -34,6 +38,8 @@ public final class ReadTracker implements ReadGuard {
     public static final int TINY_READ_HINT_AT = 3;
 
     private final ConcurrentMap<Path, FileStamp> observed = new ConcurrentHashMap<>();
+    // 失配重读和上下文压缩可以清除去重视图，但不能授予未读区域编辑权限。
+    private final ConcurrentMap<Path, List<LineRange>> observedLines = new ConcurrentHashMap<>();
     private final ConcurrentMap<Path, DeliveredState> deliveredViews = new ConcurrentHashMap<>();
     private final AtomicInteger revision = new AtomicInteger();
     private final AtomicInteger viewEpoch = new AtomicInteger();
@@ -44,14 +50,83 @@ public final class ReadTracker implements ReadGuard {
             return;
         }
         Path key = normalize(file);
+        remember(key, stamp(key));
+    }
+
+    @Override
+    public synchronized boolean observedRead(Path file, String expectedStamp, int startLine, int endLine,
+        int totalLines) {
+        Path key = normalize(file);
         FileStamp next = stamp(key);
+        if (expectedStamp.isEmpty() || !expectedStamp.equals(next.token())) {
+            return false;
+        }
+        remember(key, next);
+        recordDelivered(key, expectedStamp, startLine, endLine, totalLines);
+        return true;
+    }
+
+    private void remember(Path key, FileStamp next) {
         FileStamp previous = observed.put(key, next);
         if (previous != null && !previous.equals(next)) {
             deliveredViews.remove(key);
+            observedLines.remove(key);
         }
         if (previous == null || !previous.equals(next)) {
             revision.incrementAndGet();
         }
+    }
+
+    @Override
+    public String checkEdit(Path file, List<LineChange> changes) {
+        List<LineRange> ranges = observedLines.get(normalize(file));
+        if (ranges == null) {
+            return "";
+        }
+        for (LineChange change : changes) {
+            int missing = change.start();
+            for (LineRange range : ranges) {
+                if (range.start() > missing || missing > change.end()) {
+                    break;
+                }
+                if (range.end() >= missing) {
+                    missing = range.end() + 1;
+                }
+            }
+            if (missing <= change.end()) {
+                return file.getFileName() + " 的替换涉及尚未读取的原文，请先 read_file(start_line=" + missing + ", line_count="
+                    + (change.end() - missing + 1) + ") 核对，再提交修改。";
+            }
+        }
+        return "";
+    }
+
+    @Override
+    public void observedEdit(Path file, List<LineChange> changes) {
+        Path key = normalize(file);
+        List<LineRange> before = observedLines.get(key);
+        observed(file);
+        if (before == null) {
+            return;
+        }
+        List<LineRange> shifted = new ArrayList<>();
+        for (LineRange range : before) {
+            int start = range.start();
+            int end = range.end();
+            for (LineChange change : changes) {
+                if (change.start() > range.end()) {
+                    break;
+                }
+                if (change.end() < range.start()) {
+                    start += change.lineDelta();
+                }
+                end += change.lineDelta();
+            }
+            if (end >= start) {
+                shifted.add(new LineRange(start, end));
+            }
+        }
+        observedLines.put(key, List.copyOf(shifted));
     }
 
     @Override
@@ -85,7 +160,9 @@ public final class ReadTracker implements ReadGuard {
         }
         LineRange added = new LineRange(startLine, endLine);
         boolean tiny = added.length() <= TINY_READ_LINES && endLine < totalLines;
-        deliveredViews.compute(normalize(file), (ignored, current) -> {
+        Path key = normalize(file);
+        observedLines.compute(key, (ignored, current) -> LineRange.merge(current, added));
+        deliveredViews.compute(key, (ignored, current) -> {
             if (current == null || !stamp.equals(current.stamp())) {
                 return new DeliveredState(stamp, totalLines, List.of(added), tiny ? 1 : 0);
             }
@@ -146,11 +223,7 @@ public final class ReadTracker implements ReadGuard {
         if (file == null) {
             return "";
         }
-        FileStamp now = stamp(normalize(file));
-        if (now.modifiedMillis() < 0) {
-            return "";
-        }
-        return now.modifiedMillis() + ":" + now.sizeBytes() + ":" + now.digest();
+        return stamp(normalize(file)).token();
     }
 
     @Override
@@ -161,6 +234,12 @@ public final class ReadTracker implements ReadGuard {
     @Override
     public boolean isObserved(Path file) {
         return file == null || observed.containsKey(normalize(file));
+    }
+
+    @Override
+    public String observedDigest(Path file) {
+        FileStamp seen = file == null ? null : observed.get(normalize(file));
+        return seen == null ? "" : seen.digest();
     }
 
     @Override

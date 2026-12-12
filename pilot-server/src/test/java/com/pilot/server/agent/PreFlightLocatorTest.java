@@ -1,5 +1,6 @@
 package com.pilot.server.agent;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -17,6 +18,70 @@ import com.pilot.core.workspace.PathValidator;
 class PreFlightLocatorTest {
     @TempDir
     Path workspace;
+
+    @Test
+    void stackFrameKeepsLineAndPackageAheadOfSameNameAndNoisyReferences() throws Exception {
+        String source = "src/main/java/example/billing/Client.java";
+        Files.createDirectories(workspace.resolve("src/main/java/example/billing"));
+        Files.createDirectories(workspace.resolve("src/main/java/example/auth"));
+        Files.createDirectories(workspace.resolve("src/test/java/example/billing"));
+        Files.writeString(workspace.resolve(source), "package example.billing;\nclass Client {}\n");
+        Files.writeString(workspace.resolve("Client.java"), "class Client {}\n");
+        Files.writeString(workspace.resolve("src/main/java/example/auth/Client.java"), "class Client {}\n");
+        Files.writeString(workspace.resolve("src/test/java/example/billing/Client.java"),
+            "// RetryException HandshakeFailure BillingFailure\n");
+        var result = new PreFlightLocator(false, 300, 500, 6).locate(workspace, new PathValidator(workspace),
+            "RetryException HandshakeFailure BillingFailure\n at example.billing.Client.send(Client.java:42)",
+            Set.of());
+        assertEquals(source, result.candidates().getFirst().displayPath(), result.candidates().toString());
+        assertTrue(result.candidates().getFirst().reason().contains("L42"), result.renderBlock());
+    }
+
+    @Test
+    void directlyNamedPathsKeepSourceLineAndExcludeUnrelatedHits() throws Exception {
+        Files.createDirectories(workspace.resolve("src"));
+        Files.writeString(workspace.resolve("src/Form.tsx"), "const title = 'Form';");
+        Files.writeString(workspace.resolve("src/Other.tsx"), "// VerifyTitle ViewModel MissingField");
+        var locator = new PreFlightLocator(false, 300, 500, 6);
+        for (String target : List.of("src\\Form.tsx:27:3", "src/Form.tsx#L27", "`src/Form.tsx:27`")) {
+            var result = locator.locate(workspace, new PathValidator(workspace),
+                "检查 " + target + " VerifyTitle ViewModel MissingField", Set.of());
+            assertEquals("src/Form.tsx", result.candidates().getFirst().displayPath(), result.candidates().toString());
+            assertTrue(result.candidates().getFirst().reason().contains("L27"), result.renderBlock());
+        }
+    }
+
+    @Test
+    void followsChineseButtonLabelsThroughTranslationKeysToImplementationAndTest() throws Exception {
+        Files.createDirectories(workspace.resolve("src"));
+        Files.createDirectories(workspace.resolve("locales"));
+        Files.writeString(workspace.resolve("locales/zh-CN.json"), "{\n  \"form.submit\": \"提交\"\n}\n");
+        Files.writeString(workspace.resolve("src/Form.tsx"), "const label = t('form.submit');");
+        Files.writeString(workspace.resolve("src/Form.test.tsx"), "expect(button.title).toBe(t('form.submit'));");
+        Files.writeString(workspace.resolve("src/Other.tsx"), "const label = t('comment.submit');");
+        var paths = new PathValidator(workspace);
+        for (var locator : List.of(new PreFlightLocator(), new PreFlightLocator(false, 300, 500, 6))) {
+            for (String goal : List.of("点提交后转圈不消失", "点击“提交”按钮后卡住")) {
+                var result = locator.locate(workspace, paths, goal, Set.of());
+                assertTrue(result.candidatePaths().containsAll(
+                    List.of("locales/zh-CN.json", "src/Form.tsx", "src/Form.test.tsx")), result.renderBlock());
+                assertFalse(result.candidatePaths().contains("src/Other.tsx"));
+                assertTrue(result.renderBlock().contains("form.submit"));
+                var restricted = locator.locate(workspace, paths, goal, Set.of("locales/zh-CN.json"));
+                assertFalse(restricted.hasCandidates(), "不应沿已排除文件继续检索");
+            }
+        }
+    }
+
+    @Test
+    void visibleChineseErrorIsUsefulWithoutAnIdentifierButVagueProseIsNot() throws Exception {
+        Files.writeString(workspace.resolve("ErrorBanner.vue"), "<p>账单重试已超上限</p>");
+        var locator = new PreFlightLocator(false, 300, 500, 6);
+        var paths = new PathValidator(workspace);
+        var error = locator.locate(workspace, paths, "页面提示“账单重试已超上限”，怎么处理？", Set.of());
+        assertEquals(Set.of("ErrorBanner.vue"), error.candidatePaths());
+        assertFalse(locator.locate(workspace, paths, "帮我看看这个项目", Set.of()).hasCandidates());
+    }
 
     @Test
     void locatesHighConfidencePathIdentifierAndLiteralInBothRipgrepAndFallback() throws Exception {

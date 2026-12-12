@@ -50,11 +50,11 @@ final class EditableText {
     }
 
     static DecodedText readDecodedForReplacement(Path file, String displayPath) throws IOException {
-        return readDecoded(file, "，无法整份替换。", "二进制文件，无法编辑: " + displayPath);
+        return decode(readTextBytes(file, "，无法整份替换。", "二进制文件，无法编辑: " + displayPath));
     }
 
-    static DecodedText readDecodedForPatch(Path file, String displayPath) throws IOException {
-        return readDecoded(file, ": " + displayPath, "二进制文件，无法修改: " + displayPath);
+    static byte[] readBytesForPatch(Path file, String displayPath) throws IOException {
+        return readTextBytes(file, ": " + displayPath, "二进制文件，无法修改: " + displayPath);
     }
 
     static boolean isBinary(byte[] bytes) {
@@ -153,7 +153,7 @@ final class EditableText {
         }
     }
 
-    private static DecodedText readDecoded(Path file, String largeFileSuffix, String binaryMessage) throws IOException {
+    private static byte[] readTextBytes(Path file, String largeFileSuffix, String binaryMessage) throws IOException {
         if (Files.size(file) > MAX_BYTES) {
             throw tooLarge(largeFileSuffix);
         }
@@ -165,7 +165,7 @@ final class EditableText {
             throw tooLarge(largeFileSuffix);
         }
         Checks.isTrue(!isBinary(bytes), () -> new IllegalArgumentException(binaryMessage));
-        return decode(bytes);
+        return bytes;
     }
 
     private static IllegalArgumentException tooLarge(String suffix) {
