@@ -1,7 +1,6 @@
 package com.pilot.server.run;
 
-import org.springframework.boot.ApplicationArguments;
-import org.springframework.boot.ApplicationRunner;
+import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.stereotype.Component;
 
 import com.pilot.core.session.SessionService;
@@ -12,7 +11,7 @@ import lombok.RequiredArgsConstructor;
 /** 重启后只有目标记录仍处于执行中才标记中断；用户暂停的任务继续保持暂停。 */
 @Component
 @RequiredArgsConstructor
-public class TaskControlRecovery implements ApplicationRunner {
+public class TaskControlRecovery implements SmartInitializingSingleton {
     private com.pilot.server.store.DataMaintenance maintenance = new com.pilot.server.store.DataMaintenance();
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -23,8 +22,9 @@ public class TaskControlRecovery implements ApplicationRunner {
     private final SessionService sessions;
     private final TaskControlService tasks;
 
+    /** 在 Web 服务开始接收请求前处理旧状态，避免把刚刚续跑的任务也标为中断。 */
     @Override
-    public void run(ApplicationArguments args) {
+    public void afterSingletonsInstantiated() {
         try (var activity = maintenance.activity()) {
             recover();
         }

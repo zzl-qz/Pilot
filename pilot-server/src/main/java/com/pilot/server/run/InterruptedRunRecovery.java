@@ -6,9 +6,8 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
+import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.ApplicationArguments;
-import org.springframework.boot.ApplicationRunner;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -37,7 +36,7 @@ import lombok.extern.slf4j.Slf4j;
 @Component
 @org.springframework.context.annotation.DependsOn("historyEditCoordinator")
 @Slf4j
-public class InterruptedRunRecovery implements ApplicationRunner {
+public class InterruptedRunRecovery implements SmartInitializingSingleton {
     private com.pilot.server.store.DataMaintenance maintenance = new com.pilot.server.store.DataMaintenance();
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -78,8 +77,9 @@ public class InterruptedRunRecovery implements ApplicationRunner {
         this.report = report;
     }
 
+    /** 在 Web 服务开始接收请求前处理旧状态，避免把刚刚续跑的任务也标为中断。 */
     @Override
-    public void run(ApplicationArguments args) {
+    public void afterSingletonsInstantiated() {
         try (var activity = maintenance.activity()) {
             recover();
         }

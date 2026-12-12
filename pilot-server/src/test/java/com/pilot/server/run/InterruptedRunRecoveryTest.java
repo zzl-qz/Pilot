@@ -9,7 +9,7 @@ import java.time.Instant;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
-import org.springframework.boot.DefaultApplicationArguments;
+import org.springframework.context.support.GenericApplicationContext;
 
 import com.pilot.core.event.EventEnvelope;
 import com.pilot.core.event.RunCompleted;
@@ -30,8 +30,11 @@ class InterruptedRunRecoveryTest {
         Run run = sessions.sendMessage(session.id(), "跑一个长任务");
         assertEquals(SessionStatus.RUNNING, sessions.find(session.id()).orElseThrow().status());
 
-        recovery(sessions, List.of(new InterruptedRun(run.runId(), session.id())))
-            .run(new DefaultApplicationArguments());
+        try (var context = new GenericApplicationContext()) {
+            context.registerBean(InterruptedRunRecovery.class,
+                () -> recovery(sessions, List.of(new InterruptedRun(run.runId(), session.id()))));
+            context.refresh();
+        }
 
         // 会话不能停在 RUNNING，否则界面永远显示「正在处理」
         assertEquals(SessionStatus.INTERRUPTED, sessions.find(session.id()).orElseThrow().status());
@@ -49,7 +52,7 @@ class InterruptedRunRecoveryTest {
         sessions.sendMessage(session.id(), "任务");
 
         // runs 表里没有对应记录时也要收敛，避免留下僵死的 RUNNING
-        recovery(sessions, List.of()).run(new DefaultApplicationArguments());
+        recovery(sessions, List.of()).afterSingletonsInstantiated();
 
         assertEquals(SessionStatus.INTERRUPTED, sessions.find(session.id()).orElseThrow().status());
     }
@@ -62,7 +65,7 @@ class InterruptedRunRecoveryTest {
         sessions.publish(session.id(), run.runId(), new RunCompleted("完成", List.of(), List.of()));
         int before = sessions.events(session.id()).size();
 
-        recovery(sessions, List.of()).run(new DefaultApplicationArguments());
+        recovery(sessions, List.of()).afterSingletonsInstantiated();
 
         assertEquals(SessionStatus.COMPLETED, sessions.find(session.id()).orElseThrow().status());
         assertEquals(before, sessions.events(session.id()).size(), "终态会话不应再补事件");
@@ -74,8 +77,7 @@ class InterruptedRunRecoveryTest {
         // 刚建好、还没发过任何消息的对话：重启不该让它变成「运行已中断」
         Session session = sessions.createSession("还没开始", null, null, true);
 
-        recovery(sessions, List.of(new InterruptedRun("run_blank", session.id())))
-            .run(new DefaultApplicationArguments());
+        recovery(sessions, List.of(new InterruptedRun("run_blank", session.id()))).afterSingletonsInstantiated();
 
         assertEquals(SessionStatus.CREATED, sessions.find(session.id()).orElseThrow().status());
         assertEquals(0, sessions.events(session.id()).size(), "空白对话不应被补中断事件");
@@ -90,8 +92,7 @@ class InterruptedRunRecoveryTest {
         int before = sessions.events(session.id()).size();
 
         // runs 表里残留一条 RUNNING（历史脏数据）也不该给已结束的会话再造中断卡片
-        recovery(sessions, List.of(new InterruptedRun("run_stale", session.id())))
-            .run(new DefaultApplicationArguments());
+        recovery(sessions, List.of(new InterruptedRun("run_stale", session.id()))).afterSingletonsInstantiated();
 
         assertEquals(SessionStatus.COMPLETED, sessions.find(session.id()).orElseThrow().status());
         assertEquals(before, sessions.events(session.id()).size());
