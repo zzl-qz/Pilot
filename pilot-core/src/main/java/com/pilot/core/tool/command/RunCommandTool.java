@@ -383,13 +383,16 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             text = run(prepared.command(), prepared.displayTokens(), prepared.workdir(), prepared.timeoutMs(),
                 prepared.env(), prepared.unsandboxed(), prepared.discardStderr(), prepared.stdinText());
             terminal = true;
-            text = retryOnHostWhenSandboxCannotStart(prepared, text);
+            text = retryOnHostWhenSandboxCannotStart(prepared, text, tracking, false);
         } else {
             ManagedRun managed = runManaged(prepared.command(), prepared.displayTokens(), prepared.workdir(),
                 prepared.background(), prepared.timeoutMs(), tracking, prepared.env(), prepared.interactive(),
                 prepared.unsandboxed(), prepared.discardStderr(), prepared.stdinText(), prepared.ptyNote());
             text = managed.text();
             terminal = managed.terminal();
+            if (terminal && !prepared.background()) {
+                text = retryOnHostWhenSandboxCannotStart(prepared, text, tracking, true);
+            }
         }
         // 三平台都在结果尾部标明这次交给谁执行：直接启动、cmd、PowerShell 或 /bin/sh。
         // 必须追加而不是加在开头：结果以 ERROR: 开头是全仓判断失败的口径（succeeded、DocumentIntake 等）。
@@ -490,12 +493,20 @@ public final class RunCommandTool implements Tool, ProducesCheck {
     }
 
     /** 受限令牌起不来子程序时改在本机重跑一次：第一次根本没有进程跑起来，重跑不会重复副作用。 */
-    private String retryOnHostWhenSandboxCannotStart(Prepared prepared, String text) {
+    private String retryOnHostWhenSandboxCannotStart(Prepared prepared, String text,
+        CommandChangeTracker.Handle tracking, boolean managed) {
         if (prepared.unsandboxed() || !sandboxChildInitFailed(text)) {
             return text;
         }
-        String retried = run(prepared.command(), prepared.displayTokens(), prepared.workdir(), prepared.timeoutMs(),
-            prepared.env(), true, prepared.discardStderr(), prepared.stdinText());
+        String retried;
+        if (managed) {
+            retried = runManaged(prepared.command(), prepared.displayTokens(), prepared.workdir(), false,
+                prepared.timeoutMs(), tracking, prepared.env(), prepared.interactive(), true, prepared.discardStderr(),
+                prepared.stdinText(), prepared.ptyNote()).text();
+        } else {
+            retried = run(prepared.command(), prepared.displayTokens(), prepared.workdir(), prepared.timeoutMs(),
+                prepared.env(), true, prepared.discardStderr(), prepared.stdinText());
+        }
         return HOST_FALLBACK_NOTE + "\n" + retried;
     }
 
