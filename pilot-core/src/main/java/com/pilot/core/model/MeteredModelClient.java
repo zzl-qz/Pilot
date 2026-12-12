@@ -2,12 +2,16 @@ package com.pilot.core.model;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 import com.pilot.core.message.Message;
 import com.pilot.core.model.diagnostics.ModelRequestScope;
@@ -28,6 +32,7 @@ public final class MeteredModelClient extends DelegatingModelClient {
     private volatile String previousModel;
     private volatile String traceSessionId = "";
     private volatile String traceRunId = "";
+    private volatile Supplier<Set<NativeCapability>> nativeToolPolicy = () -> Set.of(NativeCapability.values());
 
     private record Baseline(String model, String tools, List<String> messages) {
     }
@@ -46,6 +51,19 @@ public final class MeteredModelClient extends DelegatingModelClient {
         this.traceSessionId = sessionId == null ? "" : sessionId;
         this.traceRunId = runId == null ? "" : runId;
         return this;
+    }
+
+    /** 在每次请求（含重试）开始时读取工作区规则，底层客户端可安全地由多个会话共用。 */
+    public MeteredModelClient withNativeToolPolicy(Supplier<Set<NativeCapability>> policy) {
+        nativeToolPolicy = Objects.requireNonNull(policy);
+        return this;
+    }
+
+    @Override
+    public Set<NativeCapability> nativeCapabilities() {
+        Set<NativeCapability> allowed = nativeToolPolicy.get();
+        return NativeCapability.permitted(delegate().nativeCapabilities()).stream().filter(allowed::contains)
+            .collect(Collectors.toUnmodifiableSet());
     }
 
     /** 观察一次已获准的请求用量。预算和请求用途由调用方决定。 */
@@ -144,7 +162,17 @@ public final class MeteredModelClient extends DelegatingModelClient {
                     reasoning.accept(value);
                 }
             };
-            response = ModelRequestScope.within(actualPurpose, group, false, traceSessionId, traceRunId,
+            Set<NativeCapability> allowed = nativeToolPolicy.get();
+            if ("subagent".equals(purpose)) {
+                // 子代理只继承其实际工具白名单，不能靠原生实现恢复被裁掉的联网工具。
+                allowed = allowed.stream()
+                    .filter(cap -> tools != null && tools.stream().anyMatch(tool -> cap.toolName().equals(tool.name())))
+                    .collect(Collectors.toUnmodifiableSet());
+            }
+            var names = allowed.stream().map(NativeCapability::toolName).collect(Collectors.toUnmodifiableSet());
+            var request = new ModelRequestScope.State(actualPurpose, group, false, traceSessionId, traceRunId, "",
+                names::contains);
+            response = ModelRequestScope.within(request,
                 () -> streaming ? target.chat(messages, tools, onText, onReasoning) : target.chat(messages, tools));
             status = "completed";
             return response;

@@ -652,7 +652,7 @@ export function ComposerToolbar({
               <span className="composer-context-pct tabular-nums">{contextPercent(contextUsagePercent)}</span>
             </ActionButton>
             {liveCostLabel && (
-              <span id="session-cost-indicator" className="composer-cost-pill tabular-nums" title="本轮/会话累计估算费用">
+              <span id="session-cost-indicator" className="composer-cost-pill tabular-nums" title="本轮估算费用（不含手动压缩）">
                 {liveCostLabel}
               </span>
             )}

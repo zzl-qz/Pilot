@@ -3,6 +3,7 @@ package com.pilot.server.multi;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -17,6 +18,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -35,15 +37,20 @@ import com.pilot.core.model.ToolDefinition;
 import com.pilot.core.multi.profile.AgentProfileCatalog;
 import com.pilot.core.multi.swarm.SwarmBoardService;
 import com.pilot.core.permission.PermissionMode;
+import com.pilot.core.permission.PermissionRuleStore;
 import com.pilot.core.permission.PolicyPermissionGate;
 import com.pilot.core.session.SessionService;
 import com.pilot.core.session.repository.memory.InMemoryConversationRepository;
 import com.pilot.core.tool.SnapshotSink;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.ToolResult;
+import com.pilot.core.workspace.AgentScope;
+import com.pilot.core.workspace.PathValidator.WriteGuard;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.config.WebSearchProperties;
 import com.pilot.server.git.GitWorktrees;
+import com.pilot.server.permission.EffectivePermissionResolver;
+import com.pilot.server.permission.PermissionSettings;
 import com.pilot.server.store.SqliteStore;
 import com.pilot.server.tool.WorkspaceToolFactory;
 
@@ -198,9 +205,16 @@ class SubagentDualModeAndDepthTest {
         SubagentService subagents = newSubagentService(workspace, sessions, conversations, "depth.db");
 
         String rootSessionId = sessions.createSession("根会话", workspace.toString()).id();
+        ToolRegistry parent = new ToolRegistry();
+        PermissionRuleStore.saveWorkspaceDenyAsk(workspace, List.of("list_dir", "web_fetch"), List.of());
+        parent.withDeclarationDenials(() -> PermissionRuleStore.load(null, workspace).denyRules());
+        List<List<String>> declarations = new CopyOnWriteArrayList<>();
         ModelClient nestedModel = (List<Message> msgs, List<ToolDefinition> defs) -> {
             boolean hasSpawn = defs.stream().anyMatch(d -> ToolNames.SPAWN_AGENT.equals(d.name()));
             boolean alreadyCalledTool = msgs.stream().anyMatch(m -> "tool".equals(m.role()));
+            if (!alreadyCalledTool) {
+                declarations.add(defs.stream().map(ToolDefinition::name).toList());
+            }
             if (!alreadyCalledTool && hasSpawn) {
                 return new ModelResponse("向下派发一层", List.of(new ToolCall("sp_" + msgs.size(), ToolNames.SPAWN_AGENT,
                     Map.of("task", "继续深入一层检查", "mode", "read"))));
@@ -212,18 +226,23 @@ class SubagentDualModeAndDepthTest {
             return new ModelResponse(hasSpawn ? "已汇总下层子代理结论" : "第 3 层叶子检查完成（已达深度上限）", List.of());
         };
 
-        SubagentService.RunContext rootCtx = new SubagentService.RunContext(rootSessionId, "run_depth",
-            workspace.toString(), List.of(), false, nestedModel, Map.of(), () -> "", name -> null, new ToolRegistry(),
-            new PolicyPermissionGate(PermissionMode.AUTO), ApprovalBroker.denyAll(),
-            new AgentLoop.Config(6, 0, 3, "sys"), List::of, ignored -> {
-            }, () -> false, SpawnAgentTool.UsageSink.none(), AgentProfileCatalog.EMPTY, SpawnAgentTool.Budget.DEFAULT,
-            null, SubagentService.Nesting.ROOT);
+        SubagentService.RunContext rootCtx =
+            new SubagentService.RunContext(rootSessionId, "run_depth", workspace.toString(), List.of(), false,
+                nestedModel, Map.of(), () -> "", name -> null, parent, new PolicyPermissionGate(PermissionMode.AUTO),
+                ApprovalBroker.denyAll(), new AgentLoop.Config(6, 0, 3, "sys"), List::of, ignored -> {
+                }, () -> false, SpawnAgentTool.UsageSink.none(), AgentProfileCatalog.EMPTY,
+                SpawnAgentTool.Budget.DEFAULT, null, SubagentService.Nesting.ROOT);
 
         // 0 -> 1 -> 2 -> 3 三层嵌套全部走通且不死锁，且第 3 层不再持有 spawn_agent 工具
         ToolResult res = subagents.spawn(rootCtx,
             new SubagentService.SpawnRequest("第 1 层任务", "", "depth-1", "read", "none", false, "none", "", ""));
         assertTrue(res.text().contains("已汇总下层子代理结论"), res.text());
         assertTrue(res.text().contains("depth: 1"), res.text());
+        assertEquals(3, declarations.size(), declarations.toString());
+        for (var names : declarations) {
+            assertTrue(names.contains("read_file"));
+            assertFalse(names.contains("list_dir") || names.contains("web_fetch"), names.toString());
+        }
         assertFalse(res.text().contains("RAW_SECRET_TOOL_OUTPUT_LINE"), "父代理只收结构化摘要，绝不透传子代理原始工具输出");
 
         // 直接在深度 3 尝试再次派生第 4 层，必须被硬拦截
@@ -236,6 +255,54 @@ class SubagentDualModeAndDepthTest {
         ToolResult blocked = subagents.spawn(depth3Ctx,
             new SubagentService.SpawnRequest("第 4 层任务", "", "depth-4", "read", "none", false, "none", "", ""));
         assertTrue(blocked.text().startsWith("ERROR:") && blocked.text().contains("最大派生深度上限（3 层）"), blocked.text());
+    }
+
+    @Test
+    void nestedCommandSandboxTracksRootSessionOverridesDuringTheRun() throws Exception {
+        Path workspace = Files.createDirectories(tempDir.resolve("ws-sandbox"));
+        SessionService sessions = new SessionService(Clock.systemUTC());
+        String root = sessions.createSession("主会话", workspace.toString()).id();
+        String middle = sessions.createSession("中间子代理", workspace.toString()).id();
+        var permissions = new EffectivePermissionResolver(mock(PermissionSettings.class), null, sessions, null);
+        permissions.setSessionOverride(root, null, true);
+        AtomicReference<BooleanSupplier> sandbox = new AtomicReference<>();
+        AgentProperties properties =
+            new AgentProperties(workspace.toString(), PermissionMode.AUTO, 30, 3, 5, 300, 2, 60_000, false);
+        try (var sqlite = new SqliteStore(tempDir.resolve("sandbox.db"));
+            var factory = new WorkspaceToolFactory(properties, new WebSearchProperties(false, "", "", ""),
+                SnapshotSink.none(), mapper) {
+                @Override
+                public ToolRegistry scopedLocalRegistryFor(String path, AgentScope scope, List<Path> extraRoots,
+                    boolean isolated, WriteGuard guard, BooleanSupplier enabled) {
+                    sandbox.set(enabled);
+                    return super.scopedLocalRegistryFor(path, scope, extraRoots, isolated, guard, enabled);
+                }
+            }) {
+            var service = new SubagentService(sessions, new InMemoryConversationRepository(),
+                new JdbcSubagentStore(sqlite, mapper), factory, (GitWorktrees)null);
+            service.setEffectivePermissions(permissions);
+            ModelClient model = (messages, tools) -> {
+                assertTrue(tools.stream().anyMatch(tool -> ToolNames.RUN_COMMAND.equals(tool.name())));
+                assertTrue(sandbox.get().getAsBoolean(), "二级子代理应继承根会话启用的命令沙箱");
+                permissions.setSessionOverride(middle, null, true);
+                permissions.setSessionOverride(root, null, false);
+                assertFalse(sandbox.get().getAsBoolean(), "运行期间切换根会话设置后，命令应立即使用新值");
+                return new ModelResponse("已核对沙箱设置", List.of());
+            };
+            var context =
+                new SubagentService.RunContext(middle, "run_sandbox", workspace.toString(), List.of(), false, model,
+                    Map.of(), () -> "", name -> null, new ToolRegistry(), new PolicyPermissionGate(PermissionMode.AUTO),
+                    ApprovalBroker.denyAll(), new AgentLoop.Config(4, 0, 2, "sys"), List::of, ignored -> {
+                    }, () -> false, SpawnAgentTool.UsageSink.none(), AgentProfileCatalog.EMPTY,
+                    SpawnAgentTool.Budget.DEFAULT, null, SubagentService.Nesting.ROOT.child(null, root));
+            try {
+                var result = service.spawn(context,
+                    new SubagentService.SpawnRequest("检查二级命令沙箱", "", "nested", "write", "none", false, "none", "", ""));
+                assertTrue(result.text().contains("已核对沙箱设置"), result.text());
+            } finally {
+                service.shutdown();
+            }
+        }
     }
 
     @Test

@@ -11,6 +11,36 @@ import { StatusPill } from '../../ui/StatusPill.js';
 import { ACTION_TEXT, DragRect, EvidenceCanvas, submitCanvasFeedback, useBrowserOverlayDialog } from './shared.js';
 import { RecordingReplayModal } from './RecordingReplayModal.js';
 
+export function BrowserEvidenceThumbnail({ sessionId, item, onAnnotate }: {
+  sessionId: string;
+  item: BrowserEvidenceItem;
+  onAnnotate: () => void;
+}) {
+  const [failed, setFailed] = useState(false);
+  const label = item.title || ACTION_TEXT[item.action] || item.action;
+  return (
+    <>
+      <div className="browser-evidence-meta">
+        {failed ? '截图无法读取，文件可能已清理' : '截图待核验'} · <span className="mono">{item.id}</span>
+      </div>
+      {failed ? (
+        <ActionButton variant="secondary" size="xs" onClick={() => setFailed(false)}>重新加载截图</ActionButton>
+      ) : (
+        <ActionButton
+          variant="ghost"
+          size="sm"
+          className="browser-evidence-thumb"
+          label={`查看 ${label} 截图并标注坐标`}
+          onClick={onAnnotate}
+        >
+          <img src={api.browserEvidenceImageUrl(sessionId, item.id)} alt={label} loading="lazy" onError={() => setFailed(true)} />
+          <span className="browser-evidence-thumb-hint">点击标注并反馈坐标</span>
+        </ActionButton>
+      )}
+    </>
+  );
+}
+
 export function BrowserEvidenceView({ sessionId }: { sessionId: string | null }) {
   const evidenceVersion = useStore((state) => state.ui.mirror.evidenceVersion);
   const [items, setItems] = useState<BrowserEvidenceItem[]>([]);
@@ -88,7 +118,7 @@ export function BrowserEvidenceView({ sessionId }: { sessionId: string | null })
       {summary && (
         <div className="browser-evidence-summary">
           <span>记录 {summary.total ?? items.length}</span>
-          <span>截图 {summary.screenshots ?? 0}</span>
+          <span>可用截图 {summary.screenshots ?? 0}</span>
           {(summary.recordings ?? 0) > 0 && <span>录像 {summary.recordings}</span>}
           <span>下载 {summary.downloads ?? 0}</span>
           {(summary.errors ?? 0) > 0 && <span className="is-warn">异常记录 {summary.errors}</span>}
@@ -169,21 +199,16 @@ export function BrowserEvidenceView({ sessionId }: { sessionId: string | null })
                 </ActionButton>
               )}
               {item.screenshotPath && (
-                <ActionButton
-                  variant="ghost"
-                  size="sm"
-                  className="browser-evidence-thumb"
-                  label={`查看 ${item.title || ACTION_TEXT[item.action] || item.action} 截图并标注坐标`}
-                  onClick={() => {
+                <BrowserEvidenceThumbnail
+                  sessionId={sessionId}
+                  item={item}
+                  onAnnotate={() => {
                     setReplaying(null);
                     setSelected(item);
                     setDragBox(null);
                     setFeedbackNote('');
                   }}
-                >
-                  <img src={api.browserEvidenceImageUrl(sessionId, item.id)} alt={item.title || item.action} loading="lazy" />
-                  <span className="browser-evidence-thumb-hint">点击标注并反馈坐标</span>
-                </ActionButton>
+                />
               )}
             </article>
           );

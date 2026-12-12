@@ -120,8 +120,11 @@ export function createObserveHandlers(ctx) {
 
   async inspect(args, current) {
     const page = pageOf(current);
+    const tabId = activePageTabId(current);
+    const initialUrl = page.url();
+    const documentStart = page.__pilotDiagSince;
     const blocked = sensitiveMessage(page, '已隐藏布局和元素信息');
-    if (blocked) return { text: blocked, url: page.url() };
+    if (blocked) return { text: blocked, url: sanitizeDiagnosticUrl(initialUrl), tabId, sensitive: true };
     const overview = await page.evaluate(() => {
       const candidates = [...document.querySelectorAll('main,aside,header,footer,nav,[role="main"],[data-pilot-ref],button,input,textarea,select')]
         .filter((el) => !el.closest('[data-pilot-agent-overlay]'));
@@ -130,7 +133,8 @@ export function createObserveHandlers(ctx) {
         return rect.width > 0 && rect.height > 0 && getComputedStyle(el).visibility !== 'hidden';
       });
       return {
-        viewport: { width: innerWidth, height: innerHeight, devicePixelRatio,
+        timeOrigin: performance.timeOrigin,
+        viewport: { width: innerWidth, height: innerHeight, devicePixelRatio, scrollX, scrollY,
           scrollWidth: document.documentElement.scrollWidth, scrollHeight: document.documentElement.scrollHeight },
         elements: visible.slice(0, 30).map(el => {
           const rect = el.getBoundingClientRect();
@@ -155,27 +159,79 @@ export function createObserveHandlers(ctx) {
       const hit = await target.evaluate(TARGET_PROBE_FN);
       element.hitTest = { ok: hit.ok === true, offscreen: Boolean(hit.offscreen), occludedBy: hit.occludedBy || '' };
     }
-    const cleanUrl = sanitizeDiagnosticUrl(page.url());
+    const cleanUrl = sanitizeDiagnosticUrl(initialUrl);
     const cleanTitle = await pageTitle(page);
+    const { timeOrigin, ...details } = overview;
     const payload = {
       url: cleanUrl,
       title: cleanTitle,
-      ...overview,
+      ...details,
       element
     };
+    const evidence = { tabId };
     if (args.layout === true) {
       const rawAudit = await page.evaluate(auditPageLayout, {
         maxNodes: MAX_AUDIT_NODES,
         maxPerCategory: MAX_AUDIT_ISSUES_PER_CATEGORY
       });
+      // 先在内存中遮挡敏感字段并截图。遇到跳转、视口变化或停止控制时，不落盘也不关联旧审计。
+      let image;
+      let path = args.observePath;
+      let captureError = '截图失败';
+      if (args.observeAfter && path && page.url() === initialUrl && !current.controlAborted) {
+        try {
+          const options = { mask: await screenshotMasks(page), maskColor: SENSITIVE_MASK_COLOR, style: AGENT_OVERLAY_STYLE };
+          image = await page.screenshot({ ...options, type: 'png' });
+          if (image.length > MAX_SCREENSHOT_BYTES) {
+            path = path.replace(/\.png$/i, '') + '.jpg';
+            image = await page.screenshot({ ...options, type: 'jpeg', quality: 70 });
+          }
+        } catch {
+          image = null;
+        }
+      }
+      const sameView = await page.evaluate(({ timeOrigin, viewport: v }) =>
+        performance.timeOrigin === timeOrigin && innerWidth === v.width && innerHeight === v.height
+        && devicePixelRatio === v.devicePixelRatio && scrollX === v.scrollX && scrollY === v.scrollY,
+      { timeOrigin, viewport: overview.viewport }).catch(() => false);
+      if (current.controlAborted) throw new Error('用户已停止自动控制，已放弃本次审计。');
+      if (!sameView || current.page !== page || page.url() !== initialUrl || page.__pilotDiagSince !== documentStart
+        || activePageTabId(current) !== tabId) {
+        throw new Error('检查期间页面或视口已变化，已丢弃本次结果。请等待页面稳定后重新 inspect。');
+      }
+      if (image?.length) {
+        try {
+          mkdirSync(dirname(path), { recursive: true });
+          writeFileSync(path, image);
+          evidence.screenshot = path;
+        } catch {
+          captureError = '截图失败（无法写入文件）';
+        }
+      }
       const { summary, layoutAudit } = summarizeLayoutAudit(rawAudit, collectRuntimeAudit(current));
+      const labels = { overflow: '水平溢出', clippedText: '文本截断', overlap: '元素重叠', brokenImages: '图片失效',
+        zeroContainers: '空容器', lowContrast: '对比度不足', consoleErrors: '控制台错误', pageErrors: '页面异常', failedRequests: '请求失败' };
+      const problems = Object.entries(layoutAudit.counts).filter(([, count]) => count > 0)
+        .map(([key, count]) => labels[key] + ' ' + count);
+      let verdict = layoutAudit.pass ? '通过' : '未通过';
+      if (layoutAudit.truncated) verdict = '未完成（扫描已截断）';
+      const { width, height } = overview.viewport;
+      evidence.layoutPass = layoutAudit.pass;
+      evidence.observationFailed = Boolean(args.observeAfter && !evidence.screenshot);
+      evidence.layoutSummary = [width + '×' + height + ' DOM 和运行时检查' + verdict,
+        ...problems, evidence.observationFailed && captureError, '未做视觉核验'].filter(Boolean).join('，');
+      Object.assign(evidence, sessionDiagnostics(current));
       payload.summary = summary;
       payload.layoutAudit = layoutAudit;
-      payload.hint = '需要具体元素的计算样式时继续 inspect(ref 或 selector)；建议结合 screenshot 视觉目检完成 Look-and-Fix 闭环，无需 evaluate。';
+      payload.evidence = evidence.layoutSummary;
+      payload.hint = (layoutAudit.pass ? '' : '按 issues 排查并在相同视口复查。')
+        + (evidence.screenshot ? '请查看所附截图，另行核对视觉效果和业务结果。'
+          : '使用 inspect(layout=true, observeAfter=true) 重新获取同视口截图，另行核对视觉效果和业务结果。');
     } else {
       payload.hint = '需要具体元素的计算样式时继续 inspect(ref 或 selector)；位置和尺寸不需要 evaluate。';
     }
     return {
+      ...evidence,
       text: JSON.stringify(payload),
       url: cleanUrl,
       title: cleanTitle

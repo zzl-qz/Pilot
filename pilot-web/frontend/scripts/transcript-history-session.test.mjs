@@ -230,10 +230,13 @@ test('会话切换：冷切显示 sessionLoading 骨架且并发拉取，回切�
         { sequence: 1, type: 'run.started', runId: `run_${id}`, payload: { input: `来自 ${id}` } },
         { sequence: 2, type: 'assistant.block', runId: `run_${id}`, payload: { blockId: `run_${id}:0:0`, ordinal: 0, kind: 'text', phase: 'final', revision: 1, settled: true, text: `回复 ${id}` } },
         { sequence: 3, type: 'run.completed', runId: `run_${id}`, payload: { summary: 'ok' } },
+        { sequence: 4, type: 'model.request', runId: `compact_${id}`, payload: { report: { id: `manual-${id}`, purpose: 'compaction', cost: { total: 0.01 } } } },
+        { sequence: 5, type: 'run.usage', runId: `compact_${id}`, payload: { details: { pricedRequests: 1, costs: { USD: 0.01 } } } },
+        { sequence: 6, type: 'context.compacted', runId: `compact_${id}`, payload: { summary: '摘要' } },
       ],
       hasMore: false,
       hasNewer: false,
-      total: 3,
+      total: 6,
       historyRevision: 1,
       runChanges: {},
     };
@@ -247,7 +250,8 @@ test('会话切换：冷切显示 sessionLoading 骨架且并发拉取，回切�
   const initialDraft = makeDraft([
     { sequence: 1, type: 'run.started', runId: 'run_a', payload: { input: '会话 A 问题' } },
     { sequence: 2, type: 'assistant.block', runId: 'run_a', payload: { blockId: 'run_a:0:0', ordinal: 0, kind: 'text', phase: 'final', revision: 1, settled: true, text: '会话 A 回复' } },
-    { sequence: 3, type: 'run.completed', runId: 'run_a', payload: { summary: 'ok' } },
+    { sequence: 3, type: 'model.request', runId: 'run_a', payload: { report: { id: 'main-a', purpose: 'main', cost: { total: 0.12 } } } },
+    { sequence: 4, type: 'run.completed', runId: 'run_a', payload: { summary: 'ok' } },
   ]);
 
   useStore.setState({
@@ -257,6 +261,8 @@ test('会话切换：冷切显示 sessionLoading 骨架且并发拉取，回切�
     historyRevision: 1,
     sessionLoading: false,
     thread: initialDraft.thread,
+    requestReports: initialDraft.requestReports,
+    latestContextReport: initialDraft.latestContextReport,
     connectEvents: () => {},
     loadSessions: async () => [],
     loadTask: async () => {},
@@ -280,12 +286,29 @@ test('会话切换：冷切显示 sessionLoading 骨架且并发拉取，回切�
     await coldPromise;
     assert.equal(useStore.getState().sessionLoading, false);
     assert.equal(useStore.getState().thread.rows.find(r => r.type === 'turn')?.reply?.text, '回复 ses-cold');
+    const coldReports = useStore.getState().requestReports;
+    assert.deepEqual(coldReports.map(report => report.id), ['manual-ses-cold']);
+    assert.equal(coldReports[0].purpose, 'manual-compaction');
 
     // 2. 切回已访问的 ses-a：同步命中 LRU 快照缓存，不闪烁 sessionLoading，立即呈现原会话消息
     const backPromise = useStore.getState().activate('ses-a');
     assert.equal(useStore.getState().sessionLoading, false, '命中缓存回切不得闪回骨架或空态');
     assert.equal(useStore.getState().thread.rows.find(r => r.type === 'turn')?.reply?.text, '会话 A 回复');
     await backPromise;
+    assert.deepEqual(useStore.getState().requestReports.map(report => report.id), ['main-a']);
+    assert.equal(useStore.getState().latestContextReport.id, 'main-a');
+    await useStore.getState().activate('ses-cold');
+    assert.equal(historyReqCount, 1);
+    assert.deepEqual(useStore.getState().requestReports, coldReports);
+    assert.equal(useStore.getState().latestContextReport, null);
+
+    // 离开 12 个其他会话后原快照失效，重新回放只保留本会话的一笔手动压缩。
+    for (let i = 0; i < 12; i++) await useStore.getState().activate(`other-${i}`);
+    assert.deepEqual(useStore.getState().requestReports.map(report => report.id), ['manual-other-11']);
+    await useStore.getState().activate('ses-cold');
+    assert.equal(historyReqCount, 14);
+    assert.deepEqual(useStore.getState().requestReports, coldReports);
+    assert.equal(useStore.getState().latestContextReport, null);
   } finally {
     Object.assign(api, originalApi);
     useStore.setState(saved);

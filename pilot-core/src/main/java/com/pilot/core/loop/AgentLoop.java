@@ -57,12 +57,14 @@ import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.model.ModelClient;
+import com.pilot.core.model.ModelProfile;
 import com.pilot.core.model.ModelResponse;
 import com.pilot.core.model.ModelUsage;
 import com.pilot.core.model.PhaseRoutingModelClient;
 import com.pilot.core.model.RequestBudget;
 import com.pilot.core.permission.PermissionGate;
 import com.pilot.core.plan.PlanItem;
+import com.pilot.core.prompt.PromptLibrary;
 import com.pilot.core.quality.AdversarialReasoningReviewer;
 import com.pilot.core.quality.IndependentCodeReviewer;
 import com.pilot.core.quality.TextChange;
@@ -605,6 +607,7 @@ public final class AgentLoop {
         Objects.requireNonNull(checkpoint, "checkpoint must not be null");
         String goal = Checks.isNotBlank(userInput, () -> new IllegalArgumentException("userInput must not be blank"));
         List<Message> messages = seed(history);
+        contextFitter.seedObserved(messages, false);
         this.activeGoal = goal == null ? "" : goal;
         if (!this.activeGoal.isBlank()) {
             runLedger.appendEntry(new LedgerEntry.UserGoalEntry(this.activeGoal, List.of(), Instant.now()));
@@ -664,6 +667,7 @@ public final class AgentLoop {
         Objects.requireNonNull(events, "events must not be null");
         Objects.requireNonNull(checkpoint, "checkpoint must not be null");
         List<Message> messages = seed(history);
+        contextFitter.seedObserved(messages, true);
         RequestBudget.closeDanglingToolCalls(messages);
         Checks.isTrue(messages.size() > 1, () -> new IllegalArgumentException("history is empty, nothing to resume"));
         this.activeGoal = goal == null ? "" : goal;
@@ -685,7 +689,6 @@ public final class AgentLoop {
         if (history != null) {
             messages.addAll(history);
         }
-        contextFitter.seedObserved(messages);
         return messages;
     }
 
@@ -1953,6 +1956,16 @@ public final class AgentLoop {
         synchronized (touchedPaths) {
             touched = List.copyOf(touchedPaths);
         }
+        ModelProfile profile = client.profile();
+        if (profile != null && ModelProfile.PROVIDER_DEEPSEEK.equals(profile.provider()) && !messages.isEmpty()
+            && "system".equals(messages.getFirst().role())) {
+            String system = messages.getFirst().content();
+            String projected = PromptLibrary.standard().withModelGuidance(system, profile, tools.definitions());
+            if (!system.equals(projected)) {
+                messages = new ArrayList<>(messages);
+                messages.set(0, Message.system(projected));
+            }
+        }
         String rules = scopedRules.apply(touched);
         PhaseHint activeHint = phaseHint;
         boolean hasHint = activeHint != null && activeHint.remaining() > 0 && !activeHint.content().isBlank();
@@ -2104,7 +2117,7 @@ public final class AgentLoop {
         if (!usage.exact() || usage.inputTokens() <= 0) {
             return;
         }
-        boolean hit = usage.cachedInputTokens() > 0;
+        boolean hit = usage.cacheReadObserved() && usage.cachedInputTokens() > 0;
         boolean warmWrite = usage.cacheWriteObserved() && usage.cacheWriteTokens() > 0;
         if (hit || warmWrite) {
             observedCacheHit.set(true);

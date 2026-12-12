@@ -31,7 +31,8 @@ public record ModelProfile(String provider, String model, String cacheMode, Stri
     public static final String CACHE_NONE = "none";
     public static final String CACHE_IMPLICIT = "implicit";
 
-    /** 压缩策略：整体重写成短摘要，或保留前缀以命中缓存。 */
+    /** 压缩策略：纯本地提取，或通过短摘录、历史前缀生成模型摘要。 */
+    public static final String COMPACTION_LOCAL = "local";
     public static final String COMPACTION_SHORT = "short";
     public static final String COMPACTION_PREFIX = "prefix";
 
@@ -94,9 +95,12 @@ public record ModelProfile(String provider, String model, String cacheMode, Stri
             () -> new IllegalArgumentException("显式缓存有效期只支持默认、5m 或 1h"));
         Checks.isTrue(lifetime.isBlank() || mode.equals(CACHE_EXPLICIT),
             () -> new IllegalArgumentException("当前端点不支持显式缓存有效期"));
-        String compact = compactionMode == null
-            ? (PROVIDER_DEEPSEEK.equals(actual) ? COMPACTION_PREFIX : COMPACTION_SHORT) : compactionMode;
-        Checks.isTrue(Set.of(COMPACTION_SHORT, COMPACTION_PREFIX).contains(compact),
+        String compact = compactionMode;
+        if (AUTO.equals(compact) || compact == null) {
+            compact = PROVIDER_DEEPSEEK.equals(actual)
+                ? (DeepSeekParameters.preserved(model) ? COMPACTION_LOCAL : COMPACTION_PREFIX) : COMPACTION_SHORT;
+        }
+        Checks.isTrue(Set.of(COMPACTION_SHORT, COMPACTION_PREFIX, COMPACTION_LOCAL).contains(compact),
             () -> new IllegalArgumentException("不支持的压缩策略"));
         boolean key = actual.equals(PROVIDER_OPENAI) && model != null
             && model.matches("(?:gpt-4.*|gpt-5(?:[.][0-5])?(?:-.*)?|o[134].*)");

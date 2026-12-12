@@ -24,6 +24,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -31,8 +32,10 @@ import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import com.pilot.core.approval.ApprovalBroker;
 import com.pilot.core.approval.InMemoryApprovalBroker;
 import com.pilot.core.browser.BrowserBackend;
 import com.pilot.core.browser.BrowserHandoffBroker;
@@ -45,8 +48,10 @@ import com.pilot.core.model.ModelClient;
 import com.pilot.core.model.ModelResponse;
 import com.pilot.core.model.ModelUsage;
 import com.pilot.core.model.NativeCapability;
+import com.pilot.core.model.ToolDefinition;
 import com.pilot.core.permission.PermissionDecision;
 import com.pilot.core.permission.PermissionMode;
+import com.pilot.core.permission.PermissionRuleStore;
 import com.pilot.core.permission.PolicyPermissionGate;
 import com.pilot.core.plan.PlanSink;
 import com.pilot.core.project.InMemoryProjectRepository;
@@ -74,6 +79,8 @@ import com.pilot.server.model.ModelSettings;
 import com.pilot.server.multi.SpawnAgentTool;
 import com.pilot.server.multi.SubagentService;
 import com.pilot.server.multi.WorkspaceOverviewService;
+import com.pilot.server.permission.EffectivePermissionResolver;
+import com.pilot.server.permission.PermissionSettings;
 import com.pilot.server.pipeline.AgenticMapReduceRunner;
 import com.pilot.server.pipeline.DeterministicSelectorEngine;
 import com.pilot.server.pipeline.PipelineDefinition;
@@ -249,6 +256,73 @@ class AgentRunPreparationTest {
                 "工作区名应随动态任务上下文下发，而非硬编码在静态系统前缀开头");
         } finally {
             commandTasks.close();
+        }
+    }
+
+    @Test
+    void declarationsTrackUnconditionalDenialsWithoutChangingExecutionOrHistory() throws IOException {
+        PermissionRuleStore.saveWorkspaceDenyAsk(workspace,
+            List.of("APPLY_PATCH", "delete_file", "spawn_agent", "edit_file(private/**)", "WEB_SEARCH"),
+            List.of("run_command", "read_file", "web_fetch(https://example.test)"));
+        JsonMapper mapper = JsonMapper.builder().build();
+        SessionService sessions = new SessionService();
+        String sessionId = sessions.createSession("filtered", workspace.toString()).id();
+        AgentProperties properties = new AgentProperties(workspace.toString(), PermissionMode.ASK, 8, 3, 5, 300, 1,
+            60_000, false, false, null, null, null, null, null, null, null, null, null, null);
+        PilotDataDir data = new PilotDataDir(workspace.toString());
+        RunSnapshotService snapshots = new RunSnapshotService(mapper, data);
+        WorkspaceToolFactory factory =
+            new WorkspaceToolFactory(properties, new WebSearchProperties(false, "", "", ""), snapshots, mapper);
+        factory.setDataDir(data);
+        var history = List.of(Message.assistant("", List.of(new ToolCall("old", "delete_file", Map.of("path", "x")))),
+            Message.tool("old", "done"));
+        var input = new AgentRunPreparation.PreparationInput(sessionId, "run_policy", "允许使用 apply_patch", null, true,
+            history, false, null, false, Set.of(NativeCapability.WEB_SEARCH, NativeCapability.WEB_FETCH),
+            List.of("delete_file"));
+        try (var tasks = new CommandTaskManager(workspace.resolve("commands"), mapper)) {
+            var preparation = new AgentRunPreparation(sessions, factory, properties,
+                new TaskControlService(mapper, data), tasks, snapshots, new InMemoryPlanRepository(), mapper,
+                new SkillService(new SkillProperties(false, null), properties, data));
+            var run = preparation.prepare(input, (items, explanation) -> {
+            }, ignored -> {
+            });
+            ToolRegistry tools = run.tools();
+            List<String> names = tools.definitions().stream().map(d -> d.name()).toList();
+            assertFalse(names.contains("apply_patch"));
+            assertFalse(names.contains("delete_file"));
+            assertFalse(run.availableTools().contains("spawn_agent"));
+            assertFalse(run.availableTools().contains("web_search"));
+            assertFalse(run.availableTools().contains("web_fetch"));
+            assertFalse(run.systemPrompt().contains("spawn_agent"));
+            assertTrue(names.containsAll(List.of("edit_file", "run_command", "read_file")));
+            assertEquals(history, input.history());
+            var gate = preparation.withWorkspaceRules(new PolicyPermissionGate(PermissionMode.AUTO), workspace);
+            var patch = tools.find("apply_patch").orElseThrow();
+            var call = new ToolCall("new", "apply_patch", Map.of("patch", ""));
+            assertEquals(PermissionDecision.DENY, gate.check(call, patch).decision());
+
+            ModelClient endpoint = new ModelClient() {
+                @Override
+                public Set<NativeCapability> nativeCapabilities() {
+                    return input.nativeCapabilities();
+                }
+
+                @Override
+                public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools) {
+                    throw new AssertionError("不应请求真实模型");
+                }
+            };
+            var client = preparation.meteredMainClient(run, endpoint, sessionId, input.runId(), ignored -> {
+            });
+            assertTrue(client.nativeCapabilities().isEmpty());
+            PermissionRuleStore.saveWorkspaceDenyAsk(workspace, List.of("web_fetch(https://example.test)"), List.of());
+            assertEquals(Set.of(NativeCapability.WEB_SEARCH), client.nativeCapabilities());
+            PermissionRuleStore.saveWorkspaceDenyAsk(workspace, List.of(), List.of("*"));
+            assertTrue(client.nativeCapabilities().isEmpty());
+            PermissionRuleStore.saveWorkspaceDenyAsk(workspace, List.of("apply_patch(private/**)"), List.of());
+            assertEquals(input.nativeCapabilities(), client.nativeCapabilities());
+            assertTrue(tools.names().contains("apply_patch"));
+            assertEquals(PermissionDecision.ALLOW, gate.check(call, patch).decision());
         }
     }
 
@@ -734,17 +808,60 @@ class AgentRunPreparationTest {
         GoalExecutionPolicy policy, String sessionId) {
     }
 
+    @ParameterizedTest
+    @CsvSource({"AUTO, AUTO_EDIT, false, false, 1, 0", "AUTO, READ_ONLY, false, true, 0, 0",
+        "READ_ONLY, AUTO, false, false, 0, 1", "READ_ONLY, READ_ONLY, true, false, 0, 1"})
+    void goalAndBrowserUseTheEffectiveRunPermission(PermissionMode global, PermissionMode session, boolean fullAccess,
+        boolean readOnly, int expectedApprovals, int expectedUploads) throws IOException {
+        Files.writeString(workspace.resolve("sample.txt"), "test");
+        BrowserRuntime runtime = mock(BrowserRuntime.class);
+        when(runtime.currentUrl(anyString())).thenReturn("http://127.0.0.1:5173/");
+        AtomicInteger uploads = new AtomicInteger();
+        when(runtime.execute(anyString(), any(), any(Duration.class))).thenAnswer(inv -> {
+            Map<String, Object> command = inv.getArgument(1);
+            if ("upload".equals(command.get("op"))) {
+                uploads.incrementAndGet();
+            }
+            return new BrowserBackend.Reply("已上传", null, Map.of());
+        });
+        AtomicInteger prompts = new AtomicInteger();
+        ApprovalBroker approvals = (id, name, summary, args) -> {
+            prompts.incrementAndGet();
+            return CompletableFuture.completedFuture(false);
+        };
+        AtomicInteger turn = new AtomicInteger();
+        ModelClient child = (messages, defs) -> turn.getAndIncrement() == 0
+            ? new ModelResponse("",
+                List.of(new ToolCall("upload", ToolNames.BROWSER,
+                    Map.of("action", "upload", "selector", "#file", "files", List.of("sample.txt")))))
+            : new ModelResponse("完成检查", List.of());
+        withBrowserAgent(child, runtime, global, session, fullAccess, approvals, run -> {
+            assertEquals(readOnly, run.policy().researchOnlyGoal());
+            String output =
+                run.prepared().tools().find(ToolNames.BROWSER_AGENT).orElseThrow().execute(Map.of("task", "检查上传"));
+            assertEquals(expectedApprovals, prompts.get(), output);
+            assertEquals(expectedUploads, uploads.get(), output);
+        });
+    }
+
     private void withBrowserAgent(ModelClient stubClient, BrowserRuntime runtime, Consumer<BrowserRun> check) {
+        withBrowserAgent(stubClient, runtime, PermissionMode.AUTO, null, false,
+            new InMemoryApprovalBroker(Duration.ofSeconds(30)), check);
+    }
+
+    private void withBrowserAgent(ModelClient stubClient, BrowserRuntime runtime, PermissionMode global,
+        PermissionMode session, boolean fullAccess, ApprovalBroker approvals, Consumer<BrowserRun> check) {
         JsonMapper mapper = JsonMapper.builder().build();
         SessionService sessions = new SessionService();
         String sessionId = sessions.createSession("browser-subagent-only", workspace.toString()).id();
-        AgentProperties properties = new AgentProperties(workspace.toString(), PermissionMode.AUTO, 8, 3, 5, 300, 1,
-            60_000, false, false, null, null, null, null, null, null, null, null, null, null);
+        AgentProperties properties = new AgentProperties(workspace.toString(), global, 8, 3, 5, 300, 1, 60_000, false,
+            false, null, null, null, null, null, null, null, null, null, null);
         WorkspaceToolFactory toolFactory = mock(WorkspaceToolFactory.class);
         when(toolFactory.resolve(anyString())).thenReturn(workspace);
         when(toolFactory.registryFor(anyString(), anyList(), any(PlanSink.class))).thenAnswer(inv -> {
             ToolRegistry reg = new ToolRegistry();
             reg.register(new ReadFileTool(new PathValidator(workspace)));
+            reg.register(new EditFileTool(new PathValidator(workspace)));
             return reg;
         });
         when(toolFactory.sessionExtras(anyString(), anyString())).thenReturn(List.of());
@@ -756,26 +873,40 @@ class AgentRunPreparationTest {
             commandTasks, new RunSnapshotService(mapper, dataDir), new InMemoryPlanRepository(), mapper,
             new SkillService(new SkillProperties(false, null), properties, dataDir));
         preparation.setBrowserServices(runtime, null, new BrowserHandoffBroker());
+        if (session != null) {
+            var settings = mock(PermissionSettings.class);
+            when(settings.mode()).thenReturn(global);
+            var resolver = new EffectivePermissionResolver(settings, null, sessions, null);
+            resolver.setSessionOverride(sessionId, session, null);
+            preparation.setPermissionExtensions(resolver, null);
+        }
 
         try {
-            taskControls.start(sessionId, BROWSER_GOAL, List.of(), List.of());
+            String goal = session == null ? BROWSER_GOAL : "修复保存功能并验证上传";
+            taskControls.start(sessionId, goal, List.of(), List.of());
+            if (fullAccess) {
+                taskControls.configureAutomation(sessionId,
+                    new TaskControlService.Automation("scheduled", true, false));
+            }
             var policy =
                 new GoalExecutionPolicy(stubClient, mapper, taskControls, sessionId, workspace, () -> false, 20)
-                    .withExplicitGoal(true, BROWSER_GOAL);
+                    .withExplicitGoal(true, goal);
             AgentRunPreparation.PreparedRun prepared =
-                preparation.prepare(new AgentRunPreparation.PreparationInput(sessionId, "run_1", BROWSER_GOAL, null,
-                    false, List.of(), false, null, false, Set.of(), List.of()), (items, explanation) -> {
+                preparation.prepare(new AgentRunPreparation.PreparationInput(sessionId, "run_1", goal, null, false,
+                    List.of(), fullAccess, goal, fullAccess, Set.of(), List.of()), (items, explanation) -> {
                     }, ignored -> {
                     }, false);
             ModelSettings modelSettings =
                 new ModelSettings(new ModelProperties("k", "https://api.example.com/v1", "main-model", List.of()),
                     new InMemorySettingsStore());
-            preparation
-                .configureExecutionTools(new AgentRunPreparation.ExecutionToolsContext(prepared, policy, sessionId,
-                    "run_1", workspace.toString(), false, taskControls.load(sessionId), stubClient, name -> stubClient,
-                    new PolicyPermissionGate(PermissionMode.AUTO), preparation.loopConfig(prepared, sessionId),
-                    () -> false, SpawnAgentTool.UsageSink.none(), null, event -> {
-                    }, new InMemoryApprovalBroker(Duration.ofSeconds(30)), null, modelSettings, null));
+            preparation.configureExecutionTools(
+                new AgentRunPreparation.ExecutionToolsContext(prepared, policy, sessionId, "run_1",
+                    workspace.toString(), fullAccess, taskControls.load(sessionId), stubClient, name -> stubClient,
+                    preparation.sessionPermissionGate(sessionId, false, fullAccess, new PolicyPermissionGate(global),
+                        workspace),
+                    preparation.loopConfig(prepared, sessionId), () -> false, SpawnAgentTool.UsageSink.none(), null,
+                    event -> {
+                    }, approvals, null, modelSettings, null));
 
             check.accept(new BrowserRun(prepared, taskControls, policy, sessionId));
         } finally {

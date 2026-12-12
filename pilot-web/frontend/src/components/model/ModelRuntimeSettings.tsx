@@ -89,6 +89,9 @@ export function ModelRuntimeSettings({ model, endpoint }: { model: string; endpo
   const changingEndpoint = provider !== (value?.options.provider || 'auto') || searchMode !== (value?.options.webSearchMode || 'auto');
   const mode = value?.form.thinkingMode || 'auto';
   const effort = value?.form.reasoningEffort || (mode === 'off' ? 'off' : '');
+  const localSupported = value?.supportedCompactionModes?.includes('local');
+  const compaction = value?.form.compactionMode || (localSupported ? 'auto' : 'short');
+  const local = compaction === 'local' || (compaction === 'auto' && !changingEndpoint && value?.effective.compactionMode === 'local');
   const gemini = value?.effectiveProtocol === 'gemini-generate-content';
   const messagesMode = value?.effectiveProtocol === 'anthropic-messages' && value.supportedReasoningEfforts?.length !== 0
     && !['glm', 'deepseek'].includes(value.effective?.provider);
@@ -192,16 +195,20 @@ export function ModelRuntimeSettings({ model, endpoint }: { model: string; endpo
                   onChange={e => update({ [key]: e.target.value === 'auto' ? null : e.target.value === 'true' })}>
                   <option value="auto">按端点能力</option><option value="true">已确认支持</option><option value="false">不支持</option>
                 </select></label>)}
-              <label className="settings-native-field">压缩请求<select value={value.form.compactionMode || 'short'} onChange={e => update({ compactionMode: e.target.value })}>
-                <option value="short">优先使用较短的摘要输入</option><option value="prefix">满足成本和容量条件时尝试缓存复用</option>
+              <label className="settings-native-field">上下文压缩<select value={compaction} onChange={e => update({ compactionMode: e.target.value })}>
+                {localSupported && <option value="auto">自动{compaction === 'auto' && local ? ' · 本地提取' : ''}</option>}
+                {localSupported && <option value="local">本地提取，不请求模型</option>}
+                <option value="short">模型摘要 · 短摘录</option><option value="prefix">模型摘要 · 优先复用前缀</option>
               </select></label>
             </div>
+            {local && <p className="settings-status">本地压缩保留任务要求、文件线索和验证记录。后续对话仍将精简后的上下文发给当前模型。</p>}
             <p className="settings-status">端点的自动缓存不受“不附加缓存参数”选项控制。自定义能力需与网关协议一致。</p>
           </div>
         </details>
         <div className="settings-form-actions">
-          {(provider !== 'auto' || searchMode !== 'auto' || effort || mode !== 'auto') &&
-            <Button label="恢复自动" type="button" onClick={() => update({ provider: 'auto', webSearchMode: 'auto', thinkingMode: 'auto', reasoningEffort: '' })} />}
+          {(provider !== 'auto' || searchMode !== 'auto' || effort || mode !== 'auto' || (localSupported && compaction !== 'auto')) &&
+            <Button label="恢复自动" type="button" onClick={() => update({ provider: 'auto', webSearchMode: 'auto', thinkingMode: 'auto', reasoningEffort: '',
+              ...(localSupported && { compactionMode: 'auto' }) })} />}
           <Button label={busy ? '正在保存…' : '保存请求设置'} type="submit" isDisabled={busy} />
         </div>
       </fieldset>

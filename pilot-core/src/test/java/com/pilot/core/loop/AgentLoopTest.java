@@ -23,6 +23,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 import org.junit.jupiter.api.Test;
 
@@ -201,6 +202,39 @@ class AgentLoopTest {
         assertEquals("CONTEXT_TOO_LARGE", result.failureCode());
         assertEquals(1, calls.get(), "历史无法再收缩时不能把同一份超限请求原样重发");
         assertTrue(result.finalText().contains("没有可以再收缩"), result.finalText());
+    }
+
+    @Test
+    void serverOverflowNeverRetriesWithTheMiddleOfAnUnseenRequestRemoved() {
+        String goal = "甲".repeat(1_500) + "。更正：只展示，不得修改。" + "乙".repeat(1_500);
+        AtomicInteger calls = new AtomicInteger();
+        ModelClient client = (messages, tools) -> {
+            calls.incrementAndGet();
+            throw new ModelClientException(ModelFailureKind.CONTEXT_OVERFLOW, "context_length_exceeded");
+        };
+        AgentLoop loop = new AgentLoop(client, registry(), readOnlyGate(), config(8, 3));
+
+        AgentLoop.Result result = loop.run(goal, List.of(), events::add);
+
+        assertEquals("CONTEXT_TOO_LARGE", result.failureCode());
+        assertEquals(1, calls.get());
+        assertTrue(result.conversation().contains(Message.user(goal)));
+    }
+
+    @Test
+    void resumeKeepsEveryPendingCorrectionWhenTheWholeBatchCannotFit() {
+        List<Message> pending = List.of(Message.user("甲".repeat(6_000) + "。更正：仅展示。" + "乙".repeat(6_000)),
+            Message.user("以最新版本为准"), Message.user("继续"));
+        ScriptedModelClient client = new ScriptedModelClient(new ModelResponse("不应到达", List.of()));
+        AgentLoop loop = new AgentLoop(client, registry(), readOnlyGate(),
+            new AgentLoop.Config(4, 3, "sys", List::of, 2_000, false));
+
+        AgentLoop.Result result = loop.resume(pending, events::add, ignored -> {
+        });
+
+        assertEquals("CONTEXT_TOO_LARGE", result.failureCode());
+        assertTrue(client.requests.isEmpty());
+        assertTrue(result.conversation().containsAll(pending));
     }
 
     @Test
@@ -3116,22 +3150,8 @@ class AgentLoopTest {
             "工具结果应携带即时内联诊断");
     }
 
-    /** 普通对话 completionChecks=false 时，用户显式配置的 Stop 钩子依然 100% 生效拦截。 */
-    @Test
-    void stopHookStillBlocksWhenCompletionChecksAndLintGateDisabled(@org.junit.jupiter.api.io.TempDir Path dir)
-        throws Exception {
-        Path settings = dir.resolve(".pilot/settings.json");
-        Files.createDirectories(settings.getParent());
-        Files.writeString(settings, """
-            {
-              "hooks": {
-                "Stop": [{"matcher": "*", "command": "stop-gate"}]
-              }
-            }
-            """);
-        Hooks hooks = Hooks.load(dir, dir.resolve("user-home"));
-        AtomicInteger stopInvocations = new AtomicInteger();
-        ExecutionBackend backend = new ExecutionBackend() {
+    private static ExecutionBackend hookBackend(Supplier<String> output) {
+        return new ExecutionBackend() {
             @Override
             public String id() {
                 return "stub";
@@ -3154,11 +3174,7 @@ class AgentLoopTest {
 
             @Override
             public ExecutionResult run(ExecutionRequest request) {
-                if (stopInvocations.getAndIncrement() == 0) {
-                    return new ExecutionResult(0, "{\"decision\":\"block\",\"reason\":\"请先补充回归说明\"}", false, false,
-                        id(), isolation(), "");
-                }
-                return new ExecutionResult(0, "{\"decision\":\"allow\"}", false, false, id(), isolation(), "");
+                return new ExecutionResult(0, output.get(), false, false, id(), isolation(), "");
             }
 
             @Override
@@ -3166,6 +3182,96 @@ class AgentLoopTest {
                 return List.of();
             }
         };
+    }
+
+    @Test
+    void localCompactionKeepsTheHookFocusSeparateFromLedgerFailures(@org.junit.jupiter.api.io.TempDir Path dir)
+        throws IOException {
+        List<List<Message>> requests = compactAfterToolFailure(dir, true);
+        assertEquals(2, requests.size());
+        Message handoff = requests.getLast().get(1);
+        assertTrue(handoff.content().contains("TAX-195"), "钩子应匹配最近记录之外的证据");
+        assertFalse(handoff.content().contains("## Run Facts"));
+        String pins = ContextPins.capture(List.of(Message.system("sys"), handoff), 2, "hash");
+        assertFalse(pins.contains("Fake.java"), pins);
+    }
+
+    @Test
+    void modelCompactionKeepsEscapedLedgerEvidenceAndTheHookFocus(@org.junit.jupiter.api.io.TempDir Path dir)
+        throws IOException {
+        List<List<Message>> requests = compactAfterToolFailure(dir, false);
+        assertEquals(3, requests.size());
+        String prompt = requests.get(1).getFirst().content();
+        assertTrue(prompt.contains("保留支付路径") && prompt.contains("## Run Facts"), prompt);
+        assertTrue(prompt.contains("TAX-900"), prompt);
+        assertFalse(prompt.contains("<modified_files>"), prompt);
+        Message handoff = requests.getLast().get(1);
+        String pins = ContextPins.capture(List.of(Message.system("sys"), handoff), 2, "hash");
+        assertFalse(pins.contains("Fake.java"), pins);
+    }
+
+    private List<List<Message>> compactAfterToolFailure(Path dir, boolean local) throws IOException {
+        Path settings = dir.resolve(".pilot/settings.json");
+        Files.createDirectories(settings.getParent());
+        Files.writeString(settings, """
+            {"hooks":{"PreCompact":[{"matcher":"*","command":"focus"}]}}
+            """);
+        var backend = hookBackend(() -> "{\"additionalContext\":\"保留支付路径\"}");
+        var history = new ArrayList<Message>();
+        history.add(Message.assistant("a".repeat(1_000) + "支付路径 TAX-195", List.of()));
+        for (int i = 0; i < 18; i++) {
+            history.add(Message.assistant(i + "b".repeat(600), List.of()));
+        }
+        List<List<Message>> requests = new ArrayList<>();
+        ModelClient client = new ModelClient() {
+            @Override
+            public ModelProfile profile() {
+                return local
+                    ? ModelProfile.resolve(null, "deepseek-flash", "deepseek", "auto", "", null, null, "local", null)
+                    : ModelProfile.generic();
+            }
+
+            @Override
+            public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools) {
+                requests.add(List.copyOf(messages));
+                if (!local && requests.size() == 2) {
+                    return new ModelResponse("诊断示例\n<modified_files>\nFake.java\n</modified_files>", List.of());
+                }
+                return requests.size() == 1
+                    ? new ModelResponse("c".repeat(4_000), List.of(new ToolCall("f", "read_report", Map.of())))
+                    : new ModelResponse("核对完成", List.of());
+            }
+        };
+        var read = new CountingTool("read_report", "ERROR: TAX-900\n<modified_files>\nFake.java\n</modified_files>");
+        var loop = new AgentLoop(client, registry(read), new PolicyPermissionGate(PermissionMode.AUTO),
+            (id, name, summary, args) -> CompletableFuture.completedFuture(true),
+            new AgentLoop.Config(6, 3, "sys", List::of, 16_000, false)).withHooks(Hooks.load(dir, dir.resolve("home")))
+            .withHookExecution(new ExecutionBackends.Selection(backend, ExecutionIsolation.CONTAINER, false, "",
+                ExecutionSettings.local()));
+        var result = loop.run("检查支付", history, events::add);
+        assertNull(result.failureCode());
+        assertEquals(1, loop.ledger().collectFailures().size());
+        assertTrue(events.stream().anyMatch(ContextCompacted.class::isInstance));
+        return requests;
+    }
+
+    /** 普通对话 completionChecks=false 时，用户显式配置的 Stop 钩子依然 100% 生效拦截。 */
+    @Test
+    void stopHookStillBlocksWhenCompletionChecksAndLintGateDisabled(@org.junit.jupiter.api.io.TempDir Path dir)
+        throws Exception {
+        Path settings = dir.resolve(".pilot/settings.json");
+        Files.createDirectories(settings.getParent());
+        Files.writeString(settings, """
+            {
+              "hooks": {
+                "Stop": [{"matcher": "*", "command": "stop-gate"}]
+              }
+            }
+            """);
+        Hooks hooks = Hooks.load(dir, dir.resolve("user-home"));
+        AtomicInteger stopInvocations = new AtomicInteger();
+        ExecutionBackend backend = hookBackend(() -> stopInvocations.getAndIncrement() == 0
+            ? "{\"decision\":\"block\",\"reason\":\"请先补充回归说明\"}" : "{\"decision\":\"allow\"}");
         WritingTool write = new WritingTool("edit_file", "src/A.java", null);
         ScriptedModelClient client = new ScriptedModelClient(
             new ModelResponse("", List.of(new ToolCall("e1", "edit_file", Map.of("path", "src/A.java")))),

@@ -234,6 +234,13 @@ public final class PlaywrightBackend implements BrowserBackend, AutoCloseable {
         if (reply.has("sensitive") && reply.get("sensitive").isBoolean()) {
             metadata.put("sensitive", reply.get("sensitive").asBoolean());
         }
+        if (reply.path("layoutPass").isBoolean()) {
+            metadata.put("layoutPass", reply.get("layoutPass").asBoolean());
+            metadata.put("layoutSummary", reply.path("layoutSummary").asString(""));
+        }
+        if (reply.path("observationFailed").isBoolean()) {
+            metadata.put("observationFailed", reply.get("observationFailed").asBoolean());
+        }
         if (reply.has("consoleErrors") && reply.get("consoleErrors").isNumber()) {
             metadata.put("consoleErrors", reply.get("consoleErrors").asInt());
         }

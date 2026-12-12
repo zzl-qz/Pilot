@@ -2,16 +2,19 @@ package com.pilot.server.usage;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
+import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
 import com.pilot.core.event.EventEnvelope;
 import com.pilot.core.event.RunUsageUpdated;
+import com.pilot.core.model.RequestTotals.Summary;
 import com.pilot.core.session.SessionService;
 import com.pilot.core.session.repository.memory.InMemorySessionRepository;
 
@@ -60,6 +63,45 @@ class UsageServiceTest {
         assertEquals(900, report.totalCachedInputTokens(), "缓存命中按与总输入相同的口径累计");
         assertEquals(900, report.daily().getFirst().cachedInputTokens());
         assertEquals(900, report.sessions().getFirst().cachedInputTokens());
+    }
+
+    @Test
+    void sessionHitRateUsesOnlyObservedInputFromFinalSnapshots() {
+        Instant now = Instant.now();
+        var usage = new RunUsageUpdated(3, 12_000, 150, 990, 6_000, 120_000, true,
+            new Summary(3, 2, 1_000, 990, 0, 0, Map.of(), true));
+        UsageRepository repository = new UsageRepository(
+            List.of(envelope("s1", "a", now, 1, 100, 10), new EventEnvelope(2, now, "run.usage", "s1", "a", usage),
+                envelopeCached("s1", "b", now, 2, 5_000, 20, 3_000), envelope("s2", "c", now, 1, 100, 10)));
+
+        var report = new UsageService(repository, sessions(repository)).report(7);
+        Summary first = report.sessions().getFirst().details();
+        assertEquals(5, first.requests());
+        assertEquals(2, first.observedCacheRequests());
+        assertEquals(1_000, first.observedCacheInputTokens());
+        assertEquals(990, first.cacheReadTokens());
+        assertEquals(0, report.sessions().getLast().details().observedCacheRequests());
+        assertEquals(6, report.details().requests());
+        assertEquals(990, report.details().cacheReadTokens());
+    }
+
+    @Test
+    void dailyBudgetAndCacheReportUseTheSameLastSnapshot() {
+        Instant now = Instant.now();
+        var first = new RunUsageUpdated(1, 100, 20, 50, 100, 120_000, true,
+            new Summary(1, 1, 100, 50, 0, 1, Map.of("USD", new BigDecimal("0.05")), true));
+        var last = new RunUsageUpdated(2, 300, 30, 200, 200, 120_000, true,
+            new Summary(2, 2, 300, 200, 0, 2, Map.of("USD", new BigDecimal("0.12")), true));
+        UsageRepository repository =
+            new UsageRepository(List.of(new EventEnvelope(1, now, "run.usage", "s1", "a", first),
+                new EventEnvelope(2, now, "run.usage", "s1", "a", last), envelope("s2", "b", now, 1, 10, 1)));
+        var service = new UsageService(repository, sessions(repository));
+
+        assertEquals(0.12, service.todayUsdCost());
+        Summary total = service.report(7).details();
+        assertEquals(new BigDecimal("0.12"), total.costs().get("USD"));
+        assertEquals(200, total.cacheReadTokens());
+        assertEquals(300, total.observedCacheInputTokens());
     }
 
     @Test

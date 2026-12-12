@@ -33,6 +33,21 @@ import tools.jackson.databind.json.JsonMapper;
 
 class ModelRuntimeSettingsTest {
     @Test
+    void deepSeekDefaultsToLocalCompactionAndHonorsExplicitExistingOptions() {
+        var store = new InMemorySettingsStore();
+        var models =
+            new ModelSettings(new ModelProperties("first", "https://api.deepseek.com", "deepseek-flash", null), store);
+        var runtime = new ModelRuntimeSettings(store, models, new JsonMapper());
+        assertEquals("local", runtime.current().effective().compactionMode());
+        var snapshot = models.snapshot();
+        for (String mode : List.of("prefix", "short", "local")) {
+            runtime.update(snapshot.model(), snapshot.endpoint(),
+                new ModelRuntimeSettings.Options("auto", "auto", "", null, null, mode, null));
+            assertEquals(mode, runtime.current().effective().compactionMode());
+        }
+    }
+
+    @Test
     void modelOptionsAreIsolatedByRouteAndResetEvenWhenSavingIdenticalOptions() {
         var store = new InMemorySettingsStore();
         var models =

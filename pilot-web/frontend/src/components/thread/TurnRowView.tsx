@@ -2,7 +2,7 @@ import { lazy, memo, Suspense, useMemo, useState } from 'react';
 import type { RunUsage, TurnRow } from '../../types/thread.js';
 import type { RequestReport } from '../../types/runtime.js';
 import type { CompactionGroupRow, DisplayThreadRow } from '../../lib/thread-display.js';
-import { cacheRatio, formatCache, totalCost } from '../../lib/request-usage.js';
+import { cacheBreakdown, cacheRatio, formatCache, totalCost } from '../../lib/request-usage.js';
 import { formatRetryReason } from '../../lib/errors.js';
 import { groupBlocksForDisplay, isRedundantFailureFallback, resolveTurnBlocks } from '../../lib/assistant-blocks.js';
 import { formatClock, formatCount } from '../../thread-utils.js';
@@ -228,7 +228,7 @@ const TurnStats = memo(function TurnStats({ stats, reports, agentCount }: {
         {cacheSeen && (
           <span
             className="turn-cache tabular-nums"
-            title={`本轮累计命中缓存 ${formatCount(stats.cachedInputTokens)} / 总输入 ${formatCount(stats.inputTokens)}`}
+            title={cacheBreakdown(stats.details)}
           >
             缓存命中 {cacheLabel}
           </span>
@@ -241,7 +241,7 @@ const TurnStats = memo(function TurnStats({ stats, reports, agentCount }: {
         {agentCount > 0 && <span className="turn-stat"><span>子智能体</span><b>{agentCount} 个</b></span>}
         <span className="turn-stat" title={String(stats.inputTokens ?? '')}><span>输入</span><b>{mark}{formatCount(stats.inputTokens)}</b></span>
         <span className="turn-stat" title={String(stats.outputTokens ?? '')}><span>输出</span><b>{mark}{formatCount(stats.outputTokens)}</b></span>
-        <span className="turn-stat" title={`命中缓存 ${formatCount(stats.cachedInputTokens)} / 总输入 ${formatCount(stats.inputTokens)}`}>
+        <span className="turn-stat" title={cacheBreakdown(stats.details)}>
           <span>缓存命中</span><b>{cacheLabel}</b>
         </span>
         <span className={`turn-stat is-context${contextTone}`} title={`当前上下文 ${used} / 有效输入预算 ${limit}（已扣除输出预留与安全余量）`}>

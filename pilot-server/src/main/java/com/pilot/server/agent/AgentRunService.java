@@ -549,7 +549,8 @@ public class AgentRunService implements RunStarter {
             new MeteredModelClient(modelClient, sessionId, "compaction", snapshot.prefix().promptSources(), report -> {
                 publish(sessionId, compactRun, new ModelRequestCompleted(report));
                 publish(sessionId, compactRun, manualUsage.request(report));
-            }).withRunContext(sessionId, compactRun);
+            }).withRunContext(sessionId, compactRun)
+                .withNativeToolPolicy(preparation.nativeToolPolicy(snapshot.prefix().workspace()));
         ContextCompactor.Outcome outcome = new ContextCompactor(measured).withTools(snapshot.prefix()::tools)
             .withTokenLimit(this::manualCompactionAdmissionLimit).withCharLimit(properties::contextMaxChars)
             .withObservedCacheHit(snapshot.prefix()::cacheWarm).compact(working, targetChars, targetTokens, focus);
@@ -602,7 +603,8 @@ public class AgentRunService implements RunStarter {
             new MeteredModelClient(modelClient, sessionId, "compaction", snapshot.prefix().promptSources(), report -> {
                 publish(sessionId, compactRun, new ModelRequestCompleted(report));
                 publish(sessionId, compactRun, usage.request(report));
-            }).withRunContext(sessionId, compactRun);
+            }).withRunContext(sessionId, compactRun)
+                .withNativeToolPolicy(preparation.nativeToolPolicy(snapshot.prefix().workspace()));
         ContextCompactor.Outcome outcome = new ContextCompactor(measured).withTools(snapshot.prefix()::tools)
             .withTokenLimit(this::manualCompactionAdmissionLimit).withCharLimit(properties::contextMaxChars)
             .summarizeFrom(working, fromIndex + 1, focus);
@@ -1636,12 +1638,13 @@ public class AgentRunService implements RunStarter {
         }
         ModelClient runChildBase = modelClient instanceof com.pilot.server.model.ModelClientProvider provider
             ? provider.forRun() : modelClient;
+        var nativePolicy = preparation.nativeToolPolicy(prepared.workspace());
         ModelClient measuredChild =
             new MeteredModelClient(runChildBase, sessionId + ":subagent", "subagent", List.of(), reports)
-                .withRunContext(sessionId, runId);
+                .withRunContext(sessionId, runId).withNativeToolPolicy(nativePolicy);
         // 子代理切换模型时也走同一记账边界，不再返回裸客户端
         java.util.function.Function<String, ModelClient> routedChild =
-            AgentRunPreparation.meteredChildRoute(modelClient, sessionId, runId, reports);
+            AgentRunPreparation.meteredChildRoute(modelClient, sessionId, runId, reports, nativePolicy);
         AgentLoop.Config config = preparation.loopConfig(prepared, sessionId);
         GoalExecutionPolicy goalPolicy =
             (unattended || prepared.goalMode().active() || (!reviewActive && properties.goalModeEnabledValue()))

@@ -21,14 +21,12 @@ public record ModelUsage(long inputTokens, long outputTokens, long reasoningToke
         inputTokens = Math.max(0L, inputTokens);
         outputTokens = Math.max(0L, outputTokens);
         reasoningTokens = Math.max(0L, reasoningTokens);
-        cachedInputTokens = Math.max(0L, cachedInputTokens);
-        cacheWriteTokens = Math.max(0L, cacheWriteTokens);
-        // 端点字段偶尔自相矛盾（缓存量大于总输入）：钳到总输入内，先保命中、余量算写入，
-        // 保证命中率不超过 100%，也让后续成本核算不会算出负数。
-        cachedInputTokens = Math.min(cachedInputTokens, inputTokens);
-        cacheWriteTokens = Math.min(cacheWriteTokens, inputTokens - cachedInputTokens);
-        cacheReadObserved &= exact;
-        cacheWriteObserved &= exact;
+        // 数值仍限在输入范围内供旧消费者使用。矛盾的读数不能作为命中率、计价或预热证据。
+        cacheReadObserved &= exact && cachedInputTokens >= 0 && cachedInputTokens <= inputTokens;
+        cachedInputTokens = Math.clamp(cachedInputTokens, 0L, inputTokens);
+        long remaining = inputTokens - cachedInputTokens;
+        cacheWriteObserved &= exact && cacheWriteTokens >= 0 && cacheWriteTokens <= remaining;
+        cacheWriteTokens = Math.clamp(cacheWriteTokens, 0L, remaining);
     }
 
     public static ModelUsage unknown() {

@@ -13,6 +13,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -49,6 +50,7 @@ public final class ToolRegistry implements AutoCloseable {
             ToolNames.IMPACT_RADIUS, ToolNames.ANCHORED_EDIT, ToolNames.WEB_SEARCH, ToolNames.WEB_FETCH);
     private final Set<String> deferredNames = ConcurrentHashMap.newKeySet();
     private final ConcurrentMap<String, Tool> tools = new ConcurrentHashMap<>();
+    private volatile Supplier<List<String>> declarationDenials = List::of;
     /**
      * 已启用的延迟工具，按激活顺序保存。
      * 顺序就是请求里的追加顺序：中途打开一个工具只在末尾新增一项，前面已有的定义一个字节都不动。
@@ -62,6 +64,28 @@ public final class ToolRegistry implements AutoCloseable {
 
     public ToolRegistry() {
         deferredNames.addAll(DEFERRED);
+    }
+
+    /** 子代理按自身作用域注册工具，只继承父表的动态声明规则，不共享工具实例或启用状态。 */
+    public ToolRegistry(ToolRegistry parent) {
+        this();
+        if (parent != null) {
+            declarationDenials = parent.declarationDenials;
+        }
+    }
+
+    /** 仅裁剪模型看到的声明。执行仍用 find 查找原工具，依照当时的实际参数独立鉴权。 */
+    public void withDeclarationDenials(Supplier<List<String>> rules) {
+        declarationDenials = Objects.requireNonNull(rules, "rules must not be null");
+    }
+
+    /** 每次生成声明只取一次规则快照。带路径、命令或动作限定的规则不能据此排除整个工具。 */
+    public Predicate<String> declarationFilter() {
+        List<String> denied = declarationDenials.get();
+        if (denied.isEmpty()) {
+            return name -> true;
+        }
+        return name -> denied.stream().noneMatch(rule -> "*".equals(rule) || rule.equalsIgnoreCase(name));
     }
 
     public void register(Tool tool) {
@@ -124,9 +148,12 @@ public final class ToolRegistry implements AutoCloseable {
      * 这样中途打开 {@code browser} 只在尾部多一项，不会把它后面按字母序排的核心工具整体推移。
      */
     public List<Tool> availableTools() {
-        List<Tool> core =
-            tools().stream().filter(tool -> !deferredNames.contains(tool.name()) && listed(tool)).toList();
-        List<Tool> extended = enabled.stream().map(tools::get).filter(tool -> tool != null && listed(tool)).toList();
+        Predicate<String> declared = declarationFilter();
+        List<Tool> core = tools().stream()
+            .filter(tool -> !deferredNames.contains(tool.name()) && declared.test(tool.name()) && listed(tool))
+            .toList();
+        List<Tool> extended =
+            enabled.stream().filter(declared).map(tools::get).filter(tool -> tool != null && listed(tool)).toList();
         return Stream.concat(core.stream(), extended.stream()).toList();
     }
 
@@ -144,6 +171,7 @@ public final class ToolRegistry implements AutoCloseable {
         if (names == null) {
             return new EnableResult(List.of(), Map.of(), List.of(), List.of());
         }
+        Predicate<String> declared = declarationFilter();
         for (String name : names) {
             if (name == null || name.isBlank()) {
                 continue;
@@ -154,6 +182,10 @@ public final class ToolRegistry implements AutoCloseable {
                 if (!unknown.contains(key)) {
                     unknown.add(key);
                 }
+                continue;
+            }
+            if (!declared.test(key)) {
+                unavailable.putIfAbsent(key, "当前权限规则已拒绝该工具");
                 continue;
             }
             Availability state = available(tool);
@@ -177,7 +209,9 @@ public final class ToolRegistry implements AutoCloseable {
     /** 按关键词搜索已注册的延迟工具（留空返回全部延迟工具）。 */
     public List<Tool> searchDeferred(String query) {
         String needle = query == null ? "" : query.strip().toLowerCase(Locale.ROOT);
-        List<Tool> allDeferred = tools().stream().filter(tool -> deferredNames.contains(tool.name())).toList();
+        Predicate<String> declared = declarationFilter();
+        List<Tool> allDeferred =
+            tools().stream().filter(tool -> deferredNames.contains(tool.name()) && declared.test(tool.name())).toList();
         if (needle.isEmpty() || "*".equals(needle)) {
             return allDeferred;
         }
@@ -207,7 +241,7 @@ public final class ToolRegistry implements AutoCloseable {
             return;
         }
         Tool tool = tools.get(name);
-        if (tool != null && available(tool).available()) {
+        if (tool != null && declarationFilter().test(name) && available(tool).available()) {
             enabled.addIfAbsent(name);
         }
     }

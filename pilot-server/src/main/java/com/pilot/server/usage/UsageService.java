@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -43,7 +44,7 @@ public class UsageService {
     }
 
     record SessionTotal(String sessionId, String title, int requests, long inputTokens, long outputTokens,
-        long cachedInputTokens) {
+        long cachedInputTokens, Summary details) {
     }
 
     record UsageReport(int days, List<DayTotal> daily, List<SessionTotal> sessions, long totalRequests,
@@ -62,6 +63,47 @@ public class UsageService {
     public UsageReport report(int days) {
         int window = Math.max(1, Math.min(90, days));
         Instant since = Instant.now().minusSeconds((long)window * 24 * 3600);
+        Map<LocalDate, Totals> byDay = new LinkedHashMap<>();
+        Map<String, Totals> bySession = new LinkedHashMap<>();
+        Totals all = new Totals();
+        for (EventEnvelope event : lastSnapshots(since)) {
+            RunUsageUpdated usage = (RunUsageUpdated)event.payload();
+            LocalDate date = LocalDate.ofInstant(event.timestamp(), ZONE);
+            byDay.computeIfAbsent(date, ignored -> new Totals()).add(usage);
+            bySession.computeIfAbsent(event.sessionId(), ignored -> new Totals()).add(usage);
+            all.add(usage);
+        }
+
+        List<DayTotal> daily = byDay.entrySet().stream().sorted(Map.Entry.comparingByKey()).map(entry -> {
+            Totals day = entry.getValue();
+            return new DayTotal(entry.getKey(), day.requestCount(), day.input, day.output, day.cached);
+        }).toList();
+        List<SessionTotal> sessionTotals =
+            bySession.entrySet().stream().sorted(Comparator.comparingLong((Map.Entry<String, Totals> entry) -> {
+                Totals total = entry.getValue();
+                return total.input + total.output;
+            }).reversed()).limit(MAX_SESSION_ROWS).map(entry -> {
+                String id = entry.getKey();
+                Totals total = entry.getValue();
+                return new SessionTotal(id, sessions.find(id).map(Session::title).orElse("已删除的会话"),
+                    total.requestCount(), total.input, total.output, total.cached, total.details());
+            }).toList();
+
+        return new UsageReport(window, daily, sessionTotals, all.requests, all.input, all.output, all.cached,
+            all.details());
+    }
+
+    /** 今日预算和用量面板按同一规则去重，日期边界使用系统本地时区。 */
+    public double todayUsdCost() {
+        Instant startOfDay = LocalDate.now(ZONE).atStartOfDay(ZONE).toInstant();
+        Totals today = new Totals();
+        for (EventEnvelope event : lastSnapshots(startOfDay)) {
+            today.add((RunUsageUpdated)event.payload());
+        }
+        return today.costs.getOrDefault("USD", BigDecimal.ZERO).doubleValue();
+    }
+
+    private Collection<EventEnvelope> lastSnapshots(Instant since) {
         List<EventEnvelope> events = repository.eventsOfType(EventType.RUN_USAGE_UPDATED.wireName(), since);
 
         // 每 run 取最后一条快照（事件升序读入，覆盖即末值）
@@ -71,94 +113,50 @@ public class UsageService {
                 lastByRun.put(event.runId(), event);
             }
         }
+        return lastByRun.values();
+    }
 
-        Map<LocalDate, long[]> byDay = new LinkedHashMap<>();
-        Map<String, long[]> bySession = new LinkedHashMap<>();
-        for (EventEnvelope event : lastByRun.values()) {
-            RunUsageUpdated usage = (RunUsageUpdated)event.payload();
-            LocalDate date = LocalDate.ofInstant(event.timestamp(), ZONE);
-            accumulate(byDay.computeIfAbsent(date, ignored -> new long[4]), usage);
-            accumulate(bySession.computeIfAbsent(event.sessionId(), ignored -> new long[4]), usage);
-        }
-
-        List<
-            DayTotal> daily =
-                byDay
-                    .entrySet().stream().sorted(Map.Entry.comparingByKey()).map(entry -> new DayTotal(entry.getKey(),
-                        (int)entry.getValue()[0], entry.getValue()[1], entry.getValue()[2], entry.getValue()[3]))
-                    .toList();
-        List<SessionTotal> sessionTotals = bySession.entrySet().stream()
-            .map(entry -> new SessionTotal(entry.getKey(),
-                sessions.find(entry.getKey()).map(Session::title).orElse("已删除的会话"), (int)entry.getValue()[0],
-                entry.getValue()[1], entry.getValue()[2], entry.getValue()[3]))
-            .sorted(
-                Comparator.comparingLong((SessionTotal total) -> total.inputTokens() + total.outputTokens()).reversed())
-            .limit(MAX_SESSION_ROWS).toList();
-
-        long requests = 0;
-        long input = 0;
-        long output = 0;
-        long cached = 0;
-        for (long[] totals : byDay.values()) {
-            requests += totals[0];
-            input += totals[1];
-            output += totals[2];
-            cached += totals[3];
-        }
-        int observedRequests = 0;
-        int pricedRequests = 0;
-        long observedInput = 0;
-        long writes = 0;
-        long observedCached = 0;
+    /** 历史快照可能只记命中数。总量保留它们，命中率只使用同时有分子和分母的快照。 */
+    private static final class Totals {
+        long requests;
+        long input;
+        long output;
+        long cached;
+        int observedRequests;
+        int pricedRequests;
+        long observedInput;
+        long writes;
+        long observedCached;
         boolean exact = true;
-        Map<String, BigDecimal> costs = new LinkedHashMap<>();
-        for (EventEnvelope event : lastByRun.values()) {
-            RunUsageUpdated usage = (RunUsageUpdated)event.payload();
+        final Map<String, BigDecimal> costs = new LinkedHashMap<>();
+
+        void add(RunUsageUpdated usage) {
+            requests += usage.modelRequests();
+            input += usage.inputTokens();
+            output += usage.outputTokens();
+            cached += usage.cachedInputTokens();
             exact &= usage.exact();
             var detail = usage.details();
             if (detail == null) {
-                continue;
+                return;
             }
             observedRequests += detail.observedCacheRequests();
             pricedRequests += detail.pricedRequests();
             observedInput += detail.observedCacheInputTokens();
             writes += detail.cacheWriteTokens();
             observedCached += detail.cacheReadTokens();
-            detail.costs().forEach((currency, cost) -> costs.merge(currency, cost, BigDecimal::add));
-        }
-        var detail = new Summary((int)Math.min(Integer.MAX_VALUE, requests), observedRequests, observedInput,
-            observedCached, writes, pricedRequests, Map.copyOf(costs), exact);
-        return new UsageReport(window, daily, sessionTotals, requests, input, output, cached, detail);
-    }
-
-    /** 计算自然日今日（按系统本地时区）已观测到的累计 USD 成本。 */
-    public double todayUsdCost() {
-        LocalDate today = LocalDate.now(ZONE);
-        Instant startOfDay = today.atStartOfDay(ZONE).toInstant();
-        List<EventEnvelope> events = repository.eventsOfType(EventType.RUN_USAGE_UPDATED.wireName(), startOfDay);
-        Map<String, EventEnvelope> lastByRun = new LinkedHashMap<>();
-        for (EventEnvelope event : events) {
-            if (event.payload() instanceof RunUsageUpdated) {
-                lastByRun.put(event.runId(), event);
+            if (detail.costs() != null) {
+                detail.costs().forEach((currency, cost) -> costs.merge(currency, cost, BigDecimal::add));
             }
         }
-        BigDecimal usd = BigDecimal.ZERO;
-        for (EventEnvelope event : lastByRun.values()) {
-            RunUsageUpdated usage = (RunUsageUpdated)event.payload();
-            if (usage.details() != null && usage.details().costs() != null) {
-                BigDecimal runUsd = usage.details().costs().get("USD");
-                if (runUsd != null) {
-                    usd = usd.add(runUsd);
-                }
-            }
-        }
-        return usd.doubleValue();
-    }
 
-    private static void accumulate(long[] totals, RunUsageUpdated usage) {
-        totals[0] += usage.modelRequests();
-        totals[1] += usage.inputTokens();
-        totals[2] += usage.outputTokens();
-        totals[3] += usage.cachedInputTokens();
+        int requestCount() {
+            return (int)Math.min(Integer.MAX_VALUE, requests);
+        }
+
+        Summary details() {
+            return new Summary(requestCount(), observedRequests, observedInput, observedCached, writes, pricedRequests,
+                Map.copyOf(costs), exact);
+        }
     }
 }

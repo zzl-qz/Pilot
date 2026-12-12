@@ -7,28 +7,54 @@ import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { cp, mkdir, mkdtemp, open, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createServer, request } from 'node:http';
+import { request as sendHttps } from 'node:https';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { resolveJava, waitFor } from '../../scripts/smoke-env.mjs';
 import { collectTrace, fixturePath, hashSources, prepareWorkspace } from './runner.mjs';
+import { checkBehavior, trialEvidence } from './model-trial-checks.mjs';
+import { finishWire, localRequestGate, observeWire, summarizeTrial } from './model-trial-metrics.mjs';
 
 const tasks = {
   single: 'fix-failing-unit-test', cross: 'extract-shared-module', chinese: 'long-file-targeted-edit',
   frontend: 'frontend-form-a11y', long: 'steer-mid-run', recovery: 'tool-failure-recovery',
 };
 const { values: args } = parseArgs({ options: Object.fromEntries(
-  ['jar', 'endpoint', 'task', 'out', 'model', 'max-requests', 'timeout-seconds'].map(k => [k, { type: 'string' }])) });
-assert(args.jar && args.endpoint && args.out && Object.hasOwn(tasks, args.task),
-  '须指定 --jar --endpoint --out --task single|cross|chinese|frontend|long|recovery');
-const proxy = new URL(args.endpoint);
-assert(proxy.protocol === 'http:' && proxy.hostname === '127.0.0.1' && proxy.port && !proxy.username && !proxy.password
-  && !proxy.hash && !proxy.search && proxy.pathname.endsWith('/chat/completions'), '只允许 127.0.0.1 上明确端口的聊天代理');
-const key = process.env.PILOT_TRIAL_KEY;
-assert(key && /^[A-Za-z0-9._~-]{8,150}$/.test(key), '须设置 PILOT_TRIAL_KEY 一次性虚拟值');
+  ['jar', 'endpoint', 'deepseek-db', 'task', 'out', 'model', 'max-requests', 'timeout-seconds'].map(k => [k, { type: 'string' }])) });
+assert(args.jar && args.out && Object.hasOwn(tasks, args.task),
+  '须指定 --jar --out --task single|cross|chinese|frontend|long|recovery');
+const database = args['deepseek-db'];
+assert(Boolean(database) !== Boolean(args.endpoint), '须且只能选择 --deepseek-db 或 --endpoint 之一');
 const model = args.model ?? 'deepseek-flash';
 assert(/^[\w./:-]{1,80}$/.test(model));
+
+// 真实密钥只存在于这层网关，不会写到临时后端的配置或传给模型生成的测试进程。
+let proxy, key, send;
+if (database) {
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(resolve(database), { readOnly: true });
+  try {
+    const read = db.prepare('SELECT value FROM settings WHERE key = ?');
+    assert(/^https:\/\/api\.deepseek\.com(?:\/v1)?\/?$/.test(read.get('model.endpoint')?.value),
+      '仅支持已配置的 DeepSeek 官方端点');
+    assert(model === 'deepseek-flash' && read.get('model.name')?.value === model, '仅支持已配置的 deepseek-flash');
+    key = read.get('model.api-key')?.value;
+    assert(typeof key === 'string' && /^[!-~]+$/.test(key), '未找到可用的 DeepSeek 凭证');
+  } finally {
+    db.close();
+  }
+  proxy = new URL('https://api.deepseek.com/v1/chat/completions');
+  send = sendHttps;
+} else {
+  proxy = new URL(args.endpoint);
+  assert(proxy.protocol === 'http:' && proxy.hostname === '127.0.0.1' && proxy.port && !proxy.username && !proxy.password
+    && !proxy.hash && !proxy.search && proxy.pathname.endsWith('/chat/completions'), '只允许 127.0.0.1 上明确端口的聊天代理');
+  key = process.env.PILOT_TRIAL_KEY;
+  assert(key && /^[A-Za-z0-9._~-]{8,150}$/.test(key), '须设置 PILOT_TRIAL_KEY 一次性虚拟值');
+  send = request;
+}
 const long = args.task === 'long';
 const limit = Number(args['max-requests'] ?? (long ? 18 : 12));
 const timeout = Number(args['timeout-seconds'] ?? (long ? 240 : 180));
@@ -36,12 +62,17 @@ assert(Number.isSafeInteger(limit) && limit > 0 && limit <= 32, '请求上限为
 assert(Number.isSafeInteger(timeout) && timeout >= 5 && timeout <= 600, '执行时限为 5–600 秒');
 const taskFile = fileURLToPath(new URL('./tasks.json', import.meta.url));
 const task = JSON.parse(await readFile(taskFile, 'utf8')).tasks.find(t => t.id === tasks[args.task]);
+const harnessHash = await hashSources(['model-trial.mjs', 'model-trial-checks.mjs', 'model-trial-metrics.mjs',
+  'runner.mjs', '../../scripts/smoke-env.mjs'].map(name => fileURLToPath(new URL(name, import.meta.url))));
 const jar = resolve(args.jar);
 const jarHash = createHash('sha256').update(await readFile(jar)).digest('hex');
 const testFlag = process.allowedNodeEnvironmentFlags.has('--test-isolation') ? '--test-isolation=none'
   : '--experimental-test-isolation=none';
 const verifyArgs = ['--test', testFlag, '--permission', '--allow-fs-read=.', '--test-reporter=tap'];
 const command = ['node', ...verifyArgs].join(' ');
+const permissions = { ask: ['run_command'],
+  deny: ['web_search', 'web_fetch', 'browser', 'browser_agent', 'mcp_call', 'prepare_runtime', 'spawn_agent',
+    'run_pipeline', 'delete_file', 'move_file', 'apply_patch', 'install_skill', 'run_background_command'] };
 const token = randomUUID(), gatewayKey = randomUUID();
 const outputPath = resolve(args.out);
 await mkdir(dirname(outputPath), { recursive: true });
@@ -54,20 +85,38 @@ for (const k of ['PATH', 'JAVA_HOME', 'SystemRoot', 'WINDIR', 'PATHEXT', 'LANG',
   if (process.env[k]) environment[k] = process.env[k];
 }
 const result = { task: args.task, taskId: task.id, model, provider: 'deepseek', reasoningEffort: 'high',
-  jarHash, node: process.version, platform: process.platform, requestLimit: limit, timeoutSeconds: timeout,
+  route: database ? 'deepseek-official' : 'loopback', jarHash, harnessHash, node: process.version, platform: process.platform, requestLimit: limit, timeoutSeconds: timeout,
   forwarded: 0, budgetRejected: 0, approved: 0, denied: [], acceptanceRan: false, success: false };
 let workspace, base, child, endpoint, deadline, prompt, allowedPaths;
 let sessionId, runId, steering, compact, steerAfter;
 const transport = new Set();
+const wire = [], originalSources = new Map();
+const localRequest = localRequestGate(result);
 
 // 独立计数，覆盖非主循环调用和重试。禁止自动跟随重定向，虚拟代理值不交给 JVM 或测试。
 const gateway = createServer(async (req, res) => {
   if (req.method !== 'POST' || req.url !== '/v1/chat/completions' || req.headers.authorization !== 'Bearer ' + gatewayKey) {
     res.writeHead(403).end(); return;
   }
-  if (!deadline || Date.now() >= deadline || result.forwarded >= limit) {
-    result.budgetRejected++;
-    res.writeHead(402).end('Trial budget exhausted'); return;
+  let body;
+  if (database) {
+    // 即使待测构建忽略后端配置，真实付费请求也不得超出试验边界。
+    try {
+      const parts = [];
+      let size = 0;
+      for await (const part of req) {
+        size += part.length;
+        assert(size <= 1024 * 1024);
+        parts.push(part);
+      }
+      body = Buffer.concat(parts);
+      const data = JSON.parse(body);
+      assert(data.model === model && data.max_tokens === 2048 && data.reasoning_effort === 'high'
+        && data.thinking?.type === 'enabled' && !body.includes(key));
+    } catch {
+      result.invalidPayload = true;
+      res.writeHead(400).end('Unexpected trial configuration'); return;
+    }
   }
   if (steerAfter && result.forwarded === steerAfter && !result.steerSent && runId) {
     // 在第二次调研请求在途时纠偏，避免用固定延时猜测模型速度。
@@ -79,25 +128,47 @@ const gateway = createServer(async (req, res) => {
       res.writeHead(409).end('Steering failed'); return;
     }
   }
+  if (!deadline || Date.now() >= deadline || result.forwarded >= limit || result.invalidPayload) {
+    result.budgetRejected++;
+    res.writeHead(402).end('Trial budget exhausted'); return;
+  }
   result.forwarded++;
-  const upstream = request(proxy, { method: 'POST', headers: { 'Content-Type': 'application/json',
+  const observed = { observed: false }, started = performance.now();
+  wire.push(observed);
+  const upstream = send(proxy, { method: 'POST', headers: { 'Content-Type': 'application/json',
     Authorization: 'Bearer ' + key, Accept: req.headers.accept ?? '*/*' } }, response => {
     res.writeHead(response.statusCode, { 'Content-Type': response.headers['content-type'] ?? 'application/json' });
+    observeWire(response, observed, started);
     response.on('error', () => res.destroy());
     response.pipe(res);
   });
   transport.add(upstream);
-  const timer = setTimeout(() => upstream.destroy(), Math.max(1, deadline - Date.now()));
-  upstream.on('close', () => { clearTimeout(timer); transport.delete(upstream); });
-  upstream.on('error', () => res.destroy());
+  const timer = setTimeout(() => {
+    finishWire(observed, started, 'timeout');
+    upstream.destroy();
+  }, Math.max(1, deadline - Date.now()));
+  upstream.on('close', () => {
+    finishWire(observed, started, 'closed');
+    clearTimeout(timer);
+    transport.delete(upstream);
+  });
+  upstream.on('error', () => {
+    finishWire(observed, started, 'transport_error');
+    res.destroy();
+  });
   res.on('close', () => upstream.destroy());
-  req.pipe(upstream);
+  if (body) upstream.end(body);
+  else req.pipe(upstream);
 });
 
 async function api(path, body, method = body ? 'POST' : 'GET') {
-  const ms = path.endsWith('/context/compact') ? Math.max(1, Math.min(90000, deadline - Date.now())) : 10000;
-  const response = await fetch(base + '/api' + path, { method, redirect: 'error', signal: AbortSignal.timeout(ms),
-    headers: { 'Content-Type': 'application/json', 'X-Pilot-Token': token }, body: body && JSON.stringify(body) });
+  const response = await localRequest(method, () => {
+    const remaining = deadline ? deadline - Date.now() : Infinity;
+    if (remaining <= 0) throw Error('任务执行超时');
+    const ms = Math.min(path.endsWith('/context/compact') ? 90000 : 10000, remaining);
+    return fetch(base + '/api' + path, { method, redirect: 'error', signal: AbortSignal.timeout(ms),
+      headers: { 'Content-Type': 'application/json', 'X-Pilot-Token': token }, body: body && JSON.stringify(body) });
+  }, deadline);
   if (!response.ok) throw Error(path + ' HTTP ' + response.status);
   return response.json();
 }
@@ -128,6 +199,11 @@ async function start() {
     const match = logs.match(/Tomcat started on port (\d+)/);
     return match && 'http://127.0.0.1:' + match[1];
   }, { timeoutMs: 45000, message: '后端启动超时' });
+  const rules = await api('/permission-rules?workspace=' + encodeURIComponent(workspace));
+  assert.deepEqual(rules.ask, permissions.ask, '临时工作区命令审批规则未生效');
+  assert.deepEqual(rules.deny, permissions.deny, '临时工作区禁用工具清单未生效');
+  assert(!rules.allow.length && !rules.inherited.allow.length && !rules.loadIssues.length, '临时工作区有额外授权或配置错误');
+  result.permissionsVerified = true;
   await api('/settings/model', { endpoint, model, apiKey: gatewayKey, maxOutputTokens: 2048 }, 'PUT');
   const { options } = await api('/settings/model/runtime');
   const saved = await api('/settings/model/runtime', { model, endpoint, options: { ...options, provider: 'deepseek',
@@ -152,12 +228,11 @@ async function prepare() {
   await hashSources([fixturePath(opts, task)]);
   workspace = await prepareWorkspace(opts, task);
   allowedPaths = (await readdir(join(workspace, 'src'))).map(x => 'src/' + x);
+  for (const path of allowedPaths) originalSources.set(path, await hashSources([join(workspace, path)]));
   if (args.task === 'cross') allowedPaths.push('src/money.js');
   if (args.task === 'recovery') allowedPaths = ['src/pricing.js'];
   await mkdir(join(workspace, '.pilot'));
-  await writeFile(join(workspace, '.pilot/permissions.json'), JSON.stringify({ ask: ['run_command'],
-    deny: ['web_search', 'web_fetch', 'browser', 'browser_agent', 'mcp_call', 'prepare_runtime', 'spawn_agent',
-      'run_pipeline', 'delete_file', 'move_file', 'apply_patch', 'install_skill', 'run_background_command'] }));
+  await writeFile(join(workspace, '.pilot/settings.json'), JSON.stringify({ permissions }));
   prompt = task.prompt;
   if (args.task === 'single') prompt = '请只修 src/pricing.js。' + prompt;
   if (args.task === 'chinese') prompt = '账单“合计”显示了异常小数，键盘打九折后应显示“合计 ¥399.83”。找到文案对应的实现，只修合计计算，按分四舍五入，不改其余格式。';
@@ -216,6 +291,7 @@ function mayApprove(item) {
 
 async function execute(content) {
   const path = '/sessions/' + sessionId;
+  runId = null;
   ({ runId } = await api(path + '/messages', { content, reasoningEffort: 'high' }));
   return waitFor(async () => {
     for (const item of await api('/approvals')) {
@@ -227,15 +303,29 @@ async function execute(content) {
     }
     const d = await api(path + '/diagnostics');
     if (['COMPLETED', 'FAILED', 'CANCELLED', 'PAUSED', 'INTERRUPTED'].includes(d.sessionStatus)
-      && (await api(path + '/runs/active')).runId === null) return d;
+      && (await api(path + '/runs/active')).runId === null) {
+      if (Date.now() >= deadline) throw Error('任务执行超时');
+      return d;
+    }
     return null;
-  }, { timeoutMs: Math.max(1, deadline - Date.now()), intervalMs: 120, message: '任务执行超时' });
+  }, { timeoutMs: Math.max(1, deadline - Date.now()), intervalMs: 350, message: '任务执行超时' });
 }
 
 async function recordTrace(d) {
-  const trace = await collectTrace({ base, token }, sessionId);
+  // 先保留网关观测，历史接口即使最终不可用也不能漏掉上游等待或中断。
+  result.metrics = summarizeTrial(wire);
+  result.terminalStatus = d?.sessionStatus ?? null;
+  const events = [];
+  for (;;) {
+    const after = events.at(-1)?.sequence ?? 0;
+    const page = await api('/sessions/' + sessionId + '/history?limit=500&after=' + after);
+    events.push(...page.events);
+    if (!page.hasMore) break;
+    assert(events.at(-1)?.sequence > after, '历史游标未前进');
+  }
+  const trace = await collectTrace({ base, token }, sessionId, events);
   delete trace.failureSummary;
-  Object.assign(result, trace, { terminalStatus: d?.sessionStatus ?? null });
+  Object.assign(result, trace);
   const reports = trace.modelRequestTrace;
   result.modelRequests = reports?.length ?? null;
   if (reports) {
@@ -245,41 +335,29 @@ async function recordTrace(d) {
     }
   }
   result.failedCommands = d?.commands?.filter(c => c.exitCode > 0 || c.status === 'FAILED').length ?? null;
-  result.scenarioCovered = trace.traceObserved;
-  const events = [];
-  for (;;) {
-    const page = await api('/sessions/' + sessionId + '/history?limit=500&after=' + (events.at(-1)?.sequence ?? 0));
-    events.push(...page.events);
-    if (!page.hasMore) break;
-    assert(page.events.length, '历史游标未前进');
-  }
-  const usage = events.filter(e => e.type === 'model.request').map(e => e.payload.report?.usage);
-  result.usageExact = usage.length ? usage.every(u => u?.exact === true) : null;
-  const calls = new Map(events.filter(e => e.type === 'tool.started').map(e => [e.payload.callId, e.payload]));
-  const finished = events.filter(e => e.type === 'tool.completed').map(e => ({
-    tool: calls.get(e.payload.callId)?.name, summary: e.payload.resultSummary, sequence: e.sequence,
-  }));
-  result.completedTools = finished.length;
-  if (args.task === 'frontend') {
-    const failed = finished.find(x => x.tool === 'run_command' && /FAILED|exit [1-9]|退出码[:： ]+[1-9]|not ok/.test(x.summary));
-    result.scenarioCovered &&= !!failed && finished.some(x => x.sequence > failed.sequence && x.tool === 'run_command')
-      && d?.commands?.some(c => c.exitCode === 0) === true;
-  }
-  if (args.task === 'recovery') {
-    const missing = finished.find(x => x.tool === 'read_file' && /ERROR.*pricing\.js/.test(x.summary));
-    result.scenarioCovered &&= !!missing && finished.some(x => x.tool === 'create_file' && x.sequence > missing.sequence);
-  }
-  if (long) {
-    const steered = events.find(e => e.type === 'run.steered' && e.payload.input === steering);
-    result.steerDelivered = !!steered;
-    result.scenarioCovered &&= !!steered && !!compact?.compacted
-      && events.some(e => e.type === 'context.compacted' && e.sequence > steered.sequence);
-  }
+  result.retryScheduledMs = events.filter(e => e.type === 'run.retrying')
+    .reduce((sum, e) => sum + (e.payload.delayMs ?? 0), 0);
+  const history = events.filter(e => e.type === 'model.request').map(e => e.payload.report);
+  result.usageExact = history.length ? history.every(r => r?.usage?.exact === true) : null;
+  result.metrics = summarizeTrial(wire, history);
+  result.completedTools = events.filter(e => e.type === 'tool.completed').length;
+  result.evidence = trialEvidence({ task: args.task, events, commands: d?.commands ?? [], command,
+    prompt, investigation: result.investigation, steering, compacted: compact?.compacted, followup: result.followup });
+  result.scenarioCovered = trace.traceObserved && result.evidence.covered;
+  if (long) result.steerDelivered = result.evidence.steer !== null;
 }
 
 async function accept() {
   const candidate = join(temp, 'verify');
   await hashSources([workspace]); // 先排除符号链接，验收不继承模型写下的包配置和测试。
+  const remaining = new Set(originalSources.keys());
+  for (const file of await readdir(join(workspace, 'src'))) {
+    const path = 'src/' + file;
+    if (originalSources.get(path) === await hashSources([join(workspace, path)])) remaining.delete(path);
+    else remaining.add(path);
+  }
+  result.changedSources = [...remaining].sort();
+  result.changeScopePassed = remaining.size > 0 && result.changedSources.every(path => allowedPaths.includes(path));
   await mkdir(candidate);
   await cp(join(workspace, 'src'), join(candidate, 'src'), { recursive: true });
   await cp(join(temp, 'original'), join(candidate, 'test'), { recursive: true });
@@ -287,10 +365,16 @@ async function accept() {
   const verdict = verify(candidate);
   result.acceptance = verdict;
   result.acceptanceRan = verdict.tests > 0;
-  result.acceptancePassed = result.testsUnchanged && verdict.exitCode === 0
+  result.originalAcceptancePassed = result.testsUnchanged && verdict.exitCode === 0
     && verdict.tests === result.initial.tests && verdict.tests === verdict.passed;
+  result.behavior = await checkBehavior(args.task, { folder: candidate, env: environment });
+  result.acceptancePassed = result.originalAcceptancePassed && result.changeScopePassed && result.behavior.passed === true;
+  const completed = result.terminalStatus === 'COMPLETED' && result.runOutcome === 'COMPLETED';
+  result.earlyCompletion = completed && (!result.originalAcceptancePassed || !result.changeScopePassed
+    || result.behavior.passed === false || !result.scenarioCovered);
+  result.unverifiedCompletion = completed && result.behavior.passed === null;
   result.success = result.acceptancePassed && result.scenarioCovered && result.terminalStatus === 'COMPLETED'
-    && result.runOutcome === 'COMPLETED' && result.budgetRejected === 0;
+    && result.runOutcome === 'COMPLETED' && result.budgetRejected === 0 && !result.timedOut;
 }
 
 try {
@@ -307,18 +391,28 @@ try {
     diagnostic = await execute(prompt);
     if (long && diagnostic.sessionStatus === 'COMPLETED') {
       steerAfter = result.forwarded + 1;
+      diagnostic = null;
       diagnostic = await execute(result.investigation);
       steerAfter = null;
     }
     if (long && diagnostic.sessionStatus === 'COMPLETED') {
+      diagnostic = null;
+      runId = null;
       compact = await api('/sessions/' + sessionId + '/context/compact', { focus: '保留用户纠偏、导出与测试约束' });
       result.compacted = compact.compacted;
       diagnostic = await execute(result.followup);
     }
   } finally {
     result.executionSeconds = (Date.now() - started) / 1000;
+    result.timedOut = result.executionSeconds >= timeout;
+    deadline = 0;
     if (!diagnostic && runId) await api('/runs/' + encodeURIComponent(runId) + '/cancel', {}).catch(() => {});
-    await recordTrace(diagnostic);
+    try {
+      await recordTrace(diagnostic);
+    } catch (error) {
+      result.historyUnavailable = true;
+      if (diagnostic) throw error;
+    }
   }
   await stop();
   await accept();

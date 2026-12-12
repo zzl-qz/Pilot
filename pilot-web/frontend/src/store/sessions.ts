@@ -1,6 +1,7 @@
 import type { StoreContext, StoreSlice } from './context.js';
 import type { StoreState, MirrorState } from '../types/store.js';
 import type { ThreadState, PlanItem, RunUsage } from '../types/thread.js';
+import type { RequestReport } from '../types/runtime.js';
 import type * as S from '../types/server.js';
 import { api, ApiError } from '../api.js';
 import { applySessionSnapshot, type SessionSnapshotPayload } from './session-snapshot.js';
@@ -27,6 +28,8 @@ interface SessionSnapshot {
   lastOutcome: string;
   lastRunId: string | null;
   runUsage: RunUsage | null;
+  requestReports: RequestReport[];
+  latestContextReport: RequestReport | null;
   planItems: PlanItem[];
   validation: S.DiagnosticsControllerValidationView | null;
 }
@@ -170,6 +173,8 @@ export function createSessionActions({ set, get }: StoreContext, { closeStreams,
       lastOutcome: state.lastOutcome,
       lastRunId: state.lastRunId,
       runUsage: state.runUsage ? structuredClone(state.runUsage) : null,
+      requestReports: structuredClone(state.requestReports),
+      latestContextReport: structuredClone(state.latestContextReport),
       planItems: structuredClone(state.planItems || []),
       validation: state.validation ? structuredClone(state.validation) : null
     });
@@ -359,6 +364,8 @@ export function createSessionActions({ set, get }: StoreContext, { closeStreams,
           draft.lastOutcome = cached.lastOutcome;
           draft.lastRunId = cached.lastRunId;
           draft.runUsage = cached.runUsage ? structuredClone(cached.runUsage) : null;
+          draft.requestReports = structuredClone(cached.requestReports);
+          draft.latestContextReport = structuredClone(cached.latestContextReport);
           draft.planItems = structuredClone(cached.planItems);
           draft.validation = cached.validation ? structuredClone(cached.validation) : null;
           draft.sideChats.activeId = sideChatsFor(draft.sideChats, {

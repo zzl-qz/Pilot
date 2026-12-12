@@ -23,6 +23,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import com.pilot.core.approval.ApprovalBroker;
 import com.pilot.core.event.RunCompleted;
@@ -43,6 +44,7 @@ import com.pilot.core.model.ToolDefinition;
 import com.pilot.core.model.diagnostics.ModelRequestScope;
 import com.pilot.core.multi.profile.AgentProfileCatalog;
 import com.pilot.core.permission.PermissionMode;
+import com.pilot.core.permission.PermissionRuleStore;
 import com.pilot.core.permission.PolicyPermissionGate;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolRegistry;
@@ -192,6 +194,35 @@ class SpawnAgentToolTest {
             new PolicyPermissionGate(PermissionMode.READ_ONLY)
                 .check(new ToolCall("call_1", "spawn_agent", Map.of("task", "只读盘点")), tool).isAllowed(),
             "只读会话应允许派生只读子代理");
+    }
+
+    @Test
+    void childDeclarationsFollowParentRulesAcrossFreshScopedRegistries(@TempDir Path workspace) throws Exception {
+        ToolRegistry parent = new ToolRegistry();
+        parent.register(named("read_file"));
+        parent.register(named("web_fetch"));
+        parent.withDeclarationDenials(() -> PermissionRuleStore.load(null, workspace).denyRules());
+        List<Set<String>> visible = new ArrayList<>();
+        ModelClient client = (request, definitions) -> {
+            visible.add(definitions.stream().map(ToolDefinition::name).collect(Collectors.toSet()));
+            return new ModelResponse("已检查", List.of());
+        };
+        SpawnAgentTool tool = new SpawnAgentTool(client, parent, new PolicyPermissionGate(PermissionMode.AUTO),
+            ApprovalBroker.denyAll(), new AgentLoop.Config(5, 3, "sys"), List::of, ignored -> {
+            }, () -> false);
+        PermissionRuleStore.saveWorkspaceDenyAsk(workspace, List.of("web_fetch"), List.of());
+        tool.execute(Map.of("task", "只读检查"));
+        tool.withScopedTools(scope -> {
+            var scoped = new ToolRegistry();
+            scoped.register(named("read_file"));
+            scoped.register(named("web_fetch"));
+            return scoped;
+        });
+        PermissionRuleStore.saveWorkspaceDenyAsk(workspace, List.of("read_file"), List.of());
+        tool.execute(Map.of("task", "再查一次"));
+        PermissionRuleStore.saveWorkspaceDenyAsk(workspace, List.of("read_file(private/**)"), List.of("web_fetch"));
+        tool.execute(Map.of("task", "检查剩余文件"));
+        assertEquals(List.of(Set.of("read_file"), Set.of("web_fetch"), Set.of("read_file", "web_fetch")), visible);
     }
 
     @Test

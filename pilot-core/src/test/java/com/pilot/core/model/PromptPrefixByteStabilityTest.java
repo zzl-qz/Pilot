@@ -19,6 +19,7 @@ import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 
+import com.pilot.core.event.ToolCompleted;
 import com.pilot.core.loop.AgentLoop;
 import com.pilot.core.loop.RuntimePromptAssembler;
 import com.pilot.core.message.Message;
@@ -30,6 +31,7 @@ import com.pilot.core.permission.PolicyPermissionGate;
 import com.pilot.core.prompt.PromptLibrary;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolRegistry;
+import com.pilot.core.tool.agent.EnableToolsTool;
 import com.pilot.kit.provider.GeminiGenerateContentAdapter;
 import com.pilot.kit.provider.WireRequest;
 
@@ -276,6 +278,66 @@ class PromptPrefixByteStabilityTest {
         assertFalse(prompts.get("tools/glob_files").contains(".java"), "glob_files 示例不得硬编码 .java 偏置");
         assertFalse(prompts.get("tools/search_text").contains(".java"), "search_text 示例不得硬编码 .java 偏置");
         assertFalse(prompts.get("tools/apply_patch").contains(".java"), "apply_patch 示例不得硬编码 .java 偏置");
+    }
+
+    @Test
+    void deepSeekGuidanceSurvivesToolActivationButNotPhaseRoutingOrCheckpoints() {
+        String system = "稳定系统指令";
+        String guidance = PromptLibrary.classpathOnly().get("model/deepseek-coding").strip();
+        var deepSeek = ModelProfile.resolve(null, "deepseek-flash", ModelProfile.PROVIDER_DEEPSEEK, null, null, null,
+            null, null, null);
+        ToolRegistry registry = new ToolRegistry();
+        for (String name : List.of(ToolNames.READ_FILE, ToolNames.EDIT_FILE, ToolNames.CLASSIFY_REQUEST,
+            ToolNames.REQUEST_PLAN_APPROVAL, ToolNames.BROWSER)) {
+            registry.register(stubTool(name, name));
+        }
+        registry.register(new EnableToolsTool(registry));
+        List<JsonNode> requests = new ArrayList<>();
+        ModelClient planner = new ModelClient() {
+            @Override
+            public ModelProfile profile() {
+                return deepSeek;
+            }
+
+            @Override
+            public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools) {
+                requests.add(openAiChatNode(deepSeek, messages, tools));
+                var call = requests.size() == 1
+                    ? new ToolCall("open", EnableToolsTool.NAME, Map.of("names", List.of(ToolNames.BROWSER)))
+                    : new ToolCall("read", ToolNames.READ_FILE, Map.of("path", "src/index.ts"));
+                return new ModelResponse("", List.of(call));
+            }
+        };
+        ModelClient executor = (messages, tools) -> {
+            requests.add(openAiChatNode(ModelProfile.generic(), messages, tools));
+            return new ModelResponse("已查证", List.of());
+        };
+        var router = new PhaseRoutingModelClient(planner, executor);
+        var loop = new AgentLoop(router, registry, new PolicyPermissionGate(PermissionMode.AUTO),
+            new AgentLoop.Config(6, 0, 5, system, List::of, 100_000, false)).withPhaseRouter(router);
+        List<List<Message>> checkpoints = new ArrayList<>();
+        var result = loop.run("查证入口", List.of(), event -> {
+            if (event instanceof ToolCompleted done && "read".equals(done.callId())) {
+                router.switchToExecution("切换到其他供应商");
+            }
+        }, history -> checkpoints.add(List.copyOf(history)));
+
+        assertNull(result.failureCode());
+        assertEquals(PhaseRoutingModelClient.Phase.EXECUTION, router.currentPhase());
+        assertEquals(3, requests.size());
+        JsonNode first = requests.getFirst();
+        JsonNode second = requests.get(1);
+        assertEquals(system + "\n\n" + guidance, first.path("messages").get(0).path("content").asString());
+        assertZeroByteDrift(first.path("messages").get(0), second.path("messages").get(0), "DeepSeek system");
+        int coreCount = first.path("tools").size();
+        assertEquals(5, coreCount);
+        assertEquals(coreCount + 1, second.path("tools").size());
+        assertArrayPrefixZeroByteDrift(first.path("tools"), second.path("tools"), coreCount, "DeepSeek core tools");
+        assertEquals(ToolNames.BROWSER, second.path("tools").get(coreCount).path("function").path("name").asString());
+        assertEquals(system, requests.getLast().path("messages").get(0).path("content").asString());
+        assertFalse(checkpoints.isEmpty());
+        assertTrue(checkpoints.stream().flatMap(List::stream).noneMatch(m -> m.content().contains(guidance)));
+        assertTrue(result.conversation().stream().noneMatch(m -> m.content().contains(guidance)));
     }
 
     @Test

@@ -798,11 +798,20 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
                 }
             }
         }
+        String result = Objects.toString(outcome.result(), "");
+        String evidenceStatus = currentRequirements ? outcome.status().name() : EvidenceStatus.STALE.name();
+        if (ToolNames.BROWSER.equals(call.name()) && "inspect".equals(path)
+            && Boolean.TRUE.equals(call.args().get("layout")) && EvidenceStatus.SUCCESS.is(evidenceStatus)) {
+            if (GoalEvidence.passedLayoutInspection(mapper, result)) {
+                result = "DOM 和运行时检查通过，未做视觉核验\n" + result;
+            } else {
+                evidenceStatus = EvidenceStatus.PERMANENT_FAILURE.name();
+                result = "浏览器布局检查未通过或未完成，请重新观察页面。\n" + result;
+            }
+        }
         appendedEvidence.add(new TaskControlService.Evidence(UUID.randomUUID().toString(), call.name(), path,
-            (ToolNames.RECORD_RESEARCH.equals(call.name()) ? Objects.toString(outcome.result(), "")
-                : clip(outcome.result() == null ? "" : outcome.result(), 3_000)),
-            endVersion, null, currentRequirements ? outcome.status().name() : EvidenceStatus.STALE.name(), startVersion,
-            endVersion, System.currentTimeMillis(), operation));
+            ToolNames.RECORD_RESEARCH.equals(call.name()) ? result : clip(result, 3_000), endVersion, null,
+            evidenceStatus, startVersion, endVersion, System.currentTimeMillis(), operation));
         if (captured != null && ToolNames.BROWSER_AGENT.equals(call.name()) && currentRequirements
             && outcome.status() == ToolExecutor.OutcomeStatus.SUCCESS && startVersion.equals(endVersion)) {
             appendedEvidence.addAll(GoalEvidence.browserObservations(session, appendedEvidence.getFirst(), captured));

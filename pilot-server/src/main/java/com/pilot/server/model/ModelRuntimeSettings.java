@@ -61,7 +61,7 @@ public final class ModelRuntimeSettings {
         }
 
         public static Options defaults() {
-            return new Options(ModelProfile.AUTO, ModelProfile.AUTO, "", null, null, ModelProfile.COMPACTION_SHORT,
+            return new Options(ModelProfile.AUTO, ModelProfile.AUTO, "", null, null, ModelProfile.AUTO,
                 ModelProtocols.AUTO, ModelPricing.unknown());
         }
     }
@@ -84,7 +84,7 @@ public final class ModelRuntimeSettings {
         Set<String> nativeCapabilities, String webSearchSource, ModelCapabilityDiscovery.Report capabilityDiscovery,
         RequestTimeouts timeoutDefaults, RequestTimeouts timeouts, String effectiveProtocol,
         String effectiveReasoningEffort, Set<String> rejectedParameters, List<String> supportedReasoningEfforts,
-        Map<String, String> providerOptions) {
+        Map<String, String> providerOptions, List<String> supportedCompactionModes) {
     }
 
     private record RouteParameters(ModelParameterState value, long created) {
@@ -435,7 +435,8 @@ public final class ModelRuntimeSettings {
         String effort = effectiveEffort(model.model(), adapter, options);
         return new View(model.model(), model.endpoint(), options, resolved, names, source, report, timeoutDefaults,
             timeouts(options), wire, refused ? "auto" : effort, state.rejected(),
-            refused ? List.of() : adapter.supportedEfforts(), ModelAdapter.providerOptions());
+            refused ? List.of() : adapter.supportedEfforts(), ModelAdapter.providerOptions(), List.of(ModelProfile.AUTO,
+                ModelProfile.COMPACTION_LOCAL, ModelProfile.COMPACTION_SHORT, ModelProfile.COMPACTION_PREFIX));
     }
 
     private static String effectiveEffort(String model, ModelAdapter adapter, Options options) {

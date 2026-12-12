@@ -351,6 +351,19 @@ test('Browser API contract covers CDP discovery/launch, persistent profile, tabs
   ]);
 });
 
+test('浏览器截图显示可追溯编号，区分留证和视觉核验，不直接暴露磁盘路径', async () => {
+  const { BrowserEvidenceThumbnail } = await import('../src/components/inspector/browser/BrowserEvidenceView.tsx');
+  const html = renderToStaticMarkup(React.createElement(BrowserEvidenceThumbnail, {
+    sessionId: 's-test',
+    item: { id: 'ev_5432', title: '失败记录', action: 'inspect', screenshotPath: '/private/sensitive.jpg' },
+    onAnnotate: () => {}
+  }));
+  assert.match(html, /截图待核验/);
+  assert.match(html, /ev_5432/);
+  assert.match(html, /查看 失败记录 截图并标注坐标/);
+  assert.doesNotMatch(html, /视觉核验通过|sensitive\.jpg/);
+});
+
 test('BrowserTabStrip renders compact tabs, fallbacks, active highlight, close guard, and disabled state', async () => {
   const { BrowserTabStrip, formatBrowserTabLabel } = await import('../src/components/inspector/browser/shared.tsx');
 

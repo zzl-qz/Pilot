@@ -3,7 +3,7 @@ import type React from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl";
 import { errorInfo } from "../../lib/errors.js";
-import { formatCache, totalCost } from "../../lib/request-usage.js";
+import { cacheBreakdown, formatCache, totalCost } from "../../lib/request-usage.js";
 import { useStore } from "../../store.js";
 import { api } from "../../api.js";
 import { formatCompactCount } from "../../thread-utils.js";
@@ -76,7 +76,7 @@ export function UsageSettings() {
         <dl id="usage-summary" className="usage-summary">
           {totals.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
         </dl>
-        {usage.details?.requests > 0 && <p className="settings-status">缓存数据覆盖 {usage.details.observedCacheRequests}/{usage.details.requests} 次请求，可计价 {usage.details.pricedRequests}/{usage.details.requests} 次。缺失数据不按零计入，各币种分别汇总。</p>}
+        {usage.details?.requests > 0 && <p className="settings-status">{cacheBreakdown(usage.details)}。缓存数据覆盖 {usage.details.observedCacheRequests}/{usage.details.requests} 次请求，可计价 {usage.details.pricedRequests}/{usage.details.requests} 次。缺失数据不按零计入，各币种分别汇总。</p>}
       </section>
       <section className="settings-group" id="usage-daily">
         <h3>每日 Token</h3>
@@ -87,7 +87,9 @@ export function UsageSettings() {
         <ul id="usage-sessions" className="usage-sessions">
           {(usage.sessions || []).map(session => <li key={session.sessionId}>
             <span className="usage-session-name" title={`${session.title}（${session.sessionId}）`}>{session.title}</span>
-            <span className="usage-session-meta">{formatCompactCount((session.inputTokens || 0) + (session.outputTokens || 0))} Token · {session.requests} 请求</span>
+            <span className="usage-session-meta">{formatCompactCount((session.inputTokens || 0) + (session.outputTokens || 0))} Token · {session.requests} 请求
+              {session.details && <span title={cacheBreakdown(session.details)}>缓存命中 {formatCache(session.details)} · 覆盖 {session.details.observedCacheRequests}/{session.requests}</span>}
+            </span>
           </li>)}
           {!usage.sessions?.length && <li className="panel-empty">还没有可统计的对话。</li>}
         </ul>

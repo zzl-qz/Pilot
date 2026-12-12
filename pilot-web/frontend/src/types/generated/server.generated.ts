@@ -682,6 +682,7 @@ export interface ModelRuntimeSettingsView {
   rejectedParameters: (string)[];
   supportedReasoningEfforts: string[] | null;
   providerOptions: Record<string, string>;
+  supportedCompactionModes: (string)[];
 }
 
 /** ModelUsage.java / ModelUsage */
@@ -1615,6 +1616,7 @@ export interface UsageServiceSessionTotal {
   inputTokens: number;
   outputTokens: number;
   cachedInputTokens: number;
+  details: RequestTotalsSummary;
 }
 
 /** UsageService.java / UsageReport */

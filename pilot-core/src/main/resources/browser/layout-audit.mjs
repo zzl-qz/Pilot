@@ -1,5 +1,6 @@
 // DOM 几何布局审计与运行时错误汇总（从 browser-sidecar 拆出的纯函数模块）。
 import { sanitizeDiagnosticText, sanitizeDiagnosticUrl } from './browser-policy.mjs';
+import { scopedDiagnosticEntries } from './sidecar-helpers.mjs';
 
 // ---- DOM 几何布局审计 ----------------------------------------------------------------------
 // 零外部依赖、零 DOM 写入的 O(N) 页面几何巡检（纯函数自包含，可直接传给 page.evaluate 与单测）。
@@ -473,8 +474,8 @@ function auditPageLayout(options = {}) {
 }
 
 function collectRuntimeAudit(current, maxSamples = 3) {
-  const consoleEntries = current?.console || [];
-  const networkEntries = current?.network || [];
+  const consoleEntries = scopedDiagnosticEntries(current, current?.console);
+  const networkEntries = scopedDiagnosticEntries(current, current?.network);
   const consoleErrorEntries = consoleEntries.filter((e) => e.type === 'error');
   const pageErrorEntries = consoleEntries.filter((e) => e.type === 'pageerror');
   const failedNetworkEntries = networkEntries.filter((e) => e.failure || (e.status && e.status >= 400));
@@ -507,7 +508,7 @@ function summarizeLayoutAudit(rawAudit, runtime = {}) {
     pageErrors: Number(runtime.pageErrorCount) || 0,
     failedRequests: Number(runtime.failedRequestCount) || 0
   };
-  const pass = Object.values(counts).every((value) => value === 0);
+  const pass = !rawAudit?.truncated && Object.values(counts).every((value) => value === 0);
   const issues = {};
   if (rawIssues.overflow?.length) issues.overflow = rawIssues.overflow;
   if (rawIssues.clippedText?.length) {

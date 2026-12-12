@@ -1,7 +1,44 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { formatCache, formatCost, totalCost, requestContext, groupRequests } from '../src/lib/request-usage.js';
+import { cacheBreakdown, formatCache, formatCost, formatCompactSessionCost, totalCost, requestContext, groupRequests } from '../src/lib/request-usage.js';
 import { EVENT_TYPES } from '../src/event-types.js';
+import { applyEvent, initialThread } from '../src/thread-reducer.js';
+
+test('手动压缩单独计费，实时及历史回放都保留本轮用量、缓存命中和自动压缩开销', () => {
+  for (const live of [true, false]) {
+    const draft = { thread: initialThread(), ui: {}, timeline: [], pendingInputs: [], queue: [], agents: {} };
+    let sequence = 0;
+    const send = (type, payload, runId = 'run_a') =>
+      applyEvent(draft, { sequence: ++sequence, type, runId, payload }, { live });
+    send('run.started', { input: '修复任务' });
+    send('model.request', { report: { id: 'main', purpose: 'main', cost: { total: 0.10 } } });
+    send('model.request', { report: { id: 'auto', purpose: 'compaction', cost: { total: 0.02 } } });
+    send('run.usage', { inputTokens: 500, modelRequests: 2, details: {
+      observedCacheRequests: 2, observedCacheInputTokens: 500, cacheReadTokens: 400, pricedRequests: 2, costs: { USD: 0.12 }
+    } });
+    send('run.completed', { summary: '已完成' });
+    const before = structuredClone(draft.runUsage);
+    const manual = { id: 'manual', purpose: 'compaction', cost: { total: 0.01 } };
+    send('model.request', { report: manual }, 'compact_x');
+    send('model.request', { report: manual }, 'compact_x');
+    send('run.usage', { inputTokens: 100, modelRequests: 1, details: {
+      observedCacheRequests: 1, observedCacheInputTokens: 100, cacheReadTokens: 0, pricedRequests: 1, costs: { USD: 0.01 }
+    } }, 'compact_x');
+    send('context.compacted', { coveredMessages: 2, summary: '摘要' }, 'compact_x');
+    assert.deepEqual(draft.runUsage, before);
+    assert.equal(draft.latestContextReport, null);
+    assert.equal(draft.requestReports.length, 3);
+    assert.deepEqual(draft.thread.rows.find(row => row.type === 'turn').requests.map(report => report.id), ['main', 'auto']);
+    assert.equal(formatCache(draft.runUsage.details), '80%');
+    assert.equal(formatCompactSessionCost(draft.runUsage, draft.requestReports), 'USD 0.12');
+    assert.equal(formatCompactSessionCost(null, draft.requestReports), 'USD 0.12');
+    assert.equal(formatCompactSessionCost(null, draft.requestReports.slice(-1)), null);
+    assert.deepEqual(groupRequests(draft.requestReports).map(g => [g.purpose, totalCost(g)]), [
+      ['main', 'USD 0.1'], ['compaction', 'USD 0.02'], ['manual-compaction', 'USD 0.01']
+    ]);
+    assert.equal(manual.purpose, 'compaction');
+  }
+});
 
 test('cache coverage distinguishes missing, actual zero and weighted totals', () => {
   assert.equal(formatCache({ inputTokens: 100, cachedInputTokens: 0 }), '—');
@@ -9,6 +46,13 @@ test('cache coverage distinguishes missing, actual zero and weighted totals', ()
   assert.equal(formatCache({ inputTokens: 100, cachedInputTokens: 70, cacheReadObserved: true }), '70%');
   assert.equal(formatCache({ observedCacheRequests: 2, observedCacheInputTokens: 1000, cacheReadTokens: 800, inputTokens: 10000 }), '80%');
   assert.equal(formatCache({ inputTokens: 0, cachedInputTokens: 0, cacheReadObserved: true }), '—');
+  assert.equal(formatCache({ inputTokens: 10000, cachedInputTokens: 9999, cacheReadObserved: true }), '99.99%');
+  assert.equal(formatCache({ inputTokens: 1e9, cachedInputTokens: 1e9 - 1, cacheReadObserved: true }), '>99.99%');
+  assert.equal(formatCache({ inputTokens: 1e9, cachedInputTokens: 1e9, cacheReadObserved: true }), '100%');
+  assert.equal(formatCache({ inputTokens: 200, cachedInputTokens: 201, cacheReadObserved: true }), '—');
+  assert.equal(formatCache({ inputTokens: 200, cachedInputTokens: null, cacheReadObserved: true }), '—');
+  assert.match(cacheBreakdown({ observedCacheRequests: 1, observedCacheInputTokens: 99, cacheReadTokens: 80, inputTokens: 431 }), /输入 99 tokens，命中 80，未命中 19/);
+  assert.equal(formatCache({ observedCacheRequests: 1, inputTokens: 100, cacheReadTokens: 20 }), '—');
   assert.ok(EVENT_TYPES.includes('model.request'));
 });
 test('money never turns unknown into free and never sums different currencies', () => {

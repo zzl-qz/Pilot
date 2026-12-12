@@ -2,12 +2,18 @@ package com.pilot.core.model.diagnostics;
 
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /** 仅在当前调用栈传递用途、缓存分组、按轮推理力度与调试追踪上下文，退出恢复，线程池之间不隐式继承。 */
 public final class ModelRequestScope {
     public record State(String purpose, String cacheGroup, boolean toolsDisabled, String sessionId, String runId,
-        String reasoningEffort) {
+        String reasoningEffort, Predicate<String> nativeToolAllowed) {
+        public State(String purpose, String cacheGroup, boolean toolsDisabled, String sessionId, String runId,
+            String reasoningEffort) {
+            this(purpose, cacheGroup, toolsDisabled, sessionId, runId, reasoningEffort, name -> true);
+        }
+
         public State(String purpose, String cacheGroup, boolean toolsDisabled) {
             this(purpose, cacheGroup, toolsDisabled, "", "", "");
         }
@@ -62,14 +68,17 @@ public final class ModelRequestScope {
 
     public static <T> T within(String purpose, String group, boolean toolsDisabled, String sessionId, String runId,
         String reasoningEffort, Supplier<T> call) {
+        return within(new State(purpose, group, toolsDisabled, sessionId, runId, reasoningEffort), call);
+    }
+
+    public static <T> T within(State request, Supplier<T> call) {
         State previous = CURRENT.get();
         State base = current();
-        String effectiveEffort =
-            reasoningEffort == null || reasoningEffort.isBlank() ? base.reasoningEffort() : reasoningEffort.strip();
-        CURRENT.set(new State(purpose == null || purpose.isBlank() ? base.purpose() : purpose,
-            group == null || group.isBlank() ? base.cacheGroup() : group, toolsDisabled || base.toolsDisabled(),
-            sessionId == null || sessionId.isBlank() ? base.sessionId() : sessionId,
-            runId == null || runId.isBlank() ? base.runId() : runId, effectiveEffort));
+        CURRENT.set(new State(inherit(request.purpose(), base.purpose()),
+            inherit(request.cacheGroup(), base.cacheGroup()), request.toolsDisabled() || base.toolsDisabled(),
+            inherit(request.sessionId(), base.sessionId()), inherit(request.runId(), base.runId()),
+            inherit(request.reasoningEffort(), base.reasoningEffort()).strip(),
+            base.nativeToolAllowed().and(request.nativeToolAllowed())));
         try {
             return call.get();
         } finally {
@@ -79,5 +88,9 @@ public final class ModelRequestScope {
                 CURRENT.set(previous);
             }
         }
+    }
+
+    private static String inherit(String requested, String fallback) {
+        return requested == null || requested.isBlank() ? fallback : requested;
     }
 }

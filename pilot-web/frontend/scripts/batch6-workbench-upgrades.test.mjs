@@ -149,6 +149,7 @@ test('Composer Alt+Enter 纠正、沙箱开关、上下文百分比/费用及排
   const { shouldAltEnterSteer } = await import('../src/lib/composer-state.js');
   const { formatCompactSessionCost } = await import('../src/lib/request-usage.js');
   const { ComposerToolbar } = await import('../src/components/composer/ComposerToolbar.tsx');
+  const { RequestList } = await import('../src/components/RequestUsage.tsx');
   const { MessageQueue } = await import('../src/components/MessageQueue.tsx');
   const { useStore } = await import('../src/store.js');
 
@@ -201,6 +202,11 @@ test('Composer Alt+Enter 纠正、沙箱开关、上下文百分比/费用及排
     assert.match(toolbarHtml, /OS 沙箱 · 开/);
     assert.match(toolbarHtml, /class="composer-context-pct tabular-nums">40%</);
     assert.match(toolbarHtml, /id="session-cost-indicator"[^>]*>USD 0\.042</);
+    assert.match(toolbarHtml, /title="本轮估算费用（不含手动压缩）"/);
+    const manualHtml = renderToStaticMarkup(React.createElement(RequestList, {
+      reports: [{ id: 'm1', purpose: 'manual-compaction', cost: { total: 0.01 } }],
+    }));
+    assert.match(manualHtml, /手动压缩请求[^]*?≈ USD 0\.01/);
 
     const queueHtml = renderToStaticMarkup(React.createElement(MessageQueue));
     assert.match(queueHtml, /class="[^"]*queue-edit"/);

@@ -130,10 +130,11 @@ test('strict 不能没有基线或使用 dry-run，dry-run 不能通过能力门
   assert.equal(gate(records, records).verdict, 'reject');
 });
 
-test('未知用量不会稀释真实缓存命中率，异常缓存数不超过 100%', () => {
+test('未知或矛盾的缓存读数不稀释命中率，只有合法的全命中才计为 100%', () => {
   assert.equal(cacheHitRate([{ inputTokens: 100, cachedInputTokens: 50, usageExact: true, cacheReadObserved: true },
     { inputTokens: 900, cachedInputTokens: 0, usageExact: false }]), 0.5);
-  assert.equal(cacheHitRate([{ inputTokens: 100, cachedInputTokens: 200, cacheReadObserved: true }]), 1);
+  assert.equal(cacheHitRate([{ inputTokens: 100, cachedInputTokens: 200, cacheReadObserved: true }]), null);
+  assert.equal(cacheHitRate([{ inputTokens: 100, cachedInputTokens: 100, cacheReadObserved: true }]), 1);
   assert.equal(cacheHitRate([{ inputTokens: 100, cachedInputTokens: 0, usageExact: true }]), null);
   assert.equal(cacheHitRate([{ inputTokens: 1000, cachedInputTokens: 50, usageDetails: {observedCacheRequests: 1, observedCacheInputTokens: 100, cacheReadTokens: 50} }]), 0.5);
 });

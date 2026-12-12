@@ -1,18 +1,38 @@
 import type { CacheMetrics, ContextStatus, RequestReport, RequestGroup } from '../types/runtime.js';
 /** 缓存命中率只用有观测的请求作分母，未知数据不补零。 */
-export function cacheRatio(value: CacheMetrics | null | undefined) {
+export function cacheCounts(value: CacheMetrics | null | undefined) {
   if (!value) return null;
   const observed = value.observedCacheRequests != null
     ? Number(value.observedCacheRequests) > 0 : value.cacheReadObserved === true;
-  const input = Number(value.observedCacheInputTokens ?? value.inputTokens);
-  const cached = Number(value.cacheReadTokens ?? value.cachedInputTokens);
-  if (!observed || !Number.isFinite(input) || input <= 0 || !Number.isFinite(cached)) return null;
-  return Math.max(0, Math.min(1, cached / input));
+  const aggregate = value.observedCacheRequests != null;
+  const total = aggregate ? value.observedCacheInputTokens : value.inputTokens;
+  const read = aggregate ? value.cacheReadTokens : value.cachedInputTokens;
+  if (!observed || total == null || read == null || !String(read).trim()) return null;
+  const input = Number(total), cached = Number(read);
+  if (!Number.isSafeInteger(input) || input <= 0 || !Number.isSafeInteger(cached) || cached < 0 || cached > input) return null;
+  return { input, cached, missed: input - cached };
+}
+
+export function cacheRatio(value: CacheMetrics | null | undefined) {
+  const counts = cacheCounts(value);
+  return counts ? counts.cached / counts.input : null;
 }
 
 export function formatCache(value: CacheMetrics | null | undefined) {
   const ratio = cacheRatio(value);
-  return ratio == null ? '—' : `${(ratio * 100).toFixed(1).replace(/\.0$/, '')}%`;
+  if (ratio == null) return '—';
+  if (ratio === 1) return '100%';
+  if (ratio > 0 && ratio < 0.0005) return '<0.1%';
+  const percent = ratio * 100;
+  if (percent >= 99.95) return percent > 99.99 ? '>99.99%' : percent.toFixed(2) + '%';
+  return percent.toFixed(1).replace(/\.0$/, '') + '%';
+}
+
+export function cacheBreakdown(value: CacheMetrics | null | undefined) {
+  const counts = cacheCounts(value);
+  if (!counts) return '端点未提供完整缓存用量';
+  const { input, cached, missed } = counts;
+  return `已观测输入 ${input.toLocaleString()} tokens，命中 ${cached.toLocaleString()}，未命中 ${missed.toLocaleString()}`;
 }
 
 export function formatCost(value: unknown, currency = 'USD') {
@@ -28,7 +48,9 @@ export function totalCost(details: Partial<RequestGroup> | null | undefined) {
     ? costs.map(([currency, amount]) => formatCost(amount, currency)).join(' · ') : '—';
 }
 
-/** 优先读取当前运行明细费用，若无则汇总请求记录中的已计价开销。 */
+export const MANUAL_COMPACTION = 'manual-compaction';
+
+/** 优先读取本轮用量，缺失时汇总本轮已计价请求，手动压缩单独列在明细中。 */
 export function formatCompactSessionCost(
   runUsage: { details?: Partial<RequestGroup> | null } | null | undefined,
   requestReports: readonly (RequestReport | null | undefined)[] = [],
@@ -40,6 +62,7 @@ export function formatCompactSessionCost(
   let pricedRequests = 0;
   const costs: Record<string, number> = {};
   for (const group of groups) {
+    if (group.purpose === MANUAL_COMPACTION) continue;
     pricedRequests += group.pricedRequests;
     for (const [currency, amount] of Object.entries(group.costs)) {
       costs[currency] = (costs[currency] || 0) + amount;
@@ -52,7 +75,8 @@ export function formatCompactSessionCost(
 
 export const REQUEST_PURPOSES: Record<string, string> = {
   main: '主任务', planning: '规划', execution: '执行', subagent: '子代理', browser: '浏览器',
-  compaction: '上下文压缩', 'code-review': '代码复核', 'adversarial-review': '对抗复核', review: '核验', finalization: '收尾'
+  compaction: '上下文压缩', [MANUAL_COMPACTION]: '手动压缩',
+  'code-review': '代码复核', 'adversarial-review': '对抗复核', review: '核验', finalization: '收尾'
 };
 
 /** 按请求用途归类，不能用子代理请求次数推算智能体个数。未知价格不记为零，不混加币种。 */

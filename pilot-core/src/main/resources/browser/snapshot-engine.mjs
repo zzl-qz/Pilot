@@ -535,11 +535,23 @@ export function createSnapshotEngine(ctx) {
 
   async function attachObserveAfter(current, args, baseReply) {
     if (!args?.observeAfter || !args?.observePath) return baseReply;
-    const observed = await handlers.observe({
-      path: args.observePath,
-      viewportOnly: true,
-      aria: false
-    }, current);
+    let observed;
+    try {
+      observed = await handlers.observe({
+        path: args.observePath,
+        viewportOnly: true,
+        aria: false
+      }, current);
+    } catch (error) {
+      if (current.controlAborted) throw error;
+    }
+    if (!observed?.screenshot) {
+      return {
+        ...baseReply,
+        observationFailed: true,
+        text: `${baseReply.text}\n[动作已执行，追加观察失败。请单独 observe 核对结果，不要重放原动作。]`
+      };
+    }
     return {
       ...baseReply,
       text: `${baseReply.text}\n\n--- 操作后最新视口观察 ---\n${observed.text}`,

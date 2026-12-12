@@ -1091,11 +1091,12 @@ public class SubagentService {
             List<Path> childExtraRoots = plan.worktreePath() != null ? List.of() : ctx.extraRoots();
             WriteGuard childWriteGuard =
                 plan.worktreePath() == null && "write".equals(plan.mode()) ? ctx.writeGuard() : null;
-            BooleanSupplier sandboxEnabled = () -> effectivePermissions != null
-                ? effectivePermissions.resolve(ctx.parentSessionId()).sandboxEnabled() : OsSandbox.isSandboxEnabled();
-            ToolRegistry childTools = withoutRecursion(toolFactory.scopedLocalRegistryFor(finalWorkspace,
-                effectiveScope, childExtraRoots, isolatedSnapshots, childWriteGuard, sandboxEnabled));
             String rootSessionId = ctx.nesting().effectiveRootSessionId(ctx.parentSessionId());
+            BooleanSupplier sandboxEnabled = () -> effectivePermissions != null
+                ? effectivePermissions.resolve(rootSessionId).sandboxEnabled() : OsSandbox.isSandboxEnabled();
+            ToolRegistry childTools =
+                withoutRecursion(ctx.parentTools(), toolFactory.scopedLocalRegistryFor(finalWorkspace, effectiveScope,
+                    childExtraRoots, isolatedSnapshots, childWriteGuard, sandboxEnabled));
             if (swarmBoard != null) {
                 childTools.register(new SwarmBoardTool(swarmBoard, rootSessionId, plan.agentId()));
                 childTools.enable(List.of(ToolNames.SWARM_BOARD));
@@ -1589,8 +1590,8 @@ public class SubagentService {
         };
     }
 
-    private static ToolRegistry withoutRecursion(ToolRegistry source) {
-        ToolRegistry copy = new ToolRegistry();
+    private static ToolRegistry withoutRecursion(ToolRegistry parent, ToolRegistry source) {
+        ToolRegistry copy = new ToolRegistry(parent);
         source.tools().stream().filter(tool -> !FORBIDDEN_TOOLS.contains(tool.name())).forEach(copy::register);
         return copy;
     }

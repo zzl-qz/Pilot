@@ -23,6 +23,7 @@ const fixture = `<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="view
       import React from 'react'; import {createRoot} from 'react-dom/client';
       import {Composer} from '/src/components/Composer.jsx'; import {UiProvider} from '/src/components/UiProvider.js'; import {ModelRuntimeSettings} from '/src/components/model/ModelRuntimeSettings.jsx';
       import {useStore} from '/src/store.js'; import {api} from '/src/api.js';
+      import {UsageSettings} from '/src/components/settings/UsageSettings.tsx';
       import {applyEvent, initialThread, prependHistoryPage} from '/src/thread-reducer.js';
       import '/src/styles.css';
       import '/src/components/settings.css';
@@ -39,6 +40,7 @@ const fixture = `<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="view
       api.saveModelRuntime=async(value)=>{window.saved=value; if(window.failSave)throw Error('测试保存失败');const result=await realSaveModelRuntime(value);window.runtimeValues[JSON.stringify({model:value.model,endpoint:value.endpoint})]=result;return result;};
       const mount=createRoot(document.getElementById('root'));
       window.settingsVersion=0;
+      window.renderUsage=()=>mount.render(React.createElement(UiProvider,null,React.createElement('div',{id:'settings',style:{maxWidth:620,margin:'24px auto',padding:16}},React.createElement(UsageSettings))));
       window.renderSettings=()=>mount.render(React.createElement(UiProvider,null,React.createElement('div',{id:'settings',style:{maxWidth:620,margin:'24px auto',padding:16}},React.createElement(ModelRuntimeSettings,{key:++window.settingsVersion,...window.runtimeTarget}))));
       mount.render(React.createElement(UiProvider,null,React.createElement('div',{style:{height:'100dvh',display:'flex',flexDirection:'column',justifyContent:'flex-end',padding:'20px'}},React.createElement(Composer))));
       if(new URL(location.href).searchParams.has('inspect')) {
@@ -60,7 +62,7 @@ async function run(page,name){
     assert.match(route.request().headers()['content-type'] || '',/application\/json/,'保存请求使用 JSON Content-Type');
     const body=route.request().postDataJSON();
     const total=body.options.timeoutSeconds??900,idle=body.options.idleTimeoutSeconds??600;
-    await route.fulfill({contentType:'application/json',body:JSON.stringify({...body,effective:{provider:'generic'},timeoutDefaults:{totalSeconds:900,idleSeconds:600},timeouts:{totalSeconds:total,idleSeconds:idle===0?total:Math.min(idle,total)}})});
+    await route.fulfill({contentType:'application/json',body:JSON.stringify({...body,supportedCompactionModes:['auto','local','short','prefix'],effective:{provider:'generic',compactionMode:body.options.compactionMode},timeoutDefaults:{totalSeconds:900,idleSeconds:600},timeouts:{totalSeconds:total,idleSeconds:idle===0?total:Math.min(idle,total)}})});
   });
   const errors=[]; page.on('pageerror',e=>errors.push(e.message)); await page.goto(url); await page.locator('#context-chip').waitFor();
   assert.equal(await page.evaluate(()=>typeof sse.handlers['model.request']), 'function','真实 SSE 订阅包含明细');
@@ -83,6 +85,11 @@ async function run(page,name){
     const box=await panel.boundingBox(); assert.ok(box.x>=0 && box.x+box.width<=width+1 && box.y>=0,`${name} ${width}: panel within viewport`);
     assert.equal(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true,`${name} ${width}: no horizontal overflow`);
     await page.screenshot({path:join(temp,`${name}-${width}.png`)});
+    if (width === 390) {
+      await panel.evaluate(el => el.scrollTop = el.scrollHeight);
+      await page.screenshot({path:join(temp,`${name}-coverage.png`)});
+      await panel.evaluate(el => el.scrollTop = 0);
+    }
   }
   await page.setViewportSize({width:390,height:500});
   assert.equal(await panel.evaluate(el=>el.clientHeight<el.scrollHeight),true,'低矮视口可以滚动查看全部明细');
@@ -101,6 +108,7 @@ async function run(page,name){
   await page.locator('#context-chip').click();
   await panel.getByRole('alert').filter({hasText:'测试上下文离线'}).waitFor();
   assert.match(await panel.innerText(),/费用合计不完整/);
+  assert.match((await panel.innerText()).replaceAll(',', ''), /已观测输入 61200 tokens，命中 48960，未命中 12240/);
   await page.evaluate(()=>window.failContext=false);
   await panel.getByRole('button',{name:'重试',exact:true}).click();
   await panel.getByRole('alert').waitFor({state:'hidden'});
@@ -109,9 +117,12 @@ async function run(page,name){
   await page.keyboard.press('Escape');
   // 手动压缩不污染上一任务的用量卡片；压缩后清除失效的请求组成。
   const oldStats=await page.evaluate(()=>store.getState().thread.rows.find(row=>row.type==='turn').stats);
+  const beforeCompact=await page.evaluate(()=>store.getState().runUsage);
   await send('model.request',{report:{...report,id:'compact',purpose:'compaction'}},'compact_x');
   await send('run.usage',{modelRequests:1,inputTokens:100,outputTokens:10,contextTokens:100,contextLimit:1,exact:true,details:totals},'compact_x');
   assert.deepEqual(await page.evaluate(()=>store.getState().thread.rows.find(row=>row.type==='turn').stats),oldStats);
+  assert.deepEqual(await page.evaluate(()=>store.getState().runUsage),beforeCompact);
+  assert.equal(await page.evaluate(()=>store.getState().requestReports.at(-1)?.purpose),'manual-compaction');
   await send('context.compacted',{coveredMessages:4,charactersBefore:2000,charactersAfter:500,summary:'summary'},'compact_x');
   assert.equal(await page.evaluate(()=>store.getState().latestContextReport),null);
   // 同样的持久化事件按历史模式回放，零命中可显示，旧事件仍然未知。
@@ -124,7 +135,8 @@ async function run(page,name){
   await page.keyboard.press('Escape');
   await page.evaluate(()=>{
     window.runtimeValues[runtimeKey()] = {
-      effective:{provider:'glm'},providerOptions:{auto:'自动识别',glm:'智谱 GLM',newProvider:'新厂商'},
+      supportedCompactionModes:['auto','local','short','prefix'],
+      effective:{provider:'glm',compactionMode:'short'},providerOptions:{auto:'自动识别',glm:'智谱 GLM',newProvider:'新厂商'},
       options:{provider:'auto',webSearchMode:'auto',reasoningEffort:'off',pricing:{currency:'USD'}},
       effectiveProtocol:'chat-completions',effectiveReasoningEffort:'low',
       supportedReasoningEfforts:['low','high','max'],rejectedParameters:['thinking.clear_thinking']
@@ -156,6 +168,9 @@ async function run(page,name){
   await runtime.getByRole('button',{name:'恢复自动'}).click();
   assert.equal(await provider.inputValue(),'auto');assert.equal(await effort.inputValue(),'');
   assert.equal(await runtime.getByLabel('协议与网页搜索').inputValue(),'auto');
+  await runtime.getByText('缓存、兼容与压缩',{exact:true}).click();
+  await runtime.getByLabel('上下文压缩').selectOption('local');
+  await runtime.getByText(/本地压缩保留任务要求/).waitFor();
   const pricing=runtime.getByText('等待时限与计价',{exact:true});
   await pricing.click();
   const input=page.getByLabel('普通输入每百万 token 单价'); await input.waitFor(); await input.fill('1.5');
@@ -167,6 +182,8 @@ async function run(page,name){
   await page.getByText('已保存，仅对该端点与模型的后续请求生效。').waitFor();
   assert.equal(await page.evaluate(()=>saved.options.pricing.input),1.5); assert.equal(await page.evaluate(()=>saved.options.pricing.cachedInput),0);
   assert.equal(await page.evaluate(()=>saved.options.pricing.output),null);
+  assert.equal(await page.evaluate(()=>saved.options.compactionMode),'local');
+  assert.equal(await runtime.getByLabel('上下文压缩').inputValue(),'local');
   assert.equal(await page.evaluate(()=>saved.options.timeoutSeconds),1200);assert.equal(await page.evaluate(()=>saved.options.idleTimeoutSeconds),0);
   await page.getByText('已保存的有效时限：总计 1200 秒，无数据 1200 秒。',{exact:false}).waitFor();
   for (const width of [1440,768,390]) {
@@ -178,6 +195,7 @@ async function run(page,name){
   await page.evaluate(()=>{runtimeTarget.model='another-model';renderSettings();});
   assert.equal(await runtime.getByLabel('思考模式').inputValue(),'auto','旧版仍提供思考模式');
   assert.equal(await provider.locator('option[value="glm"]').count(),0);
+  assert.equal(await runtime.getByLabel('上下文压缩').locator('option[value="local"]').count(),0);
   assert.equal(await runtime.getByLabel('协议与网页搜索').locator('option[value="chat-completions"]').count(),0);
   await runtime.getByLabel('思考模式').selectOption('adaptive');
   await effort.selectOption('high');
@@ -190,6 +208,9 @@ async function run(page,name){
   await page.evaluate(()=>{runtimeTarget.endpoint='https://example.test/v1';renderSettings();});
   await pricing.click();
   await totalLimit.waitFor();assert.equal(await totalLimit.inputValue(),'1200');assert.equal(await idleLimit.inputValue(),'0');
+  assert.equal(await runtime.getByLabel('上下文压缩').inputValue(),'local');
+  await runtime.getByRole('button',{name:'恢复自动'}).click();
+  assert.equal(await runtime.getByLabel('上下文压缩').inputValue(),'auto');
   await page.evaluate(()=>window.saved=null);await totalLimit.fill('1.5');await pricing.click();await save.click();
   await totalLimit.waitFor();
   assert.equal(await page.evaluate(()=>window.saved),null,'无效整数被表单拒绝');
@@ -246,6 +267,18 @@ async function run(page,name){
   await page.evaluate(()=>{api.modelRuntime=async()=>({});renderSettings();});
   await page.getByText('端点未提供完整的缓存与计价配置，请刷新或升级服务端。').waitFor();
   assert.equal(await page.getByRole('button',{name:'重试',exact:true}).count(),1);
+  await page.evaluate(details=>{
+    api.usage=async()=>({totalRequests:3,totalInputTokens:200000,totalOutputTokens:600,daily:[],details,
+      sessions:[{sessionId:'recent',title:'部分请求有记录',requests:3,inputTokens:200000,outputTokens:600,details},
+        {sessionId:'legacy',title:'历史会话',requests:1,inputTokens:10,outputTokens:5}]});
+    renderUsage();
+  },{...totals,requests:3});
+  const sessions=page.locator('#usage-sessions');
+  await sessions.getByText('缓存命中 80% · 覆盖 1/3').waitFor();
+  assert.doesNotMatch(await sessions.locator('li').last().innerText(),/命中/);
+  assert.match(await page.locator('.settings-usage').innerText(),/未命中 12,?240/);
+  assert.equal(await sessions.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
+  await page.screenshot({path:join(temp,`${name}-sessions.png`),fullPage:true});
   assert.deepEqual(errors,[]); console.log(`${name}: PASS SSE / 去重 / 9 类构成 / 估价 / 命中覆盖 / 历史回放 / 压缩隔离 / 设置 / 键盘 / 3 个视口`);
 }
 try{

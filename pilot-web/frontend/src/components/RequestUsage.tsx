@@ -9,7 +9,7 @@ import { useStore } from '../store.js';
 import { errorInfo } from '../lib/errors.js';
 import { Icon } from './Icon.jsx';
 import { formatTokens } from '../lib/context-usage.js';
-import { formatCache, formatCost, totalCost, requestContext, REQUEST_PURPOSES, groupRequests } from '../lib/request-usage.js';
+import { cacheBreakdown, formatCache, formatCost, totalCost, requestContext, REQUEST_PURPOSES, groupRequests } from '../lib/request-usage.js';
 import './request-usage.css';
 
 const CHANGE_LABELS: Record<string, string> = { initial: '首次请求', append_only: '历史前缀保持一致', instructions_changed: '系统内容已变化',
@@ -53,6 +53,7 @@ function RequestRows({ reports }: { reports: RequestReport[] }) {
           </>}
         </dl>
         <p className="request-note">{report.cost?.note || '未计价'}{report.cost?.source ? ` · ${report.cost.source}` : ''}</p>
+        <p className="request-note">{cacheBreakdown(report.usage)}</p>
         {report.prefix && <p className="request-note">请求结构：{CHANGE_LABELS[report.prefix.change || ''] || report.prefix.change}。实际缓存命中以端点用量为准。</p>}
       </details>
     </li>)}
@@ -121,6 +122,7 @@ export function ContextUsagePanel({ status, report, reports, usage, compacting, 
         <div><dt>本轮缓存命中</dt><dd>{formatCache(details)}</dd></div>
         <div><dt>本轮费用</dt><dd>{(details?.pricedRequests || 0) > 0 ? '≈ ' : ''}{totalCost(details)}</dd></div>
       </dl>
+      {Number(details?.observedCacheRequests) > 0 && <p className="request-note">{cacheBreakdown(details)}</p>}
       {details && details.requests > 0 && <p className="request-note">缓存数据 {details.observedCacheRequests}/{details.requests} 次 · 可计价 {details.pricedRequests}/{details.requests} 次{details.pricedRequests < details.requests ? '，费用合计不完整' : ''}</p>}
       {latest?.cost?.total == null && <Button size="sm" variant="ghost" className="request-price-link" label="配置当前模型单价" onClick={onSettings} />}
       <div className="request-compact-focus">

@@ -174,3 +174,31 @@ token 总量也要求每个样本都有对应观测；超时等失败导致缺�
 `--strict` 必须指定已满足完整版本与重复条件的基线，不能与 dry-run 同用；门禁非 pass 时进程非零退出。小规模试跑应不加 strict，结果明确为证据不足。
 
 2026-11-13 的模型与可靠性补充记录见 [验证报告](baselines/2026-11-13-model-validation/README.md)。真实模型实验在 macOS 实机执行；Linux 容器另做传输、重复保护、评测工具、进程重启和候选产物验收。路径、命令调用和临时目录使用 Node 跨平台 API；Linux 容器结果不能代替 Linux 桌面验证，Windows 仍无实机结果。
+
+## DeepSeek 定向对照
+
+[本轮实测与边界](../LOCAL_CONTEXT_2026-12-12.md)给出了六题对照、dsh 的独立只读题及统计口径。使用 JDK 25 和 Node 22.13 以上版本，前端题还需要项目的 Playwright 和可用的 Chromium。先跑离线测试。
+
+```sh
+node --test evaluation/harness/model-trial.test.mjs
+```
+
+下面的命令会产生真实 API 费用。把两个经过信任的 JAR 分别放在示例位置，显式指定已有本地数据库。只读核对端点和型号，限官方 DeepSeek Flash。模型收到隔离工作区中的合成题，代理只在发往固定 HTTPS 路径时添加真实凭证。不会自动读取数据库、修改默认配置或重跑失败题。
+
+```sh
+node evaluation/harness/model-trial.mjs --jar target/before.jar --deepseek-db .pilot/pilot.db --task single --out target/A-single.json
+node evaluation/harness/model-trial.mjs --jar target/after.jar --deepseek-db .pilot/pilot.db --task single --out target/B-single.json
+node evaluation/harness/model-trial-compare.mjs target/A-single.json target/B-single.json
+```
+
+用 `single`、`cross`、`chinese`、`frontend`、`long` 和 `recovery` 逐对执行。每题一个独立输出文件，已存在的文件不会覆盖。多轮时交替两版先后顺序，给比较器按 A、B 成对追加所有文件，包括失败样本。每个构建的 JAR 哈希必须一致，执行器、题目、初始夹具、模型、档位、环境与预算须相同。默认 12 次上游请求和 180 秒，长题 18 次和 240 秒，每次输出上限 2,048 token。费用缺失保留未知。单个任务使用 `--max-requests` 和 `--timeout-seconds` 可降低上限。
+
+自备本机测试代理时用 `--endpoint http://127.0.0.1:端口/v1/chat/completions` 替代 `--deepseek-db`，环境变量 `PILOT_TRIAL_KEY` 只传本地一次性标识。该方式固定采用 DeepSeek Chat 参数。比较器能区分官方直连与本机代理，无法识别代理背后的上游，需分站保存。评测只应运行可信构建和仓库附带的隔离夹具。
+
+只检查本地历史时，使用下面的命令。它只读已保存的单次请求，无网络访问，不读模型凭证，不打印会话 ID、路径、提示词或内容。时间范围含起点、不含终点。省略时间可看全部已留存记录。历史事件没有原始端点 URL，同一供应商和模型若曾走多个站点，结果包含这些站点。
+
+```sh
+node evaluation/harness/cache-audit.mjs --db .pilot/pilot.db --provider deepseek --model deepseek-flash --since 2026-12-07T00:00:00+08:00 --until 2026-12-13T00:00:00+08:00
+```
+
+`byPurposeAndChange.main` 区分主请求的首次观测、只追加、工具变化与历史改写。`requests` 包含缺测，`observed` 表示分子分母均有效的请求数，`atLeast99` 为其中单次命中率至少 99% 的次数。命中率按实测输入加权，未观测部分不计入分母。

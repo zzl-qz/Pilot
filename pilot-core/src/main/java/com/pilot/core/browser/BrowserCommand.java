@@ -82,7 +82,8 @@ public final class BrowserCommand {
         if (result == null) {
             result = applyOwnership(args, command);
         }
-        if (result == null && OBSERVE_AFTER_ACTIONS.contains(action)) {
+        if (result == null && (OBSERVE_AFTER_ACTIONS.contains(action)
+            || ("inspect".equals(action) && Boolean.TRUE.equals(command.get("layout"))))) {
             copyFlag(args, command, "observeAfter");
         }
         return result;

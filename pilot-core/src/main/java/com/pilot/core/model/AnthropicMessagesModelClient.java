@@ -272,8 +272,10 @@ public final class AnthropicMessagesModelClient implements ModelClient {
         ModelRequestScope.State scope = ModelRequestScope.current();
         boolean toolsDisabled = scope.toolsDisabled();
         boolean hasDefinitions = definitions != null && !definitions.isEmpty();
-        List<Map<String, Object>> requestTools = buildRequestTools(definitions, !toolsDisabled || hasDefinitions);
-        int customToolsEnd = countCustomTools(definitions);
+        Set<NativeCapability> activeNative = NativeCapability.permitted(nativeCapabilities);
+        List<Map<String, Object>> requestTools =
+            buildRequestTools(definitions, !toolsDisabled || hasDefinitions, activeNative);
+        int customToolsEnd = countCustomTools(definitions, activeNative);
         boolean sendTools = !requestTools.isEmpty() && (!toolsDisabled || (hasDefinitions
             && !ModelProfile.PROVIDER_GLM.equals(profile.provider()) && !parameters.disabled("tool_choice")));
 
@@ -498,18 +500,19 @@ public final class AnthropicMessagesModelClient implements ModelClient {
         return blocks;
     }
 
-    private int countCustomTools(List<ToolDefinition> definitions) {
+    private int countCustomTools(List<ToolDefinition> definitions, Set<NativeCapability> activeNative) {
         if (definitions == null) {
             return 0;
         }
         return (int)definitions.stream()
-            .filter(definition -> !NativeToolNames.isHidden(definition.name(), nativeCapabilities)).count();
+            .filter(definition -> !NativeToolNames.isHidden(definition.name(), activeNative)).count();
     }
 
-    private List<Map<String, Object>> buildRequestTools(List<ToolDefinition> definitions, boolean includeNative) {
+    private List<Map<String, Object>> buildRequestTools(List<ToolDefinition> definitions, boolean includeNative,
+        Set<NativeCapability> activeNative) {
         List<Map<String, Object>> requestTools = new ArrayList<>();
         if (definitions != null) {
-            definitions.stream().filter(definition -> !NativeToolNames.isHidden(definition.name(), nativeCapabilities))
+            definitions.stream().filter(definition -> !NativeToolNames.isHidden(definition.name(), activeNative))
                 .forEach(definition -> {
                     Map<String, Object> item = new LinkedHashMap<>();
                     item.put("name", definition.name());
@@ -518,11 +521,11 @@ public final class AnthropicMessagesModelClient implements ModelClient {
                     requestTools.add(item);
                 });
         }
-        if (includeNative && nativeCapabilities.contains(NativeCapability.WEB_SEARCH)) {
+        if (includeNative && activeNative.contains(NativeCapability.WEB_SEARCH)) {
             // 与后台实际验证使用同一基础工具版本，避免新版本依赖造成假阳性。
             requestTools.add(Map.of("type", "web_search_20250305", "name", "web_search", "max_uses", 1));
         }
-        if (includeNative && nativeCapabilities.contains(NativeCapability.WEB_FETCH)) {
+        if (includeNative && activeNative.contains(NativeCapability.WEB_FETCH)) {
             requestTools.add(Map.of("type", "web_fetch_20250910", "name", "web_fetch", "max_uses", 1));
         }
         return requestTools;

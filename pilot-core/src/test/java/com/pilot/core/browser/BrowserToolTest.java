@@ -198,10 +198,15 @@ class BrowserToolTest {
             backend.screenshot = true;
             backend.corruptScreenshot = true;
 
-            ToolResult result = tool().executeResult(Map.of("action", "screenshot", "fullPage", false));
+            var records = new ArrayList<BrowserEvidenceRecord>();
+            ToolResult result = tool().withEvidenceRecorder(records::add)
+                .executeResult(Map.of("action", "screenshot", "fullPage", false));
 
             assertTrue(result.images().isEmpty(), "损坏截图不得作为多模态图片附件送入模型");
             assertTrue(result.text().contains("截图文件无效或已损坏"), result.text());
+            assertTrue(result.text().startsWith("ERROR:"), result.text());
+            assertEquals("error", records.getFirst().status());
+            assertTrue(records.getFirst().summary().contains("截图文件无效或已损坏"));
         } finally {
             if (previous == null) {
                 System.clearProperty("pilot.artifacts.dir");
@@ -218,9 +223,13 @@ class BrowserToolTest {
         try {
             backend.screenshot = true;
 
-            ToolResult result = tool().executeResult(Map.of("action", "screenshot", "fullPage", true));
+            var records = new ArrayList<BrowserEvidenceRecord>();
+            ToolResult result = tool().withEvidenceRecorder(records::add)
+                .executeResult(Map.of("action", "screenshot", "fullPage", true));
 
             assertEquals(1, result.images().size());
+            assertTrue(result.text().contains(records.getFirst().id()), result.text());
+            assertTrue(result.text().contains("未做视觉核验"), result.text());
             assertEquals("image/jpeg", result.images().getFirst().mimeType());
             Path file = Path.of(result.images().getFirst().path());
             assertTrue(Files.isRegularFile(file));
@@ -726,7 +735,9 @@ class BrowserToolTest {
             // 外网只读/视口动作（observe/scroll/hover）不再强求 expected_url
             assertEquals("ok",
                 tool.execute(Map.of("action", "scroll", "direction", "down", "external", true, "purpose", "向下浏览页面")));
-            assertEquals("ok", tool.execute(Map.of("action", "observe", "external", true, "purpose", "查看页面元素")));
+            backend.screenshot = true;
+            assertEquals(1,
+                tool.executeResult(Map.of("action", "observe", "external", true, "purpose", "查看页面元素")).images().size());
         } finally {
             if (previous == null) {
                 System.clearProperty("pilot.artifacts.dir");
@@ -899,10 +910,13 @@ class BrowserToolTest {
             assertEquals("ok", tool.execute(Map.of("action", "snapshot", "diff", false)));
             assertFalse(backend.commands.getLast().containsKey("diff"));
 
-            assertEquals("ok", tool.execute(Map.of("action", "observe", "diff", true)));
+            backend.screenshot = true;
+            assertEquals(1, tool.executeResult(Map.of("action", "observe", "diff", true)).images().size());
             assertEquals(true, backend.commands.getLast().get("diff"));
-            assertEquals("ok", tool.execute(Map.of("action", "observe", "diff", false)));
+            assertEquals(1, tool.executeResult(Map.of("action", "observe", "diff", false)).images().size());
             assertFalse(backend.commands.getLast().containsKey("diff"));
+            backend.screenshot = false;
+            assertTrue(tool.execute(Map.of("action", "observe")).startsWith("ERROR: 未取得截图"));
 
             @SuppressWarnings("unchecked")
             Map<String, Object> properties = (Map<String, Object>)tool.parameters().get("properties");
