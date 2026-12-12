@@ -208,6 +208,7 @@ export interface McpConfigControllerServerPayload {
   url?: string;
   envKeys?: (string)[];
   headerKeys?: (string)[];
+  oauth: unknown;
 }
 
 /** McpConfigController.java / AddRequest */
@@ -220,6 +221,7 @@ export interface McpConfigControllerAddRequest {
   url?: string;
   headers?: Record<string, string>;
   preserveExistingSecrets?: boolean;
+  oauth: unknown;
 }
 
 /** McpConfigController.java / ImportRequest */
