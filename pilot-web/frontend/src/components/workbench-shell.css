@@ -122,7 +122,7 @@ html[data-theme] body .app > .topbar .topbar-right {
   margin-left: auto;
 }
 
-.topbar-status {
+html[data-theme] body .app > .topbar .topbar-status {
   display: flex;
   flex: none;
   align-items: center;
@@ -190,8 +190,8 @@ html[data-theme] body .app > .topbar .workbench-agents.pilot-btn {
 
 html[data-theme] body .app > .topbar .workbench-review.pilot-btn {
   position: relative;
-  height: var(--control-sm);
-  min-height: var(--control-sm);
+  height: var(--control-md);
+  min-height: var(--control-md);
   padding-inline: var(--space-2);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
@@ -640,7 +640,7 @@ html[data-theme] .workbench-workspace-heading h2:focus-visible { outline: none; 
   }
 
   html[data-theme] body .app > .topbar .topbar-right,
-  .topbar-status {
+  html[data-theme] body .app > .topbar .topbar-status {
     gap: var(--space-1);
   }
 

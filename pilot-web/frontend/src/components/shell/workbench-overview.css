@@ -1,9 +1,9 @@
 .workbench-overview {
   padding: var(--space-3);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-default);
   border-radius: var(--radius-lg);
   color: var(--ink-primary);
-  background: var(--surface-elevated);
+  background: var(--surface-popover);
   font-size: var(--text-sm);
 }
 
@@ -112,6 +112,10 @@
 .overview-task-message { justify-content: space-between; }
 .overview-hint { margin: var(--space-1) var(--space-2); }
 .workbench-overview .pilot-btn:not(:disabled):hover { background: var(--surface-hover); }
+
+html[data-theme="dark"] .workbench-overview :is(.overview-review, .overview-command, .overview-activity-count) {
+  background: var(--surface-elevated);
+}
 
 @media (pointer: coarse) {
   .workbench-overview .pilot-btn { min-height: var(--control-touch); }
