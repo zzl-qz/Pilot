@@ -52,7 +52,8 @@ html[data-theme] .conversation-thread .plan-card .plan-mini-bar { display: inlin
 html[data-theme] .conversation-thread .plan-card .plan-mini-bar > i { display: block; height: 100%; border-radius: inherit; background: var(--accent-primary); transition: width var(--motion-base) var(--motion-ease); }
 html[data-theme] .conversation-thread .plan-card.is-complete .plan-mini-bar > i { background: var(--status-ok-ink); }
 html[data-theme] .conversation-thread .plan-card .plan-current { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-secondary); font-size: var(--text-sm); }
-html[data-theme] .conversation-thread .plan-card details[open] .plan-current { display: none; }
+html[data-theme] .conversation-thread .plan-card details[open] .plan-current,
+html[data-theme] .conversation-thread .plan-card details[open] .plan-mini-bar { display: none; }
 html[data-theme] .conversation-thread .plan-card .plan-head > .process-chevron { margin-inline-start: auto; }
 html[data-theme] .conversation-thread .plan-list { max-height: 240px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb) transparent; }
 html[data-theme] .conversation-thread .plan-card .plan-bar { height: 2px; margin: 6px 0 var(--space-2); border-radius: var(--radius-pill); background: var(--surface-elevated); overflow: hidden; }
@@ -126,16 +127,16 @@ html[data-theme] .conversation-thread .ctx-body { max-height: 220px; margin-top:
 /* ---------- 结果态卡片（扁平卡片 + 2px 语义左侧边条） ---------- */
 html[data-theme] .conversation-thread .turn-card:not(.is-compact) {
   padding: 11px 14px;
-  border: 1px solid var(--card-border, var(--border-subtle));
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  background: var(--card-bg, var(--surface-subtle));
+  background: var(--surface-subtle);
   box-shadow: var(--shadow-card);
 }
 html[data-theme] .conversation-thread .turn-card:not(.is-compact):is(.is-ok, .is-warn, .is-error, .is-err) { border-inline-start: 2px solid var(--card-accent); }
 html[data-theme] .conversation-thread .turn-card:not(.is-compact):is(.is-ok, .is-warn, .is-error, .is-err) .turn-card-title { color: var(--card-accent); font-weight: 600; }
-html[data-theme] .conversation-thread .turn-card:not(.is-compact).is-ok { --card-accent: var(--status-ok-ink); --card-bg: var(--status-ok-bg); --card-border: var(--status-ok-border); }
-html[data-theme] .conversation-thread .turn-card:not(.is-compact).is-warn { --card-accent: var(--status-warn-ink); --card-bg: var(--status-warn-bg); --card-border: var(--status-warn-border); }
-html[data-theme] .conversation-thread .turn-card:not(.is-compact):is(.is-error, .is-err) { --card-accent: var(--status-danger-ink); --card-bg: var(--status-danger-bg); --card-border: var(--status-danger-border); }
+html[data-theme] .conversation-thread .turn-card:not(.is-compact).is-ok { --card-accent: var(--status-ok-ink); }
+html[data-theme] .conversation-thread .turn-card:not(.is-compact).is-warn { --card-accent: var(--status-warn-ink); }
+html[data-theme] .conversation-thread .turn-card:not(.is-compact):is(.is-error, .is-err) { --card-accent: var(--status-danger-ink); }
 
 html[data-theme] .conversation-thread .turn-card-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px var(--space-2); }
 html[data-theme] .conversation-thread .turn-card-head .turn-resolved.pilot-status-pill { margin: 0; padding: 0 var(--space-2); border-color: var(--pill-border, var(--border-subtle)); color: var(--pill-ink, var(--ink-secondary)); font-size: var(--text-xs); }
@@ -168,8 +169,9 @@ html[data-theme] .conversation-thread .checks-summary-card {
   overflow: hidden;
 }
 html[data-theme] .conversation-thread .checks-summary-card.is-warn {
-  border-color: var(--status-warn-border);
-  background: var(--status-warn-bg);
+  border-color: var(--border-subtle);
+  border-inline-start: 2px solid var(--status-warn-ink);
+  background: var(--surface-subtle);
 }
 html[data-theme] .conversation-thread .checks-summary-head {
   display: flex;
@@ -224,6 +226,9 @@ html[data-theme] .conversation-thread .checks-summary-cmd {
   font-size: var(--text-xs);
 }
 html[data-theme] .conversation-thread .checks-summary-exit.pilot-status-pill { flex: none; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+html[data-theme] .conversation-thread .checks-summary-aux { border-top: 1px solid var(--border-subtle); }
+html[data-theme] .conversation-thread .checks-summary-aux-label { flex: 1 1 auto; min-width: 0; color: var(--ink-tertiary); font-size: var(--text-xs); }
+html[data-theme] .conversation-thread .checks-summary-aux-chevron.is-open { transform: rotate(90deg); }
 
 /* ---------- 回合改动文件卡 + 浮动 Diff 悬停预览 ---------- */
 html[data-theme] .conversation-thread .changed-card { position: relative; display: flex; flex-direction: column; min-width: 0; margin-top: var(--space-2); overflow: hidden; border: 1px solid var(--border-default); border-radius: var(--radius-md); background: var(--surface-subtle); color: var(--ink-primary); box-shadow: var(--shadow-card); }

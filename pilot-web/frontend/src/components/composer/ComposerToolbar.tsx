@@ -321,6 +321,7 @@ export function ComposerToolbar({
                 aria-expanded={slashOpen}
                 aria-controls={slashOpen ? 'composer-suggestions' : undefined}
                 disabled={submitting}
+                icon={<Icon name="code" />}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => {
                   setToolbarPanel(null);
@@ -382,6 +383,7 @@ export function ComposerToolbar({
                 role="menuitem"
                 label={voiceCallActive ? '结束双向语音通话' : '开启双向语音通话'}
                 disabled={submitting}
+                icon={<Icon name="phone" />}
                 onClick={() => {
                   setVoiceCallActive((prev) => !prev);
                   setToolbarPanel(null);

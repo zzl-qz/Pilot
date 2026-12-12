@@ -177,8 +177,8 @@ export function ThreadEmptyState() {
                 <ul className="onboarding-steps">
                   <li className={modelConfigured ? 'is-done' : ''}>
                     <span className="onboarding-step-label">
-                      <span className="onboarding-step-dot" aria-hidden="true">{modelConfigured ? '✓' : ''}</span>
-                      <span className="onboarding-step-text">{modelConfigured ? `对话模型已就绪（${settingsData?.model}）` : '1. 配置对话模型（支持云端 API 或本地 Ollama）'}</span>
+                      <span className="onboarding-step-dot" aria-hidden="true">{modelConfigured ? '✓' : '1'}</span>
+                      <span className="onboarding-step-text">{modelConfigured ? `对话模型已就绪（${settingsData?.model}）` : '配置对话模型（支持云端 API 或本地 Ollama）'}</span>
                     </span>
                     {!modelConfigured && (
                       <ActionButton
@@ -191,8 +191,8 @@ export function ThreadEmptyState() {
                   </li>
                   <li className={workspace ? 'is-done' : ''}>
                     <span className="onboarding-step-label" title={workspace || undefined}>
-                      <span className="onboarding-step-dot" aria-hidden="true">{workspace ? '✓' : ''}</span>
-                      <span className="onboarding-step-text">{workspace ? `工作区：${workspaceSummary}` : '2. 选择项目代码目录'}</span>
+                      <span className="onboarding-step-dot" aria-hidden="true">{workspace ? '✓' : '2'}</span>
+                      <span className="onboarding-step-text">{workspace ? `工作区：${workspaceSummary}` : '选择项目代码目录'}</span>
                     </span>
                     <ActionButton
                       size="sm"

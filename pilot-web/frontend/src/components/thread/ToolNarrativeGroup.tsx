@@ -501,10 +501,10 @@ const ToolRow = memo(function ToolRow({ tool }: { tool: ToolView }) {
           {running && seconds >= 3 ? formatClock(seconds) : status.split('：')[0]}
         </span>
       )}
+      {meta && !running && <span className="tool-meta tabular-nums" title={meta}>{meta}</span>}
       {hasDetail && (
         <span className="tool-row-chevron" aria-hidden="true"><ProcessChevron /></span>
       )}
-      {meta && !running && <span className="tool-meta tabular-nums" title={meta}>{meta}</span>}
     </span>
   );
 

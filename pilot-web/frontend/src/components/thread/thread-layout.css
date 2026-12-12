@@ -190,7 +190,10 @@ html[data-theme] .conversation-empty .conversation-prompt:hover { border-color: 
 html[data-theme] .conversation-empty .conversation-prompt:hover .conversation-prompt-badge { background: var(--accent-surface); border-color: var(--accent-border); color: var(--accent-primary); }
 .conversation-prompt-badge .ui-icon { width: 15px; height: 15px; margin: 0; color: currentColor; }
 html[data-theme] .conversation-empty .conversation-prompt .ui-icon { color: var(--ink-tertiary); transition: color var(--motion-fast) var(--motion-ease), transform var(--motion-fast) var(--motion-ease); }
-html[data-theme] .conversation-empty .conversation-prompt:hover .ui-icon { color: var(--ink-secondary); }
+html[data-theme] .conversation-empty .conversation-prompt:hover .ui-icon { color: var(--ink-secondary); transform: translateY(-1px); }
+@media (prefers-reduced-motion: reduce) {
+  html[data-theme] .conversation-empty .conversation-prompt:hover .ui-icon { transform: none; }
+}
 .conversation-prompt-copy { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); min-width: 0; flex: 1 1 auto; }
 .conversation-prompt-title { margin: 0; color: var(--ink-primary); font-size: var(--text-md); font-weight: 600; letter-spacing: -0.01em; line-height: 1.35; }
 .conversation-prompt-note { color: var(--ink-tertiary); font-size: var(--text-sm); font-weight: 400; line-height: 1.48; white-space: normal; }
@@ -301,14 +304,14 @@ html[data-theme] .conversation-thread .is-navigation-target { border-radius: var
 html[data-theme] .conversation-thread .msg { animation: none; }
 html[data-theme] .conversation-thread .msg-user :is(.bubble, .msg-peek) {
   padding: var(--space-2) var(--space-4);
-  border-radius: var(--radius-lg) var(--radius-lg) var(--radius-xs) var(--radius-lg);
+  border-radius: var(--radius-lg);
   font-size: var(--text-base);
   line-height: 1.62;
   letter-spacing: -0.004em;
   background: var(--surface-subtle);
   border: 1px solid var(--border-subtle);
   color: var(--ink-primary);
-  box-shadow: var(--shadow-card);
+  box-shadow: none;
 }
 html[data-theme] .conversation-thread .msg-user .msg-peek { height: auto; min-height: var(--control-md); white-space: normal; text-align: left; justify-content: flex-start; font-weight: 400; }
 html[data-theme] .conversation-thread .msg-user .msg-peek > span:not([role="status"]) > span { white-space: normal; }

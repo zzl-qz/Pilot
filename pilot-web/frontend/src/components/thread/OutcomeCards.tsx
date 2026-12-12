@@ -374,7 +374,6 @@ export function ChecksSummaryCard({ checks, defaultOpen = false }: {
           {auxiliary.length > 0 && (
             <details
               className="checks-summary-aux"
-              style={{ borderTop: '1px solid var(--border-subtle)' }}
               open={auxOpen}
               onToggle={(event) => {
                 event.stopPropagation();
@@ -382,11 +381,11 @@ export function ChecksSummaryCard({ checks, defaultOpen = false }: {
               }}
             >
               <summary className="checks-summary-head">
-                <span style={{ flex: '1 1 auto', minWidth: 0, color: 'var(--ink-tertiary)', fontSize: 'var(--text-xs)' }}>
+                <span className="checks-summary-aux-label">
                   {`另含 ${auxiliary.length} 条辅助命令`}
                 </span>
                 <span className="checks-summary-meta tabular-nums">{auxiliary.length} 项</span>
-                <span className={`process-chevron plan-reply-chevron${auxOpen ? ' is-open' : ''}`} aria-hidden="true">
+                <span className={`process-chevron checks-summary-aux-chevron${auxOpen ? ' is-open' : ''}`} aria-hidden="true">
                   <ProcessChevron />
                 </span>
               </summary>
