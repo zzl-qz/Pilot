@@ -7,6 +7,7 @@ import java.util.regex.Pattern;
 import com.pilot.core.model.ModelClientException;
 import com.pilot.core.model.ModelFailureKind;
 import com.pilot.core.model.ModelFailureSignals;
+import com.pilot.core.model.ModelProfile;
 
 /**
  * 模型请求失败时的重试判定。
@@ -28,7 +29,7 @@ public final class ModelRetryPolicy {
     public static final long MAX_RETRY_DELAY_MS = 30_000L;
     /** 同一端点连续这么多次连接级失败就停止重试，不必等到退避预算耗尽。 */
     public static final int CONNECTION_BREAKER_FAILURES = 5;
-    private static final Pattern HTTP_STATUS = Pattern.compile("HTTP (\\d+)");
+    private static final Pattern HTTP_STATUS = Pattern.compile("(?i)\\bHTTP(?:/\\d+(?:\\.\\d+)?)?\\s+([1-5]\\d{2})\\b");
     /** 连接级中断：握手失败、流被对端提前关闭、连接被重置。 */
     private static final Pattern CONNECTION_LOST = Pattern.compile("(?i)handshake|eof|connection reset");
 
@@ -94,9 +95,8 @@ public final class ModelRetryPolicy {
                 return client.statusCode();
             }
         }
-        String message = error.getMessage();
-        if (message != null) {
-            Matcher status = HTTP_STATUS.matcher(message);
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            Matcher status = HTTP_STATUS.matcher(cause.getMessage() == null ? "" : cause.getMessage());
             if (status.find()) {
                 return Integer.parseInt(status.group(1));
             }
@@ -112,14 +112,27 @@ public final class ModelRetryPolicy {
      * 再兜一层 {@link IOException} 异常链，覆盖连接被重置这类没有状态码的情况。
      */
     public static ModelFailureKind classify(RuntimeException error) {
+        return classify(error, null);
+    }
+
+    static ModelFailureKind classify(RuntimeException error, ModelProfile profile) {
         if (error == null) {
             return ModelFailureKind.PERMANENT;
         }
         for (Throwable cause = error; cause != null; cause = cause.getCause()) {
             if (cause instanceof ModelClientException client && client.kind() != null) {
+                if (client.kind() == ModelFailureKind.TRANSIENT && client.statusCode() == 429 && profile != null
+                    && ModelProfile.PROVIDER_GLM.equals(profile.provider())
+                    && ModelFailureSignals.glmSubscriptionBlocked(client.getMessage())) {
+                    return ModelFailureKind.PERMANENT;
+                }
                 return client.kind();
             }
         }
+        return classifyUnstructured(error);
+    }
+
+    private static ModelFailureKind classifyUnstructured(RuntimeException error) {
         String message = error.getMessage() == null ? "" : error.getMessage();
         // 主动中断（取消、超时杀线程）不该重试，否则用户点了停止还要再等一轮
         if (message.contains("被中断")) {
@@ -129,9 +142,14 @@ public final class ModelRetryPolicy {
         if (ModelFailureSignals.billingOrQuota(message)) {
             return ModelFailureKind.PERMANENT;
         }
-        Matcher status = HTTP_STATUS.matcher(message);
-        if (status.find()) {
-            return ModelFailureSignals.statusKind(Integer.parseInt(status.group(1)), message);
+        int status = statusCodeOf(error);
+        if (status > 0) {
+            for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+                if (cause.getMessage() != null && HTTP_STATUS.matcher(cause.getMessage()).find()) {
+                    return ModelFailureSignals.statusKind(status, cause.getMessage());
+                }
+            }
+            return ModelFailureSignals.statusKind(status, message);
         }
         if (message.contains("模型请求失败") || message.contains("流式模型请求失败")) {
             return ModelFailureKind.NETWORK;

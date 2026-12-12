@@ -184,8 +184,17 @@ public class RunSnapshotService
         }
     }
 
+    /** 只保留本轮用户选择，凭证与端点始终在执行时从预设解析。 */
+    public record RunSelection(String sessionId, String reasoningEffort, String modelProfileId, boolean boost) {
+    }
+
     /** 独立保存每轮开始时的模型记忆与执行模式，压缩、重复输入和进程重启都不影响定位。 */
-    public record ConversationCheckpoint(List<Message> messages, List<PlanItem> plan, String mode, String skill) {
+    public record ConversationCheckpoint(List<Message> messages, List<PlanItem> plan, String mode, String skill,
+        RunSelection selection) {
+        public ConversationCheckpoint(List<Message> messages, List<PlanItem> plan, String mode, String skill) {
+            this(messages, plan, mode, skill, null);
+        }
+
         public ConversationCheckpoint(List<Message> messages, List<PlanItem> plan) {
             this(messages, plan, null, null);
         }
@@ -196,13 +205,19 @@ public class RunSnapshotService
     }
 
     public void saveConversation(String runId, List<Message> messages, List<PlanItem> plan, String mode, String skill) {
+        saveConversation(runId, messages, plan, mode, skill, null);
+    }
+
+    public void saveConversation(String runId, List<Message> messages, List<PlanItem> plan, String mode, String skill,
+        RunSelection selection) {
         Path directory = root.resolve(sanitize(runId));
         try {
             Files.createDirectories(directory);
             String normalizedMode = mode == null || mode.isBlank() ? null : mode.strip();
             String normalizedSkill = skill == null || skill.isBlank() ? null : skill.strip();
-            Files.writeString(directory.resolve("conversation.json"), mapper.writeValueAsString(
-                new ConversationCheckpoint(List.copyOf(messages), List.copyOf(plan), normalizedMode, normalizedSkill)));
+            Files.writeString(directory.resolve("conversation.json"),
+                mapper.writeValueAsString(new ConversationCheckpoint(List.copyOf(messages), List.copyOf(plan),
+                    normalizedMode, normalizedSkill, selection)));
         } catch (IOException e) {
             throw new UncheckedIOException("保存消息检查点失败", e);
         }

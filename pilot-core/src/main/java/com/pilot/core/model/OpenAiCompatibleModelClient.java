@@ -39,9 +39,6 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
     /** 调用方没指定时，单次模型请求最多等这么久。 */
     private static final Duration DEFAULT_REQUEST_TIMEOUT = Duration.ofSeconds(90);
     private static final Pattern OPENAI_REASONING_MODEL = Pattern.compile("^(?:o1|o3|o4|gpt-5|gpt-6)(?:$|[\\-._].*)");
-    private static final java.util.Set<String> VALID_EFFORTS =
-        java.util.Set.of("minimal", "low", "medium", "high", "xhigh");
-
     private final HttpClient httpClient;
     private final ObjectMapper objectMapper;
     private final URI endpoint;
@@ -51,22 +48,10 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
     private volatile ModelCapacity capacityOverride;
     private Duration idleTimeout;
     private ModelProfile profile;
-    private volatile boolean cacheParametersDisabled;
-    private volatile boolean streamUsageDisabled;
-    private volatile boolean reasoningParametersDisabled;
-    private volatile String reasoningEffort = "";
-    /** 兼容网关拒绝 max_tokens / max_completion_tokens 后自动切换并缓存。 */
-    private volatile String outputParameterOverride;
-    /**
-     * 端点要求 thinking 模式回传历史思考时的补齐档位。
-     *
-     * <p>默认只回传当前轮的思考：历史轮次的思考剥掉能省上下文、也能命中提示词缓存。
-     * 有的端点（DeepSeek、Moonshot 等兼容层）要求所有 assistant 消息都带回
-     * {@code reasoning_content}，拒绝后用 {@link #escalateReasoningReplay} 逐档补到被接受为止。
-     */
+    private ModelParameterState parameters = new ModelParameterState();
+    private String reasoningEffort = "";
+    private String source;
     private volatile ReasoningReplay reasoningReplay = ReasoningReplay.NONE;
-    /** 端点强制回传思考、而历史消息没有保存思考时补的占位说明；只为满足协议，不冒充真实推理。 */
-    static final String MISSING_REASONING = "（该轮历史消息没有保存推理内容）";
 
     public OpenAiCompatibleModelClient(HttpClient httpClient, ObjectMapper objectMapper, URI endpoint, String apiKey,
         String model) {
@@ -84,10 +69,17 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         this.idleTimeout = requestTimeout;
         this.profile = ModelProfile.resolve(this.endpoint, model, ModelProfile.AUTO, ModelProfile.AUTO, "", null, null,
             ModelProfile.COMPACTION_SHORT, null);
+        withProfile(profile);
     }
 
     public OpenAiCompatibleModelClient withProfile(ModelProfile value) {
         this.profile = java.util.Objects.requireNonNull(value);
+        source = ReasoningEnvelope.source(endpoint, "chat-completions", profile.provider(), model, apiKey);
+        return this;
+    }
+
+    public OpenAiCompatibleModelClient withParameterState(ModelParameterState state) {
+        parameters = java.util.Objects.requireNonNull(state);
         return this;
     }
 
@@ -101,11 +93,13 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         return this;
     }
 
-    /** 可选推理强度（minimal/low/medium/high/xhigh）；网关不支持时会在 HTTP 400 自动降级关闭。 */
     public OpenAiCompatibleModelClient withReasoningEffort(String effort) {
-        String normalized = effort == null ? "" : effort.strip().toLowerCase(Locale.ROOT);
-        this.reasoningEffort = VALID_EFFORTS.contains(normalized) ? normalized : "";
+        reasoningEffort = effort;
         return this;
+    }
+
+    private ModelAdapter adapter() {
+        return ModelAdapter.forRequest(profile, model, "chat-completions", reasoningEffort);
     }
 
     @Override
@@ -116,37 +110,17 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
 
     @Override
     public ModelProfile profile() {
-        ModelProfile p = profile;
-        return p.withCacheMode(cacheParametersDisabled ? ModelProfile.CACHE_NONE : p.cacheMode())
-            .withStreamUsage(p.streamUsage() && !streamUsageDisabled)
-            .withCacheKey(p.cacheKey() && !cacheParametersDisabled);
+        return profile
+            .withCacheMode(parameters.disabled("cache_control") ? ModelProfile.CACHE_NONE : profile.cacheMode())
+            .withStreamUsage(profile.streamUsage() && !parameters.disabled("stream_options"))
+            .withCacheKey(profile.cacheKey() && !parameters.disabled("prompt_cache_key"));
     }
 
     @Override
-    public synchronized boolean disableRejectedCache(Throwable failure) {
-        if (!ModelHttp.isRejectedCache400(failure)) {
-            return false;
-        }
-        String message = failure.getMessage().toLowerCase(java.util.Locale.ROOT);
-        if (!cacheParametersDisabled && (message.contains("cache_control") || message.contains("prompt_cache_key"))) {
-            cacheParametersDisabled = true;
-            return true;
-        }
-        if (!streamUsageDisabled && message.contains("stream_options")) {
-            streamUsageDisabled = true;
-            return true;
-        }
-        if (!reasoningParametersDisabled && message.contains("reasoning_effort")
-            && !ModelRequestScope
-                .resolveOpenAiEffort(ModelRequestScope.current().reasoningEffort(), reasoningEffort, VALID_EFFORTS)
-                .isBlank()) {
-            reasoningParametersDisabled = true;
-            return true;
-        }
-        return false;
+    public boolean disableRejectedCache(Throwable failure) {
+        return parameters.rejectSent(failure);
     }
 
-    /** 是否在聊天请求里带上输出上限；默认带上，可用系统属性或环境变量关闭以对照端点行为。 */
     static boolean sendOutputLimit() {
         String value = System.getProperty("pilot.model.chat-send-output-limit",
             System.getenv("PILOT_MODEL_CHAT_SEND_OUTPUT_LIMIT"));
@@ -158,9 +132,11 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
     }
 
     private String resolveOutputParameter() {
-        String override = outputParameterOverride;
-        if (override != null) {
-            return override;
+        if (parameters.disabled("max_tokens")) {
+            return "max_completion_tokens";
+        }
+        if (parameters.disabled("max_completion_tokens")) {
+            return "max_tokens";
         }
         String configured = System.getProperty("pilot.model.chat-output-parameter");
         if (configured != null && !configured.isBlank()) {
@@ -185,33 +161,22 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
     }
 
     private boolean switchOutputParameterIfRejected(int statusCode, String rawError, String attemptedParam) {
-        if (statusCode != 400 || !sendOutputLimit() || rawError == null || rawError.isBlank()) {
+        if (!sendOutputLimit() || rawError == null || parameters.disabled("max_completion_tokens")
+            || parameters.disabled("max_tokens")) {
             return false;
         }
-        String lower = rawError.toLowerCase(Locale.ROOT);
-        boolean rejectedSignal = lower.contains("unsupported") || lower.contains("unrecognized")
-            || lower.contains("unknown") || lower.contains("not supported") || lower.contains("use '")
-            || lower.contains("extra inputs") || lower.contains("invalid") || lower.contains("不支持");
-        if (!rejectedSignal) {
-            return false;
-        }
-        if ("max_tokens".equals(attemptedParam) && lower.contains("max_tokens")
-            && (lower.contains("max_completion_tokens") || lower.contains("unsupported parameter"))) {
-            outputParameterOverride = "max_completion_tokens";
-            return true;
-        }
-        if ("max_completion_tokens".equals(attemptedParam) && lower.contains("max_completion_tokens")) {
-            outputParameterOverride = "max_tokens";
-            return true;
-        }
-        return false;
+        var error = ModelClientException.httpError(ModelFailureKind.PERMANENT, statusCode, 0, rawError);
+        return ModelHttp.rejectsParameter(error, attemptedParam) && parameters.reject(attemptedParam);
     }
 
     private Map<String, Object> requestBody(List<Message> messages, List<ToolDefinition> definitions, boolean streaming,
         ReasoningReplay replay, String outputParameter) {
         ModelCapacity capacity = capacity();
-        messages = RequestBudget.enforce(messages, definitions, capacity);
-        List<Map<String, Object>> items = messageItems(messages, replay);
+        var adapter = adapter();
+        boolean preserve = adapter.preservesThinking(definitions != null && !definitions.isEmpty());
+        messages = RequestBudget.enforce(messages, definitions, capacity, source,
+            preserve || replay == ReasoningReplay.STORED);
+        List<Map<String, Object>> items = messageItems(messages, preserve ? ReasoningReplay.STORED : replay);
         List<Map<String, Object>> tools = definitions == null ? new ArrayList<>()
             : new ArrayList<>(definitions.stream().map(this::toolPayload).map(LinkedHashMap::new).toList());
         Map<String, Object> body = new LinkedHashMap<>();
@@ -221,11 +186,6 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         // 个别兼容网关把 max_tokens 当成「要写满」的目标，反而诱发长文复读；可关掉这个参数对照验证。
         if (sendOutputLimit()) {
             body.put(outputParameter, capacity.outputTokens());
-        }
-        String effectiveEffort = ModelRequestScope.resolveOpenAiEffort(ModelRequestScope.current().reasoningEffort(),
-            reasoningEffort, VALID_EFFORTS);
-        if (!reasoningParametersDisabled && !effectiveEffort.isBlank()) {
-            body.put("reasoning_effort", effectiveEffort);
         }
         body.put("messages", items);
         if (streaming) {
@@ -245,7 +205,11 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         if (profile().cacheKey() && !ModelRequestScope.current().cacheGroup().isBlank()) {
             body.put("prompt_cache_key", ModelHttp.promptCacheKey(ModelRequestScope.current().cacheGroup()));
         }
+        boolean disabled = ModelRequestScope.current().toolsDisabled();
+        adapter.applyChat(body, streaming, disabled);
         applyCacheMarkers(tools, items, messages);
+        parameters.project(body, disabled, ModelProfile.CACHE_EXPLICIT.equals(profile.cacheMode()),
+            adapter.chatToolsRequireOff() && body.containsKey("tools"));
         return body;
     }
 
@@ -253,8 +217,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         int lastUser = Message.lastRealUserTurnIndex(messages);
         List<Map<String, Object>> items = new ArrayList<>(messages.size());
         for (int i = 0; i < messages.size(); i++) {
-            items.add(messagePayload(messages.get(i), replay.replaysHistory() || i > lastUser,
-                replay.patchesMissingReasoning()));
+            items.add(messagePayload(messages.get(i), replay == ReasoningReplay.STORED || i > lastUser));
         }
         return items;
     }
@@ -262,7 +225,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
     /** 三个边界：工具、固定 system、最近可缓存消息。不会随着对话积累无限标记。 */
     private void applyCacheMarkers(List<Map<String, Object>> tools, List<Map<String, Object>> items,
         List<Message> messages) {
-        if (cacheParametersDisabled || !profile.cacheMode().equals(ModelProfile.CACHE_EXPLICIT)) {
+        if (parameters.disabled("cache_control") || !profile.cacheMode().equals(ModelProfile.CACHE_EXPLICIT)) {
             return;
         }
         Map<String, Object> marker = new LinkedHashMap<>();
@@ -312,35 +275,30 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
             && error.contains("passed back");
     }
 
-    /**
-     * 端点拒绝「思考没回传」后升到下一档：先回放历史里已保存的思考，再给缺失的历史消息补占位。
-     * 历史里本来就没有可回放的思考时跳过中间档，避免原样重发同一个请求。
-     *
-     * @return 是否还有下一档可试；已经补到最满仍被拒时返回 false，由调用方按失败处理
-     */
     private boolean escalateReasoningReplay(List<Message> messages, ReasoningReplay attempted) {
-        if (attempted == ReasoningReplay.PATCHED) {
+        if (attempted == ReasoningReplay.STORED) {
             return false;
         }
-        ReasoningReplay next = attempted == ReasoningReplay.STORED || !hasEarlierReasoning(messages)
-            ? ReasoningReplay.PATCHED : ReasoningReplay.STORED;
-        reasoningReplay = next;
-        return true;
-    }
-
-    /** 当前轮之前是否存在已保存的思考；没有的话回放档补不出任何东西。 */
-    private static boolean hasEarlierReasoning(List<Message> messages) {
         int lastUser = Message.lastRealUserTurnIndex(messages);
-        if (lastUser < 0) {
-            return false;
-        }
-        for (Message message : messages.subList(0, lastUser + 1)) {
-            if ("assistant".equals(message.role()) && message.reasoningContent() != null
-                && !message.reasoningContent().isBlank()) {
+        for (int index = 0; index < lastUser; index++) {
+            if (!storedReasoning(messages.get(index)).isBlank()) {
+                reasoningReplay = ReasoningReplay.STORED;
                 return true;
             }
         }
         return false;
+    }
+
+    private String storedReasoning(Message message) {
+        if (!"assistant".equals(message.role())) {
+            return "";
+        }
+        String raw = message.reasoningContent();
+        if (ReasoningEnvelope.bound(raw)) {
+            return ReasoningEnvelope.forSource(raw, source);
+        }
+        // 旧版 Chat 未绑定的纯文本仍可用，其他协议的签名、摘要和密文不能当作原始推理。
+        return raw == null || raw.startsWith("\u001e[pilot:") ? "" : raw;
     }
 
     private static boolean markMessage(Map<String, Object> payload, Map<String, Object> marker, boolean stableSystem) {
@@ -382,11 +340,17 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
      */
     static URI resolveEndpoint(URI endpoint) {
         Checks.isNotNull(endpoint, () -> new IllegalArgumentException("model endpoint must not be null"));
+        URI routed = ModelAdapter.chatEndpoint(endpoint);
+        if (!routed.equals(endpoint)) {
+            return routed;
+        }
         String path = endpoint.getPath();
         if (path == null || path.isEmpty() || "/".equals(path)) {
-            return ModelCatalog.appendPath(endpoint, "/v1/chat/completions");
+            return ModelCatalog.appendPath(endpoint,
+                ModelProfile.glmHost(endpoint) ? "/api/paas/v4/chat/completions" : "/v1/chat/completions");
         }
-        if (path.endsWith("/v1") || path.endsWith("/v1/")) {
+        if (path.endsWith("/v1") || path.endsWith("/v1/")
+            || (ModelProfile.glmHost(endpoint) && path.matches("/api/(coding/)?paas/v4/?"))) {
             return ModelCatalog.appendPath(endpoint, "/chat/completions");
         }
         return endpoint;
@@ -399,7 +363,8 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
 
     private ModelResponse chatInternal(List<Message> messages, List<ToolDefinition> tools,
         boolean switchedOutputParam) {
-        ReasoningReplay replay = reasoningReplay;
+        ReasoningReplay replay =
+            adapter().preservesThinking(tools != null && !tools.isEmpty()) ? ReasoningReplay.STORED : reasoningReplay;
         String outputParam = resolveOutputParameter();
         HttpRequest request = ModelHttp.withBearerAuth(ModelHttp.jsonPost(endpoint, requestTimeout, objectMapper,
             requestBody(messages, tools, false, replay, outputParam)), apiKey).build();
@@ -446,8 +411,8 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         }
         Checks.isTrue(!requiresEarlierReasoningReplay(statusCode, rawError),
             () -> new ModelClientException(ModelFailureKind.PERMANENT,
-                "该端点要求回传历史思考内容（reasoning_content），已回放并补齐可用历史仍被拒绝（" + elapsedMs(attempt.startedAt()) + " ms, model="
-                    + model + "）：" + errorBody));
+                "该端点要求回传历史思考内容（reasoning_content），历史思考缺失或不兼容。请切回原模型或压缩历史后继续（" + elapsedMs(attempt.startedAt())
+                    + " ms, model=" + model + "）：" + errorBody));
         Checks.isTrue(
             !((statusCode == 404 || statusCode == 405) && NativeToolRejectedException.rejected(statusCode, rawError)),
             () -> new NativeToolRejectedException("端点未提供当前聊天协议路由", true));
@@ -464,7 +429,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         JsonNode message = choices.get(0).path("message");
         Checks.isTrue(!message.isMissingNode(),
             () -> new ModelClientException(ModelFailureKind.PERMANENT, "模型响应缺少 message：" + ModelHttp.snippet(rawBody)));
-        String rawContent = ModelHttp.text(message.get("content"));
+        String rawContent = answerText(message.get("content"));
         String explicitReasoning = reasoningText(message);
         String content;
         String reasoning;
@@ -486,7 +451,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
             () -> new ModelClientException(ModelFailureKind.INCOMPLETE, "模型响应缺少有效 finish_reason，未提交本次输出"));
         List<ToolCall> calls = usable(finishReason) ? toolCalls(message.get("tool_calls")) : List.of();
         return new ModelResponse(content, calls, usage(root.get("usage"), messages, content, calls), finishReason,
-            reasoning);
+            ReasoningEnvelope.bind(reasoning, source)).requireOutput();
     }
 
     @Override
@@ -497,7 +462,8 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
 
     private ModelResponse chatStreamInternal(List<Message> messages, List<ToolDefinition> tools,
         Consumer<String> textDelta, Consumer<String> reasoningDelta, boolean switchedOutputParam) {
-        ReasoningReplay replay = reasoningReplay;
+        ReasoningReplay replay =
+            adapter().preservesThinking(tools != null && !tools.isEmpty()) ? ReasoningReplay.STORED : reasoningReplay;
         String outputParam = resolveOutputParameter();
         HttpRequest request = ModelHttp
             .withBearerAuth(ModelHttp.jsonPost(endpoint, requestTimeout, objectMapper,
@@ -627,7 +593,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
             JsonNode choices = root.path("choices");
             if (choices.isArray() && !choices.isEmpty()) {
                 ModelResponse parsed = parseChatCompletion(root, messages, raw);
-                ModelHttp.emit(reasoningDelta, parsed.reasoningContent());
+                ModelHttp.emit(reasoningDelta, ReasoningEnvelope.displayText(parsed.reasoningContent()));
                 ModelHttp.emit(textDelta, parsed.content());
                 return parsed;
             }
@@ -639,12 +605,12 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         return reason == ModelResponse.FinishReason.STOP || reason == ModelResponse.FinishReason.TOOL_CALLS;
     }
 
-    private Map<String, Object> messagePayload(Message message, boolean includeReasoning,
-        boolean patchMissingReasoning) {
+    private Map<String, Object> messagePayload(Message message, boolean includeReasoning) {
         LinkedHashMap<String, Object> payload = new LinkedHashMap<String, Object>();
         payload.put("role", message.role());
         if (message.hasToolCalls()) {
-            payload.put("content", message.content().isBlank() ? null : message.content());
+            payload.put("content",
+                message.content().isBlank() ? (adapter().providerThinking() ? "" : null) : message.content());
             payload.put("tool_calls",
                 message.toolCalls().stream()
                     .map(call -> Map.of("id", call.callId(), "type", "function", "function",
@@ -658,12 +624,9 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
             payload.put("tool_call_id", message.toolCallId());
         }
         if (includeReasoning) {
-            String reasoning = ReasoningEnvelope.displayText(message.reasoningContent());
+            String reasoning = storedReasoning(message);
             if (!reasoning.isBlank()) {
                 payload.put("reasoning_content", reasoning);
-            } else if (patchMissingReasoning && "assistant".equals(message.role())) {
-                // 端点要求每条 assistant 都带回思考，而这条历史消息没有保存过：补占位而不是让请求一直 400。
-                payload.put("reasoning_content", MISSING_REASONING);
             }
         }
         return payload;
@@ -705,7 +668,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         return uniqueCalls(calls);
     }
 
-    /** 兼容网关有时漏发 ID 或给不同操作复用 ID。相同 ID 与完整载荷的回放只保留一次。 */
+    /** 兼容网关有时漏发 ID 或给不同操作复用 ID。相同 ID 与完整载荷的回放只保留一次，冲突时禁止执行。 */
     private static List<ToolCall> uniqueCalls(List<ToolCall> raw) {
         var usedIds = new java.util.HashSet<String>();
         var seen = new java.util.HashSet<ToolCall>();
@@ -714,6 +677,8 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
             if (!call.callId().isBlank() && !seen.add(call)) {
                 continue;
             }
+            Checks.isTrue(call.callId().isBlank() || !usedIds.contains(call.callId()),
+                () -> new ModelClientException(ModelFailureKind.MALFORMED_TOOL_CALL, "相同工具 ID 对应多个不同调用，已取消执行"));
             String base = call.callId().isBlank() ? "call_" + (result.size() + 1) + "_" + call.name() : call.callId();
             String candidate = base;
             int suffix = 2;
@@ -805,8 +770,8 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
                 ModelHttp.emit(reasoningDelta, thought);
             }
             JsonNode textNode = delta.get("content");
-            if (textNode != null && textNode.isString()) {
-                thoughts.accept(textNode.asString(), piece -> {
+            if (textNode != null && !textNode.isNull()) {
+                thoughts.accept(answerText(textNode), piece -> {
                     content.append(piece);
                     ModelHttp.emit(textDelta, piece);
                 }, piece -> {
@@ -893,7 +858,8 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
             }
             ModelUsage finalUsage =
                 reportedUsage != null ? reportedUsage : estimatedUsage(messages, content.toString(), calls);
-            return new ModelResponse(content.toString(), calls, finalUsage, finishReason, reasoning.toString());
+            return new ModelResponse(content.toString(), calls, finalUsage, finishReason,
+                ReasoningEnvelope.bind(reasoning.toString(), source)).requireOutput();
         }
     }
 
@@ -903,7 +869,12 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         private final StringBuilder arguments = new StringBuilder();
 
         private void mergeId(String piece) {
-            id = mergeIdentifier(id, piece);
+            if (piece == null || piece.isEmpty()) {
+                return;
+            }
+            Checks.isTrue(id.isEmpty() || id.equals(piece),
+                () -> new ModelClientException(ModelFailureKind.MALFORMED_TOOL_CALL, "流式工具调用的 index 与 ID 冲突，已取消执行"));
+            id = piece;
         }
 
         private void mergeName(String piece) {
@@ -949,6 +920,21 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         return (System.nanoTime() - startedAt) / 1_000_000L;
     }
 
+    /** 兼容端点也可能发送结构化内容。只展示文本块，推理块走独立通道。 */
+    private static String answerText(JsonNode content) {
+        if (content == null || !content.isArray()) {
+            return ModelHttp.text(content);
+        }
+        StringBuilder answer = new StringBuilder();
+        for (JsonNode block : content) {
+            String type = ModelHttp.text(block.get("type"));
+            if ("text".equals(type) || "output_text".equals(type)) {
+                answer.append(ModelHttp.text(block.get("text")));
+            }
+        }
+        return answer.toString();
+    }
+
     /** 兼容端点把推理放在 reasoning_content 或 reasoning 上，不进正文。 */
     private static String reasoningText(JsonNode delta) {
         if (delta == null) {
@@ -957,6 +943,17 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         String direct = ModelHttp.text(delta.get("reasoning_content"));
         if (!direct.isEmpty()) {
             return direct;
+        }
+        if (delta.path("content").isArray()) {
+            StringBuilder thoughts = new StringBuilder();
+            for (JsonNode part : delta.path("content")) {
+                if ("thinking".equals(ModelHttp.text(part.get("type")))) {
+                    thoughts.append(answerText(part.get("thinking")));
+                }
+            }
+            if (!thoughts.isEmpty()) {
+                return thoughts.toString();
+            }
         }
         JsonNode reasoning = delta.get("reasoning");
         if (reasoning == null || reasoning.isNull()) {
@@ -971,20 +968,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
 
     /** thinking 模式下历史思考的回传档位，按端点的拒绝反馈逐档升级。 */
     private enum ReasoningReplay {
-        /** 只回传当前轮的思考，历史轮次剥掉（默认）。 */
-        NONE,
-        /** 回放历史里已保存的思考。 */
-        STORED,
-        /** 回放已保存的思考，并给没保存过的历史 assistant 消息补占位说明。 */
-        PATCHED;
-
-        boolean replaysHistory() {
-            return this != NONE;
-        }
-
-        boolean patchesMissingReasoning() {
-            return this == PATCHED;
-        }
+        NONE, STORED
     }
 
     /**

@@ -381,8 +381,10 @@ public final class GeminiGenerateContentAdapter implements WireAdapter {
             }
             JsonNode meta = root.get("usageMetadata");
             if (meta != null && meta.isObject()) {
+                JsonNode cached = meta.path("cachedContentTokenCount");
+                boolean observed = cached.isIntegralNumber() && cached.asLong() >= 0;
                 usage = new WireResponse.WireUsage(meta.path("promptTokenCount").asLong(0),
-                    meta.path("candidatesTokenCount").asLong(0), meta.path("cachedContentTokenCount").asLong(0), true);
+                    meta.path("candidatesTokenCount").asLong(0), observed ? cached.asLong() : 0L, true, observed);
             }
             for (JsonNode cand : root.path("candidates")) {
                 String finish = cand.path("finishReason").asString("");

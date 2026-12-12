@@ -146,8 +146,8 @@ export const QUICK_COMMANDS: BuiltinCommand[] = [
     kind: 'mode',
     keepPrefix: true,
     label: '推理力度',
-    hint: '临时覆盖本轮模型推理力度（low / medium / high / max）',
-    argumentHint: 'low|medium|high|max [任务]',
+    hint: '指定推理力度，后接任务仅作用于本条。auto 恢复跟随模型设置',
+    argumentHint: 'auto|off|minimal|low|medium|high|xhigh|max [任务]',
     aliases: ['effort', '力度', '深度'],
     prompt: (args) => `/effort${args ? ` ${args}` : ''}`
   },

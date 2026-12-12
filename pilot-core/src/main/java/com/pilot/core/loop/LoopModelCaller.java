@@ -2,6 +2,7 @@ package com.pilot.core.loop;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 
@@ -131,9 +132,7 @@ final class LoopModelCaller {
                 return new ModelTurn(null, host.stopForCancellation(messages, events));
             }
             try {
-                if (host.applySteering(messages, events, host.pollPendingInput())) {
-                    runtimeGuidance.clear();
-                    state.retainedGuidance = null;
+                if (applySteering(messages, events, runtimeGuidance, state)) {
                     continue;
                 }
                 String policyGuidance = preparePolicyGuidance(messages);
@@ -172,6 +171,16 @@ final class LoopModelCaller {
                 }
             }
         }
+    }
+
+    private boolean applySteering(List<Message> messages, Consumer<SessionEvent> events,
+        RuntimeGuidance runtimeGuidance, CallState state) {
+        if (!host.applySteering(messages, events, host.pollPendingInput())) {
+            return false;
+        }
+        runtimeGuidance.clear();
+        state.retainedGuidance = null;
+        return true;
     }
 
     private String preparePolicyGuidance(List<Message> messages) {
@@ -298,7 +307,7 @@ final class LoopModelCaller {
             events.accept(new RunContinued(1, 1, "当前通用模型端点不支持原生工具调用，已自动切换文本工具协议继续"));
             return null;
         }
-        ModelFailureKind kind = ModelRetryPolicy.classify(e);
+        ModelFailureKind kind = ModelRetryPolicy.classify(e, client.profile());
         if (kind == ModelFailureKind.CONTEXT_OVERFLOW) {
             return handleContextOverflow(messages, events, state);
         }
@@ -312,11 +321,11 @@ final class LoopModelCaller {
         if (kind == ModelFailureKind.INTERRUPTED) {
             kind = ModelFailureKind.TRANSIENT;
         }
-        return handleRetryableOrFailover(e, kind, messages, events, state);
+        return handleRetryableOrFailover(e, kind, messages, events, runtimeGuidance, state);
     }
 
     private ModelTurn handleRetryableOrFailover(RuntimeException e, ModelFailureKind kind, List<Message> messages,
-        Consumer<SessionEvent> events, CallState state) {
+        Consumer<SessionEvent> events, RuntimeGuidance runtimeGuidance, CallState state) {
         String reason = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
         if (!kind.retryable()) {
             if (tryFailover(e, events)) {
@@ -344,7 +353,10 @@ final class LoopModelCaller {
         events.accept(new RunRetrying(state.attempt, decision.delayMs(), Texts.oneLine(reason, 300),
             decision.elapsedMs(), decision.remainingMs(), retryBudget.maxAttempts()));
         host.blockAssembler().onRetryOrAbort(events);
-        if (!pause(decision.delayMs(), state.clockMark, events)) {
+        boolean cooldown = wokeFromSleep || ModelRetryPolicy.retryAfterMs(e) > 0
+            || ModelRetryPolicy.tierOf(e) == RetryBudget.Tier.RATE_LIMIT;
+        if (!pause(decision.delayMs(), state.clockMark, events, cooldown,
+            () -> applySteering(messages, events, runtimeGuidance, state))) {
             return new ModelTurn(null, host.stopForCancellation(messages, events));
         }
         return null;
@@ -476,11 +488,17 @@ final class LoopModelCaller {
         return true;
     }
 
-    private boolean pause(long delayMs, long[] clockMark, Consumer<SessionEvent> events) {
+    private boolean pause(long delayMs, long[] clockMark, Consumer<SessionEvent> events, boolean cooldown,
+        BooleanSupplier steering) {
         long waited = 0;
+        long started = clockMark[0];
         while (waited < delayMs) {
             if (host.cancelled()) {
                 return false;
+            }
+            // 收到纠偏立即更新任务。服务端仍在冷却时先保留输入，避免抢在允许时间前发下一次请求。
+            if (steering.getAsBoolean() && !cooldown) {
+                return !host.cancelled();
             }
             long slice = Math.min(RETRY_SLICE_MS, delayMs - waited);
             try {
@@ -489,10 +507,13 @@ final class LoopModelCaller {
                 Thread.currentThread().interrupt();
                 return false;
             }
-            if (compensateWakeupIfDetected(clockMark, slice, events)) {
-                return !host.cancelled();
-            }
             waited += slice;
+            if (compensateWakeupIfDetected(clockMark, slice, events)) {
+                if (!cooldown) {
+                    return !host.cancelled();
+                }
+                waited = Math.max(waited, clockMark[0] - started);
+            }
         }
         return !host.cancelled();
     }

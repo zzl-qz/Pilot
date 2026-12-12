@@ -95,6 +95,32 @@ class ModelRequestDumperTest {
     }
 
     @Test
+    void redactsReplayPayloadsInEveryProtocolButKeepsModelControlsAndVisibleMessages(@TempDir Path tempDir)
+        throws Exception {
+        ModelRequestDumper.configure(true, tempDir);
+        var body = Map.of("thinking", Map.of("type", "enabled", "budget_tokens", 1024), "reasoning",
+            Map.of("effort", "high", "summary", "auto"), "input",
+            List.of(
+                Map.of("type", "reasoning", "encrypted_content", "private-blob", "content",
+                    List.of(Map.of("type", "reasoning_text", "text", "private-reasoning"))),
+                Map.of("role", "assistant", "reasoning_content", "private-chat", "content", "公开回答"),
+                Map.of("type", "thinking", "thinking", "private-thinking", "signature", "private-signature"),
+                Map.of("type", "redacted_thinking", "data", "private-data"),
+                Map.of("thought", true, "text", "private-thought", "thoughtSignature", "private-gemini"),
+                mapper.readTree("{\"type\":\"reasoning_text\",\"text\":\"private-node\"}")));
+        ModelRequestScope.within("main", "grp", false, "session", "run", () -> ModelHttp
+            .jsonPost(URI.create("https://relay.invalid/v1/responses"), Duration.ofSeconds(5), mapper, body));
+        String raw = Files.readString(tempDir.resolve("debug-requests/session/run/req-1.json"));
+        JsonNode clean = mapper.readTree(raw).path("body");
+        assertFalse(raw.contains("private-"));
+        assertTrue(raw.contains("公开回答"));
+        assertEquals("high", clean.path("reasoning").path("effort").asString());
+        assertEquals(1024, clean.path("thinking").path("budget_tokens").asInt());
+        assertEquals("[REDACTED]", clean.path("input").path(0).path("encrypted_content").asString());
+        assertTrue(mapper.writeValueAsString(body).contains("private-blob"), "脱敏不可改写真实请求体");
+    }
+
+    @Test
     void pathSegmentsAreSanitizedAgainstTraversal(@TempDir Path tempDir) {
         ModelRequestDumper.configure(true, tempDir);
         ModelRequestScope.within("main", "grp", false, "../escape", "..\\run/1",

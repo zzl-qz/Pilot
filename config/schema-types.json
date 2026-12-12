@@ -67,7 +67,7 @@
     {"ts":"ModelRequestCompleted","java":"ModelRequestCompleted.java / ModelRequestCompleted"},
     {"ts":"ModelRuntimeControllerUpdate","java":"ModelRuntimeController.java / Update"},
     {"ts":"ModelRuntimeSettingsOptions","java":"ModelRuntimeSettings.java / Options","optional":["timeoutSeconds","idleTimeoutSeconds"],"nullable":["instructionMessages","streamUsage","timeoutSeconds","idleTimeoutSeconds"]},
-    {"ts":"ModelRuntimeSettingsView","java":"ModelRuntimeSettings.java / View","optional":["timeoutDefaults","timeouts"],"types":{"timeoutDefaults":"{ totalSeconds: number; idleSeconds: number }","timeouts":"{ totalSeconds: number; idleSeconds: number }"}},
+    {"ts":"ModelRuntimeSettingsView","java":"ModelRuntimeSettings.java / View","optional":["timeoutDefaults","timeouts"],"types":{"supportedReasoningEfforts":"string[] | null","timeoutDefaults":"{ totalSeconds: number; idleSeconds: number }","timeouts":"{ totalSeconds: number; idleSeconds: number }"}},
     {"ts":"ModelUsage","java":"ModelUsage.java / ModelUsage"},
     {"ts":"PlanItem","java":"PlanItem.java / PlanItem","optional":["note"]},
     {"ts":"PlanUpdatedPlanItemPayload","java":"PlanUpdated.java / PlanItemPayload"},

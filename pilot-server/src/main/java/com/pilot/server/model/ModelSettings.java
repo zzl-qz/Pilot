@@ -103,7 +103,7 @@ public class ModelSettings {
         }
 
         public ModelCapacity capacity() {
-            return ModelCapacity.of(contextTokens, maxOutputTokens);
+            return ModelCapacity.forEndpoint(endpoint, model, contextTokens, maxOutputTokens);
         }
 
         public boolean hasApiKey() {

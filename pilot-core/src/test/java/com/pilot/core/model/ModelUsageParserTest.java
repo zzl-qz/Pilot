@@ -5,6 +5,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.math.BigDecimal;
+
 import org.junit.jupiter.api.Test;
 
 import tools.jackson.databind.ObjectMapper;
@@ -105,6 +107,56 @@ class ModelUsageParserTest {
         assertEquals(100, usage.fullPriceInputTokens());
         assertTrue(usage.cacheReadObserved());
         assertTrue(usage.cacheWriteObserved());
+    }
+
+    @Test
+    void gatewayDetailsFallBackPerFieldWithoutReplacingAReportedZero() {
+        ModelUsage usage = parse("""
+            {"prompt_tokens":1000,"completion_tokens":10,
+             "prompt_tokens_details":{"cached_tokens":0},
+             "input_tokens_details":{"cached_tokens":800,"cache_write_tokens":200},
+             "completion_tokens_details":{},"output_tokens_details":{"reasoning_tokens":3}}
+            """);
+        assertEquals(0, usage.cachedInputTokens());
+        assertTrue(usage.cacheReadObserved());
+        assertEquals(200, usage.cacheWriteTokens());
+        assertTrue(usage.cacheWriteObserved());
+        assertEquals(3, usage.reasoningTokens());
+    }
+
+    @Test
+    void responsesDetailsAreIncludedInInputEvenWhenGatewayMirrorsAnthropicCounters() {
+        ModelUsage usage = parse(
+            """
+                {"input_tokens":1000,"output_tokens":10,"input_tokens_details":{"cached_tokens":700,"cache_write_tokens":200},
+                 "cache_read_input_tokens":700,"cache_creation_input_tokens":200}
+                """);
+        assertEquals(1000, usage.inputTokens());
+        assertEquals(100, usage.fullPriceInputTokens());
+        assertEquals(.7, usage.cacheHitRatio(), .00001);
+        var pricing = new ModelPricing("USD", new BigDecimal("2"), new BigDecimal("0.2"), new BigDecimal("2.5"),
+            new BigDecimal("8"), "测试单价");
+        assertEquals(0, new BigDecimal("0.00092").compareTo(pricing.estimate(usage).total()));
+        assertNull(pricing.estimate(parse("{\"input_tokens\":1000,\"output_tokens\":10}")).total());
+    }
+
+    @Test
+    void completeAnthropicWriteBreakdownIsCountedOnceAndPartialBreakdownRemainsUnknown() {
+        String usage = """
+            {"input_tokens":20,"output_tokens":4,"cache_read_input_tokens":80,
+              "cache_creation":{"ephemeral_5m_input_tokens":30,"ephemeral_1h_input_tokens":40}}
+            """;
+        var both = parse(usage);
+        assertEquals(170, both.inputTokens());
+        assertEquals(70, both.cacheWriteTokens());
+        assertTrue(both.cacheWriteObserved());
+        var total =
+            parse(usage.replace("\"cache_creation\":", "\"cache_creation_input_tokens\":0,\"cache_creation\":"));
+        assertEquals(100, total.inputTokens());
+        assertEquals(0, total.cacheWriteTokens());
+        assertTrue(total.cacheWriteObserved());
+        var partial = parse(usage.replace(",\"ephemeral_1h_input_tokens\":40", ""));
+        assertFalse(partial.cacheWriteObserved());
     }
 
     @Test

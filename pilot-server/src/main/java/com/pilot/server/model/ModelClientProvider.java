@@ -78,7 +78,7 @@ public final class ModelClientProvider implements ModelClient {
 
     @Override
     public ModelClient snapshot() {
-        return client();
+        return client().snapshot();
     }
 
     @Override
@@ -131,7 +131,7 @@ public final class ModelClientProvider implements ModelClient {
      * 若故障属于临时限流/5xx/网络抖动，冷却期满后自动探测主模型健康并在恢复后无缝切回。
      */
     public ModelClient forRun() {
-        return new RunFailoverClient(this::snapshot);
+        return new RunFailoverClient(this::client);
     }
 
     /**
@@ -217,7 +217,7 @@ public final class ModelClientProvider implements ModelClient {
         @Override
         public ModelClient snapshot() {
             ModelClient active = backup;
-            return active != null ? active : primarySupplier.get();
+            return (active != null ? active : primarySupplier.get()).snapshot();
         }
 
         @Override
@@ -242,7 +242,9 @@ public final class ModelClientProvider implements ModelClient {
 
         @Override
         public boolean disableRejectedNativeTools(Throwable failure) {
-            return snapshot().disableRejectedNativeTools(failure);
+            // 原生工具回退属于协议选择层，冻结后的单个协议适配器不知道如何重选路由。
+            ModelClient active = backup;
+            return (active != null ? active : primarySupplier.get()).disableRejectedNativeTools(failure);
         }
 
         @Override

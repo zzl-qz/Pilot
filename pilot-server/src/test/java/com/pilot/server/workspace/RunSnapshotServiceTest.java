@@ -44,6 +44,22 @@ class RunSnapshotServiceTest {
     }
 
     @Test
+    void conversationRetainsSessionScopedSelectionAfterRestart() throws IOException {
+        var chosen = new RunSnapshotService.RunSelection("s1", "max", "relay-one", true);
+        snapshots.saveConversation("run_resume", List.of(), List.of(), "act", null, chosen);
+        var mapper = JsonMapper.builder().build();
+        var checkpoint = new RunSnapshotService(mapper, storage).conversation("run_resume");
+        assertEquals(chosen, checkpoint.selection());
+        var selection =
+            mapper.readTree(Files.readString(storage.resolve("run_resume/conversation.json"))).path("selection");
+        assertEquals(4, selection.size());
+        assertEquals("s1", selection.path("sessionId").asString());
+        assertEquals("relay-one", selection.path("modelProfileId").asString());
+        assertEquals("max", selection.path("reasoningEffort").asString());
+        assertTrue(selection.path("boost").asBoolean());
+    }
+
+    @Test
     void readsLegacyMetaWhenRecoveredIsMissingOrNull() throws IOException {
         Path runDir = storage.resolve("run_legacy");
         Files.createDirectories(runDir);

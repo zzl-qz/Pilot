@@ -54,6 +54,21 @@ class QueuedMessageCodecTest {
     }
 
     @Test
+    void queueKeepsOverridesWhenEditedAndLoadsOlderEntriesWithoutAProfile() {
+        var queued = new QueuedMessage("继续", List.of(), List.of(), null, "plan", "inspect", "max", "relay", true);
+        var decoded = QueuedMessageCodec.decode(QueuedMessageCodec.encode(queued)).withContent("继续核实")
+            .withRequirements(new QueueRequirements(List.of(), List.of("测试通过")));
+        assertEquals("max", decoded.reasoningEffort());
+        assertEquals("relay", decoded.modelProfileId());
+        assertTrue(decoded.boost());
+        var old = QueuedMessageCodec.decode("{\"content\":\"旧记录\"}");
+        assertEquals("旧记录", old.content());
+        assertNull(old.reasoningEffort());
+        assertNull(old.modelProfileId());
+        assertTrue(!old.boost());
+    }
+
+    @Test
     void skillRoundTripsInQueuedMessage() {
         String encoded =
             QueuedMessageCodec.encode(new QueuedMessage("审阅本次改动", List.of(), List.of(), null, "plan", "code-review"));

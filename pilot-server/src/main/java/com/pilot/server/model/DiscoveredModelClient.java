@@ -11,6 +11,7 @@ import com.pilot.core.message.Message;
 import com.pilot.core.model.AnthropicMessagesModelClient;
 import com.pilot.core.model.ModelCapacity;
 import com.pilot.core.model.ModelClient;
+import com.pilot.core.model.ModelParameterState;
 import com.pilot.core.model.ModelProfile;
 import com.pilot.core.model.ModelResponse;
 import com.pilot.core.model.NativeCapability;
@@ -34,6 +35,7 @@ final class DiscoveredModelClient implements ModelClient {
     private final java.util.Set<String> rejectedProtocols = new java.util.HashSet<>();
     private String fallbackProtocol = "";
     private String appliedPlan;
+    private ModelParameterState appliedParameters;
     private ModelClient applied;
 
     DiscoveredModelClient(ModelSettings.Snapshot target, ModelRuntimeSettings runtime, HttpClient http,
@@ -50,6 +52,11 @@ final class DiscoveredModelClient implements ModelClient {
         this.mapper = mapper;
         this.timeout = timeout;
         this.profile = runtime.profile(target);
+    }
+
+    @Override
+    public ModelClient snapshot() {
+        return client();
     }
 
     @Override
@@ -120,32 +127,21 @@ final class DiscoveredModelClient implements ModelClient {
     }
 
     private synchronized ModelClient client() {
-        nativeCapabilities();
-        ModelCapabilityDiscovery.Report report = runtime.capabilityReport(target);
-        Set<NativeCapability> capabilities =
-            rejected ? Set.of() : report == null ? runtime.nativeCapabilities(target) : report.capabilities();
-        String protocol = rejected ? fallbackProtocol : report != null ? report.protocol() : "";
-        if (protocol.isBlank()) {
-            String mode = runtime.options(target).webSearchMode();
-            if (ModelProtocols.OPENAI_RESPONSES.equals(mode) || ModelProtocols.ANTHROPIC_MESSAGES.equals(mode)
-                || ModelProtocols.GEMINI_GENERATE_CONTENT.equals(mode)) {
-                protocol = mode;
-            } else if (runtime.geminiGenerateContent(target)) {
-                protocol = ModelProtocols.GEMINI_GENERATE_CONTENT;
-            } else if (URI.create(target.endpoint()).getPath().endsWith("/responses")) {
-                protocol = ModelProtocols.OPENAI_RESPONSES;
-            }
-        }
+        Set<NativeCapability> capabilities = nativeCapabilities();
+        var report = runtime.capabilityReport(target);
+        var runtimeOptions = runtime.options(target);
+        String protocol = rejected ? fallbackProtocol : runtime.protocol(target, runtimeOptions, report, capabilities);
         boolean gemini = ModelProtocols.GEMINI_GENERATE_CONTENT.equals(protocol);
-        boolean messages = !gemini && (ModelProtocols.ANTHROPIC_MESSAGES.equals(protocol)
-            || (protocol.isBlank() && runtime.anthropicMessages(target)));
-        String plan = protocol + ":" + messages + ":" + capabilities;
-        if (applied != null && plan.equals(appliedPlan)) {
+        boolean messages = ModelProtocols.ANTHROPIC_MESSAGES.equals(protocol);
+        var parameters = runtime.parameters(target, protocol);
+        String plan = protocol + ":" + capabilities;
+        if (applied != null && plan.equals(appliedPlan) && parameters == appliedParameters) {
             return applied;
         }
         URI endpoint = URI.create(target.endpoint());
         ModelCapacity boundCapacity = target.capacity();
-        ModelRuntimeSettings.Options runtimeOptions = runtime.options(target);
+        ModelProfile profile = runtime.profile(target);
+        String requested = ModelRuntimeSettings.requestedEffort(runtimeOptions);
         if (gemini) {
             String geminiMode = runtimeOptions.thinkingMode() == null || runtimeOptions.thinkingMode().isBlank()
                 ? "auto" : runtimeOptions.thinkingMode();
@@ -157,15 +153,20 @@ final class DiscoveredModelClient implements ModelClient {
         } else if (messages) {
             endpoint = ModelCapabilityDiscovery.endpoint(target.endpoint(), ModelProtocols.ANTHROPIC_MESSAGES);
             AnthropicMessagesModelClient.ThinkingConfig thinking =
-                resolveAnthropicThinking(target.model(), runtimeOptions);
+                (ModelProfile.PROVIDER_DEEPSEEK.equals(profile.provider())
+                    || ModelProfile.PROVIDER_GLM.equals(profile.provider()))
+                        ? AnthropicMessagesModelClient.ThinkingConfig.OFF
+                        : resolveAnthropicThinking(target.model(), runtimeOptions);
             applied = new AnthropicMessagesModelClient(http, mapper, endpoint, target.apiKey(), target.model(), timeout,
-                profile, capabilities).withIdleTimeout(idleTimeout).withCapacity(boundCapacity).withThinking(thinking);
-        } else if (capabilities.contains(NativeCapability.WEB_SEARCH)
-            || ModelProtocols.OPENAI_RESPONSES.equals(protocol)) {
+                profile, capabilities).withIdleTimeout(idleTimeout).withCapacity(boundCapacity).withThinking(thinking)
+                .withReasoningEffort(requested).withParameterState(parameters);
+        } else if (ModelProtocols.OPENAI_RESPONSES.equals(protocol)) {
             endpoint = ModelCapabilityDiscovery.endpoint(target.endpoint(), ModelProtocols.OPENAI_RESPONSES);
             applied = new OpenAiResponsesModelClient(http, mapper, endpoint, target.apiKey(), target.model(), timeout,
                 profile, capabilities).withIdleTimeout(idleTimeout).withCapacity(boundCapacity)
-                .withReasoningEffort(resolveOpenAiReasoningEffort(target.model(), runtimeOptions, true));
+                .withParameterState(parameters)
+                .withReasoningEffort(requested.isBlank() && ModelProfile.PROVIDER_OPENAI.equals(profile.provider())
+                    ? resolveOpenAiReasoningEffort(target.model(), runtimeOptions, true) : requested);
         } else {
             // 原有自定义聊天完整路径必须原样保留；只替换明确的其他协议后缀。
             if (endpoint.getPath().endsWith("/messages") || endpoint.getPath().endsWith("/responses")) {
@@ -173,8 +174,9 @@ final class DiscoveredModelClient implements ModelClient {
             }
             applied = new OpenAiCompatibleModelClient(http, mapper, endpoint, target.apiKey(), target.model(), timeout)
                 .withProfile(profile).withIdleTimeout(idleTimeout).withCapacity(boundCapacity)
-                .withReasoningEffort(resolveOpenAiReasoningEffort(target.model(), runtimeOptions, false));
+                .withParameterState(parameters).withReasoningEffort(requested);
         }
+        appliedParameters = parameters;
         appliedPlan = plan;
         return applied;
     }

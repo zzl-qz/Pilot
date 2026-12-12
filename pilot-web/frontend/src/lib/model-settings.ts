@@ -1,4 +1,4 @@
-import type { SettingsControllerSettingsResponse } from '../types/server.js';
+import type { ModelRuntimeSettingsView, SettingsControllerSettingsResponse } from '../types/server.js';
 /**
  * 模型设置的前端纯逻辑：请求体拼装、保存结果文案、错误归类。
  *
@@ -11,8 +11,8 @@ export interface CloudModelTemplate {
   readonly label: string;
   readonly endpoint: string;
   readonly model: string;
-  readonly contextTokens: number;
-  readonly maxOutputTokens: number;
+  readonly contextTokens: number | null;
+  readonly maxOutputTokens: number | null;
   readonly hint: string;
 }
 
@@ -54,6 +54,24 @@ export const CLOUD_MODEL_TEMPLATES: readonly CloudModelTemplate[] = [
     hint: 'DeepSeek 官方接口，支持前缀缓存与思考模型自动兼容。'
   },
   {
+    id: 'glm',
+    label: '智谱 GLM',
+    endpoint: 'https://open.bigmodel.cn/api/paas/v4/chat/completions',
+    model: 'glm-5.4',
+    contextTokens: null,
+    maxOutputTokens: null,
+    hint: '使用智谱开放平台的标准 API Key。'
+  },
+  {
+    id: 'zai',
+    label: 'Z.ai',
+    endpoint: 'https://api.z.ai/api/paas/v4/chat/completions',
+    model: 'glm-5.4',
+    contextTokens: null,
+    maxOutputTokens: null,
+    hint: '使用 Z.ai 国际站的标准 API Key。'
+  },
+  {
     id: 'openrouter',
     label: 'OpenRouter',
     endpoint: 'https://openrouter.ai/api/v1/chat/completions',
@@ -64,6 +82,56 @@ export const CLOUD_MODEL_TEMPLATES: readonly CloudModelTemplate[] = [
   }
 ] as const;
 
+const LEGACY_PROVIDERS: Record<string, string> = {
+  auto: '自动识别', generic: '通用兼容端点', openai: 'OpenAI', deepseek: 'DeepSeek',
+  anthropic: 'Anthropic', 'anthropic-compatible': 'Anthropic 兼容网关', gemini: 'Google Gemini'
+};
+
+const MODEL_PROTOCOLS: Record<string, string> = {
+  'chat-completions': 'Chat Completions', 'openai-responses': 'OpenAI Responses',
+  'anthropic-messages': 'Anthropic Messages', 'gemini-generate-content': 'Gemini GenerateContent'
+};
+
+export const EFFORT_LABELS: Record<string, string> = {
+  off: '关闭', minimal: '最低', low: '低', medium: '中', high: '高', xhigh: '极高', max: '最高'
+};
+const EFFECTIVE_EFFORTS: Record<string, string> = { ...EFFORT_LABELS, auto: '自动', enabled: '开启' };
+
+/** 由当前端点报告能力。相同的模型名经过不同网关时，协议与可请求档位可能不同。 */
+export function modelRuntimeControls(view: ModelRuntimeSettingsView) {
+  const legacy = !view.providerOptions && !view.effectiveProtocol;
+  const providers = view.providerOptions ?? (legacy ? LEGACY_PROVIDERS : { ...LEGACY_PROVIDERS, glm: '智谱 GLM / Z.ai' });
+  const protocols = Object.entries(MODEL_PROTOCOLS).filter(([id]) => !legacy || id !== 'chat-completions');
+  const provider = view.effective?.provider;
+  const protocol = view.effectiveProtocol;
+  const applied = view.effectiveReasoningEffort;
+  const supported = view.supportedReasoningEfforts;
+  // 这些供应商的两档请求用 high 表示开启，Mistral 的同名档位则确实表示高强度。
+  const toggle = ['glm', 'qwen', 'kimi', 'groq', 'minimax'].includes(provider)
+    && supported?.length === 2 && supported.includes('off') && supported.includes('high');
+  const efforts = [{ value: '', label: '自动' }];
+  for (const [value, label] of Object.entries(EFFORT_LABELS)) {
+    if (legacy && value === 'minimal') continue;
+    if (supported == null || supported.includes(value)) {
+      efforts.push({ value, label: toggle && value === 'high' ? '开启' : label });
+    }
+  }
+  const effective = toggle && applied === 'high' ? 'enabled' : applied;
+  const summary = [
+    provider && (providers[provider] || provider),
+    protocol && (MODEL_PROTOCOLS[protocol] || protocol),
+    effective && `推理${EFFECTIVE_EFFORTS[effective] || effective}`
+  ].filter(Boolean).join(' · ');
+  const notes = [];
+  if (supported == null) notes.push('可用档位尚未确认，实际以端点响应为准。');
+  else if (provider === 'openai' && protocol === 'chat-completions' && supported.length === 1 && supported[0] === 'off') {
+    notes.push('当前模型在 Chat 中使用工具时只能关闭思考。如需调整力度，请切换到 OpenAI Responses。');
+  } else if (!supported.length) notes.push('当前模型或协议不支持指定推理力度。');
+  else if (!supported.includes('off')) notes.push('此模型在当前协议下无法关闭思考。');
+  if (view.rejectedParameters?.length) notes.push(`已跳过端点拒绝的参数 ${view.rejectedParameters.join('、')}。`);
+  return { legacy, providers, protocols, efforts, summary, hint: notes.join('') };
+}
+
 interface ModelCapacityHint {
   readonly contextTokens: number;
   readonly maxOutputTokens: number;
@@ -73,7 +141,7 @@ interface ModelCapacityHint {
 /** 按常见模型家族给出上下文与输出窗口建议；未知模型返回 null，不替用户暗箱猜测。 */
 export function recommendModelCapacity(modelName: string | null | undefined): ModelCapacityHint | null {
   const raw = String(modelName ?? '').trim().toLowerCase();
-  if (!raw) return null;
+  if (!raw || raw.includes('codex')) return null;
   if (/claude-(?:opus|sonnet|haiku|3|4)/.test(raw)) {
     return { contextTokens: 200000, maxOutputTokens: 16000, family: 'Claude' };
   }
@@ -83,17 +151,14 @@ export function recommendModelCapacity(modelName: string | null | undefined): Mo
   if (/\bgpt-4\.1\b|gpt-4\.1-/.test(raw)) {
     return { contextTokens: 1000000, maxOutputTokens: 32768, family: 'GPT-4.1' };
   }
-  if (/gpt-5|codex|\bo3\b|\bo4-mini\b/.test(raw)) {
+  if (/gpt-5|\bo3\b|\bo4-mini\b/.test(raw)) {
     return { contextTokens: 256000, maxOutputTokens: 32000, family: 'OpenAI 推理/编程' };
   }
   if (/gpt-4o/.test(raw)) {
     return { contextTokens: 128000, maxOutputTokens: 16384, family: 'GPT-4o' };
   }
-  if (/deepseek/.test(raw)) {
+  if (/^deepseek-(?:chat|reasoner)$/.test(raw)) {
     return { contextTokens: 128000, maxOutputTokens: 8192, family: 'DeepSeek' };
-  }
-  if (/qwen|kimi|moonshot|glm-4/.test(raw)) {
-    return { contextTokens: 128000, maxOutputTokens: 8192, family: '长上下文中文模型' };
   }
   return null;
 }
@@ -163,6 +228,17 @@ export function buildModelProbe({ endpoint, apiKey }: { endpoint?: string; apiKe
     endpoint: String(endpoint ?? '').trim(),
     apiKey: String(apiKey ?? '').trim()
   };
+}
+
+/** 与服务端 EndpointSecurity.sameOrigin 的 HTTP(S) 密钥复用条件保持一致。 */
+export function sameModelOrigin(left: string, right: string): boolean {
+  try {
+    const source = new URL(left);
+    const target = new URL(right);
+    return ['http:', 'https:'].includes(source.protocol) && target.protocol === source.protocol && source.origin === target.origin;
+  } catch {
+    return false;
+  }
 }
 
 /** 模型 ID 区分大小写；忽略空值与重复值，保证数量和可选行一致。 */

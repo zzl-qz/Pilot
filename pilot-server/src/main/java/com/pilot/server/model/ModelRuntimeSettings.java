@@ -1,7 +1,11 @@
 package com.pilot.server.model;
 
 import java.net.URI;
+import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -10,9 +14,12 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import com.pilot.core.model.MeteredModelClient;
+import com.pilot.core.model.ModelAdapter;
+import com.pilot.core.model.ModelParameterState;
 import com.pilot.core.model.ModelPricing;
 import com.pilot.core.model.ModelProfile;
 import com.pilot.core.model.NativeCapability;
+import com.pilot.core.model.ReasoningEnvelope;
 import com.pilot.kit.util.Checks;
 import com.pilot.server.store.SettingsStore;
 
@@ -75,9 +82,15 @@ public final class ModelRuntimeSettings {
 
     public record View(String model, String endpoint, Options options, ModelProfile effective,
         Set<String> nativeCapabilities, String webSearchSource, ModelCapabilityDiscovery.Report capabilityDiscovery,
-        RequestTimeouts timeoutDefaults, RequestTimeouts timeouts) {
+        RequestTimeouts timeoutDefaults, RequestTimeouts timeouts, String effectiveProtocol,
+        String effectiveReasoningEffort, Set<String> rejectedParameters, List<String> supportedReasoningEfforts,
+        Map<String, String> providerOptions) {
     }
 
+    private record RouteParameters(ModelParameterState value, long created) {
+    }
+
+    private final Map<String, RouteParameters> routes = new LinkedHashMap<>(16, 0.75f, true);
     private final SettingsStore store;
     private final ModelSettings models;
     private final ObjectMapper mapper;
@@ -104,10 +117,19 @@ public final class ModelRuntimeSettings {
     }
 
     public ModelCapabilityDiscovery.Report capabilityReport(ModelSettings.Snapshot model) {
-        if (discovery == null || ModelProtocols.LOCAL.equals(options(model).webSearchMode())) {
+        return capabilityReport(model, true);
+    }
+
+    private ModelCapabilityDiscovery.Report capabilityReport(ModelSettings.Snapshot model, boolean probe) {
+        if (discovery == null) {
             return null;
         }
-        return discovery.inspect(model, discoveryHint(model));
+        String hint = discoveryHint(model);
+        if (ModelProtocols.LOCAL.equals(hint) || ModelProtocols.CHAT_COMPLETIONS.equals(hint)
+            || ModelProtocols.GEMINI_GENERATE_CONTENT.equals(hint)) {
+            return null;
+        }
+        return probe ? discovery.inspect(model, hint) : discovery.cached(model, hint);
     }
 
     private String discoveryHint(ModelSettings.Snapshot model) {
@@ -116,11 +138,87 @@ public final class ModelRuntimeSettings {
             return mode;
         }
         String provider = profile(model).provider();
-        if (ModelProfile.PROVIDER_ANTHROPIC.equals(provider)
-            || URI.create(model.endpoint()).getPath().endsWith("/messages")) {
+        if (!Set.of(ModelProfile.PROVIDER_GENERIC, ModelProfile.PROVIDER_OPENAI, ModelProfile.PROVIDER_ANTHROPIC,
+            ModelProfile.PROVIDER_ANTHROPIC_COMPATIBLE).contains(provider)) {
+            return ModelProtocols.LOCAL;
+        }
+        String protocol = endpointProtocol(model);
+        if (!protocol.isBlank()) {
+            return protocol;
+        }
+        if (ModelProfile.PROVIDER_ANTHROPIC.equals(provider)) {
             return ModelProtocols.ANTHROPIC_MESSAGES;
         }
         return ModelProtocols.AUTO;
+    }
+
+    private static String endpointProtocol(ModelSettings.Snapshot model) {
+        String path = URI.create(model.endpoint()).getPath().replaceFirst("/+$", "");
+        if (path.endsWith("/chat/completions")) {
+            return ModelProtocols.CHAT_COMPLETIONS;
+        }
+        if (path.endsWith("/responses")) {
+            return ModelProtocols.OPENAI_RESPONSES;
+        }
+        if (path.endsWith("/messages") || path.endsWith("/anthropic") || path.endsWith("/anthropic/v1")) {
+            return ModelProtocols.ANTHROPIC_MESSAGES;
+        }
+        if (path.contains(":generateContent") || path.contains(":streamGenerateContent")) {
+            return ModelProtocols.GEMINI_GENERATE_CONTENT;
+        }
+        return "";
+    }
+
+    String protocol(ModelSettings.Snapshot model, Options options, ModelCapabilityDiscovery.Report report,
+        Set<NativeCapability> capabilities) {
+        String mode = options.webSearchMode();
+        if (mode != null && !ModelProtocols.LOCAL.equals(mode) && !ModelProtocols.AUTO.equals(mode)) {
+            return mode;
+        }
+        String route = endpointProtocol(model);
+        if (!route.isBlank()) {
+            return route;
+        }
+        if (report != null && !report.protocol().isBlank()) {
+            return report.protocol();
+        }
+        String provider = profile(model, options).provider();
+        if (ModelProfile.PROVIDER_OPENAI.equals(provider)
+            && ModelProfile.HOST_OPENAI.equalsIgnoreCase(URI.create(model.endpoint()).getHost()) && model.model()
+                .matches("(?:gpt-6-sol|gpt-6[.]3-astra|gpt-5[.][23]-codex)(?:-[0-9]{4}-[0-9]{2}-[0-9]{2})?")) {
+            return ModelProtocols.OPENAI_RESPONSES;
+        }
+        if (ModelProfile.PROVIDER_GEMINI.equals(provider)) {
+            return ModelProtocols.GEMINI_GENERATE_CONTENT;
+        }
+        if (ModelProfile.PROVIDER_ANTHROPIC.equals(provider)) {
+            return ModelProtocols.ANTHROPIC_MESSAGES;
+        }
+        return capabilities.contains(NativeCapability.WEB_SEARCH) ? ModelProtocols.OPENAI_RESPONSES
+            : ModelProtocols.CHAT_COMPLETIONS;
+    }
+
+    synchronized ModelParameterState parameters(ModelSettings.Snapshot model, String protocol) {
+        String key =
+            ReasoningEnvelope.source(URI.create(model.endpoint()), protocol, "", model.model(), model.apiKey());
+        long now = System.nanoTime();
+        RouteParameters entry = routes.get(key);
+        if (entry == null || now - entry.created() >= Duration.ofMinutes(30).toNanos()) {
+            entry = new RouteParameters(new ModelParameterState(), now);
+            routes.put(key, entry);
+            if (routes.size() > 128) {
+                routes.remove(routes.keySet().iterator().next());
+            }
+        }
+        return entry.value();
+    }
+
+    static String requestedEffort(Options options) {
+        String raw = options.reasoningEffort();
+        if (raw != null && !raw.isBlank() && !"auto".equals(raw)) {
+            return raw;
+        }
+        return "off".equals(options.thinkingMode()) || "none".equals(options.thinkingMode()) ? "off" : "";
     }
 
     public boolean rejectNative(ModelSettings.Snapshot model, String protocol, boolean protocolRejected) {
@@ -185,7 +283,13 @@ public final class ModelRuntimeSettings {
      * 未接入发现服务的嵌入式调用保持静态兼容逻辑。
      */
     public Set<NativeCapability> nativeCapabilities(ModelSettings.Snapshot model) {
-        Set<NativeCapability> resolved = resolveNativeCapabilities(model);
+        return nativeCapabilities(model, capabilityReport(model));
+    }
+
+    private Set<NativeCapability> nativeCapabilities(ModelSettings.Snapshot model,
+        ModelCapabilityDiscovery.Report report) {
+        Set<NativeCapability> resolved =
+            report != null ? report.capabilities() : discovery != null ? Set.of() : resolveNativeCapabilities(model);
         if (searchPreference != null && searchPreference.preferPilotSearch()
             && resolved.contains(NativeCapability.WEB_SEARCH)) {
             return resolved.stream().filter(cap -> cap != NativeCapability.WEB_SEARCH)
@@ -195,10 +299,6 @@ public final class ModelRuntimeSettings {
     }
 
     private Set<NativeCapability> resolveNativeCapabilities(ModelSettings.Snapshot model) {
-        ModelCapabilityDiscovery.Report report = capabilityReport(model);
-        if (report != null) {
-            return report.capabilities();
-        }
         Options options = options(model);
         String mode = options.webSearchMode() == null ? ModelProtocols.AUTO : options.webSearchMode();
         if (ModelProtocols.LOCAL.equals(mode)) {
@@ -274,8 +374,9 @@ public final class ModelRuntimeSettings {
     private ModelProfile profile(ModelSettings.Snapshot model, Options options) {
         String searchMode = options.webSearchMode() == null ? ModelProtocols.AUTO : options.webSearchMode();
         Checks.isTrue(
-            Set.of(ModelProtocols.AUTO, ModelProtocols.LOCAL, ModelProtocols.OPENAI_RESPONSES,
-                ModelProtocols.ANTHROPIC_MESSAGES, ModelProtocols.GEMINI_GENERATE_CONTENT).contains(searchMode),
+            Set.of(ModelProtocols.AUTO, ModelProtocols.LOCAL, ModelProtocols.CHAT_COMPLETIONS,
+                ModelProtocols.OPENAI_RESPONSES, ModelProtocols.ANTHROPIC_MESSAGES,
+                ModelProtocols.GEMINI_GENERATE_CONTENT).contains(searchMode),
             () -> new IllegalArgumentException("不支持的原生网页搜索策略"));
         ModelProfile resolved = ModelProfile.resolve(URI.create(model.endpoint()), model.model(), options.provider(),
             options.cacheMode(), options.cacheTtl(), options.instructionMessages(), options.streamUsage(),
@@ -297,12 +398,13 @@ public final class ModelRuntimeSettings {
     public View current() {
         ModelSettings.Snapshot model = models.snapshot();
         Options options = options(model);
-        ModelCapabilityDiscovery.Report report = capabilityReport(model);
-        Set<NativeCapability> capabilities = nativeCapabilities(model);
+        ModelCapabilityDiscovery.Report report = capabilityReport(model, false);
+        Set<NativeCapability> capabilities = nativeCapabilities(model, report);
         Set<String> names = capabilities.stream().map(Enum::name).collect(Collectors.toUnmodifiableSet());
         String mode = options.webSearchMode() == null ? ModelProtocols.AUTO : options.webSearchMode();
         String source = switch (mode) {
             case ModelProtocols.LOCAL -> "已手动指定 Pilot 本地搜索";
+            case ModelProtocols.CHAT_COMPLETIONS -> "已手动选择 Chat Completions 协议";
             case ModelProtocols.OPENAI_RESPONSES -> "已手动选择 OpenAI Responses 协议";
             case ModelProtocols.ANTHROPIC_MESSAGES -> "已手动选择 Anthropic Messages 协议";
             case ModelProtocols.GEMINI_GENERATE_CONTENT -> "已手动选择 Gemini GenerateContent 协议";
@@ -315,8 +417,51 @@ public final class ModelRuntimeSettings {
         if (searchPreference != null && searchPreference.preferPilotSearch()) {
             source = "已在「设置 → 搜索」开启优先使用 Pilot 自配置搜索";
         }
-        return new View(model.model(), model.endpoint(), options, profile(model, options), names, source, report,
-            timeoutDefaults, timeouts(options));
+        String wire = protocol(model, options, report, capabilities);
+        var state = parameters(model, wire);
+        var resolved = profile(model, options);
+        var adapter = new ModelAdapter(resolved.provider(), model.model(), wire, requestedEffort(options));
+        if (state.disabled("prompt_cache_key")) {
+            resolved = resolved.withCacheKey(false);
+        }
+        if (state.disabled("cache_control")) {
+            resolved = resolved.withCacheMode(ModelProfile.CACHE_NONE);
+        }
+        if (state.disabled("stream_options")) {
+            resolved = resolved.withStreamUsage(false);
+        }
+        boolean refused = state.rejected().stream().anyMatch(Set.of("thinking", "output_config", "output_config.effort",
+            "reasoning", "reasoning.effort", "reasoning_effort", "enable_thinking")::contains);
+        String effort = effectiveEffort(model.model(), adapter, options);
+        return new View(model.model(), model.endpoint(), options, resolved, names, source, report, timeoutDefaults,
+            timeouts(options), wire, refused ? "auto" : effort, state.rejected(),
+            refused ? List.of() : adapter.supportedEfforts(), ModelAdapter.providerOptions());
+    }
+
+    private static String effectiveEffort(String model, ModelAdapter adapter, Options options) {
+        String wire = adapter.protocol();
+        if (ModelProtocols.GEMINI_GENERATE_CONTENT.equals(wire)) {
+            return "off".equals(options.thinkingMode()) ? "off" : "auto";
+        }
+        if (ModelProtocols.ANTHROPIC_MESSAGES.equals(wire) && !ModelProfile.PROVIDER_DEEPSEEK.equals(adapter.provider())
+            && !ModelProfile.PROVIDER_GLM.equals(adapter.provider())) {
+            var actual = DiscoveredModelClient.resolveAnthropicThinking(model, options);
+            if ("enabled".equals(actual.mode())) {
+                return "enabled";
+            }
+            if ("off".equals(actual.mode())) {
+                return "off";
+            }
+            return actual.effort().isBlank() ? "auto" : actual.effort();
+        }
+        if (ModelProtocols.OPENAI_RESPONSES.equals(wire) && requestedEffort(options).isBlank()
+            && ModelProfile.PROVIDER_OPENAI.equals(adapter.provider())) {
+            String fallback = DiscoveredModelClient.resolveOpenAiReasoningEffort(model, options, true);
+            if (!fallback.isBlank()) {
+                return fallback;
+            }
+        }
+        return adapter.effectiveEffort();
     }
 
     public synchronized View update(String expectedModel, String expectedEndpoint, Options options) {
@@ -324,9 +469,22 @@ public final class ModelRuntimeSettings {
         ModelSettings.Snapshot model = models.snapshot();
         Checks.isTrue(model.model().equals(expectedModel) && model.endpoint().equals(expectedEndpoint),
             () -> new IllegalArgumentException("模型配置已变化，请刷新后再保存计价与缓存设置"));
-        profile(model, options);
+        var selected = profile(model, options);
+        var report = capabilityReport(model, false);
+        String protocolName = protocol(model, options, report, report == null ? Set.of() : report.capabilities());
+        var adapter = new ModelAdapter(selected.provider(), model.model(), protocolName, requestedEffort(options));
+        if (List.of("off").equals(adapter.supportedEfforts()) && !requestedEffort(options).isBlank()) {
+            options = new Options(options.provider(), options.cacheMode(), options.cacheTtl(),
+                options.instructionMessages(), options.streamUsage(), options.compactionMode(), options.webSearchMode(),
+                options.pricing(), options.timeoutSeconds(), options.idleTimeoutSeconds(), "off", null, "off");
+        }
         timeouts(options);
         store.save(key(model), mapper.writeValueAsString(options));
+        for (String protocol : List.of(ModelProtocols.CHAT_COMPLETIONS, ModelProtocols.OPENAI_RESPONSES,
+            ModelProtocols.ANTHROPIC_MESSAGES, ModelProtocols.GEMINI_GENERATE_CONTENT)) {
+            routes.remove(
+                ReasoningEnvelope.source(URI.create(model.endpoint()), protocol, "", model.model(), model.apiKey()));
+        }
         return current();
     }
 }

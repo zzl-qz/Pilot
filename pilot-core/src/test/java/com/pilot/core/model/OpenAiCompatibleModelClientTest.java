@@ -25,6 +25,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import javax.imageio.ImageIO;
 
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import com.pilot.core.WindowsJdkLoopbackSensitive;
@@ -114,7 +115,7 @@ class OpenAiCompatibleModelClientTest {
             ModelResponse response = client(server).chat(List.of(Message.user("开始")), List.of());
 
             assertEquals("ok", response.content());
-            assertEquals("先想清楚", response.reasoningContent());
+            assertEquals("先想清楚", ReasoningEnvelope.displayText(response.reasoningContent()));
         } finally {
             server.stop(0);
         }
@@ -141,7 +142,8 @@ class OpenAiCompatibleModelClientTest {
             assertEquals("可以拖", response.content());
             assertEquals("可以拖", answer.toString());
             assertEquals("先看分隔条再核对宽度", reasoning.toString());
-            assertEquals("先看分隔条再核对宽度", response.reasoningContent(), "流式 <think> 推理正文也必须写入 ModelResponse 缓冲");
+            assertEquals("先看分隔条再核对宽度", ReasoningEnvelope.displayText(response.reasoningContent()),
+                "流式 <think> 推理正文也必须写入 ModelResponse 缓冲");
         } finally {
             server.stop(0);
         }
@@ -712,7 +714,7 @@ class OpenAiCompatibleModelClientTest {
             ModelResponse response =
                 client(server).chat(List.of(Message.user("解释标签")), List.of(), answer::append, reasoning::append);
             assertEquals("", reasoning.toString());
-            assertEquals("", response.reasoningContent());
+            assertEquals("", ReasoningEnvelope.displayText(response.reasoningContent()));
             assertTrue(response.content().contains("<think>示例</think>"));
             assertTrue(response.content().contains("`<think>`"));
         } finally {
@@ -781,7 +783,7 @@ class OpenAiCompatibleModelClientTest {
                 client(server).chat(List.of(Message.user("hi")), List.of(), text::append, thinking::append);
             assertEquals("最终答复", response.content());
             assertEquals("最终答复", text.toString());
-            assertEquals("先核对", response.reasoningContent());
+            assertEquals("先核对", ReasoningEnvelope.displayText(response.reasoningContent()));
             assertEquals("先核对", thinking.toString());
             assertEquals(ModelResponse.FinishReason.STOP, response.finishReason());
         } finally {
@@ -810,7 +812,7 @@ class OpenAiCompatibleModelClientTest {
         try {
             ModelResponse response = client(nonStream).chat(List.of(Message.user("hi")), List.of());
             assertEquals("外部答案", response.content());
-            assertEquals("内部推理", response.reasoningContent());
+            assertEquals("内部推理", ReasoningEnvelope.displayText(response.reasoningContent()));
         } finally {
             nonStream.stop(0);
         }
@@ -875,7 +877,72 @@ class OpenAiCompatibleModelClientTest {
     }
 
     @Test
-    void repairsMalformedToolJsonSynthesizesMissingIdsAndDeduplicatesCallIds() throws IOException {
+    void emptyStopAndReasoningOnlyStopCannotFinishATask() throws IOException {
+        for (String data : List.of("{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"content\":\"\"}}]}",
+            "data: {\"choices\":[{\"finish_reason\":\"stop\",\"delta\":{\"reasoning_content\":\"thinking\"}}]}\n\n",
+            "data: {\"choices\":[{\"finish_reason\":\"tool_calls\",\"delta\":{\"content\":\"done\"}}]}\n\n")) {
+            HttpServer server = startServer(new AtomicReference<>(), 200, data);
+            server.start();
+            try {
+                var failure = Assertions.assertThrows(ModelClientException.class,
+                    () -> client(server).chat(List.of(Message.user("hi")), List.of(), ignored -> {
+                    }));
+                assertEquals(ModelFailureKind.INCOMPLETE, failure.kind());
+            } finally {
+                server.stop(0);
+            }
+        }
+    }
+
+    @Test
+    void mistralTextAndThinkingAreSeparateForJsonAndSse() throws IOException {
+        String parts = """
+            [{"type":"thinking","thinking":[{"type":"text","text":"plan"}]},{"type":"text","text":"answer"}]
+            """.strip();
+        for (boolean stream : List.of(true, false)) {
+            String body = "{\"choices\":[{\"finish_reason\":\"stop\",\"" + (stream ? "delta" : "message")
+                + "\":{\"content\":" + parts + "}}]}";
+            HttpServer server =
+                startServer(new AtomicReference<>(), 200, stream ? "data: " + body + "\n\ndata: [DONE]\n\n" : body);
+            server.start();
+            try {
+                var c = client(server).withProfile(ModelProfile.resolve(URI.create("https://api.mistral.ai"),
+                    "mistral-small-2603", "mistral", "auto", "", null, null, null, null));
+                var input = List.of(Message.user("hi"));
+                var response = stream ? c.chat(input, List.of(), ignored -> {
+                }) : c.chat(input, List.of());
+                assertEquals("answer", response.content());
+                assertEquals("plan", ReasoningEnvelope.displayText(response.reasoningContent()));
+            } finally {
+                server.stop(0);
+            }
+        }
+    }
+
+    @Test
+    void refusesConflictingIdsWithinOneStreamIndex() throws IOException {
+        HttpServer server = startServer(new AtomicReference<>(), 200,
+            """
+                data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"write","arguments":"{"}}]}}]}
+
+                data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"b","function":{"arguments":"}"}}]},"finish_reason":"tool_calls"}]}
+
+                data: [DONE]
+
+                """);
+        server.start();
+        try {
+            var failure = Assertions.assertThrows(ModelClientException.class,
+                () -> client(server).chat(List.of(Message.user("hi")), List.of(), ignored -> {
+                }));
+            assertEquals(ModelFailureKind.MALFORMED_TOOL_CALL, failure.kind());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void repairsTrailingCommaButRejectsConflictingCallIds() throws IOException {
         Map<String, Object> repaired = ModelHttp.parseToolArgs(json, "```json\n{\"path\":\"src/A.java\",}\n```\n说明文字");
         assertEquals("src/A.java", repaired.get("path"));
 
@@ -889,12 +956,9 @@ class OpenAiCompatibleModelClientTest {
         HttpServer server = startServer(new AtomicReference<>(), 200, payload);
         server.start();
         try {
-            ModelResponse response = client(server).chat(List.of(Message.user("hi")), List.of());
-            assertEquals(3, response.toolCalls().size());
-            assertTrue(!response.toolCalls().get(0).callId().isBlank());
-            assertEquals("dup_1", response.toolCalls().get(1).callId());
-            assertEquals("dup_1_2", response.toolCalls().get(2).callId());
-            assertEquals("a.txt", response.toolCalls().get(0).args().get("path"));
+            var error = Assertions.assertThrows(ModelClientException.class,
+                () -> client(server).chat(List.of(Message.user("hi")), List.of()));
+            assertEquals(ModelFailureKind.MALFORMED_TOOL_CALL, error.kind());
         } finally {
             server.stop(0);
         }

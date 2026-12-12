@@ -633,9 +633,12 @@ public class SessionController {
         if ("plan".equals(conflictPolicy) || session.isSide() || GrillMode.parse(prepared.content(), skill).active()) {
             mode = "plan";
         }
+        var options = new RunStarter.StartOptions(prepared.attachments(), prepared.imagePositions(), request.task(),
+            skill, mode, false, reasoningEffort, modelProfileId, boost);
+        var pending = new RunStarter.QueuedMessage(prepared.content(), options.attachments(), options.imagePositions(),
+            queuedRequirements, mode, skill, options.reasoningEffort(), options.modelProfileId(), options.boost());
         if (activeRun != null) {
-            ResponseEntity<MessageResponse> queued =
-                tryFollowup(id, activeRun, prepared, queuedRequirements, mode, skill);
+            ResponseEntity<MessageResponse> queued = tryFollowup(id, activeRun, pending);
             if (queued != null) {
                 return queued;
             }
@@ -643,39 +646,34 @@ public class SessionController {
         // 检查与启动之间可能刚好起了一个 run：本会话已占用时退化成追加输入；其他会话占工作区写锁时按冲突策略处理
         String runId = runStarter.claimRun(id, mode).orElse(null);
         if (runId == null) {
-            ResponseEntity<MessageResponse> queued = tryFollowup(id, null, prepared, queuedRequirements, mode, skill);
+            ResponseEntity<MessageResponse> queued = tryFollowup(id, null, pending);
             if (queued != null) {
                 return queued;
             }
             Optional<RunStarter.WorkspaceConflict> conflict = runStarter.workspaceWriteConflict(id);
             if (conflict.isPresent()) {
-                return handleWorkspaceConflict(session, conflict.get(), conflictPolicy, prepared, queuedRequirements,
-                    request.task(), mode, skill);
+                return handleWorkspaceConflict(session, conflict.get(), conflictPolicy, pending, options);
             }
             throw new ResponseStatusException(HttpStatus.CONFLICT, "该会话仍有运行在进行");
         }
-        RunSubmissionService.start(sessions, runStarter, id, runId, prepared.content(),
-            new RunStarter.StartOptions(prepared.attachments(), prepared.imagePositions(), request.task(), skill, mode,
-                false, reasoningEffort, modelProfileId, boost));
+        RunSubmissionService.start(sessions, runStarter, id, runId, pending.content(), options);
         return ResponseEntity.ok().body(new MessageResponse(id, runId));
     }
 
     private ResponseEntity<MessageResponse> handleWorkspaceConflict(Session session,
-        RunStarter.WorkspaceConflict conflict, String policy, AttachmentService.Prepared prepared,
-        RunStarter.QueueRequirements queuedRequirements, TaskControlService.Requirements task, String mode,
-        String skill) {
+        RunStarter.WorkspaceConflict conflict, String policy, RunStarter.QueuedMessage pending,
+        RunStarter.StartOptions options) {
+        String mode = options.mode();
         String id = session.id();
         if ("queue".equals(policy)) {
-            if (runStarter.enqueueWaitingForWorkspace(id, prepared.content(), prepared.attachments(),
-                prepared.imagePositions(), queuedRequirements, mode, skill)) {
+            if (runStarter.enqueueWaitingForWorkspace(id, pending)) {
                 sessions.touch(id);
                 return ResponseEntity.accepted().body(new MessageResponse(id, null));
             }
             // 对方恰好释放了锁：直接抢占启动
             String retryRun = runStarter.claimRun(id, mode).orElse(null);
             if (retryRun != null) {
-                RunSubmissionService.start(sessions, runStarter, id, retryRun, prepared.content(),
-                    new RunStarter.StartOptions(prepared.attachments(), prepared.imagePositions(), task, skill, mode));
+                RunSubmissionService.start(sessions, runStarter, id, retryRun, pending.content(), options);
                 return ResponseEntity.ok().body(new MessageResponse(id, retryRun));
             }
             throw new WorkspaceBusyException(runStarter.workspaceWriteConflict(id).orElse(conflict));
@@ -702,8 +700,7 @@ public class SessionController {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "切换 worktree 后仍无法抢占运行槽位");
             }
             try {
-                RunSubmissionService.start(sessions, runStarter, id, isolatedRun, prepared.content(),
-                    new RunStarter.StartOptions(prepared.attachments(), prepared.imagePositions(), task, skill, mode));
+                RunSubmissionService.start(sessions, runStarter, id, isolatedRun, pending.content(), options);
             } catch (RuntimeException failure) {
                 sessions.moveToWorkspace(id, originalWorkspace);
                 try {
@@ -720,9 +717,9 @@ public class SessionController {
             String collabRun = runStarter.claimRun(id, mode, true).orElse(null);
             Checks.isNotNull(collabRun,
                 () -> new WorkspaceBusyException(runStarter.workspaceWriteConflict(id).orElse(conflict)));
-            RunSubmissionService.start(sessions, runStarter, id, collabRun, prepared.content(),
-                new RunStarter.StartOptions(prepared.attachments(), prepared.imagePositions(), task, skill, mode,
-                    true));
+            RunSubmissionService.start(sessions, runStarter, id, collabRun, pending.content(),
+                new RunStarter.StartOptions(options.attachments(), options.imagePositions(), options.task(),
+                    options.skill(), mode, true, options.reasoningEffort(), options.modelProfileId(), options.boost()));
             if (conflict.occupantSessionId() != null && !conflict.occupantSessionId().isBlank()) {
                 runStarter.steer(conflict.occupantSessionId(), "[跨会话协作通知] 会话「" + session.title() + "」(" + id
                     + ") 已加入当前目录协同并行工作，系统已启用文件级原子认领防冲突；请专注各自负责范围，如遇重叠文件或接口依赖可通过 coordinate_session 协商。");
@@ -745,9 +742,8 @@ public class SessionController {
     }
 
     private ResponseEntity<MessageResponse> tryFollowup(String sessionId, String activeRun,
-        AttachmentService.Prepared prepared, RunStarter.QueueRequirements requirements, String mode, String skill) {
-        if (!runStarter.followup(sessionId, prepared.content(), prepared.attachments(), prepared.imagePositions(),
-            requirements, mode, skill)) {
+        RunStarter.QueuedMessage pending) {
+        if (!runStarter.followup(sessionId, pending)) {
             return null;
         }
         sessions.touch(sessionId);

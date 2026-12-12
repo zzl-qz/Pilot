@@ -11,15 +11,17 @@ public final class ModelUsageParser {
         if (node == null || node.isNull() || node.isMissingNode()) {
             return null;
         }
-        JsonNode inputDetails = details(node, "prompt_tokens_details", "input_tokens_details");
-        Long readTokens = cacheRead(inputDetails, node);
-        Long writeTokens = cacheWrite(inputDetails, node);
+        Long readTokens =
+            cacheRead(details(node, "prompt_tokens_details", "input_tokens_details", "cached_tokens"), node);
+        Long writeTokens =
+            cacheWrite(details(node, "prompt_tokens_details", "input_tokens_details", "cache_write_tokens"), node);
         long read = readTokens == null ? 0L : readTokens;
         long write = writeTokens == null ? 0L : writeTokens;
         long input = inputTokens(node, read, write);
         long output =
             number(node, "completion_tokens") ? value(node, "completion_tokens") : value(node, "output_tokens");
-        long reasoning = value(details(node, "completion_tokens_details", "output_tokens_details"), "reasoning_tokens");
+        long reasoning = value(details(node, "completion_tokens_details", "output_tokens_details", "reasoning_tokens"),
+            "reasoning_tokens");
         // 没有总量字段又一字未报：兼容端点会回全零 usage，等同于没报，不能当精确值记账。
         if (input == 0 && output == 0 && reasoning == 0 && !reportsTotalInput(node)) {
             return null;
@@ -29,9 +31,9 @@ public final class ModelUsageParser {
     }
 
     /** 两套命名的同一字段：主字段存在就用它，否则退回兼容字段。 */
-    private static JsonNode details(JsonNode node, String name, String fallback) {
+    private static JsonNode details(JsonNode node, String name, String fallback, String field) {
         JsonNode details = node.path(name);
-        return details.isObject() ? details : node.path(fallback);
+        return number(details, field) ? details : node.path(fallback);
     }
 
     /**
@@ -56,7 +58,16 @@ public final class ModelUsageParser {
         if (number(details, "cache_write_tokens")) {
             return value(details, "cache_write_tokens");
         }
-        return number(node, "cache_creation_input_tokens") ? value(node, "cache_creation_input_tokens") : null;
+        if (number(node, "cache_creation_input_tokens")) {
+            return value(node, "cache_creation_input_tokens");
+        }
+        JsonNode split = node.path("cache_creation");
+        return completeWriteSplit(split)
+            ? add(value(split, "ephemeral_5m_input_tokens"), value(split, "ephemeral_1h_input_tokens")) : null;
+    }
+
+    private static boolean completeWriteSplit(JsonNode split) {
+        return number(split, "ephemeral_5m_input_tokens") && number(split, "ephemeral_1h_input_tokens");
     }
 
     /** prompt_tokens 是含缓存的总额，优先级最高；只有缺总额时才按协议把缓存量加回 input_tokens。 */
@@ -74,7 +85,13 @@ public final class ModelUsageParser {
 
     /** Anthropic 的 input_tokens 不含缓存读写，缓存量必须加回总量。 */
     private static boolean anthropicCachedInput(JsonNode node) {
-        return number(node, "cache_read_input_tokens") || number(node, "cache_creation_input_tokens");
+        // Responses 的总量已含 details 里的读写。中转同时复制的 Messages 计数不可再次相加。
+        JsonNode detailed = node.path("input_tokens_details");
+        if (number(detailed, "cached_tokens") || number(detailed, "cache_write_tokens")) {
+            return false;
+        }
+        return number(node, "cache_read_input_tokens") || number(node, "cache_creation_input_tokens")
+            || completeWriteSplit(node.path("cache_creation"));
     }
 
     private static boolean splitInputIsTotal(JsonNode node) {

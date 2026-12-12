@@ -44,6 +44,15 @@ public record ModelResponse(String content, List<ToolCall> toolCalls, ModelUsage
         this(content, toolCalls, usage, inferred(toolCalls));
     }
 
+    /** 部分中转会在没有最终答案或完整工具调用时发成功终态，不能将其报告为任务完成。 */
+    ModelResponse requireOutput() {
+        if ((finishReason == FinishReason.STOP && content.isBlank() || finishReason == FinishReason.TOOL_CALLS)
+            && toolCalls.isEmpty()) {
+            throw new ModelClientException(ModelFailureKind.INCOMPLETE, "模型未返回可用正文或完整工具调用，当前任务尚未完成");
+        }
+        return this;
+    }
+
     private static FinishReason inferred(List<ToolCall> calls) {
         return calls == null || calls.isEmpty() ? FinishReason.STOP : FinishReason.TOOL_CALLS;
     }

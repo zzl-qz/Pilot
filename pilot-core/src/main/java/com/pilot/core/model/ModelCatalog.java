@@ -44,9 +44,10 @@ public final class ModelCatalog {
      */
     static URI resolveModelsUri(URI endpoint) {
         Checks.isNotNull(endpoint, () -> new IllegalArgumentException("model endpoint must not be null"));
+        endpoint = ModelAdapter.chatEndpoint(endpoint);
         String path = endpoint.getPath();
         if (path == null || path.isEmpty() || "/".equals(path)) {
-            return appendPath(endpoint, "/v1/models");
+            return appendPath(endpoint, ModelProfile.glmHost(endpoint) ? "/api/paas/v4/models" : "/v1/models");
         }
         if (path.endsWith("/v1") || path.endsWith("/v1/")) {
             return appendPath(endpoint, "/models");

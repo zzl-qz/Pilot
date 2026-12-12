@@ -65,8 +65,9 @@ public final class AnthropicMessagesModelClient implements ModelClient {
     private final Set<NativeCapability> nativeCapabilities;
     private final ModelProfile profile;
     private volatile ModelCapacity capacityOverride;
-    private volatile boolean cacheParametersDisabled;
-    private volatile boolean thinkingParametersDisabled;
+    private ModelParameterState parameters = new ModelParameterState();
+    private final String source;
+    private String reasoningEffort = "";
     private volatile ThinkingConfig thinkingConfig = ThinkingConfig.OFF;
 
     public AnthropicMessagesModelClient(HttpClient httpClient, ObjectMapper mapper, URI endpoint, String apiKey,
@@ -80,6 +81,21 @@ public final class AnthropicMessagesModelClient implements ModelClient {
         this.idleTimeout = timeout;
         this.profile = profile == null ? ModelProfile.generic() : profile;
         this.nativeCapabilities = Copies.set(nativeCapabilities);
+        source = ReasoningEnvelope.source(this.endpoint, "anthropic-messages", this.profile.provider(), model, apiKey);
+    }
+
+    public AnthropicMessagesModelClient withParameterState(ModelParameterState state) {
+        parameters = java.util.Objects.requireNonNull(state);
+        return this;
+    }
+
+    public AnthropicMessagesModelClient withReasoningEffort(String effort) {
+        reasoningEffort = effort;
+        return this;
+    }
+
+    private ModelAdapter adapter() {
+        return ModelAdapter.forRequest(profile, model, "anthropic-messages", reasoningEffort);
     }
 
     static URI resolveEndpoint(URI endpoint) {
@@ -109,29 +125,12 @@ public final class AnthropicMessagesModelClient implements ModelClient {
 
     @Override
     public ModelProfile profile() {
-        ModelProfile p = profile;
-        if (!cacheParametersDisabled) {
-            return p;
-        }
-        return p.withCacheMode(ModelProfile.CACHE_NONE);
+        return parameters.disabled("cache_control") ? profile.withCacheMode(ModelProfile.CACHE_NONE) : profile;
     }
 
     @Override
-    public synchronized boolean disableRejectedCache(Throwable failure) {
-        if (!ModelHttp.isRejectedCache400(failure)) {
-            return false;
-        }
-        String message = failure.getMessage().toLowerCase(Locale.ROOT);
-        if (!cacheParametersDisabled && (message.contains("cache_control") || message.contains("ttl"))) {
-            cacheParametersDisabled = true;
-            return true;
-        }
-        if (!thinkingParametersDisabled && resolveEffectiveThinking().active() && (message.contains("thinking")
-            || message.contains("output_config") || message.contains("budget_tokens"))) {
-            thinkingParametersDisabled = true;
-            return true;
-        }
-        return false;
+    public boolean disableRejectedCache(Throwable failure) {
+        return parameters.rejectSent(failure);
     }
 
     @Override
@@ -196,11 +195,13 @@ public final class AnthropicMessagesModelClient implements ModelClient {
             String type = ModelHttp.text(block.get("type"));
             if ("thinking".equals(type)) {
                 String sig = ModelHttp.text(block.get("signature"));
-                if (!sig.isBlank()) {
+                if (!sig.isBlank() || adapter().providerThinking()) {
                     Map<String, Object> item = new LinkedHashMap<>();
                     item.put("type", "thinking");
                     item.put("thinking", ModelHttp.text(block.get("thinking")));
-                    item.put("signature", sig);
+                    if (!sig.isBlank()) {
+                        item.put("signature", sig);
+                    }
                     thinkingBlocks.add(item);
                 }
             } else if ("redacted_thinking".equals(type)) {
@@ -213,6 +214,7 @@ public final class AnthropicMessagesModelClient implements ModelClient {
                 }
             } else if ("text".equals(type)) {
                 text.append(ModelHttp.text(block.get("text")));
+                thinkingBlocks.add(textBlock(ModelHttp.text(block.get("text"))));
                 collectCitations(block.get("citations"), citations);
             } else if ("tool_use".equals(type)
                 && (reason == ModelResponse.FinishReason.STOP || reason == ModelResponse.FinishReason.TOOL_CALLS)) {
@@ -220,6 +222,7 @@ public final class AnthropicMessagesModelClient implements ModelClient {
                 String name = ModelHttp.text(block.get("name"));
                 Checks.isTrue(!id.isBlank() && !name.isBlank(),
                     () -> new ModelClientException(ModelFailureKind.PERMANENT, "模型返回的 tool_use 缺少 id 或 name"));
+                thinkingBlocks.add(Map.of("type", "tool_use", "id", id));
                 ModelHttp.addNativeToolCall(calls,
                     new ToolCall(id, name, ModelHttp.parseToolArgs(mapper, block.get("input"))));
             } else if (type.startsWith("web_search") || type.startsWith("web_fetch")) {
@@ -227,8 +230,10 @@ public final class AnthropicMessagesModelClient implements ModelClient {
             }
         }
         NativeModelCitations.append(text, citations, url -> url.replace("(", "%28").replace(")", "%29"));
-        String reasoning = ReasoningEnvelope.encodeAnthropicBlocks(mapper, thinkingBlocks);
-        return new ModelResponse(text.toString(), calls, ModelUsageParser.parse(root.get("usage")), reason, reasoning);
+        String reasoning =
+            ReasoningEnvelope.encodeAnthropicOutput(mapper, thinkingBlocks, text.toString(), calls, source);
+        return new ModelResponse(text.toString(), calls, ModelUsageParser.parse(root.get("usage")), reason, reasoning)
+            .requireOutput();
     }
 
     private static ModelResponse.FinishReason finishReason(String stopReason) {
@@ -258,7 +263,8 @@ public final class AnthropicMessagesModelClient implements ModelClient {
 
     Map<String, Object> requestBody(List<Message> messages, List<ToolDefinition> definitions, boolean stream) {
         ModelCapacity capacity = capacity();
-        messages = RequestBudget.enforce(messages, definitions, capacity);
+        messages = RequestBudget.enforce(messages, definitions, capacity, source,
+            adapter().preservesThinking(definitions != null && !definitions.isEmpty()));
         String topSystem =
             messages.isEmpty() || !"system".equals(messages.getFirst().role()) ? "" : messages.getFirst().content();
         ModelRequestScope.State scope = ModelRequestScope.current();
@@ -266,7 +272,8 @@ public final class AnthropicMessagesModelClient implements ModelClient {
         boolean hasDefinitions = definitions != null && !definitions.isEmpty();
         List<Map<String, Object>> requestTools = buildRequestTools(definitions, !toolsDisabled || hasDefinitions);
         int customToolsEnd = countCustomTools(definitions);
-        boolean sendTools = !requestTools.isEmpty() && (!toolsDisabled || hasDefinitions);
+        boolean sendTools = !requestTools.isEmpty() && (!toolsDisabled || (hasDefinitions
+            && !ModelProfile.PROVIDER_GLM.equals(profile.provider()) && !parameters.disabled("tool_choice")));
 
         List<String> tailGuidance = new ArrayList<>();
         List<Map<String, Object>> conversation = encodeConversation(messages, tailGuidance, sendTools);
@@ -274,7 +281,10 @@ public final class AnthropicMessagesModelClient implements ModelClient {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", model);
         int maxTokens = capacity.outputTokens();
-        applyThinkingConfig(body, maxTokens, toolsDisabled);
+        var adapter = adapter();
+        if (!adapter.providerThinking()) {
+            applyThinkingConfig(body, maxTokens, toolsDisabled);
+        }
         body.put("max_tokens", body.containsKey("max_tokens") ? body.get("max_tokens") : maxTokens);
         Map<String, Object> cacheMarker = explicitCacheMarker();
         if (!topSystem.isBlank()) {
@@ -295,12 +305,14 @@ public final class AnthropicMessagesModelClient implements ModelClient {
         if (stream) {
             body.put("stream", true);
         }
+        adapter.applyMessages(body, toolsDisabled);
+        parameters.project(body, toolsDisabled, cacheMarker != null);
         return body;
     }
 
     private void applyThinkingConfig(Map<String, Object> body, int maxTokens, boolean toolsDisabled) {
         ThinkingConfig cfg = resolveEffectiveThinking();
-        if (thinkingParametersDisabled || cfg == null || !cfg.active()) {
+        if (parameters.disabled("thinking") || cfg == null || !cfg.active()) {
             return;
         }
         if ("enabled".equals(cfg.mode())) {
@@ -335,10 +347,20 @@ public final class AnthropicMessagesModelClient implements ModelClient {
     private List<Map<String, Object>> encodeConversation(List<Message> messages, List<String> tailGuidance,
         boolean allowToolBlocks) {
         List<Map<String, Object>> conversation = new ArrayList<>();
-        int lastUser = Message.lastRealUserTurnIndex(messages);
+        var projection = adapter();
+        int lastUser = projection.preservesThinking(allowToolBlocks) ? -1 : Message.lastRealUserTurnIndex(messages);
         int ephemeralTailStart = trailingEphemeralStart(messages);
         for (int index = 0; index < messages.size(); index++) {
             Message message = messages.get(index);
+            if ("assistant".equals(message.role()) && index > lastUser
+                && (!message.hasToolCalls() || allowToolBlocks)) {
+                var ordered =
+                    ReasoningEnvelope.decodeAnthropicOutput(mapper, message, source, projection.providerThinking());
+                if (!ordered.isEmpty()) {
+                    appendOrMergeMessage(conversation, "assistant", ordered);
+                    continue;
+                }
+            }
             if ("system".equals(message.role())) {
                 // 只把主 system 写进顶层字段：非首位 system 移至尾部 user 块，防止改写顶层 system 打断 prompt cache 前缀。
                 if (index > 0 && !message.content().isBlank()) {
@@ -378,7 +400,9 @@ public final class AnthropicMessagesModelClient implements ModelClient {
             } else if ("assistant".equals(message.role())) {
                 List<Map<String, Object>> blocks = new ArrayList<>();
                 if (index > lastUser) {
-                    blocks.addAll(ReasoningEnvelope.decodeAnthropicBlocks(mapper, message.reasoningContent()));
+                    if (!ReasoningEnvelope.bound(message.reasoningContent()) && !adapter().providerThinking()) {
+                        blocks.addAll(ReasoningEnvelope.decodeAnthropicBlocks(mapper, message.reasoningContent()));
+                    }
                 }
                 Object encoded = content(message);
                 if (encoded instanceof String text) {
@@ -434,7 +458,9 @@ public final class AnthropicMessagesModelClient implements ModelClient {
     private List<Map<String, Object>> assistantToolUseBlocks(Message message, boolean replayThinking) {
         List<Map<String, Object>> blocks = new ArrayList<>();
         if (replayThinking) {
-            blocks.addAll(ReasoningEnvelope.decodeAnthropicBlocks(mapper, message.reasoningContent()));
+            if (!ReasoningEnvelope.bound(message.reasoningContent()) && !adapter().providerThinking()) {
+                blocks.addAll(ReasoningEnvelope.decodeAnthropicBlocks(mapper, message.reasoningContent()));
+            }
         }
         if (!message.content().isBlank()) {
             blocks.add(textBlock(message.content()));
@@ -453,7 +479,9 @@ public final class AnthropicMessagesModelClient implements ModelClient {
     private List<Map<String, Object>> flattenToolUseBlocks(Message message, boolean replayThinking) {
         List<Map<String, Object>> blocks = new ArrayList<>();
         if (replayThinking) {
-            blocks.addAll(ReasoningEnvelope.decodeAnthropicBlocks(mapper, message.reasoningContent()));
+            if (!ReasoningEnvelope.bound(message.reasoningContent()) && !adapter().providerThinking()) {
+                blocks.addAll(ReasoningEnvelope.decodeAnthropicBlocks(mapper, message.reasoningContent()));
+            }
         }
         StringBuilder out = new StringBuilder();
         if (!message.content().isBlank()) {
@@ -499,7 +527,7 @@ public final class AnthropicMessagesModelClient implements ModelClient {
     }
 
     private Map<String, Object> explicitCacheMarker() {
-        if (cacheParametersDisabled || !ModelProfile.CACHE_EXPLICIT.equals(profile.cacheMode())) {
+        if (parameters.disabled("cache_control") || !ModelProfile.CACHE_EXPLICIT.equals(profile.cacheMode())) {
             return null;
         }
         Map<String, Object> marker = new LinkedHashMap<>();
@@ -656,6 +684,7 @@ public final class AnthropicMessagesModelClient implements ModelClient {
         final String name;
         final JsonNode initialInput;
         final StringBuilder inputJson = new StringBuilder();
+        final StringBuilder blockText = new StringBuilder();
         final StringBuilder thinking = new StringBuilder();
         final StringBuilder signature = new StringBuilder();
         String redactedData = "";
@@ -734,6 +763,7 @@ public final class AnthropicMessagesModelClient implements ModelClient {
             blocks.put(index, entry);
             if ("text".equals(type)) {
                 String piece = ModelHttp.text(block.get("text"));
+                entry.blockText.append(piece);
                 text.append(piece);
                 ModelHttp.emit(textDelta, piece);
                 collectCitations(block.get("citations"), citations);
@@ -763,6 +793,9 @@ public final class AnthropicMessagesModelClient implements ModelClient {
             String deltaType = ModelHttp.text(delta.get("type"));
             if ("text_delta".equals(deltaType) || (deltaType.isBlank() && delta.hasNonNull("text"))) {
                 String piece = ModelHttp.text(delta.get("text"));
+                if (block != null) {
+                    block.blockText.append(piece);
+                }
                 text.append(piece);
                 ModelHttp.emit(textDelta, piece);
             } else if ("thinking_delta".equals(deltaType)) {
@@ -846,13 +879,19 @@ public final class AnthropicMessagesModelClient implements ModelClient {
             for (StreamBlock block : blocks.values()) {
                 if ("thinking".equals(block.type)) {
                     String sig = block.signature.toString();
-                    if (!sig.isBlank()) {
+                    if (!sig.isBlank() || adapter().providerThinking()) {
                         Map<String, Object> item = new LinkedHashMap<>();
                         item.put("type", "thinking");
                         item.put("thinking", block.thinking.toString());
-                        item.put("signature", sig);
+                        if (!sig.isBlank()) {
+                            item.put("signature", sig);
+                        }
                         thinkingBlocks.add(item);
                     }
+                } else if ("text".equals(block.type)) {
+                    thinkingBlocks.add(textBlock(block.blockText.toString()));
+                } else if ("tool_use".equals(block.type)) {
+                    thinkingBlocks.add(Map.of("type", "tool_use", "id", block.id));
                 } else if ("redacted_thinking".equals(block.type) && !block.redactedData.isBlank()) {
                     Map<String, Object> item = new LinkedHashMap<>();
                     item.put("type", "redacted_thinking");
@@ -860,8 +899,9 @@ public final class AnthropicMessagesModelClient implements ModelClient {
                     thinkingBlocks.add(item);
                 }
             }
-            String reasoning = ReasoningEnvelope.encodeAnthropicBlocks(mapper, thinkingBlocks);
-            return new ModelResponse(text.toString(), calls, usage, reason, reasoning);
+            String reasoning =
+                ReasoningEnvelope.encodeAnthropicOutput(mapper, thinkingBlocks, text.toString(), calls, source);
+            return new ModelResponse(text.toString(), calls, usage, reason, reasoning).requireOutput();
         }
 
         private List<ToolCall> parseStreamToolCalls(ModelResponse.FinishReason reason) {

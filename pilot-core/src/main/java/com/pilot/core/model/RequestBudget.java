@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import com.pilot.core.message.Attachment;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
 import com.pilot.kit.util.Checks;
@@ -55,8 +56,33 @@ public final class RequestBudget {
     }
 
     public static Assessment assess(List<Message> messages, List<ToolDefinition> tools, ModelCapacity capacity) {
+        return assess(projectImages(messages, capacity, false), tools, capacity, null,
+            capacity.limits().preservesThinking(tools != null && !tools.isEmpty()));
+    }
+
+    private static Assessment assess(List<Message> messages, List<ToolDefinition> tools, ModelCapacity capacity,
+        String source, boolean preserveHistory) {
         ContextComposition composition = ContextComposition.estimateRequest(messages, tools, List.of());
         long overhead = 16L * messages.size() + 32L * (tools == null ? 0 : tools.size()) + 256L;
+        int lastUser = Message.lastRealUserTurnIndex(messages);
+        for (int i = 0; i < messages.size(); i++) {
+            Message message = messages.get(i);
+            overhead += TokenEstimate.of(message.toolCallId());
+            for (ToolCall call : message.toolCalls()) {
+                overhead += TokenEstimate.of(call.callId());
+            }
+            if (!message.reasoningContent().isBlank()) {
+                // ContextComposition 只计最后用户轮之后的可见推理，按实际回放替换这部分。
+                String stored = message.reasoningContent();
+                if (i > lastUser) {
+                    String visible = ReasoningEnvelope.displayText(stored);
+                    if (!visible.isBlank()) {
+                        overhead -= TokenEstimate.of(visible);
+                    }
+                }
+                overhead += ReasoningEnvelope.replayTokens(message, source, preserveHistory || i > lastUser);
+            }
+        }
         long input = composition.totalTokens() + overhead
             + composition.attachments() * (long)Math.max(0, capacity.imageTokens() - 1024);
         return new Assessment(input, capacity.inputBudget(), composition.attachments(),
@@ -129,12 +155,55 @@ public final class RequestBudget {
 
     /** 由所有端点适配器在序列化并发送之前调用，包括摘要、审查、收尾和子代理；返回协议已对齐的消息列表而不改写不可变入参。 */
     public static List<Message> enforce(List<Message> messages, List<ToolDefinition> tools, ModelCapacity capacity) {
-        List<Message> safe = repairedDanglingToolCalls(messages);
+        return enforce(messages, tools, capacity, null);
+    }
+
+    public static List<Message> enforce(List<Message> messages, List<ToolDefinition> tools, ModelCapacity capacity,
+        String source) {
+        return enforce(messages, tools, capacity, source,
+            capacity.limits().preservesThinking(tools != null && !tools.isEmpty()));
+    }
+
+    /** 按本次实际请求的来源和历史回放策略计量，避免变更模型后计入已经失效的签名或密文。 */
+    public static List<Message> enforce(List<Message> messages, List<ToolDefinition> tools, ModelCapacity capacity,
+        String source, boolean preserveHistory) {
+        List<Message> safe = projectImages(repairedDanglingToolCalls(messages), capacity, true);
         validateProtocol(safe);
-        Assessment budget = assess(safe, tools, capacity);
+        Assessment budget = assess(safe, tools, capacity, source, preserveHistory);
+        Checks.isTrue(budget.attachments() <= capacity.limits().maxImages,
+            () -> new ModelClientException(ModelFailureKind.PERMANENT,
+                "当前模型每次最多接收 " + capacity.limits().maxImages + " 张图片，请减少图片数量后重试。"));
         Checks.isTrue(budget.fits(), () -> new BudgetExceeded("CONTEXT_TOO_LARGE: 完整请求估算 "
             + budget.estimatedInputTokens() + " token，输入预算 " + budget.inputLimit() + "；未发送请求"));
         return safe;
+    }
+
+    /** 切换至纯文本模型时只改变本次请求，旧图保留缺失说明，本轮图片必须让用户知道无法发送。 */
+    private static List<Message> projectImages(List<Message> messages, ModelCapacity capacity, boolean sending) {
+        if (capacity.limits().maxImages != 0) {
+            return messages;
+        }
+        List<Message> projected = null;
+        int lastUser = Message.lastRealUserTurnIndex(messages);
+        for (int i = 0; i < messages.size(); i++) {
+            Message message = messages.get(i);
+            if (!message.hasAttachments() || message.attachments().stream().noneMatch(Attachment::image)) {
+                continue;
+            }
+            if (i >= lastUser) {
+                Checks.isTrue(!sending, () -> new ModelClientException(ModelFailureKind.PERMANENT,
+                    "当前模型仅支持文本，无法发送本轮图片。请切换到支持图片的模型，或改用文字描述。"));
+                continue;
+            }
+            if (projected == null) {
+                projected = new ArrayList<>(messages);
+            }
+            projected.set(i,
+                new Message(message.role(), message.content() + "\n[当前模型仅支持文本，未发送这条历史消息中的图片]", message.toolCalls(),
+                    message.toolCallId(), message.attachments().stream().filter(a -> !a.image()).toList(), List.of(),
+                    message.reasoningContent()));
+        }
+        return projected == null ? messages : projected;
     }
 
     public static void validateProtocol(List<Message> messages) {

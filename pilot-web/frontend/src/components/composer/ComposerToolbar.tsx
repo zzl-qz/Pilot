@@ -21,7 +21,7 @@ import { Icon } from '../Icon.jsx';
 import { VoiceInput, type VoiceInputHandle } from '../VoiceInput.jsx';
 import { VoiceConversationDock } from '../VoiceConversationDock.js';
 import { ActionButton, IconActionButton } from '../ui/index.js';
-import { EFFORT_ITEMS, effortChipLabel } from './ComposerEffortChip.js';
+import { useComposerEffort } from './ComposerEffortChip.js';
 import { lazyPreloadable } from '../../lib/lazy-preload.js';
 
 type ComposerAction = ReturnType<typeof resolveComposerAction>;
@@ -121,7 +121,6 @@ export function ComposerToolbar({
   const completionChecks = useStore((state) => Boolean(state.completionChecks));
   const modelOptions = useStore((state) => state.modelOptions);
   const settingsData = useStore((state) => state.settingsData);
-  const reasoningEffort = useStore((state) => state.ui.reasoningEffort || '');
   // /api/settings 的字段是 model（字符串）+ modelEndpoint，不是嵌套对象
   const currentModel = typeof settingsData?.model === 'string' ? settingsData.model : '';
   const currentEndpoint = settingsData?.modelEndpoint || '';
@@ -151,6 +150,7 @@ export function ComposerToolbar({
     waiting: false
   });
   const plusOpen = toolbarPanel === 'plus';
+  const effort = useComposerEffort(plusOpen);
   const permOpen = toolbarPanel === 'perm';
   const modelOpen = toolbarPanel === 'model';
   const contextOpen = toolbarPanel === 'context';
@@ -397,20 +397,20 @@ export function ComposerToolbar({
                 </span>
               </ActionButton>
               <div className="composer-popover-section" id="effort-menu" role="group" aria-label="推理力度">
-                <p className="composer-popover-label" aria-hidden="true">
-                  推理力度 (/effort) · 当前{effortChipLabel(reasoningEffort)}
+                <p className="composer-popover-label">
+                  推理力度 (/effort) · {effort.reasoningEffort ? `已请求${effort.label}` : effort.label}
                 </p>
+                <p className="composer-popover-label" role="status">{effort.hint}</p>
                 <div className="composer-effort-grid">
-                  {EFFORT_ITEMS.map((item) => (
+                  {effort.items.map((item) => (
                     <ActionButton
                       key={item.value || 'default'}
                       className="composer-effort-pill"
                       variant="ghost"
                       size="xs"
-                      label={`${item.label} · ${item.hint}`}
-                      title={item.hint}
+                      label={item.label}
                       role="menuitemradio"
-                      aria-checked={reasoningEffort === item.value}
+                      aria-checked={effort.reasoningEffort === item.value}
                       onClick={() => {
                         useStore.getState().setUi({ reasoningEffort: item.value });
                         setToolbarPanel(null);

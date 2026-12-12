@@ -21,6 +21,7 @@ import org.slf4j.LoggerFactory;
 
 import com.pilot.core.util.SecretScrubber;
 
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 /**
@@ -33,7 +34,8 @@ public final class ModelRequestDumper {
     private static final Logger log = LoggerFactory.getLogger(ModelRequestDumper.class);
     private static final Config DISABLED = new Config(false, null);
     private static final Set<String> SENSITIVE_KEYS = Set.of("authorization", "api_key", "apikey", "x-api-key",
-        "x_api_key", "access_token", "refresh_token", "secret", "client_secret", "private_key", "password");
+        "x_api_key", "access_token", "refresh_token", "secret", "client_secret", "private_key", "password",
+        "encrypted_content", "reasoning_content", "signature", "thoughtsignature", "thought_signature");
     private static final int MAX_TRACKED_RUNS = 256;
 
     private record Config(boolean enabled, Path root) {
@@ -79,10 +81,10 @@ public final class ModelRequestDumper {
         record.put("purpose", scope.purpose());
         record.put("timestamp", Instant.now().toString());
         record.put("endpoint", sanitizeEndpoint(endpoint));
-        record.put("body", sanitizeValue(orderedBody));
         Path target =
             current.root().resolve("debug-requests").resolve(sessionId).resolve(runId).resolve("req-" + seq + ".json");
         try {
+            record.put("body", sanitizeValue(orderedBody, mapper));
             Files.createDirectories(target.getParent());
             Files.writeString(target, mapper.writeValueAsString(record), StandardCharsets.UTF_8);
             restrictOwnerOnly(target);
@@ -114,15 +116,18 @@ public final class ModelRequestDumper {
         }
     }
 
-    private static Object sanitizeValue(Object value) {
+    private static Object sanitizeValue(Object value, ObjectMapper mapper) {
+        if (value instanceof JsonNode node) {
+            return sanitizeValue(mapper.convertValue(node, Object.class), mapper);
+        }
         if (value instanceof Map<?, ?> map) {
             Map<String, Object> clean = new LinkedHashMap<>();
             for (Map.Entry<?, ?> entry : map.entrySet()) {
                 String name = String.valueOf(entry.getKey());
-                if (isSensitiveKey(name)) {
+                if (isSensitiveKey(name, map)) {
                     clean.put(name, "[REDACTED]");
                 } else {
-                    clean.put(name, sanitizeValue(entry.getValue()));
+                    clean.put(name, sanitizeValue(entry.getValue(), mapper));
                 }
             }
             return clean;
@@ -130,7 +135,7 @@ public final class ModelRequestDumper {
         if (value instanceof List<?> list) {
             List<Object> clean = new ArrayList<>(list.size());
             for (Object item : list) {
-                clean.add(sanitizeValue(item));
+                clean.add(sanitizeValue(item, mapper));
             }
             return clean;
         }
@@ -140,8 +145,18 @@ public final class ModelRequestDumper {
         return value;
     }
 
-    private static boolean isSensitiveKey(String name) {
-        return name != null && SENSITIVE_KEYS.contains(name.toLowerCase(Locale.ROOT).strip());
+    private static boolean isSensitiveKey(String name, Map<?, ?> block) {
+        String key = name.toLowerCase(Locale.ROOT).strip();
+        if (SENSITIVE_KEYS.contains(key)) {
+            return true;
+        }
+        return switch (String.valueOf(block.get("type"))) {
+            case "reasoning" -> "content".equals(key) || "summary".equals(key);
+            case "thinking" -> "thinking".equals(key);
+            case "redacted_thinking" -> "data".equals(key);
+            case "reasoning_text" -> "text".equals(key);
+            default -> "text".equals(key) && Boolean.TRUE.equals(block.get("thought"));
+        };
     }
 
     private static String safeSegment(String raw, String fallback) {

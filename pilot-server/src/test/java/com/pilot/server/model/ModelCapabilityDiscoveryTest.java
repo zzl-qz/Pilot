@@ -210,7 +210,7 @@ class ModelCapabilityDiscoveryTest {
         try (Fixture fixture = new Fixture();
             var service = discovery(new InMemorySettingsStore(), new MutableClock())) {
             var store = new InMemorySettingsStore();
-            var models = new ModelSettings(new ModelProperties("key", fixture.url(), "private-model", null), store);
+            var models = new ModelSettings(new ModelProperties("key", fixture.base(), "private-model", null), store);
             var runtime = new ModelRuntimeSettings(store, models, JSON);
             runtime.setCapabilityDiscovery(service);
             await(service, models.snapshot(), "auto");
@@ -258,13 +258,30 @@ class ModelCapabilityDiscoveryTest {
     }
 
     @Test
+    void readingSettingsSendsNoProbeAndExplicitChatKeepsItsRoute() throws Exception {
+        try (Fixture fixture = new Fixture();
+            var service = discovery(new InMemorySettingsStore(), new MutableClock())) {
+            var store = new InMemorySettingsStore();
+            var models = new ModelSettings(new ModelProperties("key", fixture.base(), "gpt-6", null), store);
+            var runtime = new ModelRuntimeSettings(store, models, JSON);
+            runtime.setCapabilityDiscovery(service);
+            var view = runtime.current();
+            assertTrue(view.capabilityDiscovery() == null || !"checking".equals(view.capabilityDiscovery().state()));
+            models.update(fixture.url(), "gpt-6", null);
+            assertEquals("chat-completions", runtime.current().effectiveProtocol());
+            assertTrue(runtime.nativeCapabilities(models.snapshot()).isEmpty());
+            assertEquals(0, fixture.requests.get());
+        }
+    }
+
+    @Test
     void firstTaskAutomaticallySelectsMessagesWhileBackgroundVerificationIsPending() throws Exception {
         try (Fixture fixture = new Fixture();
             var service = discovery(new InMemorySettingsStore(), new MutableClock())) {
             fixture.gate = new CountDownLatch(1);
             fixture.chatRouteMissing = true;
             var store = new InMemorySettingsStore();
-            var models = new ModelSettings(new ModelProperties("key", fixture.url(), "alias", null), store);
+            var models = new ModelSettings(new ModelProperties("key", fixture.base(), "alias", null), store);
             var runtime = new ModelRuntimeSettings(store, models, JSON);
             runtime.setCapabilityDiscovery(service);
             var client = new DiscoveredModelClient(models.snapshot(), runtime, HttpClient.newHttpClient(), JSON,
@@ -284,15 +301,15 @@ class ModelCapabilityDiscoveryTest {
     void manualLocalModeAndGlobalDisableDoNotProbeAndConfigChangesTriggerAutomatically() throws Exception {
         try (Fixture fixture = new Fixture();
             var service = discovery(new InMemorySettingsStore(), new MutableClock())) {
-            var models = new ModelSettings(new ModelProperties("key", fixture.url(), "alias", null),
+            var models = new ModelSettings(new ModelProperties("key", fixture.base(), "alias", null),
                 new InMemorySettingsStore());
             var runtime = new ModelRuntimeSettings(new InMemorySettingsStore(), models, JSON);
             runtime.setCapabilityDiscovery(service);
-            runtime.update("alias", fixture.url(),
+            runtime.update("alias", fixture.base(),
                 new ModelRuntimeSettings.Options("auto", "auto", "", null, null, "short", "local", null));
             assertTrue(runtime.nativeCapabilities(models.snapshot()).isEmpty());
             assertEquals(0, fixture.requests.get());
-            runtime.update("alias", fixture.url(), ModelRuntimeSettings.Options.defaults());
+            runtime.update("alias", fixture.base(), ModelRuntimeSettings.Options.defaults());
             assertEquals("verified", await(service, models.snapshot(), "auto").state());
             models.update(null, "new-alias", "new-key");
             assertEquals("verified", await(service, models.snapshot(), "auto").state());
@@ -308,13 +325,18 @@ class ModelCapabilityDiscoveryTest {
         var clock = new MutableClock();
         try (Fixture fixture = new Fixture(); var service = discovery(new InMemorySettingsStore(), clock)) {
             var store = new InMemorySettingsStore();
-            var models = new ModelSettings(new ModelProperties("key", fixture.url(), "alias", null), store);
+            var models = new ModelSettings(new ModelProperties("key", fixture.base(), "alias", null), store);
             var runtime = new ModelRuntimeSettings(store, models, JSON);
             runtime.setCapabilityDiscovery(service);
             await(service, models.snapshot(), "auto");
-            var client = new DiscoveredModelClient(models.snapshot(), runtime, HttpClient.newHttpClient(), JSON,
-                Duration.ofSeconds(2));
-            client.chat(List.of(Message.user("check")), List.of());
+            var provider = new ModelClientProvider(models, snapshot -> new DiscoveredModelClient(snapshot, runtime,
+                HttpClient.newHttpClient(), JSON, Duration.ofSeconds(2)));
+            var client = provider.forRun();
+            fixture.responses = """
+                {"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"done"}]}]}
+                """;
+            assertEquals("done", client.chat(List.of(Message.user("check")), List.of()).content());
+            fixture.responses = SEARCH_OK;
             assertTrue(client.disableRejectedNativeTools(new NativeToolRejectedException("unsupported web_search")));
             assertTrue(client.nativeCapabilities().isEmpty());
             clock.now.addAndGet(Duration.ofMinutes(31).toMillis());
@@ -509,6 +531,10 @@ class ModelCapabilityDiscoveryTest {
                     /* 测试客户端超时或限制大小时正常断开。 */ }
             });
             server.start();
+        }
+
+        String base() {
+            return url().replace("/chat/completions", "");
         }
 
         String url() {

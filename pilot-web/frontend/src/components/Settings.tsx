@@ -5,7 +5,7 @@ import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/Segme
 import { errorInfo } from "../lib/errors.js";
 import { shortcut } from "../lib/interaction.js";
 import { permissionLabel } from "../lib/permission.js";
-import { CLOUD_MODEL_TEMPLATES, isLocalEndpoint, recommendLightBrowserModel, recommendModelCapacity, type CloudModelTemplate } from "../lib/model-settings.js";
+import { CLOUD_MODEL_TEMPLATES, isLocalEndpoint, recommendLightBrowserModel, recommendModelCapacity, sameModelOrigin, type CloudModelTemplate } from "../lib/model-settings.js";
 import { useStore } from "../store.js";
 import { api } from "../api.js";
 import { Icon } from "./Icon.jsx";
@@ -408,13 +408,32 @@ function ModelSettings() {
     )
   );
 
-  function applyCloudTemplate(template: CloudModelTemplate) {
-    setEndpoint(template.endpoint);
-    setName(template.model);
-    setContextTokens(String(template.contextTokens));
-    setMaxOutputTokens(String(template.maxOutputTokens));
+  const savedEndpoint = settings?.modelEndpoint || '';
+  const draftEndpoint = endpoint.trim() || savedEndpoint;
+  const local = isLocalEndpoint(draftEndpoint);
+  let keyPlaceholder = local ? '本机服务可留空（免密钥）' : '尚未保存密钥，请填写该端点的 API Key';
+  if (settings?.modelApiKeySet && sameModelOrigin(savedEndpoint, draftEndpoint)) {
+    keyPlaceholder = `已保存 ${settings.modelApiKeyMasked || ''}（不填沿用）`;
+  } else if (settings?.modelApiKeySet && !local) {
+    keyPlaceholder = '新端点不会沿用已保存的密钥';
+  }
+
+  function changeEndpoint(next: string, hint = '') {
+    if (key && !sameModelOrigin(draftEndpoint, next.trim() || savedEndpoint)) {
+      setKey('');
+      hint += '已切换端点，未保存的密钥已清空。';
+    }
+    setEndpoint(next);
     setTemplateError(false);
-    setTemplateHint(`已填入 ${template.label} 模板（${template.model}，窗口 ${template.contextTokens.toLocaleString()}）：${template.hint}`);
+    setTemplateHint(hint);
+  }
+
+  function applyCloudTemplate(template: CloudModelTemplate) {
+    const capacity = template.contextTokens == null ? '窗口与输出沿用服务端默认值' : `窗口 ${template.contextTokens.toLocaleString()}`;
+    changeEndpoint(template.endpoint, `已填入 ${template.label} 模板（${template.model}，${capacity}）。${template.hint}`);
+    setName(template.model);
+    setContextTokens(String(template.contextTokens ?? ''));
+    setMaxOutputTokens(String(template.maxOutputTokens ?? ''));
   }
 
   function applyLocalTemplate(template: (typeof LOCAL_MODEL_TEMPLATES)[number]) {
@@ -499,13 +518,13 @@ function ModelSettings() {
           <TextInput id="settings-model-execution" label="执行模型（轻快，支持预设名/ID）" size="lg" width="100%" value={executionModel} onChange={setExecutionModel}
             isDisabled={saving} hasSpellCheck={false} autoComplete="off" placeholder="留空用主模型；计划落定后自动切换，支持跨供应商预设" />
           <div className="settings-field-wide">
-            <TextInput id="settings-model-endpoint" label="API 端点" size="lg" width="100%" value={endpoint} onChange={setEndpoint}
+            <TextInput id="settings-model-endpoint" label="API 端点" size="lg" width="100%" value={endpoint} onChange={value => changeEndpoint(value)}
               isDisabled={saving} inputMode="url" hasSpellCheck={false} autoComplete="off" />
           </div>
           <TextInput id="settings-model-context" label="上下文窗口" size="lg" width="100%" value={contextTokens} onChange={setContextTokens}
-            isDisabled={saving} inputMode="numeric" placeholder="留空使用 128000" />
+            isDisabled={saving} inputMode="numeric" placeholder="留空由服务端按端点和模型确定" />
           <TextInput id="settings-model-output" label="最大输出" size="lg" width="100%" value={maxOutputTokens} onChange={setMaxOutputTokens}
-            isDisabled={saving} inputMode="numeric" placeholder="留空使用 16000" />
+            isDisabled={saving} inputMode="numeric" placeholder="留空使用服务端默认输出预留" />
         </div>
         {lightBrowserSuggestion && browserModel.trim() !== lightBrowserSuggestion && (
           <div className="settings-template-bar" role="status">
@@ -542,9 +561,7 @@ function ModelSettings() {
         )}
         <TextInput id="settings-model-key" label="API Key" size="lg" width="100%" type="password"
           isDisabled={saving} value={key} onChange={setKey} autoComplete="new-password"
-          placeholder={settings?.modelApiKeySet
-            ? `已保存 ${settings.modelApiKeyMasked || ''}（不填沿用）`
-            : isLocalEndpoint(endpoint) ? '本机服务可留空（免密钥）' : '尚未保存密钥（本地免密钥服务可留空）'} />
+          placeholder={keyPlaceholder} />
         <div className="settings-form-actions">
           <ActionButton id="settings-model-clear-key" label="清除 Key" variant="danger" className="settings-danger" disabled={saving || !settings?.modelApiKeySet}
             onClick={() => useStore.getState().askConfirm({

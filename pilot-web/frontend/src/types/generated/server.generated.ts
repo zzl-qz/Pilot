@@ -675,6 +675,11 @@ export interface ModelRuntimeSettingsView {
   capabilityDiscovery: ModelCapabilityDiscoveryReport;
   timeoutDefaults?: { totalSeconds: number; idleSeconds: number };
   timeouts?: { totalSeconds: number; idleSeconds: number };
+  effectiveProtocol: string;
+  effectiveReasoningEffort: string;
+  rejectedParameters: (string)[];
+  supportedReasoningEfforts: string[] | null;
+  providerOptions: Record<string, string>;
 }
 
 /** ModelUsage.java / ModelUsage */

@@ -114,9 +114,17 @@ public interface RunStarter extends WorkspaceLockPort {
 
     /** 排队中的一条消息：正文已经内联了文本文件，这里额外带需要多模态编码的图片、可选模式与技能名。 */
     record QueuedMessage(String content, List<Attachment> attachments, List<Integer> imagePositions,
-        QueueRequirements requirements, String mode, String skill) {
+        QueueRequirements requirements, String mode, String skill, String reasoningEffort, String modelProfileId,
+        Boolean boost) {
+        public QueuedMessage(String content, List<Attachment> attachments, List<Integer> imagePositions,
+            QueueRequirements requirements, String mode, String skill) {
+            this(content, attachments, imagePositions, requirements, mode, skill, null, null, false);
+        }
+
         public QueuedMessage {
             content = Copies.text(content);
+            boost = Boolean.TRUE.equals(boost);
+            mode = "plan".equalsIgnoreCase(mode) ? "plan" : null;
             attachments = Copies.list(attachments);
             imagePositions = Copies.list(imagePositions);
             skill = skill == null || skill.isBlank() ? null : skill.strip();
@@ -137,11 +145,13 @@ public interface RunStarter extends WorkspaceLockPort {
         }
 
         public QueuedMessage withContent(String text) {
-            return new QueuedMessage(text, attachments, imagePositions, requirements, mode, skill);
+            return new QueuedMessage(text, attachments, imagePositions, requirements, mode, skill, reasoningEffort,
+                modelProfileId, boost);
         }
 
         public QueuedMessage withRequirements(QueueRequirements value) {
-            return new QueuedMessage(content, attachments, imagePositions, value, mode, skill);
+            return new QueuedMessage(content, attachments, imagePositions, value, mode, skill, reasoningEffort,
+                modelProfileId, boost);
         }
     }
 
@@ -181,6 +191,16 @@ public interface RunStarter extends WorkspaceLockPort {
     default boolean followup(String sessionId, String text, List<Attachment> attachments, List<Integer> imagePositions,
         QueueRequirements requirements, String mode, String skill) {
         return followup(sessionId, text, attachments, imagePositions, requirements, mode);
+    }
+
+    default boolean followup(String sessionId, QueuedMessage message) {
+        return followup(sessionId, message.content(), message.attachments(), message.imagePositions(),
+            message.requirements(), message.mode(), message.skill());
+    }
+
+    default boolean enqueueWaitingForWorkspace(String sessionId, QueuedMessage message) {
+        return enqueueWaitingForWorkspace(sessionId, message.content(), message.attachments(), message.imagePositions(),
+            message.requirements(), message.mode(), message.skill());
     }
 
     /** 暂停在当前安全步骤结束后生效，保留任务及排队消息。 */
