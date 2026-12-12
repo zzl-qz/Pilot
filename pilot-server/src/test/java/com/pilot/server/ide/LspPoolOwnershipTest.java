@@ -34,10 +34,10 @@ class LspPoolOwnershipTest {
                 new WebSearchProperties(false, "", "", ""), SnapshotSink.none(), JsonMapper.builder().build());
             factory.setLspPool(sharedPool);
             try (IdeIntelligenceService intelligence = new IdeIntelligenceService(sharedPool);
-                 IdeLspService lspService = new IdeLspService(sharedPool)) {
+                IdeLspService lspService = new IdeLspService(sharedPool)) {
                 assertSame(sharedPool, intelligence.lspPool());
-                try (ToolRegistry transientTools = factory.uncachedRegistryFor(workspace.resolve("wt").toString(),
-                    List.of())) {
+                try (ToolRegistry transientTools =
+                    factory.uncachedRegistryFor(workspace.resolve("wt").toString(), List.of())) {
                     assertEquals(1, sharedPool.countTransientManagers());
                 }
                 assertEquals(0, sharedPool.countTransientManagers(), "关闭临时工具表应立即回收瞬态 LspManager");

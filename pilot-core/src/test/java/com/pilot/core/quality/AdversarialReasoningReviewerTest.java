@@ -43,7 +43,8 @@ class AdversarialReasoningReviewerTest {
         String longAnswer = "已按功能拆分为 4 个清晰提交并完成本地推送与远端分支同步校验，当前工作区干净。".repeat(20);
         assertTrue(longAnswer.length() >= 600);
         assertFalse(AdversarialReasoningReviewer.shouldReview("把代码按照功能提交推送一下", 30, longAnswer));
-        assertFalse(AdversarialReasoningReviewer.shouldReview("git commit and push changes by feature", 25, longAnswer));
+        assertFalse(
+            AdversarialReasoningReviewer.shouldReview("git commit and push changes by feature", 25, longAnswer));
         assertTrue(AdversarialReasoningReviewer.shouldReview("排查线上死锁后修复并提交代码", 3, longAnswer));
     }
 

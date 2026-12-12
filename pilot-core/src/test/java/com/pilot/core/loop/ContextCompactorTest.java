@@ -190,7 +190,9 @@ class ContextCompactorTest {
 
     private static void assertToolPairsIntact(List<Message> messages) {
         for (int i = 0; i < messages.size(); i++) {
-            if (!"tool".equals(messages.get(i).role())) { continue; }
+            if (!"tool".equals(messages.get(i).role())) {
+                continue;
+            }
             Message previous = messages.get(i - 1);
             assertTrue(previous.hasToolCalls() || "tool".equals(previous.role()),
                 "tool 消息前面必须是 assistant(tool_calls) 或另一条 tool 消息");

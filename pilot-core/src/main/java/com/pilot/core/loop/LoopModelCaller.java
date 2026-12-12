@@ -403,8 +403,8 @@ final class LoopModelCaller {
         if (isGenericProfile() && !textToolFallback && state.malformedToolRetries >= 2
             && !tools.definitions().isEmpty()) {
             textToolFallback = true;
-            events.accept(new RunContinued(state.malformedToolRetries, MAX_MALFORMED_TOOL_RETRIES,
-                "通用模型连续工具调用格式异常，已切换文本工具协议重试"));
+            events.accept(
+                new RunContinued(state.malformedToolRetries, MAX_MALFORMED_TOOL_RETRIES, "通用模型连续工具调用格式异常，已切换文本工具协议重试"));
             return;
         }
         Checks.isTrue(state.malformedToolRetries <= MAX_MALFORMED_TOOL_RETRIES,
