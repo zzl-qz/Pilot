@@ -208,6 +208,10 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         ReasoningReplay replay, String outputParameter) {
         ModelCapacity capacity = capacity();
         messages = RequestBudget.enforce(messages, definitions, capacity);
+        messages = ConversationProtocolSanitizer.sanitize(messages,
+            ModelProfile.PROVIDER_OPENAI.equals(profile.provider())
+                ? ConversationProtocolSanitizer.ProviderKind.OPENAI_CHAT
+                : ConversationProtocolSanitizer.ProviderKind.GENERIC);
         List<Map<String, Object>> items = messageItems(messages, replay);
         List<Map<String, Object>> tools = definitions == null ? new ArrayList<>()
             : new ArrayList<>(definitions.stream().map(this::toolPayload).map(LinkedHashMap::new).toList());

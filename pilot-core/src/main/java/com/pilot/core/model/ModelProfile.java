@@ -36,6 +36,11 @@ public record ModelProfile(String provider, String model, String cacheMode, Stri
 
     private static final Set<String> PROVIDERS = Set.of(PROVIDER_OPENAI, PROVIDER_DEEPSEEK, PROVIDER_ANTHROPIC,
         PROVIDER_ANTHROPIC_COMPATIBLE, PROVIDER_GEMINI, PROVIDER_GENERIC);
+    /** 默认支持 OpenAI 兼容 {@code stream_options.include_usage} 的主流多模型网关主机名。 */
+    private static final Set<String> STREAM_USAGE_GATEWAYS =
+        Set.of("openrouter.ai", "api.groq.com", "api.x.ai", "dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com",
+            "api.moonshot.cn", "api.moonshot.ai", "open.bigmodel.cn", "api.siliconflow.cn", "api.together.xyz",
+            "api.fireworks.ai", "api.minimax.chat", "api.minimaxi.com");
 
     public ModelProfile {
         pricing = pricing == null ? ModelPricing.unknown() : pricing;
@@ -93,9 +98,10 @@ public record ModelProfile(String provider, String model, String cacheMode, Stri
             () -> new IllegalArgumentException("不支持的压缩策略"));
         boolean key = actual.equals(PROVIDER_OPENAI) && model != null
             && model.matches("(?:gpt-4.*|gpt-5(?:[.-](?:[0-5](?:[.-].*)?|mini|nano|codex).*)?|o[134].*)");
+        boolean defaultStreamUsage = actual.equals(PROVIDER_OPENAI) || actual.equals(PROVIDER_DEEPSEEK)
+            || (actual.equals(PROVIDER_GENERIC) && STREAM_USAGE_GATEWAYS.contains(host));
         return new ModelProfile(actual, model == null ? "" : model, mode, lifetime,
             instructionMessages == null ? actual.equals(PROVIDER_OPENAI) : instructionMessages,
-            streamUsage == null ? actual.equals(PROVIDER_OPENAI) || actual.equals(PROVIDER_DEEPSEEK) : streamUsage,
-            key && !mode.equals(CACHE_NONE), compact, pricing);
+            streamUsage == null ? defaultStreamUsage : streamUsage, key && !mode.equals(CACHE_NONE), compact, pricing);
     }
 }

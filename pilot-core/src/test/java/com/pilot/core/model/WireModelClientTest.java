@@ -1,6 +1,7 @@
 package com.pilot.core.model;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -284,5 +285,24 @@ class WireModelClientTest {
         } finally {
             server.stop(0);
         }
+    }
+
+    @Test
+    void usesGeminiProviderProfileAndSanitizesCrossProviderIdsWithThoughtSignatures() {
+        URI endpoint = URI.create("https://generativelanguage.googleapis.com/v1beta");
+        WireModelClient client =
+            WireModelClient.gemini(HTTP, MAPPER, endpoint, "k", "gemini-2.5-pro", Duration.ofSeconds(5));
+        assertEquals(ModelProfile.PROVIDER_GEMINI, client.profile().provider());
+
+        String compoundId = "call_gem_9|fc_9";
+        String storedReasoning = ReasoningEnvelope.encodeGeminiThought(MAPPER, "推理", Map.of(compoundId, "sig-cross-9"));
+        var wireReq = client.toWireRequest(List.of(
+            Message.user("go"), Message.assistant("",
+                List.of(new ToolCall(compoundId, "read_file", Map.of("path", "A.java"))), storedReasoning),
+            Message.tool(compoundId, "ok")), List.of());
+        assertEquals("call_gem_9", wireReq.messages().get(1).toolCalls().getFirst().callId());
+        assertEquals("sig-cross-9", wireReq.messages().get(1).toolCalls().getFirst().thoughtSignature());
+        assertFalse(wireReq.messages().get(2).toolCallId().contains("|"));
+        assertEquals("call_gem_9", wireReq.messages().get(2).toolCallId());
     }
 }

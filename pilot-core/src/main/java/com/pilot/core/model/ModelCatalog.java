@@ -44,6 +44,9 @@ public final class ModelCatalog {
      */
     static URI resolveModelsUri(URI endpoint) {
         Checks.isNotNull(endpoint, () -> new IllegalArgumentException("model endpoint must not be null"));
+        if (isGeminiEndpoint(endpoint)) {
+            return resolveGeminiModelsUri(endpoint);
+        }
         String path = endpoint.getPath();
         if (path == null || path.isEmpty() || "/".equals(path)) {
             return appendPath(endpoint, "/v1/models");
@@ -59,6 +62,51 @@ public final class ModelCatalog {
             }
         }
         return appendPath(endpoint, "/models");
+    }
+
+    private static URI resolveGeminiModelsUri(URI endpoint) {
+        String[] split = ModelHttp.splitQuery(endpoint);
+        String base = split[0];
+        String query = split[1];
+        while (base.endsWith("/")) {
+            base = base.substring(0, base.length() - 1);
+        }
+        int schemeEnd = base.indexOf("://");
+        int pathStart = schemeEnd >= 0 ? base.indexOf('/', schemeEnd + 3) : 0;
+        String authority = pathStart < 0 ? base : base.substring(0, pathStart);
+        String path = pathStart < 0 ? "" : base.substring(pathStart);
+
+        String resolvedPath;
+        int modelsSegment = path.indexOf("/models/");
+        if (modelsSegment >= 0) {
+            String prefix = path.substring(0, modelsSegment);
+            resolvedPath =
+                (prefix.endsWith("/v1beta") || prefix.endsWith("/v1")) ? prefix + "/models" : prefix + "/v1beta/models";
+        } else if (path.endsWith("/models")) {
+            resolvedPath = path;
+        } else if (path.endsWith("/v1beta") || path.endsWith("/v1")) {
+            resolvedPath = path + "/models";
+        } else {
+            resolvedPath = path + "/v1beta/models";
+        }
+        return URI.create(authority + resolvedPath + query);
+    }
+
+    static boolean isGeminiEndpoint(URI endpoint) {
+        if (endpoint == null || isAnthropicEndpoint(endpoint)) {
+            return false;
+        }
+        String host = endpoint.getHost();
+        if (host != null && (host.equalsIgnoreCase(ModelProfile.HOST_GEMINI)
+            || host.toLowerCase(Locale.ROOT).endsWith(".generativelanguage.googleapis.com"))) {
+            return true;
+        }
+        String path = endpoint.getPath();
+        if (path == null || path.isEmpty()) {
+            return false;
+        }
+        return path.contains(":generateContent") || path.contains(":streamGenerateContent") || "/v1beta".equals(path)
+            || path.startsWith("/v1beta/") || path.endsWith("/v1beta") || path.contains("/v1beta/");
     }
 
     static boolean isAnthropicEndpoint(URI endpoint) {
@@ -94,11 +142,7 @@ public final class ModelCatalog {
         URI modelsUri = resolveModelsUri(endpoint);
         HttpRequest.Builder request =
             HttpRequest.newBuilder(modelsUri).timeout(effectiveTimeout).header("Accept", "application/json").GET();
-        if (isAnthropicEndpoint(endpoint)) {
-            ModelHttp.withHeaderIfPresent(request, "x-api-key", apiKey).header("anthropic-version", "2023-06-01");
-        } else {
-            ModelHttp.withBearerAuth(request, apiKey);
-        }
+        applyAuthHeaders(request, endpoint, apiKey);
 
         BoundedHttp.TextResponse response;
         try {
@@ -121,7 +165,7 @@ public final class ModelCatalog {
             throw new ModelClientException("模型列表响应不是合法 JSON（" + modelsUri + "）：" + ModelHttp.snippet(body), e);
         }
 
-        // OpenAI 标准是 data[].id；个别网关或 Ollama 返回 models[].id / models[].name，兜一下
+        // OpenAI 标准是 data[].id；Gemini 与个别网关返回 models[].name / models[].id
         JsonNode items = root.path("data");
         if (!items.isArray()) {
             items = root.path("models");
@@ -129,17 +173,53 @@ public final class ModelCatalog {
         Checks.isTrue(items.isArray(),
             () -> new ModelClientException("模型列表响应缺少 data 数组（" + modelsUri + "）：" + ModelHttp.snippet(body)));
 
+        return extractModelIds(items);
+    }
+
+    private static void applyAuthHeaders(HttpRequest.Builder request, URI endpoint, String apiKey) {
+        if (isAnthropicEndpoint(endpoint)) {
+            ModelHttp.withHeaderIfPresent(request, "x-api-key", apiKey).header("anthropic-version", "2023-06-01");
+        } else if (isGeminiEndpoint(endpoint)) {
+            ModelHttp.withHeaderIfPresent(request, "x-goog-api-key", apiKey);
+        } else {
+            ModelHttp.withBearerAuth(request, apiKey);
+        }
+    }
+
+    private static List<String> extractModelIds(JsonNode items) {
         SortedSet<String> ids = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
         for (JsonNode item : items) {
+            if (!supportsGenerateContent(item)) {
+                continue;
+            }
             JsonNode id = item.get("id");
             if (id == null || !id.isTextual() || id.asString().isBlank()) {
                 id = item.get("name");
             }
             if (id != null && id.isTextual() && !id.asString().isBlank()) {
-                ids.add(id.asString());
+                String modelId = id.asString().strip();
+                if (modelId.startsWith("models/")) {
+                    modelId = modelId.substring("models/".length());
+                }
+                if (!modelId.isBlank()) {
+                    ids.add(modelId);
+                }
             }
         }
         return List.copyOf(ids);
+    }
+
+    private static boolean supportsGenerateContent(JsonNode item) {
+        JsonNode methods = item.get("supportedGenerationMethods");
+        if (methods == null || !methods.isArray()) {
+            return true;
+        }
+        for (JsonNode method : methods) {
+            if (method != null && method.isString() && "generateContent".equals(method.asString())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     static URI appendPath(URI endpoint, String suffix) {

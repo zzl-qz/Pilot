@@ -252,6 +252,70 @@ class ModelCatalogTest {
         }
     }
 
+    /** Google Gemini 端点应使用 x-goog-api-key 认证、解析 /v1beta/models 并按 generateContent 过滤模型。 */
+    @Test
+    void resolvesAuthenticatesAndFiltersGeminiModelsEndpoints() throws IOException {
+        assertTrue(ModelCatalog.isGeminiEndpoint(URI.create("https://generativelanguage.googleapis.com")));
+        assertTrue(ModelCatalog.isGeminiEndpoint(URI.create("https://generativelanguage.googleapis.com/v1beta")));
+        assertTrue(
+            ModelCatalog.isGeminiEndpoint(URI.create("https://relay.test/models/gemini-2.5-pro:generateContent")));
+        assertTrue(ModelCatalog
+            .isGeminiEndpoint(URI.create("https://relay.test/models/gemini-2.5-pro:streamGenerateContent")));
+        assertTrue(ModelCatalog.isGeminiEndpoint(URI.create("https://relay.test/v1beta")));
+        assertFalse(ModelCatalog.isGeminiEndpoint(URI.create("https://api.openai.com/v1")));
+        assertFalse(ModelCatalog.isGeminiEndpoint(URI.create("https://api.anthropic.com/v1/messages")));
+
+        assertEquals(URI.create("https://generativelanguage.googleapis.com/v1beta/models"),
+            ModelCatalog.resolveModelsUri(URI.create("https://generativelanguage.googleapis.com")));
+        assertEquals(URI.create("https://generativelanguage.googleapis.com/v1beta/models"),
+            ModelCatalog.resolveModelsUri(URI.create("https://generativelanguage.googleapis.com/v1beta")));
+        assertEquals(URI.create("https://generativelanguage.googleapis.com/v1/models"),
+            ModelCatalog.resolveModelsUri(URI.create("https://generativelanguage.googleapis.com/v1/")));
+        assertEquals(URI.create("https://generativelanguage.googleapis.com/v1beta/models?key=k1"),
+            ModelCatalog.resolveModelsUri(URI.create(
+                "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent?key=k1")));
+        assertEquals(URI.create("https://relay.test/gemini/v1beta/models?key=k2"), ModelCatalog.resolveModelsUri(
+            URI.create("https://relay.test/gemini/models/gemini-2.5-flash:streamGenerateContent?key=k2")));
+
+        var captured = new ConcurrentHashMap<String, String>();
+        var server = respond(exchange -> {
+            captured.put("uri", exchange.getRequestURI().toString());
+            String auth = exchange.getRequestHeaders().getFirst("Authorization");
+            if (auth != null) {
+                captured.put("authorization", auth);
+            }
+            String googKey = exchange.getRequestHeaders().getFirst("x-goog-api-key");
+            if (googKey != null) {
+                captured.put("x-goog-api-key", googKey);
+            }
+            byte[] bytes = """
+                {"models":[
+                  {"name":"models/gemini-2.5-pro","supportedGenerationMethods":["generateContent","countTokens"]},
+                  {"name":"models/text-embedding-004","supportedGenerationMethods":["embedContent"]},
+                  {"name":"models/aqa","supportedGenerationMethods":["generateAnswer"]},
+                  {"name":"models/gemini-2.0-flash"}
+                ]}
+                """.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, bytes.length);
+            try (var out = exchange.getResponseBody()) {
+                out.write(bytes);
+            }
+        });
+        server.start();
+        try {
+            URI endpoint = URI.create("http://127.0.0.1:" + server.getAddress().getPort()
+                + "/v1beta/models/gemini-2.5-pro:generateContent?key=q");
+            assertEquals(List.of("gemini-2.0-flash", "gemini-2.5-pro"),
+                ModelCatalog.fetch(httpClient, json, endpoint, "gm-secret"));
+            assertEquals("/v1beta/models?key=q", captured.get("uri"));
+            assertNull(captured.get("authorization"));
+            assertEquals("gm-secret", captured.get("x-goog-api-key"));
+        } finally {
+            server.stop(0);
+        }
+    }
+
     private static URI base(HttpServer server) {
         return URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/v1");
     }
