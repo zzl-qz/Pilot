@@ -165,7 +165,7 @@ class ModelProfileTest {
         for (String host : gatewayHosts) {
             ModelProfile resolved = ModelProfile.resolve(URI.create("https://" + host + "/v1/chat/completions"), "m",
                 ModelProfile.AUTO, ModelProfile.AUTO, "", null, null, ModelProfile.COMPACTION_SHORT, null);
-            assertEquals(ModelProfile.PROVIDER_GENERIC, resolved.provider(), host);
+            assertFalse(ModelProfile.PROVIDER_OPENAI.equals(resolved.provider()), host);
             assertTrue(resolved.streamUsage(), host + " 应默认开启 streamUsage");
 
             ModelProfile explicitFalse =
@@ -173,6 +173,8 @@ class ModelProfileTest {
                     ModelProfile.AUTO, "", null, Boolean.FALSE, ModelProfile.COMPACTION_SHORT, null);
             assertFalse(explicitFalse.streamUsage(), host + " 显式关闭 streamUsage 必须生效");
         }
+        assertEquals("openrouter", auto("https://openrouter.ai/v1/chat/completions").provider());
+        assertEquals(ModelProfile.PROVIDER_GENERIC, auto("https://api.siliconflow.cn/v1/chat/completions").provider());
 
         ModelProfile unknown = auto("https://llm.example.com/v1/chat/completions");
         assertEquals(ModelProfile.PROVIDER_GENERIC, unknown.provider());

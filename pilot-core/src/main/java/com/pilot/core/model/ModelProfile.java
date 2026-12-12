@@ -101,7 +101,8 @@ public record ModelProfile(String provider, String model, String cacheMode, Stri
         boolean key = actual.equals(PROVIDER_OPENAI) && model != null
             && model.matches("(?:gpt-4.*|gpt-5(?:[.][0-5])?(?:-.*)?|o[134].*)");
         boolean defaultStreamUsage = actual.equals(PROVIDER_OPENAI) || actual.equals(PROVIDER_DEEPSEEK)
-            || (actual.equals(PROVIDER_GENERIC) && STREAM_USAGE_GATEWAYS.contains(host));
+            || (!actual.equals(PROVIDER_ANTHROPIC) && !actual.equals(PROVIDER_ANTHROPIC_COMPATIBLE)
+                && !actual.equals(PROVIDER_GEMINI) && STREAM_USAGE_GATEWAYS.contains(host));
         return new ModelProfile(actual, model == null ? "" : model, mode, lifetime,
             instructionMessages == null ? actual.equals(PROVIDER_OPENAI) : instructionMessages,
             streamUsage == null ? defaultStreamUsage : streamUsage, key && !mode.equals(CACHE_NONE), compact, pricing);

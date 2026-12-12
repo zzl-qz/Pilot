@@ -353,7 +353,10 @@ class WireModelClientTest {
         assertEquals(ModelProfile.PROVIDER_GEMINI, client.profile().provider());
 
         String compoundId = "call_gem_9|fc_9";
-        String storedReasoning = ReasoningEnvelope.encodeGeminiThought(MAPPER, "推理", Map.of(compoundId, "sig-cross-9"));
+        String source = ReasoningEnvelope.source(endpoint, "gemini-generate-content", ModelProfile.PROVIDER_GEMINI,
+            "gemini-2.5-pro", "k");
+        String storedReasoning = ReasoningEnvelope
+            .bind(ReasoningEnvelope.encodeGeminiThought(MAPPER, "推理", Map.of(compoundId, "sig-cross-9")), source);
         var wireReq = client.toWireRequest(List.of(
             Message.user("go"), Message.assistant("",
                 List.of(new ToolCall(compoundId, "read_file", Map.of("path", "A.java"))), storedReasoning),

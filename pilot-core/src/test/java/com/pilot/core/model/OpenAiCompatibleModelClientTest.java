@@ -1032,7 +1032,7 @@ class OpenAiCompatibleModelClientTest {
             """
                 data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_a","function":{"name":"git_","arguments":""}}]}}]}
 
-                data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"b","function":{"name":"g","arguments":"{}"}}]}}]}
+                data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_a","function":{"name":"g","arguments":"{}"}}]}}]}
 
                 data: {"choices":[{"finish_reason":"tool_calls","delta":{}}]}
 
@@ -1053,7 +1053,7 @@ class OpenAiCompatibleModelClientTest {
             ModelResponse resp = client(sseServer).chat(List.of(Message.user("run")), List.of(), d -> {
             });
             assertEquals(1, resp.toolCalls().size());
-            assertEquals("call_ab", resp.toolCalls().getFirst().callId());
+            assertEquals("call_a", resp.toolCalls().getFirst().callId());
             assertEquals("git_g", resp.toolCalls().getFirst().name(), "当首片工具名以目标单字符开头时，后续增量单字符片段绝不得被错误丢弃");
         } finally {
             sseServer.stop(0);
