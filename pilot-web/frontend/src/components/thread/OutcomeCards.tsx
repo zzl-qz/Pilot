@@ -10,7 +10,7 @@ import { extractFileMeta } from '../../lib/tool-meta.js';
 import { planProgressLabel } from '../../lib/events.js';
 import { humanizeError } from '../../lib/errors.js';
 import { writeClipboard } from '../../lib/clipboard.js';
-import { latestThreadChecks, partitionChecks, stripView } from '../../lib/verification/strip.js';
+import { latestThreadChecks, partitionChecks, stripView, usesThreadChecks } from '../../lib/verification/strip.js';
 import { extractLegacyHaltChecks, parseCheckEntry, type ParsedCheckEntry } from '../../lib/assistant-blocks.js';
 import { MarkdownBody } from '../MarkdownBody.jsx';
 import { ActionButton, StatusPill } from '../ui/index.js';
@@ -335,6 +335,14 @@ function useChecksSummaryVisible(): boolean {
   return useSyncExternalStore(subscribeChecksSummary, readChecksSummary, readChecksSummary);
 }
 
+const CHECK_STATUS = {
+  passed: { label: '通过', tone: 'ok' },
+  failed: { label: '失败', tone: 'danger' },
+  skipped: { label: '跳过', tone: 'warn' },
+  stale: { label: '过期', tone: 'warn' },
+  incomplete: { label: '未完成', tone: 'neutral' }
+} as const;
+
 export function ChecksSummaryCard({ checks, defaultOpen = false }: {
   checks: readonly ParsedCheckEntry[];
   defaultOpen?: boolean;
@@ -345,12 +353,20 @@ export function ChecksSummaryCard({ checks, defaultOpen = false }: {
   if (!visible || !checks.length) return null;
   const { primary, auxiliary } = partitionChecks(checks);
   const failedCount = primary.filter((item) => item.status === 'failed').length;
-  const title = failedCount > 0
+  let title = failedCount > 0
     ? `检查记录 · ${failedCount}/${primary.length} 项未通过`
     : `检查记录 · ${primary.length} 项通过`;
+  const pending = primary.some(item => item.status !== 'passed' && item.status !== 'failed');
+  if (pending) {
+    const parts = Object.entries(CHECK_STATUS).map(([status, meta]) => {
+      const count = primary.filter(item => item.status === status).length;
+      return count ? `${count} 项${meta.label}` : '';
+    });
+    title = '检查记录 · ' + parts.filter(Boolean).join(' · ');
+  }
   return (
     <details
-      className={`checks-summary-card${failedCount > 0 ? ' is-warn' : ''}`}
+      className={`checks-summary-card${failedCount > 0 || pending ? ' is-warn' : ''}`}
       open={open}
       onToggle={(event) => setOpen(event.currentTarget.open)}
     >
@@ -364,9 +380,9 @@ export function ChecksSummaryCard({ checks, defaultOpen = false }: {
           <ul className="checks-summary-list">
             {primary.map((item, index) => (
               <li key={`${index}-${item.raw}`} className={`checks-summary-row is-${item.status}`}>
-                <code className="checks-summary-cmd" title={item.command}>{item.command}</code>
-                <StatusPill tone={item.status === 'failed' ? 'danger' : 'ok'} size="sm" className="checks-summary-exit">
-                  {item.exitCode != null ? `exit ${item.exitCode}` : (item.status === 'failed' ? '失败' : '通过')}
+                <code className="checks-summary-cmd" title={item.raw}>{item.command}</code>
+                <StatusPill tone={CHECK_STATUS[item.status].tone} size="sm" className="checks-summary-exit">
+                  {item.label || (item.exitCode != null ? `exit ${item.exitCode}` : CHECK_STATUS[item.status].label)}
                 </StatusPill>
               </li>
             ))}
@@ -425,7 +441,7 @@ export function ResultCard({ row, duplicate, hasPrecedingReply = false, hasFollo
   ));
   const validationShown = useStore((state) => {
     if (!isLastResult || state.running || !state.hasRun) return false;
-    const latestChecks = !state.validation?.report?.latest && state.validation?.report?.code === 'no_evidence'
+    const latestChecks = usesThreadChecks(state.validation)
       ? latestThreadChecks(state.thread?.rows)
       : undefined;
     return stripView(state.validation, state.hasRun, state.running, latestChecks).visible;
@@ -448,7 +464,10 @@ export function ResultCard({ row, duplicate, hasPrecedingReply = false, hasFollo
   const facts: string[] = [];
   if (planText) facts.push(planText);
   if (files.length > 0) facts.push(`已改动 ${files.length} 个文件`);
-  if (primaryChecks.length > 0) facts.push(`已执行 ${primaryChecks.length} 项检查`);
+  if (primaryChecks.length > 0) {
+    const allRan = primaryChecks.every(item => item.status === 'passed' || item.status === 'failed');
+    facts.push(`${allRan ? '已执行' : '已记录'} ${primaryChecks.length} 项检查`);
+  }
   const steps = blockedSteps.length ? blockedSteps : openSteps;
   const stepsHeading = blockedSteps.length ? '阻塞项' : '待完成步骤';
 

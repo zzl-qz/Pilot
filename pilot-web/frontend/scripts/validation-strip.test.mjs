@@ -94,6 +94,39 @@ test('失败时给出可原样重跑的命令，退出码为 0 的不算失败',
   assert.doesNotMatch(text, /node --test/);
 });
 
+test('历史记录中的空测试和过期结果保留重新验证入口，报告失败仅提供可辨认的验证命令', () => {
+  const fallback = (...checks) => stripView(view({ current: false, code: 'no_evidence', latest: null }), true,
+    false, latestThreadChecks([{ type: 'result', checks }]));
+  const skipped = fallback('mvn test → NO_TESTS（未执行有效用例，进程退出码 0）');
+  assert.equal(skipped.visible, true);
+  assert.equal(skipped.needsRerun, true);
+  assert.match(skipped.detail, /未执行有效用例/);
+  const stale = fallback('npm test → STALE（验证期间源码发生变化）');
+  assert.equal(stale.tone, 'stale');
+  assert.equal(stale.needsRerun, true);
+  const failed = fallback('npm test → TEST_REPORT_FAILED（测试报告未通过，进程退出码 0）',
+    'git push origin demo → exit 1', 'npm test && npm publish → exit 1',
+    'npm run deploy → exit 1', 'mvn test deploy → exit 1');
+  assert.equal(failed.tone, 'error');
+  assert.deepEqual(failed.failedCommands, ['npm test']);
+  const missing = fallback('node --test → CHANGE_TRACKING_INCOMPLETE');
+  assert.equal(missing.needsRerun, true);
+  assert.notEqual(missing.tone, 'ok');
+});
+
+test('仅运行测试未编辑文件时，未执行用例仍能重新验证，纯问答保持安静', () => {
+  const latest = latestThreadChecks([{ type: 'result', checks: ['npm test → NO_TESTS（未执行有效用例，进程退出码 0）'] }]);
+  const nothingChanged = view({ current: false, code: 'no_changes', latest: null });
+  assert.equal(stripView(nothingChanged, true, false, []).visible, false);
+  const skipped = stripView(nothingChanged, true, false, latest);
+  assert.equal(skipped.visible, true);
+  assert.equal(skipped.needsRerun, true);
+  assert.match(skipped.detail, /未执行有效用例/);
+  const recorded = stripView(view({ current: false, code: 'skipped', reason: '这一轮没有跑完校验',
+    latest: evidence({ status: 'skipped', checks: latest.map(item => item.raw) }) }), true);
+  assert.match(recorded.detail, /未执行有效用例/);
+});
+
 test('没有可解析的失败命令时不编造重跑命令', () => {
   const sv = stripView(view({
     current: false, code: 'failed', reason: '',

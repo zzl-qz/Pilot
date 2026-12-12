@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { produce } from 'immer';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { HypothesisLedgerStrip } from '../src/components/HypothesisLedgerStrip.js';
 import { applyEvent, initialThread, appendHistoryPage } from '../src/thread-reducer.js';
 import { agentStatusLabel, summarizeAgents } from '../src/lib/agents.js';
 
@@ -19,6 +22,50 @@ function session(live = true) {
 }
 
 for (const live of [true, false]) {
+  test(`${live ? 'SSE' : '历史回放'}：主上下文跟踪规划和执行，晚到的其他运行用量不覆盖当前任务`, () => {
+    const s = session(live);
+    s.send('run.started', { input: '任务甲' });
+    s.send('run.usage', { modelRequests: 1, contextTokens: 60, contextLimit: 100 });
+    s.send('run.completed', { finalText: '任务甲已交付' });
+    s.send('run.started', { input: '任务乙' }, 'run-b');
+    for (const [startedAt, purpose] of ['planning', 'execution', 'browser', 'adversarial-review'].entries()) {
+      s.send('model.request', { report: { id: purpose, purpose, startedAt } }, 'run-b');
+      assert.equal(s.state.latestContextReport?.purpose, startedAt === 0 ? 'planning' : 'execution');
+    }
+    s.send('run.usage', { modelRequests: 4, contextTokens: 40, contextLimit: 100 }, 'run-b');
+    s.send('run.usage', { modelRequests: 2, contextTokens: 60, contextLimit: 100 });
+    assert.equal(s.state.runUsage.runId, 'run-b');
+    assert.equal(s.state.contextStatus.usedTokens, 40);
+    assert.equal(s.state.thread.rows.find(row => row.runIds?.includes('run-a')).stats.modelRequests, 2);
+  });
+
+  test(`${live ? 'SSE' : '历史回放'}：假设条保留核验来源，拒绝旧轮次和上次运行迟到的事件`, () => {
+    const s = session(live);
+    s.send('run.started', { input: '排查重复提交' });
+    const legacy = { hypothesisId: 'H1', title: '按钮双击', status: 'OPEN', round: 1 };
+    s.send('hypothesis.updated', legacy);
+    assert.equal(s.state.hypotheses.H1.title, legacy.title);
+    s.send('hypothesis.updated', {
+      ...legacy, status: 'REFUTED', round: 2, evidenceCallId: 'clicks', evidenceVersion: 3,
+      evidence: 'clicks=1 requests=2', reason: '一次点击也发出了两次请求'
+    });
+    s.send('hypothesis.updated', legacy);
+    const current = s.state.hypotheses.H1;
+    assert.equal(current.status, 'REFUTED');
+    assert.equal(current.evidenceCallId, 'clicks');
+    assert.equal(current.evidenceVersion, 3);
+    assert.equal(current.reason, '一次点击也发出了两次请求');
+    const html = renderToStaticMarkup(React.createElement(HypothesisLedgerStrip, { hypotheses: s.state.hypotheses }));
+    assert.match(html, /已证伪 · R2/);
+    assert.match(html, /<code>clicks<\/code> · v3/);
+    assert.match(html, /一次点击也发出了两次请求/);
+    s.send('run.started', { input: '检查刷新路径' }, 'run-b');
+    assert.deepEqual(s.state.hypotheses, {});
+    s.send('hypothesis.updated', { ...legacy, title: '刷新触发' }, 'run-b');
+    s.send('hypothesis.updated', { ...legacy, round: 4 });
+    assert.equal(s.state.hypotheses.H1.title, '刷新触发');
+  });
+
   for (const ok of [true, false]) test(`${live ? 'SSE' : '历史回放'}：${ok ? '完成' : '失败'}同步线程与全局状态`, () => {
     const s = session(live);
     s.send('run.started', { input: '检查附件入口' });

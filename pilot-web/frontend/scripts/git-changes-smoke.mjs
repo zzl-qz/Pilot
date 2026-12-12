@@ -288,6 +288,64 @@ async function runChecks(page, name) {
   await page.getByLabel('Git 提交说明').waitFor({ state: 'hidden' });
   await page.locator('.review-dock-feedback.is-ok').filter({ hasText: 'b2c3d4e' }).waitFor();
 
+  // 预检重试只读。创建 PR 未成功时保留草稿及浏览器入口，分支落后不自动勾选强推。
+  let previews = 0;
+  const mutations = [];
+  await page.route('**/api/sessions/git-smoke/changes/push-preview', route => {
+    if (++previews === 1) return route.fulfill({ status: 503, json: { message: '本地预检暂不可用' } });
+    return route.fulfill({ json: {
+      gitRepository: true, branch: 'feature/demo', remote: 'origin', upstream: 'origin/feature/demo',
+      hasUpstream: true, ahead: 1, behind: 1, requiresForce: true, headSha: 'b2c3d4e', headSubject: '默认标题'
+    } });
+  });
+  await page.route('**/api/sessions/git-smoke/changes/pr', route => {
+    mutations.push(route.request().postDataJSON());
+    return route.fulfill({ json: {
+      created: false, fallbackReason: '未检测到本地 CLI', compareUrl: 'https://example.invalid/compare'
+    } });
+  });
+  await page.route('**/api/sessions/git-smoke/changes/push', route => {
+    mutations.push(route.request().postDataJSON());
+    return route.fulfill({ json: { ok: false, output: '模拟远端拒绝' } });
+  });
+  const actions = page.locator('#git-actions-bar');
+  const bottom = page.locator('#review-bottom-bar');
+  await bottom.getByRole('button', { name: '创建 PR', exact: true }).click();
+  await actions.getByRole('alert').filter({ hasText: '本地预检暂不可用' }).waitFor();
+  await actions.getByLabel('PR 标题').fill('保留标题');
+  await actions.getByLabel('目标基线分支').fill('dev');
+  await actions.getByLabel('PR 描述').fill('保留正文');
+  await actions.getByLabel(/创建为草稿/).check();
+  await actions.getByLabel(/我确认基于当前分支/).check();
+  const submitPr = actions.getByRole('button', { name: '确认创建 PR' });
+  assert.equal(await submitPr.isDisabled(), true, '预检失败时不可执行 Git 写入');
+  await actions.getByRole('button', { name: '重新预检' }).click();
+  await actions.getByText('feature/demo', { exact: true }).waitFor();
+  assert.equal(await submitPr.isDisabled(), true, '重新预检后需要确认新的目标');
+  assert.equal(mutations.length, 0);
+  await actions.getByLabel(/我确认基于当前分支/).check();
+  await submitPr.click();
+  await page.getByRole('link', { name: '打开对比页创建 PR' }).waitFor();
+  assert.equal(await actions.getByLabel('PR 标题').inputValue(), '保留标题');
+  assert.equal(await actions.getByLabel('目标基线分支').inputValue(), 'dev');
+  assert.equal(await actions.getByLabel('PR 描述').inputValue(), '保留正文');
+  assert.equal(await actions.getByLabel(/创建为草稿/).isChecked(), true);
+  await actions.getByLabel('PR 标题').fill('改过的标题');
+  assert.equal(await page.getByRole('link', { name: '打开对比页创建 PR' }).count(), 0, '不复用上一次标题生成的链接');
+  assert.equal(mutations.length, 1);
+  await bottom.getByRole('button', { name: '推送', exact: true }).click();
+  await actions.getByText('feature/demo', { exact: true }).waitFor();
+  assert.equal(await actions.getByLabel(/启用安全强推/).isChecked(), false);
+  await actions.getByLabel(/我确认将当前分支/).check();
+  await actions.getByRole('button', { name: '确认推送', exact: true }).click();
+  await actions.getByRole('alert').filter({ hasText: '模拟远端拒绝' }).waitFor();
+  await actions.getByRole('button', { name: '重新预检' }).click();
+  await actions.getByText('feature/demo', { exact: true }).waitFor();
+  assert.equal(await actions.getByLabel(/启用安全强推/).isChecked(), false);
+  assert.equal(mutations.length, 2, '重新预检不得自动重放推送或 PR 创建');
+  assert.equal(mutations[1].force, false);
+  await actions.getByRole('button', { name: '取消', exact: true }).click();
+
   // 8. 通过 ••• 菜单触发放弃未暂存改动（失败提示 + 成功提示），并在 1280px 全宽下复测零溢出
   await page.evaluate(() => {
     const rootEl = document.getElementById('root');
@@ -351,7 +409,7 @@ try {
   await browser.close();
   browser = null;
 
-  if (!process.argv.includes('--chromium-only')) {
+  if (!process.argv.includes('--chromium-only') && !process.argv.includes('--web-only')) {
     const main = join(output, 'main.cjs');
     await writeFile(main, `const{app,BrowserWindow}=require('electron');app.whenReady().then(()=>{const w=new BrowserWindow({show:false,webPreferences:{contextIsolation:true,nodeIntegration:false}});w.loadURL(${JSON.stringify(url)});});`);
     const env = { ...process.env };

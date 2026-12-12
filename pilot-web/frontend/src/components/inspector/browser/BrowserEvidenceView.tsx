@@ -91,7 +91,7 @@ export function BrowserEvidenceView({ sessionId }: { sessionId: string | null })
           <span>截图 {summary.screenshots ?? 0}</span>
           {(summary.recordings ?? 0) > 0 && <span>录像 {summary.recordings}</span>}
           <span>下载 {summary.downloads ?? 0}</span>
-          {(summary.errors ?? 0) > 0 && <span className="is-warn">异常 {summary.errors}</span>}
+          {(summary.errors ?? 0) > 0 && <span className="is-warn">异常记录 {summary.errors}</span>}
           {(summary.handoffs ?? 0) > 0 && <span>接管 {summary.handoffs}</span>}
         </div>
       )}
@@ -121,8 +121,9 @@ export function BrowserEvidenceView({ sessionId }: { sessionId: string | null })
       )}
       <div className="browser-evidence-list">
         {items.map((item) => {
-          const statusTone = browserStatusTone(item.status);
-          const statusLabel = formatBrowserStatusLabel(item.status) || '记录';
+          const statusTone = item.status === 'ok' ? 'info' : browserStatusTone(item.status);
+          const statusLabel = item.status === 'ok' ? '已执行' : formatBrowserStatusLabel(item.status) || '记录';
+          const time = Date.parse(item.timestamp);
           return (
             <article key={item.id} className={`browser-evidence-card status-${item.status}`}>
               <div className="browser-evidence-head">
@@ -131,9 +132,21 @@ export function BrowserEvidenceView({ sessionId }: { sessionId: string | null })
                   {statusLabel}
                 </StatusPill>
                 {item.agentId && <span className="browser-evidence-agent mono">{item.agentId}</span>}
+                {item.tabId && <span className="browser-evidence-agent mono">{item.tabId}</span>}
+                {Number.isFinite(time) && (
+                  <time className="browser-evidence-agent" dateTime={item.timestamp}
+                    title={[new Date(time).toLocaleString(), item.runId].filter(Boolean).join(' · ')}>
+                    {new Date(time).toLocaleTimeString()}
+                  </time>
+                )}
               </div>
               {item.url && <div className="browser-evidence-url mono" title={item.url}>{item.url}</div>}
               {item.summary && <p className="browser-evidence-text">{item.summary}</p>}
+              {((item.consoleErrors ?? 0) > 0 || (item.failedRequests ?? 0) > 0) && (
+                <div className="browser-evidence-agent">
+                  当前页记录 · 控制台错误 {item.consoleErrors ?? 0} · 失败请求 {item.failedRequests ?? 0}
+                </div>
+              )}
               {item.downloadName && (
                 <div className="browser-evidence-meta">
                   下载：{item.downloadName}{item.downloadBytes ? ` (${formatBytes(item.downloadBytes)})` : ''}

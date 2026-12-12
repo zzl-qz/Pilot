@@ -58,6 +58,7 @@ export interface BrowserEvidenceItem {
   id: string;
   sessionId: string;
   browserSessionId: string;
+  tabId?: string;
   runId?: string;
   agentId?: string;
   timestamp: string;

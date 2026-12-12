@@ -385,6 +385,30 @@ test('V5 过程折叠：连续交替的已定稿思考与工具调用归并为�
   assert.deepEqual(groupBlocksForDisplay(resolveTurnBlocks(emptyShellTurn), emptyShellTurn).map(s => s.kind), ['final']);
 });
 
+test('检查记录只把明确的结果计作通过，识别零退出码的报告、跳过和过期标记', () => {
+  for (const [suffix, status] of [
+    ['NO_TESTS（未执行有效用例，进程退出码 0）', 'skipped'],
+    ['TEST_REPORT_FAILED（测试报告未通过，进程退出码 0）', 'failed'],
+    ['STALE（验证期间源码发生变化）', 'stale'],
+    ['TIMED_OUT（进程退出码 0）', 'failed'],
+    ['CANCELLED（进程退出码 0）', 'incomplete'],
+    ['CHANGE_TRACKING_INCOMPLETE', 'incomplete'],
+    ['SKIPPED', 'skipped'],
+    ['RUNNING', 'incomplete'],
+    ['未知状态', 'incomplete'],
+    ['exit 1 / 1200ms', 'failed'],
+    ['通过', 'passed']
+  ]) {
+    const check = parseCheckEntry('npm test → ' + suffix);
+    assert.equal(check.status, status, suffix);
+    assert.equal(check.command, 'npm test');
+    if (suffix.includes('退出码 0')) assert.equal(check.exitCode, 0);
+  }
+  const legacy = extractLegacyHaltChecks('已有检查记录：node -e "a();b()" → NO_TESTS（未执行有效用例，进程退出码 0）；npm test → exit 1');
+  assert.deepEqual(legacy.checks.map(c => c.command), ['node -e "a();b()"', 'npm test']);
+  assert.deepEqual(legacy.checks.map(c => c.status), ['skipped', 'failed']);
+});
+
 test('V5 结案检查解析：准确拆分带分号脚本的历史检查记录且不破坏正文', () => {
   const legacy = '已完成主体核验，详见报告。\n\n已有检查记录：node -e "const fs = require(\'fs\'); console.log(1);" -> exit 0; npm test -> exit 1';
   const split = extractLegacyHaltChecks(legacy);

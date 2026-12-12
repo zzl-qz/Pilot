@@ -44,6 +44,8 @@ if(mode==='heavy'){
     const callId='detail-'+i;
     send('tool.started',{callId,name:'run_command',summary:'command=echo case-'+i},'run_old_tools');
     send('tool.completed',{callId,resultSummary:'详细工具输出 '+i+'\\n'+'正文内容。'.repeat(5000),latencyMs:12},'run_old_tools');
+    send('assistant.block',{blockId:'run_old_tools:0:'+i,ordinal:i,kind:'tool',revision:2,settled:true,
+      toolCall:{callId,name:'run_command',args:'command=echo case-'+i,status:'ok',meta:'12 ms'}},'run_old_tools');
   }
   send('run.ended',{outcome:'COMPLETED',summary:'已完成',changedFiles:['old.txt','binary.png']},'run_old_tools');
   api.runChanges=async(_id,summary=false)=>{
@@ -226,7 +228,7 @@ try{
     const env = { ...process.env, PILOT_URL: url, PILOT_BROWSER_HOME: join(output, 'browser') };
     delete env.ELECTRON_RUN_AS_NODE;
     delete env.PILOT_DESKTOP_SMOKE;
-    electron = await _electron.launch({ chromiumSandbox: true, executablePath: prepareDevelopmentHost(),
+    electron = await _electron.launch({ chromiumSandbox: true, executablePath: await prepareDevelopmentHost(),
       args: [desktopRoot, `--user-data-dir=${join(output, 'profile')}`], env });
     await run(await electron.firstWindow(), 'electron');
   }

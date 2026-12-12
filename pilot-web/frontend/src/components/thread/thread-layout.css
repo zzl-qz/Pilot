@@ -4,8 +4,11 @@
  * 100% 语义 Token，零硬编码色值，保持 60fps contain 与原生 scroll-anchoring 不变量。
  */
 
-html[data-theme] .conversation-thread > .thread {
+/* 消息列左侧为操作留出的空间也计入回底按钮的对齐范围。 */
+html[data-theme] .conversation-thread > :is(.thread, .thread-bottom-dock) {
   padding-inline: max(48px, var(--conversation-gutter)) var(--conversation-gutter);
+}
+html[data-theme] .conversation-thread > .thread {
   padding-block: var(--space-5) var(--space-4);
   scrollbar-width: thin;
   scrollbar-color: var(--scrollbar-thumb) transparent;
@@ -80,13 +83,12 @@ html[data-theme] .conversation-thread :is(
 html[data-theme] .conversation-thread > .thread-bottom-dock {
   position: relative;
   flex: none;
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
-  justify-content: center;
-  gap: var(--space-2);
+  column-gap: var(--space-2);
   height: var(--space-10);
   min-height: var(--space-10);
-  padding-inline: var(--conversation-gutter);
   padding-block: var(--space-1);
   pointer-events: none;
 }
@@ -101,8 +103,8 @@ html[data-theme] .conversation-thread > .thread-bottom-dock::before {
   pointer-events: none;
 }
 html[data-theme] .conversation-thread > .thread-bottom-dock.is-visible { pointer-events: auto; }
+.thread-bottom-dock > :is(.conversation-latest, .conversation-return-latest) { grid-column: 2; }
 html[data-theme] .conversation-thread .conversation-latest {
-  flex: none;
   width: var(--conversation-control);
   min-width: var(--conversation-control);
   height: var(--conversation-control);
@@ -116,7 +118,8 @@ html[data-theme] .conversation-thread .conversation-latest {
 html[data-theme] .conversation-thread .conversation-latest:hover { background: var(--surface-subtle); border-color: var(--border-strong); }
 html[data-theme] .conversation-thread .conversation-return-latest { border-radius: var(--radius-pill); box-shadow: var(--shadow-composer); }
 .thread-bottom-dock .latest-hint {
-  flex: 0 1 auto;
+  grid-column: 3;
+  justify-self: start;
   min-width: 0;
   padding: 2px var(--space-2);
   border-radius: var(--radius-pill);
@@ -359,7 +362,7 @@ html[data-theme] .conversation-thread .message-action.pilot-icon-btn.is-done { c
 .attachment-preview-content > [role="alert"] { color: var(--status-danger-ink); }
 
 @media (max-width: 640px) {
-  html[data-theme] .conversation-thread > .thread { padding-inline: var(--conversation-gutter); }
+  html[data-theme] .conversation-thread > :is(.thread, .thread-bottom-dock) { padding-inline: var(--conversation-gutter); }
 }
 @media (max-width: 600px), (pointer: coarse) {
   html[data-theme] .conversation-thread .thread-column { gap: var(--space-4); }

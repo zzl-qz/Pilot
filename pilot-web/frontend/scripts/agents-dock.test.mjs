@@ -20,6 +20,29 @@ import { parseCheckEntry } from '../src/lib/assistant-blocks.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
+test('合入冲突确认后仍绑定原预览，拒绝过期预览和缺失版本', async () => {
+  const { mergeReviewedWorktree } = await import('../src/lib/agents.js');
+  const calls = [];
+  const conflict = Object.assign(new Error('三方合并存在冲突，尚未交回任何改动'), { status: 409 });
+  const stale = Object.assign(new Error('预览后目标分支或文件已变化，请重新预览再合入'), { status: 409 });
+  const merge = async options => {
+    calls.push(options);
+    if (calls.length === 1) throw conflict;
+    throw stale;
+  };
+  let confirms = 0;
+  const confirm = async () => { confirms++; return true; };
+  await assert.rejects(mergeReviewedWorktree('v1', merge, confirm), stale);
+  assert.deepEqual(calls, [
+    { expectedRevision: 'v1', allowConflicts: false, deleteBranch: true },
+    { expectedRevision: 'v1', allowConflicts: true, deleteBranch: false }
+  ]);
+  await assert.rejects(mergeReviewedWorktree('v2', merge, confirm), stale);
+  await assert.rejects(mergeReviewedWorktree('', merge, confirm), /预览/);
+  assert.equal(confirms, 1);
+  assert.equal(calls.length, 3);
+});
+
 function ensureNodeBrowserGlobals() {
   if (typeof globalThis.window !== 'undefined') return;
   const storage = new Map();
@@ -410,6 +433,20 @@ test('partitionChecks 与 OutcomeCards: 混合检查优先展示实质验证并�
     assert.match(expandedCardHtml, /npm run check/);
     assert.match(expandedCardHtml, /npm run build/);
     assert.match(expandedCardHtml, /另含 4 条辅助命令/);
+
+    const incomplete = [
+      'mvn test → NO_TESTS（未执行有效用例，进程退出码 0）',
+      'npm test → TEST_REPORT_FAILED（测试报告未通过，进程退出码 0）',
+      'node --test → STALE（验证期间源码发生变化）'
+    ].map(parseCheckEntry);
+    const incompleteCard = renderToStaticMarkup(
+      React.createElement(ChecksSummaryCard, { checks: incomplete, defaultOpen: true })
+    );
+    assert.doesNotMatch(incompleteCard, /3 项通过/);
+    assert.match(incompleteCard, /未执行有效用例/);
+    assert.match(incompleteCard, /报告未通过/);
+    assert.match(incompleteCard, /已过期/);
+    assert.doesNotMatch(incompleteCard, />exit 0</);
 
     // 失败的只读命令绝不隐藏
     const failedProbeMix = [

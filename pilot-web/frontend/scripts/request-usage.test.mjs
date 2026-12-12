@@ -40,6 +40,14 @@ test('group prices preserve zero, partial coverage and separate currencies', () 
   assert.equal(totalCost(group), 'USD 0.02 · CNY 0.5');
 });
 
+test('按模型请求区分浏览器、复核与规划执行，不把重放的请求重复计费', () => {
+  const purposes = ['main', 'planning', 'execution', 'subagent', 'browser', 'compaction', 'code-review', 'adversarial-review', 'review', 'finalization'];
+  const reports = purposes.map((purpose, id) => ({ id: String(id), purpose, cost: { total: '0.04', currency: 'USD' } }));
+  const groups = groupRequests([...reports, ...reports]);
+  assert.deepEqual(groups.map(g => g.purpose), purposes);
+  assert.ok(groups.every(g => g.pricedRequests === 1 && g.costs.USD === 0.04));
+});
+
 test('empty, unknown purpose and old records without ids remain safe', () => {
   assert.deepEqual(groupRequests([]), []);
   const groups = groupRequests([null, { purpose: 'future' }, { purpose: '__proto__' }, { purpose: 'main' }]);

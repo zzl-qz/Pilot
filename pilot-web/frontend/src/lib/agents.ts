@@ -1,4 +1,6 @@
 import type { AgentSummary, ManifestFacts } from '../types/runtime.js';
+import type { ConfirmDialog } from '../types/store.js';
+import { errorInfo } from './errors.js';
 import { parseToolDisplay, toolLabel } from './tool-meta.js';
 /**
  * 多智能体的纯逻辑：谁发起了这条工具调用、一组子智能体怎么概括、耗时怎么显示。
@@ -8,6 +10,29 @@ import { parseToolDisplay, toolLabel } from './tool-meta.js';
 /** `agent_ab12cd34` → `ab12cd`：界面上只需要能区分，不必看完整 ID。 */
 export function shortAgentId(id: unknown) {
   return String(id || '').replace(/^agent_/, '').slice(0, 6);
+}
+
+/** 确认冲突期间详情可能被轮询刷新。两次请求都要锁定开始合入时看到的版本。 */
+export async function mergeReviewedWorktree<T>(
+  expectedRevision: string | undefined,
+  merge: (options: { expectedRevision: string; allowConflicts: boolean; deleteBranch: boolean }) => Promise<T>,
+  confirm: (dialog: ConfirmDialog) => Promise<boolean>
+): Promise<T | null> {
+  if (!expectedRevision) throw new Error('未获取到合入预览，请刷新子代理详情后重试。');
+  try {
+    return await merge({ expectedRevision, allowConflicts: false, deleteBranch: true });
+  } catch (error) {
+    const { status, message } = errorInfo(error);
+    if (status !== 409 || !message?.includes('三方合并存在冲突')) throw error;
+    const accepted = await confirm({
+      title: '合并存在文本冲突',
+      message: message + '\n\n是否将冲突标记写入主工作区？临时分支会保留，供你或 AI 解决冲突。',
+      confirmText: '写入冲突标记',
+      danger: true
+    });
+    if (!accepted) return null;
+    return merge({ expectedRevision, allowConflicts: true, deleteBranch: false });
+  }
 }
 
 /** 一组子智能体的概括：「3 个子智能体 · 2 运行中 · 1 阶段交付 · 1 失败」。 */

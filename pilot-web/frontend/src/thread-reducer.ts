@@ -474,6 +474,7 @@ export function applyEvent(draft: ReducerState, event: EventEnvelope, { live }: 
     }
 
     case 'run.started': {
+      if (event.runId !== draft.runId) draft.hypotheses = {};
       draft.lastOutcome = '';
       draft.queueHeld = false;
       draft.running = true;
@@ -536,7 +537,8 @@ export function applyEvent(draft: ReducerState, event: EventEnvelope, { live }: 
       if (current || compaction) {
         const reports = draft.requestReports || [];
         if (!reports.some(item => item.id === report.id)) draft.requestReports = [...reports, report].slice(-200);
-        if (report.purpose === 'main' && (!draft.latestContextReport || report.startedAt >= draft.latestContextReport.startedAt!))
+        if (['main', 'planning', 'execution'].includes(report.purpose ?? '')
+          && (!draft.latestContextReport || report.startedAt >= draft.latestContextReport.startedAt!))
           draft.latestContextReport = report;
       }
       if (!compaction) {
@@ -550,6 +552,12 @@ export function applyEvent(draft: ReducerState, event: EventEnvelope, { live }: 
       const payload = event.payload || {};
       if (String(event.runId || '').startsWith('compact_')) {
         draft.runUsage = { ...payload, runId: event.runId, reported: true };
+        break;
+      }
+      if (draft.runId && event.runId && event.runId !== draft.runId) {
+        // 后台子任务可能在下一轮开始后才结算。将用量归还原回合，保留当前上下文水位。
+        const prior = draft.thread.rows.findLast((row): row is TurnRow => row.type === 'turn' && row.runIds.includes(event.runId!));
+        if (prior) prior.stats = { ...prior.stats, ...payload, runId: event.runId, reported: true };
         break;
       }
       if (!draft.runUsage || (event.runId && draft.runUsage.runId && event.runId !== draft.runUsage.runId)) {
@@ -818,6 +826,10 @@ export function applyEvent(draft: ReducerState, event: EventEnvelope, { live }: 
     case 'hypothesis.updated': {
       const p = event.payload || {};
       const id = String(p.hypothesisId || '');
+      if (draft.runId && event.runId && event.runId !== draft.runId) break;
+      const previous = draft.hypotheses?.[id];
+      const round = Number(p.round || 1);
+      if (previous && (previous.round > round || (previous.sequence && previous.sequence >= event.sequence))) break;
       if (id) {
         draft.hypotheses = {
           ...(draft.hypotheses || {}),
@@ -827,7 +839,11 @@ export function applyEvent(draft: ReducerState, event: EventEnvelope, { live }: 
             status: String(p.status || 'OPEN'),
             falsificationCriteria: String(p.falsificationCriteria || ''),
             evidence: String(p.evidence || ''),
-            round: Number(p.round || 1)
+            evidenceCallId: p.evidenceCallId,
+            evidenceVersion: p.evidenceVersion,
+            reason: p.reason,
+            sequence: event.sequence,
+            round
           }
         };
       }

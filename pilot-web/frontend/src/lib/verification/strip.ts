@@ -73,11 +73,17 @@ export function stripView(
   }
 
   if (code === 'skipped') {
+    const current = latest?.checks?.map(parseCheckEntry) ?? [];
+    const stale = current.some(item => item.status === 'stale');
+    const skipped = current.find(item => item.status === 'skipped');
+    let detail = reason || '这一轮没有跑完校验，不能当成通过。';
+    if (skipped?.label) detail = skipped.label + '，请核对实际覆盖的用例后重新验证。';
+    if (stale) detail = '验证期间源码发生变化，请按当前文件重新验证。';
     return {
       visible: true,
-      label: '还没校验完',
-      tone: 'muted',
-      detail: reason || '这一轮没有跑完校验，不能当成通过。',
+      label: stale ? '证据已过期' : '还没校验完',
+      tone: stale ? 'stale' : 'muted',
+      detail,
       needsRerun: true,
       facts: factsOf(latest)
     };
@@ -106,12 +112,7 @@ export function stripView(
     };
   }
 
-  if (code === 'no_changes') {
-    // 纯问答或只读分析未修改文件，不弹「未验证 + 重新验证」噪音条。
-    return HIDDEN;
-  }
-
-  if ((code === 'no_evidence' || code === 'not_covered' || !code) && !latest && latestChecks?.length) {
+  if (usesThreadChecks(view) && latestChecks?.length) {
     const { primary } = partitionChecks(latestChecks);
     const failed = primary.filter((entry) => entry.status === 'failed');
     if (failed.length > 0) {
@@ -126,9 +127,24 @@ export function stripView(
         failedCommands: failedCommandsFromChecks(failed.map((entry) => entry.raw))
       };
     }
+    const pending = primary.filter(entry => entry.status !== 'passed');
+    if (pending.length) {
+      const stale = pending.some(entry => entry.status === 'stale');
+      const reason = pending[0].label || '检查结果不完整';
+      return {
+        visible: true,
+        label: stale ? '证据已过期' : '还没校验完',
+        tone: stale ? 'stale' : 'muted',
+        detail: stale ? '验证期间源码发生变化，请按当前文件重新验证。' : reason + '，请核对实际覆盖的用例后重新验证。',
+        needsRerun: true,
+        facts: pending.map(entry => entry.raw)
+      };
+    }
     // 历史会话已有通过的检查记录但缺验证账本哈希：隐藏「还没有任何校验证据」误报条，避免与 ChecksSummaryCard 自相矛盾。
     return HIDDEN;
   }
+
+  if (code === 'no_changes') return HIDDEN;
 
   // no_evidence / not_covered / 其它：改过文件但没有可支撑完成的证据
   return {
@@ -139,6 +155,12 @@ export function stripView(
     needsRerun: true,
     facts: factsOf(latest)
   };
+}
+
+/** 仅运行检查也可能没有源码变化，结果卡和验证条应对同一批历史检查给出一致的重试入口。 */
+export function usesThreadChecks(view: S.DiagnosticsControllerValidationView | null | undefined) {
+  const report = view?.report;
+  return Boolean(report && !report.latest && ['no_evidence', 'not_covered', 'no_changes', ''].includes(report.code || ''));
 }
 
 /** 从最近一轮已完成的消息流/结果卡抽取结构化检查记录（不跨过上一条 user 消息边界）。 */
@@ -202,24 +224,29 @@ function factsOf(evidence: S.ValidationEvidence | null): string[] {
 /** 「重新验证」发出的话：要求真跑一次，而不是复述上一次的结论。 */
 export const REVERIFY_TEXT = '重新运行验证：针对当前文件内容执行相关测试或构建，说明实际执行的命令、退出码与覆盖范围；不要把之前的结论当作这次的结果。';
 
-/** 从「命令 → exit N」里取非零退出的命令；exit 0 和无法解析的行不算失败。 */
-const FAILED_CHECK = /^(.*?)\s*(?:→|->)\s*exit\s+(?!0\b)\d+/;
-
+/** 只为可辨认的单条验证命令提供原样重跑。组合命令和其他操作走通用的重新验证入口。 */
 function failedCommandsFromChecks(checks: readonly string[]): string[] {
-  return checks
-    .map(check => FAILED_CHECK.exec(String(check ?? '')))
-    .filter((matched): matched is RegExpExecArray => matched !== null)
-    .map(matched => matched[1].trim())
-    .filter(command => command.length > 0);
+  const commands = new Set<string>();
+  for (const check of checks) {
+    const { command, status, exitCode } = parseCheckEntry(check);
+    if (status !== 'failed' || exitCode == null || /[;&|<>$`\r\n]/.test(command)) continue;
+    const name = command.replace(/^\.[\\/]/, '').replace(/\.(?:cmd|bat|exe)\s/i, ' ');
+    if (/\b(?:deploy|release|publish|upload|push|commit|migrate|delete|clean|install)\b/i.test(name)) continue;
+    if (/^(?:(?:npm|pnpm|yarn)\s+(?:test|run\b)|node\s+--test|pytest|python3?\s+-m\s+pytest|(?:cargo|go)\s+test|(?:mvnw?|gradlew?)\s+.*(?:test|verify|check))\b/i.test(name)) {
+      commands.add(command);
+    }
+  }
+  return [...commands];
 }
 
 function failedCommandsOf(evidence: S.ValidationEvidence | null): string[] {
   return failedCommandsFromChecks(evidence?.checks ?? []);
 }
 
-/** 重跑失败的检查时把命令原文带上，让模型原样执行，别改写参数。 */
+/** 历史命令只供核对，当前工作区可能已经换过脚本或环境。 */
 export function rerunFailedText(commands: string[]): string {
-  return `原样重跑这些未通过的检查命令，不要合并或修改参数，说明实际退出码与覆盖范围：${commands.map(command => `\`${command}\``).join('、')}`;
+  return '请先核对当前工作区的脚本和参数，仅原样重跑安全的本地验证，跳过提交、推送、发布等有外部影响的操作。'
+    + '说明实际退出码、有效用例和覆盖范围。以下为上次未通过的命令记录。\n' + commands.join('\n');
 }
 
 export interface PartitionedChecks {
@@ -445,7 +472,7 @@ function isSubstantiveCommand(command: string, depth: number): boolean {
 export function isSubstantiveCheck(entry: ParsedCheckEntry | string | null | undefined): boolean {
   if (!entry) return false;
   const parsed = typeof entry === 'string' ? parseCheckEntry(entry) : entry;
-  if (parsed.status === 'failed' || (parsed.exitCode != null && parsed.exitCode !== 0)) {
+  if (parsed.status !== 'passed' || (parsed.exitCode != null && parsed.exitCode !== 0)) {
     return true;
   }
   const command = String(parsed.command || '').trim();

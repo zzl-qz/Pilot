@@ -13,6 +13,7 @@ import {
   agentStatusLabel,
   agentTitle,
   manifestFacts,
+  mergeReviewedWorktree,
   splitSubagentResult,
   summarizeAgents
 } from '../../lib/agents.js';
@@ -76,6 +77,7 @@ const AgentCard = memo(function AgentCard({ agent }: { agent: AgentView }) {
   const [steerText, setSteerText] = useState('');
 
   const worktreeBranch = worktreeCleared ? '' : (detail?.agent?.worktreeBranch ?? agent.worktreeBranch ?? '');
+  const mergeLabel = detail?.worktreePreview?.revision ? '三方合入主工作区' : '查看合入差异';
   const hasUnmergedWorktree = !worktreeCleared && (
     detail ? Boolean(detail.agent?.hasUnmergedWorktree) : Boolean(agent.worktreePath)
   );
@@ -89,6 +91,8 @@ const AgentCard = memo(function AgentCard({ agent }: { agent: AgentView }) {
       setDetail(loaded);
       if (loaded?.agent && !loaded.agent.hasUnmergedWorktree) {
         setWorktreeCleared(true);
+      } else if (loaded?.agent?.hasUnmergedWorktree && !loaded.worktreePreview?.revision) {
+        setDetailError('无法读取合入预览，请检查独立工作区后重试。');
       }
     } catch (error) {
       setDetailError(errorInfo(error).message || '读取子代理详情失败');
@@ -126,43 +130,33 @@ const AgentCard = memo(function AgentCard({ agent }: { agent: AgentView }) {
 
   const handleMerge = async () => {
     if (!sessionId || busy) return;
+    if (!detail?.worktreePreview?.revision) {
+      setShowDetail(true);
+      await loadDetail();
+      return;
+    }
     setBusy('merge');
     try {
-      const merged = await api.subagentMerge(sessionId, agent.id, { allowConflicts: false, deleteBranch: true });
-      setWorktreeCleared(Boolean(merged?.cleaned));
-      const note = merged?.note || '已三方合入主工作区并清理临时分支';
+      const merged = await mergeReviewedWorktree(
+        detail.worktreePreview.revision,
+        options => api.subagentMerge(sessionId, agent.id, options),
+        useStore.getState().askConfirm
+      );
+      if (!merged) return;
+      setWorktreeCleared(Boolean(merged.cleaned));
+      const note = merged.note || '已合入主工作区，请重新验证';
       setActionNote(note);
       useStore.getState().showNotice(note);
       void useStore.getState().loadChanges();
-      if (showDetail) void loadDetail();
+      if (showDetail) await loadDetail();
     } catch (error) {
       const info = errorInfo(error);
-      const errMsg = info.message || '';
-      if (info.status === 409 && errMsg.includes('冲突')) {
-        const confirmed = await useStore.getState().askConfirm({
-          title: '合并存在文本冲突',
-          message: `${errMsg}\n\n是否把冲突标记写入主工作区文件，由你或 AI 解决冲突？（冲突未解前会安全保留临时分支作备份）`,
-          confirmText: '写入冲突标记',
-          danger: true
-        });
-        if (confirmed) {
-          try {
-            const merged = await api.subagentMerge(sessionId, agent.id, { allowConflicts: true, deleteBranch: false });
-            setWorktreeCleared(Boolean(merged?.cleaned));
-            const note = merged?.note || '已写入冲突标记';
-            setActionNote(note);
-            useStore.getState().showNotice(note);
-            void useStore.getState().loadChanges();
-            if (showDetail) void loadDetail();
-          } catch (retryError) {
-            const msg = errorInfo(retryError).message || '合入失败';
-            setActionNote(msg);
-            useStore.getState().showNotice(`合入失败：${msg}`);
-          }
-        }
-      } else {
-        setActionNote(errMsg || '合入失败');
-        useStore.getState().showNotice(`合入失败：${errMsg || '未知错误'}`);
+      const message = info.message || '合入失败';
+      setActionNote(message);
+      useStore.getState().showNotice('合入失败：' + message);
+      if (info.status === 409) {
+        setShowDetail(true);
+        await loadDetail();
       }
     } finally {
       setBusy('');
@@ -254,7 +248,7 @@ const AgentCard = memo(function AgentCard({ agent }: { agent: AgentView }) {
                 <ActionButton
                   variant="secondary"
                   size="sm"
-                  label={busy === 'merge' ? '合入中…' : '三方合入主工作区'}
+                  label={busy === 'merge' ? '合入中…' : mergeLabel}
                   isLoading={busy === 'merge'}
                   disabled={Boolean(busy) || live}
                   onClick={() => void handleMerge()}

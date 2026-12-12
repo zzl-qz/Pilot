@@ -37,8 +37,14 @@ export function HypothesisLedgerStrip({ hypotheses }: { hypotheses: Record<strin
               <p className="hypothesis-ledger-meta">证伪标准：{item.falsificationCriteria}</p>
             )}
             {item.evidence && (
-              <p className="hypothesis-ledger-evidence">核验证据：{item.evidence}</p>
+              <p className="hypothesis-ledger-evidence">
+                {item.evidenceCallId
+                  ? <>观察 <code>{item.evidenceCallId}</code>{item.evidenceVersion ? ` · v${item.evidenceVersion}` : ''}　</>
+                  : '线索　'}
+                {item.evidence}
+              </p>
             )}
+            {item.reason && <p className="hypothesis-ledger-meta">理由　{item.reason}</p>}
           </li>
         ))}
       </ul>

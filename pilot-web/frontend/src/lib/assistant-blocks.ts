@@ -29,7 +29,8 @@ export type TurnDisplaySegment =
 export interface ParsedCheckEntry {
   command: string;
   exitCode: number | null;
-  status: 'passed' | 'failed';
+  status: 'passed' | 'failed' | 'skipped' | 'stale' | 'incomplete';
+  label?: string;
   raw: string;
 }
 
@@ -670,35 +671,42 @@ function pickTimeRange(blocks: readonly AssistantBlock[], tools: readonly ToolRo
   return { startedAt, finishedAt: hasRunning ? null : finishedAt };
 }
 
-/** 解析单条检查记录（支持 `cmd -> exit N` / `cmd → exit N` / `cmd (exit N)`）。 */
+const CHECK_RESULTS: Record<string, [ParsedCheckEntry['status'], string]> = {
+  NO_TESTS: ['skipped', '未执行有效用例'],
+  SKIPPED: ['skipped', '已跳过'],
+  TEST_REPORT_FAILED: ['failed', '测试报告未通过'],
+  STALE: ['stale', '证据已过期'],
+  TIMED_OUT: ['failed', '运行超时'],
+  OUTPUT_LIMIT: ['incomplete', '输出超限'],
+  CHANGE_TRACKING_INCOMPLETE: ['incomplete', '改动记录不完整'],
+  RUNNING: ['incomplete', '运行中'],
+  STOPPING: ['incomplete', '正在停止'],
+  CANCELLED: ['incomplete', '已取消'],
+  INTERRUPTED: ['incomplete', '已中断']
+};
+
+/** 进程退出码和验证结论分别保留，测试报告可否决零退出码。 */
 export function parseCheckEntry(raw: string): ParsedCheckEntry {
   const cleaned = String(raw || '').trim();
-  const arrowMatch = cleaned.match(/^(.*?)\s*(?:→|->)\s*exit\s+(-?\d+)\s*$/i);
-  if (arrowMatch) {
-    const exitCode = Number(arrowMatch[2]);
-    return {
-      command: arrowMatch[1].trim() || cleaned,
-      exitCode,
-      status: exitCode === 0 ? 'passed' : 'failed',
-      raw: cleaned
-    };
+  const exit = cleaned.match(/^(.+?)\s*(?:(?:→|->)\s*exit\s+(-?\d+)|\(exit\s+(-?\d+)\))(?:\s*\/\s*[\d.]+\s*m?s)?$/is);
+  if (exit) {
+    const exitCode = Number(exit[2] ?? exit[3]);
+    return { command: exit[1].trim(), exitCode, status: exitCode === 0 ? 'passed' : 'failed', raw: cleaned };
   }
-  const parenMatch = cleaned.match(/^(.*?)\s*\(exit\s+(-?\d+)\)\s*$/i);
-  if (parenMatch) {
-    const exitCode = Number(parenMatch[2]);
-    return {
-      command: parenMatch[1].trim() || cleaned,
-      exitCode,
-      status: exitCode === 0 ? 'passed' : 'failed',
-      raw: cleaned
-    };
+  const arrow = cleaned.match(/^(.+)(?:→|->)\s*(.+)$/s);
+  const command = arrow?.[1].trim() || cleaned;
+  const result = arrow?.[2].trim() || cleaned;
+  const marker = result.match(/^([A-Z_]+)(?:[（(].*[）)])?$/)?.[1];
+  const known = marker && CHECK_RESULTS[marker];
+  if (known) {
+    const code = result.match(/进程退出码\s+(-?\d+)/)?.[1];
+    return { command, exitCode: code == null ? null : Number(code), status: known[0], label: known[1], raw: cleaned };
   }
-  return {
-    command: cleaned,
-    exitCode: null,
-    status: /(?:fail|error|失败|异常)/i.test(cleaned) ? 'failed' : 'passed',
-    raw: cleaned
-  };
+  let status: ParsedCheckEntry['status'] = 'incomplete';
+  if (/fail|error|失败|异常|未通过|不通过|超时/i.test(result)) status = 'failed';
+  else if (/skip|跳过|未执行/i.test(result)) status = 'skipped';
+  else if (/^(?:pass(?:ed)?|ok|success|通过|成功|已通过)$/i.test(result)) status = 'passed';
+  return { command, exitCode: null, status, raw: cleaned };
 }
 
 /** 从历史已落盘的 `已有检查记录：...` 文本中温和剥离并结构化拆出检查记录列表。 */
@@ -708,9 +716,9 @@ export function extractLegacyHaltChecks(text: string): LegacyHaltCheckSplit {
   const match = source.match(marker);
   if (!match) return { bodyText: source, checks: [] };
   const rawList = match[1].trim();
-  const hasExitSyntax = /(?:→|->)\s*exit\s+-?\d+/i.test(rawList);
-  const parts = (hasExitSyntax
-    ? rawList.split(/(?<=(?:→|->)\s*exit\s+-?\d+)\s*[;；]\s*/i)
+  const hasResultSyntax = /(?:→|->)/.test(rawList);
+  const parts = (hasResultSyntax
+    ? rawList.split(/(?<=(?:→|->)\s*(?:exit\s+-?\d+|[A-Z_]+(?:（[^）]*）)?|通过|失败|跳过))\s*[;；]\s*/i)
     : rawList.split(/\s*[;；]\s*/)
   ).map(part => part.trim()).filter(Boolean);
   const checks = parts.map(parseCheckEntry);
