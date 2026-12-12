@@ -131,6 +131,30 @@ public class UsageService {
         return new UsageReport(window, daily, sessionTotals, requests, input, output, cached, detail);
     }
 
+    /** 计算自然日今日（按系统本地时区）已观测到的累计 USD 成本。 */
+    public double todayUsdCost() {
+        LocalDate today = LocalDate.now(ZONE);
+        Instant startOfDay = today.atStartOfDay(ZONE).toInstant();
+        List<EventEnvelope> events = repository.eventsOfType(EventType.RUN_USAGE_UPDATED.wireName(), startOfDay);
+        Map<String, EventEnvelope> lastByRun = new LinkedHashMap<>();
+        for (EventEnvelope event : events) {
+            if (event.payload() instanceof RunUsageUpdated) {
+                lastByRun.put(event.runId(), event);
+            }
+        }
+        BigDecimal usd = BigDecimal.ZERO;
+        for (EventEnvelope event : lastByRun.values()) {
+            RunUsageUpdated usage = (RunUsageUpdated)event.payload();
+            if (usage.details() != null && usage.details().costs() != null) {
+                BigDecimal runUsd = usage.details().costs().get("USD");
+                if (runUsd != null) {
+                    usd = usd.add(runUsd);
+                }
+            }
+        }
+        return usd.doubleValue();
+    }
+
     private static void accumulate(long[] totals, RunUsageUpdated usage) {
         totals[0] += usage.modelRequests();
         totals[1] += usage.inputTokens();

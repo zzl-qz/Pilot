@@ -677,6 +677,43 @@ class RunSnapshotServiceTest {
         assertEquals(meta.beforeTree(), meta.afterTree(), "无写入也无命令追踪的只读运行应直接复用基线树");
     }
 
+    @Test
+    void deleteRunsSkipsActiveContextsAndFinishPrunesOnlyStaleCommandBaselines() throws Exception {
+        Path fileA = Files.writeString(workspace.resolve("a.txt"), "before-a");
+        snapshots.bind("run_a", workspace);
+        snapshots.beforeWrite(fileA);
+        Files.writeString(fileA, "after-a");
+        snapshots.finish();
+        snapshots.clear();
+
+        snapshots.bind("run_b_active", workspace);
+        Path commandsDir = storage.resolve("run_b_active/commands");
+        Path fresh = Files.createDirectories(commandsDir.resolve("command_fresh"));
+        Files.writeString(fresh.resolve("baseline.json"), "{}");
+        Path stale = Files.createDirectories(commandsDir.resolve("command_stale"));
+        Path staleBaseline = Files.writeString(stale.resolve("baseline.json"), "{}");
+        Files.setLastModifiedTime(staleBaseline, FileTime.from(Instant.now().minusSeconds(25L * 3600L)));
+        Path orphaned = Files.createDirectories(commandsDir.resolve("command_orphan"));
+        Files.writeString(orphaned.resolve("scratch.txt"), "x");
+
+        assertEquals(1, snapshots.deleteRuns(List.of("run_a", "run_b_active")), "deleteRuns 只应删除已结束运行");
+        assertFalse(Files.exists(storage.resolve("run_a")));
+        assertTrue(Files.exists(storage.resolve("run_b_active")), "活跃运行快照不能被 deleteRuns 误删");
+
+        snapshots.finish();
+        assertTrue(Files.isDirectory(fresh), "24 小时内的命令基线应在 finish 时保留供后续认领");
+        assertFalse(Files.exists(stale), "超过 24 小时的孤立命令基线应被清理");
+        assertFalse(Files.exists(orphaned), "无 baseline.json 的命令目录应立即清理");
+        snapshots.clear();
+
+        snapshots.bind("run_c_clear", workspace);
+        snapshots.beforeWrite(Files.writeString(workspace.resolve("c.txt"), "before-c"));
+        assertEquals(0, snapshots.deleteRuns(List.of("run_c_clear")), "未 clear 的活跃运行不得被 deleteRuns 删除");
+        snapshots.clear();
+        assertEquals(1, snapshots.deleteRuns(List.of("run_c_clear")), "clear() 移除活跃登记后应允许删除该运行快照");
+        assertFalse(Files.exists(storage.resolve("run_c_clear")));
+    }
+
     private static void git(Path dir, String... args) throws Exception {
         List<String> cmd = new ArrayList<>();
         cmd.add("git");

@@ -46,6 +46,7 @@ public record RunCheckpoint(String runId, String sessionId, String phase, int st
     public static final String STATUS_PAUSED = "PAUSED";
     public static final String STATUS_COMPLETED = "COMPLETED";
     public static final String STATUS_FAILED = "FAILED";
+    public static final String STATUS_SUPERSEDED = "SUPERSEDED";
 
     public static final String MODE_ACT = "act";
     public static final String MODE_PLAN = "plan";

@@ -260,6 +260,28 @@ class SettingsApiTest {
         Assertions.assertTrue(Duration.ofNanos(System.nanoTime() - started).toMillis() < 3000);
     }
 
+    @Test
+    void budgetCapsDefaultToZeroAndValidatePositiveUpdates() throws Exception {
+        mvc.perform(get("/api/settings")).andExpect(status().isOk()).andExpect(jsonPath("$.runCostCapUsd").value(0.0))
+            .andExpect(jsonPath("$.dailyCostCapUsd").value(0.0));
+        try {
+            mvc.perform(put("/api/settings/budget")).andExpect(status().isBadRequest());
+            mvc.perform(put("/api/settings/budget").contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isBadRequest());
+            mvc.perform(
+                put("/api/settings/budget").contentType(MediaType.APPLICATION_JSON).content("{\"runCostCapUsd\":-1.0}"))
+                .andExpect(status().isBadRequest());
+            mvc.perform(put("/api/settings/budget").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"runCostCapUsd\":2.5,\"dailyCostCapUsd\":12.5}")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.runCostCapUsd").value(2.5)).andExpect(jsonPath("$.dailyCostCapUsd").value(12.5));
+            mvc.perform(get("/api/settings")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.runCostCapUsd").value(2.5)).andExpect(jsonPath("$.dailyCostCapUsd").value(12.5));
+        } finally {
+            mvc.perform(put("/api/settings/budget").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"runCostCapUsd\":0.0,\"dailyCostCapUsd\":0.0}")).andExpect(status().isOk());
+        }
+    }
+
     private ResultActions listModels(String body) throws Exception {
         return mvc.perform(post("/api/settings/model/models").contentType(MediaType.APPLICATION_JSON).content(body));
     }

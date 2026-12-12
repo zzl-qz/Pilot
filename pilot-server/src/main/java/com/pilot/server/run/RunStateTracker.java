@@ -112,6 +112,7 @@ public class RunStateTracker {
             }
             claimed = true;
             activeRuns.put(runId, sessionId);
+            repository.retirePriorForSession(sessionId, runId);
         } catch (RuntimeException e) {
             if (claimed) {
                 try {
@@ -276,6 +277,9 @@ public class RunStateTracker {
         List<RecoveryEntry> entries = new ArrayList<>();
         for (RunCheckpoint checkpoint : resumable()) {
             boolean alreadyConverged = RunCheckpoint.STATUS_INTERRUPTED.equals(checkpoint.status());
+            if (alreadyConverged && checkpoint.owner() == null) {
+                continue;
+            }
             String leaseState;
             try {
                 boolean leasedByOther = checkpoint.leasedByOther(instanceId, now);
@@ -286,7 +290,8 @@ public class RunStateTracker {
                     && !repository.claimLease(checkpoint.runId(), instanceId, now, DEFAULT_LEASE)) {
                     continue;
                 }
-                repository.releaseLease(checkpoint.runId(), instanceId, RunCheckpoint.STATUS_INTERRUPTED, now);
+                Instant releaseStamp = alreadyConverged ? checkpoint.updatedAt() : now;
+                repository.releaseLease(checkpoint.runId(), instanceId, RunCheckpoint.STATUS_INTERRUPTED, releaseStamp);
                 leaseState = checkpoint.owner() != null && !instanceId.equals(checkpoint.owner())
                     ? "上一个租约属于其他实例（" + checkpoint.owner() + "），已接管过期租约并收敛为中断" : "已释放本机遗留租约";
             } catch (RuntimeException e) {

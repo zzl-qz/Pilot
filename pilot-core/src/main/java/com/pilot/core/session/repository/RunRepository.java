@@ -26,6 +26,11 @@ public interface RunRepository {
      */
     List<InterruptedRun> markInterrupted(Instant at);
 
+    /** 列出会话名下已有运行 ID，供级联删除同步清理磁盘快照目录。 */
+    default List<String> runIdsBySession(String sessionId) {
+        return List.of();
+    }
+
     /** 删除会话时一并清掉运行记录，避免 runs 表只增不减。 */
     default int deleteBySession(String sessionId) {
         return 0;

@@ -1,5 +1,6 @@
 package com.pilot.server.agent;
 
+import java.math.BigDecimal;
 import java.util.Objects;
 
 import com.pilot.core.event.RunUsageUpdated;
@@ -53,5 +54,15 @@ final class RunUsageAccumulator {
         return new RunUsageUpdated(main.modelRequests() + childRequests, main.inputTokens() + childInputTokens,
             main.outputTokens() + childOutputTokens, main.cachedInputTokens() + childCachedInputTokens,
             main.contextTokens(), main.contextLimit(), main.exact() && childExact);
+    }
+
+    synchronized double usdCost() {
+        RequestTotals.Summary summary = observed.summary();
+        RequestTotals.Summary effective = (summary != null && summary.requests() > 0) ? summary : main.details();
+        if (effective == null || effective.costs() == null) {
+            return 0.0;
+        }
+        BigDecimal usd = effective.costs().get("USD");
+        return usd == null ? 0.0 : usd.doubleValue();
     }
 }

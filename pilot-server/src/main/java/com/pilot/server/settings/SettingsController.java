@@ -22,6 +22,7 @@ import com.pilot.server.model.ModelCatalogService;
 import com.pilot.server.model.ModelCatalogService.LocalModelService;
 import com.pilot.server.model.ModelSettings;
 import com.pilot.server.permission.PermissionSettings;
+import com.pilot.server.usage.BudgetSettings;
 import com.pilot.server.voice.VoiceLimits;
 
 import lombok.RequiredArgsConstructor;
@@ -42,6 +43,12 @@ public class SettingsController {
     private final ModelCatalogService catalog;
     private final AttachmentLimits attachmentLimits;
     private final VoiceLimits voiceLimits;
+    private BudgetSettings budgetSettings;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setBudgetSettings(BudgetSettings budgetSettings) {
+        this.budgetSettings = budgetSettings;
+    }
 
     @GetMapping
     public SettingsResponse get() {
@@ -74,6 +81,20 @@ public class SettingsController {
         Boolean enabled = Checks.isNotNull(request == null ? null : request.enabled(),
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "enabled must not be null"));
         permissions.updateSandboxEnabled(enabled);
+        return current();
+    }
+
+    @PutMapping("/budget")
+    public SettingsResponse updateBudget(@RequestBody(required = false) BudgetRequest request) {
+        Checks.isNotNull(request, () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "请求体不能为空"));
+        Checks.isTrue(request.runCostCapUsd() != null || request.dailyCostCapUsd() != null,
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "至少需要提供一项费用上限"));
+        Checks.isNotNull(budgetSettings, () -> new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "预算配置未就绪"));
+        try {
+            budgetSettings.update(request.runCostCapUsd(), request.dailyCostCapUsd());
+        } catch (IllegalArgumentException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
+        }
         return current();
     }
 
@@ -132,6 +153,8 @@ public class SettingsController {
 
     private SettingsResponse current() {
         ModelSettings.Snapshot snapshot = models.snapshot();
+        BudgetSettings.Snapshot budget =
+            budgetSettings == null ? BudgetSettings.Snapshot.DISABLED : budgetSettings.snapshot();
         return new SettingsResponse(permissions.mode().name(),
             Arrays.stream(PermissionMode.values()).map(Enum::name).toList(), snapshot.model(), snapshot.endpoint(),
             snapshot.hasApiKey(), snapshot.maskedApiKey(), models.options(), attachmentLimits.budget(),
@@ -140,14 +163,16 @@ public class SettingsController {
             snapshot.browserModel() == null ? "" : snapshot.browserModel(),
             snapshot.planningModel() == null ? "" : snapshot.planningModel(),
             snapshot.executionModel() == null ? "" : snapshot.executionModel(), completionGate.enabled(),
-            permissions.sandboxEnabled(), OsSandbox.platformSandboxSummary());
+            permissions.sandboxEnabled(), OsSandbox.platformSandboxSummary(), budget.runCostCapUsd(),
+            budget.dailyCostCapUsd());
     }
 
     public record SettingsResponse(String permissionMode, List<String> permissionModes, String model,
         String modelEndpoint, boolean modelApiKeySet, String modelApiKeyMasked, List<String> modelOptions,
         AttachmentLimits.Budget attachmentLimits, VoiceLimits.Budget voiceLimits, Long contextTokens,
         Integer maxOutputTokens, String childModel, String browserModel, String planningModel, String executionModel,
-        boolean completionChecks, boolean sandboxEnabled, String sandboxStatus) {
+        boolean completionChecks, boolean sandboxEnabled, String sandboxStatus, double runCostCapUsd,
+        double dailyCostCapUsd) {
     }
 
     public record PermissionRequest(String mode) {
@@ -157,6 +182,9 @@ public class SettingsController {
     }
 
     public record SandboxRequest(Boolean enabled) {
+    }
+
+    public record BudgetRequest(Double runCostCapUsd, Double dailyCostCapUsd) {
     }
 
     /**

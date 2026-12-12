@@ -1194,6 +1194,8 @@ export interface SettingsControllerSettingsResponse {
   completionChecks?: boolean;
   sandboxEnabled: boolean;
   sandboxStatus: string;
+  runCostCapUsd: number;
+  dailyCostCapUsd: number;
 }
 
 /** PermissionRulesController.java / InheritedRules */

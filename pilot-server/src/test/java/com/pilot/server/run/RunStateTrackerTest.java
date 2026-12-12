@@ -9,6 +9,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -23,6 +25,9 @@ import com.pilot.core.event.ToolStarted;
 import com.pilot.core.session.model.RunCheckpoint;
 import com.pilot.core.session.repository.RunCheckpointRepository;
 import com.pilot.core.session.repository.memory.InMemoryRunCheckpointRepository;
+import com.pilot.core.util.FileTrees;
+import com.pilot.server.store.JdbcRunCheckpointRepository;
+import com.pilot.server.store.SqliteStore;
 import com.pilot.server.store.StorageHealthService;
 
 class RunStateTrackerTest {
@@ -187,5 +192,55 @@ class RunStateTrackerTest {
         clock.addAndGet(100_000L);
         tracker.renewLeases();
         assertTrue(tracker.leaseLost("run_1"), "其他实例持有有效租约时不得抢占，必须标记租约丢失");
+    }
+
+    @Test
+    void beginRetiresPriorCheckpointsToSupersededAndRecoveryKeepsConvergedTimestamp() throws Exception {
+        Instant oldUpdatedAt = Instant.now().minusSeconds(7200);
+        RunCheckpointRepository inMemory = new InMemoryRunCheckpointRepository();
+        verifyPriorRetireAndRecoveryTimestamp(inMemory, oldUpdatedAt);
+
+        Path dbDir = Files.createTempDirectory("pilot-run-state-jdbc-");
+        try {
+            var sqlite = new SqliteStore(dbDir.resolve("pilot.db"));
+            var jdbc = new JdbcRunCheckpointRepository(sqlite);
+            verifyPriorRetireAndRecoveryTimestamp(jdbc, oldUpdatedAt);
+        } finally {
+            FileTrees.delete(dbDir);
+        }
+    }
+
+    private static void verifyPriorRetireAndRecoveryTimestamp(RunCheckpointRepository repository,
+        Instant oldUpdatedAt) {
+        RunCheckpoint unownedConverged =
+            new RunCheckpoint("run_unowned", "ses_retire", RunCheckpoint.PHASE_MODEL, 3, "step_2", "done", "resume",
+                "/work", RunCheckpoint.STATUS_INTERRUPTED, null, null, oldUpdatedAt, oldUpdatedAt);
+        RunCheckpoint leasedConverged = new RunCheckpoint("run_leased", "ses_retire", RunCheckpoint.PHASE_MODEL, 4,
+            "step_3", "done", "resume", "/work", RunCheckpoint.STATUS_INTERRUPTED, "inst-old",
+            oldUpdatedAt.minusSeconds(10), oldUpdatedAt.minusSeconds(60), oldUpdatedAt);
+        RunCheckpoint pausedPrior = new RunCheckpoint("run_paused", "ses_retire", RunCheckpoint.PHASE_MODEL, 5,
+            "step_4", "done", "resume", "/work", RunCheckpoint.STATUS_PAUSED, null, null, oldUpdatedAt, oldUpdatedAt);
+        repository.save(unownedConverged);
+        repository.save(leasedConverged);
+        repository.save(pausedPrior);
+
+        RunStateTracker tracker = new RunStateTracker(repository, "inst-new");
+        List<RunStateTracker.RecoveryEntry> entries = tracker.recoverAfterRestart();
+        assertEquals(List.of("run_paused"), entries.stream().map(RunStateTracker.RecoveryEntry::runId).toList(),
+            "已经收敛的 INTERRUPTED 检查点即使残留过期 owner 也不应重复进入恢复列表");
+        assertEquals(oldUpdatedAt, repository.find("run_unowned").orElseThrow().updatedAt(),
+            "无主已收敛检查点应直接跳过写库并保持 updated_at 不变");
+        RunCheckpoint released = repository.find("run_leased").orElseThrow();
+        assertTrue(released.owner() == null, "已收敛检查点残留的过期租约应被释放");
+        assertEquals(oldUpdatedAt, released.updatedAt(), "释放已收敛检查点租约时不得刷新 updated_at，否则会无限续命锁死清理");
+
+        RunCheckpoint pausedNext = new RunCheckpoint("run_paused_next", "ses_retire", RunCheckpoint.PHASE_MODEL, 6,
+            "step_5", "done", "resume", "/work", RunCheckpoint.STATUS_PAUSED, null, null, oldUpdatedAt, oldUpdatedAt);
+        repository.save(pausedNext);
+
+        tracker.begin("ses_retire", "run_fresh", "/work");
+        assertEquals(RunCheckpoint.STATUS_SUPERSEDED, repository.find("run_unowned").orElseThrow().status());
+        assertEquals(RunCheckpoint.STATUS_SUPERSEDED, repository.find("run_paused_next").orElseThrow().status());
+        assertEquals(RunCheckpoint.STATUS_RUNNING, repository.find("run_fresh").orElseThrow().status());
     }
 }

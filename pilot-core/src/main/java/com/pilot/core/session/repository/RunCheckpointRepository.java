@@ -59,5 +59,10 @@ public interface RunCheckpointRepository {
     /** 主动释放本实例持有的租约，保留检查点用于诊断。 */
     void releaseLease(String runId, String owner, String status, Instant now);
 
+    /** 新运行启动后将同会话先前遗留的 INTERRUPTED/PAUSED 检查点收敛为 SUPERSEDED，避免无限阻塞保留策略与恢复视图。 */
+    default int retirePriorForSession(String sessionId, String activeRunId) {
+        return 0;
+    }
+
     int deleteBySession(String sessionId);
 }

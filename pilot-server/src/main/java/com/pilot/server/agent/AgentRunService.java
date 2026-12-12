@@ -22,6 +22,7 @@ import java.util.stream.Collectors;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 
+import org.slf4j.MDC;
 import org.springframework.stereotype.Component;
 
 import com.pilot.core.approval.ApprovalBroker;
@@ -88,6 +89,8 @@ import com.pilot.server.run.TaskControlService;
 import com.pilot.server.run.TaskControlStatus;
 import com.pilot.server.store.PilotDataDir;
 import com.pilot.server.tool.WorkspaceToolFactory;
+import com.pilot.server.usage.BudgetSettings;
+import com.pilot.server.usage.UsageService;
 import com.pilot.server.workspace.RunSnapshotService;
 
 import tools.jackson.databind.ObjectMapper;
@@ -143,8 +146,17 @@ public class AgentRunService implements RunStarter {
     /** 会话级已启用的延迟工具，按激活顺序保存，让续跑与追问沿用同一个尾部扩展段。 */
     private final AgentRunPreparation preparation;
     private final DeferredToolRegistry deferredTools;
-    /** 最近一次主运行冻结的系统提示与工具表快照，让手动压缩与自动压缩保持同一前缀缓存键。 */
-    private final ConcurrentMap<String, SessionPrefixSnapshot> sessionPrefixes = new ConcurrentHashMap<>();
+    private static final int MAX_SESSION_PREFIX_CACHE = 256;
+    private static final long[] TERMINAL_RETRY_BACKOFF_MS = {25L, 50L, 100L};
+
+    /** 最近一次主运行冻结的系统提示与工具表快照，让手动压缩与自动压缩保持同一前缀缓存键；按 LRU 上限淘汰。 */
+    private final Map<String, SessionPrefixSnapshot> sessionPrefixes =
+        java.util.Collections.synchronizedMap(new java.util.LinkedHashMap<>(64, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, SessionPrefixSnapshot> eldest) {
+                return size() > MAX_SESSION_PREFIX_CACHE;
+            }
+        });
     private final ObjectMapper objectMapper;
     private final PilotDataDir dataDir;
     private final com.pilot.server.observability.RunMetrics metrics;
@@ -158,6 +170,8 @@ public class AgentRunService implements RunStarter {
     private com.pilot.server.work.products.WalkthroughService walkthroughs;
     private com.pilot.server.memory.SessionMemoryDistiller memoryDistiller;
     private com.pilot.server.config.WorkflowSettings workflowSettings;
+    private BudgetSettings budgetSettings;
+    private UsageService usageService;
     private ContextMentionResolver contextMentions;
     private com.pilot.core.hook.HookTrustStore hookTrustStore;
 
@@ -191,6 +205,16 @@ public class AgentRunService implements RunStarter {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setWorkflowSettings(com.pilot.server.config.WorkflowSettings workflowSettings) {
         this.workflowSettings = workflowSettings;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setBudgetSettings(BudgetSettings budgetSettings) {
+        this.budgetSettings = budgetSettings;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setUsageService(UsageService usageService) {
+        this.usageService = usageService;
     }
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -252,11 +276,8 @@ public class AgentRunService implements RunStarter {
         this.preparation = preparation;
         this.deferredTools = deferredTools;
         this.autoContinuePolicy = new AutoContinuePolicy(plans, taskControls, runStates, conversations, properties);
-        this.executor = Executors.newFixedThreadPool(properties.runThreads(), runnable -> {
-            Thread thread = new Thread(runnable, "pilot-agent-run");
-            thread.setDaemon(true);
-            return thread;
-        });
+        // 每次运行使用独立虚拟线程：审批/AskUser 阻塞不再占满固定平台线程池造成后续运行饥饿。
+        this.executor = Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("pilot-agent-run-", 0).factory());
     }
 
     @Override
@@ -926,11 +947,9 @@ public class AgentRunService implements RunStarter {
                 }
                 lastRunWasPlanMode.put(sessionId, planMode);
                 runRepository.started(runId, sessionId, java.time.Instant.now());
-                handle.future = executor.submit(() -> {
-                    try (var activity = dataDir.maintenance().activity()) {
-                        runOnWorker(sessionId, runId, input, attachments, imagePositions, handle, continuation);
-                    }
-                });
+                // 不在整轮运行外层长期持有 maintenance 读锁，避免等待审批/模型响应时阻塞清理与备份。
+                handle.future = executor.submit(
+                    () -> runOnWorker(sessionId, runId, input, attachments, imagePositions, handle, continuation));
             } catch (RuntimeException e) {
                 runs.remove(runId, handle);
                 releaseWaiters(handle, null);
@@ -943,8 +962,30 @@ public class AgentRunService implements RunStarter {
         });
     }
 
-    /** 工作线程主体：无论怎么结束都要注销槽位，否则 /continue 会永久 409。 */
+    /** 工作线程主体：无论怎么结束都要注销槽位，否则 /continue 会永久 409；注入 sessionId/runId 到 MDC。 */
     private void runOnWorker(String sessionId, String runId, String input, List<Attachment> attachments,
+        List<Integer> imagePositions, RunHandle handle, boolean continuation) {
+        String previousSessionId = MDC.get("sessionId");
+        String previousRunId = MDC.get("runId");
+        MDC.put("sessionId", sessionId);
+        MDC.put("runId", runId);
+        try {
+            executeOnWorker(sessionId, runId, input, attachments, imagePositions, handle, continuation);
+        } finally {
+            restoreMdc("sessionId", previousSessionId);
+            restoreMdc("runId", previousRunId);
+        }
+    }
+
+    private static void restoreMdc(String key, String previous) {
+        if (previous == null) {
+            MDC.remove(key);
+        } else {
+            MDC.put(key, previous);
+        }
+    }
+
+    private void executeOnWorker(String sessionId, String runId, String input, List<Attachment> attachments,
         List<Integer> imagePositions, RunHandle handle, boolean continuation) {
         boolean alreadyCancelled;
         synchronized (handle) {
@@ -978,55 +1019,58 @@ public class AgentRunService implements RunStarter {
                 throw error;
             }
         } finally {
-            synchronized (handle) {
-                handle.workerThread = null;
-                handle.accepting = false;
+            finishWorkerLifecycle(sessionId, runId, handle, status, continued, resultCaptured, startedAt);
+        }
+    }
+
+    private void finishWorkerLifecycle(String sessionId, String runId, RunHandle handle, String status,
+        boolean continued, boolean resultCaptured, long startedAt) {
+        synchronized (handle) {
+            handle.workerThread = null;
+            handle.accepting = false;
+        }
+        runs.remove(runId, handle);
+        releaseWaiters(handle, null);
+        if (!continued) {
+            try {
+                preparation.releaseBrowserControl(sessionId);
+            } catch (RuntimeException e) {
+                log.warn("清理会话 {} 浏览器控制态失败", sessionId, e);
             }
-            runs.remove(runId, handle);
-            releaseWaiters(handle, null);
+        }
+        // 部分交付不是失败：runs 表记成 INTERRUPTED，和 checkpoint 的可恢复语义一致。
+        String recordedStatus = RunFailureCode.TASK_INCOMPLETE.is(status) ? "INTERRUPTED" : status;
+        try {
+            runRepository.finished(runId, recordedStatus, java.time.Instant.now());
+        } catch (RuntimeException e) {
+            log.warn("记录 run {} 结束状态失败", runId, e);
+        }
+        if (runStates != null) {
+            runStates.finish(sessionId, runId, recordedStatus);
+        }
+        if (!resultCaptured) {
+            captureResult(sessionId, runId);
+        }
+        extensions.cancelSubagents(runId);
+        try {
+            List<Path> releasedWorkspaces = sessionQueue.withQueue(sessionId, queue -> {
+                List<Path> released = registry.lockOfSession(sessionId)
+                    .map(lock -> lock.workspaces().stream().map(Path::of).toList()).orElse(List.of());
+                // 释放槽位和启动排队消息必须连在一起，HTTP 新请求不能抢进交接窗口。
+                registry.unregister(runId);
+                if (!continued && TaskControlStatus.COMPLETED.is(status) && !handle.cancelled.get()) {
+                    drainQueue(sessionId, queue);
+                }
+                return released;
+            });
             if (!continued) {
-                try {
-                    preparation.releaseBrowserControl(sessionId);
-                } catch (RuntimeException e) {
-                    log.warn("清理会话 {} 浏览器控制态失败", sessionId, e);
-                }
+                releaseSessionClaimsAndNotifyPeers(sessionId);
+                wakeWaitingWorkspaceSessions(sessionId, releasedWorkspaces);
             }
-            // 部分交付不是失败：runs 表记成 INTERRUPTED，和 checkpoint 的可恢复语义一致。
-            String recordedStatus = RunFailureCode.TASK_INCOMPLETE.is(status) ? "INTERRUPTED" : status;
-            try {
-                runRepository.finished(runId, recordedStatus, java.time.Instant.now());
-            } catch (RuntimeException e) {
-                log.warn("记录 run {} 结束状态失败", runId, e);
-            }
-            if (runStates != null) {
-                runStates.finish(sessionId, runId, recordedStatus);
-            }
-            if (!resultCaptured) {
-                captureResult(sessionId, runId);
-            }
-            extensions.cancelSubagents(runId);
-            boolean finalContinued = continued;
-            String finalStatus = status;
-            try {
-                List<Path> releasedWorkspaces = sessionQueue.withQueue(sessionId, queue -> {
-                    List<Path> released = registry.lockOfSession(sessionId)
-                        .map(lock -> lock.workspaces().stream().map(Path::of).toList()).orElse(List.of());
-                    // 释放槽位和启动排队消息必须连在一起，HTTP 新请求不能抢进交接窗口。
-                    registry.unregister(runId);
-                    if (!finalContinued && TaskControlStatus.COMPLETED.is(finalStatus) && !handle.cancelled.get()) {
-                        drainQueue(sessionId, queue);
-                    }
-                    return released;
-                });
-                if (!continued) {
-                    releaseSessionClaimsAndNotifyPeers(sessionId);
-                    wakeWaitingWorkspaceSessions(sessionId, releasedWorkspaces);
-                }
-            } catch (RuntimeException e) {
-                log.error("会话 {} 的排队消息交接失败，保留队列等待重试", sessionId, e);
-            } finally {
-                metrics.recordRun(status, System.currentTimeMillis() - startedAt);
-            }
+        } catch (RuntimeException e) {
+            log.error("会话 {} 的排队消息交接失败，保留队列等待重试", sessionId, e);
+        } finally {
+            metrics.recordRun(status, System.currentTimeMillis() - startedAt);
         }
     }
 
@@ -1289,11 +1333,14 @@ public class AgentRunService implements RunStarter {
         extensions.releaseCoordinationQuietly(sessionId);
         snapshots.clearUndoPoint(sessionId);
         sessionPrefixes.remove(sessionId);
+        lastRunWasPlanMode.remove(sessionId);
+        sessionObservations.remove(sessionId);
         if (runStates != null) {
             try {
                 runStates.forget(sessionId);
-            } catch (RuntimeException ignored) {
-                // 删除会话时的清理失败不应阻断删除本身
+            } catch (RuntimeException e) {
+                // 删除会话时的清理失败不应阻断删除本身，但要留一条告警方便定位泄漏。
+                log.warn("清理会话 {} 的可恢复运行状态失败", sessionId, e);
             }
         }
     }
@@ -1544,6 +1591,12 @@ public class AgentRunService implements RunStarter {
         RunUsageAccumulator runUsage = runContext.runUsage();
         AtomicReference<RunCompleted> lastCompleted = runContext.lastCompleted();
         Consumer<SessionEvent> sink = runContext.sink();
+        BudgetSettings.Snapshot caps =
+            budgetSettings == null ? BudgetSettings.Snapshot.DISABLED : budgetSettings.snapshot();
+        double todayPriorUsd =
+            usageService == null || caps.dailyCostCapUsd() <= 0.0 ? 0.0 : usageService.todayUsdCost();
+        handle.budgetCaps = caps;
+        handle.todayPriorUsd = todayPriorUsd;
         Consumer<RequestReport> reports = report -> {
             if (isWarmCacheReport(report)) {
                 markPrefixWarm(sessionId);
@@ -1551,6 +1604,7 @@ public class AgentRunService implements RunStarter {
             synchronized (runUsage) {
                 publish(sessionId, runId, new ModelRequestCompleted(report));
                 publish(sessionId, runId, runUsage.request(report));
+                enforceBudgetCap(runId, handle, runUsage, caps, todayPriorUsd);
             }
         };
         ModelClient measuredMain = preparation.meteredMainClient(prepared, modelClient, sessionId, runId, reports,
@@ -1693,6 +1747,14 @@ public class AgentRunService implements RunStarter {
                     modelInput = modelInput + "\n\n" + recalled;
                 }
             }
+            if (handle.budgetCaps != null && handle.budgetCaps.dailyCostCapUsd() > 0.0
+                && handle.todayPriorUsd >= handle.budgetCaps.dailyCostCapUsd()) {
+                handle.budgetExceededReason =
+                    String.format(java.util.Locale.ROOT, "今日累计费用 $%.4f 已达到每日上限 $%.4f，本次运行未发起模型请求。",
+                        handle.todayPriorUsd, handle.budgetCaps.dailyCostCapUsd());
+                sink.accept(new RunFailed(RunFailureCode.BUDGET_LIMITED, handle.budgetExceededReason, true));
+                return TaskControlStatus.BUDGET_LIMITED.name();
+            }
             int turnHistoryStart = runContext.activatedHistory().size();
             String effectiveEffort =
                 handle.reasoningEffort != null ? handle.reasoningEffort : (prepared.boostMode() ? "high" : null);
@@ -1701,6 +1763,10 @@ public class AgentRunService implements RunStarter {
                 effectiveEffort,
                 () -> continuation ? loop.resume(history, sink, checkpoint, completionGoal) : loop.run(finalModelInput,
                     attachments, imagePositions, runContext.activatedHistory(), sink, checkpoint));
+            if (handle.cancelled.get()) {
+                // 清理线程中断位，避免后续落库对话/快照与发布终态事件因中断异常中断。
+                Thread.interrupted();
+            }
             conversations.save(sessionId, result.conversation());
             runContext.logPreflightTelemetry().accept(result);
             log.info("Agent run {} completed: failureCode={}, messages={}, workspace={}", runId, result.failureCode(),
@@ -1739,6 +1805,9 @@ public class AgentRunService implements RunStarter {
             if (result.failureCode() == null) {
                 TaskControlService.TaskContract task = taskControls.load(sessionId);
                 return task == null ? TaskControlStatus.COMPLETED.name() : task.status();
+            }
+            if (handle.budgetExceededReason != null) {
+                return TaskControlStatus.BUDGET_LIMITED.name();
             }
             if (handle.paused) {
                 return TaskControlStatus.PAUSED.name();
@@ -2039,13 +2108,20 @@ public class AgentRunService implements RunStarter {
             SessionEvent delivered = event instanceof RunUsageUpdated usage ? runUsage.main(usage) : event;
             if (event instanceof RunCancelled) {
                 var stoppedTask = taskControls.load(sessionId);
-                taskControls.status(sessionId,
-                    handle.paused
+                boolean budgetLimited = handle.budgetExceededReason != null;
+                TaskControlStatus stopStatus = budgetLimited ? TaskControlStatus.BUDGET_LIMITED
+                    : (handle.paused
                         || (handle.interruptedReason == null && stoppedTask != null && stoppedTask.automation() != null)
                             ? TaskControlStatus.PAUSED : TaskControlStatus.INTERRUPTED);
-                taskControls.settleDirectRun(sessionId, handle.paused ? RunOutcome.PAUSED : RunOutcome.CANCELLED,
-                    handle.interruptedReason == null ? "运行已停止" : handle.interruptedReason);
-                if (handle.paused) {
+                taskControls.status(sessionId, stopStatus);
+                taskControls.settleDirectRun(sessionId,
+                    budgetLimited ? RunOutcome.BUDGET_LIMITED
+                        : (handle.paused ? RunOutcome.PAUSED : RunOutcome.CANCELLED),
+                    budgetLimited ? handle.budgetExceededReason
+                        : (handle.interruptedReason == null ? "运行已停止" : handle.interruptedReason));
+                if (budgetLimited) {
+                    delivered = new RunFailed(RunFailureCode.BUDGET_LIMITED, handle.budgetExceededReason, true);
+                } else if (handle.paused) {
                     delivered = new RunFailed(RunFailureCode.PAUSED, "任务已暂停，目标、约束、验收条件和排队消息已保留。", true);
                 } else if (handle.interruptedReason != null) {
                     delivered = new RunFailed(RunFailureCode.INTERRUPTED, handle.interruptedReason, true);
@@ -2180,13 +2256,83 @@ public class AgentRunService implements RunStarter {
         return (int)Math.max(1, Math.min(Integer.MAX_VALUE, Math.min(local, wire)));
     }
 
+    private void enforceBudgetCap(String runId, RunHandle handle, RunUsageAccumulator runUsage,
+        BudgetSettings.Snapshot caps, double todayPriorUsd) {
+        if (handle.budgetExceededReason != null || caps == null
+            || (caps.runCostCapUsd() <= 0.0 && caps.dailyCostCapUsd() <= 0.0)) {
+            return;
+        }
+        double runUsd = runUsage.usdCost();
+        String reason = null;
+        if (caps.runCostCapUsd() > 0.0 && runUsd > caps.runCostCapUsd()) {
+            reason =
+                String.format(java.util.Locale.ROOT, "单次运行费用 $%.4f 已超过上限 $%.4f，本次运行已中止。", runUsd, caps.runCostCapUsd());
+        } else if (caps.dailyCostCapUsd() > 0.0 && (todayPriorUsd + runUsd) > caps.dailyCostCapUsd()) {
+            reason = String.format(java.util.Locale.ROOT, "今日累计费用 $%.4f 已超过每日上限 $%.4f，本次运行已中止。", todayPriorUsd + runUsd,
+                caps.dailyCostCapUsd());
+        }
+        if (reason == null) {
+            return;
+        }
+        handle.budgetExceededReason = reason;
+        log.warn("Run {} triggered cost budget cap: {}", runId, reason);
+        boolean firstCancel;
+        Thread worker;
+        synchronized (handle) {
+            handle.accepting = false;
+            firstCancel = !handle.cancelled.getAndSet(true);
+            worker = handle.workerThread;
+        }
+        if (worker != null && worker != Thread.currentThread()) {
+            worker.interrupt();
+            BoundedHttp.abortThread(worker);
+            WireClient.abortThread(worker);
+        }
+        if (firstCancel) {
+            releaseWaiters(handle, reason);
+        }
+    }
+
     private void publish(String sessionId, String runId, SessionEvent event) {
-        try {
-            sessions.publish(sessionId, runId, event);
-        } catch (RuntimeException e) {
-            log.warn("Dropped event {} for session {}", event.type().wireName(), sessionId, e);
+        int maxAttempts = isTerminalEvent(event) ? TERMINAL_RETRY_BACKOFF_MS.length + 1 : 1;
+        for (int attempt = 0; attempt < maxAttempts; attempt++) {
+            try {
+                sessions.publish(sessionId, runId, event);
+                break;
+            } catch (RuntimeException e) {
+                if (attempt + 1 < maxAttempts && isSqliteBusy(e)) {
+                    sleepRetryBackoff(TERMINAL_RETRY_BACKOFF_MS[attempt]);
+                    continue;
+                }
+                log.warn("Dropped event {} for session {}", event.type().wireName(), sessionId, e);
+                break;
+            }
         }
         extensions.relayCoordinationEvent(sessionId, runId, event);
+    }
+
+    private static boolean isTerminalEvent(SessionEvent event) {
+        return event instanceof RunCompleted || event instanceof RunFailed || event instanceof RunCancelled
+            || event instanceof RunEnded;
+    }
+
+    private static boolean isSqliteBusy(Throwable error) {
+        for (Throwable cursor = error; cursor != null; cursor = cursor.getCause()) {
+            String message = cursor.getMessage();
+            if (message != null && (message.contains("SQLITE_BUSY") || message.contains("SQLITE_LOCKED")
+                || message.contains("database is locked") || message.contains("database table is locked"))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void sleepRetryBackoff(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     @PostConstruct

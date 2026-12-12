@@ -102,6 +102,24 @@ public final class InMemoryRunCheckpointRepository implements RunCheckpointRepos
     }
 
     @Override
+    public synchronized int retirePriorForSession(String sessionId, String activeRunId) {
+        int retired = 0;
+        for (Map.Entry<String, RunCheckpoint> entry : checkpoints.entrySet()) {
+            RunCheckpoint cp = entry.getValue();
+            if (cp.sessionId().equals(sessionId) && !cp.runId().equals(activeRunId)
+                && (RunCheckpoint.STATUS_INTERRUPTED.equals(cp.status())
+                    || RunCheckpoint.STATUS_PAUSED.equals(cp.status()))) {
+                entry.setValue(new RunCheckpoint(cp.runId(), cp.sessionId(), cp.phase(), cp.step(), cp.lastToolCallId(),
+                    cp.lastSuccessfulStep(), cp.nextAction(), cp.workspace(), RunCheckpoint.STATUS_SUPERSEDED, null,
+                    null, cp.heartbeatAt(), cp.updatedAt(), cp.executionMode(), cp.skill(), cp.journalGroupId(),
+                    cp.deferredTools()));
+                retired++;
+            }
+        }
+        return retired;
+    }
+
+    @Override
     public synchronized int deleteBySession(String sessionId) {
         int before = checkpoints.size();
         checkpoints.values().removeIf(checkpoint -> checkpoint.sessionId().equals(sessionId));

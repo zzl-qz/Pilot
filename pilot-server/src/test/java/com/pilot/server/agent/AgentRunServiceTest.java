@@ -13,8 +13,12 @@ import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.withSettings;
 
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.SQLException;
+import java.time.Clock;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -32,6 +36,8 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.Mockito;
+import org.springframework.beans.factory.ObjectProvider;
 
 import com.pilot.core.WindowsJdkLoopbackCondition;
 import com.pilot.core.approval.ApprovalBroker;
@@ -53,9 +59,11 @@ import com.pilot.core.message.ToolCall;
 import com.pilot.core.model.ModelClient;
 import com.pilot.core.model.ModelClientException;
 import com.pilot.core.model.ModelFailureKind;
+import com.pilot.core.model.ModelPricing;
 import com.pilot.core.model.ModelProfile;
 import com.pilot.core.model.ModelResponse;
 import com.pilot.core.model.ModelUsage;
+import com.pilot.core.model.RequestTotals.Summary;
 import com.pilot.core.model.ToolDefinition;
 import com.pilot.core.model.diagnostics.ModelRequestScope;
 import com.pilot.core.permission.PermissionMode;
@@ -67,19 +75,26 @@ import com.pilot.core.session.model.SessionStatus;
 import com.pilot.core.session.repository.RunRepository;
 import com.pilot.core.session.repository.memory.InMemoryConversationRepository;
 import com.pilot.core.session.repository.memory.InMemoryPlanRepository;
+import com.pilot.core.session.repository.memory.InMemorySessionRepository;
 import com.pilot.core.tool.SnapshotSink;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.agent.UpdatePlanTool;
 import com.pilot.core.tool.code.CodeSymbolTool;
+import com.pilot.core.tool.command.CommandTaskManager;
 import com.pilot.core.tool.file.ReadFileTool;
 import com.pilot.core.tool.runtime.ReadTracker;
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.server.attachment.AttachmentLimits;
+import com.pilot.server.attachment.AttachmentReferences;
+import com.pilot.server.attachment.AttachmentService;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.config.CompletionGateSettings;
 import com.pilot.server.config.SkillProperties;
 import com.pilot.server.config.WebSearchProperties;
+import com.pilot.server.maintenance.RetentionService;
+import com.pilot.server.maintenance.backup.BackupService;
 import com.pilot.server.model.ModelProperties;
 import com.pilot.server.model.ModelSettings;
 import com.pilot.server.observability.RunMetrics;
@@ -91,7 +106,12 @@ import com.pilot.server.skill.SkillService;
 import com.pilot.server.store.InMemorySettingsStore;
 import com.pilot.server.store.PilotDataDir;
 import com.pilot.server.store.QueuedMessageRepository;
+import com.pilot.server.store.SqliteStore;
+import com.pilot.server.store.StorageHealthService;
 import com.pilot.server.tool.WorkspaceToolFactory;
+import com.pilot.server.usage.BudgetSettings;
+import com.pilot.server.usage.UsageService;
+import com.pilot.server.validation.ValidationLedger;
 import com.pilot.server.workspace.RunSnapshotService;
 
 import tools.jackson.databind.json.JsonMapper;
@@ -2063,6 +2083,163 @@ class AgentRunServiceTest {
             boolean refreshedBrief = seenRequests.stream().skip(2).flatMap(List::stream).map(Message::content)
                 .anyMatch(c -> c.contains("运行开始后命令和规则文件会被锁定"));
             assertTrue(refreshedBrief, "热切换严格收尾门禁后应刷新 RepositoryContext 摘要，不命中过期缓存");
+        }
+    }
+
+    @Test
+    void budgetCapZeroNeverThrottlesAndPositiveCapsAbortWithBudgetLimited() throws Exception {
+        ModelProfile pricedProfile =
+            new ModelProfile(ModelProfile.PROVIDER_OPENAI, "gpt-priced", ModelProfile.CACHE_NONE, null, false, false,
+                false, ModelProfile.COMPACTION_SHORT, new ModelPricing("USD", BigDecimal.valueOf(1000),
+                    BigDecimal.valueOf(1000), BigDecimal.valueOf(1000), BigDecimal.valueOf(1000), "unit-test"));
+        AtomicInteger calls = new AtomicInteger();
+        ModelClient pricedModel = new ModelClient() {
+            @Override
+            public ModelProfile profile() {
+                return pricedProfile;
+            }
+
+            @Override
+            public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools) {
+                calls.incrementAndGet();
+                return new ModelResponse("完成一次计费响应", List.of(), new ModelUsage(1_000, 1_000, 0, true));
+            }
+        };
+        try (Fixture fixture = new Fixture(pricedModel, 4, false, 1, PermissionMode.AUTO)) {
+            var budgets = new BudgetSettings(new InMemorySettingsStore());
+            var realRepo = new InMemorySessionRepository() {
+                private final List<EventEnvelope> recordedUsage = new ArrayList<>();
+
+                @Override
+                public synchronized EventEnvelope append(String sessionId, String runId, Instant timestamp,
+                    SessionEvent event, SessionStatus status) {
+                    EventEnvelope env = super.append(sessionId, runId, timestamp, event, status);
+                    if (event instanceof RunUsageUpdated) {
+                        recordedUsage.add(env);
+                    }
+                    return env;
+                }
+
+                @Override
+                public synchronized List<EventEnvelope> eventsOfType(String type, Instant since) {
+                    return recordedUsage.stream().filter(e -> e.type().equals(type) && !e.timestamp().isBefore(since))
+                        .toList();
+                }
+            };
+            SessionService sharedSessions = new SessionService(Clock.systemUTC(), realRepo);
+            var usageService = new UsageService(realRepo, sharedSessions);
+            fixture.service.setBudgetSettings(budgets);
+            fixture.service.setUsageService(usageService);
+
+            // 1. 默认 0.0 不限流，正常 COMPLETED
+            fixture.start();
+            fixture.awaitFinished("COMPLETED");
+            assertEquals(1, calls.get());
+
+            // 2. 配置单次上限 $1.50（单次请求计费 $2.00 > $1.50）应触发 BUDGET_LIMITED
+            budgets.update(1.50, 0.0);
+            fixture.start();
+            fixture.awaitFinished("BUDGET_LIMITED");
+            assertEquals(2, calls.get());
+            assertTrue(fixture.sessions.events(fixture.sessionId).stream()
+                .anyMatch(env -> env.payload() instanceof RunFailed f && "BUDGET_LIMITED".equals(f.code())));
+
+            // 3. 配置每日上限 $1.50 且今日已有累计消费 >= $1.50，预检应直接阻断，不再发起模型请求
+            String priorSessionId = sharedSessions.createSession("prior-spend", workspace.toString()).id();
+            sharedSessions.publish(priorSessionId, "prior_run", new RunUsageUpdated(1, 1_000, 1_000, 0, 100, 1000, true,
+                new Summary(1, 0, 0, 0, 0, 1, Map.of("USD", BigDecimal.valueOf(2.0)), true)));
+            budgets.update(0.0, 1.50);
+            int callsBeforeDaily = calls.get();
+            fixture.start();
+            fixture.awaitFinished("BUDGET_LIMITED");
+            assertEquals(callsBeforeDaily, calls.get(), "超每日预算预检应在调用模型前直接 BUDGET_LIMITED 终止");
+        }
+    }
+
+    @Test
+    void retentionPurgeNowDoesNotBlockWhileAgentRunWaitsInWorkerThread() throws Exception {
+        CountDownLatch inRun = new CountDownLatch(1);
+        CountDownLatch releaseRun = new CountDownLatch(1);
+        ModelClient blocking = (messages, tools) -> {
+            inRun.countDown();
+            await(releaseRun);
+            return new ModelResponse("done", List.of());
+        };
+        try (Fixture fixture = new Fixture(blocking, 2)) {
+            fixture.start();
+            await(inRun);
+            PilotDataDir dataDir = new PilotDataDir(dataRoot.toString());
+            @SuppressWarnings("unchecked")
+            ObjectProvider<SqliteStore> emptyStore = mock(ObjectProvider.class);
+            var retention = new RetentionService(1, 0, 1, 1, emptyStore,
+                new RunSnapshotService(JsonMapper.builder().build(), dataDir), mock(BackupService.class), dataDir,
+                fixture.sessions, new AttachmentService("", dataDir, AttachmentLimits.defaults()),
+                new ValidationLedger(dataDir, JsonMapper.builder().build()), new RunRegistry(),
+                mock(AttachmentReferences.class), new StorageHealthService());
+            var report = retention.purgeNow();
+            assertEquals(0, report.events(), "运行阻塞等待期间 purgeNow() 不得被外层 maintenance.activity() 锁死");
+            releaseRun.countDown();
+            fixture.awaitFinished("COMPLETED");
+        } finally {
+            releaseRun.countDown();
+        }
+    }
+
+    @Test
+    void terminalEventRetriesTransientSqliteBusyBeforeGivingUp() throws Exception {
+        AtomicInteger completedAttempts = new AtomicInteger();
+        var flakyRepo = Mockito.spy(new InMemorySessionRepository());
+        Mockito.doAnswer(inv -> {
+            SessionEvent payload = inv.getArgument(3);
+            if (payload instanceof RunCompleted && completedAttempts.getAndIncrement() < 2) {
+                throw new IllegalStateException(new SQLException("database is locked (SQLITE_BUSY)"));
+            }
+            return inv.callRealMethod();
+        }).when(flakyRepo).append(anyString(), anyString(), any(Instant.class), any(SessionEvent.class),
+            any(SessionStatus.class));
+        ModelClient simple = (messages, tools) -> new ModelResponse("完成", List.of());
+        SessionService retrySessions = new SessionService(Clock.systemUTC(), flakyRepo);
+        Path ws = workspace;
+        String sid = retrySessions.createSession("busy-retry", ws.toString()).id();
+        AgentProperties props = new AgentProperties(ws.toString(), PermissionMode.AUTO, 4, 3, 5, 300, 1, 60_000, false,
+            false, null, null, null, null, null, null, null, null, null, "off");
+        PilotDataDir dd = new PilotDataDir(dataRoot.resolve("retry").toString());
+        WorkspaceToolFactory factory = mock(WorkspaceToolFactory.class, withSettings().mockMaker(SUBCLASS));
+        when(factory.resolve(anyString())).thenReturn(ws);
+        when(factory.registryFor(anyString(), anyList(), any(PlanSink.class))).thenReturn(new ToolRegistry());
+        when(factory.sessionExtras(anyString(), anyString())).thenReturn(List.of());
+        RunSnapshotService snaps = new RunSnapshotService(JsonMapper.builder().build(), dd);
+        TaskControlService tc = new TaskControlService(JsonMapper.builder().build(), dd);
+        var cmdTasks = new CommandTaskManager(dd.file("commands"), JsonMapper.builder().build());
+        var plans = new InMemoryPlanRepository();
+        SkillService skills = new SkillService(new SkillProperties(true, null, false), props, dd);
+        var prep = new AgentRunPreparation(retrySessions, factory, props, tc, cmdTasks, snaps, plans,
+            JsonMapper.builder().build(), skills);
+        BlockingQueue<String> doneStatuses = new LinkedBlockingQueue<>();
+        RunMetrics rm = new RunMetrics() {
+            @Override
+            public void recordRun(String status, long durationMs) {
+                super.recordRun(status, durationMs);
+                doneStatuses.add(status);
+            }
+        };
+        AgentRunService svc = new AgentRunService(retrySessions, simple, factory,
+            new PolicyPermissionGate(PermissionMode.AUTO), ApprovalBroker.denyAll(), props,
+            new ModelSettings(new ModelProperties("", "http://localhost", "test", List.of()),
+                new InMemorySettingsStore()),
+            snaps, new RunRegistry(), RunRepository.noop(), new InMemoryConversationRepository(), plans,
+            JsonMapper.builder().build(), dd, new QueuedMessageRepository(), rm, tc, cmdTasks, prep,
+            new DeferredToolRegistry(), null, null, null);
+        try {
+            String rid = svc.claimRun(sid).orElseThrow();
+            retrySessions.publish(sid, rid, new RunStarted("go"));
+            svc.start(sid, rid, "go");
+            assertEquals("COMPLETED", doneStatuses.poll(5, TimeUnit.SECONDS));
+            assertEquals(3, completedAttempts.get(), "终态 RunCompleted 遇到 SQLITE_BUSY 应自动退避重试并最终成功落库");
+            assertTrue(retrySessions.events(sid).stream().anyMatch(env -> env.payload() instanceof RunCompleted));
+        } finally {
+            svc.shutdown();
+            cmdTasks.close();
         }
     }
 }
