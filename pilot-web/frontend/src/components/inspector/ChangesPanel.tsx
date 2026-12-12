@@ -3,11 +3,7 @@ import { ReviewActions } from '../ReviewActions.jsx';
 import { ActionButton } from '../ui/ActionButton.js';
 import { EmptyState } from '../ui/EmptyState.js';
 import { ChangeFilesSection } from './changes/ChangeRow.jsx';
-import {
-  ChangesStatusBanners,
-  ChangesTotalsMeta,
-  DiffModeSwitch,
-} from './changes/ChangesStatusParts.jsx';
+import { ChangesStatusBanners, ChangesTotalsMeta } from './changes/ChangesStatusParts.jsx';
 import { DiffView } from './changes/DiffView.jsx';
 import { MultiFileDiffView } from './changes/MultiFileDiffView.jsx';
 import { ReviewBottomBar } from './changes/ReviewBottomBar.js';
@@ -17,7 +13,7 @@ import { useChangesPanelState } from './changes/shared.jsx';
 import './inspector.css';
 import './universal-preview.css';
 
-/* ---------- 变更面板 ---------- */
+/* ---------- 变更面板（Antigravity 极简审阅） ---------- */
 export function ChangesPanel() {
   const {
     expanded,
@@ -46,10 +42,13 @@ export function ChangesPanel() {
     setCommitting,
     queuedComments,
     submittingComments,
-    commitOpenRequest,
-    setCommitOpenRequest,
-    requestedGitPanel,
-    setRequestedGitPanel,
+    activeGitDrawer,
+    setActiveGitDrawer,
+    toggleGitDrawer,
+    dockFeedback,
+    setDockFeedback,
+    filesCollapsed,
+    toggleFilesCollapsed,
     diffMode,
     toggleDiffMode,
     branches,
@@ -90,7 +89,6 @@ export function ChangesPanel() {
     handleAskUndo,
     toggleUntracked,
     handleScopeChange,
-    handleToggleBranchScope,
     handleGitMutated,
     branchSummary,
     reviewedCount,
@@ -98,7 +96,7 @@ export function ChangesPanel() {
     preParsed,
     preParsedTruncated,
   } = useChangesPanelState();
-  // 还没开始任务时没有会话，也就没有工作区可读；给一句明确的话，别显示「没有改动」
+
   if (!sessionId) {
     return (
       <div className="panel-empty">
@@ -110,14 +108,18 @@ export function ChangesPanel() {
       </div>
     );
   }
+
+  const showGitDock = !scoped && isGit;
+  const showCheckboxes = Boolean(canCommit && activeGitDrawer === 'commit');
+
   return (
     <div id="panel-changes" className={`panel${expanded ? ' is-expanded' : ''}`}>
-      {' '}
       <div className="changes-bar">
-        {' '}
         <ChangesTotalsMeta
-          scope={isBranchScope ? 'workspace' : scope}
+          scope={scope}
           isGit={isGit}
+          isBranchScope={isBranchScope}
+          branchSummary={branchSummary}
           lastRunId={lastRunId}
           empty={empty}
           loading={loading}
@@ -127,10 +129,8 @@ export function ChangesPanel() {
           trackedCount={tracked.length}
           totals={totals}
           onScopeChange={handleScopeChange}
-        />{' '}
+        />
         <div className="changes-bar-right">
-          {' '}
-          {!empty && <DiffModeSwitch diffMode={diffMode} onChange={toggleDiffMode} />}
           <ActionButton
             size="xs"
             variant={expanded ? 'secondary' : 'ghost'}
@@ -140,9 +140,8 @@ export function ChangesPanel() {
             title={expanded ? '退出全屏审阅' : '全屏审阅'}
             onClick={() => useStore.getState().setUi({ reviewExpanded: !expanded })}
           >
-            {' '}
             {expanded ? '退出' : '全屏'}
-          </ActionButton>{' '}
+          </ActionButton>
           <ReviewActions
             key={`${sessionId}:${sessionEpoch}:${workspace}:${scope}`}
             files={files}
@@ -157,19 +156,10 @@ export function ChangesPanel() {
               setRefresh((value) => value + 1);
               void loadGitTools();
             }}
-          />{' '}
-        </div>{' '}
-      </div>{' '}
-      <GitActionsBar
-        sessionId={sessionId}
-        isGit={isGit}
-        isBranchScope={isBranchScope}
-        branchSummary={branchSummary}
-        running={running}
-        requestedPanel={requestedGitPanel}
-        onToggleBranchScope={handleToggleBranchScope}
-        onGitMutated={handleGitMutated}
-      />{' '}
+          />
+        </div>
+      </div>
+
       <ChangesStatusBanners
         scoped={scoped}
         scope={scope}
@@ -181,27 +171,17 @@ export function ChangesPanel() {
         restoring={restoring}
         changesState={state}
         empty={empty}
-      />{' '}
-      {canCommit && (
-        <GitCommitBar
-          sessionId={sessionId}
-          fileCount={files.length}
-          selectedPaths={selectedPaths}
-          allPaths={allPaths}
-          openRequest={commitOpenRequest}
-          onSelectAll={handleSelectAll}
-          onClearSelection={handleClearSelection}
-          onCommitted={handleCommitted}
-          onBusyChange={setCommitting}
-        />
-      )}
+      />
+
       {diffMode === 'all' ? (
         <MultiFileDiffView
           report={report}
           files={files}
           scoped={scoped}
+          canUndo={canUndo}
           reviewedPaths={reviewedPaths}
           comments={queuedComments}
+          onChangeDiffMode={toggleDiffMode}
           onAddComment={handleAddQueuedComment}
           onClearComments={handleClearQueuedComments}
           onToggleReviewed={toggleReviewed}
@@ -224,9 +204,13 @@ export function ChangesPanel() {
           emptyMessage={emptyMessage}
           view={view}
           reviewedPaths={reviewedPaths}
-          canCommit={canCommit}
+          showCheckboxes={showCheckboxes}
           selectedSet={selectedSet}
           onToggleSelect={toggleSelected}
+          filesCollapsed={filesCollapsed}
+          onToggleFilesCollapsed={toggleFilesCollapsed}
+          diffMode={diffMode}
+          onChangeDiffMode={toggleDiffMode}
           confirmPath={confirm?.type === 'one' ? confirm.path : null}
           canUndo={canUndo}
           busy={restoring || committing || gitBusy}
@@ -236,7 +220,6 @@ export function ChangesPanel() {
           onCancelUndo={handleCancelUndo}
           onUndo={handleUndoFile}
         >
-          {' '}
           {view ? (
             <DiffView
               key={`${sessionId}:${scope}:${runId}:${view}`}
@@ -266,39 +249,80 @@ export function ChangesPanel() {
           ) : null}
         </ChangeFilesSection>
       )}
-      <ReviewBottomBar
-        queuedCount={queuedComments.length}
-        submittingComments={submittingComments}
-        onSubmitComments={() => {
-          void handleSubmitQueuedComments();
-        }}
-        onClearComments={handleClearQueuedComments}
-        showGitActions={!scoped && isGit}
-        canCommit={canCommit}
-        selectedCount={selectedPaths.length}
-        running={running}
-        onTriggerCommit={() => setCommitOpenRequest((n) => n + 1)}
-        onTriggerPush={() =>
-          setRequestedGitPanel((prev) => ({ panel: 'push', nonce: (prev?.nonce || 0) + 1 }))
-        }
-        onTriggerPr={() =>
-          setRequestedGitPanel((prev) => ({ panel: 'pr', nonce: (prev?.nonce || 0) + 1 }))
-        }
-      />{' '}
-      {!scoped && isGit && (
-        <div className="git-drawers-footer">
-          {' '}
-          <GitToolsDrawer
-            sessionId={sessionId}
-            workspace={workspace}
-            branches={branches}
-            stashes={stashes}
-            gitBusy={gitBusy}
+
+      {(queuedComments.length > 0 || showGitDock || Boolean(dockFeedback)) && (
+        <div className="review-bottom-dock">
+          {showGitDock && activeGitDrawer && (
+            <div className="review-drawer-sheet">
+              {activeGitDrawer === 'commit' && canCommit && (
+                <GitCommitBar
+                  sessionId={sessionId}
+                  fileCount={files.length}
+                  selectedPaths={selectedPaths}
+                  allPaths={allPaths}
+                  onSelectAll={handleSelectAll}
+                  onClearSelection={handleClearSelection}
+                  onCommitted={handleCommitted}
+                  onFeedback={setDockFeedback}
+                  onClose={() => setActiveGitDrawer(null)}
+                  onBusyChange={setCommitting}
+                />
+              )}
+              {(activeGitDrawer === 'amend' || activeGitDrawer === 'push' || activeGitDrawer === 'pr') && (
+                <GitActionsBar
+                  sessionId={sessionId}
+                  panel={activeGitDrawer}
+                  running={running}
+                  onFeedback={setDockFeedback}
+                  onClose={() => setActiveGitDrawer(null)}
+                  onGitMutated={handleGitMutated}
+                />
+              )}
+              {activeGitDrawer === 'tools' && (
+                <GitToolsDrawer
+                  sessionId={sessionId}
+                  workspace={workspace}
+                  branches={branches}
+                  stashes={stashes}
+                  gitBusy={gitBusy}
+                  running={running}
+                  onLoadTools={loadGitTools}
+                  onOpenAmend={() => setActiveGitDrawer('amend')}
+                  onClose={() => setActiveGitDrawer(null)}
+                  onRunGitAction={runGitAction}
+                />
+              )}
+              {activeGitDrawer === 'history' && (
+                <GitHistoryDrawer
+                  sessionId={sessionId}
+                  isGit={isGit}
+                  refreshRevision={historyRevision}
+                  onClose={() => setActiveGitDrawer(null)}
+                />
+              )}
+            </div>
+          )}
+          <ReviewBottomBar
+            queuedCount={diffMode === 'all' ? 0 : queuedComments.length}
+            submittingComments={submittingComments}
+            onSubmitComments={() => {
+              void handleSubmitQueuedComments();
+            }}
+            onClearComments={handleClearQueuedComments}
+            dockFeedback={dockFeedback}
+            onDismissFeedback={() => setDockFeedback(null)}
+            showGitActions={showGitDock}
+            canCommit={canCommit}
+            fileCount={files.length}
+            selectedCount={selectedPaths.length}
             running={running}
-            onLoadTools={loadGitTools}
-            onRunGitAction={runGitAction}
-          />{' '}
-          <GitHistoryDrawer sessionId={sessionId} isGit={isGit} refreshRevision={historyRevision} />{' '}
+            activeDrawer={activeGitDrawer}
+            currentBranch={branches?.current || ''}
+            onToggleDrawer={(drawer) => {
+              setDockFeedback(null);
+              toggleGitDrawer(drawer);
+            }}
+          />
         </div>
       )}
     </div>

@@ -121,6 +121,7 @@ useStore.setState({
   }
 });
 useStore.getState().setUi({ inspectorOpen: true, inspectorTab: 'changes', reviewRunId: null, changeView: null });
+useStore.getState().setTheme?.('dark');
 createRoot(document.getElementById('root')).render(React.createElement(UiProvider, null, React.createElement(ChangesPanel)));
 </script></body></html>`;
 
@@ -156,23 +157,34 @@ async function runChecks(page, name) {
     if (rootEl) rootEl.style.width = '460px';
   });
 
-  // 1. 首文件自动选中 + 顶部零废话行 + GitCommitBar 默认单行收折（32–36px）
+  // 1. 首文件自动选中 + 单行无冗余顶栏 + 底部一体化栏默认收折（不预渲染提交框/勾选框）
   await page.locator('#change-diff').waitFor();
   assert.equal(await page.locator('.change-view-path').innerText(), 'src/sample.ts', '打开面板应自动选中首个改动文件');
   assert.match(await page.locator('#change-diff .diff-line.is-hunk code.diff-code').first().innerText(), /@@ -1200,3 \+1200,3 @@/, '统一视图 hunk 头文本必须正常显示');
   assert.equal(await page.locator('.review-scope-note').count(), 0, '工作区范围绝不渲染常驻 .review-scope-note');
   assert.equal(await page.locator('.review-line-hint').count(), 0, '绝不渲染常驻 .review-line-hint');
   assert.equal(await page.locator('.review-feedback').count(), 0, '未选行时批注框必须 0 占位');
+  assert.equal(await page.locator('.change-select-cell').count(), 0, '未展开提交抽屉时隐藏文件复选框，保持 Antigravity 极简列表');
   const scopeSelect = page.getByLabel('审阅范围');
   assert.match(await scopeSelect.getAttribute('title') || '', /未提交改动/, '审阅范围说明应放入 select title');
 
-  const commitHeadBox = await page.locator('.git-commit-head:has(.git-commit-count)').boundingBox();
-  assert.ok(commitHeadBox && commitHeadBox.height >= 32 && commitHeadBox.height <= 38, `GitCommitBar 收折行高应为 32–36px，实际 ${commitHeadBox?.height}`);
-  assert.equal(await page.getByLabel('Git 提交说明').count(), 0, 'GitCommitBar 默认收折不渲染 textarea');
-  assert.match(await page.locator('.git-commit-count').innerText(), /已选 2\/3 个改动文件/);
+  const bottomBarBox = await page.locator('#review-bottom-bar').boundingBox();
+  assert.ok(bottomBarBox && bottomBarBox.height >= 32 && bottomBarBox.height <= 44, `审阅底栏默认收折高度应为 32–44px，实际 ${bottomBarBox?.height}`);
+  assert.equal(await page.getByLabel('Git 提交说明').count(), 0, 'Git 提交抽屉默认收折不渲染 textarea');
+  assert.match(await page.locator('#review-bottom-bar .git-commit-count').innerText(), /2\/3/);
 
-  const barOverflow = await page.locator('.changes-bar').evaluate((el) => el.scrollWidth > el.clientWidth + 1);
-  assert.equal(barOverflow, false, '460px 检查器顶栏不应横向溢出');
+  const barMetrics = await page.locator('.changes-bar').evaluate((el) => ({
+    overflow: el.scrollWidth > el.clientWidth + 1,
+    height: el.getBoundingClientRect().height
+  }));
+  assert.equal(barMetrics.overflow, false, '460px 检查器顶栏不应横向溢出');
+  assert.ok(barMetrics.height <= 44, `460px 下 .changes-bar 应保持单行 <= 44px，实际 ${barMetrics.height}`);
+
+  const diffBox = await page.locator('#change-diff').boundingBox();
+  assert.ok(diffBox && diffBox.height >= 420, `860px 视口下去除堆叠冗余后 #change-diff 应占 >= 420px 主视口高度，实际 ${diffBox?.height}`);
+  if (name === 'chromium') {
+    await page.screenshot({ path: join(output, `${name}-git-changes-dark-default.png`), animations: 'disabled' });
+  }
 
   // 2. 窄屏 460px 下 Unified 零裁切 & 行号防挤压
   const unifiedCheck = await page.locator('#change-diff').evaluate((el) => {
@@ -226,7 +238,12 @@ async function runChecks(page, name) {
   assert.ok(splitNarrow.gutterW >= 38 && splitNarrow.noOverlap, `分栏行号列不得被挤压错位: ${JSON.stringify(splitNarrow)}`);
   assert.equal(splitNarrow.panelOverflow, false, '460px 分栏不得产生面板级横向溢出');
 
-  // 5. 手动点击 × 关闭当前文件后记住意图，切换范围恢复自动首文件选中
+  // 5. 手动点击 × 关闭当前文件后记住意图，测试折叠列表、切换范围（含 branch / run）恢复自动首文件选中
+  await page.locator('.changes-files-toggle').click();
+  assert.equal(await page.locator('#change-files').count(), 0, '点击文件折叠按钮应收起 #change-files 释放最大 diff 高度');
+  await page.locator('.changes-files-toggle').click();
+  await page.locator('#change-files').waitFor();
+
   await page.getByRole('button', { name: '关闭差异', exact: true }).click();
   await page.locator('#change-diff').waitFor({ state: 'hidden' });
   await page.locator('.change-untracked-toggle').click();
@@ -234,6 +251,7 @@ async function runChecks(page, name) {
   await scopeSelect.selectOption('run');
   await page.locator('#change-diff').waitFor();
   assert.equal(await page.locator('.change-view-path').innerText(), 'src/z-helper.ts', '切换审阅范围应自动选中首文件');
+  assert.equal(await scopeSelect.locator('option[value="branch"]').count(), 1, '审阅范围下拉应内置「当前分支」选项');
   await scopeSelect.selectOption('workspace');
   await page.locator('.change-view-path').filter({ hasText: 'src/sample.ts' }).waitFor();
 
@@ -260,14 +278,15 @@ async function runChecks(page, name) {
   await page.locator('#review-bottom-bar').waitFor();
   assert.equal(await page.locator('#review-bottom-bar').getByRole('button', { name: '推送', exact: true }).count(), 1);
 
-  // 7. 点击「准备提交」展开 GitCommitBar、生成草稿、提交后自动收折
+  // 7. 点击「准备提交」展开底部提交抽屉并露出文件勾选框，生成草稿、提交后自动收折并显示结果回显
   await page.getByRole('button', { name: '准备提交', exact: true }).click();
   await page.getByLabel('Git 提交说明').waitFor();
+  assert.ok((await page.locator('.change-select-cell').count()) >= 2, '展开提交抽屉后应显示文件复选框');
   await page.getByRole('button', { name: '生成草稿', exact: true }).click();
   await page.waitForFunction(() => document.querySelector('.git-commit-input')?.value.includes('优化代码审阅面板'));
   await page.getByRole('button', { name: '提交 (2)', exact: true }).click();
   await page.getByLabel('Git 提交说明').waitFor({ state: 'hidden' });
-  await page.locator('.git-commit-feedback.is-ok').filter({ hasText: 'b2c3d4e' }).waitFor();
+  await page.locator('.review-dock-feedback.is-ok').filter({ hasText: 'b2c3d4e' }).waitFor();
 
   // 8. 通过 ••• 菜单触发放弃未暂存改动（失败提示 + 成功提示），并在 1280px 全宽下复测零溢出
   await page.evaluate(() => {
@@ -285,9 +304,11 @@ async function runChecks(page, name) {
   await page.locator('.change-view-bar').getByRole('button', { name: '确认', exact: true }).click();
   await page.getByRole('status').filter({ hasText: '已放弃 src/sample.ts 的未暂存改动' }).waitFor();
 
-  // 9. 展开「本地 Git 工具」测试切换分支冲突、stash 保存与弹出
-  const tools = page.locator('details').filter({ hasText: '本地 Git 工具' });
-  await tools.locator('summary').click();
+  // 9. 点击底栏「历史」查看提交记录，再点「Git 工具」测试分支切换冲突与 stash 保存/弹出
+  await page.locator('#review-git-history-btn').click();
+  await page.locator('#git-history-drawer').filter({ hasText: '初始化变更面板' }).waitFor();
+  await page.locator('#review-git-tools-btn').click();
+  await page.locator('#git-tools-drawer').waitFor();
   await page.getByLabel('切换本地分支').selectOption('feature/demo');
   await page.getByRole('alert').filter({ hasText: '本地改动会与目标分支冲突' }).waitFor();
   await page.getByLabel('stash 说明').fill('checkpoint');
@@ -295,6 +316,8 @@ async function runChecks(page, name) {
   await page.getByRole('button', { name: '弹出' }).click();
   await page.getByRole('status').filter({ hasText: '已弹出 stash@{0}' }).waitFor();
   await page.screenshot({ path: join(output, `${name}-git-changes-dark.png`), animations: 'disabled' });
+  await page.getByRole('button', { name: '关闭本地 Git 工具', exact: true }).click();
+  await page.locator('#git-tools-drawer').waitFor({ state: 'hidden' });
 
   // 10. 未跟踪文件撤销走 restoreChanges
   await page.locator('button.change-row[title="src/new.ts"]').hover();
@@ -302,14 +325,15 @@ async function runChecks(page, name) {
   await page.locator('.change-row.is-confirm').getByRole('button', { name: '撤销', exact: true }).click();
   await page.waitForFunction(() => window.calls.some(([action]) => action === 'restore'));
 
-  // 11. 空态检查（无未提交改动，干净克制）
+  // 11. 空态检查（无未提交改动，干净克制，且准备提交按钮隐藏）
   await page.evaluate(() => {
     window.store.setState({ changeReport: { gitRepository: true, files: [], diff: '' } });
     window.store.getState().setUi({ changeView: null });
   });
   await page.locator('.changes-empty-title').filter({ hasText: '暂无未提交改动' }).waitFor();
   assert.equal(await page.locator('#git-commit-panel').count(), 0);
-  await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
+  assert.equal(await page.locator('#review-bottom-bar').getByRole('button', { name: '准备提交', exact: true }).count(), 0);
+  await page.evaluate(() => { window.store.getState().setTheme?.('light'); document.documentElement.dataset.theme = 'light'; });
   await page.screenshot({ path: join(output, `${name}-git-changes-light-empty.png`), animations: 'disabled' });
 
   const calls = await page.evaluate(() => window.calls);

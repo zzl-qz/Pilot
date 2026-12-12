@@ -3,7 +3,7 @@ import { DropdownMenu, type DropdownMenuItemData } from '@astryxdesign/core/Drop
 import type { ChangeFile, DiffFile, DiffLine } from '../../../types/core.js';
 import { api } from '../../../api.js';
 import { useStore } from '../../../store.js';
-import { errorInfo } from '../../../lib/errors.js';
+import { splitPath } from '../../../lib/changes.js';
 import { reviewQuote } from '../../../lib/interaction.js';
 import { hasDiffTruncation, parseDiff } from '../../../lib/diff.js';
 import { supportsAnchoredLayers } from '../../../lib/theme.js';
@@ -28,7 +28,7 @@ import { StatusPill } from '../../ui/StatusPill.js';
 import { formatSelectedRangeLabel } from '../diff-format.js';
 import { DiffReviewFeedback } from './DiffReviewFeedback.jsx';
 import { type QueuedDiffComment } from './MultiFileDiffView.js';
-import { DIFF_LINE_LIMIT, lineStat, type ReviewReport } from './shared.jsx';
+import { DIFF_LINE_LIMIT, executeHunkAction, lineStat, type ReviewReport } from './shared.jsx';
 /**
  * 轻量级差异行号格按钮（Wave 1 高密度虚拟格例外）：
  * 单文件最多渲染 4,000 行（分栏模式最高 8,000 格），避免为每行挂载 Astryx Button 的 15+ hooks 与 live region，
@@ -417,15 +417,7 @@ export const DiffView = memo(function DiffView({
       if (!hunkPatch) return;
       setAcceptingHunk(hunkIndex);
       try {
-        const result = await api.stageHunk(sessionId, path, hunkPatch);
-        if (result?.ok) {
-          useStore.getState().showNotice('已接受并暂存该改动块');
-          await useStore.getState().loadChanges();
-        } else {
-          useStore.getState().showNotice(result?.error || '接受此改动块失败');
-        }
-      } catch (error) {
-        useStore.getState().showNotice('接受此改动块失败：' + errorInfo(error).message);
+        await executeHunkAction({ action: 'accept', sessionId, path, hunkPatch });
       } finally {
         setAcceptingHunk(null);
       }
@@ -439,15 +431,7 @@ export const DiffView = memo(function DiffView({
       if (!hunkPatch) return;
       setDiscardingHunk(hunkIndex);
       try {
-        const result = await api.discardHunk(sessionId, path, hunkPatch);
-        if (result?.ok) {
-          useStore.getState().showNotice('已拒绝并还原该改动块');
-          await useStore.getState().loadChanges();
-        } else {
-          useStore.getState().showNotice(result?.error || '拒绝此改动块失败');
-        }
-      } catch (error) {
-        useStore.getState().showNotice('拒绝此改动块失败：' + errorInfo(error).message);
+        await executeHunkAction({ action: 'discard', sessionId, path, hunkPatch });
       } finally {
         setDiscardingHunk(null);
       }
@@ -614,6 +598,9 @@ export const DiffView = memo(function DiffView({
       }),
     [lines, diffTokens, wordDiffMap],
   );
+  const openSideFile = useCallback(() => {
+    void useStore.getState().openPreview(path);
+  }, [path]);
   const openEditor = useCallback(() => {
     const state = useStore.getState();
     state.setUi({ reviewExpanded: false, previewEdit: true });
@@ -661,6 +648,7 @@ export const DiffView = memo(function DiffView({
           ? change
           : file);
   const viewStat = viewFile ? lineStat(viewFile, 'change-view-stat') : null;
+  const { name: fileName, dir: fileDir } = splitPath(path);
   return (
     <div
       className="change-view"
@@ -677,14 +665,12 @@ export const DiffView = memo(function DiffView({
         }
       }}
     >
-      {' '}
       <div className="change-view-bar">
-        {' '}
         <div className="change-view-file">
-          {' '}
           <span className="change-view-path" title={path}>
-            {path}
-          </span>{' '}
+            {fileDir ? <span className="change-view-dir">{fileDir}</span> : null}
+            <span className="change-view-name">{fileName}</span>
+          </span>
           {viewStat ??
             (untracked ? (
               <StatusPill size="sm" tone="neutral" className="change-view-tag">
@@ -693,16 +679,15 @@ export const DiffView = memo(function DiffView({
             ) : null)}
           {total > 0 && index > 0 && (
             <span className="change-view-index">
-              {index}/{total}
+              {`${index}/${total}`}
             </span>
           )}
-        </div>{' '}
+        </div>
         {canUndo && confirming ? (
           <div className="change-view-actions">
-            {' '}
             <span className="change-view-confirm">
               {untracked ? '删除这个未跟踪文件？' : '放弃未暂存改动？'}
-            </span>{' '}
+            </span>
             <ActionButton
               size="xs"
               variant="danger"
@@ -713,17 +698,16 @@ export const DiffView = memo(function DiffView({
                   if (ok) setConfirming(false);
                 })
               }
-            />{' '}
+            />
             <ActionButton
               size="xs"
               variant="ghost"
               label="取消"
               onClick={() => setConfirming(false)}
-            />{' '}
+            />
           </div>
         ) : (
           <div className="change-view-actions">
-            {' '}
             <IconActionButton
               size="xs"
               variant="ghost"
@@ -733,7 +717,7 @@ export const DiffView = memo(function DiffView({
               disabled={!prevPath}
               icon={<Icon name="chevron" className="diff-nav-prev" />}
               onClick={() => select(prevPath)}
-            />{' '}
+            />
             <IconActionButton
               size="xs"
               variant="ghost"
@@ -743,7 +727,7 @@ export const DiffView = memo(function DiffView({
               disabled={!nextPath}
               icon={<Icon name="chevron" className="diff-nav-next" />}
               onClick={() => select(nextPath)}
-            />{' '}
+            />
             <ActionButton
               size="xs"
               variant={reviewed ? 'secondary' : 'ghost'}
@@ -752,9 +736,19 @@ export const DiffView = memo(function DiffView({
               label={reviewed ? '已审阅 ✓' : '标为已审阅'}
               onClick={() => onToggleReviewed(path)}
             >
-              {' '}
               {reviewed ? '已审阅 ✓' : '已审阅'}
-            </ActionButton>{' '}
+            </ActionButton>
+            {!scoped && change?.status !== 'D' && (
+              <IconActionButton
+                size="xs"
+                variant="ghost"
+                className="change-view-open-btn"
+                title="在侧栏打开文件（保留差异）"
+                label="在侧栏打开文件"
+                icon={<Icon name="file" />}
+                onClick={openSideFile}
+              />
+            )}
             <div className="change-view-more" data-workbench-menu-open={moreOpen || undefined}>
               {' '}
               <DropdownMenu

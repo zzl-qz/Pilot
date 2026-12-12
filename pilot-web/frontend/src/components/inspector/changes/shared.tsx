@@ -3,12 +3,49 @@ import type { ChangeFile, ChangeReport, DiffFile } from '../../../types/core.js'
 import { api } from '../../../api.js';
 import { countChangeFiles, sortChangeFiles, sumChangeLines } from '../../../lib/changes.js';
 import { hasDiffTruncation, normalizePath, parseDiff } from '../../../lib/diff.js';
+import { errorInfo } from '../../../lib/errors.js';
 import { safeLocalStorage, safeSessionStorage } from '../../../lib/safe-storage.js';
 import { useStore } from '../../../store.js';
 import { deriveChangesSummary } from './ChangesStatusParts.jsx';
 import { useBranchReview } from './GitActionsBar.jsx';
 import { useGitTools } from './GitPanels.jsx';
 import { submitQueuedDiffComments, type QueuedDiffComment } from './MultiFileDiffView.jsx';
+
+export type GitDrawerKind = 'commit' | 'amend' | 'push' | 'pr' | 'tools' | 'history';
+
+export interface GitFeedbackBanner {
+  text: string;
+  error?: boolean;
+  linkUrl?: string;
+  linkLabel?: string;
+}
+
+/** 共享按块接受/拒绝补丁动作，统一 toast 与列表刷新逻辑。 */
+export async function executeHunkAction(options: {
+  action: 'accept' | 'discard';
+  sessionId: string;
+  path: string;
+  hunkPatch: string;
+}): Promise<boolean> {
+  const { action, sessionId, path, hunkPatch } = options;
+  const isAccept = action === 'accept';
+  try {
+    const result = isAccept
+      ? await api.stageHunk(sessionId, path, hunkPatch)
+      : await api.discardHunk(sessionId, path, hunkPatch);
+    if (result?.ok) {
+      useStore.getState().showNotice(isAccept ? '已接受并暂存该改动块' : '已拒绝并还原该改动块');
+      await useStore.getState().loadChanges();
+      return true;
+    }
+    useStore.getState().showNotice(result?.error || (isAccept ? '接受此改动块失败' : '拒绝此改动块失败'));
+    return false;
+  } catch (error) {
+    const prefix = isAccept ? '接受此改动块失败：' : '拒绝此改动块失败：';
+    useStore.getState().showNotice(prefix + errorInfo(error).message);
+    return false;
+  }
+}
 
 export interface ReviewReport extends ChangeReport {
   diff?: string;
@@ -169,11 +206,9 @@ export function useChangesPanelState() {
   const [committing, setCommitting] = useState(false);
   const [queuedComments, setQueuedComments] = useState<QueuedDiffComment[]>([]);
   const [submittingComments, setSubmittingComments] = useState(false);
-  const [commitOpenRequest, setCommitOpenRequest] = useState(0);
-  const [requestedGitPanel, setRequestedGitPanel] = useState<{
-    panel: 'amend' | 'push' | 'pr';
-    nonce: number;
-  } | null>(null);
+  const [activeGitDrawer, setActiveGitDrawer] = useState<GitDrawerKind | null>(null);
+  const [dockFeedback, setDockFeedback] = useState<GitFeedbackBanner | null>(null);
+  const [filesCollapsed, setFilesCollapsed] = useState(false);
   const [diffMode, setDiffMode] = useState<'unified' | 'split' | 'all'>(() => {
     const saved = safeLocalStorage().getItem('pilot.diffMode');
     if (saved === 'split' || saved === 'all') return saved;
@@ -324,8 +359,29 @@ export function useChangesPanelState() {
     setDismissedContext(null);
     setShowUntracked(false);
     setQueuedComments([]);
+    setActiveGitDrawer(null);
+    setDockFeedback(null);
+    setFilesCollapsed(false);
     autoExpandedUntrackedRef.current = null;
   }, [sessionId]);
+
+  useEffect(() => {
+    if (!canCommit && activeGitDrawer === 'commit') {
+      setActiveGitDrawer(null);
+    }
+  }, [canCommit, activeGitDrawer]);
+
+  useEffect(() => {
+    if (scoped && activeGitDrawer) {
+      setActiveGitDrawer(null);
+    }
+  }, [scoped, activeGitDrawer]);
+
+  useEffect(() => {
+    if (sessionId && isGit && !scoped && activeGitDrawer === 'tools') {
+      void loadGitTools();
+    }
+  }, [sessionId, isGit, scoped, activeGitDrawer, loadGitTools]);
 
   useEffect(() => {
     if (counts.tracked === 0 && counts.untracked > 0) {
@@ -443,9 +499,14 @@ export function useChangesPanelState() {
   }, [bumpHistory]);
   const handleAskUndo = useCallback((path: string) => setConfirm({ type: 'one', path }), []);
   const toggleUntracked = useCallback(() => setShowUntracked((open) => !open), []);
+  const toggleFilesCollapsed = useCallback(() => setFilesCollapsed((prev) => !prev), []);
+  const toggleGitDrawer = useCallback((drawer: GitDrawerKind) => {
+    setActiveGitDrawer((prev) => (prev === drawer ? null : drawer));
+  }, []);
   const handleScopeChange = useCallback((nextScope: string) => {
     setPreferredScope(nextScope);
     setConfirm(null);
+    if (nextScope !== 'workspace') setActiveGitDrawer(null);
     useStore.getState().setUi({ changeView: null, reviewRunId: null });
   }, []);
   const handleToggleBranchScope = useCallback(() => {
@@ -509,10 +570,13 @@ export function useChangesPanelState() {
     setCommitting,
     queuedComments,
     submittingComments,
-    commitOpenRequest,
-    setCommitOpenRequest,
-    requestedGitPanel,
-    setRequestedGitPanel,
+    activeGitDrawer,
+    setActiveGitDrawer,
+    toggleGitDrawer,
+    dockFeedback,
+    setDockFeedback,
+    filesCollapsed,
+    toggleFilesCollapsed,
     diffMode,
     toggleDiffMode,
     branches,

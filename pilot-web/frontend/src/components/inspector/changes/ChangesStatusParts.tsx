@@ -1,5 +1,4 @@
 import { ActionButton } from '../../ui/ActionButton.js';
-import { StatusPill } from '../../ui/StatusPill.js';
 import type { ReviewReport } from './shared.jsx';
 
 interface ChangeCountsSummary {
@@ -45,10 +44,12 @@ export function deriveChangesSummary({
   return { emptyMessage, totalSummary };
 }
 
-/** 变更面板顶栏左侧：范围切换下拉与文件/增删行汇总。 */
+/** 变更面板顶栏左侧：统一审阅范围下拉（工作区/最近一轮/当前分支）与紧凑计数摘要。 */
 export function ChangesTotalsMeta({
   scope,
   isGit,
+  isBranchScope = false,
+  branchSummary = '',
   lastRunId,
   empty,
   loading,
@@ -61,6 +62,8 @@ export function ChangesTotalsMeta({
 }: {
   scope: string;
   isGit: boolean;
+  isBranchScope?: boolean;
+  branchSummary?: string;
   lastRunId: string | null | undefined;
   empty: boolean;
   loading: boolean;
@@ -73,20 +76,23 @@ export function ChangesTotalsMeta({
 }) {
   const scopeHint = scope === 'workspace'
     ? '包含你和其他任务的未提交改动'
-    : '仅显示所选任务轮次范围内的改动';
+    : scope === 'branch'
+      ? '对比当前分支相对基线分支的全部已提交改动'
+      : '仅显示所选任务轮次范围内的改动';
 
   return (
     <div className="changes-meta">
       <select
         className="changes-scope-select"
         aria-label="审阅范围"
-        aria-description="工作区范围包含你和其他任务的未提交改动"
+        aria-description="切换查看工作区未提交改动、最近一轮或当前分支相对基线的改动"
         title={scopeHint}
         value={scope}
         onChange={(event) => onScopeChange(event.target.value)}
       >
         <option value="workspace" disabled={!isGit}>工作区改动</option>
         <option value="run" disabled={isGit && !lastRunId}>最近一轮</option>
+        <option value="branch" disabled={!isGit}>当前分支</option>
         {scope === 'selected' && <option value="selected">所选轮次</option>}
       </select>
       {empty ? (
@@ -95,18 +101,18 @@ export function ChangesTotalsMeta({
         </span>
       ) : (
         <span id="changes-totals" className="changes-totals">
-          <StatusPill size="sm" mono className="changes-count">
+          <span className="changes-count">
             {counts.tracked > 0 ? `${counts.display} 个文件` : `未跟踪 ${counts.display}`}
-          </StatusPill>
+          </span>
           {counts.tracked > 0 && counts.untracked > 0 && (
-            <StatusPill size="sm" mono className="changes-untracked-count" title="未纳入 Git 版本管理的新增文件，可展开下方列表查看">
-              未跟踪 {counts.untracked}
-            </StatusPill>
+            <span className="changes-untracked-count" title="未纳入 Git 版本管理的新增文件，可展开下方列表查看">
+              {`未跟踪 ${counts.untracked}`}
+            </span>
           )}
           {reviewedCount > 0 && (
-            <StatusPill size="sm" mono tone="ok" className="changes-reviewed-progress" title="当前会话已标记审阅的改动文件">
-              已审阅 {reviewedCount}/{counts.display}
-            </StatusPill>
+            <span className="changes-reviewed-progress" title="当前会话已标记审阅的改动文件">
+              {`已审阅 ${reviewedCount}/${counts.display}`}
+            </span>
           )}
           {trackedCount > 0 && (totals.known ? (
             <span className="changes-line-counts" title="已跟踪文件的增删行数">
@@ -118,6 +124,9 @@ export function ChangesTotalsMeta({
               <span className="changes-unknown">行数未知</span>
             </span>
           ))}
+          {isBranchScope && branchSummary && (
+            <span className="changes-branch-meta" title={branchSummary}>{branchSummary}</span>
+          )}
         </span>
       )}
     </div>

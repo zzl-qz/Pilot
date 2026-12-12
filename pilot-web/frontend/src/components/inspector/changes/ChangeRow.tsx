@@ -3,7 +3,9 @@ import type { ChangeFile } from '../../../types/core.js';
 import { splitPath, statusKind } from '../../../lib/changes.js';
 import { useStore } from '../../../store.js';
 import { statusLetter } from '../diff-format.js';
+import { Icon } from '../../Icon.jsx';
 import { ActionButton } from '../../ui/ActionButton.js';
+import { DiffModeSwitch } from './ChangesStatusParts.jsx';
 import { lineStat, UNTRACKED_LIMIT } from './shared.jsx';
 
 export interface ChangeRowProps {
@@ -115,9 +117,13 @@ export interface ChangeFilesSectionProps {
   emptyMessage: string;
   view: string | null | undefined;
   reviewedPaths: Set<string>;
-  canCommit: boolean;
+  showCheckboxes: boolean;
   selectedSet: Set<string>;
   onToggleSelect: (path: string) => void;
+  filesCollapsed: boolean;
+  onToggleFilesCollapsed: () => void;
+  diffMode: 'unified' | 'split' | 'all';
+  onChangeDiffMode: (next: 'unified' | 'split' | 'all') => void;
   confirmPath: string | null;
   canUndo: boolean;
   busy: boolean;
@@ -143,9 +149,13 @@ export const ChangeFilesSection = memo(function ChangeFilesSection({
   emptyMessage,
   view,
   reviewedPaths,
-  canCommit,
+  showCheckboxes,
   selectedSet,
   onToggleSelect,
+  filesCollapsed,
+  onToggleFilesCollapsed,
+  diffMode,
+  onChangeDiffMode,
   confirmPath,
   canUndo,
   busy,
@@ -177,7 +187,7 @@ export const ChangeFilesSection = memo(function ChangeFilesSection({
       active={view === file.path}
       reviewed={reviewedPaths.has(file.path)}
       untracked={isUntracked || undefined}
-      selectable={canCommit}
+      selectable={showCheckboxes}
       selected={selectedSet.has(file.path)}
       onToggleSelect={onToggleSelect}
       confirming={confirmPath === file.path}
@@ -189,20 +199,48 @@ export const ChangeFilesSection = memo(function ChangeFilesSection({
     />
   );
 
+  const listCollapsed = filesCollapsed && Boolean(view);
+  const totalVisibleFiles = tracked.length > 0 ? tracked.length : untracked.length;
+
   return (
     <>
-      {tracked.length > 5 && (
-        <div className="changes-filter">
-          <input
-            className="changes-search"
-            placeholder="筛选文件路径"
-            aria-label="筛选变更文件"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-          />
-          <span className="changes-filter-count">
-            {visibleTracked.length} / {tracked.length}{untracked.length ? ` · 未跟踪 ${untracked.length}` : ''}
-          </span>
+      {!empty && (
+        <div className="changes-toolbar">
+          <div className="changes-toolbar-left">
+            {view ? (
+              <ActionButton
+                size="xs"
+                variant="ghost"
+                className={`changes-files-toggle${listCollapsed ? ' is-collapsed' : ''}`}
+                icon={<Icon name="chevron" />}
+                label={listCollapsed ? `展开改动文件 (${totalVisibleFiles})` : `收起改动文件 (${totalVisibleFiles})`}
+                aria-expanded={!listCollapsed}
+                aria-controls="change-files"
+                onClick={onToggleFilesCollapsed}
+              >
+                {`文件 ${totalVisibleFiles}`}
+              </ActionButton>
+            ) : (
+              <span className="changes-toolbar-label">{`文件 ${totalVisibleFiles}`}</span>
+            )}
+            {tracked.length > 5 && !listCollapsed && (
+              <>
+                <input
+                  className="changes-search"
+                  placeholder="筛选路径"
+                  aria-label="筛选变更文件"
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                />
+                <span className="changes-filter-count">
+                  {`${visibleTracked.length}/${tracked.length}`}
+                </span>
+              </>
+            )}
+          </div>
+          <div className="changes-toolbar-right">
+            <DiffModeSwitch diffMode={diffMode} onChange={onChangeDiffMode} />
+          </div>
         </div>
       )}
       <div className="changes-body">
@@ -221,10 +259,10 @@ export const ChangeFilesSection = memo(function ChangeFilesSection({
             )}
           </div>
         )}
-        {!empty && (
+        {!empty && !listCollapsed && (
           <div id="change-files" className="change-files">
             {visibleTracked.map((file) => renderRow(file, false))}
-            {keyword && !visibleTracked.length && <p className="change-more">没有匹配「{query}」的文件。</p>}
+            {keyword && !visibleTracked.length && <p className="change-more">{`没有匹配「${query}」的文件。`}</p>}
             {untracked.length > 0 && (
               <ActionButton
                 variant="ghost"
@@ -236,7 +274,7 @@ export const ChangeFilesSection = memo(function ChangeFilesSection({
               >
                 <span className="change-status is-untracked">?</span>
                 <span className="change-row-main">
-                  <span className="change-row-name">未跟踪文件 · {untracked.length}</span>
+                  <span className="change-row-name">{`未跟踪文件 · ${untracked.length}`}</span>
                   <span className="change-row-dir">{showUntracked ? '点击收起' : '没纳入版本管理，点开可看全文'}</span>
                 </span>
                 <span className="change-row-stat">{showUntracked ? '收起' : '展开'}</span>
@@ -244,10 +282,10 @@ export const ChangeFilesSection = memo(function ChangeFilesSection({
             )}
             {showUntracked && visibleUntracked.slice(0, UNTRACKED_LIMIT).map((file) => renderRow(file, true))}
             {showUntracked && visibleUntracked.length > UNTRACKED_LIMIT && (
-              <p className="change-more">还有 {visibleUntracked.length - UNTRACKED_LIMIT} 个未跟踪文件没列出，建议先清理或写进 .gitignore。</p>
+              <p className="change-more">{`还有 ${visibleUntracked.length - UNTRACKED_LIMIT} 个未跟踪文件没列出，建议先清理或写进 .gitignore。`}</p>
             )}
             {showUntracked && keyword && !visibleUntracked.length && (
-              <p className="change-more">未跟踪文件里没有匹配「{query}」的。</p>
+              <p className="change-more">{`未跟踪文件里没有匹配「${query}」的。`}</p>
             )}
           </div>
         )}
