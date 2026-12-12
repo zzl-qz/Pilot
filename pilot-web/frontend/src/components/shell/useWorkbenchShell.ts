@@ -2,7 +2,7 @@ import { useEffect, type RefObject } from 'react';
 import { errorInfo } from '../../lib/errors.js';
 import { closeStreams, useStore } from '../../store.js';
 import { isCommandActive } from '../../lib/command-tasks.js';
-import { isShortcutModifier, isModalBlockingShortcuts, isSideChatShortcut } from '../../lib/interaction.js';
+import { isShortcutModifier, isModalBlockingShortcuts, isSideChatShortcut, hasVisibleOverlay } from '../../lib/interaction.js';
 import { useIdeStore } from '../../lib/ide/ide-store.js';
 import { installSoundUnlock, isDndActive } from '../../lib/sound.js';
 import { watchWorkbench } from '../../lib/workbench-sync.js';
@@ -370,7 +370,7 @@ export function useWorkbenchShortcuts() {
         || state.ui.searchOpen || state.ui.resultsOpen || state.ui.schedulesOpen || state.ui.recurringOpen || state.ui.ideasOpen
         || state.ui.paletteOpen || state.ui.checkpointDialog || state.ui.rewindMenuOpen || state.ui.skillsInstall || state.ui.confirm || state.ui.sandboxModal
         || state.ui.mobileConnectionOpen || state.ui.notificationsOpen || state.ui.shortcutsOpen
-        || document.querySelector('dialog[open], [aria-modal="true"], [data-workbench-menu-open]')
+        || hasVisibleOverlay()
       );
       if (overlayOpen || isModalBlockingShortcuts()) return;
       if (state.ui.sidebarOpen && window.matchMedia('(max-width: 960px)').matches) {

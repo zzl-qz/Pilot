@@ -11,7 +11,7 @@ import type { MessageLibraryHit, MessageLibraryPage } from '../types/server.js';
 import { apiJson } from '../api.js';
 import { useStore } from '../store.js';
 import { buildPaletteEntries, type PaletteEntry } from '../lib/commands.js';
-import { isShortcutModifier, restoreFocus } from '../lib/interaction.js';
+import { hasVisibleOverlay, isShortcutModifier, restoreFocus } from '../lib/interaction.js';
 
 const MESSAGE_SEARCH_DEBOUNCE_MS = 180;
 const MESSAGE_SEARCH_LIMIT = 12;
@@ -224,7 +224,7 @@ export function CommandPaletteModal({ onRunCommand }: { onRunCommand: (action: s
       requestAnimationFrame(() => {
         const active = document.activeElement;
         const focusLost = !active || active === document.body || !active.isConnected;
-        if (focusLost && !document.querySelector('dialog[open], [aria-modal="true"], [data-workbench-menu-open]')) {
+        if (focusLost && !hasVisibleOverlay()) {
           restoreFocus(previous === document.body ? null : previous);
         }
       });

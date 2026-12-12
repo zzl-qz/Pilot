@@ -129,8 +129,7 @@ export function VoiceInput({ ownerKey, disabled, hideTrigger = false, controller
     const escape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
       if (document.querySelector('#composer [aria-expanded="true"], .composer-suggestions')) return;
-      const dialog = document.querySelector('dialog[open], [aria-modal="true"]');
-      if (dialog?.contains(document.activeElement)) return;
+      if (document.activeElement?.closest('dialog[open], [aria-modal="true"]')) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       dismiss();

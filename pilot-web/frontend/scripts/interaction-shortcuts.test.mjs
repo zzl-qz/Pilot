@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { isShortcutModifier, isModalBlockingShortcuts, isSideChatShortcut, shouldReorderQueueOnArrow } from '../src/lib/interaction.ts';
+import { isShortcutModifier, isModalBlockingShortcuts, hasVisibleOverlay, isSideChatShortcut, shouldReorderQueueOnArrow } from '../src/lib/interaction.ts';
 import { filterPaletteActions } from '../src/lib/commands.ts';
 
 test('shortcut modifier follows platform conventions and excludes mixed/IME modifiers', () => {
@@ -24,6 +24,14 @@ test('modal blocking recognizes supported modal selectors', () => {
     assert.equal(isModalBlockingShortcuts({ querySelector: selector => selector.includes(match) ? {} : null }), true);
   }
   assert.equal(isModalBlockingShortcuts({ querySelector: () => null }), false);
+});
+
+test('hasVisibleOverlay ignores hidden closed native popovers and matches visible overlays', () => {
+  const hiddenPopover = { getClientRects: () => [] };
+  const visibleOverlay = { getClientRects: () => [{}] };
+  assert.equal(hasVisibleOverlay({ querySelectorAll: () => [hiddenPopover] }), false);
+  assert.equal(hasVisibleOverlay({ querySelectorAll: () => [hiddenPopover, visibleOverlay] }), true);
+  assert.equal(hasVisibleOverlay({ querySelectorAll: () => [] }), false);
 });
 
 test('queue arrow reorder is limited to item buttons or Alt-modified arrows', () => {

@@ -5,7 +5,7 @@ import { Button } from '@astryxdesign/core/Button';
 import { TextInput } from '@astryxdesign/core/TextInput';
 import type { SessionSummary } from '../types/core.js';
 import { errorInfo } from '../lib/errors.js';
-import { restoreFocus } from '../lib/interaction.js';
+import { hasVisibleOverlay, restoreFocus } from '../lib/interaction.js';
 import { useStore } from '../store.js';
 import { Modal } from './Modal.jsx';
 
@@ -32,7 +32,7 @@ export function SessionActionDialog({ action, onClose }: { action: SessionAction
         // 关闭和下一次操作可能落在同一帧，已打开的菜单、对话或新焦点优先保留，避免回抢焦点。
         const active = document.activeElement;
         const focusLost = !active || active === document.body || !active.isConnected;
-        if (focusLost && !document.querySelector('dialog[open], [aria-modal="true"], [data-workbench-menu-open]')) {
+        if (focusLost && !hasVisibleOverlay()) {
           restoreFocus(action.trigger);
         }
       });

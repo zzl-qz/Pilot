@@ -240,7 +240,7 @@ function Navigation({ session, rows, scrollRef, contentRef, stopFollowing, befor
     const close = (event: KeyboardEvent | PointerEvent) => {
       if (event instanceof KeyboardEvent) {
         if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
-        if (document.querySelector('dialog[open], [aria-modal="true"]')?.contains(document.activeElement)) return;
+        if (document.activeElement?.closest('dialog[open], [aria-modal="true"]')) return;
         event.preventDefault();
         event.stopImmediatePropagation();
         closePanel(true);

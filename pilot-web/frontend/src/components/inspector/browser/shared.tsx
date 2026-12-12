@@ -8,7 +8,7 @@ import {
   formatScreenshotFeedback,
   type WorkspaceBrowserEntry
 } from '../../../lib/browser-mirror.js';
-import { restoreFocus } from '../../../lib/interaction.js';
+import { hasVisibleOverlay, restoreFocus } from '../../../lib/interaction.js';
 import { Icon } from '../../Icon.jsx';
 import { ActionButton } from '../../ui/ActionButton.js';
 import { IconActionButton } from '../../ui/IconActionButton.js';
@@ -1070,7 +1070,7 @@ export function useBrowserOverlayDialog(open: boolean, onClose: () => void) {
       requestAnimationFrame(() => {
         const active = document.activeElement;
         const focusLost = !active || active === document.body || !active.isConnected;
-        if (focusLost && !document.querySelector('dialog[open], [aria-modal="true"], [data-workbench-menu-open]')) {
+        if (focusLost && !hasVisibleOverlay()) {
           restoreFocus(previous === document.body ? null : previous);
         }
       });

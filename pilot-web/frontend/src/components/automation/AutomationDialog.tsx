@@ -1,6 +1,6 @@
 import { useLayoutEffect, type ReactNode, type Ref } from 'react';
 import { Dialog } from '@astryxdesign/core/Dialog';
-import { restoreFocus } from '../../lib/interaction.js';
+import { hasVisibleOverlay, restoreFocus } from '../../lib/interaction.js';
 import { Icon } from '../Icon.jsx';
 import { IconActionButton } from '../ui/IconActionButton.js';
 import './automation.css';
@@ -19,7 +19,7 @@ export function AutomationDialog({ titleId, title, description, onClose, bodyRef
   useLayoutEffect(() => {
     const previous = document.activeElement;
     return () => queueMicrotask(() => {
-      if (document.activeElement === document.body && !document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) {
+      if (document.activeElement === document.body && !hasVisibleOverlay()) {
         restoreFocus(previous);
       }
     });

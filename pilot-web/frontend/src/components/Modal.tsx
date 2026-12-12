@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef } from 'react';
 import { Dialog } from '@astryxdesign/core/Dialog';
-import { restoreFocus } from '../lib/interaction.js';
+import { hasVisibleOverlay, restoreFocus } from '../lib/interaction.js';
 import { DialogCloseButton } from './DialogHeader.jsx';
 import './modals.css';
 
@@ -29,7 +29,7 @@ export function Modal({ id, title, onClose, children, wide, width, footer, dismi
       requestAnimationFrame(() => {
         const active = document.activeElement;
         const focusLost = !active || active === document.body || !active.isConnected;
-        if (focusLost && !document.querySelector('dialog[open], [aria-modal="true"], [data-workbench-menu-open]')) {
+        if (focusLost && !hasVisibleOverlay()) {
           restoreFocus(previous === document.body ? null : previous);
         }
       });

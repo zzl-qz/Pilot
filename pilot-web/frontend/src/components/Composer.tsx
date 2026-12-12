@@ -13,7 +13,7 @@ import { resolveActiveSlashMode, stripSlashCommandPrefix, type ActiveSlashMode }
 import { expandSmartContextMentions } from '../lib/mention.js';
 import { stepHistory } from '../lib/input-history.js';
 import { DRAFT_STORAGE as localStore, dropDraftSnapshot, writeDraft } from '../lib/drafts.js';
-import { modifierKey } from '../lib/interaction.js';
+import { hasVisibleOverlay, modifierKey } from '../lib/interaction.js';
 import { ErrorBoundary } from './ErrorBoundary.jsx';
 import { SubmissionNotice } from './SubmissionNotice.jsx';
 import { VerificationStrip } from './VerificationStrip.jsx';
@@ -542,7 +542,7 @@ export function Composer() {
       && !event.repeat && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey
     ) {
       const emptyNow = !(inputRef.current?.getText() || '').trim() && (inputRef.current?.attachmentIds?.()?.length || 0) === 0;
-      const modalOpen = Boolean(document.querySelector('dialog[open], [aria-modal="true"], [data-workbench-menu-open]'));
+      const modalOpen = hasVisibleOverlay();
       if (emptyNow && !running && editTarget == null && hasUserMessages && !modalOpen) {
         const now = Date.now();
         if (now - lastEmptyEscAtRef.current <= 450) {

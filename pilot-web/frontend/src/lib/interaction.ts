@@ -65,6 +65,16 @@ export function isModalBlockingShortcuts(root: ParentNode = document): boolean {
   return Array.from(root.querySelectorAll('[aria-modal="true"]')).some(isNodeVisible);
 }
 
+const VISIBLE_OVERLAY_SELECTOR = 'dialog[open], [aria-modal="true"], [data-workbench-menu-open]';
+
+/** 是否有可见的对话框、模态弹层或工作台菜单处于打开态（过滤关闭时仍驻留 DOM 的原生 popover）。 */
+export function hasVisibleOverlay(root: ParentNode = document): boolean {
+  if (typeof root.querySelectorAll !== 'function') {
+    return isNodeVisible(root.querySelector(VISIBLE_OVERLAY_SELECTOR));
+  }
+  return Array.from(root.querySelectorAll(VISIBLE_OVERLAY_SELECTOR)).some(isNodeVisible);
+}
+
 export function runPhase({running, cancelling, pausing, queueHeld, pendingApprovals = {}, pendingQuestions = {}, thread, lastOutcome}: RunPhaseInput) {
   if (cancelling) return '正在停止';
   if (Object.keys(pendingApprovals).length) return '等待批准';
