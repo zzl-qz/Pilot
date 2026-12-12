@@ -85,6 +85,17 @@ final class McpOAuthTokenProvider {
         }
     }
 
+    /** 当携带 OAuth 令牌遭遇 HTTP 401 时强制刷新令牌；若已被并发请求刷新则直接复用新令牌。 */
+    synchronized String refreshBearerToken(String failedToken) {
+        if (cachedToken != null && !cachedToken.isBlank() && failedToken != null && !failedToken.equals(cachedToken)
+            && clock.instant().isBefore(expiresAt.minusSeconds(REFRESH_SKEW_SECONDS))) {
+            return cachedToken;
+        }
+        cachedToken = null;
+        expiresAt = Instant.EPOCH;
+        return bearerToken();
+    }
+
     private static String encode(String value) {
         return URLEncoder.encode(value == null ? "" : value, StandardCharsets.UTF_8);
     }

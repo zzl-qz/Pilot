@@ -62,7 +62,8 @@ import tools.jackson.databind.node.ObjectNode;
 public class McpConfigController {
     private static final Pattern NAME = Pattern.compile("[A-Za-z0-9._-]{1,64}");
     private static final Set<String> IMPORT_FIELDS =
-        Set.of("command", "args", "env", "type", "url", "headers", "disabled");
+        Set.of("command", "args", "env", "type", "url", "headers", "oauth", "disabled");
+    private static final Set<String> OAUTH_FIELDS = Set.of("tokenUrl", "clientId", "clientSecret", "scope");
     private static final Set<String> REMOTE_TYPES =
         Set.of("http", "streamable-http", "streamable_http", "streamablehttp");
     /** 与 McpToolsTool.MAX_LISTED 同一展示口径。 */
@@ -195,6 +196,7 @@ public class McpConfigController {
             () -> new ResponseStatusException(HttpStatus.CONFLICT,
                 "工作区 .mcp.json 里已有同名服务器 " + name + "（会覆盖用户级配置）；请改名或先从工作区配置中移除"));
         boolean preserve = Boolean.TRUE.equals(request.preserveExistingSecrets());
+        OAuthPayload validOAuth = validateOAuthRequest(request.oauth(), remote);
         if (remote) {
             validateRemoteUrl(url, "");
             Map<String, String> headers = sanitizeStringMap(request.headers(), "headers");
@@ -212,9 +214,7 @@ public class McpConfigController {
                 entry.remove("command");
                 entry.remove("args");
                 entry.remove("env");
-                if (!mayPreserve) {
-                    entry.remove("oauth");
-                }
+                applyRemoteOAuth(entry, existing, request.oauth(), validOAuth, mayPreserve);
                 entry.put("type", normalizedType);
                 entry.put("url", effectiveUrl);
                 if (mergedHeaders.isEmpty()) {
@@ -416,12 +416,12 @@ public class McpConfigController {
         }
     }
 
-    /** 导入白名单：接受 stdio（command/args/env）与远程 HTTP/SSE（url/headers/type）及 disabled，拒绝本地授权字段与未知字段。 */
+    /** 导入白名单：接受 stdio（command/args/env）与远程 HTTP（url/headers/oauth/type）及 disabled，拒绝本地授权字段与未知字段。 */
     private ObjectNode sanitizeImport(String name, JsonNode entry) {
         for (String field : entry.propertyNames()) {
             Checks.isTrue(IMPORT_FIELDS.contains(field),
                 () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "服务器 " + name + " 含不允许导入的字段 " + field
-                    + "；只支持 command/args/env/url/headers/type/disabled，pilotPermissions 等本地授权请手动配置"));
+                    + "；只支持 command/args/env/url/headers/oauth/type/disabled，pilotPermissions 等本地授权请手动配置"));
         }
         JsonNode disabledNode = entry.path("disabled");
         Boolean disabled = null;
@@ -445,25 +445,11 @@ public class McpConfigController {
         boolean remote = REMOTE_TYPES.contains(type)
             || (!urlNode.isMissingNode() && (commandNode.isMissingNode() || commandNode.asString("").isBlank()));
         if (remote) {
-            Checks.isTrue(commandNode.isMissingNode(),
-                () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "服务器 " + name + " 不能同时配置 command 与远程 url"));
-            Checks.isTrue(urlNode.isTextual() && !urlNode.asString("").isBlank(),
-                () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "服务器 " + name + " 缺少远程 url"));
-            String url = urlNode.asString().strip();
-            validateRemoteUrl(url, "服务器 " + name + "：");
-            ObjectNode clean = mapper.createObjectNode();
-            clean.put("type", McpServerConfig.TRANSPORT_HTTP);
-            clean.put("url", url);
-            JsonNode headers = entry.path("headers");
-            if (!headers.isMissingNode()) {
-                validateJsonStringMap(name, "headers", headers);
-                clean.set("headers", headers.deepCopy());
-            }
-            if (disabled != null) {
-                clean.put("disabled", disabled);
-            }
-            return clean;
+            return sanitizeRemoteImport(name, entry, commandNode, urlNode, disabled);
         }
+        JsonNode oauthNode = entry.path("oauth");
+        Checks.isTrue(oauthNode.isMissingNode() || oauthNode.isNull(),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "服务器 " + name + " 是 stdio 类型，不支持 oauth 配置"));
         Checks.isTrue(commandNode.isTextual() && !commandNode.asString("").strip().isEmpty(),
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
                 "服务器 " + name + " 缺少 command 或 url；示例：{\"" + name + "\": {\"command\": \"npx\", \"args\": []}}"));
@@ -491,6 +477,117 @@ public class McpConfigController {
             clean.put("disabled", disabled);
         }
         return clean;
+    }
+
+    private ObjectNode sanitizeRemoteImport(String name, JsonNode entry, JsonNode commandNode, JsonNode urlNode,
+        Boolean disabled) {
+        Checks.isTrue(commandNode.isMissingNode(),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "服务器 " + name + " 不能同时配置 command 与远程 url"));
+        Checks.isTrue(urlNode.isTextual() && !urlNode.asString("").isBlank(),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "服务器 " + name + " 缺少远程 url"));
+        String url = urlNode.asString().strip();
+        validateRemoteUrl(url, "服务器 " + name + "：");
+        ObjectNode clean = mapper.createObjectNode();
+        clean.put("type", McpServerConfig.TRANSPORT_HTTP);
+        clean.put("url", url);
+        JsonNode headers = entry.path("headers");
+        if (!headers.isMissingNode()) {
+            validateJsonStringMap(name, "headers", headers);
+            clean.set("headers", headers.deepCopy());
+        }
+        JsonNode oauth = entry.path("oauth");
+        if (!oauth.isMissingNode() && !oauth.isNull()) {
+            clean.set("oauth", sanitizeImportOAuth(name, oauth));
+        }
+        if (disabled != null) {
+            clean.put("disabled", disabled);
+        }
+        return clean;
+    }
+
+    private ObjectNode sanitizeImportOAuth(String name, JsonNode oauthNode) {
+        Checks.isTrue(oauthNode.isObject(),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "服务器 " + name + " 的 oauth 必须是对象"));
+        for (String field : oauthNode.propertyNames()) {
+            Checks.isTrue(OAUTH_FIELDS.contains(field),
+                () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "服务器 " + name + " 的 oauth 含不支持字段 " + field));
+            JsonNode valueNode = oauthNode.path(field);
+            Checks.isTrue(valueNode.isTextual() && !containsControlChars(valueNode.asString()),
+                () -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "服务器 " + name + " 的 oauth." + field + " 必须是无控制字符的字符串"));
+        }
+        String tokenUrl = oauthNode.path("tokenUrl").asString("").strip();
+        String clientId = oauthNode.path("clientId").asString("").strip();
+        String clientSecret = oauthNode.path("clientSecret").asString("");
+        String scope = oauthNode.path("scope").asString("").strip();
+        Checks.isTrue(!tokenUrl.isEmpty() && !clientId.isEmpty(),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                "服务器 " + name + " 的 oauth 必须同时包含 tokenUrl 与 clientId"));
+        validateRemoteUrl(tokenUrl, "服务器 " + name + " OAuth tokenUrl：");
+        return buildOAuthNode(tokenUrl, clientId, clientSecret, scope);
+    }
+
+    private OAuthPayload validateOAuthRequest(OAuthPayload oauth, boolean remote) {
+        if (!hasOAuthInput(oauth)) {
+            return null;
+        }
+        Checks.isTrue(remote, () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "仅远程 HTTP MCP 服务器支持 oauth 配置"));
+        String tokenUrl = Copies.trimmed(oauth.tokenUrl());
+        String clientId = Copies.trimmed(oauth.clientId());
+        String clientSecret = Copies.text(oauth.clientSecret());
+        String scope = Copies.trimmed(oauth.scope());
+        Checks.isTrue(!tokenUrl.isEmpty() && !clientId.isEmpty(),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "OAuth 配置必须同时包含 tokenUrl 与 clientId"));
+        validateRemoteUrl(tokenUrl, "OAuth tokenUrl：");
+        Checks.isTrue(
+            !containsControlChars(clientId) && !containsControlChars(clientSecret) && !containsControlChars(scope),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "OAuth 配置不能包含换行或空字符"));
+        return new OAuthPayload(tokenUrl, clientId, clientSecret, scope, !clientSecret.isEmpty());
+    }
+
+    private static boolean hasOAuthInput(OAuthPayload oauth) {
+        if (oauth == null) {
+            return false;
+        }
+        return !Copies.trimmed(oauth.tokenUrl()).isEmpty() || !Copies.trimmed(oauth.clientId()).isEmpty()
+            || !Copies.text(oauth.clientSecret()).isEmpty() || !Copies.trimmed(oauth.scope()).isEmpty();
+    }
+
+    private void applyRemoteOAuth(ObjectNode entry, JsonNode existing, OAuthPayload rawRequest, OAuthPayload validOAuth,
+        boolean mayPreserve) {
+        if (rawRequest == null) {
+            if (!mayPreserve) {
+                entry.remove("oauth");
+            }
+            return;
+        }
+        if (validOAuth == null) {
+            entry.remove("oauth");
+            return;
+        }
+        JsonNode existingOAuth = existing.path("oauth");
+        String existingTokenUrl = existingOAuth.path("tokenUrl").asString("");
+        boolean mayPreserveOAuth = mayPreserve && existingOAuth.isObject()
+            && McpSecretRedactor.sameRemoteOrigin(existingTokenUrl, validOAuth.tokenUrl());
+        String effectiveTokenUrl =
+            McpSecretRedactor.restoreUrlSecrets(validOAuth.tokenUrl(), existingTokenUrl, mayPreserveOAuth);
+        String effectiveSecret =
+            McpSecretRedactor.restoreOAuthSecret(validOAuth.clientSecret(), existingOAuth, mayPreserveOAuth);
+        entry.set("oauth",
+            buildOAuthNode(effectiveTokenUrl, validOAuth.clientId(), effectiveSecret, validOAuth.scope()));
+    }
+
+    private ObjectNode buildOAuthNode(String tokenUrl, String clientId, String clientSecret, String scope) {
+        ObjectNode node = mapper.createObjectNode();
+        node.put("tokenUrl", tokenUrl);
+        node.put("clientId", clientId);
+        if (clientSecret != null && !clientSecret.isEmpty()) {
+            node.put("clientSecret", clientSecret);
+        }
+        if (scope != null && !scope.isEmpty()) {
+            node.put("scope", scope);
+        }
+        return node;
     }
 
     private static boolean isExistingRemote(JsonNode existing) {
@@ -545,22 +642,40 @@ public class McpConfigController {
         String safeUnsupported =
             config.unsupported() == null ? null : McpSecretRedactor.scrubDiagnosticText(config.unsupported(), config);
         String safeTrustNote = trustNote == null ? null : McpSecretRedactor.scrubDiagnosticText(trustNote);
+        OAuthPayload safeOAuth = redactOAuth(config.oauth());
         return new ServerPayload(config.name(), source, safeDisplay, safeCommandOnly, config.usable(), running,
             safeFailure, safeUnsupported, known.size(),
             known.stream().map(McpToolInfo::name).limit(MAX_LISTED_TOOLS).toList(), trustState, safeTrustNote,
             McpTrustStore.hash(config), config.transport(), safeArgs, safeUrl, List.copyOf(config.env().keySet()),
-            List.copyOf(config.headers().keySet()));
+            List.copyOf(config.headers().keySet()), safeOAuth);
+    }
+
+    private static OAuthPayload redactOAuth(McpServerConfig.OAuthConfig oauth) {
+        if (oauth == null) {
+            return null;
+        }
+        String safeTokenUrl = McpSecretRedactor.scrubUrl(oauth.tokenUrl());
+        boolean hasSecret = !oauth.clientSecret().isEmpty();
+        return new OAuthPayload(safeTokenUrl, oauth.clientId(),
+            McpSecretRedactor.scrubOAuthSecret(oauth.clientSecret()), oauth.scope(), hasSecret);
+    }
+
+    public record OAuthPayload(String tokenUrl, String clientId, String clientSecret, String scope,
+        boolean hasClientSecret) {
+        public OAuthPayload(String tokenUrl, String clientId, String clientSecret, String scope) {
+            this(tokenUrl, clientId, clientSecret, scope, clientSecret != null && !clientSecret.isEmpty());
+        }
     }
 
     public record AddRequest(String name, String command, String args, Map<String, String> env, String transport,
-        String url, Map<String, String> headers, Boolean preserveExistingSecrets) {
+        String url, Map<String, String> headers, Boolean preserveExistingSecrets, OAuthPayload oauth) {
         public AddRequest(String name, String command, String args, Map<String, String> env) {
-            this(name, command, args, env, null, null, null, null);
+            this(name, command, args, env, null, null, null, null, null);
         }
 
         public AddRequest(String name, String command, String args, Map<String, String> env, String transport,
             String url, Map<String, String> headers) {
-            this(name, command, args, env, transport, url, headers, null);
+            this(name, command, args, env, transport, url, headers, null, null);
         }
     }
 
@@ -586,13 +701,21 @@ public class McpConfigController {
     public record ServerPayload(String name, String source, String command, String commandOnly, boolean usable,
         boolean running, String failure, String unsupported, int toolCount, List<String> tools, String trustState,
         String trustNote, String configHash, String transport, List<String> args, String url, List<String> envKeys,
-        List<String> headerKeys) {
+        List<String> headerKeys, OAuthPayload oauth) {
         public ServerPayload(String name, String source, String command, String commandOnly, boolean usable,
             boolean running, String failure, String unsupported, int toolCount, List<String> tools, String trustState,
             String trustNote, String configHash) {
             this(name, source, command, commandOnly, usable, running, failure, unsupported, toolCount, tools,
-                trustState, trustNote, configHash, McpServerConfig.TRANSPORT_STDIO, List.of(), "", List.of(),
-                List.of());
+                trustState, trustNote, configHash, McpServerConfig.TRANSPORT_STDIO, List.of(), "", List.of(), List.of(),
+                null);
+        }
+
+        public ServerPayload(String name, String source, String command, String commandOnly, boolean usable,
+            boolean running, String failure, String unsupported, int toolCount, List<String> tools, String trustState,
+            String trustNote, String configHash, String transport, List<String> args, String url, List<String> envKeys,
+            List<String> headerKeys) {
+            this(name, source, command, commandOnly, usable, running, failure, unsupported, toolCount, tools,
+                trustState, trustNote, configHash, transport, args, url, envKeys, headerKeys, null);
         }
     }
 

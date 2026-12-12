@@ -88,6 +88,7 @@ public final class McpSecretRedactor {
             result = replaceRawUrl(result, config.url());
             if (config.oauth() != null) {
                 result = replaceRawUrl(result, config.oauth().tokenUrl());
+                result = replaceRawSecret(result, config.oauth().clientSecret());
             }
         }
         return scrubDiagnosticText(result, (String)null);
@@ -112,6 +113,26 @@ public final class McpSecretRedactor {
             return text;
         }
         return text.replace(rawUrl, scrubUrl(rawUrl));
+    }
+
+    private static String replaceRawSecret(String text, String secret) {
+        if (secret == null || secret.isEmpty() || MASK.equals(secret) || !text.contains(secret)) {
+            return text;
+        }
+        return text.replace(secret, MASK);
+    }
+
+    static String scrubOAuthSecret(String clientSecret) {
+        return clientSecret == null || clientSecret.isEmpty() ? "" : MASK;
+    }
+
+    static String restoreOAuthSecret(String incomingSecret, JsonNode existingOAuth, boolean mayPreserve) {
+        String value = incomingSecret == null ? "" : incomingSecret;
+        if ((value.isEmpty() || MASK.equals(value)) && mayPreserve && existingOAuth != null && existingOAuth.isObject()
+            && existingOAuth.path("clientSecret").isTextual()) {
+            return existingOAuth.path("clientSecret").asString();
+        }
+        return value;
     }
 
     static List<String> scrubArgs(List<String> args) {

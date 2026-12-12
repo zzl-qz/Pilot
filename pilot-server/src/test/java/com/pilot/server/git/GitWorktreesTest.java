@@ -6,8 +6,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.IOException;
 import java.nio.file.FileSystemException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -313,6 +315,65 @@ class GitWorktreesTest {
         registry.unregister("run_wt");
         service.remove(Path.of(active.path()), true);
         assertFalse(Files.exists(Path.of(active.path())));
+    }
+
+    @Test
+    void captureDirtyDiffSkipsSymlinksAndNestedReposWhileRespectingGitignore() throws Exception {
+        Path repo = repository();
+        Files.writeString(repo.resolve(".gitignore"), "*.log\n");
+        git(repo, "add", ".gitignore");
+        git(repo, "commit", "-m", "add gitignore");
+
+        Files.writeString(repo.resolve("A.txt"), "dirty-tracked\n");
+        Files.writeString(repo.resolve("keep.txt"), "keep-untracked\n");
+        Files.writeString(repo.resolve("ignored.log"), "secret-ignored\n");
+        Path nested = Files.createDirectories(repo.resolve("nested-sub"));
+        git(nested, "init");
+
+        boolean symlinkCreated = false;
+        try {
+            Files.createSymbolicLink(repo.resolve("link.txt"), repo.resolve("A.txt"));
+            symlinkCreated = true;
+        } catch (UnsupportedOperationException | IOException e) {
+            symlinkCreated = false;
+        }
+
+        var service = new GitWorktrees(new PilotDataDir(root.resolve("data-dirty-filter").toString()));
+        var created = service.create(repo, "", GitWorktrees.CreateOptions.WITH_UNCOMMITTED);
+        Path copy = Path.of(created.path());
+        assertTrue(created.carriedUncommitted());
+        assertEquals("dirty-tracked\n", Files.readString(copy.resolve("A.txt")));
+        assertEquals("keep-untracked\n", Files.readString(copy.resolve("keep.txt")));
+        assertFalse(Files.exists(copy.resolve("ignored.log")), ".gitignore 忽略的未追踪文件不得带入工作树");
+        assertFalse(Files.exists(copy.resolve("nested-sub")), "嵌套空仓库不得导致失败或被带入工作树");
+        if (symlinkCreated) {
+            assertFalse(Files.exists(copy.resolve("link.txt"), LinkOption.NOFOLLOW_LINKS), "符号链接应被跳过");
+        }
+        service.remove(copy, true);
+    }
+
+    @Test
+    void handoffRejectsDoubleMergeWhenConflictMarkersAlreadyExist() throws Exception {
+        Path repo = repository();
+        Files.writeString(repo.resolve("M.txt"), "line1\nline2\nline3\nline4\nline5\nline6\n");
+        git(repo, "add", "M.txt");
+        git(repo, "commit", "-m", "add M");
+
+        var service = new GitWorktrees(new PilotDataDir(root.resolve("data-double-merge").toString()));
+        Path wt1 = Path.of(service.create(repo, "").path());
+        Files.writeString(repo.resolve("M.txt"), "line1\nOURS\nline3\nline4\nline5\nline6\n");
+        Files.writeString(wt1.resolve("M.txt"), "line1\nTHEIRS\nline3\nline4\nline5\nline6\n");
+        var marked = service.handoff(wt1, new GitWorktrees.HandoffOptions(null, null, true, true, false, false));
+        assertEquals(List.of("M.txt"), marked.conflictedFiles());
+        String beforeDouble = Files.readString(repo.resolve("M.txt"));
+        assertTrue(beforeDouble.contains("<<<<<<<"));
+
+        Path wt2 = Path.of(service.create(repo, "").path());
+        Files.writeString(wt2.resolve("M.txt"), "line1\nSECOND\nline3\nline4\nline5\nline6\n");
+        IllegalArgumentException blocked = assertThrows(IllegalArgumentException.class,
+            () -> service.handoff(wt2, new GitWorktrees.HandoffOptions(null, null, true, true, false, false)));
+        assertTrue(blocked.getMessage().contains("合并冲突"), blocked.getMessage());
+        assertEquals(beforeDouble, Files.readString(repo.resolve("M.txt")));
     }
 
     private static String gitOutput(Path directory, String... args) throws Exception {

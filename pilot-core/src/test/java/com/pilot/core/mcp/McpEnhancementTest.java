@@ -2,6 +2,8 @@ package com.pilot.core.mcp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -12,14 +14,17 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import com.pilot.core.tool.Availability;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.ToolResult;
 import com.sun.net.httpserver.HttpExchange;
@@ -199,6 +204,169 @@ class McpEnhancementTest {
             assertTrue(result.text().contains("二进制资源 file:///a.bin (application/pdf)，约 4 字节"), result.text());
             assertTrue(result.text().contains("[资源链接 https://docs.example/spec | Spec (text/markdown)：Design doc]"),
                 result.text());
+        }
+    }
+
+    @Test
+    void mcpToolsToolCachesToolListByServerRevisionUntilInvalidated() throws Exception {
+        AtomicInteger listCalls = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/mcp", exchange -> {
+            if ("DELETE".equals(exchange.getRequestMethod())) {
+                exchange.sendResponseHeaders(204, -1);
+                exchange.close();
+                return;
+            }
+            JsonNode req = MAPPER.readTree(exchange.getRequestBody().readAllBytes());
+            String method = req.path("method").asString("");
+            long id = req.path("id").asLong(-1);
+            if ("notifications/initialized".equals(method)) {
+                exchange.sendResponseHeaders(202, -1);
+                exchange.close();
+                return;
+            }
+            if ("tools/list".equals(method)) {
+                int seq = listCalls.incrementAndGet();
+                String toolName = seq >= 2 ? "v2_tool" : "v1_tool";
+                writeJson(exchange, Map.of("jsonrpc", "2.0", "id", id, "result", Map.of("tools", List.of(
+                    Map.of("name", toolName, "description", "tool " + seq, "inputSchema", Map.of("type", "object"))))));
+                return;
+            }
+            if ("tools/call".equals(method)) {
+                String sse = "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n"
+                    + "data: {\"jsonrpc\":\"2.0\",\"id\":" + id
+                    + ",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"changed\"}]}}\n\n";
+                byte[] bytes = sse.getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
+                exchange.sendResponseHeaders(200, bytes.length);
+                try (OutputStream out = exchange.getResponseBody()) {
+                    out.write(bytes);
+                }
+                return;
+            }
+            writeJson(exchange, Map.of("jsonrpc", "2.0", "id", id, "result", Map.of("capabilities", Map.of())));
+        });
+        server.start();
+        try {
+            String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp";
+            Files.writeString(workspace.resolve(".mcp.json"),
+                MAPPER.writeValueAsString(Map.of("mcpServers", Map.of("rev", Map.of("type", "http", "url", url)))));
+            try (McpManager manager = new McpManager(MAPPER, null, null, null)) {
+                McpToolsTool toolsTool = new McpToolsTool(manager, workspace);
+                Map<String, Object> listArgs = Map.of("server", "rev");
+                assertFalse(toolsTool.hasCachedRevision("rev", 0L));
+                toolsTool.readOnly(listArgs);
+                assertTrue(toolsTool.execute(listArgs).contains("v1_tool"));
+                assertEquals(1, listCalls.get(), "首次 mcp_tools 发现仅拉取 1 次 tools/list");
+                assertTrue(toolsTool.hasCachedRevision("rev", 0L));
+
+                // 同一 revision 下重复 list / query / schema，应直接命中 McpToolsTool 缓存，不再重新拉取 tools/list
+                assertTrue(toolsTool.execute(listArgs).contains("v1_tool"));
+                assertTrue(toolsTool.execute(Map.of("server", "rev", "query", "v1")).contains("v1_tool"));
+                assertTrue(toolsTool.execute(Map.of("server", "rev", "tool", "v1_tool")).contains("参数 schema："));
+                assertEquals(1, listCalls.get());
+                assertTrue(toolsTool.hasCachedRevision("rev", 0L));
+
+                // tools/call 附带 notifications/tools/list_changed 后 revision 递增，缓存失效
+                manager.call(workspace, "rev", "v1_tool", Map.of());
+                assertEquals(1L, manager.selection(workspace, "rev").client().catalogRevision());
+                assertFalse(toolsTool.hasCachedRevision("rev", 1L));
+                assertTrue(toolsTool.execute(listArgs).contains("v2_tool"));
+                assertEquals(2, listCalls.get(), "revision 变更后必须按新版本重新发现工具");
+                assertTrue(toolsTool.hasCachedRevision("rev", 1L));
+            }
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void crashedStdioServerReconnectsAutomaticallyOnNextInvocation() throws Exception {
+        Path javaBin = Path.of(System.getProperty("java.home"), "bin",
+            System.getProperty("os.name").startsWith("Windows") ? "java.exe" : "java");
+        Path marker = workspace.resolve("fixture.pid");
+        Files.writeString(workspace.resolve(".mcp.json"),
+            MAPPER.writeValueAsString(Map.of("mcpServers",
+                Map.of("proc",
+                    Map.of("command", javaBin.toString(), "args", List.of("-cp", System.getProperty("java.class.path"),
+                        McpProcessFixture.class.getName(), "permissions", marker.toString()))))));
+        Map<String, Object> perm = Map.of("workspaces", List.of(workspace.toString()), "trustReadOnlyHints", true,
+            "readOnlyTools", List.of("first"));
+        Files.writeString(workspace.resolve("user-mcp.json"),
+            MAPPER.writeValueAsString(Map.of("mcpServers",
+                Map.of("proc",
+                    Map.of(
+                        "command", javaBin.toString(), "args", List.of("-cp", System.getProperty("java.class.path"),
+                            McpProcessFixture.class.getName(), "permissions", marker.toString()),
+                        "pilotPermissions", perm)))));
+
+        McpTrustStore trustStore = new McpTrustStore(MAPPER, workspace.resolve("trust.json"));
+        try (McpManager manager =
+            new McpManager(MAPPER, workspace.resolve("user-mcp.json"), null, () -> "", trustStore)) {
+            McpToolsTool toolsTool = new McpToolsTool(manager, workspace);
+            Map<String, Object> listArgs = Map.of("server", "proc");
+            toolsTool.readOnly(listArgs);
+            assertTrue(toolsTool.execute(listArgs).contains("first"));
+
+            McpClient firstClient = manager.selection(workspace, "proc").client();
+            ProcessHandle firstProc = firstClient.handle();
+            assertEquals("ok",
+                manager.call(workspace, "proc", "first", Map.of()).path("content").get(0).path("text").asString());
+
+            // 模拟 stdio 子进程异常崩溃（非主动 close）
+            firstProc.destroyForcibly();
+            firstProc.onExit().get(5, TimeUnit.SECONDS);
+            long waitDead = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            while (firstClient.running() && System.nanoTime() < waitDead) {
+                Thread.sleep(20);
+            }
+            assertFalse(manager.running(workspace, "proc"));
+            assertTrue(firstClient.crashed());
+
+            // 崩溃后 McpNativeToolAdapter.availability() 与 McpCallTool.readOnly() 仍就绪，且下次调用自动拉起新进程
+            List<McpNativeToolAdapter> adapters = manager.runningNativeTools(workspace);
+            McpNativeToolAdapter firstAdapter =
+                adapters.stream().filter(a -> a.name().endsWith("__first")).findFirst().orElseThrow();
+            assertEquals(Availability.ready(), firstAdapter.availability());
+            assertTrue(firstAdapter.readOnly(Map.of()));
+            ToolResult afterCrash = firstAdapter.executeResult(Map.of());
+            assertTrue(afterCrash.text().contains("ok"), afterCrash.text());
+
+            McpClient reconnected = manager.selection(workspace, "proc").client();
+            assertNotSame(firstClient, reconnected);
+            assertTrue(reconnected.running());
+            assertNotEquals(firstProc.pid(), reconnected.handle().pid());
+        }
+    }
+
+    @Test
+    void disambiguatesNativeToolNameCollisionsDeterministically() throws Exception {
+        String prefix = "x".repeat(60);
+        assertEquals(64, McpNativeToolAdapter.nativeName("srv", prefix + "alpha").length());
+        assertNotEquals(McpNativeToolAdapter.nativeName("srv", prefix + "alpha"),
+            McpNativeToolAdapter.nativeName("srv", prefix + "beta"), "超长重名前缀必须附带短哈希消歧");
+
+        try (McpManager manager = new McpManager(MAPPER, null, null, null)) {
+            McpToolInfo a1 = new McpToolInfo("read.item", "dot", MAPPER.createObjectNode(), true, null, null);
+            McpToolInfo a2 = new McpToolInfo("read_item", "underscore", MAPPER.createObjectNode(), true, null, null);
+            McpToolInfo cross1 = new McpToolInfo("c", "from a__b", MAPPER.createObjectNode(), true, null, null);
+            McpToolInfo cross2 = new McpToolInfo("b__c", "from a", MAPPER.createObjectNode(), true, null, null);
+            McpToolInfo unique = new McpToolInfo("unique_tool", "unique", MAPPER.createObjectNode(), true, null, null);
+
+            List<McpNativeToolAdapter> input = List.of(new McpNativeToolAdapter(manager, workspace, "srv", a1),
+                new McpNativeToolAdapter(manager, workspace, "srv", a2),
+                new McpNativeToolAdapter(manager, workspace, "a__b", cross1),
+                new McpNativeToolAdapter(manager, workspace, "a", cross2),
+                new McpNativeToolAdapter(manager, workspace, "srv", unique));
+            List<McpNativeToolAdapter> out = McpNativeToolAdapter.disambiguate(input);
+            assertEquals(5, out.size());
+            Set<String> names = out.stream().map(McpNativeToolAdapter::name).collect(Collectors.toSet());
+            assertEquals(5, names.size(), "全部重名冲突必须消歧为互异名称：" + out.stream().map(McpNativeToolAdapter::name).toList());
+            assertTrue(names.stream().allMatch(n -> n.length() <= 64), names.toString());
+            assertEquals("mcp__srv__unique_tool", out.get(4).name(), "无冲突工具名不得被改写");
+            // 同一输入两次调用结果必须完全一致（确定性）
+            assertEquals(out.stream().map(McpNativeToolAdapter::name).toList(),
+                McpNativeToolAdapter.disambiguate(input).stream().map(McpNativeToolAdapter::name).toList());
         }
     }
 

@@ -7,11 +7,13 @@ import java.util.Map;
 import java.util.function.BooleanSupplier;
 
 import com.pilot.core.message.ToolNames;
+import com.pilot.core.model.MeteredModelClient;
 import com.pilot.core.model.ModelClient;
 import com.pilot.core.prompt.PromptLibrary;
 import com.pilot.core.tool.BoundTool;
 import com.pilot.kit.schema.Param;
 import com.pilot.kit.tool.ToolMeta;
+import com.pilot.server.multi.SpawnAgentTool;
 
 /**
  * {@code map_reduce}：确定性选择器持久化（.pilot/selectors/*.yaml）+ 分片并行 Map + Reducer 去重汇总工具。
@@ -43,9 +45,15 @@ public final class MapReduceTool extends BoundTool<MapReduceTool.Args> {
     private final Path workspace;
     private final ModelClient workerModel;
     private final BooleanSupplier cancelled;
+    private volatile SpawnAgentTool.UsageSink usageSink;
 
     public MapReduceTool(SelectorStore store, DeterministicSelectorEngine selectorEngine, AgenticMapReduceRunner runner,
         Path workspace, ModelClient workerModel, BooleanSupplier cancelled) {
+        this(store, selectorEngine, runner, workspace, workerModel, cancelled, SpawnAgentTool.UsageSink.none());
+    }
+
+    public MapReduceTool(SelectorStore store, DeterministicSelectorEngine selectorEngine, AgenticMapReduceRunner runner,
+        Path workspace, ModelClient workerModel, BooleanSupplier cancelled, SpawnAgentTool.UsageSink usageSink) {
         super(Args.class);
         this.store = store;
         this.selectorEngine = selectorEngine;
@@ -53,6 +61,13 @@ public final class MapReduceTool extends BoundTool<MapReduceTool.Args> {
         this.workspace = workspace;
         this.workerModel = workerModel;
         this.cancelled = cancelled == null ? () -> false : cancelled;
+        this.usageSink = usageSink == null ? SpawnAgentTool.UsageSink.none() : usageSink;
+    }
+
+    /** 绑定子代理用量回调，将并行 Map 与 Reducer 的模型请求及 Token 记入主运行预算与统计。 */
+    public MapReduceTool withUsageSink(SpawnAgentTool.UsageSink usageSink) {
+        this.usageSink = usageSink == null ? SpawnAgentTool.UsageSink.none() : usageSink;
+        return this;
     }
 
     @Override
@@ -127,9 +142,12 @@ public final class MapReduceTool extends BoundTool<MapReduceTool.Args> {
     private String runMapReduce(Args args) {
         SelectorDefinition def = resolveSelector(args);
         int shardSize = args.shard_size() == null ? 6 : args.shard_size();
+        SpawnAgentTool.UsageSink sink = usageSink == null ? SpawnAgentTool.UsageSink.none() : usageSink;
+        ModelClient observedModel = workerModel == null ? null
+            : MeteredModelClient.observeUsage(workerModel, sink::beforeRequest, sink::afterRequest);
         AgenticMapReduceRunner.MapReduceReport report =
             runner.execute(new AgenticMapReduceRunner.MapReduceRequest(workspace, def, args.map_prompt(),
-                args.reduce_prompt(), shardSize, workerModel, cancelled));
+                args.reduce_prompt(), shardSize, observedModel, cancelled));
         return report.reducedReport();
     }
 

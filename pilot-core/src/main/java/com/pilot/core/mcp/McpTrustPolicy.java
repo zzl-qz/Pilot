@@ -40,7 +40,7 @@ final class McpTrustPolicy {
         if (config == null || !config.usable()) {
             return true;
         }
-        return manager.running(workspace, server) || trusted(manager, workspace, server);
+        return manager.availableForInvocation(workspace, server) || trusted(manager, workspace, server);
     }
 
     /**
@@ -54,7 +54,7 @@ final class McpTrustPolicy {
         if (config == null || !config.usable()) {
             return false;
         }
-        return !manager.running(workspace, server) && !trusted(manager, workspace, server);
+        return !manager.availableForInvocation(workspace, server) && !trusted(manager, workspace, server);
     }
 
     // ————— mcp_call 行 5–9 —————
@@ -82,7 +82,7 @@ final class McpTrustPolicy {
         if (policy.requireApprovalTools().contains(tool)) {
             return false;
         }
-        for (McpToolInfo info : manager.knownTools(workspace, server)) {
+        for (McpToolInfo info : manager.knownToolsForPolicy(workspace, server)) {
             if (info.name().equals(tool) && policy.readOnly(info)) {
                 return true;
             }
@@ -93,7 +93,7 @@ final class McpTrustPolicy {
             return false;
         }
         McpToolInfo observed = null;
-        for (McpToolInfo info : manager.knownTools(workspace, server)) {
+        for (McpToolInfo info : manager.knownToolsForPolicy(workspace, server)) {
             if (info.name().equals(tool)) {
                 observed = info;
                 break;

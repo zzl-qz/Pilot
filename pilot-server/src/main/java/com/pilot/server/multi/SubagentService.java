@@ -117,6 +117,7 @@ public class SubagentService {
     private final ExecutorService backgroundPool = Executors.newVirtualThreadPerTaskExecutor();
     private final ConcurrentMap<String, RunSession> runSessions = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, LiveAgent> liveAgents = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, CoordinatorBinding> coordinatorNotifiers = new ConcurrentHashMap<>();
     /** 非隔离写子代理同会话写锁表：支持声明互不重叠 owned_paths 的子代理安全并行，未声明或路径重叠时严格互斥（绝不阻塞防死锁）。 */
     private final Object sharedWriterLock = new Object();
     private final Map<String, List<ActiveWriter>> activeSharedWriters = new LinkedHashMap<>();
@@ -190,23 +191,65 @@ public class SubagentService {
         return true;
     }
 
-    /** 当蜂群消息板出现 @mention 时实时通知同根会话下的活跃子代理（按 agentId 或 displayName 匹配）。 */
+    /** 注册根会话协调者通知回调，使蜂群消息板中的 @coordinator / @all 可实时路由回主运行协调者。 */
+    public void registerCoordinator(String rootSessionId, String rootRunId, Consumer<String> notifier) {
+        if (rootSessionId == null || rootSessionId.isBlank() || notifier == null) {
+            return;
+        }
+        coordinatorNotifiers.put(rootSessionId, new CoordinatorBinding(rootRunId == null ? "" : rootRunId, notifier));
+    }
+
+    /** 当蜂群消息板出现 @mention 时实时通知同根会话下的活跃子代理及协调者（按 agentId、displayName 或 @coordinator 匹配）。 */
     public int notifySwarmMentions(String rootSessionId, String sender, List<String> mentions, String content) {
         if (rootSessionId == null || rootSessionId.isBlank() || mentions == null || mentions.isEmpty()
             || content == null || content.isBlank()) {
             return 0;
         }
+        String cleanSender = sender == null ? "" : sender.strip();
+        String notice = "[蜂群消息板 @" + cleanSender + "] " + content.strip();
         int delivered = 0;
         for (LiveAgent live : liveAgents.values()) {
-            if (live.completion.isDone() || !rootSessionId.equals(live.rootSessionId)) {
+            if (live.completion.isDone() || !rootSessionId.equals(live.rootSessionId)
+                || isSameSender(cleanSender, live.agentId, live.displayName)) {
                 continue;
             }
             if (matchesMention(mentions, live.agentId, live.displayName)) {
-                live.steeringQueue.add(Message.user("[蜂群消息板 @" + sender + "] " + content.strip()));
+                live.steeringQueue.add(Message.user(notice));
                 delivered++;
             }
         }
+        if (!"coordinator".equalsIgnoreCase(cleanSender) && matchesCoordinatorMention(mentions)) {
+            CoordinatorBinding coordinator = coordinatorNotifiers.get(rootSessionId);
+            if (coordinator != null) {
+                try {
+                    coordinator.notifier().accept(notice);
+                    delivered++;
+                } catch (RuntimeException e) {
+                    log.debug("蜂群消息板通知协调者失败 rootSession={}: {}", rootSessionId, e.getMessage());
+                }
+            }
+        }
         return delivered;
+    }
+
+    private static boolean isSameSender(String sender, String agentId, String displayName) {
+        if (sender.isEmpty()) {
+            return false;
+        }
+        return sender.equalsIgnoreCase(agentId) || (!displayName.isBlank() && sender.equalsIgnoreCase(displayName));
+    }
+
+    private static boolean matchesCoordinatorMention(List<String> mentions) {
+        for (String mention : mentions) {
+            if (mention == null || mention.isBlank()) {
+                continue;
+            }
+            String norm = mention.strip().toLowerCase(Locale.ROOT);
+            if ("coordinator".equals(norm) || "all".equals(norm)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean matchesMention(List<String> mentions, String agentId, String displayName) {
@@ -754,13 +797,16 @@ public class SubagentService {
         return ToolResult.text(worktreeNote.isEmpty() ? prefix + "。" : prefix + "。" + worktreeNote);
     }
 
-    /** 父 run 结束/取消前清理该 run 遗留的在途后台子代理，避免在父锁释放后继续写工作区。 */
+    /** 父 run 结束/取消前清理该 run 遗留的在途后台子代理（含 :pipeline 子代理作用域），避免在父锁释放后继续写工作区。 */
     public void cancelRunAgents(String parentRunId) {
         if (parentRunId == null || parentRunId.isBlank()) {
             return;
         }
+        String pipelineRunId = parentRunId + ":pipeline";
         List<LiveAgent> matching = liveAgents.values().stream()
-            .filter(agent -> parentRunId.equals(agent.parentRunId) && !agent.completion.isDone()).toList();
+            .filter(agent -> (parentRunId.equals(agent.parentRunId) || pipelineRunId.equals(agent.parentRunId))
+                && !agent.completion.isDone())
+            .toList();
         for (LiveAgent agent : matching) {
             agent.cancel();
         }
@@ -768,6 +814,9 @@ public class SubagentService {
             awaitQuietly(agent, 5_000L);
         }
         runSessions.remove(parentRunId);
+        runSessions.remove(pipelineRunId);
+        coordinatorNotifiers.entrySet().removeIf(entry -> parentRunId.equals(entry.getValue().rootRunId())
+            || pipelineRunId.equals(entry.getValue().rootRunId()));
     }
 
     /** 删除父会话时联动中止并清理全部直接与嵌套子代理元数据（子会话本身由 SessionCleanupService 级联删除）。 */
@@ -775,6 +824,7 @@ public class SubagentService {
         if (parentSessionId == null || parentSessionId.isBlank()) {
             return;
         }
+        coordinatorNotifiers.remove(parentSessionId);
         List<LiveAgent> matching = liveAgents.values().stream()
             .filter(
                 agent -> parentSessionId.equals(agent.parentSessionId) || parentSessionId.equals(agent.rootSessionId))
@@ -920,6 +970,10 @@ public class SubagentService {
 
     private ToolResult launch(RunContext ctx, RunSession runSession, ExecutionPlan plan) {
         String rootSessionId = ctx.nesting().effectiveRootSessionId(ctx.parentSessionId());
+        if (ctx.nesting().depth() == 0 && ctx.nesting().parentNotifier() != null) {
+            coordinatorNotifiers.putIfAbsent(rootSessionId, new CoordinatorBinding(
+                ctx.parentRunId() == null ? "" : ctx.parentRunId(), ctx.nesting().parentNotifier()));
+        }
         LiveAgent live = new LiveAgent(plan.agentId(), ctx.parentSessionId(), rootSessionId, ctx.parentRunId(),
             plan.childSessionId(), plan.displayName());
         liveAgents.put(plan.agentId(), live);
@@ -978,7 +1032,7 @@ public class SubagentService {
         Semaphore depthSlots = runSession.slotsForDepth(ctx.nesting().depth());
         try {
             live.currentStep = "等待并发槽位";
-            depthSlots.acquire();
+            acquireDepthSlot(depthSlots, live, ctx.parentCancelled());
             slotHeld = true;
             live.currentStep = "思考中";
 
@@ -1127,6 +1181,17 @@ public class SubagentService {
                 finishedSent = true;
                 toolResult = new ToolResult(report + wtFinal.note() + agentLine(plan), parentChanged, parentChecks);
             }
+        } catch (SlotCancelledException e) {
+            finalStatus = "stopped";
+            finalStopReason = "CANCELLED";
+            finalSummary = "子代理等待并发槽位时已取消。";
+            String report = "ERROR: " + finalSummary;
+            if (!finishedSent) {
+                emit(runSession, ctx.events(), new SubagentFinished(plan.agentId(), report, false, "CANCELLED", false,
+                    plan.childSessionId(), finalWorktreePath, finalWorktreeBranch, finalChanged));
+                finishedSent = true;
+            }
+            toolResult = ToolResult.text(report);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             finalStatus = "stopped";
@@ -1733,6 +1798,21 @@ public class SubagentService {
     private record WorktreeFinalization(String worktreePath, String worktreeBranch, List<String> changedFiles,
         String note) {
     }
+
+    private static void acquireDepthSlot(Semaphore depthSlots, LiveAgent live, BooleanSupplier parentCancelled)
+        throws InterruptedException, SlotCancelledException {
+        while (!live.cancelled.get() && (parentCancelled == null || !parentCancelled.getAsBoolean())) {
+            if (depthSlots.tryAcquire(100, TimeUnit.MILLISECONDS)) {
+                return;
+            }
+        }
+        throw new SlotCancelledException();
+    }
+
+    private record CoordinatorBinding(String rootRunId, Consumer<String> notifier) {
+    }
+
+    private static final class SlotCancelledException extends Exception {}
 
     private record ActiveWriter(String agentId, List<String> ownedPaths) {
     }
