@@ -1,9 +1,12 @@
 package com.pilot.core.model;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.URI;
+import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
@@ -61,6 +64,30 @@ class ModelProfileTest {
             () -> ModelProfile.resolve(endpoint, "m", "auto", "auto", "", null, null, "long", null));
         assertThrows(IllegalArgumentException.class,
             () -> ModelProfile.resolve(endpoint, "m", "generic", "explicit", "", null, null, "short", null));
+    }
+
+    @Test
+    void enablesStreamUsageByDefaultForMainstreamGatewaysWhileKeepingGenericProviderAndExplicitOverride() {
+        List<String> gatewayHosts = List.of("openrouter.ai", "api.groq.com", "api.x.ai", "dashscope.aliyuncs.com",
+            "dashscope-intl.aliyuncs.com", "api.moonshot.cn", "api.moonshot.ai", "open.bigmodel.cn",
+            "api.siliconflow.cn", "api.together.xyz", "api.fireworks.ai", "api.minimax.chat", "api.minimaxi.com");
+
+        for (String host : gatewayHosts) {
+            ModelProfile resolved = ModelProfile.resolve(URI.create("https://" + host + "/v1/chat/completions"), "m",
+                ModelProfile.AUTO, ModelProfile.AUTO, "", null, null, ModelProfile.COMPACTION_SHORT, null);
+            assertEquals(ModelProfile.PROVIDER_GENERIC, resolved.provider(), host);
+            assertTrue(resolved.streamUsage(), host + " 应默认开启 streamUsage");
+
+            ModelProfile explicitFalse =
+                ModelProfile.resolve(URI.create("https://" + host + "/v1/chat/completions"), "m", ModelProfile.AUTO,
+                    ModelProfile.AUTO, "", null, Boolean.FALSE, ModelProfile.COMPACTION_SHORT, null);
+            assertFalse(explicitFalse.streamUsage(), host + " 显式关闭 streamUsage 必须生效");
+        }
+
+        ModelProfile unknown = auto("https://llm.example.com/v1/chat/completions");
+        assertEquals(ModelProfile.PROVIDER_GENERIC, unknown.provider());
+        assertFalse(unknown.streamUsage());
+        assertEquals(ModelProfile.PROVIDER_GEMINI, auto("https://generativelanguage.googleapis.com/v1beta").provider());
     }
 
     private static ModelProfile auto(String endpoint) {

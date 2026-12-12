@@ -286,6 +286,8 @@ public final class OpenAiResponsesModelClient implements ModelClient {
     Map<String, Object> requestBody(List<Message> messages, List<ToolDefinition> definitions, boolean stream) {
         ModelCapacity capacity = capacity();
         messages = RequestBudget.enforce(messages, definitions, capacity);
+        messages = ConversationProtocolSanitizer.sanitize(messages,
+            ConversationProtocolSanitizer.ProviderKind.OPENAI_RESPONSES);
         int lastUser = Message.lastRealUserTurnIndex(messages);
         List<Map<String, Object>> input = new ArrayList<>();
         for (int index = 0; index < messages.size(); index++) {

@@ -63,7 +63,8 @@ public final class WireModelClient implements ModelClient {
         String model, Duration timeout) {
         WireAdapter adapter = new GeminiGenerateContentAdapter(mapper, endpoint, apiKey);
         WireClient wire = new WireClient(httpClient, adapter, List.of());
-        return new WireModelClient(wire, mapper, model, timeout, ModelProfile.generic());
+        return new WireModelClient(wire, mapper, model, timeout,
+            ModelProfile.resolve(endpoint, model, ModelProfile.PROVIDER_GEMINI, null, null, null, null, null, null));
     }
 
     public static WireModelClient of(HttpClient httpClient, WireAdapter adapter, List<WireMiddleware> middlewares,
@@ -166,6 +167,9 @@ public final class WireModelClient implements ModelClient {
     WireRequest toWireRequest(List<Message> messages, List<ToolDefinition> tools) {
         List<Message> guarded =
             messages == null || messages.isEmpty() ? List.of() : RequestBudget.enforce(messages, tools, capacity());
+        guarded = ConversationProtocolSanitizer.sanitize(guarded,
+            ModelProfile.PROVIDER_GEMINI.equals(profile.provider()) ? ConversationProtocolSanitizer.ProviderKind.GEMINI
+                : ConversationProtocolSanitizer.ProviderKind.GENERIC);
         List<WireRequest.WireMessage> wireMessages = guarded.stream().map(this::toWireMessage).toList();
         List<WireRequest.WireTool> wireTools = tools == null ? List.of()
             : tools.stream().map(t -> new WireRequest.WireTool(t.name(), t.description(), t.parameters())).toList();
