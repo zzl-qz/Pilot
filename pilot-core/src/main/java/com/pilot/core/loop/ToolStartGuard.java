@@ -27,7 +27,7 @@ final class ToolStartGuard implements Supplier<String> {
         }
         if (correction == null || !correction.hasInput()) {
             Message next = pendingInput.get();
-            if (next != null && next.hasInput()) {
+            if (next != null) {
                 correction = next;
             }
         }

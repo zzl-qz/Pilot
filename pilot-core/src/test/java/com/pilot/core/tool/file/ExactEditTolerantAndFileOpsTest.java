@@ -122,6 +122,7 @@ class ExactEditTolerantAndFileOpsTest {
         assertTrue(Files.exists(src));
 
         // 移动到深层目录（自动建父目录）
+        reads.observed(paths.resolve("a.txt"));
         ToolResult moved = moveTool.executeResult(Map.of("source", "a.txt", "destination", "nested/dir/b.txt"));
         assertFalse(moved.text().startsWith("ERROR:"));
         assertFalse(Files.exists(src));
@@ -131,6 +132,7 @@ class ExactEditTolerantAndFileOpsTest {
         assertEquals(2, snapshotted.size());
 
         // 显式 overwrite=true 允许覆盖
+        reads.observed(paths.resolve("existing.txt"));
         ToolResult overwritten = moveTool
             .executeResult(Map.of("source", "nested/dir/b.txt", "destination", "existing.txt", "overwrite", true));
         assertFalse(overwritten.text().startsWith("ERROR:"));
