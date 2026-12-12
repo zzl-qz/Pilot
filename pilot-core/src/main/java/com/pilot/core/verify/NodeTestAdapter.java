@@ -11,16 +11,28 @@ import java.util.regex.Pattern;
 import com.pilot.kit.util.Copies;
 
 /**
- * Node / Vitest / Jest 结构化验证适配器：解析 TAP（含缩进子测试）与 JSON 汇总指标，零测试输出默认失败关闭。
+ * Node / Vitest / Jest / Mocha 结构化验证适配器：支持 JSON、TAP（含缩进子测试）与文本汇总指标，零测试输出默认失败关闭。
  */
 public final class NodeTestAdapter implements VerifyAdapter {
+    private static final Pattern ANSI_ESCAPE = Pattern.compile("\\u001B\\[[0-9;]*[A-Za-z]");
     private static final Pattern TAP_PASS_PATTERN = Pattern.compile("(?m)^\\s*#\\s*pass\\s+(\\d+)\\s*$");
     private static final Pattern TAP_FAIL_PATTERN = Pattern.compile("(?m)^\\s*#\\s*fail\\s+(\\d+)\\s*$");
     private static final Pattern TAP_SKIP_PATTERN = Pattern.compile("(?m)^\\s*#\\s*skipped\\s+(\\d+)\\s*$");
     private static final Pattern TAP_NOT_OK_PATTERN = Pattern.compile("(?m)^\\s*not ok\\s+\\d+(?:\\s*-)?\\s*(.+)$");
+    private static final Pattern TAP_HEADER_PATTERN = Pattern.compile("(?m)^\\s*TAP version\\s+\\d+\\s*$");
     private static final Pattern JSON_PASSED_PATTERN = Pattern.compile("\"numPassedTests\"\\s*:\\s*(\\d+)");
     private static final Pattern JSON_FAILED_PATTERN = Pattern.compile("\"numFailedTests\"\\s*:\\s*(\\d+)");
     private static final Pattern JSON_PENDING_PATTERN = Pattern.compile("\"numPendingTests\"\\s*:\\s*(\\d+)");
+    private static final Pattern VITEST_SUMMARY_LINE = Pattern.compile("(?m)^\\s*Tests\\s+([^:\\r\\n]+)$");
+    private static final Pattern JEST_SUMMARY_LINE = Pattern.compile("(?m)^\\s*Tests:\\s+([^\\r\\n]+)$");
+    private static final Pattern MOCHA_PASSING_PATTERN = Pattern.compile("(?m)^\\s*(\\d+)\\s+passing\\b");
+    private static final Pattern MOCHA_FAILING_PATTERN = Pattern.compile("(?m)^\\s*(\\d+)\\s+failing\\b");
+    private static final Pattern MOCHA_PENDING_PATTERN = Pattern.compile("(?m)^\\s*(\\d+)\\s+pending\\b");
+    private static final Pattern COUNT_PASSED = Pattern.compile("(\\d+)\\s+passed\\b");
+    private static final Pattern COUNT_FAILED = Pattern.compile("(\\d+)\\s+failed\\b");
+    private static final Pattern COUNT_SKIPPED = Pattern.compile("(\\d+)\\s+(?:skipped|pending|todo)\\b");
+    private static final Pattern FAILURE_TITLE_PATTERN =
+        Pattern.compile("(?m)^\\s*(?:[×✕●]\\s+|\\d+\\)\\s+|FAIL\\s+)(.+)$");
 
     @Override
     public String getAdapterName() {
@@ -34,11 +46,78 @@ public final class NodeTestAdapter implements VerifyAdapter {
 
     @Override
     public VerifyReport parseOutput(Path workspace, String rawOutput, int exitCode) {
-        String output = Copies.text(rawOutput);
+        String output = ANSI_ESCAPE.matcher(Copies.text(rawOutput)).replaceAll("");
         if (JSON_PASSED_PATTERN.matcher(output).find() || JSON_FAILED_PATTERN.matcher(output).find()) {
             return parseJestOrVitestJson(output, exitCode);
         }
-        return parseTapOutput(output, exitCode);
+        if (hasTapMarkers(output)) {
+            return parseTapOutput(output, exitCode);
+        }
+        VerifyReport runnerSummary = parseTextSummaryRunner(output, exitCode);
+        return runnerSummary != null ? runnerSummary : parseTapOutput(output, exitCode);
+    }
+
+    private static boolean hasTapMarkers(String output) {
+        return TAP_PASS_PATTERN.matcher(output).find() || TAP_FAIL_PATTERN.matcher(output).find()
+            || TAP_NOT_OK_PATTERN.matcher(output).find() || TAP_HEADER_PATTERN.matcher(output).find();
+    }
+
+    private VerifyReport parseTextSummaryRunner(String output, int exitCode) {
+        Matcher jest = JEST_SUMMARY_LINE.matcher(output);
+        if (jest.find()) {
+            return buildSummaryReport("Node Jest", jest.group(1), output, exitCode);
+        }
+        Matcher vitest = VITEST_SUMMARY_LINE.matcher(output);
+        if (vitest.find()) {
+            return buildSummaryReport("Node Vitest", vitest.group(1), output, exitCode);
+        }
+        boolean hasMochaPass = MOCHA_PASSING_PATTERN.matcher(output).find();
+        boolean hasMochaFail = MOCHA_FAILING_PATTERN.matcher(output).find();
+        if (hasMochaPass || hasMochaFail) {
+            int passed = extractFirstInt(MOCHA_PASSING_PATTERN, output);
+            int failed = extractFirstInt(MOCHA_FAILING_PATTERN, output);
+            int skipped = extractFirstInt(MOCHA_PENDING_PATTERN, output);
+            return buildTextReport("Node Mocha", passed, failed, skipped, output, exitCode);
+        }
+        return null;
+    }
+
+    private VerifyReport buildSummaryReport(String label, String summaryLine, String fullOutput, int exitCode) {
+        int passed = extractFirstInt(COUNT_PASSED, summaryLine);
+        int failed = extractFirstInt(COUNT_FAILED, summaryLine);
+        int skipped = extractFirstInt(COUNT_SKIPPED, summaryLine);
+        if (passed + failed + skipped == 0) {
+            return null;
+        }
+        return buildTextReport(label, passed, failed, skipped, fullOutput, exitCode);
+    }
+
+    private VerifyReport buildTextReport(String label, int passed, int failed, int skipped, String fullOutput,
+        int exitCode) {
+        List<TestFailureDetail> failures = collectTextFailures(label, fullOutput);
+        if ((failed > 0 || exitCode != 0) && failures.isEmpty()) {
+            String message = failed > 0 ? "Failed tests: " + failed : label + " exited with " + exitCode;
+            failures.add(new TestFailureDetail(label, "", "", 0, message));
+        }
+        if (exitCode == 0 && (passed + failed + skipped) == 0 && failures.isEmpty()) {
+            failures.add(new TestFailureDetail(label, "", "", 0, "No test results detected in output"));
+        }
+        int effectiveFailed = Math.max(failed, failures.size());
+        boolean isPassed = exitCode == 0 && effectiveFailed == 0 && (passed + skipped) > 0;
+        String summary = label + ": passed=" + passed + ", failed=" + effectiveFailed + ", skipped=" + skipped;
+        return new VerifyReport(getAdapterName(), isPassed, passed, effectiveFailed, skipped, failures, summary);
+    }
+
+    private static List<TestFailureDetail> collectTextFailures(String suite, String output) {
+        List<TestFailureDetail> failures = new ArrayList<>();
+        Matcher matcher = FAILURE_TITLE_PATTERN.matcher(output);
+        while (matcher.find() && failures.size() < 20) {
+            String title = matcher.group(1).strip();
+            if (!title.isEmpty()) {
+                failures.add(new TestFailureDetail(suite, title, "", 0, "Test assertion failed"));
+            }
+        }
+        return failures;
     }
 
     private VerifyReport parseJestOrVitestJson(String output, int exitCode) {

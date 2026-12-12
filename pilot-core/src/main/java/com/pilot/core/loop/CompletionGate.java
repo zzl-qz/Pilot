@@ -80,6 +80,8 @@ final class CompletionGate {
     private boolean passingTestSinceLastCodeChange;
     /** 标记本轮确实通过直接文件编辑工具改过可验证源码（区别于纯 Git 命令导致的暂存/检出工作区变化）。 */
     private boolean editedCodeDirectly;
+    /** 独立验证门禁确认当前目录无标准工程测试配置并已软放行（若无失败检查，则不因“未跑测试”无限催办）。 */
+    private boolean assessedWithoutTestSuite;
     private String lastFailureDigest = "";
     private String lastFailureSignature = "";
     private int sameFailureSignatureCount;
@@ -167,6 +169,7 @@ final class CompletionGate {
             codeDirtySincePassingCheck = true;
             failingCheckSinceLastCodeChange = false;
             passingTestSinceLastCodeChange = false;
+            assessedWithoutTestSuite = false;
             latestCheckPassedByCommand.clear();
         }
         boolean passedNow = !nestedSandboxFailure && outcomeChecks != null && hasPassingCheck(outcomeChecks);
@@ -326,8 +329,8 @@ final class CompletionGate {
                     return new Nudge(lint.prompt(), lint.reason(), 1, 1, HaltKind.LINT_STOP);
                 }
             }
-            if ((lint.kind() == LintGate.LintAssessment.Kind.FINDINGS || lint.kind() == LintGate.LintAssessment.Kind.FAILED)
-                && lintGate.stopsOnFailure()) {
+            if ((lint.kind() == LintGate.LintAssessment.Kind.FINDINGS
+                || lint.kind() == LintGate.LintAssessment.Kind.FAILED) && lintGate.stopsOnFailure()) {
                 return new Nudge(lint.prompt(), lint.reason(), 1, 1, HaltKind.LINT_STOP);
             }
         }
@@ -390,8 +393,8 @@ final class CompletionGate {
     private Nudge checkNoAction(GateContext ctx, boolean readOnlyTask, boolean researching) {
         // 实现类目标却一个文件都没改就想收尾，先温和提醒一次；若模型确认用户意在提问或无需改动而再次收尾，则尊重结论放行。
         // 具备独立目标核验（Goal 模式）时，是否满足目标条件交由 GoalExecutionPolicy 按 criteria 核验，不按动词启发式强制改仓库文件。
-        if (readOnlyTask || ctx.review().independentReview() || ctx.changed() || researching
-            || isPureRoutineVcsRun() || !GoalIntent.looksLikeAction(goal) || GoalIntent.looksLikeResearch(goal)) {
+        if (readOnlyTask || ctx.review().independentReview() || ctx.changed() || researching || isPureRoutineVcsRun()
+            || !GoalIntent.looksLikeAction(goal) || GoalIntent.looksLikeResearch(goal)) {
             return null;
         }
         if (actionPrompts < MAX_ACTION_PROMPTS) {
@@ -614,8 +617,15 @@ final class CompletionGate {
             && checks.stream().anyMatch(c -> VerificationCheck.passingKind(c) == VerificationCheck.Kind.TEST);
     }
 
+    /** 独立验证已确认当前目录无工程测试框架并允许收尾（仍受任何真实失败检查约束）。 */
+    void markAssessedWithoutTestSuite() {
+        if (!failingCheckSinceLastCodeChange) {
+            assessedWithoutTestSuite = true;
+        }
+    }
+
     private boolean needsVerification(List<String> checks) {
-        return !isCurrentVersionVerified(checks);
+        return !isCurrentVersionVerified(checks) && !(assessedWithoutTestSuite && !hasCurrentVersionFailure(checks));
     }
 
     private static boolean hasPassingCheck(List<String> checks) {

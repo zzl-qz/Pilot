@@ -1802,7 +1802,8 @@ public class AgentRunService implements RunStarter {
             (kind, markdown) -> preparation.publishInlinePlanArtifact(sessionId, runId, "实施计划", markdown);
         com.pilot.core.flow.WorkflowGuard guard =
             resolveWorkflowGuard(sessionId, goal, handle, runContext, approvalHandler, planPublisher)
-                .withAllowBrowserAgent(prepared.browserMode());
+                .withAllowBrowserAgent(prepared.browserMode())
+                .withFastTrackSimpleEdit(workflowSettings::fastTrackSimpleEdit);
         handle.writesAllowed.set(guard::allowsWrites);
         preparation.registerWorkflowTools(prepared.tools(), guard, runContext.planSink(), () -> plans.load(sessionId));
         refreshPrefixTools(sessionId, prepared.tools().definitions());

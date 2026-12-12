@@ -43,8 +43,11 @@ public final class VerificationCheck {
         Set.of("test", "e2e", "integration", "smoke", "behavior", "behaviour");
     private static final Set<String> SCRIPT_BUILDS = Set.of("build", "compile", "package", "assemble");
     private static final Set<String> SCRIPT_CHECKS = Set.of("lint", "typecheck", "check", "verify");
-    private static final Set<String> INSPECTION_FLAGS =
-        Set.of("-v", "--version", "-version", "version", "-h", "--help", "help");
+    private static final Set<String> INSPECTION_FLAGS = Set.of("-v", "--version", "-version", "version", "-h", "--help",
+        "help", "--dry-run", "--list-tests", "--listtests");
+    private static final Set<String> MAVEN_SKIP_TEST_FLAGS = Set.of("-dskiptests", "-dskiptests=true",
+        "-dmaven.test.skip", "-dmaven.test.skip=true", "-dmaven.test.skip.exec", "-dmaven.test.skip.exec=true");
+    private static final Set<String> PYTEST_DRY_RUN_FLAGS = Set.of("--collect-only", "--co");
     private static final Set<String> SHELL_WRAPPERS = Set.of("bash", "sh", "zsh");
     private static final Set<String> BUILD_WRAPPER_SCRIPTS = Set.of("mvnw", "gradlew");
     private static final Set<String> ARTIFACT_DELIVERABLE_SUFFIXES =
@@ -91,8 +94,7 @@ public final class VerificationCheck {
     private static final Pattern ROUTINE_VCS_GOAL = Pattern.compile(
         "(?:提交(?:代码|改动|变更)|(?:把|将)?(?:代码|改动|变更).{0,10}(?:提交|推送)"
             + "|按(?:照)?功能.{0,8}(?:拆分.{0,4})?提交|拆分.{0,8}提交|提交.{0,6}推送"
-            + "|推送.{0,12}(?:分支|远程|master|dev|代码|上去|一下)|合并分支|切换分支|拉取(?:代码|最新)|整理提交"
-            + "|git\\s*(?:提交|推送|拉取|合并|变基|切分支)"
+            + "|推送.{0,12}(?:分支|远程|master|dev|代码|上去|一下)|合并分支|切换分支|拉取(?:代码|最新)|整理提交" + "|git\\s*(?:提交|推送|拉取|合并|变基|切分支)"
             + "|\\bgit\\s+(?:commit|push|pull|merge|rebase|cherry-pick|branch|tag|stash|reset|checkout)\\b"
             + "|\\b(?:commit\\s+(?:and\\s+)?push|split\\s+commits?|push\\s+(?:to\\s+)?(?:origin|remote|master|main|dev))\\b)",
         Pattern.CASE_INSENSITIVE);
@@ -141,8 +143,7 @@ public final class VerificationCheck {
         if (goal == null || goal.isBlank()) {
             return false;
         }
-        return ROUTINE_VCS_GOAL.matcher(goal).find()
-            && !VCS_CODING_OR_DIAGNOSTIC_OVERRIDE.matcher(goal).find();
+        return ROUTINE_VCS_GOAL.matcher(goal).find() && !VCS_CODING_OR_DIAGNOSTIC_OVERRIDE.matcher(goal).find();
     }
 
     /** 改动里是否包含需要构建/测试验证的代码文件；纯文档、元信息、非代码资源、独立静态展示 HTML 与临时文件不强制校验。 */
@@ -700,10 +701,10 @@ public final class VerificationCheck {
             return classifyNode(args);
         }
         if ("pytest".equals(executable)) {
-            return Kind.TEST;
+            return hasAnyFlag(args, PYTEST_DRY_RUN_FLAGS) ? Kind.OTHER : Kind.TEST;
         }
         if ("ctest".equals(executable)) {
-            return Kind.TEST;
+            return args.contains("--show-only") || args.contains("-n") ? Kind.OTHER : Kind.TEST;
         }
         if (RUN_WRAPPERS.contains(executable)) {
             return args.size() >= 2 && "run".equals(args.getFirst()) ? classifyTokens(args.subList(1, args.size()))
@@ -810,41 +811,82 @@ public final class VerificationCheck {
     }
 
     private static Kind classifyMaven(List<String> args) {
+        boolean testsSkipped = hasAnyFlag(args, MAVEN_SKIP_TEST_FLAGS);
+        Kind best = Kind.OTHER;
         for (String arg : args) {
             if (arg.startsWith("-")) {
                 continue;
             }
             String goal = lastSegment(arg);
-            if (Set.of("test", "verify").contains(goal)) {
-                return Kind.TEST;
+            Kind candidate = Kind.OTHER;
+            if ("test".equals(goal)) {
+                candidate = testsSkipped ? Kind.OTHER : Kind.TEST;
+            } else if ("verify".equals(goal)) {
+                candidate = testsSkipped ? Kind.BUILD : Kind.TEST;
+            } else if (Set.of("compile", "package", "install").contains(goal)) {
+                candidate = Kind.BUILD;
+            } else if (goal.equals("check") || goal.endsWith("check")) {
+                candidate = Kind.STATIC_ANALYSIS;
             }
-            if (Set.of("compile", "package", "install").contains(goal)) {
-                return Kind.BUILD;
-            }
-            if (goal.equals("check") || goal.endsWith("check")) {
-                return Kind.STATIC_ANALYSIS;
+            if (priority(candidate) > priority(best)) {
+                best = candidate;
             }
         }
-        return Kind.OTHER;
+        return best;
     }
 
     private static Kind classifyGradle(List<String> args) {
+        if (args.contains("-m")) {
+            return Kind.OTHER;
+        }
+        boolean testExcluded = isGradleTaskExcluded(args, "test");
+        Kind best = Kind.OTHER;
         for (String arg : args) {
             if (arg.startsWith("-")) {
                 continue;
             }
             String task = lastSegment(arg).replace("-", "").replace("_", "");
+            Kind candidate = Kind.OTHER;
             if (isGradleTestTask(task)) {
-                return Kind.TEST;
+                candidate = testExcluded && "test".equals(task) ? Kind.OTHER : Kind.TEST;
+            } else if (task.equals("build") || task.equals("assemble") || task.startsWith("compile")) {
+                candidate = Kind.BUILD;
+            } else if (task.equals("check") || task.contains("lint") || task.contains("check")
+                || task.contains("detekt")) {
+                candidate = Kind.STATIC_ANALYSIS;
             }
-            if (task.equals("build") || task.equals("assemble") || task.startsWith("compile")) {
-                return Kind.BUILD;
-            }
-            if (task.equals("check") || task.contains("lint") || task.contains("check") || task.contains("detekt")) {
-                return Kind.STATIC_ANALYSIS;
+            if (priority(candidate) > priority(best)) {
+                best = candidate;
             }
         }
-        return Kind.OTHER;
+        return best;
+    }
+
+    private static boolean hasAnyFlag(List<String> args, Set<String> flags) {
+        for (String arg : args) {
+            if (flags.contains(arg)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isGradleTaskExcluded(List<String> args, String targetTask) {
+        for (int i = 0; i < args.size(); i++) {
+            String arg = args.get(i);
+            if (("-x".equals(arg) || "--exclude-task".equals(arg)) && i + 1 < args.size()
+                && targetTask.equals(lastSegment(args.get(i + 1)))) {
+                return true;
+            }
+            if (arg.startsWith("-x") && arg.length() > 2 && targetTask.equals(lastSegment(arg.substring(2)))) {
+                return true;
+            }
+            if (arg.startsWith("--exclude-task=")
+                && targetTask.equals(lastSegment(arg.substring("--exclude-task=".length())))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static Kind classifyPackageManager(List<String> args) {
@@ -933,6 +975,9 @@ public final class VerificationCheck {
             return Kind.BUILD;
         }
         if (TEST_RUNNERS.contains(runner)) {
+            if (runnerArgs.contains("--list") || hasAnyFlag(runnerArgs, PYTEST_DRY_RUN_FLAGS)) {
+                return Kind.OTHER;
+            }
             return Kind.TEST;
         }
         if ("prettier".equals(runner) && args.contains("--check")) {
@@ -981,7 +1026,11 @@ public final class VerificationCheck {
     private static Kind classifyPython(List<String> args) {
         if (args.size() >= 2 && "-m".equals(args.getFirst())) {
             String module = args.get(1);
-            if (Set.of("pytest", "unittest", "doctest").contains(module)) {
+            List<String> rest = args.subList(2, args.size());
+            if ("pytest".equals(module)) {
+                return hasAnyFlag(rest, PYTEST_DRY_RUN_FLAGS) ? Kind.OTHER : Kind.TEST;
+            }
+            if (Set.of("unittest", "doctest").contains(module)) {
                 return Kind.TEST;
             }
             if (Set.of("compileall", "py_compile").contains(module)) {
@@ -1012,11 +1061,24 @@ public final class VerificationCheck {
             return Kind.OTHER;
         }
         return switch (args.getFirst()) {
-            case "test" -> Kind.TEST;
+            case "test" -> isGoTestSkippedOrListed(args) ? Kind.OTHER : Kind.TEST;
             case "build" -> Kind.BUILD;
             case "vet" -> Kind.STATIC_ANALYSIS;
             default -> Kind.OTHER;
         };
+    }
+
+    private static boolean isGoTestSkippedOrListed(List<String> args) {
+        for (int i = 1; i < args.size(); i++) {
+            String arg = args.get(i);
+            if ("-list".equals(arg) || arg.startsWith("-list=") || "-run=^$".equals(arg)) {
+                return true;
+            }
+            if ("-run".equals(arg) && i + 1 < args.size() && "^$".equals(args.get(i + 1))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static Kind classifyCargo(List<String> args) {
@@ -1024,7 +1086,7 @@ public final class VerificationCheck {
             return Kind.OTHER;
         }
         return switch (args.getFirst()) {
-            case "test" -> Kind.TEST;
+            case "test" -> args.contains("--list") ? Kind.OTHER : args.contains("--no-run") ? Kind.BUILD : Kind.TEST;
             case "build" -> Kind.BUILD;
             case "check", "clippy" -> Kind.STATIC_ANALYSIS;
             case "fmt" -> args.contains("--check") ? Kind.FORMAT_CHECK : Kind.OTHER;

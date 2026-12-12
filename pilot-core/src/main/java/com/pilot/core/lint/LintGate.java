@@ -205,7 +205,7 @@ public final class LintGate {
                 continue;
             }
             String after = readCurrent(workspace, path);
-            for (String line : SuppressionScan.added(before, after)) {
+            for (String line : SuppressionScan.added(path, before, after)) {
                 if (out.length() > 0) {
                     out.append('\n');
                 }
@@ -453,17 +453,54 @@ public final class LintGate {
             return "";
         }
         StringBuilder kept = new StringBuilder();
+        String activeSource = null;
+        String activeHeader = "";
+        boolean headerEmitted = false;
         for (String raw : output.split("\n")) {
             String line = raw.strip();
-            if (line.isEmpty() || !mentions(line, sources) || kept.length() >= MAX_PROMPT_CHARS) {
+            if (line.isEmpty()) {
+                activeSource = null;
+                activeHeader = "";
+                headerEmitted = false;
                 continue;
             }
-            if (aboutNewLine(line, sources, addedLines, addedBody)) {
+            if (kept.length() >= MAX_PROMPT_CHARS) {
+                break;
+            }
+            String matched = firstMentionedSource(line, sources);
+            if (matched != null) {
+                if (looksLikeFileHeader(raw, line, matched)) {
+                    activeSource = matched;
+                    activeHeader = line;
+                    headerEmitted = false;
+                } else {
+                    activeSource = null;
+                    activeHeader = "";
+                    headerEmitted = false;
+                    if (aboutNewLine(line, sources, addedLines, addedBody)) {
+                        kept.append(line).append('\n');
+                    }
+                }
+                continue;
+            }
+            if (!Character.isWhitespace(raw.charAt(0))) {
+                activeSource = null;
+                activeHeader = "";
+                headerEmitted = false;
+                continue;
+            }
+            if (activeSource != null && aboutNewLine(line, List.of(activeSource), addedLines, addedBody)) {
+                if (!headerEmitted && !activeHeader.isEmpty()) {
+                    kept.append(activeHeader).append('\n');
+                    headerEmitted = true;
+                }
                 kept.append(line).append('\n');
             }
         }
         return kept.toString().strip();
     }
+
+    private static final Pattern STYLISH_LINE_COL = Pattern.compile("^(\\d+):(\\d+)(?:\\s|$)");
 
     private static boolean aboutNewLine(String line, List<String> sources, Map<String, Set<Integer>> addedLines,
         Map<String, String> addedBody) {
@@ -481,6 +518,13 @@ public final class LintGate {
                     if (fresh.contains(Integer.parseInt(matcher.group(1)))) {
                         return true;
                     }
+                }
+            }
+            Matcher stylish = STYLISH_LINE_COL.matcher(normalized);
+            if (stylish.find()) {
+                sawNumber = true;
+                if (fresh.contains(Integer.parseInt(stylish.group(1)))) {
+                    return true;
                 }
             }
             String body = addedBody.getOrDefault(source, "");
@@ -517,27 +561,49 @@ public final class LintGate {
             return "";
         }
         StringBuilder kept = new StringBuilder();
+        String activeSource = null;
         for (String raw : output.split("\n")) {
             String line = raw.strip();
             if (line.isEmpty()) {
+                activeSource = null;
                 continue;
             }
-            if (mentions(line, sources) && kept.length() < MAX_PROMPT_CHARS) {
+            if (kept.length() >= MAX_PROMPT_CHARS) {
+                break;
+            }
+            String matched = firstMentionedSource(line, sources);
+            if (matched != null) {
+                activeSource = looksLikeFileHeader(raw, line, matched) ? matched : null;
+                kept.append(line).append('\n');
+                continue;
+            }
+            if (!Character.isWhitespace(raw.charAt(0))) {
+                activeSource = null;
+                continue;
+            }
+            if (activeSource != null) {
                 kept.append(line).append('\n');
             }
         }
         return kept.toString().strip();
     }
 
-    private static boolean mentions(String line, List<String> sources) {
+    private static String firstMentionedSource(String line, List<String> sources) {
         String lower = line.toLowerCase(Locale.ROOT).replace('\\', '/');
         for (String source : sources) {
-            String norm = source.toLowerCase(Locale.ROOT);
-            if (lower.contains(norm)) {
-                return true;
+            if (lower.contains(source.toLowerCase(Locale.ROOT))) {
+                return source;
             }
         }
-        return false;
+        return null;
+    }
+
+    private static boolean looksLikeFileHeader(String raw, String stripped, String source) {
+        if (raw.isEmpty() || Character.isWhitespace(raw.charAt(0))) {
+            return false;
+        }
+        String normalized = stripped.replace('\\', '/').toLowerCase(Locale.ROOT);
+        return normalized.endsWith(source.toLowerCase(Locale.ROOT));
     }
 
     private static boolean toolMissing(LintRunner.LintResult result) {

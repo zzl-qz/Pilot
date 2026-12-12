@@ -4,6 +4,7 @@ package com.pilot.core.verify;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Matcher;
@@ -53,7 +54,12 @@ public final class MavenSurefireAdapter implements VerifyAdapter {
 
     @Override
     public VerifyReport parseOutput(Path workspace, String rawOutput, int exitCode) {
-        List<Path> reportFiles = findSurefireXmlFiles(workspace);
+        return parseOutput(workspace, rawOutput, exitCode, null);
+    }
+
+    /** 解析 Surefire XML 与控制台摘要；指定 {@code notBefore} 时自动忽略早于本轮命令启动前的陈旧 XML 报告。 */
+    public VerifyReport parseOutput(Path workspace, String rawOutput, int exitCode, Instant notBefore) {
+        List<Path> reportFiles = findSurefireXmlFiles(workspace, notBefore);
         if (!reportFiles.isEmpty()) {
             return parseXmlReports(reportFiles, exitCode);
         }
@@ -138,41 +144,52 @@ public final class MavenSurefireAdapter implements VerifyAdapter {
             failures, summary);
     }
 
-    private static List<Path> findSurefireXmlFiles(Path workspace) {
+    private static List<Path> findSurefireXmlFiles(Path workspace, Instant notBefore) {
         if (workspace == null || !Files.isDirectory(workspace)) {
             return List.of();
         }
+        Instant cutoff = notBefore == null ? null : notBefore.minusSeconds(2);
         List<Path> discovered = new ArrayList<>();
-        collectXmlFilesInDir(workspace.resolve("target").resolve("surefire-reports"), discovered);
-        collectSubmoduleXmlFiles(workspace, discovered);
+        collectXmlFilesInDir(workspace.resolve("target").resolve("surefire-reports"), discovered, cutoff);
+        collectSubmoduleXmlFiles(workspace, discovered, cutoff);
         discovered.sort(Path::compareTo);
         return discovered;
     }
 
-    private static void collectSubmoduleXmlFiles(Path workspace, List<Path> discovered) {
+    private static void collectSubmoduleXmlFiles(Path workspace, List<Path> discovered, Instant cutoff) {
         try (Stream<Path> children = Files.list(workspace)) {
             for (Path child : children.filter(Files::isDirectory).toList()) {
-                collectXmlFilesInDir(child.resolve("target").resolve("surefire-reports"), discovered);
+                collectXmlFilesInDir(child.resolve("target").resolve("surefire-reports"), discovered, cutoff);
             }
         } catch (IOException exception) {
             LOGGER.warn("扫描多模块目录 {} 失败", workspace, exception);
         }
     }
 
-    private static void collectXmlFilesInDir(Path reportsDir, List<Path> discovered) {
+    private static void collectXmlFilesInDir(Path reportsDir, List<Path> discovered, Instant cutoff) {
         if (!Files.isDirectory(reportsDir)) {
             return;
         }
         try (Stream<Path> entries = Files.list(reportsDir)) {
-            entries.filter(MavenSurefireAdapter::isSurefireXml).forEach(discovered::add);
+            entries.filter(entry -> isSurefireXml(entry, cutoff)).forEach(discovered::add);
         } catch (IOException exception) {
             LOGGER.warn("列举 Surefire 目录 {} 失败", reportsDir, exception);
         }
     }
 
-    private static boolean isSurefireXml(Path entry) {
+    private static boolean isSurefireXml(Path entry, Instant cutoff) {
         String fileName = entry.getFileName().toString();
-        return Files.isRegularFile(entry) && fileName.startsWith("TEST-") && fileName.endsWith(".xml");
+        if (!Files.isRegularFile(entry) || !fileName.startsWith("TEST-") || !fileName.endsWith(".xml")) {
+            return false;
+        }
+        if (cutoff == null) {
+            return true;
+        }
+        try {
+            return !Files.getLastModifiedTime(entry).toInstant().isBefore(cutoff);
+        } catch (IOException e) {
+            return false;
+        }
     }
 
     private static DocumentBuilder createSecureDocumentBuilder() {

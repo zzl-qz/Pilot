@@ -265,4 +265,18 @@ class VerificationCheckTest {
         assertFalse(VerificationCheck.isRoutineVcsTask(""));
         assertFalse(VerificationCheck.isRoutineVcsTask(null));
     }
+
+    @Test
+    void rejectsSkippedAndDryRunTestBypasses() {
+        for (String skippedTest : List.of("mvn test -DskipTests", "mvn test -DskipTests=true",
+            "mvn test -Dmaven.test.skip=true", "gradle test -x test", "./gradlew test --exclude-task=test",
+            "gradle build --dry-run", "pytest --collect-only", "python -m pytest --co", "vitest run --list",
+            "jest --listTests", "cargo test --list", "go test -list .", "go test -run ^$")) {
+            assertEquals(VerificationCheck.Kind.OTHER, VerificationCheck.classifyCommand(skippedTest), skippedTest);
+        }
+        assertEquals(VerificationCheck.Kind.BUILD, VerificationCheck.classifyCommand("mvn verify -DskipTests"));
+        assertEquals(VerificationCheck.Kind.BUILD, VerificationCheck.classifyCommand("gradle build -x test"));
+        assertEquals(VerificationCheck.Kind.BUILD, VerificationCheck.classifyCommand("cargo test --no-run"));
+        assertEquals(VerificationCheck.Kind.TEST, VerificationCheck.classifyCommand("mvn test -DskipTests=false"));
+    }
 }

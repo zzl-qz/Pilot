@@ -549,6 +549,37 @@ class LintGateTest {
         assertEquals("eslint .", dotEslint.render(List.of()));
     }
 
+    @Test
+    void filtersEslintStylishMultilineOutputToNewlyEditedLinesAndUsesLanguageAwareSuppressions() throws Exception {
+        Files.createDirectories(root.resolve("src"));
+        Files.writeString(root.resolve("package.json"), "{\"scripts\":{\"lint\":\"eslint .\"}}");
+        Files.writeString(root.resolve("src/app.ts"),
+            "export const oldVal = 1;\nexport const newlyAdded = 2;\nexport const ok = 3;\n");
+        String eslintStylish = """
+            /repo/src/app.ts
+              1:14  error  Legacy error should be filtered  no-magic-numbers
+              2:14  error  Fresh line error should be kept  no-magic-numbers
+
+            /repo/src/legacy.ts
+              3:1   error  Unrelated file error             no-undef
+            """;
+        LintGate gate = new LintGate(true,
+            (workspace, command, timeout) -> new LintRunner.LintResult(1, eslintStylish, false, true));
+        gate.setOriginalText(path -> "export const oldVal = 1;\nexport const ok = 3;\n");
+        LintGate.LintAssessment assessment = gate.assess(root, List.of("src/app.ts"));
+        assertEquals(LintGate.LintAssessment.Kind.FINDINGS, assessment.kind());
+        assertTrue(assessment.prompt().contains("2:14"), assessment.prompt());
+        assertFalse(assessment.prompt().contains("1:14"), assessment.prompt());
+        assertFalse(assessment.prompt().contains("legacy.ts"), assessment.prompt());
+
+        // JS 中 `#noqa` 不是注释语法，Python 中 `# noqa` 是；Java 中 `-- nolint` 不是注释语法，SQL 中 `-- noqa` 是
+        assertTrue(SuppressionScan.added("src/app.ts", "", "class Demo { #noqa = 1; }\n").isEmpty());
+        assertFalse(SuppressionScan.added("src/app.py", "", "x = 1  # noqa: E501\n").isEmpty());
+        assertTrue(SuppressionScan.added("src/Demo.java", "", "int x = a-- - nolint;\n").isEmpty());
+        assertFalse(SuppressionScan.added("sql/query.sql", "", "SELECT 1 -- noqa\n").isEmpty());
+        assertFalse(SuppressionScan.added("src/lib.rs", "", "#[allow(dead_code)]\n").isEmpty());
+    }
+
     private void writeSample() throws Exception {
         Files.createDirectories(root.resolve("src"));
         Files.writeString(root.resolve("package.json"), "{\"scripts\":{\"lint\":\"node lint.js\"}}");

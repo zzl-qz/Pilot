@@ -54,6 +54,7 @@ final class LoopContextFitter {
 
     private Runnable shrinkListener = () -> {
     };
+    private Supplier<String> compactionFactsSupplier = () -> "";
     /** Exclusive message index that was included in the last successful model request. */
     private int observedThroughIndex;
     /** 本轮对话在 messages 中的起始下标（排除同会话前序已结束轮次），随前缀压缩同步左移且最低保住 messages[1]。 */
@@ -75,9 +76,27 @@ final class LoopContextFitter {
             if (!compactor.wouldCompact(messages, charLimit, tokenLimit)) {
                 return ContextCompactor.Outcome.none(ContextCompactor.totalChars(messages));
             }
-            String focus = firePreCompactHook(messages);
+            String hookFocus = firePreCompactHook(messages);
+            String factsFocus = compactionFactsSupplier.get();
+            String focus = mergeCompactionFocus(hookFocus, factsFocus);
             return compactor.compact(messages, charLimit, tokenLimit, focus);
         });
+    }
+
+    void setCompactionFactsSupplier(Supplier<String> supplier) {
+        this.compactionFactsSupplier = supplier == null ? () -> "" : supplier;
+    }
+
+    private static String mergeCompactionFocus(String hookFocus, String factsFocus) {
+        String cleanHook = hookFocus == null ? "" : hookFocus.strip();
+        String cleanFacts = factsFocus == null ? "" : factsFocus.strip();
+        if (cleanHook.isEmpty()) {
+            return cleanFacts.isEmpty() ? null : cleanFacts;
+        }
+        if (cleanFacts.isEmpty()) {
+            return cleanHook;
+        }
+        return cleanHook + "\n\n" + cleanFacts;
     }
 
     private String firePreCompactHook(List<Message> messages) {

@@ -12,6 +12,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
@@ -243,8 +245,8 @@ class CodingWorkflowEndToEndTest {
     @Test
     void detectsDeepNestedMavenTestsAndScopedMixedMonorepo() throws Exception {
         Path repo = Files.createDirectories(tempDir.resolve("mixed-monorepo"));
-        Files.writeString(repo.resolve("pom.xml"), "<project><properties><skipFrontend>false</skipFrontend></properties></project>",
-            StandardCharsets.UTF_8);
+        Files.writeString(repo.resolve("pom.xml"),
+            "<project><properties><skipFrontend>false</skipFrontend></properties></project>", StandardCharsets.UTF_8);
         Files.writeString(repo.resolve("mvnw.cmd"), "@echo off\n", StandardCharsets.UTF_8);
         Files.writeString(repo.resolve("mvnw"), "#!/bin/sh\n", StandardCharsets.UTF_8);
         Files.writeString(Files.createDirectories(repo.resolve("pilot-core")).resolve("pom.xml"), "<project/>",
@@ -282,24 +284,21 @@ class CodingWorkflowEndToEndTest {
         assertFalse(completionGate.hasPassingTestForCurrentVersion(List.of("mvn compile → exit 0")),
             "仅 compile 属于 BUILD，不构成测试通过证据");
         completionGate.recordOutcome(List.of(), List.of("mvn test -Dtest=AppTest → exit 0"));
-        assertTrue(
-            completionGate.hasPassingTestForCurrentVersion(List.of("mvn compile → exit 0", "mvn test -Dtest=AppTest → exit 0")));
+        assertTrue(completionGate
+            .hasPassingTestForCurrentVersion(List.of("mvn compile → exit 0", "mvn test -Dtest=AppTest → exit 0")));
         completionGate.recordOutcome(List.of("src/App.java"), List.of());
-        assertFalse(
-            completionGate.hasPassingTestForCurrentVersion(List.of("mvn test -Dtest=AppTest → exit 0")),
+        assertFalse(completionGate.hasPassingTestForCurrentVersion(List.of("mvn test -Dtest=AppTest → exit 0")),
             "再次改码后旧版测试通过记录必须失效");
         completionGate.recordOutcome(List.of(), List.of("mvn test -Dtest=AppTest → exit 0"));
         completionGate.recordOutcome(List.of(), List.of("mvn test -Dtest=OtherTest → exit 1"));
-        assertFalse(
-            completionGate.hasPassingTestForCurrentVersion(
-                List.of("mvn test -Dtest=AppTest → exit 0", "mvn test -Dtest=OtherTest → exit 1")),
-            "存在失败测试时不能掩盖并放行");
+        assertFalse(completionGate.hasPassingTestForCurrentVersion(
+            List.of("mvn test -Dtest=AppTest → exit 0", "mvn test -Dtest=OtherTest → exit 1")), "存在失败测试时不能掩盖并放行");
 
         // Sub-case B: IndependentVerificationGate 采信当前版本已通过的定向测试
         Path verifyWorkspace = Files.createDirectories(tempDir.resolve("verified-ws"));
         AtomicInteger runnerCalls = new AtomicInteger();
-        IndependentVerificationGate trustedGate = IndependentVerificationGate.create(verifyWorkspace, "ses-agent-verified",
-            "修复 AppTest 并验证", 3, 2, (dir, cmd) -> {
+        IndependentVerificationGate trustedGate = IndependentVerificationGate.create(verifyWorkspace,
+            "ses-agent-verified", "修复 AppTest 并验证", 3, 2, (dir, cmd) -> {
                 runnerCalls.incrementAndGet();
                 throw new AssertionError("Should not invoke CommandRunner when agent already verified current code");
             });
@@ -347,26 +346,23 @@ class CodingWorkflowEndToEndTest {
             }
         });
         AtomicInteger vcsVerifyRuns = new AtomicInteger();
-        IndependentVerificationGate vcsVerifyGate = IndependentVerificationGate.create(vcsWorkspace, "ses-vcs",
-            "把代码按照功能提交推送一下", 3, 2, (dir, cmd) -> {
+        IndependentVerificationGate vcsVerifyGate =
+            IndependentVerificationGate.create(vcsWorkspace, "ses-vcs", "把代码按照功能提交推送一下", 3, 2, (dir, cmd) -> {
                 vcsVerifyRuns.incrementAndGet();
                 return new IndependentVerificationGate.CommandExecution(0, "ok");
             });
         AtomicInteger vcsTurns = new AtomicInteger();
         ModelClient vcsModel = (List<Message> msgs, List<ToolDefinition> defs) -> {
             if (vcsTurns.incrementAndGet() == 1) {
-                return new ModelResponse("按功能提交并推送", List.of(new ToolCall("cmd1", ToolNames.RUN_COMMAND,
-                    Map.of("command", "git commit -m feat && git push"))));
+                return new ModelResponse("按功能提交并推送", List.of(
+                    new ToolCall("cmd1", ToolNames.RUN_COMMAND, Map.of("command", "git commit -m feat && git push"))));
             }
             return new ModelResponse("已按功能拆分提交并推送完成。", List.of());
         };
         AgentLoop vcsLoop = new AgentLoop(vcsModel, vcsTools, new PolicyPermissionGate(PermissionMode.AUTO),
             (id, name, summary, args) -> CompletableFuture.completedFuture(true),
-            new AgentLoop.Config(10, 3, 5, "test-system", List::of, 60_000, true))
-            .withLintGate(LintGate.disabled())
-            .withQualityWorkspace(vcsWorkspace)
-            .withSelfReview(true)
-            .withWorkflowGuard(WorkflowGuard.disabled())
+            new AgentLoop.Config(10, 3, 5, "test-system", List::of, 60_000, true)).withLintGate(LintGate.disabled())
+            .withQualityWorkspace(vcsWorkspace).withSelfReview(true).withWorkflowGuard(WorkflowGuard.disabled())
             .withIndependentVerificationGate(vcsVerifyGate);
         AgentLoop.Result vcsResult = vcsLoop.run("把代码按照功能提交推送一下", List.of(), e -> {
         });
@@ -382,12 +378,63 @@ class CodingWorkflowEndToEndTest {
         assertTrue(vcsGate.evaluate(Set.of("src/App.java"), List.of("mvn test → exit 1"), List.of(), List.of()) != null,
             "纯 VCS 任务中主动运行检查且失败时仍必须阻断收尾");
 
-        CompletionGate directEditGate =
-            new CompletionGate(true, "把代码按照功能提交推送一下", LintGate.disabled(), false, true);
+        CompletionGate directEditGate = new CompletionGate(true, "把代码按照功能提交推送一下", LintGate.disabled(), false, true);
         directEditGate.markDirectCodeEdit();
         directEditGate.recordOutcome(List.of("src/App.java"), List.of());
         assertTrue(directEditGate.evaluate(Set.of("src/App.java"), List.of(), List.of(), List.of()) != null,
             "一旦通过编辑工具直接修改源码，必须重新启用完整验证与自审门禁");
+    }
+
+    @Test
+    void fastTrackSimpleEditAndUnknownEcosystemSoftPassAndRunLedgerWorkTogether() throws Exception {
+        Path workspace = Files.createDirectories(tempDir.resolve("script-folder"));
+        Files.writeString(workspace.resolve("helper.sh"), "#!/bin/sh\necho old\n", StandardCharsets.UTF_8);
+
+        CountDownLatch approvalEntered = new CountDownLatch(1);
+        CountDownLatch releaseApproval = new CountDownLatch(1);
+        WorkflowGuard nonBlocking = WorkflowGuard.enforce(workspace, "ses-lock", "复杂任务测试不持锁", (s, md, p) -> {
+            approvalEntered.countDown();
+            try {
+                releaseApproval.await(3, TimeUnit.SECONDS);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+            return WorkflowGuard.PlanApprovalDecision.approve();
+        }, null);
+        nonBlocking.recordClassification(WorkflowGuard.RequestCategory.COMPLEX_CODING, "需计划", true, List.of());
+        CompletableFuture<WorkflowGuard.PlanSubmissionResult> approvalFuture =
+            CompletableFuture.supplyAsync(() -> nonBlocking.submitPlanForApproval(
+                new WorkflowGuard.PlanSubmission("摘要", "运行测试", List.of(new PlanItem("步骤 1", "pending", "", "运行单测")))));
+        assertTrue(approvalEntered.await(2, TimeUnit.SECONDS));
+        assertEquals(WorkflowGuard.Phase.AWAITING_PLAN_APPROVAL, nonBlocking.phase(),
+            "等待用户审批期间不能持有 synchronized 锁阻塞状态读取");
+        releaseApproval.countDown();
+        assertTrue(approvalFuture.get(3, TimeUnit.SECONDS).approved());
+
+        // SIMPLE_EDIT 快车道 + 未知无测试配置目录平滑放行 + RunLedger 记录
+        WorkflowGuard fastGuard = WorkflowGuard
+            .enforce(workspace, "ses-fast", "把 helper.sh 里的 old 改为 new",
+                (s, md, p) -> WorkflowGuard.PlanApprovalDecision.reject("不应触发计划审批"), null)
+            .withFastTrackSimpleEdit(() -> true);
+        ToolRegistry tools = baseTools(workspace, fastGuard, new AtomicReference<>(List.of()));
+        IndependentVerificationGate gate =
+            IndependentVerificationGate.create(workspace, "ses-fast", "修改脚本", 3, 2, null);
+        AtomicInteger turns = new AtomicInteger();
+        ModelClient model = (msgs, defs) -> switch (turns.incrementAndGet()) {
+            case 1 -> new ModelResponse("分类为简单修改", List.of(new ToolCall("c1", ToolNames.CLASSIFY_REQUEST,
+                Map.of("category", "SIMPLE_EDIT", "reason", "单文件文案修改", "needsCodeChanges", true))));
+            case 2 -> new ModelResponse("直接读取并编辑",
+                List.of(new ToolCall("r1", ToolNames.READ_FILE, Map.of("path", "helper.sh")), new ToolCall("e1",
+                    ToolNames.EDIT_FILE, Map.of("path", "helper.sh", "old_string", "old", "new_string", "new"))));
+            default -> new ModelResponse("已将 helper.sh 更新为 new。", List.of());
+        };
+        AgentLoop loop = newLoop(model, tools, workspace, fastGuard, gate, List::of);
+        AgentLoop.Result result = loop.run("把 helper.sh 里的 old 改为 new", List.of(), e -> {
+        });
+        assertNull(result.failureCode());
+        assertEquals(List.of("helper.sh"), result.changedFiles());
+        assertEquals(Set.of("helper.sh"), loop.ledger().collectChangedPaths());
+        assertTrue(loop.ledger().hasPassingVerificationAfterLastEdit(), "无测试生态目录在独立验证软放行后应在 RunLedger 记录通过事实");
     }
 
     private static ModelResponse codingScenarioTurn(int turn, List<Message> msgs) {

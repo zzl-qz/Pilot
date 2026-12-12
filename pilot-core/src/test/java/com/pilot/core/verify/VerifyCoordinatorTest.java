@@ -10,6 +10,8 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import java.time.Instant;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
@@ -96,6 +98,42 @@ class VerifyCoordinatorTest {
         List<String> planned =
             VerifyCoordinator.createDefault().planIncrementalTests(new CodeGraph(index), List.of("src/Calc.java"));
         assertEquals(List.of("src/CalcTest.java"), planned);
+    }
+
+    @Test
+    void ignoresStaleSurefireXmlBeforeCommandStartAndParsesVitestJestMochaText() throws IOException {
+        Path reportsDir = workspace.resolve("target/surefire-reports");
+        Files.createDirectories(reportsDir);
+        Path staleXml = reportsDir.resolve("TEST-demo.StaleTest.xml");
+        Files.writeString(staleXml,
+            "<testsuite name=\"demo.StaleTest\" tests=\"5\" failures=\"0\" errors=\"0\" skipped=\"0\"/>",
+            StandardCharsets.UTF_8);
+        Instant now = Instant.now();
+        Files.setLastModifiedTime(staleXml, FileTime.from(now.minusSeconds(60)));
+
+        MavenSurefireAdapter maven = new MavenSurefireAdapter();
+        VerifyReport filteredOut =
+            maven.parseOutput(workspace, "[INFO] Tests run: 2, Failures: 1, Errors: 0, Skipped: 0\n", 1, now);
+        assertFalse(filteredOut.isPassed());
+        assertEquals(1, filteredOut.failedCount(), "陈旧 XML 不应覆盖本次控制台真实失败");
+
+        NodeTestAdapter node = new NodeTestAdapter();
+        VerifyReport vitestPass = node.parseOutput(workspace,
+            "\u001B[32m Test Files  2 passed (2)\u001B[39m\n\u001B[32m      Tests  7 passed (7)\u001B[39m\n", 0);
+        assertTrue(vitestPass.isPassed());
+        assertEquals(7, vitestPass.passedCount());
+
+        VerifyReport jestFail =
+            node.parseOutput(workspace, "  ● Math › adds\nTests:       1 failed, 3 passed, 4 total\n", 1);
+        assertFalse(jestFail.isPassed());
+        assertEquals(3, jestFail.passedCount());
+        assertEquals(1, jestFail.failedCount());
+        assertEquals("Math › adds", jestFail.failures().getFirst().testName());
+
+        VerifyReport mochaPass = node.parseOutput(workspace, "  4 passing (9ms)\n  1 pending\n", 0);
+        assertTrue(mochaPass.isPassed());
+        assertEquals(4, mochaPass.passedCount());
+        assertEquals(1, mochaPass.skippedCount());
     }
 
     private void seedSubmoduleSurefireXml() throws IOException {

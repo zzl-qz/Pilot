@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -96,6 +97,7 @@ public final class IndependentVerificationGate {
     private String lastCheckLine = "";
     private String lastReportSummary = "";
     private String lastVerificationPath = "";
+    private boolean lastPassNoSuite;
 
     private IndependentVerificationGate(boolean enabled, Path workspace, String sessionId, String goal, int maxRetries,
         int sameFailureLimit, CommandRunner customRunner) {
@@ -171,6 +173,7 @@ public final class IndependentVerificationGate {
      */
     public synchronized Outcome evaluate(Set<String> changedFiles, List<String> checks,
         boolean verifiedTestsAlreadyPassed) {
+        lastPassNoSuite = false;
         if (!enabled || workspace == null || !VerificationCheck.touchesVerifiableCode(changedFiles)) {
             return Outcome.pass("", "", lastVerificationPath);
         }
@@ -201,7 +204,23 @@ public final class IndependentVerificationGate {
         return runDetectedTests(detected, changedFiles);
     }
 
+    public synchronized boolean lastPassNoSuite() {
+        return lastPassNoSuite;
+    }
+
     private Outcome handleMissingTests(ProjectTestDetector.DetectedTestSuite detected, Set<String> changedFiles) {
+        if ("unknown".equalsIgnoreCase(detected.ecosystem())) {
+            attempts.add(new WorkflowRecordStore.VerificationAttempt(attempts.size() + 1, "(无工程测试框架)", 0, true, "",
+                "当前目录未检测到标准工程构建或测试配置，按只读记录放行", detected.detail()));
+            verifiedCodeVersion = codeVersion;
+            sameFailureStreak = 0;
+            lastFailureFingerprint = "";
+            lastPassNoSuite = true;
+            lastVerificationPath = saveReport(detected, changedFiles, "PASSED_NO_SUITE");
+            lastReportSummary = "### 独立验证记录（未配置测试框架）\n- 检测结论：" + detected.detail()
+                + (lastVerificationPath.isBlank() ? "" : "\n- 记录路径：`" + lastVerificationPath + "`");
+            return Outcome.pass("", lastReportSummary, lastVerificationPath);
+        }
         fixAttempts++;
         attempts.add(new WorkflowRecordStore.VerificationAttempt(attempts.size() + 1,
             detected.hasCommand() ? detected.command() : "(未配置测试命令)", 1, false, "NO_TESTS", detected.detail(), ""));
@@ -229,6 +248,7 @@ public final class IndependentVerificationGate {
             return new Outcome(Status.HALT_FAILED, denied, "", "", denied, lastVerificationPath, fixAttempts,
                 maxRetries);
         }
+        Instant startedAt = Instant.now();
         CommandExecution execution = commandRunner.run(runDir, command);
         int exitCode = execution == null ? 1 : execution.exitCode();
         String rawOutput = execution == null || execution.output() == null ? "" : execution.output();
@@ -248,7 +268,7 @@ public final class IndependentVerificationGate {
         }
 
         VerificationFailureExtractor.FailureDigest digest =
-            VerificationFailureExtractor.extract(runDir, checkLine, rawOutput);
+            VerificationFailureExtractor.extract(runDir, checkLine, rawOutput, startedAt);
         String fingerprint = digest.hasDetails() ? digest.signature() : fallbackFingerprint(command, exitCode, excerpt);
         if (!fingerprint.isEmpty() && fingerprint.equals(lastFailureFingerprint)) {
             sameFailureStreak++;
