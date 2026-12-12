@@ -1075,10 +1075,7 @@ export const api = {
   browserTabs: (id: string, browserSessionId?: string) =>
     apiJson<BrowserTabsPayload>(
       `${sessionBase(id)}/browser/tabs${
-        browserSessionId
-          ? `?browserSessionId=${encodeURIComponent(browserSessionId)}
-`
-          : ''
+        browserSessionId ? `?browserSessionId=${encodeURIComponent(browserSessionId)}` : ''
       }`,
     ),
   browserNewTab: (
@@ -1286,12 +1283,7 @@ export const api = {
     apiJson<ApiResults['worktreeInfo']>(`/api/worktrees?path=${encodeURIComponent(path || '')}`),
   worktreeList: (workspace?: string) =>
     apiJson<ApiResults['worktreeList']>(
-      `/api/worktrees/list${
-        workspace
-          ? `?workspace=${encodeURIComponent(workspace)}
-`
-          : ''
-      }`,
+      `/api/worktrees/list${workspace ? `?workspace=${encodeURIComponent(workspace)}` : ''}`,
     ),
   worktreeRemove: (path?: string, deleteBranch = false) =>
     apiJson<ApiResults['worktreeRemove']>(
@@ -1474,12 +1466,7 @@ export const api = {
     apiJson<ApiResults['saveWebSearchSettings']>('/api/settings/web-search', jsonBody('PUT', body)),
   clearWebSearchApiKey: (provider?: string) =>
     apiJson<ApiResults['clearWebSearchApiKey']>(
-      `/api/settings/web-search/api-key${
-        provider
-          ? `?provider=${encodeURIComponent(provider)}
-`
-          : ''
-      }`,
+      `/api/settings/web-search/api-key${provider ? `?provider=${encodeURIComponent(provider)}` : ''}`,
       { method: 'DELETE' },
     ),
   testWebSearch: (body: WebSearchTestRequest) =>
@@ -1519,12 +1506,7 @@ export const api = {
     ),
   skills: (sessionId?: string) =>
     apiJson<ApiResults['skills']>(
-      `/api/skills${
-        sessionId
-          ? `?sessionId=${encodeURIComponent(sessionId)}
-`
-          : ''
-      }`,
+      `/api/skills${sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ''}`,
     ),
   skillDetail: (name: string, sessionId?: string, signal?: AbortSignal) => {
     const params = new URLSearchParams({ name });
@@ -1544,12 +1526,7 @@ export const api = {
   },
   agentProfiles: (sessionId?: string) =>
     apiJson<ApiResults['agentProfiles']>(
-      `/api/agents${
-        sessionId
-          ? `?sessionId=${encodeURIComponent(sessionId)}
-`
-          : ''
-      }`,
+      `/api/agents${sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ''}`,
     ),
   saveAgentProfile: (name: string, content: string) =>
     apiJson<S.AgentProfilesControllerProfilePayload>(
@@ -1564,21 +1541,11 @@ export const api = {
     apiJson<ApiResults['skillsInstall']>('/api/skills/install', jsonBody('POST', body)),
   memoryOverview: (workspace?: string) =>
     apiJson<ApiResults['memoryOverview']>(
-      `/api/memory${
-        workspace
-          ? `?workspace=${encodeURIComponent(workspace)}
-`
-          : ''
-      }`,
+      `/api/memory${workspace ? `?workspace=${encodeURIComponent(workspace)}` : ''}`,
     ),
   memoryDraftCount: (workspace?: string) =>
     apiJson<ApiResults['memoryDraftCount']>(
-      `/api/memory/drafts/count${
-        workspace
-          ? `?workspace=${encodeURIComponent(workspace)}
-`
-          : ''
-      }`,
+      `/api/memory/drafts/count${workspace ? `?workspace=${encodeURIComponent(workspace)}` : ''}`,
     ),
   memoryApproveDraft: (
     id: string,
@@ -1598,10 +1565,7 @@ export const api = {
   memoryDiscardDraft: (id: string, workspace?: string) =>
     apiJson<ApiResults['memoryDiscardDraft']>(
       `/api/memory/drafts/${encodeURIComponent(id)}${
-        workspace
-          ? `?workspace=${encodeURIComponent(workspace)}
-`
-          : ''
+        workspace ? `?workspace=${encodeURIComponent(workspace)}` : ''
       }`,
       { method: 'DELETE' },
     ),
@@ -1631,10 +1595,7 @@ export const api = {
   memoryDeleteEntry: (slug: string, scope: 'project' | 'user', workspace?: string) =>
     apiJson<ApiResults['memoryDeleteEntry']>(
       `/api/memory/entries/${encodeURIComponent(slug)}?scope=${encodeURIComponent(scope)}${
-        workspace
-          ? `&workspace=${encodeURIComponent(workspace)}
-`
-          : ''
+        workspace ? `&workspace=${encodeURIComponent(workspace)}` : ''
       }`,
       { method: 'DELETE' },
     ),
@@ -1642,10 +1603,7 @@ export const api = {
   diagnostics: (id: string) => apiJson<ApiResults['diagnostics']>(`${sessionBase(id)}/diagnostics`),
   exportDiagnostics: async (sessionId?: string | null, signal?: AbortSignal) => {
     const url = `/api/diagnostics/export${
-      sessionId
-        ? `?sessionId=${encodeURIComponent(sessionId)}
-`
-        : ''
+      sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ''
     }`;
     const response = await apiFetch(url, { signal }, 60000);
     if (!response.ok) {
@@ -1672,10 +1630,7 @@ export const api = {
   pluginCompat: (sessionId?: string) =>
     apiJson<ApiResults['pluginCompat']>(
       `/api/maintenance/plugin-compat${
-        sessionId
-          ? `?session=${encodeURIComponent(sessionId)}
-`
-          : ''
+        sessionId ? `?session=${encodeURIComponent(sessionId)}` : ''
       }`,
     ),
   backupNow: () =>
