@@ -1411,6 +1411,9 @@ html[data-theme] .composer-wrap.conversation-composer #task-resume:hover:not(:di
 /* 6.3 Approval Dock */
 html[data-theme] .composer-wrap.conversation-composer .approval-dock {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  max-width: 100%;
   gap: 0;
 }
 
@@ -1430,6 +1433,9 @@ html[data-theme] .composer-wrap.conversation-composer .approval-batch-bar {
 }
 
 html[data-theme] .composer-wrap.conversation-composer .approval-card {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   margin: 0;
   padding: var(--space-3);
   border: 0;
@@ -1464,6 +1470,9 @@ html[data-theme] .composer-wrap.conversation-composer .approval-reversibility-no
 }
 
 html[data-theme] .composer-wrap.conversation-composer .approval-plan-card {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   margin-top: var(--space-2);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
@@ -1500,6 +1509,9 @@ html[data-theme] .composer-wrap.conversation-composer .approval-title {
 }
 
 html[data-theme] .composer-wrap.conversation-composer .approval-args {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   margin-top: var(--space-2);
   padding: var(--space-2) var(--space-3);
   border: 1px solid var(--border-subtle);
@@ -1508,9 +1520,16 @@ html[data-theme] .composer-wrap.conversation-composer .approval-args {
   color: var(--ink-secondary);
   font-family: var(--font-mono);
   font-size: var(--text-sm);
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 html[data-theme] .composer-wrap.conversation-composer .approval-diff-preview {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   margin-top: var(--space-2);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
@@ -1531,6 +1550,9 @@ html[data-theme] .composer-wrap.conversation-composer .approval-diff-preview > s
 }
 
 html[data-theme] .composer-wrap.conversation-composer .approval-args-details {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   margin-top: var(--space-2);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
@@ -1578,6 +1600,9 @@ html[data-theme] .composer-wrap.conversation-composer .approval-args-details .ap
 }
 
 html[data-theme] .composer-wrap.conversation-composer .approval-diff-lines {
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: auto;
   border-top: 1px solid var(--border-subtle);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
@@ -1613,6 +1638,9 @@ html[data-theme] .composer-wrap.conversation-composer .approval-actions-secondar
 /* 6.4 Question Dock */
 html[data-theme] .composer-wrap.conversation-composer .question-dock {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  max-width: 100%;
   gap: 0;
 }
 
@@ -1638,6 +1666,9 @@ html[data-theme] .composer-wrap.conversation-composer .question-pager-actions {
 }
 
 html[data-theme] .composer-wrap.conversation-composer .question-card {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   margin: 0;
   padding: var(--space-3);
   border: 0;

@@ -11,6 +11,8 @@ html[data-theme] .approval-actions {
   align-items: center;
   justify-content: space-between;
   gap: 6px 10px;
+  min-width: 0;
+  max-width: 100%;
 }
 html[data-theme] .approval-actions-primary,
 html[data-theme] .approval-actions-secondary {
@@ -97,6 +99,8 @@ html[data-theme] .approval-actions-secondary {
   align-items: center;
   justify-content: space-between;
   gap: 6px 10px;
+  min-width: 0;
+  max-width: 100%;
 }
 .conversation-composer .approval-badges,
 .conversation-composer .question-meta {
@@ -135,12 +139,17 @@ html[data-theme] .approval-actions-secondary {
   display: flex;
   align-items: center;
   gap: 7px;
+  min-width: 0;
   margin: 0;
 }
 .conversation-composer .approval-args {
+  max-width: 100%;
   max-height: 7em;
   line-height: 1.5;
   overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .conversation-composer .approval-error,
 .conversation-composer .question-error {
