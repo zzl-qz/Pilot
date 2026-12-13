@@ -653,7 +653,7 @@ test('WebBrowserPanel supports CJK IME composition, clipboard paste, last-tab cl
   assert.match(panelCss, /#panel-browser \.browser-address-lock\.is-https\s*\{/);
   const petSrc = readRel('src/components/PetCompanion.tsx');
   assert.match(petSrc, /state\.ui\.inspectorOpen/);
-  assert.match(petSrc, /if \(inspectorOpen\) return null;/);
+  assert.match(petSrc, /if \(inspectorOpen \|\| modalOpen \|\| pet\.cramped\) return null;/);
 });
 
 test('视频走查回归：临时标题、诊断抽屉摘要、视口勾选与加载占位不出字', async () => {

@@ -392,7 +392,7 @@ test('ComposerToolbar keeps dedicated stop button visible while typing during ac
       onVoiceText: () => {}
     }));
     assert.match(html, /id="composer-plus-chip"/, '加号入口常驻');
-    assert.match(html, /id="perm-chip"[\s\S]*自动/, '权限短词常驻底栏');
+    assert.match(html, /id="perm-chip"[\s\S]*工作区内修改/, '权限短词常驻底栏');
     assert.match(html, /id="model-chip"[\s\S]*deepseek-flash/, '模型名常驻底栏');
     assert.match(html, /id="context-chip"/, '运行中保留紧凑用量圆环');
     assert.match(html, /id="stop-run"/, '运行中输入草稿时仍保留独立停止按钮');

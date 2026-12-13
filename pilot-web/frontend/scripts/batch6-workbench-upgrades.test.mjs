@@ -188,6 +188,7 @@ test('Composer Alt+Enter 纠正、沙箱开关、上下文百分比/费用及排
     ui: { ...saved.ui, queueCollapsed: false },
   });
   try {
+    // 沙箱档位已从顶栏徽标迁到输入框左侧的三档选择器，这里校验该选择器默认落在“工作区内修改”
     const toolbarHtml = renderToStaticMarkup(React.createElement(ComposerToolbar, {
       sessionId: 's1', sessionEpoch: 1, workspace: '/tmp/ws', executionMode: 'act',
       submitting: false, pendingFiles: 0, voiceBusy: false, steerPending: false,
@@ -198,8 +199,8 @@ test('Composer Alt+Enter 纠正、沙箱开关、上下文百分比/费用及排
       onAddFiles: () => {}, onClearSuggestions: () => {}, onTriggerSlash: () => {},
       onSteer: async () => {}, onVoiceBusy: () => {}, onVoiceText: () => {},
     }));
-    assert.match(toolbarHtml, /id="sandbox-chip"[^>]*aria-pressed="true"/);
-    assert.match(toolbarHtml, /OS 沙箱 · 开/);
+    assert.match(toolbarHtml, /id="perm-chip"[^>]*aria-haspopup="menu"/);
+    assert.match(toolbarHtml, /工作区内修改/);
     assert.match(toolbarHtml, /class="composer-context-pct tabular-nums">40%</);
     assert.match(toolbarHtml, /id="session-cost-indicator"[^>]*>USD 0\.042</);
     assert.match(toolbarHtml, /title="本轮估算费用（不含手动压缩）"/);

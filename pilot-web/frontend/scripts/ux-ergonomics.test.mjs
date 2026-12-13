@@ -43,8 +43,13 @@ test('Sidebar 区分全文搜索与会话列表筛选，并提供温和的待审
   ensureNodeBrowserGlobals();
   const sidebarSrc = await readFile(new URL('src/components/Sidebar.tsx', ROOT), 'utf8');
   const sidebarCss = await readFile(new URL('src/components/sidebar.css', ROOT), 'utf8');
+  // 模板字符串在正则里要转义反引号，否则 `{`/`}` 会被当成量词误解析
+  const navSearch = sidebarSrc.slice(sidebarSrc.indexOf('id="nav-message-search"'));
+  const navSearchBlock = navSearch.slice(0, navSearch.indexOf('onClick='));
 
-  assert.match(sidebarSrc, /id="nav-message-search"[\s\S]*label="搜索消息与书签"[\s\S]*title="全文搜索消息与书签"/);
+  // 导航按钮的可见文案为“全文搜索消息与书签”，悬停提示额外带快捷键
+  assert.match(navSearchBlock, /label="全文搜索消息与书签"/);
+  assert.match(navSearchBlock, /title=\{\x60全文搜索消息与书签/);
   assert.match(sidebarSrc, /id="session-search"[\s\S]*label="搜索对话"[\s\S]*placeholder="筛选对话列表"/);
   assert.match(sidebarSrc, /id="sidebar-memory-banner"/);
   assert.match(sidebarSrc, /条新沉淀的规范记忆待审阅/);
@@ -60,41 +65,36 @@ test('Sidebar 区分全文搜索与会话列表筛选，并提供温和的待审
 
   const sidebarHtml = renderToStaticMarkup(React.createElement(Sidebar));
   assert.match(sidebarHtml, /id="nav-message-search"/);
-  assert.match(sidebarHtml, /aria-label="搜索消息与书签"/);
-  assert.match(sidebarHtml, /title="全文搜索消息与书签"/);
+  assert.match(sidebarHtml, /aria-label="全文搜索消息与书签"/);
+  assert.match(sidebarHtml, /title="全文搜索消息与书签（[^"]+）"/);
   assert.match(sidebarHtml, /id="session-search"[^>]*placeholder="筛选对话列表"/);
   assert.doesNotMatch(sidebarHtml, /id="sidebar-memory-banner"/, '默认待审记忆为 0 时不显示横幅');
 });
 
-test('ComposerToolbar 清晰区分执行模式与权限档位，支持 `/` 按钮触发并在未配置模型时直达模型设置', async () => {
+test('ComposerToolbar 用三档命令沙箱替代旧权限档位，支持 `/` 按钮触发并在未配置模型时直达模型设置', async () => {
   ensureNodeBrowserGlobals();
   const { permissionOf } = await import('../src/lib/permission.ts');
   const {
     ComposerToolbar,
-    formatPermissionChipLabel,
-    formatPermissionChipTitle,
+    formatSandboxChipLabel,
+    formatSandboxChipTitle,
     shouldPromptModelSetup
   } = await import('../src/components/composer/ComposerToolbar.tsx');
   const { computeSlashInsertion } = await import('../src/components/Composer.tsx');
 
-  // 1. READ_ONLY 文案明确区别于只读规划模式
+  // 1. 只读沙箱的文案仍明确区别于只读规划模式
   const readOnly = permissionOf('READ_ONLY');
   assert.equal(readOnly.label, '只读');
   assert.equal(readOnly.hint, '执行模式下也禁止改文件与跑写命令');
 
-  // 2. plan 与执行模式下的短词标签及提示语
-  assert.equal(formatPermissionChipLabel('act', 'ASK'), '询问');
-  assert.equal(formatPermissionChipLabel('act', 'AUTO_EDIT'), '接受编辑');
-  assert.equal(formatPermissionChipLabel('act', 'AUTO'), '自动');
-  assert.equal(formatPermissionChipLabel('act', 'READ_ONLY'), '只读');
-  assert.equal(formatPermissionChipLabel('plan', 'ASK'), '规划');
-  assert.equal(formatPermissionChipLabel('plan', 'AUTO'), '规划');
-  assert.equal(formatPermissionChipLabel('plan', 'READ_ONLY'), '规划');
-  assert.equal(
-    formatPermissionChipTitle('plan', 'ASK'),
-    '当前为只读规划模式（不改文件）；切回执行模式后将按「逐次批准」生效'
-  );
-  assert.match(formatPermissionChipTitle('act', 'AUTO_EDIT'), /执行模式.*自动改文件/);
+  // 2. 沙箱档位标签与提示语覆盖三档，未知档位回落到工作区内修改
+  assert.equal(formatSandboxChipLabel('READ_ONLY'), '仅可查看');
+  assert.equal(formatSandboxChipLabel('WORKSPACE_WRITE'), '工作区内修改');
+  assert.equal(formatSandboxChipLabel('DANGER_FULL_ACCESS'), '完全权限');
+  assert.equal(formatSandboxChipLabel(null), '工作区内修改');
+  assert.match(formatSandboxChipTitle('READ_ONLY'), /^命令沙箱：仅可查看。/);
+  assert.match(formatSandboxChipTitle('WORKSPACE_WRITE'), /^命令沙箱：工作区内修改。/);
+  assert.match(formatSandboxChipTitle('DANGER_FULL_ACCESS'), /命令不再逐条确认/);
 
   // 3. `/` 按钮插入逻辑：空文本、尾空格、已有正文、防重复 `//`
   assert.equal(computeSlashInsertion(''), '/');
@@ -120,11 +120,11 @@ test('ComposerToolbar 清晰区分执行模式与权限档位，支持 `/` 按�
   // 5. 工具栏渲染与静态契约验证
   const toolbarSrc = await readFile(new URL('src/components/composer/ComposerToolbar.tsx', ROOT), 'utf8');
   assert.doesNotMatch(toolbarSrc, /id="notes-chip"/, 'ComposerToolbar 不再重复放置 #notes-chip');
+  assert.match(toolbarSrc, /id="perm-chip"/);
   assert.match(toolbarSrc, /id="composer-plus-chip"/);
   assert.match(toolbarSrc, /id="slash-chip"/);
   assert.match(toolbarSrc, /label="快捷指令与技能"/);
-  assert.match(toolbarSrc, /权限档位（切回执行模式后生效）/);
-  assert.match(toolbarSrc, /先梳理方案再动手，确认后切回执行模式/);
+  assert.match(toolbarSrc, /三档同时决定审批策略/);
   assert.match(toolbarSrc, /配置模型 →/);
   assert.match(toolbarSrc, /settingsOpen:\s*true,\s*settingsSection:\s*'model'/);
 
@@ -154,8 +154,8 @@ test('ComposerToolbar 清晰区分执行模式与权限档位，支持 `/` 按�
     onVoiceText: () => {}
   }));
   assert.match(html, /id="composer-plus-chip"/);
-  assert.match(html, />规划</);
-  assert.match(html, /当前为只读规划模式（不改文件）；切回执行模式后将按「完全放行」生效/);
+  assert.match(html, />工作区内修改</);
+  assert.match(html, /命令沙箱：工作区内修改。工作区内可写，命令仍需确认/);
 });
 
 test('Settings 更新技能说明并支持左侧导航即时搜索过滤', async () => {
