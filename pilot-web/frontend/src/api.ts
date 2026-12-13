@@ -15,6 +15,7 @@ import type {
   WebSearchTestRequest,
   WorkbenchSnapshotPayload,
 } from './types/api.js';
+import type { BackgroundConfig } from './lib/background.js';
 import type * as S from './types/server.js';
 import { errorInfo } from './lib/errors.js';
 import { voiceFilename, type VoiceDictationContext } from './lib/voice-input.js';
@@ -1423,6 +1424,28 @@ export const api = {
       { method: 'POST' },
     ),
   settings: (signal?: AbortSignal) => apiJson<ApiResults['settings']>('/api/settings', { signal }), // 后端是 PUT：之前发 POST 会 405，权限与模型保存点了没反应
+  appearanceSettings: (signal?: AbortSignal) =>
+    apiJson<BackgroundConfig>('/api/settings/appearance', { signal }),
+  saveAppearanceSettings: (
+    body: Partial<
+      Pick<
+        BackgroundConfig,
+        'mode' | 'presetId' | 'scope' | 'opacity' | 'blur' | 'recommendedAccent'
+      >
+    >,
+  ) => apiJson<BackgroundConfig>('/api/settings/appearance', jsonBody('PUT', body)),
+  uploadAppearanceBackground: (file: File, recommendedAccent?: string) => {
+    const body = new FormData();
+    body.append('file', file, file.name || 'background.png');
+    if (recommendedAccent) body.append('recommendedAccent', recommendedAccent);
+    return apiJson<BackgroundConfig>(
+      '/api/settings/appearance/background',
+      { method: 'POST', body },
+      30000,
+    );
+  },
+  deleteAppearanceBackground: () =>
+    apiJson<BackgroundConfig>('/api/settings/appearance/background', { method: 'DELETE' }),
   savePermissionMode: (mode: string) =>
     apiJson<ApiResults['savePermissionMode']>(
       '/api/settings/permission-mode',

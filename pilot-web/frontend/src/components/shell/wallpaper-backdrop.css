@@ -1,0 +1,160 @@
+/* 已遵守 Clean Code 规范版本：v1.0 */
+/* 工作台自定义背景图渲染层：全部视觉覆写严格限定在 html[data-bg-active="true"]，默认纯色零侵入。 */
+
+html[data-bg-active="true"] .pilot-bg-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+  border-radius: inherit;
+}
+
+html[data-bg-active="true"] .pilot-bg-image {
+  position: absolute;
+  inset: 0;
+  background-image: var(--pilot-bg-image);
+  background-position: center;
+  background-size: cover;
+  background-repeat: no-repeat;
+}
+
+html[data-bg-active="true"][data-bg-blurred="true"] .pilot-bg-image {
+  inset: calc(var(--pilot-bg-blur, 0px) * -2);
+  filter: blur(var(--pilot-bg-blur, 0px));
+  transform: translateZ(0);
+}
+
+html[data-bg-active="true"] .pilot-bg-scrim {
+  position: absolute;
+  inset: 0;
+  background: var(--surface-canvas);
+  opacity: var(--pilot-bg-scrim-alpha, 0.4);
+}
+
+html[data-bg-active="true"][data-bg-scrim="none"] .pilot-bg-scrim {
+  display: none;
+}
+
+/* 仅对话区模式：在 #thread-pane 内部建立独立堆叠上下文，不穿透到侧栏与 IDE */
+html[data-bg-active="true"][data-bg-scope="thread"] body #thread-pane {
+  position: relative;
+  isolation: isolate;
+  background: transparent;
+  border-radius: var(--radius-lg);
+}
+
+/* 整个工作台模式：外框透明透出壁纸，顶栏与侧栏半透明毛玻璃，代码与审阅区保持高可读性 */
+html[data-bg-active="true"][data-bg-scope="workbench"] body .app {
+  isolation: isolate;
+  background: transparent;
+}
+
+html[data-bg-active="true"][data-bg-scope="workbench"] body .app > .main {
+  background: transparent;
+}
+
+html[data-bg-active="true"][data-bg-scope="workbench"] body .app > .window-chrome {
+  background: color-mix(in srgb, var(--surface-ground) 72%, transparent);
+  backdrop-filter: blur(10px);
+}
+
+html[data-bg-active="true"][data-bg-scope="workbench"] body .app > .topbar {
+  background: color-mix(in srgb, var(--surface-sidebar) 70%, transparent);
+  backdrop-filter: blur(10px);
+}
+
+html[data-bg-active="true"][data-bg-scope="workbench"] body .app > .sidebar.rail {
+  background: color-mix(in srgb, var(--surface-sidebar) 74%, transparent);
+  backdrop-filter: blur(10px);
+}
+
+html[data-bg-active="true"][data-bg-scope="workbench"] body #activity {
+  background: color-mix(in srgb, var(--surface-canvas) 92%, transparent);
+  backdrop-filter: blur(12px);
+}
+
+html[data-bg-active="true"][data-bg-scope="workbench"] body .stage.is-ide-mode {
+  background-color: color-mix(in srgb, var(--surface-canvas) 93%, transparent);
+}
+
+html[data-bg-active="true"][data-bg-scope="workbench"]
+  body
+  .stage.is-ide-mode
+  > .thread-pane.is-ide-agent-pane {
+  background-color: color-mix(in srgb, var(--surface-canvas) 84%, transparent);
+}
+
+@media (max-width: 960px) {
+  html[data-bg-active="true"][data-bg-scope="workbench"] body .app > .sidebar.rail {
+    background: color-mix(in srgb, var(--surface-sidebar) 94%, transparent);
+  }
+}
+
+/* 通用可读性加固：移除底栏不透明渐隐条，输入框与代码块维持清晰表面对比 */
+html[data-bg-active="true"] .conversation-thread > .thread-bottom-dock::before {
+  display: none;
+}
+
+html[data-bg-active="true"] .composer-wrap.conversation-composer .composer {
+  background: color-mix(in srgb, var(--surface-canvas) 88%, transparent);
+  backdrop-filter: blur(12px);
+}
+
+html[data-bg-active="true"][data-theme="dark"] .composer-wrap.conversation-composer .composer {
+  background: color-mix(in srgb, var(--surface-subtle) 88%, transparent);
+}
+
+html[data-bg-active="true"]
+  :is(.conversation-thread .bubble, #panel-preview .preview-markdown .bubble-md)
+  .md-code {
+  background: color-mix(in srgb, var(--surface-subtle) 92%, transparent);
+}
+
+html[data-bg-active="true"] .conversation-thread .bubble .md-table-wrap {
+  background: color-mix(in srgb, var(--surface-canvas) 92%, transparent);
+}
+
+/* 空态引导局部护眼可读性：保持背景原图锐利，不铺全屏白雾，仅强化文字光晕与卡片毛玻璃 */
+html[data-bg-active="true"] .conversation-empty .empty-title {
+  text-shadow: 0 1px 14px color-mix(in srgb, var(--surface-canvas) 92%, transparent);
+}
+
+html[data-bg-active="true"][data-theme] .conversation-empty .empty-sub {
+  color: var(--ink-primary);
+  text-shadow: 0 1px 10px color-mix(in srgb, var(--surface-canvas) 94%, transparent);
+}
+
+html[data-bg-active="true"] .conversation-empty .conversation-scope,
+html[data-bg-active="true"][data-theme] .conversation-empty .conversation-prompt {
+  background: color-mix(in srgb, var(--surface-canvas) 86%, transparent);
+  backdrop-filter: blur(10px);
+}
+
+html[data-bg-active="true"][data-theme] .conversation-empty .empty-slash-chip {
+  background: color-mix(in srgb, var(--surface-canvas) 86%, transparent);
+  backdrop-filter: blur(8px);
+}
+
+html[data-bg-active="true"][data-theme] .conversation-empty .empty-keys {
+  width: fit-content;
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--surface-canvas) 78%, transparent);
+  backdrop-filter: blur(8px);
+  color: var(--ink-secondary);
+}
+
+/* 对话消息区局部磨砂承载：100% 原图背景下消息正文与气泡依然清晰易读 */
+html[data-bg-active="true"][data-theme] .conversation-thread .msg-user :is(.bubble, .msg-peek) {
+  background: color-mix(in srgb, var(--surface-subtle) 88%, transparent);
+  backdrop-filter: blur(10px);
+}
+
+html[data-bg-active="true"][data-theme] .conversation-thread .turn-shell:not(:empty) {
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--surface-canvas) 84%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border-subtle) 80%, transparent);
+  backdrop-filter: blur(10px);
+}

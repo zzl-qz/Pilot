@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="dusk-base" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#130f26" />
+      <stop offset="52%" stop-color="#1f163b" />
+      <stop offset="100%" stop-color="#151029" />
+    </linearGradient>
+    <radialGradient id="dusk-glow-violet" cx="30%" cy="28%" r="58%">
+      <stop offset="0%" stop-color="#a78bfa" stop-opacity="0.50" />
+      <stop offset="48%" stop-color="#7c3aed" stop-opacity="0.22" />
+      <stop offset="100%" stop-color="#7c3aed" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="dusk-glow-rose" cx="76%" cy="72%" r="56%">
+      <stop offset="0%" stop-color="#f472b6" stop-opacity="0.34" />
+      <stop offset="52%" stop-color="#be185d" stop-opacity="0.14" />
+      <stop offset="100%" stop-color="#be185d" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="dusk-glow-indigo" cx="78%" cy="18%" r="48%">
+      <stop offset="0%" stop-color="#818cf8" stop-opacity="0.36" />
+      <stop offset="56%" stop-color="#4f46e5" stop-opacity="0.12" />
+      <stop offset="100%" stop-color="#4f46e5" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="dusk-arc" x1="0%" y1="20%" x2="100%" y2="80%">
+      <stop offset="0%" stop-color="#c4b5fd" stop-opacity="0" />
+      <stop offset="45%" stop-color="#c4b5fd" stop-opacity="0.17" />
+      <stop offset="75%" stop-color="#f9a8d4" stop-opacity="0.12" />
+      <stop offset="100%" stop-color="#c4b5fd" stop-opacity="0" />
+    </linearGradient>
+  </defs>
+  <rect width="1920" height="1080" fill="url(#dusk-base)" />
+  <rect width="1920" height="1080" fill="url(#dusk-glow-violet)" />
+  <rect width="1920" height="1080" fill="url(#dusk-glow-rose)" />
+  <rect width="1920" height="1080" fill="url(#dusk-glow-indigo)" />
+  <path d="M-80 280 C 460 120, 880 420, 1380 260 C 1660 170, 1860 220, 2040 120 L 2040 420 C 1620 560, 1080 340, 560 540 C 260 660, 40 620, -80 650 Z" fill="url(#dusk-arc)" />
+  <ellipse cx="960" cy="540" rx="820" ry="340" fill="none" stroke="#ddd6fe" stroke-opacity="0.06" stroke-width="1.5" />
+</svg>

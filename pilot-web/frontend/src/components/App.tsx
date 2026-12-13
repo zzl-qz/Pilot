@@ -15,6 +15,7 @@ import { RootErrorFallback } from './RootErrorFallback.js';
 import { ActionButton } from './ui/ActionButton.js';
 import { WorkbenchTopbar } from './shell/WorkbenchTopbar.js';
 import { WindowChrome } from './shell/WindowChrome.js';
+import { WallpaperBackdrop } from './shell/WallpaperBackdrop.js';
 import { ConnectionBanner, NoticeBanner, BackgroundAttentionBar } from './shell/ShellBanners.js';
 import {
   DeferredModals,
@@ -259,6 +260,7 @@ function Workbench() {
       className={`app${sidebarOpen ? ' sidebar-open' : ' sidebar-collapsed'}${inspectorOpen && !ideMode ? '' : ' inspector-collapsed'}${inspectorTab === 'preview' && !ideMode ? ' inspector-preview' : ''}${resizing ? ' is-resizing' : ''}${reviewExpanded ? ' review-expanded' : ''}${ideMode ? ' ide-mode' : ''}`}
       style={appStyle}
     >
+      <WallpaperBackdrop scope="workbench" />
       <DesktopRuntimeSync />
       {/* 各区块单独兜底：任何一块渲染异常都不该把整页卸载成白屏 */}
       <WindowChrome />
@@ -324,6 +326,7 @@ function Workbench() {
             className={`thread-pane${ideMode ? ' is-ide-agent-pane' : ''}`}
             aria-hidden={ideMode && !ideAgentOpen ? true : undefined}
           >
+            <WallpaperBackdrop scope="thread" />
             <ErrorBoundary name="本轮产出"><TurnOutputsStrip /></ErrorBoundary>
             <ErrorBoundary name="任务契约"><DeferredTaskContract /></ErrorBoundary>
             <ErrorBoundary name="消息流"><Thread /></ErrorBoundary>

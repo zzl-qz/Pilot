@@ -20,6 +20,7 @@ import { ModelRuntimeSettings } from "./model/ModelRuntimeSettings.jsx";
 import { VoiceSettings } from "./model/VoiceSettingsSection.js";
 import { PermissionSettings } from "./settings/PermissionSettings.js";
 import { AlertSettings } from "./settings/AlertSettings.js";
+import { BackgroundSettings } from "./settings/BackgroundSettings.js";
 import { SkillsSettings } from "./settings/SkillsSettings.js";
 import { PluginsSettings } from "./settings/PluginsSettings.js";
 import { AgentProfilesSettings } from "./settings/AgentProfilesSettings.js";
@@ -63,7 +64,7 @@ export const SECTION_GROUPS: readonly SettingsGroup[] = [
     label: '常规',
     items: [
       { id: 'model', label: '模型', icon: 'model', description: '配置聊天模型、语音输入，以及请求计价与缓存。', keywords: ['API', 'Key', 'Ollama', 'LM Studio', '语音', 'Whisper', '端点', '预设', '缓存', '计价', '推理'], Content: ModelSettings },
-      { id: 'appearance', label: '外观', icon: 'sun', description: '调整工作区主题、强调色与工作台布局，更改即时生效。', keywords: ['主题', '浅色', '深色', '强调色', '工作台布局', '知识工作布局', '检查记录', '桌宠', 'doro', '伙伴'], Content: AppearanceSettings },
+      { id: 'appearance', label: '外观', icon: 'sun', description: '调整工作区主题、强调色、背景图与工作台布局，更改即时生效。', keywords: ['主题', '浅色', '深色', '强调色', '背景', '壁纸', '背景图', '模糊', '工作台布局', '知识工作布局', '检查记录', '桌宠', 'doro', '伙伴'], Content: AppearanceSettings },
       { id: 'search', label: '搜索', icon: 'search', description: '配置联网搜索提供商、API 密钥、本机 SearXNG 与自动回退。', keywords: ['联网', 'SearXNG', '代理', 'Tavily', '博查', 'Brave', 'Exa', 'Serper', '回退'], Content: WebSearchSettings },
       { id: 'alerts', label: '提醒', icon: 'bell', description: '管理完成提示音、窗口外悬浮提醒、系统通知与任务栏提示。', keywords: ['勿扰', '声音', '提示音', '通知', '快捷键', '托盘', '悬浮窗', '休眠', 'Webhook'], Content: AlertSettings }
     ]
@@ -315,6 +316,7 @@ function AppearanceSettings() {
         <p aria-live="polite">当前为 {ACCENTS.find(item => item.name === accent)?.label || '天蓝'}</p>
       </div>
     </section>
+    <BackgroundSettings />
     <section className="settings-group settings-knowledge-layout-card" id="settings-workbench-layout">
       <div className="settings-row">
         <div>

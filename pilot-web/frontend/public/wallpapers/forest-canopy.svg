@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="forest-base" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#071a14" />
+      <stop offset="50%" stop-color="#0c2b21" />
+      <stop offset="100%" stop-color="#081b15" />
+    </linearGradient>
+    <radialGradient id="forest-glow-emerald" cx="28%" cy="26%" r="58%">
+      <stop offset="0%" stop-color="#34d399" stop-opacity="0.46" />
+      <stop offset="48%" stop-color="#059669" stop-opacity="0.20" />
+      <stop offset="100%" stop-color="#059669" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="forest-glow-mint" cx="76%" cy="24%" r="50%">
+      <stop offset="0%" stop-color="#6ee7b7" stop-opacity="0.32" />
+      <stop offset="52%" stop-color="#10b981" stop-opacity="0.12" />
+      <stop offset="100%" stop-color="#10b981" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="forest-glow-moss" cx="62%" cy="80%" r="58%">
+      <stop offset="0%" stop-color="#4ade80" stop-opacity="0.30" />
+      <stop offset="55%" stop-color="#15803d" stop-opacity="0.12" />
+      <stop offset="100%" stop-color="#15803d" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="forest-mist" x1="0%" y1="80%" x2="100%" y2="20%">
+      <stop offset="0%" stop-color="#a7f3d0" stop-opacity="0" />
+      <stop offset="42%" stop-color="#a7f3d0" stop-opacity="0.16" />
+      <stop offset="72%" stop-color="#6ee7b7" stop-opacity="0.11" />
+      <stop offset="100%" stop-color="#a7f3d0" stop-opacity="0" />
+    </linearGradient>
+  </defs>
+  <rect width="1920" height="1080" fill="url(#forest-base)" />
+  <rect width="1920" height="1080" fill="url(#forest-glow-emerald)" />
+  <rect width="1920" height="1080" fill="url(#forest-glow-mint)" />
+  <rect width="1920" height="1080" fill="url(#forest-glow-moss)" />
+  <path d="M-100 840 C 380 620, 920 740, 1460 440 C 1700 300, 1880 340, 2040 240 L 2040 580 C 1600 780, 1020 620, 500 860 C 240 970, 40 960, -100 980 Z" fill="url(#forest-mist)" />
+  <circle cx="420" cy="820" r="520" fill="none" stroke="#a7f3d0" stroke-opacity="0.06" stroke-width="1.5" />
+</svg>

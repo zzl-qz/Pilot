@@ -53,6 +53,7 @@ const RAW_CONTROLS: readonly RawControlEntry[] = [
   // 外观 (appearance)
   ['appearance-theme', 'appearance', '外观', '主题模式（浅色 / 深色 / 跟随系统）', '切换工作区浅色、深色主题或跟随系统自动切换', ['theme', 'dark', 'light', '浅色', '深色', '暗黑', '跟随系统'], '主题', '#theme-options'],
   ['appearance-accent', 'appearance', '外观', '强调色', '调整工作区内高亮按钮与焦点提示色（天蓝 / 靛蓝 / 紫罗兰等）', ['accent', '强调色', '颜色', '天蓝', '靛蓝', '紫罗兰', '松绿', '暖橙', '玫红'], '强调色', '#accent-options'],
+  ['appearance-background', 'appearance', '外观', '工作区背景图（内置壁纸 / 本地上传）', '选择内置精选壁纸或上传自定义图片，调节显示范围、可见度、模糊度并推荐强调色', ['background', 'wallpaper', '背景', '壁纸', '背景图', '上传图片', '模糊', '透明度', '推荐强调色'], '工作区背景图', '#settings-background'],
   ['appearance-layout', 'appearance', '外观', '工作台布局（编码 / 知识工作布局）', '在完整编码工作台与知识工作布局（隐藏 Git/IDE/命令，专注对话文档与产物）间切换', ['layout', 'workbench', '知识工作布局', '编码工作台', '隐藏 Git', '隐藏 IDE', '专注文档', '布局'], '工作台布局', '#settings-workbench-layout'],
   ['appearance-turn-stats', 'appearance', '外观', '每轮用量显示', '控制每轮对话下方耗时与缓存命中条的简洁/始终高亮模式', ['耗时', '缓存条', '简洁', '始终高亮', 'stats'], '每轮用量显示', '#turn-stats-options'],
   ['appearance-checks', 'appearance', '外观', '检查记录卡', '控制结果下方的检查记录折叠条显示或隐藏', ['checks', '退出码', '折叠条', '核对命令'], '检查记录卡', '#checks-summary-options'],

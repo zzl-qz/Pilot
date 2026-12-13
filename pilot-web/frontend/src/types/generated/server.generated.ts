@@ -733,7 +733,7 @@ export interface ProjectControllerProjectResponse {
   lastActiveAt: string;
   permissionMode?: string | null;
   sandboxEnabled?: boolean | null;
-  sandboxMode?: string | null;
+  sandboxMode: string;
 }
 
 /** ProjectController.java / AgentsFile */
