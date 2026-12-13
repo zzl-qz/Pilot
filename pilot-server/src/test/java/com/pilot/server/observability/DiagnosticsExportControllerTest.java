@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.BeforeEach;
@@ -83,6 +84,13 @@ class DiagnosticsExportControllerTest {
         assertFalse(body.path("javaVersion").asString().isBlank());
         assertEquals(0, body.path("recentEvents").size());
         assertEquals(0, body.path("failedRequests").size());
+        JsonNode environment = body.path("environment");
+        assertFalse(environment.path("runtime").asString().isBlank());
+        assertTrue(environment.has("dataDir"), "诊断包要带数据目录");
+        assertTrue(environment.has("tempDir"), "诊断包要带临时目录");
+        assertTrue(Set.of("READ_ONLY", "WORKSPACE_WRITE", "DANGER_FULL_ACCESS")
+            .contains(environment.path("sandboxMode").asString()));
+        assertFalse(environment.path("sandboxEnforcement").asString().isBlank());
         assertEquals("启动恢复完成", body.path("recovery").path("note").asString());
     }
 

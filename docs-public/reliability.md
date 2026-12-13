@@ -39,3 +39,22 @@ node tools/soak-local.mjs --base http://127.0.0.1:9999 --seconds 30 --concurrenc
 
 已覆盖：等审批时 kill（会话收尾为 INTERRUPTED）、子代理运行中 kill（重启收尾）、
 worktree 登记失效清理、工具账本重启复用。
+## 诊断导出包
+
+设置 → 诊断 → 导出诊断（或 GET /api/diagnostics/export?sessionId=...）会生成脱敏 JSON，包含：
+
+- environment：运行时形态（classes / jar）、数据目录、临时目录、沙箱模式、
+  沙箱是否可用、隔离强度（ull / partial）与平台摘要。
+- 最近 200 条事件、最近失败的模型请求（错误码/重试次数/延迟）、启动恢复报告。
+
+实测（2026-12-13，临时实例）：
+
+``text
+runtime=classes
+dataDir=E:\PilotData\data-diag-test
+tempDir=E:\PilotData\data-diag-test\tmp
+sandbox mode=WORKSPACE_WRITE available=true enforcement=partial
+sanitized=true
+``
+
+打包前所有文本都会走 Redaction，整包再做一次递归脱敏；不会带 API Key、Cookie、令牌或密码。
