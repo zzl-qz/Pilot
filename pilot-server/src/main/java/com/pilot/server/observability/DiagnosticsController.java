@@ -52,6 +52,11 @@ public class DiagnosticsController {
             .body(result.payload());
     }
 
+    @GetMapping("/diagnostics/environment")
+    public DiagnosticsExportService.RuntimeEnvironment environment() {
+        return exporter.environment();
+    }
+
     @GetMapping("/sessions/{id}/diagnostics")
     public TaskDiagnosticsService.Diagnostics diagnose(@PathVariable String id) {
         requireSession(id);

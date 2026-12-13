@@ -504,6 +504,7 @@ export interface ApiResults {
   memoryDeleteEntry: null;
   usage: S.UsageServiceUsageReport;
   diagnostics: S.TaskDiagnosticsServiceDiagnostics;
+  diagnosticsEnvironment: DiagnosticsEnvironmentResult;
   validation: S.DiagnosticsControllerValidationView;
   recovery: S.RecoveryReportServiceSnapshot;
   maintenanceStatus: S.MaintenanceControllerStatus;
@@ -718,6 +719,16 @@ export interface SessionSandboxModeResult {
   sandboxMode: string;
   sandboxEnabled: boolean;
   source: string;
+}
+
+export interface DiagnosticsEnvironmentResult {
+  runtime: string;
+  dataDir: string;
+  tempDir: string;
+  sandboxMode: string;
+  sandboxAvailable: boolean;
+  sandboxEnforcement: string;
+  sandboxSummary: string;
 }
 
 export interface CostBudgetUpdateRequest {

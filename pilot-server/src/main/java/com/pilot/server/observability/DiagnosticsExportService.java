@@ -85,14 +85,15 @@ public class DiagnosticsExportService {
         SanitizedRecovery recoveryView = sanitizeRecovery(recovery.latest());
         ExportBundle bundle = new ExportBundle(now, resolveAppVersion(), resolveOs(),
             System.getProperty("java.version", "unknown"), Redaction.text(runStates.instanceId()), normalizedSessionId,
-            runtimeEnvironment(), recentEvents, failedRequests, recoveryView, true);
+            environment(), recentEvents, failedRequests, recoveryView, true);
         JsonNode scrubbedTree = scrubJsonNode(mapper.valueToTree(bundle));
         String json = mapper.writerWithDefaultPrettyPrinter().writeValueAsString(scrubbedTree);
         String filename = "pilot-diagnostics-" + FILE_TIMESTAMP.format(now) + ".json";
         return new ExportResult(filename, json.getBytes(StandardCharsets.UTF_8));
     }
 
-    private RuntimeEnvironment runtimeEnvironment() {
+    /** 运行时形态与沙箱状态；诊断页和导出包共用同一份口径。 */
+    public RuntimeEnvironment environment() {
         String location = DiagnosticsExportService.class.getProtectionDomain().getCodeSource() == null ? ""
             : String.valueOf(DiagnosticsExportService.class.getProtectionDomain().getCodeSource().getLocation());
         String runtime = location.endsWith(".jar") || location.contains(".jar!") ? "jar" : "classes";

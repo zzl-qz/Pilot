@@ -564,6 +564,8 @@ export const api = {
     apiJson<ApiResults['createSideChat']>(`${sessionBase(id)}/side`, { method: 'POST' }),
   renameSession: (id: string, title: string) =>
     apiJson<ApiResults['renameSession']>(sessionBase(id), jsonBody('PATCH', { title })),
+  diagnosticsEnvironment: () =>
+    apiJson<ApiResults['diagnosticsEnvironment']>('/api/diagnostics/environment'),
   sessionPreferences: (
     id: string,
     body: {

@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.nio.charset.StandardCharsets;
@@ -92,6 +93,13 @@ class DiagnosticsExportControllerTest {
             .contains(environment.path("sandboxMode").asString()));
         assertFalse(environment.path("sandboxEnforcement").asString().isBlank());
         assertEquals("启动恢复完成", body.path("recovery").path("note").asString());
+    }
+
+    @Test
+    void exposesRuntimeEnvironmentForTheDiagnosticsPage() throws Exception {
+        mockMvc.perform(get("/api/diagnostics/environment")).andExpect(status().isOk())
+            .andExpect(jsonPath("$.runtime").isNotEmpty()).andExpect(jsonPath("$.sandboxMode").isNotEmpty())
+            .andExpect(jsonPath("$.sandboxEnforcement").isNotEmpty()).andExpect(jsonPath("$.dataDir").isString());
     }
 
     @Test
