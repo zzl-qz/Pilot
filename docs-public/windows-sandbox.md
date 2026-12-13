@@ -93,3 +93,7 @@ GET /api/settings 返回 sandboxMode；/api/health 的 sandbox.mode 同样返回
 - PUT /api/sessions/{id}/sandbox-mode，body {"mode":"READ_ONLY"}；{"mode":"inherit"} 或
   {"mode":null} 清除会话覆盖。
 - 优先级：会话覆盖 > 项目预设 > 全局默认；只影响该会话后续命令。
+
+工具层端到端：RunCommandToolTest.sandboxModeDecidesWhetherTheToolMayWriteTheWorkspace
+在 Windows 上真实跑两条命令——只读模式下写工作区被拒、工作区可写模式下同一命令成功，
+证明模式不只是参数，而是真的影响工具执行。

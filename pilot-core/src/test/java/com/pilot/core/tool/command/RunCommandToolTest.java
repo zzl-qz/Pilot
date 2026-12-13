@@ -18,8 +18,12 @@ import java.util.UUID;
 
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
+import com.pilot.core.exec.OsSandbox;
+import com.pilot.core.exec.SandboxMode;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.quality.VerificationCheck;
 import com.pilot.core.tool.ToolResults;
@@ -687,6 +691,33 @@ class RunCommandToolTest {
         assertFalse(RunCommandTool.sandboxRunnerFailed(runnerFailure.replace("退出码: 127", "退出码: 1")));
         assertFalse(RunCommandTool.sandboxRunnerFailed(runnerFailure.replace("pilot-sandbox:", "maven:")));
         assertFalse(RunCommandTool.sandboxRunnerFailed(null));
+    }
+
+    @Test
+    @EnabledOnOs(OS.WINDOWS)
+    void sandboxModeDecidesWhetherTheToolMayWriteTheWorkspace() throws Exception {
+        Assumptions.assumeTrue(OsSandbox.windowsRunnerPresent(), "未找到 Windows 沙箱运行器");
+        String previousSmoke = System.setProperty("pilot.windows.sandbox.smoke", "false");
+        try {
+            Path blocked = workspace.resolve("read-only-blocked.txt");
+            String readOnly = new RunCommandTool(new PathValidator(workspace))
+                .withSandboxMode(() -> SandboxMode.READ_ONLY).execute(Map.of("command", "cmd /c echo x>" + blocked));
+            assertFalse(Files.exists(blocked), readOnly);
+            assertTrue(readOnly.contains("只读") || readOnly.contains("Access is denied") || readOnly.contains("退出码: 1"),
+                readOnly);
+
+            Path allowed = workspace.resolve("workspace-write-allowed.txt");
+            String writable =
+                new RunCommandTool(new PathValidator(workspace)).withSandboxMode(() -> SandboxMode.WORKSPACE_WRITE)
+                    .execute(Map.of("command", "cmd /c echo ok>" + allowed));
+            assertTrue(Files.exists(allowed), writable);
+        } finally {
+            if (previousSmoke == null) {
+                System.clearProperty("pilot.windows.sandbox.smoke");
+            } else {
+                System.setProperty("pilot.windows.sandbox.smoke", previousSmoke);
+            }
+        }
     }
 
     private RunCommandTool tool() {
