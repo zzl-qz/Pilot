@@ -11,6 +11,9 @@
 | TaskControlRecoveryTest | 重启只中断 ACTIVE 任务，PAUSED/AWAITING_REVIEW/COMPLETED/FAILED 与目标/验收保持不变 |
 | RecoveryAndTimeTravelIntegrationTest | 快照、检查点与回退路径 |
 | SessionCoordinationServiceTest | 同位置并发占用只有一个成功，父子目录冲突、TTL 到期释放 |
+| SubagentRecoveryTest | 重启把遗留 running 子代理收尾为 stopped / INTERRUPTED，已结束的不被改写 |
+| GitWorktreesRecoveryTest | 启动清理目录已消失的 worktree 登记，不误删仍在的目录 |
+| InterruptedRunRecoveryTest | 含等审批场景：重启把 WAITING_APPROVAL 收尾为 INTERRUPTED，不会静默续跑 |
 
 跑法：
 
@@ -31,12 +34,8 @@ node tools/soak-local.mjs --base http://127.0.0.1:9999 --seconds 30 --concurrenc
 
 ## 仍需补齐的崩溃点
 
-下面这些还没有"真 kill 进程"的自动化用例，只靠单元/集成测试覆盖了状态机：
+- 工具执行中 kill：写文件账本已覆盖复用/拒绝复用，命令子进程被 kill 时的收尾还没有真实进程级用例。
+- worktree 合并中 kill：启动只清理"目录已消失"的登记，合并过程中的半合并/分支残留还没有真实 kill 用例。
 
-- 工具执行中 kill（命令子进程、写文件）
-- 等审批时 kill（审批恢复后不应重复执行）
-- 子代理运行中 kill（子会话、worktree 不泄漏）
-- worktree 合并中 kill（不能出现半合并）
-
-后续会按这四点补矩阵测试，每个点都验证：会话从断点继续、工具副作用不重复、租约/占用释放、
-worktree 无孤儿。
+已覆盖：等审批时 kill（会话收尾为 INTERRUPTED）、子代理运行中 kill（重启收尾）、
+worktree 登记失效清理、工具账本重启复用。

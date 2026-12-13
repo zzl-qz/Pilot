@@ -11,6 +11,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.context.support.GenericApplicationContext;
 
+import com.pilot.core.event.ApprovalRequired;
 import com.pilot.core.event.EventEnvelope;
 import com.pilot.core.event.RunCompleted;
 import com.pilot.core.event.RunFailed;
@@ -96,6 +97,21 @@ class InterruptedRunRecoveryTest {
 
         assertEquals(SessionStatus.COMPLETED, sessions.find(session.id()).orElseThrow().status());
         assertEquals(before, sessions.events(session.id()).size());
+    }
+
+    @Test
+    void approvalWaitIsInterruptedOnRestartAndDoesNotResumeSilently() {
+        SessionService sessions = new SessionService(Clock.systemUTC());
+        Session session = sessions.createSession("等审批");
+        Run run = sessions.sendMessage(session.id(), "需要批准的命令");
+        sessions.publish(session.id(), run.runId(), new ApprovalRequired("call_1", "run_command", "需要批准"));
+        assertEquals(SessionStatus.WAITING_APPROVAL, sessions.find(session.id()).orElseThrow().status());
+
+        recovery(sessions, List.of(new InterruptedRun(run.runId(), session.id()))).afterSingletonsInstantiated();
+
+        assertEquals(SessionStatus.INTERRUPTED, sessions.find(session.id()).orElseThrow().status());
+        RunFailed failed = assertInstanceOf(RunFailed.class, lastEvent(sessions, session.id()).payload());
+        assertEquals("INTERRUPTED", failed.code());
     }
 
     private static InterruptedRunRecovery recovery(SessionService sessions, List<InterruptedRun> interrupted) {
