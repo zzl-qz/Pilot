@@ -13,13 +13,12 @@ import java.util.regex.Pattern;
  */
 public final class GoalIntent {
     /** 仅匹配明确禁止本轮修改任何仓库文件的全局范围声明，不匹配窄范围文件限制或业务名词「只读」。 */
-    private static final List<String> EXPLICIT_READ_ONLY_HINTS =
-        List.of("本轮只读", "本次只读", "本任务只读", "仅做只读", "只分析不修改", "先不动手", "暂不动手", "先别动手", "别动手", "不要直接动手", "先不要落地",
-            "不要动手", "只规划", "只做规划", "只出方案", "只给方案", "不改代码", "不要改代码", "先不改代码", "先不改任何文件", "不改任何文件", "不要修改任何仓库文件",
-            "不得修改任何仓库文件", "不要修改任何文件", "不得修改任何文件", "do not modify any files", "do not change any files",
-            "do not edit any files", "don't modify any files", "don't edit any files", "do not make any changes",
-            "don't make any changes", "without modifying any files", "without editing any files", "plan only",
-            "no code changes", "this task is read-only", "read-only task");
+    private static final List<String> EXPLICIT_READ_ONLY_HINTS = List.of("本轮只读", "本次只读", "本任务只读", "仅做只读", "只分析不修改",
+        "先不动手", "暂不动手", "先别动手", "别动手", "不要直接动手", "先不要落地", "不要动手", "只规划", "只做规划", "只出方案", "只给方案", "不改代码", "不要改代码",
+        "先不改代码", "先不改任何文件", "不改任何文件", "不要修改任何仓库文件", "不得修改任何仓库文件", "不要修改任何文件", "不得修改任何文件", "do not modify any files",
+        "do not change any files", "do not edit any files", "don't modify any files", "don't edit any files",
+        "do not make any changes", "don't make any changes", "without modifying any files", "without editing any files",
+        "plan only", "no code changes", "this task is read-only", "read-only task");
     /** 排除同一分句内的催促或反问式否定（例如「别光说不动手」「为什么不动手」）。 */
     private static final Pattern NEGATED_NO_ACTION_CN =
         Pattern.compile("(?:别|不要|不能|为何|为什么|怎么|老是|一直|光说|只说)[^，。！？,.!?\\r\\n]{0,4}不动手");
@@ -33,9 +32,8 @@ public final class GoalIntent {
     private static final List<String> CODE_HINTS_EN =
         List.of("code", "function", "method", "api", "module", "file", "repo", "page", "component", "test", "script",
             "config", "build", "deploy", "error", "database", "service", "log", "style", "bug");
-    private static final List<String> CONSULT_HINTS =
-        List.of("建议", "看看", "评估", "分析", "意见", "思路", "方案", "规划", "怎么做", "如何做", "你会怎么", "如何优化", "怎么优化", "对比", "解释",
-            "为什么", "是否", "值不值", "有什么", "怎么看", "判断一下", "调研");
+    private static final List<String> CONSULT_HINTS = List.of("建议", "看看", "评估", "分析", "意见", "思路", "方案", "规划", "怎么做",
+        "如何做", "你会怎么", "如何优化", "怎么优化", "对比", "解释", "为什么", "是否", "值不值", "有什么", "怎么看", "判断一下", "调研");
     private static final List<String> CONSULT_HINTS_EN =
         List.of("suggest", "advice", "opinion", "evaluate", "compare", "explain", "review");
     private static final List<String> RESEARCH_HINTS = List.of("分析", "梳理", "说明", "解释", "为什么", "怎么实现", "如何实现", "调用链",

@@ -1032,9 +1032,8 @@ class CompletionGateTest {
 
     @Test
     void readOnlyPlanningAndConsultationGoalsAreNotPushedToAct() {
-        for (String goal : List.of("如果让你来优化这个coding agent，你会怎么做？先规划不动手", "先规划，不动手", "先分析一下这个模块，不动手",
-            "只给方案，优化权限架构", "如果让你来优化这个coding agent，你会怎么做？",
-            "Optimize this agent, plan only and do not make any changes.")) {
+        for (String goal : List.of("如果让你来优化这个coding agent，你会怎么做？先规划不动手", "先规划，不动手", "先分析一下这个模块，不动手", "只给方案，优化权限架构",
+            "如果让你来优化这个coding agent，你会怎么做？", "Optimize this agent, plan only and do not make any changes.")) {
             CompletionGate gate = new CompletionGate(true, goal);
             assertNull(gate.evaluate(Set.of(), List.of(), List.of(), List.of()), goal);
         }
@@ -1049,7 +1048,8 @@ class CompletionGateTest {
     @Test
     void dynamicReadOnlySupplierAndActNudgePromptPreventPhantomPreviousMessage() {
         AtomicBoolean readOnly = new AtomicBoolean(false);
-        CompletionGate gate = new CompletionGate(() -> true, "优化这个模块，给我具体方案", LintGate.disabled(), readOnly::get, false);
+        CompletionGate gate =
+            new CompletionGate(() -> true, "优化这个模块，给我具体方案", LintGate.disabled(), readOnly::get, false);
         readOnly.set(true);
         assertNull(gate.evaluate(Set.of(), List.of(), List.of(), List.of()), "工作流锁定为只读后，收尾门不得再因动词启发式打回");
 

@@ -189,8 +189,7 @@ public final class AgentLoop {
     static final int DEFAULT_PHASE_HINT_TURNS = 2;
     /** 纯文本草稿被完成门/审查打回撤回时，向下一轮明确告知用户未看到上一版，禁止引用「上一条」。 */
     static final String WITHDRAWN_DRAFT_GUIDANCE =
-        "[草稿已撤回] 你上一版候选答复已被系统撤回，未展示给用户。"
-            + "请重新输出完整、独立的正式答复（包含全部方案、清单或结论），严禁写“已在上一条给出”“见上文”或仅用简短回顾代替正文。";
+        "[草稿已撤回] 你上一版候选答复已被系统撤回，未展示给用户。" + "请重新输出完整、独立的正式答复（包含全部方案、清单或结论），严禁写“已在上一条给出”“见上文”或仅用简短回顾代替正文。";
     private static final Set<String> PHASE_HINT_EXPLORE_TOOLS = Set.of(ToolNames.READ_FILE, ToolNames.LIST_DIR,
         ToolNames.SEARCH_TEXT, ToolNames.GLOB_FILES, "code_symbol", "file_outline");
 

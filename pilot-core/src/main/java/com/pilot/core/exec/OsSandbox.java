@@ -243,8 +243,7 @@ public final class OsSandbox {
                     WINDOWS_PREPARED_KEYS.add(key);
                     return null;
                 }
-                return "隔离：命令未启动（Windows 沙箱工作区授权失败，退出码 " + exit
-                    + (detail.isBlank() ? "" : "：" + detail) + "）";
+                return "隔离：命令未启动（Windows 沙箱工作区授权失败，退出码 " + exit + (detail.isBlank() ? "" : "：" + detail) + "）";
             } catch (IOException e) {
                 return "隔离：命令未启动（无法运行 Windows 沙箱授权准备：" + e.getMessage() + "）";
             } catch (InterruptedException e) {

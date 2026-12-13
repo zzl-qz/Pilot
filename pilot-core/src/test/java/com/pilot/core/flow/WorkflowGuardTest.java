@@ -235,10 +235,12 @@ class WorkflowGuardTest {
 
     @Test
     void confirmedReadOnlyTracksExplicitSignalsWithoutSwallowingUnclassifiedFallback() {
-        assertTrue(WorkflowGuard.startAt(WorkflowGuard.Phase.READ_ONLY_ANSWER, RESEARCH, workspace, "ro-start",
-            "只读分析", null, null).isConfirmedReadOnly());
-        assertTrue(WorkflowGuard.startAt(WorkflowGuard.Phase.PLAN_ONLY, COMPLEX_CODING, workspace, "plan-start",
-            "只读规划", null, null).isConfirmedReadOnly());
+        assertTrue(WorkflowGuard
+            .startAt(WorkflowGuard.Phase.READ_ONLY_ANSWER, RESEARCH, workspace, "ro-start", "只读分析", null, null)
+            .isConfirmedReadOnly());
+        assertTrue(WorkflowGuard
+            .startAt(WorkflowGuard.Phase.PLAN_ONLY, COMPLEX_CODING, workspace, "plan-start", "只读规划", null, null)
+            .isConfirmedReadOnly());
 
         for (var category : List.of(RESEARCH, PURE_QA, NEEDS_CLARIFICATION)) {
             var classified = WorkflowGuard.enforce(workspace, "cls-" + category, "优化并给我方案", null, null);

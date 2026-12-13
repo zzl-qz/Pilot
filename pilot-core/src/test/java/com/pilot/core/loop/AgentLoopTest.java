@@ -3750,8 +3750,7 @@ class AgentLoopTest {
 
     /** 复现会话 ses_5ad60012（途径二）：即使在 directExecution + completionChecks=true 下，先规划不动手也能首轮直接交付完整方案。 */
     @Test
-    void explicitReadOnlyPlanningPromptInDirectExecutionDeliversInOneTurn(
-        @org.junit.jupiter.api.io.TempDir Path dir) {
+    void explicitReadOnlyPlanningPromptInDirectExecutionDeliversInOneTurn(@org.junit.jupiter.api.io.TempDir Path dir) {
         String goal = "如果让你来优化这个coding agent，你会怎么做？先规划不动手";
         WorkflowGuard guard = WorkflowGuard.directExecution(dir, "ses-direct-ro", goal, null, null);
         String fullPlan = "P0 失败归因 → P1 补丁匹配成功率 → P2 TS 专项优化。";
@@ -3794,10 +3793,10 @@ class AgentLoopTest {
         String retryGuidance = lastContent(nudgeClient.requests.get(1));
         assertTrue(retryGuidance.contains(AgentLoop.WITHDRAWN_DRAFT_GUIDANCE), retryGuidance);
         assertTrue(retryGuidance.contains("未展示给用户"), retryGuidance);
-        assertFalse(nudgeCheckpoints.stream().flatMap(List::stream)
-            .anyMatch(m -> rejectedDraft.equals(m.content())), "被撤回草稿不得进入 checkpoint 持久化历史");
-        assertEquals(List.of("user", "assistant"),
-            nudgeResult.conversation().stream().map(Message::role).toList(), "最终会话不得残留重复或被打回的 assistant 草稿");
+        assertFalse(nudgeCheckpoints.stream().flatMap(List::stream).anyMatch(m -> rejectedDraft.equals(m.content())),
+            "被撤回草稿不得进入 checkpoint 持久化历史");
+        assertEquals(List.of("user", "assistant"), nudgeResult.conversation().stream().map(Message::role).toList(),
+            "最终会话不得残留重复或被打回的 assistant 草稿");
         assertEquals(deliveredFinal, nudgeResult.conversation().getLast().content());
         assertTrue(events.stream()
             .anyMatch(e -> e instanceof AssistantBlockEvent b && b.isAborted() && b.kind() == AssistantBlockKind.TEXT));
@@ -3825,16 +3824,15 @@ class AgentLoopTest {
             (id, name, s, a) -> CompletableFuture.completedFuture(true),
             new AgentLoop.Config(8, 0, 3, "你是测试代理", List::of, 120_000, false)).withSelfReview(false)
             .withLintGate(LintGate.disabled()).withHooks(hooks)
-            .withHookExecution(
-                new ExecutionBackends.Selection(backend, ExecutionIsolation.CONTAINER, false, "", ExecutionSettings.local()))
+            .withHookExecution(new ExecutionBackends.Selection(backend, ExecutionIsolation.CONTAINER, false, "",
+                ExecutionSettings.local()))
             .withBlockAssembler(new AssistantBlockAssembler("run-stop"));
 
         AgentLoop.Result stopResult = stopLoop.run("说明发布检查单", List.of(), events::add);
         assertNull(stopResult.failureCode());
         assertEquals(deliveredFinal, stopResult.finalText());
         assertTrue(lastContent(stopClient.requests.get(1)).contains(AgentLoop.WITHDRAWN_DRAFT_GUIDANCE));
-        assertEquals(List.of("user", "assistant"),
-            stopResult.conversation().stream().map(Message::role).toList());
+        assertEquals(List.of("user", "assistant"), stopResult.conversation().stream().map(Message::role).toList());
         assertEquals(deliveredFinal, stopResult.conversation().getLast().content());
     }
 }

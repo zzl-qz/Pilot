@@ -635,8 +635,8 @@ class OsSandboxTest {
         String previousTempDir = System.setProperty("pilot.temp.dir", temp.toString());
         try {
             // 1. --prepare 独立完成工作区授权且无需携带待执行命令
-            Process prep = new ProcessBuilder(runner.toString(), "--prepare", "--workspace", root.toString(),
-                "--temp", temp.toString()).redirectErrorStream(true).start();
+            Process prep = new ProcessBuilder(runner.toString(), "--prepare", "--workspace", root.toString(), "--temp",
+                temp.toString()).redirectErrorStream(true).start();
             String prepOut = new String(prep.getInputStream().readAllBytes());
             assertTrue(prep.waitFor(30, TimeUnit.SECONDS), prepOut);
             assertEquals(0, prep.exitValue(), prepOut);
