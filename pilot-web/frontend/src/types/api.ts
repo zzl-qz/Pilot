@@ -465,6 +465,7 @@ export interface ApiResults {
   settings: SettingsWithBudget;
   savePermissionMode: SettingsWithBudget;
   saveCompletionChecks: SettingsWithBudget;
+  savePlanApproval: SettingsWithBudget;
   saveSandboxEnabled: SettingsWithBudget;
   saveSandboxMode: SettingsWithBudget;
   sessionSandboxMode: SessionSandboxModeResult;

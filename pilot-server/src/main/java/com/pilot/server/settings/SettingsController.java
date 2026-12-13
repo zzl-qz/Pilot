@@ -19,6 +19,7 @@ import com.pilot.core.permission.PermissionMode;
 import com.pilot.kit.util.Checks;
 import com.pilot.server.attachment.AttachmentLimits;
 import com.pilot.server.config.CompletionGateSettings;
+import com.pilot.server.config.WorkflowSettings;
 import com.pilot.server.model.ModelCatalogService;
 import com.pilot.server.model.ModelCatalogService.LocalModelService;
 import com.pilot.server.model.ModelSettings;
@@ -45,10 +46,16 @@ public class SettingsController {
     private final AttachmentLimits attachmentLimits;
     private final VoiceLimits voiceLimits;
     private BudgetSettings budgetSettings;
+    private WorkflowSettings workflowSettings;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setBudgetSettings(BudgetSettings budgetSettings) {
         this.budgetSettings = budgetSettings;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setWorkflowSettings(WorkflowSettings workflowSettings) {
+        this.workflowSettings = workflowSettings;
     }
 
     @GetMapping
@@ -74,6 +81,16 @@ public class SettingsController {
         Boolean enabled = Checks.isNotNull(request == null ? null : request.enabled(),
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "enabled must not be null"));
         completionGate.update(enabled);
+        return current();
+    }
+
+    @PutMapping("/plan-approval")
+    public SettingsResponse updatePlanApproval(@RequestBody(required = false) PlanApprovalRequest request) {
+        Boolean enabled = Checks.isNotNull(request == null ? null : request.enabled(),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "enabled must not be null"));
+        Checks.isNotNull(workflowSettings,
+            () -> new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "工作流配置未就绪"));
+        workflowSettings.updatePlanApprovalBeforeEdit(enabled);
         return current();
     }
 
@@ -173,22 +190,26 @@ public class SettingsController {
             snapshot.browserModel() == null ? "" : snapshot.browserModel(),
             snapshot.planningModel() == null ? "" : snapshot.planningModel(),
             snapshot.executionModel() == null ? "" : snapshot.executionModel(), completionGate.enabled(),
-            permissions.sandboxEnabled(), permissions.sandboxMode().name(), OsSandbox.platformSandboxSummary(),
-            budget.runCostCapUsd(), budget.dailyCostCapUsd());
+            workflowSettings != null && workflowSettings.planApprovalBeforeEdit(), permissions.sandboxEnabled(),
+            permissions.sandboxMode().name(), OsSandbox.platformSandboxSummary(), budget.runCostCapUsd(),
+            budget.dailyCostCapUsd());
     }
 
     public record SettingsResponse(String permissionMode, List<String> permissionModes, String model,
         String modelEndpoint, boolean modelApiKeySet, String modelApiKeyMasked, List<String> modelOptions,
         AttachmentLimits.Budget attachmentLimits, VoiceLimits.Budget voiceLimits, Long contextTokens,
         Integer maxOutputTokens, String childModel, String browserModel, String planningModel, String executionModel,
-        boolean completionChecks, boolean sandboxEnabled, String sandboxMode, String sandboxStatus,
-        double runCostCapUsd, double dailyCostCapUsd) {
+        boolean completionChecks, boolean planApprovalBeforeEdit, boolean sandboxEnabled, String sandboxMode,
+        String sandboxStatus, double runCostCapUsd, double dailyCostCapUsd) {
     }
 
     public record PermissionRequest(String mode) {
     }
 
     public record CompletionChecksRequest(Boolean enabled) {
+    }
+
+    public record PlanApprovalRequest(Boolean enabled) {
     }
 
     public record SandboxRequest(Boolean enabled, String mode) {

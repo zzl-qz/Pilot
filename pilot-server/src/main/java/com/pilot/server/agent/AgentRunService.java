@@ -1896,7 +1896,7 @@ public class AgentRunService implements RunStarter {
         handle.writesAllowed.set(guard::allowsWrites);
         preparation.registerWorkflowTools(prepared.tools(), guard, runContext.planSink(), () -> plans.load(sessionId));
         refreshPrefixTools(sessionId, prepared.tools().definitions());
-        if (guard.phase() == com.pilot.core.flow.WorkflowGuard.Phase.IMPLEMENTING
+        if (guard.phase() == com.pilot.core.flow.WorkflowGuard.Phase.IMPLEMENTING && !guard.isDirectExecution()
             && execution.measuredMain() instanceof com.pilot.core.model.PhaseRoutingModelClient router) {
             router.switchToExecution("已获批或续跑进入实施阶段，切换至执行模型");
         }
@@ -1963,13 +1963,24 @@ public class AgentRunService implements RunStarter {
                 com.pilot.core.flow.WorkflowGuard.RequestCategory.RESEARCH, resolvedWorkspace, sessionId, goal,
                 approvalHandler, planPublisher);
         }
+        if (com.pilot.core.flow.GoalIntent.isExplicitReadOnly(goal)) {
+            return com.pilot.core.flow.WorkflowGuard.startAt(com.pilot.core.flow.WorkflowGuard.Phase.READ_ONLY_ANSWER,
+                com.pilot.core.flow.WorkflowGuard.RequestCategory.RESEARCH, resolvedWorkspace, sessionId, goal,
+                approvalHandler, planPublisher);
+        }
+        boolean strictPlan = workflowSettings.planApprovalBeforeEdit()
+            || com.pilot.core.flow.WorkflowGuard.requiresExplicitPlanApproval(goal);
         if (handle.continuation) {
             return com.pilot.core.flow.WorkflowGuard.restoreForContinuation(resolvedWorkspace, sessionId, goal,
-                approvalHandler, planPublisher);
+                approvalHandler, planPublisher, strictPlan);
         }
         if (runContext.unattended() || handle.planApprovedFromPriorTurn) {
             return com.pilot.core.flow.WorkflowGuard.startAt(com.pilot.core.flow.WorkflowGuard.Phase.IMPLEMENTING,
                 com.pilot.core.flow.WorkflowGuard.RequestCategory.COMPLEX_CODING, resolvedWorkspace, sessionId, goal,
+                approvalHandler, planPublisher);
+        }
+        if (!strictPlan) {
+            return com.pilot.core.flow.WorkflowGuard.directExecution(resolvedWorkspace, sessionId, goal,
                 approvalHandler, planPublisher);
         }
         var guard = com.pilot.core.flow.WorkflowGuard.enforce(resolvedWorkspace, sessionId, goal, approvalHandler,
@@ -1977,7 +1988,10 @@ public class AgentRunService implements RunStarter {
         var task = runContext.executionTask();
         if (task != null && task.constraints().isEmpty() && task.corrections().isEmpty() && task.acceptance().isEmpty()
             && !prepared.browserMode() && !prepared.teamworkMode() && !prepared.swarmMode()) {
-            guard.withSingleFileEdits(() -> preparation.effectivePermissionMode(sessionId) == PermissionMode.AUTO);
+            guard.withSingleFileEdits(() -> {
+                PermissionMode mode = preparation.effectivePermissionMode(sessionId);
+                return mode == PermissionMode.AUTO || mode == PermissionMode.AUTO_EDIT;
+            });
         }
         return guard;
     }

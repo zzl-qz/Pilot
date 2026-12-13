@@ -307,6 +307,7 @@ export interface StoreData extends Omit<ReducerState, 'ui'> {
   globalPendingQuestions: GlobalPendingQuestion[];
   permissionMode: string;
   completionChecks: boolean;
+  planApprovalBeforeEdit: boolean;
   sandboxEnabled: boolean;
   sandboxMode: string;
   sessionSandboxMode: string;
@@ -533,6 +534,7 @@ export interface StoreActions {
   loadSettings(): Promise<void>;
   savePermissionMode(mode: string): Promise<void>;
   saveCompletionChecks(enabled: boolean): Promise<boolean>;
+  savePlanApproval(enabled: boolean): Promise<boolean>;
   saveSandboxEnabled(enabled: boolean): Promise<boolean>;
   saveSandboxMode(mode: string): Promise<boolean>;
   loadSessionSandboxMode(): Promise<void>;

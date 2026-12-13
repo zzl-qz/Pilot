@@ -13,6 +13,19 @@ import { api } from "../../api.js";
 import { Icon } from "../Icon.jsx";
 import { ActionButton } from "../ui/ActionButton.js";
 
+const PLAN_APPROVAL_OPTIONS = [
+  {
+    enabled: false,
+    label: '关闭（默认 · 智能直行）',
+    hint: '明确任务直接读取并实施，按需用计划清单跟踪进度；使用 /plan 或在消息里要求「先给方案再改」时仍会先审批。'
+  },
+  {
+    enabled: true,
+    label: '开启（每次编码前审批方案）',
+    hint: '每次修改代码前强制先分类并提交实施计划与验证方式，等你点击批准后才允许写入文件。'
+  }
+] as const;
+
 const COMPLETION_GATE_OPTIONS = [
   {
     enabled: false,
@@ -29,6 +42,7 @@ const COMPLETION_GATE_OPTIONS = [
 export function PermissionSettings() {
   const mode = useStore(state => state.permissionMode);
   const completionChecks = useStore(state => Boolean(state.completionChecks));
+  const planApprovalBeforeEdit = useStore(state => Boolean(state.planApprovalBeforeEdit));
   const workspace = useStore(state => state.workspace);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
@@ -64,7 +78,7 @@ export function PermissionSettings() {
         <p>
           {activePreset
             ? `当前已匹配组合预设，修改即时生效；如需单独微调权限档位、规则、门禁或沙箱，可展开下方自定义选项。`
-            : `当前为自定义组合（${permissionLabel(mode)}${completionChecks ? ' · 严格收尾门禁' : ''}），可点选下方预设一键复位，或在下方继续微调。`}
+            : `当前为自定义组合（${permissionLabel(mode)}${completionChecks ? ' · 严格收尾门禁' : ''}${planApprovalBeforeEdit ? ' · 编码前计划审批' : ''}），可点选下方预设一键复位，或在下方继续微调。`}
         </p>
       </div>
       <div className="settings-choices" id="permission-workflow-presets" role="group" aria-label="一键工作模式组合" aria-busy={busy}>
@@ -93,10 +107,10 @@ export function PermissionSettings() {
       <p id="settings-permission-hint" className="settings-status">请仅在可信工作区使用「全自动推进 / 完全放行」。</p>
       {notice && <p className="settings-status" role={notice.startsWith('保存') && notice.includes('失败') ? 'alert' : 'status'}>{notice}</p>}
     </section>
-    <details className="settings-advanced-disclosure" open={activePreset === null || undefined}>
+    <details className="settings-advanced-disclosure" open={activePreset === null || planApprovalBeforeEdit || undefined}>
       <summary>
         <span>自定义精细选项</span>
-        <span className="settings-advanced-summary-hint">权限档位 · 路径与命令规则 · 严格收尾门禁 · OS 命令沙箱</span>
+        <span className="settings-advanced-summary-hint">权限档位 · 路径与命令规则 · 编码前计划审批 · 严格收尾门禁 · OS 命令沙箱</span>
       </summary>
       <div className="settings-advanced-body">
         <section className="settings-group">
@@ -125,6 +139,7 @@ export function PermissionSettings() {
           </div>
           <PermissionRuleEditor workspace={workspace} />
         </section>
+        <PlanApprovalSection />
         <CompletionGateSection />
         <CommandSandboxSection />
       </div>
@@ -322,6 +337,24 @@ function CommandSandboxSection() {
         <p className="settings-group-hint">打开一个对话后，可以在这里设置会话级沙箱模式。</p>
       )}
     </section>
+  );
+}
+
+function PlanApprovalSection() {
+  const enabled = useStore(state => Boolean(state.planApprovalBeforeEdit));
+  return (
+    <BooleanChoiceSection
+      title="编码前计划审批"
+      description={`当前为${enabled ? '开启（每次编码前审批方案）' : '关闭（默认 · 智能直行）'}。切换后即时保存，对后续对话生效。`}
+      groupId="plan-approval-options"
+      options={PLAN_APPROVAL_OPTIONS}
+      enabled={enabled}
+      onSave={next => useStore.getState().savePlanApproval(next)}
+      fallbackMessage={(ok, next) => {
+        if (!ok) return '保存编码前计划审批失败';
+        return next ? '编码前计划审批已开启，修改代码前将先提交方案审批' : '编码前计划审批已关闭，恢复默认智能直行模式';
+      }}
+    />
   );
 }
 

@@ -992,6 +992,50 @@ test('严格收尾门禁设置读取、切换防乱序覆盖与失败反馈正�
   } finally { fetchHandler = previousFetch; useStore.setState(saved); }
 });
 
+test('savePlanApproval 立即生效、防止旧快照回写覆盖，并在失败时明确提示', async () => {
+  reset();
+  const saved = useStore.getState();
+  const previousFetch = fetchHandler;
+  const notices = [];
+  const staleLoad = deferred();
+  let saveAttempts = 0;
+  useStore.setState({
+    planApprovalBeforeEdit: false,
+    settingsData: { permissionMode: 'AUTO', completionChecks: false, planApprovalBeforeEdit: false },
+    showNotice: message => notices.push(message)
+  });
+  fetchHandler = async (url, init) => {
+    if (url === '/api/settings') return staleLoad.promise;
+    if (url === '/api/settings/plan-approval') {
+      saveAttempts += 1;
+      assert.equal(init.method, 'PUT');
+      const body = JSON.parse(init.body);
+      if (saveAttempts === 1) {
+        return Response.json({ permissionMode: 'AUTO', planApprovalBeforeEdit: body.enabled });
+      }
+      return new Response(JSON.stringify({ message: '工作流配置只读' }), { status: 500, headers: { 'Content-Type': 'application/json' } });
+    }
+    throw Error('unexpected url: ' + url);
+  };
+  try {
+    const inFlightLoad = useStore.getState().loadSettings();
+    const ok = await useStore.getState().savePlanApproval(true);
+    assert.equal(ok, true);
+    assert.equal(useStore.getState().planApprovalBeforeEdit, true);
+    assert.equal(useStore.getState().settingsData?.planApprovalBeforeEdit, true);
+    assert.match(notices.at(-1), /编码前计划审批已开启/);
+
+    staleLoad.resolve(Response.json({ permissionMode: 'AUTO', planApprovalBeforeEdit: false }));
+    await inFlightLoad;
+    assert.equal(useStore.getState().planApprovalBeforeEdit, true);
+
+    const failed = await useStore.getState().savePlanApproval(false);
+    assert.equal(failed, false);
+    assert.equal(useStore.getState().planApprovalBeforeEdit, true);
+    assert.match(notices.at(-1), /保存编码前计划审批失败.*工作流配置只读/);
+  } finally { fetchHandler = previousFetch; useStore.setState(saved); }
+});
+
 test('排队消息收回与删除采用 0ms 乐观更新且只发 1 次 DELETE，不再额外轮询 GET /queue', async () => {
   reset();
   const saved = useStore.getState();

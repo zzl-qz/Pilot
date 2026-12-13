@@ -4,6 +4,8 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -185,6 +187,10 @@ public final class AgentLoop {
     private static final int RESEARCH_CONVERGENCE_TOOL_THRESHOLD = 16;
     /** 阶段尾部候选提示默认存活的模型请求次数；进入探索或首次编辑后立即清退以保持前缀 append_only。 */
     static final int DEFAULT_PHASE_HINT_TURNS = 2;
+    /** 纯文本草稿被完成门/审查打回撤回时，向下一轮明确告知用户未看到上一版，禁止引用「上一条」。 */
+    static final String WITHDRAWN_DRAFT_GUIDANCE =
+        "[草稿已撤回] 你上一版候选答复已被系统撤回，未展示给用户。"
+            + "请重新输出完整、独立的正式答复（包含全部方案、清单或结论），严禁写“已在上一条给出”“见上文”或仅用简短回顾代替正文。";
     private static final Set<String> PHASE_HINT_EXPLORE_TOOLS = Set.of(ToolNames.READ_FILE, ToolNames.LIST_DIR,
         ToolNames.SEARCH_TEXT, ToolNames.GLOB_FILES, "code_symbol", "file_outline");
 
@@ -218,6 +224,8 @@ public final class AgentLoop {
     private WorkflowGuard workflowGuard = WorkflowGuard.disabled();
     private IndependentVerificationGate independentVerificationGate = IndependentVerificationGate.disabled();
     private final RunLedger runLedger = new RunLedger();
+    /** 本轮运行中被撤回的纯文本候选草稿（按对象身份追踪，从落盘和最终 conversation 中排除）。 */
+    private final Set<Message> rejectedDrafts = Collections.newSetFromMap(new IdentityHashMap<>());
     private int lastCompletedPlanSteps;
     private int adversarialChallengeRounds;
     private Counterexample counterexample;
@@ -575,7 +583,7 @@ public final class AgentLoop {
 
             @Override
             public List<Message> conversation(List<Message> messages) {
-                return AgentLoop.conversation(messages);
+                return AgentLoop.this.conversation(messages);
             }
         };
     }
@@ -606,14 +614,15 @@ public final class AgentLoop {
         Objects.requireNonNull(events, "events must not be null");
         Objects.requireNonNull(checkpoint, "checkpoint must not be null");
         String goal = Checks.isNotBlank(userInput, () -> new IllegalArgumentException("userInput must not be blank"));
+        rejectedDrafts.clear();
         List<Message> messages = seed(history);
         contextFitter.seedObserved(messages, false);
         this.activeGoal = goal == null ? "" : goal;
         if (!this.activeGoal.isBlank()) {
             runLedger.appendEntry(new LedgerEntry.UserGoalEntry(this.activeGoal, List.of(), Instant.now()));
         }
-        this.completionGate =
-            new CompletionGate(this::strictCompletionChecks, goal, lintGate, readOnlySession, selfReviewEnabled);
+        this.completionGate = new CompletionGate(this::strictCompletionChecks, goal, lintGate,
+            () -> readOnlySession || workflowGuard.isConfirmedReadOnly(), selfReviewEnabled);
         lintGate.lock(qualityWorkspace);
         contextFitter.setRunStartIndex(messages.size());
         modelCaller.beginRun();
@@ -666,6 +675,7 @@ public final class AgentLoop {
         String goal) {
         Objects.requireNonNull(events, "events must not be null");
         Objects.requireNonNull(checkpoint, "checkpoint must not be null");
+        rejectedDrafts.clear();
         List<Message> messages = seed(history);
         contextFitter.seedObserved(messages, true);
         RequestBudget.closeDanglingToolCalls(messages);
@@ -674,8 +684,8 @@ public final class AgentLoop {
         if (!this.activeGoal.isBlank()) {
             runLedger.appendEntry(new LedgerEntry.UserGoalEntry(this.activeGoal, List.of(), Instant.now()));
         }
-        this.completionGate =
-            new CompletionGate(this::strictCompletionChecks, goal, lintGate, readOnlySession, selfReviewEnabled);
+        this.completionGate = new CompletionGate(this::strictCompletionChecks, goal, lintGate,
+            () -> readOnlySession || workflowGuard.isConfirmedReadOnly(), selfReviewEnabled);
         lintGate.lock(qualityWorkspace);
         contextFitter.setRunStartIndex(LoopContextFitter.locateResumeStartIndex(messages, goal));
         this.completionGate.restoreFrom(history);
@@ -1015,21 +1025,22 @@ public final class AgentLoop {
     private Result completeTurn(String content, String reasoning, int step, LoopContext context) {
         List<Message> messages = context.messages();
         Consumer<SessionEvent> events = context.events();
-        messages.add(Message.assistant(content, List.of(), reasoning));
+        Message draft = Message.assistant(content, List.of(), reasoning);
+        messages.add(draft);
         String summary = content.isBlank() ? "任务完成（模型未返回文本）" : content;
         PlanSummary planSummary = currentPlanSummary();
         // 旧版本成功的定向检查不能证明当前源码；仅复跑策略明确选出的受限命令。
         ToolCall reverification = executionPolicy == null ? null : executionPolicy.reverificationCall();
         if (reverification != null) {
-            rejectDraftForContinuation(events);
+            rejectDraftForContinuation(context, draft, false);
             return reverifyCandidate(reverification, context);
         }
         pruneRestoredPaths(context);
-        WorkflowGateOutcome wfOutcome = handleWorkflowGateBeforeVerify(content, reasoning, planSummary, context);
+        WorkflowGateOutcome wfOutcome = handleWorkflowGateBeforeVerify(content, reasoning, planSummary, context, draft);
         if (wfOutcome.handled()) {
             return wfOutcome.result();
         }
-        VerifyGateOutcome verifyOutcome = handleIndependentVerification(reasoning, planSummary, context);
+        VerifyGateOutcome verifyOutcome = handleIndependentVerification(reasoning, planSummary, context, draft);
         if (verifyOutcome.handled()) {
             return verifyOutcome.result();
         }
@@ -1038,9 +1049,9 @@ public final class AgentLoop {
             if (!nudge.halt()) {
                 reopenForFix("收尾门禁打回：" + nudge.reason());
             }
-            return finisher(context).nudge(nudge, content, reasoning, planSummary.plan(), context);
+            return finisher(context, draft).nudge(nudge, content, reasoning, planSummary.plan(), context);
         }
-        PostGateDecision postGate = runPostCompletionGates(content, reasoning, summary, step, context);
+        PostGateDecision postGate = runPostCompletionGates(content, reasoning, summary, step, context, draft);
         if (postGate.handled()) {
             return postGate.result();
         }
@@ -1055,7 +1066,7 @@ public final class AgentLoop {
         String finalSummary = finalContent.isBlank() ? "任务完成（模型未返回文本）" : finalContent;
         boolean readOnlyDelivery = completionGate.isReadOnlySession()
             || (workflowGuard.enabled() && workflowGuard.phase() == WorkflowGuard.Phase.READ_ONLY_ANSWER);
-        Result finished = finisher(context).finish(finalContent, reasoning, finalSummary, planSummary, context,
+        Result finished = finisher(context, draft).finish(finalContent, reasoning, finalSummary, planSummary, context,
             readOnlyDelivery, completionGate.isVerifiedDelivery(context.changedFiles(), context.checks()));
         if (finished != null && finished.failureCode() == null) {
             workflowGuard.markDelivered();
@@ -1096,29 +1107,31 @@ public final class AgentLoop {
     }
 
     private PostGateDecision runPostCompletionGates(String content, String reasoning, String summary, int step,
-        LoopContext context) {
-        PostGateDecision adversarial = runAdversarialGate(content, reasoning, step, context);
+        LoopContext context, Message draft) {
+        PostGateDecision adversarial = runAdversarialGate(content, reasoning, step, context, draft);
         if (adversarial.handled()) {
             return adversarial;
         }
-        PostGateDecision policy = runExecutionPolicyReview(context);
+        PostGateDecision policy = runExecutionPolicyReview(context, draft);
         if (policy.handled()) {
             return policy;
         }
         if (cancellation.cancelled()) {
+            rejectedDrafts.add(draft);
             return PostGateDecision.stop(stopForCancellation(context.messages(), context.events()));
         }
         if (applySteering(context.messages(), context.events(), pendingInput.get())
             || !completionClaim.getAsBoolean()) {
             workflowGuard.returnToImplementingForFix();
-            rejectDraftForContinuation(context.events());
+            rejectDraftForContinuation(context, draft, false);
             safeCheckpoint(context.checkpoint(), context.messages());
             return PostGateDecision.CONTINUE;
         }
-        return runStopHookGate(summary, context);
+        return runStopHookGate(summary, context, draft);
     }
 
-    private PostGateDecision runAdversarialGate(String content, String reasoning, int step, LoopContext context) {
+    private PostGateDecision runAdversarialGate(String content, String reasoning, int step, LoopContext context,
+        Message draft) {
         int maxAdversarialRounds = boostMode ? 2 : 1;
         if (adversarialReviewer == null) {
             return PostGateDecision.PASS;
@@ -1186,7 +1199,7 @@ public final class AgentLoop {
         }
         adversarialChallengeRounds++;
         reopenForFix("对抗性审查提出逻辑质疑，交回规划模型重新核验");
-        rejectDraftForContinuation(context.events());
+        rejectDraftForContinuation(context, draft, true);
         context.runtimeGuidance().add(guidance);
         context.events().accept(new RunContinued(adversarialChallengeRounds, maxAdversarialRounds, reason));
         safeCheckpoint(context.checkpoint(), context.messages());
@@ -1254,27 +1267,28 @@ public final class AgentLoop {
         }
     }
 
-    private PostGateDecision runExecutionPolicyReview(LoopContext context) {
+    private PostGateDecision runExecutionPolicyReview(LoopContext context, Message draft) {
         if (executionPolicy == null) {
             return PostGateDecision.PASS;
         }
         String remaining =
             executionPolicy.review(List.copyOf(context.messages()), context.changedFiles(), context.checks());
         if (cancellation.cancelled()) {
+            rejectedDrafts.add(draft);
             return PostGateDecision.stop(stopForCancellation(context.messages(), context.events()));
         }
         if (remaining == null) {
             return PostGateDecision.PASS;
         }
         workflowGuard.returnToImplementingForFix();
-        rejectDraftForContinuation(context.events());
+        rejectDraftForContinuation(context, draft, true);
         context.runtimeGuidance().add(remaining);
         context.events().accept(new RunContinued(1, 1, "核对目标后继续：" + Texts.oneLine(remaining, 120)));
         safeCheckpoint(context.checkpoint(), context.messages());
         return PostGateDecision.CONTINUE;
     }
 
-    private PostGateDecision runStopHookGate(String summary, LoopContext context) {
+    private PostGateDecision runStopHookGate(String summary, LoopContext context, Message draft) {
         if (!hooks.hasHooks(Hooks.Event.STOP) || stopHookBlocks >= 2) {
             return PostGateDecision.PASS;
         }
@@ -1285,7 +1299,7 @@ public final class AgentLoop {
             return PostGateDecision.PASS;
         }
         workflowGuard.returnToImplementingForFix();
-        rejectDraftForContinuation(context.events());
+        rejectDraftForContinuation(context, draft, true);
         stopHookBlocks++;
         String feedback = stopHook.output().isBlank() ? "Stop 钩子要求在结束前补充验证或收尾工作。" : stopHook.output();
         context.runtimeGuidance().add("[Stop 钩子要求继续]\n" + feedback);
@@ -1341,7 +1355,7 @@ public final class AgentLoop {
     }
 
     private WorkflowGateOutcome handleWorkflowGateBeforeVerify(String content, String reasoning,
-        PlanSummary planSummary, LoopContext context) {
+        PlanSummary planSummary, LoopContext context, Message draft) {
         if (!workflowGuard.enabled()) {
             return WorkflowGateOutcome.pass();
         }
@@ -1351,7 +1365,7 @@ public final class AgentLoop {
             return WorkflowGateOutcome.pass();
         }
         if (action.type() == WorkflowGuard.GateActionType.NUDGE) {
-            rejectDraftForContinuation(context.events());
+            rejectDraftForContinuation(context, draft, true);
             context.runtimeGuidance().add(action.guidance());
             context.events().accept(new RunContinued(1, 2, action.reason()));
             safeCheckpoint(context.checkpoint(), context.messages());
@@ -1376,7 +1390,7 @@ public final class AgentLoop {
     }
 
     private VerifyGateOutcome handleIndependentVerification(String reasoning, PlanSummary planSummary,
-        LoopContext context) {
+        LoopContext context, Message draft) {
         if (!independentVerificationGate.enabled() || context.changedFiles().isEmpty()) {
             return VerifyGateOutcome.pass("", "");
         }
@@ -1390,10 +1404,11 @@ public final class AgentLoop {
                 workflowGuard.phase() == WorkflowGuard.Phase.SCOPED_EDIT && !isGoalActive(),
                 (dir, command) -> runVerificationCommand(dir, command, context, startGuard));
         if (cancellation.cancelled()) {
+            rejectedDrafts.add(draft);
             return VerifyGateOutcome.stop(stopForCancellation(context.messages(), context.events()));
         }
         if (startGuard.correction() != null && startGuard.correction().hasInput()) {
-            rejectDraftForContinuation(context.events());
+            rejectDraftForContinuation(context, draft, false);
             workflowGuard.returnToImplementingForFix();
             applySteering(context.messages(), context.events(), startGuard.correction());
             return VerifyGateOutcome.continueLoop();
@@ -1420,7 +1435,7 @@ public final class AgentLoop {
             if (phaseRouter != null) {
                 phaseRouter.escalateToPlanner("独立验证门禁失败，交回规划模型定位根因：" + outcome.reason());
             }
-            rejectDraftForContinuation(context.events());
+            rejectDraftForContinuation(context, draft, true);
             context.runtimeGuidance().add(outcome.guidance());
             int attempt = Math.max(1, outcome.attempt());
             int maxAttempts = Math.max(attempt, outcome.maxAttempts());
@@ -1580,10 +1595,11 @@ public final class AgentLoop {
         return config.completionChecks() || isGoalActive();
     }
 
-    private RunFinisher finisher(LoopContext context) {
+    private RunFinisher finisher(LoopContext context, Message draft) {
         return new RunFinisher(lintGate::releaseSummary, lintGate::stopsOnFailure,
-            () -> config.completionChecks() && !isGoalActive(), this::emitFinalTextBlock, AgentLoop::conversation,
-            this::rejectDraftForContinuation, messages -> safeCheckpoint(context.checkpoint(), messages));
+            () -> config.completionChecks() && !isGoalActive(), this::emitFinalTextBlock, this::conversation,
+            events -> rejectDraftForContinuation(context, draft, true),
+            messages -> safeCheckpoint(context.checkpoint(), messages));
     }
 
     private PlanSummary currentPlanSummary() {
@@ -2028,7 +2044,7 @@ public final class AgentLoop {
         return this;
     }
 
-    private static void safeCheckpoint(Consumer<List<Message>> checkpoint, List<Message> messages) {
+    private void safeCheckpoint(Consumer<List<Message>> checkpoint, List<Message> messages) {
         try {
             checkpoint.accept(conversation(messages));
         } catch (RuntimeException ignored) {
@@ -2088,8 +2104,28 @@ public final class AgentLoop {
         blockAssembler.settleFinalText(finalText, reasoning, events);
     }
 
-    private void rejectDraftForContinuation(Consumer<SessionEvent> events) {
-        blockAssembler.onTurnRejectedForContinuation(events);
+    private void rejectDraftForContinuation(LoopContext context, Message draft, boolean keepInLiveContext) {
+        blockAssembler.onTurnRejectedForContinuation(context.events());
+        if (draft == null) {
+            return;
+        }
+        rejectedDrafts.add(draft);
+        if (!keepInLiveContext) {
+            removeMessageByIdentity(context.messages(), draft);
+            return;
+        }
+        if (draft.content() != null && !draft.content().isBlank()) {
+            context.runtimeGuidance().add(WITHDRAWN_DRAFT_GUIDANCE);
+        }
+    }
+
+    private static void removeMessageByIdentity(List<Message> messages, Message target) {
+        for (int i = messages.size() - 1; i >= 0; i--) {
+            if (messages.get(i) == target) {
+                messages.remove(i);
+                return;
+            }
+        }
     }
 
     private Result stopForCancellation(List<Message> messages, Consumer<SessionEvent> events) {
@@ -2129,8 +2165,12 @@ public final class AgentLoop {
         return contextFitter.admissionLimit();
     }
 
-    private static List<Message> conversation(List<Message> messages) {
-        return List.copyOf(messages.subList(1, messages.size()));
+    private List<Message> conversation(List<Message> messages) {
+        List<Message> tail = messages.subList(1, messages.size());
+        if (rejectedDrafts.isEmpty()) {
+            return List.copyOf(tail);
+        }
+        return tail.stream().filter(msg -> !rejectedDrafts.contains(msg)).toList();
     }
 
     private static String signature(List<ToolCall> calls) {

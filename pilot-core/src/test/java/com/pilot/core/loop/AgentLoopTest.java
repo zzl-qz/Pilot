@@ -30,6 +30,7 @@ import org.junit.jupiter.api.Test;
 import com.pilot.core.approval.ApprovalBroker;
 import com.pilot.core.block.AssistantBlockKind;
 import com.pilot.core.block.AssistantBlockPhase;
+import com.pilot.core.block.assembly.AssistantBlockAssembler;
 import com.pilot.core.event.AssistantBlockEvent;
 import com.pilot.core.event.ContextCompacted;
 import com.pilot.core.event.RunCancelled;
@@ -49,6 +50,8 @@ import com.pilot.core.exec.ExecutionIsolation;
 import com.pilot.core.exec.ExecutionRequest;
 import com.pilot.core.exec.ExecutionResult;
 import com.pilot.core.exec.ExecutionSettings;
+import com.pilot.core.flow.ClassifyRequestTool;
+import com.pilot.core.flow.WorkflowGuard;
 import com.pilot.core.hook.Hooks;
 import com.pilot.core.lint.LintGate;
 import com.pilot.core.lint.LintRunner;
@@ -56,6 +59,7 @@ import com.pilot.core.lint.LintRunner.LintResult;
 import com.pilot.core.message.Attachment;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
+import com.pilot.core.message.ToolNames;
 import com.pilot.core.model.ModelCapacity;
 import com.pilot.core.model.ModelClient;
 import com.pilot.core.model.ModelClientException;
@@ -3716,5 +3720,121 @@ class AgentLoopTest {
         assertTrue(
             events.stream().anyMatch(e -> e instanceof RunFailed f && RunFailureCode.BUDGET_EXHAUSTED.is(f.code())),
             "预算耗尽时必须发射 RunFailed(BUDGET_EXHAUSTED) 事件");
+    }
+
+    /** 复现会话 ses_5ad60012（途径一）：已调用 classify_request(RESEARCH) 锁定只读，即便目标含「优化」也不应再被 checkNoAction 打回撤稿。 */
+    @Test
+    void classifiedResearchWithActionVerbDeliversPlanWithoutCheckNoActionContinuation(
+        @org.junit.jupiter.api.io.TempDir Path dir) {
+        WorkflowGuard guard = WorkflowGuard.enforce(dir, "ses-research", "优化这个模块，给我具体方案", null, null);
+        String fullPlan = "一、先排查瓶颈；二、拆分热路径；三、补充基准对照测试。";
+        ScriptedModelClient client = new ScriptedModelClient(
+            new ModelResponse("",
+                List.of(new ToolCall("c1", ToolNames.CLASSIFY_REQUEST,
+                    Map.of("category", "RESEARCH", "reason", "只读评估优化方案", "needsCodeChanges", false)))),
+            new ModelResponse(fullPlan, List.of()));
+        AgentLoop loop = new AgentLoop(client, registry(new ClassifyRequestTool(guard)),
+            new PolicyPermissionGate(PermissionMode.AUTO), (id, n, s, a) -> CompletableFuture.completedFuture(true),
+            new AgentLoop.Config(8, 0, 3, "你是测试代理", List::of, 120_000, true)).withSelfReview(false)
+            .withLintGate(LintGate.disabled()).withWorkflowGuard(guard)
+            .withBlockAssembler(new AssistantBlockAssembler("run-classified-ro"));
+
+        AgentLoop.Result result = loop.run("优化这个模块，给我具体方案", List.of(), events::add);
+
+        assertNull(result.failureCode());
+        assertEquals(fullPlan, result.finalText());
+        assertEquals(2, client.requests.size());
+        assertEquals(0, events.stream().filter(RunContinued.class::isInstance).count());
+        assertFalse(events.stream().anyMatch(e -> e instanceof AssistantBlockEvent block && block.isAborted()));
+    }
+
+    /** 复现会话 ses_5ad60012（途径二）：即使在 directExecution + completionChecks=true 下，先规划不动手也能首轮直接交付完整方案。 */
+    @Test
+    void explicitReadOnlyPlanningPromptInDirectExecutionDeliversInOneTurn(
+        @org.junit.jupiter.api.io.TempDir Path dir) {
+        String goal = "如果让你来优化这个coding agent，你会怎么做？先规划不动手";
+        WorkflowGuard guard = WorkflowGuard.directExecution(dir, "ses-direct-ro", goal, null, null);
+        String fullPlan = "P0 失败归因 → P1 补丁匹配成功率 → P2 TS 专项优化。";
+        ScriptedModelClient client = new ScriptedModelClient(new ModelResponse(fullPlan, List.of()));
+        AgentLoop loop = new AgentLoop(client, registry(), new PolicyPermissionGate(PermissionMode.AUTO),
+            (id, n, s, a) -> CompletableFuture.completedFuture(true),
+            new AgentLoop.Config(8, 0, 3, "你是测试代理", List::of, 120_000, true)).withSelfReview(false)
+            .withLintGate(LintGate.disabled()).withWorkflowGuard(guard)
+            .withBlockAssembler(new AssistantBlockAssembler("run-direct-ro"));
+
+        AgentLoop.Result result = loop.run(goal, List.of(), events::add);
+
+        assertNull(result.failureCode());
+        assertEquals(fullPlan, result.finalText());
+        assertEquals(1, client.requests.size());
+        assertEquals(0, events.stream().filter(RunContinued.class::isInstance).count());
+        assertFalse(events.stream().anyMatch(e -> e instanceof AssistantBlockEvent block && block.isAborted()));
+    }
+
+    /** 兜底防线：当候选回复被收尾门或 Stop 钩子撤稿重跑时，下一轮必须明确获知「上一版已撤回、用户不可见」，且持久历史只保留最终正式答复。 */
+    @Test
+    void withdrawnDraftInjectsVisibilityGuidanceAndStaysOutOfPersistedConversation(
+        @org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
+        String rejectedDraft = "候选草稿方案：P0/P1/P2 三阶段详细实施步骤。";
+        String deliveredFinal = "完整正式方案：P0/P1/P2 三阶段详细实施步骤（已补齐校验）。";
+
+        // 1. completionGate checkNoAction 打回纯文本草稿
+        ScriptedModelClient nudgeClient = new ScriptedModelClient(new ModelResponse(rejectedDraft, List.of()),
+            new ModelResponse(deliveredFinal, List.of()));
+        List<List<Message>> nudgeCheckpoints = new ArrayList<>();
+        AgentLoop nudgeLoop = new AgentLoop(nudgeClient, registry(), readOnlyGate(),
+            new AgentLoop.Config(8, 0, 3, "你是测试代理", List::of, 120_000, true)).withSelfReview(false)
+            .withLintGate(LintGate.disabled()).withBlockAssembler(new AssistantBlockAssembler("run-nudge"));
+        AgentLoop.Result nudgeResult =
+            nudgeLoop.run("修复登录接口的空指针", List.of(), events::add, msgs -> nudgeCheckpoints.add(List.copyOf(msgs)));
+
+        assertNull(nudgeResult.failureCode());
+        assertEquals(deliveredFinal, nudgeResult.finalText());
+        assertEquals(2, nudgeClient.requests.size());
+        String retryGuidance = lastContent(nudgeClient.requests.get(1));
+        assertTrue(retryGuidance.contains(AgentLoop.WITHDRAWN_DRAFT_GUIDANCE), retryGuidance);
+        assertTrue(retryGuidance.contains("未展示给用户"), retryGuidance);
+        assertFalse(nudgeCheckpoints.stream().flatMap(List::stream)
+            .anyMatch(m -> rejectedDraft.equals(m.content())), "被撤回草稿不得进入 checkpoint 持久化历史");
+        assertEquals(List.of("user", "assistant"),
+            nudgeResult.conversation().stream().map(Message::role).toList(), "最终会话不得残留重复或被打回的 assistant 草稿");
+        assertEquals(deliveredFinal, nudgeResult.conversation().getLast().content());
+        assertTrue(events.stream()
+            .anyMatch(e -> e instanceof AssistantBlockEvent b && b.isAborted() && b.kind() == AssistantBlockKind.TEXT));
+        assertTrue(events.stream().anyMatch(e -> e instanceof AssistantBlockEvent b && !b.isAborted()
+            && b.phase() == AssistantBlockPhase.FINAL && deliveredFinal.equals(b.text())));
+
+        // 2. Stop 钩子拦截撤稿同样遵循该契约
+        events.clear();
+        Path settings = dir.resolve(".pilot/settings.json");
+        Files.createDirectories(settings.getParent());
+        Files.writeString(settings, """
+            {
+              "hooks": {
+                "Stop": [{"matcher": "*", "command": "stop-gate"}]
+              }
+            }
+            """);
+        Hooks hooks = Hooks.load(dir, dir.resolve("user-home"));
+        AtomicInteger stopInvocations = new AtomicInteger();
+        ExecutionBackend backend = hookBackend(() -> stopInvocations.getAndIncrement() == 0
+            ? "{\"decision\":\"block\",\"reason\":\"请补充回滚说明\"}" : "{\"decision\":\"allow\"}");
+        ScriptedModelClient stopClient = new ScriptedModelClient(new ModelResponse(rejectedDraft, List.of()),
+            new ModelResponse(deliveredFinal, List.of()));
+        AgentLoop stopLoop = new AgentLoop(stopClient, registry(), new PolicyPermissionGate(PermissionMode.AUTO),
+            (id, name, s, a) -> CompletableFuture.completedFuture(true),
+            new AgentLoop.Config(8, 0, 3, "你是测试代理", List::of, 120_000, false)).withSelfReview(false)
+            .withLintGate(LintGate.disabled()).withHooks(hooks)
+            .withHookExecution(
+                new ExecutionBackends.Selection(backend, ExecutionIsolation.CONTAINER, false, "", ExecutionSettings.local()))
+            .withBlockAssembler(new AssistantBlockAssembler("run-stop"));
+
+        AgentLoop.Result stopResult = stopLoop.run("说明发布检查单", List.of(), events::add);
+        assertNull(stopResult.failureCode());
+        assertEquals(deliveredFinal, stopResult.finalText());
+        assertTrue(lastContent(stopClient.requests.get(1)).contains(AgentLoop.WITHDRAWN_DRAFT_GUIDANCE));
+        assertEquals(List.of("user", "assistant"),
+            stopResult.conversation().stream().map(Message::role).toList());
+        assertEquals(deliveredFinal, stopResult.conversation().getLast().content());
     }
 }

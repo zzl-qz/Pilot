@@ -10596,6 +10596,29 @@
         }
       }
     },
+    "/api/settings/plan-approval": {
+      "put": {
+        "operationId": "SettingsController.updatePlanApproval",
+        "tags": [
+          "Settings"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/settings/sandbox": {
       "put": {
         "operationId": "SettingsController.updateSandbox",

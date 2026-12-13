@@ -1456,6 +1456,11 @@ export const api = {
       '/api/settings/completion-checks',
       jsonBody('PUT', { enabled }),
     ),
+  savePlanApproval: (enabled: boolean) =>
+    apiJson<ApiResults['savePlanApproval']>(
+      '/api/settings/plan-approval',
+      jsonBody('PUT', { enabled }),
+    ),
   saveSandboxEnabled: (enabled: boolean) =>
     apiJson<ApiResults['saveSandboxEnabled']>(
       '/api/settings/sandbox',

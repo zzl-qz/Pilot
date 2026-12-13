@@ -41,6 +41,13 @@ final class WorkflowToolRules {
         "计划|方案|审批|确认|同意|授权|只读|别(?:把|动|改|修)|不要|不改|禁止|能否|是否|[?？]|重构|跨模块|迁移|权限|鉴权|支付|部署|发布|推送"
             + "|\\b(?:plan|approval|approve|confirm|review|before|wait|refactor|migration|auth|deploy|publish|push|don't|do not)\\b",
         Pattern.CASE_INSENSITIVE);
+    private static final Pattern EXPLICIT_PLAN_APPROVAL_REQUEST =
+        Pattern.compile("(?:先(?:给|出|列|写|提交|制定|看)(?:个|一份|一下)?(?:实施)?(?:计划|方案|规划)" + "|先(?:做好|做个|做一份)?规划"
+            + "|(?:计划|方案|规划)(?:确认|审批|批准)后(?:再|才)" + "|(?:先)?(?:等我|待我)(?:确认|审批|批准|同意)(?:后再|后|再)"
+            + "|(?:提交|发起)(?:实施)?(?:计划|方案)(?:审批|确认)?"
+            + "|\\b(?:plan|propose a plan|show(?: me)? a plan) (?:first|before)\\b"
+            + "|\\b(?:wait for|after|before) (?:my )?(?:approval|confirmation)\\b"
+            + "|\\brequire[sd]? (?:plan )?approval\\b)", Pattern.CASE_INSENSITIVE);
     private static final Pattern SOURCE_OR_TEXT =
         Pattern.compile("[^/]+\\.(?:java|kt|ts|tsx|js|jsx|mjs|cjs|py|go|rs|c|h|cpp|css|scss|html|vue|md|txt|rst|adoc)",
             Pattern.CASE_INSENSITIVE);
@@ -219,6 +226,14 @@ final class WorkflowToolRules {
     static boolean requiresPlanReview(String goal) {
         return goal != null && (GoalIntent.isExplicitReadOnly(goal)
             || REVIEW_FIRST.matcher(NO_PLAN_REQUESTED.matcher(goal).replaceAll(" ")).find());
+    }
+
+    static boolean isExplicitPlanApprovalRequest(String goal) {
+        if (goal == null || goal.isBlank()) {
+            return false;
+        }
+        String scope = NO_PLAN_REQUESTED.matcher(goal).replaceAll(" ");
+        return EXPLICIT_PLAN_APPROVAL_REQUEST.matcher(scope).find();
     }
 
     static String scopedEditMessage() {

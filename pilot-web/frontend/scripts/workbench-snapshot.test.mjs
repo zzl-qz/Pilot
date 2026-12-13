@@ -16,6 +16,7 @@ function createBaseDraft() {
     settingsData: null,
     permissionMode: 'ASK',
     completionChecks: false,
+    planApprovalBeforeEdit: false,
     modelOptions: [],
     modelSave: { busy: false, message: '', error: false },
     ui: {
@@ -28,7 +29,7 @@ function createBaseDraft() {
 function createSampleSnapshot() {
   return {
     health: { status: 'ok', frontendStale: false },
-    settings: { permissionMode: 'auto_edit', completionChecks: true, modelOptions: ['gpt-5'] },
+    settings: { permissionMode: 'auto_edit', completionChecks: true, planApprovalBeforeEdit: true, modelOptions: ['gpt-5'] },
     projects: [{ id: 'proj-1', name: 'Pilot', folders: ['/repo'] }],
     sessions: [
       { id: 'sess-1', title: 'Older', updatedAt: '2026-12-01T00:00:00Z' },
@@ -51,6 +52,7 @@ test('applyWorkbenchSnapshot hydrates slices and reflects non-ok health status a
   assert.equal(draft.sessions[0].id, 'sess-2');
   assert.equal(draft.sessionTitle, 'Pinned Active');
   assert.equal(draft.permissionMode, 'AUTO_EDIT');
+  assert.equal(draft.planApprovalBeforeEdit, true);
   assert.equal(draft.ui.connection.status, 'ok');
 
   applyWorkbenchSnapshot(draft, { health: { status: 'degraded' }, settings: null, projects: [], sessions: [] });

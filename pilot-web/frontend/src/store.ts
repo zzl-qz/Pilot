@@ -288,6 +288,7 @@ export const useStore = create<StoreState>()(immer((set, get) => {
   globalPendingQuestions: [],
   permissionMode: 'default',
   completionChecks: false,
+  planApprovalBeforeEdit: false,
   sandboxEnabled: false,
   sandboxMode: 'WORKSPACE_WRITE',
   sessionSandboxMode: 'WORKSPACE_WRITE',

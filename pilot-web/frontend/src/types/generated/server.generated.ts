@@ -1204,6 +1204,7 @@ export interface SettingsControllerSettingsResponse {
   planningModel: string;
   executionModel: string;
   completionChecks?: boolean;
+  planApprovalBeforeEdit: boolean;
   sandboxEnabled: boolean;
   sandboxMode: string;
   sandboxStatus: string;

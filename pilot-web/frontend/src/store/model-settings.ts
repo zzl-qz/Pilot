@@ -16,15 +16,42 @@ function applySettings(draft: StoreState, data: ApiResults['settings'] | null) {
   draft.settingsData = data;
   if (data?.permissionMode) draft.permissionMode = normalizePermission(data.permissionMode);
   if (typeof data?.completionChecks === 'boolean') draft.completionChecks = data.completionChecks;
+  if (typeof data?.planApprovalBeforeEdit === 'boolean') draft.planApprovalBeforeEdit = data.planApprovalBeforeEdit;
   if (typeof data?.sandboxEnabled === 'boolean') draft.sandboxEnabled = data.sandboxEnabled;
   if (typeof data?.sandboxMode === 'string' && data.sandboxMode) draft.sandboxMode = data.sandboxMode;
   if (typeof data?.sandboxStatus === 'string') draft.sandboxStatus = data.sandboxStatus;
   draft.modelOptions = Array.isArray(data?.modelOptions) ? data.modelOptions : [];
 }
 
-export function createModelSettingsActions({ set, get }: StoreContext, tracker?: SettingsSequenceTracker): StoreSlice<'loadSettings' | 'savePermissionMode' | 'saveCompletionChecks' | 'saveSandboxEnabled' | 'saveSandboxMode' | 'loadSessionSandboxMode' | 'saveSessionSandboxMode' | 'saveBudgetSettings' | 'clearModelKey' | 'resetModelFeedback' | 'saveModel' | 'probeModels'> {
+export function createModelSettingsActions({ set, get }: StoreContext, tracker?: SettingsSequenceTracker): StoreSlice<'loadSettings' | 'savePermissionMode' | 'saveCompletionChecks' | 'savePlanApproval' | 'saveSandboxEnabled' | 'saveSandboxMode' | 'loadSessionSandboxMode' | 'saveSessionSandboxMode' | 'saveBudgetSettings' | 'clearModelKey' | 'resetModelFeedback' | 'saveModel' | 'probeModels'> {
   const nextSettingsSeq = () => tracker ? tracker.nextLoadSequence('settings') : ++fallbackSettingsSequence;
   const isSettingsCurrent = (seq: number) => tracker ? tracker.isLoadSequenceCurrent('settings', seq) : seq === fallbackSettingsSequence;
+  async function saveBooleanSetting(
+    field: 'completionChecks' | 'planApprovalBeforeEdit',
+    enabled: boolean,
+    request: (next: boolean) => Promise<ApiResults['settings'] | null>,
+    messages: { unconfirmed: string; enabled: string; disabled: string; failure: string }
+  ) {
+    const next = Boolean(enabled);
+    nextSettingsSeq();
+    try {
+      const data = await request(next);
+      const saved = data?.[field];
+      if (typeof saved !== 'boolean') {
+        throw new Error(messages.unconfirmed);
+      }
+      nextSettingsSeq();
+      set((draft) => {
+        draft[field] = saved;
+        if (draft.settingsData) draft.settingsData[field] = saved;
+      });
+      get().showNotice(saved ? messages.enabled : messages.disabled);
+      return true;
+    } catch (error) {
+      get().showNotice(messages.failure + humanizeError(error).message);
+      return false;
+    }
+  }
   return {
     /* ---------- 设置 ---------- */
     async loadSettings() {
@@ -61,28 +88,21 @@ export function createModelSettingsActions({ set, get }: StoreContext, tracker?:
         get().showNotice('保存权限模式失败：' + humanizeError(error).message);
       }
     },
-    async saveCompletionChecks(enabled) {
-      const next = Boolean(enabled);
-      nextSettingsSeq();
-      try {
-        const data = await api.saveCompletionChecks(next);
-        if (typeof data?.completionChecks !== 'boolean') {
-          throw new Error('无法确认严格收尾门禁状态，请刷新设置核对');
-        }
-        const saved = data.completionChecks;
-        nextSettingsSeq();
-        set((draft) => {
-          draft.completionChecks = saved;
-          if (draft.settingsData) {
-            draft.settingsData.completionChecks = saved;
-          }
-        });
-        get().showNotice(saved ? '严格收尾门禁已开启，对后续对话立即生效' : '严格收尾门禁已关闭，恢复默认对话模式');
-        return true;
-      } catch (error) {
-        get().showNotice('保存严格收尾门禁失败：' + humanizeError(error).message);
-        return false;
-      }
+    saveCompletionChecks(enabled) {
+      return saveBooleanSetting('completionChecks', enabled, api.saveCompletionChecks, {
+        unconfirmed: '无法确认严格收尾门禁状态，请刷新设置核对',
+        enabled: '严格收尾门禁已开启，对后续对话立即生效',
+        disabled: '严格收尾门禁已关闭，恢复默认对话模式',
+        failure: '保存严格收尾门禁失败：'
+      });
+    },
+    savePlanApproval(enabled) {
+      return saveBooleanSetting('planApprovalBeforeEdit', enabled, api.savePlanApproval, {
+        unconfirmed: '无法确认编码前计划审批状态，请刷新设置核对',
+        enabled: '编码前计划审批已开启，修改代码前将先提交方案审批',
+        disabled: '编码前计划审批已关闭，恢复默认智能直行模式',
+        failure: '保存编码前计划审批失败：'
+      });
     },
     async saveSandboxMode(mode) {
       const next = String(mode || '').trim().toUpperCase();
