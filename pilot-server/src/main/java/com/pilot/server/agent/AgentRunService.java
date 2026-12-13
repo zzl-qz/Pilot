@@ -1029,8 +1029,8 @@ public class AgentRunService implements RunStarter {
             String detail = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
             publish(sessionId, runId,
                 new RunFailed(RunFailureCode.INTERNAL_ERROR, "执行失败：" + detail, !(e instanceof Error)));
-            if (e instanceof Error error) {
-                throw error;
+            if (e instanceof VirtualMachineError || e instanceof ThreadDeath) {
+                throw (Error)e;
             }
         } finally {
             finishWorkerLifecycle(sessionId, runId, handle, status, continued, resultCaptured, startedAt);
@@ -2049,7 +2049,7 @@ public class AgentRunService implements RunStarter {
     private void finishSnapshots(String runId) {
         try {
             snapshots.finish();
-        } catch (RuntimeException e) {
+        } catch (Throwable e) {
             log.warn("完成运行快照失败 {}", runId, e);
         }
     }

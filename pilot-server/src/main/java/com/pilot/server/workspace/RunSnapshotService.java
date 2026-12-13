@@ -435,7 +435,8 @@ public class RunSnapshotService
                 RunChangeReport changes = RunSnapshotDiff.capture(meta, context.directory().resolve("files"),
                     context.directory().resolve(COMPLETED_DIR), unavailable);
                 writeContent(context.directory().resolve(CHANGES_FILE), mapper.writeValueAsBytes(changes));
-            } catch (IOException | RuntimeException e) {
+            } catch (Throwable e) {
+                // 快照差异是事后审计，不能因为一个缺失类/编码错误把已完成的运行判失败。
                 log.warn("保存本轮差异失败 {}", context.runId, e);
             }
             cleanupCommandSnapshots(context);

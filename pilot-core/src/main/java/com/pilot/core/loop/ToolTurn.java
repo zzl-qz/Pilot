@@ -118,7 +118,10 @@ final class ToolTurn {
         }
         try {
             return runtime.tools().execute(call, events, startGuard);
-        } catch (RuntimeException executionError) {
+        } catch (Throwable executionError) {
+            if (fatal(executionError)) {
+                throw (Error)executionError;
+            }
             if (runtime.cancellation().cancelled()) {
                 return new ToolExecutor.Outcome(call.name(), ToolResults.skipped("工具执行被中断，没有写回结果。"), null, null);
             }
@@ -129,6 +132,11 @@ final class ToolTurn {
                 ToolResults.ERROR + ": 工具执行异常（" + executionError.getClass().getSimpleName() + "）：" + detail, null,
                 null);
         }
+    }
+
+    /** 工具边界只隔离普通错误；JVM 级错误仍要终止进程。 */
+    private static boolean fatal(Throwable error) {
+        return error instanceof VirtualMachineError || error instanceof ThreadDeath;
     }
 
     /** 从下标开始，连续可并行的调用有几个。写文件、打补丁和命令返回 1，单独执行。 */
@@ -231,8 +239,8 @@ final class ToolTurn {
                 return new ToolExecutor.Outcome(call.name(), ToolResults.skipped("工具执行被中断，没有写回结果。"), null, null);
             } catch (ExecutionException executionError) {
                 Throwable cause = executionError.getCause() == null ? executionError : executionError.getCause();
-                if (cause instanceof Error jvmError) {
-                    throw jvmError;
+                if (fatal(cause)) {
+                    throw (Error)cause;
                 }
                 if (cause instanceof InterruptedException) {
                     Thread.currentThread().interrupt();

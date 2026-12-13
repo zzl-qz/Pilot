@@ -88,13 +88,19 @@ final class CommandRuntimeEnvironment {
     }
 
     static Path resolveOnPath(String name, String path, boolean windows) {
-        Map<String, String> environment = new HashMap<>();
-        environment.put("PATH", path == null ? "" : path);
-        prepareEnvironment(environment);
+        try {
+            Map<String, String> environment = new HashMap<>();
+            environment.put("PATH", path == null ? "" : path);
+            prepareEnvironment(environment);
 
-        var directories = ExecutablePath.directories(ExecutablePath.inherited(environment), String::trim);
-        return ExecutablePath.executableCandidates(directories, name, windows).filter(Files::isRegularFile).findFirst()
-            .orElse(null);
+            var directories = ExecutablePath.directories(ExecutablePath.inherited(environment), String::trim);
+            return ExecutablePath.executableCandidates(directories, name, windows).filter(Files::isRegularFile)
+                .findFirst().orElse(null);
+        } catch (RuntimeException invalidName) {
+            // 命令段可能不是文件名（如 $env:TEMP=... 或含冒号的表达式），按"PATH 上没有"处理，
+            // 交给后续 shell/命令校验给出可读错误，而不是抛 InvalidPathException 终止整个运行。
+            return null;
+        }
     }
 
     static Path findWrapper(Path workspace, String baseName, boolean windows) {
