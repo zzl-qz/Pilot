@@ -57,7 +57,7 @@ const RAW_CONTROLS: readonly RawControlEntry[] = [
   ['appearance-layout', 'appearance', '外观', '工作台布局（编码 / 知识工作布局）', '在完整编码工作台与知识工作布局（隐藏 Git/IDE/命令，专注对话文档与产物）间切换', ['layout', 'workbench', '知识工作布局', '编码工作台', '隐藏 Git', '隐藏 IDE', '专注文档', '布局'], '工作台布局', '#settings-workbench-layout'],
   ['appearance-turn-stats', 'appearance', '外观', '每轮用量显示', '控制每轮对话下方耗时与缓存命中条的简洁/始终高亮模式', ['耗时', '缓存条', '简洁', '始终高亮', 'stats'], '每轮用量显示', '#turn-stats-options'],
   ['appearance-checks', 'appearance', '外观', '检查记录卡', '控制结果下方的检查记录折叠条显示或隐藏', ['checks', '退出码', '折叠条', '核对命令'], '检查记录卡', '#checks-summary-options'],
-  ['appearance-pet', 'appearance', '外观', '桌面伙伴（Doro）', '开启或关闭右下角随任务状态变化的交互桌宠', ['pet', 'doro', '桌宠', '伙伴'], '桌面伙伴（Doro）', '#pet-companion-options'],
+  ['appearance-pet', 'appearance', '外观', '桌面伙伴（Doro）', '开启或关闭右下角随任务状态变化的交互桌宠，配置尺寸、主动冒泡与归位', ['pet', 'doro', '桌宠', '伙伴', '冒泡', '尺寸', '归位'], '桌面伙伴（Doro）', '#pet-companion-options'],
   ['appearance-hypotheses', 'appearance', '外观', '假设账本条', '开启或关闭输入区上方的假设状态跟踪条（默认关闭）', ['hypothesis', '假设', '账本', '调试'], '假设账本条', '#hypotheses-options'],
   ['appearance-next-step', 'appearance', '外观', '空输入框下一步建议', '回复结束后在空输入框提供按 Tab 采纳的灰色提示；通用与本机模型自动关闭', ['suggestion', '下一步', '灰字', 'tab', '补全'], '空输入框下一步建议', '#next-step-suggestion-options'],
 
@@ -78,6 +78,7 @@ const RAW_CONTROLS: readonly RawControlEntry[] = [
   ['permission-presets', 'permission', '权限与模式', '一键工作模式组合', '快速切换内置权限与门禁组合预设（平衡 / 全自动 / 严格审阅）', ['preset', '组合', '工作模式', '全自动', '安全审阅'], '一键工作模式组合', '#permission-workflow-presets'],
   ['permission-mode', 'permission', '权限与模式', '权限模式（只读 / 询问 / 自动编辑 / 完全放行）', '按需微调单步审批与写入权限档位', ['READ_ONLY', 'ASK', 'AUTO_EDIT', 'AUTO', '放行', '审批', '权限档位'], '权限模式', '#permission-options'],
   ['permission-rules', 'permission', '权限与模式', '命令与路径规则（拒绝 / 询问 / 放行）', '逐行配置细粒度拒绝、每次询问与放行规则', ['allow', 'deny', 'ask', '白名单', '黑名单', 'settings.json', '规则'], '命令与路径规则', '.permission-rules'],
+  ['permission-plan-approval', 'permission', '权限与模式', '编码前计划审批', '控制编码前是否强制弹窗审批方案（默认关闭智能直行，/plan 与显式要求先给方案时仍先审批）', ['plan', 'approval', '方案', '计划审批', '先给方案', '智能直行', '审批'], '编码前计划审批', '#plan-approval-options'],
   ['permission-completion', 'permission', '权限与模式', '严格收尾门禁', '控制代码改动完成后是否强制要求测试与检查通过再交付', ['completion', '门禁', '校验', '收尾', '测试通过'], '严格收尾门禁', '#completion-gate-options'],
   ['permission-sandbox', 'permission', '权限与模式', 'OS 级命令沙箱隔离', '开启 macOS Seatbelt / Linux bubblewrap / Windows 受限令牌沙箱', ['sandbox', 'Seatbelt', 'bubblewrap', '受限令牌', '隔离'], '命令沙箱', '#sandbox-options'],
 
@@ -115,7 +116,7 @@ const RAW_CONTROLS: readonly RawControlEntry[] = [
   ['diagnostics-recovery', 'diagnostics', '诊断', '运行指标与启动恢复快照', '核对运行轮数、平均耗时与进程重启后的自动恢复记录', ['recovery', '恢复', '指标', '健康检查', '重启'], '恢复快照'],
 
   // 关于 (about)
-  ['about-env', 'about', '关于', '本地工作区、连接与权限状态', '查看当前工作区路径、服务连接状态与生效权限档位', ['about', '环境', '工作区', '连接状态'], 'Pilot 本地编码工作区', '#settings-about'],
+  ['about-env', 'about', '关于', '本地工作区、连接与开源仓库', '查看当前工作区路径、服务连接状态、生效权限档位及 GitHub 开源仓库入口', ['about', '环境', '工作区', '连接状态', 'github', '开源', '仓库'], 'Pilot 本地编码工作区', '#settings-about'],
   ['about-shortcuts', 'about', '关于', '常用快捷键速查', '查看新任务、命令面板、侧栏、审阅面板与分析/执行切换热键', ['shortcut', '快捷键', '命令面板', 'Shift+Tab', '热键'], '常用快捷键', '.shortcut-list']
 ];
 

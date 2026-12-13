@@ -3,8 +3,18 @@ import { useEffect, useMemo, useRef, useState, type ComponentType, type Keyboard
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl";
 import { errorInfo } from "../lib/errors.js";
+import { PILOT_GITHUB_URL, openExternalUrl } from "../lib/external-links.js";
 import { shortcut } from "../lib/interaction.js";
 import { permissionLabel } from "../lib/permission.js";
+import {
+  PET_PREFS_EVENT,
+  notifyPetPositionReset,
+  notifyPetPreferencesChanged,
+  readPetPreferences,
+  writePetPreferences,
+  type PetPreferences
+} from "../lib/pet-companion.js";
+import { safeLocalStorage } from "../lib/safe-storage.js";
 import { CLOUD_MODEL_TEMPLATES, isLocalEndpoint, recommendLightBrowserModel, recommendModelCapacity, sameModelOrigin, type CloudModelTemplate } from "../lib/model-settings.js";
 import { useStore } from "../store.js";
 import { api } from "../api.js";
@@ -285,13 +295,29 @@ function AppearanceSettings() {
   const showHypotheses = useStore(state => Boolean(state.ui.showHypotheses));
   const nextStepSuggestionMode = useStore(state => state.ui.nextStepSuggestionMode || 'auto');
   const [workbenchLayout, setWorkbenchLayout] = useState<WorkbenchLayout>(readWorkbenchLayout);
+  const [petPrefs, setPetPrefs] = useState<PetPreferences>(() => readPetPreferences(safeLocalStorage()));
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined;
-    const sync = () => setWorkbenchLayout(readWorkbenchLayout());
-    window.addEventListener(WORKBENCH_LAYOUT_EVENT, sync);
-    return () => window.removeEventListener(WORKBENCH_LAYOUT_EVENT, sync);
+    const syncLayout = () => setWorkbenchLayout(readWorkbenchLayout());
+    const syncPetPrefs = (event: Event) => {
+      const next = (event as CustomEvent<PetPreferences>).detail;
+      if (next) setPetPrefs(next);
+    };
+    window.addEventListener(WORKBENCH_LAYOUT_EVENT, syncLayout);
+    window.addEventListener(PET_PREFS_EVENT, syncPetPrefs);
+    return () => {
+      window.removeEventListener(WORKBENCH_LAYOUT_EVENT, syncLayout);
+      window.removeEventListener(PET_PREFS_EVENT, syncPetPrefs);
+    };
   }, []);
+
+  const updatePetPrefs = (patch: Partial<PetPreferences>) => {
+    const next = { ...petPrefs, ...patch };
+    setPetPrefs(next);
+    writePetPreferences(next, safeLocalStorage());
+    notifyPetPreferencesChanged(next);
+  };
 
   const chooseLayout = (next: WorkbenchLayout) => {
     setWorkbenchLayout(next);
@@ -348,13 +374,43 @@ function AppearanceSettings() {
         <SegmentedControlItem value="show" label="显示" />
       </SegmentedControl>
     </section>
-    <section className="settings-group settings-row">
-      <div><h3>桌面伙伴（Doro）</h3><p>在右下角显示随任务状态变化的交互桌宠；默认关闭以保持编码界面简洁。</p></div>
-      <SegmentedControl id="pet-companion-options" label="桌面伙伴（Doro）" value={showPet ? 'show' : 'hide'}
-        onChange={value => useStore.getState().setShowPet(value === 'show')}>
-        <SegmentedControlItem value="hide" label="关闭" />
-        <SegmentedControlItem value="show" label="开启" />
-      </SegmentedControl>
+    <section className="settings-group">
+      <div className="settings-row">
+        <div><h3>桌面伙伴（Doro）</h3><p>在右下角显示随任务状态变化的交互桌宠；默认关闭以保持编码界面简洁。</p></div>
+        <SegmentedControl id="pet-companion-options" label="桌面伙伴（Doro）" value={showPet ? 'show' : 'hide'}
+          onChange={value => useStore.getState().setShowPet(value === 'show')}>
+          <SegmentedControlItem value="hide" label="关闭" />
+          <SegmentedControlItem value="show" label="开启" />
+        </SegmentedControl>
+      </div>
+      {showPet && (
+        <>
+          <div className="settings-row">
+            <div><h4>桌宠尺寸</h4><p>紧凑尺寸更省空间，避免在分屏下遮挡右侧视野。</p></div>
+            <SegmentedControl id="pet-size-options" label="桌宠尺寸" value={petPrefs.size}
+              onChange={value => updatePetPrefs({ size: value === 'compact' ? 'compact' : 'normal' })}>
+              <SegmentedControlItem value="normal" label="标准" />
+              <SegmentedControlItem value="compact" label="紧凑" />
+            </SegmentedControl>
+          </div>
+          <div className="settings-row">
+            <div><h4>重要状态主动冒泡</h4><p>仅在待审批、完成或报错时自动弹出轻量单行提示，不打扰常规输入。</p></div>
+            <SegmentedControl id="pet-autopeek-options" label="重要状态主动冒泡" value={petPrefs.autoPeek ? 'on' : 'off'}
+              onChange={value => updatePetPrefs({ autoPeek: value === 'on' })}>
+              <SegmentedControlItem value="on" label="开启" />
+              <SegmentedControlItem value="off" label="关闭" />
+            </SegmentedControl>
+          </div>
+          <div className="settings-row">
+            <div><h4>停靠位置</h4><p>{`已互动摸摸头 ${petPrefs.patCount} 次 · 支持拖拽任意停靠。`}</p></div>
+            <ActionButton id="pet-reset-position" size="sm" variant="secondary" label="归位右下角"
+              onClick={() => {
+                notifyPetPositionReset();
+                useStore.getState().showNotice('已将 Doro 归位到右下角');
+              }} />
+          </div>
+        </>
+      )}
     </section>
     <section className="settings-group settings-row">
       <div><h3>假设账本条</h3><p>在输入区上方展示代理假设跟踪状态；默认关闭以减少对话上方遮挡。</p></div>
@@ -610,6 +666,21 @@ function AboutSettings() {
           <div><dt>连接</dt><dd id="settings-about-connection">{connection.text}</dd></div>
           <div><dt>权限</dt><dd id="settings-about-permission">{permissionLabel(permissionMode)}</dd></div>
         </dl>
+        <div className="settings-row">
+          <div><h4>开源仓库</h4><p>github.com/zzl-qz/Pilot · 查看源码、更新动态与反馈问题。</p></div>
+          <ActionButton
+            id="about-github-link"
+            size="sm"
+            variant="secondary"
+            icon={<Icon name="github" />}
+            label="访问 GitHub"
+            onClick={() => {
+              void openExternalUrl(PILOT_GITHUB_URL).then((result) => {
+                if (!result.ok && result.message) useStore.getState().showNotice(result.message);
+              });
+            }}
+          />
+        </div>
       </section>
       <section className="settings-group">
         <div className="settings-row">
