@@ -278,12 +278,11 @@ export function Sidebar() {
           active={searchOpen}
           className="sidebar-nav-item"
           icon={<Icon name="search" />}
-          label="搜索消息与书签"
-          title="全文搜索消息与书签"
-          endContent={<Kbd keys="mod+shift+f" className="sidebar-kbd" />}
+          label="全文搜索消息与书签"
+          title={`全文搜索消息与书签（${shortcut('mod+shift+f')}）`}
           onClick={() => openUi({ searchOpen: true })}
         >
-          <span>搜索</span>
+          <span>全文搜索</span>
         </ActionButton>
         <ActionButton
           id="nav-inbox"
@@ -323,7 +322,7 @@ export function Sidebar() {
           title="不绑定项目，在独立临时目录开启收紧权限的一次性会话"
           onClick={startScratchSession}
         >
-          <span>随手聊</span>
+          <span>随手会话</span>
         </ActionButton>
       </nav>
 
@@ -401,11 +400,24 @@ export function Sidebar() {
             })}
           </ul>
           {!groups.length && (
-            <p id="session-empty" className="nav-empty">
-              {query ? `没有标题或路径包含「${query}」的对话。`
-                : statusFilter !== 'all' ? '当前筛选条件下没有匹配的对话。'
-                  : '还没有项目，点「项目」右侧的 + 新建一个。'}
-            </p>
+            <div id="session-empty" className="nav-empty">
+              <span>
+                {query ? `没有标题或路径包含「${query}」的对话。`
+                  : statusFilter !== 'all' ? '当前筛选条件下没有匹配的对话。'
+                    : '还没有项目'}
+              </span>
+              {!query && statusFilter === 'all' && (
+                <ActionButton
+                  variant="ghost"
+                  size="xs"
+                  className="nav-empty-action"
+                  label="新建项目"
+                  onClick={() => useStore.getState().setUi({ projectEditor: { id: null } })}
+                >
+                  新建项目
+                </ActionButton>
+              )}
+            </div>
           )}
         </section>
 
