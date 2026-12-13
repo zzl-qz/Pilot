@@ -94,6 +94,11 @@ public final class PolicyPermissionGate implements PermissionGate {
         return current == null ? PermissionMode.AUTO : current;
     }
 
+    @Override
+    public boolean fullyPermissive() {
+        return mode() == PermissionMode.AUTO;
+    }
+
     public boolean sandboxEnabled() {
         return sandboxEnabled.getAsBoolean();
     }

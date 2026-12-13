@@ -1038,6 +1038,11 @@ public final class AgentRunPreparation {
             public boolean supportsParallelPrecheck() {
                 return base.supportsParallelPrecheck();
             }
+
+            @Override
+            public boolean fullyPermissive() {
+                return base.fullyPermissive();
+            }
         };
     }
 

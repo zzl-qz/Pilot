@@ -109,6 +109,11 @@ public final class SessionPermissionMemory {
             public boolean supportsParallelPrecheck() {
                 return base.supportsParallelPrecheck();
             }
+
+            @Override
+            public boolean fullyPermissive() {
+                return base.fullyPermissive();
+            }
         };
     }
 

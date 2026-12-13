@@ -42,10 +42,8 @@ import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.permission.PermissionDecision;
 import com.pilot.core.permission.PermissionGate;
-import com.pilot.core.permission.PermissionMode;
 import com.pilot.core.permission.PermissionResult;
 import com.pilot.core.permission.PermissionTier;
-import com.pilot.core.permission.PolicyPermissionGate;
 import com.pilot.core.quality.VerificationCheck;
 import com.pilot.core.tool.Availability;
 import com.pilot.core.tool.ProducesCheck;
@@ -701,7 +699,7 @@ public final class ToolExecutor {
     }
 
     private boolean autoMode() {
-        return permissionGate instanceof PolicyPermissionGate policy && policy.mode() == PermissionMode.AUTO;
+        return permissionGate.fullyPermissive();
     }
 
     private static ToolResult runIfCurrent(Supplier<String> beforeStart, Supplier<ToolResult> action) {
