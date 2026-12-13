@@ -99,7 +99,7 @@ test('Inspector keeps changes tab/panel mounted on path open, forces ideMode=fal
     hasProducts: false,
     keepChangesTab: true
   });
-  assert.deepEqual(keptTabs.map((item) => item.id), ['changes', 'preview']);
+  assert.deepEqual(keptTabs.map((item) => item.id), ['changes', 'preview', 'browser']);
 
   // 2. 窄窗与宽窗分栏门槛
   assert.equal(shouldSplitChangesAndPreview({
