@@ -107,6 +107,11 @@ public final class McpCallTool extends PromptedTool {
         return McpTrustPolicy.callNeedsConfirm(manager, workspace, server, tool);
     }
 
+    @Override
+    public boolean approvalRequiredEvenInAuto(Map<String, Object> args) {
+        return confirm(args);
+    }
+
     /** 审批卡内容：目标服务器与工具、服务器命令行、工具定义与受信任版本的比对结果。 */
     @Override
     public String approvalDescription(Map<String, Object> args) {

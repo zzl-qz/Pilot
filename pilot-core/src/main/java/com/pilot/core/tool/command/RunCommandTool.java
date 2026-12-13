@@ -230,6 +230,25 @@ public final class RunCommandTool implements Tool, ProducesCheck {
     }
 
     @Override
+    public boolean approvalRequiredEvenInAuto(Map<String, Object> args) {
+        if (confirm(args)) {
+            return true;
+        }
+        Map<String, Object> safe = args == null ? Map.of() : args;
+        if (Boolean.TRUE.equals(safe.get("unsandboxed"))) {
+            return true;
+        }
+        Object mode = safe.get("sandboxMode");
+        return mode instanceof String value && !value.isBlank() && !"sandboxed".equalsIgnoreCase(value);
+    }
+
+    @Override
+    public boolean hardBlocked(Map<String, Object> args) {
+        Preparation preparation = prepare(args);
+        return preparation.error() != null && !preparation.error().contains("Windows 上执行命令需要 PowerShell");
+    }
+
+    @Override
     public String approvalDescription(Map<String, Object> args) {
         ConfirmInfo info = confirmInfo(args);
         if (info == null) {

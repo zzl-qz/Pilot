@@ -48,6 +48,19 @@ public interface Tool {
         return false;
     }
 
+    /**
+     * 即使 AUTO（完全权限）也必须保留审批的动作：外部系统副作用、显式审批协议、
+     * 沙箱升级。普通命令/文件的 confirm 由各模式自行决定。
+     */
+    default boolean approvalRequiredEvenInAuto(Map<String, Object> args) {
+        return false;
+    }
+
+    /** 执行层会硬拒绝的参数（策略红线、非法命令），不应先弹审批。 */
+    default boolean hardBlocked(Map<String, Object> args) {
+        return false;
+    }
+
     /** 高风险动作可提供完整审批内容；普通日志摘要不应用作最终内容确认。 */
     default String approvalDescription(Map<String, Object> args) {
         return null;

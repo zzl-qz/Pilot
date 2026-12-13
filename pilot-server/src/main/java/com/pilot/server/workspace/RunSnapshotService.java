@@ -28,9 +28,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -297,8 +295,14 @@ public class RunSnapshotService
         }
         String tree = null;
         try {
-            tree = pending.join().orElse(null);
-        } catch (CompletionException | CancellationException e) {
+            tree = pending.get(5, TimeUnit.SECONDS).orElse(null);
+        } catch (TimeoutException e) {
+            log.warn("等待运行前 Shadow Git 基线超时，先继续执行，避免命令入口被快照卡死 {}", context.runId);
+            return;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return;
+        } catch (java.util.concurrent.ExecutionException e) {
             log.debug("捕获运行前 Shadow Git 基线失败 {}", context.runId, e);
         }
         synchronized (context) {

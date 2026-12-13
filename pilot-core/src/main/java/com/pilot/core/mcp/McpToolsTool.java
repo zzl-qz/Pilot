@@ -107,6 +107,11 @@ public final class McpToolsTool implements Tool {
         return McpTrustPolicy.listingNeedsConfirm(manager, workspace, server);
     }
 
+    @Override
+    public boolean approvalRequiredEvenInAuto(Map<String, Object> args) {
+        return confirm(args);
+    }
+
     /** 审批卡内容：要拉起的完整命令、环境变量名（不含值）与此前的信任状态。 */
     @Override
     public String approvalDescription(Map<String, Object> args) {

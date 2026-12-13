@@ -161,6 +161,11 @@ public final class McpNativeToolAdapter implements Tool {
     }
 
     @Override
+    public boolean approvalRequiredEvenInAuto(Map<String, Object> args) {
+        return delegate.approvalRequiredEvenInAuto(wrapArgs(args));
+    }
+
+    @Override
     public String approvalDescription(Map<String, Object> args) {
         return delegate.approvalDescription(wrapArgs(args));
     }

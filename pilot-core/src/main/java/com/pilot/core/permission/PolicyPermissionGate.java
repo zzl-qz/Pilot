@@ -60,6 +60,9 @@ public final class PolicyPermissionGate implements PermissionGate {
         PermissionTier tier =
             PermissionTier.classify(toolName, args, sandboxEnabled(), destructive, unsandboxed, outsideWorkspace);
 
+        if (mode() == PermissionMode.AUTO && tool.approvalRequiredEvenInAuto(args) && !tool.hardBlocked(args)) {
+            return PermissionResult.ask("这项操作在完全权限下仍需明确确认", tier);
+        }
         if (confirm) {
             return switch (mode()) {
                 case READ_ONLY -> PermissionResult.deny("READ_ONLY 模式禁止执行 " + toolName, tier);
@@ -74,7 +77,8 @@ public final class PolicyPermissionGate implements PermissionGate {
         if (tier == PermissionTier.OUT_OF_SANDBOX_IRREVERSIBLE) {
             return switch (mode()) {
                 case READ_ONLY -> PermissionResult.deny("READ_ONLY 模式禁止执行 " + toolName, tier);
-                case AUTO -> PermissionResult.allow(tier);
+                case AUTO -> tool.approvalRequiredEvenInAuto(args) && !tool.hardBlocked(args)
+                    ? PermissionResult.ask("这项不可逆操作仍需明确确认", tier) : PermissionResult.allow(tier);
                 default -> PermissionResult.ask("这项操作超出沙箱且不可逆，必须经人工确认后才执行", tier);
             };
         }
