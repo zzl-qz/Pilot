@@ -97,3 +97,11 @@ GET /api/settings 返回 sandboxMode；/api/health 的 sandbox.mode 同样返回
 工具层端到端：RunCommandToolTest.sandboxModeDecidesWhetherTheToolMayWriteTheWorkspace
 在 Windows 上真实跑两条命令——只读模式下写工作区被拒、工作区可写模式下同一命令成功，
 证明模式不只是参数，而是真的影响工具执行。
+
+## 性能与工作目录
+
+- 共享构建缓存（.m2 等）用固定的 cache SID 授权，不随工作区变化重复铺 ACL：首次授权可能较慢，
+  之后同一台机器上的新工作区只需授权工作区本身。实测第二次工具执行从 ~37s 降到 ~0.5s。
+- Windows 运行器支持 --workdir：工具的绝对工作目录不再被工作区根部覆盖。
+- 冒烟测试使用系统临时目录，且工作区与私有临时目录分开；修复了"临时目录放在工作区里"导致
+  smoke 永远失败的问题。

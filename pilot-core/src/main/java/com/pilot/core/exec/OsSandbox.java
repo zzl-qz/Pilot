@@ -68,11 +68,20 @@ public final class OsSandbox {
      * @param mode 沙箱模式；{@code null} 时回退到全局开关（保持旧调用方行为）
      */
     public static Launch wrap(List<String> command, Path workspace, List<Path> extraWritable, SandboxMode mode) {
-        return wrapMode(command, workspace, Family.current(), networkAllowed(), extraWritable, mode);
+        return wrapMode(command, workspace, Family.current(), networkAllowed(), extraWritable, mode, null);
+    }
+
+    /**
+     * 带工作目录的模式包装：Windows 运行器自己设置子进程 cwd，必须显式传 {@code --workdir}；
+     * macOS/Linux 由 ProcessBuilder 设置 cwd，不用重复传。
+     */
+    public static Launch wrap(List<String> command, Path workspace, List<Path> extraWritable, SandboxMode mode,
+        Path workdir) {
+        return wrapMode(command, workspace, Family.current(), networkAllowed(), extraWritable, mode, workdir);
     }
 
     static Launch wrapMode(List<String> command, Path workspace, Family family, boolean network,
-        List<Path> extraWritable, SandboxMode mode) {
+        List<Path> extraWritable, SandboxMode mode, Path workdir) {
         if (mode == null) {
             return wrap(command, workspace, family, network, extraWritable, null);
         }
@@ -90,7 +99,7 @@ public final class OsSandbox {
         return switch (family) {
             case MAC -> mac(command, root, writeRoots, locked, sensitiveReads, blockedPorts, network, readOnly);
             case LINUX -> linux(command, root, writeRoots, locked, sensitiveReads, network, readOnly);
-            case WINDOWS -> windows(command, root, writeRoots, locked, readOnly);
+            case WINDOWS -> windows(command, root, writeRoots, locked, readOnly, workdir);
         };
     }
 
@@ -352,6 +361,11 @@ public final class OsSandbox {
 
     static Launch windows(List<String> command, Path workspace, List<Path> writable, List<Path> locked,
         boolean readOnly) {
+        return windows(command, workspace, writable, locked, readOnly, null);
+    }
+
+    static Launch windows(List<String> command, Path workspace, List<Path> writable, List<Path> locked,
+        boolean readOnly, Path workdir) {
         Path runner = windowsRunner();
         if (runner == null) {
             return refused("隔离：命令未启动（未找到 Windows 受限令牌运行器 pilot-sandbox.exe，"
@@ -380,6 +394,10 @@ public final class OsSandbox {
         argv.add(workspace.toString());
         argv.add("--temp");
         argv.add(temp.toString());
+        if (workdir != null && !sameDirectory(workdir, workspace)) {
+            argv.add("--workdir");
+            argv.add(workdir.toString());
+        }
         if (readOnly) {
             // 只读模式：不授权工作区写入，只保留私有临时目录。
             argv.add("--read-only");
@@ -572,13 +590,17 @@ public final class OsSandbox {
 
     private static boolean runSmoke(Path runner) {
         Path dir = null;
+        Path temp = null;
         try {
-            dir = Files.createTempDirectory(PilotTemp.root(), "smoke-");
+            // 冒烟的工作区和私有临时目录必须是两个独立目录：运行器拒绝把临时目录放进工作区。
+            // 用系统临时目录而不是数据目录，避免数据目录里的沙箱 ACL 影响冒烟结论。
+            dir = Files.createTempDirectory("pilot-smoke-");
+            temp = Files.createTempDirectory("pilot-smoke-tmp-");
             // 用 git 而不是 cmd 做冒烟：cmd 能启动不代表工具链可用，git 会打开 NUL 并加载 MSYS 运行时，
             // 是受限令牌写限制最容易撞上的地方；git 起不来时沙箱对开发工作就是负收益。
             Process process = new ProcessBuilder(runner.toString(), "--workspace", dir.toString(), "--temp",
-                dir.resolve("tmp").toString(), "--", "cmd", "/c", "git", "--version")
-                .redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectErrorStream(true).start();
+                temp.toString(), "--", "cmd", "/c", "git", "--version").redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                .redirectErrorStream(true).start();
             if (!process.waitFor(15, TimeUnit.SECONDS)) {
                 process.destroyForcibly();
                 return false;
@@ -592,6 +614,9 @@ public final class OsSandbox {
         } finally {
             if (dir != null) {
                 FileTrees.deleteBestEffort(dir);
+            }
+            if (temp != null) {
+                FileTrees.deleteBestEffort(temp);
             }
         }
     }

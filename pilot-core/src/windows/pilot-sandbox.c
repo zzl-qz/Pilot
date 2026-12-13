@@ -144,21 +144,25 @@ static PSID current_user_sid(void) {
  * 第二次写检查拒绝。Everyone 带来的宽泛写权限由「令牌降 Low + 授权目录 Low 标签」压回去：
  * 没打标签的对象一律 no-write-up，所以 Everyone 授权不会变成实际可写。
  */
-static HANDLE restricted_token(PSID capability, PSID logon, PSID world) {
+static HANDLE restricted_token(PSID capability, PSID cache, PSID logon, PSID world) {
     HANDLE current = NULL;
     HANDLE restricted = NULL;
-    SID_AND_ATTRIBUTES sids[3];
+    SID_AND_ATTRIBUTES sids[4];
     sids[0].Sid = logon;
     sids[0].Attributes = 0;
     sids[1].Sid = world;
     sids[1].Attributes = 0;
     sids[2].Sid = capability;
     sids[2].Attributes = 0;
+    sids[2].Sid = capability;
+    sids[2].Attributes = 0;
+    sids[3].Sid = cache;
+    sids[3].Attributes = 0;
     if (!OpenProcessToken(GetCurrentProcess(),
             TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT, &current)) {
         return NULL;
     }
-    if (!CreateRestrictedToken(current, DISABLE_MAX_PRIVILEGE | WRITE_RESTRICTED, 0, NULL, 0, NULL, 3, sids,
+    if (!CreateRestrictedToken(current, DISABLE_MAX_PRIVILEGE | WRITE_RESTRICTED, 0, NULL, 0, NULL, 4, sids,
             &restricted)) {
         restricted = NULL;
     }
@@ -1007,11 +1011,12 @@ static int repair_acl(const wchar_t *target, const wchar_t *allow_root, const wc
 static int probe(void) {
     int status = PILOT_RUNNER_FAILURE;
     PSID capability = capability_sid(L"probe");
+    PSID cache = capability_sid(L"pilot-cache");
     PSID world = well_known_sid(WinWorldSid);
     PSID low = well_known_sid(WinLowLabelSid);
     PSID logon = current_logon_sid();
-    if (capability != NULL && world != NULL && low != NULL && logon != NULL) {
-        HANDLE token = restricted_token(capability, logon, world);
+    if (capability != NULL && cache != NULL && world != NULL && low != NULL && logon != NULL) {
+        HANDLE token = restricted_token(capability, cache, logon, world);
         if (token == NULL) {
             status = fail(GetLastError());
         } else if (!lower_integrity(token, low)) {
@@ -1027,6 +1032,9 @@ static int probe(void) {
     }
     if (capability != NULL) {
         FreeSid(capability);
+    }
+    if (cache != NULL) {
+        FreeSid(cache);
     }
     if (world != NULL) {
         LocalFree(world);
@@ -1071,6 +1079,7 @@ int main(void) {
     int write_count = 0;
     int deny_count = 0;
     PSID sid = NULL;
+    PSID cache = NULL;
     PSID world = NULL;
     PSID low = NULL;
     PSID logon = NULL;
@@ -1186,10 +1195,11 @@ int main(void) {
         }
     }
     sid = capability_sid(workspace);
+    cache = capability_sid(L"pilot-cache");
     world = well_known_sid(WinWorldSid);
     low = well_known_sid(WinLowLabelSid);
     logon = current_logon_sid();
-    if (sid == NULL || world == NULL || low == NULL || logon == NULL) {
+    if (sid == NULL || cache == NULL || world == NULL || low == NULL || logon == NULL) {
         fprintf(stderr, "pilot-sandbox: cannot build the restricting SID list\n");
         status = fail(GetLastError());
         goto done;
@@ -1203,7 +1213,12 @@ int main(void) {
         goto done;
     }
     for (int i = 0; i < write_count; ++i) {
-        if (!authorize(writes[i], sid, low, world)) {
+        // 工作区和本次临时目录用工作区能力 SID；构建缓存等共享目录用固定的 cache SID，
+        // 避免每换一个工作区就给 .m2 之类的大目录重铺一遍 ACL。
+        BOOL owned = path_inside(writes[i], workspace)
+            || (temp != NULL && _wcsicmp(writes[i], temp) == 0);
+        PSID writeSid = owned ? sid : cache;
+        if (!authorize(writes[i], writeSid, low, world)) {
             fprintf(stderr,
                 "pilot-sandbox: cannot grant write access to %ls; run "
                 "scripts/repair-windows-sandbox-acl.ps1 -Path \"%ls\" to repair Windows file permissions\n",
@@ -1217,7 +1232,7 @@ int main(void) {
     for (int i = 0; i < deny_count; ++i) {
         lock_path(denies[i], sid);
     }
-    token = restricted_token(sid, logon, world);
+    token = restricted_token(sid, cache, logon, world);
     if (token == NULL) {
         fprintf(stderr, "pilot-sandbox: cannot create the restricted token (%lu)\n", (unsigned long)GetLastError());
         goto done;
@@ -1247,6 +1262,9 @@ done:
     }
     if (sid != NULL) {
         FreeSid(sid);
+    }
+    if (cache != NULL) {
+        FreeSid(cache);
     }
     if (world != NULL) {
         LocalFree(world);
