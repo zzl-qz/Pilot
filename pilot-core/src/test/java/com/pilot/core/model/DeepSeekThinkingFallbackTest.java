@@ -45,6 +45,17 @@ class DeepSeekThinkingFallbackTest {
         assertTrue(JSON.writeValueAsString(body.get("messages")).contains("reasoning_content"));
     }
 
+    @Test
+    void dropsUnreplayableOldAssistantTurnsBeforeTheLatestUser() {
+        Map<String, Object> body = deepSeek().requestBody(List.of(Message.system("sys"), Message.user("old"),
+            Message.assistant("old answer", List.of(), ""), Message.user("new")), List.of(), false);
+
+        assertEquals("enabled", ((Map<?, ?>)body.get("thinking")).get("type"));
+        String messages = JSON.writeValueAsString(body.get("messages"));
+        assertFalse(messages.contains("old answer"), messages);
+        assertTrue(messages.contains("new"), messages);
+    }
+
     private static OpenAiCompatibleModelClient deepSeek() {
         URI endpoint = URI.create("https://api.deepseek.com/v1/chat/completions");
         ModelProfile profile =

@@ -174,6 +174,23 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         ModelCapacity capacity = capacity();
         var adapter = adapter();
         boolean preserve = adapter.preservesThinking(definitions != null && !definitions.isEmpty());
+        boolean disableThinking = false;
+        if (ModelProfile.PROVIDER_DEEPSEEK.equals(adapter.provider()) && hasAssistantWithoutReasoning(messages)) {
+            int lastUser = Message.lastRealUserTurnIndex(messages);
+            boolean missingAfterUser = false;
+            for (int i = lastUser + 1; i < messages.size(); i++) {
+                Message message = messages.get(i);
+                if ("assistant".equals(message.role()) && storedReasoning(message).isBlank()) {
+                    missingAfterUser = true;
+                    break;
+                }
+            }
+            if (missingAfterUser) {
+                disableThinking = true;
+            } else {
+                messages = withoutUnreplayableReasoning(messages);
+            }
+        }
         messages = RequestBudget.enforce(messages, definitions, capacity, source,
             preserve || replay == ReasoningReplay.STORED);
         messages = ConversationProtocolSanitizer.sanitize(messages,
@@ -211,10 +228,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         }
         boolean disabled = ModelRequestScope.current().toolsDisabled();
         adapter.applyChat(body, streaming, disabled);
-        if (ModelProfile.PROVIDER_DEEPSEEK.equals(adapter.provider()) && hasAssistantWithoutReasoning(messages)) {
-            // 切换到 DeepSeek 思考模型时，历史里可能还有别的来源/旧版本助手消息，没有可回传的
-            // reasoning_content。DeepSeek 会直接 400；这一次请求降级为关闭思考，保留工具链上下文，
-            // 下一条助手消息重新带回本来源的 reasoning 后自动恢复。
+        if (disableThinking) {
             body.put("thinking", Map.of("type", "disabled"));
             body.remove("reasoning_effort");
             body.remove("output_config");
@@ -627,6 +641,29 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
             }
         }
         return false;
+    }
+
+    /**
+     * DeepSeek 思考模式无法回放别的来源/旧版本的 assistant 推理时，不能把这条消息发给端点。
+     * 去掉这些助手消息及对应的工具结果；本轮用户消息和剩余同源工具链保留，避免 400。
+     */
+    private List<Message> withoutUnreplayableReasoning(List<Message> messages) {
+        List<Message> kept = new ArrayList<>(messages.size());
+        java.util.Set<String> droppedCalls = new java.util.HashSet<>();
+        for (Message message : messages) {
+            if ("assistant".equals(message.role()) && storedReasoning(message).isBlank()) {
+                for (ToolCall call : message.toolCalls()) {
+                    droppedCalls.add(call.callId());
+                }
+                continue;
+            }
+            if ("tool".equals(message.role()) && message.toolCallId() != null
+                && droppedCalls.contains(message.toolCallId())) {
+                continue;
+            }
+            kept.add(message);
+        }
+        return kept;
     }
 
     private Map<String, Object> messagePayload(Message message, boolean includeReasoning) {
