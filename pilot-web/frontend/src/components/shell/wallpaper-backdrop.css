@@ -158,3 +158,67 @@ html[data-bg-active="true"][data-theme] .conversation-thread .turn-shell:not(:em
   border: 1px solid color-mix(in srgb, var(--border-subtle) 80%, transparent);
   backdrop-filter: blur(10px);
 }
+
+/* 底部上下文产出胶囊在壁纸模式下局部磨砂，内侧分段保持无框柔和悬浮 */
+html[data-bg-active="true"][data-theme] .turn-outputs-strip {
+  background: color-mix(in srgb, var(--surface-canvas) 82%, transparent);
+  border-color: color-mix(in srgb, var(--border-subtle) 85%, transparent);
+  backdrop-filter: blur(12px);
+}
+
+html[data-bg-active="true"][data-theme] .turn-outputs-strip .turn-output-pill.pilot-btn {
+  background: transparent;
+}
+
+html[data-bg-active="true"][data-theme] .turn-outputs-strip .turn-output-pill.pilot-btn:hover {
+  background: color-mix(in srgb, var(--surface-hover) 90%, transparent);
+}
+
+html[data-bg-active="true"][data-theme] .task-contract[open] {
+  background: color-mix(in srgb, var(--surface-subtle) 88%, transparent);
+  backdrop-filter: blur(12px);
+}
+
+/* 底部固定执行计划条与审批 Dock 在壁纸模式下仅卡片/胶囊局部磨砂，不铺整行实心底色 */
+html[data-bg-active="true"][data-theme] .conversation-thread .thread-pinned-plan {
+  background: transparent;
+  border-top-color: transparent;
+}
+
+html[data-bg-active="true"][data-theme] .conversation-thread .thread-pinned-plan .plan-card:not(.is-complete) {
+  background: color-mix(in srgb, var(--surface-subtle) 88%, transparent);
+  backdrop-filter: blur(12px);
+}
+
+html[data-bg-active="true"][data-theme] .conversation-thread .thread-pinned-plan .plan-card.is-complete {
+  background: transparent;
+  backdrop-filter: none;
+}
+
+html[data-bg-active="true"][data-theme] .conversation-thread .thread-pinned-plan .plan-card.is-complete .plan-head {
+  background: color-mix(in srgb, var(--surface-canvas) 82%, transparent);
+  border-color: color-mix(in srgb, var(--border-subtle) 85%, transparent);
+  backdrop-filter: blur(12px);
+}
+
+html[data-bg-active="true"][data-theme]
+  .conversation-thread
+  .thread-pinned-plan
+  .plan-card.is-complete
+  details[open]
+  .plan-list {
+  background: color-mix(in srgb, var(--surface-subtle) 88%, transparent);
+  backdrop-filter: blur(12px);
+}
+
+html[data-bg-active="true"][data-theme]
+  .composer-wrap.conversation-composer
+  .composer-docks:has(> :not([hidden])) {
+  background: color-mix(in srgb, var(--surface-subtle) 88%, transparent);
+  backdrop-filter: blur(12px);
+}
+
+html[data-bg-active="true"][data-theme] .composer-wrap.conversation-composer .approval-card {
+  background: color-mix(in srgb, var(--surface-popover) 92%, transparent);
+  backdrop-filter: blur(12px);
+}

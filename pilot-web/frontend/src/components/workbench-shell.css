@@ -772,30 +772,37 @@ html[data-desktop-chrome="win32"] body .app > .window-chrome {
   overflow: hidden;
 }
 
-/* === 本轮产出条与双击 Esc 回退菜单 === */
+/* === 底部上下文产出胶囊与双击 Esc 回退菜单 === */
 html[data-theme] .turn-outputs-strip {
-  flex: 0 0 auto;
-  display: flex;
+  flex: 0 1 auto;
+  display: inline-flex;
   align-items: center;
-  gap: var(--space-2);
-  min-height: var(--control-md);
-  padding: 0 var(--conversation-gutter, var(--space-4));
-  border-bottom: 1px solid var(--border-subtle);
-  background: var(--surface-canvas);
+  gap: 2px;
+  box-sizing: border-box;
+  width: fit-content;
+  max-width: 100%;
+  min-height: var(--control-sm);
+  margin: 0;
+  padding: 2px 4px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-pill);
+  background: var(--surface-subtle);
   overflow-x: auto;
+  scrollbar-width: none;
 }
 
-html[data-theme] .turn-outputs-title {
-  flex: none;
-  font-size: var(--text-sm);
-  font-weight: 500;
-  color: var(--ink-tertiary);
+html[data-theme] .thread-pinned-plan + .turn-outputs-strip {
+  margin-inline-start: auto;
+}
+
+html[data-theme] .turn-outputs-strip::-webkit-scrollbar {
+  display: none;
 }
 
 html[data-theme] .turn-outputs-items {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: var(--space-1);
+  gap: 2px;
   min-width: 0;
 }
 
@@ -803,20 +810,21 @@ html[data-theme] .turn-output-pill.pilot-btn {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
-  height: var(--control-xs);
-  min-height: var(--control-xs);
+  height: 22px;
+  min-height: 22px;
   padding: 0 var(--space-2);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-full);
-  background: var(--surface-subtle);
-  font-size: var(--text-sm);
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: var(--text-xs);
   font-weight: 500;
   white-space: nowrap;
 }
 
 html[data-theme] .turn-output-pill.pilot-btn:hover {
   background: var(--surface-hover);
-  border-color: var(--border-default);
+  color: var(--ink-primary);
 }
 
 html[data-theme] .turn-output-count {

@@ -6,7 +6,6 @@ import { UiProvider } from './UiProvider.js';
 import { Sidebar } from './Sidebar.jsx';
 import { Thread } from './Thread.jsx';
 import { Composer } from './Composer.jsx';
-import { TurnOutputsStrip } from './TurnOutputsStrip.js';
 import { HypothesisLedgerStrip } from './HypothesisLedgerStrip.js';
 import { SelectionQuote } from './SelectionQuote.jsx';
 import { PetCompanion } from './PetCompanion.js';
@@ -327,7 +326,6 @@ function Workbench() {
             aria-hidden={ideMode && !ideAgentOpen ? true : undefined}
           >
             <WallpaperBackdrop scope="thread" />
-            <ErrorBoundary name="本轮产出"><TurnOutputsStrip /></ErrorBoundary>
             <ErrorBoundary name="任务契约"><DeferredTaskContract /></ErrorBoundary>
             <ErrorBoundary name="消息流"><Thread /></ErrorBoundary>
             <ErrorBoundary name="假设账本"><ThreadHypothesisBridge /></ErrorBoundary>
