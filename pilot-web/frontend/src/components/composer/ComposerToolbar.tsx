@@ -30,12 +30,12 @@ const SANDBOX_CHOICES = [
   {
     mode: 'WORKSPACE_WRITE',
     label: '工作区内修改',
-    hint: '工作区内可写，命令仍按审批规则执行'
+    hint: '工作区内可写，命令仍需确认'
   },
   {
     mode: 'DANGER_FULL_ACCESS',
     label: '完全权限',
-    hint: '不受沙箱限制，可改任意文件、执行任意命令'
+    hint: '不受沙箱限制，命令不再逐条确认'
   }
 ] as const;
 
@@ -124,6 +124,8 @@ export function ComposerToolbar({
   const cancelling = useStore((state) => state.cancelling);
   const globalSandboxMode = useStore((state) => state.sandboxMode || 'WORKSPACE_WRITE');
   const sessionSandboxMode = useStore((state) => state.sessionSandboxMode || 'WORKSPACE_WRITE');
+  const sessionPermissionMode = useStore((state) => state.sessionPermissionMode || 'AUTO_EDIT');
+  const globalPermissionMode = useStore((state) => state.permissionMode);
   const sandboxMode = sessionId ? sessionSandboxMode : globalSandboxMode;
   const modelOptions = useStore((state) => state.modelOptions);
   const settingsData = useStore((state) => state.settingsData);
@@ -168,9 +170,17 @@ export function ComposerToolbar({
     const store = useStore.getState();
     setToolbarPanel(null);
     permTriggerRef.current?.focus({ preventScroll: true });
-    if (mode === sandboxMode) return;
-    if (sessionId) await store.saveSessionSandboxMode(mode);
-    else await store.saveSandboxMode(mode);
+    if (mode !== sandboxMode) {
+      if (sessionId) await store.saveSessionSandboxMode(mode);
+      else await store.saveSandboxMode(mode);
+    }
+    // 三档同时决定审批策略：完全权限不再逐条问命令，工作区内修改只自动放行文件。
+    const permission = mode === 'READ_ONLY' ? 'READ_ONLY' : mode === 'DANGER_FULL_ACCESS' ? 'AUTO' : 'AUTO_EDIT';
+    if (sessionId) {
+      if (permission !== sessionPermissionMode) await store.saveSessionPermissionMode(permission);
+    } else if (permission !== globalPermissionMode) {
+      await store.savePermissionMode(permission);
+    }
   }
 
   function focusToolbarTrigger(panel: Exclude<ToolbarPanel, null>) {
@@ -188,7 +198,10 @@ export function ComposerToolbar({
   }, [sessionId, sessionEpoch, workspace]);
 
   useEffect(() => {
-    if (sessionId) void useStore.getState().loadSessionSandboxMode();
+    if (sessionId) {
+      void useStore.getState().loadSessionSandboxMode();
+      void useStore.getState().loadSessionPermissionMode();
+    }
   }, [sessionId]);
 
   useLayoutEffect(() => {

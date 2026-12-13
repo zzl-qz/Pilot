@@ -32,6 +32,7 @@ import org.springframework.web.server.ResponseStatusException;
 import com.pilot.core.event.EventEnvelope;
 import com.pilot.core.event.RunStarted;
 import com.pilot.core.exec.SandboxMode;
+import com.pilot.core.permission.PermissionMode;
 import com.pilot.core.message.Attachment;
 import com.pilot.core.plan.PlanItem;
 import com.pilot.core.project.Project;
@@ -358,6 +359,38 @@ public class SessionController {
     }
 
     public record PreferencesRequest(Boolean pinned, Boolean unread) {
+    }
+
+    @PutMapping("/{id}/permission-mode")
+    public PermissionModeResponse updatePermissionMode(@PathVariable String id,
+        @RequestBody(required = false) PermissionModeRequest request) {
+        requireSession(id);
+        String raw = request == null ? null : request.mode();
+        PermissionMode mode = null;
+        if (raw != null && !raw.isBlank() && !"inherit".equalsIgnoreCase(raw.strip())) {
+            try {
+                mode = PermissionMode.valueOf(raw.strip().toUpperCase(Locale.ROOT));
+            } catch (IllegalArgumentException e) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "不支持的权限模式：" + raw.strip() + "（READ_ONLY / ASK / AUTO_EDIT / AUTO / inherit）");
+            }
+        }
+        var existing = permissions.sessionOverride(id);
+        permissions.setSessionOverride(id, mode, existing.sandboxMode());
+        return permissionMode(id);
+    }
+
+    @GetMapping("/{id}/permission-mode")
+    public PermissionModeResponse permissionMode(@PathVariable String id) {
+        requireSession(id);
+        var effective = permissions.resolve(id);
+        return new PermissionModeResponse(id, effective.mode().name(), effective.modeSource().name());
+    }
+
+    public record PermissionModeRequest(String mode) {
+    }
+
+    public record PermissionModeResponse(String sessionId, String permissionMode, String source) {
     }
 
     @PutMapping("/{id}/sandbox-mode")

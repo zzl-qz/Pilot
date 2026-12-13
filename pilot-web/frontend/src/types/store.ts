@@ -312,6 +312,8 @@ export interface StoreData extends Omit<ReducerState, 'ui'> {
   sandboxMode: string;
   sessionSandboxMode: string;
   sessionSandboxSource: string;
+  sessionPermissionMode: string;
+  sessionPermissionSource: string;
   sandboxStatus: string;
   usageData: S.UsageServiceUsageReport | null;
   fileIndex: {
@@ -539,6 +541,8 @@ export interface StoreActions {
   saveSandboxMode(mode: string): Promise<boolean>;
   loadSessionSandboxMode(): Promise<void>;
   saveSessionSandboxMode(mode: string | null): Promise<boolean>;
+  loadSessionPermissionMode(): Promise<void>;
+  saveSessionPermissionMode(mode: string | null): Promise<boolean>;
   saveBudgetSettings(body: CostBudgetUpdateRequest): Promise<boolean>;
   clearModelKey(): Promise<boolean>;
   resetModelFeedback(): void;

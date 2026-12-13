@@ -470,6 +470,8 @@ export interface ApiResults {
   saveSandboxMode: SettingsWithBudget;
   sessionSandboxMode: SessionSandboxModeResult;
   saveSessionSandboxMode: SessionSandboxModeResult;
+  sessionPermissionMode: SessionPermissionModeResult;
+  saveSessionPermissionMode: SessionPermissionModeResult;
   saveBudgetSettings: SettingsWithBudget;
   permissionRules: S.PermissionRulesControllerRulesResponse;
   savePermissionRules: S.PermissionRulesControllerRulesResponse;
@@ -719,6 +721,12 @@ export interface SessionSandboxModeResult {
   sessionId: string;
   sandboxMode: string;
   sandboxEnabled: boolean;
+  source: string;
+}
+
+export interface SessionPermissionModeResult {
+  sessionId: string;
+  permissionMode: string;
   source: string;
 }
 

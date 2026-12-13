@@ -23,7 +23,7 @@ function applySettings(draft: StoreState, data: ApiResults['settings'] | null) {
   draft.modelOptions = Array.isArray(data?.modelOptions) ? data.modelOptions : [];
 }
 
-export function createModelSettingsActions({ set, get }: StoreContext, tracker?: SettingsSequenceTracker): StoreSlice<'loadSettings' | 'savePermissionMode' | 'saveCompletionChecks' | 'savePlanApproval' | 'saveSandboxEnabled' | 'saveSandboxMode' | 'loadSessionSandboxMode' | 'saveSessionSandboxMode' | 'saveBudgetSettings' | 'clearModelKey' | 'resetModelFeedback' | 'saveModel' | 'probeModels'> {
+export function createModelSettingsActions({ set, get }: StoreContext, tracker?: SettingsSequenceTracker): StoreSlice<'loadSettings' | 'savePermissionMode' | 'saveCompletionChecks' | 'savePlanApproval' | 'saveSandboxEnabled' | 'saveSandboxMode' | 'loadSessionSandboxMode' | 'saveSessionSandboxMode' | 'loadSessionPermissionMode' | 'saveSessionPermissionMode' | 'saveBudgetSettings' | 'clearModelKey' | 'resetModelFeedback' | 'saveModel' | 'probeModels'> {
   const nextSettingsSeq = () => tracker ? tracker.nextLoadSequence('settings') : ++fallbackSettingsSequence;
   const isSettingsCurrent = (seq: number) => tracker ? tracker.isLoadSequenceCurrent('settings', seq) : seq === fallbackSettingsSequence;
   async function saveBooleanSetting(
@@ -194,6 +194,40 @@ export function createModelSettingsActions({ set, get }: StoreContext, tracker?:
         return true;
       } catch (error) {
         get().showNotice('保存会话沙箱模式失败：' + humanizeError(error).message);
+        return false;
+      }
+    },
+    async loadSessionPermissionMode() {
+      const sessionId = get().sessionId;
+      if (!sessionId) return;
+      try {
+        const data = await api.sessionPermissionMode(sessionId);
+        if (!data) return;
+        set((draft) => {
+          draft.sessionPermissionMode = data.permissionMode;
+          draft.sessionPermissionSource = data.source;
+        });
+      } catch (error) {
+        console.debug('[session-permission]', error);
+      }
+    },
+    async saveSessionPermissionMode(mode) {
+      const sessionId = get().sessionId;
+      if (!sessionId) {
+        get().showNotice('先打开一个对话，再设置会话级权限模式');
+        return false;
+      }
+      const next = mode == null ? null : String(mode).trim().toUpperCase();
+      try {
+        const data = await api.saveSessionPermissionMode(sessionId, next);
+        if (!data) throw new Error('无法确认会话权限模式，请刷新设置核对');
+        set((draft) => {
+          draft.sessionPermissionMode = data.permissionMode;
+          draft.sessionPermissionSource = data.source;
+        });
+        return true;
+      } catch (error) {
+        get().showNotice('保存会话权限模式失败：' + humanizeError(error).message);
         return false;
       }
     },

@@ -585,6 +585,13 @@ export const api = {
       `${sessionBase(id)}/sandbox-mode`,
       jsonBody('PUT', { mode }),
     ),
+  sessionPermissionMode: (id: string) =>
+    apiJson<ApiResults['sessionPermissionMode']>(`${sessionBase(id)}/permission-mode`),
+  saveSessionPermissionMode: (id: string, mode: string | null) =>
+    apiJson<ApiResults['saveSessionPermissionMode']>(
+      `${sessionBase(id)}/permission-mode`,
+      jsonBody('PUT', { mode }),
+    ),
   archiveSession: (id: string, archived: boolean = true) =>
     apiJson<ApiResults['archiveSession']>(
       `${sessionBase(id)}/archive`,
