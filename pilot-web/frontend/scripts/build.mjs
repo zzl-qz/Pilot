@@ -16,6 +16,12 @@ const assets = path.join(output, 'assets');
 const stamp = path.resolve(root, '../../.pilot/frontend-build.sha256');
 const lock = path.resolve(root, '../../.pilot/frontend-build.lock');
 
+// Windows 上 %TEMP% 可能被别的沙箱工具改过权限，esbuild 建完临时文件后删不掉，构建会以
+// 「Access is denied」失败。构建期统一把临时目录放到仓库内的 .pilot/tmp 下，权限跟着仓库走。
+const buildTemp = path.resolve(root, '../../.pilot/tmp/frontend-build');
+fs.mkdirSync(buildTemp, { recursive: true });
+for (const key of ['TEMP', 'TMP', 'TMPDIR']) process.env[key] = buildTemp;
+
 function fingerprint(base, entries) {
   const hash = createHash('sha256');
   function include(name) {
