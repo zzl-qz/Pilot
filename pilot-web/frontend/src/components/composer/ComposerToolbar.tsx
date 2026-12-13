@@ -190,6 +190,16 @@ export function ComposerToolbar({
     } else if (permission !== globalPermissionMode) {
       await store.savePermissionMode(permission);
     }
+    if (mode === 'DANGER_FULL_ACCESS' && sessionId) {
+      // 切到完全权限后，之前因沙箱失败排队的“仅本次脱沙箱”审批已失去意义；直接放行，
+      // 避免用户切了全权还要手动点旧审批。
+      const pending = Object.values(useStore.getState().pendingApprovals || {});
+      for (const item of pending) {
+        if (String(item.structuredArgs?.sandboxMode ?? '') === 'unsandboxed_once') {
+          await store.resolveApproval(item.callId, true, sessionId);
+        }
+      }
+    }
   }
 
   function focusToolbarTrigger(panel: Exclude<ToolbarPanel, null>) {
