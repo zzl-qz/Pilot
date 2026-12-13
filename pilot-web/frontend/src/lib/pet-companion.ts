@@ -15,6 +15,14 @@ export interface PetSnapshot {
   approvals: number;
   /** 本会话待选择数（ask_user 之类）。 */
   questions: number;
+  /** 其他会话待批准数（跨会话感知用）。 */
+  otherSessionApprovals?: number;
+  /** 其他会话待选择数（跨会话感知用）。 */
+  otherSessionQuestions?: number;
+  /** 当前排队等待发送的任务数。 */
+  queuedCount?: number;
+  /** 本轮运行开始时间戳（毫秒）。 */
+  runStartedAt?: number;
   /** 人话阶段，直接复用 lib/interaction 的 runPhase 结果，不再自己造一套文案。 */
   phase: string;
   /** 上一轮改动文件数，用于「干完了」姿态的进度文案。 */
@@ -59,6 +67,13 @@ const LINES: Record<PetMood, readonly string[]> = {
   idle: ['doro 在待命', '有活随时喊我', '趴在键盘上等你']
 };
 
+const PAT_LINES: readonly string[] = [
+  '蹭蹭主人的手，元气充满啦！',
+  'doro 收到鼓励了，继续陪你写代码~',
+  '被夸得好开心，随时待命干活！',
+  '咕噜咕噜…电量已充至 100%！'
+];
+
 function pick(lines: readonly string[], variant: number): string {
   if (lines.length === 0) return '';
   const index = Math.abs(Math.trunc(Number(variant) || 0)) % lines.length;
@@ -70,6 +85,12 @@ function waitingDetail(approvals: number, questions: number): string {
   if (approvals > 0) parts.push(`待批准 ${approvals} 项`);
   if (questions > 0) parts.push(`待选择 ${questions} 项`);
   return parts.join(' · ');
+}
+
+function otherWaitingCount(snapshot: PetSnapshot): number {
+  const approvals = Math.max(0, Number(snapshot.otherSessionApprovals) || 0);
+  const questions = Math.max(0, Number(snapshot.otherSessionQuestions) || 0);
+  return approvals + questions;
 }
 
 /** runPhase 里这些阶段说明模型已经动手了，其余「正在…」只是思考或收尾。 */
@@ -88,6 +109,7 @@ function moodOf(snapshot: PetSnapshot): PetMood {
   if (!snapshot.connected) return 'offline';
   if (snapshot.approvals > 0 || snapshot.questions > 0) return 'waiting';
   if (snapshot.running) return WORKING_PHASES.has(snapshot.phase) ? 'working' : 'thinking';
+  if (otherWaitingCount(snapshot) > 0) return 'waiting';
   if (snapshot.outcome === 'NEED_INPUT') return 'waiting';
   if (/error|fail/i.test(snapshot.outcome)) return 'error';
   if (snapshot.changedFiles > 0) return 'done';
@@ -101,23 +123,55 @@ export function petMoodOf(snapshot: PetSnapshot): PetMood {
 export function petViewOf(snapshot: PetSnapshot, variant = 0): PetView {
   const mood = moodOf(snapshot);
   const phase = String(snapshot.phase || '').trim();
+  const queued = Math.max(0, Number(snapshot.queuedCount) || 0);
+  const queueSuffix = queued > 0 ? ` · 排队 ${queued} 条` : '';
   let detail = '';
   if (mood === 'waiting') {
-    detail = waitingDetail(snapshot.approvals, snapshot.questions) || phase || '等你回来继续';
+    const localWaiting = waitingDetail(snapshot.approvals, snapshot.questions);
+    const otherWaiting = otherWaitingCount(snapshot);
+    detail = localWaiting || (otherWaiting > 0 ? `其他会话待处理 ${otherWaiting} 项` : phase || '等你回来继续');
   } else if (mood === 'working') {
-    detail = phase || '正在干活';
+    detail = `${phase || '正在干活'}${queueSuffix}`;
   } else if (mood === 'thinking') {
-    detail = snapshot.cancelling ? '正在收尾，马上停' : phase || '模型在想，还没动工具';
+    detail = `${snapshot.cancelling ? '正在收尾，马上停' : phase || '模型在想，还没动工具'}${queueSuffix}`;
   } else if (mood === 'done') {
     detail = `刚结束 · 动了 ${snapshot.changedFiles} 个文件`;
   } else if (mood === 'idle') {
-    detail = snapshot.planTotal > 0 ? `计划 ${Math.min(snapshot.planDone, snapshot.planTotal)}/${snapshot.planTotal}` : '没有正在跑的任务';
+    if (snapshot.planTotal > 0) detail = `计划 ${Math.min(snapshot.planDone, snapshot.planTotal)}/${snapshot.planTotal}`;
+    else detail = queued > 0 ? `待发送队列 ${queued} 条` : '没有正在跑的任务';
   } else if (mood === 'offline') {
     detail = '连接已断开，数据可能不是最新的';
   } else {
     detail = phase || '上一轮没跑通';
   }
   return { mood, label: LABELS[mood], line: pick(LINES[mood], variant), detail };
+}
+
+/** 根据累计摸摸头次数返回温暖互动回应文案。 */
+export function petPatLine(count: number): string {
+  const index = Math.max(0, Math.trunc(Number(count) || 1) - 1);
+  return pick(PAT_LINES, index);
+}
+
+/** 将本轮开始时间戳格式化为简短耗时标签（如 15s / 2m 08s），未运行时返回空串。 */
+export function formatPetElapsed(startedAt: number, now = Date.now()): string {
+  if (!Number.isFinite(startedAt) || startedAt <= 0) return '';
+  const totalSec = Math.max(0, Math.floor((now - startedAt) / 1000));
+  if (totalSec < 60) return `${totalSec}s`;
+  if (totalSec < 3600) {
+    const mins = Math.floor(totalSec / 60);
+    const secs = String(totalSec % 60).padStart(2, '0');
+    return `${mins}m ${secs}s`;
+  }
+  const hours = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  return `${hours}h ${mins}m`;
+}
+
+/** 仅在切入待处理、完成或出错等重要节点时主动轻量冒泡，避免日常工作打扰。 */
+export function shouldAutoPeek(prevMood: PetMood | null, nextMood: PetMood): boolean {
+  if (!prevMood || prevMood === nextMood) return false;
+  return nextMood === 'waiting' || nextMood === 'done' || nextMood === 'error';
 }
 
 export interface PetPlacement {
@@ -218,5 +272,63 @@ export function writePetPlacement(placement: PetPlacement | null | undefined, st
   } catch {
     // 存不下只影响下次启动的位置，不阻断当前拖动。
     return;
+  }
+}
+
+export type PetSize = 'normal' | 'compact';
+
+export interface PetPreferences {
+  size: PetSize;
+  autoPeek: boolean;
+  patCount: number;
+}
+
+export const PET_PREFS_KEY = 'pilot.pet.prefs';
+export const PET_PREFS_EVENT = 'pilot:pet-prefs-change';
+export const PET_RESET_EVENT = 'pilot:pet-reset-position';
+export const DEFAULT_PET_PREFERENCES: PetPreferences = { size: 'normal', autoPeek: true, patCount: 0 };
+
+/** 读取桌宠尺寸、主动冒泡与累计互动偏好，损坏数据时安全回退默认值。 */
+export function readPetPreferences(storage?: PetStorage | null): PetPreferences {
+  if (!storage || typeof storage.getItem !== 'function') return { ...DEFAULT_PET_PREFERENCES };
+  try {
+    const raw = storage.getItem(PET_PREFS_KEY);
+    if (!raw) return { ...DEFAULT_PET_PREFERENCES };
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return { ...DEFAULT_PET_PREFERENCES };
+    return {
+      size: parsed.size === 'compact' ? 'compact' : 'normal',
+      autoPeek: parsed.autoPeek !== false,
+      patCount: Math.max(0, Math.trunc(Number(parsed.patCount) || 0))
+    };
+  } catch (readError) {
+    console.debug('[pet] 读取桌宠偏好失败，已回退默认偏好', readError);
+    return { ...DEFAULT_PET_PREFERENCES };
+  }
+}
+
+/** 持久化桌宠尺寸、主动冒泡与累计互动偏好。 */
+export function writePetPreferences(prefs: PetPreferences, storage?: PetStorage | null): void {
+  if (!storage || typeof storage.setItem !== 'function') return;
+  try {
+    storage.setItem(PET_PREFS_KEY, JSON.stringify({
+      size: prefs.size === 'compact' ? 'compact' : 'normal',
+      autoPeek: prefs.autoPeek !== false,
+      patCount: Math.max(0, Math.trunc(Number(prefs.patCount) || 0))
+    }));
+  } catch (writeError) {
+    console.debug('[pet] 写入桌宠偏好失败', writeError);
+  }
+}
+
+export function notifyPetPreferencesChanged(prefs: PetPreferences): void {
+  if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+    window.dispatchEvent(new CustomEvent(PET_PREFS_EVENT, { detail: prefs }));
+  }
+}
+
+export function notifyPetPositionReset(): void {
+  if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+    window.dispatchEvent(new CustomEvent(PET_RESET_EVENT));
   }
 }
