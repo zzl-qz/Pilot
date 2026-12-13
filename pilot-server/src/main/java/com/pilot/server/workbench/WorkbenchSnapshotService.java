@@ -77,6 +77,6 @@ public class WorkbenchSnapshotService {
             return health;
         }
         return new HealthResponse(health.status(), health.model(), health.tools(), health.permissionMode(), "",
-            health.frontendStale());
+            health.frontendStale(), health.sandbox());
     }
 }

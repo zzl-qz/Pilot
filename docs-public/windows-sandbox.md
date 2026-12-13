@@ -1,0 +1,58 @@
+# Windows 命令沙箱（fail-closed）
+
+Pilot 在 Windows 上用「受限令牌 + Low 完整性标签」限制命令能写哪里。设计对齐 DSH 的
+`windows-acl` 后端：**写受限、读不限制、网络不限制**，并且隔离建立不起来时命令直接不执行，
+绝不静默改到本机裸跑。
+
+## 模型
+
+- 令牌：限制 SID 列表 = `登录 SID + Everyone + 工作区能力 SID`，并降到 Low 完整性。
+  - 登录 SID/Everyone 是 keep-alive：缺了它们，node/python 会在启动阶段 `0xC0000142`，
+    git 打开 `NUL` 会报 `Permission denied`。
+  - Everyone 带来的宽泛写权限由「令牌 Low + 授权目录 Low 标签」压回来。
+- 授权：只对**根目录**写一次（工作区、`--write` 的缓存目录、私有临时目录），Windows 把可继承
+  的 ACE 和 Low 标签传播到整棵子树；`Everyone` 被 deny 掉 `FILE_DELETE_CHILD`。
+- 私有临时目录必须在工作区之外；创建后先补当前用户完全控制（打 Low 标签需要 `WRITE_OWNER`）。
+- 拒绝的写法：命令能跑、但写到工作区外/改 `.git/config` 会得到 Access is denied。
+
+## 强度：partial，不是 full
+
+和 DSH 一样，Windows 后端只能承诺 **partial**：
+
+- NTFS 硬链接可以让授权文件从工作区外访问；
+- 读盘不受限（沙箱只限制写）；
+- 被其它 AppContainer 工具改过 ACL 的目录可能读不了。
+
+`/api/health` 的 `sandbox.enforcement` 会如实返回 `partial`，界面不要显示成完全隔离。
+
+## fail-closed 与诊断
+
+- 运行器缺失、令牌建不出、冒烟起不来、授权失败：命令**不执行**，退出码 127，stderr 带
+  `pilot-sandbox:` 诊断行；工具结果会以 `ERROR: 沙箱未能建立，命令没有执行` 开头。
+- `/api/health` 的 `sandbox` 字段给出 `enabled / available / enforcement / detail / repairHint`。
+
+## 修复与回滚
+
+```powershell
+.\scripts\repair-windows-sandbox-acl.ps1 -Path "E:\Pilot" -AllowRoot "E:\Pilot"
+```
+
+脚本调用运行器的 `--repair-acl`：从目标向上逐级检查 `WRITE_DAC/WRITE_OWNER`，缺的补当前用户
+完全控制并回读验证，再对目标子树做有界扫描。只加权限、不改 owner、不删 deny、不跟 reparse point。
+
+输出目录（默认 `<仓库>/.pilot/acl-repair`）：
+
+| 文件 | 内容 |
+|---|---|
+| `acl-report.jsonl` | 每个目录的处理结果 + `recap`（含 `nextAction`） |
+| `acl-backup.jsonl` | 修复前的 DACL（SDDL） |
+| `acl-restore.ps1` | 按反向顺序回滚的命令（`--restore-acl <path> <sddl>`） |
+
+修复后重跑原来失败的操作；仍然被拒且 `nextAction=stop` 时，说明有 deny ACE 或目录不归当前用户
+所有，需要用户手动处理（脚本不会删 deny、不会改 owner）。
+
+## 运行器放在哪
+
+优先 `<数据目录>/bin/pilot-sandbox.exe`（数据目录可用 `PILOT_DATA_DIR` 指到别的盘），仓库
+`.pilot/bin` 只是兜底。**运行器不能放在带 Low 完整性标签的目录里**：那样它自己也会以 Low
+运行，连工作区的 ACL 都改不了（`SetNamedSecurityInfo` 返回 5）。

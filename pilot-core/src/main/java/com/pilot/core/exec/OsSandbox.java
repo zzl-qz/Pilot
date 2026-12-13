@@ -72,8 +72,30 @@ public final class OsSandbox {
                 : "macOS 未检测到 /usr/bin/sandbox-exec";
             case LINUX -> findBwrap(null) != null ? "Linux bubblewrap 就绪" : "Linux 未检测到 bubblewrap (bwrap)";
             case WINDOWS -> windowsRunner() != null ? "Windows 受限令牌运行器就绪"
-                : "Windows 当前在本机执行（未找到 pilot-sandbox.exe，可用 scripts/build-windows-sandbox.ps1 构建）";
+                : "Windows 未找到 pilot-sandbox.exe（fail-closed：命令不会执行，可用 scripts/build-windows-sandbox.ps1 构建）";
         };
+    }
+
+    /** Windows 是否找到了运行器；fail-closed 模式下这决定命令能不能跑。 */
+    public static boolean windowsRunnerPresent() {
+        return HostOs.isWindows() && windowsRunner() != null;
+    }
+
+    /**
+     * 当前平台是否真的能建立沙箱。作为命令沙箱开关的默认值：能建立就默认开启（和 DSH 一样默认受隔离），
+     * 平台没有可用后端时默认关闭，避免把每条命令都直接拒掉。
+     */
+    public static boolean sandboxAvailable() {
+        return switch (Family.current()) {
+            case WINDOWS -> windowsRunner() != null;
+            case MAC -> Files.isExecutable(Path.of("/usr/bin/sandbox-exec"));
+            case LINUX -> findBwrap(null) != null;
+        };
+    }
+
+    /** 当前平台能提供的隔离强度：Windows 受限令牌是 partial（硬链接、读盘不受限），其余是 full。 */
+    public static String enforcement() {
+        return HostOs.isWindows() ? "partial" : "full";
     }
 
     public enum Family {
@@ -281,8 +303,8 @@ public final class OsSandbox {
             return refused("隔离：命令未启动（Windows 受限令牌建立失败，沙箱未能建立，退出码 " + status + "）");
         }
         if (!smokePassed(runner)) {
-            return refused("隔离：命令未启动（Windows 受限令牌无法启动子进程，沙箱未能建立；"
-                + "运行 scripts/repair-windows-sandbox-acl.ps1 排查文件权限后重试）");
+            return refused(
+                "隔离：命令未启动（Windows 受限令牌无法启动子进程，沙箱未能建立；" + "运行 scripts/repair-windows-sandbox-acl.ps1 排查文件权限后重试）");
         }
         Path temp = sandboxTempDirectory(workspace);
         List<String> argv = new ArrayList<>();
@@ -303,7 +325,7 @@ public final class OsSandbox {
         }
         argv.add("--");
         argv.addAll(command);
-        return new Launch(List.copyOf(argv), "隔离：Windows 受限令牌（写入已限制，工作区、构建缓存与本次私有临时目录可写，读盘和网络仍按系统原样）", true);
+        return new Launch(List.copyOf(argv), "隔离：Windows 受限令牌（partial：写入已限制，工作区、构建缓存与本次私有临时目录可写，读盘和网络仍按系统原样）", true);
     }
 
     /**

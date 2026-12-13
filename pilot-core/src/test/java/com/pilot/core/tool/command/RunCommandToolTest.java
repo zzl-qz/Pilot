@@ -678,6 +678,17 @@ class RunCommandToolTest {
         }
     }
 
+    @Test
+    void recognizesSandboxRunnerFailuresApartFromCommandFailures() {
+        String runnerFailure = "隔离：Windows 受限令牌（写入已限制）\n命令: mvn -v\n退出码: 127\n输出:\n"
+            + "pilot-sandbox: cannot grant write access to the workspace\n";
+
+        assertTrue(RunCommandTool.sandboxRunnerFailed(runnerFailure));
+        assertFalse(RunCommandTool.sandboxRunnerFailed(runnerFailure.replace("退出码: 127", "退出码: 1")));
+        assertFalse(RunCommandTool.sandboxRunnerFailed(runnerFailure.replace("pilot-sandbox:", "maven:")));
+        assertFalse(RunCommandTool.sandboxRunnerFailed(null));
+    }
+
     private RunCommandTool tool() {
         return new RunCommandTool(new PathValidator(workspace));
     }

@@ -61,6 +61,9 @@ import com.pilot.kit.util.Checks;
  */
 public final class RunCommandTool implements Tool, ProducesCheck {
     private static final Pattern EXIT_CODE = Pattern.compile("^退出码: (-?\\d+)", Pattern.MULTILINE);
+    /** 运行器自己的失败退出码（沙箱没建立起来，命令根本没跑），与命令自身失败区分。 */
+    private static final int SANDBOX_RUNNER_FAILURE = 127;
+    private static final String SANDBOX_RUNNER_MARKER = "pilot-sandbox:";
 
     private static final boolean WINDOWS = HostOs.isWindows();
     /** Windows 上常见的 Unix 文件命令：没有对应的可执行文件，原样重试不会变好。 */
@@ -398,6 +401,11 @@ public final class RunCommandTool implements Tool, ProducesCheck {
                 text = text + "\n注意：本次构建删掉了 " + restored + " 个运行中的 class 文件，已从启动快照恢复，服务无需重启。";
             }
         }
+        if (terminal && sandboxRunnerFailed(text)) {
+            // fail-closed 语义：沙箱没建立起来时命令根本没执行，不能当成普通构建失败让模型去读日志。
+            text =
+                "ERROR: 沙箱未能建立，命令没有执行。运行 scripts/repair-windows-sandbox-acl.ps1 -Path <工作区> " + "修复文件权限后重试。\n" + text;
+        }
         // 三平台都在结果尾部标明这次交给谁执行：直接启动、cmd、PowerShell 或 /bin/sh。
         // 必须追加而不是加在开头：结果以 ERROR: 开头是全仓判断失败的口径（succeeded、DocumentIntake 等）。
         if (!prepared.shell().isEmpty() && !text.isEmpty()) {
@@ -471,6 +479,22 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         }
         String leaf = CommandPolicy.leaf(command.strip().split("\\s+")[0]);
         return !LIVE_PROBES.contains(leaf);
+    }
+
+    /**
+     * 运行器自身的失败：退出码 127 且带 {@code pilot-sandbox:} 诊断行，说明命令根本没执行。
+     * 和「命令跑了但被沙箱拒绝」「命令跑了但自己失败」分开，模型才知道该修环境还是改代码。
+     */
+    static boolean sandboxRunnerFailed(String text) {
+        if (text == null || !text.contains(SANDBOX_RUNNER_MARKER)) {
+            return false;
+        }
+        Matcher matcher = EXIT_CODE.matcher(text);
+        Integer code = null;
+        while (matcher.find()) {
+            code = Integer.parseInt(matcher.group(1));
+        }
+        return code != null && code == SANDBOX_RUNNER_FAILURE;
     }
 
     private static boolean succeeded(String text) {

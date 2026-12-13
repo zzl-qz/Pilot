@@ -13,6 +13,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.pilot.core.exec.OsSandbox;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.server.config.AgentProperties;
@@ -44,7 +45,24 @@ public class HealthController {
             workspace = "";
         }
         return new HealthResponse("ok", modelSettings.snapshot().model(), tools, permissionSettings.mode().name(),
-            workspace, frontendStale());
+            workspace, frontendStale(), sandboxStatus());
+    }
+
+    /**
+     * 沙箱状态：是否启用、能不能建立、隔离强度、失败时该跑什么修复命令。
+     *
+     * <p>Windows 的受限令牌按 DSH 的判定只能算 partial（硬链接、读盘不受限），界面和诊断页必须如实显示，
+     * 不能当成 full。
+     */
+    private static SandboxStatus sandboxStatus() {
+        boolean windows = com.pilot.core.util.HostOs.isWindows();
+        boolean enabled = OsSandbox.isSandboxEnabled();
+        boolean available = OsSandbox.sandboxAvailable();
+        String repair = windows
+            ? "沙箱建立失败：运行 scripts/repair-windows-sandbox-acl.ps1 -Path <工作区>；未找到运行器时先运行 scripts/build-windows-sandbox.ps1"
+            : "沙箱建立失败：确认已安装 bubblewrap（Linux）或 sandbox-exec（macOS）";
+        return new SandboxStatus(enabled, enabled && available, OsSandbox.enforcement(),
+            OsSandbox.platformSandboxSummary(), repair);
     }
 
     public HealthResponse health() {
@@ -98,6 +116,17 @@ public class HealthController {
     }
 
     public record HealthResponse(String status, String model, List<String> tools, String permissionMode,
-        String workspace, boolean frontendStale) {
+        String workspace, boolean frontendStale, SandboxStatus sandbox) {
+    }
+
+    /**
+     * @param enabled     用户是否开启了沙箱
+     * @param available   当前机器上这条沙箱链路是否真的能建立
+     * @param enforcement full 或 partial（Windows 受限令牌只能是 partial）
+     * @param detail      平台态摘要，例如“未找到 pilot-sandbox.exe”
+     * @param repairHint  失败时的修复命令
+     */
+    public record SandboxStatus(boolean enabled, boolean available, String enforcement, String detail,
+        String repairHint) {
     }
 }

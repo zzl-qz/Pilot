@@ -70,7 +70,8 @@ public class PermissionSettings {
     }
 
     private boolean restoreSandbox() {
-        return store.find(SANDBOX_KEY).map(raw -> Boolean.parseBoolean(raw.strip())).orElse(false);
+        // 用户没有显式选过时：平台能建立沙箱就默认开启（默认受隔离），建立不了才默认关闭。
+        return store.find(SANDBOX_KEY).map(raw -> Boolean.parseBoolean(raw.strip())).orElse(OsSandbox.sandboxAvailable());
     }
 
     private PermissionMode restore(PermissionMode fallback) {

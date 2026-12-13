@@ -657,15 +657,178 @@ static int collect_chain(const wchar_t *target, const wchar_t *allow_root, wchar
     return count;
 }
 
+/* ---------------- 修复报告 / 备份 / 回滚 ---------------- */
+
+static FILE *repair_report = NULL;
+static FILE *repair_backups = NULL;
+static wchar_t repair_out_dir[PILOT_PATH_CHARS];
+static wchar_t rollback_paths[64][PILOT_PATH_CHARS];
+static wchar_t *rollback_sddl[64];
+static int rollback_count = 0;
+
+static char *to_utf8(const wchar_t *text) {
+    int size = WideCharToMultiByte(CP_UTF8, 0, text, -1, NULL, 0, NULL, NULL);
+    if (size <= 0) {
+        return NULL;
+    }
+    char *out = HeapAlloc(GetProcessHeap(), 0, (SIZE_T)size);
+    if (out == NULL) {
+        return NULL;
+    }
+    if (WideCharToMultiByte(CP_UTF8, 0, text, -1, out, size, NULL, NULL) == 0) {
+        HeapFree(GetProcessHeap(), 0, out);
+        return NULL;
+    }
+    return out;
+}
+
+/* JSON 字符串转义，报告和备份都用 JSONL，路径里的反斜杠必须转义。 */
+static void json_string(const wchar_t *text, char *out, int capacity) {
+    int used = 0;
+    char *raw = to_utf8(text);
+    if (raw == NULL || capacity < 2) {
+        out[0] = 0;
+        return;
+    }
+    for (const char *cursor = raw; *cursor != 0 && used < capacity - 3; ++cursor) {
+        if (*cursor == '\\' || *cursor == '"') {
+            out[used++] = '\\';
+        }
+        out[used++] = *cursor;
+    }
+    out[used] = 0;
+    HeapFree(GetProcessHeap(), 0, raw);
+}
+
+static void report_line(const char *format, const char *path, const char *result) {
+    if (repair_report != NULL) {
+        fprintf(repair_report, format, path, result);
+        fputc('\n', repair_report);
+        fflush(repair_report);
+    }
+}
+
+static wchar_t *dacl_sddl(const wchar_t *path) {
+    PACL dacl = NULL;
+    PSECURITY_DESCRIPTOR descriptor = NULL;
+    LPWSTR sddl = NULL;
+    if (GetNamedSecurityInfoW((LPWSTR)path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &dacl, NULL,
+            &descriptor) != ERROR_SUCCESS) {
+        return NULL;
+    }
+    BOOL ok = ConvertSecurityDescriptorToStringSecurityDescriptorW(descriptor, SDDL_REVISION_1,
+        DACL_SECURITY_INFORMATION, &sddl, NULL) != 0;
+    LocalFree(descriptor);
+    return ok ? (wchar_t *)sddl : NULL;
+}
+
+/* 记录修复前的 DACL，供 --restore-acl 回滚。 */
+static void remember_backup(const wchar_t *path) {
+    if (rollback_count >= 64) {
+        return;
+    }
+    wchar_t *sddl = dacl_sddl(path);
+    if (sddl == NULL) {
+        return;
+    }
+    char escapedPath[PILOT_PATH_CHARS * 2];
+    char escapedSddl[PILOT_PATH_CHARS * 2];
+    json_string(path, escapedPath, (int)sizeof(escapedPath));
+    json_string(sddl, escapedSddl, (int)sizeof(escapedSddl));
+    if (repair_backups != NULL) {
+        fprintf(repair_backups, "{\"path\":\"%s\",\"sddl\":\"%s\"}\n", escapedPath, escapedSddl);
+        fflush(repair_backups);
+    }
+    wcsncpy(rollback_paths[rollback_count], path, PILOT_PATH_CHARS - 1);
+    rollback_paths[rollback_count][PILOT_PATH_CHARS - 1] = 0;
+    rollback_sddl[rollback_count] = sddl;
+    rollback_count++;
+}
+
+static int restore_dacl(const wchar_t *path, const wchar_t *sddl) {
+    PSECURITY_DESCRIPTOR descriptor = NULL;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &descriptor, NULL)) {
+        fprintf(stderr, "pilot-sandbox: restore cannot parse the SDDL (%lu)\n", (unsigned long)GetLastError());
+        return PILOT_RUNNER_FAILURE;
+    }
+    BOOL present = FALSE;
+    PACL dacl = NULL;
+    BOOL defaulted = FALSE;
+    BOOL ok = GetSecurityDescriptorDacl(descriptor, &present, &dacl, &defaulted) != 0 && present;
+    DWORD applied = ok ? SetNamedSecurityInfoW((LPWSTR)path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, dacl,
+                            NULL)
+                       : ERROR_INVALID_PARAMETER;
+    LocalFree(descriptor);
+    if (applied != ERROR_SUCCESS) {
+        fprintf(stderr, "pilot-sandbox: restore failed (%lu) on %ls\n", (unsigned long)applied, path);
+        return PILOT_RUNNER_FAILURE;
+    }
+    printf("RESTORE ok %ls\n", path);
+    return 0;
+}
+
+/* 反向写一份回滚脚本：每个被改过的目录一条 --restore-acl。 */
+static void write_restore_script(const wchar_t *runner) {
+    if (repair_out_dir[0] == 0 || rollback_count == 0) {
+        return;
+    }
+    wchar_t file[PILOT_PATH_CHARS];
+    if (swprintf(file, PILOT_PATH_CHARS, L"%ls\\acl-restore.ps1", repair_out_dir) <= 0) {
+        return;
+    }
+    FILE *script = _wfopen(file, L"wb");
+    if (script == NULL) {
+        return;
+    }
+    fprintf(script, "# Rollback: restore every changed DACL in reverse order\n");
+    for (int i = rollback_count - 1; i >= 0; --i) {
+        // 路径和 SDDL 直接用宽字符输出：这里不是 JSON，不能再带 JSON 转义的反斜杠。
+        fprintf(script, "& '%ls' --restore-acl \"%ls\" \"%ls\"\n", runner, rollback_paths[i], rollback_sddl[i]);
+    }
+    fclose(script);
+    printf("ROLLBACK %ls\n", file);
+}
+
+static void close_repair_files(void) {
+    if (repair_report != NULL) {
+        fclose(repair_report);
+        repair_report = NULL;
+    }
+    if (repair_backups != NULL) {
+        fclose(repair_backups);
+        repair_backups = NULL;
+    }
+    for (int i = 0; i < rollback_count; ++i) {
+        if (rollback_sddl[i] != NULL) {
+            LocalFree(rollback_sddl[i]);
+            rollback_sddl[i] = NULL;
+        }
+    }
+    rollback_count = 0;
+}
+
 /*
  * 诊断并修复：链路上缺 WRITE_DAC/WRITE_OWNER 的目录补当前用户完全控制，逐条回读验证，
  * 再对目标子树做有界扫描。只加权限、不动 owner、不删 deny、不跟 reparse point。
- * 这是显式操作（脚本调用），不在每条命令的热路径上。
+ * 给了 out 目录时写 acl-report.jsonl / acl-backup.jsonl / acl-restore.ps1，形成可回滚闭环。
  */
-static int repair_acl(const wchar_t *target, const wchar_t *allow_root) {
+static int repair_acl(const wchar_t *target, const wchar_t *allow_root, const wchar_t *out, const wchar_t *runner) {
+    if (out != NULL) {
+        wcsncpy(repair_out_dir, out, PILOT_PATH_CHARS - 1);
+        repair_out_dir[PILOT_PATH_CHARS - 1] = 0;
+        ensure_directory(repair_out_dir);
+        wchar_t file[PILOT_PATH_CHARS];
+        if (swprintf(file, PILOT_PATH_CHARS, L"%ls\\acl-report.jsonl", repair_out_dir) > 0) {
+            repair_report = _wfopen(file, L"ab");
+        }
+        if (swprintf(file, PILOT_PATH_CHARS, L"%ls\\acl-backup.jsonl", repair_out_dir) > 0) {
+            repair_backups = _wfopen(file, L"ab");
+        }
+    }
     PSID user = current_user_sid();
     if (user == NULL) {
         fprintf(stderr, "pilot-sandbox: repair cannot read the current user SID\n");
+        close_repair_files();
         return PILOT_RUNNER_FAILURE;
     }
     wchar_t chain[64][PILOT_PATH_CHARS];
@@ -675,18 +838,24 @@ static int repair_acl(const wchar_t *target, const wchar_t *allow_root) {
     int failed = 0;
     /* 从最上层往下修：父目录没有 WRITE_DAC 时，子目录的修复也会被拒绝。 */
     for (int i = count - 1; i >= 0; --i) {
+        char escaped[PILOT_PATH_CHARS * 2];
+        json_string(chain[i], escaped, (int)sizeof(escaped));
         if (path_has_control(chain[i], user)) {
             verified++;
             printf("REPAIR ok %ls (already has control)\n", chain[i]);
+            report_line("{\"path\":\"%s\",\"result\":\"%s\"}", escaped, "already");
             continue;
         }
+        remember_backup(chain[i]);
         if (repair_directory(chain[i], user)) {
             repaired++;
             verified++;
             printf("REPAIR ok %ls (granted full control)\n", chain[i]);
+            report_line("{\"path\":\"%s\",\"result\":\"%s\"}", escaped, "repaired");
         } else {
             failed++;
             printf("REPAIR failed %ls\n", chain[i]);
+            report_line("{\"path\":\"%s\",\"result\":\"%s\"}", escaped, "failed");
         }
     }
     /* 目标子树里有界扫描：只修缺控制权的目录，最多 5000 个。 */
@@ -719,20 +888,33 @@ static int repair_acl(const wchar_t *target, const wchar_t *allow_root) {
                     if (path_has_control(child, user)) {
                         continue;
                     }
+                    char escaped[PILOT_PATH_CHARS * 2];
+                    json_string(child, escaped, (int)sizeof(escaped));
+                    remember_backup(child);
                     if (repair_directory(child, user)) {
                         repaired++;
                         verified++;
                         printf("REPAIR ok %ls (granted full control)\n", child);
+                        report_line("{\"path\":\"%s\",\"result\":\"%s\"}", escaped, "repaired");
                     } else {
                         failed++;
                         printf("REPAIR failed %ls\n", child);
+                        report_line("{\"path\":\"%s\",\"result\":\"%s\"}", escaped, "failed");
                     }
                 } while (FindNextFileW(find, &item));
                 FindClose(find);
             }
         }
     }
-    printf("RECAP repaired=%d verified=%d failed=%d\n", repaired, verified, failed);
+    write_restore_script(runner);
+    const char *nextAction = failed > 0 ? "stop" : (repaired > 0 ? "verify_original_confined_operation" : "stop");
+    printf("RECAP repaired=%d verified=%d failed=%d nextAction=%s\n", repaired, verified, failed, nextAction);
+    if (repair_report != NULL) {
+        fprintf(repair_report, "{\"recap\":true,\"repaired\":%d,\"verified\":%d,\"failed\":%d,\"nextAction\":\"%s\"}\n",
+            repaired, verified, failed, nextAction);
+        fflush(repair_report);
+    }
+    close_repair_files();
     LocalFree(user);
     return failed == 0 ? 0 : PILOT_RUNNER_FAILURE;
 }
@@ -820,15 +1002,27 @@ int main(void) {
     if (argc >= 3 && wcscmp(argv[1], L"--repair-acl") == 0) {
         static wchar_t repair_path[PILOT_PATH_CHARS];
         static wchar_t allow_root[PILOT_PATH_CHARS];
+        static wchar_t out_dir[PILOT_PATH_CHARS];
         absolute_path(argv[2], repair_path);
         const wchar_t *allow = NULL;
+        const wchar_t *out = NULL;
         for (int i = 3; i + 1 < argc; ++i) {
             if (wcscmp(argv[i], L"--allow-root") == 0) {
                 absolute_path(argv[i + 1], allow_root);
                 allow = allow_root;
+            } else if (wcscmp(argv[i], L"--out") == 0) {
+                absolute_path(argv[i + 1], out_dir);
+                out = out_dir;
             }
         }
-        status = repair_acl(repair_path, allow);
+        status = repair_acl(repair_path, allow, out, argv[0]);
+        LocalFree(argv);
+        return status;
+    }
+    if (argc >= 4 && wcscmp(argv[1], L"--restore-acl") == 0) {
+        static wchar_t restore_path[PILOT_PATH_CHARS];
+        absolute_path(argv[2], restore_path);
+        status = restore_dacl(restore_path, argv[3]);
         LocalFree(argv);
         return status;
     }
