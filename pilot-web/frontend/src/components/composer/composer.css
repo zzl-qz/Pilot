@@ -13,6 +13,10 @@ html[data-theme] .composer-wrap.conversation-composer {
   --composer-btn-size: var(--control-sm);
   --composer-send-size: var(--control-row);
 
+  /* 输入区整块高于消息流底部停靠栏：.composer 的 inline-size 容器会自建层叠上下文，
+     不提升外层时内层浮层（权限/模型/用量）会被 dock 的 z-index 压住。 */
+  position: relative;
+  z-index: 4;
   padding: var(--space-2) var(--conversation-gutter) max(var(--space-4), env(safe-area-inset-bottom));
   flex: none;
 }

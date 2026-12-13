@@ -118,6 +118,15 @@ async function run(page,name){
  await page.locator('.turn-card.is-continued summary').click();
  await page.screenshot({path:join(output,`${name}-history-hierarchy.png`),timeout:20000,animations:'disabled'});
  await page.reload();await page.locator('#run-state').waitFor();
+ // 权限菜单是浮层：壁纸隔离层下必须整体压住消息流底部停靠栏，不能被 plan-card 穿插。
+ await page.evaluate(()=>{store.setState(s=>({thread:{...s.thread,rows:[...s.thread.rows,{type:'plan',key:'plan-dock-layer',items:[{step:'验证 Java 编译与前端类型检查',status:'in_progress'}]}]}}));document.documentElement.dataset.bgActive='true';document.documentElement.dataset.bgScope='thread';});
+ await page.locator('.thread-footer-dock .plan-card').first().waitFor();
+ await page.locator('#perm-chip').click();await page.locator('#perm-menu').waitFor();
+ const layer=await page.evaluate(()=>{const menu=document.querySelector('#perm-menu'),dock=document.querySelector('.thread-footer-dock');const m=menu.getBoundingClientRect(),d=dock.getBoundingClientRect();const top=Math.max(m.top,d.top),bottom=Math.min(m.bottom,d.bottom);let covered=0;for(let y=top+2;y<bottom-2;y+=4)for(let x=m.left+4;x<m.right-4;x+=8){const hit=document.elementFromPoint(x,y);if(!hit||!menu.contains(hit))covered+=1;}return {overlap:Math.round(bottom-top),covered};});
+ assert.ok(layer.overlap>0,`权限菜单与底部停靠栏应有重叠，实际 ${layer.overlap}px`);
+ assert.equal(layer.covered,0,'权限菜单应压在底部停靠栏之上');
+ await page.screenshot({path:join(output,`${name}-perm-menu-layer.png`),animations:'disabled'});
+ await page.reload();await page.locator('#run-state').waitFor();
  await page.evaluate(()=>{
   const state=store.getState();
   state.setUi({inspectorOpen:true,inspectorTab:'preview',previewPath:'pilot-core/src/main/java/Example.java'});
