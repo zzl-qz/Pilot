@@ -33,11 +33,13 @@ class CodeIndexAndGraphTest {
         Path source = writeFile("src/main/java/demo/PriceCalculator.java",
             "package demo;\npublic class PriceCalculator {\n  int calculateTotal(int a) { return a; }\n}\n");
         writeFile("node_modules/ignored/Fake.ts", "export function fakeSymbol() { return 1; }\n");
+        writeFile(".pilot-eval/commit-eval/ws/Duplicated.java", "package demo;\npublic class Duplicated {}\n");
 
         CodeIndex index = new CodeIndex(workspace);
         assertEquals(1, index.refreshWorkspace());
         assertEquals(0, index.refreshWorkspace());
         assertTrue(index.findDefinitions("fakeSymbol").isEmpty());
+        assertTrue(index.findDefinitions("Duplicated").isEmpty(), "评测副本不应进入代码索引");
 
         Files.writeString(source,
             "package demo;\npublic class PriceCalculator {\n  int calculateTotal(int a) { return a + 1; }\n}\n",

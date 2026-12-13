@@ -20,7 +20,7 @@ import com.pilot.kit.util.Copies;
 final class CodeIndexDiskReader {
     static final long MAX_INDEXABLE_BYTES = 1024L * 1024L;
     private static final Set<String> SKIPPED_DIRECTORIES = Set.of(".git", "node_modules", "target", "build", "dist",
-        ".next", ".venv", "__pycache__", ".idea", ".vscode", ".pilot", "out");
+        ".next", ".venv", "__pycache__", ".idea", ".vscode", ".pilot", ".pilot-eval", ".pilot-maintenance", "out");
 
     private CodeIndexDiskReader() {
     }
