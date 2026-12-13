@@ -119,8 +119,6 @@ export function ComposerToolbar({
   const cancelling = useStore((state) => state.cancelling);
   const permissionMode = useStore((state) => normalizePermission(state.permissionMode));
   const completionChecks = useStore((state) => Boolean(state.completionChecks));
-  const sandboxEnabled = useStore((state) => Boolean(state.sandboxEnabled));
-  const sandboxStatus = useStore((state) => state.sandboxStatus || '');
   const modelOptions = useStore((state) => state.modelOptions);
   const settingsData = useStore((state) => state.settingsData);
   // /api/settings 的字段是 model（字符串）+ modelEndpoint，不是嵌套对象
@@ -399,29 +397,6 @@ export function ComposerToolbar({
                   </span>
                 </span>
               </ActionButton>
-              <ActionButton
-                id="sandbox-menu-item"
-                className="composer-permission-option"
-                variant="ghost"
-                size="sm"
-                width="100%"
-                role="menuitemcheckbox"
-                aria-checked={sandboxEnabled}
-                label="OS 命令沙箱"
-                icon={<Icon name="terminal" />}
-                onClick={() => {
-                  setToolbarPanel(null);
-                  void useStore.getState().saveSandboxEnabled(!sandboxEnabled);
-                }}
-              >
-                <span className="composer-permission-content">
-                  <span className="composer-permission-text">
-                    <strong>OS 命令沙箱</strong>
-                    <span>{sandboxEnabled ? (sandboxStatus || '已开启 OS 级文件与网络隔离') : '开启后命令运行在 OS 隔离沙箱内'}</span>
-                  </span>
-                  {sandboxEnabled && <Icon name="check" />}
-                </span>
-              </ActionButton>
               <div className="composer-popover-section" id="effort-menu" role="group" aria-label="推理力度">
                 <p className="composer-popover-label">
                   推理力度 (/effort) · {effort.reasoningEffort ? `已请求${effort.label}` : effort.label}
@@ -561,19 +536,6 @@ export function ComposerToolbar({
             </div>
           )}
         </div>
-        <ActionButton
-          id="sandbox-chip"
-          className={`composer-choice composer-sandbox-chip${sandboxEnabled ? ' is-enabled' : ''}`}
-          size="sm"
-          variant="ghost"
-          aria-pressed={sandboxEnabled}
-          label={sandboxEnabled ? 'OS 命令沙箱：已开启' : 'OS 命令沙箱：未开启'}
-          title={sandboxEnabled ? `OS 命令沙箱已开启${sandboxStatus ? `（${sandboxStatus}）` : ''}` : '点击开启 OS 命令沙箱隔离'}
-          icon={<Icon name="terminal" />}
-          onClick={() => void useStore.getState().saveSandboxEnabled(!sandboxEnabled)}
-        >
-          <span className="composer-sandbox-label">{sandboxEnabled ? 'OS 沙箱 · 开' : 'OS 沙箱'}</span>
-        </ActionButton>
         <div className="perm-picker composer-model-picker">
           <ActionButton
             id="model-chip"

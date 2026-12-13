@@ -275,55 +275,49 @@ export function Sidebar() {
           id="nav-message-search"
           variant="ghost"
           size="xs"
+          isIconOnly
           active={searchOpen}
           className="sidebar-nav-item"
           icon={<Icon name="search" />}
           label="全文搜索消息与书签"
           title={`全文搜索消息与书签（${shortcut('mod+shift+f')}）`}
           onClick={() => openUi({ searchOpen: true })}
-        >
-          <span>全文搜索</span>
-        </ActionButton>
+        />
         <ActionButton
           id="nav-inbox"
           variant="ghost"
           size="xs"
+          isIconOnly
           active={resultsOpen}
-          className="sidebar-nav-item"
+          className={`sidebar-nav-item${unread > 0 ? ' has-badge' : ''}`}
           icon={<Icon name="inbox" />}
-          label="任务收件箱"
+          label={unread > 0 ? `任务收件箱（${unread} 条未读）` : '任务收件箱'}
           title={unread > 0 ? `任务收件箱 · ${unread} 条未读` : '任务收件箱'}
-          endContent={unread > 0 ? <span className="sidebar-nav-badge tabular-nums" aria-label={`${unread} 条未读`}>{unread}</span> : undefined}
           onClick={() => openUi({ resultsOpen: true, resultTarget: null })}
-        >
-          <span>收件箱</span>
-        </ActionButton>
+        />
         <ActionButton
           id="nav-agent-manager"
           variant="ghost"
           size="xs"
+          isIconOnly
           active={agentManagerOpen}
-          className="sidebar-nav-item"
+          className={`sidebar-nav-item${pendingAttentionCount > 0 ? ' has-badge' : ''}`}
           icon={<Icon name="agents" />}
           label="多任务总览"
           title="多任务总览：跨工作区查看活跃任务、待审批与产物"
-          endContent={pendingAttentionCount > 0 ? <span className="sidebar-nav-badge tabular-nums">{pendingAttentionCount}</span> : undefined}
           onClick={() => openUi({ agentManagerOpen: true })}
-        >
-          <span>多任务</span>
-        </ActionButton>
+        />
         <ActionButton
           id="nav-scratch-session"
           variant="ghost"
           size="xs"
+          isIconOnly
           className="sidebar-nav-item"
           icon={<Icon name="spark" />}
           label="随手会话"
           title="不绑定项目，在独立临时目录开启收紧权限的一次性会话"
           onClick={startScratchSession}
-        >
-          <span>随手会话</span>
-        </ActionButton>
+        />
       </nav>
 
       <TextInput
@@ -483,43 +477,6 @@ export function Sidebar() {
         </div>
       )}
       <div className="sidebar-footer-nav" role="navigation" aria-label="全局功能">
-        <ActionButton
-          id="nav-schedules"
-          variant="ghost"
-          size="xs"
-          className="sidebar-footer-btn"
-          icon={<Icon name="clock" />}
-          label="定时任务"
-          title="定时任务"
-          onClick={() => openUi({ schedulesOpen: true, scheduleDraft: null })}
-        >
-          <span>定时</span>
-        </ActionButton>
-        <ActionButton
-          id="mobile-connect"
-          variant="ghost"
-          size="xs"
-          className="sidebar-footer-btn"
-          icon={<Icon name="phone" />}
-          label="连接手机"
-          title="连接手机"
-          onClick={() => openUi({ mobileConnectionOpen: true })}
-        >
-          <span>手机</span>
-        </ActionButton>
-        <ActionButton
-          id="settings-open"
-          variant="ghost"
-          size="xs"
-          className="sidebar-footer-btn"
-          icon={<Icon name="settings" />}
-          label={pendingMemoryDrafts > 0 ? `设置 (${shortcut(',')}) · 待审 ${pendingMemoryDrafts}` : `设置 (${shortcut(',')})`}
-          title={pendingMemoryDrafts > 0 ? `设置 (${shortcut(',')}) · ${pendingMemoryDrafts} 条待审记忆` : `设置 (${shortcut(',')})`}
-          endContent={pendingMemoryDrafts > 0 ? <span className="sidebar-nav-dot" aria-label={`${pendingMemoryDrafts} 条待审记忆`} /> : undefined}
-          onClick={() => openUi({ settingsOpen: true })}
-        >
-          <span>设置</span>
-        </ActionButton>
         <details
           className="navigation-rail-more sidebar-more"
           ref={moreRef}
@@ -566,6 +523,24 @@ export function Sidebar() {
             <span>更多</span>
           </summary>
           <div id="navigation-more-menu" className="navigation-more-menu" role="menu" aria-label="更多功能">
+            <SidebarMenuButton
+              id="nav-schedules"
+              icon="clock"
+              label="定时任务"
+              onClick={() => invokeMore(() => openUi({ schedulesOpen: true, scheduleDraft: null }))}
+            />
+            <SidebarMenuButton
+              id="mobile-connect"
+              icon="phone"
+              label="连接手机"
+              onClick={() => invokeMore(() => openUi({ mobileConnectionOpen: true }))}
+            />
+            <SidebarMenuButton
+              id="settings-open"
+              icon="settings"
+              label={pendingMemoryDrafts > 0 ? `设置 · ${pendingMemoryDrafts} 条待审记忆` : '设置'}
+              onClick={() => invokeMore(() => openUi({ settingsOpen: true }))}
+            />
             <SidebarMenuButton
               id="nav-ideas"
               icon="note"

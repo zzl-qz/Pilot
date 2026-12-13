@@ -135,12 +135,12 @@ export function PermissionSettings() {
 const SANDBOX_OPTIONS = [
   {
     enabled: false,
-    label: '关闭（默认 · 本机直接执行）',
-    hint: '命令直接在本机工作区执行（仍受工作区路径边界、敏感文件审批与危险命令拦截保护）。'
+    label: '关闭（命令直接在本机执行）',
+    hint: '关闭后命令不再经过 OS 沙箱，写入不受限，只在排查沙箱问题时临时关闭；建议保持开启。'
   },
   {
     enabled: true,
-    label: '开启（OS 级命令沙箱隔离）',
+    label: '开启（默认，平台支持时）',
     hint: '按平台调用 macOS Seatbelt / Linux bubblewrap / Windows 受限令牌运行器隔离工作区外写入与敏感凭据目录。'
   }
 ] as const;
@@ -221,7 +221,7 @@ function CommandSandboxSection() {
   return (
     <BooleanChoiceSection
       title="命令沙箱"
-      description={`当前为${enabled ? '开启（OS 级隔离）' : '关闭（默认）'}。${statusSuffix}`}
+      description={`当前为${enabled ? '开启（OS 级隔离）' : '关闭（本机直接执行）'}。${statusSuffix}`}
       groupId="sandbox-options"
       options={SANDBOX_OPTIONS}
       enabled={enabled}
