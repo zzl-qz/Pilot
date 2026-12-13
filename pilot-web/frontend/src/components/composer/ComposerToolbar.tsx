@@ -126,6 +126,7 @@ export function ComposerToolbar({
   const sessionSandboxMode = useStore((state) => state.sessionSandboxMode || 'WORKSPACE_WRITE');
   const sessionPermissionMode = useStore((state) => state.sessionPermissionMode || 'AUTO_EDIT');
   const globalPermissionMode = useStore((state) => state.permissionMode);
+  const pendingApprovals = useStore((state) => state.pendingApprovals);
   const sandboxMode = sessionId ? sessionSandboxMode : globalSandboxMode;
   const modelOptions = useStore((state) => state.modelOptions);
   const settingsData = useStore((state) => state.settingsData);
@@ -222,6 +223,15 @@ export function ComposerToolbar({
       void useStore.getState().loadSessionPermissionMode();
     }
   }, [sessionId]);
+
+  useEffect(() => {
+    if (!sessionId || sandboxMode !== 'DANGER_FULL_ACCESS' || !pendingApprovals) return;
+    for (const item of Object.values(pendingApprovals)) {
+      if (String(item.structuredArgs?.sandboxMode ?? '') === 'unsandboxed_once') {
+        void useStore.getState().resolveApproval(item.callId, true, sessionId);
+      }
+    }
+  }, [sessionId, sandboxMode, pendingApprovals]);
 
   useLayoutEffect(() => {
     if (permOpen) permMenuRef.current?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus({ preventScroll: true });
