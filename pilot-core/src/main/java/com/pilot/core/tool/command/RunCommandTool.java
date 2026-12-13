@@ -1351,6 +1351,10 @@ public final class RunCommandTool implements Tool, ProducesCheck {
                         : SandboxMode.DANGER_FULL_ACCESS;
                 }
             }
+            String prepareError = OsSandbox.prepareWindowsWorkspace(paths.root(), paths.roots(), mode);
+            if (prepareError != null) {
+                return new CommandLaunch(null, prepareError);
+            }
             OsSandbox.Launch sandbox = OsSandbox.wrap(command, paths.root(), paths.roots(), mode, workdir);
             if (sandbox.command().isEmpty()) {
                 return new CommandLaunch(null, sandbox.label());

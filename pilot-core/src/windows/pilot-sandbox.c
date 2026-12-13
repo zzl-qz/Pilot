@@ -29,6 +29,10 @@
 #define PILOT_MAX_WRITES 16
 #define PILOT_MAX_DENIES 64
 #define PILOT_MAX_COMMAND 32768
+#define PILOT_LOCK_BFS_CAP 2048
+#define PILOT_LOCK_MAX_ENTRIES 2000
+#define PILOT_LOCK_BUDGET_MS 1200u
+#define PILOT_LOCK_PREPARE_BUDGET_MS 2500u
 /* runner 自身的失败（不是命令失败、也不是被沙箱拒绝）：Java 侧按这个退出码判「沙箱坏了」。 */
 #define PILOT_RUNNER_FAILURE 127
 
@@ -154,8 +158,6 @@ static HANDLE restricted_token(PSID capability, PSID cache, PSID logon, PSID wor
     sids[1].Attributes = 0;
     sids[2].Sid = capability;
     sids[2].Attributes = 0;
-    sids[2].Sid = capability;
-    sids[2].Attributes = 0;
     sids[3].Sid = cache;
     sids[3].Attributes = 0;
     if (!OpenProcessToken(GetCurrentProcess(),
@@ -254,34 +256,46 @@ static BOOL acl_has_on_path(const wchar_t *path, PSID sid, BOOL deny) {
     return present;
 }
 
-/* 拒绝 ACE 会被 SetEntriesInAcl 排到允许 ACE 之前，所以 deny 优先于同一 SID 的允许。 */
-static BOOL apply_ace(const wchar_t *path, PSID sid, BOOL deny, BOOL directory) {
-    BOOL applied = FALSE;
-    PACL existing = NULL;
-    PSECURITY_DESCRIPTOR descriptor = NULL;
-    if (GetNamedSecurityInfoW((LPWSTR)path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &existing, NULL,
-            &descriptor) == ERROR_SUCCESS) {
-        EXPLICIT_ACCESSW request;
-        ZeroMemory(&request, sizeof(request));
-        request.grfAccessPermissions = deny ? 0x1F01FF : FILE_ALL_ACCESS;
-        request.grfAccessMode = deny ? DENY_ACCESS : GRANT_ACCESS;
-        request.grfInheritance = directory ? (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE) : NO_INHERITANCE;
-        request.Trustee.TrusteeForm = TRUSTEE_IS_SID;
-        request.Trustee.TrusteeType = TRUSTEE_IS_UNKNOWN;
-        request.Trustee.ptstrName = (LPWSTR)sid;
-        PACL updated = NULL;
-        if (SetEntriesInAclW(1, &request, existing, &updated) == ERROR_SUCCESS) {
-            applied = SetNamedSecurityInfoW((LPWSTR)path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL,
-                updated, NULL) == ERROR_SUCCESS;
-            LocalFree(updated);
-        }
-        LocalFree(descriptor);
-    }
-    return applied;
-}
-
 /* 授权掩码：读写执行 + 删除（icacls 里显示的 Modify），不给 WRITE_DAC/WRITE_OWNER，子进程改不了自己的 ACL。 */
 #define PILOT_GRANT_MASK 0x1301BFu
+
+/* child 是否等于 parent 或在其之下（大小写不敏感，按目录边界比较）。 */
+static BOOL path_inside(const wchar_t *child, const wchar_t *parent) {
+    size_t parentLength = wcslen(parent);
+    size_t childLength = wcslen(child);
+    if (parentLength == 0 || childLength < parentLength || _wcsnicmp(child, parent, parentLength) != 0) {
+        return FALSE;
+    }
+    if (childLength == parentLength) {
+        return TRUE;
+    }
+    return child[parentLength] == L'\\' || parent[parentLength - 1] == L'\\';
+}
+
+static BOOL path_is_denied(const wchar_t *path, const wchar_t *const *denies, int deny_count) {
+    if (denies == NULL || deny_count <= 0) {
+        return FALSE;
+    }
+    for (int i = 0; i < deny_count; ++i) {
+        if (denies[i] != NULL && path_inside(path, denies[i])) {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+static BOOL has_strict_child_deny(const wchar_t *dir, const wchar_t *const *denies, int deny_count) {
+    if (denies == NULL || deny_count <= 0) {
+        return FALSE;
+    }
+    for (int i = 0; i < deny_count; ++i) {
+        if (denies[i] != NULL && _wcsicmp(denies[i], dir) != 0 && path_inside(denies[i], dir)
+            && GetFileAttributesW(denies[i]) != INVALID_FILE_ATTRIBUTES) {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
 
 /* SACL 里是否已经有 Low 标签。 */
 static BOOL sacl_has(PACL sacl, PSID low) {
@@ -301,90 +315,21 @@ static BOOL sacl_has(PACL sacl, PSID low) {
     return FALSE;
 }
 
-/* 单条 Low 标签 ACL：继承到子容器和对象，未来新建的条目自动带标签。 */
-static BOOL build_low_label_acl(PSID low, PACL *out) {
+/* 单条 Low 标签 ACL：目录带继承到子容器和对象，普通文件不带继承标志。 */
+static BOOL build_low_label_acl(PSID low, BOOL directory, PACL *out) {
     DWORD sidLength = GetLengthSid(low);
     DWORD length = sizeof(ACL) + sizeof(SYSTEM_MANDATORY_LABEL_ACE) - sizeof(DWORD) + sidLength;
     PACL acl = LocalAlloc(LPTR, length);
     if (acl == NULL) {
         return FALSE;
     }
+    DWORD flags = directory ? (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE) : 0;
     if (!InitializeAcl(acl, length, ACL_REVISION)
-        || !AddMandatoryAce(acl, ACL_REVISION, OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE,
-            SYSTEM_MANDATORY_LABEL_NO_WRITE_UP, low)) {
+        || !AddMandatoryAce(acl, ACL_REVISION, flags, SYSTEM_MANDATORY_LABEL_NO_WRITE_UP, low)) {
         LocalFree(acl);
         return FALSE;
     }
     *out = acl;
-    return TRUE;
-}
-
-/*
- * 一次合并写三件事：能力 SID 的 Modify ACE、world SID 的 FILE_DELETE_CHILD deny、Low 标签。
- * 完全幂等：三样都在就直接返回，避免每次重铺整棵树。失败即返回 FALSE（上层 fail-closed），
- * 不再像旧版那样跳过条目——跳过等于留下一个写不进去的工作区，问题只会更晚暴露。
- */
-static BOOL grant_write(const wchar_t *path, PSID capability, PSID low, PSID world) {
-    DWORD attributes = GetFileAttributesW(path);
-    if (attributes == INVALID_FILE_ATTRIBUTES) {
-        return FALSE;
-    }
-    BOOL directory = (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-    PACL dacl = NULL;
-    PACL sacl = NULL;
-    PSECURITY_DESCRIPTOR descriptor = NULL;
-    if (GetNamedSecurityInfoW((LPWSTR)path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION,
-            NULL, NULL, &dacl, &sacl, &descriptor) != ERROR_SUCCESS) {
-        fprintf(stderr, "pilot-sandbox: read security failed (%lu) on %ls\n", (unsigned long)GetLastError(), path);
-        return FALSE;
-    }
-    BOOL complete = acl_has(dacl, capability, FALSE) && acl_has(dacl, world, TRUE) && sacl_has(sacl, low);
-    if (complete) {
-        LocalFree(descriptor);
-        return TRUE;
-    }
-    EXPLICIT_ACCESSW entries[2];
-    ZeroMemory(entries, sizeof(entries));
-    entries[0].grfAccessPermissions = FILE_DELETE_CHILD;
-    entries[0].grfAccessMode = DENY_ACCESS;
-    entries[0].grfInheritance = NO_INHERITANCE;
-    entries[0].Trustee.TrusteeForm = TRUSTEE_IS_SID;
-    entries[0].Trustee.TrusteeType = TRUSTEE_IS_UNKNOWN;
-    entries[0].Trustee.ptstrName = (LPWSTR)world;
-    entries[1].grfAccessPermissions = PILOT_GRANT_MASK;
-    entries[1].grfAccessMode = GRANT_ACCESS;
-    entries[1].grfInheritance = directory ? (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE) : NO_INHERITANCE;
-    entries[1].Trustee.TrusteeForm = TRUSTEE_IS_SID;
-    entries[1].Trustee.TrusteeType = TRUSTEE_IS_UNKNOWN;
-    entries[1].Trustee.ptstrName = (LPWSTR)capability;
-    PACL updated = NULL;
-    DWORD merge = SetEntriesInAclW(2, entries, dacl, &updated);
-    LocalFree(descriptor);
-    if (merge != ERROR_SUCCESS) {
-        fprintf(stderr, "pilot-sandbox: merge security failed (%lu) on %ls\n", (unsigned long)merge, path);
-        return FALSE;
-    }
-    DWORD applied = SetNamedSecurityInfoW((LPWSTR)path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, updated,
-        NULL);
-    LocalFree(updated);
-    if (applied != ERROR_SUCCESS) {
-        fprintf(stderr, "pilot-sandbox: set dacl failed (%lu) on %ls\n", (unsigned long)applied, path);
-        return FALSE;
-    }
-    // 标签单独写：DACL+LABEL 合在一次调用里会要求 SE_SECURITY_NAME，普通用户目录上直接被拒（5）；
-    // 只写 LABEL 时只要 WRITE_OWNER，和 icacls /setintegritylevel 的权限要求一致。
-    PACL labelAcl = NULL;
-    if (!build_low_label_acl(low, &labelAcl)) {
-        fprintf(stderr, "pilot-sandbox: build label failed (%lu) on %ls\n", (unsigned long)GetLastError(), path);
-        return FALSE;
-    }
-    DWORD labelApplied = SetNamedSecurityInfoW((LPWSTR)path, SE_FILE_OBJECT, LABEL_SECURITY_INFORMATION, NULL, NULL,
-        NULL, labelAcl);
-    LocalFree(labelAcl);
-    if (labelApplied != ERROR_SUCCESS) {
-        fprintf(stderr, "pilot-sandbox: set integrity label failed (%lu) on %ls\n", (unsigned long)labelApplied, path);
-        return FALSE;
-    }
     return TRUE;
 }
 
@@ -399,6 +344,224 @@ static BOOL sacl_has_on_path(const wchar_t *path, PSID low) {
         LocalFree(descriptor);
     }
     return present;
+}
+
+/* 抽样检查根目录的非拒绝直属子项：若多数样本已就绪，只需刷新根目录本身，避免全树慢速重铺。 */
+static BOOL children_sample_ready(const wchar_t *dir, PSID capability, PSID low, BOOL checkDacl, BOOL checkLow,
+    const wchar_t *const *denies, int deny_count) {
+    wchar_t pattern[PILOT_PATH_CHARS];
+    if (wcslen(dir) + 3 >= PILOT_PATH_CHARS) {
+        return FALSE;
+    }
+    wcscpy(pattern, dir);
+    wcscat(pattern, L"\\*");
+    WIN32_FIND_DATAW item;
+    HANDLE find = FindFirstFileW(pattern, &item);
+    if (find == INVALID_HANDLE_VALUE) {
+        return FALSE;
+    }
+    int checked = 0;
+    int readyCount = 0;
+    do {
+        if ((item.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+            || wcscmp(item.cFileName, L".") == 0 || wcscmp(item.cFileName, L"..") == 0) {
+            continue;
+        }
+        wchar_t child[PILOT_PATH_CHARS];
+        if (wcslen(dir) + wcslen(item.cFileName) + 2 >= PILOT_PATH_CHARS) {
+            continue;
+        }
+        wcscpy(child, dir);
+        wcscat(child, L"\\");
+        wcscat(child, item.cFileName);
+        if (path_is_denied(child, denies, deny_count)) {
+            continue;
+        }
+        if ((!checkDacl || acl_has_on_path(child, capability, FALSE))
+            && (!checkLow || sacl_has_on_path(child, low))) {
+            readyCount++;
+        }
+        if (++checked >= 24) {
+            break;
+        }
+    } while (FindNextFileW(find, &item));
+    FindClose(find);
+    return checked > 0 && readyCount * 2 >= checked;
+}
+
+static BOOL set_root_dacl_only(const wchar_t *path, PACL dacl) {
+    HANDLE handle = CreateFileW(path, WRITE_DAC, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+        OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (handle == INVALID_HANDLE_VALUE) {
+        return FALSE;
+    }
+    SECURITY_DESCRIPTOR sd;
+    BOOL ok = InitializeSecurityDescriptor(&sd, SECURITY_DESCRIPTOR_REVISION)
+        && SetSecurityDescriptorDacl(&sd, TRUE, dacl, FALSE)
+        && SetKernelObjectSecurity(handle, DACL_SECURITY_INFORMATION, &sd);
+    CloseHandle(handle);
+    return ok;
+}
+
+static BOOL set_root_label_only(const wchar_t *path, PACL labelAcl) {
+    HANDLE handle = CreateFileW(path, WRITE_OWNER, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+        OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (handle == INVALID_HANDLE_VALUE) {
+        return FALSE;
+    }
+    SECURITY_DESCRIPTOR sd;
+    BOOL ok = InitializeSecurityDescriptor(&sd, SECURITY_DESCRIPTOR_REVISION)
+        && SetSecurityDescriptorSacl(&sd, TRUE, labelAcl, FALSE)
+        && SetKernelObjectSecurity(handle, LABEL_SECURITY_INFORMATION, &sd);
+    CloseHandle(handle);
+    return ok;
+}
+
+/*
+ * 独立校验 DACL 与 Low 标签并按需补齐，避免只缺标签时误触发整棵目录树重铺 DACL。
+ * 若目录含 --deny 子路径则只更新当前目录并逐个放行非拒绝子项；若直属子项样本已就绪，仅更新根目录对象安全描述符。
+ */
+static BOOL grant_write(const wchar_t *path, PSID capability, PSID low, PSID world, const wchar_t *const *denies,
+    int deny_count) {
+    DWORD attributes = GetFileAttributesW(path);
+    if (attributes == INVALID_FILE_ATTRIBUTES) {
+        return FALSE;
+    }
+    BOOL directory = (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    PACL dacl = NULL;
+    PACL sacl = NULL;
+    PSECURITY_DESCRIPTOR descriptor = NULL;
+    if (GetNamedSecurityInfoW((LPWSTR)path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION,
+            NULL, NULL, &dacl, &sacl, &descriptor) != ERROR_SUCCESS) {
+        fprintf(stderr, "pilot-sandbox: read security failed (%lu) on %ls\n", (unsigned long)GetLastError(), path);
+        return FALSE;
+    }
+    BOOL hasDacl = acl_has(dacl, capability, FALSE) && (!directory || acl_has(dacl, world, TRUE));
+    BOOL hasLow = sacl_has(sacl, low);
+    if (hasDacl && hasLow) {
+        LocalFree(descriptor);
+        return TRUE;
+    }
+    BOOL splitChildren = directory && has_strict_child_deny(path, denies, deny_count);
+    BOOL sampleReadyDacl = FALSE;
+    BOOL sampleReadyLow = FALSE;
+    if (directory) {
+        if (!hasDacl) {
+            sampleReadyDacl = children_sample_ready(path, capability, low, TRUE, FALSE, denies, deny_count);
+        }
+        if (!hasLow) {
+            sampleReadyLow = children_sample_ready(path, capability, low, FALSE, TRUE, denies, deny_count);
+        }
+    }
+    BOOL needChildrenWalk = splitChildren && ((!hasDacl && !sampleReadyDacl) || (!hasLow && !sampleReadyLow));
+    if (!hasDacl) {
+        EXPLICIT_ACCESSW entries[2];
+        ZeroMemory(entries, sizeof(entries));
+        DWORD entryCount = 0;
+        if (directory) {
+            entries[0].grfAccessPermissions = FILE_DELETE_CHILD;
+            entries[0].grfAccessMode = DENY_ACCESS;
+            entries[0].grfInheritance = NO_INHERITANCE;
+            entries[0].Trustee.TrusteeForm = TRUSTEE_IS_SID;
+            entries[0].Trustee.TrusteeType = TRUSTEE_IS_UNKNOWN;
+            entries[0].Trustee.ptstrName = (LPWSTR)world;
+            entryCount = 1;
+        }
+        entries[entryCount].grfAccessPermissions = PILOT_GRANT_MASK;
+        entries[entryCount].grfAccessMode = GRANT_ACCESS;
+        entries[entryCount].grfInheritance = directory ? (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE) : NO_INHERITANCE;
+        entries[entryCount].Trustee.TrusteeForm = TRUSTEE_IS_SID;
+        entries[entryCount].Trustee.TrusteeType = TRUSTEE_IS_UNKNOWN;
+        entries[entryCount].Trustee.ptstrName = (LPWSTR)capability;
+        entryCount++;
+        PACL updated = NULL;
+        DWORD merge = SetEntriesInAclW(entryCount, entries, dacl, &updated);
+        LocalFree(descriptor);
+        descriptor = NULL;
+        if (merge != ERROR_SUCCESS) {
+            fprintf(stderr, "pilot-sandbox: merge security failed (%lu) on %ls\n", (unsigned long)merge, path);
+            return FALSE;
+        }
+        BOOL daclApplied = (!directory || splitChildren || sampleReadyDacl) && set_root_dacl_only(path, updated);
+        if (!daclApplied && splitChildren) {
+            LocalFree(updated);
+            fprintf(stderr, "pilot-sandbox: set root dacl failed (%lu) on %ls\n", (unsigned long)GetLastError(), path);
+            return FALSE;
+        }
+        if (!daclApplied) {
+            DWORD applied = SetNamedSecurityInfoW((LPWSTR)path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL,
+                updated, NULL);
+            if (applied != ERROR_SUCCESS) {
+                LocalFree(updated);
+                fprintf(stderr, "pilot-sandbox: set dacl failed (%lu) on %ls\n", (unsigned long)applied, path);
+                return FALSE;
+            }
+        }
+        LocalFree(updated);
+    } else {
+        LocalFree(descriptor);
+        descriptor = NULL;
+    }
+    if (!hasLow) {
+        // 标签单独写：DACL+LABEL 合在一次调用里会要求 SE_SECURITY_NAME，普通用户目录上直接被拒（5）；
+        // 只写 LABEL 时只要 WRITE_OWNER，和 icacls /setintegritylevel 的权限要求一致。
+        PACL labelAcl = NULL;
+        if (!build_low_label_acl(low, directory, &labelAcl)) {
+            fprintf(stderr, "pilot-sandbox: build label failed (%lu) on %ls\n", (unsigned long)GetLastError(), path);
+            return FALSE;
+        }
+        BOOL labelApplied = (!directory || splitChildren || sampleReadyLow) && set_root_label_only(path, labelAcl);
+        if (!labelApplied && splitChildren) {
+            LocalFree(labelAcl);
+            fprintf(stderr, "pilot-sandbox: set root integrity label failed (%lu) on %ls\n",
+                (unsigned long)GetLastError(), path);
+            return FALSE;
+        }
+        if (!labelApplied) {
+            DWORD applied = SetNamedSecurityInfoW((LPWSTR)path, SE_FILE_OBJECT, LABEL_SECURITY_INFORMATION, NULL, NULL,
+                NULL, labelAcl);
+            if (applied != ERROR_SUCCESS) {
+                LocalFree(labelAcl);
+                fprintf(stderr, "pilot-sandbox: set integrity label failed (%lu) on %ls\n", (unsigned long)applied,
+                    path);
+                return FALSE;
+            }
+        }
+        LocalFree(labelAcl);
+    }
+    if (needChildrenWalk) {
+        wchar_t pattern[PILOT_PATH_CHARS];
+        if (wcslen(path) + 3 < PILOT_PATH_CHARS) {
+            wcscpy(pattern, path);
+            wcscat(pattern, L"\\*");
+            WIN32_FIND_DATAW item;
+            HANDLE find = FindFirstFileW(pattern, &item);
+            if (find != INVALID_HANDLE_VALUE) {
+                do {
+                    if ((item.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+                        || wcscmp(item.cFileName, L".") == 0 || wcscmp(item.cFileName, L"..") == 0) {
+                        continue;
+                    }
+                    wchar_t child[PILOT_PATH_CHARS];
+                    if (wcslen(path) + wcslen(item.cFileName) + 2 >= PILOT_PATH_CHARS) {
+                        continue;
+                    }
+                    wcscpy(child, path);
+                    wcscat(child, L"\\");
+                    wcscat(child, item.cFileName);
+                    if (path_is_denied(child, denies, deny_count)) {
+                        continue;
+                    }
+                    if (!grant_write(child, capability, low, world, denies, deny_count)) {
+                        fprintf(stderr, "pilot-sandbox: warning: cannot grant %ls; writes there may be denied\n",
+                            child);
+                    }
+                } while (FindNextFileW(find, &item));
+                FindClose(find);
+            }
+        }
+    }
+    return TRUE;
 }
 
 /*
@@ -438,7 +601,7 @@ static void ensure_tree(const wchar_t *root, PSID capability, PSID low, PSID wor
         wcscat(child, L"\\");
         wcscat(child, item.cFileName);
         if (!acl_has_on_path(child, capability, FALSE) || !sacl_has_on_path(child, low)) {
-            if (!grant_write(child, capability, low, world)) {
+            if (!grant_write(child, capability, low, world, NULL, 0)) {
                 fprintf(stderr, "pilot-sandbox: warning: cannot grant %ls; writes there may be denied\n", child);
                 continue;
             }
@@ -452,32 +615,148 @@ static void ensure_tree(const wchar_t *root, PSID capability, PSID low, PSID wor
     }
 }
 
-static BOOL authorize(const wchar_t *path, PSID capability, PSID low, PSID world) {
+static BOOL authorize(const wchar_t *path, PSID capability, PSID low, PSID world, const wchar_t *const *denies,
+    int deny_count) {
     DWORD attributes = GetFileAttributesW(path);
     if (attributes == INVALID_FILE_ATTRIBUTES) {
         return FALSE;
     }
-    if (!grant_write(path, capability, low, world)) {
+    if (!grant_write(path, capability, low, world, denies, deny_count)) {
         return FALSE;
     }
     return TRUE;
 }
 
+static wchar_t *dup_wide(const wchar_t *text) {
+    size_t length = wcslen(text);
+    wchar_t *copy = HeapAlloc(GetProcessHeap(), 0, (length + 1) * sizeof(wchar_t));
+    if (copy != NULL) {
+        wmemcpy(copy, text, length + 1);
+    }
+    return copy;
+}
+
+/* 单对象拒绝 ACE（只更新当前对象，不触发 SetNamedSecurityInfoW 整树同步阻塞）。 */
+static BOOL apply_deny_object_only(const wchar_t *path, PSID sid, PSID low, BOOL directory, BOOL requireLowCheck) {
+    PACL dacl = NULL;
+    PACL sacl = NULL;
+    PSECURITY_DESCRIPTOR descriptor = NULL;
+    SECURITY_INFORMATION info = DACL_SECURITY_INFORMATION | (requireLowCheck ? LABEL_SECURITY_INFORMATION : 0);
+    if (GetNamedSecurityInfoW((LPWSTR)path, SE_FILE_OBJECT, info, NULL, NULL, &dacl,
+            requireLowCheck ? &sacl : NULL, &descriptor) != ERROR_SUCCESS) {
+        return FALSE;
+    }
+    if (acl_has(dacl, sid, TRUE)) {
+        LocalFree(descriptor);
+        return TRUE;
+    }
+    if (requireLowCheck && !sacl_has(sacl, low)) {
+        LocalFree(descriptor);
+        return TRUE;
+    }
+    EXPLICIT_ACCESSW request;
+    ZeroMemory(&request, sizeof(request));
+    request.grfAccessPermissions = 0x1F01FF;
+    request.grfAccessMode = DENY_ACCESS;
+    request.grfInheritance = directory ? (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE) : NO_INHERITANCE;
+    request.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+    request.Trustee.TrusteeType = TRUSTEE_IS_UNKNOWN;
+    request.Trustee.ptstrName = (LPWSTR)sid;
+    PACL updated = NULL;
+    BOOL applied = FALSE;
+    if (SetEntriesInAclW(1, &request, dacl, &updated) == ERROR_SUCCESS) {
+        applied = set_root_dacl_only(path, updated);
+        if (!applied && !directory) {
+            applied = SetNamedSecurityInfoW((LPWSTR)path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL,
+                updated, NULL) == ERROR_SUCCESS;
+        }
+        LocalFree(updated);
+    }
+    LocalFree(descriptor);
+    return applied;
+}
+
 /*
- * .git/config、hooks、info 是能改仓库执行行为的入口，允许之后再补拒绝 ACE。
- * 拒绝 ACE 排在允许之前，同一 SID 也压不过它，所以这几处工作区内也一样写不进去。
+ * .git/config、hooks、info、.pilot 是能改执行或配置状态的入口：
+ * 先对根目录本身写入（OI|CI）DENY，再有界 BFS 补锁已有 Low 子项，避免上万缓存/快照文件把命令卡死。
  */
-static BOOL lock_path(const wchar_t *path, PSID sid) {
+static BOOL lock_path(const wchar_t *path, PSID sid, PSID low, BOOL prepare_only) {
     DWORD attributes = GetFileAttributesW(path);
     if (attributes == INVALID_FILE_ATTRIBUTES) {
         return TRUE;
     }
+    if (acl_has_on_path(path, sid, TRUE)) {
+        return TRUE;
+    }
     BOOL directory = (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-    return acl_has_on_path(path, sid, TRUE) || apply_ace(path, sid, TRUE, directory);
+    if (!directory) {
+        return apply_deny_object_only(path, sid, low, FALSE, FALSE);
+    }
+    if (!apply_deny_object_only(path, sid, low, TRUE, FALSE)) {
+        return FALSE;
+    }
+    wchar_t **queue = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, PILOT_LOCK_BFS_CAP * sizeof(wchar_t *));
+    if (queue == NULL) {
+        return TRUE;
+    }
+    int head = 0;
+    int tail = 0;
+    wchar_t *seed = dup_wide(path);
+    if (seed != NULL) {
+        queue[tail++] = seed;
+    }
+    DWORD startTick = GetTickCount();
+    DWORD budgetMs = prepare_only ? PILOT_LOCK_PREPARE_BUDGET_MS : PILOT_LOCK_BUDGET_MS;
+    int visited = 0;
+    while (head < tail && visited < PILOT_LOCK_MAX_ENTRIES && (DWORD)(GetTickCount() - startTick) < budgetMs) {
+        const wchar_t *dir = queue[head++];
+        wchar_t pattern[PILOT_PATH_CHARS];
+        if (wcslen(dir) + 3 >= PILOT_PATH_CHARS) {
+            continue;
+        }
+        wcscpy(pattern, dir);
+        wcscat(pattern, L"\\*");
+        WIN32_FIND_DATAW item;
+        HANDLE find = FindFirstFileW(pattern, &item);
+        if (find == INVALID_HANDLE_VALUE) {
+            continue;
+        }
+        do {
+            if ((item.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+                || wcscmp(item.cFileName, L".") == 0 || wcscmp(item.cFileName, L"..") == 0) {
+                continue;
+            }
+            wchar_t child[PILOT_PATH_CHARS];
+            if (wcslen(dir) + wcslen(item.cFileName) + 2 >= PILOT_PATH_CHARS) {
+                continue;
+            }
+            wcscpy(child, dir);
+            wcscat(child, L"\\");
+            wcscat(child, item.cFileName);
+            BOOL childIsDir = (item.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+            apply_deny_object_only(child, sid, low, childIsDir, TRUE);
+            visited++;
+            if (childIsDir && tail < PILOT_LOCK_BFS_CAP) {
+                wchar_t *next = dup_wide(child);
+                if (next != NULL) {
+                    queue[tail++] = next;
+                }
+            }
+            if (visited >= PILOT_LOCK_MAX_ENTRIES || (DWORD)(GetTickCount() - startTick) >= budgetMs) {
+                break;
+            }
+        } while (FindNextFileW(find, &item));
+        FindClose(find);
+    }
+    for (int i = 0; i < tail; ++i) {
+        HeapFree(GetProcessHeap(), 0, queue[i]);
+    }
+    HeapFree(GetProcessHeap(), 0, queue);
+    return TRUE;
 }
 
 /* 授权完成后，把仓库里能改执行行为的几个入口再锁回去。 */
-static void lock_git(const wchar_t *workspace, PSID sid) {
+static void lock_git(const wchar_t *workspace, PSID sid, PSID low, BOOL prepare_only) {
     static const wchar_t *const names[] = {L".git\\config", L".git\\hooks", L".git\\info"};
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
         wchar_t path[PILOT_PATH_CHARS];
@@ -487,7 +766,7 @@ static void lock_git(const wchar_t *workspace, PSID sid) {
         wcscpy(path, workspace);
         wcscat(path, L"\\");
         wcscat(path, names[i]);
-        lock_path(path, sid);
+        lock_path(path, sid, low, prepare_only);
     }
 }
 
@@ -1048,19 +1327,6 @@ static int probe(void) {
     return status;
 }
 
-/* child 是否等于 parent 或在其之下（大小写不敏感，按目录边界比较）。 */
-static BOOL path_inside(const wchar_t *child, const wchar_t *parent) {
-    size_t parentLength = wcslen(parent);
-    size_t childLength = wcslen(child);
-    if (parentLength == 0 || childLength < parentLength || _wcsnicmp(child, parent, parentLength) != 0) {
-        return FALSE;
-    }
-    if (childLength == parentLength) {
-        return TRUE;
-    }
-    return child[parentLength] == L'\\' || parent[parentLength - 1] == L'\\';
-}
-
 int main(void) {
     int status = PILOT_RUNNER_FAILURE;
     int argc = 0;
@@ -1069,6 +1335,7 @@ int main(void) {
     const wchar_t *workdir = NULL;
     const wchar_t *temp = NULL;
     BOOL read_only = FALSE;
+    BOOL prepare_only = FALSE;
     static wchar_t workspace_path[PILOT_PATH_CHARS];
     static wchar_t workdir_path[PILOT_PATH_CHARS];
     static wchar_t temp_path[PILOT_PATH_CHARS];
@@ -1131,6 +1398,10 @@ int main(void) {
             read_only = TRUE;
             continue;
         }
+        if (wcscmp(argv[index], L"--prepare") == 0) {
+            prepare_only = TRUE;
+            continue;
+        }
         if (index + 1 >= argc) {
             fprintf(stderr, "pilot-sandbox: %ls needs a value\n", argv[index]);
             goto done;
@@ -1166,8 +1437,8 @@ int main(void) {
         }
         ++index;
     }
-    if (workspace == NULL || index >= argc) {
-        fprintf(stderr, "pilot-sandbox: usage: --workspace DIR [--workdir DIR] [--temp DIR] [--write DIR]... [--deny PATH]... -- command args...\n");
+    if (workspace == NULL || (!prepare_only && index >= argc)) {
+        fprintf(stderr, "pilot-sandbox: usage: --workspace DIR [--workdir DIR] [--temp DIR] [--write DIR]... [--deny PATH]... [--prepare] [-- command args...]\n");
         goto done;
     }
     if (temp != NULL && path_inside(temp, workspace)) {
@@ -1183,9 +1454,9 @@ int main(void) {
     }
     if (temp != NULL) {
         // 私有临时目录是我们自己建的，先补当前用户完全控制：打 Low 标签需要 WRITE_OWNER，
-        // 而 owner 隐式只有 WRITE_DAC。失败就 fail-closed，不静默跳过。
+        // 而 owner 隐式只有 WRITE_DAC。已经具备控制权时直接跳过，避免复用临时目录每次重铺子树；失败就 fail-closed。
         PSID owner = current_user_sid();
-        BOOL ready = owner != NULL && repair_directory(temp, owner);
+        BOOL ready = owner != NULL && (path_has_control(temp, owner) || repair_directory(temp, owner));
         if (owner != NULL) {
             LocalFree(owner);
         }
@@ -1204,7 +1475,36 @@ int main(void) {
         status = fail(GetLastError());
         goto done;
     }
-    if (!read_only && !authorize(workspace, sid, low, world)) {
+    if (!read_only) {
+        static const wchar_t *const gitLocks[] = {L".git\\config", L".git\\hooks", L".git\\info"};
+        size_t workspaceLen = wcslen(workspace);
+        BOOL hasTrailingSlash = workspaceLen > 0 && workspace[workspaceLen - 1] == L'\\';
+        for (size_t i = 0; i < sizeof(gitLocks) / sizeof(gitLocks[0]); ++i) {
+            wchar_t candidate[PILOT_PATH_CHARS];
+            if (workspaceLen + wcslen(gitLocks[i]) + 2 >= PILOT_PATH_CHARS) {
+                continue;
+            }
+            wcscpy(candidate, workspace);
+            if (!hasTrailingSlash) {
+                wcscat(candidate, L"\\");
+            }
+            wcscat(candidate, gitLocks[i]);
+            BOOL seen = FALSE;
+            for (int j = 0; j < deny_count; ++j) {
+                if (denies[j] != NULL && _wcsicmp(denies[j], candidate) == 0) {
+                    seen = TRUE;
+                    break;
+                }
+            }
+            if (!seen && deny_count < PILOT_MAX_DENIES) {
+                wcsncpy(deny_paths[deny_count], candidate, PILOT_PATH_CHARS - 1);
+                deny_paths[deny_count][PILOT_PATH_CHARS - 1] = 0;
+                denies[deny_count] = deny_paths[deny_count];
+                ++deny_count;
+            }
+        }
+    }
+    if (!read_only && !authorize(workspace, sid, low, world, denies, deny_count)) {
         fprintf(stderr,
             "pilot-sandbox: cannot grant write access to the workspace; run "
             "scripts/repair-windows-sandbox-acl.ps1 -Path \"%ls\" to repair Windows file permissions "
@@ -1218,7 +1518,7 @@ int main(void) {
         BOOL owned = path_inside(writes[i], workspace)
             || (temp != NULL && _wcsicmp(writes[i], temp) == 0);
         PSID writeSid = owned ? sid : cache;
-        if (!authorize(writes[i], writeSid, low, world)) {
+        if (!authorize(writes[i], writeSid, low, world, denies, deny_count)) {
             fprintf(stderr,
                 "pilot-sandbox: cannot grant write access to %ls; run "
                 "scripts/repair-windows-sandbox-acl.ps1 -Path \"%ls\" to repair Windows file permissions\n",
@@ -1227,10 +1527,14 @@ int main(void) {
         }
     }
     if (!read_only) {
-        lock_git(workspace, sid);
+        lock_git(workspace, sid, low, prepare_only);
     }
     for (int i = 0; i < deny_count; ++i) {
-        lock_path(denies[i], sid);
+        lock_path(denies[i], sid, low, prepare_only);
+    }
+    if (prepare_only) {
+        status = 0;
+        goto done;
     }
     token = restricted_token(sid, cache, logon, world);
     if (token == NULL) {

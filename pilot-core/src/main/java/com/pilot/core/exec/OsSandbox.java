@@ -50,7 +50,11 @@ public final class OsSandbox {
     private static final Pattern DESKTOP_PORT_JSON = Pattern.compile("\"(?:cdpPort|controlPort)\"\\s*:\\s*(\\d+)");
     private static final Set<Integer> PROTECTED_LOCAL_PORTS = ConcurrentHashMap.newKeySet();
     private static final Set<Path> REGISTERED_SENSITIVE_PATHS = ConcurrentHashMap.newKeySet();
+    private static final Set<String> WINDOWS_SMOKE_SUCCESSES = ConcurrentHashMap.newKeySet();
     private static final Set<String> WINDOWS_SMOKE_FAILURES = ConcurrentHashMap.newKeySet();
+    private static final Set<String> WINDOWS_PREPARED_KEYS = ConcurrentHashMap.newKeySet();
+    private static final ConcurrentHashMap<String, Object> WINDOWS_PREPARE_LOCKS = new ConcurrentHashMap<>();
+    private static final long WINDOWS_PREPARE_TIMEOUT_SECONDS = 180L;
     private static volatile BooleanSupplier runtimeEnabledSupplier;
     private static volatile Supplier<SandboxMode> runtimeModeSupplier;
 
@@ -150,6 +154,104 @@ public final class OsSandbox {
     /** Windows 是否找到了运行器；fail-closed 模式下这决定命令能不能跑。 */
     public static boolean windowsRunnerPresent() {
         return HostOs.isWindows() && windowsRunner() != null;
+    }
+
+    /**
+     * 在真正启动受限命令并开始 15s/30s 静默计时之前，先单独完成一次幂等的工作区与缓存 NTFS 权限授权（--prepare），
+     * 避免大工作区或 .m2 首次铺 ACL 时把命令本身的超时耗死；同一 JVM 对同一配置只准备一次。
+     *
+     * @return {@code null} 表示已就绪或无需准备；非空文本表示 fail-closed 拒绝原因
+     */
+    public static String prepareWindowsWorkspace(Path workspace, List<Path> extraWritable, SandboxMode mode) {
+        if (!HostOs.isWindows() || mode != SandboxMode.WORKSPACE_WRITE
+            || !"true".equalsIgnoreCase(System.getProperty("pilot.windows.sandbox.smoke", "true"))) {
+            return null;
+        }
+        Path runner = windowsRunner();
+        if (runner == null || !Files.isRegularFile(runner)) {
+            return null;
+        }
+        Path root = real(workspace);
+        List<Path> writable = writableRoots(root, Family.WINDOWS, extraWritable);
+        List<Path> writeRoots = windowsWriteRoots(writable, root);
+        List<Path> locked = protectedWrites(root, extraWritable);
+        Path temp = sandboxTempDirectory(root);
+        StringBuilder keyBuilder =
+            new StringBuilder(runnerFingerprint(runner)).append('\0').append(root).append('\0').append(temp);
+        for (Path writeRoot : writeRoots) {
+            keyBuilder.append('\0').append(writeRoot);
+        }
+        for (Path deny : locked) {
+            if (Files.exists(deny)) {
+                keyBuilder.append('\0').append(deny);
+            }
+        }
+        String key = keyBuilder.toString();
+        if (WINDOWS_PREPARED_KEYS.contains(key)) {
+            return null;
+        }
+        Object lock = WINDOWS_PREPARE_LOCKS.computeIfAbsent(key, ignored -> new Object());
+        synchronized (lock) {
+            if (WINDOWS_PREPARED_KEYS.contains(key)) {
+                return null;
+            }
+            List<String> argv = new ArrayList<>();
+            argv.add(runner.toString());
+            argv.add("--prepare");
+            argv.add("--workspace");
+            argv.add(root.toString());
+            argv.add("--temp");
+            argv.add(temp.toString());
+            for (Path writeRoot : writeRoots) {
+                argv.add("--write");
+                argv.add(writeRoot.toString());
+            }
+            for (Path deny : locked) {
+                if (Files.exists(deny)) {
+                    argv.add("--deny");
+                    argv.add(deny.toString());
+                }
+            }
+            try {
+                Process process = new ProcessBuilder(argv).redirectErrorStream(true).start();
+                StringBuilder out = new StringBuilder();
+                Thread reader = new Thread(() -> {
+                    try {
+                        out.append(new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
+                    } catch (IOException ignored) {
+                        // 子进程强制中止时流关闭，忽略读尾异常。
+                    }
+                }, "pilot-sandbox-prepare-reader");
+                reader.setDaemon(true);
+                reader.start();
+                if (!process.waitFor(WINDOWS_PREPARE_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                    process.destroyForcibly();
+                    return "隔离：命令未启动（Windows 沙箱首次授权工作区或构建缓存超时，请先在宿主机运行 scripts/repair-windows-sandbox-acl.ps1 或切换沙箱模式后重试）";
+                }
+                try {
+                    reader.join(2_000L);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+                int exit = process.exitValue();
+                if (exit == 0) {
+                    WINDOWS_PREPARED_KEYS.add(key);
+                    return null;
+                }
+                String detail = out.toString().strip();
+                if (detail.contains("unknown option --prepare")) {
+                    WINDOWS_PREPARED_KEYS.add(key);
+                    return null;
+                }
+                return "隔离：命令未启动（Windows 沙箱工作区授权失败，退出码 " + exit
+                    + (detail.isBlank() ? "" : "：" + detail) + "）";
+            } catch (IOException e) {
+                return "隔离：命令未启动（无法运行 Windows 沙箱授权准备：" + e.getMessage() + "）";
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return "隔离：命令未启动（Windows 沙箱工作区权限初始化被中断）";
+            }
+        }
     }
 
     /**
@@ -571,21 +673,35 @@ public final class OsSandbox {
 
     /**
      * --probe 只证明能建令牌，不能证明子进程能初始化；实测一次 git 才能发现 NUL 权限这类环境不兼容。
-     * 失败结果按运行器路径缓存，避免每条命令都重试；{@code -Dpilot.windows.sandbox.smoke=false} 可跳过冒烟（测试用）。
+     * 通过与失败结果按运行器路径 + 修改时间 + 大小缓存，避免每条命令重复冒烟，同时重建 runner 后自动失效；
+     * {@code -Dpilot.windows.sandbox.smoke=false} 可跳过冒烟（测试用）。
      */
     private static boolean smokePassed(Path runner) {
         if (!"true".equalsIgnoreCase(System.getProperty("pilot.windows.sandbox.smoke", "true"))) {
             return true;
         }
-        String key = runner.toString();
+        String key = runnerFingerprint(runner);
+        if (WINDOWS_SMOKE_SUCCESSES.contains(key)) {
+            return true;
+        }
         if (WINDOWS_SMOKE_FAILURES.contains(key)) {
             return false;
         }
         if (runSmoke(runner)) {
+            WINDOWS_SMOKE_SUCCESSES.add(key);
             return true;
         }
         WINDOWS_SMOKE_FAILURES.add(key);
         return false;
+    }
+
+    private static String runnerFingerprint(Path runner) {
+        try {
+            Path normalized = runner.toAbsolutePath().normalize();
+            return normalized + "|" + Files.getLastModifiedTime(normalized).toMillis() + "|" + Files.size(normalized);
+        } catch (IOException ignored) {
+            return runner.toString();
+        }
     }
 
     private static boolean runSmoke(Path runner) {

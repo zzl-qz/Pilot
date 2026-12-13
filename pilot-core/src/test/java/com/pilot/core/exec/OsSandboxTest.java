@@ -621,6 +621,111 @@ class OsSandboxTest {
         }
     }
 
+    @Test
+    @EnabledOnOs(OS.WINDOWS)
+    void windowsPrepareAuthorizesWorkspaceOnceAndRootLabelRecoveryCompletesCleanly() throws Exception {
+        Path runner = windowsRunnerOrSkip();
+        Path root = Files.createDirectories(workspace.resolve("win-prep")).toRealPath();
+        Path child = Files.createDirectories(root.resolve("nested"));
+        Files.writeString(child.resolve("sample.txt"), "hello\n");
+        Path temp = Files.createDirectories(workspace.resolve("win-prep-tmp")).toRealPath();
+
+        String previous = System.setProperty("pilot.windows.sandbox.runner", runner.toString());
+        String previousSmoke = System.setProperty("pilot.windows.sandbox.smoke", "false");
+        String previousTempDir = System.setProperty("pilot.temp.dir", temp.toString());
+        try {
+            // 1. --prepare 独立完成工作区授权且无需携带待执行命令
+            Process prep = new ProcessBuilder(runner.toString(), "--prepare", "--workspace", root.toString(),
+                "--temp", temp.toString()).redirectErrorStream(true).start();
+            String prepOut = new String(prep.getInputStream().readAllBytes());
+            assertTrue(prep.waitFor(30, TimeUnit.SECONDS), prepOut);
+            assertEquals(0, prep.exitValue(), prepOut);
+
+            // 2. 模拟根目录 Mandatory Label 被外部操作重置回 Medium（子目录已就绪）后的快速恢复
+            Process resetLabel = new ProcessBuilder("icacls", root.toString(), "/setintegritylevel", "M")
+                .redirectErrorStream(true).start();
+            String resetOut = new String(resetLabel.getInputStream().readAllBytes());
+            assertTrue(resetLabel.waitFor(15, TimeUnit.SECONDS), resetOut);
+            assertEquals(0, resetLabel.exitValue(), resetOut);
+
+            OsSandbox.Launch launch = OsSandbox.wrap(List.of("cmd", "/c", "echo ok>recovered.txt"), root);
+            assertTrue(launch.enforced(), launch.label());
+            Process run =
+                new ProcessBuilder(launch.command()).directory(root.toFile()).redirectErrorStream(true).start();
+            String runOut = new String(run.getInputStream().readAllBytes());
+            assertTrue(run.waitFor(15, TimeUnit.SECONDS), runOut);
+            assertEquals(0, run.exitValue(), runOut);
+            assertEquals("ok", Files.readString(root.resolve("recovered.txt")).strip(), runOut);
+        } finally {
+            restoreRunner(previous);
+            restoreProperty("pilot.windows.sandbox.smoke", previousSmoke);
+            restoreProperty("pilot.temp.dir", previousTempDir);
+        }
+    }
+
+    @Test
+    @EnabledOnOs(OS.WINDOWS)
+    void windowsDenyLocksPilotDirectoryQuicklyAndBlocksExistingFileWrites() throws Exception {
+        Path runner = windowsRunnerOrSkip();
+        Path root = Files.createDirectories(workspace.resolve("win-deny-pilot")).toRealPath();
+        Files.createDirectories(root.resolve(".git/hooks"));
+        Files.writeString(root.resolve(".git/config"), "seed-git\n");
+        Files.writeString(root.resolve(".git/hooks/pre-commit"), "seed-hook\n");
+        Files.writeString(root.resolve(".mcp.json"), "{}\n");
+        Files.createDirectories(root.resolve(".pilot/workflows"));
+        Files.createDirectories(root.resolve(".pilot/snapshots/run1"));
+        Files.writeString(root.resolve(".pilot/settings.json"), "seed-settings\n");
+        Files.writeString(root.resolve(".pilot/workflows/demo.md"), "seed-wf\n");
+        Files.writeString(root.resolve(".pilot/snapshots/run1/deep.txt"), "seed-snap\n");
+        Path temp = Files.createDirectories(workspace.resolve("win-deny-tmp")).toRealPath();
+
+        String previous = System.setProperty("pilot.windows.sandbox.runner", runner.toString());
+        String previousSmoke = System.setProperty("pilot.windows.sandbox.smoke", "false");
+        String previousTempDir = System.setProperty("pilot.temp.dir", temp.toString());
+        try {
+            // 1. 先模拟无 --deny 时 .pilot 已被赋予工作区 Low+能力 SID 权限的场景
+            Process pollute = new ProcessBuilder(runner.toString(), "--prepare", "--workspace", root.toString(),
+                "--temp", temp.toString()).redirectErrorStream(true).start();
+            String polluteOut = new String(pollute.getInputStream().readAllBytes());
+            assertTrue(pollute.waitFor(30, TimeUnit.SECONDS), polluteOut);
+            assertEquals(0, pollute.exitValue(), polluteOut);
+
+            // 2. 带 --deny 再次执行 --prepare，应在秒级内完成且封住 .pilot/.mcp/.git 现有文件
+            Process prep = new ProcessBuilder(runner.toString(), "--prepare", "--workspace", root.toString(), "--temp",
+                temp.toString(), "--deny", root.resolve(".pilot").toString(), "--deny",
+                root.resolve(".mcp.json").toString(), "--deny", root.resolve(".git/config").toString(), "--deny",
+                root.resolve(".git/hooks").toString()).redirectErrorStream(true).start();
+            String prepOut = new String(prep.getInputStream().readAllBytes());
+            assertTrue(prep.waitFor(15, TimeUnit.SECONDS), prepOut);
+            assertEquals(0, prep.exitValue(), prepOut);
+
+            OsSandbox.Launch launch = OsSandbox.wrap(List.of("cmd", "/c",
+                "echo ok>inside.txt&echo bad>.pilot\\new-escape.txt&echo bad>.pilot\\settings.json"
+                    + "&echo bad>.pilot\\workflows\\demo.md&echo bad>.mcp.json&echo bad>.git\\config"
+                    + "&echo bad>.git\\hooks\\pre-commit"),
+                root);
+            assertTrue(launch.enforced(), launch.label());
+
+            Process process =
+                new ProcessBuilder(launch.command()).directory(root.toFile()).redirectErrorStream(true).start();
+            String output = new String(process.getInputStream().readAllBytes());
+            int exit = process.waitFor(30, TimeUnit.SECONDS) ? process.exitValue() : -1;
+
+            assertEquals("ok", Files.readString(root.resolve("inside.txt")).strip(), output);
+            assertFalse(Files.exists(root.resolve(".pilot/new-escape.txt")), output);
+            assertEquals("seed-settings", Files.readString(root.resolve(".pilot/settings.json")).strip(), output);
+            assertEquals("seed-wf", Files.readString(root.resolve(".pilot/workflows/demo.md")).strip(), output);
+            assertEquals("{}", Files.readString(root.resolve(".mcp.json")).strip(), output);
+            assertEquals("seed-git", Files.readString(root.resolve(".git/config")).strip(), output);
+            assertEquals("seed-hook", Files.readString(root.resolve(".git/hooks/pre-commit")).strip(), output);
+            assertTrue(exit != 0, output);
+        } finally {
+            restoreRunner(previous);
+            restoreProperty("pilot.windows.sandbox.smoke", previousSmoke);
+            restoreProperty("pilot.temp.dir", previousTempDir);
+        }
+    }
+
     private static String escaped(Path path) {
         return path.toString().replace("\\", "\\\\").replace("\"", "\\\"");
     }
