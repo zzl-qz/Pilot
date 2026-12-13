@@ -384,12 +384,79 @@ static BOOL grant_write(const wchar_t *path, PSID capability, PSID low, PSID wor
     return TRUE;
 }
 
+/* 只写 Low 标签（不碰 DACL）：SACL 受保护的目录不继承父级标签，需要单独补。 */
+static BOOL sacl_has_on_path(const wchar_t *path, PSID low) {
+    BOOL present = FALSE;
+    PACL sacl = NULL;
+    PSECURITY_DESCRIPTOR descriptor = NULL;
+    if (GetNamedSecurityInfoW((LPWSTR)path, SE_FILE_OBJECT, LABEL_SECURITY_INFORMATION, NULL, NULL, NULL, &sacl,
+            &descriptor) == ERROR_SUCCESS) {
+        present = sacl_has(sacl, low);
+        LocalFree(descriptor);
+    }
+    return present;
+}
+
+/*
+ * 标签兜底：Windows 只把可继承的标签传给 SACL 未受保护的子目录，受保护的历史目录会漏掉，
+ * 漏掉的目录 Low 进程写不进去。这里只读检查、缺了才补，最多扫 20000 个目录；单个失败只告警，
+ * 根目录的授权仍是 fail-closed。
+ */
+static void ensure_tree(const wchar_t *root, PSID capability, PSID low, PSID world) {
+    static int scanned = 0;
+    static int fixed = 0;
+    wchar_t pattern[PILOT_PATH_CHARS];
+    if (wcslen(root) + 3 >= PILOT_PATH_CHARS) {
+        return;
+    }
+    wcscpy(pattern, root);
+    wcscat(pattern, L"\\*");
+    WIN32_FIND_DATAW item;
+    HANDLE find = FindFirstFileW(pattern, &item);
+    if (find == INVALID_HANDLE_VALUE) {
+        return;
+    }
+    do {
+        if ((item.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0
+            || (item.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+            || wcscmp(item.cFileName, L".") == 0 || wcscmp(item.cFileName, L"..") == 0) {
+            continue;
+        }
+        if (scanned++ > 200000) {
+            fprintf(stderr, "pilot-sandbox: warning: grant scan truncated at %d directories\n", scanned);
+            break;
+        }
+        wchar_t child[PILOT_PATH_CHARS];
+        if (wcslen(root) + wcslen(item.cFileName) + 2 >= PILOT_PATH_CHARS) {
+            continue;
+        }
+        wcscpy(child, root);
+        wcscat(child, L"\\");
+        wcscat(child, item.cFileName);
+        if (!acl_has_on_path(child, capability, FALSE) || !sacl_has_on_path(child, low)) {
+            if (!grant_write(child, capability, low, world)) {
+                fprintf(stderr, "pilot-sandbox: warning: cannot grant %ls; writes there may be denied\n", child);
+                continue;
+            }
+            fixed++;
+        }
+        ensure_tree(child, capability, low, world);
+    } while (FindNextFileW(find, &item));
+    FindClose(find);
+    if (scanned > 0 && fixed > 0) {
+        printf("ENSURED fixed=%d scanned=%d\n", fixed, scanned);
+    }
+}
+
 static BOOL authorize(const wchar_t *path, PSID capability, PSID low, PSID world) {
-    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) {
+    DWORD attributes = GetFileAttributesW(path);
+    if (attributes == INVALID_FILE_ATTRIBUTES) {
         return FALSE;
     }
-    // 只授根目录：Windows 会把可继承的 ACE 和 Low 标签传播到整棵子树（DSH 也是这个模型）。
-    return grant_write(path, capability, low, world);
+    if (!grant_write(path, capability, low, world)) {
+        return FALSE;
+    }
+    return TRUE;
 }
 
 /*
@@ -904,6 +971,24 @@ static int repair_acl(const wchar_t *target, const wchar_t *allow_root, const wc
                 } while (FindNextFileW(find, &item));
                 FindClose(find);
             }
+        }
+    }
+    /* 受保护 SACL 的子树不继承工作区授权：修复时顺手把缺 ACE/标签的目录补齐。 */
+    {
+        PSID capability = capability_sid(target);
+        PSID worldSid = well_known_sid(WinWorldSid);
+        PSID lowSid = well_known_sid(WinLowLabelSid);
+        if (capability != NULL && worldSid != NULL && lowSid != NULL) {
+            ensure_tree(target, capability, lowSid, worldSid);
+        }
+        if (capability != NULL) {
+            FreeSid(capability);
+        }
+        if (worldSid != NULL) {
+            LocalFree(worldSid);
+        }
+        if (lowSid != NULL) {
+            LocalFree(lowSid);
         }
     }
     write_restore_script(runner);
