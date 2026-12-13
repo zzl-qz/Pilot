@@ -168,6 +168,15 @@ export function ComposerToolbar({
 
   async function applyComposerMode(mode: SandboxChoice['mode']) {
     const store = useStore.getState();
+    if (mode === 'DANGER_FULL_ACCESS') {
+      const accepted = await store.askConfirm({
+        title: '启用完全权限？',
+        message: '完全权限不套沙箱，命令不再逐条确认，可直接执行敏感操作、文件修改或外部命令。只建议在你信任当前任务时使用。',
+        confirmText: '我已了解风险，继续',
+        danger: true
+      });
+      if (!accepted) return;
+    }
     setToolbarPanel(null);
     permTriggerRef.current?.focus({ preventScroll: true });
     if (mode !== sandboxMode) {
