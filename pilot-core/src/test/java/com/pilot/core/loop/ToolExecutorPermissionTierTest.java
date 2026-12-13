@@ -66,6 +66,23 @@ class ToolExecutorPermissionTierTest {
         assertEquals(PermissionTier.OUT_OF_SANDBOX_IRREVERSIBLE.reversibilityNote(), captured.reversibilityNote());
     }
 
+    @Test
+    void autoExecutesConfirmingIrreversibleCommandWithoutApproval() {
+        ToolRegistry registry = new ToolRegistry();
+        registry.register(FakeTool.confirming("run_command"));
+        AtomicReference<ApprovalRequired> captured = new AtomicReference<>();
+        ToolExecutor executor = new ToolExecutor(registry, new PolicyPermissionGate(PermissionMode.AUTO, () -> true),
+            (id, name, summary, structured) -> CompletableFuture.completedFuture(false));
+
+        executor.execute(new ToolCall("c_push", "run_command", Map.of("command", "git push origin main")), event -> {
+            if (event instanceof ApprovalRequired required) {
+                captured.set(required);
+            }
+        });
+
+        assertEquals(null, captured.get(), "AUTO 下 git push 不应再触发审批");
+    }
+
     private static ApprovalRequired captureApproval(ToolRegistry registry, PermissionGate gate, ToolCall call) {
         AtomicReference<ApprovalRequired> captured = new AtomicReference<>();
         ToolExecutor executor = new ToolExecutor(registry, gate,
