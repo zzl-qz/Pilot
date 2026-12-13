@@ -3,12 +3,6 @@ import type { SettingsControllerSettingsResponse } from '../../types/server.js';
 import { useStore } from '../../store.js';
 import { formatCache, formatCompactSessionCost, requestContext } from '../../lib/request-usage.js';
 import { isLocalEndpoint, isModelConfigured } from '../../lib/model-settings.js';
-import {
-  normalizePermission,
-  permissionLabel,
-  permissionShortLabel,
-  type PermissionMode
-} from '../../lib/permission.js';
 import { usageBudgetTitle, usageLevel } from '../../lib/context-usage.js';
 import { isImeComposing } from '../../lib/ime-guard.js';
 import { resolveComposerAction } from '../../lib/composer-state.js';
@@ -27,47 +21,37 @@ const ModelPicker = lazyPreloadable(() => import('../model/ModelPicker.jsx').the
 
 type ToolbarPanel = 'plus' | 'perm' | 'model' | 'context' | null;
 
-const COMPOSER_MODES = [
+const SANDBOX_CHOICES = [
   {
-    id: 'plan',
-    label: '只读规划',
-    hint: '只读分析并给出方案，确认后切回执行',
-    executionMode: 'plan' as const,
-    permissionMode: 'READ_ONLY' as PermissionMode
+    mode: 'READ_ONLY',
+    label: '仅可查看',
+    hint: '只能读文件，不能修改或执行有副作用的命令'
   },
   {
-    id: 'ask',
-    label: '逐次询问',
-    hint: '修改文件与执行命令都需要确认',
-    executionMode: 'act' as const,
-    permissionMode: 'ASK' as PermissionMode
+    mode: 'WORKSPACE_WRITE',
+    label: '工作区内修改',
+    hint: '工作区内可写，命令仍按审批规则执行'
   },
   {
-    id: 'auto-edit',
-    label: '自动改文件',
-    hint: '工作区文件直接落盘，执行命令仍需确认',
-    executionMode: 'act' as const,
-    permissionMode: 'AUTO_EDIT' as PermissionMode
-  },
-  {
-    id: 'full',
-    label: '完全放行',
-    hint: '工作区写入、命令与内置浏览器直接执行',
-    executionMode: 'act' as const,
-    permissionMode: 'AUTO' as PermissionMode
+    mode: 'DANGER_FULL_ACCESS',
+    label: '完全权限',
+    hint: '不受沙箱限制，可改任意文件、执行任意命令'
   }
 ] as const;
 
-export function formatPermissionChipLabel(executionMode: 'act' | 'plan', permissionMode: PermissionMode): string {
-  return executionMode === 'plan' ? '规划' : permissionShortLabel(permissionMode);
+type SandboxChoice = (typeof SANDBOX_CHOICES)[number];
+
+function sandboxChoice(mode: string | null | undefined): SandboxChoice {
+  return SANDBOX_CHOICES.find((item) => item.mode === mode) ?? SANDBOX_CHOICES[1];
 }
 
-export function formatPermissionChipTitle(executionMode: 'act' | 'plan', permissionMode: PermissionMode): string {
-  const tier = permissionLabel(permissionMode);
-  if (executionMode === 'plan') {
-    return `当前为只读规划模式（不改文件）；切回执行模式后将按「${tier}」生效`;
-  }
-  return `执行模式 · 当前权限档位：${tier}`;
+export function formatSandboxChipLabel(mode: string | null | undefined): string {
+  return sandboxChoice(mode).label;
+}
+
+export function formatSandboxChipTitle(mode: string | null | undefined): string {
+  const choice = sandboxChoice(mode);
+  return `命令沙箱：${choice.label}。${choice.hint}`;
 }
 
 /** 仅当设置已明确返回模型字段且既无可用连接又无候选模型时，直接引导进入模型设置。 */
@@ -117,7 +101,6 @@ export function ComposerToolbar({
   sessionId,
   sessionEpoch,
   workspace,
-  executionMode,
   slashOpen = false,
   submitting,
   pendingFiles,
@@ -139,7 +122,9 @@ export function ComposerToolbar({
 }: ComposerToolbarProps) {
   const running = useStore((state) => state.running);
   const cancelling = useStore((state) => state.cancelling);
-  const permissionMode = useStore((state) => normalizePermission(state.permissionMode));
+  const globalSandboxMode = useStore((state) => state.sandboxMode || 'WORKSPACE_WRITE');
+  const sessionSandboxMode = useStore((state) => state.sessionSandboxMode || 'WORKSPACE_WRITE');
+  const sandboxMode = sessionId ? sessionSandboxMode : globalSandboxMode;
   const modelOptions = useStore((state) => state.modelOptions);
   const settingsData = useStore((state) => state.settingsData);
   // /api/settings 的字段是 model（字符串）+ modelEndpoint，不是嵌套对象
@@ -175,21 +160,17 @@ export function ComposerToolbar({
   const permOpen = toolbarPanel === 'perm';
   const modelOpen = toolbarPanel === 'model';
   const contextOpen = toolbarPanel === 'context';
-  const activeComposerMode = executionMode === 'plan' ? 'plan'
-    : permissionMode === 'ASK' ? 'ask'
-      : permissionMode === 'AUTO_EDIT' ? 'auto-edit'
-        : permissionMode === 'AUTO' ? 'full' : null;
+  const activeComposerMode = sandboxMode;
 
   openContextRef.current = () => setToolbarPanel('context');
 
-  async function applyComposerMode(mode: (typeof COMPOSER_MODES)[number]) {
+  async function applyComposerMode(mode: SandboxChoice['mode']) {
     const store = useStore.getState();
-    if (executionMode !== mode.executionMode) store.setUi({ executionMode: mode.executionMode });
     setToolbarPanel(null);
     permTriggerRef.current?.focus({ preventScroll: true });
-    if (permissionMode !== mode.permissionMode) {
-      await store.savePermissionMode(mode.permissionMode);
-    }
+    if (mode === sandboxMode) return;
+    if (sessionId) await store.saveSessionSandboxMode(mode);
+    else await store.saveSandboxMode(mode);
   }
 
   function focusToolbarTrigger(panel: Exclude<ToolbarPanel, null>) {
@@ -205,6 +186,10 @@ export function ComposerToolbar({
   useEffect(() => {
     setToolbarPanel(null);
   }, [sessionId, sessionEpoch, workspace]);
+
+  useEffect(() => {
+    if (sessionId) void useStore.getState().loadSessionSandboxMode();
+  }, [sessionId]);
 
   useLayoutEffect(() => {
     if (permOpen) permMenuRef.current?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus({ preventScroll: true });
@@ -445,11 +430,11 @@ export function ComposerToolbar({
           <ActionButton
             id="perm-chip"
             ref={permTriggerRef}
-            className={`composer-choice${executionMode === 'plan' ? ' composer-mode-pill is-plan' : ''}`}
+            className="composer-choice"
             size="sm"
             variant="ghost"
-            label={formatPermissionChipLabel(executionMode, permissionMode)}
-            title={formatPermissionChipTitle(executionMode, permissionMode)}
+            label={formatSandboxChipLabel(sandboxMode)}
+            title={formatSandboxChipTitle(sandboxMode)}
             icon={<Icon name="shield" />}
             aria-haspopup="menu"
             aria-expanded={permOpen}
@@ -463,23 +448,23 @@ export function ComposerToolbar({
               ref={permMenuRef}
               className="composer-permissions composer-flyout"
               role="menu"
-              aria-label="权限模式"
+              aria-label="命令沙箱"
               onKeyDown={movePermissionFocus}
             >
-              {COMPOSER_MODES.map((item) => (
+              {SANDBOX_CHOICES.map((item) => (
                 <ActionButton
-                  key={item.id}
-                  id={`perm-mode-${item.id}`}
+                  key={item.mode}
+                  id={`perm-mode-${item.mode}`}
                   className="composer-permission-option"
                   variant="ghost" size="sm" width="100%"
                   label={`${item.label} · ${item.hint}`}
                   role="menuitemradio" tabIndex={-1}
-                  aria-checked={activeComposerMode === item.id}
-                  onClick={() => { void applyComposerMode(item); }}
+                  aria-checked={activeComposerMode === item.mode}
+                  onClick={() => { void applyComposerMode(item.mode); }}
                 >
                   <span className="composer-permission-content">
                     <span className="composer-permission-text"><strong>{item.label}</strong><span>{item.hint}</span></span>
-                    {activeComposerMode === item.id && <Icon name="check" />}
+                    {activeComposerMode === item.mode && <Icon name="check" />}
                   </span>
                 </ActionButton>
               ))}
