@@ -42,8 +42,10 @@ import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.permission.PermissionDecision;
 import com.pilot.core.permission.PermissionGate;
+import com.pilot.core.permission.PermissionMode;
 import com.pilot.core.permission.PermissionResult;
 import com.pilot.core.permission.PermissionTier;
+import com.pilot.core.permission.PolicyPermissionGate;
 import com.pilot.core.quality.VerificationCheck;
 import com.pilot.core.tool.Availability;
 import com.pilot.core.tool.ProducesCheck;
@@ -588,7 +590,7 @@ public final class ToolExecutor {
         if (permission.decision() == PermissionDecision.ALLOW && tool.confirm(call.args())) {
             permission = PermissionResult.ask("本次操作需要明确确认，通用 allow 规则不能替代动作授权", permission.tier());
         }
-        if (permission.decision() == PermissionDecision.ALLOW
+        if (!autoMode() && permission.decision() == PermissionDecision.ALLOW
             && permission.tier() == PermissionTier.OUT_OF_SANDBOX_IRREVERSIBLE && !tool.readOnly(call.args())) {
             permission = PermissionResult.ask("这项操作超出沙箱且不可逆，必须经人工确认后才执行", permission.tier());
         }
@@ -691,11 +693,15 @@ public final class ToolExecutor {
         if (permission.decision() == PermissionDecision.ALLOW && tool.confirm(call.args())) {
             permission = PermissionResult.ask("本次操作需要明确确认，通用 allow 规则不能替代动作授权", permission.tier());
         }
-        if (permission.decision() == PermissionDecision.ALLOW
+        if (!autoMode() && permission.decision() == PermissionDecision.ALLOW
             && permission.tier() == PermissionTier.OUT_OF_SANDBOX_IRREVERSIBLE && !tool.readOnly(call.args())) {
             permission = PermissionResult.ask("这项操作超出沙箱且不可逆，必须经人工确认后才执行", permission.tier());
         }
         return permission;
+    }
+
+    private boolean autoMode() {
+        return permissionGate instanceof PolicyPermissionGate policy && policy.mode() == PermissionMode.AUTO;
     }
 
     private static ToolResult runIfCurrent(Supplier<String> beforeStart, Supplier<ToolResult> action) {

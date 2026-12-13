@@ -15,7 +15,7 @@ import com.pilot.core.tool.WritesFiles;
  * 权限策略：默认全放行，与 Codex / OpenCode 的默认行为对齐——写入和命令不再逐个打断，
  * 工作区边界由 PathValidator 保证，文件改动由快照兜底可回滚。
  * <ul>
- *   <li>AUTO：在已注册工具范围内放行（默认），但 {@link PermissionTier#OUT_OF_SANDBOX_IRREVERSIBLE} 仍强制确认</li>
+ *   <li>AUTO：在已注册工具范围内放行（默认），包括不可逆操作；完全权限需要用户显式确认风险</li>
  *   <li>AUTO_EDIT：写入直接生效，命令仍挂起审批</li>
  *   <li>ASK：只读放行，写入/命令挂起等待用户审批</li>
  *   <li>READ_ONLY：只读工具放行，写入/命令一律拒绝（相当于 Codex / OpenCode 的 plan 模式）</li>
@@ -61,16 +61,22 @@ public final class PolicyPermissionGate implements PermissionGate {
             PermissionTier.classify(toolName, args, sandboxEnabled(), destructive, unsandboxed, outsideWorkspace);
 
         if (confirm) {
-            return mode() == PermissionMode.READ_ONLY ? PermissionResult.deny("READ_ONLY 模式禁止执行 " + toolName, tier)
-                : PermissionResult.ask("这项操作有破坏性，需要你确认后才执行", tier);
+            return switch (mode()) {
+                case READ_ONLY -> PermissionResult.deny("READ_ONLY 模式禁止执行 " + toolName, tier);
+                case AUTO -> PermissionResult.allow(tier);
+                default -> PermissionResult.ask("这项操作有破坏性，需要你确认后才执行", tier);
+            };
         }
         // 只读探查与确定会被工具层硬拒绝的命令（readOnly=true 且 confirm=false）直接放行到执行层，避免先弹审批卡再报错。
         if (tool.readOnly(args)) {
             return PermissionResult.allow(tier);
         }
         if (tier == PermissionTier.OUT_OF_SANDBOX_IRREVERSIBLE) {
-            return mode() == PermissionMode.READ_ONLY ? PermissionResult.deny("READ_ONLY 模式禁止执行 " + toolName, tier)
-                : PermissionResult.ask("这项操作超出沙箱且不可逆，必须经人工确认后才执行", tier);
+            return switch (mode()) {
+                case READ_ONLY -> PermissionResult.deny("READ_ONLY 模式禁止执行 " + toolName, tier);
+                case AUTO -> PermissionResult.allow(tier);
+                default -> PermissionResult.ask("这项操作超出沙箱且不可逆，必须经人工确认后才执行", tier);
+            };
         }
         return switch (mode()) {
             case READ_ONLY -> PermissionResult.deny("READ_ONLY 模式禁止执行 " + toolName, tier);

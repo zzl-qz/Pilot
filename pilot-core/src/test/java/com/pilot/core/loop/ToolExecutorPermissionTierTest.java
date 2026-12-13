@@ -43,9 +43,9 @@ class ToolExecutorPermissionTierTest {
         assertEquals(PermissionTier.OUT_OF_SANDBOX_REVERSIBLE.reversibilityNote(), reversible.reversibilityNote());
         assertEquals("mvn test", reversible.args().get("command"));
 
-        // 3. 沙箱外 · 不可逆（AUTO 模式下依然强制弹审批）
+        // 3. 沙箱外 · 不可逆（AUTO_EDIT 仍强制弹审批；AUTO 才直接执行）
         ApprovalRequired irreversible =
-            captureApproval(registry, new PolicyPermissionGate(PermissionMode.AUTO, () -> true),
+            captureApproval(registry, new PolicyPermissionGate(PermissionMode.AUTO_EDIT, () -> true),
                 new ToolCall("c_irr", "run_command", Map.of("command", "git push origin main")));
         assertEquals(PermissionTier.OUT_OF_SANDBOX_IRREVERSIBLE.name(), irreversible.safetyTier());
         assertEquals(PermissionTier.OUT_OF_SANDBOX_IRREVERSIBLE.reversibilityNote(), irreversible.reversibilityNote());
