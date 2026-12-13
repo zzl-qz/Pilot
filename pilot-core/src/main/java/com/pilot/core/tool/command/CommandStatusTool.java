@@ -21,8 +21,8 @@ import com.pilot.kit.tool.ToolMeta;
 @ToolMeta(name = ToolNames.COMMAND_STATUS, readOnly = true)
 public final class CommandStatusTool extends BoundTool.ReadOnly<CommandStatusTool.Args> implements ProducesCheck {
     public record Args(@Param(required = true, desc = "run_command 返回的任务 ID") String taskId,
-        @Param(required = false, min = 0, max = 60,
-            desc = "最多等待多少秒再返回，默认 0，最大 60。长测试请一次等 20 到 30 秒，命令提前结束会立刻返回") Integer waitSeconds,
+        @Param(required = false, min = 0, max = 180,
+            desc = "最多等待多少秒再返回，默认 0，最大 180。长测试一次等 60–120 秒，命令提前结束会立刻返回") Integer waitSeconds,
         @Param(required = false,
             desc = "可选：该任务所属会话 ID（command_tasks 输出里的会话列）。只在操作不属于当前会话的任务时传；不传就只找当前会话。") String ownerSessionId) {
     }
@@ -73,6 +73,10 @@ public final class CommandStatusTool extends BoundTool.ReadOnly<CommandStatusToo
                 rendered = sandboxHint + "\n" + rendered;
             }
             rendered += CommandToolSupport.failureLogTail(tasks, task, owner);
+            CommandTaskManager.LogChunk tail = task == null ? null : tasks.tail(sessionId, task.taskId(), 4_000, owner);
+            if (tail != null && !tail.text().isBlank()) {
+                rendered += "\n输出尾部:\n" + tail.text();
+            }
             if (task == null || CommandToolSupport.running(task) || task.changeTracking() == null
                 || !task.changeTracking().active()) {
                 return ToolResult.text(rendered);
