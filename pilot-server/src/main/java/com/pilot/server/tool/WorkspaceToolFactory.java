@@ -57,6 +57,7 @@ import com.pilot.core.tool.file.MoveFileTool;
 import com.pilot.core.tool.file.PostEditDiagnostics;
 import com.pilot.core.tool.file.ReadFileTool;
 import com.pilot.core.tool.file.SearchTool;
+import com.pilot.core.tool.file.WriteFileTool;
 import com.pilot.core.tool.git.GitDiffTool;
 import com.pilot.core.tool.git.GitLogTool;
 import com.pilot.core.tool.git.GitStatusTool;
@@ -500,6 +501,9 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup, AutoCloseable 
             }
             if (view.allowsTool(ToolNames.MOVE_FILE)) {
                 registry.register(new MoveFileTool(validator, writeSnapshots, reads));
+            }
+            if (view.allowsTool(ToolNames.WRITE_FILE)) {
+                registry.register(new WriteFileTool(validator, writeSnapshots, reads, inlineDiagnostics));
             }
             if (view.allowsTool(ToolNames.APPLY_PATCH)) {
                 registry.register(new ApplyPatchTool(validator, writeSnapshots, reads, inlineDiagnostics));

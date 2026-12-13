@@ -176,13 +176,13 @@ function synthesizeFileDiff(
       ].join('\n');
     }
   }
-  if (toolName === 'create_file' && typeof obj.content === 'string') {
+  if ((toolName === 'create_file' || toolName === 'write_file') && typeof obj.content === 'string') {
     const added = obj.content
       .split('\n')
       .slice(0, 80)
       .map((line) => `+${line}`);
     return [
-      `--- /dev/null`,
+      `--- ${toolName === 'write_file' && path ? `a/${path}` : '/dev/null'}`,
       `+++ b/${path || 'file'}`,
       `@@ -0,0 +1,${added.length} @@`,
       ...added,
@@ -200,7 +200,7 @@ export function resolveApprovalDiff(
   const previewDiff = readApprovalArg(item, 'previewDiff');
   const path = readApprovalArg(item, 'path') || readApprovalArg(item, 'filePath');
   if (previewDiff) return { diff: previewDiff, path };
-  if (toolName === 'edit_file' || toolName === 'create_file' || toolName === 'apply_patch') {
+  if (toolName === 'edit_file' || toolName === 'write_file' || toolName === 'create_file' || toolName === 'apply_patch') {
     const obj = parseApprovalArgObject(item);
     const resolvedPath =
       path ||

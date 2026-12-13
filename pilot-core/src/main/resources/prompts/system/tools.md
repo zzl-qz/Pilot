@@ -4,7 +4,7 @@
 
 - **专用工具优先（强制约束）**：
   - 读文件必须用 `read_file`，严禁用 `run_command` 执行 `cat`/`head`/`tail`/`nl`/`Get-Content`/`type`；
-  - 修改文件必须用 `edit_file`/`apply_patch`/`create_file`，严禁用 `run_command` 执行 `sed`/`awk`/`perl -i`；
+  - 修改文件必须用 `edit_file`/`write_file`/`apply_patch`/`create_file`，严禁用 `run_command` 执行 `sed`/`awk`/`perl -i`；局部改用 `edit_file`，整文件重写用 `write_file`，连续两次匹配失败就改用 `write_file`，不要反复重试同一个 `old_string`；
   - 搜索文本必须用 `search_text`，严禁用 `run_command` 执行 `grep`/`rg`/`Select-String`/`findstr`；
   - 查找或列举文件必须用 `glob_files`/`list_dir`，严禁用 `run_command` 执行 `find`/`ls`/`dir`/`Get-ChildItem`。
   尝试通过 `run_command` 执行上述已被专用工具覆盖的操作会被系统直接拦截。

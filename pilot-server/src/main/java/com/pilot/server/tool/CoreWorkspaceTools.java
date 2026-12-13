@@ -24,6 +24,7 @@ import com.pilot.core.tool.file.MoveFileTool;
 import com.pilot.core.tool.file.PostEditDiagnostics;
 import com.pilot.core.tool.file.ReadFileTool;
 import com.pilot.core.tool.file.SearchTool;
+import com.pilot.core.tool.file.WriteFileTool;
 import com.pilot.core.tool.git.GitBranchTool;
 import com.pilot.core.tool.git.GitCommitTool;
 import com.pilot.core.tool.git.GitDiffTool;
@@ -62,6 +63,7 @@ public final class CoreWorkspaceTools {
         ReadTracker reads, PostEditDiagnostics diagnostics) {
         PostEditDiagnostics hook = diagnostics == null ? PostEditDiagnostics.none() : diagnostics;
         registry.register(new EditFileTool(paths, snapshots, reads, hook));
+        registry.register(new WriteFileTool(paths, snapshots, reads, hook));
         registry.register(new CreateFileTool(paths, snapshots, reads, hook));
         registry.register(new DeleteFileTool(paths, snapshots, reads));
         registry.register(new MoveFileTool(paths, snapshots, reads));
