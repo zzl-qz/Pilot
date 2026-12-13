@@ -18,6 +18,7 @@ if (window === window.top && ['http:', 'https:'].includes(location.protocol) && 
     syncTheme: (themeMode) => ipcRenderer.invoke('pilot:theme-sync', themeMode),
     onBrowserOpen: callback => subscribe('pilot-browser-open', callback),
     onNavigationNotice: callback => subscribe('pilot-navigation-notice', callback),
+    openExternalUrl: (url) => ipcRenderer.invoke('pilot:open-external', url),
     reloadWorkbench: () => ipcRenderer.invoke('pilot-workbench-reload'),
     onWorkbenchCommand: callback => {
       const unsubscribe = subscribe('pilot-workbench-command', callback);

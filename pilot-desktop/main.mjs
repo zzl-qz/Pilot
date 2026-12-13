@@ -2,8 +2,8 @@ import { saveSessionMarkdown } from './session-export.mjs';
 import { brandedExecutableFor } from './branded-launch.mjs';
 import { selectProjectDirectories } from './directory-picker.mjs';
 import { installMicrophonePermissions } from './media-permission.mjs';
-import { configuredWorkbenchUrl, extractWorkbenchBootstrap, installLocalControlCookie, workbenchOrigin, workbenchIpc, installWorkbenchNavigation } from './workbench-security.mjs';
-import { app, BrowserWindow, WebContentsView, ipcMain, session, Menu, Tray, globalShortcut, powerSaveBlocker, nativeImage, nativeTheme, systemPreferences, dialog, clipboard, Notification, screen } from 'electron';
+import { configuredWorkbenchUrl, extractWorkbenchBootstrap, installLocalControlCookie, workbenchOrigin, workbenchIpc, installWorkbenchNavigation, validateExternalHttpUrl } from './workbench-security.mjs';
+import { app, BrowserWindow, WebContentsView, ipcMain, session, Menu, Tray, globalShortcut, powerSaveBlocker, nativeImage, nativeTheme, systemPreferences, dialog, clipboard, Notification, screen, shell as electronShell } from 'electron';
 import { createDesktopClipboardBridge } from './clipboard-bridge.mjs';
 import { resolveBrowserHome, resolveDefaultEndpointFile, resolveStateDirectory } from './desktop-paths.mjs';
 import { canEnableRemoteDebugging, writeSecuredEndpointFile } from './endpoint-security.mjs';
@@ -1288,6 +1288,16 @@ workbench.handle('pilot:export-diagnostics', async (event, options) => {
 workbench.handle('pilot:startup-metrics', () => ({ ok: true, timing: startup.snapshot() }));
 workbench.handle('pilot:select-directories', () => selectProjectDirectories({ origin, parent: shell, dialog }));
 workbench.handle('pilot:read-clipboard-files', (_event, limits) => readClipboardFiles(limits, { clipboard }));
+workbench.handle('pilot:open-external', async (_event, rawUrl) => {
+  const safeUrl = validateExternalHttpUrl(rawUrl);
+  if (!safeUrl) return { ok: false, error: '仅支持打开 HTTP/HTTPS 网页地址' };
+  try {
+    await electronShell.openExternal(safeUrl);
+    return { ok: true, url: safeUrl };
+  } catch (error) {
+    return { ok: false, error: sanitizeDesktopText(error?.message || error, currentScrubOptions()) || '无法打开系统浏览器' };
+  }
+});
 
 let alerts = null;
 let tray = null;

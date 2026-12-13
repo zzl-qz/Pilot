@@ -1,6 +1,7 @@
 import { Kbd } from '@astryxdesign/core/Kbd';
 import { useStore } from '../../store.js';
 import { countChangeFiles } from '../../lib/changes.js';
+import { PILOT_GITHUB_URL, openExternalUrl } from '../../lib/external-links.js';
 import { altShortcut, platformModifier, shortcut } from '../../lib/interaction.js';
 import { Icon } from '../Icon.jsx';
 import { ActionButton } from '../ui/ActionButton.js';
@@ -278,6 +279,20 @@ export function WorkbenchTopbar({
           审阅
         </ActionButton>
         <WorkbenchOverview narrow={narrowViewport} />
+        <IconActionButton
+          id="topbar-github-link"
+          className="workbench-control"
+          variant="ghost"
+          size="sm"
+          label="打开 Pilot GitHub 仓库"
+          title="查看 Pilot GitHub 开源仓库 (zzl-qz/Pilot)"
+          icon={<Icon name="github" />}
+          onClick={() => {
+            void openExternalUrl(PILOT_GITHUB_URL).then((result) => {
+              if (!result.ok && result.message) useStore.getState().showNotice(result.message);
+            });
+          }}
+        />
       </div>
     </header>
   );

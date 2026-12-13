@@ -142,3 +142,15 @@ function safeProtocol(value) {
     return url.username || url.password ? '' : url.protocol;
   } catch { return ''; }
 }
+
+/** 校验外部网页地址：仅放行无凭据的 HTTP / HTTPS URL，拒绝 file/javascript/data 等协议。 */
+export function validateExternalHttpUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return null;
+  try {
+    const url = new URL(rawUrl.trim());
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return null;
+    return url.href;
+  } catch {
+    return null;
+  }
+}
