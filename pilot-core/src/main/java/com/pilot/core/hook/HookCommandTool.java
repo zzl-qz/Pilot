@@ -1,6 +1,7 @@
 package com.pilot.core.hook;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import com.pilot.core.exec.ExecutionBackends;
@@ -96,7 +97,8 @@ public final class HookCommandTool implements Tool {
             command.workspace(), env, selected.settings().network(), limits).withStdin(stdinPayload);
         String sandboxLabel = "";
         if (!selected.isolated()) {
-            OsSandbox.Launch sandbox = OsSandbox.wrap(request.argv(), command.workspace());
+            OsSandbox.Launch sandbox =
+                OsSandbox.wrap(request.argv(), command.workspace(), List.of(), OsSandbox.currentMode());
             if (sandbox.command().isEmpty()) {
                 result = new Hooks.CommandResult("ERROR: " + sandbox.label(), false, false);
                 return result.output();

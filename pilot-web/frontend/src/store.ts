@@ -280,6 +280,7 @@ export const useStore = create<StoreState>()(immer((set, get) => {
   permissionMode: 'default',
   completionChecks: false,
   sandboxEnabled: false,
+  sandboxMode: 'WORKSPACE_WRITE',
   sandboxStatus: '',
   usageData: null,
   fileIndex: { items: [], sessionId: null, loading: false },

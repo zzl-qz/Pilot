@@ -466,6 +466,7 @@ export interface ApiResults {
   savePermissionMode: SettingsWithBudget;
   saveCompletionChecks: SettingsWithBudget;
   saveSandboxEnabled: SettingsWithBudget;
+  saveSandboxMode: SettingsWithBudget;
   saveBudgetSettings: SettingsWithBudget;
   permissionRules: S.PermissionRulesControllerRulesResponse;
   savePermissionRules: S.PermissionRulesControllerRulesResponse;

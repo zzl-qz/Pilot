@@ -306,6 +306,7 @@ export interface StoreData extends Omit<ReducerState, 'ui'> {
   permissionMode: string;
   completionChecks: boolean;
   sandboxEnabled: boolean;
+  sandboxMode: string;
   sandboxStatus: string;
   usageData: S.UsageServiceUsageReport | null;
   fileIndex: {
@@ -515,6 +516,7 @@ export interface StoreActions {
   savePermissionMode(mode: string): Promise<void>;
   saveCompletionChecks(enabled: boolean): Promise<boolean>;
   saveSandboxEnabled(enabled: boolean): Promise<boolean>;
+  saveSandboxMode(mode: string): Promise<boolean>;
   saveBudgetSettings(body: CostBudgetUpdateRequest): Promise<boolean>;
   clearModelKey(): Promise<boolean>;
   resetModelFeedback(): void;

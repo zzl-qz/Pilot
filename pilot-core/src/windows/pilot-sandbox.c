@@ -1060,6 +1060,7 @@ int main(void) {
     const wchar_t *workspace = NULL;
     const wchar_t *workdir = NULL;
     const wchar_t *temp = NULL;
+    BOOL read_only = FALSE;
     static wchar_t workspace_path[PILOT_PATH_CHARS];
     static wchar_t workdir_path[PILOT_PATH_CHARS];
     static wchar_t temp_path[PILOT_PATH_CHARS];
@@ -1116,6 +1117,10 @@ int main(void) {
         if (wcscmp(argv[index], L"--") == 0) {
             ++index;
             break;
+        }
+        if (wcscmp(argv[index], L"--read-only") == 0) {
+            read_only = TRUE;
+            continue;
         }
         if (index + 1 >= argc) {
             fprintf(stderr, "pilot-sandbox: %ls needs a value\n", argv[index]);
@@ -1189,7 +1194,7 @@ int main(void) {
         status = fail(GetLastError());
         goto done;
     }
-    if (!authorize(workspace, sid, low, world)) {
+    if (!read_only && !authorize(workspace, sid, low, world)) {
         fprintf(stderr,
             "pilot-sandbox: cannot grant write access to the workspace; run "
             "scripts/repair-windows-sandbox-acl.ps1 -Path \"%ls\" to repair Windows file permissions "
@@ -1206,7 +1211,9 @@ int main(void) {
             goto done;
         }
     }
-    lock_git(workspace, sid);
+    if (!read_only) {
+        lock_git(workspace, sid);
+    }
     for (int i = 0; i < deny_count; ++i) {
         lock_path(denies[i], sid);
     }

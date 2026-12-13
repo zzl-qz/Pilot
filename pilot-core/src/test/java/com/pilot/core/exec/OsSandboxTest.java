@@ -556,6 +556,61 @@ class OsSandboxTest {
         assertFalse(output.contains("Operation not permitted"), output);
     }
 
+    @Test
+    void sandboxModesParseAndDescribeDefaults() {
+        assertEquals(SandboxMode.WORKSPACE_WRITE, SandboxMode.parse(null, SandboxMode.WORKSPACE_WRITE));
+        assertEquals(SandboxMode.WORKSPACE_WRITE, SandboxMode.parse("", SandboxMode.WORKSPACE_WRITE));
+        assertEquals(SandboxMode.READ_ONLY, SandboxMode.parse("read-only", SandboxMode.WORKSPACE_WRITE));
+        assertEquals(SandboxMode.DANGER_FULL_ACCESS,
+            SandboxMode.parse("danger_full_access", SandboxMode.WORKSPACE_WRITE));
+        assertEquals(SandboxMode.WORKSPACE_WRITE, SandboxMode.parse("bogus", SandboxMode.WORKSPACE_WRITE));
+        assertFalse(SandboxMode.READ_ONLY.workspaceWritable());
+        assertTrue(SandboxMode.WORKSPACE_WRITE.workspaceWritable());
+        assertFalse(SandboxMode.DANGER_FULL_ACCESS.sandboxed());
+    }
+
+    @Test
+    void readOnlyProfilesDoNotGrantWorkspaceWrites() throws IOException {
+        Path root = Files.createDirectories(workspace.resolve("ro-ws")).toRealPath();
+        String profile = OsSandbox.seatbeltProfile(List.of(), List.of(root), true);
+        assertFalse(profile.contains("(allow file-write* (subpath \"" + escaped(root) + "\"))"), profile);
+        List<String> bwrap =
+            OsSandbox.bwrapCommand(Path.of("/usr/bin/bwrap"), List.of(), List.of(root), true, List.of("true"));
+        assertFalse(bwrap.contains("--bind"), bwrap.toString());
+    }
+
+    @Test
+    void dangerousFullAccessRunsTheCommandUnconfined() throws IOException {
+        Path root = Files.createDirectories(workspace.resolve("full-ws")).toRealPath();
+        List<String> command = List.of("echo", "hi");
+        OsSandbox.Launch launch = OsSandbox.wrap(command, root, List.of(), SandboxMode.DANGER_FULL_ACCESS);
+        assertEquals(command, launch.command());
+        assertFalse(launch.enforced());
+        assertTrue(launch.label().contains("完全访问"), launch.label());
+    }
+
+    @Test
+    @EnabledOnOs(OS.WINDOWS)
+    void windowsReadOnlyModeSkipsWorkspaceWrites() throws IOException {
+        Assumptions.assumeTrue(OsSandbox.windowsRunnerPresent(), "未找到 Windows 沙箱运行器");
+        String previousSmoke = System.setProperty("pilot.windows.sandbox.smoke", "false");
+        try {
+            Path root = Files.createDirectories(workspace.resolve("win-ro")).toRealPath();
+            OsSandbox.Launch launch =
+                OsSandbox.wrap(List.of("cmd", "/c", "echo hi"), root, List.of(), SandboxMode.READ_ONLY);
+            assertTrue(launch.enforced(), launch.label());
+            assertTrue(launch.command().contains("--read-only"), launch.command().toString());
+            assertFalse(launch.command().contains("--write"), launch.command().toString());
+            assertTrue(launch.label().contains("只读"), launch.label());
+        } finally {
+            if (previousSmoke == null) {
+                System.clearProperty("pilot.windows.sandbox.smoke");
+            } else {
+                System.setProperty("pilot.windows.sandbox.smoke", previousSmoke);
+            }
+        }
+    }
+
     private static String escaped(Path path) {
         return path.toString().replace("\\", "\\\\").replace("\"", "\\\"");
     }

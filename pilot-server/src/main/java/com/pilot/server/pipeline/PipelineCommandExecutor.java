@@ -138,7 +138,7 @@ final class PipelineCommandExecutor {
         List<String> argv = ProcessSupport.shell(command);
         boolean validDir = workspace != null && Files.isDirectory(workspace);
         if (validDir) {
-            OsSandbox.Launch launch = OsSandbox.wrap(argv, workspace);
+            OsSandbox.Launch launch = OsSandbox.wrap(argv, workspace, List.of(), OsSandbox.currentMode());
             if (launch.command().isEmpty()) {
                 return new PipelineRunner.CommandOutcome(126, "命令被沙箱策略拒绝：" + launch.label());
             }

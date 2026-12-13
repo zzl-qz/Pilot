@@ -132,16 +132,21 @@ export function PermissionSettings() {
   </>;
 }
 
-const SANDBOX_OPTIONS = [
+const SANDBOX_MODES = [
   {
-    enabled: false,
-    label: '关闭（命令直接在本机执行）',
-    hint: '关闭后命令不再经过 OS 沙箱，写入不受限，只在排查沙箱问题时临时关闭；建议保持开启。'
+    mode: "READ_ONLY",
+    label: "只读",
+    hint: "命令只能读；工作区、构建缓存都不可写，适合审查与排查。"
   },
   {
-    enabled: true,
-    label: '开启（默认，平台支持时）',
-    hint: '按平台调用 macOS Seatbelt / Linux bubblewrap / Windows 受限令牌运行器隔离工作区外写入与敏感凭据目录。'
+    mode: "WORKSPACE_WRITE",
+    label: "工作区可写（默认）",
+    hint: "工作区、构建缓存与本次私有临时目录可写，其它位置只读。"
+  },
+  {
+    mode: "DANGER_FULL_ACCESS",
+    label: "完全访问",
+    hint: "不套 OS 沙箱，命令直接在本机执行；只在明确需要时使用。"
   }
 ] as const;
 
@@ -215,19 +220,46 @@ function BooleanChoiceSection({
 }
 
 function CommandSandboxSection() {
-  const enabled = useStore(state => state.sandboxEnabled);
+  const mode = useStore(state => state.sandboxMode || 'WORKSPACE_WRITE');
   const sandboxStatus = useStore(state => state.sandboxStatus);
+  const [busy, setBusy] = useState(false);
   const statusSuffix = sandboxStatus ? ` 平台状态：${sandboxStatus}。` : '';
+  const current = SANDBOX_MODES.find(item => item.mode === mode) || SANDBOX_MODES[1];
+  async function choose(next: string) {
+    if (next === mode || busy) return;
+    setBusy(true);
+    try {
+      await useStore.getState().saveSandboxMode(next);
+    } finally {
+      setBusy(false);
+    }
+  }
   return (
-    <BooleanChoiceSection
-      title="命令沙箱"
-      description={`当前为${enabled ? '开启（OS 级隔离）' : '关闭（本机直接执行）'}。${statusSuffix}`}
-      groupId="sandbox-options"
-      options={SANDBOX_OPTIONS}
-      enabled={enabled}
-      onSave={next => useStore.getState().saveSandboxEnabled(next)}
-      fallbackMessage={ok => (ok ? '命令沙箱设置已更新' : '保存命令沙箱开关失败')}
-    />
+    <section className="settings-group">
+      <div className="settings-group-heading">
+        <h3>命令沙箱</h3>
+        <p>当前为「{current.label}」。{statusSuffix}只读与工作区可写都通过 OS 沙箱执行；完全访问不套沙箱。</p>
+      </div>
+      <div className="settings-choices" id="sandbox-options" role="group" aria-label="命令沙箱" aria-busy={busy}>
+        {SANDBOX_MODES.map(item => (
+          <ActionButton
+            key={item.mode}
+            variant="ghost"
+            className="settings-choice"
+            label={item.label}
+            aria-pressed={mode === item.mode}
+            disabled={busy}
+            onClick={() => void choose(item.mode)}
+          >
+            <span className="settings-choice-copy">
+              <strong>{item.label}</strong>
+              <span>{item.hint}</span>
+            </span>
+            {mode === item.mode && <Icon name="check" />}
+          </ActionButton>
+        ))}
+      </div>
+    </section>
   );
 }
 

@@ -1204,6 +1204,7 @@ export interface SettingsControllerSettingsResponse {
   executionModel: string;
   completionChecks?: boolean;
   sandboxEnabled: boolean;
+  sandboxMode: string;
   sandboxStatus: string;
   runCostCapUsd: number;
   dailyCostCapUsd: number;

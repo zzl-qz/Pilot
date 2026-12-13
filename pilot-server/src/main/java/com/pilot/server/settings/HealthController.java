@@ -16,6 +16,7 @@ import org.springframework.web.bind.annotation.RestController;
 import com.pilot.core.exec.OsSandbox;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolRegistry;
+import com.pilot.core.util.HostOs;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.frontend.FrontendStartup;
 import com.pilot.server.model.ModelSettings;
@@ -55,13 +56,13 @@ public class HealthController {
      * 不能当成 full。
      */
     private static SandboxStatus sandboxStatus() {
-        boolean windows = com.pilot.core.util.HostOs.isWindows();
+        boolean windows = HostOs.isWindows();
         boolean enabled = OsSandbox.isSandboxEnabled();
         boolean available = OsSandbox.sandboxAvailable();
         String repair = windows
             ? "沙箱建立失败：运行 scripts/repair-windows-sandbox-acl.ps1 -Path <工作区>；未找到运行器时先运行 scripts/build-windows-sandbox.ps1"
             : "沙箱建立失败：确认已安装 bubblewrap（Linux）或 sandbox-exec（macOS）";
-        return new SandboxStatus(enabled, enabled && available, OsSandbox.enforcement(),
+        return new SandboxStatus(enabled, enabled && available, OsSandbox.currentMode().name(), OsSandbox.enforcement(),
             OsSandbox.platformSandboxSummary(), repair);
     }
 
@@ -126,7 +127,7 @@ public class HealthController {
      * @param detail      平台态摘要，例如“未找到 pilot-sandbox.exe”
      * @param repairHint  失败时的修复命令
      */
-    public record SandboxStatus(boolean enabled, boolean available, String enforcement, String detail,
+    public record SandboxStatus(boolean enabled, boolean available, String mode, String enforcement, String detail,
         String repairHint) {
     }
 }

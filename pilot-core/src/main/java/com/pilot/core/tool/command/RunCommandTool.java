@@ -20,6 +20,7 @@ import java.util.regex.Pattern;
 import com.pilot.core.exec.BuildToolEnvironment;
 import com.pilot.core.exec.OsSandbox;
 import com.pilot.core.exec.ProcessSupport;
+import com.pilot.core.exec.SandboxMode;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.permission.SensitiveFileGuard;
@@ -1334,8 +1335,12 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             label = "隔离：已按用户本次批准临时脱离 OS 沙箱在宿主机执行（仅本条命令生效）";
         } else {
             BooleanSupplier supplier = this.sandboxEnabled;
-            Boolean sandboxOverride = supplier == null ? null : supplier.getAsBoolean();
-            OsSandbox.Launch sandbox = OsSandbox.wrap(command, paths.root(), paths.roots(), sandboxOverride);
+            SandboxMode mode = OsSandbox.currentMode();
+            if (supplier != null) {
+                mode = supplier.getAsBoolean() ? (mode.sandboxed() ? mode : SandboxMode.WORKSPACE_WRITE)
+                    : SandboxMode.DANGER_FULL_ACCESS;
+            }
+            OsSandbox.Launch sandbox = OsSandbox.wrap(command, paths.root(), paths.roots(), mode);
             if (sandbox.command().isEmpty()) {
                 return new CommandLaunch(null, sandbox.label());
             }

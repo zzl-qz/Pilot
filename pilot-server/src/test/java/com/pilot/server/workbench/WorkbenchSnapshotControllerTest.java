@@ -20,7 +20,8 @@ import com.pilot.server.settings.SettingsController.SettingsResponse;
 class WorkbenchSnapshotControllerTest {
     @Test
     void preservesWorkspaceForLoopbackAndRedactsForRemoteOrNullRequest() {
-        HealthResponse rawHealth = new HealthResponse("ok", "gpt-5", List.of("read_symbol"), "AUTO", "/repo", false);
+        HealthResponse rawHealth =
+            new HealthResponse("ok", "gpt-5", List.of("read_symbol"), "AUTO", "/repo", false, null);
         SettingsResponse settings = mock(SettingsResponse.class);
         WorkbenchSnapshotController controller =
             new WorkbenchSnapshotController(new WorkbenchSnapshotService(() -> rawHealth, () -> settings,
@@ -40,7 +41,7 @@ class WorkbenchSnapshotControllerTest {
 
     @Test
     void normalizesNullCollectionsAndRejectsNullDependencies() {
-        HealthResponse health = new HealthResponse("ok", "gpt-5", List.of(), "AUTO", "", false);
+        HealthResponse health = new HealthResponse("ok", "gpt-5", List.of(), "AUTO", "", false, null);
         SettingsResponse settings = mock(SettingsResponse.class);
         WorkbenchSnapshotService service =
             new WorkbenchSnapshotService(() -> health, () -> settings, () -> null, () -> null);

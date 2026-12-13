@@ -1,9 +1,12 @@
 package com.pilot.server.permission;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 
+import com.pilot.core.exec.SandboxMode;
 import com.pilot.core.permission.PermissionMode;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.store.InMemorySettingsStore;
@@ -50,16 +53,27 @@ class PermissionSettingsTest {
     }
 
     @Test
-    void commandSandboxDefaultsOffAndPersistsToggle() {
+    void commandSandboxModeDefaultsToAvailableAndPersistsToggle() {
         InMemorySettingsStore store = new InMemorySettingsStore();
         PermissionSettings settings = new PermissionSettings(properties(PermissionMode.AUTO), store);
 
-        assertEquals(false, settings.sandboxEnabled());
+        SandboxMode initial = settings.sandboxMode();
+        assertTrue(initial == SandboxMode.WORKSPACE_WRITE || initial == SandboxMode.DANGER_FULL_ACCESS, initial.name());
+        assertEquals(initial.sandboxed(), settings.sandboxEnabled());
+
         settings.updateSandboxEnabled(true);
-        assertEquals(true, settings.sandboxEnabled());
-        assertEquals(true, new PermissionSettings(properties(PermissionMode.AUTO), store).sandboxEnabled());
+        assertEquals(SandboxMode.WORKSPACE_WRITE, settings.sandboxMode());
+        assertTrue(new PermissionSettings(properties(PermissionMode.AUTO), store).sandboxEnabled());
+
+        settings.updateSandboxMode(SandboxMode.READ_ONLY);
+        assertEquals(SandboxMode.READ_ONLY,
+            new PermissionSettings(properties(PermissionMode.AUTO), store).sandboxMode());
+        assertTrue(new PermissionSettings(properties(PermissionMode.AUTO), store).sandboxEnabled());
+
         settings.updateSandboxEnabled(false);
-        assertEquals(false, new PermissionSettings(properties(PermissionMode.AUTO), store).sandboxEnabled());
+        assertEquals(SandboxMode.DANGER_FULL_ACCESS,
+            new PermissionSettings(properties(PermissionMode.AUTO), store).sandboxMode());
+        assertFalse(new PermissionSettings(properties(PermissionMode.AUTO), store).sandboxEnabled());
     }
 
     private static AgentProperties properties(PermissionMode mode) {

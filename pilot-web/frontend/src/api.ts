@@ -1429,6 +1429,11 @@ export const api = {
       '/api/settings/sandbox',
       jsonBody('PUT', { enabled }),
     ),
+  saveSandboxMode: (mode: string) =>
+    apiJson<ApiResults['saveSandboxMode']>(
+      '/api/settings/sandbox',
+      jsonBody('PUT', { mode }),
+    ),
   saveBudgetSettings: (body: CostBudgetUpdateRequest) =>
     apiJson<ApiResults['saveBudgetSettings']>(
       '/api/settings/budget',

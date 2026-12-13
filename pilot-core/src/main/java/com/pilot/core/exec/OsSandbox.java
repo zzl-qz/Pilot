@@ -14,6 +14,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -51,6 +52,7 @@ public final class OsSandbox {
     private static final Set<Path> REGISTERED_SENSITIVE_PATHS = ConcurrentHashMap.newKeySet();
     private static final Set<String> WINDOWS_SMOKE_FAILURES = ConcurrentHashMap.newKeySet();
     private static volatile BooleanSupplier runtimeEnabledSupplier;
+    private static volatile Supplier<SandboxMode> runtimeModeSupplier;
 
     private OsSandbox() {
     }
@@ -60,9 +62,69 @@ public final class OsSandbox {
         runtimeEnabledSupplier = supplier;
     }
 
-    /** 当前命令沙箱是否生效（默认关闭；可通过运行时开关或 -Dpilot.os.sandbox=true 开启）。 */
+    /**
+     * 按模式套沙箱：只读不授权工作区写入；工作区可写沿用现有边界；完全访问不套沙箱。
+     *
+     * @param mode 沙箱模式；{@code null} 时回退到全局开关（保持旧调用方行为）
+     */
+    public static Launch wrap(List<String> command, Path workspace, List<Path> extraWritable, SandboxMode mode) {
+        return wrapMode(command, workspace, Family.current(), networkAllowed(), extraWritable, mode);
+    }
+
+    static Launch wrapMode(List<String> command, Path workspace, Family family, boolean network,
+        List<Path> extraWritable, SandboxMode mode) {
+        if (mode == null) {
+            return wrap(command, workspace, family, network, extraWritable, null);
+        }
+        if (!mode.sandboxed()) {
+            return new Launch(List.copyOf(command), "隔离：已关闭（完全访问模式，命令直接在本机执行）", false);
+        }
+        Path root = real(workspace);
+        boolean writable = mode.workspaceWritable();
+        List<Path> writeRoots = writable ? writableRoots(root, family, extraWritable) : List.of();
+        List<Path> locked = writable ? protectedWrites(root, extraWritable) : List.of();
+        List<Path> projectRoots = RealPaths.visible(root, extraWritable, false);
+        List<Path> sensitiveReads = protectedReads(projectRoots);
+        Set<Integer> blockedPorts = protectedLocalPorts();
+        boolean readOnly = mode == SandboxMode.READ_ONLY;
+        return switch (family) {
+            case MAC -> mac(command, root, writeRoots, locked, sensitiveReads, blockedPorts, network, readOnly);
+            case LINUX -> linux(command, root, writeRoots, locked, sensitiveReads, network, readOnly);
+            case WINDOWS -> windows(command, root, writeRoots, locked, readOnly);
+        };
+    }
+
+    /** 绑定运行时沙箱模式（设置页里的只读 / 工作区可写 / 完全访问）；null 恢复默认。 */
+    public static void setModeSupplier(Supplier<SandboxMode> supplier) {
+        runtimeModeSupplier = supplier;
+    }
+
+    /**
+     * 当前生效的沙箱模式：显式 {@code -Dpilot.os.sandbox} 与严格模式优先，其次是运行时模式，
+     * 最后按平台可用性回退（可用则工作区可写，不可用则显式完全访问）。
+     */
+    public static SandboxMode currentMode() {
+        String explicit = System.getProperty("pilot.os.sandbox");
+        if (explicit != null && !explicit.isBlank()) {
+            return Boolean.parseBoolean(explicit.strip()) ? SandboxMode.WORKSPACE_WRITE
+                : SandboxMode.DANGER_FULL_ACCESS;
+        }
+        if (strictMode()) {
+            return SandboxMode.WORKSPACE_WRITE;
+        }
+        Supplier<SandboxMode> supplier = runtimeModeSupplier;
+        if (supplier != null) {
+            SandboxMode mode = supplier.get();
+            if (mode != null) {
+                return mode;
+            }
+        }
+        return sandboxAvailable() ? SandboxMode.WORKSPACE_WRITE : SandboxMode.DANGER_FULL_ACCESS;
+    }
+
+    /** 当前命令沙箱是否生效：只有完全访问算未启用。 */
     public static boolean isSandboxEnabled() {
-        return enabled();
+        return currentMode().sandboxed();
     }
 
     /** 返回当前操作系统平台支持的沙箱机制简述，供前端设置页展示跨平台能力状态。 */
@@ -185,9 +247,9 @@ public final class OsSandbox {
         List<Path> sensitiveReads = protectedReads(projectRoots);
         Set<Integer> blockedPorts = protectedLocalPorts();
         return switch (family) {
-            case MAC -> mac(command, root, writable, locked, sensitiveReads, blockedPorts, network);
-            case LINUX -> linux(command, root, writable, locked, sensitiveReads, network);
-            case WINDOWS -> windows(command, root, writable, locked);
+            case MAC -> mac(command, root, writable, locked, sensitiveReads, blockedPorts, network, false);
+            case LINUX -> linux(command, root, writable, locked, sensitiveReads, network, false);
+            case WINDOWS -> windows(command, root, writable, locked, false);
         };
     }
 
@@ -248,7 +310,7 @@ public final class OsSandbox {
     }
 
     private static Launch mac(List<String> command, Path workspace, List<Path> writable, List<Path> locked,
-        List<Path> sensitiveReads, Set<Integer> blockedPorts, boolean network) {
+        List<Path> sensitiveReads, Set<Integer> blockedPorts, boolean network, boolean readOnly) {
         Path sandboxExec = Path.of("/usr/bin/sandbox-exec");
         if (!Files.isExecutable(sandboxExec)) {
             String reason = "隔离：未启用（找不到 /usr/bin/sandbox-exec" + (strictMode() ? "，严格沙箱模式下拒绝在本机裸跑）" : "，命令在本机执行）");
@@ -269,7 +331,7 @@ public final class OsSandbox {
         argv.add(file.toString());
         argv.add("--");
         argv.addAll(command);
-        return new Launch(List.copyOf(argv), label("macOS Seatbelt", network), true);
+        return new Launch(List.copyOf(argv), label("macOS Seatbelt", network, readOnly), true);
     }
 
     /**
@@ -285,6 +347,11 @@ public final class OsSandbox {
     }
 
     static Launch windows(List<String> command, Path workspace, List<Path> writable, List<Path> locked) {
+        return windows(command, workspace, writable, locked, false);
+    }
+
+    static Launch windows(List<String> command, Path workspace, List<Path> writable, List<Path> locked,
+        boolean readOnly) {
         Path runner = windowsRunner();
         if (runner == null) {
             return refused("隔离：命令未启动（未找到 Windows 受限令牌运行器 pilot-sandbox.exe，"
@@ -313,19 +380,26 @@ public final class OsSandbox {
         argv.add(workspace.toString());
         argv.add("--temp");
         argv.add(temp.toString());
-        for (Path root : windowsWriteRoots(writable, workspace)) {
-            argv.add("--write");
-            argv.add(root.toString());
-        }
-        for (Path deny : locked) {
-            if (Files.exists(deny)) {
-                argv.add("--deny");
-                argv.add(deny.toString());
+        if (readOnly) {
+            // 只读模式：不授权工作区写入，只保留私有临时目录。
+            argv.add("--read-only");
+        } else {
+            for (Path root : windowsWriteRoots(writable, workspace)) {
+                argv.add("--write");
+                argv.add(root.toString());
+            }
+            for (Path deny : locked) {
+                if (Files.exists(deny)) {
+                    argv.add("--deny");
+                    argv.add(deny.toString());
+                }
             }
         }
         argv.add("--");
         argv.addAll(command);
-        return new Launch(List.copyOf(argv), "隔离：Windows 受限令牌（partial：写入已限制，工作区、构建缓存与本次私有临时目录可写，读盘和网络仍按系统原样）", true);
+        String modeText =
+            readOnly ? "partial：工作区只读，只有本次私有临时目录可写，读盘和网络仍按系统原样" : "partial：写入已限制，工作区、构建缓存与本次私有临时目录可写，读盘和网络仍按系统原样";
+        return new Launch(List.copyOf(argv), "隔离：Windows 受限令牌（" + modeText + "）", true);
     }
 
     /**
@@ -527,7 +601,7 @@ public final class OsSandbox {
     }
 
     private static Launch linux(List<String> command, Path workspace, List<Path> writable, List<Path> locked,
-        List<Path> sensitiveReads, boolean network) {
+        List<Path> sensitiveReads, boolean network, boolean readOnly) {
         Path bwrap = findBwrap(workspace);
         if (bwrap == null) {
             if (strictMode()) {
@@ -536,7 +610,7 @@ public final class OsSandbox {
             return new Launch(List.copyOf(command), "隔离：未启用（找不到 bwrap，命令在本机执行。安装 bubblewrap 后才会限制文件系统）", false);
         }
         return new Launch(bwrapCommand(bwrap, writable, locked, sensitiveReads, network, command),
-            label("Linux bubblewrap", network), true);
+            label("Linux bubblewrap", network, readOnly), true);
     }
 
     static String seatbeltProfile(List<Path> writable, List<Path> locked, boolean network) {
@@ -816,7 +890,12 @@ public final class OsSandbox {
     }
 
     private static String label(String backend, boolean network) {
-        return "隔离：已隔离，" + backend + "（工作区可写，构建缓存可写，.git/.pilot 只读，敏感凭据拒读，网络" + (network ? "允许" : "关闭") + "）";
+        return label(backend, network, false);
+    }
+
+    private static String label(String backend, boolean network, boolean readOnly) {
+        return "隔离：已隔离，" + backend + "（" + (readOnly ? "工作区只读" : "工作区可写，构建缓存可写") + "，.git/.pilot 只读，敏感凭据拒读，网络"
+            + (network ? "允许" : "关闭") + "）";
     }
 
     private static Path findBwrap(Path workspace) {

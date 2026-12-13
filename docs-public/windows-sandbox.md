@@ -60,3 +60,16 @@ Pilot 在 Windows 上用「受限令牌 + Low 完整性标签」限制命令能�
 优先 `<数据目录>/bin/pilot-sandbox.exe`（数据目录可用 `PILOT_DATA_DIR` 指到别的盘），仓库
 `.pilot/bin` 只是兜底。**运行器不能放在带 Low 完整性标签的目录里**：那样它自己也会以 Low
 运行，连工作区的 ACL 都改不了（`SetNamedSecurityInfo` 返回 5）。
+
+## 命令沙箱模式
+
+设置 → 命令沙箱里有三档，默认「工作区可写」：
+
+| 模式 | 行为 |
+|---|---|
+| 只读 | 命令只能读；工作区和构建缓存都不可写，private temp 可写 |
+| 工作区可写（默认） | 工作区、构建缓存、本次私有临时目录可写，其它位置只读 |
+| 完全访问 | 不套沙箱，命令直接在本机执行（显式选择，工具结果会标明） |
+
+接口：PUT /api/settings/sandbox，{"mode":"READ_ONLY"} 或 {"enabled":false}（兼容旧开关）。
+GET /api/settings 返回 sandboxMode；/api/health 的 sandbox.mode 同样返回当前模式。

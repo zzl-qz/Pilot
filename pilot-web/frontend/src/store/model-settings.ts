@@ -17,11 +17,12 @@ function applySettings(draft: StoreState, data: ApiResults['settings'] | null) {
   if (data?.permissionMode) draft.permissionMode = normalizePermission(data.permissionMode);
   if (typeof data?.completionChecks === 'boolean') draft.completionChecks = data.completionChecks;
   if (typeof data?.sandboxEnabled === 'boolean') draft.sandboxEnabled = data.sandboxEnabled;
+  if (typeof data?.sandboxMode === 'string' && data.sandboxMode) draft.sandboxMode = data.sandboxMode;
   if (typeof data?.sandboxStatus === 'string') draft.sandboxStatus = data.sandboxStatus;
   draft.modelOptions = Array.isArray(data?.modelOptions) ? data.modelOptions : [];
 }
 
-export function createModelSettingsActions({ set, get }: StoreContext, tracker?: SettingsSequenceTracker): StoreSlice<'loadSettings' | 'savePermissionMode' | 'saveCompletionChecks' | 'saveSandboxEnabled' | 'saveBudgetSettings' | 'clearModelKey' | 'resetModelFeedback' | 'saveModel' | 'probeModels'> {
+export function createModelSettingsActions({ set, get }: StoreContext, tracker?: SettingsSequenceTracker): StoreSlice<'loadSettings' | 'savePermissionMode' | 'saveCompletionChecks' | 'saveSandboxEnabled' | 'saveSandboxMode' | 'saveBudgetSettings' | 'clearModelKey' | 'resetModelFeedback' | 'saveModel' | 'probeModels'> {
   const nextSettingsSeq = () => tracker ? tracker.nextLoadSequence('settings') : ++fallbackSettingsSequence;
   const isSettingsCurrent = (seq: number) => tracker ? tracker.isLoadSequenceCurrent('settings', seq) : seq === fallbackSettingsSequence;
   return {
@@ -83,6 +84,36 @@ export function createModelSettingsActions({ set, get }: StoreContext, tracker?:
         return false;
       }
     },
+    async saveSandboxMode(mode) {
+      const next = String(mode || '').trim().toUpperCase();
+      if (!next) return false;
+      nextSettingsSeq();
+      try {
+        const data = await api.saveSandboxMode(next);
+        if (typeof data?.sandboxMode !== 'string' || !data.sandboxMode) {
+          throw new Error('无法确认命令沙箱模式，请刷新设置核对');
+        }
+        const saved = data.sandboxMode;
+        nextSettingsSeq();
+        set((draft) => {
+          draft.sandboxMode = saved;
+          if (typeof data.sandboxEnabled === 'boolean') draft.sandboxEnabled = data.sandboxEnabled;
+          if (typeof data.sandboxStatus === 'string') draft.sandboxStatus = data.sandboxStatus;
+          if (draft.settingsData) {
+            draft.settingsData.sandboxMode = saved;
+            if (typeof data.sandboxEnabled === 'boolean') draft.settingsData.sandboxEnabled = data.sandboxEnabled;
+            if (typeof data.sandboxStatus === 'string') draft.settingsData.sandboxStatus = data.sandboxStatus;
+          }
+        });
+        get().showNotice(saved === 'DANGER_FULL_ACCESS'
+          ? '命令沙箱已设为「完全访问」，后续命令直接在本机执行'
+          : '命令沙箱模式已更新，后续命令按新模式执行');
+        return true;
+      } catch (error) {
+        get().showNotice('保存命令沙箱模式失败：' + humanizeError(error).message);
+        return false;
+      }
+    },
     async saveSandboxEnabled(enabled) {
       const next = Boolean(enabled);
       nextSettingsSeq();
@@ -95,9 +126,11 @@ export function createModelSettingsActions({ set, get }: StoreContext, tracker?:
         nextSettingsSeq();
         set((draft) => {
           draft.sandboxEnabled = saved;
+          if (typeof data.sandboxMode === 'string' && data.sandboxMode) draft.sandboxMode = data.sandboxMode;
           if (typeof data.sandboxStatus === 'string') draft.sandboxStatus = data.sandboxStatus;
           if (draft.settingsData) {
             draft.settingsData.sandboxEnabled = saved;
+            if (typeof data.sandboxMode === 'string' && data.sandboxMode) draft.settingsData.sandboxMode = data.sandboxMode;
             if (typeof data.sandboxStatus === 'string') draft.settingsData.sandboxStatus = data.sandboxStatus;
           }
         });
