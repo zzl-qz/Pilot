@@ -211,6 +211,17 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         }
         boolean disabled = ModelRequestScope.current().toolsDisabled();
         adapter.applyChat(body, streaming, disabled);
+        if (ModelProfile.PROVIDER_DEEPSEEK.equals(adapter.provider()) && hasAssistantWithoutReasoning(messages)) {
+            // 切换到 DeepSeek 思考模型时，历史里可能还有别的来源/旧版本助手消息，没有可回传的
+            // reasoning_content。DeepSeek 会直接 400；这一次请求降级为关闭思考，保留工具链上下文，
+            // 下一条助手消息重新带回本来源的 reasoning 后自动恢复。
+            body.put("thinking", Map.of("type", "disabled"));
+            body.remove("reasoning_effort");
+            body.remove("output_config");
+            for (Map<String, Object> item : items) {
+                item.remove("reasoning_content");
+            }
+        }
         applyCacheMarkers(tools, items, messages);
         parameters.project(body, disabled, ModelProfile.CACHE_EXPLICIT.equals(profile.cacheMode()),
             adapter.chatToolsRequireOff() && body.containsKey("tools"));
@@ -607,6 +618,15 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
 
     private static boolean usable(ModelResponse.FinishReason reason) {
         return reason == ModelResponse.FinishReason.STOP || reason == ModelResponse.FinishReason.TOOL_CALLS;
+    }
+
+    private boolean hasAssistantWithoutReasoning(List<Message> messages) {
+        for (Message message : messages) {
+            if ("assistant".equals(message.role()) && storedReasoning(message).isBlank()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private Map<String, Object> messagePayload(Message message, boolean includeReasoning) {

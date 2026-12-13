@@ -124,6 +124,7 @@ class ProviderSwitchReplayTest {
         assertTrue(history.get(1).content().contains(CORRECTION));
         assertFalse(JSON.writeValueAsString(history).contains("cipher-gpt"));
         var after = probe(server, ds, CHAT_OK, "private-final");
+        assertEquals("disabled", after.path("thinking").path("type").asString(), "跨来源历史没有 reasoning 时应降级关闭思考");
         assertChatPairs(after, "glm", "messages", "final");
         var messages = probe(server, glmMessages, MESSAGES_OK, "private-messages", "signature-glm");
         assertEquals(List.of("glm", "messages", "final"), messages.path("messages").findValuesAsString("tool_use_id"));
