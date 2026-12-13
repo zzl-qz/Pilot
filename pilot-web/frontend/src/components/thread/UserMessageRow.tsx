@@ -129,6 +129,7 @@ function ImageThumb({ image, onPreview }: { image: MessageAttachment; onPreview?
         variant="ghost"
         size="sm"
         className="bubble-image-action"
+        title={`${name}（点击查看大图）`}
         aria-label={`预览图片 ${name}`}
         onClick={(event) => {
           event.currentTarget.focus({ preventScroll: true });

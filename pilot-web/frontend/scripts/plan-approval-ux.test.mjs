@@ -488,3 +488,34 @@ test('本轮产出迁移到底部上下文停靠栏与执行计划同排左右�
     '壁纸模式下已完成折叠计划仅摘要胶囊局部磨砂'
   );
 });
+
+test('用户带图消息收紧气泡宽度并以 Antigravity 风格紧凑圆角缩略图展示', async () => {
+  const { readFileSync } = await import('node:fs');
+  const threadCss = readFileSync(new URL('../src/components/thread/thread-layout.css', import.meta.url), 'utf8');
+  const userRowTsx = readFileSync(new URL('../src/components/thread/UserMessageRow.tsx', import.meta.url), 'utf8');
+
+  assert.match(
+    threadCss,
+    /\.msg-user\s+\.bubble\s*\{[^}]*width:\s*fit-content;[^}]*max-width:\s*min\(85%,\s*600px\);/s,
+    '用户消息气泡必须按内容紧缩（fit-content），不被未解码大图或百分比 min() 撑成整栏宽'
+  );
+  assert.match(
+    threadCss,
+    /\.msg-user\s+\.bubble-image\s*\{[^}]*display:\s*block;[^}]*width:\s*96px;[^}]*height:\s*64px;/s,
+    '带文字截图消息的图片应收敛为 96x64 紧凑缩略图瓷砖'
+  );
+  assert.match(
+    threadCss,
+    /\.msg-user\s+\.bubble-images:only-child\s+\.bubble-image\s*\{[^}]*width:\s*148px;[^}]*height:\s*98px;/s,
+    '纯图消息略放大为 148x98 均衡比例'
+  );
+  assert.match(
+    threadCss,
+    /\.msg-user\s+\.bubble-image\s+img\s*\{[^}]*width:\s*100%;[^}]*height:\s*100%;[^}]*object-fit:\s*cover;/s
+  );
+  assert.match(
+    userRowTsx,
+    /title=\{`\$\{name\}（点击查看大图）`\}/,
+    '图片缩略图须提示悬停名称与点击放大预览'
+  );
+});
