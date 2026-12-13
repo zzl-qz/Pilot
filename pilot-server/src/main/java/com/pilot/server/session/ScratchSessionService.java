@@ -25,6 +25,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.web.server.ResponseStatusException;
 
+import com.pilot.core.exec.SandboxMode;
 import com.pilot.core.permission.PermissionMode;
 import com.pilot.core.project.Project;
 import com.pilot.core.project.ProjectRepository;
@@ -98,7 +99,7 @@ public final class ScratchSessionService {
             if (customTitle) {
                 sessions.rename(created.id(), effectiveTitle);
             }
-            permissions.setSessionOverride(created.id(), mode, null);
+            permissions.setSessionOverride(created.id(), mode, (SandboxMode)null);
             return new CreatedScratchSession(created.id(), effectiveTitle, scratchDir.toString(), true, mode.name());
         } catch (IOException | RuntimeException failure) {
             permissions.clearSessionOverride(created.id());

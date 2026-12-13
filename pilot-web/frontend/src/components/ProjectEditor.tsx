@@ -21,12 +21,14 @@ type ProjectPermissionPreset = '' | 'READ_ONLY' | 'ASK' | 'AUTO_EDIT' | 'AUTO';
 interface ProjectSecurityFields {
   permissionMode?: string | null;
   sandboxEnabled?: boolean | null;
+  sandboxMode?: string | null;
 }
 
 interface ProjectPatchPayload {
   name: string;
   permissionMode: string | null;
   sandboxEnabled: boolean | null;
+  sandboxMode: string | null;
   updateSecurityPreset: boolean;
 }
 
@@ -36,6 +38,7 @@ interface ProjectCreatePayload {
   agents?: string;
   permissionMode?: string | null;
   sandboxEnabled?: boolean | null;
+  sandboxMode?: string | null;
 }
 
 const PROJECT_PERMISSION_PRESETS: readonly { value: ProjectPermissionPreset; label: string; hint: string }[] = [
@@ -46,11 +49,21 @@ const PROJECT_PERMISSION_PRESETS: readonly { value: ProjectPermissionPreset; lab
   { value: 'AUTO', label: '全自动', hint: '常规改动与命令自动放行；沙箱外不可逆操作仍强制人工确认。' }
 ];
 
-const PROJECT_SANDBOX_PRESETS: readonly { value: boolean | null; label: string; hint: string }[] = [
-  { value: null, label: '继承全局', hint: '跟随全局设置中的 OS 命令沙箱开关。' },
-  { value: true, label: '开启', hint: '为本项目强制开启 OS 级命令沙箱，隔离工作区外写入与凭据目录。' },
-  { value: false, label: '关闭', hint: '本项目命令直接在本机工作区运行（仍受高危与不可逆门禁保护）。' }
+const PROJECT_SANDBOX_PRESETS: readonly { value: string | null; label: string; hint: string }[] = [
+  { value: null, label: '继承全局', hint: '跟随全局设置中的命令沙箱模式。' },
+  { value: 'READ_ONLY', label: '只读', hint: '本项目命令只能读，工作区与缓存都不可写。' },
+  { value: 'WORKSPACE_WRITE', label: '工作区可写（默认）', hint: '本项目命令可写工作区、构建缓存与私有临时目录。' },
+  { value: 'DANGER_FULL_ACCESS', label: '完全访问', hint: '本项目命令不套 OS 沙箱，直接在本机执行。' }
 ];
+
+function normalizeProjectSandboxMode(mode: unknown, legacyEnabled?: unknown): string | null {
+  if (typeof mode === 'string' && mode.trim()) {
+    const upper = mode.trim().toUpperCase();
+    if (upper === 'READ_ONLY' || upper === 'WORKSPACE_WRITE' || upper === 'DANGER_FULL_ACCESS') return upper;
+  }
+  if (typeof legacyEnabled === 'boolean') return legacyEnabled ? 'WORKSPACE_WRITE' : 'DANGER_FULL_ACCESS';
+  return null;
+}
 
 function normalizePermissionPreset(raw: unknown): ProjectPermissionPreset {
   if (typeof raw !== 'string') return '';
@@ -68,8 +81,8 @@ export function ProjectEditor() {
   const [permissionMode, setPermissionMode] = useState<ProjectPermissionPreset>(() =>
     normalizePermissionPreset(projectSecurity?.permissionMode)
   );
-  const [sandboxEnabled, setSandboxEnabled] = useState<boolean | null>(() =>
-    typeof projectSecurity?.sandboxEnabled === 'boolean' ? projectSecurity.sandboxEnabled : null
+  const [sandboxMode, setSandboxMode] = useState<string | null>(() =>
+    normalizeProjectSandboxMode(projectSecurity?.sandboxMode, projectSecurity?.sandboxEnabled)
   );
   const [constraints, setConstraints] = useState('');
   const [agentsLocked, setAgentsLocked] = useState(false);
@@ -84,8 +97,8 @@ export function ProjectEditor() {
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   useEffect(() => {
     setPermissionMode(normalizePermissionPreset(projectSecurity?.permissionMode));
-    setSandboxEnabled(typeof projectSecurity?.sandboxEnabled === 'boolean' ? projectSecurity.sandboxEnabled : null);
-  }, [project?.id, projectSecurity?.permissionMode, projectSecurity?.sandboxEnabled]);
+    setSandboxMode(normalizeProjectSandboxMode(projectSecurity?.sandboxMode, projectSecurity?.sandboxEnabled));
+  }, [project?.id, projectSecurity?.permissionMode, projectSecurity?.sandboxMode, projectSecurity?.sandboxEnabled]);
   const paths = folderPaths(folders);
   const close = () => useStore.getState().setUi({ projectEditor: null });
 
@@ -159,7 +172,8 @@ export function ProjectEditor() {
         await (api.renameProject as (id: string, body: ProjectPatchPayload) => Promise<unknown>)(editor.id, {
           name,
           permissionMode: permissionMode || null,
-          sandboxEnabled,
+          sandboxMode,
+          sandboxEnabled: sandboxMode === null ? null : sandboxMode !== 'DANGER_FULL_ACCESS',
           updateSecurityPreset: true
         });
         // 先写回打开时读到的那份文件，再改文件夹列表，避免顺序一变就写进另一个目录。
@@ -173,7 +187,8 @@ export function ProjectEditor() {
           folders: list,
           agents: constraints,
           permissionMode: permissionMode || null,
-          sandboxEnabled
+          sandboxMode,
+          sandboxEnabled: sandboxMode === null ? null : sandboxMode !== 'DANGER_FULL_ACCESS'
         });
       }
       await useStore.getState().loadProjects();
@@ -281,7 +296,7 @@ export function ProjectEditor() {
           </p>
         </div>
         <div style={{ display: 'grid', gap: 'var(--space-1)' }}>
-          <span id="project-sandbox-enabled-label" className="project-folder-help">OS 沙箱开关</span>
+          <span id="project-sandbox-enabled-label" className="project-folder-help">命令沙箱</span>
           <div
             id="project-sandbox-enabled-group"
             role="group"
@@ -289,7 +304,7 @@ export function ProjectEditor() {
             style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--space-1)' }}
           >
             {PROJECT_SANDBOX_PRESETS.map(option => {
-              const active = sandboxEnabled === option.value;
+              const active = sandboxMode === option.value;
               return (
                 <ActionButton
                   key={option.value === null ? 'inherit' : String(option.value)}
@@ -300,13 +315,13 @@ export function ProjectEditor() {
                   title={option.hint}
                   aria-pressed={active}
                   disabled={Boolean(busy)}
-                  onClick={() => setSandboxEnabled(option.value)}
+                  onClick={() => setSandboxMode(option.value)}
                 />
               );
             })}
           </div>
           <p className="project-folder-help">
-            {PROJECT_SANDBOX_PRESETS.find(item => item.value === sandboxEnabled)?.hint}
+            {PROJECT_SANDBOX_PRESETS.find(item => item.value === sandboxMode)?.hint}
           </p>
         </div>
       </section>

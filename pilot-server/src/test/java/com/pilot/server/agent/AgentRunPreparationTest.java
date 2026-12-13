@@ -39,6 +39,7 @@ import com.pilot.core.approval.ApprovalBroker;
 import com.pilot.core.approval.InMemoryApprovalBroker;
 import com.pilot.core.browser.BrowserBackend;
 import com.pilot.core.browser.BrowserHandoffBroker;
+import com.pilot.core.exec.SandboxMode;
 import com.pilot.core.loop.ToolExecutor;
 import com.pilot.core.message.Attachment;
 import com.pilot.core.message.Message;
@@ -877,7 +878,7 @@ class AgentRunPreparationTest {
             var settings = mock(PermissionSettings.class);
             when(settings.mode()).thenReturn(global);
             var resolver = new EffectivePermissionResolver(settings, null, sessions, null);
-            resolver.setSessionOverride(sessionId, session, null);
+            resolver.setSessionOverride(sessionId, session, (SandboxMode)null);
             preparation.setPermissionExtensions(resolver, null);
         }
 

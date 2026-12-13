@@ -113,6 +113,7 @@ public final class RunCommandTool implements Tool, ProducesCheck {
 
     private boolean enforceDedicatedTools;
     private volatile BooleanSupplier sandboxEnabled;
+    private volatile java.util.function.Supplier<SandboxMode> sandboxMode;
 
     public RunCommandTool(PathValidator paths) {
         this(paths, null, null, CommandChangeTracker.none());
@@ -131,6 +132,12 @@ public final class RunCommandTool implements Tool, ProducesCheck {
     /** 绑定按项目/会话动态解析的 OS 沙箱开关；未设置时沿用全局 {@link OsSandbox#isSandboxEnabled()}。 */
     public RunCommandTool withSandboxEnabled(BooleanSupplier sandboxEnabled) {
         this.sandboxEnabled = sandboxEnabled;
+        return this;
+    }
+
+    /** 绑定按项目/会话解析的沙箱模式；优先于布尔开关。 */
+    public RunCommandTool withSandboxMode(java.util.function.Supplier<SandboxMode> sandboxMode) {
+        this.sandboxMode = sandboxMode;
         return this;
     }
 
@@ -1334,11 +1341,15 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             actualCommand = command;
             label = "隔离：已按用户本次批准临时脱离 OS 沙箱在宿主机执行（仅本条命令生效）";
         } else {
+            java.util.function.Supplier<SandboxMode> modeSupplier = this.sandboxMode;
+            SandboxMode mode = modeSupplier != null ? modeSupplier.get() : null;
             BooleanSupplier supplier = this.sandboxEnabled;
-            SandboxMode mode = OsSandbox.currentMode();
-            if (supplier != null) {
-                mode = supplier.getAsBoolean() ? (mode.sandboxed() ? mode : SandboxMode.WORKSPACE_WRITE)
-                    : SandboxMode.DANGER_FULL_ACCESS;
+            if (mode == null) {
+                mode = OsSandbox.currentMode();
+                if (supplier != null) {
+                    mode = supplier.getAsBoolean() ? (mode.sandboxed() ? mode : SandboxMode.WORKSPACE_WRITE)
+                        : SandboxMode.DANGER_FULL_ACCESS;
+                }
             }
             OsSandbox.Launch sandbox = OsSandbox.wrap(command, paths.root(), paths.roots(), mode);
             if (sandbox.command().isEmpty()) {

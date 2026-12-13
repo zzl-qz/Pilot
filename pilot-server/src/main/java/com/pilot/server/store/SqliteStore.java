@@ -65,7 +65,7 @@ public final class SqliteStore implements AutoCloseable {
 
     public static final String ACTIVE_CHECKPOINT_STATUSES = "'RUNNING', 'INTERRUPTED', 'PAUSED'";
     /** 当前 SQLite schema 版本，通过 {@code PRAGMA user_version} 持久化驱动有序迁移。 */
-    public static final int SCHEMA_VERSION = 4;
+    public static final int SCHEMA_VERSION = 5;
     private static final int WRITE_RETRY_ATTEMPTS = 4;
     private static final long[] WRITE_RETRY_DELAYS_MS = {25L, 60L, 120L};
     private static final int QUARANTINE_MOVE_ATTEMPTS = 3;
@@ -721,6 +721,12 @@ public final class SqliteStore implements AutoCloseable {
             ensureColumn(statement, "sessions", "forked_at_sequence", "INTEGER NOT NULL DEFAULT 0");
             ensureColumn(statement, "sessions", "forked_from_title", "TEXT");
             ensureColumn(statement, "sessions", "scratch", "INTEGER NOT NULL DEFAULT 0");
+        }), new SchemaMigration(5, "projects-sandbox-mode", statement -> {
+            ensureColumn(statement, "projects", "sandbox_mode", "TEXT");
+            // 旧布尔迁移成模式：1=工作区可写，0=完全访问；新写入两端保持一致。
+            statement.execute("UPDATE projects SET sandbox_mode = CASE "
+                + "WHEN sandbox_enabled = 1 THEN 'WORKSPACE_WRITE' "
+                + "WHEN sandbox_enabled = 0 THEN 'DANGER_FULL_ACCESS' ELSE NULL END " + "WHERE sandbox_mode IS NULL");
         }));
 
     /** 读取当前数据库的 {@code PRAGMA user_version}。 */

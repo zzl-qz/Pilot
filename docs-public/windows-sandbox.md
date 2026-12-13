@@ -73,3 +73,13 @@ Pilot 在 Windows 上用「受限令牌 + Low 完整性标签」限制命令能�
 
 接口：PUT /api/settings/sandbox，{"mode":"READ_ONLY"} 或 {"enabled":false}（兼容旧开关）。
 GET /api/settings 返回 sandboxMode；/api/health 的 sandbox.mode 同样返回当前模式。
+
+## 项目级沙箱模式
+
+项目可以覆盖全局模式，优先级：会话显式覆盖 > 项目预设 > 全局设置。
+
+- 项目编辑器里的「命令沙箱」四选一：继承全局 / 只读 / 工作区可写 / 完全访问。
+- 接口：项目创建、PATCH /api/projects/{id}、PUT /api/projects/{id}/security-preset 都接受
+  sandboxMode；旧字段 sandboxEnabled 仍兼容（true → 工作区可写，false → 完全访问）。
+- 数据库迁移 v5 增加 projects.sandbox_mode，旧 sandbox_enabled 自动回填；新写入两者保持同步，
+  回滚到旧版本仍能读到布尔值。

@@ -36,6 +36,7 @@ import com.pilot.core.event.ExecutionUpdated;
 import com.pilot.core.event.ModelPhaseChanged;
 import com.pilot.core.event.SessionEvent;
 import com.pilot.core.exec.OsSandbox;
+import com.pilot.core.exec.SandboxMode;
 import com.pilot.core.flow.ClassifyRequestTool;
 import com.pilot.core.flow.RequestPlanApprovalTool;
 import com.pilot.core.flow.WorkflowGuard;
@@ -438,14 +439,23 @@ public final class AgentRunPreparation {
         return permissionSettings != null ? permissionSettings.mode() : properties.permissionMode();
     }
 
-    BooleanSupplier sandboxEnabledSupplier(String sessionId) {
-        return () -> {
+    BooleanSupplier sandboxEnabledSupplier(String sessionId) {        return () -> {
             EffectivePermissionResolver resolver = this.effectivePermissions;
             if (resolver != null && sessionId != null && !sessionId.isBlank()) {
                 return resolver.resolve(sessionId).sandboxEnabled();
             }
             PermissionSettings settings = this.permissionSettings;
             return settings != null ? settings.sandboxEnabled() : OsSandbox.isSandboxEnabled();
+        };
+    }
+
+    java.util.function.Supplier<SandboxMode> sandboxModeSupplier(String sessionId) {
+        return () -> {
+            EffectivePermissionResolver resolver = this.effectivePermissions;
+            if (resolver != null && sessionId != null && !sessionId.isBlank()) {
+                return resolver.resolve(sessionId).sandboxMode();
+            }
+            return OsSandbox.currentMode();
         };
     }
 
@@ -1395,7 +1405,9 @@ public final class AgentRunPreparation {
         tools.register(new EnableToolsTool(tools));
         RunCommandTool commands =
             new RunCommandTool(new PathValidator(toolFactory.resolve(workspace), extraRoots), commandTasks, sessionId,
-                snapshots).withDedicatedToolEnforcement(true).withSandboxEnabled(sandboxEnabledSupplier(sessionId));
+                snapshots).withDedicatedToolEnforcement(true)
+                .withSandboxEnabled(sandboxEnabledSupplier(sessionId))
+                .withSandboxMode(sandboxModeSupplier(sessionId));
         for (Tool tool : tools.tools()) {
             if (tool instanceof ReadFileTool read) {
                 commands.withReads(read.guard());
