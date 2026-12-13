@@ -379,13 +379,30 @@ async function verifyBundledRuntime(javaBin, jarPath) {
     return { port, healthStatus: health.status, diagnosticsStatus: diag.status };
   } finally {
     if (child && child.exitCode === null && child.signalCode === null) {
-      child.kill('SIGTERM');
-      await new Promise((resolve) => {
-        const force = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} resolve(); }, 5000);
-        child.once('exit', () => { clearTimeout(force); resolve(); });
-      });
+      if (process.platform === 'win32' && child.pid) {
+        // 服务端会拉起浏览器 sidecar；只杀 java 会留下子进程占住数据目录。
+        await execFileAsync('taskkill', ['/PID', String(child.pid), '/T', '/F']).catch(() => {});
+      } else {
+        child.kill('SIGTERM');
+        await new Promise((resolve) => {
+          const force = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} resolve(); }, 5000);
+          child.once('exit', () => { clearTimeout(force); resolve(); });
+        });
+      }
     }
-    await rm(tempData, { recursive: true, force: true });
+    await removeWithRetry(tempData);
+  }
+}
+
+async function removeWithRetry(target, attempts = 10) {
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      await rm(target, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      if (attempt === attempts || !['EBUSY', 'EPERM', 'ENOTEMPTY'].includes(error.code)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
   }
 }
 
