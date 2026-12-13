@@ -587,7 +587,7 @@ public final class ToolExecutor {
     private ToolResult executeTool(ToolCall call, Tool tool, String argsSummary, Consumer<SessionEvent> events,
         Supplier<String> beforeStart, AtomicBoolean userApproved, Supplier<ToolResult> action) {
         PermissionResult permission = permissionGate.check(call, tool);
-        if (permission.decision() == PermissionDecision.ALLOW && tool.confirm(call.args())) {
+        if (!autoMode() && permission.decision() == PermissionDecision.ALLOW && tool.confirm(call.args())) {
             permission = PermissionResult.ask("本次操作需要明确确认，通用 allow 规则不能替代动作授权", permission.tier());
         }
         if (!autoMode() && permission.decision() == PermissionDecision.ALLOW
