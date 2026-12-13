@@ -80,6 +80,13 @@ export function ChangesTotalsMeta({
       ? '对比当前分支相对基线分支的全部已提交改动'
       : '仅显示所选任务轮次范围内的改动';
 
+  const totalsSummary = [
+    counts.tracked > 0 ? `${counts.display} 个文件` : `未跟踪 ${counts.display}`,
+    counts.tracked > 0 && counts.untracked > 0 ? `未跟踪 ${counts.untracked}` : '',
+    reviewedCount > 0 ? `已审阅 ${reviewedCount}/${counts.display}` : '',
+    trackedCount > 0 ? (totals.known ? `+${totals.added} −${totals.removed}` : totals.note || '行数未知') : ''
+  ].filter(Boolean).join(' · ');
+
   return (
     <div className="changes-meta">
       <select
@@ -100,7 +107,7 @@ export function ChangesTotalsMeta({
           <span className="changes-count" role={loading ? 'status' : undefined}>{totalSummary}</span>
         </span>
       ) : (
-        <span id="changes-totals" className="changes-totals">
+        <span id="changes-totals" className="changes-totals" title={totalsSummary}>
           <span className="changes-count">
             {counts.tracked > 0 ? `${counts.display} 个文件` : `未跟踪 ${counts.display}`}
           </span>

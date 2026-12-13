@@ -1003,10 +1003,10 @@ html[data-theme] #panel-changes .changes-bar {
   flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-1) var(--space-2);
+  gap: var(--space-1);
   flex: none;
   min-height: var(--control-lg);
-  padding: var(--space-1) var(--space-3);
+  padding: var(--space-1) var(--space-2);
   border-bottom: 1px solid var(--border-subtle);
   background: var(--surface-canvas);
 }
@@ -1016,7 +1016,7 @@ html[data-theme] #panel-changes .changes-bar {
   flex: 1 1 auto;
   flex-wrap: nowrap;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-1);
   min-width: 0;
   overflow: hidden;
 }
@@ -1025,8 +1025,8 @@ html[data-theme] #panel-changes .changes-bar {
   flex: none;
   height: var(--control-xs);
   min-height: var(--control-xs);
-  max-width: 108px;
-  padding: 0 var(--space-2);
+  max-width: 96px;
+  padding: 0 var(--space-1);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   background: var(--surface-subtle);
@@ -1042,20 +1042,28 @@ html[data-theme] #panel-changes .changes-bar {
 
 #panel-changes .changes-totals {
   display: inline-flex;
+  flex: 1 1 0%;
   flex-wrap: nowrap;
   align-items: center;
-  gap: var(--space-1) var(--space-2);
+  gap: var(--space-1);
   min-width: 0;
-  overflow: hidden;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
   font-size: var(--text-xs);
   color: var(--ink-secondary);
   white-space: nowrap;
+}
+
+#panel-changes .changes-totals::-webkit-scrollbar {
+  display: none;
 }
 
 #panel-changes .changes-count,
 #panel-changes .changes-untracked-count,
 #panel-changes .changes-reviewed-progress,
 #panel-changes .changes-branch-meta {
+  flex: none;
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   font-variant-numeric: tabular-nums;
@@ -1077,6 +1085,7 @@ html[data-theme] #panel-changes .changes-bar {
 }
 
 #panel-changes .changes-branch-meta {
+  flex: 0 1 auto;
   overflow: hidden;
   text-overflow: ellipsis;
   color: var(--ink-tertiary);
@@ -1084,12 +1093,14 @@ html[data-theme] #panel-changes .changes-bar {
 
 #panel-changes .changes-line-counts {
   display: inline-flex;
+  flex: none;
   align-items: center;
   gap: var(--space-1);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 #panel-changes .changes-line-counts .changes-unknown,
@@ -1715,6 +1726,9 @@ html[data-theme] #panel-changes .changes-bar {
 }
 
 #panel-changes .change-diff .diff-line button.n {
+  display: inline-flex;
+  align-items: flex-start;
+  justify-content: flex-end;
   cursor: pointer;
 }
 
@@ -1727,8 +1741,7 @@ html[data-theme] #panel-changes .changes-bar {
   content: '+';
   position: absolute;
   left: 4px;
-  top: 50%;
-  transform: translateY(-50%);
+  top: 1px;
   color: var(--accent-primary);
   font-weight: 600;
 }
@@ -3539,10 +3552,14 @@ html[data-theme] #panel-browser .browser-evidence-modal-foot input {
   flex: 1 1 0%;
   flex-direction: column;
   gap: var(--space-3);
-  padding: var(--space-3);
+  padding: 0 var(--space-3) var(--space-3);
   overflow-y: auto;
   min-width: 0;
   min-height: 0;
+}
+
+#panel-changes .multi-file-diff > :first-child {
+  margin-top: var(--space-3);
 }
 
 #panel-changes .multi-diff-batch-bar {
@@ -3561,6 +3578,7 @@ html[data-theme] #panel-browser .browser-evidence-modal-foot input {
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   background: var(--surface-canvas);
+  overflow: clip;
 }
 
 #panel-changes .multi-diff-file-head {
@@ -3574,8 +3592,12 @@ html[data-theme] #panel-browser .browser-evidence-modal-foot input {
   min-height: var(--control-md);
   padding: var(--space-1) var(--space-2);
   border-bottom: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md) var(--radius-md) 0 0;
+  border-radius: 0;
   background: var(--surface-sidebar);
+}
+
+#panel-changes .multi-diff-file-head:last-child {
+  border-bottom: 0;
 }
 
 #panel-changes .multi-diff-collapse-btn .ui-icon {
@@ -3652,12 +3674,28 @@ html[data-theme] #panel-browser .browser-evidence-modal-foot input {
   border: 0;
   border-right: 1px solid var(--border-subtle);
   border-radius: 0;
+  align-items: flex-start;
   justify-content: flex-end;
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   line-height: 1.6;
   font-variant-numeric: tabular-nums;
   color: var(--ink-tertiary);
+}
+
+#panel-changes .multi-diff-file-body .diff-line .multi-diff-gutter-btn.pilot-btn > span:not([role="status"]) {
+  width: 100%;
+  height: auto;
+  align-items: flex-start;
+  justify-content: flex-end;
+}
+
+#panel-changes .multi-diff-file-body .diff-line.is-add .multi-diff-gutter-btn.pilot-btn {
+  color: var(--status-ok-ink);
+}
+
+#panel-changes .multi-diff-file-body .diff-line.is-del .multi-diff-gutter-btn.pilot-btn {
+  color: var(--status-danger-ink);
 }
 
 #panel-changes .multi-diff-comment-draft {

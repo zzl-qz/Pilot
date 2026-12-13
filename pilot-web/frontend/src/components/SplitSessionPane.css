@@ -341,6 +341,7 @@
 .split-pane-diff-list { display: flex; flex-direction: column; gap: var(--space-2); }
 .split-pane-file-card { border-radius: var(--radius-md); border: 1px solid var(--border-subtle); background: var(--surface-canvas); overflow: hidden; }
 .split-pane-file-head { padding: var(--space-1) var(--space-2); background: var(--surface-subtle); border-bottom: 1px solid var(--border-subtle); }
+.split-pane-file-head:last-child { border-bottom: 0; }
 .split-pane-file-toggle { flex: 1 1 auto; min-width: 0; justify-content: flex-start; gap: var(--space-2); }
 .split-pane-file-chevron { flex: none; width: 12px; height: 12px; transition: transform var(--duration-fast) var(--ease-standard); }
 .split-pane-file-chevron.is-open { transform: rotate(90deg); }
