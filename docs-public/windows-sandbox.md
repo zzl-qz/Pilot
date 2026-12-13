@@ -83,3 +83,13 @@ GET /api/settings 返回 sandboxMode；/api/health 的 sandbox.mode 同样返回
   sandboxMode；旧字段 sandboxEnabled 仍兼容（true → 工作区可写，false → 完全访问）。
 - 数据库迁移 v5 增加 projects.sandbox_mode，旧 sandbox_enabled 自动回填；新写入两者保持同步，
   回滚到旧版本仍能读到布尔值。
+
+## 会话级沙箱模式
+
+设置 → 命令沙箱 →「当前会话」可以给单个会话覆盖模式：继承项目/全局、只读、工作区可写、完全访问。
+
+- GET /api/sessions/{id}/sandbox-mode 返回 sandboxMode、sandboxEnabled 和来源
+  （SESSION / PROJECT / GLOBAL）。
+- PUT /api/sessions/{id}/sandbox-mode，body {"mode":"READ_ONLY"}；{"mode":"inherit"} 或
+  {"mode":null} 清除会话覆盖。
+- 优先级：会话覆盖 > 项目预设 > 全局默认；只影响该会话后续命令。

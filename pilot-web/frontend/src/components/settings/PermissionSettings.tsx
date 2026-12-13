@@ -222,9 +222,19 @@ function BooleanChoiceSection({
 function CommandSandboxSection() {
   const mode = useStore(state => state.sandboxMode || 'WORKSPACE_WRITE');
   const sandboxStatus = useStore(state => state.sandboxStatus);
+  const sessionId = useStore(state => state.sessionId);
+  const sessionMode = useStore(state => state.sessionSandboxMode || 'WORKSPACE_WRITE');
+  const sessionSource = useStore(state => state.sessionSandboxSource || 'GLOBAL');
   const [busy, setBusy] = useState(false);
+  const [sessionBusy, setSessionBusy] = useState(false);
   const statusSuffix = sandboxStatus ? ` 平台状态：${sandboxStatus}。` : '';
   const current = SANDBOX_MODES.find(item => item.mode === mode) || SANDBOX_MODES[1];
+  const sessionLabel = (SANDBOX_MODES.find(item => item.mode === sessionMode) || SANDBOX_MODES[1]).label;
+  const sourceLabel = sessionSource === 'SESSION' ? '当前会话覆盖'
+    : sessionSource === 'PROJECT' ? '项目预设' : '全局默认';
+  useEffect(() => {
+    void useStore.getState().loadSessionSandboxMode();
+  }, [sessionId]);
   async function choose(next: string) {
     if (next === mode || busy) return;
     setBusy(true);
@@ -232,6 +242,15 @@ function CommandSandboxSection() {
       await useStore.getState().saveSandboxMode(next);
     } finally {
       setBusy(false);
+    }
+  }
+  async function chooseSession(next: string | null) {
+    if (sessionBusy) return;
+    setSessionBusy(true);
+    try {
+      await useStore.getState().saveSessionSandboxMode(next);
+    } finally {
+      setSessionBusy(false);
     }
   }
   return (
@@ -259,6 +278,49 @@ function CommandSandboxSection() {
           </ActionButton>
         ))}
       </div>
+      {sessionId ? (
+        <div className="settings-group" style={{ marginTop: 'var(--space-3)' }}>
+          <div className="settings-group-heading">
+            <h3>当前会话</h3>
+            <p>生效「{sessionLabel}」（来源：{sourceLabel}）。会话覆盖优先于项目预设与全局默认。</p>
+          </div>
+          <div className="settings-choices" role="group" aria-label="当前会话命令沙箱" aria-busy={sessionBusy}>
+            <ActionButton
+              variant="ghost"
+              className="settings-choice"
+              label="继承项目/全局"
+              aria-pressed={sessionSource !== 'SESSION'}
+              disabled={sessionBusy}
+              onClick={() => void chooseSession(null)}
+            >
+              <span className="settings-choice-copy">
+                <strong>继承项目/全局</strong>
+                <span>清除本会话覆盖，按项目预设或全局默认执行。</span>
+              </span>
+              {sessionSource !== 'SESSION' && <Icon name="check" />}
+            </ActionButton>
+            {SANDBOX_MODES.map(item => (
+              <ActionButton
+                key={item.mode}
+                variant="ghost"
+                className="settings-choice"
+                label={item.label}
+                aria-pressed={sessionSource === 'SESSION' && sessionMode === item.mode}
+                disabled={sessionBusy}
+                onClick={() => void chooseSession(item.mode)}
+              >
+                <span className="settings-choice-copy">
+                  <strong>{item.label}</strong>
+                  <span>{item.hint}</span>
+                </span>
+                {sessionSource === 'SESSION' && sessionMode === item.mode && <Icon name="check" />}
+              </ActionButton>
+            ))}
+          </div>
+        </div>
+      ) : (
+        <p className="settings-group-hint">打开一个对话后，可以在这里设置会话级沙箱模式。</p>
+      )}
     </section>
   );
 }

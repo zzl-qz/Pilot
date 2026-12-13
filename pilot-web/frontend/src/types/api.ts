@@ -467,6 +467,8 @@ export interface ApiResults {
   saveCompletionChecks: SettingsWithBudget;
   saveSandboxEnabled: SettingsWithBudget;
   saveSandboxMode: SettingsWithBudget;
+  sessionSandboxMode: SessionSandboxModeResult;
+  saveSessionSandboxMode: SessionSandboxModeResult;
   saveBudgetSettings: SettingsWithBudget;
   permissionRules: S.PermissionRulesControllerRulesResponse;
   savePermissionRules: S.PermissionRulesControllerRulesResponse;
@@ -710,6 +712,13 @@ export type SettingsWithBudget = S.SettingsControllerSettingsResponse & {
   runCostCapUsd?: number | null;
   dailyCostCapUsd?: number | null;
 };
+
+export interface SessionSandboxModeResult {
+  sessionId: string;
+  sandboxMode: string;
+  sandboxEnabled: boolean;
+  source: string;
+}
 
 export interface CostBudgetUpdateRequest {
   runCostCapUsd: number;

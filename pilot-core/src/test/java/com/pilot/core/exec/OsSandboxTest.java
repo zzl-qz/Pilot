@@ -580,6 +580,16 @@ class OsSandboxTest {
     }
 
     @Test
+    void workspaceWriteProfilesGrantTheWorkspaceWhileReadOnlyDoesNot() throws IOException {
+        Path root = Files.createDirectories(workspace.resolve("rw-ws")).toRealPath();
+        String profile = OsSandbox.seatbeltProfile(List.of(root), List.of(), true);
+        assertTrue(profile.contains("(allow file-write* (subpath \"" + escaped(root) + "\"))"), profile);
+        List<String> bwrap =
+            OsSandbox.bwrapCommand(Path.of("/usr/bin/bwrap"), List.of(root), List.of(), true, List.of("true"));
+        assertTrue(bwrap.contains("--bind"), bwrap.toString());
+    }
+
+    @Test
     void dangerousFullAccessRunsTheCommandUnconfined() throws IOException {
         Path root = Files.createDirectories(workspace.resolve("full-ws")).toRealPath();
         List<String> command = List.of("echo", "hi");

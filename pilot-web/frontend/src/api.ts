@@ -575,6 +575,13 @@ export const api = {
       `${sessionBase(id)}/preferences`,
       jsonBody('PATCH', body),
     ),
+  sessionSandboxMode: (id: string) =>
+    apiJson<ApiResults['sessionSandboxMode']>(`${sessionBase(id)}/sandbox-mode`),
+  saveSessionSandboxMode: (id: string, mode: string | null) =>
+    apiJson<ApiResults['saveSessionSandboxMode']>(
+      `${sessionBase(id)}/sandbox-mode`,
+      jsonBody('PUT', { mode }),
+    ),
   archiveSession: (id: string, archived: boolean = true) =>
     apiJson<ApiResults['archiveSession']>(
       `${sessionBase(id)}/archive`,

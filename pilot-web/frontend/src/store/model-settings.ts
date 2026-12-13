@@ -22,7 +22,7 @@ function applySettings(draft: StoreState, data: ApiResults['settings'] | null) {
   draft.modelOptions = Array.isArray(data?.modelOptions) ? data.modelOptions : [];
 }
 
-export function createModelSettingsActions({ set, get }: StoreContext, tracker?: SettingsSequenceTracker): StoreSlice<'loadSettings' | 'savePermissionMode' | 'saveCompletionChecks' | 'saveSandboxEnabled' | 'saveSandboxMode' | 'saveBudgetSettings' | 'clearModelKey' | 'resetModelFeedback' | 'saveModel' | 'probeModels'> {
+export function createModelSettingsActions({ set, get }: StoreContext, tracker?: SettingsSequenceTracker): StoreSlice<'loadSettings' | 'savePermissionMode' | 'saveCompletionChecks' | 'saveSandboxEnabled' | 'saveSandboxMode' | 'loadSessionSandboxMode' | 'saveSessionSandboxMode' | 'saveBudgetSettings' | 'clearModelKey' | 'resetModelFeedback' | 'saveModel' | 'probeModels'> {
   const nextSettingsSeq = () => tracker ? tracker.nextLoadSequence('settings') : ++fallbackSettingsSequence;
   const isSettingsCurrent = (seq: number) => tracker ? tracker.isLoadSequenceCurrent('settings', seq) : seq === fallbackSettingsSequence;
   return {
@@ -138,6 +138,42 @@ export function createModelSettingsActions({ set, get }: StoreContext, tracker?:
         return true;
       } catch (error) {
         get().showNotice('保存命令沙箱开关失败：' + humanizeError(error).message);
+        return false;
+      }
+    },
+    async loadSessionSandboxMode() {
+      const sessionId = get().sessionId;
+      if (!sessionId) return;
+      try {
+        const data = await api.sessionSandboxMode(sessionId);
+        if (!data) return;
+        set((draft) => {
+          draft.sessionSandboxMode = data.sandboxMode;
+          draft.sessionSandboxSource = data.source;
+        });
+      } catch (error) {
+        console.debug('[session-sandbox]', error);
+      }
+    },
+    async saveSessionSandboxMode(mode) {
+      const sessionId = get().sessionId;
+      if (!sessionId) {
+        get().showNotice('先打开一个对话，再设置会话级沙箱模式');
+        return false;
+      }
+      const next = mode == null ? null : String(mode).trim().toUpperCase();
+      try {
+        const data = await api.saveSessionSandboxMode(sessionId, next);
+        if (!data) throw new Error('无法确认会话沙箱模式，请刷新设置核对');
+        set((draft) => {
+          draft.sessionSandboxMode = data.sandboxMode;
+          draft.sessionSandboxSource = data.source;
+          draft.sandboxEnabled = data.sandboxEnabled;
+        });
+        get().showNotice(next == null ? '已清除当前会话的沙箱模式覆盖' : '当前会话的沙箱模式已更新');
+        return true;
+      } catch (error) {
+        get().showNotice('保存会话沙箱模式失败：' + humanizeError(error).message);
         return false;
       }
     },

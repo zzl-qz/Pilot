@@ -439,7 +439,8 @@ public final class AgentRunPreparation {
         return permissionSettings != null ? permissionSettings.mode() : properties.permissionMode();
     }
 
-    BooleanSupplier sandboxEnabledSupplier(String sessionId) {        return () -> {
+    BooleanSupplier sandboxEnabledSupplier(String sessionId) {
+        return () -> {
             EffectivePermissionResolver resolver = this.effectivePermissions;
             if (resolver != null && sessionId != null && !sessionId.isBlank()) {
                 return resolver.resolve(sessionId).sandboxEnabled();
@@ -449,7 +450,7 @@ public final class AgentRunPreparation {
         };
     }
 
-    java.util.function.Supplier<SandboxMode> sandboxModeSupplier(String sessionId) {
+    Supplier<SandboxMode> sandboxModeSupplier(String sessionId) {
         return () -> {
             EffectivePermissionResolver resolver = this.effectivePermissions;
             if (resolver != null && sessionId != null && !sessionId.isBlank()) {
@@ -1403,11 +1404,9 @@ public final class AgentRunPreparation {
             toolFactory.usePlan(null);
         }
         tools.register(new EnableToolsTool(tools));
-        RunCommandTool commands =
-            new RunCommandTool(new PathValidator(toolFactory.resolve(workspace), extraRoots), commandTasks, sessionId,
-                snapshots).withDedicatedToolEnforcement(true)
-                .withSandboxEnabled(sandboxEnabledSupplier(sessionId))
-                .withSandboxMode(sandboxModeSupplier(sessionId));
+        RunCommandTool commands = new RunCommandTool(new PathValidator(toolFactory.resolve(workspace), extraRoots),
+            commandTasks, sessionId, snapshots).withDedicatedToolEnforcement(true)
+            .withSandboxEnabled(sandboxEnabledSupplier(sessionId)).withSandboxMode(sandboxModeSupplier(sessionId));
         for (Tool tool : tools.tools()) {
             if (tool instanceof ReadFileTool read) {
                 commands.withReads(read.guard());
