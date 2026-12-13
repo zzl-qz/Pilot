@@ -720,6 +720,27 @@ class RunCommandToolTest {
         }
     }
 
+    @Test
+    @EnabledOnOs(OS.WINDOWS)
+    void environmentAssignmentIsNotResolvedAsAnExecutable() {
+        RunCommandTool tool = new RunCommandTool(new PathValidator(workspace));
+
+        String result = tool.execute(Map.of("command", "$env:PILOT_TEMP=E:\\Pilot\\.pilot\\tmp\\script-run; echo ok"));
+
+        assertFalse(result.contains("Illegal char"), result);
+        assertTrue(result.contains("ok"), result);
+    }
+
+    @Test
+    @EnabledOnOs(OS.WINDOWS)
+    void powershellFilesystemBuiltinDoesNotNeedAHostExecutable() {
+        RunCommandTool tool = new RunCommandTool(new PathValidator(workspace));
+
+        String result = tool.execute(Map.of("command", "mkdir -Force .pilot\\tmp\\script-run"));
+
+        assertTrue(Files.isDirectory(workspace.resolve(".pilot/tmp/script-run")), result);
+    }
+
     private RunCommandTool tool() {
         return new RunCommandTool(new PathValidator(workspace));
     }

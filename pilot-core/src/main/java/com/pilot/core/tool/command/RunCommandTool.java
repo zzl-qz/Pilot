@@ -764,7 +764,41 @@ public final class RunCommandTool implements Tool, ProducesCheck {
     }
 
     /** 单段命令的脚本文本：Windows 用 PowerShell 引号与脚本块，其他平台用 POSIX 引号。 */
+    /** PowerShell/POSIX 的独立环境变量赋值段，不能当可执行文件解析。 */
+    private static boolean isEnvironmentAssignment(List<String> tokens) {
+        if (tokens == null || tokens.size() != 1) {
+            return false;
+        }
+        String token = tokens.getFirst();
+        int equals = token.indexOf('=');
+        if (equals <= 0) {
+            return false;
+        }
+        String name = token.substring(0, equals);
+        return name.matches("\\$env:[A-Za-z_][A-Za-z0-9_]*") || name.matches("[A-Za-z_][A-Za-z0-9_]*");
+    }
+
+    private static String environmentAssignmentScript(String token, SegmentCheck check) {
+        int equals = token.indexOf('=');
+        String name = token.substring(0, equals);
+        String value = token.substring(equals + 1);
+        StringBuilder out = new StringBuilder();
+        if (WINDOWS) {
+            out.append(name).append('=').append(psQuote(value)).append("; ");
+            check.env().forEach(
+                (key, envValue) -> out.append("$env:").append(key).append('=').append(psQuote(envValue)).append("; "));
+        } else {
+            out.append(name).append('=').append(CommandChain.quote(value)).append(' ');
+            check.env().forEach(
+                (key, envValue) -> out.append(key).append('=').append(CommandChain.quote(envValue)).append(' '));
+        }
+        return out.toString().stripTrailing();
+    }
+
     private static String segmentScript(List<String> tokens, SegmentCheck check, CommandChain.Segment segment) {
+        if (isEnvironmentAssignment(tokens)) {
+            return environmentAssignmentScript(tokens.get(0), check);
+        }
         StringBuilder out = new StringBuilder();
         if (WINDOWS) {
             // 脚本块把环境变量限制在这一段，避免前缀泄漏到后面的命令。
@@ -1419,6 +1453,12 @@ public final class RunCommandTool implements Tool, ProducesCheck {
     }
 
     List<String> withWrapper(List<String> tokens, String pathEnv) {
+        if (isEnvironmentAssignment(tokens)) {
+            return tokens;
+        }
+        if (WINDOWS && isPowerShellBuiltin(tokens.get(0))) {
+            return withPowershell(tokens);
+        }
         String head = tokens.get(0).toLowerCase(Locale.ROOT);
         List<String> command = new ArrayList<>();
         Path wrapper = null;
@@ -1456,6 +1496,36 @@ public final class RunCommandTool implements Tool, ProducesCheck {
     private static boolean needsShell(String executable) {
         String lower = executable.toLowerCase(Locale.ROOT);
         return lower.endsWith(".cmd") || lower.endsWith(".bat");
+    }
+
+    private static boolean isPowerShellBuiltin(String executable) {
+        String name = executableName(executable).toLowerCase(Locale.ROOT);
+        return Set.of("mkdir", "md", "rmdir", "rd", "del", "erase", "copy", "move", "ren", "rename", "echo", "type",
+            "set", "cd", "chdir", "cls", "dir", "new-item", "remove-item", "copy-item", "move-item", "get-childitem",
+            "test-path").contains(name);
+    }
+
+    /** mkdir/rm/echo 等是 PowerShell 内置/别名，PATH 上没有同名 exe，必须交给 PowerShell。 */
+    private static List<String> withPowershell(List<String> tokens) {
+        Path shell = CommandRuntimeEnvironment.resolveOnPath("pwsh", System.getenv("PATH"), true);
+        if (shell == null) {
+            shell = CommandRuntimeEnvironment.resolveOnPath("powershell", System.getenv("PATH"), true);
+        }
+        if (shell == null) {
+            return tokens;
+        }
+        StringBuilder script = new StringBuilder(tokens.get(0));
+        for (int i = 1; i < tokens.size(); i++) {
+            String token = tokens.get(i);
+            script.append(' ').append(token.startsWith("-") ? token : psQuote(token));
+        }
+        List<String> command = new ArrayList<>();
+        command.add(shell.toString());
+        command.add("-NoProfile");
+        command.add("-NonInteractive");
+        command.add("-Command");
+        command.add(script.toString());
+        return command;
     }
 
     /**
