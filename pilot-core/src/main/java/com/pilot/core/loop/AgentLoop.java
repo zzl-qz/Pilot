@@ -228,6 +228,7 @@ public final class AgentLoop {
     private int lastCompletedPlanSteps;
     private int adversarialChallengeRounds;
     private Counterexample counterexample;
+    private String pendingInitialGuidance = "";
     private String adversarialNote = "";
     private Map<String, TextChange> adversarialChanges = Map.of();
     private boolean researchConvergenceNudged;
@@ -615,6 +616,7 @@ public final class AgentLoop {
         Objects.requireNonNull(checkpoint, "checkpoint must not be null");
         String goal = Checks.isNotBlank(userInput, () -> new IllegalArgumentException("userInput must not be blank"));
         rejectedDrafts.clear();
+        pendingInitialGuidance = "";
         List<Message> messages = seed(history);
         contextFitter.seedObserved(messages, false);
         this.activeGoal = goal == null ? "" : goal;
@@ -696,7 +698,19 @@ public final class AgentLoop {
         contextFitter.setRunStartIndex(LoopContextFitter.locateResumeStartIndex(messages, goal));
         this.completionGate.restoreFrom(history);
         modelCaller.beginRun();
+        pendingInitialGuidance = resumeContinuationGuidance(messages);
         return loop(messages, events, checkpoint);
+    }
+
+    private static String resumeContinuationGuidance(List<Message> messages) {
+        if (messages.size() <= 1) {
+            return "";
+        }
+        Message last = messages.getLast();
+        if (!"assistant".equals(last.role()) || !last.toolCalls().isEmpty()) {
+            return "";
+        }
+        return "本轮为续跑/新预算分段，之前的步数或预算上限已重置。不要重复上一条未完成、PARTIAL 或预算耗尽的停止摘要；请直接对照剩余未完成项调用工具继续推进并验证，直至任务真正完成。";
     }
 
     private List<Message> seed(List<Message> history) {
@@ -880,7 +894,12 @@ public final class AgentLoop {
         }
         planGate.reset();
         planGate.observeChangedFiles(changedFiles.size());
-        return new LoopContext(messages, events, checkpoint, changedFiles, checks, new RuntimeGuidance(),
+        RuntimeGuidance guidance = new RuntimeGuidance();
+        if (hasText(pendingInitialGuidance)) {
+            guidance.add(pendingInitialGuidance);
+            pendingInitialGuidance = "";
+        }
+        return new LoopContext(messages, events, checkpoint, changedFiles, checks, guidance,
             Set.copyOf(changedFiles));
     }
 
@@ -1697,6 +1716,7 @@ public final class AgentLoop {
         Consumer<SessionEvent> events = context.events();
         String finalText = "本轮未能完整结束（" + code + "）：" + Texts.oneLine(reason, 500) + (RunFailureCode.NO_PROGRESS.is(code)
             ? "\n\n已有进度已保存。可以先继续一次推进未完成步骤，或直接补充要执行的命令与资料后重新发送。" : "\n\n已有进度已保存。请根据上面的原因补充条件或选择继续执行。");
+        String finalReasoning = "";
         if (!cancellation.cancelled() && !WireEnum.in(code, RunFailureCode.NO_PROGRESS, RunFailureCode.MODEL_ERROR,
             RunFailureCode.MODEL_NETWORK, RunFailureCode.MODEL_INCOMPLETE)) {
             try {
@@ -1718,6 +1738,7 @@ public final class AgentLoop {
                     && (response.toolCalls() == null || response.toolCalls().isEmpty())
                     && hasText(response.content())) {
                     finalText = response.content();
+                    finalReasoning = response.reasoningContent() == null ? "" : response.reasoningContent();
                 }
             } catch (RuntimeException ignored) {
                 usage.abort();
@@ -1725,8 +1746,8 @@ public final class AgentLoop {
                 Thread.interrupted();
             }
         }
-        messages.add(Message.assistant(finalText, List.of()));
-        emitFinalTextBlock(finalText, "", events);
+        messages.add(Message.assistant(finalText, List.of(), finalReasoning));
+        emitFinalTextBlock(finalText, finalReasoning, events);
         List<PlanItem> plan = planSnapshot();
         List<String> changed = List.copyOf(context.changedFiles());
         List<String> checksOut = List.copyOf(context.checks());
