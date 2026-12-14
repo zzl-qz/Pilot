@@ -4,7 +4,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Deque;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -1361,24 +1360,13 @@ public class AgentRunService implements RunStarter {
         }
     }
 
-    /** 当前任务完整结束后，在队列锁内占位并启动下一条；失败、暂停、计划未完成时不消费。 */
+    /** 当前任务完整结束后，在队列锁内按严格 FIFO 顺序启动队首下一条；失败或暂停时不消费。 */
     private void drainQueue(String sessionId, Deque<String> queue) {
         // 手动暂停时保留队列；当前运行照常继续，恢复后再走同一条启动路径
-        if (sessionQueue.held(sessionId)) {
+        if (sessionQueue.held(sessionId) || queue.isEmpty()) {
             return;
         }
-        QueuedMessage next = null;
-        Iterator<String> iterator = queue.iterator();
-        while (iterator.hasNext()) {
-            QueuedMessage decoded = QueuedMessageCodec.decode(iterator.next());
-            if (QueueLane.sendsAutomatically(decoded.content())) {
-                next = decoded;
-                break;
-            }
-        }
-        if (next == null) {
-            return;
-        }
+        QueuedMessage next = QueuedMessageCodec.decode(queue.peekFirst());
         String runId = claimRun(sessionId, next.mode()).orElse(null);
         if (runId == null) {
             if (workspaceWriteConflict(sessionId).isPresent()) {
@@ -1399,7 +1387,7 @@ public class AgentRunService implements RunStarter {
             publish(sessionId, runId, new RunFailed(RunFailureCode.QUEUE_START_FAILED, "排队消息启动失败，消息已保留", false));
             throw e;
         }
-        iterator.remove();
+        queue.pollFirst();
         sessionQueue.persist(sessionId, queue);
     }
 
