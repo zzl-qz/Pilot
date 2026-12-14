@@ -1,22 +1,45 @@
 import { useEffect, useRef, useState } from 'react';
-import type { QueueEntry } from '../types/runtime.js';
+import type { MessageAttachment, QueueEntry } from '../types/runtime.js';
+import type { QueueEditTarget } from '../types/store.js';
 import { useStore } from '../store.js';
-import { splitAttachmentMarkers } from '../lib/attachments/attachments.js';
+import {
+  attachmentUrl,
+  isImageAttachment,
+  joinAttachmentMarkers,
+  splitAttachmentMarkers
+} from '../lib/attachments/attachments.js';
 import { isImeComposing } from '../lib/ime-guard.js';
-import { queueEntryBadges, queueEntryKey, queueHeader } from '../lib/queue.js';
+import { locateQueueTarget, queueEntryBadges, queueEntryKey, queueHeader } from '../lib/queue.js';
 import { Icon } from './Icon.jsx';
-import { ActionButton } from './ui/ActionButton.js';
-import { IconActionButton } from './ui/IconActionButton.js';
+import { ActionButton, IconActionButton } from './ui/index.js';
 import { StatusPill } from './ui/StatusPill.js';
 import './composer/composer.css';
 
+function splitRequirementLines(text: string): string[] {
+  return String(text || '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+function requirementSummary(requirements?: QueueEntry['requirements'] | null): string {
+  const constraints = requirements?.constraints?.length || 0;
+  const acceptance = requirements?.acceptance?.length || 0;
+  const parts: string[] = [];
+  if (constraints > 0) parts.push(`约束 ${constraints}`);
+  if (acceptance > 0) parts.push(`验收 ${acceptance}`);
+  return parts.join(' · ');
+}
+
 /**
  * 极简排队条（对齐 Antigravity 体验）：
- * 紧贴输入框上方，只保留「立即发送 / 收回编辑 / 删除」三个高频直觉动作，点击即响应。
+ * 紧贴输入框上方，支持暂停/恢复、原地编辑（含约束/验收与防串改定位）、排序（上移/拖拽）、
+ * 收回重编、立即插队与 0ms 删除，以及图片缩略图预览。
  */
 export function MessageQueue() {
   const entries = useStore((state) => state.queueEntries);
   const collapsed = useStore((state) => state.ui.queueCollapsed);
+  const queueEdit = useStore((state) => state.ui.queueEdit);
   const queueHeld = useStore((state) => state.queueHeld);
   const queueWaitingReason = useStore((state) => state.queueWaitingReason);
   const hasBlockingDock = useStore((state) => (
@@ -28,12 +51,13 @@ export function MessageQueue() {
     if (!hasBlockingDock) setManualExpanded(null);
   }, [hasBlockingDock]);
 
-  const header = queueHeader({ count: entries.length, held: queueHeld, waitingReason: queueWaitingReason });
+  const header = queueHeader({ count: entries.length, held: queueHeld, waitingReason: queueWaitingReason })
+    || (queueEdit ? { title: '排队编辑', meta: '原排队消息已变更，未保存的输入已保留' } : null);
   if (!header) return null;
 
-  const effectiveCollapsed = hasBlockingDock
-    ? (manualExpanded !== null ? !manualExpanded : true)
-    : collapsed;
+  const effectiveCollapsed = queueEdit
+    ? false
+    : (hasBlockingDock ? (manualExpanded !== null ? !manualExpanded : true) : collapsed);
 
   const toggleCollapse = () => {
     const nextCollapsed = !effectiveCollapsed;
@@ -48,6 +72,7 @@ export function MessageQueue() {
       onToggleCollapse={toggleCollapse}
       header={header}
       held={queueHeld}
+      queueEdit={queueEdit}
     />
   );
 }
@@ -57,16 +82,95 @@ function QueueList({
   collapsed,
   onToggleCollapse,
   header,
-  held
+  held,
+  queueEdit
 }: {
   entries: QueueEntry[];
   collapsed: boolean;
   onToggleCollapse: () => void;
   header: NonNullable<ReturnType<typeof queueHeader>>;
   held: boolean;
+  queueEdit: QueueEditTarget | null;
 }) {
   const holding = useStore((state) => state.queueHolding);
+  const busy = useStore((state) => state.queueBusy || state.cancelling || state.pausing);
   const rootRef = useRef<HTMLDivElement>(null);
+  const [draftText, setDraftText] = useState('');
+  const [draftConstraints, setDraftConstraints] = useState('');
+  const [draftAcceptance, setDraftAcceptance] = useState('');
+  const [dragIndex, setDragIndex] = useState<number | null>(null);
+  const [dropIndex, setDropIndex] = useState<number | null>(null);
+
+  const resolvedEditIndex = queueEdit ? locateQueueTarget(entries, queueEdit) : -1;
+  const editedEntry = resolvedEditIndex >= 0 ? entries[resolvedEditIndex] : null;
+  const editOrphan = Boolean(queueEdit && !editedEntry);
+
+  const prevEditKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    const nextKey = queueEdit ? `${queueEdit.index}:${queueEdit.key}` : null;
+    if (nextKey && nextKey !== prevEditKeyRef.current && editedEntry) {
+      const spoken = splitAttachmentMarkers(editedEntry.text ?? editedEntry.content ?? '');
+      setDraftText(spoken.body);
+      setDraftConstraints((editedEntry.requirements?.constraints || []).join('\n'));
+      setDraftAcceptance((editedEntry.requirements?.acceptance || []).join('\n'));
+    }
+    prevEditKeyRef.current = nextKey;
+  }, [queueEdit, editedEntry]);
+
+  useEffect(() => {
+    if (queueEdit || busy || entries.length <= 1) {
+      setDragIndex(null);
+      setDropIndex(null);
+    }
+  }, [queueEdit, busy, entries.length]);
+
+  const beginEdit = (entry: QueueEntry, index: number) => {
+    const spoken = splitAttachmentMarkers(entry.text ?? entry.content ?? '');
+    const key = queueEntryKey(entry);
+    prevEditKeyRef.current = `${index}:${key}`;
+    setDraftText(spoken.body);
+    setDraftConstraints((entry.requirements?.constraints || []).join('\n'));
+    setDraftAcceptance((entry.requirements?.acceptance || []).join('\n'));
+    useStore.getState().setUi({ queueEdit: { index, key } });
+  };
+
+  const cancelEdit = () => {
+    useStore.getState().setUi({ queueEdit: null });
+  };
+
+  const commitEdit = async () => {
+    if (!queueEdit || editOrphan || busy || !editedEntry) return;
+    const trimmed = draftText.trim();
+    if (!trimmed) return;
+    const spoken = splitAttachmentMarkers(editedEntry.text ?? editedEntry.content ?? '');
+    const content = joinAttachmentMarkers(trimmed, spoken.files);
+    const constraints = splitRequirementLines(draftConstraints);
+    const acceptance = splitRequirementLines(draftAcceptance);
+    const hadRequirements = Boolean(
+      editedEntry.requirements?.constraints?.length || editedEntry.requirements?.acceptance?.length
+    );
+    const requirements = (constraints.length > 0 || acceptance.length > 0 || hadRequirements)
+      ? { constraints, acceptance }
+      : undefined;
+    const ok = await useStore.getState().saveQueueItem(queueEdit, content, requirements);
+    if (ok) useStore.getState().setUi({ queueEdit: null });
+  };
+
+  const moveOrphanToComposer = () => {
+    const bridge = useStore.getState().composerApi;
+    const trimmed = draftText.trim();
+    if (bridge && trimmed) {
+      const existing = bridge.getText();
+      const next = existing.trim() ? `${existing.replace(/\s+$/, '')}\n${trimmed}` : trimmed;
+      if (bridge.replaceText) bridge.replaceText(next);
+      else bridge.setText(next);
+      bridge.focus?.();
+    }
+    useStore.getState().setUi({ queueEdit: null });
+  };
+
+  const canReorder = entries.length > 1 && !queueEdit && !busy;
+
   return (
     <div ref={rootRef} id="message-queue" className={`message-queue${held ? ' is-held' : ''}${collapsed ? ' is-collapsed' : ''}`}>
       <div className="queue-head-row">
@@ -90,29 +194,123 @@ function QueueList({
           <span className="queue-head-meta">{header.meta}</span>
           <span className="queue-toggle">{collapsed ? '展开' : '收起'}</span>
         </ActionButton>
-        {held && (
+        {entries.length > 0 && (
           <span className="queue-hold">
             <ActionButton
               id="queue-hold"
               size="xs"
-              variant="subtle"
-              label={holding ? '正在恢复…' : '恢复队列'}
+              variant={held ? 'subtle' : 'ghost'}
+              label={holding ? (held ? '正在恢复…' : '正在暂停…') : (held ? '恢复队列' : '暂停队列')}
+              title={held ? '恢复队列，任务结束后按顺序自动发送' : '暂停队列，只停后续排队，不中断当前任务'}
               disabled={holding}
-              onClick={() => void useStore.getState().setQueueHeld(false).then((ok) => {
-                if (ok) useStore.getState().showNotice('队列已恢复，当前任务结束后将按顺序发送。');
+              onClick={() => void useStore.getState().setQueueHeld(!held).then((ok) => {
+                if (ok) {
+                  useStore.getState().showNotice(
+                    held
+                      ? '队列已恢复，当前任务结束后将按顺序发送。'
+                      : '队列已暂停，当前任务结束后不会自动发送下一条。'
+                  );
+                }
               })}
             />
           </span>
         )}
       </div>
+      {editOrphan && (
+        <div className="queue-orphan" role="status">
+          <p>原排队消息已被发送、删除或修改，未保存的输入已保留，请确认后再放回输入框或关闭。</p>
+          <QueueEditForm
+            orphan
+            busy={busy}
+            draftText={draftText}
+            draftConstraints={draftConstraints}
+            draftAcceptance={draftAcceptance}
+            onChangeText={setDraftText}
+            onChangeConstraints={setDraftConstraints}
+            onChangeAcceptance={setDraftAcceptance}
+            onSave={() => void commitEdit()}
+            onCancel={cancelEdit}
+            onMoveToComposer={moveOrphanToComposer}
+          />
+        </div>
+      )}
       {!collapsed && entries.length > 0 && (
         <section className="queue-lane is-send">
           <ol className="queue-list">
-            {entries.map((entry, index) => (
-              <li key={`${index}-${queueEntryKey(entry)}`} className="queue-item">
-                <QueueRow entry={entry} index={index} held={held} />
-              </li>
-            ))}
+            {entries.map((entry, index) => {
+              const isEditing = !editOrphan && resolvedEditIndex === index;
+              const isDragging = dragIndex === index;
+              const isDropTarget = dropIndex === index && dragIndex !== null && dragIndex !== index;
+              const itemClasses = [
+                'queue-item',
+                isEditing ? 'is-editing' : '',
+                isDragging ? 'is-dragging' : '',
+                isDropTarget ? 'is-drop-target' : ''
+              ].filter(Boolean).join(' ');
+              return (
+                <li
+                  key={`${index}-${queueEntryKey(entry)}`}
+                  className={itemClasses}
+                  draggable={canReorder}
+                  onDragStart={(event) => {
+                    if (!canReorder) return;
+                    if ((event.target as HTMLElement | null)?.closest('button, textarea, input, a')) {
+                      event.preventDefault();
+                      return;
+                    }
+                    setDragIndex(index);
+                    event.dataTransfer.effectAllowed = 'move';
+                    try { event.dataTransfer.setData('text/plain', String(index)); } catch {}
+                  }}
+                  onDragOver={(event) => {
+                    if (!canReorder || dragIndex === null) return;
+                    event.preventDefault();
+                    if (dropIndex !== index) setDropIndex(index);
+                  }}
+                  onDrop={(event) => {
+                    if (!canReorder || dragIndex === null) return;
+                    event.preventDefault();
+                    const from = dragIndex;
+                    setDragIndex(null);
+                    setDropIndex(null);
+                    if (from !== index) void useStore.getState().moveQueueItem(from, index);
+                  }}
+                  onDragEnd={() => {
+                    setDragIndex(null);
+                    setDropIndex(null);
+                  }}
+                >
+                  {isEditing ? (
+                    <>
+                      <span className={`queue-order tabular-nums${index === 0 && !held ? ' is-next' : ''}`} aria-hidden="true">
+                        {index + 1}
+                      </span>
+                      <QueueEditForm
+                        orphan={false}
+                        busy={busy}
+                        draftText={draftText}
+                        draftConstraints={draftConstraints}
+                        draftAcceptance={draftAcceptance}
+                        onChangeText={setDraftText}
+                        onChangeConstraints={setDraftConstraints}
+                        onChangeAcceptance={setDraftAcceptance}
+                        onSave={() => void commitEdit()}
+                        onCancel={cancelEdit}
+                      />
+                    </>
+                  ) : (
+                    <QueueRow
+                      entry={entry}
+                      index={index}
+                      entriesCount={entries.length}
+                      held={held}
+                      editingAny={Boolean(queueEdit)}
+                      onBeginEdit={() => beginEdit(entry, index)}
+                    />
+                  )}
+                </li>
+              );
+            })}
           </ol>
         </section>
       )}
@@ -120,45 +318,147 @@ function QueueList({
   );
 }
 
+function QueueEditForm({
+  orphan,
+  busy,
+  draftText,
+  draftConstraints,
+  draftAcceptance,
+  onChangeText,
+  onChangeConstraints,
+  onChangeAcceptance,
+  onSave,
+  onCancel,
+  onMoveToComposer
+}: {
+  orphan: boolean;
+  busy: boolean;
+  draftText: string;
+  draftConstraints: string;
+  draftAcceptance: string;
+  onChangeText: (value: string) => void;
+  onChangeConstraints: (value: string) => void;
+  onChangeAcceptance: (value: string) => void;
+  onSave: () => void;
+  onCancel: () => void;
+  onMoveToComposer?: () => void;
+}) {
+  return (
+    <div id="queue-edit" className="queue-edit">
+      <textarea
+        className="queue-edit-input"
+        rows={2}
+        aria-label="编辑排队消息"
+        value={draftText}
+        disabled={busy}
+        onChange={(event) => onChangeText(event.target.value)}
+        onKeyDown={(event) => {
+          if (isImeComposing(event)) return;
+          if (event.key === 'Escape') {
+            event.preventDefault();
+            onCancel();
+            return;
+          }
+          if ((event.metaKey || event.ctrlKey || !event.shiftKey) && event.key === 'Enter') {
+            event.preventDefault();
+            if (!orphan && draftText.trim()) onSave();
+          }
+        }}
+      />
+      <div className="queue-edit-meta-grid">
+        <label className="queue-edit-field">
+          <span>约束（每行一条）</span>
+          <textarea
+            rows={2}
+            aria-label="这条排队消息的约束"
+            value={draftConstraints}
+            disabled={busy}
+            onChange={(event) => onChangeConstraints(event.target.value)}
+          />
+        </label>
+        <label className="queue-edit-field">
+          <span>验收（每行一条）</span>
+          <textarea
+            rows={2}
+            aria-label="这条排队消息的验收条件"
+            value={draftAcceptance}
+            disabled={busy}
+            onChange={(event) => onChangeAcceptance(event.target.value)}
+          />
+        </label>
+      </div>
+      <div className="queue-edit-actions">
+        {orphan && onMoveToComposer && (
+          <ActionButton
+            size="xs"
+            variant="subtle"
+            label="放回输入框"
+            disabled={busy || !draftText.trim()}
+            onClick={onMoveToComposer}
+          />
+        )}
+        <ActionButton
+          size="xs"
+          variant="primary"
+          label="保存"
+          disabled={busy || orphan || !draftText.trim()}
+          onClick={onSave}
+        />
+        <ActionButton
+          size="xs"
+          variant="ghost"
+          label={orphan ? '关闭' : '取消'}
+          disabled={busy}
+          onClick={onCancel}
+        />
+      </div>
+    </div>
+  );
+}
+
+function QueueThumb({ image, sessionId }: { image: MessageAttachment; sessionId: string | null }) {
+  const [broken, setBroken] = useState(false);
+  const src = attachmentUrl(sessionId, image);
+  const name = image.name || '图片';
+  if (!src || broken) {
+    return <span className="queue-file" title={name}>{name}</span>;
+  }
+  return <img className="queue-thumb" src={src} alt={name} title={name} onError={() => setBroken(true)} />;
+}
+
 function QueueRow({
   entry,
   index,
-  held
+  entriesCount,
+  held,
+  editingAny,
+  onBeginEdit
 }: {
   entry: QueueEntry;
   index: number;
+  entriesCount: number;
   held: boolean;
+  editingAny: boolean;
+  onBeginEdit: () => void;
 }) {
+  const sessionId = useStore((state) => state.sessionId);
   const running = useStore((state) => state.running);
   const busy = useStore((state) => state.queueBusy || state.cancelling || state.pausing);
   const takingBack = useStore((state) => state.queueTakingBack);
   const skills = useStore((state) => state.skills);
   const [open, setOpen] = useState(false);
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState('');
   const text = entry.text ?? entry.content ?? '';
   const spoken = splitAttachmentMarkers(text);
-  const images = Array.isArray(entry.attachments) ? entry.attachments : [];
+  const rawAttachments = Array.isArray(entry.attachments) ? entry.attachments : [];
+  const images = rawAttachments.filter(isImageAttachment);
+  const extraFiles = rawAttachments.filter((item) => !isImageAttachment(item));
   const files = spoken.files || [];
   let fallbackMediaLabel = '这条没有文字';
-  if (images.length || files.length) fallbackMediaLabel = '这条没有文字，只有附件';
+  if (images.length || files.length || extraFiles.length) fallbackMediaLabel = '这条没有文字，只有附件';
   const label = spoken.body || fallbackMediaLabel;
   const long = spoken.body.length > 80 || spoken.body.includes('\n');
   const badges = queueEntryBadges(entry, skills);
-  const entryKey = queueEntryKey(entry);
-
-  const commitEdit = async () => {
-    const trimmed = draft.trim();
-    if (!trimmed || busy) return;
-    const requirements = entry.requirements
-      ? {
-          constraints: entry.requirements.constraints || [],
-          acceptance: entry.requirements.acceptance || [],
-        }
-      : undefined;
-    const ok = await useStore.getState().saveQueueItem({ index, key: entryKey }, trimmed, requirements);
-    if (ok) setEditing(false);
-  };
+  const reqText = requirementSummary(entry.requirements);
 
   return (
     <>
@@ -166,56 +466,15 @@ function QueueRow({
         {index + 1}
       </span>
       <div className="queue-main">
-        {editing ? (
-          <div className="queue-edit-form">
-            <textarea
-              className="queue-edit-input"
-              rows={2}
-              aria-label={`编辑第 ${index + 1} 条排队消息`}
-              value={draft}
-              disabled={busy}
-              onChange={(event) => setDraft(event.target.value)}
-              onKeyDown={(event) => {
-                if (isImeComposing(event)) return;
-                if (event.key === 'Escape') {
-                  event.preventDefault();
-                  setEditing(false);
-                  return;
-                }
-                if ((event.metaKey || event.ctrlKey || !event.shiftKey) && event.key === 'Enter') {
-                  event.preventDefault();
-                  void commitEdit();
-                }
-              }}
-            />
-            <div className="queue-edit-actions">
-              <ActionButton
-                size="xs"
-                variant="primary"
-                label="保存"
-                disabled={busy || !draft.trim()}
-                onClick={() => void commitEdit()}
-              />
-              <ActionButton
-                size="xs"
-                variant="ghost"
-                label="取消"
-                disabled={busy}
-                onClick={() => setEditing(false)}
-              />
-            </div>
-          </div>
-        ) : (
-          <ActionButton
-            variant="ghost"
-            size="sm"
-            className={`queue-text${open || !long ? '' : ' is-clamped'}`}
-            label={label}
-            disabled={busy}
-            onClick={() => { if (long) setOpen((value) => !value); }}
-          />
-        )}
-        {badges.length > 0 && (
+        <ActionButton
+          variant="ghost"
+          size="sm"
+          className={`queue-text${open || !long ? '' : ' is-clamped'}`}
+          label={label}
+          disabled={busy}
+          onClick={() => { if (long) setOpen((value) => !value); }}
+        />
+        {(badges.length > 0 || reqText) && (
           <div className="queue-meta-badges">
             {badges.map((badge) => (
               <StatusPill
@@ -228,12 +487,18 @@ function QueueRow({
                 {badge.label}
               </StatusPill>
             ))}
+            {reqText && <span className="queue-requirements">{reqText}</span>}
           </div>
         )}
-        {(images.length > 0 || files.length > 0) && (
+        {(images.length > 0 || files.length > 0 || extraFiles.length > 0) && (
           <span className="attach-strip">
-            {images.map((image) => (
-              <img key={image.url || image.name} className="queue-thumb" src={image.url} alt={image.name || '图片'} />
+            {images.map((image, imageIndex) => (
+              <QueueThumb key={`${imageIndex}-${image.url || image.path || image.name || 'img'}`} image={image} sessionId={sessionId} />
+            ))}
+            {extraFiles.map((file, fileIndex) => (
+              <span key={`extra-${fileIndex}-${file.name || file.path}`} className="queue-file" title={file.name || '附件'}>
+                {file.name || '附件'}
+              </span>
             ))}
             {files.map((file) => (
               <span key={file.raw || file.name} className="queue-file" title={file.name}>{file.name}</span>
@@ -254,22 +519,33 @@ function QueueRow({
             onClick={() => void useStore.getState().steerQueueItem(index)}
           />
         )}
-        <ActionButton
+        {entriesCount > 1 && index > 0 && (
+          <IconActionButton
+            className="queue-move-up"
+            label="上移"
+            title="上移一位（或拖拽调整顺序）"
+            icon={<Icon name="arrowUp" />}
+            variant="ghost"
+            size="xs"
+            disabled={busy || takingBack || editingAny}
+            onClick={() => void useStore.getState().moveQueueItem(index, index - 1)}
+          />
+        )}
+        <IconActionButton
           className="queue-edit"
-          label="编辑"
-          title="原地修改排队消息内容"
+          label="改这条"
+          title="原地编辑排队消息"
+          icon={<Icon name="edit" />}
           variant="ghost"
           size="xs"
-          disabled={busy || takingBack || editing}
-          onClick={() => {
-            setDraft(text);
-            setEditing(true);
-          }}
+          disabled={busy || takingBack || editingAny}
+          onClick={onBeginEdit}
         />
-        <ActionButton
+        <IconActionButton
           className="queue-takeback"
           label="收回"
           title="放回输入框编辑"
+          icon={<Icon name="takeback" />}
           variant="ghost"
           size="xs"
           disabled={busy || takingBack}

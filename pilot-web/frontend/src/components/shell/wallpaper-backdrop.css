@@ -223,6 +223,24 @@ html[data-bg-active="true"][data-theme]
   backdrop-filter: blur(12px);
 }
 
+html[data-bg-active="true"][data-theme]
+  .composer-wrap.conversation-composer
+  .composer-docks
+  > .message-queue.message-queue
+  .queue-head-row {
+  background: color-mix(in srgb, var(--surface-subtle) 86%, transparent);
+  backdrop-filter: blur(12px);
+}
+
+html[data-bg-active="true"][data-theme]
+  .composer-wrap.conversation-composer
+  .composer-docks
+  > .message-queue.message-queue.is-held
+  .queue-head-row {
+  background: color-mix(in srgb, var(--status-warn-bg) 56%, color-mix(in srgb, var(--surface-subtle) 86%, transparent));
+  backdrop-filter: blur(12px);
+}
+
 html[data-bg-active="true"][data-theme] .composer-wrap.conversation-composer .approval-card {
   background: color-mix(in srgb, var(--surface-popover) 92%, transparent);
   backdrop-filter: blur(12px);

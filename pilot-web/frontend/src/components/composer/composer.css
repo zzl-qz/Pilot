@@ -2507,10 +2507,19 @@ html[data-theme] .message-queue.message-queue .queue-item {
   display: flex;
   align-items: flex-start;
   gap: var(--space-2);
-  min-height: var(--control-lg);
-  padding: var(--space-2) var(--space-3);
+  min-height: var(--control-md);
+  padding: 6px var(--space-3);
   border-top: 1px solid var(--border-subtle);
   transition: background-color var(--duration-fast) var(--ease-standard);
+}
+
+html[data-theme] .message-queue.message-queue .queue-item[draggable="true"] {
+  cursor: grab;
+}
+
+html[data-theme] .message-queue.message-queue .queue-item.is-dragging {
+  opacity: 0.45;
+  background: var(--surface-elevated);
 }
 
 html[data-theme] .message-queue.message-queue .queue-item:first-child {
@@ -2600,8 +2609,9 @@ html[data-theme] .message-queue.message-queue .queue-expand.pilot-btn {
 
 html[data-theme] .message-queue.message-queue .queue-actions {
   display: flex;
+  flex: none;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 2px;
   margin-inline-start: auto;
   opacity: 1;
@@ -2616,6 +2626,14 @@ html[data-theme] .message-queue.message-queue .queue-actions .pilot-btn {
   background: transparent;
   color: var(--ink-tertiary);
   font-size: var(--text-xs);
+}
+
+html[data-theme] .message-queue.message-queue .queue-actions .pilot-icon-btn {
+  width: var(--control-xs);
+  min-width: var(--control-xs);
+  height: var(--control-xs);
+  min-height: var(--control-xs);
+  padding: 0;
 }
 
 html[data-theme] .message-queue.message-queue .queue-actions .pilot-btn:hover:not(:disabled) {
@@ -2645,7 +2663,18 @@ html[data-theme] .message-queue.message-queue .queue-actions .queue-delete:hover
   }
 }
 
+html[data-theme] .message-queue.message-queue .queue-thumb {
+  width: 32px;
+  height: 24px;
+  flex: none;
+  object-fit: cover;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-xs);
+  background: var(--surface-canvas);
+}
+
 html[data-theme] .message-queue.message-queue .queue-orphan {
+  margin: 0 var(--space-2) var(--space-2);
   border-color: var(--status-warn-border);
   background: var(--status-warn-bg);
 }

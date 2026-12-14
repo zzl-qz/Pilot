@@ -79,7 +79,7 @@ function ComposerDocksHost({
     return Boolean(latest?.resumable && !latest.continued);
   });
   const queueCount = useStore((state) => state.queueEntries.length);
-  const queueActive = useStore((state) => Boolean(state.queueEntries.length || state.ui.queueEdit || state.queueHeld || state.queueWaitingReason));
+  const queueActive = useStore((state) => Boolean(state.queueEntries.length || state.ui.queueEdit));
   const agentsCount = useStore((state) => Object.keys(state.agents || {}).length);
   const agentsActive = useStore((state) => {
     const list = Object.values(state.agents || {});

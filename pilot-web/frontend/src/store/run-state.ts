@@ -1,5 +1,6 @@
 import type { StoreContext, StoreSlice } from './context.js';
 import type { ApiResults } from '../types/api.js';
+import type { QueueEntry } from '../types/runtime.js';
 import { activeAttentionKind } from '../thread-reducer.js';
 import { api, ApiError } from '../api.js';
 import { splitAttachmentMarkers } from '../lib/attachments/attachments.js';
@@ -82,6 +83,42 @@ export function createRunStateActions({ set, get }: StoreContext): StoreSlice<'r
       await get().loadQueue();
     }
     return current();
+  }
+
+  async function runOptimisticQueueMutation(
+    applyOptimistic: (queue: string[], entries: QueueEntry[]) => void,
+    request: (sessionId: string, revision: string | null) => Promise<unknown>,
+    options: { failurePrefix: string; successNotice?: string; reloadSync?: boolean }
+  ): Promise<boolean> {
+    const { sessionId, sessionEpoch, queueRevision, queueBusy, queue, queueEntries } = get();
+    if (!sessionId || queueBusy) return false;
+    const prevQueue = [...queue];
+    const prevEntries = [...queueEntries];
+    const current = () => get().sessionId === sessionId && get().sessionEpoch === sessionEpoch;
+    set((draft) => {
+      draft.queueBusy = true;
+      applyOptimistic(draft.queue, draft.queueEntries);
+    });
+    try {
+      const data = await request(sessionId, queueRevision);
+      const ok = await syncQueueResult(data, current);
+      if (ok && options.successNotice && current()) get().showNotice(options.successNotice);
+      return ok;
+    } catch (error) {
+      if (current()) {
+        set((draft) => {
+          draft.queue = prevQueue;
+          draft.queueEntries = prevEntries;
+          draft.queueRevision = queueRevision;
+        });
+        get().showNotice(options.failurePrefix + errorInfo(error).message + '。');
+        if (options.reloadSync) await get().loadQueue();
+        else void get().loadQueue();
+      }
+      return false;
+    } finally {
+      if (current()) set((draft) => { draft.queueBusy = false; });
+    }
   }
 
   return {
@@ -388,9 +425,16 @@ export function createRunStateActions({ set, get }: StoreContext): StoreSlice<'r
     },
 
     async steerQueueItem(index) {
-      const { runId, running } = get();
-      if (!running || !runId) return false;
-      return get().mutateQueue((id, revision) => api.steerQueueItem(id, index, { runId, revision }), '立即发送失败：');
+      const { runId, running, queueEntries } = get();
+      if (!running || !runId || index < 0 || index >= queueEntries.length) return false;
+      return runOptimisticQueueMutation(
+        (queue, entries) => {
+          entries.splice(index, 1);
+          queue.splice(index, 1);
+        },
+        (id, revision) => api.steerQueueItem(id, index, { runId, revision }),
+        { failurePrefix: '立即发送失败：', successNotice: '已插队到当前任务处理。', reloadSync: true }
+      );
     },
     async saveQueueItem(target, text, requirements) {
       if (!text?.trim()) { get().showNotice('排队消息不能为空'); return false; }
@@ -411,36 +455,31 @@ export function createRunStateActions({ set, get }: StoreContext): StoreSlice<'r
       }), '修改排队消息失败：');
     },
     async removeQueueItem(index) {
-      const { sessionId, sessionEpoch, queueRevision, queueBusy, queue, queueEntries } = get();
-      if (!sessionId || queueBusy || index < 0 || index >= queueEntries.length) return false;
-      const prevQueue = [...queue];
-      const prevEntries = [...queueEntries];
-      const current = () => get().sessionId === sessionId && get().sessionEpoch === sessionEpoch;
-      set((draft) => {
-        draft.queueBusy = true;
-        draft.queueEntries.splice(index, 1);
-        draft.queue.splice(index, 1);
-      });
-      try {
-        const data = await api.deleteQueueItem(sessionId, index, queueRevision);
-        return await syncQueueResult(data, current);
-      } catch (error) {
-        if (current()) {
-          set((draft) => {
-            draft.queue = prevQueue;
-            draft.queueEntries = prevEntries;
-            draft.queueRevision = queueRevision;
-          });
-          get().showNotice('删除排队消息失败：' + errorInfo(error).message + '。');
-          void get().loadQueue();
-        }
-        return false;
-      } finally {
-        if (current()) set((draft) => { draft.queueBusy = false; });
-      }
+      if (index < 0 || index >= get().queueEntries.length) return false;
+      return runOptimisticQueueMutation(
+        (queue, entries) => {
+          entries.splice(index, 1);
+          queue.splice(index, 1);
+        },
+        (id, revision) => api.deleteQueueItem(id, index, revision),
+        { failurePrefix: '删除排队消息失败：' }
+      );
     },
     async moveQueueItem(from, to) {
-      return get().mutateQueue((id, revision) => api.moveQueueItem(id, from, to, revision), '调整顺序失败：');
+      const len = get().queueEntries.length;
+      if (from < 0 || from >= len || to < 0 || to >= len || from === to) return false;
+      return runOptimisticQueueMutation(
+        (queue, entries) => {
+          const [entry] = entries.splice(from, 1);
+          if (entry) entries.splice(to, 0, entry);
+          if (from < queue.length) {
+            const [raw] = queue.splice(from, 1);
+            queue.splice(to, 0, raw ?? '');
+          }
+        },
+        (id, revision) => api.moveQueueItem(id, from, to, revision),
+        { failurePrefix: '调整顺序失败：', reloadSync: true }
+      );
     },
 
     async loadTask({ strict = false } = {}) {
