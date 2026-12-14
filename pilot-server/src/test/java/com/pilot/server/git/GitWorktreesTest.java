@@ -14,6 +14,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Assumptions;
@@ -216,6 +217,102 @@ class GitWorktreesTest {
         assertEquals(List.of("删除.txt"), handed.conflictedFiles());
         assertTrue(Files.readString(repo.resolve("删除.txt")).contains("<<<<<<<"));
         assertTrue(Files.exists(copy));
+    }
+
+    @Test
+    void handoffKeepsWorktreeLockedThroughoutDiffMergeAndCleanup() throws Exception {
+        Path repo = repository();
+        RunRegistry registry = new RunRegistry();
+        var service = new GitWorktrees(new PilotDataDir(root.resolve("data").toString()), registry);
+        Path copy = Path.of(service.create(repo, "HEAD").path());
+        Files.writeString(copy.resolve("A.txt"), "merged\n");
+
+        var handoff = service.handoff(copy);
+        assertEquals(1, handoff.files());
+        assertEquals("merged\n", Files.readString(repo.resolve("A.txt")));
+        // 交回结束后两把锁都必须释放，其他运行可以立即重新拿到这两个目录。
+        assertTrue(registry.lockWorkspace("after", copy));
+        registry.unregister("after");
+        assertTrue(registry.lockWorkspace("after-base", repo));
+        registry.unregister("after-base");
+    }
+
+    @Test
+    void handoffLocksBothWorkspacesAtomicallyAndCleansUpBeforeRelease() throws Exception {
+        Path repo = repository();
+        Path[] copyRef = new Path[1];
+        List<List<Path>> lockedDuringHandoff = new CopyOnWriteArrayList<>();
+        List<Boolean> thirdPartyDenied = new CopyOnWriteArrayList<>();
+        RunRegistry observing = new RunRegistry() {
+            @Override
+            public synchronized boolean lockWorkspace(String operationId, List<Path> workspaces, String allowedRunId) {
+                boolean locked = super.lockWorkspace(operationId, workspaces, allowedRunId);
+                if (locked && operationId.startsWith("handoff_")) {
+                    lockedDuringHandoff.add(List.copyOf(workspaces));
+                    // 交回期间第三方两个目录都必须进不来，否则 diff/合并/清理又是无锁执行。
+                    thirdPartyDenied.add(!super.lockWorkspace("probe-copy", List.of(copyRef[0]), null));
+                    thirdPartyDenied.add(!super.lockWorkspace("probe-base", List.of(repo), null));
+                }
+                return locked;
+            }
+        };
+        var service = new GitWorktrees(new PilotDataDir(root.resolve("data").toString()), observing);
+        Path copy = Path.of(service.create(repo, "HEAD").path());
+        copyRef[0] = copy;
+        lockedDuringHandoff.clear();
+        Files.writeString(copy.resolve("A.txt"), "clean-me\n");
+
+        var handoff = service.handoff(copy,
+            new GitWorktrees.HandoffOptions(null, null, true, false, true, true));
+
+        assertTrue(handoff.cleaned());
+        assertFalse(Files.exists(copy), "交回后 worktree 目录必须被真删除");
+        // 两个目录必须一次原子加锁：分两次加锁在父子目录重叠时会自锁失败。
+        assertEquals(1, lockedDuringHandoff.size(), lockedDuringHandoff.toString());
+        List<String> lockedPaths = lockedDuringHandoff.get(0).stream().map(Path::toString).toList();
+        assertTrue(lockedPaths.stream().anyMatch(path -> path.equals(copy.toString())), lockedPaths.toString());
+        assertTrue(lockedPaths.stream().anyMatch(path -> path.endsWith("原项目 with spaces")), lockedPaths.toString());
+        assertEquals(List.of(true, true), thirdPartyDenied, "交回期间 worktree 与原目录都必须锁住");
+        assertTrue(observing.lockWorkspace("recheck", copy), "清理完成后两个工作区锁都必须已释放");
+        observing.unregister("recheck");
+        assertTrue(observing.lockWorkspace("recheck-base", repo), "原目录锁也必须已释放");
+        observing.unregister("recheck-base");
+    }
+
+    @Test
+    void nestedDefaultLayoutHandoffWorksWhileParentRunOwnsBaseWorkspace() throws Exception {
+        Path repo = repository();
+        Path[] copyRef = new Path[1];
+        List<Boolean> thirdPartyDenied = new CopyOnWriteArrayList<>();
+        RunRegistry registry = new RunRegistry() {
+            @Override
+            public synchronized boolean lockWorkspace(String operationId, List<Path> workspaces, String allowedRunId) {
+                boolean locked = super.lockWorkspace(operationId, workspaces, allowedRunId);
+                if (locked && operationId.startsWith("handoff_")) {
+                    thirdPartyDenied.add(!super.lockWorkspace("probe-copy", List.of(copyRef[0]), null));
+                    thirdPartyDenied.add(!super.lockWorkspace("probe-base", List.of(repo), null));
+                }
+                return locked;
+            }
+        };
+        // 生产默认布局：数据目录在仓库内部，worktree 与原目录父子重叠。
+        var service = new GitWorktrees(new PilotDataDir(repo.resolve(".pilot").toString()), registry);
+        Path copy = Path.of(service.create(repo, "HEAD").path());
+        copyRef[0] = copy;
+        assertTrue(copy.startsWith(repo), "默认布局下 worktree 必须落在原目录内部：" + copy);
+        Files.writeString(copy.resolve("A.txt"), "nested\n");
+
+        String parentRunId = "run_parent";
+        assertTrue(registry.claim(parentRunId, "ses_parent", List.of(repo), false), "父 run 必须先持锁原目录");
+        var handoff = service.handoff(copy,
+            new GitWorktrees.HandoffOptions(null, parentRunId, false, false, true, false));
+
+        assertEquals(1, handoff.files());
+        assertEquals("nested\n", Files.readString(repo.resolve("A.txt")));
+        assertTrue(handoff.cleaned(), "cleanupAfterHandoff=true 时必须清理 worktree");
+        assertFalse(Files.exists(copy));
+        assertEquals(List.of(true, true), thirdPartyDenied, "交回期间两个目录都必须锁住");
+        registry.unregister(parentRunId);
     }
 
     @Test

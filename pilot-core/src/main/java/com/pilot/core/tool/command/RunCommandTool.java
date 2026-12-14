@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -158,8 +159,30 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         CommandChangeTracker changes) {
         this.paths = Objects.requireNonNull(paths, "paths must not be null");
         this.commandTasks = commandTasks;
-        this.sessionId = commandTasks == null ? null : Objects.requireNonNull(sessionId, "sessionId must not be null");
+        this.sessionId = commandTasks == null ? null : requireSessionId(sessionId);
         this.changes = changes == null ? CommandChangeTracker.none() : changes;
+    }
+
+    /**
+     * 把子代理作用域里的命令改由托管登记：worktree 交回/删除前用同一个管理器即可看到子代理仍在运行的命令。
+     * 已经登记过的实例保持不变。
+     */
+    public RunCommandTool useManagedTasks(CommandTaskManager manager, String session) {
+        if (commandTasks != null || manager == null) {
+            return this;
+        }
+        return new RunCommandTool(paths, manager, requireSessionId(session), changes)
+            .withDedicatedToolEnforcement(enforceDedicatedTools).withSandboxEnabled(sandboxEnabled)
+            .withSandboxMode(sandboxMode).withReads(reads);
+    }
+
+    /** 已登记的托管会话；未接入 CommandTaskManager 时为空，供测试与诊断核对命令归属。 */
+    public Optional<String> managedSessionId() {
+        return Optional.ofNullable(sessionId);
+    }
+
+    private static String requireSessionId(String session) {
+        return Objects.requireNonNull(session, "sessionId must not be null");
     }
 
     @Override

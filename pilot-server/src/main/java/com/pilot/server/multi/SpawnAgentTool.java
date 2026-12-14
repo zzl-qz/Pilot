@@ -441,6 +441,7 @@ public final class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
                 int stepLimit = profile != null && profile.maxSteps() >= 2 ? profile.maxSteps() : budget.maxSteps();
                 AgentLoop loop = new AgentLoop(boundedClient(chosen, stepLimit), effectiveTools, effectiveGate,
                     approvals, effectiveConfig, cancelled::getAsBoolean).withExecutionPolicy(artifacts);
+                SubagentService.wireContextShrinkListener(loop, effectiveTools);
                 List<Message> context = resumeId.isEmpty() ? (inherit ? history.get() : List.of()) : prior;
                 String goal = profile == null ? task : profile.prefixGoal(task);
                 String prompt = resumeId.isEmpty()

@@ -1392,6 +1392,10 @@ public final class AgentRunPreparation {
         toolFactory.usePlan(() -> plans.load(sessionId));
         toolFactory.useSession(sessionId);
         toolFactory.useWriteGuard(writeGuard);
+        // 子代理命令登记到本次真实会话：worktree 交回/删除时可用同一个管理器查到子代理仍在跑的后台命令。
+        if (subagents != null) {
+            toolFactory.useCommandRegistration(subagents.commandTasks(), sessionId);
+        }
         try {
             ToolRegistry source = toolFactory.registryFor(workspace, extraRoots, planSink);
             source.tools().stream()
@@ -1404,6 +1408,7 @@ public final class AgentRunPreparation {
                     }
                 });
         } finally {
+            toolFactory.useCommandRegistration(null, null);
             toolFactory.useWriteGuard(null);
             toolFactory.useSession(null);
             toolFactory.usePlan(null);

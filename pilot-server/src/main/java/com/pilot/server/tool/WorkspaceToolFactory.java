@@ -44,6 +44,7 @@ import com.pilot.core.tool.code.LspPool;
 import com.pilot.core.tool.code.LspTool;
 import com.pilot.core.tool.code.ReadSymbolTool;
 import com.pilot.core.tool.command.CommandChangeTracker;
+import com.pilot.core.tool.command.CommandTaskManager;
 import com.pilot.core.tool.command.PrepareRuntimeTool;
 import com.pilot.core.tool.command.RunCommandTool;
 import com.pilot.core.tool.file.AnchoredEditTool;
@@ -137,6 +138,7 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup, AutoCloseable 
     private WebSearchSettings webSearchSettings;
     private ObjectProvider<LocalSearchRuntime> localSearchRuntime;
     private volatile WebSearchTool sharedSearchTool;
+    private final CommandRegistrar commandRegistrar = new CommandRegistrar();
     /** 建工具表时读取已经落库的计划，避免把完成的步骤退回去。 */
     private final ThreadLocal<Supplier<List<PlanItem>>> plans = ThreadLocal.withInitial(() -> List::of);
     /** 建工具表时绑定当前会话，让 ask_user 记录等待归属。 */
@@ -147,6 +149,11 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup, AutoCloseable 
     @Autowired(required = false)
     public void setExecution(Selection execution) {
         this.execution = execution;
+    }
+
+    @Autowired(required = false)
+    public void setCommandTasks(CommandTaskManager commandTasks) {
+        commandRegistrar.useManager(commandTasks);
     }
 
     public Selection executionSelection() {
@@ -266,10 +273,9 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup, AutoCloseable 
         codeIndexes.clear();
     }
 
-    /** 将后台工作线程绑定到父运行的快照上下文，确保共享工作区写入不会漏备份。 */
+    /** 后台线程（含前台子代理跑的 ToolTurn 虚拟线程）绑定父 run 的快照上下文，避免共享工作区写入漏备份。 */
     public AutoCloseable attachSnapshotScope(String runId) {
-        return snapshots == null ? () -> {
-        } : snapshots.attachToRun(runId);
+        return (snapshots == null ? SnapshotSink.none() : snapshots).attachToRun(runId);
     }
 
     private LspManager lspManagerFor(Path root) {
@@ -351,22 +357,24 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup, AutoCloseable 
         }
     }
 
-    /** 只在构建这一次工具表时有效，用完要清掉。 */
+    /** 只在构建这一次工具表时有效，用完要清掉；会话值同样必须 remove，线程复用时不残留上一轮。 */
     public void useSession(String sessionId) {
-        if (sessionId == null || sessionId.isBlank()) {
-            currentSession.remove();
-        } else {
-            currentSession.set(sessionId.strip());
+        String bound = commandRegistrar.bindSession(sessionId);
+        currentSession.remove();
+        if (!bound.isEmpty()) {
+            currentSession.set(bound);
         }
     }
 
-    /** 只在构建这一次工具表时有效，用完要清掉。 */
     public void useWriteGuard(PathValidator.WriteGuard writeGuard) {
-        if (writeGuard == null) {
-            currentWriteGuard.remove();
-        } else {
+        currentWriteGuard.remove();
+        if (writeGuard != null) {
             currentWriteGuard.set(writeGuard);
         }
+    }
+
+    public void useCommandRegistration(CommandTaskManager manager, String sessionId) {
+        commandRegistrar.bindScope(manager, sessionId);
     }
 
     public ToolRegistry defaultRegistry() {
@@ -460,10 +468,8 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup, AutoCloseable 
         SnapshotSink writeSnapshots = isolatedSnapshots ? SnapshotSink.none() : snapshots;
         ToolRegistry registry = new ToolRegistry();
         ReadTracker reads = new ReadTracker();
-        ReadFileTool readFile = null;
         if (view.allowsTool(ToolNames.READ_FILE)) {
-            readFile = new ReadFileTool(validator, reads);
-            registry.register(readFile);
+            registry.register(new ReadFileTool(validator, reads));
         }
         if (view.allowsTool(ReadSymbolTool.NAME)) {
             registry.register(new ReadSymbolTool(validator, codeIndexFor(validator.root(), !isolatedSnapshots), reads));
@@ -476,13 +482,8 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup, AutoCloseable 
         }
         // 只读验证角色（声明了 commands 白名单）或可写子代理均可运行受 AgentScope + CommandPolicy 约束的本地命令
         if ((view.writable() || !view.allowCommands().isEmpty()) && view.allowsTool(ToolNames.RUN_COMMAND)) {
-            RunCommandTool cmd =
-                new RunCommandTool(validator, isolatedSnapshots ? CommandChangeTracker.none() : commandChanges())
-                    .withDedicatedToolEnforcement(true).withSandboxEnabled(sandboxEnabled);
-            if (readFile != null) {
-                cmd.withReads(readFile.guard());
-            }
-            registry.register(cmd);
+            registry.register(commandRegistrar.runCommandTool(validator, reads,
+                isolatedSnapshots ? CommandChangeTracker.none() : commandChanges(), sandboxEnabled));
         }
         if (view.writable()) {
             // 独立临时 worktree 绝不污染工厂级缓存；共享工作区子代理仅复用已有热 LSP，不新建空 LspManager。

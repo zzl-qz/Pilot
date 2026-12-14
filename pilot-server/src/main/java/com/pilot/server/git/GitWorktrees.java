@@ -401,16 +401,20 @@ public class GitWorktrees {
     public synchronized Handoff handoff(Path worktree, HandoffOptions options) {
         HandoffOptions opts = options == null ? HandoffOptions.STRICT : options;
         Meta meta = findByPath(worktree).orElseThrow(() -> new IllegalArgumentException("这不是 worktree 对话"));
+        // 一次原子锁住「执行目录 + 原目录」：默认布局下 worktree 就落在 <repo>/.pilot/worktrees 里，
+        // 父子目录互相重叠，分两次加锁会被 overlaps 判成自我冲突，必须用同一个 operation 一次锁双目录。
         String operation = "handoff_" + UUID.randomUUID();
+        boolean locked = registry == null;
         boolean cleaned = false;
         boolean mergedThreeWay = false;
         List<String> conflictedFiles = List.of();
         Patch patch;
         try {
-            Checks.isTrue(
-                registry == null || (registry.lockWorkspace(operation, Path.of(meta.path))
-                    && registry.lockWorkspace(operation, Path.of(meta.base), opts.parentRunId())),
-                () -> new IllegalStateException("执行目录或原目录仍有任务运行，请等待结束后交回"));
+            if (registry != null) {
+                locked = registry.lockWorkspace(operation, List.of(Path.of(meta.path), Path.of(meta.base)),
+                    opts.parentRunId());
+                Checks.isTrue(locked, () -> new IllegalStateException("执行目录或原目录仍有任务运行，请等待结束后交回"));
+            }
             Checks.isTrue(
                 commands == null || (!commands.hasRunningInWorkspace(Path.of(meta.path))
                     && !commands.hasRunningInWorkspace(Path.of(meta.base))),
@@ -441,14 +445,15 @@ public class GitWorktrees {
                     }
                 }
             }
+            // diff 与合并都在两把工作区锁内完成；worktree 目录清理同样必须持锁，因此在释放锁之前收口。
+            if (opts.cleanupAfterHandoff() && conflictedFiles.isEmpty()) {
+                remove(worktree, opts.deleteBranch(), registry == null ? null : operation);
+                cleaned = true;
+            }
         } finally {
             if (registry != null) {
                 registry.unregister(operation);
             }
-        }
-        if (opts.cleanupAfterHandoff() && conflictedFiles.isEmpty()) {
-            remove(worktree, opts.deleteBranch());
-            cleaned = true;
         }
         String note;
         if (patch.files.isEmpty()) {
@@ -659,12 +664,17 @@ public class GitWorktrees {
     }
 
     public synchronized void remove(Path worktree, boolean deleteBranch) {
+        remove(worktree, deleteBranch, null);
+    }
+
+    /** 交回流程已经持有 worktree 锁：必须传入持锁操作 ID，否则删除时的自我加锁会失败而使清理整体回滚。 */
+    public synchronized void remove(Path worktree, boolean deleteBranch, String heldOperation) {
         Meta meta = findByPath(worktree).orElseThrow(() -> new IllegalArgumentException("这不是 worktree 对话"));
         Path base = Path.of(meta.base);
         Path target = Path.of(meta.path);
-        String operation = "remove_wt_" + UUID.randomUUID();
+        String operation = heldOperation == null ? "remove_wt_" + UUID.randomUUID() : heldOperation;
         try {
-            Checks.isTrue(registry == null || registry.lockWorkspace(operation, target),
+            Checks.isTrue(heldOperation != null || registry == null || registry.lockWorkspace(operation, target),
                 () -> new IllegalStateException("worktree 目录仍有任务运行，请先停止后再删除"));
             Checks.isTrue(commands == null || !commands.hasRunningInWorkspace(target),
                 () -> new IllegalStateException("worktree 目录仍有后台命令运行，请先停止后再删除"));
@@ -698,7 +708,7 @@ public class GitWorktrees {
                 throw new IllegalArgumentException("worktree 已移除，但登记没删掉：" + e.getMessage());
             }
         } finally {
-            if (registry != null) {
+            if (heldOperation == null && registry != null) {
                 registry.unregister(operation);
             }
         }

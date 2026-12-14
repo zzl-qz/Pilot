@@ -50,6 +50,7 @@ import com.pilot.core.event.SubagentStarted;
 import com.pilot.core.event.ToolCompleted;
 import com.pilot.core.event.ToolStarted;
 import com.pilot.core.exec.OsSandbox;
+import com.pilot.core.http.BoundedHttp;
 import com.pilot.core.loop.AgentLoop;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
@@ -68,9 +69,14 @@ import com.pilot.core.session.repository.ConversationRepository;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.ToolResult;
+import com.pilot.core.tool.file.ReadFileTool;
+import com.pilot.core.tool.command.CommandTaskManager;
+import com.pilot.core.tool.runtime.ReadGuard;
+import com.pilot.core.tool.runtime.ReadTracker;
 import com.pilot.core.workspace.AgentScope;
 import com.pilot.core.workspace.PathValidator.WriteGuard;
 import com.pilot.core.workspace.WorkspaceViolationException;
+import com.pilot.kit.provider.WireClient;
 import com.pilot.kit.util.Checks;
 import com.pilot.kit.util.Copies;
 import com.pilot.server.git.GitWorktrees;
@@ -116,6 +122,8 @@ public class SubagentService {
     private final ConversationRepository conversations;
     private final JdbcSubagentStore store;
     private final WorkspaceToolFactory toolFactory;
+    /** 子代理命令登记表：worktree 交回/删除前据此判断子代理是否仍有后台命令在跑。 */
+    private volatile CommandTaskManager commandTasks;
     private final ExecutorService backgroundPool = Executors.newVirtualThreadPerTaskExecutor();
     private final ConcurrentMap<String, RunSession> runSessions = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, LiveAgent> liveAgents = new ConcurrentHashMap<>();
@@ -161,6 +169,16 @@ public class SubagentService {
         this.effectivePermissions = effectivePermissions;
     }
 
+    @Autowired(required = false)
+    public void setCommandTasks(CommandTaskManager commandTasks) {
+        this.commandTasks = commandTasks;
+    }
+
+    /** 子代理命令登记表在 Worktree 交回/删除前用于判断是否仍有后台命令。 */
+    public CommandTaskManager commandTasks() {
+        return commandTasks;
+    }
+
     public SwarmBoardService swarmBoard() {
         return swarmBoard;
     }
@@ -189,8 +207,8 @@ public class SubagentService {
         if (live == null || !live.parentSessionId.equals(parentSessionId) || live.completion.isDone()) {
             return false;
         }
-        live.steeringQueue.add(Message.user("[用户实时指示] " + message));
-        return true;
+        // 与循环收口抢同一把锁：已经收口的轮次不再接受纠偏，由调用方引导用户重发而不默默丢弃。
+        return live.offerSteering(Message.user("[用户实时指示] " + message));
     }
 
     /** 注册根会话协调者通知回调，使蜂群消息板中的 @coordinator / @all 可实时路由回主运行协调者。 */
@@ -216,8 +234,10 @@ public class SubagentService {
                 continue;
             }
             if (matchesMention(mentions, live.agentId, live.displayName)) {
-                live.steeringQueue.add(Message.user(notice));
-                delivered++;
+                // 走与 sendMessage 同一条投递入口：循环已收口就不再计为已送达。
+                if (live.offerSteering(Message.user(notice))) {
+                    delivered++;
+                }
             }
         }
         if (!"coordinator".equalsIgnoreCase(cleanSender) && matchesCoordinatorMention(mentions)) {
@@ -328,8 +348,10 @@ public class SubagentService {
         PermissionGate permissionGate, ApprovalBroker approvals, AgentLoop.Config parentConfig,
         Supplier<List<Message>> parentHistory, Consumer<SessionEvent> events, BooleanSupplier parentCancelled,
         SpawnAgentTool.UsageSink usageSink, AgentProfileCatalog profiles, SpawnAgentTool.Budget budget,
-        WriteGuard writeGuard, Nesting nesting) {
+        WriteGuard writeGuard, Nesting nesting, Thread parentWorkerThread) {
         public RunContext {
+            // 缺省的紧凑构造总是发生在父运行线程上；嵌套上下文会显式续传父运行线程。
+            parentWorkerThread = parentWorkerThread == null ? Thread.currentThread() : parentWorkerThread;
             extraRoots = Copies.list(extraRoots);
             alternateModels = Copies.map(alternateModels);
             childRoute = childRoute == null ? () -> "" : childRoute;
@@ -349,11 +371,41 @@ public class SubagentService {
             Supplier<String> childRoute, Function<String, ModelClient> routedModels, ToolRegistry parentTools,
             PermissionGate permissionGate, ApprovalBroker approvals, AgentLoop.Config parentConfig,
             Supplier<List<Message>> parentHistory, Consumer<SessionEvent> events, BooleanSupplier parentCancelled,
+            SpawnAgentTool.UsageSink usageSink, AgentProfileCatalog profiles, SpawnAgentTool.Budget budget,
+            WriteGuard writeGuard) {
+            this(parentSessionId, parentRunId, workspace, extraRoots, planMode, defaultClient, alternateModels,
+                childRoute, routedModels, parentTools, permissionGate, approvals, parentConfig, parentHistory, events,
+                parentCancelled, usageSink, profiles, budget, writeGuard, Nesting.ROOT, null);
+        }
+
+        public RunContext(String parentSessionId, String parentRunId, String workspace, List<Path> extraRoots,
+            boolean planMode, ModelClient defaultClient, Map<String, ModelClient> alternateModels,
+            Supplier<String> childRoute, Function<String, ModelClient> routedModels, ToolRegistry parentTools,
+            PermissionGate permissionGate, ApprovalBroker approvals, AgentLoop.Config parentConfig,
+            Supplier<List<Message>> parentHistory, Consumer<SessionEvent> events, BooleanSupplier parentCancelled,
+            SpawnAgentTool.UsageSink usageSink, AgentProfileCatalog profiles, SpawnAgentTool.Budget budget,
+            WriteGuard writeGuard, Nesting nesting) {
+            this(parentSessionId, parentRunId, workspace, extraRoots, planMode, defaultClient, alternateModels,
+                childRoute, routedModels, parentTools, permissionGate, approvals, parentConfig, parentHistory, events,
+                parentCancelled, usageSink, profiles, budget, writeGuard, nesting, null);
+        }
+
+        public RunContext(String parentSessionId, String parentRunId, String workspace, List<Path> extraRoots,
+            boolean planMode, ModelClient defaultClient, Map<String, ModelClient> alternateModels,
+            Supplier<String> childRoute, Function<String, ModelClient> routedModels, ToolRegistry parentTools,
+            PermissionGate permissionGate, ApprovalBroker approvals, AgentLoop.Config parentConfig,
+            Supplier<List<Message>> parentHistory, Consumer<SessionEvent> events, BooleanSupplier parentCancelled,
             SpawnAgentTool.UsageSink usageSink, AgentProfileCatalog profiles, SpawnAgentTool.Budget budget) {
             this(parentSessionId, parentRunId, workspace, extraRoots, planMode, defaultClient, alternateModels,
                 childRoute, routedModels, parentTools, permissionGate, approvals, parentConfig, parentHistory, events,
-                parentCancelled, usageSink, profiles, budget, null, Nesting.ROOT);
+                parentCancelled, usageSink, profiles, budget, null, Nesting.ROOT, null);
         }
+
+        /** 非隔离写入子代理在主工作区落盘：无论前后台都挂到父 run 的撤销快照作用域。 */
+        String snapshotRunId() {
+            return parentRunId;
+        }
+
     }
 
     public record SpawnRequest(String task, String agent, String name, String mode, String isolation,
@@ -555,16 +607,21 @@ public class SubagentService {
             return ToolResult.text("ERROR: message 不能为空");
         }
         LiveAgent live = liveAgents.get(agentId);
-        if (live != null && live.parentSessionId.equals(ctx.parentSessionId()) && !live.completion.isDone()) {
-            live.steeringQueue.add(Message.user(message));
-            if (!wait) {
-                return ToolResult.text("已向运行中的子代理 " + agentId + " 发送实时纠偏消息，将在下一步生效。可继续推进或调用 wait_agents 等待结果。");
+        if (live != null && live.parentSessionId.equals(ctx.parentSessionId())) {
+            // 投递与「循环收口占位」抢同一把锁：要么这条纠偏一定被本轮 poll 到，要么返回 false 走下面的恢复分支。
+            if (!live.completion.isDone() && live.offerSteering(Message.user(message))) {
+                if (!wait) {
+                    return ToolResult.text(
+                        "已向运行中的子代理 " + agentId + " 发送实时纠偏消息，将在下一步生效。可继续推进或调用 wait_agents 等待结果。");
+                }
+                SubagentOutcome outcome = awaitOne(live, ctx.parentCancelled(), 300);
+                if (outcome == null) {
+                    return ToolResult.text("ERROR: 等待子代理 " + agentId + " 响应超时或父运行已取消。");
+                }
+                return outcome.toolResult();
             }
-            SubagentOutcome outcome = awaitOne(live, ctx.parentCancelled(), 300);
-            if (outcome == null) {
-                return ToolResult.text("ERROR: 等待子代理 " + agentId + " 响应超时或父运行已取消。");
-            }
-            return outcome.toolResult();
+            // 循环已收口但任务还没彻底退出：等它落盘收尾，再按下面的持久化恢复分支真正执行这条消息，不静默丢弃。
+            awaitQuietly(live, 30_000L);
         }
 
         SubagentRecord existing = store.find(agentId).orElse(null);
@@ -663,7 +720,9 @@ public class SubagentService {
             LiveAgent live = liveAgents.get(id);
             if (live != null && ctx.parentSessionId().equals(live.parentSessionId)) {
                 tracked.put(id, live);
-                activeTargets.add(live);
+                if (!live.completion.isDone()) {
+                    activeTargets.add(live);
+                }
                 continue;
             }
             Optional<SubagentRecord> stored =
@@ -813,16 +872,20 @@ public class SubagentService {
             return;
         }
         String pipelineRunId = parentRunId + ":pipeline";
-        List<LiveAgent> matching = liveAgents.values().stream()
-            .filter(agent -> (parentRunId.equals(agent.parentRunId) || pipelineRunId.equals(agent.parentRunId))
-                && !agent.completion.isDone())
+        // 父 run 取消必须一次覆盖完整后代树：孙代/曾孙代子代理仍在同一个 run 名下，
+        // 只取消直接子代理会让它们在父锁释放后继续写工作区。
+        List<LiveAgent> direct = liveAgents.values().stream()
+            .filter(agent -> !agent.completion.isDone()
+                && (parentRunId.equals(agent.parentRunId) || pipelineRunId.equals(agent.parentRunId)))
             .toList();
-        for (LiveAgent agent : matching) {
-            agent.cancel();
+        List<LiveAgent> all = new ArrayList<>(direct);
+        // 孙代往往与直接子代理同属一个 parentRunId，子树遍历会再命中一次，去重避免重复 abort 与重复等待。
+        for (LiveAgent descendant : liveSubtree(direct.stream().map(agent -> agent.childSessionId).toList())) {
+            if (!all.contains(descendant)) {
+                all.add(descendant);
+            }
         }
-        for (LiveAgent agent : matching) {
-            awaitQuietly(agent, 5_000L);
-        }
+        cancelLiveAgents(all, 5_000L);
         runSessions.remove(parentRunId);
         runSessions.remove(pipelineRunId);
         coordinatorNotifiers.entrySet().removeIf(entry -> parentRunId.equals(entry.getValue().rootRunId())
@@ -1016,6 +1079,28 @@ public class SubagentService {
 
     /* ---------- 内部执行 ---------- */
 
+    /**
+     * 子代理工具表：命令一律登记到子代理自己的 agentId 下，worktree 交回/删除时用同一个
+     * {@link CommandTaskManager} 才能看到它仍在跑的后台命令。非隔离写入共享主工作区时沿用父会话登记，
+     * 避免同一目录出现两套互不可见的命令记录。
+     */
+    private ToolRegistry scopedChildTools(ExecutionPlan plan, RunContext ctx, ChildToolScope scope) {
+        boolean sharedMainWorkspace = plan.worktreePath() == null && "write".equals(plan.mode());
+        String commandSession = sharedMainWorkspace ? ctx.nesting().effectiveRootSessionId(ctx.parentSessionId())
+            : plan.agentId();
+        toolFactory.useCommandRegistration(commandTasks, commandSession);
+        try {
+            return toolFactory.scopedLocalRegistryFor(scope.workspace(), scope.view(), scope.extraRoots(),
+                scope.isolatedSnapshots(), scope.writeGuard(), scope.sandboxEnabled());
+        } finally {
+            toolFactory.useCommandRegistration(null, null);
+        }
+    }
+
+    private record ChildToolScope(String workspace, AgentScope view, List<Path> extraRoots, boolean isolatedSnapshots,
+        WriteGuard writeGuard, BooleanSupplier sandboxEnabled) {
+    }
+
     private ToolResult launch(RunContext ctx, RunSession runSession, ExecutionPlan plan) {
         String rootSessionId = ctx.nesting().effectiveRootSessionId(ctx.parentSessionId());
         if (ctx.nesting().depth() == 0 && ctx.nesting().parentNotifier() != null) {
@@ -1024,8 +1109,8 @@ public class SubagentService {
         }
         LiveAgent live = new LiveAgent(plan.agentId(), ctx.parentSessionId(), rootSessionId, ctx.parentRunId(),
             plan.childSessionId(), plan.displayName());
+        // 同一 agentId 续跑可能紧接上一轮（先 close 再 send）：旧任务收尾时按值删除自己的槽位，不会顶掉这一轮。
         liveAgents.put(plan.agentId(), live);
-
         emit(runSession, ctx.events(),
             new SubagentStarted(plan.agentId(),
                 plan.profile() == null ? plan.task() : plan.profile().prefixGoal(plan.task()), plan.displayName(),
@@ -1059,8 +1144,9 @@ public class SubagentService {
     }
 
     private SubagentOutcome executeInternal(RunContext ctx, RunSession runSession, ExecutionPlan plan, LiveAgent live) {
-        // 仅后台子代理拥有独立线程；前台子代理跑在父运行线程上，绝不能在 close_agent 时中断父线程。
-        if (plan.background()) {
+        // 后台子代理拥有独占线程，前台子代理则可能跑在 ToolTurn 的虚拟线程上：两种情况下
+        // close_agent/取消都必须能登记到当前执行线程并打断它，但父运行自身的线程绝不登记（会连带打断父 AgentLoop）。
+        if (plan.background() || !ctx.parentWorkerThread().equals(Thread.currentThread())) {
             live.workerThread = Thread.currentThread();
         }
         SubagentSupport.ArtifactCollector artifacts = new SubagentSupport.ArtifactCollector();
@@ -1076,6 +1162,7 @@ public class SubagentService {
         String finalWorktreeBranch = plan.worktreeBranch();
         String finalWorkspace = plan.worktreePath() != null ? plan.worktreePath().toString() : ctx.workspace();
         ToolResult toolResult = ToolResult.text("ERROR: 子代理执行中断");
+        ToolRegistry childTools = null;
 
         Semaphore depthSlots = runSession.slotsForDepth(ctx.nesting().depth());
         try {
@@ -1094,9 +1181,9 @@ public class SubagentService {
             String rootSessionId = ctx.nesting().effectiveRootSessionId(ctx.parentSessionId());
             BooleanSupplier sandboxEnabled = () -> effectivePermissions != null
                 ? effectivePermissions.resolve(rootSessionId).sandboxEnabled() : OsSandbox.isSandboxEnabled();
-            ToolRegistry childTools =
-                withoutRecursion(ctx.parentTools(), toolFactory.scopedLocalRegistryFor(finalWorkspace, effectiveScope,
-                    childExtraRoots, isolatedSnapshots, childWriteGuard, sandboxEnabled));
+            childTools = withoutRecursion(ctx.parentTools(), scopedChildTools(plan, ctx, new ChildToolScope(
+                finalWorkspace, effectiveScope, childExtraRoots, isolatedSnapshots, childWriteGuard,
+                sandboxEnabled)));
             if (swarmBoard != null) {
                 childTools.register(new SwarmBoardTool(swarmBoard, rootSessionId, plan.agentId()));
                 childTools.enable(List.of(ToolNames.SWARM_BOARD));
@@ -1129,7 +1216,8 @@ public class SubagentService {
                     ctx.alternateModels(), ctx.childRoute(), ctx.routedModels(), childTools, childGate, childApprovals,
                     childConfig, () -> loadPriorMessages(plan.childSessionId()), childSink, childCancelled,
                     ctx.usageSink(), ctx.profiles(), ctx.budget(), childWriteGuard,
-                    ctx.nesting().child(notice -> live.steeringQueue.add(Message.user(notice)), rootSessionId));
+                    ctx.nesting().child(notice -> live.offerSteering(Message.user(notice)), rootSessionId),
+                    ctx.parentWorkerThread());
                 SpawnAgentTool nestedSpawn = new SpawnAgentTool(plan.client(), childTools, childGate, childApprovals,
                     childConfig, () -> loadPriorMessages(plan.childSessionId()), childSink, childCancelled,
                     ctx.usageSink(), ctx.profiles(), ctx.budget()).withRuntime(this, nestedCtx);
@@ -1141,7 +1229,9 @@ public class SubagentService {
 
             AgentLoop loop =
                 new AgentLoop(bounded, childTools, childGate, childApprovals, childConfig, childCancelled::getAsBoolean)
-                    .withExecutionPolicy(artifacts).withPendingMessages(live.steeringQueue::poll);
+                    .withExecutionPolicy(artifacts).withPendingMessages(live.steeringQueue::poll)
+                    .withCompletionClaim(live::claimCompletion);
+            wireContextShrinkListener(loop, childTools);
 
             List<Message> prior = loadPriorMessages(plan.childSessionId());
             boolean swarmOn =
@@ -1154,8 +1244,10 @@ public class SubagentService {
             };
 
             AgentLoop.Result result;
-            AutoCloseable snapshotScope =
-                !isolatedSnapshots && plan.background() ? toolFactory.attachSnapshotScope(ctx.parentRunId()) : () -> {
+            // 非隔离写入子代理在主工作区落盘，必须挂到父 run 的撤销快照作用域：快照上下文按线程绑定，
+            // 前台子代理跑在 ToolTurn 虚拟线程上，不显式 attach 就会在无上下文线程上写盘从而漏掉撤销快照。
+            AutoCloseable snapshotScope = !isolatedSnapshots ? toolFactory.attachSnapshotScope(ctx.snapshotRunId())
+                : () -> {
                 };
             try (AutoCloseable attachedSnapshot = snapshotScope) {
                 result = loop.run(prompt, prior, childSink, checkpoint);
@@ -1171,10 +1263,16 @@ public class SubagentService {
             if (result != null && result.conversation() != null && !result.conversation().isEmpty()) {
                 saveConversation(plan.childSessionId(), result.conversation());
             }
+            // 步数/预算上限会强制停下循环，此时队列里可能还有没被 poll 到的纠偏：写进子会话，下一次续跑必然读到。
+            List<Message> leftoverSteering = live.drainSteering();
+            if (!leftoverSteering.isEmpty()) {
+                List<Message> persisted = new ArrayList<>(loadPriorMessages(plan.childSessionId()));
+                persisted.addAll(leftoverSteering);
+                saveConversation(plan.childSessionId(), persisted);
+            }
 
-            // 若当前子代理在退出前仍留有未结束的嵌套后台子代理，先中止并等待其退出，避免后续 Worktree 收口时目录被删引发并发破坏
-            cancelNestedLiveAgents(plan.childSessionId());
-
+            // 后代必须先收掉再收口 worktree：嵌套后台子代理可能仍在同一个目录里写盘。
+            cancelDescendants(plan.childSessionId());
             // Worktree 后置收口：无改动自动清理；有改动保留分支与真实文件清单，不自动写回主工作区
             WorktreeFinalization wtFinal = finalizeWorktree(ctx, runSession, plan, artifacts.changedPaths());
             finalWorktreePath = wtFinal.worktreePath();
@@ -1265,6 +1363,7 @@ public class SubagentService {
             finalChanged = artifacts.changedPaths();
             finalChecks = artifacts.checks();
             if (plan.worktreePath() != null) {
+                cancelDescendants(plan.childSessionId());
                 try {
                     WorktreeFinalization wtFinal = finalizeWorktree(ctx, runSession, plan, finalChanged);
                     finalWorktreePath = wtFinal.worktreePath();
@@ -1286,6 +1385,12 @@ public class SubagentService {
             }
             toolResult = new ToolResult(report, parentChanged, List.of());
         } finally {
+            // 子代理退出前必须先收掉整棵后代树：嵌套后台子代理仍可能在父锁释放后继续写工作区或删 worktree。
+            // 无论正常结束、异常还是取消都要执行，因此放在 finally 最前面。
+            cancelDescendants(plan.childSessionId());
+            if (childTools != null) {
+                childTools.close();
+            }
             if (slotHeld) {
                 depthSlots.release();
             }
@@ -1557,17 +1662,61 @@ public class SubagentService {
         };
     }
 
-    private void cancelNestedLiveAgents(String parentChildSessionId) {
-        if (parentChildSessionId == null || parentChildSessionId.isBlank()) {
-            return;
+    /** 中止并等待整棵后代树退出；必须在父代理释放工作区锁、收口 Worktree 之前完成。 */
+    private void cancelDescendants(String parentChildSessionId) {
+        cancelLiveAgents(liveSubtree(List.of(parentChildSessionId)), 3_000L);
+    }
+
+    /**
+     * 按会话树逐层展开在途子代理：从 {@code roots} 里的会话开始，谁的 parentSessionId 命中当前层，
+     * 谁的 childSessionId 就进入下一层。层数不设上限，depth-3 的曾孙代同样会出现在结果里。
+     */
+    private List<LiveAgent> liveSubtree(List<String> roots) {
+        Set<String> visited = new LinkedHashSet<>();
+        List<LiveAgent> matches = new ArrayList<>();
+        List<String> frontier = roots;
+        while (!frontier.isEmpty()) {
+            List<String> next = new ArrayList<>();
+            for (LiveAgent agent : liveAgents.values()) {
+                if (agent.completion.isDone() || !visited.add(agent.agentId)
+                    || !frontier.contains(agent.parentSessionId)) {
+                    continue;
+                }
+                matches.add(agent);
+                next.add(agent.childSessionId);
+            }
+            frontier = next;
         }
-        List<LiveAgent> nested = liveAgents.values().stream()
-            .filter(agent -> parentChildSessionId.equals(agent.parentSessionId) && !agent.completion.isDone()).toList();
-        for (LiveAgent child : nested) {
-            child.cancel();
+        return matches;
+    }
+
+    private static void cancelLiveAgents(List<LiveAgent> agents, long waitMillis) {
+        for (LiveAgent agent : agents) {
+            agent.cancel();
         }
-        for (LiveAgent child : nested) {
-            awaitQuietly(child, 3_000L);
+        for (LiveAgent agent : agents) {
+            awaitQuietly(agent, waitMillis);
+        }
+    }
+
+    /** 子代理工具表里的独立读取守卫；只有真正维护去重视图的实现才需要监听上下文压缩。 */
+    static ReadGuard readGuardOf(ToolRegistry registry) {
+        if (registry == null) {
+            return null;
+        }
+        for (Tool tool : registry.tools()) {
+            if (tool instanceof ReadFileTool read && read.guard() instanceof ReadTracker tracker) {
+                return tracker;
+            }
+        }
+        return null;
+    }
+
+    /** 上下文压缩会丢弃已读内容：必须同时失效子代理独立 ReadTracker 的已交付视图，否则重读会被判成 100% 重复而拒读。 */
+    static void wireContextShrinkListener(AgentLoop loop, ToolRegistry tools) {
+        ReadGuard guard = readGuardOf(tools);
+        if (guard != null) {
+            loop.withContextShrinkListener(guard::invalidateDeliveredViews);
         }
     }
 
@@ -1598,6 +1747,8 @@ public class SubagentService {
     private static ToolRegistry withoutRecursion(ToolRegistry parent, ToolRegistry source) {
         ToolRegistry copy = new ToolRegistry(parent);
         source.tools().stream().filter(tool -> !FORBIDDEN_TOOLS.contains(tool.name())).forEach(copy::register);
+        // 子工具表关闭时必须一并释放源注册表登记的资源（LSP 管理器、临时会话等），否则每个子代理都漏一份。
+        copy.copyCloseHooksFrom(source);
         return copy;
     }
 
@@ -1911,6 +2062,9 @@ public class SubagentService {
         private final String displayName;
         private final AtomicBoolean cancelled = new AtomicBoolean();
         private final ConcurrentLinkedQueue<Message> steeringQueue = new ConcurrentLinkedQueue<>();
+        /** 纠偏入队与循环收口共用这把锁，保证「投递成功」的纠偏一定会被本轮 poll 到。 */
+        private final Object steeringLock = new Object();
+        private boolean acceptingSteering = true;
         private final CompletableFuture<SubagentOutcome> completion = new CompletableFuture<>();
         private final Object pendingLock = new Object();
         private final Map<String, PendingSubagentApproval> pendingApprovals = new LinkedHashMap<>();
@@ -2044,7 +2198,45 @@ public class SubagentService {
             clearPendingApprovals("子代理已中止");
             Thread thread = workerThread;
             if (thread != null) {
+                // 阻塞在模型 HTTP 流上的线程对 interrupt 不敏感，必须显式打断底层连接，否则取消要等到下一次读超时。
+                BoundedHttp.abortThread(thread);
+                WireClient.abortThread(thread);
                 thread.interrupt();
+            }
+        }
+
+        /**
+         * 循环准备收口时调用：队列里还有没被 poll 到的纠偏就返回 false，让循环继续把它消费掉；
+         * 只有确认队列为空才停止接收，此后 {@link #offerSteering} 一律返回 false，调用方改走恢复分支。
+         */
+        private boolean claimCompletion() {
+            synchronized (steeringLock) {
+                if (cancelled.get() || !steeringQueue.isEmpty()) {
+                    return false;
+                }
+                acceptingSteering = false;
+                return true;
+            }
+        }
+
+        /** 原子投递实时纠偏；返回 false 表示本轮循环已收口，调用方必须改走持久化恢复分支。 */
+        private boolean offerSteering(Message message) {
+            synchronized (steeringLock) {
+                if (!acceptingSteering) {
+                    return false;
+                }
+                steeringQueue.add(message);
+                return true;
+            }
+        }
+
+        /** 循环被步数/预算上限强制停下时取出没被 poll 到的纠偏，交给子会话持久化，下一次续跑必然读到。 */
+        private List<Message> drainSteering() {
+            synchronized (steeringLock) {
+                acceptingSteering = false;
+                List<Message> rest = new ArrayList<>(steeringQueue);
+                steeringQueue.clear();
+                return rest;
             }
         }
     }
