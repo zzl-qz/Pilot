@@ -83,7 +83,7 @@ test('Inspector selectVisiblePrimaryTabs hides empty primary tabs while preservi
     hasCommands: false,
     hasProducts: false
   });
-  assert.deepEqual(onlyFallback.map((item) => item.id), ['changes']);
+  assert.deepEqual(onlyFallback.map((item) => item.id), ['changes', 'browser']);
 
   const withActivePreview = selectVisiblePrimaryTabs({
     workbenchLayout: 'coding',
@@ -94,7 +94,7 @@ test('Inspector selectVisiblePrimaryTabs hides empty primary tabs while preservi
     hasCommands: false,
     hasProducts: false
   });
-  assert.deepEqual(withActivePreview.map((item) => item.id), ['changes', 'preview']);
+  assert.deepEqual(withActivePreview.map((item) => item.id), ['changes', 'preview', 'browser']);
 
   const knowledgeMode = selectVisiblePrimaryTabs({
     workbenchLayout: 'knowledge',

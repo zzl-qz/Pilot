@@ -1,4 +1,4 @@
-﻿param([Parameter(ValueFromRemainingArguments=$true)][string[]]$PilotArgs)
+param([Parameter(ValueFromRemainingArguments=$true)][string[]]$PilotArgs)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $root
@@ -92,11 +92,12 @@ $env:JAVA_HOME = $selected
 $env:PATH = (Join-Path $selected 'bin') + ';' + $env:PATH
 # 用独立进程编译：子脚本里的 exit 会终止调用者脚本，ExecutionPolicy 也可能拦下 -File 被子脚本继承。
 # 编译失败不阻止启动：OsSandbox 会报「未启用」并在本机执行，写入不受限。
+# OsSandbox 也会自动在 <数据目录>/bin 下发现 pilot-sandbox.exe，这里显式注入只是把本次启动实际用的路径固定下来。
 $buildScript = Join-Path $root 'scripts/build-windows-sandbox.ps1'
 $build = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$buildScript"
 $buildExitCode = $LASTEXITCODE
 if ($buildExitCode -ne 0) { Write-Host "Pilot: sandbox runner build exited with $buildExitCode; commands run locally without write isolation." }
-$runner = Join-Path $root '.pilot/bin/pilot-sandbox.exe'
+$runner = if ($env:PILOT_DATA_DIR) { Join-Path $env:PILOT_DATA_DIR 'bin/pilot-sandbox.exe' } else { Join-Path $root '.pilot/bin/pilot-sandbox.exe' }
 if (Test-Path -LiteralPath $runner -PathType Leaf) { $env:PILOT_WINDOWS_SANDBOX_RUNNER = $runner }
 $java = Join-Path $selected 'bin/java.exe'
 $source = Join-Path $root 'pilot-core/src/main/java/com/pilot/core/runtime/bootstrap/SourceEnvironment.java'

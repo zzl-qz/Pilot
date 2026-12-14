@@ -65,9 +65,12 @@ public final class EditFileTool extends EditFileOperation implements WritesFiles
                 applied = ExactEditBatch.apply(decoded.text(), edits);
             } catch (IllegalArgumentException e) {
                 reads.invalidateDeliveredView(file);
-                return "ERROR: " + e.getMessage();
+                String message = String.valueOf(e.getMessage());
+                String hint = message.contains("匹配") || message.contains("未找到")
+                    ? "\n提示：同一处 old_string 连续匹配失败时，改用 write_file 写完整文件。" : "";
+                return "ERROR: " + message + hint;
             }
-            String unseen = reads.checkEdit(file, applied.changes());
+            String unseen = reads.isObserved(file) ? reads.checkEdit(file, applied.changes()) : "";
             if (!unseen.isEmpty()) {
                 return "ERROR: " + unseen;
             }

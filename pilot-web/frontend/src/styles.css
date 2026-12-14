@@ -736,6 +736,7 @@ html[data-theme] .md-table-wrap table { display: table; width: 100%; margin: 0; 
 html[data-theme] .md-table-wrap th {
   position: sticky;
   top: 0;
+  z-index: 1;
   background: var(--surface-subtle);
   color: var(--ink-primary);
   border: 0;

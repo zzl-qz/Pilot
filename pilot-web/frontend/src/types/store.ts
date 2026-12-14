@@ -42,6 +42,7 @@ import type { CommandLog, QueueEntry, RequestReport, ContextStatus } from './run
 import type { DraftAttachment, BuiltinCommand, SkillCommand } from './input.js';
 import type { SideChatTab, SideChatsState } from './content.js';
 import type { DraftSession, RefreshOptions } from './sync.js';
+import type { BackgroundConfig } from '../lib/background.js';
 import type { EventEnvelope } from './events.js';
 export interface MirrorState {
   mode: 'idle' | 'live' | 'closed';
@@ -133,6 +134,7 @@ export interface UiState {
   filesRevision: number;
   themeMode: string;
   accent: string;
+  background: BackgroundConfig;
   sidebarOpen: boolean;
   inspectorOpen: boolean;
   inspectorTab: string;
@@ -159,7 +161,7 @@ export interface UiState {
   sandboxModal?: SandboxModalState | null;
   agentsDockOpen: boolean;
   queueCollapsed: boolean;
-  queueEdit: (QueueEditTarget & { body: string; constraints: string; acceptance: string }) | null;
+  queueEdit: QueueEditTarget | null;
   draftFiles: DraftAttachment[];
   connection: {
     status: string;
@@ -305,7 +307,13 @@ export interface StoreData extends Omit<ReducerState, 'ui'> {
   globalPendingQuestions: GlobalPendingQuestion[];
   permissionMode: string;
   completionChecks: boolean;
+  planApprovalBeforeEdit: boolean;
   sandboxEnabled: boolean;
+  sandboxMode: string;
+  sessionSandboxMode: string;
+  sessionSandboxSource: string;
+  sessionPermissionMode: string;
+  sessionPermissionSource: string;
   sandboxStatus: string;
   usageData: S.UsageServiceUsageReport | null;
   fileIndex: {
@@ -355,6 +363,20 @@ export interface StoreActions {
   runNoticeAction(): void;
   setTheme(mode: string): void;
   setAccent(accent: string): void;
+  loadBackground(): Promise<BackgroundConfig | null>;
+  updateBackground(
+    patch: Partial<
+      Pick<
+        BackgroundConfig,
+        'mode' | 'presetId' | 'scope' | 'opacity' | 'blur' | 'recommendedAccent'
+      >
+    >,
+    options?: { persist?: boolean },
+  ): Promise<boolean>;
+  uploadBackground(
+    file: File,
+  ): Promise<{ ok: boolean; error?: string; config?: BackgroundConfig }>;
+  resetBackground(): Promise<boolean>;
   setShowTurnStats(show: boolean): void;
   setShowChecksSummary(show: boolean): void;
   setShowPet(show: boolean): void;
@@ -514,7 +536,13 @@ export interface StoreActions {
   loadSettings(): Promise<void>;
   savePermissionMode(mode: string): Promise<void>;
   saveCompletionChecks(enabled: boolean): Promise<boolean>;
+  savePlanApproval(enabled: boolean): Promise<boolean>;
   saveSandboxEnabled(enabled: boolean): Promise<boolean>;
+  saveSandboxMode(mode: string): Promise<boolean>;
+  loadSessionSandboxMode(): Promise<void>;
+  saveSessionSandboxMode(mode: string | null): Promise<boolean>;
+  loadSessionPermissionMode(): Promise<void>;
+  saveSessionPermissionMode(mode: string | null): Promise<boolean>;
   saveBudgetSettings(body: CostBudgetUpdateRequest): Promise<boolean>;
   clearModelKey(): Promise<boolean>;
   resetModelFeedback(): void;

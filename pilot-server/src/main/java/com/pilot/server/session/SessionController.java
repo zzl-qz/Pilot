@@ -22,6 +22,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -30,7 +31,9 @@ import org.springframework.web.server.ResponseStatusException;
 
 import com.pilot.core.event.EventEnvelope;
 import com.pilot.core.event.RunStarted;
+import com.pilot.core.exec.SandboxMode;
 import com.pilot.core.message.Attachment;
+import com.pilot.core.permission.PermissionMode;
 import com.pilot.core.plan.PlanItem;
 import com.pilot.core.project.Project;
 import com.pilot.core.project.ProjectRepository;
@@ -44,6 +47,7 @@ import com.pilot.kit.util.Checks;
 import com.pilot.server.attachment.AttachmentService;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.git.GitWorktrees;
+import com.pilot.server.permission.EffectivePermissionResolver;
 import com.pilot.server.run.GrillMode;
 import com.pilot.server.run.RunStarter;
 import com.pilot.server.run.RunSubmissionService;
@@ -65,6 +69,7 @@ public class SessionController {
     private final SessionService sessions;
     private final RunStarter runStarter;
     private final WorkspaceService workspaces;
+    private final EffectivePermissionResolver permissions;
     private final AgentProperties agentProperties;
     private final PlanRepository plans;
     private final AttachmentService attachments;
@@ -354,6 +359,68 @@ public class SessionController {
     }
 
     public record PreferencesRequest(Boolean pinned, Boolean unread) {
+    }
+
+    @PutMapping("/{id}/permission-mode")
+    public PermissionModeResponse updatePermissionMode(@PathVariable String id,
+        @RequestBody(required = false) PermissionModeRequest request) {
+        requireSession(id);
+        String raw = request == null ? null : request.mode();
+        PermissionMode mode = null;
+        if (raw != null && !raw.isBlank() && !"inherit".equalsIgnoreCase(raw.strip())) {
+            try {
+                mode = PermissionMode.valueOf(raw.strip().toUpperCase(Locale.ROOT));
+            } catch (IllegalArgumentException e) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "不支持的权限模式：" + raw.strip() + "（READ_ONLY / ASK / AUTO_EDIT / AUTO / inherit）");
+            }
+        }
+        var existing = permissions.sessionOverride(id);
+        permissions.setSessionOverride(id, mode, existing.sandboxMode());
+        return permissionMode(id);
+    }
+
+    @GetMapping("/{id}/permission-mode")
+    public PermissionModeResponse permissionMode(@PathVariable String id) {
+        requireSession(id);
+        var effective = permissions.resolve(id);
+        return new PermissionModeResponse(id, effective.mode().name(), effective.modeSource().name());
+    }
+
+    public record PermissionModeRequest(String mode) {
+    }
+
+    public record PermissionModeResponse(String sessionId, String permissionMode, String source) {
+    }
+
+    @PutMapping("/{id}/sandbox-mode")
+    public SandboxModeResponse updateSandboxMode(@PathVariable String id,
+        @RequestBody(required = false) SandboxModeRequest request) {
+        requireSession(id);
+        String raw = request == null ? null : request.mode();
+        SandboxMode mode = null;
+        if (raw != null && !raw.isBlank() && !"inherit".equalsIgnoreCase(raw.strip())) {
+            mode = SandboxMode.parse(raw, null);
+            Checks.isNotNull(mode, () -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                "不支持的沙箱模式：" + raw.strip() + "（READ_ONLY / WORKSPACE_WRITE / DANGER_FULL_ACCESS / inherit）"));
+        }
+        var existing = permissions.sessionOverride(id);
+        permissions.setSessionOverride(id, existing.permissionMode(), mode);
+        return sandboxMode(id);
+    }
+
+    @GetMapping("/{id}/sandbox-mode")
+    public SandboxModeResponse sandboxMode(@PathVariable String id) {
+        requireSession(id);
+        var effective = permissions.resolve(id);
+        return new SandboxModeResponse(id, effective.sandboxMode().name(), effective.sandboxEnabled(),
+            effective.sandboxSource().name());
+    }
+
+    public record SandboxModeRequest(String mode) {
+    }
+
+    public record SandboxModeResponse(String sessionId, String sandboxMode, boolean sandboxEnabled, String source) {
     }
 
     /** 事件总数走存储层计数，不把整表事件读进内存再 size()。 */

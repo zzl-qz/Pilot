@@ -174,6 +174,23 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         ModelCapacity capacity = capacity();
         var adapter = adapter();
         boolean preserve = adapter.preservesThinking(definitions != null && !definitions.isEmpty());
+        boolean disableThinking = false;
+        if (ModelProfile.PROVIDER_DEEPSEEK.equals(adapter.provider()) && hasAssistantWithoutReasoning(messages)) {
+            int lastUser = Message.lastRealUserTurnIndex(messages);
+            boolean missingAfterUser = false;
+            for (int i = lastUser + 1; i < messages.size(); i++) {
+                Message message = messages.get(i);
+                if ("assistant".equals(message.role()) && storedReasoning(message).isBlank()) {
+                    missingAfterUser = true;
+                    break;
+                }
+            }
+            if (missingAfterUser) {
+                disableThinking = true;
+            } else {
+                messages = withoutUnreplayableReasoning(messages);
+            }
+        }
         messages = RequestBudget.enforce(messages, definitions, capacity, source,
             preserve || replay == ReasoningReplay.STORED);
         messages = ConversationProtocolSanitizer.sanitize(messages,
@@ -211,6 +228,14 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         }
         boolean disabled = ModelRequestScope.current().toolsDisabled();
         adapter.applyChat(body, streaming, disabled);
+        if (disableThinking) {
+            body.put("thinking", Map.of("type", "disabled"));
+            body.remove("reasoning_effort");
+            body.remove("output_config");
+            for (Map<String, Object> item : items) {
+                item.remove("reasoning_content");
+            }
+        }
         applyCacheMarkers(tools, items, messages);
         parameters.project(body, disabled, ModelProfile.CACHE_EXPLICIT.equals(profile.cacheMode()),
             adapter.chatToolsRequireOff() && body.containsKey("tools"));
@@ -607,6 +632,38 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
 
     private static boolean usable(ModelResponse.FinishReason reason) {
         return reason == ModelResponse.FinishReason.STOP || reason == ModelResponse.FinishReason.TOOL_CALLS;
+    }
+
+    private boolean hasAssistantWithoutReasoning(List<Message> messages) {
+        for (Message message : messages) {
+            if ("assistant".equals(message.role()) && storedReasoning(message).isBlank()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * DeepSeek 思考模式无法回放别的来源/旧版本的 assistant 推理时，不能把这条消息发给端点。
+     * 去掉这些助手消息及对应的工具结果；本轮用户消息和剩余同源工具链保留，避免 400。
+     */
+    private List<Message> withoutUnreplayableReasoning(List<Message> messages) {
+        List<Message> kept = new ArrayList<>(messages.size());
+        java.util.Set<String> droppedCalls = new java.util.HashSet<>();
+        for (Message message : messages) {
+            if ("assistant".equals(message.role()) && storedReasoning(message).isBlank()) {
+                for (ToolCall call : message.toolCalls()) {
+                    droppedCalls.add(call.callId());
+                }
+                continue;
+            }
+            if ("tool".equals(message.role()) && message.toolCallId() != null
+                && droppedCalls.contains(message.toolCallId())) {
+                continue;
+            }
+            kept.add(message);
+        }
+        return kept;
     }
 
     private Map<String, Object> messagePayload(Message message, boolean includeReasoning) {

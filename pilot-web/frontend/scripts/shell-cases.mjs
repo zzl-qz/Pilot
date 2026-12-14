@@ -40,7 +40,7 @@ export async function checkShell(page, name, output) {
   await page.locator('[aria-current="page"].session-item').waitFor();
   const sidebar = page.locator('#sidebar');
   assert.equal(await page.locator('.navigation-rail').count(), 0, '移除独立 52px 图标轨');
-  assert.equal(await sidebar.getByLabel('3 条未读', { exact: true }).count(), 1);
+  assert.equal(await page.locator('#nav-inbox.has-badge').getAttribute('aria-label'), '任务收件箱（3 条未读）');
   const top = await page.locator('.topbar').boundingBox(), side = await sidebar.boundingBox();
   assert.equal(top.y, 0); assert.equal(side.y, top.height);
   assert.ok(side.x <= 1, '会话栏紧贴左侧边缘');
@@ -58,11 +58,15 @@ export async function checkShell(page, name, output) {
   await page.locator('#nav-message-search').click();
   await page.locator('dialog[open]').waitFor(); await page.keyboard.press('Escape');
   await page.evaluate(() => { api.schedules = async () => { throw Error('离线测试'); }; });
+  await sidebar.getByRole('button', { name: '更多功能', exact: true }).click();
   await page.locator('#nav-schedules').click();
   await page.getByRole('alert').filter({ hasText: '读取任务失败：离线测试' }).waitFor();
   await page.keyboard.press('Escape');
+  await sidebar.getByRole('button', { name: '更多功能', exact: true }).click();
   await page.locator('#settings-open').click(); await page.locator('#settings').waitFor();
-  await page.keyboard.press('Escape'); assert.equal(await page.evaluate(() => document.activeElement.id), 'settings-open');
+  await page.keyboard.press('Escape');
+  await page.locator('#settings').waitFor({ state: 'detached' });
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), '更多功能');
   await sidebar.getByRole('button', { name: '更多功能', exact: true }).click();
   await sidebar.getByRole('menuitem', { name: /命令面板/ }).click();
   await page.locator('.modal').waitFor(); await page.keyboard.press('Escape');
@@ -92,13 +96,12 @@ export async function checkShell(page, name, output) {
       await page.locator('#gutter-left').dblclick();
       await page.waitForFunction(() => document.querySelector('#sidebar').getBoundingClientRect().width === 248);
     }
-    const clipped = await sidebar.locator('.sidebar-nav button, .sidebar-footer-nav button').evaluateAll(buttons =>
-      buttons.filter(button => [...button.querySelectorAll('span')].some(span => span.clientWidth && span.scrollWidth > span.clientWidth + 1)).map(button => button.id));
+    const clipped = await sidebar.locator('.session-filter-bar button, .sidebar-footer-nav button, .sidebar-footer-nav summary').evaluateAll(buttons =>
+      buttons.filter(button => [...button.querySelectorAll('span')].some(span => span.clientWidth && span.scrollWidth > span.clientWidth + 1)).map(button => button.id || button.getAttribute('aria-label')));
     assert.deepEqual(clipped, [], '窄侧栏不能截断入口名称');
-    assert.equal(await sidebar.locator('#nav-message-search .sidebar-kbd').isVisible(), false, '窄侧栏优先显示筛选框');
   }
   await page.locator('#gutter-left').press('End');
-  await sidebar.locator('#nav-message-search .sidebar-kbd').waitFor();
+  await page.waitForFunction(() => document.querySelector('#sidebar').getBoundingClientRect().width === Number(document.querySelector('#gutter-left').getAttribute('aria-valuemax')));
   await page.evaluate(() => store.getState().setUi({ inspectorOpen: true, inspectorTab: 'changes' }));
   await page.locator('#activity').waitFor();
   await page.setViewportSize({ width: 1000, height: 760 });
@@ -139,11 +142,12 @@ export async function checkShell(page, name, output) {
     await page.locator('#toggle-activity').click();
     await page.locator('#activity').waitFor();
     assert.equal(await page.locator('#thread-pane').getAttribute('inert'), '', '审阅挡住的消息不接受焦点');
+    await page.getByRole('tab', { name: '浏览器', exact: true }).waitFor();
     await page.getByRole('button', { name: '更多视图', exact: true }).click();
     const views = page.getByRole('menu', { name: '更多视图' });
     await views.waitFor();
-    const browser = views.getByRole('menuitem', { name: '浏览器', exact: true });
-    assert.ok(await browser.isVisible(), '无浏览器记录时仍可从菜单进入');
+    const commandsView = views.getByRole('menuitem', { name: '命令', exact: true });
+    assert.ok(await commandsView.isVisible(), '无命令记录时仍可从菜单进入');
     await page.keyboard.press('Escape');
     await views.waitFor({ state: 'hidden' });
     assert.ok(await page.locator('#activity').isVisible(), '关二级菜单不能连带关掉审阅');

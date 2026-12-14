@@ -354,6 +354,16 @@ public final class CommandTaskManager implements AutoCloseable {
         return logs(owned(ownerOf(sessionId, ownerSessionId), taskId), taskId, offset, limit);
     }
 
+    /** 读取日志尾部：command_status 直接带回，避免模型再发一次 command_logs。 */
+    public LogChunk tail(String sessionId, String taskId, int limit, String ownerSessionId) {
+        Entry entry = owned(ownerOf(sessionId, ownerSessionId), taskId);
+        if (entry == null) {
+            return null;
+        }
+        long offset = Math.max(0, entry.logPoints - Math.max(1, limit));
+        return logs(entry, taskId, offset, Math.max(1, limit));
+    }
+
     private LogChunk logs(Entry entry, String taskId, long offset, int limit) {
         if (entry == null) {
             return null;

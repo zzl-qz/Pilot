@@ -27,6 +27,7 @@ import java.util.stream.Stream;
 import com.pilot.core.exec.EnvironmentSanitizer;
 import com.pilot.core.exec.OsSandbox;
 import com.pilot.core.exec.ProcessSupport;
+import com.pilot.core.exec.SandboxMode;
 import com.pilot.core.tool.command.TerminalCommandPolicy;
 import com.pilot.core.util.HostOs;
 import com.pilot.core.workspace.PathValidator;
@@ -329,7 +330,11 @@ public interface AcpSessionBridge extends AutoCloseable {
             int limit = clampOutputLimit(request.outputByteLimit());
             List<String> commandLine = buildCommandLine(request.command(), request.args());
             Boolean sandboxOverride = sandboxEnabled == null ? null : sandboxEnabled.getAsBoolean();
-            OsSandbox.Launch sandbox = OsSandbox.wrap(commandLine, root, List.of(), sandboxOverride);
+            SandboxMode mode = sandboxOverride == null ? OsSandbox.currentMode()
+                : sandboxOverride
+                    ? (OsSandbox.currentMode().sandboxed() ? OsSandbox.currentMode() : SandboxMode.WORKSPACE_WRITE)
+                    : SandboxMode.DANGER_FULL_ACCESS;
+            OsSandbox.Launch sandbox = OsSandbox.wrap(commandLine, root, List.of(), mode);
             Checks.isTrue(!sandbox.command().isEmpty(),
                 () -> new AcpProtocol.RpcException(AcpProtocol.ERR_WORKSPACE_VIOLATION, sandbox.label()));
             ProcessBuilder builder = new ProcessBuilder(sandbox.command());

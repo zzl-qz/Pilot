@@ -445,7 +445,7 @@ const ToolRow = memo(function ToolRow({ tool }: { tool: ToolView }) {
     : '';
   const isWebResult = tool.name === 'web_search' || tool.name === 'web_fetch';
   const hasUnifiedDiff = /^(?:diff --git |@@ |\+\+\+ |--- )/m.test(body);
-  const canOpenDiff = ['edit_file', 'create_file', 'apply_patch'].includes(tool.name) && Boolean(display.filePath);
+  const canOpenDiff = ['edit_file', 'write_file', 'create_file', 'apply_patch'].includes(tool.name) && Boolean(display.filePath);
   const status = TOOL_STATUS_TITLES[shownStatus] || '状态未知';
   const hasDetail = Boolean(body) || sequence != null;
   const verbLabel = toolLabel(tool.name);

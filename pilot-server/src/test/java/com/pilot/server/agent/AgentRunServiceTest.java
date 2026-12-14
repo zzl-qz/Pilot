@@ -376,6 +376,37 @@ class AgentRunServiceTest {
     }
 
     @Test
+    void drainsAllQueuedMessagesInStrictFifoOrderWithoutHeuristicInterception() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CopyOnWriteArrayList<List<Message>> requests = new CopyOnWriteArrayList<List<Message>>();
+        AtomicInteger calls = new AtomicInteger();
+        ModelClient model = (messages, tools) -> {
+            requests.add(messages);
+            if (calls.getAndIncrement() == 0) {
+                entered.countDown();
+                await(release);
+            }
+            return done();
+        };
+        String firstMsg = "做完记得按照功能拆分多个commit进行提交并推送";
+        String secondMsg = "命名有点奇怪";
+        try (Fixture fixture = new Fixture(model, 8)) {
+            fixture.start();
+            await(entered);
+            assertTrue(fixture.service.followup(fixture.sessionId, firstMsg));
+            assertTrue(fixture.service.followup(fixture.sessionId, secondMsg));
+            release.countDown();
+            fixture.awaitFinished("COMPLETED", "COMPLETED", "COMPLETED");
+
+            assertEquals(List.of(), fixture.queue());
+            assertEquals(List.of("原任务", firstMsg, secondMsg), userInputs(requests.get(2)));
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
     void heldQueueWaitsForResumeAndOnlyStartsHeadOnce() throws Exception {
         CountDownLatch entered = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);

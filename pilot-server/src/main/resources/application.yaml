@@ -122,8 +122,9 @@ pilot:
     # 同时能跑的任务数。一个任务卡住时，不要把后面的任务全堵死
     # PILOT_AGENT_RUN_THREADS 可覆盖默认的 4 个运行线程。
   workflow:
-    # 默认按任务范围分流。AUTO 下点名文件的小改可精确编辑，扩大范围先审批。源码改动仍走独立验证。
+    # 默认智能直行（仅 /plan、只读要求或显式方案请求先确认；源码改动仍走独立验证），可在设置页开启强制编码前计划审批。
     enabled: ${PILOT_WORKFLOW_ENABLED:true}
+    plan-approval-before-edit: ${PILOT_WORKFLOW_PLAN_APPROVAL_BEFORE_EDIT:false}
     max-verify-retries: ${PILOT_WORKFLOW_MAX_VERIFY_RETRIES:3}
     same-failure-limit: ${PILOT_WORKFLOW_SAME_FAILURE_LIMIT:2}
   web-search:

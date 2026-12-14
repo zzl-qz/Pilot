@@ -585,10 +585,10 @@ public final class ToolExecutor {
     private ToolResult executeTool(ToolCall call, Tool tool, String argsSummary, Consumer<SessionEvent> events,
         Supplier<String> beforeStart, AtomicBoolean userApproved, Supplier<ToolResult> action) {
         PermissionResult permission = permissionGate.check(call, tool);
-        if (permission.decision() == PermissionDecision.ALLOW && tool.confirm(call.args())) {
+        if (!autoMode() && permission.decision() == PermissionDecision.ALLOW && tool.confirm(call.args())) {
             permission = PermissionResult.ask("本次操作需要明确确认，通用 allow 规则不能替代动作授权", permission.tier());
         }
-        if (permission.decision() == PermissionDecision.ALLOW
+        if (!autoMode() && permission.decision() == PermissionDecision.ALLOW
             && permission.tier() == PermissionTier.OUT_OF_SANDBOX_IRREVERSIBLE && !tool.readOnly(call.args())) {
             permission = PermissionResult.ask("这项操作超出沙箱且不可逆，必须经人工确认后才执行", permission.tier());
         }
@@ -691,11 +691,15 @@ public final class ToolExecutor {
         if (permission.decision() == PermissionDecision.ALLOW && tool.confirm(call.args())) {
             permission = PermissionResult.ask("本次操作需要明确确认，通用 allow 规则不能替代动作授权", permission.tier());
         }
-        if (permission.decision() == PermissionDecision.ALLOW
+        if (!autoMode() && permission.decision() == PermissionDecision.ALLOW
             && permission.tier() == PermissionTier.OUT_OF_SANDBOX_IRREVERSIBLE && !tool.readOnly(call.args())) {
             permission = PermissionResult.ask("这项操作超出沙箱且不可逆，必须经人工确认后才执行", permission.tier());
         }
         return permission;
+    }
+
+    private boolean autoMode() {
+        return permissionGate.fullyPermissive();
     }
 
     private static ToolResult runIfCurrent(Supplier<String> beforeStart, Supplier<ToolResult> action) {

@@ -1029,4 +1029,34 @@ class CompletionGateTest {
         assertEquals(CompletionGate.HaltKind.VERIFICATION_FAILED,
             spoofGate.evaluateUnderPressure(changed, staleChecks, null, null).haltKind());
     }
+
+    @Test
+    void readOnlyPlanningAndConsultationGoalsAreNotPushedToAct() {
+        for (String goal : List.of("如果让你来优化这个coding agent，你会怎么做？先规划不动手", "先规划，不动手", "先分析一下这个模块，不动手", "只给方案，优化权限架构",
+            "如果让你来优化这个coding agent，你会怎么做？", "Optimize this agent, plan only and do not make any changes.")) {
+            CompletionGate gate = new CompletionGate(true, goal);
+            assertNull(gate.evaluate(Set.of(), List.of(), List.of(), List.of()), goal);
+        }
+        for (String actionGoal : List.of("别光说不动手，直接修复登录接口的空指针", "先规划一下再动手，优化首页加载性能")) {
+            CompletionGate gate = new CompletionGate(true, actionGoal);
+            CompletionGate.Nudge nudge = gate.evaluate(Set.of(), List.of(), List.of(), List.of());
+            assertNotNull(nudge, actionGoal);
+            assertTrue(nudge.reason().contains("动手"), actionGoal);
+        }
+    }
+
+    @Test
+    void dynamicReadOnlySupplierAndActNudgePromptPreventPhantomPreviousMessage() {
+        AtomicBoolean readOnly = new AtomicBoolean(false);
+        CompletionGate gate =
+            new CompletionGate(() -> true, "优化这个模块，给我具体方案", LintGate.disabled(), readOnly::get, false);
+        readOnly.set(true);
+        assertNull(gate.evaluate(Set.of(), List.of(), List.of(), List.of()), "工作流锁定为只读后，收尾门不得再因动词启发式打回");
+
+        CompletionGate actionGate = new CompletionGate(true, "修复登录接口的空指针");
+        CompletionGate.Nudge nudge = actionGate.evaluate(Set.of(), List.of(), List.of(), List.of());
+        assertNotNull(nudge);
+        assertTrue(nudge.prompt().contains("尚未展示给用户"), nudge.prompt());
+        assertTrue(nudge.prompt().contains("严禁"), nudge.prompt());
+    }
 }

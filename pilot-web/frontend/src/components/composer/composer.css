@@ -13,6 +13,10 @@ html[data-theme] .composer-wrap.conversation-composer {
   --composer-btn-size: var(--control-sm);
   --composer-send-size: var(--control-row);
 
+  /* 输入区整块高于消息流底部停靠栏：.composer 的 inline-size 容器会自建层叠上下文，
+     不提升外层时内层浮层（权限/模型/用量）会被 dock 的 z-index 压住。 */
+  position: relative;
+  z-index: 4;
   padding: var(--space-2) var(--conversation-gutter) max(var(--space-4), env(safe-area-inset-bottom));
   flex: none;
 }
@@ -1424,6 +1428,9 @@ html[data-theme] .composer-wrap.conversation-composer #task-resume:hover:not(:di
 /* 6.3 Approval Dock */
 html[data-theme] .composer-wrap.conversation-composer .approval-dock {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  max-width: 100%;
   gap: 0;
 }
 
@@ -1443,6 +1450,9 @@ html[data-theme] .composer-wrap.conversation-composer .approval-batch-bar {
 }
 
 html[data-theme] .composer-wrap.conversation-composer .approval-card {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   margin: 0;
   padding: var(--space-3);
   border: 0;
@@ -1477,6 +1487,9 @@ html[data-theme] .composer-wrap.conversation-composer .approval-reversibility-no
 }
 
 html[data-theme] .composer-wrap.conversation-composer .approval-plan-card {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   margin-top: var(--space-2);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
@@ -1513,6 +1526,9 @@ html[data-theme] .composer-wrap.conversation-composer .approval-title {
 }
 
 html[data-theme] .composer-wrap.conversation-composer .approval-args {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   margin-top: var(--space-2);
   padding: var(--space-2) var(--space-3);
   border: 1px solid var(--border-subtle);
@@ -1521,9 +1537,16 @@ html[data-theme] .composer-wrap.conversation-composer .approval-args {
   color: var(--ink-secondary);
   font-family: var(--font-mono);
   font-size: var(--text-sm);
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 html[data-theme] .composer-wrap.conversation-composer .approval-diff-preview {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   margin-top: var(--space-2);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
@@ -1544,6 +1567,9 @@ html[data-theme] .composer-wrap.conversation-composer .approval-diff-preview > s
 }
 
 html[data-theme] .composer-wrap.conversation-composer .approval-args-details {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   margin-top: var(--space-2);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
@@ -1591,6 +1617,9 @@ html[data-theme] .composer-wrap.conversation-composer .approval-args-details .ap
 }
 
 html[data-theme] .composer-wrap.conversation-composer .approval-diff-lines {
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: auto;
   border-top: 1px solid var(--border-subtle);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
@@ -1626,6 +1655,9 @@ html[data-theme] .composer-wrap.conversation-composer .approval-actions-secondar
 /* 6.4 Question Dock */
 html[data-theme] .composer-wrap.conversation-composer .question-dock {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  max-width: 100%;
   gap: 0;
 }
 
@@ -1651,6 +1683,9 @@ html[data-theme] .composer-wrap.conversation-composer .question-pager-actions {
 }
 
 html[data-theme] .composer-wrap.conversation-composer .question-card {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   margin: 0;
   padding: var(--space-3);
   border: 0;
@@ -2485,10 +2520,19 @@ html[data-theme] .message-queue.message-queue .queue-item {
   display: flex;
   align-items: flex-start;
   gap: var(--space-2);
-  min-height: var(--control-lg);
-  padding: var(--space-2) var(--space-3);
+  min-height: var(--control-md);
+  padding: 6px var(--space-3);
   border-top: 1px solid var(--border-subtle);
   transition: background-color var(--duration-fast) var(--ease-standard);
+}
+
+html[data-theme] .message-queue.message-queue .queue-item[draggable="true"] {
+  cursor: grab;
+}
+
+html[data-theme] .message-queue.message-queue .queue-item.is-dragging {
+  opacity: 0.45;
+  background: var(--surface-elevated);
 }
 
 html[data-theme] .message-queue.message-queue .queue-item:first-child {
@@ -2578,8 +2622,9 @@ html[data-theme] .message-queue.message-queue .queue-expand.pilot-btn {
 
 html[data-theme] .message-queue.message-queue .queue-actions {
   display: flex;
+  flex: none;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 2px;
   margin-inline-start: auto;
   opacity: 1;
@@ -2601,6 +2646,14 @@ html[data-theme] .message-queue.message-queue .queue-actions .pilot-btn {
   background: transparent;
   color: var(--ink-tertiary);
   font-size: var(--text-xs);
+}
+
+html[data-theme] .message-queue.message-queue .queue-actions .pilot-icon-btn {
+  width: var(--control-xs);
+  min-width: var(--control-xs);
+  height: var(--control-xs);
+  min-height: var(--control-xs);
+  padding: 0;
 }
 
 html[data-theme] .message-queue.message-queue .queue-actions .pilot-btn:hover:not(:disabled) {
@@ -2630,7 +2683,18 @@ html[data-theme] .message-queue.message-queue .queue-actions .queue-delete:hover
   }
 }
 
+html[data-theme] .message-queue.message-queue .queue-thumb {
+  width: 32px;
+  height: 24px;
+  flex: none;
+  object-fit: cover;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-xs);
+  background: var(--surface-canvas);
+}
+
 html[data-theme] .message-queue.message-queue .queue-orphan {
+  margin: 0 var(--space-2) var(--space-2);
   border-color: var(--status-warn-border);
   background: var(--status-warn-bg);
 }

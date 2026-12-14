@@ -72,6 +72,7 @@ pilot-desktop/node_modules/
 pilot-web/src/main/resources/static/assets/
 pilot-web/src/main/resources/static/index.html
 pilot-web/src/main/resources/static/pet/
+pilot-web/src/main/resources/static/wallpapers/
 
 ### 前端构建临时目录与本地截图脚本 ###
 pilot-web/frontend/.tmp-check/

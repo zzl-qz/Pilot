@@ -44,6 +44,8 @@ class WorkspaceToolFactoryInlineTest {
         try {
             ToolRegistry main = factory.registryFor(workspace.toString());
             assertTrue(main.find("edit_file").isPresent());
+            assertTrue(main.find("write_file").isPresent());
+            assertTrue(main.names().contains("write_file"), "write_file 必须在首轮 schema 中");
             assertTrue(main.find("create_file").isPresent());
             assertTrue(main.find("apply_patch").isPresent());
             String factoryMap = main.find(CodeSymbolTool.NAME).orElseThrow().execute(Map.of("mode", "map"));
@@ -52,6 +54,7 @@ class WorkspaceToolFactoryInlineTest {
             AgentScope workerScope = AgentScope.readWrite(List.of("src/**"), List.of());
             ToolRegistry scoped = factory.scopedLocalRegistryFor(workspace.toString(), workerScope, List.of(), true);
             assertTrue(scoped.find("edit_file").isPresent());
+            assertTrue(scoped.find("write_file").isPresent());
             assertTrue(scoped.find("apply_patch").isPresent());
 
             // 模拟多个临时 worktree 子代理：isolatedSnapshots=true 与 uncachedRegistryFor 绝不向工厂缓存泄漏条目

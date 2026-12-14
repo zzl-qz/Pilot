@@ -1,4 +1,4 @@
-﻿# 编译 Windows 写入受限令牌运行器。
+# 编译 Windows 写入受限令牌运行器。
 #
 # 只在 Windows 上有效；其他平台直接返回 0，因为 OsSandbox 在 macOS/Linux 走 Seatbelt 和 bwrap。
 # 输出到 .pilot/bin/pilot-sandbox.exe（已被 .gitignore 忽略），start.ps1 编译成功后通过
@@ -18,7 +18,15 @@ if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
     Write-Host "Pilot: sandbox runner source is missing: $source"
     exit 1
 }
-$target = if ($Output) { $Output } else { Join-Path $root '.pilot/bin/pilot-sandbox.exe' }
+# 数据目录可配到别的盘：有 PILOT_DATA_DIR 时构建到 <数据目录>/bin（运行器不能待在 Low 完整性
+# 标签的目录里，否则子进程也是 Low，改不了工作区 ACL），否则退回仓库 .pilot/bin。
+$target = if ($Output) {
+    $Output
+} elseif ($env:PILOT_DATA_DIR) {
+    Join-Path $env:PILOT_DATA_DIR 'bin/pilot-sandbox.exe'
+} else {
+    Join-Path $root '.pilot/bin/pilot-sandbox.exe'
+}
 if (-not $Force -and (Test-Path -LiteralPath $target -PathType Leaf)) {
     $built = (Get-Item -LiteralPath $target).LastWriteTimeUtc
     if ($built -ge (Get-Item -LiteralPath $source).LastWriteTimeUtc) {

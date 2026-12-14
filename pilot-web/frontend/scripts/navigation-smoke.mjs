@@ -121,6 +121,7 @@ async function run(page,name) {
   await page.locator('.thread').click({position:{x:24,y:24}});
   await menu.waitFor({state:'hidden'});
   assert.equal(await more.getAttribute('aria-expanded'),'false','点击菜单外任意位置即收起');
+  await more.click();
   await page.locator('#nav-schedules').click();
   assert.equal(await page.evaluate(()=>store.getState().ui.schedulesOpen),true);
   await page.keyboard.press('Escape');
@@ -129,7 +130,7 @@ async function run(page,name) {
   await page.evaluate(()=>store.getState().setUi({inspectorOpen:false,schedulesOpen:false}));
   await more.focus();await page.keyboard.press('Space');
   await menu.waitFor();
-  await page.waitForFunction(() => document.activeElement.id === 'nav-ideas');
+  await page.waitForFunction(() => document.activeElement.id === 'nav-schedules');
   await page.keyboard.press('End');
   await page.waitForFunction(() => document.activeElement.id === 'theme-toggle');
   await page.evaluate(() => store.setState({running:true}));
@@ -238,14 +239,16 @@ async function checkMenuFallback(browser, capability) {
     await page.screenshot({path:join(output,`chromium-390-fallback-${capability}.png`),animations:'disabled'});
     await page.keyboard.press('Escape');
     await page.waitForFunction(() => document.activeElement.getAttribute('aria-label') === '更多功能');
+    await more.click();
     await page.locator('#settings-open').click();
     await page.locator('#settings').waitFor();
     await page.keyboard.press('Escape');
-    await page.waitForFunction(() => document.activeElement.id === 'settings-open');
-    await page.getByRole('button',{name:'搜索消息与书签',exact:true}).click();
+    await page.locator('#settings').waitFor({ state: 'detached' });
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '更多功能');
+    await page.getByRole('button',{name:'全文搜索消息与书签',exact:true}).click();
     await page.waitForFunction(() => document.activeElement.id === 'message-search-query');
     await page.keyboard.press('Escape');
-    await page.waitForFunction(() => document.activeElement.getAttribute('aria-label') === '搜索消息与书签');
+    await page.waitForFunction(() => document.activeElement.getAttribute('aria-label') === '全文搜索消息与书签');
     await page.locator('#sidebar-toggle').click();
     assert.equal(await page.locator('#sidebar-toggle').evaluate(el => el === document.activeElement),true);
     assert.equal(await page.locator('.main').getAttribute('inert'),null);

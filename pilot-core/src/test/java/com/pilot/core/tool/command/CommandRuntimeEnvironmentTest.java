@@ -20,6 +20,12 @@ class CommandRuntimeEnvironmentTest {
     Path workspace;
 
     @Test
+    void invalidExecutableNameIsTreatedAsMissingInsteadOfThrowing() {
+        assertNull(
+            CommandRuntimeEnvironment.resolveOnPath("$env:TEMP=E:\\Pilot\\tmp", System.getenv("PATH"), isWindows()));
+    }
+
+    @Test
     void filtersCommandEnvironmentAndPrioritizesBundledRuntime() throws Exception {
         Path bin = Files.createDirectory(workspace.resolve("runtime-bin"));
         Path python = Files.createFile(bin.resolve(isWindows() ? "python3.cmd" : "python3"));

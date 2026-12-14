@@ -14,7 +14,9 @@ import com.pilot.core.event.EventEnvelope;
 import com.pilot.core.event.EventType;
 import com.pilot.core.event.RunFailed;
 import com.pilot.core.event.RunRetrying;
+import com.pilot.core.exec.OsSandbox;
 import com.pilot.core.session.SessionService;
+import com.pilot.core.util.PilotTemp;
 import com.pilot.server.run.RecoveryReportService;
 import com.pilot.server.run.RunStateTracker;
 
@@ -45,8 +47,13 @@ public class DiagnosticsExportService {
     }
 
     public record ExportBundle(Instant exportedAt, String appVersion, String os, String javaVersion, String instanceId,
-        String sessionId, List<SanitizedEvent> recentEvents, List<FailedRequest> failedRequests,
-        SanitizedRecovery recovery, boolean sanitized) {
+        String sessionId, RuntimeEnvironment environment, List<SanitizedEvent> recentEvents,
+        List<FailedRequest> failedRequests, SanitizedRecovery recovery, boolean sanitized) {
+    }
+
+    /** 运行时形态与沙箱状态：排查"为什么命令没跑/为什么写不进去"的第一现场。 */
+    public record RuntimeEnvironment(String runtime, String dataDir, String tempDir, String sandboxMode,
+        boolean sandboxAvailable, String sandboxEnforcement, String sandboxSummary) {
     }
 
     public record SanitizedEvent(long sequence, Instant timestamp, String type, String runId, String summary) {
@@ -78,11 +85,23 @@ public class DiagnosticsExportService {
         SanitizedRecovery recoveryView = sanitizeRecovery(recovery.latest());
         ExportBundle bundle = new ExportBundle(now, resolveAppVersion(), resolveOs(),
             System.getProperty("java.version", "unknown"), Redaction.text(runStates.instanceId()), normalizedSessionId,
-            recentEvents, failedRequests, recoveryView, true);
+            environment(), recentEvents, failedRequests, recoveryView, true);
         JsonNode scrubbedTree = scrubJsonNode(mapper.valueToTree(bundle));
         String json = mapper.writerWithDefaultPrettyPrinter().writeValueAsString(scrubbedTree);
         String filename = "pilot-diagnostics-" + FILE_TIMESTAMP.format(now) + ".json";
         return new ExportResult(filename, json.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** 运行时形态与沙箱状态；诊断页和导出包共用同一份口径。 */
+    public RuntimeEnvironment environment() {
+        String location = DiagnosticsExportService.class.getProtectionDomain().getCodeSource() == null ? ""
+            : String.valueOf(DiagnosticsExportService.class.getProtectionDomain().getCodeSource().getLocation());
+        String runtime = location.endsWith(".jar") || location.contains(".jar!") ? "jar" : "classes";
+        String dataDir = System.getProperty("pilot.data.dir", "");
+        String tempDir = PilotTemp.root().toString();
+        return new RuntimeEnvironment(runtime, Redaction.text(dataDir), Redaction.text(tempDir),
+            OsSandbox.currentMode().name(), OsSandbox.sandboxAvailable(), OsSandbox.enforcement(),
+            OsSandbox.platformSandboxSummary());
     }
 
     private List<SanitizedEvent> extractRecentEvents(List<EventEnvelope> events) {

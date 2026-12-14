@@ -465,7 +465,13 @@ export interface ApiResults {
   settings: SettingsWithBudget;
   savePermissionMode: SettingsWithBudget;
   saveCompletionChecks: SettingsWithBudget;
+  savePlanApproval: SettingsWithBudget;
   saveSandboxEnabled: SettingsWithBudget;
+  saveSandboxMode: SettingsWithBudget;
+  sessionSandboxMode: SessionSandboxModeResult;
+  saveSessionSandboxMode: SessionSandboxModeResult;
+  sessionPermissionMode: SessionPermissionModeResult;
+  saveSessionPermissionMode: SessionPermissionModeResult;
   saveBudgetSettings: SettingsWithBudget;
   permissionRules: S.PermissionRulesControllerRulesResponse;
   savePermissionRules: S.PermissionRulesControllerRulesResponse;
@@ -501,6 +507,7 @@ export interface ApiResults {
   memoryDeleteEntry: null;
   usage: S.UsageServiceUsageReport;
   diagnostics: S.TaskDiagnosticsServiceDiagnostics;
+  diagnosticsEnvironment: DiagnosticsEnvironmentResult;
   validation: S.DiagnosticsControllerValidationView;
   recovery: S.RecoveryReportServiceSnapshot;
   maintenanceStatus: S.MaintenanceControllerStatus;
@@ -709,6 +716,29 @@ export type SettingsWithBudget = S.SettingsControllerSettingsResponse & {
   runCostCapUsd?: number | null;
   dailyCostCapUsd?: number | null;
 };
+
+export interface SessionSandboxModeResult {
+  sessionId: string;
+  sandboxMode: string;
+  sandboxEnabled: boolean;
+  source: string;
+}
+
+export interface SessionPermissionModeResult {
+  sessionId: string;
+  permissionMode: string;
+  source: string;
+}
+
+export interface DiagnosticsEnvironmentResult {
+  runtime: string;
+  dataDir: string;
+  tempDir: string;
+  sandboxMode: string;
+  sandboxAvailable: boolean;
+  sandboxEnforcement: string;
+  sandboxSummary: string;
+}
 
 export interface CostBudgetUpdateRequest {
   runCostCapUsd: number;

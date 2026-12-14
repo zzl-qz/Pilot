@@ -152,7 +152,7 @@ test('Inspector dynamically shows agents primary tab and SubagentConsolePanel sy
     hasCommands: false,
     hasProducts: false
   });
-  assert.deepEqual(withoutAgents.map((t) => t.id), ['changes']);
+  assert.deepEqual(withoutAgents.map((t) => t.id), ['changes', 'browser']);
 
   const withAgents = selectVisiblePrimaryTabs({
     workbenchLayout: 'coding',
@@ -164,7 +164,7 @@ test('Inspector dynamically shows agents primary tab and SubagentConsolePanel sy
     hasProducts: false,
     hasAgents: true
   });
-  assert.deepEqual(withAgents.map((t) => t.id), ['changes', 'agents']);
+  assert.deepEqual(withAgents.map((t) => t.id), ['changes', 'browser', 'agents']);
 
   const prev = useStore.getState();
   const origSyncStore = React.useSyncExternalStore;

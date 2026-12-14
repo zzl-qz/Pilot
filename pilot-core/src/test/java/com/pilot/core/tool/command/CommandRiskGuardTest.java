@@ -94,8 +94,8 @@ class CommandRiskGuardTest {
             Map<String, Object> args = Map.of("command", command);
             assertFalse(tool.confirm(args), "常规或非受保护分支推送不应误报为高危强推: " + command);
             var result = autoGate.check(new ToolCall("c3", "run_command", args), tool);
-            // 远端推送归属三层边界中的 OUT_OF_SANDBOX_IRREVERSIBLE，AUTO 下仍要求逐次确认。
-            assertEquals(PermissionDecision.ASK, result.decision(), command);
+            // 普通远程推送是用户明确选择的完全权限：直接执行；--force/删除分支仍由 confirm 强制审批。
+            assertEquals(PermissionDecision.ALLOW, result.decision(), command);
             assertEquals(PermissionTier.OUT_OF_SANDBOX_IRREVERSIBLE, result.tier(), command);
         }
         for (String localGit : new String[] {"git status", "git fetch origin"}) {

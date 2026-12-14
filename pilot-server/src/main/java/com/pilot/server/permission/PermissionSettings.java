@@ -1,12 +1,12 @@
 package com.pilot.server.permission;
 
 import java.util.Objects;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.springframework.stereotype.Component;
 
 import com.pilot.core.exec.OsSandbox;
+import com.pilot.core.exec.SandboxMode;
 import com.pilot.core.permission.PermissionMode;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.store.SettingsStore;
@@ -25,17 +25,19 @@ import lombok.extern.slf4j.Slf4j;
 public class PermissionSettings {
     private static final String KEY = "agent.permission-mode";
     private static final String SANDBOX_KEY = "permission.sandbox-enabled";
+    private static final String SANDBOX_MODE_KEY = "permission.sandbox-mode";
 
     private final SettingsStore store;
     private final AtomicReference<PermissionMode> mode;
-    private final AtomicBoolean sandboxEnabled;
+    private final AtomicReference<SandboxMode> sandboxMode;
     private final AtomicReference<PermissionMode> lastReported = new AtomicReference<>();
 
     public PermissionSettings(AgentProperties properties, SettingsStore store) {
         this.store = store;
         this.mode = new AtomicReference<>(restore(properties.permissionMode()));
-        this.sandboxEnabled = new AtomicBoolean(restoreSandbox());
-        OsSandbox.setEnabledSupplier(this::sandboxEnabled);
+        this.sandboxMode = new AtomicReference<>(restoreSandboxMode());
+        OsSandbox.setModeSupplier(this::sandboxMode);
+        OsSandbox.setEnabledSupplier(() -> sandboxMode.get().sandboxed());
     }
 
     public PermissionMode mode() {
@@ -58,19 +60,46 @@ public class PermissionSettings {
         return mode.getAndSet(next);
     }
 
-    /** 命令沙箱开关：默认关闭，开启后立即对后续命令执行生效。 */
+    /** 命令沙箱模式：只读 / 工作区可写 / 完全访问。 */
+    public SandboxMode sandboxMode() {
+        SandboxMode current = sandboxMode.get();
+        return current == null ? SandboxMode.WORKSPACE_WRITE : current;
+    }
+
+    /** 兼容旧调用方：只有「完全访问」算未启用沙箱。 */
     public boolean sandboxEnabled() {
-        return sandboxEnabled.get();
+        return sandboxMode().sandboxed();
     }
 
-    /** 保存命令沙箱开关并立即生效；返回切换前的状态。 */
+    /** 保存沙箱模式并立即生效；返回切换前的模式。 */
+    public SandboxMode updateSandboxMode(SandboxMode next) {
+        Objects.requireNonNull(next, "sandbox mode must not be null");
+        store.save(SANDBOX_MODE_KEY, next.name());
+        store.save(SANDBOX_KEY, Boolean.toString(next.sandboxed()));
+        return sandboxMode.getAndSet(next);
+    }
+
+    /** 兼容旧接口：true 映射到工作区可写，false 映射到完全访问。 */
     public boolean updateSandboxEnabled(boolean enabled) {
-        store.save(SANDBOX_KEY, Boolean.toString(enabled));
-        return sandboxEnabled.getAndSet(enabled);
+        boolean previous = sandboxEnabled();
+        updateSandboxMode(enabled ? SandboxMode.WORKSPACE_WRITE : SandboxMode.DANGER_FULL_ACCESS);
+        return previous;
     }
 
-    private boolean restoreSandbox() {
-        return store.find(SANDBOX_KEY).map(raw -> Boolean.parseBoolean(raw.strip())).orElse(false);
+    private SandboxMode restoreSandboxMode() {
+        String saved = store.find(SANDBOX_MODE_KEY).orElse(null);
+        if (saved != null && !saved.isBlank()) {
+            SandboxMode parsed = SandboxMode.parse(saved, SandboxMode.WORKSPACE_WRITE);
+            log.info("命令沙箱模式使用库中保存的值: {}", parsed);
+            return parsed;
+        }
+        // 旧版本只存布尔：true 视为工作区可写，false 视为完全访问。
+        String legacy = store.find(SANDBOX_KEY).orElse(null);
+        if (legacy != null && !legacy.isBlank()) {
+            return Boolean.parseBoolean(legacy.strip()) ? SandboxMode.WORKSPACE_WRITE : SandboxMode.DANGER_FULL_ACCESS;
+        }
+        // 没选过：平台能建立沙箱就默认工作区可写；建立不了则显式完全访问（有标签，不静默）。
+        return OsSandbox.sandboxAvailable() ? SandboxMode.WORKSPACE_WRITE : SandboxMode.DANGER_FULL_ACCESS;
     }
 
     private PermissionMode restore(PermissionMode fallback) {

@@ -72,14 +72,18 @@ export function UserMessage({ row }: { row: UserRow }) {
   return (
     <>
       <article className="msg msg-user" tabIndex={-1} data-row-key={row.key} data-nav-key={row.key} data-sequence={row.sequence ?? undefined}>
-        <div className="bubble">
-          {(parts.body || files.length > 0) && <div className="bubble-flow">{renderMessageBody(parts.body, files, setPreviewFile)}</div>}
-          {images.length > 0 && (
-            <div className="bubble-images">
-              {images.map((image) => <ImageThumb key={image.url || image.path || image.name} image={image} onPreview={setPreviewFile} />)}
-            </div>
-          )}
-        </div>
+        {images.length > 0 && (
+          <div className={`msg-user-media bubble-images${images.length === 1 ? ' is-single' : ' is-multi'}`}>
+            {images.map((image, index) => (
+              <ImageThumb key={`${index}-${image.url || image.path || image.name || 'img'}`} image={image} onPreview={setPreviewFile} />
+            ))}
+          </div>
+        )}
+        {(parts.body || files.length > 0) && (
+          <div className="bubble">
+            <div className="bubble-flow">{renderMessageBody(parts.body, files, setPreviewFile)}</div>
+          </div>
+        )}
         {canPeek && (
           <ActionButton variant="ghost" size="xs" className="msg-peek-fold" label="收起" onClick={() => setOpen(false)} />
         )}
@@ -129,6 +133,7 @@ function ImageThumb({ image, onPreview }: { image: MessageAttachment; onPreview?
         variant="ghost"
         size="sm"
         className="bubble-image-action"
+        title={`${name}（点击查看大图）`}
         aria-label={`预览图片 ${name}`}
         onClick={(event) => {
           event.currentTarget.focus({ preventScroll: true });

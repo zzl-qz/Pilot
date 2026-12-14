@@ -40,8 +40,8 @@ class ProjectControllerTest {
     void createAndQueryExposeProjectSecurityPreset() {
         ProjectController controller = controller();
 
-        ProjectController.ProjectResponse created = controller.create(
-            new ProjectController.CreateProjectRequest("安全仓库", List.of(projectDir.toString()), null, "ask", true));
+        ProjectController.ProjectResponse created = controller.create(new ProjectController.CreateProjectRequest("安全仓库",
+            List.of(projectDir.toString()), null, "ask", true, null));
 
         assertEquals("ASK", created.permissionMode());
         assertEquals(Boolean.TRUE, created.sandboxEnabled());
@@ -60,7 +60,7 @@ class ProjectControllerTest {
     void patchRenamesWithoutClobberingPresetAndSupportsUpdatingOrResettingPreset() {
         ProjectController controller = controller();
         ProjectController.ProjectResponse created = controller.create(new ProjectController.CreateProjectRequest("仓库 A",
-            List.of(projectDir.toString()), null, "AUTO_EDIT", true));
+            List.of(projectDir.toString()), null, "AUTO_EDIT", true, null));
 
         // 1. 仅重命名：不得覆盖既有安全预设
         ProjectController.ProjectResponse renamed =
@@ -77,22 +77,36 @@ class ProjectControllerTest {
         assertEquals(Boolean.TRUE, modeOnly.sandboxEnabled());
 
         // 3. 完整保存并复位为继承全局（null / 空字符串）
-        ProjectController.ProjectResponse inherited =
-            controller.rename(created.id(), new ProjectController.RenameProjectRequest("仓库 A-继承", "", null, true));
+        ProjectController.ProjectResponse inherited = controller.rename(created.id(),
+            new ProjectController.RenameProjectRequest("仓库 A-继承", "", null, null, true));
         assertEquals("仓库 A-继承", inherited.name());
         assertNull(inherited.permissionMode());
         assertNull(inherited.sandboxEnabled());
 
         // 4. 独立安全预设端点支持切换和清空
-        ProjectController.ProjectResponse updated =
-            controller.updateSecurityPreset(created.id(), new ProjectController.SecurityPresetRequest("AUTO", false));
+        ProjectController.ProjectResponse updated = controller.updateSecurityPreset(created.id(),
+            new ProjectController.SecurityPresetRequest("AUTO", false, null));
         assertEquals("AUTO", updated.permissionMode());
         assertEquals(Boolean.FALSE, updated.sandboxEnabled());
 
-        ProjectController.ProjectResponse cleared =
-            controller.updateSecurityPreset(created.id(), new ProjectController.SecurityPresetRequest(null, null));
+        ProjectController.ProjectResponse cleared = controller.updateSecurityPreset(created.id(),
+            new ProjectController.SecurityPresetRequest(null, null, null));
         assertNull(cleared.permissionMode());
         assertNull(cleared.sandboxEnabled());
+    }
+
+    @Test
+    void projectSandboxModeRoundTripsAndDerivesLegacyBoolean() {
+        ProjectController controller = controller();
+        ProjectController.ProjectResponse created = controller.create(new ProjectController.CreateProjectRequest("只读项目",
+            List.of(projectDir.toString()), null, null, null, "READ_ONLY"));
+        assertEquals("READ_ONLY", created.sandboxMode());
+        assertEquals(Boolean.TRUE, created.sandboxEnabled());
+
+        ProjectController.ProjectResponse updated = controller.updateSecurityPreset(created.id(),
+            new ProjectController.SecurityPresetRequest(null, false, null));
+        assertEquals("DANGER_FULL_ACCESS", updated.sandboxMode());
+        assertEquals(Boolean.FALSE, updated.sandboxEnabled());
     }
 
     @Test
@@ -100,17 +114,17 @@ class ProjectControllerTest {
         ProjectController controller = controller();
         ResponseStatusException createErr = assertThrows(ResponseStatusException.class,
             () -> controller.create(new ProjectController.CreateProjectRequest("坏配置", List.of(projectDir.toString()),
-                null, "ROOT_ADMIN", true)));
+                null, "ROOT_ADMIN", true, null)));
         assertEquals(400, createErr.getStatusCode().value());
 
         ProjectController.ProjectResponse created =
             controller.create(new ProjectController.CreateProjectRequest("正常项目", List.of(projectDir.toString()), null));
         ResponseStatusException patchErr = assertThrows(ResponseStatusException.class, () -> controller
-            .rename(created.id(), new ProjectController.RenameProjectRequest("正常项目", "INVALID", null, true)));
+            .rename(created.id(), new ProjectController.RenameProjectRequest("正常项目", "INVALID", null, null, true)));
         assertEquals(400, patchErr.getStatusCode().value());
 
         ResponseStatusException putErr = assertThrows(ResponseStatusException.class, () -> controller
-            .updateSecurityPreset(created.id(), new ProjectController.SecurityPresetRequest("INVALID", false)));
+            .updateSecurityPreset(created.id(), new ProjectController.SecurityPresetRequest("INVALID", false, null)));
         assertEquals(400, putErr.getStatusCode().value());
     }
 }

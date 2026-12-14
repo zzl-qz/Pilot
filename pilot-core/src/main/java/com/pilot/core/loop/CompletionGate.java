@@ -59,7 +59,7 @@ final class CompletionGate {
 
     private final BooleanSupplier enabled;
     private final String goal;
-    private final boolean readOnlySession;
+    private final BooleanSupplier readOnlySession;
     private final boolean selfReviewEnabled;
     private final RefactorEvidenceGate evidenceGate;
     /** 本轮开始前就已经失败、且之后没有变化的检查。 */
@@ -116,9 +116,14 @@ final class CompletionGate {
 
     CompletionGate(BooleanSupplier enabled, String goal, LintGate lintGate, boolean readOnlySession,
         boolean selfReviewEnabled) {
+        this(enabled, goal, lintGate, () -> readOnlySession, selfReviewEnabled);
+    }
+
+    CompletionGate(BooleanSupplier enabled, String goal, LintGate lintGate, BooleanSupplier readOnlySession,
+        boolean selfReviewEnabled) {
         this.enabled = enabled == null ? () -> false : enabled;
         this.goal = goal;
-        this.readOnlySession = readOnlySession;
+        this.readOnlySession = readOnlySession == null ? () -> false : readOnlySession;
         this.selfReviewEnabled = selfReviewEnabled;
         this.evidenceGate = new RefactorEvidenceGate(goal);
         this.lintGate = lintGate == null ? LintGate.disabled() : lintGate;
@@ -138,7 +143,7 @@ final class CompletionGate {
     }
 
     boolean isReadOnlySession() {
-        return readOnlySession || GoalIntent.isExplicitReadOnly(goal);
+        return readOnlySession.getAsBoolean() || GoalIntent.isExplicitReadOnly(goal);
     }
 
     /** 本轮是否已产生经当前版本验证通过的实质代码交付（过滤临时文件；纯文档/未验证改动不得绕过未完成计划）。 */

@@ -56,6 +56,7 @@ export interface DesktopBridge {
   saveSessionMarkdown(name: string, text: string): Promise<{ ok: boolean; canceled?: boolean; path?: string; error?: string }>;
   onBrowserOpen(callback: (url: string) => void): () => void;
   onNavigationNotice(callback: (message: string) => void): () => void;
+  openExternalUrl?(url: string): Promise<DesktopAction>;
   reloadWorkbench(): Promise<DesktopAction>;
   onWorkbenchCommand(callback: (command: string) => void): () => void;
   copyPairingCode(code: string): Promise<DesktopAction>;

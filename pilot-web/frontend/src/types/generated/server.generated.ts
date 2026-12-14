@@ -733,6 +733,7 @@ export interface ProjectControllerProjectResponse {
   lastActiveAt: string;
   permissionMode?: string | null;
   sandboxEnabled?: boolean | null;
+  sandboxMode: string;
 }
 
 /** ProjectController.java / AgentsFile */
@@ -1203,7 +1204,9 @@ export interface SettingsControllerSettingsResponse {
   planningModel: string;
   executionModel: string;
   completionChecks?: boolean;
+  planApprovalBeforeEdit: boolean;
   sandboxEnabled: boolean;
+  sandboxMode: string;
   sandboxStatus: string;
   runCostCapUsd: number;
   dailyCostCapUsd: number;

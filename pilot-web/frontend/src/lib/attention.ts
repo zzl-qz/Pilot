@@ -201,7 +201,8 @@ export function classifyApprovalRisk(
   let category = '工具操作';
   if (unsandboxedOnce) category = '脱离沙箱（仅本次）';
   else if (name === 'run_command' || name === 'command_input' || name === 'stop_command') category = '执行命令';
-  else if (name === 'edit_file' || name === 'create_file' || name === 'apply_patch' || name === 'office') category = '修改文件';
+  else if (name === 'edit_file' || name === 'write_file' || name === 'create_file' || name === 'apply_patch'
+    || name === 'office') category = '修改文件';
   else if (name === 'mcp_tools' || name === 'mcp_call') category = '外部工具';
   else if (name === 'browser' || name === 'browser_agent') category = '浏览器操作';
   else if (name === 'hook_command') category = '工作区钩子';
@@ -326,7 +327,7 @@ export function suggestAllowRule(
     };
   }
 
-  if (name === 'edit_file' || name === 'create_file' || name === 'apply_patch') {
+  if (name === 'edit_file' || name === 'write_file' || name === 'create_file' || name === 'apply_patch') {
     const rawPath = typeof structuredArgs?.path === 'string' ? structuredArgs.path.trim().replace(/\\/g, '/') : '';
     const firstDir = rawPath && rawPath.includes('/') ? rawPath.replace(/^\.\//, '').split('/')[0] : '';
     if (firstDir && firstDir !== '.' && firstDir !== '..' && !/[:*()[\]]/.test(firstDir)) {
@@ -337,8 +338,7 @@ export function suggestAllowRule(
     }
     return {
       rule: name,
-      label: name === 'create_file' ? '记住新建文件' : '记住文件修改'
-    };
+      label: name === 'create_file' ? '记住新建文件' : '记住文件修改'    };
   }
 
   return null;

@@ -18,6 +18,7 @@ import java.util.function.Function;
 import com.pilot.core.runtime.ExecutablePath;
 import com.pilot.core.util.FileNames;
 import com.pilot.core.util.HostOs;
+import com.pilot.core.util.PilotTemp;
 import com.pilot.core.util.Sha256;
 import com.pilot.kit.util.Checks;
 import com.pilot.kit.util.Copies;
@@ -194,11 +195,9 @@ public final class LspManager implements AutoCloseable {
 
     private static Path jdtlsDataDir(Path workspaceRoot) {
         String hash = Sha256.hex(workspaceRoot.toString().getBytes(StandardCharsets.UTF_8)).substring(0, 16);
-        Path dir = Path.of(System.getProperty("java.io.tmpdir"), "pilot-jdtls-data", hash);
         try {
-            Files.createDirectories(dir);
-            return dir;
-        } catch (IOException e) {
+            return PilotTemp.directory("jdtls/" + hash);
+        } catch (RuntimeException e) {
             return null;
         }
     }

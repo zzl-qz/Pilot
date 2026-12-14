@@ -85,6 +85,30 @@ class SettingsApiTest {
     }
 
     @Test
+    void planApprovalBeforeEditDefaultsOffRoundTripsAndRejectsNullPayload() throws Exception {
+        mvc.perform(get("/api/settings")).andExpect(status().isOk())
+            .andExpect(jsonPath("$.planApprovalBeforeEdit").value(false));
+        try {
+            mvc.perform(put("/api/settings/plan-approval").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"enabled\":true}")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.planApprovalBeforeEdit").value(true));
+            mvc.perform(get("/api/settings")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.planApprovalBeforeEdit").value(true));
+
+            mvc.perform(put("/api/settings/plan-approval").contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isBadRequest());
+            mvc.perform(put("/api/settings/plan-approval")).andExpect(status().isBadRequest());
+
+            mvc.perform(put("/api/settings/plan-approval").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"enabled\":false}")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.planApprovalBeforeEdit").value(false));
+        } finally {
+            mvc.perform(put("/api/settings/plan-approval").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"enabled\":false}")).andExpect(status().isOk());
+        }
+    }
+
+    @Test
     void exposesAttachmentBudgetFromServerConfiguration() throws Exception {
         mvc.perform(get("/api/settings")).andExpect(status().isOk())
             .andExpect(jsonPath("$.attachmentLimits.maxFiles").value(64))

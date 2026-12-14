@@ -27,6 +27,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
+import com.pilot.core.exec.SandboxMode;
 import com.pilot.core.permission.PermissionMode;
 import com.pilot.core.project.Project;
 import com.pilot.core.project.ProjectRepository;
@@ -95,8 +96,9 @@ public class ProjectController {
         Instant now = clock.instant();
         Project project =
             projects.create("prj_" + UUID.randomUUID(), name(request.name()), folders, gitHead(folders.get(0)), now);
-        if (permissionMode != null || request.sandboxEnabled() != null) {
-            projects.updateSecurityPreset(project.id(), permissionMode, request.sandboxEnabled(), now);
+        if (permissionMode != null || request.sandboxEnabled() != null || request.sandboxMode() != null) {
+            projects.updateSecurityPreset(project.id(), permissionMode,
+                sandboxMode(request.sandboxMode(), request.sandboxEnabled()), now);
             project = require(project.id());
         }
         if (request.agents() != null && !request.agents().isBlank()) {
@@ -113,7 +115,8 @@ public class ProjectController {
         Checks.isNotNull(request, () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "name must not be blank"));
         boolean hasName = request.name() != null;
         boolean replacePreset = Boolean.TRUE.equals(request.updateSecurityPreset());
-        boolean hasPreset = replacePreset || request.permissionMode() != null || request.sandboxEnabled() != null;
+        boolean hasPreset = replacePreset || request.permissionMode() != null || request.sandboxEnabled() != null
+            || request.sandboxMode() != null;
         Checks.isTrue(hasName || hasPreset,
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "name must not be blank"));
         if (hasName) {
@@ -121,13 +124,13 @@ public class ProjectController {
                 () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "name must not be blank"));
         }
         String nextMode = existing.permissionMode();
-        Boolean nextSandbox = existing.sandboxEnabled();
+        SandboxMode nextSandbox = existing.sandboxMode();
         if (hasPreset) {
             if (replacePreset || request.permissionMode() != null) {
                 nextMode = normalizePermissionMode(request.permissionMode());
             }
-            if (replacePreset || request.sandboxEnabled() != null) {
-                nextSandbox = request.sandboxEnabled();
+            if (replacePreset || request.sandboxEnabled() != null || request.sandboxMode() != null) {
+                nextSandbox = sandboxMode(request.sandboxMode(), request.sandboxEnabled());
             }
         }
         Instant now = clock.instant();
@@ -146,7 +149,7 @@ public class ProjectController {
         @RequestBody(required = false) SecurityPresetRequest request) {
         require(id);
         String nextMode = request == null ? null : normalizePermissionMode(request.permissionMode());
-        Boolean nextSandbox = request == null ? null : request.sandboxEnabled();
+        SandboxMode nextSandbox = request == null ? null : sandboxMode(request.sandboxMode(), request.sandboxEnabled());
         boolean updated = projects.updateSecurityPreset(id, nextMode, nextSandbox, clock.instant());
         Checks.isTrue(updated, () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "project not found: " + id));
         return response(require(id));
@@ -314,6 +317,19 @@ public class ProjectController {
             () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "project not found: " + id));
     }
 
+    /** 解析项目沙箱模式：优先 mode，其次兼容旧布尔；都为空表示继承全局。 */
+    private static SandboxMode sandboxMode(String raw, Boolean enabled) {
+        if (raw != null && !raw.isBlank()) {
+            SandboxMode parsed = SandboxMode.parse(raw, null);
+            if (parsed == null) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "不支持的沙箱模式：" + raw.strip() + "（仅支持 READ_ONLY / WORKSPACE_WRITE / DANGER_FULL_ACCESS 或留空继承全局）");
+            }
+            return parsed;
+        }
+        return enabled == null ? null : enabled ? SandboxMode.WORKSPACE_WRITE : SandboxMode.DANGER_FULL_ACCESS;
+    }
+
     private static String normalizePermissionMode(String raw) {
         if (raw == null || raw.isBlank()) {
             return null;
@@ -336,28 +352,29 @@ public class ProjectController {
             owned.stream().filter(session -> session.isBlank() && !session.archived()).findFirst().orElse(null);
         return new ProjectResponse(project.id(), project.name(), project.folders(), project.baseCommit(), owned.size(),
             blank == null ? null : blank.id(), blank == null ? 0 : 1, project.createdAt(), project.updatedAt(),
-            lastActive, project.permissionMode(), project.sandboxEnabled());
+            lastActive, project.permissionMode(), project.sandboxEnabled(),
+            project.sandboxMode() == null ? null : project.sandboxMode().name());
     }
 
     public record CreateProjectRequest(String name, List<String> folders, String agents, String permissionMode,
-        Boolean sandboxEnabled) {
+        Boolean sandboxEnabled, String sandboxMode) {
         public CreateProjectRequest(String name, List<String> folders, String agents) {
-            this(name, folders, agents, null, null);
+            this(name, folders, agents, null, null, null);
         }
     }
 
-    public record RenameProjectRequest(String name, String permissionMode, Boolean sandboxEnabled,
+    public record RenameProjectRequest(String name, String permissionMode, Boolean sandboxEnabled, String sandboxMode,
         Boolean updateSecurityPreset) {
         public RenameProjectRequest(String name) {
-            this(name, null, null, null);
+            this(name, null, null, null, null);
         }
 
         public RenameProjectRequest(String name, String permissionMode, Boolean sandboxEnabled) {
-            this(name, permissionMode, sandboxEnabled, null);
+            this(name, permissionMode, sandboxEnabled, null, null);
         }
     }
 
-    public record SecurityPresetRequest(String permissionMode, Boolean sandboxEnabled) {
+    public record SecurityPresetRequest(String permissionMode, Boolean sandboxEnabled, String sandboxMode) {
     }
 
     public record FoldersRequest(List<String> folders) {
@@ -380,6 +397,6 @@ public class ProjectController {
      */
     public record ProjectResponse(String id, String name, List<String> folders, String baseCommit, int sessionCount,
         String blankSessionId, int blankCount, Instant createdAt, Instant updatedAt, Instant lastActiveAt,
-        String permissionMode, Boolean sandboxEnabled) {
+        String permissionMode, Boolean sandboxEnabled, String sandboxMode) {
     }
 }

@@ -7,6 +7,8 @@ import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
+import com.pilot.core.exec.SandboxMode;
+
 /** 进程内项目存储：无数据库模式与测试使用。 */
 public final class InMemoryProjectRepository implements ProjectRepository {
     private final ConcurrentMap<String, Project> projects = new ConcurrentHashMap<>();
@@ -49,12 +51,12 @@ public final class InMemoryProjectRepository implements ProjectRepository {
     }
 
     @Override
-    public boolean updateSecurityPreset(String id, String permissionMode, Boolean sandboxEnabled, Instant now) {
+    public boolean updateSecurityPreset(String id, String permissionMode, SandboxMode sandboxMode, Instant now) {
         Project existing = projects.get(id);
         if (existing == null) {
             return false;
         }
-        projects.put(id, existing.withSecurityPreset(permissionMode, sandboxEnabled, now));
+        projects.put(id, existing.withSecurityPreset(permissionMode, sandboxMode, now));
         return true;
     }
 

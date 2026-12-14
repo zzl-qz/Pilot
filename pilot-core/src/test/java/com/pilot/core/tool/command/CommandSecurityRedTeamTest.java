@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.net.URI;
+import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -14,6 +15,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -158,9 +160,17 @@ class CommandSecurityRedTeamTest {
         Path outside = Files.createDirectory(tempDir.resolve("outside"));
         Files.writeString(outside.resolve("secret.txt"), "top-secret");
         Path linkToOutside = workspace.resolve("escape-link");
-        Files.createSymbolicLink(linkToOutside, outside);
+        try {
+            Files.createSymbolicLink(linkToOutside, outside);
+        } catch (FileSystemException e) {
+            Assumptions.assumeTrue(false, "Windows 缺少创建符号链接权限，跳过该用例");
+        }
         Path dangling = workspace.resolve("dangling");
-        Files.createSymbolicLink(dangling, outside.resolve("nonexistent.txt"));
+        try {
+            Files.createSymbolicLink(dangling, outside.resolve("nonexistent.txt"));
+        } catch (FileSystemException e) {
+            Assumptions.assumeTrue(false, "Windows 缺少创建符号链接权限，跳过该用例");
+        }
 
         PathValidator validator = new PathValidator(workspace);
         assertThrows(WorkspaceViolationException.class, () -> validator.resolve("../outside/secret.txt"));

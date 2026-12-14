@@ -1,0 +1,169 @@
+package com.pilot.core.exec;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import com.pilot.core.util.HostOs;
+
+class BuildToolEnvironmentTest {
+    @TempDir
+    Path workspace;
+
+    @Test
+    void upgradesOlderJavaHomeForBuildTools() throws IOException {
+        Path pilot = jdk("pilot-jdk", "25.0.5");
+        Path older = jdk("jdk-17", "17.0.11");
+        Map<String, String> environment = environment(older.toString());
+
+        BuildToolEnvironment.applyTo(environment, List.of("mvnw.cmd", "-q", "-pl", "pilot-core", "test"),
+            pilot.toString());
+
+        assertEquals(pilot.toString(), environment.get("JAVA_HOME"));
+        assertTrue(environment.get("PATH").startsWith(pilot.resolve("bin").toString()), environment.get("PATH"));
+    }
+
+    @Test
+    void upgradesLegacyVersionScheme() throws IOException {
+        Path pilot = jdk("pilot-jdk", "25.0.5");
+        Path older = jdk("jdk-8", "1.8.0_412");
+        Map<String, String> environment = environment(older.toString());
+
+        BuildToolEnvironment.applyTo(environment, List.of("mvn", "test"), pilot.toString());
+
+        assertEquals(pilot.toString(), environment.get("JAVA_HOME"));
+    }
+
+    @Test
+    void keepsUserJavaHomeThatIsNewer() throws IOException {
+        Path pilot = jdk("pilot-jdk", "25.0.5");
+        Path newer = jdk("jdk-26", "26.0.1");
+        Map<String, String> environment = environment(newer.toString());
+
+        BuildToolEnvironment.applyTo(environment, List.of("gradlew.bat", "build"), pilot.toString());
+
+        assertEquals(newer.toString(), environment.get("JAVA_HOME"));
+    }
+
+    @Test
+    void ignoresNonBuildCommands() throws IOException {
+        Path pilot = jdk("pilot-jdk", "25.0.5");
+        Path older = jdk("jdk-17", "17.0.11");
+        Map<String, String> environment = environment(older.toString());
+
+        BuildToolEnvironment.applyTo(environment, List.of("node", "--test", "scripts/package.test.mjs"),
+            pilot.toString());
+
+        assertEquals(older.toString(), environment.get("JAVA_HOME"));
+    }
+
+    @Test
+    void fillsMissingJavaHome() throws IOException {
+        Path pilot = jdk("pilot-jdk", "25.0.5");
+        Map<String, String> environment = new LinkedHashMap<>();
+        environment.put("PATH", "/usr/bin");
+
+        BuildToolEnvironment.applyTo(environment, List.of("/opt/app/./mvnw", "verify"), pilot.toString());
+
+        assertEquals(pilot.toString(), environment.get("JAVA_HOME"));
+        assertEquals(pilot.resolve("bin") + File.pathSeparator + "/usr/bin", environment.get("PATH"));
+    }
+
+    @Test
+    void ignoresPilotHomeWithoutCompiler() throws IOException {
+        Path runtimeOnly = Files.createDirectory(workspace.resolve("jlink-runtime"));
+        Path bin = Files.createDirectory(runtimeOnly.resolve("bin"));
+        Files.createFile(bin.resolve(HostOs.isWindows() ? "java.exe" : "java"));
+        Path older = jdk("jdk-17", "17.0.11");
+        Map<String, String> environment = environment(older.toString());
+
+        BuildToolEnvironment.applyTo(environment, List.of("mvn", "test"), runtimeOnly.toString());
+
+        assertEquals(older.toString(), environment.get("JAVA_HOME"));
+    }
+
+    @Test
+    void guardsInTreeMavenBuildAgainstClasspathWipe() throws IOException {
+        Path project = Files.createDirectory(workspace.resolve("project"));
+        Path classes = Files.createDirectories(project.resolve("pilot-core/target/classes"));
+        Map<String, String> environment = environment("/jdk");
+        List<String> command = List.of("cmd", "/c", "set JAVA_HOME=D:\\jdk-25&& mvnw.cmd -q -pl pilot-core compile");
+
+        BuildToolEnvironment.applyMavenIncrementalGuard(environment, command, project, classes.toString());
+
+        assertEquals("-Dmaven.compiler.useIncrementalCompilation=false", environment.get("MAVEN_ARGS"));
+    }
+
+    @Test
+    void keepsExistingMavenArgsWhenGuarding() throws IOException {
+        Path project = Files.createDirectory(workspace.resolve("project"));
+        Path classes = Files.createDirectories(project.resolve("pilot-core/target/classes"));
+        Map<String, String> environment = environment("/jdk");
+        environment.put("MAVEN_ARGS", "-X");
+
+        BuildToolEnvironment.applyMavenIncrementalGuard(environment, List.of("mvn", "compile"), project,
+            classes.toString());
+
+        assertEquals("-Dmaven.compiler.useIncrementalCompilation=false -X", environment.get("MAVEN_ARGS"));
+    }
+
+    @Test
+    void leavesBuildsOutsideRunningClasspathAlone() throws IOException {
+        Path project = Files.createDirectory(workspace.resolve("project"));
+        Path classes = Files.createDirectories(workspace.resolve("elsewhere/target/classes"));
+        Map<String, String> environment = environment("/jdk");
+
+        BuildToolEnvironment.applyMavenIncrementalGuard(environment, List.of("mvn", "compile"), project,
+            classes.toString());
+
+        assertFalse(environment.containsKey("MAVEN_ARGS"));
+    }
+
+    @Test
+    void guardsOnlyMavenBuilds() throws IOException {
+        Path project = Files.createDirectory(workspace.resolve("project"));
+        Path classes = Files.createDirectories(project.resolve("pilot-core/target/classes"));
+        Map<String, String> gradle = environment("/jdk");
+        Map<String, String> node = environment("/jdk");
+        Map<String, String> guarded = environment("/jdk");
+        guarded.put("MAVEN_ARGS", "-Dmaven.compiler.useIncrementalCompilation=false");
+
+        BuildToolEnvironment.applyMavenIncrementalGuard(gradle, List.of("gradlew.bat", "build"), project,
+            classes.toString());
+        BuildToolEnvironment.applyMavenIncrementalGuard(node, List.of("node", "--test", "x.mjs"), project,
+            classes.toString());
+        BuildToolEnvironment.applyMavenIncrementalGuard(guarded, List.of("mvn", "compile"), project,
+            classes.toString());
+
+        assertFalse(gradle.containsKey("MAVEN_ARGS"));
+        assertFalse(node.containsKey("MAVEN_ARGS"));
+        assertEquals("-Dmaven.compiler.useIncrementalCompilation=false", guarded.get("MAVEN_ARGS"));
+    }
+
+    private static Map<String, String> environment(String javaHome) {
+        Map<String, String> environment = new LinkedHashMap<>();
+        environment.put("JAVA_HOME", javaHome);
+        environment.put("PATH", "/usr/bin");
+        return environment;
+    }
+
+    private Path jdk(String name, String version) throws IOException {
+        Path home = Files.createDirectory(workspace.resolve(name));
+        Path bin = Files.createDirectory(home.resolve("bin"));
+        Files.createFile(bin.resolve(HostOs.isWindows() ? "java.exe" : "java"));
+        Files.createFile(bin.resolve(HostOs.isWindows() ? "javac.exe" : "javac"));
+        Files.writeString(home.resolve("release"), "JAVA_VERSION=\"" + version + "\"\n");
+        return home;
+    }
+}

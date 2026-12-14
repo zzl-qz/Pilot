@@ -17,6 +17,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
+import com.pilot.core.exec.BuildToolEnvironment;
 import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.runtime.ExecutablePath;
 import com.pilot.core.util.HostOs;
@@ -228,7 +229,7 @@ public final class LocalCodeChecker {
             int exitCode = safe.stripLeading().startsWith("ERROR:") ? -1 : 0;
             return new ProcessOutcome(exitCode, safe, false);
         }
-        return runProcessOutcomeMillis(plan.workingDir, plan.command, timeoutMillis, plan.kind);
+        return runProcessOutcomeMillis(plan.workingDir, plan.command, timeoutMillis);
     }
 
     private CheckPlan resolvePlan(Path target) {
@@ -782,25 +783,18 @@ public final class LocalCodeChecker {
     }
 
     private static String runProcess(Path directory, List<String> command, long timeoutSeconds) {
-        ProcessOutcome outcome =
-            runProcessOutcomeMillis(directory, command, TimeUnit.SECONDS.toMillis(timeoutSeconds), null);
+        ProcessOutcome outcome = runProcessOutcomeMillis(directory, command, TimeUnit.SECONDS.toMillis(timeoutSeconds));
         return outcome.timedOut() ? TIMEOUT_SENTINEL : outcome.output();
     }
 
-    private static ProcessOutcome runProcessOutcomeMillis(Path directory, List<String> command, long timeoutMillis,
-        Kind kind) {
+    private static ProcessOutcome runProcessOutcomeMillis(Path directory, List<String> command, long timeoutMillis) {
         Process process = null;
         try {
+            List<String> effective = command;
             ProcessBuilder builder =
-                new ProcessBuilder(command).directory(directory.toFile()).redirectErrorStream(true);
-            if (kind == Kind.MAVEN || kind == Kind.GRADLE) {
-                String currentJavaHome = System.getProperty("java.home");
-                String envJavaHome = builder.environment().get("JAVA_HOME");
-                if ((envJavaHome == null || envJavaHome.isBlank()) && currentJavaHome != null
-                    && !currentJavaHome.isBlank()) {
-                    builder.environment().put("JAVA_HOME", currentJavaHome);
-                }
-            }
+                new ProcessBuilder(effective).directory(directory.toFile()).redirectErrorStream(true);
+            BuildToolEnvironment.applyTo(builder.environment(), effective);
+            BuildToolEnvironment.applyMavenIncrementalGuard(builder.environment(), effective, directory);
             process = builder.start();
             try {
                 process.getOutputStream().close();

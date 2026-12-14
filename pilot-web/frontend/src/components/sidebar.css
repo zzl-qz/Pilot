@@ -99,25 +99,9 @@ html[data-theme] body .sidebar .new-task kbd {
 }
 
 /* === 3. Search Field & Status Filter Bar === */
-html[data-theme] body .sidebar .session-search-row {
-  display: grid;
-  container-type: inline-size;
-  align-items: center;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: var(--space-1);
-  margin: 0 0 var(--space-2);
-}
-
-html[data-theme] body .sidebar .message-search-link {
-  color: var(--ink-tertiary);
-  padding-inline: var(--space-1);
-  font-size: var(--text-sm);
-  min-height: var(--control-md);
-}
-
 html[data-theme] body .sidebar .session-search {
   min-height: var(--control-md);
-  min-width: 0;
+  margin: 0 0 var(--space-2);
   border-radius: var(--radius-sm);
 }
 
@@ -150,11 +134,11 @@ html[data-theme] body .sidebar .session-filter-bar {
   container-type: inline-size;
   display: flex;
   align-items: center;
-  gap: 2px;
-  padding: 0;
+  gap: 0;
+  padding: 2px;
   margin: 0 0 var(--space-2);
-  border-radius: 0;
-  background: transparent;
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
 }
 
 html[data-theme] body .sidebar .session-filter-pill.pilot-btn {
@@ -184,9 +168,10 @@ html[data-theme] body .sidebar .session-filter-pill.pilot-btn:hover:not(.is-acti
 
 html[data-theme] body .sidebar .session-filter-pill.pilot-btn.is-active {
   border-color: transparent;
-  background: var(--surface-active);
+  background: var(--surface-canvas);
   color: var(--ink-primary);
   font-weight: 600;
+  box-shadow: 0 1px 2px var(--border-subtle);
 }
 
 html[data-theme] body .sidebar .session-filter-count {
@@ -212,10 +197,30 @@ html[data-theme] body .sidebar .nav-count {
 }
 
 html[data-theme] body .sidebar .nav-empty {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
   padding: var(--space-2);
   color: var(--ink-tertiary);
   font-size: var(--text-sm);
   line-height: 1.55;
+}
+
+html[data-theme] body .sidebar .nav-empty-action.pilot-btn {
+  height: auto;
+  min-height: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--accent-primary);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+
+html[data-theme] body .sidebar .nav-empty-action.pilot-btn:hover {
+  background: transparent;
+  color: var(--accent-primary);
+  text-decoration: underline;
 }
 
 html[data-theme] body .sidebar .project-groups {
@@ -670,35 +675,45 @@ html[data-theme] body .sidebar .sidebar-memory-dismiss svg {
 
 /* === 2a. Sidebar Quick Utility Links === */
 html[data-theme] body .sidebar .sidebar-nav {
-  container-type: inline-size;
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-1);
   margin: 0 0 var(--space-2);
-}
-
-html[data-theme] body .sidebar .sidebar-nav:has(.sidebar-nav-badge) {
-  grid-template-columns: 1.4fr 1fr 1fr;
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 html[data-theme] body .sidebar .sidebar-nav-item.pilot-btn {
+  position: relative;
   width: 100%;
-  height: 28px;
-  min-height: 28px;
-  padding: 0 2px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0;
   border: 0;
   border-radius: var(--radius-xs);
-  justify-content: flex-start;
+  justify-content: center;
   color: var(--ink-secondary);
   font-size: var(--text-sm);
   font-weight: 500;
 }
 
 html[data-theme] body .sidebar .sidebar-nav-item.pilot-btn > span {
-  width: 100%;
+  width: auto;
   min-width: 0;
-  justify-content: flex-start;
-  gap: var(--space-1);
+  justify-content: center;
+  gap: 0;
+}
+
+html[data-theme] body .sidebar .sidebar-nav-item.has-badge::after {
+  content: '';
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--accent-primary);
+  pointer-events: none;
 }
 
 html[data-theme] body .sidebar .sidebar-nav-item.pilot-btn:hover {
@@ -748,12 +763,12 @@ html[data-theme] body .sidebar .sidebar-more-trigger {
   min-width: 0;
   height: var(--control-sm);
   min-height: var(--control-sm);
-  padding: 0 var(--space-1);
+  padding: 0 var(--space-2);
   border: 0;
   border-radius: var(--radius-xs);
   display: inline-flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   gap: var(--space-1);
   color: var(--ink-tertiary);
   font-size: var(--text-xs);
@@ -790,17 +805,13 @@ html[data-theme] body .sidebar .sidebar-more-trigger .ui-icon {
   height: 14px;
 }
 
-/* 收窄侧栏时先省掉装饰图标，让入口、状态和未读数量仍能读全。 */
-@container (max-width: 315px) {
-  html[data-theme] body .sidebar .message-search-link .sidebar-kbd { display: none; }
-}
+/* 收窄侧栏时收紧筛选芯片并省掉底栏装饰图标，让入口与状态数量仍能读全。 */
 @container (max-width: 227px) {
-  html[data-theme] body .sidebar :is(.sidebar-nav-item, .sidebar-footer-btn) > span > span:has(> .ui-icon),
+  html[data-theme] body .sidebar .sidebar-footer-btn > span > span:has(> .ui-icon),
   html[data-theme] body .sidebar .sidebar-more-trigger > .ui-icon {
     display: none;
   }
-  html[data-theme] body .sidebar .sidebar-nav-item.pilot-btn > span { justify-content: center; gap: 2px; }
-  html[data-theme] body .sidebar :is(.sidebar-nav-item, .session-filter-pill).pilot-btn { padding-inline: 2px; }
+  html[data-theme] body .sidebar .session-filter-pill.pilot-btn { padding-inline: 2px; }
   html[data-theme] body .sidebar .session-filter-pill.pilot-btn > span { gap: 1px; }
 }
 
@@ -943,7 +954,6 @@ html[data-theme] body .sidebar .rail-foot .workspace-chip.pilot-btn:hover {
   }
 
   html[data-theme] body .sidebar .new-task.pilot-btn,
-  html[data-theme] body .sidebar .message-search-link,
   html[data-theme] body .sidebar .sidebar-nav-item.pilot-btn,
   html[data-theme] body .sidebar .sidebar-footer-btn.pilot-btn,
   html[data-theme] body .sidebar .sidebar-more-trigger,
@@ -977,7 +987,13 @@ html[data-theme] body .sidebar .rail-foot .workspace-chip.pilot-btn:hover {
 
 html[data-theme] body .sidebar .sidebar-sandbox-badge.pilot-status-pill {
   flex: none;
+  height: 20px;
+  padding: 0 var(--space-1);
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--ink-tertiary);
   font-size: var(--text-xs);
+  font-weight: 500;
 }
 
 html[data-theme] body .sidebar .sidebar-kbd {

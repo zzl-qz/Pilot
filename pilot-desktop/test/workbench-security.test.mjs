@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { configuredWorkbenchUrl, extractWorkbenchBootstrap, installLocalControlCookie, workbenchOrigin, isWorkbenchUrl, trustedWorkbench, workbenchIpc, installWorkbenchNavigation } from '../workbench-security.mjs';
+import { configuredWorkbenchUrl, extractWorkbenchBootstrap, installLocalControlCookie, workbenchOrigin, isWorkbenchUrl, trustedWorkbench, workbenchIpc, installWorkbenchNavigation, validateExternalHttpUrl } from '../workbench-security.mjs';
 
 const home = 'http://127.0.0.1:9999';
 
@@ -145,4 +145,20 @@ test('工作台控制令牌优先走私有环境变量并从加载 URL 剥离，
     secure: false
   }]);
   assert.equal(await installLocalControlCookie({ cookies: { set: async () => {} } }, home, ''), false);
+});
+
+test('validateExternalHttpUrl 仅放行无凭据 HTTP/HTTPS 地址', () => {
+  assert.equal(validateExternalHttpUrl('https://github.com/zzl-qz/Pilot'), 'https://github.com/zzl-qz/Pilot');
+  assert.equal(validateExternalHttpUrl('  http://example.com/docs  '), 'http://example.com/docs');
+  for (const invalid of [
+    '',
+    '   ',
+    'file:///etc/passwd',
+    'javascript:alert(1)',
+    'data:text/html,hi',
+    'https://user:pass@github.com/zzl-qz/Pilot',
+    'not-a-url'
+  ]) {
+    assert.equal(validateExternalHttpUrl(invalid), null, invalid);
+  }
 });

@@ -2,6 +2,7 @@ package com.pilot.core.exec;
 
 import java.io.File;
 import java.io.IOException;
+import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -13,11 +14,13 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import com.pilot.core.util.FileTrees;
 import com.pilot.core.util.HostOs;
+import com.pilot.core.util.PilotTemp;
 import com.pilot.core.util.Sha256;
 import com.pilot.core.workspace.RealPaths;
 import com.pilot.kit.PilotBrand;
@@ -35,6 +38,7 @@ import com.pilot.kit.PilotBrand;
  * <p>Windows 用独立运行器创建写入受限令牌，并通过 {@code --deny} 锁定工作区与附加目录的 git 元数据与配置。
  */
 public final class OsSandbox {
+    private static final String WINDOWS_RUNNER_NAME = "pilot-sandbox.exe";
     private static final List<String> CACHE_DIRS = List.of(".m2", ".gradle", ".npm", ".cache", ".cargo", ".nuget");
     private static final List<String> SENSITIVE_HOME_SUBPATHS =
         List.of(".ssh", ".aws", ".gnupg", ".kube", ".docker/config.json", ".netrc", ".git-credentials", ".npmrc",
@@ -46,7 +50,13 @@ public final class OsSandbox {
     private static final Pattern DESKTOP_PORT_JSON = Pattern.compile("\"(?:cdpPort|controlPort)\"\\s*:\\s*(\\d+)");
     private static final Set<Integer> PROTECTED_LOCAL_PORTS = ConcurrentHashMap.newKeySet();
     private static final Set<Path> REGISTERED_SENSITIVE_PATHS = ConcurrentHashMap.newKeySet();
+    private static final Set<String> WINDOWS_SMOKE_SUCCESSES = ConcurrentHashMap.newKeySet();
+    private static final Set<String> WINDOWS_SMOKE_FAILURES = ConcurrentHashMap.newKeySet();
+    private static final Set<String> WINDOWS_PREPARED_KEYS = ConcurrentHashMap.newKeySet();
+    private static final ConcurrentHashMap<String, Object> WINDOWS_PREPARE_LOCKS = new ConcurrentHashMap<>();
+    private static final long WINDOWS_PREPARE_TIMEOUT_SECONDS = 180L;
     private static volatile BooleanSupplier runtimeEnabledSupplier;
+    private static volatile Supplier<SandboxMode> runtimeModeSupplier;
 
     private OsSandbox() {
     }
@@ -56,9 +66,100 @@ public final class OsSandbox {
         runtimeEnabledSupplier = supplier;
     }
 
-    /** 当前命令沙箱是否生效（默认关闭；可通过运行时开关或 -Dpilot.os.sandbox=true 开启）。 */
+    /**
+     * 按模式套沙箱：只读不授权工作区写入；工作区可写沿用现有边界；完全访问不套沙箱。
+     *
+     * @param mode 沙箱模式；{@code null} 时回退到全局开关（保持旧调用方行为）
+     */
+    public static Launch wrap(List<String> command, Path workspace, List<Path> extraWritable, SandboxMode mode) {
+        return wrapMode(command, workspace, Family.current(), networkAllowed(), extraWritable, mode, null);
+    }
+
+    /**
+     * 带工作目录的模式包装：Windows 运行器自己设置子进程 cwd，必须显式传 {@code --workdir}；
+     * macOS/Linux 由 ProcessBuilder 设置 cwd，不用重复传。
+     */
+    public static Launch wrap(List<String> command, Path workspace, List<Path> extraWritable, SandboxMode mode,
+        Path workdir) {
+        return wrapMode(command, workspace, Family.current(), networkAllowed(), extraWritable, mode, workdir);
+    }
+
+    static Launch wrapMode(List<String> command, Path workspace, Family family, boolean network,
+        List<Path> extraWritable, SandboxMode mode, Path workdir) {
+        if (mode == null) {
+            return wrap(command, workspace, family, network, extraWritable, null);
+        }
+        if (!mode.sandboxed()) {
+            return new Launch(List.copyOf(command), "隔离：已关闭（完全访问模式，命令直接在本机执行）", false);
+        }
+        Path root = real(workspace);
+        boolean writable = mode.workspaceWritable();
+        List<Path> writeRoots = writable ? writableRoots(root, family, extraWritable) : List.of();
+        List<Path> locked = writable ? protectedWrites(root, extraWritable) : List.of();
+        List<Path> projectRoots = RealPaths.visible(root, extraWritable, false);
+        List<Path> sensitiveReads = protectedReads(projectRoots);
+        Set<Integer> blockedPorts = protectedLocalPorts();
+        boolean readOnly = mode == SandboxMode.READ_ONLY;
+        return switch (family) {
+            case MAC -> mac(command, root, writeRoots, locked, sensitiveReads, blockedPorts, network, readOnly);
+            case LINUX -> linux(command, root, writeRoots, locked, sensitiveReads, network, readOnly);
+            case WINDOWS -> windows(command, root, writeRoots, locked, readOnly, workdir);
+        };
+    }
+
+    /** 绑定运行时沙箱模式（设置页里的只读 / 工作区可写 / 完全访问）；null 恢复默认。 */
+    public static void setModeSupplier(Supplier<SandboxMode> supplier) {
+        runtimeModeSupplier = supplier;
+    }
+
+    /**
+     * 当前生效的沙箱模式：显式 {@code -Dpilot.os.sandbox} 与严格模式优先，其次是运行时模式，
+     * 最后按平台可用性回退（可用则工作区可写，不可用则显式完全访问）。
+     */
+    public static SandboxMode currentMode() {
+        String explicit = System.getProperty("pilot.os.sandbox");
+        if (explicit != null && !explicit.isBlank()) {
+            return Boolean.parseBoolean(explicit.strip()) ? SandboxMode.WORKSPACE_WRITE
+                : SandboxMode.DANGER_FULL_ACCESS;
+        }
+        if (strictMode()) {
+            return SandboxMode.WORKSPACE_WRITE;
+        }
+        // 旧的布尔开关仍被设置页复用：显式关掉时直接落到完全访问，不能被下面的模式兜底覆盖成工作区可写。
+        BooleanSupplier enabled = runtimeEnabledSupplier;
+        if (enabled != null && !enabled.getAsBoolean()) {
+            return SandboxMode.DANGER_FULL_ACCESS;
+        }
+        Supplier<SandboxMode> supplier = runtimeModeSupplier;
+        if (supplier != null) {
+            SandboxMode mode = supplier.get();
+            if (mode != null) {
+                return mode;
+            }
+        }
+        return sandboxAvailable() ? SandboxMode.WORKSPACE_WRITE : SandboxMode.DANGER_FULL_ACCESS;
+    }
+
+    /** 当前命令沙箱是否生效：只有运行时档位显式为「完全访问」才算未启用。 */
     public static boolean isSandboxEnabled() {
-        return enabled();
+        // 不用 currentMode()：未选档位时它会按平台能力兜底成工作区可写，这里必须如实报告开关本身。
+        String explicit = System.getProperty("pilot.os.sandbox");
+        if (explicit != null && !explicit.isBlank()) {
+            return Boolean.parseBoolean(explicit.strip());
+        }
+        if (strictMode()) {
+            return true;
+        }
+        BooleanSupplier enabled = runtimeEnabledSupplier;
+        if (enabled != null && !enabled.getAsBoolean()) {
+            return false;
+        }
+        Supplier<SandboxMode> supplier = runtimeModeSupplier;
+        if (supplier == null) {
+            return true;
+        }
+        SandboxMode mode = supplier.get();
+        return mode == null || mode.sandboxed();
     }
 
     /** 返回当前操作系统平台支持的沙箱机制简述，供前端设置页展示跨平台能力状态。 */
@@ -67,9 +168,128 @@ public final class OsSandbox {
             case MAC -> Files.isExecutable(Path.of("/usr/bin/sandbox-exec")) ? "macOS Seatbelt 就绪"
                 : "macOS 未检测到 /usr/bin/sandbox-exec";
             case LINUX -> findBwrap(null) != null ? "Linux bubblewrap 就绪" : "Linux 未检测到 bubblewrap (bwrap)";
-            case WINDOWS -> hasWindowsRunnerConfigured() ? "Windows 受限令牌运行器就绪"
-                : "Windows 当前在本机执行（配置 pilot.windows.sandbox.runner 可启用受限令牌）";
+            case WINDOWS -> windowsRunner() != null ? "Windows 受限令牌运行器就绪"
+                : "Windows 未找到 pilot-sandbox.exe（fail-closed：命令不会执行，可用 scripts/build-windows-sandbox.ps1 构建）";
         };
+    }
+
+    /** Windows 是否找到了运行器；fail-closed 模式下这决定命令能不能跑。 */
+    public static boolean windowsRunnerPresent() {
+        return HostOs.isWindows() && windowsRunner() != null;
+    }
+
+    /**
+     * 在真正启动受限命令并开始 15s/30s 静默计时之前，先单独完成一次幂等的工作区与缓存 NTFS 权限授权（--prepare），
+     * 避免大工作区或 .m2 首次铺 ACL 时把命令本身的超时耗死；同一 JVM 对同一配置只准备一次。
+     *
+     * @return {@code null} 表示已就绪或无需准备；非空文本表示 fail-closed 拒绝原因
+     */
+    public static String prepareWindowsWorkspace(Path workspace, List<Path> extraWritable, SandboxMode mode) {
+        if (!HostOs.isWindows() || mode != SandboxMode.WORKSPACE_WRITE
+            || !"true".equalsIgnoreCase(System.getProperty("pilot.windows.sandbox.smoke", "true"))) {
+            return null;
+        }
+        Path runner = windowsRunner();
+        if (runner == null || !Files.isRegularFile(runner)) {
+            return null;
+        }
+        Path root = real(workspace);
+        List<Path> writable = writableRoots(root, Family.WINDOWS, extraWritable);
+        List<Path> writeRoots = windowsWriteRoots(writable, root);
+        List<Path> locked = protectedWrites(root, extraWritable);
+        Path temp = sandboxTempDirectory(root);
+        StringBuilder keyBuilder =
+            new StringBuilder(runnerFingerprint(runner)).append('\0').append(root).append('\0').append(temp);
+        for (Path writeRoot : writeRoots) {
+            keyBuilder.append('\0').append(writeRoot);
+        }
+        for (Path deny : locked) {
+            if (Files.exists(deny)) {
+                keyBuilder.append('\0').append(deny);
+            }
+        }
+        String key = keyBuilder.toString();
+        if (WINDOWS_PREPARED_KEYS.contains(key)) {
+            return null;
+        }
+        Object lock = WINDOWS_PREPARE_LOCKS.computeIfAbsent(key, ignored -> new Object());
+        synchronized (lock) {
+            if (WINDOWS_PREPARED_KEYS.contains(key)) {
+                return null;
+            }
+            List<String> argv = new ArrayList<>();
+            argv.add(runner.toString());
+            argv.add("--prepare");
+            argv.add("--workspace");
+            argv.add(root.toString());
+            argv.add("--temp");
+            argv.add(temp.toString());
+            for (Path writeRoot : writeRoots) {
+                argv.add("--write");
+                argv.add(writeRoot.toString());
+            }
+            for (Path deny : locked) {
+                if (Files.exists(deny)) {
+                    argv.add("--deny");
+                    argv.add(deny.toString());
+                }
+            }
+            try {
+                Process process = new ProcessBuilder(argv).redirectErrorStream(true).start();
+                StringBuilder out = new StringBuilder();
+                Thread reader = new Thread(() -> {
+                    try {
+                        out.append(new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
+                    } catch (IOException ignored) {
+                        // 子进程强制中止时流关闭，忽略读尾异常。
+                    }
+                }, "pilot-sandbox-prepare-reader");
+                reader.setDaemon(true);
+                reader.start();
+                if (!process.waitFor(WINDOWS_PREPARE_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                    process.destroyForcibly();
+                    return "隔离：命令未启动（Windows 沙箱首次授权工作区或构建缓存超时，请先在宿主机运行 scripts/repair-windows-sandbox-acl.ps1 或切换沙箱模式后重试）";
+                }
+                try {
+                    reader.join(2_000L);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+                int exit = process.exitValue();
+                if (exit == 0) {
+                    WINDOWS_PREPARED_KEYS.add(key);
+                    return null;
+                }
+                String detail = out.toString().strip();
+                if (detail.contains("unknown option --prepare")) {
+                    WINDOWS_PREPARED_KEYS.add(key);
+                    return null;
+                }
+                return "隔离：命令未启动（Windows 沙箱工作区授权失败，退出码 " + exit + (detail.isBlank() ? "" : "：" + detail) + "）";
+            } catch (IOException e) {
+                return "隔离：命令未启动（无法运行 Windows 沙箱授权准备：" + e.getMessage() + "）";
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return "隔离：命令未启动（Windows 沙箱工作区权限初始化被中断）";
+            }
+        }
+    }
+
+    /**
+     * 当前平台是否真的能建立沙箱。作为命令沙箱开关的默认值：能建立就默认开启（和 DSH 一样默认受隔离），
+     * 平台没有可用后端时默认关闭，避免把每条命令都直接拒掉。
+     */
+    public static boolean sandboxAvailable() {
+        return switch (Family.current()) {
+            case WINDOWS -> windowsRunner() != null;
+            case MAC -> Files.isExecutable(Path.of("/usr/bin/sandbox-exec"));
+            case LINUX -> findBwrap(null) != null;
+        };
+    }
+
+    /** 当前平台能提供的隔离强度：Windows 受限令牌是 partial（硬链接、读盘不受限），其余是 full。 */
+    public static String enforcement() {
+        return HostOs.isWindows() ? "partial" : "full";
     }
 
     public enum Family {
@@ -159,9 +379,9 @@ public final class OsSandbox {
         List<Path> sensitiveReads = protectedReads(projectRoots);
         Set<Integer> blockedPorts = protectedLocalPorts();
         return switch (family) {
-            case MAC -> mac(command, root, writable, locked, sensitiveReads, blockedPorts, network);
-            case LINUX -> linux(command, root, writable, locked, sensitiveReads, network);
-            case WINDOWS -> windows(command, root, writable, locked);
+            case MAC -> mac(command, root, writable, locked, sensitiveReads, blockedPorts, network, false);
+            case LINUX -> linux(command, root, writable, locked, sensitiveReads, network, false);
+            case WINDOWS -> windows(command, root, writable, locked, false);
         };
     }
 
@@ -202,6 +422,7 @@ public final class OsSandbox {
         return false;
     }
 
+    /** 只认显式配置：自动发现到运行器不会因此把默认关闭的沙箱悄悄打开，仍由界面开关决定。 */
     private static boolean hasWindowsRunnerConfigured() {
         String prop = System.getProperty("pilot.windows.sandbox.runner");
         if (prop != null && !prop.isBlank()) {
@@ -221,7 +442,7 @@ public final class OsSandbox {
     }
 
     private static Launch mac(List<String> command, Path workspace, List<Path> writable, List<Path> locked,
-        List<Path> sensitiveReads, Set<Integer> blockedPorts, boolean network) {
+        List<Path> sensitiveReads, Set<Integer> blockedPorts, boolean network, boolean readOnly) {
         Path sandboxExec = Path.of("/usr/bin/sandbox-exec");
         if (!Files.isExecutable(sandboxExec)) {
             String reason = "隔离：未启用（找不到 /usr/bin/sandbox-exec" + (strictMode() ? "，严格沙箱模式下拒绝在本机裸跑）" : "，命令在本机执行）");
@@ -242,12 +463,14 @@ public final class OsSandbox {
         argv.add(file.toString());
         argv.add("--");
         argv.addAll(command);
-        return new Launch(List.copyOf(argv), label("macOS Seatbelt", network), true);
+        return new Launch(List.copyOf(argv), label("macOS Seatbelt", network, readOnly), true);
     }
 
     /**
-     * Windows 写入限制。没有配置运行器时在本机执行并标明未隔离，和 macOS/Linux 找不到沙箱工具时一致；
-     * 配置了运行器但探测失败时返回空命令，调用方不得启动。
+     * Windows 写入限制（fail-closed）。
+     *
+     * <p>和 DSH 的 windows-acl 后端一致：运行器缺失、建不出令牌、或冒烟起不来子进程时，命令**不运行**，
+     * 交给调用方一条可行动的拒绝原因；绝不静默降级到本机裸跑。需要临时放开时走显式的 unsandboxed 审批。
      * 运行器参数：{@code --probe} 只建令牌；正式启动再带 {@code --workspace}、{@code --temp}、
      * 若干 {@code --write}、{@code --deny} 和命令。
      */
@@ -256,12 +479,20 @@ public final class OsSandbox {
     }
 
     static Launch windows(List<String> command, Path workspace, List<Path> writable, List<Path> locked) {
+        return windows(command, workspace, writable, locked, false);
+    }
+
+    static Launch windows(List<String> command, Path workspace, List<Path> writable, List<Path> locked,
+        boolean readOnly) {
+        return windows(command, workspace, writable, locked, readOnly, null);
+    }
+
+    static Launch windows(List<String> command, Path workspace, List<Path> writable, List<Path> locked,
+        boolean readOnly, Path workdir) {
         Path runner = windowsRunner();
         if (runner == null) {
-            if (strictMode()) {
-                return refused("隔离：命令未启动（严格沙箱模式下未配置 Windows 受限令牌运行器 pilot.windows.sandbox.runner，拒绝在本机裸跑）");
-            }
-            return new Launch(List.copyOf(command), "隔离：未启用（Windows 受限令牌运行器未配置，命令在本机执行，写入不受限）", false);
+            return refused("隔离：命令未启动（未找到 Windows 受限令牌运行器 pilot-sandbox.exe，"
+                + "先运行 scripts/build-windows-sandbox.ps1；要让命令在本机执行请显式申请脱离沙箱）");
         }
         if (!Files.isRegularFile(runner)) {
             return refused("隔离：命令未启动（Windows 写入限制运行器缺失，沙箱未能建立）");
@@ -275,27 +506,57 @@ public final class OsSandbox {
         if (status != 0) {
             return refused("隔离：命令未启动（Windows 受限令牌建立失败，沙箱未能建立，退出码 " + status + "）");
         }
-        Path temp = real(Path.of(System.getProperty("java.io.tmpdir", "/tmp")))
-            .resolve("pilot-sandbox-" + Integer.toUnsignedString(workspace.toString().hashCode()));
+        if (!smokePassed(runner)) {
+            return refused(
+                "隔离：命令未启动（Windows 受限令牌无法启动子进程，沙箱未能建立；" + "运行 scripts/repair-windows-sandbox-acl.ps1 排查文件权限后重试）");
+        }
+        Path temp = sandboxTempDirectory(workspace);
         List<String> argv = new ArrayList<>();
         argv.add(runner.toString());
         argv.add("--workspace");
         argv.add(workspace.toString());
         argv.add("--temp");
         argv.add(temp.toString());
-        for (Path root : windowsWriteRoots(writable, workspace)) {
-            argv.add("--write");
-            argv.add(root.toString());
+        if (workdir != null && !sameDirectory(workdir, workspace)) {
+            argv.add("--workdir");
+            argv.add(workdir.toString());
         }
-        for (Path deny : locked) {
-            if (Files.exists(deny)) {
-                argv.add("--deny");
-                argv.add(deny.toString());
+        if (readOnly) {
+            // 只读模式：不授权工作区写入，只保留私有临时目录。
+            argv.add("--read-only");
+        } else {
+            for (Path root : windowsWriteRoots(writable, workspace)) {
+                argv.add("--write");
+                argv.add(root.toString());
+            }
+            for (Path deny : locked) {
+                if (Files.exists(deny)) {
+                    argv.add("--deny");
+                    argv.add(deny.toString());
+                }
             }
         }
         argv.add("--");
         argv.addAll(command);
-        return new Launch(List.copyOf(argv), "隔离：Windows 受限令牌（写入已限制，工作区、构建缓存与本次私有临时目录可写，读盘和网络仍按系统原样）", true);
+        String modeText =
+            readOnly ? "partial：工作区只读，只有本次私有临时目录可写，读盘和网络仍按系统原样" : "partial：写入已限制，工作区、构建缓存与本次私有临时目录可写，读盘和网络仍按系统原样";
+        return new Launch(List.copyOf(argv), "隔离：Windows 受限令牌（" + modeText + "）", true);
+    }
+
+    /**
+     * 本次命令的私有临时目录。
+     *
+     * <p>运行器拒绝把临时目录放在工作区里（否则它直接继承工作区授权，私有临时目录形同虚设）。数据目录
+     * 默认是工作区下的 {@code .pilot}，这种情况退回系统临时目录；数据目录在别的盘（推荐配置）时用
+     * {@code <数据目录>/tmp}，不再往系统盘写。
+     */
+    static Path sandboxTempDirectory(Path workspace) {
+        String name = "sandbox-" + Integer.toUnsignedString(workspace.toString().hashCode());
+        Path root = real(PilotTemp.root());
+        if (!root.startsWith(real(workspace))) {
+            return real(PilotTemp.directory(name));
+        }
+        return real(Path.of(System.getProperty("java.io.tmpdir", "/tmp"))).resolve(name);
     }
 
     /**
@@ -331,15 +592,89 @@ public final class OsSandbox {
         }
     }
 
+    /**
+     * 未显式配置时按产品目录约定自动寻找 runner：数据目录 {@code bin}、jar 同级 {@code bin}、jar 上级 {@code bin}。
+     *
+     * <p>自动发现会执行数据目录下的同名程序，{@code .pilot} 默认被 .gitignore 忽略；只认固定文件名和普通文件。
+     * 设 {@code -Dpilot.windows.sandbox.autodiscover=false} 可关闭自动发现，只认显式配置。
+     */
     static Path windowsRunner() {
         String configured = System.getProperty("pilot.windows.sandbox.runner", "");
         if (configured.isBlank()) {
             configured = System.getenv("PILOT_WINDOWS_SANDBOX_RUNNER");
         }
+        if (configured != null && !configured.isBlank()) {
+            return Path.of(configured);
+        }
+        if (!autodiscoverEnabled()) {
+            return null;
+        }
+        for (Path candidate : windowsRunnerCandidates()) {
+            if (Files.isRegularFile(candidate)) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    private static boolean autodiscoverEnabled() {
+        String property = System.getProperty("pilot.windows.sandbox.autodiscover");
+        return property == null || !"false".equalsIgnoreCase(property.strip());
+    }
+
+    private static List<Path> windowsRunnerCandidates() {
+        List<Path> candidates = new ArrayList<>();
+        Path data = dataDirectory();
+        if (data != null) {
+            candidates.add(data.resolve("bin").resolve(WINDOWS_RUNNER_NAME));
+        }
+        Path codeDir = codeSourceDirectory();
+        if (codeDir != null) {
+            candidates.add(codeDir.resolve("bin").resolve(WINDOWS_RUNNER_NAME));
+            Path parent = codeDir.getParent();
+            if (parent != null) {
+                candidates.add(parent.resolve("bin").resolve(WINDOWS_RUNNER_NAME));
+            }
+            // 源码态启动目录不一定是仓库根（例如从 scripts/ 启动），从 classes 向上找仓库根的 .pilot/bin。
+            Path cursor = codeDir;
+            for (int depth = 0; depth < 4 && cursor != null; depth++) {
+                candidates.add(cursor.resolve(".pilot").resolve("bin").resolve(WINDOWS_RUNNER_NAME));
+                cursor = cursor.getParent();
+            }
+        }
+        return candidates;
+    }
+
+    /** 当前代码来源目录：源码态是 classes 目录，发行包是 jar 所在目录。 */
+    private static Path codeSourceDirectory() {
+        try {
+            Path location = Path.of(OsSandbox.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+            return Files.isDirectory(location) ? location : location.getParent();
+        } catch (URISyntaxException | IllegalArgumentException | NullPointerException e) {
+            return null;
+        }
+    }
+
+    /** 数据目录：显式 pilot.data.dir / PILOT_DATA_DIR 优先，否则当前目录下的 .pilot。 */
+    private static Path dataDirectory() {
+        Path configured = configuredDataDirectory();
+        if (configured != null) {
+            return configured;
+        }
+        String userDir = System.getProperty("user.dir", "");
+        return userDir.isBlank() ? null : real(Path.of(userDir, ".pilot"));
+    }
+
+    /** 只认显式配置的数据目录；敏感路径屏蔽保持原语义，不因默认布局误伤工作区内的普通文件。 */
+    private static Path configuredDataDirectory() {
+        String configured = System.getProperty("pilot.data.dir", "");
+        if (configured.isBlank()) {
+            configured = System.getenv("PILOT_DATA_DIR");
+        }
         if (configured == null || configured.isBlank()) {
             return null;
         }
-        return Path.of(configured);
+        return real(Path.of(configured));
     }
 
     private static int probe(Path runner) throws IOException {
@@ -357,12 +692,78 @@ public final class OsSandbox {
         return process.exitValue();
     }
 
+    /**
+     * --probe 只证明能建令牌，不能证明子进程能初始化；实测一次 git 才能发现 NUL 权限这类环境不兼容。
+     * 通过与失败结果按运行器路径 + 修改时间 + 大小缓存，避免每条命令重复冒烟，同时重建 runner 后自动失效；
+     * {@code -Dpilot.windows.sandbox.smoke=false} 可跳过冒烟（测试用）。
+     */
+    private static boolean smokePassed(Path runner) {
+        if (!"true".equalsIgnoreCase(System.getProperty("pilot.windows.sandbox.smoke", "true"))) {
+            return true;
+        }
+        String key = runnerFingerprint(runner);
+        if (WINDOWS_SMOKE_SUCCESSES.contains(key)) {
+            return true;
+        }
+        if (WINDOWS_SMOKE_FAILURES.contains(key)) {
+            return false;
+        }
+        if (runSmoke(runner)) {
+            WINDOWS_SMOKE_SUCCESSES.add(key);
+            return true;
+        }
+        WINDOWS_SMOKE_FAILURES.add(key);
+        return false;
+    }
+
+    private static String runnerFingerprint(Path runner) {
+        try {
+            Path normalized = runner.toAbsolutePath().normalize();
+            return normalized + "|" + Files.getLastModifiedTime(normalized).toMillis() + "|" + Files.size(normalized);
+        } catch (IOException ignored) {
+            return runner.toString();
+        }
+    }
+
+    private static boolean runSmoke(Path runner) {
+        Path dir = null;
+        Path temp = null;
+        try {
+            // 冒烟的工作区和私有临时目录必须是两个独立目录：运行器拒绝把临时目录放进工作区。
+            // 用系统临时目录而不是数据目录，避免数据目录里的沙箱 ACL 影响冒烟结论。
+            dir = Files.createTempDirectory("pilot-smoke-");
+            temp = Files.createTempDirectory("pilot-smoke-tmp-");
+            // 用 git 而不是 cmd 做冒烟：cmd 能启动不代表工具链可用，git 会打开 NUL 并加载 MSYS 运行时，
+            // 是受限令牌写限制最容易撞上的地方；git 起不来时沙箱对开发工作就是负收益。
+            Process process = new ProcessBuilder(runner.toString(), "--workspace", dir.toString(), "--temp",
+                temp.toString(), "--", "cmd", "/c", "git", "--version").redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                .redirectErrorStream(true).start();
+            if (!process.waitFor(15, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                return false;
+            }
+            return process.exitValue() == 0;
+        } catch (IOException e) {
+            return false;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        } finally {
+            if (dir != null) {
+                FileTrees.deleteBestEffort(dir);
+            }
+            if (temp != null) {
+                FileTrees.deleteBestEffort(temp);
+            }
+        }
+    }
+
     private static Launch refused(String label) {
         return new Launch(List.of(), label, false);
     }
 
     private static Launch linux(List<String> command, Path workspace, List<Path> writable, List<Path> locked,
-        List<Path> sensitiveReads, boolean network) {
+        List<Path> sensitiveReads, boolean network, boolean readOnly) {
         Path bwrap = findBwrap(workspace);
         if (bwrap == null) {
             if (strictMode()) {
@@ -371,7 +772,7 @@ public final class OsSandbox {
             return new Launch(List.copyOf(command), "隔离：未启用（找不到 bwrap，命令在本机执行。安装 bubblewrap 后才会限制文件系统）", false);
         }
         return new Launch(bwrapCommand(bwrap, writable, locked, sensitiveReads, network, command),
-            label("Linux bubblewrap", network), true);
+            label("Linux bubblewrap", network, readOnly), true);
     }
 
     static String seatbeltProfile(List<Path> writable, List<Path> locked, boolean network) {
@@ -575,16 +976,12 @@ public final class OsSandbox {
                 candidates.add(real(home.resolve(sub)));
             }
         }
-        String dataDir = System.getProperty("pilot.data.dir", "");
-        if (dataDir.isBlank()) {
-            dataDir = System.getenv("PILOT_DATA_DIR");
-        }
-        if (dataDir != null && !dataDir.isBlank()) {
-            Path dir = real(Path.of(dataDir));
-            candidates.add(real(dir.resolve("run")));
-            candidates.add(real(dir.resolve("pilot.db")));
-            candidates.add(real(dir.resolve("pilot.db-wal")));
-            candidates.add(real(dir.resolve("pilot.db-shm")));
+        Path dataDir = configuredDataDirectory();
+        if (dataDir != null) {
+            candidates.add(real(dataDir.resolve("run")));
+            candidates.add(real(dataDir.resolve("pilot.db")));
+            candidates.add(real(dataDir.resolve("pilot.db-wal")));
+            candidates.add(real(dataDir.resolve("pilot.db-shm")));
         }
         candidates.addAll(desktopEndpointCandidates());
         candidates.addAll(REGISTERED_SENSITIVE_PATHS);
@@ -655,7 +1052,12 @@ public final class OsSandbox {
     }
 
     private static String label(String backend, boolean network) {
-        return "隔离：已隔离，" + backend + "（工作区可写，构建缓存可写，.git/.pilot 只读，敏感凭据拒读，网络" + (network ? "允许" : "关闭") + "）";
+        return label(backend, network, false);
+    }
+
+    private static String label(String backend, boolean network, boolean readOnly) {
+        return "隔离：已隔离，" + backend + "（" + (readOnly ? "工作区只读" : "工作区可写，构建缓存可写") + "，.git/.pilot 只读，敏感凭据拒读，网络"
+            + (network ? "允许" : "关闭") + "）";
     }
 
     private static Path findBwrap(Path workspace) {
@@ -687,8 +1089,7 @@ public final class OsSandbox {
             return real(Path.of(home)).resolve(".pilot").resolve("sandbox-profiles");
         }
         String user = System.getProperty("user.name", "pilot");
-        return real(Path.of(System.getProperty("java.io.tmpdir")))
-            .resolve(".pilot-sandbox-profiles-" + Integer.toUnsignedString(user.hashCode()));
+        return real(PilotTemp.directory("sandbox-profiles-" + Integer.toUnsignedString(user.hashCode())));
     }
 
     static Path profileFile(String profile) throws IOException {

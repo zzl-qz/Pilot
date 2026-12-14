@@ -17,13 +17,16 @@ import java.util.function.BooleanSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import com.pilot.core.exec.BuildToolEnvironment;
 import com.pilot.core.exec.OsSandbox;
 import com.pilot.core.exec.ProcessSupport;
+import com.pilot.core.exec.SandboxMode;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.permission.SensitiveFileGuard;
 import com.pilot.core.prompt.PromptLibrary;
 import com.pilot.core.quality.VerificationCheck;
+import com.pilot.core.runtime.ClasspathSelfHeal;
 import com.pilot.core.tool.ProducesCheck;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolCallScope;
@@ -59,6 +62,9 @@ import com.pilot.kit.util.Checks;
  */
 public final class RunCommandTool implements Tool, ProducesCheck {
     private static final Pattern EXIT_CODE = Pattern.compile("^退出码: (-?\\d+)", Pattern.MULTILINE);
+    /** 运行器自己的失败退出码（沙箱没建立起来，命令根本没跑），与命令自身失败区分。 */
+    private static final int SANDBOX_RUNNER_FAILURE = 127;
+    private static final String SANDBOX_RUNNER_MARKER = "pilot-sandbox:";
 
     private static final boolean WINDOWS = HostOs.isWindows();
     /** Windows 上常见的 Unix 文件命令：没有对应的可执行文件，原样重试不会变好。 */
@@ -107,6 +113,7 @@ public final class RunCommandTool implements Tool, ProducesCheck {
 
     private boolean enforceDedicatedTools;
     private volatile BooleanSupplier sandboxEnabled;
+    private volatile java.util.function.Supplier<SandboxMode> sandboxMode;
 
     public RunCommandTool(PathValidator paths) {
         this(paths, null, null, CommandChangeTracker.none());
@@ -125,6 +132,12 @@ public final class RunCommandTool implements Tool, ProducesCheck {
     /** 绑定按项目/会话动态解析的 OS 沙箱开关；未设置时沿用全局 {@link OsSandbox#isSandboxEnabled()}。 */
     public RunCommandTool withSandboxEnabled(BooleanSupplier sandboxEnabled) {
         this.sandboxEnabled = sandboxEnabled;
+        return this;
+    }
+
+    /** 绑定按项目/会话解析的沙箱模式；优先于布尔开关。 */
+    public RunCommandTool withSandboxMode(java.util.function.Supplier<SandboxMode> sandboxMode) {
+        this.sandboxMode = sandboxMode;
         return this;
     }
 
@@ -214,6 +227,25 @@ public final class RunCommandTool implements Tool, ProducesCheck {
     @Override
     public boolean confirm(Map<String, Object> args) {
         return confirmInfo(args) != null;
+    }
+
+    @Override
+    public boolean approvalRequiredEvenInAuto(Map<String, Object> args) {
+        if (confirm(args)) {
+            return true;
+        }
+        Map<String, Object> safe = args == null ? Map.of() : args;
+        if (Boolean.TRUE.equals(safe.get("unsandboxed"))) {
+            return true;
+        }
+        Object mode = safe.get("sandboxMode");
+        return mode instanceof String value && !value.isBlank() && !"sandboxed".equalsIgnoreCase(value);
+    }
+
+    @Override
+    public boolean hardBlocked(Map<String, Object> args) {
+        Preparation preparation = prepare(args);
+        return preparation.error() != null && !preparation.error().contains("Windows 上执行命令需要 PowerShell");
     }
 
     @Override
@@ -374,6 +406,11 @@ public final class RunCommandTool implements Tool, ProducesCheck {
 
         String text;
         boolean terminal;
+        boolean healsClasspath = BuildToolEnvironment.isBuildTool(prepared.command());
+        if (healsClasspath) {
+            // 先拍照再跑构建：失败编译会删掉模块的 class，快照是运行中服务的最后一道保险。
+            ClasspathSelfHeal.ensureSnapshot();
+        }
         if (commandTasks == null) {
             text = run(prepared.command(), prepared.displayTokens(), prepared.workdir(), prepared.timeoutMs(),
                 prepared.env(), prepared.unsandboxed(), prepared.discardStderr(), prepared.stdinText());
@@ -384,6 +421,17 @@ public final class RunCommandTool implements Tool, ProducesCheck {
                 prepared.unsandboxed(), prepared.discardStderr(), prepared.stdinText(), prepared.ptyNote());
             text = managed.text();
             terminal = managed.terminal();
+        }
+        if (healsClasspath && terminal && !prepared.background()) {
+            int restored = ClasspathSelfHeal.restoreMissing();
+            if (restored > 0) {
+                text = text + "\n注意：本次构建删掉了 " + restored + " 个运行中的 class 文件，已从启动快照恢复，服务无需重启。";
+            }
+        }
+        if (terminal && sandboxRunnerFailed(text)) {
+            // fail-closed 语义：沙箱没建立起来时命令根本没执行，不能当成普通构建失败让模型去读日志。
+            text =
+                "ERROR: 沙箱未能建立，命令没有执行。运行 scripts/repair-windows-sandbox-acl.ps1 -Path <工作区> " + "修复文件权限后重试。\n" + text;
         }
         // 三平台都在结果尾部标明这次交给谁执行：直接启动、cmd、PowerShell 或 /bin/sh。
         // 必须追加而不是加在开头：结果以 ERROR: 开头是全仓判断失败的口径（succeeded、DocumentIntake 等）。
@@ -458,6 +506,22 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         }
         String leaf = CommandPolicy.leaf(command.strip().split("\\s+")[0]);
         return !LIVE_PROBES.contains(leaf);
+    }
+
+    /**
+     * 运行器自身的失败：退出码 127 且带 {@code pilot-sandbox:} 诊断行，说明命令根本没执行。
+     * 和「命令跑了但被沙箱拒绝」「命令跑了但自己失败」分开，模型才知道该修环境还是改代码。
+     */
+    static boolean sandboxRunnerFailed(String text) {
+        if (text == null || !text.contains(SANDBOX_RUNNER_MARKER)) {
+            return false;
+        }
+        Matcher matcher = EXIT_CODE.matcher(text);
+        Integer code = null;
+        while (matcher.find()) {
+            code = Integer.parseInt(matcher.group(1));
+        }
+        return code != null && code == SANDBOX_RUNNER_FAILURE;
     }
 
     private static boolean succeeded(String text) {
@@ -719,7 +783,41 @@ public final class RunCommandTool implements Tool, ProducesCheck {
     }
 
     /** 单段命令的脚本文本：Windows 用 PowerShell 引号与脚本块，其他平台用 POSIX 引号。 */
+    /** PowerShell/POSIX 的独立环境变量赋值段，不能当可执行文件解析。 */
+    private static boolean isEnvironmentAssignment(List<String> tokens) {
+        if (tokens == null || tokens.size() != 1) {
+            return false;
+        }
+        String token = tokens.getFirst();
+        int equals = token.indexOf('=');
+        if (equals <= 0) {
+            return false;
+        }
+        String name = token.substring(0, equals);
+        return name.matches("\\$env:[A-Za-z_][A-Za-z0-9_]*") || name.matches("[A-Za-z_][A-Za-z0-9_]*");
+    }
+
+    private static String environmentAssignmentScript(String token, SegmentCheck check) {
+        int equals = token.indexOf('=');
+        String name = token.substring(0, equals);
+        String value = token.substring(equals + 1);
+        StringBuilder out = new StringBuilder();
+        if (WINDOWS) {
+            out.append(name).append('=').append(psQuote(value)).append("; ");
+            check.env().forEach(
+                (key, envValue) -> out.append("$env:").append(key).append('=').append(psQuote(envValue)).append("; "));
+        } else {
+            out.append(name).append('=').append(CommandChain.quote(value)).append(' ');
+            check.env().forEach(
+                (key, envValue) -> out.append(key).append('=').append(CommandChain.quote(envValue)).append(' '));
+        }
+        return out.toString().stripTrailing();
+    }
+
     private static String segmentScript(List<String> tokens, SegmentCheck check, CommandChain.Segment segment) {
+        if (isEnvironmentAssignment(tokens)) {
+            return environmentAssignmentScript(tokens.get(0), check);
+        }
         StringBuilder out = new StringBuilder();
         if (WINDOWS) {
             // 脚本块把环境变量限制在这一段，避免前缀泄漏到后面的命令。
@@ -1296,9 +1394,21 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             actualCommand = command;
             label = "隔离：已按用户本次批准临时脱离 OS 沙箱在宿主机执行（仅本条命令生效）";
         } else {
+            java.util.function.Supplier<SandboxMode> modeSupplier = this.sandboxMode;
+            SandboxMode mode = modeSupplier != null ? modeSupplier.get() : null;
             BooleanSupplier supplier = this.sandboxEnabled;
-            Boolean sandboxOverride = supplier == null ? null : supplier.getAsBoolean();
-            OsSandbox.Launch sandbox = OsSandbox.wrap(command, paths.root(), paths.roots(), sandboxOverride);
+            if (mode == null) {
+                mode = OsSandbox.currentMode();
+                if (supplier != null) {
+                    mode = supplier.getAsBoolean() ? (mode.sandboxed() ? mode : SandboxMode.WORKSPACE_WRITE)
+                        : SandboxMode.DANGER_FULL_ACCESS;
+                }
+            }
+            String prepareError = OsSandbox.prepareWindowsWorkspace(paths.root(), paths.roots(), mode);
+            if (prepareError != null) {
+                return new CommandLaunch(null, prepareError);
+            }
+            OsSandbox.Launch sandbox = OsSandbox.wrap(command, paths.root(), paths.roots(), mode, workdir);
             if (sandbox.command().isEmpty()) {
                 return new CommandLaunch(null, sandbox.label());
             }
@@ -1312,6 +1422,8 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             builder.redirectErrorStream(true);
         }
         CommandRuntimeEnvironment.prepareEnvironment(builder.environment());
+        BuildToolEnvironment.applyTo(builder.environment(), actualCommand);
+        BuildToolEnvironment.applyMavenIncrementalGuard(builder.environment(), actualCommand, workdir);
         // 显式前缀放在 JDK 默认值之后，并校验禁令前缀环境变量，防止经额外映射注入危险运行时变量。
         if (extra != null) {
             for (Map.Entry<String, String> entry : extra.entrySet()) {
@@ -1360,6 +1472,12 @@ public final class RunCommandTool implements Tool, ProducesCheck {
     }
 
     List<String> withWrapper(List<String> tokens, String pathEnv) {
+        if (isEnvironmentAssignment(tokens)) {
+            return tokens;
+        }
+        if (WINDOWS && isPowerShellBuiltin(tokens.get(0))) {
+            return withPowershell(tokens);
+        }
         String head = tokens.get(0).toLowerCase(Locale.ROOT);
         List<String> command = new ArrayList<>();
         Path wrapper = null;
@@ -1397,6 +1515,36 @@ public final class RunCommandTool implements Tool, ProducesCheck {
     private static boolean needsShell(String executable) {
         String lower = executable.toLowerCase(Locale.ROOT);
         return lower.endsWith(".cmd") || lower.endsWith(".bat");
+    }
+
+    private static boolean isPowerShellBuiltin(String executable) {
+        String name = executableName(executable).toLowerCase(Locale.ROOT);
+        return Set.of("mkdir", "md", "rmdir", "rd", "del", "erase", "copy", "move", "ren", "rename", "echo", "type",
+            "set", "cd", "chdir", "cls", "dir", "new-item", "remove-item", "copy-item", "move-item", "get-childitem",
+            "test-path").contains(name);
+    }
+
+    /** mkdir/rm/echo 等是 PowerShell 内置/别名，PATH 上没有同名 exe，必须交给 PowerShell。 */
+    private static List<String> withPowershell(List<String> tokens) {
+        Path shell = CommandRuntimeEnvironment.resolveOnPath("pwsh", System.getenv("PATH"), true);
+        if (shell == null) {
+            shell = CommandRuntimeEnvironment.resolveOnPath("powershell", System.getenv("PATH"), true);
+        }
+        if (shell == null) {
+            return tokens;
+        }
+        StringBuilder script = new StringBuilder(tokens.get(0));
+        for (int i = 1; i < tokens.size(); i++) {
+            String token = tokens.get(i);
+            script.append(' ').append(token.startsWith("-") ? token : psQuote(token));
+        }
+        List<String> command = new ArrayList<>();
+        command.add(shell.toString());
+        command.add("-NoProfile");
+        command.add("-NonInteractive");
+        command.add("-Command");
+        command.add(script.toString());
+        return command;
     }
 
     /**

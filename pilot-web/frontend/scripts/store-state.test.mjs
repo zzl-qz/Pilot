@@ -994,6 +994,50 @@ test('严格收尾门禁设置读取、切换防乱序覆盖与失败反馈正�
   } finally { fetchHandler = previousFetch; useStore.setState(saved); }
 });
 
+test('savePlanApproval 立即生效、防止旧快照回写覆盖，并在失败时明确提示', async () => {
+  reset();
+  const saved = useStore.getState();
+  const previousFetch = fetchHandler;
+  const notices = [];
+  const staleLoad = deferred();
+  let saveAttempts = 0;
+  useStore.setState({
+    planApprovalBeforeEdit: false,
+    settingsData: { permissionMode: 'AUTO', completionChecks: false, planApprovalBeforeEdit: false },
+    showNotice: message => notices.push(message)
+  });
+  fetchHandler = async (url, init) => {
+    if (url === '/api/settings') return staleLoad.promise;
+    if (url === '/api/settings/plan-approval') {
+      saveAttempts += 1;
+      assert.equal(init.method, 'PUT');
+      const body = JSON.parse(init.body);
+      if (saveAttempts === 1) {
+        return Response.json({ permissionMode: 'AUTO', planApprovalBeforeEdit: body.enabled });
+      }
+      return new Response(JSON.stringify({ message: '工作流配置只读' }), { status: 500, headers: { 'Content-Type': 'application/json' } });
+    }
+    throw Error('unexpected url: ' + url);
+  };
+  try {
+    const inFlightLoad = useStore.getState().loadSettings();
+    const ok = await useStore.getState().savePlanApproval(true);
+    assert.equal(ok, true);
+    assert.equal(useStore.getState().planApprovalBeforeEdit, true);
+    assert.equal(useStore.getState().settingsData?.planApprovalBeforeEdit, true);
+    assert.match(notices.at(-1), /编码前计划审批已开启/);
+
+    staleLoad.resolve(Response.json({ permissionMode: 'AUTO', planApprovalBeforeEdit: false }));
+    await inFlightLoad;
+    assert.equal(useStore.getState().planApprovalBeforeEdit, true);
+
+    const failed = await useStore.getState().savePlanApproval(false);
+    assert.equal(failed, false);
+    assert.equal(useStore.getState().planApprovalBeforeEdit, true);
+    assert.match(notices.at(-1), /保存编码前计划审批失败.*工作流配置只读/);
+  } finally { fetchHandler = previousFetch; useStore.setState(saved); }
+});
+
 test('排队消息收回与删除采用 0ms 乐观更新且只发 1 次 DELETE，不再额外轮询 GET /queue', async () => {
   reset();
   const saved = useStore.getState();
@@ -1090,5 +1134,106 @@ test('运行中发送排队消息在 /token 返回前即乐观入队，拒绝时
     tokenGate.resolve({ requestId: 'opt-q-1' });
     assert.equal(await sending, false);
     assert.deepEqual(useStore.getState().queue, [], '服务端拒绝后自动回滚乐观排队条目');
+  } finally { Object.assign(api, original); globalThis.localStorage = originalStorage; useStore.setState(saved); }
+});
+
+test('队列立即发送、调整顺序与带图乐观入队保留 0ms 响应、缩略图预览与失败回滚', async () => {
+  reset();
+  const saved = useStore.getState();
+  const originalStorage = globalThis.localStorage;
+  const { api } = await import('../src/api.js');
+  const original = { ...api };
+  const data = new Map();
+  const notices = [];
+  globalThis.localStorage = {
+    get length() { return data.size; },
+    key: i => [...data.keys()][i],
+    getItem: k => data.get(k) ?? null,
+    setItem: (k, v) => data.set(k, v),
+    removeItem: k => data.delete(k)
+  };
+  let loadQueueCalls = 0;
+  api.queue = async () => {
+    loadQueueCalls += 1;
+    return { entries: useStore.getState().queueEntries, revision: 'r-sync', held: false, waitingReason: '' };
+  };
+  api.submissionToken = async () => ({ requestId: 'img-q-1' });
+  api.acknowledgeSubmission = async () => ({});
+  api.sendMessage = async () => ({ sessionId: 's', queued: true });
+  useStore.setState({
+    running: true,
+    runId: 'run-live',
+    modelReady: () => true,
+    settingsData: { attachmentLimits: { maxFiles: 4, maxFileBytes: 1024 * 1024, maxTotalBytes: 2 * 1024 * 1024, maxRequestBytes: 2 * 1024 * 1024 } },
+    showNotice: message => notices.push(message),
+    queue: ['第一条', '第二条'],
+    queueEntries: [
+      { content: '第一条', text: '第一条', attachments: [], imagePositions: [] },
+      { content: '第二条', text: '第二条', attachments: [], imagePositions: [] }
+    ],
+    queueRevision: 'r1'
+  });
+  try {
+    // 1) 上移重排：0ms 乐观交换顺序，失败时回滚
+    const moveGate = deferred();
+    api.moveQueueItem = async (_id, from, to, revision) => {
+      assert.equal(from, 1);
+      assert.equal(to, 0);
+      assert.equal(revision, 'r1');
+      return moveGate.promise;
+    };
+    const movePromise = useStore.getState().moveQueueItem(1, 0);
+    assert.deepEqual(useStore.getState().queue, ['第二条', '第一条'], '点击上移当下即交换顺序');
+    moveGate.resolve({
+      entries: [
+        { content: '第二条', attachments: [], imagePositions: [] },
+        { content: '第一条', attachments: [], imagePositions: [] }
+      ],
+      revision: 'r2',
+      held: false,
+      waitingReason: ''
+    });
+    assert.equal(await movePromise, true);
+    assert.equal(useStore.getState().queueRevision, 'r2');
+    assert.equal(loadQueueCalls, 0);
+
+    api.moveQueueItem = async () => { throw new Error('顺序冲突'); };
+    assert.equal(await useStore.getState().moveQueueItem(1, 0), false);
+    assert.deepEqual(useStore.getState().queue, ['第二条', '第一条'], '重排失败回滚原顺序');
+    assert.match(notices.at(-1), /调整顺序失败：顺序冲突/);
+
+    // 2) 立即发送（插队）：0ms 乐观移出队列，成功消费快照并提示，失败时完整回滚
+    const steerGate = deferred();
+    loadQueueCalls = 0;
+    api.steerQueueItem = async (_id, index, body) => {
+      assert.equal(index, 0);
+      assert.deepEqual(body, { runId: 'run-live', revision: 'r2' });
+      return steerGate.promise;
+    };
+    const steerPromise = useStore.getState().steerQueueItem(0);
+    assert.deepEqual(useStore.getState().queue, ['第一条'], '点击立即发送当下即移出队列');
+    steerGate.resolve({
+      entries: [{ content: '第一条', attachments: [], imagePositions: [] }],
+      revision: 'r3',
+      held: false,
+      waitingReason: ''
+    });
+    assert.equal(await steerPromise, true);
+    assert.equal(loadQueueCalls, 0);
+    assert.match(notices.at(-1), /已插队到当前任务处理/);
+
+    api.steerQueueItem = async () => { throw new Error('当前轮已结束'); };
+    assert.equal(await useStore.getState().steerQueueItem(0), false);
+    assert.deepEqual(useStore.getState().queue, ['第一条'], '插队失败回滚保留排队消息');
+    assert.match(notices.at(-1), /立即发送失败：当前轮已结束/);
+
+    // 3) 带图乐观入队保留 dataBase64，0ms 即可渲染缩略图
+    const imgDataUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aBv8AAAAASUVORK5CYII=';
+    const imgSubmit = useStore.getState().submitInput('带图排队', [
+      { id: 'att-1', name: 'shot.png', mimeType: 'image/png', size: 68, dataBase64: imgDataUrl }
+    ], [0]);
+    const queuedImgEntry = useStore.getState().queueEntries.at(-1);
+    assert.equal(queuedImgEntry?.attachments?.[0]?.dataBase64, imgDataUrl, '乐观入队须保留图片 dataBase64 以供立即渲染缩略图');
+    assert.equal(await imgSubmit, true);
   } finally { Object.assign(api, original); globalThis.localStorage = originalStorage; useStore.setState(saved); }
 });

@@ -61,10 +61,10 @@ abstract class EditFileOperation extends PromptedTool {
         return paths.resolveWritable(rawPath);
     }
 
-    /** 校验「先读后改」约束；通过返回 {@code null}，否则返回可直接返回给模型的错误说明。 */
+    /** 校验「先读后改」约束；DSH/Antigravity 语义下唯一 old_string 本身就是定位约束，未读也允许尝试。 */
     String checkObserved(Path file, String rawPath, boolean checkFresh) {
         if (!reads.isObserved(file)) {
-            return "ERROR: 本次运行尚未读取过 " + rawPath + "，无法确认原文与行号。先 read_file 查看当前内容，再给出 old_string。";
+            return null;
         }
         if (checkFresh && !reads.isFresh(file)) {
             return "ERROR: 文件 " + rawPath + " 自上次读取后已被外部修改，请先 read_file 查看最新内容后再编辑。";

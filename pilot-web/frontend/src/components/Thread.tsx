@@ -2,6 +2,7 @@ import { lazy, memo, Suspense, useCallback, useMemo } from 'react';
 import { useStore } from '../store.js';
 import { formatTime } from '../thread-utils.js';
 import { ErrorBoundary } from './ErrorBoundary.jsx';
+import { TurnOutputsStrip } from './TurnOutputsStrip.js';
 import { useThreadScroll, latestAnimation } from './thread/useThreadScroll.js';
 import { ThreadEmptyState } from './thread/ThreadEmptyState.js';
 import { RetryRow, ThreadBottomButton, ThreadLoadingSkeleton } from './thread/ThreadChrome.js';
@@ -133,15 +134,20 @@ export function Thread() {
         onJump={handleBottomJump}
         onReturnLatest={handleReturnLatest}
       />
-      {threadView.pinnedPlan && (
-        <div className="thread-pinned-plan">
-          <ErrorBoundary name="执行计划">
-            <Suspense fallback={null}>
-              <PlanCard row={threadView.pinnedPlan} />
-            </Suspense>
-          </ErrorBoundary>
-        </div>
-      )}
+      <div className="thread-footer-dock">
+        {threadView.pinnedPlan && (
+          <div className="thread-pinned-plan">
+            <ErrorBoundary name="执行计划">
+              <Suspense fallback={null}>
+                <PlanCard row={threadView.pinnedPlan} />
+              </Suspense>
+            </ErrorBoundary>
+          </div>
+        )}
+        <ErrorBoundary name="本轮产出">
+          <TurnOutputsStrip hasPinnedPlan={Boolean(threadView.pinnedPlan)} />
+        </ErrorBoundary>
+      </div>
       {rows.length > 0 && (
         <ErrorBoundary name="对话导航">
           <Suspense fallback={null}>

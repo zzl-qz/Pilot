@@ -379,13 +379,30 @@ async function verifyBundledRuntime(javaBin, jarPath) {
     return { port, healthStatus: health.status, diagnosticsStatus: diag.status };
   } finally {
     if (child && child.exitCode === null && child.signalCode === null) {
-      child.kill('SIGTERM');
-      await new Promise((resolve) => {
-        const force = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} resolve(); }, 5000);
-        child.once('exit', () => { clearTimeout(force); resolve(); });
-      });
+      if (process.platform === 'win32' && child.pid) {
+        // 服务端会拉起浏览器 sidecar；只杀 java 会留下子进程占住数据目录。
+        await execFileAsync('taskkill', ['/PID', String(child.pid), '/T', '/F']).catch(() => {});
+      } else {
+        child.kill('SIGTERM');
+        await new Promise((resolve) => {
+          const force = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} resolve(); }, 5000);
+          child.once('exit', () => { clearTimeout(force); resolve(); });
+        });
+      }
     }
-    await rm(tempData, { recursive: true, force: true });
+    await removeWithRetry(tempData);
+  }
+}
+
+async function removeWithRetry(target, attempts = 10) {
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      await rm(target, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      if (attempt === attempts || !['EBUSY', 'EPERM', 'ENOTEMPTY'].includes(error.code)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
   }
 }
 
@@ -425,6 +442,18 @@ export async function packageRelease(rawOptions) {
       runtimeDir = path.join(bundle, 'runtime');
       appDir = path.join(bundle, 'app');
       await mkdir(appDir, { recursive: true });
+      // 沙箱运行器随包分发：OsSandbox 会在 jar 上级 bin 自动找到它，用户不必配环境变量。
+      const runnerSource = path.join(ROOT, '.pilot/bin/pilot-sandbox.exe');
+      const runnerTarget = path.join(bundle, 'bin/pilot-sandbox.exe');
+      try {
+        await access(runnerSource);
+        await mkdir(path.dirname(runnerTarget), { recursive: true });
+        await cp(runnerSource, runnerTarget);
+        artifacts.push('bundle/bin/pilot-sandbox.exe');
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+        console.warn(`警告：未找到 Windows 沙箱运行器（${runnerSource}），发行包将不包含 OS 命令沙箱；先运行 scripts/build-windows-sandbox.ps1。`);
+      }
       const iconIco = path.join(ROOT, 'pilot-desktop/assets/icon.ico');
       // bundle 里的图标随安装写入 $INSTDIR，供桌面/开始菜单快捷方式引用；stage 里的一份给 NSIS 编译器当安装器图标。
       await cp(iconIco, path.join(bundle, 'pilot.ico'));

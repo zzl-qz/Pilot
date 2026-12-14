@@ -1549,6 +1549,11 @@ public class SubagentService {
             public boolean supportsParallelPrecheck() {
                 return base.supportsParallelPrecheck();
             }
+
+            @Override
+            public boolean fullyPermissive() {
+                return base.fullyPermissive();
+            }
         };
     }
 

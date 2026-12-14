@@ -137,48 +137,33 @@ class EditFileToolTest {
         assertArrayEquals(binary, Files.readAllBytes(file));
     }
 
-    /** 先读后改是机制约束：本次运行没读过的文件拒绝编辑，错误信息要能指导下一步。 */
+    /** DSH/Antigravity 语义：唯一 old_string 本身就是定位约束，本次运行没读过的文件也允许精确编辑。 */
     @Test
-    void rejectsEditingUnreadFile() throws IOException {
+    void allowsUnreadUniqueEdit() throws IOException {
         Path file = workspace.resolve("sample.txt");
         Files.writeString(file, "header\ntarget line\nfooter\n");
-        ReadTracker reads = new ReadTracker();
-        EditFileTool guarded = new EditFileTool(new PathValidator(workspace), SnapshotSink.none(), reads);
+        EditFileTool editor = new EditFileTool(new PathValidator(workspace), SnapshotSink.none(), new ReadTracker());
 
-        String denied =
-            guarded.execute(Map.of("path", "sample.txt", "old_string", "target line", "new_string", "replaced"));
+        String edited =
+            editor.execute(Map.of("path", "sample.txt", "old_string", "target line", "new_string", "replaced"));
 
-        assertTrue(denied.startsWith("ERROR: 本次运行尚未读取过"), denied);
-        assertTrue(denied.contains("read_file"), denied);
-        assertEquals("header\ntarget line\nfooter\n", Files.readString(file), "未读文件不应被改动");
-
-        // read_file 之后放行；错误信息里教的补救动作真实有效
-        ReadFileTool reader = new ReadFileTool(new PathValidator(workspace), reads);
-        assertTrue(reader.execute(Map.of("path", "sample.txt")).contains("target line"));
-        String allowed =
-            guarded.execute(Map.of("path", "sample.txt", "old_string", "target line", "new_string", "replaced"));
-        assertTrue(allowed.startsWith("已修改 "), allowed);
+        assertTrue(edited.startsWith("已修改 "), edited);
+        assertEquals("header\nreplaced\nfooter\n", Files.readString(file));
     }
 
     @Test
-    void outOfRangeReadDoesNotUnlockEditing() throws IOException {
+    void ambiguousUnreadEditIsRejected() throws IOException {
         Path file = workspace.resolve("sample.txt");
-        Files.writeString(file, "target line\n");
-        PathValidator paths = new PathValidator(workspace);
-        ReadTracker reads = new ReadTracker();
-        ReadFileTool reader = new ReadFileTool(paths, reads);
-        EditFileTool editor = new EditFileTool(paths, SnapshotSink.none(), reads);
-        Map<String, Object> edit =
-            Map.<String, Object>of("path", "sample.txt", "old_string", "target line", "new_string", "replaced");
+        String original = "target line\ntarget line\n";
+        Files.writeString(file, original);
+        EditFileTool editor = new EditFileTool(new PathValidator(workspace), SnapshotSink.none(), new ReadTracker());
 
-        assertTrue(reader.execute(Map.of("path", "sample.txt", "start_line", 9999)).contains("无内容返回"));
-        assertFalse(reads.isObserved(file.toRealPath()), "未返回内容的读取不能解锁编辑");
-        assertTrue(editor.execute(edit).startsWith("ERROR: 本次运行尚未读取过"));
-        assertEquals("target line\n", Files.readString(file));
+        String denied =
+            editor.execute(Map.of("path", "sample.txt", "old_string", "target line", "new_string", "replaced"));
 
-        assertTrue(reader.execute(Map.of("path", "sample.txt", "start_line", -1)).contains("target line"));
-        assertTrue(editor.execute(edit).startsWith("已修改 "));
-        assertEquals("replaced\n", Files.readString(file));
+        assertTrue(denied.startsWith("ERROR"), denied);
+        assertTrue(denied.contains("匹配") || denied.contains("唯一") || denied.contains("多处"), denied);
+        assertEquals(original, Files.readString(file), "歧义匹配不得改动文件");
     }
 
     @Test

@@ -13,6 +13,19 @@ import { api } from "../../api.js";
 import { Icon } from "../Icon.jsx";
 import { ActionButton } from "../ui/ActionButton.js";
 
+const PLAN_APPROVAL_OPTIONS = [
+  {
+    enabled: false,
+    label: '关闭（默认 · 智能直行）',
+    hint: '明确任务直接读取并实施，按需用计划清单跟踪进度；使用 /plan 或在消息里要求「先给方案再改」时仍会先审批。'
+  },
+  {
+    enabled: true,
+    label: '开启（每次编码前审批方案）',
+    hint: '每次修改代码前强制先分类并提交实施计划与验证方式，等你点击批准后才允许写入文件。'
+  }
+] as const;
+
 const COMPLETION_GATE_OPTIONS = [
   {
     enabled: false,
@@ -29,6 +42,7 @@ const COMPLETION_GATE_OPTIONS = [
 export function PermissionSettings() {
   const mode = useStore(state => state.permissionMode);
   const completionChecks = useStore(state => Boolean(state.completionChecks));
+  const planApprovalBeforeEdit = useStore(state => Boolean(state.planApprovalBeforeEdit));
   const workspace = useStore(state => state.workspace);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
@@ -64,7 +78,7 @@ export function PermissionSettings() {
         <p>
           {activePreset
             ? `当前已匹配组合预设，修改即时生效；如需单独微调权限档位、规则、门禁或沙箱，可展开下方自定义选项。`
-            : `当前为自定义组合（${permissionLabel(mode)}${completionChecks ? ' · 严格收尾门禁' : ''}），可点选下方预设一键复位，或在下方继续微调。`}
+            : `当前为自定义组合（${permissionLabel(mode)}${completionChecks ? ' · 严格收尾门禁' : ''}${planApprovalBeforeEdit ? ' · 编码前计划审批' : ''}），可点选下方预设一键复位，或在下方继续微调。`}
         </p>
       </div>
       <div className="settings-choices" id="permission-workflow-presets" role="group" aria-label="一键工作模式组合" aria-busy={busy}>
@@ -93,10 +107,10 @@ export function PermissionSettings() {
       <p id="settings-permission-hint" className="settings-status">请仅在可信工作区使用「全自动推进 / 完全放行」。</p>
       {notice && <p className="settings-status" role={notice.startsWith('保存') && notice.includes('失败') ? 'alert' : 'status'}>{notice}</p>}
     </section>
-    <details className="settings-advanced-disclosure" open={activePreset === null || undefined}>
+    <details className="settings-advanced-disclosure" open={activePreset === null || planApprovalBeforeEdit || undefined}>
       <summary>
         <span>自定义精细选项</span>
-        <span className="settings-advanced-summary-hint">权限档位 · 路径与命令规则 · 严格收尾门禁 · OS 命令沙箱</span>
+        <span className="settings-advanced-summary-hint">权限档位 · 路径与命令规则 · 编码前计划审批 · 严格收尾门禁 · OS 命令沙箱</span>
       </summary>
       <div className="settings-advanced-body">
         <section className="settings-group">
@@ -125,6 +139,7 @@ export function PermissionSettings() {
           </div>
           <PermissionRuleEditor workspace={workspace} />
         </section>
+        <PlanApprovalSection />
         <CompletionGateSection />
         <CommandSandboxSection />
       </div>
@@ -132,16 +147,21 @@ export function PermissionSettings() {
   </>;
 }
 
-const SANDBOX_OPTIONS = [
+const SANDBOX_MODES = [
   {
-    enabled: false,
-    label: '关闭（默认 · 本机直接执行）',
-    hint: '命令直接在本机工作区执行（仍受工作区路径边界、敏感文件审批与危险命令拦截保护）。'
+    mode: "READ_ONLY",
+    label: "只读",
+    hint: "命令只能读；工作区、构建缓存都不可写，适合审查与排查。"
   },
   {
-    enabled: true,
-    label: '开启（OS 级命令沙箱隔离）',
-    hint: '按平台调用 macOS Seatbelt / Linux bubblewrap / Windows 受限令牌运行器隔离工作区外写入与敏感凭据目录。'
+    mode: "WORKSPACE_WRITE",
+    label: "工作区可写（默认）",
+    hint: "工作区、构建缓存与本次私有临时目录可写，其它位置只读。"
+  },
+  {
+    mode: "DANGER_FULL_ACCESS",
+    label: "完全访问",
+    hint: "不套 OS 沙箱，命令直接在本机执行；只在明确需要时使用。"
   }
 ] as const;
 
@@ -215,18 +235,125 @@ function BooleanChoiceSection({
 }
 
 function CommandSandboxSection() {
-  const enabled = useStore(state => state.sandboxEnabled);
+  const mode = useStore(state => state.sandboxMode || 'WORKSPACE_WRITE');
   const sandboxStatus = useStore(state => state.sandboxStatus);
+  const sessionId = useStore(state => state.sessionId);
+  const sessionMode = useStore(state => state.sessionSandboxMode || 'WORKSPACE_WRITE');
+  const sessionSource = useStore(state => state.sessionSandboxSource || 'GLOBAL');
+  const [busy, setBusy] = useState(false);
+  const [sessionBusy, setSessionBusy] = useState(false);
   const statusSuffix = sandboxStatus ? ` 平台状态：${sandboxStatus}。` : '';
+  const current = SANDBOX_MODES.find(item => item.mode === mode) || SANDBOX_MODES[1];
+  const sessionLabel = (SANDBOX_MODES.find(item => item.mode === sessionMode) || SANDBOX_MODES[1]).label;
+  const sourceLabel = sessionSource === 'SESSION' ? '当前会话覆盖'
+    : sessionSource === 'PROJECT' ? '项目预设' : '全局默认';
+  useEffect(() => {
+    void useStore.getState().loadSessionSandboxMode();
+  }, [sessionId]);
+  async function choose(next: string) {
+    if (next === mode || busy) return;
+    setBusy(true);
+    try {
+      await useStore.getState().saveSandboxMode(next);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function chooseSession(next: string | null) {
+    if (sessionBusy) return;
+    setSessionBusy(true);
+    try {
+      await useStore.getState().saveSessionSandboxMode(next);
+    } finally {
+      setSessionBusy(false);
+    }
+  }
+  return (
+    <section className="settings-group">
+      <div className="settings-group-heading">
+        <h3>命令沙箱</h3>
+        <p>当前为「{current.label}」。{statusSuffix}只读与工作区可写都通过 OS 沙箱执行；完全访问不套沙箱。</p>
+      </div>
+      <div className="settings-choices" id="sandbox-options" role="group" aria-label="命令沙箱" aria-busy={busy}>
+        {SANDBOX_MODES.map(item => (
+          <ActionButton
+            key={item.mode}
+            variant="ghost"
+            className="settings-choice"
+            label={item.label}
+            aria-pressed={mode === item.mode}
+            disabled={busy}
+            onClick={() => void choose(item.mode)}
+          >
+            <span className="settings-choice-copy">
+              <strong>{item.label}</strong>
+              <span>{item.hint}</span>
+            </span>
+            {mode === item.mode && <Icon name="check" />}
+          </ActionButton>
+        ))}
+      </div>
+      {sessionId ? (
+        <div className="settings-group" style={{ marginTop: 'var(--space-3)' }}>
+          <div className="settings-group-heading">
+            <h3>当前会话</h3>
+            <p>生效「{sessionLabel}」（来源：{sourceLabel}）。会话覆盖优先于项目预设与全局默认。</p>
+          </div>
+          <div className="settings-choices" role="group" aria-label="当前会话命令沙箱" aria-busy={sessionBusy}>
+            <ActionButton
+              variant="ghost"
+              className="settings-choice"
+              label="继承项目/全局"
+              aria-pressed={sessionSource !== 'SESSION'}
+              disabled={sessionBusy}
+              onClick={() => void chooseSession(null)}
+            >
+              <span className="settings-choice-copy">
+                <strong>继承项目/全局</strong>
+                <span>清除本会话覆盖，按项目预设或全局默认执行。</span>
+              </span>
+              {sessionSource !== 'SESSION' && <Icon name="check" />}
+            </ActionButton>
+            {SANDBOX_MODES.map(item => (
+              <ActionButton
+                key={item.mode}
+                variant="ghost"
+                className="settings-choice"
+                label={item.label}
+                aria-pressed={sessionSource === 'SESSION' && sessionMode === item.mode}
+                disabled={sessionBusy}
+                onClick={() => void chooseSession(item.mode)}
+              >
+                <span className="settings-choice-copy">
+                  <strong>{item.label}</strong>
+                  <span>{item.hint}</span>
+                </span>
+                {sessionSource === 'SESSION' && sessionMode === item.mode && <Icon name="check" />}
+              </ActionButton>
+            ))}
+          </div>
+        </div>
+      ) : (
+        <p className="settings-group-hint">打开一个对话后，可以在这里设置会话级沙箱模式。</p>
+      )}
+    </section>
+  );
+}
+
+function PlanApprovalSection() {
+  const enabled = useStore(state => Boolean(state.planApprovalBeforeEdit));
   return (
     <BooleanChoiceSection
-      title="命令沙箱"
-      description={`当前为${enabled ? '开启（OS 级隔离）' : '关闭（默认）'}。${statusSuffix}`}
-      groupId="sandbox-options"
-      options={SANDBOX_OPTIONS}
+      title="编码前计划审批"
+      description={`当前为${enabled ? '开启（每次编码前审批方案）' : '关闭（默认 · 智能直行）'}。切换后即时保存，对后续对话生效。`}
+      groupId="plan-approval-options"
+      options={PLAN_APPROVAL_OPTIONS}
       enabled={enabled}
-      onSave={next => useStore.getState().saveSandboxEnabled(next)}
-      fallbackMessage={ok => (ok ? '命令沙箱设置已更新' : '保存命令沙箱开关失败')}
+      onSave={next => useStore.getState().savePlanApproval(next)}
+      fallbackMessage={(ok, next) => {
+        if (!ok) return '保存编码前计划审批失败';
+        return next ? '编码前计划审批已开启，修改代码前将先提交方案审批' : '编码前计划审批已关闭，恢复默认智能直行模式';
+      }}
     />
   );
 }

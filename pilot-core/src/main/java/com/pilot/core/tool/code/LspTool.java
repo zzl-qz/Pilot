@@ -260,7 +260,7 @@ public final class LspTool extends BoundTool.ParallelReadOnly<LspTool.Args> {
         }
         try {
             Path p = Path.of(URI.create(rawUri));
-            return paths.display(p);
+            return paths.display(p).replace('\\', '/');
         } catch (RuntimeException e) {
             return rawUri;
         }

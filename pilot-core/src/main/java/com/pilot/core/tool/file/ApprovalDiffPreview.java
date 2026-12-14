@@ -51,6 +51,20 @@ final class ApprovalDiffPreview {
         return result(path, out.toString());
     }
 
+    static Map<String, Object> forWrite(Map<String, Object> args) {
+        String path = ToolSupport.stringArg(args, "path");
+        Object rawContent = args == null ? null : args.get("content");
+        String content = rawContent == null ? "" : rawContent.toString();
+        StringBuilder out = new StringBuilder();
+        if (path != null) {
+            out.append("--- a/").append(path).append('\n');
+            out.append("+++ b/").append(path).append('\n');
+        }
+        out.append("@@ 整文件重写 @@\n");
+        appendPrefixed(out, "+", content);
+        return result(path, out.toString());
+    }
+
     static Map<String, Object> forPatch(Map<String, Object> args) {
         Object rawPatch = args == null ? null : args.get("patch");
         if (!(rawPatch instanceof String patch) || patch.isBlank()) {

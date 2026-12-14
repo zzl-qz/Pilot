@@ -10,6 +10,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
+import com.pilot.core.exec.SandboxMode;
 import com.pilot.core.permission.PermissionGate;
 import com.pilot.core.permission.PermissionMode;
 import com.pilot.core.permission.PolicyPermissionGate;
@@ -30,21 +31,25 @@ public final class EffectivePermissionResolver {
     }
 
     /** 单次解析得到的生效权限配置。 */
-    public record EffectivePermission(PermissionMode mode, boolean sandboxEnabled, Source modeSource,
+    public record EffectivePermission(PermissionMode mode, SandboxMode sandboxMode, Source modeSource,
         Source sandboxSource) {
         public EffectivePermission {
             mode = mode == null ? PermissionMode.AUTO : mode;
             modeSource = modeSource == null ? Source.GLOBAL : modeSource;
             sandboxSource = sandboxSource == null ? Source.GLOBAL : sandboxSource;
         }
+
+        public boolean sandboxEnabled() {
+            return sandboxMode != null && sandboxMode.sandboxed();
+        }
     }
 
     /** 会话级显式覆盖（任一字段为 {@code null} 表示该项不覆盖，继续向下回落）。 */
-    public record SessionOverride(PermissionMode permissionMode, Boolean sandboxEnabled) {
+    public record SessionOverride(PermissionMode permissionMode, SandboxMode sandboxMode) {
         public static final SessionOverride NONE = new SessionOverride(null, null);
 
         public boolean isEmpty() {
-            return permissionMode == null && sandboxEnabled == null;
+            return permissionMode == null && sandboxMode == null;
         }
     }
 
@@ -83,17 +88,23 @@ public final class EffectivePermissionResolver {
     }
 
     /** 为指定会话设置显式覆盖（两项均为 null 时等效于清除覆盖）。 */
-    public void setSessionOverride(String sessionId, PermissionMode permissionMode, Boolean sandboxEnabled) {
+    public void setSessionOverride(String sessionId, PermissionMode permissionMode, SandboxMode sandboxMode) {
         if (sessionId == null || sessionId.isBlank()) {
             return;
         }
         String key = sessionId.strip();
-        SessionOverride override = new SessionOverride(permissionMode, sandboxEnabled);
+        SessionOverride override = new SessionOverride(permissionMode, sandboxMode);
         if (override.isEmpty()) {
             sessionOverrides.remove(key);
         } else {
             sessionOverrides.put(key, override);
         }
+    }
+
+    public void setSessionOverride(String sessionId, PermissionMode permissionMode, Boolean sandboxEnabled) {
+        SandboxMode mode = sandboxEnabled == null ? null
+            : sandboxEnabled ? SandboxMode.WORKSPACE_WRITE : SandboxMode.DANGER_FULL_ACCESS;
+        setSessionOverride(sessionId, permissionMode, mode);
     }
 
     /** 清除指定会话的显式覆盖（会话结束或用户切回继承时调用）。 */
@@ -113,7 +124,7 @@ public final class EffectivePermissionResolver {
 
     /** 按会话 ID 计算当前生效的权限档位与沙箱开关。 */
     public EffectivePermission resolve(String sessionId) {
-        return resolve(sessionId, null, null);
+        return resolve(sessionId, null, (SandboxMode)null);
     }
 
     /**
@@ -121,12 +132,20 @@ public final class EffectivePermissionResolver {
      * unattended fullAccess 强制 {@code AUTO}），优先于会话存储覆盖、项目预设与全局设置。
      */
     public EffectivePermission resolve(String sessionId, PermissionMode explicitModeOverride,
-        Boolean explicitSandboxOverride) {
+        SandboxMode explicitSandboxOverride) {
         SessionOverride stored = sessionOverride(sessionId);
         PermissionMode sessionMode = explicitModeOverride != null ? explicitModeOverride : stored.permissionMode();
-        Boolean sessionSandbox = explicitSandboxOverride != null ? explicitSandboxOverride : stored.sandboxEnabled();
+        SandboxMode sessionSandbox = explicitSandboxOverride != null ? explicitSandboxOverride : stored.sandboxMode();
         Project project = projectOfSession(sessionId).orElse(null);
         return resolve(new SessionOverride(sessionMode, sessionSandbox), project);
+    }
+
+    /** 兼容旧调用方：布尔覆盖映射成工作区可写 / 完全访问。 */
+    public EffectivePermission resolve(String sessionId, PermissionMode explicitModeOverride,
+        Boolean explicitSandboxOverride) {
+        SandboxMode mode = explicitSandboxOverride == null ? null
+            : explicitSandboxOverride ? SandboxMode.WORKSPACE_WRITE : SandboxMode.DANGER_FULL_ACCESS;
+        return resolve(sessionId, explicitModeOverride, mode);
     }
 
     /** 纯函数合并：会话显式覆盖 > 项目安全预设 > 全局 {@link PermissionSettings}。 */
@@ -145,19 +164,19 @@ public final class EffectivePermissionResolver {
             modeSource = Source.GLOBAL;
         }
 
-        boolean sandboxEnabled;
+        SandboxMode sandboxMode;
         Source sandboxSource;
-        if (sessionOverride != null && sessionOverride.sandboxEnabled() != null) {
-            sandboxEnabled = sessionOverride.sandboxEnabled();
+        if (sessionOverride != null && sessionOverride.sandboxMode() != null) {
+            sandboxMode = sessionOverride.sandboxMode();
             sandboxSource = Source.SESSION;
-        } else if (project != null && project.sandboxEnabled() != null) {
-            sandboxEnabled = project.sandboxEnabled();
+        } else if (project != null && project.sandboxMode() != null) {
+            sandboxMode = project.sandboxMode();
             sandboxSource = Source.PROJECT;
         } else {
-            sandboxEnabled = globalSettings.sandboxEnabled();
+            sandboxMode = globalSettings.sandboxMode();
             sandboxSource = Source.GLOBAL;
         }
-        return new EffectivePermission(mode, sandboxEnabled, modeSource, sandboxSource);
+        return new EffectivePermission(mode, sandboxMode, modeSource, sandboxSource);
     }
 
     public PermissionMode resolveMode(String sessionId) {

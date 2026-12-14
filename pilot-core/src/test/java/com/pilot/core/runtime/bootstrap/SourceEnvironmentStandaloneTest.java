@@ -70,7 +70,8 @@ class SourceEnvironmentStandaloneTest {
         assertTrue(Files.isRegularFile(javaBin), "找不到当前 JDK 的 java 可执行文件：" + javaBin);
 
         ProcessBuilder builder =
-            new ProcessBuilder(javaBin.toString(), "--enable-native-access=ALL-UNNAMED", entry.toString())
+            new ProcessBuilder(javaBin.toString(), "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8",
+                "-Dstderr.encoding=UTF-8", "--enable-native-access=ALL-UNNAMED", entry.toString())
                 .redirectErrorStream(true);
         builder.environment().remove("CLASSPATH");
         Process process = builder.start();

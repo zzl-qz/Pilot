@@ -33,12 +33,19 @@ html[data-theme] .conversation-thread .turn-stats-detail[open] > summary { margi
 html[data-theme] .conversation-thread .turn-stats-detail .turn-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-2) 18px; padding: var(--space-2) 0 var(--space-1); }
 html[data-theme] .conversation-thread .turn-stats-detail .turn-stat-note { padding-top: var(--space-1); border-top: 1px solid var(--border-subtle); font-size: var(--text-xs); line-height: 1.4; }
 
-/* ---------- 固定底部执行计划条与 Plan 评审闭环 ---------- */
+/* ---------- 固定底部上下文停靠栏（左：执行计划，右：本轮产出）与 Plan 评审闭环 ---------- */
 html .thread-scroll-region.conversation-thread { flex-direction: column; }
-html[data-theme] .conversation-thread .thread-pinned-plan { flex: none; z-index: 3; padding: var(--space-1) var(--conversation-gutter); background: var(--surface-canvas); border-top: 1px solid var(--border-subtle); }
+html[data-theme] .conversation-thread .thread-footer-dock { flex: none; z-index: 3; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--conversation-gutter) 0; background: transparent; }
+html[data-theme] .conversation-thread .thread-footer-dock:empty { display: none; }
+html[data-theme] .conversation-thread .thread-pinned-plan { flex: 0 1 auto; min-width: 0; max-width: 100%; z-index: 3; padding: 0; background: transparent; border-top: 0; }
+html[data-theme] .conversation-thread .thread-footer-dock .thread-pinned-plan:has(details[open]),
+html[data-theme] .conversation-thread .thread-footer-dock .thread-pinned-plan:has(.plan-card:not(.is-complete)) { flex: 1 0 100%; width: 100%; }
 html[data-theme] .conversation-thread .thread-pinned-plan .plan-card { margin: 0; padding: 6px var(--space-3); border-radius: var(--radius-md); border-color: var(--border-default); background: var(--surface-subtle); }
 html[data-theme] .conversation-thread .thread-pinned-plan .plan-card .plan-head { min-height: var(--control-xs); }
 html[data-theme] .conversation-thread .thread-pinned-plan .plan-card .plan-list { max-height: min(210px, 32dvh); }
+html[data-theme] .conversation-thread .thread-pinned-plan .plan-card.is-complete { padding: 0; border: 0; border-radius: 0; background: transparent; }
+html[data-theme] .conversation-thread .thread-pinned-plan .plan-card.is-complete .plan-head { box-sizing: border-box; min-height: var(--control-sm); margin-inline-start: 0; padding: 0 var(--space-3); border: 1px solid var(--border-subtle); border-radius: var(--radius-pill); background: var(--surface-subtle); }
+html[data-theme] .conversation-thread .thread-pinned-plan .plan-card.is-complete .plan-head:hover { border-color: var(--border-default); background: var(--surface-hover); color: var(--ink-primary); }
 
 html[data-theme] .conversation-thread .plan-card { padding: 10px var(--space-3) 9px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-subtle); box-shadow: var(--shadow-card); font-size: var(--text-sm); }
 html[data-theme] .conversation-thread .plan-card.is-plan-review { border-color: var(--accent-border); background: var(--surface-canvas); }

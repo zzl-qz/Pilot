@@ -334,6 +334,113 @@ class ServerCodingWorkflowIntegrationTest {
         }
     }
 
+    @Test
+    void smartDirectModeEditsMultipleFilesDirectlyWithoutApprovalAndRunsRealTests() throws Exception {
+        Path workspace = nodeWorkspace();
+        var available = new AtomicReference<List<String>>();
+        AtomicInteger turns = new AtomicInteger();
+        ModelClient model = (List<Message> msgs, List<ToolDefinition> defs) -> switch (turns.incrementAndGet()) {
+            case 1 -> {
+                available.set(defs.stream().map(ToolDefinition::name).toList());
+                yield new ModelResponse("先只读定位 calc.js",
+                    List.of(new ToolCall("r1", ToolNames.READ_FILE, Map.of("path", "calc.js"))));
+            }
+            case 2 -> new ModelResponse("直接实施跨文件修改",
+                List.of(
+                    new ToolCall("e1", ToolNames.EDIT_FILE,
+                        Map.of("path", "calc.js", "old_string", "a - b", "new_string", "a + b")),
+                    new ToolCall("c1", ToolNames.CREATE_FILE,
+                        Map.of("path", "helper.js", "content", "exports.doubleSum = (a, b) => (a + b) * 2;\n"))));
+            default -> new ModelResponse("已修复 calc.js 并补充 helper.js。", List.of());
+        };
+
+        try (Harness h = new Harness(workspace, model, PermissionMode.AUTO_EDIT, WorkflowSettings.smartDefaults())) {
+            AtomicInteger planApprovals = new AtomicInteger();
+            AtomicInteger commandApprovals = new AtomicInteger();
+            h.sessions.subscribe(h.sessionId, 0L, env -> {
+                if (env.payload() instanceof ApprovalRequired req) {
+                    if (ToolNames.RUN_COMMAND.equals(req.name())) {
+                        commandApprovals.incrementAndGet();
+                        h.approvals.resolve(req.callId(), true);
+                    } else {
+                        planApprovals.incrementAndGet();
+                        h.approvals.resolve(req.callId(), false);
+                    }
+                }
+            });
+            String status = h.runAndWait("修复 calc.js 的 sum 并在 helper.js 新增 doubleSum", false);
+            assertEquals(TaskControlStatus.COMPLETED.name(), status);
+            assertTrue(Files.readString(workspace.resolve("calc.js")).contains("a + b"));
+            assertTrue(Files.readString(workspace.resolve("helper.js")).contains("doubleSum"));
+            assertEquals(0, planApprovals.get(), "默认智能直行模式不应弹窗请求计划审批");
+            assertTrue(commandApprovals.get() >= 1, "AUTO_EDIT 下仍应对独立验证命令做命令级确认");
+            assertFalse(available.get().contains(ToolNames.CLASSIFY_REQUEST));
+            assertFalse(available.get().contains(ToolNames.REQUEST_PLAN_APPROVAL));
+            assertFalse(Files.exists(WorkflowRecordStore.planPath(workspace, h.sessionId)));
+            assertFalse(Files.exists(WorkflowRecordStore.statePath(workspace, h.sessionId)));
+            String verified = Files.readString(WorkflowRecordStore.verificationPath(workspace, h.sessionId));
+            assertTrue(verified.contains("REAL_NODE_TEST_PASSED_OK"), verified);
+        }
+    }
+
+    @Test
+    void smartDirectModeStillEnforcesPlanApprovalWhenUserExplicitlyRequestsPlan() throws Exception {
+        Path workspace = nodeWorkspace();
+        var available = new AtomicReference<List<String>>();
+        AtomicInteger turns = new AtomicInteger();
+        ModelClient model = (List<Message> msgs, List<ToolDefinition> defs) -> {
+            int idx = turns.incrementAndGet();
+            if (idx == 1) {
+                available.set(defs.stream().map(ToolDefinition::name).toList());
+            }
+            return codingModelTurn(idx, msgs);
+        };
+
+        try (Harness h = new Harness(workspace, model, PermissionMode.AUTO_EDIT, WorkflowSettings.smartDefaults())) {
+            AtomicInteger planApprovals = new AtomicInteger();
+            h.sessions.subscribe(h.sessionId, 0L, env -> {
+                if (env.payload() instanceof ApprovalRequired req) {
+                    if (ToolNames.REQUEST_PLAN_APPROVAL.equals(req.name())) {
+                        planApprovals.incrementAndGet();
+                        h.approvals.resolve(req.callId(), true);
+                    } else if (ToolNames.RUN_COMMAND.equals(req.name())) {
+                        h.approvals.resolve(req.callId(), true);
+                    }
+                }
+            });
+            String status = h.runAndWait("修改 calc.js，先给计划，等我确认后再改", false);
+            assertEquals(TaskControlStatus.COMPLETED.name(), status);
+            assertTrue(available.get().contains(ToolNames.CLASSIFY_REQUEST));
+            assertTrue(available.get().contains(ToolNames.REQUEST_PLAN_APPROVAL));
+            assertEquals(1, planApprovals.get());
+            assertTrue(Files.readString(workspace.resolve("calc.js")).contains("a + b"));
+        }
+    }
+
+    @Test
+    void smartDirectModeLocksWritesOnExplicitReadOnlyGoal() throws Exception {
+        Path workspace = nodeWorkspace();
+        var available = new AtomicReference<List<String>>();
+        AtomicInteger turns = new AtomicInteger();
+        ModelClient model = (List<Message> msgs, List<ToolDefinition> defs) -> {
+            if (turns.incrementAndGet() == 1) {
+                available.set(defs.stream().map(ToolDefinition::name).toList());
+                return new ModelResponse("尝试写入会被只读锁拦截",
+                    List.of(new ToolCall("r1", ToolNames.READ_FILE, Map.of("path", "calc.js")), new ToolCall("e1",
+                        ToolNames.EDIT_FILE, Map.of("path", "calc.js", "old_string", "a - b", "new_string", "a + b"))));
+            }
+            return new ModelResponse("已只读分析，calc.js 未被修改。", List.of());
+        };
+
+        try (Harness h = new Harness(workspace, model, PermissionMode.AUTO_EDIT, WorkflowSettings.smartDefaults())) {
+            String status = h.runAndWait("不要改代码，分析一下 calc.js", false);
+            assertEquals(TaskControlStatus.COMPLETED.name(), status);
+            assertTrue(Files.readString(workspace.resolve("calc.js")).contains("a - b"));
+            assertFalse(available.get().contains(ToolNames.CLASSIFY_REQUEST));
+            assertFalse(Files.exists(workspace.resolve(".pilot")));
+        }
+    }
+
     private static ModelResponse codingModelTurn(int turn, List<Message> msgs) {
         return switch (turn) {
             case 1 -> new ModelResponse("入口分类", List.of(new ToolCall("c1", ToolNames.CLASSIFY_REQUEST,
@@ -368,6 +475,11 @@ class ServerCodingWorkflowIntegrationTest {
         }
 
         Harness(Path workspace, ModelClient model, PermissionMode permission) throws Exception {
+            this(workspace, model, permission, WorkflowSettings.defaults());
+        }
+
+        Harness(Path workspace, ModelClient model, PermissionMode permission, WorkflowSettings workflowSettings)
+            throws Exception {
             Path dataPath = Files.createTempDirectory(tempDir, "pilot-data-");
             this.sqlite = new SqliteStore(dataPath.resolve("pilot.db"));
             this.plans = new JdbcPlanRepository(sqlite);
@@ -410,7 +522,7 @@ class ServerCodingWorkflowIntegrationTest {
                     snapshots, new RunRegistry(), RunRepository.noop(), new InMemoryConversationRepository(), plans,
                     mapper, dataDir, new QueuedMessageRepository(), metrics, taskControls, commandTasks, prep,
                     new DeferredToolRegistry(), null, null, null);
-            this.service.setWorkflowSettings(WorkflowSettings.defaults());
+            this.service.setWorkflowSettings(workflowSettings);
         }
 
         String runAndWait(String input, boolean planMode) throws InterruptedException {

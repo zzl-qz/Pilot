@@ -22,6 +22,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
+import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.stereotype.Component;
 
 import com.pilot.core.exec.ProcessSupport;
@@ -336,6 +337,38 @@ public class GitWorktrees {
     public void restoreRegistration(Meta meta) {
         Checks.isTrue(meta.id().matches("wt_[a-f0-9]{8}"), () -> new IllegalArgumentException("worktree 登记标识无效"));
         store(meta);
+    }
+
+    /**
+     * 启动时清理目录已经不在的 worktree 登记（崩溃或手工删除后留下的僵尸项）。
+     *
+     * <p>只删 Pilot 自己的登记文件，不删用户目录、不执行 git worktree remove；返回清理条数。
+     */
+    @org.springframework.context.event.EventListener(ApplicationReadyEvent.class)
+    public int pruneMissingRegistrations() {
+        Path directory = dataDir.file("worktrees");
+        if (!Files.isDirectory(directory)) {
+            return 0;
+        }
+        int removed = 0;
+        try (Stream<Path> files = Files.list(directory)) {
+            for (Path file : files.filter(item -> item.getFileName().toString().endsWith(".properties")).toList()) {
+                Meta meta = load(file);
+                boolean missing = meta == null || !Files.exists(Path.of(meta.path()));
+                if (!missing) {
+                    continue;
+                }
+                if (Files.deleteIfExists(file)) {
+                    removed++;
+                }
+            }
+        } catch (IOException e) {
+            LOG.log(System.Logger.Level.WARNING, "清理 worktree 登记失败", e);
+        }
+        if (removed > 0) {
+            LOG.log(System.Logger.Level.INFO, "已清理 {0} 个失效 worktree 登记", removed);
+        }
+        return removed;
     }
 
     /** 完整交回包：临时 Git index 捕获相对创建基线的提交、工作区修改和新增文件。 */

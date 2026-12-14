@@ -18,7 +18,14 @@ type DiagnosticsSnapshot = {
   recovery: ApiResults['recovery'] | null;
   diagnostics: ApiResults['diagnostics'] | null;
   validation: ApiResults['validation'] | null;
+  environment: ApiResults['diagnosticsEnvironment'] | null;
 };
+
+function sandboxModeLabel(mode: string): string {
+  if (mode === 'READ_ONLY') return '只读';
+  if (mode === 'DANGER_FULL_ACCESS') return '完全访问';
+  return '工作区可写';
+}
 
 export function DiagnosticsSettings() {
   const sessionId = useStore((state) => state.sessionId);
@@ -36,14 +43,17 @@ export function DiagnosticsSettings() {
     setLoading(true);
     setError('');
     try {
-      const [maintenance, metrics, recovery, diagnostics, validation] = await Promise.all([
+      const [maintenance, metrics, recovery, diagnostics, validation, environment] = await Promise.all([
         api.maintenanceStatus(),
         api.metrics(),
         api.recovery(),
         sessionId ? api.diagnostics(sessionId) : Promise.resolve(null),
-        sessionId ? api.validation(sessionId) : Promise.resolve(null)
+        sessionId ? api.validation(sessionId) : Promise.resolve(null),
+        api.diagnosticsEnvironment()
       ]);
-      if (request === sequence.current) setData({ maintenance, metrics, recovery, diagnostics, validation });
+      if (request === sequence.current) {
+        setData({ maintenance, metrics, recovery, diagnostics, validation, environment });
+      }
     } catch (err) {
       if (request === sequence.current) setError(errorInfo(err).message || '无法读取诊断信息。');
     } finally {
@@ -156,6 +166,24 @@ export function DiagnosticsSettings() {
           </p>
         )}
       </section>
+      {data?.environment && (
+        <section className="settings-group">
+          <h3>运行环境</h3>
+          <dl className="diag-grid">
+            <div><dt>运行时</dt><dd>{data.environment.runtime === 'jar' ? '打包产物（jar）' : '源码 classes'}</dd></div>
+            <div><dt>数据目录</dt><dd className="diag-path" title={data.environment.dataDir}>{data.environment.dataDir || '—'}</dd></div>
+            <div><dt>临时目录</dt><dd className="diag-path" title={data.environment.tempDir}>{data.environment.tempDir || '—'}</dd></div>
+            <div>
+              <dt>命令沙箱</dt>
+              <dd>
+                {sandboxModeLabel(data.environment.sandboxMode)} · {data.environment.sandboxEnforcement === 'full' ? '完全隔离' : '部分隔离'}
+                {data.environment.sandboxAvailable ? '' : '（当前平台不可用）'}
+              </dd>
+            </div>
+            <div><dt>平台状态</dt><dd>{data.environment.sandboxSummary || '—'}</dd></div>
+          </dl>
+        </section>
+      )}
       {data && <>
         <section className="settings-group">
           <h3>存储与备份</h3>

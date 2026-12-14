@@ -5,6 +5,7 @@ import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.CodeSource;
 import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.Instant;
@@ -246,7 +247,71 @@ public class DesktopWindowLauncher {
     }
 
     static Path repositoryRoot() {
-        return SourceLayout.desktopRoot(SourceLayout.workingDirectory());
+        Path source = SourceLayout.desktopRoot(SourceLayout.workingDirectory());
+        if (source != null) {
+            return source;
+        }
+        try {
+            CodeSource codeSource = DesktopWindowLauncher.class.getProtectionDomain().getCodeSource();
+            if (codeSource == null || codeSource.getLocation() == null) {
+                return null;
+            }
+            Path byUrl = bundledRootFromUrl(codeSource.getLocation().toString());
+            if (byUrl != null) {
+                return byUrl;
+            }
+            return bundledRoot(Path.of(codeSource.getLocation().toURI()));
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    /** Spring Boot 胖 jar 的 code source 可能是 {@code jar:file:...!/BOOT-INF/classes!/} 或 {@code jar:nested:/...}。 */
+    static Path bundledRootFromUrl(String location) {
+        if (location == null) {
+            return null;
+        }
+        int jarEnd = location.indexOf(".jar");
+        if (jarEnd < 0) {
+            return null;
+        }
+        String filePart = location.substring(0, jarEnd + 4);
+        int marker = filePart.lastIndexOf("file:");
+        if (marker >= 0)
+            filePart = filePart.substring(marker + "file:".length());
+        else {
+            marker = filePart.lastIndexOf("nested:");
+            if (marker >= 0)
+                filePart = filePart.substring(marker + "nested:".length());
+            else {
+                marker = filePart.lastIndexOf("jar:");
+                if (marker >= 0)
+                    filePart = filePart.substring(marker + "jar:".length());
+            }
+        }
+        if (filePart.matches("^/[A-Za-z]:.*"))
+            filePart = filePart.substring(1);
+        try {
+            return bundledRoot(Path.of(filePart));
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * 发行包布局：{@code app/pilot-server.jar} 与 {@code app/pilot-desktop/} 同级。
+     * 源码布局找不到时（从 bundle 启动），按 jar 所在目录识别，桌面窗口才不会静默不打开。
+     */
+    static Path bundledRoot(Path codeLocation) {
+        if (codeLocation == null) {
+            return null;
+        }
+        Path appDir = Files.isRegularFile(codeLocation) ? codeLocation.getParent() : codeLocation;
+        if (appDir == null) {
+            return null;
+        }
+        return Files.isDirectory(appDir.resolve("pilot-desktop"))
+            && Files.isRegularFile(appDir.resolve("pilot-server.jar")) ? appDir : null;
     }
 
     static Path electronBinary(Path root) {

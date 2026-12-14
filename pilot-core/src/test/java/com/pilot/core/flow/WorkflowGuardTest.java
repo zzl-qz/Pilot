@@ -177,4 +177,96 @@ class WorkflowGuardTest {
         assertEquals(WorkflowGuard.GateActionType.HALT_BLOCKED,
             guard.checkCompletionBeforeVerify(Set.of(), plan.plan(), "审批未通过").type());
     }
+
+    @Test
+    void directExecutionAllowsEditsImmediatelyWithoutPersistingWorkflowState() throws Exception {
+        Files.writeString(workspace.resolve("A.java"), "class A {}");
+        var guard = WorkflowGuard.directExecution(workspace, "direct-run", "新增功能并同步更新两处组件", null, null);
+        assertEquals(WorkflowGuard.Phase.IMPLEMENTING, guard.phase());
+        assertTrue(guard.isDirectExecution());
+        assertTrue(guard.allowsWrites());
+        assertNull(guard.checkToolCall(ToolNames.EDIT_FILE, true, false, Map.of("path", "A.java")));
+        assertNull(guard.checkToolCall(ToolNames.CREATE_FILE, true, false, Map.of("path", "B.java")));
+        guard.syncPlanProgress(List.of(new PlanItem("步骤一", PlanItem.COMPLETED, "", "运行测试")));
+        guard.recordCodeEdit(List.of("A.java", "B.java", "C.java"));
+        assertTrue(guard.consumeMidCodingCheckpointDue());
+        guard.markDelivered();
+        assertFalse(Files.exists(workspace.resolve(".pilot")));
+        guard.onSteering("先不要修改任何文件");
+        assertEquals(WorkflowGuard.Phase.READ_ONLY_ANSWER, guard.phase());
+        assertNotNull(guard.checkToolCall(ToolNames.EDIT_FILE, true, false, Map.of("path", "A.java")));
+    }
+
+    @Test
+    void requiresExplicitPlanApprovalOnlyMatchesExplicitPlanRequests() {
+        for (String explicit : List.of("先给计划，等我确认后再改", "先出个方案再改 PermissionSettings.tsx", "先规划一下再动手", "修改 A.java，先提交方案",
+            "先等我确认再修改 A.java", "方案确认后再改", "Fix A.java after my approval", "Show me a plan before editing")) {
+            assertTrue(WorkflowGuard.requiresExplicitPlanApproval(explicit), explicit);
+        }
+        for (String direct : List.of("重构一下 PermissionSettings.tsx", "帮我优化权限页样式", "不要加阴影，把背景改清晰一点", "修复登录鉴权 bug",
+            "把这个按钮改圆角，行吗？", "不用给计划，直接修改 A.java", "无需确认，帮我改一下", "")) {
+            assertFalse(WorkflowGuard.requiresExplicitPlanApproval(direct), direct);
+        }
+    }
+
+    @Test
+    void restoreForContinuationRespectsMissingStateFallback() {
+        var smart = WorkflowGuard.restoreForContinuation(workspace, "missing-smart", "继续", null, null, false);
+        assertTrue(smart.isDirectExecution());
+        assertEquals(WorkflowGuard.Phase.IMPLEMENTING, smart.phase());
+        assertTrue(smart.allowsWrites());
+
+        var strict = WorkflowGuard.restoreForContinuation(workspace, "missing-strict", "继续", null, null, true);
+        assertFalse(strict.isDirectExecution());
+        assertEquals(WorkflowGuard.Phase.CLASSIFYING, strict.phase());
+        assertFalse(strict.allowsWrites());
+
+        var approved = WorkflowGuard.enforce(workspace, "saved-run", "实现功能",
+            (s, md, items) -> WorkflowGuard.PlanApprovalDecision.approve(), null);
+        approved.recordClassification(COMPLEX_CODING, "多文件功能", true, List.of());
+        assertTrue(approved.submitPlanForApproval(new WorkflowGuard.PlanSubmission("方案", "测试",
+            List.of(new PlanItem("完成核心逻辑", PlanItem.PENDING, "", "运行单元测试")))).approved());
+
+        var restoredSmart = WorkflowGuard.restoreForContinuation(workspace, "saved-run", "继续", null, null, false);
+        assertFalse(restoredSmart.isDirectExecution());
+        assertEquals(WorkflowGuard.Phase.IMPLEMENTING, restoredSmart.phase());
+        assertTrue(restoredSmart.allowsWrites());
+    }
+
+    @Test
+    void confirmedReadOnlyTracksExplicitSignalsWithoutSwallowingUnclassifiedFallback() {
+        assertTrue(WorkflowGuard
+            .startAt(WorkflowGuard.Phase.READ_ONLY_ANSWER, RESEARCH, workspace, "ro-start", "只读分析", null, null)
+            .isConfirmedReadOnly());
+        assertTrue(WorkflowGuard
+            .startAt(WorkflowGuard.Phase.PLAN_ONLY, COMPLEX_CODING, workspace, "plan-start", "只读规划", null, null)
+            .isConfirmedReadOnly());
+
+        for (var category : List.of(RESEARCH, PURE_QA, NEEDS_CLARIFICATION)) {
+            var classified = WorkflowGuard.enforce(workspace, "cls-" + category, "优化并给我方案", null, null);
+            assertFalse(classified.isConfirmedReadOnly());
+            classified.recordClassification(category, "只读或需澄清", false,
+                category == NEEDS_CLARIFICATION ? List.of("需要改哪个文件？") : List.of());
+            assertTrue(classified.isConfirmedReadOnly(), "分类为 " + category + " 后必须锁定只读口径");
+        }
+
+        var direct = WorkflowGuard.directExecution(workspace, "dir-steered", "优化并修复", null, null);
+        assertFalse(direct.isConfirmedReadOnly());
+        direct.onSteering("先规划不动手");
+        assertTrue(direct.isConfirmedReadOnly());
+
+        // 未调用 classify_request 的纯文本兜底绝不能伪装成已确认只读，否则会绕过未动手检查
+        var fallback = WorkflowGuard.enforce(workspace, "fallback", "修复登录空指针", null, null);
+        assertEquals(WorkflowGuard.GateActionType.ALLOW,
+            fallback.checkCompletionBeforeVerify(Set.of(), List.of(), "我看看").type());
+        assertEquals(WorkflowGuard.Phase.READ_ONLY_ANSWER, fallback.phase());
+        assertFalse(fallback.isConfirmedReadOnly());
+
+        var resettable = WorkflowGuard.enforce(workspace, "steer-reset", "解释模块", null, null);
+        resettable.recordClassification(RESEARCH, "先只读了解", false, List.of());
+        assertTrue(resettable.isConfirmedReadOnly());
+        resettable.onSteering("改为修复登录接口的空指针");
+        assertEquals(WorkflowGuard.Phase.CLASSIFYING, resettable.phase());
+        assertFalse(resettable.isConfirmedReadOnly());
+    }
 }

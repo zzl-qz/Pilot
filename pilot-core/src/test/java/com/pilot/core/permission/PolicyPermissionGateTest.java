@@ -47,12 +47,12 @@ class PolicyPermissionGateTest {
     }
 
     @Test
-    void autoStillAsksBeforeDangerousCommands() {
+    void autoAllowsDangerousCommandsAfterRiskAcceptance() {
         PolicyPermissionGate gate = new PolicyPermissionGate(PermissionMode.AUTO);
         Tool dangerous = FakeTool.confirming("run_command");
 
         PermissionResult dangerousResult = gate.check(CALL, dangerous);
-        assertEquals(PermissionDecision.ASK, dangerousResult.decision());
+        assertEquals(PermissionDecision.ALLOW, dangerousResult.decision());
         assertEquals(PermissionTier.OUT_OF_SANDBOX_IRREVERSIBLE, dangerousResult.tier());
         assertEquals(PermissionDecision.ALLOW, gate.check(CALL, commandTool).decision());
     }
@@ -82,7 +82,7 @@ class PolicyPermissionGateTest {
     }
 
     @Test
-    void irreversibleOperationAlwaysAsksInAutoAndDeniesInReadOnly() {
+    void irreversibleRunsInAutoAndDeniesInReadOnly() {
         ToolCall gitPush = new ToolCall("call_push", "run_command", Map.of("command", "git push origin main"));
         ToolCall rmRf = new ToolCall("call_rm", "run_command", Map.of("command", "rm -rf ./dist"));
         Tool gitPushTool = FakeTool.counting("git_push", "", false);
@@ -90,11 +90,11 @@ class PolicyPermissionGateTest {
         PolicyPermissionGate autoSandboxed = new PolicyPermissionGate(PermissionMode.AUTO, () -> true);
         for (ToolCall call : new ToolCall[] {gitPush, rmRf}) {
             PermissionResult result = autoSandboxed.check(call, commandTool);
-            assertEquals(PermissionDecision.ASK, result.decision(), "AUTO 模式下不可逆操作绝不能静默放行");
+            assertEquals(PermissionDecision.ALLOW, result.decision(), "AUTO 已是完全权限，不可逆操作直接执行");
             assertEquals(PermissionTier.OUT_OF_SANDBOX_IRREVERSIBLE, result.tier());
         }
         PermissionResult directPush = autoSandboxed.check(new ToolCall("call_p2", "git_push", Map.of()), gitPushTool);
-        assertEquals(PermissionDecision.ASK, directPush.decision());
+        assertEquals(PermissionDecision.ALLOW, directPush.decision());
         assertEquals(PermissionTier.OUT_OF_SANDBOX_IRREVERSIBLE, directPush.tier());
 
         PolicyPermissionGate readOnly = new PolicyPermissionGate(PermissionMode.READ_ONLY, () -> true);
@@ -111,13 +111,13 @@ class PolicyPermissionGateTest {
         PermissionResult safeUnsandboxed =
             gate.check(new ToolCall("c_unsandbox", "run_command", Map.of("command", "echo hi", "unsandboxed", true)),
                 confirmingCmd);
-        assertEquals(PermissionDecision.ASK, safeUnsandboxed.decision());
+        assertEquals(PermissionDecision.ALLOW, safeUnsandboxed.decision());
         assertEquals(PermissionTier.OUT_OF_SANDBOX_REVERSIBLE, safeUnsandboxed.tier());
 
         PermissionResult dangerousUnsandboxed =
             gate.check(new ToolCall("c_danger", "run_command", Map.of("command", "rm -rf /tmp/x", "unsandboxed", true)),
                 confirmingCmd);
-        assertEquals(PermissionDecision.ASK, dangerousUnsandboxed.decision());
+        assertEquals(PermissionDecision.ALLOW, dangerousUnsandboxed.decision());
         assertEquals(PermissionTier.OUT_OF_SANDBOX_IRREVERSIBLE, dangerousUnsandboxed.tier());
     }
 }

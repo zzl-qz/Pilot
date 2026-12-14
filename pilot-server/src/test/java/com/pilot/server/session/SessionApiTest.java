@@ -1088,6 +1088,24 @@ class SessionApiTest {
         assertEquals(List.of("plan", "plan", "act", "act"), runStarter.startedModes());
     }
 
+    @Test
+    void sessionSandboxModeOverrideRoundTripsAndCanBeCleared() throws Exception {
+        String id = createSession();
+        mvc.perform(
+            put("/api/sessions/{id}/sandbox-mode", id).header(LocalControlGuard.HEADER_NAME, localControlGuard.token())
+                .contentType(MediaType.APPLICATION_JSON).content("{\"mode\":\"READ_ONLY\"}"))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.sandboxMode").value("READ_ONLY"))
+            .andExpect(jsonPath("$.sandboxEnabled").value(true)).andExpect(jsonPath("$.source").value("SESSION"));
+
+        mvc.perform(get("/api/sessions/{id}/sandbox-mode", id)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.sandboxMode").value("READ_ONLY")).andExpect(jsonPath("$.source").value("SESSION"));
+
+        mvc.perform(
+            put("/api/sessions/{id}/sandbox-mode", id).header(LocalControlGuard.HEADER_NAME, localControlGuard.token())
+                .contentType(MediaType.APPLICATION_JSON).content("{\"mode\":\"inherit\"}"))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.source").value("GLOBAL"));
+    }
+
     private String createSession() throws Exception {
         String body =
             mvc.perform(post("/api/sessions").contentType(MediaType.APPLICATION_JSON).content("{\"title\":\"测试会话\"}"))

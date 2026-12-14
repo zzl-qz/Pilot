@@ -405,3 +405,127 @@ test('批注状态覆盖持久化、原文定位与 ArtifactCommentsSection / Wo
   assert.match(barHtml, /展开全文/);
   assert.doesNotMatch(barHtml, /解锁代码修改工具/, '审批文案不得暴露内部工具实现术语');
 });
+
+test('ApprovalDock 与 QuestionDock CSS 严格限制宽度并允许超长命令折行，壁纸模式下置底执行计划条不铺实心黑底', async () => {
+  const { readFileSync } = await import('node:fs');
+  const composerCss = readFileSync(new URL('../src/components/composer/composer.css', import.meta.url), 'utf8');
+  const backdropCss = readFileSync(new URL('../src/components/shell/wallpaper-backdrop.css', import.meta.url), 'utf8');
+
+  assert.match(
+    composerCss,
+    /\.approval-dock\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\);/s,
+    'approval-dock 必须显式指定 minmax(0, 1fr) 防止超长命令参数撑破轨道挤出批准按钮'
+  );
+  assert.match(
+    composerCss,
+    /\.question-dock\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\);/s
+  );
+  assert.match(
+    composerCss,
+    /\.approval-card\s*\{[^}]*min-width:\s*0;[^}]*max-width:\s*100%;/s
+  );
+  assert.match(
+    composerCss,
+    /\.approval-args\s*\{[^}]*white-space:\s*pre-wrap;[^}]*overflow-wrap:\s*anywhere;/s,
+    '超长命令参数框必须折行并约束宽度，确保批准/拒绝操作区永远留在容器内'
+  );
+  assert.match(
+    backdropCss,
+    /html\[data-bg-active="true"\]\[data-theme\]\s+\.conversation-thread\s+\.thread-pinned-plan\s*\{[^}]*background:\s*transparent;/s,
+    '壁纸模式下底部固定执行计划外层条必须透明，只让内部 plan-card 呈现半透明磨砂'
+  );
+});
+
+test('本轮产出迁移到底部上下文停靠栏与执行计划同排左右对齐，保持无嵌套边框与壁纸局部磨砂', async () => {
+  const { readFileSync } = await import('node:fs');
+  const appTsx = readFileSync(new URL('../src/components/App.tsx', import.meta.url), 'utf8');
+  const threadTsx = readFileSync(new URL('../src/components/Thread.tsx', import.meta.url), 'utf8');
+  const stripTsx = readFileSync(new URL('../src/components/TurnOutputsStrip.tsx', import.meta.url), 'utf8');
+  const shellCss = readFileSync(new URL('../src/components/workbench-shell.css', import.meta.url), 'utf8');
+  const planCss = readFileSync(new URL('../src/components/thread/outcome-plan.css', import.meta.url), 'utf8');
+  const backdropCss = readFileSync(new URL('../src/components/shell/wallpaper-backdrop.css', import.meta.url), 'utf8');
+
+  assert.doesNotMatch(appTsx, /<TurnOutputsStrip\b/, 'App.tsx 顶部消息流上方不再悬浮本轮产出条');
+  assert.match(threadTsx, /className="thread-footer-dock"[\s\S]*<TurnOutputsStrip\b/s, 'Thread.tsx 应将 TurnOutputsStrip 放入底部 .thread-footer-dock 与执行计划同排');
+  assert.doesNotMatch(stripTsx, /className="turn-outputs-title"/, '底部产出胶囊去掉冗余的“本轮产出”文字前缀');
+
+  assert.match(
+    shellCss,
+    /html\[data-theme\]\s+\.turn-outputs-strip\s*\{[^}]*width:\s*fit-content;[^}]*min-height:\s*var\(--control-sm\);[^}]*border-radius:\s*var\(--radius-pill\);/s
+  );
+  assert.match(
+    shellCss,
+    /html\[data-theme\]\s+\.thread-pinned-plan\s*\+\s*\.turn-outputs-strip\s*\{[^}]*margin-inline-start:\s*auto;/s,
+    '有置底执行计划时本轮产出胶囊自动右对齐'
+  );
+  assert.match(
+    shellCss,
+    /html\[data-theme\]\s+\.turn-output-pill\.pilot-btn\s*\{[^}]*border:\s*0;[^}]*background:\s*transparent;/s,
+    '产出胶囊内部分段按钮应去边框避免胶囊套胶囊'
+  );
+  assert.match(
+    planCss,
+    /\.thread-footer-dock\s*\{[^}]*display:\s*flex;[^}]*padding:\s*var\(--space-1\)\s+var\(--conversation-gutter\)\s+0;/s
+  );
+  assert.match(
+    planCss,
+    /\.thread-pinned-plan\s*\{[^}]*background:\s*transparent;[^}]*border-top:\s*0;/s,
+    '置底执行计划外层容器在所有主题下都不得铺整行实心底色或拉通边线'
+  );
+  assert.match(
+    backdropCss,
+    /html\[data-bg-active="true"\]\[data-theme\]\s+\.turn-outputs-strip\s*\{[^}]*color-mix\([^)]*\)[^}]*backdrop-filter:\s*blur\(12px\);/s,
+    '壁纸模式下底部产出胶囊须呈现半透明毛玻璃'
+  );
+  assert.match(
+    backdropCss,
+    /html\[data-bg-active="true"\]\[data-theme\]\s+\.conversation-thread\s+\.thread-pinned-plan\s+\.plan-card\.is-complete\s*\{[^}]*background:\s*transparent;/s,
+    '壁纸模式下已完成折叠计划外层保持透明'
+  );
+  assert.match(
+    backdropCss,
+    /html\[data-bg-active="true"\]\[data-theme\]\s+\.conversation-thread\s+\.thread-pinned-plan\s+\.plan-card\.is-complete\s+\.plan-head\s*\{[^}]*color-mix\([^)]*\)[^}]*backdrop-filter:\s*blur\(12px\);/s,
+    '壁纸模式下已完成折叠计划仅摘要胶囊局部磨砂'
+  );
+});
+
+test('用户带图消息收紧气泡宽度并以 Antigravity 风格置于气泡上方独立展示', async () => {
+  const { readFileSync } = await import('node:fs');
+  const threadCss = readFileSync(new URL('../src/components/thread/thread-layout.css', import.meta.url), 'utf8');
+  const userRowTsx = readFileSync(new URL('../src/components/thread/UserMessageRow.tsx', import.meta.url), 'utf8');
+
+  assert.match(
+    userRowTsx,
+    /className=\{`msg-user-media bubble-images[\s\S]*?<div className="bubble">/s,
+    '图片媒体块须渲染在用户文字气泡上方且脱离 .bubble 容器'
+  );
+  assert.match(
+    userRowTsx,
+    /\{\(parts\.body \|\| files\.length > 0\) && \(\s*<div className="bubble">/s,
+    '纯图消息（无正文且无非图附件）不渲染空文字气泡框'
+  );
+  assert.match(
+    threadCss,
+    /\.msg-user\s+\.bubble\s*\{[^}]*width:\s*fit-content;[^}]*max-width:\s*min\(85%,\s*600px\);/s,
+    '用户消息气泡必须按内容紧缩（fit-content），不被未解码大图或百分比 min() 撑成整栏宽'
+  );
+  assert.match(
+    threadCss,
+    /\.msg-user\s+\.msg-user-media\.is-single\s+\.bubble-image\s*\{[^}]*max-width:\s*240px;[^}]*max-height:\s*160px;/s,
+    '单图消息须按比例呈现并约束在 240x160 清晰预览卡片内'
+  );
+  assert.match(
+    threadCss,
+    /\.msg-user\s+\.msg-user-media\.is-multi\s+\.bubble-image\s*\{[^}]*width:\s*108px;[^}]*height:\s*78px;/s,
+    '多图消息须收敛为 108x78 紧凑圆角网格'
+  );
+  assert.match(
+    threadCss,
+    /\.msg-user\s+\.msg-user-media\.is-multi\s+\.bubble-image\s+img\s*\{[^}]*width:\s*100%;[^}]*height:\s*100%;[^}]*object-fit:\s*cover;/s
+  );
+  assert.match(
+    userRowTsx,
+    /title=\{`\$\{name\}（点击查看大图）`\}/,
+    '图片缩略图须提示悬停名称与点击放大预览'
+  );
+});

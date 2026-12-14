@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import com.pilot.core.exec.OsSandbox;
+import com.pilot.core.exec.SandboxMode;
 import com.pilot.core.tool.SnapshotSink;
 import com.pilot.core.tool.file.ApplyPatchTool;
 import com.pilot.core.tool.file.CreateFileTool;
@@ -54,8 +55,9 @@ class SensitiveFileGuardTest {
             .confirm(Map.of("patch", "*** Begin Patch\n*** Update File: src/App.java\n@@\n-a\n+b\n*** End Patch")));
     }
 
+    /** 三档沙箱里只认显式档位：未选档位时按默认开启汇报，不随平台能力变来变去。 */
     @Test
-    void commandSandboxDefaultsToOffAndFollowsRuntimeSupplier() {
+    void commandSandboxFollowsRuntimeSupplier() {
         String prevProp = System.getProperty("pilot.os.sandbox");
         String prevRunner = System.getProperty("pilot.windows.sandbox.runner");
         String prevStrict = System.getProperty("pilot.sandbox.strict");
@@ -63,14 +65,23 @@ class SensitiveFileGuardTest {
         System.clearProperty("pilot.windows.sandbox.runner");
         System.clearProperty("pilot.sandbox.strict");
         OsSandbox.setEnabledSupplier(null);
+        OsSandbox.setModeSupplier(null);
         try {
-            assertFalse(OsSandbox.isSandboxEnabled(), "命令沙箱默认应处于关闭状态");
-            OsSandbox.setEnabledSupplier(() -> true);
-            assertTrue(OsSandbox.isSandboxEnabled(), "打开运行时开关后命令沙箱应立即生效");
+            assertTrue(OsSandbox.isSandboxEnabled(), "未选档位时沙箱默认开启，不能按平台能力报成关闭");
+            OsSandbox.setModeSupplier(() -> SandboxMode.DANGER_FULL_ACCESS);
+            assertFalse(OsSandbox.isSandboxEnabled(), "完全访问档位下沙箱应处于关闭状态");
+            OsSandbox.setModeSupplier(() -> SandboxMode.WORKSPACE_WRITE);
+            assertTrue(OsSandbox.isSandboxEnabled(), "工作区可写档位下沙箱应立即生效");
+            OsSandbox.setModeSupplier(() -> SandboxMode.READ_ONLY);
+            assertTrue(OsSandbox.isSandboxEnabled(), "只读档位同样处于沙箱内");
+            OsSandbox.setModeSupplier(() -> SandboxMode.DANGER_FULL_ACCESS);
+            assertFalse(OsSandbox.isSandboxEnabled(), "切回完全访问后沙箱应立即关闭");
             OsSandbox.setEnabledSupplier(() -> false);
-            assertFalse(OsSandbox.isSandboxEnabled(), "关闭运行时开关后命令沙箱应立即关闭");
+            OsSandbox.setModeSupplier(() -> SandboxMode.WORKSPACE_WRITE);
+            assertFalse(OsSandbox.isSandboxEnabled(), "旧开关显式关闭时优先于档位直接关闭沙箱");
         } finally {
             OsSandbox.setEnabledSupplier(null);
+            OsSandbox.setModeSupplier(null);
             if (prevProp != null) {
                 System.setProperty("pilot.os.sandbox", prevProp);
             }

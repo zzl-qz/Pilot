@@ -1,6 +1,7 @@
 package com.pilot.core.hook;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import com.pilot.core.exec.ExecutionBackends;
@@ -10,6 +11,7 @@ import com.pilot.core.exec.ExecutionRequest;
 import com.pilot.core.exec.ExecutionResult;
 import com.pilot.core.exec.ExecutionSettings;
 import com.pilot.core.exec.OsSandbox;
+import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.tool.Tool;
 import com.pilot.kit.wire.Jsons;
@@ -65,6 +67,11 @@ public final class HookCommandTool implements Tool {
     }
 
     @Override
+    public boolean approvalRequiredEvenInAuto(Map<String, Object> args) {
+        return confirm(args);
+    }
+
+    @Override
     public String approvalDescription(Map<String, Object> args) {
         return "配置钩子将执行 shell 命令。本次确认只适用于此命令：\n来源=" + command.source() + "\n工作区=" + command.workspace() + "\n触发="
             + args.get("event") + " / " + args.get("trigger_tool") + "\n指纹=" + command.fingerprint() + "\n命令="
@@ -92,11 +99,14 @@ public final class HookCommandTool implements Tool {
             Math.min(32000, base.maxOutputBytes()), base.memoryMb(), base.cpus(), base.pidsLimit());
         Map<String, String> env = hookEnv(args);
         String stdinPayload = hookStdinJson(args);
-        ExecutionRequest request = ExecutionRequest.shell(command.spec().command(), command.workspace(),
-            command.workspace(), env, selected.settings().network(), limits).withStdin(stdinPayload);
+        ExecutionRequest request =
+            new ExecutionRequest(ProcessSupport.hookShell(command.spec().command()), command.spec().command(),
+                command.workspace(), command.workspace(), env, selected.settings().network(), limits)
+                .withStdin(stdinPayload);
         String sandboxLabel = "";
         if (!selected.isolated()) {
-            OsSandbox.Launch sandbox = OsSandbox.wrap(request.argv(), command.workspace());
+            OsSandbox.Launch sandbox =
+                OsSandbox.wrap(request.argv(), command.workspace(), List.of(), OsSandbox.currentMode());
             if (sandbox.command().isEmpty()) {
                 result = new Hooks.CommandResult("ERROR: " + sandbox.label(), false, false);
                 return result.output();

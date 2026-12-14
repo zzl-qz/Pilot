@@ -2,6 +2,7 @@ package com.pilot.server.desktop;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -38,6 +39,20 @@ class DesktopWindowLauncherTest {
     private static final String WINDOWS_SHELL = "C:\\repo\\pilot-desktop\\node_modules\\electron\\dist\\electron.exe";
     private static final String MAC_SHELL = "/Applications/Pilot.app/Contents/MacOS/Pilot";
     private static final String LINUX_SHELL = "/repo/pilot-desktop/node_modules/electron/dist/electron";
+
+    @Test
+    void bundledRootRecognizesPackagedLayout(@TempDir Path app) throws Exception {
+        Files.createDirectories(app.resolve("pilot-desktop"));
+        Files.writeString(app.resolve("pilot-server.jar"), "jar");
+        assertEquals(app, DesktopWindowLauncher.bundledRoot(app.resolve("pilot-server.jar")));
+        assertNull(DesktopWindowLauncher.bundledRoot(app.resolve("missing").resolve("pilot-server.jar")));
+        String url =
+            "jar:file:" + app.resolve("pilot-server.jar").toString().replace("\\", "/") + "!/BOOT-INF/classes!/";
+        assertEquals(app, DesktopWindowLauncher.bundledRootFromUrl(url));
+        String nested =
+            "jar:nested:/" + app.resolve("pilot-server.jar").toString().replace("\\", "/") + "/!BOOT-INF/classes/!/";
+        assertEquals(app, DesktopWindowLauncher.bundledRootFromUrl(nested));
+    }
 
     @Test
     void electronBinaryPointsAtThePlatformExecutable() {

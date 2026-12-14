@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { access, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   DESKTOP_RUNTIME_FILES,
   PILOT_JLINK_MODULES,
@@ -99,7 +100,8 @@ test('verify uses the desktop launch property', async () => {
   assert.ok(DESKTOP_RUNTIME_FILES.includes('endpoint-security.mjs'));
   assert.ok(DESKTOP_RUNTIME_FILES.includes('recent-filter.mjs'));
   assert.ok(!DESKTOP_RUNTIME_FILES.includes('mobile-bridge.mjs'));
-  assert.match(script, /browser-policy\.mjs/);
+  assert.match(script, /bin\/pilot-sandbox\.exe/);
+  assert.ok(!windowsLauncherCmd().includes('PILOT_WINDOWS_SANDBOX_RUNNER'), '发行包靠自动发现，不靠环境变量');
   assert.match(script, /pilot-mobile\/bridge\/build\/install\/bridge\/lib/);
   const appYaml = await readFile(new URL('../pilot-server/src/main/resources/application.yaml', import.meta.url), 'utf8');
   assert.doesNotMatch(appYaml, /local-control-strict\s*:\s*true/);
@@ -119,7 +121,7 @@ function extractStaticRelativeImports(source) {
 }
 
 test('DESKTOP_RUNTIME_FILES covers recursive static import graph under pilot-desktop', async () => {
-  const desktopDir = path.resolve(new URL('../pilot-desktop', import.meta.url).pathname);
+  const desktopDir = path.resolve(fileURLToPath(new URL('../pilot-desktop', import.meta.url)));
   const runtimeSet = new Set(DESKTOP_RUNTIME_FILES);
   const entrypoints = [
     'main.mjs',
@@ -163,7 +165,7 @@ test('DESKTOP_RUNTIME_FILES covers recursive static import graph under pilot-des
 });
 
 test('copyDesktopRuntime bundles all runtime files and node_modules/electron cleanly', async () => {
-  const realDesktop = path.resolve(new URL('../pilot-desktop', import.meta.url).pathname);
+  const realDesktop = path.resolve(fileURLToPath(new URL('../pilot-desktop', import.meta.url)));
   const stage = await mkdtemp(path.join(tmpdir(), 'pilot-desktop-pkg-test-'));
   try {
     const fixtureDesktop = path.join(stage, 'src-desktop');

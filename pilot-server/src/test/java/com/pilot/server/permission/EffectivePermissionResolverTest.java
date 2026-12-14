@@ -10,6 +10,7 @@ import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
+import com.pilot.core.exec.SandboxMode;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.permission.PermissionDecision;
 import com.pilot.core.permission.PermissionGate;
@@ -64,12 +65,43 @@ class EffectivePermissionResolverTest {
         // 4. 清除会话覆盖后自动回落项目预设；项目预设清空后回落全局
         resolver.clearSessionOverride(session.id());
         assertEquals(PermissionMode.ASK, resolver.resolveMode(session.id()));
-        projects.updateSecurityPreset(untrusted.id(), null, null, now);
+        projects.updateSecurityPreset(untrusted.id(), null, (SandboxMode)null, now);
         EffectivePermissionResolver.EffectivePermission backToGlobal = resolver.resolve(session.id());
         assertEquals(PermissionMode.AUTO, backToGlobal.mode());
         assertFalse(backToGlobal.sandboxEnabled());
         assertEquals(EffectivePermissionResolver.Source.GLOBAL, backToGlobal.modeSource());
         assertEquals(EffectivePermissionResolver.Source.GLOBAL, backToGlobal.sandboxSource());
+    }
+
+    @Test
+    void resolvesSandboxModeSessionOverProjectOverGlobal() {
+        PermissionSettings global = settings(PermissionMode.AUTO, false);
+        InMemoryProjectRepository projects = new InMemoryProjectRepository();
+        SessionService sessions = new SessionService();
+        EffectivePermissionResolver resolver =
+            new EffectivePermissionResolver(global, projects, sessions, new SessionPermissionMemory());
+
+        Instant now = Instant.parse("2026-12-11T00:00:00Z");
+        Project project = projects.create("prj_mode", "只读项目", List.of("/tmp/mode"), now);
+        projects.updateSecurityPreset(project.id(), "ASK", SandboxMode.READ_ONLY, now);
+        Session session = sessions.createSession("只读会话", "/tmp/mode", project.id());
+
+        EffectivePermissionResolver.EffectivePermission fromProject = resolver.resolve(session.id());
+        assertEquals(SandboxMode.READ_ONLY, fromProject.sandboxMode());
+        assertTrue(fromProject.sandboxEnabled());
+        assertEquals(EffectivePermissionResolver.Source.PROJECT, fromProject.sandboxSource());
+
+        resolver.setSessionOverride(session.id(), null, SandboxMode.DANGER_FULL_ACCESS);
+        EffectivePermissionResolver.EffectivePermission fromSession = resolver.resolve(session.id());
+        assertEquals(SandboxMode.DANGER_FULL_ACCESS, fromSession.sandboxMode());
+        assertFalse(fromSession.sandboxEnabled());
+        assertEquals(EffectivePermissionResolver.Source.SESSION, fromSession.sandboxSource());
+
+        resolver.clearSessionOverride(session.id());
+        assertEquals(SandboxMode.READ_ONLY, resolver.resolve(session.id()).sandboxMode());
+
+        projects.updateSecurityPreset(project.id(), null, (SandboxMode)null, now);
+        assertEquals(global.sandboxMode(), resolver.resolve(session.id()).sandboxMode());
     }
 
     @Test

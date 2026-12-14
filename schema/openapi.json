@@ -867,6 +867,19 @@
         }
       }
     },
+    "/api/diagnostics/environment": {
+      "get": {
+        "operationId": "DiagnosticsController.environment",
+        "tags": [
+          "Diagnostics"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
     "/api/diagnostics/export": {
       "get": {
         "operationId": "DiagnosticsController.export",
@@ -7770,6 +7783,60 @@
         ]
       }
     },
+    "/api/sessions/{id}/sandbox-mode": {
+      "put": {
+        "operationId": "SessionController.updateSandboxMode",
+        "tags": [
+          "Session"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "operationId": "SessionController.sandboxMode",
+        "tags": [
+          "Session"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
     "/api/sessions/{id}/scratch": {
       "delete": {
         "operationId": "ScratchSessionController.delete",
@@ -9972,6 +10039,85 @@
         }
       }
     },
+    "/api/settings/appearance": {
+      "get": {
+        "operationId": "AppearanceSettingsController.readAppearance",
+        "tags": [
+          "AppearanceSettings"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "put": {
+        "operationId": "AppearanceSettingsController.updateAppearance",
+        "tags": [
+          "AppearanceSettings"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/settings/appearance/background": {
+      "post": {
+        "operationId": "AppearanceSettingsController.uploadBackground",
+        "tags": [
+          "AppearanceSettings"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "AppearanceSettingsController.deleteBackground",
+        "tags": [
+          "AppearanceSettings"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "get": {
+        "operationId": "AppearanceSettingsController.readBackgroundImage",
+        "tags": [
+          "AppearanceSettings"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
     "/api/settings/browser": {
       "get": {
         "operationId": "BrowserSettingsController.get",
@@ -10430,6 +10576,29 @@
     "/api/settings/permission-mode": {
       "put": {
         "operationId": "SettingsController.updatePermissionMode",
+        "tags": [
+          "Settings"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/settings/plan-approval": {
+      "put": {
+        "operationId": "SettingsController.updatePlanApproval",
         "tags": [
           "Settings"
         ],

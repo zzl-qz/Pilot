@@ -4,7 +4,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Deque;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -1029,8 +1028,8 @@ public class AgentRunService implements RunStarter {
             String detail = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
             publish(sessionId, runId,
                 new RunFailed(RunFailureCode.INTERNAL_ERROR, "执行失败：" + detail, !(e instanceof Error)));
-            if (e instanceof Error error) {
-                throw error;
+            if (e instanceof VirtualMachineError || e instanceof ThreadDeath) {
+                throw (Error)e;
             }
         } finally {
             finishWorkerLifecycle(sessionId, runId, handle, status, continued, resultCaptured, startedAt);
@@ -1361,24 +1360,13 @@ public class AgentRunService implements RunStarter {
         }
     }
 
-    /** 当前任务完整结束后，在队列锁内占位并启动下一条；失败、暂停、计划未完成时不消费。 */
+    /** 当前任务完整结束后，在队列锁内按严格 FIFO 顺序启动队首下一条；失败或暂停时不消费。 */
     private void drainQueue(String sessionId, Deque<String> queue) {
         // 手动暂停时保留队列；当前运行照常继续，恢复后再走同一条启动路径
-        if (sessionQueue.held(sessionId)) {
+        if (sessionQueue.held(sessionId) || queue.isEmpty()) {
             return;
         }
-        QueuedMessage next = null;
-        Iterator<String> iterator = queue.iterator();
-        while (iterator.hasNext()) {
-            QueuedMessage decoded = QueuedMessageCodec.decode(iterator.next());
-            if (QueueLane.sendsAutomatically(decoded.content())) {
-                next = decoded;
-                break;
-            }
-        }
-        if (next == null) {
-            return;
-        }
+        QueuedMessage next = QueuedMessageCodec.decode(queue.peekFirst());
         String runId = claimRun(sessionId, next.mode()).orElse(null);
         if (runId == null) {
             if (workspaceWriteConflict(sessionId).isPresent()) {
@@ -1399,7 +1387,7 @@ public class AgentRunService implements RunStarter {
             publish(sessionId, runId, new RunFailed(RunFailureCode.QUEUE_START_FAILED, "排队消息启动失败，消息已保留", false));
             throw e;
         }
-        iterator.remove();
+        queue.pollFirst();
         sessionQueue.persist(sessionId, queue);
     }
 
@@ -1896,7 +1884,7 @@ public class AgentRunService implements RunStarter {
         handle.writesAllowed.set(guard::allowsWrites);
         preparation.registerWorkflowTools(prepared.tools(), guard, runContext.planSink(), () -> plans.load(sessionId));
         refreshPrefixTools(sessionId, prepared.tools().definitions());
-        if (guard.phase() == com.pilot.core.flow.WorkflowGuard.Phase.IMPLEMENTING
+        if (guard.phase() == com.pilot.core.flow.WorkflowGuard.Phase.IMPLEMENTING && !guard.isDirectExecution()
             && execution.measuredMain() instanceof com.pilot.core.model.PhaseRoutingModelClient router) {
             router.switchToExecution("已获批或续跑进入实施阶段，切换至执行模型");
         }
@@ -1963,13 +1951,24 @@ public class AgentRunService implements RunStarter {
                 com.pilot.core.flow.WorkflowGuard.RequestCategory.RESEARCH, resolvedWorkspace, sessionId, goal,
                 approvalHandler, planPublisher);
         }
+        if (com.pilot.core.flow.GoalIntent.isExplicitReadOnly(goal)) {
+            return com.pilot.core.flow.WorkflowGuard.startAt(com.pilot.core.flow.WorkflowGuard.Phase.READ_ONLY_ANSWER,
+                com.pilot.core.flow.WorkflowGuard.RequestCategory.RESEARCH, resolvedWorkspace, sessionId, goal,
+                approvalHandler, planPublisher);
+        }
+        boolean strictPlan = workflowSettings.planApprovalBeforeEdit()
+            || com.pilot.core.flow.WorkflowGuard.requiresExplicitPlanApproval(goal);
         if (handle.continuation) {
             return com.pilot.core.flow.WorkflowGuard.restoreForContinuation(resolvedWorkspace, sessionId, goal,
-                approvalHandler, planPublisher);
+                approvalHandler, planPublisher, strictPlan);
         }
         if (runContext.unattended() || handle.planApprovedFromPriorTurn) {
             return com.pilot.core.flow.WorkflowGuard.startAt(com.pilot.core.flow.WorkflowGuard.Phase.IMPLEMENTING,
                 com.pilot.core.flow.WorkflowGuard.RequestCategory.COMPLEX_CODING, resolvedWorkspace, sessionId, goal,
+                approvalHandler, planPublisher);
+        }
+        if (!strictPlan) {
+            return com.pilot.core.flow.WorkflowGuard.directExecution(resolvedWorkspace, sessionId, goal,
                 approvalHandler, planPublisher);
         }
         var guard = com.pilot.core.flow.WorkflowGuard.enforce(resolvedWorkspace, sessionId, goal, approvalHandler,
@@ -1977,7 +1976,10 @@ public class AgentRunService implements RunStarter {
         var task = runContext.executionTask();
         if (task != null && task.constraints().isEmpty() && task.corrections().isEmpty() && task.acceptance().isEmpty()
             && !prepared.browserMode() && !prepared.teamworkMode() && !prepared.swarmMode()) {
-            guard.withSingleFileEdits(() -> preparation.effectivePermissionMode(sessionId) == PermissionMode.AUTO);
+            guard.withSingleFileEdits(() -> {
+                PermissionMode mode = preparation.effectivePermissionMode(sessionId);
+                return mode == PermissionMode.AUTO || mode == PermissionMode.AUTO_EDIT;
+            });
         }
         return guard;
     }
@@ -2035,7 +2037,7 @@ public class AgentRunService implements RunStarter {
     private void finishSnapshots(String runId) {
         try {
             snapshots.finish();
-        } catch (RuntimeException e) {
+        } catch (Throwable e) {
             log.warn("完成运行快照失败 {}", runId, e);
         }
     }

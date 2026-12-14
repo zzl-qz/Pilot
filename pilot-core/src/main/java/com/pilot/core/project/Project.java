@@ -6,6 +6,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 
+import com.pilot.core.exec.SandboxMode;
 import com.pilot.kit.util.Checks;
 
 /**
@@ -18,10 +19,10 @@ import com.pilot.kit.util.Checks;
  * @param folders        绑定的绝对路径，按用户给的顺序；第一个是默认工作区
  * @param baseCommit     建项目时记录的仓库基线；沙箱与变更审阅都应以它为起点
  * @param permissionMode 项目级默认权限档位（可空，空表示继承全局默认）
- * @param sandboxEnabled 项目级默认 OS 沙箱开关（可空，空表示继承全局默认）
+ * @param sandboxMode 项目级默认 OS 沙箱模式（可空，空表示继承全局默认）
  */
 public record Project(String id, String name, List<String> folders, String baseCommit, Instant createdAt,
-    Instant updatedAt, String permissionMode, Boolean sandboxEnabled) {
+    Instant updatedAt, String permissionMode, SandboxMode sandboxMode) {
     public Project(String id, String name, List<String> folders, Instant createdAt, Instant updatedAt) {
         this(id, name, folders, null, createdAt, updatedAt, null, null);
     }
@@ -65,18 +66,30 @@ public record Project(String id, String name, List<String> folders, String baseC
     }
 
     public Project rename(String newName, Instant now) {
-        return new Project(id, newName, folders, baseCommit, createdAt, now, permissionMode, sandboxEnabled);
+        return new Project(id, newName, folders, baseCommit, createdAt, now, permissionMode, sandboxMode);
     }
 
     public Project withFolders(List<String> newFolders, Instant now) {
-        return new Project(id, name, newFolders, baseCommit, createdAt, now, permissionMode, sandboxEnabled);
+        return new Project(id, name, newFolders, baseCommit, createdAt, now, permissionMode, sandboxMode);
     }
 
     public Project withBaseCommit(String commit, Instant now) {
-        return new Project(id, name, folders, commit, createdAt, now, permissionMode, sandboxEnabled);
+        return new Project(id, name, folders, commit, createdAt, now, permissionMode, sandboxMode);
     }
 
+    public Project withSecurityPreset(String newPermissionMode, SandboxMode newSandboxMode, Instant now) {
+        return new Project(id, name, folders, baseCommit, createdAt, now, newPermissionMode, newSandboxMode);
+    }
+
+    /** 兼容旧调用方：布尔预设映射成工作区可写 / 完全访问。 */
     public Project withSecurityPreset(String newPermissionMode, Boolean newSandboxEnabled, Instant now) {
-        return new Project(id, name, folders, baseCommit, createdAt, now, newPermissionMode, newSandboxEnabled);
+        SandboxMode mode = newSandboxEnabled == null ? null
+            : newSandboxEnabled ? SandboxMode.WORKSPACE_WRITE : SandboxMode.DANGER_FULL_ACCESS;
+        return withSecurityPreset(newPermissionMode, mode, now);
+    }
+
+    /** 兼容旧调用方：null 表示继承；只有完全访问算未启用沙箱。 */
+    public Boolean sandboxEnabled() {
+        return sandboxMode == null ? null : sandboxMode.sandboxed();
     }
 }

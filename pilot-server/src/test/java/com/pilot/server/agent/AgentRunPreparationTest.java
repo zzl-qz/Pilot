@@ -39,6 +39,7 @@ import com.pilot.core.approval.ApprovalBroker;
 import com.pilot.core.approval.InMemoryApprovalBroker;
 import com.pilot.core.browser.BrowserBackend;
 import com.pilot.core.browser.BrowserHandoffBroker;
+import com.pilot.core.exec.SandboxMode;
 import com.pilot.core.loop.ToolExecutor;
 import com.pilot.core.message.Attachment;
 import com.pilot.core.message.Message;
@@ -297,6 +298,7 @@ class AgentRunPreparationTest {
             assertTrue(names.containsAll(List.of("edit_file", "run_command", "read_file")));
             assertEquals(history, input.history());
             var gate = preparation.withWorkspaceRules(new PolicyPermissionGate(PermissionMode.AUTO), workspace);
+            assertTrue(gate.fullyPermissive(), "工作区规则包装门必须透传 AUTO，否则 ToolExecutor 会重新弹审批");
             var patch = tools.find("apply_patch").orElseThrow();
             var call = new ToolCall("new", "apply_patch", Map.of("patch", ""));
             assertEquals(PermissionDecision.DENY, gate.check(call, patch).decision());
@@ -877,7 +879,7 @@ class AgentRunPreparationTest {
             var settings = mock(PermissionSettings.class);
             when(settings.mode()).thenReturn(global);
             var resolver = new EffectivePermissionResolver(settings, null, sessions, null);
-            resolver.setSessionOverride(sessionId, session, null);
+            resolver.setSessionOverride(sessionId, session, (SandboxMode)null);
             preparation.setPermissionExtensions(resolver, null);
         }
 

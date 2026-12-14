@@ -15,6 +15,7 @@ public final class ToolNames {
     public static final String GLOB_FILES = "glob_files";
     public static final String SEARCH_TEXT = "search_text";
     public static final String EDIT_FILE = "edit_file";
+    public static final String WRITE_FILE = "write_file";
     public static final String CREATE_FILE = "create_file";
     public static final String DELETE_FILE = "delete_file";
     public static final String MOVE_FILE = "move_file";
@@ -65,7 +66,7 @@ public final class ToolNames {
 
     /** 会直接改工作区文件的工具。 */
     public static final Set<String> FILE_EDITS =
-        Set.of(EDIT_FILE, CREATE_FILE, DELETE_FILE, MOVE_FILE, APPLY_PATCH, ANCHORED_EDIT);
+        Set.of(EDIT_FILE, WRITE_FILE, CREATE_FILE, DELETE_FILE, MOVE_FILE, APPLY_PATCH, ANCHORED_EDIT);
 
     private ToolNames() {
     }

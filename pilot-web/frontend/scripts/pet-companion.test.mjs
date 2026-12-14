@@ -1,15 +1,21 @@
 import assert from 'node:assert/strict';
 import {
+  DEFAULT_PET_PREFERENCES,
   clampPetPosition,
   defaultPetPosition,
+  formatPetElapsed,
   petAvailableGutter,
   petBubbleAlignLeft,
   petMoodOf,
+  petPatLine,
   petViewOf,
   readPetEnabled,
   readPetPlacement,
+  readPetPreferences,
+  shouldAutoPeek,
   writePetEnabled,
-  writePetPlacement
+  writePetPlacement,
+  writePetPreferences
 } from '../src/lib/pet-companion.ts';
 
 const base = {
@@ -101,5 +107,23 @@ writePetEnabled(false, storage);
 assert.equal(readPetEnabled(storage), false, '显式关闭后应隐藏');
 writePetEnabled(true, freshStorage);
 assert.equal(readPetEnabled(freshStorage), true, '新用户显式开启后生效');
+
+// 跨会话等待感知、队列提示、耗时格式化、摸摸头与偏好持久化
+assert.equal(petMoodOf({ ...base, otherSessionApprovals: 1 }), 'waiting', '空闲时其他会话有审批也要亮起等待态');
+assert.equal(petViewOf({ ...base, otherSessionApprovals: 2 }).detail, '其他会话待处理 2 项');
+assert.match(petViewOf({ ...base, running: true, phase: '正在测试', queuedCount: 3 }).detail, /排队 3 条/);
+assert.equal(formatPetElapsed(0, 10000), '');
+assert.equal(formatPetElapsed(1000, 16000), '15s');
+assert.equal(formatPetElapsed(1000, 129000), '2m 08s');
+assert.notEqual(petPatLine(1), petPatLine(2));
+assert.equal(shouldAutoPeek('working', 'done'), true);
+assert.equal(shouldAutoPeek('idle', 'working'), false);
+assert.equal(shouldAutoPeek('waiting', 'waiting'), false);
+
+assert.deepEqual(readPetPreferences(freshStorage), DEFAULT_PET_PREFERENCES);
+writePetPreferences({ size: 'compact', autoPeek: false, patCount: 5 }, freshStorage);
+assert.deepEqual(readPetPreferences(freshStorage), { size: 'compact', autoPeek: false, patCount: 5 });
+freshStorage.setItem('pilot.pet.prefs', '{bad');
+assert.deepEqual(readPetPreferences(freshStorage), DEFAULT_PET_PREFERENCES);
 
 console.log('pet-companion: 全部断言通过');

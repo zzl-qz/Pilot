@@ -16,14 +16,42 @@ function applySettings(draft: StoreState, data: ApiResults['settings'] | null) {
   draft.settingsData = data;
   if (data?.permissionMode) draft.permissionMode = normalizePermission(data.permissionMode);
   if (typeof data?.completionChecks === 'boolean') draft.completionChecks = data.completionChecks;
+  if (typeof data?.planApprovalBeforeEdit === 'boolean') draft.planApprovalBeforeEdit = data.planApprovalBeforeEdit;
   if (typeof data?.sandboxEnabled === 'boolean') draft.sandboxEnabled = data.sandboxEnabled;
+  if (typeof data?.sandboxMode === 'string' && data.sandboxMode) draft.sandboxMode = data.sandboxMode;
   if (typeof data?.sandboxStatus === 'string') draft.sandboxStatus = data.sandboxStatus;
   draft.modelOptions = Array.isArray(data?.modelOptions) ? data.modelOptions : [];
 }
 
-export function createModelSettingsActions({ set, get }: StoreContext, tracker?: SettingsSequenceTracker): StoreSlice<'loadSettings' | 'savePermissionMode' | 'saveCompletionChecks' | 'saveSandboxEnabled' | 'saveBudgetSettings' | 'clearModelKey' | 'resetModelFeedback' | 'saveModel' | 'probeModels'> {
+export function createModelSettingsActions({ set, get }: StoreContext, tracker?: SettingsSequenceTracker): StoreSlice<'loadSettings' | 'savePermissionMode' | 'saveCompletionChecks' | 'savePlanApproval' | 'saveSandboxEnabled' | 'saveSandboxMode' | 'loadSessionSandboxMode' | 'saveSessionSandboxMode' | 'loadSessionPermissionMode' | 'saveSessionPermissionMode' | 'saveBudgetSettings' | 'clearModelKey' | 'resetModelFeedback' | 'saveModel' | 'probeModels'> {
   const nextSettingsSeq = () => tracker ? tracker.nextLoadSequence('settings') : ++fallbackSettingsSequence;
   const isSettingsCurrent = (seq: number) => tracker ? tracker.isLoadSequenceCurrent('settings', seq) : seq === fallbackSettingsSequence;
+  async function saveBooleanSetting(
+    field: 'completionChecks' | 'planApprovalBeforeEdit',
+    enabled: boolean,
+    request: (next: boolean) => Promise<ApiResults['settings'] | null>,
+    messages: { unconfirmed: string; enabled: string; disabled: string; failure: string }
+  ) {
+    const next = Boolean(enabled);
+    nextSettingsSeq();
+    try {
+      const data = await request(next);
+      const saved = data?.[field];
+      if (typeof saved !== 'boolean') {
+        throw new Error(messages.unconfirmed);
+      }
+      nextSettingsSeq();
+      set((draft) => {
+        draft[field] = saved;
+        if (draft.settingsData) draft.settingsData[field] = saved;
+      });
+      get().showNotice(saved ? messages.enabled : messages.disabled);
+      return true;
+    } catch (error) {
+      get().showNotice(messages.failure + humanizeError(error).message);
+      return false;
+    }
+  }
   return {
     /* ---------- 设置 ---------- */
     async loadSettings() {
@@ -60,26 +88,49 @@ export function createModelSettingsActions({ set, get }: StoreContext, tracker?:
         get().showNotice('保存权限模式失败：' + humanizeError(error).message);
       }
     },
-    async saveCompletionChecks(enabled) {
-      const next = Boolean(enabled);
+    saveCompletionChecks(enabled) {
+      return saveBooleanSetting('completionChecks', enabled, api.saveCompletionChecks, {
+        unconfirmed: '无法确认严格收尾门禁状态，请刷新设置核对',
+        enabled: '严格收尾门禁已开启，对后续对话立即生效',
+        disabled: '严格收尾门禁已关闭，恢复默认对话模式',
+        failure: '保存严格收尾门禁失败：'
+      });
+    },
+    savePlanApproval(enabled) {
+      return saveBooleanSetting('planApprovalBeforeEdit', enabled, api.savePlanApproval, {
+        unconfirmed: '无法确认编码前计划审批状态，请刷新设置核对',
+        enabled: '编码前计划审批已开启，修改代码前将先提交方案审批',
+        disabled: '编码前计划审批已关闭，恢复默认智能直行模式',
+        failure: '保存编码前计划审批失败：'
+      });
+    },
+    async saveSandboxMode(mode) {
+      const next = String(mode || '').trim().toUpperCase();
+      if (!next) return false;
       nextSettingsSeq();
       try {
-        const data = await api.saveCompletionChecks(next);
-        if (typeof data?.completionChecks !== 'boolean') {
-          throw new Error('无法确认严格收尾门禁状态，请刷新设置核对');
+        const data = await api.saveSandboxMode(next);
+        if (typeof data?.sandboxMode !== 'string' || !data.sandboxMode) {
+          throw new Error('无法确认命令沙箱模式，请刷新设置核对');
         }
-        const saved = data.completionChecks;
+        const saved = data.sandboxMode;
         nextSettingsSeq();
         set((draft) => {
-          draft.completionChecks = saved;
+          draft.sandboxMode = saved;
+          if (typeof data.sandboxEnabled === 'boolean') draft.sandboxEnabled = data.sandboxEnabled;
+          if (typeof data.sandboxStatus === 'string') draft.sandboxStatus = data.sandboxStatus;
           if (draft.settingsData) {
-            draft.settingsData.completionChecks = saved;
+            draft.settingsData.sandboxMode = saved;
+            if (typeof data.sandboxEnabled === 'boolean') draft.settingsData.sandboxEnabled = data.sandboxEnabled;
+            if (typeof data.sandboxStatus === 'string') draft.settingsData.sandboxStatus = data.sandboxStatus;
           }
         });
-        get().showNotice(saved ? '严格收尾门禁已开启，对后续对话立即生效' : '严格收尾门禁已关闭，恢复默认对话模式');
+        get().showNotice(saved === 'DANGER_FULL_ACCESS'
+          ? '命令沙箱已设为「完全访问」，后续命令直接在本机执行'
+          : '命令沙箱模式已更新，后续命令按新模式执行');
         return true;
       } catch (error) {
-        get().showNotice('保存严格收尾门禁失败：' + humanizeError(error).message);
+        get().showNotice('保存命令沙箱模式失败：' + humanizeError(error).message);
         return false;
       }
     },
@@ -95,9 +146,11 @@ export function createModelSettingsActions({ set, get }: StoreContext, tracker?:
         nextSettingsSeq();
         set((draft) => {
           draft.sandboxEnabled = saved;
+          if (typeof data.sandboxMode === 'string' && data.sandboxMode) draft.sandboxMode = data.sandboxMode;
           if (typeof data.sandboxStatus === 'string') draft.sandboxStatus = data.sandboxStatus;
           if (draft.settingsData) {
             draft.settingsData.sandboxEnabled = saved;
+            if (typeof data.sandboxMode === 'string' && data.sandboxMode) draft.settingsData.sandboxMode = data.sandboxMode;
             if (typeof data.sandboxStatus === 'string') draft.settingsData.sandboxStatus = data.sandboxStatus;
           }
         });
@@ -105,6 +158,76 @@ export function createModelSettingsActions({ set, get }: StoreContext, tracker?:
         return true;
       } catch (error) {
         get().showNotice('保存命令沙箱开关失败：' + humanizeError(error).message);
+        return false;
+      }
+    },
+    async loadSessionSandboxMode() {
+      const sessionId = get().sessionId;
+      if (!sessionId) return;
+      try {
+        const data = await api.sessionSandboxMode(sessionId);
+        if (!data) return;
+        set((draft) => {
+          draft.sessionSandboxMode = data.sandboxMode;
+          draft.sessionSandboxSource = data.source;
+        });
+      } catch (error) {
+        console.debug('[session-sandbox]', error);
+      }
+    },
+    async saveSessionSandboxMode(mode) {
+      const sessionId = get().sessionId;
+      if (!sessionId) {
+        get().showNotice('先打开一个对话，再设置会话级沙箱模式');
+        return false;
+      }
+      const next = mode == null ? null : String(mode).trim().toUpperCase();
+      try {
+        const data = await api.saveSessionSandboxMode(sessionId, next);
+        if (!data) throw new Error('无法确认会话沙箱模式，请刷新设置核对');
+        set((draft) => {
+          draft.sessionSandboxMode = data.sandboxMode;
+          draft.sessionSandboxSource = data.source;
+          draft.sandboxEnabled = data.sandboxEnabled;
+        });
+        get().showNotice(next == null ? '已清除当前会话的沙箱模式覆盖' : '当前会话的沙箱模式已更新');
+        return true;
+      } catch (error) {
+        get().showNotice('保存会话沙箱模式失败：' + humanizeError(error).message);
+        return false;
+      }
+    },
+    async loadSessionPermissionMode() {
+      const sessionId = get().sessionId;
+      if (!sessionId) return;
+      try {
+        const data = await api.sessionPermissionMode(sessionId);
+        if (!data) return;
+        set((draft) => {
+          draft.sessionPermissionMode = data.permissionMode;
+          draft.sessionPermissionSource = data.source;
+        });
+      } catch (error) {
+        console.debug('[session-permission]', error);
+      }
+    },
+    async saveSessionPermissionMode(mode) {
+      const sessionId = get().sessionId;
+      if (!sessionId) {
+        get().showNotice('先打开一个对话，再设置会话级权限模式');
+        return false;
+      }
+      const next = mode == null ? null : String(mode).trim().toUpperCase();
+      try {
+        const data = await api.saveSessionPermissionMode(sessionId, next);
+        if (!data) throw new Error('无法确认会话权限模式，请刷新设置核对');
+        set((draft) => {
+          draft.sessionPermissionMode = data.permissionMode;
+          draft.sessionPermissionSource = data.source;
+        });
+        return true;
+      } catch (error) {
+        get().showNotice('保存会话权限模式失败：' + humanizeError(error).message);
         return false;
       }
     },

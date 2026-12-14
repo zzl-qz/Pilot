@@ -90,7 +90,8 @@ export function selectVisiblePrimaryTabs(options: {
   const nonEmpty: Record<string, boolean> = {
     changes: options.hasChanges || Boolean(options.keepChangesTab),
     preview: options.hasPreview,
-    browser: options.hasBrowser,
+    // 浏览器是常驻入口：没有页面时也要能打开面板去启动，否则重启后用户找不到它。
+    browser: options.hasBrowser || options.workbenchLayout !== 'knowledge',
     commands: options.hasCommands,
     products: options.hasProducts
   };
@@ -98,9 +99,16 @@ export function selectVisiblePrimaryTabs(options: {
   if (options.hasAgents || options.activeTab === 'agents') {
     filtered.push(AGENTS_PRIMARY_TAB);
   }
-  if (filtered.length > 0) return filtered;
+  if (!filtered.length) {
+    return layoutAllowed.filter((item) => item.id === (options.workbenchLayout === 'knowledge' ? 'products' : 'changes'));
+  }
   const fallbackId = options.workbenchLayout === 'knowledge' ? 'products' : 'changes';
-  return layoutAllowed.filter((item) => item.id === fallbackId);
+  if (!nonEmpty[fallbackId] && filtered.length === 1 && filtered[0].id === 'browser') {
+    // 只剩常驻的浏览器页签时，还原「变更」作为默认入口，避免没有 diff 时面板一打开就是空浏览器。
+    const fallbackEntry = layoutAllowed.find((item) => item.id === fallbackId);
+    if (fallbackEntry) filtered.unshift(fallbackEntry);
+  }
+  return filtered;
 }
 
 /** 右侧工作区足够宽且从审阅路径点开文件时，并行展示「变更」与「文件」两栏；窄窗回退为单栏页签切换。 */

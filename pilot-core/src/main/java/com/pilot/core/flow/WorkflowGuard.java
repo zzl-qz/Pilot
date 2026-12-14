@@ -98,6 +98,7 @@ public final class WorkflowGuard {
     private final BiConsumer<String, String> planArtifactPublisher;
 
     private volatile Phase phase;
+    private volatile boolean confirmedReadOnly;
     private volatile RequestCategory category;
     private volatile String categoryReason = "";
     private volatile List<String> clarificationQuestions = List.of();
@@ -107,6 +108,7 @@ public final class WorkflowGuard {
     private volatile String approvalFeedback = "";
     private volatile List<PlanItem> approvedPlan = List.of();
     private final boolean classificationAvailable;
+    private final boolean directExecution;
     private volatile boolean allowBrowserAgent;
     private volatile BooleanSupplier fastTrackSimpleEdit = () -> false;
     private volatile Path recordsRoot;
@@ -120,9 +122,17 @@ public final class WorkflowGuard {
 
     private WorkflowGuard(boolean enabled, Phase initialPhase, Path workspace, String sessionId, String goal,
         PlanApprovalHandler approvalHandler, BiConsumer<String, String> planArtifactPublisher) {
+        this(enabled, initialPhase, false, workspace, sessionId, goal, approvalHandler, planArtifactPublisher);
+    }
+
+    private WorkflowGuard(boolean enabled, Phase initialPhase, boolean directExecution, Path workspace,
+        String sessionId, String goal, PlanApprovalHandler approvalHandler,
+        BiConsumer<String, String> planArtifactPublisher) {
         this.enabled = enabled;
         this.phase = enabled ? initialPhase : Phase.DISABLED;
+        this.confirmedReadOnly = enabled && isReadOnlyPhase(initialPhase);
         this.classificationAvailable = initialPhase == Phase.CLASSIFYING;
+        this.directExecution = enabled && directExecution;
         this.workspace = workspace;
         this.sessionId = sessionId == null ? "default" : sessionId;
         this.goal = goal == null ? "" : goal;
@@ -154,9 +164,31 @@ public final class WorkflowGuard {
         return guard;
     }
 
+    /** 默认智能直行模式：显式编码任务直接进入实施态，避免每次修改都弹窗审批；只读边界、显式计划诉求、工具权限与独立验证门禁仍全程生效。 */
+    public static WorkflowGuard directExecution(Path workspace, String sessionId, String goal,
+        PlanApprovalHandler approvalHandler, BiConsumer<String, String> planArtifactPublisher) {
+        WorkflowGuard guard = new WorkflowGuard(true, Phase.IMPLEMENTING, true, workspace, sessionId, goal,
+            approvalHandler, planArtifactPublisher);
+        guard.category = RequestCategory.SIMPLE_EDIT;
+        guard.categoryReason = "默认智能直行模式，无需编码前强制计划审批";
+        return guard;
+    }
+
+    /** 判定用户原话是否显式要求先提交或确认计划再修改。 */
+    public static boolean requiresExplicitPlanApproval(String goal) {
+        return WorkflowToolRules.isExplicitPlanApprovalRequest(goal);
+    }
+
     /** 续跑场景恢复已持久化阶段：若该会话曾获批进入 IMPLEMENTING / VERIFYING / VERIFICATION_FAILED，则直接续接实施态避免重复审批。 */
     public static WorkflowGuard restoreForContinuation(Path workspace, String sessionId, String goal,
         PlanApprovalHandler approvalHandler, BiConsumer<String, String> planArtifactPublisher) {
+        return restoreForContinuation(workspace, sessionId, goal, approvalHandler, planArtifactPublisher, true);
+    }
+
+    /** 续跑场景恢复已持久化阶段，无持久化状态时按是否强制编码前审批回退到对应入口模式。 */
+    public static WorkflowGuard restoreForContinuation(Path workspace, String sessionId, String goal,
+        PlanApprovalHandler approvalHandler, BiConsumer<String, String> planArtifactPublisher,
+        boolean requirePlanWhenMissing) {
         Optional<WorkflowRecordStore.WorkflowState> saved = WorkflowRecordStore.loadState(workspace, sessionId);
         if (saved.isPresent()) {
             WorkflowRecordStore.WorkflowState state = saved.get();
@@ -174,7 +206,8 @@ public final class WorkflowGuard {
                 return guard;
             }
         }
-        return enforce(workspace, sessionId, goal, approvalHandler, planArtifactPublisher);
+        return requirePlanWhenMissing ? enforce(workspace, sessionId, goal, approvalHandler, planArtifactPublisher)
+            : directExecution(workspace, sessionId, goal, approvalHandler, planArtifactPublisher);
     }
 
     /** 允许在明确使用 /browser 模式时放行 browser_agent，不要求先提交编码计划。 */
@@ -215,10 +248,12 @@ public final class WorkflowGuard {
         if (GoalIntent.isExplicitReadOnly(text)) {
             category = RequestCategory.RESEARCH;
             phase = Phase.READ_ONLY_ANSWER;
+            confirmedReadOnly = true;
         } else if (classificationAvailable && (phase == Phase.SCOPED_EDIT || phase == Phase.CLARIFYING
             || phase == Phase.READ_ONLY_ANSWER || phase == Phase.PLAN_DECLINED)) {
             category = null;
             phase = Phase.CLASSIFYING;
+            confirmedReadOnly = false;
             classifyNudges = 0;
             writeAttemptedInTurn = false;
         }
@@ -226,6 +261,10 @@ public final class WorkflowGuard {
 
     public boolean enabled() {
         return enabled;
+    }
+
+    public boolean isDirectExecution() {
+        return directExecution;
     }
 
     /** 是否已放行一般写操作和可写子代理。单文件授权仅在 checkToolCall 内逐次核对。 */
@@ -256,6 +295,15 @@ public final class WorkflowGuard {
     /** 是否处于需要等待用户澄清回复的终态。 */
     public boolean isClarifying() {
         return enabled && phase == Phase.CLARIFYING;
+    }
+
+    /** 是否已通过会话模式、显式只读指令或 classify_request 明确锁定为只读/规划/澄清阶段（不含未分类纯文本直答的自动兜底）。 */
+    public boolean isConfirmedReadOnly() {
+        return enabled && confirmedReadOnly && isReadOnlyPhase(phase);
+    }
+
+    private static boolean isReadOnlyPhase(Phase target) {
+        return target == Phase.READ_ONLY_ANSWER || target == Phase.PLAN_ONLY || target == Phase.CLARIFYING;
     }
 
     /** 只在已允许编辑的阶段提示推进，避免反催只读任务写代码。 */
@@ -315,10 +363,12 @@ public final class WorkflowGuard {
         return switch (nextCategory) {
             case PURE_QA, RESEARCH -> {
                 this.phase = Phase.READ_ONLY_ANSWER;
+                this.confirmedReadOnly = true;
                 yield WorkflowToolRules.nonCodingClassificationMessage(nextCategory, this.categoryReason);
             }
             case NEEDS_CLARIFICATION -> {
                 this.phase = Phase.CLARIFYING;
+                this.confirmedReadOnly = true;
                 yield WorkflowToolRules.nonCodingClassificationMessage(nextCategory, this.categoryReason);
             }
             case SIMPLE_EDIT, COMPLEX_CODING -> {
@@ -445,7 +495,8 @@ public final class WorkflowGuard {
 
     /** 计划进度更新时同步刷新已落盘的 plan.md，保留已批准的摘要、验证策略与审批意见。 */
     public synchronized void syncPlanProgress(List<PlanItem> latestPlan) {
-        if (!enabled || effectiveRecordsRoot() == null || latestPlan == null || latestPlan.isEmpty()) {
+        if (directExecution || !enabled || effectiveRecordsRoot() == null || latestPlan == null
+            || latestPlan.isEmpty()) {
             return;
         }
         if (phase != Phase.IMPLEMENTING && phase != Phase.VERIFYING && phase != Phase.DELIVERED) {
@@ -566,6 +617,9 @@ public final class WorkflowGuard {
     }
 
     private void persistState() {
+        if (directExecution) {
+            return;
+        }
         Path storeRoot = effectiveRecordsRoot();
         // 单文件范围与本轮用户原话绑定，不能在验证失败后恢复为已有完整计划审批的实施态。
         if (!enabled || storeRoot == null || singleEditTarget != null) {

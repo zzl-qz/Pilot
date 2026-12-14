@@ -15,6 +15,7 @@ import type {
   WebSearchTestRequest,
   WorkbenchSnapshotPayload,
 } from './types/api.js';
+import type { BackgroundConfig } from './lib/background.js';
 import type * as S from './types/server.js';
 import { errorInfo } from './lib/errors.js';
 import { voiceFilename, type VoiceDictationContext } from './lib/voice-input.js';
@@ -564,6 +565,8 @@ export const api = {
     apiJson<ApiResults['createSideChat']>(`${sessionBase(id)}/side`, { method: 'POST' }),
   renameSession: (id: string, title: string) =>
     apiJson<ApiResults['renameSession']>(sessionBase(id), jsonBody('PATCH', { title })),
+  diagnosticsEnvironment: () =>
+    apiJson<ApiResults['diagnosticsEnvironment']>('/api/diagnostics/environment'),
   sessionPreferences: (
     id: string,
     body: {
@@ -574,6 +577,20 @@ export const api = {
     apiJson<ApiResults['sessionPreferences']>(
       `${sessionBase(id)}/preferences`,
       jsonBody('PATCH', body),
+    ),
+  sessionSandboxMode: (id: string) =>
+    apiJson<ApiResults['sessionSandboxMode']>(`${sessionBase(id)}/sandbox-mode`),
+  saveSessionSandboxMode: (id: string, mode: string | null) =>
+    apiJson<ApiResults['saveSessionSandboxMode']>(
+      `${sessionBase(id)}/sandbox-mode`,
+      jsonBody('PUT', { mode }),
+    ),
+  sessionPermissionMode: (id: string) =>
+    apiJson<ApiResults['sessionPermissionMode']>(`${sessionBase(id)}/permission-mode`),
+  saveSessionPermissionMode: (id: string, mode: string | null) =>
+    apiJson<ApiResults['saveSessionPermissionMode']>(
+      `${sessionBase(id)}/permission-mode`,
+      jsonBody('PUT', { mode }),
     ),
   archiveSession: (id: string, archived: boolean = true) =>
     apiJson<ApiResults['archiveSession']>(
@@ -1414,6 +1431,28 @@ export const api = {
       { method: 'POST' },
     ),
   settings: (signal?: AbortSignal) => apiJson<ApiResults['settings']>('/api/settings', { signal }), // 后端是 PUT：之前发 POST 会 405，权限与模型保存点了没反应
+  appearanceSettings: (signal?: AbortSignal) =>
+    apiJson<BackgroundConfig>('/api/settings/appearance', { signal }),
+  saveAppearanceSettings: (
+    body: Partial<
+      Pick<
+        BackgroundConfig,
+        'mode' | 'presetId' | 'scope' | 'opacity' | 'blur' | 'recommendedAccent'
+      >
+    >,
+  ) => apiJson<BackgroundConfig>('/api/settings/appearance', jsonBody('PUT', body)),
+  uploadAppearanceBackground: (file: File, recommendedAccent?: string) => {
+    const body = new FormData();
+    body.append('file', file, file.name || 'background.png');
+    if (recommendedAccent) body.append('recommendedAccent', recommendedAccent);
+    return apiJson<BackgroundConfig>(
+      '/api/settings/appearance/background',
+      { method: 'POST', body },
+      30000,
+    );
+  },
+  deleteAppearanceBackground: () =>
+    apiJson<BackgroundConfig>('/api/settings/appearance/background', { method: 'DELETE' }),
   savePermissionMode: (mode: string) =>
     apiJson<ApiResults['savePermissionMode']>(
       '/api/settings/permission-mode',
@@ -1424,10 +1463,20 @@ export const api = {
       '/api/settings/completion-checks',
       jsonBody('PUT', { enabled }),
     ),
+  savePlanApproval: (enabled: boolean) =>
+    apiJson<ApiResults['savePlanApproval']>(
+      '/api/settings/plan-approval',
+      jsonBody('PUT', { enabled }),
+    ),
   saveSandboxEnabled: (enabled: boolean) =>
     apiJson<ApiResults['saveSandboxEnabled']>(
       '/api/settings/sandbox',
       jsonBody('PUT', { enabled }),
+    ),
+  saveSandboxMode: (mode: string) =>
+    apiJson<ApiResults['saveSandboxMode']>(
+      '/api/settings/sandbox',
+      jsonBody('PUT', { mode }),
     ),
   saveBudgetSettings: (body: CostBudgetUpdateRequest) =>
     apiJson<ApiResults['saveBudgetSettings']>(

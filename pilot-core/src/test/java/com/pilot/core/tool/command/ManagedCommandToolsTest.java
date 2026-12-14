@@ -103,6 +103,7 @@ class ManagedCommandToolsTest {
             String finalStatus = status.execute(Map.of("taskId", task.taskId(), "waitSeconds", 5));
             assertTrue(finalStatus.contains("状态: COMPLETED"), finalStatus);
             assertFalse(finalStatus.contains("\n输出:\n"), finalStatus);
+            assertTrue(finalStatus.contains("输出尾部:"), finalStatus);
             assertEquals(command("wait") + " → exit 0", status.checkSummary(null, finalStatus));
             assertNull(run.checkSummary(call, initial), "旧的 RUNNING 回执不能在进程结束后变成通过记录");
             String remaining = new CommandLogsTool(manager, SESSION)
@@ -343,7 +344,7 @@ class ManagedCommandToolsTest {
             assertTrue(CommandToolSupport.running(manager.get(SESSION, task.taskId())));
             CommandStatusTool status = new CommandStatusTool(manager, SESSION);
             CommandLogsTool logs = new CommandLogsTool(manager, SESSION);
-            assertTrue(status.execute(Map.of("taskId", task.taskId(), "waitSeconds", 61)).startsWith("ERROR:"));
+            assertTrue(status.execute(Map.of("taskId", task.taskId(), "waitSeconds", 181)).startsWith("ERROR:"));
             assertTrue(logs.execute(Map.of("taskId", task.taskId(), "offset", -1)).startsWith("ERROR:"));
             assertTrue(logs.execute(Map.of("taskId", task.taskId(), "limit", 32001)).startsWith("ERROR:"));
             new StopCommandTool(manager, SESSION).execute(Map.of("taskId", task.taskId()));

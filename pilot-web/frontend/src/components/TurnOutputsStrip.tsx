@@ -120,8 +120,8 @@ function countThreadArtifactBlocks(rows: readonly ThreadRow[]): number {
   return count;
 }
 
-/** 对话右上角/顶部紧凑本轮产出清单：仅列出非空产出项，点击直接打开对应侧栏页签。 */
-export function TurnOutputsStrip() {
+/** 底部上下文胶囊清单：仅列出非空产出项，点击直接打开对应侧栏页签。 */
+export function TurnOutputsStrip({ hasPinnedPlan = false }: { hasPinnedPlan?: boolean } = {}) {
   const sessionId = useStore((state) => state.sessionId);
   const workbenchLayout = useStore((state) => state.ui.workbenchLayout || 'coding');
   const changeCount = useStore((state) => countChangeFiles(state.changeReport).display);
@@ -170,7 +170,7 @@ export function TurnOutputsStrip() {
     agentsTotal,
     agentsRunning,
     planDone,
-    planTotal,
+    planTotal: hasPinnedPlan ? 0 : planTotal,
     productCount,
     changeCount: workbenchLayout === 'knowledge' ? 0 : changeCount,
     previewPath,
@@ -217,7 +217,6 @@ export function TurnOutputsStrip() {
 
   return (
     <div id="turn-outputs-strip" className="turn-outputs-strip" role="region" aria-label="本轮产出清单">
-      <span className="turn-outputs-title">本轮产出</span>
       <div className="turn-outputs-items">
         {items.map((item) => (
           <ActionButton

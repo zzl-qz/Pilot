@@ -239,7 +239,10 @@ export function createInputActions({ set, get }: StoreContext): StoreSlice<'regi
             attachments: (attachments || []).map((item) => ({
               name: item.name,
               mimeType: item.mimeType,
-              size: item.size
+              size: item.size,
+              dataBase64: item.dataBase64,
+              url: item.url,
+              path: item.path
             })),
             imagePositions: imagePositions || [],
             mode,
