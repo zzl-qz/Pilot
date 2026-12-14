@@ -21,8 +21,13 @@ import lombok.extern.slf4j.Slf4j;
 /** Servlet 非阻塞 SSE：只在容器允许写时发送，等待中的字节和最长等待均有界。 */
 @Slf4j
 public final class AsyncEventStream implements AutoCloseable {
-    /** 这么久没有事件就发一次心跳，防止代理把空闲连接掐掉。 */
-    private static final long HEARTBEAT_INTERVAL_NANOS = Duration.ofSeconds(20).toNanos();
+    /** 这么久没有事件就发一次心跳，防止代理把空闲连接掐掉，同时喂狗浏览器 EventSource 心跳超时器。 */
+    static final long HEARTBEAT_INTERVAL_NANOS = Duration.ofSeconds(20).toNanos();
+    /**
+     * 命名 SSE 心跳事件帧：W3C EventSource 会静默丢弃 {@code :comment} 注释行且不触发任何监听器，
+     * 必须使用命名事件（且不带 {@code id:}，避免覆盖前端的 {@code Last-Event-ID} 游标）。
+     */
+    static final byte[] HEARTBEAT_FRAME = "event:heartbeat\ndata:{}\n\n".getBytes(StandardCharsets.UTF_8);
     private final SseStreamTransport transport;
     private final AsyncContext context;
     private final ServletOutputStream output;
@@ -39,7 +44,7 @@ public final class AsyncEventStream implements AutoCloseable {
     private final Object lock = new Object();
     private volatile ScheduledFuture<?> monitor;
     private long pendingBytes;
-    private long heartbeatAt = System.nanoTime();
+    private volatile long heartbeatAt = System.nanoTime();
     private boolean ending;
     private boolean writePossible;
 
@@ -212,7 +217,10 @@ public final class AsyncEventStream implements AutoCloseable {
     }
 
     private void check() {
-        long now = System.nanoTime();
+        checkAt(System.nanoTime());
+    }
+
+    void checkAt(long now) {
         boolean expired;
         synchronized (lock) {
             expired = !queue.isEmpty() && now - queue.peek().enqueued >= timeoutNanos;
@@ -227,7 +235,7 @@ public final class AsyncEventStream implements AutoCloseable {
             Thread.ofVirtual().name("pilot-stream-heartbeat").start(() -> {
                 try {
                     heartbeat.run();
-                    offer(":ping\n\n".getBytes(StandardCharsets.UTF_8));
+                    offer(HEARTBEAT_FRAME);
                 } catch (RuntimeException failure) {
                     terminate("heartbeat_error");
                 } finally {
