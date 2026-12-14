@@ -177,7 +177,7 @@ public final class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.
                     if (deliveredLines <= ReadTracker.TINY_READ_LINES && slice.endLine() < slice.totalLines()
                         && coverage.tinyReadCount() + 1 >= ReadTracker.TINY_READ_HINT_AT) {
                         return reuse + slice.text()
-                            + "\n（提示：已多次小窗口读取此文件，建议增大 line_count（如 400–800）一次读取完整文件或函数区间，并尽量同轮并行读取多个文件）";
+                            + "\n（提示：已多次小窗口读取此文件，建议增大 line_count（如 400–800）一次读全相关类或函数，避免逐段碎读；同轮可并行读取多个文件并合并修改）";
                     }
                 }
             }

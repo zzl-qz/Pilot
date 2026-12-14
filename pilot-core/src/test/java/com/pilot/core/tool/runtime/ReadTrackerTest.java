@@ -116,4 +116,28 @@ class ReadTrackerTest {
         assertEquals(0.5, ReadGuard.LineRange.overlapRatio(ranges, 51, 70), 0.001);
         assertEquals(0.0, ReadGuard.LineRange.overlapRatio(ranges, 10, 5), 0.001);
     }
+
+    @Test
+    void tracksTinyReadCountOnlyForSubThresholdNonEofSlices() throws Exception {
+        Path file = directory.resolve("Chunked.java");
+        Files.writeString(file, "line\n".repeat(400));
+        ReadTracker tracker = new ReadTracker();
+        String stamp = tracker.observationStamp(file);
+
+        // 80 行且未到 EOF 计为微读
+        tracker.recordDelivered(file, stamp, 1, 80, 400);
+        assertEquals(1, tracker.checkDelivered(file, stamp, 81, 80).tinyReadCount());
+
+        // 超过阈值（150 行）不增加微读计数
+        tracker.recordDelivered(file, stamp, 81, 230, 400);
+        assertEquals(1, tracker.checkDelivered(file, stamp, 231, 80).tinyReadCount());
+
+        // 再次 80 行微读达到提示阈值
+        tracker.recordDelivered(file, stamp, 231, 310, 400);
+        assertEquals(2, tracker.checkDelivered(file, stamp, 311, 90).tinyReadCount());
+
+        // 触达文件末尾（311..400，90 行但到达 EOF）不增加微读计数
+        tracker.recordDelivered(file, stamp, 311, 400, 400);
+        assertEquals(2, tracker.checkDelivered(file, stamp, 1, 10).tinyReadCount());
+    }
 }

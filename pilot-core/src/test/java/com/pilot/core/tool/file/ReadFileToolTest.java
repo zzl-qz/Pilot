@@ -156,19 +156,25 @@ class ReadFileToolTest {
     @Test
     void repeatedTinySlicesSucceedWithGentleHint() throws IOException {
         StringBuilder body = new StringBuilder();
-        for (int i = 1; i <= 100; i++) {
+        for (int i = 1; i <= 300; i++) {
             body.append("tiny-").append(i).append('\n');
         }
         Files.writeString(workspace.resolve("Tiny.java"), body.toString());
         ReadFileTool tracked = new ReadFileTool(new PathValidator(workspace), new ReadTracker());
 
-        assertTrue(tracked.execute(Map.of("path", "Tiny.java", "start_line", 1, "line_count", 5)).contains("tiny-1"));
-        assertTrue(tracked.execute(Map.of("path", "Tiny.java", "start_line", 6, "line_count", 5)).contains("tiny-6"));
-        assertTrue(tracked.execute(Map.of("path", "Tiny.java", "start_line", 11, "line_count", 5)).contains("tiny-11"));
-        String fourth = tracked.execute(Map.of("path", "Tiny.java", "start_line", 16, "line_count", 5));
+        String first = tracked.execute(Map.of("path", "Tiny.java", "start_line", 1, "line_count", 80));
+        assertTrue(first.contains("tiny-1"), first);
+        assertFalse(first.contains("建议增大 line_count"), "首次小窗读取不应误报提示: " + first);
 
-        assertTrue(fourth.contains("tiny-16"), fourth);
-        assertTrue(fourth.contains("建议增大 line_count"), fourth);
+        String second = tracked.execute(Map.of("path", "Tiny.java", "start_line", 81, "line_count", 80));
+        assertTrue(second.contains("tiny-81"), second);
+        assertTrue(second.contains("建议增大 line_count"), "连续第二次小窗微读应立即给出增大 line_count 提示: " + second);
+
+        // 读到文件末尾的小文件不应触发微读提示
+        Files.writeString(workspace.resolve("Small.java"), "s1\ns2\ns3\n");
+        String small = tracked.execute(Map.of("path", "Small.java", "start_line", 1, "line_count", 50));
+        assertTrue(small.contains("s1"), small);
+        assertFalse(small.contains("建议增大 line_count"), small);
     }
 
     @Test
