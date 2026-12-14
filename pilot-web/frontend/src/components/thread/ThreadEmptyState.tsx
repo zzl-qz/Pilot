@@ -18,9 +18,9 @@ import { Icon } from '../Icon.jsx';
 import { ActionButton } from '../ui/index.js';
 
 const STARTER_PROMPTS = [
-  { icon: 'folder', title: '了解项目', sub: '梳理目录结构、技术栈与运行方式', prompt: '分析当前工作区的结构、技术栈和启动方式，先读取项目实际配置和说明。' },
-  { icon: 'code', title: '定位并修复', sub: '排查报错根因、改动代码并验证', prompt: '请先读取当前工作区相关代码与报错线索，定位根因后给出修改方案并完成验证。具体问题：' },
-  { icon: 'note', title: '调研与整理', sub: '核对来源与数据，输出结构化结论', prompt: '请根据我提供的问题或资料整理要点与结论，优先核对原始来源，缺失信息不要猜测，并将结果保存到成果面板。具体要求：' }
+  { icon: 'folder', title: '了解项目', sub: '梳理结构与启动方式', prompt: '分析当前工作区的结构、技术栈和启动方式，先读取项目实际配置和说明。' },
+  { icon: 'code', title: '定位并修复', sub: '排查报错并验证修复', prompt: '请先读取当前工作区相关代码与报错线索，定位根因后给出修改方案并完成验证。具体问题：' },
+  { icon: 'note', title: '调研与整理', sub: '核对来源并整理结论', prompt: '请根据我提供的问题或资料整理要点与结论，优先核对原始来源，缺失信息不要猜测，并将结果保存到成果面板。具体要求：' }
 ] as const;
 
 const SLASH_SHORTCUTS = [
@@ -139,7 +139,7 @@ export function ThreadEmptyState() {
         <div className="thread-column">
           <section className="conversation-empty" id="empty-state" aria-labelledby="conversation-empty-title">
             <h2 id="conversation-empty-title" className="empty-title">从一个任务开始</h2>
-            <p className="empty-sub">描述目标或拖入资料，Pilot 会在工作区执行任务，并留下可核对的改动与验证结论。</p>
+            <p className="empty-sub">写下想完成的事，或把文件拖到输入框。</p>
             {serviceOffline && (
               <Banner
                 status="error"
@@ -230,7 +230,7 @@ export function ThreadEmptyState() {
                 <Icon name="folder" />
                 <div>
                   <strong>{project?.name || '当前工作区'}</strong>
-                  <span title={workspace}>{workspace || '尚未选择工作区'}</span>
+                  <span className="scope-path" title={workspace} dir="rtl"><bdi dir="ltr">{workspace || '尚未选择工作区'}</bdi></span>
                   {scope?.branch && <span>{scope.worktree ? '源分支' : 'Git 分支'} · {scope.branch}{scope.worktree ? ' · 独立 worktree' : ''}</span>}
                   {scopeUnavailable && <span role="status">工作区详情暂不可用</span>}
                 </div>
@@ -257,7 +257,8 @@ export function ThreadEmptyState() {
                       const state = useStore.getState();
                       if (!state.sessionId && !state.draftSession) state.startNewSession();
                       const current = state.composerApi?.getText().trim() || '';
-                      if (!current) state.composerApi?.setText(item.prompt);
+                      if (!current && state.composerApi?.replaceText) state.composerApi.replaceText(item.prompt);
+                      else if (!current) state.composerApi?.setText(item.prompt);
                       else if (!current.includes(item.prompt)) state.composerApi?.appendText(`\n${item.prompt}`);
                       state.composerApi?.focus();
                     }}
@@ -290,15 +291,17 @@ export function ThreadEmptyState() {
                   </span>
                 </ActionButton>
               ))}
+              <ActionButton
+                className="empty-keys"
+                variant="ghost"
+                size="xs"
+                label="查看全部快捷键"
+                title={modifierKey + ' /'}
+                onClick={() => useStore.getState().setUi({ shortcutsOpen: true })}
+              >
+                快捷键 <kbd>{modifierKey} /</kbd>
+              </ActionButton>
             </div>
-            <p className="empty-keys">
-              <span><kbd>{modifierKey}</kbd><kbd>K</kbd> 命令面板</span>
-              <span><kbd>{modifierKey}</kbd><kbd>N</kbd> 新任务</span>
-              <span><kbd>Shift</kbd><kbd>Tab</kbd> 切模式</span>
-              <span><kbd>@</kbd> 引用文件</span>
-              <span><kbd>/</kbd> 快捷指令</span>
-              <span><kbd>{modifierKey}</kbd><kbd>/</kbd> 全部快捷键</span>
-            </p>
           </section>
         </div>
       </div>

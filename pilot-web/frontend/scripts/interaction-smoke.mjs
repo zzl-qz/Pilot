@@ -67,6 +67,8 @@ createRoot(document.getElementById('root')).render(React.createElement(App));
 </script></body></html>`;
 const server = await createServer({ root, optimizeDeps:{include:['react/jsx-dev-runtime','pdfjs-dist']}, server:{host:'127.0.0.1',port:0,hmr:false,proxy:{}},plugins:[{name:'interaction-fixture',configureServer(server){
   server.middlewares.use('/__interaction',async(_req,res)=>{res.setHeader('Content-Type','text/html');res.end(await server.transformIndexHtml('/__interaction',fixture));});
+  // 用空事件流承接测试会话的重连，避免开发代理把请求转发给本地外部服务。
+  server.middlewares.use('/api/sessions/test-a/events',(_req,res)=>{res.writeHead(204);res.end();});
   server.middlewares.use('/api/sessions/ui-audit/commands',(_req,res)=>{res.setHeader('Content-Type','application/json');res.end('{"tasks":[]}');});
 }}]});
 let browser, electron;
@@ -82,6 +84,18 @@ async function run(page,name,url) {
     await page.waitForFunction(()=>document.querySelector('#input-flow').getAttribute('aria-busy')==='false');
   }
   async function clear(){await page.evaluate(()=>store.getState().composerApi.setText(''));await input.focus();}
+  // 先粘贴文件再选示例，示例只填正文，重复点击不追加相同内容。
+  await paste('示例.txt');
+  const starter = page.locator('.conversation-prompt').first();
+  await starter.click();
+  const example = await input.innerText();
+  assert.match(example, /分析当前工作区/);
+  assert.equal(await chips.count(), 1, '填入任务示例时保留附件');
+  await starter.click();
+  assert.equal(await input.innerText(), example);
+  assert.equal(await chips.count(), 1);
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'input-flow');
+  await clear();
   // Pointer and keyboard completion preserve chips, prefix and suffix. Unicode and spaces in paths.
   await input.fill('前文 '); await paste(); await input.press('End'); await input.pressSequentially('@组');
   await page.getByRole('option',{name:'src/组件.jsx',exact:true}).click();
@@ -115,7 +129,7 @@ async function run(page,name,url) {
     await page.locator(`#${id}-chip`).click();await page.keyboard.press('Escape');
     assert.equal(await page.locator(`#${id}-chip`).getAttribute('aria-expanded'),'false');
     assert.equal(await page.evaluate(()=>calls.filter(c=>c.name==='cancelRun').length),0);
-    await page.locator(`#${id}-chip`).click();await page.locator('.empty-title').click();
+    await page.locator(`#${id}-chip`).click();await page.locator('.topbar').click({position:{x:2,y:2}});
     assert.equal(await page.locator(`#${id}-chip`).getAttribute('aria-expanded'),'false');
   }
   const permission = page.locator('#perm-chip');

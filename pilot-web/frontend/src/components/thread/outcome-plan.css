@@ -5,9 +5,7 @@
  */
 
 /* ---------- 回合用量详情（锁定展开高度 < 260px，agent-usage-smoke.mjs） ---------- */
-html[data-theme] .conversation-thread .turn-stats-detail { min-width: 0; border-radius: var(--radius-md); transition: opacity var(--motion-base) var(--motion-ease); }
-html[data-theme] .conversation-thread .turn-stats-detail.is-quiet:not([open]) { opacity: 0.48; }
-html[data-theme] .conversation-thread :is(.turn-shell:hover .turn-stats-detail.is-quiet, .turn-stats-detail.is-quiet:hover, .turn-stats-detail.is-quiet:focus-within) { opacity: 1; }
+html[data-theme] .conversation-thread .turn-stats-detail { min-width: 0; border-radius: var(--radius-md); }
 html[data-theme] .conversation-thread .msg-assistant + .turn-stats-detail { margin-top: -6px; }
 html[data-theme] .conversation-thread .turn-stats-detail > summary {
   display: inline-flex;

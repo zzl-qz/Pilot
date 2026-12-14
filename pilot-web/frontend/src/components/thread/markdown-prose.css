@@ -1,6 +1,6 @@
 /*
  * Markdown Prose — Wave 4 (Style 1: Antigravity / Linear)
- * 正文 14px / 1.65 最佳可读宽、清晰标题阶梯、无斑马纹 1px 精细表格（tabular-nums）、
+ * 正文 15px / 1.65 最佳可读宽、清晰标题阶梯、无斑马纹 1px 精细表格（tabular-nums）、
  * 单层边框代码块与语义语法高亮（.tok-* 保持 .bubble-md 作用域以供 SideChat 共享）。
  */
 
@@ -10,7 +10,7 @@ html[data-theme] .conversation-thread .msg-assistant .bubble > * + * { margin-to
 /* (0,4,1) 优先级稳压 src/harness.css L27 与 src/styles.css L3504/4663 */
 html[data-theme] :is(.conversation-thread .msg-assistant, #panel-preview .preview-markdown) .bubble-md {
   max-width: 72ch;
-  font-size: var(--text-base);
+  font-size: calc(var(--text-base) + 1px);
   line-height: 1.65;
   letter-spacing: -0.004em;
   color: var(--ink-primary);
@@ -25,10 +25,10 @@ html[data-theme] :is(.conversation-thread .msg-assistant, #panel-preview .previe
 /* 清晰标题阶梯 */
 html[data-theme] :is(.conversation-thread .msg-assistant, #panel-preview .preview-markdown) .bubble-md :is(h1, h2, h3, h4, h5, h6) { color: var(--ink-primary); font-weight: 600; letter-spacing: -0.018em; line-height: 1.35; margin: var(--space-5) 0 var(--space-2); }
 html[data-theme] :is(.conversation-thread .msg-assistant, #panel-preview .preview-markdown) .bubble-md > :is(h1, h2, h3, h4, h5, h6):first-child { margin-top: 0; }
-html[data-theme] :is(.conversation-thread .msg-assistant, #panel-preview .preview-markdown) .bubble-md h1 { font-size: 19px; padding-bottom: 6px; border-bottom: 1px solid var(--border-subtle); }
-html[data-theme] :is(.conversation-thread .msg-assistant, #panel-preview .preview-markdown) .bubble-md h2 { font-size: var(--text-lg); padding-bottom: var(--space-1); border-bottom: 1px solid var(--border-subtle); }
-html[data-theme] :is(.conversation-thread .msg-assistant, #panel-preview .preview-markdown) .bubble-md h3 { font-size: 15px; margin-top: var(--space-4); }
-html[data-theme] :is(.conversation-thread .msg-assistant, #panel-preview .preview-markdown) .bubble-md h4 { font-size: var(--text-base); color: var(--ink-secondary); margin-top: var(--space-3); }
+html[data-theme] :is(.conversation-thread .msg-assistant, #panel-preview .preview-markdown) .bubble-md h1 { font-size: calc(var(--text-base) + 7px); padding-bottom: 6px; border-bottom: 1px solid var(--border-subtle); }
+html[data-theme] :is(.conversation-thread .msg-assistant, #panel-preview .preview-markdown) .bubble-md h2 { font-size: calc(var(--text-base) + 4px); padding-bottom: var(--space-1); border-bottom: 1px solid var(--border-subtle); }
+html[data-theme] :is(.conversation-thread .msg-assistant, #panel-preview .preview-markdown) .bubble-md h3 { font-size: calc(var(--text-base) + 2px); margin-top: var(--space-4); }
+html[data-theme] :is(.conversation-thread .msg-assistant, #panel-preview .preview-markdown) .bubble-md h4 { font-size: calc(var(--text-base) + 1px); color: var(--ink-secondary); margin-top: var(--space-3); }
 
 /* 列表与任务项 */
 html[data-theme] :is(.conversation-thread .msg-assistant, #panel-preview .preview-markdown) .bubble-md :is(ul, ol) { margin: 10px 0; padding-inline-start: 22px; }
