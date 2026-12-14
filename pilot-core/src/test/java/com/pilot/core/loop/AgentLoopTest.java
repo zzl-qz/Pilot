@@ -3857,4 +3857,118 @@ class AgentLoopTest {
         assertEquals(List.of("user", "assistant"), stopResult.conversation().stream().map(Message::role).toList());
         assertEquals(deliveredFinal, stopResult.conversation().getLast().content());
     }
+
+    /** 跨编辑连续验证失败：先注入温和诊断提示与策略重置提示，到达高位熔断上限时以 NO_PROGRESS 止损；一旦通过则清零正常交付。 */
+    @Test
+    void crossEditVerificationFailureStreakNudgesThenStopsAtHighWatermarkUnlessCheckPasses() {
+        WritingTool edit = new WritingTool("edit_file", "src/A.java", null);
+        AtomicInteger testRuns = new AtomicInteger();
+        Tool scriptedRun = new Tool() {
+            @Override
+            public String name() {
+                return "run_command";
+            }
+
+            @Override
+            public String description() {
+                return "run command";
+            }
+
+            @Override
+            public Map<String, Object> parameters() {
+                return Map.of("type", "object");
+            }
+
+            @Override
+            public boolean readOnly() {
+                return false;
+            }
+
+            @Override
+            public String execute(Map<String, Object> args) {
+                return executeResult(args).text();
+            }
+
+            @Override
+            public ToolResult executeResult(Map<String, Object> args) {
+                int n = testRuns.incrementAndGet();
+                return new ToolResult("ERROR: exit 1 (attempt " + n + ")", List.of(),
+                    List.of("mvn -q test → exit 1"));
+            }
+        };
+        ScriptedModelClient stuckClient = new ScriptedModelClient(
+            new ModelResponse("", List.of(new ToolCall("e1", "edit_file", Map.of("path", "src/A.java")))),
+            new ModelResponse("", List.of(new ToolCall("t1", "run_command", Map.of("command", "mvn -q test")))),
+            new ModelResponse("", List.of(new ToolCall("e2", "edit_file", Map.of("path", "src/A.java")))),
+            new ModelResponse("", List.of(new ToolCall("t2", "run_command", Map.of("command", "mvn -q test")))),
+            new ModelResponse("", List.of(new ToolCall("e3", "edit_file", Map.of("path", "src/A.java")))),
+            new ModelResponse("", List.of(new ToolCall("t3", "run_command", Map.of("command", "mvn -q test")))),
+            new ModelResponse("", List.of(new ToolCall("e4", "edit_file", Map.of("path", "src/A.java")))),
+            new ModelResponse("", List.of(new ToolCall("t4", "run_command", Map.of("command", "mvn -q test")))));
+        var thresholds = new VerificationLoopTracker.Thresholds(2, 3, 3, 4, 4, 5, 6);
+        AgentLoop stuckLoop = new AgentLoop(stuckClient, registry(edit, scriptedRun),
+            new PolicyPermissionGate(PermissionMode.AUTO), config(20, 3)).withSelfReview(false)
+            .withLintGate(LintGate.disabled()).withVerificationLoopTracker(new VerificationLoopTracker(thresholds));
+
+        AgentLoop.Result stuckResult = stuckLoop.run("修复 A", List.of(), events::add);
+        assertEquals(RunFailureCode.NO_PROGRESS.name(), stuckResult.failureCode());
+        assertTrue(stuckLoopRequestsContain(stuckClient, "[调试收敛提示]"));
+        assertTrue(stuckLoopRequestsContain(stuckClient, "[策略重置要求]"));
+
+        events.clear();
+        AtomicInteger recoverRuns = new AtomicInteger();
+        Tool recoveringRun = new Tool() {
+            @Override
+            public String name() {
+                return "run_command";
+            }
+
+            @Override
+            public String description() {
+                return "run command";
+            }
+
+            @Override
+            public Map<String, Object> parameters() {
+                return Map.of("type", "object");
+            }
+
+            @Override
+            public boolean readOnly() {
+                return false;
+            }
+
+            @Override
+            public String execute(Map<String, Object> args) {
+                return executeResult(args).text();
+            }
+
+            @Override
+            public ToolResult executeResult(Map<String, Object> args) {
+                int n = recoverRuns.incrementAndGet();
+                return n <= 2 ? new ToolResult("ERROR: exit 1", List.of(), List.of("mvn -q test → exit 1"))
+                    : new ToolResult("OK", List.of(), List.of("mvn -q test → exit 0"));
+            }
+        };
+        ScriptedModelClient recoverClient = new ScriptedModelClient(
+            new ModelResponse("", List.of(new ToolCall("e1", "edit_file", Map.of("path", "src/A.java")))),
+            new ModelResponse("", List.of(new ToolCall("t1", "run_command", Map.of("command", "mvn -q test")))),
+            new ModelResponse("", List.of(new ToolCall("e2", "edit_file", Map.of("path", "src/A.java")))),
+            new ModelResponse("", List.of(new ToolCall("t2", "run_command", Map.of("command", "mvn -q test")))),
+            new ModelResponse("", List.of(new ToolCall("e3", "edit_file", Map.of("path", "src/A.java")))),
+            new ModelResponse("", List.of(new ToolCall("t3", "run_command", Map.of("command", "mvn -q test")))),
+            new ModelResponse("已通过测试。", List.of()));
+        AgentLoop recoverLoop = new AgentLoop(recoverClient, registry(edit, recoveringRun),
+            new PolicyPermissionGate(PermissionMode.AUTO), config(20, 3)).withSelfReview(false)
+            .withLintGate(LintGate.disabled()).withVerificationLoopTracker(new VerificationLoopTracker(thresholds));
+
+        AgentLoop.Result recovered = recoverLoop.run("修复 A 并验证", List.of(), events::add);
+        assertNull(recovered.failureCode());
+        assertEquals("已通过测试。", recovered.finalText());
+    }
+
+    private static boolean stuckLoopRequestsContain(ScriptedModelClient client, String needle) {
+        return client.requests.stream().flatMap(List::stream)
+            .anyMatch(msg -> msg.content() != null && msg.content().contains(needle));
+    }
 }

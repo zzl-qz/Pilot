@@ -21,12 +21,28 @@ import com.pilot.kit.util.Copies;
  */
 public final class VerificationFailureExtractor {
     private static final int MAX_ITEMS = 6;
+    private static final int SIGNATURE_MSG_MAX_CHARS = 120;
+    private static final double SLOW_TEST_WARN_SECONDS = 15.0;
     private static final Pattern EXIT_CODE_PATTERN = Pattern.compile("exit\\s+(-?\\d+)");
     private static final Pattern PYTEST_FAILED_PATTERN =
         Pattern.compile("(?m)^FAILED\\s+([^\\s:]+(?:::\\S+)*)(?:\\s+-\\s+(.+))?$");
     private static final Pattern GO_FAIL_PATTERN = Pattern.compile("(?m)^---\\s+FAIL:\\s+(\\S+)\\s+\\(([^)]+)\\)$");
     private static final Pattern SUREFIRE_ERROR_LINE =
         Pattern.compile("(?m)^\\[ERROR\\]\\s+([A-Za-z0-9_$.#]+)(?::(\\d+))?\\s*(?:»|->|:)?\\s*(.+)$");
+    private static final Pattern SUREFIRE_ELAPSED_FAILURE =
+        Pattern.compile("Time elapsed:\\s*([0-9]+(?:\\.[0-9]+)?)\\s*s\\s*<<<\\s*(?:FAILURE|ERROR)!");
+    private static final Pattern TIMEOUT_MARKER =
+        Pattern.compile("(?i)(?:exceeded timeout of|test timed out|conditiontimeoutexception|wait timeout)");
+    private static final Pattern NULL_POLL_MISMATCH =
+        Pattern.compile("expected:\\s*<[^>\n]+>\\s*but was:\\s*<null>");
+    private static final Pattern DYNAMIC_UUID =
+        Pattern.compile("\\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\b");
+    private static final Pattern DYNAMIC_IDS = Pattern.compile("\\b(?:run|ses|call|cmd)_[A-Za-z0-9_-]+\\b");
+    private static final Pattern ISO_TIMESTAMP =
+        Pattern.compile("\\d{4}-\\d{2}-\\d{2}[T ]\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:?\\d{2})?");
+    private static final Pattern OBJECT_HASH = Pattern.compile("@[0-9a-fA-F]{4,}");
+    private static final Pattern DURATION_TOKEN = Pattern.compile("\\b\\d+(?:\\.\\d+)?\\s*(?:ms|s|sec|seconds)\\b");
+    private static final Pattern LINE_SUFFIX = Pattern.compile(":\\d+\\b");
 
     public record FailureDigest(String adapter, List<TestFailureDetail> failures, String signature, String formatted) {
         public boolean hasDetails() {
@@ -46,7 +62,7 @@ public final class VerificationFailureExtractor {
         if (exitCode == 0) {
             return new FailureDigest("", List.of(), "", "");
         }
-        return extractForExitCode(workspace, rawOutput, exitCode, notBefore);
+        return extractInternal(workspace, checkSummary, rawOutput, exitCode, notBefore);
     }
 
     public static FailureDigest extractForExitCode(Path workspace, String rawOutput, int exitCode) {
@@ -54,10 +70,15 @@ public final class VerificationFailureExtractor {
     }
 
     public static FailureDigest extractForExitCode(Path workspace, String rawOutput, int exitCode, Instant notBefore) {
+        return extractInternal(workspace, "", rawOutput, exitCode, notBefore);
+    }
+
+    private static FailureDigest extractInternal(Path workspace, String checkSummary, String rawOutput, int exitCode,
+        Instant notBefore) {
         if (exitCode == 0) {
             return new FailureDigest("", List.of(), "", "");
         }
-        String text = Copies.text(rawOutput);
+        String text = Copies.text(rawOutput).replace("\r\n", "\n").replace('\r', '\n');
         List<TestFailureDetail> collected = new ArrayList<>();
         String adapter = "generic-compiler";
 
@@ -94,7 +115,7 @@ public final class VerificationFailureExtractor {
         }
 
         String signature = computeSignature(deduped);
-        String formatted = formatDigest(adapter, exitCode, deduped);
+        String formatted = formatDigest(adapter, exitCode, deduped, checkSummary, text);
         return new FailureDigest(adapter, deduped, signature, formatted);
     }
 
@@ -169,20 +190,140 @@ public final class VerificationFailureExtractor {
     private static String computeSignature(List<TestFailureDetail> failures) {
         StringBuilder raw = new StringBuilder();
         for (TestFailureDetail item : failures) {
-            raw.append(item.filePath()).append(':').append(item.lineNumber()).append('|').append(item.testName())
-                .append('|').append(item.message()).append('\n');
+            raw.append(normalizeForSignature(item)).append('\n');
         }
         return Sha256.hex(raw.toString()).substring(0, 12);
     }
 
-    private static String formatDigest(String adapter, int exitCode, List<TestFailureDetail> failures) {
+    /** 归一化失败签名：剥离行号、路径分隔符差异、随机 ID、耗时与事件转储，避免编辑漂移或重跑时间差伪造「新错误」。 */
+    private static String normalizeForSignature(TestFailureDetail item) {
+        String file = item.filePath().replace('\\', '/');
+        String test = LINE_SUFFIX.matcher(item.testName().replace('\\', '/')).replaceAll("");
+        String msg = item.message();
+        int dumpIdx = msg.indexOf("已发事件：");
+        if (dumpIdx >= 0) {
+            msg = msg.substring(0, dumpIdx);
+        }
+        msg = DYNAMIC_UUID.matcher(msg).replaceAll("<uuid>");
+        msg = DYNAMIC_IDS.matcher(msg).replaceAll("<id>");
+        msg = ISO_TIMESTAMP.matcher(msg).replaceAll("<ts>");
+        msg = OBJECT_HASH.matcher(msg).replaceAll("@<hash>");
+        msg = DURATION_TOKEN.matcher(msg).replaceAll("<dur>");
+        msg = LINE_SUFFIX.matcher(msg).replaceAll("");
+        msg = msg.replaceAll("\\s+", " ").strip();
+        if (msg.length() > SIGNATURE_MSG_MAX_CHARS) {
+            msg = msg.substring(0, SIGNATURE_MSG_MAX_CHARS);
+        }
+        return file + '|' + test + '|' + msg;
+    }
+
+    private static String formatDigest(String adapter, int exitCode, List<TestFailureDetail> failures,
+        String checkSummary, String rawOutput) {
         StringBuilder out = new StringBuilder();
         out.append("[结构化错误分析 adapter=").append(adapter).append(" exit=").append(exitCode).append("]\n");
         for (int i = 0; i < failures.size(); i++) {
             out.append(i + 1).append(". ").append(failures.get(i).formatSummary()).append('\n');
         }
+        if (hasTimeoutOrNullPollSignal(rawOutput)) {
+            out.append("超时/空等信号：检测到慢测或等待返回 null，请先排查预期事件为何未触发或重试退避是否超出等待窗口，勿盲目调大超时。\n");
+        }
+        String narrowHint = suggestNarrowRerun(checkSummary, failures);
+        if (!narrowHint.isEmpty()) {
+            out.append(narrowHint).append('\n');
+        }
         out.append("自修正指引：请先基于以上精准错误定位分析根因并修复，再重跑受影响的定向测试或构建，不要直接把报错抛给用户。");
         return out.toString().strip();
+    }
+
+    private static boolean hasTimeoutOrNullPollSignal(String text) {
+        if (text == null || text.isBlank()) {
+            return false;
+        }
+        Matcher elapsed = SUREFIRE_ELAPSED_FAILURE.matcher(text);
+        while (elapsed.find()) {
+            if (Double.parseDouble(elapsed.group(1)) >= SLOW_TEST_WARN_SECONDS) {
+                return true;
+            }
+        }
+        return TIMEOUT_MARKER.matcher(text).find() || NULL_POLL_MISMATCH.matcher(text).find();
+    }
+
+    private static String suggestNarrowRerun(String checkSummary, List<TestFailureDetail> failures) {
+        if (checkSummary == null || checkSummary.isBlank() || failures == null || failures.isEmpty()) {
+            return "";
+        }
+        int arrow = checkSummary.indexOf('→');
+        String cmd = (arrow >= 0 ? checkSummary.substring(0, arrow) : checkSummary).strip();
+        String lowerCmd = cmd.toLowerCase(Locale.ROOT);
+        String maven = narrowMavenSuggestion(cmd, lowerCmd, failures);
+        if (!maven.isEmpty()) {
+            return maven;
+        }
+        String pytest = narrowPytestSuggestion(cmd, lowerCmd, failures);
+        return !pytest.isEmpty() ? pytest : narrowJsTestSuggestion(lowerCmd, failures);
+    }
+
+    private static String narrowMavenSuggestion(String cmd, String lowerCmd, List<TestFailureDetail> failures) {
+        if ((!lowerCmd.contains("mvn") && !lowerCmd.contains("mvnw")) || cmd.contains("#")) {
+            return "";
+        }
+        for (TestFailureDetail item : failures) {
+            String methodTarget = toMavenClassMethodTarget(item.testName());
+            if (!methodTarget.isEmpty()) {
+                return "缩小复测范围：可先仅跑失败用例（如 `-Dtest=" + methodTarget + "`），修通后再跑整类回归。";
+            }
+        }
+        return "";
+    }
+
+    private static String narrowPytestSuggestion(String cmd, String lowerCmd, List<TestFailureDetail> failures) {
+        if (!lowerCmd.contains("pytest") || cmd.contains("::") || lowerCmd.contains(" -k ")) {
+            return "";
+        }
+        for (TestFailureDetail item : failures) {
+            if (item.testName().contains("::")) {
+                return "缩小复测范围：可先仅跑失败用例（如 `pytest " + item.testName() + "`），修通后再跑全量。";
+            }
+        }
+        return "";
+    }
+
+    private static String narrowJsTestSuggestion(String lowerCmd, List<TestFailureDetail> failures) {
+        boolean isJsRunner =
+            lowerCmd.contains("vitest") || lowerCmd.contains("jest") || lowerCmd.contains("node --test");
+        if (!isJsRunner || lowerCmd.contains(" -t ") || lowerCmd.contains("--test-name-pattern")) {
+            return "";
+        }
+        for (TestFailureDetail item : failures) {
+            String name = item.testName();
+            if (!name.isBlank() && !"verify".equals(name)) {
+                return "缩小复测范围：可先用过滤参数仅复测失败用例（如 `-t \"" + name + "\"`），修通后再跑全量。";
+            }
+        }
+        return "";
+    }
+
+    private static String toMavenClassMethodTarget(String testName) {
+        if (testName == null || testName.isBlank()) {
+            return "";
+        }
+        String normalized = LINE_SUFFIX.matcher(testName.strip()).replaceAll("");
+        if (normalized.contains("#")) {
+            int lastDot = normalized.lastIndexOf('.', normalized.indexOf('#'));
+            return lastDot >= 0 ? normalized.substring(lastDot + 1) : normalized;
+        }
+        int methodDot = normalized.lastIndexOf('.');
+        if (methodDot <= 0 || methodDot + 1 >= normalized.length()) {
+            return "";
+        }
+        String classPart = normalized.substring(0, methodDot);
+        String methodPart = normalized.substring(methodDot + 1);
+        int pkgDot = classPart.lastIndexOf('.');
+        String simpleClass = pkgDot >= 0 ? classPart.substring(pkgDot + 1) : classPart;
+        if (simpleClass.isEmpty() || methodPart.isEmpty() || !Character.isUpperCase(simpleClass.charAt(0))) {
+            return "";
+        }
+        return simpleClass + "#" + methodPart;
     }
 
     private static int parseExitCode(String checkSummary) {

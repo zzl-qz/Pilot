@@ -10,6 +10,6 @@
 **验证与后台纪律**
 - 先看项目约定入口（如 `package.json`），勿猜参数；Node 原生测试用 `node --test` 或具体测试文件，勿用 `node --test test/`。
 - 构建/测试设 `timeoutSeconds=300`（默认 120，上限 600）；前台超 2 分钟或普通命令 30 秒无输出会自动转后台，见提示后用 `command_status` 查询勿重跑。`command_status` 已附带最近 4000 字符输出尾部，通常不需要再调 `command_logs`；长测试一次等 60–120 秒。缺目录/依赖/命令先修环境。
-- **正式验证必须单独运行**（如 `mvn -q test`、`npm test`、`node --test`），禁接 `| tail`/`| head` 或 `&&`/`;` 串联（长输出用 `command_logs` 翻页）。
+- **正式验证必须单独运行**（如 `mvn -q test`、`npm test`、`node --test`），禁接 `| tail`/`| head` 或 `&&`/`;` 串联（长输出用 `command_logs` 翻页）；单测排障优先用最窄筛选参数（如 `-Dtest=Class#method` / `-t` / `-k`），修通再跑整类回归。
 - {{backgroundHelp}}
 - 开发服务用 `background=true` 前台启动（勿守护化），用 `command_logs` 与 `curl -sS -i http://localhost:端口/` 验证；需交互输入时同时设 `interactive=true` 与 `background=true`（仅单条命令）并用 `command_input` 写入。

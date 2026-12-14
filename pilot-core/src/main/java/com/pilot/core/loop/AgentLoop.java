@@ -237,6 +237,7 @@ public final class AgentLoop {
     private Hooks hooks = Hooks.none();
     private volatile PhaseHint phaseHint;
     private Function<String, String> steeringHintProvider;
+    private VerificationLoopTracker verificationLoopTracker = new VerificationLoopTracker();
 
     /** 绑定规划/执行双模型阶段路由器：工具产出与卡住/验证失败事件自动驱动阶段切换与回退。 */
     public AgentLoop withPhaseRouter(PhaseRoutingModelClient phaseRouter) {
@@ -661,6 +662,12 @@ public final class AgentLoop {
         return this;
     }
 
+    /** 替换验证失败防空转追踪器，供测试注入更紧凑的阈值。 */
+    AgentLoop withVerificationLoopTracker(VerificationLoopTracker tracker) {
+        this.verificationLoopTracker = tracker == null ? new VerificationLoopTracker() : tracker;
+        return this;
+    }
+
     /** 续跑：不追加用户消息，直接用已有记忆继续，服务「跑一半」之后的恢复。 */
     public Result resume(List<Message> history, Consumer<SessionEvent> events, Consumer<List<Message>> checkpoint) {
         return resume(history, events, checkpoint, null);
@@ -720,6 +727,7 @@ public final class AgentLoop {
         adversarialNote = "";
         researchConvergenceNudged = false;
         editedCodeDirectly = false;
+        verificationLoopTracker.reset();
 
         Result loopOutcome = null;
         try {
@@ -960,7 +968,9 @@ public final class AgentLoop {
         DynamicPollTracker dynamicPolls) {
         String signature = signature(calls);
         boolean awaitingDynamicObservation = dynamicPolls.canObserveAgain(signature, calls);
+        long batchStartedAt = System.currentTimeMillis();
         ToolTurn.Result batch = toolTurn(context, repeatState).run(calls);
+        long batchElapsedMs = Math.max(0L, System.currentTimeMillis() - batchStartedAt);
         if (batch.cancelled() != null) {
             return batch.cancelled();
         }
@@ -990,6 +1000,7 @@ public final class AgentLoop {
                 repeatState.reset();
             }
             checkDynamicPolls(dynamicPolls, signature, calls, batch.outcomes(), context);
+            checkVerificationLoop(calls, batch.outcomes(), batchElapsedMs, context);
             runMidCodingCheckpointIfDue(context);
             nudgeResearchConvergenceIfDue(context);
         }
@@ -1018,6 +1029,21 @@ public final class AgentLoop {
         }
         Checks.isTrue(!decision.abort(), () -> new ExecutionPolicy.Stop(RunFailureCode.WAITING,
             "后台任务连续 " + decision.unchangedCount() + " 次有界观察都没有新状态，已暂停高频轮询；稍后使用原 taskId 继续查询，" + "观察状态或日志是否发生变化。"));
+    }
+
+    private void checkVerificationLoop(List<ToolCall> calls, List<ToolExecutor.Outcome> outcomes, long batchElapsedMs,
+        LoopContext context) {
+        VerificationLoopTracker.Decision decision =
+            verificationLoopTracker.observeBatch(calls, outcomes, batchElapsedMs);
+        Checks.isTrue(!decision.abort(), () -> new ExecutionPolicy.Stop(RunFailureCode.NO_PROGRESS,
+            decision.abortMessage()));
+        if (decision.hasGuidance()) {
+            if (phaseRouter != null) {
+                phaseRouter.escalateToPlanner(decision.eventReason());
+            }
+            context.runtimeGuidance().add(decision.guidance());
+            context.events().accept(new RunContinued(1, 1, decision.eventReason()));
+        }
     }
 
     /** 返回 null 表示需要下一轮；只有完成门、模式审查和输入交接均通过才结束。 */
@@ -1925,6 +1951,7 @@ public final class AgentLoop {
         }
         messages.add(input);
         workflowGuard.onSteering(input.content());
+        verificationLoopTracker.reset();
         if (executionPolicy != null) {
             executionPolicy.onSteering();
         }

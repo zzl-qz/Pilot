@@ -1,0 +1,248 @@
+package com.pilot.core.loop;
+
+import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
+
+import com.pilot.core.message.ToolCall;
+import com.pilot.core.quality.VerificationCheck;
+import com.pilot.core.tool.ToolResults;
+import com.pilot.core.util.Sha256;
+import com.pilot.core.util.Texts;
+
+/**
+ * 跨编辑验证失败防空转追踪器。
+ *
+ * <p>识别「改代码 → 跑同一批失败测试」的反复拉锯：仅编辑源码不清空失败连击，
+ * 只有合格验证真正通过或用户 steering 时才重置；采用先温和引导、再策略重置、仅极端死循环才熔断的分级机制。
+ */
+final class VerificationLoopTracker {
+    private static final int DEFAULT_SAME_SIGNATURE_NUDGE_1 =
+        Integer.getInteger("pilot.loop.verify.same-signature-nudge-1", 2);
+    private static final int DEFAULT_FAMILY_FAILURE_NUDGE_1 =
+        Integer.getInteger("pilot.loop.verify.family-failure-nudge-1", 3);
+    private static final int DEFAULT_SAME_SIGNATURE_NUDGE_2 =
+        Integer.getInteger("pilot.loop.verify.same-signature-nudge-2", 4);
+    private static final int DEFAULT_FAMILY_FAILURE_NUDGE_2 =
+        Integer.getInteger("pilot.loop.verify.family-failure-nudge-2", 6);
+    private static final int DEFAULT_SAME_SIGNATURE_ABORT =
+        Integer.getInteger("pilot.loop.verify.same-signature-abort", 8);
+    private static final int DEFAULT_FAMILY_FAILURE_ABORT =
+        Integer.getInteger("pilot.loop.verify.family-failure-abort", 12);
+    private static final int DEFAULT_TOTAL_FAILURE_ABORT =
+        Integer.getInteger("pilot.loop.verify.total-failure-abort", 16);
+    private static final long MILLIS_PER_SECOND = 1_000L;
+
+    record Thresholds(int sameSignatureNudge1, int familyFailureNudge1, int sameSignatureNudge2,
+        int familyFailureNudge2, int sameSignatureAbort, int familyFailureAbort, int totalFailureAbort) {
+        static Thresholds defaults() {
+            return new Thresholds(DEFAULT_SAME_SIGNATURE_NUDGE_1, DEFAULT_FAMILY_FAILURE_NUDGE_1,
+                DEFAULT_SAME_SIGNATURE_NUDGE_2, DEFAULT_FAMILY_FAILURE_NUDGE_2, DEFAULT_SAME_SIGNATURE_ABORT,
+                DEFAULT_FAMILY_FAILURE_ABORT, DEFAULT_TOTAL_FAILURE_ABORT);
+        }
+    }
+
+    record Decision(Action action, String guidance, String eventReason, String abortMessage) {
+        enum Action {
+            NONE, NUDGE, ABORT
+        }
+
+        static Decision none() {
+            return new Decision(Action.NONE, "", "", "");
+        }
+
+        static Decision nudge(String guidance, String eventReason) {
+            return new Decision(Action.NUDGE, guidance, eventReason, "");
+        }
+
+        static Decision abort(String abortMessage) {
+            return new Decision(Action.ABORT, "", "", abortMessage);
+        }
+
+        boolean hasGuidance() {
+            return action == Action.NUDGE && !guidance.isBlank();
+        }
+
+        boolean abort() {
+            return action == Action.ABORT;
+        }
+    }
+
+    private final Thresholds thresholds;
+    private int editsSinceLastFailure;
+    private String lastCommandFamily = "";
+    private int familyFailureStreak;
+    private String lastFailureSignature = "";
+    private int sameSignatureStreak;
+    private int totalFailuresSincePass;
+    private long cumulativeFailureWaitMs;
+    private boolean nudge1Issued;
+    private boolean nudge2Issued;
+    private String lastFailedCommand = "";
+    private String lastFailureHeadline = "";
+
+    VerificationLoopTracker() {
+        this(Thresholds.defaults());
+    }
+
+    VerificationLoopTracker(Thresholds thresholds) {
+        this.thresholds = Objects.requireNonNull(thresholds, "thresholds must not be null");
+    }
+
+    /** 任意合格验证真正通过或用户主动纠偏时清零，避免影响后续正常调试。 */
+    void reset() {
+        editsSinceLastFailure = 0;
+        lastCommandFamily = "";
+        familyFailureStreak = 0;
+        lastFailureSignature = "";
+        sameSignatureStreak = 0;
+        totalFailuresSincePass = 0;
+        cumulativeFailureWaitMs = 0L;
+        nudge1Issued = false;
+        nudge2Issued = false;
+        lastFailedCommand = "";
+        lastFailureHeadline = "";
+    }
+
+    /** 代码修改本身不清除验证失败连击，只记录期间发生过改动。 */
+    void observeEdit() {
+        editsSinceLastFailure++;
+    }
+
+    Decision observeBatch(List<ToolCall> calls, List<ToolExecutor.Outcome> outcomes, long batchElapsedMs) {
+        if (outcomes == null || outcomes.isEmpty()) {
+            return Decision.none();
+        }
+        Decision pending = Decision.none();
+        for (int i = 0; i < outcomes.size(); i++) {
+            ToolExecutor.Outcome outcome = outcomes.get(i);
+            if (!outcome.changedPaths().isEmpty()) {
+                observeEdit();
+            }
+            ToolCall call = calls != null && i < calls.size() ? calls.get(i) : null;
+            Decision decision = observeOutcome(call, outcome, batchElapsedMs);
+            if (decision.abort()) {
+                return decision;
+            }
+            if (decision.hasGuidance()) {
+                pending = decision;
+            }
+        }
+        return pending;
+    }
+
+    Decision observeOutcome(ToolCall call, ToolExecutor.Outcome outcome, long elapsedMs) {
+        if (outcome == null || ToolResults.isSkipped(outcome.result())
+            || ToolResults.isNestedSandboxFailure(outcome.result())
+            || ToolResults.isChangeTrackingIncomplete(outcome.result())
+            || outcome.status() == ToolExecutor.OutcomeStatus.RUNNING || outcome.checks().isEmpty()) {
+            return Decision.none();
+        }
+        List<String> qualifying = outcome.checks().stream().filter(Objects::nonNull)
+            .filter(check -> !check.contains("→ STALE")).filter(check -> VerificationCheck.classifyCommand(check).qualifies())
+            .toList();
+        if (qualifying.isEmpty()) {
+            return Decision.none();
+        }
+        String failingCheck = qualifying.stream().filter(VerificationCheck::isFailing).findFirst().orElse(null);
+        if (failingCheck == null) {
+            if (qualifying.stream().allMatch(check -> VerificationCheck.passingKind(check).qualifies())) {
+                reset();
+            }
+            return Decision.none();
+        }
+        return recordFailure(failingCheck, outcome, elapsedMs);
+    }
+
+    private Decision recordFailure(String failingCheck, ToolExecutor.Outcome outcome, long elapsedMs) {
+        String family = normalizeCommandFamily(failingCheck);
+        String signature = !outcome.failureSignature().isBlank() ? outcome.failureSignature()
+            : normalizeFallbackSignature(failingCheck);
+        lastFailedCommand = VerificationCheck.commandKey(failingCheck);
+        lastFailureHeadline = firstHeadline(outcome.failureDigest(), failingCheck);
+
+        totalFailuresSincePass++;
+        cumulativeFailureWaitMs += Math.max(0L, elapsedMs);
+        if (!family.isEmpty() && family.equals(lastCommandFamily)) {
+            familyFailureStreak++;
+        } else {
+            lastCommandFamily = family;
+            familyFailureStreak = 1;
+        }
+        if (!signature.isEmpty() && signature.equals(lastFailureSignature)) {
+            sameSignatureStreak++;
+        } else {
+            lastFailureSignature = signature;
+            sameSignatureStreak = signature.isEmpty() ? 0 : 1;
+        }
+        int editsBetween = editsSinceLastFailure;
+        editsSinceLastFailure = 0;
+
+        if (sameSignatureStreak >= thresholds.sameSignatureAbort()
+            || familyFailureStreak >= thresholds.familyFailureAbort()
+            || totalFailuresSincePass >= thresholds.totalFailureAbort()) {
+            return Decision.abort(buildAbortMessage());
+        }
+        if (!nudge2Issued && (sameSignatureStreak >= thresholds.sameSignatureNudge2()
+            || familyFailureStreak >= thresholds.familyFailureNudge2())) {
+            nudge1Issued = true;
+            nudge2Issued = true;
+            return Decision.nudge(buildStrategyResetGuidance(editsBetween),
+                "连续 " + totalFailuresSincePass + " 次验证未通过，要求暂停微调并重审根因");
+        }
+        if (!nudge1Issued && (sameSignatureStreak >= thresholds.sameSignatureNudge1()
+            || familyFailureStreak >= thresholds.familyFailureNudge1())) {
+            nudge1Issued = true;
+            return Decision.nudge(buildDiagnosticGuidance(),
+                "同类验证已连续失败 " + Math.max(sameSignatureStreak, familyFailureStreak) + " 次，建议缩窄用例并通读根因");
+        }
+        return Decision.none();
+    }
+
+    private String buildDiagnosticGuidance() {
+        String waitSec = String.valueOf(Math.max(1L, cumulativeFailureWaitMs / MILLIS_PER_SECOND));
+        return "[调试收敛提示] 同一验证或相同错误已连续失败 " + Math.max(sameSignatureStreak, familyFailureStreak)
+            + " 次（累计已失败 " + totalFailuresSincePass + " 次，命令等待约 " + waitSec + "s）：\n"
+            + "1. 先缩窄到单个失败用例（如 `-Dtest=Class#method` / `-t` / `-k`），避免每次全量/整类重跑；\n"
+            + "2. 在下一次改文件前，完整读清失败断言与关联的生产守卫逻辑；\n"
+            + "3. 若测试超时或等待返回 `null`，先查预期事件为何没触发或重试退避是否超过等待窗口，勿盲目调大超时。";
+    }
+
+    private String buildStrategyResetGuidance(int editsBetween) {
+        return "[策略重置要求] 连续 " + totalFailuresSincePass + " 次验证仍未通过（期间已历经跨编辑重试，"
+            + (editsBetween > 0 ? "含刚修改后的复测" : "同一问题反复复现") + "）。请先停下局部微调：\n"
+            + "1. 用简短要点对照列出「已证伪的猜测」与当前真实观测到的日志/事件流；\n"
+            + "2. 明确排查是否测试夹具、前提状态或生产判断条件存在认知偏差，而非继续微调同一处分支；\n"
+            + "3. 只选一个可证伪的最小切入点并先跑单个目标用例验证。";
+    }
+
+    private String buildAbortMessage() {
+        long totalSeconds = cumulativeFailureWaitMs / MILLIS_PER_SECOND;
+        String detail = lastFailureHeadline.isBlank() ? lastFailedCommand : lastFailureHeadline;
+        return "同一调试链路连续 " + totalFailuresSincePass + " 次验证失败且始终未通过（同签名连击 "
+            + sameSignatureStreak + " 次、累计命令耗时约 " + totalSeconds + "s），已自动止损以避免继续空转；当前进度与改动已保留。"
+            + (detail.isBlank() ? "" : "\n最近失败：" + Texts.oneLine(detail, 180));
+    }
+
+    private static String normalizeCommandFamily(String checkLine) {
+        String key = VerificationCheck.commandKey(checkLine);
+        return key.replace('\\', '/').replaceAll("\\s+", " ").strip().toLowerCase(Locale.ROOT);
+    }
+
+    private static String normalizeFallbackSignature(String checkLine) {
+        String normalized = checkLine == null ? "" : checkLine.replace('\\', '/').replaceAll("\\s+", " ").strip();
+        return Sha256.hex(normalized).substring(0, 12);
+    }
+
+    private static String firstHeadline(String failureDigest, String fallback) {
+        if (failureDigest != null && !failureDigest.isBlank()) {
+            for (String line : failureDigest.lines().toList()) {
+                String trimmed = line.strip();
+                if (!trimmed.isEmpty() && !trimmed.startsWith("[结构化错误分析") && !trimmed.startsWith("自修正指引")) {
+                    return trimmed;
+                }
+            }
+        }
+        return Texts.oneLine(fallback, 180);
+    }
+}

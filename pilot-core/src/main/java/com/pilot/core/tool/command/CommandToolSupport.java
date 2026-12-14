@@ -31,7 +31,7 @@ final class CommandToolSupport {
     private static final int CHECK_COMMAND_HEAD_CHARS = 150;
     private static final int CHECK_COMMAND_TAIL_CHARS = 70;
     private static final int SANDBOX_LOG_TAIL_CHARS = 8_000;
-    private static final int FAILURE_LOG_TAIL_CHARS = 2_000;
+    private static final int FAILURE_LOG_TAIL_CHARS = 4_000;
     private static final int MAC_SEATBELT_EX_OSERR = 71;
     private static final int MAX_REPORT_FILES = 24;
     private static final int MAX_REPORT_READ_BYTES = 256 * 1024;

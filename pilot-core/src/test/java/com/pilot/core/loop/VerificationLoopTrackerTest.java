@@ -1,0 +1,138 @@
+package com.pilot.core.loop;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.List;
+import java.util.Map;
+
+import org.junit.jupiter.api.Test;
+
+import com.pilot.core.message.ToolCall;
+import com.pilot.core.tool.ToolResults;
+
+class VerificationLoopTrackerTest {
+    private static ToolExecutor.Outcome failedTest(String check, String digest, String signature) {
+        return new ToolExecutor.Outcome("run_command", "ERROR: exit 1\n" + digest, List.of(), List.of(check),
+            ToolExecutor.OutcomeStatus.PERMANENT_FAILURE, List.of(), digest, signature);
+    }
+
+    private static ToolExecutor.Outcome passedTest(String check) {
+        return new ToolExecutor.Outcome("run_command", "OK", List.of(), List.of(check),
+            ToolExecutor.OutcomeStatus.SUCCESS, List.of(), "", "");
+    }
+
+    private static ToolExecutor.Outcome edited(String path) {
+        return new ToolExecutor.Outcome("edit_file", "updated", List.of(path), List.of(),
+            ToolExecutor.OutcomeStatus.SUCCESS, List.of(), "", "");
+    }
+
+    @Test
+    void normalEditDebugFlowNeverTriggersFalsePositiveAndResetsOnPass() {
+        VerificationLoopTracker tracker = new VerificationLoopTracker();
+        ToolCall run = new ToolCall("c1", "run_command", Map.of("command", "mvn test"));
+
+        assertEquals(VerificationLoopTracker.Decision.Action.NONE,
+            tracker.observeOutcome(run, failedTest("mvn test → exit 1", "1. AuthTest#login: expected 200", "sig-a"),
+                1_200L).action());
+        tracker.observeEdit();
+        assertEquals(VerificationLoopTracker.Decision.Action.NONE,
+            tracker.observeOutcome(run, passedTest("mvn test → exit 0"), 800L).action());
+        tracker.observeEdit();
+        assertEquals(VerificationLoopTracker.Decision.Action.NONE,
+            tracker.observeOutcome(run, failedTest("mvn test → exit 1", "1. AuthTest#login: expected 200", "sig-a"),
+                500L).action(), "通过验证清零后，下一次重新失败不应继承之前连击");
+    }
+
+    @Test
+    void sameSignatureAcrossEditsTriggersProgressiveNudgesAndEventualAbort() {
+        VerificationLoopTracker tracker = new VerificationLoopTracker();
+        ToolCall run = new ToolCall("c1", "run_command", Map.of("command", "sh mvnw test"));
+        ToolCall edit = new ToolCall("c2", "edit_file", Map.of("path", "src/Foo.java"));
+
+        // 1 -> NONE
+        assertEquals(VerificationLoopTracker.Decision.Action.NONE,
+            tracker.observeBatch(List.of(edit, run),
+                List.of(edited("src/Foo.java"), failedTest("sh mvnw test → exit 1", "1. FooTest#bar", "same-sig")),
+                2_000L).action());
+        // 2 -> NUDGE 1
+        VerificationLoopTracker.Decision second = tracker.observeBatch(List.of(edit, run),
+            List.of(edited("src/Foo.java"), failedTest("sh mvnw test → exit 1", "1. FooTest#bar", "same-sig")), 2_000L);
+        assertEquals(VerificationLoopTracker.Decision.Action.NUDGE, second.action());
+        assertTrue(second.guidance().contains("[调试收敛提示]"), second.guidance());
+        assertTrue(second.guidance().contains("-Dtest="), second.guidance());
+
+        // 3 -> NONE
+        tracker.observeEdit();
+        assertEquals(VerificationLoopTracker.Decision.Action.NONE,
+            tracker.observeOutcome(run, failedTest("sh mvnw test → exit 1", "1. FooTest#bar", "same-sig"), 2_000L)
+                .action());
+
+        // 4 -> NUDGE 2
+        tracker.observeEdit();
+        VerificationLoopTracker.Decision fourth =
+            tracker.observeOutcome(run, failedTest("sh mvnw test → exit 1", "1. FooTest#bar", "same-sig"), 2_000L);
+        assertEquals(VerificationLoopTracker.Decision.Action.NUDGE, fourth.action());
+        assertTrue(fourth.guidance().contains("[策略重置要求]"), fourth.guidance());
+
+        // 5..7 -> NONE
+        for (int i = 5; i <= 7; i++) {
+            tracker.observeEdit();
+            assertEquals(VerificationLoopTracker.Decision.Action.NONE,
+                tracker.observeOutcome(run, failedTest("sh mvnw test → exit 1", "1. FooTest#bar", "same-sig"), 2_000L)
+                    .action());
+        }
+
+        // 8 -> ABORT
+        tracker.observeEdit();
+        VerificationLoopTracker.Decision eighth =
+            tracker.observeOutcome(run, failedTest("sh mvnw test → exit 1", "1. FooTest#bar", "same-sig"), 2_000L);
+        assertTrue(eighth.abort());
+        assertTrue(eighth.abortMessage().contains("8"), eighth.abortMessage());
+        assertTrue(eighth.abortMessage().contains("FooTest#bar"), eighth.abortMessage());
+    }
+
+    @Test
+    void varyingFailureSignaturesOnSameCommandFamilyRespectFamilyThresholds() {
+        VerificationLoopTracker tracker = new VerificationLoopTracker();
+        ToolCall run = new ToolCall("c1", "run_command", Map.of("command", "npm test"));
+
+        for (int i = 1; i <= 12; i++) {
+            tracker.observeEdit();
+            VerificationLoopTracker.Decision decision = tracker.observeOutcome(run,
+                failedTest("npm test → exit 1", "1. Case#" + i, "sig-" + i), 1_000L);
+            if (i == 3) {
+                assertEquals(VerificationLoopTracker.Decision.Action.NUDGE, decision.action());
+                assertTrue(decision.guidance().contains("[调试收敛提示]"));
+            } else if (i == 6) {
+                assertEquals(VerificationLoopTracker.Decision.Action.NUDGE, decision.action());
+                assertTrue(decision.guidance().contains("[策略重置要求]"));
+            } else if (i == 12) {
+                assertTrue(decision.abort());
+            } else {
+                assertEquals(VerificationLoopTracker.Decision.Action.NONE, decision.action());
+            }
+        }
+    }
+
+    @Test
+    void nestedSandboxStaleAndRunningOutcomesAreIgnored() {
+        VerificationLoopTracker tracker = new VerificationLoopTracker();
+        ToolCall status = new ToolCall("c1", "command_status", Map.of("taskId", "cmd_1"));
+
+        ToolExecutor.Outcome sandbox = new ToolExecutor.Outcome("run_command",
+            ToolResults.NESTED_SANDBOX_HINT_PREFIX + "\noperation not permitted", List.of(),
+            List.of("mvn test → exit 1"), ToolExecutor.OutcomeStatus.PERMANENT_FAILURE, List.of(), "err", "sig");
+        ToolExecutor.Outcome stale = new ToolExecutor.Outcome("command_status", "stale", List.of(),
+            List.of("mvn test → STALE（验证期间源码发生变化或启动版本未知）"), ToolExecutor.OutcomeStatus.PERMANENT_FAILURE);
+        ToolExecutor.Outcome running = new ToolExecutor.Outcome("command_status", "running", List.of(),
+            List.of("mvn test → exit 1"), ToolExecutor.OutcomeStatus.RUNNING);
+
+        for (int i = 0; i < 10; i++) {
+            assertFalse(tracker.observeOutcome(status, sandbox, 100L).hasGuidance());
+            assertFalse(tracker.observeOutcome(status, stale, 100L).abort());
+            assertFalse(tracker.observeOutcome(status, running, 100L).abort());
+        }
+    }
+}

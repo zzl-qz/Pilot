@@ -72,10 +72,15 @@ public final class CommandStatusTool extends BoundTool.ReadOnly<CommandStatusToo
             if (!sandboxHint.isEmpty()) {
                 rendered = sandboxHint + "\n" + rendered;
             }
-            rendered += CommandToolSupport.failureLogTail(tasks, task, owner);
-            CommandTaskManager.LogChunk tail = task == null ? null : tasks.tail(sessionId, task.taskId(), 4_000, owner);
-            if (tail != null && !tail.text().isBlank()) {
-                rendered += "\n输出尾部:\n" + tail.text();
+            String failureTail = CommandToolSupport.failureLogTail(tasks, task, owner);
+            if (!failureTail.isEmpty()) {
+                rendered += failureTail;
+            } else {
+                CommandTaskManager.LogChunk tail =
+                    task == null ? null : tasks.tail(sessionId, task.taskId(), 4_000, owner);
+                if (tail != null && !tail.text().isBlank()) {
+                    rendered += "\n输出尾部:\n" + tail.text();
+                }
             }
             if (task == null || CommandToolSupport.running(task) || task.changeTracking() == null
                 || !task.changeTracking().active()) {

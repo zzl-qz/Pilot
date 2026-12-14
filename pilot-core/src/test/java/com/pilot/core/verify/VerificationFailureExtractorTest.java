@@ -46,4 +46,30 @@ class VerificationFailureExtractorTest {
         assertTrue(goTest.formatted().contains("TestTokenRefresh"));
         assertNotEquals(pytest.signature(), goTest.signature());
     }
+
+    @Test
+    void normalizesLineShiftDurationsIdsAndFlagsTimeoutAndNarrowRerun() {
+        String runA =
+            "[ERROR] com.pilot.server.agent.AgentRunServiceTest.autoReconnects  Time elapsed: 35.03 s  <<< FAILURE!\r\n"
+                + "[ERROR]   expected: <FAILED> but was: <null> 已发事件：[RunFailed@1a2b3c, 2026-12-14T10:00:00Z]\r\n"
+                + "src\\AuthService.java:42:10: error: run_123e4567-e89b-12d3-a456-426614174000 mismatch";
+        String runB =
+            "[ERROR] com.pilot.server.agent.AgentRunServiceTest.autoReconnects  Time elapsed: 48.91 s  <<< FAILURE!\n"
+                + "[ERROR]   expected: <FAILED> but was: <null> 已发事件：[OtherEvent@deadbeef]\n"
+                + "src/AuthService.java:77:10: error: run_999e4567-e89b-12d3-a456-426614174999 mismatch";
+
+        VerificationFailureExtractor.FailureDigest a =
+            VerificationFailureExtractor.extract(null, "sh mvnw -Dtest=AgentRunServiceTest test → exit 1", runA);
+        VerificationFailureExtractor.FailureDigest b =
+            VerificationFailureExtractor.extract(null, "sh mvnw -Dtest=AgentRunServiceTest test → exit 1", runB);
+
+        assertEquals(a.signature(), b.signature(), "行号漂移、耗时差异、随机 ID 与事件转储不应破坏同一错误签名");
+        assertTrue(a.formatted().contains("超时/空等信号"), a.formatted());
+        assertTrue(a.formatted().contains("-Dtest=AgentRunServiceTest#autoReconnects"), a.formatted());
+
+        VerificationFailureExtractor.FailureDigest pytestNarrow = VerificationFailureExtractor.extract(null,
+            "pytest -q tests/test_auth.py → exit 1", "FAILED tests/test_auth.py::test_login - AssertionError: 500\n");
+        assertTrue(pytestNarrow.formatted().contains("pytest tests/test_auth.py::test_login"),
+            pytestNarrow.formatted());
+    }
 }
