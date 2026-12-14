@@ -12,6 +12,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import com.pilot.kit.util.Checks;
@@ -31,6 +32,16 @@ public class RunRegistry {
 
     private final Map<String, RunLock> runLocks = new HashMap<>();
     private final Map<String, List<String>> workspaceOperations = new HashMap<>();
+    private final ActiveRunAwakeGuard awakeGuard;
+
+    public RunRegistry() {
+        this(ActiveRunAwakeGuard.noop());
+    }
+
+    @Autowired
+    public RunRegistry(ActiveRunAwakeGuard awakeGuard) {
+        this.awakeGuard = awakeGuard == null ? ActiveRunAwakeGuard.noop() : awakeGuard;
+    }
 
     /**
      * 抢占会话的运行槽位（默认写模式）。
@@ -78,6 +89,7 @@ public class RunRegistry {
         if (!keys.isEmpty()) {
             runLocks.put(runId, new RunLock(runId, sessionId, keys, readOnly, collaborative));
         }
+        syncAwakeGuard();
         return true;
     }
 
@@ -112,6 +124,7 @@ public class RunRegistry {
         }
         runToSession.put(runId, sessionId);
         sessionToRun.put(sessionId, runId);
+        syncAwakeGuard();
     }
 
     public synchronized void unregister(String runId) {
@@ -121,6 +134,11 @@ public class RunRegistry {
         if (sessionId != null) {
             sessionToRun.remove(sessionId, runId);
         }
+        syncAwakeGuard();
+    }
+
+    private void syncAwakeGuard() {
+        awakeGuard.onActiveRunsChanged(runToSession.size());
     }
 
     /** 删除会话时清掉可能残留的槽位。 */
