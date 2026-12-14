@@ -691,7 +691,7 @@ test('可恢复/已同意的操作不再重复确认：文件回退直接执行�
   const wb = readRel('src/components/files/FileWorkbench.tsx');
   assert.doesNotMatch(wb, /回退文件版本？/);
   assert.match(wb, /void run\('回退'/);
-  const store = readRel('src/store.ts');
+  const store = readRel('src/store/checkpoints-worktree.ts');
   assert.doesNotMatch(store, /让 AI 协助解决合并冲突？/);
   assert.match(store, /消解全部冲突标记并运行相关测试验证/);
 });
