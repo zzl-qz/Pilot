@@ -3966,6 +3966,18 @@ class AgentLoopTest {
         assertEquals("已通过测试。", recovered.finalText());
     }
 
+    @Test
+    void verificationTimeoutScalesForMultiModuleBuildSuites() {
+        assertEquals(600, AgentLoop.verificationTimeoutSeconds("./mvnw test -pl pilot-core,pilot-server -am"));
+        assertEquals(600, AgentLoop.verificationTimeoutSeconds("mvn -o test"));
+        assertEquals(600, AgentLoop.verificationTimeoutSeconds("./gradlew test"));
+        assertEquals(600, AgentLoop.verificationTimeoutSeconds("cargo test --workspace"));
+        assertEquals(300, AgentLoop.verificationTimeoutSeconds("npm test"));
+        assertEquals(300, AgentLoop.verificationTimeoutSeconds(""));
+        assertEquals(22, AgentLoop.verificationMaxWaits(600));
+        assertEquals(12, AgentLoop.verificationMaxWaits(300));
+    }
+
     private static boolean stuckLoopRequestsContain(ScriptedModelClient client, String needle) {
         return client.requests.stream().flatMap(List::stream)
             .anyMatch(msg -> msg.content() != null && msg.content().contains(needle));

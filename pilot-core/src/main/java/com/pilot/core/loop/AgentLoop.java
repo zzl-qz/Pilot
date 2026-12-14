@@ -1443,7 +1443,9 @@ public final class AgentLoop {
         if (!workdir.isBlank()) {
             args.put("workdir", workdir);
         }
-        args.put("timeoutSeconds", 180);
+        int timeoutSeconds = verificationTimeoutSeconds(command);
+        int maxWaits = verificationMaxWaits(timeoutSeconds);
+        args.put("timeoutSeconds", timeoutSeconds);
         ToolCall call = new ToolCall("verify_" + UUID.randomUUID(), ToolNames.RUN_COMMAND, args);
         List<Message> messages = context.messages();
         Message draft = messages.removeLast();
@@ -1459,7 +1461,7 @@ public final class AgentLoop {
                 ToolExecutor.Outcome result = toolExecutor.execute(call, context.events(), guard, true);
                 recordToolOutcome(call, result, context.changedFiles(), context.checks(), messages);
                 if (result.status() != ToolExecutor.OutcomeStatus.RUNNING || cancellation.cancelled()
-                    || guard.correction() != null || waits >= 7) {
+                    || guard.correction() != null || waits >= maxWaits) {
                     return IndependentVerificationGate.CommandExecution.fromTool(result);
                 }
                 String id = ToolResults.commandTaskId(result.result());
@@ -1472,6 +1474,23 @@ public final class AgentLoop {
         } finally {
             messages.add(draft);
         }
+    }
+
+    static int verificationTimeoutSeconds(String command) {
+        if (command == null || command.isBlank()) {
+            return 300;
+        }
+        String lower = command.toLowerCase(Locale.ROOT);
+        // 多模块 JVM/Rust 全量测试（mvnw/mvn/gradle/cargo test）常需 3–8 分钟，180s 会误判超时。
+        if (lower.contains("mvnw") || lower.contains("mvn ") || lower.contains("gradle")
+            || lower.contains("cargo test")) {
+            return 600;
+        }
+        return 300;
+    }
+
+    static int verificationMaxWaits(int timeoutSeconds) {
+        return Math.max(7, (Math.max(0, timeoutSeconds) / 30) + 2);
     }
 
     private void nudgeResearchConvergenceIfDue(LoopContext context) {
