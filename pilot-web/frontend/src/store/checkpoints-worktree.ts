@@ -10,6 +10,14 @@ function randomOperationId(): string | undefined {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
+function restoreNoticeText(mode: string, force: boolean): string {
+  if (mode === 'code') {
+    return force ? '代码已强制回退（已自动保存撤销点），对话保留' : '代码已回退，对话保留';
+  }
+  if (mode === 'conversation') return '对话已回退，原消息已回填';
+  return force ? '代码与对话已回退（已自动保存撤销点），原消息已回填' : '代码与对话都已回退，原消息已回填';
+}
+
 export function createCheckpointWorktreeActions({ set, get }: StoreContext): StoreSlice<
   | 'compactContext'
   | 'openCheckpoint'
@@ -94,10 +102,7 @@ export function createCheckpointWorktreeActions({ set, get }: StoreContext): Sto
           return;
         }
         set((draft) => { draft.ui.checkpointDialog = null; });
-        const noticeText = mode === 'code'
-          ? (force ? '代码已强制回退（已自动保存撤销点），对话保留' : '代码已回退，对话保留')
-          : mode === 'conversation' ? '对话已回退，原消息已回填'
-            : (force ? '代码与对话已回退（已自动保存撤销点），原消息已回填' : '代码与对话都已回退，原消息已回填');
+        const noticeText = restoreNoticeText(mode, force);
         const undoToken = result.undoToken || undefined;
         get().showNotice(noticeText, undoToken ? {
           label: '撤销本次回退',

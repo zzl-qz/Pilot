@@ -163,7 +163,9 @@ export function createAppearanceActions(
     },
     cycleThreadDensity() {
       const current = get().ui.threadDensity || 'normal';
-      const next = current === 'normal' ? 'thinking' : current === 'thinking' ? 'verbose' : 'normal';
+      let next: 'normal' | 'thinking' | 'verbose' = 'normal';
+      if (current === 'normal') next = 'thinking';
+      else if (current === 'thinking') next = 'verbose';
       get().setThreadDensity(next);
       return next;
     },

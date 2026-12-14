@@ -51,8 +51,14 @@ export function createAttentionHandlers(getState: () => StoreState) {
       }
     };
     const focusWindow = () => {
-      void desktop?.focusMainWindow?.()?.catch?.(() => {});
-      try { globalThis.window?.focus?.(); } catch { /* 浏览器标签聚焦受策略限制 */ }
+      void desktop?.focusMainWindow?.()?.catch?.((error) => {
+        console.debug('[attention] 聚焦桌面主窗口失败:', error);
+      });
+      try {
+        globalThis.window?.focus?.();
+      } catch (error) {
+        console.debug('[attention] 浏览器标签聚焦受策略限制:', error);
+      }
     };
     return { desktop, backgrounded, theme, onSelectSession, focusWindow };
   }
