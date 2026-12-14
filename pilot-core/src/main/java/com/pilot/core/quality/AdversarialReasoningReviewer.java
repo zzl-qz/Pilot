@@ -47,8 +47,8 @@ public final class AdversarialReasoningReviewer {
     private static final int MAX_GOAL_CHARS = 1_200;
     private static final int MAX_REASONING_CHARS = 3_500;
     private static final int MAX_TOOL_ENTRIES = 16;
-    private static final int MAX_SINGLE_TOOL_CHARS = 900;
-    private static final int MAX_TOTAL_TOOL_CHARS = 8_000;
+    private static final int MAX_SINGLE_TOOL_CHARS = 1_200;
+    private static final int MAX_TOTAL_TOOL_CHARS = 10_000;
     private static final int MAX_CHALLENGES = 3;
 
     private static final Pattern THINK_BLOCK = Pattern.compile("(?is)<think>.*?</think>");
@@ -348,10 +348,12 @@ public final class AdversarialReasoningReviewer {
             }
             out.append(item.challenge()).append("\n   → 必须动作：").append(item.requiredAction()).append('\n');
         }
-        out.append("\n请你在最终答复前必须逐条处理上述质疑：若质疑成立，立即调用工具补充验证并修正结论或代码；")
-            .append("若质疑不成立，请基于具体工具证据在正文中给出严谨依据，禁止忽略质疑直接复述原结论。\n")
-            .append("重要表达要求：用户看不到你被内部审查拦截的上一版草稿，请直接输出一份自然、完整、独立的最终答复，")
-            .append("严禁以「上一版说错了」「先纠正上一轮」「针对审查质疑」等暴露内部审稿流程的话术开头。");
+        out.append("\n请你在最终答复前先核查上述质疑：若质疑成立，立即调用工具补充验证并修正结论或代码；")
+            .append("若质疑不成立，请基于具体工具证据核实关键事实，禁止忽略真实漏洞直接复述错误结论。\n")
+            .append("重要表达要求：用户看不到被拦截的上一版草稿，也看不到上述内部审查质疑。")
+            .append("你的最终答复必须是一份面向用户原始需求的完整、独立交付汇报（包含改动说明、验证命令与结果、未完成项），")
+            .append("仅把已核实的关键证据自然融入对应章节；严禁以「三条都对上了证据」「逐条回应」「针对质疑」「上一版说错了」")
+            .append("等对未公开问题逐条答辩的形式开头或替代正式交付总结。");
         return out.toString().strip();
     }
 
@@ -383,7 +385,7 @@ public final class AdversarialReasoningReviewer {
             }
             String toolHeader =
                 call.name() + " [" + call.callId() + "] (" + Texts.oneLine(String.valueOf(call.args()), 160) + ")";
-            String body = clip(msg.content(), MAX_SINGLE_TOOL_CHARS);
+            String body = clipHeadTail(msg.content(), MAX_SINGLE_TOOL_CHARS);
             String entry = toolHeader + "\n" + body;
             if (totalChars + entry.length() > MAX_TOTAL_TOOL_CHARS || items.size() >= MAX_TOOL_ENTRIES) {
                 break;
@@ -428,6 +430,25 @@ public final class AdversarialReasoningReviewer {
             start = cleaned.indexOf('{', start + 1);
         }
         return null;
+    }
+
+    /** 工具输出保留头尾双向片段（优先保住尾部测试汇总、退出码与失败栈），避免只截头部导致审查模型误判。 */
+    private static String clipHeadTail(String text, int max) {
+        if (text == null) {
+            return "";
+        }
+        String trimmed = text.strip();
+        if (trimmed.length() <= max) {
+            return trimmed;
+        }
+        int head = Math.max(1, (max * 2) / 5);
+        int tail = Math.max(1, max - head);
+        int omitted = trimmed.length() - head - tail;
+        if (omitted <= 0) {
+            return trimmed;
+        }
+        return trimmed.substring(0, head).stripTrailing() + "\n…（中间省略 " + omitted + " 字符）…\n"
+            + trimmed.substring(trimmed.length() - tail).stripLeading();
     }
 
     private static String clip(String text, int max) {

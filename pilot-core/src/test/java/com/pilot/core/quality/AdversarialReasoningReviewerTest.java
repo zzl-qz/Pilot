@@ -339,6 +339,29 @@ class AdversarialReasoningReviewerTest {
         assertEquals(AdversarialReasoningReviewer.Verdict.FAILED, outcome.verdict());
     }
 
+    @Test
+    void evidencePacketKeepsHeadAndTailOfLongToolOutputAndGuidancePreventsRebuttalHijack() {
+        String mavenOutput = "[INFO] Scanning for projects...\n" + "[INFO] Building module line\n".repeat(120)
+            + "[INFO] Tests run: 214, Failures: 0, Errors: 0, Skipped: 0\n[INFO] BUILD SUCCESS\n";
+        var call = new ToolCall("cmd-1", "run_command", Map.of("command", "mvnw test"));
+        var packet = AdversarialReasoningReviewer.buildPacket("排查测试回归", "全部 214 项测试通过", "",
+            List.of(Message.assistant("", List.of(call)), Message.tool("cmd-1", mavenOutput)), List.of(), List.of());
+
+        assertEquals(1, packet.toolResults().size());
+        String entry = packet.toolResults().getFirst();
+        assertTrue(entry.contains("[INFO] Scanning for projects"), "应保留工具输出头部: " + entry);
+        assertTrue(entry.contains("Tests run: 214, Failures: 0") && entry.contains("BUILD SUCCESS"),
+            "长工具输出必须双向截断保住尾部测试汇总，避免审查误判: " + entry);
+        assertTrue(entry.contains("中间省略"), entry);
+
+        var parsed = AdversarialReasoningReviewer.parseResponse("""
+            {"verdict":"CHALLENGE_REQUIRED","challenges":[{"fallacy":"证据缺口","claim":"测试通过",
+            "challenge":"未看到明细","required_action":"补充确认"}]}
+            """);
+        assertTrue(parsed.formattedGuidance().contains("完整、独立交付汇报"), parsed.formattedGuidance());
+        assertTrue(parsed.formattedGuidance().contains("逐条回应"), parsed.formattedGuidance());
+    }
+
     private static Tool fakeLogReaderTool() {
         return new Tool() {
             @Override
