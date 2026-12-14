@@ -151,6 +151,11 @@ html[data-bg-active="true"][data-theme] .conversation-thread .msg-user :is(.bubb
   backdrop-filter: blur(10px);
 }
 
+html[data-bg-active="true"][data-theme] .conversation-thread .msg-user .bubble-image {
+  border-color: color-mix(in srgb, var(--border-default) 88%, transparent);
+  box-shadow: var(--shadow-composer);
+}
+
 html[data-bg-active="true"][data-theme] .conversation-thread .turn-shell:not(:empty) {
   padding: var(--space-3) var(--space-4);
   border-radius: var(--radius-lg);

@@ -489,11 +489,21 @@ test('本轮产出迁移到底部上下文停靠栏与执行计划同排左右�
   );
 });
 
-test('用户带图消息收紧气泡宽度并以 Antigravity 风格紧凑圆角缩略图展示', async () => {
+test('用户带图消息收紧气泡宽度并以 Antigravity 风格置于气泡上方独立展示', async () => {
   const { readFileSync } = await import('node:fs');
   const threadCss = readFileSync(new URL('../src/components/thread/thread-layout.css', import.meta.url), 'utf8');
   const userRowTsx = readFileSync(new URL('../src/components/thread/UserMessageRow.tsx', import.meta.url), 'utf8');
 
+  assert.match(
+    userRowTsx,
+    /className=\{`msg-user-media bubble-images[\s\S]*?<div className="bubble">/s,
+    '图片媒体块须渲染在用户文字气泡上方且脱离 .bubble 容器'
+  );
+  assert.match(
+    userRowTsx,
+    /\{\(parts\.body \|\| files\.length > 0\) && \(\s*<div className="bubble">/s,
+    '纯图消息（无正文且无非图附件）不渲染空文字气泡框'
+  );
   assert.match(
     threadCss,
     /\.msg-user\s+\.bubble\s*\{[^}]*width:\s*fit-content;[^}]*max-width:\s*min\(85%,\s*600px\);/s,
@@ -501,17 +511,17 @@ test('用户带图消息收紧气泡宽度并以 Antigravity 风格紧凑圆角�
   );
   assert.match(
     threadCss,
-    /\.msg-user\s+\.bubble-image\s*\{[^}]*display:\s*block;[^}]*width:\s*96px;[^}]*height:\s*64px;/s,
-    '带文字截图消息的图片应收敛为 96x64 紧凑缩略图瓷砖'
+    /\.msg-user\s+\.msg-user-media\.is-single\s+\.bubble-image\s*\{[^}]*max-width:\s*240px;[^}]*max-height:\s*160px;/s,
+    '单图消息须按比例呈现并约束在 240x160 清晰预览卡片内'
   );
   assert.match(
     threadCss,
-    /\.msg-user\s+\.bubble-images:only-child\s+\.bubble-image\s*\{[^}]*width:\s*148px;[^}]*height:\s*98px;/s,
-    '纯图消息略放大为 148x98 均衡比例'
+    /\.msg-user\s+\.msg-user-media\.is-multi\s+\.bubble-image\s*\{[^}]*width:\s*108px;[^}]*height:\s*78px;/s,
+    '多图消息须收敛为 108x78 紧凑圆角网格'
   );
   assert.match(
     threadCss,
-    /\.msg-user\s+\.bubble-image\s+img\s*\{[^}]*width:\s*100%;[^}]*height:\s*100%;[^}]*object-fit:\s*cover;/s
+    /\.msg-user\s+\.msg-user-media\.is-multi\s+\.bubble-image\s+img\s*\{[^}]*width:\s*100%;[^}]*height:\s*100%;[^}]*object-fit:\s*cover;/s
   );
   assert.match(
     userRowTsx,

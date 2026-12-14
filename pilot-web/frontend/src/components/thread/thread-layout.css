@@ -316,40 +316,54 @@ html[data-theme] .conversation-thread .msg-user :is(.bubble, .msg-peek) {
   color: var(--ink-primary);
   box-shadow: none;
 }
+html[data-theme] .conversation-thread .msg-user { gap: 6px; }
 html[data-theme] .conversation-thread .msg-user .bubble {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: var(--space-2);
   width: fit-content;
   max-width: min(85%, 600px);
-  padding: 10px 14px;
+  padding: 9px 14px;
 }
 html[data-theme] .conversation-thread .msg-user .bubble > * + * { margin-top: 0; }
 html[data-theme] .conversation-thread .msg-user .bubble-flow { max-width: 100%; }
-html[data-theme] .conversation-thread .msg-user .bubble-images {
+html[data-theme] .conversation-thread .msg-user .msg-user-media.bubble-images {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  justify-content: flex-end;
+  align-items: flex-end;
   gap: 6px;
-  max-width: 100%;
+  max-width: min(85%, 600px);
   margin: 0;
 }
-html[data-theme] .conversation-thread .msg-user .bubble-image {
+html[data-theme] .conversation-thread .msg-user .msg-user-media.is-single .bubble-image {
   display: block;
   flex: none;
-  width: 96px;
-  height: 64px;
+  width: auto;
+  height: auto;
+  min-width: 72px;
+  min-height: 54px;
+  max-width: 240px;
+  max-height: 160px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  background: var(--surface-canvas);
+  box-shadow: var(--shadow-composer);
+  overflow: hidden;
+  transition: border-color var(--motion-fast) var(--motion-ease), transform var(--motion-fast) var(--motion-ease);
+}
+html[data-theme] .conversation-thread .msg-user .msg-user-media.is-multi .bubble-image {
+  display: block;
+  flex: none;
+  width: 108px;
+  height: 78px;
   max-width: 100%;
   border: 1px solid var(--border-default);
   border-radius: var(--radius-md);
   background: var(--surface-canvas);
+  box-shadow: var(--shadow-composer);
   overflow: hidden;
   transition: border-color var(--motion-fast) var(--motion-ease), transform var(--motion-fast) var(--motion-ease);
-}
-html[data-theme] .conversation-thread .msg-user .bubble-images:only-child .bubble-image {
-  width: 148px;
-  height: 98px;
 }
 html[data-theme] .conversation-thread .msg-user .bubble-image:hover {
   border-color: var(--accent-border);
@@ -357,16 +371,37 @@ html[data-theme] .conversation-thread .msg-user .bubble-image:hover {
 }
 html[data-theme] .conversation-thread .msg-user .bubble-image.is-broken {
   display: grid;
-  width: 96px;
-  height: 64px;
+  width: 108px;
+  height: 78px;
   place-items: center;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--surface-canvas);
+  color: var(--ink-tertiary);
   font-size: var(--text-xs);
 }
-html[data-theme] .conversation-thread .msg-user .bubble-image-action,
-html[data-theme] .conversation-thread .msg-user .bubble-image-action.pilot-btn > :is(span:not([role="status"]), span:not([role="status"]) > span) {
+html[data-theme] .conversation-thread .msg-user .msg-user-media.is-single .bubble-image-action.pilot-btn,
+html[data-theme] .conversation-thread .msg-user .msg-user-media.is-single .bubble-image-action.pilot-btn > :is(span:not([role="status"]), span:not([role="status"]) > span) {
+  display: block;
+  width: auto;
+  height: auto;
+  min-width: 0;
+  min-height: 0;
+  max-width: 100%;
+  max-height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  overflow: hidden;
+  background: transparent;
+  cursor: zoom-in;
+}
+html[data-theme] .conversation-thread .msg-user .msg-user-media.is-multi .bubble-image-action.pilot-btn,
+html[data-theme] .conversation-thread .msg-user .msg-user-media.is-multi .bubble-image-action.pilot-btn > :is(span:not([role="status"]), span:not([role="status"]) > span) {
   display: block;
   width: 100%;
   height: 100%;
+  min-width: 0;
   min-height: 0;
   padding: 0;
   border: 0;
@@ -375,7 +410,19 @@ html[data-theme] .conversation-thread .msg-user .bubble-image-action.pilot-btn >
   background: transparent;
   cursor: zoom-in;
 }
-html[data-theme] .conversation-thread .msg-user .bubble-image img {
+html[data-theme] .conversation-thread .msg-user .msg-user-media.is-single .bubble-image img {
+  display: block;
+  width: auto;
+  height: auto;
+  min-width: 72px;
+  min-height: 54px;
+  max-width: 240px;
+  max-height: 160px;
+  object-fit: cover;
+  border-radius: 0;
+  transition: transform var(--motion-base) var(--motion-ease);
+}
+html[data-theme] .conversation-thread .msg-user .msg-user-media.is-multi .bubble-image img {
   display: block;
   width: 100%;
   height: 100%;
@@ -385,7 +432,7 @@ html[data-theme] .conversation-thread .msg-user .bubble-image img {
   border-radius: 0;
   transition: transform var(--motion-base) var(--motion-ease);
 }
-html[data-theme] .conversation-thread .msg-user .bubble-image:hover img { transform: scale(1.04); }
+html[data-theme] .conversation-thread .msg-user .bubble-image:hover img { transform: scale(1.03); }
 html[data-theme] .conversation-thread .msg-user .msg-peek { height: auto; min-height: var(--control-md); white-space: normal; text-align: left; justify-content: flex-start; font-weight: 400; }
 html[data-theme] .conversation-thread .msg-user .msg-peek > span:not([role="status"]) > span { white-space: normal; }
 html[data-theme] .conversation-thread .msg-user .msg-peek-inner { display: flex; align-items: flex-start; gap: var(--space-2); min-width: 0; }
@@ -444,6 +491,10 @@ html[data-theme] .conversation-thread .message-action.pilot-icon-btn.is-done { c
   html[data-theme] #task-contract-summary .task-contract-label.is-goal-badge { padding: 1px 7px 1px 16px; }
   html[data-theme] #task-contract-summary .task-contract-label.is-goal-badge::before { left: 6px; }
   .conversation-scope button { min-height: var(--control-touch); }
+}
+@media (max-width: 480px) {
+  html[data-theme] .conversation-thread .msg-user .msg-user-media.is-single .bubble-image,
+  html[data-theme] .conversation-thread .msg-user .msg-user-media.is-single .bubble-image img { max-width: min(220px, 78vw); }
 }
 @media (max-width: 420px) { .conversation-prompt-note { display: block; } }
 @media (prefers-reduced-motion: reduce) {
