@@ -14,7 +14,7 @@ import tools.jackson.databind.ObjectMapper;
 
 @Configuration(proxyBeanMethods = false)
 public class ModelClientConfiguration {
-    @Bean
+    @Bean(destroyMethod = "shutdownNow")
     HttpClient modelHttpClient(@Value("${pilot.model.connect-timeout-seconds:10}") long connectTimeoutSeconds) {
         return HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(connectTimeoutSeconds)).build();
     }

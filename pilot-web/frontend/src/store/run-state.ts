@@ -141,7 +141,7 @@ export function createRunStateActions({ set, get }: StoreContext): StoreSlice<'r
       }
       try {
         await api.approval(callId, approved, reason && reason.trim() ? reason.trim() : undefined, trustScope);
-        clearPendingEntry('approval', callId, sessionId, sessionEpoch, false);
+        clearPendingEntry('approval', callId, sessionId, sessionEpoch, !isBackground);
         if (approved && trustScope === 'session_domain' && domain) {
           get().showNotice(`已在本对话内允许访问 ${domain}`);
         } else if (approved && trustScope === 'always_domain' && domain) {

@@ -68,6 +68,7 @@ public final class AsyncEventStream implements AutoCloseable {
         context.setTimeout(0);
         output = response.getOutputStream();
         transport.opened();
+        transport.register(this);
         context.addListener(new AsyncListener() {
             public void onComplete(AsyncEvent event) {
                 terminate("complete");
@@ -263,6 +264,7 @@ public final class AsyncEventStream implements AutoCloseable {
             queue.clear();
             lock.notifyAll();
         }
+        transport.unregister(this);
         transport.closed(reason);
         try {
             context.complete();

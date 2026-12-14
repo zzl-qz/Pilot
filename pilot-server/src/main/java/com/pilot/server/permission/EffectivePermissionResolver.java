@@ -1,11 +1,21 @@
 package com.pilot.server.permission;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.LinkedHashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
@@ -18,6 +28,10 @@ import com.pilot.core.project.Project;
 import com.pilot.core.project.ProjectRepository;
 import com.pilot.core.session.SessionService;
 import com.pilot.core.session.model.Session;
+import com.pilot.server.store.PilotDataDir;
+
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * 生效权限解析器：按 {@code 会话显式覆盖 > 项目安全预设(Project.permissionMode / sandboxEnabled) > 全局 PermissionSettings}
@@ -53,6 +67,10 @@ public final class EffectivePermissionResolver {
         }
     }
 
+    private static final Logger LOG = LoggerFactory.getLogger(EffectivePermissionResolver.class);
+    private static final JsonMapper JSON = JsonMapper.builder().build();
+    private static final String OVERRIDES_FILE_NAME = "session-permissions.json";
+
     private final PermissionSettings globalSettings;
     private final ObjectProvider<ProjectRepository> projectsProvider;
     private final ObjectProvider<SessionService> sessionsProvider;
@@ -60,12 +78,14 @@ public final class EffectivePermissionResolver {
     private final ProjectRepository directProjects;
     private final SessionService directSessions;
     private final SessionPermissionMemory directSessionMemory;
+    private final Path storageFile;
+    private final Object persistenceLock = new Object();
     private final ConcurrentMap<String, SessionOverride> sessionOverrides = new ConcurrentHashMap<>();
 
     @Autowired
     public EffectivePermissionResolver(PermissionSettings globalSettings,
         ObjectProvider<ProjectRepository> projectsProvider, ObjectProvider<SessionService> sessionsProvider,
-        ObjectProvider<SessionPermissionMemory> sessionMemoryProvider) {
+        ObjectProvider<SessionPermissionMemory> sessionMemoryProvider, ObjectProvider<PilotDataDir> dataDirProvider) {
         this.globalSettings = Objects.requireNonNull(globalSettings, "globalSettings must not be null");
         this.projectsProvider = projectsProvider;
         this.sessionsProvider = sessionsProvider;
@@ -73,11 +93,20 @@ public final class EffectivePermissionResolver {
         this.directProjects = null;
         this.directSessions = null;
         this.directSessionMemory = null;
+        PilotDataDir dataDir = dataDirProvider == null ? null : dataDirProvider.getIfAvailable();
+        this.storageFile = dataDir == null ? null : dataDir.file(OVERRIDES_FILE_NAME);
+        loadPersistedOverrides();
     }
 
-    /** 供单测与非容器环境直接装配。 */
+    /** 供单测与非容器环境直接装配（纯内存，不落盘）。 */
     public EffectivePermissionResolver(PermissionSettings globalSettings, ProjectRepository projects,
         SessionService sessions, SessionPermissionMemory sessionMemory) {
+        this(globalSettings, projects, sessions, sessionMemory, null);
+    }
+
+    /** 供单测验证跨重启会话权限/沙箱覆盖持久化。 */
+    public EffectivePermissionResolver(PermissionSettings globalSettings, ProjectRepository projects,
+        SessionService sessions, SessionPermissionMemory sessionMemory, PilotDataDir dataDir) {
         this.globalSettings = Objects.requireNonNull(globalSettings, "globalSettings must not be null");
         this.projectsProvider = null;
         this.sessionsProvider = null;
@@ -85,9 +114,11 @@ public final class EffectivePermissionResolver {
         this.directProjects = projects;
         this.directSessions = sessions;
         this.directSessionMemory = sessionMemory;
+        this.storageFile = dataDir == null ? null : dataDir.file(OVERRIDES_FILE_NAME);
+        loadPersistedOverrides();
     }
 
-    /** 为指定会话设置显式覆盖（两项均为 null 时等效于清除覆盖）。 */
+    /** 为指定会话设置显式覆盖（两项均为 null 时等效于清除覆盖），并同步落盘以防服务重启后漂移。 */
     public void setSessionOverride(String sessionId, PermissionMode permissionMode, SandboxMode sandboxMode) {
         if (sessionId == null || sessionId.isBlank()) {
             return;
@@ -99,6 +130,7 @@ public final class EffectivePermissionResolver {
         } else {
             sessionOverrides.put(key, override);
         }
+        persistOverrides();
     }
 
     public void setSessionOverride(String sessionId, PermissionMode permissionMode, Boolean sandboxEnabled) {
@@ -112,7 +144,9 @@ public final class EffectivePermissionResolver {
         if (sessionId == null || sessionId.isBlank()) {
             return;
         }
-        sessionOverrides.remove(sessionId.strip());
+        if (sessionOverrides.remove(sessionId.strip()) != null) {
+            persistOverrides();
+        }
     }
 
     public SessionOverride sessionOverride(String sessionId) {
@@ -242,5 +276,81 @@ public final class EffectivePermissionResolver {
             return directSessionMemory;
         }
         return sessionMemoryProvider == null ? null : sessionMemoryProvider.getIfAvailable();
+    }
+
+    private void loadPersistedOverrides() {
+        if (storageFile == null || !Files.isRegularFile(storageFile)) {
+            return;
+        }
+        try {
+            JsonNode root = JSON.readTree(Files.readString(storageFile, StandardCharsets.UTF_8));
+            if (root == null || !root.isObject()) {
+                return;
+            }
+            root.properties().forEach(entry -> {
+                String sessionId = entry.getKey() == null ? "" : entry.getKey().strip();
+                JsonNode node = entry.getValue();
+                if (sessionId.isEmpty() || node == null || !node.isObject()) {
+                    return;
+                }
+                PermissionMode mode = parsePermissionMode(node.path("permissionMode").asString(null));
+                SandboxMode sandbox = parseSandboxMode(node.path("sandboxMode").asString(null));
+                SessionOverride override = new SessionOverride(mode, sandbox);
+                if (!override.isEmpty()) {
+                    sessionOverrides.put(sessionId, override);
+                }
+            });
+        } catch (IOException | RuntimeException e) {
+            LOG.warn("读取持久化会话权限覆盖失败（忽略并继续启动） {}: {}", storageFile, e.getMessage());
+        }
+    }
+
+    private void persistOverrides() {
+        if (storageFile == null) {
+            return;
+        }
+        synchronized (persistenceLock) {
+            Map<String, Map<String, String>> snapshot = new LinkedHashMap<>();
+            sessionOverrides.forEach((sessionId, override) -> {
+                if (override == null || override.isEmpty()) {
+                    return;
+                }
+                Map<String, String> entry = new LinkedHashMap<>();
+                if (override.permissionMode() != null) {
+                    entry.put("permissionMode", override.permissionMode().name());
+                }
+                if (override.sandboxMode() != null) {
+                    entry.put("sandboxMode", override.sandboxMode().name());
+                }
+                snapshot.put(sessionId, entry);
+            });
+            try {
+                Path parent = storageFile.getParent();
+                if (parent != null) {
+                    Files.createDirectories(parent);
+                }
+                Path tmp = storageFile.resolveSibling(storageFile.getFileName() + ".tmp");
+                Files.writeString(tmp, JSON.writerWithDefaultPrettyPrinter().writeValueAsString(snapshot),
+                    StandardCharsets.UTF_8);
+                try {
+                    Files.move(tmp, storageFile, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                } catch (AtomicMoveNotSupportedException fallback) {
+                    Files.move(tmp, storageFile, StandardCopyOption.REPLACE_EXISTING);
+                }
+            } catch (IOException | RuntimeException e) {
+                LOG.warn("写入会话权限覆盖失败 {}: {}", storageFile, e.getMessage());
+            }
+        }
+    }
+
+    private static SandboxMode parseSandboxMode(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        try {
+            return SandboxMode.valueOf(raw.strip().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException invalid) {
+            return null;
+        }
     }
 }

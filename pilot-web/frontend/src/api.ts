@@ -115,10 +115,46 @@ interface ApiAuthHandlers {
 }
 
 let apiAuthHandlers: ApiAuthHandlers = {};
+let controlGuardRefreshFlight: Promise<boolean> | null = null;
 
 /** 注册全局认证状态监听：当任意请求返回 HTTP 401 或随后恢复 2xx 时通知应用状态层。 */
 export function setApiAuthHandlers(handlers: ApiAuthHandlers): void {
   apiAuthHandlers = handlers;
+}
+
+/**
+ * 刷新本地工作台控制令牌 Cookie（PILOT_LOCAL_GUARD）。
+ * 服务端重启后会轮换内存令牌，通过一次同源 HTML 探针即可重新种下最新 Cookie，避免写接口持续 403。
+ */
+export async function refreshLocalControlGuardCookie(): Promise<boolean> {
+  if (controlGuardRefreshFlight) return controlGuardRefreshFlight;
+  controlGuardRefreshFlight = (async () => {
+    try {
+      const res = await NATIVE_FETCH('/', {
+        method: 'GET',
+        headers: { Accept: 'text/html' },
+        credentials: 'same-origin',
+        cache: 'no-store',
+      });
+      return res.ok;
+    } catch {
+      return false;
+    } finally {
+      controlGuardRefreshFlight = null;
+    }
+  })();
+  return controlGuardRefreshFlight;
+}
+
+function isControlTokenRejection(status: number, bodyText: string): boolean {
+  if (status !== 403 || !bodyText) return false;
+  return bodyText.includes('X-Pilot-Control-Token') || bodyText.includes('工作台会话令牌');
+}
+
+function isReplayableMutation(init: RequestInit): boolean {
+  const method = (init.method || 'GET').toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return false;
+  return !(typeof ReadableStream !== 'undefined' && init.body instanceof ReadableStream);
 }
 
 export async function apiFetch(
@@ -126,6 +162,15 @@ export async function apiFetch(
   init: RequestInit = {},
   timeoutMs = REQUEST_TIMEOUT_MS,
 ) {
+  return apiFetchInternal(input, init, timeoutMs, true);
+}
+
+async function apiFetchInternal(
+  input: RequestInfo | URL,
+  init: RequestInit,
+  timeoutMs: number,
+  allowControlGuardRetry: boolean,
+): Promise<Response> {
   const controller = new AbortController();
   const abort = () => controller.abort();
   if (init.signal?.aborted) controller.abort();
@@ -153,6 +198,15 @@ export async function apiFetch(
     // Blob 可供后续 json/text/blob 调用读取；SSE 使用独立的流式连接。
     const body = await response.blob();
     controller.signal.throwIfAborted();
+    if (allowControlGuardRetry && response.status === 403 && isReplayableMutation(init)) {
+      const text = await body.text();
+      if (isControlTokenRejection(response.status, text)) {
+        const refreshed = await refreshLocalControlGuardCookie();
+        if (refreshed) {
+          return apiFetchInternal(input, init, timeoutMs, false);
+        }
+      }
+    }
     const buffered = new Response(body, {
       status: response.status,
       statusText: response.statusText,

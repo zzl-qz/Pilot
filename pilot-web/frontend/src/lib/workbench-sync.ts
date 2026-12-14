@@ -1,5 +1,6 @@
 import type { WorkbenchRefresherOptions, RefreshOptions, WorkbenchView } from '../types/sync.js';
 import type { ReducerState } from '../types/thread.js';
+import { refreshLocalControlGuardCookie } from '../api.js';
 import { errorInfo } from './errors.js';
 import { safeSetItem } from './safe-storage.js';
 import { settleStoppedWork } from '../thread-reducer.js';
@@ -87,6 +88,8 @@ export function createWorkbenchRefresher({
             const work = [get().refreshContext({ strict: true }), get().loadPlan({ strict: true })];
             if (!get().taskDirty && !get().taskBusy) work.push(get().loadTask({ strict: true }));
             if (get().ui.inspectorOpen && ['changes', 'preview'].includes(get().ui.inspectorTab)) work.push(get().loadChanges({ strict: true }));
+            if (get().loadSessionSandboxMode) work.push(get().loadSessionSandboxMode!());
+            if (get().loadSessionPermissionMode) work.push(get().loadSessionPermissionMode!());
             const results = await Promise.allSettled(work);
             const failure = results.find(result => result.status === 'rejected');
             if (failure) throw failure.reason;
@@ -94,7 +97,10 @@ export function createWorkbenchRefresher({
           if (!current()) { superseded = true; return false; }
           // 显式重连（手动刷新/回到前台）允许解除熔断；后台定时同步须遵守熔断上限，避免无限重连坏流。
           if (flags.reconnect || (get().ui.connection.status === 'error' && !isCircuitOpen())) {
-            if (flags.reconnect) resetCircuit?.();
+            if (flags.reconnect) {
+              resetCircuit?.();
+              void refreshLocalControlGuardCookie();
+            }
             get().flushEvents();
             get().connectSse(sessionId, get().thread.cursor);
           }

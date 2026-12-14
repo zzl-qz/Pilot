@@ -31,6 +31,8 @@ import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.event.ContextClosedEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
@@ -217,7 +219,8 @@ public class InteractiveTerminalService {
         return true;
     }
 
-    /** 服务关闭时清理全部终端进程树与心跳线程池。 */
+    /** 服务关闭时先释放活跃终端 SSE 流与进程树，避免 Tomcat 优雅停机空等。 */
+    @EventListener(ContextClosedEvent.class)
     @PreDestroy
     public void shutdown() {
         heartbeat.shutdownNow();

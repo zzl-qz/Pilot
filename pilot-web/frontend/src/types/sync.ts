@@ -21,6 +21,8 @@ export interface WorkbenchSyncState extends WorkbenchView {
   loadPlan(options: { strict: boolean }): Promise<unknown>;
   loadTask(options: { strict: boolean }): Promise<unknown>;
   loadChanges(options: { strict: boolean }): Promise<unknown>;
+  loadSessionSandboxMode?: () => Promise<unknown>;
+  loadSessionPermissionMode?: () => Promise<unknown>;
   flushEvents(): void;
   connectSse(sessionId: string, cursor: number): void;
   showNotice(text: string): void;

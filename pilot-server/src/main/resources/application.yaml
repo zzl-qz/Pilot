@@ -8,6 +8,9 @@ server:
   port: 9999
 
 spring:
+  lifecycle:
+    # 停机阶段上限收敛为 5s，避免孤立长连接把优雅停机拖满 30s
+    timeout-per-shutdown-phase: 5s
   task:
     scheduling:
       pool:

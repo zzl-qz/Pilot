@@ -1,6 +1,7 @@
 package com.pilot.server.session.events;
 
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
@@ -10,6 +11,8 @@ import java.util.concurrent.atomic.AtomicLong;
 import jakarta.annotation.PreDestroy;
 
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.event.ContextClosedEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 
 import com.pilot.core.session.EventStreamLimits;
@@ -30,6 +33,7 @@ public final class SseStreamTransport {
     private final AtomicLong sentFrames = new AtomicLong();
     private final AtomicLong maxSendNanos = new AtomicLong();
     private final Map<String, AtomicLong> closed = new ConcurrentHashMap<>();
+    private final Set<AutoCloseable> activeStreams = ConcurrentHashMap.newKeySet();
 
     @Autowired
     public SseStreamTransport(EventStreamLimits limits) {
@@ -50,6 +54,33 @@ public final class SseStreamTransport {
 
     public void opened() {
         active.incrementAndGet();
+    }
+
+    public void register(AutoCloseable stream) {
+        if (stream != null) {
+            activeStreams.add(stream);
+        }
+    }
+
+    public void unregister(AutoCloseable stream) {
+        if (stream != null) {
+            activeStreams.remove(stream);
+        }
+    }
+
+    /** 容器开始关闭时立即结束所有活跃 SSE 连接，避免 Tomcat 优雅停机空等。 */
+    @EventListener(ContextClosedEvent.class)
+    public void onContextClosed() {
+        for (AutoCloseable stream : Set.copyOf(activeStreams)) {
+            activeStreams.remove(stream);
+            try {
+                stream.close();
+            } catch (Exception failure) {
+                // 停机收尾阶段逐一关闭连接，单个连接异常不影响其余连接释放
+                org.slf4j.LoggerFactory.getLogger(SseStreamTransport.class)
+                    .debug("停机关闭 SSE 流失败: {}", failure.getMessage());
+            }
+        }
     }
 
     public boolean reserve(long bytes) {

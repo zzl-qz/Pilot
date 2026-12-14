@@ -17,6 +17,8 @@ import jakarta.annotation.PreDestroy;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.event.ContextClosedEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
@@ -620,9 +622,30 @@ public class BrowserControlService implements BrowserEventListener {
         }
     }
 
+    /** 容器关闭时立即结束所有浏览器 SSE 订阅，避免 Tomcat 优雅停机等待长连接。 */
+    @EventListener(ContextClosedEvent.class)
+    public void onContextClosed() {
+        for (State state : List.copyOf(states.values())) {
+            List<SseEmitter> emitters;
+            synchronized (state) {
+                emitters = List.copyOf(state.subscribers.keySet());
+                state.subscribers.clear();
+            }
+            for (SseEmitter emitter : emitters) {
+                try {
+                    emitter.complete();
+                } catch (RuntimeException failure) {
+                    log.debug("停机关闭浏览器 SSE 失败: {}", failure.getMessage());
+                }
+            }
+        }
+        states.clear();
+    }
+
     /** 清理控制线程；Spring 关闭时由容器回调。 */
     @PreDestroy
     public void shutdown() {
+        onContextClosed();
         controls.shutdownNow();
         broadcastExecutor.shutdownNow();
     }

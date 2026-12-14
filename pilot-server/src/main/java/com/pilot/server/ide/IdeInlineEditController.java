@@ -4,6 +4,8 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -11,6 +13,8 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import jakarta.annotation.PreDestroy;
 
+import org.springframework.context.event.ContextClosedEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -40,6 +44,7 @@ public class IdeInlineEditController {
     private final IdeInlineEditService service;
     private final ObjectMapper objectMapper;
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
+    private final Set<SseEmitter> activeEmitters = ConcurrentHashMap.newKeySet();
 
     public IdeInlineEditController(IdeInlineEditService service, ObjectMapper objectMapper) {
         this.service = Objects.requireNonNull(service, "service must not be null");
@@ -76,18 +81,25 @@ public class IdeInlineEditController {
             .body(Map.of(ApiErrors.MESSAGE, msg));
     }
 
+    @EventListener(ContextClosedEvent.class)
     @PreDestroy
     public void shutdown() {
+        for (SseEmitter emitter : Set.copyOf(activeEmitters)) {
+            activeEmitters.remove(emitter);
+            completeQuietly(emitter);
+        }
         executor.shutdownNow();
     }
 
     private ResponseEntity<SseEmitter> startStream(String sessionId, InlineEditRequest request) {
         InlineEditRequest validated = service.validate(request);
         SseEmitter emitter = new SseEmitter(SSE_TIMEOUT_MS);
+        activeEmitters.add(emitter);
         AtomicBoolean closed = new AtomicBoolean(false);
         AtomicReference<Thread> workerRef = new AtomicReference<>();
         Runnable cancel = () -> {
             closed.set(true);
+            activeEmitters.remove(emitter);
             Thread worker = workerRef.get();
             if (worker != null) {
                 worker.interrupt();

@@ -3,7 +3,7 @@ import type { StoreContext, StoreSlice } from './context.js';
 import type { PendingInteractionsSnapshot, RunAttentionPayload } from '../types/api.js';
 import type { EventEnvelope } from '../types/events.js';
 import type { PendingQuestion, ResultRow } from '../types/thread.js';
-import { api, apiJson } from '../api.js';
+import { api, apiJson, refreshLocalControlGuardCookie } from '../api.js';
 import { applyEvent, restoreLiveOutput } from '../thread-reducer.js';
 import { EVENT_TYPES } from '../event-types.js';
 import { humanizeError } from '../lib/errors.js';
@@ -636,9 +636,12 @@ export function createSessionStreams(
           return;
         }
         if (circuitOpen) return;
-        // 续订：带着已渲染的游标，避免从 0 重新回放
+        // 续订：带着已渲染的游标，避免从 0 重新回放；重连后同步工作台令牌与会话权限状态
+        void refreshLocalControlGuardCookie();
         get().connectSse(sessionId, get().thread.cursor);
         await get().refreshActiveRun();
+        void get().loadSessionSandboxMode?.();
+        void get().loadSessionPermissionMode?.();
       }, delay);
     },
 

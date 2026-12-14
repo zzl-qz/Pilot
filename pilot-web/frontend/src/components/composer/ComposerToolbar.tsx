@@ -216,10 +216,18 @@ export function ComposerToolbar({
     }
   }, [sessionId]);
 
+  const autoApprovedIdsRef = useRef<Set<string>>(new Set());
+
   useEffect(() => {
+    const activeIds = new Set(Object.keys(pendingApprovals ?? {}));
+    for (const seenId of autoApprovedIdsRef.current) {
+      if (!activeIds.has(seenId)) autoApprovedIdsRef.current.delete(seenId);
+    }
     if (!sessionId || sandboxMode !== 'DANGER_FULL_ACCESS' || !pendingApprovals) return;
     for (const item of Object.values(pendingApprovals)) {
+      if (item.busy || item.error || autoApprovedIdsRef.current.has(item.callId)) continue;
       if (String(item.structuredArgs?.sandboxMode ?? '') === 'unsandboxed_once') {
+        autoApprovedIdsRef.current.add(item.callId);
         void useStore.getState().resolveApproval(item.callId, true, sessionId);
       }
     }

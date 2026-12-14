@@ -20,6 +20,8 @@ import jakarta.annotation.PreDestroy;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.event.ContextClosedEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
@@ -378,6 +380,7 @@ public class DebugSessionManager {
         return DebugSnapshotBuilder.build(workspaceRoot, adapter, frameId);
     }
 
+    @EventListener(ContextClosedEvent.class)
     @PreDestroy
     public void shutdownAll() {
         for (ManagedSession managed : sessions.values()) {
