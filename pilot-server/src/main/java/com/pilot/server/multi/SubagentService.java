@@ -1,5 +1,21 @@
 package com.pilot.server.multi;
 
+import static com.pilot.server.multi.SubagentLiveState.acquireDepthSlot;
+import static com.pilot.server.multi.SubagentLiveState.awaitOne;
+import static com.pilot.server.multi.SubagentLiveState.awaitQuietly;
+import static com.pilot.server.multi.SubagentLiveState.emit;
+import static com.pilot.server.multi.SubagentPolicySupport.abbreviate;
+import static com.pilot.server.multi.SubagentPolicySupport.agentLine;
+import static com.pilot.server.multi.SubagentPolicySupport.buildBackgroundCompletionNotice;
+import static com.pilot.server.multi.SubagentPolicySupport.buildChildConfig;
+import static com.pilot.server.multi.SubagentPolicySupport.buildPrompt;
+import static com.pilot.server.multi.SubagentPolicySupport.buildScope;
+import static com.pilot.server.multi.SubagentPolicySupport.isRecoverableNonWorktreeError;
+import static com.pilot.server.multi.SubagentPolicySupport.normalizeOwnedPaths;
+import static com.pilot.server.multi.SubagentPolicySupport.resolveMaxSteps;
+import static com.pilot.server.multi.SubagentPolicySupport.resultManifest;
+import static com.pilot.server.multi.SubagentPolicySupport.withoutRecursion;
+
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -17,14 +33,11 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -39,7 +52,6 @@ import org.springframework.stereotype.Component;
 
 import com.pilot.core.approval.ApprovalBroker;
 import com.pilot.core.approval.PendingApproval;
-import com.pilot.core.event.ApprovalDecision;
 import com.pilot.core.event.ApprovalRequired;
 import com.pilot.core.event.ApprovalResolved;
 import com.pilot.core.event.RunCompleted;
@@ -50,37 +62,33 @@ import com.pilot.core.event.SubagentStarted;
 import com.pilot.core.event.ToolCompleted;
 import com.pilot.core.event.ToolStarted;
 import com.pilot.core.exec.OsSandbox;
-import com.pilot.core.http.BoundedHttp;
 import com.pilot.core.loop.AgentLoop;
 import com.pilot.core.message.Message;
-import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.model.ModelClient;
 import com.pilot.core.multi.profile.AgentProfile;
 import com.pilot.core.multi.profile.AgentProfileCatalog;
 import com.pilot.core.multi.swarm.SwarmBoardService;
-import com.pilot.core.permission.PermissionDecision;
 import com.pilot.core.permission.PermissionGate;
-import com.pilot.core.permission.PermissionResult;
-import com.pilot.core.prompt.PromptLibrary;
 import com.pilot.core.session.SessionService;
 import com.pilot.core.session.model.Session;
 import com.pilot.core.session.repository.ConversationRepository;
-import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.command.CommandTaskManager;
-import com.pilot.core.tool.file.ReadFileTool;
 import com.pilot.core.tool.runtime.ReadGuard;
-import com.pilot.core.tool.runtime.ReadTracker;
 import com.pilot.core.workspace.AgentScope;
 import com.pilot.core.workspace.PathValidator.WriteGuard;
 import com.pilot.core.workspace.WorkspaceViolationException;
-import com.pilot.kit.provider.WireClient;
 import com.pilot.kit.util.Checks;
 import com.pilot.kit.util.Copies;
 import com.pilot.server.git.GitWorktrees;
 import com.pilot.server.multi.JdbcSubagentStore.SubagentRecord;
+import com.pilot.server.multi.SubagentLiveState.ExecutionPlan;
+import com.pilot.server.multi.SubagentLiveState.LiveAgent;
+import com.pilot.server.multi.SubagentLiveState.RunSession;
+import com.pilot.server.multi.SubagentLiveState.SlotCancelledException;
+import com.pilot.server.multi.SubagentLiveState.SubagentOutcome;
 import com.pilot.server.permission.EffectivePermissionResolver;
 import com.pilot.server.tool.WorkspaceToolFactory;
 
@@ -110,12 +118,6 @@ public class SubagentService {
     static final String WRITE_ISOLATION_PROMPT =
         "[子代理隔离] 你是可写实现子代理。严格围绕派发目标修改代码并在当前目录运行必要的编译/测试验证，把改动摘要、文件清单与验证结果交回父代理。不能创建 Goal，不能再派生子代理，不要执行 git push。";
 
-    private static final Set<String> FORBIDDEN_TOOLS =
-        Set.of(ToolNames.SPAWN_AGENT, ToolNames.SEND_AGENT_MESSAGE, ToolNames.WAIT_AGENTS, ToolNames.CLOSE_AGENT,
-            ToolNames.MERGE_AGENT_WORKTREE, ToolNames.COORDINATE_SESSION, ToolNames.RUN_PIPELINE, ToolNames.MAP_REDUCE,
-            ToolNames.PROMOTE_GOAL, ToolNames.UPDATE_PLAN, ToolNames.STOP_COMMAND, ToolNames.WAIT_UNTIL,
-            ToolNames.RECORD_RESEARCH, ToolNames.ASK_USER, ToolNames.BROWSER_AGENT);
-    private static final PromptLibrary PROMPTS = PromptLibrary.standard();
     private static final int MAX_WORKTREE_PREVIEW_CHARS = 4_000;
 
     private final SessionService sessions;
@@ -1527,136 +1529,13 @@ public class SubagentService {
         }
     }
 
-    private static AgentScope buildScope(String mode, AgentProfile profile, List<String> ownedPaths) {
-        boolean writable = "write".equals(mode);
-        AgentScope scope = profile == null
-            ? (writable ? AgentScope.readWrite(List.of(), List.of()) : AgentScope.readOnly(List.of(), List.of()))
-            : profile.scope().withWritable(writable);
-        if (writable && !ownedPaths.isEmpty()) {
-            scope = scope.withWritableFiles(ownedPaths);
-        }
-        return scope;
-    }
-
-    private static int resolveMaxSteps(AgentProfile profile, SpawnAgentTool.Budget budget) {
-        if (profile != null && profile.maxSteps() >= 2) {
-            return profile.maxSteps();
-        }
-        return budget.maxSteps();
-    }
-
-    private static AgentLoop.Config buildChildConfig(AgentLoop.Config parent, int maxSteps, ExecutionPlan plan,
-        AgentScope scope, int childDepth, int maxDepth, boolean hasApprovalBroker) {
-        String isolationPrompt = "write".equals(plan.mode()) ? WRITE_ISOLATION_PROMPT
-            : (!scope.allowCommands().isEmpty() ? VERIFY_ISOLATION_PROMPT : READ_ISOLATION_PROMPT);
-        String depthClause = childDepth < maxDepth
-            ? " 当前嵌套深度 " + childDepth + "/" + maxDepth + "（必要时可继续派生子代理，受总深度 " + maxDepth + " 层上限约束）。"
-            : " 当前已达最大嵌套深度 " + childDepth + "/" + maxDepth + "，严禁再派生子代理。";
-        String approvalClause = "";
-        if (plan.background()) {
-            approvalClause = hasApprovalBroker ? " 你正在后台并行模式下运行：需要确认的工具会挂起到子代理操控台等待用户就地审批，请清晰说明操作意图并避免无谓的高风险调用。"
-                : " 你正在后台并行模式下运行：未预审批的工具将被自动拒绝且不会弹窗等待，如遇权限限制请改用只读/已授权工具并在结论中汇报阻塞。";
-        }
-        AgentLoop.Config base =
-            SubagentSupport.subagentConfig(parent, maxSteps, isolationPrompt + depthClause + approvalClause);
-        if (plan.profile() == null || plan.profile().prompt().isBlank()) {
-            return base;
-        }
-        return SpawnAgentTool.roleConfig(base, plan.profile());
-    }
-
-    private static String buildPrompt(ExecutionPlan plan, boolean swarmActive) {
-        String goal = plan.profile() == null ? plan.task() : plan.profile().prefixGoal(plan.task());
-        String prompt;
-        if (plan.resuming()) {
-            prompt = "继续当前子代理任务。对话历史中已保留你先前的结论与工作上下文，不要从头重复读取未变化文件。新的指令：" + goal;
-        } else if ("write".equals(plan.mode())) {
-            prompt = PROMPTS.render("subagent/task-write", Map.of("task", goal)).strip();
-        } else {
-            prompt = PROMPTS.render("subagent/task", Map.of("task", goal)).strip();
-        }
-        if (plan.worktreePath() != null) {
-            prompt = prompt + "\n当前工作目录是独立 Git Worktree：" + plan.worktreePath() + "（分支 " + plan.worktreeBranch()
-                + "），不要试图访问或修改父工作区。";
-        } else if (!plan.downgradeNote().isEmpty()) {
-            prompt = prompt + "\n" + plan.downgradeNote();
-        }
-        if (!plan.ownedPaths().isEmpty()) {
-            prompt = prompt + "\n你的负责可写范围（owned_paths）：" + String.join("、", plan.ownedPaths())
-                + "（可读全仓作参考，禁止修改范围外的文件，如需改公共文件请在结论中向父代理说明）。";
-        }
-        if (swarmActive) {
-            prompt = prompt
-                + "\n[蜂群消息板已启用] 可调用 swarm_board(action=\"status\"|\"claim_task\"|\"post\"|\"complete_task\") 与对等子代理及 @coordinator 协同；你的成员标识为 "
-                + plan.agentId() + "。";
-        }
-        return prompt;
-    }
-
-    /**
-     * 作用域权限门：
-     * - 校验工具白名单、路径白名单；
-     * - 只读角色禁止一切写文件工具，但允许声明了 {@code commands} 白名单的角色（如 {@code verifier}）
-     *   执行白名单内的验证命令，再交由父会话权限门把关；
-     * - 透传 {@link PermissionGate#supportsParallelPrecheck()}，让子代理内部也能并发读文件。
-     */
     static PermissionGate scopedPermissionGate(PermissionGate base, AgentScope scope, String roleName) {
-        return scopedPermissionGate(base, scope, roleName, false);
+        return SubagentPolicySupport.scopedPermissionGate(base, scope, roleName, false);
     }
 
     static PermissionGate scopedPermissionGate(PermissionGate base, AgentScope scope, String roleName,
         boolean allowNestedSpawn) {
-        String label = roleName == null || roleName.isBlank() ? "子代理" : "代理 " + roleName;
-        return new PermissionGate() {
-            @Override
-            public PermissionResult check(ToolCall call, Tool tool) {
-                if (ToolNames.SWARM_BOARD.equals(call.name())) {
-                    return PermissionResult.allow();
-                }
-                if (allowNestedSpawn && (ToolNames.SPAWN_AGENT.equals(call.name())
-                    || ToolNames.WAIT_AGENTS.equals(call.name()) || ToolNames.CLOSE_AGENT.equals(call.name()))) {
-                    return PermissionResult.allow();
-                }
-                if (!scope.allowsTool(call.name())) {
-                    return PermissionResult.deny(label + " 不允许使用工具 " + call.name());
-                }
-                Map<String, Object> callArgs = call.args();
-                if (ToolNames.RUN_COMMAND.equals(call.name())) {
-                    String cmd = callArgs == null ? "" : SubagentSupport.text(callArgs.get("command"));
-                    if (!scope.writable() && scope.allowCommands().isEmpty()) {
-                        return PermissionResult.deny(label + " 为只读角色且未配置命令白名单，禁止执行 run_command");
-                    }
-                    if (!cmd.isEmpty() && (!scope.allowCommands().isEmpty() || !scope.denyCommands().isEmpty())
-                        && !scope.allowsCommand(cmd)) {
-                        return PermissionResult.deny(scope.commandHint(cmd));
-                    }
-                    return base.check(call, tool);
-                }
-                if (!scope.writable() && !tool.readOnly(callArgs)) {
-                    return PermissionResult.deny(label + " 为只读角色，禁止写操作 " + call.name());
-                }
-                if (callArgs != null && (!scope.allowFiles().isEmpty() || !scope.denyFiles().isEmpty())) {
-                    for (String key : List.of("path", "from", "to", "source", "destination")) {
-                        String raw = SubagentSupport.text(callArgs.get(key));
-                        if (!raw.isEmpty() && !scope.allowsPath(raw) && !scope.allowsDirectory(raw)) {
-                            String owner = roleName == null || roleName.isBlank() ? "子代理" : "代理 " + roleName + " ";
-                            return PermissionResult.deny("路径 " + raw + " 不在" + owner + "允许范围内");
-                        }
-                    }
-                }
-                return base.check(call, tool);
-            }
-
-            @Override
-            public boolean supportsParallelPrecheck() {
-                return base.supportsParallelPrecheck();
-            }
-
-            @Override
-            public boolean fullyPermissive() {
-                return base.fullyPermissive();
-            }
-        };
+        return SubagentPolicySupport.scopedPermissionGate(base, scope, roleName, allowNestedSpawn);
     }
 
     /** 中止并等待整棵后代树退出；必须在父代理释放工作区锁、收口 Worktree 之前完成。 */
@@ -1696,57 +1575,16 @@ public class SubagentService {
         }
     }
 
-    /** 子代理工具表里的独立读取守卫；只有真正维护去重视图的实现才需要监听上下文压缩。 */
     static ReadGuard readGuardOf(ToolRegistry registry) {
-        if (registry == null) {
-            return null;
-        }
-        for (Tool tool : registry.tools()) {
-            if (tool instanceof ReadFileTool read && read.guard() instanceof ReadTracker tracker) {
-                return tracker;
-            }
-        }
-        return null;
+        return SubagentPolicySupport.readGuardOf(registry);
     }
 
-    /** 上下文压缩会丢弃已读内容：必须同时失效子代理独立 ReadTracker 的已交付视图，否则重读会被判成 100% 重复而拒读。 */
     static void wireContextShrinkListener(AgentLoop loop, ToolRegistry tools) {
-        ReadGuard guard = readGuardOf(tools);
-        if (guard != null) {
-            loop.withContextShrinkListener(guard::invalidateDeliveredViews);
-        }
+        SubagentPolicySupport.wireContextShrinkListener(loop, tools);
     }
 
-    /** 后台子代理非交互权限门：凡是需要弹窗询问用户确认（ASK 或 tool.confirm）的未预审批工具，立即自动拒绝。 */
     static PermissionGate backgroundAutoDenyGate(PermissionGate base) {
-        return new PermissionGate() {
-            @Override
-            public PermissionResult check(ToolCall call, Tool tool) {
-                PermissionResult decision = base.check(call, tool);
-                if (decision.decision() == PermissionDecision.ASK) {
-                    return PermissionResult.deny("后台子代理运行于非交互模式，未预审批的工具 " + call.name() + " 已自动拒绝（" + decision.reason()
-                        + "）；请改用已预审批/只读工具或向父代理汇报阻塞。");
-                }
-                if (decision.decision() == PermissionDecision.ALLOW && tool != null && tool.confirm(call.args())) {
-                    return PermissionResult
-                        .deny("后台子代理运行于非交互模式，高敏感或需显式确认的工具 " + call.name() + " 已自动拒绝；请改由前台执行或向父代理汇报等待人工确认。");
-                }
-                return decision;
-            }
-
-            @Override
-            public boolean supportsParallelPrecheck() {
-                return base.supportsParallelPrecheck();
-            }
-        };
-    }
-
-    private static ToolRegistry withoutRecursion(ToolRegistry parent, ToolRegistry source) {
-        ToolRegistry copy = new ToolRegistry(parent);
-        source.tools().stream().filter(tool -> !FORBIDDEN_TOOLS.contains(tool.name())).forEach(copy::register);
-        // 子工具表关闭时必须一并释放源注册表登记的资源（LSP 管理器、临时会话等），否则每个子代理都漏一份。
-        copy.copyCloseHooksFrom(source);
-        return copy;
+        return SubagentPolicySupport.backgroundAutoDenyGate(base);
     }
 
     private ModelSelection resolveModel(RunContext ctx, String requestedModel, String profileModel) {
@@ -1903,103 +1741,9 @@ public class SubagentService {
         }
     }
 
-    private static boolean isRecoverableNonWorktreeError(String reason) {
-        if (reason == null) {
-            return false;
-        }
-        String lower = reason.toLowerCase(Locale.ROOT);
-        return lower.contains("不是 git 仓库") || lower.contains("没有提交") || lower.contains("尚未提交")
-            || lower.contains("not a git repository") || lower.contains("invalid reference") || lower.contains("unborn")
-            || lower.contains("no commit");
-    }
-
-    private static List<String> normalizeOwnedPaths(List<String> raw) {
-        if (raw == null || raw.isEmpty()) {
-            return List.of();
-        }
-        LinkedHashSet<String> cleaned = new LinkedHashSet<>();
-        for (String item : raw) {
-            if (item != null && !item.isBlank()) {
-                cleaned.add(item.replace('\\', '/').strip());
-            }
-        }
-        return List.copyOf(cleaned);
-    }
-
     private RunSession sessionFor(String parentRunId) {
         String key = parentRunId == null || parentRunId.isBlank() ? "_default" : parentRunId;
         return runSessions.computeIfAbsent(key, ignored -> new RunSession());
-    }
-
-    private static void emit(RunSession runSession, Consumer<SessionEvent> sink, SessionEvent event) {
-        synchronized (runSession.eventsLock) {
-            sink.accept(event);
-        }
-    }
-
-    private static SubagentOutcome awaitOne(LiveAgent live, BooleanSupplier cancelled, int timeoutSeconds) {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(Math.max(1, timeoutSeconds));
-        while (!live.completion.isDone() && System.nanoTime() < deadline) {
-            if (cancelled.getAsBoolean() || Thread.currentThread().isInterrupted()) {
-                return null;
-            }
-            try {
-                Thread.sleep(100L);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return null;
-            }
-        }
-        return live.completion.getNow(null);
-    }
-
-    private static void awaitQuietly(LiveAgent live, long millis) {
-        try {
-            live.completion.get(millis, TimeUnit.MILLISECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        } catch (Exception ignored) {
-            // 超时或子 Agent 以异常收尾时结果由调用方统一汇总，这里只做有界等待。
-        }
-    }
-
-    private static String agentLine(ExecutionPlan plan) {
-        StringBuilder out = new StringBuilder("\nagent_id: ").append(plan.agentId());
-        if (!plan.childSessionId().isEmpty()) {
-            out.append("\nchild_session_id: ").append(plan.childSessionId());
-        }
-        return out.toString();
-    }
-
-    private static String resultManifest(ExecutionPlan plan, int depth, List<String> changed, List<String> checks,
-        RunCompleted completed) {
-        List<String> openSteps = completed == null ? List.of() : completed.openSteps();
-        return "\n\n<subagent_result>\nagent_id: " + plan.agentId() + "\ndepth: " + depth + "\nmode: " + plan.mode()
-            + "\nbackground: " + plan.background() + "\nchanged_files: " + changed + "\nchecks: " + checks
-            + "\nopen_steps: " + openSteps + "\n</subagent_result>";
-    }
-
-    private static String buildBackgroundCompletionNotice(ExecutionPlan plan, int depth, String status, String summary,
-        List<String> changed, List<String> checks, String worktreeBranch) {
-        StringBuilder out = new StringBuilder("[后台子代理完成通知]\n");
-        out.append("agent_id: ").append(plan.agentId()).append(" | name: ").append(plan.displayName())
-            .append(" | depth: ").append(depth).append(" | status: ").append(status).append('\n');
-        if (!changed.isEmpty()) {
-            out.append("changed_files: ").append(changed).append('\n');
-        }
-        if (!checks.isEmpty()) {
-            out.append("checks: ").append(checks).append('\n');
-        }
-        if (worktreeBranch != null && !worktreeBranch.isEmpty()) {
-            out.append("worktree_branch: ").append(worktreeBranch).append('\n');
-        }
-        out.append("摘要：").append(abbreviate(summary, 500));
-        return out.toString();
-    }
-
-    private static String abbreviate(String text, int max) {
-        String one = text == null ? "" : text.replaceAll("\\s+", " ").strip();
-        return one.length() <= max ? one : one.substring(0, max - 1) + "…";
     }
 
     private record ModelSelection(ModelClient client, String error) {
@@ -2009,233 +1753,10 @@ public class SubagentService {
         String note) {
     }
 
-    private static void acquireDepthSlot(Semaphore depthSlots, LiveAgent live, BooleanSupplier parentCancelled)
-        throws InterruptedException, SlotCancelledException {
-        while (!live.cancelled.get() && (parentCancelled == null || !parentCancelled.getAsBoolean())) {
-            if (depthSlots.tryAcquire(100, TimeUnit.MILLISECONDS)) {
-                return;
-            }
-        }
-        throw new SlotCancelledException();
-    }
-
     private record CoordinatorBinding(String rootRunId, Consumer<String> notifier) {
     }
 
-    private static final class SlotCancelledException extends Exception {}
-
     private record ActiveWriter(String agentId, List<String> ownedPaths) {
-    }
-
-    private record ExecutionPlan(String agentId, String childSessionId, String displayName, String role,
-        AgentProfile profile, String mode, String isolation, Path worktreePath, String worktreeBranch, String task,
-        boolean resuming, boolean background, boolean sharedWriterAcquired, ModelClient client,
-        SubagentRecord initialRecord, List<String> ownedPaths, String downgradeNote) {
-    }
-
-    private record SubagentOutcome(String status, List<String> changedFiles, List<String> checks,
-        ToolResult toolResult) {
-    }
-
-    private static final class RunSession {
-        private final AtomicInteger runSpawns = new AtomicInteger();
-        private final AtomicInteger runRequests = new AtomicInteger();
-        private final ConcurrentMap<String, String> reviewedRevisions = new ConcurrentHashMap<>();
-        private final ConcurrentMap<Integer, Semaphore> depthParallelSlots = new ConcurrentHashMap<>();
-        private final Object eventsLock = new Object();
-
-        private Semaphore slotsForDepth(int depth) {
-            return depthParallelSlots.computeIfAbsent(Math.max(0, depth),
-                ignored -> new Semaphore(SpawnAgentTool.MAX_PARALLEL_SUBAGENTS));
-        }
-    }
-
-    private static final class LiveAgent {
-        private final String agentId;
-        private final String parentSessionId;
-        private final String rootSessionId;
-        private final String parentRunId;
-        private final String childSessionId;
-        private final String displayName;
-        private final AtomicBoolean cancelled = new AtomicBoolean();
-        private final ConcurrentLinkedQueue<Message> steeringQueue = new ConcurrentLinkedQueue<>();
-        /** 纠偏入队与循环收口共用这把锁，保证「投递成功」的纠偏一定会被本轮 poll 到。 */
-        private final Object steeringLock = new Object();
-        private boolean acceptingSteering = true;
-        private final CompletableFuture<SubagentOutcome> completion = new CompletableFuture<>();
-        private final Object pendingLock = new Object();
-        private final Map<String, PendingSubagentApproval> pendingApprovals = new LinkedHashMap<>();
-        private final ConcurrentMap<String, CompletableFuture<Boolean>> pendingFutures = new ConcurrentHashMap<>();
-        private volatile ApprovalBroker approvalBroker;
-        private volatile boolean forwardApprovals;
-        private volatile String currentStep = "启动中";
-        private volatile List<Message> latestMessages = List.of();
-        private volatile Thread workerThread;
-
-        private LiveAgent(String agentId, String parentSessionId, String rootSessionId, String parentRunId,
-            String childSessionId, String displayName) {
-            this.agentId = agentId;
-            this.parentSessionId = parentSessionId;
-            this.rootSessionId = rootSessionId == null || rootSessionId.isBlank() ? parentSessionId : rootSessionId;
-            this.parentRunId = parentRunId;
-            this.childSessionId = childSessionId;
-            this.displayName = displayName == null ? "" : displayName;
-        }
-
-        private void configureApprovals(ApprovalBroker broker, boolean forward) {
-            this.approvalBroker = broker;
-            this.forwardApprovals = forward;
-        }
-
-        private void recordPendingApproval(ApprovalRequired enriched) {
-            if (cancelled.get()) {
-                return;
-            }
-            PendingSubagentApproval item = new PendingSubagentApproval(enriched.callId(), enriched.name(),
-                enriched.argsSummary(), enriched.safetyTier(), enriched.reversibilityNote(), Instant.now().toString());
-            synchronized (pendingLock) {
-                pendingApprovals.put(enriched.callId(), item);
-            }
-            currentStep = SubagentSupport.approvalStepSummary(enriched);
-        }
-
-        private void removePendingApproval(String namespacedCallId, ApprovalDecision decision) {
-            PendingSubagentApproval remaining;
-            synchronized (pendingLock) {
-                pendingApprovals.remove(namespacedCallId);
-                remaining = pendingApprovals.values().stream().findFirst().orElse(null);
-            }
-            if (remaining != null) {
-                currentStep = "等待审批：" + remaining.toolName();
-            } else if (decision == ApprovalDecision.APPROVED) {
-                currentStep = "审批通过，继续执行";
-            } else {
-                currentStep = "审批已拒绝，等待调整";
-            }
-        }
-
-        private boolean resolveApproval(String namespacedCallId, boolean approved, String reason) {
-            ApprovalBroker broker = approvalBroker;
-            boolean resolved = broker != null && broker.resolve(namespacedCallId, approved, reason);
-            if (!resolved) {
-                CompletableFuture<Boolean> tracked = pendingFutures.remove(namespacedCallId);
-                if (tracked != null && !tracked.isDone()) {
-                    resolved = tracked.complete(approved);
-                }
-            }
-            if (resolved) {
-                pendingFutures.remove(namespacedCallId);
-                removePendingApproval(namespacedCallId, approved ? ApprovalDecision.APPROVED : ApprovalDecision.DENIED);
-            }
-            return resolved;
-        }
-
-        private void clearPendingApprovals(String reason) {
-            Set<String> ids = new LinkedHashSet<>();
-            synchronized (pendingLock) {
-                ids.addAll(pendingApprovals.keySet());
-                pendingApprovals.clear();
-            }
-            ids.addAll(pendingFutures.keySet());
-            ApprovalBroker broker = approvalBroker;
-            for (String callId : ids) {
-                if (broker != null) {
-                    try {
-                        broker.resolve(callId, false, reason);
-                    } catch (RuntimeException e) {
-                        log.debug("清理子代理 {} 待审批项 {} 失败：{}", agentId, callId, e.getMessage());
-                    }
-                }
-                CompletableFuture<Boolean> tracked = pendingFutures.remove(callId);
-                if (tracked != null && !tracked.isDone()) {
-                    tracked.complete(false);
-                }
-            }
-        }
-
-        private List<PendingSubagentApproval> pendingApprovalsSnapshot() {
-            synchronized (pendingLock) {
-                return List.copyOf(pendingApprovals.values());
-            }
-        }
-
-        private void onToolCompleted() {
-            boolean hasPending;
-            synchronized (pendingLock) {
-                hasPending = !pendingApprovals.isEmpty();
-            }
-            if (!hasPending) {
-                currentStep = "整理结果中";
-            }
-        }
-
-        private void seedMessages(List<Message> prior, String prompt) {
-            List<Message> combined = new ArrayList<>();
-            if (prior != null) {
-                combined.addAll(prior);
-            }
-            if (prompt != null && !prompt.isBlank()) {
-                combined.add(Message.user(prompt));
-            }
-            latestMessages = List.copyOf(combined);
-        }
-
-        private void updateMessages(List<Message> messages) {
-            if (messages != null && !messages.isEmpty()) {
-                latestMessages = List.copyOf(messages);
-            }
-        }
-
-        private List<Message> latestMessagesSnapshot() {
-            return latestMessages;
-        }
-
-        private void cancel() {
-            cancelled.set(true);
-            clearPendingApprovals("子代理已中止");
-            Thread thread = workerThread;
-            if (thread != null) {
-                // 阻塞在模型 HTTP 流上的线程对 interrupt 不敏感，必须显式打断底层连接，否则取消要等到下一次读超时。
-                BoundedHttp.abortThread(thread);
-                WireClient.abortThread(thread);
-                thread.interrupt();
-            }
-        }
-
-        /**
-         * 循环准备收口时调用：队列里还有没被 poll 到的纠偏就返回 false，让循环继续把它消费掉；
-         * 只有确认队列为空才停止接收，此后 {@link #offerSteering} 一律返回 false，调用方改走恢复分支。
-         */
-        private boolean claimCompletion() {
-            synchronized (steeringLock) {
-                if (cancelled.get() || !steeringQueue.isEmpty()) {
-                    return false;
-                }
-                acceptingSteering = false;
-                return true;
-            }
-        }
-
-        /** 原子投递实时纠偏；返回 false 表示本轮循环已收口，调用方必须改走持久化恢复分支。 */
-        private boolean offerSteering(Message message) {
-            synchronized (steeringLock) {
-                if (!acceptingSteering) {
-                    return false;
-                }
-                steeringQueue.add(message);
-                return true;
-            }
-        }
-
-        /** 循环被步数/预算上限强制停下时取出没被 poll 到的纠偏，交给子会话持久化，下一次续跑必然读到。 */
-        private List<Message> drainSteering() {
-            synchronized (steeringLock) {
-                acceptingSteering = false;
-                List<Message> rest = new ArrayList<>(steeringQueue);
-                steeringQueue.clear();
-                return rest;
-            }
-        }
     }
 
 }

@@ -6,7 +6,6 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.file.Files;
@@ -236,25 +235,15 @@ class SubagentCancellationAndRegistryTest {
     }
 
     @Test
-    void steeringClosesAtomicallyWithLoopExit() throws Exception {
-        Class<?> liveClass = Class.forName("com.pilot.server.multi.SubagentService$LiveAgent");
-        Constructor<?> ctor = liveClass.getDeclaredConstructor(String.class, String.class, String.class, String.class,
-            String.class, String.class);
-        ctor.setAccessible(true);
-        Object live = ctor.newInstance("agent_atomic", "ses", "ses", "run", "child", "atomic");
-        Method offer = liveClass.getDeclaredMethod("offerSteering", Message.class);
-        offer.setAccessible(true);
-        Method claim = liveClass.getDeclaredMethod("claimCompletion");
-        claim.setAccessible(true);
-        Method drain = liveClass.getDeclaredMethod("drainSteering");
-        drain.setAccessible(true);
+    void steeringClosesAtomicallyWithLoopExit() {
+        var live = new SubagentLiveState.LiveAgent("agent_atomic", "ses", "ses", "run", "child", "atomic");
 
-        assertTrue((Boolean)offer.invoke(live, Message.user("纠偏一")), "循环还在接收时纠偏必须入队");
-        assertFalse((Boolean)claim.invoke(live), "队列里还有没被 poll 到的纠偏时绝不能收口，否则这条消息永远没人消费");
-        ((Queue<?>)privateField(live, "steeringQueue")).poll();
-        assertTrue((Boolean)claim.invoke(live), "队列清空后才允许收口");
-        assertFalse((Boolean)offer.invoke(live, Message.user("迟到的纠偏")), "收口之后再投递必须返回 false，调用方才能改走持久化恢复分支而不是假装送达");
-        assertTrue(((List<?>)drain.invoke(live)).isEmpty(), "收口后不应残留未消费纠偏");
+        assertTrue(live.offerSteering(Message.user("纠偏一")), "循环还在接收时纠偏必须入队");
+        assertFalse(live.claimCompletion(), "队列里还有没被 poll 到的纠偏时绝不能收口，否则这条消息永远没人消费");
+        live.steeringQueue.poll();
+        assertTrue(live.claimCompletion(), "队列清空后才允许收口");
+        assertFalse(live.offerSteering(Message.user("迟到的纠偏")), "收口之后再投递必须返回 false，调用方才能改走持久化恢复分支而不是假装送达");
+        assertTrue(live.drainSteering().isEmpty(), "收口后不应残留未消费纠偏");
     }
 
     @Test
