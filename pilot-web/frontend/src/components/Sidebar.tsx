@@ -265,26 +265,15 @@ export function Sidebar() {
         icon={<Icon name="plus" />}
         label="新任务"
         endContent={<Kbd keys="mod+n" className="new-task-kbd" />}
-        onClick={() => useStore.getState().startNewSession()}
+        onClick={() => {
+          useStore.getState().startNewSession();
+          requestAnimationFrame(() => useStore.getState().composerApi?.focus());
+        }}
       >
         <span className="new-task-label">新任务</span>
       </ActionButton>
 
       <nav className="sidebar-nav" aria-label="工作台快捷入口">
-        <ActionButton
-          id="nav-message-search"
-          variant="ghost"
-          size="xs"
-          active={searchOpen}
-          className="sidebar-nav-item"
-          icon={<Icon name="search" />}
-          label="搜索消息与书签"
-          title="全文搜索消息与书签"
-          endContent={<Kbd keys="mod+shift+f" className="sidebar-kbd" />}
-          onClick={() => openUi({ searchOpen: true })}
-        >
-          <span>搜索</span>
-        </ActionButton>
         <ActionButton
           id="nav-inbox"
           variant="ghost"
@@ -294,7 +283,7 @@ export function Sidebar() {
           icon={<Icon name="inbox" />}
           label="任务收件箱"
           title={unread > 0 ? `任务收件箱 · ${unread} 条未读` : '任务收件箱'}
-          endContent={unread > 0 ? <span className="sidebar-nav-badge tabular-nums" aria-label={`${unread} 条未读`}>{unread}</span> : undefined}
+          endContent={unread > 0 ? <span className="sidebar-nav-badge tabular-nums" aria-label={`${unread} 条未读`}>{unread > 99 ? '99+' : unread}</span> : undefined}
           onClick={() => openUi({ resultsOpen: true, resultTarget: null })}
         >
           <span>收件箱</span>
@@ -327,22 +316,45 @@ export function Sidebar() {
         </ActionButton>
       </nav>
 
-      <TextInput
-        id="session-search"
-        type="search"
-        label="搜索对话"
-        isLabelHidden
-        placeholder="筛选对话列表"
-        autoComplete="off"
-        hasSpellCheck={false}
-        hasClear
-        value={query}
-        width="100%"
-        containerClassName="session-search"
-        controlClassName="session-search-control"
-        startIcon={<Icon name="search" />}
-        onChange={(value) => { setQuery(value); setSearchCollapsed(new Set()); }}
-      />
+      <div className="session-search-row">
+        <TextInput
+          id="session-search"
+          type="search"
+          label="搜索对话"
+          isLabelHidden
+          placeholder="筛选对话列表"
+          autoComplete="off"
+          hasSpellCheck={false}
+          hasClear
+          value={query}
+          width="100%"
+          containerClassName="session-search"
+          controlClassName="session-search-control"
+          startIcon={<Icon name="search" />}
+          onKeyDown={(event) => {
+            if (event.key !== 'Escape' || event.nativeEvent.isComposing || event.keyCode === 229) return;
+            event.preventDefault();
+            event.stopPropagation();
+            if (query) setQuery('');
+            else event.currentTarget.blur();
+          }}
+          onChange={(value) => { setQuery(value); setSearchCollapsed(new Set()); }}
+        />
+        <ActionButton
+          id="nav-message-search"
+          variant="ghost"
+          size="xs"
+          active={searchOpen}
+          className="message-search-link"
+          label="搜索消息与书签"
+          title="全文搜索消息与书签"
+          aria-keyshortcuts="Control+Shift+F Meta+Shift+F"
+          endContent={<Kbd keys="mod+shift+f" className="sidebar-kbd" />}
+          onClick={() => openUi({ searchOpen: true })}
+        >
+          <span>搜全文</span>
+        </ActionButton>
+      </div>
 
       <div className="session-filter-bar" role="group" aria-label="会话状态筛选">
         {([
@@ -356,9 +368,10 @@ export function Sidebar() {
             variant="ghost"
             size="xs"
             active={statusFilter === key}
+            aria-pressed={statusFilter === key}
             className="session-filter-pill"
             label={key !== 'all' && count > 0 ? `${label} ${count}` : label}
-            endContent={key !== 'all' && count > 0 ? <span className="session-filter-count tabular-nums">{count}</span> : undefined}
+            endContent={key !== 'all' && count > 0 ? <span className="session-filter-count tabular-nums">{count > 99 ? '99+' : count}</span> : undefined}
             onClick={() => { setStatusFilter(key); setSearchCollapsed(new Set()); }}
           >
             <span>{label}</span>
@@ -401,10 +414,23 @@ export function Sidebar() {
             })}
           </ul>
           {!groups.length && (
-            <p id="session-empty" className="nav-empty">
-              {query ? `没有标题或路径包含「${query}」的对话。`
+            <p id="session-empty" className="nav-empty" role="status">
+              <span>{query ? `没有标题或路径包含「${query}」的对话。`
                 : statusFilter !== 'all' ? '当前筛选条件下没有匹配的对话。'
-                  : '还没有项目，点「项目」右侧的 + 新建一个。'}
+                  : '还没有项目，点「项目」右侧的 + 新建一个。'}</span>
+              {filtering && (
+                <ActionButton
+                  size="sm"
+                  variant="ghost"
+                  label="清除筛选"
+                  onClick={() => {
+                    setStatusFilter('all');
+                    setQuery('');
+                    setSearchCollapsed(new Set());
+                    document.getElementById('session-search')?.focus();
+                  }}
+                />
+              )}
             </p>
           )}
         </section>
