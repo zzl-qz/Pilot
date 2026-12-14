@@ -77,3 +77,15 @@ export function groupSessionsByProject(projects: readonly ProjectSummary[] | nul
   }
   return groups;
 }
+
+/** 对照选择器和顶栏共享同一份候选，不能把草稿、归档或私有侧聊当成另一条主会话。 */
+export function comparisonOptions(
+  sessions: readonly SessionSummary[], currentId: string | null, sideChats: readonly { id: string }[]
+) {
+  const current = sessions.find(item => item.id === currentId);
+  const excluded = new Set(sideChats.map(item => item.id));
+  const choices = sessions.filter(item => item.id !== currentId && !item.archived && !item.isBlank && !excluded.has(item.id));
+  const preferred = choices.find(item => item.id === current?.forkedFromSessionId)
+    ?? choices.find(item => item.projectId === current?.projectId) ?? choices[0];
+  return { choices, preferred };
+}

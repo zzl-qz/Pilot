@@ -370,7 +370,7 @@ export interface StoreActions {
   loadSessions(options?: StrictOptions): Promise<SessionSummary[]>;
   startNewSession(options?: Partial<DraftSession>): null;
   ensureSession(): Promise<string | null>;
-  activate(id: string): Promise<boolean>;
+  activate(id: string, options?: { compareWith?: string | null }): Promise<boolean>;
   loadHistory(): Promise<boolean>;
   loadHistoryAround(sequence: number): Promise<boolean>;
   returnToLatest(): Promise<boolean>;

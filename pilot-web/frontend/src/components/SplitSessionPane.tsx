@@ -1,4 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { splitAttachmentMarkers } from '../lib/attachments/attachments.js';
+import { readDraft, writeDraft } from '../lib/drafts.js';
+import { comparisonOptions } from '../lib/project/sessions.js';
+import { safeSessionStorage } from '../lib/safe-storage.js';
+import { submissions } from '../lib/submissions.js';
+import { SubmissionNotice } from './SubmissionNotice.js';
 import { apiJson } from '../api.js';
 import { errorInfo } from '../lib/errors.js';
 import { isRunEnd, RUN_END_EVENTS } from '../lib/events.js';
@@ -28,6 +34,7 @@ interface CompareResponse {
 }
 interface TranscriptTurn {
   key: string; role: 'user' | 'assistant'; text: string;
+  userBody?: string; attachmentNames?: string[];
   sequence: number; timestamp?: string | number; runId?: string | null;
 }
 interface QuickChip { id: string; label: string; tag: string; }
@@ -49,10 +56,18 @@ function appendTurnFromEvent(turns: TranscriptTurn[], event: EventEnvelope): Tra
   const payload = (event.payload || {}) as Record<string, unknown>;
   if (event.type === 'user.message' || event.type === 'run.started') {
     const text = String(payload.input || payload.text || '');
-    if (!text.trim()) return turns;
+    const { body, files } = splitAttachmentMarkers(text);
+    const names = files.map(file => file.name);
+    if (Array.isArray(payload.attachments)) {
+      for (const item of payload.attachments) {
+        if (typeof item?.name === 'string' && item.name && !names.includes(item.name)) names.push(item.name);
+      }
+    }
+    if (!body.trim() && !names.length) return turns;
     const prev = turns[turns.length - 1];
-    if (prev && prev.role === 'user' && sameUserInput(prev.text, text)) return turns;
-    return [...turns, { key: `u-${event.sequence}-${turns.length}`, role: 'user', text, sequence: event.sequence, timestamp: event.timestamp, runId: event.runId }];
+    if (prev?.role === 'user' && sameUserInput(prev.text, text) && (!prev.runId || !event.runId || prev.runId === event.runId)
+      && prev.attachmentNames?.join('\0') === names.join('\0')) return turns;
+    return [...turns, { key: `u-${event.sequence}-${turns.length}`, role: 'user', text, userBody: body, attachmentNames: names, sequence: event.sequence, timestamp: event.timestamp, runId: event.runId }];
   }
   if (event.type === 'assistant.block') {
     if (payload.kind !== 'text' || !payload.settled || payload.aborted) return turns;
@@ -113,7 +128,14 @@ export function SplitSessionPane({
   const [chatLoading, setChatLoading] = useState(false);
   const [chatError, setChatError] = useState('');
   const [running, setRunning] = useState(false);
-  const [draft, setDraft] = useState('');
+  const draftId = 'compare:' + compareSessionId;
+  const [draft, setDraft] = useState(() => readDraft(safeSessionStorage(), draftId));
+  const [revision, setRevision] = useState(0);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
   const [sending, setSending] = useState(false);
   const [compareData, setCompareData] = useState<CompareResponse | null>(null);
   const [diffLoading, setDiffLoading] = useState(false);
@@ -121,8 +143,12 @@ export function SplitSessionPane({
   const [expandedFiles, setExpandedFiles] = useState<Record<string, boolean>>({});
   const composingRef = useRef(false);
   const chatScrollRef = useRef<HTMLDivElement>(null);
+  const followBottom = useRef(true);
 
-  const selectableSessions = useMemo(() => sessions.filter((item) => !item.archived || item.id === compareSessionId), [sessions, compareSessionId]);
+  const sideChats = useStore(state => state.sideChats.items);
+  const { choices: selectableSessions } = useMemo(
+    () => comparisonOptions(sessions, primarySessionId, sideChats), [sessions, primarySessionId, sideChats]
+  );
   const compareSessionMeta = useMemo(() => sessions.find((item) => item.id === compareSessionId) ?? null, [sessions, compareSessionId]);
 
   const loadLineage = useCallback(async () => {
@@ -150,30 +176,32 @@ export function SplitSessionPane({
     finally { setDiffLoading(false); }
   }, [primarySessionId, compareSessionId]);
 
-  const loadChatSnapshot = useCallback(async () => {
+  const loadChatSnapshot = useCallback(async (signal: AbortSignal) => {
     if (!compareSessionId) return null;
     setChatLoading(true); setChatError('');
     try {
       const [history, active] = await Promise.all([
-        apiJson<{ events?: EventEnvelope[] }>(`/api/sessions/${encodeURIComponent(compareSessionId)}/history?limit=120`),
-        apiJson<{ runId?: string | null }>(`/api/sessions/${encodeURIComponent(compareSessionId)}/runs/active`)
+        apiJson<{ events?: EventEnvelope[] }>(`/api/sessions/${encodeURIComponent(compareSessionId)}/history?limit=120`, { signal }),
+        apiJson<{ runId?: string | null }>(`/api/sessions/${encodeURIComponent(compareSessionId)}/runs/active`, { signal })
       ]);
+      if (signal.aborted) return null;
       const events = history?.events || [];
       setTurns(extractTurns(events)); setLiveReply(''); setRunning(Boolean(active?.runId));
       return events.reduce((max, event) => Math.max(max, Number(event.sequence) || 0), 0);
-    } catch (loadError) { setChatError(errorInfo(loadError).message || '读取对照会话历史失败'); return null; }
-    finally { setChatLoading(false); }
+    } catch (loadError) {
+      if (!signal.aborted) setChatError(errorInfo(loadError).message || '读取对照会话历史失败');
+      return null;
+    } finally { if (!signal.aborted) setChatLoading(false); }
   }, [compareSessionId]);
 
   useEffect(() => { void loadLineage(); }, [loadLineage]);
 
   useEffect(() => {
     if (!compareSessionId) return undefined;
-    let cancelled = false;
+    const controller = new AbortController();
     let source: EventSource | null = null;
-    setTurns([]); setLiveReply(''); setChatError('');
-    void loadChatSnapshot().then((lastSeq) => {
-      if (cancelled || lastSeq == null || typeof EventSource === 'undefined') return;
+    void loadChatSnapshot(controller.signal).then((lastSeq) => {
+      if (controller.signal.aborted || lastSeq == null || typeof EventSource === 'undefined') return;
       let cursor = lastSeq;
       source = new EventSource(`/api/sessions/${encodeURIComponent(compareSessionId)}/events?after=${cursor}`);
       const handleEvent = (message: MessageEvent<string>) => {
@@ -182,7 +210,7 @@ export function SplitSessionPane({
           console.debug('[split-session-pane] ignored malformed SSE event', parseError);
           return;
         }
-        if (cancelled || envelope.sessionId !== compareSessionId) return;
+        if (controller.signal.aborted || envelope.sessionId !== compareSessionId) return;
         const isPreview = envelope.type === 'assistant.block.preview';
         if (!isPreview && envelope.sequence && envelope.sequence <= cursor) return;
         if (!isPreview) cursor = Math.max(cursor, Number(envelope.sequence) || 0);
@@ -202,15 +230,15 @@ export function SplitSessionPane({
       for (const type of ['user.message', 'run.started', 'assistant.block', 'assistant.block.preview', ...RUN_END_EVENTS]) {
         source.addEventListener(type, handleEvent);
       }
-      source.onerror = () => { if (!cancelled) console.debug('[split-session-pane] SSE interrupted'); };
+      source.onerror = () => { if (!controller.signal.aborted) console.debug('[split-session-pane] SSE interrupted'); };
     });
-    return () => { cancelled = true; source?.close(); };
-  }, [compareSessionId, loadChatSnapshot]);
+    return () => { controller.abort(); source?.close(); };
+  }, [compareSessionId, loadChatSnapshot, revision]);
 
   useEffect(() => { if (mode === 'diff') void loadDiff(); }, [mode, loadDiff]);
   useEffect(() => {
     const container = chatScrollRef.current;
-    if (container && mode === 'chat') container.scrollTop = container.scrollHeight;
+    if (container && mode === 'chat' && followBottom.current) container.scrollTop = container.scrollHeight;
   }, [turns.length, liveReply, mode]);
 
   const handleSendReply = async () => {
@@ -218,10 +246,14 @@ export function SplitSessionPane({
     if (!trimmed || !compareSessionId || sending) return;
     setSending(true); setChatError('');
     try {
-      await apiJson(`/api/sessions/${encodeURIComponent(compareSessionId)}/messages`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ content: trimmed })
-      });
-      setDraft(''); setRunning(true); void loadChatSnapshot();
+      const result = await submissions.submit(compareSessionId, { content: trimmed }, () => alive.current);
+      if (result.state !== 'accepted') throw Error(result.message || '对照会话已切换，消息未发送');
+      const storage = safeSessionStorage();
+      if (readDraft(storage, draftId) === draft) writeDraft(storage, draftId, '');
+      if (!alive.current) return;
+      followBottom.current = true;
+      setDraft('');
+      setRevision(value => value + 1);
     } catch (sendError) {
       setChatError(errorInfo(sendError).message || '向对照会话发送消息失败');
     } finally { setSending(false); }
@@ -230,7 +262,7 @@ export function SplitSessionPane({
   const quickChips = useMemo<QuickChip[]>(() => {
     const map = new Map<string, QuickChip>();
     const addChip = (id: string | null | undefined, label: string, tag: string) => {
-      if (!id || id === compareSessionId || map.has(id)) return;
+      if (!id || id === compareSessionId || map.has(id) || !selectableSessions.some(item => item.id === id)) return;
       map.set(id, { id, label: label || id, tag });
     };
     if (compareLineage?.forkedFromSessionId) addChip(compareLineage.forkedFromSessionId, compareLineage.forkedFromTitle || '原对话', '来源');
@@ -238,7 +270,7 @@ export function SplitSessionPane({
     if (primaryLineage?.forkedFromSessionId) addChip(primaryLineage.forkedFromSessionId, primaryLineage.forkedFromTitle || '主对话来源', '主源');
     for (const child of primaryLineage?.children || []) addChip(child.id, child.title, '同源分支');
     return [...map.values()].slice(0, 6);
-  }, [compareLineage, primaryLineage, compareSessionId]);
+  }, [compareLineage, primaryLineage, compareSessionId, selectableSessions]);
 
   const lineageNotice = useMemo(() => {
     if (compareLineage?.forkedFromSessionId) {
@@ -290,7 +322,7 @@ export function SplitSessionPane({
             />
             <IconActionButton
               size="xs" variant="ghost" label="刷新对照内容" title="刷新对照内容" icon={<Icon name="refresh" />}
-              onClick={() => { void loadLineage(); if (mode === 'chat') void loadChatSnapshot(); else void loadDiff(); }}
+              onClick={() => { void loadLineage(); if (mode === 'chat') setRevision(value => value + 1); else void loadDiff(); }}
             />
             <IconActionButton size="xs" variant="ghost" label="关闭分屏" title="关闭分屏对照" icon={<Icon name="close" />} onClick={onClose} />
           </div>
@@ -298,10 +330,10 @@ export function SplitSessionPane({
         <div className="split-pane-picker-row">
           <label className="split-pane-picker-label" htmlFor="split-session-select">对照会话</label>
           <select id="split-session-select" className="split-pane-select" value={compareSessionId} onChange={(event) => onChangeCompareSession(event.target.value)}>
-            {selectableSessions.length === 0 && <option value={compareSessionId}>{displayTitle}</option>}
+            {!selectableSessions.some(item => item.id === compareSessionId) && <option value={compareSessionId}>{displayTitle}</option>}
             {selectableSessions.map((item) => (
               <option key={item.id} value={item.id}>
-                {item.title || item.id}{item.id === primarySessionId ? '（当前主视图）' : ''}
+                {item.title || item.id}
               </option>
             ))}
           </select>
@@ -326,10 +358,10 @@ export function SplitSessionPane({
             {lineageNotice.sequence > 0 && <span className="split-pane-mono"> · #{lineageNotice.sequence}</span>}
           </span>
           <div className="split-pane-lineage-actions">
-            {lineageNotice.originId !== compareSessionId && (
+            {lineageNotice.originId !== compareSessionId && selectableSessions.some(item => item.id === lineageNotice.originId) && (
               <ActionButton size="xs" variant="ghost" label="对照原对话" onClick={() => onChangeCompareSession(lineageNotice.originId)} />
             )}
-            {lineageNotice.originId !== primarySessionId && (
+            {selectableSessions.some(item => item.id === lineageNotice.originId) && (
               <ActionButton size="xs" variant="ghost" label="主视图打开" onClick={() => onSwitchPrimary(lineageNotice.originId)} />
             )}
           </div>
@@ -352,11 +384,20 @@ export function SplitSessionPane({
         })}
       </div>
 
+      <SubmissionNotice sessionId={compareSessionId} />
       {mode === 'chat' ? (
         <ChatCompareView
-          scrollRef={chatScrollRef} turns={turns} liveReply={liveReply} loading={chatLoading} error={chatError}
+          scrollRef={chatScrollRef}
+          onScroll={node => {
+            followBottom.current = node.scrollHeight - node.clientHeight - node.scrollTop < 48;
+          }}
+          turns={turns} liveReply={liveReply} loading={chatLoading} error={chatError}
           running={running} draft={draft} sending={sending} composingRef={composingRef}
-          onDraftChange={setDraft} onSend={() => void handleSendReply()}
+          onDraftChange={(value) => {
+            setDraft(value);
+            writeDraft(safeSessionStorage(), draftId, value);
+          }}
+          onSend={() => void handleSendReply()}
         />
       ) : (
         <WorktreeDiffView
@@ -371,9 +412,10 @@ export function SplitSessionPane({
 }
 
 function ChatCompareView({
-  scrollRef, turns, liveReply, loading, error, running, draft, sending, composingRef, onDraftChange, onSend
+  scrollRef, onScroll, turns, liveReply, loading, error, running, draft, sending, composingRef, onDraftChange, onSend
 }: {
   scrollRef: RefObject<HTMLDivElement | null>; turns: TranscriptTurn[]; liveReply: string;
+  onScroll: (node: HTMLDivElement) => void;
   loading: boolean; error: string; running: boolean; draft: string; sending: boolean;
   composingRef: RefObject<boolean>; onDraftChange: (value: string) => void; onSend: () => void;
 }) {
@@ -395,7 +437,16 @@ function ChatCompareView({
             </header>
             {turn.role === 'assistant'
               ? <div className="split-pane-turn-markdown"><MarkdownBody text={turn.text} /></div>
-              : <p className="split-pane-turn-text">{turn.text}</p>}
+              : (
+                <>
+                  {turn.userBody && <p className="split-pane-turn-text">{turn.userBody}</p>}
+                  {turn.attachmentNames?.map((name, index) => (
+                    <span key={index} className="split-pane-attachment">
+                      <Icon name="file" />{name}
+                    </span>
+                  ))}
+                </>
+              )}
           </article>
         ))}
         {liveReply && (
@@ -410,17 +461,21 @@ function ChatCompareView({
   return (
     <section className="split-pane-chat" aria-label="对照会话消息流">
       {error && <p className="split-pane-alert" role="alert">{error}</p>}
-      <div ref={scrollRef} className="split-pane-messages">{body}</div>
+      <div ref={scrollRef} className="split-pane-messages" onScroll={event => onScroll(event.currentTarget)}>{body}</div>
       <form className="split-pane-composer" onSubmit={(event) => { event.preventDefault(); if (!composingRef.current) onSend(); }}>
         <textarea
           className="split-pane-textarea" rows={2} placeholder="直接向此对照会话发消息（Enter 发送，Shift+Enter 换行）…"
           aria-label="向对照会话发送消息" value={draft} disabled={sending}
           onCompositionStart={() => { composingRef.current = true; }} onCompositionEnd={() => { composingRef.current = false; }}
           onChange={(event) => onDraftChange(event.target.value)}
-          onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !composingRef.current) { event.preventDefault(); onSend(); } }}
+          onKeyDown={(event) => {
+            if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229 || composingRef.current) return;
+            event.preventDefault();
+            if (!event.repeat && !sending) onSend();
+          }}
         />
         <div className="split-pane-composer-bar">
-          <span className="split-pane-composer-hint">{running ? '该分支正在运行，新消息将自动排队' : '并排独立发送，不干扰主视图'}</span>
+          <span className="split-pane-composer-hint">{running ? '该分支正在运行，新消息将自动排队' : '仅发送到当前对照会话'}</span>
           <ActionButton type="submit" size="xs" variant="primary" label={sending ? '发送中…' : '发送'} disabled={sending || !draft.trim()} />
         </div>
       </form>

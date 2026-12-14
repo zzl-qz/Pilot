@@ -9,6 +9,7 @@ import { initialThread } from '../thread-reducer.js';
 import { humanizeError } from '../lib/errors.js';
 import { loadInputHistory } from '../lib/input-history.js';
 import { DRAFT_STORAGE as localStore, readDraft, writeDraft, dropDraft, dropDraftSnapshot } from '../lib/drafts.js';
+import { safeSessionStorage } from '../lib/safe-storage.js';
 import { normalizePermission } from '../lib/permission.js';
 import { sortSessions } from '../lib/project/sessions.js';
 import { sideChatsFor, writeSideChats } from '../lib/side-chat.js';
@@ -127,6 +128,7 @@ function resetSessionState(draft: StoreState) {
   draft.ui.mirror = emptyMirror();
   draft.ui.agentsDockOpen = false;
   draft.ui.queueEdit = null;
+  draft.ui.splitCompareSessionId = null;
   if (typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 960px)').matches) draft.ui.sidebarOpen = false;
   draft.ui.draftFiles = [];
   draft.ui.checkpointDialog = null;
@@ -262,6 +264,9 @@ export function createSessionActions({ set, get }: StoreContext, { closeStreams,
         draft.workspace = workspace || '';
         draft.currentProjectId = projectId;
         draft.sessionTitle = '';
+        if (typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 960px)').matches) {
+          draft.ui.inspectorOpen = false;
+        }
         draft.ui.reviewExpanded = false;
         // 新任务还没有会话，也就没有可归属的侧边对话；面板留着空态等第一条消息
         draft.sideChats.activeId = null;
@@ -338,7 +343,7 @@ export function createSessionActions({ set, get }: StoreContext, { closeStreams,
       finally { if (sessionCreation?.promise === promise) sessionCreation = null; }
     },
 
-    async activate(sessionId) {
+    async activate(sessionId, { compareWith } = {}) {
       const activation = ++activationSequence;
       const current = () => activation === activationSequence && get().sessionId === sessionId;
       const previous = get();
@@ -350,6 +355,8 @@ export function createSessionActions({ set, get }: StoreContext, { closeStreams,
       set((draft) => {
         resetSessionState(draft);
         draft.sessionId = sessionId;
+        // 主动选择会话时退出对照，只有显式交换主视图才保留原会话。
+        if (compareWith && compareWith !== sessionId) draft.ui.splitCompareSessionId = compareWith;
         draft.draftSession = null;
         if (cached) {
           // 命中内存 LRU 快照：0ms 瞬切渲染，后台静默核验 revision 并按旧游标续接 SSE
@@ -506,7 +513,10 @@ export function createSessionActions({ set, get }: StoreContext, { closeStreams,
     async archiveSession(id, archived = true) {
       try {
         await api.archiveSession(id, archived);
-        if (archived) snapshots.delete(id);
+        if (archived) {
+          snapshots.delete(id);
+          if (get().ui.splitCompareSessionId === id) get().setUi({ splitCompareSessionId: null });
+        }
         await get().loadSessions();
         if (archived && get().sessionId === id) {
           const next = get().sessions.find((session) => !session.archived);
@@ -532,6 +542,8 @@ export function createSessionActions({ set, get }: StoreContext, { closeStreams,
         snapshots.delete(id);
         // 会话没了，它的草稿正文与附件副本也不再需要
         dropDraft(localStore, id);
+        dropDraft(safeSessionStorage(), 'compare:' + id);
+        if (get().ui.splitCompareSessionId === id) get().setUi({ splitCompareSessionId: null });
         dropDraftSnapshot(localStore, id);
         // 先本地摘掉这一行：后端的清理是异步的，紧接着的列表可能还带着它
         set((draft) => { draft.sessions = (draft.sessions || []).filter((session) => session.id !== id); });

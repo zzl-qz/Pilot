@@ -869,7 +869,9 @@ test('activate 切换会话后不再晚到调用 composerApi.setText 抹除已�
     }
   });
   try {
+    useStore.getState().setUi({ splitCompareSessionId: 'other' });
     assert.equal(await useStore.getState().activate('s-draft'), true);
+    assert.equal(useStore.getState().ui.splitCompareSessionId, null, '切换主会话后不能继续向旧的对照会话发消息');
     assert.equal(setTextCalls, 0);
   } finally {
     closeStreams();

@@ -258,6 +258,8 @@
 .split-pane-diff { gap: var(--space-3); }
 
 .split-pane-turn {
+  flex: none;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
@@ -277,14 +279,29 @@
 .split-pane-turn-text,
 .split-pane-turn-markdown {
   margin: 0;
-  font-size: var(--text-sm);
-  line-height: 1.55;
+  font-size: var(--text-base);
+  line-height: 1.65;
   color: var(--ink-primary);
   min-width: 0;
 }
 
 .split-pane-turn-text { white-space: pre-wrap; word-break: break-word; }
-.split-pane-turn-markdown { overflow-wrap: anywhere; }
+.split-pane-attachment {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  padding: var(--space-1) var(--space-2);
+  margin: var(--space-1) var(--space-1) 0 0;
+  border-radius: var(--radius-sm);
+  background: var(--surface-canvas);
+  border: 1px solid var(--border-subtle);
+  font-size: var(--text-xs);
+}
+.split-pane-turn-markdown { overflow-wrap: anywhere; overflow-x: auto; }
+.split-pane-turn-markdown :is(th, td) { padding: var(--space-1) var(--space-2); text-align: start; }
+.split-pane-turn-markdown :is(p, table, pre) + :is(p, table, pre) { margin-block-start: var(--space-2); }
 
 /* === 双 Worktree 代码差异视图 === */
 .split-pane-diff-summary {

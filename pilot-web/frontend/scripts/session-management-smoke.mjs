@@ -96,14 +96,19 @@ async function run(page,name) {
   await page.evaluate(()=>window.failSend=false);assert.equal(await page.evaluate(()=>store.getState().submitInput('继续完善旧会话',[])),true);
   await page.waitForFunction(()=>document.querySelector('.session-row').dataset.sessionId==='older');await page.reload();await row('older').waitFor();assert.equal((await order())[0],'older');
   await open('recent');await action('重命名');await input.fill('当前对话的新名称');await save.click();await page.waitForFunction(()=>store.getState().sessionTitle==='当前对话的新名称');
-  await page.evaluate(()=>window.failArchive=true);
+  await page.evaluate(() => {
+    store.getState().setUi({ splitCompareSessionId: 'third' });
+    window.failArchive = true;
+  });
   await open('third');await action('归档');
   const retry=page.getByRole('dialog',{name:'会话操作失败',exact:true});
   await retry.getByRole('alert').waitFor();
   assert.equal(await page.evaluate(()=>store.getState().sessions.find(s=>s.id==='third').archived),false);
+  assert.equal(await page.evaluate(() => store.getState().ui.splitCompareSessionId), 'third', '归档失败不能关闭对照');
   await page.evaluate(()=>window.failArchive=false);
   await retry.getByRole('button',{name:'重试',exact:true}).click();
   await page.waitForFunction(()=>store.getState().sessions.find(s=>s.id==='third').archived);
+  assert.equal(await page.evaluate(() => store.getState().ui.splitCompareSessionId), null, '归档成功后关闭旧对照');
   assert.equal(await page.evaluate(()=>archiveAttempts),2);
   await page.getByRole('button',{name:'收起「Pilot」',exact:true}).click();
   await page.getByRole('searchbox',{name:'搜索对话',exact:true}).fill('跨平台');
