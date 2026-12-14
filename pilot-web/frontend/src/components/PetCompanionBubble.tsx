@@ -6,6 +6,7 @@ import { Icon } from './Icon.jsx';
 import { ActionButton } from './ui/ActionButton.js';
 import { IconActionButton } from './ui/IconActionButton.js';
 import { StatusPill, type StatusPillTone } from './ui/StatusPill.js';
+import { PetDoroWorkbench } from './PetDoroWorkbench.js';
 
 export interface PetBubbleCallbacks {
   readonly onPat: () => void;
@@ -233,13 +234,14 @@ export function PetCompanionBubble(props: PetCompanionBubbleProps) {
   const { planDone, planTotal, prefs, canResetPosition, callbacks } = props;
   const cls = `pet-bubble${bubbleBelow ? ' is-below' : ''}${bubbleAlignLeft ? ' is-align-left' : ''}`;
   return (
-    <div className={cls} role="status" aria-live="polite">
+    <div className={cls} role="dialog" aria-label="Doro 快捷操作">
       <PetBubbleHead view={view} pillTone={pillTone} elapsedLabel={elapsedLabel}
         patCount={prefs.patCount} callbacks={callbacks} />
       <p className="pet-line">{displayLine}</p>
       {planTotal > 0 && <PetPlanBar planDone={planDone} planTotal={planTotal} />}
       <p className="pet-detail">{view.detail}</p>
       <PetActions mood={view.mood} />
+      <PetDoroWorkbench />
       <PetBubbleFoot autoPeek={prefs.autoPeek} canResetPosition={canResetPosition} callbacks={callbacks} />
     </div>
   );

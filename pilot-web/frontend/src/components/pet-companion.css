@@ -226,8 +226,12 @@
   position: absolute;
   right: 4px;
   bottom: calc(100% + 10px);
-  width: 248px;
-  max-width: min(248px, calc(100vw - 32px));
+  width: 296px;
+  max-width: min(296px, calc(100vw - 32px));
+  max-height: min(640px, calc(100vh - 96px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
   padding: var(--space-3);
   background: var(--surface-popover);
   border: 1px solid var(--border-default);
@@ -351,6 +355,122 @@
   flex-wrap: wrap;
   gap: var(--space-1);
 }
+
+.pet-workbench {
+  display: grid;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.pet-quick-actions,
+.pet-command-actions,
+.pet-workbench-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.pet-command {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.pet-schedule-card {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-canvas);
+}
+
+.pet-schedule-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin: 0;
+  font-size: var(--text-xs);
+}
+
+.pet-schedule-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.pet-schedule-when {
+  flex: none;
+  color: var(--ink-tertiary);
+}
+
+.pet-command-field {
+  position: relative;
+}
+
+.pet-command-input {
+  width: 100%;
+  min-height: var(--space-7);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--surface-canvas);
+  color: var(--ink-primary);
+  font-family: inherit;
+  font-size: var(--text-sm);
+  outline: none;
+}
+
+.pet-command-input::placeholder {
+  color: var(--ink-tertiary);
+}
+
+.pet-command-input:focus-visible {
+  border-color: var(--accent-border);
+  box-shadow: var(--focus-shadow);
+}
+
+.pet-command-menu {
+  position: absolute;
+  z-index: 2;
+  left: 0;
+  right: 0;
+  top: calc(100% + 4px);
+  display: grid;
+  max-height: 168px;
+  overflow-y: auto;
+  padding: var(--space-1);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--surface-popover);
+  box-shadow: var(--shadow-pop);
+}
+
+.pet-command-menu .pet-command-option {
+  justify-content: flex-start;
+  text-align: left;
+}
+
+.pet-command-menu .pet-command-option.is-active {
+  background: var(--accent-surface-solid);
+  color: var(--accent-primary);
+}
+
+.pet-feedback {
+  margin: 0;
+  font-size: var(--text-xs);
+  line-height: 1.4;
+  color: var(--ink-tertiary);
+}
+
+.pet-feedback.is-ok { color: var(--status-ok-ink); }
+.pet-feedback.is-warn { color: var(--status-warn-ink); }
+.pet-feedback.is-error { color: var(--status-danger-ink); }
 
 .pet-bubble-foot {
   display: flex;

@@ -203,7 +203,7 @@ export function defaultPetPosition(viewport: { width: number; height: number }):
 }
 
 /** 根据桌宠当前水平坐标决定气泡对齐方向，拖到屏幕左侧时向右展开，绝不裁出左视口。 */
-export function petBubbleAlignLeft(x: number, bubbleWidth = 248): boolean {
+export function petBubbleAlignLeft(x: number, bubbleWidth = 296): boolean {
   return Number(x) < bubbleWidth + 12;
 }
 
