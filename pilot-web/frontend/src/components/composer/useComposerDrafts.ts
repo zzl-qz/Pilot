@@ -1,10 +1,11 @@
 import { useEffect, useRef, type RefObject } from 'react';
 import type { DraftAttachment } from '../../types/input.js';
 import { useStore } from '../../store.js';
+import { safeSessionStorage } from '../../lib/safe-storage.js';
+import { saveWorkbenchView } from '../../lib/workbench-sync.js';
 import { createComposerInput } from '../../lib/composer-input.js';
 import {
   DRAFT_STORAGE as localStore,
-  dropDraft,
   dropDraftSnapshot,
   readDraft,
   readDraftSnapshot,
@@ -159,8 +160,13 @@ export function useComposerDrafts({
         onDraftChangeRef.current();
       }
     });
-    const flushSnapshotOnUnload = () => {
-      flushDraftText(useStore.getState().sessionId);
+    const flushSnapshotOnUnload = (event: PageTransitionEvent) => {
+      const state = useStore.getState();
+      // 浏览器原生刷新不会经过工作台的重新载入入口，沿用同一份单次恢复记录。
+      if (!event.persisted && state.ready && (state.sessionId || state.draftSession)) {
+        saveWorkbenchView(safeSessionStorage(), state);
+      }
+      flushDraftText(state.sessionId);
       if (snapshotTimer.current) {
         window.clearTimeout(snapshotTimer.current);
         snapshotTimer.current = null;
@@ -230,6 +236,9 @@ export function useComposerDrafts({
     const previous = previousSessionRef.current;
     // 首条消息落库时保留编辑器；真正切换会话才换草稿。
     if (previous == null && sessionId && submittingRef.current && submittingEpochRef.current === useStore.getState().sessionEpoch) {
+      // 首发创建会话时，仍在防抖期的文字要改写到已分配的 ID。
+      // 否则请求较慢时，旧定时器会把已发送内容写回下一次新任务。
+      flushDraftText(sessionId);
       previousSessionRef.current = sessionId;
       return;
     }
@@ -297,7 +306,8 @@ export function useComposerDrafts({
     hadAttachmentsRef.current = false;
     draftFilesRef.current.clear();
     sessionDraftsRef.current.delete(ownerSession);
-    dropDraft(localStore, currentSession);
+    // 回包时编辑框可能已有下一条消息，保留新输入。
+    writeDraft(localStore, currentSession, inputRef.current?.getText() || '');
     dropDraftSnapshot(localStore, currentSession);
     if (!ownerSession) dropDraftSnapshot(localStore, null);
   }

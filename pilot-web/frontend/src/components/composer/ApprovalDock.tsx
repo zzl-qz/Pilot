@@ -550,7 +550,7 @@ function ApprovalCard({
               disabled={cardBusy}
               title={index === 0 ? `拒绝 (${altShortcut('N')})` : undefined}
               aria-keyshortcuts={index === 0 ? 'Alt+N' : undefined}
-              endContent={index === 0 ? <Kbd keys="alt+n" className="approval-kbd" /> : undefined}
+              endContent={index === 0 ? <span aria-hidden="true"><Kbd keys="alt+n" className="approval-kbd" /></span> : undefined}
               onClick={() => resolve(item.callId, false)}
             />
           )}
@@ -561,7 +561,7 @@ function ApprovalCard({
             disabled={cardBusy}
             title={index === 0 ? `批准 (${altShortcut('Y')})` : undefined}
             aria-keyshortcuts={index === 0 ? 'Alt+Y' : undefined}
-            endContent={index === 0 ? <Kbd keys="alt+y" className="approval-kbd" /> : undefined}
+            endContent={index === 0 ? <span aria-hidden="true"><Kbd keys="alt+y" className="approval-kbd" /></span> : undefined}
             onClick={() =>
               resolve(
                 item.callId,

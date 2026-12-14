@@ -142,6 +142,17 @@ async function run(page, name) {
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await page.screenshot({ path: join(output, `${name}-${width}.png`), animations: 'disabled' });
   }
+  // 浏览器原生重载不经过 Ctrl/⌘+R，恢复新任务时不能跳回最近完成的会话。
+  await page.evaluate(() => store.getState().startNewSession());
+  await input.fill('未发送的新任务');
+  const draftWorkspace = await page.evaluate(() => store.getState().workspace);
+  await page.reload();
+  await page.waitForFunction(() => window.store?.getState().ready);
+  assert.equal(await page.evaluate(() => store.getState().sessionId), null);
+  assert.equal(await page.evaluate(() => store.getState().workspace), draftWorkspace);
+  await page.waitForFunction(() => document.querySelector('#input-flow')?.innerText.includes('未发送的新任务'));
+  await page.evaluate(() => store.getState().activate('two'));
+  await page.waitForFunction(() => document.querySelector('#input-flow')?.innerText.includes('保留中文草稿和附件'));
   assert.deepEqual(errors, []);
   assert.equal(calls.some(call => /\/(messages|cancel|pause)$/.test(call.path) && call.method !== 'GET'), false);
   console.log(`${name}: PASS HTTP/SSE 同步、附件/草稿/滚动保留、失败重试、快捷键、重载恢复、存储/输入法边界、真实轮询、三种宽度`);

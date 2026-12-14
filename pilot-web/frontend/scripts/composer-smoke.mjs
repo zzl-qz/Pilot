@@ -59,21 +59,31 @@ async function checkToolbarLayout(page, name) {
               runId: running ? 'run-layout' : null,
               settingsData: { ...store.getState().settingsData, model: longName ? 'provider/very-long-model-name-for-narrow-chat-panels-2026' : 'gpt-5.6-sol' },
               contextStatus: { usedTokens: 100000, limitTokens: 100000 },
-              runUsage: { details: { observedCacheRequests: 1, observedCacheInputTokens: 100000, cacheReadTokens: 99900 } }
+              runUsage: { details: {
+                observedCacheRequests: 1, observedCacheInputTokens: 100000, cacheReadTokens: 99900,
+                ...(running ? { pricedRequests: 1, costs: { USD: 0.042 } } : {})
+              } }
             });
             store.getState().composerApi?.setText(running ? '运行中补充下一步' : '');
           }, { width, longName, zoom, running });
           await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
           const problems = await page.locator('.composer-bar').evaluate(bar => {
             const bounds = bar.getBoundingClientRect();
-            const controls = [...bar.querySelectorAll('button')].map(el => ({ id: el.id || el.className, rect: el.getBoundingClientRect() }));
+            const controls = [...bar.querySelectorAll('button, #session-cost-indicator')].map(el => ({ id: el.id || el.className, rect: el.getBoundingClientRect() }));
             const issues = controls.filter(({ rect }) => rect.left < bounds.left - 1 || rect.right > bounds.right + 1 || rect.bottom > bounds.bottom + 1).map(({ id }) => `溢出: ${id}`);
             controls.forEach((a, i) => controls.slice(i + 1).forEach(b => {
               if (Math.min(a.rect.right, b.rect.right) - Math.max(a.rect.left, b.rect.left) > 1 && Math.min(a.rect.bottom, b.rect.bottom) - Math.max(a.rect.top, b.rect.top) > 1) issues.push(`重叠: ${a.id}/${b.id}`);
             }));
+            const percent = bar.querySelector('#context-chip .composer-context-pct');
+            const rect = percent?.getBoundingClientRect();
+            const clip = percent?.parentElement?.getBoundingClientRect();
+            if (!rect || !clip || rect.width < 1 || rect.left < clip.left - 1 || rect.right > clip.right + 1) {
+              issues.push('上下文百分比文字被裁掉');
+            }
             return issues;
           });
           assert.deepEqual(problems, [], `${name}: viewport=${viewport}, composer=${width}, longName=${longName}, zoom=${zoom}, running=${running}`);
+          if (running) assert.equal(await page.locator('#session-cost-indicator').innerText(), 'USD 0.042');
           if (running && width === 760) {
             const sendText = await page.locator('#send').innerText();
             assert.match(sendText, /加入下一步/);

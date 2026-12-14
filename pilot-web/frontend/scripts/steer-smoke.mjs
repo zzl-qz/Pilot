@@ -88,12 +88,34 @@ browser = await chromium.launch(browserOptions({ headless: true }));
 
   // 旧运行结束立即接跑新运行：纠正未命中事件，内容放回输入框
   await input.fill('再核对标题');
-  await page.getByRole('button', { name: /纠正本轮/ }).click();
+  assert.equal(await steer.getAttribute('aria-keyshortcuts'), 'Alt+Enter');
+  await input.press('Alt+Enter');
   await page.waitForFunction(() => window.steers.length === 2);
   await page.evaluate(() => window.store.setState({ runId: 'run-2' }));
   await page.waitForFunction(() => window.notices.some(text => /本轮已结束，纠正可能未被应用/.test(text)));
   assert.equal(await page.evaluate(() => window.store.getState().composerApi.getText()), '再核对标题', '未应用时保留文本');
 
+  // 纠正请求飞行期间新输入的内容必须保留，别的纠正事件也不能代替本次确认。
+  await page.evaluate(() => {
+    window.api.steer = async (_id, body) => new Promise(resolve => {
+      window.completeSteer = () => resolve({ runId: body.runId });
+    });
+  });
+  await input.fill('延迟确认');
+  await steer.click();
+  await page.waitForFunction(() => !!window.completeSteer);
+  await input.fill('下一步的草稿');
+  await page.evaluate(() => window.completeSteer());
+  await page.getByRole('button', { name: /纠正等待应用/ }).waitFor();
+  assert.equal(await input.innerText(), '下一步的草稿');
+  await page.evaluate(() => window.store.setState(state => ({
+    thread: { ...state.thread, rows: [...state.thread.rows, { type: 'user', text: '其他窗口的内容', steered: true }] }
+  })));
+  await page.waitForFunction(() => window.store.getState().thread.rows.length >= 2);
+  assert.match(await page.locator('#steer-current').innerText(), /等待应用/);
+  await page.evaluate(() => window.store.setState({ runId: 'run-3' }));
+  await steer.waitFor();
+  assert.equal(await input.innerText(), '下一步的草稿');
   // 提交失败时保留文本
   await page.evaluate(() => { window.api.steer = async () => { throw new Error('网络失败'); }; });
   await input.fill('第三段');

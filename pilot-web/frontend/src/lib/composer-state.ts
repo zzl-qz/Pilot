@@ -26,7 +26,7 @@ export function resolveSteerEntry({ running = false, editing = false, hasText = 
     visible,
     disabled,
     label: pending ? '纠正等待应用…' : steering ? '正在提交纠正…' : '纠正本轮',
-    title: '把这段文字作为本轮的方向纠正立即提交，不进入排队；仍可点「加入队列」留到下一轮'
+    title: '这段文字将用于纠正本轮方向，不进入排队。若要稍后处理，请选择「加入下一步」。'
   };
 }
 

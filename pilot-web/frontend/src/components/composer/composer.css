@@ -231,6 +231,18 @@ html[data-theme] .composer-wrap.conversation-composer .composer-input-shell {
   position: relative;
 }
 
+html[data-theme] .composer-input-shell:has(#steer-current) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-1);
+  align-items: start;
+}
+
+html[data-theme] .composer-input-shell #steer-current {
+  color: var(--ink-secondary);
+  min-height: var(--control-md);
+}
+
 html[data-theme] .composer-wrap.conversation-composer .input-flow[data-ghost-active="true"][data-empty="true"]::before {
   opacity: 0;
 }
@@ -525,6 +537,7 @@ html[data-theme] .composer-wrap.conversation-composer .composer .composer-bar {
 
 html[data-theme] .composer-wrap.conversation-composer .composer-left {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1);
   flex: 1 1 auto;
@@ -670,7 +683,7 @@ html[data-theme] .composer-wrap.conversation-composer .model-chip-name {
 }
 
 html[data-theme] .composer-wrap.conversation-composer .composer-context {
-  width: var(--composer-btn-size);
+  width: max-content;
   min-width: var(--composer-btn-size);
   height: var(--composer-btn-size);
   min-height: var(--composer-btn-size);
@@ -2572,6 +2585,13 @@ html[data-theme] .message-queue.message-queue .queue-actions {
   opacity: 1;
 }
 
+html[data-theme] .message-queue.message-queue .queue-actions .queue-edit {
+  flex: none;
+  flex-direction: row;
+  align-items: center;
+  padding-block: 0;
+}
+
 html[data-theme] .message-queue.message-queue .queue-actions .pilot-btn {
   height: var(--control-xs);
   min-height: var(--control-xs);
@@ -2720,6 +2740,14 @@ html[data-theme] .message-queue.message-queue .queue-edit-field {
 }
 
 /* Container queries placed AFTER viewport media queries so ultra-narrow panes (280px x 150% zoom) win cleanly */
+@container composer (max-width: 550px) {
+  html[data-theme] .composer-wrap.conversation-composer .composer #sandbox-chip {
+    width: var(--composer-btn-size);
+    padding-inline: 0;
+  }
+  html[data-theme] .composer-wrap.conversation-composer .composer-sandbox-label { display: none; }
+}
+
 @container composer (max-width: 480px) {
   html[data-theme] .composer-wrap.conversation-composer .composer-model-picker,
   html[data-theme] .composer-wrap.conversation-composer .composer #model-chip {
@@ -2738,7 +2766,19 @@ html[data-theme] .message-queue.message-queue .queue-edit-field {
   }
 }
 
+/* 让操作按真实宽度换行。窄屏短模型名和发送键仍然可以同排。 */
 @container composer (max-width: 390px) {
+  html[data-theme] .composer-wrap.conversation-composer .composer .composer-bar {
+    flex-wrap: wrap;
+  }
+  html[data-theme] .composer-wrap.conversation-composer .composer-left {
+    flex: 1 1 min-content;
+  }
+  html[data-theme] .composer-wrap.conversation-composer .composer #model-chip {
+    padding-inline: var(--space-1);
+  }
+}
+@container composer (max-width: 319px) {
   html[data-theme] .composer-wrap.conversation-composer .composer .composer-bar {
     flex-wrap: wrap;
   }
@@ -2755,7 +2795,6 @@ html[data-theme] .message-queue.message-queue .queue-edit-field {
 }
 
 @container composer (max-width: 340px) {
-  html[data-theme] .composer-wrap.conversation-composer .composer-left,
   html[data-theme] .composer-wrap.conversation-composer .composer-actions {
     flex-wrap: wrap;
   }
@@ -2814,7 +2853,7 @@ html[data-theme] .composer-wrap.conversation-composer .composer #context-chip.pi
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
-  padding-inline: var(--space-2);
+  padding-inline: var(--space-1);
 }
 
 html[data-theme] .composer-wrap.conversation-composer .composer-context-pct {

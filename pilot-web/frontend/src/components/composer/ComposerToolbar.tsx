@@ -75,9 +75,6 @@ export interface ComposerToolbarProps {
   submitting: boolean;
   pendingFiles: number;
   voiceBusy: boolean;
-  steerPending: boolean;
-  hasDraftText: boolean;
-  attachmentCount: number;
   sendAction: ComposerAction;
   sendTitle: string;
   sendShortcut: string;
@@ -86,7 +83,6 @@ export interface ComposerToolbarProps {
   onAddFiles: (files: FileList | null) => void;
   onClearSuggestions: () => void;
   onTriggerSlash: () => void;
-  onSteer: () => Promise<void>;
   onVoiceBusy: (busy: boolean) => void;
   onVoiceText: (text: string) => void;
 }
@@ -100,9 +96,6 @@ export function ComposerToolbar({
   submitting,
   pendingFiles,
   voiceBusy,
-  steerPending,
-  hasDraftText,
-  attachmentCount,
   sendAction,
   sendTitle,
   sendShortcut,
@@ -111,7 +104,6 @@ export function ComposerToolbar({
   onAddFiles,
   onClearSuggestions,
   onTriggerSlash,
-  onSteer,
   onVoiceBusy,
   onVoiceText
 }: ComposerToolbarProps) {
@@ -254,12 +246,8 @@ export function ComposerToolbar({
   }
 
   // 对齐 Antigravity：运行中有草稿时，停止按钮（■）保持独立常驻，不被发送/排队键顶掉；
-  // 插队引导统一收口在上方极简队列条的「立即发送」，不再在底栏反复弹出「纠正本轮」。
+  // 直接纠正放在正文旁，底栏只负责停止与加入下一步。
   const showDedicatedStop = (running || sendAction.mode === 'queue') && !sendAction.stop;
-  void steerPending;
-  void hasDraftText;
-  void attachmentCount;
-  void onSteer;
 
   return (
     <div className="composer-bar">

@@ -8,7 +8,7 @@ import { countChangeFiles } from '../lib/changes.js';
 import { latestRunResult } from '../lib/events.js';
 import { latestThreadChecks, stripView } from '../lib/verification/strip.js';
 import type { BlockingDockKind } from './composer/ComposerDocks.js';
-import { resolveComposerAction, shouldAltEnterSteer } from '../lib/composer-state.js';
+import { resolveComposerAction, resolveSteerEntry, shouldAltEnterSteer } from '../lib/composer-state.js';
 import { resolveActiveSlashMode, stripSlashCommandPrefix, type ActiveSlashMode } from '../lib/commands.js';
 import { expandSmartContextMentions } from '../lib/mention.js';
 import { stepHistory } from '../lib/input-history.js';
@@ -79,7 +79,8 @@ function ComposerDocksHost({
     return Boolean(latest?.resumable && !latest.continued);
   });
   const queueCount = useStore((state) => state.queueEntries.length);
-  const queueActive = useStore((state) => Boolean(state.queueEntries.length || state.ui.queueEdit || state.queueHeld || state.queueWaitingReason));
+  const queueHeld = useStore(state => state.queueHeld);
+  const queueActive = useStore(state => Boolean(state.queueEntries.length || state.ui.queueEdit || state.queueHeld));
   const agentsCount = useStore((state) => Object.keys(state.agents || {}).length);
   const agentsActive = useStore((state) => {
     const list = Object.values(state.agents || {});
@@ -116,7 +117,12 @@ function ComposerDocksHost({
   if (questionCount > 0) present.push({ kind: 'question', label: `待选择 ${questionCount}`, blocking: true });
   if (handoffCount > 0 && !browserOpen) present.push({ kind: 'handoff', label: `浏览器接管 ${handoffCount}`, blocking: true });
   if (resumeActive) present.push({ kind: 'resume', label: '继续任务', blocking: true });
-  if (queueActive) present.push({ kind: 'queue', label: queueCount > 0 ? `排队 ${queueCount}` : '队列待发送' });
+  if (queueActive) {
+    let queueLabel = '队列待发送';
+    if (queueHeld) queueLabel = '队列已暂停';
+    else if (queueCount > 0) queueLabel = `排队 ${queueCount}`;
+    present.push({ kind: 'queue', label: queueLabel });
+  }
   if (agentsActive) present.push({ kind: 'agents', label: `子代理 ${agentsCount}` });
   if (browserControlled) present.push({ kind: 'browser', label: '浏览器控制' });
   if (verificationActive) present.push({ kind: 'verification', label: '验证结论' });
@@ -173,11 +179,11 @@ function ComposerDocksHost({
   );
 }
 
-function countSteeredRows(rows?: readonly ThreadRow[]): number {
+function countSteeredRows(rows: readonly ThreadRow[] | undefined, text: string): number {
   if (!rows) return 0;
   let count = 0;
   for (const row of rows) {
-    if (row.type === 'user' && row.steered) count += 1;
+    if (row.type === 'user' && row.steered && row.text.trim() === text.trim()) count += 1;
   }
   return count;
 }
@@ -246,8 +252,10 @@ export function Composer() {
   const [hasDraftText, setHasDraftText] = useState(false);
   const [attachmentCount, setAttachmentCount] = useState(0);
   const [ghostSuggestion, setGhostSuggestion] = useState('');
-  const [steerPending, setSteerPending] = useState<{ runId: string; text: string; baseline: number } | null>(null);
-  const steeredCount = useStore((state) => (steerPending ? countSteeredRows(state.thread?.rows) : 0));
+  const [steerPending, setSteerPending] = useState<{
+    runId: string; epoch: number; text: string; sent: string; baseline: number
+  } | null>(null);
+  const steeredCount = useStore((state) => (steerPending ? countSteeredRows(state.thread?.rows, steerPending.sent) : 0));
 
   useEffect(() => {
     if (
@@ -432,7 +440,10 @@ export function Composer() {
         return;
       }
       if (sameSession) {
-        if (!optimisticClear) input.setText('');
+        if (!optimisticClear) {
+          if (input.getText() === text) input.setText('');
+          else input.restoreAttachments([]);
+        }
         clearPersistedDraft(state.sessionId, latest.sessionId);
       } else {
         clearSessionDraft(state.sessionId);
@@ -447,47 +458,59 @@ export function Composer() {
   /** 「纠正本轮」：绑定点击时看到的运行，成功后才清空输入；本轮结束仍未应用时把内容放回输入框。 */
   async function steerCurrent() {
     const input = inputRef.current;
-    if (!input || !runId || steerPending) return;
+    if (!input || !runId || steerPending || input.attachmentIds().length || pendingFilesRef.current || submittingRef.current) return;
     const text = input.getText();
     if (!text.trim()) return;
     const state = useStore.getState();
     const outgoingText = expandSmartContextMentions(text, state);
-    const baseline = countSteeredRows(state.thread?.rows);
+    if (!state.running || state.steering || state.runId !== runId) return;
+    const baseline = countSteeredRows(state.thread?.rows, outgoingText);
     const ownerSession = state.sessionId;
     const ownerEpoch = state.sessionEpoch;
     const sent = await state.steer(outgoingText, []);
     const current = useStore.getState();
     if (current.sessionId !== ownerSession || current.sessionEpoch !== ownerEpoch) return;
     if (!sent || !inputRef.current) return;
-    inputRef.current.setText('');
-    draftFilesRef.current.clear();
-    writeDraft(localStore, current.sessionId, '');
-    dropDraftSnapshot(localStore, current.sessionId);
-    setSteerPending({ runId, text, baseline });
+    // 等待接口期间用户可能已经开始下一段输入或添加附件。
+    if (inputRef.current.getText() === text && !inputRef.current.attachmentIds().length && !pendingFilesRef.current) {
+      inputRef.current.setText('');
+      draftFilesRef.current.clear();
+      writeDraft(localStore, current.sessionId, '');
+      dropDraftSnapshot(localStore, current.sessionId);
+    }
+    setSteerPending({ runId, epoch: ownerEpoch, text, sent: outgoingText, baseline });
     current.showNotice('纠正已提交，等待本轮在安全点应用。');
   }
 
-  /* 收到对应的纠正事件后才显示已应用 */
   useEffect(() => {
     if (!steerPending) return;
-    if (steeredCount > steerPending.baseline) {
-      useStore.getState().showNotice('纠正已应用。');
+    if (sessionEpoch !== steerPending.epoch) {
       setSteerPending(null);
+      return;
     }
-  }, [steeredCount, steerPending]);
-
-  /* 本轮结束后仍未看到纠正事件：内容放回输入框，避免用户以为已经生效 */
-  useEffect(() => {
-    if (!steerPending || runId === steerPending.runId) return;
-    const pending = steerPending;
+    const state = useStore.getState();
+    if (steeredCount > steerPending.baseline) {
+      state.showNotice('纠正已应用。');
+      setSteerPending(null);
+      return;
+    }
+    if (runId === steerPending.runId && running) return;
     setSteerPending(null);
     const input = inputRef.current;
+    const text = steerPending.text;
     if (input && !input.getText().trim()) {
-      input.setText(pending.text);
-      writeDraft(localStore, useStore.getState().sessionId, pending.text);
+      input.replaceText(text);
+      writeDraft(localStore, state.sessionId, text);
+      state.showNotice('本轮已结束，纠正可能未被应用。内容已放回输入框。');
+    } else {
+      state.showNotice('本轮已结束，纠正可能未被应用。当前草稿已保留。', {
+        label: '取回纠正',
+        onAction: () => {
+          if (useStore.getState().sessionEpoch === steerPending.epoch) inputRef.current?.appendText('\n' + text);
+        }
+      });
     }
-    useStore.getState().showNotice('本轮已结束，纠正可能未被应用；内容已放回输入框，可重试或加入队列。');
-  }, [runId, steerPending]);
+  }, [runId, running, sessionEpoch, steeredCount, steerPending]);
 
   /** ↑/↓ 翻本会话发过的输入；多行草稿靠 caretOnEdgeLine 判断，只在首/末行接管。 */
   function handleHistoryKey(event: React.KeyboardEvent<HTMLDivElement>) {
@@ -583,7 +606,7 @@ export function Composer() {
       })
     ) {
       event.preventDefault();
-      void steerCurrent();
+      if (!event.repeat) void steerCurrent();
       return;
     }
     if (sendKey === 'mod-enter') {
@@ -598,6 +621,14 @@ export function Composer() {
   }
 
   const sendKeyHint = sendKey === 'mod-enter' ? `${modifierKey}+Enter` : 'Enter';
+  const correction = resolveSteerEntry({
+    running: running && Boolean(runId) && !activeSlashMode,
+    editing: editTarget != null,
+    hasText: hasDraftText,
+    attachmentCount,
+    steering,
+    pending: Boolean(steerPending)
+  });
   let sendTitle = `${sendAction.label} (${sendKeyHint} · Shift+Tab 切模式)`;
   if (sendAction.stop) {
     sendTitle = sendAction.title;
@@ -690,6 +721,18 @@ export function Composer() {
             onKeyDown={onComposerKeydown}
             onBlur={suggestions.clearSuggestions}
           />
+          {correction.visible && (
+            <ActionButton
+              id="steer-current"
+              aria-keyshortcuts="Alt+Enter"
+              variant="ghost"
+              size="xs"
+              label={correction.label}
+              title={correction.title}
+              disabled={correction.disabled || pendingFiles > 0 || submitting || voiceBusy || cancelling || pausing}
+              onClick={() => void steerCurrent()}
+            />
+          )}
           {ghostVisible && (
             <div id="composer-ghost-hint" className="composer-ghost-hint" aria-hidden="true">
               <span className="composer-ghost-text">{ghostSuggestion}</span>
@@ -716,9 +759,6 @@ export function Composer() {
           submitting={submitting}
           pendingFiles={pendingFiles}
           voiceBusy={voiceBusy}
-          steerPending={steerPending != null}
-          hasDraftText={hasDraftText}
-          attachmentCount={attachmentCount}
           sendAction={sendAction}
           sendTitle={sendTitle}
           sendShortcut={sendShortcut}
@@ -727,7 +767,6 @@ export function Composer() {
           onAddFiles={addFiles}
           onClearSuggestions={suggestions.clearSuggestions}
           onTriggerSlash={triggerSlashMenu}
-          onSteer={steerCurrent}
           onVoiceBusy={(value) => {
             voiceBusyRef.current = value;
             setVoiceBusy(value);

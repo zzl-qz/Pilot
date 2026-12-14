@@ -74,12 +74,6 @@ api.approval = async (callId, approved, reason) => {
   window.calls.push({ name: 'approval', args: reason ? [callId, approved, reason] : [callId, approved] });
   return { ok: true };
 };
-api.permissionRules = async () => ({ allow: ['read_file'], deny: [], ask: [], loadIssues: [] });
-api.savePermissionRules = async (body) => {
-  window.calls.push({ name: 'savePermissionRules', args: [body] });
-  return body;
-};
-
 window.FakeEventSource = class {
   listeners = new Map();
   readyState = 1;
@@ -318,8 +312,17 @@ try {
   });
   await aDock.waitFor();
   await aDock.locator('.approval-diff-lines', { hasText: '+fixed()' }).waitFor();
-  await aDock.getByRole('button', { name: '允许修改 src/', exact: true }).click();
-  await page.waitForFunction(() => window.calls.some((c) => c.name === 'savePermissionRules' && c.args[0].allow.includes('edit_file(src/**)')));
+  const editCard = aDock.locator('.approval-card').filter({ has: page.locator('.approval-diff-lines', { hasText: '+fixed()' }) });
+  const allowEdit = editCard.getByRole('button', { name: '本工作区始终允许', exact: true });
+  assert.match(await allowEdit.getAttribute('title'), /edit_file\(src\/\*\*\)/);
+  await allowEdit.click();
+  await page.waitForFunction(() => window.calls.some(c => c.name === 'approval' && c.args[0] === 'e1' && c.args[1] === true));
+  const approvalCalls = await page.evaluate(() => window.calls.filter(c =>
+    c.name === 'appendAllowPermissionRule' || c.name === 'savePermissionRules' || c.name === 'approval'));
+  assert.deepEqual(approvalCalls, [
+    { name: 'appendAllowPermissionRule', args: [{ workspace: '/tmp/ws1', rule: 'edit_file(src/**)' }] },
+    { name: 'approval', args: ['e1', true] }
+  ]);
 
   const highCard = aDock.locator('.approval-card.is-high-risk');
   await highCard.getByRole('button', { name: '拒绝并说明', exact: true }).click();
@@ -378,7 +381,7 @@ try {
   });
   await page.locator('.onboarding-checklist').waitFor();
   const modelStep = page.locator('.onboarding-steps li').first();
-  await modelStep.getByText('1. 配置对话模型与 API Key', { exact: true }).waitFor();
+  await modelStep.getByText('配置对话模型（支持云端 API 或本地 Ollama）', { exact: true }).waitFor();
   assert.equal(await modelStep.evaluate((el) => el.classList.contains('is-done')), false);
 
   // 仅有 workspace 但未配置 API Key 时仍显示检查清单
@@ -440,7 +443,13 @@ try {
       }
     });
   });
+  await aDock.waitFor();
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), '窄屏审批区不能横向溢出');
+  const switcher = page.getByRole('navigation', { name: '其他待查看状态' });
+  await switcher.getByRole('button', { name: '待选择 1', exact: true }).click();
   await qDock.waitFor();
+  await qDock.getByText(/移动端长标题选择测试/).waitFor();
+  await switcher.getByRole('button', { name: '待批准 1', exact: true }).waitFor();
   await bgBar.waitFor();
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   assert.ok(overflow <= 1, `390px 移动端不应产生横向溢出，实际溢出: ${overflow}`);

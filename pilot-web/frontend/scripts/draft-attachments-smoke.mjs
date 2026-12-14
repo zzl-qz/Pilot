@@ -112,7 +112,7 @@ browser = await chromium.launch(browserOptions({ headless: true }));
 
   // 存储配额不足时明确提示，而不是静默丢失
   await page.evaluate(() => {
-    const original = Storage.prototype.setItem;
+    const original = window.originalSet = Storage.prototype.setItem;
     Storage.prototype.setItem = function (key, value) {
       if (String(key).startsWith('pilot.draft.files.')) throw new Error('QuotaExceeded');
       return original.call(this, key, value);
@@ -121,17 +121,47 @@ browser = await chromium.launch(browserOptions({ headless: true }));
   await transfer('big.bin', 'x'.repeat(2048), 'application/octet-stream');
   await page.waitForFunction(() => window.notices.some(text => /无法写入|超过/.test(text)));
   assert.equal(await page.locator('[data-chip="attachment"]').count(), 1, '附件仍在输入框里，可继续发送');
-  await page.evaluate(() => { Storage.prototype.setItem = Storage.prototype.setItem; });
+  await page.evaluate(() => { Storage.prototype.setItem = window.originalSet; });
 
   // 发送成功后清理草稿副本
-  await page.evaluate(() => {
-    const original = Storage.prototype.setItem;
-    Storage.prototype.setItem = function (key, value) { return original.call(this, key, value); };
-  });
   await page.locator('#send').click();
   await page.waitForFunction(() => document.querySelectorAll('[data-chip="attachment"]').length === 0);
   assert.equal(await page.evaluate(() => localStorage.getItem('pilot.draft.files.draft-a')), null);
   assert.equal(await page.evaluate(() => localStorage.getItem('pilot.draft.draft-a')), null);
+  // 首发创建真实会话后，先前排队的草稿写入不能再落到新任务名下。
+  await page.evaluate(() => {
+    window.store.getState().startNewSession();
+    window.store.setState({
+      modelReady: () => true,
+      submitInput: async () => {
+        window.store.setState({ sessionId: 'created', draftSession: null });
+        localStorage.removeItem('pilot.draft.__new__');
+        return new Promise(resolve => { window.finishCreate = () => resolve(true); });
+      }
+    });
+  });
+  await transfer('first.txt', '首次发送', 'text/plain');
+  await input.fill('第一条消息');
+  await page.locator('#send').click();
+  await page.waitForFunction(() => !!window.finishCreate);
+  // 等附件落盘时，先前较短的文本保存周期也已结束。
+  await page.waitForFunction(() => !!localStorage.getItem('pilot.draft.files.created'));
+  await page.evaluate(() => window.finishCreate());
+  await page.waitForFunction(() => document.querySelectorAll('[data-chip="attachment"]').length === 0);
+  assert.equal(await page.evaluate(() => localStorage.getItem('pilot.draft.__new__')), null, '已发送正文不应在另一个新任务中复活');
+  await page.evaluate(() => window.store.getState().startNewSession());
+  assert.equal(await input.innerText(), '');
+
+  // 发送还没完成时输入下一条，确认到达后不能丢掉新写的正文。
+  await page.evaluate(() => { window.finishCreate = null; });
+  await transfer('second.txt', '消息二', 'text/plain');
+  await input.fill('第二条消息');
+  await page.locator('#send').click();
+  await page.waitForFunction(() => !!window.finishCreate);
+  await input.fill('刚写的下一条');
+  await page.evaluate(() => window.finishCreate());
+  await page.waitForFunction(() => document.querySelectorAll('[data-chip="attachment"]').length === 0);
+  assert.equal(await input.innerText(), '刚写的下一条');
   assert.deepEqual(errors, []);
   console.log('PASS 草稿附件：刷新恢复正文/文件/图片/位置，移除与发送后清理，配额失败有提示');
 } finally {
