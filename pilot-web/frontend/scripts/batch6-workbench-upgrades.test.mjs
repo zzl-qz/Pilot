@@ -295,7 +295,7 @@ test('CostBudgetSection 解析 0=不限制与正数美元金额，filterSettings
     useStore.setState(saved);
   }
 
-  const apiSrc = await readFile(new URL('src/api.ts', ROOT), 'utf8');
+  const apiSrc = await readFile(new URL('src/api/settings.ts', ROOT), 'utf8');
   assert.match(apiSrc, /\/api\/settings\/budget/);
   assert.match(apiSrc, /jsonBody\('PUT', body\)/);
 });

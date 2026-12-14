@@ -344,7 +344,7 @@ test('BrowserSettings 跨平台启动命令、回环地址校验与 SSR 契约�
 
   // 4. SSR 渲染与静态源码契约
   const browserSettingsSrc = await readFile(new URL('src/components/settings/BrowserSettings.tsx', ROOT), 'utf8');
-  const apiSrc = await readFile(new URL('src/api.ts', ROOT), 'utf8');
+  const apiSrc = await readFile(new URL('src/api/settings.ts', ROOT), 'utf8');
   assert.match(browserSettingsSrc, /event\.nativeEvent\.isComposing \|\| event\.keyCode === 229/);
   assert.match(browserSettingsSrc, /navigator\?\.clipboard\?\.writeText/);
   assert.match(browserSettingsSrc, /切回内置浏览器/);
