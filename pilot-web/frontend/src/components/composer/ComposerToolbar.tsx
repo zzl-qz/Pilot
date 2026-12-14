@@ -72,6 +72,22 @@ function contextPercent(value: number | null) {
   return value == null ? '—' : `${value}%`;
 }
 
+/**
+ * 会话级沙箱模式是异步拉回来的：新会话在它落库前仍是空值/上一会话的值。
+ * 只有确认拉取的是当前会话、且没有请求在途时，才允许据此自动放行待审批命令。
+ */
+export function canAutoApproveUnsandboxed(params: {
+  sessionId: string | null;
+  readySessionId: string | null;
+  loading: boolean;
+  sandboxMode: string;
+}): boolean {
+  const { sessionId, readySessionId, loading, sandboxMode } = params;
+  if (!sessionId || loading) return false;
+  if (readySessionId !== sessionId) return false;
+  return sandboxMode === 'DANGER_FULL_ACCESS';
+}
+
 export interface ComposerToolbarProps {
   sessionId: string | null;
   sessionEpoch: number;
@@ -117,6 +133,8 @@ export function ComposerToolbar({
   const globalSandboxMode = useStore((state) => state.sandboxMode || 'WORKSPACE_WRITE');
   const sessionSandboxMode = useStore((state) => state.sessionSandboxMode || 'WORKSPACE_WRITE');
   const sessionPermissionMode = useStore((state) => state.sessionPermissionMode || 'AUTO_EDIT');
+  const sessionModeLoading = useStore((state) => state.sessionSettingsLoading);
+  const sessionModeReadyId = useStore((state) => state.sessionSettingsSessionId);
   const globalPermissionMode = useStore((state) => state.permissionMode);
   const pendingApprovals = useStore((state) => state.pendingApprovals);
   const sandboxMode = sessionId ? sessionSandboxMode : globalSandboxMode;
@@ -211,6 +229,7 @@ export function ComposerToolbar({
 
   useEffect(() => {
     if (sessionId) {
+      // begin/finish 由两个加载动作各自成对维护：谁先返回都不能替另一个揭开加载态。
       void useStore.getState().loadSessionSandboxMode();
       void useStore.getState().loadSessionPermissionMode();
     }
@@ -223,15 +242,22 @@ export function ComposerToolbar({
     for (const seenId of autoApprovedIdsRef.current) {
       if (!activeIds.has(seenId)) autoApprovedIdsRef.current.delete(seenId);
     }
-    if (!sessionId || sandboxMode !== 'DANGER_FULL_ACCESS' || !pendingApprovals) return;
+    if (!pendingApprovals) return;
+    // 切到沙箱会话时，新会话的模式还没回来；此时沿用上一会话的完全权限会误放行「仅本次脱沙箱」命令。
+    if (!canAutoApproveUnsandboxed({
+      sessionId,
+      readySessionId: sessionModeReadyId,
+      loading: sessionModeLoading,
+      sandboxMode
+    })) return;
     for (const item of Object.values(pendingApprovals)) {
       if (item.busy || item.error || autoApprovedIdsRef.current.has(item.callId)) continue;
       if (String(item.structuredArgs?.sandboxMode ?? '') === 'unsandboxed_once') {
         autoApprovedIdsRef.current.add(item.callId);
-        void useStore.getState().resolveApproval(item.callId, true, sessionId);
+        void useStore.getState().resolveApproval(item.callId, true, sessionId ?? undefined);
       }
     }
-  }, [sessionId, sandboxMode, pendingApprovals]);
+  }, [sessionId, sandboxMode, sessionModeLoading, sessionModeReadyId, pendingApprovals]);
 
   useLayoutEffect(() => {
     if (permOpen) permMenuRef.current?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus({ preventScroll: true });

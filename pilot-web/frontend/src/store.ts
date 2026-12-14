@@ -295,6 +295,8 @@ export const useStore = create<StoreState>()(immer((set, get) => {
   sessionSandboxSource: 'GLOBAL',
   sessionPermissionMode: 'AUTO_EDIT',
   sessionPermissionSource: 'GLOBAL',
+  sessionSettingsLoading: false,
+  sessionSettingsSessionId: null,
   sandboxStatus: '',
   usageData: null,
   fileIndex: { items: [], sessionId: null, loading: false },

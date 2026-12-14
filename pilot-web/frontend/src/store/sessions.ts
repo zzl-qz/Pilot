@@ -1,6 +1,6 @@
 import type { StoreContext, StoreSlice } from './context.js';
 import type { StoreState, MirrorState } from '../types/store.js';
-import type { ThreadState, PlanItem, RunUsage } from '../types/thread.js';
+import type { ThreadState, PlanItem, RunUsage, AgentView, TimelineItem } from '../types/thread.js';
 import type { RequestReport } from '../types/runtime.js';
 import type * as S from '../types/server.js';
 import { api, ApiError } from '../api.js';
@@ -33,6 +33,9 @@ interface SessionSnapshot {
   latestContextReport: RequestReport | null;
   planItems: PlanItem[];
   validation: S.DiagnosticsControllerValidationView | null;
+  /** 子代理与活动流：缓存切回时若丢字段，AgentDock 会显示空的执行步骤、活动流整段消失。 */
+  agents: Record<string, AgentView>;
+  timeline: TimelineItem[];
 }
 
 interface SessionConnections {
@@ -145,6 +148,14 @@ function resetSessionState(draft: StoreState) {
   // 能力清单按会话/工作区解析：切走后不能拿上一会话的 MCP 运行状态展示审批按钮
   draft.capabilities = null;
   draft.capabilitiesState = '';
+  // 会话级沙箱/权限模式属于单个会话：留下来会让新会话在远端模式返回前先按上一会话的全权档位自动放行。
+  draft.sessionSandboxMode = null;
+  draft.sessionSandboxSource = null;
+  draft.sessionPermissionMode = null;
+  draft.sessionPermissionSource = null;
+  // 上一个会话的「模式已拉回」不能替新会话作证，否则 loading 会在新请求返回前就为 false。
+  draft.sessionSettingsLoading = false;
+  draft.sessionSettingsSessionId = null;
 }
 
 /** 会话生命周期拥有列表请求和创建请求；连接由调用方提供，避免反向依赖全局 store。 */
@@ -178,7 +189,9 @@ export function createSessionActions({ set, get }: StoreContext, { closeStreams,
       requestReports: structuredClone(state.requestReports),
       latestContextReport: structuredClone(state.latestContextReport),
       planItems: structuredClone(state.planItems || []),
-      validation: state.validation ? structuredClone(state.validation) : null
+      validation: state.validation ? structuredClone(state.validation) : null,
+      agents: structuredClone(state.agents || {}),
+      timeline: structuredClone(state.timeline || [])
     });
     while (snapshots.size > MAX_SESSION_SNAPSHOTS) {
       const oldest = snapshots.keys().next().value;
@@ -375,6 +388,8 @@ export function createSessionActions({ set, get }: StoreContext, { closeStreams,
           draft.latestContextReport = structuredClone(cached.latestContextReport);
           draft.planItems = structuredClone(cached.planItems);
           draft.validation = cached.validation ? structuredClone(cached.validation) : null;
+          draft.agents = structuredClone(cached.agents || {});
+          draft.timeline = structuredClone(cached.timeline || []);
           draft.sideChats.activeId = sideChatsFor(draft.sideChats, {
             sessionId, workspace: draft.workspace
           }).activeId;

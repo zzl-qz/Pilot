@@ -3,6 +3,7 @@ import { ActionButton } from '../ui/ActionButton.js';
 import { EmptyState } from '../ui/EmptyState.js';
 import { PanelHeader } from '../ui/PanelHeader.js';
 import { StatusPill } from '../ui/StatusPill.js';
+import { apiFetch } from '../../api.js';
 import './SshHostsSettings.css';
 
 interface SshHostItem {
@@ -108,7 +109,8 @@ export function resolveProbeBadge(
 }
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(url, { ...init, headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) } });
+  // 走 apiFetch：服务端轮换工作台令牌后，403 会自动刷新 Cookie 并重放，避免设置项保存静默失败。
+  const response = await apiFetch(url, { ...init, headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) } });
   const text = await response.text();
   let parsed: unknown = null;
   if (text) {

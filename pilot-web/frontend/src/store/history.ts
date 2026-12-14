@@ -8,7 +8,7 @@ import { api } from '../api.js';
 import { sortChangeFiles } from '../lib/changes.js';
 import { humanizeError } from '../lib/errors.js';
 import { canLoadEarlier, isValidEarlierHistoryPage } from '../lib/history.js';
-import { applyEvent, initialThread, prependHistoryPage, appendHistoryPage, settleStoppedWork } from '../thread-reducer.js';
+import { applyEvent, initialThread, prependHistoryPage, appendHistoryPage, settleStoppedWork, advanceHistoryCursor, liveRunState, keepLiveRunState, type LiveRunState } from '../thread-reducer.js';
 import { requireData } from './shared.js';
 
 /** 历史窗口拥有预取缓存和请求代次；关闭会话时统一作废，版本变化交给事件流重建。 */
@@ -106,13 +106,16 @@ export function createHistoryController({ set, get }: StoreContext, rebuildStrea
   function replayEvents(
     draft: Draft<StoreState>,
     events: EventEnvelope[],
-    options: { hasMore: boolean; hasNewer: boolean; runChanges?: HistoryPage['runChanges']; epoch: number }
+    options: { hasMore: boolean; hasNewer: boolean; runChanges?: HistoryPage['runChanges']; epoch: number; live?: LiveRunState }
   ) {
     draft.thread = initialThread();
     draft.thread.replaying = true;
     for (const event of events) applyEvent(draft, event, { live: false });
     if (!draft.running) settleStoppedWork(draft);
     draft.thread.replaying = false;
+    // 历史事件只决定行；这轮是否还在跑、有哪些待审批与子代理，按实时状态钉回去。
+    if (options.live) keepLiveRunState(draft, options.live);
+    draft.thread.cursor = advanceHistoryCursor(draft.thread, events);
     draft.thread.history.hasMore = options.hasMore;
     draft.thread.history.hasNewer = options.hasNewer;
     draft.thread.history.error = false;
@@ -154,6 +157,8 @@ export function createHistoryController({ set, get }: StoreContext, rebuildStrea
           // 窗口整体重建（切会话 / 重连）后落在最新一条，而不是停在上次的滚动位置。
           draft.ui.bottomSignal += 1;
         });
+        // 回到最新后，把锚点历史期间停泊的实时事件补上。
+        if (!get().thread.history.hasNewer) get().flushParkedEvents();
         attachRunDiffs();
         return true;
       } catch (error) {
@@ -175,16 +180,21 @@ export function createHistoryController({ set, get }: StoreContext, rebuildStrea
         const events = Array.isArray(data.events) ? data.events : [];
         if (!events.length) return false;
         const epoch = get().sessionEpoch;
+        // 锚点页里的旧事件不能把当前这轮推成「已结束」、也不能清掉待审批队列。
+        const live = liveRunState(get());
         set((draft) => {
           draft.historyRevision = data.historyRevision ?? draft.historyRevision ?? 0;
           replayEvents(draft, events, {
             hasMore: Boolean(data.hasMore === true),
             hasNewer: Boolean(data.hasNewer === true),
             runChanges: data.runChanges,
-            epoch
+            epoch,
+            live
           });
         });
         attachRunDiffs();
+        // 中间还有没加载的历史时不能清空停泊区：翻回最新前这些实时事件是唯一副本。
+        if (!get().thread.history.hasNewer) get().flushParkedEvents();
         return true;
       } catch {
         return false;
@@ -197,6 +207,7 @@ export function createHistoryController({ set, get }: StoreContext, rebuildStrea
       if (!sessionId) return false;
       const loaded = await get().loadHistory();
       if (loaded && get().sessionId === sessionId) {
+        get().flushParkedEvents();
         get().connectSse(sessionId, get().thread.cursor);
       }
       return loaded;
@@ -400,11 +411,18 @@ export function createHistoryController({ set, get }: StoreContext, rebuildStrea
           }
           const known = new Set(draft.thread.windowEvents.map(event => event.sequence));
           const fresh = newer.filter(event => !known.has(event.sequence));
-          if (!fresh.length) { draft.thread.history.hasNewer = data.hasMore === true; return; }
+          if (!fresh.length) {
+            // 空页同样要按这一页的边界推进游标，否则重连会从旧位置再拉一遍。
+            draft.thread.cursor = advanceHistoryCursor(draft.thread, newer);
+            draft.thread.history.hasNewer = data.hasMore === true;
+            return;
+          }
           appendHistoryPage(draft, fresh);
           draft.thread.history.hasNewer = data.hasMore === true;
           hydrateEmbeddedRunDiffs(draft, data.runChanges, epoch);
         });
+        // 翻回最新后，把锚点/翻页期间停泊的实时事件补回窗口。
+        if (!get().thread.history.hasNewer) get().flushParkedEvents();
         attachRunDiffs();
         return true;
       } catch (error) {

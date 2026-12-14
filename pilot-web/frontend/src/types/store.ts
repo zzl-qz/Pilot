@@ -230,6 +230,9 @@ export interface StoreData extends Omit<ReducerState, 'ui'> {
   sessionEpoch: number;
   ready: boolean;
   sessionLoading: boolean;
+  /** 会话级沙箱/权限模式是否已按当前会话拉回（异步竞态防线，未就绪时不得据此自动放行）。 */
+  sessionSettingsLoading: boolean;
+  sessionSettingsSessionId: string | null;
   draftSession: DraftSession | null;
   historyRevision: number | null;
   sessionTitle: string;
@@ -310,10 +313,11 @@ export interface StoreData extends Omit<ReducerState, 'ui'> {
   planApprovalBeforeEdit: boolean;
   sandboxEnabled: boolean;
   sandboxMode: string;
-  sessionSandboxMode: string;
-  sessionSandboxSource: string;
-  sessionPermissionMode: string;
-  sessionPermissionSource: string;
+  // 会话级覆盖：null 表示「跟随全局」，也代表切会话后尚未拉回（界面按全局档位展示）。
+  sessionSandboxMode: string | null;
+  sessionSandboxSource: string | null;
+  sessionPermissionMode: string | null;
+  sessionPermissionSource: string | null;
   sandboxStatus: string;
   usageData: S.UsageServiceUsageReport | null;
   fileIndex: {
@@ -402,6 +406,8 @@ export interface StoreActions {
   requestEarlierHistory(options?: ForceOptions): Promise<boolean>;
   loadLater(): Promise<boolean>;
   requestLaterHistory(options?: ForceOptions): Promise<boolean>;
+  /** 补回锚点历史期间停泊的实时事件（回到最新后调用）。 */
+  flushParkedEvents(): void;
   connectSse(id: string, cursor: number): void;
   scheduleReconnect(id: string): void;
   handleEvent(event: EventEnvelope): void;
@@ -540,6 +546,9 @@ export interface StoreActions {
   saveSandboxEnabled(enabled: boolean): Promise<boolean>;
   saveSandboxMode(mode: string): Promise<boolean>;
   loadSessionSandboxMode(): Promise<void>;
+  /** 标记会话级沙箱/权限模式开始拉取（切会话后到拉回前禁止据此自动放行）。 */
+  beginSessionModeLoad(sessionId: string): void;
+  finishSessionModeLoad(sessionId: string): void;
   saveSessionSandboxMode(mode: string | null): Promise<boolean>;
   loadSessionPermissionMode(): Promise<void>;
   saveSessionPermissionMode(mode: string | null): Promise<boolean>;

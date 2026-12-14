@@ -23,9 +23,11 @@ function applySettings(draft: StoreState, data: ApiResults['settings'] | null) {
   draft.modelOptions = Array.isArray(data?.modelOptions) ? data.modelOptions : [];
 }
 
-export function createModelSettingsActions({ set, get }: StoreContext, tracker?: SettingsSequenceTracker): StoreSlice<'loadSettings' | 'savePermissionMode' | 'saveCompletionChecks' | 'savePlanApproval' | 'saveSandboxEnabled' | 'saveSandboxMode' | 'loadSessionSandboxMode' | 'saveSessionSandboxMode' | 'loadSessionPermissionMode' | 'saveSessionPermissionMode' | 'saveBudgetSettings' | 'clearModelKey' | 'resetModelFeedback' | 'saveModel' | 'probeModels'> {
+export function createModelSettingsActions({ set, get }: StoreContext, tracker?: SettingsSequenceTracker): StoreSlice<'loadSettings' | 'savePermissionMode' | 'saveCompletionChecks' | 'savePlanApproval' | 'saveSandboxEnabled' | 'saveSandboxMode' | 'beginSessionModeLoad' | 'finishSessionModeLoad' | 'loadSessionSandboxMode' | 'saveSessionSandboxMode' | 'loadSessionPermissionMode' | 'saveSessionPermissionMode' | 'saveBudgetSettings' | 'clearModelKey' | 'resetModelFeedback' | 'saveModel' | 'probeModels'> {
   const nextSettingsSeq = () => tracker ? tracker.nextLoadSequence('settings') : ++fallbackSettingsSequence;
   const isSettingsCurrent = (seq: number) => tracker ? tracker.isLoadSequenceCurrent('settings', seq) : seq === fallbackSettingsSequence;
+  /** 会话级模式的两个请求并行在途，按会话计数，最后一个回来才算就绪。 */
+  let sessionModePending = new Map<string, number>();
   async function saveBooleanSetting(
     field: 'completionChecks' | 'planApprovalBeforeEdit',
     enabled: boolean,
@@ -161,18 +163,44 @@ export function createModelSettingsActions({ set, get }: StoreContext, tracker?:
         return false;
       }
     },
+    beginSessionModeLoad(sessionId: string) {
+      sessionModePending.set(sessionId, (sessionModePending.get(sessionId) ?? 0) + 1);
+      // 换了会话就必须重新等一轮：上一会话的「已就绪」不能替新会话作证。
+      if (get().sessionSettingsSessionId === sessionId && get().sessionSettingsLoading) return;
+      set((draft) => {
+        draft.sessionSettingsSessionId = sessionId;
+        draft.sessionSettingsLoading = true;
+      });
+    },
+    finishSessionModeLoad(sessionId: string) {
+      const remaining = Math.max(0, (sessionModePending.get(sessionId) ?? 1) - 1);
+      if (remaining) sessionModePending.set(sessionId, remaining);
+      else sessionModePending.delete(sessionId);
+      if (remaining) return;
+      // 已经被切走：现在的 loading 属于新会话，不能替它揭开。
+      if (get().sessionId !== sessionId || get().sessionSettingsSessionId !== sessionId) return;
+      set((draft) => {
+        draft.sessionSettingsLoading = false;
+      });
+    },
     async loadSessionSandboxMode() {
       const sessionId = get().sessionId;
       if (!sessionId) return;
+      const epoch = get().sessionEpoch;
+      get().beginSessionModeLoad(sessionId);
       try {
         const data = await api.sessionSandboxMode(sessionId);
         if (!data) return;
+        // 慢请求可能在用户切走之后才回来，落到新会话上就是越权档位。
+        if (get().sessionId !== sessionId || get().sessionEpoch !== epoch) return;
         set((draft) => {
           draft.sessionSandboxMode = data.sandboxMode;
           draft.sessionSandboxSource = data.source;
         });
       } catch (error) {
         console.debug('[session-sandbox]', error);
+      } finally {
+        get().finishSessionModeLoad(sessionId);
       }
     },
     async saveSessionSandboxMode(mode) {
@@ -181,14 +209,15 @@ export function createModelSettingsActions({ set, get }: StoreContext, tracker?:
         get().showNotice('先打开一个对话，再设置会话级沙箱模式');
         return false;
       }
+      const epoch = get().sessionEpoch;
       const next = mode == null ? null : String(mode).trim().toUpperCase();
       try {
         const data = await api.saveSessionSandboxMode(sessionId, next);
         if (!data) throw new Error('无法确认会话沙箱模式，请刷新设置核对');
+        if (get().sessionId !== sessionId || get().sessionEpoch !== epoch) return true;
         set((draft) => {
           draft.sessionSandboxMode = data.sandboxMode;
           draft.sessionSandboxSource = data.source;
-          draft.sandboxEnabled = data.sandboxEnabled;
         });
         get().showNotice(next == null ? '已清除当前会话的沙箱模式覆盖' : '当前会话的沙箱模式已更新');
         return true;
@@ -200,15 +229,20 @@ export function createModelSettingsActions({ set, get }: StoreContext, tracker?:
     async loadSessionPermissionMode() {
       const sessionId = get().sessionId;
       if (!sessionId) return;
+      const epoch = get().sessionEpoch;
+      get().beginSessionModeLoad(sessionId);
       try {
         const data = await api.sessionPermissionMode(sessionId);
         if (!data) return;
+        if (get().sessionId !== sessionId || get().sessionEpoch !== epoch) return;
         set((draft) => {
           draft.sessionPermissionMode = data.permissionMode;
           draft.sessionPermissionSource = data.source;
         });
       } catch (error) {
         console.debug('[session-permission]', error);
+      } finally {
+        get().finishSessionModeLoad(sessionId);
       }
     },
     async saveSessionPermissionMode(mode) {
@@ -217,10 +251,12 @@ export function createModelSettingsActions({ set, get }: StoreContext, tracker?:
         get().showNotice('先打开一个对话，再设置会话级权限模式');
         return false;
       }
+      const epoch = get().sessionEpoch;
       const next = mode == null ? null : String(mode).trim().toUpperCase();
       try {
         const data = await api.saveSessionPermissionMode(sessionId, next);
         if (!data) throw new Error('无法确认会话权限模式，请刷新设置核对');
+        if (get().sessionId !== sessionId || get().sessionEpoch !== epoch) return true;
         set((draft) => {
           draft.sessionPermissionMode = data.permissionMode;
           draft.sessionPermissionSource = data.source;

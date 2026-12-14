@@ -4,7 +4,7 @@ import type { InputMessage, WorkspaceConflictInfo } from '../types/api.js';
 import { humanizeError } from '../lib/errors.js';
 import { EFFORT_LABELS, isModelConfigured } from '../lib/model-settings.js';
 import { submissions } from '../lib/submissions.js';
-import { api } from '../api.js';
+import { api, apiFetch } from '../api.js';
 import { appendUserRow } from '../thread-reducer.js';
 import { rememberInput } from '../lib/input-history.js';
 import { dropDraft, readDraft } from '../lib/drafts.js';
@@ -110,7 +110,8 @@ export function createInputActions({ set, get }: StoreContext): StoreSlice<'regi
         const activeSessionId = get().sessionId;
         if (activeSessionId) {
           try {
-            const resp = await fetch(`/api/sessions/${encodeURIComponent(activeSessionId)}/btw`, {
+            // 走 apiFetch：令牌轮换后的 403 会自动刷新并重放，否则旁路问答会直接报错中断。
+            const resp = await apiFetch(`/api/sessions/${encodeURIComponent(activeSessionId)}/btw`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ content: slashCall.args, reasoningEffort: get().ui.reasoningEffort || undefined })

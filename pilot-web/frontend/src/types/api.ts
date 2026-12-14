@@ -719,15 +719,16 @@ export type SettingsWithBudget = S.SettingsControllerSettingsResponse & {
 
 export interface SessionSandboxModeResult {
   sessionId: string;
-  sandboxMode: string;
+  // null = 没有会话级覆盖，跟随全局设置
+  sandboxMode: string | null;
   sandboxEnabled: boolean;
-  source: string;
+  source: string | null;
 }
 
 export interface SessionPermissionModeResult {
   sessionId: string;
-  permissionMode: string;
-  source: string;
+  permissionMode: string | null;
+  source: string | null;
 }
 
 export interface DiagnosticsEnvironmentResult {

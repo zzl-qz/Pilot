@@ -19,6 +19,7 @@ export function captureInlineEditTarget(view: EditorView): InlineEditTarget {
 import { formatShortcutSpec, isMacPlatform } from '../../lib/ide/ide-keymap.js';
 import { isImeComposing } from '../../lib/ime-guard.js';
 import { Icon } from '../Icon.js';
+import { apiFetch } from '../../api.js';
 import { ActionButton, IconActionButton, StatusPill } from '../ui/index.js';
 import { IdeIcon } from './IdeIcons.js';
 import './IdeInlineEditOverlay.css';
@@ -159,7 +160,8 @@ function parseUnifiedDiffLines(unifiedDiff: string, selection: string, replaceme
 }
 
 function postInlineEdit(url: string, body: string, accept: string, signal: AbortSignal): Promise<Response> {
-  return fetch(url, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', Accept: accept }, body, signal });
+  // 走 apiFetch：令牌轮换后 403 会自动刷新并重放，行内编辑不会因一次过期令牌而静默失败。
+  return apiFetch(url, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', Accept: accept }, body, signal });
 }
 
 async function consumeInlineEditSse(body: ReadableStream<Uint8Array>, onDelta: (chunk: string) => void): Promise<InlineEditResult> {

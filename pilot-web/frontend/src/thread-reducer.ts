@@ -1,4 +1,4 @@
-import type { ReducerState, ThreadState, ThreadRow, TurnRow, PlanRow, UserRow, ToolRow, TimelineInput, TimelineItem, ResultRow, RunUsage } from './types/thread.js';
+import type { ReducerState, ThreadState, ThreadRow, TurnRow, PlanRow, UserRow, ToolRow, TimelineInput, TimelineItem, ResultRow, RunUsage, AgentView } from './types/thread.js';
 import type { EventEnvelope, EventMetadata, LiveOutput } from './types/events.js';
 import type { MessageAttachment } from './types/runtime.js';
 /**
@@ -61,6 +61,65 @@ export const initialThread = (): ThreadState => ({
   activityCount: 0
 });
 
+/**
+ * 锚点窗口（loadHistoryAround）重建后的游标。
+ *
+ * 窗口里最靠后的事件序号就是「已看到哪里」；但当前活跃运行比它更新时不能回退，
+ * 否则 SSE 重连会把已经看过的运行事件再放一遍。
+ */
+export function advanceHistoryCursor(thread: ThreadState, events: readonly EventEnvelope[]): number {
+  let cursor = thread.cursor || 0;
+  for (const event of events) {
+    const sequence = Number(event.sequence) || 0;
+    if (sequence > cursor) cursor = sequence;
+  }
+  return cursor;
+}
+
+/**
+ * 锚点窗口替换进来之前，把「实时运行态」单独抄出来。
+ *
+ * 历史页里的事件是旧的：它们一重放就会把 running 从 false 开始推、把 runId 归到旧运行，
+ * 于是正在跑的这轮显示成已结束、待审批队列被清空。这里连同 plan/agents 一起钉回实时值。
+ */
+export function liveRunState(draft: ReducerState) {
+  return {
+    running: Boolean(draft.running),
+    cancelling: Boolean(draft.cancelling),
+    pausing: Boolean(draft.pausing),
+    runId: draft.runId ?? null,
+    runStartedAt: draft.runStartedAt ?? 0,
+    runUsage: draft.runUsage ? { ...draft.runUsage } : null,
+    lastOutcome: draft.lastOutcome,
+    lastRunId: draft.lastRunId ?? null,
+    cursor: draft.thread.cursor || 0,
+    planItems: [...(draft.planItems || [])],
+    pendingApprovals: { ...(draft.pendingApprovals || {}) },
+    pendingQuestions: { ...(draft.pendingQuestions || {}) },
+    agents: { ...(draft.agents || {}) }
+  };
+}
+
+export type LiveRunState = ReturnType<typeof liveRunState>;
+
+/** 把实时运行态钉回 draft；历史窗口只负责行，不负责这轮是否还在跑。 */
+export function keepLiveRunState(draft: ReducerState, live: LiveRunState) {
+  draft.running = live.running;
+  draft.cancelling = live.cancelling;
+  draft.pausing = live.pausing;
+  draft.runId = live.runId;
+  draft.runStartedAt = live.runStartedAt;
+  draft.runUsage = live.runUsage;
+  draft.lastOutcome = live.lastOutcome;
+  draft.lastRunId = live.lastRunId;
+  // 锚点窗口只重放旧页；游标不能从旧页末尾重新起算，否则 SSE 重连会把已看过的事件再放一遍。
+  if (live.cursor > draft.thread.cursor) draft.thread.cursor = live.cursor;
+  draft.planItems = live.planItems;
+  draft.pendingApprovals = live.pendingApprovals;
+  draft.pendingQuestions = live.pendingQuestions;
+  draft.agents = live.agents;
+}
+
 /** 计划跟着当前这段用户消息走。上一问的计划卡片留在原处，不再被后来的更新改掉。 */
 export function planInOpenSegment(rows: readonly ThreadRow[]): PlanRow | null {
   for (let i = rows.length - 1; i >= 0; i -= 1) {
@@ -102,8 +161,46 @@ function turnForRun(draft: ReducerState, runId: string | null | undefined): Turn
 /** 工具结果要回到发起它的那一轮。新一轮已经开了之后，不能写到更靠后的空回合上。 */
 function turnOwning(draft: ReducerState, callId: string | null | undefined): TurnRow | null {
   const rows = draft.thread.rows;
-  return rows.findLast((row): row is TurnRow => row.type === 'turn' && !!callId && !!row.toolIndex?.[callId])
+  return rows.findLast((row): row is TurnRow => row.type === 'turn' && !!callId && (!!row.toolIndex?.[callId]
+      || Object.values(row.agents || {}).some((agent) => (agent.tools || []).some((tool) => tool.callId === callId))))
     ?? rows.findLast(row => row.type === 'turn') ?? null;
+}
+
+/**
+ * 子代理发起的工具调用要挂到它自己的 agent.tools 上。
+ *
+ * 主代理的 turn.tools 只放主代理发的调用：两边混在一起时，行内子代理卡片和 AgentDock
+ * 读 agent.tools 永远是空，主代理的工具列表里却多出一堆不是它干的活。
+ */
+function agentToolOwner(turn: TurnRow, agentId: string | null | undefined): AgentView | null {
+  if (!agentId) return null;
+  const agent = turn.agents?.[agentId];
+  if (!agent) return null;
+  return agent;
+}
+
+function syncAgentViews(draft: ReducerState, agent: AgentView) {
+  const root = draft.agents?.[agent.id];
+  if (!root) return;
+  draft.agents[agent.id] = { ...root, tools: agent.tools, status: agent.status, latest: agent.latest ?? root.latest };
+}
+
+/** 更新子代理的工具行：同 callId 就地替换，否则追加到末尾。 */
+function upsertAgentTool(agent: AgentView, tool: ToolRow) {
+  const list = (agent.tools ??= []);
+  const index = list.findIndex((item) => item.callId === tool.callId);
+  if (index >= 0) list[index] = { ...list[index], ...tool };
+  else list.push(tool);
+}
+
+/** 子代理的调用不在 turn.toolIndex 里，按 callId 在 agent.tools 中反查。 */
+function agentToolOwning(turn: TurnRow | null, callId: string | undefined): ToolRow | null {
+  if (!turn || !callId) return null;
+  for (const agent of Object.values(turn.agents || {})) {
+    const hit = (agent.tools || []).find((tool) => tool.callId === callId);
+    if (hit) return hit;
+  }
+  return null;
 }
 
 function ensureTurn(draft: ReducerState, eventRunId?: string | null): TurnRow {
@@ -683,11 +780,21 @@ export function applyEvent(draft: ReducerState, event: EventEnvelope, { live }: 
         agentId: event.payload.agentId || null,
         runId: event.runId || null
       };
-      turn.tools.push(row);
-      turn.toolIndex[row.callId] = row;
-      if (owner) {
+      // 子代理发的命令挂到它自己的时间线，主代理的工具列表只留主代理的。
+      const agent = agentToolOwner(turn, event.payload?.agentId);
+      if (agent) {
+        upsertAgentTool(agent, row);
+        // 子代理卡片（turn.agents）与 AgentDock（根 agents）是两份对象，两份都要带上最新动作。
         const shownArgs = toolArgsText(event.payload.name, row.args);
-        owner.latest = `${toolLabel(event.payload.name)} ${shownArgs}`.trim().slice(0, 64);
+        agent.latest = `${toolLabel(event.payload.name)} ${shownArgs}`.trim().slice(0, 64);
+        syncAgentViews(draft, agent);
+      } else {
+        turn.tools.push(row);
+        turn.toolIndex[row.callId] = row;
+        if (owner) {
+          const shownArgs = toolArgsText(event.payload.name, row.args);
+          owner.latest = `${toolLabel(event.payload.name)} ${shownArgs}`.trim().slice(0, 64);
+        }
       }
       record(draft, event, {
         kind: 'tool', tone: 'tool', status: '运行中',
@@ -700,13 +807,22 @@ export function applyEvent(draft: ReducerState, event: EventEnvelope, { live }: 
     case 'tool.completed': {
       const turn = turnOwning(draft, event.payload?.callId);
       const failed = String(event.payload?.resultSummary || '').startsWith('ERROR');
-      const row = turn?.toolIndex?.[event.payload?.callId];
+      const row = turn?.toolIndex?.[event.payload?.callId]
+        ?? agentToolOwning(turn, event.payload?.callId);
       if (row) {
         row.status = failed ? 'error' : 'ok';
         row.meta = `${event.payload.latencyMs} ms`;
         row.body = event.payload.resultSummary || '';
         row.detailSequence = event.detailAvailable ? event.sequence : undefined;
-        syncToolRow(turn!, row);
+        if (turn?.toolIndex?.[row.callId]) syncToolRow(turn, row);
+        // 子代理工具的结束状态同步回它自己的时间线，否则卡片上的步骤永远停在「运行中」。
+        // tool.completed 不带归属字段，按发起时的 agentId 找。
+        const agent = row.agentId ? agentToolOwner(turn!, row.agentId) : null;
+        if (agent) {
+          upsertAgentTool(agent, row);
+          // tools 更新完再同步，根 agents 才看得到这一条结束状态。
+          syncAgentViews(draft, agent);
+        }
       }
       if (event.payload?.callId && draft.pendingQuestions?.[event.payload.callId]) {
         delete draft.pendingQuestions[event.payload.callId];
@@ -1241,9 +1357,10 @@ function applyEventInto(root: ReducerState, event: EventEnvelope, bucket: Thread
   thread.activityCount = isolated.thread.activityCount;
 }
 
-/** 历史页（更新）追加：行加到尾部。 */
+/** 历史页（更新）追加：行加到尾部，并把游标推到这一页的末尾，否则 SSE 重连会把这一页当新事件再回放。 */
 export function appendHistoryPage(draft: ReducerState, events: EventEnvelope[]) {
   const thread = draft.thread;
   thread.windowEvents = mergeHistoryEvents(thread.windowEvents, events);
   thread.rows = joinRowSegments(thread.rows, replayHistoryEvents(draft, events), 'older');
+  thread.cursor = advanceHistoryCursor(thread, events);
 }

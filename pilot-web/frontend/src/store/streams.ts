@@ -104,6 +104,27 @@ export function createSessionStreams(
    * assistant.block.preview 是纯界面增量，不推进游标（否则正式事件会被当成重复丢掉）。
    */
   let eventQueue: Array<{ event: EventEnvelope; sessionId: string; sessionEpoch: number }> = [];
+/*
+ * 停泊区：用户用锚点跳到了历史窗口（hasNewer），而中间这段历史还没加载。
+ *
+ * 这时实时事件直接追到旧窗口尾部，等于在窗口里挖掉中间一段：以后再 loadLater
+ * 从尾部游标要，中间的永远拿不回来。所以先原样停在这里，只记住最新序号；
+ * 用户回到最新（returnToLatest / 重新加载窗口）后整批补上，中间那段由历史重放覆盖。
+ */
+let parkedEvents: Array<{ event: EventEnvelope; sessionId: string; sessionEpoch: number }> = [];
+let parkedLatest: { sessionId: string; sessionEpoch: number; sequence: number } | null = null;
+const MAX_PARKED_EVENTS = 2048;
+
+/** 停泊期间见到的最大序号：内存被截断时也不至于把已有历史再回放一遍。 */
+function noteParked(queued: { event: EventEnvelope; sessionId: string; sessionEpoch: number }) {
+  const sequence = Number(queued.event.sequence);
+  if (!Number.isFinite(sequence)) return;
+  if (parkedLatest && parkedLatest.sessionId === queued.sessionId && parkedLatest.sessionEpoch === queued.sessionEpoch) {
+    parkedLatest.sequence = Math.max(parkedLatest.sequence, sequence);
+    return;
+  }
+  parkedLatest = { sessionId: queued.sessionId, sessionEpoch: queued.sessionEpoch, sequence };
+}
   let flushHandle: number | undefined;
   let flushTimer: ReturnType<typeof setTimeout> | undefined;
   let flushGeneration = 0;
@@ -137,8 +158,67 @@ export function createSessionStreams(
 
   function discardQueuedEvents() {
     eventQueue = [];
+    parkedEvents = [];
+    parkedLatest = null;
     queuedBytes = 0;
     cancelFlush();
+  }
+
+  /**
+   * 停泊区的实时事件：
+   * - 已回到最新（hasNewer 为 false）：逐条补回窗口；
+   * - 仍在旧窗口：只把最新序号追上去，供下次续订重新拉，绝不往缺口里拼。
+   */
+  function replayParkedEvents() {
+    const latest = parkedLatest;
+    if (get().thread.history.hasNewer) {
+      // 旧窗口还缺中间段：只把游标追到最新序号，停泊事件必须留着等翻回最新再补。
+      parkedLatest = null;
+      if (latest) {
+        set((draft) => {
+          if (draft.sessionId !== latest.sessionId || draft.sessionEpoch !== latest.sessionEpoch) return;
+          if (latest.sequence > draft.thread.cursor) draft.thread.cursor = latest.sequence;
+        });
+      }
+      return;
+    }
+    parkedLatest = null;
+    if (!parkedEvents.length) {
+      if (latest) {
+        set((draft) => {
+          if (draft.sessionId !== latest.sessionId || draft.sessionEpoch !== latest.sessionEpoch) return;
+          if (latest.sequence > draft.thread.cursor) draft.thread.cursor = latest.sequence;
+        });
+      }
+      return;
+    }
+    const batch = parkedEvents;
+    parkedEvents = [];
+    const applied: EventEnvelope[] = [];
+    try {
+      set((draft) => {
+        if (draft.thread.history.hasNewer) return;
+        // 游标可能已被停泊区追到最新，但窗口里未必真有这条：只跳过窗口已有的序号。
+        const seen = new Set(draft.thread.windowEvents.map((item) => item.sequence));
+        for (const parked of batch) {
+          if (draft.sessionId !== parked.sessionId || draft.sessionEpoch !== parked.sessionEpoch) continue;
+          const item = parked.event;
+          if (!isEphemeral(item.type) && seen.has(item.sequence)) continue;
+          if (!isEphemeral(item.type)) seen.add(item.sequence);
+          applyEvent(draft, item, { live: true });
+          applied.push(item);
+        }
+      });
+    } catch (error) {
+      console.warn('[sse] 停泊事件回放失败，交给历史重建', error);
+      const sessionId = get().sessionId;
+      if (sessionId) recoverEventStream(sessionId, '停泊事件无法恢复');
+      return;
+    }
+    for (const item of applied) {
+      try { get().settleEvent(item, get()); }
+      catch (error) { console.warn('[sse] 停泊事件的附属刷新失败', error); }
+    }
   }
 
   function clearHeartbeatTimer() {
@@ -205,6 +285,7 @@ export function createSessionStreams(
     if (state.sessionId !== sessionId || state.sessionEpoch !== epoch) return;
     if (loaded) {
       state.connectSse(sessionId, state.thread.cursor);
+      replayParkedEvents();
       state.loadPlan(); state.loadTask(); state.refreshContext();
     } else {
       streamPaused = false;
@@ -492,7 +573,7 @@ export function createSessionStreams(
     scheduleFlush();
   }
 
-  const actions: StoreSlice<'connectSse' | 'scheduleReconnect' | 'handleEvent' | 'flushEvents' | 'settleEvent' | 'ensureMirror' | 'handleMirrorEvent' | 'setMirrorStreamActive' | 'connectGlobalInteractions'> = {
+  const actions: StoreSlice<'connectSse' | 'scheduleReconnect' | 'handleEvent' | 'flushEvents' | 'flushParkedEvents' | 'settleEvent' | 'ensureMirror' | 'handleMirrorEvent' | 'setMirrorStreamActive' | 'connectGlobalInteractions'> = {
     /* ---------- SSE ---------- */
     connectSse(sessionId, cursor) {
       if (get().sessionId !== sessionId) return;
@@ -650,6 +731,10 @@ export function createSessionStreams(
       enqueueEvent(event);
     },
 
+    flushParkedEvents() {
+      replayParkedEvents();
+    },
+
     /** 把这一帧攒下的事件一次性折进状态，再统一触发联动刷新。 */
     flushEvents() {
       cancelFlush();
@@ -660,6 +745,7 @@ export function createSessionStreams(
       eventQueue = [];
       queuedBytes = 0;
       const applied: EventEnvelope[] = [];
+      const parked: Array<{ event: EventEnvelope; sessionId: string; sessionEpoch: number }> = [];
       const beforeKind = get().ui.attentionKind;
       const beforeCursor = get().thread.cursor;
       const beforeQuestions = get().pendingQuestions || {};
@@ -668,6 +754,8 @@ export function createSessionStreams(
           if (draft.sessionId !== queued.sessionId || draft.sessionEpoch !== queued.sessionEpoch) continue;
           const item = queued.event;
           if (!isEphemeral(item.type) && item.sequence <= draft.thread.cursor) continue;
+          // 中间还有没加载的历史：不往旧窗口尾部拼，先停泊。
+          if (draft.thread.history.hasNewer) { parked.push(queued); continue; }
           applyEvent(draft, item, { live: true });
           applied.push(item);
         }
@@ -678,6 +766,11 @@ export function createSessionStreams(
         if (sessionId) recoverEventStream(sessionId, '事件无法应用');
         return;
       }
+      if (parked.length) {
+        for (const queued of parked) noteParked(queued);
+        parkedEvents = [...parkedEvents, ...parked].slice(-MAX_PARKED_EVENTS);
+      }
+      // 停泊事件不落地，但同批次已应用的事件仍要跑联动刷新，不能因为存在停泊事件就提前返回。
       const after = get();
       if (after.thread.cursor > beforeCursor) streamFailures = 0;
       const hasInteractiveChange = applied.some((item) =>

@@ -148,6 +148,9 @@ export function SubagentConsolePanel({
   const [expandAllLong, setExpandAllLong] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const composingRef = useRef(false);
+  // 异步列表/详情请求的代次：切会话或换选中项后，旧请求晚返回不能覆盖新内容。
+  const listSeqRef = useRef(0);
+  const detailSeqRef = useRef(0);
 
   const selectAgent = useCallback((agentId: string | null) => {
     setSelectedId(agentId);
@@ -156,29 +159,41 @@ export function SubagentConsolePanel({
 
   const loadList = useCallback(async (silent = false) => {
     if (!sessionId) { setAgents([]); setDetail(null); return; }
+    const seq = ++listSeqRef.current;
     if (!silent) setLoadingList(true);
     try {
       const loaded = await apiJson<ConsoleSummary[]>(`/api/sessions/${encodeURIComponent(sessionId)}/subagents`);
+      if (seq !== listSeqRef.current) return;
       setAgents(Array.isArray(loaded) ? loaded : []); setError('');
-    } catch (loadError) { setError(errorInfo(loadError).message || '读取子代理列表失败'); }
-    finally { if (!silent) setLoadingList(false); }
+    } catch (loadError) {
+      if (seq !== listSeqRef.current) return;
+      setError(errorInfo(loadError).message || '读取子代理列表失败');
+    } finally { if (!silent && seq === listSeqRef.current) setLoadingList(false); }
   }, [sessionId]);
 
   const loadDetail = useCallback(async (agentId: string, silent = false) => {
     if (!sessionId || !agentId) return;
+    const seq = ++detailSeqRef.current;
     if (!silent) setLoadingDetail(true);
     try {
       const url = `/api/sessions/${encodeURIComponent(sessionId)}/subagents/${encodeURIComponent(agentId)}?full=true`;
       const loaded = await apiJson<ConsoleDetail>(url);
+      // 轮询与切选中项可能交错：只接受当前选中子代理的最新响应。
+      if (seq !== detailSeqRef.current || loaded?.agent?.agentId !== agentId) return;
       if (loaded) setDetail(loaded);
-    } catch (loadError) { setError(errorInfo(loadError).message || '读取子代理详情失败'); }
-    finally { if (!silent) setLoadingDetail(false); }
+    } catch (loadError) {
+      if (seq !== detailSeqRef.current) return;
+      setError(errorInfo(loadError).message || '读取子代理详情失败');
+    } finally { if (!silent && seq === detailSeqRef.current) setLoadingDetail(false); }
   }, [sessionId]);
 
   const initialAgentRef = useRef(initialAgentId);
   initialAgentRef.current = initialAgentId;
 
   useEffect(() => {
+    // 会话变了：旧会话的列表/详情响应已作废。
+    listSeqRef.current += 1;
+    detailSeqRef.current += 1;
     setSelectedId(initialAgentRef.current ?? null);
     setDetail(null);
     setNotice('');
