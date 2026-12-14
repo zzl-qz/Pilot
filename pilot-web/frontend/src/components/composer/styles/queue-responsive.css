@@ -466,9 +466,6 @@ html[data-theme] .message-queue.message-queue .queue-edit-field {
   html[data-theme] .composer-wrap.conversation-composer .composer #model-chip {
     max-width: min(148px, 100%);
   }
-  html[data-theme] .composer-wrap.conversation-composer .composer .composer-slash-indicator-cmd {
-    display: none;
-  }
 }
 
 @media (max-width: 420px) {

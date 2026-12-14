@@ -18,6 +18,7 @@ import {
 } from '../../lib/mention.js';
 import { filterQuickCommands, expandQuickCommand, stripSlashCommandPrefix } from '../../lib/commands.js';
 import { ActionButton } from '../ui/ActionButton.js';
+import type { SlashCommandChipOptions } from '../../lib/composer-input.js';
 import {
   MentionSubPicker,
   decorateSubPickerChip,
@@ -165,6 +166,18 @@ export function resolveSlashSelection(command: QuickCommand): string {
     return `${commandDisplayName(command)} `;
   }
   return expandQuickCommand(command, '');
+}
+
+export function resolveSlashCommandChip(command: QuickCommand): SlashCommandChipOptions | null {
+  const keepsPrefix = command.kind === 'skill' || ('skill' in command && Boolean(command.skill)) || Boolean(command.keepPrefix);
+  if (!keepsPrefix) return null;
+  const category = getSlashCommandCategory(command);
+  return {
+    command: commandDisplayName(command),
+    label: command.label || '',
+    summary: commandDescription(command),
+    kind: category.key === 'skill' ? 'skill' : 'mode'
+  };
 }
 
 function commandDescription(command: QuickCommand): string {
@@ -326,7 +339,7 @@ export function useComposerSuggestions({
     const expansion = resolveSlashSelection(command);
     const input = inputRef.current;
     if (expansion && input) {
-      if (!input.replaceCommand(expansion)) {
+      if (!input.replaceCommand(expansion, resolveSlashCommandChip(command) || undefined)) {
         const root = input.root;
         if (root?.querySelector('[data-chip="mention"]')) {
           const first = root.firstChild;

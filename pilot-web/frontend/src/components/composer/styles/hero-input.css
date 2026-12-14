@@ -119,106 +119,6 @@ html[data-theme] .composer-wrap.conversation-composer .composer .composer-plan-b
   line-height: 1.4;
 }
 
-/* Active slash-mode inline indicator capsule */
-html[data-theme] .composer-wrap.conversation-composer .composer .composer-slash-indicator {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  min-width: 0;
-  padding: var(--space-1) var(--space-2);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  background: var(--surface-subtle);
-  color: var(--ink-secondary);
-  font-size: var(--text-xs);
-  line-height: 1.4;
-}
-
-html[data-theme] .composer-wrap.conversation-composer .composer .composer-slash-indicator.is-accent {
-  border-color: var(--accent-border);
-  background: var(--accent-surface-solid);
-}
-
-html[data-theme] .composer-wrap.conversation-composer .composer .composer-slash-indicator.is-warn {
-  border-color: var(--status-warn-border);
-  background: var(--status-warn-bg);
-  color: var(--status-warn-ink);
-}
-
-html[data-theme] .composer-wrap.conversation-composer .composer .composer-slash-indicator-main {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-  min-width: 0;
-  flex: 1 1 auto;
-  overflow: hidden;
-}
-
-html[data-theme] .composer-wrap.conversation-composer .composer .composer-slash-indicator-cmd {
-  flex: none;
-  padding: 0 5px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-xs);
-  background: var(--surface-canvas);
-  color: var(--ink-primary);
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  font-weight: 600;
-}
-
-html[data-theme] .composer-wrap.conversation-composer .composer .composer-slash-indicator.is-accent .composer-slash-indicator-cmd {
-  border-color: var(--accent-border);
-  color: var(--accent-primary);
-}
-
-html[data-theme] .composer-wrap.conversation-composer .composer .composer-slash-indicator.is-warn .composer-slash-indicator-cmd {
-  border-color: var(--status-warn-border);
-  color: var(--status-warn-ink);
-}
-
-html[data-theme] .composer-wrap.conversation-composer .composer .composer-slash-indicator-pill {
-  flex: none;
-  color: var(--ink-primary);
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-html[data-theme] .composer-wrap.conversation-composer .composer .composer-slash-indicator.is-accent .composer-slash-indicator-pill {
-  color: var(--accent-primary);
-}
-
-html[data-theme] .composer-wrap.conversation-composer .composer .composer-slash-indicator.is-warn .composer-slash-indicator-pill {
-  color: var(--status-warn-ink);
-}
-
-html[data-theme] .composer-wrap.conversation-composer .composer .composer-slash-indicator-sep {
-  flex: none;
-  color: var(--ink-tertiary);
-}
-
-html[data-theme] .composer-wrap.conversation-composer .composer .composer-slash-indicator-text {
-  min-width: 0;
-  flex: 1 1 auto;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--ink-secondary);
-}
-
-html[data-theme] .composer-wrap.conversation-composer .composer .composer-slash-indicator.is-warn .composer-slash-indicator-sep,
-html[data-theme] .composer-wrap.conversation-composer .composer .composer-slash-indicator.is-warn .composer-slash-indicator-text {
-  color: var(--status-warn-ink);
-}
-
-html[data-theme] .composer-wrap.conversation-composer .composer .composer-slash-indicator-clear {
-  flex: none;
-  height: var(--control-xs);
-  min-height: var(--control-xs);
-  padding-inline: var(--space-2);
-  font-size: var(--text-xs);
-}
-
 /* === 2. Input Editable Flow & Inline Mention Chips === */
 html[data-theme] .composer-wrap.conversation-composer .input-flow {
   min-height: var(--space-9);
@@ -313,6 +213,42 @@ html[data-theme] .composer-wrap.conversation-composer .input-flow .flow-chip.is-
   font-weight: 600;
   letter-spacing: 0;
   text-transform: none;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .input-flow .flow-chip.is-slash-command {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  max-width: min(220px, 100%);
+  min-height: var(--space-6);
+  margin: 0 2px 0 0;
+  padding: 1px var(--space-2) 1px var(--space-1);
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-full);
+  background: var(--accent-surface-solid);
+  color: var(--accent-primary);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  line-height: 1.3;
+  vertical-align: baseline;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .input-flow .flow-chip.is-slash-command .chip-cmd {
+  flex: none;
+  color: var(--accent-primary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .input-flow .flow-chip.is-slash-command .chip-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-secondary);
+  font-size: var(--text-xs);
 }
 
 /* === 3. Attachment Rail & Preview Overlay === */

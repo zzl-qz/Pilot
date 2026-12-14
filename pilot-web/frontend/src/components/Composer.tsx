@@ -9,7 +9,7 @@ import { latestRunResult } from '../lib/events.js';
 import { latestThreadChecks, stripView } from '../lib/verification/strip.js';
 import type { BlockingDockKind } from './composer/ComposerDocks.js';
 import { resolveComposerAction, resolveSteerEntry, shouldAltEnterSteer } from '../lib/composer-state.js';
-import { resolveActiveSlashMode, stripSlashCommandPrefix, type ActiveSlashMode } from '../lib/commands.js';
+import { resolveActiveSlashMode, type ActiveSlashMode } from '../lib/commands.js';
 import { expandSmartContextMentions } from '../lib/mention.js';
 import { stepHistory } from '../lib/input-history.js';
 import { DRAFT_STORAGE as localStore, dropDraftSnapshot, writeDraft } from '../lib/drafts.js';
@@ -344,25 +344,6 @@ export function Composer() {
     setActiveSlashMode((current) => (current?.command === nextMode?.command ? current : nextMode));
   }
 
-  function clearActiveSlashPrefix() {
-    const input = inputRef.current;
-    if (!input) return;
-    const root = flowRef.current;
-    const firstNode = root?.firstChild;
-    if (root?.querySelector('[data-chip="mention"]') && firstNode && firstNode.nodeType === Node.TEXT_NODE) {
-      const value = firstNode.nodeValue || '';
-      const nextValue = stripSlashCommandPrefix(value);
-      if (nextValue !== value) {
-        firstNode.nodeValue = nextValue;
-        input.notifyChange();
-        input.focusEnd();
-        return;
-      }
-    }
-    input.replaceText(stripSlashCommandPrefix(input.getText()));
-    input.focusEnd();
-  }
-
   function triggerSlashMenu() {
     const input = inputRef.current;
     if (!input) return;
@@ -675,29 +656,6 @@ export function Composer() {
                 inputRef.current?.focus();
               }}
             />
-          </div>
-        )}
-        {activeSlashMode && (
-          <div
-            className={`composer-slash-indicator is-${activeSlashMode.tone}`}
-            role="status"
-            data-slash-mode={activeSlashMode.command}
-          >
-            <span className="composer-slash-indicator-main">
-              <span className="composer-slash-indicator-cmd">{activeSlashMode.command}</span>
-              <span className="composer-slash-indicator-pill">{activeSlashMode.badge}</span>
-              <span className="composer-slash-indicator-sep" aria-hidden="true">·</span>
-              <span className="composer-slash-indicator-text">{activeSlashMode.summary}</span>
-            </span>
-            <ActionButton
-              size="xs"
-              variant="ghost"
-              className="composer-slash-indicator-clear"
-              label={`清除 ${activeSlashMode.command} 前缀`}
-              onClick={clearActiveSlashPrefix}
-            >
-              清除
-            </ActionButton>
           </div>
         )}
         <div className="composer-input-shell">

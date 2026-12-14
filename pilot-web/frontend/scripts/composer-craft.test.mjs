@@ -143,7 +143,8 @@ test('ComposerSuggestions groups slash commands, preserves prefixes for mode/ski
   const {
     ComposerSuggestions,
     groupSlashCommands,
-    resolveSlashSelection
+    resolveSlashSelection,
+    resolveSlashCommandChip
   } = await import('../src/components/composer/ComposerSuggestions.tsx');
 
   const merged = mergeCommands(QUICK_COMMANDS, toSkillCommands([
@@ -159,9 +160,14 @@ test('ComposerSuggestions groups slash commands, preserves prefixes for mode/ski
   for (const name of ['/goal', '/plan', '/review', '/browser', '/compact', '/schedule', '/release']) {
     const cmd = ordered.find((item) => item.name === name);
     assert.equal(resolveSlashSelection(cmd), `${name} `, `${name} 选中后应保留前缀并附带尾部空格`);
+    const chip = resolveSlashCommandChip(cmd);
+    assert.equal(chip?.command, name, `${name} 应渲染成保留命令名的行内芯片`);
+    assert.equal(chip?.label, cmd.label);
+    assert.equal(chip?.kind, name === '/release' ? 'skill' : 'mode');
   }
   const testCmd = ordered.find((item) => item.name === '/test');
   assert.match(resolveSlashSelection(testCmd), /运行项目测试/, '展开型指令应调用 expandQuickCommand');
+  assert.equal(resolveSlashCommandChip(testCmd), null, '展开成自然语言的快捷指令不渲染命令芯片');
 
   const html = renderToStaticMarkup(
     React.createElement(ComposerSuggestions, {

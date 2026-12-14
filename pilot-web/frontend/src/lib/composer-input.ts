@@ -3,6 +3,13 @@ interface SerializedDraft { text: string; positions: number[]; query: boolean }
 import { readTransferFiles, hasFileTransferHint } from './clipboard.js';
 import { fileBadge, formatBytes, isImageAttachment } from './attachments/attachments.js';
 
+export interface SlashCommandChipOptions {
+  command: string;
+  label?: string;
+  summary?: string;
+  kind?: 'skill' | 'mode';
+}
+
 /**
  * 输入框的编辑器：一个 contenteditable 放正文和 @ 引用，附件单独排在输入框下方的 rail 里。
  *
@@ -45,6 +52,10 @@ export function createComposerInput(root: HTMLElement, { rail, onChange = () => 
       if (chip === 'mention') {
         // 判断「光标前是不是 @查询」时，引用整体按一个占位符算，免得把已选的路径当成正在输入的查询
         out.text += out.query ? '\uFFFC' : `@${node.dataset.path}`;
+        continue;
+      }
+      if (chip === 'slash') {
+        out.text += node.dataset.command || '';
         continue;
       }
       if (node.tagName === 'BR') {
@@ -227,6 +238,29 @@ export function createComposerInput(root: HTMLElement, { rail, onChange = () => 
     name.className = 'chip-name';
     name.textContent = path.split(/[\\/]/).at(-1) || path;
     chip.append(badge(path), name);
+    return chip;
+  }
+
+  function slashCommandChip(options: SlashCommandChipOptions) {
+    const chip = chipRoot('slash', {
+      command: options.command,
+      ...(options.label ? { label: options.label } : {}),
+      ...(options.summary ? { summary: options.summary } : {}),
+      ...(options.kind ? { kind: options.kind } : {})
+    });
+    chip.classList.add('is-slash-command');
+    if (options.kind) chip.classList.add(`is-${options.kind}`);
+    chip.title = options.summary ? `${options.command} · ${options.summary}` : options.command;
+    const cmd = document.createElement('span');
+    cmd.className = 'chip-cmd';
+    cmd.textContent = options.command;
+    chip.append(cmd);
+    if (options.label) {
+      const label = document.createElement('span');
+      label.className = 'chip-name';
+      label.textContent = options.label;
+      chip.append(label);
+    }
     return chip;
   }
 
@@ -463,9 +497,13 @@ export function createComposerInput(root: HTMLElement, { rail, onChange = () => 
       onChange();
     },
 
-    replaceCommand(text: string) {
+    replaceCommand(text: string, chip?: SlashCommandChipOptions) {
       if (!selectTrigger('/')) return false;
-      insertAtCaret([document.createTextNode(text)]);
+      const trailing = chip && text.startsWith(chip.command) ? text.slice(chip.command.length) : ' ';
+      const nodes = chip
+        ? [slashCommandChip(chip), document.createTextNode(/^\s/.test(trailing) ? trailing : ` ${trailing}`)]
+        : [document.createTextNode(text)];
+      insertAtCaret(nodes);
       refresh();
       onChange();
       return true;
