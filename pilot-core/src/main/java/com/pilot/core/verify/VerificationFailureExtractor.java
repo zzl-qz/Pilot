@@ -30,6 +30,10 @@ public final class VerificationFailureExtractor {
         Pattern.compile("(?m)^---[ \\t]+FAIL:[ \\t]+(\\S+)[ \\t]+\\(([^)]+)\\)$");
     private static final Pattern SUREFIRE_ERROR_LINE =
         Pattern.compile("(?m)^\\[ERROR\\][ \\t]+([A-Za-z0-9_$.#]+)(?::(\\d+))?[ \\t]*(?:»|->|:)?[ \\t]*(.+)$");
+    private static final Pattern MAVEN_COMMAND_MARKER =
+        Pattern.compile("(?i)(?:^|[\\s/\\\\\"'])mvnw?(?:\\.cmd|\\.bat)?\\b");
+    private static final Pattern MAVEN_OUTPUT_MARKER =
+        Pattern.compile("(?m)(?:^\\[(?:INFO|ERROR|WARNING)\\]\\s|surefire-reports|failsafe-reports|BUILD FAILURE|T E S T S)");
     private static final Set<String> MAVEN_BOILERPLATE_TOKENS = Set.of("Failures", "Errors", "Tests", "To", "Re",
         "Re-run", "For", "Failed", "See", "BUILD", "COMPILATION", "After", "mvn", "Please", "There", "Total",
         "Finished", "Final");
@@ -106,7 +110,8 @@ public final class VerificationFailureExtractor {
         collectRegexFailures(GO_FAIL_PATTERN, text, "go-test", collected);
         collectSurefireConsoleFailures(text, collected);
 
-        if (collected.isEmpty() && workspace != null && new MavenSurefireAdapter().canVerifyWorkspace(workspace)) {
+        if (collected.isEmpty() && workspace != null && shouldInspectMavenSurefire(checkSummary, text)
+            && new MavenSurefireAdapter().canVerifyWorkspace(workspace)) {
             VerifyReport maven = new MavenSurefireAdapter().parseOutput(workspace, text, exitCode, notBefore);
             collected.addAll(filterRealDetails(maven.failures()));
             adapter = maven.adapterName();
@@ -121,6 +126,14 @@ public final class VerificationFailureExtractor {
         String signature = computeSignature(deduped);
         String formatted = formatDigest(adapter, exitCode, deduped, checkSummary, text);
         return new FailureDigest(adapter, deduped, signature, formatted);
+    }
+
+    /** 仅在命令摘要明确为 Maven（或无摘要时输出包含 Maven 特征）时才扫描 Surefire XML，避免前端/脚本报错串台旧 Java 测试报告。 */
+    private static boolean shouldInspectMavenSurefire(String checkSummary, String text) {
+        if (checkSummary != null && !checkSummary.isBlank()) {
+            return MAVEN_COMMAND_MARKER.matcher(checkSummary).find();
+        }
+        return MAVEN_OUTPUT_MARKER.matcher(text).find();
     }
 
     private static List<TestFailureDetail> filterRealDetails(List<TestFailureDetail> items) {

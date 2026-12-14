@@ -334,8 +334,10 @@ public final class ToolExecutor {
             if (nativeCheck != null) {
                 add(checks, nativeCheck);
                 if (commandFailed && !ToolResults.isNestedSandboxFailure(primaryResult)) {
-                    VerificationFailureExtractor.FailureDigest extracted =
-                        VerificationFailureExtractor.extract(lintWorkspace, nativeCheck, primaryResult);
+                    java.time.Instant commandStartedAt =
+                        java.time.Instant.now().minusMillis(Math.max(0L, (System.nanoTime() - startedAt) / 1_000_000L));
+                    VerificationFailureExtractor.FailureDigest extracted = VerificationFailureExtractor
+                        .extract(lintWorkspace, nativeCheck, primaryResult, commandStartedAt);
                     if (extracted.hasDetails()) {
                         failureDigest = extracted.formatted();
                         failureSignature = extracted.signature();

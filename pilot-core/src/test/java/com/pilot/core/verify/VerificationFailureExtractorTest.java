@@ -5,7 +5,12 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 class VerificationFailureExtractorTest {
 
@@ -114,5 +119,39 @@ class VerificationFailureExtractorTest {
         assertTrue(javac.hasDetails());
         assertTrue(javac.formatted().contains("(/repo/src/Foo.java:42): cannot find symbol"), javac.formatted());
         assertFalse(javac.formatted().contains("maven#COMPILATION"), javac.formatted());
+    }
+
+    @Test
+    void nonMavenFailuresNeverLeakStaleSurefireXmlReportsFromMonorepo(@TempDir Path workspace) throws Exception {
+        Files.writeString(workspace.resolve("pom.xml"), "<project/>");
+        Path reports = Files.createDirectories(workspace.resolve("pilot-core/target/surefire-reports"));
+        Files.writeString(reports.resolve("TEST-com.pilot.core.tool.command.CommandPtyTest.xml"), """
+            <testsuite name="com.pilot.core.tool.command.CommandPtyTest" tests="1" failures="1" errors="0" skipped="0">
+              <testcase classname="com.pilot.core.tool.command.CommandPtyTest" name="ptyTimeout">
+                <failure message="OSError: out of pty devices">stack</failure>
+              </testcase>
+            </testsuite>
+            """);
+
+        String viteOutput = "error during build:\n[vite:build-import-analysis] Failed to parse source for import analysis";
+        VerificationFailureExtractor.FailureDigest nodeFail = VerificationFailureExtractor.extract(workspace,
+            "node scripts/user-message-time-smoke.mjs 2>&1 → exit 1", viteOutput);
+        assertFalse(nodeFail.formatted().contains("out of pty devices"),
+            "Node/Vite 脚本失败绝不能串读仓库里遗留的 Surefire XML 报错: " + nodeFail.formatted());
+        assertFalse(nodeFail.formatted().contains("CommandPtyTest"), nodeFail.formatted());
+
+        VerificationFailureExtractor.FailureDigest untaggedFail =
+            VerificationFailureExtractor.extractForExitCode(workspace, viteOutput, 1);
+        assertFalse(untaggedFail.formatted().contains("out of pty devices"),
+            "无命令摘要的非 Maven 输出也不应扫描 Surefire XML: " + untaggedFail.formatted());
+
+        // 真正的 Maven 命令仍能读取新鲜 Surefire XML；若 XML 早于本次命令启动则忽略
+        VerificationFailureExtractor.FailureDigest freshMaven = VerificationFailureExtractor.extract(workspace,
+            "mvnw -pl pilot-core test → exit 1", "[INFO] Running tests...", Instant.now().minusSeconds(5));
+        assertTrue(freshMaven.formatted().contains("out of pty devices"), freshMaven.formatted());
+
+        VerificationFailureExtractor.FailureDigest staleMaven = VerificationFailureExtractor.extract(workspace,
+            "mvnw -pl pilot-core test → exit 1", "[INFO] Running tests...", Instant.now().plusSeconds(30));
+        assertFalse(staleMaven.formatted().contains("out of pty devices"), staleMaven.formatted());
     }
 }
