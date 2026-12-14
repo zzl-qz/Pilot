@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Button } from '@astryxdesign/core/Button';
 import type { ModelProfileView } from '../../types/api.js';
 import { api } from '../../api.js';
@@ -145,7 +146,7 @@ export function ModelPicker({ onClose, models, initialModel = '', initialEndpoin
     }
   }
 
-  return <div ref={menu} id="model-menu" className="model-picker-menu pilot-model-picker" role="dialog" aria-label="切换模型"
+  const panel = <div ref={menu} id="model-menu" className="model-picker-menu pilot-model-picker" role="dialog" aria-label="切换模型"
     style={position || { visibility: 'hidden' }}>
     <div className="model-picker-head">
       <strong>切换模型</strong>
@@ -229,4 +230,6 @@ export function ModelPicker({ onClose, models, initialModel = '', initialEndpoin
         onClick={() => { onClose(); useStore.getState().setUi({ settingsOpen: true, settingsSection: 'model' }); }} />
     </div>
   </div>;
+  // 挂在 body 下，避免 .composer 的 container-type 成为 position: fixed 的包含块导致弹层按输入框局部坐标漂移。
+  return typeof document === 'undefined' ? panel : createPortal(panel, document.body);
 }

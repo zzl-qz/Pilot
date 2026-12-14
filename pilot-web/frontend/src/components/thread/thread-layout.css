@@ -168,6 +168,7 @@ html[data-theme] .conversation-empty .empty-sub {
   gap: var(--space-2);
   font-size: var(--text-md);
   padding-block: var(--space-1);
+  border-radius: var(--radius-md);
   color: var(--ink-secondary);
 }
 .conversation-scope > .ui-icon { color: var(--ink-tertiary); }

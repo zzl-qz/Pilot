@@ -448,6 +448,13 @@ async function run(page, name) {
       await page.waitForFunction(() => document.querySelector('#model-menu [role=listbox]')?.getAttribute('aria-busy') === 'false');
       const box = await menu.boundingBox();
       assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.width <= width && box.y + box.height <= height, '菜单不越出视口');
+      const chipBox = await page.locator('#model-chip').boundingBox();
+      const composerBox = await page.locator('.composer').boundingBox();
+      assert.ok(chipBox && composerBox);
+      if (width >= 768) {
+        assert.ok(Math.abs(box.x - chipBox.x) <= 1, `菜单应锚定模型入口，不随输入框容器坐标漂移（菜单 ${box.x}，入口 ${chipBox.x}）`);
+        assert.ok(box.y + box.height <= composerBox.y + 1, '菜单应位于输入框上方，不压住输入框');
+      }
       assert.ok(await menu.evaluate(el => el.scrollWidth <= el.clientWidth + 1), '长名称不导致横向溢出');
       await page.screenshot({path:join(output,`${name}-picker-${theme}-${width}x${height}.png`),animations:'disabled'});
       await search.fill(longModel); await search.press('Enter');

@@ -348,11 +348,17 @@ async function verify(page, name) {
   const emptyLayout = await page.evaluate(() => {
     const rect = selector => document.querySelector(selector)?.getBoundingClientRect();
     const box = value => value ? { top: value.top, bottom: value.bottom, height: value.height } : null;
+    const radius = selector => {
+      const el = document.querySelector(selector);
+      return el ? getComputedStyle(el).borderTopLeftRadius : '';
+    };
     return {
       pane: box(rect('.thread-pane')),
       region: box(rect('.conversation-thread')),
       composer: box(rect('.conversation-composer')),
-      guide: box(rect('#empty-state'))
+      guide: box(rect('#empty-state')),
+      scopeRadius: radius('.conversation-scope'),
+      promptRadius: radius('.conversation-prompt')
     };
   });
   assert.ok(emptyLayout.composer && emptyLayout.pane && emptyLayout.region, '空态应渲染输入框与上方提示区');
@@ -362,6 +368,8 @@ async function verify(page, name) {
     '空态提示区应占满输入框上方空间');
   assert.ok(emptyLayout.guide.top >= emptyLayout.region.top - 1 && emptyLayout.guide.bottom <= emptyLayout.region.bottom + 1,
     '空态提示内容应完整落在上方滚动区内，不被输入框遮挡');
+  assert.ok(emptyLayout.scopeRadius && emptyLayout.scopeRadius !== '0px' && emptyLayout.scopeRadius === emptyLayout.promptRadius,
+    `工作区路径条应与空态卡片统一圆角（路径条 ${emptyLayout.scopeRadius}，卡片 ${emptyLayout.promptRadius}）`);
   if (name === 'chromium') {
     await page.screenshot({ path: join(output, `${name}-empty-light.png`), animations: 'disabled' });
     await page.evaluate(() => store.getState().setTheme('dark'));
