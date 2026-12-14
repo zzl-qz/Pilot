@@ -15,6 +15,7 @@ import { statusLetter } from '../diff-format.js';
 import { DiffModeSwitch } from './ChangesStatusParts.jsx';
 import { DiffHunkLabel } from './DiffHunkLabel.jsx';
 import { buildVisibleDiffEntries, computeDiffWindow, DIFF_WINDOW_THRESHOLD } from './diff-window.js';
+import { useMeasuredRowHeights } from './use-measured-row-heights.js';
 import { DIFF_LINE_LIMIT, executeHunkAction, type ReviewReport } from './shared.jsx';
 
 const LINE_SIGN_CHAR: Record<string, string> = {
@@ -129,10 +130,18 @@ const MultiDiffFileCard = memo(function MultiDiffFileCard({
     [displayLines, collapsedHunks],
   );
   const shouldWindow = visibleEntries.length > DIFF_WINDOW_THRESHOLD;
+  // 折行长行会占多个基准行高，按实测高度虚拟化才能对齐滚动与占位。
+  // 同路径文件被改写后行数/正文长度变化，旧行高缓存必须失效。
+  const measuredRowKey = useMemo(
+    () => `${file.path}|${isCollapsed}|${displayLines.length}|${diff?.added ?? 0}|${diff?.removed ?? 0}|${displayLines.reduce((sum, line) => sum + line.text.length, 0)}|${Object.keys(collapsedHunks).filter((key) => collapsedHunks[Number(key)]).sort().join(',')}`,
+    [file.path, isCollapsed, displayLines, diff?.added, diff?.removed, collapsedHunks]
+  );
+  const rowHeights = useMeasuredRowHeights(bodyRef, shouldWindow && !isCollapsed, measuredRowKey);
   const windowRange = computeDiffWindow({
     total: visibleEntries.length,
     scrollTop: scrollMetrics.scrollTop,
     viewportHeight: scrollMetrics.viewportHeight,
+    rowHeights,
   });
   const windowedEntries = visibleEntries.slice(windowRange.start, windowRange.end);
   const toggleHunkCollapse = useCallback((hunkIdx: number) => {
@@ -239,14 +248,18 @@ const MultiDiffFileCard = memo(function MultiDiffFileCard({
               {windowRange.topSpacerPx > 0 && (
                 <div className="diff-window-spacer" style={{ height: windowRange.topSpacerPx }} aria-hidden="true" />
               )}
-              {windowedEntries.map((entry) => {
+              {windowedEntries.map((entry, offset) => {
                 const line = entry.item;
                 const index = entry.sourceIndex;
                 const lineNo = line.kind === 'del' ? line.old : line.next;
                 const sign = LINE_SIGN_CHAR[line.kind] || '';
                 const targetLine = lineNo ?? index + 1;
                 return (
-                  <div key={index} className={`diff-line is-${line.kind}`}>
+                  <div
+                    key={index}
+                    className={`diff-line is-${line.kind}`}
+                    data-diff-row={windowRange.start + offset}
+                  >
                     {line.kind === 'hunk' ? (
                       <span className="n" aria-hidden="true" />
                     ) : (
@@ -426,32 +439,37 @@ export const MultiFileDiffView = memo(function MultiFileDiffView({
     for (const file of files) next[file.path] = true;
     setCollapsed(next);
   };
-  const toggleCollapse = (filePath: string) => {
+  const toggleCollapse = useCallback((filePath: string) => {
     setCollapsed((prev) => ({ ...prev, [filePath]: !prev[filePath] }));
-  };
+  }, []);
 
-  const makeDraftComment = (): QueuedDiffComment | null => {
-    const text = draftBody.trim();
-    if (!draftTarget || !text) return null;
+  // 草稿内容通过 ref 读取，回调保持稳定：单文件输入不会让其它文件卡片跟着重渲染。
+  const draftRef = useRef({ target: draftTarget, body: draftBody });
+  draftRef.current = { target: draftTarget, body: draftBody };
+
+  const buildDraftComment = useCallback((): QueuedDiffComment | null => {
+    const { target, body } = draftRef.current;
+    const text = body.trim();
+    if (!target || !text) return null;
     return {
-      id: `${draftTarget.path}:${draftTarget.line}:${Date.now()}`,
-      path: draftTarget.path,
-      line: draftTarget.line,
-      snippet: draftTarget.snippet,
+      id: `${target.path}:${target.line}:${Date.now()}`,
+      path: target.path,
+      line: target.line,
+      snippet: target.snippet,
       body: text,
     };
-  };
+  }, []);
 
-  const addDraftComment = () => {
-    const nextItem = makeDraftComment();
+  const addDraftComment = useCallback(() => {
+    const nextItem = buildDraftComment();
     if (!nextItem) return;
     onAddComment(nextItem);
     setDraftBody('');
     setDraftTarget(null);
     setSubmitError('');
-  };
+  }, [buildDraftComment, onAddComment]);
 
-  const submitAllComments = async (extra?: QueuedDiffComment) => {
+  const submitAllComments = useCallback(async (extra?: QueuedDiffComment) => {
     const payload = extra ? [...comments, extra] : comments;
     if (!payload.length || submitting) return;
     setSubmitting(true);
@@ -473,7 +491,18 @@ export const MultiFileDiffView = memo(function MultiFileDiffView({
     } finally {
       setSubmitting(false);
     }
-  };
+  }, [comments, submitting, onClearComments]);
+
+  const submitWithDraft = useCallback(() => {
+    const extra = buildDraftComment();
+    if (extra) void submitAllComments(extra);
+  }, [buildDraftComment, submitAllComments]);
+  const cancelDraftComment = useCallback(() => setDraftTarget(null), []);
+  const commentCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of comments) counts.set(item.path, (counts.get(item.path) ?? 0) + 1);
+    return counts;
+  }, [comments]);
 
   if (!files.length) {
     return (
@@ -540,7 +569,7 @@ export const MultiFileDiffView = memo(function MultiFileDiffView({
               sessionId={sessionId}
               isCollapsed={Boolean(collapsed[file.path])}
               isReviewed={reviewedPaths.has(file.path)}
-              fileCommentsCount={comments.filter((item) => item.path === file.path).length}
+              fileCommentsCount={commentCounts.get(file.path) ?? 0}
               draftTargetLine={isTarget ? draftTarget.line : null}
               draftTargetSnippet={isTarget ? draftTarget.snippet : ''}
               draftBody={isTarget ? draftBody : ''}
@@ -549,13 +578,10 @@ export const MultiFileDiffView = memo(function MultiFileDiffView({
               onToggleReviewed={onToggleReviewed}
               onSelectSingleFile={onSelectSingleFile}
               onStartComment={setDraftTarget}
-              onCancelComment={() => setDraftTarget(null)}
+              onCancelComment={cancelDraftComment}
               onChangeDraftBody={setDraftBody}
               onQueueComment={addDraftComment}
-              onSubmitWithDraft={() => {
-                const extra = makeDraftComment();
-                if (extra) void submitAllComments(extra);
-              }}
+              onSubmitWithDraft={submitWithDraft}
             />
           );
         })}

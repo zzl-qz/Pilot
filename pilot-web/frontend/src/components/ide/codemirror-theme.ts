@@ -67,6 +67,25 @@ export interface IdeEditorNavHandlers {
 const LANGUAGE_CACHE = new Map<IdeLanguageId, Promise<Extension | null>>();
 const IDENT_CHAR_RE = /[A-Za-z0-9_$]/;
 
+export interface IdeRevealMarker {
+  path: string;
+  nonce: number;
+}
+
+/**
+ * 跳转定位请求的消费判据：同一 tab 的 revealNonce 只允许消费一次。
+ * 光标移动、输入与拖拽选区都不会产生新 nonce，因此不会再被强制居中或折叠选区。
+ */
+export function claimIdeRevealMarker(
+  consumed: IdeRevealMarker | null,
+  path: string,
+  nonce: number
+): IdeRevealMarker | null {
+  if (!path || !Number.isFinite(nonce) || nonce <= 0) return null;
+  if (consumed && consumed.path === path && consumed.nonce === nonce) return null;
+  return { path, nonce };
+}
+
 export function extractWordAtPosition(
   doc: Pick<Text, 'length' | 'lineAt'>,
   pos: number

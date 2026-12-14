@@ -58,6 +58,8 @@ export interface DesktopBridge {
   onNavigationNotice(callback: (message: string) => void): () => void;
   openExternalUrl?(url: string): Promise<DesktopAction>;
   reloadWorkbench(): Promise<DesktopAction>;
+  /** 告知主进程 IDE 是否处于 VS Code 键位调试态，避免 F5 被工作台刷新抢占。 */
+  setIdeDebugActive?(active: boolean): Promise<DesktopAction>;
   onWorkbenchCommand(callback: (command: string) => void): () => void;
   copyPairingCode(code: string): Promise<DesktopAction>;
   /** 远程服务下返回 code=REMOTE_WORKBENCH。 */

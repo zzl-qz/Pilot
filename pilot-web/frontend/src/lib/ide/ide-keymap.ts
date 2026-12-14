@@ -166,6 +166,29 @@ function isFunctionKey(event: IdeKeyEventLike, fn: string): boolean {
   return event.code === fn || event.key.toUpperCase() === fn;
 }
 
+export interface IdeGlobalShortcutContext {
+  keymap: IdeKeymapScheme;
+  searchModal?: unknown;
+  activeDebugId?: string | null;
+  modalBlocking?: boolean;
+  platform?: string;
+}
+
+/**
+ * 全局 IDE 快捷键解析：跟随用户当前键位方案（JetBrains / VS Code），
+ * 并跳过只在编辑器焦点内或调试会话中才成立的动作。
+ */
+export function matchIdeGlobalShortcut(
+  event: IdeKeyEventLike,
+  { keymap, searchModal, activeDebugId, modalBlocking, platform }: IdeGlobalShortcutContext,
+): IdeShortcutAction | null {
+  if (searchModal || modalBlocking) return null;
+  const action = matchIdeShortcut(event, keymap, platform);
+  if (!action || ['go-to-definition', 'find-references', 'toggle-breakpoint'].includes(action)) return null;
+  if (action.startsWith('debug-') && action !== 'debug-current' && !activeDebugId) return null;
+  return action;
+}
+
 export function matchIdeShortcut(
   event: IdeKeyEventLike | null | undefined,
   keymap: IdeKeymapScheme = 'jetbrains',

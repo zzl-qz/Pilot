@@ -74,13 +74,18 @@ export function IdeWorkspace({
 
   // 当处于 VS Code 键位且有活跃调试会话时，告知全局快捷键层放行 F5 给调试继续而非刷新页面
   useEffect(() => {
-    if (typeof document === 'undefined') return;
-    if (activeDebugId && keymap === 'vscode') {
-      document.documentElement.dataset.ideDebugActive = 'true';
-    } else {
-      delete document.documentElement.dataset.ideDebugActive;
+    const debugActive = Boolean(activeDebugId && keymap === 'vscode');
+    if (typeof document !== 'undefined') {
+      if (debugActive) document.documentElement.dataset.ideDebugActive = 'true';
+      else delete document.documentElement.dataset.ideDebugActive;
     }
-    return () => { delete document.documentElement.dataset.ideDebugActive; };
+    // Electron 的 F5 拦截在主进程，需同步调试态才能放行 Debug Resume
+    void window.pilotDesktop?.setIdeDebugActive?.(debugActive);
+    return () => {
+      if (typeof document !== 'undefined') delete document.documentElement.dataset.ideDebugActive;
+      // 退出 IDE / 切回对话模式时必须把主进程调试态归零，否则 F5 与菜单加速器会一直失效
+      void window.pilotDesktop?.setIdeDebugActive?.(false);
+    };
   }, [activeDebugId, keymap]);
 
   // 同步工作区上下文；若用户直接从草稿会话进入 IDE 且已绑定项目目录，自动创建会话以便立刻探测运行配置、搜代码与启动调试

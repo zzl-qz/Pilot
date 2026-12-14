@@ -33,6 +33,7 @@ import {
   computeDiffWindow,
   DIFF_WINDOW_THRESHOLD,
 } from './diff-window.js';
+import { useMeasuredRowHeights } from './use-measured-row-heights.js';
 import { type QueuedDiffComment } from './MultiFileDiffView.js';
 import { DIFF_LINE_LIMIT, executeHunkAction, lineStat, type ReviewReport } from './shared.jsx';
 /**
@@ -86,6 +87,7 @@ const DiffLinesBody = memo(function DiffLinesBody({
   collapsedHunks,
   scrollTop,
   viewportHeight,
+  rowHeights,
   onToggleHunkCollapse,
   onSelectLine,
   onAcceptHunk,
@@ -104,6 +106,7 @@ const DiffLinesBody = memo(function DiffLinesBody({
   collapsedHunks: Readonly<Record<number, boolean>>;
   scrollTop: number;
   viewportHeight: number;
+  rowHeights: ReadonlyMap<number, number>;
   onToggleHunkCollapse: (hunkIndex: number) => void;
   onSelectLine: (lineIndex: number, shiftKey: boolean) => void;
   onAcceptHunk?: (hunkIndex: number) => void | Promise<void>;
@@ -165,6 +168,7 @@ const DiffLinesBody = memo(function DiffLinesBody({
       total: visibleSplitEntries.length,
       scrollTop,
       viewportHeight,
+      rowHeights,
     });
     const windowedEntries = visibleSplitEntries.slice(windowRange.start, windowRange.end);
     return (
@@ -177,11 +181,15 @@ const DiffLinesBody = memo(function DiffLinesBody({
         {windowRange.topSpacerPx > 0 && (
           <div className="diff-window-spacer" style={{ height: windowRange.topSpacerPx }} aria-hidden="true" />
         )}
-        {windowedEntries.map((entry) => {
+        {windowedEntries.map((entry, offset) => {
           const row = entry.item;
           if (row.kind === 'hunk') {
             return (
-              <div key={`hunk:${row.index}`} className="diff-line is-hunk diff-split-hunk">
+              <div
+                key={`hunk:${row.index}`}
+                className="diff-line is-hunk diff-split-hunk"
+                data-diff-row={windowRange.start + offset}
+              >
                 {' '}
                 <span className="n" aria-hidden="true" />{' '}
                 <div className="diff-code diff-hunk-slot" title={row.text}>
@@ -200,7 +208,11 @@ const DiffLinesBody = memo(function DiffLinesBody({
           const leftSelected = isLineSelected(row.leftIndex);
           const rightSelected = isLineSelected(row.rightIndex);
           return (
-            <div key={`split:${entry.sourceIndex}`} className="diff-split-row">
+            <div
+              key={`split:${entry.sourceIndex}`}
+              className="diff-split-row"
+              data-diff-row={windowRange.start + offset}
+            >
               {' '}
               <div
                 className={`diff-line diff-split-cell ${
@@ -278,6 +290,7 @@ const DiffLinesBody = memo(function DiffLinesBody({
     total: visibleUnifiedEntries.length,
     scrollTop,
     viewportHeight,
+    rowHeights,
   });
   const windowedEntries = visibleUnifiedEntries.slice(windowRange.start, windowRange.end);
   return (
@@ -290,7 +303,7 @@ const DiffLinesBody = memo(function DiffLinesBody({
       {windowRange.topSpacerPx > 0 && (
         <div className="diff-window-spacer" style={{ height: windowRange.topSpacerPx }} aria-hidden="true" />
       )}
-      {windowedEntries.map((entry) => {
+      {windowedEntries.map((entry, offset) => {
         const line = entry.item;
         const lineIndex = entry.sourceIndex;
         const lineSelected = isLineSelected(lineIndex);
@@ -301,6 +314,7 @@ const DiffLinesBody = memo(function DiffLinesBody({
           <div
             key={lineIndex}
             className={`diff-line is-${line.kind}${lineSelected ? ' is-selected' : ''}`}
+            data-diff-row={windowRange.start + offset}
           >
             {' '}
             {line.kind === 'hunk' ? (
@@ -580,6 +594,14 @@ export const DiffView = memo(function DiffView({
       observer.disconnect();
     };
   }, [fileCollapsed, shouldWindowRows, diffMode, path]);
+
+  // 折行模式下长行会占 2~6 个基准行高，虚拟化必须按实测行高定位，否则滚动偏移与占位会漂移、底部被裁切。
+  // 同路径补丁被改写时行数/正文长度都会变，必须让旧行高缓存失效。
+  const measuredRowKey = useMemo(
+    () => `${path}|${diffWrap}|${diffMode}|${totalRowCount}|${change?.diff?.length ?? 0}|${Object.keys(collapsedHunks).filter((key) => collapsedHunks[Number(key)]).sort().join(',')}`,
+    [path, diffWrap, diffMode, totalRowCount, change?.diff, collapsedHunks]
+  );
+  const rowHeights = useMeasuredRowHeights(diffContainerRef, shouldWindowRows && !fileCollapsed, measuredRowKey);
 
   useEffect(() => () => {
     if (scrollRafRef.current != null && typeof cancelAnimationFrame === 'function') {
@@ -1009,6 +1031,7 @@ export const DiffView = memo(function DiffView({
                 collapsedHunks={collapsedHunks}
                 scrollTop={scrollMetrics.scrollTop}
                 viewportHeight={scrollMetrics.viewportHeight}
+                rowHeights={rowHeights}
                 onToggleHunkCollapse={toggleHunkCollapse}
                 onSelectLine={selectLine}
                 onAcceptHunk={handleAcceptHunk}

@@ -33,7 +33,7 @@ import {
   type GutterRunClickPayload
 } from './ide-code-folding.js';
 import {
-  createIdeBaseReadonlyExtensions, createIdeEditableExtensions, detectLanguageId,
+  claimIdeRevealMarker, createIdeBaseReadonlyExtensions, createIdeEditableExtensions, detectLanguageId,
   extractWordAtPosition, loadLanguageExtension, setBreakpointsEffect, setPausedLineEffect,
   toCodeMirrorDiagnostics, type BreakpointGutterHandlers, type IdeEditorNavHandlers, type IdeLanguageId
 } from './codemirror-theme.js';
@@ -91,6 +91,8 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
   const applyingExternalRef = useRef(false);
   const latestContentRef = useRef('');
   const readOnlyRef = useRef(false);
+  // 记录已消费的跳转请求：同一 tab 的 revealNonce 只允许强制定位/聚焦一次
+  const consumedRevealRef = useRef<{ path: string; nonce: number } | null>(null);
 
   const [selection, setSelection] = useState<SelectionSnapshot | null>(null);
   const [askMode, setAskMode] = useState<'ask' | 'revise' | null>(null);
@@ -388,14 +390,21 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
     if (view && activePath && shouldMountCodeMirror) view.dispatch(setDiagnostics(view.state, toCodeMirrorDiagnostics(view.state.doc, fileDiagnostics)));
   }, [fileDiagnostics, activePath, activeDiffMode, activeLoading, shouldMountCodeMirror]);
 
+  // 仅在 revealNonce 递增（搜索/诊断/跳转定位）时消费一次；依赖里刻意不含 cursorLine/cursorCol，
+  // 否则用户输入、移动光标或拖拽选区都会再次触发居中滚动并折叠选区。
   useEffect(() => {
     const view = viewRef.current;
-    if (!view || !activeTab || activeTab.loading || !shouldMountCodeMirror || activeTab.revealNonce <= 0 || view.state.doc.lines === 0) return;
-    const lineInfo = view.state.doc.line(Math.min(view.state.doc.lines, Math.max(1, activeTab.cursorLine)));
-    const pos = lineInfo.from + Math.min(lineInfo.length, Math.max(0, activeTab.cursorCol - 1));
+    if (!view || !activeTab || activeTab.loading || !shouldMountCodeMirror || view.state.doc.lines === 0) return;
+    const tab = useIdeStore.getState().tabs.find((item) => item.path === activeTab.path);
+    if (!tab) return;
+    const marker = claimIdeRevealMarker(consumedRevealRef.current, tab.path, tab.revealNonce);
+    if (!marker) return;
+    consumedRevealRef.current = marker;
+    const lineInfo = view.state.doc.line(Math.min(view.state.doc.lines, Math.max(1, tab.cursorLine)));
+    const pos = lineInfo.from + Math.min(lineInfo.length, Math.max(0, tab.cursorCol - 1));
     view.dispatch({ selection: { anchor: pos }, effects: EditorView.scrollIntoView(pos, { y: 'center' }) });
     view.focus();
-  }, [activeTab?.revealNonce, activeTab?.cursorLine, activeTab?.cursorCol, activeTab?.loading, shouldMountCodeMirror]);
+  }, [activeTab?.path, activeTab?.revealNonce, activeTab?.loading, shouldMountCodeMirror]);
 
   const handleChunkStep = (direction: 'prev' | 'next') => {
     const view = viewRef.current;

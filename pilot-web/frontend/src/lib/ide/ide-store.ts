@@ -93,6 +93,7 @@ export type IdeState = ReturnType<typeof createInitialIdeState> & {
 };
 
 const openRequestSeq = new Map<string, number>();
+let workspaceEpoch = 0; // 切工作区后旧工作区在途的打开/保存回包一律丢弃，避免串写
 const findTab = (tabs: IdeTab[], path: string) => tabs.find((item) => item.path === path);
 const persistTabs = (s: Pick<IdeState, 'workspaceKey' | 'tabs' | 'activeTabPath'>) =>
   writeSavedTabs(s.workspaceKey, s.tabs.map((t) => t.path), s.activeTabPath);
@@ -104,13 +105,15 @@ const ideStoreApi = createStore<IdeState>()(
     setWorkspace(workspace) {
       const nextKey = cleanWsKey(workspace);
       if (get().workspaceKey === nextKey) return;
-      set((d) => {
-        d.workspaceKey = nextKey;
-        d.breakpoints = readBreakpoints(nextKey);
-        d.recentFiles = readRecent(nextKey);
-        d.navHistory = [];
-        d.navIndex = -1;
-      });
+      // 标签按工作区持久化（切回由 restoreSavedTabs 恢复），但旧仓库标签/诊断必须清空，否则 Cmd+S 会串写到新仓库同名路径。
+      workspaceEpoch += 1;
+      set((d) => Object.assign(d, {
+        workspaceKey: nextKey,
+        tabs: [], activeTabPath: null, navHistory: [], navIndex: -1,
+        breakpoints: readBreakpoints(nextKey), recentFiles: readRecent(nextKey),
+        diagnostics: [], diagnosticsByFile: {}, diagnosticsLoading: false, diagnosticsError: '',
+        outlineByFile: {}, referencesResult: null, searchModal: null, treeLocateRequest: null
+      }));
     },
 
     async openFile(sessionId, workspace, path, opts) {
@@ -159,6 +162,7 @@ const ideStoreApi = createStore<IdeState>()(
         return;
       }
       const seq = (openRequestSeq.get(cleanPath) ?? 0) + 1;
+      const epoch = workspaceEpoch;
       openRequestSeq.set(cleanPath, seq);
       set((d) => {
         d.activeTabPath = cleanPath;
@@ -180,19 +184,19 @@ const ideStoreApi = createStore<IdeState>()(
       persistTabs(get());
       try {
         const res = sessionId ? await api.file(sessionId, cleanPath) : await api.workspaceFile(workspace, cleanPath);
-        if (openRequestSeq.get(cleanPath) !== seq) return;
+        if (epoch !== workspaceEpoch || openRequestSeq.get(cleanPath) !== seq) return;
         const isText = (res?.kind ?? (res?.binary ? 'binary' : 'text')) === 'text';
         set((d) => { const t = findTab(d.tabs, cleanPath); if (t) applyLoadedFileToTab(t, res, { ...opts, preserveViewMode: Boolean(opts?.reload) }); });
         if (sessionId && isText && !res?.binary && !res?.truncated) {
           try {
             const patch = await api.fileDiff(sessionId, cleanPath);
-            if (openRequestSeq.get(cleanPath) !== seq) return;
+            if (epoch !== workspaceEpoch || openRequestSeq.get(cleanPath) !== seq) return;
             const orig = reconstructOriginalFromPatch(res?.content ?? '', patch?.diff, patch?.status);
             if (orig !== null) set((d) => { const t = findTab(d.tabs, cleanPath); if (t) t.baseContent = orig; });
           } catch (error) { void error; }
         }
       } catch (error) {
-        if (openRequestSeq.get(cleanPath) !== seq) return;
+        if (epoch !== workspaceEpoch || openRequestSeq.get(cleanPath) !== seq) return;
         const msg = errorInfo(error).message || '无法加载文件内容';
         set((d) => { const t = findTab(d.tabs, cleanPath); if (t) { t.loading = false; t.error = msg; } });
       }
@@ -203,10 +207,12 @@ const ideStoreApi = createStore<IdeState>()(
       if (get().tabs.length > 0) return false;
       const saved = readSavedTabs(get().workspaceKey);
       if (saved.paths.length === 0 || (!sessionId && !workspace)) return false;
+      const epoch = workspaceEpoch;
       for (const tabPath of saved.paths) {
+        if (epoch !== workspaceEpoch) return false; // 途中切工作区就中止，否则下一轮 openFile 会把 IDE 拽回旧仓库
         await get().openFile(sessionId, workspace, tabPath, { skipNavHistory: true });
       }
-      if (saved.active && findTab(get().tabs, saved.active)) {
+      if (epoch === workspaceEpoch && saved.active && findTab(get().tabs, saved.active)) {
         get().setActiveTab(saved.active);
       }
       return get().tabs.length > 0;
@@ -351,13 +357,17 @@ const ideStoreApi = createStore<IdeState>()(
     },
     triggerRunCommand(kind) { set((d) => { d.runCommandRequest = { kind, nonce: (d.runCommandRequest?.nonce ?? 0) + 1 }; }); },
     async saveActiveTab(sessionId, workspace, targetPath) {
+      // 调用方给的工作区必须就是当前工作区：否则说明标签页来自旧仓库，写盘会串到新仓库同名路径
+      if (workspace && cleanWsKey(workspace) !== get().workspaceKey) return false;
       const path = normalizePath(targetPath ?? get().activeTabPath ?? '');
       const tab = findTab(get().tabs, path);
       if (!tab || tab.readOnly || tab.loading || tab.saving) return false;
       const snapshot = tab.content;
+      const epoch = workspaceEpoch; // 落盘期间若切了工作区，回包直接丢弃
       set((d) => { const t = findTab(d.tabs, path); if (t) { t.saving = true; t.error = ''; } });
       try {
         const saved = await api.saveFile(sessionId, workspace, path, snapshot, tab.sha256 || undefined);
+        if (epoch !== workspaceEpoch) return false;
         set((d) => {
           const t = findTab(d.tabs, path);
           if (!t) return;
@@ -368,6 +378,7 @@ const ideStoreApi = createStore<IdeState>()(
         });
         return true;
       } catch (error) {
+        if (epoch !== workspaceEpoch) return false;
         const conflict = (error instanceof ApiError && error.status === 409) || errorInfo(error).status === 409;
         const msg = conflict ? '文件已在外部被修改，请刷新后再保存或切换 Diff 对比差异。' : errorInfo(error).message || '保存失败，请稍后重试。';
         set((d) => { const t = findTab(d.tabs, path); if (t) { t.saving = false; t.error = msg; } d.notice = { tone: 'danger', text: msg }; });

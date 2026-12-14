@@ -18,10 +18,14 @@ function isPrimaryModifier(input, platform = process.platform) {
 }
 
 /** 主工作台快捷键明确指定目标，避免焦点在内置浏览器时刷新错页面。 */
-export function workbenchShortcut(input, platform = process.platform) {
+export function workbenchShortcut(input, platform = process.platform, options = {}) {
   if (input?.type !== 'keyDown' || input.isComposing || input.alt || input.isAutoRepeat) return null;
   const key = String(input.key || '').toLowerCase();
-  if (key === 'f5' && !input.meta && !input.control) return input.shift ? 'reload' : 'refresh';
+  if (key === 'f5' && !input.meta && !input.control) {
+    // IDE 调试会话进行中（VS Code 键位）F5 属于 Debug Resume，桌面层不得抢占成刷新；Shift+F5 仍为重新载入。
+    if (options.debugActive && !input.shift) return null;
+    return input.shift ? 'reload' : 'refresh';
+  }
   if (!isPrimaryModifier(input, platform) || key !== 'r') return null;
   return input.shift ? 'force-reload' : 'reload';
 }
@@ -37,15 +41,16 @@ export function browserTabShortcut(input, platform = process.platform) {
   return null;
 }
 
-export function workbenchMenuItems(dispatch) {
+export function workbenchMenuItems(dispatch, { debugActive = false } = {}) {
   return [
-    { id: 'workbench-refresh', label: '刷新工作台数据', accelerator: 'F5', click: () => dispatch('refresh') },
+    // IDE 调试态下 F5 归 Debug Resume，菜单不再声明该加速器（点击入口保留）
+    { id: 'workbench-refresh', label: '刷新工作台数据', accelerator: debugActive ? undefined : 'F5', click: () => dispatch('refresh') },
     { id: 'workbench-reload', label: '重新载入工作台界面', accelerator: 'CommandOrControl+R', click: () => dispatch('reload') }
   ];
 }
 
 /** 三平台原生应用菜单模板（纯函数可离线单测）。 */
-export function buildApplicationMenuTemplate({ platform = process.platform, actions = {} } = {}) {
+export function buildApplicationMenuTemplate({ platform = process.platform, actions = {}, debugActive = false } = {}) {
   const isMac = platform === 'darwin';
   const dispatch = (command) => actions.dispatchWorkbench?.(command);
   const reconnect = () => actions.reconnect?.();
@@ -94,7 +99,7 @@ export function buildApplicationMenuTemplate({ platform = process.platform, acti
     {
       label: '视图',
       submenu: [
-        ...workbenchMenuItems(dispatch),
+        ...workbenchMenuItems(dispatch, { debugActive }),
         { id: 'workbench-force-reload', label: '强制重新载入（忽略缓存）', accelerator: 'CommandOrControl+Shift+R', click: () => dispatch('force-reload') },
         { id: 'workbench-reconnect', label: '重新连接服务', click: reconnect },
         { type: 'separator' },

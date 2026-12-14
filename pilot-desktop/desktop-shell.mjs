@@ -1371,3 +1371,22 @@ export function createMainProcessErrorHandler({
     isFatalHandling: () => fatalHandling
   };
 }
+
+/**
+ * 主进程 IDE 调试态：只在状态变化时重建原生菜单。
+ * 调试中 F5 归 Debug Resume，菜单若仍声明 F5 加速器会抢在 before-input-event 之前触发刷新；
+ * 反过来若退出调试后不恢复，F5 与菜单项会永久失效。
+ */
+export function createIdeDebugState(apply) {
+  let active = false;
+  return {
+    get: () => active,
+    set(next) {
+      const value = Boolean(next);
+      if (value === active) return false;
+      active = value;
+      apply?.();
+      return true;
+    }
+  };
+}

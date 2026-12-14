@@ -16,6 +16,7 @@ import {
   buildTrayMenuTemplate,
   createCrashRecoveryPolicy,
   createElementPicker,
+  createIdeDebugState,
   createMainProcessErrorHandler,
   createOfflineReconnector,
   createPowerAwakeController,
@@ -55,6 +56,7 @@ import {
 import { isSelfOrInternalRecent, removeRecentByUrl, sanitizeRecents, upsertRecent } from './recent-filter.mjs';
 import { buildRecoveryExportUrl, isValidRecoveryExportUrl, offlinePage } from './offline-page.mjs';
 import { browserTabShortcut, buildApplicationMenuTemplate, workbenchShortcut } from './platform-menu.mjs';
+import { createDetachedWindowRestorer } from './detached-window.mjs';
 
 
 const startup = createStartupTracker();
@@ -775,18 +777,24 @@ function detachActive() {
   };
   fit();
   win.on('resize', fit);
-  win.on('closed', () => {
-    tab.detached = false;
-    tab.window = null;
-    try {
-      if (!win.isDestroyed()) win.contentView.removeChildView(tab.view);
-    } catch { /* 忽略 */ }
-    if (tabs.get(tab.id) === tab && !tab.view.webContents.isDestroyed()) {
-      if (tab.id === activeId && latestStageBounds) tab.bounds = latestStageBounds;
-      place(tab);
+  // 'closed' 时窗口已销毁，contentView 上的 WebContentsView 无法再安全摘除；必须在 'close' 里先摘除再挂回主窗口。
+  const restoreDetachedView = createDetachedWindowRestorer({
+    window: win,
+    view: tab.view,
+    restore: () => {
+      if (tab.window === win) {
+        tab.detached = false;
+        tab.window = null;
+      }
+      if (tabs.get(tab.id) === tab && !tab.view.webContents.isDestroyed()) {
+        if (tab.id === activeId && latestStageBounds) tab.bounds = latestStageBounds;
+        place(tab);
+      }
+      broadcast();
     }
-    broadcast();
   });
+  win.on('close', restoreDetachedView);
+  win.on('closed', restoreDetachedView);
   broadcast();
 }
 
@@ -1101,9 +1109,13 @@ let unresponsiveDialogOpen = false;
 let lastUnresponsivePromptAt = 0;
 let exportingDiagnostics = false;
 const crashPolicy = createCrashRecoveryPolicy();
+// IDE（VS Code 键位）调试会话进行中时 F5 属于 Debug Resume，主进程不再把它当工作台刷新
+const ideDebugState = createIdeDebugState(() => installMenu());
 
 function reconnectWorkbench() {
   if (!shell || shell.isDestroyed()) return;
+  // 页面重建后渲染层会重新上报调试态，先复位避免主进程残留 true
+  ideDebugState.set(false);
   recoveryNonce = '';
   recordDiagnosticEvent('workbench-reconnect', origin);
   shell.loadURL(workbenchUrl).catch(() => {});
@@ -1124,7 +1136,11 @@ function dispatchWorkbenchCommand(command) {
 function installWorkbenchKeys(contents) {
   contents.on('before-input-event', (event, input) => {
     // 合成输入与长按也拦住默认菜单动作，避免绕过草稿保护反复重载。
-    const command = workbenchShortcut({ ...input, isComposing: false, isAutoRepeat: false });
+    const command = workbenchShortcut(
+      { ...input, isComposing: false, isAutoRepeat: false },
+      process.platform,
+      { debugActive: ideDebugState.get() }
+    );
     if (command) {
       event.preventDefault();
       if (!input.isComposing && !input.isAutoRepeat) dispatchWorkbenchCommand(command);
@@ -1235,6 +1251,8 @@ async function runDiagnosticsExportFromShell() {
 
 workbench.on('pilot-workbench-ready', () => {
   workbenchReady = true;
+  // 刷新后的新页面会重新上报调试态，先归零避免 F5 与菜单加速器一直失效
+  ideDebugState.set(false);
   startup.mark('firstScreenReady');
   if (process.env.PILOT_DESKTOP_PERF_LOG === '1') {
     process.stderr.write(`[pilot-startup] ${JSON.stringify(startup.snapshot())}\n`);
@@ -1242,6 +1260,13 @@ workbench.on('pilot-workbench-ready', () => {
 });
 workbench.handle('pilot-workbench-reload', () => {
   shell.webContents.reloadIgnoringCache();
+  return { ok: true };
+});
+
+// 渲染层上报 IDE 调试态：主进程据此放行 VS Code 键位的 F5（Debug Resume）。
+workbench.handle('pilot-ide-debug-active', (_event, active) => {
+  // 菜单加速器先于 before-input-event 命中，状态变化时连同原生菜单一起摘除/恢复 F5
+  ideDebugState.set(active);
   return { ok: true };
 });
 
@@ -1506,6 +1531,7 @@ function installMenu() {
   if (smoke) return;
   const template = buildApplicationMenuTemplate({
     platform: process.platform,
+    debugActive: ideDebugState.get(),
     actions: {
       dispatchWorkbench: dispatchWorkbenchCommand,
       reconnect: reconnectWorkbench,

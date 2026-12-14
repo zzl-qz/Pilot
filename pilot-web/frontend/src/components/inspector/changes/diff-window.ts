@@ -9,6 +9,8 @@ interface DiffWindowSpec {
   scrollTop: number;
   viewportHeight: number;
   rowHeight?: number;
+  /** 已实测的行高（按下标稀疏存储）；未实测的行用 rowHeight 估算，折行模式下滚动仍能对齐。 */
+  rowHeights?: ReadonlyMap<number, number> | null;
   threshold?: number;
   overscan?: number;
 }
@@ -100,13 +102,55 @@ export function buildVisibleDiffEntries<T>(
 }
 
 /**
+ * 按实测行高构建前缀和索引，供变高虚拟化二分定位可见区间与上下占位高度。
+ */
+export function buildDiffHeightIndex(
+  total: number,
+  rowHeights?: ReadonlyMap<number, number> | null,
+  rowHeight = DIFF_ROW_HEIGHT_PX,
+): { offsets: Float64Array; totalHeight: number } {
+  const fallback = rowHeight > 0 ? rowHeight : DIFF_ROW_HEIGHT_PX;
+  const count = Math.max(0, total);
+  const offsets = new Float64Array(count + 1);
+  for (let i = 0; i < count; i += 1) {
+    const measured = rowHeights?.get(i);
+    offsets[i + 1] = offsets[i] + (typeof measured === 'number' && measured > 0 ? measured : fallback);
+  }
+  return { offsets, totalHeight: offsets[count] };
+}
+
+function findFirstVisibleRow(offsets: Float64Array, total: number, scrollTop: number): number {
+  let low = 0;
+  let high = Math.max(0, total - 1);
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (offsets[mid] <= scrollTop) low = mid;
+    else high = mid - 1;
+  }
+  return low;
+}
+
+function findLastVisibleRow(offsets: Float64Array, total: number, viewportBottom: number): number {
+  let low = 0;
+  let high = Math.max(0, total - 1);
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (offsets[mid + 1] >= viewportBottom) high = mid;
+    else low = mid + 1;
+  }
+  return low;
+}
+
+/**
  * 计算大差异窗口化切片起止位置与上下占位高度，避免上千行 DOM 同时挂载导致浏览器卡顿。
+ * 折行（diffWrap）下长行可能占 2~6 个基准行高，因此支持传入实测高度做变高虚拟化。
  */
 export function computeDiffWindow({
   total,
   scrollTop,
   viewportHeight,
   rowHeight = DIFF_ROW_HEIGHT_PX,
+  rowHeights = null,
   threshold = DIFF_WINDOW_THRESHOLD,
   overscan = DIFF_WINDOW_OVERSCAN,
 }: DiffWindowSpec): DiffWindowRange {
@@ -119,15 +163,16 @@ export function computeDiffWindow({
   const safeRowHeight = rowHeight > 0 ? rowHeight : DIFF_ROW_HEIGHT_PX;
   const safeViewport = viewportHeight > 0 ? viewportHeight : DEFAULT_VIEWPORT_HEIGHT;
   const safeScrollTop = Math.max(0, scrollTop);
-  const firstVisible = Math.floor(safeScrollTop / safeRowHeight);
-  const visibleCount = Math.max(1, Math.ceil(safeViewport / safeRowHeight));
+  const { offsets, totalHeight } = buildDiffHeightIndex(total, rowHeights, safeRowHeight);
+  const firstVisible = findFirstVisibleRow(offsets, total, safeScrollTop);
+  const lastVisible = findLastVisibleRow(offsets, total, safeScrollTop + safeViewport);
   const start = Math.max(0, firstVisible - overscan);
-  const end = Math.min(total, firstVisible + visibleCount + overscan);
+  const end = Math.min(total, lastVisible + 1 + overscan);
   return {
     virtualized: true,
     start,
     end,
-    topSpacerPx: start * safeRowHeight,
-    bottomSpacerPx: Math.max(0, (total - end) * safeRowHeight),
+    topSpacerPx: offsets[start],
+    bottomSpacerPx: Math.max(0, totalHeight - offsets[end]),
   };
 }

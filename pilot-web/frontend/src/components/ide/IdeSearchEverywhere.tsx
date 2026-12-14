@@ -15,7 +15,7 @@ import {
   createDoubleShiftTracker,
   formatIdeShortcut,
   getIdeShortcutBindings,
-  matchIdeShortcut,
+  matchIdeGlobalShortcut,
   type DoubleShiftTracker,
   type IdeKeyEventLike,
   type IdeShortcutAction,
@@ -134,12 +134,14 @@ export function useIdeGlobalShortcuts(options: {
     const onKeyDown = (event: KeyboardEvent) => {
       const keyEvent: IdeKeyEventLike = event;
       tracker.onKeyDown(keyEvent);
-      const ide = useIdeStore.getState();
-      if (ide.searchModal || isModalBlockingShortcuts()) return;
-      const action = matchIdeShortcut(keyEvent, 'jetbrains');
+      const state = useIdeStore.getState();
+      const action = matchIdeGlobalShortcut(keyEvent, {
+        keymap: state.keymap,
+        searchModal: state.searchModal,
+        activeDebugId: state.activeDebugId,
+        modalBlocking: isModalBlockingShortcuts()
+      });
       if (!action) return;
-      if (['go-to-definition', 'find-references', 'toggle-breakpoint'].includes(action)) return;
-      if (action.startsWith('debug-') && action !== 'debug-current' && !ide.activeDebugId) return;
       event.preventDefault();
       handleAction(action);
     };

@@ -54,11 +54,44 @@ for (const platform of ['darwin', 'win32', 'linux']) {
   });
 }
 
+test('IDE 调试态下纯 F5 归 Debug Resume，Cmd/Ctrl+R 与 Shift+F5 仍可刷新（三平台一致）', () => {
+  for (const platform of ['darwin', 'win32', 'linux']) {
+    assert.equal(workbenchShortcut({ type: 'keyDown', key: 'F5' }, platform, { debugActive: true }), null);
+    assert.equal(workbenchShortcut({ type: 'keyDown', key: 'F5' }, platform, { debugActive: false }), 'refresh');
+    assert.equal(workbenchShortcut({ type: 'keyDown', key: 'F5' }, platform), 'refresh');
+    assert.equal(workbenchShortcut({ type: 'keyDown', key: 'F5', shift: true }, platform, { debugActive: true }), 'reload');
+    const mod = platform === 'darwin' ? { meta: true } : { control: true };
+    assert.equal(workbenchShortcut({ type: 'keyDown', key: 'R', ...mod }, platform, { debugActive: true }), 'reload');
+    const wrongMod = platform === 'darwin' ? { control: true } : { meta: true };
+    assert.equal(workbenchShortcut({ type: 'keyDown', key: 'R', ...wrongMod }, platform, { debugActive: true }), null);
+    // 调试态也不能影响长按/合成输入保护
+    assert.equal(workbenchShortcut({ type: 'keyDown', key: 'F5', isAutoRepeat: true }, platform, { debugActive: false }), null);
+  }
+});
+
 test('原生菜单使用显式工作台回调，不依赖当前获得焦点的网页', () => {
   const calls = [], items = workbenchMenuItems(value => calls.push(value));
   assert.equal(items[0].accelerator, 'F5'); assert.equal(items[1].accelerator, 'CommandOrControl+R');
   for (const item of items) { assert.equal(item.role, undefined); item.click(); }
   assert.deepEqual(calls, ['refresh', 'reload']);
+});
+
+test('IDE 调试态下原生菜单不再声明 F5 加速器，刷新入口仍可点击', () => {
+  const calls = [];
+  const items = workbenchMenuItems(value => calls.push(value), { debugActive: true });
+  assert.equal(items[0].accelerator, undefined);
+  assert.equal(items[1].accelerator, 'CommandOrControl+R');
+  items[0].click();
+  assert.deepEqual(calls, ['refresh']);
+
+  for (const platform of ['darwin', 'win32', 'linux']) {
+    const template = buildApplicationMenuTemplate({ platform, debugActive: true, actions: {} });
+    const viewMenu = template.find((item) => item.label === '视图');
+    const refresh = viewMenu.submenu.find((item) => item.id === 'workbench-refresh');
+    const reload = viewMenu.submenu.find((item) => item.id === 'workbench-reload');
+    assert.equal(refresh.accelerator, undefined, `${platform} 调试态 F5 不得被菜单抢占`);
+    assert.equal(reload.accelerator, 'CommandOrControl+R');
+  }
 });
 
 for (const platform of ['darwin', 'win32', 'linux']) {

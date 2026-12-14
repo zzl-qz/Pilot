@@ -20,6 +20,7 @@ if (window === window.top && ['http:', 'https:'].includes(location.protocol) && 
     onNavigationNotice: callback => subscribe('pilot-navigation-notice', callback),
     openExternalUrl: (url) => ipcRenderer.invoke('pilot:open-external', url),
     reloadWorkbench: () => ipcRenderer.invoke('pilot-workbench-reload'),
+    setIdeDebugActive: (active) => ipcRenderer.invoke('pilot-ide-debug-active', Boolean(active)),
     onWorkbenchCommand: callback => {
       const unsubscribe = subscribe('pilot-workbench-command', callback);
       ipcRenderer.send('pilot-workbench-ready');
