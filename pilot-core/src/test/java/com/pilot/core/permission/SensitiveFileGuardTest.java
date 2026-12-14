@@ -55,7 +55,7 @@ class SensitiveFileGuardTest {
             .confirm(Map.of("patch", "*** Begin Patch\n*** Update File: src/App.java\n@@\n-a\n+b\n*** End Patch")));
     }
 
-    /** 三档沙箱里「完全访问」才算关闭；只切换开关而不给模式时仍按平台能力回退到工作区可写。 */
+    /** 三档沙箱里只认显式档位：未选档位时按默认开启汇报，不随平台能力变来变去。 */
     @Test
     void commandSandboxFollowsRuntimeSupplier() {
         String prevProp = System.getProperty("pilot.os.sandbox");
@@ -65,13 +65,20 @@ class SensitiveFileGuardTest {
         System.clearProperty("pilot.windows.sandbox.runner");
         System.clearProperty("pilot.sandbox.strict");
         OsSandbox.setEnabledSupplier(null);
-        OsSandbox.setModeSupplier(() -> SandboxMode.DANGER_FULL_ACCESS);
+        OsSandbox.setModeSupplier(null);
         try {
+            assertTrue(OsSandbox.isSandboxEnabled(), "未选档位时沙箱默认开启，不能按平台能力报成关闭");
+            OsSandbox.setModeSupplier(() -> SandboxMode.DANGER_FULL_ACCESS);
             assertFalse(OsSandbox.isSandboxEnabled(), "完全访问档位下沙箱应处于关闭状态");
             OsSandbox.setModeSupplier(() -> SandboxMode.WORKSPACE_WRITE);
             assertTrue(OsSandbox.isSandboxEnabled(), "工作区可写档位下沙箱应立即生效");
+            OsSandbox.setModeSupplier(() -> SandboxMode.READ_ONLY);
+            assertTrue(OsSandbox.isSandboxEnabled(), "只读档位同样处于沙箱内");
             OsSandbox.setModeSupplier(() -> SandboxMode.DANGER_FULL_ACCESS);
             assertFalse(OsSandbox.isSandboxEnabled(), "切回完全访问后沙箱应立即关闭");
+            OsSandbox.setEnabledSupplier(() -> false);
+            OsSandbox.setModeSupplier(() -> SandboxMode.WORKSPACE_WRITE);
+            assertFalse(OsSandbox.isSandboxEnabled(), "旧开关显式关闭时优先于档位直接关闭沙箱");
         } finally {
             OsSandbox.setEnabledSupplier(null);
             OsSandbox.setModeSupplier(null);

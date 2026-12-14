@@ -140,9 +140,26 @@ public final class OsSandbox {
         return sandboxAvailable() ? SandboxMode.WORKSPACE_WRITE : SandboxMode.DANGER_FULL_ACCESS;
     }
 
-    /** 当前命令沙箱是否生效：只有完全访问算未启用。 */
+    /** 当前命令沙箱是否生效：只有运行时档位显式为「完全访问」才算未启用。 */
     public static boolean isSandboxEnabled() {
-        return currentMode().sandboxed();
+        // 不用 currentMode()：未选档位时它会按平台能力兜底成工作区可写，这里必须如实报告开关本身。
+        String explicit = System.getProperty("pilot.os.sandbox");
+        if (explicit != null && !explicit.isBlank()) {
+            return Boolean.parseBoolean(explicit.strip());
+        }
+        if (strictMode()) {
+            return true;
+        }
+        BooleanSupplier enabled = runtimeEnabledSupplier;
+        if (enabled != null && !enabled.getAsBoolean()) {
+            return false;
+        }
+        Supplier<SandboxMode> supplier = runtimeModeSupplier;
+        if (supplier == null) {
+            return true;
+        }
+        SandboxMode mode = supplier.get();
+        return mode == null || mode.sandboxed();
     }
 
     /** 返回当前操作系统平台支持的沙箱机制简述，供前端设置页展示跨平台能力状态。 */
