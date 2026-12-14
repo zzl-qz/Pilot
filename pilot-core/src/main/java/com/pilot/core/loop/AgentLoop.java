@@ -53,7 +53,6 @@ import com.pilot.core.ledger.LedgerModelProjector;
 import com.pilot.core.ledger.RunLedger;
 import com.pilot.core.ledger.ToolOutcome;
 import com.pilot.core.lint.LintGate;
-import com.pilot.core.lint.SourceFiles;
 import com.pilot.core.message.Attachment;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
@@ -73,7 +72,6 @@ import com.pilot.core.quality.TextChange;
 import com.pilot.core.quality.VerificationCheck;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.ToolResults;
-import com.pilot.core.tool.ToolSupport;
 import com.pilot.core.tool.agent.ReadToolOutputTool;
 import com.pilot.core.tool.agent.RecordHypothesisTool;
 import com.pilot.core.tool.code.LocalCodeChecker;
@@ -190,8 +188,6 @@ public final class AgentLoop {
     /** 纯文本草稿被完成门/审查打回撤回时，向下一轮明确告知用户未看到上一版，禁止引用「上一条」。 */
     static final String WITHDRAWN_DRAFT_GUIDANCE =
         "[草稿已撤回] 你上一版候选答复已被系统撤回，未展示给用户。" + "请重新输出完整、独立的正式答复（包含全部方案、清单或结论），严禁写“已在上一条给出”“见上文”或仅用简短回顾代替正文。";
-    private static final Set<String> PHASE_HINT_EXPLORE_TOOLS = Set.of(ToolNames.READ_FILE, ToolNames.LIST_DIR,
-        ToolNames.SEARCH_TEXT, ToolNames.GLOB_FILES, "code_symbol", "file_outline");
 
     private final ModelClient client;
     private final ToolRegistry tools;
@@ -227,7 +223,7 @@ public final class AgentLoop {
     private final Set<Message> rejectedDrafts = Collections.newSetFromMap(new IdentityHashMap<>());
     private int lastCompletedPlanSteps;
     private int adversarialChallengeRounds;
-    private Counterexample counterexample;
+    private CounterexampleTracker counterexample;
     private String pendingInitialGuidance = "";
     private String adversarialNote = "";
     private Map<String, TextChange> adversarialChanges = Map.of();
@@ -236,7 +232,7 @@ public final class AgentLoop {
     private String activeGoal = "";
     private BiConsumer<ToolCall, ToolExecutor.Outcome> outcomeListener;
     private Hooks hooks = Hooks.none();
-    private volatile PhaseHint phaseHint;
+    private final PhaseHintTracker phaseHint = new PhaseHintTracker(DEFAULT_PHASE_HINT_TURNS);
     private Function<String, String> steeringHintProvider;
     private VerificationLoopTracker verificationLoopTracker = new VerificationLoopTracker();
 
@@ -302,18 +298,12 @@ public final class AgentLoop {
 
     /** 刷新当前阶段尾部引导及对应候选路径集合；传入空文本等价于清空。 */
     public void refreshPhaseHint(String hint, Set<String> candidatePaths) {
-        if (hint == null || hint.isBlank()) {
-            this.phaseHint = null;
-            return;
-        }
-        Set<String> normalized = candidatePaths == null ? Set.of() : candidatePaths.stream().filter(Objects::nonNull)
-            .map(AgentLoop::normalizeHintPath).filter(p -> !p.isBlank()).collect(Collectors.toUnmodifiableSet());
-        this.phaseHint = new PhaseHint(hint.strip(), DEFAULT_PHASE_HINT_TURNS, normalized);
+        phaseHint.refresh(hint, candidatePaths);
     }
 
     /** 清空当前阶段尾部引导。 */
     public void clearPhaseHint() {
-        this.phaseHint = null;
+        phaseHint.clear();
     }
 
     /** 返回本轮已读取或修改过的路径快照（供外层排除已读候选和统计命中率）。 */
@@ -564,7 +554,7 @@ public final class AgentLoop {
 
             @Override
             public boolean hasPhaseHint() {
-                return phaseHint != null;
+                return phaseHint.hasHint();
             }
 
             @Override
@@ -1211,7 +1201,7 @@ public final class AgentLoop {
                 if (!review.experiment().appliesTo(requirement, context.changedFiles(), context.checks())) {
                     return PostGateDecision.PASS;
                 }
-                counterexample = new Counterexample(review.experiment());
+                counterexample = new CounterexampleTracker(review.experiment());
             } else {
                 guidance = review.formattedGuidance();
                 reason = "对抗性审查提出 " + review.challenges().size() + " 条逻辑质疑，要求回应或修正";
@@ -1247,67 +1237,6 @@ public final class AgentLoop {
         context.events().accept(new RunContinued(adversarialChallengeRounds, maxAdversarialRounds, reason));
         safeCheckpoint(context.checkpoint(), context.messages());
         return PostGateDecision.CONTINUE;
-    }
-
-    /** 一次只追踪一个具体反例。工具结果正文可能只是模型回复，只核对请求之后产生的结构化检查。 */
-    private static final class Counterexample {
-        private final AdversarialReasoningReviewer.Experiment request;
-        private final Set<String> pendingTasks = new LinkedHashSet<>();
-        private String source = "";
-        private String check = "";
-
-        private Counterexample(AdversarialReasoningReviewer.Experiment request) {
-            this.request = request;
-        }
-
-        private void observe(ToolCall call, ToolExecutor.Outcome outcome) {
-            if (!outcome.changedPaths().isEmpty() || ToolResults.isChangeTrackingIncomplete(outcome.result())) {
-                check = "";
-                source = "";
-                pendingTasks.clear();
-                return;
-            }
-            if (ToolNames.RUN_COMMAND.equals(call.name()) && outcome.status() == ToolExecutor.OutcomeStatus.RUNNING) {
-                String task = ToolResults.commandTaskId(outcome.result());
-                if (!task.isEmpty()) {
-                    pendingTasks.add(task);
-                }
-                return;
-            }
-            if (call.callId() == null || call.callId().isBlank() || outcome.checks().isEmpty()
-                || ToolResults.isNestedSandboxFailure(outcome.result())) {
-                return;
-            }
-            String origin = sourceOf(call);
-            if (origin.isEmpty()) {
-                return;
-            }
-            for (String line : outcome.checks()) {
-                if (VerificationCheck.commandKey(line).equals(VerificationCheck.commandKey(request.testCommand()))) {
-                    check = outcome.usableEvidence() || VerificationCheck.isFailing(line) ? line : "";
-                    source = origin + call.callId();
-                }
-            }
-        }
-
-        private String sourceOf(ToolCall call) {
-            if (ToolNames.RUN_COMMAND.equals(call.name())) {
-                return "主线复测 ";
-            }
-            if (ToolNames.COMMAND_STATUS.equals(call.name())
-                && ToolSupport.stringArg(call.args(), "ownerSessionId") == null
-                && pendingTasks.remove(ToolSupport.stringArg(call.args(), "taskId"))) {
-                return "主线复测 ";
-            }
-            boolean verifier = ToolNames.SPAWN_AGENT.equals(call.name())
-                && "verifier".equals(ToolSupport.stringArg(call.args(), "agent"))
-                && "read".equals(ToolSupport.stringArg(call.args(), "mode"))
-                && !"all".equals(ToolSupport.stringArg(call.args(), "fork_turns"))
-                && !"worktree".equals(ToolSupport.stringArg(call.args(), "isolation"))
-                && !"true".equalsIgnoreCase(ToolSupport.stringArg(call.args(), "background"))
-                && ToolSupport.stringArg(call.args(), "resumeAgentId") == null;
-            return verifier ? "只读验证者复测 " : "";
-        }
     }
 
     private PostGateDecision runExecutionPolicyReview(LoopContext context, Message draft) {
@@ -1762,7 +1691,7 @@ public final class AgentLoop {
     }
 
     private static boolean hasText(String value) {
-        return value != null && !value.isBlank();
+        return LoopMessageSupport.hasText(value);
     }
 
     private boolean parallelSafe(ToolCall call) {
@@ -1771,28 +1700,10 @@ public final class AgentLoop {
     }
 
     /** 工具产出的图片；等本批 tool 结果全部落进历史后再统一作为一条 user 消息发出。 */
-    private final List<PendingToolImages> pendingToolImages = new ArrayList<>();
+    private final List<LoopMessageSupport.PendingToolImages> pendingToolImages = new ArrayList<>();
 
-    private record PendingToolImages(ToolCall call, List<Attachment> images) {
-    }
-
-    /**
-     * tool 消息只能是文本，图片必须排在整批 tool 结果之后，否则会拆开
-     * assistant(tool_calls) 与它的 tool 结果，被模型协议拒绝。
-     */
     private void flushToolImages(List<Message> messages) {
-        if (pendingToolImages.isEmpty()) {
-            return;
-        }
-        List<Attachment> images = new ArrayList<>();
-        List<String> sources = new ArrayList<>();
-        for (PendingToolImages pending : pendingToolImages) {
-            images.addAll(pending.images());
-            sources.add(pending.call().name() + "(" + pending.call().callId() + ")："
-                + pending.images().stream().map(Attachment::name).collect(Collectors.joining(", ")));
-        }
-        pendingToolImages.clear();
-        messages.add(Message.toolImages("以下图片由工具产出，对应上面的调用结果——" + String.join("；", sources), images));
+        LoopMessageSupport.flushToolImages(pendingToolImages, messages);
     }
 
     private void recordToolOutcome(ToolCall call, ToolExecutor.Outcome outcome, Set<String> changedFiles,
@@ -1874,7 +1785,7 @@ public final class AgentLoop {
         }
         stopIfBrowserHasNothingToClick(outcome.result());
         if (!outcome.images().isEmpty()) {
-            pendingToolImages.add(new PendingToolImages(call, outcome.images()));
+            pendingToolImages.add(new LoopMessageSupport.PendingToolImages(call, outcome.images()));
         }
         if (executionPolicy != null) {
             executionPolicy.observed(call, outcome);
@@ -1885,26 +1796,7 @@ public final class AgentLoop {
     }
 
     private void recordLedgerToolFact(ToolCall call, ToolExecutor.Outcome outcome) {
-        if (call == null || outcome == null || ToolResults.isSkipped(outcome.result())) {
-            return;
-        }
-        String callId = call.callId() == null || call.callId().isBlank() ? "call" : call.callId();
-        String toolName = call.name() == null || call.name().isBlank() ? "tool" : call.name();
-        ToolOutcome fact;
-        if (ToolResults.isError(outcome.result())) {
-            String snippet = outcome.result() == null ? "Tool failed" : outcome.result().strip();
-            String concise = snippet.length() > 240 ? snippet.substring(0, 240) + "…" : snippet;
-            fact = new ToolOutcome.FailureOutcome("TOOL_ERROR", concise.isEmpty() ? "Tool failed" : concise, true);
-        } else if (!outcome.changedPaths().isEmpty()) {
-            fact = new ToolOutcome.EditOutcome(callId, outcome.changedPaths(), List.of());
-        } else if (!outcome.checks().isEmpty()) {
-            String summary = outcome.checks().getLast();
-            int exitCode = VerificationCheck.isFailing(summary) ? 1 : 0;
-            fact = new ToolOutcome.CommandOutcome(toolName, ".", exitCode, false, summary, outcome.changedPaths());
-        } else {
-            return;
-        }
-        runLedger.appendEntry(new LedgerEntry.ToolFactEntry(callId, toolName, fact, Instant.now()));
+        LoopMessageSupport.recordLedgerToolFact(runLedger, call, outcome);
     }
 
     /** 快照连续三次都是 0 个可点击元素时停手。读文件、跑检查这种重复不在这里中断。 */
@@ -1940,29 +1832,8 @@ public final class AgentLoop {
             "连续 " + idleDedupRounds + " 轮没有新观察，验收停在这里。请直接根据已有信息收尾，或改一个还没试过的做法。"));
     }
 
-    /**
-     * 收尾前读取本轮仍保留的代码文本。读取失败的文件不加入结果，避免一次快照异常阻断任务。
-     */
     private Map<String, TextChange> qualityChanges(Set<String> changedFiles) {
-        if (changedFiles.isEmpty() || originalFileText == null) {
-            return Map.of();
-        }
-        Map<String, TextChange> changes = new LinkedHashMap<>();
-        for (String path : changedFiles) {
-            if (!SourceFiles.isProductionSource(path)) {
-                continue;
-            }
-            try {
-                String before = originalFileText.apply(path);
-                String after = currentFileText == null ? null : currentFileText.apply(path);
-                if (after != null) {
-                    changes.put(path, new TextChange(before, after));
-                }
-            } catch (RuntimeException ignored) {
-                // 单个文件不可读时继续检查其余文件，不因此中断收尾。
-            }
-        }
-        return Map.copyOf(changes);
+        return LoopMessageSupport.qualityChanges(changedFiles, originalFileText, currentFileText);
     }
 
     private boolean applySteering(List<Message> messages, Consumer<SessionEvent> events, Message input) {
@@ -2008,8 +1879,7 @@ public final class AgentLoop {
     }
 
     private static boolean runtimeContext(Message message) {
-        return ("user".equals(message.role()) || "system".equals(message.role()))
-            && message.content().contains("[Runtime task context]");
+        return LoopMessageSupport.isRuntimeContext(message);
     }
 
     /** 构造单次请求的只读消息快照：不修改底层历史列表，确保临时上下文仅作用于本次调用。 */
@@ -2029,60 +1899,23 @@ public final class AgentLoop {
             }
         }
         String rules = scopedRules.apply(touched);
-        PhaseHint activeHint = phaseHint;
-        boolean hasHint = activeHint != null && activeHint.remaining() > 0 && !activeHint.content().isBlank();
+        String activeHint = phaseHint.activeContent();
+        boolean hasHint = hasText(activeHint);
         boolean hasRules = hasText(rules);
         boolean hasGuidance = hasText(guidance);
         if (!hasGuidance && !hasRules && !hasHint) {
             return List.copyOf(messages);
         }
-        return new RuntimePromptAssembler()
-            .assemble(new RuntimePromptAssembler.Input(messages, hasGuidance ? guidance : "",
-                hasHint ? activeHint.content() : "", hasRules ? "[路径规则]\n" + rules.strip() : ""));
+        return new RuntimePromptAssembler().assemble(new RuntimePromptAssembler.Input(messages,
+            hasGuidance ? guidance : "", hasHint ? activeHint : "", hasRules ? "[路径规则]\n" + rules.strip() : ""));
     }
 
     private void consumePhaseHintTurn() {
-        PhaseHint current = phaseHint;
-        if (current == null) {
-            return;
-        }
-        int next = current.remaining() - 1;
-        phaseHint = next > 0 ? new PhaseHint(current.content(), next, current.candidates()) : null;
+        phaseHint.consumeTurn();
     }
 
     private void clearPhaseHintIfExplored(ToolCall call) {
-        PhaseHint current = phaseHint;
-        if (current == null || call == null) {
-            return;
-        }
-        // 模型只要已经发起有效代码读取或检索（无论是否命中候选清单），首轮预定位提示就已经完成使命，
-        // 立即清退可避免无路径任务里尾部提示连续多轮移位破坏前缀缓存。
-        if (PHASE_HINT_EXPLORE_TOOLS.contains(call.name())) {
-            clearPhaseHint();
-            return;
-        }
-        if (current.candidates().isEmpty() || call.args() == null) {
-            return;
-        }
-        Object raw = call.args().get("path");
-        if (raw == null) {
-            return;
-        }
-        String normalized = normalizeHintPath(raw.toString());
-        if (!normalized.isBlank() && current.candidates().contains(normalized)) {
-            clearPhaseHint();
-        }
-    }
-
-    private static String normalizeHintPath(String path) {
-        String value = path == null ? "" : path.strip().replace('\\', '/');
-        while (value.startsWith("./")) {
-            value = value.substring(2);
-        }
-        return value;
-    }
-
-    private record PhaseHint(String content, int remaining, Set<String> candidates) {
+        phaseHint.clearIfExplored(call);
     }
 
     public AgentLoop withScopedRules(Function<List<String>, String> rules) {
@@ -2098,20 +1931,12 @@ public final class AgentLoop {
         }
     }
 
-    /** 重复调用提醒：模板在 {@code prompts/loop/repeat-reminder.md}。 */
     private static String repeatReminder(List<ToolCall> calls, int count) {
-        String tools = calls.stream().map(ToolCall::name).distinct().collect(Collectors.joining(", "));
-        return LoopPromptCatalog.render("loop/repeat-reminder", Map.of("count", String.valueOf(count), "tool", tools))
-            .strip();
+        return LoopMessageSupport.repeatReminder(calls, count);
     }
 
-    /** 动态任务仍在运行但观察没有变化时，要求模型换成有意义的等待/替代动作。 */
     private static String stuckReminder(List<ToolCall> calls, int count, String unchangedState) {
-        String tools = calls.stream().map(ToolCall::name).distinct().collect(Collectors.joining(", "));
-        return LoopPromptCatalog
-            .render("loop/stuck-nudge", Map.of("pattern", "重复观察后台工具：" + tools, "repeatCount", String.valueOf(count),
-                "unchangedState", unchangedState, "blockedActions", "- 不要立刻用相同参数高频轮询\n- 不要重新启动同一个后台任务"))
-            .strip();
+        return LoopMessageSupport.stuckReminder(calls, count, unchangedState);
     }
 
     /** 计划快照读失败不应影响收尾：退化成「无计划」，仅少一条完成度信息。 */
@@ -2166,12 +1991,7 @@ public final class AgentLoop {
     }
 
     private static void removeMessageByIdentity(List<Message> messages, Message target) {
-        for (int i = messages.size() - 1; i >= 0; i--) {
-            if (messages.get(i) == target) {
-                messages.remove(i);
-                return;
-            }
-        }
+        LoopMessageSupport.removeMessageByIdentity(messages, target);
     }
 
     private Result stopForCancellation(List<Message> messages, Consumer<SessionEvent> events) {
@@ -2220,8 +2040,7 @@ public final class AgentLoop {
     }
 
     private static String signature(List<ToolCall> calls) {
-        return calls.stream().map(call -> call.name() + "(" + ToolSupport.argumentSignature(call.args(), "null") + ")")
-            .collect(Collectors.joining(";"));
+        return LoopMessageSupport.signature(calls);
     }
 
     /** 重试前等待。测试传入立刻返回的实现，避免真的睡几秒。 */
