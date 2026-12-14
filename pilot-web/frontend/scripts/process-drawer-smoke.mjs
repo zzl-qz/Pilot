@@ -345,6 +345,23 @@ async function verify(page, name) {
   await page.evaluate(() => { seedEmpty(); store.getState().setTheme('light'); });
   await page.locator('#empty-state').waitFor({ state: 'visible' });
   assert.equal(await page.locator('.conversation-prompt-copy').count(), 3, '空态快捷卡片采用标题与说明分层结构');
+  const emptyLayout = await page.evaluate(() => {
+    const rect = selector => document.querySelector(selector)?.getBoundingClientRect();
+    const box = value => value ? { top: value.top, bottom: value.bottom, height: value.height } : null;
+    return {
+      pane: box(rect('.thread-pane')),
+      region: box(rect('.conversation-thread')),
+      composer: box(rect('.conversation-composer')),
+      guide: box(rect('#empty-state'))
+    };
+  });
+  assert.ok(emptyLayout.composer && emptyLayout.pane && emptyLayout.region, '空态应渲染输入框与上方提示区');
+  assert.ok(Math.abs(emptyLayout.pane.bottom - emptyLayout.composer.bottom) <= 1,
+    `空态输入框应固定在底部，距面板底部 ${emptyLayout.pane.bottom - emptyLayout.composer.bottom}px`);
+  assert.ok(Math.abs(emptyLayout.region.bottom - emptyLayout.composer.top) <= 1,
+    '空态提示区应占满输入框上方空间');
+  assert.ok(emptyLayout.guide.top >= emptyLayout.region.top - 1 && emptyLayout.guide.bottom <= emptyLayout.region.bottom + 1,
+    '空态提示内容应完整落在上方滚动区内，不被输入框遮挡');
   if (name === 'chromium') {
     await page.screenshot({ path: join(output, `${name}-empty-light.png`), animations: 'disabled' });
     await page.evaluate(() => store.getState().setTheme('dark'));

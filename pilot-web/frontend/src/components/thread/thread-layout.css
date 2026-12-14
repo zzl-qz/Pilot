@@ -136,20 +136,12 @@ html[data-theme] .conversation-thread .conversation-return-latest { border-radiu
 }
 
 /* ---------- 空态引导与任务示例 ---------- */
-/* 空任务保持同一个输入框、选区与附件。空间不足时只滚动上面的提示区。 */
-html[data-theme] .thread-pane:not(.is-ide-agent-pane) > .conversation-thread:has(> .thread.is-empty) {
-  flex: 0 1 auto;
-  margin-top: auto;
-}
-html[data-theme] .thread-pane:not(.is-ide-agent-pane) > .conversation-thread:has(> .thread.is-empty) ~ .conversation-composer {
-  margin-bottom: auto;
-}
+/* 空任务保持同一个输入框、选区与附件；输入框始终固定在底部，提示区占满上方剩余空间并可独立滚动。 */
 html[data-theme] .conversation-thread > .thread.is-empty {
-  flex: 0 1 auto;
   padding-block: var(--space-4) var(--space-1);
   scrollbar-gutter: auto;
 }
-html[data-theme] .conversation-thread .thread.is-empty .thread-column { justify-content: flex-start; }
+html[data-theme] .conversation-thread .thread.is-empty .thread-column { justify-content: center; }
 .conversation-empty {
   margin: 0 auto;
   width: min(100%, var(--composer-max));
