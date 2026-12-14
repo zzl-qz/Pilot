@@ -181,6 +181,18 @@ function QueueList({
   const canReorder = entries.length > 1 && !queueEdit && !busy;
   let holdLabel = held ? '恢复队列' : '暂停队列';
   if (holding) holdLabel = held ? '正在恢复…' : '正在暂停…';
+  const sharedEditFormProps = {
+    busy,
+    allowEmptyText: editedHasMedia,
+    draftText,
+    draftConstraints,
+    draftAcceptance,
+    onChangeText: setDraftText,
+    onChangeConstraints: setDraftConstraints,
+    onChangeAcceptance: setDraftAcceptance,
+    onSave: () => void commitEdit(),
+    onCancel: cancelEdit
+  };
 
   return (
     <div ref={rootRef} id="message-queue" className={`message-queue${held ? ' is-held' : ''}${collapsed ? ' is-collapsed' : ''}`}>
@@ -231,20 +243,7 @@ function QueueList({
       {editOrphan && (
         <div className="queue-orphan" role="status">
           <p>原排队消息已被发送、删除或修改，未保存的输入已保留，请确认后再放回输入框或关闭。</p>
-          <QueueEditForm
-            orphan
-            busy={busy}
-            allowEmptyText={editedHasMedia}
-            draftText={draftText}
-            draftConstraints={draftConstraints}
-            draftAcceptance={draftAcceptance}
-            onChangeText={setDraftText}
-            onChangeConstraints={setDraftConstraints}
-            onChangeAcceptance={setDraftAcceptance}
-            onSave={() => void commitEdit()}
-            onCancel={cancelEdit}
-            onMoveToComposer={moveOrphanToComposer}
-          />
+          <QueueEditForm orphan {...sharedEditFormProps} onMoveToComposer={moveOrphanToComposer} />
         </div>
       )}
       {!collapsed && entries.length > 0 && (
@@ -298,19 +297,7 @@ function QueueList({
                       <span className={`queue-order tabular-nums${index === 0 && !held ? ' is-next' : ''}`} aria-hidden="true">
                         {index + 1}
                       </span>
-                      <QueueEditForm
-                        orphan={false}
-                        busy={busy}
-                        allowEmptyText={editedHasMedia}
-                        draftText={draftText}
-                        draftConstraints={draftConstraints}
-                        draftAcceptance={draftAcceptance}
-                        onChangeText={setDraftText}
-                        onChangeConstraints={setDraftConstraints}
-                        onChangeAcceptance={setDraftAcceptance}
-                        onSave={() => void commitEdit()}
-                        onCancel={cancelEdit}
-                      />
+                      <QueueEditForm orphan={false} {...sharedEditFormProps} />
                     </>
                   ) : (
                     <QueueRow
