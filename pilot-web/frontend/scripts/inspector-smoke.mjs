@@ -13,7 +13,7 @@ const output = await mkdtemp(join(tmpdir(), 'pilot-inspector-ui-'));
 const entry = `.inspector-fixture-${process.pid}.html`;
 const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
 
-const fixture = `<html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module">
+const fixture = `<html data-theme="light"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root" style="height:100dvh;--shell-top:0px"></div><script type="module">
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { Inspector } from '/src/components/Inspector.jsx';
@@ -42,9 +42,15 @@ window.EventSource = class MockEventSource {
   close() { this.closed = true; }
 };
 
+const stateListeners = new Set();
 const listen = (name, callback) => {
+  // 桌面容器和地址栏分别订阅状态，和真实桥接一样通知所有订阅者。
+  if (name === 'state') {
+    stateListeners.add(callback);
+    queueMicrotask(() => callback(browserState));
+    return () => stateListeners.delete(callback);
+  }
   listeners[name] = callback;
-  if (name === 'state') queueMicrotask(() => callback(browserState));
   return () => { delete listeners[name]; };
 };
 
@@ -75,7 +81,7 @@ if (new URL(location.href).searchParams.has('desktop')) {
     navigate: async (url) => {
       calls.push(['navigate', url]);
       browserState = { ...browserState, url, tabs: [{ id: 'one', title: '本地预览', url }], canGoBack: true };
-      listeners.state?.(browserState);
+      stateListeners.forEach(callback => callback(browserState));
     },
     back: () => calls.push(['back']),
     forward: () => calls.push(['forward']),
@@ -94,12 +100,12 @@ if (new URL(location.href).searchParams.has('desktop')) {
     removeRecent: async (url) => {
       calls.push(['remove-recent', url]);
       browserState = { ...browserState, recents: browserState.recents.filter((r) => r.url !== url) };
-      listeners.state?.(browserState);
+      stateListeners.forEach(callback => callback(browserState));
     },
     clearRecents: async () => {
       calls.push(['clear-recents']);
       browserState = { ...browserState, recents: [] };
-      listeners.state?.(browserState);
+      stateListeners.forEach(callback => callback(browserState));
     }
   };
 }

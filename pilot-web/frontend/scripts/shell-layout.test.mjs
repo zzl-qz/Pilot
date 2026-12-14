@@ -186,3 +186,37 @@ test('通知条限定在对话列内不遮挡右侧审阅栏，窄屏审阅抽�
     '窄屏审阅抽屉应紧贴顶栏底部'
   );
 });
+
+test('恢复宽面板或缩窗时，三栏给对话留足空间并保留用户原宽度', async () => {
+  const { fitWorkbench } = await import('../src/lib/layout.ts');
+  const saved = { sidebarW: 496, activityW: 555 };
+  for (const width of [961, 1000, 1050, 1179, 1180, 1440, 1920]) {
+    for (const sidebar of [true, false]) {
+      const fit = fitWorkbench(width, saved, sidebar, true, 460);
+      assert.ok(fit.sidebar >= 200 && fit.sidebar <= 520);
+      assert.ok(fit.activity >= 280 && fit.activity <= 760);
+      assert.ok(fit.content >= 420, String(width));
+      assert.equal(fit.content + fit.activity + (sidebar ? fit.sidebar + 10 : 18), width);
+    }
+  }
+  assert.deepEqual(saved, { sidebarW: 496, activityW: 555 });
+  assert.equal(fitWorkbench(1600, saved, true, true, 460).activity, 555);
+  assert.equal(fitWorkbench(1000, saved, true, false, 460).sidebar, 496);
+  assert.equal(fitWorkbench(1440, { sidebarW: null, activityW: 300 }, true, true, 540).activity, 300);
+  assert.equal(fitWorkbench(1440, { sidebarW: 9999, activityW: -2 }, true, true, 540).activity, 280);
+});
+
+test('对照候选跳过空白、归档和旁支会话，优先选分叉来源与同项目', async () => {
+  const { comparisonOptions } = await import('../src/lib/project/sessions.ts');
+  const sessions = [
+    { id: 'main', projectId: 'p', forkedFromSessionId: 'origin' },
+    { id: 'archived', archived: true }, { id: 'blank', isBlank: true }, { id: 'side' },
+    { id: 'other', projectId: 'q' }, { id: 'same', projectId: 'p' }, { id: 'origin' }
+  ];
+  const sideChats = [{ id: 'side' }];
+  const { choices, preferred } = comparisonOptions(sessions, 'main', sideChats);
+  assert.deepEqual(choices.map(row => row.id), ['other', 'same', 'origin']);
+  assert.equal(preferred.id, 'origin');
+  assert.equal(comparisonOptions(sessions.slice(0, -1), 'main', sideChats).preferred.id, 'same');
+  assert.equal(comparisonOptions(sessions.slice(0, 4), 'main', sideChats).preferred, undefined);
+});

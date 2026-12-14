@@ -32,7 +32,7 @@ html[data-theme] body .app > .topbar {
 }
 
 html[data-theme] body .app.sidebar-open:not(.review-expanded) > .topbar > .topbar-leading {
-  width: var(--sidebar-w);
+  width: min(var(--sidebar-w), calc(100vw - 680px));
   background: var(--surface-sidebar);
   border-right: 1px solid transparent;
 }
@@ -632,17 +632,21 @@ html[data-theme] .workbench-workspace-heading h2:focus-visible { outline: none; 
   }
 
   html[data-theme] body .app > .topbar .topbar-right {
-    flex: 0 1 auto;
-    min-width: var(--control-touch);
-    overflow-x: auto;
-    overscroll-behavior-x: contain;
-    scrollbar-width: none;
+    flex: 0 0 auto;
   }
 
   html[data-theme] body .app > .topbar .topbar-right,
   html[data-theme] body .app > .topbar .topbar-status {
     gap: var(--space-1);
   }
+
+  /* 视口先于 React 进入窄屏，先给审阅和概览分配触控宽度。 */
+  html[data-theme] body .app > .topbar .topbar-status .workbench-control.pilot-btn {
+    width: var(--control-touch);
+    max-width: var(--control-touch);
+    padding-inline: 0;
+  }
+  html[data-theme] body .app > .topbar .topbar-review-end { display: none; }
 
   html[data-theme] body .app > .topbar .workbench-mode-switch {
     display: none;
@@ -668,7 +672,9 @@ html[data-theme] .workbench-workspace-heading h2:focus-visible { outline: none; 
   }
 
   html[data-theme] body .app > .topbar .workbench-agents {
-    max-width: 75px;
+    width: var(--control-touch);
+    height: var(--control-touch);
+    padding-inline: 0;
   }
 
   html[data-theme] body .app > .topbar .run-state.pilot-status-pill {
@@ -686,8 +692,19 @@ html[data-theme] .workbench-workspace-heading h2:focus-visible { outline: none; 
   .workbench-worktree-form { grid-template-columns: 1fr; align-items: stretch; }
 }
 
-@media (max-width: 360px) {
-  html[data-theme] body .app > .topbar .run-state.pilot-status-pill { max-width: 64px; }
+@media (max-width: 430px) {
+  html[data-theme] body .app > .topbar .crumb-title .crumb-root.workbench-control {
+    max-width: 100%;
+    color: var(--ink-primary);
+    font-weight: 600;
+  }
+  html[data-theme] body .app > .topbar .run-state.pilot-status-pill { max-width: 88px; padding-inline: var(--space-1); }
+  html[data-theme] body .app > .topbar .run-state-time { display: none; }
+}
+@media (max-width: 389px) {
+  html[data-theme] body .app > .topbar { padding-inline: var(--space-1); gap: 2px; }
+  html[data-theme] body .app > .topbar .run-state.pilot-status-pill { max-width: 72px; }
+  html[data-theme] body .app > .topbar .run-state.pilot-status-pill::before { display: none; }
 }
 
 /* === 9. Desktop Window Chrome Layer (macOS / Windows native = one layer above the app) === */
@@ -749,6 +766,28 @@ html[data-desktop-chrome="win32"] body .app > .window-chrome {
   padding-right: 140px;
 }
 
+/* 并排至少需要 420px 主对话和 340px 对照区。缩窗时保留两个已挂载的输入框。 */
+html[data-theme] body .app .gutter:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: -3px;
+}
+html[data-theme] body .app .gutter:focus-visible::after { background: var(--border-focus); }
+html[data-theme] body .app .stage.has-split-pane > [hidden] { display: none; }
+.stage.has-split-pane > .workbench-split-pane-host[data-solo] {
+  min-width: 0;
+  flex: 1 1 auto;
+  max-width: none;
+  border: 0;
+}
+@media (min-width: 961px) {
+  html[data-theme] body .app:not(.review-expanded) .activity.inspector {
+    max-width: max(280px, calc(100% - 420px));
+  }
+}
+@media (min-width: 961px) and (max-width: 1180px) {
+  html[data-theme] body .app > .topbar .topbar-spotlight .topbar-spotlight-kbd { display: none; }
+}
+
 /* === 双会话分屏对照宿主 === */
 .stage.has-split-pane {
   display: flex;
@@ -757,7 +796,7 @@ html[data-desktop-chrome="win32"] body .app > .window-chrome {
 
 .stage.has-split-pane > #thread-pane {
   flex: 1 1 52%;
-  min-width: 320px;
+  min-width: 420px;
 }
 
 .workbench-split-pane-host {
@@ -982,4 +1021,13 @@ html[data-theme] body .app .topbar-review-end {
 
 html[data-theme] body .app .topbar-review-kbd {
   opacity: 0.72;
+}
+
+@media (max-width: 1100px) {
+  html[data-theme] body .app .topbar-review-kbd { display: none; }
+}
+
+@media (max-width: 600px) {
+  /* 窄屏在输入工具栏保留沙箱的状态和切换入口。 */
+  html[data-theme] body .app .topbar-sandbox-badge.pilot-status-pill { display: none; }
 }

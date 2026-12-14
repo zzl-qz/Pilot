@@ -1,6 +1,6 @@
 import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useStore } from '../store.js';
-import { dragWidth, readLayout, writeLayout } from '../lib/layout.js';
+import { dragWidth, fitWorkbench, LAYOUT_LIMITS, readLayout, writeLayout } from '../lib/layout.js';
 import { safeLocalStorage } from '../lib/safe-storage.js';
 import { UiProvider } from './UiProvider.js';
 import { Sidebar } from './Sidebar.jsx';
@@ -106,7 +106,7 @@ function Workbench() {
   const sessionId = useStore((state) => state.sessionId);
   const splitCompareSessionId = useStore((state) => state.ui.splitCompareSessionId || null);
   const workbenchLayout = useStore((state) => state.ui.workbenchLayout || 'coding');
-  const splitActive = !ideMode && Boolean(splitCompareSessionId) && splitCompareSessionId !== sessionId;
+  const splitActive = !ideMode && Boolean(sessionId && splitCompareSessionId) && splitCompareSessionId !== sessionId;
   const reviewExpanded = useStore((state) => !state.ui.ideMode && state.ui.reviewExpanded && state.ui.inspectorOpen && state.ui.inspectorTab === 'changes');
 
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
@@ -165,6 +165,13 @@ function Workbench() {
     return () => window.removeEventListener('resize', resize);
   }, []);
 
+  const wideInspector = ['preview', 'files', 'commands', 'changes', 'products', 'agents'].includes(inspectorTab);
+  let preferred = DEFAULT_PANEL_WIDTHS.activity;
+  if (inspectorTab === 'browser') preferred = Math.max(480, Math.min(640, Math.round(viewportWidth * 0.42)));
+  else if (wideInspector) preferred = Math.max(460, Math.min(580, Math.round(viewportWidth * 0.38)));
+  const reviewVisible = inspectorOpen && !ideMode;
+  const fit = fitWorkbench(viewportWidth, layout, sidebarOpen && !reviewExpanded, reviewVisible, preferred);
+
   /*
    * 两侧分栏拖拽：按下时记下起点与当前宽度，之后的 pointermove 在 window 上跟手，
    * 松手才把宽度落盘（拖动中每帧写 localStorage 没有意义）。
@@ -173,17 +180,14 @@ function Workbench() {
     if (!resizing) return undefined;
     document.body.classList.add('is-resizing');
     const onMove = (event: PointerEvent) => {
-      const appWidth = appRef.current?.getBoundingClientRect().width || window.innerWidth;
       if (resizing.kind === 'ide-agent') {
+        const appWidth = appRef.current?.getBoundingClientRect().width || window.innerWidth;
         const maxAgent = Math.max(320, Math.min(680, Math.round(appWidth * 0.52)));
         const nextW = Math.max(300, Math.min(maxAgent, Math.round(resizing.startWidth - (event.clientX - resizing.startX))));
         setIdeAgentWidth(nextW);
         return;
       }
-      const sidebarWidth = resizing.kind === 'activity' && sidebarOpen
-        ? appRef.current?.querySelector('.sidebar')?.getBoundingClientRect().width || 0
-        : 0;
-      const width = appWidth - sidebarWidth;
+      const width = resizing.kind === 'sidebar' ? fit.sidebarLimit : fit.stage;
       const key = resizing.kind === 'sidebar' ? 'sidebarW' : 'activityW';
       setLayout((current) => ({
         ...current,
@@ -200,10 +204,10 @@ function Workbench() {
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
     };
-  }, [resizing, sidebarOpen]);
+  }, [resizing, fit.sidebarLimit, fit.stage]);
 
   useEffect(() => {
-    if (!resizing && (layout.sidebarW || layout.activityW)) writeLayout(layout);
+    if (!resizing) writeLayout(layout);
   }, [resizing, layout]);
 
   useEffect(() => {
@@ -218,34 +222,43 @@ function Workbench() {
       setResizing({ kind, startX: event.clientX, startWidth: actualWidth || ideAgentWidth });
       return;
     }
-    const app = appRef.current;
-    const styles = app ? window.getComputedStyle(app) : null;
-    const actualActivityWidth = app?.querySelector('.activity.inspector')?.getBoundingClientRect().width;
-    const startWidth = kind === 'activity' && actualActivityWidth
-      ? actualActivityWidth
-      : parseFloat(styles?.getPropertyValue(`--${kind === 'sidebar' ? 'sidebar-w' : 'activity-w'}`) || '') || DEFAULT_PANEL_WIDTHS[kind];
-    setResizing({ kind, startX: event.clientX, startWidth });
+    // 展开动画尚未结束时，分隔条已经位于目标位置。
+    setResizing({ kind, startX: event.clientX, startWidth: fit[kind] });
   }
 
   const appStyle: React.CSSProperties & { '--sidebar-w'?: string; '--activity-w'?: string } = {};
-  if (layout.sidebarW) appStyle['--sidebar-w'] = `${layout.sidebarW}px`;
-  const wideInspector = inspectorTab === 'browser' || inspectorTab === 'preview' || inspectorTab === 'files'
-    || inspectorTab === 'commands' || inspectorTab === 'changes' || inspectorTab === 'products'
-    || inspectorTab === 'agents';
-  if (wideInspector && inspectorOpen) {
-    const isBrowserTab = inspectorTab === 'browser';
-    const minTarget = isBrowserTab ? 480 : 460;
-    const maxTarget = isBrowserTab ? 640 : 580;
-    const vwRatio = isBrowserTab ? 0.42 : 0.38;
-    const available = narrowViewport
-      ? Math.max(280, viewportWidth)
-      : Math.min(1040, Math.max(280, viewportWidth - (sidebarOpen ? 240 : 0) - 420));
-    const preferred = narrowViewport
-      ? available
-      : Math.min(maxTarget, Math.max(minTarget, Math.round(viewportWidth * vwRatio)));
-    appStyle['--activity-w'] = `${Math.max(Math.min(minTarget, available), Math.min(available, layout.activityW || preferred))}px`;
-  } else if (layout.activityW) {
-    appStyle['--activity-w'] = `${layout.activityW}px`;
+  if (!narrowViewport) {
+    appStyle['--sidebar-w'] = fit.sidebar + 'px';
+    if (reviewVisible) appStyle['--activity-w'] = fit.activity + 'px';
+  }
+
+  const drawer = narrowViewport && reviewVisible;
+  const compactSplit = splitActive && (narrowViewport || fit.content < 760);
+  const hideComparison = reviewExpanded || (compactSplit && reviewVisible);
+  const soloComparison = compactSplit && !hideComparison;
+
+  useEffect(() => {
+    if (!drawer && !soloComparison) return;
+    const trigger = document.getElementById(drawer ? 'toggle-activity' : 'topbar-split-toggle');
+    // 面板按需加载，让焦点留在可见的开关，避免停在遮罩后的编辑区。
+    if (document.activeElement === document.body || document.activeElement?.closest('#thread-pane')) trigger?.focus();
+    return () => {
+      if (document.activeElement === document.body) trigger?.focus();
+    };
+  }, [drawer, soloComparison]);
+
+  function resizeByKey(kind: 'sidebar' | 'activity', event: React.KeyboardEvent) {
+    const max = kind === 'sidebar' ? fit.sidebarMax : fit.activityMax;
+    const min = LAYOUT_LIMITS[kind][0];
+    const step = kind === 'activity' ? -16 : 16;
+    let width = fit[kind];
+    if (event.key === 'ArrowLeft') width -= step;
+    else if (event.key === 'ArrowRight') width += step;
+    else if (event.key === 'Home') width = min;
+    else if (event.key === 'End') width = max;
+    else return;
+    event.preventDefault();
+    setLayout(current => ({ ...current, [kind === 'sidebar' ? 'sidebarW' : 'activityW']: Math.min(max, Math.max(min, width)) }));
   }
 
   const stageStyle: React.CSSProperties & { '--ide-agent-w'?: string } = ideMode
@@ -279,8 +292,16 @@ function Workbench() {
         className="gutter gutter-left"
         role="separator"
         aria-orientation="vertical"
-        title="拖动调整会话栏宽度"
-        onPointerDown={(event) => startResize('sidebar', event)}
+        title="拖动或用左右方向键调整会话栏宽度，双击恢复默认"
+          tabIndex={0}
+          aria-label="会话栏宽度"
+          aria-controls="sidebar"
+          aria-valuemin={LAYOUT_LIMITS.sidebar[0]}
+          aria-valuemax={fit.sidebarMax}
+          aria-valuenow={fit.sidebar}
+          onKeyDown={(event) => resizeByKey('sidebar', event)}
+          onDoubleClick={() => setLayout(current => ({ ...current, sidebarW: null }))}
+          onPointerDown={(event) => startResize('sidebar', event)}
       />
       <WorkbenchTopbar
         narrowViewport={narrowViewport}
@@ -322,6 +343,8 @@ function Workbench() {
             key="thread-pane"
             id="thread-pane"
             className={`thread-pane${ideMode ? ' is-ide-agent-pane' : ''}`}
+            hidden={soloComparison}
+            inert={drawer || soloComparison}
             aria-hidden={ideMode && !ideAgentOpen ? true : undefined}
           >
             <ErrorBoundary name="本轮产出"><TurnOutputsStrip /></ErrorBoundary>
@@ -331,21 +354,24 @@ function Workbench() {
             <ErrorBoundary name="输入框"><Composer /></ErrorBoundary>
           </section>
           {splitActive && splitCompareSessionId && (
-            <div className="workbench-split-pane-host">
+            <div className="workbench-split-pane-host" hidden={hideComparison} data-solo={soloComparison || undefined}>
               <ErrorBoundary
                 name="并排会话对照"
                 onReset={() => useStore.getState().setUi({ splitCompareSessionId: null })}
               >
                 <Suspense fallback={null}>
                   <SplitSessionPane
+                    key={JSON.stringify([sessionId, splitCompareSessionId])}
                     primarySessionId={sessionId}
                     compareSessionId={splitCompareSessionId}
                     onChangeCompareSession={(nextId) => useStore.getState().setUi({ splitCompareSessionId: nextId })}
                     onSwitchPrimary={(nextId) => {
-                      useStore.getState().setUi({ splitCompareSessionId: sessionId || null });
-                      void useStore.getState().activate(nextId);
+                      void useStore.getState().activate(nextId, { compareWith: compactSplit ? null : sessionId });
                     }}
-                    onClose={() => useStore.getState().setUi({ splitCompareSessionId: null })}
+                    onClose={() => {
+                      useStore.getState().setUi({ splitCompareSessionId: null });
+                      document.getElementById('topbar-split-toggle')?.focus();
+                    }}
                   />
                 </Suspense>
               </ErrorBoundary>
@@ -357,7 +383,15 @@ function Workbench() {
               className="gutter gutter-right"
               role="separator"
               aria-orientation="vertical"
-              title="拖动调整审阅面板宽度"
+              title="拖动或用左右方向键调整审阅面板宽度，双击恢复默认"
+              tabIndex={0}
+              aria-label="审阅面板宽度"
+              aria-controls="activity"
+              aria-valuemin={LAYOUT_LIMITS.activity[0]}
+              aria-valuemax={fit.activityMax}
+              aria-valuenow={fit.activity}
+              onKeyDown={(event) => resizeByKey('activity', event)}
+              onDoubleClick={() => setLayout(current => ({ ...current, activityW: null }))}
               onPointerDown={(event) => startResize('activity', event)}
             />
           )}

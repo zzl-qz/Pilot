@@ -89,7 +89,8 @@ function BackgroundTasks({ sessionId, onOpen }: { sessionId: string; onOpen: (ta
   </>;
 }
 
-function OverviewBody({ sessionId, narrow, close }: {
+function OverviewBody({ sessionId, narrow, close, actions }: {
+  actions?: React.ReactNode;
   sessionId: string | null;
   narrow: boolean;
   close: () => void;
@@ -132,6 +133,11 @@ function OverviewBody({ sessionId, narrow, close }: {
           useStore.getState().setUi({ settingsOpen: true, settingsSection: 'plugins' });
         }}>插件</ActionButton>
       </div>
+      {actions && (
+        <div className="overview-mobile-actions" onClick={event => {
+          if ((event.target as Element).closest('button')) close();
+        }}>{actions}</div>
+      )}
       <div className="overview-activity">
         {sessionId ? <>
           <ActionButton variant="ghost" size="sm" className="overview-row" label={`子代理，${agentCount} 个`} onClick={() => openPanel('agents')}>
@@ -149,14 +155,14 @@ function OverviewBody({ sessionId, narrow, close }: {
   );
 }
 
-export function WorkbenchOverview({ narrow }: { narrow: boolean }) {
+export function WorkbenchOverview({ narrow, actions }: { narrow: boolean; actions?: React.ReactNode }) {
   const [open, setOpen] = useState(false);
   const sessionId = useStore(state => state.sessionId);
   const epoch = useStore(state => state.sessionEpoch);
   return (
     <Popover label="工作台概览" placement="below" alignment="end" presentation="adaptive"
       width={312} padding={0} isOpen={open} onOpenChange={setOpen} closeButtonLabel="关闭概览"
-      content={open && <OverviewBody key={`${sessionId}:${epoch}`} sessionId={sessionId} narrow={narrow} close={() => setOpen(false)} />}>
+      content={open && <OverviewBody key={`${sessionId}:${epoch}`} sessionId={sessionId} narrow={narrow} actions={actions} close={() => setOpen(false)} />}>
       {trigger => (
         <ActionButton {...trigger} className="workbench-control" variant={open ? 'secondary' : 'ghost'} size="sm"
           icon={<Icon name="overview" />} isIconOnly={narrow} label="工作台概览" title="工作台概览">概览</ActionButton>

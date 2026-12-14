@@ -1,5 +1,7 @@
+import { useMemo } from 'react';
 import { Kbd } from '@astryxdesign/core/Kbd';
 import { useStore } from '../../store.js';
+import { comparisonOptions } from '../../lib/project/sessions.js';
 import { countChangeFiles } from '../../lib/changes.js';
 import { altShortcut, platformModifier, shortcut } from '../../lib/interaction.js';
 import { Icon } from '../Icon.jsx';
@@ -44,6 +46,9 @@ export function WorkbenchTopbar({
   const sessionId = useStore((state) => state.sessionId);
   const sessions = useStore((state) => state.sessions);
   const activeSession = sessions.find((item) => item.id === sessionId);
+  const sideChats = useStore(state => state.sideChats.items);
+  const preferred = useMemo(() => comparisonOptions(sessions, sessionId, sideChats).preferred,
+    [sessions, sessionId, sideChats]);
   const isScratchSession = Boolean(activeSession?.scratch);
   const isKnowledgeLayout = workbenchLayout === 'knowledge';
   const trackedCount = useStore((state) => countChangeFiles(state.changeReport).tracked);
@@ -69,6 +74,101 @@ export function WorkbenchTopbar({
     </span>
   ) : null;
 
+  const showCompare = Boolean(!ideMode && (preferred || splitCompareSessionId) && sessionId);
+  let compareLabel = '并排';
+  if (narrowViewport) compareLabel = splitCompareSessionId ? '返回' : '对照';
+  const compactTools = viewportWidth <= 600;
+  const compactTitle = viewportWidth <= 430;
+  let workspaceLabel = '选择工作区';
+  if (compactTitle) workspaceLabel = `${sessionTitle || '新任务'}，切换工作区`;
+  else if (workspace) workspaceLabel = `切换工作区：${workspaceShort}`;
+  const workspaceButton = (
+    <ActionButton
+      id="workspace-name"
+      className="crumb-root workbench-control"
+      variant="ghost"
+      size="sm"
+      label={workspaceLabel}
+      icon={<Icon name="folder" />}
+      isIconOnly={!compactTitle && viewportWidth <= 600}
+      title={workspace || '选择工作区'}
+      aria-haspopup="dialog"
+      aria-expanded={workspaceOpen}
+      onClick={onOpenWorkspace}
+    >
+      {compactTitle ? sessionTitle || '新任务' : workspaceShort}
+    </ActionButton>
+  );
+  // 手机顶栏优先保留对照和运行中的子代理，收起的动作归入现有概览。
+  let slots = 3;
+  if (viewportWidth < 376) slots = 1;
+  else if (viewportWidth <= 430) slots = 2;
+  const moveAgents = slots === 1 && showCompare && agentCount > 0;
+  const moveRefresh = Number(showCompare) + Number(agentCount > 0) >= slots;
+  const refresh = (
+    <ActionButton
+      id="refresh-workbench"
+      className="workbench-control"
+      variant="ghost"
+      size="sm"
+      label="刷新工作台数据"
+      isIconOnly={!moveRefresh}
+      icon={<Icon name="refresh" />}
+      aria-busy={Boolean(refreshing)}
+      isDisabled={Boolean(refreshing)}
+      title={syncError ? `同步失败：${syncError}，点击重试` : '刷新工作台数据，保留草稿与附件 (F5)'}
+      onClick={() => useStore.getState().refreshWorkbench()}
+    >
+      刷新工作台
+    </ActionButton>
+  );
+  const agents = agentCount > 0 && (
+    <ActionButton
+      id="agents-chip"
+      className="workbench-agents tabular-nums"
+      variant="subtle"
+      size="sm"
+      icon={compactTools && !moveAgents ? <Icon name="agents" /> : undefined}
+      isIconOnly={compactTools && !moveAgents}
+      label={`子智能体 · ${agentCount}`}
+      title="查看本对话的子智能体"
+      aria-expanded={agentsDockOpen}
+      aria-controls="agents-dock"
+      onClick={() => useStore.getState().setUi({ agentsDockOpen: !useStore.getState().ui.agentsDockOpen })}
+    />
+  );
+  const tools = (isScratchSession || isKnowledgeLayout || moveAgents) && (
+    <>
+      {isScratchSession && (
+        <ActionButton
+          id="topbar-scratch-finish"
+          className="workbench-control"
+          variant="subtle"
+          size="xs"
+          label="整理随手会话"
+          title="查看临时目录文件，导出、转为项目或清理随手会话"
+          onClick={() => useStore.getState().setUi({ scratchModalOpen: true })}
+        >
+          整理随手会话
+        </ActionButton>
+      )}
+      {isKnowledgeLayout && (
+        <ActionButton
+          id="topbar-knowledge-badge"
+          className="workbench-control"
+          variant="ghost"
+          size="xs"
+          label="当前为知识工作布局，点击前往外观设置切换"
+          title="知识工作布局已隐藏 Git/IDE/命令；点击可切回编码工作台"
+          onClick={() => useStore.getState().setUi({ settingsOpen: true, settingsSection: 'appearance' })}
+        >
+          知识工作
+        </ActionButton>
+      )}
+      {moveAgents && agents}
+    </>
+  );
+
   return (
     <header className="topbar">
       <div className="topbar-leading">
@@ -91,39 +191,18 @@ export function WorkbenchTopbar({
       </div>
 
       <div className="crumbs">
-        <ActionButton
-          id="workspace-name"
-          className="crumb-root workbench-control"
-          variant="ghost"
-          size="sm"
-          label={workspace ? `切换工作区：${workspaceShort}` : '选择工作区'}
-          icon={<Icon name="folder" />}
-          isIconOnly={viewportWidth <= 600}
-          title={workspace || '选择工作区'}
-          aria-haspopup="dialog"
-          aria-expanded={workspaceOpen}
-          onClick={onOpenWorkspace}
-        >
-          {workspaceShort}
-        </ActionButton>
-        <span className="crumb-sep" aria-hidden="true">/</span>
-        <h1 id="crumb-title" className="crumb-title" title={sessionTitle}>{sessionTitle || '新任务'}</h1>
+        {compactTitle ? (
+          <h1 id="crumb-title" className="crumb-title" title={sessionTitle}>{workspaceButton}</h1>
+        ) : (
+          <>
+            {workspaceButton}
+            <span className="crumb-sep" aria-hidden="true">/</span>
+            <h1 id="crumb-title" className="crumb-title" title={sessionTitle}>{sessionTitle || '新任务'}</h1>
+          </>
+        )}
       </div>
 
       <div className="topbar-right">
-        {isScratchSession && (
-          <ActionButton
-            id="topbar-scratch-finish"
-            className="workbench-control"
-            variant="subtle"
-            size="xs"
-            label="整理随手会话"
-            title="查看临时目录文件，导出、转为项目或清理随手会话"
-            onClick={() => useStore.getState().setUi({ scratchModalOpen: true })}
-          >
-            整理随手会话
-          </ActionButton>
-        )}
         {!isKnowledgeLayout && (
           <div className="workbench-mode-switch" role="group" aria-label="对话与 IDE 双视角切换">
             <ActionButton
@@ -151,26 +230,14 @@ export function WorkbenchTopbar({
             </ActionButton>
           </div>
         )}
-        {isKnowledgeLayout && (
-          <ActionButton
-            id="topbar-knowledge-badge"
-            className="workbench-control"
-            variant="ghost"
-            size="xs"
-            label="当前为知识工作布局，点击前往外观设置切换"
-            title="知识工作布局已隐藏 Git/IDE/命令；点击可切回编码工作台"
-            onClick={() => useStore.getState().setUi({ settingsOpen: true, settingsSection: 'appearance' })}
-          >
-            知识工作
-          </ActionButton>
-        )}
-        {!ideMode && sessions.length > 1 && sessionId && (
+        {showCompare && (
           <ActionButton
             id="topbar-split-toggle"
             className="workbench-control"
             variant={splitCompareSessionId ? 'secondary' : 'ghost'}
             size="xs"
             active={Boolean(splitCompareSessionId)}
+            aria-expanded={Boolean(splitCompareSessionId)}
             label={splitCompareSessionId ? '关闭双会话并排对照' : '并排对照另一会话'}
             title={splitCompareSessionId ? '关闭右侧对照分屏' : '打开双会话并排对照与 Worktree 差异'}
             onClick={() => {
@@ -178,29 +245,15 @@ export function WorkbenchTopbar({
                 useStore.getState().setUi({ splitCompareSessionId: null });
                 return;
               }
-              const preferred = activeSession?.forkedFromSessionId
-                || sessions.find((item) => item.id !== sessionId && !item.archived)?.id
-                || null;
               if (preferred) {
-                useStore.getState().setUi({ splitCompareSessionId: preferred, ideMode: false });
+                useStore.getState().setUi({
+                  splitCompareSessionId: preferred.id, ideMode: false, inspectorOpen: false, reviewExpanded: false
+                });
               }
             }}
           >
-            并排
+            {compareLabel}
           </ActionButton>
-        )}
-        {agentCount > 0 && (
-          <ActionButton
-            id="agents-chip"
-            className="workbench-agents tabular-nums"
-            variant="subtle"
-            size="sm"
-            label={`子智能体 · ${agentCount}`}
-            title="查看本对话的子智能体"
-            aria-expanded={agentsDockOpen}
-            aria-controls="agents-dock"
-            onClick={() => useStore.getState().setUi({ agentsDockOpen: !useStore.getState().ui.agentsDockOpen })}
-          />
         )}
         <ActionButton
           id="topbar-spotlight"
@@ -215,18 +268,9 @@ export function WorkbenchTopbar({
         >
           命令
         </ActionButton>
-        <IconActionButton
-          id="refresh-workbench"
-          className="workbench-control"
-          variant="ghost"
-          size="sm"
-          label="刷新工作台数据"
-          icon={<Icon name="refresh" />}
-          aria-busy={Boolean(refreshing)}
-          isDisabled={Boolean(refreshing)}
-          title={syncError ? `同步失败：${syncError}，点击重试` : '刷新工作台数据，保留草稿与附件 (F5)'}
-          onClick={() => useStore.getState().refreshWorkbench()}
-        />
+        {!moveAgents && agents}
+        {!compactTools && tools}
+        {!moveRefresh && refresh}
       </div>
       <div className="topbar-status">
         {sandboxEnabled && (
@@ -277,7 +321,9 @@ export function WorkbenchTopbar({
         >
           审阅
         </ActionButton>
-        <WorkbenchOverview narrow={narrowViewport} />
+        <WorkbenchOverview narrow={narrowViewport} actions={compactTools && (tools || moveRefresh) ? (
+          <>{tools}{moveRefresh && refresh}</>
+        ) : null} />
       </div>
     </header>
   );

@@ -86,6 +86,17 @@
   padding-block: var(--space-2);
 }
 .overview-shortcuts .pilot-btn { min-width: 0; padding-inline: var(--space-1); }
+.overview-mobile-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(108px, 1fr));
+  gap: var(--space-1);
+  padding-bottom: var(--space-2);
+}
+.overview-mobile-actions .pilot-btn {
+  min-height: var(--control-touch);
+  width: 100%;
+  padding-inline: var(--space-1);
+}
 .overview-activity { padding-top: var(--space-2); border-top: 1px solid var(--border-subtle); }
 .overview-activity-count {
   padding: 0 var(--space-1);

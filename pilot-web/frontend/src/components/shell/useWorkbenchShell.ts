@@ -402,6 +402,19 @@ export function useWorkbenchShortcuts() {
         state.setUi({ reviewExpanded: false });
         return;
       }
+      if (state.ui.inspectorOpen && !state.ui.ideMode && window.matchMedia('(max-width: 960px)').matches) {
+        event.preventDefault();
+        state.setUi({ inspectorOpen: false, reviewExpanded: false });
+        document.getElementById('toggle-activity')?.focus();
+        return;
+      }
+      if (state.ui.splitCompareSessionId && (document.querySelector('.workbench-split-pane-host[data-solo]')
+        || document.activeElement?.closest('.workbench-split-pane-host'))) {
+        event.preventDefault();
+        state.setUi({ splitCompareSessionId: null });
+        document.getElementById('topbar-split-toggle')?.focus();
+        return;
+      }
       if (state.running && !state.cancelling) {
         event.preventDefault();
         state.cancelRun();

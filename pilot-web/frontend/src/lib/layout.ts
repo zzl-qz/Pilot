@@ -53,6 +53,21 @@ export function clampPanelWidth(kind: string, value: unknown, viewportWidth: unk
   return Math.round(Math.max(min, Math.min(ceiling, target)));
 }
 
+/** 桌面两侧共用可分配的宽度。窗口变窄时只收缩显示值，保留上次拖动偏好。 */
+export function fitWorkbench(width: number, saved: PanelLayout, showSidebar: boolean, showActivity: boolean, preferred: number) {
+  // 主区左右边框各 1px，右侧留白 8px，收起左栏时左侧也留 8px。
+  const inner = width - (showSidebar ? 10 : 18);
+  const sidebarLimit = inner - (showActivity ? LAYOUT_LIMITS.activity[0] : 0);
+  const sidebar = clampPanelWidth('sidebar', saved.sidebarW ?? 248, sidebarLimit);
+  const stage = inner - (showSidebar ? sidebar : 0);
+  const activity = clampPanelWidth('activity', saved.activityW ?? preferred, stage);
+  return {
+    sidebarLimit, stage, sidebar, activity, content: stage - (showActivity ? activity : 0),
+    sidebarMax: clampPanelWidth('sidebar', LAYOUT_LIMITS.sidebar[1], sidebarLimit),
+    activityMax: clampPanelWidth('activity', LAYOUT_LIMITS.activity[1], stage)
+  };
+}
+
 /** 读本地保存的宽度；坏数据一律当没存过。 */
 export function readLayout(storage?: LayoutStorage | null) {
   const store = storageOf(storage);

@@ -350,8 +350,16 @@ async function verify(page, name) {
     await page.evaluate(() => store.getState().setTheme('dark'));
     await page.screenshot({ path: join(output, `${name}-empty-dark.png`), animations: 'disabled' });
   }
-  await page.setViewportSize({ width: 390, height: 860 });
-  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), '空态 390px 无横向溢出');
+  // CSS 已响应但 React 仍在显示桌面按钮时，第一帧也不能把概览挤出屏幕。
+  for (const width of [390, 1280, 320]) {
+    await page.setViewportSize({ width, height: 860 });
+    const widths = await page.evaluate(async () => {
+      const first = document.documentElement.scrollWidth;
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return [first, document.documentElement.scrollWidth];
+    });
+    assert.ok(widths.every(actual => actual <= width + 1), '空态 ' + width + 'px 首帧和稳定后都无横向溢出，实际 ' + widths);
+  }
 
   assert.deepEqual(errors, []);
   console.log(`${name}: PASS 默认收起、限高滚动、上下渐隐、单步详情、文件图标/增减徽标、正文排版、空态卡片与三宽度`);

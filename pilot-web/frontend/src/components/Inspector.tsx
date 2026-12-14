@@ -210,11 +210,16 @@ export function Inspector() {
     hasAgents,
     keepChangesTab
   });
-  const visibleMoreTabs = workbenchLayout === 'knowledge'
-    ? MORE_TABS.filter((item) => item.id !== 'terminal')
-    : MORE_TABS;
+  // 未产生内容的一级视图从菜单仍能首次打开，内容出现后才占用页签。
+  const visibleMoreTabs = [
+    MORE_TABS[0],
+    ...TABS.filter(item => !visiblePrimaryTabs.some(visible => visible.id === item.id)
+      && !(workbenchLayout === 'knowledge' && (item.id === 'changes' || item.id === 'commands'))),
+    ...MORE_TABS.slice(1).filter(item => !(workbenchLayout === 'knowledge' && item.id === 'terminal')
+      && !(item.id === 'agents' && visiblePrimaryTabs.some(visible => visible.id === 'agents')))
+  ];
   const navRef = useRef<HTMLDivElement>(null);
-  const lastPrimaryTabRef = useRef<string>('changes');
+  const lastPrimaryTabRef = useRef<string>(workbenchLayout === 'knowledge' ? 'products' : 'changes');
   const [moreOpen, setMoreOpen] = useState(false);
   const anchored = supportsAnchoredLayers();
 
@@ -232,7 +237,10 @@ export function Inspector() {
 
   useEffect(() => {
     if (isPrimaryTab) lastPrimaryTabRef.current = tab;
-  }, [isPrimaryTab, tab]);
+    else if (workbenchLayout === 'knowledge' && ['commands', 'changes'].includes(lastPrimaryTabRef.current)) {
+      lastPrimaryTabRef.current = 'products';
+    }
+  }, [isPrimaryTab, tab, workbenchLayout]);
 
   // 切换后将当前常用页签滚回可见区域；切入旁支视图时回到最左，保证「变更」起首可见。
   useEffect(() => {
