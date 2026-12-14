@@ -140,4 +140,27 @@ class ReadTrackerTest {
         tracker.recordDelivered(file, stamp, 311, 400, 400);
         assertEquals(2, tracker.checkDelivered(file, stamp, 1, 10).tinyReadCount());
     }
+
+    @Test
+    void checkEditMergesNearbyMissingSpansAndListsDistantOnesWithoutTinyCounts() throws Exception {
+        Path file = directory.resolve("LargeService.java");
+        Files.writeString(file, "line\n".repeat(1200));
+        ReadTracker tracker = new ReadTracker();
+        String stamp = tracker.observationStamp(file);
+        // 只读了前 100 行，后面的 830 / 878 / 1150 都未读
+        tracker.recordDelivered(file, stamp, 1, 100, 1200);
+
+        // 相近的两处未读（830 与 878，间距 48 行）应合并为单次宽窗口建议，不反向诱导 line_count=1
+        String nearby = tracker.checkEdit(file,
+            List.of(new ReadGuard.LineChange(830, 830, 1), new ReadGuard.LineChange(878, 878, 1)));
+        assertTrue(nearby.contains("read_file(start_line=830, line_count=80)"), nearby);
+        assertFalse(nearby.contains("line_count=1"), nearby);
+
+        // 较远的两处未读（300 与 1150）应在一条报错里全部列出，支持同轮并行补读
+        String distant = tracker.checkEdit(file,
+            List.of(new ReadGuard.LineChange(300, 302, 0), new ReadGuard.LineChange(1150, 1155, 2)));
+        assertTrue(distant.contains("2 处未读区间"), distant);
+        assertTrue(distant.contains("start_line=300, line_count=80"), distant);
+        assertTrue(distant.contains("start_line=1150, line_count=80"), distant);
+    }
 }

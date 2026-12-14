@@ -37,6 +37,11 @@ public final class ReadTracker implements ReadGuard {
     public static final int TINY_READ_LINES = 100;
     /** 同一未变文件非重叠小窗微读累计达到该次数时附带软提示。 */
     public static final int TINY_READ_HINT_AT = 2;
+    /** 未读拦截合并相近缺失区间的最大行距，避免多 hunk 补丁逐个报错。 */
+    private static final int MISSING_MERGE_GAP_LINES = 150;
+    /** 未读拦截建议单次补读的最小行数与前后上下文余量，避免反向诱导 line_count=1 微读。 */
+    private static final int MIN_SUGGESTED_READ_LINES = 80;
+    private static final int SUGGESTED_CONTEXT_PADDING = 10;
 
     private final ConcurrentMap<Path, FileStamp> observed = new ConcurrentHashMap<>();
     // 失配重读和上下文压缩可以清除去重视图，但不能授予未读区域编辑权限。
@@ -81,25 +86,60 @@ public final class ReadTracker implements ReadGuard {
     @Override
     public String checkEdit(Path file, List<LineChange> changes) {
         List<LineRange> ranges = observedLines.get(normalize(file));
-        if (ranges == null) {
+        if (ranges == null || changes == null || changes.isEmpty()) {
             return "";
         }
+        List<LineRange> missingSpans = collectMissingSpans(ranges, changes);
+        if (missingSpans.isEmpty()) {
+            return "";
+        }
+        List<LineRange> merged = mergeNearbySpans(missingSpans);
+        List<String> reads = new ArrayList<>(merged.size());
+        for (LineRange span : merged) {
+            int start = span.start();
+            int count = Math.max(MIN_SUGGESTED_READ_LINES, span.end() - start + 1 + SUGGESTED_CONTEXT_PADDING);
+            reads.add("read_file(start_line=" + start + ", line_count=" + count + ")");
+        }
+        String hint = reads.size() == 1 ? "请先 " + reads.getFirst() + " 核对，再提交修改。"
+            : "涉及 " + reads.size() + " 处未读区间，请并行调用 " + String.join("、", reads) + " 一次核对，再提交修改。";
+        return file.getFileName() + " 的替换涉及尚未读取的原文，" + hint;
+    }
+
+    private static List<LineRange> collectMissingSpans(List<LineRange> observed, List<LineChange> changes) {
+        List<LineRange> missing = new ArrayList<>();
         for (LineChange change : changes) {
-            int missing = change.start();
-            for (LineRange range : ranges) {
-                if (range.start() > missing || missing > change.end()) {
+            int cursor = change.start();
+            for (LineRange range : observed) {
+                if (range.start() > cursor || cursor > change.end()) {
                     break;
                 }
-                if (range.end() >= missing) {
-                    missing = range.end() + 1;
+                if (range.end() >= cursor) {
+                    cursor = range.end() + 1;
                 }
             }
-            if (missing <= change.end()) {
-                return file.getFileName() + " 的替换涉及尚未读取的原文，请先 read_file(start_line=" + missing + ", line_count="
-                    + (change.end() - missing + 1) + ") 核对，再提交修改。";
+            if (cursor <= change.end()) {
+                missing.add(new LineRange(cursor, change.end()));
             }
         }
-        return "";
+        missing.sort((a, b) -> Integer.compare(a.start(), b.start()));
+        return missing;
+    }
+
+    private static List<LineRange> mergeNearbySpans(List<LineRange> spans) {
+        List<LineRange> merged = new ArrayList<>();
+        for (LineRange span : spans) {
+            if (merged.isEmpty()) {
+                merged.add(span);
+                continue;
+            }
+            LineRange last = merged.getLast();
+            if (span.start() <= last.end() + MISSING_MERGE_GAP_LINES) {
+                merged.set(merged.size() - 1, new LineRange(last.start(), Math.max(last.end(), span.end())));
+            } else {
+                merged.add(span);
+            }
+        }
+        return merged;
     }
 
     @Override
