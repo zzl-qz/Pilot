@@ -50,11 +50,29 @@ public final class OsSandbox {
     private static final Pattern DESKTOP_PORT_JSON = Pattern.compile("\"(?:cdpPort|controlPort)\"\\s*:\\s*(\\d+)");
     private static final Set<Integer> PROTECTED_LOCAL_PORTS = ConcurrentHashMap.newKeySet();
     private static final Set<Path> REGISTERED_SENSITIVE_PATHS = ConcurrentHashMap.newKeySet();
+    private static final int MAX_CACHED_WINDOWS_KEYS = 256;
+    private static final int WINDOWS_PREPARE_LOCK_STRIPES = 64;
     private static final Set<String> WINDOWS_SMOKE_SUCCESSES = ConcurrentHashMap.newKeySet();
     private static final Set<String> WINDOWS_SMOKE_FAILURES = ConcurrentHashMap.newKeySet();
     private static final Set<String> WINDOWS_PREPARED_KEYS = ConcurrentHashMap.newKeySet();
-    private static final ConcurrentHashMap<String, Object> WINDOWS_PREPARE_LOCKS = new ConcurrentHashMap<>();
+    private static final Object[] WINDOWS_PREPARE_LOCK_POOL = createLockPool(WINDOWS_PREPARE_LOCK_STRIPES);
     private static final long WINDOWS_PREPARE_TIMEOUT_SECONDS = 180L;
+
+    private static Object[] createLockPool(int count) {
+        Object[] stripes = new Object[count];
+        for (int i = 0; i < count; i++) {
+            stripes[i] = new Object();
+        }
+        return stripes;
+    }
+
+    private static void rememberBounded(Set<String> cache, String key) {
+        if (cache.size() >= MAX_CACHED_WINDOWS_KEYS && !cache.contains(key)) {
+            cache.clear();
+        }
+        cache.add(key);
+    }
+
     private static volatile BooleanSupplier runtimeEnabledSupplier;
     private static volatile Supplier<SandboxMode> runtimeModeSupplier;
 
@@ -212,7 +230,7 @@ public final class OsSandbox {
         if (WINDOWS_PREPARED_KEYS.contains(key)) {
             return null;
         }
-        Object lock = WINDOWS_PREPARE_LOCKS.computeIfAbsent(key, ignored -> new Object());
+        Object lock = WINDOWS_PREPARE_LOCK_POOL[(key.hashCode() & 0x7fffffff) % WINDOWS_PREPARE_LOCK_STRIPES];
         synchronized (lock) {
             if (WINDOWS_PREPARED_KEYS.contains(key)) {
                 return null;
@@ -257,12 +275,12 @@ public final class OsSandbox {
                 }
                 int exit = process.exitValue();
                 if (exit == 0) {
-                    WINDOWS_PREPARED_KEYS.add(key);
+                    rememberBounded(WINDOWS_PREPARED_KEYS, key);
                     return null;
                 }
                 String detail = out.toString().strip();
                 if (detail.contains("unknown option --prepare")) {
-                    WINDOWS_PREPARED_KEYS.add(key);
+                    rememberBounded(WINDOWS_PREPARED_KEYS, key);
                     return null;
                 }
                 return "隔离：命令未启动（Windows 沙箱工作区授权失败，退出码 " + exit + (detail.isBlank() ? "" : "：" + detail) + "）";
@@ -709,10 +727,10 @@ public final class OsSandbox {
             return false;
         }
         if (runSmoke(runner)) {
-            WINDOWS_SMOKE_SUCCESSES.add(key);
+            rememberBounded(WINDOWS_SMOKE_SUCCESSES, key);
             return true;
         }
-        WINDOWS_SMOKE_FAILURES.add(key);
+        rememberBounded(WINDOWS_SMOKE_FAILURES, key);
         return false;
     }
 

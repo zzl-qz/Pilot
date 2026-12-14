@@ -21,7 +21,6 @@ import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -70,7 +69,17 @@ public final class MemoryStore {
     private static final ObjectMapper MAPPER = Jsons.mapper();
     private static final TypeReference<List<Draft>> DRAFT_LIST = new TypeReference<>() {};
     private static final String INDEX_HEADER = "# 记忆索引（由 Pilot 维护，需要详情时调用 read_memory）\n";
-    private static final ConcurrentHashMap<Path, Object> ROOT_LOCKS = new ConcurrentHashMap<>();
+    /** 固定槽位条纹锁，避免为每个临时目录或历史工作区永久累积 Path 锁对象。 */
+    private static final int LOCK_STRIPES = 256;
+    private static final Object[] ROOT_LOCK_STRIPES = createLockStripes(LOCK_STRIPES);
+
+    private static Object[] createLockStripes(int count) {
+        Object[] stripes = new Object[count];
+        for (int i = 0; i < count; i++) {
+            stripes[i] = new Object();
+        }
+        return stripes;
+    }
 
     public record Draft(String id, String type, String title, String note, String why, String date, String createdAt,
         String scope) {
@@ -107,7 +116,7 @@ public final class MemoryStore {
     }
 
     private Object lock() {
-        return ROOT_LOCKS.computeIfAbsent(root, ignored -> new Object());
+        return ROOT_LOCK_STRIPES[(root.hashCode() & 0x7fffffff) % LOCK_STRIPES];
     }
 
     public Path root() {
