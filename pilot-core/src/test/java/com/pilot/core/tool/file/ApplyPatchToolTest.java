@@ -624,5 +624,67 @@ class ApplyPatchToolTest {
             *** End Patch
             """);
         assertTrue(blocked.text().contains("start_line=4"), blocked.text());
+        assertFalse(blocked.text().contains("。。"), "错误提示不应拼接双句号: " + blocked.text());
+    }
+
+    @Test
+    void appliesOutOfOrderBareHunksAndRejectsOverlappingOutOfOrderHunks() throws IOException {
+        Path file = write("src/Multi.java", """
+            class Multi {
+                int alpha() {
+                    return 1;
+                }
+                int middle() {
+                    return 2;
+                }
+                int beta() {
+                    return 3;
+                }
+            }
+            """);
+
+        // 两个裸 @@ hunk 逆序出现（先改 beta 再改 alpha），唯一且互不重叠：应自动按原文件升序成功应用
+        ToolResult applied = apply("""
+            *** Begin Patch
+            *** Update File: src/Multi.java
+            @@
+                 int beta() {
+            -        return 3;
+            +        return 30;
+                 }
+            @@
+                 int alpha() {
+            -        return 1;
+            +        return 10;
+                 }
+            *** End Patch
+            """);
+        assertFalse(applied.text().startsWith("ERROR"), applied.text());
+        String content = Files.readString(file);
+        assertTrue(content.contains("return 10;") && content.contains("return 2;") && content.contains("return 30;"),
+            content);
+
+        // 乱序且存在重叠修改区间的两个 hunk 必须严格拒绝且不改动文件
+        ToolResult overlapping = apply("""
+            *** Begin Patch
+            *** Update File: src/Multi.java
+            @@
+                 int middle() {
+            -        return 2;
+            +        return 20;
+                 }
+            @@
+                 int alpha() {
+                     return 10;
+                 }
+                 int middle() {
+            -        return 2;
+            +        return 99;
+                 }
+            *** End Patch
+            """);
+        assertTrue(overlapping.text().startsWith("ERROR:"), overlapping.text());
+        assertTrue(overlapping.text().contains("重叠"), overlapping.text());
+        assertTrue(Files.readString(file).contains("return 2;"), "重叠补丁拒绝后不得修改文件");
     }
 }

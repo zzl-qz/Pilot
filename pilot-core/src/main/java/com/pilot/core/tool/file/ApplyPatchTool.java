@@ -101,11 +101,11 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
         try {
             plan = plan(operations);
         } catch (IllegalArgumentException | PatchException e) {
-            return ToolResult.text("ERROR: " + e.getMessage() + "。补丁未应用，文件均未修改。");
+            return ToolResult.text(formatPlanError(e.getMessage()));
         } catch (RuntimeException e) {
             return ToolResult.text("ERROR: " + e.getMessage());
         } catch (IOException e) {
-            return ToolResult.text("ERROR: 读取失败: " + e.getMessage() + "。补丁未应用，文件均未修改。");
+            return ToolResult.text(formatPlanError("读取失败: " + e.getMessage()));
         }
 
         List<Path> writtenTargets = new ArrayList<>();
@@ -237,6 +237,12 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
     private static final java.util.regex.Pattern UNIFIED_HEADER =
         java.util.regex.Pattern.compile("^-(\\d+)(?:,\\d+)?\\s+\\+\\d+(?:,\\d+)?(?:\\s*@@\\s*(.*))?$");
 
+    private static String formatPlanError(String detail) {
+        String message = detail == null ? "" : detail.strip();
+        String sep = message.endsWith("。") || message.endsWith(".") ? "" : "。";
+        return "ERROR: " + message + sep + "补丁未应用，文件均未修改。";
+    }
+
     private record PatchedText(String text, int added, int removed, List<String> lineRanges, List<LineChange> changes) {
     }
 
@@ -246,16 +252,25 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
         }
     }
 
+    private record ResolvedHunk(int index, Hunk hunk, LocatedHunk located, int origStart, int origEnd) {
+    }
+
+    private record TextFormat(String bom, String eol, boolean trailingNewline) {
+    }
+
     private static PatchedText applyHunks(String original, List<Hunk> hunks, String shown) {
         String bom = original.startsWith("\uFEFF") ? "\uFEFF" : "";
         String body = bom.isEmpty() ? original : original.substring(1);
         String eol = ExactEditBatch.dominantEol(body);
         String normalized = body.replace("\r\n", "\n").replace('\r', '\n');
         boolean trailingNewline = normalized.endsWith("\n");
-        List<String> lines = new ArrayList<>(normalized.isEmpty() ? List.of() : List.of(normalized.split("\n", -1)));
+        TextFormat format = new TextFormat(bom, eol, trailingNewline);
+        List<String> originalLines =
+            new ArrayList<>(normalized.isEmpty() ? List.of() : List.of(normalized.split("\n", -1)));
         if (trailingNewline) {
-            lines.remove(lines.size() - 1);
+            originalLines.remove(originalLines.size() - 1);
         }
+        List<String> lines = new ArrayList<>(originalLines);
 
         int cursor = 0;
         int added = 0;
@@ -263,26 +278,12 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
         List<String> lineRanges = new ArrayList<>(hunks.size());
         List<LineChange> changes = new ArrayList<>(hunks.size());
         for (int i = 0; i < hunks.size(); i++) {
-            int hunkIndex = i;
             Hunk hunk = hunks.get(i);
-            int start = cursor;
-            boolean headerAnchored = false;
-            if (hunk.header() != null && !hunk.header().isBlank()) {
-                int at = resolveHeaderStart(lines, hunk.header(), cursor);
-                if (at >= 0) {
-                    start = at;
-                    headerAnchored = true;
-                } else {
-                    Checks.isTrue(!hunk.oldLines().isEmpty(),
-                        () -> new PatchException(shown + " 的 hunk " + (hunkIndex + 1) + " 找不到定位行 @@ " + hunk.header()));
-                }
-            }
-            LocatedHunk located;
-            if (hunk.oldLines().isEmpty()) {
-                // 纯新增：有定位行就插在它后面，否则追加到文件末尾
-                located = new LocatedHunk(headerAnchored ? start : lines.size(), null, null);
-            } else {
-                located = locate(lines, hunk, start, shown, i + 1);
+            boolean headerAnchored = hunk.header() != null && !hunk.header().isBlank();
+            int start = resolveHunkStart(lines, hunk, cursor, shown, i + 1);
+            LocatedHunk located = locateHunkOrFallback(lines, originalLines, hunk, start, headerAnchored, shown, i + 1);
+            if (located == null) {
+                return applyHunksOutOfOrder(originalLines, hunks, shown, format);
             }
             int position = located.position();
             int oldCount = hunk.oldLines().size();
@@ -290,30 +291,126 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
             int originalPosition = position - added + removed;
             int[] changedSpan = changedOldSpan(hunk, originalPosition, oldCount);
             changes.add(new LineChange(changedSpan[0], changedSpan[1], hunk.newLineCount() - oldCount));
-            List<String> replacement = new ArrayList<>();
-            int oldIndex = 0;
-            for (Line line : hunk.ordered()) {
-                switch (line.mark()) {
-                    case ' ' -> replacement.add(lines.get(position + oldIndex++));
-                    case '-' -> oldIndex++;
-                    default -> replacement.add(located.needsReindent()
-                        ? ExactEditBatch.reindentLine(line.text(), located.searchBaseIndent(), located.fileBaseIndent())
-                        : line.text());
-                }
-            }
-            for (int r = 0; r < hunk.oldLines().size(); r++) {
-                lines.remove(position);
-            }
-            lines.addAll(position, replacement);
-            int startLine = position + 1;
-            int endLine = replacement.isEmpty() ? startLine : position + replacement.size();
-            lineRanges.add(startLine == endLine ? "L" + startLine : "L" + startLine + "-L" + endLine);
+            List<String> replacement = buildReplacement(lines, position, hunk, located);
+            replaceLines(lines, position, oldCount, replacement);
+            lineRanges.add(formatLineRange(position, replacement.size()));
             cursor = position + replacement.size();
-            removed += hunk.oldLines().size();
+            removed += oldCount;
             added += hunk.newLineCount();
         }
-        String text = bom + String.join("\n", lines) + (trailingNewline && !lines.isEmpty() ? "\n" : "");
-        return new PatchedText(text.replace("\n", eol), added, removed, List.copyOf(lineRanges), List.copyOf(changes));
+        return finishPatchedText(lines, format, added, removed, lineRanges, changes);
+    }
+
+    private static int resolveHunkStart(List<String> lines, Hunk hunk, int cursor, String shown, int number) {
+        if (hunk.header() == null || hunk.header().isBlank()) {
+            return cursor;
+        }
+        int at = resolveHeaderStart(lines, hunk.header(), cursor);
+        if (at >= 0) {
+            return at;
+        }
+        Checks.isTrue(!hunk.oldLines().isEmpty(),
+            () -> new PatchException(shown + " 的 hunk " + number + " 找不到定位行 @@ " + hunk.header()));
+        return cursor;
+    }
+
+    /** 单调推进优先；仅对无显式 @@ 锚点且前文存在匹配的乱序 hunk 返回 null 触发按原文件行号独立重排。 */
+    private static LocatedHunk locateHunkOrFallback(List<String> lines, List<String> originalLines, Hunk hunk,
+        int start, boolean headerAnchored, String shown, int number) {
+        if (hunk.oldLines().isEmpty()) {
+            return new LocatedHunk(headerAnchored ? start : lines.size(), null, null);
+        }
+        try {
+            return locate(lines, hunk, start, shown, number);
+        } catch (PatchException failure) {
+            if (!headerAnchored && start > 0 && findEarlierMatch(originalLines, hunk.oldLines(), originalLines.size()) >= 0) {
+                return null;
+            }
+            throw failure;
+        }
+    }
+
+    /**
+     * 乱序回退：每个 hunk 都在原始行表上独立唯一解析（带显式 @@ 锚点的仍严格从锚点后查找，不放宽错序校验），
+     * 校验互不重叠后按原文件行号升序应用，确保行号偏移与未读守卫 100% 精确。
+     */
+    private static PatchedText applyHunksOutOfOrder(List<String> originalLines, List<Hunk> hunks, String shown,
+        TextFormat format) {
+        List<ResolvedHunk> resolved = new ArrayList<>(hunks.size());
+        for (int i = 0; i < hunks.size(); i++) {
+            Hunk hunk = hunks.get(i);
+            boolean headerAnchored = hunk.header() != null && !hunk.header().isBlank();
+            int start = resolveHunkStart(originalLines, hunk, 0, shown, i + 1);
+            LocatedHunk located = hunk.oldLines().isEmpty()
+                ? new LocatedHunk(headerAnchored ? start : originalLines.size(), null, null)
+                : locate(originalLines, hunk, start, shown, i + 1);
+            int origStart = located.position();
+            int origEnd = origStart + hunk.oldLines().size();
+            resolved.add(new ResolvedHunk(i, hunk, located, origStart, origEnd));
+        }
+        resolved.sort((a, b) -> a.origStart() != b.origStart() ? Integer.compare(a.origStart(), b.origStart())
+            : Integer.compare(a.index(), b.index()));
+        for (int i = 1; i < resolved.size(); i++) {
+            ResolvedHunk prev = resolved.get(i - 1);
+            ResolvedHunk curr = resolved.get(i);
+            Checks.isTrue(prev.origEnd() <= curr.origStart(),
+                () -> new PatchException(shown + " 的 hunk " + (prev.index() + 1) + " 与 hunk " + (curr.index() + 1)
+                    + " 存在重叠修改区间，请合并为一个 hunk 后重试"));
+        }
+        List<String> lines = new ArrayList<>(originalLines);
+        int added = 0;
+        int removed = 0;
+        List<String> lineRanges = new ArrayList<>(resolved.size());
+        List<LineChange> changes = new ArrayList<>(resolved.size());
+        for (ResolvedHunk item : resolved) {
+            Hunk hunk = item.hunk();
+            int oldCount = hunk.oldLines().size();
+            int position = item.origStart() + added - removed;
+            int[] changedSpan = changedOldSpan(hunk, item.origStart(), oldCount);
+            changes.add(new LineChange(changedSpan[0], changedSpan[1], hunk.newLineCount() - oldCount));
+            List<String> replacement = buildReplacement(lines, position, hunk, item.located());
+            replaceLines(lines, position, oldCount, replacement);
+            lineRanges.add(formatLineRange(position, replacement.size()));
+            removed += oldCount;
+            added += hunk.newLineCount();
+        }
+        return finishPatchedText(lines, format, added, removed, lineRanges, changes);
+    }
+
+    private static List<String> buildReplacement(List<String> lines, int position, Hunk hunk, LocatedHunk located) {
+        List<String> replacement = new ArrayList<>();
+        int oldIndex = 0;
+        for (Line line : hunk.ordered()) {
+            switch (line.mark()) {
+                case ' ' -> replacement.add(lines.get(position + oldIndex++));
+                case '-' -> oldIndex++;
+                default -> replacement.add(located.needsReindent()
+                    ? ExactEditBatch.reindentLine(line.text(), located.searchBaseIndent(), located.fileBaseIndent())
+                    : line.text());
+            }
+        }
+        return replacement;
+    }
+
+    private static void replaceLines(List<String> lines, int position, int oldCount, List<String> replacement) {
+        for (int r = 0; r < oldCount; r++) {
+            lines.remove(position);
+        }
+        lines.addAll(position, replacement);
+    }
+
+    private static String formatLineRange(int position, int replacementSize) {
+        int startLine = position + 1;
+        int endLine = replacementSize == 0 ? startLine : position + replacementSize;
+        return startLine == endLine ? "L" + startLine : "L" + startLine + "-L" + endLine;
+    }
+
+    private static PatchedText finishPatchedText(List<String> lines, TextFormat format, int added, int removed,
+        List<String> lineRanges, List<LineChange> changes) {
+        String text = format.bom() + String.join("\n", lines)
+            + (format.trailingNewline() && !lines.isEmpty() ? "\n" : "");
+        return new PatchedText(text.replace("\n", format.eol()), added, removed, List.copyOf(lineRanges),
+            List.copyOf(changes));
     }
 
     /** 计算 hunk 真正删改的原文件 1-based 行区间，避免把未改动的上下文行误算为未读区。 */
