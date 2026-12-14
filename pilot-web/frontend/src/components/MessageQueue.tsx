@@ -1,21 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
 import type { QueueEntry } from '../types/runtime.js';
 import { useStore } from '../store.js';
-import { splitAttachmentMarkers } from '../lib/attachments/attachments.js';
+import { joinAttachmentMarkers, splitAttachmentMarkers } from '../lib/attachments/attachments.js';
 import { isImeComposing } from '../lib/ime-guard.js';
-import { queueEntryBadges, queueEntryKey, queueHeader } from '../lib/queue.js';
+import { locateQueueTarget, queueEntryBadges, queueEntryKey, queueHeader } from '../lib/queue.js';
 import { Icon } from './Icon.jsx';
 import { ActionButton } from './ui/ActionButton.js';
 import { IconActionButton } from './ui/IconActionButton.js';
 import { StatusPill } from './ui/StatusPill.js';
 import './composer/composer.css';
 
-/**
- * 极简排队条（对齐 Antigravity 体验）：
- * 紧贴输入框上方，只保留「立即发送 / 收回编辑 / 删除」三个高频直觉动作，点击即响应。
- */
+// 队列原位编辑与下方新消息草稿互不覆盖。
 export function MessageQueue() {
   const entries = useStore((state) => state.queueEntries);
+  const target = useStore((state) => state.ui.queueEdit);
   const collapsed = useStore((state) => state.ui.queueCollapsed);
   const queueHeld = useStore((state) => state.queueHeld);
   const queueWaitingReason = useStore((state) => state.queueWaitingReason);
@@ -29,7 +27,16 @@ export function MessageQueue() {
   }, [hasBlockingDock]);
 
   const header = queueHeader({ count: entries.length, held: queueHeld, waitingReason: queueWaitingReason });
-  if (!header) return null;
+  if (target) {
+    const index = locateQueueTarget(entries, target);
+    const entry = entries[index];
+    return (
+      <div id="message-queue" className="message-queue">
+        <QueueEditor index={index} entry={entry} />
+      </div>
+    );
+  }
+  if (!header && !queueHeld) return null;
 
   const effectiveCollapsed = hasBlockingDock
     ? (manualExpanded !== null ? !manualExpanded : true)
@@ -46,7 +53,7 @@ export function MessageQueue() {
       entries={entries}
       collapsed={effectiveCollapsed}
       onToggleCollapse={toggleCollapse}
-      header={header}
+      header={header ?? { title: '队列已暂停', meta: queueWaitingReason || '恢复后继续发送' }}
       held={queueHeld}
     />
   );
@@ -66,6 +73,7 @@ function QueueList({
   held: boolean;
 }) {
   const holding = useStore((state) => state.queueHolding);
+  const busy = useStore((state) => state.queueBusy || state.queueTakingBack);
   const rootRef = useRef<HTMLDivElement>(null);
   return (
     <div ref={rootRef} id="message-queue" className={`message-queue${held ? ' is-held' : ''}${collapsed ? ' is-collapsed' : ''}`}>
@@ -90,20 +98,18 @@ function QueueList({
           <span className="queue-head-meta">{header.meta}</span>
           <span className="queue-toggle">{collapsed ? '展开' : '收起'}</span>
         </ActionButton>
-        {held && (
-          <span className="queue-hold">
-            <ActionButton
-              id="queue-hold"
-              size="xs"
-              variant="subtle"
-              label={holding ? '正在恢复…' : '恢复队列'}
-              disabled={holding}
-              onClick={() => void useStore.getState().setQueueHeld(false).then((ok) => {
-                if (ok) useStore.getState().showNotice('队列已恢复，当前任务结束后将按顺序发送。');
-              })}
-            />
-          </span>
-        )}
+        <span className="queue-hold">
+          <ActionButton
+            id="queue-hold"
+            size="xs"
+            variant="subtle"
+            label={held ? '恢复队列' : '暂停队列'}
+            title={held ? '继续按顺序发送排队消息' : '暂停后续消息，当前任务继续运行'}
+            isLoading={holding}
+            disabled={holding || busy}
+            onClick={() => void useStore.getState().setQueueHeld(!held)}
+          />
+        </span>
       </div>
       {!collapsed && entries.length > 0 && (
         <section className="queue-lane is-send">
@@ -130,12 +136,10 @@ function QueueRow({
   held: boolean;
 }) {
   const running = useStore((state) => state.running);
-  const busy = useStore((state) => state.queueBusy || state.cancelling || state.pausing);
+  const busy = useStore((state) => state.queueBusy || state.queueHolding || state.cancelling || state.pausing);
   const takingBack = useStore((state) => state.queueTakingBack);
   const skills = useStore((state) => state.skills);
   const [open, setOpen] = useState(false);
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState('');
   const text = entry.text ?? entry.content ?? '';
   const spoken = splitAttachmentMarkers(text);
   const images = Array.isArray(entry.attachments) ? entry.attachments : [];
@@ -145,20 +149,6 @@ function QueueRow({
   const label = spoken.body || fallbackMediaLabel;
   const long = spoken.body.length > 80 || spoken.body.includes('\n');
   const badges = queueEntryBadges(entry, skills);
-  const entryKey = queueEntryKey(entry);
-
-  const commitEdit = async () => {
-    const trimmed = draft.trim();
-    if (!trimmed || busy) return;
-    const requirements = entry.requirements
-      ? {
-          constraints: entry.requirements.constraints || [],
-          acceptance: entry.requirements.acceptance || [],
-        }
-      : undefined;
-    const ok = await useStore.getState().saveQueueItem({ index, key: entryKey }, trimmed, requirements);
-    if (ok) setEditing(false);
-  };
 
   return (
     <>
@@ -166,55 +156,17 @@ function QueueRow({
         {index + 1}
       </span>
       <div className="queue-main">
-        {editing ? (
-          <div className="queue-edit-form">
-            <textarea
-              className="queue-edit-input"
-              rows={2}
-              aria-label={`编辑第 ${index + 1} 条排队消息`}
-              value={draft}
-              disabled={busy}
-              onChange={(event) => setDraft(event.target.value)}
-              onKeyDown={(event) => {
-                if (isImeComposing(event)) return;
-                if (event.key === 'Escape') {
-                  event.preventDefault();
-                  setEditing(false);
-                  return;
-                }
-                if ((event.metaKey || event.ctrlKey || !event.shiftKey) && event.key === 'Enter') {
-                  event.preventDefault();
-                  void commitEdit();
-                }
-              }}
-            />
-            <div className="queue-edit-actions">
-              <ActionButton
-                size="xs"
-                variant="primary"
-                label="保存"
-                disabled={busy || !draft.trim()}
-                onClick={() => void commitEdit()}
-              />
-              <ActionButton
-                size="xs"
-                variant="ghost"
-                label="取消"
-                disabled={busy}
-                onClick={() => setEditing(false)}
-              />
-            </div>
-          </div>
-        ) : (
-          <ActionButton
-            variant="ghost"
-            size="sm"
-            className={`queue-text${open || !long ? '' : ' is-clamped'}`}
-            label={label}
-            disabled={busy}
-            onClick={() => { if (long) setOpen((value) => !value); }}
-          />
-        )}
+        <ActionButton
+          variant="ghost"
+          size="sm"
+          className={`queue-text${open || !long ? '' : ' is-clamped'}`}
+          label={label}
+          disabled={busy}
+          onClick={() => { if (long) setOpen((value) => !value); }}
+        />
+        {entry.requirements && (entry.requirements.constraints?.length || entry.requirements.acceptance?.length) ? (
+          <span className="queue-requirements">约束 {entry.requirements.constraints?.length || 0} · 验收 {entry.requirements.acceptance?.length || 0}</span>
+        ) : null}
         {badges.length > 0 && (
           <div className="queue-meta-badges">
             {badges.map((badge) => (
@@ -255,18 +207,6 @@ function QueueRow({
           />
         )}
         <ActionButton
-          className="queue-edit"
-          label="编辑"
-          title="原地修改排队消息内容"
-          variant="ghost"
-          size="xs"
-          disabled={busy || takingBack || editing}
-          onClick={() => {
-            setDraft(text);
-            setEditing(true);
-          }}
-        />
-        <ActionButton
           className="queue-takeback"
           label="收回"
           title="放回输入框编辑"
@@ -274,6 +214,22 @@ function QueueRow({
           size="xs"
           disabled={busy || takingBack}
           onClick={() => void useStore.getState().takeBackQueueItem(index)}
+        />
+        <IconActionButton
+          className="queue-edit"
+          label="改这条"
+          title="在队列里修改，保留排队顺序"
+          icon={<Icon name="edit" />}
+          variant="ghost"
+          size="xs"
+          disabled={busy || takingBack}
+          onClick={() => useStore.getState().setUi({
+            queueEdit: {
+              index, key: queueEntryKey(entry), body: spoken.body,
+              constraints: (entry.requirements?.constraints || []).join('\n'),
+              acceptance: (entry.requirements?.acceptance || []).join('\n')
+            }
+          })}
         />
         <IconActionButton
           className="queue-delete"
@@ -287,5 +243,80 @@ function QueueRow({
         />
       </div>
     </>
+  );
+}
+
+function QueueEditor({ index, entry }: { index: number; entry?: QueueEntry }) {
+  const edit = useStore(state => state.ui.queueEdit);
+  const busy = useStore(state => state.queueBusy || state.queueHolding);
+  if (!edit) return null;
+  const files = splitAttachmentMarkers(entry?.text ?? entry?.content ?? '').files;
+  const canSave = !!entry && !busy && Boolean(edit.body.trim() || files.length);
+  const close = () => {
+    if (useStore.getState().ui.queueEdit !== edit) return;
+    useStore.getState().setUi({ queueEdit: null });
+    requestAnimationFrame(() => document.getElementById('input-flow')?.focus());
+  };
+  const save = async () => {
+    if (!canSave) return;
+    const ok = await useStore.getState().saveQueueItem(edit, joinAttachmentMarkers(edit.body, files), {
+      constraints: edit.constraints.split('\n').map(line => line.trim()).filter(Boolean),
+      acceptance: edit.acceptance.split('\n').map(line => line.trim()).filter(Boolean)
+    });
+    if (ok) close();
+  };
+  return (
+    <div
+      id="queue-edit"
+      className={entry ? 'queue-edit queue-edit-form' : 'queue-edit queue-edit-form queue-orphan'}
+      onKeyDown={(event) => {
+        if (isImeComposing(event)) return;
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          event.stopPropagation();
+          if (!busy) close();
+        } else if (event.key === 'Enter' && (
+          event.metaKey || event.ctrlKey || (!event.shiftKey && event.target instanceof HTMLTextAreaElement && event.target.classList.contains('queue-edit-input'))
+        )) {
+          event.preventDefault();
+          event.stopPropagation();
+          if (!event.repeat) void save();
+        }
+      }}
+    >
+      {entry ? <span>编辑第 {index + 1} 条 · 保存后保留排队位置和附件</span>
+        : <p role="alert">原消息已被发送、删除或修改，未保存的输入已保留，可复制到输入框。</p>}
+      <textarea
+        autoFocus
+        className="queue-edit-input"
+        aria-label="编辑排队消息"
+        title="Enter 保存，Shift+Enter 换行"
+        rows={2}
+        disabled={busy}
+        value={edit.body}
+        onChange={event => useStore.getState().setUi({ queueEdit: { ...edit, body: event.target.value } })}
+      />
+      <div className="queue-edit-meta-grid">
+        {(['constraints', 'acceptance'] as const).map(field => {
+          const label = field === 'constraints' ? '约束' : '验收条件';
+          return (
+            <label key={field} className="queue-edit-field">
+              <span>{label} · 每行一条</span>
+              <textarea
+                aria-label={'这条排队消息的' + label}
+                rows={2}
+                disabled={busy}
+                value={edit[field]}
+                onChange={event => useStore.getState().setUi({ queueEdit: { ...edit, [field]: event.target.value } })}
+              />
+            </label>
+          );
+        })}
+      </div>
+      <div className="queue-edit-actions">
+        <ActionButton label="取消" size="sm" variant="ghost" disabled={busy} onClick={close} />
+        <ActionButton label="保存" size="sm" variant="primary" disabled={!canSave} onClick={() => void save()} />
+      </div>
+    </div>
   );
 }

@@ -53,7 +53,7 @@ export function buildTakeBackDraftText(existingText: string, queuedText: string,
 }
 
 /**
- * 排队消息的内容指纹：正文 + 附件 + 图片位置 + 执行模式 + 绑定技能。
+ * 排队消息的内容指纹：正文 + 附件 + 图片位置 + 执行模式 + 绑定技能 + 任务要求。
  * 只用下标会在刷新/自动取走队首后把编辑保存到另一条消息上；正文相同的两条也要靠附件、模式和技能区分。
  */
 export function queueEntryKey(entry: QueueEntry | null | undefined): string {
@@ -63,7 +63,8 @@ export function queueEntryKey(entry: QueueEntry | null | undefined): string {
   const positions = (Array.isArray(entry?.imagePositions) ? entry.imagePositions : []).join(',');
   const mode = entry?.mode === 'plan' || entry?.mode === 'act' ? entry.mode : '';
   const skill = typeof entry?.skill === 'string' ? entry.skill.trim() : '';
-  return `${text}\u0000${attachments}\u0000${positions}\u0000${mode}\u0000${skill}`;
+  const requirements = JSON.stringify([entry?.requirements?.constraints || [], entry?.requirements?.acceptance || []]);
+  return `${text}\u0000${attachments}\u0000${positions}\u0000${mode}\u0000${skill}\u0000${requirements}`;
 }
 
 /**

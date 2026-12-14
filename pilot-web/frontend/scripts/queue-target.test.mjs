@@ -83,3 +83,11 @@ test('排队消息徽标展示分析模式与绑定技能', () => {
     { kind: 'skill', label: '/bug-triage' }
   ]);
 });
+
+test('相同正文的排队消息按约束和验收条件区分，禁止覆盖其他版本', () => {
+  const first = { ...entry('检查'), requirements: { constraints: ['只读'], acceptance: ['给出清单'] } };
+  const changed = { ...first, requirements: { constraints: ['只读'], acceptance: ['说明原因'] } };
+  const target = { index: 0, key: queueEntryKey(first) };
+  assert.equal(locateQueueTarget([changed], target), -1);
+  assert.equal(locateQueueTarget([changed, first], target), 1);
+});

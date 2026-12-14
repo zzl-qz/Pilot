@@ -30,7 +30,7 @@ function queueData() {
 }
 api.queue = async () => queueData();
 api.holdQueue = async (sessionId, held) => { window.calls.push({ sessionId, held }); window.held = held; return queueData(); };
-api.updateQueueItem = async (sessionId, index, body) => { window.calls.push({ sessionId, index, body }); window.entries[index] = { ...window.entries[index], content: body.content, text: body.content }; return queueData(); };
+api.updateQueueItem = async (sessionId, index, body) => { window.calls.push({ sessionId, index, body }); window.entries = window.entries.map((entry, i) => i === index ? { ...entry, content: body.content, text: body.content } : entry); return queueData(); };
 useStore.setState({
   sessionId: 's1', queueEntries: window.entries, queueRevision: 'r-2', queueHeld: false, queueWaitingReason: '',
   showNotice: message => window.notices.push(message)
@@ -79,6 +79,7 @@ try {
   await page.waitForFunction(() => window.calls.some(call => call.body?.content === '暂停时改的任务一'));
   assert.equal(await page.evaluate(() => window.held), true, '编辑不改变暂停状态');
 
+  await page.getByText('暂停时改的任务一', { exact: true }).waitFor();
   // 恢复：调用接口，标题恢复正常
   await page.getByRole('button', { name: '恢复队列' }).click();
   await page.waitForFunction(() => window.calls.filter(call => 'held' in call).length === 2);

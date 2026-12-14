@@ -159,7 +159,7 @@ export interface UiState {
   sandboxModal?: SandboxModalState | null;
   agentsDockOpen: boolean;
   queueCollapsed: boolean;
-  queueEdit: QueueEditTarget | null;
+  queueEdit: (QueueEditTarget & { body: string; constraints: string; acceptance: string }) | null;
   draftFiles: DraftAttachment[];
   connection: {
     status: string;

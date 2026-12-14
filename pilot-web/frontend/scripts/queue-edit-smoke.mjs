@@ -92,12 +92,7 @@ browser = await chromium.launch(browserOptions({ headless: true }));
   assert.equal(call.index, 1, '应修改原消息现在所在的下标');
   assert.equal(call.body.content, '改后的正文');
   assert.equal(call.body.revision, 'r3', '保存使用最新队列版本');
-  await tab.waitForFunction(() => !document.querySelector('#queue-edit')).catch(async error => {
-    const dump = await tab.evaluate(() => ({ calls: window.calls, notices: window.notices, queue: window.queue }));
-    const { writeFileSync } = await import('node:fs');
-    writeFileSync('E:/Pilot/.analysis/queue-debug.json', JSON.stringify(dump, null, 2));
-    throw error;
-  });
+  await tab.waitForFunction(() => !document.querySelector('#queue-edit'));
   assert.equal(await tab.locator('#queue-edit').count(), 0, '保存成功后关闭编辑区');
   assert.ok(!(await tab.evaluate(() => window.notices)).some(text => /已发送、删除或修改/.test(text)));
   // 同一编辑区可填写这一条自己的约束与验收
