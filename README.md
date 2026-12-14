@@ -148,7 +148,7 @@ See [Getting Started](docs-public/getting-started.md) for Windows PowerShell com
 | **Architecture & Verification** | [Architecture](docs-public/architecture.md) · [Benchmarks](docs-public/benchmarks.md) · [Verification Approach](docs-public/verification-approach.md) · [Completion Bundles & Policies](docs-public/completion-capsule.md) |
 | **Security & Trust** | [Security & Privacy](docs-public/security.md) · [MCP Trust Model](docs-public/design-mcp-trust.md) · [Scope & Boundaries](docs-public/scope.md) · [Security Policy](SECURITY.md) |
 | **Extensibility & Clients** | [Plugin Contracts](docs-public/plugin-contracts.md) · [Desktop & Release Packaging](pilot-desktop/RELEASE_PACKAGING.md) · [Android Companion](pilot-mobile/README.md) |
-| **Engineering & Contributing** | [Technical Guide (zh-CN)](PROJECT_TECHNICAL_GUIDE.md) · [Contributing](CONTRIBUTING.md) · [Multi-SWE-bench Suite](evaluation/multi-swe-bench/README.md) |
+| **Engineering & Contributing** | [Onboarding Map (zh-CN)](ONBOARDING.md) · [Technical Guide (zh-CN)](PROJECT_TECHNICAL_GUIDE.md) · [Contributing](CONTRIBUTING.md) · [Multi-SWE-bench Suite](evaluation/multi-swe-bench/README.md) |
 
 ---
 

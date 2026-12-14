@@ -1,8 +1,8 @@
 # Pilot 代码整洁度硬性规范（CODE_STANDARDS）
 
-> **规范版本**：`v1.0`  
-> **制定角色**：角色 B — 代码整洁度审查官（Clean Code Reviewer）  
-> **适用范围**：本仓库全部新写及重构的生产代码（Java 25 / TypeScript / React TSX / Node `.mjs` / Kotlin / CSS / Python）。自动生成文件（`*.generated.*`）仅豁免体积限制，且顶部须带 `AUTO-GENERATED` 标记。  
+> **规范版本**：`v1.1`  
+> **适用范围**：本仓库全部**新建及显式重构**的生产代码（Java 25 / TypeScript / React TSX / Node `.mjs` / Kotlin / CSS / Python）。自动生成文件（`*.generated.*`）仅豁免体积限制，且顶部须带 `AUTO-GENERATED` 标记。  
+> **存量与增量边界**：仓库中历史演进遗留的存量文件按**增量门禁**演进（由 CI `node scripts/quality-gate.mjs --base <sha>` 只拦截本次改动新增的坏味道，不要求在一次小修复中顺手重写无关旧文件）；新增/重构模块优先对齐本规范与内置 [human-craft](pilot-core/src/main/resources/skills/human-craft/SKILL.md) 编码红线。  
 > **核心理念**：代码首先写给**人类（刚入行的程序员在 5 分钟内能顺畅读懂）**，其次才给机器执行。**命名直白不绕弯，函数短小像目录，错误清晰带证据。**
 
 ---
@@ -94,8 +94,9 @@ React `useRef` 句柄禁止裸写 `ref`，须带清晰前缀（如 `scrollContai
 
 ## 4. 铁律四：错误处理（零静默吞异常 + 诊断信息完整）
 
-- **严禁**：空 `catch`、纯注释 `catch`、用 `ignored`/`expected` 绕过检查的空 `catch`、裸 `except:`、Promise `.catch(() => {})` / `.catch(() => null/false/[])`。
-- **严禁**：吞掉 JVM `Error`（如 `OutOfMemoryError`/`StackOverflowError`）；严禁在核心安全/审查链路把异常静默当成 `PASS`；严禁调用 `Thread.interrupted()` 误清中断标志。
+- **严禁**：业务链路中的空 `catch`、裸 `except:`、Promise `.catch(() => {})` / `.catch(() => null/false/[])`。
+- **严禁**：吞掉 JVM `Error`（如 `OutOfMemoryError`/`StackOverflowError`）；严禁在核心安全/审查链路把异常静默当成 `PASS`；严禁捕获 `InterruptedException` 后不调用 `Thread.currentThread().interrupt()` 恢复中断标志。
+- **显式白名单（仅限非核心收尾/预期格式探测）**：关闭已结束流/进程句柄或解析可选格式回退时，若确实无需上报，必须捕获**最具体异常类型**并紧跟一句说明原因的注释（如 `// 进程已退出，读端关闭属正常收尾`），禁止用宽泛 `Exception` 一把吞。
 - **预期可降级失败**：必须捕获最具体异常 + 记录带上下文与原始 `cause` 的结构化日志 + 返回显式降级结果对象。
 - **错误信息格式强制要求**：必须同时包含**实际出错的值**（脱敏后）与**期望的形状 / 范围 / 类型**。
 

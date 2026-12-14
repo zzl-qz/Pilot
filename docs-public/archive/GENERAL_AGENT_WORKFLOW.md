@@ -57,4 +57,4 @@ node evaluation/harness/runner.mjs --tasks evaluation/harness/general/tasks.json
 
 打包后的真实登录验收：先运行 Maven `verify` 生成 Jar，再运行 `node pilot-web/frontend/scripts/remote-login-package-smoke.mjs`。脚本使用临时数据目录、随机端口与本地无效模型端点，验证实际 CSP、Cookie、会话 API 和手机输入入口，不请求付费模型；结束后关闭测试服务。
 
-实机验证范围及最终结果见 [本轮评估报告](evaluation/GENERAL_AGENT_2026-11-04.md)；手机窄屏模拟不等于手机实机，Linux 容器验证不等于 Linux 桌面实机。
+实机验证范围及最终结果见 [本轮评估报告](../../evaluation/GENERAL_AGENT_2026-11-04.md)；手机窄屏模拟不等于手机实机，Linux 容器验证不等于 Linux 桌面实机。

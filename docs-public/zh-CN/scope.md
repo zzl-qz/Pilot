@@ -56,5 +56,5 @@
 
 - [安全与隐私](security.md)：权限模式、数据去向、存储与远程访问的具体行为
 - [功能与配置参考](user-guide.md)：当前可用能力与配置项
-- [产品方向](../../PRODUCT_DIRECTION.md)：阶段目标与暂缓事项
+- [产品方向（归档）](../archive/PRODUCT_DIRECTION.md)：阶段目标与暂缓事项
 - [与验证类工具的差异](verification-approach.md)：同为「让完成可核对」，区别在哪一层

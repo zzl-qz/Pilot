@@ -478,7 +478,7 @@ Windows 原生方案可评估受限令牌、文件 ACL、Job Objects 和 AppCont
 
 机制说明：[Windows 受限令牌](https://learn.microsoft.com/en-us/windows/win32/secauthz/restricted-tokens)、[Job Objects](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)、[AppContainer](https://learn.microsoft.com/en-us/windows/win32/secauthz/appcontainer-isolation)、[Docker 安全机制](https://docs.docker.com/engine/security/)。这些来源解释技术能力，不代表 Pilot 已经完成对应实现。
 
-生产级分阶段工作见[多智能体生产级开发计划](MULTI_AGENT_PRODUCTION_PLAN.md)。其中原始 Linux 隔离运行器优先的排期属于早期假设；原生优先与容器可选的方向需要在执行后端原型后确定，并重新核对工期。
+生产级分阶段工作见[多智能体生产级开发计划（归档）](docs-public/archive/MULTI_AGENT_PRODUCTION_PLAN.md)。其中原始 Linux 隔离运行器优先的排期属于早期假设；原生优先与容器可选的方向需要在执行后端原型后确定，并重新核对工期。
 
 ## 14 按问题选择源码阅读路线
 
@@ -528,8 +528,9 @@ Windows 原生方案可评估受限令牌、文件 ACL、Job Objects 和 AppCont
 | --- | --- | --- |
 | [README](README.md) | 启动、常用入口、配置和当前限制 | 安装方式、命令、接口或用户可见行为变化 |
 | 本指南 | 模块职责、技术作用、完整流程和能力边界 | 新增或替换模块、状态归属或实现技术 |
-| [产品计划](PRODUCT_PLAN.md) | 产品定位、用户场景和总体路线 | 产品范围和阶段目标改变 |
-| [多智能体生产级开发计划](MULTI_AGENT_PRODUCTION_PLAN.md) | 缺口、候选架构、工单和发布门槛 | 技术选型确认、工单实施或验收标准改变 |
+| [新人接手地图](ONBOARDING.md) | 当前模块地图、主链路入口与开发验证命令 | 模块职责或验证命令变化 |
+| [产品计划（归档）](docs-public/archive/PRODUCT_PLAN.md) | 早期产品定位与历史路线追溯 | 仅历史归档 |
+| [多智能体生产级开发计划（归档）](docs-public/archive/MULTI_AGENT_PRODUCTION_PLAN.md) | 早期多智能体分阶段计划 | 仅历史归档 |
 | [评估任务](evaluation/TASKS.md)与[评估报告](evaluation/REPORT.md) | 如何测试、实际执行结果和覆盖缺口 | 新增任务、冻结评估基线或完成一轮实测 |
 
 新增模块时至少回答四个问题：它解决了什么具体问题，为什么放在这一层，输入和输出归谁所有，失败或重启后怎么办。说明已实现能力时给源码入口；说明未来能力时标明待验证，避免后来的人从规划中推断出不存在的实现。

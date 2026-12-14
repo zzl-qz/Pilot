@@ -1,6 +1,6 @@
 # 贡献指南
 
-感谢你关注 Pilot。仓库目前处于开发预览阶段；提交缺陷报告、文档改进或代码变更前，请先查看[首次启动指南](docs-public/getting-started.md)、[安全与隐私](docs-public/security.md)和[当前已知边界](docs-public/user-guide.md#当前边界)。
+感谢你关注 Pilot。首次接手源码请先看 **[新人接手地图](ONBOARDING.md)**；仓库目前处于开发预览阶段，提交缺陷报告、文档改进或代码变更前，也请查看[首次启动指南](docs-public/getting-started.md)、[安全与隐私](docs-public/security.md)和[当前已知边界](docs-public/user-guide.md#当前边界)。
 
 ## 提交问题或建议
 

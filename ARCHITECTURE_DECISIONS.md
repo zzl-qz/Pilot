@@ -1,7 +1,7 @@
 # 结构重构决策记录
 
 > 记录本轮结构重构中不可从代码直接看出的取舍。每条包含：背景、决定、后果。
-> 与 `PLATFORM_REFACTOR_PLAN.md` 第 13 节的批次表配合阅读。
+> 与 [PLATFORM_REFACTOR_PLAN.md](docs-public/archive/PLATFORM_REFACTOR_PLAN.md) 第 13 节的批次表配合阅读。
 
 ## ADR-1 包按「变化原因」划分，并用测试固定
 

@@ -125,7 +125,7 @@ Windows PowerShell / 命令提示符：
 | **架构与评测** | [系统架构概览](docs-public/zh-CN/architecture.md) · [基准评测报告](docs-public/zh-CN/benchmarks.md) · [与验证类工具的差异](docs-public/zh-CN/verification-approach.md) · [完成凭证与任务交接](docs-public/zh-CN/completion-capsule.md) |
 | **安全与信任** | [安全与隐私](docs-public/zh-CN/security.md) · [MCP 信任模型](docs-public/zh-CN/design-mcp-trust.md) · [范围与边界](docs-public/zh-CN/scope.md) · [安全报告政策](SECURITY.md) |
 | **扩展与多端** | [插件契约](docs-public/zh-CN/plugin-contracts.md) · [桌面端与自包含发行包](pilot-desktop/RELEASE_PACKAGING.md) · [Android 客户端](pilot-mobile/README.md) |
-| **源码与贡献** | [项目技术导览](PROJECT_TECHNICAL_GUIDE.md) · [贡献指南](CONTRIBUTING.md) · [Multi-SWE-bench 评测套件](evaluation/multi-swe-bench/README.zh-CN.md) |
+| **源码与贡献** | [新人接手地图](ONBOARDING.md) · [项目技术导览](PROJECT_TECHNICAL_GUIDE.md) · [贡献指南](CONTRIBUTING.md) · [Multi-SWE-bench 评测套件](evaluation/multi-swe-bench/README.zh-CN.md) |
 
 ## 开发验证与许可证
 
