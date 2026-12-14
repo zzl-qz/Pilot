@@ -8,7 +8,6 @@ import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -80,15 +79,6 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
     public static final int DEFAULT_MAX_STEPS = 20;
     public static final int DEFAULT_MAX_SPAWNS_PER_RUN = 4;
     public static final int DEFAULT_MAX_CONCURRENT = 3;
-    private static final int MAX_RETAINED_CONTEXTS = 3;
-    private static final int MAX_CACHED_SESSIONS = 64;
-    /** 有界 LRU 会话上下文池：未主动清理历史会话时按最久未用自动淘汰，防止长期运行内存无界增长。 */
-    private static final Map<String, SessionPool> SESSION_POOLS = new LinkedHashMap<>(16, 0.75f, true) {
-        @Override
-        protected boolean removeEldestEntry(Map.Entry<String, SessionPool> eldest) {
-            return size() > MAX_CACHED_SESSIONS;
-        }
-    };
     private static final PromptLibrary PROMPTS = PromptLibrary.standard();
     private static final Pattern RAW_HTML_DOC =
         Pattern.compile("(?is)<!doctype\\s+html[^>]*>[\\s\\S]*|<html\\b[^>]*>[\\s\\S]*?</html>");
@@ -106,34 +96,17 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
         }
     }
 
-    private record SubagentContext(String agentId, String browserSessionId, String label, List<Message> messages) {
-    }
-
-    private static final class SessionPool {
-        private final Map<String, SubagentContext> contexts = new LinkedHashMap<>();
-        private final Deque<String> order = new ArrayDeque<>();
-    }
-
     /** 会话删除或重置时释放跨轮保留的浏览器子代理上下文缓存。 */
     public static void clearSession(String sessionId) {
-        if (sessionId == null || sessionId.isBlank()) {
-            return;
-        }
-        synchronized (SESSION_POOLS) {
-            SESSION_POOLS.remove(sessionId.strip());
-        }
+        BrowserSubagentSessionPool.clearSession(sessionId);
     }
 
     static int cachedSessionCount() {
-        synchronized (SESSION_POOLS) {
-            return SESSION_POOLS.size();
-        }
+        return BrowserSubagentSessionPool.cachedSessionCount();
     }
 
-    static SessionPool sessionPoolFor(String sessionId) {
-        synchronized (SESSION_POOLS) {
-            return SESSION_POOLS.computeIfAbsent(sessionId, ignored -> new SessionPool());
-        }
+    static BrowserSubagentSessionPool sessionPoolFor(String sessionId) {
+        return BrowserSubagentSessionPool.forSession(sessionId);
     }
 
     public record Dependencies(BrowserBackend backend, String sessionId, String runId, PathValidator paths,
@@ -165,7 +138,7 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
     private Predicate<String> domainAllowed;
     private final AtomicInteger runSpawns = new AtomicInteger();
 
-    private SessionPool sessionPool() {
+    private BrowserSubagentSessionPool sessionPool() {
         return sessionPoolFor(sessionId);
     }
 
@@ -256,7 +229,7 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
         String url = invocation.url();
         boolean external = invocation.external();
         String purpose = invocation.purpose();
-        SubagentContext resumed = invocation.resumed();
+        BrowserSubagentSessionPool.SubagentContext resumed = invocation.resumed();
         String agentId = invocation.agentId();
         String browserSessionId = invocation.browserSessionId();
         String label = invocation.label();
@@ -381,8 +354,8 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
     }
 
     private record Invocation(String task, String url, String background, boolean external, String purpose,
-        SubagentContext resumed, String agentId, String browserSessionId, String label, List<Message> priorHistory,
-        String error) {
+        BrowserSubagentSessionPool.SubagentContext resumed, String agentId, String browserSessionId, String label,
+        List<Message> priorHistory, String error) {
     }
 
     private Invocation invocation(Args args) {
@@ -391,12 +364,9 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
             return new Invocation(task, "", "", false, "", null, "", "", "", List.of(), "ERROR: task 不能为空");
         }
         String resumeId = args == null || args.resume_agent_id() == null ? "" : args.resume_agent_id();
-        SubagentContext resumed = null;
+        BrowserSubagentSessionPool.SubagentContext resumed = null;
         if (!resumeId.isBlank()) {
-            SessionPool pool = sessionPool();
-            synchronized (pool) {
-                resumed = pool.contexts.get(resumeId);
-            }
+            resumed = sessionPool().find(resumeId);
             if (resumed == null) {
                 return new Invocation(task, "", "", false, "", null, "", "", "", List.of(),
                     "ERROR: 没有找到浏览器子代理 " + resumeId + " 的已有上下文，无法续跑");
@@ -449,24 +419,10 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
         if (result == null || result.conversation() == null || result.conversation().isEmpty()) {
             return;
         }
-        List<SubagentContext> evicted = new ArrayList<>();
-        SessionPool pool = sessionPool();
-        synchronized (pool) {
-            pool.order.remove(agentId);
-            pool.order.addLast(agentId);
-            pool.contexts.put(agentId,
-                new SubagentContext(agentId, browserSessionId, label, List.copyOf(result.conversation())));
-            while (pool.order.size() > MAX_RETAINED_CONTEXTS) {
-                String oldestId = pool.order.pollFirst();
-                if (oldestId != null && !oldestId.equals(agentId)) {
-                    SubagentContext removed = pool.contexts.remove(oldestId);
-                    if (removed != null) {
-                        evicted.add(removed);
-                    }
-                }
-            }
-        }
-        for (SubagentContext removed : evicted) {
+        List<BrowserSubagentSessionPool.SubagentContext> evicted =
+            sessionPool().remember(new BrowserSubagentSessionPool.SubagentContext(agentId, browserSessionId, label,
+                List.copyOf(result.conversation())));
+        for (BrowserSubagentSessionPool.SubagentContext removed : evicted) {
             if (backend instanceof BrowserRuntime runtime) {
                 runtime.unregisterChildSession(removed.browserSessionId());
             }

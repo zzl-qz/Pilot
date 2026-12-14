@@ -262,8 +262,10 @@ public class AgentRunService implements RunStarter {
         this.metrics = metrics;
         this.preparation = preparation;
         this.deferredTools = deferredTools;
-        this.contextMaintenance = new SessionContextMaintenance(sessions, conversations, modelClient, properties,
-            modelSettings, registry, sessionQueue, preparation, deferredTools, this::publish);
+        this.contextMaintenance = new SessionContextMaintenance(
+            new SessionContextMaintenance.ContextDeps(sessions, conversations, registry, sessionQueue),
+            new SessionContextMaintenance.ModelDeps(modelClient, properties, modelSettings), preparation, deferredTools,
+            this::publish);
         this.autoContinuePolicy = new AutoContinuePolicy(plans, taskControls, runStates, conversations, properties);
         // 每次运行使用独立虚拟线程：审批/AskUser 阻塞不再占满固定平台线程池造成后续运行饥饿。
         this.executor = Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("pilot-agent-run-", 0).factory());

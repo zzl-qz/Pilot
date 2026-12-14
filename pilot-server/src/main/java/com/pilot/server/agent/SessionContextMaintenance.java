@@ -55,6 +55,17 @@ final class SessionContextMaintenance {
             int tokensBefore);
     }
 
+    record ContextDeps(SessionService sessions, ConversationRepository conversations, RunRegistry registry,
+        SessionQueue sessionQueue) {
+    }
+
+    record ModelDeps(ModelClient modelClient, AgentProperties properties, ModelSettings modelSettings) {
+    }
+
+    private record CompactionCopy(String activeRunError, String raceStartError, String raceHistoryError,
+        String unchangedMessage, String successPrefix, String successSuffix) {
+    }
+
     private record CompactionSnapshot(List<Message> history, int tokensBefore, SessionPrefixSnapshot prefix,
         CompactionResult shortCircuit) {
     }
@@ -79,16 +90,15 @@ final class SessionContextMaintenance {
             }
         });
 
-    SessionContextMaintenance(SessionService sessions, ConversationRepository conversations, ModelClient modelClient,
-        AgentProperties properties, ModelSettings modelSettings, RunRegistry registry, SessionQueue sessionQueue,
-        AgentRunPreparation preparation, DeferredToolRegistry deferredTools, EventPublisher publisher) {
-        this.sessions = sessions;
-        this.conversations = conversations;
-        this.modelClient = modelClient;
-        this.properties = properties;
-        this.modelSettings = modelSettings;
-        this.registry = registry;
-        this.sessionQueue = sessionQueue;
+    SessionContextMaintenance(ContextDeps context, ModelDeps model, AgentRunPreparation preparation,
+        DeferredToolRegistry deferredTools, EventPublisher publisher) {
+        this.sessions = context.sessions();
+        this.conversations = context.conversations();
+        this.registry = context.registry();
+        this.sessionQueue = context.sessionQueue();
+        this.modelClient = model.modelClient();
+        this.properties = model.properties();
+        this.modelSettings = model.modelSettings();
         this.preparation = preparation;
         this.deferredTools = deferredTools;
         this.publisher = publisher;
@@ -113,9 +123,13 @@ final class SessionContextMaintenance {
             Math.min(100, Math.round(used * 100f / limit)), segments(history, fixedChars));
     }
 
+    private static final CompactionCopy COMPACT_COPY = new CompactionCopy("任务运行中不能压缩，请先暂停或等待本轮结束",
+        "压缩期间会话已启动新任务，本次压缩结果未覆盖历史", "压缩期间会话历史已变更，请重试压缩", "没有足够的早期内容可安全折叠，模型记忆保持不变", "已压缩 ", " 条较早消息");
+    private static final CompactionCopy SUMMARIZE_COPY = new CompactionCopy("任务运行中不能摘要，请先暂停或等待本轮结束",
+        "摘要期间会话已启动新任务，本次结果未覆盖历史", "摘要期间会话历史已变更，请重试", "未能从该节点生成有效摘要，模型记忆保持不变", "已从该节点摘要折叠 ", " 条消息");
+
     CompactionResult compactContext(String sessionId, String focus) {
-        return runManualCompaction(sessionId, "任务运行中不能压缩，请先暂停或等待本轮结束", "压缩期间会话已启动新任务，本次压缩结果未覆盖历史", "压缩期间会话历史已变更，请重试压缩",
-            "没有足够的早期内容可安全折叠，模型记忆保持不变", "已压缩 ", " 条较早消息",
+        return runManualCompaction(sessionId, COMPACT_COPY,
             (history, tokensBefore) -> history.size() <= 3 || tokensBefore < 1_000
                 ? new CompactionResult(false, 0, tokensBefore, tokensBefore, "当前上下文还很轻，不需要压缩") : null,
             (compactor, working, history, tokensBefore) -> {
@@ -129,8 +143,7 @@ final class SessionContextMaintenance {
     }
 
     CompactionResult summarizeFrom(String sessionId, int fromIndex, String focus) {
-        return runManualCompaction(sessionId, "任务运行中不能摘要，请先暂停或等待本轮结束", "摘要期间会话已启动新任务，本次结果未覆盖历史", "摘要期间会话历史已变更，请重试",
-            "未能从该节点生成有效摘要，模型记忆保持不变", "已从该节点摘要折叠 ", " 条消息",
+        return runManualCompaction(sessionId, SUMMARIZE_COPY,
             (history, tokensBefore) -> fromIndex < 0 || fromIndex >= history.size()
                 ? new CompactionResult(false, 0, tokensBefore, tokensBefore, "所选节点之后没有可摘要的对话内容") : null,
             (compactor, working, history, tokensBefore) -> compactor.summarizeFrom(working, fromIndex + 1, focus),
@@ -138,6 +151,32 @@ final class SessionContextMaintenance {
     }
 
     NextStepSuggestionResponse suggestNextStep(String sessionId, boolean force) {
+        NextStepSuggestionResponse skipped = checkSuggestionPreconditions(sessionId, force);
+        if (skipped != null) {
+            return skipped;
+        }
+        String recentContext = buildRecentContext(conversations.load(sessionId));
+        if (recentContext.isEmpty()) {
+            return new NextStepSuggestionResponse("", true, "empty_history");
+        }
+        List<Message> request = List.of(
+            Message
+                .system("你是编码助手，请基于最近对话提出一句不超过 28 个字的具体下一步输入建议（供空输入框 Tab 采纳）。仅输出这句建议本身，不要引号、序号或解释；若当前无需后续操作请只回复 NONE。"),
+            Message.user(recentContext));
+        try {
+            var response =
+                ModelRequestScope.within("suggestion", null, true, () -> modelClient.chat(request, List.of()));
+            if (response == null || !response.toolCalls().isEmpty()) {
+                return new NextStepSuggestionResponse("", true, "none");
+            }
+            return parseSuggestionText(response.content());
+        } catch (RuntimeException failure) {
+            log.debug("跳过下一步输入建议（session={}）：{}", sessionId, failure.getMessage());
+            return new NextStepSuggestionResponse("", true, "error");
+        }
+    }
+
+    private NextStepSuggestionResponse checkSuggestionPreconditions(String sessionId, boolean force) {
         if (registry.activeRun(sessionId).isPresent()) {
             return new NextStepSuggestionResponse("", true, "running");
         }
@@ -149,9 +188,12 @@ final class SessionContextMaintenance {
             return new NextStepSuggestionResponse("", true,
                 snapshot.isLocalEndpoint() ? "local_endpoint" : "generic_model");
         }
-        List<Message> history = conversations.load(sessionId);
+        return null;
+    }
+
+    private static String buildRecentContext(List<Message> history) {
         if (history == null || history.isEmpty()) {
-            return new NextStepSuggestionResponse("", true, "empty_history");
+            return "";
         }
         int from = Math.max(0, history.size() - 6);
         StringBuilder context = new StringBuilder();
@@ -162,31 +204,21 @@ final class SessionContextMaintenance {
             }
             context.append('[').append(msg.role()).append("] ").append(Texts.oneLine(msg.content(), 280)).append('\n');
         }
-        if (context.isEmpty()) {
-            return new NextStepSuggestionResponse("", true, "empty_history");
+        return context.toString();
+    }
+
+    private static NextStepSuggestionResponse parseSuggestionText(String raw) {
+        if (raw == null) {
+            return new NextStepSuggestionResponse("", true, "none");
         }
-        List<Message> request = List.of(
-            Message
-                .system("你是编码助手，请基于最近对话提出一句不超过 28 个字的具体下一步输入建议（供空输入框 Tab 采纳）。仅输出这句建议本身，不要引号、序号或解释；若当前无需后续操作请只回复 NONE。"),
-            Message.user(context.toString()));
-        try {
-            var response =
-                ModelRequestScope.within("suggestion", null, true, () -> modelClient.chat(request, List.of()));
-            if (response == null || !response.toolCalls().isEmpty() || response.content() == null) {
-                return new NextStepSuggestionResponse("", true, "none");
-            }
-            String text = response.content().replaceAll("[\\r\\n]+", " ").replaceAll("^[\"“'`]+|[\"”'`]+$", "").strip();
-            if (text.isBlank() || "NONE".equalsIgnoreCase(text)) {
-                return new NextStepSuggestionResponse("", true, "none");
-            }
-            if (text.length() > 60) {
-                text = text.substring(0, 60).strip();
-            }
-            return new NextStepSuggestionResponse(text, false, "");
-        } catch (RuntimeException failure) {
-            log.debug("跳过下一步输入建议（session={}）：{}", sessionId, failure.getMessage());
-            return new NextStepSuggestionResponse("", true, "error");
+        String text = raw.replaceAll("[\\r\\n]+", " ").replaceAll("^[\"“'`]+|[\"”'`]+$", "").strip();
+        if (text.isBlank() || "NONE".equalsIgnoreCase(text)) {
+            return new NextStepSuggestionResponse("", true, "none");
         }
+        if (text.length() > 60) {
+            text = text.substring(0, 60).strip();
+        }
+        return new NextStepSuggestionResponse(text, false, "");
     }
 
     void recordPrefixSnapshot(String sessionId, AgentRunPreparation.PreparedRun prepared) {
@@ -226,12 +258,12 @@ final class SessionContextMaintenance {
         CompactionResult check(List<Message> history, int tokensBefore);
     }
 
-    private CompactionResult runManualCompaction(String sessionId, String activeRunError, String raceStartError,
-        String raceHistoryError, String unchangedMessage, String successPrefix, String successSuffix,
+    private CompactionResult runManualCompaction(String sessionId, CompactionCopy copy,
         ShortCircuitCheck shortCircuitCheck, CompactionRunner runner, boolean passCacheWarm) {
         // 只在读取快照与最终落盘时持有分段锁，绝不持锁发起远程 LLM 压缩调用，避免冻结同桶其它会话。
         CompactionSnapshot snapshot = sessionQueue.withLock(sessionId, () -> {
-            Checks.isTrue(!registry.activeRun(sessionId).isPresent(), () -> new IllegalStateException(activeRunError));
+            Checks.isTrue(!registry.activeRun(sessionId).isPresent(),
+                () -> new IllegalStateException(copy.activeRunError()));
             List<Message> history = conversations.load(sessionId);
             int tokensBefore = ContextCompactor.estimateTokens(history);
             CompactionResult skip = shortCircuitCheck.check(history, tokensBefore);
@@ -263,19 +295,21 @@ final class SessionContextMaintenance {
         }
         ContextCompactor.Outcome outcome = runner.run(compactor, working, snapshot.history(), snapshot.tokensBefore());
         if (!outcome.compacted()) {
-            return new CompactionResult(false, 0, snapshot.tokensBefore(), snapshot.tokensBefore(), unchangedMessage);
+            return new CompactionResult(false, 0, snapshot.tokensBefore(), snapshot.tokensBefore(),
+                copy.unchangedMessage());
         }
         List<Message> compacted = List.copyOf(working.subList(1, working.size()));
         return sessionQueue.withLock(sessionId, () -> {
-            Checks.isTrue(!registry.activeRun(sessionId).isPresent(), () -> new IllegalStateException(raceStartError));
+            Checks.isTrue(!registry.activeRun(sessionId).isPresent(),
+                () -> new IllegalStateException(copy.raceStartError()));
             List<Message> latest = conversations.load(sessionId);
-            Checks.isTrue(latest.equals(snapshot.history()), () -> new IllegalStateException(raceHistoryError));
+            Checks.isTrue(latest.equals(snapshot.history()), () -> new IllegalStateException(copy.raceHistoryError()));
             conversations.save(sessionId, compacted);
             int tokensAfter = ContextCompactor.estimateTokens(compacted);
             publisher.publish(sessionId, compactRun, new ContextCompacted(outcome.coveredMessages(),
                 outcome.charactersBefore(), outcome.charactersAfter(), outcome.summary()));
             return new CompactionResult(true, outcome.coveredMessages(), snapshot.tokensBefore(), tokensAfter,
-                successPrefix + outcome.coveredMessages() + successSuffix);
+                copy.successPrefix() + outcome.coveredMessages() + copy.successSuffix());
         });
     }
 

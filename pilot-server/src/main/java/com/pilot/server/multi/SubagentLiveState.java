@@ -282,8 +282,9 @@ final class SubagentLiveState {
             live.completion.get(millis, TimeUnit.MILLISECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-        } catch (Exception ignored) {
+        } catch (Exception waitError) {
             // 超时或子 Agent 以异常收尾时结果由调用方统一汇总，这里只做有界等待。
+            log.debug("有界等待子代理 {} 收尾结束：{}", live.agentId, waitError.getMessage());
         }
     }
 

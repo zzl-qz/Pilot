@@ -110,11 +110,7 @@ final class SubagentPolicySupport {
         return new PermissionGate() {
             @Override
             public PermissionResult check(ToolCall call, Tool tool) {
-                if (ToolNames.SWARM_BOARD.equals(call.name())) {
-                    return PermissionResult.allow();
-                }
-                if (allowNestedSpawn && (ToolNames.SPAWN_AGENT.equals(call.name())
-                    || ToolNames.WAIT_AGENTS.equals(call.name()) || ToolNames.CLOSE_AGENT.equals(call.name()))) {
+                if (isBypassedControlTool(call.name(), allowNestedSpawn)) {
                     return PermissionResult.allow();
                 }
                 if (!scope.allowsTool(call.name())) {
@@ -122,29 +118,13 @@ final class SubagentPolicySupport {
                 }
                 Map<String, Object> callArgs = call.args();
                 if (ToolNames.RUN_COMMAND.equals(call.name())) {
-                    String cmd = callArgs == null ? "" : SubagentSupport.text(callArgs.get("command"));
-                    if (!scope.writable() && scope.allowCommands().isEmpty()) {
-                        return PermissionResult.deny(label + " 为只读角色且未配置命令白名单，禁止执行 run_command");
-                    }
-                    if (!cmd.isEmpty() && (!scope.allowCommands().isEmpty() || !scope.denyCommands().isEmpty())
-                        && !scope.allowsCommand(cmd)) {
-                        return PermissionResult.deny(scope.commandHint(cmd));
-                    }
-                    return base.check(call, tool);
+                    return checkCommandScope(base, scope, label, call, tool, callArgs);
                 }
                 if (!scope.writable() && !tool.readOnly(callArgs)) {
                     return PermissionResult.deny(label + " 为只读角色，禁止写操作 " + call.name());
                 }
-                if (callArgs != null && (!scope.allowFiles().isEmpty() || !scope.denyFiles().isEmpty())) {
-                    for (String key : List.of("path", "from", "to", "source", "destination")) {
-                        String raw = SubagentSupport.text(callArgs.get(key));
-                        if (!raw.isEmpty() && !scope.allowsPath(raw) && !scope.allowsDirectory(raw)) {
-                            String owner = roleName == null || roleName.isBlank() ? "子代理" : "代理 " + roleName + " ";
-                            return PermissionResult.deny("路径 " + raw + " 不在" + owner + "允许范围内");
-                        }
-                    }
-                }
-                return base.check(call, tool);
+                PermissionResult pathDenied = checkPathScope(scope, roleName, callArgs);
+                return pathDenied != null ? pathDenied : base.check(call, tool);
             }
 
             @Override
@@ -157,6 +137,41 @@ final class SubagentPolicySupport {
                 return base.fullyPermissive();
             }
         };
+    }
+
+    private static boolean isBypassedControlTool(String toolName, boolean allowNestedSpawn) {
+        if (ToolNames.SWARM_BOARD.equals(toolName)) {
+            return true;
+        }
+        return allowNestedSpawn && (ToolNames.SPAWN_AGENT.equals(toolName) || ToolNames.WAIT_AGENTS.equals(toolName)
+            || ToolNames.CLOSE_AGENT.equals(toolName));
+    }
+
+    private static PermissionResult checkCommandScope(PermissionGate base, AgentScope scope, String label,
+        ToolCall call, Tool tool, Map<String, Object> callArgs) {
+        String cmd = callArgs == null ? "" : SubagentSupport.text(callArgs.get("command"));
+        if (!scope.writable() && scope.allowCommands().isEmpty()) {
+            return PermissionResult.deny(label + " 为只读角色且未配置命令白名单，禁止执行 run_command");
+        }
+        if (!cmd.isEmpty() && (!scope.allowCommands().isEmpty() || !scope.denyCommands().isEmpty())
+            && !scope.allowsCommand(cmd)) {
+            return PermissionResult.deny(scope.commandHint(cmd));
+        }
+        return base.check(call, tool);
+    }
+
+    private static PermissionResult checkPathScope(AgentScope scope, String roleName, Map<String, Object> callArgs) {
+        if (callArgs == null || (scope.allowFiles().isEmpty() && scope.denyFiles().isEmpty())) {
+            return null;
+        }
+        String owner = roleName == null || roleName.isBlank() ? "子代理" : "代理 " + roleName + " ";
+        for (String key : List.of("path", "from", "to", "source", "destination")) {
+            String raw = SubagentSupport.text(callArgs.get(key));
+            if (!raw.isEmpty() && !scope.allowsPath(raw) && !scope.allowsDirectory(raw)) {
+                return PermissionResult.deny("路径 " + raw + " 不在" + owner + "允许范围内");
+            }
+        }
+        return null;
     }
 
     static ReadGuard readGuardOf(ToolRegistry registry) {

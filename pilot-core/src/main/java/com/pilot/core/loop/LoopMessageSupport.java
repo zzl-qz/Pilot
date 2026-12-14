@@ -9,6 +9,9 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import com.pilot.core.ledger.LedgerEntry;
 import com.pilot.core.ledger.RunLedger;
 import com.pilot.core.ledger.ToolOutcome;
@@ -26,6 +29,8 @@ import com.pilot.core.tool.ToolSupport;
  * 重复/卡住提醒渲染与消息签名工具。
  */
 final class LoopMessageSupport {
+    private static final Logger LOG = LoggerFactory.getLogger(LoopMessageSupport.class);
+
     private LoopMessageSupport() {
     }
 
@@ -95,8 +100,9 @@ final class LoopMessageSupport {
                 if (after != null) {
                     changes.put(path, new TextChange(before, after));
                 }
-            } catch (RuntimeException ignored) {
+            } catch (RuntimeException readError) {
                 // 单个文件不可读时继续检查其余文件，不因此中断收尾。
+                LOG.debug("跳过不可读源码快照 path={}: {}", path, readError.getMessage());
             }
         }
         return Map.copyOf(changes);
