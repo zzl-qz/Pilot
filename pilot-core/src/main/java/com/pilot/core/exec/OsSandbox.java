@@ -125,6 +125,11 @@ public final class OsSandbox {
         if (strictMode()) {
             return SandboxMode.WORKSPACE_WRITE;
         }
+        // 旧的布尔开关仍被设置页复用：显式关掉时直接落到完全访问，不能被下面的模式兜底覆盖成工作区可写。
+        BooleanSupplier enabled = runtimeEnabledSupplier;
+        if (enabled != null && !enabled.getAsBoolean()) {
+            return SandboxMode.DANGER_FULL_ACCESS;
+        }
         Supplier<SandboxMode> supplier = runtimeModeSupplier;
         if (supplier != null) {
             SandboxMode mode = supplier.get();

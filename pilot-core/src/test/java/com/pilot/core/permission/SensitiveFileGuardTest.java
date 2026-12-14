@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import com.pilot.core.exec.OsSandbox;
+import com.pilot.core.exec.SandboxMode;
 import com.pilot.core.tool.SnapshotSink;
 import com.pilot.core.tool.file.ApplyPatchTool;
 import com.pilot.core.tool.file.CreateFileTool;
@@ -54,8 +55,9 @@ class SensitiveFileGuardTest {
             .confirm(Map.of("patch", "*** Begin Patch\n*** Update File: src/App.java\n@@\n-a\n+b\n*** End Patch")));
     }
 
+    /** 三档沙箱里「完全访问」才算关闭；只切换开关而不给模式时仍按平台能力回退到工作区可写。 */
     @Test
-    void commandSandboxDefaultsToOffAndFollowsRuntimeSupplier() {
+    void commandSandboxFollowsRuntimeSupplier() {
         String prevProp = System.getProperty("pilot.os.sandbox");
         String prevRunner = System.getProperty("pilot.windows.sandbox.runner");
         String prevStrict = System.getProperty("pilot.sandbox.strict");
@@ -63,14 +65,16 @@ class SensitiveFileGuardTest {
         System.clearProperty("pilot.windows.sandbox.runner");
         System.clearProperty("pilot.sandbox.strict");
         OsSandbox.setEnabledSupplier(null);
+        OsSandbox.setModeSupplier(() -> SandboxMode.DANGER_FULL_ACCESS);
         try {
-            assertFalse(OsSandbox.isSandboxEnabled(), "命令沙箱默认应处于关闭状态");
-            OsSandbox.setEnabledSupplier(() -> true);
-            assertTrue(OsSandbox.isSandboxEnabled(), "打开运行时开关后命令沙箱应立即生效");
-            OsSandbox.setEnabledSupplier(() -> false);
-            assertFalse(OsSandbox.isSandboxEnabled(), "关闭运行时开关后命令沙箱应立即关闭");
+            assertFalse(OsSandbox.isSandboxEnabled(), "完全访问档位下沙箱应处于关闭状态");
+            OsSandbox.setModeSupplier(() -> SandboxMode.WORKSPACE_WRITE);
+            assertTrue(OsSandbox.isSandboxEnabled(), "工作区可写档位下沙箱应立即生效");
+            OsSandbox.setModeSupplier(() -> SandboxMode.DANGER_FULL_ACCESS);
+            assertFalse(OsSandbox.isSandboxEnabled(), "切回完全访问后沙箱应立即关闭");
         } finally {
             OsSandbox.setEnabledSupplier(null);
+            OsSandbox.setModeSupplier(null);
             if (prevProp != null) {
                 System.setProperty("pilot.os.sandbox", prevProp);
             }
