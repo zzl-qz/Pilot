@@ -145,8 +145,12 @@ public final class InlineCodeDiagnostics implements PostEditDiagnostics {
                 remainingForCli.add(target);
                 continue;
             }
+            // 文件刚被写工具改过：先让已热启动的服务器重读，避免这一轮诊断和后续符号查询拿到改动前的结果。
+            lspManager.notifyFileChanged(target.path());
             long remainingMs = remainingMillis(deadlineNanos);
             if (remainingMs < MIN_LSP_BUDGET_MILLIS) {
+                // 预算耗尽前补齐本批剩余文件的变更通知，别让服务器长期拿着旧 buffer 出旧诊断
+                notifyRemainingChanges(targets, i + 1);
                 break;
             }
             int filesLeft = targets.size() - i;
@@ -406,6 +410,17 @@ public final class InlineCodeDiagnostics implements PostEditDiagnostics {
 
     private static long remainingMillis(long deadlineNanos) {
         return Math.max(0L, TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime()));
+    }
+
+    private void notifyRemainingChanges(List<TargetFile> targets, int fromIndex) {
+        if (lspManager == null) {
+            return;
+        }
+        for (int i = fromIndex; i < targets.size(); i++) {
+            if (lspManager.runningClientFor(targets.get(i).path()) != null) {
+                lspManager.notifyFileChanged(targets.get(i).path());
+            }
+        }
     }
 
     private static String canonicalFileKey(Path file) {

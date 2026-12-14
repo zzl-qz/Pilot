@@ -51,6 +51,22 @@ final class LspClientIo {
         }
     }
 
+    /**
+     * 只做词法归一（不解析符号链接）：文件被删除或移动后，打开时的路径仍能与之匹配，
+     * 否则 macOS {@code /var}↔{@code /private/var} 会让「已打开」判定在删除后失效。
+     */
+    static String lexicalUriKey(String rawUri) {
+        if (rawUri == null || rawUri.isBlank()) {
+            return "";
+        }
+        try {
+            String key = Path.of(URI.create(rawUri)).toAbsolutePath().normalize().toUri().toString();
+            return HostOs.isWindows() ? key.toLowerCase(Locale.ROOT) : key;
+        } catch (RuntimeException e) {
+            return rawUri;
+        }
+    }
+
     static void closeQuietly(Closeable closeable) {
         if (closeable == null) {
             return;

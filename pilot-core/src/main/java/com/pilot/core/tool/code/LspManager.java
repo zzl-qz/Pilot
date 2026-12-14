@@ -15,6 +15,9 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.function.Function;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import com.pilot.core.runtime.ExecutablePath;
 import com.pilot.core.util.FileNames;
 import com.pilot.core.util.HostOs;
@@ -27,6 +30,7 @@ import com.pilot.kit.util.Copies;
  * 跨平台 LSP 语言服务器管理器：按文件扩展名发现本机语言服务器（macOS/Linux/Windows）、懒启动并复用会话。
  */
 public final class LspManager implements AutoCloseable {
+    private static final Logger LOGGER = LoggerFactory.getLogger(LspManager.class);
     private static final boolean WINDOWS = HostOs.isWindows();
     private static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(10);
 
@@ -118,6 +122,46 @@ public final class LspManager implements AutoCloseable {
         }
         LspClient existing = clients.get(langKey);
         return existing != null && existing.isAlive() ? existing : null;
+    }
+
+    /** 任一已热启动的客户端；用于 {@code workspace/symbol} 这类不绑定具体文件的查询。 */
+    public LspClient anyRunningClient() {
+        for (LspClient client : clients.values()) {
+            if (client.isAlive()) {
+                return client;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 写文件工具改完磁盘内容后同步生命周期通知：只通知已热启动的服务器，绝不冷启动，
+     * 否则编辑器/工具会长期看到改动前的诊断与符号。
+     *
+     * <p>顺序遵循 LSP 3.17：已打开的文档先把磁盘内容 {@code didChange} 进去再 {@code didSave}；
+     * 未打开的文档只报 {@code didChangeWatchedFiles}，删除/移动则先 {@code didClose} 再报 Deleted。
+     */
+    public void notifyFileChanged(Path file) {
+        LspClient client = runningClientFor(file);
+        if (client == null) {
+            return;
+        }
+        try {
+            if (Files.notExists(file)) {
+                if (client.isDocumentOpen(file)) {
+                    client.didClose(file);
+                }
+                client.didChangeWatchedFiles(file, LspClient.FILE_DELETED);
+                return;
+            }
+            if (client.isDocumentOpen(file)) {
+                client.syncDocument(file, detectForFile(file).languageId());
+                client.didSave(file, null);
+            }
+            client.didChangeWatchedFiles(file, LspClient.FILE_CHANGED);
+        } catch (IOException error) {
+            LOGGER.debug("通知 LSP 文件变更失败 {}: {}", file, error.getMessage());
+        }
     }
 
     public synchronized LspClient clientFor(ServerSpec spec) throws IOException {

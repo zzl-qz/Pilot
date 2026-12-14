@@ -6,7 +6,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -24,7 +23,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
 
 import com.pilot.core.exec.ProcessSupport;
 import com.pilot.kit.util.Checks;
@@ -51,26 +49,16 @@ public final class LspClient implements AutoCloseable {
     private final OutputStream output;
     private final Duration timeout;
     private final AtomicInteger idSeq = new AtomicInteger(1);
-    private final AtomicLong diagnosticSeq = new AtomicLong(0);
     private final ConcurrentMap<Integer, CompletableFuture<JsonNode>> pending = new ConcurrentHashMap<>();
-    private final ConcurrentMap<String, DocumentState> openedDocuments = new ConcurrentHashMap<>();
-    private final ConcurrentMap<String, DiagnosticSnapshot> diagnosticsByUri = new ConcurrentHashMap<>();
     private final Object writeLock = new Object();
-    private final Object docSyncLock = new Object();
-    private final Object diagnosticMonitor = new Object();
+    private final LspDiagnostics diagnostics = new LspDiagnostics(this);
+    private final LspDocumentSync documentSync = new LspDocumentSync(this::notify, diagnostics::currentSequence);
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private final AtomicBoolean closing = new AtomicBoolean(false);
     private final AtomicBoolean readerStopped = new AtomicBoolean(false);
     private final Thread readerThread;
-
-    private record DocumentState(int version, String contentHash, long syncedSeq) {
-    }
-
-    private record DiagnosticSnapshot(long seq, Integer docVersion, List<JsonNode> items) {
-    }
-
-    private record SyncState(int version, long baselineSeq, String uriKey) {
-    }
+    /** 服务端在 initialize 结果里声明的能力；缺失或未握手时为 null（按「未知」处理，不提前降级）。 */
+    private volatile JsonNode serverCapabilities;
 
     public static LspClient startProcess(Path workspace, List<String> command, Duration timeout) throws IOException {
         Objects.requireNonNull(workspace, "workspace must not be null");
@@ -123,11 +111,20 @@ public final class LspClient implements AutoCloseable {
 
     private void initialize() throws IOException {
         String rootUri = workspace.toUri().toString();
-        Map<String,
-            Object> capabilities = Map.of("textDocument",
-                Map.of("definition", Map.of("linkSupport", true), "references", Map.of(), "hover",
-                    Map.of("contentFormat", List.of("markdown", "plaintext")), "documentSymbol",
-                    Map.of("hierarchicalDocumentSymbolSupport", true), "publishDiagnostics", Map.of()));
+        Map<String, Object> textDocument = new LinkedHashMap<>();
+        textDocument.put("definition", Map.of("linkSupport", true));
+        textDocument.put("references", Map.of());
+        textDocument.put("hover", Map.of("contentFormat", List.of("markdown", "plaintext")));
+        textDocument.put("documentSymbol", Map.of("hierarchicalDocumentSymbolSupport", true));
+        textDocument.put("implementation", Map.of("linkSupport", true));
+        textDocument.put("typeDefinition", Map.of("linkSupport", true));
+        textDocument.put("callHierarchy", Map.of());
+        textDocument.put("publishDiagnostics", Map.of());
+        // 声明可接收 pull 诊断（服务端只有在自身声明 diagnosticProvider 时才会真正使用）
+        textDocument.put("diagnostic", Map.of());
+        Map<String, Object> capabilities = Map.of("textDocument", textDocument, "workspace",
+            Map.of("configuration", true, "workspaceFolders", true, "didChangeWatchedFiles",
+                Map.of("dynamicRegistration", false)));
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("processId", ProcessHandle.current().pid());
         params.put("rootUri", rootUri);
@@ -135,68 +132,85 @@ public final class LspClient implements AutoCloseable {
         params.put("capabilities", capabilities);
         params.put("workspaceFolders", List.of(Map.of("uri", rootUri, "name",
             workspace.getFileName() == null ? "workspace" : workspace.getFileName().toString())));
-        request("initialize", params);
+        JsonNode initializeResult = request("initialize", params);
+        JsonNode capabilitiesNode = initializeResult == null ? null : initializeResult.get("capabilities");
+        this.serverCapabilities = capabilitiesNode != null && capabilitiesNode.isObject() ? capabilitiesNode : null;
         notify("initialized", Map.of());
     }
 
-    /** 按需向服务器打开或刷新文档内容，使定位与诊断基于磁盘最新代码。加锁防止并发首次访问重复发送 didOpen。 */
+    /** 服务端声明的能力；未握手或未声明时返回 {@code null}。 */
+    public JsonNode serverCapabilities() {
+        return serverCapabilities;
+    }
+
+    /**
+     * 能力探测：声明为 {@code false}/null 视为不支持，对象或数组形式的声明视为支持。
+     * 完全未知（未握手）时不提前降级，让真实请求暴露问题。
+     */
+    public boolean supportsCapability(String capability) {
+        JsonNode capabilities = serverCapabilities;
+        if (capabilities == null || capability == null) {
+            return true;
+        }
+        JsonNode node = capabilities.get(capability);
+        if (node == null || node.isNull()) {
+            return false;
+        }
+        return !node.isBoolean() || node.booleanValue();
+    }
+
+    /** 服务端是否声明支持 LSP 3.17 pull 诊断（{@code diagnosticProvider}）。 */
+    public boolean supportsPullDiagnostics() {
+        JsonNode capabilities = serverCapabilities;
+        if (capabilities == null) {
+            return false;
+        }
+        JsonNode provider = capabilities.get("diagnosticProvider");
+        return provider != null && !provider.isNull() && (!provider.isBoolean() || provider.booleanValue());
+    }
+
+    /** LSP 3.17 {@code FileChangeType}。 */
+    public static final int FILE_CREATED = LspDocumentSync.FILE_CREATED;
+    public static final int FILE_CHANGED = LspDocumentSync.FILE_CHANGED;
+    public static final int FILE_DELETED = LspDocumentSync.FILE_DELETED;
+
+    /** 已打开文档的版本与生命周期通知：{@code didOpen/item/didSave/didClose} 与 watched files。 */
+    public LspDocumentSync documents() {
+        return documentSync;
+    }
+
+    /** 按需向服务器打开或刷新文档内容，使定位与诊断基于磁盘最新代码。 */
     public void syncDocument(Path file, String languageId) throws IOException {
-        syncDocumentTracked(file, languageId, null);
+        documentSync.syncDocument(file, languageId);
     }
 
     /** 同步未保存的编辑器草稿到语言服务器，支持实时输入态诊断、悬停与快速修复。 */
     public void syncDocument(Path file, String languageId, String contentOverride) throws IOException {
-        syncDocumentTracked(file, languageId, contentOverride);
-    }
-
-    private SyncState syncDocumentTracked(Path file, String languageId, String contentOverride) throws IOException {
-        Path normalized = file.toAbsolutePath().normalize();
-        String uri = normalized.toUri().toString();
-        String uriKey = LspClientIo.canonicalUriKey(uri);
-        synchronized (docSyncLock) {
-            String text =
-                contentOverride != null ? contentOverride : Files.readString(normalized, StandardCharsets.UTF_8);
-            String hash = Integer.toHexString(text.hashCode()) + ":" + text.length();
-            DocumentState previous = openedDocuments.get(uriKey);
-            if (previous == null) {
-                long baselineSeq = diagnosticSeq.get();
-                Map<String, Object> item = new LinkedHashMap<>();
-                item.put("uri", uri);
-                item.put("languageId", languageId);
-                item.put("version", 1);
-                item.put("text", text);
-                notify("textDocument/didOpen", Map.of("textDocument", item));
-                openedDocuments.put(uriKey, new DocumentState(1, hash, baselineSeq));
-                return new SyncState(1, baselineSeq, uriKey);
-            }
-            if (previous.contentHash().equals(hash)) {
-                return new SyncState(previous.version(), previous.syncedSeq(), uriKey);
-            }
-            long baselineSeq = diagnosticSeq.get();
-            int nextVersion = previous.version() + 1;
-            Map<String, Object> docId = Map.of("uri", uri, "version", nextVersion);
-            notify("textDocument/didChange",
-                Map.of("textDocument", docId, "contentChanges", List.of(Map.of("text", text))));
-            openedDocuments.put(uriKey, new DocumentState(nextVersion, hash, baselineSeq));
-            return new SyncState(nextVersion, baselineSeq, uriKey);
-        }
+        documentSync.syncDocument(file, languageId, contentOverride);
     }
 
     /** 通知语言服务器文档已落盘保存（触发增量重新校验）。 */
     public void didSave(Path file, String text) throws IOException {
-        String uri = file.toAbsolutePath().normalize().toUri().toString();
-        Map<String, Object> doc = Map.of("uri", uri);
-        notify("textDocument/didSave",
-            text == null ? Map.of("textDocument", doc) : Map.of("textDocument", doc, "text", text));
+        documentSync.didSave(file, text);
+    }
+
+    /** 通知语言服务器文件系统上的变化；删除必须给对 {@code type}，否则服务器会按「修改」处理已删除文件。 */
+    public void didChangeWatchedFiles(Path file, int changeType) throws IOException {
+        documentSync.didChangeWatchedFiles(file, changeType);
+    }
+
+    public void didChangeWatchedFiles(Path file) throws IOException {
+        documentSync.didChangeWatchedFiles(file);
+    }
+
+    /** 文档是否已经 {@code didOpen}：未打开的文档不允许发 {@code didSave}（LSP 3.17 要求先同步）。 */
+    public boolean isDocumentOpen(Path file) {
+        return documentSync.isDocumentOpen(file);
     }
 
     /** 通知语言服务器文档已关闭并清理客户端打开状态。 */
     public void didClose(Path file) throws IOException {
-        String uri = file.toAbsolutePath().normalize().toUri().toString();
-        synchronized (docSyncLock) {
-            openedDocuments.remove(LspClientIo.canonicalUriKey(uri));
-        }
-        notify("textDocument/didClose", Map.of("textDocument", Map.of("uri", uri)));
+        documentSync.didClose(file);
     }
 
     /** 0ms 读取最近已缓存的 publishDiagnostics 快照；尚未收到该文件诊断时返回 {@code null}。 */
@@ -205,8 +219,7 @@ public final class LspClient implements AutoCloseable {
             return null;
         }
         String uriKey = LspClientIo.canonicalUriKey(file.toAbsolutePath().normalize().toUri().toString());
-        DiagnosticSnapshot snapshot = diagnosticsByUri.get(uriKey);
-        return snapshot == null ? null : snapshot.items();
+        return diagnostics.cachedOrNull(uriKey);
     }
 
     public JsonNode definition(Path file, String languageId, int zeroBasedLine, int zeroBasedCharacter)
@@ -264,6 +277,38 @@ public final class LspClient implements AutoCloseable {
             Map.of("textDocument", Map.of("uri", file.toAbsolutePath().normalize().toUri().toString())));
     }
 
+    /** LSP 3.17 {@code workspace/symbol}：按查询串在整个工作区里找符号。 */
+    public JsonNode workspaceSymbols(String query) throws IOException {
+        return request("workspace/symbol", Map.of("query", query == null ? "" : query));
+    }
+
+    public JsonNode implementation(Path file, String languageId, int zeroBasedLine, int zeroBasedCharacter)
+        throws IOException {
+        syncDocument(file, languageId);
+        return request("textDocument/implementation", positionParams(file, zeroBasedLine, zeroBasedCharacter));
+    }
+
+    public JsonNode typeDefinition(Path file, String languageId, int zeroBasedLine, int zeroBasedCharacter)
+        throws IOException {
+        syncDocument(file, languageId);
+        return request("textDocument/typeDefinition", positionParams(file, zeroBasedLine, zeroBasedCharacter));
+    }
+
+    /** LSP 3.17 {@code textDocument/prepareCallHierarchy}：取当前位置的调用层次条目。 */
+    public JsonNode prepareCallHierarchy(Path file, String languageId, int zeroBasedLine, int zeroBasedCharacter)
+        throws IOException {
+        syncDocument(file, languageId);
+        return request("textDocument/prepareCallHierarchy", positionParams(file, zeroBasedLine, zeroBasedCharacter));
+    }
+
+    public JsonNode incomingCalls(JsonNode item) throws IOException {
+        return request("callHierarchy/incomingCalls", Map.of("item", item));
+    }
+
+    public JsonNode outgoingCalls(JsonNode item) throws IOException {
+        return request("callHierarchy/outgoingCalls", Map.of("item", item));
+    }
+
     /** 返回最近收到的 publishDiagnostics；如文档有变化或尚未推送，给服务器极短窗口（最多 300ms）回报。 */
     public List<JsonNode> diagnostics(Path file, String languageId) throws IOException {
         return diagnostics(file, languageId, null, Duration.ofMillis(300)).orElse(List.of());
@@ -280,45 +325,7 @@ public final class LspClient implements AutoCloseable {
      */
     public Optional<List<JsonNode>> diagnostics(Path file, String languageId, String contentOverride,
         Duration waitBudget) throws IOException {
-        SyncState sync = syncDocumentTracked(file, languageId, contentOverride);
-        DiagnosticSnapshot existing = diagnosticsByUri.get(sync.uriKey());
-        if (isFreshDiagnostic(existing, sync)) {
-            return Optional.of(existing.items());
-        }
-        long budgetMillis = waitBudget == null ? 300L : Math.max(0L, waitBudget.toMillis());
-        if (budgetMillis == 0L) {
-            return Optional.empty();
-        }
-        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budgetMillis);
-        synchronized (diagnosticMonitor) {
-            while (isAlive()) {
-                DiagnosticSnapshot current = diagnosticsByUri.get(sync.uriKey());
-                if (isFreshDiagnostic(current, sync)) {
-                    return Optional.of(current.items());
-                }
-                long remainingNanos = deadline - System.nanoTime();
-                if (remainingNanos <= 0L) {
-                    break;
-                }
-                long waitMs = Math.max(1L, TimeUnit.NANOSECONDS.toMillis(remainingNanos));
-                try {
-                    diagnosticMonitor.wait(waitMs);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    return Optional.empty();
-                }
-            }
-        }
-        DiagnosticSnapshot latest = diagnosticsByUri.get(sync.uriKey());
-        return isFreshDiagnostic(latest, sync) ? Optional.of(latest.items()) : Optional.empty();
-    }
-
-    private static boolean isFreshDiagnostic(DiagnosticSnapshot snapshot, SyncState sync) {
-        if (snapshot == null) {
-            return false;
-        }
-        return snapshot.seq() > sync.baselineSeq()
-            && (snapshot.docVersion() == null || snapshot.docVersion() >= sync.version());
+        return diagnostics.diagnostics(file, languageId, contentOverride, waitBudget);
     }
 
     private static Map<String, Object> positionParams(Path file, int zeroBasedLine, int zeroBasedCharacter) {
@@ -327,6 +334,11 @@ public final class LspClient implements AutoCloseable {
     }
 
     JsonNode request(String method, Object params) throws IOException {
+        return request(method, params, timeout);
+    }
+
+    /** 带显式超时的请求：Pull 诊断必须遵守调用方预算，不能一律等默认 10s。 */
+    JsonNode request(String method, Object params, Duration requestTimeout) throws IOException {
         Checks.isTrue(isAlive(), () -> new IOException("LSP 服务器已退出"));
         int id = idSeq.getAndIncrement();
         CompletableFuture<JsonNode> future = new CompletableFuture<>();
@@ -340,16 +352,17 @@ public final class LspClient implements AutoCloseable {
         }
         try {
             writeMessage(message);
-            JsonNode response = future.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+            JsonNode response = future.get(Math.max(1L, requestTimeout.toMillis()), TimeUnit.MILLISECONDS);
             if (response.has("error") && !response.get("error").isNull()) {
                 JsonNode err = response.get("error");
                 String msg = err.has("message") ? err.get("message").asText() : err.toString();
-                throw new IOException("LSP 请求失败（" + method + "）：" + msg);
+                throw new LspRequestException(err.path("code").asInt(0), "LSP 请求失败（" + method + "）：" + msg);
             }
             return response.get("result");
         } catch (TimeoutException e) {
             pending.remove(id);
-            throw new IOException("LSP 请求超时（" + method + "，" + timeout.toSeconds() + "s）", e);
+            cancelQuietly(id);
+            throw new IOException("LSP 请求超时（" + method + "，" + requestTimeout.toMillis() + "ms）", e);
         } catch (InterruptedException e) {
             pending.remove(id);
             Thread.currentThread().interrupt();
@@ -362,6 +375,30 @@ public final class LspClient implements AutoCloseable {
             }
             throw new IOException("LSP 请求异常（" + method + "）：" + (cause == null ? e.getMessage() : cause.getMessage()),
                 cause);
+        }
+    }
+
+    private void cancelQuietly(int id) {
+        try {
+            notify("$/cancelRequest", Map.of("id", id));
+        } catch (IOException ignored) {
+            // 连接已断开，取消通知发不出去也没有意义
+        }
+    }
+
+    /** JSON-RPC 错误响应：调用方按 code 决定降级（-32601 方法不存在、-32802 服务端取消）。 */
+    static final class LspRequestException extends IOException {
+        static final int METHOD_NOT_FOUND = -32601;
+        static final int SERVER_CANCELLED = -32802;
+        private final int code;
+
+        LspRequestException(int code, String message) {
+            super(message);
+            this.code = code;
+        }
+
+        int code() {
+            return code;
         }
     }
 
@@ -405,9 +442,7 @@ public final class LspClient implements AutoCloseable {
             failAllPending(new IOException("LSP 传输连接关闭：" + e.getMessage(), e));
         } finally {
             readerStopped.set(true);
-            synchronized (diagnosticMonitor) {
-                diagnosticMonitor.notifyAll();
-            }
+            diagnostics.wakeAll();
             failAllPending(new IOException("LSP 服务器连接已结束"));
         }
     }
@@ -482,23 +517,14 @@ public final class LspClient implements AutoCloseable {
                     JsonNode versionNode = params.get("version");
                     Integer docVersion =
                         versionNode != null && versionNode.isIntegralNumber() ? versionNode.asInt() : null;
-                    long seq = diagnosticSeq.incrementAndGet();
-                    diagnosticsByUri.put(LspClientIo.canonicalUriKey(uri),
-                        new DiagnosticSnapshot(seq, docVersion, List.copyOf(items)));
-                    synchronized (diagnosticMonitor) {
-                        diagnosticMonitor.notifyAll();
-                    }
+                    diagnostics.published(LspClientIo.canonicalUriKey(uri), docVersion, items);
                 }
                 return;
             }
-            // 服务端主动发来的请求（如 workspace/configuration、client/registerCapability）回复空成功避免阻塞
+            // 服务端主动发来的请求（如 workspace/configuration、client/registerCapability）必须及时应答，否则服务器阻塞
             if (hasId) {
-                Map<String, Object> reply = new LinkedHashMap<>();
-                reply.put("jsonrpc", "2.0");
-                reply.put("id", message.get("id"));
-                reply.put("result", null);
                 try {
-                    writeMessage(reply);
+                    writeMessage(LspServerReplies.reply(message, method, workspace));
                 } catch (IOException ignored) {
                     // 连接已断开
                 }
@@ -536,9 +562,7 @@ public final class LspClient implements AutoCloseable {
             ProcessSupport.terminate(process);
         }
         readerThread.interrupt();
-        synchronized (diagnosticMonitor) {
-            diagnosticMonitor.notifyAll();
-        }
+        diagnostics.wakeAll();
         failAllPending(new IOException("LSP 客户端已关闭"));
     }
 
