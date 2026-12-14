@@ -95,6 +95,8 @@ public final class RunCommandTool implements Tool, ProducesCheck {
     /** 测试里改短，生产用 ForegroundPace 的默认值。 */
     long silenceLimitMs = ForegroundPace.SILENCE_LIMIT_MS;
     long holdLimitMs = ForegroundPace.HOLD_LIMIT_MS;
+    /** 后台启动测试/构建命令时短等 3 秒：短单测直接同轮返回终态，省去额外 command_status 回合。 */
+    long backgroundTestGraceMs = 3_000L;
 
     private final PathValidator paths;
     private final CommandTaskManager commandTasks;
@@ -173,7 +175,7 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             String.join("/", CommandPolicy.GIT_READONLY.stream().sorted().toList()), "gitWrite",
             String.join("/", CommandPolicy.GIT_WRITE.stream().sorted().toList()), "backgroundHelp",
             commandTasks == null ? "本运行环境仅支持同步执行。"
-                : "background=true 立即返回任务 ID（后台默认不设超时，上限 600），用 command_status/command_logs/stop_command 管理；测试必须等退出码 0 才算通过。"
+                : "构建与测试保持 background=false（前台超 2 分钟或普通命令 30 秒静默会自动转后台并返回任务 ID）；仅常驻服务或 interactive=true 才传 background=true。"
                     + windowsFileCommandNote()))
             .strip();
     }
@@ -189,8 +191,8 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             Map.of("type", "boolean", "default", false, "description", "可选：确需脱离 OS 沙箱（如全局安装）时设 true，经用户确认仅本次生效"));
         properties.put("escalation_reason", ToolSchemas.string("可选：unsandboxed=true 时的简明原因"));
         if (commandTasks != null) {
-            properties.put("background",
-                Map.of("type", "boolean", "default", false, "description", "后台运行并立即返回任务 ID（默认 false）"));
+            properties.put("background", Map.of("type", "boolean", "default", false, "description",
+                "仅常驻服务或 interactive=true 时设 true；普通测试与构建保持 false（默认 false，超时自动转后台）"));
             properties.put("interactive", Map.of("type", "boolean", "default", false, "description",
                 "保留 stdin 供 command_input 写入（须配 background=true 且单条命令）"));
             properties.put("pty", Map.of("type", "boolean", "default", false, "description",
@@ -629,7 +631,8 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         if (confirmReason != null) {
             readOnly = false;
         }
-        boolean redirected = checks.stream().anyMatch(check -> check.redirect() != null);
+        boolean redirected = checks.stream().anyMatch(check -> check.redirect() != null)
+            || segments.stream().anyMatch(segment -> isNullDeviceRedirect(segment.redirectTo()));
 
         String unsandboxedReason = unsandboxedReason(args, hostInstallReason);
         boolean unsandboxed = unsandboxedReason != null;
@@ -837,6 +840,8 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             out.append(check.append() ? " >> " : " > ");
             out.append(
                 WINDOWS ? psQuote(check.redirect().toString()) : CommandChain.quote(check.redirect().toString()));
+        } else if (isNullDeviceRedirect(segment.redirectTo())) {
+            out.append(WINDOWS ? " > $null" : " > /dev/null");
         }
         if (segment.mergeStderr()) {
             out.append(" 2>&1");
@@ -852,6 +857,16 @@ public final class RunCommandTool implements Tool, ProducesCheck {
     /** PowerShell 单引号字面量；内部的单引号写成两个。 */
     private static String psQuote(String value) {
         return "'" + value.replace("'", "''") + "'";
+    }
+
+    /** 跨平台丢弃输出目标（/dev/null、NUL、$null）不写入工作区外文件，安全放行。 */
+    static boolean isNullDeviceRedirect(String target) {
+        if (target == null) {
+            return false;
+        }
+        String normalized = target.strip();
+        return "/dev/null".equals(normalized) || "nul".equalsIgnoreCase(normalized)
+            || "$null".equalsIgnoreCase(normalized);
     }
 
     private static List<String> segmentsDisplay(List<List<String>> segments, List<String> operators) {
@@ -923,7 +938,8 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         }
 
         AgentScope scope = enforceScope ? paths.scope() : null;
-        if (scope != null && !scope.writable() && segment.redirectTo() != null) {
+        if (scope != null && !scope.writable() && segment.redirectTo() != null
+            && !isNullDeviceRedirect(segment.redirectTo())) {
             return SegmentCheck.error("只读任务不允许输出重定向写文件");
         }
         if (scope != null && (!scope.allowsCommandArgs(tokens) || !scope.allowsCommandArgs(effectiveTokens))) {
@@ -965,7 +981,7 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             return SegmentCheck.error("只读任务不允许 " + effectiveExecutable + "，改动请通过沙箱写工具提交");
         }
         Path redirect = null;
-        if (segment.redirectTo() != null) {
+        if (segment.redirectTo() != null && !isNullDeviceRedirect(segment.redirectTo())) {
             try {
                 redirect = paths.resolveWritable(workdir.resolve(segment.redirectTo()).toString());
             } catch (RuntimeException e) {
@@ -1107,12 +1123,25 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             return new ManagedRun(launchFailure(command, displayTokens, String.valueOf(e.getMessage())), true);
         }
         String taskId = task.taskId();
-        if (background && CommandToolSupport.running(task)) {
-            String renderedBg = CommandToolSupport.render(task);
-            return new ManagedRun(ptyNote == null || ptyNote.isBlank() ? renderedBg : ptyNote + "\n" + renderedBg,
-                false);
-        }
         boolean longCommand = ForegroundPace.expectsLong(String.join(" ", displayTokens));
+        if (background && CommandToolSupport.running(task)) {
+            if (!interactive && longCommand && backgroundTestGraceMs > 0) {
+                long graceDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(backgroundTestGraceMs);
+                try {
+                    while (CommandToolSupport.running(task) && System.nanoTime() < graceDeadline) {
+                        Thread.sleep(50);
+                        task = commandTasks.get(sessionId, taskId);
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            if (CommandToolSupport.running(task)) {
+                String renderedBg = CommandToolSupport.render(task);
+                return new ManagedRun(ptyNote == null || ptyNote.isBlank() ? renderedBg : ptyNote + "\n" + renderedBg,
+                    false);
+            }
+        }
         long heldFrom = System.nanoTime();
         long lastSandboxProbe = heldFrom;
         try {

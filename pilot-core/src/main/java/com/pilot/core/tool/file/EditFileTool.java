@@ -70,10 +70,8 @@ public final class EditFileTool extends EditFileOperation implements WritesFiles
                     ? "\n提示：同一处 old_string 连续匹配失败时，改用 write_file 写完整文件。" : "";
                 return "ERROR: " + message + hint;
             }
-            String unseen = reads.isObserved(file) ? reads.checkEdit(file, applied.changes()) : "";
-            if (!unseen.isEmpty()) {
-                return "ERROR: " + unseen;
-            }
+            // 精确唯一 old_string 本身已证明模型掌握待替换原文，且 checkObserved 已通过 isFresh 防并发覆盖；
+            // 不再因先前只读过文件局部片段而拒绝唯一匹配替换，避免「读过部分行反而比没读更受限」的非单调摩擦。
             diagBaseline = PostEditDiagnostics.captureBaselineSafe(diagnostics, List.of(file));
             snapshots.beforeWrite(file);
             // 诊断或快照期间用户可能已保存新版本，不能用先前准备的替换结果覆盖。

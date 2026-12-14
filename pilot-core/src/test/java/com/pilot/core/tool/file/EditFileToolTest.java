@@ -167,7 +167,7 @@ class EditFileToolTest {
     }
 
     @Test
-    void readingOneSectionDoesNotUnlockUnseenTextOrPartialBatches() throws IOException {
+    void partialReadAllowsMonotonicUniqueEditsWhileKeepingAtomicBatchAndStaleGuard() throws IOException {
         Path file = workspace.resolve("partial.txt");
         String original = "\uFEFFone\r\ntwo\r\nthree\r\nfour\r\n";
         Files.writeString(file, original);
@@ -176,20 +176,20 @@ class EditFileToolTest {
         var reader = new ReadFileTool(paths, tracker);
         var editor = new EditFileTool(paths, SnapshotSink.none(), tracker);
         reader.execute(Map.of("path", "partial.txt", "line_count", 2));
+
+        // 含无效 old_string 的批量替换仍保持原子回滚，不写半成品
+        var badBatch = Map.<String, Object>of("path", "partial.txt", "edits",
+            List.of(Map.of("old_string", "one", "new_string", "start"),
+                Map.of("old_string", "missing", "new_string", "end")));
+        assertTrue(editor.execute(badBatch).startsWith("ERROR"));
+        assertEquals(original, Files.readString(file));
+
+        // 局部读取后对同文件其他行的唯一 old_string 替换保持单调放行（不比未读文件更受限）
         var batch = Map.<String, Object>of("path", "partial.txt", "edits",
             List.of(Map.of("old_string", "one", "new_string", "start\nmiddle"),
                 Map.of("old_string", "four", "new_string", "end")));
-        String denied = editor.execute(batch);
-        assertTrue(denied.startsWith("ERROR") && denied.contains("start_line=4"), denied);
-        assertEquals(original, Files.readString(file));
-        tracker.invalidateDeliveredViews();
-        assertTrue(editor.execute(batch).startsWith("ERROR"));
-        assertEquals(original, Files.readString(file));
-        reader.execute(Map.of("path", "partial.txt", "start_line", -1));
         assertTrue(editor.execute(batch).startsWith("已修改"));
         assertEquals("\uFEFFstart\r\nmiddle\r\ntwo\r\nthree\r\nend\r\n", Files.readString(file));
-        String unseen = editor.execute(Map.of("path", "partial.txt", "old_string", "three", "new_string", "3"));
-        assertTrue(unseen.startsWith("ERROR") && unseen.contains("start_line=4"), unseen);
         assertTrue(
             editor.execute(Map.of("path", "partial.txt", "old_string", "end", "new_string", "END")).startsWith("已修改"));
     }

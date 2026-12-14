@@ -161,6 +161,14 @@ class RunCommandPolicyTest {
         String outsideResult = tool.execute(Map.of("command", "echo hi > \"" + outsideFile + "\""));
         assertTrue(outsideResult.contains("工作区内"), outsideResult);
         assertFalse(Files.exists(outside.resolve("nope.txt")));
+
+        String nullRedirect = tool.execute(Map.of("command", "echo discarded > /dev/null 2>&1"));
+        assertTrue(nullRedirect.contains("退出码: 0"), nullRedirect);
+        assertFalse(nullRedirect.substring(nullRedirect.indexOf("输出:")).contains("discarded"), nullRedirect);
+        assertTrue(RunCommandTool.isNullDeviceRedirect("/dev/null"));
+        assertTrue(RunCommandTool.isNullDeviceRedirect("NUL"));
+        assertTrue(RunCommandTool.isNullDeviceRedirect("$null"));
+        assertFalse(RunCommandTool.isNullDeviceRedirect("/tmp/null"));
     }
 
     @Test

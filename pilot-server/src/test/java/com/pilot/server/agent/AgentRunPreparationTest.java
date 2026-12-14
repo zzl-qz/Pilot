@@ -745,11 +745,17 @@ class AgentRunPreparationTest {
     void mainAgentExposesOnlyBrowserAgentAndNeverRawBrowserTool() {
         withBrowserAgent((messages, defs) -> new ModelResponse("ok", List.of()), mock(BrowserRuntime.class), run -> {
             var prepared = run.prepared();
-            assertTrue(prepared.tools().names().contains(ToolNames.BROWSER_AGENT), "主代理必须直接看到 browser_agent");
+            assertTrue(prepared.tools().find(ToolNames.BROWSER_AGENT).isPresent(),
+                "主代理注册表必须包含 browser_agent（默认延迟加载，直调或 /browser 时激活）");
+            assertFalse(prepared.tools().names().contains(ToolNames.BROWSER_AGENT),
+                "非 /browser 常规会话首轮不应常驻展开 browser_agent schema");
+            assertFalse(prepared.systemPrompt().contains("## 浏览器任务委派"),
+                "非 /browser 常规会话首轮不应注入浏览器长提示段落");
             assertFalse(prepared.tools().find(ToolNames.BROWSER).isPresent(), "主代理注册表不得暴露裸 browser 工具");
             assertTrue(prepared.tools().enable(List.of(ToolNames.BROWSER)).isEmpty(),
                 "主代理即使尝试 enable_tools 也不能启用裸 browser");
-            assertTrue(prepared.systemPrompt().contains("browser_agent"), "系统提示词必须引导通过 browser_agent 委派浏览器任务");
+            assertEquals(List.of(ToolNames.BROWSER_AGENT), prepared.tools().enable(List.of(ToolNames.BROWSER_AGENT)),
+                "显式按需启用 browser_agent 后应立即可用");
         });
     }
 

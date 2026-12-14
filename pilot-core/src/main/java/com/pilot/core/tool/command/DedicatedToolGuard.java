@@ -23,6 +23,8 @@ public final class DedicatedToolGuard {
     static final Set<String> COVERED_INSPECTION_COMMANDS =
         Set.of("ls", "cat", "head", "tail", "rg", "grep", "find", "tree");
 
+    private static final Set<String> COMPOUND_INSPECTION_COMMANDS = Set.of("ls", "tail", "head");
+
     private DedicatedToolGuard() {
     }
 
@@ -41,6 +43,7 @@ public final class DedicatedToolGuard {
         }
         List<CommandChain.Segment> segments = parsed.segments();
         List<String> operators = parsed.operators();
+        boolean hasPrimaryNonBlocked = segments.size() > 1 && hasPrimaryWorkSegment(segments);
         for (int i = 0; i < segments.size(); i++) {
             CommandChain.Segment segment = segments.get(i);
             List<String> tokens = segment.tokens();
@@ -48,7 +51,7 @@ public final class DedicatedToolGuard {
                 continue;
             }
             boolean downstreamPipe = i > 0 && i - 1 < operators.size() && "|".equals(operators.get(i - 1));
-            String blocked = checkSegment(segment, tokens, downstreamPipe);
+            String blocked = checkSegment(segment, tokens, downstreamPipe, hasPrimaryNonBlocked);
             if (blocked != null) {
                 return blocked;
             }
@@ -56,7 +59,23 @@ public final class DedicatedToolGuard {
         return null;
     }
 
-    private static String checkSegment(CommandChain.Segment segment, List<String> tokens, boolean downstreamPipe) {
+    private static boolean hasPrimaryWorkSegment(List<CommandChain.Segment> segments) {
+        for (CommandChain.Segment segment : segments) {
+            List<String> effective = CommandPolicy.unwrapWrappers(segment.tokens()).tokens();
+            if (effective.isEmpty()) {
+                continue;
+            }
+            String leaf = CommandPolicy.leaf(effective.getFirst()).toLowerCase(Locale.ROOT);
+            if (!"cd".equals(leaf) && !READ_COMMANDS.contains(leaf) && !EDIT_COMMANDS.contains(leaf)
+                && !SEARCH_COMMANDS.contains(leaf) && !DISCOVERY_COMMANDS.contains(leaf)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String checkSegment(CommandChain.Segment segment, List<String> tokens, boolean downstreamPipe,
+        boolean hasPrimaryNonBlocked) {
         List<String> effective = CommandPolicy.unwrapWrappers(tokens).tokens();
         if (effective.isEmpty()) {
             return null;
@@ -79,18 +98,30 @@ public final class DedicatedToolGuard {
         if (downstreamPipe) {
             return checkDownstreamPipe(leaf, effective);
         }
-        if ("cat".equals(leaf) && (segment.stdinText() != null || segment.redirectTo() != null)) {
+        if (isExemptSegment(segment, leaf, effective, hasPrimaryNonBlocked)) {
             return null;
+        }
+        return blockedCommandMessage(leaf);
+    }
+
+    private static boolean isExemptSegment(CommandChain.Segment segment, String leaf, List<String> effective,
+        boolean hasPrimaryNonBlocked) {
+        if (hasPrimaryNonBlocked && COMPOUND_INSPECTION_COMMANDS.contains(leaf)) {
+            return true;
+        }
+        if ("cat".equals(leaf) && (segment.stdinText() != null || segment.redirectTo() != null)) {
+            return true;
         }
         if ("tail".equals(leaf) && hasFollowFlag(effective)) {
-            return null;
+            return true;
         }
         if ("type".equals(leaf) && isPosixTypeLookup(effective)) {
-            return null;
+            return true;
         }
-        if ("find".equals(leaf) && hasFindActionFlag(effective)) {
-            return null;
-        }
+        return "find".equals(leaf) && hasFindActionFlag(effective);
+    }
+
+    private static String blockedCommandMessage(String leaf) {
         if (READ_COMMANDS.contains(leaf)) {
             return "ERROR: 请改用专用工具 `read_file`（支持精确行号区间、图片/PDF 与大文件分页）读取文件内容，禁止通过 `run_command` 执行 `" + leaf + "`。";
         }

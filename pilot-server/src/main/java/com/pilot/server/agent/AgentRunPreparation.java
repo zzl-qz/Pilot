@@ -1331,7 +1331,7 @@ public final class AgentRunPreparation {
         if (!planMode && base.find("publish_artifact").isPresent()) {
             names.add("publish_artifact");
         }
-        if (!planMode && ((browserRuntime != null && browserRuntime.availability().available()) || browserMode)) {
+        if (!planMode && browserMode) {
             names.add(ToolNames.BROWSER_AGENT);
         }
         return Set.copyOf(names);

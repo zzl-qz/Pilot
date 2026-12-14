@@ -286,11 +286,10 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
             }
             int position = located.position();
             int oldCount = hunk.oldLines().size();
-            // 上一处替换可能已推移后续行。纯插入核对插入点前一行。
+            // 上一处替换可能已推移后续行；仅对真正删改的区间做未读核对，不把未改动上下文行算进涉改范围。
             int originalPosition = position - added + removed;
-            int oldStart = oldCount == 0 ? Math.max(1, originalPosition) : originalPosition + 1;
-            changes.add(new LineChange(oldStart, Math.max(oldStart, originalPosition + oldCount),
-                hunk.newLineCount() - oldCount));
+            int[] changedSpan = changedOldSpan(hunk, originalPosition, oldCount);
+            changes.add(new LineChange(changedSpan[0], changedSpan[1], hunk.newLineCount() - oldCount));
             List<String> replacement = new ArrayList<>();
             int oldIndex = 0;
             for (Line line : hunk.ordered()) {
@@ -315,6 +314,40 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
         }
         String text = bom + String.join("\n", lines) + (trailingNewline && !lines.isEmpty() ? "\n" : "");
         return new PatchedText(text.replace("\n", eol), added, removed, List.copyOf(lineRanges), List.copyOf(changes));
+    }
+
+    /** 计算 hunk 真正删改的原文件 1-based 行区间，避免把未改动的上下文行误算为未读区。 */
+    private static int[] changedOldSpan(Hunk hunk, int originalPosition, int oldCount) {
+        List<Line> ordered = hunk.ordered();
+        int oldOffset = 0;
+        int first = Integer.MAX_VALUE;
+        int last = 0;
+        for (int i = 0; i < ordered.size(); i++) {
+            char mark = ordered.get(i).mark();
+            if (mark == ' ') {
+                oldOffset++;
+            } else if (mark == '-') {
+                int lineNo = originalPosition + oldOffset + 1;
+                first = Math.min(first, lineNo);
+                last = Math.max(last, lineNo);
+                oldOffset++;
+            } else {
+                boolean pairedWithDelete = (i > 0 && ordered.get(i - 1).mark() == '-')
+                    || (i + 1 < ordered.size() && ordered.get(i + 1).mark() == '-');
+                if (!pairedWithDelete) {
+                    int anchor = oldOffset == 0 && oldCount > 0 ? originalPosition + 1
+                        : Math.max(1, originalPosition + oldOffset);
+                    first = Math.min(first, anchor);
+                    last = Math.max(last, anchor);
+                }
+            }
+        }
+        if (first <= last) {
+            return new int[] {first, last};
+        }
+        int fallbackStart = oldCount == 0 ? Math.max(1, originalPosition) : originalPosition + 1;
+        int fallbackEnd = Math.max(fallbackStart, originalPosition + oldCount);
+        return new int[] {fallbackStart, fallbackEnd};
     }
 
     /**

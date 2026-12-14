@@ -589,4 +589,40 @@ class ApplyPatchToolTest {
         assertTrue(badPythonIndent.text().startsWith("ERROR:"), badPythonIndent.text());
         assertTrue(Files.readString(workspace.resolve("app.py")).contains("        return 1"));
     }
+
+    @Test
+    void unchangedContextLinesOutsideReadSliceDoNotBlockPatch() throws IOException {
+        Path file = write("slice.txt", "line1\nline2\nline3\nline4\n");
+        ReadTracker reads = new ReadTracker();
+        PathValidator paths = new PathValidator(workspace);
+        ReadFileTool reader = new ReadFileTool(paths, reads);
+        // 只读取第 2-3 行，未读第 1 行和第 4 行
+        reader.execute(Map.of("path", "slice.txt", "start_line", 2, "line_count", 2));
+        tool = new ApplyPatchTool(paths, path -> snapshots.add(path.toString()), reads);
+
+        // 上下文包含未读的第 1 行和第 4 行，但真正删改的是已读的第 2 行：应放行
+        ToolResult ok = apply("""
+            *** Begin Patch
+            *** Update File: slice.txt
+             line1
+            -line2
+            +line2_updated
+             line3
+             line4
+            *** End Patch
+            """);
+        assertFalse(ok.text().startsWith("ERROR"), ok.text());
+        assertEquals("line1\nline2_updated\nline3\nline4\n", Files.readString(file));
+
+        // 真正删除未读的第 4 行仍应被拦截
+        ToolResult blocked = apply("""
+            *** Begin Patch
+            *** Update File: slice.txt
+             line3
+            -line4
+            +line4_updated
+            *** End Patch
+            """);
+        assertTrue(blocked.text().contains("start_line=4"), blocked.text());
+    }
 }

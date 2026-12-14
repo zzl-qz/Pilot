@@ -115,6 +115,19 @@ class ManagedCommandToolsTest {
     }
 
     @Test
+    void fastBackgroundTestCommandCompletesInlineWithinGraceWindow() throws Exception {
+        try (CommandTaskManager manager = manager()) {
+            RunCommandTool run = run(manager);
+            ToolCall call = new ToolCall("bg-fast-test", "run_command",
+                Map.of("command", "java ManagedCommandFixture.java \"mvn test\"", "background", true));
+            String result = run.execute(call.args());
+            assertTrue(result.contains("状态: COMPLETED"), "短测试在后台宽限期内应直接返回完成态: " + result);
+            assertTrue(result.contains("退出码: 0"), result);
+            assertTrue(result.contains("DONE"), result);
+        }
+    }
+
+    @Test
     void managedForegroundExposesLiveTaskAndInterruptionStopsItsProcess() throws Exception {
         try (CommandTaskManager manager = manager()) {
             AtomicReference<String> result = new AtomicReference<>();

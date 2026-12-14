@@ -46,9 +46,12 @@ class DedicatedToolGuardTest {
     @Test
     void allowsLegitimateBuildGitProcessPipelinesAndHeredoc() {
         for (String allowed : new String[] {"mvn -q test", "git status --porcelain", "git diff --stat | head -20",
-            "git log --oneline -10 | grep fix", "ps aux | grep java", "node --version", "cat <<'EOF'\nhello\nEOF"}) {
+            "git log --oneline -10 | grep fix", "ps aux | grep java", "node --version", "cat <<'EOF'\nhello\nEOF",
+            "git status --short && ls -la target", "mvn -q test && tail -n 20 target/run.log"}) {
             assertNull(DedicatedToolGuard.check(allowed), "不应误拦合理命令: " + allowed);
         }
+        // 纯 cd + 读/列举文件仍会被拦截，防止借 cd 绕过专用工具约束
+        assertNotNull(DedicatedToolGuard.check("cd sub && ls -la"));
     }
 
     @Test
