@@ -217,6 +217,43 @@ class ContextBudgetTest {
         assertEquals(snapshot, messages, "只读预演不能留下任何副作用");
     }
 
+    /** 纯本地提取压缩没有摘要模型调用需要保前缀：应先跑第一/二层工具输出清理，避免残留大块旧输出。 */
+    @Test
+    void localCompactionDoesNotSkipPreCompactionToolOutputPruning() {
+        List<Message> base = toolHistory(16, 7_000);
+        for (int i = 0; i < 8; i++) {
+            base.add(Message.assistant("a".repeat(12_000), List.of()));
+            base.add(Message.user("u".repeat(12_000)));
+        }
+        int limit = (int)((ContextCompactor.estimateTokens(base) + 4_000) / 1.30);
+
+        List<Message> modelModeMessages = new ArrayList<>(base);
+        List<List<Message>> modelModeSeen = new ArrayList<>();
+        new ContextBudget((prefix, charBudget, tokenBudget) -> {
+            modelModeSeen.add(List.copyOf(prefix));
+            return notCompacted();
+        }).apply(modelModeMessages, limit, 500_000, 4_000, event -> {
+        }, modelModeMessages.size(), true);
+        assertEquals(1, modelModeSeen.size());
+        assertTrue(
+            modelModeSeen.getFirst().stream()
+                .noneMatch(message -> "tool".equals(message.role()) && message.content().startsWith("[旧工具输出已清理")),
+            "模型摘要模式压不回预压线时应保留热前缀给摘要请求");
+
+        List<Message> localModeMessages = new ArrayList<>(base);
+        List<List<Message>> localModeSeen = new ArrayList<>();
+        new ContextBudget((prefix, charBudget, tokenBudget) -> {
+            localModeSeen.add(List.copyOf(prefix));
+            return notCompacted();
+        }).apply(localModeMessages, limit, 500_000, 4_000, event -> {
+        }, localModeMessages.size(), false);
+        assertEquals(1, localModeSeen.size(), "本地清理后仍高于预压线时继续进入本地摘要压缩");
+        assertTrue(
+            localModeSeen.getFirst().stream()
+                .anyMatch(message -> "tool".equals(message.role()) && message.content().startsWith("[旧工具输出已清理")),
+            "本地压缩模式应先完成旧工具输出占位符清理");
+    }
+
     /** 本地清理就能压回 90% 以下时先清理，省掉一次摘要模型调用。 */
     @Test
     void localCleanupAloneAvoidsTheCompactionCallWhenItCanReachTheLine() {

@@ -320,3 +320,41 @@ test('旧 run 没有 checks 字段时用任务契约的 evidence，长列表截�
   assert.match(text, /等 7 项/);
   assert.doesNotMatch(text, /part-6/);
 });
+
+test('效率指标：首轮输入、工具并行比、工具报错率、压缩残余、子代理与阶段切换', (t) => {
+  const root = workspace(t, {
+    events: [
+      { type: 'model.request', payload: { report: { purpose: 'main', durationMs: 1200, usage: { inputTokens: 11200 } } } },
+      { type: 'model.request', payload: { report: { purpose: 'main', durationMs: 900, usage: { inputTokens: 16400 } } } },
+      { type: 'run.usage', payload: { modelRequests: 2, inputTokens: 27600, outputTokens: 800, contextTokens: 16400, contextLimit: 128000, exact: true } },
+      { type: 'tool.started', payload: { callId: 't1', name: 'read_file' } },
+      { type: 'tool.started', payload: { callId: 't2', name: 'search_text' } },
+      { type: 'tool.started', payload: { callId: 't3', name: 'edit_file' } },
+      { type: 'tool.started', payload: { callId: 't4', name: 'run_command' } },
+      { type: 'tool.completed', payload: { callId: 't1', resultSummary: 'ok', latencyMs: 10 } },
+      { type: 'tool.completed', payload: { callId: 't2', resultSummary: 'ok', latencyMs: 12 } },
+      { type: 'tool.completed', payload: { callId: 't3', resultSummary: 'ERROR: 原文未匹配', latencyMs: 8 } },
+      { type: 'tool.completed', payload: { callId: 't4', resultSummary: 'ok', latencyMs: 100 } },
+      { type: 'context.compacted', payload: { coveredMessages: 40, charactersBefore: 240000, charactersAfter: 48000 } },
+      { type: 'subagent.started', payload: { agentId: 'sub_1', task: '调研' } },
+      { type: 'model.phase', payload: { fromPhase: 'plan', toPhase: 'execute', model: 'm2', reason: 'switch' } },
+      { type: 'run.completed', payload: { summary: '完成' } }
+    ]
+  });
+  const report = buildReport({ root, runId: RUN });
+  assert.equal(report.efficiency.coldStartInputTokens, 11200);
+  assert.equal(report.efficiency.toolsPerRequest, 2);
+  assert.equal(report.efficiency.toolFrictionCount, 1);
+  assert.equal(report.efficiency.toolFrictionRate, 0.25);
+  assert.equal(report.efficiency.toolFrictionSource, 'tool.completed');
+  assert.equal(report.efficiency.compactions.count, 1);
+  assert.equal(report.efficiency.compactions.charsBefore, 240000);
+  assert.equal(report.efficiency.compactions.charsAfter, 48000);
+  assert.equal(report.efficiency.compactions.charsSaved, 192000);
+  assert.equal(report.efficiency.compactions.lastAfterChars, 48000);
+  assert.equal(report.efficiency.subagentsStarted, 1);
+  assert.equal(report.efficiency.phaseTransitions, 1);
+
+  const text = renderReport(report);
+  assert.match(text, /效率\s+: 首轮输入 11,200 token；工具\/请求 2\.00；工具报错率 25\.0%（1 次，tool\.completed）；压缩 1 次（累计 240,000 → 48,000 字，末次残留 48,000 字）；子代理 1 次；阶段切换 1 次/);
+});

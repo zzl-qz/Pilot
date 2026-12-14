@@ -64,6 +64,27 @@ class PromptLibraryTest {
     }
 
     @Test
+    void deepSeekDirectGuidanceActivatesOnDefaultCodingToolsetWithoutPlanApproval() {
+        PromptLibrary prompts = PromptLibrary.classpathOnly();
+        var directTools = List.of("read_file", "edit_file", "run_command").stream()
+            .map(name -> new ToolDefinition(name, name, Map.of())).toList();
+        String base = prompts.system(VARS);
+        ModelProfile deepSeek =
+            ModelProfile.resolve(null, "deepseek-flash", "deepseek", null, null, null, null, null, null);
+
+        String guided = prompts.withModelGuidance(base, deepSeek, directTools);
+        String expected = prompts.get("model/deepseek-direct").strip();
+        assertEquals(base + "\n\n" + expected, guided);
+        assertEquals(guided, prompts.withModelGuidance(guided, deepSeek, directTools));
+        assertTrue(expected.contains("explorer") && expected.contains("3–6"), expected);
+        assertFalse(expected.contains("classify_request") || expected.contains("request_plan_approval"), expected);
+
+        ModelProfile openai =
+            ModelProfile.resolve(null, "gpt-5", "openai", null, null, null, null, null, null);
+        assertEquals(base, prompts.withModelGuidance(base, openai, directTools));
+    }
+
+    @Test
     void assemblesSystemPromptWithEnvironment() {
         String prompt = PromptLibrary.classpathOnly().system(VARS);
 

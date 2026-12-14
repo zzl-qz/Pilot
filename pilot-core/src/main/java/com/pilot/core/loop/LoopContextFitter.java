@@ -156,7 +156,7 @@ final class LoopContextFitter {
             ContextCompactor.dropStaleUserImages(messages, MAX_USER_IMAGES_HARD, observedThroughIndex);
         }
         budget.apply(messages, admissionLimit(), contextLimit(), fixedOverheadTokens(messages), events,
-            observedThroughIndex);
+            observedThroughIndex, preservePrefixForCompaction());
         shiftMessageBoundaries(beforeCompression, messages.size());
         if (ContextCompactor.totalChars(messages) < beforeChars) {
             notifyContextShrink();
@@ -184,7 +184,7 @@ final class LoopContextFitter {
                 assessBudget(callbacks.requestBuilder().apply(messages, guidance)).inputLimit());
             int beforeSize = messages.size();
             budget.apply(messages, Math.max(1, wireLimit), contextLimit(), fixedOverheadTokens(messages), events,
-                observedThroughIndex);
+                observedThroughIndex, preservePrefixForCompaction());
             shiftMessageBoundaries(beforeSize, messages.size());
         }
         dropOldestGroupsUntilFits(messages, guidance);
@@ -217,7 +217,7 @@ final class LoopContextFitter {
         if (overTarget(messages, targetChars, targetTokens)) {
             int beforeSize = messages.size();
             budget.apply(messages, targetTokens, targetChars, fixedOverheadTokens(messages), events,
-                observedThroughIndex);
+                observedThroughIndex, preservePrefixForCompaction());
             shiftMessageBoundaries(beforeSize, messages.size());
         }
         if (overTarget(messages, targetChars, targetTokens)) {
@@ -257,6 +257,10 @@ final class LoopContextFitter {
             }
         }
         return 1;
+    }
+
+    private boolean preservePrefixForCompaction() {
+        return !ModelProfile.COMPACTION_LOCAL.equals(client.profile().compactionMode());
     }
 
     int admissionLimit() {

@@ -34,7 +34,10 @@ const EVENT = {
   cancelled: 'run.cancelled',
   modelRequest: 'model.request',
   toolStarted: 'tool.started',
-  toolCompleted: 'tool.completed'
+  toolCompleted: 'tool.completed',
+  contextCompacted: 'context.compacted',
+  subagentStarted: 'subagent.started',
+  modelPhase: 'model.phase'
 };
 
 // 与 core 的 RunOutcome.fromCode 同一套映射：用历史失败码反推终态。
@@ -177,6 +180,8 @@ function readSnapshot(root, runId, problems) {
 function assemble({ db, run, events, contract, execution, snapshot, problems }) {
   const terminal = summarizeTerminal(run, events);
   const plan = resolvePlan(db, run.session_id, events, problems);
+  const models = summarizeModels(events);
+  const tools = summarizeTools(db, run.id, events, problems);
   return {
     runId: run.id,
     sessionId: run.session_id,
@@ -189,13 +194,14 @@ function assemble({ db, run, events, contract, execution, snapshot, problems }) 
       finishedAt: run.finished_at ?? null,
       durationMs: durationOf(run.started_at, run.finished_at)
     },
-    models: summarizeModels(events),
+    models,
+    efficiency: summarizeEfficiency(events, models, tools),
     plan: plan.summary,
     planCounts: plan.counts,
     continuation: summarizeContinuation(events, execution),
     changes: summarizeChanges(snapshot, terminal, execution),
     checks: summarizeChecks(db, run.id, terminal, execution, problems),
-    tools: summarizeTools(db, run.id, events, problems),
+    tools,
     remaining: resolveRemaining(terminal, plan),
     nextActions: resolveNextActions(db, run.id, terminal, execution, problems),
     sources: summarizeSources(events, snapshot, execution),
@@ -443,6 +449,57 @@ function summarizeTools(db, runId, events, problems) {
   };
 }
 
+function summarizeEfficiency(events, models, tools) {
+  const requests = events.filter((event) => event.type === EVENT.modelRequest)
+    .map((event) => event.data?.report).filter(Boolean);
+  const firstMain = requests.find((report) => report.purpose === 'main') ?? requests[0] ?? null;
+  const coldStartInputTokens = number(firstMain?.usage?.inputTokens);
+  const toolCount = tools.started ?? tools.calls;
+  const toolsPerRequest = toolCount !== null && models.requests ? toolCount / models.requests : null;
+  const friction = summarizeToolFriction(events, tools);
+  const compactions = summarizeCompactions(events);
+  return {
+    coldStartInputTokens,
+    toolsPerRequest,
+    toolFrictionCount: friction.count,
+    toolFrictionRate: friction.rate,
+    toolFrictionSource: friction.source,
+    compactions,
+    subagentsStarted: events.filter((event) => event.type === EVENT.subagentStarted).length,
+    phaseTransitions: events.filter((event) => event.type === EVENT.modelPhase).length
+  };
+}
+
+function summarizeToolFriction(events, tools) {
+  if (tools.calls !== null && tools.calls > 0) {
+    const count = (tools.failures['tool-error'] ?? 0) + (tools.failures['blocked-baseline'] ?? 0);
+    return { count, rate: count / tools.calls, source: 'tool_observations' };
+  }
+  const completed = events.filter((event) => event.type === EVENT.toolCompleted);
+  if (!completed.length) return { count: null, rate: null, source: UNOBSERVED };
+  const count = completed.filter((event) => ERROR_LINE.test(String(event.data?.resultSummary ?? ''))).length;
+  return { count, rate: count / completed.length, source: EVENT.toolCompleted };
+}
+
+function summarizeCompactions(events) {
+  const entries = events.filter((event) => event.type === EVENT.contextCompacted).map((event) => event.data ?? {});
+  const charsBefore = sumNumbers(entries, 'charactersBefore');
+  const charsAfter = sumNumbers(entries, 'charactersAfter');
+  const lastAfterChars = entries.length ? number(entries.at(-1)?.charactersAfter) : null;
+  return {
+    count: entries.length,
+    charsBefore,
+    charsAfter,
+    charsSaved: charsBefore !== null && charsAfter !== null ? charsBefore - charsAfter : null,
+    lastAfterChars
+  };
+}
+
+function sumNumbers(entries, field) {
+  const values = entries.map((entry) => number(entry[field])).filter((value) => value !== null);
+  return values.length ? values.reduce((sum, value) => sum + value, 0) : null;
+}
+
 /** 工具结果分类：只按结果文本里确定出现过的标记分桶。 */
 export function classifyToolResult(result) {
   const text = typeof result === 'string' ? result : '';
@@ -509,7 +566,9 @@ function boolOrNull(value) {
 
 /** 紧凑文本报告：每行一个主题，缺失值统一写「未观测」。 */
 export function renderReport(report) {
-  const { outcome, timing, models, planCounts, continuation, changes, checks, tools, remaining, nextActions } = report;
+  const {
+    outcome, timing, models, efficiency, planCounts, continuation, changes, checks, tools, remaining, nextActions
+  } = report;
   const lines = [
     '运行诊断报告',
     `run        : ${report.runId}`,
@@ -520,6 +579,7 @@ export function renderReport(report) {
     `摘要       : ${outcome.summary ? outcome.summary : UNOBSERVED}`,
     `时间       : ${show(timing.startedAt)} → ${show(timing.finishedAt)}，耗时 ${show(timing.durationMs, formatDuration)}`,
     `模型       : ${renderModels(models)}`,
+    `效率       : ${renderEfficiency(efficiency)}`,
     `计划       : ${renderPlan(planCounts, report.plan)}`,
     `续跑       : 自动继续 ${continuation.autoContinues} 次（其中预算分段 ${continuation.budgetSegmentContinues} 次）；预算段数 ${show(continuation.budgetSegments)}（${continuation.budgetSegmentsSource}）`,
     `改动       : ${renderChanges(changes)}`,
@@ -551,6 +611,20 @@ function renderModels(models) {
     `上下文峰值 ${show(models.contextPeak, formatInt)} / ${show(models.contextLimit, formatInt)}`,
     models.exact === null ? null : `用量口径 ${models.exact ? 'exact' : 'exact=false（含本地估算）'}`
   ].filter(Boolean).join('；');
+}
+
+function renderEfficiency(efficiency) {
+  if (!efficiency) return UNOBSERVED;
+  const coldStart = efficiency.coldStartInputTokens === null ? UNOBSERVED
+    : `${formatInt(efficiency.coldStartInputTokens)} token`;
+  const ratio = efficiency.toolsPerRequest === null ? UNOBSERVED : efficiency.toolsPerRequest.toFixed(2);
+  const friction = efficiency.toolFrictionRate === null ? UNOBSERVED
+    : `${formatPercent(efficiency.toolFrictionRate)}（${efficiency.toolFrictionCount} 次，${efficiency.toolFrictionSource}）`;
+  const comp = efficiency.compactions;
+  const compactionText = comp.count
+    ? `${comp.count} 次（累计 ${show(comp.charsBefore, formatInt)} → ${show(comp.charsAfter, formatInt)} 字，末次残留 ${show(comp.lastAfterChars, formatInt)} 字）`
+    : '0 次';
+  return `首轮输入 ${coldStart}；工具/请求 ${ratio}；工具报错率 ${friction}；压缩 ${compactionText}；子代理 ${efficiency.subagentsStarted} 次；阶段切换 ${efficiency.phaseTransitions} 次`;
 }
 
 function renderPlan(counts, plan) {

@@ -100,15 +100,29 @@ final class ContextBudget {
      */
     boolean apply(List<Message> messages, int tokenBudget, int charBudget, int fixedOverheadTokens,
         Consumer<SessionEvent> events, int observedThrough) {
+        return apply(messages, tokenBudget, charBudget, fixedOverheadTokens, events, observedThrough, true);
+    }
+
+    /**
+     * 双预算版本：token 预算反映模型输入窗口（含工具/协议/附件固定开销），字符上限独立作为内存护栏。
+     * 低水位（&lt; 80%）与冷却期内严格保持只追加，不改写历史前缀。
+     *
+     * @param preservePrefixForModelCompaction {@code true} 时在本地清理压不回预压线前跳过原地改写，
+     *                                         保留未改动热前缀给摘要模型调用；纯本地提取压缩无摘要模型调用，传 {@code false}
+     *                                         以先执行第一/二层工具输出清理并减少尾部残留。
+     * @return 本次是否真的触发了交接摘要压缩
+     */
+    boolean apply(List<Message> messages, int tokenBudget, int charBudget, int fixedOverheadTokens,
+        Consumer<SessionEvent> events, int observedThrough, boolean preservePrefixForModelCompaction) {
         int boundary = Math.clamp(observedThrough, 1, messages.size());
         applyIndex++;
         int tokensLimit = Math.max(1, tokenBudget);
         int charsLimit = Math.max(1, charBudget);
         int overhead = Math.max(0, fixedOverheadTokens);
         resetCooldownIfBudgetChanged(tokensLimit, charsLimit);
-        // 单步大输出直接跨过预压线时，先只读预演本地清理能否压回预压线以下：压不回去就先别原地改写旧前缀，
-        // 把没动过的热前缀交给下面的摘要压缩，否则这次压缩请求会白白丢掉原本命中的 KV 前缀缓存。
-        boolean compactFirst = !compactCircuitOpen && !inBackoff(messages, overhead)
+        // 单步大输出直接跨过预压线时，若后续要发摘要模型调用，先只读预演本地清理能否压回预压线以下：
+        // 压不回去就不提前原地改写旧前缀，避免摘要请求白白击穿热前缀缓存；纯本地提取压缩则无需保前缀。
+        boolean compactFirst = preservePrefixForModelCompaction && !compactCircuitOpen && !inBackoff(messages, overhead)
             && usage(messages, charsLimit, tokensLimit, overhead) >= PRE_COMPACT_RATIO
             && !localCleanupSuffices(messages, tokensLimit, charsLimit, overhead, boundary);
         if (!compactFirst) {

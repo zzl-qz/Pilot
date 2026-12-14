@@ -80,6 +80,16 @@ public final class ContextCompactor {
      * 长任务会出现「连着压两次」，既多花摘要调用，又把刚读到的细节抹掉。
      */
     private static final double KEEP_RATIO = 0.50;
+    /** 大上下文窗口下摘要后保留尾部的字符上限，避免本地压缩残留十余万字符挤占后续跑道。 */
+    private static final int MAX_KEEP_RESERVE_CHARS = 48_000;
+    /** 与字符保留上限对应的 token 保留上限。 */
+    private static final int MAX_KEEP_RESERVE_TOKENS = 16_000;
+    /** 本地摘要高信号与普通助手摘录的单条长度上限。 */
+    private static final int LOCAL_SIGNAL_ENTRY_CHARS = 480;
+    private static final int LOCAL_GENERAL_ENTRY_CHARS = 280;
+    private static final Pattern HIGH_SIGNAL_NOTE = Pattern.compile(
+        "(?:[A-Za-z0-9_./-]+\\.(?:java|ts|tsx|js|mjs|py|go|rs|md|json|ya?ml|sql|xml|sh)|:[0-9]{1,5}\\b|`"
+            + "|通过|失败|退出码|根因|修复|修改|已更新|阻塞|ERROR|FAIL|TODO|待修|待复)");
     /** 压缩至少省下目标预算的 5%，否则不值得多调一次模型。 */
     private static final double MIN_GAIN_RATIO = 0.05;
     /** 摘要正文上限，约 1500 token。 */
@@ -379,9 +389,9 @@ public final class ContextCompactor {
         if (!focused.isEmpty() && !previous.contains(focused)) {
             result.append('\n').append(LOCAL_FOCUS).append('\n').append(focused);
         }
-        var findings = new LinkedHashSet<String>();
+        var highSignal = new ArrayList<String>();
+        var general = new ArrayList<String>();
         var failures = new LinkedHashSet<String>();
-        int remaining = MAX_SUMMARY_CHARS - result.length() - 1_200;
         Map<String, String> names = callNameIndex(folded);
         for (Message message : folded.reversed()) {
             String text = message.content();
@@ -395,14 +405,19 @@ public final class ContextCompactor {
                     failures.add(Texts.oneLine(tool + " · " + issue, 200));
                 }
             }
-            if (!"assistant".equals(message.role()) || remaining < 100) {
+            if (!"assistant".equals(message.role())) {
                 continue;
             }
-            String line = Texts.oneLine(text, Math.min(600, remaining - 2));
-            if (!line.equals(focused) && !previous.contains(line) && findings.add(line)) {
-                remaining -= line.length() + 1;
+            if (isHighSignalNote(text)) {
+                highSignal.add(text);
+            } else {
+                general.add(text);
             }
         }
+        var findings = new LinkedHashSet<String>();
+        int remaining = MAX_SUMMARY_CHARS - result.length() - 1_200;
+        remaining = appendFindings(highSignal, LOCAL_SIGNAL_ENTRY_CHARS, focused, previous, findings, remaining);
+        appendFindings(general, LOCAL_GENERAL_ENTRY_CHARS, focused, previous, findings, remaining);
         if (!findings.isEmpty()) {
             result.append('\n').append(LOCAL_FINDINGS).append('\n').append(String.join("\n", findings.reversed()));
         }
@@ -410,6 +425,25 @@ public final class ContextCompactor {
             result.append('\n').append(LOCAL_FAILURES).append('\n').append(String.join("\n", failures.reversed()));
         }
         return result.toString();
+    }
+
+    private static boolean isHighSignalNote(String text) {
+        return HIGH_SIGNAL_NOTE.matcher(text).find();
+    }
+
+    private static int appendFindings(List<String> candidates, int entryLimit, String focused, String previous,
+        Set<String> findings, int remaining) {
+        int budget = remaining;
+        for (String text : candidates) {
+            if (budget < 100) {
+                break;
+            }
+            String line = Texts.oneLine(text, Math.min(entryLimit, budget - 2));
+            if (!line.equals(focused) && !previous.contains(line) && findings.add(line)) {
+                budget -= line.length() + 1;
+            }
+        }
+        return budget;
     }
 
     /** 继承最近一份摘录，去掉旧章节名、压缩说明和单独维护的文件清单。 */
@@ -477,8 +511,8 @@ public final class ContextCompactor {
     }
 
     private int compactionStartGroup(List<Message> messages, List<int[]> groups, int targetChars, int targetTokens) {
-        int reserveChars = Math.max(1, (int)(targetChars * KEEP_RATIO));
-        int reserveTokens = Math.max(1, (int)(targetTokens * KEEP_RATIO));
+        int reserveChars = Math.min(MAX_KEEP_RESERVE_CHARS, Math.max(1, (int)(targetChars * KEEP_RATIO)));
+        int reserveTokens = Math.min(MAX_KEEP_RESERVE_TOKENS, Math.max(1, (int)(targetTokens * KEEP_RATIO)));
         int start = groups.size();
         int keptGroups = 0;
         int keptChars = 0;

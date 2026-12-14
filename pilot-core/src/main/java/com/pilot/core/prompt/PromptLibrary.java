@@ -82,6 +82,8 @@ public final class PromptLibrary {
     public static final String DIR_ENV = "PILOT_PROMPTS_DIR";
     private static final Set<String> CODING_WORKFLOW_TOOLS =
         Set.of(ToolNames.READ_FILE, ToolNames.EDIT_FILE, ToolNames.CLASSIFY_REQUEST, ToolNames.REQUEST_PLAN_APPROVAL);
+    private static final Set<String> DIRECT_CODING_TOOLS =
+        Set.of(ToolNames.READ_FILE, ToolNames.EDIT_FILE, ToolNames.RUN_COMMAND);
 
     /**
      * 系统提示词注册表：按 order 稀疏分配拼接顺序，requiresTools 声明依赖
@@ -159,10 +161,15 @@ public final class PromptLibrary {
             return systemPrompt;
         }
         Set<String> names = definitions.stream().map(ToolDefinition::name).collect(Collectors.toSet());
-        if (!names.containsAll(CODING_WORKFLOW_TOOLS)) {
+        String section;
+        if (names.containsAll(CODING_WORKFLOW_TOOLS)) {
+            section = "model/deepseek-coding";
+        } else if (names.containsAll(DIRECT_CODING_TOOLS)) {
+            section = "model/deepseek-direct";
+        } else {
             return systemPrompt;
         }
-        String guidance = render("model/deepseek-coding", Map.of()).strip();
+        String guidance = render(section, Map.of()).strip();
         return guidance.isEmpty() || systemPrompt.endsWith(guidance) ? systemPrompt : systemPrompt + "\n\n" + guidance;
     }
 

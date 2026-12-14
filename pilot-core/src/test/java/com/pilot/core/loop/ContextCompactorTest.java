@@ -1048,6 +1048,27 @@ class ContextCompactorTest {
         assertEquals("短消息", tiny.getLast().content());
     }
 
+    @Test
+    void hugeContextBudgetCapsKeptTailReserveAndPrioritizesHighSignalLocalFindings() {
+        var messages = new ArrayList<Message>();
+        messages.add(Message.system("sys"));
+        messages.add(Message.user("修复测试失败并收敛上下文"));
+        messages.add(Message.assistant("根因位于 RunCommandTool.java:862，修复后 mvn test 退出码 0 通过。", List.of()));
+        for (int i = 0; i < 40; i++) {
+            messages.add(Message.assistant("接下来继续看一下这部分普通说明 " + "空".repeat(120) + " #" + i,
+                List.of(new ToolCall("big-" + i, "read_file", Map.of("path", "src/F" + i + ".java")))));
+            messages.add(Message.tool("big-" + i, "x".repeat(8_000)));
+        }
+
+        ContextCompactor.Outcome outcome = new ContextCompactor(localOnly()).compact(messages, 240_000, 80_000);
+
+        assertTrue(outcome.compacted(), "大上下文超限时应触发本地压缩");
+        assertTrue(outcome.charactersAfter() <= 62_000,
+            "大上下文窗口下尾部保留应受上限约束，避免残留十余万字符，实际 " + outcome.charactersAfter());
+        String handoff = messages.get(1).content();
+        assertTrue(handoff.contains("RunCommandTool.java:862"), "高信号根因与文件位置应优先保留于普通过渡叙述：" + handoff);
+    }
+
     private static ModelClient localOnly() {
         return new ModelClient() {
             @Override
