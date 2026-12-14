@@ -473,7 +473,7 @@ export function ResultCard({ row, duplicate, hasPrecedingReply = false, hasFollo
 
   const errorView = isError
     ? humanizeError(row.detail || row.title, {
-      context: row.errorCode === 'MODEL_ERROR' ? 'model' : 'api',
+      context: row.errorCode === 'MODEL_ERROR' || row.errorCode === 'MODEL_NETWORK' ? 'model' : 'api',
       code: row.errorCode,
       fallback: '本轮未能完成，可展开技术详情核对原因后重试。'
     })

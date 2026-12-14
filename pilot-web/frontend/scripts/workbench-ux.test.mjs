@@ -213,6 +213,15 @@ test('P0-2: humanizeError 收拢英文/网络/HTTP/上下文错误，并 100% �
   assert.doesNotMatch(rawJs.message, /Cannot read properties/);
   assert.match(rawJs.detail || '', /Cannot read properties/);
 
+  const netModel = humanizeError(new Error('流式模型请求失败（10 ms）：connection reset'), {
+    context: 'model',
+    code: 'MODEL_NETWORK'
+  });
+  assert.match(netModel.message, /模型连接暂时中断/);
+  assert.match(netModel.message, /进度已保存/);
+  assert.equal(netModel.action, 'retry');
+  assert.match(netModel.detail || '', /connection reset/);
+
   assert.equal(classifyModelError('ECONNREFUSED 127.0.0.1:11434').kind, 'network');
   assert.equal(classifyModelError('HTTP 503 Service Unavailable').kind, 'server');
   assert.equal(classifyModelError('context_length_exceeded').kind, 'context');

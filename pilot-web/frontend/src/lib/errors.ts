@@ -60,6 +60,14 @@ export function humanizeError(
     };
   }
 
+  if (code === 'MODEL_NETWORK') {
+    return {
+      message: '模型连接暂时中断，进度已保存；若自动重连未恢复，可直接点击继续执行。',
+      detail: raw || undefined,
+      action: 'retry'
+    };
+  }
+
   if (options.context === 'model' || code === 'MODEL_ERROR') {
     const model = classifyModelError(raw);
     if (model.kind !== 'unknown' && model.hint) {

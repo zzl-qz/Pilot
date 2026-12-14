@@ -760,8 +760,10 @@ export function createSessionStreams(
       // 仅在全屏审阅遮住对话列时再弹顶部/底部行动通知，避免双份报错并压住顶部任务目标条。
       if (event.type === 'run.failed' && get().ui.inspectorOpen && get().ui.reviewExpanded) {
         const failCode = String(event.payload?.code || '');
-        if (failCode === 'MODEL_ERROR' || failCode === 'CONTEXT_TOO_LARGE') {
-          const modelError = classifyModelError(failCode === 'CONTEXT_TOO_LARGE' ? 'CONTEXT_TOO_LARGE' : (event.payload?.message || ''));
+        if (failCode === 'MODEL_ERROR' || failCode === 'MODEL_NETWORK' || failCode === 'CONTEXT_TOO_LARGE') {
+          const modelError = failCode === 'MODEL_NETWORK'
+            ? { hint: '模型连接暂时中断，进度已保存；若自动重连未恢复，可直接重试继续执行。', action: 'retry' }
+            : classifyModelError(failCode === 'CONTEXT_TOO_LARGE' ? 'CONTEXT_TOO_LARGE' : (event.payload?.message || ''));
           if (modelError?.hint) {
             const action = modelError.action === 'compact'
               ? { label: '压缩上下文', onAction: () => { void get().compactContext(); } }
