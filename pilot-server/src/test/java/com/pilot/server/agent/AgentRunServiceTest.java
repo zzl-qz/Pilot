@@ -1531,8 +1531,21 @@ class AgentRunServiceTest {
                     new InMemorySettingsStore()),
                 snapshots, new RunRegistry(), RunRepository.noop(), conversations, plans, mapper, dataDir,
                 new QueuedMessageRepository(), metrics, taskControls, commandTasks, preparation,
-                new DeferredToolRegistry(), null, null, null);
+                new DeferredToolRegistry(), null, null, null) {
+                @Override
+                void prepareHook() {
+                    prepareCalls.incrementAndGet();
+                    if (prepareFailures.getAndUpdate(value -> Math.max(0, value - 1)) > 0) {
+                        throw new IllegalStateException("运行准备阶段意外失败");
+                    }
+                }
+            };
         }
+
+        /** 记录 prepareHook 被调用次数。 */
+        final AtomicInteger prepareCalls = new AtomicInteger();
+        /** 让接下来 N 轮运行的准备阶段各抛一次框架层异常，模拟磁盘/快照等基础设施的偶发故障。 */
+        final AtomicInteger prepareFailures = new AtomicInteger();
 
         void start() {
             runId = service.claimRun(sessionId).orElseThrow();
@@ -1788,11 +1801,13 @@ class AgentRunServiceTest {
                 }
             });
             fixture.service.networkReconnectDelayMs = 0L;
+            fixture.service.infrastructureRecoveryDelayMs = 0L;
+            fixture.service.retryBudgetSettings = new com.pilot.core.loop.RetryBudget.Settings(10, 5_000L, 5L, 20L, 20);
             String runId = fixture.service.claimRun(fixture.sessionId).orElseThrow();
             fixture.sessions.publish(fixture.sessionId, runId, new RunStarted("分析目录结构"));
             fixture.service.start(fixture.sessionId, runId, "分析目录结构");
-            assertEquals("FAILED:MODEL_ERROR:true", statuses.poll(35, TimeUnit.SECONDS));
-            assertEquals("COMPLETED", statuses.poll(15, TimeUnit.SECONDS), "可重试连接中断后应自动重连续跑直至完成");
+            assertEquals("FAILED:MODEL_NETWORK:true", statuses.poll(10, TimeUnit.SECONDS));
+            assertEquals("COMPLETED", statuses.poll(10, TimeUnit.SECONDS), "可重试连接中断后应自动重连续跑直至完成");
             assertTrue(observedEvents.stream().filter(RunContinued.class::isInstance).map(RunContinued.class::cast)
                 .anyMatch(c -> c.reason().contains("自动重连续跑")));
         }
@@ -1816,6 +1831,89 @@ class AgentRunServiceTest {
             assertTrue(statuses.poll(10, TimeUnit.SECONDS).startsWith("FAILED:MODEL_ERROR:"));
             assertEquals(null, statuses.poll(300, TimeUnit.MILLISECONDS), "永久错误（401）不得触发自动重连续跑");
             assertEquals(1, permCalls.get());
+        }
+    }
+
+    @Test
+    void autoRestartsAfterPreparingFailureOnFreshAndWarmSessions() throws Exception {
+        AtomicInteger modelCalls = new AtomicInteger();
+        List<String> receivedUserInputs = new CopyOnWriteArrayList<>();
+        ModelClient model = (messages, tools) -> {
+            modelCalls.incrementAndGet();
+            receivedUserInputs.addAll(userInputs(messages));
+            return done();
+        };
+        try (Fixture fixture = new Fixture(model, 8)) {
+            BlockingQueue<String> statuses = new LinkedBlockingQueue<>();
+            List<SessionEvent> observedEvents = new CopyOnWriteArrayList<>();
+            fixture.sessions.subscribe(fixture.sessionId, 0, envelope -> {
+                observedEvents.add(envelope.payload());
+                if (envelope.payload() instanceof RunCompleted) {
+                    statuses.offer("COMPLETED");
+                } else if (envelope.payload() instanceof RunFailed failed) {
+                    statuses.offer("FAILED:" + failed.code());
+                }
+            });
+            fixture.service.infrastructureRecoveryDelayMs = 0L;
+            fixture.prepareFailures.set(1);
+            String runId = fixture.service.claimRun(fixture.sessionId).orElseThrow();
+            fixture.sessions.publish(fixture.sessionId, runId, new RunStarted("分析目录结构"));
+            fixture.service.start(fixture.sessionId, runId, "分析目录结构");
+
+            fixture.awaitFinished("FAILED", "COMPLETED");
+            assertEquals("FAILED:INTERNAL_ERROR", statuses.poll(5, TimeUnit.SECONDS),
+                "准备阶段的一次性意外异常先以失败告知用户：" + observedEvents);
+            assertEquals("COMPLETED", statuses.poll(5, TimeUnit.SECONDS),
+                "首轮准备阶段失败重放原输入并完成：" + observedEvents);
+            assertEquals(2, fixture.prepareCalls.get());
+            assertEquals(1, modelCalls.get());
+            assertTrue(receivedUserInputs.contains("分析目录结构"),
+                "首轮准备阶段接手必须保留原始用户输入：" + receivedUserInputs);
+            assertTrue(observedEvents.stream().filter(RunContinued.class::isInstance).map(RunContinued.class::cast)
+                .anyMatch(c -> c.reason().contains("自动重新接手")), "续跑原因要写清是框架异常后的接手：" + observedEvents);
+        }
+
+        try (Fixture warm = new Fixture((messages, tools) -> done(), 8)) {
+            warm.conversations.save(warm.sessionId,
+                List.of(Message.user("上一轮输入"), Message.assistant("上一轮完成", List.of())));
+            warm.service.infrastructureRecoveryDelayMs = 0L;
+            warm.prepareFailures.set(1);
+            warm.start();
+            warm.awaitFinished("FAILED", "COMPLETED");
+            assertEquals(2, warm.prepareCalls.get());
+        }
+    }
+
+    @Test
+    void repeatedPrepareHookFailuresStopAfterBoundedAutoRestarts() throws Exception {
+        try (Fixture fixture = new Fixture((messages, tools) -> done(), 8)) {
+            fixture.service.infrastructureRecoveryDelayMs = 0L;
+            fixture.prepareFailures.set(10);
+            fixture.start();
+            fixture.awaitFinished("FAILED", "FAILED", "FAILED");
+
+            assertEquals(null, fixture.finished.poll(300, TimeUnit.MILLISECONDS),
+                "连续准备阶段异常达到上限后不得继续空转重启");
+            assertEquals(3, fixture.prepareCalls.get());
+            assertTrue(fixture.service.activeRun(fixture.sessionId).isEmpty(), "停止接手后必须释放会话运行槽位");
+        }
+    }
+
+    @Test
+    void modelExecutionExceptionDoesNotTriggerInfrastructureAutoRestart() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        // 模型客户端执行期内抛出的未受检异常属于已结算的模型失败，不得由框架层自动接手重跑
+        ModelClient model = (messages, tools) -> {
+            calls.incrementAndGet();
+            throw new IllegalStateException("模型客户端意外错误");
+        };
+        try (Fixture fixture = new Fixture(model, 8)) {
+            fixture.service.infrastructureRecoveryDelayMs = 0L;
+            fixture.start();
+            fixture.awaitFinished("FAILED");
+            assertEquals(1, calls.get());
+            assertEquals(null, fixture.finished.poll(300, TimeUnit.MILLISECONDS),
+                "执行阶段模型失败不应触发框架自动接手");
         }
     }
 

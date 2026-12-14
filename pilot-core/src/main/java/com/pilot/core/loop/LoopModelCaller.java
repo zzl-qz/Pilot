@@ -347,7 +347,10 @@ final class LoopModelCaller {
                 state.attempt = 0;
                 return null;
             }
-            throw stop;
+            // 网络类失败重试到熔断也不是永久错误：记 MODEL_NETWORK，服务层会按「可重连续跑」接手，
+            // 而不是让用户看到一条失败后只能手动点继续
+            throw kind == ModelFailureKind.NETWORK
+                ? new ExecutionPolicy.Stop(RunFailureCode.MODEL_NETWORK, stop.getMessage()) : stop;
         }
         state.attempt = decision.attempt();
         events.accept(new RunRetrying(state.attempt, decision.delayMs(), Texts.oneLine(reason, 300),

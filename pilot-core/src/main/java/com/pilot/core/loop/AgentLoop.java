@@ -912,7 +912,7 @@ public final class AgentLoop {
             List<Message> messages = context.messages();
             messages.add(Message.assistant(stop.finalText(), List.of()));
             emitFinalTextBlock(stop.finalText(), "", context.events());
-            context.events().accept(new RunFailed(RunFailureCode.CONTEXT_TOO_LARGE, stop.finalText(), false));
+            context.events().accept(new RunFailed(RunFailureCode.CONTEXT_TOO_LARGE, stop.finalText(), true));
             return new Result(stop.finalText(), stop.failureCode(), conversation(messages),
                 List.copyOf(context.changedFiles()), List.copyOf(context.checks()), planSnapshot());
         }
@@ -1672,7 +1672,7 @@ public final class AgentLoop {
         String finalText = "本轮未能完整结束（" + code + "）：" + Texts.oneLine(reason, 500) + (RunFailureCode.NO_PROGRESS.is(code)
             ? "\n\n已有进度已保存。可以先继续一次推进未完成步骤，或直接补充要执行的命令与资料后重新发送。" : "\n\n已有进度已保存。请根据上面的原因补充条件或选择继续执行。");
         if (!cancellation.cancelled() && !WireEnum.in(code, RunFailureCode.NO_PROGRESS, RunFailureCode.MODEL_ERROR,
-            RunFailureCode.MODEL_INCOMPLETE)) {
+            RunFailureCode.MODEL_NETWORK, RunFailureCode.MODEL_INCOMPLETE)) {
             try {
                 if (executionPolicy != null) {
                     executionPolicy.beginFinalization();

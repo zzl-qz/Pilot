@@ -1166,6 +1166,26 @@ class AgentLoopTest {
     }
 
     @Test
+    void permanentModelFailureIsNotRetriedButStaysManuallyResumable() {
+        AtomicInteger calls = new AtomicInteger();
+        ModelClient failing = (messages, tools) -> {
+            calls.incrementAndGet();
+            throw ModelClientException.httpError(ModelFailureKind.PERMANENT, 401, -1L, "invalid api key");
+        };
+        AgentLoop loop = new AgentLoop(failing, registry(), readOnlyGate(), config(8, 3));
+
+        AgentLoop.Result result = loop.run("你好", List.of(), events::add);
+
+        assertEquals("MODEL_ERROR", result.failureCode());
+        assertEquals(1, calls.get(), "鉴权类永久错误重试也不会变好，只能请求一次");
+        RunFailed failed =
+            events.stream().filter(RunFailed.class::isInstance).map(RunFailed.class::cast).findFirst().orElseThrow();
+        assertTrue(failed.retryable(), "内存记忆已保留，修好凭证后可以人工继续");
+        assertFalse(ModelRetryPolicy.classify(new ModelClientException(ModelFailureKind.PERMANENT, "HTTP 401", null))
+            .retryable(), "永久错误本身不应被重试策略当作可重试");
+    }
+
+    @Test
     void retriesTransientModelFailureUntilItSucceeds() {
         AtomicInteger calls = new AtomicInteger();
         ModelClient client = (messages, tools) -> {
@@ -1569,10 +1589,12 @@ class AgentLoopTest {
 
         AgentLoop.Result result = loop.run("你好", List.of(), events::add);
 
-        assertEquals("MODEL_ERROR", result.failureCode());
-        assertEquals(ModelRetryPolicy.CONNECTION_BREAKER_FAILURES, calls.get(), "同一端点连续达到熔断次数连接级失败即停止重试，不再等到退避预算耗尽");
+        assertEquals("MODEL_NETWORK", result.failureCode());
+        assertEquals(RunOutcome.FAILED, result.outcome());
+        assertEquals(ModelRetryPolicy.CONNECTION_BREAKER_FAILURES, calls.get(), "同一端点连续达到熔断次数连接级失败即停止重试，且收尾不再额外请求模型");
         RunFailed failed =
             events.stream().filter(RunFailed.class::isInstance).map(RunFailed.class::cast).findFirst().orElseThrow();
+        assertEquals("MODEL_NETWORK", failed.code());
         assertTrue(failed.retryable(), "熔断后进度已保存，可继续执行");
     }
 

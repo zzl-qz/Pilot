@@ -142,6 +142,10 @@ public class AgentRunService implements RunStarter {
     private final AutoContinuePolicy autoContinuePolicy;
     long networkReconnectDelayMs =
         Long.getLong("pilot.retry.network-reconnect-delay-ms", DEFAULT_NETWORK_RECONNECT_DELAY_MS);
+    /** 框架层意外异常的接手冷却：网络抖动等几秒正常，但确定性异常不能无限冷却重试。 */
+    long infrastructureRecoveryDelayMs = Long.getLong("pilot.agent.infrastructure-recovery-delay-ms", 5_000L);
+    /** 测试接缝：覆盖循环内模型请求重试预算，避免测试被默认 1s→16s 退避拖慢。 */
+    com.pilot.core.loop.RetryBudget.Settings retryBudgetSettings;
     /** 会话级已启用的延迟工具，按激活顺序保存，让续跑与追问沿用同一个尾部扩展段。 */
     private final AgentRunPreparation preparation;
     private final DeferredToolRegistry deferredTools;
@@ -998,6 +1002,10 @@ public class AgentRunService implements RunStarter {
         }
     }
 
+    /** 测试接缝：准备阶段真正开始前的钩子，测试可覆盖它注入一次性的框架层故障。 */
+    void prepareHook() {
+    }
+
     private void executeOnWorker(String sessionId, String runId, String input, List<Attachment> attachments,
         List<Integer> imagePositions, RunHandle handle, boolean continuation) {
         boolean alreadyCancelled;
@@ -1013,14 +1021,21 @@ public class AgentRunService implements RunStarter {
         String status = TaskControlStatus.FAILED.name();
         boolean continued = false;
         boolean resultCaptured = false;
+        boolean infrastructureFailure = false;
+        boolean failedByCancellation = false;
+        RunPhase runPhase = RunPhase.PREPARING;
         try {
+            prepareHook();
             BudgetProgress before = BudgetProgress.from(plans.load(sessionId), taskControls.load(sessionId));
             PreparedRunContext runContext = prepareExecutionContext(sessionId, runId, input,
                 attachments != null && !attachments.isEmpty(), handle, continuation);
             ExecutionRunContext execution = configureExecutionContext(sessionId, runId, runContext, handle);
+            runPhase = RunPhase.EXECUTING;
             status = execute(sessionId, runId, input, attachments, imagePositions, handle, continuation, execution);
+            runPhase = RunPhase.SETTLING;
             captureResult(sessionId, runId);
             resultCaptured = true;
+            autoContinuePolicy.noteRunSettled(sessionId);
             continued = continueAfterRun(sessionId, runId, status, handle, before);
         } catch (Throwable e) {
             log.error("Run {} 收尾失败", runId, e);
@@ -1028,16 +1043,47 @@ public class AgentRunService implements RunStarter {
             String detail = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
             publish(sessionId, runId,
                 new RunFailed(RunFailureCode.INTERNAL_ERROR, "执行失败：" + detail, !(e instanceof Error)));
+            // 用户取消或虚拟机级错误不接手；其余意外异常在槽位释放后自动再跑一轮。
+            // 循环已把模型错误写进运行结果的除外：鉴权/额度/不支持重试不会变好，框架层再接手只会空转。
+            infrastructureFailure =
+                runPhase != RunPhase.EXECUTING && !handle.settledModelFailure && !isSettledModelFailure(status);
+            failedByCancellation = handle.cancelled.get();
             if (e instanceof VirtualMachineError || e instanceof ThreadDeath) {
                 throw (Error)e;
             }
         } finally {
-            finishWorkerLifecycle(sessionId, runId, handle, status, continued, resultCaptured, startedAt);
+            RecoveryOrigin recoveryOrigin = infrastructureFailure && !failedByCancellation
+                ? new RecoveryOrigin(runPhase, continuation, input, attachments, imagePositions) : null;
+            finishWorkerLifecycle(sessionId, runId, handle,
+                new WorkerOutcome(status, continued, resultCaptured, startedAt, recoveryOrigin));
         }
     }
 
-    private void finishWorkerLifecycle(String sessionId, String runId, RunHandle handle, String status,
-        boolean continued, boolean resultCaptured, long startedAt) {
+    /**
+     * 这一轮跑到哪一步。循环内部已经按分类处理过模型错误（含重试/故障转移），
+     * 从循环里漏出来的异常不算框架故障；只有准备或收尾阶段炸掉才值得原地再跑一轮。
+     */
+    private enum RunPhase {
+        PREPARING, EXECUTING, SETTLING
+    }
+
+    private record RecoveryOrigin(RunPhase phase, boolean continuation, String input, List<Attachment> attachments,
+        List<Integer> imagePositions) {
+    }
+
+    private record WorkerOutcome(String status, boolean continued, boolean resultCaptured, long startedAt,
+        RecoveryOrigin recoveryOrigin) {
+    }
+
+    /** 循环已经把模型错误写进运行结果时，异常只是同一个错误的余波，不再当成框架故障重跑。 */
+    private static boolean isSettledModelFailure(String status) {
+        return RunFailureCode.MODEL_ERROR.is(status) || RunFailureCode.MODEL_NETWORK.is(status)
+            || RunFailureCode.MODEL_INCOMPLETE.is(status) || RunFailureCode.MODEL_REPEATED.is(status);
+    }
+
+    private void finishWorkerLifecycle(String sessionId, String runId, RunHandle handle, WorkerOutcome outcome) {
+        String status = outcome.status();
+        boolean continued = outcome.continued();
         synchronized (handle) {
             handle.workerThread = null;
             handle.accepting = false;
@@ -1061,7 +1107,7 @@ public class AgentRunService implements RunStarter {
         if (runStates != null) {
             runStates.finish(sessionId, runId, recordedStatus);
         }
-        if (!resultCaptured) {
+        if (!outcome.resultCaptured()) {
             captureResult(sessionId, runId);
         }
         extensions.cancelSubagents(runId);
@@ -1083,7 +1129,10 @@ public class AgentRunService implements RunStarter {
         } catch (RuntimeException e) {
             log.error("会话 {} 的排队消息交接失败，保留队列等待重试", sessionId, e);
         } finally {
-            metrics.recordRun(status, System.currentTimeMillis() - startedAt);
+            metrics.recordRun(status, System.currentTimeMillis() - outcome.startedAt());
+        }
+        if (outcome.recoveryOrigin() != null && !continued) {
+            continueAfterInfrastructureFailure(sessionId, runId, status, handle, outcome.recoveryOrigin());
         }
     }
 
@@ -1402,35 +1451,94 @@ public class AgentRunService implements RunStarter {
         AutoContinuePolicy.Decision decision = autoContinuePolicy.decide(sessionId, runId, status,
             new AutoContinuePolicy.RunSignals(handle.cancelled.get(), handle.transientModelError), before);
         if (decision instanceof AutoContinuePolicy.Continue cont) {
-            return startContinuationRun(sessionId, handle, cont.attempt(), cont.cap(), cont.reason(), "自动续跑启动失败：",
-                null);
+            return startContinuationRun(sessionId, "run_" + UUID.randomUUID(), handle,
+                new RunContinued(cont.attempt(), cont.cap(), cont.reason()), "自动续跑启动失败：", null);
         }
         if (decision instanceof AutoContinuePolicy.Reconnect reconnect) {
             if (!waitReconnectCooldown(handle)) {
                 autoContinuePolicy.abandonReconnect(sessionId);
                 return false;
             }
-            return startContinuationRun(sessionId, handle, reconnect.attempt(), reconnect.cap(), reconnect.reason(),
-                "网络自动续跑启动失败：", () -> autoContinuePolicy.abandonReconnect(sessionId));
+            return startContinuationRun(sessionId, "run_" + UUID.randomUUID(), handle,
+                new RunContinued(reconnect.attempt(), reconnect.cap(), reconnect.reason()), "网络自动续跑启动失败：",
+                () -> autoContinuePolicy.abandonReconnect(sessionId));
         }
         return false;
     }
 
-    private boolean startContinuationRun(String sessionId, RunHandle handle, int attempt, int cap, String reason,
+    /**
+     * 框架层意外异常（不是模型/网络问题）后的自动接手：首轮准备阶段可按原输入重放，
+     * 其余阶段只要已有落盘记忆就续跑。调用点在会话槽位释放之后，需重新原子占位。
+     */
+    private boolean continueAfterInfrastructureFailure(String sessionId, String runId, String status, RunHandle handle,
+        RecoveryOrigin origin) {
+        boolean replayPreparingInput = origin.phase() == RunPhase.PREPARING && !origin.continuation()
+            && origin.input() != null && !origin.input().isBlank();
+        AutoContinuePolicy.Decision decision =
+            autoContinuePolicy.decideAfterInfrastructureFailure(sessionId, runId, status, replayPreparingInput);
+        if (!(decision instanceof AutoContinuePolicy.Reconnect reconnect)) {
+            return false;
+        }
+        if (!waitCooldown(handle, infrastructureRecoveryDelayMs)) {
+            autoContinuePolicy.abandonReconnect(sessionId);
+            return false;
+        }
+        String nextRunId = claimRun(sessionId, handle.planMode ? "plan" : "act", handle.collaborative).orElse(null);
+        if (nextRunId == null) {
+            autoContinuePolicy.abandonReconnect(sessionId);
+            return false;
+        }
+        RunContinued continuedEvent = new RunContinued(reconnect.attempt(), reconnect.cap(), reconnect.reason());
+        if (replayPreparingInput) {
+            return startPreparedReplayRun(sessionId, nextRunId, handle, origin, continuedEvent);
+        }
+        return startContinuationRun(sessionId, nextRunId, handle, continuedEvent, "意外异常后自动续跑启动失败：",
+            () -> autoContinuePolicy.abandonReconnect(sessionId));
+    }
+
+    private boolean startPreparedReplayRun(String sessionId, String runId, RunHandle handle, RecoveryOrigin origin,
+        RunContinued continuedEvent) {
+        List<Attachment> safeAttachments = Copies.list(origin.attachments());
+        List<Integer> safePositions = Copies.list(origin.imagePositions());
+        TaskControlService.TaskContract previous = taskControls.load(sessionId);
+        TaskControlService.Requirements requirements = previous == null ? null
+            : new TaskControlService.Requirements(previous.constraints(), previous.acceptance(),
+                previous.automation());
+        LaunchOptions options = LaunchOptions.begin().skill(handle.skill).planMode(handle.planMode)
+            .collaborative(handle.collaborative).reasoningEffort(handle.reasoningEffort)
+            .modelProfileId(handle.modelProfileId).boost(handle.boostMode);
+        return startRecoveredRun(sessionId, runId,
+            new RecoveredLaunch(new RunStarted(origin.input(), safeAttachments, safePositions), continuedEvent,
+                origin.input(), safeAttachments, safePositions, requirements, options, "意外异常后自动重新接手启动失败：",
+                () -> autoContinuePolicy.abandonReconnect(sessionId)));
+    }
+
+    private boolean startContinuationRun(String sessionId, String runId, RunHandle handle, RunContinued continuedEvent,
         String failurePrefix, Runnable onFailure) {
-        String runId = "run_" + UUID.randomUUID();
+        return startRecoveredRun(sessionId, runId,
+            new RecoveredLaunch(new RunStarted("（继续上一次未完成的任务）"), continuedEvent, null, List.of(), List.of(), null,
+                LaunchOptions.continuation(handle), failurePrefix, onFailure));
+    }
+
+    private record RecoveredLaunch(RunStarted startedEvent, RunContinued continuedEvent, String input,
+        List<Attachment> attachments, List<Integer> imagePositions, TaskControlService.Requirements requirements,
+        LaunchOptions options, String failurePrefix, Runnable onFailure) {
+    }
+
+    private boolean startRecoveredRun(String sessionId, String runId, RecoveredLaunch spec) {
         try {
-            publish(sessionId, runId, new RunStarted("（继续上一次未完成的任务）"));
-            publish(sessionId, runId, new RunContinued(attempt, cap, reason));
-            launch(sessionId, runId, null, List.of(), List.of(), null, LaunchOptions.continuation(handle));
+            publish(sessionId, runId, spec.startedEvent());
+            publish(sessionId, runId, spec.continuedEvent());
+            launch(sessionId, runId, spec.input(), spec.attachments(), spec.imagePositions(), spec.requirements(),
+                spec.options());
             return true;
         } catch (RuntimeException e) {
-            if (onFailure != null) {
-                onFailure.run();
+            if (spec.onFailure() != null) {
+                spec.onFailure().run();
             }
             taskControls.status(sessionId, TaskControlStatus.FAILED);
             String detail = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
-            publish(sessionId, runId, new RunFailed(RunFailureCode.INTERNAL_ERROR, failurePrefix + detail, true));
+            publish(sessionId, runId, new RunFailed(RunFailureCode.INTERNAL_ERROR, spec.failurePrefix() + detail, true));
             registry.unregister(runId);
             if (runStates != null) {
                 runStates.finish(sessionId, runId, TaskControlStatus.FAILED.name());
@@ -1440,7 +1548,11 @@ public class AgentRunService implements RunStarter {
     }
 
     private boolean waitReconnectCooldown(RunHandle handle) {
-        long remaining = networkReconnectDelayMs;
+        return waitCooldown(handle, networkReconnectDelayMs);
+    }
+
+    private boolean waitCooldown(RunHandle handle, long delayMs) {
+        long remaining = delayMs;
         while (remaining > 0L) {
             if (handle.cancelled.get()) {
                 return false;
@@ -1715,6 +1827,9 @@ public class AgentRunService implements RunStarter {
                     : journals.forWorkspace(sessionId, toolFactory.resolve(workspace)));
 
         com.pilot.core.tool.runtime.ReadGuard readGuard = runContext.readGuard();
+        if (retryBudgetSettings != null) {
+            loop.withRetryBudget(new com.pilot.core.loop.RetryBudget(retryBudgetSettings));
+        }
         if (readGuard != null) {
             loop.withContextShrinkListener(readGuard::invalidateDeliveredViews);
             if (continuation) {
@@ -1839,7 +1954,7 @@ public class AgentRunService implements RunStarter {
             String reason = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
             taskControls.status(sessionId, TaskControlStatus.FAILED);
             finishSnapshots(runId);
-            publish(sessionId, runId, new RunFailed(RunFailureCode.INTERNAL_ERROR, "执行失败：" + reason, false));
+            publish(sessionId, runId, new RunFailed(RunFailureCode.INTERNAL_ERROR, "执行失败：" + reason, true));
             return TaskControlStatus.FAILED.name();
         } finally {
             if (!review.active()) {
@@ -2128,7 +2243,12 @@ public class AgentRunService implements RunStarter {
                     delivered = new RunFailed(RunFailureCode.INTERRUPTED, handle.interruptedReason, true);
                 }
             } else if (event instanceof RunFailed failed) {
-                if (RunFailureCode.MODEL_ERROR.is(failed.code()) && failed.retryable() && handle.sawRetryOrWakeup) {
+                if (isSettledModelFailure(failed.code())) {
+                    handle.settledModelFailure = true;
+                }
+                // 网络类失败自然属于「可重连续跑」，不必先观察到重试事件：连接被直接切断时没有重试窗口
+                if ((RunFailureCode.MODEL_ERROR.is(failed.code()) && failed.retryable() && handle.sawRetryOrWakeup)
+                    || RunFailureCode.MODEL_NETWORK.is(failed.code())) {
                     handle.transientModelError = true;
                 }
                 taskControls.status(sessionId, failureTaskStatus(failed.code()));

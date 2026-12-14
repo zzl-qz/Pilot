@@ -14,10 +14,10 @@ class RunFailureCodeTest {
     @Test
     void namesStayEqualToWireStrings() {
         assertEquals(
-            List.of("CANCELLED", "BUDGET_EXHAUSTED", "CONTEXT_TOO_LARGE", "MODEL_ERROR", "MODEL_INCOMPLETE",
-                "MODEL_REPEATED", "OUTPUT_LIMIT", "MAX_STEPS", "TASK_INCOMPLETE", "NO_PROGRESS", "WAITING",
-                "NEED_INPUT", "BLOCKED", "BUDGET_LIMITED", "REVIEW_UNAVAILABLE", "VERIFICATION_FAILED", "PAUSED",
-                "INTERRUPTED", "INTERNAL_ERROR", "START_FAILED", "QUEUE_START_FAILED"),
+            List.of("CANCELLED", "BUDGET_EXHAUSTED", "CONTEXT_TOO_LARGE", "MODEL_ERROR", "MODEL_NETWORK",
+                "MODEL_INCOMPLETE", "MODEL_REPEATED", "OUTPUT_LIMIT", "MAX_STEPS", "TASK_INCOMPLETE", "NO_PROGRESS",
+                "WAITING", "NEED_INPUT", "BLOCKED", "BUDGET_LIMITED", "REVIEW_UNAVAILABLE", "VERIFICATION_FAILED",
+                "PAUSED", "INTERRUPTED", "INTERNAL_ERROR", "START_FAILED", "QUEUE_START_FAILED"),
             Arrays.stream(RunFailureCode.values()).map(Enum::name).toList());
     }
 

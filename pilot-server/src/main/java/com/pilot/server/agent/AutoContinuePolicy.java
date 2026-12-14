@@ -32,6 +32,9 @@ final class AutoContinuePolicy {
     private static final int MAX_GOAL_ROUNDS = Integer.getInteger("pilot.agent.max-goal-rounds", 32);
     private static final int MAX_NETWORK_AUTO_RECONNECT =
         Integer.getInteger("pilot.retry.network-auto-reconnect-attempts", 2);
+    /** 连续这么多轮都是框架异常就不再加尝试：同一处代代码 bug 重地接手只会空转耗额度。 */
+    private static final int MAX_CONSECUTIVE_INTERNAL_ERRORS =
+        Integer.getInteger("pilot.agent.max-consecutive-internal-errors", 2);
 
     private final PlanRepository plans;
     private final TaskControlService taskControls;
@@ -41,6 +44,9 @@ final class AutoContinuePolicy {
     private final ConcurrentMap<String, Integer> autoContinueAttempts = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, String> autoContinueSignature = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, Integer> networkReconnectAttempts = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, Integer> consecutiveInternalErrors = new ConcurrentHashMap<>();
+    int maxNetworkAutoReconnect = MAX_NETWORK_AUTO_RECONNECT;
+    int maxConsecutiveInternalErrors = MAX_CONSECUTIVE_INTERNAL_ERRORS;
 
     AutoContinuePolicy(PlanRepository plans, TaskControlService taskControls, RunStateTracker runStates,
         ConversationRepository conversations, AgentProperties properties) {
@@ -110,18 +116,68 @@ final class AutoContinuePolicy {
 
     /** 网络重连只能基于已落盘的记忆继续；否则重连一个没有历史的会话没有意义。 */
     private Decision reconnectDecision(String sessionId, String runId, String status, RunSignals signals) {
-        if (!TaskControlStatus.FAILED.is(status) || !signals.transientModelError() || signals.cancelled()
-            || runStates != null && runStates.leaseLost(runId) || MAX_NETWORK_AUTO_RECONNECT <= 0
+        if (!TaskControlStatus.FAILED.is(status) || signals.cancelled()
+            || runStates != null && runStates.leaseLost(runId) || maxNetworkAutoReconnect <= 0
             || conversations.load(sessionId).isEmpty()) {
             return null;
         }
+        return reconnectAttempt(sessionId, signals.transientModelError(),
+            "检测到网络断开或服务端波动导致运行中断，进度已保存，正在自动重连续跑第 ");
+    }
+
+    /** 共用同一个有界计数；超出上限或无需重连时返回 null。 */
+    private Decision reconnectAttempt(String sessionId, boolean trigger, String reasonPrefix) {
+        if (!trigger) {
+            return null;
+        }
         int attempt = networkReconnectAttempts.merge(sessionId, 1, Integer::sum);
-        if (attempt > MAX_NETWORK_AUTO_RECONNECT) {
+        if (attempt > maxNetworkAutoReconnect) {
             networkReconnectAttempts.remove(sessionId);
             return null;
         }
-        String reason = "检测到网络断开或服务端波动导致运行中断，进度已保存，正在自动重连续跑第 " + attempt + "/" + MAX_NETWORK_AUTO_RECONNECT + " 次";
-        return new Reconnect(attempt, MAX_NETWORK_AUTO_RECONNECT, reason);
+        return new Reconnect(attempt, maxNetworkAutoReconnect,
+            reasonPrefix + attempt + "/" + maxNetworkAutoReconnect + " 次");
+    }
+
+    /** 一轮正常跑完（无论成功、失败还是用户取消）就清掉连续异常计数。 */
+    void noteRunSettled(String sessionId) {
+        consecutiveInternalErrors.remove(sessionId);
+    }
+
+    /**
+     * 本轮以框架异常收尾后的接手判断；返回 {@code null} 表示不继续。
+     *
+     * <p>不看 {@code failed.retryable} 标记，也不要求 {@link RunSignals#transientModelError()}：
+     * 那个标记是给模型错误用的，普通意外异常根本走不到它。
+     *
+     * <p>首轮准备阶段在历史尚未落盘前失败时允许以原输入重放一次；若是续跑或收尾阶段异常，
+     * 仍要求已有持久化历史记忆可续。连续异常或接手总次数任意一个触顶即停，把现场交给用户。
+     */
+    Decision decideAfterInfrastructureFailure(String sessionId, String runId, String status) {
+        return decideAfterInfrastructureFailure(sessionId, runId, status, false);
+    }
+
+    Decision decideAfterInfrastructureFailure(String sessionId, String runId, String status, boolean canReplayInput) {
+        if (!TaskControlStatus.FAILED.is(status) || runStates != null && runStates.leaseLost(runId)
+            || maxNetworkAutoReconnect <= 0 || maxConsecutiveInternalErrors <= 0
+            || (!canReplayInput && conversations.load(sessionId).isEmpty())) {
+            return null;
+        }
+        // 同一处代码 bug 会让每一轮在同一位置抛异常，连续到上限就停下来，把现场交给用户
+        int consecutive = consecutiveInternalErrors.merge(sessionId, 1, Integer::sum);
+        if (consecutive > maxConsecutiveInternalErrors) {
+            log.warn("会话 {} 连续 {} 轮在框架层抛异常，停止自动接手", sessionId, consecutive);
+            clearReconnectCounters(sessionId);
+            return null;
+        }
+        int attempt = networkReconnectAttempts.merge(sessionId, 1, Integer::sum);
+        if (attempt > maxNetworkAutoReconnect) {
+            log.warn("会话 {} 意外异常自动接手次数 {}/{} 已耗尽，停止继续接手", sessionId, attempt, maxNetworkAutoReconnect);
+            clearReconnectCounters(sessionId);
+            return null;
+        }
+        return new Reconnect(attempt, maxNetworkAutoReconnect,
+            "检测到运行框架意外异常（非用户取消），进度已保存，正在自动重新接手第 " + attempt + "/" + maxNetworkAutoReconnect + " 次");
     }
 
     /** 目标模式且还没核验通过、也不是在等用户时，步数用完不应结束整个任务。 */
@@ -143,15 +199,19 @@ final class AutoContinuePolicy {
     }
 
     void forget(String sessionId) {
-        autoContinueAttempts.remove(sessionId);
-        autoContinueSignature.remove(sessionId);
-        networkReconnectAttempts.remove(sessionId);
+        reset(sessionId);
+        clearReconnectCounters(sessionId);
     }
 
-    /** 重连没有真正启动：网络计数与普通续跑计数一起清掉，和重连失败后继续走普通判断一致。 */
+    /** 重连没有真正启动：网络计数、连续异常计数与普通续跑计数一起清掉，避免残留状态。 */
     void abandonReconnect(String sessionId) {
-        networkReconnectAttempts.remove(sessionId);
+        clearReconnectCounters(sessionId);
         reset(sessionId);
+    }
+
+    private void clearReconnectCounters(String sessionId) {
+        networkReconnectAttempts.remove(sessionId);
+        consecutiveInternalErrors.remove(sessionId);
     }
 
     private void reset(String sessionId) {

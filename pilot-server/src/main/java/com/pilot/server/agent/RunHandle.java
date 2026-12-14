@@ -40,6 +40,7 @@ final class RunHandle {
     volatile boolean paused;
     volatile boolean sawRetryOrWakeup;
     volatile boolean transientModelError;
+    volatile boolean settledModelFailure;
     /** 上一轮为规划模式且本轮携带明确批准指令切入执行模式：直接进入 IMPLEMENTING，保留原目标与计划清单。 */
     volatile boolean planApprovedFromPriorTurn;
     /** 本次运行是否为续跑（自动续跑 / PAUSED 恢复 / 重启接管）。 */
