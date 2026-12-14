@@ -1,5 +1,7 @@
 package com.pilot.core.loop;
 
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -53,6 +55,7 @@ import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.ToolResults;
 import com.pilot.core.tool.WritesFiles;
+import com.pilot.core.tool.file.ReadFileTool;
 import com.pilot.core.tool.runtime.ToolCallJournal;
 import com.pilot.core.tool.runtime.ToolOutputArchiveReference;
 import com.pilot.core.trace.TraceRecorder;
@@ -247,6 +250,7 @@ public final class ToolExecutor {
                 execution = ToolResult.text(workflowBlock);
             } else {
                 invocation.replayed = replay(call, tool.get());
+                syncReadGuardAfterReplay(tool.get(), invocation.replayed);
                 AtomicBoolean userApproved = new AtomicBoolean(false);
                 execution = invocation.replayed != null
                     ? ToolResult.text(
@@ -393,32 +397,55 @@ public final class ToolExecutor {
         // run_command 首次输出 > 6k 即定型；command_logs 属于显式分页读取，保留 <= 8,192（不触发二次截断）的请求切片原文。
         int compactTrigger = ToolNames.RUN_COMMAND.equals(call.name()) ? ToolOutputPresenter.COMPACT_TRIGGER_CHARS
             : ToolNames.COMMAND_LOGS.equals(call.name()) ? 8_192 : Integer.MAX_VALUE;
-        if (journalRunId != null && !ToolNames.READ_TOOL_OUTPUT.equals(call.name())) {
+        if (journalRunId == null || ToolNames.READ_TOOL_OUTPUT.equals(call.name())) {
+            return result;
+        }
+        try {
+            journal.recordObservation(journalRunId, call, result);
+            if (!Objects.equals(result, journal.observation(journalRunId, call.callId()).orElse(null))) {
+                return archiveReader ? result : result + "\n" + ToolOutputArchiveReference.UNARCHIVED_MARKER;
+            }
+            String archiveRef = "\n[工具输出存档 run_id=" + journalRunId + " call_id=" + call.callId()
+                + "；使用 read_tool_output 分页读取，禁止重放原操作]";
+            if (result.length() > compactTrigger) {
+                String compacted = ToolOutputPresenter.compactCommandOutput(result, "");
+                if (!postHookSection.isBlank() && !compacted.contains(postHookSection.strip())) {
+                    compacted = compacted + postHookSection;
+                }
+                // 归档引用必须压在整个结果的最末尾：ToolOutputArchiveReference 依赖行尾锚点识别，
+                // 任何尾随文本（尤其是 PostToolUse 反馈）都会让压缩阶段丢失这条找回原文的线索。
+                return compacted + archiveRef;
+            }
+            if (!archiveReader
+                && (result.length() >= 4_000 || result.contains("已截断") || result.contains("后续日志使用"))) {
+                // 短结果第一屏已经看全，不再提示去读存档。长结果被压缩裁掉时仍靠这句找回原文。
+                return result + archiveRef;
+            }
+            return result;
+        } catch (RuntimeException ignored) {
+            return archiveReader ? result : result + "\n" + ToolOutputArchiveReference.UNARCHIVED_MARKER;
+        }
+    }
+
+    /** 回放已成功的写文件调用时同步读守卫：续跑后再编辑同一文件不该被判成「未读 / 外部变更」。 */
+    private void syncReadGuardAfterReplay(Tool tool, ToolCallJournal.Recorded replayed) {
+        if (replayed == null || !(tool instanceof WritesFiles)) {
+            return;
+        }
+        if (!(tools.find(ToolNames.READ_FILE).orElse(null) instanceof ReadFileTool reader)) {
+            return;
+        }
+        for (String changed : replayed.changedPaths()) {
             try {
-                journal.recordObservation(journalRunId, call, result);
-                if (Objects.equals(result, journal.observation(journalRunId, call.callId()).orElse(null))) {
-                    String archiveRef = "\n[工具输出存档 run_id=" + journalRunId + " call_id=" + call.callId()
-                        + "；使用 read_tool_output 分页读取，禁止重放原操作]";
-                    if (result.length() > compactTrigger) {
-                        result = ToolOutputPresenter.compactCommandOutput(result, archiveRef);
-                        if (!postHookSection.isBlank() && !result.contains(postHookSection.strip())) {
-                            result = result + postHookSection;
-                        }
-                    } else if (!archiveReader
-                        && (result.length() >= 4_000 || result.contains("已截断") || result.contains("后续日志使用"))) {
-                        // 短结果第一屏已经看全，不再提示去读存档。长结果被压缩裁掉时仍靠这句找回原文。
-                        result += archiveRef;
-                    }
-                } else if (!archiveReader) {
-                    result += "\n" + ToolOutputArchiveReference.UNARCHIVED_MARKER;
+                Path resolved = reader.resolve(changed);
+                // 只登记真实存在的普通文件：已删除或目录路径不该留下幽灵读记录
+                if (Files.isRegularFile(resolved, LinkOption.NOFOLLOW_LINKS)) {
+                    reader.guard().observed(resolved);
                 }
             } catch (RuntimeException ignored) {
-                if (!archiveReader) {
-                    result += "\n" + ToolOutputArchiveReference.UNARCHIVED_MARKER;
-                }
+                // 可能已不在工作区内：交给后续读守卫自行判定，不阻断回放
             }
         }
-        return result;
     }
 
     private static String combineHookFeedback(Result hookResult) {

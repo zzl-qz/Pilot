@@ -121,6 +121,13 @@ public final class ContextCompactor {
     /** 小于这个长度的工具输出不值得替换，占位符本身也要占地方。 */
     private static final int PRUNE_MIN_CHARS = 4_000;
     private static final String PRUNED_PREFIX = "[旧工具输出已清理";
+    /**
+     * 未归档输出没有可回读的替代品，正常情况不清理；但超过这个长度时宁可只留头尾，
+     * 也不能让一条没法归档的超大输出永久占满上下文（多少次压缩都压不掉）。
+     */
+    private static final int UNARCHIVED_KEEP_MAX_CHARS = 32_000;
+    private static final String UNARCHIVED_TRUNCATED_NOTE =
+        "[超大工具输出未能归档，已因上下文压力只保留头尾；需要原文请重新执行只读操作]";
 
     /**
      * 首尾截断的参数，对齐 dsh 的工具结果裁剪：超过 8192 字才动，
@@ -571,7 +578,7 @@ public final class ContextCompactor {
             // 激活的技能指引（use_skill）不参与第一层占位符清理，避免执行中途失活。
             if (i >= Math.min(observedThroughIndex, messages.size())
                 || (seenChars <= keepChars && seenTokens <= keepTokens) || length < PRUNE_MIN_CHARS
-                || message.content().startsWith(PRUNED_PREFIX) || isUnarchivedToolOutput(message)
+                || message.content().startsWith(PRUNED_PREFIX) || keepUnarchived(message)
                 || ToolNames.USE_SKILL.equals(toolNames.get(message.toolCallId()))) {
                 continue;
             }
@@ -627,6 +634,11 @@ public final class ContextCompactor {
     private static boolean isUnarchivedToolOutput(Message message) {
         return message != null && "tool".equals(message.role())
             && ToolOutputArchiveReference.isUnarchived(message.content());
+    }
+
+    /** 未归档输出只有在小到不值得冒险时才整条保留。 */
+    private static boolean keepUnarchived(Message message) {
+        return isUnarchivedToolOutput(message) && message.content().length() <= UNARCHIVED_KEEP_MAX_CHARS;
     }
 
     private static String archiveReference(String text) {
@@ -760,9 +772,10 @@ public final class ContextCompactor {
             }
             String content = message.content();
             if (content.length() <= TRUNCATE_TRIGGER_CHARS || content.startsWith(PRUNED_PREFIX)
-                || isUnarchivedToolOutput(message) || ToolNames.USE_SKILL.equals(toolNames.get(message.toolCallId()))) {
+                || keepUnarchived(message) || ToolNames.USE_SKILL.equals(toolNames.get(message.toolCallId()))) {
                 continue;
             }
+            boolean unarchivedTruncated = isUnarchivedToolOutput(message);
             String ref = ToolOutputArchiveReference.trailingReference(content);
             if (ref != null) {
                 content = content.substring(0, content.lastIndexOf(ref)).stripTrailing();
@@ -782,7 +795,8 @@ public final class ContextCompactor {
             String hookTail = extractHookFeedback(content, 1_600);
             String trimmed = head + "\n" + TRUNCATE_MARK + "\n" + tail
                 + (!hookTail.isEmpty() && !tail.contains(hookTail) ? "\n" + hookTail : "")
-                + (ref == null ? "" : "\n" + ref);
+                + (ref == null ? "" : "\n" + ref)
+                + (unarchivedTruncated ? "\n" + UNARCHIVED_TRUNCATED_NOTE : "");
             messages.set(i, Message.tool(message.toolCallId(), trimmed));
             changed++;
         }

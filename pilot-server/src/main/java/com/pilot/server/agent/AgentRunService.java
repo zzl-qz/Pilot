@@ -1798,6 +1798,9 @@ public class AgentRunService implements RunStarter {
             }
         };
         PermissionGate sessionGate = runContext.sessionGate();
+        List<Path> extraRoots =
+            prepared.workspaceValidator() == null || prepared.workspaceValidator().roots().size() <= 1 ? List.of()
+                : prepared.workspaceValidator().roots().subList(1, prepared.workspaceValidator().roots().size());
         // 与会话数据库、快照保持一致，统一落在数据目录（默认项目下的 .pilot）
         JsonlTraceRecorder traceRecorder =
             new JsonlTraceRecorder(dataDir.file("traces", sessionId + ".jsonl"), objectMapper);
@@ -1827,7 +1830,10 @@ public class AgentRunService implements RunStarter {
             // 重启接管与分段续跑共用同一 journalGroupId，重复的写文件调用不重复落盘
             .withToolJournal(handle.journalGroupId,
                 journals == null ? com.pilot.core.tool.runtime.ToolCallJournal.none()
-                    : journals.forWorkspace(sessionId, toolFactory.resolve(workspace)));
+                    : journals.forWorkspace(sessionId,
+                        prepared.workspaceValidator() == null ? toolFactory.resolve(workspace)
+                            : prepared.workspaceValidator().root(),
+                        extraRoots));
 
         com.pilot.core.tool.runtime.ReadGuard readGuard = runContext.readGuard();
         if (retryBudgetSettings != null) {
@@ -1856,9 +1862,6 @@ public class AgentRunService implements RunStarter {
         if (artifactTracker != null) {
             loop.withOutcomeListener(artifactTracker::onToolOutcome);
         }
-        List<Path> extraRoots =
-            prepared.workspaceValidator() == null || prepared.workspaceValidator().roots().size() <= 1 ? List.of()
-                : prepared.workspaceValidator().roots().subList(1, prepared.workspaceValidator().roots().size());
         snapshots.bind(runId, toolFactory.resolve(workspace), extraRoots);
         try {
             // 工作区变了就在本步输入前补一份仓库快照（见 withRepositoryBrief），没变不重复注入；

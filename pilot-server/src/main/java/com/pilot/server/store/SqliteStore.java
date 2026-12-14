@@ -65,7 +65,7 @@ public final class SqliteStore implements AutoCloseable {
 
     public static final String ACTIVE_CHECKPOINT_STATUSES = "'RUNNING', 'INTERRUPTED', 'PAUSED'";
     /** 当前 SQLite schema 版本，通过 {@code PRAGMA user_version} 持久化驱动有序迁移。 */
-    public static final int SCHEMA_VERSION = 5;
+    public static final int SCHEMA_VERSION = 6;
     private static final int WRITE_RETRY_ATTEMPTS = 4;
     private static final long[] WRITE_RETRY_DELAYS_MS = {25L, 60L, 120L};
     private static final int QUARANTINE_MOVE_ATTEMPTS = 3;
@@ -235,10 +235,21 @@ public final class SqliteStore implements AutoCloseable {
                 fingerprint TEXT NOT NULL,
                 tool TEXT NOT NULL,
                 result TEXT NOT NULL,
+                chunked INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL,
                 PRIMARY KEY (run_id, call_id)
             )""",
         "CREATE INDEX IF NOT EXISTS idx_tool_observations_session ON tool_observations(session_id, created_at)",
+        """
+            CREATE TABLE IF NOT EXISTS tool_observation_chunks (
+                run_id TEXT NOT NULL,
+                call_id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                content TEXT NOT NULL,
+                PRIMARY KEY (run_id, call_id, seq)
+            )""",
+        "CREATE INDEX IF NOT EXISTS idx_tool_observation_chunks_session ON tool_observation_chunks(session_id)",
         "CREATE INDEX IF NOT EXISTS idx_events_result_time ON events(type, created_at DESC)",
         "CREATE INDEX IF NOT EXISTS idx_events_run_sequence ON events(run_id, sequence DESC)",
         "CREATE TABLE IF NOT EXISTS validation_pending (session_id TEXT PRIMARY KEY)",
@@ -727,6 +738,9 @@ public final class SqliteStore implements AutoCloseable {
             statement.execute("UPDATE projects SET sandbox_mode = CASE "
                 + "WHEN sandbox_enabled = 1 THEN 'WORKSPACE_WRITE' "
                 + "WHEN sandbox_enabled = 0 THEN 'DANGER_FULL_ACCESS' ELSE NULL END " + "WHERE sandbox_mode IS NULL");
+        }), new SchemaMigration(6, "tool-observation-chunked-flag", statement -> {
+            // 分片观察与合法空串观察不能靠 result 是否为空区分，改用独立标记列
+            ensureColumn(statement, "tool_observations", "chunked", "INTEGER NOT NULL DEFAULT 0");
         }));
 
     /** 读取当前数据库的 {@code PRAGMA user_version}。 */

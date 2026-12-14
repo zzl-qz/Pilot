@@ -1,6 +1,7 @@
 package com.pilot.server.store;
 
 import java.nio.file.Path;
+import java.util.List;
 
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
@@ -34,10 +35,15 @@ public class ToolCallJournalFactory {
     }
 
     public ToolCallJournal forWorkspace(String sessionId, Path workspace) {
+        return forWorkspace(sessionId, workspace, List.of());
+    }
+
+    /** 多根工作区：附加根参与「文件是否仍是我写的那份」的路径归属校验。 */
+    public ToolCallJournal forWorkspace(String sessionId, Path workspace, List<Path> extraRoots) {
         SqliteStore sqlite = store.getIfAvailable();
         if (sqlite == null || workspace == null) {
             return ToolCallJournal.none();
         }
-        return new JdbcToolCallJournal(sqlite, mapper, sessionId, workspace, storageHealth);
+        return new JdbcToolCallJournal(sqlite, mapper, sessionId, workspace, storageHealth, extraRoots);
     }
 }

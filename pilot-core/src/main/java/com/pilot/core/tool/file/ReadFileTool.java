@@ -59,6 +59,11 @@ public final class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.
         return reads;
     }
 
+    /** 按工作区规则解析路径；供账本回放等外部写入登记已观察文件。 */
+    public Path resolve(String path) {
+        return paths.resolve(path);
+    }
+
     @Override
     public boolean confirm(Map<String, Object> args) {
         Object rawPath = args == null ? null : args.get("path");

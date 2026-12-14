@@ -28,21 +28,55 @@ import tools.jackson.databind.ObjectMapper;
  */
 public final class JdbcToolCallJournal implements ToolCallJournal {
     private static final int MAX_OBSERVATION_CHARS = 200_000;
+    /** 超大观察按此大小切片入库：既避免单条 SQLite 行过大，又保证 {@code read_tool_output} 能分页读回。 */
+    private static final int OBSERVATION_CHUNK_CHARS = 64_000;
+    private static final String INSERT_OBSERVATION = """
+        INSERT INTO tool_observations(run_id, session_id, call_id, fingerprint, tool, result, created_at, chunked)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(run_id, call_id) DO NOTHING
+        """;
+    private static final String INSERT_CHUNK = """
+        INSERT INTO tool_observation_chunks(run_id, call_id, session_id, seq, content)
+        VALUES (?, ?, ?, ?, ?)
+        """;
     /** 现状指纹里代替内容哈希的标记：文件已经不在了。 */
     private static final String DELETED = "DELETED";
     private final SqliteStore store;
     private final ObjectMapper mapper;
     private final String sessionId;
     private final Path workspace;
+    private final List<Path> extraRoots;
     private final StorageHealthService storageHealth;
 
     public JdbcToolCallJournal(SqliteStore store, ObjectMapper mapper, String sessionId, Path workspace,
         StorageHealthService storageHealth) {
+        this(store, mapper, sessionId, workspace, storageHealth, List.of());
+    }
+
+    /** 多根工作区：附加根与主工作区同级，参与路径归属校验。 */
+    public JdbcToolCallJournal(SqliteStore store, ObjectMapper mapper, String sessionId, Path workspace,
+        StorageHealthService storageHealth, List<Path> extraRoots) {
         this.store = store;
         this.mapper = mapper;
         this.sessionId = sessionId;
-        this.workspace = workspace == null ? null : workspace.toAbsolutePath().normalize();
+        this.workspace = canonicalRoot(workspace);
+        this.extraRoots = extraRoots == null ? List.of()
+            : extraRoots.stream().filter(Objects::nonNull).map(JdbcToolCallJournal::canonicalRoot)
+                .filter(Objects::nonNull).toList();
         this.storageHealth = storageHealth;
+    }
+
+    /** 根目录按真实路径规范化：macOS {@code /var}↔{@code /private/var}、Windows 8.3 短路径下词法前缀会误拒。 */
+    private static Path canonicalRoot(Path root) {
+        if (root == null) {
+            return null;
+        }
+        Path absolute = root.toAbsolutePath().normalize();
+        try {
+            return Files.exists(absolute) ? absolute.toRealPath() : absolute;
+        } catch (IOException e) {
+            return absolute;
+        }
     }
 
     @Override
@@ -101,15 +135,14 @@ public final class JdbcToolCallJournal implements ToolCallJournal {
 
     @Override
     public void recordObservation(String runId, ToolCall call, String result) {
-        if (runId == null || runId.isBlank() || call == null || result == null
-            || result.length() > MAX_OBSERVATION_CHARS) {
+        if (runId == null || runId.isBlank() || call == null || result == null) {
             return;
         }
-        update("""
-            INSERT INTO tool_observations(run_id, session_id, call_id, fingerprint, tool, result, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(run_id, call_id) DO NOTHING
-            """, statement -> {
+        if (result.length() > MAX_OBSERVATION_CHARS) {
+            recordChunkedObservation(runId, call, result);
+            return;
+        }
+        update(INSERT_OBSERVATION, statement -> {
             statement.setString(1, runId);
             statement.setString(2, sessionId);
             statement.setString(3, call.callId());
@@ -117,26 +150,91 @@ public final class JdbcToolCallJournal implements ToolCallJournal {
             statement.setString(5, call.name());
             statement.setString(6, result);
             statement.setString(7, SqliteStore.canonicalInstant(Instant.now()));
+            statement.setInt(8, 0);
         }, "保存工具观察记录失败");
+    }
+
+    /** 超过单行上限的观察拆成定长分片，{@link #observation} 按 seq 拼回原文。 */
+    private void recordChunkedObservation(String runId, ToolCall call, String result) {
+        try {
+            store.inTransaction(connection -> {
+                String fingerprint = ToolCallJournal.fingerprint(call);
+                int inserted = store.exec(connection, INSERT_OBSERVATION, statement -> {
+                    statement.setString(1, runId);
+                    statement.setString(2, sessionId);
+                    statement.setString(3, call.callId());
+                    statement.setString(4, fingerprint);
+                    statement.setString(5, call.name());
+                    // 正文在分片表；chunked=1 才是「按分片读取」的依据，空串观察仍是合法内容
+                    statement.setString(6, "");
+                    statement.setString(7, SqliteStore.canonicalInstant(Instant.now()));
+                    statement.setInt(8, 1);
+                });
+                if (inserted == 0) {
+                    return 0;
+                }
+                int seq = 0;
+                for (int offset = 0; offset < result.length(); offset += OBSERVATION_CHUNK_CHARS) {
+                    String chunk = result.substring(offset, Math.min(result.length(), offset + OBSERVATION_CHUNK_CHARS));
+                    int chunkSeq = seq++;
+                    store.exec(connection, INSERT_CHUNK, statement -> {
+                        statement.setString(1, runId);
+                        statement.setString(2, call.callId());
+                        statement.setString(3, sessionId);
+                        statement.setInt(4, chunkSeq);
+                        statement.setString(5, chunk);
+                    });
+                }
+                return seq;
+            }, "保存工具观察记录失败");
+        } catch (RuntimeException e) {
+            throw unavailable("保存工具观察记录失败", e);
+        }
     }
 
     @Override
     public Optional<String> observation(String runId, String callId) {
-        return queryOne("SELECT result FROM tool_observations WHERE run_id = ? AND call_id = ? AND session_id = ?",
+        Optional<ObservationRow> row = queryOne(
+            "SELECT result, chunked FROM tool_observations WHERE run_id = ? AND call_id = ? AND session_id = ?",
             statement -> {
                 statement.setString(1, runId);
                 statement.setString(2, callId);
                 statement.setString(3, sessionId);
-            }, rows -> rows.getString("result"), "读取工具观察记录失败");
+            }, rows -> new ObservationRow(rows.getString("result"), rows.getInt("chunked") == 1), "读取工具观察记录失败");
+        if (row.isEmpty() || !row.get().chunked()) {
+            return row.map(ObservationRow::result);
+        }
+        List<String> chunks;
+        try {
+            // 顺序在 SQL 里显式指定、在 Java 侧拼接：SQLite 不保证 group_concat 保留子查询排序
+            chunks = store.query("""
+                SELECT content FROM tool_observation_chunks
+                WHERE run_id = ? AND call_id = ? AND session_id = ?
+                ORDER BY seq
+                """, statement -> {
+                statement.setString(1, runId);
+                statement.setString(2, callId);
+                statement.setString(3, sessionId);
+            }, rows -> rows.getString("content"), "读取工具观察记录分片失败");
+        } catch (RuntimeException e) {
+            throw unavailable("读取工具观察记录分片失败", e);
+        }
+        if (chunks.isEmpty()) {
+            throw unavailable("工具观察记录分片缺失", null);
+        }
+        return Optional.of(String.join("", chunks));
     }
 
     @Override
     public int deleteBySession(String sessionId) {
         try {
             return store.inTransaction(connection -> {
+                int chunks = store.exec(connection, "DELETE FROM tool_observation_chunks WHERE session_id = ?",
+                    statement -> statement.setString(1, sessionId));
                 int observations = store.exec(connection, "DELETE FROM tool_observations WHERE session_id = ?",
                     statement -> statement.setString(1, sessionId));
-                return observations + store.exec(connection, "DELETE FROM tool_call_journal WHERE session_id = ?",
+                return chunks + observations + store.exec(connection,
+                    "DELETE FROM tool_call_journal WHERE session_id = ?",
                     statement -> statement.setString(1, sessionId));
             }, "删除工具调用账本失败: " + sessionId);
         } catch (RuntimeException e) {
@@ -159,17 +257,66 @@ public final class JdbcToolCallJournal implements ToolCallJournal {
             throw unavailable("工具调用账本缺少工作区", null);
         }
         try {
-            Path file = workspace.resolve(relative).normalize();
-            Checks.isTrue(file.startsWith(workspace), () -> new IOException("文件路径越出工作区"));
+            Path file = resolveWithinRoots(relative);
             if (Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) {
                 return DELETED;
             }
-            Checks.isTrue(Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)
-                && file.toRealPath().startsWith(workspace.toRealPath()), () -> new IOException("文件无法可靠读取"));
+            Checks.isTrue(Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS), () -> new IOException("文件无法可靠读取"));
             return Sha256.hex(file);
         } catch (IOException | RuntimeException e) {
             throw unavailable("无法核对工具调用涉及的文件", e);
         }
+    }
+
+    /** 相对路径按主工作区解析；绝对路径必须落在主工作区或某个附加根内。 */
+    private Path resolveWithinRoots(String relative) throws IOException {
+        Path raw = Path.of(relative);
+        Path resolved = (raw.isAbsolute() ? raw : workspace.resolve(raw)).normalize();
+        Path canonical = canonicalize(resolved);
+        Checks.isTrue(withinAnyRoot(canonical), () -> new IOException("文件路径越出工作区"));
+        return canonical;
+    }
+
+    /**
+     * 沿最近已存在祖先做 {@code toRealPath} 再拼回剩余段：软链目录指向根外时，
+     * 即使目标文件尚不存在也会在此判定越界，而不是先判成「文件已删除」放过。
+     */
+    private static Path canonicalize(Path resolved) throws IOException {
+        Path cursor = resolved;
+        List<Path> missing = new ArrayList<>();
+        while (cursor != null && Files.notExists(cursor, LinkOption.NOFOLLOW_LINKS)) {
+            Path name = cursor.getFileName();
+            if (name != null) {
+                missing.add(0, name);
+            }
+            cursor = cursor.getParent();
+        }
+        if (cursor == null) {
+            throw new IOException("文件路径越出工作区");
+        }
+        Path real = cursor.toRealPath();
+        for (Path name : missing) {
+            real = real.resolve(name);
+        }
+        return real;
+    }
+
+    private boolean withinAnyRoot(Path candidate) {
+        for (Path root : roots()) {
+            if (candidate.startsWith(root)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private List<Path> roots() {
+        List<Path> all = new ArrayList<>(extraRoots.size() + 1);
+        if (workspace != null) {
+            all.add(workspace);
+        }
+        all.addAll(extraRoots);
+        return all;
     }
 
     private String write(List<String> values) {
@@ -212,5 +359,8 @@ public final class JdbcToolCallJournal implements ToolCallJournal {
     }
 
     private record Row(String result, String changedPaths, String checks, String postHash) {
+    }
+
+    private record ObservationRow(String result, boolean chunked) {
     }
 }

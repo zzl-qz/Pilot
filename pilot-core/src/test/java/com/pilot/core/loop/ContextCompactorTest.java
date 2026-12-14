@@ -566,6 +566,28 @@ class ContextCompactorTest {
     }
 
     @Test
+    void oversizedUnarchivedToolOutputIsStillReclaimedUnderContextPressure() {
+        String huge = "x".repeat(200_000) + "\n[工具输出未归档，禁止清理原文]";
+
+        ArrayList<Message> forTruncate = new ArrayList<>();
+        forTruncate.add(Message.system("sys"));
+        forTruncate.add(Message.assistant("big", List.of(new ToolCall("c0", "run_command", Map.of("command", "cat big")))));
+        forTruncate.add(Message.tool("c0", huge));
+        assertEquals(1, ContextCompactor.truncateLongToolOutputs(forTruncate, forTruncate.size()));
+        String truncated = forTruncate.get(2).content();
+        assertTrue(truncated.length() < huge.length() / 4, "未归档的超大输出也必须被截断，实际 " + truncated.length());
+        assertTrue(truncated.contains("未能归档"), truncated.substring(Math.max(0, truncated.length() - 120)));
+
+        ArrayList<Message> forPrune = new ArrayList<>();
+        forPrune.add(Message.system("sys"));
+        forPrune.add(Message.assistant("big", List.of(new ToolCall("c0", "run_command", Map.of("command", "cat big")))));
+        forPrune.add(Message.tool("c0", huge));
+        assertEquals(1, ContextCompactor.pruneToolOutputs(forPrune, 1_000_000, 2_000, forPrune.size()));
+        assertTrue(forPrune.get(2).content().startsWith("[旧工具输出已清理"));
+        assertTrue(ContextCompactor.totalChars(forPrune) < 2_000);
+    }
+
+    @Test
     void compactionTracksApplyPatchDeleteAndMoveFileInModifiedFiles() {
         List<Message> messages = history(10, 3_000);
         String patch = """
