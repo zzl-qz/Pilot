@@ -74,15 +74,44 @@ html[data-bg-active="true"][data-bg-scope="workbench"] body #activity {
   backdrop-filter: blur(12px);
 }
 
+/* IDE 共用工作台壁纸，每个区域只铺一层底色，避免嵌套的编辑器和控制台反复遮挡。 */
 html[data-bg-active="true"][data-bg-scope="workbench"] body .stage.is-ide-mode {
-  background-color: color-mix(in srgb, var(--surface-canvas) 93%, transparent);
+  background-color: transparent;
 }
 
-html[data-bg-active="true"][data-bg-scope="workbench"]
-  body
-  .stage.is-ide-mode
-  > .thread-pane.is-ide-agent-pane {
-  background-color: color-mix(in srgb, var(--surface-canvas) 84%, transparent);
+html[data-bg-active="true"][data-bg-scope="workbench"] .stage.is-ide-mode
+  :is(.ide-workspace, .is-ide-agent-pane, .ide-tree-toolbar, .ide-editor-shell,
+      .ide-cm-host .cm-editor, .ide-cm-host .cm-mergeView, .ide-bottom-dock,
+      .ide-console-output, .term-panel, .term-viewport) {
+  background-color: transparent;
+}
+
+html[data-bg-active="true"][data-bg-scope="workbench"] .stage.is-ide-mode
+  :is(.ide-runbar, .ide-tabbar, .ide-editor-toolbar, .ide-editor-status, .ide-dock-strip, .ide-dock-header) {
+  background-color: color-mix(in srgb, var(--surface-sidebar) 70%, transparent);
+}
+
+html[data-bg-active="true"][data-bg-scope="workbench"] .stage.is-ide-mode .ide-left-slot {
+  background-color: color-mix(in srgb, var(--surface-sidebar) 72%, transparent);
+}
+
+html[data-bg-active="true"][data-bg-scope="workbench"] .stage.is-ide-mode .ide-editor-shell:has(> .pilot-empty-state) {
+  background-color: color-mix(in srgb, var(--surface-canvas) 20%, transparent);
+}
+
+html[data-bg-active="true"][data-bg-scope="workbench"] .ide-editor-shell > .pilot-empty-state {
+  max-width: 100%;
+  width: fit-content;
+  margin: auto;
+  background-color: color-mix(in srgb, var(--surface-canvas) 86%, transparent);
+}
+
+html[data-bg-active="true"][data-bg-scope="workbench"] .stage.is-ide-mode .ide-editor-stage {
+  background-color: color-mix(in srgb, var(--surface-canvas) 80%, transparent);
+}
+
+html[data-bg-active="true"][data-bg-scope="workbench"] .stage.is-ide-mode .ide-dock-body {
+  background-color: color-mix(in srgb, var(--surface-canvas) 85%, transparent);
 }
 
 @media (max-width: 960px) {

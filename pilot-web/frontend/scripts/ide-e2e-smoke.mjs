@@ -117,13 +117,15 @@ useStore.setState({
 });
 window.__sentPrompts = [];
 window.__ideStore = useIdeStore;
+window.__setWallpaper = (scope) => useStore.getState().setUi({
+  background: { ...useStore.getState().ui.background, scope: scope ?? 'thread', mode: scope ? 'preset' : 'none', presetId: scope ? 'aurora-mist' : '' }
+});
 useStore.getState().setUi({ sidebarOpen: false, inspectorOpen: false, ideMode: false, themeMode: 'dark' });
 createRoot(document.getElementById('root')).render(React.createElement(App));
 </script></body></html>`;
 
 const server = await createServer({
   root,
-  publicDir: '../src/main/resources/static',
   optimizeDeps: { entries: ['index.html', 'src/components/ide/IdeWorkspace.tsx'] },
   server: { host: '127.0.0.1', port: 0, hmr: false, proxy: {} },
   plugins: [{
@@ -137,13 +139,50 @@ const server = await createServer({
   }]
 });
 
+// 用浏览器完成颜色解析，避免依赖 color-mix 的序列化格式。
+async function backgroundAlpha(page, selector) {
+  return page.locator(selector).first().evaluate((element) => {
+    const context = document.createElement('canvas').getContext('2d');
+    context.fillStyle = getComputedStyle(element).backgroundColor;
+    context.fillRect(0, 0, 1, 1);
+    return context.getImageData(0, 0, 1, 1).data[3] / 255;
+  });
+}
+
+async function verifyIdeWallpaper(page) {
+  const editor = '.ide-cm-host .cm-editor';
+  const original = await backgroundAlpha(page, editor);
+  assert.equal(original, 1);
+  const wallpaper = page.waitForResponse('**/wallpapers/aurora-mist.svg');
+  await page.evaluate(() => window.__setWallpaper('workbench'));
+  assert.ok((await wallpaper).ok());
+  await page.waitForSelector('html[data-bg-scope="workbench"] .app > .pilot-bg-backdrop');
+  assert.equal(await page.locator('.pilot-bg-backdrop').count(), 1);
+  for (const selector of ['.stage.is-ide-mode', '.ide-workspace', '.ide-editor-shell', editor, '.is-ide-agent-pane']) {
+    assert.equal(await backgroundAlpha(page, selector), 0, selector);
+  }
+  for (const selector of ['.ide-runbar', '.ide-left-slot', '.ide-editor-stage']) {
+    const alpha = await backgroundAlpha(page, selector);
+    assert.ok(alpha > 0 && alpha < 1, selector);
+  }
+  await page.evaluate(() => window.__setWallpaper('thread'));
+  await page.waitForSelector('html[data-bg-scope="thread"] #thread-pane > .pilot-bg-backdrop');
+  assert.equal(await backgroundAlpha(page, editor), original);
+  assert.equal(await page.locator('.app > .pilot-bg-backdrop').count(), 0);
+  await page.evaluate(() => window.__setWallpaper(null));
+  await page.waitForSelector('html:not([data-bg-active])');
+  assert.equal(await page.locator('.pilot-bg-backdrop').count(), 0);
+  assert.equal(await backgroundAlpha(page, editor), original);
+}
+
 async function runSuite(page, label, url) {
   page.setDefaultTimeout(10000);
   const errors = [];
   let debugSseHits = 0;
   page.on('pageerror', (err) => errors.push(err.message));
 
-  await page.route('**/api/**', (route) => route.fulfill({ json: {} }));
+  // 仅模拟后端请求，放行 Vite 加载的 /src/api/ 模块。
+  await page.route((requestUrl) => requestUrl.pathname.startsWith('/api/'), (route) => route.fulfill({ json: {} }));
 
   await page.route('**/api/sessions/ide-smoke-1/file/raw*', async (route) => {
     const filePath = new URL(route.request().url()).searchParams.get('path') || '';
@@ -323,6 +362,7 @@ async function runSuite(page, label, url) {
   await page.keyboard.press('Enter');
   await page.waitForSelector('.cm-editor .cm-content');
   assert.ok(await page.locator('.ide-tabbar svg.ide-file-icon').count() >= 1, `${label}: Tab file icon missing`);
+  await verifyIdeWallpaper(page);
 
   // 2b. Find in Files dual-pane modal + preview + Go to Line modal + Tab context menu
   await page.click('#ide-btn-find-in-files');

@@ -95,7 +95,7 @@ function BackgroundScopeRow({ scope, onScopeChange }: {
     <div className="settings-row">
       <div>
         <h4>显示范围</h4>
-        <p>仅对话区可保持侧栏与代码区纯色锐利；整个工作台将叠加轻微毛玻璃层次。</p>
+        <p>选择“整个工作台”可让 IDE 和对话区共用背景图。选择“仅对话区”时，文件树和代码区保持纯色。</p>
       </div>
       <SegmentedControl id="bg-scope-options" label="背景显示范围" value={scope}
         onChange={(nextValue) => onScopeChange(nextValue === 'workbench' ? 'workbench' : 'thread')}>
