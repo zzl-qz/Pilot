@@ -3,6 +3,7 @@ package com.pilot.core.tool.code;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
 
@@ -27,6 +28,8 @@ import com.pilot.kit.tool.ToolMeta;
 public final class ImpactRadiusTool extends BoundTool.ParallelReadOnly<ImpactRadiusTool.Args> {
     public static final String NAME = ToolNames.IMPACT_RADIUS;
     private static final Logger LOGGER = LoggerFactory.getLogger(ImpactRadiusTool.class);
+    /** 并行工具调用密集时重复全仓 walkFileTree 没有意义，冷却窗口内直接复用上次结果。 */
+    private static final Duration REFRESH_COOLDOWN = Duration.ofSeconds(2);
 
     /** {@code impact_radius} 工具参数。 */
     public record Args(@Param(desc = "要分析影响范围的符号名称（类、接口、函数或方法名）") String symbol) {
@@ -60,7 +63,7 @@ public final class ImpactRadiusTool extends BoundTool.ParallelReadOnly<ImpactRad
     @Override
     public String execute(Args args) {
         try {
-            codeIndex.refreshWorkspace();
+            codeIndex.refreshWorkspace(REFRESH_COOLDOWN);
             ImpactReport report = codeGraph.analyzeImpactRadius(args.symbol(), this::isVisible);
             return formatReport(report);
         } catch (IOException | RuntimeException failure) {

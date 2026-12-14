@@ -43,7 +43,7 @@ public final class TypeScriptSymbolExtractor implements LanguageSymbolExtractor 
 
     @Override
     public List<SymbolEntry> extractSymbols(String relativePath, List<String> lines) {
-        List<String> masked = BraceBlockSupport.stripCommentsAndStrings(lines);
+        List<String> masked = BraceBlockSupport.stripCommentsAndStrings(lines, "ts");
         List<SymbolEntry> symbols = new ArrayList<>();
         ScanState state = new ScanState();
         for (int i = 0; i < lines.size(); i++) {

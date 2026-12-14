@@ -11,6 +11,7 @@ import java.util.Deque;
 import java.util.List;
 import java.util.Set;
 
+import com.pilot.core.util.FileNames;
 import com.pilot.core.util.Sha256;
 import com.pilot.kit.util.Copies;
 
@@ -36,7 +37,7 @@ final class CodeIndexDiskReader {
         }
         List<String> lines = splitLines(new String(rawBytes, StandardCharsets.UTF_8));
         List<SymbolEntry> symbols = extractor.extractSymbols(relativePath, lines);
-        List<String> masked = BraceBlockSupport.stripCommentsAndStrings(lines);
+        List<String> masked = BraceBlockSupport.stripCommentsAndStrings(lines, FileNames.extension(realFile));
         Set<String> identifiers = BraceBlockSupport.extractIdentifiers(masked);
         return new FileIndexSnapshot(relativePath, sha256, modifiedMillis, fileSizeBytes, symbols, identifiers);
     }

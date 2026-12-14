@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.Deque;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -25,16 +26,35 @@ final class BraceBlockSupport {
 
     private static final class MaskState {
         boolean isInBlockComment;
+        /** 正在其中的三引号串：Java 文本块 {@code """} 或 Python 的 {@code """}/{@code '''}。 */
+        char activeTripleQuote;
         char activeQuote;
+        final boolean javaTextBlocks;
+        final boolean python;
         final Deque<Integer> templateExprDepths = new ArrayDeque<>();
+
+        MaskState(String language) {
+            String normalized = language == null ? "" : language.strip().toLowerCase(Locale.ROOT);
+            this.javaTextBlocks = "java".equals(normalized);
+            this.python = "python".equals(normalized) || "py".equals(normalized);
+        }
     }
 
     private BraceBlockSupport() {
     }
 
     static List<String> stripCommentsAndStrings(List<String> lines) {
+        return stripCommentsAndStrings(lines, "");
+    }
+
+    /**
+     * 按语言做词法剥离：Java 识别 15+ 三引号文本块；Python 识别 {@code #} 行注释与三引号多行串，
+     * 且不按 C 系规则解释 {@code //}、{@code /* *}{@code /} 和反引号；其他语言保持原有行为，
+     * 避免把 TS 私有字段 {@code #field} 当注释。
+     */
+    static List<String> stripCommentsAndStrings(List<String> lines, String language) {
         List<String> masked = new ArrayList<>(lines.size());
-        MaskState state = new MaskState();
+        MaskState state = new MaskState(language);
         for (String line : lines) {
             if (state.activeQuote != '`') {
                 state.activeQuote = 0;
@@ -108,10 +128,31 @@ final class BraceBlockSupport {
         if (state.isInBlockComment) {
             return consumeBlockCommentChar(line, cursor, state, cleaned);
         }
+        if (state.activeTripleQuote != 0) {
+            return consumeTripleQuoteChar(line, cursor, state, cleaned);
+        }
         if (state.activeQuote != 0) {
             return consumeQuotedChar(line, cursor, state, cleaned);
         }
         return consumeCodeChar(line, cursor, state, cleaned);
+    }
+
+    /** 三引号串内部整段屏蔽，只有未转义的同类三引号才结束（可跨行）。 */
+    private static int consumeTripleQuoteChar(String line, int cursor, MaskState state, StringBuilder cleaned) {
+        char quote = state.activeTripleQuote;
+        char current = line.charAt(cursor);
+        if (current == '\\' && cursor + 1 < line.length()) {
+            cleaned.append("  ");
+            return cursor + 2;
+        }
+        if (current == quote && cursor + 2 < line.length() && line.charAt(cursor + 1) == quote
+            && line.charAt(cursor + 2) == quote) {
+            state.activeTripleQuote = 0;
+            cleaned.append("   ");
+            return cursor + 3;
+        }
+        cleaned.append(' ');
+        return cursor + 1;
     }
 
     private static int consumeBlockCommentChar(String line, int cursor, MaskState state, StringBuilder cleaned) {
@@ -149,15 +190,30 @@ final class BraceBlockSupport {
     private static int consumeCodeChar(String line, int cursor, MaskState state, StringBuilder cleaned) {
         char current = line.charAt(cursor);
         char next = cursor + 1 < line.length() ? line.charAt(cursor + 1) : 0;
-        if (current == '/' && next == '/') {
+        if (current == '/' && next == '/' && !state.python) {
             return -1;
         }
-        if (current == '/' && next == '*') {
+        if (current == '/' && next == '*' && !state.python) {
             state.isInBlockComment = true;
             cleaned.append("  ");
             return cursor + 2;
         }
-        if (current == '"' || current == '\'' || current == '`') {
+        if (state.python && current == '#') {
+            return -1;
+        }
+        char third = cursor + 2 < line.length() ? line.charAt(cursor + 2) : 0;
+        if (state.javaTextBlocks && current == '"' && next == '"' && third == '"') {
+            state.activeTripleQuote = '"';
+            cleaned.append("   ");
+            return cursor + 3;
+        }
+        if (state.python && (current == '"' || current == '\'') && next == current && third == current) {
+            state.activeTripleQuote = current;
+            cleaned.append("   ");
+            return cursor + 3;
+        }
+        // Python 没有反引号模板字面量，按普通代码字符处理
+        if (current == '"' || current == '\'' || (current == '`' && !state.python)) {
             state.activeQuote = current;
             cleaned.append(' ');
             return cursor + 1;

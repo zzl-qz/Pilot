@@ -20,6 +20,13 @@ import com.pilot.kit.util.Copies;
  */
 public final class CodeGraph {
     private static final Predicate<String> ALLOW_ALL_PATHS = path -> true;
+    /**
+     * 高频通用方法名：几乎每个类型都可能有，单独出现不能证明存在调用关系，
+     * 否则改一个 {@code run()} 就会把全仓无关测试都算成受影响测试。
+     */
+    private static final Set<String> GENERIC_METHOD_NAMES = Set.of("run", "get", "set", "close", "start", "stop",
+        "execute", "apply", "build", "init", "open", "read", "write", "tostring", "equals", "hashcode", "valueof",
+        "main", "call", "update");
 
     private static final class ImpactCollector {
         final Set<String> productionCallers = new LinkedHashSet<>();
@@ -98,7 +105,7 @@ public final class CodeGraph {
         List<SymbolEntry> definitions = filterVisibleDefinitions(codeIndex.findDefinitions(target), visibility);
         Set<String> definitionFiles = collectDefinitionFiles(definitions);
         ImpactCollector collector = new ImpactCollector();
-        classifyVisibleReferences(target, definitionFiles, visibility, collector);
+        classifyVisibleReferences(target, definitions, visibility, collector);
         collectTransitiveTests(definitionFiles, visibility, collector.affectedTests);
         collectTransitiveTests(collector.productionCallers, visibility, collector.affectedTests);
         return new ImpactReport(target, definitions, sortPaths(collector.productionCallers),
@@ -131,15 +138,27 @@ public final class CodeGraph {
             return;
         }
         for (SymbolEntry symbol : codeIndex.findSymbolsInFile(normalized)) {
-            addReferencingTestFiles(symbol.name(), ALLOW_ALL_PATHS, relatedTests);
+            addReferencingTestFiles(symbol, ALLOW_ALL_PATHS, relatedTests);
         }
         addConventionMatchedTests(normalized, relatedTests);
     }
 
-    private void classifyVisibleReferences(String symbolName, Set<String> definitionFiles, Predicate<String> visibility,
+    private void classifyVisibleReferences(String symbolName, List<SymbolEntry> definitions, Predicate<String> visibility,
         ImpactCollector collector) {
+        Set<String> definitionFiles = collectDefinitionFiles(definitions);
+        Set<String> containers = new LinkedHashSet<>();
+        for (SymbolEntry entry : definitions) {
+            if (!entry.containerName().isEmpty()) {
+                containers.add(entry.containerName());
+            }
+        }
+        boolean lowDiscrimination = isLowDiscrimination(symbolName, definitions);
         for (String filePath : codeIndex.findFilesReferencing(symbolName)) {
             if (!visibility.test(filePath)) {
+                continue;
+            }
+            // 通用名必须与定义所属类型共现才算调用方，避免 get/set/run 把全仓文件都拉进来
+            if (lowDiscrimination && !referencesAnyContainer(filePath, containers)) {
                 continue;
             }
             if (isTestPath(filePath)) {
@@ -157,17 +176,76 @@ public final class CodeGraph {
                 continue;
             }
             for (SymbolEntry symbol : codeIndex.findSymbolsInFile(sourceFile)) {
-                addReferencingTestFiles(symbol.name(), visibility, affectedTests);
+                addReferencingTestFiles(symbol, visibility, affectedTests);
             }
         }
     }
 
-    private void addReferencingTestFiles(String symbolName, Predicate<String> visibility, Set<String> affectedTests) {
-        for (String referencingFile : codeIndex.findFilesReferencing(symbolName)) {
-            if (isTestPath(referencingFile) && visibility.test(referencingFile)) {
-                affectedTests.add(referencingFile);
+    private void addReferencingTestFiles(SymbolEntry symbol, Predicate<String> visibility, Set<String> affectedTests) {
+        for (String referencingFile : codeIndex.findFilesReferencing(symbol.name())) {
+            if (!isTestPath(referencingFile) || !visibility.test(referencingFile)) {
+                continue;
             }
+            if (isLowDiscrimination(symbol) && !sharesContainer(symbol, referencingFile)) {
+                continue;
+            }
+            affectedTests.add(referencingFile);
         }
+    }
+
+    /** 通用短名或高频方法名：没有类型归属就只是字面撞名，不能当作依赖证据。 */
+    private static boolean isLowDiscrimination(String name) {
+        String trimmed = name == null ? "" : name.strip();
+        return trimmed.length() <= 2 || GENERIC_METHOD_NAMES.contains(trimmed.toLowerCase(Locale.ROOT));
+    }
+
+    /** 目标符号全是类型定义或顶层函数时不做通用名过滤：它们本身就是高区分度锚点。 */
+    private static boolean isLowDiscrimination(String symbolName, List<SymbolEntry> definitions) {
+        boolean anchored = !definitions.isEmpty() && definitions.stream()
+            .allMatch(entry -> isTypeSymbol(entry.kind())
+                || (entry.kind() == SymbolKind.FUNCTION && entry.containerName().isEmpty()));
+        if (anchored) {
+            return false;
+        }
+        return isLowDiscrimination(symbolName);
+    }
+
+    /**
+     * 符号级判断：类型符号与无宿主容器的顶层函数本身可区分，
+     * 不能因为名字恰好是 {@code run}/{@code get}/{@code build} 就被整体丢掉。
+     */
+    private static boolean isLowDiscrimination(SymbolEntry symbol) {
+        if (symbol == null || isTypeSymbol(symbol.kind())) {
+            return false;
+        }
+        if (symbol.kind() == SymbolKind.FUNCTION && symbol.containerName().isEmpty()) {
+            return false;
+        }
+        return isLowDiscrimination(symbol.name());
+    }
+
+    private static boolean isTypeSymbol(SymbolKind kind) {
+        return kind == SymbolKind.CLASS || kind == SymbolKind.INTERFACE || kind == SymbolKind.RECORD
+            || kind == SymbolKind.ENUM || kind == SymbolKind.TYPE_ALIAS;
+    }
+
+    /** 测试文件是否同时出现了符号所属的类型名（如 {@code OrderService} 与 {@code run} 共现）。 */
+    private boolean sharesContainer(SymbolEntry symbol, String candidatePath) {
+        String container = symbol.containerName();
+        if (container.isEmpty()) {
+            return false;
+        }
+        return codeIndex.findSnapshot(candidatePath)
+            .map(snapshot -> snapshot.referencedIdentifiers().contains(container)).orElse(false);
+    }
+
+    private boolean referencesAnyContainer(String candidatePath, Set<String> containers) {
+        if (containers.isEmpty()) {
+            return false;
+        }
+        return codeIndex.findSnapshot(candidatePath)
+            .map(snapshot -> containers.stream().anyMatch(snapshot.referencedIdentifiers()::contains))
+            .orElse(false);
     }
 
     private void addConventionMatchedTests(String sourcePath, Set<String> relatedTests) {

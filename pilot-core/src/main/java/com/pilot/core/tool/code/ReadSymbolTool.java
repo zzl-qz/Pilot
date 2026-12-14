@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -32,6 +33,8 @@ public final class ReadSymbolTool extends BoundTool.ParallelReadOnly<ReadSymbolT
     public static final String NAME = ToolNames.READ_SYMBOL;
     private static final Logger LOGGER = LoggerFactory.getLogger(ReadSymbolTool.class);
     private static final int DEFAULT_CONTEXT_LINES = 2;
+    /** 未指定文件时全仓增量扫描的冷却窗口，避免并行 read_symbol 反复遍历工作区。 */
+    private static final Duration REFRESH_COOLDOWN = Duration.ofSeconds(2);
 
     /** {@code read_symbol} 工具参数。 */
     public record Args(@Param(desc = "要读取的符号名称（类名、接口名、函数名或方法名）") String symbol,
@@ -70,8 +73,7 @@ public final class ReadSymbolTool extends BoundTool.ParallelReadOnly<ReadSymbolT
     @Override
     public String execute(Args args) {
         try {
-            codeIndex.refreshWorkspace();
-            Optional<SymbolEntry> match = codeGraph.locateDefinition(args.symbol(), args.path(), this::isVisible);
+            Optional<SymbolEntry> match = locate(args);
             if (match.isEmpty()) {
                 return "ERROR: Symbol \"" + args.symbol()
                     + "\" not found in visible workspace: expected an indexed symbol";
@@ -80,6 +82,37 @@ public final class ReadSymbolTool extends BoundTool.ParallelReadOnly<ReadSymbolT
         } catch (IOException | RuntimeException failure) {
             LOGGER.warn("read_symbol 查询符号 {} 失败", args.symbol(), failure);
             return "ERROR: read_symbol failed for \"" + args.symbol() + "\": " + failure.getMessage();
+        }
+    }
+
+    /**
+     * 定位符号：路径确实是现有普通文件时先走单文件快路径；
+     * 快路径没命中（后缀式路径、目录、已删文件或冷索引）就回退一次带冷却的全仓增量扫描。
+     */
+    private Optional<SymbolEntry> locate(Args args) throws IOException {
+        String preferredPath = args.path();
+        if (preferredPath != null && !preferredPath.isBlank() && refreshSingleFile(preferredPath)) {
+            Optional<SymbolEntry> fast = codeGraph.locateDefinition(args.symbol(), preferredPath, this::isVisible);
+            if (fast.isPresent()) {
+                return fast;
+            }
+        }
+        codeIndex.refreshWorkspace(REFRESH_COOLDOWN);
+        return codeGraph.locateDefinition(args.symbol(), preferredPath, this::isVisible);
+    }
+
+    /** @return 路径是否指向现有普通文件（可以只靠单文件刷新）。 */
+    private boolean refreshSingleFile(String preferredPath) {
+        try {
+            Path resolved = pathValidator.resolve(preferredPath);
+            boolean regular = Files.isRegularFile(resolved);
+            // 目录/已删除文件也刷新一次：让索引丢掉可能残留的旧快照
+            codeIndex.refreshFile(resolved);
+            return regular;
+        } catch (RuntimeException error) {
+            // 后缀式路径提示解析不出文件（或越界），交给全仓扫描
+            LOGGER.debug("read_symbol 路径提示无法直接解析，回退全仓扫描: {}", preferredPath, error);
+            return false;
         }
     }
 

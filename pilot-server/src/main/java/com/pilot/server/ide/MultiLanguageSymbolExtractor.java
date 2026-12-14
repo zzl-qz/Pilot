@@ -497,6 +497,7 @@ final class MultiLanguageSymbolExtractor {
             case ENUM -> "enum";
             case FUNCTION -> "function";
             case METHOD -> "method";
+            case CONSTRUCTOR -> "constructor";
             case TYPE_ALIAS -> "type";
             case CONSTANT -> "constant";
             case TEST -> "test";
