@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -14,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.test.context.ConfigDataApplicationContextInitializer;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.core.env.MapPropertySource;
 import org.springframework.core.env.StandardEnvironment;
 import org.springframework.core.env.SystemEnvironmentPropertySource;
 
@@ -90,10 +92,21 @@ class BundledRuntimeTest {
     void pilotDataDirEnvironmentVariableDrivesRuntimeRoot() {
         Path shared = root.resolve("共享 数据").resolve(".pilot");
         new ApplicationContextRunner().withInitializer(new ConfigDataApplicationContextInitializer())
-            .withInitializer(context -> context.getEnvironment().getPropertySources().replace(
-                StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME,
-                new SystemEnvironmentPropertySource(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME,
-                    Map.of("PILOT_DATA_DIR", shared.toString()))))
+            .withInitializer(context -> {
+                Map<String, Object> props = new HashMap<>();
+                System.getProperties().forEach((k, v) -> {
+                    if (k instanceof String key && !"pilot.data.dir".equals(key)) {
+                        props.put(key, v);
+                    }
+                });
+                context.getEnvironment().getPropertySources().replace(
+                    StandardEnvironment.SYSTEM_PROPERTIES_PROPERTY_SOURCE_NAME,
+                    new MapPropertySource(StandardEnvironment.SYSTEM_PROPERTIES_PROPERTY_SOURCE_NAME, props));
+                context.getEnvironment().getPropertySources().replace(
+                    StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME,
+                    new SystemEnvironmentPropertySource(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME,
+                        Map.of("PILOT_DATA_DIR", shared.toString())));
+            })
             .withPropertyValues("pilot.runtime.provision=false")
             .withUserConfiguration(PilotDataDir.class, BundledRuntime.class).run(context -> {
                 PilotDataDir data = context.getBean(PilotDataDir.class);
