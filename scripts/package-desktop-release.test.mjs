@@ -96,6 +96,7 @@ test('verify uses the desktop launch property', async () => {
   assert.ok(DESKTOP_RUNTIME_FILES.includes('alert-window.html'));
   assert.ok(DESKTOP_RUNTIME_FILES.includes('clipboard-files.mjs'));
   assert.ok(DESKTOP_RUNTIME_FILES.includes('clipboard-bridge.mjs'));
+  assert.ok(DESKTOP_RUNTIME_FILES.includes('detached-window.mjs'));
   assert.ok(DESKTOP_RUNTIME_FILES.includes('desktop-paths.mjs'));
   assert.ok(DESKTOP_RUNTIME_FILES.includes('endpoint-security.mjs'));
   assert.ok(DESKTOP_RUNTIME_FILES.includes('recent-filter.mjs'));

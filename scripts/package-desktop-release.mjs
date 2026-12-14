@@ -21,6 +21,7 @@ export const DESKTOP_RUNTIME_FILES = [
   'package.json', 'main.mjs', 'preload.cjs', 'alert-preload.cjs', 'alert-window.html',
   'brand-host.mjs', 'branded-launch.mjs', 'browser-control.mjs', 'clipboard-bridge.mjs',
   'clipboard-files.mjs', 'desktop-alerts.mjs', 'desktop-paths.mjs', 'desktop-shell.mjs',
+  'detached-window.mjs',
   'directory-picker.mjs', 'endpoint-security.mjs', 'media-permission.mjs', 'offline-page.mjs',
   'platform-menu.mjs', 'prepare-runtime.mjs', 'protocol.mjs', 'recent-filter.mjs',
   'session-export.mjs', 'start.mjs', 'workbench-security.mjs'
