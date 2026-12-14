@@ -160,7 +160,19 @@ async function runChecks(page, name) {
   // 1. 首文件自动选中 + 单行无冗余顶栏 + 底部一体化栏默认收折（不预渲染提交框/勾选框）
   await page.locator('#change-diff').waitFor();
   assert.equal(await page.locator('.change-view-path').innerText(), 'src/sample.ts', '打开面板应自动选中首个改动文件');
-  assert.match(await page.locator('#change-diff .diff-line.is-hunk code.diff-code').first().innerText(), /@@ -1200,3 \+1200,3 @@/, '统一视图 hunk 头文本必须正常显示');
+  assert.match(await page.locator('#change-diff .diff-line.is-hunk .diff-hunk-range').first().innerText(), /@@ -1200,3 \+1200,3 @@/, '统一视图 hunk 头文本必须正常显示');
+  const hunk = page.locator('#change-diff .diff-line.is-hunk').first();
+  const toggleHunk = hunk.locator('.diff-hunk-toggle');
+  assert.match(await hunk.locator('.diff-hunk-context').innerText(), /verifyLongDiffLineWidth/);
+  const visibleLines = await page.locator('#change-diff .diff-line.is-add').count();
+  assert.ok(visibleLines > 0);
+  await toggleHunk.click();
+  assert.equal(await toggleHunk.getAttribute('aria-expanded'), 'false');
+  await hunk.locator('.diff-hunk-collapsed-count').waitFor();
+  assert.ok(await page.locator('#change-diff .diff-line.is-add').count() < visibleLines);
+  await toggleHunk.click();
+  assert.equal(await toggleHunk.getAttribute('aria-expanded'), 'true');
+  assert.equal(await page.locator('#change-diff .diff-line.is-add').count(), visibleLines);
   assert.equal(await page.locator('.review-scope-note').count(), 0, '工作区范围绝不渲染常驻 .review-scope-note');
   assert.equal(await page.locator('.review-line-hint').count(), 0, '绝不渲染常驻 .review-line-hint');
   assert.equal(await page.locator('.review-feedback').count(), 0, '未选行时批注框必须 0 占位');
