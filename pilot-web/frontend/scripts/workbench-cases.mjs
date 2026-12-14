@@ -172,7 +172,11 @@ export async function checkWorkbench(page, name, output) {
   await page.keyboard.press('Escape');
   await page.waitForFunction(() => document.activeElement.id === 'sidebar-toggle');
   await page.setViewportSize({ width: 1440, height: 900 });
-  assert.equal(await page.locator('.inspector-tabs [role="tab"]').count(), 1, '空面板页签隐藏，只显示当前文件页签');
+  assert.deepEqual(
+    await page.locator('.inspector-tabs [role="tab"]').evaluateAll(tabs => tabs.map(tab => tab.textContent.trim())),
+    ['文件', '浏览器'],
+    '空面板页签隐藏，仅显示当前文件与常驻浏览器页签'
+  );
   await page.evaluate(() => {
     store.setState({
       changeReport: { gitRepository: true, files: [{ path: 'src/组件 与空间.jsx', status: 'M', added: 1, removed: 0 }], diff: '' },

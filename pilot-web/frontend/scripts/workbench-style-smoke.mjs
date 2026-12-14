@@ -133,7 +133,11 @@ async function run(page,name){
   store.setState({_previewData:{path:'pilot-core/src/main/java/Example.java',content:'public class Example {\n  public static void main(String[] args) { System.out.println("a long line that should remain horizontally scrollable in code preview"); }\n}',size:140}});
  });
  await page.locator('#preview-body').waitFor();
- assert.equal(await page.locator('.inspector-tabs [role="tab"]').count(),1,'空白旁支页签自动隐藏，仅显示有内容或当前页签');
+  assert.deepEqual(
+    await page.locator('.inspector-tabs [role="tab"]').evaluateAll(tabs => tabs.map(tab => tab.textContent.trim())),
+    ['文件', '浏览器'],
+    '空白旁支页签自动隐藏，仅显示当前文件与常驻浏览器页签'
+  );
  await page.evaluate(()=>{
   const state=store.getState();
   state.handleEvent?.({type:'run.started',sequence:999,runId:'r-smoke',payload:{input:'demo'}});
