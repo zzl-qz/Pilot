@@ -25,10 +25,14 @@ public final class VerificationFailureExtractor {
     private static final double SLOW_TEST_WARN_SECONDS = 15.0;
     private static final Pattern EXIT_CODE_PATTERN = Pattern.compile("exit\\s+(-?\\d+)");
     private static final Pattern PYTEST_FAILED_PATTERN =
-        Pattern.compile("(?m)^FAILED\\s+([^\\s:]+(?:::\\S+)*)(?:\\s+-\\s+(.+))?$");
-    private static final Pattern GO_FAIL_PATTERN = Pattern.compile("(?m)^---\\s+FAIL:\\s+(\\S+)\\s+\\(([^)]+)\\)$");
+        Pattern.compile("(?m)^FAILED[ \\t]+([^\\s:]+(?:::\\S+)*)(?:[ \\t]+-[ \\t]+(.+))?$");
+    private static final Pattern GO_FAIL_PATTERN =
+        Pattern.compile("(?m)^---[ \\t]+FAIL:[ \\t]+(\\S+)[ \\t]+\\(([^)]+)\\)$");
     private static final Pattern SUREFIRE_ERROR_LINE =
-        Pattern.compile("(?m)^\\[ERROR\\]\\s+([A-Za-z0-9_$.#]+)(?::(\\d+))?\\s*(?:»|->|:)?\\s*(.+)$");
+        Pattern.compile("(?m)^\\[ERROR\\][ \\t]+([A-Za-z0-9_$.#]+)(?::(\\d+))?[ \\t]*(?:»|->|:)?[ \\t]*(.+)$");
+    private static final Set<String> MAVEN_BOILERPLATE_TOKENS = Set.of("Failures", "Errors", "Tests", "To", "Re",
+        "Re-run", "For", "Failed", "See", "BUILD", "COMPILATION", "After", "mvn", "Please", "There", "Total",
+        "Finished", "Final");
     private static final Pattern SUREFIRE_ELAPSED_FAILURE =
         Pattern.compile("Time elapsed:\\s*([0-9]+(?:\\.[0-9]+)?)\\s*s\\s*<<<\\s*(?:FAILURE|ERROR)!");
     private static final Pattern TIMEOUT_MARKER =
@@ -140,23 +144,62 @@ public final class VerificationFailureExtractor {
 
     private static void collectSurefireConsoleFailures(String text, List<TestFailureDetail> target) {
         Matcher matcher = SUREFIRE_ERROR_LINE.matcher(text);
-        while (matcher.find() && target.size() < MAX_ITEMS * 2) {
+        List<TestFailureDetail> details = new ArrayList<>();
+        List<TestFailureDetail> headers = new ArrayList<>();
+        while (matcher.find() && details.size() + headers.size() < MAX_ITEMS * 4) {
             String token = Copies.trimmed(matcher.group(1));
             String detail = Copies.trimmed(matcher.group(3));
-            if (token.isEmpty() || detail.isEmpty() || token.startsWith("Failures") || token.startsWith("Errors")
-                || token.startsWith("Tests") || token.startsWith("To") || token.startsWith("Re-run")
-                || token.startsWith("For") || token.startsWith("Failed") || token.startsWith("[Help")) {
+            if (isMavenBoilerplateLine(token, detail)) {
                 continue;
             }
-            int line = 0;
-            if (matcher.group(2) != null) {
-                try {
-                    line = Integer.parseInt(matcher.group(2));
-                } catch (NumberFormatException ignored) {
-                    line = 0;
-                }
+            int line = parsePositiveLine(matcher.group(2));
+            TestFailureDetail item = new TestFailureDetail("maven", token, "", line, detail);
+            if (SUREFIRE_ELAPSED_FAILURE.matcher(detail).find()) {
+                headers.add(item);
+            } else {
+                details.add(item);
             }
-            target.add(new TestFailureDetail("maven", token, "", line, detail));
+        }
+        Set<String> coveredTargets = new LinkedHashSet<>();
+        for (TestFailureDetail item : details) {
+            if (target.size() >= MAX_ITEMS * 2) {
+                break;
+            }
+            target.add(item);
+            String covered = toMavenClassMethodTarget(item.testName());
+            if (!covered.isEmpty()) {
+                coveredTargets.add(covered);
+            }
+        }
+        for (TestFailureDetail header : headers) {
+            if (target.size() >= MAX_ITEMS * 2) {
+                break;
+            }
+            String headerTarget = toMavenClassMethodTarget(header.testName());
+            if (headerTarget.isEmpty() || !coveredTargets.contains(headerTarget)) {
+                target.add(header);
+            }
+        }
+    }
+
+    private static boolean isMavenBoilerplateLine(String token, String detail) {
+        if (token.isEmpty() || detail.isEmpty() || MAVEN_BOILERPLATE_TOKENS.contains(token)
+            || token.startsWith("[Help") || token.startsWith("->")) {
+            return true;
+        }
+        String lowerDetail = detail.toLowerCase(Locale.ROOT);
+        return lowerDetail.startsWith("-run maven") || lowerDetail.startsWith("for the individual test results")
+            || lowerDetail.startsWith("dump files") || lowerDetail.startsWith("to execute goal");
+    }
+
+    private static int parsePositiveLine(String rawLine) {
+        if (rawLine == null) {
+            return 0;
+        }
+        try {
+            return Math.max(0, Integer.parseInt(rawLine));
+        } catch (NumberFormatException ignored) {
+            return 0;
         }
     }
 

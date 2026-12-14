@@ -1720,7 +1720,10 @@ public class AgentRunService implements RunStarter {
             }
             synchronized (runUsage) {
                 publish(sessionId, runId, new ModelRequestCompleted(report));
-                publish(sessionId, runId, runUsage.request(report));
+                RunUsageUpdated updated = runUsage.request(report);
+                if (runUsage.shouldPublish(updated)) {
+                    publish(sessionId, runId, updated);
+                }
                 enforceBudgetCap(runId, handle, runUsage, caps, todayPriorUsd);
             }
         };
@@ -2174,8 +2177,10 @@ public class AgentRunService implements RunStarter {
                 } finally {
                     synchronized (runUsage) {
                         RunUsageUpdated merged = runUsage.child(usage);
-                        metrics.count("event." + merged.type().wireName());
-                        publish(sessionId, runId, merged);
+                        if (runUsage.shouldPublish(merged)) {
+                            metrics.count("event." + merged.type().wireName());
+                            publish(sessionId, runId, merged);
+                        }
                     }
                 }
             }
@@ -2217,7 +2222,10 @@ public class AgentRunService implements RunStarter {
             if (event instanceof RunUsageUpdated usage) {
                 // 与子代理及逐请求报告共用发布顺序，防止较小的累计值迟到后覆盖最终费用。
                 synchronized (runUsage) {
-                    deliverRunEvent(sessionId, runId, runUsage.main(usage));
+                    RunUsageUpdated merged = runUsage.main(usage);
+                    if (runUsage.shouldPublish(merged)) {
+                        deliverRunEvent(sessionId, runId, merged);
+                    }
                 }
                 return;
             }

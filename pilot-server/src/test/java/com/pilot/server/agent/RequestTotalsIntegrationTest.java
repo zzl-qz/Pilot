@@ -54,6 +54,18 @@ class RequestTotalsIntegrationTest {
         assertEquals(1, current.details().pricedRequests());
     }
 
+    @Test
+    void shouldPublishSuppressesDuplicateUsageSnapshots() {
+        var totals = new RunUsageAccumulator();
+        var first = new RunUsageUpdated(1, 100, 10, 80, 100, 10_000, true);
+        var duplicate = new RunUsageUpdated(1, 100, 10, 80, 100, 10_000, true);
+        var next = new RunUsageUpdated(2, 200, 20, 160, 120, 10_000, true);
+
+        org.junit.jupiter.api.Assertions.assertTrue(totals.shouldPublish(first));
+        org.junit.jupiter.api.Assertions.assertFalse(totals.shouldPublish(duplicate));
+        org.junit.jupiter.api.Assertions.assertTrue(totals.shouldPublish(next));
+    }
+
     private static RequestReport report(String purpose, String currency) {
         var usage = new ModelUsage(100, 10, 0, 80, 0, true);
         return new RequestReport(UUID.randomUUID().toString(), purpose, "test", "generic", 1, 2, null, "completed",

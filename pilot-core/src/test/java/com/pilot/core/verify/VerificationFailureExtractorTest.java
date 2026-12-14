@@ -72,4 +72,47 @@ class VerificationFailureExtractorTest {
         assertTrue(pytestNarrow.formatted().contains("pytest tests/test_auth.py::test_login"),
             pytestNarrow.formatted());
     }
+
+    @Test
+    void extractsSurefireFailureLinesWithoutSwallowingFirstFailureOrMavenBoilerplate() {
+        String quietOutput =
+            """
+                [ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.363 s <<< FAILURE! -- in com.pilot.core.model.ProviderSwitchReplayTest
+                [ERROR] com.pilot.core.model.ProviderSwitchReplayTest.switchesProtocolsAndCredentialsThenResumesAfterPersistenceAndCompaction -- Time elapsed: 0.299 s <<< FAILURE!
+                org.opentest4j.AssertionFailedError: private-final ==> expected: <true> but was: <false>
+                [ERROR] Failures:\s
+                [ERROR]   ProviderSwitchReplayTest.switchesProtocolsAndCredentialsThenResumesAfterPersistenceAndCompaction:113->assertPrivateData:182 private-final ==> expected: <true> but was: <false>
+                [ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0
+                [ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.5.6:test (default-test) on project pilot-core: There are test failures.
+                [ERROR]\s
+                [ERROR] See /Users/smt/Desktop/pilot/pilot-core/target/surefire-reports for the individual test results.
+                [ERROR] See dump files (if any exist) [date].dump, [date]-jvmRun[N].dump and [date].dumpstream.
+                [ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.
+                [ERROR] Re-run Maven using the -X switch to enable full debug logging.
+                """;
+        String fullOutput = quietOutput + "\n[ERROR] BUILD FAILURE\n[ERROR] Total time:  2.345 s\n";
+
+        VerificationFailureExtractor.FailureDigest quiet =
+            VerificationFailureExtractor.extract(null, "mvnw -o -q -pl pilot-core test → exit 1", quietOutput);
+        VerificationFailureExtractor.FailureDigest full =
+            VerificationFailureExtractor.extract(null, "mvnw -o -pl pilot-core test → exit 1", fullOutput);
+
+        assertTrue(quiet.hasDetails());
+        assertTrue(quiet.failures().getFirst().formatSummary()
+            .contains("ProviderSwitchReplayTest.switchesProtocolsAndCredentialsThenResumesAfterPersistenceAndCompaction"),
+            quiet.formatted());
+        assertTrue(quiet.failures().getFirst().formatSummary().contains("private-final ==> expected: <true>"),
+            quiet.formatted());
+        assertFalse(quiet.formatted().contains("maven#See"), quiet.formatted());
+        assertFalse(quiet.formatted().contains("maven#Re"), quiet.formatted());
+        assertFalse(full.formatted().contains("maven#BUILD"), full.formatted());
+        assertEquals(quiet.signature(), full.signature(), "-q 与非 -q 的 Maven 样板行差异不应改变同一失败签名");
+
+        VerificationFailureExtractor.FailureDigest javac = VerificationFailureExtractor.extract(null,
+            "mvnw -o -pl pilot-core test → exit 1",
+            "[ERROR] COMPILATION ERROR :\n[ERROR] /repo/src/Foo.java:[42,10] cannot find symbol\n");
+        assertTrue(javac.hasDetails());
+        assertTrue(javac.formatted().contains("(/repo/src/Foo.java:42): cannot find symbol"), javac.formatted());
+        assertFalse(javac.formatted().contains("maven#COMPILATION"), javac.formatted());
+    }
 }

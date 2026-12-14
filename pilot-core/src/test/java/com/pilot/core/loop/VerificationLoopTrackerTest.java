@@ -135,4 +135,40 @@ class VerificationLoopTrackerTest {
             assertFalse(tracker.observeOutcome(status, running, 100L).abort());
         }
     }
+
+    @Test
+    void varyingMavenFlagsAndTargetsStillTriggerNudge1AndStrategyResetByTotalFailures() {
+        String keyA = com.pilot.core.quality.VerificationCheck
+            .commandKey("mvnw -o -q -pl pilot-core -Dtest=ProviderSwitchReplayTest -Dsurefire.useFile=false test");
+        String keyB = com.pilot.core.quality.VerificationCheck.commandKey(
+            "mvnw -o -pl pilot-core -Dtest=ProviderSwitchReplayTest -DredirectTestOutputToFile=false test");
+        assertEquals(keyA, keyB, "仅切换 Maven 输出选项时 commandKey 应归一化一致");
+
+        VerificationLoopTracker tracker = new VerificationLoopTracker();
+        String[] commands = {
+            "mvnw -o -q -pl pilot-server -Dtest=ClassA,ClassB test",
+            "mvnw -o -pl pilot-server -Dtest=ClassA#m1 -Dsurefire.useFile=false test",
+            "mvnw -o -pl pilot-server -Dtest=ClassA,ClassB -DredirectTestOutputToFile=false test",
+            "mvnw -o -pl pilot-server -Dtest=ClassB#m2 test",
+            "mvnw -o -pl pilot-server -Dtest=ClassA,ClassB,ClassC test",
+            "mvnw -o -pl pilot-server -Dtest=ClassA#m2 test"
+        };
+
+        for (int i = 0; i < commands.length; i++) {
+            tracker.observeEdit();
+            ToolCall run = new ToolCall("c" + i, "run_command", Map.of("command", commands[i]));
+            VerificationLoopTracker.Decision decision = tracker.observeOutcome(run,
+                failedTest(commands[i] + " → exit 1", "1. Case#" + i, "sig-" + i), 1_000L);
+            if (i == 3) {
+                assertEquals(VerificationLoopTracker.Decision.Action.NUDGE, decision.action(), "第 4 次总失败应触发 Nudge 1");
+                assertTrue(decision.guidance().contains("[调试收敛提示]"), decision.guidance());
+            } else if (i == 5) {
+                assertEquals(VerificationLoopTracker.Decision.Action.NUDGE, decision.action(), "第 6 次总失败应触发策略重置 Nudge 2");
+                assertTrue(decision.guidance().contains("[策略重置要求]"), decision.guidance());
+                assertTrue(decision.guidance().contains("回退误改"), decision.guidance());
+            } else {
+                assertEquals(VerificationLoopTracker.Decision.Action.NONE, decision.action(), "step=" + (i + 1));
+            }
+        }
+    }
 }

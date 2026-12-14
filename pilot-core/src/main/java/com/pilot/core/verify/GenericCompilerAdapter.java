@@ -15,6 +15,8 @@ import com.pilot.kit.util.Copies;
 public final class GenericCompilerAdapter implements VerifyAdapter {
     private static final Pattern COLON_ERROR_PATTERN =
         Pattern.compile("(?m)^((?:[A-Za-z]:)?[^\\s:][^:\\r\\n]*):(\\d+)(?::\\d+)?:\\s*error\\s*:?\\s*(.+)$");
+    private static final Pattern MAVEN_JAVAC_ERROR_PATTERN =
+        Pattern.compile("(?m)^(?:\\[ERROR\\][ \\t]+)?((?:[A-Za-z]:)?[^\\s:\\[]+\\.java):\\[(\\d+),\\d+\\][ \\t]*(.+)$");
     private static final Pattern TSC_ERROR_PATTERN =
         Pattern.compile("(?m)^((?:[A-Za-z]:)?[^\\s(][^(\\r\\n]*)\\((\\d+),\\d+\\):\\s*error\\s+TS\\d+:\\s*(.+)$");
 
@@ -33,6 +35,7 @@ public final class GenericCompilerAdapter implements VerifyAdapter {
         String output = Copies.text(rawOutput);
         List<TestFailureDetail> diagnostics = new ArrayList<>();
         collectMatches(COLON_ERROR_PATTERN, output, diagnostics);
+        collectMatches(MAVEN_JAVAC_ERROR_PATTERN, output, diagnostics);
         collectMatches(TSC_ERROR_PATTERN, output, diagnostics);
         boolean isPassed = exitCode == 0 && diagnostics.isEmpty();
         if (!isPassed && diagnostics.isEmpty()) {

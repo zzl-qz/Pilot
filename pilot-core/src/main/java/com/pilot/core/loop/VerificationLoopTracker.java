@@ -21,10 +21,14 @@ final class VerificationLoopTracker {
         Integer.getInteger("pilot.loop.verify.same-signature-nudge-1", 2);
     private static final int DEFAULT_FAMILY_FAILURE_NUDGE_1 =
         Integer.getInteger("pilot.loop.verify.family-failure-nudge-1", 3);
+    private static final int DEFAULT_TOTAL_FAILURE_NUDGE_1 =
+        Integer.getInteger("pilot.loop.verify.total-failure-nudge-1", 4);
     private static final int DEFAULT_SAME_SIGNATURE_NUDGE_2 =
         Integer.getInteger("pilot.loop.verify.same-signature-nudge-2", 4);
     private static final int DEFAULT_FAMILY_FAILURE_NUDGE_2 =
         Integer.getInteger("pilot.loop.verify.family-failure-nudge-2", 6);
+    private static final int DEFAULT_TOTAL_FAILURE_NUDGE_2 =
+        Integer.getInteger("pilot.loop.verify.total-failure-nudge-2", 6);
     private static final int DEFAULT_SAME_SIGNATURE_ABORT =
         Integer.getInteger("pilot.loop.verify.same-signature-abort", 8);
     private static final int DEFAULT_FAMILY_FAILURE_ABORT =
@@ -33,12 +37,22 @@ final class VerificationLoopTracker {
         Integer.getInteger("pilot.loop.verify.total-failure-abort", 16);
     private static final long MILLIS_PER_SECOND = 1_000L;
 
-    record Thresholds(int sameSignatureNudge1, int familyFailureNudge1, int sameSignatureNudge2,
-        int familyFailureNudge2, int sameSignatureAbort, int familyFailureAbort, int totalFailureAbort) {
+    record Thresholds(int sameSignatureNudge1, int familyFailureNudge1, int totalFailureNudge1,
+        int sameSignatureNudge2, int familyFailureNudge2, int totalFailureNudge2, int sameSignatureAbort,
+        int familyFailureAbort, int totalFailureAbort) {
+        Thresholds(int sameSignatureNudge1, int familyFailureNudge1, int sameSignatureNudge2,
+            int familyFailureNudge2, int sameSignatureAbort, int familyFailureAbort, int totalFailureAbort) {
+            this(sameSignatureNudge1, familyFailureNudge1,
+                Math.max(familyFailureNudge1 + 1, DEFAULT_TOTAL_FAILURE_NUDGE_1), sameSignatureNudge2,
+                familyFailureNudge2, Math.max(familyFailureNudge2, DEFAULT_TOTAL_FAILURE_NUDGE_2), sameSignatureAbort,
+                familyFailureAbort, totalFailureAbort);
+        }
+
         static Thresholds defaults() {
             return new Thresholds(DEFAULT_SAME_SIGNATURE_NUDGE_1, DEFAULT_FAMILY_FAILURE_NUDGE_1,
-                DEFAULT_SAME_SIGNATURE_NUDGE_2, DEFAULT_FAMILY_FAILURE_NUDGE_2, DEFAULT_SAME_SIGNATURE_ABORT,
-                DEFAULT_FAMILY_FAILURE_ABORT, DEFAULT_TOTAL_FAILURE_ABORT);
+                DEFAULT_TOTAL_FAILURE_NUDGE_1, DEFAULT_SAME_SIGNATURE_NUDGE_2, DEFAULT_FAMILY_FAILURE_NUDGE_2,
+                DEFAULT_TOTAL_FAILURE_NUDGE_2, DEFAULT_SAME_SIGNATURE_ABORT, DEFAULT_FAMILY_FAILURE_ABORT,
+                DEFAULT_TOTAL_FAILURE_ABORT);
         }
     }
 
@@ -184,17 +198,20 @@ final class VerificationLoopTracker {
             return Decision.abort(buildAbortMessage());
         }
         if (!nudge2Issued && (sameSignatureStreak >= thresholds.sameSignatureNudge2()
-            || familyFailureStreak >= thresholds.familyFailureNudge2())) {
+            || familyFailureStreak >= thresholds.familyFailureNudge2()
+            || totalFailuresSincePass >= thresholds.totalFailureNudge2())) {
             nudge1Issued = true;
             nudge2Issued = true;
             return Decision.nudge(buildStrategyResetGuidance(editsBetween),
                 "连续 " + totalFailuresSincePass + " 次验证未通过，要求暂停微调并重审根因");
         }
         if (!nudge1Issued && (sameSignatureStreak >= thresholds.sameSignatureNudge1()
-            || familyFailureStreak >= thresholds.familyFailureNudge1())) {
+            || familyFailureStreak >= thresholds.familyFailureNudge1()
+            || totalFailuresSincePass >= thresholds.totalFailureNudge1())) {
             nudge1Issued = true;
+            int maxStreak = Math.max(Math.max(sameSignatureStreak, familyFailureStreak), totalFailuresSincePass);
             return Decision.nudge(buildDiagnosticGuidance(),
-                "同类验证已连续失败 " + Math.max(sameSignatureStreak, familyFailureStreak) + " 次，建议缩窄用例并通读根因");
+                "同类验证已连续失败 " + maxStreak + " 次，建议缩窄用例并通读根因");
         }
         return Decision.none();
     }
@@ -212,7 +229,7 @@ final class VerificationLoopTracker {
         return "[策略重置要求] 连续 " + totalFailuresSincePass + " 次验证仍未通过（期间已历经跨编辑重试，"
             + (editsBetween > 0 ? "含刚修改后的复测" : "同一问题反复复现") + "）。请先停下局部微调：\n"
             + "1. 用简短要点对照列出「已证伪的猜测」与当前真实观测到的日志/事件流；\n"
-            + "2. 明确排查是否测试夹具、前提状态或生产判断条件存在认知偏差，而非继续微调同一处分支；\n"
+            + "2. 明确排查是否测试夹具、前提状态或生产判断条件存在认知偏差，若因生产改动引发无关既有测试回归，先重审并回退误改，勿强行扭曲测试或继续微调同一处分支；\n"
             + "3. 只选一个可证伪的最小切入点并先跑单个目标用例验证。";
     }
 

@@ -23,6 +23,15 @@ final class RunUsageAccumulator {
     private final RequestTotals observed = new RequestTotals();
     private final Set<String> observedIds = new HashSet<>();
     private int latestContext;
+    private RunUsageUpdated lastPublished;
+
+    synchronized boolean shouldPublish(RunUsageUpdated candidate) {
+        if (candidate == null || candidate.equals(lastPublished)) {
+            return false;
+        }
+        lastPublished = candidate;
+        return true;
+    }
 
     synchronized RunUsageUpdated request(RequestReport report) {
         if (report.id() != null && !report.id().isBlank() && !observedIds.add(report.id())) {
