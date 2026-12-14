@@ -1,11 +1,13 @@
 package com.pilot.kit.ext;
 
+import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
 
@@ -38,19 +40,51 @@ public record PluginManifest(String id, String version, List<String> command, Li
             () -> new IllegalArgumentException("插件 " + idForMessage + " 必须提供非空启动命令 command"));
     }
 
-    /** 从插件目录中的 {@code manifest.json} 加载清单，并把 {@code ${pluginDir}} 占位符替换为真实目录路径。 */
+    /**
+     * 从插件目录中的 {@code manifest.json} 加载清单，并把 {@code ${pluginDir}} 占位符替换为真实目录路径。
+     * 启动命令里的 {@code python3} 在 Windows 上通常不存在，这里统一按本机可执行名改写。
+     */
     public static PluginManifest load(ObjectMapper mapper, Path manifestPath) throws IOException {
         Checks.isTrue(Files.isRegularFile(manifestPath), () -> new IOException("插件清单不存在：" + manifestPath));
         Path pluginDir = manifestPath.toAbsolutePath().normalize().getParent();
         PluginManifest raw = mapper.readValue(Files.readString(manifestPath), PluginManifest.class);
         List<String> resolvedCmd = new ArrayList<>(raw.command().size());
-        for (String token : raw.command()) {
-            resolvedCmd.add(token.replace("${pluginDir}", pluginDir.toString()));
+        for (int i = 0; i < raw.command().size(); i++) {
+            String token = raw.command().get(i).replace("${pluginDir}", pluginDir.toString());
+            resolvedCmd.add(i == 0 ? resolveInterpreter(token) : token);
         }
         Map<String, String> resolvedEnv = new LinkedHashMap<>();
         raw.env()
             .forEach((k, v) -> resolvedEnv.put(k, v == null ? "" : v.replace("${pluginDir}", pluginDir.toString())));
         return new PluginManifest(raw.id(), raw.version(), resolvedCmd, raw.requires(), raw.permissions(), resolvedEnv,
             raw.timeoutSeconds());
+    }
+
+    /** 插件清单写的是跨平台的通用解释器名，落到具体机器上时换成真实存在的那个。 */
+    private static String resolveInterpreter(String token) {
+        if (!"python3".equals(token)) {
+            return token;
+        }
+        return executableOnPath("python3") ? token : executableOnPath("python") ? "python" : "py";
+    }
+
+    private static boolean executableOnPath(String name) {
+        String path = System.getenv("PATH");
+        if (path == null) {
+            return false;
+        }
+        List<String> candidates = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows")
+            ? List.of(name, name + ".exe", name + ".cmd", name + ".bat") : List.of(name);
+        for (String dir : path.split(File.pathSeparator)) {
+            if (dir.isBlank()) {
+                continue;
+            }
+            for (String candidate : candidates) {
+                if (Files.isRegularFile(Path.of(dir, candidate))) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 }
