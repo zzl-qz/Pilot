@@ -850,13 +850,19 @@ public final class AgentRunPreparation {
     }
 
     public String currentTaskContext(String sessionId) {
+        return currentTaskContext(sessionId, planBrief(sessionId));
+    }
+
+    private String currentTaskContext(String sessionId, String planSummary) {
         String workspace = sessions.find(sessionId).map(Session::workspace).orElse(null);
         String workspaceName = PromptLibrary.environment(workspace).get("workspace");
         StringBuilder out = new StringBuilder();
         out.append("当前工作区：").append(workspaceName).append("\n\n").append(taskControls.stablePrompt(sessionId))
             .append("\n历史目标或验收范围不明时，先 read_task_history 恢复用户原文，不能按摘要自行缩小范围。\n\n")
-            .append(PROMPTS.render("system/today", Map.of("today", LocalDate.now().toString())).strip()).append("\n\n")
-            .append(planBrief(sessionId));
+            .append(PROMPTS.render("system/today", Map.of("today", LocalDate.now().toString())).strip());
+        if (planSummary != null && !planSummary.isBlank()) {
+            out.append("\n\n").append(planSummary);
+        }
         String peerContext = peerCoordinationBrief(sessionId);
         if (!peerContext.isEmpty()) {
             out.append("\n\n").append(peerContext);
@@ -982,8 +988,13 @@ public final class AgentRunPreparation {
         return absPath;
     }
 
+    /**
+     * 冻结本次运行启动时的初始计划快照：续跑/重启时仍能看到既有未完成计划，但运行中调用 {@code update_plan}
+     * 已通过工具返回值向模型展示最新计划，不再触发每步重复把整份 {@code user_task_data_json} 塞进持久历史。
+     */
     public Supplier<String> taskContextSource(String sessionId) {
-        return () -> currentTaskContext(sessionId);
+        String initialPlan = planBrief(sessionId);
+        return () -> currentTaskContext(sessionId, initialPlan);
     }
 
     public List<Message> activateSkill(List<Message> history, String workspace, String requestedSkill) {

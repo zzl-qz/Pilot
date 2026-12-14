@@ -261,6 +261,37 @@ class AgentRunPreparationTest {
     }
 
     @Test
+    void taskContextSourceFreezesInitialPlanSnapshotSoUpdatePlanDoesNotDuplicateContext() {
+        JsonMapper mapper = JsonMapper.builder().build();
+        SessionService sessions = new SessionService();
+        String sessionId = sessions.createSession("stable-plan", workspace.toString()).id();
+        AgentProperties properties = new AgentProperties(workspace.toString(), PermissionMode.AUTO, 8, 3, 5, 300, 1,
+            60_000, false, false, null, null, null, null, null, null, null, null, null, null);
+        WorkspaceToolFactory toolFactory = mock(WorkspaceToolFactory.class);
+        TaskControlService taskControls = new TaskControlService(mapper, new PilotDataDir(workspace.toString()));
+        taskControls.start(sessionId, "保持任务上下文稳定，不要因为 update_plan 反复复制整份目标", List.of(), List.of());
+        InMemoryPlanRepository plans = new InMemoryPlanRepository();
+        var commandTasks = new CommandTaskManager(workspace.resolve("commands"), mapper);
+        AgentRunPreparation preparation = new AgentRunPreparation(sessions, toolFactory, properties, taskControls,
+            commandTasks, new RunSnapshotService(mapper, new PilotDataDir(workspace.toString())), plans, mapper,
+            new SkillService(new SkillProperties(false, null), properties, new PilotDataDir(workspace.toString())));
+        try {
+            var run1Source = preparation.taskContextSource(sessionId);
+            String beforeUpdate = run1Source.get();
+            plans.save(sessionId, List.of(new com.pilot.core.plan.PlanItem("检查代码", "in_progress"),
+                new com.pilot.core.plan.PlanItem("运行测试", "pending")));
+            String afterUpdate = run1Source.get();
+            assertEquals(beforeUpdate, afterUpdate, "同一次运行中更新计划不得改写 taskContextSource 导致重复塞入持久历史");
+
+            // 下一轮续跑/重启启动时应能看到上一轮保存的未完成计划
+            String resumedContext = preparation.taskContextSource(sessionId).get();
+            assertTrue(resumedContext.contains("检查代码") && resumedContext.contains("运行测试"), resumedContext);
+        } finally {
+            commandTasks.close();
+        }
+    }
+
+    @Test
     void declarationsTrackUnconditionalDenialsWithoutChangingExecutionOrHistory() throws IOException {
         PermissionRuleStore.saveWorkspaceDenyAsk(workspace,
             List.of("APPLY_PATCH", "delete_file", "spawn_agent", "edit_file(private/**)", "WEB_SEARCH"),
