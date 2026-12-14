@@ -9,6 +9,8 @@ import { errorInfo } from '../../lib/errors.js';
 import { messagePeek } from '../../lib/side-chat.js';
 import { formatTime } from '../../thread-utils.js';
 import { splitAttachmentMarkers, attachmentUrl, isImageAttachment, fileBadge, formatBytes } from '../../lib/attachments/attachments.js';
+import { resolveMessageSlashCommand } from '../../lib/message-slash-command.js';
+import type { QuickCommand } from '../../types/input.js';
 import { StructuredDocumentView, isStructuredDocumentFormat } from '../files/StructuredDocumentView.jsx';
 import { Icon } from '../Icon.jsx';
 import { ActionButton, IconActionButton } from '../ui/index.js';
@@ -17,6 +19,7 @@ const PdfAttachmentPreview = React.lazy(() => import('../PdfAttachmentPreview.js
 
 export function UserMessage({ row }: { row: UserRow }) {
   const text = row.text || '';
+  const quickCommands = useStore((state) => state.quickCommands);
   const [open, setOpen] = useState(false);
   const articleRef = useRef<HTMLElement | null>(null);
   const [previewFile, setPreviewFile] = useState<MessageAttachment | null>(null);
@@ -75,7 +78,7 @@ export function UserMessage({ row }: { row: UserRow }) {
             <span className="msg-peek-grip" aria-hidden="true">
               <svg viewBox="0 0 16 16"><path d="M3 6.5h10M3 9.5h10" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /></svg>
             </span>
-            <span className="msg-peek-text">{peek.preview}</span>
+            <span className="msg-peek-text"><MessageSlashText text={peek.preview} commands={quickCommands} /></span>
           </span>
         </ActionButton>
         {actions}
@@ -95,7 +98,7 @@ export function UserMessage({ row }: { row: UserRow }) {
         )}
         {(parts.body || files.length > 0) && (
           <div className="bubble">
-            <div className="bubble-flow">{renderMessageBody(parts.body, files, setPreviewFile)}</div>
+            <div className="bubble-flow">{renderMessageBody(parts.body, files, setPreviewFile, quickCommands)}</div>
           </div>
         )}
         {canPeek && (
@@ -136,11 +139,34 @@ function beginEdit(row: UserRow) {
   useStore.setState((draft) => { draft._editTarget = row.sequence ?? null; });
 }
 
-function renderMessageBody(body: string, files: MessageAttachment[] = [], onPreview?: (file: MessageAttachment) => void) {
+function renderMessageBody(
+  body: string,
+  files: MessageAttachment[] = [],
+  onPreview?: (file: MessageAttachment) => void,
+  commands: readonly QuickCommand[] = []
+) {
   return (
     <>
-      {body && <span>{body}</span>}
+      {body && <MessageSlashText text={body} commands={commands} />}
       {files.map((file, index) => <FileCard key={index} file={file} onPreview={onPreview} />)}
+    </>
+  );
+}
+
+/** 消息里保留输入框同款的斜杠技能/指令芯片，后续文字照常显示。 */
+function MessageSlashText({ text, commands }: { text: string; commands: readonly QuickCommand[] }) {
+  const lead = resolveMessageSlashCommand(text, commands);
+  if (!lead) return <span>{text}</span>;
+  return (
+    <>
+      <span
+        className={`msg-slash-chip is-${lead.kind}`}
+        title={lead.summary ? `${lead.command} · ${lead.summary}` : lead.command}
+      >
+        <span className="chip-cmd">{lead.command}</span>
+        {lead.label && <span className="chip-name">{lead.label}</span>}
+      </span>
+      {lead.rest && <span>{lead.rest}</span>}
     </>
   );
 }

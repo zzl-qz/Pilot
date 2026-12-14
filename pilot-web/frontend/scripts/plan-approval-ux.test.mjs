@@ -36,6 +36,7 @@ ensureNodeBrowserGlobals();
 const { toolLabel } = await import('../src/lib/tool-meta.js');
 const { classifyApprovalRisk, isBatchApprovableApproval } = await import('../src/lib/attention.js');
 const { QUICK_COMMANDS, resolveActiveSlashMode } = await import('../src/lib/commands.js');
+const { resolveMessageSlashCommand } = await import('../src/lib/message-slash-command.js');
 const { filterServerReferenceMentions } = await import('../src/lib/mention.js');
 const { ApprovalDock } = await import('../src/components/composer/ApprovalDock.tsx');
 const {
@@ -549,4 +550,37 @@ test('用户消息在气泡下方渲染出发送时间', () => {
     row: { key: 'm1', type: 'user', sequence: 1, text: '短消息', attachments: [], imagePositions: [], start: 1, end: 1, at }
   }));
   assert.match(html, /class="msg-time tabular-nums"[^>]*>08:38<\/time>/, '时间按 24 小时制显示在消息底部');
+});
+
+test('已发送消息保留斜杠技能/指令芯片，且不误伤路径文本', () => {
+  const skill = {
+    name: '/release',
+    kind: 'skill',
+    label: '发布助手',
+    hint: '按清单发布（技能）',
+    aliases: [],
+    skill: 'release',
+    prompt: null
+  };
+  const modeChip = resolveMessageSlashCommand('/review 检查改动');
+  assert.equal(modeChip?.kind, 'mode');
+  assert.equal(modeChip?.command, '/review');
+  assert.equal(modeChip?.label, '独立审查');
+  assert.equal(modeChip?.rest, '检查改动');
+
+  const skillChip = resolveMessageSlashCommand('/release 1.2.0', [...QUICK_COMMANDS, skill]);
+  assert.equal(skillChip?.kind, 'skill');
+  assert.equal(skillChip?.label, '发布助手');
+  assert.equal(skillChip?.summary, '按清单发布');
+  assert.equal(skillChip?.rest, '1.2.0');
+  assert.equal(resolveMessageSlashCommand('/usr/bin run'), null, '路径不能被识别成指令');
+
+  const at = new Date(2026, 11, 14, 8, 38).getTime();
+  const modeHtml = renderToStaticMarkup(React.createElement(UserMessage, {
+    row: { key: 'm2', type: 'user', sequence: 2, text: '/review 检查改动', attachments: [], imagePositions: [], start: 2, end: 2, at }
+  }));
+  assert.match(modeHtml, /class="msg-slash-chip is-mode"/);
+  assert.match(modeHtml, /class="chip-cmd">\/review</);
+  assert.match(modeHtml, /class="chip-name">独立审查</);
+  assert.match(modeHtml, />检查改动</);
 });
