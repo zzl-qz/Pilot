@@ -239,8 +239,7 @@ public final class SqliteStore implements AutoCloseable {
                 created_at TEXT NOT NULL,
                 PRIMARY KEY (run_id, call_id)
             )""",
-        "CREATE INDEX IF NOT EXISTS idx_tool_observations_session ON tool_observations(session_id, created_at)",
-        """
+        "CREATE INDEX IF NOT EXISTS idx_tool_observations_session ON tool_observations(session_id, created_at)", """
             CREATE TABLE IF NOT EXISTS tool_observation_chunks (
                 run_id TEXT NOT NULL,
                 call_id TEXT NOT NULL,

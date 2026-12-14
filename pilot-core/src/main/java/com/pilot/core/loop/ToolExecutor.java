@@ -3,6 +3,7 @@ package com.pilot.core.loop;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -338,8 +339,8 @@ public final class ToolExecutor {
             if (nativeCheck != null) {
                 add(checks, nativeCheck);
                 if (commandFailed && !ToolResults.isNestedSandboxFailure(primaryResult)) {
-                    java.time.Instant commandStartedAt =
-                        java.time.Instant.now().minusMillis(Math.max(0L, (System.nanoTime() - startedAt) / 1_000_000L));
+                    Instant commandStartedAt =
+                        Instant.now().minusMillis(Math.max(0L, (System.nanoTime() - startedAt) / 1_000_000L));
                     VerificationFailureExtractor.FailureDigest extracted = VerificationFailureExtractor
                         .extract(lintWorkspace, nativeCheck, primaryResult, commandStartedAt);
                     if (extracted.hasDetails()) {
@@ -405,8 +406,8 @@ public final class ToolExecutor {
             if (!Objects.equals(result, journal.observation(journalRunId, call.callId()).orElse(null))) {
                 return archiveReader ? result : result + "\n" + ToolOutputArchiveReference.UNARCHIVED_MARKER;
             }
-            String archiveRef = "\n[工具输出存档 run_id=" + journalRunId + " call_id=" + call.callId()
-                + "；使用 read_tool_output 分页读取，禁止重放原操作]";
+            String archiveRef =
+                "\n[工具输出存档 run_id=" + journalRunId + " call_id=" + call.callId() + "；使用 read_tool_output 分页读取，禁止重放原操作]";
             if (result.length() > compactTrigger) {
                 String compacted = ToolOutputPresenter.compactCommandOutput(result, "");
                 if (!postHookSection.isBlank() && !compacted.contains(postHookSection.strip())) {
@@ -416,8 +417,7 @@ public final class ToolExecutor {
                 // 任何尾随文本（尤其是 PostToolUse 反馈）都会让压缩阶段丢失这条找回原文的线索。
                 return compacted + archiveRef;
             }
-            if (!archiveReader
-                && (result.length() >= 4_000 || result.contains("已截断") || result.contains("后续日志使用"))) {
+            if (!archiveReader && (result.length() >= 4_000 || result.contains("已截断") || result.contains("后续日志使用"))) {
                 // 短结果第一屏已经看全，不再提示去读存档。长结果被压缩裁掉时仍靠这句找回原文。
                 return result + archiveRef;
             }

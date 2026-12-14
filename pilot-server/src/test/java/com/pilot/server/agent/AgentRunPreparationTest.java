@@ -54,6 +54,7 @@ import com.pilot.core.permission.PermissionDecision;
 import com.pilot.core.permission.PermissionMode;
 import com.pilot.core.permission.PermissionRuleStore;
 import com.pilot.core.permission.PolicyPermissionGate;
+import com.pilot.core.plan.PlanItem;
 import com.pilot.core.plan.PlanSink;
 import com.pilot.core.project.InMemoryProjectRepository;
 import com.pilot.core.session.SessionService;
@@ -278,8 +279,7 @@ class AgentRunPreparationTest {
         try {
             var run1Source = preparation.taskContextSource(sessionId);
             String beforeUpdate = run1Source.get();
-            plans.save(sessionId, List.of(new com.pilot.core.plan.PlanItem("检查代码", "in_progress"),
-                new com.pilot.core.plan.PlanItem("运行测试", "pending")));
+            plans.save(sessionId, List.of(new PlanItem("检查代码", "in_progress"), new PlanItem("运行测试", "pending")));
             String afterUpdate = run1Source.get();
             assertEquals(beforeUpdate, afterUpdate, "同一次运行中更新计划不得改写 taskContextSource 导致重复塞入持久历史");
 
@@ -780,8 +780,7 @@ class AgentRunPreparationTest {
                 "主代理注册表必须包含 browser_agent（默认延迟加载，直调或 /browser 时激活）");
             assertFalse(prepared.tools().names().contains(ToolNames.BROWSER_AGENT),
                 "非 /browser 常规会话首轮不应常驻展开 browser_agent schema");
-            assertFalse(prepared.systemPrompt().contains("## 浏览器任务委派"),
-                "非 /browser 常规会话首轮不应注入浏览器长提示段落");
+            assertFalse(prepared.systemPrompt().contains("## 浏览器任务委派"), "非 /browser 常规会话首轮不应注入浏览器长提示段落");
             assertFalse(prepared.tools().find(ToolNames.BROWSER).isPresent(), "主代理注册表不得暴露裸 browser 工具");
             assertTrue(prepared.tools().enable(List.of(ToolNames.BROWSER)).isEmpty(),
                 "主代理即使尝试 enable_tools 也不能启用裸 browser");

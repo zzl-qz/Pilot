@@ -262,8 +262,7 @@ class GitWorktreesTest {
         lockedDuringHandoff.clear();
         Files.writeString(copy.resolve("A.txt"), "clean-me\n");
 
-        var handoff = service.handoff(copy,
-            new GitWorktrees.HandoffOptions(null, null, true, false, true, true));
+        var handoff = service.handoff(copy, new GitWorktrees.HandoffOptions(null, null, true, false, true, true));
 
         assertTrue(handoff.cleaned());
         assertFalse(Files.exists(copy), "交回后 worktree 目录必须被真删除");
@@ -304,8 +303,8 @@ class GitWorktreesTest {
 
         String parentRunId = "run_parent";
         assertTrue(registry.claim(parentRunId, "ses_parent", List.of(repo), false), "父 run 必须先持锁原目录");
-        var handoff = service.handoff(copy,
-            new GitWorktrees.HandoffOptions(null, parentRunId, false, false, true, false));
+        var handoff =
+            service.handoff(copy, new GitWorktrees.HandoffOptions(null, parentRunId, false, false, true, false));
 
         assertEquals(1, handoff.files());
         assertEquals("nested\n", Files.readString(repo.resolve("A.txt")));

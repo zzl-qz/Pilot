@@ -69,8 +69,8 @@ import com.pilot.core.session.repository.ConversationRepository;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.ToolResult;
-import com.pilot.core.tool.file.ReadFileTool;
 import com.pilot.core.tool.command.CommandTaskManager;
+import com.pilot.core.tool.file.ReadFileTool;
 import com.pilot.core.tool.runtime.ReadGuard;
 import com.pilot.core.tool.runtime.ReadTracker;
 import com.pilot.core.workspace.AgentScope;
@@ -611,8 +611,7 @@ public class SubagentService {
             // 投递与「循环收口占位」抢同一把锁：要么这条纠偏一定被本轮 poll 到，要么返回 false 走下面的恢复分支。
             if (!live.completion.isDone() && live.offerSteering(Message.user(message))) {
                 if (!wait) {
-                    return ToolResult.text(
-                        "已向运行中的子代理 " + agentId + " 发送实时纠偏消息，将在下一步生效。可继续推进或调用 wait_agents 等待结果。");
+                    return ToolResult.text("已向运行中的子代理 " + agentId + " 发送实时纠偏消息，将在下一步生效。可继续推进或调用 wait_agents 等待结果。");
                 }
                 SubagentOutcome outcome = awaitOne(live, ctx.parentCancelled(), 300);
                 if (outcome == null) {
@@ -874,10 +873,8 @@ public class SubagentService {
         String pipelineRunId = parentRunId + ":pipeline";
         // 父 run 取消必须一次覆盖完整后代树：孙代/曾孙代子代理仍在同一个 run 名下，
         // 只取消直接子代理会让它们在父锁释放后继续写工作区。
-        List<LiveAgent> direct = liveAgents.values().stream()
-            .filter(agent -> !agent.completion.isDone()
-                && (parentRunId.equals(agent.parentRunId) || pipelineRunId.equals(agent.parentRunId)))
-            .toList();
+        List<LiveAgent> direct = liveAgents.values().stream().filter(agent -> !agent.completion.isDone()
+            && (parentRunId.equals(agent.parentRunId) || pipelineRunId.equals(agent.parentRunId))).toList();
         List<LiveAgent> all = new ArrayList<>(direct);
         // 孙代往往与直接子代理同属一个 parentRunId，子树遍历会再命中一次，去重避免重复 abort 与重复等待。
         for (LiveAgent descendant : liveSubtree(direct.stream().map(agent -> agent.childSessionId).toList())) {
@@ -1086,8 +1083,8 @@ public class SubagentService {
      */
     private ToolRegistry scopedChildTools(ExecutionPlan plan, RunContext ctx, ChildToolScope scope) {
         boolean sharedMainWorkspace = plan.worktreePath() == null && "write".equals(plan.mode());
-        String commandSession = sharedMainWorkspace ? ctx.nesting().effectiveRootSessionId(ctx.parentSessionId())
-            : plan.agentId();
+        String commandSession =
+            sharedMainWorkspace ? ctx.nesting().effectiveRootSessionId(ctx.parentSessionId()) : plan.agentId();
         toolFactory.useCommandRegistration(commandTasks, commandSession);
         try {
             return toolFactory.scopedLocalRegistryFor(scope.workspace(), scope.view(), scope.extraRoots(),
@@ -1181,9 +1178,9 @@ public class SubagentService {
             String rootSessionId = ctx.nesting().effectiveRootSessionId(ctx.parentSessionId());
             BooleanSupplier sandboxEnabled = () -> effectivePermissions != null
                 ? effectivePermissions.resolve(rootSessionId).sandboxEnabled() : OsSandbox.isSandboxEnabled();
-            childTools = withoutRecursion(ctx.parentTools(), scopedChildTools(plan, ctx, new ChildToolScope(
-                finalWorkspace, effectiveScope, childExtraRoots, isolatedSnapshots, childWriteGuard,
-                sandboxEnabled)));
+            childTools =
+                withoutRecursion(ctx.parentTools(), scopedChildTools(plan, ctx, new ChildToolScope(finalWorkspace,
+                    effectiveScope, childExtraRoots, isolatedSnapshots, childWriteGuard, sandboxEnabled)));
             if (swarmBoard != null) {
                 childTools.register(new SwarmBoardTool(swarmBoard, rootSessionId, plan.agentId()));
                 childTools.enable(List.of(ToolNames.SWARM_BOARD));
@@ -1246,8 +1243,8 @@ public class SubagentService {
             AgentLoop.Result result;
             // 非隔离写入子代理在主工作区落盘，必须挂到父 run 的撤销快照作用域：快照上下文按线程绑定，
             // 前台子代理跑在 ToolTurn 虚拟线程上，不显式 attach 就会在无上下文线程上写盘从而漏掉撤销快照。
-            AutoCloseable snapshotScope = !isolatedSnapshots ? toolFactory.attachSnapshotScope(ctx.snapshotRunId())
-                : () -> {
+            AutoCloseable snapshotScope =
+                !isolatedSnapshots ? toolFactory.attachSnapshotScope(ctx.snapshotRunId()) : () -> {
                 };
             try (AutoCloseable attachedSnapshot = snapshotScope) {
                 result = loop.run(prompt, prior, childSink, checkpoint);

@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -24,6 +25,7 @@ import com.pilot.core.testing.FakeTool;
 import com.pilot.core.tool.Tool;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.store.InMemorySettingsStore;
+import com.pilot.server.store.PilotDataDir;
 
 class EffectivePermissionResolverTest {
     @Test
@@ -139,19 +141,19 @@ class EffectivePermissionResolverTest {
     }
 
     @Test
-    void sessionOverridesPersistAcrossResolverRestart(@org.junit.jupiter.api.io.TempDir java.nio.file.Path tempDir) {
+    void sessionOverridesPersistAcrossResolverRestart(@org.junit.jupiter.api.io.TempDir Path tempDir) {
         PermissionSettings global = settings(PermissionMode.AUTO, true);
-        var dataDir = new com.pilot.server.store.PilotDataDir(tempDir.toString());
+        var dataDir = new PilotDataDir(tempDir.toString());
 
         EffectivePermissionResolver first = new EffectivePermissionResolver(global, null, null, null, dataDir);
-        first.setSessionOverride("ses_restart_1", PermissionMode.AUTO, com.pilot.core.exec.SandboxMode.DANGER_FULL_ACCESS);
-        assertEquals(com.pilot.core.exec.SandboxMode.DANGER_FULL_ACCESS, first.resolve("ses_restart_1").sandboxMode());
+        first.setSessionOverride("ses_restart_1", PermissionMode.AUTO, SandboxMode.DANGER_FULL_ACCESS);
+        assertEquals(SandboxMode.DANGER_FULL_ACCESS, first.resolve("ses_restart_1").sandboxMode());
 
         // 模拟服务端重启：新建解析器实例，应自动还原会话级完全权限配置而非回落到全局 Seatbelt
         EffectivePermissionResolver restarted = new EffectivePermissionResolver(global, null, null, null, dataDir);
         var afterRestart = restarted.resolve("ses_restart_1");
         assertEquals(PermissionMode.AUTO, afterRestart.mode());
-        assertEquals(com.pilot.core.exec.SandboxMode.DANGER_FULL_ACCESS, afterRestart.sandboxMode());
+        assertEquals(SandboxMode.DANGER_FULL_ACCESS, afterRestart.sandboxMode());
         assertEquals(EffectivePermissionResolver.Source.SESSION, afterRestart.modeSource());
         assertEquals(EffectivePermissionResolver.Source.SESSION, afterRestart.sandboxSource());
 
@@ -159,7 +161,7 @@ class EffectivePermissionResolverTest {
         restarted.clearSessionOverride("ses_restart_1");
         EffectivePermissionResolver third = new EffectivePermissionResolver(global, null, null, null, dataDir);
         var afterClear = third.resolve("ses_restart_1");
-        assertEquals(com.pilot.core.exec.SandboxMode.WORKSPACE_WRITE, afterClear.sandboxMode());
+        assertEquals(SandboxMode.WORKSPACE_WRITE, afterClear.sandboxMode());
         assertEquals(EffectivePermissionResolver.Source.GLOBAL, afterClear.sandboxSource());
     }
 

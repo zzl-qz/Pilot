@@ -69,8 +69,9 @@ class CommandTaskManagerHardKillTest {
         try (CommandTaskManager restarted = manager()) {
             // 重启恢复只读登记，不扫描 / 不收割进程树
             assertEquals("INTERRUPTED", restarted.get("session_kill", taskId).status());
-            assertEquals("INTERRUPTED", new CommandTaskManager(storage, JsonMapper.builder().build())
-                .get("session_kill", taskId).status(), "重复重启必须保持同一结论");
+            assertEquals("INTERRUPTED",
+                new CommandTaskManager(storage, JsonMapper.builder().build()).get("session_kill", taskId).status(),
+                "重复重启必须保持同一结论");
         }
 
         assertTrue(isAlive(orphanPid), "重复重启后孤儿仍应存活，说明恢复没有误杀无关进程");
@@ -81,12 +82,10 @@ class CommandTaskManagerHardKillTest {
     private String runHolderAndKillIt() throws Exception {
         Path marker = workspace.resolve("started-" + System.nanoTime());
         Path holderLog = workspace.resolve("holder.log");
-        Process holder = new ProcessBuilder(javaBinary(), "-Dfile.encoding=UTF-8", "-cp",
-            System.getProperty("java.class.path"), Holder.class.getName(), storage.toString(), workspace.toString(),
-            marker.toString())
-            .redirectErrorStream(true)
-            .redirectOutput(holderLog.toFile())
-            .start();
+        Process holder =
+            new ProcessBuilder(javaBinary(), "-Dfile.encoding=UTF-8", "-cp", System.getProperty("java.class.path"),
+                Holder.class.getName(), storage.toString(), workspace.toString(), marker.toString())
+                .redirectErrorStream(true).redirectOutput(holderLog.toFile()).start();
         try {
             waitUntil(() -> Files.exists(marker), "命令持有者没有启动子进程，日志：" + readIfExists(holderLog));
             String taskId = Files.readString(marker).strip();
@@ -159,10 +158,9 @@ class CommandTaskManagerHardKillTest {
             Path workspaceDir = Path.of(args[1]);
             Path marker = Path.of(args[2]);
             CommandTaskManager manager = new CommandTaskManager(storage, JsonMapper.builder().build());
-            CommandTaskManager.Task task = manager.start("session_kill", "long running probe",
-                new ProcessBuilder(javaBinary(), "-Dfile.encoding=UTF-8", "-cp",
-                    System.getProperty("java.class.path"), Child.class.getName())
-                    .directory(workspaceDir.toFile()),
+            CommandTaskManager.Task task = manager.start(
+                "session_kill", "long running probe", new ProcessBuilder(javaBinary(), "-Dfile.encoding=UTF-8", "-cp",
+                    System.getProperty("java.class.path"), Child.class.getName()).directory(workspaceDir.toFile()),
                 true, 0);
             Files.writeString(marker, task.taskId(), StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
             // 持有者在这里被本用例 SIGKILL：它不会走到 close()，也就不会终止子进程

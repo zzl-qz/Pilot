@@ -30,8 +30,8 @@ class AutoContinuePolicyTest {
             60_000, false, false, null, null, null, null, null, null, null, null, null, null);
         TaskControlService taskControls =
             new TaskControlService(JsonMapper.builder().build(), new PilotDataDir(tempDir.toString()));
-        AutoContinuePolicy policy = new AutoContinuePolicy(new InMemoryPlanRepository(), taskControls, null,
-            conversations, properties);
+        AutoContinuePolicy policy =
+            new AutoContinuePolicy(new InMemoryPlanRepository(), taskControls, null, conversations, properties);
         policy.maxNetworkAutoReconnect = maxReconnect;
         policy.maxConsecutiveInternalErrors = maxConsecutiveInternal;
         return policy;
@@ -44,8 +44,7 @@ class AutoContinuePolicyTest {
 
         assertNull(policy.decideAfterInfrastructureFailure("ses_1", "run_1", "COMPLETED", true),
             "非 FAILED 状态不得触发基础设施恢复");
-        assertNull(policy.decideAfterInfrastructureFailure("ses_1", "run_1", "FAILED", false),
-            "无落盘对话且不允许重放首轮输入时不得接手");
+        assertNull(policy.decideAfterInfrastructureFailure("ses_1", "run_1", "FAILED", false), "无落盘对话且不允许重放首轮输入时不得接手");
 
         var first = assertInstanceOf(AutoContinuePolicy.Reconnect.class,
             policy.decideAfterInfrastructureFailure("ses_1", "run_1", "FAILED", true));
@@ -53,8 +52,7 @@ class AutoContinuePolicyTest {
         var second = assertInstanceOf(AutoContinuePolicy.Reconnect.class,
             policy.decideAfterInfrastructureFailure("ses_1", "run_2", "FAILED", true));
         assertEquals(2, second.attempt());
-        assertNull(policy.decideAfterInfrastructureFailure("ses_1", "run_3", "FAILED", true),
-            "连续内部异常达到上限后必须停止并清理计数");
+        assertNull(policy.decideAfterInfrastructureFailure("ses_1", "run_3", "FAILED", true), "连续内部异常达到上限后必须停止并清理计数");
 
         conversations.save("ses_2", List.of(Message.user("继续任务")));
         policy.maxNetworkAutoReconnect = 2;

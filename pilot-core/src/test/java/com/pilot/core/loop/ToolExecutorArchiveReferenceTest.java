@@ -12,6 +12,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 
 import org.junit.jupiter.api.Test;
@@ -99,8 +100,7 @@ class ToolExecutorArchiveReferenceTest {
         ToolRegistry registry = new ToolRegistry();
         registry.register(commandTool());
         return new ToolExecutor(registry, new PolicyPermissionGate(PermissionMode.AUTO),
-            (id, name, args, structured) -> java.util.concurrent.CompletableFuture.completedFuture(true),
-            (call, result, latencyMs) -> {
+            (id, name, args, structured) -> CompletableFuture.completedFuture(true), (call, result, latencyMs) -> {
             }, hooks).withJournal("run_1", journal);
     }
 
@@ -147,10 +147,9 @@ class ToolExecutorArchiveReferenceTest {
 
     @Test
     void failedArchiveMarksOutputButNeverDropsIt() {
-        ToolExecutor.Outcome outcome = executor(brokenJournal(), Hooks.none())
-            .execute(new ToolCall("call_broken", "run_command", Map.of("result", "退出码: 0\n" + "z".repeat(9_000))),
-                event -> {
-                });
+        ToolExecutor.Outcome outcome = executor(brokenJournal(), Hooks.none()).execute(
+            new ToolCall("call_broken", "run_command", Map.of("result", "退出码: 0\n" + "z".repeat(9_000))), event -> {
+            });
 
         assertTrue(ToolOutputArchiveReference.isUnarchived(outcome.result()));
         assertNull(ToolOutputArchiveReference.trailingReference(outcome.result()));

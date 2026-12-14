@@ -24,9 +24,9 @@ public final class CodeGraph {
      * 高频通用方法名：几乎每个类型都可能有，单独出现不能证明存在调用关系，
      * 否则改一个 {@code run()} 就会把全仓无关测试都算成受影响测试。
      */
-    private static final Set<String> GENERIC_METHOD_NAMES = Set.of("run", "get", "set", "close", "start", "stop",
-        "execute", "apply", "build", "init", "open", "read", "write", "tostring", "equals", "hashcode", "valueof",
-        "main", "call", "update");
+    private static final Set<String> GENERIC_METHOD_NAMES =
+        Set.of("run", "get", "set", "close", "start", "stop", "execute", "apply", "build", "init", "open", "read",
+            "write", "tostring", "equals", "hashcode", "valueof", "main", "call", "update");
 
     private static final class ImpactCollector {
         final Set<String> productionCallers = new LinkedHashSet<>();
@@ -143,8 +143,8 @@ public final class CodeGraph {
         addConventionMatchedTests(normalized, relatedTests);
     }
 
-    private void classifyVisibleReferences(String symbolName, List<SymbolEntry> definitions, Predicate<String> visibility,
-        ImpactCollector collector) {
+    private void classifyVisibleReferences(String symbolName, List<SymbolEntry> definitions,
+        Predicate<String> visibility, ImpactCollector collector) {
         Set<String> definitionFiles = collectDefinitionFiles(definitions);
         Set<String> containers = new LinkedHashSet<>();
         for (SymbolEntry entry : definitions) {
@@ -201,9 +201,8 @@ public final class CodeGraph {
 
     /** 目标符号全是类型定义或顶层函数时不做通用名过滤：它们本身就是高区分度锚点。 */
     private static boolean isLowDiscrimination(String symbolName, List<SymbolEntry> definitions) {
-        boolean anchored = !definitions.isEmpty() && definitions.stream()
-            .allMatch(entry -> isTypeSymbol(entry.kind())
-                || (entry.kind() == SymbolKind.FUNCTION && entry.containerName().isEmpty()));
+        boolean anchored = !definitions.isEmpty() && definitions.stream().allMatch(entry -> isTypeSymbol(entry.kind())
+            || (entry.kind() == SymbolKind.FUNCTION && entry.containerName().isEmpty()));
         if (anchored) {
             return false;
         }
@@ -244,8 +243,7 @@ public final class CodeGraph {
             return false;
         }
         return codeIndex.findSnapshot(candidatePath)
-            .map(snapshot -> containers.stream().anyMatch(snapshot.referencedIdentifiers()::contains))
-            .orElse(false);
+            .map(snapshot -> containers.stream().anyMatch(snapshot.referencedIdentifiers()::contains)).orElse(false);
     }
 
     private void addConventionMatchedTests(String sourcePath, Set<String> relatedTests) {

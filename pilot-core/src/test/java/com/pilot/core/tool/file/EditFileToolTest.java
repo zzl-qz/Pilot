@@ -178,9 +178,8 @@ class EditFileToolTest {
         reader.execute(Map.of("path", "partial.txt", "line_count", 2));
 
         // 含无效 old_string 的批量替换仍保持原子回滚，不写半成品
-        var badBatch = Map.<String, Object>of("path", "partial.txt", "edits",
-            List.of(Map.of("old_string", "one", "new_string", "start"),
-                Map.of("old_string", "missing", "new_string", "end")));
+        var badBatch = Map.<String, Object>of("path", "partial.txt", "edits", List.of(
+            Map.of("old_string", "one", "new_string", "start"), Map.of("old_string", "missing", "new_string", "end")));
         assertTrue(editor.execute(badBatch).startsWith("ERROR"));
         assertEquals(original, Files.readString(file));
 

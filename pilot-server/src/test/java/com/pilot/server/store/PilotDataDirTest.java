@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.test.context.ConfigDataApplicationContextInitializer;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.core.env.ConfigurableEnvironment;
 import org.springframework.core.env.MapPropertySource;
 import org.springframework.core.env.StandardEnvironment;
 import org.springframework.core.env.SystemEnvironmentPropertySource;
@@ -56,8 +57,7 @@ class PilotDataDirTest {
                     StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME,
                     new SystemEnvironmentPropertySource(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME,
                         Map.of("PILOT_DATA_DIR", shared.toString())));
-            })
-            .withUserConfiguration(PilotDataDir.class, BrowserHome.class).run(context -> {
+            }).withUserConfiguration(PilotDataDir.class, BrowserHome.class).run(context -> {
                 PilotDataDir data = context.getBean(PilotDataDir.class);
                 assertTrue(data.explicitlyConfigured());
                 assertEquals(shared.toAbsolutePath().normalize(), data.root());
@@ -68,23 +68,20 @@ class PilotDataDirTest {
 
     @Test
     void applicationDefaultsStayImplicitSoRepositoryLayoutStillApplies() {
-        new ApplicationContextRunner()
-            .withInitializer(
-                new ConfigDataApplicationContextInitializer())
+        new ApplicationContextRunner().withInitializer(new ConfigDataApplicationContextInitializer())
             .withInitializer(context -> {
                 isolatePilotDataDirSystemProperty(context.getEnvironment());
                 context.getEnvironment().getPropertySources().replace(
                     StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME, new SystemEnvironmentPropertySource(
                         StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME, Map.of()));
-            })
-            .withUserConfiguration(PilotDataDir.class).run(context -> {
+            }).withUserConfiguration(PilotDataDir.class).run(context -> {
                 PilotDataDir data = context.getBean(PilotDataDir.class);
                 assertFalse(data.explicitlyConfigured());
                 assertEquals(projectDotPilot(), data.root());
             });
     }
 
-    private static void isolatePilotDataDirSystemProperty(org.springframework.core.env.ConfigurableEnvironment env) {
+    private static void isolatePilotDataDirSystemProperty(ConfigurableEnvironment env) {
         Map<String, Object> props = new HashMap<>();
         System.getProperties().forEach((k, v) -> {
             if (k instanceof String key && !"pilot.data.dir".equals(key)) {

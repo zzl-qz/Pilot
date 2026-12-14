@@ -10,6 +10,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import jakarta.annotation.PreDestroy;
 
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.event.ContextClosedEvent;
 import org.springframework.context.event.EventListener;
@@ -77,8 +78,7 @@ public final class SseStreamTransport {
                 stream.close();
             } catch (Exception failure) {
                 // 停机收尾阶段逐一关闭连接，单个连接异常不影响其余连接释放
-                org.slf4j.LoggerFactory.getLogger(SseStreamTransport.class)
-                    .debug("停机关闭 SSE 流失败: {}", failure.getMessage());
+                LoggerFactory.getLogger(SseStreamTransport.class).debug("停机关闭 SSE 流失败: {}", failure.getMessage());
             }
         }
     }

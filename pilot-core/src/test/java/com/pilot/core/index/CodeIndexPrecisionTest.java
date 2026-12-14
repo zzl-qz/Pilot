@@ -117,14 +117,10 @@ class CodeIndexPrecisionTest {
 
     @Test
     void masksJavaTextBlocksAndPythonCommentsButKeepsTsPrivateFields() {
-        List<String> javaMasked = BraceBlockSupport.stripCommentsAndStrings(List.of(
-            "class Doc {",
-            "  String text = \"\"\"",
-            "    { not a brace } // not a comment bracedHelper()",
-            "    escaped \\\"\"\" still inside the text block",
-            "    \"\"\";",
-            "  void run() {}",
-            "}"), "java");
+        List<String> javaMasked = BraceBlockSupport.stripCommentsAndStrings(
+            List.of("class Doc {", "  String text = \"\"\"", "    { not a brace } // not a comment bracedHelper()",
+                "    escaped \\\"\"\" still inside the text block", "    \"\"\";", "  void run() {}", "}"),
+            "java");
         assertFalse(javaMasked.get(2).contains("bracedHelper"), javaMasked.get(2));
         assertFalse(javaMasked.get(2).contains("not a comment"), javaMasked.get(2));
         assertFalse(javaMasked.get(2).contains("{"), "文本块里的花括号不能影响括号深度：" + javaMasked.get(2));
@@ -133,27 +129,25 @@ class CodeIndexPrecisionTest {
         assertFalse(BraceBlockSupport.extractIdentifiers(javaMasked).contains("bracedHelper"));
         assertTrue(BraceBlockSupport.extractIdentifiers(javaMasked).contains("run"));
 
-        List<String> pythonMasked = BraceBlockSupport.stripCommentsAndStrings(List.of(
-            "class TaxRunner:",
-            "    def calculate(self):  # helper() should be ignored",
-            "        return 0"), "python");
+        List<String> pythonMasked = BraceBlockSupport.stripCommentsAndStrings(
+            List.of("class TaxRunner:", "    def calculate(self):  # helper() should be ignored", "        return 0"),
+            "python");
         assertFalse(pythonMasked.get(1).contains("helper"), pythonMasked.get(1));
         assertTrue(pythonMasked.get(1).contains("calculate"), pythonMasked.get(1));
 
-        List<String> tsMasked = BraceBlockSupport.stripCommentsAndStrings(
-            List.of("class Store {", "  #cache = 1;", "}"), "ts");
+        List<String> tsMasked =
+            BraceBlockSupport.stripCommentsAndStrings(List.of("class Store {", "  #cache = 1;", "}"), "ts");
         assertTrue(tsMasked.get(1).contains("#cache"), "TS 私有字段不能被当成注释：" + tsMasked.get(1));
 
-        List<String> javaHash = BraceBlockSupport.stripCommentsAndStrings(
-            List.of("class H {", "  int value = 1; // note", "}"), "java");
+        List<String> javaHash =
+            BraceBlockSupport.stripCommentsAndStrings(List.of("class H {", "  int value = 1; // note", "}"), "java");
         assertTrue(javaHash.get(1).contains("int value = 1;"), javaHash.get(1));
         assertFalse(javaHash.get(1).contains("note"), javaHash.get(1));
     }
 
     @Test
     void readSymbolRefreshesTheNamedFileEvenInsideTheFullScanCooldown() throws IOException {
-        Path file = write("src/Sample.java",
-            "public class Sample {\n  int add(int a) {\n    return a;\n  }\n}\n");
+        Path file = write("src/Sample.java", "public class Sample {\n  int add(int a) {\n    return a;\n  }\n}\n");
         PathValidator validator = new PathValidator(workspace);
         CodeIndex index = new CodeIndex(validator.root());
         ReadSymbolTool readTool = new ReadSymbolTool(validator, index, new ReadTracker());
@@ -238,23 +232,19 @@ class CodeIndexPrecisionTest {
         index.refreshWorkspace();
         CodeGraph graph = new CodeGraph(index);
 
-        assertTrue(graph.analyzeImpactRadius("Run").affectedTestFiles()
-            .contains("src/test/java/demo/RunUsageTest.java"), "顶层类型名即使像通用词也不能被过滤");
+        assertTrue(
+            graph.analyzeImpactRadius("Run").affectedTestFiles().contains("src/test/java/demo/RunUsageTest.java"),
+            "顶层类型名即使像通用词也不能被过滤");
         assertTrue(graph.analyzeImpactRadius("run").affectedTestFiles().contains("tests/test_build.py"),
             "无宿主容器的顶层函数不是通用方法名污染");
     }
 
     @Test
     void pythonModeKeepsFloorDivisionAndMasksTripleQuotedDocstrings() {
-        List<String> masked = BraceBlockSupport.stripCommentsAndStrings(List.of(
-            "def ratio(a, b):",
-            "    # 注释里的 run() 不算",
-            "    return a // b",
-            "DOC = \"\"\"",
-            "mswebench/* overview with # not a comment and // not a comment",
-            "\"\"\"",
-            "def after_doc():",
-            "    return 1"), "python");
+        List<String> masked =
+            BraceBlockSupport.stripCommentsAndStrings(List.of("def ratio(a, b):", "    # 注释里的 run() 不算",
+                "    return a // b", "DOC = \"\"\"", "mswebench/* overview with # not a comment and // not a comment",
+                "\"\"\"", "def after_doc():", "    return 1"), "python");
         assertTrue(masked.get(2).contains("//"), "Python 的 // 是整除运算符：" + masked.get(2));
         assertFalse(masked.get(1).contains("run"), masked.get(1));
         assertEquals("", masked.get(4).strip(), "docstring 内部必须整段屏蔽：" + masked.get(4));
@@ -263,8 +253,8 @@ class CodeIndexPrecisionTest {
         assertTrue(identifiers.contains("after_doc"), identifiers.toString());
         assertFalse(identifiers.contains("overview"), identifiers.toString());
 
-        List<String> singleQuoted = BraceBlockSupport.stripCommentsAndStrings(
-            List.of("X = '''", "# not a comment", "'''", "y = 1"), "python");
+        List<String> singleQuoted =
+            BraceBlockSupport.stripCommentsAndStrings(List.of("X = '''", "# not a comment", "'''", "y = 1"), "python");
         assertEquals("", singleQuoted.get(1).strip());
         assertTrue(singleQuoted.get(3).contains("y = 1"), singleQuoted.get(3));
     }

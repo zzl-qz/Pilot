@@ -899,8 +899,7 @@ public final class AgentLoop {
             guidance.add(pendingInitialGuidance);
             pendingInitialGuidance = "";
         }
-        return new LoopContext(messages, events, checkpoint, changedFiles, checks, guidance,
-            Set.copyOf(changedFiles));
+        return new LoopContext(messages, events, checkpoint, changedFiles, checks, guidance, Set.copyOf(changedFiles));
     }
 
     private static void addNonBlank(Collection<String> source, Collection<String> target) {
@@ -1054,8 +1053,8 @@ public final class AgentLoop {
         LoopContext context) {
         VerificationLoopTracker.Decision decision =
             verificationLoopTracker.observeBatch(calls, outcomes, batchElapsedMs);
-        Checks.isTrue(!decision.abort(), () -> new ExecutionPolicy.Stop(RunFailureCode.NO_PROGRESS,
-            decision.abortMessage()));
+        Checks.isTrue(!decision.abort(),
+            () -> new ExecutionPolicy.Stop(RunFailureCode.NO_PROGRESS, decision.abortMessage()));
         if (decision.hasGuidance()) {
             if (phaseRouter != null) {
                 phaseRouter.escalateToPlanner(decision.eventReason());

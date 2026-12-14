@@ -29,8 +29,7 @@ public final class LspTool extends BoundTool.ParallelReadOnly<LspTool.Args> {
     public record Args(@Param(desc = "要执行的 LSP 语义动作", enumValues = {
         "definition", "references", "hover", "document_symbols", "diagnostics", "workspace_symbols", "implementation",
         "type_definition", "call_hierarchy", "status"}) String action,
-        @Param(desc = "工作区内目标源文件的相对路径（除 status 外必填；workspace_symbols 可省略以复用已启动服务器）",
-            required = false) String path,
+        @Param(desc = "工作区内目标源文件的相对路径（除 status 外必填；workspace_symbols 可省略以复用已启动服务器）", required = false) String path,
         @Param(desc = "目标位置行号（1-based；definition/references/hover/implementation/type_definition/call_hierarchy 必填）",
             required = false, min = 1) Integer line,
         @Param(desc = "目标位置列号（1-based；definition/references/hover/implementation/type_definition/call_hierarchy 必填）",
@@ -38,7 +37,7 @@ public final class LspTool extends BoundTool.ParallelReadOnly<LspTool.Args> {
         @Param(desc = "references 是否包含符号声明本身，默认 true", required = false) Boolean includeDeclaration,
         @Param(desc = "workspace_symbols 的符号查询串，可为空串表示列出工作区符号", required = false) String query,
         @Param(desc = "call_hierarchy 查询方向：incoming / outgoing / both（默认 both）", required = false,
-            enumValues = {"incoming", "outgoing", "both"}) String direction) {
+            enumValues = {"incoming", "outgoing", "both"}) String direction){
     }
 
     public static final String NAME = "lsp";
@@ -116,15 +115,15 @@ public final class LspTool extends BoundTool.ParallelReadOnly<LspTool.Args> {
                     formatSymbols(paths.display(file), client.documentSymbols(file, spec.languageId()));
                 case "implementation" -> {
                     int[] pos = requirePosition(args);
-                    String missing =
-                        unsupported(client, spec.languageKey(), "implementationProvider", "textDocument/implementation");
+                    String missing = unsupported(client, spec.languageKey(), "implementationProvider",
+                        "textDocument/implementation");
                     yield missing != null ? missing
                         : formatLocations("实现位置", client.implementation(file, spec.languageId(), pos[0], pos[1]));
                 }
                 case "type_definition" -> {
                     int[] pos = requirePosition(args);
-                    String missing =
-                        unsupported(client, spec.languageKey(), "typeDefinitionProvider", "textDocument/typeDefinition");
+                    String missing = unsupported(client, spec.languageKey(), "typeDefinitionProvider",
+                        "textDocument/typeDefinition");
                     yield missing != null ? missing
                         : formatLocations("类型定义位置", client.typeDefinition(file, spec.languageId(), pos[0], pos[1]));
                 }
@@ -200,8 +199,7 @@ public final class LspTool extends BoundTool.ParallelReadOnly<LspTool.Args> {
         try {
             return formatWorkspaceSymbols(query, client.workspaceSymbols(query));
         } catch (IOException e) {
-            return "ERROR: LSP 查询失败（" + languageKey + "）：" + e.getMessage()
-                + "。可改用 code_symbol / search_text。";
+            return "ERROR: LSP 查询失败（" + languageKey + "）：" + e.getMessage() + "。可改用 code_symbol / search_text。";
         }
     }
 
@@ -230,7 +228,8 @@ public final class LspTool extends BoundTool.ParallelReadOnly<LspTool.Args> {
             } else if (site.isEmpty()) {
                 site.append("未知位置");
             }
-            lines.add(site + " [" + symbolKindName(symbol.path("kind").asInt(0)) + "] " + symbol.path("name").asText(""));
+            lines.add(
+                site + " [" + symbolKindName(symbol.path("kind").asInt(0)) + "] " + symbol.path("name").asText(""));
         }
         return collected("工作区符号（query=\"" + query + "\"，共 " + lines.size() + " 项）：", lines);
     }

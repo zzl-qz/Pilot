@@ -36,8 +36,8 @@ class LspClientSemanticCapabilitiesTest {
     Path workspace;
 
     private static Map<String, Object> range(int startLine, int startChar, int endLine, int endChar) {
-        return Map.of("start", Map.of("line", startLine, "character", startChar),
-            "end", Map.of("line", endLine, "character", endChar));
+        return Map.of("start", Map.of("line", startLine, "character", startChar), "end",
+            Map.of("line", endLine, "character", endChar));
     }
 
     @Test
@@ -123,21 +123,20 @@ class LspClientSemanticCapabilitiesTest {
             List.of(Map.of("uri", uri, "range", range(1, 0, 1, 12))));
         server.resultsByMethod.put("workspace/symbol",
             List.of(Map.of("name", "Widget", "kind", 5, "location", Map.of("uri", uri, "range", range(2, 0, 2, 6)))));
-        Map<String, Object> prepared = Map.of("name", "render", "kind", 12, "uri", uri,
-            "range", range(0, 0, 0, 27), "selectionRange", range(0, 16, 0, 22));
+        Map<String, Object> prepared = Map.of("name", "render", "kind", 12, "uri", uri, "range", range(0, 0, 0, 27),
+            "selectionRange", range(0, 16, 0, 22));
         server.resultsByMethod.put("textDocument/prepareCallHierarchy", List.of(prepared));
-        server.resultsByMethod.put("callHierarchy/incomingCalls", List.of(Map.of("from",
-            Map.of("name", "caller", "kind", 12, "uri", uri, "range", range(1, 0, 1, 9), "selectionRange",
-                range(1, 0, 1, 9)),
-            "fromRanges", List.of(range(1, 0, 1, 5)))));
-        server.resultsByMethod.put("callHierarchy/outgoingCalls", List.of(Map.of("to",
-            Map.of("name", "callee", "kind", 12, "uri", uri, "range", range(2, 0, 2, 9), "selectionRange",
-                range(2, 0, 2, 9)),
-            "fromRanges", List.of(range(2, 0, 2, 5)))));
+        server.resultsByMethod.put("callHierarchy/incomingCalls",
+            List.of(Map.of("from", Map.of("name", "caller", "kind", 12, "uri", uri, "range", range(1, 0, 1, 9),
+                "selectionRange", range(1, 0, 1, 9)), "fromRanges", List.of(range(1, 0, 1, 5)))));
+        server.resultsByMethod.put("callHierarchy/outgoingCalls",
+            List.of(Map.of("to", Map.of("name", "callee", "kind", 12, "uri", uri, "range", range(2, 0, 2, 9),
+                "selectionRange", range(2, 0, 2, 9)), "fromRanges", List.of(range(2, 0, 2, 5)))));
         server.start();
 
-        try (LspClient client =
-            LspClient.connectStreams(workspace, server.clientIn, server.clientToServer, Duration.ofSeconds(5));
+        try (
+            LspClient client =
+                LspClient.connectStreams(workspace, server.clientIn, server.clientToServer, Duration.ofSeconds(5));
             LspManager manager = new LspManager(workspace, lang -> List.of("mock-lsp"), Duration.ofSeconds(5))) {
             manager.registerClientForTest("typescript", client);
             LspTool tool = new LspTool(new PathValidator(workspace), manager);
@@ -168,8 +167,9 @@ class LspClientSemanticCapabilitiesTest {
         MockLspServer server = new MockLspServer(Map.of()).start();
         Path file = Files.writeString(workspace.resolve("app.ts"), "export const x = 1;\n");
 
-        try (LspClient client =
-            LspClient.connectStreams(workspace, server.clientIn, server.clientToServer, Duration.ofSeconds(5));
+        try (
+            LspClient client =
+                LspClient.connectStreams(workspace, server.clientIn, server.clientToServer, Duration.ofSeconds(5));
             LspManager manager = new LspManager(workspace, lang -> List.of("mock-lsp"), Duration.ofSeconds(5))) {
             manager.notifyFileChanged(file);
             assertFalse(server.methods.contains("textDocument/didSave"), "没有活跃服务器时不能冷启动：" + server.methods);
@@ -188,8 +188,9 @@ class LspClientSemanticCapabilitiesTest {
         MockLspServer server = new MockLspServer(Map.of()).start();
         Files.writeString(workspace.resolve("app.ts"), "export function render() {}\n");
 
-        try (LspClient client =
-            LspClient.connectStreams(workspace, server.clientIn, server.clientToServer, Duration.ofSeconds(5));
+        try (
+            LspClient client =
+                LspClient.connectStreams(workspace, server.clientIn, server.clientToServer, Duration.ofSeconds(5));
             LspManager manager = new LspManager(workspace, lang -> List.of("mock-lsp"), Duration.ofSeconds(5))) {
             manager.registerClientForTest("typescript", client);
             LspTool tool = new LspTool(new PathValidator(workspace), manager);
@@ -214,8 +215,9 @@ class LspClientSemanticCapabilitiesTest {
         MockLspServer server = new MockLspServer(Map.of()).start();
         Path file = Files.writeString(workspace.resolve("app.ts"), "export const x = 1;\n");
 
-        try (LspClient client =
-            LspClient.connectStreams(workspace, server.clientIn, server.clientToServer, Duration.ofSeconds(5));
+        try (
+            LspClient client =
+                LspClient.connectStreams(workspace, server.clientIn, server.clientToServer, Duration.ofSeconds(5));
             LspManager manager = new LspManager(workspace, lang -> List.of("mock-lsp"), Duration.ofSeconds(5))) {
             manager.registerClientForTest("typescript", client);
 
@@ -254,15 +256,12 @@ class LspClientSemanticCapabilitiesTest {
 
         try (LspClient client =
             LspClient.connectStreams(workspace, server.clientIn, server.clientToServer, Duration.ofSeconds(5))) {
-            Optional<List<JsonNode>> first =
-                client.diagnostics(file, "typescript", null, Duration.ofMillis(1_000));
+            Optional<List<JsonNode>> first = client.diagnostics(file, "typescript", null, Duration.ofMillis(1_000));
             assertTrue(first.isPresent(), "full 报告必须被返回");
             assertEquals(1, client.cachedDiagnostics(file).size(), "pull 结果必须写回缓存，否则 codeActions 拿不到诊断");
 
-            server.resultsByMethod.put("textDocument/diagnostic",
-                Map.of("kind", "unchanged", "resultId", "r1"));
-            Optional<List<JsonNode>> second =
-                client.diagnostics(file, "typescript", null, Duration.ofMillis(1_000));
+            server.resultsByMethod.put("textDocument/diagnostic", Map.of("kind", "unchanged", "resultId", "r1"));
+            Optional<List<JsonNode>> second = client.diagnostics(file, "typescript", null, Duration.ofMillis(1_000));
             assertTrue(second.isPresent(), "unchanged 不能退化成空列表");
             assertEquals(1, second.get().size());
             assertEquals("r1", server.diagnosticRequests.getLast().path("previousResultId").asString(""),
@@ -291,8 +290,7 @@ class LspClientSemanticCapabilitiesTest {
     void pullMethodNotFoundFallsBackToPushWaitWithoutFailing() throws Exception {
         MockLspServer server = new MockLspServer(
             Map.of("diagnosticProvider", Map.of("interFileDependencies", false, "workspaceDiagnostics", false)));
-        server.errorsByMethod.put("textDocument/diagnostic",
-            Map.of("code", -32601, "message", "method not found"));
+        server.errorsByMethod.put("textDocument/diagnostic", Map.of("code", -32601, "message", "method not found"));
         server.start();
         Path file = Files.writeString(workspace.resolve("app.ts"), "let x = 1;\n");
 
@@ -319,8 +317,7 @@ class LspClientSemanticCapabilitiesTest {
         try (LspClient client =
             LspClient.connectStreams(workspace, server.clientIn, server.clientToServer, Duration.ofSeconds(5))) {
             long started = System.nanoTime();
-            Optional<List<JsonNode>> result =
-                client.diagnostics(file, "typescript", null, Duration.ofMillis(120));
+            Optional<List<JsonNode>> result = client.diagnostics(file, "typescript", null, Duration.ofMillis(120));
             long elapsedMs = Duration.ofNanos(System.nanoTime() - started).toMillis();
             assertTrue(result.isEmpty(), "预算内没返回就必须返回 empty");
             assertTrue(elapsedMs < 700, "Pull 必须遵守 waitBudget 而不是硬等默认 10s，实际 " + elapsedMs + "ms");
@@ -340,14 +337,15 @@ class LspClientSemanticCapabilitiesTest {
             List.of(Map.of("name", "Widget", "kind", 5, "location", Map.of("uri", uri))));
         Map<String, Object> prepared = Map.of("name", "render", "kind", 12, "uri", uri, "range", range(0, 0, 0, 27));
         server.resultsByMethod.put("textDocument/prepareCallHierarchy", List.of(prepared));
-        server.resultsByMethod.put("callHierarchy/incomingCalls", List.of(Map.of("from", Map.of("name", "caller",
-            "kind", 12, "uri", uri, "range", range(1, 0, 1, 9)), "fromRanges", List.of())));
+        server.resultsByMethod.put("callHierarchy/incomingCalls", List.of(Map.of("from",
+            Map.of("name", "caller", "kind", 12, "uri", uri, "range", range(1, 0, 1, 9)), "fromRanges", List.of())));
         server.errorsByMethod.put("callHierarchy/outgoingCalls",
             Map.of("code", -32601, "message", "no outgoing support"));
         server.start();
 
-        try (LspClient client =
-            LspClient.connectStreams(workspace, server.clientIn, server.clientToServer, Duration.ofSeconds(5));
+        try (
+            LspClient client =
+                LspClient.connectStreams(workspace, server.clientIn, server.clientToServer, Duration.ofSeconds(5));
             LspManager manager = new LspManager(workspace, lang -> List.of("mock-lsp"), Duration.ofSeconds(5))) {
             manager.registerClientForTest("typescript", client);
             LspTool tool = new LspTool(new PathValidator(workspace), manager);
@@ -356,13 +354,13 @@ class LspClientSemanticCapabilitiesTest {
             assertTrue(symbols.contains("Widget") && symbols.contains("app.ts"), symbols);
             assertFalse(symbols.contains(":1:1"), "没有 range 的 WorkspaceSymbol 不能伪造 1:1：" + symbols);
 
-            String incomingOnly = tool.execute(
-                Map.of("action", "call_hierarchy", "path", "app.ts", "line", 1, "character", 17, "direction",
-                    "incoming"));
+            String incomingOnly = tool.execute(Map.of("action", "call_hierarchy", "path", "app.ts", "line", 1,
+                "character", 17, "direction", "incoming"));
             assertTrue(incomingOnly.contains("caller"), incomingOnly);
             assertFalse(incomingOnly.contains("调用了（outgoing）"), incomingOnly);
 
-            String both = tool.execute(Map.of("action", "call_hierarchy", "path", "app.ts", "line", 1, "character", 17));
+            String both =
+                tool.execute(Map.of("action", "call_hierarchy", "path", "app.ts", "line", 1, "character", 17));
             assertTrue(both.contains("caller"), "单侧报错不能吞掉另一侧：" + both);
             assertTrue(both.contains("查询失败"), "outgoing 失败要明确标注：" + both);
         }
@@ -459,13 +457,13 @@ class LspClientSemanticCapabilitiesTest {
                         Thread.sleep(delay);
                     }
                     if ("initialize".equals(method)) {
-                        LspClientTest.writeFrame(serverToClient, Map.of("jsonrpc", "2.0",
-                            "id", frame.get("id").asInt(), "result", Map.of("capabilities", capabilities)));
+                        LspClientTest.writeFrame(serverToClient, Map.of("jsonrpc", "2.0", "id", frame.get("id").asInt(),
+                            "result", Map.of("capabilities", capabilities)));
                     } else if ("initialized".equals(method) && !configurationSent) {
                         configurationSent = true;
-                        LspClientTest.writeFrame(serverToClient,
-                            Map.of("jsonrpc", "2.0", "id", 900, "method", "workspace/configuration", "params",
-                                Map.of("items", List.of(Map.of("section", "typescript"), Map.of("section", "python")))));
+                        LspClientTest.writeFrame(serverToClient, Map.of("jsonrpc", "2.0", "id", 900, "method",
+                            "workspace/configuration", "params",
+                            Map.of("items", List.of(Map.of("section", "typescript"), Map.of("section", "python")))));
                     } else if ("exit".equals(method)) {
                         return;
                     } else if (frame.has("id")) {
@@ -474,8 +472,8 @@ class LspClientSemanticCapabilitiesTest {
                             LspClientTest.writeFrame(serverToClient,
                                 Map.of("jsonrpc", "2.0", "id", frame.get("id").asInt(), "error", error));
                         } else {
-                            Object result = "shutdown".equals(method) ? Map.of()
-                                : resultsByMethod.getOrDefault(method, Map.of());
+                            Object result =
+                                "shutdown".equals(method) ? Map.of() : resultsByMethod.getOrDefault(method, Map.of());
                             LspClientTest.writeFrame(serverToClient,
                                 Map.of("jsonrpc", "2.0", "id", frame.get("id").asInt(), "result", result));
                         }

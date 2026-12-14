@@ -54,6 +54,7 @@ import com.pilot.core.event.RunStarted;
 import com.pilot.core.event.RunUsageUpdated;
 import com.pilot.core.event.SessionEvent;
 import com.pilot.core.loop.ModelRetryPolicy;
+import com.pilot.core.loop.RetryBudget.Settings;
 import com.pilot.core.message.Attachment;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
@@ -1802,7 +1803,7 @@ class AgentRunServiceTest {
             });
             fixture.service.networkReconnectDelayMs = 0L;
             fixture.service.infrastructureRecoveryDelayMs = 0L;
-            fixture.service.retryBudgetSettings = new com.pilot.core.loop.RetryBudget.Settings(10, 5_000L, 5L, 20L, 20);
+            fixture.service.retryBudgetSettings = new Settings(10, 5_000L, 5L, 20L, 20);
             String runId = fixture.service.claimRun(fixture.sessionId).orElseThrow();
             fixture.sessions.publish(fixture.sessionId, runId, new RunStarted("分析目录结构"));
             fixture.service.start(fixture.sessionId, runId, "分析目录结构");
@@ -1863,12 +1864,10 @@ class AgentRunServiceTest {
             fixture.awaitFinished("FAILED", "COMPLETED");
             assertEquals("FAILED:INTERNAL_ERROR", statuses.poll(5, TimeUnit.SECONDS),
                 "准备阶段的一次性意外异常先以失败告知用户：" + observedEvents);
-            assertEquals("COMPLETED", statuses.poll(5, TimeUnit.SECONDS),
-                "首轮准备阶段失败重放原输入并完成：" + observedEvents);
+            assertEquals("COMPLETED", statuses.poll(5, TimeUnit.SECONDS), "首轮准备阶段失败重放原输入并完成：" + observedEvents);
             assertEquals(2, fixture.prepareCalls.get());
             assertEquals(1, modelCalls.get());
-            assertTrue(receivedUserInputs.contains("分析目录结构"),
-                "首轮准备阶段接手必须保留原始用户输入：" + receivedUserInputs);
+            assertTrue(receivedUserInputs.contains("分析目录结构"), "首轮准备阶段接手必须保留原始用户输入：" + receivedUserInputs);
             assertTrue(observedEvents.stream().filter(RunContinued.class::isInstance).map(RunContinued.class::cast)
                 .anyMatch(c -> c.reason().contains("自动重新接手")), "续跑原因要写清是框架异常后的接手：" + observedEvents);
         }
@@ -1892,8 +1891,7 @@ class AgentRunServiceTest {
             fixture.start();
             fixture.awaitFinished("FAILED", "FAILED", "FAILED");
 
-            assertEquals(null, fixture.finished.poll(300, TimeUnit.MILLISECONDS),
-                "连续准备阶段异常达到上限后不得继续空转重启");
+            assertEquals(null, fixture.finished.poll(300, TimeUnit.MILLISECONDS), "连续准备阶段异常达到上限后不得继续空转重启");
             assertEquals(3, fixture.prepareCalls.get());
             assertTrue(fixture.service.activeRun(fixture.sessionId).isEmpty(), "停止接手后必须释放会话运行槽位");
         }
@@ -1912,8 +1910,7 @@ class AgentRunServiceTest {
             fixture.start();
             fixture.awaitFinished("FAILED");
             assertEquals(1, calls.get());
-            assertEquals(null, fixture.finished.poll(300, TimeUnit.MILLISECONDS),
-                "执行阶段模型失败不应触发框架自动接手");
+            assertEquals(null, fixture.finished.poll(300, TimeUnit.MILLISECONDS), "执行阶段模型失败不应触发框架自动接手");
         }
     }
 

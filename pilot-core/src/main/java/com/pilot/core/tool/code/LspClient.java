@@ -122,9 +122,8 @@ public final class LspClient implements AutoCloseable {
         textDocument.put("publishDiagnostics", Map.of());
         // 声明可接收 pull 诊断（服务端只有在自身声明 diagnosticProvider 时才会真正使用）
         textDocument.put("diagnostic", Map.of());
-        Map<String, Object> capabilities = Map.of("textDocument", textDocument, "workspace",
-            Map.of("configuration", true, "workspaceFolders", true, "didChangeWatchedFiles",
-                Map.of("dynamicRegistration", false)));
+        Map<String, Object> capabilities = Map.of("textDocument", textDocument, "workspace", Map.of("configuration",
+            true, "workspaceFolders", true, "didChangeWatchedFiles", Map.of("dynamicRegistration", false)));
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("processId", ProcessHandle.current().pid());
         params.put("rootUri", rootUri);

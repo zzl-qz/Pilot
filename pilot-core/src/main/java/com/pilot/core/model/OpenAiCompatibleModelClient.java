@@ -706,8 +706,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
             String reasoning = storedReasoning(message);
             if (!reasoning.isBlank()) {
                 payload.put("reasoning_content", reasoning);
-            } else if ("assistant".equals(message.role())
-                && ModelProfile.PROVIDER_DEEPSEEK.equals(adapter().provider())
+            } else if ("assistant".equals(message.role()) && ModelProfile.PROVIDER_DEEPSEEK.equals(adapter().provider())
                 && ReasoningEnvelope.sameSource(message.reasoningContent(), source)) {
                 payload.put("reasoning_content", "");
             }

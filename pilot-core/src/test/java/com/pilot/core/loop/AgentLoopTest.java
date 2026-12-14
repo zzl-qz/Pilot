@@ -3892,8 +3892,7 @@ class AgentLoopTest {
             @Override
             public ToolResult executeResult(Map<String, Object> args) {
                 int n = testRuns.incrementAndGet();
-                return new ToolResult("ERROR: exit 1 (attempt " + n + ")", List.of(),
-                    List.of("mvn -q test → exit 1"));
+                return new ToolResult("ERROR: exit 1 (attempt " + n + ")", List.of(), List.of("mvn -q test → exit 1"));
             }
         };
         ScriptedModelClient stuckClient = new ScriptedModelClient(

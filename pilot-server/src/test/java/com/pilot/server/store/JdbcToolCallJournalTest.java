@@ -102,11 +102,10 @@ class JdbcToolCallJournalTest {
 
         journal.recordObservation("run_big", call, raw);
 
-        assertEquals(raw, journal.observation("run_big", "call_big").orElseThrow(),
-            "超大输出必须仍能完整读回，不能静默丢弃");
+        assertEquals(raw, journal.observation("run_big", "call_big").orElseThrow(), "超大输出必须仍能完整读回，不能静默丢弃");
         var reader = new ReadToolOutputTool(journal);
-        String tail = reader.execute(
-            Map.of("run_id", "run_big", "call_id", "call_big", "offset", raw.length() - 4, "limit", 4));
+        String tail =
+            reader.execute(Map.of("run_id", "run_big", "call_id", "call_big", "offset", raw.length() - 4, "limit", 4));
         assertTrue(tail.endsWith("TAIL"), tail);
         assertTrue(journal.deleteBySession("ses_1") >= 2, "删除会话要连带清掉观察行与分片");
         assertTrue(journal.observation("run_big", "call_big").isEmpty(), "删除会话时必须连带清掉分片");
@@ -142,18 +141,15 @@ class JdbcToolCallJournalTest {
 
         journal.recordObservation("run_empty", call, "");
 
-        assertEquals("", journal.observation("run_empty", "call_empty").orElseThrow(),
-            "合法空串观察不能当成「分片缺失」");
-        assertTrue(storageHealth.snapshot().issues().isEmpty(),
-            "空串观察不应触发存储降级：" + storageHealth.snapshot().issues());
+        assertEquals("", journal.observation("run_empty", "call_empty").orElseThrow(), "合法空串观察不能当成「分片缺失」");
+        assertTrue(storageHealth.snapshot().issues().isEmpty(), "空串观察不应触发存储降级：" + storageHealth.snapshot().issues());
     }
 
     @Test
     void deletingSessionWorksOnAFreshDatabaseWithoutChunkWrites() {
         JdbcToolCallJournal journal = journal(dir);
 
-        assertEquals(0, journal.deleteBySession("ses_1"),
-            "从未写过分片的库也必须能直接删除会话（建表由 schema 保证）");
+        assertEquals(0, journal.deleteBySession("ses_1"), "从未写过分片的库也必须能直接删除会话（建表由 schema 保证）");
         assertTrue(storageHealth.snapshot().issues().isEmpty(), storageHealth.snapshot().issues().toString());
     }
 
@@ -190,8 +186,7 @@ class JdbcToolCallJournalTest {
 
         journal.record("run_1", call("v1"), "已写入", List.of(file.toString()), List.of(), true);
 
-        assertTrue(journal.replay("run_1", call("v1")).isPresent(),
-            "符号链接根与规范路径指向同一文件时必须放行");
+        assertTrue(journal.replay("run_1", call("v1")).isPresent(), "符号链接根与规范路径指向同一文件时必须放行");
     }
 
     @Test

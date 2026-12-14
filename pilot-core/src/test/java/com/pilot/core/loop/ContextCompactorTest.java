@@ -571,7 +571,8 @@ class ContextCompactorTest {
 
         ArrayList<Message> forTruncate = new ArrayList<>();
         forTruncate.add(Message.system("sys"));
-        forTruncate.add(Message.assistant("big", List.of(new ToolCall("c0", "run_command", Map.of("command", "cat big")))));
+        forTruncate
+            .add(Message.assistant("big", List.of(new ToolCall("c0", "run_command", Map.of("command", "cat big")))));
         forTruncate.add(Message.tool("c0", huge));
         assertEquals(1, ContextCompactor.truncateLongToolOutputs(forTruncate, forTruncate.size()));
         String truncated = forTruncate.get(2).content();
@@ -580,7 +581,8 @@ class ContextCompactorTest {
 
         ArrayList<Message> forPrune = new ArrayList<>();
         forPrune.add(Message.system("sys"));
-        forPrune.add(Message.assistant("big", List.of(new ToolCall("c0", "run_command", Map.of("command", "cat big")))));
+        forPrune
+            .add(Message.assistant("big", List.of(new ToolCall("c0", "run_command", Map.of("command", "cat big")))));
         forPrune.add(Message.tool("c0", huge));
         assertEquals(1, ContextCompactor.pruneToolOutputs(forPrune, 1_000_000, 2_000, forPrune.size()));
         assertTrue(forPrune.get(2).content().startsWith("[旧工具输出已清理"));
@@ -1085,8 +1087,7 @@ class ContextCompactorTest {
         ContextCompactor.Outcome outcome = new ContextCompactor(localOnly()).compact(messages, 240_000, 80_000);
 
         assertTrue(outcome.compacted(), "大上下文超限时应触发本地压缩");
-        assertTrue(outcome.charactersAfter() <= 62_000,
-            "大上下文窗口下尾部保留应受上限约束，避免残留十余万字符，实际 " + outcome.charactersAfter());
+        assertTrue(outcome.charactersAfter() <= 62_000, "大上下文窗口下尾部保留应受上限约束，避免残留十余万字符，实际 " + outcome.charactersAfter());
         String handoff = messages.get(1).content();
         assertTrue(handoff.contains("RunCommandTool.java:862"), "高信号根因与文件位置应优先保留于普通过渡叙述：" + handoff);
     }

@@ -323,7 +323,8 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
         try {
             return locate(lines, hunk, start, shown, number);
         } catch (PatchException failure) {
-            if (!headerAnchored && start > 0 && findEarlierMatch(originalLines, hunk.oldLines(), originalLines.size()) >= 0) {
+            if (!headerAnchored && start > 0
+                && findEarlierMatch(originalLines, hunk.oldLines(), originalLines.size()) >= 0) {
                 return null;
             }
             throw failure;
@@ -341,9 +342,9 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
             Hunk hunk = hunks.get(i);
             boolean headerAnchored = hunk.header() != null && !hunk.header().isBlank();
             int start = resolveHunkStart(originalLines, hunk, 0, shown, i + 1);
-            LocatedHunk located = hunk.oldLines().isEmpty()
-                ? new LocatedHunk(headerAnchored ? start : originalLines.size(), null, null)
-                : locate(originalLines, hunk, start, shown, i + 1);
+            LocatedHunk located =
+                hunk.oldLines().isEmpty() ? new LocatedHunk(headerAnchored ? start : originalLines.size(), null, null)
+                    : locate(originalLines, hunk, start, shown, i + 1);
             int origStart = located.position();
             int origEnd = origStart + hunk.oldLines().size();
             resolved.add(new ResolvedHunk(i, hunk, located, origStart, origEnd));
@@ -353,9 +354,8 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
         for (int i = 1; i < resolved.size(); i++) {
             ResolvedHunk prev = resolved.get(i - 1);
             ResolvedHunk curr = resolved.get(i);
-            Checks.isTrue(prev.origEnd() <= curr.origStart(),
-                () -> new PatchException(shown + " 的 hunk " + (prev.index() + 1) + " 与 hunk " + (curr.index() + 1)
-                    + " 存在重叠修改区间，请合并为一个 hunk 后重试"));
+            Checks.isTrue(prev.origEnd() <= curr.origStart(), () -> new PatchException(shown + " 的 hunk "
+                + (prev.index() + 1) + " 与 hunk " + (curr.index() + 1) + " 存在重叠修改区间，请合并为一个 hunk 后重试"));
         }
         List<String> lines = new ArrayList<>(originalLines);
         int added = 0;
@@ -407,8 +407,8 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
 
     private static PatchedText finishPatchedText(List<String> lines, TextFormat format, int added, int removed,
         List<String> lineRanges, List<LineChange> changes) {
-        String text = format.bom() + String.join("\n", lines)
-            + (format.trailingNewline() && !lines.isEmpty() ? "\n" : "");
+        String text =
+            format.bom() + String.join("\n", lines) + (format.trailingNewline() && !lines.isEmpty() ? "\n" : "");
         return new PatchedText(text.replace("\n", format.eol()), added, removed, List.copyOf(lineRanges),
             List.copyOf(changes));
     }

@@ -21,8 +21,8 @@ final class LspServerReplies {
             case "workspace/configuration" -> reply.put("result", configurationValues(message.get("params")));
             case "workspace/workspaceFolders" -> reply.put("result", workspaceFolders(workspace));
             // 服务端发起的编辑请求必须有结构化结果；返回 null 会被当成协议错误
-            case "workspace/applyEdit" -> reply.put("result", Map.of("applied", false, "failureReason",
-                "Pilot 不接受服务端直接改文件，请把修改作为工具调用交给用户确认"));
+            case "workspace/applyEdit" ->
+                reply.put("result", Map.of("applied", false, "failureReason", "Pilot 不接受服务端直接改文件，请把修改作为工具调用交给用户确认"));
             default -> reply.put("result", null);
         }
         return reply;

@@ -55,10 +55,10 @@ public final class VerificationCheck {
     private static final Set<String> MAVEN_SKIP_TEST_FLAGS = Set.of("-dskiptests", "-dskiptests=true",
         "-dmaven.test.skip", "-dmaven.test.skip=true", "-dmaven.test.skip.exec", "-dmaven.test.skip.exec=true");
     private static final Set<String> PYTEST_DRY_RUN_FLAGS = Set.of("--collect-only", "--co");
-    private static final Set<String> MAVEN_OUTPUT_OPTIONS = Set.of("-q", "--quiet", "-B", "--batch-mode", "-e",
-        "--errors", "-X", "--debug", "-DfailIfNoTests=false", "-Dsurefire.failIfNoSpecifiedTests=false",
-        "-Dsurefire.useFile=false", "-Dsurefire.useFile=true", "-DredirectTestOutputToFile=false",
-        "-DredirectTestOutputToFile=true");
+    private static final Set<String> MAVEN_OUTPUT_OPTIONS =
+        Set.of("-q", "--quiet", "-B", "--batch-mode", "-e", "--errors", "-X", "--debug", "-DfailIfNoTests=false",
+            "-Dsurefire.failIfNoSpecifiedTests=false", "-Dsurefire.useFile=false", "-Dsurefire.useFile=true",
+            "-DredirectTestOutputToFile=false", "-DredirectTestOutputToFile=true");
     private static final Set<String> SHELL_WRAPPERS = Set.of("bash", "sh", "zsh");
     private static final Set<String> BUILD_WRAPPER_SCRIPTS = Set.of("mvnw", "gradlew");
     private static final Set<String> ARTIFACT_DELIVERABLE_SUFFIXES =

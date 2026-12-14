@@ -121,8 +121,7 @@ final class AutoContinuePolicy {
             || conversations.load(sessionId).isEmpty()) {
             return null;
         }
-        return reconnectAttempt(sessionId, signals.transientModelError(),
-            "检测到网络断开或服务端波动导致运行中断，进度已保存，正在自动重连续跑第 ");
+        return reconnectAttempt(sessionId, signals.transientModelError(), "检测到网络断开或服务端波动导致运行中断，进度已保存，正在自动重连续跑第 ");
     }
 
     /** 共用同一个有界计数；超出上限或无需重连时返回 null。 */

@@ -279,8 +279,7 @@ class OsSandboxTest {
                 "import os, pty; m, s = pty.openpty(); name = os.ttyname(s); os.close(m); os.close(s); print(name)"),
             root);
         Assumptions.assumeTrue(launch.enforced(), launch.label());
-        Process proc =
-            new ProcessBuilder(launch.command()).directory(root.toFile()).redirectErrorStream(true).start();
+        Process proc = new ProcessBuilder(launch.command()).directory(root.toFile()).redirectErrorStream(true).start();
         String output = new String(proc.getInputStream().readAllBytes()).strip();
         assertTrue(proc.waitFor(15, TimeUnit.SECONDS), output);
         int exit = proc.exitValue();

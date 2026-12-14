@@ -246,14 +246,17 @@ class DeepSeekParametersTest {
             var endpoint = URI.create(server.url("/v1/chat/completions"));
             var client =
                 new OpenAiCompatibleModelClient(http, JSON, endpoint, "fixture", FLASH, TIMEOUT).withProfile(PROFILE);
-            server.enqueueSse("""
-                data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"inspect","arguments":"{}"}}]}}]}
+            server
+                .enqueueSse(
+                    """
+                        data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"inspect","arguments":"{}"}}]}}]}
 
-                data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}
+                        data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}
 
-                data: [DONE]
+                        data: [DONE]
 
-                """).enqueueJson(200, CHAT_OK);
+                        """)
+                .enqueueJson(200, CHAT_OK);
             var turn1 = client.chat(PROMPT, TOOLS, text -> {
             });
             assertEquals("", ReasoningEnvelope.displayText(turn1.reasoningContent()));

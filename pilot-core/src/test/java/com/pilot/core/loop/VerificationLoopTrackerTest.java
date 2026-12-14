@@ -10,6 +10,7 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 import com.pilot.core.message.ToolCall;
+import com.pilot.core.quality.VerificationCheck;
 import com.pilot.core.tool.ToolResults;
 
 class VerificationLoopTrackerTest {
@@ -33,16 +34,18 @@ class VerificationLoopTrackerTest {
         VerificationLoopTracker tracker = new VerificationLoopTracker();
         ToolCall run = new ToolCall("c1", "run_command", Map.of("command", "mvn test"));
 
-        assertEquals(VerificationLoopTracker.Decision.Action.NONE,
-            tracker.observeOutcome(run, failedTest("mvn test → exit 1", "1. AuthTest#login: expected 200", "sig-a"),
-                1_200L).action());
+        assertEquals(VerificationLoopTracker.Decision.Action.NONE, tracker
+            .observeOutcome(run, failedTest("mvn test → exit 1", "1. AuthTest#login: expected 200", "sig-a"), 1_200L)
+            .action());
         tracker.observeEdit();
         assertEquals(VerificationLoopTracker.Decision.Action.NONE,
             tracker.observeOutcome(run, passedTest("mvn test → exit 0"), 800L).action());
         tracker.observeEdit();
         assertEquals(VerificationLoopTracker.Decision.Action.NONE,
-            tracker.observeOutcome(run, failedTest("mvn test → exit 1", "1. AuthTest#login: expected 200", "sig-a"),
-                500L).action(), "通过验证清零后，下一次重新失败不应继承之前连击");
+            tracker
+                .observeOutcome(run, failedTest("mvn test → exit 1", "1. AuthTest#login: expected 200", "sig-a"), 500L)
+                .action(),
+            "通过验证清零后，下一次重新失败不应继承之前连击");
     }
 
     @Test
@@ -65,9 +68,8 @@ class VerificationLoopTrackerTest {
 
         // 3 -> NONE
         tracker.observeEdit();
-        assertEquals(VerificationLoopTracker.Decision.Action.NONE,
-            tracker.observeOutcome(run, failedTest("sh mvnw test → exit 1", "1. FooTest#bar", "same-sig"), 2_000L)
-                .action());
+        assertEquals(VerificationLoopTracker.Decision.Action.NONE, tracker
+            .observeOutcome(run, failedTest("sh mvnw test → exit 1", "1. FooTest#bar", "same-sig"), 2_000L).action());
 
         // 4 -> NUDGE 2
         tracker.observeEdit();
@@ -100,8 +102,8 @@ class VerificationLoopTrackerTest {
 
         for (int i = 1; i <= 12; i++) {
             tracker.observeEdit();
-            VerificationLoopTracker.Decision decision = tracker.observeOutcome(run,
-                failedTest("npm test → exit 1", "1. Case#" + i, "sig-" + i), 1_000L);
+            VerificationLoopTracker.Decision decision =
+                tracker.observeOutcome(run, failedTest("npm test → exit 1", "1. Case#" + i, "sig-" + i), 1_000L);
             if (i == 3) {
                 assertEquals(VerificationLoopTracker.Decision.Action.NUDGE, decision.action());
                 assertTrue(decision.guidance().contains("[调试收敛提示]"));
@@ -138,32 +140,31 @@ class VerificationLoopTrackerTest {
 
     @Test
     void varyingMavenFlagsAndTargetsStillTriggerNudge1AndStrategyResetByTotalFailures() {
-        String keyA = com.pilot.core.quality.VerificationCheck
+        String keyA = VerificationCheck
             .commandKey("mvnw -o -q -pl pilot-core -Dtest=ProviderSwitchReplayTest -Dsurefire.useFile=false test");
-        String keyB = com.pilot.core.quality.VerificationCheck.commandKey(
-            "mvnw -o -pl pilot-core -Dtest=ProviderSwitchReplayTest -DredirectTestOutputToFile=false test");
+        String keyB = VerificationCheck
+            .commandKey("mvnw -o -pl pilot-core -Dtest=ProviderSwitchReplayTest -DredirectTestOutputToFile=false test");
         assertEquals(keyA, keyB, "仅切换 Maven 输出选项时 commandKey 应归一化一致");
 
         VerificationLoopTracker tracker = new VerificationLoopTracker();
-        String[] commands = {
-            "mvnw -o -q -pl pilot-server -Dtest=ClassA,ClassB test",
+        String[] commands = {"mvnw -o -q -pl pilot-server -Dtest=ClassA,ClassB test",
             "mvnw -o -pl pilot-server -Dtest=ClassA#m1 -Dsurefire.useFile=false test",
             "mvnw -o -pl pilot-server -Dtest=ClassA,ClassB -DredirectTestOutputToFile=false test",
             "mvnw -o -pl pilot-server -Dtest=ClassB#m2 test",
             "mvnw -o -pl pilot-server -Dtest=ClassA,ClassB,ClassC test",
-            "mvnw -o -pl pilot-server -Dtest=ClassA#m2 test"
-        };
+            "mvnw -o -pl pilot-server -Dtest=ClassA#m2 test"};
 
         for (int i = 0; i < commands.length; i++) {
             tracker.observeEdit();
             ToolCall run = new ToolCall("c" + i, "run_command", Map.of("command", commands[i]));
-            VerificationLoopTracker.Decision decision = tracker.observeOutcome(run,
-                failedTest(commands[i] + " → exit 1", "1. Case#" + i, "sig-" + i), 1_000L);
+            VerificationLoopTracker.Decision decision =
+                tracker.observeOutcome(run, failedTest(commands[i] + " → exit 1", "1. Case#" + i, "sig-" + i), 1_000L);
             if (i == 3) {
                 assertEquals(VerificationLoopTracker.Decision.Action.NUDGE, decision.action(), "第 4 次总失败应触发 Nudge 1");
                 assertTrue(decision.guidance().contains("[调试收敛提示]"), decision.guidance());
             } else if (i == 5) {
-                assertEquals(VerificationLoopTracker.Decision.Action.NUDGE, decision.action(), "第 6 次总失败应触发策略重置 Nudge 2");
+                assertEquals(VerificationLoopTracker.Decision.Action.NUDGE, decision.action(),
+                    "第 6 次总失败应触发策略重置 Nudge 2");
                 assertTrue(decision.guidance().contains("[策略重置要求]"), decision.guidance());
                 assertTrue(decision.guidance().contains("回退误改"), decision.guidance());
             } else {

@@ -46,8 +46,7 @@ class GitWorktreesMergeCrashTest {
         // 强杀不会自动回滚：原目录要么还没被写，要么已经带上了半写内容。
         // 关键是这里不能出现「看起来已经合并完成」的结果——既不是 worktree 的内容本身，也不带完整的冲突标记。
         String crashed = Files.readString(repo.resolve("M.txt"));
-        assertEquals("line1\nPARTIAL\nline3\n", crashed,
-            "写回中途被强杀后，原目录应停在半写状态，供后续操作识别为残留: " + crashed);
+        assertEquals("line1\nPARTIAL\nline3\n", crashed, "写回中途被强杀后，原目录应停在半写状态，供后续操作识别为残留: " + crashed);
         assertTrue(Files.exists(worktree), "崩溃不应顺带删掉仍未交回的独立工作区");
 
         // 半合并的残留不能被当成一次成功交回：独立工作区的改动仍然没有被应用
@@ -102,9 +101,7 @@ class GitWorktreesMergeCrashTest {
         Path marker = repo.getParent().resolve("merger-started");
         Process process = new ProcessBuilder(javaBinary(), "-Dfile.encoding=UTF-8", "-cp",
             System.getProperty("java.class.path"), Merger.class.getName(), repo.toString(), marker.toString())
-            .redirectErrorStream(true)
-            .redirectOutput(log.toFile())
-            .start();
+            .redirectErrorStream(true).redirectOutput(log.toFile()).start();
         waitUntil(() -> Files.exists(marker), "合并进程没有进入写回阶段，日志：" + readIfExists(log));
         return process;
     }

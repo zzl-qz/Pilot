@@ -103,8 +103,9 @@ class VerificationFailureExtractorTest {
             VerificationFailureExtractor.extract(null, "mvnw -o -pl pilot-core test → exit 1", fullOutput);
 
         assertTrue(quiet.hasDetails());
-        assertTrue(quiet.failures().getFirst().formatSummary()
-            .contains("ProviderSwitchReplayTest.switchesProtocolsAndCredentialsThenResumesAfterPersistenceAndCompaction"),
+        assertTrue(
+            quiet.failures().getFirst().formatSummary().contains(
+                "ProviderSwitchReplayTest.switchesProtocolsAndCredentialsThenResumesAfterPersistenceAndCompaction"),
             quiet.formatted());
         assertTrue(quiet.failures().getFirst().formatSummary().contains("private-final ==> expected: <true>"),
             quiet.formatted());
@@ -113,9 +114,9 @@ class VerificationFailureExtractorTest {
         assertFalse(full.formatted().contains("maven#BUILD"), full.formatted());
         assertEquals(quiet.signature(), full.signature(), "-q 与非 -q 的 Maven 样板行差异不应改变同一失败签名");
 
-        VerificationFailureExtractor.FailureDigest javac = VerificationFailureExtractor.extract(null,
-            "mvnw -o -pl pilot-core test → exit 1",
-            "[ERROR] COMPILATION ERROR :\n[ERROR] /repo/src/Foo.java:[42,10] cannot find symbol\n");
+        VerificationFailureExtractor.FailureDigest javac =
+            VerificationFailureExtractor.extract(null, "mvnw -o -pl pilot-core test → exit 1",
+                "[ERROR] COMPILATION ERROR :\n[ERROR] /repo/src/Foo.java:[42,10] cannot find symbol\n");
         assertTrue(javac.hasDetails());
         assertTrue(javac.formatted().contains("(/repo/src/Foo.java:42): cannot find symbol"), javac.formatted());
         assertFalse(javac.formatted().contains("maven#COMPILATION"), javac.formatted());
@@ -133,7 +134,8 @@ class VerificationFailureExtractorTest {
             </testsuite>
             """);
 
-        String viteOutput = "error during build:\n[vite:build-import-analysis] Failed to parse source for import analysis";
+        String viteOutput =
+            "error during build:\n[vite:build-import-analysis] Failed to parse source for import analysis";
         VerificationFailureExtractor.FailureDigest nodeFail = VerificationFailureExtractor.extract(workspace,
             "node scripts/user-message-time-smoke.mjs 2>&1 → exit 1", viteOutput);
         assertFalse(nodeFail.formatted().contains("out of pty devices"),

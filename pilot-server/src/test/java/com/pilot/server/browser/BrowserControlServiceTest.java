@@ -164,13 +164,17 @@ class BrowserControlServiceTest {
         }).when(emitter).send(any(SseEmitter.SseEventBuilder.class));
 
         service.subscribe("s1", emitter);
-        service.onEvent("s1", "mirror-frame", MAPPER.readTree("{\"event\":\"mirror-frame\",\"session\":\"s1\",\"frame\":\"frame-1\"}"));
+        service.onEvent("s1", "mirror-frame",
+            MAPPER.readTree("{\"event\":\"mirror-frame\",\"session\":\"s1\",\"frame\":\"frame-1\"}"));
         Assertions.assertTrue(firstFrameStarted.await(2, TimeUnit.SECONDS), "首帧应进入慢消费者发送中");
 
         // 慢消费者阻塞期间连续涌入 3 帧，队列内只保留最新一帧（frame-4），丢弃过期中间帧
-        service.onEvent("s1", "mirror-frame", MAPPER.readTree("{\"event\":\"mirror-frame\",\"session\":\"s1\",\"frame\":\"frame-2\"}"));
-        service.onEvent("s1", "mirror-frame", MAPPER.readTree("{\"event\":\"mirror-frame\",\"session\":\"s1\",\"frame\":\"frame-3\"}"));
-        service.onEvent("s1", "mirror-frame", MAPPER.readTree("{\"event\":\"mirror-frame\",\"session\":\"s1\",\"frame\":\"frame-4\"}"));
+        service.onEvent("s1", "mirror-frame",
+            MAPPER.readTree("{\"event\":\"mirror-frame\",\"session\":\"s1\",\"frame\":\"frame-2\"}"));
+        service.onEvent("s1", "mirror-frame",
+            MAPPER.readTree("{\"event\":\"mirror-frame\",\"session\":\"s1\",\"frame\":\"frame-3\"}"));
+        service.onEvent("s1", "mirror-frame",
+            MAPPER.readTree("{\"event\":\"mirror-frame\",\"session\":\"s1\",\"frame\":\"frame-4\"}"));
         releaseFirstFrame.countDown();
 
         Assertions.assertTrue(latestFrameDelivered.await(2, TimeUnit.SECONDS), "释放后应投递最新帧 frame-4");
@@ -223,8 +227,10 @@ class BrowserControlServiceTest {
         for (int i = 1; i <= 16; i++) {
             service.onEvent("s1", "nav", MAPPER.readTree("{\"url\":\"https://example.test/nav-" + i + "\"}"));
         }
-        service.onEvent("s1", "mirror-frame", MAPPER.readTree("{\"event\":\"mirror-frame\",\"session\":\"s1\",\"frame\":\"drop-me-1\"}"));
-        service.onEvent("s1", "mirror-frame", MAPPER.readTree("{\"event\":\"mirror-frame\",\"session\":\"s1\",\"frame\":\"drop-me-2\"}"));
+        service.onEvent("s1", "mirror-frame",
+            MAPPER.readTree("{\"event\":\"mirror-frame\",\"session\":\"s1\",\"frame\":\"drop-me-1\"}"));
+        service.onEvent("s1", "mirror-frame",
+            MAPPER.readTree("{\"event\":\"mirror-frame\",\"session\":\"s1\",\"frame\":\"drop-me-2\"}"));
         releaseBlocker.countDown();
 
         Assertions.assertTrue(lastControlDelivered.await(2, TimeUnit.SECONDS));

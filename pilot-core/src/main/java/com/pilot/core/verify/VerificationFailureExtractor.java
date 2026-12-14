@@ -32,17 +32,16 @@ public final class VerificationFailureExtractor {
         Pattern.compile("(?m)^\\[ERROR\\][ \\t]+([A-Za-z0-9_$.#]+)(?::(\\d+))?[ \\t]*(?:»|->|:)?[ \\t]*(.+)$");
     private static final Pattern MAVEN_COMMAND_MARKER =
         Pattern.compile("(?i)(?:^|[\\s/\\\\\"'])mvnw?(?:\\.cmd|\\.bat)?\\b");
-    private static final Pattern MAVEN_OUTPUT_MARKER =
-        Pattern.compile("(?m)(?:^\\[(?:INFO|ERROR|WARNING)\\]\\s|surefire-reports|failsafe-reports|BUILD FAILURE|T E S T S)");
-    private static final Set<String> MAVEN_BOILERPLATE_TOKENS = Set.of("Failures", "Errors", "Tests", "To", "Re",
-        "Re-run", "For", "Failed", "See", "BUILD", "COMPILATION", "After", "mvn", "Please", "There", "Total",
-        "Finished", "Final");
+    private static final Pattern MAVEN_OUTPUT_MARKER = Pattern
+        .compile("(?m)(?:^\\[(?:INFO|ERROR|WARNING)\\]\\s|surefire-reports|failsafe-reports|BUILD FAILURE|T E S T S)");
+    private static final Set<String> MAVEN_BOILERPLATE_TOKENS =
+        Set.of("Failures", "Errors", "Tests", "To", "Re", "Re-run", "For", "Failed", "See", "BUILD", "COMPILATION",
+            "After", "mvn", "Please", "There", "Total", "Finished", "Final");
     private static final Pattern SUREFIRE_ELAPSED_FAILURE =
         Pattern.compile("Time elapsed:\\s*([0-9]+(?:\\.[0-9]+)?)\\s*s\\s*<<<\\s*(?:FAILURE|ERROR)!");
     private static final Pattern TIMEOUT_MARKER =
         Pattern.compile("(?i)(?:exceeded timeout of|test timed out|conditiontimeoutexception|wait timeout)");
-    private static final Pattern NULL_POLL_MISMATCH =
-        Pattern.compile("expected:\\s*<[^>\n]+>\\s*but was:\\s*<null>");
+    private static final Pattern NULL_POLL_MISMATCH = Pattern.compile("expected:\\s*<[^>\n]+>\\s*but was:\\s*<null>");
     private static final Pattern DYNAMIC_UUID =
         Pattern.compile("\\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\b");
     private static final Pattern DYNAMIC_IDS = Pattern.compile("\\b(?:run|ses|call|cmd)_[A-Za-z0-9_-]+\\b");
@@ -196,8 +195,8 @@ public final class VerificationFailureExtractor {
     }
 
     private static boolean isMavenBoilerplateLine(String token, String detail) {
-        if (token.isEmpty() || detail.isEmpty() || MAVEN_BOILERPLATE_TOKENS.contains(token)
-            || token.startsWith("[Help") || token.startsWith("->")) {
+        if (token.isEmpty() || detail.isEmpty() || MAVEN_BOILERPLATE_TOKENS.contains(token) || token.startsWith("[Help")
+            || token.startsWith("->")) {
             return true;
         }
         String lowerDetail = detail.toLowerCase(Locale.ROOT);

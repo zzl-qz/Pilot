@@ -1502,11 +1502,10 @@ public class AgentRunService implements RunStarter {
         List<Integer> safePositions = Copies.list(origin.imagePositions());
         TaskControlService.TaskContract previous = taskControls.load(sessionId);
         TaskControlService.Requirements requirements = previous == null ? null
-            : new TaskControlService.Requirements(previous.constraints(), previous.acceptance(),
-                previous.automation());
-        LaunchOptions options = LaunchOptions.begin().skill(handle.skill).planMode(handle.planMode)
-            .collaborative(handle.collaborative).reasoningEffort(handle.reasoningEffort)
-            .modelProfileId(handle.modelProfileId).boost(handle.boostMode);
+            : new TaskControlService.Requirements(previous.constraints(), previous.acceptance(), previous.automation());
+        LaunchOptions options =
+            LaunchOptions.begin().skill(handle.skill).planMode(handle.planMode).collaborative(handle.collaborative)
+                .reasoningEffort(handle.reasoningEffort).modelProfileId(handle.modelProfileId).boost(handle.boostMode);
         return startRecoveredRun(sessionId, runId,
             new RecoveredLaunch(new RunStarted(origin.input(), safeAttachments, safePositions), continuedEvent,
                 origin.input(), safeAttachments, safePositions, requirements, options, "意外异常后自动重新接手启动失败：",
@@ -1515,9 +1514,8 @@ public class AgentRunService implements RunStarter {
 
     private boolean startContinuationRun(String sessionId, String runId, RunHandle handle, RunContinued continuedEvent,
         String failurePrefix, Runnable onFailure) {
-        return startRecoveredRun(sessionId, runId,
-            new RecoveredLaunch(new RunStarted("（继续上一次未完成的任务）"), continuedEvent, null, List.of(), List.of(), null,
-                LaunchOptions.continuation(handle), failurePrefix, onFailure));
+        return startRecoveredRun(sessionId, runId, new RecoveredLaunch(new RunStarted("（继续上一次未完成的任务）"), continuedEvent,
+            null, List.of(), List.of(), null, LaunchOptions.continuation(handle), failurePrefix, onFailure));
     }
 
     private record RecoveredLaunch(RunStarted startedEvent, RunContinued continuedEvent, String input,
@@ -1538,7 +1536,8 @@ public class AgentRunService implements RunStarter {
             }
             taskControls.status(sessionId, TaskControlStatus.FAILED);
             String detail = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
-            publish(sessionId, runId, new RunFailed(RunFailureCode.INTERNAL_ERROR, spec.failurePrefix() + detail, true));
+            publish(sessionId, runId,
+                new RunFailed(RunFailureCode.INTERNAL_ERROR, spec.failurePrefix() + detail, true));
             registry.unregister(runId);
             if (runStates != null) {
                 runStates.finish(sessionId, runId, TaskControlStatus.FAILED.name());
@@ -1830,10 +1829,8 @@ public class AgentRunService implements RunStarter {
             // 重启接管与分段续跑共用同一 journalGroupId，重复的写文件调用不重复落盘
             .withToolJournal(handle.journalGroupId,
                 journals == null ? com.pilot.core.tool.runtime.ToolCallJournal.none()
-                    : journals.forWorkspace(sessionId,
-                        prepared.workspaceValidator() == null ? toolFactory.resolve(workspace)
-                            : prepared.workspaceValidator().root(),
-                        extraRoots));
+                    : journals.forWorkspace(sessionId, prepared.workspaceValidator() == null
+                        ? toolFactory.resolve(workspace) : prepared.workspaceValidator().root(), extraRoots));
 
         com.pilot.core.tool.runtime.ReadGuard readGuard = runContext.readGuard();
         if (retryBudgetSettings != null) {

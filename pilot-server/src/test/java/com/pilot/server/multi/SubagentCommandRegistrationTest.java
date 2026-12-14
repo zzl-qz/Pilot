@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
@@ -55,15 +56,13 @@ class SubagentCommandRegistrationTest {
             ToolRegistry tools = factory.scopedLocalRegistryFor(workspace.toString(),
                 AgentScope.readWrite(List.of(), List.of()), List.of(), true, null, () -> false);
             RunCommandTool command = runCommand(tools);
-            assertEquals("agent_demo", command.managedSessionId().orElse(""),
-                "子代理命令必须登记到它自己的作用域，而不是父会话");
+            assertEquals("agent_demo", command.managedSessionId().orElse(""), "子代理命令必须登记到它自己的作用域，而不是父会话");
 
             // 登记后同一管理器立刻能查到这条后台命令，worktree 交回就不会被误删。
             String output = runCommand(tools)
                 .execute(Map.of("command", blockingCommand(), "background", true, "timeoutSeconds", 1));
             assertFalse(output.startsWith("ERROR:"), output);
-            assertTrue(waitUntil(() -> commands.hasRunningInWorkspace(workspace), 20_000),
-                "登记后同一管理器必须能查到子代理仍在运行的后台命令");
+            assertTrue(waitUntil(() -> commands.hasRunningInWorkspace(workspace), 20_000), "登记后同一管理器必须能查到子代理仍在运行的后台命令");
         } finally {
             commands.close();
         }
@@ -117,12 +116,11 @@ class SubagentCommandRegistrationTest {
             } finally {
                 factory.useCommandRegistration(null, null);
             }
-            String output =
-                runCommand(tools).execute(Map.of("command", blockingCommand(), "background", true, "timeoutSeconds", 1));
+            String output = runCommand(tools)
+                .execute(Map.of("command", blockingCommand(), "background", true, "timeoutSeconds", 1));
             assertFalse(output.startsWith("ERROR:"), output);
 
-            assertTrue(waitUntil(() -> commands.hasRunningInWorkspace(worktree), 20_000),
-                "子代理后台命令必须登记在 worktree 下");
+            assertTrue(waitUntil(() -> commands.hasRunningInWorkspace(worktree), 20_000), "子代理后台命令必须登记在 worktree 下");
             IllegalStateException blocked =
                 assertThrows(IllegalStateException.class, () -> worktrees.remove(worktree, true));
             assertTrue(blocked.getMessage().contains("后台命令"), blocked.getMessage());
@@ -145,15 +143,11 @@ class SubagentCommandRegistrationTest {
     }
 
     private static RunCommandTool runCommand(ToolRegistry tools) {
-        return tools.tools().stream()
-            .filter(RunCommandTool.class::isInstance)
-            .map(RunCommandTool.class::cast)
-            .findFirst()
-            .orElseThrow(() -> new IllegalStateException("子代理工具表里没有 run_command"));
+        return tools.tools().stream().filter(RunCommandTool.class::isInstance).map(RunCommandTool.class::cast)
+            .findFirst().orElseThrow(() -> new IllegalStateException("子代理工具表里没有 run_command"));
     }
 
-    private static boolean waitUntil(java.util.function.BooleanSupplier condition, long timeoutMillis)
-        throws InterruptedException {
+    private static boolean waitUntil(BooleanSupplier condition, long timeoutMillis) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
         while (System.nanoTime() < deadline) {
             if (condition.getAsBoolean()) {

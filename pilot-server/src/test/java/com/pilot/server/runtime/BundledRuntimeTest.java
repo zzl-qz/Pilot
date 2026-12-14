@@ -106,8 +106,7 @@ class BundledRuntimeTest {
                     StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME,
                     new SystemEnvironmentPropertySource(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME,
                         Map.of("PILOT_DATA_DIR", shared.toString())));
-            })
-            .withPropertyValues("pilot.runtime.provision=false")
+            }).withPropertyValues("pilot.runtime.provision=false")
             .withUserConfiguration(PilotDataDir.class, BundledRuntime.class).run(context -> {
                 PilotDataDir data = context.getBean(PilotDataDir.class);
                 assertTrue(data.explicitlyConfigured());

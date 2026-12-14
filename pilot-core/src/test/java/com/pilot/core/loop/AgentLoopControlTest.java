@@ -306,8 +306,8 @@ class AgentLoopControlTest {
 
     @Test
     void resumeAfterPartialAssistantStopInjectsTransientContinuationGuidanceWithoutMutatingHistory() {
-        List<Message> history = List.of(Message.user("完成重构并验证"),
-            Message.assistant("## 状态：PARTIAL（未完成，达到预算上限）", List.of()));
+        List<Message> history =
+            List.of(Message.user("完成重构并验证"), Message.assistant("## 状态：PARTIAL（未完成，达到预算上限）", List.of()));
         ArrayList<List<Message>> requests = new ArrayList<>();
         ModelClient model = (messages, definitions) -> {
             requests.add(messages);
@@ -322,8 +322,7 @@ class AgentLoopControlTest {
         Message tail = requests.getFirst().getLast();
         assertTrue(tail.isEphemeralRuntimeContext(), "续跑指引应作为瞬态运行时上下文放在请求尾部");
         assertTrue(tail.content().contains("不要重复上一条未完成、PARTIAL"), tail.content());
-        assertTrue(resumed.conversation().stream().noneMatch(Message::isEphemeralRuntimeContext),
-            "瞬态续跑指引不得写入持久化对话历史");
+        assertTrue(resumed.conversation().stream().noneMatch(Message::isEphemeralRuntimeContext), "瞬态续跑指引不得写入持久化对话历史");
     }
 
     private static ToolCall call(String id) {

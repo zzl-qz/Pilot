@@ -14,6 +14,7 @@ import java.nio.file.Path;
 import java.time.Clock;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -21,6 +22,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -74,13 +76,13 @@ class SubagentCancellationAndRegistryTest {
         return service;
     }
 
-    private static SubagentService.RunContext context(String sessionId, String runId, Path workspace,
-        ModelClient model, ToolRegistry tools, SubagentService.Nesting nesting) {
+    private static SubagentService.RunContext context(String sessionId, String runId, Path workspace, ModelClient model,
+        ToolRegistry tools, SubagentService.Nesting nesting) {
         return new SubagentService.RunContext(sessionId, runId, workspace.toString(), List.of(), false, model, Map.of(),
             () -> "", name -> null, tools, new PolicyPermissionGate(PermissionMode.AUTO), ApprovalBroker.denyAll(),
             new AgentLoop.Config(6, 0, 3, "sys"), List::of, ignored -> {
-            }, () -> false, SpawnAgentTool.UsageSink.none(), AgentProfileCatalog.EMPTY,
-            SpawnAgentTool.Budget.DEFAULT, null, nesting);
+            }, () -> false, SpawnAgentTool.UsageSink.none(), AgentProfileCatalog.EMPTY, SpawnAgentTool.Budget.DEFAULT,
+            null, nesting);
     }
 
     private static Object privateField(Object target, String name) {
@@ -106,15 +108,12 @@ class SubagentCancellationAndRegistryTest {
     /** liveAgents 以 agent_<hash> 为键登记，按子代理 displayName 找到当前在途的那一个。 */
     private static Object liveAgentNamed(SubagentService service, String displayName) {
         return liveAgents(service).values().stream()
-            .filter(live -> displayName.equals(privateField(live, "displayName")))
-            .findFirst()
-            .orElse(null);
+            .filter(live -> displayName.equals(privateField(live, "displayName"))).findFirst().orElse(null);
     }
 
     private static String agentIdOf(SubagentService service, String parentSessionId) {
         return service.list(parentSessionId).stream().findFirst()
-            .orElseThrow(() -> new IllegalStateException("子代理尚未登记: " + parentSessionId))
-            .agentId();
+            .orElseThrow(() -> new IllegalStateException("子代理尚未登记: " + parentSessionId)).agentId();
     }
 
     @Test
@@ -142,15 +141,15 @@ class SubagentCancellationAndRegistryTest {
 
         Thread parentWorker = Thread.currentThread();
         // 前台子代理跑在独立虚拟线程上，等价于 ToolTurn 里执行 spawn_agent 的调用线程。
-        CompletableFuture<ToolResult> result = CompletableFuture.supplyAsync(() -> service.spawn(ctx,
-            new SubagentService.SpawnRequest("前台阻塞任务", "", "fg-blocker", "read", "none", false, "none", "", "")),
+        CompletableFuture<ToolResult> result = CompletableFuture.supplyAsync(
+            () -> service.spawn(ctx,
+                new SubagentService.SpawnRequest("前台阻塞任务", "", "fg-blocker", "read", "none", false, "none", "", "")),
             Executors.newVirtualThreadPerTaskExecutor());
         assertTrue(waitUntil(entered::get, 10_000), "前台子代理必须真正进入模型调用");
 
         Object live = awaitLiveAgent(service, "fg-blocker");
         assertNotNull(live, "前台子代理也必须登记 liveAgents 才能被取消");
-        assertSame(worker.get(), privateField(live, "workerThread"),
-            "前台子代理在 ToolTurn 虚拟线程执行时同样要登记 workerThread");
+        assertSame(worker.get(), privateField(live, "workerThread"), "前台子代理在 ToolTurn 虚拟线程执行时同样要登记 workerThread");
         assertFalse(parentWorker == privateField(live, "workerThread"), "绝不能登记父运行线程，否则会打断父 AgentLoop");
 
         Method cancel = live.getClass().getDeclaredMethod("cancel");
@@ -218,8 +217,8 @@ class SubagentCancellationAndRegistryTest {
             }
             return new ModelResponse("第二轮结论", List.of());
         };
-        SubagentService.RunContext ctx = context(sessionId, "run_resume", workspace, model, new ToolRegistry(),
-            SubagentService.Nesting.ROOT);
+        SubagentService.RunContext ctx =
+            context(sessionId, "run_resume", workspace, model, new ToolRegistry(), SubagentService.Nesting.ROOT);
         service.spawn(ctx,
             new SubagentService.SpawnRequest("后台任务", "", "resume-worker", "read", "none", true, "none", "", ""));
         assertTrue(firstTurn.await(30, TimeUnit.SECONDS));
@@ -229,7 +228,7 @@ class SubagentCancellationAndRegistryTest {
         // 运行中纠偏（wait=false）必须立即把消息送进当前轮的纠偏队列，而不是被上一轮状态吞掉。
         ToolResult steering = service.sendMessage(ctx, agentIdOf(service, sessionId), "改用第二方案", false);
         assertTrue(steering.text().contains("实时纠偏"), steering.text());
-        java.util.Queue<?> queue = (java.util.Queue<?>)privateField(live, "steeringQueue");
+        Queue<?> queue = (Queue<?>)privateField(live, "steeringQueue");
         assertEquals(1, queue.size(), "纠偏消息必须落进当前轮的纠偏队列");
         allowFirst.countDown();
         assertTrue(waitUntil(() -> liveAgents(service).isEmpty(), 20_000));
@@ -252,10 +251,9 @@ class SubagentCancellationAndRegistryTest {
 
         assertTrue((Boolean)offer.invoke(live, Message.user("纠偏一")), "循环还在接收时纠偏必须入队");
         assertFalse((Boolean)claim.invoke(live), "队列里还有没被 poll 到的纠偏时绝不能收口，否则这条消息永远没人消费");
-        ((java.util.Queue<?>)privateField(live, "steeringQueue")).poll();
+        ((Queue<?>)privateField(live, "steeringQueue")).poll();
         assertTrue((Boolean)claim.invoke(live), "队列清空后才允许收口");
-        assertFalse((Boolean)offer.invoke(live, Message.user("迟到的纠偏")),
-            "收口之后再投递必须返回 false，调用方才能改走持久化恢复分支而不是假装送达");
+        assertFalse((Boolean)offer.invoke(live, Message.user("迟到的纠偏")), "收口之后再投递必须返回 false，调用方才能改走持久化恢复分支而不是假装送达");
         assertTrue(((List<?>)drain.invoke(live)).isEmpty(), "收口后不应残留未消费纠偏");
     }
 
@@ -277,8 +275,8 @@ class SubagentCancellationAndRegistryTest {
             }
             return new ModelResponse("第二轮结论", List.of());
         };
-        SubagentService.RunContext ctx = context(sessionId, "run_tail", workspace, model, new ToolRegistry(),
-            SubagentService.Nesting.ROOT);
+        SubagentService.RunContext ctx =
+            context(sessionId, "run_tail", workspace, model, new ToolRegistry(), SubagentService.Nesting.ROOT);
         service.spawn(ctx,
             new SubagentService.SpawnRequest("后台收尾任务", "", "tail-worker", "read", "none", true, "none", "", ""));
         assertTrue(waitUntil(() -> turns.get() >= 1, 20_000), "子代理必须已经跑出第一轮结论");
@@ -302,8 +300,8 @@ class SubagentCancellationAndRegistryTest {
         AtomicBoolean descendantStarted = new AtomicBoolean();
         // 同一个模型在后台线程里就是嵌套子代理：它只认领「后台子代理自己的模型调用」并阻塞，父级直接收尾。
         ModelClient mixed = (messages, tools) -> {
-            boolean descendant = messages.stream()
-                .anyMatch(m -> "user".equals(m.role()) && m.content().contains("后台子代理自己的模型调用"));
+            boolean descendant =
+                messages.stream().anyMatch(m -> "user".equals(m.role()) && m.content().contains("后台子代理自己的模型调用"));
             if (!descendant) {
                 return new ModelResponse("向下派发后台子代理", List.of(new ToolCall("sp_nested", ToolNames.SPAWN_AGENT,
                     Map.of("task", "后台子代理自己的模型调用", "mode", "read", "background", true))));
@@ -319,8 +317,8 @@ class SubagentCancellationAndRegistryTest {
         SubagentService.RunContext ctx =
             context(sessionId, "run_nested", workspace, mixed, new ToolRegistry(), SubagentService.Nesting.ROOT);
 
-        service.spawn(ctx, new SubagentService.SpawnRequest("父级任务", "", "nested-parent", "read", "none", false,
-            "none", "", ""));
+        service.spawn(ctx,
+            new SubagentService.SpawnRequest("父级任务", "", "nested-parent", "read", "none", false, "none", "", ""));
         assertTrue(waitUntil(() -> descendantStarted.get(), 20_000), "嵌套子代理必须真正启动过");
         assertTrue(waitUntil(() -> liveAgents(service).size() <= 1, 20_000),
             "父级退出时其仍在运行的后代必须被 finally 里的递归清理收掉：" + service.list(sessionId));
@@ -353,8 +351,8 @@ class SubagentCancellationAndRegistryTest {
         // 压缩监听取自子代理工具表里的读取守卫：拿不到守卫，接线就是断的，压缩后重读依旧被判重复。
         AgentProperties props =
             new AgentProperties(workspace.toString(), PermissionMode.AUTO, 30, 3, 5, 300, 2, 60_000, false);
-        WorkspaceToolFactory factory = new WorkspaceToolFactory(props, new WebSearchProperties(false, "", "", ""),
-            SnapshotSink.none(), mapper);
+        WorkspaceToolFactory factory =
+            new WorkspaceToolFactory(props, new WebSearchProperties(false, "", "", ""), SnapshotSink.none(), mapper);
         ToolRegistry scoped = factory.scopedLocalRegistryFor(workspace.toString(),
             AgentScope.readOnly(List.of(), List.of()), List.of(), true);
         try {
@@ -367,13 +365,12 @@ class SubagentCancellationAndRegistryTest {
 
     @Test
     void nestedContextKeepsParentWorkerThread() {
-        SubagentService.RunContext ctx = context("s", "r", tempDir, (messages, tools) -> null, new ToolRegistry(),
-            SubagentService.Nesting.ROOT);
+        SubagentService.RunContext ctx =
+            context("s", "r", tempDir, (messages, tools) -> null, new ToolRegistry(), SubagentService.Nesting.ROOT);
         assertEquals(Thread.currentThread(), ctx.parentWorkerThread(), "根上下文以构造线程作为父运行线程");
     }
 
-    private static boolean waitUntil(java.util.function.BooleanSupplier condition, long timeoutMillis)
-        throws InterruptedException {
+    private static boolean waitUntil(BooleanSupplier condition, long timeoutMillis) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
         while (System.nanoTime() < deadline) {
             if (condition.getAsBoolean()) {

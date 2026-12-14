@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import com.pilot.core.event.RunUsageUpdated;
@@ -61,9 +62,9 @@ class RequestTotalsIntegrationTest {
         var duplicate = new RunUsageUpdated(1, 100, 10, 80, 100, 10_000, true);
         var next = new RunUsageUpdated(2, 200, 20, 160, 120, 10_000, true);
 
-        org.junit.jupiter.api.Assertions.assertTrue(totals.shouldPublish(first));
-        org.junit.jupiter.api.Assertions.assertFalse(totals.shouldPublish(duplicate));
-        org.junit.jupiter.api.Assertions.assertTrue(totals.shouldPublish(next));
+        Assertions.assertTrue(totals.shouldPublish(first));
+        Assertions.assertFalse(totals.shouldPublish(duplicate));
+        Assertions.assertTrue(totals.shouldPublish(next));
     }
 
     private static RequestReport report(String purpose, String currency) {

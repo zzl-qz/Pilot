@@ -201,8 +201,8 @@ public final class ProjectTestDetector {
     private static DetectedTestSuite buildScopedMavenSuite(Path root, Set<String> mavenModules, boolean windows) {
         String baseCmd = mavenCommand(root, windows);
         String moduleList = String.join(",", mavenModules);
-        boolean hasSkipFrontend = fileContains(root.resolve("pom.xml"), "<skipFrontend>") || mavenModules.stream()
-            .anyMatch(m -> fileContains(root.resolve(m).resolve("pom.xml"), "<skipFrontend>"));
+        boolean hasSkipFrontend = fileContains(root.resolve("pom.xml"), "<skipFrontend>")
+            || mavenModules.stream().anyMatch(m -> fileContains(root.resolve(m).resolve("pom.xml"), "<skipFrontend>"));
         boolean skipFrontend = hasSkipFrontend && mavenModules.stream()
             .noneMatch(m -> Files.isRegularFile(root.resolve(m).resolve("frontend/package.json")));
         String cmd = baseCmd + " -pl " + moduleList + " -am" + (skipFrontend ? " -DskipFrontend=true" : "");

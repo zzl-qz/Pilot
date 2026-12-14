@@ -47,7 +47,8 @@ class AsyncEventStreamHeartbeatTest {
             callbackCount.incrementAndGet();
             firstBeat.countDown();
             secondBeat.countDown();
-        }, () -> {});
+        }, () -> {
+        });
 
         try {
             long firstTick = System.nanoTime() + AsyncEventStream.HEARTBEAT_INTERVAL_NANOS + 1_000_000L;

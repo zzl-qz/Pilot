@@ -60,9 +60,8 @@ public final class JdbcToolCallJournal implements ToolCallJournal {
         this.mapper = mapper;
         this.sessionId = sessionId;
         this.workspace = canonicalRoot(workspace);
-        this.extraRoots = extraRoots == null ? List.of()
-            : extraRoots.stream().filter(Objects::nonNull).map(JdbcToolCallJournal::canonicalRoot)
-                .filter(Objects::nonNull).toList();
+        this.extraRoots = extraRoots == null ? List.of() : extraRoots.stream().filter(Objects::nonNull)
+            .map(JdbcToolCallJournal::canonicalRoot).filter(Objects::nonNull).toList();
         this.storageHealth = storageHealth;
     }
 
@@ -175,7 +174,8 @@ public final class JdbcToolCallJournal implements ToolCallJournal {
                 }
                 int seq = 0;
                 for (int offset = 0; offset < result.length(); offset += OBSERVATION_CHUNK_CHARS) {
-                    String chunk = result.substring(offset, Math.min(result.length(), offset + OBSERVATION_CHUNK_CHARS));
+                    String chunk =
+                        result.substring(offset, Math.min(result.length(), offset + OBSERVATION_CHUNK_CHARS));
                     int chunkSeq = seq++;
                     store.exec(connection, INSERT_CHUNK, statement -> {
                         statement.setString(1, runId);
@@ -233,9 +233,9 @@ public final class JdbcToolCallJournal implements ToolCallJournal {
                     statement -> statement.setString(1, sessionId));
                 int observations = store.exec(connection, "DELETE FROM tool_observations WHERE session_id = ?",
                     statement -> statement.setString(1, sessionId));
-                return chunks + observations + store.exec(connection,
-                    "DELETE FROM tool_call_journal WHERE session_id = ?",
-                    statement -> statement.setString(1, sessionId));
+                return chunks + observations
+                    + store.exec(connection, "DELETE FROM tool_call_journal WHERE session_id = ?",
+                        statement -> statement.setString(1, sessionId));
             }, "删除工具调用账本失败: " + sessionId);
         } catch (RuntimeException e) {
             throw unavailable("删除工具调用账本失败: " + sessionId, e);

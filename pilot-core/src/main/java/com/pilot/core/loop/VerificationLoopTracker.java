@@ -37,11 +37,11 @@ final class VerificationLoopTracker {
         Integer.getInteger("pilot.loop.verify.total-failure-abort", 16);
     private static final long MILLIS_PER_SECOND = 1_000L;
 
-    record Thresholds(int sameSignatureNudge1, int familyFailureNudge1, int totalFailureNudge1,
-        int sameSignatureNudge2, int familyFailureNudge2, int totalFailureNudge2, int sameSignatureAbort,
-        int familyFailureAbort, int totalFailureAbort) {
-        Thresholds(int sameSignatureNudge1, int familyFailureNudge1, int sameSignatureNudge2,
-            int familyFailureNudge2, int sameSignatureAbort, int familyFailureAbort, int totalFailureAbort) {
+    record Thresholds(int sameSignatureNudge1, int familyFailureNudge1, int totalFailureNudge1, int sameSignatureNudge2,
+        int familyFailureNudge2, int totalFailureNudge2, int sameSignatureAbort, int familyFailureAbort,
+        int totalFailureAbort) {
+        Thresholds(int sameSignatureNudge1, int familyFailureNudge1, int sameSignatureNudge2, int familyFailureNudge2,
+            int sameSignatureAbort, int familyFailureAbort, int totalFailureAbort) {
             this(sameSignatureNudge1, familyFailureNudge1,
                 Math.max(familyFailureNudge1 + 1, DEFAULT_TOTAL_FAILURE_NUDGE_1), sameSignatureNudge2,
                 familyFailureNudge2, Math.max(familyFailureNudge2, DEFAULT_TOTAL_FAILURE_NUDGE_2), sameSignatureAbort,
@@ -152,9 +152,9 @@ final class VerificationLoopTracker {
             || outcome.status() == ToolExecutor.OutcomeStatus.RUNNING || outcome.checks().isEmpty()) {
             return Decision.none();
         }
-        List<String> qualifying = outcome.checks().stream().filter(Objects::nonNull)
-            .filter(check -> !check.contains("→ STALE")).filter(check -> VerificationCheck.classifyCommand(check).qualifies())
-            .toList();
+        List<String> qualifying =
+            outcome.checks().stream().filter(Objects::nonNull).filter(check -> !check.contains("→ STALE"))
+                .filter(check -> VerificationCheck.classifyCommand(check).qualifies()).toList();
         if (qualifying.isEmpty()) {
             return Decision.none();
         }
@@ -210,25 +210,22 @@ final class VerificationLoopTracker {
             || totalFailuresSincePass >= thresholds.totalFailureNudge1())) {
             nudge1Issued = true;
             int maxStreak = Math.max(Math.max(sameSignatureStreak, familyFailureStreak), totalFailuresSincePass);
-            return Decision.nudge(buildDiagnosticGuidance(),
-                "同类验证已连续失败 " + maxStreak + " 次，建议缩窄用例并通读根因");
+            return Decision.nudge(buildDiagnosticGuidance(), "同类验证已连续失败 " + maxStreak + " 次，建议缩窄用例并通读根因");
         }
         return Decision.none();
     }
 
     private String buildDiagnosticGuidance() {
         String waitSec = String.valueOf(Math.max(1L, cumulativeFailureWaitMs / MILLIS_PER_SECOND));
-        return "[调试收敛提示] 同一验证或相同错误已连续失败 " + Math.max(sameSignatureStreak, familyFailureStreak)
-            + " 次（累计已失败 " + totalFailuresSincePass + " 次，命令等待约 " + waitSec + "s）：\n"
+        return "[调试收敛提示] 同一验证或相同错误已连续失败 " + Math.max(sameSignatureStreak, familyFailureStreak) + " 次（累计已失败 "
+            + totalFailuresSincePass + " 次，命令等待约 " + waitSec + "s）：\n"
             + "1. 先缩窄到单个失败用例（如 `-Dtest=Class#method` / `-t` / `-k`），避免每次全量/整类重跑；\n"
-            + "2. 在下一次改文件前，完整读清失败断言与关联的生产守卫逻辑；\n"
-            + "3. 若测试超时或等待返回 `null`，先查预期事件为何没触发或重试退避是否超过等待窗口，勿盲目调大超时。";
+            + "2. 在下一次改文件前，完整读清失败断言与关联的生产守卫逻辑；\n" + "3. 若测试超时或等待返回 `null`，先查预期事件为何没触发或重试退避是否超过等待窗口，勿盲目调大超时。";
     }
 
     private String buildStrategyResetGuidance(int editsBetween) {
         return "[策略重置要求] 连续 " + totalFailuresSincePass + " 次验证仍未通过（期间已历经跨编辑重试，"
-            + (editsBetween > 0 ? "含刚修改后的复测" : "同一问题反复复现") + "）。请先停下局部微调：\n"
-            + "1. 用简短要点对照列出「已证伪的猜测」与当前真实观测到的日志/事件流；\n"
+            + (editsBetween > 0 ? "含刚修改后的复测" : "同一问题反复复现") + "）。请先停下局部微调：\n" + "1. 用简短要点对照列出「已证伪的猜测」与当前真实观测到的日志/事件流；\n"
             + "2. 明确排查是否测试夹具、前提状态或生产判断条件存在认知偏差，若因生产改动引发无关既有测试回归，先重审并回退误改，勿强行扭曲测试或继续微调同一处分支；\n"
             + "3. 只选一个可证伪的最小切入点并先跑单个目标用例验证。";
     }
@@ -236,8 +233,8 @@ final class VerificationLoopTracker {
     private String buildAbortMessage() {
         long totalSeconds = cumulativeFailureWaitMs / MILLIS_PER_SECOND;
         String detail = lastFailureHeadline.isBlank() ? lastFailedCommand : lastFailureHeadline;
-        return "同一调试链路连续 " + totalFailuresSincePass + " 次验证失败且始终未通过（同签名连击 "
-            + sameSignatureStreak + " 次、累计命令耗时约 " + totalSeconds + "s），已自动止损以避免继续空转；当前进度与改动已保留。"
+        return "同一调试链路连续 " + totalFailuresSincePass + " 次验证失败且始终未通过（同签名连击 " + sameSignatureStreak + " 次、累计命令耗时约 "
+            + totalSeconds + "s），已自动止损以避免继续空转；当前进度与改动已保留。"
             + (detail.isBlank() ? "" : "\n最近失败：" + Texts.oneLine(detail, 180));
     }
 

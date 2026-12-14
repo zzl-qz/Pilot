@@ -87,8 +87,8 @@ public final class ContextCompactor {
     /** 本地摘要高信号与普通助手摘录的单条长度上限。 */
     private static final int LOCAL_SIGNAL_ENTRY_CHARS = 480;
     private static final int LOCAL_GENERAL_ENTRY_CHARS = 280;
-    private static final Pattern HIGH_SIGNAL_NOTE = Pattern.compile(
-        "(?:[A-Za-z0-9_./-]+\\.(?:java|ts|tsx|js|mjs|py|go|rs|md|json|ya?ml|sql|xml|sh)|:[0-9]{1,5}\\b|`"
+    private static final Pattern HIGH_SIGNAL_NOTE = Pattern
+        .compile("(?:[A-Za-z0-9_./-]+\\.(?:java|ts|tsx|js|mjs|py|go|rs|md|json|ya?ml|sql|xml|sh)|:[0-9]{1,5}\\b|`"
             + "|通过|失败|退出码|根因|修复|修改|已更新|阻塞|ERROR|FAIL|TODO|待修|待复)");
     /** 压缩至少省下目标预算的 5%，否则不值得多调一次模型。 */
     private static final double MIN_GAIN_RATIO = 0.05;
@@ -126,8 +126,7 @@ public final class ContextCompactor {
      * 也不能让一条没法归档的超大输出永久占满上下文（多少次压缩都压不掉）。
      */
     private static final int UNARCHIVED_KEEP_MAX_CHARS = 32_000;
-    private static final String UNARCHIVED_TRUNCATED_NOTE =
-        "[超大工具输出未能归档，已因上下文压力只保留头尾；需要原文请重新执行只读操作]";
+    private static final String UNARCHIVED_TRUNCATED_NOTE = "[超大工具输出未能归档，已因上下文压力只保留头尾；需要原文请重新执行只读操作]";
 
     /**
      * 首尾截断的参数，对齐 dsh 的工具结果裁剪：超过 8192 字才动，
@@ -795,8 +794,7 @@ public final class ContextCompactor {
             String hookTail = extractHookFeedback(content, 1_600);
             String trimmed = head + "\n" + TRUNCATE_MARK + "\n" + tail
                 + (!hookTail.isEmpty() && !tail.contains(hookTail) ? "\n" + hookTail : "")
-                + (ref == null ? "" : "\n" + ref)
-                + (unarchivedTruncated ? "\n" + UNARCHIVED_TRUNCATED_NOTE : "");
+                + (ref == null ? "" : "\n" + ref) + (unarchivedTruncated ? "\n" + UNARCHIVED_TRUNCATED_NOTE : "");
             messages.set(i, Message.tool(message.toolCallId(), trimmed));
             changed++;
         }

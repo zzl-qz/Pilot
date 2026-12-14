@@ -79,8 +79,7 @@ class PromptLibraryTest {
         assertTrue(expected.contains("explorer") && expected.contains("3–6"), expected);
         assertFalse(expected.contains("classify_request") || expected.contains("request_plan_approval"), expected);
 
-        ModelProfile openai =
-            ModelProfile.resolve(null, "gpt-5", "openai", null, null, null, null, null, null);
+        ModelProfile openai = ModelProfile.resolve(null, "gpt-5", "openai", null, null, null, null, null, null);
         assertEquals(base, prompts.withModelGuidance(base, openai, directTools));
     }
 

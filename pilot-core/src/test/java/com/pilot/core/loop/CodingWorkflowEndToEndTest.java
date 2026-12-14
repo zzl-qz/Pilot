@@ -277,8 +277,8 @@ class CodingWorkflowEndToEndTest {
 
         // 子模块 pom.xml 声明 <skipFrontend>（根 pom.xml 未声明）时，纯后端变更同样应跳过前端构建
         Path subRepo = Files.createDirectories(tempDir.resolve("submodule-skip-frontend"));
-        Files.writeString(subRepo.resolve("pom.xml"), "<project><modules><module>pilot-server</module></modules></project>",
-            StandardCharsets.UTF_8);
+        Files.writeString(subRepo.resolve("pom.xml"),
+            "<project><modules><module>pilot-server</module></modules></project>", StandardCharsets.UTF_8);
         Files.writeString(subRepo.resolve("mvnw"), "#!/bin/sh\n", StandardCharsets.UTF_8);
         Path serverMod = Files.createDirectories(subRepo.resolve("pilot-server"));
         Files.writeString(serverMod.resolve("pom.xml"),

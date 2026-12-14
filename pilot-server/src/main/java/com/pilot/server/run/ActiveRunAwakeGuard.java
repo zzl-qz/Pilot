@@ -39,12 +39,11 @@ public class ActiveRunAwakeGuard implements AutoCloseable {
     private static final String INHIBIT_WHO = "Pilot";
     private static final String INHIBIT_WHY = "Pilot active agent run";
     // 使用无符号十进制常量避免 Windows PowerShell 5.1 将 0x80000001 解析为负 Int32 导致类型转换失败。
-    private static final String WINDOWS_KEEP_AWAKE_SCRIPT =
-        "Add-Type -Namespace Pilot -Name Power -MemberDefinition "
-            + "'[DllImport(\"kernel32.dll\")] public static extern uint SetThreadExecutionState(uint esFlags);'; "
-            + "[Pilot.Power]::SetThreadExecutionState([uint32]2147483649) | Out-Null; "
-            + "try { [Console]::In.ReadLine() | Out-Null } "
-            + "finally { [Pilot.Power]::SetThreadExecutionState([uint32]2147483648) | Out-Null }";
+    private static final String WINDOWS_KEEP_AWAKE_SCRIPT = "Add-Type -Namespace Pilot -Name Power -MemberDefinition "
+        + "'[DllImport(\"kernel32.dll\")] public static extern uint SetThreadExecutionState(uint esFlags);'; "
+        + "[Pilot.Power]::SetThreadExecutionState([uint32]2147483649) | Out-Null; "
+        + "try { [Console]::In.ReadLine() | Out-Null } "
+        + "finally { [Pilot.Power]::SetThreadExecutionState([uint32]2147483648) | Out-Null }";
 
     /** 便于单测注入的防休眠子进程句柄抽象。 */
     interface InhibitorHandle {
