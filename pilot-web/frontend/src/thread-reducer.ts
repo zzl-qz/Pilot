@@ -441,6 +441,16 @@ export function restoreLiveOutput(draft: ReducerState, snapshot: LiveOutput) {
     if (startedAt != null) {
       turn.thinking ??= { text: '', live: true, action: '' };
       turn.thinking.startedAt = turn.thinking.startedAt == null ? startedAt : Math.min(turn.thinking.startedAt, startedAt);
+      // 快照只带整轮计时。仅有一段已完成的思考时，把时长留在该段，
+      // 避免下一次预览清空整轮结束时间后，旧段的耗时也跟着消失。
+      if (finishedAt != null && finishedAt > startedAt) {
+        const reasoning = turn.blocks?.filter(block => block.kind === 'reasoning');
+        const block = reasoning?.length === 1 ? reasoning[0] : null;
+        if (block?.settled && block.startedAt === block.finishedAt) {
+          block.startedAt = startedAt;
+          block.finishedAt = finishedAt;
+        }
+      }
       turn.thinking.finishedAt = finishedAt ?? null;
       turn.thinking.live = finishedAt == null;
       turn.thinking.action = '';

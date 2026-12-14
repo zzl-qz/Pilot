@@ -64,8 +64,11 @@ async function verify(page, id, background) {
   await page.reload();
   await thinking.waitFor(); assert.equal(await thinking.innerText(), '已思考 30s', '刷新后保持原时长');
   publish(id, event(id, 1, 'assistant.block.preview', { blockId: 'r:0:2', ordinal: 2, kind: 'reasoning', revision: 1, delta: '继续思考' }), false);
-  await page.waitForFunction(() => document.querySelector('.think-block > summary')?.textContent.startsWith('思考中'));
-  assert.ok(Number((await thinking.innerText()).match(/(\d+)s/)[1]) >= 65, '再次思考沿用原起点');
+  const resumed = page.locator('.think-block.is-live > summary');
+  await resumed.waitFor();
+  assert.match(await resumed.innerText(), /^思考中/);
+  assert.ok(Number((await resumed.innerText()).match(/(\d+)s/)[1]) >= 65, '再次思考沿用原起点');
+  assert.equal(await thinking.first().innerText(), '已思考 30s', '新思考开始后上一段的时长仍可见');
   await background(true);
   // 后台帧停顿模拟：真实浏览器/桌面执行定时兜底。操作系统休眠另列为未验证。
   await page.evaluate(() => { window.requestAnimationFrame = () => 0; });
