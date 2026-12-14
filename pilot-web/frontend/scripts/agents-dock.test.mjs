@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readCssBundle } from './css-test-utils.mjs';
 import { readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -157,7 +158,7 @@ test('agentActivityLine: 运行中优先最新工具动作或 latest，结束后
     }),
     '边界校验覆盖完整'
   );
-  const composerCss = readFileSync(resolve(root, 'src/components/composer/composer.css'), 'utf8');
+  const composerCss = readCssBundle(resolve(root, 'src/components/composer/composer.css'));
   assert.match(composerCss, /\.composer-docks\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\);/s);
 });
 

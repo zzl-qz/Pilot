@@ -1,0 +1,490 @@
+/* === 8. Consolidated Input Focus Rings === */
+.overview-input:focus,
+.activity-search-input:focus,
+.session-rename-form textarea:focus,
+.model-discovery > input:focus,
+.task-field :where(input, textarea, select):focus,
+html[data-theme] .task-field :where(input, textarea, select):focus {
+  outline: none;
+  border-color: var(--accent-border);
+  box-shadow: var(--focus-shadow);
+}
+
+/* === 10. Responsive & Preference Media Queries === */
+@media (min-width: 1180px) {
+  html .app:has(#panel-changes:not([hidden])) { --activity-w: clamp(520px, 44vw, 660px); }
+  html .app:has(#panel-preview.has-content:not([hidden])) { --activity-w: clamp(440px, 38vw, 580px); }
+  html .app:has(#panel-preview:not(.has-content):not([hidden])) { --activity-w: clamp(340px, 28vw, 390px); }
+}
+@media (max-width: 1180px) {
+  :root { --activity-w: 300px; }
+}
+@media (min-width: 961px) and (max-width: 1179px) {
+  html .app:has(#panel-changes:not([hidden])), html .app:has(#panel-preview:not([hidden])) { --activity-w: min(390px, 36vw); }
+}
+@media (max-width: 960px) {
+  .sidebar {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 35;
+    width: var(--sidebar-w);
+    background: var(--surface-sidebar);
+    border-right: 1px solid var(--border-default);
+    transform: translateX(-100%);
+    transition: transform 0.2s ease;
+  }
+  .app.sidebar-collapsed .sidebar { opacity: 1; }
+  .activity {
+    position: fixed;
+    top: var(--shell-top);
+    right: 0;
+    bottom: 0;
+    z-index: 32;
+    display: none;
+    width: min(560px, 92vw);
+    border-left: 1px solid var(--border-default);
+    background: var(--surface-sidebar);
+    box-shadow: var(--shadow-modal);
+  }
+  .activity.is-open { display: flex; }
+  .gutter { display: none; }
+  html[data-theme] .bubble .file-ref { max-width: 100%; }
+  html[data-theme] .turn-stat-note { width: 100%; margin-left: 0; }
+  html[data-theme] .activity.inspector { top: var(--shell-top); width: min(560px, 92vw); box-shadow: var(--shadow-modal); }
+  html[data-theme] .task-verification .btn { min-height: 44px; }
+  html .app, html .app.sidebar-collapsed { grid-template-columns: minmax(0, 1fr); }
+  .app.sidebar-open .sidebar { transform: none; opacity: 1; pointer-events: auto; }
+  html[data-theme] .activity.inspector.is-open { display: flex; }
+  html[data-theme] .app,
+  html[data-theme] .app.sidebar-collapsed,
+  html[data-theme] .app.review-expanded {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  html[data-theme] .app > .main, html[data-theme] .app.review-expanded > .main {
+    grid-column: 1;
+    margin: 0;
+    border: 0;
+    border-top: 1px solid var(--border-subtle);
+    border-radius: 0;
+  }
+  html[data-theme] .app.sidebar-collapsed .sidebar { transform: translateX(-100%); }
+  .shell-brand { width: auto; }
+  .shell-brand strong { display: none; }
+  html[data-theme] .sidebar.rail {
+    top: var(--shell-top);
+    left: 0;
+    width: min(280px, calc(100vw - 24px));
+    background: var(--surface-sidebar);
+    border-right: 1px solid var(--border-subtle);
+    transform: none;
+  }
+  html[data-theme] .sidebar-scrim { top: var(--shell-top); }
+  html[data-theme] .gutter-left { display: none; }
+  html[data-theme] .app.inspector-preview .activity.inspector {
+    position: fixed;
+    top: var(--shell-top);
+    right: 0;
+    bottom: 0;
+    width: min(620px, 94vw);
+    margin: 0;
+    z-index: 32;
+    box-shadow: var(--shadow-modal);
+  }
+  html[data-theme] .app.inspector-preview .gutter-right { display: none; }
+  html[data-theme] .task-contract { margin-inline: 16px; }
+  html[data-theme] .msg-user .bubble { max-width: 88%; }
+}
+@media (max-width: 768px) {
+  html .app:has(#panel-changes) { --activity-w: min(100vw, 680px); }
+}
+@media (max-width: 720px) {
+  html[data-theme] .voice-panel { right: 0; }
+}
+@media (max-width: 700px) {
+  .task-contract-actions { align-items: flex-start; flex-direction: column; gap: 8px; }
+  .task-contract-body { max-height: 30dvh; }
+  html[data-theme] .empty-keys, html[data-theme] .crumb-sep { display: none; }
+  html[data-theme] .queue-head-meta.is-idle { max-width: 16ch; overflow: hidden; text-overflow: ellipsis; }
+  html[data-theme] .queue-item .attach-strip { max-width: 92px; }
+  html[data-theme] #task-contract-summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
+@media (max-width: 640px) {
+  html[data-theme] .activity.inspector,
+  html[data-theme] .app.inspector-preview .activity.inspector {
+    width: 100vw;
+  }
+  html[data-theme] .agent-group > .agent-group-head,
+  html[data-theme] .agent-group .agent-head,
+  html[data-theme] .agents-dock-head {
+    min-height: 44px;
+  }
+  html[data-theme] .agent-group .agent-head .tool-group-count { display: none; }
+}
+@media (pointer: coarse), (max-width: 640px) {
+  .model-picker-footer button { min-height: var(--control-touch); }
+  html[data-theme] .model-picker-search input { min-height: 42px; font-size: 16px; }
+}
+@media (max-width: 600px) {
+  html[data-theme] .tree-row { height: 36px; }
+  .shell-brand,
+  html[data-theme] .topbar .crumb-root,
+  html[data-theme] .topbar .crumb-sep {
+    display: none;
+  }
+  html[data-theme] .topbar .run-state { max-width: 116px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .run-state-time { display: none; }
+  html[data-theme] #task-contract-summary { gap: 8px; }
+  html[data-theme] #task-contract-summary .task-contract-label { display: none; }
+  html[data-theme] .task-contract { margin-inline: 12px; }
+  html[data-theme] .task-contract-goal { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  html[data-theme] .msg-user .bubble { max-width: 94%; }
+}
+@media (max-width: 540px) {
+  .bg-attention-summary { white-space: normal; max-width: 100%; overflow-wrap: anywhere; }
+}
+@media (max-width: 520px) {
+  [role="tooltip"] { display: none !important; }
+}
+@media (hover: none) {
+  .composer-attachments .chip-remove { opacity: 1; }
+  html[data-theme] .msg-user .msg-actions { opacity: .7; transform: none; }
+  html[data-theme] .project-head .project-actions { opacity: 1; pointer-events: auto; }
+}
+@media (pointer: coarse) {
+  .side-chat-keep { opacity: 1; min-height: 32px; }
+  .model-discovery .model-option, .model-discovery > input { min-height: 44px; }
+  .navigation-more-item { min-height: 44px; }
+}
+
+/* === 11. Scoped UI Primitive Adapters (Wave 4 · Peripheral ActionButton / IconActionButton) === */
+
+/* DialogHeader: crisp 28px desktop / 44px mobile-touch close button (aligned with .inspector-close-btn) */
+button.dialog-close.pilot-icon-btn {
+  flex: none;
+  width: var(--control-sm);
+  min-width: var(--control-sm);
+  height: var(--control-sm);
+  min-height: var(--control-sm);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-secondary);
+}
+button.dialog-close.pilot-icon-btn .ui-icon {
+  width: 15px;
+  height: 15px;
+}
+button.dialog-close.pilot-icon-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--ink-primary);
+}
+button.dialog-close.pilot-icon-btn:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 0;
+}
+
+/* ImagePreview: both Composer & IdeaLibrary lightbox close button (beats StyleX position: relative) */
+html[data-theme] .composer-preview .composer-preview-close.pilot-icon-btn {
+  position: absolute;
+  top: 18px;
+  right: 20px;
+  width: var(--control-md);
+  min-width: var(--control-md);
+  height: var(--control-md);
+  min-height: var(--control-md);
+  padding: 0;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-full);
+  background: var(--surface-popover);
+  color: var(--ink-primary);
+  box-shadow: var(--shadow-pop);
+}
+html[data-theme] .composer-preview .composer-preview-close.pilot-icon-btn:hover:not(:disabled) {
+  background: var(--surface-elevated);
+  border-color: var(--border-strong);
+  color: var(--ink-primary);
+}
+
+/* ReviewActions: toolbar icon triggers & menu items */
+#panel-changes .changes-actions > #changes-refresh.pilot-icon-btn,
+#panel-changes .changes-actions > #changes-more.pilot-icon-btn {
+  width: var(--control-sm);
+  min-width: var(--control-sm);
+  height: var(--control-sm);
+  min-height: var(--control-sm);
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-xs);
+}
+#panel-changes .changes-actions > #changes-refresh.pilot-icon-btn svg,
+#panel-changes .changes-actions > #changes-more.pilot-icon-btn svg {
+  width: 15px;
+  height: 15px;
+}
+#panel-changes #changes-menu.review-menu .pilot-btn[role="menuitem"] {
+  width: 100%;
+  height: auto;
+  min-height: var(--control-lg);
+  padding: var(--space-2);
+  border: 0;
+  border-radius: var(--radius-xs);
+  justify-content: flex-start;
+  text-align: left;
+  font-size: var(--text-sm);
+  font-weight: 400;
+  color: var(--ink-secondary);
+}
+#panel-changes #changes-menu.review-menu .pilot-btn[role="menuitem"] > span:not([role="status"]) {
+  width: 100%;
+  justify-content: flex-start;
+  gap: var(--space-2);
+}
+#panel-changes #changes-menu.review-menu .pilot-btn[role="menuitem"]:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--ink-primary);
+}
+#panel-changes #changes-menu.review-menu .pilot-btn[role="menuitem"].is-danger {
+  color: var(--status-danger-ink);
+  border-top: 1px solid var(--border-subtle);
+  border-radius: 0 0 var(--radius-xs) var(--radius-xs);
+  margin-top: var(--space-1);
+}
+#panel-changes #changes-menu.review-menu .pilot-btn[role="menuitem"].is-danger:hover:not(:disabled) {
+  background: var(--status-danger-bg);
+  color: var(--status-danger-ink);
+}
+
+/* ModelPicker: structural-only adapters (preserves model-picker.css hover/active/selected states) */
+html[data-theme] #model-menu.pilot-model-picker .model-picker-profile-chip.pilot-btn {
+  height: auto;
+}
+html[data-theme] #model-menu.pilot-model-picker .model-picker-profile-chip.pilot-btn > span:not([role="status"]),
+html[data-theme] #model-menu.pilot-model-picker .model-picker-profile-chip.pilot-btn > span:not([role="status"]) > span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  max-width: 100%;
+  overflow: visible;
+}
+html[data-theme] #model-menu.pilot-model-picker .model-picker-profile-chip .model-picker-profile-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+html[data-theme] #model-menu.pilot-model-picker .model-picker-option.pilot-btn {
+  width: 100%;
+  height: auto;
+  justify-content: flex-start;
+  text-align: left;
+}
+html[data-theme] #model-menu.pilot-model-picker .model-picker-option.pilot-btn > span:not([role="status"]),
+html[data-theme] #model-menu.pilot-model-picker .model-picker-option.pilot-btn > span:not([role="status"]) > span {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  width: 100%;
+  min-width: 0;
+  overflow: visible;
+  white-space: normal;
+}
+html[data-theme] #model-menu.pilot-model-picker .model-picker-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+html[data-theme] #model-menu.pilot-model-picker .model-picker-current {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+}
+
+/* ModelDiscovery: multi-line wrapping listbox option */
+.model-discovery .model-option.pilot-btn {
+  flex-shrink: 0;
+  width: 100%;
+  height: auto;
+  min-height: var(--control-lg);
+  padding: var(--space-2) 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-secondary);
+  justify-content: flex-start;
+  text-align: left;
+}
+.model-discovery .model-option.pilot-btn > span:not([role="status"]),
+.model-discovery .model-option.pilot-btn > span:not([role="status"]) > span {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  width: 100%;
+  min-width: 0;
+  overflow: visible;
+  white-space: normal;
+}
+.model-discovery .model-option.pilot-btn:not(.is-on):hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--ink-primary);
+}
+.model-discovery .model-option.pilot-btn.is-on {
+  background: var(--surface-active);
+  color: var(--ink-primary);
+}
+
+/* MessageSearch: role filter toggles (all 3 states) & multi-row search hit cards (structural-only) */
+.pilot-message-search .message-search-roles .message-search-role-btn.pilot-btn {
+  border: 0;
+  border-radius: var(--radius-xs);
+  height: auto;
+  min-height: var(--control-xs);
+  padding: 3px 9px;
+  background: transparent;
+  color: var(--ink-tertiary);
+  font: 500 var(--text-sm)/1.4 var(--font-sans);
+}
+.pilot-message-search .message-search-roles .message-search-role-btn.pilot-btn:not(.is-active):hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--ink-primary);
+}
+.pilot-message-search .message-search-roles .message-search-role-btn.pilot-btn.is-active {
+  background: var(--accent-surface);
+  color: var(--accent-primary);
+}
+.pilot-message-search .search-hit.pilot-btn {
+  display: grid;
+  width: 100%;
+  height: auto;
+  min-height: 0;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  justify-content: stretch;
+  text-align: start;
+  font: inherit;
+  font-weight: 400;
+}
+.pilot-message-search .search-hit.pilot-btn > span:not([role="status"]),
+.pilot-message-search .search-hit.pilot-btn > span:not([role="status"]) > span {
+  display: grid;
+  gap: 5px;
+  width: 100%;
+  min-width: 0;
+  overflow: visible;
+  white-space: normal;
+  text-align: start;
+}
+
+/* IdeaLibrary: thumbnail trigger & corner remove badge (beats StyleX position: relative & modals.css touch rule) */
+.idea-file .idea-file-thumb.pilot-btn {
+  display: block;
+  width: 100%;
+  height: auto;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  cursor: zoom-in;
+}
+.idea-file .idea-file-thumb.pilot-btn > span:not([role="status"]),
+.idea-file .idea-file-thumb.pilot-btn > span:not([role="status"]) > span {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+.idea-file .idea-file-thumb.pilot-btn:hover:not(:disabled) {
+  background: transparent;
+}
+.idea-file .idea-file-remove.pilot-icon-btn {
+  position: absolute;
+  top: var(--space-1);
+  right: var(--space-1);
+  width: 20px;
+  min-width: 20px;
+  height: 20px;
+  min-height: 20px;
+  padding: 0;
+  border: 1px solid var(--border-tooltip);
+  border-radius: var(--radius-full);
+  background: var(--surface-tooltip);
+  color: var(--ink-tooltip);
+  opacity: 0.86;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    opacity var(--duration-fast) var(--ease-standard);
+}
+.idea-file .idea-file-remove.pilot-icon-btn:hover:not(:disabled) {
+  background: var(--status-danger-ink);
+  border-color: var(--status-danger-ink);
+  color: var(--ink-inverse);
+  opacity: 1;
+}
+.idea-file .idea-file-remove.pilot-icon-btn:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 1px;
+  opacity: 1;
+}
+.idea-file .idea-file-remove.pilot-icon-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* ProjectEditor: directory browser picker row & VisuallyHidden safety */
+#project-modal .project-browser-list .picker-item.pilot-btn {
+  flex: 1 1 0%;
+  width: auto;
+  min-width: 0;
+  min-height: var(--control-lg);
+  padding: var(--space-1) var(--space-2);
+}
+#project-modal .project-browser-list .picker-item.pilot-btn .project-browser-item-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+#project-modal .project-browser-list .picker-item.pilot-btn svg {
+  margin-left: 0;
+}
+.pilot-dialog-content .picker-item.pilot-btn > span[role="status"] {
+  display: block;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+
+@media (max-width: 640px), (pointer: coarse) {
+  button.dialog-close.pilot-icon-btn {
+    width: var(--control-touch);
+    min-width: var(--control-touch);
+    height: var(--control-touch);
+    min-height: var(--control-touch);
+  }
+  html[data-theme] #model-menu.pilot-model-picker .model-picker-option.pilot-btn,
+  #project-modal .project-browser-list .picker-item.pilot-btn {
+    min-height: var(--control-touch);
+  }
+}
+@media (pointer: coarse) {
+  .model-discovery .model-option.pilot-btn {
+    min-height: var(--control-touch);
+  }
+  #panel-changes .changes-actions > #changes-refresh.pilot-icon-btn,
+  #panel-changes .changes-actions > #changes-more.pilot-icon-btn {
+    width: var(--control-lg);
+    min-width: var(--control-lg);
+    height: var(--control-lg);
+    min-height: var(--control-lg);
+  }
+}

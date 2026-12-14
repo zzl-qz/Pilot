@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readCssBundle } from './css-test-utils.mjs';
 import { readFileSync } from 'node:fs';
 import * as nodeModule from 'node:module';
 import { dirname, resolve } from 'node:path';
@@ -221,7 +222,7 @@ test('Browser panel fixes preserve scrims, SSE recovery, pointer capture, forms,
   const controlSrc = readRel('src/components/inspector/browser/AgentControlBar.tsx');
   const dockSrc = readRel('src/components/composer/BrowserHandoffDock.tsx');
   const sharedSrc = readRel('src/components/inspector/browser/shared.tsx');
-  const inspectorCss = readRel('src/components/inspector/inspector.css');
+  const inspectorCss = readCssBundle(resolve(root, 'src/components/inspector/inspector.css'));
 
   // 1. DesktopBrowserPanel uses strict isInternalMarkerUrl & hasActiveBrowserOverlay
   assert.equal(desktopSrc.includes(".includes('/marker/')"), false, 'DesktopBrowserPanel must not use raw .includes("/marker/")');

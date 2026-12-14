@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readCssBundle } from './css-test-utils.mjs';
 import { readFileSync } from 'node:fs';
 import * as nodeModule from 'node:module';
 import { resolve, dirname } from 'node:path';
@@ -201,7 +202,7 @@ test('Wave 4 top-spec files obey strict design-system & <= 600-line hygiene', ()
 });
 
 test('global tooltip, status pill, and max-width button/chip rules enforce wrap or clip overflow guards', () => {
-  const stylesCss = readFileSync(resolve(ROOT, 'src/styles.css'), 'utf8');
+  const stylesCss = readCssBundle(resolve(ROOT, 'src/styles.css'));
   const themeCss = readFileSync(resolve(ROOT, 'src/components/ui-theme.css'), 'utf8');
   const primCss = readFileSync(resolve(ROOT, 'src/components/ui/primitives.css'), 'utf8');
   const sidebarCss = readFileSync(resolve(ROOT, 'src/components/sidebar.css'), 'utf8');

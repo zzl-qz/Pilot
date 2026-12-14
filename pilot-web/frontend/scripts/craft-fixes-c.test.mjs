@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readCssBundle } from './css-test-utils.mjs';
 import { readFile } from 'node:fs/promises';
 import * as nodeModule from 'node:module';
 import test from 'node:test';
@@ -359,7 +360,7 @@ test('斜杠菜单采用 Flex 列布局且零内联样式，`/` 按钮支持开�
   assert.match(html, /class="composer-slash-tag is-skill is-ondemand">按需</, '按需徽标应使用纯 CSS 类而非内联 style');
 
   // 2. CSS 布局规则与源码绑定契约
-  const composerCss = await readFile(new URL('src/components/composer/composer.css', ROOT), 'utf8');
+  const composerCss = readCssBundle(new URL('src/components/composer/composer.css', ROOT));
   assert.match(composerCss, /\.composer-suggestions\s*\{[^}]*display:\s*flex;[^}]*flex-direction:\s*column;[^}]*overflow:\s*hidden;/s);
   assert.match(composerCss, /\.composer-suggestions\s*>\s*#composer-suggestions\s*\{[^}]*flex:\s*1 1 auto;[^}]*min-height:\s*0;[^}]*overflow-y:\s*auto;/s);
   assert.match(composerCss, /\.composer-slash-footer\s*\{[^}]*flex:\s*none;/s);

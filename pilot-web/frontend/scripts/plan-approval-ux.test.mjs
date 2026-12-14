@@ -1,3 +1,4 @@
+import { readCssBundle } from './css-test-utils.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
@@ -409,7 +410,7 @@ test('批注状态覆盖持久化、原文定位与 ArtifactCommentsSection / Wo
 
 test('ApprovalDock 与 QuestionDock CSS 严格限制宽度并允许超长命令折行，壁纸模式下置底执行计划条不铺实心黑底', async () => {
   const { readFileSync } = await import('node:fs');
-  const composerCss = readFileSync(new URL('../src/components/composer/composer.css', import.meta.url), 'utf8');
+  const composerCss = readCssBundle(new URL('../src/components/composer/composer.css', import.meta.url));
   const backdropCss = readFileSync(new URL('../src/components/shell/wallpaper-backdrop.css', import.meta.url), 'utf8');
 
   assert.match(
@@ -534,7 +535,7 @@ test('用户带图消息收紧气泡宽度并以 Antigravity 风格置于气泡�
 test('长消息展开后点别处自动收起，并在消息下方显示发送时间', async () => {
   const { readFileSync } = await import('node:fs');
   const userRowTsx = readFileSync(new URL('../src/components/thread/UserMessageRow.tsx', import.meta.url), 'utf8');
-  const stylesCss = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  const stylesCss = readCssBundle(new URL('../src/styles.css', import.meta.url));
 
   assert.match(userRowTsx, /document\.addEventListener\('pointerdown', onPointerDown\)/, '展开后监听消息外部点击');
   assert.match(userRowTsx, /articleRef\.current\?\.contains\(target\)/, '点在展开消息内部不收起');

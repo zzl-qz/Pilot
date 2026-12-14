@@ -1,0 +1,791 @@
+/* === 6. Unified Dock Stack (Single Subtle Tray + 1px Hairline Dividers) === */
+html[data-theme] .composer-wrap.conversation-composer .composer-docks {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  width: 100%;
+  min-width: 0;
+  gap: 0;
+  max-height: min(240px, 30vh);
+  max-height: min(240px, 30dvh);
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  margin-bottom: 0;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: transparent;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .composer-docks:has(> :not([hidden])) {
+  margin-bottom: var(--space-2);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-subtle);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .composer-docks:has(.approval-dock, .question-dock) {
+  max-height: min(460px, 52vh);
+  max-height: min(460px, 52dvh);
+}
+
+/* Flatten all child docks into the unified tray — zero nested boxes, zero card shadows */
+html[data-theme] .composer-wrap.conversation-composer .composer-docks > :is(
+  .submission-notice,
+  .send-mode-label,
+  .approval-dock,
+  .question-dock,
+  .browser-control-dock,
+  .browser-handoff-dock,
+  .task-live-controls,
+  .message-queue,
+  .agents-dock,
+  .verification-strip,
+  .composer-changes-strip,
+  .composer-dock-summary
+) {
+  margin: 0;
+  margin-inline: 0;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .composer-docks > :not([hidden]) + :not([hidden]) {
+  border-top: 1px solid var(--border-subtle);
+}
+
+/* 6.1 Edit Mode Banner & Submission Notice */
+html[data-theme] .composer-wrap.conversation-composer .send-mode-label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  color: var(--ink-secondary);
+  font-size: var(--text-sm);
+  white-space: normal;
+  box-shadow: inset 2px 0 0 var(--accent-primary);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .submission-notice {
+  padding: var(--space-2) var(--space-3);
+  color: var(--ink-secondary);
+  font-size: var(--text-sm);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .submission-notice .submission-broken {
+  border-bottom-color: var(--border-subtle);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .submission-notice .submission-broken > span {
+  color: var(--status-warn-ink);
+}
+
+/* 6.2 Resume Bar (kill legacy glow dot) */
+html[data-theme] .composer-wrap.conversation-composer #task-resume-controls:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: var(--control-lg);
+  padding: var(--space-2) var(--space-3);
+  margin: 0;
+  border-inline: 0;
+  border-bottom: 0;
+  border-top: 0;
+  border-radius: 0;
+  background: color-mix(in srgb, var(--status-warn-bg) 55%, var(--surface-subtle));
+  color: var(--ink-primary);
+  box-shadow: inset 2px 0 0 var(--status-warn-ink);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .composer-docks > :not([hidden]) + #task-resume-controls:not([hidden]) {
+  border-top: 1px solid var(--border-subtle);
+}
+
+html[data-theme] .composer-wrap.conversation-composer #task-resume-controls:not([hidden])::before {
+  width: 6px;
+  height: 6px;
+  background: var(--status-warn-ink);
+  box-shadow: none;
+}
+
+html[data-theme] .composer-wrap.conversation-composer #task-resume-controls > span {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--ink-secondary);
+  font-size: var(--text-sm);
+}
+
+html[data-theme] .composer-wrap.conversation-composer #task-resume {
+  flex: none;
+  height: var(--control-sm);
+  min-height: var(--control-sm);
+  padding-inline: var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--action-primary-bg);
+  color: var(--action-primary-ink);
+  border: 1px solid transparent;
+  font-size: var(--text-sm);
+}
+
+html[data-theme] .composer-wrap.conversation-composer #task-resume:hover:not(:disabled) {
+  background: var(--action-primary-bg-hover);
+}
+
+/* 6.3 Approval Dock */
+html[data-theme] .composer-wrap.conversation-composer .approval-dock {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  max-width: 100%;
+  gap: 0;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .approval-batch-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 0;
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: 0;
+  background: var(--accent-surface);
+  color: var(--ink-secondary);
+  font-size: var(--text-sm);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .approval-card {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  margin: 0;
+  padding: var(--space-3);
+  border: 0;
+  border-radius: 0;
+  background: var(--surface-popover);
+  box-shadow: inset 2px 0 0 var(--status-warn-ink);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .approval-card + .approval-card {
+  border-top: 1px solid var(--border-subtle);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .approval-card.is-high-risk {
+  background: color-mix(in srgb, var(--status-danger-bg) 32%, var(--surface-popover));
+  box-shadow: inset 2px 0 0 var(--status-danger-ink);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .approval-card.is-plan-approval {
+  background: var(--surface-popover);
+  box-shadow: inset 2px 0 0 var(--accent-primary);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .approval-reversibility-note {
+  margin: var(--space-1) 0 0;
+  color: var(--ink-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.45;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .approval-reversibility-note[data-safety-tier="OUT_OF_SANDBOX_IRREVERSIBLE"] {
+  color: var(--status-danger-ink);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .approval-plan-card {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  margin-top: var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-canvas);
+  overflow: hidden;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .approval-plan-summary {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-subtle);
+  color: var(--ink-secondary);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  line-height: 1.45;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .approval-plan-body {
+  max-height: min(360px, 42vh);
+  overflow-y: auto;
+  padding: var(--space-3);
+  color: var(--ink-primary);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .approval-title {
+  color: var(--ink-primary);
+  font-size: var(--text-md);
+  font-weight: 600;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .approval-args {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  margin-top: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-canvas);
+  color: var(--ink-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .approval-diff-preview {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  margin-top: var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-canvas);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .approval-diff-preview > summary {
+  padding: var(--space-1) var(--space-3);
+  color: var(--ink-tertiary);
+  font-size: var(--text-sm);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .approval-diff-preview > summary::-webkit-details-marker {
+  display: none;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .approval-args-details {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  margin-top: var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-canvas);
+  overflow: hidden;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .approval-args-details > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-3);
+  color: var(--ink-tertiary);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .approval-args-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .approval-args-details > summary::before {
+  content: '›';
+  display: inline-block;
+  transition: transform var(--duration-fast) var(--ease-standard);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .approval-args-details[open] > summary::before {
+  transform: rotate(90deg);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .approval-args-details > summary:hover {
+  background: var(--surface-hover);
+  color: var(--ink-primary);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .approval-args-details .approval-args {
+  margin-top: 0;
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+  border-radius: 0;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .approval-diff-lines {
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: auto;
+  border-top: 1px solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .approval-diff-line.is-add { color: var(--status-ok-ink); }
+html[data-theme] .composer-wrap.conversation-composer .approval-diff-line.is-del { color: var(--status-danger-ink); }
+html[data-theme] .composer-wrap.conversation-composer .approval-diff-line.is-hunk { color: var(--accent-primary); }
+
+html[data-theme] .composer-wrap.conversation-composer .approval-error,
+html[data-theme] .composer-wrap.conversation-composer .question-error {
+  color: var(--status-danger-ink);
+  font-size: var(--text-sm);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .approval-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .approval-actions-primary,
+html[data-theme] .composer-wrap.conversation-composer .approval-actions-secondary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+/* 6.4 Question Dock */
+html[data-theme] .composer-wrap.conversation-composer .question-dock {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  max-width: 100%;
+  gap: 0;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .question-pager {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 0;
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: 0;
+  background: var(--surface-subtle);
+  color: var(--ink-tertiary);
+  font-size: var(--text-sm);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .question-pager-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .question-card {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  margin: 0;
+  padding: var(--space-3);
+  border: 0;
+  border-radius: 0;
+  background: color-mix(in srgb, var(--accent-surface) 45%, var(--surface-subtle));
+  box-shadow: inset 2px 0 0 var(--accent-primary);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .question-head {
+  justify-content: flex-start;
+  gap: var(--space-2);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .question-meta {
+  margin-inline-start: auto;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .question-badge .ui-icon {
+  width: 13px;
+  height: 13px;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .question-title {
+  margin: var(--space-2) 0 var(--space-3);
+  color: var(--ink-primary);
+  font-size: var(--text-md);
+  font-weight: 500;
+  line-height: 1.5;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .question-options {
+  gap: var(--space-2);
+  margin: 0 0 var(--space-2);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .question-option {
+  height: auto;
+  min-height: var(--control-lg);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--surface-canvas);
+  color: var(--ink-secondary);
+  font-size: var(--text-md);
+  font-weight: 400;
+  line-height: 1.45;
+  text-align: start;
+  justify-content: flex-start;
+  white-space: normal;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .question-option > span:not([role="status"]),
+html[data-theme] .composer-wrap.conversation-composer .question-option > span:not([role="status"]) > span {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .question-option:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+  color: var(--ink-primary);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .question-option.is-selected {
+  border-color: var(--accent-border);
+  background: var(--accent-surface);
+  color: var(--ink-primary);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .question-option .ask-option-index {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-subtle);
+  color: var(--ink-tertiary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .question-option.is-selected .ask-option-index {
+  border-color: transparent;
+  background: var(--accent-primary);
+  color: var(--accent-ink);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .question-option .ask-option-body {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .question-option .ask-option-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .question-option .ask-option-rationale {
+  display: block;
+  flex-basis: 100%;
+  margin-top: 2px;
+  color: var(--ink-tertiary);
+  font-size: var(--text-xs);
+  font-weight: 400;
+  line-height: 1.45;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .question-option .ask-option-recommended {
+  font-size: var(--text-xs);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .question-option .ask-option-confirm-hint {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-inline-start: auto;
+  color: var(--accent-primary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: 500;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .question-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .question-custom {
+  flex: 1 1 160px;
+  min-width: 0;
+  height: var(--control-sm);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface-canvas);
+  color: var(--ink-primary);
+  font-size: var(--text-sm);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .question-custom:focus {
+  outline: none;
+  border-color: var(--border-focus);
+  box-shadow: var(--focus-shadow);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .question-shortcuts-hint {
+  margin: var(--space-2) 0 0;
+  color: var(--ink-tertiary);
+  font-size: var(--text-xs);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .question-shortcuts-hint kbd {
+  padding: 1px var(--space-1);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-xs);
+  background: var(--surface-canvas);
+  color: var(--ink-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+/* 6.5 Browser Control & Handoff Docks (zero hardcoded hex, zero glow) */
+html[data-theme] .composer-wrap.conversation-composer .browser-control-dock {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  background: color-mix(in srgb, var(--status-info-bg) 55%, var(--surface-subtle));
+  color: var(--ink-primary);
+  font-size: var(--text-sm);
+  box-shadow: inset 2px 0 0 var(--status-info-ink);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .browser-control-dock-info {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .browser-control-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--status-info-ink);
+  box-shadow: none;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .browser-control-dock-step {
+  color: var(--ink-tertiary);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .browser-control-dock-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  flex: none;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .browser-handoff-dock {
+  display: grid;
+  gap: 0;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .browser-handoff-card {
+  padding: var(--space-3);
+  border: 0;
+  border-radius: 0;
+  background: color-mix(in srgb, var(--status-warn-bg) 45%, var(--surface-subtle));
+  box-shadow: inset 2px 0 0 var(--status-warn-ink);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .browser-handoff-card + .browser-handoff-card {
+  border-top: 1px solid var(--border-subtle);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .browser-handoff-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .browser-handoff-url {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-tertiary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .browser-handoff-reason {
+  margin: var(--space-2) 0;
+  color: var(--ink-primary);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .browser-handoff-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .browser-handoff-note {
+  flex: 1 1 180px;
+  min-width: 0;
+  height: var(--control-sm);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface-canvas);
+  color: var(--ink-primary);
+  font-size: var(--text-sm);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .browser-handoff-note:focus {
+  outline: none;
+  border-color: var(--border-focus);
+  box-shadow: var(--focus-shadow);
+}
+
+/* 6.6 Changes Strip & Verification Strip */
+html[data-theme] .composer-wrap.conversation-composer .composer-changes-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--control-lg);
+  padding: var(--space-1) var(--space-3);
+  color: var(--ink-secondary);
+  font-size: var(--text-sm);
+  box-shadow: none;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .composer-changes-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--accent-primary);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .composer-changes-count {
+  color: var(--ink-primary);
+  font-weight: 500;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .composer-changes-diff {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .composer-changes-diff .diff-add { color: var(--status-ok-ink); }
+html[data-theme] .composer-wrap.conversation-composer .composer-changes-diff .diff-del { color: var(--status-danger-ink); }
+
+html[data-theme] .composer-wrap.conversation-composer .composer-change-chip {
+  max-width: 156px;
+  height: var(--control-xs);
+  min-height: var(--control-xs);
+  padding-inline: var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-xs);
+  background: var(--surface-canvas);
+  color: var(--ink-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .composer-change-chip:hover {
+  border-color: var(--border-default);
+  background: var(--surface-hover);
+  color: var(--ink-primary);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .composer-changes-more {
+  color: var(--ink-tertiary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .composer-changes-action {
+  margin-inline-start: auto;
+  height: var(--control-xs);
+  min-height: var(--control-xs);
+  padding-inline: var(--space-2);
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-xs);
+  background: var(--accent-surface);
+  color: var(--accent-primary);
+  font-size: var(--text-xs);
+  font-weight: 500;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .composer-changes-action:hover {
+  background: color-mix(in srgb, var(--accent-primary) 16%, transparent);
+  border-color: var(--accent-primary);
+  color: var(--accent-primary);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .verification-strip {
+  padding: var(--space-2) var(--space-3);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .verification-strip[data-tone="ok"] {
+  box-shadow: inset 2px 0 0 var(--status-ok-ink);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .verification-strip[data-tone="stale"] {
+  box-shadow: inset 2px 0 0 var(--status-warn-ink);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .verification-strip[data-tone="error"] {
+  box-shadow: inset 2px 0 0 var(--status-danger-ink);
+}
+

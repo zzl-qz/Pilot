@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readCssBundle } from './css-test-utils.mjs';
 import { readFile } from 'node:fs/promises';
 import * as nodeModule from 'node:module';
 import test from 'node:test';
@@ -155,7 +156,7 @@ test('Settings 表单、响应布局与开发术语清理契约均到位', async
     webSearchTsx
   ] = await Promise.all([
     readFile(new URL('src/components/Settings.tsx', ROOT), 'utf8'),
-    readFile(new URL('src/components/settings.css', ROOT), 'utf8'),
+    Promise.resolve(readCssBundle(new URL('src/components/settings.css', ROOT))),
     readFile(new URL('src/components/model/ModelProfiles.tsx', ROOT), 'utf8'),
     readFile(new URL('src/components/model/ModelForm.tsx', ROOT), 'utf8'),
     readFile(new URL('src/components/model/ModelRuntimeSettings.tsx', ROOT), 'utf8'),

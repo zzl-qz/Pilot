@@ -1,0 +1,325 @@
+/* 6.7 Agent Dock */
+html[data-theme] .composer-wrap.conversation-composer .composer-docks > .agents-dock.is-running {
+  background: color-mix(in srgb, var(--accent-surface) 40%, var(--surface-subtle));
+  box-shadow: inset 2px 0 0 var(--accent-primary);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .agents-dock-head {
+  height: auto;
+  min-height: var(--control-md);
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  padding: var(--space-1) var(--space-3);
+  border-radius: 0;
+  justify-content: space-between;
+  color: var(--ink-secondary);
+  font-size: var(--text-sm);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .agents-dock-head > span:not([role="status"]),
+html[data-theme] .composer-wrap.conversation-composer .agents-dock-head > span:not([role="status"]) > span {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .agents-dock-head-main {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .agents-dock-head-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .agents-dock.is-running .agents-dock-head-text {
+  color: var(--ink-primary);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .agents-dock-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--border-subtle);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .agents-dock-list > li.agents-dock-item {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  min-width: 0;
+  padding: 0;
+  border-top: 1px solid var(--border-subtle);
+  font-size: var(--text-sm);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .agents-dock-list > li.agents-dock-item:first-child {
+  border-top: 0;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .agents-dock-item-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding: var(--space-2) var(--space-3);
+  transition: background-color var(--duration-fast) var(--ease-standard);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .agents-dock-item-summary.is-expandable {
+  cursor: pointer;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .agents-dock-item-summary.is-expandable:hover,
+html[data-theme] .composer-wrap.conversation-composer .agents-dock-item.is-expanded > .agents-dock-item-summary {
+  background: var(--surface-hover);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .agents-dock-item-top {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .agents-dock-item-top .agent-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--ink-primary);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .agents-dock-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .agents-dock-badge {
+  flex: 0 1 auto;
+  max-width: 120px;
+  padding: 0 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-xs);
+  background: var(--surface-canvas);
+  color: var(--ink-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 18px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .agents-dock-item-right {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: none;
+  margin-inline-start: auto;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .agents-dock-meta {
+  color: var(--ink-tertiary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .agents-dock-item .agent-state {
+  flex: none;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--ink-tertiary);
+  white-space: nowrap;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .agents-dock-item .agent-state.is-running {
+  color: var(--accent-primary);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .agents-dock-item .agent-state.is-done {
+  color: var(--status-ok-ink);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .agents-dock-item .agent-state.is-partial {
+  color: var(--status-warn-ink);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .agents-dock-item .agent-state.is-failed {
+  color: var(--status-danger-ink);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .agents-dock-item-sub {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  padding-inline-start: var(--space-4);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .agents-dock-activity {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-tertiary);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .agents-dock-item.is-running .agents-dock-activity {
+  color: var(--ink-secondary);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .agents-dock-facts {
+  flex: none;
+  max-width: 48%;
+  padding: 0 6px;
+  border-radius: var(--radius-xs);
+  background: var(--surface-elevated);
+  color: var(--ink-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 18px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .agents-dock-detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-2) var(--space-3) var(--space-3);
+  border-top: 1px solid var(--border-subtle);
+  background: var(--surface-canvas);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .agents-dock-detail-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .agents-dock-detail-label {
+  color: var(--ink-tertiary);
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .agents-dock-detail-task,
+html[data-theme] .composer-wrap.conversation-composer .agents-dock-detail-conclusion {
+  margin: 0;
+  color: var(--ink-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .agents-dock-detail-conclusion {
+  max-height: 120px;
+  overflow-y: auto;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-xs);
+  background: var(--surface-subtle);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .agents-dock-detail-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .agents-dock-tool-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: 2px var(--space-2);
+  border-radius: var(--radius-xs);
+  background: var(--surface-subtle);
+  font-size: var(--text-xs);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .agents-dock-tool-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-secondary);
+  font-family: var(--font-mono);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .agents-dock-tool-state {
+  flex: none;
+  color: var(--ink-tertiary);
+  white-space: nowrap;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .agents-dock-tool-state.is-run {
+  color: var(--accent-primary);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .agents-dock-tool-state.is-error {
+  color: var(--status-danger-ink);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .agents-dock-tool-state.is-wait {
+  color: var(--status-warn-ink);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .agents-dock-detail-files {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .agents-dock-file-chip {
+  max-width: 100%;
+  padding: 1px 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-xs);
+  background: var(--surface-subtle);
+  color: var(--ink-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .agents-dock-files-more {
+  color: var(--ink-tertiary);
+  font-size: var(--text-xs);
+}
+

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readCssBundle } from './css-test-utils.mjs';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
@@ -70,7 +71,7 @@ test('Squad D CSS files use 100% authoritative semantic tokens with zero hardcod
 });
 
 test('composer.css enforces hero elevation, unified dock stack, a11y focus, VisuallyHidden safety, and MessageQueue invariants', async () => {
-  const css = stripCssComments(await readFile(new URL('src/components/composer/composer.css', ROOT), 'utf8'));
+  const css = stripCssComments(readCssBundle(new URL('src/components/composer/composer.css', ROOT)));
   assert.ok(css.includes('box-shadow: var(--shadow-composer)'), 'Hero composer must use --shadow-composer');
   assert.ok(css.includes('border-radius: var(--radius-lg)'), 'Hero composer must use --radius-lg (12px)');
   assert.ok(css.includes('background: var(--action-primary-bg)'), '#send must use --action-primary-bg');

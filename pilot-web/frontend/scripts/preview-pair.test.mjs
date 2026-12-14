@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readCssBundle } from './css-test-utils.mjs';
 import { readFileSync } from 'node:fs';
 import { register } from 'node:module';
 import { dirname, resolve } from 'node:path';
@@ -250,7 +251,7 @@ test('PreviewPanel.tsx 与 inspector.css 选行结对样式遵守零裸 button �
   assert.ok(tsx.includes('window.getSelection?.()?.toString()'), '点击选行前必须检查划词选区以免破坏复制');
   assert.ok(tsx.includes('isComposing'), '行内提问输入栏必须防止中文 IME 误触');
 
-  const css = readFileSync(resolve(root, 'src/components/inspector/inspector.css'), 'utf8');
+  const css = readCssBundle(resolve(root, 'src/components/inspector/inspector.css'));
   const startMarker = '/* 预览源码选行高亮与底部结对操作条 */';
   const endMarker = '/* === 3. 活动时间线与过滤器 === */';
   const startIdx = css.indexOf(startMarker);

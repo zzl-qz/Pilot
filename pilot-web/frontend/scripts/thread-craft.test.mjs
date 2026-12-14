@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readCssBundle } from './css-test-utils.mjs';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -180,7 +181,7 @@ test('CSS cascade specificity, reduced-motion shimmer legibility, and navigator 
 
 test('conversation.css preserves shared & Inspector boundaries while Squad D owns extracted Composer rules', () => {
   const convCss = readFileSync(resolve(componentsDir, 'conversation.css'), 'utf8');
-  const composerCss = readFileSync(resolve(componentsDir, 'composer/composer.css'), 'utf8');
+  const composerCss = readCssBundle(resolve(componentsDir, 'composer/composer.css'));
   const lines = convCss.split('\n').length;
   assert.ok(lines <= 460, `conversation.css should stay trimmed below 460 lines after Stage 2.5 sweep, got ${lines}`);
 

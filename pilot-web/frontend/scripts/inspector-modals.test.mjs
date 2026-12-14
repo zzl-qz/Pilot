@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readCssBundle } from './css-test-utils.mjs';
 import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import { resolve, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -66,6 +67,7 @@ const squadECss = [
   'src/components/modals.css',
   'src/components/dialog-header.css',
   'src/components/settings.css',
+  ...walk(resolve(root, 'src/components/settings')).filter((f) => f.endsWith('.css')).map(relPosix),
   'src/components/results.css',
   ...walk(resolve(root, 'src/components/automation')).filter((f) => f.endsWith('.css')).map(relPosix),
   ...walk(resolve(root, 'src/components/files')).filter((f) => f.endsWith('.css')).map(relPosix),
@@ -230,7 +232,7 @@ test('Squad E CSS enforces semantic tokens, >= 11px typography, contrast guards,
   assert.deepEqual(legacyVars, [], `Legacy CSS variable found: ${legacyVars.join(', ')}`);
 
   // Post-Review 关键对比度与级联兜底守卫
-  const inspectorCss = readRel('src/components/inspector/inspector.css');
+  const inspectorCss = readCssBundle(resolve(root, 'src/components/inspector/inspector.css'));
   assert.match(inspectorCss, /\.browser-stop-btn\.pilot-btn\s*\{[^}]*background:\s*var\(--status-danger-ink\);[^}]*color:\s*var\(--ink-inverse\);/s);
   assert.match(inspectorCss, /\.change-row-wrap\s+\.change-row\.pilot-btn\s*\{[^}]*padding-inline-end:\s*52px;/s);
   assert.match(inspectorCss, /\.diff-line\.is-hunk\s*\{[^}]*background:\s*var\(--accent-surface\);/s);

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readCssBundle } from './css-test-utils.mjs';
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +10,7 @@ const componentsDir = join(root, 'src', 'components');
 const shellDir = join(componentsDir, 'shell');
 
 async function readText(relPath) {
+  if (relPath.endsWith('.css')) return readCssBundle(join(root, relPath));
   return readFile(join(root, relPath), 'utf8');
 }
 

@@ -1,3 +1,4 @@
+import { readCssBundle } from './css-test-utils.mjs';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -460,7 +461,7 @@ test('视频走查回归：预览扩展名只解析文件名且过滤运行时�
   const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
   const previewSrc = readFileSync(resolve(rootDir, 'src/components/inspector/PreviewPanel.tsx'), 'utf8');
   const panelsSrc = readFileSync(resolve(rootDir, 'src/store/panels.ts'), 'utf8');
-  const inspectorCss = readFileSync(resolve(rootDir, 'src/components/inspector/inspector.css'), 'utf8');
+  const inspectorCss = readCssBundle(resolve(rootDir, 'src/components/inspector/inspector.css'));
   const webBrowserSrc = readFileSync(resolve(rootDir, 'src/components/inspector/browser/WebBrowserPanel.tsx'), 'utf8');
   const browserSharedSrc = readFileSync(resolve(rootDir, 'src/components/inspector/browser/shared.tsx'), 'utf8');
   const { connectionLabel } = await import('../src/lib/coordination/board.js');
