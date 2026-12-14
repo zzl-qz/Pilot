@@ -799,12 +799,15 @@ public final class OsSandbox {
         }
         profile.append("(allow ipc-posix*)\n");
         profile.append("(allow file-ioctl)\n(allow file-map-executable)\n(allow system-socket)\n");
-        // git、编译器会用读写方式打开这些设备。不放行时 git status 会报 Operation not permitted。
-        for (String device : List.of("/dev/null", "/dev/zero", "/dev/urandom", "/dev/random", "/dev/tty",
+        // git、编译器与交互式 PTY 命令会读写这些基础和伪终端设备；不放行时 git status 或 openpty() 会报 Operation not permitted。
+        for (String device : List.of("/dev/null", "/dev/zero", "/dev/urandom", "/dev/random", "/dev/tty", "/dev/ptmx",
             "/dev/dtracehelper")) {
             profile.append("(allow file-read* (literal \"").append(device).append("\"))\n");
             profile.append("(allow file-write* (literal \"").append(device).append("\"))\n");
         }
+        profile.append("(allow pseudo-tty)\n");
+        profile.append("(allow file-read* (regex #\"^/dev/ttys[0-9]+$\"))\n");
+        profile.append("(allow file-write* (regex #\"^/dev/ttys[0-9]+$\"))\n");
         for (Path path : locked) {
             profile.append("(deny file-write* (subpath \"").append(escape(path)).append("\"))\n");
         }
@@ -888,9 +891,12 @@ public final class OsSandbox {
         if (!network) {
             argv.add("--unshare-net");
         }
-        for (String device : List.of("/dev/null", "/dev/zero", "/dev/urandom", "/dev/random", "/dev/tty")) {
-            if (Files.exists(Path.of(device))) {
-                argv.add("--bind");
+        // 标准设备与伪终端设备（/dev/pts、/dev/ptmx）使用 --dev-bind 保留设备节点访问权限，避免 Linux 沙箱内 PTY 分配失败。
+        for (String device : List.of("/dev/null", "/dev/zero", "/dev/urandom", "/dev/random", "/dev/tty", "/dev/pts",
+            "/dev/ptmx")) {
+            Path devicePath = Path.of(device);
+            if (Files.exists(devicePath) && !Files.isSymbolicLink(devicePath)) {
+                argv.add("--dev-bind");
                 argv.add(device);
                 argv.add(device);
             }

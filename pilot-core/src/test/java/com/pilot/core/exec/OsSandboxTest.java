@@ -60,6 +60,28 @@ class OsSandboxTest {
         assertTrue(profile.contains("(allow file-map-executable)"));
         assertTrue(profile.contains("(deny default)"));
         assertTrue(profile.contains("(allow file-write* (literal \"/dev/null\"))"));
+        assertTrue(profile.contains("(allow pseudo-tty)"), profile);
+        assertTrue(profile.contains("(allow file-read* (literal \"/dev/ptmx\"))"), profile);
+        assertTrue(profile.contains("(allow file-write* (literal \"/dev/ptmx\"))"), profile);
+        assertTrue(profile.contains("(allow file-read* (regex #\"^/dev/ttys[0-9]+$\"))"), profile);
+        assertTrue(profile.contains("(allow file-write* (regex #\"^/dev/ttys[0-9]+$\"))"), profile);
+    }
+
+    @Test
+    void bubblewrapDevBindsPseudoTerminalDevicesWhenPresent() throws Exception {
+        Path root = Files.createDirectories(workspace.resolve("bwrap-pty")).toRealPath();
+        List<String> argv =
+            OsSandbox.bwrapCommand(Path.of("/usr/bin/bwrap"), List.of(root), List.of(), true, List.of("true"));
+
+        if (Files.exists(Path.of("/dev/null")) && !Files.isSymbolicLink(Path.of("/dev/null"))) {
+            assertTrue(hasFlagPair(argv, "--dev-bind", "/dev/null"), argv.toString());
+        }
+        if (Files.exists(Path.of("/dev/ptmx")) && !Files.isSymbolicLink(Path.of("/dev/ptmx"))) {
+            assertTrue(hasFlagPair(argv, "--dev-bind", "/dev/ptmx"), argv.toString());
+        }
+        if (Files.exists(Path.of("/dev/pts")) && !Files.isSymbolicLink(Path.of("/dev/pts"))) {
+            assertTrue(hasFlagPair(argv, "--dev-bind", "/dev/pts"), argv.toString());
+        }
     }
 
     @Test
@@ -246,6 +268,26 @@ class OsSandboxTest {
         } finally {
             OsSandbox.unregisterSensitivePath(secretDir);
         }
+    }
+
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void macSandboxAllowsPtyAllocation() throws Exception {
+        Path root = Files.createDirectories(workspace.resolve("mac-pty-ws")).toRealPath();
+        OsSandbox.Launch launch = OsSandbox.wrap(
+            List.of("python3", "-c",
+                "import os, pty; m, s = pty.openpty(); name = os.ttyname(s); os.close(m); os.close(s); print(name)"),
+            root);
+        Assumptions.assumeTrue(launch.enforced(), launch.label());
+        Process proc =
+            new ProcessBuilder(launch.command()).directory(root.toFile()).redirectErrorStream(true).start();
+        String output = new String(proc.getInputStream().readAllBytes()).strip();
+        assertTrue(proc.waitFor(15, TimeUnit.SECONDS), output);
+        int exit = proc.exitValue();
+        Assumptions.assumeTrue(exit != 71 || !output.contains("sandbox_apply: Operation not permitted"),
+            "外层 Pilot 沙箱禁止嵌套 Seatbelt 执行");
+        assertEquals(0, exit, "macOS Seatbelt 沙箱内应允许分配伪终端：" + output);
+        assertTrue(output.startsWith("/dev/ttys"), "应返回伪终端从设备路径：" + output);
     }
 
     @Test
@@ -576,10 +618,11 @@ class OsSandboxTest {
         assertFalse(profile.contains("(allow file-write* (subpath \"" + escaped(root) + "\"))"), profile);
         List<String> bwrap =
             OsSandbox.bwrapCommand(Path.of("/usr/bin/bwrap"), List.of(), List.of(root), true, List.of("true"));
-        // --bind /dev/* 是设备直通以便命令读写标准设备，不能算作授予工作区写权限
+        // --dev-bind /dev/* 是设备直通以便命令读写标准与伪终端设备，不能算作授予工作区写权限
         List<String> writableBinds = new ArrayList<>();
         for (int i = 0; i < bwrap.size() - 2; i++) {
-            if ("--bind".equals(bwrap.get(i)) && !bwrap.get(i + 1).startsWith("/dev/")) {
+            String flag = bwrap.get(i);
+            if (("--bind".equals(flag) || "--dev-bind".equals(flag)) && !bwrap.get(i + 1).startsWith("/dev/")) {
                 writableBinds.add(bwrap.get(i + 1));
             }
         }
@@ -735,6 +778,15 @@ class OsSandboxTest {
 
     private static String escaped(Path path) {
         return path.toString().replace("\\", "\\\\").replace("\"", "\\\"");
+    }
+
+    private static boolean hasFlagPair(List<String> argv, String flag, String value) {
+        for (int i = 0; i < argv.size() - 2; i++) {
+            if (flag.equals(argv.get(i)) && value.equals(argv.get(i + 1)) && value.equals(argv.get(i + 2))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static void git(Path directory, String... args) throws Exception {
