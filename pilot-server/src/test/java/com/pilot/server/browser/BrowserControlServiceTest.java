@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -20,6 +21,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
@@ -135,16 +140,99 @@ class BrowserControlServiceTest {
         verify(status, timeout(2000).times(2)).send(any(SseEmitter.SseEventBuilder.class));
     }
 
+    private static String renderSse(SseEmitter.SseEventBuilder builder) {
+        return builder.build().stream().map(part -> String.valueOf(part.getData())).collect(Collectors.joining());
+    }
+
     @Test
-    void framesAreLatestWinsAndSlowSubscribersDoNotQueue() throws IOException {
+    void framesAreLatestWinsAndSlowSubscribersDoNotQueue() throws Exception {
         SseEmitter emitter = mock(SseEmitter.class);
+        List<String> delivered = new CopyOnWriteArrayList<>();
+        CountDownLatch firstFrameStarted = new CountDownLatch(1);
+        CountDownLatch releaseFirstFrame = new CountDownLatch(1);
+        CountDownLatch latestFrameDelivered = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            String rendered = renderSse(invocation.getArgument(0));
+            delivered.add(rendered);
+            if (rendered.contains("frame-1")) {
+                firstFrameStarted.countDown();
+                releaseFirstFrame.await(2, TimeUnit.SECONDS);
+            } else if (rendered.contains("frame-4")) {
+                latestFrameDelivered.countDown();
+            }
+            return null;
+        }).when(emitter).send(any(SseEmitter.SseEventBuilder.class));
+
         service.subscribe("s1", emitter);
+        service.onEvent("s1", "mirror-frame", MAPPER.readTree("{\"event\":\"mirror-frame\",\"session\":\"s1\",\"frame\":\"frame-1\"}"));
+        Assertions.assertTrue(firstFrameStarted.await(2, TimeUnit.SECONDS), "首帧应进入慢消费者发送中");
 
-        service.onEvent("s1", "mirror-frame", event("mirror-frame"));
-        service.onEvent("s1", "mirror-frame", event("mirror-frame"));
+        // 慢消费者阻塞期间连续涌入 3 帧，队列内只保留最新一帧（frame-4），丢弃过期中间帧
+        service.onEvent("s1", "mirror-frame", MAPPER.readTree("{\"event\":\"mirror-frame\",\"session\":\"s1\",\"frame\":\"frame-2\"}"));
+        service.onEvent("s1", "mirror-frame", MAPPER.readTree("{\"event\":\"mirror-frame\",\"session\":\"s1\",\"frame\":\"frame-3\"}"));
+        service.onEvent("s1", "mirror-frame", MAPPER.readTree("{\"event\":\"mirror-frame\",\"session\":\"s1\",\"frame\":\"frame-4\"}"));
+        releaseFirstFrame.countDown();
 
-        // 两帧都即时投递（不排队，慢消费者由 SSE 写失败自然丢弃）
+        Assertions.assertTrue(latestFrameDelivered.await(2, TimeUnit.SECONDS), "释放后应投递最新帧 frame-4");
         verify(emitter, timeout(2000).times(3)).send(any(SseEmitter.SseEventBuilder.class));
+        Assertions.assertFalse(delivered.stream().anyMatch(text -> text.contains("frame-2")));
+        Assertions.assertFalse(delivered.stream().anyMatch(text -> text.contains("frame-3")));
+        Assertions.assertTrue(delivered.stream().anyMatch(text -> text.contains("frame-4")));
+    }
+
+    @Test
+    void disconnectedSubscriberAndContextCloseReleaseEmitterLocksAndQueues() throws IOException {
+        SseEmitter broken = mock(SseEmitter.class);
+        doThrow(new IOException("连接已关闭")).when(broken).send(any(SseEmitter.SseEventBuilder.class));
+        service.subscribe("s1", broken);
+        Assertions.assertEquals(0, service.trackedEmitterLocks(), "首推失败摘除订阅者后不应残留 emitterLocks");
+        Assertions.assertEquals(0, service.trackedEmitterQueues(), "首推失败摘除订阅者后不应残留 emitterQueues");
+
+        SseEmitter alive = mock(SseEmitter.class);
+        service.subscribe("s1", alive);
+        Assertions.assertEquals(1, service.trackedEmitterLocks());
+        service.onContextClosed();
+        Assertions.assertEquals(0, service.trackedEmitterLocks(), "停机关闭连接后应清空 emitterLocks");
+        Assertions.assertEquals(0, service.trackedEmitterQueues(), "停机关闭连接后应清空 emitterQueues");
+    }
+
+    @Test
+    void frameBackpressureNeverEvictsQueuedControlEvents() throws Exception {
+        SseEmitter emitter = mock(SseEmitter.class);
+        List<String> delivered = new CopyOnWriteArrayList<>();
+        CountDownLatch blockerStarted = new CountDownLatch(1);
+        CountDownLatch releaseBlocker = new CountDownLatch(1);
+        CountDownLatch lastControlDelivered = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            String rendered = renderSse(invocation.getArgument(0));
+            delivered.add(rendered);
+            if (rendered.contains("nav-0")) {
+                blockerStarted.countDown();
+                releaseBlocker.await(2, TimeUnit.SECONDS);
+            } else if (rendered.contains("nav-16")) {
+                lastControlDelivered.countDown();
+            }
+            return null;
+        }).when(emitter).send(any(SseEmitter.SseEventBuilder.class));
+
+        service.subscribe("s1", emitter);
+        service.onEvent("s1", "nav", MAPPER.readTree("{\"url\":\"https://example.test/nav-0\"}"));
+        Assertions.assertTrue(blockerStarted.await(2, TimeUnit.SECONDS));
+
+        // 塞满 16 条控制事件后再涌入多帧截图，不能挤掉任何一条已排队的 nav 控制事件
+        for (int i = 1; i <= 16; i++) {
+            service.onEvent("s1", "nav", MAPPER.readTree("{\"url\":\"https://example.test/nav-" + i + "\"}"));
+        }
+        service.onEvent("s1", "mirror-frame", MAPPER.readTree("{\"event\":\"mirror-frame\",\"session\":\"s1\",\"frame\":\"drop-me-1\"}"));
+        service.onEvent("s1", "mirror-frame", MAPPER.readTree("{\"event\":\"mirror-frame\",\"session\":\"s1\",\"frame\":\"drop-me-2\"}"));
+        releaseBlocker.countDown();
+
+        Assertions.assertTrue(lastControlDelivered.await(2, TimeUnit.SECONDS));
+        for (int i = 1; i <= 16; i++) {
+            String marker = "nav-" + i;
+            Assertions.assertTrue(delivered.stream().anyMatch(text -> text.contains(marker)),
+                "控制事件不应被瞬态帧挤出队列: " + marker);
+        }
     }
 
     @Test

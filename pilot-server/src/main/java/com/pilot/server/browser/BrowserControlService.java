@@ -134,6 +134,14 @@ public class BrowserControlService implements BrowserEventListener {
         return status;
     }
 
+    int trackedEmitterLocks() {
+        return emitterLocks.size();
+    }
+
+    int trackedEmitterQueues() {
+        return emitterQueues.size();
+    }
+
     /** 订阅某个会话的镜像帧；连接建立即补发当前状态与最新一帧。 */
     public Object sendLock(SseEmitter emitter) {
         return emitterLocks.computeIfAbsent(emitter, ignored -> new Object());
@@ -640,6 +648,10 @@ public class BrowserControlService implements BrowserEventListener {
             }
         }
         states.clear();
+        for (SseEmitter emitter : List.copyOf(emitterQueues.keySet())) {
+            clearEmitterQueue(emitter);
+        }
+        emitterLocks.clear();
     }
 
     /** 清理控制线程；Spring 关闭时由容器回调。 */
@@ -682,10 +694,14 @@ public class BrowserControlService implements BrowserEventListener {
         EmitterQueue queue = emitterQueues.computeIfAbsent(emitter, ignored -> new EmitterQueue());
         boolean shouldSchedule;
         synchronized (queue) {
-            if ("frame".equals(event.name())) {
+            boolean isFrame = "frame".equals(event.name());
+            if (isFrame) {
                 queue.pending.removeIf(existing -> "frame".equals(existing.name()));
-            }
-            if (queue.pending.size() >= MAX_QUEUED_EVENTS) {
+                if (queue.pending.size() >= MAX_QUEUED_EVENTS) {
+                    return;
+                }
+            } else if (queue.pending.size() >= MAX_QUEUED_EVENTS
+                && !queue.pending.removeIf(existing -> "frame".equals(existing.name()))) {
                 queue.pending.pollFirst();
             }
             queue.pending.addLast(event);
@@ -765,6 +781,7 @@ public class BrowserControlService implements BrowserEventListener {
     /** 必须持有 state 锁。 */
     private void drop(State state, SseEmitter emitter) {
         clearEmitterQueue(emitter);
+        emitterLocks.remove(emitter);
         boolean wasCapturing = state.capturing();
         if (state.subscribers.remove(emitter) == null) {
             return;
