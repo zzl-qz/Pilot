@@ -87,6 +87,8 @@ class SkillsApiTest {
         mvc.perform(get("/api/skills").param("sessionId", session)).andExpect(status().isOk())
             .andExpect(jsonPath("$.available[?(@.name == 'code-review')].source").value("builtin"))
             .andExpect(jsonPath("$.available[?(@.name == 'code-review')].eager").value(false))
+            .andExpect(jsonPath("$.available[?(@.name == 'human-craft')].source").value("builtin"))
+            .andExpect(jsonPath("$.available[?(@.name == 'human-craft')].eager").value(true))
             .andExpect(jsonPath("$.available[?(@.name == 'bug-triage')].source").value("builtin"))
             .andExpect(jsonPath("$.available[?(@.name == 'security-audit')].source").value("builtin"))
             .andExpect(jsonPath("$.invalid").isEmpty()).andExpect(jsonPath("$.projectRoot").isNotEmpty())
@@ -126,6 +128,11 @@ class SkillsApiTest {
             .andExpect(jsonPath("$.directory").value("builtin/code-review")).andExpect(jsonPath("$.eager").value(false))
             .andExpect(jsonPath("$.body").isNotEmpty());
 
+        mvc.perform(get("/api/skills/detail").param("name", "human-craft").param("sessionId", session))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.source").value("builtin"))
+            .andExpect(jsonPath("$.eager").value(true))
+            .andExpect(jsonPath("$.files[0]").value("references/data-concurrency.md"));
+
         mvc.perform(get("/api/skills/detail").param("name", "  ").param("sessionId", session))
             .andExpect(status().isBadRequest());
         mvc.perform(get("/api/skills/detail").param("name", "unknown-skill").param("sessionId", session))
@@ -142,6 +149,12 @@ class SkillsApiTest {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.available[?(@.name == 'code-review')].enabled").value(true))
             .andExpect(jsonPath("$.available[?(@.name == 'code-review')].eager").value(true));
+
+        mvc.perform(put("/api/skills/state").contentType(MediaType.APPLICATION_JSON)
+            .content("{\"name\":\"human-craft\",\"eager\":false,\"sessionId\":\"" + session + "\"}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.available[?(@.name == 'human-craft')].enabled").value(true))
+            .andExpect(jsonPath("$.available[?(@.name == 'human-craft')].eager").value(false));
 
         mvc.perform(put("/api/skills/state").contentType(MediaType.APPLICATION_JSON)
             .content("{\"name\":\"bug-triage\",\"enabled\":false,\"sessionId\":\"" + session + "\"}"))

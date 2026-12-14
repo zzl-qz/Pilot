@@ -24,7 +24,7 @@ final class SkillFrontmatter {
     }
 
     record Parsed(String name, String description, String command, String argumentHint, List<String> allowedTools,
-        List<String> requires, List<String> requiresOptional, String body) {
+        List<String> requires, List<String> requiresOptional, boolean eager, String body) {
     }
 
     static Parsed parse(String text) {
@@ -68,8 +68,18 @@ final class SkillFrontmatter {
             Checks.isTrue(!requiresOptional.contains(reference),
                 () -> new IllegalArgumentException("契约 " + reference + " 不能同时出现在 requires 与 requires-optional"));
         }
+        boolean eager = bool(values, "eager");
         return new Parsed(name, description, command, argumentHint, List.copyOf(tools), requires, requiresOptional,
-            split.body());
+            eager, split.body());
+    }
+
+    private static boolean bool(Map<?, ?> values, String key) {
+        Object value = values.get(key);
+        if (value == null) {
+            return false;
+        }
+        Checks.isTrue(value instanceof Boolean, () -> new IllegalArgumentException(key + " 必须是布尔值"));
+        return (Boolean)value;
     }
 
     /** 契约清单既接受列表也接受逗号分隔文本，与 allowed-tools 的两种写法保持一致。 */

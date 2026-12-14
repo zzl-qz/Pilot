@@ -1,8 +1,10 @@
 package com.pilot.core.skill;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
 
@@ -142,5 +144,14 @@ class SkillFrontmatterTest {
     void bodyIsStrippedOfFrontmatterAndSurroundingWhitespace() {
         var parsed = SkillFrontmatter.parse("---\ndescription: x\n---\n\n正文内容\n\n");
         assertEquals("正文内容", parsed.body());
+        assertFalse(parsed.eager());
+    }
+
+    @Test
+    void eagerAcceptsBooleanAndRejectsNonBoolean() {
+        assertTrue(SkillFrontmatter.parse("---\ndescription: x\neager: true\n---\n正文").eager());
+        assertFalse(SkillFrontmatter.parse("---\ndescription: x\neager: false\n---\n正文").eager());
+        assertThrows(IllegalArgumentException.class,
+            () -> SkillFrontmatter.parse("---\ndescription: x\neager: \"yes\"\n---\n正文"));
     }
 }

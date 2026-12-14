@@ -28,8 +28,9 @@ import lombok.extern.slf4j.Slf4j;
 /**
  * 技能启用/预加载偏好的本地落盘存储（{@code <pilot.data.dir>/skills-prefs.json}）。
  *
- * <p>内置技能默认按需发现（{@code eager=false}），用户手动置顶后记入 {@code pinnedBuiltins}
- * 才会常驻系统提示词；任意来源技能均可经 {@code disabledSkills} 禁用而不删文件。
+ * <p>内置技能默认按需发现（{@code eager=false}），或在 frontmatter 声明 {@code eager: true} 时默认常驻单行触发摘要；
+ * 用户手动置顶记入 {@code pinnedBuiltins}，取消默认常驻记入 {@code unpinnedBuiltins}；
+ * 任意来源技能均可经 {@code disabledSkills} 禁用而不删文件。
  * 写入经同目录临时文件 + 原子替换完成，缺失或损坏时回退默认空偏好，不阻断启动与会话。
  */
 @Component
@@ -38,16 +39,22 @@ public class SkillPreferencesStore {
     private static final ObjectMapper MAPPER =
         JsonMapper.builder().disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES).build();
 
-    public record SkillPreferences(Set<String> pinnedBuiltins, Set<String> disabledSkills) {
-        public static final SkillPreferences EMPTY = new SkillPreferences(Set.of(), Set.of());
+    public record SkillPreferences(Set<String> pinnedBuiltins, Set<String> unpinnedBuiltins,
+        Set<String> disabledSkills) {
+        public static final SkillPreferences EMPTY = new SkillPreferences(Set.of(), Set.of(), Set.of());
 
         public SkillPreferences {
             pinnedBuiltins = normalizeSet(pinnedBuiltins);
+            unpinnedBuiltins = normalizeSet(unpinnedBuiltins);
             disabledSkills = normalizeSet(disabledSkills);
+        }
+
+        public SkillPreferences(Set<String> pinnedBuiltins, Set<String> disabledSkills) {
+            this(pinnedBuiltins, Set.of(), disabledSkills);
         }
     }
 
-    private record Payload(List<String> pinnedBuiltins, List<String> disabledSkills) {
+    private record Payload(List<String> pinnedBuiltins, List<String> unpinnedBuiltins, List<String> disabledSkills) {
     }
 
     private final PilotDataDir dataDir;
@@ -71,7 +78,8 @@ public class SkillPreferencesStore {
             if (payload == null) {
                 return SkillPreferences.EMPTY;
             }
-            return new SkillPreferences(toSet(payload.pinnedBuiltins()), toSet(payload.disabledSkills()));
+            return new SkillPreferences(toSet(payload.pinnedBuiltins()), toSet(payload.unpinnedBuiltins()),
+                toSet(payload.disabledSkills()));
         } catch (IOException | RuntimeException e) {
             log.warn("读取技能偏好配置失败，已回退默认配置：{}", file, e);
             return SkillPreferences.EMPTY;
@@ -92,21 +100,24 @@ public class SkillPreferencesStore {
             return current;
         }
         Set<String> pinned = new LinkedHashSet<>(current.pinnedBuiltins());
+        Set<String> unpinned = new LinkedHashSet<>(current.unpinnedBuiltins());
         Set<String> disabled = new LinkedHashSet<>(current.disabledSkills());
         if (Boolean.TRUE.equals(eager)) {
             pinned.add(normalized);
+            unpinned.remove(normalized);
             if (!Boolean.FALSE.equals(enabled)) {
                 disabled.remove(normalized);
             }
         } else if (Boolean.FALSE.equals(eager)) {
             pinned.remove(normalized);
+            unpinned.add(normalized);
         }
         if (Boolean.TRUE.equals(enabled)) {
             disabled.remove(normalized);
         } else if (Boolean.FALSE.equals(enabled)) {
             disabled.add(normalized);
         }
-        SkillPreferences next = new SkillPreferences(pinned, disabled);
+        SkillPreferences next = new SkillPreferences(pinned, unpinned, disabled);
         save(next);
         return next;
     }
@@ -118,14 +129,17 @@ public class SkillPreferencesStore {
             return load();
         }
         SkillPreferences current = load();
-        if (!current.pinnedBuiltins().contains(normalized) && !current.disabledSkills().contains(normalized)) {
+        if (!current.pinnedBuiltins().contains(normalized) && !current.unpinnedBuiltins().contains(normalized)
+            && !current.disabledSkills().contains(normalized)) {
             return current;
         }
         Set<String> pinned = new LinkedHashSet<>(current.pinnedBuiltins());
+        Set<String> unpinned = new LinkedHashSet<>(current.unpinnedBuiltins());
         Set<String> disabled = new LinkedHashSet<>(current.disabledSkills());
         pinned.remove(normalized);
+        unpinned.remove(normalized);
         disabled.remove(normalized);
-        SkillPreferences next = new SkillPreferences(pinned, disabled);
+        SkillPreferences next = new SkillPreferences(pinned, unpinned, disabled);
         save(next);
         return next;
     }
@@ -133,7 +147,7 @@ public class SkillPreferencesStore {
     private void save(SkillPreferences prefs) {
         Path file = prefsFile();
         Payload payload = new Payload(prefs.pinnedBuiltins().stream().sorted().toList(),
-            prefs.disabledSkills().stream().sorted().toList());
+            prefs.unpinnedBuiltins().stream().sorted().toList(), prefs.disabledSkills().stream().sorted().toList());
         try {
             FileTrees.writeAtomic(file, MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(payload));
         } catch (IOException e) {

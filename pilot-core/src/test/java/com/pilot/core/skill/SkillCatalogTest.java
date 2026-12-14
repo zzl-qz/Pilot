@@ -341,12 +341,22 @@ class SkillCatalogTest {
         assertTrue(builtins.find("release-readiness").orElseThrow().body().contains("Windows"));
         Skill humanCraft = builtins.find("human-craft").orElseThrow();
         assertEquals("/craft", humanCraft.manifest().command());
+        assertTrue(humanCraft.manifest().defaultEager(), "human-craft 应声明默认常驻单行触发摘要");
+        assertFalse(builtins.find("code-review").orElseThrow().manifest().defaultEager(), "其他内置技能默认按需发现");
         assertTrue(humanCraft.manifest().allowedTools().contains("git_diff"));
         assertTrue(humanCraft.manifest().allowedTools().contains("remember"));
-        assertTrue(humanCraft.body().contains("System.out.println"));
-        assertTrue(humanCraft.body().contains("InterruptedException"));
-        assertTrue(humanCraft.body().contains("AutoCloseable"));
+        assertTrue(humanCraft.body().lines().count() <= 50, "human-craft 主正文应保持精炼防上下文膨胀");
+        assertTrue(humanCraft.body().contains("[禁止]"));
         assertTrue(humanCraft.body().contains("Review 导读"));
+        assertEquals(List.of("references/data-concurrency.md", "references/java.md", "references/python-go.md",
+            "references/typescript.md"), humanCraft.files());
+        String javaRef = builtins.readFile(humanCraft, "references/java.md");
+        assertTrue(javaRef.contains("System.out.println"));
+        assertTrue(javaRef.contains("InterruptedException"));
+        assertTrue(javaRef.contains("AutoCloseable"));
+        assertTrue(builtins.readFile(humanCraft, "references/typescript.md").contains("AbortSignal"));
+        assertTrue(builtins.readFile(humanCraft, "references/python-go.md").contains("context.Context"));
+        assertTrue(builtins.readFile(humanCraft, "references/data-concurrency.md").contains("SELECT *"));
 
         Skill pairMentor = builtins.find("pair-mentor").orElseThrow();
         assertEquals("/pair", pairMentor.manifest().command());

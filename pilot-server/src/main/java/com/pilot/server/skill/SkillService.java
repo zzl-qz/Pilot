@@ -158,8 +158,7 @@ public class SkillService {
     }
 
     /**
-     * 判断技能是否常驻系统提示词目录：项目/用户技能默认常驻，内置技能默认按需发现，
-     * 仅在用户置顶（{@code pinnedBuiltins}）且未禁用时常驻。
+     * 判断技能是否常驻系统提示词目录：项目/用户技能默认常驻；内置技能按「用户置顶 > 用户取消常驻 > frontmatter 默认声明」生效。
      */
     public boolean isEager(SkillManifest manifest) {
         return manifest != null && isEager(manifest, preferences.load());
@@ -169,8 +168,17 @@ public class SkillService {
         if (!isEnabled(manifest, prefs)) {
             return false;
         }
-        return manifest.source() != SkillSource.BUILTIN
-            || prefs.pinnedBuiltins().contains(manifest.name().toLowerCase(Locale.ROOT));
+        if (manifest.source() != SkillSource.BUILTIN) {
+            return true;
+        }
+        String key = manifest.name().toLowerCase(Locale.ROOT);
+        if (prefs.pinnedBuiltins().contains(key)) {
+            return true;
+        }
+        if (prefs.unpinnedBuiltins().contains(key)) {
+            return false;
+        }
+        return manifest.defaultEager();
     }
 
     /** 更新技能的启用/常驻偏好并持久化。 */

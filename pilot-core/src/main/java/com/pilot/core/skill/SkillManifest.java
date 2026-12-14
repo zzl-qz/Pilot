@@ -25,13 +25,21 @@ import com.pilot.kit.util.Copies;
  * @param requiresOptional 可选契约；不满足时降级加载并标注
  * @param directory        技能目录的绝对路径
  * @param source           来源层级
+ * @param defaultEager     内置技能是否默认常驻系统提示词目录（仅暴露单行触发摘要，正文仍按需加载；用户可随时取消常驻）
  */
 public record SkillManifest(String name, String description, String command, String argumentHint,
-    List<String> allowedTools, List<String> requires, List<String> requiresOptional, Path directory,
-    SkillSource source) {
+    List<String> allowedTools, List<String> requires, List<String> requiresOptional, Path directory, SkillSource source,
+    boolean defaultEager) {
     public SkillManifest {
         allowedTools = Copies.list(allowedTools);
         requires = Copies.list(requires);
         requiresOptional = Copies.list(requiresOptional);
+    }
+
+    public SkillManifest(String name, String description, String command, String argumentHint,
+        List<String> allowedTools, List<String> requires, List<String> requiresOptional, Path directory,
+        SkillSource source) {
+        this(name, description, command, argumentHint, allowedTools, requires, requiresOptional, directory, source,
+            false);
     }
 }

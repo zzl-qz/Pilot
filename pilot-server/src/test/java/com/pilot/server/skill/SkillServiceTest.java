@@ -59,25 +59,30 @@ class SkillServiceTest {
 
         SkillService skills = service(true);
         SkillCatalog catalog = skills.catalogFor(workspace.toString());
-        long builtinCount = catalog.list().stream().filter(m -> m.source() == SkillSource.BUILTIN).count();
-        assertTrue(builtinCount > 0, "应包含内置技能");
+        long onDemandBuiltins =
+            catalog.list().stream().filter(m -> m.source() == SkillSource.BUILTIN && !m.defaultEager()).count();
+        assertTrue(onDemandBuiltins > 0, "应包含默认按需内置技能");
 
         SkillManifest projectManifest = catalog.find("proj-lint").orElseThrow().manifest();
         SkillManifest userManifest = catalog.find("user-notes").orElseThrow().manifest();
         SkillManifest builtinManifest = catalog.find("code-review").orElseThrow().manifest();
+        SkillManifest defaultEagerManifest = catalog.find("human-craft").orElseThrow().manifest();
 
         assertTrue(skills.isEnabled(projectManifest));
         assertTrue(skills.isEager(projectManifest));
         assertTrue(skills.isEnabled(userManifest));
         assertTrue(skills.isEager(userManifest));
         assertTrue(skills.isEnabled(builtinManifest));
-        assertFalse(skills.isEager(builtinManifest), "内置技能默认按需发现，不常驻系统提示词");
+        assertFalse(skills.isEager(builtinManifest), "未声明 eager 的内置技能默认按需发现，不常驻系统提示词");
+        assertTrue(skills.isEager(defaultEagerManifest), "声明 eager: true 的内置技能应默认常驻单行触发摘要");
 
         String text = skills.catalogText(catalog);
         assertTrue(text.contains("- proj-lint：项目代码检查。（快捷命令 /proj-lint）"));
         assertTrue(text.contains("- user-notes：个人笔记整理。"));
+        assertTrue(text.contains("- human-craft："), "默认常驻内置技能应暴露单行触发摘要");
+        assertFalse(text.contains("[禁止]"), "系统提示词目录段不得提前注入正文");
         assertFalse(text.contains("- code-review："), "未置顶内置技能不应逐行展开");
-        assertTrue(text.contains("- （内置技能库另有 " + builtinCount + " 个按需技能未预加载；"), text);
+        assertTrue(text.contains("- （内置技能库另有 " + onDemandBuiltins + " 个按需技能未预加载；"), text);
 
         var tool = new UseSkillTool(() -> skills.catalogFor(workspace.toString()));
         assertTrue(tool.execute(Map.of("query", "security")).contains("security-audit"));
@@ -96,7 +101,8 @@ class SkillServiceTest {
     void pinningBuiltinMakesItEagerAndPersistsAcrossReload() {
         SkillService skills = service(true);
         SkillCatalog before = skills.catalogFor(workspace.toString());
-        long totalBuiltins = before.list().stream().filter(m -> m.source() == SkillSource.BUILTIN).count();
+        long onDemandBuiltins =
+            before.list().stream().filter(m -> m.source() == SkillSource.BUILTIN && !m.defaultEager()).count();
 
         skills.skillState("code-review", null, true);
 
@@ -105,7 +111,7 @@ class SkillServiceTest {
         assertTrue(reloaded.isEager(after.find("code-review").orElseThrow().manifest()), "置顶状态应持久化并在重启后保留");
         String text = reloaded.catalogText(after);
         assertTrue(text.contains("- code-review："), "置顶后内置技能应进入常驻目录");
-        assertTrue(text.contains("内置技能库另有 " + (totalBuiltins - 1) + " 个按需技能未预加载"), text);
+        assertTrue(text.contains("内置技能库另有 " + (onDemandBuiltins - 1) + " 个按需技能未预加载"), text);
 
         reloaded.skillState("code-review", null, false);
         SkillService unpinned = service(true);
@@ -114,11 +120,42 @@ class SkillServiceTest {
     }
 
     @Test
+    void defaultEagerBuiltinCanBeUnpinnedRepinnedAndSupportsLegacyPrefsJson() throws IOException {
+        // 兼容旧版 skills-prefs.json（无 unpinnedBuiltins 字段）
+        Files.createDirectories(dataDir.root());
+        Files.writeString(dataDir.file("skills-prefs.json"),
+            "{\"pinnedBuiltins\":[\"code-review\"],\"disabledSkills\":[]}", StandardCharsets.UTF_8);
+
+        SkillService skills = service(true);
+        SkillCatalog initial = skills.catalogFor(workspace.toString());
+        assertTrue(skills.isEager(initial.find("human-craft").orElseThrow().manifest()));
+        assertTrue(skills.isEager(initial.find("code-review").orElseThrow().manifest()));
+
+        long onDemandBefore =
+            initial.list().stream().filter(m -> m.source() == SkillSource.BUILTIN && !skills.isEager(m)).count();
+
+        // 用户取消默认常驻并落盘持久化
+        skills.skillState("human-craft", null, false);
+        SkillService afterUnpin = service(true);
+        SkillCatalog reloaded = afterUnpin.catalogFor(workspace.toString());
+        assertFalse(afterUnpin.isEager(reloaded.find("human-craft").orElseThrow().manifest()));
+        String catalogText = afterUnpin.catalogText(reloaded);
+        assertFalse(catalogText.contains("- human-craft："));
+        assertTrue(catalogText.contains("内置技能库另有 " + (onDemandBefore + 1) + " 个按需技能未预加载"), catalogText);
+
+        // 用户可重新置顶恢复常驻
+        afterUnpin.skillState("human-craft", null, true);
+        SkillService afterRepin = service(true);
+        assertTrue(afterRepin
+            .isEager(afterRepin.catalogFor(workspace.toString()).find("human-craft").orElseThrow().manifest()));
+    }
+
+    @Test
     void disablingHidesFromCatalogForAndUseSkillWhileVisibleInRawCatalog() throws IOException {
         writeSkill(workspace.resolve(".pilot").resolve("skills"), "team-check", "团队自检。", null);
         SkillService skills = service(true);
-        long totalBuiltins = skills.rawCatalogFor(workspace.toString()).list().stream()
-            .filter(m -> m.source() == SkillSource.BUILTIN).count();
+        long onDemandBuiltins = skills.rawCatalogFor(workspace.toString()).list().stream()
+            .filter(m -> m.source() == SkillSource.BUILTIN && !m.defaultEager()).count();
 
         skills.skillState("bug-triage", false, null);
         skills.skillState("team-check", false, null);
@@ -133,7 +170,7 @@ class SkillServiceTest {
         SkillCatalog active = skills.catalogFor(workspace.toString());
         assertTrue(active.find("bug-triage").isEmpty());
         assertTrue(active.find("team-check").isEmpty());
-        assertTrue(skills.catalogText(active).contains("内置技能库另有 " + (totalBuiltins - 1) + " 个按需技能未预加载"));
+        assertTrue(skills.catalogText(active).contains("内置技能库另有 " + (onDemandBuiltins - 1) + " 个按需技能未预加载"));
 
         var tool = new UseSkillTool(() -> skills.catalogFor(workspace.toString()));
         assertTrue(tool.execute(Map.of("name", "bug-triage")).startsWith("ERROR:"));

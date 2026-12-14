@@ -182,6 +182,18 @@ class UseSkillToolTest {
     }
 
     @Test
+    void builtinSkillExposesReferencesAndLoadsThemOnDemand() {
+        var tool = new UseSkillTool(SkillCatalog.scan(List.of(), true));
+        String body = tool.execute(Map.of("name", "human-craft"));
+        assertTrue(body.contains("[禁止]"));
+        assertTrue(body.contains("references/java.md"));
+        assertTrue(body.contains("references/typescript.md"));
+        String tsRef = tool.execute(Map.of("name", "human-craft", "file", "references/typescript.md"));
+        assertTrue(tsRef.contains("unknown"));
+        assertTrue(tsRef.contains("AbortSignal"));
+    }
+
+    @Test
     void emptyCatalogYieldsUnknownSkill() {
         var tool = new UseSkillTool(SkillCatalog.EMPTY);
         assertTrue(tool.execute(Map.of("name", "anything")).contains("（无）"));

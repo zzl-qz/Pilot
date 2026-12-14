@@ -167,8 +167,9 @@ public final class SkillCatalog {
                 command = null;
             }
             Path virtualDir = Path.of("builtin", slug);
-            SkillManifest manifest = new SkillManifest(slug, parsed.description(), command, parsed.argumentHint(),
-                parsed.allowedTools(), parsed.requires(), parsed.requiresOptional(), virtualDir, SkillSource.BUILTIN);
+            SkillManifest manifest =
+                new SkillManifest(slug, parsed.description(), command, parsed.argumentHint(), parsed.allowedTools(),
+                    parsed.requires(), parsed.requiresOptional(), virtualDir, SkillSource.BUILTIN, parsed.eager());
             String parsedBody = parsed.body();
             byName.put(slug, Skill.lazy(manifest, () -> parsedBody, () -> listBuiltinFiles(loader, slug)));
         }
@@ -264,8 +265,9 @@ public final class SkillCatalog {
             return;
         }
         // 渐进式加载：扫描阶段只读取并解析一次 SKILL.md 校验元数据与上限，复用已解析正文延迟暴露，不提前遍历 scripts/references 子树。
-        SkillManifest manifest = new SkillManifest(dirName, parsed.description(), parsed.command(),
-            parsed.argumentHint(), parsed.allowedTools(), parsed.requires(), parsed.requiresOptional(), dir, source);
+        SkillManifest manifest =
+            new SkillManifest(dirName, parsed.description(), parsed.command(), parsed.argumentHint(),
+                parsed.allowedTools(), parsed.requires(), parsed.requiresOptional(), dir, source, parsed.eager());
         String parsedBody = parsed.body();
         byName.put(dirName, Skill.lazy(manifest, () -> parsedBody, () -> listFiles(dir)));
     }
