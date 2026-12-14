@@ -167,7 +167,8 @@ html[data-theme] .conversation-empty .empty-sub {
   align-items: center;
   gap: var(--space-2);
   font-size: var(--text-md);
-  padding-block: var(--space-1);
+  /* 壁纸模式会给这一行铺半透明底色，留出水平内边距，文字才不会顶到圆角边缘。 */
+  padding: var(--space-1) var(--space-3);
   border-radius: var(--radius-md);
   color: var(--ink-secondary);
 }
@@ -176,7 +177,11 @@ html[data-theme] .conversation-empty .empty-sub {
 .conversation-scope > div > strong { font-weight: 600; flex: none; max-width: 45%; }
 .conversation-scope > div > :is(strong, span) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .conversation-scope > div > span { color: var(--ink-tertiary); font-size: var(--text-sm); }
-.conversation-scope .scope-path { flex: 1 1 auto; min-width: 0; text-align: left; }
+/* 路径按内容宽度收缩，信息集中在左侧一簇，右侧只留切换按钮，避免中间大片空白。 */
+.conversation-scope .scope-path { flex: 0 1 auto; min-width: 0; text-align: left; }
+/* 分隔点只做视觉区隔，路径过长时不占用收缩空间；分支信息保持完整，由路径先让位。 */
+.conversation-scope .scope-sep { flex: none; opacity: 0.55; }
+.conversation-scope .scope-branch { flex: none; max-width: 45%; margin-inline-start: var(--space-2); }
 .conversation-prompts {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

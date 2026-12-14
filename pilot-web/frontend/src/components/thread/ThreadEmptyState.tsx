@@ -13,6 +13,7 @@ import {
   type WorkspacePresetId
 } from '../../lib/permission.js';
 import { safeLocalStorage } from '../../lib/safe-storage.js';
+import { displayWorkspacePath } from '../../lib/workspace-path.js';
 import { useStore } from '../../store.js';
 import { Icon } from '../Icon.jsx';
 import { ActionButton } from '../ui/index.js';
@@ -131,7 +132,8 @@ export function ThreadEmptyState() {
   const completedSteps = Number(modelConfigured) + Number(Boolean(workspace));
   // 就绪检查展示期间把工作区操作收拢到第 2 步，避免与下方工作区卡片重复占屏。
   const showScopeCard = !showOnboarding && !serviceOffline;
-  const workspaceSummary = workspace ? `${project?.name ? `${project.name} · ` : ''}${workspace}` : '';
+  const workspaceLabel = displayWorkspacePath(workspace) || '尚未选择工作区';
+  const workspaceSummary = workspace ? `${project?.name ? `${project.name} · ` : ''}${workspaceLabel}` : '';
 
   return (
     <div className="thread-scroll-region conversation-thread">
@@ -230,8 +232,9 @@ export function ThreadEmptyState() {
                 <Icon name="folder" />
                 <div>
                   <strong>{project?.name || '当前工作区'}</strong>
-                  <span className="scope-path" title={workspace} dir="rtl"><bdi dir="ltr">{workspace || '尚未选择工作区'}</bdi></span>
-                  {scope?.branch && <span>{scope.worktree ? '源分支' : 'Git 分支'} · {scope.branch}{scope.worktree ? ' · 独立 worktree' : ''}</span>}
+                  {workspace && <span className="scope-sep" aria-hidden="true">·</span>}
+                  <span className="scope-path" title={workspace || undefined} dir="rtl"><bdi dir="ltr">{workspaceLabel}</bdi></span>
+                  {scope?.branch && <span className="scope-branch">{scope.worktree ? '源分支' : 'Git 分支'} · {scope.branch}{scope.worktree ? ' · 独立 worktree' : ''}</span>}
                   {scopeUnavailable && <span role="status">工作区详情暂不可用</span>}
                 </div>
                 <ActionButton
