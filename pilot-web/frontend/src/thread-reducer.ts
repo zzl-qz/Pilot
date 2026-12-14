@@ -491,7 +491,7 @@ function record(draft: ReducerState, event: EventEnvelope, entry: TimelineInput)
 }
 
 /** 用户消息行（run.started 的 input / user.message 回放 / 乐观发送共用）。 */
-export function appendUserRow(draft: ReducerState, text: string, sequence: number | null | undefined, { attachments = [], imagePositions = [], pendingKey = null }: { attachments?: MessageAttachment[]; imagePositions?: number[]; pendingKey?: string | null } = {}): UserRow {
+export function appendUserRow(draft: ReducerState, text: string, sequence: number | null | undefined, { attachments = [], imagePositions = [], pendingKey = null, at = Date.now() }: { attachments?: MessageAttachment[]; imagePositions?: number[]; pendingKey?: string | null; at?: number } = {}): UserRow {
   const thread = draft.thread;
   const row: UserRow = {
     key: pendingKey || (Number.isFinite(sequence) ? `message:${sequence}` : `message:p${thread.activityCount}`),
@@ -500,6 +500,7 @@ export function appendUserRow(draft: ReducerState, text: string, sequence: numbe
     text,
     attachments,
     imagePositions,
+    at,
     start: sequence ?? thread.cursor,
     end: sequence ?? thread.cursor
   };
@@ -507,7 +508,7 @@ export function appendUserRow(draft: ReducerState, text: string, sequence: numbe
   return row;
 }
 
-function stampLastUserRow(draft: ReducerState, sequence: number, text: string, attachments: MessageAttachment[], imagePositions: number[]) {
+function stampLastUserRow(draft: ReducerState, sequence: number, text: string, attachments: MessageAttachment[], imagePositions: number[], at?: number) {
   const rows = draft.thread.rows;
   for (let i = rows.length - 1; i >= 0; i -= 1) {
     const row = rows[i];
@@ -519,6 +520,7 @@ function stampLastUserRow(draft: ReducerState, sequence: number, text: string, a
         row.text = text;
         row.attachments = attachments;
         row.imagePositions = imagePositions;
+        row.at ??= at;
         return;
     }
   }
@@ -575,7 +577,8 @@ export function applyEvent(draft: ReducerState, event: EventEnvelope, { live }: 
       const payload = event.payload || {};
       appendUserRow(draft, payload.input || payload.text || '', event.sequence, {
         attachments: payload.attachments || [],
-        imagePositions: payload.imagePositions || []
+        imagePositions: payload.imagePositions || [],
+        at: eventTimestamp(event)
       });
       record(draft, event, { kind: 'run', tone: 'text', status: '提问', title: null, detail: preview(payload.input || payload.text || '', 160) });
       break;
@@ -623,13 +626,14 @@ export function applyEvent(draft: ReducerState, event: EventEnvelope, { live }: 
       const inputForMatch = parsedInput.files.length ? parsedInput.body : input;
       if (draft.pendingInputs.length && (sameUserInput(draft.pendingInputs[0], inputForMatch) || sameAttachments)) {
         draft.pendingInputs.shift();
-        stampLastUserRow(draft, event.sequence, input, payload.attachments || [], payload.imagePositions || []);
+        stampLastUserRow(draft, event.sequence, input, payload.attachments || [], payload.imagePositions || [], eventTimestamp(event));
       } else {
         const queued = draft.queue.length > 0 && sameUserInput(draft.queue[0], input);
         if (queued) draft.queue.shift();
         if (queued || input) appendUserRow(draft, input, event.sequence, {
           attachments: payload.attachments || [],
-          imagePositions: payload.imagePositions || []
+          imagePositions: payload.imagePositions || [],
+          at: eventTimestamp(event)
         });
       }
       ensureTurn(draft, event.runId);

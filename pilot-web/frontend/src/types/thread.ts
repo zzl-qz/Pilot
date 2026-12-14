@@ -47,7 +47,7 @@ export interface AssistantBlock extends S.AssistantBlockSnapshot {
   finishedAt?: number;
 }
 interface RowBase { key: string; start: number; end: number; text?: string; detail?: string | null }
-export interface UserRow extends RowBase { type: 'user'; sequence: number | null; text: string; attachments: MessageAttachment[]; imagePositions: number[]; steered?: boolean }
+export interface UserRow extends RowBase { type: 'user'; sequence: number | null; text: string; attachments: MessageAttachment[]; imagePositions: number[]; steered?: boolean; at?: number }
 export interface TurnRow extends RowBase {
   type: 'turn';
   runIds: string[];

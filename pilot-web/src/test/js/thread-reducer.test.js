@@ -314,6 +314,25 @@ test('run.usage 带上缓存命中，端点不返回时按 0 处理', () => {
 });
 
 
+test('用户消息记下发送时间，历史回放用事件时间而不是渲染时间', () => {
+  const state = draft();
+  applyEvent(state, { type: 'user.message', sequence: 1, timestamp: '2026-11-02T08:30:00Z', payload: { input: '第一问' } }, { live: false });
+  applyEvent(state, { type: 'run.started', sequence: 2, runId: 'r1', timestamp: '2026-11-02T08:31:00Z', payload: { input: '第二问' } }, { live: false });
+  const rows = state.thread.rows.filter(row => row.type === 'user');
+  assert.equal(rows[0].at, Date.parse('2026-11-02T08:30:00Z'));
+  assert.equal(rows[1].at, Date.parse('2026-11-02T08:31:00Z'));
+});
+
+test('乐观消息被回执认领后保留本机发送时间', () => {
+  const state = draft();
+  state.pendingInputs = ['你好'];
+  state.thread.rows = [{
+    key: 'pending:x', type: 'user', sequence: null, text: '你好', attachments: [], imagePositions: [], at: 1000, start: 0, end: 0
+  }];
+  applyEvent(state, { type: 'run.started', sequence: 1, runId: 'r', timestamp: '2026-11-02T08:31:00Z', payload: { input: '你好' } }, { live: true });
+  assert.equal(state.thread.rows[0].at, 1000, '回执只补序号，不把本机发送时间改成服务端时间');
+});
+
 test('引导回放保留正文和图片，后续回复仍属于原运行且显示在引导后', () => {
   const state = draft();
   applyEvent(state, { type: 'run.started', runId: 'r1', sequence: 1, payload: { input: '原任务' } }, { live: true });

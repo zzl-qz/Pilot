@@ -1293,6 +1293,7 @@ html[data-theme] .tool-meta.is-slow { color: var(--status-warn-ink); }
   line-height: 1.45;
 }
 .msg-peek-fold { display: block; margin-left: auto; border: 0; background: transparent; color: var(--ink-tertiary); font-size: 11px; cursor: pointer; }
+.msg-time { color: var(--ink-tertiary); font-size: var(--text-xs, 11px); font-variant-numeric: tabular-nums; }
 .side-chat-panel { padding: 0; display: flex; flex-direction: column; min-height: 0; width: 100%; min-width: 0; }
 .side-chat-tabs {
   display: flex;

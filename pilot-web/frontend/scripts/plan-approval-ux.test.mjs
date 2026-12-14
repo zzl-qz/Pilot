@@ -53,6 +53,7 @@ const {
   writeCommentStatusOverrides
 } = await import('../src/components/ArtifactCommentsSection.tsx');
 const { MultiFileDiffView } = await import('../src/components/inspector/changes/MultiFileDiffView.tsx');
+const { UserMessage } = await import('../src/components/thread/UserMessageRow.tsx');
 
 test('toolLabel 与 attention 正确分类 classify_request 和 request_plan_approval 并排除批量自动批准', () => {
   assert.equal(toolLabel('classify_request'), '请求分类');
@@ -528,4 +529,23 @@ test('用户带图消息收紧气泡宽度并以 Antigravity 风格置于气泡�
     /title=\{`\$\{name\}（点击查看大图）`\}/,
     '图片缩略图须提示悬停名称与点击放大预览'
   );
+});
+
+test('长消息展开后点别处自动收起，并在消息下方显示发送时间', async () => {
+  const { readFileSync } = await import('node:fs');
+  const userRowTsx = readFileSync(new URL('../src/components/thread/UserMessageRow.tsx', import.meta.url), 'utf8');
+  const stylesCss = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+
+  assert.match(userRowTsx, /document\.addEventListener\('pointerdown', onPointerDown\)/, '展开后监听消息外部点击');
+  assert.match(userRowTsx, /articleRef\.current\?\.contains\(target\)/, '点在展开消息内部不收起');
+  assert.match(userRowTsx, /<MessageTime at=\{row\.at\} \/>/, '消息底部显示发送时间');
+  assert.match(stylesCss, /\.msg-time\s*\{[^}]*color:\s*var\(--ink-tertiary\)/, '发送时间用弱化小字呈现');
+});
+
+test('用户消息在气泡下方渲染出发送时间', () => {
+  const at = new Date(2026, 11, 14, 8, 38).getTime();
+  const html = renderToStaticMarkup(React.createElement(UserMessage, {
+    row: { key: 'm1', type: 'user', sequence: 1, text: '短消息', attachments: [], imagePositions: [], start: 1, end: 1, at }
+  }));
+  assert.match(html, /class="msg-time tabular-nums"[^>]*>08:38<\/time>/, '时间按 24 小时制显示在消息底部');
 });

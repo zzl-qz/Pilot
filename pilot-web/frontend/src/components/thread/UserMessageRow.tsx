@@ -7,6 +7,7 @@ import { useStore } from '../../store.js';
 import { api, apiFetch } from '../../api.js';
 import { errorInfo } from '../../lib/errors.js';
 import { messagePeek } from '../../lib/side-chat.js';
+import { formatTime } from '../../thread-utils.js';
 import { splitAttachmentMarkers, attachmentUrl, isImageAttachment, fileBadge, formatBytes } from '../../lib/attachments/attachments.js';
 import { StructuredDocumentView, isStructuredDocumentFormat } from '../files/StructuredDocumentView.jsx';
 import { Icon } from '../Icon.jsx';
@@ -17,6 +18,7 @@ const PdfAttachmentPreview = React.lazy(() => import('../PdfAttachmentPreview.js
 export function UserMessage({ row }: { row: UserRow }) {
   const text = row.text || '';
   const [open, setOpen] = useState(false);
+  const articleRef = useRef<HTMLElement | null>(null);
   const [previewFile, setPreviewFile] = useState<MessageAttachment | null>(null);
   const parts = splitAttachmentMarkers(text);
   const peek = messagePeek(parts.body || text);
@@ -24,6 +26,17 @@ export function UserMessage({ row }: { row: UserRow }) {
   const images = attachments.filter(isImageAttachment);
   const files = [...(parts.files || []), ...attachments.filter((item) => !isImageAttachment(item))];
   const canPeek = peek.collapsed && !images.length && !files.length;
+  // 展开长消息后点页面别处就收回去，和 Antigravity 一样不用再找收起按钮。
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (target instanceof Node && articleRef.current?.contains(target)) return;
+      setOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => document.removeEventListener('pointerdown', onPointerDown);
+  }, [open]);
   const actions = row.steered ? null : (
     <div className="msg-actions">
       <IconActionButton
@@ -48,7 +61,7 @@ export function UserMessage({ row }: { row: UserRow }) {
   );
   if (canPeek && !open) {
     return (
-      <article className="msg msg-user" tabIndex={-1} data-row-key={row.key} data-nav-key={row.key} data-sequence={row.sequence ?? undefined}>
+      <article ref={articleRef} className="msg msg-user" tabIndex={-1} data-row-key={row.key} data-nav-key={row.key} data-sequence={row.sequence ?? undefined}>
         <ActionButton
           variant="subtle"
           size="md"
@@ -66,12 +79,13 @@ export function UserMessage({ row }: { row: UserRow }) {
           </span>
         </ActionButton>
         {actions}
+        <MessageTime at={row.at} />
       </article>
     );
   }
   return (
     <>
-      <article className="msg msg-user" tabIndex={-1} data-row-key={row.key} data-nav-key={row.key} data-sequence={row.sequence ?? undefined}>
+      <article ref={articleRef} className="msg msg-user" tabIndex={-1} data-row-key={row.key} data-nav-key={row.key} data-sequence={row.sequence ?? undefined}>
         {images.length > 0 && (
           <div className={`msg-user-media bubble-images${images.length === 1 ? ' is-single' : ' is-multi'}`}>
             {images.map((image, index) => (
@@ -88,9 +102,20 @@ export function UserMessage({ row }: { row: UserRow }) {
           <ActionButton variant="ghost" size="xs" className="msg-peek-fold" label="收起" onClick={() => setOpen(false)} />
         )}
         {actions}
+        <MessageTime at={row.at} />
       </article>
       {previewFile && <AttachmentPreview file={previewFile} onClose={() => setPreviewFile(null)} />}
     </>
+  );
+}
+
+function MessageTime({ at }: { at?: number }) {
+  const label = formatTime(at);
+  if (!label) return null;
+  return (
+    <time className="msg-time tabular-nums" dateTime={new Date(Number(at)).toISOString()} title={new Date(Number(at)).toLocaleString('zh-CN')}>
+      {label}
+    </time>
   );
 }
 
