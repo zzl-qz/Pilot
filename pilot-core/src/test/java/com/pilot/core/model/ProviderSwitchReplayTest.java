@@ -107,7 +107,8 @@ class ProviderSwitchReplayTest {
             var rotatedDs =
                 new OpenAiCompatibleModelClient(http, JSON, chat, "rotated", flash.model(), TIMEOUT).withProfile(flash);
             assertChatPairs(probe(server, rotatedDs, CHAT_OK), "ds", "gpt", "glm", "messages");
-            var returned = read(server, ds, "final", CHAT_CALL.formatted("final"), "private-ds");
+            // 回到 deepseek 时，当前用户轮之前的旧助手轮次没有可回放的推理，按新策略直接丢弃（含旧的 private-ds）
+            var returned = read(server, ds, "final", CHAT_CALL.formatted("final"));
             assertChatPairs(returned, "ds", "gpt", "glm", "messages");
             compactAndResume(server, relay, ds, glmMessages);
         }
@@ -123,7 +124,8 @@ class ProviderSwitchReplayTest {
         assertTrue(history.get(1).content().contains(GOAL));
         assertTrue(history.get(1).content().contains(CORRECTION));
         assertFalse(JSON.writeValueAsString(history).contains("cipher-gpt"));
-        var after = probe(server, ds, CHAT_OK, "private-final");
+        // 压缩后的历史里是别的来源的推理：本次请求降级关闭思考并保留工具链，不把别家推理原文发出去
+        var after = probe(server, ds, CHAT_OK);
         assertEquals("disabled", after.path("thinking").path("type").asString(), "跨来源历史没有 reasoning 时应降级关闭思考");
         assertChatPairs(after, "glm", "messages", "final");
         var messages = probe(server, glmMessages, MESSAGES_OK, "private-messages", "signature-glm");

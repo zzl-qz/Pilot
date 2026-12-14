@@ -14,6 +14,8 @@
 | SubagentRecoveryTest | 重启把遗留 running 子代理收尾为 stopped / INTERRUPTED，已结束的不被改写 |
 | GitWorktreesRecoveryTest | 启动清理目录已消失的 worktree 登记，不误删仍在的目录 |
 | InterruptedRunRecoveryTest | 含等审批场景：重启把 WAITING_APPROVAL 收尾为 INTERRUPTED，不会静默续跑 |
+| CommandTaskManagerHardKillTest | 真实进程级（pilot-core）：后台命令在独立 JVM 里跑起来后，对持有者进程 SIGKILL，不走 `close()` 优雅关闭。重启把遗留 RUNNING 收尾为 INTERRUPTED、保留原 PID 供排查、不再计入"本目录正在运行"；孤儿子进程仍存活，恢复与 `stop` 都不按旧 PID 发信号（PID 可能已被系统复用）；重复重启结论一致 |
+| GitWorktreesMergeCrashTest | 真实进程级（pilot-server）：worktree 交回（三方合并写回原目录）在写入中途被 SIGKILL，原目录停在半写状态且不会被当成成功交回，工作区改动未应用、用户真实 `.git/index` 不被污染；重启不会自动重放已完成的交回，不会出现重复内容 |
 
 跑法：
 
@@ -34,11 +36,15 @@ node tools/soak-local.mjs --base http://127.0.0.1:9999 --seconds 30 --concurrenc
 
 ## 仍需补齐的崩溃点
 
-- 工具执行中 kill：写文件账本已覆盖复用/拒绝复用，命令子进程被 kill 时的收尾还没有真实进程级用例。
-- worktree 合并中 kill：启动只清理"目录已消失"的登记，合并过程中的半合并/分支残留还没有真实 kill 用例。
+- 工具执行中 kill：已补真实进程级用例（CommandTaskManagerHardKillTest）。当前口径是「不碰旧 PID」——
+  被强杀后孤儿子进程会继续跑，Pilot 重启只把任务收尾为 INTERRUPTED，不代用户回收进程树；
+  需要彻底终止时应由用户按记录的 PID 自行处理。
+- worktree 合并中 kill：已补真实进程级用例（GitWorktreesMergeCrashTest）。当前口径是「不自动回滚」——
+  写入中途被强杀会在原目录留下半写内容，交回不会自动重试或回滚；残留需要用户确认后自行处理。
+  这条边界如果要收紧（例如交回前写入崩溃日志并支持一键回滚），需要先改实现再补用例。
 
 已覆盖：等审批时 kill（会话收尾为 INTERRUPTED）、子代理运行中 kill（重启收尾）、
-worktree 登记失效清理、工具账本重启复用。
+worktree 登记失效清理、工具账本重启复用、命令子进程持有者被强杀、worktree 合并中途被强杀。
 ## 诊断导出包
 
 设置 → 诊断 → 导出诊断（或 GET /api/diagnostics/export?sessionId=...）会生成脱敏 JSON，包含：

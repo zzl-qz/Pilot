@@ -130,11 +130,11 @@ class EffectivePermissionResolverTest {
         memory.remember(session.id(), "run_command", "mvn test:*");
         assertEquals(PermissionDecision.ALLOW, gate.check(mvnTest, cmdTool).decision());
 
-        // 项目切到 AUTO 后，不可逆操作仍强制 ASK
+        // 项目切到 AUTO（完全权限）后，不可逆操作按 DSH Full access 语义直接执行，层级仍标为不可逆
         projects.updateSecurityPreset(project.id(), "AUTO", true, now);
         var irreversible =
             gate.check(new ToolCall("c2", "run_command", Map.of("command", "git push origin main")), cmdTool);
-        assertEquals(PermissionDecision.ASK, irreversible.decision());
+        assertEquals(PermissionDecision.ALLOW, irreversible.decision());
         assertEquals(PermissionTier.OUT_OF_SANDBOX_IRREVERSIBLE, irreversible.tier());
     }
 

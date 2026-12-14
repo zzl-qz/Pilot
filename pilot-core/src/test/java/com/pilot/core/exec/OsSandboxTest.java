@@ -576,7 +576,14 @@ class OsSandboxTest {
         assertFalse(profile.contains("(allow file-write* (subpath \"" + escaped(root) + "\"))"), profile);
         List<String> bwrap =
             OsSandbox.bwrapCommand(Path.of("/usr/bin/bwrap"), List.of(), List.of(root), true, List.of("true"));
-        assertFalse(bwrap.contains("--bind"), bwrap.toString());
+        // --bind /dev/* 是设备直通以便命令读写标准设备，不能算作授予工作区写权限
+        List<String> writableBinds = new ArrayList<>();
+        for (int i = 0; i < bwrap.size() - 2; i++) {
+            if ("--bind".equals(bwrap.get(i)) && !bwrap.get(i + 1).startsWith("/dev/")) {
+                writableBinds.add(bwrap.get(i + 1));
+            }
+        }
+        assertEquals(List.of(), writableBinds, bwrap.toString());
     }
 
     @Test

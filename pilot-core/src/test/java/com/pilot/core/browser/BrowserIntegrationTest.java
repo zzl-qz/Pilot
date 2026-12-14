@@ -103,18 +103,24 @@ class BrowserIntegrationTest {
             "没有安装 playwright-core（.pilot/browser）");
         Path node = findNode();
         Assumptions.assumeTrue(node != null, "没有找到 Node.js");
-        Path script = home.resolve("browser-sidecar.mjs");
+        // 将 sidecar 脚本复制到临时目录，避免在只读 .pilot 沙箱下直接改写仓库 .pilot/browser。
+        Path sidecarDir = Files.createDirectories(artifacts.resolve("sidecar"));
+        Path script = sidecarDir.resolve("browser-sidecar.mjs");
         List<String> files = new ArrayList<>();
         files.add("browser-sidecar.mjs");
         files.addAll(PlaywrightBackend.SIDECAR_SUPPORT_FILES);
         for (String name : files) {
             try (InputStream in = getClass().getResourceAsStream("/browser/" + name)) {
-                Files.copy(in, home.resolve(name), StandardCopyOption.REPLACE_EXISTING);
+                Files.copy(in, sidecarDir.resolve(name), StandardCopyOption.REPLACE_EXISTING);
             }
         }
+        String nodeModules = home.resolve("node_modules").toAbsolutePath().normalize().toString();
+        String existingNodePath = System.getenv("NODE_PATH");
+        String nodePath = existingNodePath == null || existingNodePath.isBlank() ? nodeModules
+            : nodeModules + File.pathSeparator + existingNodePath;
         // 测试只操作独立浏览器，不能捡到真实桌面壳遗留的 CDP 连接信息。
         backend = new PlaywrightBackend(node, script, artifacts, new ObjectMapper(), 120_000,
-            Map.of("PILOT_DESKTOP_ENDPOINT", artifacts.resolve("no-desktop.json").toString(),
+            Map.of("NODE_PATH", nodePath, "PILOT_DESKTOP_ENDPOINT", artifacts.resolve("no-desktop.json").toString(),
                 "PILOT_BROWSER_PREFER_BUNDLED", "false", "PILOT_BROWSER_HEADLESS", "true", "PILOT_BROWSER_SAVE_ROOTS",
                 workspace.toAbsolutePath().normalize().toString()));
         Assumptions.assumeTrue(backend.probe().available(), "本机没有可用的 Chrome：" + backend.availability().reason());
@@ -443,7 +449,8 @@ class BrowserIntegrationTest {
         ToolCall evaluate = new ToolCall("3", "browser", Map.of("action", "evaluate", "expression", "1"));
         assertEquals(PermissionDecision.ASK,
             new PolicyPermissionGate(PermissionMode.AUTO_EDIT).check(evaluate, probe).decision());
-        assertEquals(PermissionDecision.ASK,
+        // 完全权限下脚本注入与 ASK/READ_ONLY 分开：AUTO 不套沙箱、减少确认
+        assertEquals(PermissionDecision.ALLOW,
             new PolicyPermissionGate(PermissionMode.AUTO).check(evaluate, probe).decision());
     }
 

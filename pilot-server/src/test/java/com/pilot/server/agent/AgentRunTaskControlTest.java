@@ -727,6 +727,11 @@ class AgentRunTaskControlTest {
                 return requiresConfirmation;
             }
 
+            // 外部系统副作用：按当前政策，即使无人值守完全权限也必须保留审批
+            public boolean approvalRequiredEvenInAuto(Map<String, Object> args) {
+                return requiresConfirmation;
+            }
+
             public String execute(Map<String, Object> args) {
                 effects.incrementAndGet();
                 return "操作成功，结果已验证";
