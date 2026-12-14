@@ -180,7 +180,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
             boolean missingAfterUser = false;
             for (int i = lastUser + 1; i < messages.size(); i++) {
                 Message message = messages.get(i);
-                if ("assistant".equals(message.role()) && storedReasoning(message).isBlank()) {
+                if ("assistant".equals(message.role()) && !hasReplayableReasoning(message)) {
                     missingAfterUser = true;
                     break;
                 }
@@ -310,12 +310,30 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         }
         int lastUser = Message.lastRealUserTurnIndex(messages);
         for (int index = 0; index < lastUser; index++) {
-            if (!storedReasoning(messages.get(index)).isBlank()) {
+            if (hasReplayableReasoning(messages.get(index))) {
                 reasoningReplay = ReasoningReplay.STORED;
                 return true;
             }
         }
         return false;
+    }
+
+    private String bindReasoning(String reasoning) {
+        if ((reasoning == null || reasoning.isBlank()) && ModelProfile.PROVIDER_DEEPSEEK.equals(adapter().provider())) {
+            return ReasoningEnvelope.bindAttribution("", source);
+        }
+        return ReasoningEnvelope.bind(reasoning, source);
+    }
+
+    private boolean hasReplayableReasoning(Message message) {
+        if (!"assistant".equals(message.role())) {
+            return false;
+        }
+        String raw = message.reasoningContent();
+        if (ReasoningEnvelope.bound(raw)) {
+            return ReasoningEnvelope.sameSource(raw, source);
+        }
+        return raw != null && !raw.isBlank() && !raw.startsWith("\u001e[pilot:");
     }
 
     private String storedReasoning(Message message) {
@@ -480,7 +498,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
             () -> new ModelClientException(ModelFailureKind.INCOMPLETE, "模型响应缺少有效 finish_reason，未提交本次输出"));
         List<ToolCall> calls = usable(finishReason) ? toolCalls(message.get("tool_calls")) : List.of();
         return new ModelResponse(content, calls, usage(root.get("usage"), messages, content, calls), finishReason,
-            ReasoningEnvelope.bind(reasoning, source)).requireOutput();
+            bindReasoning(reasoning)).requireOutput();
     }
 
     @Override
@@ -636,7 +654,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
 
     private boolean hasAssistantWithoutReasoning(List<Message> messages) {
         for (Message message : messages) {
-            if ("assistant".equals(message.role()) && storedReasoning(message).isBlank()) {
+            if ("assistant".equals(message.role()) && !hasReplayableReasoning(message)) {
                 return true;
             }
         }
@@ -651,7 +669,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         List<Message> kept = new ArrayList<>(messages.size());
         java.util.Set<String> droppedCalls = new java.util.HashSet<>();
         for (Message message : messages) {
-            if ("assistant".equals(message.role()) && storedReasoning(message).isBlank()) {
+            if ("assistant".equals(message.role()) && !hasReplayableReasoning(message)) {
                 for (ToolCall call : message.toolCalls()) {
                     droppedCalls.add(call.callId());
                 }
@@ -688,6 +706,10 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
             String reasoning = storedReasoning(message);
             if (!reasoning.isBlank()) {
                 payload.put("reasoning_content", reasoning);
+            } else if ("assistant".equals(message.role())
+                && ModelProfile.PROVIDER_DEEPSEEK.equals(adapter().provider())
+                && ReasoningEnvelope.sameSource(message.reasoningContent(), source)) {
+                payload.put("reasoning_content", "");
             }
         }
         return payload;
@@ -920,7 +942,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
             ModelUsage finalUsage =
                 reportedUsage != null ? reportedUsage : estimatedUsage(messages, content.toString(), calls);
             return new ModelResponse(content.toString(), calls, finalUsage, finishReason,
-                ReasoningEnvelope.bind(reasoning.toString(), source)).requireOutput();
+                bindReasoning(reasoning.toString())).requireOutput();
         }
     }
 

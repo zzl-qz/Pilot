@@ -52,8 +52,29 @@ public final class ReasoningEnvelope {
         return SOURCE_PREFIX + source + ":" + stored;
     }
 
+    /**
+     * 为自适应思考可能返回空推理的同源模型保留来源归属，避免空 {@code reasoning_content}
+     * 在下一轮被误判为异源缺失思考而锁死关闭思考。
+     */
+    public static String bindAttribution(String stored, String source) {
+        String payload = stored == null ? "" : stored;
+        if (source == null || !source.matches("[0-9a-f]{64}") || bound(payload)) {
+            throw new IllegalArgumentException("无效的推理来源或重复绑定");
+        }
+        return SOURCE_PREFIX + source + ":" + payload;
+    }
+
     public static boolean bound(String stored) {
         return stored != null && stored.startsWith(SOURCE_PREFIX);
+    }
+
+    /** 判断推理字段是否明确归属于同一来源（含同源但内容为空的自适应思考轮次）。 */
+    public static boolean sameSource(String stored, String source) {
+        if (!bound(stored) || source == null || source.length() != 64 || stored.length() <= SOURCE_END
+            || stored.charAt(SOURCE_END) != ':' || !stored.startsWith(source, SOURCE_PREFIX.length())) {
+            return false;
+        }
+        return !bound(stored.substring(SOURCE_END + 1));
     }
 
     /** 未绑定的旧记录仍可显示，但不得猜测其原始模型、凭证或服务地址。 */

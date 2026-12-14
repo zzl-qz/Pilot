@@ -76,4 +76,17 @@ class ReasoningEnvelopeTest {
         assertTrue(ReasoningEnvelope
             .decodeAnthropicBlocks(JSON, ReasoningEnvelope.encodeAnthropicBlocks(JSON, List.of(unsigned))).isEmpty());
     }
+
+    @Test
+    void emptyAttributionPreservesSameSourceWithoutLeakingDisplayText() {
+        String emptyBound = ReasoningEnvelope.bindAttribution("", SOURCE);
+        assertTrue(ReasoningEnvelope.bound(emptyBound));
+        assertTrue(ReasoningEnvelope.sameSource(emptyBound, SOURCE));
+        assertFalse(ReasoningEnvelope.sameSource(emptyBound,
+            ReasoningEnvelope.source(ENDPOINT, "chat-completions", "deepseek", "other", "key")));
+        assertFalse(ReasoningEnvelope.sameSource("", SOURCE));
+        assertFalse(ReasoningEnvelope.sameSource("plain", SOURCE));
+        assertEquals("", ReasoningEnvelope.forSource(emptyBound, SOURCE));
+        assertEquals("", ReasoningEnvelope.displayText(emptyBound));
+    }
 }

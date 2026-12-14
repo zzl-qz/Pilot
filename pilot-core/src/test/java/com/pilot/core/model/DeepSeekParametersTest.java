@@ -238,4 +238,47 @@ class DeepSeekParametersTest {
             assertEquals("c1", body.at("/messages/2/content/0/tool_use_id").asString());
         }
     }
+
+    @Test
+    @WindowsJdkLoopbackSensitive
+    void sameSourceEmptyAdaptiveThinkingKeepsThinkingEnabledOnSubsequentTurns() throws Exception {
+        try (var server = SseFixtureServer.start(); var http = HttpClient.newHttpClient()) {
+            var endpoint = URI.create(server.url("/v1/chat/completions"));
+            var client =
+                new OpenAiCompatibleModelClient(http, JSON, endpoint, "fixture", FLASH, TIMEOUT).withProfile(PROFILE);
+            server.enqueueSse("""
+                data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"inspect","arguments":"{}"}}]}}]}
+
+                data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}
+
+                data: [DONE]
+
+                """).enqueueJson(200, CHAT_OK);
+            var turn1 = client.chat(PROMPT, TOOLS, text -> {
+            });
+            assertEquals("", ReasoningEnvelope.displayText(turn1.reasoningContent()));
+            assertTrue(ReasoningEnvelope.bound(turn1.reasoningContent()));
+
+            var turn2History = List.of(PROMPT.getFirst(),
+                Message.assistant(turn1.content(), turn1.toolCalls(), turn1.reasoningContent()),
+                Message.tool("c1", "ok"));
+            client.chat(turn2History, TOOLS);
+            var turn2Body = JSON.readTree(server.lastRequest().body());
+            assertEquals("enabled", turn2Body.at("/thinking/type").asString());
+            assertEquals("high", turn2Body.path("reasoning_effort").asString());
+            assertTrue(turn2Body.at("/messages/1").has("reasoning_content"));
+            assertEquals("", turn2Body.at("/messages/1/reasoning_content").asString());
+            assertFalse(server.lastRequest().body().contains("[pilot:source]"));
+
+            // 异源客户端或未绑定来源的空推理助手消息仍触发安全降级，避免 DeepSeek 400。
+            var rotated =
+                new OpenAiCompatibleModelClient(http, JSON, endpoint, "other-key", FLASH, TIMEOUT).withProfile(PROFILE);
+            server.enqueueJson(200, CHAT_OK);
+            rotated.chat(turn2History, TOOLS);
+            var fallbackBody = JSON.readTree(server.lastRequest().body());
+            assertEquals("disabled", fallbackBody.at("/thinking/type").asString());
+            assertFalse(fallbackBody.has("reasoning_effort"));
+            assertFalse(fallbackBody.at("/messages/1").has("reasoning_content"));
+        }
+    }
 }
