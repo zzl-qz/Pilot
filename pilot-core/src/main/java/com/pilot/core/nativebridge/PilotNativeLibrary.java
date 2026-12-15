@@ -1,0 +1,183 @@
+package com.pilot.core.nativebridge;
+
+import java.lang.foreign.Arena;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SymbolLookup;
+import java.lang.foreign.ValueLayout;
+import java.lang.invoke.MethodHandle;
+import java.nio.file.Path;
+import java.util.Optional;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import com.pilot.kit.wire.Jsons;
+
+import tools.jackson.databind.JsonNode;
+
+/**
+ * 基于 JDK 25 Foreign Function &amp; Memory (FFM) API 的进程内 Rust 动态库桥接。
+ *
+ * <p>只绑定 3 个 C ABI 符号（{@code pilot_native_version} / {@code pilot_native_call} /
+ * {@code pilot_native_free}），每次调用使用受限 {@link Arena} 分配入参并在 {@code finally}
+ * 中释放 Rust 侧返回的字符串指针，线程安全且零子进程开销。
+ */
+public final class PilotNativeLibrary {
+    private static final Logger LOG = LoggerFactory.getLogger(PilotNativeLibrary.class);
+    private static final long MAX_C_STRING_BYTES = 64L * 1024L * 1024L;
+    private static final Object INIT_LOCK = new Object();
+
+    private static volatile LoadedHandle cachedHandle;
+    private static volatile Path cachedPath;
+
+    private record LoadedHandle(Path path, String version, MethodHandle callHandle, MethodHandle freeHandle) {
+    }
+
+    private PilotNativeLibrary() {
+    }
+
+    /** 当前进程内原生动态库是否可用且已启用。 */
+    public static boolean isAvailable() {
+        return resolveHandle() != null;
+    }
+
+    /** 返回已加载的原生库版本号；不可用时返回空串。 */
+    public static String version() {
+        LoadedHandle handle = resolveHandle();
+        return handle == null ? "" : handle.version();
+    }
+
+    /** 重置缓存（仅用于测试切换显式路径或开关）。 */
+    public static void resetForTests() {
+        synchronized (INIT_LOCK) {
+            cachedHandle = null;
+            cachedPath = null;
+        }
+    }
+
+    /**
+     * 通过 FFM 进程内调用原生能力并返回解包后的 {@code data} 节点。
+     * 库不可用、关闭或原生返回错误时返回 {@link Optional#empty()}，由调用方优雅回退。
+     */
+    public static Optional<JsonNode> call(String op, Object request) {
+        LoadedHandle handle = resolveHandle();
+        if (handle == null) {
+            return Optional.empty();
+        }
+        String reqJson;
+        try {
+            reqJson = request == null ? "{}" : Jsons.toJson(request);
+        } catch (RuntimeException e) {
+            LOG.debug("序列化原生调用 {} 请求失败：{}", op, e.getMessage());
+            return Optional.empty();
+        }
+        String rawResponse = invokeRaw(handle, op, reqJson);
+        if (rawResponse == null || rawResponse.isBlank()) {
+            return Optional.empty();
+        }
+        try {
+            JsonNode root = Jsons.readTree(rawResponse);
+            if (root == null || !root.path("ok").asBoolean(false)) {
+                String error = root == null ? "empty response" : root.path("error").asString("");
+                LOG.debug("原生能力 {} 返回非成功态：{}", op, error);
+                return Optional.empty();
+            }
+            return Optional.ofNullable(root.get("data"));
+        } catch (RuntimeException e) {
+            LOG.debug("解析原生能力 {} 响应失败：{}", op, e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    private static String invokeRaw(LoadedHandle handle, String op, String reqJson) {
+        MemorySegment respPtr = MemorySegment.NULL;
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment opSeg = arena.allocateFrom(op);
+            MemorySegment reqSeg = arena.allocateFrom(reqJson);
+            respPtr = (MemorySegment)handle.callHandle().invokeExact(opSeg, reqSeg);
+            if (respPtr == null || respPtr.equals(MemorySegment.NULL)) {
+                return null;
+            }
+            return respPtr.reinterpret(MAX_C_STRING_BYTES).getString(0);
+        } catch (Throwable t) {
+            LOG.debug("FFM 调用 {} 异常：{}", op, t.getMessage());
+            return null;
+        } finally {
+            if (respPtr != null && !respPtr.equals(MemorySegment.NULL)) {
+                try {
+                    handle.freeHandle().invokeExact(respPtr);
+                } catch (Throwable ignored) {
+                    // 释放失败不中断业务主流程
+                }
+            }
+        }
+    }
+
+    private static LoadedHandle resolveHandle() {
+        if (!PilotNativeLocator.isNativeEnabled()) {
+            return null;
+        }
+        Optional<Path> located = PilotNativeLocator.findSharedLibrary();
+        if (located.isEmpty()) {
+            return null;
+        }
+        Path target = located.get();
+        LoadedHandle existing = cachedHandle;
+        if (existing != null && target.equals(cachedPath)) {
+            return existing;
+        }
+        synchronized (INIT_LOCK) {
+            if (cachedHandle != null && target.equals(cachedPath)) {
+                return cachedHandle;
+            }
+            LoadedHandle loaded = tryLoad(target);
+            cachedPath = target;
+            cachedHandle = loaded;
+            return loaded;
+        }
+    }
+
+    private static LoadedHandle tryLoad(Path libraryPath) {
+        try {
+            // 使用全局 Arena：动态库随 JVM 生命周期常驻，避免卸载后悬垂符号。
+            SymbolLookup lookup = SymbolLookup.libraryLookup(libraryPath, Arena.global());
+            Linker linker = Linker.nativeLinker();
+
+            MethodHandle versionHandle = linker.downcallHandle(lookup.findOrThrow("pilot_native_version"),
+                FunctionDescriptor.of(ValueLayout.ADDRESS));
+            MethodHandle callHandle = linker.downcallHandle(lookup.findOrThrow("pilot_native_call"),
+                FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+            MethodHandle freeHandle = linker.downcallHandle(lookup.findOrThrow("pilot_native_free"),
+                FunctionDescriptor.ofVoid(ValueLayout.ADDRESS));
+
+            String version = readVersion(versionHandle, freeHandle);
+            LOG.info("已通过 JDK 25 FFM 加载原生加速库 {} (v{})", libraryPath.getFileName(), version);
+            return new LoadedHandle(libraryPath, version, callHandle, freeHandle);
+        } catch (Throwable t) {
+            LOG.debug("无法加载原生加速库 {}，将自动回退纯 Java 实现：{}", libraryPath, t.getMessage());
+            return null;
+        }
+    }
+
+    private static String readVersion(MethodHandle versionHandle, MethodHandle freeHandle) {
+        MemorySegment ptr = MemorySegment.NULL;
+        try {
+            ptr = (MemorySegment)versionHandle.invokeExact();
+            if (ptr == null || ptr.equals(MemorySegment.NULL)) {
+                return "unknown";
+            }
+            return ptr.reinterpret(128).getString(0);
+        } catch (Throwable t) {
+            return "unknown";
+        } finally {
+            if (ptr != null && !ptr.equals(MemorySegment.NULL)) {
+                try {
+                    freeHandle.invokeExact(ptr);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+}

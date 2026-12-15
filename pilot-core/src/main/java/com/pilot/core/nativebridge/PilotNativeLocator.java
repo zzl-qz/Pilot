@@ -1,0 +1,198 @@
+package com.pilot.core.nativebridge;
+
+import java.net.URISyntaxException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Optional;
+
+import com.pilot.core.util.HostOs;
+
+/**
+ * 跨平台原生动态库（{@code pilot_core_native}）与原生执行器（{@code pilot-exec}）路径发现。
+ *
+ * <p>同时支持显式配置（系统属性 / 环境变量）、打包目录（{@code native/<os>-<arch>/}）
+ * 与本地源码开发目录（{@code pilot-native/target/release} 与 {@code debug}）。
+ * 缺失时返回空 {@link Optional}，由上层无感回退到纯 Java 实现。
+ */
+public final class PilotNativeLocator {
+    public static final String PROP_NATIVE_ENABLED = "pilot.native.enabled";
+    public static final String ENV_NATIVE_ENABLED = "PILOT_NATIVE_ENABLED";
+    public static final String PROP_EXEC_ENABLED = "pilot.native.exec.enabled";
+    public static final String ENV_EXEC_ENABLED = "PILOT_NATIVE_EXEC_ENABLED";
+    public static final String PROP_NATIVE_LIB = "pilot.native.lib";
+    public static final String ENV_NATIVE_LIB = "PILOT_NATIVE_LIB";
+    public static final String PROP_NATIVE_EXEC = "pilot.native.exec";
+    public static final String ENV_NATIVE_EXEC = "PILOT_NATIVE_EXEC";
+    public static final String PROP_NATIVE_DIR = "pilot.native.dir";
+    public static final String ENV_NATIVE_DIR = "PILOT_NATIVE_DIR";
+
+    private PilotNativeLocator() {
+    }
+
+    /** 总开关：默认开启，显式设为 {@code false} 时强制走 Java 回退路径（便于单测与排障）。 */
+    public static boolean isNativeEnabled() {
+        return readBooleanFlag(PROP_NATIVE_ENABLED, ENV_NATIVE_ENABLED, true);
+    }
+
+    /** {@code pilot-exec} 执行器开关：默认随总开关开启，也可单独关闭。 */
+    public static boolean isExecEnabled() {
+        return isNativeEnabled() && readBooleanFlag(PROP_EXEC_ENABLED, ENV_EXEC_ENABLED, true);
+    }
+
+    /** 当前平台的动态库标准文件名。 */
+    public static String sharedLibraryFileName() {
+        if (HostOs.isWindows()) {
+            return "pilot_core_native.dll";
+        }
+        if (HostOs.isMac()) {
+            return "libpilot_core_native.dylib";
+        }
+        return "libpilot_core_native.so";
+    }
+
+    /** 当前平台的 {@code pilot-exec} 可执行文件名。 */
+    public static String execBinaryFileName() {
+        return HostOs.isWindows() ? "pilot-exec.exe" : "pilot-exec";
+    }
+
+    /** 规范化平台架构标识（例如 {@code darwin-arm64}、{@code linux-x64}、{@code win32-x64}）。 */
+    public static String platformTriple() {
+        String os = HostOs.isWindows() ? "win32" : (HostOs.isMac() ? "darwin" : "linux");
+        String rawArch = System.getProperty("os.arch", "").toLowerCase(Locale.ROOT);
+        String arch;
+        if (rawArch.contains("aarch64") || rawArch.contains("arm64")) {
+            arch = "arm64";
+        } else if (rawArch.contains("64")) {
+            arch = "x64";
+        } else {
+            arch = rawArch.isBlank() ? "unknown" : rawArch;
+        }
+        return os + "-" + arch;
+    }
+
+    /** 发现本机 {@code pilot_core_native} 动态库；未启用或不存在时返回空。 */
+    public static Optional<Path> findSharedLibrary() {
+        if (!isNativeEnabled()) {
+            return Optional.empty();
+        }
+        String explicit = firstNonBlank(System.getProperty(PROP_NATIVE_LIB), System.getenv(ENV_NATIVE_LIB));
+        if (explicit != null) {
+            Path p = Path.of(explicit).toAbsolutePath().normalize();
+            return Files.isRegularFile(p) ? Optional.of(p) : Optional.empty();
+        }
+        return findFirstExisting(sharedLibraryFileName(), false);
+    }
+
+    /** 发现本机 {@code pilot-exec} 可执行文件；未启用或不存在时返回空。 */
+    public static Optional<Path> findExecBinary() {
+        if (!isExecEnabled()) {
+            return Optional.empty();
+        }
+        String explicit = firstNonBlank(System.getProperty(PROP_NATIVE_EXEC), System.getenv(ENV_NATIVE_EXEC));
+        if (explicit != null) {
+            Path p = Path.of(explicit).toAbsolutePath().normalize();
+            return isUsableExecutable(p) ? Optional.of(p) : Optional.empty();
+        }
+        return findFirstExisting(execBinaryFileName(), true);
+    }
+
+    private static Optional<Path> findFirstExisting(String fileName, boolean requireExecutable) {
+        for (Path dir : candidateDirectories()) {
+            Path candidate = dir.resolve(fileName);
+            boolean ok = requireExecutable ? isUsableExecutable(candidate) : Files.isRegularFile(candidate);
+            if (ok) {
+                return Optional.of(candidate.toAbsolutePath().normalize());
+            }
+        }
+        return Optional.empty();
+    }
+
+    private static List<Path> candidateDirectories() {
+        List<Path> dirs = new ArrayList<>();
+        String triple = platformTriple();
+
+        String explicitDir = firstNonBlank(System.getProperty(PROP_NATIVE_DIR), System.getenv(ENV_NATIVE_DIR));
+        if (explicitDir != null) {
+            Path base = Path.of(explicitDir).toAbsolutePath().normalize();
+            dirs.add(base);
+            dirs.add(base.resolve(triple));
+        }
+
+        Path codeDir = codeSourceDirectory();
+        if (codeDir != null) {
+            dirs.add(codeDir.resolve("native").resolve(triple));
+            dirs.add(codeDir.resolve("native"));
+            Path parent = codeDir.getParent();
+            if (parent != null) {
+                dirs.add(parent.resolve("native").resolve(triple));
+                dirs.add(parent.resolve("native"));
+            }
+            addDevTargetDirs(dirs, codeDir);
+        }
+
+        String userDir = System.getProperty("user.dir", "");
+        if (!userDir.isBlank()) {
+            addDevTargetDirs(dirs, Path.of(userDir).toAbsolutePath().normalize());
+        }
+
+        String dataDir = firstNonBlank(System.getProperty("pilot.data.dir"), System.getenv("PILOT_DATA_DIR"));
+        if (dataDir != null) {
+            Path data = Path.of(dataDir).toAbsolutePath().normalize();
+            dirs.add(data.resolve("native").resolve(triple));
+            dirs.add(data.resolve("bin"));
+        }
+
+        return dirs;
+    }
+
+    private static void addDevTargetDirs(List<Path> dirs, Path start) {
+        Path cursor = start;
+        for (int depth = 0; depth < 5 && cursor != null; depth++) {
+            Path nativeRoot = cursor.resolve("pilot-native").resolve("target");
+            dirs.add(nativeRoot.resolve("release"));
+            dirs.add(nativeRoot.resolve("debug"));
+            cursor = cursor.getParent();
+        }
+    }
+
+    private static boolean isUsableExecutable(Path path) {
+        if (path == null || !Files.isRegularFile(path)) {
+            return false;
+        }
+        return HostOs.isWindows() || Files.isExecutable(path);
+    }
+
+    private static Path codeSourceDirectory() {
+        try {
+            var source = PilotNativeLocator.class.getProtectionDomain().getCodeSource();
+            if (source == null || source.getLocation() == null) {
+                return null;
+            }
+            Path loc = Path.of(source.getLocation().toURI());
+            return Files.isDirectory(loc) ? loc : loc.getParent();
+        } catch (URISyntaxException | RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private static boolean readBooleanFlag(String prop, String env, boolean defaultValue) {
+        String val = firstNonBlank(System.getProperty(prop), System.getenv(env));
+        if (val == null) {
+            return defaultValue;
+        }
+        return !"false".equalsIgnoreCase(val.strip());
+    }
+
+    private static String firstNonBlank(String a, String b) {
+        if (a != null && !a.isBlank()) {
+            return a.strip();
+        }
+        if (b != null && !b.isBlank()) {
+            return b.strip();
+        }
+        return null;
+    }
+}

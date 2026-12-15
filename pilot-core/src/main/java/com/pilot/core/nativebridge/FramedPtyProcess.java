@@ -1,0 +1,155 @@
+package com.pilot.core.nativebridge;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * 封装 {@code pilot-exec pty --framed} 子进程的透明 {@link Process} 视图：
+ * <ul>
+ *   <li>{@link #getOutputStream()} 自动把写入字节编码为二进制数据帧（{@code 0x01 + u32 + payload}）；</li>
+ *   <li>{@link #resize(int, int)} 直接发送 5 字节窗口尺寸帧（{@code 0x02 + u16 cols + u16 rows}），实现 0ms 即时 resize；</li>
+ *   <li>{@link #getInputStream()} 直接透传 PTY 原始输出流，零额外拷贝。</li>
+ * </ul>
+ */
+public final class FramedPtyProcess extends Process {
+    private static final int FRAME_DATA = 0x01;
+    private static final int FRAME_RESIZE = 0x02;
+    private static final int FRAME_EOF = 0x03;
+
+    private final Process delegate;
+    private final Object writeLock = new Object();
+    private final OutputStream framedOut;
+    private boolean closed;
+
+    FramedPtyProcess(Process delegate) {
+        this.delegate = delegate;
+        this.framedOut = new FramedOutputStream(delegate.getOutputStream());
+    }
+
+    /** 即时同步三端 PTY/ConPTY 窗口尺寸（线程安全，与输入流互斥写帧）。 */
+    public void resize(int cols, int rows) throws IOException {
+        int safeCols = Math.clamp(cols, 20, 400);
+        int safeRows = Math.clamp(rows, 5, 200);
+        synchronized (writeLock) {
+            if (closed) {
+                return;
+            }
+            OutputStream raw = delegate.getOutputStream();
+            byte[] frame = new byte[] {FRAME_RESIZE, (byte)((safeCols >> 8) & 0xFF), (byte)(safeCols & 0xFF),
+                (byte)((safeRows >> 8) & 0xFF), (byte)(safeRows & 0xFF)};
+            raw.write(frame);
+            raw.flush();
+        }
+    }
+
+    @Override
+    public OutputStream getOutputStream() {
+        return framedOut;
+    }
+
+    @Override
+    public InputStream getInputStream() {
+        return delegate.getInputStream();
+    }
+
+    @Override
+    public InputStream getErrorStream() {
+        return delegate.getErrorStream();
+    }
+
+    @Override
+    public int waitFor() throws InterruptedException {
+        return delegate.waitFor();
+    }
+
+    @Override
+    public boolean waitFor(long timeout, TimeUnit unit) throws InterruptedException {
+        return delegate.waitFor(timeout, unit);
+    }
+
+    @Override
+    public int exitValue() {
+        return delegate.exitValue();
+    }
+
+    @Override
+    public void destroy() {
+        delegate.destroy();
+    }
+
+    @Override
+    public Process destroyForcibly() {
+        return delegate.destroyForcibly();
+    }
+
+    @Override
+    public boolean isAlive() {
+        return delegate.isAlive();
+    }
+
+    @Override
+    public long pid() {
+        return delegate.pid();
+    }
+
+    @Override
+    public ProcessHandle toHandle() {
+        return delegate.toHandle();
+    }
+
+    private final class FramedOutputStream extends OutputStream {
+        private final OutputStream raw;
+
+        FramedOutputStream(OutputStream raw) {
+            this.raw = raw;
+        }
+
+        @Override
+        public void write(int b) throws IOException {
+            write(new byte[] {(byte)b}, 0, 1);
+        }
+
+        @Override
+        public void write(byte[] b, int off, int len) throws IOException {
+            if (len <= 0) {
+                return;
+            }
+            synchronized (writeLock) {
+                if (closed) {
+                    throw new IOException("PTY stdin stream closed");
+                }
+                byte[] header = new byte[] {FRAME_DATA, (byte)((len >> 24) & 0xFF), (byte)((len >> 16) & 0xFF),
+                    (byte)((len >> 8) & 0xFF), (byte)(len & 0xFF)};
+                raw.write(header);
+                raw.write(b, off, len);
+                raw.flush();
+            }
+        }
+
+        @Override
+        public void flush() throws IOException {
+            synchronized (writeLock) {
+                if (!closed) {
+                    raw.flush();
+                }
+            }
+        }
+
+        @Override
+        public void close() throws IOException {
+            synchronized (writeLock) {
+                if (!closed) {
+                    closed = true;
+                    try {
+                        raw.write(FRAME_EOF);
+                        raw.flush();
+                    } catch (IOException ignored) {
+                    }
+                    raw.close();
+                }
+            }
+        }
+    }
+}
