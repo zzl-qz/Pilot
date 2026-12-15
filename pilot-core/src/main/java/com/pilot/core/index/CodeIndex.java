@@ -40,6 +40,7 @@ public final class CodeIndex implements AutoCloseable {
     private volatile long lastRefreshNanos;
     private PilotNativeWatcher nativeWatcher;
     private boolean fullScanCompleted;
+    private boolean closed;
 
     /**
      * 使用默认语言提取器（优先 Rust {@code tree-sitter} 多语言 AST，缺失时回退 Java / TypeScript / Python 内置提取器）构造工作区代码索引。
@@ -83,7 +84,9 @@ public final class CodeIndex implements AutoCloseable {
             if (inCooldown) {
                 if (fullScanCompleted && nativeWatcher != null) {
                     PilotNativeWatcher.DrainResult drained = nativeWatcher.drain();
-                    if (drained.active() && !drained.overflowed()) {
+                    if (!drained.active()) {
+                        closeWatcherLocked();
+                    } else if (!drained.overflowed()) {
                         if (drained.changedPaths().isEmpty()) {
                             return 0;
                         }
@@ -96,8 +99,8 @@ public final class CodeIndex implements AutoCloseable {
                     return 0;
                 }
             }
-            // 仅在真正启用冷却窗口复用的长生命周期索引上挂载原生监听，避免一次性短命索引平白占监听句柄。
-            if (positiveCooldown && nativeWatcher == null) {
+            // 仅在未关闭且启用冷却窗口复用的长生命周期索引上挂载原生监听，避免短命索引或关闭后残留监听句柄。
+            if (!closed && positiveCooldown && nativeWatcher == null) {
                 nativeWatcher = PilotNativeWatcher.start(workspaceRoot).orElse(null);
             }
             Set<String> seenPaths = new HashSet<>();
@@ -181,10 +184,15 @@ public final class CodeIndex implements AutoCloseable {
     @Override
     public void close() {
         synchronized (refreshLock) {
-            if (nativeWatcher != null) {
-                nativeWatcher.close();
-                nativeWatcher = null;
-            }
+            closed = true;
+            closeWatcherLocked();
+        }
+    }
+
+    private void closeWatcherLocked() {
+        if (nativeWatcher != null) {
+            nativeWatcher.close();
+            nativeWatcher = null;
         }
     }
 
@@ -352,14 +360,15 @@ public final class CodeIndex implements AutoCloseable {
         Path realFile = file.toRealPath();
         assertInsideWorkspace(realFile);
         if (Files.size(realFile) > CodeIndexDiskReader.MAX_INDEXABLE_BYTES) {
-            removeSnapshotLocked(relativePath);
-            return 0;
+            return removeSnapshotLocked(relativePath) ? 1 : 0;
         }
         FileIndexSnapshot existing = snapshots.get(relativePath);
         if (canUseMetadataFastPath && CodeIndexDiskReader.isMetadataUnchanged(realFile, existing)) {
             return 0;
         }
-        FileIndexSnapshot updated = CodeIndexDiskReader.readIfChanged(realFile, relativePath, extractor, existing);
+        LanguageSymbolExtractor fallback = findFallbackExtractor(realFile, extractor);
+        FileIndexSnapshot updated =
+            CodeIndexDiskReader.readIfChanged(realFile, relativePath, extractor, fallback, existing);
         if (updated == null) {
             return 0;
         }
@@ -405,6 +414,18 @@ public final class CodeIndex implements AutoCloseable {
         for (LanguageSymbolExtractor extractor : extractors) {
             if (extractor.canExtractFile(file)) {
                 return extractor;
+            }
+        }
+        return null;
+    }
+
+    private LanguageSymbolExtractor findFallbackExtractor(Path file, LanguageSymbolExtractor primary) {
+        if (!(primary instanceof TreeSitterSymbolExtractor)) {
+            return null;
+        }
+        for (LanguageSymbolExtractor candidate : extractors) {
+            if (candidate != primary && candidate.canExtractFile(file)) {
+                return candidate;
             }
         }
         return null;

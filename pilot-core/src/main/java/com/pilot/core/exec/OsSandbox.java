@@ -1177,6 +1177,18 @@ public final class OsSandbox {
     }
 
     private static String escape(Path path) {
-        return path.toString().replace("\\", "\\\\").replace("\"", "\\\"");
+        String raw = path.toString();
+        StringBuilder out = new StringBuilder(raw.length() + 8);
+        for (int i = 0; i < raw.length(); i++) {
+            char ch = raw.charAt(i);
+            if (ch == '\\' || ch == '"') {
+                out.append('\\').append(ch);
+            } else if (ch == '\n' || ch == '\r' || ch == '\0') {
+                continue;
+            } else {
+                out.append(ch);
+            }
+        }
+        return out.toString();
     }
 }

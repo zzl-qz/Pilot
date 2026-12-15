@@ -27,7 +27,7 @@ final class CodeIndexDiskReader {
     }
 
     static FileIndexSnapshot readIfChanged(Path realFile, String relativePath, LanguageSymbolExtractor extractor,
-        FileIndexSnapshot existing) throws IOException {
+        LanguageSymbolExtractor fallbackExtractor, FileIndexSnapshot existing) throws IOException {
         long modifiedMillis = Files.getLastModifiedTime(realFile).toMillis();
         long fileSizeBytes = Files.size(realFile);
         byte[] rawBytes = Files.readAllBytes(realFile);
@@ -37,15 +37,19 @@ final class CodeIndexDiskReader {
         }
         String rawText = new String(rawBytes, StandardCharsets.UTF_8);
         String ext = FileNames.extension(realFile);
+        LanguageSymbolExtractor effectiveExtractor = extractor;
         if (extractor instanceof TreeSitterSymbolExtractor treeSitter) {
             var nativeBundle = treeSitter.extractWithIdentifiers(relativePath, ext, rawText);
             if (nativeBundle.isPresent()) {
                 return new FileIndexSnapshot(relativePath, sha256, modifiedMillis, fileSizeBytes,
                     nativeBundle.get().symbols(), nativeBundle.get().identifiers());
             }
+            // 原生 AST 瞬时失败时回退内置 Java 提取器，避免对同一文件重复执行相同 FFM 调用。
+            effectiveExtractor = fallbackExtractor;
         }
         List<String> lines = splitLines(rawText);
-        List<SymbolEntry> symbols = extractor.extractSymbols(relativePath, lines);
+        List<SymbolEntry> symbols =
+            effectiveExtractor == null ? List.of() : effectiveExtractor.extractSymbols(relativePath, lines);
         List<String> masked = BraceBlockSupport.stripCommentsAndStrings(lines, ext);
         Set<String> identifiers = BraceBlockSupport.extractIdentifiers(masked);
         return new FileIndexSnapshot(relativePath, sha256, modifiedMillis, fileSizeBytes, symbols, identifiers);

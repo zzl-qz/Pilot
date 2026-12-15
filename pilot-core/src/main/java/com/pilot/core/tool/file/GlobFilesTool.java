@@ -84,7 +84,9 @@ public final class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesToo
         SearchTool.IgnoreRules ignoreRules = SearchTool.IgnoreRules.load(paths.root());
         List<Hit> hits = new ArrayList<>();
         int[] visited = {0};
-        boolean usedNative = tryNativeGlobFiles(base, normalized, compiled, ignoreRules, sensitiveGuard, hits);
+        boolean[] nativeTruncated = {false};
+        boolean usedNative =
+            tryNativeGlobFiles(base, normalized, compiled, ignoreRules, sensitiveGuard, hits, nativeTruncated);
         boolean usedRipgrep =
             usedNative || tryRipgrepFiles(base, normalized, compiled, ignoreRules, sensitiveGuard, hits);
         if (!usedRipgrep) {
@@ -140,8 +142,10 @@ public final class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesToo
             out.append(hits.get(i).path());
         }
         if (hits.size() > limit) {
-            out.append("\n… 共 ").append(hits.size()).append(" 个匹配，仅显示最近修改的前 ").append(limit)
-                .append(" 个；收窄 pattern 或 path");
+            out.append("\n… 共 ").append(hits.size()).append(nativeTruncated[0] ? "+" : "").append(" 个匹配，仅显示最近修改的前 ")
+                .append(limit).append(" 个；收窄 pattern 或 path");
+        } else if (nativeTruncated[0]) {
+            out.append("\n… 匹配结果超过上限，仅显示最近修改的前 ").append(hits.size()).append(" 个；收窄 pattern 或 path");
         } else {
             out.append("\n（共 ").append(hits.size()).append(" 个）");
         }
@@ -152,7 +156,8 @@ public final class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesToo
     }
 
     private boolean tryNativeGlobFiles(Path base, String globPattern, Pattern compiled,
-        SearchTool.IgnoreRules ignoreRules, SensitiveFileGuard.WorkspaceGuard sensitiveGuard, List<Hit> hits) {
+        SearchTool.IgnoreRules ignoreRules, SensitiveFileGuard.WorkspaceGuard sensitiveGuard, List<Hit> hits,
+        boolean[] truncatedOut) {
         if (paths.scope() != null) {
             return false;
         }
@@ -162,7 +167,8 @@ public final class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesToo
         if (nativeRes.isEmpty()) {
             return false;
         }
-        for (PilotNativeSearch.GlobEntry entry : nativeRes.get().files()) {
+        List<PilotNativeSearch.GlobEntry> rawFiles = nativeRes.get().files();
+        for (PilotNativeSearch.GlobEntry entry : rawFiles) {
             String normalized = entry.path().replace('\\', '/');
             Path file = base.resolve(normalized).normalize();
             if (!Files.isRegularFile(file) || Files.isSymbolicLink(file) || !compiled.matcher(normalized).matches()
@@ -174,6 +180,12 @@ public final class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesToo
                 hits.add(new Hit(display, entry.modifiedMillis()));
             }
         }
+        // 原生按 MAX_LIMIT 截断且 Java 侧过滤丢弃了候选（例如无斜杠根级 glob 被深层匹配挤出预算）时回退全遍历避免漏文件。
+        if (nativeRes.get().truncated() && hits.size() < rawFiles.size()) {
+            hits.clear();
+            return false;
+        }
+        truncatedOut[0] = nativeRes.get().truncated();
         return true;
     }
 

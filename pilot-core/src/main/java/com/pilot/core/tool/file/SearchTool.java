@@ -205,12 +205,15 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
         if (paths.scope() != null) {
             return Optional.empty();
         }
+        boolean isDir = Files.isDirectory(base);
+        if (!isDir && glob != null && !glob.isBlank() && !matchesGlobSafe(base.getFileName().toString(), glob)) {
+            return Optional.of(Map.of());
+        }
         var spec = new PilotNativeSearch.FilesSearchSpec(base, paths.root(), regex, glob, SKIPPED_DIRECTORIES);
         Optional<List<PilotNativeSearch.FileCount>> raw = PilotNativeSearch.searchFiles(spec);
         if (raw.isEmpty()) {
             return Optional.empty();
         }
-        boolean isDir = Files.isDirectory(base);
         Map<String, Integer> counts = new LinkedHashMap<>();
         for (PilotNativeSearch.FileCount entry : raw.get()) {
             if (entry.count() <= 0) {
@@ -231,18 +234,24 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
         if (paths.scope() != null) {
             return Optional.empty();
         }
+        boolean isDir = Files.isDirectory(base);
+        if (!isDir && glob != null && !glob.isBlank() && !matchesGlobSafe(base.getFileName().toString(), glob)) {
+            return Optional.of(List.of());
+        }
         var spec = new PilotNativeSearch.ContentSearchSpec(base, paths.root(), regex, glob, contextLines, limit + 1,
             SKIPPED_DIRECTORIES);
         Optional<PilotNativeSearch.ContentResult> raw = PilotNativeSearch.searchContent(spec);
         if (raw.isEmpty()) {
             return Optional.empty();
         }
-        boolean isDir = Files.isDirectory(base);
         ArrayList<String> matches = new ArrayList<>();
         boolean pendingSeparator = false;
         for (PilotNativeSearch.ContentLine line : raw.get().lines()) {
             Path matched = isDir ? base.resolve(line.path()) : base;
             if (!paths.allows(matched) || isSensitiveFile(sensitiveGuard, matched)) {
+                if (contextLines > 0 && line.separatorBefore() && !matches.isEmpty()) {
+                    pendingSeparator = true;
+                }
                 continue;
             }
             if (contextLines > 0 && (line.separatorBefore() || pendingSeparator) && !matches.isEmpty()) {
@@ -261,6 +270,10 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
             }
         }
         return Optional.of(matches);
+    }
+
+    private static boolean matchesGlobSafe(String fileName, String glob) {
+        return compileGlobSafe(glob.replace('\\', '/')).matcher(fileName).matches();
     }
 
     /** rg 不可用或执行失败时返回空 Optional，由调用方回退到 Java 遍历。 */

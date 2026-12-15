@@ -24,7 +24,7 @@ import com.pilot.kit.util.Checks;
 /**
  * 增量验证协调器：根据改动文件推导定向测试列表、选择合适的结构化解析器，并将事实写入 {@link RunLedger}。
  */
-public final class VerifyCoordinator {
+public final class VerifyCoordinator implements AutoCloseable {
     /** 默认单次提示最多返回的增量测试推荐条数。 */
     public static final int DEFAULT_MAX_SUGGESTED_TESTS = 6;
     private static final Logger LOGGER = LoggerFactory.getLogger(VerifyCoordinator.class);
@@ -170,11 +170,25 @@ public final class VerifyCoordinator {
     private CodeIndex refreshWorkspaceIndex(Path normalizedWorkspace) throws IOException {
         synchronized (indexLock) {
             if (cachedIndex == null || !normalizedWorkspace.equals(cachedWorkspace)) {
+                if (cachedIndex != null) {
+                    cachedIndex.close();
+                }
                 cachedWorkspace = normalizedWorkspace;
                 cachedIndex = new CodeIndex(normalizedWorkspace);
             }
             cachedIndex.refreshWorkspace(INDEX_REFRESH_COOLDOWN);
             return cachedIndex;
+        }
+    }
+
+    @Override
+    public void close() {
+        synchronized (indexLock) {
+            if (cachedIndex != null) {
+                cachedIndex.close();
+                cachedIndex = null;
+                cachedWorkspace = null;
+            }
         }
     }
 

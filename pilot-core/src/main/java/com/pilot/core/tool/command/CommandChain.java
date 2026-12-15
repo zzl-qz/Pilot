@@ -249,6 +249,9 @@ final class CommandChain {
                     if (i + 1 < length && raw.charAt(i + 1) == '(') {
                         return Parsed.error("不支持 $( ) 命令替换");
                     }
+                    if (i + 1 < length && raw.charAt(i + 1) == '\'') {
+                        return Parsed.error("命令包含 ANSI-C 转义字符串（$'...'），可能夹带换行或控制字符，已拒绝执行");
+                    }
                     current.append(ch);
                     hasToken = true;
                 }
@@ -256,6 +259,9 @@ final class CommandChain {
                     return Parsed.error("不支持输入重定向 <；需要读文件请把路径作为参数");
                 }
                 case '>' -> {
+                    if (i + 1 < length && raw.charAt(i + 1) == '(') {
+                        return Parsed.error("命令包含进程替换（<(...) / >(...)），已拒绝执行");
+                    }
                     // 2>&1 是合并输出，不是把内容写进文件。
                     boolean merge =
                         hasToken && current.toString().equals("2") && raw.startsWith(">&1", i) && (i + 3 >= length
