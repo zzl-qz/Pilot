@@ -22,3 +22,4 @@ release-readiness
 human-craft
 pair-mentor
 swarm
+ego-browser

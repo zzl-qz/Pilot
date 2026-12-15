@@ -256,9 +256,9 @@ class SkillCatalogTest {
             "frontend-craft", "data-analysis", "document-studio", "deep-research", "repo-architect",
             "interactive-canvas", "architect-mentor", "plan-interview", "deep-boost", "parallel-teamwork",
             "lesson-learn", "git-workflow", "api-design", "perf-profile", "a11y-polish", "release-readiness",
-            "human-craft", "pair-mentor", "swarm");
-        assertEquals(24, expected.size());
-        assertEquals(expected.size(), builtins.list().size(), "应加载全部 24 个内置技能");
+            "human-craft", "pair-mentor", "swarm", "ego-browser");
+        assertEquals(25, expected.size());
+        assertEquals(expected.size(), builtins.list().size(), "应加载全部 25 个内置技能");
 
         Set<String> reservedCommands = Set.of("/test", "/fix", "/run", "/review", "/browser", "/explain", "/goal",
             "/plan", "/compact", "/schedule");
@@ -327,6 +327,11 @@ class SkillCatalogTest {
         assertTrue(builtins.find("parallel-teamwork").orElseThrow().body().contains("merge_agent_worktree"));
         assertEquals("/swarm", builtins.find("swarm").orElseThrow().manifest().command());
         assertTrue(builtins.find("swarm").orElseThrow().body().contains("swarm_board"));
+        Skill egoBrowser = builtins.find("ego-browser").orElseThrow();
+        assertEquals("/ego-browser", egoBrowser.manifest().command());
+        assertTrue(egoBrowser.manifest().allowedTools().contains("browser_agent"));
+        assertTrue(egoBrowser.body().contains("Ego Lite"));
+        assertTrue(egoBrowser.body().contains("handoff"));
         assertEquals("/learn", builtins.find("lesson-learn").orElseThrow().manifest().command());
         assertTrue(builtins.find("lesson-learn").orElseThrow().body().contains("propose_skill"));
         assertEquals("/git", builtins.find("git-workflow").orElseThrow().manifest().command());

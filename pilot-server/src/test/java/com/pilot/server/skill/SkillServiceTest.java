@@ -249,4 +249,31 @@ class SkillServiceTest {
         assertFalse(Files.exists(link));
         assertTrue(Files.isRegularFile(outsideSecret), "卸载符号链接技能时不得穿透删除外部目标目录");
     }
+
+    @Test
+    void discoversUserCompatSkillsWithPilotUserAndProjectPriority() throws IOException {
+        Path fakeHome = externalDir.resolve("fake-home");
+        writeSkill(fakeHome.resolve(".agents").resolve("skills"), "ego-browser", "外部 Ego Lite 技能。", null);
+        writeSkill(fakeHome.resolve(".claude").resolve("skills"), "claude-global", "Claude 全局技能。", null);
+        writeSkill(fakeHome.resolve(".agents").resolve("skills"), "shared-skill", "来自 ~/.agents/skills。", null);
+        writeSkill(dataDir.file("skills"), "shared-skill", "来自 Pilot 用户库。", null);
+
+        var agent = new AgentProperties(workspace.toString(), PermissionMode.AUTO, 8, 3, 5, 300, 1, 60_000, false);
+        SkillService compatEnabled = new SkillService(new SkillProperties(true, null, true, true), agent, dataDir,
+            new SkillPreferencesStore(dataDir), fakeHome);
+        SkillCatalog catalog = compatEnabled.catalogFor(workspace.toString());
+
+        assertEquals(SkillSource.USER, catalog.find("ego-browser").orElseThrow().manifest().source());
+        assertEquals("外部 Ego Lite 技能。", catalog.find("ego-browser").orElseThrow().manifest().description());
+        assertEquals(SkillSource.USER, catalog.find("claude-global").orElseThrow().manifest().source());
+        assertEquals("来自 Pilot 用户库。", catalog.find("shared-skill").orElseThrow().manifest().description(),
+            "Pilot 自身用户目录应优先于 ~/.agents/skills");
+        assertFalse(compatEnabled.uninstall(workspace.toString(), "claude-global", "user"),
+            "卸载用户技能不得误删外部 ~/.claude/skills 中的全局技能");
+
+        SkillService compatDisabled = new SkillService(new SkillProperties(true, null, false, false), agent, dataDir,
+            new SkillPreferencesStore(dataDir), fakeHome);
+        assertTrue(compatDisabled.catalogFor(workspace.toString()).find("claude-global").isEmpty(),
+            "关闭 discoverUserCompat 时不应扫描外部全局技能目录");
+    }
 }

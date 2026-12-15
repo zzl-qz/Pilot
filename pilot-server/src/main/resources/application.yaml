@@ -169,6 +169,8 @@ pilot:
   skills:
     # false 时整条链退化：use_skill 不注册、目录段不注入、/api/skills 返回空
     enabled: true
+    # true（默认）：同时扫描用户主目录下的 ~/.agents/skills、~/.agent/skills、~/.claude/skills、~/.cursor/skills 兼容目录
+    discover-user-compat: ${PILOT_SKILLS_DISCOVER_USER_COMPAT:true}
   # 命令执行的隔离级别。local 只做应用层检查；container 会在容器里跑校验命令，
   # 需要本机有 Docker/Podman 和包含项目工具链的镜像。容器不可用时不会静默降级，
   # /api/maintenance/status 会显示降级原因。

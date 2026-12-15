@@ -6,9 +6,11 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 import org.springframework.beans.factory.annotation.Autowired;
@@ -44,19 +46,31 @@ public class SkillService {
     private final AgentProperties agentProperties;
     private final PilotDataDir dataDir;
     private final SkillPreferencesStore preferences;
+    private final Path userHome;
     private PluginBundleService pluginBundles;
 
     @Autowired
     public SkillService(SkillProperties properties, AgentProperties agentProperties, PilotDataDir dataDir,
         SkillPreferencesStore preferences) {
+        this(properties, agentProperties, dataDir, preferences, defaultUserHome());
+    }
+
+    public SkillService(SkillProperties properties, AgentProperties agentProperties, PilotDataDir dataDir) {
+        this(properties, agentProperties, dataDir, new SkillPreferencesStore(dataDir), defaultUserHome());
+    }
+
+    SkillService(SkillProperties properties, AgentProperties agentProperties, PilotDataDir dataDir,
+        SkillPreferencesStore preferences, Path userHome) {
         this.properties = properties;
         this.agentProperties = agentProperties;
         this.dataDir = dataDir;
         this.preferences = preferences;
+        this.userHome = userHome == null ? defaultUserHome() : userHome.toAbsolutePath().normalize();
     }
 
-    public SkillService(SkillProperties properties, AgentProperties agentProperties, PilotDataDir dataDir) {
-        this(properties, agentProperties, dataDir, new SkillPreferencesStore(dataDir));
+    private static Path defaultUserHome() {
+        String home = System.getProperty("user.home", ".");
+        return Path.of(home == null || home.isBlank() ? "." : home).toAbsolutePath().normalize();
     }
 
     /** 可选挂载插件包服务：已启用插件包的 {@code skills/} 自动并入技能扫描。 */
@@ -93,20 +107,41 @@ public class SkillService {
             return SkillCatalog.EMPTY;
         }
         List<SkillCatalog.Root> roots = new ArrayList<>();
+        Set<Path> seen = new LinkedHashSet<>();
         for (Path projectDir : projectRootsFor(workspace)) {
-            roots.add(new SkillCatalog.Root(projectDir, SkillSource.PROJECT));
+            addRoot(roots, seen, projectDir, SkillSource.PROJECT);
         }
-        roots.add(new SkillCatalog.Root(userRootOf(), SkillSource.USER));
+        addRoot(roots, seen, userRootOf(), SkillSource.USER);
+        if (Boolean.TRUE.equals(properties.discoverUserCompat())) {
+            for (Path compatDir : userCompatRoots()) {
+                addRoot(roots, seen, compatDir, SkillSource.USER);
+            }
+        }
         if (pluginBundles != null) {
             for (PluginBundle bundle : pluginBundles.activeBundles(workspace)) {
                 SkillSource source =
                     PluginBundle.SCOPE_WORKSPACE.equals(bundle.scope()) ? SkillSource.PROJECT : SkillSource.USER;
                 for (Path dir : bundle.components().skillDirs()) {
-                    roots.add(new SkillCatalog.Root(dir, source));
+                    addRoot(roots, seen, dir, source);
                 }
             }
         }
         return SkillCatalog.scan(roots, Boolean.TRUE.equals(properties.builtin()));
+    }
+
+    private static void addRoot(List<SkillCatalog.Root> roots, Set<Path> seen, Path dir, SkillSource source) {
+        if (dir == null) {
+            return;
+        }
+        Path normalized = dir.toAbsolutePath().normalize();
+        if (seen.add(normalized)) {
+            roots.add(new SkillCatalog.Root(normalized, source));
+        }
+    }
+
+    private List<Path> userCompatRoots() {
+        return List.of(userHome.resolve(".agents").resolve("skills"), userHome.resolve(".agent").resolve("skills"),
+            userHome.resolve(".claude").resolve("skills"), userHome.resolve(".cursor").resolve("skills"));
     }
 
     /** 按工作区返回已启用技能目录（过滤掉用户禁用的技能，供运行装配、{@code use_skill} 与快捷指令激活使用）。 */
