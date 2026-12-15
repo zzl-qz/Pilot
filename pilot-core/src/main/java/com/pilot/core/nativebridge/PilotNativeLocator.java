@@ -2,6 +2,7 @@ package com.pilot.core.nativebridge;
 
 import java.net.URISyntaxException;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -74,6 +75,13 @@ public final class PilotNativeLocator {
         return os + "-" + arch;
     }
 
+    /** 返回影响动态库路径解析的配置指纹（纯内存读取，供 {@link PilotNativeLibrary} 避免热路径重复磁盘 stat）。 */
+    static String libraryConfigKey() {
+        return nullSafe(firstNonBlank(System.getProperty(PROP_NATIVE_LIB), System.getenv(ENV_NATIVE_LIB))) + "\0"
+            + nullSafe(firstNonBlank(System.getProperty(PROP_NATIVE_DIR), System.getenv(ENV_NATIVE_DIR))) + "\0"
+            + nullSafe(firstNonBlank(System.getProperty("pilot.data.dir"), System.getenv("PILOT_DATA_DIR")));
+    }
+
     /** 发现本机 {@code pilot_core_native} 动态库；未启用或不存在时返回空。 */
     public static Optional<Path> findSharedLibrary() {
         if (!isNativeEnabled()) {
@@ -81,8 +89,8 @@ public final class PilotNativeLocator {
         }
         String explicit = firstNonBlank(System.getProperty(PROP_NATIVE_LIB), System.getenv(ENV_NATIVE_LIB));
         if (explicit != null) {
-            Path p = Path.of(explicit).toAbsolutePath().normalize();
-            return Files.isRegularFile(p) ? Optional.of(p) : Optional.empty();
+            Path p = parsePathSafe(explicit);
+            return p != null && Files.isRegularFile(p) ? Optional.of(p) : Optional.empty();
         }
         return findFirstExisting(sharedLibraryFileName(), false);
     }
@@ -94,7 +102,7 @@ public final class PilotNativeLocator {
         }
         String explicit = firstNonBlank(System.getProperty(PROP_NATIVE_EXEC), System.getenv(ENV_NATIVE_EXEC));
         if (explicit != null) {
-            Path p = Path.of(explicit).toAbsolutePath().normalize();
+            Path p = parsePathSafe(explicit);
             return isUsableExecutable(p) ? Optional.of(p) : Optional.empty();
         }
         return findFirstExisting(execBinaryFileName(), true);
@@ -117,9 +125,11 @@ public final class PilotNativeLocator {
 
         String explicitDir = firstNonBlank(System.getProperty(PROP_NATIVE_DIR), System.getenv(ENV_NATIVE_DIR));
         if (explicitDir != null) {
-            Path base = Path.of(explicitDir).toAbsolutePath().normalize();
-            dirs.add(base);
-            dirs.add(base.resolve(triple));
+            Path base = parsePathSafe(explicitDir);
+            if (base != null) {
+                dirs.add(base);
+                dirs.add(base.resolve(triple));
+            }
         }
 
         Path codeDir = codeSourceDirectory();
@@ -138,9 +148,11 @@ public final class PilotNativeLocator {
 
         String dataDir = firstNonBlank(System.getProperty("pilot.data.dir"), System.getenv("PILOT_DATA_DIR"));
         if (dataDir != null) {
-            Path data = Path.of(dataDir).toAbsolutePath().normalize();
-            dirs.add(data.resolve("native").resolve(triple));
-            dirs.add(data.resolve("bin"));
+            Path data = parsePathSafe(dataDir);
+            if (data != null) {
+                dirs.add(data.resolve("native").resolve(triple));
+                dirs.add(data.resolve("bin"));
+            }
         }
 
         return dirs;
@@ -197,6 +209,18 @@ public final class PilotNativeLocator {
             return defaultValue;
         }
         return !"false".equalsIgnoreCase(val.strip());
+    }
+
+    private static Path parsePathSafe(String raw) {
+        try {
+            return Path.of(raw).toAbsolutePath().normalize();
+        } catch (InvalidPathException ignored) {
+            return null;
+        }
+    }
+
+    private static String nullSafe(String value) {
+        return value == null ? "" : value;
     }
 
     private static String firstNonBlank(String a, String b) {

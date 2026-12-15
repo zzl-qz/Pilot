@@ -13,6 +13,8 @@ import com.pilot.core.util.ImageFiles;
  * <p>同时作为 {@link ImageFiles.NativeImageCodec} 的 {@link java.util.ServiceLoader} 实现，保持包依赖单向无环。
  */
 public final class PilotNativeMedia implements ImageFiles.NativeImageCodec {
+    private static final int MAX_INPUT_BYTES = 32 * 1024 * 1024;
+
     public PilotNativeMedia() {
     }
 
@@ -29,7 +31,7 @@ public final class PilotNativeMedia implements ImageFiles.NativeImageCodec {
 
     /** 校验图片完整性并解码尺寸（支持原生 WebP/PNG/JPEG/GIF/BMP，含像素炸弹上限保护）。 */
     public static Optional<ImageFiles.Inspection> inspect(byte[] bytes) {
-        if (bytes == null || bytes.length == 0 || !PilotNativeLibrary.isAvailable()) {
+        if (bytes == null || bytes.length == 0 || bytes.length > MAX_INPUT_BYTES || !PilotNativeLibrary.isAvailable()) {
             return Optional.empty();
         }
         String b64 = Base64.getEncoder().encodeToString(bytes);
@@ -46,7 +48,7 @@ public final class PilotNativeMedia implements ImageFiles.NativeImageCodec {
     /** 使用 SIMD Lanczos3 将图片标准化缩放并重编码为受控体积的 PNG 或 JPEG（含 WebP 自动转码缩放）。 */
     public static Optional<ImageFiles.Normalization> normalize(byte[] bytes, int maxDimension, int targetBytes,
         int hardLimitBytes) {
-        if (bytes == null || bytes.length == 0 || !PilotNativeLibrary.isAvailable()) {
+        if (bytes == null || bytes.length == 0 || bytes.length > MAX_INPUT_BYTES || !PilotNativeLibrary.isAvailable()) {
             return Optional.empty();
         }
         Map<String, Object> req = new LinkedHashMap<>();
@@ -54,16 +56,30 @@ public final class PilotNativeMedia implements ImageFiles.NativeImageCodec {
         req.put("max_dimension", Math.max(0, maxDimension));
         req.put("target_bytes", Math.max(0, targetBytes));
         req.put("hard_limit_bytes", Math.max(0, hardLimitBytes));
-        return PilotNativeLibrary.call("media.normalize", req).map(data -> {
+        return PilotNativeLibrary.call("media.normalize", req).flatMap(data -> {
             boolean ok = data.path("ok").asBoolean(false);
             if (!ok) {
-                return new ImageFiles.Normalization(false, null, null, null, 0, 0, false,
-                    data.path("reason").asString("图片标准化失败"));
+                return Optional.of(new ImageFiles.Normalization(false, null, null, null, 0, 0, false,
+                    data.path("reason").asString("图片标准化失败")));
             }
-            byte[] decoded = Base64.getDecoder().decode(data.path("base64").asString(""));
-            return new ImageFiles.Normalization(true, decoded, data.path("mime_type").asString(""),
+            byte[] decoded = decodeBase64Safe(data.path("base64").asString(""));
+            if (decoded == null || decoded.length == 0) {
+                return Optional.empty();
+            }
+            return Optional.of(new ImageFiles.Normalization(true, decoded, data.path("mime_type").asString(""),
                 data.path("extension").asString(""), data.path("width").asInt(0), data.path("height").asInt(0),
-                data.path("reencoded").asBoolean(false), "");
+                data.path("reencoded").asBoolean(false), ""));
         });
+    }
+
+    private static byte[] decodeBase64Safe(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return null;
+        }
+        try {
+            return Base64.getDecoder().decode(raw);
+        } catch (IllegalArgumentException ignored) {
+            return null;
+        }
     }
 }

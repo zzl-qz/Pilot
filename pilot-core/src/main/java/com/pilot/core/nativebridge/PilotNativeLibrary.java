@@ -27,6 +27,7 @@ import tools.jackson.databind.JsonNode;
 public final class PilotNativeLibrary {
     private static final Logger LOG = LoggerFactory.getLogger(PilotNativeLibrary.class);
     private static final long MAX_C_STRING_BYTES = 64L * 1024L * 1024L;
+    private static final int MAX_REQUEST_CHARS = 48 * 1024 * 1024;
     private static final Object INIT_LOCK = new Object();
 
     private static volatile LoadAttempt cachedAttempt;
@@ -34,7 +35,7 @@ public final class PilotNativeLibrary {
     private record LoadedHandle(Path path, String version, MethodHandle callHandle, MethodHandle freeHandle) {
     }
 
-    private record LoadAttempt(Path path, LoadedHandle handle) {
+    private record LoadAttempt(String configKey, Path path, LoadedHandle handle) {
     }
 
     private PilotNativeLibrary() {
@@ -63,6 +64,9 @@ public final class PilotNativeLibrary {
      * 库不可用、关闭或原生返回错误时返回 {@link Optional#empty()}，由调用方优雅回退。
      */
     public static Optional<JsonNode> call(String op, Object request) {
+        if (op == null || op.isBlank() || op.indexOf('\0') >= 0) {
+            return Optional.empty();
+        }
         LoadedHandle handle = resolveHandle();
         if (handle == null) {
             return Optional.empty();
@@ -72,6 +76,10 @@ public final class PilotNativeLibrary {
             reqJson = request == null ? "{}" : Jsons.toJson(request);
         } catch (RuntimeException e) {
             LOG.debug("序列化原生调用 {} 请求失败：{}", op, e.getMessage());
+            return Optional.empty();
+        }
+        if (reqJson.length() > MAX_REQUEST_CHARS || reqJson.indexOf('\0') >= 0) {
+            LOG.debug("原生调用 {} 请求载荷超限或包含非法 NUL 字节（len={}）", op, reqJson.length());
             return Optional.empty();
         }
         String rawResponse = invokeRaw(handle, op, reqJson);
@@ -102,6 +110,8 @@ public final class PilotNativeLibrary {
                 return null;
             }
             return respPtr.reinterpret(MAX_C_STRING_BYTES).getString(0);
+        } catch (VirtualMachineError e) {
+            throw e;
         } catch (Throwable t) {
             LOG.debug("FFM 调用 {} 异常：{}", op, t.getMessage());
             return null;
@@ -116,6 +126,8 @@ public final class PilotNativeLibrary {
         }
         try {
             freeHandle.invokeExact(ptr);
+        } catch (VirtualMachineError e) {
+            throw e;
         } catch (Throwable t) {
             LOG.debug("释放原生返回指针时忽略异常：{}", t.getMessage());
         }
@@ -125,22 +137,28 @@ public final class PilotNativeLibrary {
         if (!PilotNativeLocator.isNativeEnabled()) {
             return null;
         }
-        Optional<Path> located = PilotNativeLocator.findSharedLibrary();
-        if (located.isEmpty()) {
-            return null;
-        }
-        Path target = located.get();
+        String configKey = PilotNativeLocator.libraryConfigKey();
         LoadAttempt existing = cachedAttempt;
-        if (existing != null && target.equals(existing.path())) {
+        if (existing != null && configKey.equals(existing.configKey())) {
             return existing.handle();
         }
         synchronized (INIT_LOCK) {
             LoadAttempt current = cachedAttempt;
+            if (current != null && configKey.equals(current.configKey())) {
+                return current.handle();
+            }
+            Optional<Path> located = PilotNativeLocator.findSharedLibrary();
+            if (located.isEmpty()) {
+                cachedAttempt = new LoadAttempt(configKey, null, null);
+                return null;
+            }
+            Path target = located.get();
             if (current != null && target.equals(current.path())) {
+                cachedAttempt = new LoadAttempt(configKey, target, current.handle());
                 return current.handle();
             }
             LoadedHandle loaded = tryLoad(target);
-            cachedAttempt = new LoadAttempt(target, loaded);
+            cachedAttempt = new LoadAttempt(configKey, target, loaded);
             return loaded;
         }
     }
@@ -161,6 +179,8 @@ public final class PilotNativeLibrary {
             String version = readVersion(versionHandle, freeHandle);
             LOG.info("已通过 JDK 25 FFM 加载原生加速库 {} (v{})", libraryPath.getFileName(), version);
             return new LoadedHandle(libraryPath, version, callHandle, freeHandle);
+        } catch (VirtualMachineError e) {
+            throw e;
         } catch (Throwable t) {
             LOG.debug("无法加载原生加速库 {}，已记录负缓存并回退纯 Java 实现：{}", libraryPath, t.getMessage());
             return null;
@@ -175,6 +195,8 @@ public final class PilotNativeLibrary {
                 return "unknown";
             }
             return ptr.reinterpret(128).getString(0);
+        } catch (VirtualMachineError e) {
+            throw e;
         } catch (Throwable t) {
             return "unknown";
         } finally {

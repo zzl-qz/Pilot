@@ -3,6 +3,8 @@ package com.pilot.core.nativebridge;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 import org.slf4j.Logger;
@@ -24,13 +26,15 @@ public final class FramedPtyProcess extends Process {
     private static final int MAX_FRAME_CHUNK_BYTES = 1024 * 1024;
 
     private final Process delegate;
+    private final OutputStream rawOut;
     private final Object writeLock = new Object();
     private final OutputStream framedOut;
     private boolean closed;
 
     FramedPtyProcess(Process delegate) {
-        this.delegate = delegate;
-        this.framedOut = new FramedOutputStream(delegate.getOutputStream());
+        this.delegate = Objects.requireNonNull(delegate, "delegate must not be null");
+        this.rawOut = delegate.getOutputStream();
+        this.framedOut = new FramedOutputStream();
     }
 
     /** 即时同步三端 PTY/ConPTY 窗口尺寸（线程安全，与输入流互斥写帧）。 */
@@ -38,14 +42,13 @@ public final class FramedPtyProcess extends Process {
         int safeCols = Math.clamp(cols, 20, 400);
         int safeRows = Math.clamp(rows, 5, 200);
         synchronized (writeLock) {
-            if (closed) {
+            if (closed || !delegate.isAlive()) {
                 return;
             }
-            OutputStream raw = delegate.getOutputStream();
             byte[] frame = new byte[] {FRAME_RESIZE, (byte)((safeCols >> 8) & 0xFF), (byte)(safeCols & 0xFF),
                 (byte)((safeRows >> 8) & 0xFF), (byte)(safeRows & 0xFF)};
-            raw.write(frame);
-            raw.flush();
+            rawOut.write(frame);
+            rawOut.flush();
         }
     }
 
@@ -104,13 +107,22 @@ public final class FramedPtyProcess extends Process {
         return delegate.toHandle();
     }
 
+    @Override
+    public ProcessHandle.Info info() {
+        return delegate.info();
+    }
+
+    @Override
+    public boolean supportsNormalTermination() {
+        return delegate.supportsNormalTermination();
+    }
+
+    @Override
+    public CompletableFuture<Process> onExit() {
+        return delegate.onExit().thenApply(ignored -> this);
+    }
+
     private final class FramedOutputStream extends OutputStream {
-        private final OutputStream raw;
-
-        FramedOutputStream(OutputStream raw) {
-            this.raw = raw;
-        }
-
         @Override
         public void write(int b) throws IOException {
             write(new byte[] {(byte)b}, 0, 1);
@@ -118,7 +130,8 @@ public final class FramedPtyProcess extends Process {
 
         @Override
         public void write(byte[] b, int off, int len) throws IOException {
-            if (len <= 0) {
+            Objects.checkFromIndexSize(off, len, b.length);
+            if (len == 0) {
                 return;
             }
             synchronized (writeLock) {
@@ -131,12 +144,12 @@ public final class FramedPtyProcess extends Process {
                     int chunk = Math.min(remaining, MAX_FRAME_CHUNK_BYTES);
                     byte[] header = new byte[] {FRAME_DATA, (byte)((chunk >> 24) & 0xFF), (byte)((chunk >> 16) & 0xFF),
                         (byte)((chunk >> 8) & 0xFF), (byte)(chunk & 0xFF)};
-                    raw.write(header);
-                    raw.write(b, cursor, chunk);
+                    rawOut.write(header);
+                    rawOut.write(b, cursor, chunk);
                     cursor += chunk;
                     remaining -= chunk;
                 }
-                raw.flush();
+                rawOut.flush();
             }
         }
 
@@ -144,7 +157,7 @@ public final class FramedPtyProcess extends Process {
         public void flush() throws IOException {
             synchronized (writeLock) {
                 if (!closed) {
-                    raw.flush();
+                    rawOut.flush();
                 }
             }
         }
@@ -155,12 +168,13 @@ public final class FramedPtyProcess extends Process {
                 if (!closed) {
                     closed = true;
                     try {
-                        raw.write(FRAME_EOF);
-                        raw.flush();
+                        rawOut.write(FRAME_EOF);
+                        rawOut.flush();
                     } catch (IOException ignored) {
                         LOG.trace("关闭 PTY 帧输入流时忽略 EOF 写入失败：{}", ignored.getMessage());
+                    } finally {
+                        rawOut.close();
                     }
-                    raw.close();
                 }
             }
         }
