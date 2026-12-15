@@ -24,6 +24,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.pilot.core.nativebridge.PilotNativeWatcher;
 import com.pilot.core.util.FileNames;
 import com.pilot.core.util.HostOs;
 import com.pilot.core.workspace.PathValidator;
@@ -37,12 +38,14 @@ final class WorkspaceSymbolCache {
     private static final int MAX_WORKSPACES = 16;
     private static final int MAX_WORKSPACE_FILES = 30_000;
     private static final int MAX_WALK_DEPTH = 16;
+    private static final int WATCHER_FAST_PATH_MIN_FILES = 500;
+    private static final long WATCHER_FAST_PATH_WINDOW_NANOS = 5_000_000_000L;
     static final long MAX_SYMBOL_FILE_BYTES = 512L * 1024L;
 
     private static final Set<String> ALLOWED_DOT_DIRS = Set.of(".github", ".mvn");
-    private static final Set<String> SKIPPED_DIRS = Set.of(".git", ".gradle", ".idea", ".vscode", "node_modules",
-        "target", "build", "dist", "out", ".next", ".nuxt", ".svelte-kit", ".turbo", ".cache", ".playwright-cli",
-        ".pilot", ".pilot-eval", ".pilot-maintenance", ".pilot-tmp", ".tmp-check", ".venv", "venv", "__pycache__",
+    static final Set<String> SKIPPED_DIRS = Set.of(".git", ".gradle", ".idea", ".vscode", "node_modules", "target",
+        "build", "dist", "out", ".next", ".nuxt", ".svelte-kit", ".turbo", ".cache", ".playwright-cli", ".pilot",
+        ".pilot-eval", ".pilot-maintenance", ".pilot-tmp", ".tmp-check", ".venv", "venv", "__pycache__",
         ".pytest_cache", ".mypy_cache", ".ruff_cache", ".pnpm-store", ".yarn", "coverage", "logs");
     private static final Set<String> SKIPPED_FILES = Set.of(".ds_store", "thumbs.db", "desktop.ini");
 
@@ -50,7 +53,11 @@ final class WorkspaceSymbolCache {
     private final Map<String, WorkspaceEntry> workspaces = new LinkedHashMap<>(16, 0.75f, true) {
         @Override
         protected boolean removeEldestEntry(Map.Entry<String, WorkspaceEntry> eldest) {
-            return size() > MAX_WORKSPACES;
+            if (size() > MAX_WORKSPACES) {
+                eldest.getValue().closeWatcher();
+                return true;
+            }
+            return false;
         }
     };
 
@@ -69,18 +76,68 @@ final class WorkspaceSymbolCache {
         List<MultiLanguageSymbolExtractor.ExtractedSymbol> symbols) {
     }
 
-    /** 刷新并返回工作区文件与可选符号快照；未修改文件直接复用内存缓存。 */
+    /** 刷新并返回工作区文件与可选符号快照；未修改文件直接复用内存缓存，大仓在窗口内由原生监听增量更新。 */
     Snapshot snapshot(PathValidator validator, boolean includeSymbols) {
         Path root = validator.root();
         WorkspaceEntry workspace = getOrCreateWorkspace(root);
         synchronized (workspace.lock) {
+            boolean largeAndFresh = workspace.initialized && workspace.watcher != null
+                && workspace.files.size() >= WATCHER_FAST_PATH_MIN_FILES && (!includeSymbols || workspace.symbolsWarm)
+                && (System.nanoTime() - workspace.lastFullWalkNanos) < WATCHER_FAST_PATH_WINDOW_NANOS;
+            if (largeAndFresh) {
+                PilotNativeWatcher.DrainResult drained = workspace.watcher.drain();
+                if (drained.active() && !drained.overflowed()) {
+                    if (!drained.changedPaths().isEmpty()) {
+                        applyWatcherDelta(validator, workspace, includeSymbols, drained.changedPaths());
+                    }
+                    List<FileEntry> ordered = new ArrayList<>(workspace.files.values());
+                    ordered.sort(Comparator.comparing(FileEntry::path, String.CASE_INSENSITIVE_ORDER));
+                    return new Snapshot(List.copyOf(ordered), workspace.lastTruncated);
+                }
+            }
+            if (workspace.watcher == null) {
+                workspace.watcher = PilotNativeWatcher.start(root).orElse(null);
+            }
             Set<String> seen = new HashSet<>();
             AtomicBoolean truncated = new AtomicBoolean(false);
             walkWorkspace(validator, workspace, includeSymbols, seen, truncated);
             workspace.files.keySet().removeIf(path -> !seen.contains(path));
+            workspace.initialized = true;
+            workspace.lastFullWalkNanos = System.nanoTime();
+            workspace.lastTruncated = truncated.get();
+            if (includeSymbols) {
+                workspace.symbolsWarm = true;
+            }
+            if (workspace.watcher != null) {
+                workspace.watcher.drain();
+            }
             List<FileEntry> ordered = new ArrayList<>(workspace.files.values());
             ordered.sort(Comparator.comparing(FileEntry::path, String.CASE_INSENSITIVE_ORDER));
             return new Snapshot(List.copyOf(ordered), truncated.get());
+        }
+    }
+
+    private void applyWatcherDelta(PathValidator validator, WorkspaceEntry workspace, boolean includeSymbols,
+        List<String> changedPaths) {
+        Path root = validator.root();
+        for (String raw : changedPaths) {
+            String relPath = raw.replace('\\', '/');
+            Path file = root.resolve(relPath).normalize();
+            if (!file.startsWith(root) || !Files.isRegularFile(file) || Files.isSymbolicLink(file)
+                || !validator.allows(file)) {
+                workspace.files.remove(relPath);
+                continue;
+            }
+            String fileName = file.getFileName() == null ? "" : file.getFileName().toString();
+            if (SKIPPED_FILES.contains(fileName.toLowerCase(Locale.ROOT))) {
+                continue;
+            }
+            try {
+                BasicFileAttributes attrs = Files.readAttributes(file, BasicFileAttributes.class);
+                workspace.files.put(relPath, buildEntry(file, relPath, attrs, includeSymbols, workspace.parseCount));
+            } catch (IOException e) {
+                workspace.files.remove(relPath);
+            }
         }
     }
 
@@ -133,8 +190,12 @@ final class WorkspaceSymbolCache {
             return;
         }
         String key = canonicalWorkspaceKey(workspaceRoot);
+        WorkspaceEntry removed;
         synchronized (workspaces) {
-            workspaces.remove(key);
+            removed = workspaces.remove(key);
+        }
+        if (removed != null) {
+            removed.closeWatcher();
         }
     }
 
@@ -273,5 +334,19 @@ final class WorkspaceSymbolCache {
         final Object lock = new Object();
         final Map<String, FileEntry> files = new HashMap<>();
         final AtomicLong parseCount = new AtomicLong(0);
+        PilotNativeWatcher watcher;
+        boolean initialized;
+        boolean symbolsWarm;
+        boolean lastTruncated;
+        long lastFullWalkNanos;
+
+        void closeWatcher() {
+            synchronized (lock) {
+                if (watcher != null) {
+                    watcher.close();
+                    watcher = null;
+                }
+            }
+        }
     }
 }

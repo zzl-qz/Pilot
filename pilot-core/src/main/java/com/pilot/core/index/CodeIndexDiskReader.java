@@ -35,9 +35,18 @@ final class CodeIndexDiskReader {
         if (existing != null && existing.contentSha256().equals(sha256)) {
             return null;
         }
-        List<String> lines = splitLines(new String(rawBytes, StandardCharsets.UTF_8));
+        String rawText = new String(rawBytes, StandardCharsets.UTF_8);
+        String ext = FileNames.extension(realFile);
+        if (extractor instanceof TreeSitterSymbolExtractor treeSitter) {
+            var nativeBundle = treeSitter.extractWithIdentifiers(relativePath, ext, rawText);
+            if (nativeBundle.isPresent()) {
+                return new FileIndexSnapshot(relativePath, sha256, modifiedMillis, fileSizeBytes,
+                    nativeBundle.get().symbols(), nativeBundle.get().identifiers());
+            }
+        }
+        List<String> lines = splitLines(rawText);
         List<SymbolEntry> symbols = extractor.extractSymbols(relativePath, lines);
-        List<String> masked = BraceBlockSupport.stripCommentsAndStrings(lines, FileNames.extension(realFile));
+        List<String> masked = BraceBlockSupport.stripCommentsAndStrings(lines, ext);
         Set<String> identifiers = BraceBlockSupport.extractIdentifiers(masked);
         return new FileIndexSnapshot(relativePath, sha256, modifiedMillis, fileSizeBytes, symbols, identifiers);
     }

@@ -25,6 +25,7 @@ import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import com.pilot.core.nativebridge.PilotNativeAst;
 import com.pilot.core.permission.SensitiveFileGuard;
 import com.pilot.core.tool.file.SearchTool;
 import com.pilot.core.util.FileNames;
@@ -603,6 +604,18 @@ public final class FileOutline {
     }
 
     static List<Symbol> extract(String ext, String[] lines) {
+        if (ext != null && !ext.isBlank() && lines != null && lines.length > 0) {
+            var nativeAst = PilotNativeAst.extract(ext, String.join("\n", lines), false);
+            if (nativeAst.isPresent()) {
+                List<Symbol> mapped = new ArrayList<>(nativeAst.get().symbols().size());
+                for (PilotNativeAst.SymbolInfo info : nativeAst.get().symbols()) {
+                    String kind = mapNativeKind(info.kind());
+                    String label = info.signature().isBlank() ? info.name() : clipSignature(info.signature());
+                    mapped.add(new Symbol(info.startLine(), info.name(), kind, label, info.nested()));
+                }
+                return mapped;
+            }
+        }
         return switch (ext) {
             case "java" -> extractJava(lines);
             case "kt", "kts" -> extractKotlin(lines);
@@ -613,6 +626,24 @@ public final class FileOutline {
             case "c", "h", "cc", "cpp", "cxx", "hpp", "hh", "cs" -> extractCFamily(lines);
             case "md", "markdown" -> extractMarkdown(lines);
             default -> extractGeneric(lines);
+        };
+    }
+
+    private static String mapNativeKind(String raw) {
+        if (raw == null) {
+            return "function";
+        }
+        return switch (raw.toUpperCase(Locale.ROOT)) {
+            case "CLASS" -> "class";
+            case "STRUCT" -> "struct";
+            case "INTERFACE" -> "interface";
+            case "TRAIT" -> "trait";
+            case "MOD" -> "mod";
+            case "RECORD" -> "record";
+            case "ENUM" -> "enum";
+            case "TYPE_ALIAS" -> "type";
+            case "METHOD", "CONSTRUCTOR", "TEST" -> "method";
+            default -> "function";
         };
     }
 

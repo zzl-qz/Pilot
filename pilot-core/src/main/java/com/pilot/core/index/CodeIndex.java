@@ -20,14 +20,16 @@ import java.util.concurrent.ConcurrentHashMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.pilot.core.nativebridge.PilotNativeWatcher;
 import com.pilot.core.permission.SensitiveFileGuard;
 import com.pilot.core.util.Texts;
 import com.pilot.kit.util.Checks;
 
 /**
- * 工作区增量代码索引：结合 mtime/size 快路径与 SHA-256 哈希跳过未改文件，并发安全提供符号定义与引用反查。
+ * 工作区增量代码索引：结合原生文件监听（{@code notify}）、mtime/size 快路径与 SHA-256 哈希跳过未改文件，
+ * 优先通过 Rust {@code tree-sitter} 真 AST 并发安全提供符号定义与引用反查。
  */
-public final class CodeIndex {
+public final class CodeIndex implements AutoCloseable {
     private static final Logger LOGGER = LoggerFactory.getLogger(CodeIndex.class);
 
     private final Path workspaceRoot;
@@ -36,15 +38,17 @@ public final class CodeIndex {
     private final Map<String, List<SymbolEntry>> symbolsByName = new ConcurrentHashMap<>();
     private final Object refreshLock = new Object();
     private volatile long lastRefreshNanos;
+    private PilotNativeWatcher nativeWatcher;
+    private boolean fullScanCompleted;
 
     /**
-     * 使用默认语言提取器（Java / TypeScript / JavaScript / Python）构造工作区代码索引。
+     * 使用默认语言提取器（优先 Rust {@code tree-sitter} 多语言 AST，缺失时回退 Java / TypeScript / Python 内置提取器）构造工作区代码索引。
      *
      * <p>示例：{@code CodeIndex index = new CodeIndex(Path.of("/repo"));}
      */
     public CodeIndex(Path workspaceRoot) {
-        this(workspaceRoot,
-            List.of(new JavaSymbolExtractor(), new TypeScriptSymbolExtractor(), new PythonSymbolExtractor()));
+        this(workspaceRoot, List.of(new TreeSitterSymbolExtractor(), new JavaSymbolExtractor(),
+            new TypeScriptSymbolExtractor(), new PythonSymbolExtractor()));
     }
 
     /**
@@ -70,12 +74,23 @@ public final class CodeIndex {
         return refreshWorkspace(Duration.ZERO);
     }
 
-    /** 带最小刷新冷却窗口的全工作区增量扫描；在冷却窗口内跳过重复遍历以降低热点工具调用开销。 */
+    /** 带最小刷新冷却窗口的全工作区增量扫描；在冷却窗口内利用原生 OS 文件监听即时消费增量变更，避免重复全盘遍历。 */
     public int refreshWorkspace(Duration cooldown) throws IOException {
         synchronized (refreshLock) {
-            if (cooldown != null && !cooldown.isZero() && !cooldown.isNegative() && lastRefreshNanos != 0L
-                && (System.nanoTime() - lastRefreshNanos) < cooldown.toNanos()) {
-                return 0;
+            boolean inCooldown = cooldown != null && !cooldown.isZero() && !cooldown.isNegative()
+                && lastRefreshNanos != 0L && (System.nanoTime() - lastRefreshNanos) < cooldown.toNanos();
+            if (inCooldown) {
+                if (fullScanCompleted && nativeWatcher != null) {
+                    PilotNativeWatcher.DrainResult drained = nativeWatcher.drain();
+                    if (drained.active() && !drained.overflowed()) {
+                        return drained.changedPaths().isEmpty() ? 0 : applyWatcherDeltaLocked(drained.changedPaths());
+                    }
+                } else {
+                    return 0;
+                }
+            }
+            if (nativeWatcher == null) {
+                nativeWatcher = PilotNativeWatcher.start(workspaceRoot).orElse(null);
             }
             Set<String> seenPaths = new HashSet<>();
             SensitiveFileGuard.WorkspaceGuard sensitiveGuard = SensitiveFileGuard.forWorkspace(workspaceRoot);
@@ -83,8 +98,45 @@ public final class CodeIndex {
             Files.walkFileTree(workspaceRoot, visitor);
             snapshots.keySet().stream().filter(path -> !seenPaths.contains(path)).toList()
                 .forEach(this::removeSnapshotLocked);
+            fullScanCompleted = true;
+            if (nativeWatcher != null) {
+                nativeWatcher.drain();
+            }
             lastRefreshNanos = System.nanoTime();
             return visitor.reindexedCount;
+        }
+    }
+
+    private int applyWatcherDeltaLocked(List<String> changedPaths) {
+        int updated = 0;
+        SensitiveFileGuard.WorkspaceGuard sensitiveGuard = SensitiveFileGuard.forWorkspace(workspaceRoot);
+        for (String rel : changedPaths) {
+            String normalized = CodeIndexDiskReader.normalizeRelativeKey(rel);
+            if (normalized.isEmpty()) {
+                continue;
+            }
+            Path candidate = workspaceRoot.resolve(normalized).normalize();
+            if (!candidate.startsWith(workspaceRoot)) {
+                continue;
+            }
+            if (!Files.isRegularFile(candidate) || sensitiveGuard.checkFile(normalized, candidate).blocked()) {
+                if (removeSnapshotLocked(normalized)) {
+                    updated++;
+                }
+            } else if (isRealPathInsideWorkspace(candidate)) {
+                updated += indexRegularFile(candidate, normalized, false);
+            }
+        }
+        return updated;
+    }
+
+    @Override
+    public void close() {
+        synchronized (refreshLock) {
+            if (nativeWatcher != null) {
+                nativeWatcher.close();
+                nativeWatcher = null;
+            }
         }
     }
 

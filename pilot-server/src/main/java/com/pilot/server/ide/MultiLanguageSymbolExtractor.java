@@ -16,6 +16,7 @@ import com.pilot.core.index.PythonSymbolExtractor;
 import com.pilot.core.index.SymbolEntry;
 import com.pilot.core.index.SymbolKind;
 import com.pilot.core.index.TypeScriptSymbolExtractor;
+import com.pilot.core.nativebridge.PilotNativeAst;
 import com.pilot.core.util.FileNames;
 import com.pilot.core.util.Texts;
 
@@ -116,6 +117,16 @@ final class MultiLanguageSymbolExtractor {
         }
         String normalizedPath = relativePath.replace('\\', '/');
         String ext = FileNames.extension(normalizedPath);
+        var nativeAst = PilotNativeAst.extract(ext, String.join("\n", lines), false);
+        if (nativeAst.isPresent()) {
+            List<ExtractedSymbol> mapped = new ArrayList<>(nativeAst.get().symbols().size());
+            for (PilotNativeAst.SymbolInfo info : nativeAst.get().symbols()) {
+                String sig = info.signature().isBlank() ? info.name() : clip(info.signature());
+                mapped.add(new ExtractedSymbol(info.name(), mapNativeKind(info.kind()), normalizedPath,
+                    info.startLine(), info.endLine(), sig, info.containerName()));
+            }
+            return List.copyOf(mapped);
+        }
         if ("java".equals(ext)) {
             return extractJava(normalizedPath, lines);
         }
@@ -138,6 +149,30 @@ final class MultiLanguageSymbolExtractor {
             return extractJson(normalizedPath, lines);
         }
         return extractSupplemental(ext, normalizedPath, lines);
+    }
+
+    private static String mapNativeKind(String raw) {
+        if (raw == null) {
+            return "function";
+        }
+        return switch (raw.toUpperCase(Locale.ROOT)) {
+            case "CLASS" -> "class";
+            case "STRUCT" -> "struct";
+            case "INTERFACE" -> "interface";
+            case "TRAIT" -> "trait";
+            case "MOD" -> "mod";
+            case "RECORD" -> "record";
+            case "ENUM" -> "enum";
+            case "METHOD" -> "method";
+            case "CONSTRUCTOR" -> "constructor";
+            case "TYPE_ALIAS" -> "type";
+            case "CONSTANT" -> "constant";
+            case "KEYFRAMES" -> "keyframes";
+            case "SELECTOR" -> "selector";
+            case "KEY" -> "key";
+            case "TEST" -> "test";
+            default -> "function";
+        };
     }
 
     private List<ExtractedSymbol> extractJava(String path, List<String> lines) {
