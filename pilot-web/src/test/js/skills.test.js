@@ -28,7 +28,7 @@ const SKILLS = [
   },
   {
     name: 'no-command',
-    description: '没有快捷指令的技能不应进命令菜单。',
+    description: '未声明 command 的外部技能以 /<name> 回落进命令菜单。',
     command: null,
     source: 'user'
   }
@@ -36,13 +36,16 @@ const SKILLS = [
 
 test('skill payloads map to command shape with skill markers', () => {
   const commands = toSkillCommands(SKILLS);
-  assert.equal(commands.length, 2, '没有 command 的技能不进命令菜单');
+  assert.equal(commands.length, 3, '未声明 command 的合法技能以 /<name> 回落进命令菜单');
   const review = commands.find((command) => command.name === '/review');
   assert.equal(review.skill, 'commit-review');
   assert.equal(review.kind, 'skill');
   assert.equal(review.prompt, null, '技能没有本地展开模板，发送时由后端注入指引');
   assert.match(review.hint, /（技能）/);
   assert.match(review.hint, /参数 \[文件路径或关注点\]/);
+  const fallback = commands.find((command) => command.name === '/no-command');
+  assert.equal(fallback.skill, 'no-command');
+  assert.equal(fallback.kind, 'skill');
 });
 
 test('skill commands shadow same-name builtin commands', () => {
@@ -53,10 +56,11 @@ test('skill commands shadow same-name builtin commands', () => {
   assert.equal(review.skill, 'custom-review', '同名时技能遮蔽内置：显式安装是更强的意图');
   assert.equal(commands.length, QUICK_COMMANDS.length, '同名合并不增加条目');
   const plain = mergeCommands(QUICK_COMMANDS, toSkillCommands(SKILLS));
-  // SKILLS 有两条指令：/review 遮蔽同名内置、/release 新增，净增 1 条
-  assert.equal(plain.length, QUICK_COMMANDS.length + 1);
+  // SKILLS 有三条指令：/review 遮蔽同名内置、/release 与 /no-command 新增，净增 2 条
+  assert.equal(plain.length, QUICK_COMMANDS.length + 2);
   assert.equal(plain.find((command) => command.name === '/review').skill, 'commit-review');
   assert.equal(plain.find((command) => command.name === '/release').skill, 'release-notes');
+  assert.equal(plain.find((command) => command.name === '/no-command').skill, 'no-command');
 });
 
 test('empty skill list keeps builtin commands untouched', () => {

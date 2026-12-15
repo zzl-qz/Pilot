@@ -96,6 +96,7 @@ test('parseSlashCommand 与 resolveActiveSlashMode 严格遵守词边界与大�
   assert.equal(resolveActiveSlashMode('/plan')?.badge, '只读规划');
   assert.equal(resolveActiveSlashMode('/review src/')?.badge, '独立审查');
   assert.equal(resolveActiveSlashMode('/browser https://a.test')?.badge, '浏览器任务');
+  assert.equal(resolveActiveSlashMode('/ego-browser https://a.test')?.badge, 'Ego Lite 浏览器');
   assert.equal(resolveActiveSlashMode('/teamwork 并行拆分')?.badge, '团队分工');
   assert.equal(resolveActiveSlashMode('/swarm 多模块')?.badge, '蜂群协同');
   assert.equal(resolveActiveSlashMode('/pipeline review')?.badge, '流水线编排');

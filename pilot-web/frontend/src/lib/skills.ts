@@ -22,30 +22,70 @@ export function isSkillEager(skill: SkillLike | null | undefined): boolean {
   return isSkillEnabled(skill) && (typeof skill?.eager === 'boolean' ? skill.eager : skill?.source !== 'builtin');
 }
 
+const FALLBACK_SKILL_NAME = /^[a-z][a-z0-9_-]{0,63}$/;
+const IMPLICIT_FALLBACK_RESERVED = new Set([
+  '/goal', '/plan', '/review', '/browser', '/compact', '/schedule',
+  '/effort', '/btw', '/test', '/fix', '/run', '/explain'
+]);
+
+/** 解析技能可用于 `/` 显式唤起的斜杠命令：显式 command 优先，缺失时回落为 `/<name>`。 */
+export function resolveSkillSlashName(skill: SkillLike | null | undefined): { name: string; explicit: boolean } | null {
+  if (!skill) return null;
+  const rawCommand = String(skill.command || '').trim();
+  if (rawCommand) {
+    const normalized = rawCommand.startsWith('/') ? rawCommand : `/${rawCommand}`;
+    return { name: normalized, explicit: true };
+  }
+  const skillName = String(skill.name || '').trim();
+  if (FALLBACK_SKILL_NAME.test(skillName)) {
+    const derived = `/${skillName}`;
+    if (IMPLICIT_FALLBACK_RESERVED.has(derived)) return null;
+    return { name: derived, explicit: false };
+  }
+  return null;
+}
+
 /**
  * 把技能清单（/api/skills 的 available 项）映射成快捷指令形状。
  *
  * <p>仅保留已启用的技能，并携带 eager / source 供渐进式 `/` 菜单区分常驻与按需内置技能。
+ * 未显式声明 {@code command} 的外部生态技能（如 {@code ~/.agents/skills/ego-browser}）回落为 {@code /<name>}，
+ * 同名时显式声明优先于回落名称。
  */
 export function toSkillCommands(available: readonly SkillLike[] | null | undefined): SkillCommand[] {
-  return (available || [])
-    .filter((skill): skill is SkillLike & { command: string } => Boolean(skill && skill.command && isSkillEnabled(skill)))
-    .map((skill) => {
-      const skillName = skill.name || '';
-      return {
-        name: skill.command,
-        label: skillName,
-        hint: String(skill.description || '')
-          + (skill.argumentHint ? ` · 参数 ${skill.argumentHint}` : '')
-          + '（技能）',
-        aliases: skillName ? [skillName] : [],
-        kind: 'skill',
-        skill: skillName,
-        prompt: null,
-        eager: isSkillEager(skill),
-        source: skill.source
-      };
+  const enabled = (available || []).filter((skill): skill is SkillLike => Boolean(skill && isSkillEnabled(skill)));
+  const explicitCommands = new Set<string>();
+  for (const skill of enabled) {
+    const resolved = resolveSkillSlashName(skill);
+    if (resolved?.explicit) explicitCommands.add(resolved.name.toLowerCase());
+  }
+  const seen = new Set<string>();
+  const result: SkillCommand[] = [];
+  for (const skill of enabled) {
+    const resolved = resolveSkillSlashName(skill);
+    if (!resolved) continue;
+    const key = resolved.name.toLowerCase();
+    if (!resolved.explicit && explicitCommands.has(key)) continue;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const skillName = String(skill.name || '').trim();
+    const aliases = skillName ? [skillName] : [];
+    if (skillName === 'ego-browser') aliases.push('ego', 'egolite');
+    result.push({
+      name: resolved.name,
+      label: skillName,
+      hint: String(skill.description || '')
+        + (skill.argumentHint ? ` · 参数 ${skill.argumentHint}` : '')
+        + '（技能）',
+      aliases,
+      kind: 'skill',
+      skill: skillName,
+      prompt: null,
+      eager: isSkillEager(skill),
+      source: skill.source
     });
+  }
+  return result;
 }
 
 function matchesSkillQuery(skill: SkillLike, needle: string): boolean {
@@ -108,7 +148,8 @@ export function resolveSkillCommand(text: unknown, skillCommands: readonly Skill
   if (!match) {
     return null;
   }
-  const command = (skillCommands || []).find((item) => item.name === '/' + match[1]);
+  const needle = '/' + match[1].toLowerCase();
+  const command = (skillCommands || []).find((item) => item.name.toLowerCase() === needle);
   if (!command) {
     return null;
   }

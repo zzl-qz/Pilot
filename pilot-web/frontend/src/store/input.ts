@@ -180,6 +180,9 @@ export function createInputActions({ set, get }: StoreContext): StoreSlice<'regi
       let payloadContent: string;
       let mode = options?.mode ?? (get().ui.executionMode === 'plan' ? 'plan' : 'act');
       if (skillCall) {
+        if (skillCall.skill.toLowerCase() === 'ego-browser') {
+          mode = options?.mode ?? 'act';
+        }
         payloadContent = skillCall.args || DEFAULT_SKILL_CONTENT;
       } else if (slashCall?.command === '/plan') {
         get().setUi({ executionMode: 'plan' });
@@ -190,7 +193,8 @@ export function createInputActions({ set, get }: StoreContext): StoreSlice<'regi
       } else if (slashCall?.command === '/grill-me') {
         mode = options?.mode ?? 'plan';
         payloadContent = text;
-      } else if (slashCall?.command === '/goal' || slashCall?.command === '/browser' || slashCall?.command === '/boost') {
+      } else if (slashCall?.command === '/goal' || slashCall?.command === '/browser'
+        || slashCall?.command === '/ego-browser' || slashCall?.command === '/boost') {
         mode = options?.mode ?? 'act';
         payloadContent = text;
       } else {

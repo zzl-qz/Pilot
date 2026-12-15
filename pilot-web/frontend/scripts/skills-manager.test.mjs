@@ -7,6 +7,7 @@ import {
   isSkillEnabled,
   mergeCommands,
   partitionSkills,
+  resolveSkillCommand,
   toSkillCommands
 } from '../src/lib/skills.js';
 import { QUICK_COMMANDS } from '../src/lib/commands.js';
@@ -75,6 +76,29 @@ test('toSkillCommands 过滤禁用技能并透传 eager 与 source 字段', () =
   assert.equal(byName.get('/craft')?.source, 'builtin');
   assert.equal(byName.has('/audit'), false, '禁用的用户级技能不应进入命令表');
   assert.equal(byName.has('/mentor'), false, '禁用的内置技能不应进入命令表');
+});
+
+test('toSkillCommands 与 resolveSkillCommand 支持无 command 外部技能以 /<name> 兜底唤起并避让保留系统指令', () => {
+  const commands = toSkillCommands([
+    { name: 'ego-browser', description: 'Ego Lite 浏览器外部技能', source: 'user', enabled: true, eager: true },
+    { name: 'shuorenhua', description: '去 AI 味审稿', source: 'user', enabled: true, eager: true },
+    { name: 'plan', description: '同名外部规划技能（无显式 command）', source: 'user', enabled: true, eager: true },
+    { name: 'custom-explicit', command: '/shuorenhua', description: '显式声明优先', source: 'project', enabled: true, eager: true }
+  ]);
+  const byName = new Map(commands.map((item) => [item.name, item]));
+  assert.equal(byName.get('/ego-browser')?.skill, 'ego-browser');
+  assert.ok(byName.get('/ego-browser')?.aliases.includes('ego'));
+  assert.equal(byName.get('/shuorenhua')?.skill, 'custom-explicit', '显式 command 应优先于同名回落技能');
+  assert.equal(byName.has('/plan'), false, '未显式声明 command 的回落名不得劫持内置保留指令 /plan');
+
+  assert.deepEqual(
+    resolveSkillCommand('/EGO-BROWSER 打开 https://example.com', commands),
+    { skill: 'ego-browser', args: '打开 https://example.com' }
+  );
+  assert.deepEqual(
+    resolveSkillCommand('/ego-browser', commands),
+    { skill: 'ego-browser', args: '' }
+  );
 });
 
 test('selectVisibleSlashCommands 裸 `/` 折叠按需内置技能，输入关键词后全量检索且常驻优先', async () => {

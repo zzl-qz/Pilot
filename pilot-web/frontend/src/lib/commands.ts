@@ -170,6 +170,16 @@ export const QUICK_COMMANDS: BuiltinCommand[] = [
     argumentHint: '[复杂疑难问题或架构抉择]',
     aliases: ['boost', '深推理', '假设'],
     prompt: (args) => `/boost${args ? ` ${args}` : ''}`
+  },
+  {
+    name: '/ego-browser',
+    kind: 'mode',
+    keepPrefix: true,
+    label: 'Ego Lite 浏览器',
+    hint: '本轮显式路由至本机 Ego Lite 浏览器，复用登录态并保留安全护栏',
+    argumentHint: '[URL 或网页操作任务]',
+    aliases: ['ego', 'ego-browser', 'egolite'],
+    prompt: (args) => `/ego-browser${args ? ` ${args}` : ''}`
   }
 ];
 
@@ -228,6 +238,7 @@ export type SlashModeCommand =
   | '/plan'
   | '/review'
   | '/browser'
+  | '/ego-browser'
   | '/teamwork'
   | '/swarm'
   | '/pipeline'
@@ -264,6 +275,12 @@ const ACTIVE_SLASH_MODES: Readonly<Record<SlashModeCommand, ActiveSlashMode>> = 
     command: '/browser',
     badge: '浏览器任务',
     summary: '启用浏览器与独立子代理完成网页操作或验收',
+    tone: 'accent'
+  },
+  '/ego-browser': {
+    command: '/ego-browser',
+    badge: 'Ego Lite 浏览器',
+    summary: '本轮定向路由至本机 Ego Lite 浏览器，保留 Pilot 审批与证据链',
     tone: 'accent'
   },
   '/teamwork': {

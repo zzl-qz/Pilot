@@ -157,7 +157,7 @@ test('ComposerSuggestions groups slash commands, preserves prefixes for mode/ski
   const flatIndices = groups.flatMap((g) => g.entries.map((entry) => entry.index));
   assert.deepEqual(flatIndices, ordered.map((_, i) => i), '分组后键盘索引必须与渲染顺序严格一致');
 
-  for (const name of ['/goal', '/plan', '/review', '/browser', '/compact', '/schedule', '/release']) {
+  for (const name of ['/goal', '/plan', '/review', '/browser', '/ego-browser', '/compact', '/schedule', '/release']) {
     const cmd = ordered.find((item) => item.name === name);
     assert.equal(resolveSlashSelection(cmd), `${name} `, `${name} 选中后应保留前缀并附带尾部空格`);
     const chip = resolveSlashCommandChip(cmd);
@@ -276,6 +276,21 @@ test('submitInput routes /compact, /schedule, /plan, /goal, and /browser with st
     assert.equal(await useStore.getState().submitInput('/BROWSER 打开 https://example.com 验收'), true);
     assert.equal(sent.at(-1).body.mode, 'act');
     assert.equal(sent.at(-1).body.content, '/BROWSER 打开 https://example.com 验收');
+
+    // 7b. /ego-browser 在 plan 模式下同样强制 mode='act'（无论是否已加载 ego-browser 技能）
+    assert.equal(await useStore.getState().submitInput('/ego-browser 检查已登录页面'), true);
+    assert.equal(sent.at(-1).body.mode, 'act');
+    assert.equal(sent.at(-1).body.content, '/ego-browser 检查已登录页面');
+    assert.equal(sent.at(-1).body.skill, undefined);
+
+    useStore.setState({
+      skills: [{ name: 'ego-browser', description: 'Ego Lite 外部技能', source: 'user', enabled: true, eager: true }]
+    });
+    assert.equal(await useStore.getState().submitInput('/EGO-BROWSER 打开控制台'), true);
+    assert.equal(sent.at(-1).body.mode, 'act');
+    assert.equal(sent.at(-1).body.skill, 'ego-browser');
+    assert.equal(sent.at(-1).body.content, '打开控制台');
+    useStore.setState({ skills: [] });
 
     // 8. 词边界护栏：/planner 不应误命中 /plan
     useStore.getState().setUi({ executionMode: 'act' });
