@@ -13,9 +13,10 @@ import com.pilot.core.util.HostOs;
 /**
  * 跨平台原生动态库（{@code pilot_core_native}）与原生执行器（{@code pilot-exec}）路径发现。
  *
- * <p>同时支持显式配置（系统属性 / 环境变量）、打包目录（{@code native/<os>-<arch>/}）
- * 与本地源码开发目录（{@code pilot-native/target/release} 与 {@code debug}）。
- * 缺失时返回空 {@link Optional}，由上层无感回退到纯 Java 实现。
+ * <p>仅从可信位置发现原生产物：显式系统属性/环境变量、Pilot 自身安装目录（{@code codeSource} 旁
+ * {@code native/<os>-<arch>/}）、数据目录（{@code PILOT_DATA_DIR/native/<os>-<arch>/}），
+ * 以及本地 Maven 开发态 {@code target/classes} 对应的同源仓库构建目录；绝不扫描不受信任的当前工作目录
+ * {@code user.dir}，防范 CWE-426 恶意库劫持。
  */
 public final class PilotNativeLocator {
     public static final String PROP_NATIVE_ENABLED = "pilot.native.enabled";
@@ -130,12 +131,9 @@ public final class PilotNativeLocator {
                 dirs.add(parent.resolve("native").resolve(triple));
                 dirs.add(parent.resolve("native"));
             }
-            addDevTargetDirs(dirs, codeDir);
-        }
-
-        String userDir = System.getProperty("user.dir", "");
-        if (!userDir.isBlank()) {
-            addDevTargetDirs(dirs, Path.of(userDir).toAbsolutePath().normalize());
+            if (isDevBuildClassesDirectory(codeDir)) {
+                addDevTargetDirs(dirs, codeDir);
+            }
         }
 
         String dataDir = firstNonBlank(System.getProperty("pilot.data.dir"), System.getenv("PILOT_DATA_DIR"));
@@ -148,9 +146,24 @@ public final class PilotNativeLocator {
         return dirs;
     }
 
+    /** 仅当类路径直接指向本地 Maven 构建目录（target/classes）时才允许探测同源仓库的 pilot-native/target。 */
+    static boolean isDevBuildClassesDirectory(Path codeDir) {
+        if (codeDir == null || !Files.isDirectory(codeDir)) {
+            return false;
+        }
+        Path name = codeDir.getFileName();
+        Path parent = codeDir.getParent();
+        if (name == null || parent == null || parent.getFileName() == null) {
+            return false;
+        }
+        String leaf = name.toString();
+        return "target".equals(parent.getFileName().toString())
+            && ("classes".equals(leaf) || "test-classes".equals(leaf));
+    }
+
     private static void addDevTargetDirs(List<Path> dirs, Path start) {
         Path cursor = start;
-        for (int depth = 0; depth < 5 && cursor != null; depth++) {
+        for (int depth = 0; depth < 4 && cursor != null; depth++) {
             Path nativeRoot = cursor.resolve("pilot-native").resolve("target");
             dirs.add(nativeRoot.resolve("release"));
             dirs.add(nativeRoot.resolve("debug"));

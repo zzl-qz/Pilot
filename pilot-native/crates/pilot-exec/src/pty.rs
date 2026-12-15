@@ -1,4 +1,4 @@
-use portable_pty::{native_pty_system, CommandBuilder, PtySize};
+use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -81,6 +81,57 @@ fn parse_args(args: &[String]) -> Result<PtyArgs, String> {
     })
 }
 
+#[cfg(target_os = "windows")]
+struct WinJobGuard {
+    handle: windows_sys::Win32::Foundation::HANDLE,
+}
+
+#[cfg(target_os = "windows")]
+impl WinJobGuard {
+    fn attach(pid: Option<u32>) -> Option<Self> {
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+            SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        };
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
+        };
+
+        let pid = pid?;
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() || job == INVALID_HANDLE_VALUE {
+                return None;
+            }
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            );
+            let proc = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
+            if !proc.is_null() {
+                let _ = AssignProcessToJobObject(job, proc);
+                CloseHandle(proc);
+            }
+            Some(Self { handle: job })
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for WinJobGuard {
+    fn drop(&mut self) {
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self.handle);
+        }
+    }
+}
+
 pub fn run(args: &[String]) -> u8 {
     let parsed = match parse_args(args) {
         Ok(p) => p,
@@ -121,6 +172,9 @@ pub fn run(args: &[String]) -> u8 {
     };
     drop(pair.slave);
 
+    #[cfg(target_os = "windows")]
+    let _job_guard = WinJobGuard::attach(child.process_id());
+
     let mut reader = match pair.master.try_clone_reader() {
         Ok(r) => r,
         Err(e) => {
@@ -130,8 +184,8 @@ pub fn run(args: &[String]) -> u8 {
         }
     };
 
-    let writer = match pair.master.take_writer() {
-        Ok(w) => Arc::new(Mutex::new(w)),
+    let writer: Arc<Mutex<Option<Box<dyn Write + Send>>>> = match pair.master.take_writer() {
+        Ok(w) => Arc::new(Mutex::new(Some(w))),
         Err(e) => {
             eprintln!("pilot-exec pty: failed to take writer: {e}");
             let _ = child.kill();
@@ -139,7 +193,8 @@ pub fn run(args: &[String]) -> u8 {
         }
     };
 
-    let master = Arc::new(Mutex::new(pair.master));
+    let master: Arc<Mutex<Option<Box<dyn MasterPty + Send>>>> =
+        Arc::new(Mutex::new(Some(pair.master)));
 
     // Pump PTY master -> stdout
     let out_thread = thread::spawn(move || {
@@ -172,7 +227,15 @@ pub fn run(args: &[String]) -> u8 {
     });
 
     let status = child.wait();
-    // Ensure remaining PTY output is drained before exiting.
+
+    // Explicitly close PTY master/writer handles BEFORE waiting for output drain so a grandchild
+    // or blocked reader cannot deadlock exit.
+    if let Ok(mut w) = writer.lock() {
+        let _ = w.take();
+    }
+    if let Ok(mut m) = master.lock() {
+        let _ = m.take();
+    }
     let _ = out_thread.join();
 
     match status {
@@ -181,13 +244,16 @@ pub fn run(args: &[String]) -> u8 {
     }
 }
 
-fn pump_raw_stdin(stdin: &mut impl Read, writer: &Arc<Mutex<Box<dyn Write + Send>>>) {
+fn pump_raw_stdin(stdin: &mut impl Read, writer: &Arc<Mutex<Option<Box<dyn Write + Send>>>>) {
     let mut buf = [0u8; 4096];
     loop {
         match stdin.read(&mut buf) {
             Ok(0) | Err(_) => break,
             Ok(n) => {
-                if let Ok(mut w) = writer.lock() {
+                if let Ok(mut guard) = writer.lock() {
+                    let Some(w) = guard.as_mut() else {
+                        break;
+                    };
                     if w.write_all(&buf[..n]).is_err() {
                         break;
                     }
@@ -200,8 +266,8 @@ fn pump_raw_stdin(stdin: &mut impl Read, writer: &Arc<Mutex<Box<dyn Write + Send
 
 fn pump_framed_stdin(
     stdin: &mut impl Read,
-    writer: &Arc<Mutex<Box<dyn Write + Send>>>,
-    master: &Arc<Mutex<Box<dyn portable_pty::MasterPty + Send>>>,
+    writer: &Arc<Mutex<Option<Box<dyn Write + Send>>>>,
+    master: &Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>,
 ) {
     let mut tag = [0u8; 1];
     loop {
@@ -222,7 +288,10 @@ fn pump_framed_stdin(
                 if stdin.read_exact(&mut data).is_err() {
                     break;
                 }
-                if let Ok(mut w) = writer.lock() {
+                if let Ok(mut guard) = writer.lock() {
+                    let Some(w) = guard.as_mut() else {
+                        break;
+                    };
                     if w.write_all(&data).is_err() {
                         break;
                     }
@@ -236,13 +305,15 @@ fn pump_framed_stdin(
                 }
                 let cols = u16::from_be_bytes([sz[0], sz[1]]).clamp(20, 400);
                 let rows = u16::from_be_bytes([sz[2], sz[3]]).clamp(5, 200);
-                if let Ok(m) = master.lock() {
-                    let _ = m.resize(PtySize {
-                        rows,
-                        cols,
-                        pixel_width: 0,
-                        pixel_height: 0,
-                    });
+                if let Ok(mut guard) = master.lock() {
+                    if let Some(m) = guard.as_mut() {
+                        let _ = m.resize(PtySize {
+                            rows,
+                            cols,
+                            pixel_width: 0,
+                            pixel_height: 0,
+                        });
+                    }
                 }
             }
             FRAME_EOF => break,

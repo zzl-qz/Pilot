@@ -21,18 +21,20 @@ import tools.jackson.databind.JsonNode;
  * 基于 JDK 25 Foreign Function &amp; Memory (FFM) API 的进程内 Rust 动态库桥接。
  *
  * <p>只绑定 3 个 C ABI 符号（{@code pilot_native_version} / {@code pilot_native_call} /
- * {@code pilot_native_free}），每次调用使用受限 {@link Arena} 分配入参并在 {@code finally}
- * 中释放 Rust 侧返回的字符串指针，线程安全且零子进程开销。
+ * {@code pilot_native_free}），对加载成功与加载失败均按路径缓存（负缓存避免热路径重复加锁与重复映射），
+ * 每次调用使用受限 {@link Arena} 分配入参并在 {@code finally} 中释放 Rust 侧返回的字符串指针。
  */
 public final class PilotNativeLibrary {
     private static final Logger LOG = LoggerFactory.getLogger(PilotNativeLibrary.class);
     private static final long MAX_C_STRING_BYTES = 64L * 1024L * 1024L;
     private static final Object INIT_LOCK = new Object();
 
-    private static volatile LoadedHandle cachedHandle;
-    private static volatile Path cachedPath;
+    private static volatile LoadAttempt cachedAttempt;
 
     private record LoadedHandle(Path path, String version, MethodHandle callHandle, MethodHandle freeHandle) {
+    }
+
+    private record LoadAttempt(Path path, LoadedHandle handle) {
     }
 
     private PilotNativeLibrary() {
@@ -52,8 +54,7 @@ public final class PilotNativeLibrary {
     /** 重置缓存（仅用于测试切换显式路径或开关）。 */
     public static void resetForTests() {
         synchronized (INIT_LOCK) {
-            cachedHandle = null;
-            cachedPath = null;
+            cachedAttempt = null;
         }
     }
 
@@ -105,13 +106,18 @@ public final class PilotNativeLibrary {
             LOG.debug("FFM 调用 {} 异常：{}", op, t.getMessage());
             return null;
         } finally {
-            if (respPtr != null && !respPtr.equals(MemorySegment.NULL)) {
-                try {
-                    handle.freeHandle().invokeExact(respPtr);
-                } catch (Throwable ignored) {
-                    // 释放失败不中断业务主流程
-                }
-            }
+            freePointer(handle.freeHandle(), respPtr);
+        }
+    }
+
+    private static void freePointer(MethodHandle freeHandle, MemorySegment ptr) {
+        if (ptr == null || ptr.equals(MemorySegment.NULL)) {
+            return;
+        }
+        try {
+            freeHandle.invokeExact(ptr);
+        } catch (Throwable t) {
+            LOG.debug("释放原生返回指针时忽略异常：{}", t.getMessage());
         }
     }
 
@@ -124,17 +130,17 @@ public final class PilotNativeLibrary {
             return null;
         }
         Path target = located.get();
-        LoadedHandle existing = cachedHandle;
-        if (existing != null && target.equals(cachedPath)) {
-            return existing;
+        LoadAttempt existing = cachedAttempt;
+        if (existing != null && target.equals(existing.path())) {
+            return existing.handle();
         }
         synchronized (INIT_LOCK) {
-            if (cachedHandle != null && target.equals(cachedPath)) {
-                return cachedHandle;
+            LoadAttempt current = cachedAttempt;
+            if (current != null && target.equals(current.path())) {
+                return current.handle();
             }
             LoadedHandle loaded = tryLoad(target);
-            cachedPath = target;
-            cachedHandle = loaded;
+            cachedAttempt = new LoadAttempt(target, loaded);
             return loaded;
         }
     }
@@ -156,7 +162,7 @@ public final class PilotNativeLibrary {
             LOG.info("已通过 JDK 25 FFM 加载原生加速库 {} (v{})", libraryPath.getFileName(), version);
             return new LoadedHandle(libraryPath, version, callHandle, freeHandle);
         } catch (Throwable t) {
-            LOG.debug("无法加载原生加速库 {}，将自动回退纯 Java 实现：{}", libraryPath, t.getMessage());
+            LOG.debug("无法加载原生加速库 {}，已记录负缓存并回退纯 Java 实现：{}", libraryPath, t.getMessage());
             return null;
         }
     }
@@ -172,12 +178,7 @@ public final class PilotNativeLibrary {
         } catch (Throwable t) {
             return "unknown";
         } finally {
-            if (ptr != null && !ptr.equals(MemorySegment.NULL)) {
-                try {
-                    freeHandle.invokeExact(ptr);
-                } catch (Throwable ignored) {
-                }
-            }
+            freePointer(freeHandle, ptr);
         }
     }
 }

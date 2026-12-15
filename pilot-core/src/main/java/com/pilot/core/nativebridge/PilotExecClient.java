@@ -19,7 +19,7 @@ import com.pilot.kit.wire.Jsons;
 import tools.jackson.databind.JsonNode;
 
 /**
- * 原生执行器 {@code pilot-exec} 桥接客户端：提供三端 PTY/ConPTY、跨平台原生沙箱与进程级防休眠。
+ * 原生执行器 {@code pilot-exec} 桥接客户端：提供三端 PTY/ConPTY 与跨平台原生沙箱命令装配。
  */
 public final class PilotExecClient {
     private static final Logger LOG = LoggerFactory.getLogger(PilotExecClient.class);
@@ -29,8 +29,14 @@ public final class PilotExecClient {
         boolean sandboxAvailable) {
     }
 
-    private static volatile Path cachedProbePath;
-    private static volatile ProbeInfo cachedProbe;
+    public record SandboxSpec(Path workspace, Path workdir, Path tempDir, List<Path> writable, List<Path> denyWrite,
+        List<Path> denyRead, Set<Integer> denyPorts, boolean network, boolean readOnly, List<String> command) {
+    }
+
+    private record ProbeCache(Path path, ProbeInfo info) {
+    }
+
+    private static volatile ProbeCache cachedProbe;
 
     private PilotExecClient() {
     }
@@ -40,44 +46,47 @@ public final class PilotExecClient {
         return PilotNativeLocator.findExecBinary();
     }
 
-    /** 探测 {@code pilot-exec} 平台能力（结果按二进制路径缓存）。 */
+    /** 探测 {@code pilot-exec} 平台能力（对成功与失败均按路径缓存）。 */
     public static Optional<ProbeInfo> probe() {
         Optional<Path> bin = binary();
         if (bin.isEmpty()) {
             return Optional.empty();
         }
         Path path = bin.get();
-        if (path.equals(cachedProbePath) && cachedProbe != null) {
-            return Optional.of(cachedProbe);
+        ProbeCache cached = cachedProbe;
+        if (cached != null && path.equals(cached.path())) {
+            return Optional.ofNullable(cached.info());
         }
+        ProbeInfo info = runProbe(path);
+        cachedProbe = new ProbeCache(path, info);
+        return Optional.ofNullable(info);
+    }
+
+    private static ProbeInfo runProbe(Path path) {
         try {
             Process p = new ProcessBuilder(path.toString(), "probe").redirectErrorStream(true).start();
             byte[] out = p.getInputStream().readAllBytes();
             if (!p.waitFor(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
                 p.destroyForcibly();
-                return Optional.empty();
+                return null;
             }
             if (p.exitValue() != 0) {
-                return Optional.empty();
+                return null;
             }
             JsonNode node = Jsons.readTree(new String(out, StandardCharsets.UTF_8));
-            ProbeInfo info = new ProbeInfo(node.path("version").asString(""), node.path("os").asString(""),
+            return new ProbeInfo(node.path("version").asString(""), node.path("os").asString(""),
                 node.path("arch").asString(""), node.path("pty_supported").asBoolean(false),
                 node.path("sandbox_backend").asString(""), node.path("sandbox_available").asBoolean(false));
-            cachedProbePath = path;
-            cachedProbe = info;
-            return Optional.of(info);
         } catch (IOException | RuntimeException e) {
             LOG.debug("探测 pilot-exec 能力失败：{}", e.getMessage());
-            return Optional.empty();
+            return null;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            return Optional.empty();
+            return null;
         }
     }
 
     public static void resetForTests() {
-        cachedProbePath = null;
         cachedProbe = null;
     }
 
@@ -131,53 +140,29 @@ public final class PilotExecClient {
         return Optional.of(new FramedPtyProcess(builder.start()));
     }
 
-    /** 构建原生沙箱执行命令（macOS Seatbelt / Linux Landlock / Windows Restricted Token）。 */
-    public static Optional<List<String>> buildSandboxCommand(Path workspace, Path workdir, Path tempDir,
-        List<Path> writable, List<Path> denyWrite, List<Path> denyRead, Set<Integer> denyPorts, boolean network,
-        boolean readOnly, List<String> command) {
+    /** 构建原生沙箱执行命令（接收结构化 {@link SandboxSpec}，避免超长参数表）。 */
+    public static Optional<List<String>> buildSandboxCommand(SandboxSpec spec) {
         Optional<Path> binOpt = binary();
-        if (binOpt.isEmpty() || command == null || command.isEmpty()) {
+        if (binOpt.isEmpty() || spec == null || spec.command() == null || spec.command().isEmpty()) {
             return Optional.empty();
         }
         List<String> argv = new ArrayList<>();
         argv.add(binOpt.get().toString());
         argv.add("sandbox");
-        if (workspace != null) {
-            argv.add("--workspace");
-            argv.add(workspace.toString());
-        }
-        if (workdir != null) {
-            argv.add("--workdir");
-            argv.add(workdir.toString());
-        }
-        if (tempDir != null) {
-            argv.add("--temp");
-            argv.add(tempDir.toString());
-        }
-        if (readOnly) {
+        appendOptionalPath(argv, "--workspace", spec.workspace());
+        appendOptionalPath(argv, "--workdir", spec.workdir());
+        appendOptionalPath(argv, "--temp", spec.tempDir());
+        if (spec.readOnly()) {
             argv.add("--read-only");
-        } else if (writable != null) {
-            for (Path w : writable) {
-                argv.add("--write");
-                argv.add(w.toString());
-            }
+        } else {
+            appendPathFlags(argv, "--write", spec.writable());
         }
-        if (denyWrite != null) {
-            for (Path d : denyWrite) {
-                argv.add("--deny-write");
-                argv.add(d.toString());
-            }
-        }
-        if (denyRead != null) {
-            for (Path r : denyRead) {
-                argv.add("--deny-read");
-                argv.add(r.toString());
-            }
-        }
-        if (!network) {
+        appendPathFlags(argv, "--deny-write", spec.denyWrite());
+        appendPathFlags(argv, "--deny-read", spec.denyRead());
+        if (!spec.network()) {
             argv.add("--no-network");
-        } else if (denyPorts != null) {
-            for (Integer port : denyPorts) {
+        } else if (spec.denyPorts() != null) {
+            for (Integer port : spec.denyPorts()) {
                 if (port != null && port > 0 && port <= 65_535) {
                     argv.add("--deny-port");
                     argv.add(Integer.toString(port));
@@ -185,7 +170,26 @@ public final class PilotExecClient {
             }
         }
         argv.add("--");
-        argv.addAll(command);
+        argv.addAll(spec.command());
         return Optional.of(List.copyOf(argv));
+    }
+
+    private static void appendOptionalPath(List<String> argv, String flag, Path path) {
+        if (path != null) {
+            argv.add(flag);
+            argv.add(path.toString());
+        }
+    }
+
+    private static void appendPathFlags(List<String> argv, String flag, List<Path> paths) {
+        if (paths == null) {
+            return;
+        }
+        for (Path p : paths) {
+            if (p != null) {
+                argv.add(flag);
+                argv.add(p.toString());
+            }
+        }
     }
 }

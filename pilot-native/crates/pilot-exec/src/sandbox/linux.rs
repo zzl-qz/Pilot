@@ -5,20 +5,7 @@ use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
 
-const SYS_LANDLOCK_CREATE_RULESET: libc::c_long = {
-    #[cfg(target_arch = "x86_64")]
-    {
-        444
-    }
-    #[cfg(target_arch = "aarch64")]
-    {
-        444
-    }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-    {
-        444
-    }
-};
+const SYS_LANDLOCK_CREATE_RULESET: libc::c_long = 444;
 const SYS_LANDLOCK_ADD_RULE: libc::c_long = 445;
 const SYS_LANDLOCK_RESTRICT_SELF: libc::c_long = 446;
 
@@ -39,9 +26,10 @@ const LANDLOCK_ACCESS_FS_MAKE_FIFO: u64 = 1 << 10;
 const LANDLOCK_ACCESS_FS_MAKE_BLOCK: u64 = 1 << 11;
 const LANDLOCK_ACCESS_FS_MAKE_SYM: u64 = 1 << 12;
 
-const FS_READ_MASK: u64 =
-    LANDLOCK_ACCESS_FS_EXECUTE | LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR;
-const FS_WRITE_MASK: u64 = LANDLOCK_ACCESS_FS_WRITE_FILE
+const FS_FILE_READ_MASK: u64 = LANDLOCK_ACCESS_FS_EXECUTE | LANDLOCK_ACCESS_FS_READ_FILE;
+const FS_FILE_WRITE_MASK: u64 = LANDLOCK_ACCESS_FS_WRITE_FILE;
+const FS_DIR_READ_MASK: u64 = FS_FILE_READ_MASK | LANDLOCK_ACCESS_FS_READ_DIR;
+const FS_DIR_WRITE_MASK: u64 = FS_FILE_WRITE_MASK
     | LANDLOCK_ACCESS_FS_REMOVE_DIR
     | LANDLOCK_ACCESS_FS_REMOVE_FILE
     | LANDLOCK_ACCESS_FS_MAKE_CHAR
@@ -75,42 +63,72 @@ pub fn landlock_abi_version() -> i32 {
     rc as i32
 }
 
+/// Landlock alone cannot subtract `--deny-read` / `--deny-write` subpaths inside allowed roots
+/// nor isolate network namespaces; report `false` here so `OsSandbox` never bypasses `bwrap`
+/// or `strictMode()` fail-closed guarantees on Linux.
 pub fn is_available() -> bool {
-    landlock_abi_version() >= 1
+    false
 }
 
-fn add_path_rule(ruleset_fd: i32, path: &Path, access: u64) {
-    let Ok(cpath) = CString::new(path.as_os_str().as_bytes()) else {
-        return;
-    };
+fn add_path_rule(ruleset_fd: i32, path: &Path, is_dir: bool, allow_write: bool) -> Result<(), String> {
+    let cpath = CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| format!("invalid path: {}", path.display()))?;
     let fd = unsafe { libc::open(cpath.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
     if fd < 0 {
-        return;
+        return Err(format!("open O_PATH failed for {}", path.display()));
     }
+    let access = if is_dir {
+        if allow_write {
+            FS_DIR_READ_MASK | FS_DIR_WRITE_MASK
+        } else {
+            FS_DIR_READ_MASK
+        }
+    } else if allow_write {
+        FS_FILE_READ_MASK | FS_FILE_WRITE_MASK
+    } else {
+        FS_FILE_READ_MASK
+    };
     let attr = LandlockPathBeneathAttr {
         allowed_access: access,
         parent_fd: fd,
     };
-    unsafe {
-        let _ = libc::syscall(
+    let rc = unsafe {
+        libc::syscall(
             SYS_LANDLOCK_ADD_RULE,
             ruleset_fd,
             LANDLOCK_RULE_PATH_BENEATH,
             &attr as *const LandlockPathBeneathAttr,
             0u32,
-        );
+        )
+    };
+    unsafe {
         libc::close(fd);
     }
+    if rc != 0 {
+        return Err(format!(
+            "landlock_add_rule failed for {} (errno={})",
+            path.display(),
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(())
 }
 
 pub fn exec_sandboxed(cfg: &SandboxConfig) -> u8 {
-    if !is_available() {
+    if landlock_abi_version() < 1 {
         eprintln!("pilot-exec sandbox: Linux Landlock ABI unavailable on this kernel");
+        return 127;
+    }
+    // Fail closed whenever caller requests subpath denials or network isolation that Landlock cannot enforce.
+    if !cfg.deny_read.is_empty() || !cfg.deny_write.is_empty() || !cfg.allow_network {
+        eprintln!(
+            "pilot-exec sandbox: Linux Landlock cannot enforce --deny-read / --deny-write / --no-network; use bubblewrap (bwrap)"
+        );
         return 127;
     }
 
     let attr = LandlockRulesetAttr {
-        handled_access_fs: FS_READ_MASK | FS_WRITE_MASK,
+        handled_access_fs: FS_DIR_READ_MASK | FS_DIR_WRITE_MASK,
     };
     let ruleset_fd = unsafe {
         libc::syscall(
@@ -125,21 +143,52 @@ pub fn exec_sandboxed(cfg: &SandboxConfig) -> u8 {
         return 127;
     }
 
-    // Allow read-only across root filesystem; restrict writes strictly to approved roots & device nodes.
-    add_path_rule(ruleset_fd, Path::new("/"), FS_READ_MASK);
-    for dev in ["/dev/null", "/dev/zero", "/dev/tty", "/dev/ptmx", "/dev/pts"] {
-        add_path_rule(ruleset_fd, Path::new(dev), FS_READ_MASK | FS_WRITE_MASK);
+    let mut rules_ok = add_path_rule(ruleset_fd, Path::new("/"), true, false);
+    if rules_ok.is_ok() {
+        for dev in ["/dev/null", "/dev/zero", "/dev/tty", "/dev/ptmx"] {
+            let p = Path::new(dev);
+            if p.exists() {
+                if let Err(e) = add_path_rule(ruleset_fd, p, false, true) {
+                    rules_ok = Err(e);
+                    break;
+                }
+            }
+        }
     }
-    if let Some(tmp) = &cfg.temp_dir {
-        add_path_rule(ruleset_fd, tmp, FS_READ_MASK | FS_WRITE_MASK);
+    if rules_ok.is_ok() && Path::new("/dev/pts").is_dir() {
+        rules_ok = add_path_rule(ruleset_fd, Path::new("/dev/pts"), true, true);
     }
-    if !cfg.read_only {
+    if rules_ok.is_ok() {
+        if let Some(tmp) = &cfg.temp_dir {
+            if tmp.is_dir() {
+                rules_ok = add_path_rule(ruleset_fd, tmp, true, true);
+            }
+        }
+    }
+    if rules_ok.is_ok() && !cfg.read_only {
         if let Some(ws) = &cfg.workspace {
-            add_path_rule(ruleset_fd, ws, FS_READ_MASK | FS_WRITE_MASK);
+            if ws.is_dir() {
+                rules_ok = add_path_rule(ruleset_fd, ws, true, true);
+            }
         }
-        for root in &cfg.writable {
-            add_path_rule(ruleset_fd, root, FS_READ_MASK | FS_WRITE_MASK);
+        if rules_ok.is_ok() {
+            for root in &cfg.writable {
+                if root.is_dir() {
+                    if let Err(e) = add_path_rule(ruleset_fd, root, true, true) {
+                        rules_ok = Err(e);
+                        break;
+                    }
+                }
+            }
         }
+    }
+
+    if let Err(err) = rules_ok {
+        unsafe {
+            libc::close(ruleset_fd);
+        }
+        eprintln!("pilot-exec sandbox: {err}");
+        return 127;
     }
 
     unsafe {

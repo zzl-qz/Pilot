@@ -4,17 +4,17 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LUID};
 use windows_sys::Win32::Security::Authorization::{
-    SetEntriesInAclW, SetNamedSecurityInfoW, DENY_ACCESS, EXPLICIT_ACCESS_W, GRANT_ACCESS,
-    SE_FILE_OBJECT, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
+    GetNamedSecurityInfoW, SetEntriesInAclW, SetNamedSecurityInfoW, DENY_ACCESS, EXPLICIT_ACCESS_W,
+    GRANT_ACCESS, SE_FILE_OBJECT, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
 };
 use windows_sys::Win32::Security::{
-    AllocateAndInitializeSid, CreateRestrictedToken, FreeSid, GetTokenInformation,
-    TokenGroups, DACL_SECURITY_INFORMATION, DISABLE_MAX_PRIVILEGE, LUA_TOKEN, PSID,
+    AllocateAndInitializeSid, CreateRestrictedToken, FreeSid, GetTokenInformation, TokenGroups,
+    ACL, DACL_SECURITY_INFORMATION, DISABLE_MAX_PRIVILEGE, LUA_TOKEN, PSECURITY_DESCRIPTOR, PSID,
     SID_AND_ATTRIBUTES, SID_IDENTIFIER_AUTHORITY, TOKEN_ALL_ACCESS, TOKEN_GROUPS,
     WRITE_RESTRICTED,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ALL_ACCESS, FILE_GENERIC_WRITE, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+    FILE_GENERIC_WRITE, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
 };
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
@@ -23,13 +23,17 @@ use windows_sys::Win32::System::JobObjects::{
 };
 use windows_sys::Win32::System::Memory::LocalFree;
 use windows_sys::Win32::System::Threading::{
-    CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, OpenProcessToken,
-    WaitForSingleObject, CREATE_UNICODE_ENVIRONMENT, INFINITE, PROCESS_INFORMATION, STARTUPINFOW,
+    CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, OpenProcessToken, ResumeThread,
+    TerminateProcess, WaitForSingleObject, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, INFINITE,
+    PROCESS_INFORMATION, STARTUPINFOW,
 };
 
 const SECURITY_NT_AUTHORITY: SID_IDENTIFIER_AUTHORITY = SID_IDENTIFIER_AUTHORITY {
     Value: [0, 0, 0, 0, 0, 5],
 };
+
+/// Matches `pilot-sandbox.c` `PILOT_GRANT_MASK`: read/write/execute/delete without `WRITE_DAC` or `WRITE_OWNER`.
+const PILOT_GRANT_MASK: u32 = 0x0013_01BF;
 
 fn to_wide(s: &OsStr) -> Vec<u16> {
     s.encode_wide().chain(std::iter::once(0)).collect()
@@ -128,13 +132,30 @@ unsafe fn create_write_restricted_token(cap_sid: PSID) -> Result<HANDLE, u32> {
     }
 }
 
-unsafe fn apply_ace(path: &Path, sid: PSID, grant: bool) {
+/// Merges a single ACE into the path's EXISTING DACL (never passes NULL OldAcl) and fails closed on error.
+unsafe fn merge_ace(path: &Path, sid: PSID, grant: bool) -> Result<(), u32> {
     if !path.exists() {
-        return;
+        return Ok(());
     }
     let mut wide = to_wide(path.as_os_str());
+    let mut existing_dacl: *mut ACL = std::ptr::null_mut();
+    let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    let get_rc = GetNamedSecurityInfoW(
+        wide.as_ptr(),
+        SE_FILE_OBJECT,
+        DACL_SECURITY_INFORMATION,
+        std::ptr::null_mut(),
+        std::ptr::null_mut(),
+        &mut existing_dacl,
+        std::ptr::null_mut(),
+        &mut sd,
+    );
+    if get_rc != 0 {
+        return Err(get_rc);
+    }
+
     let ea = EXPLICIT_ACCESS_W {
-        grfAccessPermissions: if grant { FILE_ALL_ACCESS } else { FILE_GENERIC_WRITE },
+        grfAccessPermissions: if grant { PILOT_GRANT_MASK } else { FILE_GENERIC_WRITE },
         grfAccessMode: if grant { GRANT_ACCESS } else { DENY_ACCESS },
         grfInheritance: SUB_CONTAINERS_AND_OBJECTS_INHERIT,
         Trustee: TRUSTEE_W {
@@ -145,19 +166,31 @@ unsafe fn apply_ace(path: &Path, sid: PSID, grant: bool) {
             ptstrName: sid.cast(),
         },
     };
-    let mut new_acl = std::ptr::null_mut();
-    if SetEntriesInAclW(1, &ea, std::ptr::null_mut(), &mut new_acl) == 0 && !new_acl.is_null() {
-        let _ = SetNamedSecurityInfoW(
-            wide.as_mut_ptr(),
-            SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            new_acl,
-            std::ptr::null_mut(),
-        );
-        LocalFree(new_acl.cast());
+    let mut new_acl: *mut ACL = std::ptr::null_mut();
+    let merge_rc = SetEntriesInAclW(1, &ea, existing_dacl, &mut new_acl);
+    if merge_rc != 0 || new_acl.is_null() {
+        if !sd.is_null() {
+            LocalFree(sd);
+        }
+        return Err(if merge_rc == 0 { 1 } else { merge_rc });
     }
+    let set_rc = SetNamedSecurityInfoW(
+        wide.as_mut_ptr(),
+        SE_FILE_OBJECT,
+        DACL_SECURITY_INFORMATION,
+        std::ptr::null_mut(),
+        std::ptr::null_mut(),
+        new_acl,
+        std::ptr::null_mut(),
+    );
+    LocalFree(new_acl.cast());
+    if !sd.is_null() {
+        LocalFree(sd);
+    }
+    if set_rc != 0 {
+        return Err(set_rc);
+    }
+    Ok(())
 }
 
 fn quote_win_arg(arg: &str) -> String {
@@ -191,7 +224,12 @@ fn quote_win_arg(arg: &str) -> String {
     out
 }
 
+/// Disabled by default until full real-machine Windows verification with Low Integrity Level
+/// and `extend_default_dacl` parity against `pilot-sandbox.c` completes.
 pub fn is_available() -> bool {
+    if std::env::var("PILOT_WIN_NATIVE_SANDBOX_EXPERIMENTAL").ok().as_deref() != Some("1") {
+        return false;
+    }
     unsafe {
         let sid = workspace_capability_sid(Path::new("C:\\pilot-probe"));
         if sid.is_null() {
@@ -210,10 +248,13 @@ pub fn is_available() -> bool {
 }
 
 pub fn exec_sandboxed(cfg: &SandboxConfig) -> u8 {
-    let ws = cfg
-        .workspace
-        .as_deref()
-        .unwrap_or_else(|| Path::new("."));
+    if !is_available() {
+        eprintln!(
+            "pilot-exec sandbox: Windows sandbox runner requires pilot-sandbox.exe (or PILOT_WIN_NATIVE_SANDBOX_EXPERIMENTAL=1)"
+        );
+        return 127;
+    }
+    let ws = cfg.workspace.as_deref().unwrap_or_else(|| Path::new("."));
 
     unsafe {
         let cap_sid = workspace_capability_sid(ws);
@@ -223,16 +264,36 @@ pub fn exec_sandboxed(cfg: &SandboxConfig) -> u8 {
         }
 
         if let Some(tmp) = &cfg.temp_dir {
-            let _ = std::fs::create_dir_all(tmp);
-            apply_ace(tmp, cap_sid, true);
+            if let Err(e) = std::fs::create_dir_all(tmp) {
+                FreeSid(cap_sid);
+                eprintln!("pilot-exec sandbox: failed to create temp dir: {e}");
+                return 127;
+            }
+            if let Err(code) = merge_ace(tmp, cap_sid, true) {
+                FreeSid(cap_sid);
+                eprintln!("pilot-exec sandbox: temp ACL merge failed (win32={code})");
+                return 127;
+            }
         }
         if !cfg.read_only {
-            apply_ace(ws, cap_sid, true);
+            if let Err(code) = merge_ace(ws, cap_sid, true) {
+                FreeSid(cap_sid);
+                eprintln!("pilot-exec sandbox: workspace ACL merge failed (win32={code})");
+                return 127;
+            }
             for root in &cfg.writable {
-                apply_ace(root, cap_sid, true);
+                if let Err(code) = merge_ace(root, cap_sid, true) {
+                    FreeSid(cap_sid);
+                    eprintln!("pilot-exec sandbox: writable ACL merge failed (win32={code})");
+                    return 127;
+                }
             }
             for deny in &cfg.deny_write {
-                apply_ace(deny, cap_sid, false);
+                if let Err(code) = merge_ace(deny, cap_sid, false) {
+                    FreeSid(cap_sid);
+                    eprintln!("pilot-exec sandbox: deny ACL merge failed (win32={code})");
+                    return 127;
+                }
             }
         }
 
@@ -281,11 +342,9 @@ pub fn exec_sandboxed(cfg: &SandboxConfig) -> u8 {
             std::ptr::null(),
             std::ptr::null(),
             1,
-            CREATE_UNICODE_ENVIRONMENT,
+            CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED,
             std::ptr::null(),
-            workdir_wide
-                .as_ref()
-                .map_or(std::ptr::null(), |w| w.as_ptr()),
+            workdir_wide.as_ref().map_or(std::ptr::null(), |w| w.as_ptr()),
             &si,
             &mut pi,
         );
@@ -303,8 +362,16 @@ pub fn exec_sandboxed(cfg: &SandboxConfig) -> u8 {
         }
 
         if !job.is_null() && job != INVALID_HANDLE_VALUE {
-            AssignProcessToJobObject(job, pi.hProcess);
+            if AssignProcessToJobObject(job, pi.hProcess) == 0 {
+                TerminateProcess(pi.hProcess, 127);
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+                CloseHandle(job);
+                eprintln!("pilot-exec sandbox: AssignProcessToJobObject failed");
+                return 127;
+            }
         }
+        ResumeThread(pi.hThread);
 
         WaitForSingleObject(pi.hProcess, INFINITE);
         let mut exit_code: u32 = 1;
