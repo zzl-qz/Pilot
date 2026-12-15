@@ -5,7 +5,7 @@
  * 用法：
  *   node scripts/package-desktop-release.mjs [--out <dir>] [--jar <path>] [--java-home <path>]
  *                                            [--platform darwin|win32|linux] [--arch arm64|x64]
- *                                            [--skip-dmg] [--verify]
+ *                                            [--native-dir <dir>] [--skip-dmg] [--verify]
  */
 import { execFile, spawn } from 'node:child_process';
 import { access, chmod, cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { stageNativeRuntime } from './build-native.mjs';
 import { checkJdkMajor, isDirectRun, resolveJava, waitFor } from './smoke-env.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -243,6 +244,7 @@ export function parseArgs(argv) {
     platform: process.platform,
     arch: process.arch,
     version: '0.1.0',
+    nativeDir: '',
     skipDmg: false,
     verify: false,
     extraModules: []
@@ -255,6 +257,7 @@ export function parseArgs(argv) {
     else if (arg === '--platform') options.platform = argv[++i] || options.platform;
     else if (arg === '--arch') options.arch = argv[++i] || options.arch;
     else if (arg === '--version') options.version = argv[++i] || options.version;
+    else if (arg === '--native-dir') options.nativeDir = argv[++i] || '';
     else if (arg === '--extra-modules') options.extraModules = (argv[++i] || '').split(',').filter(Boolean);
     else if (arg === '--skip-dmg') options.skipDmg = true;
     else if (arg === '--verify') options.verify = true;
@@ -485,6 +488,21 @@ export async function packageRelease(rawOptions) {
     const bundledJar = path.join(appDir, 'pilot-server.jar');
     await cp(options.jar, bundledJar);
     await copyDesktopRuntime(appDir, options.version);
+    const nativeRuntime = await stageNativeRuntime(appDir, {
+      platform: options.platform,
+      arch: options.arch,
+      nativeDir: options.nativeDir
+    });
+    if (nativeRuntime.bundled) {
+      for (const file of nativeRuntime.files) {
+        artifacts.push(path.relative(stage, path.join(nativeRuntime.targetDir, file)).split(path.sep).join('/'));
+      }
+      if (nativeRuntime.missing.length > 0) {
+        console.warn(`警告：${nativeRuntime.triple} 原生加速目录缺少部分文件（${nativeRuntime.missing.join(', ')}），缺失能力将自动回退纯 Java。`);
+      }
+    } else {
+      console.warn(`警告：未找到 ${nativeRuntime.triple} 原生加速产物，发行包将使用纯 Java 回退；可先运行 node scripts/build-native.mjs --out .pilot/native 或传入 --native-dir。`);
+    }
 
     const bundledJava = path.join(runtimeDir, 'bin', executableName('java', options.platform));
     let verifyResult = null;
@@ -519,6 +537,12 @@ export async function packageRelease(rawOptions) {
       jreModules: [...new Set([...PILOT_JLINK_MODULES, ...options.extraModules])],
       jreSizeBytes,
       jarSizeBytes,
+      nativeRuntime: {
+        triple: nativeRuntime.triple,
+        bundled: nativeRuntime.bundled,
+        files: nativeRuntime.files,
+        missing: nativeRuntime.missing
+      },
       artifacts,
       verifiedOnHost: verifyResult
     };

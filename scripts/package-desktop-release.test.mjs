@@ -5,6 +5,11 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  nativeArtifactNames,
+  nativePlatformTriple,
+  stageNativeRuntime
+} from './build-native.mjs';
+import {
   DESKTOP_RUNTIME_FILES,
   PILOT_JLINK_MODULES,
   buildJlinkArgs,
@@ -81,9 +86,10 @@ test('platform launchers bind localhost, enable strict local control, and enable
 });
 
 test('parseArgs parses flags and rejects unknown flags', () => {
-  const parsed = parseArgs(['--platform', 'linux', '--arch', 'x64', '--skip-dmg', '--verify']);
+  const parsed = parseArgs(['--platform', 'linux', '--arch', 'x64', '--native-dir', '/tmp/native', '--skip-dmg', '--verify']);
   assert.equal(parsed.platform, 'linux');
   assert.equal(parsed.arch, 'x64');
+  assert.equal(parsed.nativeDir, '/tmp/native');
   assert.equal(parsed.skipDmg, true);
   assert.equal(parsed.verify, true);
   assert.throws(() => parseArgs(['--bogus']), /未知参数/);
@@ -216,4 +222,93 @@ test('smoke-env helpers handle cross-platform Java, direct-run, waitFor, and pai
   let ticks = 0;
   const val = await waitFor(() => (++ticks >= 2 ? 'ok' : null), { timeoutMs: 500, intervalMs: 5 });
   assert.equal(val, 'ok');
+});
+
+test('stageNativeRuntime bundles matching target binaries and blocks cross-arch host leakage', async () => {
+  assert.equal(nativePlatformTriple('darwin', 'aarch64'), 'darwin-arm64');
+  assert.equal(nativePlatformTriple('linux', 'amd64'), 'linux-x64');
+  assert.equal(nativePlatformTriple('win32', 'x64'), 'win32-x64');
+  assert.deepEqual(nativeArtifactNames('darwin'), { lib: 'libpilot_core_native.dylib', exec: 'pilot-exec' });
+  assert.deepEqual(nativeArtifactNames('linux'), { lib: 'libpilot_core_native.so', exec: 'pilot-exec' });
+  assert.deepEqual(nativeArtifactNames('win32'), { lib: 'pilot_core_native.dll', exec: 'pilot-exec.exe' });
+
+  const stage = await mkdtemp(path.join(tmpdir(), 'pilot-native-stage-test-'));
+  try {
+    const fakeRoot = path.join(stage, 'repo');
+    const hostRelease = path.join(fakeRoot, 'pilot-native', 'target', 'release');
+    await mkdir(hostRelease, { recursive: true });
+    await writeFile(path.join(hostRelease, 'libpilot_core_native.dylib'), 'mac-dylib');
+    await writeFile(path.join(hostRelease, 'pilot-exec'), '#!/bin/sh\nexit 0\n');
+
+    // 1. 同平台同架构：自动从 pilot-native/target/release 打包进 Resources/native/darwin-arm64/
+    const macAppDir = path.join(stage, 'Pilot.app', 'Contents', 'Resources', 'app');
+    await mkdir(macAppDir, { recursive: true });
+    const macRes = await stageNativeRuntime(macAppDir, {
+      platform: 'darwin',
+      arch: 'arm64',
+      root: fakeRoot,
+      hostPlatform: 'darwin',
+      hostArch: 'arm64'
+    });
+    assert.equal(macRes.bundled, true);
+    assert.equal(macRes.triple, 'darwin-arm64');
+    assert.deepEqual(macRes.files, ['libpilot_core_native.dylib', 'pilot-exec']);
+    assert.deepEqual(macRes.missing, []);
+    await access(path.join(stage, 'Pilot.app', 'Contents', 'Resources', 'native', 'darwin-arm64', 'libpilot_core_native.dylib'));
+    await access(path.join(stage, 'Pilot.app', 'Contents', 'Resources', 'native', 'darwin-arm64', 'pilot-exec'));
+
+    // 2. 跨平台/跨架构防泄漏：宿主机是 darwin-arm64，打包 darwin-x64 时不得误用 target/release
+    const x64AppDir = path.join(stage, 'x64-app', 'app');
+    await mkdir(x64AppDir, { recursive: true });
+    const crossRes = await stageNativeRuntime(x64AppDir, {
+      platform: 'darwin',
+      arch: 'x64',
+      root: fakeRoot,
+      hostPlatform: 'darwin',
+      hostArch: 'arm64'
+    });
+    assert.equal(crossRes.bundled, false);
+    assert.deepEqual(crossRes.files, []);
+    await assert.rejects(access(path.join(stage, 'x64-app', 'native')));
+
+    // 3. Windows 显式 --native-dir 打包进 bundle/native/win32-x64/
+    const winExplicit = path.join(stage, 'prebuilt-win', 'win32-x64');
+    await mkdir(winExplicit, { recursive: true });
+    await writeFile(path.join(winExplicit, 'pilot_core_native.dll'), 'win-dll');
+    await writeFile(path.join(winExplicit, 'pilot-exec.exe'), 'win-exe');
+    const winAppDir = path.join(stage, 'win-bundle', 'app');
+    await mkdir(winAppDir, { recursive: true });
+    const winRes = await stageNativeRuntime(winAppDir, {
+      platform: 'win32',
+      arch: 'x64',
+      nativeDir: path.join(stage, 'prebuilt-win'),
+      root: fakeRoot,
+      hostPlatform: 'darwin',
+      hostArch: 'arm64'
+    });
+    assert.equal(winRes.bundled, true);
+    assert.deepEqual(winRes.files, ['pilot_core_native.dll', 'pilot-exec.exe']);
+    await access(path.join(stage, 'win-bundle', 'native', 'win32-x64', 'pilot_core_native.dll'));
+    await access(path.join(stage, 'win-bundle', 'native', 'win32-x64', 'pilot-exec.exe'));
+
+    // 4. Linux .pilot/native/linux-x64/ 预置目录打包进 usr/lib/pilot/native/linux-x64/
+    const linuxStaged = path.join(fakeRoot, '.pilot', 'native', 'linux-x64');
+    await mkdir(linuxStaged, { recursive: true });
+    await writeFile(path.join(linuxStaged, 'libpilot_core_native.so'), 'linux-so');
+    await writeFile(path.join(linuxStaged, 'pilot-exec'), 'linux-exec');
+    const linuxAppDir = path.join(stage, 'Pilot.AppDir', 'usr', 'lib', 'pilot', 'app');
+    await mkdir(linuxAppDir, { recursive: true });
+    const linuxRes = await stageNativeRuntime(linuxAppDir, {
+      platform: 'linux',
+      arch: 'x64',
+      root: fakeRoot,
+      hostPlatform: 'darwin',
+      hostArch: 'arm64'
+    });
+    assert.equal(linuxRes.bundled, true);
+    assert.deepEqual(linuxRes.files, ['libpilot_core_native.so', 'pilot-exec']);
+    await access(path.join(stage, 'Pilot.AppDir', 'usr', 'lib', 'pilot', 'native', 'linux-x64', 'libpilot_core_native.so'));
+  } finally {
+    await rm(stage, { recursive: true, force: true });
+  }
 });
