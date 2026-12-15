@@ -13,21 +13,21 @@ const COMPLETION_PREFS_KEY = 'pilot.ide.completion.prefs.v1';
 export function readIdeCompletionPrefs(): IdeCompletionPrefs {
   try {
     const raw = safeLocalStorage().getItem(COMPLETION_PREFS_KEY);
-    if (!raw) return { enabled: true, model: '' };
+    if (!raw) return { enabled: false, model: '' };
     const parsed = JSON.parse(raw) as Partial<IdeCompletionPrefs> | null;
     return {
-      enabled: parsed?.enabled !== false,
+      enabled: parsed?.enabled === true,
       model: typeof parsed?.model === 'string' ? parsed.model.trim() : ''
     };
   } catch {
-    return { enabled: true, model: '' };
+    return { enabled: false, model: '' };
   }
 }
 
 export function writeIdeCompletionPrefs(prefs: IdeCompletionPrefs): void {
   try {
     safeLocalStorage().trySetItem(COMPLETION_PREFS_KEY, JSON.stringify({
-      enabled: prefs.enabled !== false,
+      enabled: prefs.enabled === true,
       model: (prefs.model || '').trim()
     }));
   } catch (err) {

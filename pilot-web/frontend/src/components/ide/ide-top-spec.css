@@ -8,7 +8,7 @@
   margin: 4px 0 2px;
   border: 1px solid var(--border-default);
   border-radius: var(--radius-sm);
-  background-color: var(--surface-panel);
+  background-color: var(--surface-popover);
   overflow: hidden;
   font-family: var(--font-sans);
 }
@@ -228,28 +228,6 @@
   flex-wrap: wrap;
 }
 
-.ide-tab-model-anchor {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-}
-
-.ide-tab-model-popover {
-  position: absolute;
-  right: 0;
-  bottom: calc(100% + 6px);
-  z-index: 46;
-  width: 304px;
-  padding: var(--space-2);
-  background-color: var(--surface-popover);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-modal);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-
 /* 标签栏横向滚轮轨道、无割裂激活态、隐形极细滚动条、溢出阴影、拖拽重排与溢出列表浮层 */
 .ide-tab-btn.pilot-btn,
 .ide-tab-btn.pilot-btn.is-active,
@@ -257,8 +235,8 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 32px;
-  min-height: 32px;
+  height: 30px;
+  min-height: 30px;
   min-width: 0;
   max-width: 240px;
   overflow: hidden;

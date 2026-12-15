@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { errorInfo } from '../../lib/errors.js';
 import { ideApi, type ActiveRun, type BreakpointSpec } from '../../lib/ide/ide-api.js';
-import { formatIdeShortcut } from '../../lib/ide/ide-keymap.js';
+import { formatIdeShortcut, formatShortcutSpec } from '../../lib/ide/ide-keymap.js';
 import { useIdeStore } from '../../lib/ide/ide-store.js';
 import { useStore } from '../../store.js';
 import { Icon } from '../Icon.js';
@@ -41,7 +41,7 @@ function waitMs(ms: number): Promise<void> {
   return new Promise((resolve) => { setTimeout(resolve, ms); });
 }
 
-/** JetBrains IDEA 风格顶部运行与调试工具栏。 */
+/** 极简单行不折行（36px，≤6 视觉锚点）IDE 顶栏：左侧栏开关 + 运行组合控件 + 单一搜索条 + 底栏与 Agent 开关。 */
 export function IdeRunBar({
   sessionId,
   workspace,
@@ -56,8 +56,7 @@ export function IdeRunBar({
   const selectedConfigId = useIdeStore((s) => s.selectedConfigId);
   const activeDebugId = useIdeStore((s) => s.activeDebugId);
   const pausedLocation = useIdeStore((s) => s.pausedLocation);
-  const navHistory = useIdeStore((s) => s.navHistory);
-  const navIndex = useIdeStore((s) => s.navIndex);
+  const keymap = useIdeStore((s) => s.keymap);
   const runCommandRequest = useIdeStore((s) => s.runCommandRequest);
   const bottomDockOpen = useIdeStore((s) => s.bottomDockOpen);
   const diagnostics = useIdeStore((s) => s.diagnostics);
@@ -73,7 +72,6 @@ export function IdeRunBar({
 
   useEffect(() => () => { attachCancelRef.current += 1; }, []);
 
-  // 会话切换时中止旧会话的调试附着重试并关闭浮层
   useEffect(() => {
     attachCancelRef.current += 1;
     setAttachProgress('');
@@ -144,15 +142,13 @@ export function IdeRunBar({
         return true;
       } catch (err) {
         lastErr = err;
-        if (attempt < ATTACH_RETRY_DELAYS_MS.length - 1) {
-          await waitMs(ATTACH_RETRY_DELAYS_MS[attempt]);
-        }
+        if (attempt < ATTACH_RETRY_DELAYS_MS.length - 1) await waitMs(ATTACH_RETRY_DELAYS_MS[attempt]);
       }
     }
     if (attachCancelRef.current === token) {
       useIdeStore.getState().setNotice({
         tone: 'warn',
-        text: `进程已启动但暂未能附着 ${label} (:${port})：${errorInfo(lastErr).message || '可稍后点击 Attach 手动连接'}`
+        text: `进程已启动但暂未能附着 ${label} (:${port})：${errorInfo(lastErr).message || '可在配置菜单中手动 Attach'}`
       });
     }
     return false;
@@ -195,7 +191,6 @@ export function IdeRunBar({
     void syncAfterRunChange(sid);
 
     if (mode === 'debug') {
-      // 多模块复合调试时并发附着所有已分配调试端口的子服务，避免第二个 suspend=y 服务卡住等待
       const pendingAttach = startedRuns.filter((r) => !r.debugId && r.debugPort != null);
       if (pendingAttach.length > 0) {
         const token = ++attachCancelRef.current;
@@ -204,11 +199,8 @@ export function IdeRunBar({
           let effectiveKind = run.debugKind && run.debugKind !== 'none'
             ? run.debugKind
             : resolveRunDebugKind(childCfg, allConfigs);
-          if (effectiveKind === 'none') {
-            effectiveKind = debugKind !== 'none' ? debugKind : 'java_jdi';
-          }
-          const label = childCfg?.name || run.name || config.name;
-          return attachWithRetry(sid, run.debugPort!, effectiveKind, label, token);
+          if (effectiveKind === 'none') effectiveKind = debugKind !== 'none' ? debugKind : 'java_jdi';
+          return attachWithRetry(sid, run.debugPort!, effectiveKind, childCfg?.name || run.name || config.name, token);
         }));
         if (attachCancelRef.current === token) {
           setAttachProgress('');
@@ -244,6 +236,7 @@ export function IdeRunBar({
 
   const handleStart = useCallback(async (mode: 'run' | 'debug') => {
     if (busyAction) return;
+    setPopover(null);
     const ide = useIdeStore.getState();
     const configs = ide.runConfigs as ExtendedRunConfig[];
     const targetConfig = configs.find((c) => c.id === ide.selectedConfigId) ?? configs[0] ?? selectedConfig;
@@ -326,7 +319,6 @@ export function IdeRunBar({
     }
   }, [selectedConfig, busyAction, resolveSessionId, selectedActiveRun, activeDebugId, syncAfterRunChange]);
 
-  // 响应 IDEA 全局快捷键 ⌃R / Shift+F10（运行）、⌃D / Shift+F9（调试）、⌘F2 / Ctrl+F2（停止）
   useEffect(() => {
     if (!runCommandRequest || runCommandRequest.nonce <= lastRunCmdNonceRef.current) return;
     lastRunCmdNonceRef.current = runCommandRequest.nonce;
@@ -360,150 +352,158 @@ export function IdeRunBar({
     }
     : undefined;
 
-  const searchHint = formatIdeShortcut('search-everywhere', 'jetbrains');
-  const findFilesHint = formatIdeShortcut('find-in-files', 'jetbrains');
-  const backHint = formatIdeShortcut('navigate-back', 'jetbrains');
-  const forwardHint = formatIdeShortcut('navigate-forward', 'jetbrains');
-  const runHint = formatIdeShortcut('run-current', 'jetbrains');
-  const debugHint = formatIdeShortcut('debug-current', 'jetbrains');
-  const stopHint = formatIdeShortcut('stop-current', 'jetbrains');
-  const canGoBack = navIndex > 0;
-  const canGoForward = navIndex >= 0 && navIndex < navHistory.length - 1;
-  let debugDisabledReason = '请先选择或新建一个运行配置';
-  if (selectedConfig) {
-    debugDisabledReason = canDebugSelected
-      ? `以调试模式启动 ${selectedConfig.name} (${debugHint})`
-      : `当前配置 (${runConfigKindBadge(selectedConfig.kind)}) 未配置 Java JDI 或 Node Inspector 调试命令`;
-  }
+  const quickOpenHint = formatShortcutSpec('Mod+P');
+  const searchHint = formatIdeShortcut('search-everywhere', keymap);
+  const findFilesHint = formatIdeShortcut('find-in-files', keymap);
+  const runHint = formatIdeShortcut('run-current', keymap);
+  const debugHint = formatIdeShortcut('debug-current', keymap);
+  const stopHint = formatIdeShortcut('stop-current', keymap);
+  const dockToggleHint = formatShortcutSpec('Mod+J');
+  let dockStatusClass = '';
+  if (errorCount > 0) dockStatusClass = ' has-error';
+  else if (activeRunCount > 0) dockStatusClass = ' has-running';
 
   return (
-    <div className="ide-runbar" role="toolbar" aria-label="IDE 运行与调试工具栏">
+    <div className="ide-runbar" role="toolbar" aria-label="IDE 顶部工具栏">
       <div className="ide-runbar-left">
         <IconActionButton
-          size="xs" variant="ghost" active={!leftCollapsed}
+          id="ide-btn-toggle-left"
+          size="xs"
+          variant="ghost"
+          active={!leftCollapsed}
           label={leftCollapsed ? '展开项目探索栏' : '收起项目探索栏'}
-          title={leftCollapsed ? '展开项目探索栏' : '收起项目探索栏'}
-          icon={<IdeIcon name="panel-left" />} onClick={onToggleLeft}
+          title={`${leftCollapsed ? '展开' : '收起'}项目探索栏`}
+          icon={<IdeIcon name="panel-left" />}
+          onClick={onToggleLeft}
         />
 
-        <div className="ide-nav-history" role="group" aria-label="光标导航历史">
-          <IconActionButton
-            id="ide-btn-nav-back" size="xs" variant="ghost" label="光标后退"
-            title={`后退到上一光标位置 (${backHint})`} disabled={!canGoBack}
-            icon={<IdeIcon name="nav-back" />}
-            onClick={() => { void useIdeStore.getState().navigateBack(sessionId, workspace); }}
-          />
-          <IconActionButton
-            id="ide-btn-nav-forward" size="xs" variant="ghost" label="光标前进"
-            title={`前进到下一光标位置 (${forwardHint})`} disabled={!canGoForward}
-            icon={<IdeIcon name="nav-forward" />}
-            onClick={() => { void useIdeStore.getState().navigateForward(sessionId, workspace); }}
-          />
-        </div>
+        <div ref={dropdownRef} className="ide-run-combo">
+          <div className="ide-config-picker">
+            <ActionButton
+              id="ide-run-config-select"
+              size="xs"
+              variant="secondary"
+              className="ide-config-trigger"
+              aria-haspopup="listbox"
+              aria-expanded={popover === 'configs'}
+              title={selectedConfig ? `${selectedConfig.name} — 点击切换配置、Debug、Attach 或 Pilot 启动` : '选择或新建运行配置'}
+              onClick={() => setPopover((prev) => (prev === 'configs' ? null : 'configs'))}
+            >
+              {selectedActiveRun && <span className="ide-run-dot is-running" aria-label="运行中" />}
+              <IdeRunKindIcon kind={selectedConfig?.kind ?? 'shell'} />
+              <span className="ide-config-name">
+                {selectedConfig ? selectedConfig.name : '运行配置…'}
+              </span>
+              <Icon name="chevron" className="ide-config-chevron" />
+            </ActionButton>
 
-        <span className="ide-runbar-sep" aria-hidden="true" />
+            {popover === 'configs' && (
+              <div className="ide-popover ide-config-popover-wrap">
+                <div className="ide-config-quick-actions" role="group" aria-label="调试与启动方式">
+                  <ActionButton
+                    id="ide-btn-debug"
+                    size="xs"
+                    variant="subtle"
+                    className="ide-btn-debug"
+                    disabled={(!sessionId && !workspace) || !selectedConfig || !canDebugSelected || busyAction !== null}
+                    icon={<IdeIcon name="bug" />}
+                    title={canDebugSelected ? `以调试模式启动 (${debugHint})` : '当前配置不支持直接断点调试'}
+                    onClick={() => { void handleStart('debug'); }}
+                  >
+                    Debug
+                  </ActionButton>
+                  <ActionButton
+                    id="ide-btn-attach"
+                    size="xs"
+                    variant="ghost"
+                    icon={<IdeIcon name="attach" />}
+                    title="附着到运行中的 Java JDWP / Node Inspector 或直接 Launch 调试"
+                    onClick={() => setPopover('attach')}
+                  >
+                    Attach / Launch
+                  </ActionButton>
+                  {handleAiDetectRun && (
+                    <ActionButton
+                      id="ide-btn-pilot-launch"
+                      size="xs"
+                      variant="subtle"
+                      className="ide-btn-pilot-launch"
+                      disabled={!sessionId && !workspace}
+                      icon={<Icon name="skill" />}
+                      title="让 Pilot 自动识别多模块依赖与端口并启动项目"
+                      onClick={handleAiDetectRun}
+                    >
+                      Pilot 启动
+                    </ActionButton>
+                  )}
+                </div>
+                <IdeRunConfigMenu
+                  runConfigs={runConfigs}
+                  selectedConfigId={selectedConfig?.id ?? null}
+                  runningByConfig={runningByConfig}
+                  canRefresh={Boolean(sessionId || workspace)}
+                  runHint={runHint}
+                  debugHint={debugHint}
+                  onSelect={(id) => { useIdeStore.getState().selectRunConfig(id); setPopover(null); }}
+                  onEdit={(cfg) => { setEditingConfig(cfg); setPopover('edit'); }}
+                  onDelete={(cfg) => { void handleDeleteConfig(cfg); }}
+                  onCreate={() => { setEditingConfig(null); setPopover('edit'); }}
+                  onRefresh={handleRefreshConfigs}
+                  onAiDetect={handleAiDetectRun}
+                />
+              </div>
+            )}
+            {popover === 'attach' && <IdeAttachPopover sessionId={sessionId} onClose={() => setPopover(null)} />}
+            {popover === 'edit' && (
+              <IdeRunConfigEditorPopover
+                key={editingConfig?.id ?? '__new__'}
+                sessionId={sessionId}
+                seedConfig={editingConfig}
+                allConfigs={runConfigs}
+                onClose={() => setPopover(null)}
+              />
+            )}
+          </div>
 
-        <div ref={dropdownRef} className="ide-config-picker">
           <ActionButton
-            id="ide-run-config-select"
+            id="ide-btn-run"
             size="xs"
-            variant="secondary"
-            className="ide-config-trigger"
-            aria-haspopup="listbox"
-            aria-expanded={popover === 'configs'}
-            title={selectedConfig ? `${selectedConfig.name} — ${selectedConfig.command || selectedConfig.kind}` : '选择或新建运行配置'}
-            onClick={() => setPopover((prev) => (prev === 'configs' ? null : 'configs'))}
-          >
-            {selectedActiveRun && <span className="ide-run-dot is-running" aria-label="运行中" />}
-            <IdeRunKindIcon kind={selectedConfig?.kind ?? 'shell'} />
-            <span className="ide-config-name">
-              {selectedConfig ? selectedConfig.name : '选择或新建启动方式…'}
-            </span>
-            <Icon name="chevron" className="ide-config-chevron" />
-          </ActionButton>
-
-          {popover === 'configs' && (
-            <IdeRunConfigMenu
-              runConfigs={runConfigs}
-              selectedConfigId={selectedConfig?.id ?? null}
-              runningByConfig={runningByConfig}
-              canRefresh={Boolean(sessionId || workspace)}
-              runHint={runHint}
-              debugHint={debugHint}
-              onSelect={(id) => { useIdeStore.getState().selectRunConfig(id); setPopover(null); }}
-              onEdit={(cfg) => { setEditingConfig(cfg); setPopover('edit'); }}
-              onDelete={(cfg) => { void handleDeleteConfig(cfg); }}
-              onCreate={() => { setEditingConfig(null); setPopover('edit'); }}
-              onRefresh={handleRefreshConfigs}
-              onAiDetect={handleAiDetectRun}
-            />
-          )}
-          {popover === 'edit' && (
-            <IdeRunConfigEditorPopover
-              key={editingConfig?.id ?? '__new__'}
-              sessionId={sessionId}
-              seedConfig={editingConfig}
-              allConfigs={runConfigs}
-              onClose={() => setPopover(null)}
-            />
-          )}
-        </div>
-
-        <div className="ide-run-actions" role="group" aria-label="进程控制">
-          <ActionButton
-            id="ide-btn-run" size="xs" variant="subtle" className="ide-btn-run"
+            variant="subtle"
+            className="ide-btn-run"
             disabled={(!sessionId && !workspace) || busyAction !== null}
             icon={<IdeIcon name="play" />}
-            title={selectedConfig ? `手动运行 ${selectedConfig.name} (${runHint})` : '选择或新建运行配置'}
+            title={selectedConfig ? `运行 ${selectedConfig.name} (${runHint})` : '选择或新建运行配置'}
             onClick={() => { void handleStart('run'); }}
           >
             运行
           </ActionButton>
-          <ActionButton
-            id="ide-btn-debug" size="xs" variant="subtle" className="ide-btn-debug"
-            disabled={(!sessionId && !workspace) || !selectedConfig || !canDebugSelected || busyAction !== null}
-            icon={<IdeIcon name="bug" />} title={debugDisabledReason}
-            onClick={() => { void handleStart('debug'); }}
-          >
-            Debug
-          </ActionButton>
-          <IconActionButton
-            id="ide-btn-restart" size="xs" variant="ghost" className="ide-btn-restart"
-            label="重启当前配置" title="重启当前运行配置"
-            disabled={(!sessionId && !workspace) || !selectedConfig || busyAction !== null}
-            icon={<IdeIcon name="restart" />} onClick={() => { void handleRestart(); }}
-          />
-          <IconActionButton
-            id="ide-btn-stop" size="xs" variant="ghost" className="ide-btn-stop"
-            label="停止当前配置" title={`停止当前运行配置 (${stopHint})`}
-            disabled={(!sessionId && !workspace) || !selectedConfig || !selectedActiveRun || busyAction !== null}
-            icon={<IdeIcon name="stop" />} onClick={() => { void handleStop(); }}
-          />
-        </div>
 
-        <span className="ide-runbar-sep" aria-hidden="true" />
-
-        {handleAiDetectRun && (
-          <ActionButton
-            id="ide-btn-pilot-launch" size="xs" variant="subtle" className="ide-btn-pilot-launch"
-            disabled={!sessionId && !workspace} icon={<Icon name="skill" />}
-            title="让 Pilot 自动识别多模块依赖与端口，写入 .pilot/run-configs.json 并直接帮你启动项目"
-            onClick={handleAiDetectRun}
-          >
-            Pilot 启动
-          </ActionButton>
-        )}
-
-        <div className="ide-runbar-pop-anchor">
-          <ActionButton
-            id="ide-btn-attach" size="xs" variant="ghost" active={popover === 'attach'}
-            icon={<IdeIcon name="attach" />}
-            title="附着到已在运行的 Java JDWP (5005) / Node Inspector (9229) 进程进行断点调试"
-            onClick={() => setPopover((prev) => (prev === 'attach' ? null : 'attach'))}
-          >
-            Attach
-          </ActionButton>
-          {popover === 'attach' && <IdeAttachPopover sessionId={sessionId} onClose={() => setPopover(null)} />}
+          {selectedActiveRun && (
+            <>
+              <IconActionButton
+                id="ide-btn-restart"
+                size="xs"
+                variant="ghost"
+                className="ide-btn-restart"
+                label="重启当前配置"
+                title="重启当前运行配置"
+                disabled={(!sessionId && !workspace) || !selectedConfig || busyAction !== null}
+                icon={<IdeIcon name="restart" />}
+                onClick={() => { void handleRestart(); }}
+              />
+              <IconActionButton
+                id="ide-btn-stop"
+                size="xs"
+                variant="ghost"
+                className="ide-btn-stop"
+                label="停止当前配置"
+                title={`停止当前运行配置 (${stopHint})`}
+                disabled={(!sessionId && !workspace) || !selectedConfig || busyAction !== null}
+                icon={<IdeIcon name="stop" />}
+                onClick={() => { void handleStop(); }}
+              />
+            </>
+          )}
         </div>
 
         {attachProgress && (
@@ -518,42 +518,29 @@ export function IdeRunBar({
 
       <div className="ide-runbar-right">
         <ActionButton
-          id="ide-btn-find-in-files"
-          size="xs"
-          variant="ghost"
-          icon={<IdeIcon name="find-in-files" colored />}
-          title={`全局代码搜索 (${findFilesHint})`}
-          onClick={() => useIdeStore.getState().setSearchModal('find-in-files')}
-        >
-          <span>搜代码</span>
-          <kbd className="ide-kbd">{findFilesHint}</kbd>
-        </ActionButton>
-
-        <ActionButton
           id="ide-btn-search-everywhere"
           size="xs"
           variant="subtle"
+          className="ide-search-trigger"
           icon={<Icon name="search" />}
-          title={`万能搜索文件、符号、运行配置 (${searchHint})`}
+          title={`快速打开文件、符号或命令 (${quickOpenHint} / ${searchHint})，全局搜代码 ${findFilesHint}`}
           onClick={() => useIdeStore.getState().setSearchModal('everywhere')}
         >
-          <span>搜索</span>
-          <kbd className="ide-kbd">{searchHint}</kbd>
+          <span className="ide-search-trigger-text">搜索文件或命令…</span>
+          <kbd className="ide-kbd">{quickOpenHint}</kbd>
         </ActionButton>
 
-        <ActionButton
+        <IconActionButton
           id="ide-btn-bottom-dock"
           size="xs"
           variant="ghost"
           active={bottomDockOpen}
+          className={`ide-dock-toggle-btn${dockStatusClass}`}
+          label={bottomDockOpen ? '收起底部面板' : '展开底部面板'}
+          title={`${bottomDockOpen ? '收起' : '展开'}底部面板 (${dockToggleHint})`}
           icon={<IdeIcon name="panel-bottom" />}
-          title={bottomDockOpen ? '收起底部工具窗' : '展开底部工具窗（运行/调试/问题/堆栈）'}
           onClick={() => useIdeStore.getState().setBottomDock(!bottomDockOpen)}
-        >
-          <span>工具窗</span>
-          {activeRunCount > 0 && <StatusPill tone="ok" size="sm" mono>{activeRunCount}</StatusPill>}
-          {errorCount > 0 && <StatusPill tone="danger" size="sm" mono>{errorCount}</StatusPill>}
-        </ActionButton>
+        />
 
         <ActionButton
           id="ide-btn-agent-pane"

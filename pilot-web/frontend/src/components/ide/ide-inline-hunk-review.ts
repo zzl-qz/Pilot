@@ -295,12 +295,16 @@ export const inlineHunkReviewStateField = StateField.define<InlineHunkReviewStat
   create: () => null,
   update(value, tr) {
     let next = value;
+    let explicitlySet = false;
     for (const effect of tr.effects) {
       if (effect.is(setInlineHunkReviewEffect)) {
         next = effect.value;
+        explicitlySet = true;
       }
     }
-    if (tr.docChanged && next) {
+    if (!next) return null;
+    // 仅在审阅态激活且非本事务显式下发 hunks 时重算，普通编码零 LCS 开销
+    if (tr.docChanged && !explicitlySet) {
       const hunks = computeInlineDiffHunks(next.baseContent, tr.state.doc.toString());
       return hunks.length > 0 ? { baseContent: next.baseContent, hunks } : null;
     }
@@ -310,8 +314,7 @@ export const inlineHunkReviewStateField = StateField.define<InlineHunkReviewStat
 
 /**
  * 创建 CodeMirror 6 原地逐块 Accept / Reject 扩展：
- * - 在改动块上方原地渲染「接受 ✓ / 撤销」操作条与红色删除行预览；
- * - 为新增/修改行添加柔和绿色底纹；
+ * - 仅在激活审阅态（Pilot 改动或主动进入审阅）时渲染块级操作条与高亮；
  * - 绑定 Alt+Y（接受当前块）、Alt+N（撤销当前块）、Alt+] / Alt+[（跳下一处/上一处改动）。
  */
 export function createInlineHunkReviewExtension(handlers?: InlineHunkReviewHandlers): Extension {
@@ -322,9 +325,10 @@ export function createInlineHunkReviewExtension(handlers?: InlineHunkReviewHandl
 
   const decorationsField = StateField.define<DecorationSet>({
     create: () => Decoration.none,
-    update(_value, tr) {
+    update(prev, tr) {
       const review = tr.state.field(inlineHunkReviewStateField, false);
       if (!review || review.hunks.length === 0 || tr.state.doc.lines === 0) return Decoration.none;
+      if (!tr.docChanged && !tr.effects.some((e) => e.is(setInlineHunkReviewEffect))) return prev;
       const builder = new RangeSetBuilder<Decoration>();
       const total = review.hunks.length;
       const doc = tr.state.doc;

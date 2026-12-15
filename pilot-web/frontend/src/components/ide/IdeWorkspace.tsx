@@ -1,20 +1,18 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
-import { useIdeStore, type IdeBottomDockTab } from '../../lib/ide/ide-store.js';
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { normalizePath } from '../../lib/diff.js';
+import { useIdeStore } from '../../lib/ide/ide-store.js';
 import { useStore } from '../../store.js';
 import { ErrorBoundary } from '../ErrorBoundary.js';
-import { ActionButton, StatusPill } from '../ui/index.js';
 import { CodeMirrorEditor } from './CodeMirrorEditor.js';
 import { IdeBottomDock } from './IdeBottomDock.js';
 import { IdeFindInFilesModal } from './IdeFindInFilesModal.js';
 import { IdeGoToLineModal } from './IdeGoToLineModal.js';
-import { IdeIcon } from './IdeIcons.js';
 import { IdeLeftSidebar } from './IdeLeftSidebar.js';
 import { IdeRunBar } from './IdeRunBar.js';
 import { IdeSearchEverywhere, useIdeGlobalShortcuts } from './IdeSearchEverywhere.js';
 import {
   bindWindowPointerDrag,
   clampPaneSize,
-  isActiveRunStatus,
   readIdeLayoutPrefs,
   writeIdeLayoutPrefs,
   type IdeLayoutPrefs
@@ -32,7 +30,7 @@ type DragState =
   | { kind: 'left'; startPos: number; startSize: number }
   | { kind: 'bottom'; startPos: number; startSize: number };
 
-/** Antigravity + JetBrains 双视角 IDE 整壳装配：顶栏 Run/Debug + 左探索栏 + 中 CodeMirror 6 + 下工具窗 + 万能搜索。 */
+/** 极简高可用 IDE 工作台整壳：单行顶栏 + 左探索栏 + 中央 CodeMirror 6 + 按需底栏（已移除折叠双底栏）。 */
 export function IdeWorkspace({
   agentOpen,
   onToggleAgent,
@@ -51,10 +49,9 @@ export function IdeWorkspace({
   const activeDebugId = useIdeStore((s) => s.activeDebugId);
   const autoRestartConfigId = useIdeStore((s) => s.autoRestartConfigId);
   const keymap = useIdeStore((s) => s.keymap);
-  const activeRuns = useIdeStore((s) => s.activeRuns);
-  const diagnostics = useIdeStore((s) => s.diagnostics);
-  const pausedLocation = useIdeStore((s) => s.pausedLocation);
+  const tabs = useIdeStore((s) => s.tabs);
   const ideNotice = useIdeStore((s) => s.notice);
+  const storeLeftCollapsed = useIdeStore((s) => s.leftSidebarCollapsed);
 
   const effectiveWorkspace = workspace || draftWorkspace || '';
 
@@ -67,10 +64,44 @@ export function IdeWorkspace({
   const lastPreviewReqRef = useRef(previewRequest);
   const prevSessionIdRef = useRef<string | null>(sessionId);
   const prevAgentRunningRef = useRef(agentRunning);
+  const pilotTouchedWindowRef = useRef(false);
   const lastChangeSigRef = useRef('');
+  const lastFileSigMapRef = useRef<Map<string, string>>(new Map());
+  const syncedInitLeftRef = useRef(false);
 
-  // 挂载全局 JetBrains IDEA Double Shift / 快捷键；Mod+Shift+E 与 Mod+Shift+F 由 useWorkbenchShell 协调
+  // 挂载全局快捷键；Mod+Shift+E / Ctrl+` / Mod+J / Mod+B 由 useWorkbenchShell 统一仲裁
   useIdeGlobalShortcuts({ enabled: true, sessionId, workspace: effectiveWorkspace });
+
+  // 将本地持久化的左栏折叠态同步进 store，供 Mod+B 与顶栏按钮共享
+  useEffect(() => {
+    if (!syncedInitLeftRef.current) {
+      syncedInitLeftRef.current = true;
+      useIdeStore.getState().setLeftSidebarCollapsed(prefs.leftCollapsed);
+    }
+  }, [prefs.leftCollapsed]);
+
+  useEffect(() => {
+    if (!syncedInitLeftRef.current) return;
+    setPrefs((prev) => (prev.leftCollapsed === storeLeftCollapsed ? prev : { ...prev, leftCollapsed: storeLeftCollapsed }));
+  }, [storeLeftCollapsed]);
+
+  const toggleLeftCollapsed = useCallback(() => {
+    const next = !useIdeStore.getState().leftSidebarCollapsed;
+    useIdeStore.getState().setLeftSidebarCollapsed(next);
+    setPrefs((prev) => ({ ...prev, leftCollapsed: next }));
+  }, []);
+
+  // 存在未保存脏标签时启用浏览器/桌面端 beforeunload 防丢保护
+  const hasDirtyTabs = tabs.some((t) => t.dirty);
+  useEffect(() => {
+    if (!hasDirtyTabs || typeof window === 'undefined') return;
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [hasDirtyTabs]);
 
   // 当处于 VS Code 键位且有活跃调试会话时，告知全局快捷键层放行 F5 给调试继续而非刷新页面
   useEffect(() => {
@@ -79,16 +110,14 @@ export function IdeWorkspace({
       if (debugActive) document.documentElement.dataset.ideDebugActive = 'true';
       else delete document.documentElement.dataset.ideDebugActive;
     }
-    // Electron 的 F5 拦截在主进程，需同步调试态才能放行 Debug Resume
     void window.pilotDesktop?.setIdeDebugActive?.(debugActive);
     return () => {
       if (typeof document !== 'undefined') delete document.documentElement.dataset.ideDebugActive;
-      // 退出 IDE / 切回对话模式时必须把主进程调试态归零，否则 F5 与菜单加速器会一直失效
       void window.pilotDesktop?.setIdeDebugActive?.(false);
     };
   }, [activeDebugId, keymap]);
 
-  // 同步工作区上下文；若用户直接从草稿会话进入 IDE 且已绑定项目目录，自动创建会话以便立刻探测运行配置、搜代码与启动调试
+  // 同步工作区上下文；草稿会话绑定目录时自动确保后端会话就绪
   useEffect(() => {
     if (effectiveWorkspace) {
       useIdeStore.getState().setWorkspace(effectiveWorkspace);
@@ -104,6 +133,8 @@ export function IdeWorkspace({
     const prev = prevSessionIdRef.current;
     prevSessionIdRef.current = sessionId;
     if (prev && prev !== sessionId) {
+      lastChangeSigRef.current = '';
+      lastFileSigMapRef.current.clear();
       useIdeStore.setState({
         runConfigs: [],
         activeRuns: [],
@@ -127,28 +158,62 @@ export function IdeWorkspace({
     void main.loadCommandTasks();
   }, [sessionId]);
 
-  // CodeMirror 保存文件后同步刷新左侧 Git 变更列表与修改标记
   useEffect(() => {
     if (!sessionId || !ideNotice || ideNotice.tone !== 'ok' || !ideNotice.text.startsWith('已保存 ')) return;
     void useStore.getState().loadChanges();
   }, [sessionId, ideNotice]);
 
-  // AI 在右侧改完文件后，自动无感刷新当前打开且未本地脏改的标签页，触发编辑器原地红/绿逐块 Accept/Reject
+  // 跟踪 Pilot Agent 运行态，精准识别「本轮 Pilot 触碰的文件」
+  useEffect(() => {
+    if (agentRunning) {
+      pilotTouchedWindowRef.current = true;
+    } else if (prevAgentRunningRef.current && !agentRunning) {
+      const timer = setTimeout(() => { pilotTouchedWindowRef.current = false; }, 2500);
+      return () => clearTimeout(timer);
+    }
+    return undefined;
+  }, [agentRunning]);
+
+  // 仅在变更真正更新时处理：Pilot 本轮改动标记审阅路径；干净标签静默刷新；脏标签标记外部变更轻提示
   useEffect(() => {
     if (!sessionId || !changeReport?.files || changeReport.files.length === 0) return;
-    const sig = changeReport.files.map((f) => `${f.path}:${f.status}:${f.added ?? 0}:${f.removed ?? 0}`).join('|');
+    const entries = changeReport.files.map((f) => ({
+      path: normalizePath(f.path),
+      sig: `${f.status}:${f.added ?? 0}:${f.removed ?? 0}`
+    })).filter((e) => Boolean(e.path));
+    const sig = entries.map((e) => `${e.path}:${e.sig}`).join('|');
     if (sig === lastChangeSigRef.current) return;
-    lastChangeSigRef.current = sig;
-    const changedSet = new Set(changeReport.files.map((f) => f.path.replace(/\\/g, '/').replace(/^\/+/, '')));
-    const ide = useIdeStore.getState();
-    for (const tab of ide.tabs) {
-      if (!tab.dirty && !tab.loading && changedSet.has(tab.path)) {
-        void ide.openFile(sessionId, effectiveWorkspace, tab.path, { reload: true, skipNavHistory: true });
+
+    const prevMap = lastFileSigMapRef.current;
+    const isInitialSnapshot = lastChangeSigRef.current === '';
+    const updatedPaths: string[] = [];
+    const nextMap = new Map<string, string>();
+    for (const entry of entries) {
+      nextMap.set(entry.path, entry.sig);
+      if (!isInitialSnapshot && prevMap.get(entry.path) !== entry.sig) {
+        updatedPaths.push(entry.path);
       }
     }
-  }, [sessionId, effectiveWorkspace, changeReport]);
+    lastChangeSigRef.current = sig;
+    lastFileSigMapRef.current = nextMap;
 
-  // 报错修复闭环：当用户点击「让 Pilot 修复并自动重启」后，待右侧 Agent 结束运行即自动重启目标配置验证
+    const ide = useIdeStore.getState();
+    if (!isInitialSnapshot && (agentRunning || pilotTouchedWindowRef.current) && updatedPaths.length > 0) {
+      ide.markPilotReviewPaths(updatedPaths);
+    }
+
+    const targets = isInitialSnapshot ? new Set(entries.map((e) => e.path)) : new Set(updatedPaths);
+    for (const tab of ide.tabs) {
+      if (tab.loading || !targets.has(tab.path)) continue;
+      if (!tab.dirty) {
+        void ide.openFile(sessionId, effectiveWorkspace, tab.path, { reload: true, skipNavHistory: true });
+      } else if (!isInitialSnapshot) {
+        ide.markTabExternalChange(tab.path, true);
+      }
+    }
+  }, [sessionId, effectiveWorkspace, changeReport, agentRunning]);
+
+  // 报错修复闭环：右侧 Agent 结束运行后自动重启目标配置
   useEffect(() => {
     const wasRunning = prevAgentRunningRef.current;
     prevAgentRunningRef.current = agentRunning;
@@ -162,7 +227,6 @@ export function IdeWorkspace({
     ide.setNotice({ tone: 'ok', text: 'Pilot 修复完成，已自动重启服务进行验证' });
   }, [agentRunning, autoRestartConfigId, sessionId]);
 
-  // 初次进入 IDE 视角时，优先恢复上次打开的标签页；若无保存标签则衔接审阅面板正在预览的文件
   useEffect(() => {
     const ide = useIdeStore.getState();
     if (ide.tabs.length > 0 || (!sessionId && !effectiveWorkspace)) return;
@@ -178,7 +242,6 @@ export function IdeWorkspace({
     });
   }, [sessionId, effectiveWorkspace]);
 
-  // IDE 模式下点击右侧 Agent 对话中的文件链接时，直接落入中央 CodeMirror 6 多 Tab 编辑器
   useEffect(() => {
     if (previewRequest <= lastPreviewReqRef.current) return;
     lastPreviewReqRef.current = previewRequest;
@@ -191,7 +254,6 @@ export function IdeWorkspace({
     });
   }, [previewRequest, sessionId, effectiveWorkspace]);
 
-  // 左探索栏宽度与底部工具窗高度的拖拽调整，松手后持久化
   useEffect(() => {
     if (!dragging) return;
     return bindWindowPointerDrag((event) => {
@@ -199,6 +261,7 @@ export function IdeWorkspace({
         const containerW = workspaceRef.current?.getBoundingClientRect().width || window.innerWidth;
         const maxLeft = Math.max(220, Math.min(460, Math.round(containerW * 0.42)));
         const nextWidth = clampPaneSize(dragging.startSize + (event.clientX - dragging.startPos), 180, maxLeft);
+        useIdeStore.getState().setLeftSidebarCollapsed(false);
         setPrefs((prev) => ({ ...prev, leftWidth: nextWidth, leftCollapsed: false }));
       } else {
         const centerH = centerRef.current?.getBoundingClientRect().height || window.innerHeight;
@@ -226,7 +289,6 @@ export function IdeWorkspace({
     setDragging({ kind: 'bottom', startPos: event.clientY, startSize: prefs.bottomHeight });
   };
 
-  /** 统一将代码选区 / 调试快照 / 报错日志 / 诊断问题 / 堆栈上下文送入右侧 Pilot Agent。 */
   const sendToPilotAgent = useCallback(async (prompt: string) => {
     const trimmed = prompt.trim();
     if (!trimmed) return;
@@ -267,21 +329,6 @@ export function IdeWorkspace({
     }
   }, [onOpenAgent]);
 
-  const openDockTab = (tab: IdeBottomDockTab) => {
-    useIdeStore.getState().setBottomDock(true, tab);
-    if (tab === 'problems' && sessionId && diagnostics.length === 0 && !useIdeStore.getState().diagnosticsLoading) {
-      void useIdeStore.getState().loadDiagnostics(sessionId);
-    }
-  };
-
-  const runningCount = useMemo(
-    () => activeRuns.filter((run) => isActiveRunStatus(run.status)).length,
-    [activeRuns]
-  );
-  const errorCount = useMemo(
-    () => diagnostics.filter((d) => d.severity === 'error').length,
-    [diagnostics]
-  );
   const keepDockMounted = bottomDockOpen || Boolean(activeDebugId);
 
   return (
@@ -296,7 +343,7 @@ export function IdeWorkspace({
           sessionId={sessionId}
           workspace={effectiveWorkspace}
           leftCollapsed={prefs.leftCollapsed}
-          onToggleLeft={() => setPrefs((prev) => ({ ...prev, leftCollapsed: !prev.leftCollapsed }))}
+          onToggleLeft={toggleLeftCollapsed}
           agentOpen={agentOpen}
           onToggleAgent={onToggleAgent}
           onSendToChat={sendToPilotAgent}
@@ -346,26 +393,6 @@ export function IdeWorkspace({
                   onSendToChat={sendToPilotAgent}
                 />
               </ErrorBoundary>
-            </div>
-          )}
-
-          {!bottomDockOpen && (
-            <div className="ide-dock-strip" role="toolbar" aria-label="底部工具窗快捷入口">
-              <ActionButton size="xs" variant="ghost" icon={<IdeIcon name="terminal" />} onClick={() => openDockTab('run')}>
-                <span>运行日志</span>
-                {runningCount > 0 && <span className="ide-run-dot is-running" aria-hidden="true" />}
-              </ActionButton>
-              <ActionButton size="xs" variant="ghost" icon={<IdeIcon name="bug" colored />} onClick={() => openDockTab('debug')}>
-                <span>调试</span>
-                {pausedLocation && <StatusPill tone="warn" size="sm">暂停</StatusPill>}
-              </ActionButton>
-              <ActionButton size="xs" variant="ghost" icon={<IdeIcon name="alert" colored={errorCount > 0} />} onClick={() => openDockTab('problems')}>
-                <span>问题</span>
-                {errorCount > 0 && <StatusPill tone="danger" mono size="sm">{errorCount}</StatusPill>}
-              </ActionButton>
-              <ActionButton size="xs" variant="ghost" icon={<IdeIcon name="stack" />} onClick={() => openDockTab('stacktrace')}>
-                堆栈分析
-              </ActionButton>
             </div>
           )}
         </div>

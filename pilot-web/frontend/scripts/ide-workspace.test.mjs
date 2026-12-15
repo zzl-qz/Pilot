@@ -480,14 +480,19 @@ test('IDE Workspace components SSR: IdeRunBar, IdeLeftSidebar, IdeDebugPanel, Id
       })
     );
     assert.match(runBarHtml, /PilotServer/);
+    assert.match(runBarHtml, /id="ide-btn-toggle-left"/);
     assert.match(runBarHtml, /id="ide-btn-run"/);
-    assert.match(runBarHtml, /id="ide-btn-debug"/);
-    assert.match(runBarHtml, /id="ide-btn-attach"/);
-    assert.match(runBarHtml, /id="ide-btn-find-in-files"/);
-    assert.match(runBarHtml, /id="ide-btn-nav-back"/);
-    assert.match(runBarHtml, /id="ide-btn-nav-forward"/);
+    assert.match(runBarHtml, /id="ide-btn-restart"/);
+    assert.match(runBarHtml, /id="ide-btn-stop"/);
+    assert.match(runBarHtml, /id="ide-btn-search-everywhere"/);
+    assert.match(runBarHtml, /id="ide-btn-bottom-dock"/);
+    assert.match(runBarHtml, /id="ide-btn-agent-pane"/);
+    assert.doesNotMatch(runBarHtml, /id="ide-btn-debug"/, 'Debug button is folded into config dropdown');
+    assert.doesNotMatch(runBarHtml, /id="ide-btn-attach"/, 'Attach button is folded into config dropdown');
+    assert.doesNotMatch(runBarHtml, /id="ide-btn-find-in-files"/, 'Search triggers are unified into a single search bar');
+    assert.doesNotMatch(runBarHtml, /id="ide-btn-nav-back"/, 'Nav back/forward buttons removed from topbar');
     assert.match(runBarHtml, /ide-run-kind-icon/);
-    assert.doesNotMatch(runBarHtml, /id="ide-btn-keymap"/, 'Pure IDEA mode removes VS Code keymap switch noise');
+    assert.doesNotMatch(runBarHtml, /id="ide-btn-keymap"/, 'Pure keymap switcher removed from topbar');
     assert.match(runBarHtml, /断点暂停 L42/);
 
     // Left sidebar across all 3 tabs
@@ -547,6 +552,41 @@ test('IDE Workspace components SSR: IdeRunBar, IdeLeftSidebar, IdeDebugPanel, Id
     assert.match(wsHtml, /id="ide-workspace"/);
     assert.match(wsHtml, /id="ide-gutter-left"/);
     assert.match(wsHtml, /id="ide-bottom-dock"/);
+    assert.doesNotMatch(wsHtml, /ide-dock-strip/, 'Folded second bottom strip must be removed (S1)');
+
+    // Idle bottom dock hides on-demand Debug & StackTrace tabs and shows + launcher (S10)
+    useIdeStore.setState({
+      activeDebugId: null,
+      pausedLocation: null,
+      breakpoints: {},
+      stacktraceAnalysis: null,
+      bottomDockOpen: true,
+      bottomDockTab: 'terminal'
+    });
+    const idleDockHtml = renderToStaticMarkup(
+      React.createElement(IdeBottomDock, {
+        sessionId: 'sess-ide-1', workspace: '/workspace/pilot', height: 240, maximized: false,
+        onStartResize: () => {}, onToggleMaximize: () => {}
+      })
+    );
+    assert.match(idleDockHtml, /id="ide-dock-tab-terminal"/);
+    assert.match(idleDockHtml, /id="ide-dock-tab-problems"/);
+    assert.match(idleDockHtml, /id="ide-dock-tab-run"/);
+    assert.doesNotMatch(idleDockHtml, /id="ide-dock-tab-debug"/);
+    assert.doesNotMatch(idleDockHtml, /id="ide-dock-tab-stacktrace"/);
+    assert.match(idleDockHtml, /id="ide-dock-more-btn"/);
+
+    // Collapsed dock keeps status bar dock quick toggles without ide-dock-strip
+    useIdeStore.setState({ bottomDockOpen: false });
+    const collapsedWsHtml = renderToStaticMarkup(
+      React.createElement(IdeWorkspace, {
+        agentOpen: true, onToggleAgent: () => {}, onOpenAgent: () => {}, onExitIdeMode: () => {}
+      })
+    );
+    assert.doesNotMatch(collapsedWsHtml, /ide-dock-strip/);
+    assert.match(collapsedWsHtml, /id="ide-status-dock-terminal"/);
+    assert.match(collapsedWsHtml, /id="ide-status-dock-problems"/);
+    assert.match(collapsedWsHtml, /id="ide-status-dock-run"/);
   });
 
   // Reset store cleanly

@@ -195,9 +195,108 @@ test('Wave 4 top-spec files obey strict design-system & <= 600-line hygiene', ()
   assert.equal(/#[0-9a-f]{3,8}\b/i.test(css), false, 'ide-top-spec.css must not use hardcoded hex colors');
   assert.equal(/\b(?:rgb|rgba|hsl|hsla)\s*\(/i.test(css), false, 'ide-top-spec.css must not use hardcoded rgb/hsl');
   assert.equal(/backdrop-filter\s*:\s*(?!none\b)/i.test(css), false, 'ide-top-spec.css must not use blur');
+  assert.equal(/--surface-panel\b/.test(css), false, 'ide-top-spec.css must not reference undefined --surface-panel');
   for (const rel of ['src/components/ide/IdeLspQuickFixPopover.tsx', 'src/components/ide/IdeEditorTopSpecOverlays.tsx']) {
     const clean = readFileSync(resolve(ROOT, rel), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
     assert.equal(/<button\b/.test(clean), false, `${rel} must not use bare <button>`);
+  }
+});
+
+test('Slice A minimalist & reliability invariants: zero Ctrl-y hijack, zero per-frame split, zero default Tab completion, 409/external banners, Pilot-only hunk review', async () => {
+  const React = (await import('react')).default;
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const {
+    IdeFileStateBanner,
+    IdeSelectionAiBar,
+    computeMinimalTextChange
+  } = await import('../src/components/ide/IdeEditorTopSpecOverlays.js');
+  const { CodeMirrorEditor } = await import('../src/components/ide/CodeMirrorEditor.js');
+
+  // Minimal diff helper avoids full-doc replacement
+  assert.equal(computeMinimalTextChange('abc', 'abc'), null);
+  assert.deepEqual(computeMinimalTextChange('const a = 1;\n', 'const a = 2;\n'), { from: 10, to: 11, insert: '2' });
+
+  // Source guards: no Ctrl-y deleteLine hijack, Mod-h / Mod-Alt-f wired, no default Tab completion mount, no doc.toString().split
+  const cmTheme = readFileSync(resolve(ROOT, 'src/components/ide/codemirror-theme.ts'), 'utf8');
+  assert.doesNotMatch(cmTheme, /['"]Ctrl-y['"]/, 'Windows/Linux Ctrl+Y Redo must not be hijacked by deleteLine');
+  assert.match(cmTheme, /['"]Mod-h['"]/, 'Find & replace Mod-h must be bound');
+  assert.match(cmTheme, /['"]Mod-Alt-f['"]/, 'macOS Find & replace Mod-Alt-f must be bound');
+  assert.match(cmTheme, /cm-no-runnables/, 'Empty runnable gutter must collapse via class');
+
+  const cmEditorSrc = readFileSync(resolve(ROOT, 'src/components/ide/CodeMirrorEditor.tsx'), 'utf8');
+  assert.doesNotMatch(cmEditorSrc, /createTabCompletionExtension/, 'Default AI Tab completion must not be mounted');
+  assert.doesNotMatch(cmEditorSrc, /doc\.toString\(\)\.split\(/, 'Selection must slice lines directly without full doc split');
+
+  // Selection floating bar has exactly 3 compact action buttons
+  const selHtml = renderToStaticMarkup(React.createElement(IdeSelectionAiBar, {
+    filePath: 'src/App.ts',
+    startLine: 1,
+    endLine: 3,
+    anchor: { top: 24, left: 40 },
+    readOnly: false,
+    sendingAi: false,
+    askOpen: false,
+    askInput: '',
+    onToggleAsk: () => {},
+    onAskInputChange: () => {},
+    onInlineEdit: () => {},
+    onDispatch: () => {},
+    onDismiss: () => {}
+  }));
+  assert.match(selHtml, /问 Pilot/);
+  assert.match(selHtml, /行内改写/);
+  assert.match(selHtml, /解释\/审查/);
+  assert.doesNotMatch(selHtml, /发送修订|架构师讲解/);
+
+  // 409 conflict banner offers 3-way resolution; external change banner is non-blocking
+  const conflictHtml = renderToStaticMarkup(React.createElement(IdeFileStateBanner, {
+    activeTab: {
+      path: 'src/App.ts', title: 'App.ts', content: 'a', savedContent: 'a', baseContent: 'a',
+      sha256: 'h1', dirty: true, loading: false, saving: false, error: '409 conflict',
+      conflict: true, externalChanged: true, diffMode: 'code', cursorLine: 1, cursorCol: 1, revealNonce: 0
+    },
+    onCompareDiff: () => {}, onForceSave: () => {}, onReload: () => {}, onDismissExternal: () => {}
+  }));
+  assert.match(conflictHtml, /对比差异/);
+  assert.match(conflictHtml, /覆盖保存/);
+  assert.match(conflictHtml, /重新加载/);
+
+  const extHtml = renderToStaticMarkup(React.createElement(IdeFileStateBanner, {
+    activeTab: {
+      path: 'src/App.ts', title: 'App.ts', content: 'a', savedContent: 'a', baseContent: 'a',
+      sha256: 'h1', dirty: true, loading: false, saving: false, error: '',
+      externalChanged: true, diffMode: 'code', cursorLine: 1, cursorCol: 1, revealNonce: 0
+    },
+    onCompareDiff: () => {}, onForceSave: () => {}, onReload: () => {}, onDismissExternal: () => {}
+  }));
+  assert.match(extHtml, /查看差异/);
+  assert.match(extHtml, /重新加载/);
+  assert.match(extHtml, /忽略/);
+
+  // Normal Git modified file shows ZERO hunk review banner & ZERO tab-model control; Pilot review path activates banner
+  const origInit = useIdeStore.getInitialState;
+  useIdeStore.getInitialState = useIdeStore.getState;
+  try {
+    useIdeStore.getState().resetIdeState();
+    useIdeStore.setState({
+      tabs: [{
+        path: 'src/calc.ts', title: 'calc.ts', content: 'const x = 2;\n', savedContent: 'const x = 2;\n',
+        baseContent: 'const x = 1;\n', sha256: 's1', dirty: false, loading: false, saving: false,
+        error: '', diffMode: 'code', cursorLine: 1, cursorCol: 1, revealNonce: 0
+      }],
+      activeTabPath: 'src/calc.ts',
+      pilotReviewPaths: []
+    });
+    const normalHtml = renderToStaticMarkup(React.createElement(CodeMirrorEditor, { sessionId: 's1', workspace: '/repo' }));
+    assert.doesNotMatch(normalHtml, /ide-hunk-review-banner/, 'Normal Git diff must not show intrusive hunk banner');
+    assert.doesNotMatch(normalHtml, /ide-status-tab-model/, 'Status bar must not render Tab model button');
+
+    useIdeStore.setState({ pilotReviewPaths: ['src/calc.ts'] });
+    const reviewHtml = renderToStaticMarkup(React.createElement(CodeMirrorEditor, { sessionId: 's1', workspace: '/repo' }));
+    assert.match(reviewHtml, /ide-hunk-review-banner/, 'Pilot-touched file must activate hunk review banner');
+  } finally {
+    useIdeStore.getInitialState = origInit;
+    useIdeStore.getState().resetIdeState();
   }
 });
 

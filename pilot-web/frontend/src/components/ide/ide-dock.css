@@ -17,15 +17,34 @@
 .ide-bottom-dock.is-maximized { flex: 1 1 auto; height: auto; }
 
 .ide-dock-header {
+  position: relative;
   flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
-  min-height: 32px;
+  min-height: 30px;
   padding: 0 var(--space-2);
   border-bottom: 1px solid var(--border-subtle);
   background-color: var(--surface-sidebar);
+  overflow: visible;
+}
+
+.ide-dock-more { position: relative; display: inline-flex; align-items: center; flex: none; }
+.ide-dock-more-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 65;
+  min-width: 148px;
+  padding: var(--space-1);
+  background-color: var(--surface-popover);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-modal);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
 .ide-dock-tabs {

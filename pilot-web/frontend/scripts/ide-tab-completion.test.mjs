@@ -14,6 +14,7 @@ const {
   dismissGhostText,
   extractNextAcceptChunk,
   ghostTextField,
+  readIdeCompletionPrefs,
   setGhostTextEffect
 } = await import('../src/components/ide/ide-tab-completion.js');
 
@@ -194,4 +195,8 @@ test('buildCompletionEndpoint handles session and draft URLs and source has zero
   assert.doesNotMatch(source, /\b(?:rgb|rgba|hsl|hsla)\s*\(/i, '不得包含硬编码 rgb/hsl 色值');
   assert.doesNotMatch(source, /!important/i, '不得使用 !important');
   assert.match(source, /var\(--ink-tertiary\)/, 'Ghost Text 必须使用语义变量 var(--ink-tertiary)');
+
+  // S4: 自研 AI Tab 补全默认退役关闭
+  const prefs = readIdeCompletionPrefs();
+  assert.equal(prefs.enabled, false, 'readIdeCompletionPrefs() 默认必须为 enabled: false');
 });

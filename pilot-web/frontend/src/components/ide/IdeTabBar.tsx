@@ -1,10 +1,11 @@
 import {
-  useEffect, useMemo, useRef, useState,
+  useCallback, useEffect, useMemo, useRef, useState,
   type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent
 } from 'react';
 import { formatIdeShortcut } from '../../lib/ide/ide-keymap.js';
 import { useIdeStore, type IdeTab } from '../../lib/ide/ide-store.js';
 import { Icon } from '../Icon.js';
+import { Modal } from '../Modal.js';
 import { ActionButton, IconActionButton } from '../ui/index.js';
 import { IdeFileIcon, IdeIcon } from './IdeIcons.js';
 import {
@@ -20,6 +21,9 @@ interface TabMenuState {
 interface IdeTabBarProps {
   tabs: IdeTab[];
   activePath: string | null;
+  sessionId?: string | null;
+  workspace?: string;
+  closeRequest?: { path: string; nonce: number } | null;
 }
 
 async function copyText(text: string): Promise<boolean> {
@@ -35,25 +39,42 @@ async function copyText(text: string): Promise<boolean> {
 }
 
 /**
- * JetBrains IDEA 风格多文件标签栏：
- * - 支持传统鼠标上下滚轮横向滚动 + 触控板原生横滑；
- * - 激活标签自动滚入视野 + 同名文件父目录消歧 + 拖拽排序；
- * - 溢出边缘阴影提示 + 右侧固定「全部打开标签」下拉清单；
- * - 中键关闭、右键完整上下文菜单与无割裂整块激活态。
+ * 极简多文件标签栏：
+ * - 支持横向滚轮、拖拽重排、同名父目录消歧与溢出清单；
+ * - 关闭脏标签弹出轻确认（保存并关闭 / 放弃修改 / 取消），防数据误丢。
  */
-export function IdeTabBar({ tabs, activePath }: IdeTabBarProps) {
+export function IdeTabBar({ tabs, activePath, sessionId = null, workspace = '', closeRequest = null }: IdeTabBarProps) {
+  const keymap = useIdeStore((s) => s.keymap);
   const [menu, setMenu] = useState<TabMenuState | null>(null);
   const [overflowOpen, setOverflowOpen] = useState(false);
   const [dragPath, setDragPath] = useState<string | null>(null);
   const [dropTargetPath, setDropTargetPath] = useState<string | null>(null);
+  const [dirtyClosePath, setDirtyClosePath] = useState<string | null>(null);
+  const [savingBeforeClose, setSavingBeforeClose] = useState(false);
 
   const trackRef = useRef<HTMLDivElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const overflowRef = useRef<HTMLDivElement | null>(null);
+  const lastCloseNonceRef = useRef(0);
 
   const tabSignature = `${tabs.length}:${tabs.map((t) => t.path).join('|')}`;
   const overflow = useHorizontalWheelScroll(trackRef, tabSignature);
   const dirHints = useMemo(() => disambiguateTabPaths(tabs), [tabs]);
+
+  const requestCloseTab = useCallback((path: string) => {
+    if (!path) return;
+    const closed = useIdeStore.getState().closeTab(path);
+    if (!closed) {
+      const target = useIdeStore.getState().tabs.find((t) => t.path === path);
+      if (target?.dirty) setDirtyClosePath(path);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!closeRequest || closeRequest.nonce <= lastCloseNonceRef.current) return;
+    lastCloseNonceRef.current = closeRequest.nonce;
+    requestCloseTab(closeRequest.path);
+  }, [closeRequest, requestCloseTab]);
 
   useEffect(() => {
     if (!activePath) return;
@@ -120,6 +141,30 @@ export function IdeTabBar({ tabs, activePath }: IdeTabBarProps) {
     setDropTargetPath(null);
   };
 
+  const dirtyCloseTab = dirtyClosePath ? tabs.find((t) => t.path === dirtyClosePath) ?? null : null;
+
+  const handleSaveAndClose = async () => {
+    if (!dirtyClosePath || savingBeforeClose) return;
+    setSavingBeforeClose(true);
+    try {
+      const ok = await useIdeStore.getState().saveActiveTab(sessionId, workspace, dirtyClosePath);
+      if (ok) {
+        useIdeStore.getState().closeTab(dirtyClosePath, { force: true });
+        setDirtyClosePath(null);
+      } else {
+        setDirtyClosePath(null);
+      }
+    } finally {
+      setSavingBeforeClose(false);
+    }
+  };
+
+  const handleDiscardAndClose = () => {
+    if (!dirtyClosePath) return;
+    useIdeStore.getState().closeTab(dirtyClosePath, { force: true });
+    setDirtyClosePath(null);
+  };
+
   const renderTabLabel = (tab: IdeTab, dirHint?: string) => (
     <>
       <IdeFileIcon name={tab.title} />
@@ -129,7 +174,7 @@ export function IdeTabBar({ tabs, activePath }: IdeTabBarProps) {
     </>
   );
 
-  const closeHint = formatIdeShortcut('close-tab', 'jetbrains');
+  const closeHint = formatIdeShortcut('close-tab', keymap);
   const menuIndex = menu ? tabs.findIndex((t) => t.path === menu.path) : -1;
   const hasOthers = tabs.length > 1;
   const hasRight = menuIndex >= 0 && menuIndex < tabs.length - 1;
@@ -173,7 +218,7 @@ export function IdeTabBar({ tabs, activePath }: IdeTabBarProps) {
               onAuxClick={(event) => {
                 if (event.button === 1) {
                   event.preventDefault();
-                  useIdeStore.getState().closeTab(tab.path);
+                  requestCloseTab(tab.path);
                 }
               }}
             >
@@ -195,7 +240,7 @@ export function IdeTabBar({ tabs, activePath }: IdeTabBarProps) {
                 title={`关闭 ${tab.title} (${closeHint})`}
                 className="ide-tab-close"
                 icon={<Icon name="close" />}
-                onClick={() => useIdeStore.getState().closeTab(tab.path)}
+                onClick={() => requestCloseTab(tab.path)}
               />
             </div>
           );
@@ -211,7 +256,7 @@ export function IdeTabBar({ tabs, activePath }: IdeTabBarProps) {
             className="ide-tabbar-overflow-btn"
             aria-expanded={overflowOpen}
             aria-haspopup="menu"
-            title={`查看全部 ${tabs.length} 个已打开标签（亦可在标签栏直接上下滚动鼠标滑轮左右移动）`}
+            title={`查看全部 ${tabs.length} 个已打开标签`}
             onClick={() => { setMenu(null); setOverflowOpen((prev) => !prev); }}
           >
             <span className="ide-tabbar-overflow-count">{tabs.length}</span>
@@ -242,7 +287,7 @@ export function IdeTabBar({ tabs, activePath }: IdeTabBarProps) {
                         variant="ghost"
                         label={`关闭 ${tab.title}`}
                         icon={<Icon name="close" />}
-                        onClick={() => useIdeStore.getState().closeTab(tab.path)}
+                        onClick={() => requestCloseTab(tab.path)}
                       />
                     </div>
                   );
@@ -267,7 +312,7 @@ export function IdeTabBar({ tabs, activePath }: IdeTabBarProps) {
             size="xs"
             variant="ghost"
             className="ide-ctx-item"
-            onClick={() => { useIdeStore.getState().closeTab(menu.path); setMenu(null); }}
+            onClick={() => { requestCloseTab(menu.path); setMenu(null); }}
           >
             <span>关闭当前标签</span>
             <kbd className="ide-kbd">{closeHint}</kbd>
@@ -335,6 +380,52 @@ export function IdeTabBar({ tabs, activePath }: IdeTabBarProps) {
             </span>
           </ActionButton>
         </div>
+      )}
+
+      {dirtyCloseTab && (
+        <Modal
+          id="ide-dirty-close-dialog"
+          title="文件有未保存的修改"
+          width={420}
+          dismissible={!savingBeforeClose}
+          onClose={() => setDirtyClosePath(null)}
+          initialFocus="#ide-dirty-close-save"
+          footer={(
+            <>
+              <ActionButton
+                id="ide-dirty-close-cancel"
+                size="sm"
+                variant="secondary"
+                disabled={savingBeforeClose}
+                onClick={() => setDirtyClosePath(null)}
+              >
+                取消
+              </ActionButton>
+              <ActionButton
+                id="ide-dirty-close-discard"
+                size="sm"
+                variant="danger"
+                disabled={savingBeforeClose}
+                onClick={handleDiscardAndClose}
+              >
+                放弃修改
+              </ActionButton>
+              <ActionButton
+                id="ide-dirty-close-save"
+                size="sm"
+                variant="primary"
+                disabled={savingBeforeClose}
+                onClick={() => { void handleSaveAndClose(); }}
+              >
+                {savingBeforeClose ? '保存中…' : '保存并关闭'}
+              </ActionButton>
+            </>
+          )}
+        >
+          <p>
+            关闭 <code>{dirtyCloseTab.path}</code> 前是否保存本地更改？放弃后未保存的内容将无法恢复。
+          </p>
+        </Modal>
       )}
     </div>
   );

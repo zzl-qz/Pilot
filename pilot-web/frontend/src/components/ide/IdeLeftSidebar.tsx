@@ -11,6 +11,7 @@ import type { ChangeFile } from '../../types/core.js';
 import { Icon } from '../Icon.js';
 import { statusLetter } from '../inspector/diff-format.js';
 import { ActionButton, EmptyState, IconActionButton, StatusPill } from '../ui/index.js';
+import { useDismissMenu } from './IdeEditorTopSpecOverlays.js';
 import { IdeTreeBranch, IdeTreeContextMenu, type TreeContextTarget } from './IdeFileTree.js';
 import { IdeFileIcon, IdeIcon, IdeSymbolBadge } from './IdeIcons.js';
 import { flattenOutlineSymbols } from './IdeSearchEverywhere.js';
@@ -37,7 +38,7 @@ async function copyRelPath(path: string): Promise<boolean> {
   return false;
 }
 
-/** JetBrains New UI 左侧项目探索栏：文件树 CRUD/定位 + Git 变更 + 彩色符号大纲。 */
+/** 极简 2 行头部左侧探索栏：文件树 / Git 变更（hover 浮现快捷模式）/ 符号大纲。 */
 export function IdeLeftSidebar({ sessionId, workspace }: IdeLeftSidebarProps) {
   const leftTab = useIdeStore((s) => s.leftSidebarTab);
   const activeTabPath = useIdeStore((s) => s.activeTabPath);
@@ -58,13 +59,17 @@ export function IdeLeftSidebar({ sessionId, workspace }: IdeLeftSidebarProps) {
   const [outlineLoading, setOutlineLoading] = useState(false);
   const [outlineError, setOutlineError] = useState('');
   const [ctxMenu, setCtxMenu] = useState<TreeContextTarget | null>(null);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [fsPrompt, setFsPrompt] = useState<FsPromptState | null>(null);
   const [fsBusy, setFsBusy] = useState(false);
   const [fsError, setFsError] = useState('');
 
   const outlineSeqRef = useRef(0);
   const fsInputRef = useRef<HTMLInputElement | null>(null);
+  const moreRef = useRef<HTMLDivElement | null>(null);
   const revision = localRevision + filesRevision;
+  const closeMoreMenu = useCallback(() => setMoreMenuOpen(false), []);
+  useDismissMenu(moreMenuOpen, moreRef, closeMoreMenu);
 
   useEffect(() => {
     if (!fsPrompt) return;
@@ -77,7 +82,6 @@ export function IdeLeftSidebar({ sessionId, workspace }: IdeLeftSidebarProps) {
     return () => { if (raf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf); };
   }, [fsPrompt?.kind, fsPrompt && 'fromPath' in fsPrompt ? fsPrompt.fromPath : fsPrompt?.baseDir]);
 
-  // 定位请求时清空筛选，确保目录树分支可见并展开
   useEffect(() => {
     if (treeLocateRequest?.path && fileFilter) setFileFilter('');
   }, [treeLocateRequest?.nonce]);
@@ -167,6 +171,7 @@ export function IdeLeftSidebar({ sessionId, workspace }: IdeLeftSidebarProps) {
   const startCreatePrompt = (kind: 'create-file' | 'create-dir', baseDir = '') => {
     setFsError('');
     setCtxMenu(null);
+    setMoreMenuOpen(false);
     const prefix = baseDir ? `${normalizePath(baseDir)}/` : '';
     setFsPrompt({ kind, baseDir, value: prefix });
   };
@@ -291,7 +296,7 @@ export function IdeLeftSidebar({ sessionId, workspace }: IdeLeftSidebarProps) {
 
   const renderOutlineBody = () => {
     if (!activeTabPath) {
-      return <EmptyState title="尚未打开文件" description="在编辑器中打开代码文件后即可查看类、方法与函数大纲。" />;
+      return <EmptyState title="尚未打开文件" description="打开代码文件后即可查看类、方法与函数大纲。" />;
     }
     if (outlineLoading) return <div className="ide-tree-note">正在解析 {activeTitle} 的符号结构…</div>;
     if (outlineError) return <div className="ide-tree-note is-error">{outlineError}</div>;
@@ -321,73 +326,90 @@ export function IdeLeftSidebar({ sessionId, workspace }: IdeLeftSidebarProps) {
 
   return (
     <aside className="ide-left-sidebar" aria-label="IDE 探索侧栏">
-      <div className="ide-sidebar-tabs" role="tablist" aria-label="探索栏视图">
-        <ActionButton
-          role="tab" size="xs" variant="ghost" aria-selected={leftTab === 'files'}
-          className={`ide-sidebar-tab${leftTab === 'files' ? ' is-active' : ''}`}
-          onClick={() => useIdeStore.getState().setLeftSidebarTab('files')}
-        >
-          文件
-        </ActionButton>
-        <ActionButton
-          role="tab" size="xs" variant="ghost" aria-selected={leftTab === 'changes'}
-          className={`ide-sidebar-tab${leftTab === 'changes' ? ' is-active' : ''}`}
-          onClick={() => {
-            useIdeStore.getState().setLeftSidebarTab('changes');
-            if (sessionId) void useStore.getState().loadChanges();
-          }}
-        >
-          <span>变更</span>
-          {changeCounts.total > 0 && <span className="ide-tab-count">{changeCounts.total}</span>}
-        </ActionButton>
-        <ActionButton
-          role="tab" size="xs" variant="ghost" aria-selected={leftTab === 'outline'}
-          className={`ide-sidebar-tab${leftTab === 'outline' ? ' is-active' : ''}`}
-          onClick={() => useIdeStore.getState().setLeftSidebarTab('outline')}
-        >
-          大纲
-        </ActionButton>
+      <div className="ide-sidebar-head">
+        <div className="ide-sidebar-tabs" role="tablist" aria-label="探索栏视图">
+          <ActionButton
+            role="tab" size="xs" variant="ghost" aria-selected={leftTab === 'files'}
+            className={`ide-sidebar-tab${leftTab === 'files' ? ' is-active' : ''}`}
+            onClick={() => useIdeStore.getState().setLeftSidebarTab('files')}
+          >
+            文件
+          </ActionButton>
+          <ActionButton
+            role="tab" size="xs" variant="ghost" aria-selected={leftTab === 'changes'}
+            className={`ide-sidebar-tab${leftTab === 'changes' ? ' is-active' : ''}`}
+            onClick={() => {
+              useIdeStore.getState().setLeftSidebarTab('changes');
+              if (sessionId) void useStore.getState().loadChanges();
+            }}
+          >
+            <span>变更</span>
+            {changeCounts.total > 0 && <span className="ide-tab-count">{changeCounts.total}</span>}
+          </ActionButton>
+          <ActionButton
+            role="tab" size="xs" variant="ghost" aria-selected={leftTab === 'outline'}
+            className={`ide-sidebar-tab${leftTab === 'outline' ? ' is-active' : ''}`}
+            onClick={() => useIdeStore.getState().setLeftSidebarTab('outline')}
+          >
+            大纲
+          </ActionButton>
+        </div>
+
+        {leftTab === 'files' && (
+          <div className="ide-sidebar-head-ops">
+            <IconActionButton
+              id="ide-tree-new-file"
+              size="xs" variant="ghost" label="新建文件" title="新建文件"
+              disabled={!sessionId}
+              icon={<IdeIcon name="file-plus" />}
+              onClick={() => startCreatePrompt('create-file', activeDir)}
+            />
+            <IconActionButton
+              id="ide-tree-new-dir"
+              size="xs" variant="ghost" label="新建文件夹" title="新建文件夹"
+              disabled={!sessionId}
+              icon={<IdeIcon name="folder-plus" />}
+              onClick={() => startCreatePrompt('create-dir', activeDir)}
+            />
+            <div ref={moreRef} className="ide-toolbar-more">
+              <ActionButton
+                id="ide-tree-more-btn"
+                size="xs" variant="ghost" aria-haspopup="menu" aria-expanded={moreMenuOpen}
+                title="定位文件 / 折叠目录 / 刷新"
+                onClick={() => setMoreMenuOpen((prev) => !prev)}
+              >
+                ···
+              </ActionButton>
+              {moreMenuOpen && (
+                <div className="ide-toolbar-more-menu" role="menu" aria-label="文件树更多操作">
+                  <ActionButton
+                    role="menuitem" size="xs" variant="ghost" className="ide-ctx-item"
+                    disabled={!activeTabPath}
+                    onClick={() => { setMoreMenuOpen(false); useIdeStore.getState().requestLocateInTree(); }}
+                  >
+                    <span>定位当前打开文件</span>
+                  </ActionButton>
+                  <ActionButton
+                    role="menuitem" size="xs" variant="ghost" className="ide-ctx-item"
+                    onClick={() => { setMoreMenuOpen(false); setCollapseNonce((v) => v + 1); }}
+                  >
+                    <span>折叠全部目录</span>
+                  </ActionButton>
+                  <ActionButton
+                    role="menuitem" size="xs" variant="ghost" className="ide-ctx-item"
+                    onClick={() => { setMoreMenuOpen(false); refreshWorkspaceTree(); }}
+                  >
+                    <span>刷新文件树</span>
+                  </ActionButton>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {leftTab === 'files' && (
         <div className="ide-sidebar-panel" role="tabpanel" aria-label="工作区文件树">
-          <div className="ide-tree-toolbar">
-            <div className="ide-tree-toolbar-ops">
-              <IconActionButton
-                id="ide-tree-new-file"
-                size="xs" variant="ghost" label="新建文件" title="新建文件"
-                disabled={!sessionId}
-                icon={<IdeIcon name="file-plus" />}
-                onClick={() => startCreatePrompt('create-file', activeDir)}
-              />
-              <IconActionButton
-                id="ide-tree-new-dir"
-                size="xs" variant="ghost" label="新建文件夹" title="新建文件夹"
-                disabled={!sessionId}
-                icon={<IdeIcon name="folder-plus" />}
-                onClick={() => startCreatePrompt('create-dir', activeDir)}
-              />
-              <IconActionButton
-                id="ide-tree-locate"
-                size="xs" variant="ghost" label="定位当前打开文件" title="在项目树中定位当前打开文件 (Select Opened File)"
-                disabled={!activeTabPath}
-                icon={<IdeIcon name="locate-file" colored={Boolean(activeTabPath)} />}
-                onClick={() => useIdeStore.getState().requestLocateInTree()}
-              />
-              <IconActionButton
-                id="ide-tree-collapse"
-                size="xs" variant="ghost" label="折叠全部目录" title="折叠全部目录 (Collapse All)"
-                icon={<IdeIcon name="collapse-all" />}
-                onClick={() => setCollapseNonce((v) => v + 1)}
-              />
-              <IconActionButton
-                size="xs" variant="ghost" label="刷新文件树" title="刷新工作区文件树"
-                icon={<Icon name="refresh" />}
-                onClick={refreshWorkspaceTree}
-              />
-            </div>
-          </div>
-
           {fsPrompt && (
             <div className="ide-fs-prompt">
               <div className="ide-fs-prompt-head">
@@ -420,13 +442,13 @@ export function IdeLeftSidebar({ sessionId, workspace }: IdeLeftSidebarProps) {
             </div>
           )}
 
-          <div className="ide-sidebar-search">
+          <div className="ide-sidebar-search is-slim">
             <Icon name="search" className="ide-sidebar-search-icon" />
             <input
               type="text"
-              className="ide-sidebar-input"
+              className="ide-sidebar-input is-borderless"
               value={fileFilter}
-              placeholder="实时筛选文件…"
+              placeholder="筛选文件…"
               aria-label="实时筛选工作区文件"
               onChange={(e) => setFileFilter(e.target.value)}
             />
@@ -491,7 +513,7 @@ export function IdeLeftSidebar({ sessionId, workspace }: IdeLeftSidebarProps) {
                         </span>
                       </ActionButton>
                       <div className="ide-change-quick-modes">
-                        <ActionButton size="xs" variant="ghost" title="以纯代码视图打开" onClick={() => openFileInEditor(cleanPath, 'code')}>代码</ActionButton>
+                        <ActionButton size="xs" variant="ghost" title="以代码视图打开" onClick={() => openFileInEditor(cleanPath, 'code')}>代码</ActionButton>
                         <ActionButton size="xs" variant="ghost" title="以行内 Diff 打开" onClick={() => openFileInEditor(cleanPath, 'inline')}>行内</ActionButton>
                       </div>
                     </div>
@@ -505,11 +527,11 @@ export function IdeLeftSidebar({ sessionId, workspace }: IdeLeftSidebarProps) {
 
       {leftTab === 'outline' && (
         <div className="ide-sidebar-panel" role="tabpanel" aria-label="当前文件大纲">
-          <div className="ide-sidebar-search">
+          <div className="ide-sidebar-search is-slim">
             <Icon name="search" className="ide-sidebar-search-icon" />
             <input
               type="text"
-              className="ide-sidebar-input"
+              className="ide-sidebar-input is-borderless"
               value={outlineFilter}
               placeholder={activeTitle ? `筛选 ${activeTitle} 符号…` : '筛选符号…'}
               aria-label="筛选当前文件符号大纲"

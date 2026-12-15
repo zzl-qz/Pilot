@@ -29,6 +29,7 @@ import type { IdeKeymapScheme } from '../../lib/ide/ide-keymap.js';
 import {
   createGutterRunExtension,
   createIdeCodeFoldingExtension,
+  gutterRunnablesField,
   type GutterRunClickPayload
 } from './ide-code-folding.js';
 import {
@@ -84,6 +85,39 @@ export function claimIdeRevealMarker(
   if (!path || !Number.isFinite(nonce) || nonce <= 0) return null;
   if (consumed && consumed.path === path && consumed.nonce === nonce) return null;
   return { path, nonce };
+}
+
+/** 仅按行切片读取选区内至多 maxLines 行，避免大文件拖选时每帧整篇 split('\n')。 */
+export function sliceDocLineSnippet(doc: Text, startLine: number, endLine: number, maxLines = 80): string {
+  const from = Math.max(1, Math.min(startLine, doc.lines));
+  const to = Math.max(from, Math.min(endLine, doc.lines));
+  const clampedEnd = Math.min(to, from + maxLines - 1);
+  const width = String(clampedEnd).length;
+  const rows: string[] = [];
+  for (let ln = from; ln <= clampedEnd; ln += 1) rows.push(`${String(ln).padStart(width, ' ')} | ${doc.line(ln).text}`);
+  if (to > clampedEnd) rows.push(`... (已省略其余 ${to - clampedEnd} 行)`);
+  return rows.join('\n');
+}
+
+/** 基于选区坐标计算就近悬浮胶囊锚点，优先置于选区上方并避让容器边界。 */
+export function resolveSelectionAnchor(
+  view: EditorView,
+  stageEl: HTMLElement | null,
+  from: number,
+  to: number
+): { top: number; left: number } | null {
+  if (!stageEl) return null;
+  const stageRect = stageEl.getBoundingClientRect();
+  if (stageRect.width <= 0 || stageRect.height <= 0) return null;
+  const fromCoords = view.coordsAtPos(from);
+  const toCoords = view.coordsAtPos(to);
+  const ref = fromCoords ?? toCoords;
+  if (!ref) return null;
+  const aboveTop = (fromCoords ? fromCoords.top : ref.top) - stageRect.top - 44;
+  const belowTop = (toCoords ? toCoords.bottom : ref.bottom) - stageRect.top + 8;
+  const top = aboveTop >= 8 ? aboveTop : Math.min(belowTop, Math.max(8, stageRect.height - 50));
+  const left = Math.max(12, Math.min(ref.left - stageRect.left, Math.max(12, stageRect.width - 260)));
+  return { top: Math.round(top), left: Math.round(left) };
 }
 
 export function extractWordAtPosition(
@@ -458,7 +492,6 @@ export function createIdeEditableExtensions(options: {
     { key: 'Mod-s', run: () => { navHandlers.onSave(); return true; } },
     { key: 'Mod-d', run: copyLineDown },
     { key: 'Mod-Backspace', run: deleteLine },
-    { key: 'Ctrl-y', run: deleteLine },
     { key: 'Shift-Alt-ArrowUp', run: moveLineUp },
     { key: 'Shift-Alt-ArrowDown', run: moveLineDown },
     { key: 'Mod-/', run: toggleComment },
@@ -468,21 +501,28 @@ export function createIdeEditableExtensions(options: {
     { key: 'Mod-Shift--', run: foldAll },
     { key: 'Mod-Shift-=', run: unfoldAll },
     { key: 'Mod-f', run: openSearchPanel },
+    { key: 'Mod-h', run: openSearchPanel },
+    { key: 'Mod-Alt-f', run: openSearchPanel },
     { key: 'Mod-Shift-f', run: () => { if (!navHandlers.onFindInFiles) return false; navHandlers.onFindInFiles(); return true; } },
     { key: 'Alt-w', run: () => { if (!navHandlers.onCloseTab) return false; navHandlers.onCloseTab(); return true; } },
     { key: scheme === 'vscode' ? 'F12' : 'Mod-b', run: (v: EditorView) => { navHandlers.onDefinition(v); return true; } },
     { key: scheme === 'vscode' ? 'Shift-F12' : 'Alt-F7', run: (v: EditorView) => { navHandlers.onReferences(v); return true; } },
     { key: scheme === 'vscode' ? 'F9' : 'Mod-F8', run: (v: EditorView) => { navHandlers.onToggleBp(v); return true; } },
-    { key: scheme === 'vscode' ? 'Mod-Shift-o' : 'Mod-F12', run: () => { navHandlers.onOutline(); return true; } }
+    { key: 'Mod-Shift-o', run: () => { navHandlers.onOutline(); return true; } },
+    { key: 'Mod-F12', run: () => { navHandlers.onOutline(); return true; } }
   ];
   if (scheme === 'jetbrains') {
     navBindings.push({ key: 'Mod-e', run: () => { navHandlers.onRecent(); return true; } });
     navBindings.push({ key: 'Mod-l', run: () => { if (!navHandlers.onGoToLine) return false; navHandlers.onGoToLine(); return true; } });
-    navBindings.push({ key: 'Ctrl-g', run: () => { if (!navHandlers.onGoToLine) return false; navHandlers.onGoToLine(); return true; } });
   }
+  navBindings.push({ key: 'Ctrl-g', run: () => { if (!navHandlers.onGoToLine) return false; navHandlers.onGoToLine(); return true; } });
+  const runnableAttrExt = EditorView.editorAttributes.from(gutterRunnablesField, (set) => ({
+    class: set.size > 0 ? 'cm-has-runnables' : 'cm-no-runnables'
+  }));
   return [
     createBreakpointGutterExtension(options.breakpointHandlers),
     createGutterRunExtension(options.onGutterRun),
+    runnableAttrExt,
     lineNumbers(),
     highlightActiveLineGutter(),
     highlightSpecialChars(),
