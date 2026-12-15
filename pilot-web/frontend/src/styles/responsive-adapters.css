@@ -343,22 +343,28 @@ html[data-theme] #model-menu.pilot-model-picker .model-picker-current {
 
 /* MessageSearch: role filter toggles (all 3 states) & multi-row search hit cards (structural-only) */
 .pilot-message-search .message-search-roles .message-search-role-btn.pilot-btn {
-  border: 0;
+  border: 1px solid transparent;
   border-radius: var(--radius-xs);
-  height: auto;
-  min-height: var(--control-xs);
-  padding: 3px 9px;
+  height: 26px;
+  min-height: 26px;
+  padding: 0 10px;
   background: transparent;
   color: var(--ink-tertiary);
-  font: 500 var(--text-sm)/1.4 var(--font-sans);
+  font: 500 var(--text-sm)/1 var(--font-sans);
 }
 .pilot-message-search .message-search-roles .message-search-role-btn.pilot-btn:not(.is-active):hover:not(:disabled) {
   background: var(--surface-hover);
   color: var(--ink-primary);
 }
 .pilot-message-search .message-search-roles .message-search-role-btn.pilot-btn.is-active {
-  background: var(--accent-surface);
-  color: var(--accent-primary);
+  border-color: var(--border-subtle);
+  background: var(--surface-canvas);
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+html[data-theme="dark"] .pilot-message-search .message-search-roles .message-search-role-btn.pilot-btn.is-active {
+  border-color: var(--border-default);
+  background: var(--surface-elevated);
 }
 .pilot-message-search .search-hit.pilot-btn {
   display: grid;

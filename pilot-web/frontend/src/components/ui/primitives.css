@@ -376,7 +376,7 @@ html[data-theme] .pilot-btn--primary kbd {
   text-align: center;
 }
 
-.pilot-empty-state :is(h1, h2, h3, h4, p) {
+.pilot-empty-state :is(h1, h2, h3, h4, p, [data-astryx-component="empty-state-title"], [data-astryx-component="empty-state-description"]) {
   text-wrap: balance;
 }
 
@@ -647,6 +647,12 @@ html[data-theme="dark"] .pilot-segmented {
 html[data-theme="dark"] .pilot-segmented__item.pilot-btn.is-selected {
   border-color: var(--border-default);
   background: var(--surface-elevated);
+}
+
+/* 同步修正深色模式下 Astryx SegmentedControl（role="radiogroup"）轨道与滑块凹凸层次 */
+html[data-theme="dark"] [role="radiogroup"] {
+  --color-neutral: var(--surface-ground);
+  --color-background-surface: var(--surface-elevated);
 }
 
 .pilot-segmented__count {

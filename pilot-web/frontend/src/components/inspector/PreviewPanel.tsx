@@ -197,7 +197,7 @@ export interface PreviewPairBarProps {
           className="preview-pair-send"
           label="发送给 Pilot"
           loading={sending}
-          loadingLabel="发送中"
+          loadingLabel="发送中…"
           disabled={!canSendQuestion}
           title={`发送给 Pilot (${shortcut('Enter')})`}
           onClick={() => {
