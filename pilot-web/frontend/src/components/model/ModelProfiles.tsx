@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
-import { Button } from '@astryxdesign/core/Button';
 import { TextInput } from '@astryxdesign/core/TextInput';
 import type { ModelProfileView, ModelProfilesView } from '../../types/api.js';
 import { api } from '../../api.js';
 import { errorInfo } from '../../lib/errors.js';
 import { useStore } from '../../store.js';
+import { ActionButton } from '../ui/ActionButton.js';
 
 interface CurrentDraft {
   model: string;
@@ -204,11 +204,14 @@ export function ModelProfiles({ draft, onActivated, refreshKey = 0 }: {
           isDisabled={busy}
           onChange={setProfileName}
         />
-        <Button
+        <ActionButton
           id="settings-model-profile-save"
           type="submit"
-          label={busy ? '保存中…' : '存为预设'}
-          isDisabled={!canSave}
+          variant="secondary"
+          label="存为预设"
+          loading={busy}
+          loadingLabel="保存中"
+          disabled={!canSave}
         />
       </form>
       {profiles.length > 0 ? (
@@ -244,13 +247,13 @@ export function ModelProfiles({ draft, onActivated, refreshKey = 0 }: {
                       onChange={apiKey => setEditing(cur => cur ? { ...cur, apiKey } : null)} />
                     <div className="settings-inline-actions">
                       {profile.apiKeySet && (
-                        <Button type="button" size="sm" variant="ghost"
+                        <ActionButton type="button" size="sm" variant="ghost"
                           label={editing.clearApiKey ? '保留原密钥' : '设为免密钥'}
-                          isDisabled={busy}
+                          disabled={busy}
                           onClick={() => setEditing(cur => cur ? { ...cur, clearApiKey: !cur.clearApiKey, apiKey: '' } : null)} />
                       )}
-                      <Button type="submit" size="sm" variant="primary" label={busy ? '保存中…' : '保存修改'} isDisabled={!canSaveEdit} />
-                      <Button type="button" size="sm" variant="ghost" label="取消" isDisabled={busy} onClick={() => setEditing(null)} />
+                      <ActionButton type="submit" size="sm" variant="primary" label="保存修改" loading={busy} loadingLabel="保存中" disabled={!canSaveEdit} />
+                      <ActionButton type="button" size="sm" variant="ghost" label="取消" disabled={busy} onClick={() => setEditing(null)} />
                     </div>
                   </form>
                 ) : (
@@ -265,29 +268,33 @@ export function ModelProfiles({ draft, onActivated, refreshKey = 0 }: {
                       <p className="model-profile-detail">{[profile.model, profile.endpoint].filter(Boolean).join(' · ')}</p>
                     </div>
                     <div className="model-profile-actions">
-                      <Button
+                      <ActionButton
+                        size="sm"
                         label={profile.active ? '已启用' : '切换'}
                         variant={profile.active ? 'ghost' : 'primary'}
-                        isDisabled={busy || profile.active}
+                        disabled={busy || profile.active}
                         onClick={() => void activateProfile(profile)}
                       />
-                      <Button
+                      <ActionButton
+                        size="sm"
                         label={profile.fallback ? '取消备用' : '设为备用'}
                         variant="ghost"
-                        isDisabled={busy}
+                        disabled={busy}
                         onClick={() => void toggleFallback(profile)}
                       />
-                      <Button
+                      <ActionButton
+                        size="sm"
                         label="编辑"
                         variant="ghost"
-                        isDisabled={busy}
+                        disabled={busy}
                         onClick={() => startEdit(profile)}
                       />
-                      <Button
+                      <ActionButton
+                        size="sm"
                         label="删除"
-                        variant="ghost"
+                        variant="danger"
                         className="settings-danger"
-                        isDisabled={busy}
+                        disabled={busy}
                         onClick={() => useStore.getState().askConfirm({
                           title: '删除模型预设',
                           message: `确定删除预设「${profile.name}」吗？不会影响当前已生效的模型配置。`,

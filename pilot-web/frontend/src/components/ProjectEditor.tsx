@@ -201,15 +201,18 @@ export function ProjectEditor() {
   }
 
   const footer = <>
-        {editor?.id && <Button id="project-delete" variant="ghost" className="pilot-danger" label={busy === 'delete' ? '删除中…' : '删除项目'}
-          isDisabled={Boolean(busy)} onClick={() => useStore.getState().askConfirm({
+        {editor?.id && <ActionButton id="project-delete" variant="danger" className="pilot-danger" label="删除项目"
+          loading={busy === 'delete'} loadingLabel="删除中"
+          disabled={Boolean(busy)} onClick={() => useStore.getState().askConfirm({
             title: '删除项目',
             message: `确定删除项目「${project?.name || name}」吗？`,
             confirmText: '删除',
             danger: true,
             onConfirm: () => update('delete')
           })} />}
-        <Button id="project-save" onClick={() => update('save')} variant="primary" label={busy === 'save' ? '保存中…' : '保存'} isDisabled={Boolean(busy) || !name.trim() || !paths.length || (Boolean(editor?.id) && !agentsReady)} />
+        <ActionButton id="project-save" onClick={() => update('save')} variant="primary" label="保存"
+          loading={busy === 'save'} loadingLabel="保存中"
+          disabled={Boolean(busy) || !name.trim() || !paths.length || (Boolean(editor?.id) && !agentsReady)} />
   </>;
 
   return <Modal id="project-modal" title={editor?.id ? '编辑项目' : '新建项目'} onClose={close} dismissible={!busy} purpose="form" footer={footer}>

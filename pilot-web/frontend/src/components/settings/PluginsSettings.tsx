@@ -306,7 +306,7 @@ export function PluginsSettings() {
 
           <div className="plugins-install-card__actions">
             <ActionButton id="plugins-install-submit" variant="primary" size="sm"
-              label={submitting ? "安装中…" : "安装插件包"} disabled={submitting || !sourcePath.trim()}
+              label="安装插件包" loading={submitting} loadingLabel="安装中" disabled={!sourcePath.trim()}
               onClick={() => { void handleInstall(); }} />
             <ActionButton variant="ghost" size="sm" label="取消" disabled={submitting} onClick={() => setInstalling(false)} />
           </div>

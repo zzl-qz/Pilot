@@ -224,15 +224,15 @@ export function DiagnosticsSettings() {
                 <p className="chip-hint">隔离降级原因：{maintenance.degradedReason}</p>
               )}
               <div className="settings-inline-actions">
-                <ActionButton variant="secondary" label={busy === 'backup' ? '备份中…' : '立即备份'} disabled={Boolean(busy)} onClick={() => void run('backup')} />
-                <ActionButton variant="ghost" label={busy === 'verify' ? '校验中…' : '校验最近备份'} disabled={Boolean(busy)} onClick={() => void run('verify')} />
+                <ActionButton variant="secondary" label="立即备份" loading={busy === 'backup'} loadingLabel="备份中" disabled={Boolean(busy)} onClick={() => void run('backup')} />
+                <ActionButton variant="ghost" label="校验最近备份" loading={busy === 'verify'} loadingLabel="校验中" disabled={Boolean(busy)} onClick={() => void run('verify')} />
               </div>
               <div className="settings-danger-zone">
                 <div className="settings-danger-zone-copy">
                   <strong>数据清理</strong>
                   <span>按保留策略永久删除过期事件、快照、调用记录与旧备份。</span>
                 </div>
-                <ActionButton label={busy === 'purge' ? '清理中…' : '清理过期数据'} variant="danger" className="settings-danger"
+                <ActionButton label="清理过期数据" loading={busy === 'purge'} loadingLabel="清理中" variant="danger" className="settings-danger"
                   disabled={Boolean(busy)} onClick={() => useStore.getState().askConfirm({
                     title: '清理过期数据',
                     message: '按保留策略删除过期事件、快照、调用记录、备份和校验文件。',

@@ -598,7 +598,7 @@ function SkillsInstall({ onDone }: { onDone: () => void }) {
       <ActionButton variant="secondary" label="浏览…" disabled={Boolean(busy)} onClick={() => useStore.getState().setUi({
         picker: { title: "选择技能目录", onPick: changeSource }
       })} />
-      <ActionButton id="skills-install-preview" variant="secondary" label={busy === "preview" ? "读取中…" : "查看内容"} disabled={Boolean(busy)} onClick={preview} />
+      <ActionButton id="skills-install-preview" variant="secondary" label="查看内容" loading={busy === "preview"} loadingLabel="读取中" disabled={Boolean(busy)} onClick={preview} />
     </div>
     {!!candidates.length && <div ref={candidateList} className="skills-install-candidates" id="skills-install-candidates">
       {candidates.map(item => <CheckboxInput key={item.name} label={item.command ? `${item.name} · /${item.command}` : item.name}

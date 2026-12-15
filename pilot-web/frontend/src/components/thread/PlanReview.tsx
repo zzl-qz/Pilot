@@ -353,12 +353,12 @@ export function PlanReviewBar({
           <>
             <ActionButton size="sm" variant="ghost" label="填入草稿" disabled={busy || disabled} onClick={() => fillDraft()} />
             {canApprove && <ActionButton size="sm" variant="secondary" label="带批注执行" disabled={busy || disabled} onClick={() => sendAnnotations(true)} />}
-            <ActionButton size="sm" variant="primary" label={busy ? '发送中…' : '发送批注修订'} disabled={busy || disabled} onClick={() => sendAnnotations(false)} />
+            <ActionButton size="sm" variant="primary" label="发送批注修订" loading={busy} loadingLabel="发送中" disabled={disabled} onClick={() => sendAnnotations(false)} />
           </>
         ) : (
           <>
             <ActionButton size="sm" variant="secondary" label={rejectOpen ? '收起意见框' : '带修改意见打回'} disabled={busy || disabled} onClick={() => setRejectOpen((open) => !open)} />
-            <ActionButton size="sm" variant="primary" label={busy ? '启动执行…' : '批准并按此执行'} disabled={busy || disabled} onClick={() => { void approveAndExecute(); }} />
+            <ActionButton size="sm" variant="primary" label="批准并按此执行" loading={busy} loadingLabel="启动执行" disabled={disabled} onClick={() => { void approveAndExecute(); }} />
           </>
         )}
       </div>

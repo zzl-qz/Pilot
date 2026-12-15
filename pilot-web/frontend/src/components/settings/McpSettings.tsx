@@ -198,7 +198,7 @@ export function McpSettings() {
             </span>}
             <span className="mcp-server-actions">
               {server.usable && <ActionButton
-                label={probeState?.loading || busy === server.name ? '测试中…' : '测试连接'} size="sm" variant="ghost"
+                label="测试连接" loading={Boolean(probeState?.loading || busy === server.name)} loadingLabel="测试中" size="sm" variant="ghost"
                 disabled={Boolean(busy)} onClick={() => void probe(server.name)} />}
               {sessionId && server.usable && (server.trustState === 'UNTRUSTED' || server.trustState === 'STALE') && <ActionButton
                 label={busy === server.name ? '处理中…' : server.trustState === 'STALE' ? '重新信任' : '信任此服务器'}
@@ -562,7 +562,7 @@ function McpImportForm({ onDone }: { onDone: (message?: string) => void }) {
       onChange={event => setConfig(event.target.value)} />
     <p className="mcp-import-hint">支持直接粘贴 {"{"}"服务器名": {"{"}…{"}"}{"}"} 或 {"{"}"mcpServers": {"{"}"服务器名": {"{"}…{"}"}{"}"}{"}"}；支持本地 stdio（command/args/env）与远程 HTTP / SSE（url/headers/type），工具权限声明字段会被拒绝，需在导入后手动确认信任。</p>
     <div className="settings-inline-actions">
-      <ActionButton id="mcp-import-submit" type="submit" variant="primary" label={busy ? '导入中…' : '导入'}
+      <ActionButton id="mcp-import-submit" type="submit" variant="primary" label="导入" loading={busy} loadingLabel="导入中"
         disabled={busy || !config.trim()} />
     </div>
     <p className="settings-status" role={hasError ? 'alert' : 'status'}>{hint}</p>

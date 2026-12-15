@@ -229,9 +229,11 @@ export function TaskContractView({
           />
           <ActionButton
             id="task-contract-save"
-            label={busy ? '保存中…' : '保存要求与验收记录'}
+            label="保存要求与验收记录"
+            loading={busy}
+            loadingLabel="保存中"
             variant="primary"
-            disabled={!dirty || busy}
+            disabled={!dirty}
             onClick={() => useStore.getState().saveTask(
               constraints.split('\n').map((line) => line.trim()).filter(Boolean),
               parseAcceptanceLines(criteria, items)
