@@ -47,7 +47,7 @@ PROJECT  >  USER（Pilot 自有目录 > 外部兼容目录）  >  BUILTIN
 
 ## 3. 内置技能目录（25 项技能）
 
-Pilot 随包内置 **25 项精选技能**，登记于 [`pilot-core/src/main/resources/skills/index.txt`](../../pilot-core/src/main/resources/skills/index.txt)：
+Pilot 随包内置 **25 项精选技能**，登记于 [`pilot-core/src/main/resources/skills/index.txt`](../../pilot-core/src/main/resources/skills/index.txt)（2026 年 12 月新增 `ego-browser` 与 6 项通用工程/调研技能，并对 `human-craft` 实施按需规则拆分以保持基础提示词精简）：
 
 | 分类 | 内置技能 |
 | --- | --- |
@@ -89,8 +89,11 @@ flowchart LR
 
 - **显式 `command` 字段**：在 frontmatter 中声明 `command: /my-skill` 的技能以该命令注册。
 - **自动 `/<name>` 回落**：未显式声明 `command` 的外部或用户技能会自动回落为 `/<name>` 供输入框直接唤起，同时自动避让内置系统保留命令，避免劫持核心模式。
-- **输入框徽章**：选中的模式与技能会以可删除的结构化徽章呈现在输入框内。
+- **输入框内联徽章**：选中的模式与技能会以可删除的内联徽章呈现在输入框内，与附件徽章并列。
 - **自动切至 `act` 模式**：选中 `/ego-browser` 或 `ego-browser` 技能时，输入栏会自动切入 `act` 执行模式，无需手动切换。
+
+![Pilot 输入框斜杠命令与技能菜单：高亮 /ego-browser 与已附带文件徽章](../images/pilot-skills-composer-desktop.png)
+*输入框 `/` 弹层高亮显示已安装技能中的 `/ego-browser`，同列展示 `/design-review`、`/spring-audit`、`/release-check`、`/boost`、按需渐进式 `/swarm` 与 `/pipeline` 提示，以及已附带的草稿文件徽章（`checkout-qa-plan.md`）。*
 
 ---
 
@@ -130,6 +133,6 @@ eager: false
 ## 相关文档
 
 - [插件契约](plugin-contracts.md) — 版本化 `requires` 契约与升级前体检
-- [功能与工作台指南](user-guide.md#斜杠命令与输入框徽章) — 工作台完整斜杠命令速查
+- [功能与工作台指南](user-guide.md#斜杠命令与输入框内联徽章) — 工作台完整斜杠命令速查
 - [浏览器自动化与 Ego Lite](browser-automation.md) — 内置 `ego-browser` 技能如何定向路由至 Ego Lite
 - [配置参考](configuration.md) — `PILOT_SKILLS_DIR` 与 `PILOT_SKILLS_DISCOVER_USER_COMPAT`

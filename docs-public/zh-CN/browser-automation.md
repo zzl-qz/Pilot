@@ -29,6 +29,9 @@ flowchart TB
     PW & Ego --> Evidence["BrowserEvidenceService (.replay.json、截图、访问源站)"]
 ```
 
+![Pilot 浏览器设置弹窗：三引擎切换器已选中 Ego Lite 桥接并展示运行时就绪徽章](../images/pilot-browser-ego-desktop.png)
+***设置 → 浏览器** 弹窗展示三引擎分段切换器（`内置 Stealth` / `本机 Chrome (CDP)` / **`Ego Lite 桥接`** 激活）、运行时可用状态徽章、已探测的 `Ego Lite` 二进制版本、持久化配置开关以及本机 Chrome CDP 扫描/拉起控件。*
+
 ---
 
 ## 2. Ego Lite（`/ego-browser`）集成
@@ -98,9 +101,10 @@ Invoke-RestMethod -Method Post http://127.0.0.1:9999/api/settings/browser/probe-
 
 ## 4. 子代理隔离、Take Control 与交互式录像
 
-### 隔离的 `browser_agent`
+### 隔离的 `browser_agent`（引擎 v2）
 - 运行在独立子代理上下文中，仅暴露浏览器动作——**零**文件系统工具、**零** Shell 权限，并在子代理内禁用 `evaluate`。
-- 支持嵌套同源 `iframe` 与开放 Shadow DOM 穿透、元素遮挡检测、HTML5/坐标 `drag`、视觉 `(x, y)` 坐标兜底、原生对话框处理、动态 `filechooser` 上传以及最多 50 步的 `batch` 连续操作。
+- 支持**三锚点元素定位（v2）**、嵌套同源 `iframe` 与开放 Shadow DOM 穿透、ARIA 树敏感字段脱敏、元素遮挡检测、HTML5/坐标 `drag`、视觉 `(x, y)` 坐标兜底、原生对话框处理、动态 `filechooser` 上传、多标签弹窗回收、`storageState`、网络 Mock 以及最多 50 步的 `batch` 连续操作。
+- **宿主机侧保存归因**：浏览器观测核对动作、当前标签页、必需确认文案与源站修订版本，而非轻信单次按钮点击——杜绝保存接口返回 HTTP 500 却被误报为已完成。
 - 多代理与子通道状态自动同步（`childLanes`），浏览器面板可清晰跟随当前活跃的 `browser_agent` 泳道。
 
 ### 实时镜像、Take Control 与人工交接

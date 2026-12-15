@@ -24,17 +24,17 @@ Pilot 会读取你选定的工作区内容、向已配置的模型端点发送�
 
 | 档位 | 行为说明 |
 | --- | --- |
-| `AUTO` *（默认）* | 工作区内常规写入与命令自动执行，但仍强制执行**不可绕过的高危命令硬红线**，并对发包发布、全局安装、强推/删除受保护分支、敏感凭证外发与高风险操作要求人工确认。 |
-| `AUTO_EDIT` | 工作区文件编辑与本机回环浏览器基础交互自动放行；Shell 命令与外网高风险操作仍需审批。 |
+| `AUTO` *（默认）* | 与 Full Access 执行体验对齐：常规工作区编辑、文件写入与普通命令（含常规 `git push` 与工具调用）自动执行，**但 `CommandRiskGuard` 硬红线依然不可绕过地强制阻断**，且当前激活的 OS 命令沙箱边界照常生效。 |
+| `AUTO_EDIT` | 工作区文件编辑与本机回环浏览器基础交互自动放行；Shell 命令与外网高风险操作仍需人工审批。 |
 | `ASK` | 仅只读工具自动放行；文件写入、浏览器交互与 Shell 命令均需逐次审批。 |
 | `READ_ONLY` | 仅允许只读工具运行；文件写入、浏览器交互与命令一律拒绝。*（此前已被明确信任的 MCP 服务器仍可启动，详见[MCP 信任模型](design-mcp-trust.md)。）* |
 
 消息级的 **`plan` 模式**、**`/review`** 与 **`/grill-me`** 会在工具装配阶段直接剥离所有写入与副作用工具（含延迟工具），并强制加装 `READ_ONLY` 权限门。
 
 ### 高危命令红线（`CommandRiskGuard`）
-即使处于 `AUTO` 档位或已配置宽泛的工作区放行规则，`CommandRiskGuard` 仍强制生效：
-- **硬阻断**：跨平台拦截删除根目录 `/`、用户家目录、系统盘、工作区根目录以及工作区外路径的命令——包括经 `sh -c`、`bash -c`、`cmd /c`、`powershell -Command` 等嵌套壳包装的命令。
-- **强制二次确认**：对强推或删除受保护远端分支（`main`、`master`、`dev`、`develop`、`prod`、`release/*`），以及单段命令或管道中疑似泄露凭证（`.env`、`.ssh`、私钥或密钥环境变量外传）的命令强制弹窗确认。
+即使处于 `AUTO` 档位或已配置宽泛的工作区放行规则，`CommandRiskGuard` 仍强制执行：
+- **硬阻断（不可绕过）**：跨平台拦截删除根目录 `/`、用户家目录、系统盘、工作区根目录以及工作区外路径的命令——包括经 `sh -c`、`bash -c`、`cmd /c`、`powershell -Command` 等嵌套壳包装的命令。
+- **在交互档位（`AUTO_EDIT` / `ASK`）拦截高危动作**：对强推或删除受保护远端分支（`main`、`master`、`dev`、`develop`、`prod`、`release/*`），以及单段命令或管道中疑似泄露凭证（`.env`、`.ssh`、私钥或密钥环境变量）的命令强制弹窗确认。
 
 ### 操作系统级命令沙箱（`OsSandbox`）
 主会话的 `run_command` 在平台沙箱中运行，并提供三档可切换的**沙箱模式**，按 **会话 > 项目 > 全局**（`SESSION > PROJECT > GLOBAL`）三层优先级生效：
@@ -46,13 +46,13 @@ Pilot 会读取你选定的工作区内容、向已配置的模型端点发送�
 | `FULL_ACCESS` | 显式关闭 OS 沙箱，命令直接在本机宿主执行（工具结果中会明确标注）。 |
 
 各平台实现机制：
-- **macOS（Seatbelt）与 Linux（bubblewrap）**：默认拒绝工作区/关联目录/构建缓存之外的一切写入，将 `.git/config`、`.git/hooks`、`.git/info` 锁定为只读；设置 `PILOT_EXECUTION_COMMAND_NETWORK=false` 可同时阻断命令出网。
+- **macOS（Seatbelt）与 Linux（bubblewrap）**：默认拒绝工作区/关联目录/构建缓存之外的一切写入，并对 PTY 设备实施显式白名单放行（`d4e844a2`），确保交互式终端命令在沙箱内顺畅运行；将 `.git/config`、`.git/hooks`、`.git/info` 锁定为只读；设置 `PILOT_EXECUTION_COMMAND_NETWORK=false` 可同时阻断命令出网。
 - **Windows（受限令牌 + Low 完整性标签）**：采用 fail-closed 受限令牌运行器（`pilot-sandbox.exe`）限制文件写入（`enforcement: "partial"`）。当运行器缺失、自检失败或 ACL 授权失败时，命令**直接拒绝执行**（退出码 `127`），绝不静默降级为无沙箱裸跑。详见[Windows 命令沙箱](windows-sandbox.md)。
 - **可选容器隔离**：设置 `PILOT_EXECUTION_ISOLATION=container` 后，验证命令在 Docker / Podman 容器中执行（默认 `PILOT_EXECUTION_NETWORK=false`）。容器运行时不可用时绝不静默降级，并在 `/api/maintenance/status` 明确回报原因。
 
 ### 路径校验与检查点边界
 - `PathValidator` 通过 `NOFOLLOW_LINKS` + `toRealPath()` 解析最近现存祖先路径，拦截符号链接越界与悬空链接。
-- 检查点仅保护经由 Pilot 文件工具（`edit_file`、`create_file`、`delete_file`、`move_file`、`apply_patch`）产生的改动。Shell 命令或外部进程带来的副作用无法自动回滚，请务必配合 Git 提交与独立备份保护重要数据。
+- 检查点（由 Shadow Git 崩溃安全快照支撑）仅保护经由 Pilot 文件工具（`edit_file`、`write_file`、`create_file`、`delete_file`、`move_file`、`apply_patch`）产生的改动。Shell 命令或外部进程带来的副作用无法自动回滚，请务必配合 Git 提交与独立备份保护重要数据。
 
 ---
 

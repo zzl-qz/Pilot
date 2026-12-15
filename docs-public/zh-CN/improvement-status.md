@@ -1,75 +1,101 @@
-# 工程完善状态
+# 工程成熟度与完善状态
 
 [English](../improvement-status.md) | [简体中文](improvement-status.md)
 
 > 最后更新：2026-12-15
 
-本状态记录跟踪 Pilot 的核心工程加固主线——**命令沙箱模式 → 持久性与崩溃恢复 → 子代理上限 → 代码索引规模 → 诊断与扩展性**——并将每一项已落地能力与其自动化测试或实测证据一一对应。
+本工程状态总账记录截至 **2026 年 12 月** Pilot 在 **执行内核与上下文效率 → 验证与持久性 → 安全与沙箱 → 多模型适配 → 设计系统与工作台体验 → 扩展能力** 六条主线上的成熟度，并将每项已落地能力与具体的自动化测试或实测报告一一对应。
 
 ---
 
-## 1. 已完成且经验证的能力
+## 1. 已完成且经验证的能力（2026 年 12 月）
+
+### A. 执行内核、Prompt Cache 与多模型适配
 
 | 能力领域 | 当前状态 | 验证证据 |
 | --- | --- | --- |
-| **三层三档命令沙箱** | 全局 → 项目 → 会话三层覆盖（`SESSION > PROJECT > GLOBAL`），支持 `READ_ONLY`、`WORKSPACE_WRITE` 与 `FULL_ACCESS`。 | `OsSandboxTest`、`PermissionSettingsTest`、`EffectivePermissionResolverTest`、`ProjectControllerTest`、`SessionApiTest`、`RunCommandToolTest`（工具层端到端执行） |
-| **fail-closed 沙箱与如实报告** | 运行器缺失或 ACL 授权失败时阻断命令执行（退出码 `127`）；Windows 上 `/api/health` 与工具结果如实报告 `partial`。 | `OsSandboxTest`、`DiagnosticsExportControllerTest` |
-| **Windows 沙箱性能优化** | 共享构建缓存采用固定 Cache SID，避免随工作区反复重写 `.m2` 等缓存 ACL；重复工具执行从 **约 37s 降至约 0.5s**。 | 实测基线与[Windows 命令沙箱](windows-sandbox.md) |
-| **绝对 `--workdir` 保留** | Windows 运行器支持 `--workdir`，确保项目关联的额外工作区目录不被主工作区根目录覆盖。 | `RunCommandToolTest.runsInExtraRootWhenWorkdirIsAbsolute` |
-| **持久化与重启连续性** | 跨重启事件序号连续无跳号、并发会话严格隔离、工具执行账本按文件指纹校验复用。 | `ServerDurabilitySoakTest` |
-| **中断状态接管恢复** | 覆盖活跃运行、任务契约、子代理、待审批挂起与已消失 Git worktree 登记清理。 | `InterruptedRunRecoveryTest`、`TaskControlRecoveryTest`、`SubagentRecoveryTest`、`GitWorktreesRecoveryTest` |
-| **进程清理与强杀安全** | 覆盖超时终止、手动停止、管理器关闭以及真实进程级 `SIGKILL` 命令持有者与合并中途强杀，绝不误杀陈旧 PID。 | `CommandTaskManagerTest`、`CommandTaskManagerHardKillTest`、`GitWorktreesMergeCrashTest`、`RuntimeChaosStressTest` |
-| **子代理安全上限** | 运行时硬上限：最大嵌套深度 **3**、单次步数 **18**、每轮最多派生 **6** 个、最大并发子代理 **4** 个。 | 核心运行时常量与 `SubagentDualModeAndDepthTest` |
-| **工作区代码索引** | 300 文件合成规模测试 + 过滤 `.pilot-eval` 与 `.pilot-maintenance` 后的 2,839 文件真实仓库基线。 | `CodeIndexScaleTest`、`CodeIndexAndGraphTest`、[代码索引评测](index-evaluation.md) |
-| **实时诊断与脱敏导出** | **设置 → 诊断** 与 `GET /api/diagnostics/export` 同步报告运行时形态、`dataDir`、`tempDir`、沙箱模式与强度，并经 `SecretScrubber` 递归脱敏。 | `DiagnosticsExportControllerTest` |
-| **Ego Lite 与外部技能发现** | 内置 `ego-browser` 技能 + 单轮 `/ego-browser` 路由（`releaseTurnControl()`）、25 项内置技能、`~/.agents|~/.agent|~/.claude|~/.cursor/skills` 外部兼容发现与 `/<name>` 回落唤起。 | `EgoBrowserBackendTest`、`BrowserModeTest`、`SkillCatalogTest`、`SkillServiceTest`、`pilot-web` 单元测试集 |
+| **首轮静态开销与 KV-Cache 纪律** | 延迟工具裁剪、冻结初始计划快照与严格只追加前缀历史将首轮静态开销压降 **-51.8%**（`17,446 → 8,412`），热任务跨会话首轮 KV 命中从 **0.0% 升至 94.14%**，未命中输入降低 **-78.1%**，非首轮前缀断裂归零（**33.3% → 0.0%**）。 | [V0](../../evaluation/V0_BASELINE_FLASH_2026-12-07.md) · [V1](../../evaluation/V1_COMPARE_FLASH_2026-12-08.md) · [V2](../../evaluation/V2_FINAL_FLASH_2026-12-08.md) |
+| **自动本地抽取式压缩** | 针对 DeepSeek Flash/V4 自动启用免密钥本地抽取式压缩（其他模型可按需手动开启），绕开独立摘要模型仅 `3.81%` 命中的缓存断崖；配对 A/B 中未命中输入再降 **-13.7%**（预算内全过 **10/12 → 11/12**）。 | [LOCAL_CONTEXT_2026-12-12.md](../../evaluation/LOCAL_CONTEXT_2026-12-12.md) · [TRIALS.json](../../evaluation/LOCAL_CONTEXT_TRIALS_2026-12-12.json) |
+| **统一 12 提供商 `ModelAdapter` 与协议重放** | 统一适配 OpenAI/Codex、Anthropic、Gemini、DeepSeek、智谱/Z.ai GLM（含 Coding Plan）以及 Qwen、Kimi、OpenRouter、Groq、Mistral、MiniMax、xAI Grok，并内置按端点隔离的 400/422 可选字段拒绝缓存（128 条 / 30 分钟 TTL）。 | `ModelAdapterTest`（**56/56 PASS**）、[`verify-model-continuity.mjs`](../../scripts/verify-model-continuity.mjs)（推理缺失 **58 → 0**、参数失配 **73 → 0**）、[MODEL_ADAPTATION](../../evaluation/MODEL_ADAPTATION_2026-12-12.md) |
+| **快速定位、内联诊断与安全文件重写** | `PreFlightLocator`（`0–7 ms`，**19/19** 命中，含中文界面文案 → i18n 键定位）、`InlineCodeDiagnostics`（`6–32 ms`，0 错误）、LSP 3.17 单 `LspPool`、专用 `write_file` 工具以及唯一 `old_string` 编辑（不再强制冗余重读整文件）。 | `PreFlightLocatorTest`、`CodeIndexScaleTest`、[代码索引与定位评测](index-evaluation.md) |
+| **助手消息块协议 v3（`protocol=3`）** | 类型化 `assistant.block` / `assistant.block.preview` 流式分块、块级搜索与书签（向后兼容 v2），配合标准 `event:heartbeat` SSE 心跳帧消除 45 秒误判断连超时。 | `pilot-server` 与 `pilot-web` SSE / reducer 测试集 |
+
+### B. 验证纪律、持久性与性能加固
+
+| 能力领域 | 当前状态 | 验证证据 |
+| --- | --- | --- |
+| **跨模块集成构建门禁** | 在 `eac417c7` 记录完整零失败基线，涵盖后端、前端、Node 独立脚本与自动生成 Schema/SDK 漂移校验。 | Maven `verify`（**3,665 通过 / 17 跳过 / 0 失败**）、Web（**917 项单测** + 类型检查）、Node（**343 通过 / 1 跳过**）、`scripts/dev-verify.mjs`、`scripts/gen-schema.mjs --check` |
+| **本地 Agent 104 项可靠性审计** | 13 组回归项（A–M）按证据等级透明追踪（**19 直接验证 / 75 部分覆盖 / 10 待取证**），闭环宿主机侧浏览器保存归因、重启租约竞态以及 25 MiB 日志写入热点（**>45.22s → 4.44s–5.65s**）。 | [LOCAL_AGENT_QUALITY](../../evaluation/LOCAL_AGENT_QUALITY_2026-12-12.md) · [CHECKLIST](../../evaluation/LOCAL_AGENT_CHECKLIST_2026-12-12.md) · [可靠性](reliability.md) |
+| **持久化、重启连续性与强杀安全** | 跨重启无跳号单调 SQLite WAL 序号、先完成中断恢复再接新请求、真实进程级 `SIGKILL` 命令持有者与合并中途强杀（绝不向陈旧 PID 发信号），以及只读长稳基线（**29,481 请求 / 0 错误**，`p99 = 5 ms`）。 | `ServerDurabilitySoakTest`、`InterruptedRunRecoveryTest`、`TaskControlRecoveryTest`、`SubagentRecoveryTest`、`GitWorktreesRecoveryTest`、`CommandTaskManagerHardKillTest`、`GitWorktreesMergeCrashTest`、`recovery-smoke.mjs`（**8/8**） |
+| **收尾纪律与多生态验证隔离** | 消除绿灯后冗余复检（**6/9 → 0/11**），落地缺失 linter 软放行（`COMPLETED` + 脱敏 `> [!NOTE]`），隔离非 Maven 命令与陈旧 Surefire XML，并强制宿主机侧浏览器证据归因。 | **116/116** Harness 单测、[V2 最终报告](../../evaluation/V2_FINAL_FLASH_2026-12-08.md)、[与验证类工具的差异](verification-approach.md) |
+| **工作区代码索引** | 300 文件合成规模测试 + 过滤 `.pilot-eval` 与 `.pilot-maintenance` 后的 **2,839 文件**真实仓库基线（热查询 `36–55 µs`；`AgentLoop` 重复定义 **22 → 6**）。 | `CodeIndexScaleTest`、`CodeIndexAndGraphTest`、[代码索引与定位评测](index-evaluation.md) |
+
+### C. 安全、沙箱、浏览器与工作台体验
+
+| 能力领域 | 当前状态 | 验证证据 |
+| --- | --- | --- |
+| **三层三档 fail-closed 命令沙箱** | `SESSION > PROJECT > GLOBAL` 三层覆盖 `READ_ONLY`、`WORKSPACE_WRITE`、`FULL_ACCESS`；macOS Seatbelt 与 Linux bubblewrap 支持 PTY 透传；Windows 受限令牌运行器 fail-closed（退出码 `127`，如实报告 `partial`），固定共享缓存 SID 提速（**约 37s → 约 0.5s**）并保留绝对 `--workdir`。 | `OsSandboxTest`、`PermissionSettingsTest`、`EffectivePermissionResolverTest`、`RunCommandToolTest`、[Windows 命令沙箱](windows-sandbox.md) |
+| **Wave 4 设计系统与视觉 QA（`APPROVE`）** | 纯中性深色界面（`\|B - R\| <= 4`）、60fps 流式渲染（`P99 16.8 ms`）、0 DOM 重叠、0 WCAG 2.1 AA 对比度失败、主 CSS gzip **-9.7%**、统一 `SelectField` / `CopyButton` / 加载态按钮 / 悬停暂停通知、生成式 UI HTML/SVG 沙箱卡片、内联 Plan 审阅批注与自定义工作区壁纸。 | [`visual-director-audit.mjs`](../../pilot-web/frontend/scripts/visual-director-audit.mjs)（36 场景，**9.3/10**）、**44/44** 护栏单测、[WAVE4_VISUAL_QA_REPORT](../../evaluation/WAVE4_VISUAL_QA_REPORT_2026-12-08.md) |
+| **侧边栏状态、输入框徽章与 Doro 工作台** | Antigravity/Codex 风格单行旋转圆环 + 常驻右对齐时间戳、紧凑审批/选择胶囊、输入框内联技能/模式徽章、用户消息时间戳与点击外部收起，以及 **Doro 可执行任务工作台**。 | `pilot-web` 单元测试与 UI 冒烟套件 |
+| **Ego Lite（`/ego-browser`）与 25 内置 + 外部技能** | 内置 `ego-browser` 技能 + 单轮 `/ego-browser` 定向路由（`BrowserRuntime.forEgoSession()`、`releaseTurnControl()`、自动 `act` 模式）、25 项内置技能、`~/.agents\|~/.agent\|~/.claude\|~/.cursor/skills` 外部发现与 `/<name>` 回落。 | `EgoBrowserBackendTest`、`BrowserModeTest`、`SkillCatalogTest`、`SkillServiceTest` |
+| **子代理安全上限与脱敏诊断** | 运行时硬上限（深度 **3**、单次步数 **18**、单轮派生 **6**、并发 **4**）、无头 CLI（`exec / -p`）、ACP 执行桥接，以及实时 **设置 → 诊断** + `SecretScrubber` 递归脱敏导出（`sanitized=true`）。 | `SubagentDualModeAndDepthTest`、`DiagnosticsExportControllerTest` |
 
 ---
 
-## 2. 有意后置项
+## 2. 有意后置与待补齐验证项
 
-- **更大范围的 OS 级 JVM 强杀矩阵**：目前已有命令持有者（`CommandTaskManagerHardKillTest`）与 worktree 合并中途（`GitWorktreesMergeCrashTest`）的真实进程级 `SIGKILL` 测试，并辅以 `CommandTaskManagerTest` 的元数据恢复验证；在设计崩溃日志回滚机制前，继续堆叠合成强杀组合的边际收益有限。
-- **签名原生安装器、自动更新与自动回滚**：排期至正式产品分发阶段（自包含 `jlink` 桌面归档包已可通过 `scripts/package-desktop-release.mjs` 构建）。
-- **磁盘持久化符号索引 / `mtime` 快路径**：2,839 文件二次刷新目前约耗时 `2.2s`，在中大型仓库中可接受；待超大 monorepo 场景需要时再推进持久化索引。
-- **单机全覆盖多 OS 物理沙箱实测**：macOS Seatbelt 与 Linux bubblewrap 的参数生成已由单元测试矩阵覆盖；物理实机验证按各平台 CI 与对应宿主 runner 分别执行，不以单一平台结果代替三平台验证。
+- **Windows / Linux 物理像素 QA 与多 OS 物理沙箱实测**：Wave 4 视觉 QA 的物理 Chromium/Electron 截图在 macOS arm64 完成（Windows/Linux 安全区 CSS 与脚本已静态验证）；macOS Seatbelt 与 Linux bubblewrap 参数矩阵由单元测试与各平台 CI 分别验证，不以单机结果替代三平台实机验证。
+- **7 家新适配 Chat 提供商的商业账号实测**：Qwen、Kimi、OpenRouter、Groq、Mistral、MiniMax 与 xAI Grok 已通过 `ModelAdapterTest`（56/56）与回环协议重放验证；真实商业账号长稳测试不在仓库 CI 范围内。
+- **签名原生安装器、自动更新与崩溃日志合并回滚**：自包含 `jlink` 桌面包已就绪（`scripts/package-desktop-release.mjs`）；OS 签名安装器、自动更新以及 worktree 合并中途崩溃日志自动回滚排期至后续分发与显式日志设计阶段。
+- **磁盘持久化符号索引 / `mtime` 快路径**：2,839 文件全树增量哈希目前约 `2.2s`；待超大 monorepo 需要亚秒级刷新时再推进持久化索引。
 
 ---
 
 ## 3. 本机复跑验证
 
+如需一键执行跨模块统一验证，可直接调用统一入口：
+
+```sh
+node scripts/dev-verify.mjs --quick   # 快速校验文档 + 前端 + 单元测试
+node scripts/dev-verify.mjs --all     # 全量跨模块验证
+```
+
+定向运行持久性、沙箱、协议连续性与本机压测：
+
 **macOS / Linux：**
 
 ```sh
-./mvnw -o -pl pilot-core -am -Dtest=OsSandboxTest,RunCommandToolTest,CodeIndexScaleTest \
+./mvnw -o -pl pilot-core -am -Dtest=OsSandboxTest,RunCommandToolTest,CodeIndexScaleTest,ModelAdapterTest \
   -Dsurefire.failIfNoSpecifiedTests=false test
 
 ./mvnw -o -pl pilot-server -am \
   -Dtest=ServerDurabilitySoakTest,InterruptedRunRecoveryTest,SubagentRecoveryTest,GitWorktreesRecoveryTest,DiagnosticsExportControllerTest \
   -Dsurefire.failIfNoSpecifiedTests=false test
 
+node scripts/verify-model-continuity.mjs
 node tools/soak-local.mjs --base http://127.0.0.1:9999 --seconds 30 --concurrency 4
 ```
 
 **Windows（PowerShell）：**
 
 ```powershell
-.\mvnw.cmd -o -pl pilot-core -am "-Dtest=OsSandboxTest,RunCommandToolTest,CodeIndexScaleTest" `
+.\mvnw.cmd -o -pl pilot-core -am "-Dtest=OsSandboxTest,RunCommandToolTest,CodeIndexScaleTest,ModelAdapterTest" `
   "-Dsurefire.failIfNoSpecifiedTests=false" test
 
 .\mvnw.cmd -o -pl pilot-server -am `
   "-Dtest=ServerDurabilitySoakTest,InterruptedRunRecoveryTest,SubagentRecoveryTest,GitWorktreesRecoveryTest,DiagnosticsExportControllerTest" `
   "-Dsurefire.failIfNoSpecifiedTests=false" test
 
+node scripts/verify-model-continuity.mjs
 node tools/soak-local.mjs --base http://127.0.0.1:9999 --seconds 30 --concurrency 4
 ```
-
-如需运行统一的跨模块开发验证，可使用 `node scripts/dev-verify.mjs --quick`（或 `--all`）。
 
 ---
 
 ## 相关文档
 
-- [演进路线图与成熟度矩阵](roadmap.md) — 子系统成熟度总览与近期里程碑
-- [可靠性：持久化、重启与长稳](reliability.md) — 详细持久性测试覆盖与崩溃边界
+- [基准评测与工程验证](benchmarks.md) — 2026 年 12 月 Flash V0→V2、Wave 4 视觉 QA、本地上下文、多模型适配与 Multi-SWE-bench 报告
+- [演进路线图与成熟度矩阵](roadmap.md) — 子系统成熟度总览与近期工程重点
+- [可靠性：持久化、重启与长稳](reliability.md) — 104 项可靠性审计、`SIGKILL` 边界与长稳基线
 - [Windows 命令沙箱](windows-sandbox.md) — Windows 受限令牌沙箱设计与 ACL 修复
-- [代码索引评测](index-evaluation.md) — 符号索引规模与查询延迟实测
+- [代码索引与定位评测](index-evaluation.md) — `CodeIndex`、`PreFlightLocator` 与 LSP 3.17 实测

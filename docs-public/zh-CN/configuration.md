@@ -60,7 +60,7 @@ pilot:
 | 环境变量 | YAML 属性 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `PILOT_MODEL_API_KEY` | `pilot.model.api-key` | 空 | 模型服务 API 密钥（留空可用于 Mock 模式或免密钥 Ollama / LM Studio / vLLM） |
-| `PILOT_MODEL_ENDPOINT` | `pilot.model.endpoint` | `https://api.openai.com/v1/chat/completions` | OpenAI Chat Completions、OpenAI Responses 或 Anthropic Messages 端点地址 |
+| `PILOT_MODEL_ENDPOINT` | `pilot.model.endpoint` | `https://api.openai.com/v1/chat/completions` | OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Gemini 或 12 家 `ModelAdapter` 提供商（DeepSeek、智谱/Z.ai GLM 及 Coding Plan、Qwen、Kimi、OpenRouter、Groq、Mistral、MiniMax、xAI Grok）的根 URL 或完整端点地址 |
 | `PILOT_MODEL_MODEL` | `pilot.model.model` | `gpt-4o-mini` | 默认模型标识 |
 | `PILOT_MODEL_PROTOCOL` | `pilot.model.protocol` | 自动识别 | 可选显式指定线协议 |
 | `PILOT_MODEL_TIMEOUT_SECONDS` | `pilot.model.timeout-seconds` | `900` | 单次请求总超时秒数（涵盖响应头与完整响应体，可在 UI 按模型单独覆盖） |

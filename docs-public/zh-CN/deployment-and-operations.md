@@ -13,7 +13,7 @@ Pilot 面向单台个人开发工作站或自托管单用户主机运行，支�
 | 形态 | 适用场景 | 启动入口 |
 | --- | --- | --- |
 | **源码启动器（Web + 桌面）** | 日常本地开发或紧跟 `master` 分支 | `bash start.sh`（macOS / Linux）· `.\start.cmd`（Windows） |
-| **无头 CLI 与后台守护进程** | 终端自动化、CI 脚本或常驻无头工作站 | `node scripts/pilot-cli.mjs daemon start` / `exec` |
+| **无头 CLI 与后台守护进程** | 终端工作流、CI 脚本或常驻无头工作站 | `node scripts/pilot-cli.mjs exec -p "..."` / `daemon start`（同时支持 ACP 执行桥接） |
 | **三平台自包含桌面发行包** | 目标机器不预装 Java / Node 环境 | `node scripts/package-desktop-release.mjs --verify`（内嵌精简 JDK 25 `jlink` JRE + 服务端 + Electron） |
 | **TLS 反向代理后的远程 Web** | 单用户远程浏览器访问（非多租户） | `PILOT_SECURITY_MODE=token` + `PILOT_SERVER_ADDRESS=127.0.0.1`，前置 Caddy / Nginx / Tailscale |
 | **桌面宿主 + Android 伴侣客户端** | 手机远程查看进度并处理待审批项 | 在工作台启用 **连接手机**（`pilot-mobile` iroh 1.1.0 桥接） |
@@ -33,7 +33,7 @@ node scripts/pilot-cli.mjs status
 node scripts/pilot-cli.mjs open /path/to/repo
 
 # 无头执行任务并流式输出进度（按任务结果返回退出码）
-node scripts/pilot-cli.mjs exec -C /path/to/repo "运行单元测试并汇总失败项"
+node scripts/pilot-cli.mjs exec -C /path/to/repo -p "运行单元测试并汇总失败项"
 
 # 管理后台无头守护进程
 node scripts/pilot-cli.mjs daemon start --port 9999 --data-dir /data/pilot
@@ -41,7 +41,10 @@ node scripts/pilot-cli.mjs daemon status
 node scripts/pilot-cli.mjs daemon stop
 ```
 
-在 Windows PowerShell 中传入 Windows 路径即可（例如 `-C C:\work\repo` 与 `--data-dir C:\PilotData`）。
+在 Windows PowerShell 中传入 Windows 路径即可（例如 `-C C:\work\repo` 与 `--data-dir C:\PilotData`）。Pilot 还支持面向外部编辑器与 Agent 宿主的 **ACP 执行桥接**（`17aef691`），以及在服务端在线期间于隔离 Git worktree 中运行周期性或一次性定时任务：
+
+![Pilot 定时任务与自动化工作台弹窗：展示任务状态、模型/推理控制与隔离 worktree 路径](../images/pilot-schedules-automation-desktop.png)
+*定时任务与自动化工作台弹窗：管理周期性与一次性任务，支持逐任务模型与推理强度绑定、隔离 worktree 路径、基线提交及执行历史。*
 
 ### 手动构建服务端 JAR
 

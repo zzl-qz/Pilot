@@ -30,8 +30,9 @@ Pilot 主动排除以下两类场景：
 | **Windows 沙箱强度为 `partial` 而非 `full`** | Windows 受限令牌运行器限制文件写入（`WORKSPACE_WRITE` / `READ_ONLY`），但放开文件读取与网络，且 NTFS 硬链接属于已知系统边界；`/api/health` 如实回报 `enforcement: "partial"`。见[Windows 命令沙箱](windows-sandbox.md)。 |
 | **Office 生成不等价于 Microsoft Office 排版** | 内置预览与 `office` 工具（`poi-ooxml`、`pdfbox`）面向结构化 DOCX / XLSX / PPTX / PDF 交付，不承诺 VBA 宏或与 Microsoft Office 像素级一致的复杂排版。 |
 | **不支持多租户远程协作** | `PILOT_SECURITY_MODE=token` 仅校验单个共享 Bearer 令牌，没有按用户、角色或会话粒度的隔离。见[安全与隐私](security.md#6-远程访问)。 |
-| **不在无人审核下执行不可逆外部动作** | 支付/结账页面、人机验证（CAPTCHA）门控与高危命令红线始终硬拦截或移交人工，绝不自主绕过。 |
+| **不在无人审核下执行不可逆外部动作** | 支付/结账页面、人机验证（CAPTCHA）门控与 `CommandRiskGuard` 硬红线（删根/家目录/工作区根/工作区外灾难性删除）始终硬拦截或移交人工，绝不自主绕过。*（在 `AUTO` 档位下，`git push` 等常规命令会在当前 OS 沙箱边界内自动运行；如需逐条命令确认，请切换至 `AUTO_EDIT` 或 `ASK`。）* |
 | **Android 端无后台系统推送** | Android 伴侣应用（`0.2.7-preview`）在前台活跃时同步状态，不实现系统级后台推送通知；当前也不覆盖 iOS。 |
+| **提供商适配覆盖 ≠ 商业付费账号全量实测** | Pilot 统一的 12 提供商 `ModelAdapter` 已通过协议线、适配器与回环连续性测试（`56/56` + 94 请求重放），不承诺对每一家第三方 Chat 提供商的商业计费账号执行持续实测。 |
 
 ---
 

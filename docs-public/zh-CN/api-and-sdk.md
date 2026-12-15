@@ -54,9 +54,12 @@ flowchart LR
 
 ---
 
-## 4. Server-Sent Events（SSE）与游标重放
+## 4. Server-Sent Events（SSE）、消息块 v3 与游标重放
 
-会话事件流按单调递增序号推送不可变 `EventEnvelope` 载荷，完整结构定义见 [`schema/events.schema.json`](../../schema/events.schema.json)。
+会话事件流采用 **助手消息块模型 v3（`protocol=3`）**，按单调递增序号推送不可变 `EventEnvelope` 载荷（完整定义见 [`schema/events.schema.json`](../../schema/events.schema.json)），并向后兼容 v2 消费端：
+
+- **类型化分块流式输出（`protocol=3`）**：助手回复以结构化块（`assistant.block` 与 `assistant.block.preview`）推送，原生支持块级搜索、引用、生成式 UI 沙箱卡片与书签，无需反复重解析整段文本。
+- **标准 SSE 心跳帧**：长时间模型思考与验证期间定期发送标准 `event:heartbeat` 保活帧，避免反向代理与浏览器触发 45 秒误判断连超时。
 
 标准事件类型（在 TypeScript 中导出为 `PilotEventType`，在 Python 中导出为 `EVENT_TYPES`）：
 - **运行生命周期**：`run.started`、`run.usage`、`model.request`、`model.phase`、`execution.updated`、`run.steered`、`run.continued`、`run.retrying`、`run.failed`、`run.cancelled`、`run.completed`、`run.ended`
@@ -64,6 +67,10 @@ flowchart LR
 - **工具、审批与子代理**：`tool.started`、`tool.completed`、`approval.required`、`approval.resolved`、`subagent.started`、`subagent.finished`
 
 断线重连时携带已处理的最新序列游标，服务端即从 SQLite WAL 精准补齐断线期间遗漏的事件，不丢不重。
+
+### 无头 CLI 与 ACP 执行桥接
+- **无头 CLI（`scripts/pilot-cli.mjs`）**：在 `status`、`open` 与后台 `daemon` 生命周期命令之外支持 `exec` / `-p` 非交互执行，实时流式输出进度并按任务验收结果返回退出码。
+- **ACP 执行桥接**：内置 Agent Client Protocol（ACP）执行链路（`17aef691`），允许兼容的外部编辑器与 Agent 宿主将受监督任务委派给 Pilot 服务端运行时。
 
 ---
 
