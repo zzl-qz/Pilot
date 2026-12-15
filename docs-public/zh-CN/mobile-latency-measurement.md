@@ -1,86 +1,74 @@
-# 手机连电脑的延迟测量
+# 手机连电脑延迟测量
 
 [English](../mobile-latency-measurement.md) | [简体中文](mobile-latency-measurement.md)
 
+> 最后更新：2026-12-15
 
-> 最后更新：2026-11-16
-> 对应 issue：#IKVGS9
+「*优先 P2P 直连以降低延迟*」这类表述需要依托三类不同网络拓扑的可比数据支撑，而不能用单机回环测试代替：
 
-## 为什么需要这个
-
-产品说「优先 P2P，延迟更低」。这句话要么有数字，要么就是广告。
-
-更要紧的是：这类差异无法用嘴解释，也无法用一次「能连上」的验收代替。必须有三组可比的数字：
-
-| 场景 | 网络条件 | 期望 |
+| 场景 | 网络条件 | 预期表现 |
 | --- | --- | --- |
-| A 同局域网直连 | 手机与电脑在同一 Wi-Fi | 最快，建连应在几十毫秒级 |
-| B 跨网络直连 | 手机走蜂窝，电脑在另一个网络，打洞成功 | 比 A 慢，但仍不走中继 |
-| C 只能走中继 | 任一端在对称 NAT / 严格防火墙后 | 最慢，且受中继地理位置影响 |
+| **A. 同局域网直连** | 手机与电脑在同一 Wi-Fi | 最快（建连约几十毫秒级） |
+| **B. 跨网络直连** | 蜂窝网络 + 远端电脑，UDP 打洞成功 | 慢于局域网，但仍走直连（不经中继） |
+| **C. 中继回退** | 对称 NAT 或严格企业防火墙 | 最慢，取决于 iroh 中继节点地理位置 |
 
-## 手机端已经能看到当前路径
+---
 
-任务详情顶部与「设备」页的状态栏会显示 `直连 · 12 ms` 或 `中继 · 68 ms`——这就是链路上实际选中的那条路径与 RTT，来源是 `RemoteClient.pathLabel()`。**这一行本身就是最直接的证据**：走到中继时会明确写「中继」，不会伪装成直连。
+## 1. 实时链路透明展示
 
-## 用测量模式拿可比较的数字
+移动端任务页顶部与 **设备** 视图会直接展示由 `RemoteClient.pathLabel()` 上报的真实传输路径与 RTT（例如 `直连 · 12 ms` 或 `中继 · 68 ms`）——走中继的流量绝不会伪装为直连。
 
-连接组件（`pilot-mobile/bridge`）带一个 `--measure` 模式。它在电脑侧跑，对着**电脑自己的配对票据**连续建连 N 次，输出可直接贴进记录的分位数。
+---
 
-```bash
-# 先让电脑生成配对票据（工作台 → 连接手机），再从票据里取 --measure 的入参
+## 2. 运行 `--measure` 测量工具
+
+`pilot-mobile/bridge` 内置可复现的 `--measure` 测量模式：针对宿主机配对票据连续建立 `N` 次全新连接，并按精确最近秩法计算分位数（`p50` 与 `p95 = ceil(0.95 * n)`，不做插值；缺失 RTT 观测值保持 `null`，绝不填 `0`）。
+
+> **工具链提示**：构建 `:bridge` 需要 **Java 21**（`pilot-mobile` Gradle 工具链）。
+
+**macOS / Linux：**
+
+```sh
 cd pilot-mobile
-./gradlew :bridge:installDist          # 或直接跑源码：./gradlew :bridge:run --args="..."
-build/install/bridge/bin/bridge --measure <票据> --samples 20 --label "A 同局域网"
+./gradlew :bridge:installDist
+bridge/build/install/bridge/bin/bridge --measure <ticket> --samples 20 --label "A-LAN"
 ```
 
-输出是 JSON：
+**Windows（PowerShell）：**
+
+```powershell
+cd pilot-mobile
+.\gradlew.bat :bridge:installDist
+.\bridge\build\install\bridge\bin\bridge.bat --measure <ticket> --samples 20 --label "A-LAN"
+```
+
+### JSON 输出示例
 
 ```json
 {
-  "label": "A 同局域网",
+  "label": "A-LAN",
   "path": "direct",
   "samples": 20,
   "connectMs": { "p50": 38, "p95": 61 },
   "firstByteMs": { "p50": 21, "p95": 44 },
-  "rttMs": { "p50": 9, "p95": 14, "observed": 20 },
-  "details": [ ... ]
+  "rttMs": { "p50": 9, "p95": 14, "observed": 20 }
 }
 ```
 
-字段含义：
+### 报告记录规范
+- 切勿在同一台机器上测试回环端点并宣称为「P2P 直连」。
+- 将 20 样本 JSON 结果归档到 `evaluation/MOBILE_LATENCY_<date>.md` 时，务必同步记录机型、系统版本、Wi-Fi/蜂窝频段、两地地理距离及背景流量情况。
 
-| 字段 | 含义 |
-| --- | --- |
-| `connectMs` | 从发起到建连完成的耗时。每次样本都重新建连，因为用户真正的等待在第一次连接 |
-| `firstByteMs` | 建连完成到收到首字节的耗时 |
-| `rttMs` | 链路自己报的 RTT；没有观测时为 `null` 并计入 `observed`，**不填 0** |
-| `path` | `direct` / `relay` / `mixed` / `unknown`。`mixed` 表示一轮里两类路径都出现过，这种数字不能当同一条件用 |
+---
 
-### 分位数口径
+## 3. 当前状态
 
-最近秩法：P95 取第 `ceil(0.95n)` 小的值，不插值。样本少时宁可取到最大值，也不用插值把尾部抹平——延迟问题几乎总在尾部。没有样本时给 `null`，不给 0。
+`--measure` 测量工具与精确最近秩分位计算均已实现并通过单元测试（`LatencyMeasureTest`，5 项测试）。三类网络拓扑的标准化物理实机采集表仍在待补齐的多网络真机基准测试队列中。
 
-## 怎么跑出三组数字
+---
 
-1. **A 同局域网**：手机连家里/办公室 Wi-Fi，电脑在同一网络。`--measure <票据> --samples 20 --label "A 同局域网"`
-2. **B 跨网络**：手机切到蜂窝数据，电脑保持原有网络。同样命令，`--label "B 跨网"`
-3. **C 只能走中继**：给电脑启动连接组件时显式配置你自己的中继（或让两端处于禁止直连的网络），再用 `--relay <中继地址>` 测量，`--label "C 中继"`
+## 相关文档
 
-每组至少 20 个样本。跑完把三份 JSON 贴进 `evaluation/MOBILE_LATENCY_<日期>.md`。
-
-## 手机端要同时记的
-
-- 机型与系统版本；
-- 网络类型（Wi-Fi 频段 / 蜂窝制式 / 运营商）；
-- 两端的地理位置关系（同城 / 跨省 / 跨国）；
-- 测量期间是否有其他大流量。
-
-**这些条件不写清楚，数字之间就没有可比性。**
-
-## 一条不要做的事
-
-不要用回环（同一台机器上的两个端点）冒充「直连」。那测的是进程间通信，既不是打洞也不是中继，写进报告只会误导人。
-
-## 当前状态
-
-测量代码与分位数口径已实现并有单元测试（`LatencyMeasureTest` 5 项）。**三组真实数字需要真机与真实网络，尚未采集**——这一项在拿到数字之前不算完成。
+- [手机审批端到端演示](mobile-approval-demo.md) — 审批、断网核对与幂等回执端到端验证
+- [部署与运维指南](deployment-and-operations.md#4-android-伴侣客户端与移动桥接运维) — 配置 `PILOT_MOBILE_MODE` 与自建 `PILOT_MOBILE_RELAY`
+- [Android 与移动连接](../../pilot-mobile/README.md) — 完整 Android 伴侣构建与桥接指南

@@ -2,62 +2,108 @@
 
 [English](../security.md) | [简体中文](security.md)
 
+> 最后更新：2026-12-15
 
-> 最后更新：2026-11-24
+Pilot 会读取你选定的工作区内容、向已配置的模型端点发送提示词与相关代码片段，并可能在本机执行文件改动、Shell 命令与受控浏览器操作。它面向**受监督的本机软件工程开发与验证**，不是多租户虚拟机沙箱、备份软件替代品或面向公网的多用户 SaaS。
 
-Pilot 会读取工作区内容、向模型端点发送请求，并可能在本机执行文件修改、命令和受控浏览器操作。它适合由用户监督的本机开发与评估；不要把它当作多租户虚拟机沙箱、备份系统或公网多用户服务。
+---
 
-## 使用前的建议
+## 1. 推荐的首次安全试用习惯
 
-1. 先在可丢弃的测试仓库和独立数据目录里试用。
-2. 第一次执行任务前，把默认权限从 `AUTO` 切换为 `ASK` 或 `READ_ONLY`（或在输入栏切换到只读分析模式 `plan`）。
-3. 查看每次审批的目标、路径、改动 Diff 预览和命令；不确定时拒绝并可附原因说明。
-4. 将 API 密钥保存在当前 shell 环境或本机忽略文件中，不要放进工作区。
-5. 在发送任务前，确认工作区与提交给模型的内容不含不应外传的数据。
+1. 先在可丢弃的 Git 测试仓库配合独立数据目录（`PILOT_DATA_DIR`）中试用。
+2. 首次执行真实任务前，将权限档位从默认 `AUTO` 切为 **`ASK`** 或 **`READ_ONLY`**（或在输入栏按 `Shift+Tab` 切到只读 `plan` 模式）。
+3. 审批时仔细核对每张审批卡的目标路径、内联 Diff 预览与完整命令串；拿不准时果断拒绝并可附原因说明。
+4. 始终将 API 密钥放在环境变量或已被 Git 忽略的 `application-local.yaml` 中，切勿写入工作区文件。
+5. 调用外部云端模型前，确认工作区不包含不得外传的凭据、隐私或受管制数据。
 
-## 工具权限和本机执行
+---
 
-| 模式 | 行为 |
+## 2. 工具权限与本机执行
+
+### 四档权限模式
+
+| 档位 | 行为说明 |
 | --- | --- |
-| `AUTO` | 工作区内的常规写入和命令直接执行；但仍执行**不可绕过的高危命令硬红线**，以及发布包、全局安装、强推/删除受保护分支、敏感凭证外发与工具标明高风险动作的强制确认。 |
-| `AUTO_EDIT` | 文件写入与本机浏览器基础交互可直接运行；命令与外网高风险操作仍需审批。 |
-| `ASK` | 只读工具可直接运行；文件写入、交互操作和命令需要逐项批准。 |
-| `READ_ONLY` | 只读工具可运行；写入、交互和命令被拒绝。 |
+| `AUTO` *（默认）* | 工作区内常规写入与命令自动执行，但仍强制执行**不可绕过的高危命令硬红线**，并对发包发布、全局安装、强推/删除受保护分支、敏感凭证外发与高风险操作要求人工确认。 |
+| `AUTO_EDIT` | 工作区文件编辑与本机回环浏览器基础交互自动放行；Shell 命令与外网高风险操作仍需审批。 |
+| `ASK` | 仅只读工具自动放行；文件写入、浏览器交互与 Shell 命令均需逐次审批。 |
+| `READ_ONLY` | 仅允许只读工具运行；文件写入、浏览器交互与命令一律拒绝。*（此前已被明确信任的 MCP 服务器仍可启动，详见[MCP 信任模型](design-mcp-trust.md)。）* |
 
-此外，消息级 `plan` 分析模式和 `/review` 只读审查模式会在工具装配层直接剥离全部写入与副作用工具（含延迟工具），并强制 `READ_ONLY` 权限门。
+消息级的 **`plan` 模式**、**`/review`** 与 **`/grill-me`** 会在工具装配阶段直接剥离所有写入与副作用工具（含延迟工具），并强制加装 `READ_ONLY` 权限门。
 
-- **高危命令硬红线与二次确认守卫（`CommandRiskGuard`）**：即使处于 `AUTO` 模式或通用 allow 规则下，仍会跨平台阻断删除根目录、家目录、系统盘、工作区根目录及工作区外路径（包含经 `sh -c`/`bash -c`/`cmd /c`/`powershell -Command` 包装的命令）；对强推或远端删除受保护分支（如 `main`/`master`/`dev`/`develop`/`prod`/`release/*`）及单段/管道串联敏感凭证外发（`.env`/`.ssh`/私钥/密钥变量上传）强制要求二次确认。
-- **操作系统级命令文件系统沙箱（`OsSandbox`）**：主会话 `run_command` 在 macOS 上默认使用 Seatbelt、在 Linux 上默认使用 bubblewrap（默认拒绝写入，仅开放当前工作区、项目关联目录与常见构建缓存目录，并锁定 `.git/config`、`hooks`、`info` 为只读；设置 `PILOT_EXECUTION_COMMAND_NETWORK=false` 可同时关掉命令出网）。Windows 支持接入独立受限令牌运行器，未配置运行器或找不到 `sandbox-exec`/`bwrap` 时会在宿主进程执行并明确标注未隔离；配置了运行器但探测失败时拒绝启动。容器隔离另覆盖特定校验命令且不静默降级。这些机制仍不等同于多租户虚拟机隔离。
-- **路径与快照边界**：文件工具经 `PathValidator` 解析真实祖先路径防符号链接越界；文件编辑审批卡附带改动 Diff 预览。检查点只覆盖写文件工具记录的改动，命令或其他进程产生的副作用可能无法回退，请用 Git 和独立备份保护重要数据。
+### 高危命令红线（`CommandRiskGuard`）
+即使处于 `AUTO` 档位或已配置宽泛的工作区放行规则，`CommandRiskGuard` 仍强制生效：
+- **硬阻断**：跨平台拦截删除根目录 `/`、用户家目录、系统盘、工作区根目录以及工作区外路径的命令——包括经 `sh -c`、`bash -c`、`cmd /c`、`powershell -Command` 等嵌套壳包装的命令。
+- **强制二次确认**：对强推或删除受保护远端分支（`main`、`master`、`dev`、`develop`、`prod`、`release/*`），以及单段命令或管道中疑似泄露凭证（`.env`、`.ssh`、私钥或密钥环境变量外传）的命令强制弹窗确认。
 
-## 浏览器隐私与安全边界
+### 操作系统级命令沙箱（`OsSandbox`）
+主会话的 `run_command` 在平台沙箱中运行，并提供三档可切换的**沙箱模式**，按 **会话 > 项目 > 全局**（`SESSION > PROJECT > GLOBAL`）三层优先级生效：
 
-- **源站与端口隔离**：内置浏览器默认仅操作本机回环地址，并对 `localhost`/`127.0.0.1`/`[::1]` 按端口精确隔离，阻止同机跨端口和未授权跨源重定向并记录 `blockedOrigins`。外网访问受 `PILOT_BROWSER_ALLOW_HOSTS` / `PILOT_BROWSER_DENY_HOSTS`（`deny` 优先）约束；接入外部 Chrome CDP 端点时，未配置放行清单则一律不碰。
-- **敏感页遮挡与支付硬拦截**：登录/MFA 与支付页面对模型屏蔽页面文本、DOM 快照与元素详情，并在截图与过程录像（`.replay.json`）中整页遮挡或跳过敏感帧；支付或结账页的自动化交互与脚本在工具层硬拦截并引导通过 `handoff` 交由用户亲自完成。
-- **子代理工具隔离与 Take Control 防误操作**：独立浏览器子代理 `browser_agent` 仅暴露禁用 `evaluate` 的 `browser` 工具，与工作区文件和 Shell 隔离；自动操控期间注入可信 Stop 按钮并支持毫秒级抢占中止。
-- **上传与下载审查**：上传限于工作区白名单、最多 10 个文件、单文件 ≤ 25 MiB、总量 ≤ 50 MiB，审批摘要高亮 `.env`/私钥等敏感文件名；下载在事件与落盘两段检查 39 种危险扩展名、危险 MIME、`MZ`/`ELF`/`Mach-O`/`#!`/`.lnk` 可执行魔数及体积上限（默认 50 MiB，`PILOT_BROWSER_MAX_DOWNLOAD_BYTES` 可配），阻断即取消并删除。控制台、网络、桌面日志与 URL fragment 统一脱敏。
+| 沙箱模式 | 行为说明 |
+| --- | --- |
+| `READ_ONLY` | 命令仅可读取；工作区与构建缓存均不可写，仅本次运行的私有临时目录可写。 |
+| `WORKSPACE_WRITE` *（默认）* | 当前工作区、项目关联目录、构建缓存与私有临时目录可写；其他位置一律禁止写入。 |
+| `FULL_ACCESS` | 显式关闭 OS 沙箱，命令直接在本机宿主执行（工具结果中会明确标注）。 |
 
-## 模型服务与工作区数据
+各平台实现机制：
+- **macOS（Seatbelt）与 Linux（bubblewrap）**：默认拒绝工作区/关联目录/构建缓存之外的一切写入，将 `.git/config`、`.git/hooks`、`.git/info` 锁定为只读；设置 `PILOT_EXECUTION_COMMAND_NETWORK=false` 可同时阻断命令出网。
+- **Windows（受限令牌 + Low 完整性标签）**：采用 fail-closed 受限令牌运行器（`pilot-sandbox.exe`）限制文件写入（`enforcement: "partial"`）。当运行器缺失、自检失败或 ACL 授权失败时，命令**直接拒绝执行**（退出码 `127`），绝不静默降级为无沙箱裸跑。详见[Windows 命令沙箱](windows-sandbox.md)。
+- **可选容器隔离**：设置 `PILOT_EXECUTION_ISOLATION=container` 后，验证命令在 Docker / Podman 容器中执行（默认 `PILOT_EXECUTION_NETWORK=false`）。容器运行时不可用时绝不静默降级，并在 `/api/maintenance/status` 明确回报原因。
 
-真实模型请求会发送完成任务所需的提示词、用户输入、相关工作区内容以及工具结果到你配置的模型端点（支持 OpenAI Chat Completions / Responses 与 Anthropic Messages）。端点可能由第三方运营；其保留、训练和处理策略由对应服务商决定。Pilot 不会因为工作区在本机，就让模型调用自动保持本地。
+### 路径校验与检查点边界
+- `PathValidator` 通过 `NOFOLLOW_LINKS` + `toRealPath()` 解析最近现存祖先路径，拦截符号链接越界与悬空链接。
+- 检查点仅保护经由 Pilot 文件工具（`edit_file`、`create_file`、`delete_file`、`move_file`、`apply_patch`）产生的改动。Shell 命令或外部进程带来的副作用无法自动回滚，请务必配合 Git 提交与独立备份保护重要数据。
 
-发送前应检查任务涉及的文件，不要让密钥、个人信息、客户资料或专有数据进入提示词和工具结果。需要离线或严格本地处理时，不要配置外部模型端点，并确认应用实际使用的模型运行方式。
+---
 
-## 本机存储、脱敏和保留
+## 3. 浏览器隐私与安全边界
 
-默认数据目录是仓库根目录下的 `.pilot/`，可能包含 SQLite 会话数据库、附件、文件快照、成果、浏览器证据与录像、命令日志、访问审计记录和 trace。可以通过 `PILOT_DATA_DIR` 指向独立目录。
+- **源站与端口隔离**：内置 Playwright Chromium 默认仅操作本机回环地址，并对 `localhost`、`127.0.0.1`、`[::1]` 按端口精确隔离，拦截同机跨端口与未授权跨源重定向并记录 `blockedOrigins`。
+- **主机放行与拒绝策略**：外部站点受 `PILOT_BROWSER_ALLOW_HOSTS` 与 `PILOT_BROWSER_DENY_HOSTS` 约束（`deny` 始终优先）。外部 Chrome CDP（`cdp`）未显式列入 `allow-hosts` 时一律不碰任何目标。
+- **Ego Lite（`ego` / `/ego-browser`）安全护栏**：通过 stdin 传递结构化 JSON 负载（零 Shell 字符串拼接），沿用相同的 `allow-hosts`/`deny-hosts` 策略，硬拦截破坏性 CDP 方法（`Network.clearBrowserCookies`、`Network.clearBrowserCache`、`Browser.close`、`Browser.crash`、`Browser.crashGpuProcess`），并同样强制执行敏感页人工交接。
+- **敏感页遮挡与支付硬拦截**：登录 / MFA 与支付 / 结账页面会对模型屏蔽页面文本与元素元数据，并在截图和 `.replay.json` 录像中整页遮挡或跳过敏感帧；支付与结账页面的自动化交互在工具层硬拦截并强制通过 `handoff` 移交用户亲自操作。
+- **子代理隔离与 Take Control**：`browser_agent` 仅暴露去除 `evaluate` 的浏览器动作，彻底隔离文件系统与 Shell；点击 **停止控制（Take Control / Stop）** 可在毫秒级抢占中止自动化并锁定后续指令，直至用户主动恢复。
+- **页面内 `evaluate` 审批**：始终要求审批；可选的站点级放行规则（`browser(evaluate:https://host)`，存于 `~/.pilot/workspace-allow.json`）严格限定动作范围，可随时在设置中撤销，绝不会放开上传、下载或敏感页。
+- **上传与下载双段审查**：文件上传限定在工作区白名单内（最多 10 个文件、单文件 ≤ 25 MiB、总计 ≤ 50 MiB）并高亮 `.env`/私钥等敏感文件名；文件下载经过两阶段检查，拦截 39 种危险扩展名、高危 MIME、可执行文件魔数（`MZ`、`ELF`、`Mach-O`、`#!`、`.lnk`）与体积上限（`PILOT_BROWSER_MAX_DOWNLOAD_BYTES`，默认 50 MiB），触发阻断即取消并删除文件。
 
-- **密钥与落盘脱敏**：共享 `SecretScrubber` 覆盖 Bearer/Basic、主流服务商前缀（`sk-`/`ghp_`/`AKIA`/`AIza`/`xox`/`glpat`/`hf_`）、PEM 私钥块与 URL 内嵌口令，统一应用于模型与搜索错误摘要、命令输出、诊断导出与请求诊断落盘；`ModelSettings`/`ModelProperties` 及 `WebSearchSettings`/`WebSearchProperties` 均不输出明文密钥（只返回掩码）。`web_fetch` 跟随公网重定向（上限 5 跳）时会在每一跳发请求前重新校验公网地址并阻断本机、私网、链路本地、CGNAT 与 IPv6 ULA 目标。在 POSIX 文件系统上，`.pilot/pilot.db` 与请求诊断落盘文件默认收紧为 `0600`（仅当前用户可读写），非 POSIX 平台安全降级跳过。需要分享排障信息时，请使用「设置 → 诊断」导出标记 `sanitized=true` 的脱敏诊断包。
-- **数据保留**：事件、快照和 trace 默认不自动清理。配置正数的 `PILOT_RETENTION_DAYS` 后，服务按保留期限清理相应旧记录；这不等同于安全擦除，也不会删除会话本身。`.pilot/` 被 Git 忽略并不意味着可以公开上传或任意共享。
+---
 
-## 远程访问
+## 4. 桌面端与移动端边界
 
-默认 `PILOT_SECURITY_MODE=local`，只允许本机回环访问。启用 `token` 模式会允许持有共享访问令牌的客户端访问；当前没有用户、角色或会话级隔离。令牌不是面向公网的身份系统。
+- **Electron 桌面端（`pilot-desktop`）**：所有 IPC 通道统一经 `workbench-security.mjs` 校验，同时核验发送窗口、主帧与精确 Chromium 源站；子 iframe 与外部/离线页面绝不会暴露 `pilotDesktop` 接口。跨源链接在独立浏览器视图打开，不替换主工作台。
+- **Android 客户端（`pilot-mobile`）**：基于 iroh 1.1.0 加密 QUIC 通道，采用 5 分钟一次性配对码与绑定设备 Android Keystore 的凭据加密；移动端路由白名单绝不暴露修改设置、配对管理、任意代理或模型 API Key。
 
-不要直接把 Pilot 端口开放到互联网。确需远程访问时，应先配置 TLS、受维护的认证代理、防火墙和精确的允许来源，并限制到可信网络与必要用户。不要把带令牌的 URL、浏览器历史或代理日志公开；SSE 客户端对认证请求头有限制，因此令牌可能以查询参数形式传递。
+---
 
-手机连接是可选功能，不代表服务默认开放公网。公共发现或中继的可用性受网络条件影响，也不替代访问控制。连接边界见 [Android 与移动连接](../../pilot-mobile/README.md)。
+## 5. 模型端点、脱敏与数据保留
 
-## 报告安全问题
+- **外部模型数据流**：真实运行会把提示词、相关工作区片段和工具结果发送到你配置的模型端点。Pilot 运行在本机并**不会**让云端 API 自动变成离线本地计算；如需严格离线，请连接本机模型服务（Ollama、LM Studio、llama.cpp、vLLM）。
+- **全链路脱敏（`SecretScrubber`）与 SSRF 防护**：统一遮蔽 Bearer / Basic 认证头、常见密钥前缀（`sk-`、`ghp_`、`AKIA`、`AIza`、`xox`、`glpat`、`hf_`）、PEM 私钥块与 URL 内嵌口令，覆盖模型错误、搜索错误、命令输出、桌面日志、请求诊断落盘与脱敏诊断包（`sanitized=true`）。设置接口绝不返回明文密钥。`web_fetch` 在跟随公网重定向（最多 5 跳）时每跳均重新阻断回环、RFC1918 私网、链路本地、CGNAT 与 IPv6 ULA 地址。
+- **POSIX 文件权限与保留策略**：在 POSIX 宿主机上，`.pilot/pilot.db` 与 `.pilot/debug-requests/` 默认收紧为 `0600`。运行数据默认永久保留；配置正数 `PILOT_RETENTION_DAYS` 后每日清理过期事件、快照与 trace（不等同于密码学擦除，且保留会话本身），`PILOT_RETENTION_SNAPSHOTS_MAX_MB`（默认 `1024`）用于约束快照磁盘占用。
 
-漏洞报告方式见 [SECURITY.md](../../SECURITY.md)。目前仓库没有公布专用安全邮箱或单独的响应承诺。请不要在公开 Issue、截图或日志中粘贴访问令牌、API 密钥、个人数据或可直接利用的漏洞细节。若 GitHub 仓库启用了 Private vulnerability reporting，请优先使用该私密入口；若没有，请先通过维护者公开资料联系维护者，请求一个私密报告渠道，再发送复现细节。
+---
+
+## 6. 远程访问
+
+默认 `PILOT_SECURITY_MODE=local` 严格绑定 `127.0.0.1`。切换至 `PILOT_SECURITY_MODE=token` 后，任意持有 `PILOT_SECURITY_TOKEN` 的客户端都可访问——当前**没有**用户、角色或会话级权限隔离。
+
+切勿将 Pilot 端口直接暴露到公网。确有远程访问需求时：
+1. 将 Pilot 部署在 TLS 与受维护的认证反向代理之后；
+2. 明确配置 `PILOT_SECURITY_ALLOWED_ORIGINS`、`PILOT_SECURITY_ALLOWED_HOSTS` 与 `PILOT_SECURITY_RATE_LIMIT`；
+3. 保持 `PILOT_SECURITY_AUDIT=true`，并妥善保护反向代理访问日志（浏览器原生 `EventSource` SSE 客户端在无法自定义请求头时可能通过 `?token=` 查询参数传递令牌）。
+
+---
+
+## 7. 报告安全漏洞
+
+请遵循 [SECURITY.md](../../SECURITY.md) 通过私密渠道报告安全漏洞。切勿在公开 Issue 或截图中粘贴 API 密钥、访问令牌、个人隐私数据或未脱敏日志。
+
+---
+
+## 相关文档
+
+- [MCP 信任模型](design-mcp-trust.md) — 启动配置与工具定义加密钉住机制
+- [Windows 命令沙箱](windows-sandbox.md) — Windows 受限令牌沙箱与 ACL 修复回滚
+- [浏览器自动化与 Ego Lite](browser-automation.md) — 浏览器隔离、Ego Lite 桥接与隐私控制
+- [范围与边界](scope.md) — 明确不承诺事项与不覆盖范围
+- [配置参考](configuration.md) — 全部安全、沙箱与保留策略环境变量

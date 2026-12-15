@@ -2,58 +2,63 @@
 
 [English](../verification-approach.md) | [简体中文](verification-approach.md)
 
+> 最后更新：2026-12-15
 
-> 最后更新：2026-11-15
+市面上已有不少让 AI 完成声明可被核对的工具——例如外部验证脚本（`donecheck`）、CLI / 编辑器钩子（`agent-done-or-not`）、独立评审插件（`Crucible`）或提示词检查清单。它们的共同架构特征是：**挂在 Agent 外部**，在某个时间点检查单次代码改动。
 
-「让 AI 的完成声明可被核对」这件事已经有人做了，而且做得不少。
-回避这一点只会让比较更难进行，所以这里先把已有的做法列清楚，再说明 Pilot 选择的是哪一层。
+---
 
-## 已经存在的做法
+## 1. 为什么 Pilot 将验证内建到运行时中
 
-以下都是外部项目，仅作对比参照，不表示它们与 Pilot 有代码或授权关系：
-
-| 项目 | 形态 | 做法 |
+| 对比维度 | 外部验证包装工具 | Pilot（运行时内生验证） |
 | --- | --- | --- |
-| donecheck | 零依赖脚本 | 扫描改动的文件，运行用户指定的验证命令，写一份 `DONECHECK.md` 回执 |
-| agent-done-or-not | 编辑器/CLI 钩子 | 把「完成」事件接到一个校验脚本上，没有证据就不允许结束 |
-| Crucible | 代理插件 | 要求每条成功标准都有可检查的产物，并需要多路独立评审通过 |
-| verification-before-completion 一类的技能 | 提示词片段 | 要求在声称完成前先运行命令并读输出 |
+| **证据来源** | 用户自行对接外部脚本，在事后另跑一遍 | 随工具执行与命令退出码原生落账，与运行记录同源 |
+| **覆盖范围** | 通常仅覆盖单次代码 Diff | 统一覆盖代码改动、Office / 报告成果、浏览器观测与命令任务 |
+| **产物绑定关系** | 通常绑定一次提交或单次检查调用 | 强绑定工作区/文件内容指纹（`WorkspaceFingerprint`）；后续任何改动自动把旧证据标为 `STALE`（`ValidationReason.STALE_CANDIDATE`） |
+| **跨端一致性** | 绑定单一终端或编辑器 | Web、Electron 桌面端与 Android 客户端读取同一本 `ValidationLedger` 与同一 8 位指纹前缀 |
+| **证据过期状态** | 较少作为一等状态建模 | 与 `UNVERIFIED`（从未验证）和 `FAILED`（校验失败）明确区分的一等状态 |
 
-它们的共同点很明确：**都在代理外部，都需要用户自己接上，都绑定某一个宿主，都主要覆盖一次代码改动。**
+**一句话概括**：外部验证工具回答「*以前有没有过证据*」；Pilot 进一步回答**「*这份证据对当前文件现在还算不算数*」**。
 
-## Pilot 选择的位置
+---
 
-Pilot 不在代理外面加一层，而是把验证做进运行时本身：
+## 2. 三态验证结论生命周期
 
-| 维度 | 外部验证工具 | Pilot |
-| --- | --- | --- |
-| 证据来源 | 外部脚本另外跑一遍，用户自己对接 | 运行时内生：与工具的检查摘要、运行记录同源 |
-| 覆盖范围 | 一次代码改动 | 代码改动、交付文件、命令任务共用一套判断 |
-| 证据与产物的关系 | 通常与一次提交或一次运行关联 | 绑定产物指纹与文件集合；文件一变，旧证据自动作废（`ValidationReason.STALE_CANDIDATE`） |
-| 装不装得上 | 用户自己判断要不要挂 | 不装也在；成果登记与任务卡直接读这本账 |
-| 跨端 | 换一个终端就断了 | Web、桌面、Android 读同一份结论与同一个指纹前 8 位 |
-| 证据过期 | 多数没有这个概念 | 是一等状态，与「从未验证」「校验失败」分开呈现 |
+```mermaid
+stateDiagram-v2
+    [*] --> UNVERIFIED
+    UNVERIFIED --> VERIFIED : "必跑检查针对当前 WorkspaceFingerprint 全部通过 (exit 0)"
+    VERIFIED --> STALE : "任一已追踪文件被改动 (ValidationReason.STALE_CANDIDATE)"
+    STALE --> VERIFIED : "针对更新后的指纹重新验证通过"
+    UNVERIFIED --> FAILED : "策略检查或验证命令执行失败"
+    FAILED --> VERIFIED : "修复问题并重新验证通过"
+```
 
-## 一句话区别
+---
 
-**外部工具回答「有没有证据」，Pilot 还要回答「这份证据现在还算不算数」。**
+## 3. 核心实现位置
 
-这不是否定上面的项目：它们解决的是「能不能验」，Pilot 解决的是「验完之后，这份结论还能不能拿来支撑完成」。
-前者是挂件能做的事，后者需要证据和产物在同一个运行时里被一起管理。
-
-## 对应的实现位置
-
-| 能力 | 位置 |
+| 能力 | 源码位置 |
 | --- | --- |
-| 证据账本（按会话、按候选指纹） | `pilot-server/src/main/java/com/pilot/server/validation/ValidationLedger.java` |
-| 结论计算（当前文件 vs 最近证据） | `pilot-server/src/main/java/com/pilot/server/validation/ValidationStatusService.java` |
-| 三态与原因代号 | `ValidationSnapshot.java`、`ValidationReason.java` |
-| 产物指纹 | `WorkspaceFingerprint.java` |
-| 成果登记时带上结论 | `pilot-server/src/main/java/com/pilot/server/work/WorkProductService.java` |
-| 证据失效时撤销人工验收 | `pilot-server/src/main/java/com/pilot/server/run/TaskControlService.java` |
+| 证据账本（按会话与候选指纹索引） | [`pilot-server/src/main/java/com/pilot/server/validation/ValidationLedger.java`](../../pilot-server/src/main/java/com/pilot/server/validation/ValidationLedger.java) |
+| 结论判定（当前工作区 vs 最新证据） | [`pilot-server/src/main/java/com/pilot/server/validation/ValidationStatusService.java`](../../pilot-server/src/main/java/com/pilot/server/validation/ValidationStatusService.java) |
+| 三态结论、证据结构与原因代号 | [`ValidationSnapshot.java`](../../pilot-server/src/main/java/com/pilot/server/validation/ValidationSnapshot.java)、[`ValidationEvidence.java`](../../pilot-server/src/main/java/com/pilot/server/validation/ValidationEvidence.java)、[`ValidationReason.java`](../../pilot-server/src/main/java/com/pilot/server/validation/ValidationReason.java) |
+| 工作区与产物指纹 | [`WorkspaceFingerprint.java`](../../pilot-server/src/main/java/com/pilot/server/validation/WorkspaceFingerprint.java) |
+| 成果登记绑定验证结论 | [`pilot-server/src/main/java/com/pilot/server/work/products/WorkProductService.java`](../../pilot-server/src/main/java/com/pilot/server/work/products/WorkProductService.java) |
+| 产物变更过期时自动撤销人工验收 | [`pilot-server/src/main/java/com/pilot/server/run/TaskControlService.java`](../../pilot-server/src/main/java/com/pilot/server/run/TaskControlService.java) |
 
-## 边界
+---
 
-- 这些对比是**架构层面**的，不是功能数量上的；外部工具在各自场景下可能更轻、更直接。
-- Pilot 的结论只覆盖它实际记录过的文件与命令，见[范围与边界](scope.md)。
-- 不声称自己是第一个或唯一做验证的系统。这个方向已有多个独立实现，Pilot 的差异在于把它放进运行时，而不是挂在外面。
+## 4. 边界说明
+
+- 以上对比立足架构分层，而非功能数量堆砌——面向单一 CLI 工具链的轻量脚本在其自身场景下往往更直接。
+- Pilot 的验证账本仅覆盖运行时实际观测到的文件与命令，工作区外或带外手工修改绝不会被静默标为已验证。详见[范围与边界](scope.md)。
+
+---
+
+## 相关文档
+
+- [完成凭证、策略与任务交接](completion-capsule.md) — 导出可核验凭证与配置 `pilot.policy.yaml`
+- [基准评测与工程验证](benchmarks.md) — Pilot 验证 Harness 在 Multi-SWE-bench 上的实测数据
+- [可靠性：持久化、重启与长稳](reliability.md) — 重启后工具账本的持久性与脏文件拒绝复用
+- [范围与边界](scope.md) — 明确的验证不覆盖边界
