@@ -130,6 +130,10 @@ final class IdeTextSearch {
                 item.beforeLines(), item.afterLines()));
             matchedFiles.add(rel);
         }
+        // 原生因达到上限截断且 Java 侧过滤丢弃了候选（例如隐藏点目录或敏感文件占满预算）时回退全量扫描，避免漏掉正常目录命中。
+        if (raw.get().truncated() && filtered.size() < raw.get().items().size()) {
+            return Optional.empty();
+        }
         return Optional.of(new FindInFilesResponse(query, filtered.size(), matchedFiles.size(), raw.get().truncated(),
             List.copyOf(filtered)));
     }

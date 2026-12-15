@@ -80,6 +80,45 @@ class IdeNativeEquivalenceTest {
     }
 
     @Test
+    void ideTextSearchFallsBackWhenHiddenDotDirFillsNativeLimit() throws Exception {
+        Assumptions.assumeTrue(PilotNativeLibrary.isAvailable(), "未构建 pilot_core_native 动态库时跳过双模式实测");
+
+        Path ws = Files.createDirectories(tempRoot.resolve("ide-budget-ws"));
+        Files.createDirectories(ws.resolve(".aaa-hidden"));
+        Files.createDirectories(ws.resolve("src"));
+        // 隐藏点目录字典序排在 src/ 之前且命中数远超 limit=5，会填满原生预算并触发 truncated=true
+        Files.writeString(ws.resolve(".aaa-hidden/spam.txt"), "BUDGET_NEEDLE\n".repeat(25));
+        Files.writeString(ws.resolve("src/Real.java"),
+            "class Real {\n  String a = \"BUDGET_NEEDLE\";\n  String b = \"BUDGET_NEEDLE\";\n}\n");
+
+        PathValidator validator = new PathValidator(ws);
+        try (WorkspaceSymbolCache cache = new WorkspaceSymbolCache(new MultiLanguageSymbolExtractor())) {
+            var opts = new IdeTextSearch.SearchOptions(true, true, false, null, 5);
+            var onRes = IdeTextSearch.search(validator, cache, "BUDGET_NEEDLE", opts);
+
+            String previous = System.getProperty(PilotNativeLocator.PROP_NATIVE_ENABLED);
+            System.setProperty(PilotNativeLocator.PROP_NATIVE_ENABLED, "false");
+            PilotNativeLibrary.resetForTests();
+            try {
+                var offRes = IdeTextSearch.search(validator, cache, "BUDGET_NEEDLE", opts);
+                assertEquals(2, onRes.totalMatches(), "隐藏点目录占满原生预算后必须回退并找全正常目录命中");
+                assertEquals(offRes.totalMatches(), onRes.totalMatches());
+                assertEquals(offRes.fileCount(), onRes.fileCount());
+                assertEquals(offRes.truncated(), onRes.truncated());
+                assertEquals(offRes.items().stream().map(IdeTextSearch.TextMatch::path).toList(),
+                    onRes.items().stream().map(IdeTextSearch.TextMatch::path).toList());
+            } finally {
+                if (previous == null) {
+                    System.clearProperty(PilotNativeLocator.PROP_NATIVE_ENABLED);
+                } else {
+                    System.setProperty(PilotNativeLocator.PROP_NATIVE_ENABLED, previous);
+                }
+                PilotNativeLibrary.resetForTests();
+            }
+        }
+    }
+
+    @Test
     void workspaceSymbolCacheEvictsLruEntriesAndClosesCleanly() throws Exception {
         try (WorkspaceSymbolCache cache = new WorkspaceSymbolCache(new MultiLanguageSymbolExtractor())) {
             for (int i = 0; i < 18; i++) {

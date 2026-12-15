@@ -121,7 +121,8 @@ final class WorkspaceSymbolCache implements AutoCloseable {
                 if (includeSymbols) {
                     workspace.symbolsWarm = true;
                 }
-                if (!closed && workspace.watcher == null && seen.size() >= WATCHER_FAST_PATH_MIN_FILES) {
+                if (!closed && !workspace.closed && workspace.watcher == null
+                    && seen.size() >= WATCHER_FAST_PATH_MIN_FILES) {
                     workspace.watcher = PilotNativeWatcher.start(root).orElse(null);
                 }
                 if (workspace.watcher != null) {
@@ -529,6 +530,7 @@ final class WorkspaceSymbolCache implements AutoCloseable {
         final AtomicLong parseCount = new AtomicLong(0);
         final AtomicLong walkCount = new AtomicLong(0);
         PilotNativeWatcher watcher;
+        boolean closed;
         boolean initialized;
         boolean symbolsWarm;
         boolean lastTruncated;
@@ -563,6 +565,7 @@ final class WorkspaceSymbolCache implements AutoCloseable {
 
         void closeWatcher() {
             synchronized (lock) {
+                closed = true;
                 closeWatcherLocked();
             }
         }
