@@ -16,21 +16,33 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Pil
 - **External User-Compatible Skills Discovery** (`b157b30e`, `7b6b7ab2`):
   - Added `pilot.skills.discover-user-compat` (`PILOT_SKILLS_DISCOVER_USER_COMPAT`, default `true`) scanning `~/.agents/skills`, `~/.agent/skills`, `~/.claude/skills`, and `~/.cursor/skills` while preserving Pilot-directory precedence and protecting external directories from uninstall deletion.
   - Added `/<name>` slash-command fallback in the web composer for external skills without an explicit `command`, avoiding conflicts with built-in system commands.
-- **Workbench UI Primitives & Session State Overhaul** (`080861ce`..`ffb769dd`, `456a217f`, `e97f1e9c`):
-  - Upgraded sidebar session rows with Codex-style single-row spinner indicators, right-aligned persistent timestamps, compact pending-approval/choice capsules, and minimal status icons.
+- **Workbench UI Primitives, Wave 4 Visual QA & Session State Overhaul** (`07368aaf`, `02d851d2`, `8ef96803`, `080861ce`..`ffb769dd`, `456a217f`, `e97f1e9c`):
+  - Completed Wave 4 Design System & Visual QA (`VERDICT: APPROVE` across 36 Chromium + Electron scenarios: 0 DOM overlaps, 0 WCAG 2.1 AA contrast failures, 60fps streaming at `P99 16.8ms`, pure neutral dark surfaces `|B - R| <= 4`, main CSS gzip `-9.7%`).
+  - Added Generative UI HTML/SVG sandbox cards (256 KB), inline item-by-item Plan review annotations, and workspace custom wallpapers.
+  - Upgraded sidebar session rows with Antigravity/Codex-style single-row spinner indicators, right-aligned persistent timestamps, compact pending-approval/choice capsules, and minimal status icons.
   - Rendered skill and mode commands as inline composer chips; expanded reusable UI primitives (`SelectField`, `CopyButton`, loading-state buttons, semantic notification banner with hover/focus countdown pause).
   - Added executable task workbench for Doro companion (`e97f1e9c`), split-pane dual-session view with isolated drafts (`456f1086`), inline multi-format IDE preview (`5c0a7d98`, `62b0a079`), and in-place queue editing/pause/reorder (`69660089`, `00b29f9c`).
+- **Flash V0 → V2 Kernel, KV-Cache & Closing-Gate Upgrades** (`de9eb2ff`, `cc30ba56`, `4fd8c427`):
+  - Cut Turn-1 static input overhead by **51.8%** (`17,446 → 8,412` tokens), lifted hot cross-session Turn-1 KV cache hit from **0.0% → 94.14%**, cut true uncached input by **78.1%**, and eliminated non-first-turn prefix breaks (`33.3% → 0.0%`).
+  - Added `PreFlightLocator` (`0–7 ms`, 100% read hit rate in V2), `InlineCodeDiagnostics`, missing-linter soft-pass (`COMPLETED` + sanitized `> [!NOTE]`), and eliminated redundant post-green checks (`6/9 → 0/11`).
+- **12-Provider `ModelAdapter`, Local Extractive Compaction & Protocol v3** (`99d011d7`..`2a79c6cc`, `cc6113f6`, `eac417c7`, `ac73f246`):
+  - Shipped Assistant Message Blocks v3 (`protocol=3`, `assistant.block` / `assistant.block.preview`, block-level search/bookmarks, backward-compatible with `protocol=2`).
+  - Unified `ModelAdapter` across 12 providers (OpenAI/Codex, Anthropic, Gemini, DeepSeek, Zhipu/Z.ai GLM, plus Qwen, Kimi, OpenRouter, Groq, Mistral, MiniMax, and xAI Grok) with loopback protocol replay verification (`58 → 0` missing reasoning, `73 → 0` parameter mismatches).
+  - Added automatic **local extractive compaction** for DeepSeek Flash/V4 (zero extra summary model call; manual option for other models), saving 13.7% uncached input in paired A/B trials.
+- **Headless CLI, ACP Execution Bridge & 104-Point Reliability Audit** (`e0a3c47a`, `17aef691`, `ac73f246`, `1a97d8a3`):
+  - Added Headless CLI (`exec / -p`) and ACP execution bridge for non-interactive automation and agent protocol integration.
+  - Published 104-point Local Agent Reliability audit (13 regression groups A–M), shipping host-side browser save attribution, restart lease-race hardening, and a 25 MiB log-writer hotspot fix (`>45.22s → 4.44s–5.65s`).
 - **Three-Tier Command Sandboxing & Windows Runner** (`49f80c33`, `6ac4eb80`, `27dbcb03`, `8904c4ae`, `9fbd6555`, `d4e844a2`):
-  - Introduced project-level and session-level three-tier sandbox modes (Read-Only / Workspace-Write / Full Access) across macOS Seatbelt, Linux bubblewrap, and Windows restricted-token runner.
+  - Introduced project-level and session-level three-tier sandbox modes (Read-Only / Workspace-Write / Full Access) across macOS Seatbelt, Linux bubblewrap, and Windows restricted-token runner (shared cache SID cut repeat runs from `~37s → ~0.5s`).
   - Enabled PTY device passthrough in macOS Seatbelt and Linux bubblewrap so interactive PTY commands succeed inside sandboxes.
   - Added runtime/sandbox environment visibility in Settings Diagnostics and sanitized export bundles (`083a0d97`, `7076e28e`).
 - **Unified Developer Verification & Governance** (`18989398`, `3693613b`, `f06dd89a`):
   - Added cross-platform `scripts/dev-verify.mjs` (`--quick`, `--docs`, `--frontend`, `--desktop`, `--backend`, `--all`, `--dry-run`) with automatic JDK 25 detection.
   - Added `ONBOARDING.md` and `CODE_STANDARDS.md`, archived historical planning docs, and cleared baseline Spotless formatting diffs across Java modules.
-- **Kernel, Indexing, Schema & Protocol Upgrades** (`694f8793`, `011fdd49`, `22e9e88e`, `65872739`, `c44bfc5a`, `b1e14ac7`, `f126ce53`):
-  - Introduced incremental `CodeIndex` / `CodeGraph` with Java/Python lexical boundaries, LSP 3.17 pull diagnostics, line-fingerprint transactional editing, and single-source schema/SDK generation (`scripts/gen-schema.mjs`).
+- **Kernel, Indexing, Schema & Protocol Upgrades** (`694f8793`, `011fdd49`, `22e9e88e`, `65872739`, `c44bfc5a`, `b1e14ac7`, `f126ce53`, `399c47c4`, `f8b4e370`):
+  - Introduced incremental `CodeIndex` / `CodeGraph` with Java/Python lexical boundaries, LSP 3.17 pull diagnostics, line-fingerprint transactional editing, `write_file` full-file rewrites, unique `old_string` fast edits, and single-source schema/SDK generation (`scripts/gen-schema.mjs`).
   - Added SQLite versioned migrations and FTS5 expression indexing; extended incremental quality gates (`scripts/quality-gate.mjs`) to `.mjs` runtimes.
-  - Added cross-platform active-run sleep prevention guard tied to `RunRegistry`, Gemini/multi-gateway tool-call ID normalization, and `write_file` full-file rewrite support (`399c47c4`).
+  - Added cross-platform active-run sleep prevention guard tied to `RunRegistry` and Gemini/multi-gateway tool-call ID normalization.
 - **MCP & Skill Ecosystem Expansion** (`559eca7d`, `d88ed9d9`, `207b8f7c`):
   - Added MCP environment-variable expansion, OAuth 2.1, SSE recovery, Resources/Prompts support, and native typed tool adapters (`pilot-kit`).
   - Added subdirectory rules, reference expansion, memory lifecycle management, lazy tool discovery, and out-of-process stdio JSON-RPC 2.0 plugin examples (`examples/plugins/hello-ts`, `examples/plugins/hello-py`).
@@ -40,8 +52,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Pil
   - Extracted collaborators from `AgentRunService` (`SessionContextMaintenance`), `AgentLoop`, and `SubagentService`.
   - Split monolithic frontend `api.ts`, `store.ts` concerns, and global stylesheets into domain modules while preserving cascade order.
   - Standardized defensive copies (`Copies`) and precondition assertions (`Checks`) across `pilot-core` and `pilot-server` (`19491036`, `be6c1199`).
-- **Smart-Direct Workflow Default** (`2a99333a`):
+- **Smart-Direct Workflow Default & `AUTO` Mode Alignment** (`2a99333a`, `cb1d70e0`, `cff7cf96`):
   - Switched default workflow (`pilot.workflow.plan-approval-before-edit`) to `false` (smart direct execution with independent verification; `/plan` or settings toggle enables pre-edit plan approval).
+  - Aligned `AUTO` permission tier with Full Access command semantics (stopping confirmation prompts on ordinary commands while strictly preserving `CommandRiskGuard` hard redlines against destructive root/home/workspace/out-of-workspace deletion; `AUTO_EDIT`, `ASK`, and `READ_ONLY` continue to gate commands).
 
 ### Fixed
 - Fixed SSE heartbeat frames to emit standard `event:heartbeat` to eliminate false 45-second disconnect warnings (`c2a7ad44`).

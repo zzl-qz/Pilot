@@ -37,23 +37,41 @@
 ## 界面展示
 
 <p align="center">
-  <img src="docs-public/images/pilot-work-product-desktop.png" alt="Pilot 桌面工作台与成果预览" width="100%">
+  <img src="docs-public/images/pilot-work-product-desktop.png" alt="Pilot 暗色桌面工作台与已验证成果预览" width="100%">
+  <br>
+  <em>暗色桌面工作台：单行状态环与常驻时间戳侧栏、文件改动摘要、绿色「已验证」证据条，以及右侧成果验收报告预览。</em>
 </p>
 
 <p align="center">
-  <img src="docs-public/images/pilot-inbox-desktop.png" alt="Pilot 任务结果收件箱" width="49%">
-  <img src="docs-public/images/pilot-result-detail-desktop.png" alt="Pilot 验证证据与文件差异审阅" width="49%">
+  <img src="docs-public/images/pilot-workbench-light-desktop.png" alt="Pilot 浅色桌面工作台" width="49%">
+  <img src="docs-public/images/pilot-inbox-desktop.png" alt="Pilot 侧栏状态环与实时 Diff 审批面板" width="49%">
+  <br>
+  <em>左：浅色主题工作台（流式对比表、代码 CopyButton 与沙箱状态栏）。右：Antigravity/Codex 风格侧栏状态环、待批准/待选择胶囊与沙箱内逐行 Diff 审批栏。</em>
+</p>
+
+<p align="center">
+  <img src="docs-public/images/pilot-result-detail-desktop.png" alt="Pilot 完成凭证卡片与变更 Diff 审阅面板" width="49%">
+  <img src="docs-public/images/pilot-skills-composer-desktop.png" alt="Pilot 输入框斜杠命令与 /ego-browser 技能菜单" width="49%">
+  <br>
+  <em>左：完成凭证汇总卡、检查记录与右侧统一 Diff 审阅。右：输入框斜杠菜单高亮 <code>/ego-browser</code>、已安装技能、<code>/boost</code> 模式与草稿附件。</em>
+</p>
+
+<p align="center">
+  <img src="docs-public/images/pilot-browser-ego-desktop.png" alt="Pilot 浏览器设置与 Ego Lite 桥接引擎" width="49%">
+  <img src="docs-public/images/pilot-schedules-automation-desktop.png" alt="Pilot 定时任务与自动化巡检工作台" width="49%">
+  <br>
+  <em>左：三引擎免重启热切浏览器设置（内置 Stealth、本机 Chrome CDP、Ego Lite 桥接）。右：定时任务工作台（独立 worktree 隔离与任务级模型/推理力度配置）。</em>
 </p>
 
 <details>
-<summary>窄屏移动端视图（暗色 / 浅色）</summary>
+<summary>窄屏移动端任务收件箱视图（暗色 / 浅色，390×844 @2x）</summary>
 <p align="center">
-  <img src="docs-public/images/pilot-result-detail-mobile.png" alt="移动端暗色主题详情" width="32%">
-  <img src="docs-public/images/pilot-result-detail-light-mobile.png" alt="移动端浅色主题详情" width="32%">
+  <img src="docs-public/images/pilot-result-detail-mobile.png" alt="移动端暗色主题任务收件箱详情" width="32%">
+  <img src="docs-public/images/pilot-result-detail-light-mobile.png" alt="移动端浅色主题任务收件箱详情" width="32%">
 </p>
 </details>
 
-<sub>*界面截图由项目 Playwright 回归套件基于模拟 API 响应与示例工作区生成，展示真实 React 工作台，不代表线上真实模型运行。*</sub>
+<sub>*以上截图直接采集自当前 React 19 <code>pilot-web</code> 真实前端，使用脱敏示例工作区（<code>acme-api</code>、<code>checkout-web</code>）与模拟 API 数据生成，展示 2026 年 12 月最新工作台界面，不含任何个人数据或真实密钥。*</sub>
 
 ---
 
@@ -61,13 +79,13 @@
 
 多数本地 Coding Agent 在回复「已完成」后便停步——你无从确认哪些文件发生了修改、最终编辑后是否真跑过测试，也不清楚进程中断后会留下什么脏状态。Pilot 将**验证、隔离、持久化恢复与扩展契约**直接内建到运行时：
 
-- **可核对的执行 Harness**：内置前置代码定位（`PreFlightLocator`、增量 `CodeIndex`/`CodeGraph`、LSP 3.17 Pull 诊断与仓库简报）、消息级只读 `/plan` 与 `act` 模式切换（`Shift+Tab`）、四层前缀缓存友好上下文压缩，以及由 `pilot.policy.yaml` 驱动的运行时 `CompletionGate` / `LintGate` 门禁；验证后再修改任意文件都会自动将旧证据标记为 `STALE`。
-- **事件溯源运行时与崩溃恢复**：基于 **Java 25 + Spring Boot 4.0.9 + SQLite (WAL)**。状态变化先落库为单调序列事件再广播，支持 SSE（`protocol=2`）断线游标无漏无重回放、`SIGKILL` 进程强杀接管恢复且已完成工具零副作用重放（**8/8** 恢复冒烟断言通过）、提交回执防重复执行，以及备用模型自动故障转移。
-- **OS 级沙箱与纵深防线**：支持项目级与会话级三档命令沙箱（**只读** / **工作区可写** / **完全访问**），由 **macOS Seatbelt**、**Linux bubblewrap**（含 PTY 伪终端设备放行）与 **Windows 受限令牌运行器**承接；配合 `PathValidator` 符号链接越界防护、`CommandRiskGuard`、`SecretScrubber` 统一凭据脱敏，以及 **SHA-256 MCP 配置与工具定义钉住**防 Rug-Pull 篡改。
-- **浏览器自动化与 Ego Lite 定向路由**：独立 Playwright `browser_agent`（无工作区文件/Shell/`evaluate` 权限），支持同源多层 `iframe` / Shadow DOM 穿透、支付页硬拦截与人工 `handoff`、毫秒级 **Take Control / Stop** 控制锁抢占和 `.replay.json` 过程录像；同时内置 **`/ego-browser`（Ego Lite）** 技能与单轮定向路由（`BrowserRuntime.forEgoSession()`），可复用用户登录态并在单轮结束后释放控制占用（`releaseTurnControl`），不改动全局浏览器引擎设置。
-- **技能、规则与开放扩展**：内置 **25 个专业技能**（`pilot-core/src/main/resources/skills/`）、项目/用户规则体系，并默认兼容自动发现外部技能目录（`~/.agents/skills`、`~/.agent/skills`、`~/.claude/skills`、`~/.cursor/skills`），支持无显式 `command` 外部技能按 `/<name>` 回落唤起；提供跨进程 stdio JSON-RPC 2.0 插件宿主（`examples/plugins/`）与单源 OpenAPI / JSON Schema / TypeScript / Python SDK 生成器（`scripts/gen-schema.mjs`）。
-- **多智能体、定时任务与检查点**：支持并行子代理（`dispatch` / `spawn`）、自定义子代理角色与 git worktree 隔离、5 段 Cron 定时任务、文件/工作区检查点与事务回退，以及结构化完成凭证。
-- **多协议模型与全端工作台**：原生支持 **OpenAI Chat Completions**、**OpenAI Responses**、**Anthropic Messages** 与 **Gemini** 流式及 Prompt Caching，并支持免密钥自动发现本地模型服务（**Ollama**、**LM Studio**、**llama.cpp**、**vLLM**）；覆盖 **Web 工作台**（React 19 + 双会话分屏 + 内联多格式 IDE + 单行侧栏状态提示）、**Electron 45 桌面宿主**（含 `jlink` 三平台自包含打包）及可选 **Android 伴侣客户端**（`0.2.7-preview`，基于 `iroh 1.1.0` 加密 QUIC）。
+- **可核对的执行 Harness**：内置 `PreFlightLocator`（`0–7 ms`）、增量 `CodeIndex`/`CodeGraph`、LSP 3.17 Pull 诊断、`write_file` 全量覆写与唯一 `old_string` 快速编辑、`InlineCodeDiagnostics`、消息级只读 `/plan` 与 `act` 模式切换（`Shift+Tab`）、四层前缀缓存友好压缩 + **自动本地抽取式压缩**（DeepSeek Flash/V4），以及由 `pilot.policy.yaml` 驱动的 `CompletionGate` / `LintGate`（含缺失 Linter 软放行）；验证后再修改任意文件都会自动将旧证据标记为 `STALE`。
+- **事件溯源运行时与崩溃恢复**：基于 **Java 25 + Spring Boot 4.0.9 + SQLite (WAL)**。状态变化先落库为单调序列事件再广播，支持 **Protocol v3** 结构化消息块（`protocol=3`，向下兼容 `v2`）、SSE 断线游标无漏无重回放、`SIGKILL` 进程强杀接管与重启租约竞态加固且已完成工具零副作用重放（**8/8** 恢复冒烟断言通过 + 104 项本机 Agent 可靠性审计）、提交回执防重复执行，以及备用模型自动故障转移。
+- **OS 级沙箱与纵深防线**：支持全局/项目/会话三层三档命令沙箱（**只读** / **工作区可写** / **完全访问**），由 **macOS Seatbelt** 与 **Linux bubblewrap**（均含 PTY 伪终端设备放行）以及 **Windows fail-closed 受限令牌运行器**（共享缓存 SID 将复跑由 `~37s` 压至 `~0.5s`）承接；配合 `PathValidator` 符号链接越界防护、`CommandRiskGuard` 硬红线、`SecretScrubber` 统一凭据脱敏，以及 **SHA-256 MCP 配置与工具定义钉住**防 Rug-Pull 篡改。
+- **浏览器自动化与 Ego Lite 定向路由**：独立 Playwright `browser_agent`（无工作区文件/Shell/`evaluate` 权限），支持同源多层 `iframe` / Shadow DOM 穿透、宿主侧保存归因验证、支付页硬拦截与人工 `handoff`、毫秒级 **Take Control / Stop** 控制锁抢占和 `.replay.json` 过程录像；内置 **`/ego-browser`（Ego Lite）** 单轮定向路由（`BrowserRuntime.forEgoSession()`、`releaseTurnControl`）及免重启三引擎浏览器设置（`Stealth` / `Chrome CDP` / `Ego Lite`）。
+- **技能、规则、无头 CLI 与开放扩展**：内置 **25 个专业技能**（`pilot-core/src/main/resources/skills/`）、`AGENTS.md` 与子目录规则，并自动发现外部兼容技能目录（`~/.agents/skills`、`~/.agent/skills`、`~/.claude/skills`、`~/.cursor/skills`），支持无显式 `command` 的外部技能按 `/<name>` 回落唤起；提供 **无头 CLI（`exec / -p`）** 与 **ACP 执行桥接**、跨进程 stdio JSON-RPC 2.0 插件宿主（`examples/plugins/`）及单源 OpenAPI / JSON Schema / TypeScript / Python SDK 生成器（`scripts/gen-schema.mjs`）。
+- **多智能体、定时任务、Doro 工作台与检查点**：支持并行子代理（`dispatch` / `spawn`）与 git worktree 隔离、5 段 Cron 定时任务（支持任务级模型与推理力度）、**Doro 可执行任务工作台**、Shadow Git / 写前文件检查点事务回退，以及结构化完成凭证。
+- **12 家模型适配与 Wave 4 全端工作台**：统一 `ModelAdapter` 原生适配 **12 家提供商**（**OpenAI/Codex**、**Anthropic**、**Gemini**、**DeepSeek**、**智谱 GLM** 及 **Qwen**、**Kimi**、**OpenRouter**、**Groq**、**Mistral**、**MiniMax**、**xAI Grok**），并支持免密钥自动发现本机模型服务（**Ollama**、**LM Studio**、**llama.cpp**、**vLLM**）；Wave 4 `APPROVE` 验收 **Web 工作台**（纯中性暗色 + 浅色主题、60fps 流式渲染、Antigravity/Codex 单行侧栏状态环、输入框技能/模式芯片、Generative UI HTML/SVG 沙箱卡片、Plan 逐条审阅批注、`CopyButton` 与双会话分屏 IDE）、**Electron 45 桌面宿主**及可选 **Android 伴侣客户端**（`0.2.7-preview`，基于 `iroh 1.1.0` 加密 QUIC）。
 
 ---
 
@@ -75,11 +93,11 @@
 
 ```mermaid
 flowchart LR
-    UI["Web / Electron 45 / Android<br/>SSE protocol=2 · Diff 审阅 · 实时接管"] <-->|"REST + JSON-RPC + SSE"| Server["pilot-server (Spring Boot 4.0.9)<br/>SQLite WAL · 崩溃恢复 · 定时任务 · 验证账本"]
-    Server <--> Core["pilot-core (Java 25，零 Spring 依赖)<br/>AgentLoop · 上下文预算 · 完成门禁 · 25 个内置技能"]
+    UI["Web / Electron 45 / Android<br/>SSE protocol=3 (兼容 v2) · Diff 审阅 · 实时接管"] <-->|"REST + JSON-RPC + SSE"| Server["pilot-server (Spring Boot 4.0.9)<br/>SQLite WAL · 崩溃恢复 · 定时任务 · 验证账本"]
+    Server <--> Core["pilot-core (Java 25，零 Spring 依赖)<br/>AgentLoop · 上下文预算 · 12 家模型适配 · 25 个内置技能"]
     Core --> Kit["pilot-kit (公共底座)<br/>模型协议适配 · SchemaGen · 插件宿主 · Checks"]
     Core --> Exec["沙箱与安全防线<br/>Seatbelt · bubblewrap · Windows 运行器 · PathValidator"]
-    Core --> Ext["扩展与浏览器<br/>MCP (SHA-256 钉住) · Playwright · Ego Lite 桥接"]
+    Core --> Ext["扩展与浏览器<br/>MCP (SHA-256 钉住) · Playwright · Ego Lite 桥接 · ACP"]
 ```
 
 ### 仓库模块总览
@@ -154,7 +172,21 @@ $env:PILOT_WORKSPACE = "C:\path\to\test-repo"
 
 ## 基准评测与验证
 
-Pilot 在官方 **[ByteDance-Seed/Multi-SWE-bench-flash](https://huggingface.co/datasets/ByteDance-Seed/Multi-SWE-bench-flash)** 40 题分层子集（Java 20 + TypeScript 20，覆盖 7 个开源仓库；评测前 **40/40 Golden Patch 自检通过**）上执行严格防泄题离线评测（销毁型容器删光 `/home/*.patch` 与未来 git 历史，**0/104 作弊违规**，官方 `multi_swe_bench` 串行验收，`--workers 1`）。
+### 2026 年 12 月运行时、视觉 QA 与协议验证
+
+近期核心工程迭代均配有仓库内可复核的追踪报告（详见 [docs-public/zh-CN/benchmarks.md](docs-public/zh-CN/benchmarks.md)）：
+
+| 评测套件（2026 年 12 月） | 关键实测结果 | 追踪报告 |
+| --- | --- | --- |
+| **Flash V0 → V2 内核与 KV 缓存**（12-07~08，`deepseek-flash`，6 题） | 外部 Pass@1 **100% (6/6)** 稳态保持（收尾误判 `0%`）；首轮开销 **-51.8%**（`17,446 → 8,412`）；首轮热 KV 命中 **0.0% → 94.14%**；前缀打断 **33.3% → 0.0%**；未命中输入 **-78.1%**；端到端 P95 **18.4s → 15.2s (-17.1%)** | [V2 Final Flash](evaluation/V2_FINAL_FLASH_2026-12-08.md) |
+| **Wave 4 设计系统与视觉 QA**（12-08，36 组 Chromium + Electron 场景） | **VERDICT: APPROVE** —— DOM 重叠 **6 → 0**、WCAG 2.1 AA 对比度失败 **19 → 0**、**60fps** 流式渲染（`P99 16.8ms`，0 帧 > 33.3ms）、主 CSS gzip **-9.7%**、视觉评分 **8.0 → 9.3/10** | [Wave 4 Visual QA](evaluation/WAVE4_VISUAL_QA_REPORT_2026-12-08.md) |
+| **本地上下文与抽取式压缩实验**（12-12，每侧 12 轮成对 + 集成门禁） | 成对 A/B 预算内全过 **10/12 → 11/12**，未命中输入 **-13.7%**（`93.96%` KV 命中）；集成构建门禁：**3,665** Maven + **917** Web + **343** Node 测试全过（0 失败） | [Local Context Trials](evaluation/LOCAL_CONTEXT_2026-12-12.md) |
+| **12 家模型适配与协议回放**（12-12，94 请求 / 81 工具环回） | 历史必填推理缺失 **58 → 0**、提供商参数错配 **73 → 0**，`ModelAdapterTest` **56/56 PASS** 覆盖 12 家适配模型 | [Model Adaptation](evaluation/MODEL_ADAPTATION_2026-12-12.md) |
+| **本机 Agent 104 项可靠性审计**（12-12，13 组 A–M） | 19 项直接验证 / 75 项部分覆盖 / 10 项待补证；落地宿主侧浏览器保存归因、重启租约竞态加固及 25 MiB 日志写入热点 **>45.22s → 4.44s–5.65s** | [Local Agent Quality](evaluation/LOCAL_AGENT_QUALITY_2026-12-12.md) |
+
+### Multi-SWE-bench-flash 交错 A/B 基线（11 月 27 日）
+
+Pilot 同时在官方 **[ByteDance-Seed/Multi-SWE-bench-flash](https://huggingface.co/datasets/ByteDance-Seed/Multi-SWE-bench-flash)** 40 题分层子集（Java 20 + TypeScript 20，覆盖 7 个开源仓库；评测前 **40/40 Golden Patch 自检通过**）上执行严格防泄题离线评测（销毁型容器删光 `/home/*.patch` 与未来 git 历史，**0/104 作弊违规**，官方 `multi_swe_bench` 串行验收，`--workers 1`）。
 
 **固定同模型（`gpt-6.1-sol`）严格交错 A/B 对照**（优化前 `v0-0caa2257` vs 优化后 `v1-9b862d35`）：
 
@@ -168,7 +200,7 @@ Pilot 在官方 **[ByteDance-Seed/Multi-SWE-bench-flash](https://huggingface.co/
 | **重复稳定性**（`v1`，12 题 × `k=3`） | — | **`avg@3 55.6%` / `pass^3 50.0%`** | **11/12 题零方差** |
 | **进程强杀与 SSE 恢复冒烟**（0-token） | — | **8 / 8 断言通过** | 工具副作用零重放 |
 
-> **透明边界**：评测使用中转端点 `gpt-6.1-sol`，40 题全集双侧精确 McNemar `p = 0.289`（官方）/ `0.180`（严格），Java 20 题 `p = 0.0625`（5 胜 0 负）；结果仅衡量固定模型下的 Harness 工程增量，不作跨模型榜单横比。完整方法论、逐题矩阵与复现脚本见 [docs-public/zh-CN/benchmarks.md](docs-public/zh-CN/benchmarks.md) 与 [evaluation/multi-swe-bench/README.zh-CN.md](evaluation/multi-swe-bench/README.zh-CN.md)。
+> **透明边界**：上述评测均衡量固定同模型下的 Harness 与工程增量，不作跨模型榜单横比（Multi-SWE-bench 40 题精确 McNemar `p = 0.289`、Java 20 题 `p = 0.0625`；Flash V0→V2 为 `--repeat 1` 快速架构对照；Wave 4 实机像素验收于 macOS arm64 完成；新增 7 家 Chat 提供商经适配器/Wire/环回测试验证）。完整方法论、逐题矩阵与复现脚本见 [docs-public/zh-CN/benchmarks.md](docs-public/zh-CN/benchmarks.md) 与 [evaluation/multi-swe-bench/README.zh-CN.md](evaluation/multi-swe-bench/README.zh-CN.md)。
 
 ---
 
