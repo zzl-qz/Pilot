@@ -4,6 +4,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Deque;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -15,6 +16,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import jakarta.annotation.PostConstruct;
@@ -40,6 +42,8 @@ import com.pilot.core.event.RunUsageUpdated;
 import com.pilot.core.event.SessionEvent;
 import com.pilot.core.event.ToolCompleted;
 import com.pilot.core.event.ToolStarted;
+import com.pilot.core.exec.ExecutionBackends;
+import com.pilot.core.hook.Hooks;
 import com.pilot.core.http.BoundedHttp;
 import com.pilot.core.loop.AgentLoop;
 import com.pilot.core.message.Attachment;
@@ -62,6 +66,7 @@ import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.agent.AskUserTool;
 import com.pilot.core.tool.command.CommandTaskManager;
 import com.pilot.core.trace.JsonlTraceRecorder;
+import com.pilot.core.util.Texts;
 import com.pilot.core.util.WireEnum;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.kit.provider.WireClient;
@@ -139,6 +144,11 @@ public class AgentRunService implements RunStarter {
     long infrastructureRecoveryDelayMs = Long.getLong("pilot.agent.infrastructure-recovery-delay-ms", 5_000L);
     /** 测试接缝：覆盖循环内模型请求重试预算，避免测试被默认 1s→16s 退避拖慢。 */
     com.pilot.core.loop.RetryBudget.Settings retryBudgetSettings;
+    /** 测试接缝：覆盖工作区钩子加载器与执行后端，避免测试受本机用户级 settings.json 干扰。 */
+    Function<Path, Hooks> hooksLoader = Hooks::load;
+    ExecutionBackends.Selection hookExecutionOverride;
+    /** 旁路通知钩子专用虚拟线程执行器：隔离 Notification 钩子的耗时、超时与失败，绝不阻塞或拖垮主运行。 */
+    private final ExecutorService notificationHookExecutor = Executors.newVirtualThreadPerTaskExecutor();
     /** 会话级已启用的延迟工具，按激活顺序保存，让续跑与追问沿用同一个尾部扩展段。 */
     private final AgentRunPreparation preparation;
     private final DeferredToolRegistry deferredTools;
@@ -1476,7 +1486,8 @@ public class AgentRunService implements RunStarter {
             preflight.get(), activeLoopRef.get().observedPathsSnapshot(), result.changedFiles());
         RunUsageAccumulator runUsage = new RunUsageAccumulator();
         AtomicReference<RunCompleted> lastCompleted = new AtomicReference<>();
-        Consumer<SessionEvent> sink = runEventSink(sessionId, runId, handle, planSink, runUsage, lastCompleted);
+        Consumer<SessionEvent> sink =
+            runEventSink(sessionId, runId, handle, planSink, runUsage, lastCompleted, activeLoopRef);
         return new PreparedRunContext(history, executionTask, unattended, planSink, prepared, sessionGate,
             preparation.readGuardOf(prepared.tools()), activeLoopRef, configurePreflight, activatedHistory,
             logPreflightTelemetry, preparation.taskContextSource(sessionId), runUsage, lastCompleted, sink);
@@ -1547,11 +1558,11 @@ public class AgentRunService implements RunStarter {
         SpawnAgentTool.UsageSink childUsage = childUsageSink(goalPolicy, runUsage, sessionId, runId);
         var profiles = preparation.profilesFor(workspace);
         ApprovalBroker sessionApprovals = ApprovalBroker.forSession(approvals, sessionId);
-        preparation
-            .configureExecutionTools(new AgentRunPreparation.ExecutionToolsContext(prepared, goalPolicy, sessionId,
-                runId, workspace, unattended, executionTask, measuredChild, routedChild, runContext.sessionGate(),
-                config, cancelled, childUsage, profiles, sink, sessionApprovals, conversations, modelSettings,
-                extensions.worktrees(), this::enqueueObservation, () -> handle.writesAllowed.get().getAsBoolean()));
+        preparation.configureExecutionTools(new AgentRunPreparation.ExecutionToolsContext(prepared, goalPolicy,
+            sessionId, runId, workspace, unattended, executionTask, measuredChild, routedChild,
+            runContext.sessionGate(), config, cancelled, childUsage, profiles, sink, sessionApprovals, conversations,
+            modelSettings, extensions.worktrees(), this::enqueueObservation,
+            () -> handle.writesAllowed.get().getAsBoolean(), runContext.activeLoopRef()::get));
         if (!reviewActive) {
             recordPrefixSnapshot(sessionId, prepared);
         }
@@ -1610,8 +1621,9 @@ public class AgentRunService implements RunStarter {
             .withAdversarialReviewer(review.active() || !properties.adversarialReviewEnabledValue() ? null
                 : new com.pilot.core.quality.AdversarialReasoningReviewer(executionClient, handle.cancelled::get))
             // 编辑后自动格式化/lint 之类交给 .pilot/settings.json，不再占用模型注意力
-            .withHooks(com.pilot.core.hook.Hooks.load(toolFactory.resolve(workspace)))
-            .withHookExecution(toolFactory.executionSelection()).withHookTrustStore(resolveHookTrustStore())
+            .withHooks(hooksLoader.apply(toolFactory.resolve(workspace)))
+            .withHookExecution(hookExecutionOverride != null ? hookExecutionOverride : toolFactory.executionSelection())
+            .withHookTrustStore(resolveHookTrustStore())
             // 重启接管与分段续跑共用同一 journalGroupId，重复的写文件调用不重复落盘
             .withToolJournal(handle.journalGroupId,
                 journals == null ? com.pilot.core.tool.runtime.ToolCallJournal.none()
@@ -1743,7 +1755,9 @@ public class AgentRunService implements RunStarter {
             String reason = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
             taskControls.status(sessionId, TaskControlStatus.FAILED);
             finishSnapshots(runId);
-            publish(sessionId, runId, new RunFailed(RunFailureCode.INTERNAL_ERROR, "执行失败：" + reason, true));
+            RunFailed failed = new RunFailed(RunFailureCode.INTERNAL_ERROR, "执行失败：" + reason, true);
+            publish(sessionId, runId, failed);
+            fireNotificationHook(sessionId, runId, loop, failed);
             return TaskControlStatus.FAILED.name();
         } finally {
             if (!review.active()) {
@@ -1975,7 +1989,8 @@ public class AgentRunService implements RunStarter {
 
     /** 将运行事件转成任务状态和持久回执；预览片段不进入这条持久化链路。 */
     private Consumer<SessionEvent> runEventSink(String sessionId, String runId, RunHandle handle, PlanSink planSink,
-        RunUsageAccumulator runUsage, AtomicReference<RunCompleted> lastCompleted) {
+        RunUsageAccumulator runUsage, AtomicReference<RunCompleted> lastCompleted,
+        AtomicReference<AgentLoop> activeLoopRef) {
         return event -> {
             // 预览只给当前界面，不写会话历史：正文以落库事件为准，重连后不回放临时片段。
             if (event.type().ephemeral()) {
@@ -2010,7 +2025,7 @@ public class AgentRunService implements RunStarter {
                 synchronized (runUsage) {
                     RunUsageUpdated merged = runUsage.main(usage);
                     if (runUsage.shouldPublish(merged)) {
-                        deliverRunEvent(sessionId, runId, merged);
+                        deliverRunEvent(sessionId, runId, merged, null);
                     }
                 }
                 return;
@@ -2054,11 +2069,11 @@ public class AgentRunService implements RunStarter {
             } else if (event instanceof RunCompleted completed) {
                 delivered = completedEvent(sessionId, planSink, completed);
             }
-            deliverRunEvent(sessionId, runId, delivered);
+            deliverRunEvent(sessionId, runId, delivered, activeLoopRef.get());
         };
     }
 
-    private void deliverRunEvent(String sessionId, String runId, SessionEvent delivered) {
+    private void deliverRunEvent(String sessionId, String runId, SessionEvent delivered, AgentLoop activeLoop) {
         metrics.count("event." + delivered.type().wireName());
         if (delivered instanceof RunCompleted || delivered instanceof RunFailed || delivered instanceof RunCancelled
             || delivered instanceof RunEnded) {
@@ -2071,6 +2086,103 @@ public class AgentRunService implements RunStarter {
         }
         publish(sessionId, runId, delivered);
         extensions.notifyInteractionHub(sessionId, runId, delivered);
+        fireNotificationHook(sessionId, runId, activeLoop, delivered);
+    }
+
+    private void fireNotificationHook(String sessionId, String runId, AgentLoop loop, SessionEvent event) {
+        if (loop == null || !loop.hasHooks(Hooks.Event.NOTIFICATION)) {
+            return;
+        }
+        NotificationSpec notification = notificationFor(sessionId, runId, event);
+        if (notification == null) {
+            return;
+        }
+        try {
+            notificationHookExecutor.submit(() -> {
+                try {
+                    // Notification 为旁路通知钩子：强制非交互执行、不回写事件流，失败/超时严格隔离。
+                    loop.fireLifecycleHook(Hooks.Event.NOTIFICATION, notification.type(), notification.payload(), null,
+                        true);
+                } catch (RuntimeException e) {
+                    log.warn("Notification 钩子执行失败 session={} run={} type={}: {}", sessionId, runId, notification.type(),
+                        e.getMessage());
+                }
+            });
+        } catch (RuntimeException submitError) {
+            log.debug("Notification 钩子提交跳过 session={} run={} type={}: {}", sessionId, runId, notification.type(),
+                submitError.getMessage());
+        }
+    }
+
+    private record NotificationSpec(String type, Map<String, Object> payload) {
+    }
+
+    private static NotificationSpec notificationFor(String sessionId, String runId, SessionEvent event) {
+        if (event instanceof ApprovalRequired approval) {
+            Map<String,
+                Object> payload =
+                    baseNotificationPayload(
+                        "approval_required", "需要审批 · " + approval.name(), approval.argsSummary().isBlank()
+                            ? "等待批准调用工具 " + approval.name() : Texts.oneLine(approval.argsSummary(), 500),
+                        sessionId, runId);
+            payload.put("call_id", approval.callId());
+            payload.put("approval_tool", approval.name());
+            if (approval.agentId() != null && !approval.agentId().isBlank()) {
+                payload.put("agent_id", approval.agentId());
+            }
+            if (approval.safetyTier() != null && !approval.safetyTier().isBlank()) {
+                payload.put("safety_tier", approval.safetyTier());
+            }
+            return new NotificationSpec("approval_required", payload);
+        }
+        if (event instanceof ToolStarted started && AskUserTool.NAME.equals(started.name())) {
+            Map<String, Object> payload =
+                baseNotificationPayload("need_input", "需要输入", Texts.oneLine(started.summary(), 500), sessionId, runId);
+            payload.put("call_id", started.callId());
+            return new NotificationSpec("need_input", payload);
+        }
+        if (event instanceof RunCompleted completed) {
+            Map<String, Object> payload = baseNotificationPayload("task_completed", "任务完成",
+                Texts.oneLine(completed.summary(), 500), sessionId, runId);
+            payload.put("changed_files", List.copyOf(completed.changedFiles()));
+            payload.put("checks", List.copyOf(completed.checks()));
+            payload.put("open_steps", List.copyOf(completed.openSteps()));
+            return new NotificationSpec("task_completed", payload);
+        }
+        if (event instanceof RunFailed failed) {
+            if (RunFailureCode.PAUSED.is(failed.code()) || RunFailureCode.CANCELLED.is(failed.code())) {
+                return null;
+            }
+            Map<String, Object> payload =
+                baseNotificationPayload("task_failed", "任务失败", Texts.oneLine(failed.message(), 500), sessionId, runId);
+            payload.put("failure_code", Copies.text(failed.code()));
+            payload.put("retryable", failed.retryable());
+            return new NotificationSpec("task_failed", payload);
+        }
+        if (event instanceof RunEnded ended) {
+            boolean done = ended.outcome() == RunOutcome.COMPLETED;
+            String type = done ? "task_completed" : "task_attention";
+            String title = done ? "任务完成" : "任务需要关注";
+            Map<String, Object> payload =
+                baseNotificationPayload(type, title, Texts.oneLine(ended.summary(), 500), sessionId, runId);
+            payload.put("outcome", ended.outcome().name());
+            payload.put("failure_code", Copies.text(ended.code()));
+            payload.put("changed_files", List.copyOf(ended.changedFiles()));
+            payload.put("checks", List.copyOf(ended.checks()));
+            return new NotificationSpec(type, payload);
+        }
+        return null;
+    }
+
+    private static Map<String, Object> baseNotificationPayload(String type, String title, String message,
+        String sessionId, String runId) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("notification_type", type);
+        payload.put("title", title);
+        payload.put("message", message);
+        payload.put("session_id", Copies.text(sessionId));
+        payload.put("run_id", Copies.text(runId));
+        return payload;
     }
 
     private void releaseWaiters(RunHandle handle, String browserCancelReason) {
@@ -2250,6 +2362,7 @@ public class AgentRunService implements RunStarter {
             }
             releaseWaiters(handle, null);
         }
+        notificationHookExecutor.shutdownNow();
         executor.shutdownNow();
         try {
             if (!executor.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS)) {

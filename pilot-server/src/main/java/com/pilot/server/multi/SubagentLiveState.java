@@ -75,6 +75,8 @@ final class SubagentLiveState {
         final String childSessionId;
         final String displayName;
         final AtomicBoolean cancelled = new AtomicBoolean();
+        /** 确保每个子代理执行周期最多触发一次 SubagentStop 钩子。 */
+        final AtomicBoolean stopHookFired = new AtomicBoolean();
         final ConcurrentLinkedQueue<Message> steeringQueue = new ConcurrentLinkedQueue<>();
         /** 纠偏入队与循环收口共用这把锁，保证「投递成功」的纠偏一定会被本轮 poll 到。 */
         private final Object steeringLock = new Object();

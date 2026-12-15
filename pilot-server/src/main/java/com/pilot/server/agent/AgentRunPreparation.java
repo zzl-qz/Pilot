@@ -24,6 +24,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import com.pilot.core.approval.ApprovalBroker;
+import com.pilot.core.browser.BrowserBackend;
 import com.pilot.core.browser.BrowserHandoffBroker;
 import com.pilot.core.coordination.CoordinationClaim;
 import com.pilot.core.coordination.CoordinationClaimKind;
@@ -631,16 +632,15 @@ public final class AgentRunPreparation {
         Set<String> promptTools = review.active() ? availableTools
             : new LinkedHashSet<>(stablePromptTools(tools, planMode, browserModeActive));
         promptTools.removeIf(denied);
-        PromptModes modes =
-            new PromptModes(review, planMode, browserModeActive, egoBrowserModeActive, goalModeActive,
-                teamworkModeActive, swarmModeActive, pipelineModeActive ? pipelineMode : null, grillMode.active(),
-                boostActive, sideSession);
+        PromptModes modes = new PromptModes(review, planMode, browserModeActive, egoBrowserModeActive, goalModeActive,
+            teamworkModeActive, swarmModeActive, pipelineModeActive ? pipelineMode : null, grillMode.active(),
+            boostActive, sideSession);
         List<ContextComposition.Source> promptSources = systemPromptParts(workspace, promptTools, catalog, modes);
         String systemPrompt =
             promptSources.stream().map(ContextComposition.Source::text).collect(Collectors.joining("\n\n"));
         return new PreparedRun(workspace, resolvedWorkspace, workspaceValidator, review, tools, availableTools,
-            promptSources, systemPrompt, inheritedDeferred, planMode, browserModeActive, egoBrowserModeActive,
-            goalMode, teamworkModeActive, swarmModeActive, boostActive, grillMode.active());
+            promptSources, systemPrompt, inheritedDeferred, planMode, browserModeActive, egoBrowserModeActive, goalMode,
+            teamworkModeActive, swarmModeActive, boostActive, grillMode.active());
     }
 
     /** 按本轮用户输入召回工作区情景记忆，挂接在当前轮输入上下文而非系统提示，防止击穿多轮 KV 前缀缓存。 */
@@ -662,10 +662,23 @@ public final class AgentRunPreparation {
         BooleanSupplier cancelled, SpawnAgentTool.UsageSink childUsage, AgentProfileCatalog profiles,
         Consumer<SessionEvent> sink, ApprovalBroker approvals, ConversationRepository conversations,
         ModelSettings modelSettings, GitWorktrees worktrees, CoordinateSessionTool.PeerNotifier peerNotifier,
-        BooleanSupplier writesAllowed) {
+        BooleanSupplier writesAllowed, Supplier<AgentLoop> activeLoop) {
         ExecutionToolsContext {
             writesAllowed = writesAllowed == null ? () -> true : writesAllowed;
             childUsage = childUsage == null ? SpawnAgentTool.UsageSink.none() : childUsage;
+            activeLoop = activeLoop == null ? () -> null : activeLoop;
+        }
+
+        ExecutionToolsContext(PreparedRun prepared, GoalExecutionPolicy goalPolicy, String sessionId, String runId,
+            String workspace, boolean unattended, TaskControlService.TaskContract executionTask,
+            ModelClient measuredChild, Function<String, ModelClient> routedChild, PermissionGate sessionGate,
+            AgentLoop.Config config, BooleanSupplier cancelled, SpawnAgentTool.UsageSink childUsage,
+            AgentProfileCatalog profiles, Consumer<SessionEvent> sink, ApprovalBroker approvals,
+            ConversationRepository conversations, ModelSettings modelSettings, GitWorktrees worktrees,
+            CoordinateSessionTool.PeerNotifier peerNotifier, BooleanSupplier writesAllowed) {
+            this(prepared, goalPolicy, sessionId, runId, workspace, unattended, executionTask, measuredChild,
+                routedChild, sessionGate, config, cancelled, childUsage, profiles, sink, approvals, conversations,
+                modelSettings, worktrees, peerNotifier, writesAllowed, () -> null);
         }
 
         ExecutionToolsContext(PreparedRun prepared, GoalExecutionPolicy goalPolicy, String sessionId, String runId,
@@ -677,7 +690,7 @@ public final class AgentRunPreparation {
             CoordinateSessionTool.PeerNotifier peerNotifier) {
             this(prepared, goalPolicy, sessionId, runId, workspace, unattended, executionTask, measuredChild,
                 routedChild, sessionGate, config, cancelled, childUsage, profiles, sink, approvals, conversations,
-                modelSettings, worktrees, peerNotifier, () -> true);
+                modelSettings, worktrees, peerNotifier, () -> true, () -> null);
         }
 
         ExecutionToolsContext(PreparedRun prepared, GoalExecutionPolicy goalPolicy, String sessionId, String runId,
@@ -688,7 +701,7 @@ public final class AgentRunPreparation {
             ConversationRepository conversations, ModelSettings modelSettings, GitWorktrees worktrees) {
             this(prepared, goalPolicy, sessionId, runId, workspace, unattended, executionTask, measuredChild,
                 routedChild, sessionGate, config, cancelled, childUsage, profiles, sink, approvals, conversations,
-                modelSettings, worktrees, null, () -> true);
+                modelSettings, worktrees, null, () -> true, () -> null);
         }
     }
 
@@ -761,13 +774,13 @@ public final class AgentRunPreparation {
                 ctx.routedChild() == null ? () -> "" : () -> ctx.modelSettings().snapshot().childModel(),
                 ctx.routedChild() == null ? name -> null : ctx.routedChild(), tools, ctx.sessionGate(), ctx.approvals(),
                 ctx.config(), () -> ctx.conversations().load(sessionId), ctx.sink(), ctx.cancelled(), ctx.childUsage(),
-                ctx.profiles(), SpawnAgentTool.Budget.DEFAULT, childGuard, rootNesting);
+                ctx.profiles(), SpawnAgentTool.Budget.DEFAULT, childGuard, rootNesting, null, ctx.activeLoop());
             pipelineSubagentCtx = new SubagentService.RunContext(sessionId, runId + ":pipeline", workspace, extraRoots,
                 planMode, ctx.measuredChild(), Map.of(),
                 ctx.routedChild() == null ? () -> "" : () -> ctx.modelSettings().snapshot().childModel(),
                 ctx.routedChild() == null ? name -> null : ctx.routedChild(), tools, ctx.sessionGate(), ctx.approvals(),
                 ctx.config(), () -> ctx.conversations().load(sessionId), ctx.sink(), ctx.cancelled(), ctx.childUsage(),
-                ctx.profiles(), new SpawnAgentTool.Budget(24, 12, 60), childGuard, rootNesting);
+                ctx.profiles(), new SpawnAgentTool.Budget(24, 12, 60), childGuard, rootNesting, null, ctx.activeLoop());
             spawnAgent.withRuntime(subagents, runContext);
             tools.register(spawnAgent);
             tools.register(new SendAgentMessageTool(subagents, runContext));
@@ -809,7 +822,7 @@ public final class AgentRunPreparation {
         if (!planMode && browserRuntime != null) {
             Path resolvedWorkspace = toolFactory.resolve(workspace);
             Supplier<PermissionRules> workspaceRules = PermissionRuleStore.cachedRules(resolvedWorkspace);
-            com.pilot.core.browser.BrowserBackend runBrowserBackend =
+            BrowserBackend runBrowserBackend =
                 ctx.prepared().egoBrowserMode() ? browserRuntime.forEgoSession() : browserRuntime;
             BrowserSubagentTool browserTool =
                 new BrowserSubagentTool(new BrowserSubagentTool.Dependencies(runBrowserBackend, sessionId, runId,

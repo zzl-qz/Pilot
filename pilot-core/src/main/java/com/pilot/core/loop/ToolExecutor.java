@@ -765,18 +765,21 @@ public final class ToolExecutor {
         });
     }
 
-    /** 供 AgentLoop 触发非工具级生命周期钩子（UserPromptSubmit / PreCompact / Stop / SubagentStart / SubagentStop / Notification）。 */
-    Result runLifecycleHook(Hooks.Event event, String target, Map<String, Object> payload,
+    /** 供 AgentLoop 或上层协同触发非工具级生命周期钩子（SessionStart / UserPromptSubmit / PreCompact / Stop / SessionEnd / SubagentStart / SubagentStop / Notification）。 */
+    public Result runLifecycleHook(Hooks.Event event, String target, Map<String, Object> payload,
         Consumer<SessionEvent> events, Supplier<String> guard) {
         return runLifecycleHook(event, target, payload, events, guard, false);
     }
 
-    /** 支持在取消清理阶段以非交互方式执行生命周期钩子，避免 finally 块死等审批。 */
-    Result runLifecycleHook(Hooks.Event event, String target, Map<String, Object> payload,
+    /** 支持以非交互方式执行生命周期钩子（跳过人工弹窗审批），避免清理、子代理收尾或旁路通知阻塞主流程。 */
+    public Result runLifecycleHook(Hooks.Event event, String target, Map<String, Object> payload,
         Consumer<SessionEvent> events, Supplier<String> guard, boolean nonInteractive) {
         if (!hooks.hasHooks(event)) {
             return Result.NONE;
         }
+        Consumer<SessionEvent> sink = events == null ? ignored -> {
+        } : events;
+        Supplier<String> effectiveGuard = guard == null ? () -> "" : guard;
         String matchTarget = target == null || target.isBlank() ? event.wireName() : target;
         return hooks.run(event, matchTarget, command -> {
             var tool = new HookCommandTool(command, hookExecution, hookTrustStore);
@@ -789,22 +792,24 @@ public final class ToolExecutor {
                 hookArgs.put("lifecycle_payload", payload);
             }
             var call = new ToolCall("hook." + event.wireName() + "." + UUID.randomUUID(), tool.name(), hookArgs);
-            events.accept(new ToolStarted(call.callId(), call.name(), tool.approvalDescription(call.args())));
+            sink.accept(new ToolStarted(call.callId(), call.name(), tool.approvalDescription(call.args())));
             long started = System.nanoTime();
-            ToolResult executed = nonInteractive ? executeNonInteractiveLifecycleHook(call, tool, guard)
-                : executeTool(call, tool, tool.approvalDescription(call.args()), events, guard, () -> run(tool, call));
-            events.accept(new ToolCompleted(call.callId(), Texts.oneLine(executed.text(), 120),
+            ToolResult executed =
+                nonInteractive ? executeNonInteractiveLifecycleHook(event, call, tool, effectiveGuard) : executeTool(
+                    call, tool, tool.approvalDescription(call.args()), sink, effectiveGuard, () -> run(tool, call));
+            sink.accept(new ToolCompleted(call.callId(), Texts.oneLine(executed.text(), 120),
                 (System.nanoTime() - started) / 1_000_000L));
             return tool.result(executed.text());
         });
     }
 
-    /** SessionEnd 属于收尾/取消后的清理钩子，绝不能阻塞等待人工弹窗审批，仅执行当前权限直接放行的钩子。 */
-    private ToolResult executeNonInteractiveLifecycleHook(ToolCall call, HookCommandTool tool, Supplier<String> guard) {
+    /** 收尾清理、子代理退出与旁路通知类钩子绝不能阻塞等待人工弹窗审批，仅执行当前权限直接放行的钩子。 */
+    private ToolResult executeNonInteractiveLifecycleHook(Hooks.Event event, ToolCall call, HookCommandTool tool,
+        Supplier<String> guard) {
         PermissionResult permission = permissionGate.check(call, tool);
         if (permission.decision() == PermissionDecision.ALLOW
             && (tool.confirm(call.args()) || permission.tier() == PermissionTier.OUT_OF_SANDBOX_IRREVERSIBLE)) {
-            permission = PermissionResult.ask("SessionEnd 清理钩子未获预信任，跳过交互式审批", permission.tier());
+            permission = PermissionResult.ask(event.wireName() + " 非交互钩子未获预信任，跳过交互式审批", permission.tier());
         }
         if (permission.decision() == PermissionDecision.ALLOW) {
             return runIfCurrent(guard, () -> run(tool, call));

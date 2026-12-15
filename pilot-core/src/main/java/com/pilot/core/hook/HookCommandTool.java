@@ -138,6 +138,12 @@ public final class HookCommandTool implements Tool {
         if (args.get("trigger_args") instanceof Map<?, ?> toolArgs) {
             putIfPresent(env, "PILOT_TOOL_PATH", toolArgs.get("path"));
         }
+        if (args.get("lifecycle_payload") instanceof Map<?, ?> lifecycle) {
+            putIfPresent(env, "PILOT_SESSION_ID", lifecycle.get("session_id"));
+            putIfPresent(env, "PILOT_RUN_ID", lifecycle.get("run_id"));
+            putIfPresent(env, "PILOT_SUBAGENT_ID", lifecycle.get("agent_id"));
+            putIfPresent(env, "PILOT_NOTIFICATION_TYPE", lifecycle.get("notification_type"));
+        }
         return env;
     }
 

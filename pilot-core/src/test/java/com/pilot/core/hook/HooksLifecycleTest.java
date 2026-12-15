@@ -11,6 +11,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -431,6 +432,128 @@ class HooksLifecycleTest {
             sessionEndPayload.get() != null && sessionEndPayload.get().contains("\"hook_event_name\":\"SessionEnd\"")
                 && sessionEndPayload.get().contains("\"status\":\"completed\""),
             "会话结束必须确定性触发 SessionEnd 钩子：" + sessionEndPayload.get());
+    }
+
+    @Test
+    void subagentStartSupportsBlockingWhileSubagentStopAndNotificationNeverBlock() throws Exception {
+        Path settings = workspace.resolve(".pilot/settings.json");
+        Files.createDirectories(settings.getParent());
+        Files.writeString(settings, """
+            {
+              "hooks": {
+                "SubagentStart": [{"matcher": "worker", "command": "check-start"}],
+                "SubagentStop": [{"matcher": "*", "command": "check-stop", "blockOnFailure": true}],
+                "Notification": [{"matcher": "*", "command": "check-notify", "blockOnFailure": true}]
+              }
+            }
+            """);
+        Hooks hooks = Hooks.load(workspace, userHome);
+
+        Hooks.Result vetoedByExit2 =
+            hooks.run(Hooks.Event.SUBAGENT_START, "worker", cmd -> new Hooks.CommandResult("exit 2", false, true,
+                "{\"reason\":\"禁止派生 worker\"}", Hooks.VETO_EXIT_CODE));
+        assertTrue(vetoedByExit2.blocked(), "SubagentStart 退出码 2 必须否决启动");
+        assertEquals("禁止派生 worker", vetoedByExit2.output());
+
+        Hooks.Result vetoedByJson = hooks.run(Hooks.Event.SUBAGENT_START, "worker",
+            cmd -> new Hooks.CommandResult("", true, true, "{\"decision\":\"block\",\"reason\":\"额度不足\"}", 0));
+        assertTrue(vetoedByJson.blocked(), "SubagentStart JSON block 决策必须否决启动");
+        assertEquals("额度不足", vetoedByJson.output());
+
+        Hooks.Result exit1NonBlocking = hooks.run(Hooks.Event.SUBAGENT_START, "worker",
+            cmd -> new Hooks.CommandResult("warn", false, true, "warn", 1));
+        assertFalse(exit1NonBlocking.blocked(), "未声明 blockOnFailure 时退出码 1 不应阻断 SubagentStart");
+
+        Hooks.Result stopResult = hooks.run(Hooks.Event.SUBAGENT_STOP, "worker", cmd -> new Hooks.CommandResult("err",
+            false, true, "{\"decision\":\"block\",\"reason\":\"stop\"}", Hooks.VETO_EXIT_CODE));
+        assertFalse(stopResult.blocked(), "SubagentStop 为收尾钩子，即使退出码 2 也不得阻断");
+
+        Hooks.Result notifyResult =
+            hooks.run(Hooks.Event.NOTIFICATION, "task_failed", cmd -> new Hooks.CommandResult("err", false, true,
+                "{\"decision\":\"block\",\"reason\":\"notify\"}", Hooks.VETO_EXIT_CODE));
+        assertFalse(notifyResult.blocked(), "Notification 为旁路钩子，即使退出码 2 也不得阻断");
+    }
+
+    @Test
+    void agentLoopFireLifecycleHookExposesEnvVarsAndHonorsNonInteractiveTrustAndCancellation() throws Exception {
+        Path wsSettings = workspace.resolve(".pilot/settings.json");
+        Files.createDirectories(wsSettings.getParent());
+        Files.writeString(wsSettings, """
+            {
+              "hooks": {
+                "Notification": [{"matcher": "task_completed", "command": "notify-ws"}]
+              }
+            }
+            """);
+        Hooks hooks = Hooks.load(workspace, userHome);
+        HookTrustStore trustStore = new HookTrustStore(userHome.resolve("hook-trust.json"));
+
+        AtomicReference<ExecutionRequest> captured = new AtomicReference<>();
+        AtomicInteger approvals = new AtomicInteger();
+        ExecutionBackend backend = new ExecutionBackend() {
+            @Override
+            public String id() {
+                return "stub";
+            }
+
+            @Override
+            public ExecutionIsolation isolation() {
+                return ExecutionIsolation.CONTAINER;
+            }
+
+            @Override
+            public boolean available() {
+                return true;
+            }
+
+            @Override
+            public String unavailableReason() {
+                return "";
+            }
+
+            @Override
+            public ExecutionResult run(ExecutionRequest request) {
+                captured.set(request);
+                return new ExecutionResult(0, "notified", false, false, id(), isolation(), "");
+            }
+
+            @Override
+            public List<String> describe(ExecutionRequest request) {
+                return List.of();
+            }
+        };
+
+        AtomicBoolean cancelled = new AtomicBoolean(true);
+        AgentLoop loop = new AgentLoop((messages, defs) -> new ModelResponse("ok", List.of()), new ToolRegistry(),
+            new PolicyPermissionGate(PermissionMode.AUTO), (id, name, s, a) -> {
+                approvals.incrementAndGet();
+                return CompletableFuture.completedFuture(true);
+            }, new AgentLoop.Config(4, 0, 3, "sys"), cancelled::get).withHooks(hooks).withHookTrustStore(trustStore)
+            .withHookExecution(new ExecutionBackends.Selection(backend, ExecutionIsolation.CONTAINER, false, "",
+                ExecutionSettings.local()));
+
+        assertTrue(loop.hasHooks(Hooks.Event.NOTIFICATION));
+        assertFalse(loop.hasHooks(Hooks.Event.SUBAGENT_START));
+
+        // 未预信任工作区钩子在 nonInteractive=true 下必须跳过，绝不弹窗阻塞
+        Map<String, Object> payload = Map.of("notification_type", "task_completed", "title", "任务完成", "message", "ok",
+            "session_id", "sess_1", "run_id", "run_1", "agent_id", "agent_1");
+        loop.fireLifecycleHook(Hooks.Event.NOTIFICATION, "task_completed", payload, null, true);
+        assertEquals(0, approvals.get(), "nonInteractive 生命周期钩子不得触发交互式审批弹窗");
+        assertEquals(null, captured.get(), "未预信任工作区钩子在 nonInteractive 模式下不应执行");
+
+        // 预信任后，即使 cancelled=true，nonInteractive=true 仍应顺利执行并透传环境变量与 JSON payload
+        trustStore.trust(workspace, hooks.commands().getFirst().fingerprint());
+        loop.fireLifecycleHook(Hooks.Event.NOTIFICATION, "task_completed", payload, null, true);
+        assertEquals(0, approvals.get());
+        assertTrue(captured.get() != null, "已预信任的 nonInteractive 生命周期钩子应成功执行");
+        assertEquals("Notification", captured.get().env().get("PILOT_HOOK_EVENT"));
+        assertEquals("sess_1", captured.get().env().get("PILOT_SESSION_ID"));
+        assertEquals("run_1", captured.get().env().get("PILOT_RUN_ID"));
+        assertEquals("agent_1", captured.get().env().get("PILOT_SUBAGENT_ID"));
+        assertEquals("task_completed", captured.get().env().get("PILOT_NOTIFICATION_TYPE"));
+        assertTrue(captured.get().stdin().contains("\"notification_type\":\"task_completed\""), captured.get().stdin());
+        assertTrue(captured.get().stdin().contains("\"session_id\":\"sess_1\""), captured.get().stdin());
     }
 
     public static final class StdinEchoMain {

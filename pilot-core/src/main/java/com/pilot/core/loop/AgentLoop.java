@@ -411,11 +411,29 @@ public final class AgentLoop {
         return this;
     }
 
-    /** 供上层或子代理协同触发 SubagentStart / SubagentStop / Notification 生命周期钩子。 */
+    /** 供循环自身、上层服务与子代理统一触发非工具级生命周期钩子。 */
     public Hooks.Result fireLifecycleHook(Hooks.Event event, String target, Map<String, Object> payload,
         Consumer<SessionEvent> events) {
-        return toolExecutor.runLifecycleHook(event, target, payload, events == null ? ignored -> {
-        } : events, this::beforeHookGuard);
+        return fireLifecycleHook(event, target, payload, events, false);
+    }
+
+    /**
+     * 触发生命周期钩子。
+     *
+     * @param nonInteractive 为 {@code true} 时以非交互方式执行（跳过人工弹窗审批且不受取消门禁阻断），
+     *                       适用于 {@code SessionEnd} / {@code SubagentStop} / {@code Notification} 等收尾与旁路钩子。
+     */
+    public Hooks.Result fireLifecycleHook(Hooks.Event event, String target, Map<String, Object> payload,
+        Consumer<SessionEvent> events, boolean nonInteractive) {
+        Consumer<SessionEvent> sink = events == null ? ignored -> {
+        } : events;
+        Supplier<String> guard = nonInteractive ? () -> "" : this::beforeHookGuard;
+        return toolExecutor.runLifecycleHook(event, target, payload, sink, guard, nonInteractive);
+    }
+
+    /** 检查当前循环是否配置了指定事件的钩子，便于上层零开销快速跳过。 */
+    public boolean hasHooks(Hooks.Event event) {
+        return hooks.hasHooks(event);
     }
 
     private String beforeHookGuard() {
@@ -737,8 +755,8 @@ public final class AgentLoop {
         try {
             // 新会话首轮启动钩子（SessionStart）：允许注入强制环境/规则上下文
             if (hooks.hasHooks(Hooks.Event.SESSION_START) && messages.size() <= 3) {
-                Hooks.Result startHook = toolExecutor.runLifecycleHook(Hooks.Event.SESSION_START, "session",
-                    Map.of("message_count", messages.size()), events, this::beforeHookGuard);
+                Hooks.Result startHook = fireLifecycleHook(Hooks.Event.SESSION_START, "session",
+                    Map.of("message_count", messages.size()), events);
                 String startContext =
                     !startHook.additionalContext().isBlank() ? startHook.additionalContext() : startHook.output();
                 if (!startContext.isBlank()) {
@@ -749,8 +767,8 @@ public final class AgentLoop {
             if (hooks.hasHooks(Hooks.Event.USER_PROMPT_SUBMIT)) {
                 int lastUserIdx = Message.lastRealUserTurnIndex(messages);
                 String promptText = lastUserIdx >= 0 ? messages.get(lastUserIdx).content() : "";
-                Hooks.Result submitHook = toolExecutor.runLifecycleHook(Hooks.Event.USER_PROMPT_SUBMIT, "prompt",
-                    Map.of("prompt", promptText), events, this::beforeHookGuard);
+                Hooks.Result submitHook =
+                    fireLifecycleHook(Hooks.Event.USER_PROMPT_SUBMIT, "prompt", Map.of("prompt", promptText), events);
                 if (submitHook.blocked()) {
                     loopOutcome = finalizeFailure(context, usage, "HOOK_BLOCKED",
                         "UserPromptSubmit 钩子阻止了本次运行：" + submitHook.output(), false);
@@ -1264,9 +1282,8 @@ public final class AgentLoop {
         if (!hooks.hasHooks(Hooks.Event.STOP) || stopHookBlocks >= 2) {
             return PostGateDecision.PASS;
         }
-        Hooks.Result stopHook = toolExecutor.runLifecycleHook(Hooks.Event.STOP, "stop",
-            Map.of("summary", summary, "changed_files", List.copyOf(context.changedFiles())), context.events(),
-            this::beforeHookGuard);
+        Hooks.Result stopHook = fireLifecycleHook(Hooks.Event.STOP, "stop",
+            Map.of("summary", summary, "changed_files", List.copyOf(context.changedFiles())), context.events());
         if (!stopHook.blocked()) {
             return PostGateDecision.PASS;
         }

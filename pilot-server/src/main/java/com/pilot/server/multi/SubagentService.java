@@ -61,8 +61,12 @@ import com.pilot.core.event.SubagentFinished;
 import com.pilot.core.event.SubagentStarted;
 import com.pilot.core.event.ToolCompleted;
 import com.pilot.core.event.ToolStarted;
+import com.pilot.core.exec.ExecutionBackends;
 import com.pilot.core.exec.OsSandbox;
+import com.pilot.core.hook.HookTrustStore;
+import com.pilot.core.hook.Hooks;
 import com.pilot.core.loop.AgentLoop;
+import com.pilot.core.loop.ToolExecutor;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.model.ModelClient;
@@ -77,6 +81,7 @@ import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.command.CommandTaskManager;
 import com.pilot.core.tool.runtime.ReadGuard;
+import com.pilot.core.util.Texts;
 import com.pilot.core.workspace.AgentScope;
 import com.pilot.core.workspace.PathValidator.WriteGuard;
 import com.pilot.core.workspace.WorkspaceViolationException;
@@ -136,6 +141,10 @@ public class SubagentService {
     private GitWorktrees worktrees;
     private SwarmBoardService swarmBoard;
     private EffectivePermissionResolver effectivePermissions;
+    private HookTrustStore hookTrustStore;
+    /** 测试接缝：独立调用 SubagentService 时覆盖工作区钩子加载器与执行后端。 */
+    Function<Path, Hooks> hooksLoader = Hooks::load;
+    ExecutionBackends.Selection hookExecutionOverride;
 
     @Autowired
     public SubagentService(SessionService sessions, ConversationRepository conversations, JdbcSubagentStore store,
@@ -174,6 +183,11 @@ public class SubagentService {
     @Autowired(required = false)
     public void setCommandTasks(CommandTaskManager commandTasks) {
         this.commandTasks = commandTasks;
+    }
+
+    @Autowired(required = false)
+    public void setHookTrustStore(HookTrustStore hookTrustStore) {
+        this.hookTrustStore = hookTrustStore;
     }
 
     /** 子代理命令登记表在 Worktree 交回/删除前用于判断是否仍有后台命令。 */
@@ -350,7 +364,7 @@ public class SubagentService {
         PermissionGate permissionGate, ApprovalBroker approvals, AgentLoop.Config parentConfig,
         Supplier<List<Message>> parentHistory, Consumer<SessionEvent> events, BooleanSupplier parentCancelled,
         SpawnAgentTool.UsageSink usageSink, AgentProfileCatalog profiles, SpawnAgentTool.Budget budget,
-        WriteGuard writeGuard, Nesting nesting, Thread parentWorkerThread) {
+        WriteGuard writeGuard, Nesting nesting, Thread parentWorkerThread, Supplier<AgentLoop> parentLoop) {
         public RunContext {
             // 缺省的紧凑构造总是发生在父运行线程上；嵌套上下文会显式续传父运行线程。
             parentWorkerThread = parentWorkerThread == null ? Thread.currentThread() : parentWorkerThread;
@@ -366,6 +380,19 @@ public class SubagentService {
             profiles = profiles == null ? AgentProfileCatalog.EMPTY : profiles;
             budget = budget == null ? SpawnAgentTool.Budget.DEFAULT : budget;
             nesting = nesting == null ? Nesting.ROOT : nesting;
+            parentLoop = parentLoop == null ? () -> null : parentLoop;
+        }
+
+        public RunContext(String parentSessionId, String parentRunId, String workspace, List<Path> extraRoots,
+            boolean planMode, ModelClient defaultClient, Map<String, ModelClient> alternateModels,
+            Supplier<String> childRoute, Function<String, ModelClient> routedModels, ToolRegistry parentTools,
+            PermissionGate permissionGate, ApprovalBroker approvals, AgentLoop.Config parentConfig,
+            Supplier<List<Message>> parentHistory, Consumer<SessionEvent> events, BooleanSupplier parentCancelled,
+            SpawnAgentTool.UsageSink usageSink, AgentProfileCatalog profiles, SpawnAgentTool.Budget budget,
+            WriteGuard writeGuard, Nesting nesting, Thread parentWorkerThread) {
+            this(parentSessionId, parentRunId, workspace, extraRoots, planMode, defaultClient, alternateModels,
+                childRoute, routedModels, parentTools, permissionGate, approvals, parentConfig, parentHistory, events,
+                parentCancelled, usageSink, profiles, budget, writeGuard, nesting, parentWorkerThread, () -> null);
         }
 
         public RunContext(String parentSessionId, String parentRunId, String workspace, List<Path> extraRoots,
@@ -377,7 +404,7 @@ public class SubagentService {
             WriteGuard writeGuard) {
             this(parentSessionId, parentRunId, workspace, extraRoots, planMode, defaultClient, alternateModels,
                 childRoute, routedModels, parentTools, permissionGate, approvals, parentConfig, parentHistory, events,
-                parentCancelled, usageSink, profiles, budget, writeGuard, Nesting.ROOT, null);
+                parentCancelled, usageSink, profiles, budget, writeGuard, Nesting.ROOT, null, () -> null);
         }
 
         public RunContext(String parentSessionId, String parentRunId, String workspace, List<Path> extraRoots,
@@ -389,7 +416,7 @@ public class SubagentService {
             WriteGuard writeGuard, Nesting nesting) {
             this(parentSessionId, parentRunId, workspace, extraRoots, planMode, defaultClient, alternateModels,
                 childRoute, routedModels, parentTools, permissionGate, approvals, parentConfig, parentHistory, events,
-                parentCancelled, usageSink, profiles, budget, writeGuard, nesting, null);
+                parentCancelled, usageSink, profiles, budget, writeGuard, nesting, null, () -> null);
         }
 
         public RunContext(String parentSessionId, String parentRunId, String workspace, List<Path> extraRoots,
@@ -400,7 +427,7 @@ public class SubagentService {
             SpawnAgentTool.UsageSink usageSink, AgentProfileCatalog profiles, SpawnAgentTool.Budget budget) {
             this(parentSessionId, parentRunId, workspace, extraRoots, planMode, defaultClient, alternateModels,
                 childRoute, routedModels, parentTools, permissionGate, approvals, parentConfig, parentHistory, events,
-                parentCancelled, usageSink, profiles, budget, null, Nesting.ROOT, null);
+                parentCancelled, usageSink, profiles, budget, null, Nesting.ROOT, null, () -> null);
         }
 
         /** 非隔离写入子代理在主工作区落盘：无论前后台都挂到父 run 的撤销快照作用域。 */
@@ -1101,6 +1128,11 @@ public class SubagentService {
     }
 
     private ToolResult launch(RunContext ctx, RunSession runSession, ExecutionPlan plan) {
+        Hooks.Result startHook = fireSubagentStartHook(ctx, runSession, plan);
+        if (startHook.blocked()) {
+            return rollbackVetoedLaunch(ctx, runSession, plan, startHook.output());
+        }
+        String startContext = startHook.additionalContext();
         String rootSessionId = ctx.nesting().effectiveRootSessionId(ctx.parentSessionId());
         if (ctx.nesting().depth() == 0 && ctx.nesting().parentNotifier() != null) {
             coordinatorNotifiers.putIfAbsent(rootSessionId, new CoordinatorBinding(
@@ -1117,7 +1149,26 @@ public class SubagentService {
                 plan.background(), plan.ownedPaths()));
 
         if (plan.background()) {
-            backgroundPool.submit(() -> executeInternal(ctx, runSession, plan, live));
+            try {
+                backgroundPool.submit(() -> executeInternal(ctx, runSession, plan, live, startContext));
+            } catch (RuntimeException submitFailure) {
+                if (plan.sharedWriterAcquired()) {
+                    releaseSharedWriter(rootSessionId, plan.agentId());
+                }
+                String reason = "后台子代理提交失败：" + (submitFailure.getMessage() == null
+                    ? submitFailure.getClass().getSimpleName() : submitFailure.getMessage());
+                String effectiveWorkspace =
+                    plan.worktreePath() != null ? plan.worktreePath().toString() : ctx.workspace();
+                String wtPath = plan.worktreePath() == null ? "" : plan.worktreePath().toString();
+                store.save(plan.initialRecord().withFinished("failed", "SUBMIT_FAILED", reason, List.of(), List.of(),
+                    effectiveWorkspace, wtPath, plan.worktreeBranch()));
+                fireSubagentStopHook(ctx, runSession, plan, live, "failed", "SUBMIT_FAILED", reason, List.of(),
+                    List.of(), effectiveWorkspace, 0L);
+                live.completion
+                    .complete(new SubagentOutcome("failed", List.of(), List.of(), ToolResult.text("ERROR: " + reason)));
+                liveAgents.remove(plan.agentId(), live);
+                throw submitFailure;
+            }
             StringBuilder note = new StringBuilder();
             note.append("子代理已在后台启动。\n");
             note.append("agent_id: ").append(plan.agentId()).append('\n');
@@ -1138,11 +1189,13 @@ public class SubagentService {
             note.append("\n可继续主线工作，用 send_agent_message 中途纠偏，并在收尾前用 wait_agents 回收结果或 close_agent 终止。");
             return ToolResult.text(note.toString());
         }
-        SubagentOutcome outcome = executeInternal(ctx, runSession, plan, live);
+        SubagentOutcome outcome = executeInternal(ctx, runSession, plan, live, startContext);
         return outcome.toolResult();
     }
 
-    private SubagentOutcome executeInternal(RunContext ctx, RunSession runSession, ExecutionPlan plan, LiveAgent live) {
+    private SubagentOutcome executeInternal(RunContext ctx, RunSession runSession, ExecutionPlan plan, LiveAgent live,
+        String startContext) {
+        long startedAtNanos = System.nanoTime();
         // 后台子代理拥有独占线程，前台子代理则可能跑在 ToolTurn 的虚拟线程上：两种情况下
         // close_agent/取消都必须能登记到当前执行线程并打断它，但父运行自身的线程绝不登记（会连带打断父 AgentLoop）。
         if (plan.background() || !ctx.parentWorkerThread().equals(Thread.currentThread())) {
@@ -1216,7 +1269,7 @@ public class SubagentService {
                     childConfig, () -> loadPriorMessages(plan.childSessionId()), childSink, childCancelled,
                     ctx.usageSink(), ctx.profiles(), ctx.budget(), childWriteGuard,
                     ctx.nesting().child(notice -> live.offerSteering(Message.user(notice)), rootSessionId),
-                    ctx.parentWorkerThread());
+                    ctx.parentWorkerThread(), ctx.parentLoop());
                 SpawnAgentTool nestedSpawn = new SpawnAgentTool(plan.client(), childTools, childGate, childApprovals,
                     childConfig, () -> loadPriorMessages(plan.childSessionId()), childSink, childCancelled,
                     ctx.usageSink(), ctx.profiles(), ctx.budget()).withRuntime(this, nestedCtx);
@@ -1236,6 +1289,9 @@ public class SubagentService {
             boolean swarmOn =
                 ctx.nesting().swarmActive() || (swarmBoard != null && swarmBoard.hasActivity(rootSessionId));
             String prompt = buildPrompt(plan, swarmOn);
+            if (startContext != null && !startContext.isBlank()) {
+                prompt = "[SubagentStart]\n" + startContext.strip() + "\n\n" + prompt;
+            }
             live.seedMessages(prior, prompt);
             Consumer<List<Message>> checkpoint = msgs -> {
                 live.updateMessages(msgs);
@@ -1401,6 +1457,9 @@ public class SubagentService {
             SubagentRecord current = store.find(plan.agentId()).orElse(plan.initialRecord());
             store.save(current.withFinished(finalStatus, finalStopReason, finalSummary, finalChanged, finalChecks,
                 finalWorkspace, finalWorktreePath, finalWorktreeBranch));
+            long durationMs = Math.max(0L, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAtNanos));
+            fireSubagentStopHook(ctx, runSession, plan, live, finalStatus, finalStopReason, finalSummary, finalChanged,
+                finalChecks, finalWorkspace, durationMs);
             SubagentOutcome outcome = new SubagentOutcome(finalStatus, finalChanged, finalChecks, toolResult);
             live.completion.complete(outcome);
             liveAgents.remove(plan.agentId(), live);
@@ -1415,6 +1474,155 @@ public class SubagentService {
             }
         }
         return live.completion.getNow(new SubagentOutcome(finalStatus, finalChanged, finalChecks, toolResult));
+    }
+
+    private Hooks.Result fireSubagentStartHook(RunContext ctx, RunSession runSession, ExecutionPlan plan) {
+        String effectiveWorkspace = plan.worktreePath() != null ? plan.worktreePath().toString() : ctx.workspace();
+        String agentType = !plan.role().isBlank() ? plan.role() : plan.mode();
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("session_id", ctx.parentSessionId());
+        payload.put("parent_session_id", ctx.parentSessionId());
+        payload.put("child_session_id", plan.childSessionId());
+        payload.put("run_id", Copies.text(ctx.parentRunId()));
+        payload.put("agent_id", plan.agentId());
+        payload.put("agent_name", plan.displayName());
+        payload.put("role", plan.role());
+        payload.put("agent_type", agentType);
+        payload.put("mode", plan.mode());
+        payload.put("isolation", plan.isolation());
+        payload.put("workspace", effectiveWorkspace);
+        payload.put("subagent_workspace", effectiveWorkspace);
+        payload.put("depth", ctx.nesting().depth() + 1);
+        payload.put("background", plan.background());
+        payload.put("resuming", plan.resuming());
+        payload.put("task", Texts.oneLine(plan.task(), 500));
+        if (!plan.worktreeBranch().isEmpty()) {
+            payload.put("worktree_branch", plan.worktreeBranch());
+        }
+        if (plan.worktreePath() != null) {
+            payload.put("worktree_path", plan.worktreePath().toString());
+        }
+        if (!plan.ownedPaths().isEmpty()) {
+            payload.put("owned_paths", List.copyOf(plan.ownedPaths()));
+        }
+        try {
+            return fireSubagentHook(ctx, runSession, Hooks.Event.SUBAGENT_START, subagentHookTarget(plan), payload,
+                false);
+        } catch (RuntimeException e) {
+            log.warn("SubagentStart 钩子执行失败 agent={}: {}", plan.agentId(), e.getMessage());
+            return Hooks.Result.NONE;
+        }
+    }
+
+    private ToolResult rollbackVetoedLaunch(RunContext ctx, RunSession runSession, ExecutionPlan plan,
+        String rawReason) {
+        String reason = rawReason == null || rawReason.isBlank() ? "SubagentStart 钩子阻止了子代理启动" : rawReason.strip();
+        if (plan.sharedWriterAcquired()) {
+            releaseSharedWriter(ctx.nesting().effectiveRootSessionId(ctx.parentSessionId()), plan.agentId());
+        }
+        if (!plan.resuming()) {
+            runSession.runSpawns.decrementAndGet();
+            if (plan.worktreePath() != null && worktrees != null) {
+                try {
+                    worktrees.remove(plan.worktreePath(), true);
+                    if (sessions != null && !plan.childSessionId().isEmpty()) {
+                        sessions.moveToWorkspace(plan.childSessionId(), ctx.workspace());
+                    }
+                } catch (RuntimeException cleanupError) {
+                    log.debug("SubagentStart 否决后清理 Worktree 失败 {}: {}", plan.worktreePath(), cleanupError.getMessage());
+                }
+            }
+            store.save(plan.initialRecord().withFinished("stopped", "HOOK_BLOCKED", reason, List.of(), List.of(),
+                ctx.workspace(), "", ""));
+        } else {
+            String keepWtPath = plan.worktreePath() == null ? "" : plan.worktreePath().toString();
+            String keepWorkspace = plan.worktreePath() != null ? keepWtPath : ctx.workspace();
+            store.save(plan.initialRecord().withFinished("stopped", "HOOK_BLOCKED", reason,
+                plan.initialRecord().changedFiles(), plan.initialRecord().checks(), keepWorkspace, keepWtPath,
+                plan.worktreeBranch()));
+        }
+        return ToolResult.text("ERROR: SubagentStart 钩子阻止了子代理启动：" + reason);
+    }
+
+    private void fireSubagentStopHook(RunContext ctx, RunSession runSession, ExecutionPlan plan, LiveAgent live,
+        String status, String stopReason, String summary, List<String> changedFiles, List<String> checks,
+        String workspace, long durationMs) {
+        if (!live.stopHookFired.compareAndSet(false, true)) {
+            return;
+        }
+        String agentType = !plan.role().isBlank() ? plan.role() : plan.mode();
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("session_id", ctx.parentSessionId());
+        payload.put("parent_session_id", ctx.parentSessionId());
+        payload.put("child_session_id", plan.childSessionId());
+        payload.put("run_id", Copies.text(ctx.parentRunId()));
+        payload.put("agent_id", plan.agentId());
+        payload.put("agent_name", plan.displayName());
+        payload.put("role", plan.role());
+        payload.put("agent_type", agentType);
+        payload.put("mode", plan.mode());
+        payload.put("isolation", plan.isolation());
+        payload.put("workspace", workspace);
+        payload.put("subagent_workspace", workspace);
+        payload.put("depth", ctx.nesting().depth() + 1);
+        payload.put("background", plan.background());
+        payload.put("status", status);
+        payload.put("stop_reason", stopReason);
+        payload.put("duration_ms", durationMs);
+        payload.put("summary", Texts.oneLine(summary, 500));
+        payload.put("changed_files", List.copyOf(changedFiles));
+        payload.put("checks", List.copyOf(checks));
+        // 取消/中断路径进入 finally 时线程中断位可能仍置位，暂存清除以防钩子子进程 waitFor 立刻抛出 InterruptedException。
+        boolean wasInterrupted = Thread.interrupted();
+        try {
+            fireSubagentHook(ctx, runSession, Hooks.Event.SUBAGENT_STOP, subagentHookTarget(plan), payload, true);
+        } catch (RuntimeException e) {
+            log.warn("SubagentStop 钩子执行失败 agent={}: {}", plan.agentId(), e.getMessage());
+        } finally {
+            if (wasInterrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    private Hooks.Result fireSubagentHook(RunContext ctx, RunSession runSession, Hooks.Event event, String target,
+        Map<String, Object> payload, boolean nonInteractive) {
+        Consumer<SessionEvent> hookEvents = hookEvent -> {
+            try {
+                emit(runSession, ctx.events(), hookEvent);
+            } catch (RuntimeException ignored) {
+                // 钩子侧通道事件发射异常不应影响子代理主生命周期
+            }
+        };
+        AgentLoop parentLoop = ctx.parentLoop().get();
+        if (parentLoop != null) {
+            if (!parentLoop.hasHooks(event)) {
+                return Hooks.Result.NONE;
+            }
+            return parentLoop.fireLifecycleHook(event, target, payload, hookEvents, nonInteractive);
+        }
+        Path workspacePath = toolFactory.resolve(ctx.workspace());
+        Hooks hooks = hooksLoader.apply(workspacePath);
+        if (hooks == null || !hooks.hasHooks(event) || ctx.permissionGate() == null) {
+            return Hooks.Result.NONE;
+        }
+        ApprovalBroker broker = ctx.approvals() == null ? ApprovalBroker.denyAll() : ctx.approvals();
+        ExecutionBackends.Selection execution =
+            hookExecutionOverride != null ? hookExecutionOverride : toolFactory.executionSelection();
+        ToolExecutor executor = new ToolExecutor(new ToolRegistry(), ctx.permissionGate(), broker).withHooks(hooks)
+            .withHookExecution(execution).withHookTrustStore(hookTrustStore);
+        Supplier<String> guard = nonInteractive ? () -> "" : () -> ctx.parentCancelled().getAsBoolean() ? "父运行已取消" : "";
+        return executor.runLifecycleHook(event, target, payload, hookEvents, guard, nonInteractive);
+    }
+
+    private static String subagentHookTarget(ExecutionPlan plan) {
+        if (!plan.role().isBlank()) {
+            return plan.role();
+        }
+        if (!plan.displayName().isBlank()) {
+            return plan.displayName();
+        }
+        return !plan.mode().isBlank() ? plan.mode() : "subagent";
     }
 
     private WorktreeFinalization finalizeWorktree(RunContext ctx, RunSession runSession, ExecutionPlan plan,

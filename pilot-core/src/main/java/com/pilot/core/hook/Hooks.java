@@ -75,7 +75,7 @@ public final class Hooks {
         }
     }
 
-    /** @param blockOnFailure PreToolUse / UserPromptSubmit / Stop 退出码非 0 时阻止 */
+    /** @param blockOnFailure PreToolUse / UserPromptSubmit / Stop / SubagentStart 退出码非 0 时阻止 */
     public record Spec(String matcher, String command, long timeoutSeconds, boolean blockOnFailure) {
         public Spec {
             matcher = Copies.trimmedOr(matcher, "*");
@@ -105,7 +105,7 @@ public final class Hooks {
      * 钩子执行汇总结果。
      *
      * @param output            回注给模型或日志的文本输出
-     * @param blocked           是否要求阻止当前动作（PreToolUse / UserPromptSubmit / Stop）
+     * @param blocked           是否要求阻止当前动作（PreToolUse / UserPromptSubmit / Stop / SubagentStart）
      * @param additionalContext 钩子 JSON 协议返回的附加提示上下文
      * @param updatedInput      PreToolUse 钩子 JSON 协议返回的参数改写（空映射表示不改写）
      */
@@ -339,7 +339,8 @@ public final class Hooks {
         StringBuilder out = new StringBuilder();
         StringBuilder extraContext = new StringBuilder();
         Map<String, Object> updatedInput = new LinkedHashMap<>();
-        boolean canBlockEvent = event == Event.PRE_TOOL_USE || event == Event.USER_PROMPT_SUBMIT || event == Event.STOP;
+        boolean canBlockEvent = event == Event.PRE_TOOL_USE || event == Event.USER_PROMPT_SUBMIT || event == Event.STOP
+            || event == Event.SUBAGENT_START;
         for (Command command : matched) {
             CommandResult result = runner.run(command);
             boolean vetoByExitCode = result.executed() && result.exitCode() == VETO_EXIT_CODE;
