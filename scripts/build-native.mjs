@@ -148,7 +148,11 @@ function main() {
   const isDebug = args.includes('--debug');
   const runTests = args.includes('--test');
   const outIndex = args.indexOf('--out');
-  const outDir = outIndex >= 0 && args[outIndex + 1] ? path.resolve(args[outIndex + 1]) : null;
+  if (outIndex >= 0 && (!args[outIndex + 1] || args[outIndex + 1].startsWith('--'))) {
+    console.error('[build-native] --out requires a target directory path.');
+    process.exit(2);
+  }
+  const outDir = outIndex >= 0 ? path.resolve(args[outIndex + 1]) : null;
   const triple = nativePlatformTriple();
   const { lib: libName, exec: execName } = nativeArtifactNames();
 
@@ -183,8 +187,9 @@ function main() {
   }
 
   const probe = spawnSync(execPath, ['probe'], { encoding: 'utf8' });
-  if (probe.status !== 0) {
-    console.error(`[build-native] pilot-exec probe failed (exit=${probe.status}): ${probe.stderr || probe.stdout}`);
+  if (probe.error || probe.status !== 0) {
+    const detail = probe.error ? probe.error.message : probe.stderr || probe.stdout;
+    console.error(`[build-native] pilot-exec probe failed (exit=${probe.status}): ${detail}`);
     process.exit(1);
   }
   console.log(`[build-native] pilot-exec probe: ${(probe.stdout || '').trim()}`);

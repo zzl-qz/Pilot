@@ -158,3 +158,37 @@ pub fn run(args: &[String]) -> u8 {
         127
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_sandbox_flags_and_rejects_missing_command() {
+        let args: Vec<String> = vec![
+            "--workspace",
+            "/tmp/ws",
+            "--read-only",
+            "--no-network",
+            "--deny-read",
+            "/tmp/secret",
+            "--deny-port",
+            "8080",
+            "--",
+            "echo",
+            "ok",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let cfg = parse_args(&args).unwrap();
+        assert!(cfg.read_only);
+        assert!(!cfg.allow_network);
+        assert_eq!(cfg.deny_ports, vec![8080]);
+        assert_eq!(cfg.command, vec!["echo", "ok"]);
+
+        assert!(parse_args(&["--read-only".to_string()]).is_err());
+        assert!(parse_args(&["--deny-port".to_string(), "notaport".to_string()]).is_err());
+        assert!(parse_args(&["--probe".to_string()]).unwrap().probe_only);
+    }
+}

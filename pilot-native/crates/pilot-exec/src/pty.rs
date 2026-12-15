@@ -1,12 +1,15 @@
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 const FRAME_DATA: u8 = 0x01;
 const FRAME_RESIZE: u8 = 0x02;
 const FRAME_EOF: u8 = 0x03;
+const MAX_FRAME_PAYLOAD_BYTES: usize = 4 * 1024 * 1024;
 
 struct PtyArgs {
     framed: bool,
@@ -195,6 +198,8 @@ pub fn run(args: &[String]) -> u8 {
 
     let master: Arc<Mutex<Option<Box<dyn MasterPty + Send>>>> =
         Arc::new(Mutex::new(Some(pair.master)));
+    let exiting = Arc::new(AtomicBool::new(false));
+    let (out_done_tx, out_done_rx) = mpsc::channel::<()>();
 
     // Pump PTY master -> stdout
     let out_thread = thread::spawn(move || {
@@ -211,32 +216,42 @@ pub fn run(args: &[String]) -> u8 {
                 }
             }
         }
+        let _ = out_done_tx.send(());
     });
 
     // Pump stdin -> PTY master (raw or binary-framed with instant resize)
     let writer_in = Arc::clone(&writer);
     let master_in = Arc::clone(&master);
+    let exiting_in = Arc::clone(&exiting);
     let framed = parsed.framed;
     let _in_thread = thread::spawn(move || {
         let mut stdin = io::stdin().lock();
         if framed {
-            pump_framed_stdin(&mut stdin, &writer_in, &master_in);
+            pump_framed_stdin(&mut stdin, &writer_in, &master_in, &exiting_in);
         } else {
-            pump_raw_stdin(&mut stdin, &writer_in);
+            pump_raw_stdin(&mut stdin, &writer_in, &exiting_in);
         }
     });
 
     let status = child.wait();
+    exiting.store(true, Ordering::Release);
 
-    // Explicitly close PTY master/writer handles BEFORE waiting for output drain so a grandchild
-    // or blocked reader cannot deadlock exit.
+    // On POSIX, let the reader drain remaining buffered PTY output before closing master/writer.
+    // On Windows ConPTY, closing master flushes the pipe so reader sees EOF promptly.
+    #[cfg(not(target_os = "windows"))]
+    let drained = out_done_rx.recv_timeout(Duration::from_millis(150)).is_ok();
+    #[cfg(target_os = "windows")]
+    let drained = false;
+
     if let Ok(mut w) = writer.lock() {
         let _ = w.take();
     }
     if let Ok(mut m) = master.lock() {
         let _ = m.take();
     }
-    let _ = out_thread.join();
+    if drained || out_done_rx.recv_timeout(Duration::from_millis(350)).is_ok() {
+        let _ = out_thread.join();
+    }
 
     match status {
         Ok(exit) => exit.exit_code().min(255) as u8,
@@ -244,12 +259,27 @@ pub fn run(args: &[String]) -> u8 {
     }
 }
 
-fn pump_raw_stdin(stdin: &mut impl Read, writer: &Arc<Mutex<Option<Box<dyn Write + Send>>>>) {
+fn pump_raw_stdin(
+    stdin: &mut impl Read,
+    writer: &Arc<Mutex<Option<Box<dyn Write + Send>>>>,
+    exiting: &AtomicBool,
+) {
     let mut buf = [0u8; 4096];
     loop {
+        if exiting.load(Ordering::Acquire) {
+            break;
+        }
         match stdin.read(&mut buf) {
-            Ok(0) | Err(_) => break,
+            Ok(0) | Err(_) => {
+                if let Ok(mut guard) = writer.lock() {
+                    let _ = guard.take();
+                }
+                break;
+            }
             Ok(n) => {
+                if exiting.load(Ordering::Acquire) {
+                    break;
+                }
                 if let Ok(mut guard) = writer.lock() {
                     let Some(w) = guard.as_mut() else {
                         break;
@@ -268,10 +298,20 @@ fn pump_framed_stdin(
     stdin: &mut impl Read,
     writer: &Arc<Mutex<Option<Box<dyn Write + Send>>>>,
     master: &Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>,
+    exiting: &AtomicBool,
 ) {
     let mut tag = [0u8; 1];
     loop {
+        if exiting.load(Ordering::Acquire) {
+            break;
+        }
         if stdin.read_exact(&mut tag).is_err() {
+            if let Ok(mut guard) = writer.lock() {
+                let _ = guard.take();
+            }
+            break;
+        }
+        if exiting.load(Ordering::Acquire) {
             break;
         }
         match tag[0] {
@@ -281,8 +321,11 @@ fn pump_framed_stdin(
                     break;
                 }
                 let len = u32::from_be_bytes(len_buf) as usize;
-                if len > 4 * 1024 * 1024 {
+                if len > MAX_FRAME_PAYLOAD_BYTES {
                     break;
+                }
+                if len == 0 {
+                    continue;
                 }
                 let mut data = vec![0u8; len];
                 if stdin.read_exact(&mut data).is_err() {
@@ -316,8 +359,83 @@ fn pump_framed_stdin(
                     }
                 }
             }
-            FRAME_EOF => break,
+            FRAME_EOF => {
+                if let Ok(mut guard) = writer.lock() {
+                    let _ = guard.take();
+                }
+                break;
+            }
             _ => break,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn parses_and_clamps_pty_cli_args() {
+        let args: Vec<String> = vec![
+            "--framed", "--cols", "5", "--rows", "999", "--cwd", "/tmp", "--", "sh", "-c", "echo hi",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let parsed = parse_args(&args).unwrap();
+        assert!(parsed.framed);
+        assert_eq!(parsed.cols, 20);
+        assert_eq!(parsed.rows, 200);
+        assert_eq!(parsed.cwd, Some(PathBuf::from("/tmp")));
+        assert_eq!(parsed.command, vec!["sh", "-c", "echo hi"]);
+
+        assert!(parse_args(&["--framed".to_string()]).is_err());
+        assert!(parse_args(&["--bogus".to_string(), "--".to_string(), "sh".to_string()]).is_err());
+    }
+
+    #[test]
+    fn framed_stdin_forwards_data_handles_zero_len_resize_and_eof_cleanup() {
+        let shared_buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+        struct SharedSink(Arc<Mutex<Vec<u8>>>);
+        impl Write for SharedSink {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let writer: Arc<Mutex<Option<Box<dyn Write + Send>>>> =
+            Arc::new(Mutex::new(Some(Box::new(SharedSink(Arc::clone(&shared_buf))))));
+        let master: Arc<Mutex<Option<Box<dyn MasterPty + Send>>>> = Arc::new(Mutex::new(None));
+        let exiting = AtomicBool::new(false);
+
+        let mut frames = Vec::new();
+        // Zero-length data frame (ignored cleanly)
+        frames.push(FRAME_DATA);
+        frames.extend_from_slice(&0u32.to_be_bytes());
+        // Real data frame "abc"
+        frames.push(FRAME_DATA);
+        frames.extend_from_slice(&3u32.to_be_bytes());
+        frames.extend_from_slice(b"abc");
+        // Resize frame (master is None -> no panic)
+        frames.push(FRAME_RESIZE);
+        frames.extend_from_slice(&100u16.to_be_bytes());
+        frames.extend_from_slice(&40u16.to_be_bytes());
+        // EOF frame -> drops writer
+        frames.push(FRAME_EOF);
+        // Trailing data after EOF must NOT be written
+        frames.push(FRAME_DATA);
+        frames.extend_from_slice(&3u32.to_be_bytes());
+        frames.extend_from_slice(b"xyz");
+
+        let mut cursor = Cursor::new(frames);
+        pump_framed_stdin(&mut cursor, &writer, &master, &exiting);
+
+        assert_eq!(*shared_buf.lock().unwrap(), b"abc");
+        assert!(writer.lock().unwrap().is_none(), "FRAME_EOF must release PTY writer");
     }
 }

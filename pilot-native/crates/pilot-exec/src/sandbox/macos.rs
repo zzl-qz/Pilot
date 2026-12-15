@@ -32,9 +32,41 @@ pub fn is_available() -> bool {
     true
 }
 
-fn escape_sbpl(path: &Path) -> String {
+fn escape_sbpl(path: &Path) -> Result<String, String> {
     let raw = path.to_string_lossy();
-    raw.replace('\\', "\\\\").replace('"', "\\\"")
+    if raw.is_empty() {
+        return Err("SBPL path must not be empty".to_string());
+    }
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if ch == '\0' || ch == '\n' || ch == '\r' || ch.is_control() {
+            return Err(format!(
+                "SBPL path contains forbidden control character U+{:04X}",
+                ch as u32
+            ));
+        }
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            _ => out.push(ch),
+        }
+    }
+    Ok(out)
+}
+
+fn normalize_lexical(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
 }
 
 /// Canonicalizes `path` even when leaf components do not exist yet by resolving symlinks
@@ -44,11 +76,11 @@ pub fn canonicalize_best_effort(path: &Path) -> PathBuf {
         return real;
     }
     let abs = if path.is_absolute() {
-        path.to_path_buf()
+        normalize_lexical(path)
     } else {
         std::env::current_dir()
-            .map(|cwd| cwd.join(path))
-            .unwrap_or_else(|_| path.to_path_buf())
+            .map(|cwd| normalize_lexical(&cwd.join(path)))
+            .unwrap_or_else(|_| normalize_lexical(path))
     };
     let mut missing_tail = Vec::new();
     let mut cursor = abs.as_path();
@@ -76,13 +108,13 @@ fn expanded_paths(paths: &[PathBuf]) -> Vec<PathBuf> {
         let canon = canonicalize_best_effort(p);
         set.insert(canon);
         if p.is_absolute() {
-            set.insert(p.clone());
+            set.insert(normalize_lexical(p));
         }
     }
     set.into_iter().collect()
 }
 
-pub fn build_profile(cfg: &SandboxConfig) -> String {
+pub fn build_profile(cfg: &SandboxConfig) -> Result<String, String> {
     let mut sb = String::with_capacity(2048);
     sb.push_str("(version 1)\n(deny default)\n");
     sb.push_str("(allow file-read*)\n(allow file-read-metadata)\n");
@@ -90,7 +122,7 @@ pub fn build_profile(cfg: &SandboxConfig) -> String {
     for secret in expanded_paths(&cfg.deny_read) {
         sb.push_str(&format!(
             "(deny file-read* (subpath \"{}\"))\n",
-            escape_sbpl(&secret)
+            escape_sbpl(&secret)?
         ));
     }
 
@@ -102,7 +134,7 @@ pub fn build_profile(cfg: &SandboxConfig) -> String {
         for root in expanded_paths(&write_inputs) {
             sb.push_str(&format!(
                 "(allow file-write* (subpath \"{}\"))\n",
-                escape_sbpl(&root)
+                escape_sbpl(&root)?
             ));
         }
     }
@@ -110,7 +142,7 @@ pub fn build_profile(cfg: &SandboxConfig) -> String {
         for root in expanded_paths(std::slice::from_ref(tmp)) {
             sb.push_str(&format!(
                 "(allow file-write* (subpath \"{}\"))\n",
-                escape_sbpl(&root)
+                escape_sbpl(&root)?
             ));
         }
     }
@@ -132,13 +164,14 @@ pub fn build_profile(cfg: &SandboxConfig) -> String {
     for locked in expanded_paths(&cfg.deny_write) {
         sb.push_str(&format!(
             "(deny file-write* (subpath \"{}\"))\n",
-            escape_sbpl(&locked)
+            escape_sbpl(&locked)?
         ));
     }
 
     if cfg.allow_network {
         sb.push_str("(allow network*)\n");
-        for port in &cfg.deny_ports {
+        let unique_ports: BTreeSet<u16> = cfg.deny_ports.iter().copied().filter(|&p| p > 0).collect();
+        for port in unique_ports {
             sb.push_str(&format!(
                 "(deny network-outbound (remote ip \"localhost:{port}\"))\n"
             ));
@@ -147,11 +180,17 @@ pub fn build_profile(cfg: &SandboxConfig) -> String {
         sb.push_str("(deny network*)\n");
     }
 
-    sb
+    Ok(sb)
 }
 
 pub fn exec_sandboxed(cfg: &SandboxConfig) -> u8 {
-    let profile = build_profile(cfg);
+    let profile = match build_profile(cfg) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("pilot-exec sandbox: rejected unsafe SBPL profile: {e}");
+            return 127;
+        }
+    };
     let c_profile = match CString::new(profile) {
         Ok(c) => c,
         Err(e) => {
@@ -208,11 +247,45 @@ mod tests {
             allow_network: true,
             command: vec!["true".to_string()],
         };
-        let sb = build_profile(&cfg);
+        let sb = build_profile(&cfg).unwrap();
         assert!(sb.contains("(deny default)"));
         assert!(sb.contains("(allow file-write* (subpath \"/private/tmp/pilot-sb-ws\"))"), "{sb}");
         assert!(sb.contains("(deny file-write* (subpath \"/private/tmp/pilot-sb-ws/.git/hooks\"))"), "{sb}");
         assert!(sb.contains("(deny file-read* (subpath \"/private/tmp/pilot-sb-secret.txt\"))"), "{sb}");
         assert!(sb.contains("(deny network-outbound (remote ip \"localhost:18080\"))"));
+    }
+
+    #[test]
+    fn escapes_quotes_backslashes_normalizes_dotdot_and_rejects_control_chars_in_sbpl() {
+        let quoted_cfg = SandboxConfig {
+            workspace: Some(PathBuf::from(r#"/tmp/pilot-"dir"\bs/sub/../clean"#)),
+            deny_ports: vec![0, 9000, 9000],
+            allow_network: true,
+            command: vec!["true".to_string()],
+            ..Default::default()
+        };
+        let sb = build_profile(&quoted_cfg).unwrap();
+        assert!(
+            sb.contains(r#"(allow file-write* (subpath "/private/tmp/pilot-\"dir\"\\bs/clean"))"#),
+            "{sb}"
+        );
+        assert!(!sb.contains("localhost:0"));
+        assert_eq!(sb.matches("localhost:9000").count(), 1);
+
+        // Newline, CR, NUL, and other control chars must be rejected fail-closed
+        for bad in [
+            "/tmp/evil\n(allow file-write*)",
+            "/tmp/evil\rfoo",
+            "/tmp/evil\x1bfoo",
+            "/tmp/evil\0foo",
+        ] {
+            let bad_cfg = SandboxConfig {
+                workspace: Some(PathBuf::from(bad)),
+                allow_network: false,
+                command: vec!["true".to_string()],
+                ..Default::default()
+            };
+            assert!(build_profile(&bad_cfg).is_err(), "expected rejection for {bad:?}");
+        }
     }
 }
