@@ -96,6 +96,7 @@ public final class IndependentVerificationGate {
     private final int maxRetries;
     private final int sameFailureLimit;
     private final CommandRunner commandRunner;
+    private final VerifyCoordinator verifyCoordinator = VerifyCoordinator.createDefault();
     private volatile BooleanSupplier cancelled = () -> false;
 
     private final List<WorkflowRecordStore.VerificationAttempt> attempts = new ArrayList<>();
@@ -359,6 +360,10 @@ public final class IndependentVerificationGate {
         String guidance = "【独立验证门禁拦截·项目尚无有效测试（第 " + fixAttempts + "/" + maxRetries + " 次修复机会）】\n" + "检测结论："
             + detected.detail() + "（生态：" + detected.ecosystem() + "）。\n" + "先核对已有测试入口、项目说明和可运行的定向脚本。缺少覆盖且任务范围允许时补写回归测试。"
             + "不要仅为通过检查改动项目配置，范围受限时明确说明尚未验证的行为。";
+        String relatedTestsHint = incrementalTestHint(changedFiles);
+        if (!relatedTestsHint.isEmpty()) {
+            guidance += "\n\n" + relatedTestsHint;
+        }
         return new Outcome(Status.RETRY_FIX, "项目缺少有效测试，要求先补写测试再验证", guidance, "", "", lastVerificationPath, fixAttempts,
             maxRetries);
     }
@@ -481,9 +486,18 @@ public final class IndependentVerificationGate {
         if (!excerpt.isBlank()) {
             guidance.append("\n真实命令输出摘要：\n```text\n").append(excerpt).append("\n```\n");
         }
+        String relatedTestsHint = incrementalTestHint(changedFiles);
+        if (!relatedTestsHint.isEmpty()) {
+            guidance.append('\n').append(relatedTestsHint).append('\n');
+        }
         guidance.append("\n先定位失败断言或编译错误，核对本次改动与已有行为，再用原失败用例和相邻边界验证。" + "若同一现象再次出现，换一个能区分原因的输入或检查调用方。不要删除或跳过失败用例。");
         return new Outcome(Status.RETRY_FIX, "独立验证失败（" + checkLine + "），进入第 " + fixAttempts + " 次自动修复",
             guidance.toString(), checkLine, "", lastVerificationPath, fixAttempts, maxRetries);
+    }
+
+    private String incrementalTestHint(Set<String> changedFiles) {
+        return VerifyCoordinator.formatIncrementalTestHint(verifyCoordinator.suggestIncrementalTests(workspace,
+            changedFiles, VerifyCoordinator.DEFAULT_MAX_SUGGESTED_TESTS));
     }
 
     private String saveReport(ProjectTestDetector.DetectedTestSuite detected, Set<String> changedFiles,

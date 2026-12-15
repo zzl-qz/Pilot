@@ -782,6 +782,24 @@ class CodingWorkflowEndToEndTest {
         assertTrue(loop.ledger().hasPassingVerificationAfterLastEdit(), "无测试生态目录在独立验证软放行后应在 RunLedger 记录通过事实");
     }
 
+    @Test
+    void independentVerificationFailureGuidanceIncludesIncrementalTestHints(@TempDir Path tempDir) throws Exception {
+        Files.writeString(tempDir.resolve("package.json"), "{\"scripts\":{\"test\":\"node --test\"}}");
+        Path source = tempDir.resolve("src/ledgerMath.js");
+        Path testFile = tempDir.resolve("test/ledgerMath.test.js");
+        Files.createDirectories(source.getParent());
+        Files.createDirectories(testFile.getParent());
+        Files.writeString(source, "export function computeBalance(a, b) { return a - b; }\n");
+        Files.writeString(testFile, "import { computeBalance } from '../src/ledgerMath.js';\ncomputeBalance(2, 1);\n");
+
+        IndependentVerificationGate gate = IndependentVerificationGate.create(tempDir, "ses-inc-hint", "修复余额计算", 3, 2,
+            (dir, cmd) -> new IndependentVerificationGate.CommandExecution(1, "AssertionError: expected 3 got 1"));
+
+        IndependentVerificationGate.Outcome outcome = gate.evaluate(Set.of("src/ledgerMath.js"), List.of());
+        assertEquals(IndependentVerificationGate.Status.RETRY_FIX, outcome.status());
+        assertTrue(outcome.guidance().contains("test/ledgerMath.test.js"), outcome.guidance());
+    }
+
     private static ModelResponse codingScenarioTurn(int turn, List<Message> msgs) {
         return switch (turn) {
             case 1 -> new ModelResponse("分类为简单修改", List.of(new ToolCall("c1", ToolNames.CLASSIFY_REQUEST,

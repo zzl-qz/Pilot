@@ -170,6 +170,30 @@ class VerifyCoordinatorTest {
         assertEquals(1, mochaPass.skippedCount());
     }
 
+    @Test
+    void suggestsBoundedIncrementalTestsAndFailsOpenOnInvalidWorkspace() throws IOException {
+        Path source = workspace.resolve("src/PricingService.java");
+        Path directTest = workspace.resolve("src/PricingServiceTest.java");
+        Path callerTest = workspace.resolve("src/CheckoutFlowTest.java");
+        Files.createDirectories(source.getParent());
+        Files.writeString(source, "public class PricingService { int quotePrice() { return 42; } }\n");
+        Files.writeString(directTest, "class PricingServiceTest { void check() { new PricingService(); } }\n");
+        Files.writeString(callerTest,
+            "class CheckoutFlowTest { void check() { new PricingService().quotePrice(); } }\n");
+
+        VerifyCoordinator coordinator = VerifyCoordinator.createDefault();
+        List<String> all = coordinator.suggestIncrementalTests(workspace, List.of("src/PricingService.java"), 6);
+        assertEquals(List.of("src/CheckoutFlowTest.java", "src/PricingServiceTest.java"), all);
+        assertEquals(1, coordinator.suggestIncrementalTests(workspace, List.of("src/PricingService.java"), 1).size());
+        assertTrue(VerifyCoordinator.formatIncrementalTestHint(all).contains("src/PricingServiceTest.java"));
+        assertEquals("", VerifyCoordinator.formatIncrementalTestHint(List.of()));
+
+        assertTrue(coordinator.suggestIncrementalTests(null, List.of("src/PricingService.java"), 6).isEmpty());
+        assertTrue(coordinator
+            .suggestIncrementalTests(workspace.resolve("missing"), List.of("src/PricingService.java"), 6).isEmpty());
+        assertTrue(coordinator.suggestIncrementalTests(workspace, List.of(), 6).isEmpty());
+    }
+
     private void seedSubmoduleSurefireXml() throws IOException {
         Files.writeString(workspace.resolve("pom.xml"), "<project/>", StandardCharsets.UTF_8);
         Path reportsDir = workspace.resolve("module-a/target/surefire-reports");

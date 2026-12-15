@@ -29,6 +29,7 @@ import com.pilot.core.quality.TextChange;
 import com.pilot.core.quality.VerificationCheck;
 import com.pilot.core.tool.ToolResults;
 import com.pilot.core.util.Texts;
+import com.pilot.core.verify.VerifyCoordinator;
 
 /** 收尾门：在模型声称完成时校验验证、计划、临时残留、证据与自审状态。 */
 final class CompletionGate {
@@ -62,6 +63,7 @@ final class CompletionGate {
     private final BooleanSupplier readOnlySession;
     private final boolean selfReviewEnabled;
     private final RefactorEvidenceGate evidenceGate;
+    private final VerifyCoordinator verifyCoordinator = VerifyCoordinator.createDefault();
     /** 本轮开始前就已经失败、且之后没有变化的检查。 */
     private Set<String> baselineChecks = Set.of();
     private final LintGate lintGate;
@@ -521,6 +523,12 @@ final class CompletionGate {
             String prompt = LoopPromptCatalog
                 .render("completion/verify", Map.of("changedFiles", bullets(ctx.changedFiles()), "checks", checkDesc))
                 .strip();
+            String relatedTestsHint =
+                VerifyCoordinator.formatIncrementalTestHint(verifyCoordinator.suggestIncrementalTests(ctx.workspace(),
+                    ctx.changedFiles(), VerifyCoordinator.DEFAULT_MAX_SUGGESTED_TESTS));
+            if (!relatedTestsHint.isEmpty()) {
+                prompt = prompt + "\n\n" + relatedTestsHint;
+            }
             String reason = hasCurrentVersionFailure(ctx.checks()) ? "构建或测试验证失败，已要求修复并重跑"
                 : codeDirtySincePassingCheck && hasPassingCheck(ctx.checks()) ? "最近一次代码整理后尚未重新验证，已要求重跑测试"
                     : "改动未验证，已要求先跑构建或测试";

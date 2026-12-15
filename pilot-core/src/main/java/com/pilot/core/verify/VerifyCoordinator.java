@@ -1,13 +1,21 @@
 // 已遵守 Clean Code 规范版本：v1.0
 package com.pilot.core.verify;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.regex.Pattern;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import com.pilot.core.index.CodeGraph;
+import com.pilot.core.index.CodeIndex;
 import com.pilot.core.ledger.LedgerEntry;
 import com.pilot.core.ledger.RunLedger;
 import com.pilot.core.util.Texts;
@@ -17,6 +25,10 @@ import com.pilot.kit.util.Checks;
  * 增量验证协调器：根据改动文件推导定向测试列表、选择合适的结构化解析器，并将事实写入 {@link RunLedger}。
  */
 public final class VerifyCoordinator {
+    /** 默认单次提示最多返回的增量测试推荐条数。 */
+    public static final int DEFAULT_MAX_SUGGESTED_TESTS = 6;
+    private static final Logger LOGGER = LoggerFactory.getLogger(VerifyCoordinator.class);
+    private static final Duration INDEX_REFRESH_COOLDOWN = Duration.ofSeconds(2);
     private static final Pattern EMPTY = Pattern.compile("(?im)^\\s*(?:\\[info]\\s*)?(?:"
         + "no tests? (?:found|ran|collected|to run)\\b|tests are skipped\\b|collected 0 items\\b"
         + "|tests?\\s+0\\s*[;\\r\\n]|tests?:\\s*(?:0 passed,\\s*)?0 total\\b"
@@ -25,6 +37,9 @@ public final class VerifyCoordinator {
         + "[1-9]\\d* failed\\b|[1-9]\\d* failed(?:,| in )|FAILURES!!!\\s*$)");
     private static final Pattern ANSI = Pattern.compile("\\x1b\\[[0-9;]*m");
     private final List<VerifyAdapter> adapters;
+    private final Object indexLock = new Object();
+    private Path cachedWorkspace;
+    private CodeIndex cachedIndex;
 
     /** 使用本次输出否决矛盾的零退出码。未知格式的自定义测试仍按项目约定使用退出码。 */
     public static String testCheck(String command, int exitCode, String output) {
@@ -107,6 +122,60 @@ public final class VerifyCoordinator {
         Checks.isNotNull(codeGraph,
             () -> new IllegalArgumentException("CodeGraph null is invalid: expected non-null CodeGraph"));
         return codeGraph.findRelatedTestFiles(changedRelativePaths);
+    }
+
+    /**
+     * 基于工作区增量索引推导变更文件的优先回归测试清单（Fail-Open：目录不可用或索引异常时返回空列表）。
+     *
+     * <p>示例：{@code List<String> tests = coordinator.suggestIncrementalTests(workspace, changedPaths, 6);}
+     */
+    public List<String> suggestIncrementalTests(Path workspace, Collection<String> changedRelativePaths,
+        int maxResults) {
+        if (workspace == null || !Files.isDirectory(workspace) || changedRelativePaths == null
+            || changedRelativePaths.isEmpty() || maxResults <= 0) {
+            return List.of();
+        }
+        List<String> normalizedPaths = changedRelativePaths.stream().filter(path -> !Texts.isBlank(path)).toList();
+        if (normalizedPaths.isEmpty()) {
+            return List.of();
+        }
+        try {
+            CodeIndex codeIndex = refreshWorkspaceIndex(workspace.toAbsolutePath().normalize());
+            List<String> planned = planIncrementalTests(new CodeGraph(codeIndex), normalizedPaths);
+            return planned.size() <= maxResults ? planned : List.copyOf(planned.subList(0, maxResults));
+        } catch (IOException | RuntimeException failure) {
+            LOGGER.debug("增量测试推导失败，按 Fail-Open 跳过: {}", workspace, failure);
+            return List.of();
+        }
+    }
+
+    /**
+     * 将增量测试候选清单格式化为紧凑提示块；无候选时返回空字符串。
+     *
+     * <p>示例：{@code String hint = VerifyCoordinator.formatIncrementalTestHint(List.of("src/CalcTest.java"));}
+     */
+    public static String formatIncrementalTestHint(List<String> relatedTests) {
+        if (relatedTests == null || relatedTests.isEmpty()) {
+            return "";
+        }
+        StringBuilder hint = new StringBuilder("关联候选测试（基于代码依赖图，建议优先运行）：");
+        for (String testPath : relatedTests) {
+            if (!Texts.isBlank(testPath)) {
+                hint.append("\n- ").append(testPath.strip());
+            }
+        }
+        return hint.toString();
+    }
+
+    private CodeIndex refreshWorkspaceIndex(Path normalizedWorkspace) throws IOException {
+        synchronized (indexLock) {
+            if (cachedIndex == null || !normalizedWorkspace.equals(cachedWorkspace)) {
+                cachedWorkspace = normalizedWorkspace;
+                cachedIndex = new CodeIndex(normalizedWorkspace);
+            }
+            cachedIndex.refreshWorkspace(INDEX_REFRESH_COOLDOWN);
+            return cachedIndex;
+        }
     }
 
     /**

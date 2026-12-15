@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -14,6 +15,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import com.pilot.core.lint.LintGate;
 import com.pilot.core.lint.LintRunner;
@@ -1058,5 +1060,30 @@ class CompletionGateTest {
         assertNotNull(nudge);
         assertTrue(nudge.prompt().contains("尚未展示给用户"), nudge.prompt());
         assertTrue(nudge.prompt().contains("严禁"), nudge.prompt());
+    }
+
+    @Test
+    void verificationNudgeAppendsRelatedTestHintsFromCodeGraphWithoutWeakeningGate(@TempDir Path root)
+        throws IOException {
+        Path source = root.resolve("src/main/java/demo/BillingEngine.java");
+        Path testFile = root.resolve("src/test/java/demo/BillingEngineTest.java");
+        Files.createDirectories(source.getParent());
+        Files.createDirectories(testFile.getParent());
+        Files.writeString(source, "package demo; public class BillingEngine { int calc() { return 1; } }\n");
+        Files.writeString(testFile, "package demo; class BillingEngineTest { void ok() { new BillingEngine(); } }\n");
+
+        CompletionGate gate = new CompletionGate(true, "修复计费逻辑", LintGate.disabled(), false, false);
+        CompletionGate.Nudge nudge = gate.evaluate(Set.of("src/main/java/demo/BillingEngine.java"), List.of(),
+            List.of(), List.of(), false, Map.of(), root, null);
+
+        assertNotNull(nudge);
+        assertFalse(nudge.halt());
+        assertTrue(nudge.prompt().contains("src/test/java/demo/BillingEngineTest.java"), nudge.prompt());
+
+        CompletionGate noWorkspaceGate = new CompletionGate(true, "修复计费逻辑", LintGate.disabled(), false, false);
+        CompletionGate.Nudge withoutWorkspace =
+            noWorkspaceGate.evaluate(Set.of("src/main/java/demo/BillingEngine.java"), List.of(), List.of(), List.of());
+        assertNotNull(withoutWorkspace);
+        assertFalse(withoutWorkspace.prompt().contains("关联候选测试"), withoutWorkspace.prompt());
     }
 }
