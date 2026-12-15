@@ -8,8 +8,10 @@ use serde::{Deserialize, Serialize};
 use std::io::Cursor;
 
 const MAX_INPUT_BYTES: usize = 32 * 1024 * 1024;
+const MAX_BASE64_INPUT_BYTES: usize = (MAX_INPUT_BYTES / 3 + 2) * 4;
 const MAX_DECODE_DIMENSION: u32 = 16_384;
 const MAX_DECODE_PIXELS: u64 = 64_000_000;
+const MAX_DECODE_ALLOC_BYTES: u64 = 256 * 1024 * 1024;
 const DEFAULT_MAX_DIMENSION: u32 = 2048;
 const DEFAULT_TARGET_BYTES: usize = 2_000_000;
 const DEFAULT_HARD_LIMIT_BYTES: usize = 4_500_000;
@@ -114,10 +116,23 @@ fn decode_bounded(bytes: &[u8]) -> Result<(ImageFormat, DynamicImage), String> {
     if w > MAX_DECODE_DIMENSION || h > MAX_DECODE_DIMENSION || (w as u64) * (h as u64) > MAX_DECODE_PIXELS {
         return Err(format!("图片像素尺寸超出安全上限 ({w}x{h})"));
     }
-    let decoded = ImageReader::with_format(Cursor::new(bytes), fmt)
+    let mut decode_reader = ImageReader::with_format(Cursor::new(bytes), fmt);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_DECODE_DIMENSION);
+    limits.max_image_height = Some(MAX_DECODE_DIMENSION);
+    limits.max_alloc = Some(MAX_DECODE_ALLOC_BYTES);
+    decode_reader.limits(limits);
+    let decoded = decode_reader
         .decode()
         .map_err(|e| format!("图片解码失败或已截断: {e}"))?;
     Ok((fmt, decoded))
+}
+
+fn is_animated_webp(bytes: &[u8]) -> bool {
+    if bytes.len() < 30 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
+        return false;
+    }
+    &bytes[12..16] == b"VP8X" && (bytes[20] & 0x02) != 0
 }
 
 fn is_animated_gif(bytes: &[u8]) -> bool {
@@ -225,6 +240,9 @@ fn encode_jpeg(img: &DynamicImage, quality: u8) -> Option<Vec<u8>> {
 }
 
 pub fn inspect(req: &MediaInspectRequest) -> MediaInspectResponse {
+    if req.base64.len() > MAX_BASE64_INPUT_BYTES {
+        return inspect_fail("图片体积超过安全上限");
+    }
     let Ok(bytes) = BASE64.decode(&req.base64) else {
         return inspect_fail("Base64 图片载荷非法");
     };
@@ -246,6 +264,9 @@ pub fn inspect(req: &MediaInspectRequest) -> MediaInspectResponse {
 }
 
 pub fn normalize(req: &MediaNormalizeRequest) -> MediaNormalizeResponse {
+    if req.base64.len() > MAX_BASE64_INPUT_BYTES {
+        return normalize_fail("图片体积超过安全上限");
+    }
     let Ok(bytes) = BASE64.decode(&req.base64) else {
         return normalize_fail("Base64 图片载荷非法");
     };
@@ -269,6 +290,18 @@ pub fn normalize(req: &MediaNormalizeRequest) -> MediaNormalizeResponse {
             base64: req.base64.clone(),
             mime_type: "image/gif".to_string(),
             extension: "gif".to_string(),
+            width: w,
+            height: h,
+            reencoded: false,
+            reason: String::new(),
+        };
+    }
+    if mime == "image/webp" && is_animated_webp(&bytes) && w.max(h) <= max_dim && bytes.len() <= target {
+        return MediaNormalizeResponse {
+            ok: true,
+            base64: req.base64.clone(),
+            mime_type: "image/webp".to_string(),
+            extension: "webp".to_string(),
             width: w,
             height: h,
             reencoded: false,

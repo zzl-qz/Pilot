@@ -127,4 +127,15 @@ class UnifiedDiffTest {
         assertTrue(diff.contains("@@ -77,4 +78,3 @@"));
         assertArrayEquals(new int[] {2, 2}, UnifiedDiff.countChanges(diff));
     }
+
+    @Test
+    void emptyOldOrNewTextKeepsOneBasedHunkCoordinates() {
+        String inserted = UnifiedDiff.create("empty.txt", "", "first\nsecond\n");
+        assertTrue(inserted.contains("@@ -1,0 +1,2 @@\n"), inserted);
+        assertArrayEquals(new int[] {2, 0}, UnifiedDiff.countChanges(inserted));
+
+        String cleared = UnifiedDiff.create("empty.txt", "first\nsecond\n", "");
+        assertTrue(cleared.contains("@@ -1,2 +1,0 @@\n"), cleared);
+        assertArrayEquals(new int[] {0, 2}, UnifiedDiff.countChanges(cleared));
+    }
 }

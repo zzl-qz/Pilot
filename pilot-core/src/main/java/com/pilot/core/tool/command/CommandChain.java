@@ -74,13 +74,16 @@ final class CommandChain {
         return parseSingleLine(effective, heredocBody);
     }
 
-    /** 纵深防御：调用 Rust {@code tree-sitter-bash} 真 AST 拦下 ANSI-C 转义走私与隐蔽命令/进程替换。 */
+    /** 纵深防御：调用 Rust {@code tree-sitter-bash} 真 AST 拦下超深/不可解析命令、ANSI-C 转义走私与进程替换（fail-closed）。 */
     private static String checkNativeShellAst(String command) {
         var analyzedOpt = PilotNativeShell.analyze(command);
-        if (analyzedOpt.isEmpty() || !analyzedOpt.get().parsed()) {
+        if (analyzedOpt.isEmpty()) {
             return null;
         }
         var ast = analyzedOpt.get();
+        if (!ast.parsed() || ast.depthExceeded()) {
+            return "命令语法结构过深或无法安全解析，已拒绝执行";
+        }
         if (ast.hasAnsiCString()) {
             return "命令包含 ANSI-C 转义字符串（$'...'），可能夹带换行或控制字符，已拒绝执行";
         }

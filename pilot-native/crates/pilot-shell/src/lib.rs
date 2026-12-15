@@ -13,6 +13,7 @@ pub struct ShellAnalyzeRequest {
 #[derive(Serialize)]
 pub struct ShellAnalyzeResponse {
     pub parsed: bool,
+    pub depth_exceeded: bool,
     pub has_syntax_error: bool,
     pub has_command_substitution: bool,
     pub has_process_substitution: bool,
@@ -25,6 +26,7 @@ pub struct ShellAnalyzeResponse {
 
 #[derive(Default)]
 struct Findings {
+    depth_exceeded: bool,
     has_command_substitution: bool,
     has_process_substitution: bool,
     has_subshell: bool,
@@ -40,6 +42,7 @@ fn node_text<'a>(node: Node<'_>, src: &'a [u8]) -> &'a str {
 
 fn walk(node: Node<'_>, src: &[u8], out: &mut Findings, depth: usize) {
     if depth >= MAX_AST_DEPTH {
+        out.depth_exceeded = true;
         return;
     }
     match node.kind() {
@@ -75,49 +78,34 @@ fn walk(node: Node<'_>, src: &[u8], out: &mut Findings, depth: usize) {
     }
 }
 
+fn unparsed_response() -> ShellAnalyzeResponse {
+    ShellAnalyzeResponse {
+        parsed: false,
+        depth_exceeded: false,
+        has_syntax_error: true,
+        has_command_substitution: false,
+        has_process_substitution: false,
+        has_subshell: false,
+        has_ansi_c_string: false,
+        has_background: false,
+        has_eval_or_source: false,
+        command_names: Vec::new(),
+    }
+}
+
 pub fn analyze(req: &ShellAnalyzeRequest) -> ShellAnalyzeResponse {
     if req.command.len() > MAX_COMMAND_BYTES {
-        return ShellAnalyzeResponse {
-            parsed: false,
-            has_syntax_error: true,
-            has_command_substitution: false,
-            has_process_substitution: false,
-            has_subshell: false,
-            has_ansi_c_string: false,
-            has_background: false,
-            has_eval_or_source: false,
-            command_names: Vec::new(),
-        };
+        return unparsed_response();
     }
 
     let mut parser = Parser::new();
     let lang: tree_sitter::Language = tree_sitter_bash::LANGUAGE.into();
     if parser.set_language(&lang).is_err() {
-        return ShellAnalyzeResponse {
-            parsed: false,
-            has_syntax_error: true,
-            has_command_substitution: false,
-            has_process_substitution: false,
-            has_subshell: false,
-            has_ansi_c_string: false,
-            has_background: false,
-            has_eval_or_source: false,
-            command_names: Vec::new(),
-        };
+        return unparsed_response();
     }
 
     let Some(tree) = parser.parse(&req.command, None) else {
-        return ShellAnalyzeResponse {
-            parsed: false,
-            has_syntax_error: true,
-            has_command_substitution: false,
-            has_process_substitution: false,
-            has_subshell: false,
-            has_ansi_c_string: false,
-            has_background: false,
-            has_eval_or_source: false,
-            command_names: Vec::new(),
-        };
+        return unparsed_response();
     };
 
     let root = tree.root_node();
@@ -126,7 +114,8 @@ pub fn analyze(req: &ShellAnalyzeRequest) -> ShellAnalyzeResponse {
 
     ShellAnalyzeResponse {
         parsed: true,
-        has_syntax_error: root.has_error(),
+        depth_exceeded: findings.depth_exceeded,
+        has_syntax_error: root.has_error() || findings.depth_exceeded,
         has_command_substitution: findings.has_command_substitution,
         has_process_substitution: findings.has_process_substitution,
         has_subshell: findings.has_subshell,
@@ -180,5 +169,13 @@ mod tests {
         });
         assert!(quoted.parsed);
         assert!(!quoted.has_command_substitution);
+    }
+
+    #[test]
+    fn flags_depth_exceeded_fail_closed_on_deeply_nested_shell_ast() {
+        let deep = format!("{}echo $'hi'{}", "(".repeat(280), ")".repeat(280));
+        let res = analyze(&ShellAnalyzeRequest { command: deep });
+        assert!(res.depth_exceeded);
+        assert!(res.has_syntax_error);
     }
 }

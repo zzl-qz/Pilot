@@ -332,7 +332,10 @@ class PilotNativeBridgeTest {
         var safeAst = PilotNativeShell.analyze("git status -s && rg TODO src").orElseThrow();
         assertFalse(safeAst.hasCommandSubstitution());
         assertFalse(safeAst.hasAnsiCString());
+        assertFalse(safeAst.depthExceeded());
         assertTrue(safeAst.commandNames().contains("git"));
+        var deepAst = PilotNativeShell.analyze("(".repeat(280) + "echo hi" + ")".repeat(280)).orElseThrow();
+        assertTrue(deepAst.depthExceeded(), "超深 Shell AST 必须标记 depthExceeded 触发 fail-closed");
 
         // 4. Rust SIMD image inspect & normalize
         var img = new BufferedImage(240, 120, BufferedImage.TYPE_INT_RGB);

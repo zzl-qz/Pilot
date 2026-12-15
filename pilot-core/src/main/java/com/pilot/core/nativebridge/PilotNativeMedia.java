@@ -51,9 +51,9 @@ public final class PilotNativeMedia implements ImageFiles.NativeImageCodec {
         }
         Map<String, Object> req = new LinkedHashMap<>();
         req.put("base64", Base64.getEncoder().encodeToString(bytes));
-        req.put("max_dimension", maxDimension);
-        req.put("target_bytes", targetBytes);
-        req.put("hard_limit_bytes", hardLimitBytes);
+        req.put("max_dimension", Math.max(0, maxDimension));
+        req.put("target_bytes", Math.max(0, targetBytes));
+        req.put("hard_limit_bytes", Math.max(0, hardLimitBytes));
         return PilotNativeLibrary.call("media.normalize", req).map(data -> {
             boolean ok = data.path("ok").asBoolean(false);
             if (!ok) {

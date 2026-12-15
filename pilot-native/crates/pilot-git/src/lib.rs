@@ -162,8 +162,9 @@ pub fn create_unified_diff(req: &UnifiedDiffRequest) -> Result<UnifiedDiffRespon
         let a_end = (last.3 + context).min(after_lines.len());
         let old_count = b_end - b_start;
         let new_count = a_end - a_start;
-        let old_header_start = if old_count == 0 { b_start } else { b_start + 1 };
-        let new_header_start = if new_count == 0 { a_start } else { a_start + 1 };
+        // Align with Java UnifiedDiff 1-based hunk coordinates (even when old_count or new_count is 0).
+        let old_header_start = b_start + 1;
+        let new_header_start = a_start + 1;
 
         body.push_str(&format!(
             "@@ -{old_header_start},{old_count} +{new_header_start},{new_count} @@\n"
@@ -355,23 +356,28 @@ pub fn ls_files(req: &LsFilesRequest) -> Result<LsFilesResponse, String> {
             });
         }
     };
-    if meta.len() as usize > MAX_INDEX_BYTES {
+    if meta.len() > MAX_INDEX_BYTES as u64 {
         return Err("Git index exceeds 64 MiB safety limit".to_string());
     }
     let buf = fs::read(&index_path).map_err(|e| format!("Failed to read .git/index: {e}"))?;
+    parse_git_index_bytes(&buf, req.limit)
+}
+
+fn parse_git_index_bytes(buf: &[u8], limit_opt: Option<usize>) -> Result<LsFilesResponse, String> {
     if buf.len() < 12 || &buf[0..4] != b"DIRC" {
         return Err("Invalid .git/index header".to_string());
     }
-    let version = read_u32_be(&buf, 4).ok_or("Truncated index version")?;
+    let version = read_u32_be(buf, 4).ok_or("Truncated index version")?;
     if !(2..=4).contains(&version) {
         return Err(format!("Unsupported .git/index version {version}"));
     }
-    let entry_count = read_u32_be(&buf, 8).ok_or("Truncated entry count")? as usize;
-    let limit = req.limit.unwrap_or(100_000).max(1);
+    let entry_count = read_u32_be(buf, 8).ok_or("Truncated entry count")? as usize;
+    let limit = limit_opt.unwrap_or(100_000).clamp(1, 500_000);
+    let initial_cap = entry_count.min(limit).min(buf.len() / 64).min(4096);
 
     let mut pos = 12usize;
-    let mut files = Vec::with_capacity(entry_count.min(limit));
-    let mut prev_path = String::new();
+    let mut files = Vec::with_capacity(initial_cap);
+    let mut prev_path_bytes: Vec<u8> = Vec::new();
     let mut truncated = false;
 
     for _ in 0..entry_count {
@@ -380,11 +386,10 @@ pub fn ls_files(req: &LsFilesRequest) -> Result<LsFilesResponse, String> {
             break;
         }
         let entry_start = pos;
-        // 60 fixed bytes (timestamps, dev, ino, mode, uid, gid, size, 20-byte sha1) + 2-byte flags
         if pos + 62 > buf.len() {
             break;
         }
-        let flags = read_u16_be(&buf, pos + 60).ok_or("Truncated flags")?;
+        let flags = read_u16_be(buf, pos + 60).ok_or("Truncated flags")?;
         let extended = version >= 3 && (flags & 0x4000) != 0;
         pos += 62;
         if extended {
@@ -394,21 +399,23 @@ pub fn ls_files(req: &LsFilesRequest) -> Result<LsFilesResponse, String> {
             pos += 2;
         }
 
-        let path = if version == 4 {
-            let strip_len = read_varint(&buf, &mut pos).ok_or("Truncated v4 prefix varint")?;
+        let path_bytes = if version == 4 {
+            let strip_len = read_varint(buf, &mut pos).ok_or("Truncated v4 prefix varint")?;
+            if strip_len > prev_path_bytes.len() {
+                return Err("Malformed v4 index prefix strip_len exceeds previous path length".to_string());
+            }
             let nul_rel = buf[pos..].iter().position(|&b| b == 0).ok_or("Missing v4 NUL")?;
-            let suffix = String::from_utf8_lossy(&buf[pos..pos + nul_rel]);
+            let suffix = &buf[pos..pos + nul_rel];
             pos += nul_rel + 1;
-            let keep = prev_path.len().saturating_sub(strip_len);
-            let mut full = String::with_capacity(keep + suffix.len());
-            full.push_str(&prev_path[..keep]);
-            full.push_str(&suffix);
+            let keep = prev_path_bytes.len() - strip_len;
+            let mut full = Vec::with_capacity(keep + suffix.len());
+            full.extend_from_slice(&prev_path_bytes[..keep]);
+            full.extend_from_slice(suffix);
             full
         } else {
             let nul_rel = buf[pos..].iter().position(|&b| b == 0).ok_or("Missing NUL")?;
-            let p = String::from_utf8_lossy(&buf[pos..pos + nul_rel]).to_string();
+            let p = buf[pos..pos + nul_rel].to_vec();
             pos += nul_rel + 1;
-            // v2/v3 pad entry length to multiple of 8 bytes
             let entry_len = pos - entry_start;
             let rem = entry_len % 8;
             if rem != 0 {
@@ -417,9 +424,9 @@ pub fn ls_files(req: &LsFilesRequest) -> Result<LsFilesResponse, String> {
             p
         };
 
-        prev_path = path.clone();
-        if !path.is_empty() {
-            files.push(path);
+        prev_path_bytes = path_bytes;
+        if !prev_path_bytes.is_empty() {
+            files.push(String::from_utf8_lossy(&prev_path_bytes).into_owned());
         }
     }
 
@@ -468,5 +475,68 @@ mod tests {
         .unwrap();
         assert!(tracked.is_git_repo);
         assert!(!tracked.files.is_empty());
+    }
+
+    #[test]
+    fn empty_old_and_empty_new_text_use_one_based_hunk_coordinates() {
+        let ins = create_unified_diff(&UnifiedDiffRequest {
+            path: "a.txt".to_string(),
+            old_text: Some(String::new()),
+            new_text: "first\nsecond\n".to_string(),
+            context_lines: Some(3),
+        })
+        .unwrap();
+        assert!(ins.diff.contains("@@ -1,0 +1,2 @@\n"), "{}", ins.diff);
+
+        let del = create_unified_diff(&UnifiedDiffRequest {
+            path: "a.txt".to_string(),
+            old_text: Some("first\nsecond\n".to_string()),
+            new_text: String::new(),
+            context_lines: Some(3),
+        })
+        .unwrap();
+        assert!(del.diff.contains("@@ -1,2 +1,0 @@\n"), "{}", del.diff);
+    }
+
+    #[test]
+    fn v4_index_handles_multibyte_utf8_shared_prefix_and_rejects_malformed_strip_len() {
+        // "文档一.md" (bytes: E6 96 87 E6 A1 A3 E4 B8 80 2E 6D 64)
+        // "文档七.md" (bytes: E6 96 87 E6 A1 A3 E4 B8 83 2E 6D 64)
+        // They share 8 bytes including E4 B8 (mid-UTF-8 char!), strip_len = 4, suffix = [0x83, b'.', b'm', b'd'].
+        let mut buf = Vec::new();
+        buf.extend_from_slice(b"DIRC");
+        buf.extend_from_slice(&4u32.to_be_bytes());
+        buf.extend_from_slice(&2u32.to_be_bytes());
+        // Entry 1
+        buf.extend_from_slice(&[0u8; 62]);
+        buf.push(0); // strip_len = 0
+        buf.extend_from_slice("文档一.md".as_bytes());
+        buf.push(0);
+        // Entry 2: strip last 4 bytes ("80 2E 6D 64") leaving mid-UTF-8 prefix ending in E4 B8
+        buf.extend_from_slice(&[0u8; 62]);
+        buf.push(4); // strip_len = 4
+        buf.extend_from_slice(&[0x83, b'.', b'm', b'd']);
+        buf.push(0);
+
+        let parsed = parse_git_index_bytes(&buf, None).unwrap();
+        assert_eq!(parsed.files, vec!["文档一.md".to_string(), "文档七.md".to_string()]);
+
+        // Malformed strip_len > prev_path.len() must fail cleanly without panic
+        let mut bad = Vec::new();
+        bad.extend_from_slice(b"DIRC");
+        bad.extend_from_slice(&4u32.to_be_bytes());
+        bad.extend_from_slice(&1u32.to_be_bytes());
+        bad.extend_from_slice(&[0u8; 62]);
+        bad.push(50);
+        bad.extend_from_slice(b"a\0");
+        assert!(parse_git_index_bytes(&bad, None).is_err());
+
+        // Malformed huge entry_count must NOT OOM
+        let mut huge_count = Vec::new();
+        huge_count.extend_from_slice(b"DIRC");
+        huge_count.extend_from_slice(&2u32.to_be_bytes());
+        huge_count.extend_from_slice(&u32::MAX.to_be_bytes());
+        let safe = parse_git_index_bytes(&huge_count, None).unwrap();
+        assert!(safe.files.is_empty());
     }
 }

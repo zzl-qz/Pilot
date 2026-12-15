@@ -59,8 +59,14 @@ public final class PilotNativeNlp {
         }
         List<Map<String, String>> wireDocs = new ArrayList<>(docs.size());
         for (Bm25Doc doc : docs) {
+            if (doc == null || doc.id() == null || doc.id().isBlank()) {
+                continue;
+            }
             wireDocs.add(Map.of("id", doc.id(), "title", doc.title() == null ? "" : doc.title(), "body",
                 doc.body() == null ? "" : doc.body()));
+        }
+        if (wireDocs.isEmpty()) {
+            return Optional.empty();
         }
         Map<String, Object> req = new LinkedHashMap<>();
         req.put("query", query);

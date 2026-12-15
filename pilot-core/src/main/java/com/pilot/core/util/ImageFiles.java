@@ -13,6 +13,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Iterator;
 import java.util.Optional;
+import java.util.ServiceConfigurationError;
 import java.util.ServiceLoader;
 
 import javax.imageio.IIOImage;
@@ -23,6 +24,9 @@ import javax.imageio.ImageWriter;
 import javax.imageio.stream.ImageInputStream;
 import javax.imageio.stream.MemoryCacheImageOutputStream;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 /**
  * 轻量图片文件校验与格式嗅探工具。
  *
@@ -30,6 +34,7 @@ import javax.imageio.stream.MemoryCacheImageOutputStream;
  * 避免上游模型接口因无法解码整轮请求持续返回 HTTP 400。
  */
 public final class ImageFiles {
+    private static final Logger LOG = LoggerFactory.getLogger(ImageFiles.class);
     public static final int DEFAULT_MAX_DIMENSION = 2048;
     public static final int DEFAULT_TARGET_BYTES = 2_000_000;
     public static final int DEFAULT_HARD_LIMIT_BYTES = 4_500_000;
@@ -74,8 +79,12 @@ public final class ImageFiles {
         private static final NativeImageCodec INSTANCE = discover();
 
         private static NativeImageCodec discover() {
-            for (NativeImageCodec codec : ServiceLoader.load(NativeImageCodec.class)) {
-                return codec;
+            try {
+                for (NativeImageCodec codec : ServiceLoader.load(NativeImageCodec.class)) {
+                    return codec;
+                }
+            } catch (ServiceConfigurationError | LinkageError | RuntimeException e) {
+                LOG.debug("加载原生图片编解码 SPI 失败，将回退至纯 Java ImageIO：{}", e.getMessage());
             }
             return null;
         }
@@ -159,19 +168,29 @@ public final class ImageFiles {
      * 消除截断尾部、异常色彩配置或假扩展名。
      */
     public static Normalization normalize(byte[] rawBytes, int maxDimension, int targetBytes, int hardLimitBytes) {
-        Inspection info = inspect(rawBytes);
-        if (!info.valid()) {
-            return Normalization.fail(info.reason());
+        if (rawBytes == null || rawBytes.length == 0) {
+            return Normalization.fail("图片文件为空");
         }
         int maxDim = maxDimension > 0 ? maxDimension : DEFAULT_MAX_DIMENSION;
         int target = targetBytes > 0 ? targetBytes : DEFAULT_TARGET_BYTES;
         int hard = hardLimitBytes > 0 ? Math.max(target, hardLimitBytes) : Math.max(target, DEFAULT_HARD_LIMIT_BYTES);
         NativeImageCodec nativeCodec = NativeCodecHolder.INSTANCE;
-        if (nativeCodec != null) {
+        if (nativeCodec != null && !hasTiffMagic(rawBytes)) {
             Optional<Normalization> nativeNorm = nativeCodec.normalizeImage(rawBytes, maxDim, target, hard);
-            if (nativeNorm.isPresent() && nativeNorm.get().ok()) {
-                return nativeNorm.get();
+            if (nativeNorm.isPresent()) {
+                Normalization result = nativeNorm.get();
+                if (result.ok()) {
+                    return result;
+                }
+                // 仅对无法被像素解码的最小合成 WebP 头允许走后续 Java 头校验透传；像素炸弹/损坏图直接 fail-closed 防 ImageIO OOM
+                if (!hasWebpMagic(rawBytes)) {
+                    return result;
+                }
             }
+        }
+        Inspection info = inspect(rawBytes);
+        if (!info.valid()) {
+            return Normalization.fail(info.reason());
         }
         BufferedImage decoded = tryDecode(rawBytes);
         if (decoded == null) {

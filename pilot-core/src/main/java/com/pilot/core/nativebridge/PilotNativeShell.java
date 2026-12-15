@@ -11,9 +11,9 @@ import tools.jackson.databind.JsonNode;
  * 进程内 Rust {@code tree-sitter-bash} 真 Shell AST 静态安全分析桥接。
  */
 public final class PilotNativeShell {
-    public record ShellAstAnalysis(boolean parsed, boolean hasSyntaxError, boolean hasCommandSubstitution,
-        boolean hasProcessSubstitution, boolean hasSubshell, boolean hasAnsiCString, boolean hasBackground,
-        boolean hasEvalOrSource, List<String> commandNames) {
+    public record ShellAstAnalysis(boolean parsed, boolean depthExceeded, boolean hasSyntaxError,
+        boolean hasCommandSubstitution, boolean hasProcessSubstitution, boolean hasSubshell, boolean hasAnsiCString,
+        boolean hasBackground, boolean hasEvalOrSource, List<String> commandNames) {
     }
 
     private PilotNativeShell() {
@@ -33,7 +33,8 @@ public final class PilotNativeShell {
                 }
             }
             return new ShellAstAnalysis(data.path("parsed").asBoolean(false),
-                data.path("has_syntax_error").asBoolean(false), data.path("has_command_substitution").asBoolean(false),
+                data.path("depth_exceeded").asBoolean(false), data.path("has_syntax_error").asBoolean(false),
+                data.path("has_command_substitution").asBoolean(false),
                 data.path("has_process_substitution").asBoolean(false), data.path("has_subshell").asBoolean(false),
                 data.path("has_ansi_c_string").asBoolean(false), data.path("has_background").asBoolean(false),
                 data.path("has_eval_or_source").asBoolean(false), List.copyOf(names));
