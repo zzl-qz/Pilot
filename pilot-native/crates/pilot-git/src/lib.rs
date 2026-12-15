@@ -6,6 +6,10 @@ use std::path::{Path, PathBuf};
 
 const MAX_DIFF_BYTES: usize = 16 * 1024 * 1024;
 const MAX_INDEX_BYTES: usize = 64 * 1024 * 1024;
+const MAX_INDEX_PATH_BYTES: usize = 4096;
+const MAX_INDEX_OUTPUT_BYTES: usize = 64 * 1024 * 1024;
+const MAX_GIT_META_FILE_BYTES: u64 = 64 * 1024;
+const MAX_PACKED_REFS_BYTES: u64 = 64 * 1024 * 1024;
 const DEFAULT_CONTEXT: usize = 3;
 
 #[derive(Deserialize)]
@@ -53,7 +57,7 @@ pub struct LsFilesResponse {
 }
 
 fn normalize_rel_path(path: &str) -> String {
-    let mut s = path.replace('\\', "/");
+    let mut s = path.replace('\\', "/").replace(['\r', '\n', '\0'], "");
     while s.starts_with("./") {
         s = s[2..].to_string();
     }
@@ -64,8 +68,10 @@ fn split_lines_preserve(text: &str) -> Vec<&str> {
     if text.is_empty() {
         return Vec::new();
     }
-    let normalized = text.strip_suffix('\n').unwrap_or(text);
-    let normalized = normalized.strip_suffix('\r').unwrap_or(normalized);
+    let normalized = text
+        .strip_suffix("\r\n")
+        .or_else(|| text.strip_suffix('\n'))
+        .unwrap_or(text);
     normalized
         .split('\n')
         .map(|l| l.strip_suffix('\r').unwrap_or(l))
@@ -74,7 +80,7 @@ fn split_lines_preserve(text: &str) -> Vec<&str> {
 
 pub fn create_unified_diff(req: &UnifiedDiffRequest) -> Result<UnifiedDiffResponse, String> {
     let old_len = req.old_text.as_ref().map_or(0, String::len);
-    if old_len + req.new_text.len() > MAX_DIFF_BYTES {
+    if old_len.saturating_add(req.new_text.len()) > MAX_DIFF_BYTES {
         return Err("Diff input exceeds 16 MiB safety limit".to_string());
     }
     let target = normalize_rel_path(&req.path);
@@ -211,30 +217,67 @@ pub fn create_unified_diff(req: &UnifiedDiffRequest) -> Result<UnifiedDiffRespon
     })
 }
 
+fn read_bounded_text(path: &Path, max_bytes: u64) -> Option<String> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > max_bytes {
+        return None;
+    }
+    fs::read_to_string(path).ok()
+}
+
+fn resolve_abs_dir(path: &Path) -> PathBuf {
+    if let Ok(canon) = fs::canonicalize(path) {
+        return canon;
+    }
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    }
+}
+
 fn discover_git_dir(workspace: &Path) -> Option<(PathBuf, PathBuf)> {
-    let mut cursor = workspace.to_path_buf();
+    let mut cursor = resolve_abs_dir(workspace);
+    if cursor.is_file() {
+        cursor.pop();
+    }
     for _ in 0..32 {
         let dot_git = cursor.join(".git");
         if dot_git.is_dir() {
             return Some((dot_git.clone(), dot_git));
         }
         if dot_git.is_file() {
-            let content = fs::read_to_string(&dot_git).ok()?;
-            let raw = content.trim().strip_prefix("gitdir:")?.trim();
-            let resolved = if Path::new(raw).is_absolute() {
+            let content = read_bounded_text(&dot_git, MAX_GIT_META_FILE_BYTES)?;
+            let first_line = content.lines().next()?.trim();
+            let raw = first_line.strip_prefix("gitdir:")?.trim();
+            if raw.is_empty() || raw.contains('\0') {
+                return None;
+            }
+            let joined = if Path::new(raw).is_absolute() {
                 PathBuf::from(raw)
             } else {
                 cursor.join(raw)
             };
-            let common = fs::read_to_string(resolved.join("commondir"))
-                .ok()
-                .map(|c| {
-                    let p = Path::new(c.trim());
-                    if p.is_absolute() {
+            let resolved = fs::canonicalize(&joined).unwrap_or(joined);
+            if !resolved.is_dir() {
+                return None;
+            }
+            let common = read_bounded_text(&resolved.join("commondir"), MAX_GIT_META_FILE_BYTES)
+                .and_then(|c| {
+                    let trimmed = c.lines().next()?.trim();
+                    if trimmed.is_empty() || trimmed.contains('\0') {
+                        return None;
+                    }
+                    let p = Path::new(trimmed);
+                    let candidate = if p.is_absolute() {
                         p.to_path_buf()
                     } else {
                         resolved.join(p)
-                    }
+                    };
+                    let canon = fs::canonicalize(&candidate).unwrap_or(candidate);
+                    canon.is_dir().then_some(canon)
                 })
                 .unwrap_or_else(|| resolved.clone());
             return Some((resolved, common));
@@ -246,25 +289,56 @@ fn discover_git_dir(workspace: &Path) -> Option<(PathBuf, PathBuf)> {
     None
 }
 
+fn is_valid_git_sha(s: &str) -> bool {
+    (s.len() == 40 || s.len() == 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn is_safe_ref_name(ref_name: &str) -> bool {
+    if ref_name.is_empty()
+        || ref_name.starts_with('/')
+        || ref_name.contains('\0')
+        || ref_name.contains('\\')
+    {
+        return false;
+    }
+    ref_name
+        .split('/')
+        .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
+}
+
 fn resolve_ref_sha(git_dir: &Path, common_dir: &Path, ref_name: &str) -> String {
+    resolve_ref_sha_depth(git_dir, common_dir, ref_name, 0)
+}
+
+fn resolve_ref_sha_depth(git_dir: &Path, common_dir: &Path, ref_name: &str, depth: usize) -> String {
+    if depth >= 4 || !is_safe_ref_name(ref_name) {
+        return String::new();
+    }
     for base in [git_dir, common_dir] {
         let ref_file = base.join(ref_name);
-        if let Ok(raw) = fs::read_to_string(&ref_file) {
+        if let Some(raw) = read_bounded_text(&ref_file, MAX_GIT_META_FILE_BYTES) {
             let trimmed = raw.trim();
-            if trimmed.len() >= 40 {
+            if let Some(target) = trimmed.strip_prefix("ref:") {
+                let next_ref = target.trim();
+                let resolved = resolve_ref_sha_depth(git_dir, common_dir, next_ref, depth + 1);
+                if !resolved.is_empty() {
+                    return resolved;
+                }
+            } else if is_valid_git_sha(trimmed) {
                 return trimmed.to_string();
             }
         }
     }
-    if let Ok(packed) = fs::read_to_string(common_dir.join("packed-refs")) {
+    if let Some(packed) = read_bounded_text(&common_dir.join("packed-refs"), MAX_PACKED_REFS_BYTES) {
         for line in packed.lines() {
             let l = line.trim();
             if l.is_empty() || l.starts_with('#') || l.starts_with('^') {
                 continue;
             }
-            if let Some((sha, name)) = l.split_once(' ') {
-                if name.trim() == ref_name {
-                    return sha.trim().to_string();
+            let mut parts = l.split_whitespace();
+            if let (Some(sha), Some(name)) = (parts.next(), parts.next()) {
+                if name == ref_name && is_valid_git_sha(sha) {
+                    return sha.to_string();
                 }
             }
         }
@@ -284,7 +358,7 @@ pub fn repo_info(req: &RepoInfoRequest) -> RepoInfoResponse {
         };
     };
 
-    let head_raw = fs::read_to_string(git_dir.join("HEAD")).unwrap_or_default();
+    let head_raw = read_bounded_text(&git_dir.join("HEAD"), MAX_GIT_META_FILE_BYTES).unwrap_or_default();
     let head = head_raw.trim();
     if let Some(ref_name) = head.strip_prefix("ref:") {
         let ref_clean = ref_name.trim();
@@ -301,34 +375,41 @@ pub fn repo_info(req: &RepoInfoRequest) -> RepoInfoResponse {
             detached: false,
         }
     } else {
+        let sha = if is_valid_git_sha(head) {
+            head.to_string()
+        } else {
+            String::new()
+        };
         RepoInfoResponse {
             is_git_repo: true,
             git_dir: git_dir.to_string_lossy().to_string(),
             branch: String::new(),
-            head_sha: head.to_string(),
-            detached: !head.is_empty(),
+            detached: !sha.is_empty(),
+            head_sha: sha,
         }
     }
 }
 
 fn read_u32_be(buf: &[u8], pos: usize) -> Option<u32> {
-    let slice: [u8; 4] = buf.get(pos..pos + 4)?.try_into().ok()?;
+    let end = pos.checked_add(4)?;
+    let slice: [u8; 4] = buf.get(pos..end)?.try_into().ok()?;
     Some(u32::from_be_bytes(slice))
 }
 
 fn read_u16_be(buf: &[u8], pos: usize) -> Option<u16> {
-    let slice: [u8; 2] = buf.get(pos..pos + 2)?.try_into().ok()?;
+    let end = pos.checked_add(2)?;
+    let slice: [u8; 2] = buf.get(pos..end)?.try_into().ok()?;
     Some(u16::from_be_bytes(slice))
 }
 
 fn read_varint(buf: &[u8], pos: &mut usize) -> Option<usize> {
     let mut b = *buf.get(*pos)?;
-    *pos += 1;
+    *pos = pos.checked_add(1)?;
     let mut val = (b & 0x7f) as usize;
     while (b & 0x80) != 0 {
         val = val.checked_add(1)?.checked_shl(7)?;
         b = *buf.get(*pos)?;
-        *pos += 1;
+        *pos = pos.checked_add(1)?;
         val |= (b & 0x7f) as usize;
     }
     Some(val)
@@ -376,8 +457,9 @@ fn parse_git_index_bytes(buf: &[u8], limit_opt: Option<usize>) -> Result<LsFiles
     let initial_cap = entry_count.min(limit).min(buf.len() / 64).min(4096);
 
     let mut pos = 12usize;
-    let mut files = Vec::with_capacity(initial_cap);
+    let mut files: Vec<String> = Vec::with_capacity(initial_cap);
     let mut prev_path_bytes: Vec<u8> = Vec::new();
+    let mut total_output_bytes = 0usize;
     let mut truncated = false;
 
     for _ in 0..entry_count {
@@ -386,17 +468,19 @@ fn parse_git_index_bytes(buf: &[u8], limit_opt: Option<usize>) -> Result<LsFiles
             break;
         }
         let entry_start = pos;
-        if pos + 62 > buf.len() {
-            break;
+        let fixed_end = pos.checked_add(62).ok_or("Index offset overflow")?;
+        if fixed_end > buf.len() {
+            return Err("Truncated .git/index entry header".to_string());
         }
         let flags = read_u16_be(buf, pos + 60).ok_or("Truncated flags")?;
         let extended = version >= 3 && (flags & 0x4000) != 0;
-        pos += 62;
+        pos = fixed_end;
         if extended {
-            if pos + 2 > buf.len() {
-                break;
+            let ext_end = pos.checked_add(2).ok_or("Index offset overflow")?;
+            if ext_end > buf.len() {
+                return Err("Truncated .git/index extended flags".to_string());
             }
-            pos += 2;
+            pos = ext_end;
         }
 
         let path_bytes = if version == 4 {
@@ -404,29 +488,55 @@ fn parse_git_index_bytes(buf: &[u8], limit_opt: Option<usize>) -> Result<LsFiles
             if strip_len > prev_path_bytes.len() {
                 return Err("Malformed v4 index prefix strip_len exceeds previous path length".to_string());
             }
-            let nul_rel = buf[pos..].iter().position(|&b| b == 0).ok_or("Missing v4 NUL")?;
+            let nul_rel = buf
+                .get(pos..)
+                .and_then(|s| s.iter().position(|&b| b == 0))
+                .ok_or("Missing v4 NUL")?;
             let suffix = &buf[pos..pos + nul_rel];
-            pos += nul_rel + 1;
+            pos = pos.checked_add(nul_rel + 1).ok_or("Index offset overflow")?;
             let keep = prev_path_bytes.len() - strip_len;
-            let mut full = Vec::with_capacity(keep + suffix.len());
+            let full_len = keep.checked_add(suffix.len()).ok_or("Path length overflow")?;
+            if full_len > MAX_INDEX_PATH_BYTES {
+                return Err("Git index entry path exceeds safety limit".to_string());
+            }
+            let mut full = Vec::with_capacity(full_len);
             full.extend_from_slice(&prev_path_bytes[..keep]);
             full.extend_from_slice(suffix);
             full
         } else {
-            let nul_rel = buf[pos..].iter().position(|&b| b == 0).ok_or("Missing NUL")?;
+            let nul_rel = buf
+                .get(pos..)
+                .and_then(|s| s.iter().position(|&b| b == 0))
+                .ok_or("Missing NUL")?;
+            if nul_rel > MAX_INDEX_PATH_BYTES {
+                return Err("Git index entry path exceeds safety limit".to_string());
+            }
             let p = buf[pos..pos + nul_rel].to_vec();
-            pos += nul_rel + 1;
+            pos = pos.checked_add(nul_rel + 1).ok_or("Index offset overflow")?;
             let entry_len = pos - entry_start;
             let rem = entry_len % 8;
             if rem != 0 {
-                pos += 8 - rem;
+                let pad = 8 - rem;
+                pos = pos.checked_add(pad).ok_or("Index padding overflow")?;
+                if pos > buf.len() {
+                    return Err("Truncated .git/index entry padding".to_string());
+                }
             }
             p
         };
 
         prev_path_bytes = path_bytes;
         if !prev_path_bytes.is_empty() {
-            files.push(String::from_utf8_lossy(&prev_path_bytes).into_owned());
+            let decoded = String::from_utf8_lossy(&prev_path_bytes);
+            // Deduplicate consecutive merge-conflict stage entries (stages 1/2/3 share the same path).
+            if files.last().map(String::as_str) != Some(decoded.as_ref()) {
+                total_output_bytes = total_output_bytes.saturating_add(decoded.len());
+                if total_output_bytes > MAX_INDEX_OUTPUT_BYTES {
+                    truncated = true;
+                    break;
+                }
+                files.push(decoded.into_owned());
+            }
         }
     }
 
@@ -531,12 +641,134 @@ mod tests {
         bad.extend_from_slice(b"a\0");
         assert!(parse_git_index_bytes(&bad, None).is_err());
 
-        // Malformed huge entry_count must NOT OOM
+        // Malformed huge entry_count must fail cleanly without OOM
         let mut huge_count = Vec::new();
         huge_count.extend_from_slice(b"DIRC");
         huge_count.extend_from_slice(&2u32.to_be_bytes());
         huge_count.extend_from_slice(&u32::MAX.to_be_bytes());
-        let safe = parse_git_index_bytes(&huge_count, None).unwrap();
-        assert!(safe.files.is_empty());
+        assert!(parse_git_index_bytes(&huge_count, None).is_err());
+
+        // Corrupt header and unsupported version must fail cleanly
+        assert!(parse_git_index_bytes(b"NOPE", None).is_err());
+        let mut bad_ver = Vec::new();
+        bad_ver.extend_from_slice(b"DIRC");
+        bad_ver.extend_from_slice(&5u32.to_be_bytes());
+        bad_ver.extend_from_slice(&0u32.to_be_bytes());
+        assert!(parse_git_index_bytes(&bad_ver, None).is_err());
+    }
+
+    #[test]
+    fn v3_index_supports_extended_flags_and_deduplicates_merge_stages() {
+        fn push_v2_v3_entry(buf: &mut Vec<u8>, flags: u16, extended: bool, name: &[u8]) {
+            let start = buf.len();
+            buf.extend_from_slice(&[0u8; 60]);
+            buf.extend_from_slice(&flags.to_be_bytes());
+            if extended {
+                buf.extend_from_slice(&0u16.to_be_bytes());
+            }
+            buf.extend_from_slice(name);
+            buf.push(0);
+            let rem = (buf.len() - start) % 8;
+            if rem != 0 {
+                buf.resize(buf.len() + (8 - rem), 0);
+            }
+        }
+
+        let mut buf = Vec::new();
+        buf.extend_from_slice(b"DIRC");
+        buf.extend_from_slice(&3u32.to_be_bytes());
+        buf.extend_from_slice(&3u32.to_be_bytes());
+        // Entry 1: extended flag set (0x4000) + stage 1
+        push_v2_v3_entry(&mut buf, 0x4000 | (1 << 12), true, b"conflict.rs");
+        // Entry 2: same path stage 2 -> must deduplicate
+        push_v2_v3_entry(&mut buf, 2 << 12, false, b"conflict.rs");
+        // Entry 3: normal entry
+        push_v2_v3_entry(&mut buf, 0, false, b"src/lib.rs");
+
+        let parsed = parse_git_index_bytes(&buf, None).unwrap();
+        assert_eq!(parsed.files, vec!["conflict.rs".to_string(), "src/lib.rs".to_string()]);
+
+        // Truncated entry padding must fail cleanly
+        let mut trunc = buf.clone();
+        trunc.pop();
+        assert!(parse_git_index_bytes(&trunc, None).is_err());
+    }
+
+    #[test]
+    fn resolves_worktree_relative_gitdir_commondir_and_packed_refs() {
+        let dir = std::env::temp_dir().join(format!("pilot-git-wt-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let common = dir.join("main/.git");
+        let wt_git = common.join("worktrees/feat");
+        let wt_dir = dir.join("wt-feat/nested/sub");
+        fs::create_dir_all(&wt_git).unwrap();
+        fs::create_dir_all(&wt_dir).unwrap();
+
+        // Worktree .git file using relative gitdir: path
+        fs::write(
+            dir.join("wt-feat/.git"),
+            "gitdir: ../main/.git/worktrees/feat\r\n",
+        )
+        .unwrap();
+        fs::write(wt_git.join("commondir"), "../..\n").unwrap();
+        fs::write(wt_git.join("HEAD"), "ref: refs/heads/feature/demo\n").unwrap();
+
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        let peeled = "fedcba9876543210fedcba9876543210fedcba98";
+        fs::write(
+            common.join("packed-refs"),
+            format!(
+                "# pack-refs with: peeled fully-peeled sorted\n\
+                 {sha} refs/tags/v1.0\n\
+                 ^{peeled}\n\
+                 {sha}   refs/heads/feature/demo\n"
+            ),
+        )
+        .unwrap();
+
+        let info = repo_info(&RepoInfoRequest {
+            workspace: wt_dir.to_string_lossy().to_string(),
+        });
+        assert!(info.is_git_repo);
+        assert!(!info.detached);
+        assert_eq!(info.branch, "feature/demo");
+        assert_eq!(info.head_sha, sha);
+
+        // Path traversal in HEAD ref must not escape git_dir
+        assert!(!is_safe_ref_name("../../etc/passwd"));
+        assert!(!is_safe_ref_name("/abs/ref"));
+        assert!(is_safe_ref_name("refs/heads/main"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn handles_crlf_no_trailing_newline_and_long_lines_in_unified_diff() {
+        // CRLF-only change yields empty diff
+        let crlf_same = create_unified_diff(&UnifiedDiffRequest {
+            path: "dir/file.txt\nFAKE".to_string(),
+            old_text: Some("alpha\r\nbeta\r\n".to_string()),
+            new_text: "alpha\nbeta\n".to_string(),
+            context_lines: Some(3),
+        })
+        .unwrap();
+        assert!(crlf_same.diff.is_empty());
+        assert_eq!(crlf_same.added, 0);
+        assert_eq!(crlf_same.removed, 0);
+
+        // No trailing newline + super-long 200 KiB line + sanitized path header
+        let long_a = "a".repeat(200_000);
+        let long_b = format!("{long_a}_tail");
+        let res = create_unified_diff(&UnifiedDiffRequest {
+            path: "./sub/long.txt\r\nINJECT".to_string(),
+            old_text: Some(format!("head\n{long_a}")),
+            new_text: format!("head\n{long_b}"),
+            context_lines: Some(2),
+        })
+        .unwrap();
+        assert_eq!(res.added, 1);
+        assert_eq!(res.removed, 1);
+        assert!(res.diff.starts_with("diff --git a/sub/long.txtINJECT b/sub/long.txtINJECT\n"));
+        assert!(!res.diff.lines().any(|l| l == "INJECT"));
     }
 }
