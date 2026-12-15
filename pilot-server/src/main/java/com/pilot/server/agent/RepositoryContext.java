@@ -19,6 +19,7 @@ import java.util.stream.Stream;
 import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.lint.ProjectLint;
 import com.pilot.core.message.Message;
+import com.pilot.core.nativebridge.PilotNativeGit;
 import com.pilot.core.prompt.PromptLibrary;
 import com.pilot.core.util.Sha256;
 import com.pilot.server.config.AgentProperties;
@@ -121,8 +122,28 @@ final class RepositoryContext {
             return new RepoState(false, NON_GIT, null, "");
         }
         String status = runGit(root, "status", "--porcelain=v1", "-uall");
+        var nativeRepo = PilotNativeGit.repoInfo(root).filter(PilotNativeGit.RepoInfo::gitRepo);
+        if (nativeRepo.isPresent()) {
+            PilotNativeGit.RepoInfo info = nativeRepo.get();
+            String head = info.headSha() == null ? "" : info.headSha().strip();
+            return new RepoState(true, formatNativeBranch(info), status, head);
+        }
         String head = runGit(root, "rev-parse", "HEAD");
         return new RepoState(true, branchName(root), status, head == null ? "" : head.strip());
+    }
+
+    private static String formatNativeBranch(PilotNativeGit.RepoInfo info) {
+        if (!info.detached() && info.branch() != null && !info.branch().isBlank()) {
+            return info.branch().strip();
+        }
+        if (info.detached()) {
+            String sha = info.headSha() == null ? "" : info.headSha().strip();
+            if (!sha.isEmpty()) {
+                return "detached@" + sha.substring(0, Math.min(7, sha.length()));
+            }
+            return "detached";
+        }
+        return "unknown";
     }
 
     private static String sessionFingerprint(Path root, RepoState state, boolean lintEnabled) {

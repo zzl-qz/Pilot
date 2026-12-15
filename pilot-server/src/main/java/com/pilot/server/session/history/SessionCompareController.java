@@ -28,6 +28,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.multi.UnifiedDiff;
+import com.pilot.core.nativebridge.PilotNativeLibrary;
 import com.pilot.core.session.SessionService;
 import com.pilot.core.session.model.Session;
 import com.pilot.core.session.model.SessionStatus;
@@ -199,10 +200,14 @@ public class SessionCompareController {
             if (leftText == null || rightText == null) {
                 return new FileDiff(relPath, "M", 0, 0, "");
             }
-            patch = gitBudget[0] > 0 ? runGitNoIndexDiff(leftFile, rightFile, relPath) : null;
-            gitBudget[0] = patch != null ? Math.max(0, gitBudget[0] - 1) : 0;
-            if (patch == null) {
+            if (PilotNativeLibrary.isAvailable()) {
                 patch = UnifiedDiff.create(relPath, leftText, rightText);
+            } else {
+                patch = gitBudget[0] > 0 ? runGitNoIndexDiff(leftFile, rightFile, relPath) : null;
+                gitBudget[0] = patch != null ? Math.max(0, gitBudget[0] - 1) : 0;
+                if (patch == null) {
+                    patch = UnifiedDiff.create(relPath, leftText, rightText);
+                }
             }
         }
         int[] counts = UnifiedDiff.countChanges(patch);

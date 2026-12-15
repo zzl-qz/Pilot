@@ -23,6 +23,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import com.pilot.core.exec.ProcessSupport;
+import com.pilot.core.nativebridge.PilotNativeLibrary;
+import com.pilot.core.nativebridge.PilotNativeSearch;
 import com.pilot.core.permission.SensitiveFileGuard;
 import com.pilot.core.tool.file.SearchTool;
 import com.pilot.core.util.Texts;
@@ -236,8 +238,12 @@ final class PreFlightLocator {
 
     private Map<String, Map<String, ContentHit>> findContent(ScanContext base, List<Anchor> contentAnchors,
         long hardDeadline) {
-        Map<String, Map<String, ContentHit>> hitsByAnchor = allowRipgrep
-            ? runRipgrepBatch(base.root(), base.validator(), contentAnchors, hardDeadline, base.timedOut()) : null;
+        Map<String, Map<String, ContentHit>> hitsByAnchor = allowRipgrep && PilotNativeLibrary.isAvailable()
+            ? runNativeSearchBatch(base.root(), base.validator(), contentAnchors) : null;
+        if (hitsByAnchor == null && allowRipgrep && System.nanoTime() < hardDeadline) {
+            hitsByAnchor =
+                runRipgrepBatch(base.root(), base.validator(), contentAnchors, hardDeadline, base.timedOut());
+        }
         if (hitsByAnchor == null && allowRipgrep && Files.exists(base.root().resolve(".git"))
             && System.nanoTime() < hardDeadline) {
             hitsByAnchor =
@@ -461,6 +467,34 @@ final class PreFlightLocator {
         }
     }
 
+    private void recordCandidateRelativePath(ScanContext scan, String rawRelative, List<PreparedAnchor> fileAnchors,
+        List<PreparedAnchor> stemAnchors) {
+        String relative = stripLeadingDotSlash(rawRelative.strip().replace('\\', '/'));
+        if (relative.isEmpty()) {
+            return;
+        }
+        int slash = relative.lastIndexOf('/');
+        String fileName = slash >= 0 ? relative.substring(slash + 1) : relative;
+        FileMatch match = matchFileAnchors(relative, fileName, fileAnchors, stemAnchors);
+        if (match == null) {
+            return;
+        }
+        Path resolved;
+        try {
+            resolved = scan.validator().resolve(relative);
+            if (!scan.validator().allows(resolved) || Files.isSymbolicLink(resolved)
+                || !Files.isRegularFile(resolved)) {
+                return;
+            }
+        } catch (RuntimeException invalid) {
+            return;
+        }
+        String display = scan.validator().display(resolved);
+        if (!isSensitivePath(display) && !scan.excluded().contains(display)) {
+            recordFileMatch(display, match, scan.scores(), scan.reasons());
+        }
+    }
+
     private boolean scanGitFileNames(ScanContext scan, List<PreparedAnchor> fileAnchors,
         List<PreparedAnchor> stemAnchors) {
         long remainingMs = Math.max(15L, TimeUnit.NANOSECONDS.toMillis(scan.deadline() - System.nanoTime()));
@@ -474,31 +508,7 @@ final class PreFlightLocator {
                 return false;
             }
             for (String rawLine : captured.output().lines().toList()) {
-                String relative = stripLeadingDotSlash(rawLine.strip().replace('\\', '/'));
-                if (relative.isEmpty()) {
-                    continue;
-                }
-                int slash = relative.lastIndexOf('/');
-                String fileName = slash >= 0 ? relative.substring(slash + 1) : relative;
-                // 先在纯内存完成文件名/类型定义名匹配，再对命中的极少数候选执行磁盘路径与权限校验，避免全仓上千次系统调用拖慢超时。
-                FileMatch match = matchFileAnchors(relative, fileName, fileAnchors, stemAnchors);
-                if (match == null) {
-                    continue;
-                }
-                Path resolved;
-                try {
-                    resolved = scan.validator().resolve(relative);
-                    if (!scan.validator().allows(resolved) || Files.isSymbolicLink(resolved)
-                        || !Files.isRegularFile(resolved)) {
-                        continue;
-                    }
-                } catch (RuntimeException invalid) {
-                    continue;
-                }
-                String display = scan.validator().display(resolved);
-                if (!isSensitivePath(display) && !scan.excluded().contains(display)) {
-                    recordFileMatch(display, match, scan.scores(), scan.reasons());
-                }
+                recordCandidateRelativePath(scan, rawLine, fileAnchors, stemAnchors);
             }
             return true;
         } catch (IOException e) {
@@ -594,28 +604,73 @@ final class PreFlightLocator {
             } catch (NumberFormatException ignored) {
                 continue;
             }
-            Path resolved;
-            try {
-                resolved = validator.resolve(rawFile);
-                if (!validator.allows(resolved) || Files.isSymbolicLink(resolved)) {
-                    continue;
-                }
-            } catch (RuntimeException invalid) {
-                continue;
+            recordLineMatch(validator, anchors, hitsByAnchor, rawFile, lineNo, line.substring(second + 1));
+        }
+        return hitsByAnchor;
+    }
+
+    private static void recordLineMatch(PathValidator validator, List<Anchor> anchors,
+        Map<String, Map<String, ContentHit>> hitsByAnchor, String rawFile, int lineNo, String content) {
+        Path resolved;
+        try {
+            resolved = validator.resolve(rawFile);
+            if (!validator.allows(resolved) || Files.isSymbolicLink(resolved)) {
+                return;
             }
-            String display = validator.display(resolved);
-            if (isSensitivePath(display)) {
-                continue;
+        } catch (RuntimeException invalid) {
+            return;
+        }
+        String display = validator.display(resolved);
+        if (isSensitivePath(display)) {
+            return;
+        }
+        for (Anchor anchor : anchors) {
+            if (content.contains(anchor.text())) {
+                hitsByAnchor.computeIfAbsent(anchor.text(), ignored -> new LinkedHashMap<>()).putIfAbsent(display,
+                    ContentHit.from(anchor, display, lineNo, content));
             }
-            String content = line.substring(second + 1);
-            for (Anchor anchor : anchors) {
-                if (content.contains(anchor.text())) {
-                    hitsByAnchor.computeIfAbsent(anchor.text(), ignored -> new LinkedHashMap<>()).putIfAbsent(display,
-                        ContentHit.from(anchor, display, lineNo, content));
-                }
+        }
+    }
+
+    /** 进程内 Rust 并行检索全部内容锚点（零外部 rg / git grep 子进程开销）；若命中过多截断则安全回退。 */
+    private Map<String, Map<String, ContentHit>> runNativeSearchBatch(Path root, PathValidator validator,
+        List<Anchor> anchors) {
+        if (anchors.isEmpty()) {
+            return Map.of();
+        }
+        StringBuilder pattern = new StringBuilder();
+        for (Anchor anchor : anchors) {
+            if (!pattern.isEmpty()) {
+                pattern.append('|');
+            }
+            pattern.append(escapeRustRegexLiteral(anchor.text()));
+        }
+        var spec = new PilotNativeSearch.ContentSearchSpec(root, root, pattern.toString(), null, 0, 1_200,
+            SearchTool.SKIPPED_DIRECTORIES);
+        var nativeRes = PilotNativeSearch.searchContent(spec);
+        if (nativeRes.isEmpty() || nativeRes.get().truncated()) {
+            return null;
+        }
+        Map<String, Map<String, ContentHit>> hitsByAnchor = new LinkedHashMap<>();
+        for (PilotNativeSearch.ContentLine line : nativeRes.get().lines()) {
+            if (!line.context()) {
+                String rawFile = stripLeadingDotSlash(line.path().replace('\\', '/'));
+                recordLineMatch(validator, anchors, hitsByAnchor, rawFile, line.lineNumber(), line.content());
             }
         }
         return hitsByAnchor;
+    }
+
+    private static String escapeRustRegexLiteral(String text) {
+        StringBuilder out = new StringBuilder(text.length() + 8);
+        for (int i = 0; i < text.length(); i++) {
+            char ch = text.charAt(i);
+            if ("\\.+*?()|[]{}^$".indexOf(ch) >= 0) {
+                out.append('\\');
+            }
+            out.append(ch);
+        }
+        return out.toString();
     }
 
     /** 单进程调用 rg -F -e 批量检索全部内容锚点，避免 Windows 多次 CreateProcess 开销。 */
