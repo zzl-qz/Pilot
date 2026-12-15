@@ -79,10 +79,50 @@ class IdeIntelligenceControllerTest {
             .andExpect(jsonPath("$.locations[0].path").value("src/main/java/com/demo/CommandTaskManager.java"))
             .andExpect(jsonPath("$.locations[0].line").value(4));
 
-        // 4. References
+        // 4. References (GET 兼容)
         mvc.perform(get("/api/sessions/{id}/ide/references", sessionId)
             .param("path", "src/main/java/com/demo/TaskRunner.java").param("line", "5").param("symbol", "launchTask"))
             .andExpect(status().isOk()).andExpect(jsonPath("$.locations.length()").value(2));
+
+        // 4b. POST /definition 与 POST /references 支持未保存草稿 content
+        String unsavedRunner = """
+            package com.demo;
+
+            public class TaskRunner {
+                // unsaved shifted lines
+                public void run(CommandTaskManager manager) {
+                    manager.launchTask("draft-1");
+                    manager.launchTask("draft-2");
+                }
+            }
+            """;
+        mvc.perform(post("/api/sessions/{id}/ide/definition", sessionId).contentType(MediaType.APPLICATION_JSON)
+            .content(json.writeValueAsString(Map.of("path", "src/main/java/com/demo/TaskRunner.java", "line", 6,
+                "column", 18, "content", unsavedRunner))))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.symbol").value("launchTask"))
+            .andExpect(jsonPath("$.locations[0].path").value("src/main/java/com/demo/CommandTaskManager.java"))
+            .andExpect(jsonPath("$.locations[0].line").value(4));
+        mvc.perform(post("/api/sessions/{id}/ide/references", sessionId).contentType(MediaType.APPLICATION_JSON)
+            .content(json.writeValueAsString(Map.of("path", "src/main/java/com/demo/TaskRunner.java", "line", 6,
+                "column", 18, "content", unsavedRunner))))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.symbol").value("launchTask"))
+            .andExpect(jsonPath("$.locations.length()").value(3));
+
+        // 4c. 保存文件时立即失效工作区符号 TTL 缓存，新符号立即可被 Search Everywhere 检索
+        mvc.perform(post("/api/sessions/{id}/file/save", sessionId).contentType(MediaType.APPLICATION_JSON)
+            .content(json.writeValueAsString(Map.of("path", "src/main/java/com/demo/TaskRunner.java", "content", """
+                package com.demo;
+
+                public class TaskRunner {
+                    public void run(CommandTaskManager manager) {
+                        manager.launchTask("job-1");
+                    }
+                    public void freshlySavedSymbol() {}
+                }
+                """)))).andExpect(status().isOk());
+        mvc.perform(get("/api/sessions/{id}/ide/search-everywhere", sessionId).param("q", "freshlySavedSymbol")
+            .param("scope", "symbols")).andExpect(status().isOk())
+            .andExpect(jsonPath("$.items[*].name").value(Matchers.hasItem("freshlySavedSymbol")));
 
         // 5. Diagnostics（无构建配置文件时安全返回结构化空诊断而非 500）
         mvc.perform(
@@ -143,6 +183,11 @@ class IdeIntelligenceControllerTest {
             .andExpect(status().isBadRequest());
         mvc.perform(get("/api/sessions/{id}/ide/references", sessionId).param("path", "Demo.java").param("line", "0"))
             .andExpect(status().isBadRequest());
+        mvc.perform(post("/api/sessions/{id}/ide/definition", sessionId).contentType(MediaType.APPLICATION_JSON)
+            .content(json.writeValueAsString(Map.of("path", "../outside.java", "line", 1))))
+            .andExpect(status().isBadRequest());
+        mvc.perform(post("/api/sessions/{id}/ide/references", sessionId).contentType(MediaType.APPLICATION_JSON)
+            .content(json.writeValueAsString(Map.of("path", "Demo.java")))).andExpect(status().isBadRequest());
         mvc.perform(post("/api/sessions/{id}/ide/diagnostics", sessionId).contentType(MediaType.APPLICATION_JSON)
             .content(json.writeValueAsString(Map.of("path", "../outside.java")))).andExpect(status().isBadRequest());
         mvc.perform(post("/api/sessions/{id}/ide/analyze-stacktrace", sessionId).contentType(MediaType.APPLICATION_JSON)

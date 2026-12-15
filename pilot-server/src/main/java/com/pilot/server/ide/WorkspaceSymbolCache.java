@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.nio.file.FileVisitOption;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
@@ -17,9 +18,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongSupplier;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -32,7 +35,7 @@ import com.pilot.core.workspace.PathValidator;
 
 /**
  * 轻量级工作区文件与多语言符号内存缓存：按工作区（LRU 上限 16）与文件 {@code (mtime, size)} 增量刷新，
- * 避免每次按键全盘读盘解析，并在文件新增、修改或删除时自动失效重建。
+ * 融合大仓原生文件监听增量更新、短 TTL 快照与显式失效机制，避免高频按键（如 {@code Cmd/Ctrl+P}）反复全盘扫描目录树。
  */
 final class WorkspaceSymbolCache {
     private static final Logger LOGGER = LoggerFactory.getLogger(WorkspaceSymbolCache.class);
@@ -41,6 +44,7 @@ final class WorkspaceSymbolCache {
     private static final int MAX_WALK_DEPTH = 16;
     private static final int WATCHER_FAST_PATH_MIN_FILES = 500;
     private static final long WATCHER_FAST_PATH_WINDOW_NANOS = 5_000_000_000L;
+    static final long DEFAULT_SNAPSHOT_TTL_MS = 3_000L;
     static final long MAX_SYMBOL_FILE_BYTES = 512L * 1024L;
 
     private static final Set<String> ALLOWED_DOT_DIRS = Set.of(".github", ".mvn");
@@ -51,6 +55,8 @@ final class WorkspaceSymbolCache {
     private static final Set<String> SKIPPED_FILES = Set.of(".ds_store", "thumbs.db", "desktop.ini");
 
     private final MultiLanguageSymbolExtractor extractor;
+    private final long snapshotTtlMs;
+    private final LongSupplier clockMillis;
     private final Map<String, WorkspaceEntry> workspaces = new LinkedHashMap<>(16, 0.75f, true) {
         @Override
         protected boolean removeEldestEntry(Map.Entry<String, WorkspaceEntry> eldest) {
@@ -63,7 +69,13 @@ final class WorkspaceSymbolCache {
     };
 
     WorkspaceSymbolCache(MultiLanguageSymbolExtractor extractor) {
-        this.extractor = extractor;
+        this(extractor, DEFAULT_SNAPSHOT_TTL_MS, System::currentTimeMillis);
+    }
+
+    WorkspaceSymbolCache(MultiLanguageSymbolExtractor extractor, long snapshotTtlMs, LongSupplier clockMillis) {
+        this.extractor = Objects.requireNonNull(extractor, "extractor must not be null");
+        this.snapshotTtlMs = Math.max(0L, snapshotTtlMs);
+        this.clockMillis = clockMillis == null ? System::currentTimeMillis : clockMillis;
     }
 
     record FileEntry(String path, String fileName, String parentDir, FileTime mtime, long size, int lineCount,
@@ -77,46 +89,106 @@ final class WorkspaceSymbolCache {
         List<MultiLanguageSymbolExtractor.ExtractedSymbol> symbols) {
     }
 
-    /** 刷新并返回工作区文件与可选符号快照；未修改文件直接复用内存缓存，大仓在窗口内由原生监听增量更新。 */
+    /**
+     * 刷新并返回工作区文件与可选符号快照：大仓窗口内优先消费原生监听增量更新，
+     * 短 TTL 内且 {@code .pilotignore} 等忽略规则未变更时直接命中内存快照，过期或显式失效后按 {@code (mtime, size)} 增量刷新。
+     */
     Snapshot snapshot(PathValidator validator, boolean includeSymbols) {
         Path root = validator.root();
         WorkspaceEntry workspace = getOrCreateWorkspace(root);
+        boolean unscoped = validator.scope() == null;
+        boolean cacheable = unscoped && snapshotTtlMs > 0L;
+        String ignoreFingerprint = computeIgnoreFingerprint(root);
         synchronized (workspace.lock) {
-            boolean largeAndFresh = workspace.initialized && workspace.watcher != null
-                && workspace.files.size() >= WATCHER_FAST_PATH_MIN_FILES && (!includeSymbols || workspace.symbolsWarm)
-                && (System.nanoTime() - workspace.lastFullWalkNanos) < WATCHER_FAST_PATH_WINDOW_NANOS;
-            if (largeAndFresh) {
-                PilotNativeWatcher.DrainResult drained = workspace.watcher.drain();
-                if (drained.active() && !drained.overflowed()) {
-                    boolean applied = drained.changedPaths().isEmpty()
-                        || applyWatcherDelta(validator, workspace, includeSymbols, drained.changedPaths());
-                    if (applied) {
-                        List<FileEntry> ordered = new ArrayList<>(workspace.files.values());
-                        ordered.sort(Comparator.comparing(FileEntry::path, String.CASE_INSENSITIVE_ORDER));
-                        return new Snapshot(List.copyOf(ordered), workspace.lastTruncated);
+            long nowMs = clockMillis.getAsLong();
+            if (unscoped) {
+                Snapshot watcherSnap =
+                    tryWatcherFastPath(validator, workspace, includeSymbols, nowMs, ignoreFingerprint, cacheable);
+                if (watcherSnap != null) {
+                    return watcherSnap;
+                }
+                if (cacheable) {
+                    Snapshot hit = workspace.cachedSnapshot(includeSymbols, nowMs, ignoreFingerprint);
+                    if (hit != null) {
+                        return hit;
                     }
                 }
+                if (workspace.watcher == null) {
+                    workspace.watcher = PilotNativeWatcher.start(root).orElse(null);
+                }
             }
-            if (workspace.watcher == null) {
-                workspace.watcher = PilotNativeWatcher.start(root).orElse(null);
-            }
+            SensitiveFileGuard.WorkspaceGuard sensitiveGuard = SensitiveFileGuard.forWorkspace(root);
             Set<String> seen = new HashSet<>();
             AtomicBoolean truncated = new AtomicBoolean(false);
-            walkWorkspace(validator, workspace, includeSymbols, seen, truncated);
-            workspace.files.keySet().removeIf(path -> !seen.contains(path));
-            workspace.initialized = true;
-            workspace.lastFullWalkNanos = System.nanoTime();
-            workspace.lastTruncated = truncated.get();
-            if (includeSymbols) {
-                workspace.symbolsWarm = true;
+            workspace.walkCount.incrementAndGet();
+            walkWorkspace(validator, workspace, sensitiveGuard, includeSymbols, seen, truncated);
+            List<FileEntry> ordered = collectOrderedEntries(workspace, seen, unscoped);
+            Snapshot fresh = new Snapshot(List.copyOf(ordered), truncated.get());
+            if (unscoped) {
+                workspace.initialized = true;
+                workspace.lastFullWalkNanos = System.nanoTime();
+                workspace.lastTruncated = truncated.get();
+                workspace.lastIgnoreFingerprint = ignoreFingerprint;
+                if (includeSymbols) {
+                    workspace.symbolsWarm = true;
+                }
+                if (workspace.watcher != null) {
+                    workspace.watcher.drain();
+                }
+                if (cacheable) {
+                    long expiresAt = clockMillis.getAsLong() + snapshotTtlMs;
+                    workspace.storeSnapshot(includeSymbols, new CachedSnapshot(fresh, expiresAt, ignoreFingerprint));
+                }
             }
-            if (workspace.watcher != null) {
-                workspace.watcher.drain();
-            }
-            List<FileEntry> ordered = new ArrayList<>(workspace.files.values());
-            ordered.sort(Comparator.comparing(FileEntry::path, String.CASE_INSENSITIVE_ORDER));
-            return new Snapshot(List.copyOf(ordered), truncated.get());
+            return fresh;
         }
+    }
+
+    private Snapshot tryWatcherFastPath(PathValidator validator, WorkspaceEntry workspace, boolean includeSymbols,
+        long nowMs, String ignoreFingerprint, boolean cacheable) {
+        boolean largeAndFresh = workspace.initialized && workspace.watcher != null
+            && workspace.files.size() >= WATCHER_FAST_PATH_MIN_FILES && (!includeSymbols || workspace.symbolsWarm)
+            && Objects.equals(workspace.lastIgnoreFingerprint, ignoreFingerprint)
+            && (System.nanoTime() - workspace.lastFullWalkNanos) < WATCHER_FAST_PATH_WINDOW_NANOS;
+        if (!largeAndFresh) {
+            return null;
+        }
+        PilotNativeWatcher.DrainResult drained = workspace.watcher.drain();
+        if (!drained.active() || drained.overflowed()) {
+            workspace.clearSnapshots();
+            return null;
+        }
+        if (drained.changedPaths().isEmpty()) {
+            if (cacheable) {
+                Snapshot hit = workspace.cachedSnapshot(includeSymbols, nowMs, ignoreFingerprint);
+                if (hit != null) {
+                    return hit;
+                }
+            }
+            return buildAndStoreSnapshot(workspace, includeSymbols, ignoreFingerprint, cacheable);
+        }
+        boolean applied = applyWatcherDelta(validator, workspace, includeSymbols, drained.changedPaths());
+        if (!applied) {
+            workspace.clearSnapshots();
+            return null;
+        }
+        if (!includeSymbols) {
+            workspace.symbolsWarm = false;
+            workspace.symbolsSnapshot = null;
+        }
+        return buildAndStoreSnapshot(workspace, includeSymbols, ignoreFingerprint, cacheable);
+    }
+
+    private Snapshot buildAndStoreSnapshot(WorkspaceEntry workspace, boolean includeSymbols, String ignoreFingerprint,
+        boolean cacheable) {
+        List<FileEntry> ordered = new ArrayList<>(workspace.files.values());
+        ordered.sort(Comparator.comparing(FileEntry::path, String.CASE_INSENSITIVE_ORDER));
+        Snapshot snap = new Snapshot(List.copyOf(ordered), workspace.lastTruncated);
+        if (cacheable) {
+            long expiresAt = clockMillis.getAsLong() + snapshotTtlMs;
+            workspace.storeSnapshot(includeSymbols, new CachedSnapshot(snap, expiresAt, ignoreFingerprint));
+        }
+        return snap;
     }
 
     private boolean applyWatcherDelta(PathValidator validator, WorkspaceEntry workspace, boolean includeSymbols,
@@ -230,17 +302,29 @@ final class WorkspaceSymbolCache {
         return entry == null ? 0L : entry.parseCount.get();
     }
 
+    /** 供单测断言 TTL 快照命中（零额外全盘 walkFileTree）。 */
+    long walkCount(Path workspaceRoot) {
+        WorkspaceEntry entry = findWorkspace(workspaceRoot);
+        return entry == null ? 0L : entry.walkCount.get();
+    }
+
+    /**
+     * 立即令指定工作区的目录快照与监听窗口失效，确保文件写入、创建、删除或重命名后下次检索立即可见；
+     * 保留未变更单文件的 {@code (mtime, size)} 符号解析缓存与既有原生监听实例，避免全仓重复解析与频繁重建监听。
+     */
     void invalidate(Path workspaceRoot) {
         if (workspaceRoot == null) {
             return;
         }
-        String key = canonicalWorkspaceKey(workspaceRoot);
-        WorkspaceEntry removed;
-        synchronized (workspaces) {
-            removed = workspaces.remove(key);
+        WorkspaceEntry entry = findWorkspace(workspaceRoot);
+        if (entry == null) {
+            return;
         }
-        if (removed != null) {
-            removed.closeWatcher();
+        synchronized (entry.lock) {
+            entry.clearSnapshots();
+            entry.initialized = false;
+            entry.symbolsWarm = false;
+            entry.lastFullWalkNanos = 0L;
         }
     }
 
@@ -255,8 +339,24 @@ final class WorkspaceSymbolCache {
         return lower.startsWith(".") && !ALLOWED_DOT_DIRS.contains(lower);
     }
 
-    private void walkWorkspace(PathValidator validator, WorkspaceEntry workspace, boolean includeSymbols,
-        Set<String> seen, AtomicBoolean truncated) {
+    private List<FileEntry> collectOrderedEntries(WorkspaceEntry workspace, Set<String> seen, boolean pruneMissing) {
+        if (pruneMissing) {
+            workspace.files.keySet().removeIf(path -> !seen.contains(path));
+        }
+        List<FileEntry> ordered = new ArrayList<>(seen.size());
+        for (String path : seen) {
+            FileEntry entry = workspace.files.get(path);
+            if (entry != null) {
+                ordered.add(entry);
+            }
+        }
+        ordered.sort(Comparator.comparing(FileEntry::path, String.CASE_INSENSITIVE_ORDER));
+        return ordered;
+    }
+
+    private void walkWorkspace(PathValidator validator, WorkspaceEntry workspace,
+        SensitiveFileGuard.WorkspaceGuard sensitiveGuard, boolean includeSymbols, Set<String> seen,
+        AtomicBoolean truncated) {
         Path root = validator.root();
         try {
             Files.walkFileTree(root, EnumSet.noneOf(FileVisitOption.class), MAX_WALK_DEPTH, new SimpleFileVisitor<>() {
@@ -269,7 +369,7 @@ final class WorkspaceSymbolCache {
                     if (!dir.equals(root)) {
                         String dirName = dir.getFileName() == null ? "" : dir.getFileName().toString();
                         if (attrs.isSymbolicLink() || attrs.isOther() || isSkippedDirectoryName(dirName)
-                            || !validator.allowsDirectory(dir)) {
+                            || !validator.allowsDirectory(dir) || sensitiveGuard.isDirectoryBlocked(dir)) {
                             return FileVisitResult.SKIP_SUBTREE;
                         }
                     }
@@ -282,7 +382,8 @@ final class WorkspaceSymbolCache {
                         truncated.set(true);
                         return FileVisitResult.TERMINATE;
                     }
-                    if (!attrs.isRegularFile() || attrs.isSymbolicLink() || !validator.allows(file)) {
+                    if (!attrs.isRegularFile() || attrs.isSymbolicLink() || !validator.allows(file)
+                        || sensitiveGuard.isFileBlocked(file)) {
                         return FileVisitResult.CONTINUE;
                     }
                     String fileName = file.getFileName() == null ? "" : file.getFileName().toString();
@@ -337,6 +438,28 @@ final class WorkspaceSymbolCache {
             symbols);
     }
 
+    private static String computeIgnoreFingerprint(Path root) {
+        StringBuilder sb = new StringBuilder(64);
+        for (String name : SensitiveFileGuard.IGNORE_FILE_NAMES) {
+            Path ignoreFile = root.resolve(name);
+            sb.append(name).append('=');
+            try {
+                if (Files.isRegularFile(ignoreFile, LinkOption.NOFOLLOW_LINKS)) {
+                    BasicFileAttributes attrs =
+                        Files.readAttributes(ignoreFile, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                    sb.append(attrs.lastModifiedTime().toInstant()).append(':').append(attrs.size());
+                } else {
+                    sb.append('-');
+                }
+            } catch (IOException e) {
+                LOGGER.debug("读取忽略规则文件元数据失败 {}: {}", ignoreFile, e.getMessage());
+                sb.append('?');
+            }
+            sb.append(';');
+        }
+        return sb.toString();
+    }
+
     private static boolean isUnchanged(FileEntry cached, BasicFileAttributes attrs) {
         return cached.size() == attrs.size() && cached.mtime().equals(attrs.lastModifiedTime());
     }
@@ -375,15 +498,49 @@ final class WorkspaceSymbolCache {
         return HostOs.isWindows() ? raw.toLowerCase(Locale.ROOT) : raw;
     }
 
+    private record CachedSnapshot(Snapshot snapshot, long expiresAtMs, String ignoreFingerprint) {
+        boolean isValid(long nowMs, String currentFingerprint) {
+            return nowMs < expiresAtMs && Objects.equals(ignoreFingerprint, currentFingerprint);
+        }
+    }
+
     private static final class WorkspaceEntry {
         final Object lock = new Object();
         final Map<String, FileEntry> files = new HashMap<>();
         final AtomicLong parseCount = new AtomicLong(0);
+        final AtomicLong walkCount = new AtomicLong(0);
         PilotNativeWatcher watcher;
         boolean initialized;
         boolean symbolsWarm;
         boolean lastTruncated;
         long lastFullWalkNanos;
+        String lastIgnoreFingerprint;
+        CachedSnapshot filesSnapshot;
+        CachedSnapshot symbolsSnapshot;
+
+        Snapshot cachedSnapshot(boolean includeSymbols, long nowMs, String ignoreFingerprint) {
+            if (symbolsSnapshot != null && symbolsSnapshot.isValid(nowMs, ignoreFingerprint)) {
+                return symbolsSnapshot.snapshot();
+            }
+            if (!includeSymbols && filesSnapshot != null && filesSnapshot.isValid(nowMs, ignoreFingerprint)) {
+                return filesSnapshot.snapshot();
+            }
+            return null;
+        }
+
+        void storeSnapshot(boolean includeSymbols, CachedSnapshot cached) {
+            if (includeSymbols) {
+                symbolsSnapshot = cached;
+                filesSnapshot = cached;
+            } else {
+                filesSnapshot = cached;
+            }
+        }
+
+        void clearSnapshots() {
+            filesSnapshot = null;
+            symbolsSnapshot = null;
+        }
 
         void closeWatcher() {
             synchronized (lock) {

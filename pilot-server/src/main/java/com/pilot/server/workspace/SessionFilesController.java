@@ -18,6 +18,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Stream;
 
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.core.io.Resource;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -41,6 +42,7 @@ import com.pilot.core.workspace.PathValidator;
 import com.pilot.core.workspace.WorkspaceViolationException;
 import com.pilot.kit.util.Checks;
 import com.pilot.server.api.ApiErrors;
+import com.pilot.server.ide.IdeIntelligenceService;
 import com.pilot.server.session.lookup.SessionLookup;
 
 import lombok.RequiredArgsConstructor;
@@ -69,6 +71,7 @@ public class SessionFilesController {
     private static final int MAX_FLAT_DEPTH = 12;
     private final SessionService sessions;
     private final WorkspaceService workspaceService;
+    private final ObjectProvider<IdeIntelligenceService> ideIntelligence;
 
     /** 目录树的一层：目录在前、文件在后，按名称排序。 */
     @GetMapping("/{id}/files")
@@ -222,7 +225,9 @@ public class SessionFilesController {
         Checks.isTrue(request.content() != null, () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "缺少文件内容"));
         Path root = paths(id).root();
         workspaceService.requireSafeWorkspaceFile(root, request.path());
-        return saveWorkspace(root, request.path(), request.content(), request.expectedHash());
+        SaveFileResponse response = saveWorkspace(root, request.path(), request.content(), request.expectedHash());
+        ideIntelligence.ifAvailable(ide -> ide.invalidateWorkspaceCache(root));
+        return response;
     }
 
     static SaveFileResponse saveWorkspace(Path workspace, String path, String content, String expectedHash) {

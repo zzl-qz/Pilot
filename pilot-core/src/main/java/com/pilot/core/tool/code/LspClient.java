@@ -223,13 +223,23 @@ public final class LspClient implements AutoCloseable {
 
     public JsonNode definition(Path file, String languageId, int zeroBasedLine, int zeroBasedCharacter)
         throws IOException {
-        syncDocument(file, languageId);
+        return definition(file, languageId, zeroBasedLine, zeroBasedCharacter, null);
+    }
+
+    public JsonNode definition(Path file, String languageId, int zeroBasedLine, int zeroBasedCharacter,
+        String contentOverride) throws IOException {
+        syncDocument(file, languageId, contentOverride);
         return request("textDocument/definition", positionParams(file, zeroBasedLine, zeroBasedCharacter));
     }
 
     public JsonNode references(Path file, String languageId, int zeroBasedLine, int zeroBasedCharacter,
         boolean includeDeclaration) throws IOException {
-        syncDocument(file, languageId);
+        return references(file, languageId, zeroBasedLine, zeroBasedCharacter, includeDeclaration, null);
+    }
+
+    public JsonNode references(Path file, String languageId, int zeroBasedLine, int zeroBasedCharacter,
+        boolean includeDeclaration, String contentOverride) throws IOException {
+        syncDocument(file, languageId, contentOverride);
         Map<String, Object> params = new LinkedHashMap<>(positionParams(file, zeroBasedLine, zeroBasedCharacter));
         params.put("context", Map.of("includeDeclaration", includeDeclaration));
         return request("textDocument/references", params);

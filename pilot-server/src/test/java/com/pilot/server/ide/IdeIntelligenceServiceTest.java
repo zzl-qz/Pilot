@@ -3,6 +3,7 @@ package com.pilot.server.ide;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -12,6 +13,8 @@ import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.time.Instant;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -262,18 +265,23 @@ class IdeIntelligenceServiceTest {
             }
             """);
 
-        try (IdeIntelligenceService service = new IdeIntelligenceService(noLspBridge(), LocalCodeChecker::installed)) {
+        AtomicLong clock = new AtomicLong(1_000L);
+        WorkspaceSymbolCache cache = new WorkspaceSymbolCache(new MultiLanguageSymbolExtractor(), 3_000L, clock::get);
+        try (IdeIntelligenceService service =
+            new IdeIntelligenceService(noLspBridge(), LocalCodeChecker::installed, cache)) {
             var first = service.searchEverywhere(workspace, "AlphaService", "symbols", 10);
             assertEquals(1, first.items().size());
             long parsesAfterFirst = service.cacheParseCount(workspace);
             assertEquals(1L, parsesAfterFirst);
+            assertEquals(1L, cache.walkCount(workspace));
 
-            // 未修改时二次检索应直接命中内存缓存，解析计数不增加
+            // 未修改且在 TTL 内二次检索直接命中快照缓存，walk 与 parse 计数均不增加
             var second = service.searchEverywhere(workspace, "firstMethod", "symbols", 10);
             assertEquals(1, second.items().size());
             assertEquals(parsesAfterFirst, service.cacheParseCount(workspace));
+            assertEquals(1L, cache.walkCount(workspace));
 
-            // 修改文件内容与 mtime 后自动失效并重新提取新符号
+            // 修改文件内容与 mtime 并显式失效缓存后，立刻重新提取新符号
             Files.writeString(file, """
                 public class BetaService {
                     public void secondMethod() {
@@ -281,13 +289,15 @@ class IdeIntelligenceServiceTest {
                 }
                 """);
             Files.setLastModifiedTime(file, FileTime.from(Instant.now().plusSeconds(5)));
+            service.invalidateWorkspaceCache(workspace);
             var third = service.searchEverywhere(workspace, "BetaService", "symbols", 10);
             assertEquals(1, third.items().size());
             assertEquals(parsesAfterFirst + 1, service.cacheParseCount(workspace));
             assertTrue(service.searchEverywhere(workspace, "AlphaService", "symbols", 10).items().isEmpty());
 
-            // 删除文件后自动清理缓存
+            // 删除文件后经 TTL 过期自动清理缓存
             Files.delete(file);
+            clock.addAndGet(3_001L);
             assertTrue(service.searchEverywhere(workspace, "BetaService", "symbols", 10).items().isEmpty());
         }
     }
@@ -495,6 +505,84 @@ class IdeIntelligenceServiceTest {
             var emptySearch = service.searchEverywhere(emptyDir, "foo", "all", 20);
             assertTrue(emptySearch.items().isEmpty());
         }
+    }
+
+    @Test
+    void definitionAndReferencesSupportUnsavedDraftContentOverrideAndDiagnosticItemBackwardCompat() throws Exception {
+        Path srcDir = Files.createDirectories(workspace.resolve("src"));
+        Path defFile = srcDir.resolve("BillingService.java");
+        Path callerFile = srcDir.resolve("CheckoutController.java");
+        Files.writeString(defFile, """
+            public class BillingService {
+                public int calculateTax(int amount) {
+                    return amount / 10;
+                }
+            }
+            """);
+        // 磁盘上尚未保存新行与新调用
+        Files.writeString(callerFile, """
+            public class CheckoutController {
+                public int run(BillingService billing) {
+                    return 0;
+                }
+            }
+            """);
+        String unsavedDraft = """
+            public class CheckoutController {
+                // unsaved comment shifts lines
+                public int run(BillingService billing) {
+                    int draftFee = 5;
+                    return billing.calculateTax(100) + draftFee;
+                }
+            }
+            """;
+
+        // 1. LSP 路径应原样透传 contentOverride，并在同文件命中时使用草稿预览行
+        AtomicReference<String> receivedDraft = new AtomicReference<>();
+        String defUri = defFile.toRealPath().toUri().toString();
+        LspNavigationBridge draftBridge =
+            new LspNavigationBridge((validator, file, line, col, refs, contentOverride) -> {
+                receivedDraft.set(contentOverride);
+                return JSON.readTree("""
+                    [{"uri":"%s","range":{"start":{"line":1,"character":15},"end":{"line":1,"character":27}}}]
+                    """.formatted(defUri));
+            });
+        try (IdeIntelligenceService service = new IdeIntelligenceService(draftBridge, LocalCodeChecker::installed)) {
+            var def = service.definition(workspace, "src/CheckoutController.java", 5, 28, null, unsavedDraft);
+            assertEquals("lsp", def.engine());
+            assertEquals("calculateTax", def.symbol());
+            assertEquals(unsavedDraft, receivedDraft.get());
+            assertEquals("src/BillingService.java", def.locations().getFirst().path());
+        }
+
+        // 2. 索引回退路径同样基于未保存草稿解析新调用、局部变量与引用
+        try (IdeIntelligenceService service = new IdeIntelligenceService(noLspBridge(), LocalCodeChecker::installed)) {
+            var def = service.definition(workspace, "src/CheckoutController.java", 5, 28, null, unsavedDraft);
+            assertEquals("index", def.engine());
+            assertEquals("calculateTax", def.symbol());
+            assertEquals("src/BillingService.java", def.locations().getFirst().path());
+
+            var localDef = service.definition(workspace, "src/CheckoutController.java", 5, 48, null, unsavedDraft);
+            assertEquals("index", localDef.engine());
+            assertEquals("draftFee", localDef.symbol());
+            assertEquals(1, localDef.locations().size());
+            assertEquals(4, localDef.locations().getFirst().line());
+
+            var refs = service.references(workspace, "src/CheckoutController.java", 5, 28, null, unsavedDraft);
+            assertEquals("index", refs.engine());
+            assertEquals(2, refs.locations().size());
+            assertTrue(refs.locations().stream()
+                .anyMatch(loc -> "src/CheckoutController.java".equals(loc.path()) && loc.line() == 5));
+        }
+
+        // 3. DiagnosticItem 7 参构造与无 endLine/endColumn 的旧 JSON 反序列化完全向后兼容
+        var legacyItem = new IdeIntelligenceService.DiagnosticItem("src/A.java", 3, 5, "error", "E1", "boom", "javac");
+        assertNull(legacyItem.endLine());
+        assertNull(legacyItem.endColumn());
+        var deserialized = JSON.readValue("""
+            {"path":"src/A.java","line":3,"column":5,"severity":"error","code":"E1","message":"boom","source":"javac"}
+            """, IdeIntelligenceService.DiagnosticItem.class);
+        assertEquals(legacyItem, deserialized);
     }
 
     private static LspNavigationBridge noLspBridge() {

@@ -302,9 +302,11 @@ public class IdeLspService implements AutoCloseable {
             if (message.isEmpty()) {
                 continue;
             }
-            JsonNode start = diag.path("range").path("start");
+            JsonNode range = diag.path("range");
+            JsonNode start = range.path("start");
             int line = Math.max(1, start.path("line").asInt(0) + 1);
             int col = Math.max(1, start.path("character").asInt(0) + 1);
+            DiagnosticEnd end = parseDiagnosticEnd(range.path("end"), line, col);
             int sevCode = diag.path("severity").asInt(1);
             String severity = switch (sevCode) {
                 case 2 -> "warning";
@@ -314,9 +316,22 @@ public class IdeLspService implements AutoCloseable {
             String code = diag.has("code") && !diag.get("code").isNull() ? diag.get("code").asString("") : "";
             String source = diag.path("source").asString("lsp").strip();
             out.add(new IdeIntelligenceService.DiagnosticItem(relPath, line, col, severity, code, message,
-                source.isEmpty() ? "lsp" : source));
+                source.isEmpty() ? "lsp" : source, end.line(), end.column()));
         }
         return List.copyOf(out);
+    }
+
+    private static DiagnosticEnd parseDiagnosticEnd(JsonNode endNode, int startLine, int startCol) {
+        if (endNode == null || !endNode.isObject() || !endNode.hasNonNull("line")) {
+            return DiagnosticEnd.EMPTY;
+        }
+        int endLine = Math.max(startLine, endNode.path("line").asInt(0) + 1);
+        Integer endCol = null;
+        if (endNode.hasNonNull("character")) {
+            int parsed = Math.max(1, endNode.path("character").asInt(0) + 1);
+            endCol = endLine == startLine ? Math.max(startCol, parsed) : parsed;
+        }
+        return new DiagnosticEnd(endLine, endCol);
     }
 
     private Optional<ClientBinding> acquireClient(Path root, Path file) {
@@ -383,15 +398,49 @@ public class IdeLspService implements AutoCloseable {
         }
     }
 
-    private static String friendlyInstallCommand(String lang) {
+    static String friendlyInstallCommand(String lang) {
+        return friendlyInstallCommand(lang, HostOs.name());
+    }
+
+    static String friendlyInstallCommand(String lang, String osName) {
+        if (lang == null) {
+            return "";
+        }
         return switch (lang) {
-            case "java" -> "brew install jdtls（或下载 Eclipse JDT Language Server 并加入 PATH）";
+            case "java" -> javaInstallCommand(osName);
+            case "cpp" -> cppInstallCommand(osName);
             case "typescript" -> "npm i -g typescript typescript-language-server";
             case "python" -> "pip install basedpyright";
             case "go" -> "go install golang.org/x/tools/gopls@latest";
             case "rust" -> "rustup component add rust-analyzer";
             default -> "";
         };
+    }
+
+    private static String javaInstallCommand(String osName) {
+        if (HostOs.isMac(osName)) {
+            return "brew install jdtls（或下载 Eclipse JDT Language Server 并加入 PATH）";
+        }
+        if (HostOs.isWindows(osName)) {
+            return "scoop install jdtls（或下载 Eclipse JDT Language Server 并将 bin 目录加入 PATH）";
+        }
+        if (HostOs.isLinux(osName)) {
+            return "使用发行版包管理器安装 jdtls（如 pacman -S jdtls / 下载 Eclipse JDT Language Server 并加入 PATH）";
+        }
+        return "下载 Eclipse JDT Language Server（jdtls）并将可执行目录加入 PATH";
+    }
+
+    private static String cppInstallCommand(String osName) {
+        if (HostOs.isMac(osName)) {
+            return "brew install llvm（或安装 Xcode Command Line Tools 获取 clangd）";
+        }
+        if (HostOs.isWindows(osName)) {
+            return "winget install LLVM.LLVM（或 scoop install llvm 获取 clangd）";
+        }
+        if (HostOs.isLinux(osName)) {
+            return "sudo apt install clangd（或 sudo dnf install clang-tools-extra / pacman -S clang）";
+        }
+        return "安装 LLVM/clangd 并加入 PATH";
     }
 
     @PreDestroy
@@ -404,5 +453,9 @@ public class IdeLspService implements AutoCloseable {
     }
 
     private record ClientBinding(LspClient client, LspManager.ServerSpec spec) {
+    }
+
+    private record DiagnosticEnd(Integer line, Integer column) {
+        private static final DiagnosticEnd EMPTY = new DiagnosticEnd(null, null);
     }
 }

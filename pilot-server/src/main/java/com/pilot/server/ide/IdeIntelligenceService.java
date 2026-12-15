@@ -4,7 +4,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -14,6 +13,7 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import jakarta.annotation.PreDestroy;
 
@@ -27,6 +27,9 @@ import com.pilot.core.util.Texts;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.core.workspace.WorkspaceViolationException;
 import com.pilot.kit.util.Checks;
+import com.pilot.server.ide.MultiLanguageSymbolExtractor.ExtractedSymbol;
+import com.pilot.server.ide.WorkspaceSymbolCache.FileEntry;
+import com.pilot.server.ide.WorkspaceSymbolCache.Snapshot;
 
 /**
  * IDE 智能代码引擎：提供 JetBrains 风格 Search Everywhere、文件结构大纲、LSP+符号索引双引擎跳转定义/查找引用，
@@ -42,10 +45,9 @@ public class IdeIntelligenceService implements AutoCloseable {
     private static final int MAX_PREVIEW_CHARS = 160;
     private static final Set<String> TYPE_KINDS =
         Set.of("class", "interface", "record", "enum", "struct", "trait", "type");
-    private static final Pattern TS_DIAG_CODE = Pattern.compile("\\b(TS\\d{3,5})\\b");
-    private static final Pattern RUFF_DIAG_CODE = Pattern.compile("^([A-Z]{1,4}\\d{3,4})\\b");
-    private static final Pattern RUST_DIAG_CODE = Pattern.compile("\\[(E\\d{4})]");
-    private static final Pattern PYRIGHT_DIAG_CODE = Pattern.compile("\\((report[A-Za-z0-9_]+)\\)\\s*$");
+    private static final List<Pattern> DIAG_CODE_PATTERNS =
+        List.of(Pattern.compile("\\b(TS\\d{3,5})\\b"), Pattern.compile("\\[(E\\d{4})]"),
+            Pattern.compile("^([A-Z]{1,4}\\d{3,4})\\b"), Pattern.compile("\\((report[A-Za-z0-9_]+)\\)\\s*$"));
 
     private final MultiLanguageSymbolExtractor symbolExtractor;
     private final WorkspaceSymbolCache symbolCache;
@@ -63,8 +65,13 @@ public class IdeIntelligenceService implements AutoCloseable {
     }
 
     IdeIntelligenceService(LspNavigationBridge lspBridge, Function<Path, LocalCodeChecker> checkerFactory) {
+        this(lspBridge, checkerFactory, null);
+    }
+
+    IdeIntelligenceService(LspNavigationBridge lspBridge, Function<Path, LocalCodeChecker> checkerFactory,
+        WorkspaceSymbolCache customCache) {
         this.symbolExtractor = new MultiLanguageSymbolExtractor();
-        this.symbolCache = new WorkspaceSymbolCache(symbolExtractor);
+        this.symbolCache = customCache != null ? customCache : new WorkspaceSymbolCache(symbolExtractor);
         this.lspBridge = Objects.requireNonNull(lspBridge, "lspBridge must not be null");
         this.checkerFactory = checkerFactory == null ? LocalCodeChecker::installed : checkerFactory;
     }
@@ -92,7 +99,11 @@ public class IdeIntelligenceService implements AutoCloseable {
     }
 
     public record DiagnosticItem(String path, int line, int column, String severity, String code, String message,
-        String source) {
+        String source, Integer endLine, Integer endColumn) {
+        public DiagnosticItem(String path, int line, int column, String severity, String code, String message,
+            String source) {
+            this(path, line, column, severity, code, message, source, null, null);
+        }
     }
 
     public record DiagnosticsResponse(List<DiagnosticItem> items, int errors, int warnings, String checker,
@@ -108,12 +119,12 @@ public class IdeIntelligenceService implements AutoCloseable {
         boolean includeFiles = "all".equals(scope) || "files".equals(scope);
         boolean includeSymbols = "all".equals(scope) || "symbols".equals(scope);
 
-        WorkspaceSymbolCache.Snapshot snapshot = symbolCache.snapshot(validator, includeSymbols);
+        Snapshot snapshot = symbolCache.snapshot(validator, includeSymbols);
         List<SearchItem> matches = new ArrayList<>();
         int jumpLine = parsed.line() == null ? 1 : parsed.line();
         int jumpCol = parsed.column() == null ? 1 : parsed.column();
 
-        for (WorkspaceSymbolCache.FileEntry file : snapshot.files()) {
+        for (FileEntry file : snapshot.files()) {
             if (includeFiles) {
                 int fileScore = FuzzyMatcher.scoreFile(parsed.query(), file.fileName(), file.path());
                 if (fileScore > 0) {
@@ -122,7 +133,7 @@ public class IdeIntelligenceService implements AutoCloseable {
                 }
             }
             if (includeSymbols) {
-                for (MultiLanguageSymbolExtractor.ExtractedSymbol sym : file.symbols()) {
+                for (ExtractedSymbol sym : file.symbols()) {
                     int symScore =
                         FuzzyMatcher.scoreSymbol(parsed.query(), sym.name(), sym.containerName(), sym.kind());
                     if (symScore > 0) {
@@ -158,40 +169,65 @@ public class IdeIntelligenceService implements AutoCloseable {
     /** 双引擎跳转到定义：优先尝试工作区 LSP，若未安装或无结果则无缝降级到多语言符号表与局部声明回退。 */
     public NavigationResponse definition(Path workspace, String relativePath, int line, Integer column,
         String explicitSymbol) {
-        PathValidator validator = new PathValidator(workspace);
-        Path file = resolveReadableFile(validator, relativePath);
-        Checks.isTrue(line >= 1, () -> new IllegalArgumentException("行号 line 必须是 >= 1 的整数"));
+        return definition(workspace, relativePath, line, column, explicitSymbol, null);
+    }
 
-        TargetSymbol target = resolveTargetSymbol(file, line, column, explicitSymbol);
-        List<NavigationLocation> lspHits = lspBridge.definition(validator, file, line, target.column());
+    /** 双引擎跳转到定义（支持传入未保存草稿 {@code contentOverride}，为 {@code null} 时读取磁盘文件）。 */
+    public NavigationResponse definition(Path workspace, String relativePath, int line, Integer column,
+        String explicitSymbol, String contentOverride) {
+        NavTarget nav = prepareNavigation(workspace, relativePath, line, column, explicitSymbol, contentOverride);
+        List<NavigationLocation> lspHits =
+            lspBridge.definition(nav.validator(), nav.file(), line, nav.column(), contentOverride);
         if (!lspHits.isEmpty()) {
-            return new NavigationResponse(target.symbol(), "lsp", lspHits, lspHits.size() >= MAX_NAV_RESULTS);
+            return new NavigationResponse(nav.symbol(), "lsp", lspHits, lspHits.size() >= MAX_NAV_RESULTS);
         }
-        if (target.symbol().isEmpty()) {
+        if (nav.symbol().isEmpty()) {
             return new NavigationResponse("", "index", List.of(), false);
         }
-        List<NavigationLocation> indexHits = findDefinitionsByIndex(validator, file, line, target.symbol());
+        List<NavigationLocation> indexHits =
+            findDefinitionsByIndex(nav.validator(), nav.file(), line, nav.symbol(), contentOverride);
         boolean truncated = indexHits.size() > MAX_NAV_RESULTS;
         List<NavigationLocation> limited = truncated ? List.copyOf(indexHits.subList(0, MAX_NAV_RESULTS)) : indexHits;
-        return new NavigationResponse(target.symbol(), "index", limited, truncated);
+        return new NavigationResponse(nav.symbol(), "index", limited, truncated);
     }
 
     /** 双引擎查找全部引用：优先尝试工作区 LSP，若无可用服务器或无结果则无缝降级到精准词边界跨文件扫描。 */
     public NavigationResponse references(Path workspace, String relativePath, int line, Integer column,
         String explicitSymbol) {
+        return references(workspace, relativePath, line, column, explicitSymbol, null);
+    }
+
+    /** 双引擎查找全部引用（支持传入未保存草稿 {@code contentOverride}，为 {@code null} 时读取磁盘文件）。 */
+    public NavigationResponse references(Path workspace, String relativePath, int line, Integer column,
+        String explicitSymbol, String contentOverride) {
+        NavTarget nav = prepareNavigation(workspace, relativePath, line, column, explicitSymbol, contentOverride);
+        List<NavigationLocation> lspHits =
+            lspBridge.references(nav.validator(), nav.file(), line, nav.column(), contentOverride);
+        if (!lspHits.isEmpty()) {
+            return new NavigationResponse(nav.symbol(), "lsp", lspHits, lspHits.size() >= MAX_NAV_RESULTS);
+        }
+        if (nav.symbol().length() < 2 || !SourceLexHelper.isValidIdentifier(nav.symbol())) {
+            return new NavigationResponse(nav.symbol(), "index", List.of(), false);
+        }
+        return findReferencesByIndex(nav.validator(), nav.file(), nav.symbol(), contentOverride);
+    }
+
+    private NavTarget prepareNavigation(Path workspace, String relativePath, int line, Integer column,
+        String explicitSymbol, String contentOverride) {
         PathValidator validator = new PathValidator(workspace);
         Path file = resolveReadableFile(validator, relativePath);
         Checks.isTrue(line >= 1, () -> new IllegalArgumentException("行号 line 必须是 >= 1 的整数"));
-
-        TargetSymbol target = resolveTargetSymbol(file, line, column, explicitSymbol);
-        List<NavigationLocation> lspHits = lspBridge.references(validator, file, line, target.column());
-        if (!lspHits.isEmpty()) {
-            return new NavigationResponse(target.symbol(), "lsp", lspHits, lspHits.size() >= MAX_NAV_RESULTS);
+        String content = readContent(file, contentOverride);
+        List<String> lines = content == null ? List.of() : SourceLexHelper.splitLines(content);
+        String lineText = line <= lines.size() ? lines.get(line - 1) : "";
+        if (explicitSymbol != null && !explicitSymbol.isBlank()) {
+            String clean = explicitSymbol.strip();
+            int col = column != null && column >= 1 ? column : findSymbolColumn(lineText, clean);
+            return new NavTarget(validator, file, clean, col);
         }
-        if (target.symbol().length() < 2 || !SourceLexHelper.isValidIdentifier(target.symbol())) {
-            return new NavigationResponse(target.symbol(), "index", List.of(), false);
-        }
-        return findReferencesByIndex(validator, file, target.symbol());
+        SourceLexHelper.IdentifierSpan span = SourceLexHelper.extractIdentifierAt(lineText, column);
+        return span == null ? new NavTarget(validator, file, "", column == null ? 1 : Math.max(1, column))
+            : new NavTarget(validator, file, span.name(), span.startColumn());
     }
 
     /** 执行工作区或指定文件的结构化实时诊断，供编辑器波浪线与底部 Problems 面板消费。 */
@@ -218,14 +254,17 @@ public class IdeIntelligenceService implements AutoCloseable {
             } else if ("warning".equals(severity)) {
                 warnings++;
             }
-            int col = entry.column() > 0 ? entry.column() : 1;
-            int lineNo = Math.max(1, entry.line());
-            String code = extractDiagnosticCode(entry.message());
-            items.add(new DiagnosticItem(entry.path().replace('\\', '/'), lineNo, col, severity, code, entry.message(),
-                result.checker()));
+            items.add(new DiagnosticItem(entry.path().replace('\\', '/'), Math.max(1, entry.line()),
+                entry.column() > 0 ? entry.column() : 1, severity, extractDiagnosticCode(entry.message()),
+                entry.message(), result.checker()));
         }
         return new DiagnosticsResponse(List.copyOf(items), errors, warnings, result.checker(), result.available(),
             result.timedOut(), result.durationMs(), result.rawSummary());
+    }
+
+    /** 文件写入/创建/删除/重命名后立即令工作区目录快照失效，避免 Search Everywhere 读到陈旧列表。 */
+    public void invalidateWorkspaceCache(Path workspace) {
+        symbolCache.invalidate(workspace);
     }
 
     /** 供同包全文搜索与文件操作复用和失效工作区符号缓存。 */
@@ -248,12 +287,12 @@ public class IdeIntelligenceService implements AutoCloseable {
     }
 
     private List<NavigationLocation> findDefinitionsByIndex(PathValidator validator, Path sourceFile, int sourceLine,
-        String symbol) {
+        String symbol, String contentOverride) {
         String currentPath = validator.display(sourceFile).replace('\\', '/');
         String currentDir = parentDir(currentPath);
         boolean callerIsTest = isTestPath(currentPath);
-        String sourceContent = SourceLexHelper.readUtf8Bounded(sourceFile, WorkspaceSymbolCache.MAX_SYMBOL_FILE_BYTES);
-        WorkspaceSymbolCache.Snapshot snapshot = symbolCache.snapshot(validator, true);
+        String sourceContent = readContent(sourceFile, contentOverride);
+        Snapshot snapshot = symbolCache.snapshot(validator, true);
 
         String qualifiedContainer = "";
         String simpleName = symbol;
@@ -264,8 +303,8 @@ public class IdeIntelligenceService implements AutoCloseable {
         }
 
         List<RankedDefinition> ranked = new ArrayList<>();
-        for (WorkspaceSymbolCache.FileEntry entry : snapshot.files()) {
-            for (MultiLanguageSymbolExtractor.ExtractedSymbol sym : entry.symbols()) {
+        for (FileEntry entry : snapshot.files()) {
+            for (ExtractedSymbol sym : entry.symbols()) {
                 if (!matchesDefinitionSymbol(sym, simpleName, qualifiedContainer)) {
                     continue;
                 }
@@ -280,7 +319,7 @@ public class IdeIntelligenceService implements AutoCloseable {
         if (!ranked.isEmpty()) {
             return buildDefinitionLocations(validator.root(), ranked, simpleName);
         }
-        NavigationLocation localDecl = findLocalDeclaration(sourceFile, currentPath, sourceLine, simpleName);
+        NavigationLocation localDecl = findLocalDeclaration(sourceContent, currentPath, sourceLine, simpleName);
         return localDecl == null ? List.of() : List.of(localDecl);
     }
 
@@ -289,7 +328,7 @@ public class IdeIntelligenceService implements AutoCloseable {
         Map<String, List<String>> fileLineCache = new LinkedHashMap<>();
         List<NavigationLocation> results = new ArrayList<>();
         for (RankedDefinition item : ranked) {
-            MultiLanguageSymbolExtractor.ExtractedSymbol sym = item.symbol();
+            ExtractedSymbol sym = item.symbol();
             List<String> lines = fileLineCache.computeIfAbsent(sym.path(), rel -> {
                 String content =
                     SourceLexHelper.readUtf8Bounded(root.resolve(rel), WorkspaceSymbolCache.MAX_SYMBOL_FILE_BYTES);
@@ -307,9 +346,7 @@ public class IdeIntelligenceService implements AutoCloseable {
         return List.copyOf(results);
     }
 
-    private NavigationLocation findLocalDeclaration(Path sourceFile, String currentPath, int sourceLine,
-        String symbol) {
-        String content = SourceLexHelper.readUtf8Bounded(sourceFile, WorkspaceSymbolCache.MAX_SYMBOL_FILE_BYTES);
+    private NavigationLocation findLocalDeclaration(String content, String currentPath, int sourceLine, String symbol) {
         if (content == null) {
             return null;
         }
@@ -330,9 +367,10 @@ public class IdeIntelligenceService implements AutoCloseable {
         return null;
     }
 
-    private NavigationResponse findReferencesByIndex(PathValidator validator, Path sourceFile, String symbol) {
+    private NavigationResponse findReferencesByIndex(PathValidator validator, Path sourceFile, String symbol,
+        String contentOverride) {
         String currentPath = validator.display(sourceFile).replace('\\', '/');
-        WorkspaceSymbolCache.Snapshot snapshot = symbolCache.snapshot(validator, true);
+        Snapshot snapshot = symbolCache.snapshot(validator, true);
         Pattern wordPattern = Pattern.compile("(?<![A-Za-z0-9_$])" + Pattern.quote(symbol) + "(?![A-Za-z0-9_$])");
 
         List<NavigationLocation> hits = new ArrayList<>();
@@ -340,7 +378,7 @@ public class IdeIntelligenceService implements AutoCloseable {
         boolean truncated = false;
         long deadline = System.nanoTime() + REF_TIME_BUDGET_NANOS;
 
-        for (WorkspaceSymbolCache.FileEntry entry : snapshot.files()) {
+        for (FileEntry entry : snapshot.files()) {
             if (scanned >= MAX_REF_SCAN_FILES || System.nanoTime() >= deadline || hits.size() >= MAX_NAV_RESULTS) {
                 truncated = true;
                 break;
@@ -353,11 +391,15 @@ public class IdeIntelligenceService implements AutoCloseable {
                 continue;
             }
             scanned++;
-            String content = SourceLexHelper.readUtf8Bounded(file, WorkspaceSymbolCache.MAX_SYMBOL_FILE_BYTES);
+            boolean useDraft = contentOverride != null && entry.path().equals(currentPath);
+            String content = useDraft ? contentOverride
+                : SourceLexHelper.readUtf8Bounded(file, WorkspaceSymbolCache.MAX_SYMBOL_FILE_BYTES);
             if (content == null || !content.contains(symbol)) {
                 continue;
             }
-            Set<Integer> defLines = definitionLinesFor(entry, symbol);
+            Set<Integer> defLines = useDraft
+                ? definitionLinesFor(symbolExtractor.extract(currentPath, SourceLexHelper.splitLines(content)), symbol)
+                : definitionLinesFor(entry.symbols(), symbol);
             truncated |= collectFileReferences(entry.path(), content, wordPattern, defLines, hits);
         }
 
@@ -383,32 +425,18 @@ public class IdeIntelligenceService implements AutoCloseable {
                 if (out.size() >= MAX_NAV_RESULTS) {
                     return true;
                 }
-                int lineNo = i + 1;
-                int col = matcher.start() + 1;
                 String rawLine = lines.get(i);
-                String kind = classifyReferenceKind(lineNo, rawLine, defLines);
-                out.add(new NavigationLocation(path, lineNo, col, Texts.oneLine(rawLine, MAX_PREVIEW_CHARS), kind,
-                    "index"));
+                out.add(
+                    new NavigationLocation(path, i + 1, matcher.start() + 1, Texts.oneLine(rawLine, MAX_PREVIEW_CHARS),
+                        classifyReferenceKind(i + 1, rawLine, defLines), "index"));
             }
         }
         return false;
     }
 
-    private static TargetSymbol resolveTargetSymbol(Path file, int line, Integer column, String explicitSymbol) {
-        String content = SourceLexHelper.readUtf8Bounded(file, WorkspaceSymbolCache.MAX_SYMBOL_FILE_BYTES);
-        List<String> lines = content == null ? List.of() : SourceLexHelper.splitLines(content);
-        String lineText = line >= 1 && line <= lines.size() ? lines.get(line - 1) : "";
-        if (explicitSymbol != null && !explicitSymbol.isBlank()) {
-            String clean = explicitSymbol.strip();
-            int col = column != null && column >= 1 ? column : findSymbolColumn(lineText, clean);
-            return new TargetSymbol(clean, col);
-        }
-        SourceLexHelper.IdentifierSpan span = SourceLexHelper.extractIdentifierAt(lineText, column);
-        if (span == null) {
-            int fallbackCol = column == null ? 1 : Math.max(1, column);
-            return new TargetSymbol("", fallbackCol);
-        }
-        return new TargetSymbol(span.name(), span.startColumn());
+    private static String readContent(Path file, String contentOverride) {
+        return contentOverride != null ? contentOverride
+            : SourceLexHelper.readUtf8Bounded(file, WorkspaceSymbolCache.MAX_SYMBOL_FILE_BYTES);
     }
 
     private static Path resolveReadableFile(PathValidator validator, String relativePath) {
@@ -425,31 +453,22 @@ public class IdeIntelligenceService implements AutoCloseable {
     }
 
     static void rejectProtectedPilotPath(Path root, Path target) {
-        if (!target.startsWith(root)) {
-            throw new WorkspaceViolationException("路径超出工作区范围");
-        }
+        Checks.isTrue(target.startsWith(root), () -> new WorkspaceViolationException("路径超出工作区范围"));
         Path relative = root.relativize(target);
         for (int i = 0; i < relative.getNameCount(); i++) {
-            String segment = relative.getName(i).toString();
-            if (".pilot".equalsIgnoreCase(segment)) {
-                throw new WorkspaceViolationException("禁止访问 .pilot 内部数据目录");
-            }
+            Checks.isTrue(!".pilot".equalsIgnoreCase(relative.getName(i).toString()),
+                () -> new WorkspaceViolationException("禁止访问 .pilot 内部数据目录"));
         }
     }
 
-    private static boolean matchesDefinitionSymbol(MultiLanguageSymbolExtractor.ExtractedSymbol sym, String simpleName,
-        String qualifiedContainer) {
-        if (!sym.name().equals(simpleName)) {
-            return false;
-        }
-        if (qualifiedContainer.isEmpty()) {
-            return true;
-        }
-        return sym.containerName().equals(qualifiedContainer) || sym.containerName().endsWith("." + qualifiedContainer);
+    private static boolean matchesDefinitionSymbol(ExtractedSymbol sym, String simpleName, String qualifiedContainer) {
+        return sym.name().equals(simpleName)
+            && (qualifiedContainer.isEmpty() || sym.containerName().equals(qualifiedContainer)
+                || sym.containerName().endsWith("." + qualifiedContainer));
     }
 
-    private static int rankDefinition(MultiLanguageSymbolExtractor.ExtractedSymbol sym, String currentPath,
-        String currentDir, boolean callerIsTest, String sourceContent) {
+    private static int rankDefinition(ExtractedSymbol sym, String currentPath, String currentDir, boolean callerIsTest,
+        String sourceContent) {
         int score = 0;
         if (sym.path().equals(currentPath)) {
             score += 120;
@@ -475,14 +494,9 @@ public class IdeIntelligenceService implements AutoCloseable {
         return score;
     }
 
-    private static Set<Integer> definitionLinesFor(WorkspaceSymbolCache.FileEntry entry, String symbol) {
-        Set<Integer> lines = new HashSet<>();
-        for (MultiLanguageSymbolExtractor.ExtractedSymbol sym : entry.symbols()) {
-            if (sym.name().equals(symbol)) {
-                lines.add(sym.startLine());
-            }
-        }
-        return lines;
+    private static Set<Integer> definitionLinesFor(List<ExtractedSymbol> symbols, String symbol) {
+        return symbols.stream().filter(s -> s.name().equals(symbol)).map(ExtractedSymbol::startLine)
+            .collect(Collectors.toSet());
     }
 
     private static String classifyReferenceKind(int lineNo, String rawLine, Set<Integer> defLines) {
@@ -530,35 +544,19 @@ public class IdeIntelligenceService implements AutoCloseable {
     }
 
     private static String mapSeverity(LocalCodeChecker.Severity severity) {
-        if (severity == null) {
-            return "error";
-        }
-        return switch (severity) {
-            case ERROR -> "error";
-            case WARNING -> "warning";
-            case INFO -> "info";
-        };
+        return severity == null ? "error" : severity.name().toLowerCase(Locale.ROOT);
     }
 
     static String extractDiagnosticCode(String message) {
         if (message == null || message.isBlank()) {
             return "";
         }
-        Matcher ts = TS_DIAG_CODE.matcher(message);
-        if (ts.find()) {
-            return ts.group(1);
-        }
-        Matcher rust = RUST_DIAG_CODE.matcher(message);
-        if (rust.find()) {
-            return rust.group(1);
-        }
-        Matcher ruff = RUFF_DIAG_CODE.matcher(message.strip());
-        if (ruff.find()) {
-            return ruff.group(1);
-        }
-        Matcher pyright = PYRIGHT_DIAG_CODE.matcher(message.strip());
-        if (pyright.find()) {
-            return pyright.group(1);
+        String trimmed = message.strip();
+        for (Pattern pattern : DIAG_CODE_PATTERNS) {
+            Matcher matcher = pattern.matcher(trimmed);
+            if (matcher.find()) {
+                return matcher.group(1);
+            }
         }
         return "";
     }
@@ -586,9 +584,9 @@ public class IdeIntelligenceService implements AutoCloseable {
         lspBridge.close();
     }
 
-    private record TargetSymbol(String symbol, int column) {
+    private record NavTarget(PathValidator validator, Path file, String symbol, int column) {
     }
 
-    private record RankedDefinition(MultiLanguageSymbolExtractor.ExtractedSymbol symbol, int priority) {
+    private record RankedDefinition(ExtractedSymbol symbol, int priority) {
     }
 }

@@ -61,6 +61,15 @@ public class IdeIntelligenceController {
         return ide.definition(workspace, path, line, column, symbol);
     }
 
+    @PostMapping("/definition")
+    public IdeIntelligenceService.NavigationResponse definitionDraft(@PathVariable String id,
+        @RequestBody(required = false) NavigationRequest request) {
+        Path workspace = requireWorkspace(id);
+        Checks.isNotNull(request, () -> new IllegalArgumentException("缺少请求参数"));
+        int line = Checks.isNotNull(request.line(), () -> new IllegalArgumentException("行号 line 必须是 >= 1 的整数"));
+        return ide.definition(workspace, request.path(), line, request.column(), request.symbol(), request.content());
+    }
+
     @GetMapping("/references")
     public IdeIntelligenceService.NavigationResponse references(@PathVariable String id,
         @RequestParam("path") String path, @RequestParam("line") int line,
@@ -68,6 +77,15 @@ public class IdeIntelligenceController {
         @RequestParam(name = "symbol", required = false) String symbol) {
         Path workspace = requireWorkspace(id);
         return ide.references(workspace, path, line, column, symbol);
+    }
+
+    @PostMapping("/references")
+    public IdeIntelligenceService.NavigationResponse referencesDraft(@PathVariable String id,
+        @RequestBody(required = false) NavigationRequest request) {
+        Path workspace = requireWorkspace(id);
+        Checks.isNotNull(request, () -> new IllegalArgumentException("缺少请求参数"));
+        int line = Checks.isNotNull(request.line(), () -> new IllegalArgumentException("行号 line 必须是 >= 1 的整数"));
+        return ide.references(workspace, request.path(), line, request.column(), request.symbol(), request.content());
     }
 
     @GetMapping("/find-in-files")
@@ -143,6 +161,9 @@ public class IdeIntelligenceController {
         String workspace = Checks.isNotBlank(session.workspace(),
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "该会话未绑定工作区"));
         return new PathValidator(Path.of(workspace)).root();
+    }
+
+    public record NavigationRequest(String path, Integer line, Integer column, String symbol, String content) {
     }
 
     public record DiagnosticsRequest(String path) {

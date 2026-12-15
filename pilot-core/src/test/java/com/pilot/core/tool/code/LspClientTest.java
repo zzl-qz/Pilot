@@ -17,6 +17,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -46,8 +47,9 @@ class LspClientTest {
         PipedOutputStream serverToClient = new PipedOutputStream();
         PipedInputStream clientIn = new PipedInputStream(serverToClient, 65536);
 
-        Thread server =
-            Thread.ofVirtual().name("mock-lsp-server").start(() -> runMockServer(serverIn, serverToClient, fileUri));
+        AtomicReference<String> lastSyncedText = new AtomicReference<>("");
+        Thread server = Thread.ofVirtual().name("mock-lsp-server")
+            .start(() -> runMockServer(serverIn, serverToClient, fileUri, lastSyncedText));
         try (LspClient client = LspClient.connectStreams(workspace, clientIn, clientToServer, Duration.ofSeconds(5));
             LspManager manager = new LspManager(workspace, lang -> List.of("mock-ts-lsp"), Duration.ofSeconds(5))) {
             manager.registerClientForTest("typescript", client);
@@ -79,6 +81,17 @@ class LspClientTest {
                 "export function greet(x: number) { return x; }\n");
             assertTrue(actions != null && actions.isArray() && actions.size() == 1);
             assertEquals("Add explicit return type", actions.get(0).path("title").asText());
+
+            // 验证未保存草稿态 definition / references 重载先同步 didChange 再查询
+            String draftDefContent = "export function greetDraft(v: string) { return v; }\n";
+            JsonNode draftDef = client.definition(file, "typescript", 0, 16, draftDefContent);
+            assertTrue(draftDef != null && draftDef.has("uri"));
+            assertEquals(draftDefContent, lastSyncedText.get());
+
+            String draftRefsContent = "export function greetRefs(v: string) { return greetRefs(v); }\n";
+            JsonNode draftRefs = client.references(file, "typescript", 0, 16, true, draftRefsContent);
+            assertTrue(draftRefs != null && draftRefs.isArray() && draftRefs.size() == 2);
+            assertEquals(draftRefsContent, lastSyncedText.get());
         } finally {
             server.interrupt();
         }
@@ -99,7 +112,8 @@ class LspClientTest {
         }
     }
 
-    private static void runMockServer(InputStream in, OutputStream out, String fileUri) {
+    private static void runMockServer(InputStream in, OutputStream out, String fileUri,
+        AtomicReference<String> lastSyncedText) {
         BufferedInputStream bin = new BufferedInputStream(in);
         try {
             while (true) {
@@ -114,11 +128,17 @@ class LspClientTest {
                         Map.of("jsonrpc", "2.0", "id", id, "result", Map.of("capabilities", Map.of("definitionProvider",
                             true, "referencesProvider", true, "hoverProvider", true, "documentSymbolProvider", true))));
                 } else if ("textDocument/didOpen".equals(method)) {
+                    lastSyncedText.set(req.path("params").path("textDocument").path("text").asText(""));
                     writeFrame(out,
                         Map.of("jsonrpc", "2.0", "method", "textDocument/publishDiagnostics", "params",
                             Map.of("uri", fileUri, "diagnostics",
                                 List.of(Map.of("severity", 2, "message", "示例诊断中文消息", "range", Map.of("start",
                                     Map.of("line", 1, "character", 16), "end", Map.of("line", 1, "character", 21)))))));
+                } else if ("textDocument/didChange".equals(method)) {
+                    JsonNode changes = req.path("params").path("contentChanges");
+                    if (changes.isArray() && !changes.isEmpty()) {
+                        lastSyncedText.set(changes.get(0).path("text").asText(""));
+                    }
                 } else if ("textDocument/definition".equals(method)) {
                     writeFrame(out, Map.of("jsonrpc", "2.0", "id", id, "result", Map.of("uri", fileUri, "range", Map
                         .of("start", Map.of("line", 1, "character", 16), "end", Map.of("line", 1, "character", 21)))));
