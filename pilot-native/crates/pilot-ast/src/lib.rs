@@ -4,6 +4,9 @@ use tree_sitter::{Language, Node, Parser};
 
 const MAX_SIGNATURE_CHARS: usize = 140;
 const MAX_AST_DEPTH: usize = 256;
+const MAX_SOURCE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_SYMBOLS: usize = 20_000;
+const MAX_IDENTIFIERS: usize = 50_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ExtractedSymbol {
@@ -116,6 +119,15 @@ pub fn extract(req: &AstExtractRequest) -> AstExtractResponse {
         };
     };
 
+    if req.content.len() > MAX_SOURCE_BYTES {
+        return AstExtractResponse {
+            supported: true,
+            language: lang.name().to_string(),
+            symbols: Vec::new(),
+            identifiers: Vec::new(),
+        };
+    }
+
     let mut parser = Parser::new();
     if parser.set_language(&lang.ts_language()).is_err() {
         return AstExtractResponse {
@@ -216,14 +228,50 @@ fn first_non_annotation_line(node: Node<'_>) -> usize {
 fn has_java_test_annotation(node: Node<'_>, src: &[u8]) -> bool {
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        if child.kind() == "modifiers" {
-            let text = node_text(child, src);
-            if text.contains("@Test") || text.contains("@ParameterizedTest") || text.contains("@RepeatedTest") {
-                return true;
+        if child.kind() != "modifiers" {
+            continue;
+        }
+        let mut mcur = child.walk();
+        for mchild in child.children(&mut mcur) {
+            if mchild.kind() != "marker_annotation" && mchild.kind() != "annotation" {
+                continue;
+            }
+            if let Some(name_node) = mchild.child_by_field_name("name") {
+                let raw = node_text(name_node, src).trim();
+                let leaf = raw.rsplit('.').next().unwrap_or(raw);
+                if matches!(
+                    leaf,
+                    "Test" | "ParameterizedTest" | "RepeatedTest" | "TestFactory" | "TestTemplate"
+                ) {
+                    return true;
+                }
             }
         }
     }
     false
+}
+
+fn has_java_static_final_modifiers(node: Node<'_>, src: &[u8]) -> bool {
+    let mut has_static = false;
+    let mut has_final = false;
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        if child.kind() != "modifiers" {
+            continue;
+        }
+        let mut mcur = child.walk();
+        for mchild in child.children(&mut mcur) {
+            if mchild.kind() == "marker_annotation" || mchild.kind() == "annotation" {
+                continue;
+            }
+            match node_text(mchild, src).trim() {
+                "static" => has_static = true,
+                "final" => has_final = true,
+                _ => {}
+            }
+        }
+    }
+    has_static && has_final
 }
 
 fn has_rust_test_attribute(node: Node<'_>, src: &[u8]) -> bool {
@@ -280,6 +328,9 @@ fn push_symbol(
     container_name: String,
     nested: bool,
 ) {
+    if out.len() >= MAX_SYMBOLS {
+        return;
+    }
     let trimmed = name.trim().to_string();
     if trimmed.is_empty() {
         return;
@@ -382,32 +433,29 @@ fn collect_java(
                 );
             }
         }
-        "field_declaration" => {
-            let text = node_text(node, src);
-            if text.contains("static") && text.contains("final") {
-                let mut fcur = node.walk();
-                for child in node.children(&mut fcur) {
-                    if child.kind() == "variable_declarator" {
-                        if let Some(name_node) = child.child_by_field_name("name") {
-                            let name = node_text(name_node, src);
-                            if name.len() >= 2
-                                && name
-                                    .chars()
-                                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
-                            {
-                                let start = first_non_annotation_line(node);
-                                let end = node.end_position().row + 1;
-                                push_symbol(
-                                    out,
-                                    name.to_string(),
-                                    "CONSTANT",
-                                    start,
-                                    end,
-                                    line_at(lines, start),
-                                    current_container(containers),
-                                    true,
-                                );
-                            }
+        "field_declaration" if has_java_static_final_modifiers(node, src) => {
+            let mut fcur = node.walk();
+            for child in node.children(&mut fcur) {
+                if child.kind() == "variable_declarator" {
+                    if let Some(name_node) = child.child_by_field_name("name") {
+                        let name = node_text(name_node, src);
+                        if name.len() >= 2
+                            && name
+                                .chars()
+                                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+                        {
+                            let start = first_non_annotation_line(node);
+                            let end = node.end_position().row + 1;
+                            push_symbol(
+                                out,
+                                name.to_string(),
+                                "CONSTANT",
+                                start,
+                                end,
+                                line_at(lines, start),
+                                current_container(containers),
+                                true,
+                            );
                         }
                     }
                 }
@@ -444,7 +492,7 @@ fn collect_ts_js(
         "class_declaration" | "abstract_class_declaration" => {
             if let Some(name_node) = node.child_by_field_name("name") {
                 let name = node_text(name_node, src).to_string();
-                let start = node.start_position().row + 1;
+                let start = first_non_annotation_line(node);
                 let end = node.end_position().row + 1;
                 let container = current_container(containers);
                 push_symbol(
@@ -763,8 +811,9 @@ fn collect_go(
                 let recv = node
                     .child_by_field_name("receiver")
                     .map(|r| {
-                        node_text(r, src)
-                            .trim_matches(|c| c == '(' || c == ')')
+                        let inner = node_text(r, src).trim_matches(|c| c == '(' || c == ')').trim();
+                        let without_generics = inner.split('[').next().unwrap_or(inner).trim();
+                        without_generics
                             .split_whitespace()
                             .last()
                             .unwrap_or("")
@@ -841,12 +890,14 @@ fn collect_rust(
         }
         "impl_item" => {
             if let Some(ty) = node.child_by_field_name("type") {
-                let name = node_text(ty, src)
-                    .split('<')
-                    .next()
-                    .unwrap_or("")
+                let raw = node_text(ty, src);
+                let without_generics = raw.split('<').next().unwrap_or(raw).trim();
+                let clean = without_generics
+                    .trim_start_matches('&')
                     .trim()
-                    .to_string();
+                    .trim_start_matches("mut ")
+                    .trim();
+                let name = clean.rsplit("::").next().unwrap_or(clean).trim().to_string();
                 if !name.is_empty() {
                     containers.push(name);
                     pushed_container = true;
@@ -1222,7 +1273,7 @@ fn is_comment_or_string_node(kind: &str) -> bool {
 }
 
 fn collect_identifiers(node: Node<'_>, src: &[u8], out: &mut BTreeSet<String>, depth: usize) {
-    if depth >= MAX_AST_DEPTH {
+    if depth >= MAX_AST_DEPTH || out.len() >= MAX_IDENTIFIERS {
         return;
     }
     let kind = node.kind();
@@ -1353,5 +1404,97 @@ public class Widget {
             include_identifiers: true,
         });
         assert!(resp.supported);
+    }
+
+    #[test]
+    fn extracts_all_languages_accurately_and_avoids_java_false_positives() {
+        // Java: @TestOnly must NOT be tagged TEST; "static final" inside string must NOT be tagged CONSTANT
+        let java = extract(&AstExtractRequest {
+            ext: "java".to_string(),
+            content: r#"
+class Guard {
+    private String FAKE_CONST = "static final";
+    @TestOnly
+    void helperOnly() {}
+    @org.junit.jupiter.api.ParameterizedTest
+    void runsParam() {}
+}
+"#
+            .to_string(),
+            include_identifiers: false,
+        });
+        assert!(!java.symbols.iter().any(|s| s.name == "FAKE_CONST" && s.kind == "CONSTANT"));
+        assert!(java.symbols.iter().any(|s| s.name == "helperOnly" && s.kind == "METHOD"));
+        assert!(java.symbols.iter().any(|s| s.name == "runsParam" && s.kind == "TEST"));
+
+        // Go generic receiver & Rust qualified generic impl
+        let go = extract(&AstExtractRequest {
+            ext: "go".to_string(),
+            content: "package p\ntype Store[K comparable, V any] struct{}\nfunc (s *Store[K, V]) Get(k K) V { var z V; return z }\n".to_string(),
+            include_identifiers: false,
+        });
+        assert!(go.symbols.iter().any(|s| s.name == "Get" && s.container_name == "Store"));
+
+        let rs = extract(&AstExtractRequest {
+            ext: "rs".to_string(),
+            content: "impl<T> crate::Cache<T> { fn get(&self) {} }\n#[tokio::test]\nasync fn works() {}\n".to_string(),
+            include_identifiers: false,
+        });
+        assert!(rs.symbols.iter().any(|s| s.name == "get" && s.container_name == "Cache"));
+        assert!(rs.symbols.iter().any(|s| s.name == "works" && s.kind == "TEST"));
+
+        // C, C++, C#, CSS, JSON, TSX
+        let c_res = extract(&AstExtractRequest {
+            ext: "c".to_string(),
+            content: "struct Node { int v; };\nint compute(int x) { return x; }\n".to_string(),
+            include_identifiers: false,
+        });
+        assert!(c_res.symbols.iter().any(|s| s.name == "Node"));
+        assert!(c_res.symbols.iter().any(|s| s.name == "compute" && s.kind == "FUNCTION"));
+
+        let cpp = extract(&AstExtractRequest {
+            ext: "cpp".to_string(),
+            content: "namespace core { class Engine { public: void tick() {} }; }\n".to_string(),
+            include_identifiers: false,
+        });
+        assert!(cpp.symbols.iter().any(|s| s.name == "Engine" && s.container_name == "core"));
+        assert!(cpp.symbols.iter().any(|s| s.name == "tick" && s.container_name == "Engine" && s.kind == "METHOD"));
+
+        let cs = extract(&AstExtractRequest {
+            ext: "cs".to_string(),
+            content: "public record Item(int Id);\npublic class Service { public Service() {} public void Run() {} }\n".to_string(),
+            include_identifiers: false,
+        });
+        assert!(
+            cs.symbols.iter().any(|s| s.name == "Item" && s.kind == "RECORD"),
+            "cs symbols: {:?}",
+            cs.symbols
+        );
+        assert!(cs.symbols.iter().any(|s| s.name == "Service" && s.kind == "CONSTRUCTOR"));
+        assert!(cs.symbols.iter().any(|s| s.name == "Run" && s.kind == "METHOD" && s.container_name == "Service"));
+
+        let css = extract(&AstExtractRequest {
+            ext: "css".to_string(),
+            content: "@keyframes fadeIn { from { opacity: 0; } }\n:root { --accent: #333; }\n.card { color: var(--accent); }\n".to_string(),
+            include_identifiers: false,
+        });
+        assert!(css.symbols.iter().any(|s| s.name == "fadeIn" && s.kind == "KEYFRAMES"));
+        assert!(css.symbols.iter().any(|s| s.name == "--accent" && s.kind == "CONSTANT"));
+        assert!(css.symbols.iter().any(|s| s.name == ".card" && s.kind == "SELECTOR"));
+
+        let json = extract(&AstExtractRequest {
+            ext: "json".to_string(),
+            content: r#"{"scripts":{"build":"vite build"}}"#.to_string(),
+            include_identifiers: false,
+        });
+        assert!(json.symbols.iter().any(|s| s.name == "scripts" && s.kind == "KEY"));
+        assert!(json.symbols.iter().any(|s| s.name == "build" && s.container_name == "scripts"));
+
+        let tsx = extract(&AstExtractRequest {
+            ext: "tsx".to_string(),
+            content: "export const Button = () => <button>ok</button>;\n".to_string(),
+            include_identifiers: false,
+        });
+        assert!(tsx.symbols.iter().any(|s| s.name == "Button" && s.kind == "FUNCTION"));
     }
 }

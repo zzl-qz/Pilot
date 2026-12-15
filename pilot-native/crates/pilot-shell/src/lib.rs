@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use tree_sitter::{Node, Parser};
 
 const MAX_AST_DEPTH: usize = 256;
+const MAX_AST_NODES: usize = 100_000;
 const MAX_COMMAND_BYTES: usize = 512 * 1024;
 
 #[derive(Deserialize)]
@@ -26,6 +27,7 @@ pub struct ShellAnalyzeResponse {
 
 #[derive(Default)]
 struct Findings {
+    visited_nodes: usize,
     depth_exceeded: bool,
     has_command_substitution: bool,
     has_process_substitution: bool,
@@ -40,8 +42,85 @@ fn node_text<'a>(node: Node<'_>, src: &'a [u8]) -> &'a str {
     node.utf8_text(src).unwrap_or("")
 }
 
+/// Unquotes literal bash quoting/escaping (`ev'a'l`, `e\val`, `""eval`) to expose obfuscated command names.
+fn unquote_shell_word(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.trim().chars().peekable();
+    let mut in_single = false;
+    let mut in_double = false;
+    while let Some(ch) = chars.next() {
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            } else {
+                out.push(ch);
+            }
+            continue;
+        }
+        if in_double {
+            if ch == '"' {
+                in_double = false;
+            } else if ch == '\\' {
+                if let Some(&next) = chars.peek() {
+                    if matches!(next, '"' | '\\' | '$' | '`') {
+                        out.push(chars.next().unwrap());
+                        continue;
+                    }
+                }
+                out.push(ch);
+            } else {
+                out.push(ch);
+            }
+            continue;
+        }
+        match ch {
+            '\'' => in_single = true,
+            '"' => in_double = true,
+            '\\' => {
+                if let Some(next) = chars.next() {
+                    out.push(next);
+                }
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn is_eval_or_source_name(word: &str) -> bool {
+    let leaf = word.rsplit(['/', '\\']).next().unwrap_or(word);
+    matches!(leaf, "eval" | "source" | "." | "exec")
+}
+
+fn inspect_command_wrapper(node: Node<'_>, src: &[u8], wrapper: &str, out: &mut Findings) {
+    let mut cursor = node.walk();
+    let mut past_flags = false;
+    for child in node.children_by_field_name("argument", &mut cursor) {
+        let arg = unquote_shell_word(node_text(child, src));
+        if arg.is_empty() {
+            continue;
+        }
+        if !past_flags && arg == "--" {
+            past_flags = true;
+            continue;
+        }
+        if !past_flags && arg.starts_with('-') {
+            if wrapper == "command" && (arg == "-v" || arg == "-V") {
+                return;
+            }
+            continue;
+        }
+        if is_eval_or_source_name(&arg) {
+            out.has_eval_or_source = true;
+        }
+        out.command_names.insert(arg);
+        break;
+    }
+}
+
 fn walk(node: Node<'_>, src: &[u8], out: &mut Findings, depth: usize) {
-    if depth >= MAX_AST_DEPTH {
+    out.visited_nodes += 1;
+    if depth >= MAX_AST_DEPTH || out.visited_nodes > MAX_AST_NODES {
         out.depth_exceeded = true;
         return;
     }
@@ -52,19 +131,33 @@ fn walk(node: Node<'_>, src: &[u8], out: &mut Findings, depth: usize) {
         "ansi_c_string" => out.has_ansi_c_string = true,
         "command" => {
             if let Some(name_node) = node.child_by_field_name("name") {
-                let raw = node_text(name_node, src).trim().trim_matches(|c| c == '\'' || c == '"');
-                if !raw.is_empty() {
-                    let leaf = raw.rsplit(['/', '\\']).next().unwrap_or(raw);
-                    if matches!(leaf, "eval" | "source" | "." | "exec") {
+                let normalized = unquote_shell_word(node_text(name_node, src));
+                if !normalized.is_empty() {
+                    if is_eval_or_source_name(&normalized) {
                         out.has_eval_or_source = true;
                     }
-                    out.command_names.insert(raw.to_string());
+                    let leaf = normalized.rsplit(['/', '\\']).next().unwrap_or(&normalized);
+                    if matches!(leaf, "command" | "builtin") {
+                        inspect_command_wrapper(node, src, leaf, out);
+                    }
+                    out.command_names.insert(normalized);
                 }
             }
         }
         "&" => {
             if let Some(parent) = node.parent() {
-                if parent.kind() == "list" || parent.kind() == "program" {
+                if matches!(
+                    parent.kind(),
+                    "program"
+                        | "list"
+                        | "compound_statement"
+                        | "subshell"
+                        | "do_group"
+                        | "if_statement"
+                        | "elif_clause"
+                        | "else_clause"
+                        | "case_item"
+                ) {
                     out.has_background = true;
                 }
             }
@@ -74,6 +167,9 @@ fn walk(node: Node<'_>, src: &[u8], out: &mut Findings, depth: usize) {
 
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
+        if out.depth_exceeded {
+            return;
+        }
         walk(child, src, out, depth + 1);
     }
 }
@@ -94,7 +190,7 @@ fn unparsed_response() -> ShellAnalyzeResponse {
 }
 
 pub fn analyze(req: &ShellAnalyzeRequest) -> ShellAnalyzeResponse {
-    if req.command.len() > MAX_COMMAND_BYTES {
+    if req.command.len() > MAX_COMMAND_BYTES || req.command.contains('\0') {
         return unparsed_response();
     }
 
@@ -177,5 +273,68 @@ mod tests {
         let res = analyze(&ShellAnalyzeRequest { command: deep });
         assert!(res.depth_exceeded);
         assert!(res.has_syntax_error);
+    }
+
+    #[test]
+    fn catches_backticks_heredoc_obfuscated_eval_exec_source_and_compound_background() {
+        // Backticks inside double quotes & nested expansions
+        let bt = analyze(&ShellAnalyzeRequest {
+            command: r#"echo "hello `whoami`""#.to_string(),
+        });
+        assert!(bt.parsed);
+        assert!(bt.has_command_substitution);
+        assert!(bt.command_names.iter().any(|c| c == "whoami"));
+
+        // Unquoted heredoc executes command substitution; quoted heredoc does not
+        let unquoted_hd = analyze(&ShellAnalyzeRequest {
+            command: "cat <<EOF\n$(id)\nEOF\n".to_string(),
+        });
+        assert!(unquoted_hd.has_command_substitution);
+
+        let quoted_hd = analyze(&ShellAnalyzeRequest {
+            command: "cat <<'EOF'\n$(id)\nEOF\n".to_string(),
+        });
+        assert!(!quoted_hd.has_command_substitution);
+
+        // Obfuscated eval / exec / source / dot via quoting, backslash, and builtin/command wrappers
+        for cmd in [
+            r#"ev'a'l "id""#,
+            r#"e\val "id""#,
+            r#"""eval "id""#,
+            r#"ex"e"c /bin/sh"#,
+            r#"\source /tmp/x.sh"#,
+            r#"'.' /tmp/x.sh"#,
+            r#"builtin eval "id""#,
+            r#"command -- eval "id""#,
+        ] {
+            let res = analyze(&ShellAnalyzeRequest {
+                command: cmd.to_string(),
+            });
+            assert!(res.has_eval_or_source, "expected eval/source flag for: {cmd}");
+        }
+
+        // `command -v eval` is a benign lookup, not execution
+        let lookup = analyze(&ShellAnalyzeRequest {
+            command: "command -v eval".to_string(),
+        });
+        assert!(!lookup.has_eval_or_source);
+
+        // Compound statement backgrounding `{ sleep 5 & }` vs stderr redirection `2>&1`
+        let bg = analyze(&ShellAnalyzeRequest {
+            command: "{ sleep 5 & }".to_string(),
+        });
+        assert!(bg.has_background);
+
+        let redir = analyze(&ShellAnalyzeRequest {
+            command: "ls /tmp 2>&1".to_string(),
+        });
+        assert!(!redir.has_background);
+
+        // NUL byte rejected fail-closed
+        let nul = analyze(&ShellAnalyzeRequest {
+            command: "echo hi\0rm -rf /".to_string(),
+        });
+        assert!(!nul.parsed);
+        assert!(nul.has_syntax_error);
     }
 }
