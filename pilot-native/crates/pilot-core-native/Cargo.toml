@@ -14,3 +14,7 @@ pilot-ast = { path = "../pilot-ast" }
 pilot-search = { path = "../pilot-search" }
 pilot-watch = { path = "../pilot-watch" }
 pilot-sys = { path = "../pilot-sys" }
+pilot-git = { path = "../pilot-git" }
+pilot-nlp = { path = "../pilot-nlp" }
+pilot-shell = { path = "../pilot-shell" }
+pilot-media = { path = "../pilot-media" }

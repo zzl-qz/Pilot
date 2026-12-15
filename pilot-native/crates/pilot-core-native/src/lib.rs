@@ -100,6 +100,48 @@ pub fn dispatch(op: &str, req_json: &str) -> String {
             Ok(req) => ok_json(pilot_sys::inspect_port(req.port)),
             Err(e) => err_json(&format!("Invalid sys.port_inspect request: {e}")),
         },
+        "git.diff" => match serde_json::from_str::<pilot_git::UnifiedDiffRequest>(req_json) {
+            Ok(req) => match pilot_git::create_unified_diff(&req) {
+                Ok(res) => ok_json(res),
+                Err(e) => err_json(&e),
+            },
+            Err(e) => err_json(&format!("Invalid git.diff request: {e}")),
+        },
+        "git.repo_info" => match serde_json::from_str::<pilot_git::RepoInfoRequest>(req_json) {
+            Ok(req) => ok_json(pilot_git::repo_info(&req)),
+            Err(e) => err_json(&format!("Invalid git.repo_info request: {e}")),
+        },
+        "git.ls_files" => match serde_json::from_str::<pilot_git::LsFilesRequest>(req_json) {
+            Ok(req) => match pilot_git::ls_files(&req) {
+                Ok(res) => ok_json(res),
+                Err(e) => err_json(&e),
+            },
+            Err(e) => err_json(&format!("Invalid git.ls_files request: {e}")),
+        },
+        "nlp.count_tokens" => match serde_json::from_str::<pilot_nlp::CountTokensRequest>(req_json) {
+            Ok(req) => ok_json(pilot_nlp::count_tokens(&req)),
+            Err(e) => err_json(&format!("Invalid nlp.count_tokens request: {e}")),
+        },
+        "nlp.count_tokens_batch" => match serde_json::from_str::<pilot_nlp::CountTokensBatchRequest>(req_json) {
+            Ok(req) => ok_json(pilot_nlp::count_tokens_batch(&req)),
+            Err(e) => err_json(&format!("Invalid nlp.count_tokens_batch request: {e}")),
+        },
+        "nlp.bm25_rank" => match serde_json::from_str::<pilot_nlp::Bm25RankRequest>(req_json) {
+            Ok(req) => ok_json(pilot_nlp::bm25_rank(&req)),
+            Err(e) => err_json(&format!("Invalid nlp.bm25_rank request: {e}")),
+        },
+        "shell.analyze" => match serde_json::from_str::<pilot_shell::ShellAnalyzeRequest>(req_json) {
+            Ok(req) => ok_json(pilot_shell::analyze(&req)),
+            Err(e) => err_json(&format!("Invalid shell.analyze request: {e}")),
+        },
+        "media.inspect" => match serde_json::from_str::<pilot_media::MediaInspectRequest>(req_json) {
+            Ok(req) => ok_json(pilot_media::inspect(&req)),
+            Err(e) => err_json(&format!("Invalid media.inspect request: {e}")),
+        },
+        "media.normalize" => match serde_json::from_str::<pilot_media::MediaNormalizeRequest>(req_json) {
+            Ok(req) => ok_json(pilot_media::normalize(&req)),
+            Err(e) => err_json(&format!("Invalid media.normalize request: {e}")),
+        },
         other => err_json(&format!("Unknown native op: {other}")),
     }
 }

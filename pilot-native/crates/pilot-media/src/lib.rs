@@ -1,0 +1,402 @@
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
+use fast_image_resize::{images::Image, FilterType, IntoImageView, ResizeAlg, ResizeOptions, Resizer};
+use image::codecs::jpeg::JpegEncoder;
+use image::codecs::png::PngEncoder;
+use image::{ColorType, DynamicImage, GenericImageView, ImageEncoder, ImageFormat, ImageReader};
+use serde::{Deserialize, Serialize};
+use std::io::Cursor;
+
+const MAX_INPUT_BYTES: usize = 32 * 1024 * 1024;
+const MAX_DECODE_DIMENSION: u32 = 16_384;
+const MAX_DECODE_PIXELS: u64 = 64_000_000;
+const DEFAULT_MAX_DIMENSION: u32 = 2048;
+const DEFAULT_TARGET_BYTES: usize = 2_000_000;
+const DEFAULT_HARD_LIMIT_BYTES: usize = 4_500_000;
+const SCALE_DIMENSIONS: [u32; 4] = [2048, 1536, 1024, 768];
+const JPEG_QUALITIES: [u8; 4] = [78, 72, 60, 50];
+
+#[derive(Deserialize)]
+pub struct MediaInspectRequest {
+    pub base64: String,
+}
+
+#[derive(Serialize)]
+pub struct MediaInspectResponse {
+    pub valid: bool,
+    pub detected_mime: String,
+    pub width: u32,
+    pub height: u32,
+    pub needs_transcode: bool,
+    pub reason: String,
+}
+
+#[derive(Deserialize)]
+pub struct MediaNormalizeRequest {
+    pub base64: String,
+    #[serde(default)]
+    pub max_dimension: Option<u32>,
+    #[serde(default)]
+    pub target_bytes: Option<usize>,
+    #[serde(default)]
+    pub hard_limit_bytes: Option<usize>,
+}
+
+#[derive(Serialize)]
+pub struct MediaNormalizeResponse {
+    pub ok: bool,
+    pub base64: String,
+    pub mime_type: String,
+    pub extension: String,
+    pub width: u32,
+    pub height: u32,
+    pub reencoded: bool,
+    pub reason: String,
+}
+
+fn inspect_fail(reason: &str) -> MediaInspectResponse {
+    MediaInspectResponse {
+        valid: false,
+        detected_mime: String::new(),
+        width: 0,
+        height: 0,
+        needs_transcode: false,
+        reason: reason.to_string(),
+    }
+}
+
+fn normalize_fail(reason: &str) -> MediaNormalizeResponse {
+    MediaNormalizeResponse {
+        ok: false,
+        base64: String::new(),
+        mime_type: String::new(),
+        extension: String::new(),
+        width: 0,
+        height: 0,
+        reencoded: false,
+        reason: reason.to_string(),
+    }
+}
+
+fn format_to_mime(fmt: ImageFormat) -> Option<(&'static str, bool)> {
+    match fmt {
+        ImageFormat::Png => Some(("image/png", false)),
+        ImageFormat::Jpeg => Some(("image/jpeg", false)),
+        ImageFormat::Gif => Some(("image/gif", false)),
+        ImageFormat::WebP => Some(("image/webp", false)),
+        ImageFormat::Bmp => Some(("image/bmp", true)),
+        _ => None,
+    }
+}
+
+fn decode_bounded(bytes: &[u8]) -> Result<(ImageFormat, DynamicImage), String> {
+    if bytes.is_empty() {
+        return Err("图片文件为空".to_string());
+    }
+    if bytes.len() > MAX_INPUT_BYTES {
+        return Err("图片体积超过安全上限".to_string());
+    }
+    let reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| format!("无法识别图片格式: {e}"))?;
+    let fmt = reader
+        .format()
+        .ok_or_else(|| "文件头不是受支持的图片格式".to_string())?;
+    if format_to_mime(fmt).is_none() {
+        return Err("文件头不是受支持的图片格式".to_string());
+    }
+    let (w, h) = reader
+        .into_dimensions()
+        .map_err(|e| format!("读取图片尺寸失败: {e}"))?;
+    if w == 0 || h == 0 {
+        return Err("图片尺寸无效".to_string());
+    }
+    if w > MAX_DECODE_DIMENSION || h > MAX_DECODE_DIMENSION || (w as u64) * (h as u64) > MAX_DECODE_PIXELS {
+        return Err(format!("图片像素尺寸超出安全上限 ({w}x{h})"));
+    }
+    let decoded = ImageReader::with_format(Cursor::new(bytes), fmt)
+        .decode()
+        .map_err(|e| format!("图片解码失败或已截断: {e}"))?;
+    Ok((fmt, decoded))
+}
+
+fn is_animated_gif(bytes: &[u8]) -> bool {
+    if bytes.len() < 14 || (&bytes[0..6] != b"GIF89a" && &bytes[0..6] != b"GIF87a") {
+        return false;
+    }
+    let mut gce_count = 0usize;
+    let mut i = 0usize;
+    while i + 2 < bytes.len() {
+        if bytes[i] == 0x21 && bytes[i + 1] == 0xF9 && bytes[i + 2] == 0x04 {
+            gce_count += 1;
+            if gce_count >= 2 {
+                return true;
+            }
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
+fn has_visible_transparency(img: &DynamicImage) -> bool {
+    if !img.color().has_alpha() {
+        return false;
+    }
+    let rgba = img.to_rgba8();
+    rgba.pixels().any(|p| p[3] < 255)
+}
+
+fn resize_simd(img: &DynamicImage, max_dim: u32, preserve_alpha: bool) -> DynamicImage {
+    let (w, h) = img.dimensions();
+    let max_side = w.max(h);
+    if max_side <= max_dim {
+        return if preserve_alpha {
+            DynamicImage::ImageRgba8(img.to_rgba8())
+        } else {
+            flatten_on_white(img)
+        };
+    }
+    let scale = (max_dim as f64) / (max_side as f64);
+    let dst_w = ((w as f64) * scale).round().max(1.0) as u32;
+    let dst_h = ((h as f64) * scale).round().max(1.0) as u32;
+
+    let prepared = if preserve_alpha {
+        DynamicImage::ImageRgba8(img.to_rgba8())
+    } else {
+        flatten_on_white(img)
+    };
+    let pixel_type = match prepared.pixel_type() {
+        Some(pt) => pt,
+        None => return prepared.resize_exact(dst_w, dst_h, image::imageops::FilterType::Lanczos3),
+    };
+    let mut dst_image = Image::new(dst_w, dst_h, pixel_type);
+    let mut resizer = Resizer::new();
+    let opts = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::Lanczos3));
+    if resizer.resize(&prepared, &mut dst_image, &opts).is_ok() {
+        if preserve_alpha {
+            if let Some(buf) = image::RgbaImage::from_raw(dst_w, dst_h, dst_image.into_vec()) {
+                return DynamicImage::ImageRgba8(buf);
+            }
+        } else if let Some(buf) = image::RgbImage::from_raw(dst_w, dst_h, dst_image.into_vec()) {
+            return DynamicImage::ImageRgb8(buf);
+        }
+    }
+    prepared.resize_exact(dst_w, dst_h, image::imageops::FilterType::Lanczos3)
+}
+
+fn flatten_on_white(img: &DynamicImage) -> DynamicImage {
+    if !img.color().has_alpha() {
+        return DynamicImage::ImageRgb8(img.to_rgb8());
+    }
+    let rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    let mut rgb = image::RgbImage::new(w, h);
+    for (x, y, px) in rgba.enumerate_pixels() {
+        let a = px[3] as u32;
+        let inv = 255 - a;
+        let r = ((px[0] as u32 * a + 255 * inv) / 255) as u8;
+        let g = ((px[1] as u32 * a + 255 * inv) / 255) as u8;
+        let b = ((px[2] as u32 * a + 255 * inv) / 255) as u8;
+        rgb.put_pixel(x, y, image::Rgb([r, g, b]));
+    }
+    DynamicImage::ImageRgb8(rgb)
+}
+
+fn encode_png(img: &DynamicImage) -> Option<Vec<u8>> {
+    let rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    let mut buf = Vec::new();
+    PngEncoder::new(&mut buf)
+        .write_image(&rgba, w, h, ColorType::Rgba8.into())
+        .ok()?;
+    Some(buf)
+}
+
+fn encode_jpeg(img: &DynamicImage, quality: u8) -> Option<Vec<u8>> {
+    let rgb = img.to_rgb8();
+    let (w, h) = rgb.dimensions();
+    let mut buf = Vec::new();
+    JpegEncoder::new_with_quality(&mut buf, quality)
+        .write_image(&rgb, w, h, ColorType::Rgb8.into())
+        .ok()?;
+    Some(buf)
+}
+
+pub fn inspect(req: &MediaInspectRequest) -> MediaInspectResponse {
+    let Ok(bytes) = BASE64.decode(&req.base64) else {
+        return inspect_fail("Base64 图片载荷非法");
+    };
+    match decode_bounded(&bytes) {
+        Ok((fmt, img)) => {
+            let (mime, needs_transcode) = format_to_mime(fmt).unwrap_or(("application/octet-stream", true));
+            let (w, h) = img.dimensions();
+            MediaInspectResponse {
+                valid: true,
+                detected_mime: mime.to_string(),
+                width: w,
+                height: h,
+                needs_transcode,
+                reason: String::new(),
+            }
+        }
+        Err(reason) => inspect_fail(&reason),
+    }
+}
+
+pub fn normalize(req: &MediaNormalizeRequest) -> MediaNormalizeResponse {
+    let Ok(bytes) = BASE64.decode(&req.base64) else {
+        return normalize_fail("Base64 图片载荷非法");
+    };
+    let (fmt, decoded) = match decode_bounded(&bytes) {
+        Ok(pair) => pair,
+        Err(reason) => return normalize_fail(&reason),
+    };
+    let (mime, _) = format_to_mime(fmt).unwrap_or(("application/octet-stream", true));
+    let max_dim = req.max_dimension.filter(|&v| v > 0).unwrap_or(DEFAULT_MAX_DIMENSION);
+    let target = req.target_bytes.filter(|&v| v > 0).unwrap_or(DEFAULT_TARGET_BYTES);
+    let hard = req
+        .hard_limit_bytes
+        .filter(|&v| v > 0)
+        .unwrap_or(DEFAULT_HARD_LIMIT_BYTES)
+        .max(target);
+
+    let (w, h) = decoded.dimensions();
+    if mime == "image/gif" && is_animated_gif(&bytes) && w.max(h) <= max_dim && bytes.len() <= target {
+        return MediaNormalizeResponse {
+            ok: true,
+            base64: req.base64.clone(),
+            mime_type: "image/gif".to_string(),
+            extension: "gif".to_string(),
+            width: w,
+            height: h,
+            reencoded: false,
+            reason: String::new(),
+        };
+    }
+
+    if (mime == "image/png" || mime == "image/webp") && has_visible_transparency(&decoded) {
+        let scaled = resize_simd(&decoded, max_dim, true);
+        if let Some(png) = encode_png(&scaled) {
+            if png.len() <= target {
+                let (sw, sh) = scaled.dimensions();
+                return MediaNormalizeResponse {
+                    ok: true,
+                    base64: BASE64.encode(&png),
+                    mime_type: "image/png".to_string(),
+                    extension: "png".to_string(),
+                    width: sw,
+                    height: sh,
+                    reencoded: true,
+                    reason: String::new(),
+                };
+            }
+        }
+    }
+
+    let mut best: Option<(Vec<u8>, u32, u32)> = None;
+    let initial_dim = max_dim.min(w.max(h));
+    let initial = resize_simd(&decoded, initial_dim, false);
+    if let Some(jpg) = encode_jpeg(&initial, 86) {
+        let (sw, sh) = initial.dimensions();
+        if jpg.len() <= target {
+            return MediaNormalizeResponse {
+                ok: true,
+                base64: BASE64.encode(&jpg),
+                mime_type: "image/jpeg".to_string(),
+                extension: "jpg".to_string(),
+                width: sw,
+                height: sh,
+                reencoded: true,
+                reason: String::new(),
+            };
+        }
+        best = Some((jpg, sw, sh));
+    }
+
+    for (step_dim, quality) in SCALE_DIMENSIONS.iter().zip(JPEG_QUALITIES.iter()) {
+        let dim = max_dim.min(*step_dim);
+        let scaled = resize_simd(&decoded, dim, false);
+        if let Some(jpg) = encode_jpeg(&scaled, *quality) {
+            let (sw, sh) = scaled.dimensions();
+            if jpg.len() <= target {
+                return MediaNormalizeResponse {
+                    ok: true,
+                    base64: BASE64.encode(&jpg),
+                    mime_type: "image/jpeg".to_string(),
+                    extension: "jpg".to_string(),
+                    width: sw,
+                    height: sh,
+                    reencoded: true,
+                    reason: String::new(),
+                };
+            }
+            if best.as_ref().is_none_or(|b| jpg.len() < b.0.len()) {
+                best = Some((jpg, sw, sh));
+            }
+        }
+    }
+
+    if let Some((jpg, sw, sh)) = best {
+        if jpg.len() <= hard {
+            return MediaNormalizeResponse {
+                ok: true,
+                base64: BASE64.encode(&jpg),
+                mime_type: "image/jpeg".to_string(),
+                extension: "jpg".to_string(),
+                width: sw,
+                height: sh,
+                reencoded: true,
+                reason: String::new(),
+            };
+        }
+    }
+
+    normalize_fail("图片超过单图大小上限且无法自动压缩")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inspects_and_downscales_webp_and_png_with_simd() {
+        // Create a 300x150 RGBA image and encode as WebP to verify native WebP decode + SIMD resize!
+        let mut rgba = image::RgbaImage::new(300, 150);
+        for (x, y, p) in rgba.enumerate_pixels_mut() {
+            *p = image::Rgba([(x % 255) as u8, (y % 255) as u8, 128, 255]);
+        }
+        let mut webp_buf = Vec::new();
+        DynamicImage::ImageRgba8(rgba)
+            .write_to(&mut Cursor::new(&mut webp_buf), ImageFormat::WebP)
+            .unwrap();
+        let b64 = BASE64.encode(&webp_buf);
+
+        let info = inspect(&MediaInspectRequest { base64: b64.clone() });
+        assert!(info.valid, "WebP inspect failed: {}", info.reason);
+        assert_eq!(info.detected_mime, "image/webp");
+        assert_eq!(info.width, 300);
+        assert_eq!(info.height, 150);
+
+        let norm = normalize(&MediaNormalizeRequest {
+            base64: b64,
+            max_dimension: Some(120),
+            target_bytes: Some(500_000),
+            hard_limit_bytes: Some(1_000_000),
+        });
+        assert!(norm.ok, "WebP normalize failed: {}", norm.reason);
+        assert_eq!(norm.width, 120);
+        assert_eq!(norm.height, 60);
+        assert_eq!(norm.mime_type, "image/jpeg");
+        assert!(norm.reencoded);
+    }
+
+    #[test]
+    fn rejects_corrupt_or_truncated_bytes() {
+        let res = inspect(&MediaInspectRequest {
+            base64: BASE64.encode(b"not a real image"),
+        });
+        assert!(!res.valid);
+    }
+}

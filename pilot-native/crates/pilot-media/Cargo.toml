@@ -1,0 +1,10 @@
+[package]
+name = "pilot-media"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+fast_image_resize = { version = "5", default-features = false, features = ["image"] }

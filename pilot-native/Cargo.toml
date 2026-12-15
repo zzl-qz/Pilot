@@ -5,6 +5,10 @@ members = [
     "crates/pilot-search",
     "crates/pilot-watch",
     "crates/pilot-sys",
+    "crates/pilot-git",
+    "crates/pilot-nlp",
+    "crates/pilot-shell",
+    "crates/pilot-media",
     "crates/pilot-core-native",
     "crates/pilot-exec",
 ]

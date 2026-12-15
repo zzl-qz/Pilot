@@ -1,0 +1,8 @@
+[package]
+name = "pilot-nlp"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+tiktoken-rs = "0.6"
