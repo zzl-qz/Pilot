@@ -472,3 +472,13 @@ test('设计系统与渲染安全护栏：office-rich-preview.css 零 !important
   assert.match(docxTsx, /const offBody = document\.createElement\('div'\)/);
   assert.match(docxTsx, /sanitizeRenderedDocxStyles\(/);
 });
+
+test('预览入口统一：聊天附件复用 OfficePreview，成果 PDF 复用 PdfPreview', () => {
+  const userRow = readFileSync(resolve(FRONTEND_ROOT, 'src/components/thread/UserMessageRow.tsx'), 'utf8');
+  assert.match(userRow, /import \{ OfficePreview, resolveRichOfficeKind \} from '\.\.\/office\/OfficePreview\.js'/);
+  assert.match(userRow, /<OfficePreview kind=\{officeKind\} rawUrl=\{url\} fileName=\{name\} fallbackText=\{text\} embedded \/>/);
+
+  const products = readFileSync(resolve(FRONTEND_ROOT, 'src/components/WorkProductsPanel.tsx'), 'utf8');
+  assert.match(products, /import \{ PdfPreview \} from '\.\/files\/PdfPreview\.js'/);
+  assert.match(products, /if \(\/\\\.pdf\$\/i\.test\(product\.filename\)\) return <PdfPreview url=\{rawUrl\} name=\{product\.filename\} \/>;/);
+});

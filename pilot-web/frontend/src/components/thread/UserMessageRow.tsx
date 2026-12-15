@@ -12,6 +12,7 @@ import { splitAttachmentMarkers, attachmentUrl, isImageAttachment, fileBadge, fo
 import { resolveMessageSlashCommand } from '../../lib/message-slash-command.js';
 import type { QuickCommand } from '../../types/input.js';
 import { StructuredDocumentView, isStructuredDocumentFormat } from '../files/StructuredDocumentView.jsx';
+import { OfficePreview, resolveRichOfficeKind } from '../office/OfficePreview.js';
 import { Icon } from '../Icon.jsx';
 import { ActionButton, IconActionButton } from '../ui/index.js';
 
@@ -255,24 +256,39 @@ function AttachmentPreview({ file, onClose }: { file: MessageAttachment; onClose
   }, [supportsDialog]);
   const name = file.name || '附件';
   const ext = name.split('.').pop()?.toLowerCase() || '';
-  const office = ['docx', 'xlsx', 'pptx'].includes(ext);
+  const officeKind = resolveRichOfficeKind(name);
   const textual = ['txt', 'md', 'json', 'csv', 'xml', 'yaml', 'yml', 'log', 'js', 'ts', 'tsx', 'css', 'html', 'svg', 'java', 'py', 'sh', 'sql'].includes(ext);
   const image = isImageAttachment(file);
   const url = attachmentUrl(sessionId, file);
+  const directOffice = Boolean(officeKind && url);
 
   useEffect(() => {
     let alive = true;
     let currentUrl = '';
     const controller = new AbortController();
-    setLoading(true);
+    setLoading(!directOffice);
     setError('');
     setText('');
     setBlobUrl('');
     setPdfData(null);
     setOfficeFallback(false);
+    if (directOffice) {
+      // 富预览直接拉取附件原始二进制；纯文本只在降级时兜底，取不到也不影响主路径。
+      if (sessionId) {
+        const storedName = String(file.path || '').split(/[\\/]/).pop() || '';
+        if (storedName) {
+          void api.attachmentPreviewText(sessionId, storedName, controller.signal)
+            .then((result) => { if (alive && result?.text) setText(result.text); })
+            .catch(() => {
+              if (alive && !controller.signal.aborted) setText('');
+            });
+        }
+      }
+      return () => { alive = false; controller.abort(); };
+    }
     void (async () => {
       try {
-        if (office && sessionId) {
+        if (officeKind && sessionId) {
           const storedName = String(file.path || '').split(/[\\/]/).pop() || '';
           const result = await api.attachmentPreviewText(sessionId, storedName, controller.signal);
           if (!result || !alive) throw new Error('附件内容为空或无法读取');
@@ -294,7 +310,25 @@ function AttachmentPreview({ file, onClose }: { file: MessageAttachment; onClose
       } finally { if (alive) setLoading(false); }
     })();
     return () => { alive = false; controller.abort(); if (currentUrl) URL.revokeObjectURL(currentUrl); };
-  }, [file, sessionId, url, ext, office, textual, image]);
+  }, [file, sessionId, url, ext, officeKind, directOffice, textual, image]);
+
+  const renderPreviewContent = () => {
+    if (directOffice && officeKind) {
+      return <OfficePreview kind={officeKind} rawUrl={url} fileName={name} fallbackText={text} embedded />;
+    }
+    if (loading) return <p role="status"><Spinner size="sm" shade="subtle" aria-hidden="true" />正在读取附件…</p>;
+    if (error) return <p role="alert">{error}</p>;
+    if (blobUrl && image) return <img src={blobUrl} alt={name} />;
+    if (pdfData) {
+      return (
+        <React.Suspense fallback={<p role="status">正在加载 PDF 阅读器…</p>}>
+          <PdfAttachmentPreview data={pdfData} name={name} />
+        </React.Suspense>
+      );
+    }
+    if (isStructuredDocumentFormat(name)) return <StructuredDocumentView text={text} filename={name} />;
+    return <pre tabIndex={0}>{text}</pre>;
+  };
 
   const preview = (
     <section
@@ -315,19 +349,10 @@ function AttachmentPreview({ file, onClose }: { file: MessageAttachment; onClose
           <IconActionButton variant="ghost" size="sm" label="关闭预览" icon={<Icon name="close" />} onClick={onClose} />
         </div>
       </header>
-      <div className={`attachment-preview-content${pdfData ? ' is-pdf' : ''}`} aria-busy={loading}>
-        {loading ? <p role="status"><Spinner size="sm" shade="subtle" aria-hidden="true" />正在读取附件…</p>
-          : error ? <p role="alert">{error}</p>
-            : blobUrl && image ? <img src={blobUrl} alt={name} />
-              : pdfData ? (
-                <React.Suspense fallback={<p role="status">正在加载 PDF 阅读器…</p>}>
-                  <PdfAttachmentPreview data={pdfData} name={name} />
-                </React.Suspense>
-              ) : isStructuredDocumentFormat(name)
-                ? <StructuredDocumentView text={text} filename={name} />
-                : <pre tabIndex={0}>{text}</pre>}
+      <div className={`attachment-preview-content${pdfData ? ' is-pdf' : ''}${directOffice ? ' is-office' : ''}`} aria-busy={!directOffice && loading}>
+        {renderPreviewContent()}
       </div>
-      {office && officeFallback && <footer role="status">这里只展示可提取文本，不还原 Office 版式；完整文件可用右上角下载。</footer>}
+      {!directOffice && officeKind && officeFallback && <footer role="status">这里只展示可提取文本，不还原 Office 版式；完整文件可用右上角下载。</footer>}
     </section>
   );
   if (!supportsDialog) {

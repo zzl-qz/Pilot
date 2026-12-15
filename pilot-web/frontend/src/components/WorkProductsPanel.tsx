@@ -11,6 +11,7 @@ import { Icon } from './Icon.jsx';
 import { MarkdownBody } from './MarkdownBody.jsx';
 import { SandboxFrame } from './SandboxFrame.jsx';
 import { StructuredDocumentView, isStructuredDocumentFormat } from './files/StructuredDocumentView.jsx';
+import { PdfPreview } from './files/PdfPreview.js';
 import { OfficePreview, resolveRichOfficeKind } from './office/OfficePreview.js';
 import { formatDateTime } from '../lib/date-format.js';
 import { ActionButton } from './ui/ActionButton.js';
@@ -298,11 +299,12 @@ function renderPreviewBody(
       />
     );
   }
+  const rawUrl = `/api/sessions/${encodeURIComponent(session)}/products/${encodeURIComponent(product.id)}/download`;
   const officeKind = resolveRichOfficeKind(product.filename);
   if (officeKind) {
-    const rawUrl = `/api/sessions/${encodeURIComponent(session)}/products/${encodeURIComponent(product.id)}/download`;
     return <OfficePreview kind={officeKind} rawUrl={rawUrl} fileName={product.filename} fallbackText={preview.text} embedded />;
   }
+  if (/\.pdf$/i.test(product.filename)) return <PdfPreview url={rawUrl} name={product.filename} />;
   if (preview.format === 'markdown') return <MarkdownBody text={preview.text} />;
   if (!preview.text) return null;
   if (flags.isHtml || flags.isSvg) {

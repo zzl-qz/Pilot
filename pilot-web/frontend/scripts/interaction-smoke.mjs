@@ -284,8 +284,8 @@ async function run(page,name,url) {
   await page.evaluate(()=>{window.api.attachmentPreviewText=async()=>({text:'line one\nline two'});});
   await page.getByRole('button',{name:'预览附件 notes.docx'}).click();
   await page.getByRole('dialog',{name:'附件预览：notes.docx'}).waitFor();
+  await page.locator('.attachment-preview pre').waitFor();
   assert.match(await page.locator('.attachment-preview pre').innerText(),/line one\nline two/);
-  assert.match(await page.locator('.attachment-preview footer[role="status"]').innerText(),/不还原 Office 版式/);
   if(name==='chromium') {
     await page.screenshot({path:join(temp,'chromium-attachment-preview.png'),animations:'disabled'});
     await page.setViewportSize({width:390,height:844});

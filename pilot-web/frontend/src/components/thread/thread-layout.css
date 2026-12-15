@@ -583,13 +583,15 @@ html[data-theme] .conversation-thread .message-action.pilot-icon-btn.is-done { c
 
 /* ---------- 附件预览弹窗（UserMessageRow.tsx） ---------- */
 .attachment-preview.conversation-attachment-preview { display: flex; flex-direction: column; width: 100%; height: auto; max-height: min(800px, calc(100dvh - 24px)); min-height: 0; border: 0; background: var(--surface-canvas); }
-.attachment-preview.conversation-attachment-preview:has(.is-pdf) { height: min(800px, calc(100dvh - 24px)); }
+.attachment-preview.conversation-attachment-preview:has(.is-pdf),
+.attachment-preview.conversation-attachment-preview:has(.is-office) { height: min(800px, calc(100dvh - 24px)); }
 .conversation-attachment-preview > header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--border-subtle); background: var(--surface-canvas); flex: none; }
 .conversation-attachment-preview > header > strong { min-width: 0; font-size: var(--text-base); font-weight: 600; color: var(--ink-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .conversation-attachment-preview > header > div { display: flex; align-items: center; gap: var(--space-2); flex: none; }
 .conversation-attachment-preview > footer { padding: var(--space-2) var(--space-3); border-top: 1px solid var(--border-subtle); color: var(--ink-tertiary); font-size: var(--text-sm); background: var(--surface-canvas); flex: none; }
 .conversation-attachment-preview .attachment-preview-content { flex: 1; min-height: 0; overflow: auto; display: grid; place-items: center; background: var(--surface-subtle); }
-.attachment-preview-content.is-pdf { display: block; }
+.attachment-preview-content.is-pdf,
+.attachment-preview-content.is-office { display: block; }
 .attachment-preview-content > img { display: block; max-width: 100%; max-height: 100%; object-fit: contain; }
 .attachment-preview-content > pre { align-self: stretch; width: 100%; margin: 0; padding: 14px; overflow: auto; color: var(--ink-primary); font: var(--text-md)/1.65 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .attachment-preview-content > p { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-4); }
