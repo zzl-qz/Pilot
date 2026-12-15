@@ -10,6 +10,8 @@ export interface IconActionButtonProps
   /** Ergonomic alias for Astryx `isDisabled`. */
   disabled?: boolean;
   isDisabled?: boolean;
+  /** Replaces the icon with a subtle inline spinner and marks `aria-busy="true"`. */
+  loading?: boolean;
   /** Marks toggle icon buttons in an active state. */
   active?: boolean;
   /** Native HTML title attribute (does not mount an Astryx popover layer). */
@@ -29,8 +31,10 @@ export function IconActionButton({
   size = 'sm',
   disabled,
   isDisabled,
+  loading = false,
   active,
   title,
+  icon,
   className,
   ...rest
 }: IconActionButtonProps) {
@@ -41,21 +45,28 @@ export function IconActionButton({
     `pilot-btn--${variant}`,
     `pilot-btn--${size}`,
     active ? 'is-active' : '',
+    loading ? 'is-loading' : '',
     className ?? ''
   ].filter(Boolean).join(' ');
 
   const extra = {
     ...rest,
     ...(title !== undefined ? { title } : null),
+    ...(loading ? { 'aria-busy': true } : null),
     ...(active !== undefined && rest['aria-pressed'] === undefined ? { 'aria-pressed': active } : null)
-  } as Omit<IconButtonProps, 'variant' | 'size' | 'isDisabled' | 'className'>;
+  } as Omit<IconButtonProps, 'variant' | 'size' | 'isDisabled' | 'className' | 'icon'>;
+
+  const resolvedIcon = loading
+    ? <span className="pilot-btn__spinner" aria-hidden="true" />
+    : icon;
 
   return (
     <IconButton
       {...extra}
+      icon={resolvedIcon}
       variant={ASTRYX_VARIANT[variant]}
       size={resolvedSize}
-      isDisabled={Boolean(disabled || isDisabled)}
+      isDisabled={Boolean(disabled || isDisabled || loading)}
       className={classes}
     />
   );

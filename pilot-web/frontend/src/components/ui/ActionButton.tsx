@@ -13,6 +13,10 @@ export interface ActionButtonProps
   /** Ergonomic alias for Astryx `isDisabled`. */
   disabled?: boolean;
   isDisabled?: boolean;
+  /** Shows an inline spinner, sets `aria-busy="true"`, and disables activation without layout shift. */
+  loading?: boolean;
+  /** Optional text replacing children while `loading` is true. */
+  loadingLabel?: string;
   /** Marks toggle/filter buttons in an active state. */
   active?: boolean;
   /** Native HTML title attribute (does not mount an Astryx popover layer). */
@@ -41,27 +45,40 @@ export function ActionButton({
   size = 'md',
   disabled,
   isDisabled,
+  loading = false,
+  loadingLabel,
   active,
   title,
+  icon,
   className,
   children,
   ...rest
 }: ActionButtonProps) {
-  const resolvedLabel = label ?? rest['aria-label'] ?? extractNodeText(children).trim();
+  const displayChildren = loading && loadingLabel !== undefined ? loadingLabel : children;
+  const resolvedLabel = (loading && loadingLabel)
+    || label
+    || rest['aria-label']
+    || extractNodeText(displayChildren).trim();
   const resolvedSize: ButtonProps['size'] = size === 'xs' ? 'sm' : size;
   const classes = [
     'pilot-btn',
     `pilot-btn--${variant}`,
     `pilot-btn--${size}`,
     active ? 'is-active' : '',
+    loading ? 'is-loading' : '',
     className ?? ''
   ].filter(Boolean).join(' ');
 
   const extra = {
     ...rest,
     ...(title !== undefined ? { title } : null),
+    ...(loading ? { 'aria-busy': true } : null),
     ...(active !== undefined && rest['aria-pressed'] === undefined ? { 'aria-pressed': active } : null)
-  } as Omit<ButtonProps, 'label' | 'variant' | 'size' | 'isDisabled' | 'className' | 'children'>;
+  } as Omit<ButtonProps, 'label' | 'variant' | 'size' | 'isDisabled' | 'className' | 'children' | 'icon'>;
+
+  const resolvedIcon = loading
+    ? <span className="pilot-btn__spinner" aria-hidden="true" />
+    : icon;
 
   return (
     <Button
@@ -69,10 +86,11 @@ export function ActionButton({
       label={resolvedLabel}
       variant={ASTRYX_VARIANT[variant]}
       size={resolvedSize}
-      isDisabled={Boolean(disabled || isDisabled)}
+      icon={resolvedIcon}
+      isDisabled={Boolean(disabled || isDisabled || loading)}
       className={classes}
     >
-      {children}
+      {displayChildren}
     </Button>
   );
 }

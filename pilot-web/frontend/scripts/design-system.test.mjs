@@ -10,7 +10,12 @@ import {
   IconActionButton,
   StatusPill,
   PanelHeader,
-  EmptyState
+  EmptyState,
+  CopyButton,
+  Skeleton,
+  SkeletonLines,
+  SelectField,
+  SegmentedControl
 } from '../src/components/ui/index.ts';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -399,6 +404,93 @@ test('src/components/ui primitives render semantic markup and forward DOM/ARIA/d
   assert.match(emptyHtml, /pilot-empty-state/);
   assert.match(emptyHtml, /pilot-empty-state__icon/);
   assert.match(emptyHtml, /暂无产出物/);
+
+  // ActionButton & IconActionButton loading state
+  const loadingBtnHtml = renderToStaticMarkup(
+    React.createElement(ActionButton, { variant: 'primary', loading: true, loadingLabel: '保存中…' }, '保存')
+  );
+  assert.match(loadingBtnHtml, /aria-busy="true"/);
+  assert.match(loadingBtnHtml, /\bdisabled=""/);
+  assert.match(loadingBtnHtml, /is-loading/);
+  assert.match(loadingBtnHtml, /pilot-btn__spinner/);
+  assert.match(loadingBtnHtml, /保存中…/);
+
+  const loadingIconHtml = renderToStaticMarkup(
+    React.createElement(IconActionButton, { label: '刷新', icon: React.createElement('svg'), loading: true })
+  );
+  assert.match(loadingIconHtml, /aria-busy="true"/);
+  assert.match(loadingIconHtml, /\bdisabled=""/);
+  assert.match(loadingIconHtml, /pilot-btn__spinner/);
+
+  // CopyButton (labeled & iconOnly)
+  const copyLabeledHtml = renderToStaticMarkup(
+    React.createElement(CopyButton, { value: 'hello', label: '复制命令', size: 'xs' })
+  );
+  assert.match(copyLabeledHtml, /pilot-copy-btn/);
+  assert.match(copyLabeledHtml, /复制命令/);
+
+  const copyIconHtml = renderToStaticMarkup(
+    React.createElement(CopyButton, { value: 'hello', label: '复制文本', iconOnly: true })
+  );
+  assert.match(copyIconHtml, /pilot-copy-btn/);
+  assert.match(copyIconHtml, /pilot-icon-btn/);
+  assert.match(copyIconHtml, /aria-label="复制文本"/);
+
+  // Skeleton & SkeletonLines
+  const skeletonHtml = renderToStaticMarkup(
+    React.createElement(Skeleton, { variant: 'pill', width: 88, height: 24 })
+  );
+  assert.match(skeletonHtml, /pilot-skeleton--pill/);
+  assert.match(skeletonHtml, /pilot-shimmer/);
+  assert.match(skeletonHtml, /aria-hidden="true"/);
+
+  const linesHtml = renderToStaticMarkup(
+    React.createElement(SkeletonLines, { lines: 3, compact: true, label: '正在加载列表' })
+  );
+  assert.match(linesHtml, /role="status"/);
+  assert.match(linesHtml, /aria-busy="true"/);
+  assert.match(linesHtml, /aria-label="正在加载列表"/);
+  assert.equal((linesHtml.match(/pilot-skeleton--text/g) || []).length, 3);
+
+  // SelectField (accessible label, options, error alert & custom chevron)
+  const selectHtml = renderToStaticMarkup(
+    React.createElement(SelectField, {
+      id: 'scope-select',
+      label: '审阅范围',
+      size: 'sm',
+      value: 'workspace',
+      error: '请选择有效范围',
+      options: [
+        { value: 'workspace', label: '工作区改动' },
+        { value: 'branch', label: '当前分支' }
+      ],
+      onChange: () => {}
+    })
+  );
+  assert.match(selectHtml, /for="scope-select"/);
+  assert.match(selectHtml, /aria-invalid="true"/);
+  assert.match(selectHtml, /aria-describedby="scope-select-error"/);
+  assert.match(selectHtml, /role="alert"/);
+  assert.match(selectHtml, /pilot-select-field__chevron/);
+  assert.match(selectHtml, /工作区改动/);
+
+  // SegmentedControl
+  const segHtml = renderToStaticMarkup(
+    React.createElement(SegmentedControl, {
+      ariaLabel: '状态筛选',
+      value: 'running',
+      size: 'xs',
+      options: [
+        { value: 'all', label: '全部' },
+        { value: 'running', label: '进行中', count: 120 }
+      ],
+      onChange: () => {}
+    })
+  );
+  assert.match(segHtml, /role="group"/);
+  assert.match(segHtml, /aria-label="状态筛选"/);
+  assert.match(segHtml, /is-selected/);
+  assert.match(segHtml, /99\+/);
 });
 
 const ALLOWED_BARE_BUTTONS = {
