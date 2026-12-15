@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pilot · Local-First Verifiable Coding &amp; Task Execution Agent</title>
-<meta name="description" content="Pilot is a self-hosted coding and task execution agent built on Java 25 and Spring Boot 4. Features OS-level command sandboxes, isolated Playwright browser subagent, crash recovery, and cryptographically fingerprinted completion bundles.">
+<meta name="description" content="Pilot is a self-hosted coding and task execution agent built on Java 25 and Spring Boot 4. Features OS-level command sandboxes (Seatbelt, bubblewrap, Windows ACL), Playwright &amp; Ego Lite browser automation, 25 built-in skills, crash recovery, typed SDKs, and cryptographically fingerprinted completion bundles.">
 <meta name="theme-color" content="#0a0c10">
 <meta property="og:title" content="Pilot · Local-First Verifiable Coding &amp; Task Execution Agent">
-<meta property="og:description" content="Java 25 · Self-hosted: read repositories, edit code, automate browsers with live takeover, run verification, and deliver auditable completion bundles.">
+<meta property="og:description" content="Java 25 · Self-hosted: read repositories, edit code, automate browsers with Playwright or Ego Lite, run verification, and deliver auditable completion bundles.">
 <meta property="og:type" content="website">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='4' y1='2' x2='28' y2='30' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0' stop-color='%234F8CFF'/%3E%3Cstop offset='.55' stop-color='%233B5BFF'/%3E%3Cstop offset='1' stop-color='%236E3BFF'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='8.5' fill='url(%23g)'/%3E%3Cg transform='translate(-2.108 -2.808) scale(0.034)'%3E%3Cpath d='M370 232H457A235 180 0 0 1 482 591Q457 594 457 616V738A54 54 0 0 1 403 792H386A54 54 0 0 1 332 738V270A38 38 0 0 1 370 232ZM457 322A155 90 0 0 1 457 502Z' fill='%23FFFFFF' fill-rule='evenodd'/%3E%3C/g%3E%3C/svg%3E">
 <link rel="stylesheet" href="styles.css">
@@ -26,13 +26,13 @@
   <nav class="nav" aria-label="Primary navigation">
     <a href="#demo">Workbench</a>
     <a href="#mechanics">Architecture</a>
-    <a href="#evidence">Code</a>
     <a href="#benchmarks">Benchmarks</a>
     <a href="#permissions">Security</a>
     <a href="#start">Quick Start</a>
+    <a href="#docs">Docs</a>
   </nav>
-  <a class="gh" href="zh-CN/index.html" aria-label="切换到简体中文"><span>中文</span></a>
-  <a class="gh" href="https://github.com/zzl-qz/Pilot" rel="noopener" aria-label="GitHub repository">
+  <a class="gh gh-lang" href="zh-CN/index.html" aria-label="切换到简体中文"><span>中文</span></a>
+  <a class="gh gh-repo" href="https://github.com/zzl-qz/Pilot" rel="noopener" aria-label="GitHub repository">
     <svg viewBox="0 0 16 16" aria-hidden="true" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.4 7.4 0 0 1 2-.27c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A7.99 7.99 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
     <span>GitHub</span>
   </a>
@@ -72,12 +72,12 @@
           Quick Start
           <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 12h13M13 6l6 6-6 6" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </a>
-        <a class="btn btn-ghost" href="#benchmarks">View Benchmarks</a>
+        <a class="btn btn-ghost" href="#docs">Documentation Hub</a>
       </div>
 
       <dl class="stats" aria-label="Project highlights">
         <div><dt>Multi-SWE-bench (Java)</dt><dd><span class="count" data-count="75">75</span><small>%</small></dd></div>
-        <div><dt>Built-in Tools</dt><dd><span class="count" data-count="30">30</span><small>+</small></dd></div>
+        <div><dt>Built-in Skills</dt><dd><span class="count" data-count="25">25</span></dd></div>
         <div><dt>Permission Tiers</dt><dd><span class="count" data-count="4" data-pad="2">04</span></dd></div>
         <div><dt>Recovery Smoke</dt><dd><span class="count" data-count="8">8</span><small>/8</small></dd></div>
       </dl>
@@ -88,12 +88,14 @@
   <div class="marquee" aria-label="Technology stack">
     <div class="marquee-track">
       <span>Java 25</span><i>·</i><span>Spring Boot 4</span><i>·</i><span>SQLite WAL</span><i>·</i>
-      <span>Server-Sent Events</span><i>·</i><span>OpenAI / Anthropic SSE</span><i>·</i><span>Playwright Subagent</span><i>·</i>
-      <span>Electron Desktop</span><i>·</i><span>Android Client</span><i>·</i><span>Seatbelt / bubblewrap</span><i>·</i>
+      <span>Server-Sent Events</span><i>·</i><span>OpenAI / Anthropic SSE</span><i>·</i><span>Playwright &amp; Ego Lite</span><i>·</i>
+      <span>25 Built-in Skills</span><i>·</i><span>TypeScript &amp; Python SDK</span><i>·</i>
+      <span>Electron Desktop</span><i>·</i><span>Android Client</span><i>·</i><span>Seatbelt / bubblewrap / Windows ACL</span><i>·</i>
       <span aria-hidden="true">Java 25</span><i aria-hidden="true">·</i><span aria-hidden="true">Spring Boot 4</span><i aria-hidden="true">·</i>
       <span aria-hidden="true">SQLite WAL</span><i aria-hidden="true">·</i><span aria-hidden="true">Server-Sent Events</span><i aria-hidden="true">·</i>
-      <span aria-hidden="true">OpenAI / Anthropic SSE</span><i aria-hidden="true">·</i><span aria-hidden="true">Playwright Subagent</span><i aria-hidden="true">·</i>
-      <span aria-hidden="true">Electron Desktop</span><i aria-hidden="true">·</i><span aria-hidden="true">Android Client</span><i aria-hidden="true">·</i><span aria-hidden="true">Seatbelt / bubblewrap</span><i aria-hidden="true">·</i>
+      <span aria-hidden="true">OpenAI / Anthropic SSE</span><i aria-hidden="true">·</i><span aria-hidden="true">Playwright &amp; Ego Lite</span><i aria-hidden="true">·</i>
+      <span aria-hidden="true">25 Built-in Skills</span><i aria-hidden="true">·</i><span aria-hidden="true">TypeScript &amp; Python SDK</span><i aria-hidden="true">·</i>
+      <span aria-hidden="true">Electron Desktop</span><i aria-hidden="true">·</i><span aria-hidden="true">Android Client</span><i aria-hidden="true">·</i><span aria-hidden="true">Seatbelt / bubblewrap / Windows ACL</span><i aria-hidden="true">·</i>
     </div>
   </div>
 
@@ -308,7 +310,7 @@
     <header class="section-head">
       <p class="kicker">Architecture</p>
       <h2>Nine core subsystems</h2>
-      <p class="sub">Clean separation across <code>pilot-core</code> (contracts &amp; loop), <code>pilot-server</code> (persistence &amp; orchestration), and multi-surface UIs.</p>
+      <p class="sub">Clean separation across 4 Maven modules—<code>pilot-kit</code> (plugin contracts), <code>pilot-core</code> (zero-Spring engine), <code>pilot-server</code> (Spring Boot 4 orchestration &amp; SQLite), and <code>pilot-web</code>—plus Electron desktop, Android mobile, and typed TS/Python SDKs.</p>
     </header>
 
     <div class="mech-group reveal">
@@ -334,9 +336,9 @@
         </article>
         <article class="card mech spot">
           <span class="num">04</span>
-          <h3>Prompts &amp; Glob Rules</h3>
-          <p>Resource-backed templates with fail-fast variables, <code>AGENTS.md</code>, and <code>.pilot/rules</code>.</p>
-          <p class="refs"><code>PromptLibrary</code><code>ProjectRuleLoader</code></p>
+          <h3>Skills, Prompts &amp; Rules</h3>
+          <p>25 built-in skills, external compat discovery (<code>~/.agents</code>, <code>~/.claude</code>, <code>~/.cursor</code>), <code>AGENTS.md</code>, and <code>.pilot/rules</code>.</p>
+          <p class="refs"><code>SkillRegistry</code><code>ProjectRuleLoader</code></p>
         </article>
       </div>
     </div>
@@ -346,20 +348,20 @@
       <div class="grid grid-3">
         <article class="card mech spot">
           <span class="num">05</span>
-          <h3>Isolated Browser Subagent</h3>
-          <p>Playwright subagent with iframe/Shadow DOM traversal, live Take Control stop lock, and <code>.replay.json</code> recordings.</p>
-          <p class="refs"><code>ToolExecutor</code><code>BrowserSubagentTool</code></p>
+          <h3>Browser Subagent &amp; Ego Lite</h3>
+          <p>Isolated Playwright subagent plus per-turn <code>/ego-browser</code> routing to Ego Lite, iframe/Shadow DOM traversal, live Take Control stop lock, and <code>.replay.json</code> recordings.</p>
+          <p class="refs"><code>BrowserSubagentTool</code><code>EgoBrowserBackend</code></p>
         </article>
         <article class="card mech spot">
           <span class="num">06</span>
           <h3>Sandboxes &amp; Hard Redlines</h3>
-          <p>4 live tiers + read-only <code>plan</code> mode; Seatbelt/bubblewrap isolation and SHA-256 MCP tool pinning.</p>
+          <p>4 permission tiers + read-only <code>plan</code> mode; Seatbelt, bubblewrap &amp; Windows fail-closed ACL sandboxes (Global/Project/Session), plus SHA-256 MCP tool pinning.</p>
           <p class="refs"><code>CommandRiskGuard</code><code>OsSandbox</code></p>
         </article>
         <article class="card mech spot">
           <span class="num">07</span>
           <h3>Completion Bundles &amp; DAG</h3>
-          <p>Fingerprint-bound verification ledger, <code>pilot.policy.yaml</code> gates, and portable handoff capsules.</p>
+          <p>Fingerprint-bound verification ledger, <code>pilot.policy.yaml</code> gates, versioned plugin contracts, and portable handoff capsules.</p>
           <p class="refs"><code>TaskGraph</code><code>CompletionBundleService</code></p>
         </article>
       </div>
@@ -371,14 +373,14 @@
         <article class="card mech spot">
           <span class="num">08</span>
           <h3>Checkpoints &amp; Crash Recovery</h3>
-          <p>Pre-write snapshots with conflict detection (never silently overwrites); <code>SIGKILL</code> run takeover with zero replayed tool side effects.</p>
-          <p class="card-foot">Verified 8/8 assertions in deterministic crash &amp; SSE recovery smoke</p>
+          <p>Pre-write snapshots with conflict detection (never silently overwrites); <code>SIGKILL</code> run takeover with zero replayed tool side effects and process-level hard-kill test coverage.</p>
+          <p class="card-foot">Verified 8/8 assertions in crash &amp; SSE recovery smoke + durability soak tests</p>
           <p class="refs"><code>RunSnapshotService</code><code>InterruptedRunRecovery</code></p>
         </article>
         <article class="card mech spot">
           <span class="num">09</span>
-          <h3>Multi-Protocol &amp; Redaction</h3>
-          <p>OpenAI Chat/Responses, Anthropic Messages, and keyless local servers with automatic backup preset failover and sanitized diagnostic export.</p>
+          <h3>Multi-Protocol, SDKs &amp; Redaction</h3>
+          <p>OpenAI Chat/Responses, Anthropic Messages, and keyless local servers with backup failover, generated TypeScript/Python SDKs from OpenAPI, and sanitized diagnostic export.</p>
           <p class="card-foot">SecretScrubber redacts keys end-to-end; POSIX DB &amp; dumps default to 0600</p>
           <p class="refs"><code>ModelClient</code><code>SecretScrubber</code><code>DiagnosticsExportService</code></p>
         </article>
@@ -480,17 +482,17 @@ Path existing = candidate;
       <p class="sub">Official <code>Multi-SWE-bench-flash</code> 40-task split (20 Java + 20 TypeScript, 40/40 golden verified), ephemeral anti-cheat Docker containers, identical model (<code>gpt-6.1-sol</code>), 0/104 violations.</p>
     </header>
     <div class="table-wrap reveal">
-      <table class="perm">
+      <table class="perm perm-bench">
         <thead>
           <tr><th>Metric</th><th>Before <code>v0-0caa2257</code></th><th>After <code>v1-9b862d35</code></th><th>Delta</th></tr>
         </thead>
         <tbody>
-          <tr><td>Official <code>pass@1</code></td><td>50.0% (20/40)</td><td class="yes">60.0% (24/40)</td><td class="yes">+10.0 pp</td></tr>
-          <tr><td>Strict <code>COMPLETED &amp; Pass</code></td><td>45.0% (18/40)</td><td class="yes">57.5% (23/40)</td><td class="yes">+12.5 pp</td></tr>
-          <tr><td>Java Subset (20 tasks)</td><td>50.0% (10/20)</td><td class="yes">75.0% (15/20)</td><td class="yes">+25.0 pp (5W / 0L)</td></tr>
-          <tr><td>First-Edit / Avg Requests</td><td>9.87 / 29.0 reqs</td><td class="yes">5.85 / 23.1 reqs</td><td class="yes">-40.7% / -20.3%</td></tr>
-          <tr><td>Repeat Consistency (12 tasks × <code>k=3</code>)</td><td>—</td><td class="yes">avg@3 55.6% · pass^3 50.0%</td><td class="yes">11/12 zero-variance</td></tr>
-          <tr><td>Crash &amp; SSE Recovery Smoke</td><td>—</td><td class="yes">8 / 8 passed</td><td class="yes">Zero replayed side effects</td></tr>
+          <tr><td>Official <code>pass@1</code></td><td data-label="Before">50.0% (20/40)</td><td class="yes" data-label="After">60.0% (24/40)</td><td class="yes" data-label="Delta">+10.0 pp</td></tr>
+          <tr><td>Strict <code>COMPLETED &amp; Pass</code></td><td data-label="Before">45.0% (18/40)</td><td class="yes" data-label="After">57.5% (23/40)</td><td class="yes" data-label="Delta">+12.5 pp</td></tr>
+          <tr><td>Java Subset (20 tasks)</td><td data-label="Before">50.0% (10/20)</td><td class="yes" data-label="After">75.0% (15/20)</td><td class="yes" data-label="Delta">+25.0 pp (5W / 0L)</td></tr>
+          <tr><td>First-Edit / Avg Requests</td><td data-label="Before">9.87 / 29.0 reqs</td><td class="yes" data-label="After">5.85 / 23.1 reqs</td><td class="yes" data-label="Delta">-40.7% / -20.3%</td></tr>
+          <tr><td>Repeat Consistency (12 tasks × <code>k=3</code>)</td><td data-label="Before">—</td><td class="yes" data-label="After">avg@3 55.6% · pass^3 50.0%</td><td class="yes" data-label="Delta">11/12 zero-variance</td></tr>
+          <tr><td>Crash &amp; SSE Recovery Smoke</td><td data-label="Before">—</td><td class="yes" data-label="After">8 / 8 passed</td><td class="yes" data-label="Delta">Zero replayed side effects</td></tr>
         </tbody>
       </table>
     </div>
@@ -538,7 +540,7 @@ Path existing = candidate;
     </div>
     <p class="note">
       <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.6"/><path d="M12 8v5M12 16h.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-      macOS (Seatbelt) and Linux (bubblewrap) enable OS filesystem sandboxing for main-session commands by default, but local sandboxes are not multi-tenant VM isolation. Try <code>ASK</code> or <code>READ_ONLY</code> in a disposable repo first.
+      macOS (Seatbelt), Linux (bubblewrap), and Windows (fail-closed Restricted Token + Low Integrity ACL, <code>partial</code> enforcement) constrain workspace writes across Global, Project, and Session modes (<code>READ_ONLY</code>, <code>WORKSPACE_WRITE</code>, <code>FULL_ACCESS</code>), but local sandboxes are not multi-tenant VM isolation. Try <code>ASK</code> or <code>READ_ONLY</code> in a disposable repo first.
     </p>
   </section>
 
@@ -606,6 +608,86 @@ PILOT_WORKSPACE=/path/to/test-repo</code></pre>
     </ol>
   </section>
 
+  <!-- ══ Documentation Hub ════════════════════════════ -->
+  <section class="section" id="docs">
+    <header class="section-head">
+      <p class="kicker">Documentation Hub</p>
+      <h2>25 structured guides across setup, architecture, and ops</h2>
+      <p class="sub">Complete bilingual documentation in <code>docs-public/</code> and <code>docs-public/zh-CN/</code>—grounded in real codebase contracts, APIs, and test evidence.</p>
+    </header>
+
+    <div class="grid grid-2 docs-grid">
+      <article class="card spot doc-group reveal">
+        <div class="doc-group-head">
+          <h3>Getting Started &amp; Daily Workflow</h3>
+          <span class="doc-group-tag">06 guides</span>
+        </div>
+        <p class="doc-desc">Launch locally, configure models and sandboxes, invoke built-in or external skills, automate browsers, and troubleshoot issues.</p>
+        <div class="doc-links">
+          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/getting-started.md" rel="noopener"><span>Getting Started</span><span class="doc-meta">Setup ↗</span></a>
+          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/user-guide.md" rel="noopener"><span>User Guide &amp; Workbench</span><span class="doc-meta">Workflow ↗</span></a>
+          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/configuration.md" rel="noopener"><span>Configuration Reference</span><span class="doc-meta">Env &amp; YAML ↗</span></a>
+          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/skills-and-rules.md" rel="noopener"><span>Skills &amp; Project Rules</span><span class="doc-meta">25 Built-in ↗</span></a>
+          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/browser-automation.md" rel="noopener"><span>Browser Automation &amp; Ego Lite</span><span class="doc-meta">/ego-browser ↗</span></a>
+          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/troubleshooting.md" rel="noopener"><span>Troubleshooting</span><span class="doc-meta">Diagnostics ↗</span></a>
+        </div>
+      </article>
+
+      <article class="card spot doc-group reveal">
+        <div class="doc-group-head">
+          <h3>Architecture, API &amp; Extensibility</h3>
+          <span class="doc-group-tag">06 guides</span>
+        </div>
+        <p class="doc-desc">Explore the 4-module Java 25 architecture, OpenAPI-generated TS/Python SDKs, versioned plugin contracts, and portable handoff capsules.</p>
+        <div class="doc-links">
+          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/architecture.md" rel="noopener"><span>Architecture Overview</span><span class="doc-meta">Invariants ↗</span></a>
+          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/api-and-sdk.md" rel="noopener"><span>REST, SSE API &amp; SDKs</span><span class="doc-meta">TS / Python ↗</span></a>
+          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/plugin-contracts.md" rel="noopener"><span>Versioned Plugin Contracts</span><span class="doc-meta">pilot-kit ↗</span></a>
+          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/completion-capsule.md" rel="noopener"><span>Completion Bundles &amp; Capsules</span><span class="doc-meta">Policy YAML ↗</span></a>
+          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/glossary.md" rel="noopener"><span>Glossary</span><span class="doc-meta">Terminology ↗</span></a>
+          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/roadmap.md" rel="noopener"><span>Roadmap</span><span class="doc-meta">Direction ↗</span></a>
+        </div>
+      </article>
+
+      <article class="card spot doc-group reveal">
+        <div class="doc-group-head">
+          <h3>Security, Sandboxes &amp; Boundaries</h3>
+          <span class="doc-group-tag">05 guides</span>
+        </div>
+        <p class="doc-desc">Understand permission tiers, Windows fail-closed ACL sandboxing, SHA-256 MCP tool pinning, and explicit non-goals.</p>
+        <div class="doc-links">
+          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/security.md" rel="noopener"><span>Security &amp; Privacy</span><span class="doc-meta">Redlines ↗</span></a>
+          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/windows-sandbox.md" rel="noopener"><span>Windows Command Sandbox</span><span class="doc-meta">Fail-Closed ↗</span></a>
+          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/design-mcp-trust.md" rel="noopener"><span>MCP Trust Model</span><span class="doc-meta">SHA-256 ↗</span></a>
+          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/scope.md" rel="noopener"><span>Scope &amp; Boundaries</span><span class="doc-meta">Non-Goals ↗</span></a>
+          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/verification-approach.md" rel="noopener"><span>Verification Approach</span><span class="doc-meta">Runtime ↗</span></a>
+        </div>
+      </article>
+
+      <article class="card spot doc-group reveal">
+        <div class="doc-group-head">
+          <h3>Reliability, Operations &amp; Benchmarks</h3>
+          <span class="doc-group-tag">07 guides</span>
+        </div>
+        <p class="doc-desc">Review durability soak tests, deployment and backup playbooks, Multi-SWE-bench A/B data, index latency, and mobile verification.</p>
+        <div class="doc-links">
+          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/reliability.md" rel="noopener"><span>Reliability, Restart &amp; Soak</span><span class="doc-meta">SIGKILL ↗</span></a>
+          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/deployment-and-operations.md" rel="noopener"><span>Deployment &amp; Operations</span><span class="doc-meta">Backup &amp; Ops ↗</span></a>
+          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/benchmarks.md" rel="noopener"><span>Benchmarks &amp; Verification</span><span class="doc-meta">A/B Matrix ↗</span></a>
+          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/index-evaluation.md" rel="noopener"><span>Code Index Evaluation</span><span class="doc-meta">Scale ↗</span></a>
+          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/improvement-status.md" rel="noopener"><span>Hardening &amp; Status Snapshot</span><span class="doc-meta">Evidence ↗</span></a>
+          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/mobile-approval-demo.md" rel="noopener"><span>Mobile Approval E2E Demo</span><span class="doc-meta">Android ↗</span></a>
+          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/mobile-latency-measurement.md" rel="noopener"><span>Mobile Latency Measurement</span><span class="doc-meta">P2P / Relay ↗</span></a>
+        </div>
+      </article>
+    </div>
+
+    <div class="docs-banner reveal">
+      <p><strong>Full Documentation Index:</strong> Browse all 25 guides, repository onboarding maps, and engineering mechanism specs in one place.</p>
+      <a class="btn btn-ghost btn-sm" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/README.md" rel="noopener">Open docs-public/README.md ↗</a>
+    </div>
+  </section>
+
   <!-- ══ Known Limits ═════════════════════════════════ -->
   <section class="section" id="limits">
     <header class="section-head">
@@ -614,7 +696,7 @@ PILOT_WORKSPACE=/path/to/test-repo</code></pre>
       <p class="sub">Explicit limits make verification verdicts trustworthy.</p>
     </header>
     <div class="grid grid-2 limits">
-      <article class="limit reveal"><h3>Not VM isolation</h3><p>Seatbelt/bubblewrap constrain local writes, and Windows requires an optional restricted runner; untrusted code still belongs in a container or VM.</p></article>
+      <article class="limit reveal"><h3>Not VM isolation</h3><p>Seatbelt (macOS), bubblewrap (Linux), and Windows Restricted Token ACL (fail-closed, <code>partial</code> enforcement) constrain local writes; untrusted code still belongs in a container or VM.</p></article>
       <article class="limit reveal"><h3>Pre-send token estimation</h3><p>Provider usage is recorded verbatim on responses, while pre-flight budgets use conservative estimators that may compact slightly early.</p></article>
       <article class="limit reveal"><h3>Lossy compaction</h3><p>Folded turns retain two-stage handoff summaries; key source regions may be re-read on demand.</p></article>
       <article class="limit reveal"><h3>Command side effects</h3><p>Checkpoints cover Pilot file tools only—arbitrary shell side effects cannot be rolled back automatically.</p></article>
@@ -633,7 +715,7 @@ PILOT_WORKSPACE=/path/to/test-repo</code></pre>
           View on GitHub
           <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </a>
-        <a class="btn btn-ghost" href="#start">Back to Quick Start</a>
+        <a class="btn btn-ghost" href="#docs">Browse Documentation</a>
       </div>
     </div>
   </section>
@@ -662,13 +744,16 @@ PILOT_WORKSPACE=/path/to/test-repo</code></pre>
       <div>
         <p class="footer-head">Start</p>
         <a href="#start">Install</a>
+        <a href="#docs">Documentation Hub</a>
         <a href="#limits">Boundaries</a>
         <a href="https://github.com/zzl-qz/Pilot" rel="noopener">Source <span class="ext">↗</span></a>
       </div>
       <div>
         <p class="footer-head">Docs</p>
         <a href="https://github.com/zzl-qz/Pilot/blob/master/README.md" rel="noopener">README <span class="ext">↗</span></a>
-        <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/README.md" rel="noopener">Documentation <span class="ext">↗</span></a>
+        <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/README.md" rel="noopener">All 25 Guides <span class="ext">↗</span></a>
+        <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/configuration.md" rel="noopener">Configuration <span class="ext">↗</span></a>
+        <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/api-and-sdk.md" rel="noopener">API &amp; SDK <span class="ext">↗</span></a>
         <a href="zh-CN/index.html">简体中文</a>
       </div>
     </nav>
