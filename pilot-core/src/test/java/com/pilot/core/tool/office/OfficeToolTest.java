@@ -255,4 +255,15 @@ class OfficeToolTest {
         String touchedKey = OfficeSupport.pdfCacheKey(pdf, 1);
         assertFalse(initialKey.equals(touchedKey), "同大小同路径文件修改 mtime 后缓存键必须变化");
     }
+
+    @Test
+    void filePreviewsSkipsLegacyServerSnapshotsForOfficeFormats() throws Exception {
+        spec("doc.json", "{\"blocks\":[{\"type\":\"paragraph\",\"text\":\"Client rendered\"}]}");
+        created("create_docx", "client.docx", "doc.json");
+        Path cacheDir = root.resolve("preview-cache");
+        FilePreviews.Result result = FilePreviews.generate(root.resolve("client.docx"), cacheDir);
+        assertEquals(0, result.pages());
+        assertTrue(result.notice().contains("客户端原样排版渲染"), result.notice());
+        assertFalse(Files.exists(cacheDir), "Office 文件不再在服务端落盘 AWT 分页 PNG 快照");
+    }
 }

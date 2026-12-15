@@ -57,7 +57,6 @@ export default function FileWorkbench() {
   const [listError, setListError] = useState('');
   const [notice, setNotice] = useState('');
   const [showText, setShowText] = useState(false);
-  const [preferRichOffice, setPreferRichOffice] = useState(true);
   const [menuOpen, setMenuOpen] = useState(false);
   const anchored = supportsAnchoredLayers();
   const hashes = useRef<Record<string, string>>({});
@@ -79,6 +78,7 @@ export default function FileWorkbench() {
 
   const message = (failure: unknown) => errorInfo(failure).message || '操作失败';
   const active = files.find((file) => file.id === activeId) || null;
+  const activeRichKind = active ? resolveRichOfficeKind(active.filename, active.format) : null;
 
   const replaceImageUrl = useCallback((nextUrl: string | null) => {
     const previous = currentUrlRef.current;
@@ -111,14 +111,16 @@ export default function FileWorkbench() {
     return () => window.clearInterval(timer);
   }, [session, focusId, refresh]);
 
-  const loadDetail = useCallback(async (id: string, force = false) => {
+  const loadDetail = useCallback(async (id: string, isRichOffice: boolean, force = false) => {
     if (!session) return;
     const request = ++detailRequest.current;
     const isCurrent = () => alive.current && detailRequest.current === request && useStore.getState().sessionId === session;
     try {
       const [loadedPreview, loadedAnnotations, loadedVersions, loadedText] = await Promise.all([
-        api.workbenchPreview(session, id), api.workbenchAnnotations(session, id),
-        api.workbenchVersions(session, id), api.workbenchText(session, id)
+        isRichOffice ? Promise.resolve(null) : api.workbenchPreview(session, id),
+        api.workbenchAnnotations(session, id),
+        api.workbenchVersions(session, id),
+        api.workbenchText(session, id)
       ]);
       if (!isCurrent()) return;
       setPreview(loadedPreview);
@@ -140,12 +142,12 @@ export default function FileWorkbench() {
   }, [session, activeId, replaceImageUrl]);
 
   useEffect(() => {
-    if (session && activeId) void loadDetail(activeId, false);
+    if (session && activeId) void loadDetail(activeId, Boolean(activeRichKind), false);
     return () => { detailRequest.current++; };
-  }, [session, activeId, active?.sha256, loadDetail]);
+  }, [session, activeId, active?.sha256, activeRichKind, loadDetail]);
 
   useEffect(() => {
-    if (!session || !activeId || preview?.fileId !== activeId || preview.pages < 1) return;
+    if (!session || !activeId || activeRichKind || preview?.fileId !== activeId || preview.pages < 1) return;
     setImageError('');
     setImageLoading(true);
     let cancelled = false;
@@ -214,7 +216,7 @@ export default function FileWorkbench() {
     void run('回退', async () => {
       await api.workbenchRevert(session, active.id, version);
       await refresh(active.id);
-      await loadDetail(active.id, true);
+      await loadDetail(active.id, Boolean(activeRichKind), true);
       setNotice(`已回退到 v${version}，回退前的状态另存为新快照，可在版本列表里切回`);
     });
   };
@@ -259,6 +261,23 @@ export default function FileWorkbench() {
     setAnnotationText('');
     setAnnotationAnchor('');
     setForm(emptyPdfForm());
+  };
+
+  const renderPdfStage = () => {
+    if (!active || !preview) return null;
+    if (imageError) {
+      return (
+        <p role="alert" className="fw-alert">
+          {imageError}{' '}
+          <ActionButton size="sm" variant="secondary" label="重试预览" onClick={() => retryImage((value) => value + 1)} />
+        </p>
+      );
+    }
+    if (imageUrl) {
+      return <img className="fw-preview-image" src={imageUrl} alt={`${active.filename} 第 ${page} 页预览`} />;
+    }
+    const statusText = preview.pages ? '正在生成预览…' : '此文件没有可预览的页面。';
+    return <p className="fw-preview-status" role="status">{statusText}</p>;
   };
 
   return (
@@ -351,63 +370,33 @@ export default function FileWorkbench() {
               {busy && <small className="fw-busy">{busy}中…</small>}
             </div>
 
-            {preview && (() => {
-              const richKind = resolveRichOfficeKind(active.filename, active.format);
-              const showLiveOffice = Boolean(richKind && preferRichOffice && session);
-              const downloadUrl = session
-                ? `/api/sessions/${encodeURIComponent(session)}/workbench/files/${encodeURIComponent(active.id)}/download?v=${encodeURIComponent(active.sha256 || '')}`
-                : undefined;
-              return (
-                <div className="fw-preview" data-loading={!showLiveOffice && imageLoading && Boolean(imageUrl) ? 'true' : undefined}>
-                  <div className="fw-preview-head">
-                    <span className="fw-page-count">
-                      {showLiveOffice ? `${formatLabel(active.format)} 原样排版预览` : `第 ${page} / ${preview.pages} 页`}
-                    </span>
-                    <div>
-                      {richKind && (
-                        <ActionButton
-                          size="sm"
-                          variant={showLiveOffice ? 'secondary' : 'ghost'}
-                          label={showLiveOffice ? '切到分页快照' : '切回原样排版'}
-                          onClick={() => setPreferRichOffice((v) => !v)}
-                        />
-                      )}
-                      {!showLiveOffice && (
-                        <>
-                          <ActionButton size="sm" variant="secondary" label="上一页" disabled={page <= 1} onClick={() => setPage(page - 1)} />
-                          <ActionButton size="sm" variant="secondary" label="下一页" disabled={page >= preview.pages} onClick={() => setPage(page + 1)} />
-                        </>
-                      )}
-                    </div>
-                  </div>
-                  {showLiveOffice && richKind ? (
-                    <OfficePreview
-                      kind={richKind}
-                      rawUrl={downloadUrl}
-                      fileName={active.filename}
-                      fallbackText={text}
-                      embedded
-                    />
-                  ) : (
-                    <>
-                      <div className="fw-preview-stage">
-                        {imageError ? (
-                          <p role="alert" className="fw-alert">
-                            {imageError}{' '}
-                            <ActionButton size="sm" variant="secondary" label="重试预览" onClick={() => retryImage((value) => value + 1)} />
-                          </p>
-                        ) : imageUrl ? (
-                          <img className="fw-preview-image" src={imageUrl} alt={`${active.filename} 第 ${page} 页预览`} />
-                        ) : (
-                          <p className="fw-preview-status" role="status">{preview.pages ? '正在生成预览…' : '此文件没有可预览的页面。'}</p>
-                        )}
-                      </div>
-                      <p className="fw-hint">{preview.notice}</p>
-                    </>
-                  )}
+            {activeRichKind && session && (
+              <div className="fw-preview">
+                <div className="fw-preview-head">
+                  <span className="fw-page-count">{`${formatLabel(active.format)} 原样排版预览`}</span>
                 </div>
-              );
-            })()}
+                <OfficePreview
+                  kind={activeRichKind}
+                  rawUrl={`/api/sessions/${encodeURIComponent(session)}/workbench/files/${encodeURIComponent(active.id)}/download?v=${encodeURIComponent(active.sha256 || '')}`}
+                  fileName={active.filename}
+                  fallbackText={text}
+                  embedded
+                />
+              </div>
+            )}
+            {!activeRichKind && preview && (
+              <div className="fw-preview" data-loading={imageLoading && Boolean(imageUrl) ? 'true' : undefined}>
+                <div className="fw-preview-head">
+                  <span className="fw-page-count">{`第 ${page} / ${preview.pages} 页`}</span>
+                  <div>
+                    <ActionButton size="sm" variant="secondary" label="上一页" disabled={page <= 1} onClick={() => setPage(page - 1)} />
+                    <ActionButton size="sm" variant="secondary" label="下一页" disabled={page >= preview.pages} onClick={() => setPage(page + 1)} />
+                  </div>
+                </div>
+                <div className="fw-preview-stage">{renderPdfStage()}</div>
+                <p className="fw-hint">{preview.notice}</p>
+              </div>
+            )}
 
             <div className="fw-annotation">
               <h4>在第 {page} 页留下批注</h4>
