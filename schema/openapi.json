@@ -906,29 +906,6 @@
         }
       }
     },
-    "/api/ide/complete": {
-      "post": {
-        "operationId": "IdeCompletionController.completeDraft",
-        "tags": [
-          "IdeCompletion"
-        ],
-        "responses": {
-          "200": {
-            "description": "OK"
-          }
-        },
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object"
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/ide/inline-edit": {
       "post": {
         "operationId": "IdeInlineEditController.editDraft",
@@ -963,39 +940,6 @@
             "description": "OK"
           }
         },
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object"
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/ide/sessions/{sessionId}/complete": {
-      "post": {
-        "operationId": "IdeCompletionController.completeForSession",
-        "tags": [
-          "IdeCompletion"
-        ],
-        "responses": {
-          "200": {
-            "description": "OK"
-          }
-        },
-        "parameters": [
-          {
-            "name": "sessionId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
         "requestBody": {
           "required": false,
           "content": {
