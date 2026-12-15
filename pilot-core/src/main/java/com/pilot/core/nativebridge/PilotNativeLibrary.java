@@ -27,7 +27,7 @@ import tools.jackson.databind.JsonNode;
 public final class PilotNativeLibrary {
     private static final Logger LOG = LoggerFactory.getLogger(PilotNativeLibrary.class);
     private static final long MAX_C_STRING_BYTES = 64L * 1024L * 1024L;
-    private static final int MAX_REQUEST_CHARS = 48 * 1024 * 1024;
+    private static final int MAX_REQUEST_BYTES = 48 * 1024 * 1024;
     private static final Object INIT_LOCK = new Object();
 
     private static volatile LoadAttempt cachedAttempt;
@@ -78,8 +78,8 @@ public final class PilotNativeLibrary {
             LOG.debug("序列化原生调用 {} 请求失败：{}", op, e.getMessage());
             return Optional.empty();
         }
-        if (reqJson.length() > MAX_REQUEST_CHARS || reqJson.indexOf('\0') >= 0) {
-            LOG.debug("原生调用 {} 请求载荷超限或包含非法 NUL 字节（len={}）", op, reqJson.length());
+        if (reqJson.indexOf('\0') >= 0 || exceedsUtf8ByteLimit(reqJson, MAX_REQUEST_BYTES)) {
+            LOG.debug("原生调用 {} 请求载荷超限（UTF-8 上限 {} 字节）或包含非法 NUL 字节（len={}）", op, MAX_REQUEST_BYTES, reqJson.length());
             return Optional.empty();
         }
         String rawResponse = invokeRaw(handle, op, reqJson);
@@ -98,6 +98,35 @@ public final class PilotNativeLibrary {
             LOG.debug("解析原生能力 {} 响应失败：{}", op, e.getMessage());
             return Optional.empty();
         }
+    }
+
+    /** 零分配校验字符串 UTF-8 编码后是否超过字节上限（防多字节中文载荷按 char 长度误放行超过 C ABI 限制）。 */
+    static boolean exceedsUtf8ByteLimit(String text, int maxBytes) {
+        int len = text.length();
+        if (len <= maxBytes / 3) {
+            return false;
+        }
+        if (len > maxBytes) {
+            return true;
+        }
+        int bytes = 0;
+        for (int i = 0; i < len; i++) {
+            char ch = text.charAt(i);
+            if (ch < 0x80) {
+                bytes += 1;
+            } else if (ch < 0x800) {
+                bytes += 2;
+            } else if (Character.isHighSurrogate(ch) && i + 1 < len && Character.isLowSurrogate(text.charAt(i + 1))) {
+                bytes += 4;
+                i++;
+            } else {
+                bytes += 3;
+            }
+            if (bytes > maxBytes) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static String invokeRaw(LoadedHandle handle, String op, String reqJson) {

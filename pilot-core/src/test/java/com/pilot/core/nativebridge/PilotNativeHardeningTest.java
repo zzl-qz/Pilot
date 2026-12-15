@@ -53,6 +53,12 @@ class PilotNativeHardeningTest {
         assertTrue(PilotNativeLibrary.call(null, Map.of()).isEmpty());
         assertTrue(PilotNativeLibrary.call("   ", Map.of()).isEmpty());
         assertTrue(PilotNativeLibrary.call("nlp.count_tokens\0evil", Map.of("text", "hi")).isEmpty());
+        assertFalse(PilotNativeLibrary.exceedsUtf8ByteLimit("abc", 3));
+        assertTrue(PilotNativeLibrary.exceedsUtf8ByteLimit("abcd", 3));
+        assertFalse(PilotNativeLibrary.exceedsUtf8ByteLimit("中文字", 9));
+        assertTrue(PilotNativeLibrary.exceedsUtf8ByteLimit("中文字", 8));
+        assertFalse(PilotNativeLibrary.exceedsUtf8ByteLimit("🚀a", 5));
+        assertTrue(PilotNativeLibrary.exceedsUtf8ByteLimit("🚀a", 4));
 
         String prevLib = System.getProperty(PilotNativeLocator.PROP_NATIVE_LIB);
         System.setProperty(PilotNativeLocator.PROP_NATIVE_LIB, "bad\0path");

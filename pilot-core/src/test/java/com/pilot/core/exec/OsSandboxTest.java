@@ -3,6 +3,7 @@ package com.pilot.core.exec;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -21,6 +22,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
+
+import com.pilot.core.util.HostOs;
 
 class OsSandboxTest {
 
@@ -772,6 +775,26 @@ class OsSandboxTest {
             restoreRunner(previous);
             restoreProperty("pilot.windows.sandbox.smoke", previousSmoke);
             restoreProperty("pilot.temp.dir", previousTempDir);
+        }
+    }
+
+    @Test
+    void seatbeltRejectsPathsContainingControlCharactersFailClosed() {
+        for (String bad : List.of("/tmp/alice\n", "/tmp/alice\r/sub", "/tmp/alice\0/sub", "/tmp/alice\u007f/sub")) {
+            assertThrows(IllegalArgumentException.class, () -> OsSandbox.escapeRawPath(bad),
+                "含控制字符的路径必须 fail-closed 拒绝: " + bad);
+        }
+        assertEquals("/tmp/a\\\"b\\\\c", OsSandbox.escapeRawPath("/tmp/a\"b\\c"));
+        if (!HostOs.isWindows()) {
+            for (Path badPath : List.of(Path.of("/tmp/pilot-sb\n"), Path.of("/tmp/pilot-sb\r"),
+                Path.of("/tmp/pilot-sb\u007f"))) {
+                assertThrows(IllegalArgumentException.class,
+                    () -> OsSandbox.seatbeltProfile(List.of(badPath), List.of(), List.of(), Set.of(), true),
+                    "Seatbelt profile 构造不得静默改写含控制字符的写路径: " + badPath);
+                assertThrows(IllegalArgumentException.class,
+                    () -> OsSandbox.seatbeltProfile(List.of(), List.of(badPath), List.of(), Set.of(), true),
+                    "Seatbelt profile 构造不得静默改写含控制字符的拒绝路径: " + badPath);
+            }
         }
     }
 

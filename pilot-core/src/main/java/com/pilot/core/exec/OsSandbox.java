@@ -1177,14 +1177,18 @@ public final class OsSandbox {
     }
 
     private static String escape(Path path) {
-        String raw = path.toString();
+        return escapeRawPath(path.toString());
+    }
+
+    static String escapeRawPath(String raw) {
         StringBuilder out = new StringBuilder(raw.length() + 8);
         for (int i = 0; i < raw.length(); i++) {
             char ch = raw.charAt(i);
+            if (ch < 0x20 || ch == 0x7F) {
+                throw new IllegalArgumentException("Seatbelt 路径包含非法控制字符，拒绝生成沙箱配置");
+            }
             if (ch == '\\' || ch == '"') {
                 out.append('\\').append(ch);
-            } else if (ch == '\n' || ch == '\r' || ch == '\0') {
-                continue;
             } else {
                 out.append(ch);
             }
