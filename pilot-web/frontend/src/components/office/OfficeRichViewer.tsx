@@ -44,20 +44,6 @@ function isLegacyOle2Magic(buf: ArrayBuffer): boolean {
   return view[0] === 0xd0 && view[1] === 0xcf && view[2] === 0x11 && view[3] === 0xe0;
 }
 
-export function detectRichOfficeKind(
-  fileName?: string,
-  structuredKind?: string,
-): RichOfficeKind | null {
-  if (structuredKind === 'docx' || structuredKind === 'xlsx' || structuredKind === 'pptx') {
-    return structuredKind;
-  }
-  const ext = (fileName || '').split('.').pop()?.toLowerCase() ?? '';
-  if (ext === 'docx') return 'docx';
-  if (ext === 'xlsx' || ext === 'xls') return 'xlsx';
-  if (ext === 'pptx') return 'pptx';
-  return null;
-}
-
 interface OfficeRichViewerProps {
   kind: RichOfficeKind;
   rawUrl?: string;

@@ -1,7 +1,8 @@
 /**
  * 轻量纯 TypeScript XML 解析器（零外部依赖，浏览器与 Node 单元测试行为完全一致）。
  *
- * <p>天然忽略 DOCTYPE/ENTITY 声明（免疫 XXE 攻击），并自动提供去命名空间前缀的 {@code localName}
+ * <p>安全跳过含内部子集 {@code [...]} 的 DOCTYPE/ENTITY 声明（免疫 XXE 攻击），
+ * 强制最大嵌套深度 {@link MAX_XML_DEPTH} 防止栈溢出，并提供去命名空间前缀的 {@code local}
  * 与属性查找辅助函数，便于解析 OOXML（Word/Excel/PowerPoint）。
  */
 export interface XmlNode {
@@ -11,6 +12,8 @@ export interface XmlNode {
   children: XmlNode[];
   text: string;
 }
+
+export const MAX_XML_DEPTH = 256;
 
 const ENTITY_MAP: Record<string, string> = {
   amp: '&',
@@ -57,6 +60,48 @@ function parseAttributes(raw: string): Record<string, string> {
   return attrs;
 }
 
+/** 跳过可能含内部子集 [...] 的 <!DOCTYPE ... [<!ENTITY ...>]> 声明。 */
+function findDeclarationEnd(xml: string, start: number): number {
+  let quote = '';
+  let bracketDepth = 0;
+  let angleDepth = 1;
+  for (let i = start; i < xml.length; i++) {
+    const ch = xml[i];
+    if (quote) {
+      if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '[') {
+      bracketDepth += 1;
+    } else if (ch === ']' && bracketDepth > 0) {
+      bracketDepth -= 1;
+    } else if (ch === '<' && bracketDepth > 0) {
+      angleDepth += 1;
+    } else if (ch === '>') {
+      angleDepth -= 1;
+      if (angleDepth <= 0 && bracketDepth === 0) return i + 1;
+    }
+  }
+  return xml.length;
+}
+
+function findTagEnd(xml: string, start: number): number {
+  let quote = '';
+  for (let i = start; i < xml.length; i++) {
+    const ch = xml[i];
+    if (quote) {
+      if (ch === quote) quote = '';
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '>') {
+      return i;
+    }
+  }
+  return -1;
+}
+
 export function parseXml(xml: string): XmlNode | null {
   if (!xml) return null;
   const root: XmlNode = { tag: '#root', local: '#root', attrs: {}, children: [], text: '' };
@@ -93,9 +138,7 @@ export function parseXml(xml: string): XmlNode | null {
       continue;
     }
     if (xml.startsWith('<!', lt)) {
-      // 安全跳过 DOCTYPE/ENTITY 声明
-      const end = xml.indexOf('>', lt + 2);
-      pos = end >= 0 ? end + 1 : len;
+      pos = findDeclarationEnd(xml, lt + 2);
       continue;
     }
 
@@ -124,26 +167,14 @@ export function parseXml(xml: string): XmlNode | null {
     };
     stack[stack.length - 1].children.push(node);
     if (!selfClosing) {
+      if (stack.length >= MAX_XML_DEPTH + 1) {
+        throw new Error(`XML 嵌套深度超过安全上限（${MAX_XML_DEPTH}），已中止解析。`);
+      }
       stack.push(node);
     }
   }
 
   return root.children[0] ?? null;
-}
-
-function findTagEnd(xml: string, start: number): number {
-  let quote = '';
-  for (let i = start; i < xml.length; i++) {
-    const ch = xml[i];
-    if (quote) {
-      if (ch === quote) quote = '';
-    } else if (ch === '"' || ch === "'") {
-      quote = ch;
-    } else if (ch === '>') {
-      return i;
-    }
-  }
-  return -1;
 }
 
 export function child(node: XmlNode | null | undefined, localName: string): XmlNode | undefined {

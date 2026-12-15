@@ -1,40 +1,87 @@
 import { useEffect, useRef, useState } from 'react';
+import {
+  sanitizeDataUrlImage,
+  sanitizeDocxCssText,
+  sanitizeInlineCssDeclarations,
+} from '../../lib/office/ooxml-sanitize.js';
+import { validateOoxmlZipArchive } from '../../lib/office/ooxml-zip.js';
 import { ActionButton } from '../ui/ActionButton.js';
 import { EmptyState } from '../ui/EmptyState.js';
 import { IconActionButton } from '../ui/IconActionButton.js';
 
-const UNSAFE_TAGS = 'script,iframe,object,embed,form,meta,base,link';
+const UNSAFE_TAGS =
+  'script,iframe,object,embed,form,meta,base,link,style,foreignObject,use,animate,animateTransform,animateMotion,set,feImage,handler';
 const ZOOM_STEPS = [0.5, 0.75, 0.9, 1, 1.15, 1.3, 1.5, 1.75, 2];
 
-/** 严格净化 docx-preview 产出的 DOM，阻断脚本执行、表单提交与外链图片/链接泄露。 */
-function sanitizeRenderedDocxDom(root: HTMLElement) {
+function sanitizeDocxElementAttributes(el: Element) {
+  const isAnchor = el.tagName.toUpperCase() === 'A';
+  for (const attr of Array.from(el.attributes)) {
+    const name = attr.name.toLowerCase();
+    if (name.startsWith('on') || name === 'srcset') {
+      el.removeAttribute(attr.name);
+      continue;
+    }
+    if (name === 'style') {
+      const cleanStyle = sanitizeInlineCssDeclarations(attr.value);
+      if (cleanStyle) el.setAttribute('style', cleanStyle);
+      else el.removeAttribute('style');
+      continue;
+    }
+    if (name === 'src') {
+      const cleanSrc = sanitizeDataUrlImage(attr.value);
+      if (cleanSrc) el.setAttribute('src', cleanSrc);
+      else el.removeAttribute('src');
+      continue;
+    }
+    if (name === 'href' || name === 'xlink:href') {
+      if (!isAnchor) {
+        if (!/^#[a-zA-Z_][\w-]*$/.test(attr.value.trim())) el.removeAttribute(attr.name);
+        continue;
+      }
+      const trimmed = attr.value.trim();
+      if (/^https?:\/\//i.test(trimmed) || /^mailto:/i.test(trimmed)) {
+        el.setAttribute('target', '_blank');
+        el.setAttribute('rel', 'noopener noreferrer');
+      } else if (!trimmed.startsWith('#')) {
+        el.removeAttribute(attr.name);
+      }
+    }
+  }
+}
+
+/** 严格净化离线 docx-preview 产出的 DOM，阻断脚本执行、样式逃逸、foreignObject 与外联泄露。 */
+function sanitizeRenderedDocxDom(root: HTMLElement, flowMode: boolean) {
   for (const el of Array.from(root.querySelectorAll(UNSAFE_TAGS))) {
     el.remove();
   }
   for (const el of Array.from(root.querySelectorAll('*'))) {
-    for (const attr of Array.from(el.attributes)) {
-      const name = attr.name.toLowerCase();
-      if (name.startsWith('on')) {
-        el.removeAttribute(attr.name);
-        continue;
-      }
-      if ((name === 'href' || name === 'xlink:href') && /^\s*(javascript|vbscript|data):/i.test(attr.value)) {
-        el.removeAttribute(attr.name);
-      }
-      if (name === 'src' && !/^\s*(data:image\/|blob:)/i.test(attr.value)) {
-        el.removeAttribute(attr.name);
-      }
-    }
-    if (el.tagName === 'A') {
-      const href = el.getAttribute('href') ?? '';
-      if (/^https?:\/\//i.test(href) || /^mailto:/i.test(href)) {
-        el.setAttribute('target', '_blank');
-        el.setAttribute('rel', 'noopener noreferrer');
-      } else if (!href.startsWith('#')) {
-        el.removeAttribute('href');
-      }
+    sanitizeDocxElementAttributes(el);
+  }
+  // 规范化 docx-preview 默认注入的容器内联样式，避免在 CSS 中使用 !important
+  for (const wrapper of Array.from(root.querySelectorAll<HTMLElement>('.pilot-docx-wrapper'))) {
+    wrapper.style.removeProperty('background');
+    wrapper.style.removeProperty('padding');
+  }
+  for (const section of Array.from(root.querySelectorAll<HTMLElement>('section.pilot-docx'))) {
+    section.style.removeProperty('margin-bottom');
+    if (flowMode) {
+      section.style.removeProperty('width');
+      section.style.removeProperty('min-height');
+      section.style.removeProperty('padding');
     }
   }
+}
+
+function sanitizeRenderedDocxStyles(styleRoot: HTMLElement) {
+  const sanitizedStyles: HTMLStyleElement[] = [];
+  for (const styleEl of Array.from(styleRoot.querySelectorAll('style'))) {
+    const cleanCss = sanitizeDocxCssText(styleEl.textContent ?? '', '.office-docx-mount');
+    if (!cleanCss) continue;
+    const safeStyle = document.createElement('style');
+    safeStyle.textContent = cleanCss;
+    sanitizedStyles.push(safeStyle);
+  }
+  styleRoot.replaceChildren(...sanitizedStyles);
 }
 
 function stepZoom(current: number, dir: -1 | 1): number {
@@ -80,14 +127,22 @@ export function DocxRichViewer({ data, onRenderError }: DocxRichViewerProps) {
 
     setRendering(true);
     setError('');
-    bodyEl.innerHTML = '';
-    styleEl.innerHTML = '';
+    bodyEl.replaceChildren();
+    styleEl.replaceChildren();
 
     void (async () => {
       try {
+        // 先走流式 Zip 炸弹预检，防止恶意 .docx 绕过安全上限触发 OOM
+        await validateOoxmlZipArchive(data);
+        if (cancelled) return;
+
         const docx = await import('docx-preview');
         if (cancelled) return;
-        await docx.renderAsync(data.slice(0), bodyEl, styleEl, {
+
+        // 先在未挂载的离线 DOM 容器中渲染并完整净化，杜绝 TOCTOU 样式逃逸与外联请求
+        const offBody = document.createElement('div');
+        const offStyle = document.createElement('div');
+        await docx.renderAsync(data.slice(0), offBody, offStyle, {
           className: 'pilot-docx',
           inWrapper: true,
           ignoreWidth: flowMode,
@@ -104,7 +159,12 @@ export function DocxRichViewer({ data, onRenderError }: DocxRichViewerProps) {
           debug: false,
         });
         if (cancelled) return;
-        sanitizeRenderedDocxDom(bodyEl);
+
+        sanitizeRenderedDocxStyles(offStyle);
+        sanitizeRenderedDocxDom(offBody, flowMode);
+
+        styleEl.replaceChildren(...Array.from(offStyle.childNodes));
+        bodyEl.replaceChildren(...Array.from(offBody.childNodes));
         setPageCount(bodyEl.querySelectorAll('section.pilot-docx').length);
         setRendering(false);
       } catch (err) {

@@ -1,12 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import JSZip from 'jszip';
 
 import { parseXml, child, attr, textContent } from '../src/lib/office/ooxml-xml.ts';
 import { parseThemeXml, resolveDrawingColor, applyExcelTint, safeFontFamily } from '../src/lib/office/ooxml-color.ts';
-import { openOoxmlArchive, readMediaDataUrl } from '../src/lib/office/ooxml-zip.ts';
+import {
+  sanitizeDataUrlImage,
+  sanitizeDocxCssText,
+  sanitizeEmbeddedSvg,
+  sanitizeInlineCssDeclarations,
+} from '../src/lib/office/ooxml-sanitize.ts';
+import { openOoxmlArchive, readMediaDataUrl, validateOoxmlZipArchive } from '../src/lib/office/ooxml-zip.ts';
 import { parseStyledXlsx, columnIndexToLetters, formatExcelNumber } from '../src/lib/office/xlsx-parser.ts';
 import { parseStyledPptx } from '../src/lib/office/pptx-parser.ts';
+
+const FRONTEND_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 async function buildSampleXlsx() {
   const zip = new JSZip();
@@ -356,4 +367,99 @@ test('Zip 条目上限与非法包防护', async () => {
   }
   const hugeBytes = await hugeZip.generateAsync({ type: 'uint8array' });
   await assert.rejects(() => openOoxmlArchive(hugeBytes), /压缩包条目数超过安全上限/);
+});
+
+test('对抗安全测试：DOCX CSS 注入、外联泄露、样式逃逸与内联危险声明阻断', () => {
+  const maliciousCss = `
+    @import url("https://evil.example/a.css");
+    @i/**/mport "https://evil.example/b.css";
+    @font-face { font-family: Evil; src: url(https://evil.example/font.woff2); }
+    body { background: u/**/rl(https://evil.example/leak); color: #222; }
+    * { display: none; position: fixed; }
+    .pilot-docx p { color: #333; background-image: url("https://evil.example/p.png"); }
+    @media screen { .card { border: 1px solid #ccc; } }
+  `;
+  const clean = sanitizeDocxCssText(maliciousCss, '.office-docx-mount');
+  assert.equal(clean.includes('@import'), false);
+  assert.equal(clean.includes('@font-face'), false);
+  assert.equal(clean.includes('https://evil.example'), false);
+  assert.equal(clean.includes('position: fixed'), false);
+  assert.equal(/^body\s*\{/m.test(clean), false);
+  assert.equal(/^\*\s*\{/m.test(clean), false);
+  assert.match(clean, /\.office-docx-mount \.pilot-docx\s*\{/);
+  assert.match(clean, /\.office-docx-mount \*\s*\{/);
+  assert.match(clean, /\.office-docx-mount \.card\s*\{/);
+
+  const cleanInline = sanitizeInlineCssDeclarations(
+    'color: #111; position: fixed; background: url(https://evil/x.png); width: 100px; behavior: url(x.htc)',
+  );
+  assert.equal(cleanInline.includes('fixed'), false);
+  assert.equal(cleanInline.includes('https://evil'), false);
+  assert.equal(cleanInline.includes('behavior'), false);
+  assert.match(cleanInline, /color: #111/);
+  assert.match(cleanInline, /width: 100px/);
+
+  // data URL 图片净化：拦截外链与 html，二次净化内嵌 SVG
+  assert.equal(sanitizeDataUrlImage('https://evil.example/a.png'), null);
+  assert.equal(sanitizeDataUrlImage('data:text/html;base64,PHNjcmlwdD48L3NjcmlwdD4='), null);
+  const evilSvgB64 = Buffer.from('<svg><script>alert(1)</script><rect width="10" height="10"/></svg>').toString('base64');
+  const safeSvgDataUrl = sanitizeDataUrlImage(`data:image/svg+xml;base64,${evilSvgB64}`);
+  assert.ok(safeSvgDataUrl && safeSvgDataUrl.startsWith('data:image/svg+xml;base64,'));
+  const decoded = Buffer.from(safeSvgDataUrl.slice('data:image/svg+xml;base64,'.length), 'base64').toString('utf8');
+  assert.equal(decoded.includes('script'), false);
+  assert.match(decoded, /<rect width="10" height="10"\/>/);
+});
+
+test('对抗安全测试：SVG 白名单重建阻断命名空间/自闭合/动画/外链/实体绕过', () => {
+  const maliciousSvg = `
+    <svg xmlns="http://www.w3.org/2000/svg" xmlns:svg="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <defs><linearGradient id="g1"><stop offset="0%" stop-color="#111"/></linearGradient></defs>
+      <script>alert(1)</script >
+      <script/>
+      <svg:script>alert(2)</svg:script>
+      <svg:foreignObject width="100" height="100"><body><iframe src="https://evil"></iframe></body></svg:foreignObject>
+      <style>@import url(https://evil.example/s.css);</style>
+      <animate attributeName="href" to="&#x6a;avascript:alert(3)"/>
+      <set attributeName="onmouseover" to="alert(4)"/>
+      <image href="https://evil.example/track.png" width="10" height="10"/>
+      <use xlink:href="https://evil.example/sprite.svg#a"/>
+      <feImage href="https://evil.example/f.png"/>
+      <rect width="80" height="40" fill="url(#g1)" stroke="url(https://evil.example/s)" onclick="evil()"/>
+    </svg>
+  `;
+  const clean = sanitizeEmbeddedSvg(maliciousSvg);
+  for (const forbidden of ['<script', '<foreignObject', '<iframe', '<style', '<animate', '<set', '<image', '<use', '<feImage', 'evil', 'onclick', 'javascript']) {
+    assert.equal(clean.toLowerCase().includes(forbidden.toLowerCase()), false, `不应保留危险片段: ${forbidden}`);
+  }
+  assert.match(clean, /<linearGradient id="g1">/);
+  assert.match(clean, /fill="url\(#g1\)"/);
+});
+
+test('对抗安全测试：流式 Zip 炸弹预检拦截高压缩比超大条目，XML 嵌套深度与 DOCTYPE 子集安全', async () => {
+  // 22 MB 全 0 数据经 deflate 压缩后仅约 22 KB，模拟高压缩比 Zip 炸弹
+  const bombZip = new JSZip();
+  bombZip.file('word/document.xml', new Uint8Array(22 * 1024 * 1024));
+  const bombBytes = await bombZip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+  assert.ok(bombBytes.byteLength < 256 * 1024, '炸弹压缩后应很小');
+  await assert.rejects(() => validateOoxmlZipArchive(bombBytes), /超出安全上限/);
+
+  // 嵌套 DOCTYPE [...] 子集跳过
+  const doctypeXml = `<!DOCTYPE root [<!ENTITY a "1"><!ENTITY b "2">]><root><ok>yes</ok></root>`;
+  const parsed = parseXml(doctypeXml);
+  assert.equal(parsed?.local, 'root');
+  assert.equal(textContent(child(parsed, 'ok')), 'yes');
+
+  // 超深 XML 嵌套防栈溢出
+  const deepXml = '<a>'.repeat(300) + 'x' + '</a>'.repeat(300);
+  assert.throws(() => parseXml(deepXml), /嵌套深度超过安全上限/);
+});
+
+test('设计系统与渲染安全护栏：office-rich-preview.css 零 !important，Docx 离线净化后挂载', () => {
+  const css = readFileSync(resolve(FRONTEND_ROOT, 'src/components/office/office-rich-preview.css'), 'utf8');
+  assert.equal(css.includes('!important'), false, 'office-rich-preview.css 不得包含 !important');
+
+  const docxTsx = readFileSync(resolve(FRONTEND_ROOT, 'src/components/office/DocxRichViewer.tsx'), 'utf8');
+  assert.match(docxTsx, /validateOoxmlZipArchive\(/);
+  assert.match(docxTsx, /const offBody = document\.createElement\('div'\)/);
+  assert.match(docxTsx, /sanitizeRenderedDocxStyles\(/);
 });
