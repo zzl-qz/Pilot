@@ -3,11 +3,13 @@ use grep_regex::RegexMatcherBuilder;
 use grep_searcher::sinks::UTF8;
 use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkContext, SinkMatch};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
-use ignore::WalkBuilder;
+use ignore::{WalkBuilder, WalkState};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
@@ -413,22 +415,64 @@ fn resolve_workspace_root(base: &Path, workspace_root: Option<&str>) -> PathBuf 
         })
 }
 
+fn parallel_threads() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get().clamp(2, 8))
+        .unwrap_or(4)
+}
+
+struct BatchFlusher<T> {
+    buf: Vec<T>,
+    target: Arc<Mutex<Vec<T>>>,
+}
+
+impl<T> BatchFlusher<T> {
+    fn new(target: Arc<Mutex<Vec<T>>>) -> Self {
+        Self {
+            buf: Vec::with_capacity(64),
+            target,
+        }
+    }
+
+    fn push(&mut self, item: T) {
+        self.buf.push(item);
+        if self.buf.len() >= 128 {
+            self.flush();
+        }
+    }
+
+    fn flush(&mut self) {
+        if self.buf.is_empty() {
+            return;
+        }
+        if let Ok(mut guard) = self.target.lock() {
+            guard.append(&mut self.buf);
+        }
+    }
+}
+
+impl<T> Drop for BatchFlusher<T> {
+    fn drop(&mut self) {
+        self.flush();
+    }
+}
+
 fn collect_candidate_files(
-    base: &Path,
+    base_canon: &Path,
     filter: &SensitiveWorkspaceFilter,
     glob: &GlobFilter,
     skip_dirs: &HashSet<String>,
     respect_git_ignore: bool,
 ) -> Vec<PathBuf> {
-    if base.is_file() {
-        if filter.is_blocked(base, false) {
+    if base_canon.is_file() {
+        if filter.is_blocked(base_canon, false) {
             return Vec::new();
         }
-        return vec![base.to_path_buf()];
+        return vec![base_canon.to_path_buf()];
     }
-    let mut files = Vec::new();
-    let mut walker = WalkBuilder::new(base);
+    let mut walker = WalkBuilder::new(base_canon);
     walker
+        .threads(parallel_threads())
         .hidden(false)
         .follow_links(false)
         .require_git(false)
@@ -438,38 +482,55 @@ fn collect_candidate_files(
         .parents(respect_git_ignore)
         .max_filesize(Some(MAX_FILE_BYTES));
 
-    let skip_clone = skip_dirs.clone();
-    let filter_clone = filter.clone();
-    walker.filter_entry(move |entry| {
-        if entry.depth() == 0 {
-            return true;
-        }
-        let is_dir = entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false);
-        if is_dir {
-            if let Some(name) = entry.file_name().to_str() {
-                if skip_clone.contains(name) {
-                    return false;
-                }
+    let collected = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
+    let base_for_walk = Arc::new(base_canon.to_path_buf());
+    let skip_arc = Arc::new(skip_dirs.clone());
+    let filter_arc = Arc::new(filter.clone());
+    let glob_ref = glob;
+
+    walker.build_parallel().run(|| {
+        let mut flusher = BatchFlusher::new(Arc::clone(&collected));
+        let base_for_walk = Arc::clone(&base_for_walk);
+        let skip_arc = Arc::clone(&skip_arc);
+        let filter_arc = Arc::clone(&filter_arc);
+        Box::new(move |entry_res| {
+            let Ok(entry) = entry_res else {
+                return WalkState::Continue;
+            };
+            if entry.depth() == 0 {
+                return WalkState::Continue;
             }
-        }
-        !filter_clone.is_blocked(entry.path(), is_dir)
+            let is_dir = entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false);
+            if is_dir {
+                if let Some(name) = entry.file_name().to_str() {
+                    if skip_arc.contains(name) {
+                        return WalkState::Skip;
+                    }
+                }
+                if filter_arc.is_blocked(entry.path(), true) {
+                    return WalkState::Skip;
+                }
+                return WalkState::Continue;
+            }
+            if !entry.file_type().map(|ft| ft.is_file()).unwrap_or(false) {
+                return WalkState::Continue;
+            }
+            let path = entry.into_path();
+            if filter_arc.is_blocked(&path, false) {
+                return WalkState::Continue;
+            }
+            let rel = to_rel_slash(&base_for_walk, &path);
+            let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if glob_ref.matches(&rel, fname) {
+                flusher.push(path);
+            }
+            WalkState::Continue
+        })
     });
 
-    for result in walker.build().flatten() {
-        if !result.file_type().map(|ft| ft.is_file()).unwrap_or(false) {
-            continue;
-        }
-        let path = result.into_path();
-        if filter.is_blocked(&path, false) {
-            continue;
-        }
-        let rel = to_rel_slash(base, &path);
-        let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if !glob.matches(&rel, fname) {
-            continue;
-        }
-        files.push(path);
-    }
+    let mut files = Arc::try_unwrap(collected)
+        .map(|m| m.into_inner().unwrap_or_default())
+        .unwrap_or_default();
     files.sort();
     files
 }
@@ -534,56 +595,167 @@ impl Sink for ContentCollector {
 }
 
 pub fn search_content(req: &SearchContentRequest) -> Result<SearchContentResponse, String> {
-    let base = PathBuf::from(&req.root);
-    if !base.exists() {
+    let raw_base = PathBuf::from(&req.root);
+    if !raw_base.exists() {
         return Err(format!("Path does not exist: {}", req.root));
     }
+    let base = std::fs::canonicalize(&raw_base).unwrap_or(raw_base);
     let ws = resolve_workspace_root(&base, req.workspace_root.as_deref());
     let filter = SensitiveWorkspaceFilter::load(&ws);
-    let matcher = RegexMatcherBuilder::new()
-        .build(&req.pattern)
-        .map_err(|e| format!("Invalid regex: {e}"))?;
+    let matcher = Arc::new(
+        RegexMatcherBuilder::new()
+            .build(&req.pattern)
+            .map_err(|e| format!("Invalid regex: {e}"))?,
+    );
     let glob = GlobFilter::compile(req.glob.as_deref(), false, false)?;
     let skip = build_skip_set(&req.skipped_dirs);
-    let files = collect_candidate_files(&base, &filter, &glob, &skip, true);
-
     let limit = req.limit.clamp(1, 2000);
-    let mut searcher = SearcherBuilder::new()
-        .binary_detection(BinaryDetection::quit(b'\x00'))
-        .line_number(true)
-        .before_context(req.context_lines.min(5))
-        .after_context(req.context_lines.min(5))
-        .build();
+    let ctx_lines = req.context_lines.min(5);
+
+    if base.is_file() {
+        if filter.is_blocked(&base, false) {
+            return Ok(SearchContentResponse {
+                lines: Vec::new(),
+                truncated: false,
+            });
+        }
+        let mut searcher = SearcherBuilder::new()
+            .binary_detection(BinaryDetection::quit(b'\x00'))
+            .line_number(true)
+            .before_context(ctx_lines)
+            .after_context(ctx_lines)
+            .build();
+        let rel = base
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let mut collector = ContentCollector {
+            rel_path: rel,
+            limit: limit + 1,
+            out: Vec::new(),
+            pending_sep: false,
+            truncated: false,
+        };
+        let _ = searcher.search_path(&*matcher, &base, &mut collector);
+        let truncated = collector.out.len() > limit || collector.truncated;
+        collector.out.truncate(limit);
+        return Ok(SearchContentResponse {
+            lines: collector.out,
+            truncated,
+        });
+    }
+
+    let mut walker = WalkBuilder::new(&base);
+    walker
+        .threads(parallel_threads())
+        .hidden(false)
+        .follow_links(false)
+        .require_git(false)
+        .git_ignore(true)
+        .git_global(false)
+        .git_exclude(true)
+        .parents(true)
+        .max_filesize(Some(MAX_FILE_BYTES));
+
+    let buckets = Arc::new(Mutex::new(Vec::<(String, Vec<ContentLine>)>::new()));
+    let found_total = Arc::new(AtomicUsize::new(0));
+    let any_truncated = Arc::new(AtomicBool::new(false));
+    let base_arc = Arc::new(base);
+    let skip_arc = Arc::new(skip);
+    let filter_arc = Arc::new(filter);
+    let glob_ref = &glob;
+
+    walker.build_parallel().run(|| {
+        let mut flusher = BatchFlusher::new(Arc::clone(&buckets));
+        let found_total = Arc::clone(&found_total);
+        let any_truncated = Arc::clone(&any_truncated);
+        let base_arc = Arc::clone(&base_arc);
+        let skip_arc = Arc::clone(&skip_arc);
+        let filter_arc = Arc::clone(&filter_arc);
+        let matcher = Arc::clone(&matcher);
+        let mut searcher = SearcherBuilder::new()
+            .binary_detection(BinaryDetection::quit(b'\x00'))
+            .line_number(true)
+            .before_context(ctx_lines)
+            .after_context(ctx_lines)
+            .build();
+        Box::new(move |entry_res| {
+            if found_total.load(Ordering::Relaxed) > limit {
+                any_truncated.store(true, Ordering::Relaxed);
+                return WalkState::Quit;
+            }
+            let Ok(entry) = entry_res else {
+                return WalkState::Continue;
+            };
+            if entry.depth() == 0 {
+                return WalkState::Continue;
+            }
+            let is_dir = entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false);
+            if is_dir {
+                if let Some(name) = entry.file_name().to_str() {
+                    if skip_arc.contains(name) {
+                        return WalkState::Skip;
+                    }
+                }
+                if filter_arc.is_blocked(entry.path(), true) {
+                    return WalkState::Skip;
+                }
+                return WalkState::Continue;
+            }
+            if !entry.file_type().map(|ft| ft.is_file()).unwrap_or(false) {
+                return WalkState::Continue;
+            }
+            let path = entry.into_path();
+            if filter_arc.is_blocked(&path, false) {
+                return WalkState::Continue;
+            }
+            let rel = to_rel_slash(&base_arc, &path);
+            let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if !glob_ref.matches(&rel, fname) {
+                return WalkState::Continue;
+            }
+            let mut collector = ContentCollector {
+                rel_path: rel.clone(),
+                limit: limit + 1,
+                out: Vec::new(),
+                pending_sep: false,
+                truncated: false,
+            };
+            let _ = searcher.search_path(&*matcher, &path, &mut collector);
+            if collector.truncated {
+                any_truncated.store(true, Ordering::Relaxed);
+            }
+            if !collector.out.is_empty() {
+                found_total.fetch_add(collector.out.len(), Ordering::Relaxed);
+                flusher.push((rel, collector.out));
+            }
+            WalkState::Continue
+        })
+    });
+
+    let mut per_file = Arc::try_unwrap(buckets)
+        .map(|m| m.into_inner().unwrap_or_default())
+        .unwrap_or_default();
+    per_file.sort_by(|a, b| a.0.cmp(&b.0));
 
     let mut all_lines = Vec::new();
-    let mut truncated = false;
-
-    for file in files {
+    let mut truncated = any_truncated.load(Ordering::Relaxed);
+    for (_, mut lines) in per_file {
         if all_lines.len() >= limit {
             truncated = true;
             break;
         }
-        let rel = if base.is_file() {
-            file.file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default()
-        } else {
-            to_rel_slash(&base, &file)
-        };
-        let remaining = limit - all_lines.len();
-        let mut collector = ContentCollector {
-            rel_path: rel,
-            limit: remaining + 1,
-            out: Vec::new(),
-            pending_sep: !all_lines.is_empty() && req.context_lines > 0,
-            truncated: false,
-        };
-        let _ = searcher.search_path(&matcher, &file, &mut collector);
-        if collector.out.len() > remaining || collector.truncated {
-            truncated = true;
-            collector.out.truncate(remaining);
+        if !all_lines.is_empty() && ctx_lines > 0 {
+            if let Some(first) = lines.first_mut() {
+                first.separator_before = true;
+            }
         }
-        all_lines.extend(collector.out);
+        let remaining = limit - all_lines.len();
+        if lines.len() > remaining {
+            truncated = true;
+            lines.truncate(remaining);
+        }
+        all_lines.extend(lines);
     }
 
     Ok(SearchContentResponse {
@@ -593,10 +765,11 @@ pub fn search_content(req: &SearchContentRequest) -> Result<SearchContentRespons
 }
 
 pub fn search_files(req: &SearchFilesRequest) -> Result<SearchFilesResponse, String> {
-    let base = PathBuf::from(&req.root);
-    if !base.exists() {
+    let raw_base = PathBuf::from(&req.root);
+    if !raw_base.exists() {
         return Err(format!("Path does not exist: {}", req.root));
     }
+    let base = std::fs::canonicalize(&raw_base).unwrap_or(raw_base);
     let ws = resolve_workspace_root(&base, req.workspace_root.as_deref());
     let filter = SensitiveWorkspaceFilter::load(&ws);
     let matcher = RegexMatcherBuilder::new()
@@ -659,10 +832,11 @@ fn has_word_boundaries(line: &str, byte_start: usize, byte_end: usize) -> bool {
 }
 
 pub fn search_ide(req: &IdeSearchRequest) -> Result<IdeSearchResponse, String> {
-    let base = PathBuf::from(&req.root);
-    if !base.exists() {
+    let raw_base = PathBuf::from(&req.root);
+    if !raw_base.exists() {
         return Err(format!("Path does not exist: {}", req.root));
     }
+    let base = std::fs::canonicalize(&raw_base).unwrap_or(raw_base);
     let ws = resolve_workspace_root(&base, req.workspace_root.as_deref());
     let filter = SensitiveWorkspaceFilter::load(&ws);
     let pattern = if req.regex {
@@ -769,10 +943,11 @@ pub fn search_ide(req: &IdeSearchRequest) -> Result<IdeSearchResponse, String> {
 }
 
 pub fn glob_files(req: &GlobFilesRequest) -> Result<GlobFilesResponse, String> {
-    let base = PathBuf::from(&req.root);
-    if !base.is_dir() {
+    let raw_base = PathBuf::from(&req.root);
+    if !raw_base.is_dir() {
         return Err(format!("Not a directory: {}", req.root));
     }
+    let base = std::fs::canonicalize(&raw_base).unwrap_or(raw_base);
     let ws = resolve_workspace_root(&base, req.workspace_root.as_deref());
     let filter = SensitiveWorkspaceFilter::load(&ws);
     let glob = GlobFilter::compile(Some(&req.pattern), false, false)?;
