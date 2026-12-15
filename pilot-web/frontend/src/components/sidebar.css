@@ -512,6 +512,7 @@ html[data-theme] body .sidebar .session-meta {
   align-items: center;
   gap: var(--space-1);
   margin-left: auto;
+  transition: opacity var(--motion-fast) var(--motion-ease);
 }
 
 html[data-theme] body .sidebar .session-time {
@@ -520,63 +521,94 @@ html[data-theme] body .sidebar .session-time {
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   line-height: 1;
-  transition: opacity var(--motion-fast) var(--motion-ease);
 }
 
-html[data-theme] body .sidebar .session-row:is(:hover, :focus-within) .session-time,
-html[data-theme] body .sidebar .session-row:has(.session-more[aria-expanded="true"]) .session-time {
+/* 悬停 / 键盘聚焦 / 菜单展开时整组淡出右侧状态与时间，彻底避免与行尾「…」重影碰撞 */
+html[data-theme] body .sidebar .session-row:is(:hover, :focus-within) .session-meta,
+html[data-theme] body .sidebar .session-row:has(.session-more[aria-expanded="true"]) .session-meta {
   opacity: 0;
   pointer-events: none;
 }
 
-html[data-theme] body .sidebar .session-pending-badge.pilot-status-pill {
+html[data-theme] body .sidebar .session-pending-badge.pilot-status-pill,
+html[data-theme] body .sidebar .session-status-badge.pilot-status-pill {
   min-height: 18px;
-  padding: 0 var(--space-1);
+  padding: 0 6px;
   font-size: var(--text-xs);
+  line-height: 1;
 }
 
-/* Status dots: pure 6px indicators without neon box-shadow glows */
-html[data-theme] body .sidebar .session-item .dot {
+/* Antigravity 风格前置语义状态图标（替代原始纯色圆点） */
+html[data-theme] body .sidebar .session-status-glyph {
   flex: none;
-  width: 6px;
-  height: 6px;
-  margin: 0;
-  border-radius: var(--radius-full);
-  background: var(--ink-tertiary);
-  box-shadow: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  color: var(--ink-tertiary);
+  transition: color var(--motion-fast) var(--motion-ease), opacity var(--motion-fast) var(--motion-ease);
 }
 
-html[data-theme] body .sidebar .session-item .dot:is(.is-idle, .is-completed, .is-done, .is-ready) {
-  display: none;
+html[data-theme] body .sidebar .session-status-glyph svg {
+  width: 14px;
+  height: 14px;
+  display: block;
 }
 
-html[data-theme] body .sidebar .session-item .dot.is-running {
-  background: var(--accent-primary);
-  box-shadow: none;
-  animation: pulse 1.6s ease-in-out infinite;
+html[data-theme] body .sidebar .session-status-glyph.tone-info {
+  color: var(--accent-primary);
 }
 
-html[data-theme] body .sidebar .session-item .dot.is-waiting_approval,
-html[data-theme] body .sidebar .session-item .dot.is-paused,
-html[data-theme] body .sidebar .session-item .dot.is-interrupted,
-html[data-theme] body .sidebar .session-item .dot.is-blocked,
-html[data-theme] body .sidebar .session-item .dot.is-budget_limited {
-  background: var(--status-warn-ink);
-  box-shadow: none;
-  animation: none;
+html[data-theme] body .sidebar .session-status-glyph.tone-ok {
+  color: var(--status-ok-ink);
 }
 
-html[data-theme] body .sidebar .session-item .dot.is-failed,
-html[data-theme] body .sidebar .session-item .dot.is-error {
-  background: var(--status-danger-ink);
-  box-shadow: none;
+html[data-theme] body .sidebar .session-status-glyph.tone-warn {
+  color: var(--status-warn-ink);
 }
 
+html[data-theme] body .sidebar .session-status-glyph.tone-danger {
+  color: var(--status-danger-ink);
+}
+
+html[data-theme] body .sidebar .session-status-glyph.tone-neutral {
+  color: var(--ink-tertiary);
+  opacity: 0.62;
+}
+
+html[data-theme] body .sidebar .session-item:is(:hover, .is-active) .session-status-glyph.tone-neutral {
+  opacity: 0.9;
+}
+
+html[data-theme] body .sidebar .session-status-glyph .session-glyph-spin {
+  transform-origin: 8px 8px;
+  animation: spin 0.85s linear infinite;
+}
+
+/* 未读徽标：无活跃状态胶囊时显示轻量文字胶囊，有活跃胶囊时收紧为高对比强调条 */
 html[data-theme] body .sidebar .session-unread {
   flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 18px;
+  padding: 0 6px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--status-ok-border);
+  background: var(--status-ok-bg);
+  color: var(--status-ok-ink);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  line-height: 1;
+}
+
+html[data-theme] body .sidebar .session-unread:empty {
   width: 6px;
   height: 6px;
-  border-radius: var(--radius-full);
+  min-height: 6px;
+  padding: 0;
+  border: 0;
   background: var(--accent-primary);
 }
 
@@ -1016,6 +1048,11 @@ html[data-theme] body .sidebar .rail-foot .workspace-chip.pilot-btn:hover {
     padding-right: 38px;
   }
 
+  html[data-theme] body .sidebar .session-row:is(:hover, :focus-within) .session-meta {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
   html[data-theme] body .sidebar .session-time {
     display: none;
   }
@@ -1028,7 +1065,7 @@ html[data-theme] body .sidebar .rail-foot .workspace-chip.pilot-btn:hover {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  html[data-theme] body .sidebar .session-item .dot.is-running {
+  html[data-theme] body .sidebar .session-status-glyph .session-glyph-spin {
     animation: none;
   }
   html[data-theme] body .sidebar .project-archived > summary::before {

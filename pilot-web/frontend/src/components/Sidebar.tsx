@@ -33,8 +33,254 @@ const SESSION_STATUS_LABELS: Record<string, string> = {
   budget_limited: '已达预算',
   failed: '执行失败',
   error: '执行失败',
-  completed: '已完成'
+  cancelled: '已取消',
+  canceled: '已取消',
+  completed: '已完成',
+  done: '已完成',
+  idle: '就绪',
+  created: '就绪',
+  ready: '就绪'
 };
+
+type SessionGlyphKind =
+  | 'running'
+  | 'approval'
+  | 'question'
+  | 'paused'
+  | 'warn'
+  | 'failed'
+  | 'cancelled'
+  | 'completed'
+  | 'idle';
+
+interface SessionStatusVisual {
+  glyph: SessionGlyphKind;
+  tone: 'info' | 'warn' | 'danger' | 'ok' | 'neutral';
+  badgeLabel: string;
+  badgeTone: 'info' | 'warn' | 'danger' | 'ok' | 'neutral';
+  isPendingBadge: boolean;
+  pendingKind: 'approval' | 'question' | null;
+}
+
+function resolveSessionStatusVisual(
+  status: string,
+  hasPendingApproval: boolean,
+  hasPendingQuestion: boolean,
+  unread: boolean
+): SessionStatusVisual {
+  if (hasPendingApproval || status === 'waiting_approval') {
+    return {
+      glyph: 'approval',
+      tone: 'danger',
+      badgeLabel: '待批准',
+      badgeTone: 'danger',
+      isPendingBadge: true,
+      pendingKind: 'approval'
+    };
+  }
+  if (hasPendingQuestion || status === 'waiting_question') {
+    return {
+      glyph: 'question',
+      tone: 'info',
+      badgeLabel: '待选择',
+      badgeTone: 'info',
+      isPendingBadge: true,
+      pendingKind: 'question'
+    };
+  }
+  if (status === 'running') {
+    return {
+      glyph: 'running',
+      tone: 'info',
+      badgeLabel: '运行中',
+      badgeTone: 'info',
+      isPendingBadge: false,
+      pendingKind: null
+    };
+  }
+  if (status === 'failed' || status === 'error') {
+    return {
+      glyph: 'failed',
+      tone: 'danger',
+      badgeLabel: '失败',
+      badgeTone: 'danger',
+      isPendingBadge: false,
+      pendingKind: null
+    };
+  }
+  if (status === 'paused') {
+    return {
+      glyph: 'paused',
+      tone: 'warn',
+      badgeLabel: '已暂停',
+      badgeTone: 'warn',
+      isPendingBadge: false,
+      pendingKind: null
+    };
+  }
+  if (status === 'interrupted') {
+    return {
+      glyph: 'warn',
+      tone: 'warn',
+      badgeLabel: '已中断',
+      badgeTone: 'warn',
+      isPendingBadge: false,
+      pendingKind: null
+    };
+  }
+  if (status === 'blocked') {
+    return {
+      glyph: 'warn',
+      tone: 'warn',
+      badgeLabel: '受阻',
+      badgeTone: 'warn',
+      isPendingBadge: false,
+      pendingKind: null
+    };
+  }
+  if (status === 'budget_limited') {
+    return {
+      glyph: 'warn',
+      tone: 'warn',
+      badgeLabel: '达上限',
+      badgeTone: 'warn',
+      isPendingBadge: false,
+      pendingKind: null
+    };
+  }
+  if (status === 'cancelled' || status === 'canceled' || status === 'stopped' || status === 'aborted') {
+    return {
+      glyph: 'cancelled',
+      tone: 'neutral',
+      badgeLabel: '',
+      badgeTone: 'neutral',
+      isPendingBadge: false,
+      pendingKind: null
+    };
+  }
+  if (status === 'completed' || status === 'done') {
+    return {
+      glyph: 'completed',
+      tone: unread ? 'ok' : 'neutral',
+      badgeLabel: '',
+      badgeTone: 'neutral',
+      isPendingBadge: false,
+      pendingKind: null
+    };
+  }
+  return {
+    glyph: 'idle',
+    tone: unread ? 'info' : 'neutral',
+    badgeLabel: '',
+    badgeTone: 'neutral',
+    isPendingBadge: false,
+    pendingKind: null
+  };
+}
+
+function SessionStatusGlyph({
+  kind,
+  tone,
+  unread,
+  label
+}: {
+  kind: SessionGlyphKind;
+  tone: SessionStatusVisual['tone'];
+  unread: boolean;
+  label?: string;
+}) {
+  const cls = `session-status-glyph is-${kind} tone-${tone}${unread ? ' is-unread' : ''}`;
+  if (kind === 'running') {
+    return (
+      <span className={cls} title={label || '执行中'} aria-hidden="true">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round">
+          <circle cx="8" cy="8" r="5.5" opacity="0.24" />
+          <path d="M8 2.5a5.5 5.5 0 0 1 5.5 5.5" className="session-glyph-spin" />
+        </svg>
+      </span>
+    );
+  }
+  if (kind === 'approval') {
+    return (
+      <span className={cls} title={label || '等待批准'} aria-hidden="true">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="8" cy="8" r="5.75" />
+          <path d="M8 5.2v3.3" />
+          <circle cx="8" cy="11" r="0.65" fill="currentColor" stroke="none" />
+        </svg>
+      </span>
+    );
+  }
+  if (kind === 'question') {
+    return (
+      <span className={cls} title={label || '等待选择'} aria-hidden="true">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="8" cy="8" r="5.75" />
+          <path d="M6.4 6.4a1.65 1.65 0 0 1 3.1.65c0 1.05-1.5 1.25-1.5 2.15" />
+          <circle cx="8" cy="11.2" r="0.65" fill="currentColor" stroke="none" />
+        </svg>
+      </span>
+    );
+  }
+  if (kind === 'paused') {
+    return (
+      <span className={cls} title={label || '已暂停'} aria-hidden="true">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+          <circle cx="8" cy="8" r="5.75" />
+          <path d="M6.4 5.7v4.6M9.6 5.7v4.6" />
+        </svg>
+      </span>
+    );
+  }
+  if (kind === 'warn') {
+    return (
+      <span className={cls} title={label || '需要关注'} aria-hidden="true">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M8 2.6 13.5 12.6H2.5L8 2.6Z" />
+          <path d="M8 6.4v2.7" />
+          <circle cx="8" cy="11" r="0.65" fill="currentColor" stroke="none" />
+        </svg>
+      </span>
+    );
+  }
+  if (kind === 'failed') {
+    return (
+      <span className={cls} title={label || '执行失败'} aria-hidden="true">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+          <circle cx="8" cy="8" r="5.75" />
+          <path d="m5.8 5.8 4.4 4.4m0-4.4-4.4 4.4" />
+        </svg>
+      </span>
+    );
+  }
+  if (kind === 'cancelled') {
+    return (
+      <span className={cls} title={label || '已取消'} aria-hidden="true">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round">
+          <circle cx="8" cy="8" r="5.5" />
+          <path d="m4.5 11.5 7-7" />
+        </svg>
+      </span>
+    );
+  }
+  if (kind === 'completed') {
+    return (
+      <span className={cls} title={label || '已完成'} aria-hidden="true">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="8" cy="8" r="5.5" />
+          <path d="m5.6 8.2 1.65 1.65 3.35-3.4" />
+        </svg>
+      </span>
+    );
+  }
+  return (
+    <span className={cls} title={label || undefined} aria-hidden="true">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M3.2 4.6A1.6 1.6 0 0 1 4.8 3h6.4a1.6 1.6 0 0 1 1.6 1.6v5a1.6 1.6 0 0 1-1.6 1.6H7.4l-2.6 2v-2h-.0A1.6 1.6 0 0 1 3.2 9.6v-5Z" />
+      </svg>
+    </span>
+  );
+}
 
 function formatCompactSessionTime(raw?: string): string {
   if (!raw) return '';
@@ -761,7 +1007,6 @@ const SessionRow = memo(function SessionRow({ session, isActive, visible, onActi
   const blank = session.isBlank === true;
   const rawStatus = String(session.status || '').trim().toLowerCase();
   const status = hasPendingApproval ? 'waiting_approval' : hasPendingQuestion ? 'waiting_question' : rawStatus;
-  const pendingBadge = hasPendingApproval ? '待批准' : hasPendingQuestion ? '待选择' : '';
   const statusLabel = SESSION_STATUS_LABELS[status] || '';
   const relativeTime = blank ? '' : formatCompactSessionTime(session.updatedAt || session.createdAt);
   const titleText = blank ? '新对话' : (session.title || '未命名对话');
@@ -769,25 +1014,31 @@ const SessionRow = memo(function SessionRow({ session, isActive, visible, onActi
     ? '新对话：还没有消息，发送第一条后自动变成历史对话'
     : [session.title, statusLabel ? `状态：${statusLabel}` : '', session.workspace || ''].filter(Boolean).join('\n');
 
-  const dotStatus = hasPendingApproval || hasPendingQuestion ? 'waiting_approval' : (status || 'idle');
-  const hasActiveStatusDot = !pendingBadge && !['idle', 'completed', 'done', 'ready'].includes(dotStatus);
-  const showUnreadDot = Boolean(session.unread && !hasActiveStatusDot && !pendingBadge);
+  const visual = resolveSessionStatusVisual(status, hasPendingApproval, hasPendingQuestion, Boolean(session.unread));
+  const showUnreadBadge = Boolean(session.unread && !visual.isPendingBadge);
+  const leadingIcon = blank
+    ? <span className="session-new-icon" aria-hidden="true"><Icon name="plus" /></span>
+    : <SessionStatusGlyph kind={visual.glyph} tone={visual.tone} unread={Boolean(session.unread)} label={statusLabel} />;
   const endMeta = !blank ? (
     <span className="session-meta">
-      {pendingBadge ? (
+      {visual.badgeLabel && (
         <StatusPill
-          tone={hasPendingApproval ? 'danger' : 'info'}
+          tone={visual.badgeTone}
           size="sm"
-          className={`session-pending-badge ${hasPendingApproval ? 'is-approval' : 'is-question'}`}
+          className={visual.isPendingBadge
+            ? `session-pending-badge ${visual.pendingKind === 'approval' ? 'is-approval' : 'is-question'}`
+            : `session-status-badge is-${visual.glyph}`}
         >
-          {pendingBadge}
+          {visual.badgeLabel}
         </StatusPill>
-      ) : (
-        <span className={`dot is-${dotStatus}`} title={statusLabel || undefined} aria-hidden="true" />
       )}
       {session.pinned && <span className="session-pin" aria-label="已置顶"><Icon name="pin" /></span>}
-      {showUnreadDot && <span className="session-unread" title="未读" aria-label="未读" />}
-      {!pendingBadge && relativeTime && (
+      {showUnreadBadge && (
+        <span className="session-unread" title="未读" aria-label="未读">
+          {!visual.badgeLabel && (visual.glyph === 'completed' ? '新结果' : '未读')}
+        </span>
+      )}
+      {!visual.badgeLabel && !showUnreadBadge && relativeTime && (
         <span className="session-time tabular-nums" aria-hidden="true">{relativeTime}</span>
       )}
     </span>
@@ -804,7 +1055,7 @@ const SessionRow = memo(function SessionRow({ session, isActive, visible, onActi
           aria-current={isActive ? 'page' : undefined}
           label={titleText}
           title={rowTitle}
-          icon={blank ? <span className="session-new-icon" aria-hidden="true"><Icon name="plus" /></span> : undefined}
+          icon={leadingIcon}
           endContent={endMeta}
           onClick={() => useStore.getState().activate(session.id)}
         >
