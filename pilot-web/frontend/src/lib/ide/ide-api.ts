@@ -40,9 +40,9 @@ function buildSymbolQuery(params: SymbolTarget): URLSearchParams {
 }
 
 function isLegacyMethodFallback(error: unknown): boolean {
-  const status = error instanceof ApiError
-    ? error.status
-    : (typeof error === 'object' && error !== null && 'status' in error ? Number((error as { status?: unknown }).status) : 0);
+  let status = 0;
+  if (error instanceof ApiError) status = error.status;
+  else if (typeof error === 'object' && error !== null && 'status' in error) status = Number((error as { status?: unknown }).status);
   return status === 404 || status === 405;
 }
 

@@ -6279,6 +6279,37 @@
             }
           }
         ]
+      },
+      "post": {
+        "operationId": "IdeIntelligenceController.definitionDraft",
+        "tags": [
+          "IdeIntelligence"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
       }
     },
     "/api/sessions/{id}/ide/diagnostics": {
@@ -6602,6 +6633,37 @@
             }
           }
         ]
+      },
+      "post": {
+        "operationId": "IdeIntelligenceController.referencesDraft",
+        "tags": [
+          "IdeIntelligence"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
       }
     },
     "/api/sessions/{id}/ide/run-configs": {

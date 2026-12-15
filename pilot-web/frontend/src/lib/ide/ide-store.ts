@@ -97,6 +97,11 @@ export type IdeState = ReturnType<typeof createInitialIdeState> & {
 const openRequestSeq = new Map<string, number>();
 let workspaceEpoch = 0; // 切工作区后旧工作区在途的打开/保存回包一律丢弃，避免串写
 const findTab = (tabs: IdeTab[], path: string) => tabs.find((item) => item.path === path);
+function withDirtyTabContent(tabs: IdeTab[], params: SymbolQuery): SymbolQuery {
+  if (params.content !== undefined) return params;
+  const sourceTab = findTab(tabs, normalizePath(params.path));
+  return sourceTab?.dirty ? { ...params, content: sourceTab.content } : params;
+}
 const persistTabs = (s: Pick<IdeState, 'workspaceKey' | 'tabs' | 'activeTabPath'>) =>
   writeSavedTabs(s.workspaceKey, s.tabs.map((t) => t.path), s.activeTabPath);
 
@@ -446,9 +451,7 @@ const ideStoreApi = createStore<IdeState>()(
       return symbols;
     },
     async resolveDefinition(sessionId, workspace, params) {
-      const sourceTab = findTab(get().tabs, normalizePath(params.path));
-      const query = params.content !== undefined ? params : (sourceTab?.dirty ? { ...params, content: sourceTab.content } : params);
-      const locations = await ideApi.definition(sessionId, query);
+      const locations = await ideApi.definition(sessionId, withDirtyTabContent(get().tabs, params));
       if (locations.length === 1) {
         set((d) => { d.definitionsResult = null; });
         await get().openFile(sessionId, workspace, locations[0].path, { line: locations[0].line, column: locations[0].column });
@@ -460,9 +463,7 @@ const ideStoreApi = createStore<IdeState>()(
       return locations;
     },
     async findReferences(sessionId, params) {
-      const sourceTab = findTab(get().tabs, normalizePath(params.path));
-      const query = params.content !== undefined ? params : (sourceTab?.dirty ? { ...params, content: sourceTab.content } : params);
-      const result = await ideApi.references(sessionId, query);
+      const result = await ideApi.references(sessionId, withDirtyTabContent(get().tabs, params));
       set((d) => { d.referencesResult = result; d.searchModal = 'references'; });
       return result;
     },

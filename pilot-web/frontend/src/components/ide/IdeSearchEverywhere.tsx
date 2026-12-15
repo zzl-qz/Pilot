@@ -156,8 +156,10 @@ export function useIdeGlobalShortcuts(options: {
   }, [enabled, sessionId, workspace, onToggleIdeMode]);
 }
 
-const toApiScope = (tab: EverywhereTab): SearchEverywhereScope =>
-  (tab === 'files' ? 'files' : (tab === 'symbols' ? 'symbols' : 'all'));
+function toApiScope(tab: EverywhereTab): SearchEverywhereScope {
+  if (tab === 'files' || tab === 'symbols') return tab;
+  return 'all';
+}
 
 function emptyModalText(mode: IdeSearchModalKind, prefix: QuickOpenPrefix): string {
   if (mode === 'references') return '未找到引用结果';
@@ -396,9 +398,12 @@ export function IdeSearchEverywhere({ sessionId, workspace, onToggleIdeMode }: I
           : pool.slice(0, 16);
         for (const p of matched) {
           const tab = openMap.get(p);
+          let badge = '文件';
+          if (tab) badge = '已打开';
+          else if (recentFiles.includes(p)) badge = '最近';
           list.push({
             id: `local:${p}`, kind: 'file', title: p.split('/').pop() || p, subtitle: p,
-            badge: tab ? '已打开' : (recentFiles.includes(p) ? '最近' : '文件'),
+            badge,
             path: p, dirty: Boolean(tab?.dirty), open: Boolean(tab), line: parsed.line, column: parsed.column
           });
         }

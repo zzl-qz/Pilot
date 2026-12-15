@@ -277,8 +277,10 @@
 }
 
 .ide-status-left, .ide-status-right { display: inline-flex; align-items: center; gap: var(--space-1); min-width: 0; }
-.ide-status-dock-triggers { display: inline-flex; align-items: center; gap: 2px; flex: none; }
-.ide-status-btn.pilot-btn { height: 20px; min-height: 20px; padding-inline: 5px; color: var(--ink-secondary); font-family: var(--font-mono); font-size: var(--text-xs); gap: 4px; }
+.ide-status-dock-triggers { display: inline-flex; align-items: center; gap: var(--space-1); flex: none; }
+.ide-status-btn.pilot-btn { height: 20px; min-height: 20px; padding-inline: 6px; color: var(--ink-secondary); font-family: var(--font-mono); font-size: var(--text-xs); gap: var(--space-1); }
+.ide-status-btn.pilot-btn > span,
+.ide-status-btn.pilot-btn > span > span { display: inline-flex; align-items: center; gap: var(--space-1); }
 .ide-status-help.pilot-btn { min-width: 20px; justify-content: center; }
 .ide-status-count { font-family: var(--font-mono); font-size: var(--text-xs); font-weight: 600; }
 .ide-status-count.is-danger { color: var(--status-danger-ink); }

@@ -59,7 +59,11 @@ type PathStateSlice = {
 
 export function remapRenamedPaths(d: PathStateSlice, fromClean: string, toClean: string): void {
   const prefix = `${fromClean}/`;
-  const remap = (p: string) => (p === fromClean ? toClean : (p.startsWith(prefix) ? `${toClean}/${p.slice(prefix.length)}` : p));
+  const remap = (p: string) => {
+    if (p === fromClean) return toClean;
+    if (p.startsWith(prefix)) return `${toClean}/${p.slice(prefix.length)}`;
+    return p;
+  };
   for (const tab of d.tabs) {
     const next = remap(tab.path);
     if (next !== tab.path) { tab.path = next; tab.title = fileTitle(next); }
