@@ -1,12 +1,9 @@
 import { lazy, Suspense } from 'react';
 import type { UniversalStructuredPreview } from '../../types/api.js';
-import type { RichOfficeKind } from '../office/OfficeRichViewer.js';
+import type { RichOfficeKind } from './OfficeRichViewer.js';
 
-const PdfTextAnnotator = lazy(() =>
-  import('../files/PdfTextAnnotator.js').then((m) => ({ default: m.PdfTextAnnotator }))
-);
-const StructuredOfficeViewer = lazy(() => import('./StructuredOfficePreview.jsx'));
-const OfficeRichViewer = lazy(() => import('../office/OfficeRichViewer.js'));
+const StructuredOfficeViewer = lazy(() => import('../inspector/StructuredOfficePreview.jsx'));
+const OfficeRichViewer = lazy(() => import('./OfficeRichViewer.js'));
 
 export function resolveRichOfficeKind(fileName?: string, structuredKind?: string): RichOfficeKind | null {
   if (structuredKind === 'docx' || structuredKind === 'xlsx' || structuredKind === 'pptx') {
@@ -19,17 +16,7 @@ export function resolveRichOfficeKind(fileName?: string, structuredKind?: string
   return null;
 }
 
-export function PdfPreview({ url, name }: { url: string; name: string }) {
-  return (
-    <div className="upv-pdf-wrap">
-      <Suspense fallback={<p className="panel-empty">正在初始化 PDF 批注阅读器…</p>}>
-        <PdfTextAnnotator url={url} filePath={name} />
-      </Suspense>
-    </div>
-  );
-}
-
-export interface OfficePreviewProps {
+interface OfficePreviewProps {
   structured?: UniversalStructuredPreview | null;
   rawUrl?: string;
   fileName?: string;
@@ -38,6 +25,7 @@ export interface OfficePreviewProps {
   embedded?: boolean;
 }
 
+/** 跨表面统一 Office 预览入口（检查器 / IDE / 文件工作台 / 成果面板共用）。 */
 export function OfficePreview({
   structured,
   rawUrl,

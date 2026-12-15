@@ -13,7 +13,7 @@ import {
   changeHint, emptyPdfForm, formatLabel, formatMoment, pdfOperations, type PdfForm
 } from './file-workbench.js';
 import { StructuredDocumentView } from './StructuredDocumentView.jsx';
-import { OfficePreview, resolveRichOfficeKind } from '../inspector/PreviewMedia.jsx';
+import { OfficePreview, resolveRichOfficeKind } from '../office/OfficePreview.js';
 import { SelectField } from '../ui/SelectField.js';
 import { Icon } from '../Icon.jsx';
 import { ActionButton } from '../ui/ActionButton.js';

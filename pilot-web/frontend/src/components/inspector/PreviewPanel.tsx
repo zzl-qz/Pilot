@@ -51,7 +51,8 @@ import {
   type PreviewPairPromptKind,
 } from './preview-pair.js';
 import { IdeFontViewer, IdeHexViewer } from '../ide/IdeBinaryAndDataViewers.js';
-import { OfficePreview, PdfPreview } from './PreviewMedia.jsx';
+import { PdfPreview } from '../files/PdfPreview.js';
+import { OfficePreview } from '../office/OfficePreview.js';
 import { ImageFileViewer, MediaFileViewer, previewRawUrl } from './UniversalPreview.jsx';
 import './inspector.css';
 type PreviewDataWithVirtual = UniversalFileResponse & { virtual?: boolean };

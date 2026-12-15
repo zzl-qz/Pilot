@@ -11,7 +11,7 @@ import { Icon } from './Icon.jsx';
 import { MarkdownBody } from './MarkdownBody.jsx';
 import { SandboxFrame } from './SandboxFrame.jsx';
 import { StructuredDocumentView, isStructuredDocumentFormat } from './files/StructuredDocumentView.jsx';
-import { OfficePreview, resolveRichOfficeKind } from './inspector/PreviewMedia.jsx';
+import { OfficePreview, resolveRichOfficeKind } from './office/OfficePreview.js';
 import { formatDateTime } from '../lib/date-format.js';
 import { ActionButton } from './ui/ActionButton.js';
 import { ArtifactCommentsSection, WorkPlanApprovalBar } from './ArtifactCommentsSection.js';
