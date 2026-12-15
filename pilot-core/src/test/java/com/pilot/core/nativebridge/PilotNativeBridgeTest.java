@@ -350,5 +350,22 @@ class PilotNativeBridgeTest {
         assertTrue(normalized.ok());
         assertEquals(100, normalized.width());
         assertEquals(50, normalized.height());
+
+        // 5. Rust POSIX 进程信号系统调用（零 ps/kill 子进程，拒绝发给自身）
+        var selfSignal =
+            PilotNativeSystem.signalProcess(ProcessHandle.current().pid(), "TERM", true, false).orElseThrow();
+        assertFalse(selfSignal.delivered(), "原生信号接口绝不允许向当前进程发送信号");
+        if (!HostOs.isWindows()) {
+            assertTrue(selfSignal.supported());
+            Process sleeper = new ProcessBuilder("/bin/sleep", "30").start();
+            try {
+                var childSig = PilotNativeSystem.signalProcess(sleeper.pid(), "TERM", false, false).orElseThrow();
+                assertTrue(childSig.supported());
+                assertTrue(childSig.delivered());
+                assertTrue(sleeper.waitFor(5, TimeUnit.SECONDS));
+            } finally {
+                sleeper.destroyForcibly();
+            }
+        }
     }
 }

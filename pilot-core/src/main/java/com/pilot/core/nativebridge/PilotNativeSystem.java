@@ -13,6 +13,9 @@ public final class PilotNativeSystem {
     public record PortOccupant(boolean found, int port, long pid, String processName) {
     }
 
+    public record SignalResult(boolean supported, boolean delivered, boolean signaledGroup) {
+    }
+
     private PilotNativeSystem() {
     }
 
@@ -42,5 +45,18 @@ public final class PilotNativeSystem {
         return PilotNativeLibrary.call("sys.port_inspect", Map.of("port", port))
             .map(d -> new PortOccupant(d.path("found").asBoolean(false), d.path("port").asInt(port),
                 d.path("pid").asLong(0L), d.path("process_name").asString("")));
+    }
+
+    /** 进程内直接通过 POSIX 系统调用发送信号与判定 PGID（零 {@code ps}/{@code kill} 子进程开销）。 */
+    public static Optional<SignalResult> signalProcess(long pid, String signal, boolean groupIfLeader,
+        boolean onlyIfGroupLeader) {
+        if (pid <= 1 || signal == null || signal.isBlank() || !PilotNativeLibrary.isAvailable()) {
+            return Optional.empty();
+        }
+        Map<String, Object> req = Map.of("pid", pid, "signal", signal, "group_if_leader", groupIfLeader,
+            "only_if_group_leader", onlyIfGroupLeader);
+        return PilotNativeLibrary.call("sys.signal_process", req)
+            .map(d -> new SignalResult(d.path("supported").asBoolean(false), d.path("delivered").asBoolean(false),
+                d.path("signaled_group").asBoolean(false)));
     }
 }

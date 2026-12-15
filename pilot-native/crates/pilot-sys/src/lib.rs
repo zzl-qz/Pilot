@@ -20,6 +20,116 @@ pub struct AwakeStatus {
     pub backend: String,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct SignalProcessRequest {
+    pub pid: u64,
+    pub signal: String,
+    #[serde(default)]
+    pub group_if_leader: bool,
+    #[serde(default)]
+    pub only_if_group_leader: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SignalProcessResult {
+    pub supported: bool,
+    pub delivered: bool,
+    pub signaled_group: bool,
+}
+
+#[cfg(unix)]
+mod unix_signal {
+    extern "C" {
+        fn getpgid(pid: i32) -> i32;
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+
+    pub fn send(
+        pid: u64,
+        signal: &str,
+        group_if_leader: bool,
+        only_if_group_leader: bool,
+    ) -> super::SignalProcessResult {
+        let sig_num = match signal.trim().trim_start_matches('-').to_ascii_uppercase().as_str() {
+            "INT" | "SIGINT" => 2,
+            "KILL" | "SIGKILL" => 9,
+            "TERM" | "SIGTERM" => 15,
+            _ => {
+                return super::SignalProcessResult {
+                    supported: true,
+                    delivered: false,
+                    signaled_group: false,
+                };
+            }
+        };
+        if pid <= 1 || pid > i32::MAX as u64 {
+            return super::SignalProcessResult {
+                supported: true,
+                delivered: false,
+                signaled_group: false,
+            };
+        }
+        let target = pid as i32;
+        let self_pid = std::process::id() as i32;
+        if target == self_pid {
+            return super::SignalProcessResult {
+                supported: true,
+                delivered: false,
+                signaled_group: false,
+            };
+        }
+        if group_if_leader {
+            let target_pgid = unsafe { getpgid(target) };
+            let self_pgid = unsafe { getpgid(self_pid) };
+            let independent_leader =
+                target_pgid == target && self_pgid > 0 && target_pgid != self_pgid;
+            if independent_leader {
+                let rc = unsafe { kill(-target, sig_num) };
+                return super::SignalProcessResult {
+                    supported: true,
+                    delivered: rc == 0,
+                    signaled_group: true,
+                };
+            }
+            if only_if_group_leader {
+                return super::SignalProcessResult {
+                    supported: true,
+                    delivered: false,
+                    signaled_group: false,
+                };
+            }
+        }
+        let rc = unsafe { kill(target, sig_num) };
+        super::SignalProcessResult {
+            supported: true,
+            delivered: rc == 0,
+            signaled_group: false,
+        }
+    }
+}
+
+/// Sends a POSIX signal (INT / TERM / KILL) directly via syscalls without spawning `ps` or `kill`.
+pub fn signal_process(req: &SignalProcessRequest) -> SignalProcessResult {
+    #[cfg(unix)]
+    {
+        unix_signal::send(
+            req.pid,
+            &req.signal,
+            req.group_if_leader,
+            req.only_if_group_leader,
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = req;
+        SignalProcessResult {
+            supported: false,
+            delivered: false,
+            signaled_group: false,
+        }
+    }
+}
+
 static AWAKE_GUARD: Mutex<Option<AwakeHold>> = Mutex::new(None);
 
 struct AwakeHold {
@@ -613,5 +723,33 @@ mod tests {
         assert!(info.found, "expected native port inspector to detect listener on port {port}");
         assert_eq!(info.pid, std::process::id() as u64);
         drop(listener);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn signals_child_process_directly_and_refuses_self_pid() {
+        let self_res = signal_process(&SignalProcessRequest {
+            pid: std::process::id() as u64,
+            signal: "TERM".to_string(),
+            group_if_leader: true,
+            only_if_group_leader: false,
+        });
+        assert!(self_res.supported);
+        assert!(!self_res.delivered, "must never signal own process");
+
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .expect("spawn sleep");
+        let res = signal_process(&SignalProcessRequest {
+            pid: child.id() as u64,
+            signal: "TERM".to_string(),
+            group_if_leader: false,
+            only_if_group_leader: false,
+        });
+        assert!(res.supported);
+        assert!(res.delivered);
+        let status = child.wait().expect("wait child");
+        assert!(!status.success());
     }
 }

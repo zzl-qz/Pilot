@@ -18,6 +18,7 @@ import java.util.concurrent.TimeoutException;
 
 import org.slf4j.Logger;
 
+import com.pilot.core.nativebridge.PilotNativeSystem;
 import com.pilot.core.util.HostOs;
 import com.pilot.kit.util.Checks;
 
@@ -264,14 +265,10 @@ public final class ProcessSupport {
         for (int i = descendants.size() - 1; i >= 0; i--) {
             long childPid = descendants.get(i).pid();
             if (childPid > 1 && childPid != selfPid && childPid != pid) {
-                delivered |= runBestEffort(List.of("kill", "-INT", Long.toString(childPid)));
+                delivered |= sendPosixSignal(childPid, "INT", false, false);
             }
         }
-        if (isIndependentPosixGroupLeader(pid)) {
-            delivered |= runBestEffort(List.of("kill", "-INT", "-" + pid));
-        } else {
-            delivered |= runBestEffort(List.of("kill", "-INT", Long.toString(pid)));
-        }
+        delivered |= sendPosixSignal(pid, "INT", true, false);
         return delivered;
     }
 
@@ -288,9 +285,27 @@ public final class ProcessSupport {
         if (pid <= 1 || pid == ProcessHandle.current().pid()) {
             return;
         }
-        if (isIndependentPosixGroupLeader(pid)) {
-            runBestEffort(List.of("kill", signal, "-" + pid));
+        sendPosixSignal(pid, signal, true, true);
+    }
+
+    /** 优先通过 Rust FFM 直接调用 POSIX {@code getpgid}/{@code kill}，缺失原生库时回退外部 {@code ps}/{@code kill}。 */
+    private static boolean sendPosixSignal(long pid, String rawSignal, boolean groupIfLeader,
+        boolean onlyIfGroupLeader) {
+        String normalized = rawSignal.startsWith("-") ? rawSignal.substring(1) : rawSignal;
+        var nativeRes = PilotNativeSystem.signalProcess(pid, normalized, groupIfLeader, onlyIfGroupLeader);
+        if (nativeRes.isPresent() && nativeRes.get().supported()) {
+            return nativeRes.get().delivered();
         }
+        String flag = "-" + normalized;
+        if (groupIfLeader) {
+            if (isIndependentPosixGroupLeader(pid)) {
+                return runBestEffort(List.of("kill", flag, "-" + pid));
+            }
+            if (onlyIfGroupLeader) {
+                return false;
+            }
+        }
+        return runBestEffort(List.of("kill", flag, Long.toString(pid)));
     }
 
     private static boolean isIndependentPosixGroupLeader(long pid) {

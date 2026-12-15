@@ -100,6 +100,10 @@ pub fn dispatch(op: &str, req_json: &str) -> String {
             Ok(req) => ok_json(pilot_sys::inspect_port(req.port)),
             Err(e) => err_json(&format!("Invalid sys.port_inspect request: {e}")),
         },
+        "sys.signal_process" => match serde_json::from_str::<pilot_sys::SignalProcessRequest>(req_json) {
+            Ok(req) => ok_json(pilot_sys::signal_process(&req)),
+            Err(e) => err_json(&format!("Invalid sys.signal_process request: {e}")),
+        },
         "git.diff" => match serde_json::from_str::<pilot_git::UnifiedDiffRequest>(req_json) {
             Ok(req) => match pilot_git::create_unified_diff(&req) {
                 Ok(res) => ok_json(res),
