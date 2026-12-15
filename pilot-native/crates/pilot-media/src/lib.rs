@@ -91,6 +91,27 @@ fn format_to_mime(fmt: ImageFormat) -> Option<(&'static str, bool)> {
     }
 }
 
+fn decode_limits() -> image::Limits {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_DECODE_DIMENSION);
+    limits.max_image_height = Some(MAX_DECODE_DIMENSION);
+    limits.max_alloc = Some(MAX_DECODE_ALLOC_BYTES);
+    limits
+}
+
+fn validate_dimensions(w: u32, h: u32) -> Result<(), String> {
+    if w == 0 || h == 0 {
+        return Err("图片尺寸无效".to_string());
+    }
+    if w > MAX_DECODE_DIMENSION
+        || h > MAX_DECODE_DIMENSION
+        || (w as u64).saturating_mul(h as u64) > MAX_DECODE_PIXELS
+    {
+        return Err(format!("图片像素尺寸超出安全上限 ({w}x{h})"));
+    }
+    Ok(())
+}
+
 fn decode_bounded(bytes: &[u8]) -> Result<(ImageFormat, DynamicImage), String> {
     if bytes.is_empty() {
         return Err("图片文件为空".to_string());
@@ -98,7 +119,7 @@ fn decode_bounded(bytes: &[u8]) -> Result<(ImageFormat, DynamicImage), String> {
     if bytes.len() > MAX_INPUT_BYTES {
         return Err("图片体积超过安全上限".to_string());
     }
-    let reader = ImageReader::new(Cursor::new(bytes))
+    let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|e| format!("无法识别图片格式: {e}"))?;
     let fmt = reader
@@ -107,24 +128,19 @@ fn decode_bounded(bytes: &[u8]) -> Result<(ImageFormat, DynamicImage), String> {
     if format_to_mime(fmt).is_none() {
         return Err("文件头不是受支持的图片格式".to_string());
     }
+    reader.limits(decode_limits());
     let (w, h) = reader
         .into_dimensions()
         .map_err(|e| format!("读取图片尺寸失败: {e}"))?;
-    if w == 0 || h == 0 {
-        return Err("图片尺寸无效".to_string());
-    }
-    if w > MAX_DECODE_DIMENSION || h > MAX_DECODE_DIMENSION || (w as u64) * (h as u64) > MAX_DECODE_PIXELS {
-        return Err(format!("图片像素尺寸超出安全上限 ({w}x{h})"));
-    }
+    validate_dimensions(w, h)?;
+
     let mut decode_reader = ImageReader::with_format(Cursor::new(bytes), fmt);
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(MAX_DECODE_DIMENSION);
-    limits.max_image_height = Some(MAX_DECODE_DIMENSION);
-    limits.max_alloc = Some(MAX_DECODE_ALLOC_BYTES);
-    decode_reader.limits(limits);
+    decode_reader.limits(decode_limits());
     let decoded = decode_reader
         .decode()
         .map_err(|e| format!("图片解码失败或已截断: {e}"))?;
+    let (dw, dh) = decoded.dimensions();
+    validate_dimensions(dw, dh)?;
     Ok((fmt, decoded))
 }
 
@@ -141,13 +157,14 @@ fn is_animated_gif(bytes: &[u8]) -> bool {
     }
     let mut gce_count = 0usize;
     let mut i = 0usize;
-    while i + 2 < bytes.len() {
-        if bytes[i] == 0x21 && bytes[i + 1] == 0xF9 && bytes[i + 2] == 0x04 {
+    while i + 7 < bytes.len() {
+        // Graphic Control Extension: 0x21 0xF9 0x04 <4 bytes> 0x00 terminator
+        if bytes[i] == 0x21 && bytes[i + 1] == 0xF9 && bytes[i + 2] == 0x04 && bytes[i + 7] == 0x00 {
             gce_count += 1;
             if gce_count >= 2 {
                 return true;
             }
-            i += 3;
+            i += 8;
         } else {
             i += 1;
         }
@@ -174,8 +191,8 @@ fn resize_simd(img: &DynamicImage, max_dim: u32, preserve_alpha: bool) -> Dynami
         };
     }
     let scale = (max_dim as f64) / (max_side as f64);
-    let dst_w = ((w as f64) * scale).round().max(1.0) as u32;
-    let dst_h = ((h as f64) * scale).round().max(1.0) as u32;
+    let dst_w = (((w as f64) * scale).round().max(1.0) as u32).clamp(1, max_dim);
+    let dst_h = (((h as f64) * scale).round().max(1.0) as u32).clamp(1, max_dim);
 
     let prepared = if preserve_alpha {
         DynamicImage::ImageRgba8(img.to_rgba8())
@@ -275,19 +292,28 @@ pub fn normalize(req: &MediaNormalizeRequest) -> MediaNormalizeResponse {
         Err(reason) => return normalize_fail(&reason),
     };
     let (mime, _) = format_to_mime(fmt).unwrap_or(("application/octet-stream", true));
-    let max_dim = req.max_dimension.filter(|&v| v > 0).unwrap_or(DEFAULT_MAX_DIMENSION);
-    let target = req.target_bytes.filter(|&v| v > 0).unwrap_or(DEFAULT_TARGET_BYTES);
+    let max_dim = req
+        .max_dimension
+        .filter(|&v| v > 0)
+        .unwrap_or(DEFAULT_MAX_DIMENSION)
+        .min(MAX_DECODE_DIMENSION);
+    let target = req
+        .target_bytes
+        .filter(|&v| v > 0)
+        .unwrap_or(DEFAULT_TARGET_BYTES)
+        .min(MAX_INPUT_BYTES);
     let hard = req
         .hard_limit_bytes
         .filter(|&v| v > 0)
         .unwrap_or(DEFAULT_HARD_LIMIT_BYTES)
+        .min(MAX_INPUT_BYTES)
         .max(target);
 
     let (w, h) = decoded.dimensions();
     if mime == "image/gif" && is_animated_gif(&bytes) && w.max(h) <= max_dim && bytes.len() <= target {
         return MediaNormalizeResponse {
             ok: true,
-            base64: req.base64.clone(),
+            base64: BASE64.encode(&bytes),
             mime_type: "image/gif".to_string(),
             extension: "gif".to_string(),
             width: w,
@@ -299,7 +325,7 @@ pub fn normalize(req: &MediaNormalizeRequest) -> MediaNormalizeResponse {
     if mime == "image/webp" && is_animated_webp(&bytes) && w.max(h) <= max_dim && bytes.len() <= target {
         return MediaNormalizeResponse {
             ok: true,
-            base64: req.base64.clone(),
+            base64: BASE64.encode(&bytes),
             mime_type: "image/webp".to_string(),
             extension: "webp".to_string(),
             width: w,
@@ -431,5 +457,47 @@ mod tests {
             base64: BASE64.encode(b"not a real image"),
         });
         assert!(!res.valid);
+    }
+
+    #[test]
+    fn rejects_png_dimension_bomb_and_preserves_transparent_png() {
+        // Minimal PNG header claiming 20000x20000 (exceeds MAX_DECODE_DIMENSION = 16384)
+        let mut bomb = Vec::new();
+        bomb.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        bomb.extend_from_slice(&13u32.to_be_bytes());
+        bomb.extend_from_slice(b"IHDR");
+        bomb.extend_from_slice(&20_000u32.to_be_bytes());
+        bomb.extend_from_slice(&20_000u32.to_be_bytes());
+        bomb.extend_from_slice(&[8, 6, 0, 0, 0]); // 8-bit RGBA
+        bomb.extend_from_slice(&0u32.to_be_bytes()); // dummy CRC
+        let info = inspect(&MediaInspectRequest {
+            base64: BASE64.encode(&bomb),
+        });
+        assert!(!info.valid);
+
+        // Transparent PNG should remain PNG after normalize
+        let mut rgba = image::RgbaImage::new(40, 40);
+        for (x, y, p) in rgba.enumerate_pixels_mut() {
+            let alpha = if (x + y) % 2 == 0 { 128 } else { 255 };
+            *p = image::Rgba([20, 120, 220, alpha]);
+        }
+        let mut png_buf = Vec::new();
+        DynamicImage::ImageRgba8(rgba)
+            .write_to(&mut Cursor::new(&mut png_buf), ImageFormat::Png)
+            .unwrap();
+        let norm = normalize(&MediaNormalizeRequest {
+            base64: BASE64.encode(&png_buf),
+            max_dimension: Some(40),
+            target_bytes: Some(500_000),
+            hard_limit_bytes: Some(1_000_000),
+        });
+        assert!(norm.ok);
+        assert_eq!(norm.mime_type, "image/png");
+        assert_eq!(norm.extension, "png");
+
+        // validate_dimensions rejects 0 and pixel-count bombs (10000x10000 = 100M > 64M)
+        assert!(validate_dimensions(0, 10).is_err());
+        assert!(validate_dimensions(10_000, 10_000).is_err());
+        assert!(validate_dimensions(8_000, 8_000).is_ok());
     }
 }

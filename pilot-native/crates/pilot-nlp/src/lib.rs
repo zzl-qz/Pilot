@@ -60,14 +60,22 @@ pub struct Bm25RankResponse {
     pub hits: Vec<Bm25Hit>,
 }
 
+fn normalize_encoding_name(encoding: Option<&str>) -> &'static str {
+    if encoding.is_some_and(|e| e.eq_ignore_ascii_case("cl100k_base")) {
+        "cl100k_base"
+    } else {
+        "o200k_base"
+    }
+}
+
 fn get_bpe(encoding: Option<&str>) -> (&'static str, Option<&'static CoreBPE>) {
-    let enc = encoding.unwrap_or("o200k_base");
-    if enc.eq_ignore_ascii_case("cl100k_base") {
+    let name = normalize_encoding_name(encoding);
+    if name == "cl100k_base" {
         let bpe = CL100K.get_or_init(|| cl100k_base().ok()).as_ref();
-        ("cl100k_base", bpe)
+        (name, bpe)
     } else {
         let bpe = O200K.get_or_init(|| o200k_base().ok()).as_ref();
-        ("o200k_base", bpe)
+        (name, bpe)
     }
 }
 
@@ -81,10 +89,11 @@ fn fallback_estimate(text: &str) -> usize {
             wide += 1;
         }
     }
-    ascii.div_ceil(4) + wide
+    ascii.div_ceil(4).saturating_add(wide)
 }
 
 const BPE_CHUNK_BYTES: usize = 4096;
+const MAX_BM25_LIMIT: usize = 1000;
 
 fn encode_chunked(bpe: &CoreBPE, text: &str) -> usize {
     if text.len() <= BPE_CHUNK_BYTES {
@@ -98,9 +107,12 @@ fn encode_chunked(bpe: &CoreBPE, text: &str) -> usize {
             end -= 1;
         }
         if end == start {
-            end = text.len();
+            end = text[start..]
+                .chars()
+                .next()
+                .map_or(text.len(), |c| start + c.len_utf8());
         }
-        total += bpe.encode_ordinary(&text[start..end]).len();
+        total = total.saturating_add(bpe.encode_ordinary(&text[start..end]).len());
         start = end;
     }
     total
@@ -110,7 +122,7 @@ pub fn count_tokens(req: &CountTokensRequest) -> CountTokensResponse {
     if req.text.is_empty() {
         return CountTokensResponse {
             tokens: 0,
-            encoding: req.encoding.clone().unwrap_or_else(|| "o200k_base".to_string()),
+            encoding: normalize_encoding_name(req.encoding.as_deref()).to_string(),
         };
     }
     let (name, bpe_opt) = get_bpe(req.encoding.as_deref());
@@ -136,7 +148,7 @@ pub fn count_tokens_batch(req: &CountTokensBatchRequest) -> CountTokensBatchResp
         } else {
             fallback_estimate(text)
         };
-        total += n;
+        total = total.saturating_add(n);
         counts.push(n);
     }
     CountTokensBatchResponse {
@@ -172,19 +184,26 @@ fn tokenize_multilingual(text: &str) -> Vec<String> {
         if lower.len() >= 2 {
             out.push(lower);
         }
-        // Split camelCase subtokens (e.g. MemoryStore -> memory, store)
-        let mut sub = String::new();
-        for ch in buf.chars() {
-            if ch.is_ascii_uppercase() && !sub.is_empty() {
-                if sub.len() >= 2 {
-                    out.push(sub.to_ascii_lowercase());
+        // Split camelCase and acronym runs (e.g. MemoryStore -> memory, store; HTTPServer -> http, server)
+        let bytes = buf.as_bytes();
+        let mut sub_start = 0usize;
+        for i in 1..bytes.len() {
+            let prev = bytes[i - 1];
+            let curr = bytes[i];
+            let next = bytes.get(i + 1).copied();
+            let boundary = (curr.is_ascii_uppercase() && !prev.is_ascii_uppercase())
+                || (curr.is_ascii_uppercase()
+                    && prev.is_ascii_uppercase()
+                    && next.is_some_and(|n| n.is_ascii_lowercase()));
+            if boundary {
+                if i - sub_start >= 2 {
+                    out.push(buf[sub_start..i].to_ascii_lowercase());
                 }
-                sub.clear();
+                sub_start = i;
             }
-            sub.push(ch);
         }
-        if sub.len() >= 2 && sub.len() < buf.len() {
-            out.push(sub.to_ascii_lowercase());
+        if sub_start > 0 && bytes.len() - sub_start >= 2 {
+            out.push(buf[sub_start..].to_ascii_lowercase());
         }
         buf.clear();
     };
@@ -229,7 +248,7 @@ pub fn bm25_rank(req: &Bm25RankRequest) -> Bm25RankResponse {
     }
     let query_set: HashSet<&str> = query_tokens.iter().map(String::as_str).collect();
     let n_docs = req.documents.len() as f64;
-    let limit = req.limit.unwrap_or(20).max(1);
+    let limit = req.limit.unwrap_or(20).clamp(1, MAX_BM25_LIMIT);
 
     // Pre-tokenize documents (title weighted 2.5x via virtual term repetition)
     let mut doc_tfs: Vec<(usize, HashMap<String, f64>, f64)> = Vec::with_capacity(req.documents.len());
@@ -272,7 +291,7 @@ pub fn bm25_rank(req: &Bm25RankRequest) -> Bm25RankResponse {
                 score += idf * (freq * (k1 + 1.0)) / denom;
             }
         }
-        if score > 0.0 {
+        if score.is_finite() && score > 0.0 {
             scored.push(Bm25Hit {
                 id: req.documents[idx].id.clone(),
                 score,
@@ -335,5 +354,19 @@ mod tests {
         assert_eq!(ranked.hits.len(), 1);
         assert_eq!(ranked.hits[0].id, "payment-retry");
         assert!(ranked.hits[0].score > 0.0);
+
+        // Acronym-aware camelCase splitting: HTTPServer matches "http" and "server"
+        let toks = tokenize_multilingual("HTTPServer OAuth2Token");
+        assert!(toks.iter().any(|t| t == "http"), "{toks:?}");
+        assert!(toks.iter().any(|t| t == "server"), "{toks:?}");
+        assert!(toks.iter().any(|t| t == "token"), "{toks:?}");
+
+        // Unknown encoding on empty text still normalizes to o200k_base
+        let empty = count_tokens(&CountTokensRequest {
+            text: String::new(),
+            encoding: Some("invalid_enc".to_string()),
+        });
+        assert_eq!(empty.tokens, 0);
+        assert_eq!(empty.encoding, "o200k_base");
     }
 }
