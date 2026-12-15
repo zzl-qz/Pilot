@@ -1,7 +1,5 @@
 package com.pilot.core.tool.file;
 
-import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
 import java.util.Objects;
@@ -31,7 +29,7 @@ abstract class FileWriteTool<T> extends BoundTool<T> implements WritesFiles {
         return executeResult(args).text();
     }
 
-    /** 检查原始路径及经工作区/符号链接规范化后的真实目标路径是否命中敏感凭据守卫。 */
+    /** 检查原始路径及经工作区/符号链接规范化后的真实目标路径是否命中敏感凭据守卫或工作区忽略规则。 */
     static boolean isSensitiveTarget(PathValidator validator, String rawPath) {
         if (rawPath == null || rawPath.isBlank()) {
             return false;
@@ -42,20 +40,13 @@ abstract class FileWriteTool<T> extends BoundTool<T> implements WritesFiles {
         if (validator == null) {
             return false;
         }
+        SensitiveFileGuard.WorkspaceGuard guard = SensitiveFileGuard.forWorkspace(validator.root());
         try {
             Path resolved = validator.resolve(rawPath);
-            if (SensitiveFileGuard.isSensitivePath(resolved.toString())) {
-                return true;
-            }
-            Path parent = resolved.getParent();
-            Path fileName = resolved.getFileName();
-            if (parent != null && fileName != null && Files.exists(parent)) {
-                return SensitiveFileGuard.isSensitivePath(parent.toRealPath().resolve(fileName).toString());
-            }
-        } catch (RuntimeException | IOException ignored) {
-            return false;
+            return guard.checkFile(rawPath, resolved).blocked();
+        } catch (RuntimeException ignored) {
+            return guard.isBlocked(rawPath);
         }
-        return false;
     }
 
     /** 修改、创建、删除或移动敏感凭据/私钥文件时，即便在 AUTO 模式下也要求用户明确审批确认。 */

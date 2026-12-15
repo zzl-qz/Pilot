@@ -20,6 +20,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.pilot.core.permission.SensitiveFileGuard;
 import com.pilot.core.util.Texts;
 import com.pilot.kit.util.Checks;
 
@@ -77,7 +78,8 @@ public final class CodeIndex {
                 return 0;
             }
             Set<String> seenPaths = new HashSet<>();
-            WorkspaceIndexVisitor visitor = new WorkspaceIndexVisitor(seenPaths);
+            SensitiveFileGuard.WorkspaceGuard sensitiveGuard = SensitiveFileGuard.forWorkspace(workspaceRoot);
+            WorkspaceIndexVisitor visitor = new WorkspaceIndexVisitor(seenPaths, sensitiveGuard);
             Files.walkFileTree(workspaceRoot, visitor);
             snapshots.keySet().stream().filter(path -> !seenPaths.contains(path)).toList()
                 .forEach(this::removeSnapshotLocked);
@@ -98,7 +100,8 @@ public final class CodeIndex {
             Path canonical = CodeIndexDiskReader.canonicalizePath(filePath);
             assertInsideWorkspace(canonical);
             String relativePath = toRelativePath(canonical);
-            if (!Files.isRegularFile(canonical)) {
+            if (!Files.isRegularFile(canonical)
+                || SensitiveFileGuard.forWorkspace(workspaceRoot).checkFile(relativePath, canonical).blocked()) {
                 return removeSnapshotLocked(relativePath) ? 1 : 0;
             }
             return indexRegularFile(canonical, relativePath, false);
@@ -192,15 +195,18 @@ public final class CodeIndex {
 
     private final class WorkspaceIndexVisitor extends SimpleFileVisitor<Path> {
         private final Set<String> seenPaths;
+        private final SensitiveFileGuard.WorkspaceGuard sensitiveGuard;
         private int reindexedCount;
 
-        WorkspaceIndexVisitor(Set<String> seenPaths) {
+        WorkspaceIndexVisitor(Set<String> seenPaths, SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
             this.seenPaths = seenPaths;
+            this.sensitiveGuard = sensitiveGuard;
         }
 
         @Override
         public FileVisitResult preVisitDirectory(Path directory, BasicFileAttributes attributes) {
-            if (!directory.equals(workspaceRoot) && CodeIndexDiskReader.isSkippedDirectory(directory)) {
+            if (!directory.equals(workspaceRoot) && (CodeIndexDiskReader.isSkippedDirectory(directory)
+                || sensitiveGuard.isDirectoryBlocked(directory))) {
                 return FileVisitResult.SKIP_SUBTREE;
             }
             return FileVisitResult.CONTINUE;
@@ -212,6 +218,9 @@ public final class CodeIndex {
                 && attributes.size() <= CodeIndexDiskReader.MAX_INDEXABLE_BYTES && findExtractor(file) != null;
             if (isEligible && isRealPathInsideWorkspace(file)) {
                 String relativePath = toRelativePath(file);
+                if (sensitiveGuard.checkFile(relativePath, file).blocked()) {
+                    return FileVisitResult.CONTINUE;
+                }
                 seenPaths.add(relativePath);
                 reindexedCount += indexRegularFile(file, relativePath, true);
             }

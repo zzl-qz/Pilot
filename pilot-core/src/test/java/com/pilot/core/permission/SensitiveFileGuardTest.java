@@ -1,8 +1,11 @@
 package com.pilot.core.permission;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
 
@@ -36,6 +39,53 @@ class SensitiveFileGuardTest {
         assertFalse(SensitiveFileGuard.isSensitivePath(".env.template"));
         assertFalse(SensitiveFileGuard.isSensitivePath("src/main/java/AuthService.java"));
         assertFalse(SensitiveFileGuard.isSensitivePath("README.md"));
+        assertTrue(SensitiveFileGuard.isSensitivePath("deploy\\.ENV.PRODUCTION"));
+        assertTrue(SensitiveFileGuard.isSensitivePath("C:\\repo\\.SSH\\ID_RSA"));
+        assertTrue(SensitiveFileGuard.isSensitiveDirectory(".ssh"));
+        assertTrue(SensitiveFileGuard.isSensitiveDirectory("sub\\.AWS"));
+    }
+
+    @Test
+    void loadsPilotCursorAndAiexcludeIgnoreRulesWithFailClosedBuiltinGuard() throws IOException {
+        Files.writeString(workspace.resolve(".pilotignore"), """
+            # 注释与空行
+
+            private/
+            *.dump
+            config/*.local
+            !config/public.local
+            # 试图放行硬敏感文件必须失败（fail-closed）
+            !.env
+            !certs/server.pem
+            !config/db_secret.yaml
+            """);
+        Files.writeString(workspace.resolve(".cursorignore"), "cursor-hidden/\n**/*.bak\n");
+        Files.writeString(workspace.resolve(".aiexclude"), "ai-vault/**\n");
+
+        SensitiveFileGuard.WorkspaceGuard guard = SensitiveFileGuard.forWorkspace(workspace);
+        assertTrue(guard.hasIgnoreRules());
+
+        assertTrue(guard.isBlocked("private/token.txt"));
+        assertTrue(guard.isBlocked("PRIVATE\\SUB\\DATA.TXT"), "Windows 路径分隔符与大小写变体也应命中目录排除规则");
+        assertTrue(guard.isBlocked("backup.dump"));
+        assertTrue(guard.isBlocked("config/internal.local"));
+        assertFalse(guard.isBlocked("config/public.local"), "非硬敏感文件可由 ! 规则放行");
+        assertTrue(guard.isBlocked("cursor-hidden/note.md"));
+        assertTrue(guard.isBlocked("nested/dir/old.bak"));
+        assertTrue(guard.isBlocked("ai-vault/sub/doc.txt"));
+        assertFalse(guard.isBlocked("src/App.java"));
+
+        SensitiveFileGuard.Decision envDecision = guard.checkFile(".env", workspace.resolve(".env"));
+        assertTrue(envDecision.blocked(), "内置硬敏感文件绝不能被 .pilotignore 的 ! 规则放行");
+        assertEquals(SensitiveFileGuard.BlockReason.SENSITIVE_BUILTIN, envDecision.reason());
+        assertTrue(guard.isBlocked("certs/server.pem"));
+        assertTrue(guard.isBlocked("config/db_secret.yaml"));
+
+        SensitiveFileGuard.Decision ignoreDecision =
+            guard.checkFile("private/a.txt", workspace.resolve("private/a.txt"));
+        assertTrue(ignoreDecision.blocked());
+        assertEquals(SensitiveFileGuard.BlockReason.WORKSPACE_IGNORE, ignoreDecision.reason());
+        assertEquals(".pilotignore", ignoreDecision.source());
     }
 
     @Test

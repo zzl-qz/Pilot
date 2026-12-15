@@ -15,6 +15,7 @@ import java.util.regex.Pattern;
 
 import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.message.ToolNames;
+import com.pilot.core.permission.SensitiveFileGuard;
 import com.pilot.core.runtime.ExecutablePath;
 import com.pilot.core.tool.BoundTool;
 import com.pilot.core.util.HostOs;
@@ -75,10 +76,14 @@ public final class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesToo
             return "ERROR: glob 非法: " + e.getMessage();
         }
 
+        SensitiveFileGuard.WorkspaceGuard sensitiveGuard = SensitiveFileGuard.forWorkspace(paths.root());
+        if (!base.equals(paths.root()) && sensitiveGuard.checkDirectory(rawPath, base).blocked()) {
+            return "没有匹配的文件: " + pattern;
+        }
         SearchTool.IgnoreRules ignoreRules = SearchTool.IgnoreRules.load(paths.root());
         List<Hit> hits = new ArrayList<>();
         int[] visited = {0};
-        boolean usedRipgrep = tryRipgrepFiles(base, normalized, compiled, ignoreRules, hits);
+        boolean usedRipgrep = tryRipgrepFiles(base, normalized, compiled, ignoreRules, sensitiveGuard, hits);
         if (!usedRipgrep) {
             try {
                 Files.walkFileTree(base, new SimpleFileVisitor<>() {
@@ -86,7 +91,8 @@ public final class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesToo
                     public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attributes) {
                         if (!dir.equals(base) && (attributes.isSymbolicLink()
                             || SearchTool.SKIPPED_DIRECTORIES.contains(dir.getFileName().toString())
-                            || !paths.allowsDirectory(dir) || ignoreRules.isIgnored(dir, true))) {
+                            || !paths.allowsDirectory(dir) || sensitiveGuard.isDirectoryBlocked(dir)
+                            || ignoreRules.isIgnored(dir, true))) {
                             return FileVisitResult.SKIP_SUBTREE;
                         }
                         return FileVisitResult.CONTINUE;
@@ -103,7 +109,7 @@ public final class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesToo
                         String relative = base.relativize(file).toString().replace('\\', '/');
                         if (compiled.matcher(relative).matches() && paths.allows(file)) {
                             String display = paths.display(file);
-                            if (!FileWriteTool.isSensitiveTarget(paths, display)) {
+                            if (!sensitiveGuard.checkFile(display, file).blocked()) {
                                 hits.add(new Hit(display, attributes.lastModifiedTime().toMillis()));
                             }
                         }
@@ -143,7 +149,7 @@ public final class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesToo
     }
 
     private boolean tryRipgrepFiles(Path base, String globPattern, Pattern compiled, SearchTool.IgnoreRules ignoreRules,
-        List<Hit> hits) {
+        SensitiveFileGuard.WorkspaceGuard sensitiveGuard, List<Hit> hits) {
         String envPath = ExecutablePath.inherited(System.getenv());
         Path rgBinary = envPath == null || envPath.isBlank() ? null
             : ExecutablePath.executableCandidates(ExecutablePath.directories(envPath), "rg", HostOs.isWindows())
@@ -171,7 +177,7 @@ public final class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesToo
                 return false;
             }
             for (String line : captured.output().lines().toList()) {
-                collectRipgrepFileHit(base, line, compiled, ignoreRules, hits);
+                collectRipgrepFileHit(base, line, compiled, ignoreRules, sensitiveGuard, hits);
             }
             return true;
         } catch (InterruptedException e) {
@@ -183,7 +189,7 @@ public final class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesToo
     }
 
     private void collectRipgrepFileHit(Path base, String rawRelative, Pattern compiled,
-        SearchTool.IgnoreRules ignoreRules, List<Hit> hits) {
+        SearchTool.IgnoreRules ignoreRules, SensitiveFileGuard.WorkspaceGuard sensitiveGuard, List<Hit> hits) {
         if (rawRelative == null || rawRelative.isBlank()) {
             return;
         }
@@ -197,7 +203,7 @@ public final class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesToo
             return;
         }
         String display = paths.display(file);
-        if (FileWriteTool.isSensitiveTarget(paths, display)) {
+        if (sensitiveGuard.checkFile(display, file).blocked()) {
             return;
         }
         try {

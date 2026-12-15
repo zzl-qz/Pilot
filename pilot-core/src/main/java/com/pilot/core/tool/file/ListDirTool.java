@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.stream.Stream;
 
 import com.pilot.core.message.ToolNames;
+import com.pilot.core.permission.SensitiveFileGuard;
 import com.pilot.core.tool.BoundTool;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.kit.schema.Param;
@@ -40,10 +41,21 @@ public final class ListDirTool extends BoundTool.ParallelReadOnly<ListDirTool.Ar
         if (!Files.isDirectory(dir)) {
             return "ERROR: 不是目录: " + target;
         }
+        SensitiveFileGuard.WorkspaceGuard sensitiveGuard = SensitiveFileGuard.forWorkspace(paths.root());
+        if (!dir.equals(paths.root())) {
+            SensitiveFileGuard.Decision dirDecision = sensitiveGuard.checkDirectory(target, dir);
+            if (dirDecision.blocked()) {
+                return dirDecision.reason() == SensitiveFileGuard.BlockReason.WORKSPACE_IGNORE
+                    ? "ERROR: 拒绝列出被忽略规则排除的目录: " + paths.display(dir) + "（命中 " + dirDecision.source() + "）"
+                    : "ERROR: 拒绝列出敏感目录: " + paths.display(dir) + "（受 SensitiveFileGuard 保护）";
+            }
+        }
         try (Stream<Path> stream = Files.list(dir)) {
             List<Path> entries = stream
-                // 白名单之外的文件在子 Agent 眼里直接不存在，而不是「列出来但读不了」
-                .filter(entry -> Files.isDirectory(entry) ? paths.allowsDirectory(entry) : paths.allows(entry))
+                // 白名单之外与敏感/被排除的文件在工具眼里直接隐藏，而不是「列出来但读不了」
+                .filter(entry -> Files.isDirectory(entry)
+                    ? paths.allowsDirectory(entry) && !sensitiveGuard.isDirectoryBlocked(entry)
+                    : paths.allows(entry) && !sensitiveGuard.isFileBlocked(entry))
                 .sorted(Comparator.comparing(path -> path.getFileName().toString())).toList();
             int limit = Math.min(entries.size(), MAX_ENTRIES);
             StringBuilder out = new StringBuilder().append("目录: ").append(paths.display(dir)).append("（")

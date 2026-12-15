@@ -94,8 +94,7 @@ public final class PermissionRules {
 
     /** 原生联网由服务商直接执行。存在任意参数限制或审批要求时必须改走本地逐调用鉴权。 */
     public boolean requiresLocalGate(String toolName) {
-        return Stream.concat(deny.stream(), ask.stream())
-            .anyMatch(rule -> "*".equals(rule.tool()) || rule.tool().equalsIgnoreCase(toolName));
+        return Stream.concat(deny.stream(), ask.stream()).anyMatch(rule -> toolNameMatches(rule.tool(), toolName));
     }
 
     static List<String> renderRules(List<Rule> rules) {
@@ -255,10 +254,28 @@ public final class PermissionRules {
     }
 
     private static boolean toolMatches(Rule rule, ToolCall call) {
-        if (rule.tool().isEmpty()) {
+        return call != null && toolNameMatches(rule.tool(), call.name());
+    }
+
+    private static boolean toolNameMatches(String ruleTool, String callName) {
+        if (ruleTool == null || ruleTool.isEmpty() || callName == null || callName.isEmpty()) {
             return false;
         }
-        return rule.tool().equalsIgnoreCase(call.name()) || "*".equals(rule.tool());
+        if ("*".equals(ruleTool) || ruleTool.equalsIgnoreCase(callName)) {
+            return true;
+        }
+        if ("mcp_call".equalsIgnoreCase(ruleTool) && isNativeMcpTool(callName)) {
+            return true;
+        }
+        return ruleTool.indexOf('*') >= 0 && glob(ruleTool).matcher(callName).matches();
+    }
+
+    private static boolean isNativeMcpTool(String toolName) {
+        if (toolName == null) {
+            return false;
+        }
+        String trimmed = toolName.strip();
+        return trimmed.length() > 5 && trimmed.regionMatches(true, 0, "mcp__", 0, 5);
     }
 
     private static boolean ruleMatchesAnyTarget(Rule rule, ToolCall call, boolean allowRule) {
@@ -271,6 +288,9 @@ public final class PermissionRules {
         if (ToolNames.BROWSER.equalsIgnoreCase(call.name())) {
             return browserMatches(rule.specifier(), call);
         }
+        if (isNativeMcpTool(call.name())) {
+            return matchesNativeMcpRule(rule, call, allowRule);
+        }
         List<List<String>> groups = targetGroups(call, allowRule);
         if (groups.isEmpty()) {
             return false;
@@ -279,6 +299,29 @@ public final class PermissionRules {
         for (List<String> group : groups) {
             if (groupMatchesSpecifier(rule.specifier(), group, command, allowRule)) {
                 return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean matchesNativeMcpRule(Rule rule, ToolCall call, boolean allowRule) {
+        List<List<String>> mcpGroups = nativeMcpTargetGroups(call.name());
+        String specifier = rule.specifier();
+        String sanitizedSpecifier = !allowRule ? sanitizeMcpSpecifier(specifier) : specifier;
+        for (List<String> group : mcpGroups) {
+            if (groupMatchesSpecifier(specifier, group, false, allowRule)) {
+                return true;
+            }
+            if (!allowRule && !sanitizedSpecifier.equals(specifier)
+                && groupMatchesSpecifier(sanitizedSpecifier, group, false, false)) {
+                return true;
+            }
+        }
+        if (!allowRule && !"mcp_call".equalsIgnoreCase(rule.tool())) {
+            for (List<String> group : genericArgTargetGroups(call.args() == null ? Map.of() : call.args())) {
+                if (groupMatchesSpecifier(specifier, group, false, false)) {
+                    return true;
+                }
             }
         }
         return false;
@@ -394,12 +437,19 @@ public final class PermissionRules {
         if ("mcp_call".equals(name)) {
             return mcpTargetGroups(args);
         }
+        if (isNativeMcpTool(name)) {
+            return nativeMcpTargetGroups(call.name());
+        }
         if ("install_skill".equals(name)) {
             return installSkillTargetGroups(args);
         }
         if (ToolNames.RUN_COMMAND.equals(name)) {
             return commandTargetGroups(args, allowRule);
         }
+        return genericArgTargetGroups(args);
+    }
+
+    private static List<List<String>> genericArgTargetGroups(Map<String, Object> args) {
         List<List<String>> groups = new ArrayList<>();
         for (String key : List.of("path", "file_path", "filePath", "command", "pattern", "target")) {
             Object value = args.get(key);
@@ -527,6 +577,41 @@ public final class PermissionRules {
     private static List<List<String>> mcpTargetGroups(Map<String, Object> args) {
         String server = stringValue(args.get("server"));
         String tool = stringValue(args.get("tool"));
+        return buildMcpCandidates(server, tool).isEmpty() ? List.of() : List.of(buildMcpCandidates(server, tool));
+    }
+
+    /**
+     * 将 {@code McpNativeToolAdapter} 生成的 {@code mcp__<server>__<tool>} 还原为等价的 {@code mcp_call} 目标组。
+     * 若 server/tool 自身含双下划线导致切分存在多义性，枚举全部合法切分并按组返回：
+     * {@code deny/ask} 任一组命中即拦截，{@code allow} 须全部切分均获放行（fail-closed）。
+     */
+    private static List<List<String>> nativeMcpTargetGroups(String rawToolName) {
+        if (!isNativeMcpTool(rawToolName)) {
+            return List.of();
+        }
+        String body = rawToolName.strip().substring(5);
+        List<List<String>> groups = new ArrayList<>();
+        int searchFrom = 1;
+        while (searchFrom < body.length() - 2) {
+            int sep = body.indexOf("__", searchFrom);
+            if (sep < 0 || sep + 2 >= body.length()) {
+                break;
+            }
+            String server = body.substring(0, sep);
+            String tool = body.substring(sep + 2);
+            List<String> candidates = buildMcpCandidates(server, tool);
+            if (!candidates.isEmpty()) {
+                groups.add(candidates);
+            }
+            searchFrom = sep + 1;
+        }
+        if (groups.isEmpty() && !body.isEmpty()) {
+            groups.add(List.of(body));
+        }
+        return groups;
+    }
+
+    private static List<String> buildMcpCandidates(String server, String tool) {
         Set<String> candidates = new LinkedHashSet<>();
         if (!server.isEmpty() && !tool.isEmpty()) {
             candidates.add(server + "/" + tool);
@@ -538,7 +623,21 @@ public final class PermissionRules {
         if (!tool.isEmpty()) {
             candidates.add(tool);
         }
-        return candidates.isEmpty() ? List.of() : List.of(List.copyOf(candidates));
+        return List.copyOf(candidates);
+    }
+
+    private static String sanitizeMcpSpecifier(String specifier) {
+        if (specifier == null || specifier.isEmpty()) {
+            return "";
+        }
+        StringBuilder out = new StringBuilder(specifier.length());
+        for (int i = 0; i < specifier.length(); i++) {
+            char ch = specifier.charAt(i);
+            boolean keep = (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_'
+                || ch == '-' || ch == '/' || ch == ':' || ch == '*' || ch == '?';
+            out.append(keep ? ch : '_');
+        }
+        return out.toString();
     }
 
     private static List<List<String>> installSkillTargetGroups(Map<String, Object> args) {

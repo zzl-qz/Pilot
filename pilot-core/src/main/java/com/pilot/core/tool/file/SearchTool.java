@@ -26,6 +26,7 @@ import java.util.regex.PatternSyntaxException;
 
 import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.message.ToolNames;
+import com.pilot.core.permission.SensitiveFileGuard;
 import com.pilot.core.tool.BoundTool;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.kit.schema.Param;
@@ -102,22 +103,33 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
             return "ERROR: 路径不存在: " + (rawPath == null ? "." : rawPath);
         }
 
+        SensitiveFileGuard.WorkspaceGuard sensitiveGuard = SensitiveFileGuard.forWorkspace(paths.root());
+        if (Files.isRegularFile(base)) {
+            if (sensitiveGuard.checkFile(rawPath, base).blocked()) {
+                return "未找到匹配项: " + patternText;
+            }
+        } else if (Files.isDirectory(base) && !base.equals(paths.root())
+            && sensitiveGuard.checkDirectory(rawPath, base).blocked()) {
+            return "未找到匹配项: " + patternText;
+        }
+
         String glob = args == null ? null : args.glob();
         if (filesOnly) {
-            return executeFilesOnly(base, patternText, pattern, glob);
+            return executeFilesOnly(base, patternText, pattern, glob, sensitiveGuard);
         }
-        return executeContent(base, patternText, pattern, glob, contextLines);
+        return executeContent(base, patternText, pattern, glob, contextLines, sensitiveGuard);
     }
 
-    private String executeFilesOnly(Path base, String patternText, Pattern pattern, String glob) {
+    private String executeFilesOnly(Path base, String patternText, Pattern pattern, String glob,
+        SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
         Optional<Map<String, Integer>> ripgrep =
-            allowRipgrep ? runRipgrepCounts(base, patternText, glob) : Optional.empty();
+            allowRipgrep ? runRipgrepCounts(base, patternText, glob, sensitiveGuard) : Optional.empty();
         WalkStatus fallbackStatus = WalkStatus.COMPLETE;
         Map<String, Integer> counts;
         if (ripgrep.isPresent()) {
             counts = ripgrep.get();
         } else {
-            FallbackCountsResult fallback = fallbackCounts(base, pattern, glob);
+            FallbackCountsResult fallback = fallbackCounts(base, pattern, glob, sensitiveGuard);
             counts = fallback.counts();
             fallbackStatus = fallback.status();
         }
@@ -147,16 +159,17 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
         return out.toString();
     }
 
-    private String executeContent(Path base, String patternText, Pattern pattern, String glob, int contextLines) {
+    private String executeContent(Path base, String patternText, Pattern pattern, String glob, int contextLines,
+        SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
         int limit = contextLines > 0 ? MAX_CONTEXT_OUTPUT_LINES : MAX_MATCHES;
         Optional<List<String>> ripgrep =
-            allowRipgrep ? runRipgrep(base, patternText, glob, contextLines, limit) : Optional.empty();
+            allowRipgrep ? runRipgrep(base, patternText, glob, contextLines, limit, sensitiveGuard) : Optional.empty();
         WalkStatus fallbackStatus = WalkStatus.COMPLETE;
         List<String> matches;
         if (ripgrep.isPresent()) {
             matches = ripgrep.get();
         } else {
-            FallbackMatchesResult fallback = fallback(base, pattern, glob, contextLines, limit);
+            FallbackMatchesResult fallback = fallback(base, pattern, glob, contextLines, limit, sensitiveGuard);
             matches = fallback.matches();
             fallbackStatus = fallback.status();
         }
@@ -182,7 +195,8 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
     }
 
     /** rg 不可用或执行失败时返回空 Optional，由调用方回退到 Java 遍历。 */
-    private Optional<Map<String, Integer>> runRipgrepCounts(Path base, String regex, String glob) {
+    private Optional<Map<String, Integer>> runRipgrepCounts(Path base, String regex, String glob,
+        SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
         ArrayList<String> command = new ArrayList<>(
             List.of("rg", "--count", "--no-heading", "--color", "never", "--no-messages", "--with-filename"));
         appendRipgrepFilters(command, glob, regex, base);
@@ -207,7 +221,7 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
             }
             String file = line.substring(0, sep);
             Path matched = Files.isDirectory(base) ? base.resolve(file) : base;
-            if (!paths.allows(matched) || isSensitiveFile(matched)) {
+            if (!paths.allows(matched) || isSensitiveFile(sensitiveGuard, matched)) {
                 continue;
             }
             counts.merge(paths.display(matched), count, Integer::sum);
@@ -216,7 +230,8 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
     }
 
     /** rg 不可用或执行失败时返回空 Optional，由调用方回退到 Java 遍历。 */
-    private Optional<List<String>> runRipgrep(Path base, String regex, String glob, int contextLines, int limit) {
+    private Optional<List<String>> runRipgrep(Path base, String regex, String glob, int contextLines, int limit,
+        SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
         ArrayList<String> command = new ArrayList<>(
             List.of("rg", "--line-number", "--no-heading", "--color", "never", "--no-messages", "--with-filename"));
         if (contextLines > 0) {
@@ -244,8 +259,8 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
                 continue;
             }
             Path matched = isDir ? base.resolve(parsed.file()) : base;
-            // 命中结果也要按子 Agent 视图与敏感凭据守卫过滤：rg 会搜遍整棵树
-            if (!paths.allows(matched) || isSensitiveFile(matched)) {
+            // 命中结果也要按子 Agent 视图与敏感凭据守卫（含 .pilotignore）过滤：rg 会搜遍整棵树
+            if (!paths.allows(matched) || isSensitiveFile(sensitiveGuard, matched)) {
                 continue;
             }
             if (pendingSeparator) {
@@ -365,9 +380,10 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
         return true;
     }
 
-    private FallbackCountsResult fallbackCounts(Path base, Pattern pattern, String glob) {
+    private FallbackCountsResult fallbackCounts(Path base, Pattern pattern, String glob,
+        SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
         Map<String, Integer> counts = new LinkedHashMap<>();
-        WalkStatus status = walkFiles(base, glob, file -> {
+        WalkStatus status = walkFiles(base, glob, sensitiveGuard, file -> {
             int count = countFileMatches(file, pattern);
             if (count > 0) {
                 counts.put(paths.display(file), count);
@@ -380,19 +396,21 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
     /**
      * rg 不可用（或超时）时的兜底扫描。边遍历边匹配，到时间或文件预算即返回已有结果并附截断提示。
      */
-    private FallbackMatchesResult fallback(Path base, Pattern pattern, String glob, int contextLines, int limit) {
+    private FallbackMatchesResult fallback(Path base, Pattern pattern, String glob, int contextLines, int limit,
+        SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
         ArrayList<String> matches = new ArrayList<>();
-        WalkStatus status = walkFiles(base, glob,
+        WalkStatus status = walkFiles(base, glob, sensitiveGuard,
             file -> matches.size() > limit || searchFile(file, pattern, contextLines, limit, matches));
         return new FallbackMatchesResult(matches, status);
     }
 
     /** 遍历匹配 {@code glob} 与白名单的普通文件；{@code stopAfter} 返回 {@code true} 时立即终止遍历。 */
-    private WalkStatus walkFiles(Path base, String glob, Predicate<Path> stopAfter) {
+    private WalkStatus walkFiles(Path base, String glob, SensitiveFileGuard.WorkspaceGuard sensitiveGuard,
+        Predicate<Path> stopAfter) {
         Pattern compiledGlob = glob == null ? null : compileGlobSafe(glob);
         boolean basenameOnly = glob != null && !glob.replace('\\', '/').contains("/");
         if (Files.isRegularFile(base)) {
-            if (!isSensitiveFile(base)
+            if (!isSensitiveFile(sensitiveGuard, base)
                 && (compiledGlob == null || compiledGlob.matcher(base.getFileName().toString()).matches())) {
                 stopAfter.test(base);
             }
@@ -418,8 +436,9 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
                     if (attributes.isSymbolicLink()) {
                         return FileVisitResult.SKIP_SUBTREE;
                     }
-                    if (!dir.equals(base) && (SKIPPED_DIRECTORIES.contains(dir.getFileName().toString())
-                        || !paths.allowsDirectory(dir) || ignoreRules.isIgnored(dir, true))) {
+                    if (!dir.equals(base)
+                        && (SKIPPED_DIRECTORIES.contains(dir.getFileName().toString()) || !paths.allowsDirectory(dir)
+                            || sensitiveGuard.isDirectoryBlocked(dir) || ignoreRules.isIgnored(dir, true))) {
                         return FileVisitResult.SKIP_SUBTREE;
                     }
                     return FileVisitResult.CONTINUE;
@@ -435,7 +454,7 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
                         capped[0] = true;
                         return FileVisitResult.TERMINATE;
                     }
-                    if (attributes.isSymbolicLink() || !paths.allows(file) || isSensitiveFile(file)
+                    if (attributes.isSymbolicLink() || !paths.allows(file) || isSensitiveFile(sensitiveGuard, file)
                         || ignoreRules.isIgnored(file, false)) {
                         return FileVisitResult.CONTINUE;
                     }
@@ -750,13 +769,11 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
         return compact;
     }
 
-    private boolean isSensitiveFile(Path file) {
+    private boolean isSensitiveFile(SensitiveFileGuard.WorkspaceGuard sensitiveGuard, Path file) {
         if (file == null) {
             return false;
         }
-        String display = paths.display(file);
-        return FileWriteTool.isSensitiveTarget(paths, display)
-            || FileWriteTool.isSensitiveTarget(paths, file.toString());
+        return sensitiveGuard.checkFile(paths.display(file), file).blocked();
     }
 
     private record ParsedRgLine(String file, String lineNumber, String content, boolean context) {

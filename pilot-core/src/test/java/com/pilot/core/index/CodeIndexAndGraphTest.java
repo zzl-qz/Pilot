@@ -179,4 +179,34 @@ class CodeIndexAndGraphTest {
         assertTrue(index.refreshWorkspace() >= 1);
         assertEquals(1, index.findDefinitions("addedLater").size());
     }
+
+    @Test
+    void skipsSensitiveAndPilotIgnoredFilesDuringIndexAndSymbolRead() throws IOException {
+        writeFile("src/PublicApi.java", "public class PublicApi {\n  void ping() {}\n}\n");
+        writeFile("private/SecretVault.java", "public class SecretVault {\n  void leak() {}\n}\n");
+        writeFile("cursor-skip/Hidden.ts", "export function hiddenFn() { return 1; }\n");
+        writeFile(".ssh/key_helper.py", "def read_private_key():\n    return 'x'\n");
+        writeFile(".pilotignore", "private/\n");
+        writeFile(".cursorignore", "cursor-skip/\n");
+
+        CodeIndex index = new CodeIndex(workspace);
+        index.refreshWorkspace();
+
+        assertEquals(1, index.findDefinitions("PublicApi").size());
+        assertTrue(index.findDefinitions("SecretVault").isEmpty(), ".pilotignore 排除的文件不得进入代码索引");
+        assertTrue(index.findDefinitions("hiddenFn").isEmpty(), ".cursorignore 排除的文件不得进入代码索引");
+        assertTrue(index.findDefinitions("read_private_key").isEmpty(), "内置敏感目录 .ssh 下的文件不得进入代码索引");
+
+        assertEquals(0, index.refreshFile(workspace.resolve("private/SecretVault.java")));
+        assertTrue(index.findDefinitions("SecretVault").isEmpty());
+
+        ReadSymbolTool readSymbol = new ReadSymbolTool(new PathValidator(workspace), index, new ReadTracker());
+        String denied = readSymbol.execute(new ReadSymbolTool.Args("SecretVault", "private/SecretVault.java", 0));
+        assertTrue(denied.startsWith("ERROR:"), denied);
+
+        // 动态追加 .pilotignore 后刷新应自动清除已索引的快照
+        writeFile(".pilotignore", "private/\nsrc/PublicApi.java\n");
+        assertEquals(1, index.refreshFile(workspace.resolve("src/PublicApi.java")));
+        assertTrue(index.findDefinitions("PublicApi").isEmpty());
+    }
 }

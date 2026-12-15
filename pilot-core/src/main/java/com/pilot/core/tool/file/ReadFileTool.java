@@ -14,6 +14,7 @@ import java.util.Map;
 
 import com.pilot.core.edit.LineFingerprint;
 import com.pilot.core.message.ToolNames;
+import com.pilot.core.permission.SensitiveFileGuard;
 import com.pilot.core.tool.BoundTool;
 import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.runtime.ReadGuard;
@@ -86,6 +87,10 @@ public final class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.
         if (rawPath != null) {
             try {
                 Path file = paths.resolve(rawPath);
+                String denied = deniedReadMessage(rawPath, file);
+                if (denied != null) {
+                    return ToolResult.text(denied);
+                }
                 if (Files.isRegularFile(file)) {
                     if (MediaFileReader.isImage(file)) {
                         return MediaFileReader.readImage(file, rawPath);
@@ -127,6 +132,10 @@ public final class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.
             file = paths.resolve(rawPath);
         } catch (RuntimeException e) {
             return "ERROR: " + e.getMessage();
+        }
+        String denied = deniedReadMessage(rawPath, file);
+        if (denied != null) {
+            return denied;
         }
         String displayPath = paths.display(file);
         if (!Files.exists(file)) {
@@ -190,6 +199,18 @@ public final class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.
         } catch (IOException e) {
             return "ERROR: 读取失败: " + e.getMessage();
         }
+    }
+
+    private String deniedReadMessage(String rawPath, Path file) {
+        SensitiveFileGuard.Decision decision = SensitiveFileGuard.forWorkspace(paths.root()).checkFile(rawPath, file);
+        if (!decision.blocked()) {
+            return null;
+        }
+        String display = paths.display(file);
+        if (decision.reason() == SensitiveFileGuard.BlockReason.WORKSPACE_IGNORE) {
+            return "ERROR: 拒绝读取被忽略规则排除的文件: " + display + "（命中 " + decision.source() + "）";
+        }
+        return "ERROR: 拒绝读取敏感凭据或密钥文件: " + display + "（受 SensitiveFileGuard 保护）";
     }
 
     private static boolean looksBinary(Path file) throws IOException {

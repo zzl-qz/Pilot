@@ -1,5 +1,6 @@
 package com.pilot.core.tool.file;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -57,5 +58,28 @@ class ListDirToolTest {
         String result = tool.execute(Map.of("path", "nope"));
 
         assertTrue(result.startsWith("ERROR: 不是目录"), result);
+    }
+
+    @Test
+    void hidesSensitiveAndPilotIgnoredEntriesAndRefusesBlockedDirs() throws IOException {
+        Files.writeString(workspace.resolve("visible.txt"), "ok");
+        Files.writeString(workspace.resolve(".env"), "SECRET=1");
+        Files.createDirectories(workspace.resolve(".ssh"));
+        Files.writeString(workspace.resolve(".ssh/id_rsa"), "key");
+        Files.createDirectories(workspace.resolve("private"));
+        Files.writeString(workspace.resolve("private/file.txt"), "hidden");
+        Files.writeString(workspace.resolve(".pilotignore"), "private/\n");
+
+        ListDirTool tool = new ListDirTool(new PathValidator(workspace));
+        String root = tool.execute(Map.of());
+        assertTrue(root.contains("visible.txt"), root);
+        assertFalse(root.contains(".env"), root);
+        assertFalse(root.contains(".ssh/"), root);
+        assertFalse(root.contains("private/"), root);
+
+        String ssh = tool.execute(Map.of("path", ".ssh"));
+        assertTrue(ssh.startsWith("ERROR:"), ssh);
+        String priv = tool.execute(Map.of("path", "private"));
+        assertTrue(priv.startsWith("ERROR:") && priv.contains(".pilotignore"), priv);
     }
 }

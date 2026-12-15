@@ -399,4 +399,40 @@ class ReadFileToolTest {
         assertTrue(tail.contains(LineFingerprint.formatLine(23, "line-23")), tail);
         assertTrue(tail.contains("显示第 22 到第 23 行，文件共 25 行"), tail);
     }
+
+    @Test
+    void refusesSensitiveAndIgnoredFilesWithClearErrorWithoutLeakingContent() throws IOException {
+        Files.writeString(workspace.resolve(".env"), "DB_PASS=super-secret-value\n");
+        Files.writeString(workspace.resolve(".env.example"), "DB_PASS=changeme\n");
+        Files.createDirectories(workspace.resolve("private"));
+        Files.writeString(workspace.resolve("private/notes.txt"), "confidential-memo\n");
+        Files.writeString(workspace.resolve("cursor-only.txt"), "cursor-hidden-body\n");
+        Files.writeString(workspace.resolve(".pilotignore"), "private/\n!.env\n");
+        Files.writeString(workspace.resolve(".cursorignore"), "cursor-only.txt\n");
+
+        String envResult = tool.execute(Map.of("path", ".env"));
+        assertTrue(envResult.startsWith("ERROR:") && envResult.contains("SensitiveFileGuard"), envResult);
+        assertFalse(envResult.contains("super-secret-value"), envResult);
+
+        String privateResult = tool.execute(Map.of("path", "private/notes.txt"));
+        assertTrue(privateResult.startsWith("ERROR:") && privateResult.contains(".pilotignore"), privateResult);
+        assertFalse(privateResult.contains("confidential-memo"), privateResult);
+
+        String cursorResult = tool.execute(Map.of("path", "cursor-only.txt"));
+        assertTrue(cursorResult.startsWith("ERROR:") && cursorResult.contains(".cursorignore"), cursorResult);
+        assertFalse(cursorResult.contains("cursor-hidden-body"), cursorResult);
+
+        String exampleResult = tool.execute(Map.of("path", ".env.example"));
+        assertTrue(exampleResult.contains("DB_PASS=changeme"), exampleResult);
+
+        Path alias = workspace.resolve("alias-private.txt");
+        try {
+            Files.createSymbolicLink(alias, workspace.resolve("private/notes.txt"));
+            String aliasResult = tool.execute(Map.of("path", "alias-private.txt"));
+            assertTrue(aliasResult.startsWith("ERROR:"), aliasResult);
+            assertFalse(aliasResult.contains("confidential-memo"), aliasResult);
+        } catch (UnsupportedOperationException | IOException ignored) {
+            // 非符号链接环境跳过
+        }
+    }
 }

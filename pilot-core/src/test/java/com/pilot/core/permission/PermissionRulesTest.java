@@ -15,6 +15,7 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import com.pilot.core.mcp.McpNativeToolAdapter;
 import com.pilot.core.message.ToolCall;
 
 class PermissionRulesTest {
@@ -327,5 +328,83 @@ class PermissionRulesTest {
             "通用站点规则不会顺带解锁页面脚本");
         assertFalse(PermissionRules.none().allowsBrowserAction("evaluate", Map.of("url", "https://example.com")),
             "没有规则时一律按需审批");
+    }
+
+    @Test
+    void mapsMcpNativeToolAdapterCallsToMcpCallAndNativeRules() throws IOException {
+        PermissionRules rules = userRules("""
+            {
+              "permissions": {
+                "deny": [
+                  "mcp_call(github/*)",
+                  "mcp_call(my.server/*)",
+                  "mcp_call(slack:delete_*)",
+                  "mcp_call(db_admin)",
+                  "mcp__jira__close_ticket",
+                  "*(**/.env)"
+                ],
+                "ask": [
+                  "mcp_call(linear/update_*)"
+                ],
+                "allow": [
+                  "mcp_call(docs_server/*)"
+                ]
+              }
+            }
+            """);
+
+        ToolCall githubList = new ToolCall("m1", "mcp__github__list_issues", Map.of("repo", "org/app"));
+        assertEquals(PermissionDecision.DENY, rules.evaluate(githubList).decision(),
+            "deny: [\"mcp_call(github/*)\"] 必须拦截 mcp__github__list_issues");
+        assertTrue(rules.requiresLocalGate("mcp__github__list_issues"));
+
+        // 超长工具名被 McpNativeToolAdapter 截断并附带短哈希后缀时仍应命中 server/* 规则
+        String longNative = McpNativeToolAdapter.nativeName("github", "very_long_operation_name_".repeat(4));
+        assertEquals(PermissionDecision.DENY, rules.evaluate(new ToolCall("m2", longNative, Map.of())).decision());
+
+        // server 含点号等特殊字符被编码为下划线时，原 server 名的 deny 规则仍应拦截
+        String dottedNative = McpNativeToolAdapter.nativeName("my.server", "read.issue");
+        assertEquals(PermissionDecision.DENY, rules.evaluate(new ToolCall("m3", dottedNative, Map.of())).decision());
+
+        // 冒号语法与仅 server 名语法
+        assertEquals(PermissionDecision.DENY,
+            rules.evaluate(new ToolCall("m4", "mcp__slack__delete_channel", Map.of())).decision());
+        assertNull(rules.evaluate(new ToolCall("m5", "mcp__slack__post_message", Map.of())));
+        assertEquals(PermissionDecision.DENY,
+            rules.evaluate(new ToolCall("m6", "mcp__db_admin__run_sql", Map.of())).decision());
+
+        // 直接按原生工具名拦截与 ask/allow 映射
+        assertEquals(PermissionDecision.DENY,
+            rules.evaluate(new ToolCall("m7", "mcp__jira__close_ticket", Map.of())).decision());
+        assertEquals(PermissionDecision.ASK,
+            rules.evaluate(new ToolCall("m8", "mcp__linear__update_issue", Map.of())).decision());
+        assertEquals(PermissionDecision.ALLOW,
+            rules.evaluate(new ToolCall("m9", "mcp__docs_server__search_docs", Map.of("path", "guide.md"))).decision());
+
+        // 通用敏感文件规则仍可拦截原生 MCP 工具参数里的 .env
+        assertEquals(PermissionDecision.DENY,
+            rules.evaluate(new ToolCall("m10", "mcp__fs__read_file", Map.of("path", ".env"))).decision());
+    }
+
+    @Test
+    void nativeMcpDoubleUnderscoreAmbiguityStaysFailClosed() throws IOException {
+        PermissionRules denyFirst = userRules("""
+            {"permissions":{"deny":["mcp_call(a/*)"]}}
+            """);
+        PermissionRules denySecond = userRules("""
+            {"permissions":{"deny":["mcp_call(a__b/*)"]}}
+            """);
+        PermissionRules allowFirstOnly = userRules("""
+            {"permissions":{"allow":["mcp_call(a/*)"]}}
+            """);
+        PermissionRules bareMcpDeny = userRules("""
+            {"permissions":{"deny":["mcp_call"]}}
+            """);
+
+        ToolCall ambiguous = new ToolCall("amb1", "mcp__a__b__c", Map.of());
+        assertEquals(PermissionDecision.DENY, denyFirst.evaluate(ambiguous).decision());
+        assertEquals(PermissionDecision.DENY, denySecond.evaluate(ambiguous).decision());
+        assertNull(allowFirstOnly.evaluate(ambiguous), "双下划线多义性工具名不得被单侧 allow 规则静默放行");
+        assertEquals(PermissionDecision.DENY, bareMcpDeny.evaluate(ambiguous).decision());
     }
 }

@@ -113,4 +113,24 @@ class GlobFilesToolTest {
         assertTrue(logs.contains("keep.log"), logs);
         assertFalse(logs.contains("ignored.log"), logs);
     }
+
+    @Test
+    void respectsPilotignoreCursorignoreAndAiexclude() throws IOException {
+        file("src/Public.java", 1_000);
+        file("private/Hidden.java", 2_000);
+        file("cursor/Skip.java", 3_000);
+        file("ai/Exclude.java", 4_000);
+        file(".env", 5_000);
+        Files.writeString(workspace.resolve(".pilotignore"), "private/\n!.env\n");
+        Files.writeString(workspace.resolve(".cursorignore"), "cursor/\n");
+        Files.writeString(workspace.resolve(".aiexclude"), "ai/\n");
+
+        GlobFilesTool tool = new GlobFilesTool(new PathValidator(workspace));
+        String hits = tool.execute(Map.of("pattern", "**/*"));
+        assertTrue(hits.contains("src/Public.java"), hits);
+        assertFalse(hits.contains("private/Hidden.java"), hits);
+        assertFalse(hits.contains("cursor/Skip.java"), hits);
+        assertFalse(hits.contains("ai/Exclude.java"), hits);
+        assertFalse(hits.contains(".env"), hits);
+    }
 }

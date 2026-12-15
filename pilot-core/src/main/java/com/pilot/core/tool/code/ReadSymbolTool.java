@@ -18,6 +18,7 @@ import com.pilot.core.index.CodeGraph;
 import com.pilot.core.index.CodeIndex;
 import com.pilot.core.index.SymbolEntry;
 import com.pilot.core.message.ToolNames;
+import com.pilot.core.permission.SensitiveFileGuard;
 import com.pilot.core.tool.BoundTool;
 import com.pilot.core.tool.runtime.ReadGuard;
 import com.pilot.core.workspace.PathValidator;
@@ -90,15 +91,17 @@ public final class ReadSymbolTool extends BoundTool.ParallelReadOnly<ReadSymbolT
      * 快路径没命中（后缀式路径、目录、已删文件或冷索引）就回退一次带冷却的全仓增量扫描。
      */
     private Optional<SymbolEntry> locate(Args args) throws IOException {
+        SensitiveFileGuard.WorkspaceGuard sensitiveGuard = SensitiveFileGuard.forWorkspace(pathValidator.root());
         String preferredPath = args.path();
         if (preferredPath != null && !preferredPath.isBlank() && refreshSingleFile(preferredPath)) {
-            Optional<SymbolEntry> fast = codeGraph.locateDefinition(args.symbol(), preferredPath, this::isVisible);
+            Optional<SymbolEntry> fast =
+                codeGraph.locateDefinition(args.symbol(), preferredPath, rel -> isVisible(rel, sensitiveGuard));
             if (fast.isPresent()) {
                 return fast;
             }
         }
         codeIndex.refreshWorkspace(REFRESH_COOLDOWN);
-        return codeGraph.locateDefinition(args.symbol(), preferredPath, this::isVisible);
+        return codeGraph.locateDefinition(args.symbol(), preferredPath, rel -> isVisible(rel, sensitiveGuard));
     }
 
     /** @return 路径是否指向现有普通文件（可以只靠单文件刷新）。 */
@@ -116,9 +119,9 @@ public final class ReadSymbolTool extends BoundTool.ParallelReadOnly<ReadSymbolT
         }
     }
 
-    private boolean isVisible(String relativePath) {
+    private boolean isVisible(String relativePath, SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
         Path candidate = pathValidator.root().resolve(relativePath).normalize();
-        return pathValidator.allows(candidate);
+        return pathValidator.allows(candidate) && !sensitiveGuard.checkFile(relativePath, candidate).blocked();
     }
 
     private String renderMatchedSymbol(SymbolEntry entry, Integer rawContextLines) throws IOException {

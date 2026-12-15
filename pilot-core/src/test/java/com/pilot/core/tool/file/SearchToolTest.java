@@ -192,4 +192,35 @@ class SearchToolTest {
             assertFalse(result.contains("sk-test-99999"), result);
         }
     }
+
+    @Test
+    void skipsPilotCursorAndAiexcludeFilesInRipgrepFallbackAndFilesOnly() throws IOException {
+        Files.createDirectories(workspace.resolve("vault"));
+        Files.writeString(workspace.resolve("vault/secret-plan.txt"), "NEEDLE_SECRET_999\n");
+        Files.writeString(workspace.resolve("cursor-secret.txt"), "NEEDLE_SECRET_999\n");
+        Files.writeString(workspace.resolve("ai-excluded.txt"), "NEEDLE_SECRET_999\n");
+        Files.writeString(workspace.resolve(".env"), "NEEDLE_SECRET_999=env-leak\n");
+        Files.writeString(workspace.resolve("public.txt"), "NEEDLE_SECRET_999=ok\n");
+        Files.writeString(workspace.resolve(".pilotignore"), "vault/\n!.env\n");
+        Files.writeString(workspace.resolve(".cursorignore"), "cursor-secret.txt\n");
+        Files.writeString(workspace.resolve(".aiexclude"), "ai-excluded.txt\n");
+
+        SearchTool fallback = new SearchTool(new PathValidator(workspace), false);
+        for (SearchTool candidate : List.of(tool, fallback)) {
+            String content = candidate.execute(Map.of("pattern", "NEEDLE_SECRET_999"));
+            assertTrue(content.contains("public.txt"), content);
+            assertFalse(content.contains("vault/"), content);
+            assertFalse(content.contains("cursor-secret.txt"), content);
+            assertFalse(content.contains("ai-excluded.txt"), content);
+            assertFalse(content.contains(".env"), content);
+
+            String filesOnly = candidate.execute(Map.of("pattern", "NEEDLE_SECRET_999", "files_only", true));
+            assertTrue(filesOnly.contains("public.txt (1 处匹配)"), filesOnly);
+            assertFalse(filesOnly.contains("vault/"), filesOnly);
+            assertFalse(filesOnly.contains(".env"), filesOnly);
+
+            String direct = candidate.execute(Map.of("pattern", "NEEDLE_SECRET_999", "path", "vault/secret-plan.txt"));
+            assertTrue(direct.startsWith("未找到匹配项"), direct);
+        }
+    }
 }
