@@ -3,6 +3,8 @@ package com.pilot.core.tool.command;
 import java.util.ArrayList;
 import java.util.List;
 
+import com.pilot.core.nativebridge.PilotNativeShell;
+
 /**
  * 把一条命令行解析成「命令段 + 连接符」，只认 {@code && || ; |} 四种连接符。
  *
@@ -65,7 +67,27 @@ final class CommandChain {
             effective = split.header();
             heredocBody = split.body();
         }
+        String astReject = checkNativeShellAst(effective);
+        if (astReject != null) {
+            return Parsed.error(astReject);
+        }
         return parseSingleLine(effective, heredocBody);
+    }
+
+    /** 纵深防御：调用 Rust {@code tree-sitter-bash} 真 AST 拦下 ANSI-C 转义走私与隐蔽命令/进程替换。 */
+    private static String checkNativeShellAst(String command) {
+        var analyzedOpt = PilotNativeShell.analyze(command);
+        if (analyzedOpt.isEmpty() || !analyzedOpt.get().parsed()) {
+            return null;
+        }
+        var ast = analyzedOpt.get();
+        if (ast.hasAnsiCString()) {
+            return "命令包含 ANSI-C 转义字符串（$'...'），可能夹带换行或控制字符，已拒绝执行";
+        }
+        if (ast.hasProcessSubstitution()) {
+            return "命令包含进程替换（<(...) / >(...)），已拒绝执行";
+        }
+        return null;
     }
 
     /** 仅识别显式单条命令的字面量 heredoc（{@code cmd <<'EOF'\n...\nEOF} 或 {@code cmd <<EOF\n...\nEOF}），不展开变量也不执行替换。 */

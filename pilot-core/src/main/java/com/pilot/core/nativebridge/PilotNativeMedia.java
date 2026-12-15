@@ -1,0 +1,69 @@
+package com.pilot.core.nativebridge;
+
+import java.util.Base64;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Optional;
+
+import com.pilot.core.util.ImageFiles;
+
+/**
+ * 进程内 Rust SIMD 图片编解码与缩放（{@code image} + {@code fast_image_resize}）桥接，原生支持 WebP/PNG/JPEG/GIF/BMP。
+ *
+ * <p>同时作为 {@link ImageFiles.NativeImageCodec} 的 {@link java.util.ServiceLoader} 实现，保持包依赖单向无环。
+ */
+public final class PilotNativeMedia implements ImageFiles.NativeImageCodec {
+    public PilotNativeMedia() {
+    }
+
+    @Override
+    public Optional<ImageFiles.Inspection> inspectImage(byte[] bytes) {
+        return inspect(bytes);
+    }
+
+    @Override
+    public Optional<ImageFiles.Normalization> normalizeImage(byte[] bytes, int maxDimension, int targetBytes,
+        int hardLimitBytes) {
+        return normalize(bytes, maxDimension, targetBytes, hardLimitBytes);
+    }
+
+    /** 校验图片完整性并解码尺寸（支持原生 WebP/PNG/JPEG/GIF/BMP，含像素炸弹上限保护）。 */
+    public static Optional<ImageFiles.Inspection> inspect(byte[] bytes) {
+        if (bytes == null || bytes.length == 0 || !PilotNativeLibrary.isAvailable()) {
+            return Optional.empty();
+        }
+        String b64 = Base64.getEncoder().encodeToString(bytes);
+        return PilotNativeLibrary.call("media.inspect", Map.of("base64", b64)).map(data -> {
+            boolean valid = data.path("valid").asBoolean(false);
+            if (!valid) {
+                return new ImageFiles.Inspection(false, null, 0, 0, false, data.path("reason").asString("图片数据无效"));
+            }
+            return new ImageFiles.Inspection(true, data.path("detected_mime").asString(""), data.path("width").asInt(0),
+                data.path("height").asInt(0), data.path("needs_transcode").asBoolean(false), "");
+        });
+    }
+
+    /** 使用 SIMD Lanczos3 将图片标准化缩放并重编码为受控体积的 PNG 或 JPEG（含 WebP 自动转码缩放）。 */
+    public static Optional<ImageFiles.Normalization> normalize(byte[] bytes, int maxDimension, int targetBytes,
+        int hardLimitBytes) {
+        if (bytes == null || bytes.length == 0 || !PilotNativeLibrary.isAvailable()) {
+            return Optional.empty();
+        }
+        Map<String, Object> req = new LinkedHashMap<>();
+        req.put("base64", Base64.getEncoder().encodeToString(bytes));
+        req.put("max_dimension", maxDimension);
+        req.put("target_bytes", targetBytes);
+        req.put("hard_limit_bytes", hardLimitBytes);
+        return PilotNativeLibrary.call("media.normalize", req).map(data -> {
+            boolean ok = data.path("ok").asBoolean(false);
+            if (!ok) {
+                return new ImageFiles.Normalization(false, null, null, null, 0, 0, false,
+                    data.path("reason").asString("图片标准化失败"));
+            }
+            byte[] decoded = Base64.getDecoder().decode(data.path("base64").asString(""));
+            return new ImageFiles.Normalization(true, decoded, data.path("mime_type").asString(""),
+                data.path("extension").asString(""), data.path("width").asInt(0), data.path("height").asInt(0),
+                data.path("reencoded").asBoolean(false), "");
+        });
+    }
+}

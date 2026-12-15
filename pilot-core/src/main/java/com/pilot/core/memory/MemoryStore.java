@@ -30,6 +30,7 @@ import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
 import org.yaml.snakeyaml.error.YAMLException;
 
+import com.pilot.core.nativebridge.PilotNativeNlp;
 import com.pilot.core.util.FileTrees;
 import com.pilot.core.util.HostOs;
 import com.pilot.core.util.Sha256;
@@ -360,15 +361,45 @@ public final class MemoryStore {
                 return typed.stream().limit(cap).toList();
             }
             List<String> terms = tokenizeQuery(needle);
+            Map<String, Integer> bm25Boosts = computeNativeBm25Boosts(needle, typed, cap);
             record Scored(Entry entry, int score) {
             }
-            return typed.stream().map(entry -> new Scored(entry, scoreEntry(entry, needle, terms)))
+            return typed.stream()
+                .map(entry -> new Scored(entry,
+                    scoreEntry(entry, needle, terms) + bm25Boosts.getOrDefault(entryKey(entry), 0)))
                 .filter(item -> item.score() > 0)
                 .sorted(Comparator.comparingInt(Scored::score).reversed()
                     .thenComparing(item -> SCOPE_PROJECT.equals(item.entry().scope()) ? 0 : 1)
                     .thenComparing(item -> item.entry().updated(), Comparator.reverseOrder()))
                 .limit(cap).map(Scored::entry).toList();
         }
+    }
+
+    private static String entryKey(Entry entry) {
+        return entry.scope() + ":" + entry.slug();
+    }
+
+    private static Map<String, Integer> computeNativeBm25Boosts(String query, List<Entry> entries, int cap) {
+        if (entries.isEmpty()) {
+            return Map.of();
+        }
+        List<PilotNativeNlp.Bm25Doc> docs = new ArrayList<>(entries.size());
+        for (Entry entry : entries) {
+            String title = entry.slug() + " " + entry.title();
+            String body = (entry.description() == null ? "" : entry.description()) + "\n"
+                + (entry.body() == null ? "" : entry.body());
+            docs.add(new PilotNativeNlp.Bm25Doc(entryKey(entry), title, body));
+        }
+        var ranked = PilotNativeNlp.bm25Rank(query, docs, Math.max(cap * 2, 20));
+        if (ranked.isEmpty() || ranked.get().isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Integer> boosts = new LinkedHashMap<>();
+        for (PilotNativeNlp.Bm25Hit hit : ranked.get()) {
+            int scaled = Math.max(1, (int)Math.round(hit.score() * 8.0));
+            boosts.put(hit.id(), scaled);
+        }
+        return boosts;
     }
 
     public Optional<Entry> readEntry(Path workspace, String scopeOrNull, String slug) {

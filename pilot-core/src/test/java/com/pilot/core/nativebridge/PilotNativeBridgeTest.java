@@ -4,6 +4,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
 import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
@@ -15,16 +17,21 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
+import javax.imageio.ImageIO;
+
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import com.pilot.core.index.CodeIndex;
 import com.pilot.core.index.SymbolKind;
+import com.pilot.core.model.TokenEstimate;
+import com.pilot.core.multi.UnifiedDiff;
 import com.pilot.core.tool.code.CodeSymbolTool;
 import com.pilot.core.tool.file.GlobFilesTool;
 import com.pilot.core.tool.file.SearchTool;
 import com.pilot.core.util.HostOs;
+import com.pilot.core.util.ImageFiles;
 import com.pilot.core.workspace.PathValidator;
 
 /**
@@ -295,5 +302,50 @@ class PilotNativeBridgeTest {
             }
             PilotNativeLibrary.resetForTests();
         }
+    }
+
+    @Test
+    void nativeGitDiffNlpShellAstAndMediaSimdWorkEndToEnd() throws Exception {
+        Assumptions.assumeTrue(PilotNativeLibrary.isAvailable(), "未构建 pilot_core_native 动态库时跳过原生实测");
+
+        // 1. Rust imara-diff Histogram unified diff
+        String diff = UnifiedDiff.create("src/Demo.java", "a\nb\nc\n", "a\nb2\nc\nd\n");
+        assertTrue(diff.contains("diff --git a/src/Demo.java b/src/Demo.java"), diff);
+        assertTrue(diff.contains("-b\n+b2\n"), diff);
+        assertTrue(diff.contains("+d\n"), diff);
+
+        // 2. Rust tiktoken BPE + Okapi BM25
+        int exactTokens = TokenEstimate.exactBpe("public class Engine { /* 支付超时重试策略 */ }");
+        assertTrue(exactTokens > 5 && exactTokens < 35, "tiktoken 精确计数应在合理区间内: " + exactTokens);
+        var bm25 =
+            PilotNativeNlp.bm25Rank("支付超时重试", List.of(new PilotNativeNlp.Bm25Doc("other", "主题色配置", "使用纯炭灰语义 Token"),
+                new PilotNativeNlp.Bm25Doc("pay", "支付网关超时重试", "网络超时自动退避重试")), 5).orElseThrow();
+        assertEquals(1, bm25.size());
+        assertEquals("pay", bm25.getFirst().id());
+
+        // 3. Rust tree-sitter-bash 真 AST 安全分析
+        var ansiAst = PilotNativeShell.analyze("echo $'hello\\nrm -rf /'").orElseThrow();
+        assertTrue(ansiAst.parsed());
+        assertTrue(ansiAst.hasAnsiCString());
+        var procSubAst = PilotNativeShell.analyze("diff <(ls a) <(ls b)").orElseThrow();
+        assertTrue(procSubAst.hasProcessSubstitution());
+        var safeAst = PilotNativeShell.analyze("git status -s && rg TODO src").orElseThrow();
+        assertFalse(safeAst.hasCommandSubstitution());
+        assertFalse(safeAst.hasAnsiCString());
+        assertTrue(safeAst.commandNames().contains("git"));
+
+        // 4. Rust SIMD image inspect & normalize
+        var img = new BufferedImage(240, 120, BufferedImage.TYPE_INT_RGB);
+        var baos = new ByteArrayOutputStream();
+        ImageIO.write(img, "png", baos);
+        byte[] pngBytes = baos.toByteArray();
+        var inspected = PilotNativeMedia.inspect(pngBytes).orElseThrow();
+        assertTrue(inspected.valid());
+        assertEquals("image/png", inspected.detectedMime());
+        assertEquals(240, inspected.width());
+        var normalized = ImageFiles.normalize(pngBytes, 100, 500_000, 1_000_000);
+        assertTrue(normalized.ok());
+        assertEquals(100, normalized.width());
+        assertEquals(50, normalized.height());
     }
 }

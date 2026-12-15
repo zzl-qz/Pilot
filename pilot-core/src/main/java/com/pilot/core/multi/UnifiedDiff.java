@@ -9,6 +9,7 @@ import com.github.difflib.DiffUtils;
 import com.github.difflib.algorithm.DiffAlgorithmListener;
 import com.github.difflib.algorithm.myers.MyersDiff;
 import com.github.difflib.patch.DeltaType;
+import com.pilot.core.nativebridge.PilotNativeGit;
 import com.pilot.kit.util.Checks;
 
 /**
@@ -45,6 +46,10 @@ public final class UnifiedDiff {
         }
         if (oldText.equals(after)) {
             return "";
+        }
+        var nativeDiff = PilotNativeGit.unifiedDiff(target, oldText, after, CONTEXT);
+        if (nativeDiff.isPresent()) {
+            return nativeDiff.get().diff();
         }
         List<Op> ops = script(split(oldText), split(after));
         String body = hunks(ops);

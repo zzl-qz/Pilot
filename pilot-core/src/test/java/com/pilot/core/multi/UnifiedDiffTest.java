@@ -101,9 +101,16 @@ class UnifiedDiffTest {
 
         String diff = UnifiedDiff.create("big.txt", before.toString(), after.toString());
 
-        assertArrayEquals(new int[] {3000, 3000}, UnifiedDiff.countChanges(diff));
-        assertTrue(diff.contains("-common\n"));
-        assertTrue(diff.contains("+common\n"));
+        int[] counts = UnifiedDiff.countChanges(diff);
+        // Rust imara-diff Histogram 能无截断保留第 1500 行 common（2999 变更）；纯 Java 回退退化为整段替换（3000 变更）
+        if (counts[0] == 2999) {
+            assertArrayEquals(new int[] {2999, 2999}, counts);
+            assertTrue(diff.contains(" common\n"));
+        } else {
+            assertArrayEquals(new int[] {3000, 3000}, counts);
+            assertTrue(diff.contains("-common\n"));
+            assertTrue(diff.contains("+common\n"));
+        }
     }
 
     @Test

@@ -12,6 +12,8 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Iterator;
+import java.util.Optional;
+import java.util.ServiceLoader;
 
 import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
@@ -58,6 +60,24 @@ public final class ImageFiles {
 
         static Normalization fail(String reason) {
             return new Normalization(false, null, null, null, 0, 0, false, reason == null ? "图片标准化失败" : reason);
+        }
+    }
+
+    /** 原生 SIMD 图片编解码 SPI（通过 {@link ServiceLoader} 按需发现，保持包依赖单向无环）。 */
+    public interface NativeImageCodec {
+        Optional<Inspection> inspectImage(byte[] bytes);
+
+        Optional<Normalization> normalizeImage(byte[] bytes, int maxDimension, int targetBytes, int hardLimitBytes);
+    }
+
+    private static final class NativeCodecHolder {
+        private static final NativeImageCodec INSTANCE = discover();
+
+        private static NativeImageCodec discover() {
+            for (NativeImageCodec codec : ServiceLoader.load(NativeImageCodec.class)) {
+                return codec;
+            }
+            return null;
         }
     }
 
@@ -146,6 +166,13 @@ public final class ImageFiles {
         int maxDim = maxDimension > 0 ? maxDimension : DEFAULT_MAX_DIMENSION;
         int target = targetBytes > 0 ? targetBytes : DEFAULT_TARGET_BYTES;
         int hard = hardLimitBytes > 0 ? Math.max(target, hardLimitBytes) : Math.max(target, DEFAULT_HARD_LIMIT_BYTES);
+        NativeImageCodec nativeCodec = NativeCodecHolder.INSTANCE;
+        if (nativeCodec != null) {
+            Optional<Normalization> nativeNorm = nativeCodec.normalizeImage(rawBytes, maxDim, target, hard);
+            if (nativeNorm.isPresent() && nativeNorm.get().ok()) {
+                return nativeNorm.get();
+            }
+        }
         BufferedImage decoded = tryDecode(rawBytes);
         if (decoded == null) {
             if ("image/webp".equals(info.detectedMime()) && !info.needsTranscode()
