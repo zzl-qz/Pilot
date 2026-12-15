@@ -105,7 +105,7 @@ flowchart TD
 | 模块 / 工程 | 负责什么 | 为什么分开 | 当前实现方式 |
 | :--- | :--- | :--- | :--- |
 | `pilot-kit` | 插件宿主（`PluginHost`）、模型传输适配（`WireClient` / Gemini）、Schema 生成（`SchemaGen`）、类型化工具绑定（`ArgsBinder`）、JSON-RPC 信封 | 被 core 与 server 同时使用的契约放在最底层，避免两边各写一份 | Maven 纯 Java 25；仅依赖 Jackson、SLF4J |
-| `pilot-core` | 执行循环、消息和模型协议、双层代码图谱（`CodeIndex`/`CodeGraph`）、行锚定编辑事务（`EditTransaction`）、结构化账本（`RunLedger`）、`DevFlow`、验证适配器（`VerifyAdapter`）、工具、权限、压缩、MCP 与蜂群/协同契约 | 核心行为可以脱离 Web 服务独立测试和复用 | Maven 纯 Java 25；不依赖 Spring |
+| `pilot-core` | 执行循环、消息和模型协议、双层代码图谱（`CodeIndex`/`CodeGraph`）、行锚定编辑事务（`EditTransaction`）、结构化账本（`RunLedger`）、研发流守卫（`WorkflowGuard`）、验证适配器（`VerifyAdapter`）、工具、权限、压缩、MCP 与蜂群/协同契约 | 核心行为可以脱离 Web 服务独立测试和复用 | Maven 纯 Java 25；不依赖 Spring |
 | `pilot-server` | 按领域包组织的 REST/SSE 接口（`com.pilot.server.<domain>.*`）、对象装配、会话调度、SQLite 持久化、浏览器运行时（Playwright/CDP/Ego Lite）、子代理、定时任务、安全与维护 | 把核心机制接入实际应用和操作环境 | Spring Boot 4.0.9、Spring Web MVC、JDBC、SQLite (`sqlite-jdbc` 3.50.3.0)、`pty4j` 0.14.0 |
 | `pilot-web` | 项目导航、聊天、侧边栏状态、进度、审批、变更、内置 IDE、任务和命令面板 | 用户需要看见执行过程并随时介入 | React 19.3.1、TypeScript 6、Vite 6、Zustand 5、CodeMirror 6、StyleX |
 | `pilot-desktop` | 跨平台桌面窗、托盘告警、原生目录选择、剪贴板文件桥接与端点安全守卫 | 复用 Web 工作台同时提供浏览器受限的原生能力 | Electron 45.2.1（Node ESM + Preload 隔离） |

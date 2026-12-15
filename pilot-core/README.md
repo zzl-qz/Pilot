@@ -37,7 +37,6 @@ pilot-core/
 │   ├── model/            Multi-protocol ModelClient (OpenAI Chat/Responses, Anthropic, Gemini)
 │   ├── multi/            Subagent role definitions & delegation contracts
 │   ├── permission/       PermissionMode, PolicyPermissionGate, SensitiveFileGuard
-│   ├── pipeline/         Staged pipeline primitives
 │   ├── plan/             Task plan structures
 │   ├── plugin/           Plugin contract integration
 │   ├── project/          Repository brief & workspace metadata

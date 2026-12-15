@@ -99,19 +99,23 @@
 
 ## ADR-103 结构化事实账本与双通道投影（`RunLedger` + `ModelView` / `ClientView`）
 
+**状态**：部分落地、双轨收口（`RunLedger` + `LedgerModelProjector` 已接入 `AgentLoop` 上下文压缩事实投影；未接入生产的 `com.pilot.core.pipeline` 中间件双轨抽象与 `ClientView` 投影已归档清理，工具执行与前端 SSE 帧统一沿现行 `ToolExecutor` 与 `com.pilot.core.event` / `SessionHistoryController` 主链路演进）。
+
 **背景**：`Tool.execute` 返回中文自然语言，导致 30+ 处核心状态机用正则解析 `退出码:`、`状态:`、`可交互元素: 0` 等文案；`Message` 把 8 种内部角色塞进 `role="user"`。
 
-**决定**：工具产出强类型密封 `ToolOutcome`，以不可变 `LedgerEntry` 追加至 `RunLedger`；由 `ModelView` 投影为保持 KV Cache 前缀稳定的精简模型消息，由 `ClientView` 投影为强类型 SSE 帧。
+**决定**：工具产出强类型密封 `ToolOutcome`，以不可变 `LedgerEntry` 追加至 `RunLedger`；由 `LedgerModelProjector` 投影为上下文压缩的精简事实摘要；不再另起 `ToolPipeline` / `ClientView` 平行栈，避免与 `ToolExecutor` 及规范事件流长期双轨背离。
 
-**后果**：彻底消灭自然语言 IPC，文案改写与多语言扩展不再破坏验证门、压缩器与审查器。
+**后果**：压缩交接保留结构化运行事实，同时消除零生产调用的中间层维护负担。
 
 ## ADR-104 程序员全流程引擎（`DevFlow`）与结构化验证适配器（`VerifyAdapter`）
 
+**状态**：部分落地、双轨收口（`VerifyAdapter` / `VerifyCoordinator` / `VerificationFailureExtractor` 与 Fail-Closed 独立审查已落地生产；未接入生产的双轨 `DevFlowEngine` / `DevFlowState` / `DevStage` / `DevTrack` 已归档清理，研发流门禁统一收敛至现行生产主链路 `WorkflowGuard` + `IndependentVerificationGate`）。
+
 **背景**：`GoalExecutionPolicy`（1,429 行）与 `VerificationCheck`（1,040 行）用词典猜命令行、把模型文本里的 `"->"` 当性能实证；`IndependentCodeReviewer` 异常时静默返回 `PASS`。
 
-**决定**：引入自适应双轨 `DevFlow`（小改动直通快车道，复杂工程走「理解→设计→拆解→实施→增量验证→独立审查→Git/PR 交付」六阶段）；通过 `VerifyAdapter`（`MavenSurefireAdapter` / `NodeTestAdapter` / `GenericCompilerAdapter`）直接解析机器测试与构建报告；`IndependentCodeReviewer` 与 `AdversarialReasoningReviewer` 实行 Fail-Closed（异常显式报失败态）。
+**决定**：通过 `VerifyAdapter`（`MavenSurefireAdapter` / `NodeTestAdapter` / `GenericCompilerAdapter`）与 `VerifyCoordinator` 解析机器测试与构建报告，并基于 `CodeGraph` 提供增量测试推荐；`IndependentCodeReviewer` 与 `AdversarialReasoningReviewer` 实行 Fail-Closed（异常显式报失败态）；研发阶段流转与计划审批统一由 `WorkflowGuard` 承载，不再保留平行的 `DevFlow` 状态机。
 
-**后果**：测试验证真实可审计、增量反馈更快、审查不再静默放水。
+**后果**：测试验证真实可审计、增量反馈更快、审查不再静默放水，且研发流程状态机保持单一真源。
 
 ## ADR-105 单源契约、聚合快照、单一 SSE 与客户端薄壳化
 
