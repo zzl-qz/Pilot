@@ -39,6 +39,10 @@ pub struct SignalProcessResult {
 
 #[cfg(unix)]
 mod unix_signal {
+    const SIGINT: i32 = 2;
+    const SIGKILL: i32 = 9;
+    const SIGTERM: i32 = 15;
+
     extern "C" {
         fn getpgid(pid: i32) -> i32;
         fn kill(pid: i32, sig: i32) -> i32;
@@ -51,9 +55,9 @@ mod unix_signal {
         only_if_group_leader: bool,
     ) -> super::SignalProcessResult {
         let sig_num = match signal.trim().trim_start_matches('-').to_ascii_uppercase().as_str() {
-            "INT" | "SIGINT" => 2,
-            "KILL" | "SIGKILL" => 9,
-            "TERM" | "SIGTERM" => 15,
+            "INT" | "SIGINT" => SIGINT,
+            "KILL" | "SIGKILL" => SIGKILL,
+            "TERM" | "SIGTERM" => SIGTERM,
             _ => {
                 return super::SignalProcessResult {
                     supported: true,
@@ -78,7 +82,7 @@ mod unix_signal {
                 signaled_group: false,
             };
         }
-        if group_if_leader {
+        if group_if_leader || only_if_group_leader {
             let target_pgid = unsafe { getpgid(target) };
             let self_pgid = unsafe { getpgid(self_pid) };
             let independent_leader =
@@ -248,6 +252,32 @@ fn is_hold_alive(hold: &mut AwakeHold) -> bool {
     }
 }
 
+fn release_hold(#[allow(unused_mut)] mut hold: AwakeHold) -> &'static str {
+    let backend = hold.backend;
+    #[cfg(target_os = "macos")]
+    {
+        macos_awake::release(hold.assertion_id);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(tx) = hold.stop_tx.take() {
+            let _ = tx.send(());
+        }
+        if let Some(handle) = hold.holder_thread.take() {
+            let _ = handle.join();
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(mut child) = hold.child.take() {
+            let _ = child.stdin.take();
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+    backend
+}
+
 pub fn awake_status() -> AwakeStatus {
     let Ok(mut guard) = AWAKE_GUARD.lock() else {
         return AwakeStatus {
@@ -262,7 +292,9 @@ pub fn awake_status() -> AwakeStatus {
                 backend: hold.backend.to_string(),
             };
         }
-        let _ = guard.take();
+        if let Some(dead) = guard.take() {
+            release_hold(dead);
+        }
     }
     AwakeStatus {
         active: false,
@@ -282,7 +314,9 @@ pub fn acquire_awake() -> Result<AwakeStatus, String> {
                 backend: existing.backend.to_string(),
             });
         }
-        let _ = guard.take();
+        if let Some(dead) = guard.take() {
+            release_hold(dead);
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -302,6 +336,7 @@ pub fn acquire_awake() -> Result<AwakeStatus, String> {
     #[cfg(target_os = "windows")]
     {
         use std::sync::mpsc;
+        use std::time::Duration;
         use windows_sys::Win32::System::Power::{
             SetThreadExecutionState, ES_CONTINUOUS, ES_SYSTEM_REQUIRED,
         };
@@ -324,7 +359,7 @@ pub fn acquire_awake() -> Result<AwakeStatus, String> {
             })
             .map_err(|e| format!("Failed to spawn Windows awake thread: {e}"))?;
 
-        match ready_rx.recv() {
+        match ready_rx.recv_timeout(Duration::from_secs(5)) {
             Ok(Ok(())) => {
                 *guard = Some(AwakeHold {
                     ref_count: 1,
@@ -342,8 +377,8 @@ pub fn acquire_awake() -> Result<AwakeStatus, String> {
                 return Err(e);
             }
             Err(_) => {
-                let _ = handle.join();
-                return Err("Windows awake thread exited prematurely".to_string());
+                let _ = stop_tx.send(());
+                return Err("Windows awake thread exited prematurely or timed out".to_string());
             }
         }
     }
@@ -365,6 +400,8 @@ pub fn acquire_awake() -> Result<AwakeStatus, String> {
             .spawn()
             .map_err(|e| format!("systemd-inhibit unavailable: {e}"))?;
         if !matches!(child.try_wait(), Ok(None)) {
+            let _ = child.kill();
+            let _ = child.wait();
             return Err("systemd-inhibit exited immediately".to_string());
         }
         *guard = Some(AwakeHold {
@@ -399,32 +436,10 @@ pub fn release_awake() -> AwakeStatus {
         }
     }
     if let Some(hold) = guard.take() {
-        #[allow(unused_mut)]
-        let mut hold = hold;
-        #[cfg(target_os = "macos")]
-        {
-            macos_awake::release(hold.assertion_id);
-        }
-        #[cfg(target_os = "windows")]
-        {
-            if let Some(tx) = hold.stop_tx.take() {
-                let _ = tx.send(());
-            }
-            if let Some(handle) = hold.holder_thread.take() {
-                let _ = handle.join();
-            }
-        }
-        #[cfg(target_os = "linux")]
-        {
-            if let Some(mut child) = hold.child.take() {
-                let _ = child.stdin.take();
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-        }
+        let backend = release_hold(hold);
         return AwakeStatus {
             active: false,
-            backend: hold.backend.to_string(),
+            backend: backend.to_string(),
         };
     }
     AwakeStatus {
@@ -434,6 +449,14 @@ pub fn release_awake() -> AwakeStatus {
 }
 
 pub fn inspect_port(port: u16) -> PortOccupantInfo {
+    if port == 0 {
+        return PortOccupantInfo {
+            found: false,
+            port,
+            pid: 0,
+            process_name: String::new(),
+        };
+    }
     #[cfg(target_os = "macos")]
     if let Some((pid, name)) = macos_port::find_listener(port) {
         return PortOccupantInfo {
@@ -528,7 +551,7 @@ mod linux_port {
                 continue;
             }
             if let Some((_, phex)) = cols[1].rsplit_once(':') {
-                if phex.eq_ignore_ascii_case(&port_hex) {
+                if phex.eq_ignore_ascii_case(&port_hex) && cols[9] != "0" {
                     inodes.insert(cols[9].to_string());
                 }
             }
@@ -617,75 +640,93 @@ mod windows_port {
         }
     }
 
-    pub fn find_listener(port: u16) -> Option<(u64, String)> {
-        let target_be = port.to_be() as u32;
-        unsafe {
-            let mut size: u32 = 0;
-            let rc = GetExtendedTcpTable(
+    fn fetch_tcp_table(family: u32) -> Option<Vec<u32>> {
+        let mut size: u32 = 0;
+        let rc = unsafe {
+            GetExtendedTcpTable(
                 std::ptr::null_mut(),
                 &mut size,
                 0,
-                AF_INET as u32,
+                family,
                 TCP_TABLE_OWNER_PID_LISTENER,
                 0,
-            );
-            if rc == ERROR_INSUFFICIENT_BUFFER && size > 0 {
-                let mut buf = vec![0u8; size as usize];
-                if GetExtendedTcpTable(
+            )
+        };
+        if rc != ERROR_INSUFFICIENT_BUFFER || size == 0 {
+            return None;
+        }
+        // Allocate u32-aligned buffer so casting to MIB_TCP[6]TABLE_OWNER_PID is always aligned.
+        let mut alloc_bytes = size.saturating_add(4096);
+        for _ in 0..2 {
+            let mut buf = vec![0u32; (alloc_bytes as usize).div_ceil(4)];
+            let mut out_size = (buf.len() * 4) as u32;
+            let status = unsafe {
+                GetExtendedTcpTable(
                     buf.as_mut_ptr().cast(),
-                    &mut size,
+                    &mut out_size,
                     0,
-                    AF_INET as u32,
+                    family,
                     TCP_TABLE_OWNER_PID_LISTENER,
                     0,
-                ) == NO_ERROR
-                {
+                )
+            };
+            if status == NO_ERROR {
+                return Some(buf);
+            }
+            if status == ERROR_INSUFFICIENT_BUFFER && out_size > alloc_bytes {
+                alloc_bytes = out_size.saturating_add(4096);
+            } else {
+                break;
+            }
+        }
+        None
+    }
+
+    pub fn find_listener(port: u16) -> Option<(u64, String)> {
+        let target_be = port.to_be() as u32;
+        if let Some(buf) = fetch_tcp_table(AF_INET as u32) {
+            let byte_len = buf.len() * 4;
+            if byte_len >= std::mem::size_of::<MIB_TCPTABLE_OWNER_PID>() {
+                unsafe {
                     let table = &*(buf.as_ptr() as *const MIB_TCPTABLE_OWNER_PID);
-                    let rows = std::slice::from_raw_parts(
-                        table.table.as_ptr(),
-                        table.dwNumEntries as usize,
-                    );
-                    for row in rows {
-                        if row.dwState == MIB_TCP_STATE_LISTEN as u32
-                            && (row.dwLocalPort & 0xFFFF) == target_be
-                        {
-                            return Some((row.dwOwningPid as u64, process_name(row.dwOwningPid)));
+                    let count = table.dwNumEntries as usize;
+                    let row_size = std::mem::size_of_val(&table.table[0]);
+                    let needed = count
+                        .checked_mul(row_size)
+                        .and_then(|n| n.checked_add(std::mem::size_of::<u32>()));
+                    if needed.is_some_and(|n| n <= byte_len) {
+                        let rows = std::slice::from_raw_parts(table.table.as_ptr(), count);
+                        for row in rows {
+                            if row.dwOwningPid > 0
+                                && row.dwState == MIB_TCP_STATE_LISTEN as u32
+                                && (row.dwLocalPort & 0xFFFF) == target_be
+                            {
+                                return Some((row.dwOwningPid as u64, process_name(row.dwOwningPid)));
+                            }
                         }
                     }
                 }
             }
         }
-        unsafe {
-            let mut size: u32 = 0;
-            let rc = GetExtendedTcpTable(
-                std::ptr::null_mut(),
-                &mut size,
-                0,
-                AF_INET6 as u32,
-                TCP_TABLE_OWNER_PID_LISTENER,
-                0,
-            );
-            if rc == ERROR_INSUFFICIENT_BUFFER && size > 0 {
-                let mut buf = vec![0u8; size as usize];
-                if GetExtendedTcpTable(
-                    buf.as_mut_ptr().cast(),
-                    &mut size,
-                    0,
-                    AF_INET6 as u32,
-                    TCP_TABLE_OWNER_PID_LISTENER,
-                    0,
-                ) == NO_ERROR
-                {
+        if let Some(buf) = fetch_tcp_table(AF_INET6 as u32) {
+            let byte_len = buf.len() * 4;
+            if byte_len >= std::mem::size_of::<MIB_TCP6TABLE_OWNER_PID>() {
+                unsafe {
                     let table = &*(buf.as_ptr() as *const MIB_TCP6TABLE_OWNER_PID);
-                    let rows = std::slice::from_raw_parts(
-                        table.table.as_ptr(),
-                        table.dwNumEntries as usize,
-                    );
-                    for row in rows {
-                        if row.dwState == MIB_TCP_STATE_LISTEN as u32
-                            && (row.dwLocalPort & 0xFFFF) == target_be
-                        {
-                            return Some((row.dwOwningPid as u64, process_name(row.dwOwningPid)));
+                    let count = table.dwNumEntries as usize;
+                    let row_size = std::mem::size_of_val(&table.table[0]);
+                    let needed = count
+                        .checked_mul(row_size)
+                        .and_then(|n| n.checked_add(std::mem::size_of::<u32>()));
+                    if needed.is_some_and(|n| n <= byte_len) {
+                        let rows = std::slice::from_raw_parts(table.table.as_ptr(), count);
+                        for row in rows {
+                            if row.dwOwningPid > 0
+                                && row.dwState == MIB_TCP_STATE_LISTEN as u32
+                                && (row.dwLocalPort & 0xFFFF) == target_be
+                            {
+                                return Some((row.dwOwningPid as u64, process_name(row.dwOwningPid)));
+                            }
                         }
                     }
                 }
@@ -712,11 +753,14 @@ mod tests {
             // Second release drops to 0, releases OS assertion
             assert!(!release_awake().active);
             assert!(!awake_status().active);
+            // Extra release is idempotent and never underflows
+            assert!(!release_awake().active);
         }
     }
 
     #[test]
     fn inspects_bound_local_tcp_port() {
+        assert!(!inspect_port(0).found);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let info = inspect_port(port);
@@ -737,10 +781,31 @@ mod tests {
         assert!(self_res.supported);
         assert!(!self_res.delivered, "must never signal own process");
 
+        // Reject invalid PIDs (0, 1) and unsupported signal names
+        for (pid, sig) in [(0, "TERM"), (1, "KILL"), (999_999, "USR1")] {
+            let r = signal_process(&SignalProcessRequest {
+                pid,
+                signal: sig.to_string(),
+                group_if_leader: false,
+                only_if_group_leader: false,
+            });
+            assert!(!r.delivered, "should reject pid={pid} sig={sig}");
+        }
+
         let mut child = std::process::Command::new("/bin/sleep")
             .arg("30")
             .spawn()
             .expect("spawn sleep");
+
+        // only_if_group_leader=true must NOT kill a child sharing our PGID even if group_if_leader=false
+        let guarded = signal_process(&SignalProcessRequest {
+            pid: child.id() as u64,
+            signal: "TERM".to_string(),
+            group_if_leader: false,
+            only_if_group_leader: true,
+        });
+        assert!(!guarded.delivered, "only_if_group_leader must not kill non-leader child");
+
         let res = signal_process(&SignalProcessRequest {
             pid: child.id() as u64,
             signal: "TERM".to_string(),

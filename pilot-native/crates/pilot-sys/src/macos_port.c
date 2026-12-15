@@ -6,11 +6,11 @@
 #include <sys/proc_info.h>
 
 int pilot_macos_find_tcp_listener(uint16_t port, int32_t *out_pid, char *out_name, size_t out_name_len) {
-    if (out_pid == NULL || out_name == NULL || out_name_len == 0) {
+    if (port == 0 || out_pid == NULL || out_name == NULL || out_name_len == 0) {
         return 0;
     }
     int count = proc_listallpids(NULL, 0);
-    if (count <= 0) {
+    if (count <= 0 || count > 1000000) {
         return 0;
     }
     int capacity = count + 64;
@@ -32,7 +32,7 @@ int pilot_macos_find_tcp_listener(uint16_t port, int32_t *out_pid, char *out_nam
             continue;
         }
         int fd_bytes = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, NULL, 0);
-        if (fd_bytes <= 0) {
+        if (fd_bytes <= 0 || fd_bytes > 64 * 1024 * 1024) {
             continue;
         }
         struct proc_fdinfo *fds = (struct proc_fdinfo *)malloc((size_t)fd_bytes);
@@ -40,6 +40,9 @@ int pilot_macos_find_tcp_listener(uint16_t port, int32_t *out_pid, char *out_nam
             continue;
         }
         int got = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, fds, fd_bytes);
+        if (got > fd_bytes) {
+            got = fd_bytes;
+        }
         int fd_count = got > 0 ? got / (int)sizeof(struct proc_fdinfo) : 0;
         for (int j = 0; j < fd_count; j++) {
             if (fds[j].proc_fdtype != PROX_FDTYPE_SOCKET) {
