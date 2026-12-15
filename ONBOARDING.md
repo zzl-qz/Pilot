@@ -38,7 +38,7 @@ pilot-kit    (最小公共底座 · Wire 协议适配 · SchemaGen · 插件宿�
 ```
 
 各模块均有独立说明文档：
-- 后端与核心：[pilot-kit/README.md](pilot-kit/README.md) · [pilot-core/README.md](pilot-core/README.md) · [pilot-server/README.md](pilot-server/README.md)
+- 后端与核心：[pilot-kit/README.md](pilot-kit/README.md) · [pilot-core/README.md](pilot-core/README.md) · [pilot-native/README.md](pilot-native/README.md) · [pilot-server/README.md](pilot-server/README.md)
 - 多端客户端：[pilot-web/README.md](pilot-web/README.md) · [pilot-desktop/README.md](pilot-desktop/README.md)（含 [RELEASE_PACKAGING.md](pilot-desktop/RELEASE_PACKAGING.md)）· [pilot-mobile/README.md](pilot-mobile/README.md)
 - 扩展与集成：[sdk/README.md](sdk/README.md) · [examples/README.md](examples/README.md)
 

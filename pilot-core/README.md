@@ -36,6 +36,7 @@ pilot-core/
 │   ├── message/          Conversation messages & history structures
 │   ├── model/            Multi-protocol ModelClient (OpenAI Chat/Responses, Anthropic, Gemini)
 │   ├── multi/            Subagent role definitions & delegation contracts
+│   ├── nativebridge/     JDK 25 FFM & pilot-exec native acceleration bridges (with pure-Java fallbacks)
 │   ├── permission/       PermissionMode, PolicyPermissionGate, SensitiveFileGuard
 │   ├── plan/             Task plan structures
 │   ├── plugin/           Plugin contract integration

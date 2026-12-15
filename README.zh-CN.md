@@ -106,6 +106,7 @@ flowchart LR
 | --- | --- | --- | --- |
 | [`pilot-kit/`](pilot-kit/README.md) | Java 25 | 零 Spring 公共底座：模型 Wire 协议适配、JSON-RPC 分发器、类型化工具绑定、Schema 生成原语、跨进程 `PluginHost`、`Checks`/`Copies` | [模块说明](pilot-kit/README.md) |
 | [`pilot-core/`](pilot-core/README.md) | Java 25 | 零框架核心引擎：`AgentLoop`、四层上下文压缩、工具集、`OsSandbox`、`CodeIndex`/`CodeGraph`、MCP 信任库、验证门禁与 25 个内置技能 | [模块说明](pilot-core/README.md) |
+| [`pilot-native/`](pilot-native/README.md) | Rust（JDK 25 FFM） | 可选原生加速层：Tree-sitter 真 AST、并行搜索、OS 文件监听、Git/Diff、tiktoken/BM25、Shell AST、SIMD 图片、三端 PTY 与 macOS Seatbelt | [模块说明](pilot-native/README.md) |
 | [`pilot-server/`](pilot-server/README.md) | Spring Boot 4.0.9 | 运行时宿主：按领域组织的 REST/SSE/JSON-RPC 接口、SQLite WAL 存储、崩溃恢复、多智能体编排、定时调度与移动连接桥监督 | [模块说明](pilot-server/README.md) |
 | [`pilot-web/`](pilot-web/README.md) | React 19, TS 6, Vite 6 | 工作台前端（`pilot-web/frontend/`）：模块化 Zustand/Immer 状态层、CodeMirror 6 内联 IDE、分屏审阅、浏览器镜像与 Playwright 回归套件 | [模块说明](pilot-web/README.md) |
 | [`pilot-desktop/`](pilot-desktop/README.md) | Electron 45.2.1 | 桌面宿主：IPC 安全边界、系统托盘、置顶审批提醒窗、内置浏览器控制锁与 `jlink` 三平台自包含打包 | [模块说明](pilot-desktop/README.md) · [发行打包](pilot-desktop/RELEASE_PACKAGING.md) |
