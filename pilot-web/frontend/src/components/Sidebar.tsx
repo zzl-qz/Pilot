@@ -49,152 +49,62 @@ type SessionGlyphKind =
   | 'paused'
   | 'warn'
   | 'failed'
-  | 'cancelled'
-  | 'completed'
-  | 'idle';
+  | 'none';
 
 interface SessionStatusVisual {
   glyph: SessionGlyphKind;
-  tone: 'info' | 'warn' | 'danger' | 'ok' | 'neutral';
-  badgeLabel: string;
-  badgeTone: 'info' | 'warn' | 'danger' | 'ok' | 'neutral';
-  isPendingBadge: boolean;
+  tone: 'info' | 'warn' | 'danger' | 'neutral';
+  pendingBadge: '' | '待批准' | '待选择';
   pendingKind: 'approval' | 'question' | null;
 }
 
 function resolveSessionStatusVisual(
   status: string,
   hasPendingApproval: boolean,
-  hasPendingQuestion: boolean,
-  unread: boolean
+  hasPendingQuestion: boolean
 ): SessionStatusVisual {
-  if (hasPendingApproval || status === 'waiting_approval') {
-    return {
-      glyph: 'approval',
-      tone: 'danger',
-      badgeLabel: '待批准',
-      badgeTone: 'danger',
-      isPendingBadge: true,
-      pendingKind: 'approval'
-    };
+  if (hasPendingApproval) {
+    return { glyph: 'approval', tone: 'danger', pendingBadge: '待批准', pendingKind: 'approval' };
   }
-  if (hasPendingQuestion || status === 'waiting_question') {
-    return {
-      glyph: 'question',
-      tone: 'info',
-      badgeLabel: '待选择',
-      badgeTone: 'info',
-      isPendingBadge: true,
-      pendingKind: 'question'
-    };
+  if (hasPendingQuestion) {
+    return { glyph: 'question', tone: 'info', pendingBadge: '待选择', pendingKind: 'question' };
+  }
+  if (status === 'waiting_approval') {
+    return { glyph: 'approval', tone: 'warn', pendingBadge: '', pendingKind: null };
+  }
+  if (status === 'waiting_question') {
+    return { glyph: 'question', tone: 'info', pendingBadge: '', pendingKind: null };
   }
   if (status === 'running') {
-    return {
-      glyph: 'running',
-      tone: 'info',
-      badgeLabel: '运行中',
-      badgeTone: 'info',
-      isPendingBadge: false,
-      pendingKind: null
-    };
+    return { glyph: 'running', tone: 'info', pendingBadge: '', pendingKind: null };
   }
   if (status === 'failed' || status === 'error') {
-    return {
-      glyph: 'failed',
-      tone: 'danger',
-      badgeLabel: '失败',
-      badgeTone: 'danger',
-      isPendingBadge: false,
-      pendingKind: null
-    };
+    return { glyph: 'failed', tone: 'danger', pendingBadge: '', pendingKind: null };
   }
   if (status === 'paused') {
-    return {
-      glyph: 'paused',
-      tone: 'warn',
-      badgeLabel: '已暂停',
-      badgeTone: 'warn',
-      isPendingBadge: false,
-      pendingKind: null
-    };
+    return { glyph: 'paused', tone: 'warn', pendingBadge: '', pendingKind: null };
   }
-  if (status === 'interrupted') {
-    return {
-      glyph: 'warn',
-      tone: 'warn',
-      badgeLabel: '已中断',
-      badgeTone: 'warn',
-      isPendingBadge: false,
-      pendingKind: null
-    };
+  if (status === 'interrupted' || status === 'blocked' || status === 'budget_limited') {
+    return { glyph: 'warn', tone: 'warn', pendingBadge: '', pendingKind: null };
   }
-  if (status === 'blocked') {
-    return {
-      glyph: 'warn',
-      tone: 'warn',
-      badgeLabel: '受阻',
-      badgeTone: 'warn',
-      isPendingBadge: false,
-      pendingKind: null
-    };
-  }
-  if (status === 'budget_limited') {
-    return {
-      glyph: 'warn',
-      tone: 'warn',
-      badgeLabel: '达上限',
-      badgeTone: 'warn',
-      isPendingBadge: false,
-      pendingKind: null
-    };
-  }
-  if (status === 'cancelled' || status === 'canceled' || status === 'stopped' || status === 'aborted') {
-    return {
-      glyph: 'cancelled',
-      tone: 'neutral',
-      badgeLabel: '',
-      badgeTone: 'neutral',
-      isPendingBadge: false,
-      pendingKind: null
-    };
-  }
-  if (status === 'completed' || status === 'done') {
-    return {
-      glyph: 'completed',
-      tone: unread ? 'ok' : 'neutral',
-      badgeLabel: '',
-      badgeTone: 'neutral',
-      isPendingBadge: false,
-      pendingKind: null
-    };
-  }
-  return {
-    glyph: 'idle',
-    tone: unread ? 'info' : 'neutral',
-    badgeLabel: '',
-    badgeTone: 'neutral',
-    isPendingBadge: false,
-    pendingKind: null
-  };
+  return { glyph: 'none', tone: 'neutral', pendingBadge: '', pendingKind: null };
 }
 
 function SessionStatusGlyph({
   kind,
   tone,
-  unread,
   label
 }: {
-  kind: SessionGlyphKind;
+  kind: Exclude<SessionGlyphKind, 'none'>;
   tone: SessionStatusVisual['tone'];
-  unread: boolean;
   label?: string;
 }) {
-  const cls = `session-status-glyph is-${kind} tone-${tone}${unread ? ' is-unread' : ''}`;
+  const cls = `session-status-glyph is-${kind} tone-${tone}`;
   if (kind === 'running') {
     return (
-      <span className={cls} title={label || '执行中'} aria-hidden="true">
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round">
-          <circle cx="8" cy="8" r="5.5" opacity="0.24" />
+      <span className={cls} title={label || '执行中'} aria-label={label || '执行中'}>
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" aria-hidden="true">
+          <circle cx="8" cy="8" r="5.5" opacity="0.22" />
           <path d="M8 2.5a5.5 5.5 0 0 1 5.5 5.5" className="session-glyph-spin" />
         </svg>
       </span>
@@ -202,81 +112,52 @@ function SessionStatusGlyph({
   }
   if (kind === 'approval') {
     return (
-      <span className={cls} title={label || '等待批准'} aria-hidden="true">
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-          <circle cx="8" cy="8" r="5.75" />
-          <path d="M8 5.2v3.3" />
-          <circle cx="8" cy="11" r="0.65" fill="currentColor" stroke="none" />
+      <span className={cls} title={label || '等待批准'} aria-label={label || '等待批准'}>
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="8" cy="8" r="5.5" />
+          <path d="M8 5.2v3.2" />
+          <circle cx="8" cy="10.9" r="0.65" fill="currentColor" stroke="none" />
         </svg>
       </span>
     );
   }
   if (kind === 'question') {
     return (
-      <span className={cls} title={label || '等待选择'} aria-hidden="true">
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-          <circle cx="8" cy="8" r="5.75" />
-          <path d="M6.4 6.4a1.65 1.65 0 0 1 3.1.65c0 1.05-1.5 1.25-1.5 2.15" />
-          <circle cx="8" cy="11.2" r="0.65" fill="currentColor" stroke="none" />
+      <span className={cls} title={label || '等待选择'} aria-label={label || '等待选择'}>
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="8" cy="8" r="5.5" />
+          <path d="M6.5 6.4a1.6 1.6 0 0 1 3 .65c0 1-1.45 1.2-1.45 2.05" />
+          <circle cx="8" cy="11.1" r="0.65" fill="currentColor" stroke="none" />
         </svg>
       </span>
     );
   }
   if (kind === 'paused') {
     return (
-      <span className={cls} title={label || '已暂停'} aria-hidden="true">
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-          <circle cx="8" cy="8" r="5.75" />
-          <path d="M6.4 5.7v4.6M9.6 5.7v4.6" />
+      <span className={cls} title={label || '已暂停'} aria-label={label || '已暂停'}>
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+          <circle cx="8" cy="8" r="5.5" />
+          <path d="M6.5 5.7v4.6M9.5 5.7v4.6" />
         </svg>
       </span>
     );
   }
   if (kind === 'warn') {
     return (
-      <span className={cls} title={label || '需要关注'} aria-hidden="true">
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M8 2.6 13.5 12.6H2.5L8 2.6Z" />
-          <path d="M8 6.4v2.7" />
-          <circle cx="8" cy="11" r="0.65" fill="currentColor" stroke="none" />
-        </svg>
-      </span>
-    );
-  }
-  if (kind === 'failed') {
-    return (
-      <span className={cls} title={label || '执行失败'} aria-hidden="true">
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-          <circle cx="8" cy="8" r="5.75" />
-          <path d="m5.8 5.8 4.4 4.4m0-4.4-4.4 4.4" />
-        </svg>
-      </span>
-    );
-  }
-  if (kind === 'cancelled') {
-    return (
-      <span className={cls} title={label || '已取消'} aria-hidden="true">
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round">
-          <circle cx="8" cy="8" r="5.5" />
-          <path d="m4.5 11.5 7-7" />
-        </svg>
-      </span>
-    );
-  }
-  if (kind === 'completed') {
-    return (
-      <span className={cls} title={label || '已完成'} aria-hidden="true">
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-          <circle cx="8" cy="8" r="5.5" />
-          <path d="m5.6 8.2 1.65 1.65 3.35-3.4" />
+      <span className={cls} title={label || '已中断'} aria-label={label || '已中断'}>
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M8 2.8 13.4 12.5H2.6L8 2.8Z" />
+          <path d="M8 6.4v2.6" />
+          <circle cx="8" cy="10.9" r="0.65" fill="currentColor" stroke="none" />
         </svg>
       </span>
     );
   }
   return (
-    <span className={cls} title={label || undefined} aria-hidden="true">
-      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M3.2 4.6A1.6 1.6 0 0 1 4.8 3h6.4a1.6 1.6 0 0 1 1.6 1.6v5a1.6 1.6 0 0 1-1.6 1.6H7.4l-2.6 2v-2h-.0A1.6 1.6 0 0 1 3.2 9.6v-5Z" />
+    <span className={cls} title={label || '执行失败'} aria-label={label || '执行失败'}>
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+        <circle cx="8" cy="8" r="5.5" />
+        <path d="m5.8 5.8 4.4 4.4m0-4.4-4.4 4.4" />
       </svg>
     </span>
   );
@@ -1014,15 +895,29 @@ const SessionRow = memo(function SessionRow({ session, isActive, visible, onActi
     ? '新对话：还没有消息，发送第一条后自动变成历史对话'
     : [session.title, statusLabel ? `状态：${statusLabel}` : '', session.workspace || ''].filter(Boolean).join('\n');
 
-  const visual = resolveSessionStatusVisual(status, hasPendingApproval, hasPendingQuestion, Boolean(session.unread));
-  const showUnreadBadge = Boolean(session.unread && !visual.isPendingBadge);
-  const unreadLabel = visual.glyph === 'completed' ? '新结果' : '未读';
-  const hasSubstatus = !blank && Boolean(visual.badgeLabel || showUnreadBadge);
-  const leadingIcon = blank
-    ? <span className="session-new-icon" aria-hidden="true"><Icon name="plus" /></span>
-    : <SessionStatusGlyph kind={visual.glyph} tone={visual.tone} unread={Boolean(session.unread)} label={statusLabel} />;
-  const endMeta = !blank && (session.pinned || relativeTime) ? (
+  const visual = resolveSessionStatusVisual(status, hasPendingApproval, hasPendingQuestion);
+  const showUnreadIcon = Boolean(session.unread && !visual.pendingBadge && visual.glyph === 'none');
+  const endMeta = !blank ? (
     <span className="session-meta">
+      {visual.pendingBadge ? (
+        <StatusPill
+          tone={visual.pendingKind === 'approval' ? 'danger' : 'info'}
+          size="sm"
+          className={`session-pending-badge ${visual.pendingKind === 'approval' ? 'is-approval' : 'is-question'}`}
+        >
+          {visual.pendingBadge}
+        </StatusPill>
+      ) : visual.glyph !== 'none' ? (
+        <SessionStatusGlyph kind={visual.glyph} tone={visual.tone} label={statusLabel} />
+      ) : null}
+      {showUnreadIcon && (
+        <span className="session-unread" title="未读" aria-label="未读">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <circle cx="8" cy="8" r="5.5" />
+            <path d="m5.7 8.1 1.6 1.6 3.2-3.3" />
+          </svg>
+        </span>
+      )}
       {session.pinned && <span className="session-pin" aria-label="已置顶"><Icon name="pin" /></span>}
       {relativeTime && (
         <span className="session-time tabular-nums" aria-hidden="true">{relativeTime}</span>
@@ -1031,47 +926,21 @@ const SessionRow = memo(function SessionRow({ session, isActive, visible, onActi
   ) : undefined;
 
   return (
-    <li className={`session-row${session.unread ? ' is-unread' : ''}${hasSubstatus ? ' has-substatus' : ''}`} data-session-id={session.id}>
+    <li className={`session-row${session.unread ? ' is-unread' : ''}`} data-session-id={session.id}>
       <SessionMenu key={visible ? 'visible' : 'collapsed'} session={session} onAction={onAction}>
         <ActionButton
           variant="ghost"
           size="sm"
           width="100%"
-          className={`session-item${isActive ? ' is-active' : ''}${blank ? ' is-blank' : ''}${session.archived ? ' is-archived' : ''}${hasSubstatus ? ' has-substatus' : ''}`}
+          className={`session-item${isActive ? ' is-active' : ''}${blank ? ' is-blank' : ''}${session.archived ? ' is-archived' : ''}`}
           aria-current={isActive ? 'page' : undefined}
           label={titleText}
           title={rowTitle}
-          icon={leadingIcon}
+          icon={blank ? <span className="session-new-icon" aria-hidden="true"><Icon name="plus" /></span> : undefined}
           endContent={endMeta}
           onClick={() => useStore.getState().activate(session.id)}
         >
-          <span className="session-copy">
-            <span className="session-title">{blank ? '新对话' : session.title}</span>
-            {hasSubstatus && (
-              <span className="session-substatus-row">
-                {visual.badgeLabel && (
-                  <span
-                    className={`session-substatus tone-${visual.badgeTone}${
-                      visual.isPendingBadge
-                        ? ` session-pending-badge ${visual.pendingKind === 'approval' ? 'is-approval' : 'is-question'}`
-                        : ` session-status-label is-${visual.glyph}`
-                    }`}
-                  >
-                    {visual.badgeLabel}
-                  </span>
-                )}
-                {showUnreadBadge && (
-                  <span
-                    className={`session-substatus session-unread tone-${visual.glyph === 'completed' ? 'ok' : 'info'}`}
-                    title={unreadLabel}
-                    aria-label="未读"
-                  >
-                    {visual.badgeLabel ? `· ${unreadLabel}` : unreadLabel}
-                  </span>
-                )}
-              </span>
-            )}
-          </span>
+          <span className="session-title">{blank ? '新对话' : session.title}</span>
         </ActionButton>
       </SessionMenu>
     </li>
