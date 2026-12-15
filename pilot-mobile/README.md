@@ -1,6 +1,17 @@
 # Pilot Android 与应用级移动连接
 
-当前版本 `0.2.7-preview`。手机连接的是一台运行 Pilot 的电脑，一次配对即可管理该电脑上的项目与任务。代码和命令仍在电脑上执行；手机不保存模型 API Key。
+> [← 仓库首页](../README.zh-CN.md) · [新人接手地图](../ONBOARDING.md) · [移动审批演示](../docs-public/zh-CN/mobile-approval-demo.md) · [移动延迟测量](../docs-public/zh-CN/mobile-latency-measurement.md) · [源码环境准备](../SOURCE_ENVIRONMENT.md)
+
+当前版本 `0.2.7-preview`（Gradle `8.11.1` · Kotlin `2.2.21` · AGP `8.10.1` · JDK `21` · `iroh 1.1.0` · Android `minSdk 26` / `targetSdk 35`）。手机连接的是一台运行 Pilot 的电脑，一次配对即可管理该电脑上的项目与任务。代码和命令仍在电脑上执行；手机不保存模型 API Key。
+
+## 子模块结构
+
+| Gradle 子模块 | 职责 |
+| --- | --- |
+| `:transport` | 共享 `pilot/remote/2` 加密 QUIC 协议封装与帧编解码（电脑与 Android 共用） |
+| `:bridge` | 电脑端 JVM/iroh 连接桥进程（支持 `-Ppilot.desktopOnly=true` 脱离 Android SDK 单独构建） |
+| `:app` | Android Jetpack Compose 客户端 APK（`minSdk 26`、`targetSdk 35`，支持 4 种 ABI） |
+| `scripts/` | 模拟器冒烟、扫码、中继、断网切换与仪器测试 CI 驱动脚本 |
 
 ## 个人自用验收口径
 

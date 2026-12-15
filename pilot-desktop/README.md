@@ -1,8 +1,27 @@
 # Pilot 桌面宿主与验证
 
+> 基于 **Electron `45.2.1`** 的跨平台桌面宿主，封装 Pilot 工作台窗口、安全 IPC 边界、系统托盘、悬浮审批窗与内置浏览器视图。
+
+[← 仓库首页](../README.zh-CN.md) · [新人接手地图](../ONBOARDING.md) · [三平台自包含打包](RELEASE_PACKAGING.md) · [安全与隐私](../docs-public/zh-CN/security.md) · [浏览器自动化](../docs-public/zh-CN/browser-automation.md)
+
+---
+
 桌面宿主使用 Electron，工作台和普通浏览器页分别管理。工作台 IPC 的发送窗口、主框架和 Chromium 实际 origin 必须同时可信；所有调用、单向消息和浏览器日志／状态推送都经过 `workbench-security.mjs` 的统一入口。
 
 工作台仅允许可信 HTTP(S) 来源内的导航。跨来源链接和 HTTP(S) 弹窗转到内置浏览器，界面显示打开提示，保留工作台；同源弹窗也不替换工作台。跨来源重定向和不支持的协议会被拒绝并提示。子框架不能借用工作台 IPC，外部文档和离线页不暴露 `pilotDesktop`。离线页仍可通过原生菜单、F5、页面重试链接或 `/api/health` 自动重连恢复。
+
+## 目录与关键入口
+
+| 文件 | 职责 |
+| --- | --- |
+| `main.mjs` / `start.mjs` | Electron 主进程入口与源码启动包装 |
+| `desktop-shell.mjs` / `detached-window.mjs` | 主窗口管理、多屏尺寸恢复、独立拆出窗口与系统托盘 |
+| `workbench-security.mjs` / `endpoint-security.mjs` | 工作台 IPC 信任边界、受控外链与本地端点密钥鉴权 |
+| `browser-control.mjs` | 本地 `POST /control` 控制接口与智能体「Take Control」锁定态同步 |
+| `desktop-alerts.mjs` / `alert-window.html` | 失焦/后台置顶审批与选择悬浮提醒窗 |
+| `preload.cjs` / `alert-preload.cjs` | 最小受限预加载桥接脚本 |
+| `clipboard-bridge.mjs` / `clipboard-files.mjs` / `directory-picker.mjs` | 跨平台原生剪贴板与目录选择能力 |
+| `prepare-runtime.mjs` / `brand-host.mjs` | 运行时二进制自检与品牌图标/可执行宿主处理 |
 
 ## 桌面壳核心能力
 
