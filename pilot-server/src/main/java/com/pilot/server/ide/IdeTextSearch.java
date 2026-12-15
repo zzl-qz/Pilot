@@ -117,17 +117,32 @@ final class IdeTextSearch {
         List<TextMatch> filtered = new ArrayList<>();
         Set<String> matchedFiles = new HashSet<>();
         for (PilotNativeSearch.IdeMatch item : raw.get().items()) {
-            Path resolved = validator.root().resolve(item.path()).normalize();
-            if (!resolved.startsWith(validator.root()) || !validator.allows(resolved)
-                || guard.checkFile(item.path(), resolved).blocked()) {
+            String rel = item.path().replace('\\', '/');
+            if (isSkippedNativePath(rel)) {
                 continue;
             }
-            filtered.add(new TextMatch(item.path(), item.line(), item.column(), item.matchLength(), item.lineText(),
+            Path resolved = validator.root().resolve(rel).normalize();
+            if (!resolved.startsWith(validator.root()) || !validator.allows(resolved)
+                || guard.checkFile(rel, resolved).blocked()) {
+                continue;
+            }
+            filtered.add(new TextMatch(rel, item.line(), item.column(), item.matchLength(), item.lineText(),
                 item.beforeLines(), item.afterLines()));
-            matchedFiles.add(item.path());
+            matchedFiles.add(rel);
         }
         return Optional.of(new FindInFilesResponse(query, filtered.size(), matchedFiles.size(), raw.get().truncated(),
             List.copyOf(filtered)));
+    }
+
+    private static boolean isSkippedNativePath(String relPath) {
+        String[] parts = relPath.split("/");
+        for (int i = 0; i < parts.length - 1; i++) {
+            if (WorkspaceSymbolCache.isSkippedDirectoryName(parts[i])) {
+                return true;
+            }
+        }
+        String fileName = parts.length == 0 ? relPath : parts[parts.length - 1];
+        return WorkspaceSymbolCache.SKIPPED_FILES.contains(fileName.toLowerCase(Locale.ROOT));
     }
 
     private static boolean scanFile(String path, String content, Pattern pattern, int globalLimit,

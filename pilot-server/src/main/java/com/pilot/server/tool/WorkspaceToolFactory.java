@@ -114,20 +114,9 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup, AutoCloseable 
     };
     private volatile LspPool lspPool = new LspPool();
     private boolean ownsLspPool = true;
-    private final Map<String, InlineCodeDiagnostics.SharedState> inlineDiagnosticStates =
-        java.util.Collections.synchronizedMap(new LinkedHashMap<>(16, 0.75f, true) {
-            @Override
-            protected boolean removeEldestEntry(Map.Entry<String, InlineCodeDiagnostics.SharedState> eldest) {
-                return size() > CACHE_LIMIT;
-            }
-        });
-    private final Map<String, CodeIndex> codeIndexes =
-        java.util.Collections.synchronizedMap(new LinkedHashMap<>(16, 0.75f, true) {
-            @Override
-            protected boolean removeEldestEntry(Map.Entry<String, CodeIndex> eldest) {
-                return size() > CACHE_LIMIT;
-            }
-        });
+    private final LinkedHashMap<String, InlineCodeDiagnostics.SharedState> inlineDiagnosticStates =
+        new LinkedHashMap<>(16, 0.75f, true);
+    private final LinkedHashMap<String, CodeIndex> codeIndexes = new LinkedHashMap<>(16, 0.75f, true);
     /** 可选能力：测试里手工构造本工厂时不注入，对应工具就不存在。 */
     private McpManager mcp;
     private ExternalPluginService externalPlugins;
@@ -251,11 +240,7 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup, AutoCloseable 
     /** @param workspace 会话工作区；为空时回退到配置中的默认工作区 */
     public synchronized ToolRegistry registryFor(String workspace) {
         Path root = resolve(workspace);
-        String key = root.toString();
-        if (HostOs.isWindows()) {
-            key = key.toLowerCase(Locale.ROOT);
-        }
-        return cache.computeIfAbsent(key, ignored -> create(root, null));
+        return cache.computeIfAbsent(workspaceCacheKey(root), ignored -> create(root, null));
     }
 
     @PreDestroy
@@ -269,8 +254,13 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup, AutoCloseable 
         if (ownsLspPool) {
             lspPool.close();
         }
-        inlineDiagnosticStates.clear();
-        codeIndexes.clear();
+        List<CodeIndex> toClose;
+        synchronized (codeIndexes) {
+            inlineDiagnosticStates.clear();
+            toClose = List.copyOf(codeIndexes.values());
+            codeIndexes.clear();
+        }
+        toClose.forEach(CodeIndex::close);
     }
 
     /** 后台线程（含前台子代理跑的 ToolTurn 虚拟线程）绑定父 run 的快照上下文，避免共享工作区写入漏备份。 */
@@ -287,9 +277,13 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup, AutoCloseable 
     }
 
     private InlineCodeDiagnostics.SharedState inlineDiagnosticStateFor(Path root) {
-        String key = workspaceCacheKey(root);
-        synchronized (inlineDiagnosticStates) {
-            return inlineDiagnosticStates.computeIfAbsent(key, ignored -> new InlineCodeDiagnostics.SharedState());
+        synchronized (codeIndexes) {
+            var state = inlineDiagnosticStates.computeIfAbsent(workspaceCacheKey(root),
+                ignored -> new InlineCodeDiagnostics.SharedState());
+            if (inlineDiagnosticStates.size() > CACHE_LIMIT) {
+                inlineDiagnosticStates.pollFirstEntry();
+            }
+            return state;
         }
     }
 
@@ -297,10 +291,16 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup, AutoCloseable 
         if (!cacheWorkspaceResources) {
             return new CodeIndex(root);
         }
-        String key = workspaceCacheKey(root);
+        CodeIndex evicted;
+        CodeIndex index;
         synchronized (codeIndexes) {
-            return codeIndexes.computeIfAbsent(key, ignored -> new CodeIndex(root));
+            index = codeIndexes.computeIfAbsent(workspaceCacheKey(root), ignored -> new CodeIndex(root));
+            evicted = codeIndexes.size() > CACHE_LIMIT ? codeIndexes.pollFirstEntry().getValue() : null;
         }
+        if (evicted != null) {
+            evicted.close();
+        }
+        return index;
     }
 
     int cachedLspManagerCount() {
@@ -308,7 +308,7 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup, AutoCloseable 
     }
 
     int cachedInlineStateCount() {
-        synchronized (inlineDiagnosticStates) {
+        synchronized (codeIndexes) {
             return inlineDiagnosticStates.size();
         }
     }

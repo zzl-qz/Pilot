@@ -581,6 +581,7 @@ public class IdeIntelligenceService implements AutoCloseable {
     @PreDestroy
     @Override
     public void close() {
+        symbolCache.close();
         lspBridge.close();
     }
 

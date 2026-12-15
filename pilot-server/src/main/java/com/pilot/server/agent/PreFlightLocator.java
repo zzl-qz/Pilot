@@ -238,8 +238,9 @@ final class PreFlightLocator {
 
     private Map<String, Map<String, ContentHit>> findContent(ScanContext base, List<Anchor> contentAnchors,
         long hardDeadline) {
-        Map<String, Map<String, ContentHit>> hitsByAnchor = allowRipgrep && PilotNativeLibrary.isAvailable()
-            ? runNativeSearchBatch(base.root(), base.validator(), contentAnchors) : null;
+        Map<String, Map<String, ContentHit>> hitsByAnchor =
+            allowRipgrep && PilotNativeLibrary.isAvailable() && System.nanoTime() < hardDeadline
+                ? runNativeSearchBatch(base.root(), base.validator(), contentAnchors) : null;
         if (hitsByAnchor == null && allowRipgrep && System.nanoTime() < hardDeadline) {
             hitsByAnchor =
                 runRipgrepBatch(base.root(), base.validator(), contentAnchors, hardDeadline, base.timedOut());
@@ -632,11 +633,14 @@ final class PreFlightLocator {
         }
     }
 
-    /** 进程内 Rust 并行检索全部内容锚点（零外部 rg / git grep 子进程开销）；若命中过多截断则安全回退。 */
+    /** 进程内 Rust 并行检索全部内容锚点（零外部 rg / git grep 子进程开销）；启用 AgentScope 或命中过多截断时安全回退。 */
     private Map<String, Map<String, ContentHit>> runNativeSearchBatch(Path root, PathValidator validator,
         List<Anchor> anchors) {
         if (anchors.isEmpty()) {
             return Map.of();
+        }
+        if (validator.scope() != null) {
+            return null;
         }
         StringBuilder pattern = new StringBuilder();
         for (Anchor anchor : anchors) {
@@ -655,10 +659,22 @@ final class PreFlightLocator {
         for (PilotNativeSearch.ContentLine line : nativeRes.get().lines()) {
             if (!line.context()) {
                 String rawFile = stripLeadingDotSlash(line.path().replace('\\', '/'));
-                recordLineMatch(validator, anchors, hitsByAnchor, rawFile, line.lineNumber(), line.content());
+                if (!hasSkippedDirectorySegment(rawFile)) {
+                    recordLineMatch(validator, anchors, hitsByAnchor, rawFile, line.lineNumber(), line.content());
+                }
             }
         }
         return hitsByAnchor;
+    }
+
+    private static boolean hasSkippedDirectorySegment(String relativePath) {
+        String[] parts = relativePath.split("/");
+        for (int i = 0; i < parts.length - 1; i++) {
+            if (shouldSkipDirectory(parts[i])) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static String escapeRustRegexLiteral(String text) {

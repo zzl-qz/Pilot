@@ -227,10 +227,10 @@ final class RepositoryContext {
     }
 
     private static String branchName(Path root) {
-        Path dotGit = root.resolve(".git");
-        if (Files.isDirectory(dotGit)) {
+        Path gitDir = resolveGitDir(root.resolve(".git"));
+        if (gitDir != null) {
             try {
-                String head = Files.readString(dotGit.resolve("HEAD"), StandardCharsets.UTF_8).strip();
+                String head = Files.readString(gitDir.resolve("HEAD"), StandardCharsets.UTF_8).strip();
                 String prefix = "ref: refs/heads/";
                 if (head.startsWith(prefix)) {
                     return head.substring(prefix.length());
@@ -252,6 +252,29 @@ final class RepositoryContext {
         return trimmed;
     }
 
+    private static Path resolveGitDir(Path dotGit) {
+        if (Files.isDirectory(dotGit, LinkOption.NOFOLLOW_LINKS)) {
+            return dotGit;
+        }
+        if (!Files.isRegularFile(dotGit, LinkOption.NOFOLLOW_LINKS)) {
+            return null;
+        }
+        try {
+            String content = Files.readString(dotGit, StandardCharsets.UTF_8).strip();
+            if (!content.startsWith("gitdir:")) {
+                return null;
+            }
+            String raw = content.substring("gitdir:".length()).strip();
+            if (raw.isEmpty()) {
+                return null;
+            }
+            Path target = Path.of(raw);
+            return (target.isAbsolute() ? target : dotGit.getParent().resolve(target)).normalize();
+        } catch (IOException | RuntimeException ignored) {
+            return null;
+        }
+    }
+
     private static String runGit(Path root, String... args) {
         List<String> command = new ArrayList<>();
         command.add("git");
@@ -263,7 +286,8 @@ final class RepositoryContext {
         builder.directory(root.toFile());
         builder.environment().put("GIT_OPTIONAL_LOCKS", "0");
         try {
-            return ProcessSupport.captureUtf8(builder, Duration.ofMillis(GIT_TIMEOUT_MS), 256 * 1024).output();
+            var captured = ProcessSupport.captureUtf8(builder, Duration.ofMillis(GIT_TIMEOUT_MS), 256 * 1024);
+            return captured.exitCode() == 0 ? captured.output() : null;
         } catch (IOException | TimeoutException e) {
             return null;
         } catch (InterruptedException e) {

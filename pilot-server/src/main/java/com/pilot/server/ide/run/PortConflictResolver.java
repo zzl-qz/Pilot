@@ -1,16 +1,16 @@
 package com.pilot.server.ide.run;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import org.springframework.stereotype.Service;
 
+import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.nativebridge.PilotNativeSystem;
 import com.pilot.core.util.HostOs;
 import com.pilot.kit.util.Checks;
@@ -127,6 +127,12 @@ public class PortConflictResolver {
             return new PortReleaseResult(port, false, occupant.pid(), occupant.processName(),
                 "端口 " + port + " 由受保护进程（" + occupant.processName() + ", PID=" + occupant.pid() + "）占用，拒绝终止");
         }
+        if (allowNativeFfm && !windows) {
+            Optional<PortReleaseResult> nativeRelease = tryNativePosixRelease(port, occupant);
+            if (nativeRelease.isPresent()) {
+                return nativeRelease.get();
+            }
+        }
         try {
             List<String> killCmd = windows ? List.of("taskkill", "/PID", String.valueOf(occupant.pid()), "/T", "/F")
                 : List.of("kill", "-TERM", String.valueOf(occupant.pid()));
@@ -144,6 +150,24 @@ public class PortConflictResolver {
             return new PortReleaseResult(port, false, occupant.pid(), occupant.processName(),
                 "释放端口 " + port + " 失败：" + error.getMessage());
         }
+    }
+
+    private Optional<PortReleaseResult> tryNativePosixRelease(int port, PortOccupant occupant) {
+        var term = PilotNativeSystem.signalProcess(occupant.pid(), "TERM", false, false);
+        if (term.isEmpty() || !term.get().supported()) {
+            return Optional.empty();
+        }
+        boolean delivered = term.get().delivered();
+        if (!delivered) {
+            delivered = PilotNativeSystem.signalProcess(occupant.pid(), "KILL", false, false)
+                .map(PilotNativeSystem.SignalResult::delivered).orElse(false);
+        }
+        if (delivered) {
+            return Optional.of(new PortReleaseResult(port, true, occupant.pid(), occupant.processName(),
+                "已释放端口 " + port + "（已终止 " + occupant.processName() + " PID=" + occupant.pid() + "）"));
+        }
+        return Optional.of(new PortReleaseResult(port, false, occupant.pid(), occupant.processName(),
+            "终止进程 PID=" + occupant.pid() + " 失败，请手动关闭后重试"));
     }
 
     private Optional<PortOccupant> inspectPosixPort(int port) throws IOException {
@@ -242,18 +266,14 @@ public class PortConflictResolver {
     }
 
     private static CommandOutput execSystemCommand(List<String> command) throws IOException {
-        Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
         try {
-            boolean done = process.waitFor(CMD_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
-            if (!done) {
-                process.destroyForcibly();
-                return new CommandOutput(-1, "");
-            }
-            String stdout = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-            return new CommandOutput(process.exitValue(), stdout);
+            ProcessSupport.CapturedOutput captured =
+                ProcessSupport.captureUtf8(new ProcessBuilder(command), CMD_TIMEOUT, 2 * 1024 * 1024);
+            return new CommandOutput(captured.exitCode(), captured.output());
+        } catch (TimeoutException timeout) {
+            return new CommandOutput(-1, "");
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
-            process.destroyForcibly();
             throw new IOException("执行端口探测命令被中断", error);
         }
     }

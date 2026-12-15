@@ -37,7 +37,7 @@ import com.pilot.core.workspace.PathValidator;
  * 轻量级工作区文件与多语言符号内存缓存：按工作区（LRU 上限 16）与文件 {@code (mtime, size)} 增量刷新，
  * 融合大仓原生文件监听增量更新、短 TTL 快照与显式失效机制，避免高频按键（如 {@code Cmd/Ctrl+P}）反复全盘扫描目录树。
  */
-final class WorkspaceSymbolCache {
+final class WorkspaceSymbolCache implements AutoCloseable {
     private static final Logger LOGGER = LoggerFactory.getLogger(WorkspaceSymbolCache.class);
     private static final int MAX_WORKSPACES = 16;
     private static final int MAX_WORKSPACE_FILES = 30_000;
@@ -52,21 +52,13 @@ final class WorkspaceSymbolCache {
         "build", "dist", "out", ".next", ".nuxt", ".svelte-kit", ".turbo", ".cache", ".playwright-cli", ".pilot",
         ".pilot-eval", ".pilot-maintenance", ".pilot-tmp", ".tmp-check", ".venv", "venv", "__pycache__",
         ".pytest_cache", ".mypy_cache", ".ruff_cache", ".pnpm-store", ".yarn", "coverage", "logs");
-    private static final Set<String> SKIPPED_FILES = Set.of(".ds_store", "thumbs.db", "desktop.ini");
+    static final Set<String> SKIPPED_FILES = Set.of(".ds_store", "thumbs.db", "desktop.ini");
 
     private final MultiLanguageSymbolExtractor extractor;
     private final long snapshotTtlMs;
     private final LongSupplier clockMillis;
-    private final Map<String, WorkspaceEntry> workspaces = new LinkedHashMap<>(16, 0.75f, true) {
-        @Override
-        protected boolean removeEldestEntry(Map.Entry<String, WorkspaceEntry> eldest) {
-            if (size() > MAX_WORKSPACES) {
-                eldest.getValue().closeWatcher();
-                return true;
-            }
-            return false;
-        }
-    };
+    private final LinkedHashMap<String, WorkspaceEntry> workspaces = new LinkedHashMap<>(16, 0.75f, true);
+    private volatile boolean closed;
 
     WorkspaceSymbolCache(MultiLanguageSymbolExtractor extractor) {
         this(extractor, DEFAULT_SNAPSHOT_TTL_MS, System::currentTimeMillis);
@@ -113,9 +105,6 @@ final class WorkspaceSymbolCache {
                         return hit;
                     }
                 }
-                if (workspace.watcher == null) {
-                    workspace.watcher = PilotNativeWatcher.start(root).orElse(null);
-                }
             }
             SensitiveFileGuard.WorkspaceGuard sensitiveGuard = SensitiveFileGuard.forWorkspace(root);
             Set<String> seen = new HashSet<>();
@@ -131,6 +120,9 @@ final class WorkspaceSymbolCache {
                 workspace.lastIgnoreFingerprint = ignoreFingerprint;
                 if (includeSymbols) {
                     workspace.symbolsWarm = true;
+                }
+                if (!closed && workspace.watcher == null && seen.size() >= WATCHER_FAST_PATH_MIN_FILES) {
+                    workspace.watcher = PilotNativeWatcher.start(root).orElse(null);
                 }
                 if (workspace.watcher != null) {
                     workspace.watcher.drain();
@@ -154,7 +146,12 @@ final class WorkspaceSymbolCache {
             return null;
         }
         PilotNativeWatcher.DrainResult drained = workspace.watcher.drain();
-        if (!drained.active() || drained.overflowed()) {
+        if (!drained.active()) {
+            workspace.closeWatcherLocked();
+            workspace.clearSnapshots();
+            return null;
+        }
+        if (drained.overflowed()) {
             workspace.clearSnapshots();
             return null;
         }
@@ -464,11 +461,33 @@ final class WorkspaceSymbolCache {
         return cached.size() == attrs.size() && cached.mtime().equals(attrs.lastModifiedTime());
     }
 
-    private WorkspaceEntry getOrCreateWorkspace(Path root) {
-        String key = workspaceKey(root);
+    @Override
+    public void close() {
+        closed = true;
+        List<WorkspaceEntry> snapshotEntries;
         synchronized (workspaces) {
-            return workspaces.computeIfAbsent(key, ignored -> new WorkspaceEntry());
+            snapshotEntries = List.copyOf(workspaces.values());
+            workspaces.clear();
         }
+        for (WorkspaceEntry entry : snapshotEntries) {
+            entry.closeWatcher();
+        }
+    }
+
+    private WorkspaceEntry getOrCreateWorkspace(Path root) {
+        String key = canonicalWorkspaceKey(root);
+        WorkspaceEntry evicted = null;
+        WorkspaceEntry result;
+        synchronized (workspaces) {
+            result = workspaces.computeIfAbsent(key, ignored -> new WorkspaceEntry());
+            if (workspaces.size() > MAX_WORKSPACES) {
+                evicted = workspaces.pollFirstEntry().getValue();
+            }
+        }
+        if (evicted != null) {
+            evicted.closeWatcher();
+        }
+        return result;
     }
 
     private WorkspaceEntry findWorkspace(Path root) {
@@ -544,10 +563,14 @@ final class WorkspaceSymbolCache {
 
         void closeWatcher() {
             synchronized (lock) {
-                if (watcher != null) {
-                    watcher.close();
-                    watcher = null;
-                }
+                closeWatcherLocked();
+            }
+        }
+
+        void closeWatcherLocked() {
+            if (watcher != null) {
+                watcher.close();
+                watcher = null;
             }
         }
     }
