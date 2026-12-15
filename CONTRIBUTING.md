@@ -1,13 +1,13 @@
 # 贡献指南
 
-感谢你关注 Pilot。首次接手源码请先看 **[新人接手地图](ONBOARDING.md)**；仓库目前处于开发预览阶段，提交缺陷报告、文档改进或代码变更前，也请查看[首次启动指南](docs-public/getting-started.md)、[安全与隐私](docs-public/security.md)和[当前已知边界](docs-public/user-guide.md#当前边界)。
+感谢你关注 Pilot。首次接手源码请先看 **[新人接手地图](ONBOARDING.md)** 与 **[代码整洁规范](CODE_STANDARDS.md)**；参与社区协作请遵守 **[行为准则](CODE_OF_CONDUCT.md)**。仓库目前处于开发预览阶段，提交缺陷报告、文档改进或代码变更前，也请查看[首次启动指南](docs-public/zh-CN/getting-started.md)、[安全与隐私](docs-public/zh-CN/security.md)、[范围与边界](docs-public/zh-CN/scope.md)与[支持说明](SUPPORT.md)。
 
 ## 提交问题或建议
 
 - 先搜索现有 Issues，避免重复报告。
-- 缺陷报告请说明复现步骤、预期行为、实际结果、操作系统和相关运行时版本。
-- 先检查日志与截图，再删除访问令牌、模型密钥、个人路径、会话正文及其他私人信息。
-- 安全漏洞不要公开报告；按 [SECURITY.md](SECURITY.md) 联系维护者。
+- 缺陷报告请使用 [Bug Report 模板](.github/ISSUE_TEMPLATE/bug_report.yml)，说明复现步骤、预期行为、实际结果、操作系统、架构与提交 SHA（`git rev-parse --short HEAD`）。
+- 优先通过 **设置 → 诊断** 导出脱敏诊断包（`GET /api/diagnostics/export` 或 `GET /api/diagnostics/export?sessionId=<id>`，返回 JSON 始终包含 `"sanitized": true`），提交前再次检查日志与截图，删除访问令牌、模型密钥、个人路径、会话正文及其他私人信息。
+- 安全漏洞不要公开报告；按 [SECURITY.md](SECURITY.md) 私下联系维护者。
 
 ## 提交代码或文档
 
@@ -29,7 +29,9 @@
 | 会话事件与实时预览 | `EventStreamLimits`、`PreviewLimits`，服务端通过 `SessionConfiguration` 读取 `pilot.events.*` |
 | 命令执行镜像与资源 | `ExecutionSettings`、`ExecutionLimits`，服务端通过 `ExecutionConfiguration` 读取 `pilot.execution.*` |
 | 检查点租约与续租 | `RunCheckpoint` 定义租约，`RunStateTracker` 以此计算续租间隔 |
-| 浏览器运行与镜像 | `BrowserHome`、`BrowserRuntime`、`BrowserControlService` 提供服务端默认值，环境变量见 [源码环境自动准备](SOURCE_ENVIRONMENT.md) |
+| 浏览器运行与镜像 | `BrowserHome`、`BrowserRuntime`（含 Ego Lite 桥接与 `/ego-browser` 定向会话）、`BrowserControlService` 提供服务端默认值，环境变量见 [源码环境自动准备](SOURCE_ENVIRONMENT.md) 与 [浏览器自动化](docs-public/zh-CN/browser-automation.md) |
+| 技能目录与外部兼容发现 | `SkillProperties`（`pilot.skills.enabled`、`pilot.skills.discover-user-compat`）、`SkillCatalog` 与 `SkillService`，详见 [技能与规则](docs-public/zh-CN/skills-and-rules.md) |
+| 单源 Schema 与 SDK | `scripts/gen-schema.mjs` 从 `pilot-kit`/`pilot-core`/`pilot-server` Java 源码生成 TS 类型、`schema/` 与 `sdk/`；修改 DTO/事件后必须同步并执行 `--check` |
 
 同一含义的默认值由实际执行校验的模块提供。配置绑定要验证缺省、显式覆盖、非法输入以及已有环境变量名。协议字段、持久化格式和回环访问边界属于兼容性约定。
 
@@ -43,6 +45,23 @@
 - 前端 SVG 预览使用 DOMPurify 的 SVG profile，保留 XML 格式检查与源码回退。更新依赖时验证普通 SVG、HTML 沙箱和流式 Markdown。 [DOMPurify 项目说明](https://github.com/cure53/DOMPurify)
 
 ## 本地验证
+
+### 统一跨平台验证入口（推荐）
+
+根目录提供自动探测 JDK 25 的跨平台验证入口（Windows / macOS / Linux 通用）：
+
+```sh
+node scripts/dev-verify.mjs --quick   # 文档链接 + 质量同步 + 前端 check/test:unit + 桌面单测 + 后端编译/Spotless
+node scripts/dev-verify.mjs --all     # 文档 + 前端 + 桌面 + 后端完整 Maven verify
+node scripts/quality-gate.mjs --base HEAD~1   # 变更行质量门禁（对齐 CI）
+node scripts/gen-schema.mjs --check           # 校验单源 Schema 与 SDK 是否最新
+```
+
+Java 格式自动修复（Eclipse 4.38 + `config/java/alibaba-eclipse.xml`）：
+
+```sh
+sh mvnw -pl pilot-kit,pilot-core,pilot-server spotless:apply
+```
 
 ### 服务端与完整 Maven 验证
 
@@ -72,7 +91,7 @@ npm --prefix pilot-desktop test
 前端单元与迁移检查在 `pilot-web/frontend/` 下执行：
 
 ```sh
-node scripts/verify-migration.mjs --unit-only
+npm --prefix pilot-web/frontend run test:unit
 ```
 
 前端构建与类型检查：

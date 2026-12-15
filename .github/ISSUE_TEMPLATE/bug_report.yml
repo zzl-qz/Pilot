@@ -1,17 +1,19 @@
 name: Bug Report
-description: Report a reproducible bug or cross-platform issue in Pilot
+description: Report a reproducible bug, regression, or cross-platform issue in Pilot
 title: "[Bug]: "
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        Please do **not** paste API keys, access tokens, personal data, or exploitable security details here. For security vulnerabilities, see [SECURITY.md](../../SECURITY.md).
+        Thanks for reporting a bug! Please check [Troubleshooting](../../docs-public/troubleshooting.md) and [SUPPORT.md](../../SUPPORT.md) first.
+
+        **Security Notice**: Do **not** paste API keys, access tokens, personal host paths, or exploitable security vulnerability details in public issues. Follow [SECURITY.md](../../SECURITY.md) instead.
   - type: textarea
     id: summary
     attributes:
       label: What happened?
-      description: Clear, concise description of the bug and what you expected instead.
+      description: Clear, concise description of the actual behavior and what you expected instead.
     validations:
       required: true
   - type: textarea
@@ -20,40 +22,61 @@ body:
       label: Steps to Reproduce
       placeholder: |
         1. Start Pilot with ...
-        2. Run prompt / click ...
+        2. Run prompt / command / click ...
         3. Observe ...
     validations:
       required: true
   - type: dropdown
     id: os
     attributes:
-      label: Operating System
+      label: Operating System & Architecture
       options:
-        - macOS (Apple Silicon)
-        - macOS (Intel)
-        - Linux (glibc)
-        - Windows 10/11
+        - macOS (Apple Silicon / arm64)
+        - macOS (Intel / x64)
+        - Linux (x64, glibc)
+        - Linux (arm64, glibc)
+        - Windows 10/11 (x64)
+        - Windows 10/11 (arm64)
+        - Android (companion app)
     validations:
       required: true
   - type: dropdown
     id: surface
     attributes:
-      label: Surface
+      label: Affected Surface / Subsystem
       options:
         - Web UI (browser)
-        - Electron Desktop
-        - Android Client
-        - Server / API / Evaluation Harness
+        - Electron Desktop Host
+        - Android Companion / Mobile Bridge
+        - Server / Agent Runtime / Sandbox
+        - Browser Automation / Ego Lite (/ego-browser)
+        - Skills / Rules / MCP / Plugins
+        - Schema / SDK / Evaluation Harness
     validations:
       required: true
   - type: input
     id: commit
     attributes:
       label: Commit SHA / Version
-      placeholder: e.g. 9b862d35
+      description: Run `git rev-parse --short HEAD` (or note Android APK version such as `0.2.7-preview`).
+      placeholder: e.g. 7b6b7ab2
+  - type: input
+    id: runtimes
+    attributes:
+      label: Runtime Versions (if known)
+      placeholder: e.g. JDK 25.0.5, Node 22.23.4, Electron 45.2.1
   - type: textarea
     id: logs
     attributes:
       label: Redacted Diagnostic Output / Logs
-      description: Use Settings → Diagnostics → Export Sanitized Bundle (`sanitized=true`) before pasting logs.
+      description: 'Use Settings → Diagnostics → Export Sanitized Bundle (`GET /api/diagnostics/export` or `GET /api/diagnostics/export?sessionId=<id>`, always `"sanitized": true`) and verify all secrets and personal paths are removed before pasting.'
       render: text
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Pre-Submission Checks
+      options:
+        - label: I searched existing issues and verified this is not a duplicate.
+          required: true
+        - label: I removed all API keys, access tokens, and sensitive personal paths from logs/screenshots.
+          required: true

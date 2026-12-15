@@ -1,24 +1,38 @@
 name: Feature Request
-description: Propose a new capability, tool, or harness improvement
+description: Propose a new capability, tool, workflow, or harness improvement
 title: "[Feature]: "
 labels: ["enhancement"]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        Before proposing a feature, check the [Roadmap](../../docs-public/roadmap.md) and [Scope & Boundaries](../../docs-public/scope.md).
   - type: textarea
     id: problem
     attributes:
       label: Problem Statement
-      description: Describe the workflow gap or failure mode this feature addresses.
+      description: Describe the workflow gap, engineering friction, or failure mode this proposal addresses.
     validations:
       required: true
   - type: textarea
     id: proposal
     attributes:
       label: Proposed Solution
-      description: Outline the desired behavior, API/UI surface, and security/permission boundaries.
+      description: Outline the desired user/developer experience, API/UI/CLI surface, and configuration defaults.
     validations:
       required: true
+  - type: textarea
+    id: security
+    attributes:
+      label: Security, Sandbox & Permission Impact
+      description: Note any filesystem, network, MCP, browser, or approval boundary implications.
   - type: textarea
     id: cross-platform
     attributes:
       label: Cross-Platform Considerations
-      description: Any OS-specific behavior across Windows, macOS, and Linux?
+      description: Describe expected behavior and fallbacks across Windows, macOS, and Linux (and Android if applicable).
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Any existing skills, plugins, MCP servers, or workarounds you already tried?

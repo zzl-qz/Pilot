@@ -1,14 +1,18 @@
 # 源码环境自动准备
 
-普通启动入口是 Windows 的 `start.cmd` 或 macOS / Linux 的 `bash start.sh`。参数仍传给后台，工作目录自动切到源码根目录，支持目录中的空格和中文。第一次联网启动会准备缺失依赖，下载进度和当前步骤会输出到启动控制台；电脑端缺少的依赖会按需下载到 Pilot 私有目录。
+普通启动入口是 Windows 的 `start.cmd`（调用 `scripts/start.ps1`）或 macOS / Linux 的 `bash start.sh`（Windows Git Bash 不支持 `start.sh`，请改用 PowerShell 运行 `.\start.cmd`）。参数仍传给后台，工作目录自动切到源码根目录，支持目录中的空格和中文。第一次联网启动会准备缺失依赖，下载进度和当前步骤会输出到启动控制台；电脑端缺少的依赖会按需下载到 Pilot 私有目录。
+
+> 相关指南：[首次启动指南](docs-public/zh-CN/getting-started.md) · [配置参考](docs-public/zh-CN/configuration.md) · [部署与运维](docs-public/zh-CN/deployment-and-operations.md) · [桌面发行包构建](pilot-desktop/RELEASE_PACKAGING.md) · [Android 伴侣端](pilot-mobile/README.md)
 
 ## 自动处理范围
 
+当前锁定制品清单位于 [`pilot-core/src/main/resources/bootstrap/runtime.properties`](pilot-core/src/main/resources/bootstrap/runtime.properties)（**Temurin JDK 25.0.5+8**、**Node.js v22.23.4**、**Apache Maven 3.10.0**，全部附带 SHA-256 校验值）：
+
 | 检查项 | 处理方式 |
 | --- | --- |
-| 启动 Java | 检查版本、JDK 编译能力及架构；优先复用本机 Java 25+，否则下载私有 Temurin JDK 25 |
-| Node 与 npm | 检查 Node 22.13+ 和 npm 是否齐全，缺失或残缺时下载完整私有 Node 22；不修改系统安装 |
-| Maven | 使用固定版本的私有 Maven，通过 Java 参数数组启动，避免 Windows 批处理路径转义问题 |
+| 启动 Java | 检查版本、JDK 编译能力及架构；优先复用本机 Java 25+，否则下载私有 Temurin JDK `25.0.5+8` |
+| Node 与 npm | 检查 Node 22.13+ 和 npm 是否齐全，缺失或残缺时下载完整私有 Node `v22.23.4`；不修改系统安装 |
+| Maven | 使用固定版本的私有 Maven `3.10.0`，通过 Java 参数数组启动，避免 Windows 批处理路径转义问题 |
 | 前端依赖 | 缺失或版本不符合锁文件时自动执行 npm ci |
 | 可选手机连接桥 | 仅在打开“连接手机”时检查已打包组件；未打包时提示，不启动 Gradle，不构建 APK / 连接桥 |
 | 原生与二维码 | 手机连接窗口按需实际创建无中继的临时端点并生成 PNG，确认原生库能加载、二维码编码可运行；不创建配对身份 |
@@ -58,13 +62,14 @@ IDE 或已打包后台仅在打开手机连接窗口时异步检查已打包组�
 
 ## 开发验证
 
-```text
+```sh
 node --test scripts/bootstrap.test.mjs scripts/frontend-deps.test.mjs scripts/frontend-build.test.mjs
 npm --prefix pilot-desktop test
-node scripts/mobile.mjs test  # 仅移动端开发验收，由开发者自行准备 Java 21 / Gradle / Android SDK
+node scripts/dev-verify.mjs --quick   # 跨平台快速自检（文档 + 前端 + 桌面 + 后端编译/Spotless）
+node scripts/mobile.mjs test          # 仅移动端开发验收，由开发者自行准备 Java 21 / Gradle / Android SDK
 node pilot-mobile/scripts/environment-smoke.mjs
 ```
 
-Windows 脚本可直接使用系统 PowerShell；其他系统可通过 `PILOT_TEST_POWERSHELL` 指定 PowerShell 引擎以运行模拟测试。模拟签名与 UAC 场景不会执行真实系统安装。最新范围与测试记录见 `evaluation/SCANNER_AND_DESKTOP_START_2026-11-05.md`；Windows / Rosetta / ARM 兼容层未经实机测试的部分不会计作实机通过。
+Windows 脚本可直接使用系统 PowerShell；其他系统可通过 `PILOT_TEST_POWERSHELL` 指定 PowerShell 引擎以运行模拟测试。模拟签名与 UAC 场景不会执行真实系统安装。历史范围与测试记录见 [SCANNER_AND_DESKTOP_START_2026-11-05.md](evaluation/SCANNER_AND_DESKTOP_START_2026-11-05.md)；Windows / Rosetta / ARM 兼容层未经实机测试的部分不会计作实机通过。
 
 普通 PC 启动不会尝试修复移动构建工具链。需要手机功能时由开发者单独构建 `node scripts/mobile.mjs build-bridge` / `build` 或提供包含连接桥的安装包；这些是明确执行的开发命令，与 PC 启动自检分开。

@@ -1,0 +1,86 @@
+# Changelog
+
+All notable changes to Pilot are documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Pilot is currently in **Development Preview** (`0.0.1-SNAPSHOT` on Maven, `0.2.7-preview` on Android companion) with no published SemVer release tags yet; entries below are grouped chronologically by real engineering milestones recorded in `git log`.
+
+---
+
+## [Unreleased] — 2026-12 (Development Preview)
+
+### Added
+- **Ego Lite Browser Integration & `/ego-browser` Routing** (`9ee25f20`, `b157b30e`, `bbdd7c39`, `7b6b7ab2`):
+  - Added built-in `ego-browser` skill (`pilot-core/src/main/resources/skills/ego-browser/SKILL.md`, bringing built-in skills to **25**).
+  - Added per-turn `/ego-browser` routing (`BrowserMode.parse` → `BrowserRuntime.forEgoSession()`) so `browser_agent` uses Ego Lite without altering global browser engine configuration, forcing `act` mode from the web composer.
+  - Added `BrowserBackend.releaseTurnControl()`, sub-channel tab synchronization, and bridge lifecycle hardening.
+- **External User-Compatible Skills Discovery** (`b157b30e`, `7b6b7ab2`):
+  - Added `pilot.skills.discover-user-compat` (`PILOT_SKILLS_DISCOVER_USER_COMPAT`, default `true`) scanning `~/.agents/skills`, `~/.agent/skills`, `~/.claude/skills`, and `~/.cursor/skills` while preserving Pilot-directory precedence and protecting external directories from uninstall deletion.
+  - Added `/<name>` slash-command fallback in the web composer for external skills without an explicit `command`, avoiding conflicts with built-in system commands.
+- **Workbench UI Primitives & Session State Overhaul** (`080861ce`..`ffb769dd`, `456a217f`, `e97f1e9c`):
+  - Upgraded sidebar session rows with Codex-style single-row spinner indicators, right-aligned persistent timestamps, compact pending-approval/choice capsules, and minimal status icons.
+  - Rendered skill and mode commands as inline composer chips; expanded reusable UI primitives (`SelectField`, `CopyButton`, loading-state buttons, semantic notification banner with hover/focus countdown pause).
+  - Added executable task workbench for Doro companion (`e97f1e9c`), split-pane dual-session view with isolated drafts (`456f1086`), inline multi-format IDE preview (`5c0a7d98`, `62b0a079`), and in-place queue editing/pause/reorder (`69660089`, `00b29f9c`).
+- **Three-Tier Command Sandboxing & Windows Runner** (`49f80c33`, `6ac4eb80`, `27dbcb03`, `8904c4ae`, `9fbd6555`, `d4e844a2`):
+  - Introduced project-level and session-level three-tier sandbox modes (Read-Only / Workspace-Write / Full Access) across macOS Seatbelt, Linux bubblewrap, and Windows restricted-token runner.
+  - Enabled PTY device passthrough in macOS Seatbelt and Linux bubblewrap so interactive PTY commands succeed inside sandboxes.
+  - Added runtime/sandbox environment visibility in Settings Diagnostics and sanitized export bundles (`083a0d97`, `7076e28e`).
+- **Unified Developer Verification & Governance** (`18989398`, `3693613b`, `f06dd89a`):
+  - Added cross-platform `scripts/dev-verify.mjs` (`--quick`, `--docs`, `--frontend`, `--desktop`, `--backend`, `--all`, `--dry-run`) with automatic JDK 25 detection.
+  - Added `ONBOARDING.md` and `CODE_STANDARDS.md`, archived historical planning docs, and cleared baseline Spotless formatting diffs across Java modules.
+- **Kernel, Indexing, Schema & Protocol Upgrades** (`694f8793`, `011fdd49`, `22e9e88e`, `65872739`, `c44bfc5a`, `b1e14ac7`, `f126ce53`):
+  - Introduced incremental `CodeIndex` / `CodeGraph` with Java/Python lexical boundaries, LSP 3.17 pull diagnostics, line-fingerprint transactional editing, and single-source schema/SDK generation (`scripts/gen-schema.mjs`).
+  - Added SQLite versioned migrations and FTS5 expression indexing; extended incremental quality gates (`scripts/quality-gate.mjs`) to `.mjs` runtimes.
+  - Added cross-platform active-run sleep prevention guard tied to `RunRegistry`, Gemini/multi-gateway tool-call ID normalization, and `write_file` full-file rewrite support (`399c47c4`).
+- **MCP & Skill Ecosystem Expansion** (`559eca7d`, `d88ed9d9`, `207b8f7c`):
+  - Added MCP environment-variable expansion, OAuth 2.1, SSE recovery, Resources/Prompts support, and native typed tool adapters (`pilot-kit`).
+  - Added subdirectory rules, reference expansion, memory lifecycle management, lazy tool discovery, and out-of-process stdio JSON-RPC 2.0 plugin examples (`examples/plugins/hello-ts`, `examples/plugins/hello-py`).
+
+### Changed
+- **Modularized Backend & Frontend Architecture** (`0dc0d6c0`, `d8be9979`, `6e675498`, `c0f02554`, `2e7cc71e`, `53fc32e3`):
+  - Extracted collaborators from `AgentRunService` (`SessionContextMaintenance`), `AgentLoop`, and `SubagentService`.
+  - Split monolithic frontend `api.ts`, `store.ts` concerns, and global stylesheets into domain modules while preserving cascade order.
+  - Standardized defensive copies (`Copies`) and precondition assertions (`Checks`) across `pilot-core` and `pilot-server` (`19491036`, `be6c1199`).
+- **Smart-Direct Workflow Default** (`2a99333a`):
+  - Switched default workflow (`pilot.workflow.plan-approval-before-edit`) to `false` (smart direct execution with independent verification; `/plan` or settings toggle enables pre-edit plan approval).
+
+### Fixed
+- Fixed SSE heartbeat frames to emit standard `event:heartbeat` to eliminate false 45-second disconnect warnings (`c2a7ad44`).
+- Fixed unbounded static caches in `MemoryStore`, `OsSandbox`, and `BrowserSubagentTool` (`f87ef816`), plus `BrowserControlService` SSE disconnect lock leaks (`ef5990b0`).
+- Fixed subagent cancellation cascade, command registration, and worktree handback defects (`7888dad3`).
+- Fixed `detached-window.mjs` inclusion in desktop release packaging manifest (`b7018a59`) and Windows endpoint secret file ACL handling (`0374bdfe`).
+- Fixed `apply_patch` unambiguous out-of-order hunk reordering (`ff87270b`) and `ReadTracker` multi-hunk unread-window aggregation (`e9cb07b5`).
+- Fixed `TempInitializer` `pilot.data.dir` leakage across JVM tests (`fddda674`) and mixed-language repository stale Surefire report reads (`3b896145`).
+
+---
+
+## [2026-11] — Benchmarks, MCP Trust, Event Stream v2 & Mobile 0.2.7-preview
+
+### Added
+- **Multi-SWE-bench-flash Evaluation Suite & Harness Gains** (`233dbcaf`, `9b862d35`):
+  - Archived reproducible 40-task Multi-SWE-bench-flash harness (`evaluation/multi-swe-bench/`) with sanitized Docker execution (`0/104` anti-cheat violations) and paired interleaved A/B reporting (`50.0% → 60.0%` official `pass@1`; Java subset `50.0% → 75.0%`).
+- **MCP Double-Layer SHA-256 Trust Store** (`bda4f568`, `0b79fce6`, `c25ae97f`, `54cecb27`, `b08a9479`):
+  - Added SHA-256 pinning for MCP server launch configs and discovered tool definitions, approve-and-trust cards, JSON batch import, connection test API, and external content delimiting (`0a1ee8db`).
+- **Zero-Jitter Streaming & Diff Review** (`eabda578`, `9530d30a`):
+  - Overhauled conversation rendering with zero-jitter streaming, word-level split diff review, on-demand tool output/patch loading (`abc7b57d`, `e744c9a5`), and automatic history prefetch (`888e8f23`).
+- **Event Stream Protocol v2 & Submission Receipts**:
+  - Upgraded SSE replay (`protocol=2`) with `stream.ready` / `stream.reset` / `stream.preview` / large-event references, 100k-event SQLite replay optimization, and durable idempotent submission receipts.
+- **Attachments & `read_attachment`** (`d132187b`, `f5966850`, `6a7f0b92`, `b64da2f1`):
+  - Added streaming body-limit enforcement, full-original storage with head/tail inline preview, session-scoped `read_attachment`, and fork-safe reference tracking.
+- **Local Model Auto-Discovery & Multi-Folder Projects** (`2fb4beb3`, `84f43836`):
+  - Added concurrent probing for local model servers (Ollama, LM Studio, llama.cpp, vLLM) with one-click keyless presets and multi-folder project workspaces.
+- **React + Vite Frontend & Self-Contained Desktop Packaging** (`78d77b04`):
+  - Migrated `pilot-web` frontend to React + Vite + TypeScript and added JDK 25 `jlink` cross-platform release packaging (`scripts/package-desktop-release.mjs`).
+- **Pilot Android Companion (`0.2.7-preview`)**:
+  - Delivered encrypted `iroh 1.1.0` QUIC pairing (`pilot/remote/2`), receipt lifecycle v3, QR scanning, network health switching, and API 26/35 Android instrumentation CI.
+
+---
+
+## [2026-10] — Core Runtime Foundation
+
+### Added
+- **Initial Runtime & Agent Loop** (`46dc4c84`, `9181ed7e`, `9ece12e6`, `be6e9903`, `6c0763fd`):
+  - Built event-sourced session service, SQLite persistence, model clients, read/write/command tools, symlink-safe workspace path validation (`2f3e0b4d`), runtime permission switching, and three-column IDE workbench.
+- **Long-Task Infrastructure** (`a4d48ece`, `c9cd664f`, `8f2e49e5`, `8240fc97`):
+  - Added 4-layer budget-based context compaction, `MEMORY.md` + `remember` tool, plan tracking, custom subagent profiles, usage aggregation (`/api/usage`), and `/review` read-only review mode (`26a5fcc0`).
+- **Browser Automation & Live Takeover** (`108a06ac`, `f61ce36c`, `759103c6`, `17f7c5a1`):
+  - Added isolated Playwright browser subagent, live mirror SSE panel, and user Take Control / Pause / Resume preemption.

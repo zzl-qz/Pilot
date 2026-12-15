@@ -2,7 +2,13 @@ blank_issues_enabled: false
 contact_links:
   - name: Security Vulnerability Disclosure
     url: https://github.com/zzl-qz/Pilot/blob/master/SECURITY.md
-    about: Please report security vulnerabilities privately rather than opening a public issue.
-  - name: Public Documentation
+    about: Report security vulnerabilities privately rather than opening a public issue.
+  - name: Support & Diagnostics Guide
+    url: https://github.com/zzl-qz/Pilot/blob/master/SUPPORT.md
+    about: Troubleshooting links, sanitized diagnostic export instructions, and support expectations.
+  - name: Public Documentation (English)
     url: https://github.com/zzl-qz/Pilot/blob/master/docs-public/README.md
-    about: Getting started, architecture, benchmarks, and configuration guides.
+    about: Getting started, architecture, configuration, browser automation, skills, and benchmarks.
+  - name: 公开文档中心（简体中文）
+    url: https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/README.md
+    about: 首次启动、系统架构、配置参考、浏览器自动化、技能与基准评测中文指南。

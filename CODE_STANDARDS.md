@@ -9,7 +9,7 @@
 
 ## 0. 文件头强制声明
 
-凡新建或按本规范重构的**每一个源码文件**，首行必须包含以下规范声明：
+凡新建或按本规范重构的**每一个源码文件**，首行必须包含以下规范声明（兼容首行 shebang；`scripts/clean-code-rules.mjs` 当前按精确字面量 `已遵守 Clean Code 规范版本：v1.0` 校验）：
 
 ```java
 // 已遵守 Clean Code 规范版本：v1.0
@@ -104,5 +104,7 @@ React `useRef` 句柄禁止裸写 `ref`，须带清晰前缀（如 `scrollContai
 
 ## 5. 校验与审查机制
 
-- 自动化校验：`node scripts/clean-code-check.mjs <file...>` 对新建/重构文件逐条校验文件头、体积、函数长度、吞异常、命名禁令与公开函数示例。
-- 每阶段完成后须通过角色 D（对抗性审查员）从 **可读性（5 分钟看懂）/ 架构一致性 / 可测试性** 三维度全量审查方可进入下一阶段。
+- **Clean Code 逐文件校验**：`node scripts/clean-code-check.mjs <file...>` 对新建/重构文件逐条校验文件头、体积、函数长度、吞异常、命名禁令与公开函数示例。
+- **变更行质量门禁（对齐 CI）**：`node scripts/quality-gate.mjs --base HEAD~1` 与 `node scripts/quality-sync.mjs` 校验本次变更未引入新的 Checkstyle / `.mjs` 质量违例，并确保规则目录与生成配置保持同步。
+- **Java 格式校验**：`sh mvnw -pl pilot-kit,pilot-core,pilot-server spotless:check`（自动修复用 `spotless:apply`，配置位于 `config/java/alibaba-eclipse.xml`）。
+- **人工 / 对抗性审查**：复杂重构完成后从 **可读性（5 分钟看懂）/ 架构一致性 / 可测试性** 三维度核对，再合入主线。详见 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [ONBOARDING.md](ONBOARDING.md)。
