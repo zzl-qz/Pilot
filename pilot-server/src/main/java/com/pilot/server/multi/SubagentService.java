@@ -1162,8 +1162,8 @@ public class SubagentService {
                 String wtPath = plan.worktreePath() == null ? "" : plan.worktreePath().toString();
                 store.save(plan.initialRecord().withFinished("failed", "SUBMIT_FAILED", reason, List.of(), List.of(),
                     effectiveWorkspace, wtPath, plan.worktreeBranch()));
-                fireSubagentStopHook(ctx, runSession, plan, live, "failed", "SUBMIT_FAILED", reason, List.of(),
-                    List.of(), effectiveWorkspace, 0L);
+                fireSubagentStopHook(ctx, runSession, plan, live, new StopHookSummary("failed", "SUBMIT_FAILED", reason,
+                    List.of(), List.of(), effectiveWorkspace, 0L));
                 live.completion
                     .complete(new SubagentOutcome("failed", List.of(), List.of(), ToolResult.text("ERROR: " + reason)));
                 liveAgents.remove(plan.agentId(), live);
@@ -1195,305 +1195,310 @@ public class SubagentService {
 
     private SubagentOutcome executeInternal(RunContext ctx, RunSession runSession, ExecutionPlan plan, LiveAgent live,
         String startContext) {
-        long startedAtNanos = System.nanoTime();
         // 后台子代理拥有独占线程，前台子代理则可能跑在 ToolTurn 的虚拟线程上：两种情况下
         // close_agent/取消都必须能登记到当前执行线程并打断它，但父运行自身的线程绝不登记（会连带打断父 AgentLoop）。
         if (plan.background() || !ctx.parentWorkerThread().equals(Thread.currentThread())) {
             live.workerThread = Thread.currentThread();
         }
-        SubagentSupport.ArtifactCollector artifacts = new SubagentSupport.ArtifactCollector();
-        AtomicReference<RunCompleted> completion = new AtomicReference<>();
-        boolean slotHeld = false;
-        boolean finishedSent = false;
-        String finalStatus = "failed";
-        String finalStopReason = "UNKNOWN";
-        String finalSummary = "";
-        List<String> finalChanged = List.of();
-        List<String> finalChecks = List.of();
-        String finalWorktreePath = plan.worktreePath() == null ? "" : plan.worktreePath().toString();
-        String finalWorktreeBranch = plan.worktreeBranch();
-        String finalWorkspace = plan.worktreePath() != null ? plan.worktreePath().toString() : ctx.workspace();
-        ToolResult toolResult = ToolResult.text("ERROR: 子代理执行中断");
-        ToolRegistry childTools = null;
-
+        ExecutionState state = new ExecutionState(ctx, plan);
         Semaphore depthSlots = runSession.slotsForDepth(ctx.nesting().depth());
         try {
             live.currentStep = "等待并发槽位";
             acquireDepthSlot(depthSlots, live, ctx.parentCancelled());
-            slotHeld = true;
+            state.slotHeld = true;
             live.currentStep = "思考中";
-
-            int childDepth = ctx.nesting().depth() + 1;
-            boolean allowNestedSpawn = childDepth < ctx.nesting().maxDepth();
-            AgentScope effectiveScope = buildScope(plan.mode(), plan.profile(), plan.ownedPaths());
-            boolean isolatedSnapshots = !"write".equals(plan.mode()) || plan.worktreePath() != null;
-            List<Path> childExtraRoots = plan.worktreePath() != null ? List.of() : ctx.extraRoots();
-            WriteGuard childWriteGuard =
-                plan.worktreePath() == null && "write".equals(plan.mode()) ? ctx.writeGuard() : null;
-            String rootSessionId = ctx.nesting().effectiveRootSessionId(ctx.parentSessionId());
-            BooleanSupplier sandboxEnabled = () -> effectivePermissions != null
-                ? effectivePermissions.resolve(rootSessionId).sandboxEnabled() : OsSandbox.isSandboxEnabled();
-            childTools =
-                withoutRecursion(ctx.parentTools(), scopedChildTools(plan, ctx, new ChildToolScope(finalWorkspace,
-                    effectiveScope, childExtraRoots, isolatedSnapshots, childWriteGuard, sandboxEnabled)));
-            if (swarmBoard != null) {
-                childTools.register(new SwarmBoardTool(swarmBoard, rootSessionId, plan.agentId()));
-                childTools.enable(List.of(ToolNames.SWARM_BOARD));
-            }
-            PermissionGate baseChildGate =
-                scopedPermissionGate(ctx.permissionGate(), effectiveScope, plan.role(), allowNestedSpawn);
-            // 当主会话存在 ApprovalBroker 时，前后台子代理均支持按 agentId 归组的可挂起审批；仅无 broker 的 headless 后台场景默认自动拒绝。
-            boolean hasBroker = ctx.approvals() != null;
-            PermissionGate childGate =
-                plan.background() && !hasBroker ? backgroundAutoDenyGate(baseChildGate) : baseChildGate;
-            ApprovalBroker childApprovals =
-                hasBroker ? trackSubagentApprovals(ctx.approvals(), plan.agentId(), live) : ApprovalBroker.denyAll();
-            boolean forwardApprovals = hasBroker;
-            live.configureApprovals(childApprovals, forwardApprovals);
-
-            int effectiveMaxSteps = resolveMaxSteps(plan.profile(), ctx.budget());
-            AgentLoop.Config childConfig = buildChildConfig(ctx.parentConfig(), effectiveMaxSteps, plan, effectiveScope,
-                childDepth, ctx.nesting().maxDepth(), hasBroker);
-
-            BooleanSupplier childCancelled = () -> live.cancelled.get() || ctx.parentCancelled().getAsBoolean();
-            ModelClient bounded = SubagentSupport.boundedClient(plan.client(), effectiveMaxSteps + 1,
-                "子代理已达到独立模型请求上限 " + (effectiveMaxSteps + 1) + "，返回已有证据给父代理收尾。", runSession.runRequests,
-                ctx.budget().maxRequestsPerRun(),
-                "本轮所有子代理累计模型请求已达到 " + ctx.budget().maxRequestsPerRun() + "，请由父代理合并已有证据并收尾。", ctx.usageSink());
-
-            Consumer<SessionEvent> childSink = event -> handleChildEvent(ctx, runSession, live, completion, event);
-            if (allowNestedSpawn) {
-                RunContext nestedCtx = new RunContext(plan.childSessionId(), ctx.parentRunId(), finalWorkspace,
-                    childExtraRoots, ctx.planMode() || !"write".equals(plan.mode()), plan.client(),
-                    ctx.alternateModels(), ctx.childRoute(), ctx.routedModels(), childTools, childGate, childApprovals,
-                    childConfig, () -> loadPriorMessages(plan.childSessionId()), childSink, childCancelled,
-                    ctx.usageSink(), ctx.profiles(), ctx.budget(), childWriteGuard,
-                    ctx.nesting().child(notice -> live.offerSteering(Message.user(notice)), rootSessionId),
-                    ctx.parentWorkerThread(), ctx.parentLoop());
-                SpawnAgentTool nestedSpawn = new SpawnAgentTool(plan.client(), childTools, childGate, childApprovals,
-                    childConfig, () -> loadPriorMessages(plan.childSessionId()), childSink, childCancelled,
-                    ctx.usageSink(), ctx.profiles(), ctx.budget()).withRuntime(this, nestedCtx);
-                childTools.register(nestedSpawn);
-                childTools.register(new WaitAgentsTool(this, nestedCtx));
-                childTools.register(new CloseAgentTool(this, plan.childSessionId()));
-                childTools.enable(List.of(ToolNames.SPAWN_AGENT, ToolNames.WAIT_AGENTS, ToolNames.CLOSE_AGENT));
-            }
-
-            AgentLoop loop =
-                new AgentLoop(bounded, childTools, childGate, childApprovals, childConfig, childCancelled::getAsBoolean)
-                    .withExecutionPolicy(artifacts).withPendingMessages(live.steeringQueue::poll)
-                    .withCompletionClaim(live::claimCompletion);
-            wireContextShrinkListener(loop, childTools);
-
-            List<Message> prior = loadPriorMessages(plan.childSessionId());
-            boolean swarmOn =
-                ctx.nesting().swarmActive() || (swarmBoard != null && swarmBoard.hasActivity(rootSessionId));
-            String prompt = buildPrompt(plan, swarmOn);
-            if (startContext != null && !startContext.isBlank()) {
-                prompt = "[SubagentStart]\n" + startContext.strip() + "\n\n" + prompt;
-            }
-            live.seedMessages(prior, prompt);
-            Consumer<List<Message>> checkpoint = msgs -> {
-                live.updateMessages(msgs);
-                saveConversation(plan.childSessionId(), msgs);
-            };
-
-            AgentLoop.Result result;
-            // 非隔离写入子代理在主工作区落盘，必须挂到父 run 的撤销快照作用域：快照上下文按线程绑定，
-            // 前台子代理跑在 ToolTurn 虚拟线程上，不显式 attach 就会在无上下文线程上写盘从而漏掉撤销快照。
-            AutoCloseable snapshotScope =
-                !isolatedSnapshots ? toolFactory.attachSnapshotScope(ctx.snapshotRunId()) : () -> {
-                };
-            try (AutoCloseable attachedSnapshot = snapshotScope) {
-                result = loop.run(prompt, prior, childSink, checkpoint);
-            } catch (Exception scopeCloseError) {
-                if (scopeCloseError instanceof RuntimeException runtimeError) {
-                    throw runtimeError;
-                }
-                if (scopeCloseError instanceof InterruptedException interruptedError) {
-                    throw interruptedError;
-                }
-                throw new IllegalStateException("子代理快照作用域关闭失败", scopeCloseError);
-            }
-            if (result != null && result.conversation() != null && !result.conversation().isEmpty()) {
-                saveConversation(plan.childSessionId(), result.conversation());
-            }
-            // 步数/预算上限会强制停下循环，此时队列里可能还有没被 poll 到的纠偏：写进子会话，下一次续跑必然读到。
-            List<Message> leftoverSteering = live.drainSteering();
-            if (!leftoverSteering.isEmpty()) {
-                List<Message> persisted = new ArrayList<>(loadPriorMessages(plan.childSessionId()));
-                persisted.addAll(leftoverSteering);
-                saveConversation(plan.childSessionId(), persisted);
-            }
-
-            // 后代必须先收掉再收口 worktree：嵌套后台子代理可能仍在同一个目录里写盘。
-            cancelDescendants(plan.childSessionId());
-            // Worktree 后置收口：无改动自动清理；有改动保留分支与真实文件清单，不自动写回主工作区
-            WorktreeFinalization wtFinal = finalizeWorktree(ctx, runSession, plan, artifacts.changedPaths());
-            finalWorktreePath = wtFinal.worktreePath();
-            finalWorktreeBranch = wtFinal.worktreeBranch();
-            finalWorkspace = wtFinal.worktreePath().isEmpty() ? ctx.workspace() : wtFinal.worktreePath();
-            finalChanged = wtFinal.changedFiles();
-            finalChecks = artifacts.checks();
-            // 独立 Worktree 中的改动与校验尚未合入主工作区，不能上报为父工作区已改文件，否则会误触发父循环的 CompletionGate/LintGate
-            boolean isolatedWorktree = plan.worktreePath() != null;
-            List<String> parentChanged = isolatedWorktree ? List.of() : finalChanged;
-            String manifest =
-                resultManifest(plan, ctx.nesting().depth() + 1, finalChanged, finalChecks, completion.get());
-            String closing = SubagentSupport.truncateSummary(result == null ? "" : result.finalText());
-            boolean cancelled = childCancelled.getAsBoolean() || Thread.currentThread().isInterrupted();
-            if (cancelled || (result != null && result.failed())) {
-                String code =
-                    cancelled ? RunFailureCode.CANCELLED.name() : Objects.toString(result.failureCode(), "UNKNOWN");
-                finalStopReason = code;
-                if (RunFailureCode.CANCELLED.is(code)) {
-                    finalStatus = "stopped";
-                    finalSummary = cancelled || closing.isBlank() ? "子代理已中止，遗留改动需重新核实。" : closing;
-                    String text = "[子代理已中止]\n" + finalSummary + manifest + wtFinal.note() + agentLine(plan);
-                    emit(runSession, ctx.events(), new SubagentFinished(plan.agentId(), finalSummary, false, code,
-                        false, plan.childSessionId(), finalWorktreePath, finalWorktreeBranch, finalChanged));
-                    finishedSent = true;
-                    toolResult = new ToolResult(text, parentChanged, List.of());
-                } else if (SubagentSupport.hasAuthoredConclusion(closing, code)) {
-                    finalStatus = "partial";
-                    String header = "[子代理阶段结算：" + SubagentSupport.settlementNote(code) + "]";
-                    finalSummary = header + "\n\n" + closing;
-                    String report = finalSummary + manifest + wtFinal.note() + agentLine(plan);
-                    emit(runSession, ctx.events(), new SubagentFinished(plan.agentId(), report, false, code, true,
-                        plan.childSessionId(), finalWorktreePath, finalWorktreeBranch, finalChanged));
-                    finishedSent = true;
-                    toolResult = new ToolResult(report, parentChanged, List.of());
-                } else {
-                    finalStatus = "failed";
-                    finalSummary = "子代理未完成：" + code;
-                    String report = "ERROR: " + finalSummary + manifest + wtFinal.note() + agentLine(plan);
-                    emit(runSession, ctx.events(), new SubagentFinished(plan.agentId(), report, false, code, false,
-                        plan.childSessionId(), finalWorktreePath, finalWorktreeBranch, finalChanged));
-                    finishedSent = true;
-                    toolResult = new ToolResult(report, parentChanged, List.of());
-                }
-            } else {
-                finalStatus = "done";
-                finalStopReason = "COMPLETED";
-                finalSummary = closing.isBlank() ? "子代理完成，但没有返回文本结论。" : closing;
-                if (isolatedWorktree && finalChanged.isEmpty()) {
-                    finalSummary = "[无可合入改动] 本轮仅有核查结论，若任务要求修改文件，仍需补做。\n" + finalSummary;
-                }
-                String report = finalSummary + manifest;
-                emit(runSession, ctx.events(), new SubagentFinished(plan.agentId(), report, true, "COMPLETED", false,
-                    plan.childSessionId(), finalWorktreePath, finalWorktreeBranch, finalChanged));
-                finishedSent = true;
-                toolResult = new ToolResult(report + wtFinal.note() + agentLine(plan), parentChanged,
-                    isolatedWorktree ? List.of() : finalChecks);
-            }
+            ChildRuntime runtime = prepareChildRuntime(ctx, runSession, plan, live, state);
+            AgentLoop.Result result = runChildLoop(plan, ctx, live, runtime, startContext);
+            settleLoopResult(ctx, runSession, plan, state, runtime, result);
         } catch (SlotCancelledException e) {
-            finalStatus = "stopped";
-            finalStopReason = "CANCELLED";
-            finalSummary = "子代理等待并发槽位时已取消。";
-            String report = "ERROR: " + finalSummary;
-            if (!finishedSent) {
-                emit(runSession, ctx.events(), new SubagentFinished(plan.agentId(), report, false, "CANCELLED", false,
-                    plan.childSessionId(), finalWorktreePath, finalWorktreeBranch, finalChanged));
-                finishedSent = true;
-            }
-            toolResult = ToolResult.text(report);
+            handleCancelledExecution(ctx, runSession, plan, state, "CANCELLED", "子代理等待并发槽位时已取消。");
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            finalStatus = "stopped";
-            finalStopReason = "INTERRUPTED";
-            finalSummary = "子代理等待或执行时被中断。";
-            String report = "ERROR: " + finalSummary;
-            if (!finishedSent) {
-                emit(runSession, ctx.events(), new SubagentFinished(plan.agentId(), report, false, "INTERRUPTED", false,
-                    plan.childSessionId(), finalWorktreePath, finalWorktreeBranch, finalChanged));
-                finishedSent = true;
-            }
-            toolResult = ToolResult.text(report);
+            handleCancelledExecution(ctx, runSession, plan, state, "INTERRUPTED", "子代理等待或执行时被中断。");
         } catch (RuntimeException e) {
-            log.warn("子代理 {} 执行异常", plan.agentId(), e);
-            finalStatus = "failed";
-            finalStopReason = "RUNTIME_ERROR";
-            String reason = "子代理异常：" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
-            finalSummary = reason;
-            finalChanged = artifacts.changedPaths();
-            finalChecks = artifacts.checks();
-            if (plan.worktreePath() != null) {
-                cancelDescendants(plan.childSessionId());
-                try {
-                    WorktreeFinalization wtFinal = finalizeWorktree(ctx, runSession, plan, finalChanged);
-                    finalWorktreePath = wtFinal.worktreePath();
-                    finalWorktreeBranch = wtFinal.worktreeBranch();
-                    finalWorkspace = wtFinal.worktreePath().isEmpty() ? ctx.workspace() : wtFinal.worktreePath();
-                    finalChanged = wtFinal.changedFiles();
-                } catch (RuntimeException cleanupError) {
-                    log.debug("异常退出后收口 Worktree 失败 {}", plan.worktreePath(), cleanupError);
-                }
-            }
-            boolean isolatedWorktree = plan.worktreePath() != null;
-            List<String> parentChanged = isolatedWorktree ? List.of() : finalChanged;
-            String report = "ERROR: " + reason
-                + resultManifest(plan, ctx.nesting().depth() + 1, finalChanged, finalChecks, completion.get());
-            if (!finishedSent) {
-                emit(runSession, ctx.events(), new SubagentFinished(plan.agentId(), report, false, "RUNTIME_ERROR",
-                    false, plan.childSessionId(), finalWorktreePath, finalWorktreeBranch, finalChanged));
-                finishedSent = true;
-            }
-            toolResult = new ToolResult(report, parentChanged, List.of());
+            handleRuntimeFailure(ctx, runSession, plan, state, e);
         } finally {
-            // 子代理退出前必须先收掉整棵后代树：嵌套后台子代理仍可能在父锁释放后继续写工作区或删 worktree。
-            // 无论正常结束、异常还是取消都要执行，因此放在 finally 最前面。
+            cleanupExecution(ctx, runSession, plan, live, state, depthSlots);
+        }
+        return live.completion.getNow(state.toOutcome());
+    }
+
+    private ChildRuntime prepareChildRuntime(RunContext ctx, RunSession runSession, ExecutionPlan plan, LiveAgent live,
+        ExecutionState state) {
+        int childDepth = ctx.nesting().depth() + 1;
+        boolean allowNestedSpawn = childDepth < ctx.nesting().maxDepth();
+        AgentScope effectiveScope = buildScope(plan.mode(), plan.profile(), plan.ownedPaths());
+        boolean isolatedSnapshots = !"write".equals(plan.mode()) || plan.worktreePath() != null;
+        List<Path> childExtraRoots = plan.worktreePath() != null ? List.of() : ctx.extraRoots();
+        WriteGuard childWriteGuard =
+            plan.worktreePath() == null && "write".equals(plan.mode()) ? ctx.writeGuard() : null;
+        String rootSessionId = ctx.nesting().effectiveRootSessionId(ctx.parentSessionId());
+        BooleanSupplier sandboxEnabled = () -> effectivePermissions != null
+            ? effectivePermissions.resolve(rootSessionId).sandboxEnabled() : OsSandbox.isSandboxEnabled();
+        ToolRegistry childTools =
+            withoutRecursion(ctx.parentTools(), scopedChildTools(plan, ctx, new ChildToolScope(state.finalWorkspace,
+                effectiveScope, childExtraRoots, isolatedSnapshots, childWriteGuard, sandboxEnabled)));
+        state.childTools = childTools;
+        if (swarmBoard != null) {
+            childTools.register(new SwarmBoardTool(swarmBoard, rootSessionId, plan.agentId()));
+            childTools.enable(List.of(ToolNames.SWARM_BOARD));
+        }
+        PermissionGate baseChildGate =
+            scopedPermissionGate(ctx.permissionGate(), effectiveScope, plan.role(), allowNestedSpawn);
+        // 当主会话存在 ApprovalBroker 时，前后台子代理均支持按 agentId 归组的可挂起审批；仅无 broker 的 headless 后台场景默认自动拒绝。
+        boolean hasBroker = ctx.approvals() != null;
+        PermissionGate childGate =
+            plan.background() && !hasBroker ? backgroundAutoDenyGate(baseChildGate) : baseChildGate;
+        ApprovalBroker childApprovals =
+            hasBroker ? trackSubagentApprovals(ctx.approvals(), plan.agentId(), live) : ApprovalBroker.denyAll();
+        live.configureApprovals(childApprovals, hasBroker);
+
+        int effectiveMaxSteps = resolveMaxSteps(plan.profile(), ctx.budget());
+        AgentLoop.Config childConfig = buildChildConfig(ctx.parentConfig(), effectiveMaxSteps, plan, effectiveScope,
+            childDepth, ctx.nesting().maxDepth(), hasBroker);
+        BooleanSupplier childCancelled = () -> live.cancelled.get() || ctx.parentCancelled().getAsBoolean();
+        ModelClient bounded = SubagentSupport.boundedClient(plan.client(), effectiveMaxSteps + 1,
+            "子代理已达到独立模型请求上限 " + (effectiveMaxSteps + 1) + "，返回已有证据给父代理收尾。", runSession.runRequests,
+            ctx.budget().maxRequestsPerRun(),
+            "本轮所有子代理累计模型请求已达到 " + ctx.budget().maxRequestsPerRun() + "，请由父代理合并已有证据并收尾。", ctx.usageSink());
+        Consumer<SessionEvent> childSink = event -> handleChildEvent(ctx, runSession, live, state.completion, event);
+        if (allowNestedSpawn) {
+            ChildToolBindings bindings =
+                new ChildToolBindings(childTools, childGate, childApprovals, childConfig, childSink, childCancelled);
+            registerNestedSubagentTools(ctx, plan, live, state, bindings, rootSessionId);
+        }
+        AgentLoop loop =
+            new AgentLoop(bounded, childTools, childGate, childApprovals, childConfig, childCancelled::getAsBoolean)
+                .withExecutionPolicy(state.artifacts).withPendingMessages(live.steeringQueue::poll)
+                .withCompletionClaim(live::claimCompletion);
+        wireContextShrinkListener(loop, childTools);
+        return new ChildRuntime(loop, childSink, childCancelled, isolatedSnapshots, rootSessionId);
+    }
+
+    private void registerNestedSubagentTools(RunContext ctx, ExecutionPlan plan, LiveAgent live, ExecutionState state,
+        ChildToolBindings bindings, String rootSessionId) {
+        List<Path> childExtraRoots = plan.worktreePath() != null ? List.of() : ctx.extraRoots();
+        WriteGuard childWriteGuard =
+            plan.worktreePath() == null && "write".equals(plan.mode()) ? ctx.writeGuard() : null;
+        RunContext nestedCtx = new RunContext(plan.childSessionId(), ctx.parentRunId(), state.finalWorkspace,
+            childExtraRoots, ctx.planMode() || !"write".equals(plan.mode()), plan.client(), ctx.alternateModels(),
+            ctx.childRoute(), ctx.routedModels(), bindings.tools(), bindings.gate(), bindings.approvals(),
+            bindings.config(), () -> loadPriorMessages(plan.childSessionId()), bindings.sink(), bindings.cancelled(),
+            ctx.usageSink(), ctx.profiles(), ctx.budget(), childWriteGuard,
+            ctx.nesting().child(notice -> live.offerSteering(Message.user(notice)), rootSessionId),
+            ctx.parentWorkerThread(), ctx.parentLoop());
+        SpawnAgentTool nestedSpawn = new SpawnAgentTool(plan.client(), bindings.tools(), bindings.gate(),
+            bindings.approvals(), bindings.config(), () -> loadPriorMessages(plan.childSessionId()), bindings.sink(),
+            bindings.cancelled(), ctx.usageSink(), ctx.profiles(), ctx.budget()).withRuntime(this, nestedCtx);
+        bindings.tools().register(nestedSpawn);
+        bindings.tools().register(new WaitAgentsTool(this, nestedCtx));
+        bindings.tools().register(new CloseAgentTool(this, plan.childSessionId()));
+        bindings.tools().enable(List.of(ToolNames.SPAWN_AGENT, ToolNames.WAIT_AGENTS, ToolNames.CLOSE_AGENT));
+    }
+
+    private AgentLoop.Result runChildLoop(ExecutionPlan plan, RunContext ctx, LiveAgent live, ChildRuntime runtime,
+        String startContext) throws InterruptedException {
+        List<Message> prior = loadPriorMessages(plan.childSessionId());
+        boolean swarmOn =
+            ctx.nesting().swarmActive() || (swarmBoard != null && swarmBoard.hasActivity(runtime.rootSessionId()));
+        String prompt = buildPrompt(plan, swarmOn);
+        if (startContext != null && !startContext.isBlank()) {
+            prompt = "[SubagentStart]\n" + startContext.strip() + "\n\n" + prompt;
+        }
+        live.seedMessages(prior, prompt);
+        Consumer<List<Message>> checkpoint = msgs -> {
+            live.updateMessages(msgs);
+            saveConversation(plan.childSessionId(), msgs);
+        };
+        AgentLoop.Result result = runWithSnapshotScope(ctx, runtime, prompt, prior, checkpoint);
+        if (result != null && result.conversation() != null && !result.conversation().isEmpty()) {
+            saveConversation(plan.childSessionId(), result.conversation());
+        }
+        // 步数/预算上限会强制停下循环，此时队列里可能还有没被 poll 到的纠偏：写进子会话，下一次续跑必然读到。
+        List<Message> leftoverSteering = live.drainSteering();
+        if (!leftoverSteering.isEmpty()) {
+            List<Message> persisted = new ArrayList<>(loadPriorMessages(plan.childSessionId()));
+            persisted.addAll(leftoverSteering);
+            saveConversation(plan.childSessionId(), persisted);
+        }
+        return result;
+    }
+
+    private AgentLoop.Result runWithSnapshotScope(RunContext ctx, ChildRuntime runtime, String prompt,
+        List<Message> prior, Consumer<List<Message>> checkpoint) throws InterruptedException {
+        // 非隔离写入子代理在主工作区落盘，必须挂到父 run 的撤销快照作用域：快照上下文按线程绑定，
+        // 前台子代理跑在 ToolTurn 虚拟线程上，不显式 attach 就会在无上下文线程上写盘从而漏掉撤销快照。
+        AutoCloseable snapshotScope =
+            !runtime.isolatedSnapshots() ? toolFactory.attachSnapshotScope(ctx.snapshotRunId()) : () -> {
+            };
+        try (AutoCloseable attachedSnapshot = snapshotScope) {
+            return runtime.loop().run(prompt, prior, runtime.childSink(), checkpoint);
+        } catch (Exception scopeCloseError) {
+            if (scopeCloseError instanceof RuntimeException runtimeError) {
+                throw runtimeError;
+            }
+            if (scopeCloseError instanceof InterruptedException interruptedError) {
+                throw interruptedError;
+            }
+            throw new IllegalStateException("子代理快照作用域关闭失败", scopeCloseError);
+        }
+    }
+
+    private void settleLoopResult(RunContext ctx, RunSession runSession, ExecutionPlan plan, ExecutionState state,
+        ChildRuntime runtime, AgentLoop.Result result) {
+        // 后代必须先收掉再收口 worktree：嵌套后台子代理可能仍在同一个目录里写盘。
+        cancelDescendants(plan.childSessionId());
+        // Worktree 后置收口：无改动自动清理；有改动保留分支与真实文件清单，不自动写回主工作区
+        WorktreeFinalization wtFinal = finalizeWorktree(ctx, runSession, plan, state.artifacts.changedPaths());
+        state.applyWorktree(ctx, wtFinal);
+        state.finalChecks = state.artifacts.checks();
+        // 独立 Worktree 中的改动与校验尚未合入主工作区，不能上报为父工作区已改文件，否则会误触发父循环的 CompletionGate/LintGate
+        boolean isolatedWorktree = plan.worktreePath() != null;
+        List<String> parentChanged = isolatedWorktree ? List.of() : state.finalChanged;
+        String manifest = resultManifest(plan, ctx.nesting().depth() + 1, state.finalChanged, state.finalChecks,
+            state.completion.get());
+        String closing = SubagentSupport.truncateSummary(result == null ? "" : result.finalText());
+        boolean cancelled = runtime.cancelled().getAsBoolean() || Thread.currentThread().isInterrupted();
+        if (cancelled || (result != null && result.failed())) {
+            String code =
+                cancelled ? RunFailureCode.CANCELLED.name() : Objects.toString(result.failureCode(), "UNKNOWN");
+            settleFailedOrCancelled(ctx, runSession, plan, state,
+                new SettlementContext(code, closing, manifest, wtFinal.note(), parentChanged, cancelled));
+            return;
+        }
+        settleCompleted(ctx, runSession, plan, state,
+            new SettlementContext("COMPLETED", closing, manifest, wtFinal.note(), parentChanged, isolatedWorktree));
+    }
+
+    private void settleFailedOrCancelled(RunContext ctx, RunSession runSession, ExecutionPlan plan,
+        ExecutionState state, SettlementContext settlement) {
+        String code = settlement.code();
+        state.finalStopReason = code;
+        if (RunFailureCode.CANCELLED.is(code)) {
+            state.finalStatus = "stopped";
+            state.finalSummary =
+                settlement.flag() || settlement.closing().isBlank() ? "子代理已中止，遗留改动需重新核实。" : settlement.closing();
+            String text =
+                "[子代理已中止]\n" + state.finalSummary + settlement.manifest() + settlement.worktreeNote() + agentLine(plan);
+            emitFinishedOnce(ctx, runSession, plan, state, new FinishedReport(state.finalSummary, false, code, false));
+            state.toolResult = new ToolResult(text, settlement.parentChanged(), List.of());
+            return;
+        }
+        if (SubagentSupport.hasAuthoredConclusion(settlement.closing(), code)) {
+            state.finalStatus = "partial";
+            String header = "[子代理阶段结算：" + SubagentSupport.settlementNote(code) + "]";
+            state.finalSummary = header + "\n\n" + settlement.closing();
+            String report = state.finalSummary + settlement.manifest() + settlement.worktreeNote() + agentLine(plan);
+            emitFinishedOnce(ctx, runSession, plan, state, new FinishedReport(report, false, code, true));
+            state.toolResult = new ToolResult(report, settlement.parentChanged(), List.of());
+            return;
+        }
+        state.finalStatus = "failed";
+        state.finalSummary = "子代理未完成：" + code;
+        String report =
+            "ERROR: " + state.finalSummary + settlement.manifest() + settlement.worktreeNote() + agentLine(plan);
+        emitFinishedOnce(ctx, runSession, plan, state, new FinishedReport(report, false, code, false));
+        state.toolResult = new ToolResult(report, settlement.parentChanged(), List.of());
+    }
+
+    private void settleCompleted(RunContext ctx, RunSession runSession, ExecutionPlan plan, ExecutionState state,
+        SettlementContext settlement) {
+        state.finalStatus = "done";
+        state.finalStopReason = "COMPLETED";
+        state.finalSummary = settlement.closing().isBlank() ? "子代理完成，但没有返回文本结论。" : settlement.closing();
+        if (settlement.flag() && state.finalChanged.isEmpty()) {
+            state.finalSummary = "[无可合入改动] 本轮仅有核查结论，若任务要求修改文件，仍需补做。\n" + state.finalSummary;
+        }
+        String report = state.finalSummary + settlement.manifest();
+        emitFinishedOnce(ctx, runSession, plan, state, new FinishedReport(report, true, "COMPLETED", false));
+        state.toolResult = new ToolResult(report + settlement.worktreeNote() + agentLine(plan),
+            settlement.parentChanged(), settlement.flag() ? List.of() : state.finalChecks);
+    }
+
+    private void handleCancelledExecution(RunContext ctx, RunSession runSession, ExecutionPlan plan,
+        ExecutionState state, String stopReason, String summary) {
+        state.finalStatus = "stopped";
+        state.finalStopReason = stopReason;
+        state.finalSummary = summary;
+        String report = "ERROR: " + summary;
+        emitFinishedOnce(ctx, runSession, plan, state, new FinishedReport(report, false, stopReason, false));
+        state.toolResult = ToolResult.text(report);
+    }
+
+    private void handleRuntimeFailure(RunContext ctx, RunSession runSession, ExecutionPlan plan, ExecutionState state,
+        RuntimeException e) {
+        log.warn("子代理 {} 执行异常", plan.agentId(), e);
+        state.finalStatus = "failed";
+        state.finalStopReason = "RUNTIME_ERROR";
+        String reason = "子代理异常：" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+        state.finalSummary = reason;
+        state.finalChanged = state.artifacts.changedPaths();
+        state.finalChecks = state.artifacts.checks();
+        if (plan.worktreePath() != null) {
             cancelDescendants(plan.childSessionId());
-            if (childTools != null) {
-                childTools.close();
-            }
-            if (slotHeld) {
-                depthSlots.release();
-            }
-            if (plan.sharedWriterAcquired()) {
-                releaseSharedWriter(ctx.nesting().effectiveRootSessionId(ctx.parentSessionId()), plan.agentId());
-            }
-            live.clearPendingApprovals("子代理已结束");
-            live.currentStep = "";
-            SubagentRecord current = store.find(plan.agentId()).orElse(plan.initialRecord());
-            store.save(current.withFinished(finalStatus, finalStopReason, finalSummary, finalChanged, finalChecks,
-                finalWorkspace, finalWorktreePath, finalWorktreeBranch));
-            long durationMs = Math.max(0L, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAtNanos));
-            fireSubagentStopHook(ctx, runSession, plan, live, finalStatus, finalStopReason, finalSummary, finalChanged,
-                finalChecks, finalWorkspace, durationMs);
-            SubagentOutcome outcome = new SubagentOutcome(finalStatus, finalChanged, finalChecks, toolResult);
-            live.completion.complete(outcome);
-            liveAgents.remove(plan.agentId(), live);
-            if (plan.background() && ctx.nesting().parentNotifier() != null) {
-                try {
-                    ctx.nesting().parentNotifier()
-                        .accept(buildBackgroundCompletionNotice(plan, ctx.nesting().depth() + 1, finalStatus,
-                            finalSummary, finalChanged, finalChecks, finalWorktreeBranch));
-                } catch (RuntimeException notifyError) {
-                    log.debug("后台子代理 {} 完成通知父代理跳过: {}", plan.agentId(), notifyError.getMessage());
-                }
+            try {
+                WorktreeFinalization wtFinal = finalizeWorktree(ctx, runSession, plan, state.finalChanged);
+                state.applyWorktree(ctx, wtFinal);
+            } catch (RuntimeException cleanupError) {
+                log.debug("异常退出后收口 Worktree 失败 {}", plan.worktreePath(), cleanupError);
             }
         }
-        return live.completion.getNow(new SubagentOutcome(finalStatus, finalChanged, finalChecks, toolResult));
+        boolean isolatedWorktree = plan.worktreePath() != null;
+        List<String> parentChanged = isolatedWorktree ? List.of() : state.finalChanged;
+        String report = "ERROR: " + reason + resultManifest(plan, ctx.nesting().depth() + 1, state.finalChanged,
+            state.finalChecks, state.completion.get());
+        emitFinishedOnce(ctx, runSession, plan, state, new FinishedReport(report, false, "RUNTIME_ERROR", false));
+        state.toolResult = new ToolResult(report, parentChanged, List.of());
+    }
+
+    private void emitFinishedOnce(RunContext ctx, RunSession runSession, ExecutionPlan plan, ExecutionState state,
+        FinishedReport report) {
+        if (state.finishedSent) {
+            return;
+        }
+        emit(runSession, ctx.events(),
+            new SubagentFinished(plan.agentId(), report.text(), report.ok(), report.stopReason(), report.partial(),
+                plan.childSessionId(), state.finalWorktreePath, state.finalWorktreeBranch, state.finalChanged));
+        state.finishedSent = true;
+    }
+
+    private void cleanupExecution(RunContext ctx, RunSession runSession, ExecutionPlan plan, LiveAgent live,
+        ExecutionState state, Semaphore depthSlots) {
+        // 子代理退出前必须先收掉整棵后代树：嵌套后台子代理仍可能在父锁释放后继续写工作区或删 worktree。
+        // 无论正常结束、异常还是取消都要执行，因此放在 finally 最前面。
+        cancelDescendants(plan.childSessionId());
+        if (state.childTools != null) {
+            state.childTools.close();
+        }
+        if (state.slotHeld) {
+            depthSlots.release();
+        }
+        if (plan.sharedWriterAcquired()) {
+            releaseSharedWriter(ctx.nesting().effectiveRootSessionId(ctx.parentSessionId()), plan.agentId());
+        }
+        live.clearPendingApprovals("子代理已结束");
+        live.currentStep = "";
+        SubagentRecord current = store.find(plan.agentId()).orElse(plan.initialRecord());
+        store
+            .save(current.withFinished(state.finalStatus, state.finalStopReason, state.finalSummary, state.finalChanged,
+                state.finalChecks, state.finalWorkspace, state.finalWorktreePath, state.finalWorktreeBranch));
+        fireSubagentStopHook(ctx, runSession, plan, live, state.toStopHookSummary());
+        live.completion.complete(state.toOutcome());
+        liveAgents.remove(plan.agentId(), live);
+        if (plan.background() && ctx.nesting().parentNotifier() != null) {
+            try {
+                ctx.nesting().parentNotifier()
+                    .accept(buildBackgroundCompletionNotice(plan, ctx.nesting().depth() + 1, state.finalStatus,
+                        state.finalSummary, state.finalChanged, state.finalChecks, state.finalWorktreeBranch));
+            } catch (RuntimeException notifyError) {
+                log.debug("后台子代理 {} 完成通知父代理跳过: {}", plan.agentId(), notifyError.getMessage());
+            }
+        }
     }
 
     private Hooks.Result fireSubagentStartHook(RunContext ctx, RunSession runSession, ExecutionPlan plan) {
         String effectiveWorkspace = plan.worktreePath() != null ? plan.worktreePath().toString() : ctx.workspace();
-        String agentType = !plan.role().isBlank() ? plan.role() : plan.mode();
-        Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("session_id", ctx.parentSessionId());
-        payload.put("parent_session_id", ctx.parentSessionId());
-        payload.put("child_session_id", plan.childSessionId());
-        payload.put("run_id", Copies.text(ctx.parentRunId()));
-        payload.put("agent_id", plan.agentId());
-        payload.put("agent_name", plan.displayName());
-        payload.put("role", plan.role());
-        payload.put("agent_type", agentType);
-        payload.put("mode", plan.mode());
-        payload.put("isolation", plan.isolation());
-        payload.put("workspace", effectiveWorkspace);
-        payload.put("subagent_workspace", effectiveWorkspace);
-        payload.put("depth", ctx.nesting().depth() + 1);
-        payload.put("background", plan.background());
+        Map<String, Object> payload = buildSubagentHookPayload(ctx, plan, effectiveWorkspace);
         payload.put("resuming", plan.resuming());
         payload.put("task", Texts.oneLine(plan.task(), 500));
         if (!plan.worktreeBranch().isEmpty()) {
@@ -1545,11 +1550,31 @@ public class SubagentService {
     }
 
     private void fireSubagentStopHook(RunContext ctx, RunSession runSession, ExecutionPlan plan, LiveAgent live,
-        String status, String stopReason, String summary, List<String> changedFiles, List<String> checks,
-        String workspace, long durationMs) {
+        StopHookSummary summary) {
         if (!live.stopHookFired.compareAndSet(false, true)) {
             return;
         }
+        Map<String, Object> payload = buildSubagentHookPayload(ctx, plan, summary.workspace());
+        payload.put("status", summary.status());
+        payload.put("stop_reason", summary.stopReason());
+        payload.put("duration_ms", summary.durationMs());
+        payload.put("summary", Texts.oneLine(summary.summary(), 500));
+        payload.put("changed_files", List.copyOf(summary.changedFiles()));
+        payload.put("checks", List.copyOf(summary.checks()));
+        // 取消/中断路径进入 finally 时线程中断位可能仍置位，暂存清除以防钩子子进程 waitFor 立刻抛出 InterruptedException。
+        boolean wasInterrupted = Thread.interrupted();
+        try {
+            fireSubagentHook(ctx, runSession, Hooks.Event.SUBAGENT_STOP, subagentHookTarget(plan), payload, true);
+        } catch (RuntimeException e) {
+            log.warn("SubagentStop 钩子执行失败 agent={}: {}", plan.agentId(), e.getMessage());
+        } finally {
+            if (wasInterrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    private Map<String, Object> buildSubagentHookPayload(RunContext ctx, ExecutionPlan plan, String workspace) {
         String agentType = !plan.role().isBlank() ? plan.role() : plan.mode();
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("session_id", ctx.parentSessionId());
@@ -1566,23 +1591,7 @@ public class SubagentService {
         payload.put("subagent_workspace", workspace);
         payload.put("depth", ctx.nesting().depth() + 1);
         payload.put("background", plan.background());
-        payload.put("status", status);
-        payload.put("stop_reason", stopReason);
-        payload.put("duration_ms", durationMs);
-        payload.put("summary", Texts.oneLine(summary, 500));
-        payload.put("changed_files", List.copyOf(changedFiles));
-        payload.put("checks", List.copyOf(checks));
-        // 取消/中断路径进入 finally 时线程中断位可能仍置位，暂存清除以防钩子子进程 waitFor 立刻抛出 InterruptedException。
-        boolean wasInterrupted = Thread.interrupted();
-        try {
-            fireSubagentHook(ctx, runSession, Hooks.Event.SUBAGENT_STOP, subagentHookTarget(plan), payload, true);
-        } catch (RuntimeException e) {
-            log.warn("SubagentStop 钩子执行失败 agent={}: {}", plan.agentId(), e.getMessage());
-        } finally {
-            if (wasInterrupted) {
-                Thread.currentThread().interrupt();
-            }
-        }
+        return payload;
     }
 
     private Hooks.Result fireSubagentHook(RunContext ctx, RunSession runSession, Hooks.Event event, String target,
@@ -1590,8 +1599,8 @@ public class SubagentService {
         Consumer<SessionEvent> hookEvents = hookEvent -> {
             try {
                 emit(runSession, ctx.events(), hookEvent);
-            } catch (RuntimeException ignored) {
-                // 钩子侧通道事件发射异常不应影响子代理主生命周期
+            } catch (RuntimeException emitError) {
+                log.debug("子代理 {} 钩子侧通道事件发射跳过: {}", event, emitError.getMessage());
             }
         };
         AgentLoop parentLoop = ctx.parentLoop().get();
@@ -1965,6 +1974,66 @@ public class SubagentService {
     }
 
     private record ActiveWriter(String agentId, List<String> ownedPaths) {
+    }
+
+    private record ChildToolBindings(ToolRegistry tools, PermissionGate gate, ApprovalBroker approvals,
+        AgentLoop.Config config, Consumer<SessionEvent> sink, BooleanSupplier cancelled) {
+    }
+
+    private record ChildRuntime(AgentLoop loop, Consumer<SessionEvent> childSink, BooleanSupplier cancelled,
+        boolean isolatedSnapshots, String rootSessionId) {
+    }
+
+    private record SettlementContext(String code, String closing, String manifest, String worktreeNote,
+        List<String> parentChanged, boolean flag) {
+    }
+
+    private record FinishedReport(String text, boolean ok, String stopReason, boolean partial) {
+    }
+
+    private record StopHookSummary(String status, String stopReason, String summary, List<String> changedFiles,
+        List<String> checks, String workspace, long durationMs) {
+    }
+
+    private static final class ExecutionState {
+        final long startedAtNanos = System.nanoTime();
+        final SubagentSupport.ArtifactCollector artifacts = new SubagentSupport.ArtifactCollector();
+        final AtomicReference<RunCompleted> completion = new AtomicReference<>();
+        boolean slotHeld;
+        boolean finishedSent;
+        String finalStatus = "failed";
+        String finalStopReason = "UNKNOWN";
+        String finalSummary = "";
+        List<String> finalChanged = List.of();
+        List<String> finalChecks = List.of();
+        String finalWorktreePath;
+        String finalWorktreeBranch;
+        String finalWorkspace;
+        ToolResult toolResult = ToolResult.text("ERROR: 子代理执行中断");
+        ToolRegistry childTools;
+
+        ExecutionState(RunContext ctx, ExecutionPlan plan) {
+            this.finalWorktreePath = plan.worktreePath() == null ? "" : plan.worktreePath().toString();
+            this.finalWorktreeBranch = plan.worktreeBranch();
+            this.finalWorkspace = plan.worktreePath() != null ? plan.worktreePath().toString() : ctx.workspace();
+        }
+
+        void applyWorktree(RunContext ctx, WorktreeFinalization wtFinal) {
+            this.finalWorktreePath = wtFinal.worktreePath();
+            this.finalWorktreeBranch = wtFinal.worktreeBranch();
+            this.finalWorkspace = wtFinal.worktreePath().isEmpty() ? ctx.workspace() : wtFinal.worktreePath();
+            this.finalChanged = wtFinal.changedFiles();
+        }
+
+        SubagentOutcome toOutcome() {
+            return new SubagentOutcome(finalStatus, finalChanged, finalChecks, toolResult);
+        }
+
+        StopHookSummary toStopHookSummary() {
+            long durationMs = Math.max(0L, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAtNanos));
+            return new StopHookSummary(finalStatus, finalStopReason, finalSummary, finalChanged, finalChecks,
+                finalWorkspace, durationMs);
+        }
     }
 
 }

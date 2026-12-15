@@ -196,28 +196,94 @@ class NotificationHooksIntegrationTest {
         CountDownLatch completedNotified = new CountDownLatch(1);
         CountDownLatch failedNotified = new CountDownLatch(1);
 
-        Function<ExecutionRequest, ExecutionResult> recorder = req -> {
-            envs.add(req.env());
-            try {
-                JsonNode node = mapper.readTree(req.stdin());
-                payloads.add(node);
-                String type = node.path("notification_type").asString();
-                if ("approval_required".equals(type)) {
-                    approvalNotified.countDown();
-                } else if ("task_completed".equals(type)) {
-                    completedNotified.countDown();
-                } else if ("task_failed".equals(type)) {
-                    failedNotified.countDown();
-                }
-            } catch (Exception ignored) {
-                // ignore
-            }
-            return new ExecutionResult(0, "sent", false, false, "stub", ExecutionIsolation.CONTAINER, "");
-        };
+        Function<ExecutionRequest, ExecutionResult> recorder =
+            notificationRecorder(payloads, envs, approvalNotified, completedNotified, failedNotified);
 
         // 1. 审批等待 + 任务完成
         ToolRegistry tools = new ToolRegistry();
-        tools.register(new Tool() {
+        tools.register(confirmDemoTool());
+        AtomicInteger turn = new AtomicInteger();
+        ModelClient approveThenComplete = (messages, defs) -> {
+            if (turn.getAndIncrement() == 0) {
+                return new ModelResponse("", List.of(new ToolCall("call_confirm_1", "confirm_demo", Map.of())));
+            }
+            return new ModelResponse("审批通过并已完成", List.of());
+        };
+        try (Harness h = newHarness(approveThenComplete, PermissionMode.AUTO, tools, trustStore, recorder)) {
+            String sid = h.sessions().createSession("通知集成测试", workspace.toString()).id();
+            String rid = h.service().claimRun(sid).orElseThrow();
+            h.sessions().publish(sid, rid, new RunStarted("执行需要审批的任务"));
+            h.service().start(sid, rid, "执行需要审批的任务");
+
+            assertTrue(approvalNotified.await(5, TimeUnit.SECONDS), "等待审批时必须触发 approval_required 通知钩子");
+            assertTrue(h.approvals().resolve("call_confirm_1", true), "应能批准挂起中的工具调用");
+            assertEquals("COMPLETED", h.doneStatuses().poll(5, TimeUnit.SECONDS));
+            assertTrue(completedNotified.await(5, TimeUnit.SECONDS), "任务完成时必须触发 task_completed 通知钩子");
+
+            assertApprovalAndCompletedPayloads(payloads, envs, sid, rid);
+        }
+
+        // 2. 任务失败（不可重试模型错误）
+        ModelClient failingModel = (messages, defs) -> {
+            throw new ModelClientException(ModelFailureKind.PERMANENT, "API Key 无效");
+        };
+        try (Harness h = newHarness(failingModel, PermissionMode.AUTO, null, trustStore, recorder)) {
+            String sid = h.sessions().createSession("失败通知测试", workspace.toString()).id();
+            String rid = h.service().claimRun(sid).orElseThrow();
+            h.sessions().publish(sid, rid, new RunStarted("触发模型鉴权失败"));
+            h.service().start(sid, rid, "触发模型鉴权失败");
+
+            assertEquals("FAILED", h.doneStatuses().poll(5, TimeUnit.SECONDS));
+            assertTrue(failedNotified.await(5, TimeUnit.SECONDS), "任务失败时必须触发 task_failed 通知钩子");
+            JsonNode failedNode = payloads.stream()
+                .filter(n -> "task_failed".equals(n.path("notification_type").asString())).findFirst().orElseThrow();
+            assertEquals(sid, failedNode.path("session_id").asString());
+            assertEquals(rid, failedNode.path("run_id").asString());
+            assertEquals("任务失败", failedNode.path("title").asString());
+            assertFalse(failedNode.path("failure_code").asString().isBlank());
+        }
+    }
+
+    private Function<ExecutionRequest, ExecutionResult> notificationRecorder(List<JsonNode> payloads,
+        List<Map<String, String>> envs, CountDownLatch approvalNotified, CountDownLatch completedNotified,
+        CountDownLatch failedNotified) {
+        return req -> {
+            envs.add(req.env());
+            JsonNode node = mapper.readTree(req.stdin());
+            payloads.add(node);
+            String type = node.path("notification_type").asString();
+            if ("approval_required".equals(type)) {
+                approvalNotified.countDown();
+            } else if ("task_completed".equals(type)) {
+                completedNotified.countDown();
+            } else if ("task_failed".equals(type)) {
+                failedNotified.countDown();
+            }
+            return new ExecutionResult(0, "sent", false, false, "stub", ExecutionIsolation.CONTAINER, "");
+        };
+    }
+
+    private static void assertApprovalAndCompletedPayloads(List<JsonNode> payloads, List<Map<String, String>> envs,
+        String sid, String rid) {
+        JsonNode approvalNode = payloads.stream()
+            .filter(n -> "approval_required".equals(n.path("notification_type").asString())).findFirst().orElseThrow();
+        assertEquals("Notification", approvalNode.path("hook_event_name").asString());
+        assertEquals(sid, approvalNode.path("session_id").asString());
+        assertEquals(rid, approvalNode.path("run_id").asString());
+        assertEquals("confirm_demo", approvalNode.path("approval_tool").asString());
+        assertTrue(approvalNode.path("title").asString().contains("需要审批"));
+        assertTrue(envs.stream().anyMatch(e -> "approval_required".equals(e.get("PILOT_NOTIFICATION_TYPE"))));
+
+        JsonNode completedNode = payloads.stream()
+            .filter(n -> "task_completed".equals(n.path("notification_type").asString())).findFirst().orElseThrow();
+        assertEquals(sid, completedNode.path("session_id").asString());
+        assertEquals(rid, completedNode.path("run_id").asString());
+        assertEquals("任务完成", completedNode.path("title").asString());
+        assertTrue(completedNode.path("message").asString().contains("审批通过并已完成"));
+    }
+
+    private static Tool confirmDemoTool() {
+        return new Tool() {
             @Override
             public String name() {
                 return "confirm_demo";
@@ -252,62 +318,7 @@ class NotificationHooksIntegrationTest {
             public String execute(Map<String, Object> args) {
                 return "工具执行成功";
             }
-        });
-        AtomicInteger turn = new AtomicInteger();
-        ModelClient approveThenComplete = (messages, defs) -> {
-            if (turn.getAndIncrement() == 0) {
-                return new ModelResponse("", List.of(new ToolCall("call_confirm_1", "confirm_demo", Map.of())));
-            }
-            return new ModelResponse("审批通过并已完成", List.of());
         };
-        try (Harness h = newHarness(approveThenComplete, PermissionMode.AUTO, tools, trustStore, recorder)) {
-            String sid = h.sessions().createSession("通知集成测试", workspace.toString()).id();
-            String rid = h.service().claimRun(sid).orElseThrow();
-            h.sessions().publish(sid, rid, new RunStarted("执行需要审批的任务"));
-            h.service().start(sid, rid, "执行需要审批的任务");
-
-            assertTrue(approvalNotified.await(5, TimeUnit.SECONDS), "等待审批时必须触发 approval_required 通知钩子");
-            assertTrue(h.approvals().resolve("call_confirm_1", true), "应能批准挂起中的工具调用");
-            assertEquals("COMPLETED", h.doneStatuses().poll(5, TimeUnit.SECONDS));
-            assertTrue(completedNotified.await(5, TimeUnit.SECONDS), "任务完成时必须触发 task_completed 通知钩子");
-
-            JsonNode approvalNode =
-                payloads.stream().filter(n -> "approval_required".equals(n.path("notification_type").asString()))
-                    .findFirst().orElseThrow();
-            assertEquals("Notification", approvalNode.path("hook_event_name").asString());
-            assertEquals(sid, approvalNode.path("session_id").asString());
-            assertEquals(rid, approvalNode.path("run_id").asString());
-            assertEquals("confirm_demo", approvalNode.path("approval_tool").asString());
-            assertTrue(approvalNode.path("title").asString().contains("需要审批"));
-            assertTrue(envs.stream().anyMatch(e -> "approval_required".equals(e.get("PILOT_NOTIFICATION_TYPE"))));
-
-            JsonNode completedNode = payloads.stream()
-                .filter(n -> "task_completed".equals(n.path("notification_type").asString())).findFirst().orElseThrow();
-            assertEquals(sid, completedNode.path("session_id").asString());
-            assertEquals(rid, completedNode.path("run_id").asString());
-            assertEquals("任务完成", completedNode.path("title").asString());
-            assertTrue(completedNode.path("message").asString().contains("审批通过并已完成"));
-        }
-
-        // 2. 任务失败（不可重试模型错误）
-        ModelClient failingModel = (messages, defs) -> {
-            throw new ModelClientException(ModelFailureKind.PERMANENT, "API Key 无效");
-        };
-        try (Harness h = newHarness(failingModel, PermissionMode.AUTO, null, trustStore, recorder)) {
-            String sid = h.sessions().createSession("失败通知测试", workspace.toString()).id();
-            String rid = h.service().claimRun(sid).orElseThrow();
-            h.sessions().publish(sid, rid, new RunStarted("触发模型鉴权失败"));
-            h.service().start(sid, rid, "触发模型鉴权失败");
-
-            assertEquals("FAILED", h.doneStatuses().poll(5, TimeUnit.SECONDS));
-            assertTrue(failedNotified.await(5, TimeUnit.SECONDS), "任务失败时必须触发 task_failed 通知钩子");
-            JsonNode failedNode = payloads.stream()
-                .filter(n -> "task_failed".equals(n.path("notification_type").asString())).findFirst().orElseThrow();
-            assertEquals(sid, failedNode.path("session_id").asString());
-            assertEquals(rid, failedNode.path("run_id").asString());
-            assertEquals("任务失败", failedNode.path("title").asString());
-            assertFalse(failedNode.path("failure_code").asString().isBlank());
-        }
     }
 
     @Test

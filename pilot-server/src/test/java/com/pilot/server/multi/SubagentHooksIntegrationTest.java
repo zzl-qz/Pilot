@@ -326,11 +326,7 @@ class SubagentHooksIntegrationTest {
         AtomicInteger stopMode = new AtomicInteger(0);
         SessionService sessions = new SessionService(Clock.systemUTC());
         SubagentService service = newService(workspace, userHome, sessions, "stop.db", trustStore, req -> {
-            try {
-                stopPayloads.add(mapper.readTree(req.stdin()));
-            } catch (Exception ignored) {
-                // ignore
-            }
+            stopPayloads.add(mapper.readTree(req.stdin()));
             int mode = stopMode.get();
             if (mode == 1) {
                 throw new IllegalStateException("SubagentStop 钩子后端异常");
@@ -356,6 +352,14 @@ class SubagentHooksIntegrationTest {
         assertEquals("MODEL_ERROR", stopPayloads.getFirst().path("stop_reason").asString());
 
         // 2. 后台子代理运行中被 closeAgent 中止 -> SubagentStop 触发一次，二次 closeAgent 不重复触发
+        assertCancelAndDoubleCloseStopHook(service, parentSessionId, workspace, stopPayloads);
+
+        // 3. SubagentStop 钩子自身抛异常或超时不得影响子代理正常返回
+        assertStopHookErrorAndTimeoutIsolation(service, parentSessionId, workspace, stopPayloads, stopMode);
+    }
+
+    private void assertCancelAndDoubleCloseStopHook(SubagentService service, String parentSessionId, Path workspace,
+        List<JsonNode> stopPayloads) throws InterruptedException {
         stopPayloads.clear();
         CountDownLatch entered = new CountDownLatch(1);
         ModelClient blockingModel = (messages, defs) -> {
@@ -383,8 +387,10 @@ class SubagentHooksIntegrationTest {
         // 再次关闭已停止子代理不得重复触发 SubagentStop
         service.closeAgent(parentSessionId, bgAgentId, false);
         assertEquals(1, stopPayloads.size(), "重复 closeAgent 不得重复触发 SubagentStop");
+    }
 
-        // 3. SubagentStop 钩子自身抛异常或超时不得影响子代理正常返回
+    private void assertStopHookErrorAndTimeoutIsolation(SubagentService service, String parentSessionId, Path workspace,
+        List<JsonNode> stopPayloads, AtomicInteger stopMode) {
         stopPayloads.clear();
         stopMode.set(1);
         SubagentService.RunContext okCtx = runContext(parentSessionId, "run_ok_err", workspace,
