@@ -1,0 +1,16 @@
+[package]
+name = "pilot-core-native"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "pilot_core_native"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+pilot-ast = { path = "../pilot-ast" }
+pilot-search = { path = "../pilot-search" }
+pilot-watch = { path = "../pilot-watch" }
+pilot-sys = { path = "../pilot-sys" }

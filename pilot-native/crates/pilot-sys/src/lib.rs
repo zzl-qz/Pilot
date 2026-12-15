@@ -1,0 +1,504 @@
+use serde::{Deserialize, Serialize};
+use std::sync::Mutex;
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PortInspectRequest {
+    pub port: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PortOccupantInfo {
+    pub found: bool,
+    pub port: u16,
+    pub pid: u64,
+    pub process_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AwakeStatus {
+    pub active: bool,
+    pub backend: String,
+}
+
+static AWAKE_GUARD: Mutex<Option<AwakeHold>> = Mutex::new(None);
+
+struct AwakeHold {
+    #[cfg(target_os = "macos")]
+    assertion_id: u32,
+    #[cfg(target_os = "linux")]
+    child: Option<std::process::Child>,
+    backend: &'static str,
+}
+
+#[cfg(target_os = "macos")]
+mod macos_awake {
+    use std::ffi::c_void;
+
+    type CFStringRef = *const c_void;
+    type IOReturn = i32;
+    type IOPMAssertionID = u32;
+    type IOPMAssertionLevel = u32;
+
+    const K_IOPM_ASSERTION_LEVEL_ON: IOPMAssertionLevel = 255;
+    const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+
+    #[link(name = "IOKit", kind = "framework")]
+    extern "C" {
+        fn IOPMAssertionCreateWithName(
+            assertion_type: CFStringRef,
+            assertion_level: IOPMAssertionLevel,
+            assertion_name: CFStringRef,
+            assertion_id: *mut IOPMAssertionID,
+        ) -> IOReturn;
+        fn IOPMAssertionRelease(assertion_id: IOPMAssertionID) -> IOReturn;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFStringCreateWithCString(
+            alloc: *const c_void,
+            c_str: *const std::ffi::c_char,
+            encoding: u32,
+        ) -> CFStringRef;
+        fn CFRelease(cf: *const c_void);
+    }
+
+    pub fn acquire() -> Result<u32, String> {
+        unsafe {
+            let kind = std::ffi::CString::new("PreventUserIdleSystemSleep").unwrap();
+            let reason = std::ffi::CString::new("Pilot active agent run").unwrap();
+            let cf_kind = CFStringCreateWithCString(
+                std::ptr::null(),
+                kind.as_ptr(),
+                K_CF_STRING_ENCODING_UTF8,
+            );
+            let cf_reason = CFStringCreateWithCString(
+                std::ptr::null(),
+                reason.as_ptr(),
+                K_CF_STRING_ENCODING_UTF8,
+            );
+            if cf_kind.is_null() || cf_reason.is_null() {
+                if !cf_kind.is_null() {
+                    CFRelease(cf_kind);
+                }
+                if !cf_reason.is_null() {
+                    CFRelease(cf_reason);
+                }
+                return Err("CFStringCreateWithCString failed".to_string());
+            }
+            let mut id: IOPMAssertionID = 0;
+            let rc = IOPMAssertionCreateWithName(
+                cf_kind,
+                K_IOPM_ASSERTION_LEVEL_ON,
+                cf_reason,
+                &mut id,
+            );
+            CFRelease(cf_kind);
+            CFRelease(cf_reason);
+            if rc == 0 {
+                Ok(id)
+            } else {
+                Err(format!("IOPMAssertionCreateWithName returned {rc}"))
+            }
+        }
+    }
+
+    pub fn release(id: u32) {
+        unsafe {
+            let _ = IOPMAssertionRelease(id);
+        }
+    }
+}
+
+pub fn acquire_awake() -> Result<AwakeStatus, String> {
+    let mut guard = AWAKE_GUARD
+        .lock()
+        .map_err(|_| "awake lock poisoned".to_string())?;
+    if let Some(existing) = guard.as_ref() {
+        return Ok(AwakeStatus {
+            active: true,
+            backend: existing.backend.to_string(),
+        });
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let id = macos_awake::acquire()?;
+        *guard = Some(AwakeHold {
+            assertion_id: id,
+            backend: "macos-iokit",
+        });
+        return Ok(AwakeStatus {
+            active: true,
+            backend: "macos-iokit".to_string(),
+        });
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::System::Power::{
+            SetThreadExecutionState, ES_CONTINUOUS, ES_SYSTEM_REQUIRED,
+        };
+        let prev = unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED) };
+        if prev == 0 {
+            return Err("SetThreadExecutionState failed".to_string());
+        }
+        *guard = Some(AwakeHold {
+            backend: "windows-kernel32",
+        });
+        return Ok(AwakeStatus {
+            active: true,
+            backend: "windows-kernel32".to_string(),
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        use std::process::{Command, Stdio};
+        let child = Command::new("systemd-inhibit")
+            .args([
+                "--what=idle",
+                "--mode=block",
+                "--who=Pilot",
+                "--why=Pilot active agent run",
+                "cat",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("systemd-inhibit unavailable: {e}"))?;
+        *guard = Some(AwakeHold {
+            child: Some(child),
+            backend: "linux-systemd-inhibit",
+        });
+        return Ok(AwakeStatus {
+            active: true,
+            backend: "linux-systemd-inhibit".to_string(),
+        });
+    }
+
+    #[allow(unreachable_code)]
+    Err("Unsupported OS for awake guard".to_string())
+}
+
+pub fn release_awake() -> AwakeStatus {
+    let Ok(mut guard) = AWAKE_GUARD.lock() else {
+        return AwakeStatus {
+            active: false,
+            backend: "none".to_string(),
+        };
+    };
+    if let Some(hold) = guard.take() {
+        #[cfg(target_os = "macos")]
+        {
+            macos_awake::release(hold.assertion_id);
+        }
+        #[cfg(target_os = "windows")]
+        {
+            use windows_sys::Win32::System::Power::{SetThreadExecutionState, ES_CONTINUOUS};
+            unsafe {
+                let _ = SetThreadExecutionState(ES_CONTINUOUS);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            if let Some(mut child) = hold.child {
+                let _ = child.stdin.take();
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+        return AwakeStatus {
+            active: false,
+            backend: hold.backend.to_string(),
+        };
+    }
+    AwakeStatus {
+        active: false,
+        backend: "none".to_string(),
+    }
+}
+
+pub fn inspect_port(port: u16) -> PortOccupantInfo {
+    #[cfg(target_os = "macos")]
+    if let Some((pid, name)) = macos_port::find_listener(port) {
+        return PortOccupantInfo {
+            found: true,
+            port,
+            pid,
+            process_name: name,
+        };
+    }
+
+    #[cfg(target_os = "linux")]
+    if let Some((pid, name)) = linux_port::find_listener(port) {
+        return PortOccupantInfo {
+            found: true,
+            port,
+            pid,
+            process_name: name,
+        };
+    }
+
+    #[cfg(target_os = "windows")]
+    if let Some((pid, name)) = windows_port::find_listener(port) {
+        return PortOccupantInfo {
+            found: true,
+            port,
+            pid,
+            process_name: name,
+        };
+    }
+
+    PortOccupantInfo {
+        found: false,
+        port,
+        pid: 0,
+        process_name: String::new(),
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod macos_port {
+    use std::ffi::CStr;
+
+    extern "C" {
+        fn pilot_macos_find_tcp_listener(
+            port: u16,
+            out_pid: *mut i32,
+            out_name: *mut std::ffi::c_char,
+            out_name_len: usize,
+        ) -> i32;
+    }
+
+    pub fn find_listener(port: u16) -> Option<(u64, String)> {
+        let mut pid: i32 = 0;
+        let mut name_buf = [0 as std::ffi::c_char; 256];
+        let found = unsafe {
+            pilot_macos_find_tcp_listener(port, &mut pid, name_buf.as_mut_ptr(), name_buf.len())
+        };
+        if found != 0 && pid > 0 {
+            let name = unsafe { CStr::from_ptr(name_buf.as_ptr()) }
+                .to_str()
+                .unwrap_or("unknown")
+                .trim()
+                .to_string();
+            Some((pid as u64, if name.is_empty() { "unknown".to_string() } else { name }))
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux_port {
+    use std::collections::HashSet;
+    use std::fs;
+
+    fn listening_inodes(path: &str, port: u16) -> HashSet<String> {
+        let mut inodes = HashSet::new();
+        let Ok(text) = fs::read_to_string(path) else {
+            return inodes;
+        };
+        let port_hex = format!("{port:04X}");
+        for line in text.lines().skip(1) {
+            let cols: Vec<&str> = line.split_whitespace().collect();
+            if cols.len() < 10 {
+                continue;
+            }
+            // State 0A = TCP_LISTEN
+            if cols[3] != "0A" {
+                continue;
+            }
+            if let Some((_, phex)) = cols[1].rsplit_once(':') {
+                if phex.eq_ignore_ascii_case(&port_hex) {
+                    inodes.insert(cols[9].to_string());
+                }
+            }
+        }
+        inodes
+    }
+
+    pub fn find_listener(port: u16) -> Option<(u64, String)> {
+        let mut inodes = listening_inodes("/proc/net/tcp", port);
+        inodes.extend(listening_inodes("/proc/net/tcp6", port));
+        if inodes.is_empty() {
+            return None;
+        }
+        let Ok(entries) = fs::read_dir("/proc") else {
+            return None;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(pid_str) = name.to_str() else {
+                continue;
+            };
+            let Ok(pid) = pid_str.parse::<u64>() else {
+                continue;
+            };
+            if pid <= 1 {
+                continue;
+            }
+            let fd_dir = entry.path().join("fd");
+            let Ok(fds) = fs::read_dir(fd_dir) else {
+                continue;
+            };
+            for fd in fds.flatten() {
+                let Ok(link) = fs::read_link(fd.path()) else {
+                    continue;
+                };
+                let link_str = link.to_string_lossy();
+                if let Some(inode) = link_str
+                    .strip_prefix("socket:[")
+                    .and_then(|s| s.strip_suffix(']'))
+                {
+                    if inodes.contains(inode) {
+                        let proc_name = fs::read_to_string(entry.path().join("comm"))
+                            .unwrap_or_else(|_| "unknown".to_string())
+                            .trim()
+                            .to_string();
+                        return Some((pid, proc_name));
+                    }
+                }
+            }
+        }
+        None
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod windows_port {
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, NO_ERROR};
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GetExtendedTcpTable, MIB_TCP6TABLE_OWNER_PID, MIB_TCPTABLE_OWNER_PID,
+        MIB_TCP_STATE_LISTEN, TCP_TABLE_OWNER_PID_LISTENER,
+    };
+    use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6};
+    use windows_sys::Win32::System::ProcessStatus::GetModuleBaseNameW;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
+    };
+
+    fn process_name(pid: u32) -> String {
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, 0, pid);
+            if handle.is_null() {
+                return "unknown".to_string();
+            }
+            let mut buf = [0u16; 260];
+            let len = GetModuleBaseNameW(handle, std::ptr::null_mut(), buf.as_mut_ptr(), buf.len() as u32);
+            CloseHandle(handle);
+            if len > 0 {
+                String::from_utf16_lossy(&buf[..len as usize])
+            } else {
+                "unknown".to_string()
+            }
+        }
+    }
+
+    pub fn find_listener(port: u16) -> Option<(u64, String)> {
+        let target_be = port.to_be() as u32;
+        // IPv4 table
+        unsafe {
+            let mut size: u32 = 0;
+            let rc = GetExtendedTcpTable(
+                std::ptr::null_mut(),
+                &mut size,
+                0,
+                AF_INET as u32,
+                TCP_TABLE_OWNER_PID_LISTENER,
+                0,
+            );
+            if rc == ERROR_INSUFFICIENT_BUFFER && size > 0 {
+                let mut buf = vec![0u8; size as usize];
+                if GetExtendedTcpTable(
+                    buf.as_mut_ptr().cast(),
+                    &mut size,
+                    0,
+                    AF_INET as u32,
+                    TCP_TABLE_OWNER_PID_LISTENER,
+                    0,
+                ) == NO_ERROR
+                {
+                    let table = &*(buf.as_ptr() as *const MIB_TCPTABLE_OWNER_PID);
+                    let rows = std::slice::from_raw_parts(
+                        table.table.as_ptr(),
+                        table.dwNumEntries as usize,
+                    );
+                    for row in rows {
+                        if row.dwState == MIB_TCP_STATE_LISTEN as u32
+                            && (row.dwLocalPort & 0xFFFF) == target_be
+                        {
+                            return Some((row.dwOwningPid as u64, process_name(row.dwOwningPid)));
+                        }
+                    }
+                }
+            }
+        }
+        // IPv6 table
+        unsafe {
+            let mut size: u32 = 0;
+            let rc = GetExtendedTcpTable(
+                std::ptr::null_mut(),
+                &mut size,
+                0,
+                AF_INET6 as u32,
+                TCP_TABLE_OWNER_PID_LISTENER,
+                0,
+            );
+            if rc == ERROR_INSUFFICIENT_BUFFER && size > 0 {
+                let mut buf = vec![0u8; size as usize];
+                if GetExtendedTcpTable(
+                    buf.as_mut_ptr().cast(),
+                    &mut size,
+                    0,
+                    AF_INET6 as u32,
+                    TCP_TABLE_OWNER_PID_LISTENER,
+                    0,
+                ) == NO_ERROR
+                {
+                    let table = &*(buf.as_ptr() as *const MIB_TCP6TABLE_OWNER_PID);
+                    let rows = std::slice::from_raw_parts(
+                        table.table.as_ptr(),
+                        table.dwNumEntries as usize,
+                    );
+                    for row in rows {
+                        if row.dwState == MIB_TCP_STATE_LISTEN as u32
+                            && (row.dwLocalPort & 0xFFFF) == target_be
+                        {
+                            return Some((row.dwOwningPid as u64, process_name(row.dwOwningPid)));
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    #[test]
+    fn acquires_and_releases_awake() {
+        let acquired = acquire_awake();
+        if let Ok(status) = acquired {
+            assert!(status.active);
+            let released = release_awake();
+            assert!(!released.active);
+        }
+    }
+
+    #[test]
+    fn inspects_bound_local_tcp_port() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let info = inspect_port(port);
+        assert!(info.found, "expected native port inspector to detect listener on port {port}");
+        assert_eq!(info.pid, std::process::id() as u64);
+        drop(listener);
+    }
+}
