@@ -22,6 +22,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import com.pilot.core.permission.SensitiveFileGuard;
 import com.pilot.core.tool.file.SearchTool;
 import com.pilot.core.util.FileNames;
 import com.pilot.core.util.Texts;
@@ -108,21 +109,28 @@ public final class RepoMapBuilder {
         AtomicInteger scannedCount = new AtomicInteger();
         AtomicBoolean capped = new AtomicBoolean();
         long deadline = System.nanoTime() + SCAN_BUDGET_NANOS;
+        SensitiveFileGuard.WorkspaceGuard sensitiveGuard = SensitiveFileGuard.forWorkspace(paths.root());
 
         for (Path base : rootsToScan) {
             if (capped.get()) {
                 break;
             }
             if (Files.isRegularFile(base)) {
+                if (sensitiveGuard.isFileBlocked(base)) {
+                    continue;
+                }
                 try {
                     BasicFileAttributes attrs = Files.readAttributes(base, BasicFileAttributes.class);
-                    scanFile(base, attrs, globFilter, scanned, scannedCount);
+                    scanFile(base, attrs, globFilter, sensitiveGuard, scanned, scannedCount);
                 } catch (IOException ignored) {
                     // 跳过无法读取的文件
                 }
                 continue;
             }
-            walkDirectory(base, globFilter, scanned, scannedCount, capped, deadline);
+            if (sensitiveGuard.isDirectoryBlocked(base)) {
+                continue;
+            }
+            walkDirectory(base, globFilter, sensitiveGuard, scanned, scannedCount, capped, deadline);
         }
 
         if (scanned.isEmpty()) {
@@ -136,8 +144,9 @@ public final class RepoMapBuilder {
         return renderMap(ranked, scanned.size(), budget, capped.get());
     }
 
-    private void walkDirectory(Path base, FileOutline.GlobFilter globFilter, List<ScannedFile> scanned,
-        AtomicInteger scannedCount, AtomicBoolean capped, long deadline) {
+    private void walkDirectory(Path base, FileOutline.GlobFilter globFilter,
+        SensitiveFileGuard.WorkspaceGuard sensitiveGuard, List<ScannedFile> scanned, AtomicInteger scannedCount,
+        AtomicBoolean capped, long deadline) {
         try {
             Files.walkFileTree(base, EnumSet.noneOf(FileVisitOption.class), MAX_WALK_DEPTH, new SimpleFileVisitor<>() {
                 @Override
@@ -149,7 +158,8 @@ public final class RepoMapBuilder {
                     if (!dir.equals(base)) {
                         String name = dir.getFileName().toString();
                         if (attrs.isSymbolicLink() || attrs.isOther() || SearchTool.SKIPPED_DIRECTORIES.contains(name)
-                            || name.startsWith(".") || !paths.allowsDirectory(dir)) {
+                            || name.startsWith(".") || !paths.allowsDirectory(dir)
+                            || sensitiveGuard.isDirectoryBlocked(dir)) {
                             return FileVisitResult.SKIP_SUBTREE;
                         }
                     }
@@ -162,7 +172,7 @@ public final class RepoMapBuilder {
                         capped.set(true);
                         return FileVisitResult.TERMINATE;
                     }
-                    scanFile(file, attrs, globFilter, scanned, scannedCount);
+                    scanFile(file, attrs, globFilter, sensitiveGuard, scanned, scannedCount);
                     return FileVisitResult.CONTINUE;
                 }
 
@@ -177,7 +187,7 @@ public final class RepoMapBuilder {
     }
 
     private void scanFile(Path file, BasicFileAttributes attrs, FileOutline.GlobFilter globFilter,
-        List<ScannedFile> scanned, AtomicInteger scannedCount) {
+        SensitiveFileGuard.WorkspaceGuard sensitiveGuard, List<ScannedFile> scanned, AtomicInteger scannedCount) {
         if (!attrs.isRegularFile() || attrs.isSymbolicLink() || attrs.isOther() || attrs.size() > MAX_FILE_BYTES
             || !paths.allows(file)) {
             return;
@@ -187,7 +197,7 @@ public final class RepoMapBuilder {
             return;
         }
         String display = paths.display(file).replace('\\', '/');
-        if (isSensitivePath(display)) {
+        if (sensitiveGuard.checkFile(display, file).blocked() || isSensitivePath(display)) {
             return;
         }
         String ext = FileNames.extension(fileName);

@@ -256,4 +256,35 @@ class RepoMapBuilderTest {
         assertEquals(2L, cache.misses());
         assertEquals(1L, cache.hits());
     }
+
+    @Test
+    void excludesPilotignoreDirectoriesAndFilesFromRepoMap() throws Exception {
+        Files.createDirectories(workspace.resolve("src"));
+        Files.createDirectories(workspace.resolve("vault_excluded"));
+        Files.writeString(workspace.resolve(".pilotignore"), "vault_excluded/\nsrc/ExcludedHelper.java\n");
+        Files.writeString(workspace.resolve("src/VisibleCore.java"), """
+            public class VisibleCore {
+                public void runCore() {}
+            }
+            """);
+        Files.writeString(workspace.resolve("src/ExcludedHelper.java"), """
+            public class ExcludedHelper {
+                public void hiddenHelper() {}
+            }
+            """);
+        Files.writeString(workspace.resolve("vault_excluded/SecretEngine.java"), """
+            public class SecretEngine {
+                public void leakSecret() {}
+            }
+            """);
+
+        CodeSymbolTool tool = new CodeSymbolTool(new PathValidator(workspace), new RepoMapCache(64));
+        String fullMap = tool.execute(Map.of("mode", "map"));
+        assertTrue(fullMap.contains("src/VisibleCore.java"), fullMap);
+        assertFalse(fullMap.contains("ExcludedHelper"), "被 .pilotignore 排除的单文件不得出现在 RepoMap 中:\n" + fullMap);
+        assertFalse(fullMap.contains("SecretEngine"), "被 .pilotignore 排除的目录不得出现在 RepoMap 中:\n" + fullMap);
+
+        String scopedMap = tool.execute(Map.of("mode", "map", "path", "vault_excluded"));
+        assertFalse(scopedMap.contains("SecretEngine"), "显式指向被 .pilotignore 排除的目录也不得泄露符号:\n" + scopedMap);
+    }
 }

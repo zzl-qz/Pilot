@@ -133,17 +133,7 @@ public final class OutboundDlpGate {
         if (ctx.hits == 0) {
             return new GateResult(payload, false, effectiveMode, 0, Set.of());
         }
-        Set<String> categories = Set.copyOf(ctx.categories);
-        String safeEndpoint = sanitizeEndpoint(endpoint);
-        if (effectiveMode == Mode.BLOCK) {
-            LOGGER.warn("出站 DLP 门禁已阻断发往 {} 的模型请求（mode=block, hits={}, categories={}）", safeEndpoint, ctx.hits,
-                categories);
-            throw new ModelClientException(ModelFailureKind.PERMANENT,
-                "出站 DLP 门禁已阻断发往外部模型的请求（endpoint=" + safeEndpoint + "，检测到 " + ctx.hits + " 处疑似明文凭据，类别="
-                    + String.join(",", categories) + "）。请移除凭据，或调整 " + ENV_MODE + "=redact/off。");
-        }
-        LOGGER.warn("出站 DLP 门禁已对发往 {} 的模型请求执行脱敏（mode=redact, hits={}, categories={}）", safeEndpoint, ctx.hits,
-            categories);
+        Set<String> categories = reportOrBlockHit(endpoint, effectiveMode, ctx);
         return new GateResult(sanitized, true, effectiveMode, ctx.hits, categories);
     }
 
@@ -183,6 +173,12 @@ public final class OutboundDlpGate {
         if (ctx.hits == 0) {
             return request;
         }
+        reportOrBlockHit(endpoint, effectiveMode, ctx);
+        return new WireRequest(request.model(), updated == null ? messages : List.copyOf(updated), request.tools(),
+            request.timeout(), request.idleTimeout(), request.attributes());
+    }
+
+    private static Set<String> reportOrBlockHit(URI endpoint, Mode effectiveMode, ScanContext ctx) {
         Set<String> categories = Set.copyOf(ctx.categories);
         String safeEndpoint = sanitizeEndpoint(endpoint);
         if (effectiveMode == Mode.BLOCK) {
@@ -194,8 +190,7 @@ public final class OutboundDlpGate {
         }
         LOGGER.warn("出站 DLP 门禁已对发往 {} 的模型请求执行脱敏（mode=redact, hits={}, categories={}）", safeEndpoint, ctx.hits,
             categories);
-        return new WireRequest(request.model(), updated == null ? messages : List.copyOf(updated), request.tools(),
-            request.timeout(), request.idleTimeout(), request.attributes());
+        return categories;
     }
 
     @SuppressWarnings("unchecked")
@@ -394,6 +389,9 @@ public final class OutboundDlpGate {
         if (OPAQUE_REPLAY_KEYS.contains(lower)) {
             return true;
         }
+        if ("thinking".equals(lower) && isAnthropicThinkingBlock(parent)) {
+            return true;
+        }
         if ("url".equals(lower) && value instanceof String text && text.startsWith("data:image/")) {
             return true;
         }
@@ -413,6 +411,9 @@ public final class OutboundDlpGate {
         if (OPAQUE_REPLAY_KEYS.contains(lower)) {
             return true;
         }
+        if ("thinking".equals(lower) && isAnthropicThinkingJsonBlock(parent)) {
+            return true;
+        }
         if ("url".equals(lower) && value != null && value.isString() && value.asString().startsWith("data:image/")) {
             return true;
         }
@@ -424,6 +425,21 @@ public final class OutboundDlpGate {
             return parent.has("mimeType") || parent.has("mime_type") || parent.has("media_type");
         }
         return false;
+    }
+
+    private static boolean isAnthropicThinkingBlock(Map<?, ?> parent) {
+        if ("thinking".equals(parent.get("type"))) {
+            return true;
+        }
+        return parent.get("signature") instanceof String sig && !sig.isBlank();
+    }
+
+    private static boolean isAnthropicThinkingJsonBlock(ObjectNode parent) {
+        if ("thinking".equals(parent.path("type").asString(""))) {
+            return true;
+        }
+        JsonNode sig = parent.get("signature");
+        return sig != null && sig.isString() && !sig.asString("").isBlank();
     }
 
     private static String sanitizeString(String text, ScanContext ctx) {

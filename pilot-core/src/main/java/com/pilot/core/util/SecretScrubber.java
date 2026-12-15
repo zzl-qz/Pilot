@@ -1,6 +1,8 @@
 package com.pilot.core.util;
 
+import java.util.Base64;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -27,7 +29,9 @@ public final class SecretScrubber {
         .compile("(?i)(https?://qyapi\\.weixin\\.qq\\.com/cgi-bin/webhook/send\\?[^\\s\"'<>]*?key=)([^\\s\"'&<>]{8,})");
     private static final Pattern SLACK_WEBHOOK =
         Pattern.compile("(?i)(https?://hooks\\.slack\\.com/services/)[A-Za-z0-9]+/[A-Za-z0-9]+/[A-Za-z0-9]{12,}");
-    private static final Pattern AUTH_SCHEME = Pattern.compile("(?i)(\\b(?:bearer|basic)\\s+)[A-Za-z0-9._~+/=-]{6,}");
+    private static final Pattern AUTH_SCHEME = Pattern.compile("(?i)(\\b(?:bearer|basic)\\s+)([A-Za-z0-9._~+/=-]{6,})");
+    private static final Pattern AUTH_HEADER_PREFIX =
+        Pattern.compile("(?i)(?:^|[\\r\\n\\s\"'{,(])authorization\\\\?[\"']?\\s*[:=]\\s*\\\\?[\"']?$");
     private static final Pattern URL_CREDENTIALS = Pattern.compile(
         "(?i)\\b((?:https?|socks5?|ftp|postgres(?:ql)?|mysql|mongodb(?:\\+srv)?|rediss?|amqps?)://)([^:/@\\s]+):([^/@\\s]{2,})@");
     private static final Pattern JSON_SECRET = Pattern.compile(
@@ -69,6 +73,8 @@ public final class SecretScrubber {
         "true", "false", "string", "number", "boolean", "object", "undefined", "empty", "default", "example", "sample",
         "changeme", "placeholder", "your_api_key", "your-api-key", "your_secret", "your-secret", "your_token",
         "your-token", "your_password", "your-password", "password", "secret", "token", "apikey", "api_key");
+    private static final List<String> SAFE_VALUE_PREFIXES =
+        List.of("${", "$", "process.env.", "System.get", "os.environ", "os.getenv");
 
     /** 出站 DLP 文本扫描结果：包含确定性脱敏后的文本、命中计数与脱敏类别。 */
     public record OutboundScanResult(String text, int hitCount, Set<String> categories) {
@@ -130,7 +136,7 @@ public final class SecretScrubber {
         result = replaceLoopCounting(WECOM_WEBHOOK, result, "$1" + MASK, "webhook_url", hits, categories);
         result = replaceCounting(SLACK_WEBHOOK, result, "$1" + MASK, "webhook_url", hits, categories);
         result = replaceCounting(URL_CREDENTIALS, result, "$1$2:" + MASK + "@", "url_credentials", hits, categories);
-        result = replaceCounting(AUTH_SCHEME, result, "$1" + MASK, "auth_header", hits, categories);
+        result = replaceOutboundAuthScheme(result, hits, categories);
         result = replaceCounting(KNOWN_PREFIX, result, MASK, "provider_key", hits, categories);
         result = replaceCounting(JWT, result, MASK, "jwt", hits, categories);
         result = replaceCounting(AZURE_ACCOUNT_KEY, result, "$1$2" + MASK, "cloud_signature", hits, categories);
@@ -225,30 +231,121 @@ public final class SecretScrubber {
         return out.toString();
     }
 
+    private static String replaceOutboundAuthScheme(String input, int[] hits, Set<String> categories) {
+        Matcher matcher = AUTH_SCHEME.matcher(input);
+        if (!matcher.find()) {
+            return input;
+        }
+        StringBuilder out = new StringBuilder();
+        boolean changed = false;
+        do {
+            String schemePrefix = matcher.group(1);
+            String token = matcher.group(2);
+            if (isOutboundAuthCredential(input, matcher.start(), schemePrefix, token)) {
+                hits[0]++;
+                categories.add("auth_header");
+                changed = true;
+                matcher.appendReplacement(out, "$1" + MASK);
+            } else {
+                matcher.appendReplacement(out, Matcher.quoteReplacement(matcher.group(0)));
+            }
+        } while (matcher.find());
+        if (!changed) {
+            return input;
+        }
+        matcher.appendTail(out);
+        return out.toString();
+    }
+
+    private static boolean isOutboundAuthCredential(String input, int matchStart, String schemePrefix, String token) {
+        if (isSafeNonSecretValue(token)) {
+            return false;
+        }
+        boolean isBasic = schemePrefix.regionMatches(true, 0, "basic", 0, 5);
+        if (isLikelyCredentialToken(token, isBasic)) {
+            return true;
+        }
+        return hasAuthorizationHeaderPrefix(input, matchStart) && !isPureLowercaseWord(token);
+    }
+
+    private static boolean isLikelyCredentialToken(String token, boolean isBasic) {
+        if (isBasic && isBasicUserPassBase64(token)) {
+            return true;
+        }
+        if (JWT.matcher(token).matches()) {
+            return true;
+        }
+        boolean hasUpper = false;
+        boolean hasLower = false;
+        boolean hasDigit = false;
+        for (int i = 0; i < token.length(); i++) {
+            char c = token.charAt(i);
+            if (c >= 'A' && c <= 'Z') {
+                hasUpper = true;
+            } else if (c >= 'a' && c <= 'z') {
+                hasLower = true;
+            } else if (c >= '0' && c <= '9') {
+                hasDigit = true;
+            }
+        }
+        if (hasDigit && (hasUpper || hasLower) && token.length() >= 8) {
+            return true;
+        }
+        return token.endsWith("=") && token.length() >= 8 && hasUpper && hasLower;
+    }
+
+    private static boolean isBasicUserPassBase64(String token) {
+        if (token.length() < 8 || (token.length() & 3) != 0) {
+            return false;
+        }
+        byte[] decoded;
+        try {
+            decoded = Base64.getDecoder().decode(token);
+        } catch (IllegalArgumentException notBase64) {
+            return false;
+        }
+        if (decoded.length < 3) {
+            return false;
+        }
+        int colonIdx = -1;
+        for (int i = 0; i < decoded.length; i++) {
+            int b = decoded[i] & 0xFF;
+            if (b < 0x20 || b > 0x7E) {
+                return false;
+            }
+            if (b == ':' && colonIdx < 0) {
+                colonIdx = i;
+            }
+        }
+        return colonIdx > 0 && colonIdx < decoded.length - 1;
+    }
+
+    private static boolean hasAuthorizationHeaderPrefix(String input, int matchStart) {
+        int start = Math.max(0, matchStart - 32);
+        String prefix = input.substring(start, matchStart);
+        return AUTH_HEADER_PREFIX.matcher(prefix).find();
+    }
+
+    private static boolean isPureLowercaseWord(String token) {
+        for (int i = 0; i < token.length(); i++) {
+            char c = token.charAt(i);
+            if (c < 'a' || c > 'z') {
+                return false;
+            }
+        }
+        return !token.isEmpty();
+    }
+
     private static boolean isSafeNonSecretValue(String rawValue) {
         if (rawValue == null) {
             return true;
         }
-        String stripped = rawValue.strip();
-        if ((stripped.startsWith("\"") && stripped.endsWith("\""))
-            || (stripped.startsWith("'") && stripped.endsWith("'"))
-            || (stripped.startsWith("\\\"") && stripped.endsWith("\\\""))) {
-            int trim = stripped.startsWith("\\\"") ? 2 : 1;
-            if (stripped.length() >= trim * 2) {
-                stripped = stripped.substring(trim, stripped.length() - trim).strip();
-            }
-        }
-        if (stripped.isEmpty() || stripped.length() < 4) {
+        String stripped = stripOuterQuotes(rawValue.strip());
+        if (stripped.length() < 4) {
             return true;
         }
         String lower = stripped.toLowerCase(Locale.ROOT);
-        if (SAFE_PLACEHOLDER_VALUES.contains(lower)) {
-            return true;
-        }
-        if (stripped.startsWith("${") || stripped.startsWith("$")
-            || (stripped.startsWith("<") && stripped.endsWith(">")) || stripped.startsWith("process.env.")
-            || stripped.startsWith("System.get") || stripped.startsWith("os.environ")
-            || stripped.startsWith("os.getenv")) {
+        if (SAFE_PLACEHOLDER_VALUES.contains(lower) || isEnvOrTemplateExpression(stripped)) {
             return true;
         }
         // 避免误杀常见代码成员访问与函数调用（如 req.getPassword()、config.apiKey）
@@ -256,5 +353,29 @@ public final class SecretScrubber {
             return true;
         }
         return lower.matches("x{3,}|\\*{3,}");
+    }
+
+    private static String stripOuterQuotes(String value) {
+        if (value.startsWith("\\\"") && value.endsWith("\\\"") && value.length() >= 4) {
+            return value.substring(2, value.length() - 2).strip();
+        }
+        boolean doubleQuoted = value.startsWith("\"") && value.endsWith("\"");
+        boolean singleQuoted = value.startsWith("'") && value.endsWith("'");
+        if ((doubleQuoted || singleQuoted) && value.length() >= 2) {
+            return value.substring(1, value.length() - 1).strip();
+        }
+        return value;
+    }
+
+    private static boolean isEnvOrTemplateExpression(String value) {
+        if (value.startsWith("<") && value.endsWith(">")) {
+            return true;
+        }
+        for (String prefix : SAFE_VALUE_PREFIXES) {
+            if (value.startsWith(prefix)) {
+                return true;
+            }
+        }
+        return false;
     }
 }

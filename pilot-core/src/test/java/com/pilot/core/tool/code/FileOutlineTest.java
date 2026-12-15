@@ -393,4 +393,50 @@ class FileOutlineTest {
         CodeSymbolTool fallbackOnly = new CodeSymbolTool(() -> true, p -> "L1: stub");
         assertTrue(fallbackOnly.execute(Map.of("mode", "references", "query", "ping")).startsWith("ERROR:"));
     }
+
+    @Test
+    void enforcesPilotignoreAndSensitiveFileGuardAcrossOutlineSearchAndReferences() throws Exception {
+        Files.createDirectories(workspace.resolve("src"));
+        Files.createDirectories(workspace.resolve("private_vault"));
+        Files.writeString(workspace.resolve(".pilotignore"), "private_vault/\nignored_file.java\n");
+        Files.writeString(workspace.resolve("src/VisibleService.java"), """
+            public class VisibleService {
+                public void executePublicFlow() {}
+            }
+            """);
+        Files.writeString(workspace.resolve("private_vault/VaultSecret.java"), """
+            public class VaultSecret {
+                public void executePublicFlow() {}
+                public void hiddenVaultToken() {}
+            }
+            """);
+        Files.writeString(workspace.resolve("ignored_file.java"), """
+            public class IgnoredOnlyClass {
+                public void hiddenIgnoredMethod() {}
+            }
+            """);
+
+        CodeSymbolTool tool = new CodeSymbolTool(new PathValidator(workspace));
+
+        String blockedOutline = tool.execute(Map.of("path", "private_vault/VaultSecret.java"));
+        assertTrue(blockedOutline.startsWith("ERROR:") && blockedOutline.contains(".pilotignore"), blockedOutline);
+        assertFalse(blockedOutline.contains("hiddenVaultToken"), blockedOutline);
+        assertFalse(blockedOutline.contains("executePublicFlow"), blockedOutline);
+
+        String blockedFileOutline = tool.execute(Map.of("path", "ignored_file.java"));
+        assertTrue(blockedFileOutline.startsWith("ERROR:") && blockedFileOutline.contains(".pilotignore"),
+            blockedFileOutline);
+
+        String searchHidden = tool.execute(Map.of("mode", "search", "query", "hiddenVaultToken"));
+        assertTrue(searchHidden.startsWith("未找到匹配符号"), "被 .pilotignore 排除目录中的符号不得被搜索命中: " + searchHidden);
+        assertFalse(searchHidden.contains("VaultSecret.java"), searchHidden);
+
+        String searchIgnoredFile = tool.execute(Map.of("mode", "search", "query", "IgnoredOnlyClass"));
+        assertTrue(searchIgnoredFile.startsWith("未找到匹配符号"), "被 .pilotignore 排除的文件不得被搜索命中: " + searchIgnoredFile);
+        assertFalse(searchIgnoredFile.contains("ignored_file.java"), searchIgnoredFile);
+
+        String refs = tool.execute(Map.of("mode", "references", "query", "executePublicFlow"));
+        assertTrue(refs.contains("src/VisibleService.java"), refs);
+        assertFalse(refs.contains("VaultSecret"), "被 .pilotignore 排除的文件不得出现在 references 结果中: " + refs);
+    }
 }

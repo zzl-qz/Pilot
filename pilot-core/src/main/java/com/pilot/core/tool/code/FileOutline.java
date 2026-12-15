@@ -25,6 +25,7 @@ import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import com.pilot.core.permission.SensitiveFileGuard;
 import com.pilot.core.tool.file.SearchTool;
 import com.pilot.core.util.FileNames;
 import com.pilot.core.util.Texts;
@@ -96,6 +97,15 @@ public final class FileOutline {
             file = paths.resolve(rawPath);
         } catch (RuntimeException e) {
             return "ERROR: " + e.getMessage();
+        }
+        SensitiveFileGuard.Decision guardDecision =
+            SensitiveFileGuard.forWorkspace(paths.root()).checkFile(rawPath, file);
+        if (guardDecision.blocked()) {
+            String display = paths.display(file);
+            if (guardDecision.reason() == SensitiveFileGuard.BlockReason.WORKSPACE_IGNORE) {
+                return "ERROR: 拒绝提取被忽略规则排除的文件大纲: " + display + "（命中 " + guardDecision.source() + "）";
+            }
+            return "ERROR: 拒绝提取敏感凭据或密钥文件大纲: " + display + "（受 SensitiveFileGuard 保护）";
         }
         if (!Files.exists(file)) {
             return "ERROR: 文件不存在: " + rawPath;
@@ -249,14 +259,18 @@ public final class FileOutline {
 
     private void walkFiles(List<Path> rootsToScan, AtomicInteger scannedFiles, AtomicBoolean capped, long deadline,
         Consumer<Path> fileConsumer) {
+        SensitiveFileGuard.WorkspaceGuard sensitiveGuard = SensitiveFileGuard.forWorkspace(paths.root());
         for (Path base : rootsToScan) {
             if (capped.get()) {
                 break;
             }
             if (Files.isRegularFile(base)) {
-                if (paths.allows(base)) {
+                if (paths.allows(base) && !sensitiveGuard.isFileBlocked(base)) {
                     fileConsumer.accept(base);
                 }
+                continue;
+            }
+            if (sensitiveGuard.isDirectoryBlocked(base)) {
                 continue;
             }
             try {
@@ -272,7 +286,7 @@ public final class FileOutline {
                                 String dirName = dir.getFileName().toString();
                                 if (attrs.isSymbolicLink() || attrs.isOther()
                                     || SearchTool.SKIPPED_DIRECTORIES.contains(dirName) || dirName.startsWith(".")
-                                    || !paths.allowsDirectory(dir)) {
+                                    || !paths.allowsDirectory(dir) || sensitiveGuard.isDirectoryBlocked(dir)) {
                                     return FileVisitResult.SKIP_SUBTREE;
                                 }
                             }
@@ -286,7 +300,7 @@ public final class FileOutline {
                                 return FileVisitResult.TERMINATE;
                             }
                             if (!attrs.isRegularFile() || attrs.isSymbolicLink() || attrs.size() > MAX_SCAN_FILE_BYTES
-                                || !paths.allows(file)) {
+                                || !paths.allows(file) || sensitiveGuard.isFileBlocked(file)) {
                                 return FileVisitResult.CONTINUE;
                             }
                             fileConsumer.accept(file);

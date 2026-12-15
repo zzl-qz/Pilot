@@ -65,6 +65,9 @@ public final class SensitiveFileGuard {
             return false;
         }
         String normalized = normalizeRaw(rawPath);
+        if (containsSensitiveDirectorySegment(normalized)) {
+            return true;
+        }
         int slash = normalized.lastIndexOf('/');
         String name = slash >= 0 ? normalized.substring(slash + 1) : normalized;
         if (name.isEmpty() || SAFE_ENV_TEMPLATES.contains(name)) {
@@ -77,9 +80,6 @@ public final class SensitiveFileGuard {
             if (name.endsWith(ext)) {
                 return true;
             }
-        }
-        if (containsSensitiveDirectorySegment(normalized)) {
-            return true;
         }
         if (isSourceOrDocExtension(name)) {
             return false;
@@ -463,34 +463,11 @@ public final class SensitiveFileGuard {
         for (int i = 0; i < len; i++) {
             char ch = pattern.charAt(i);
             if (ch == '*') {
-                if (i + 1 < len && pattern.charAt(i + 1) == '*') {
-                    i++;
-                    if (i + 1 < len && pattern.charAt(i + 1) == '/') {
-                        i++;
-                        regex.append("(?:.*/)?");
-                    } else {
-                        regex.append(".*");
-                    }
-                } else {
-                    regex.append("[^/]*");
-                }
+                i = appendWildcard(pattern, i, regex);
             } else if (ch == '?') {
                 regex.append("[^/]");
             } else if (ch == '[') {
-                int close = pattern.indexOf(']', i + 1);
-                if (close < 0) {
-                    regex.append("\\[");
-                } else {
-                    String content = pattern.substring(i + 1, close);
-                    regex.append('[');
-                    if (content.startsWith("!") || content.startsWith("^")) {
-                        regex.append('^');
-                        content = content.substring(1);
-                    }
-                    regex.append(content.replace("\\", "\\\\"));
-                    regex.append(']');
-                    i = close;
-                }
+                i = appendCharacterClass(pattern, i, regex);
             } else if ("\\.[]{}()+-^$|".indexOf(ch) >= 0) {
                 regex.append('\\').append(ch);
             } else {
@@ -499,5 +476,36 @@ public final class SensitiveFileGuard {
         }
         regex.append('$');
         return Pattern.compile(regex.toString(), Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    }
+
+    private static int appendWildcard(String pattern, int index, StringBuilder regex) {
+        int next = index + 1;
+        if (next >= pattern.length() || pattern.charAt(next) != '*') {
+            regex.append("[^/]*");
+            return index;
+        }
+        int afterDoubleStar = next + 1;
+        if (afterDoubleStar < pattern.length() && pattern.charAt(afterDoubleStar) == '/') {
+            regex.append("(?:.*/)?");
+            return afterDoubleStar;
+        }
+        regex.append(".*");
+        return next;
+    }
+
+    private static int appendCharacterClass(String pattern, int openIndex, StringBuilder regex) {
+        int close = pattern.indexOf(']', openIndex + 1);
+        if (close < 0) {
+            regex.append("\\[");
+            return openIndex;
+        }
+        String content = pattern.substring(openIndex + 1, close);
+        regex.append('[');
+        if (content.startsWith("!") || content.startsWith("^")) {
+            regex.append('^');
+            content = content.substring(1);
+        }
+        regex.append(content.replace("\\", "\\\\")).append(']');
+        return close;
     }
 }

@@ -128,6 +128,56 @@ class OutboundDlpGateTest {
     }
 
     @Test
+    void preservesAnthropicSignedThinkingBlockWithoutBreakingSignatureInMapAndJsonNode() throws Exception {
+        String rawThinking =
+            "Reviewing Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123def456 and sk-thinking-12345678";
+        String signature = "EqQBCgIYAhIMsignatureOpaque123";
+        Map<String, Object> thinkingOnly =
+            Map.of("model", "claude-sonnet", "messages", List.of(Map.of("role", "assistant", "content",
+                List.of(Map.of("type", "thinking", "thinking", rawThinking, "signature", signature)))));
+
+        OutboundDlpGate.GateResult mapRedact =
+            OutboundDlpGate.evaluate(REMOTE_ANTHROPIC, thinkingOnly, OutboundDlpGate.Mode.REDACT);
+        assertFalse(mapRedact.triggered(), "签名 thinking 块内容不得触发脱敏以防破坏 Anthropic 签名校验");
+        assertSame(thinkingOnly, mapRedact.payload());
+        OutboundDlpGate.GateResult mapBlock =
+            OutboundDlpGate.evaluate(REMOTE_ANTHROPIC, thinkingOnly, OutboundDlpGate.Mode.BLOCK);
+        assertFalse(mapBlock.triggered(), "block 模式下签名 thinking 块也不得被误判阻断");
+
+        JsonNode jsonPayload = mapper.readTree("""
+            {
+              "model": "claude-sonnet",
+              "messages": [
+                {
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "thinking",
+                      "thinking": "Authorization: Basic dXNlcjpwYXNz and sk-thinking-99999999",
+                      "signature": "sig_json_opaque_456"
+                    },
+                    {
+                      "type": "text",
+                      "text": "visible secret sk-visible-88888888"
+                    }
+                  ]
+                }
+              ]
+            }
+            """);
+        OutboundDlpGate.GateResult jsonRedact =
+            OutboundDlpGate.evaluate(REMOTE_ANTHROPIC, jsonPayload, OutboundDlpGate.Mode.REDACT);
+        assertTrue(jsonRedact.triggered());
+        JsonNode cleaned = (JsonNode)jsonRedact.payload();
+        JsonNode content = cleaned.path("messages").path(0).path("content");
+        assertEquals("Authorization: Basic dXNlcjpwYXNz and sk-thinking-99999999",
+            content.path(0).path("thinking").asString(), "JsonNode 中的签名 thinking 文本必须保持原样");
+        assertEquals("sig_json_opaque_456", content.path(0).path("signature").asString());
+        assertFalse(content.path(1).path("text").asString().contains("sk-visible-88888888"),
+            "同消息中非 thinking 的可见文本仍应正常脱敏");
+    }
+
+    @Test
     void blockModeThrowsClearExceptionWithoutLeakingSecretAndOffModePassesThrough() {
         String secret = "sk-live-super-secret-99999999";
         Map<String, Object> body =

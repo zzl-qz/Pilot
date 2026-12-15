@@ -41,6 +41,9 @@ class SensitiveFileGuardTest {
         assertFalse(SensitiveFileGuard.isSensitivePath("README.md"));
         assertTrue(SensitiveFileGuard.isSensitivePath("deploy\\.ENV.PRODUCTION"));
         assertTrue(SensitiveFileGuard.isSensitivePath("C:\\repo\\.SSH\\ID_RSA"));
+        assertTrue(SensitiveFileGuard.isSensitivePath(".ssh/.env.example"), "敏感目录下的 .env.example 仍必须判为敏感路径");
+        assertTrue(SensitiveFileGuard.isSensitivePath("C:\\repo\\.SSH\\.env.example"));
+        assertTrue(SensitiveFileGuard.isSensitivePath(".aws/.env.sample"));
         assertTrue(SensitiveFileGuard.isSensitiveDirectory(".ssh"));
         assertTrue(SensitiveFileGuard.isSensitiveDirectory("sub\\.AWS"));
     }

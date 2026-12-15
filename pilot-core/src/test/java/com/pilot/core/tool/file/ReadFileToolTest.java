@@ -14,6 +14,8 @@ import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import com.pilot.core.edit.LineFingerprint;
 import com.pilot.core.tool.SnapshotSink;
@@ -22,6 +24,8 @@ import com.pilot.core.tool.runtime.ReadTracker;
 import com.pilot.core.workspace.PathValidator;
 
 class ReadFileToolTest {
+    private static final Logger LOGGER = LoggerFactory.getLogger(ReadFileToolTest.class);
+
     @TempDir
     Path workspace;
 
@@ -431,8 +435,8 @@ class ReadFileToolTest {
             String aliasResult = tool.execute(Map.of("path", "alias-private.txt"));
             assertTrue(aliasResult.startsWith("ERROR:"), aliasResult);
             assertFalse(aliasResult.contains("confidential-memo"), aliasResult);
-        } catch (UnsupportedOperationException | IOException ignored) {
-            // 非符号链接环境跳过
+        } catch (UnsupportedOperationException | IOException symlinkUnsupported) {
+            LOGGER.debug("当前环境不支持符号链接，跳过别名穿透校验: {}", symlinkUnsupported.getMessage());
         }
     }
 }

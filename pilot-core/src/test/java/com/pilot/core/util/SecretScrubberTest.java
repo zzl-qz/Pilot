@@ -197,4 +197,34 @@ class SecretScrubberTest {
         assertFalse(SecretScrubber.containsSecretPattern("class LTAIConfigurationManager {}"));
         assertFalse(SecretScrubber.containsSecretPattern("class AKIDAuthenticationProvider {}"));
     }
+
+    @Test
+    void scrubForOutboundPreservesNormalBasicAndBearerPhrasesWhileRedactingRealAuthCredentials() {
+        String normalProse = """
+            Use basic authentication or basic config for local development.
+            Run basic validation on basic example payloads and check the bearer header.
+            Supports Basic Authentication and Bearer Header documentation notes.
+            Avoid flagging basic base64 or basic oauth2 descriptions.
+            """;
+        SecretScrubber.OutboundScanResult safeResult = SecretScrubber.scrubForOutbound(normalProse);
+        assertEquals(0, safeResult.hitCount(), "正常英文词组不得触发出站 AUTH_SCHEME 误杀: " + safeResult);
+        assertEquals(normalProse, safeResult.text());
+
+        String jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123def456";
+        String realAuth = """
+            Authorization: Bearer %s
+            Authorization: Basic dXNlcjpwYXNz
+            Authorization: Basic dXNlcjpzZWNyZXQ=
+            Authorization: Bearer tok_abcdef1234567890
+            standalone=Basic dXNlcjpwYXNz
+            """.formatted(jwt);
+        SecretScrubber.OutboundScanResult scrubbed = SecretScrubber.scrubForOutbound(realAuth);
+        assertEquals(5, scrubbed.hitCount(), "真实 Bearer/Basic 凭据必须全部命中脱敏: " + scrubbed);
+        assertFalse(scrubbed.text().contains(jwt), scrubbed.text());
+        assertFalse(scrubbed.text().contains("dXNlcjpwYXNz"), scrubbed.text());
+        assertFalse(scrubbed.text().contains("dXNlcjpzZWNyZXQ="), scrubbed.text());
+        assertFalse(scrubbed.text().contains("tok_abcdef1234567890"), scrubbed.text());
+        assertTrue(scrubbed.text().contains("Authorization: Bearer ***"), scrubbed.text());
+        assertTrue(scrubbed.text().contains("Authorization: Basic ***"), scrubbed.text());
+    }
 }
