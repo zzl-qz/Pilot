@@ -7,6 +7,7 @@ import { useStore } from '../../../store.js';
 import { Icon } from '../../Icon.jsx';
 import { ActionButton } from '../../ui/ActionButton.js';
 import { IconActionButton } from '../../ui/IconActionButton.js';
+import { SelectField } from '../../ui/SelectField.js';
 import type { GitFeedbackBanner } from './shared.jsx';
 export type GitActionRunner = (
   action: () => Promise<{
@@ -355,9 +356,10 @@ export const GitToolsDrawer = memo(function GitToolsDrawer({
         </div>
       </div>
       <div className="git-history-list git-tools-body">
-        <label className="git-tools-branch">
-          <span>切换分支</span>
-          <select
+        <div className="git-tools-branch">
+          <SelectField
+            label="切换分支"
+            size="sm"
             aria-label="切换本地分支"
             disabled={gitBusy || running || !branchList.length}
             value={branches?.current || ''}
@@ -380,8 +382,8 @@ export const GitToolsDrawer = memo(function GitToolsDrawer({
                 {branch}
               </option>
             ))}
-          </select>
-        </label>
+          </SelectField>
+        </div>
         <form
           className="git-tools-stash-form"
           onSubmit={(event) => {

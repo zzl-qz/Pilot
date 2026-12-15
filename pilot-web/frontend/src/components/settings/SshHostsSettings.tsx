@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { ActionButton } from '../ui/ActionButton.js';
 import { EmptyState } from '../ui/EmptyState.js';
 import { PanelHeader } from '../ui/PanelHeader.js';
+import { SelectField } from '../ui/SelectField.js';
+import { SkeletonLines } from '../ui/Skeleton.js';
 import { StatusPill } from '../ui/StatusPill.js';
 import { apiFetch } from '../../api.js';
 import './SshHostsSettings.css';
@@ -321,15 +323,18 @@ export function SshHostsSettings({
                   onChange={e => updateDraftField(field.key, e.target.value)} />
               </label>
             ))}
-            <label className="ssh-field" htmlFor="ssh-field-strict">
-              <span className="ssh-field__label">主机密钥策略</span>
-              <select id="ssh-field-strict" className="ssh-field__select" value={draft.strictHostKeyChecking}
-                onChange={e => updateDraftField('strictHostKeyChecking', e.target.value)}>
-                <option value="accept-new">accept-new（首次自动信任）</option>
-                <option value="yes">yes（严格校验 known_hosts）</option>
-                <option value="no">no（仅内网临时调试）</option>
-              </select>
-            </label>
+            <SelectField
+              id="ssh-field-strict"
+              label="主机密钥策略"
+              size="md"
+              wrapperClassName="ssh-field"
+              value={draft.strictHostKeyChecking}
+              onChange={e => updateDraftField('strictHostKeyChecking', e.target.value)}
+            >
+              <option value="accept-new">accept-new（首次自动信任）</option>
+              <option value="yes">yes（严格校验 known_hosts）</option>
+              <option value="no">no（仅内网临时调试）</option>
+            </SelectField>
           </div>
           <label className="ssh-field" htmlFor="ssh-field-notes">
             <span className="ssh-field__label">备注</span>
@@ -338,14 +343,14 @@ export function SshHostsSettings({
           </label>
           <div className="ssh-host-form__actions">
             <ActionButton size="sm" variant="secondary" disabled={busy} onClick={() => setDraft(null)}>取消</ActionButton>
-            <ActionButton id="ssh-host-save-btn" type="submit" size="sm" variant="primary" disabled={busy}>
-              {busy ? '保存中…' : '保存主机'}
+            <ActionButton id="ssh-host-save-btn" type="submit" size="sm" variant="primary" loading={busy} loadingLabel="保存中…">
+              保存主机
             </ActionButton>
           </div>
         </form>
       )}
 
-      {showLoading && <div className="ssh-hosts-banner" role="status">正在加载 SSH 远程主机配置…</div>}
+      {showLoading && <div className="ssh-hosts-banner"><SkeletonLines lines={3} compact label="正在加载 SSH 远程主机配置…" /></div>}
       {showEmpty && (
         <EmptyState
           title="尚未配置远程 Linux 开发机"

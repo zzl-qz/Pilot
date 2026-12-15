@@ -5,6 +5,8 @@ import { api } from "../../api.js";
 import { errorInfo } from "../../lib/errors.js";
 import { useStore } from "../../store.js";
 import { ActionButton } from "../ui/ActionButton.js";
+import { SelectField } from "../ui/SelectField.js";
+import { SkeletonLines } from "../ui/Skeleton.js";
 
 export const MEMORY_TYPE_LABELS: Record<MemoryTypeName, string> = {
   feedback: '协作偏好',
@@ -198,7 +200,7 @@ export function MemorySettings() {
         项目根：{overview.projectRoot}（项目标识 <code>{overview.projectKey}</code>）· 数据目录：<code>{overview.storagePath}</code>
       </p>}
       <p className="settings-status">记忆仅作为线索参考；涉及代码路径或配置时，模型仍会先查证最新源码。</p>
-      {loading && <p className="settings-status" role="status">正在读取记忆…</p>}
+      {loading && <SkeletonLines lines={3} compact label="正在读取记忆…" />}
       {error && <div className="settings-inline-actions">
         <p className="settings-status" role="alert">{error}</p>
         <ActionButton size="sm" variant="ghost" label="重试" onClick={() => void load()} />
@@ -209,19 +211,15 @@ export function MemorySettings() {
         if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault();
       }}>
         <div className="settings-field-grid">
-          <label className="settings-native-field">作用域
-            <select value={editor.scope} disabled={Boolean(editor.editingSlug) || busy}
-              onChange={event => setEditor(current => current && ({ ...current, scope: event.target.value as MemoryScope }))}>
-              <option value="project">当前项目</option>
-              <option value="user">个人全局</option>
-            </select>
-          </label>
-          <label className="settings-native-field">类型
-            <select value={editor.type} disabled={busy}
-              onChange={event => setEditor(current => current && ({ ...current, type: event.target.value as MemoryTypeName }))}>
-              {TYPE_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
-            </select>
-          </label>
+          <SelectField label="作用域" size="lg" value={editor.scope} disabled={Boolean(editor.editingSlug) || busy}
+            onChange={event => setEditor(current => current && ({ ...current, scope: event.target.value as MemoryScope }))}>
+            <option value="project">当前项目</option>
+            <option value="user">个人全局</option>
+          </SelectField>
+          <SelectField label="类型" size="lg" value={editor.type} disabled={busy}
+            onChange={event => setEditor(current => current && ({ ...current, type: event.target.value as MemoryTypeName }))}>
+            {TYPE_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+          </SelectField>
         </div>
         <TextInput id="memory-editor-title" label="标题（可选，80 字以内）" width="100%" value={editor.title} isDisabled={busy}
           onChange={title => setEditor(current => current && ({ ...current, title }))} />
@@ -234,8 +232,8 @@ export function MemorySettings() {
           onChange={why => setEditor(current => current && ({ ...current, why }))} />
         <div className="settings-form-actions">
           <ActionButton type="button" variant="ghost" label="取消" disabled={busy} onClick={() => setEditor(null)} />
-          <ActionButton type="submit" variant="primary" label={submitLabel}
-            disabled={busy || !editor.note.trim()} />
+          <ActionButton type="submit" variant="primary" label={submitLabel} loading={busy}
+            disabled={!editor.note.trim()} />
         </div>
       </form>}
     </section>

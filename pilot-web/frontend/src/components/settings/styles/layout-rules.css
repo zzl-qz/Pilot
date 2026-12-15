@@ -344,7 +344,7 @@
   color: var(--ink-primary);
 }
 
-#settings :is(.settings-native-field input, .settings-native-field select, .settings-section-select select) {
+#settings :is(.settings-native-field input, .settings-native-field select:not(.pilot-select-field__control), .settings-section-select select:not(.pilot-select-field__control)) {
   width: 100%;
   min-width: 0;
   padding: 6px 10px;
@@ -356,14 +356,14 @@
   appearance: none;
 }
 
-#settings :is(.settings-native-field input, .settings-native-field select, .settings-section-select select):focus {
+#settings :is(.settings-native-field input, .settings-native-field select:not(.pilot-select-field__control), .settings-section-select select:not(.pilot-select-field__control)):focus {
   outline: none;
   border-color: var(--border-focus);
   box-shadow: var(--focus-shadow);
 }
 
-#settings .settings-section-select select,
-#settings .settings-native-field select {
+#settings .settings-section-select select:not(.pilot-select-field__control),
+#settings .settings-native-field select:not(.pilot-select-field__control) {
   padding-inline-end: var(--space-7);
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='gray' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E");
   background-repeat: no-repeat;

@@ -1,6 +1,7 @@
 import { useId } from 'react';
 import { Field } from '@astryxdesign/core/Field';
 import type { ModelProfileView } from '../../types/api.js';
+import { SelectField } from '../ui/SelectField.js';
 import {
   modelProfileOptions,
   REASONING_EFFORT_OPTIONS,
@@ -32,9 +33,9 @@ export function ScheduleModelFields({
   return (
     <div className="schedule-model-grid">
       <Field label="模型预设" inputID={profileFieldId} isDisabled={disabled} width="100%">
-        <select
+        <SelectField
           id={profileFieldId}
-          className="automation-native-control"
+          size="lg"
           disabled={disabled}
           value={modelProfileId}
           onChange={event => onModelProfileChange(event.target.value)}
@@ -42,12 +43,12 @@ export function ScheduleModelFields({
           {options.map(([key, text]) => (
             <option key={key} value={key}>{text}</option>
           ))}
-        </select>
+        </SelectField>
       </Field>
       <Field label="推理力度" inputID={effortFieldId} isDisabled={disabled} width="100%">
-        <select
+        <SelectField
           id={effortFieldId}
-          className="automation-native-control"
+          size="lg"
           disabled={disabled}
           value={reasoningEffort}
           onChange={event => onReasoningEffortChange(event.target.value as ReasoningEffort)}
@@ -55,7 +56,7 @@ export function ScheduleModelFields({
           {REASONING_EFFORT_OPTIONS.map(([key, text]) => (
             <option key={key} value={key}>{text}</option>
           ))}
-        </select>
+        </SelectField>
       </Field>
     </div>
   );

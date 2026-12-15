@@ -916,9 +916,10 @@ export function BrowserSettings() {
                 id="browser-cdp-save"
                 type="submit"
                 variant="primary"
-                label={saving ? '保存中…' : '保存并生效'}
-                disabled={saving || probing || launching}
-                aria-busy={saving}
+                label="保存并生效"
+                loadingLabel="保存中…"
+                loading={saving}
+                disabled={probing || launching}
               />
             </div>
           </div>

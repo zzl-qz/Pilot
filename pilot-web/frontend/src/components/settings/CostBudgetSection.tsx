@@ -142,8 +142,10 @@ export function CostBudgetSection() {
           id="save-budget-btn"
           variant="primary"
           size="sm"
-          label={busy ? '保存中…' : '保存预算上限'}
-          disabled={busy || Boolean(validationError) || !dirty}
+          label="保存预算上限"
+          loadingLabel="保存中…"
+          loading={busy}
+          disabled={Boolean(validationError) || !dirty}
           onClick={() => {
             if (parsedRun.ok && parsedDaily.ok) {
               void submitBudget(parsedRun.value, parsedDaily.value);

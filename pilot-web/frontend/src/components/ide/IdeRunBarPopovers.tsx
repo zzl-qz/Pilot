@@ -5,7 +5,7 @@ import type { ActiveRun, BreakpointSpec } from '../../lib/ide/ide-api.js';
 import { useIdeStore } from '../../lib/ide/ide-store.js';
 import { useStore } from '../../store.js';
 import { Icon } from '../Icon.js';
-import { ActionButton, IconActionButton, StatusPill } from '../ui/index.js';
+import { ActionButton, IconActionButton, SelectField, StatusPill } from '../ui/index.js';
 import { IdeRunKindIcon } from './IdeIcons.js';
 import {
   DEBUG_KIND_OPTIONS,
@@ -375,17 +375,17 @@ export function IdeRunConfigEditorPopover({
               onChange={(e) => setDraft((prev) => ({ ...prev, name: e.target.value }))}
             />
           </label>
-          <label className="ide-field">
-            <span>类型</span>
-            <select
-              value={draft.kind}
-              onChange={(e) => setDraft((prev) => ({ ...prev, kind: e.target.value }))}
-            >
-              {RUN_CONFIG_KIND_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>{opt.label}</option>
-              ))}
-            </select>
-          </label>
+          <SelectField
+            label="类型"
+            size="sm"
+            wrapperClassName="ide-field"
+            value={draft.kind}
+            onChange={(e) => setDraft((prev) => ({ ...prev, kind: e.target.value }))}
+          >
+            {RUN_CONFIG_KIND_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>{opt.label}</option>
+            ))}
+          </SelectField>
         </div>
 
         {isCompound ? (
@@ -430,17 +430,17 @@ export function IdeRunConfigEditorPopover({
                   onChange={(e) => setDraft((prev) => ({ ...prev, debugCommand: e.target.value }))}
                 />
               </label>
-              <label className="ide-field">
-                <span>调试协议</span>
-                <select
-                  value={draft.debugKind}
-                  onChange={(e) => setDraft((prev) => ({ ...prev, debugKind: e.target.value }))}
-                >
-                  {DEBUG_KIND_OPTIONS.map((opt) => (
-                    <option key={opt.value || 'auto'} value={opt.value}>{opt.label}</option>
-                  ))}
-                </select>
-              </label>
+              <SelectField
+                label="调试协议"
+                size="sm"
+                wrapperClassName="ide-field"
+                value={draft.debugKind}
+                onChange={(e) => setDraft((prev) => ({ ...prev, debugKind: e.target.value }))}
+              >
+                {DEBUG_KIND_OPTIONS.map((opt) => (
+                  <option key={opt.value || 'auto'} value={opt.value}>{opt.label}</option>
+                ))}
+              </SelectField>
             </div>
 
             <div className="ide-form-row-2">

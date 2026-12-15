@@ -571,3 +571,15 @@ test('Full-site bare <button> whitelist guard (strictly ErrorBoundary:3 + DiffVi
   assert.deepEqual(rootBarrels, [], `Root @astryxdesign/core barrel forbidden: ${rootBarrels.join(', ')}`);
   assert.deepEqual(badRoleActive, [], `Do not pass active on role=option/menuitem/tab/treeitem/radio: ${badRoleActive.join(', ')}`);
 });
+
+test('Full-site bare <select> guard enforces SelectField primitive everywhere', () => {
+  const files = walkJsxFiles(resolve(root, 'src')).sort();
+  const bareSelects = [];
+  for (const full of files) {
+    const rel = relative(root, full).replace(/\\/g, '/');
+    if (rel === 'src/components/ui/SelectField.tsx') continue;
+    const clean = stripJsComments(readFileSync(full, 'utf8'));
+    if (/<select\b/.test(clean)) bareSelects.push(rel);
+  }
+  assert.deepEqual(bareSelects, [], `Use SelectField instead of raw <select>: ${bareSelects.join(', ')}`);
+});

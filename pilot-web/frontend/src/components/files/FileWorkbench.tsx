@@ -13,6 +13,7 @@ import {
   changeHint, emptyPdfForm, formatLabel, formatMoment, pdfOperations, type PdfForm
 } from './file-workbench.js';
 import { StructuredDocumentView } from './StructuredDocumentView.jsx';
+import { SelectField } from '../ui/SelectField.js';
 import { Icon } from '../Icon.jsx';
 import { ActionButton } from '../ui/ActionButton.js';
 import { EmptyState } from '../ui/EmptyState.js';
@@ -419,10 +420,10 @@ export default function FileWorkbench() {
                     onChange={(event) => setForm({ ...form, keep: event.target.value })} /></label>
                   <label>删除页 <input aria-label="删除页" placeholder="2,9" value={form.drop}
                     onChange={(event) => setForm({ ...form, drop: event.target.value })} /></label>
-                  <label>旋转角度 <select aria-label="旋转角度" value={form.rotateDegrees}
+                  <SelectField label="旋转角度" size="sm" aria-label="旋转角度" value={form.rotateDegrees}
                     onChange={(event) => setForm({ ...form, rotateDegrees: event.target.value })}>
                     {['90', '-90', '180', '-180', '270', '-270', '0'].map((value) => <option key={value} value={value}>{value}°</option>)}
-                  </select></label>
+                  </SelectField>
                   <label>旋转页 <input aria-label="旋转页" placeholder="1,4" value={form.rotatePages}
                     onChange={(event) => setForm({ ...form, rotatePages: event.target.value })} /></label>
                   <label>水印（仅 ASCII） <input aria-label="水印" placeholder="DRAFT" value={form.watermark}

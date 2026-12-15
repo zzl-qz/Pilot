@@ -10,6 +10,7 @@ import { formatDateTime } from '../../lib/date-format.js';
 import { useStore } from '../../store.js';
 import { ActionButton } from '../ui/ActionButton.js';
 import { EmptyState } from '../ui/EmptyState.js';
+import { SelectField } from '../ui/SelectField.js';
 import { StatusPill } from '../ui/StatusPill.js';
 import { AutomationDialog } from './AutomationDialog.jsx';
 import { ScheduleModelFields } from './ScheduleModelFields.jsx';
@@ -223,14 +224,14 @@ function RecurringDialog() {
                   <ScheduleModelFields profiles={profiles} modelProfileId={editProfileId} reasoningEffort={editEffort}
                     onModelProfileChange={setEditProfileId} onReasoningEffortChange={setEditEffort} disabled={busy} />
                   <Field label="错过策略" inputID={`${misfireFieldId}-${row.id}`} isDisabled={busy} width="100%">
-                    <select id={`${misfireFieldId}-${row.id}`} className="automation-native-control" disabled={busy}
+                    <SelectField id={`${misfireFieldId}-${row.id}`} size="lg" disabled={busy}
                       value={editMisfire} onChange={event => setEditMisfire(event.target.value)}>
                       <option value="ONCE">合并补执行一次</option>
                       <option value="SKIP">跳过，等下一次</option>
-                    </select>
+                    </SelectField>
                   </Field>
                   <div className="automation-actions">
-                    <ActionButton variant="primary" label="保存修改" type="submit" disabled={busy} />
+                    <ActionButton variant="primary" label="保存修改" loadingLabel="保存中…" loading={busy} type="submit" />
                     <ActionButton variant="ghost" label="取消" disabled={busy} onClick={() => setEditingId(null)} />
                   </div>
                 </form>

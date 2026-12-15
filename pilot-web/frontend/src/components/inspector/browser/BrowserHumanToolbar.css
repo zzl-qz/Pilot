@@ -199,8 +199,7 @@
   border-top: 1px solid var(--border-subtle);
 }
 
-.browser-human-input,
-.browser-human-select {
+.browser-human-input {
   height: var(--control-xs);
   padding: 0 var(--space-2);
   border: 1px solid var(--border-default);
@@ -211,8 +210,7 @@
   min-width: 0;
 }
 
-.browser-human-input:focus-visible,
-.browser-human-select:focus-visible { outline: none; border-color: var(--border-focus); box-shadow: var(--focus-shadow); }
+.browser-human-input:focus-visible { outline: none; border-color: var(--border-focus); box-shadow: var(--focus-shadow); }
 
 .browser-human-handoff {
   gap: 6px;

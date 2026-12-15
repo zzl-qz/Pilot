@@ -184,8 +184,8 @@ export function AgentProfilesSettings() {
       </label>
       <div className="settings-form-actions">
         <ActionButton variant="secondary" label="取消" disabled={busy} onClick={() => { setDraft(null); setStatus(""); setFailure(false); }} />
-        <ActionButton id="agent-profile-save" type="submit" variant="primary" label={busy ? "保存中…" : "保存用户级角色"}
-          disabled={busy || !draft.name.trim()} aria-busy={busy} />
+        <ActionButton id="agent-profile-save" type="submit" variant="primary" label="保存用户级角色"
+          loadingLabel="保存中…" loading={busy} disabled={!draft.name.trim()} />
       </div>
     </form>}
   </section>;

@@ -22,6 +22,7 @@ import { Icon } from "./Icon.jsx";
 import { Modal } from "./Modal.jsx";
 import { ActionButton } from "./ui/ActionButton.js";
 import { IconActionButton } from "./ui/IconActionButton.js";
+import { SelectField } from "./ui/SelectField.js";
 import { ModelOptions, useModelDiscovery } from "./model/ModelDiscovery.jsx";
 import { ModelSaveFeedback, useModelForm } from "./model/ModelForm.jsx";
 import { ModelProfiles } from "./model/ModelProfiles.js";
@@ -242,16 +243,22 @@ export function SettingsModal() {
               placeholder="查找设置或控件…" autoComplete="off" hasSpellCheck={false} hasClear
               startIcon={<Icon name="search" />} value={navQuery} onChange={setNavQuery}
               onKeyDown={(event) => handleSearchKeyDown(event)} />
-            <label className="settings-section-select">
-              分类
-              <select value={section.id} aria-label="设置分类" aria-controls="settings-page" onChange={event => navigate(event.target.value)}>
-                {SECTION_GROUPS.map((group) => (
-                  <optgroup key={group.id} label={group.label}>
-                    {group.items.map(item => <option key={item.id} value={item.id}>{navLabel(item)}</option>)}
-                  </optgroup>
-                ))}
-              </select>
-            </label>
+            <SelectField
+              size="sm"
+              wrapperClassName="settings-section-select"
+              label="分类"
+              hideLabel
+              aria-label="设置分类"
+              aria-controls="settings-page"
+              value={section.id}
+              onChange={event => navigate(event.target.value)}
+            >
+              {SECTION_GROUPS.map((group) => (
+                <optgroup key={group.id} label={group.label}>
+                  {group.items.map(item => <option key={item.id} value={item.id}>{navLabel(item)}</option>)}
+                </optgroup>
+              ))}
+            </SelectField>
           </div>
           {navQuery.trim() && filteredItems.length > 0 && (
             <div className="settings-mobile-matches" role="region" aria-label="匹配的设置分类">
@@ -632,10 +639,10 @@ function ModelSettings() {
               onConfirm: clearKey
             })} />
           <div>
-            <ActionButton id="settings-model-fetch" variant="secondary" label={discovery.probing ? '探测中…' : '探测可用模型'} disabled={saving || discovery.probing}
-              aria-busy={discovery.probing} onClick={discovery.probe} />
-            <ActionButton id="settings-model-save" type="submit" label={saving ? '保存中…' : '保存'} variant="primary"
-              disabled={saving || !name.trim()} aria-busy={saving} />
+            <ActionButton id="settings-model-fetch" variant="secondary" label="探测可用模型" loadingLabel="探测中…" loading={discovery.probing}
+              disabled={saving} onClick={discovery.probe} />
+            <ActionButton id="settings-model-save" type="submit" label="保存" loadingLabel="保存中…" loading={saving} variant="primary"
+              disabled={!name.trim()} />
           </div>
         </div>
         <ModelSaveFeedback id="settings-model-save-feedback" feedback={feedback} />

@@ -3,6 +3,7 @@ import { apiJson } from '../../../api.js';
 import { humanizeError } from '../../../lib/errors.js';
 import { ActionButton } from '../../ui/ActionButton.js';
 import { IconActionButton } from '../../ui/IconActionButton.js';
+import { SelectField } from '../../ui/SelectField.js';
 import { StatusPill } from '../../ui/StatusPill.js';
 import './BrowserHumanToolbar.css';
 
@@ -438,15 +439,15 @@ export function BrowserHumanToolbar({
             <span className="browser-human-note">{activeHandoff.reason || '完成登录或验证后，可一键保存档案并续跑'}</span>
           </div>
           <div className="browser-human-handoff-controls">
-            <select className="browser-human-select" aria-label="选择保存登录态的账号档案" value={handoffProfile} disabled={busy} onChange={(e) => setHandoffProfile(e.target.value)}>
+            <SelectField size="xs" className="browser-human-select" aria-label="选择保存登录态的账号档案" value={handoffProfile} disabled={busy} onChange={(e) => setHandoffProfile(e.target.value)}>
               {profiles.map((p) => <option key={p.id} value={p.id}>{`${p.label} (${p.id})`}</option>)}
-            </select>
+            </SelectField>
             <label className="browser-human-check">
               <input type="checkbox" checked={rememberSite} disabled={busy || !handoffHost} onChange={(e) => setRememberSite(e.target.checked)} />
               <span>记住该站点使用此档案</span>
             </label>
-            <ActionButton variant="primary" size="xs" disabled={!sessionId || busy} onClick={handleResumeWithProfile}>
-              {busy ? '保存并恢复中…' : '我已完成登录/验证，保存档案并继续当前标签'}
+            <ActionButton variant="primary" size="xs" loading={busy} loadingLabel="保存并恢复中…" disabled={!sessionId} onClick={handleResumeWithProfile}>
+              我已完成登录/验证，保存档案并继续当前标签
             </ActionButton>
           </div>
         </div>

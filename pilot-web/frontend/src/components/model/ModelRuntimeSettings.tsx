@@ -10,7 +10,9 @@ import { errorInfo } from '../../lib/errors.js';
 import { EFFORT_LABELS, modelRuntimeControls, requestTimeoutOptions } from '../../lib/model-settings.js';
 import React, { useEffect, useRef, useState } from 'react';
 import { api } from '../../api.js';
-import { Button } from '@astryxdesign/core/Button';
+import { ActionButton } from '../ui/ActionButton.js';
+import { SelectField } from '../ui/SelectField.js';
+import { SkeletonLines } from '../ui/Skeleton.js';
 import '../request-usage.css';
 
 function withPricing(data: S.ModelRuntimeSettingsView): RuntimeView {
@@ -97,10 +99,10 @@ export function ModelRuntimeSettings({ model, endpoint }: { model: string; endpo
     && !['glm', 'deepseek'].includes(value.effective?.provider);
   return <details className="request-runtime-settings settings-group settings-disclosure" open>
     <summary>模型协议与请求设置</summary>
-    {!value && !error && <p className="settings-status" role="status">正在读取模型配置…</p>}
+    {!value && !error && <SkeletonLines lines={3} compact label="正在读取模型配置…" />}
     {!value && error && <div className="settings-inline-actions">
       <p className="settings-status" role="alert">{error}</p>
-      <Button label="重试" onClick={() => setRefresh(count => count + 1)} />
+      <ActionButton size="sm" variant="secondary" label="重试" onClick={() => setRefresh(count => count + 1)} />
     </div>}
     {value && controls && <form onSubmit={save} onInvalidCapture={event => {
       const group = (event.target as HTMLElement).closest('details');
@@ -111,16 +113,16 @@ export function ModelRuntimeSettings({ model, endpoint }: { model: string; endpo
       <fieldset className="settings-runtime-form settings-form" disabled={busy} aria-busy={busy}>
         <p className="settings-status" role="status">已生效 · <strong>{value.model}</strong>{controls.summary && ` · ${controls.summary}`}</p>
         <div className="settings-field-grid">
-          <label className="settings-native-field">模型供应商<select value={provider} onChange={e => update({ provider: e.target.value })}>
+          <SelectField label="模型供应商" size="lg" value={provider} onChange={e => update({ provider: e.target.value })}>
             {!Object.hasOwn(controls.providers, provider) && <option disabled value={provider}>{provider}（不可用）</option>}
             {Object.entries(controls.providers).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
-          </select></label>
-          <label className="settings-native-field">协议与网页搜索<select value={searchMode} onChange={e => update({ webSearchMode: e.target.value })}>
+          </SelectField>
+          <SelectField label="协议与网页搜索" size="lg" value={searchMode} onChange={e => update({ webSearchMode: e.target.value })}>
             <option value="auto">自动识别协议与搜索能力</option>
             <option value="local">始终使用 Pilot 本地搜索</option>
             {controls.protocols.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
-          </select></label>
-          {!gemini && <label className="settings-native-field">推理力度<select value={effort}
+          </SelectField>
+          {!gemini && <SelectField label="推理力度" size="lg" value={effort}
             disabled={changingEndpoint || (controls.efforts.length === 1 && !effort)}
             onChange={e => {
               const next = e.target.value;
@@ -131,8 +133,8 @@ export function ModelRuntimeSettings({ model, endpoint }: { model: string; endpo
             {!controls.efforts.some(item => item.value === effort) &&
               <option disabled value={effort}>{EFFORT_LABELS[effort] || effort}（原选择，当前不可用）</option>}
             {controls.efforts.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}
-          </select></label>}
-          {(controls.legacy || gemini || messagesMode) && <label className="settings-native-field">思考模式<select value={mode} disabled={changingEndpoint}
+          </SelectField>}
+          {(controls.legacy || gemini || messagesMode) && <SelectField label="思考模式" size="lg" value={mode} disabled={changingEndpoint}
             onChange={e => {
               const thinkingMode = e.target.value;
               if (controls.legacy) return update({ thinkingMode });
@@ -142,7 +144,7 @@ export function ModelRuntimeSettings({ model, endpoint }: { model: string; endpo
             {(!gemini || mode === 'adaptive') && <option value="adaptive">自适应思考</option>}
             <option value="enabled">{gemini ? '请求思考内容' : '开启（固定预算）'}</option>
             <option value="off">关闭</option>
-          </select></label>}
+          </SelectField>}
         </div>
         {changingEndpoint && <p className="settings-status">保存供应商和协议后，按新配置刷新推理选项。</p>}
         {controls.hint && <p className="settings-status">{controls.hint}</p>}
@@ -168,9 +170,9 @@ export function ModelRuntimeSettings({ model, endpoint }: { model: string; endpo
             </>}
             <p className="settings-status">单价单位为每百万 Token，留空表示未知，0 表示免费。</p>
             <div className="settings-field-grid">
-              <label className="settings-native-field">币种<select value={value.form.pricing.currency || 'USD'} onChange={e => price('currency', e.target.value)}>
+              <SelectField label="币种" size="lg" value={value.form.pricing.currency || 'USD'} onChange={e => price('currency', e.target.value)}>
                 {['USD', 'CNY', 'EUR', 'GBP'].map(currency => <option key={currency}>{currency}</option>)}
-              </select></label>
+              </SelectField>
               <label className="settings-native-field">报价来源<input maxLength={300} value={value.form.pricing.source || ''} placeholder="例如：网关报价，2026-11" onChange={e => price('source', e.target.value)} /></label>
               {RATE_FIELDS.map(([key, label]) => <label key={key} className="settings-native-field">{label}<input type="number" min="0" max="1000000" step="any"
                 aria-label={`${label}每百万 token 单价`} value={value.form.pricing[key] ?? ''} placeholder="未知" onChange={e => price(key, e.target.value)} /></label>)}
@@ -182,24 +184,24 @@ export function ModelRuntimeSettings({ model, endpoint }: { model: string; endpo
           <summary>缓存、兼容与压缩</summary>
           <div className="settings-form">
             <div className="settings-field-grid">
-              <label className="settings-native-field">缓存策略<select value={value.form.cacheMode || 'auto'} onChange={e => update({ cacheMode: e.target.value })}>
+              <SelectField label="缓存策略" size="lg" value={value.form.cacheMode || 'auto'} onChange={e => update({ cacheMode: e.target.value })}>
                 <option value="auto">按端点能力自动选择</option><option value="explicit">显式缓存标记</option><option value="none">不附加缓存参数</option>
-              </select></label>
-              <label className="settings-native-field">显式缓存有效期<select value={value.form.cacheTtl || ''} onChange={e => update({ cacheTtl: e.target.value })}>
+              </SelectField>
+              <SelectField label="显式缓存有效期" size="lg" value={value.form.cacheTtl || ''} onChange={e => update({ cacheTtl: e.target.value })}>
                 <option value="">端点默认</option><option value="5m">5 分钟</option><option value="1h">1 小时</option>
-              </select></label>
+              </SelectField>
             </div>
             <div className="settings-field-grid">
               {([['instructionMessages', '支持对话中的系统提示词更新'], ['streamUsage', '流式请求启用精确用量统计']] as const).map(([key, label]) =>
-                <label className="settings-native-field" key={key}>{label}<select value={value.form[key] == null ? 'auto' : String(value.form[key])}
+                <SelectField key={key} label={label} size="lg" value={value.form[key] == null ? 'auto' : String(value.form[key])}
                   onChange={e => update({ [key]: e.target.value === 'auto' ? null : e.target.value === 'true' })}>
                   <option value="auto">按端点能力</option><option value="true">已确认支持</option><option value="false">不支持</option>
-                </select></label>)}
-              <label className="settings-native-field">上下文压缩<select value={compaction} onChange={e => update({ compactionMode: e.target.value })}>
+                </SelectField>)}
+              <SelectField label="上下文压缩" size="lg" value={compaction} onChange={e => update({ compactionMode: e.target.value })}>
                 {localSupported && <option value="auto">自动{compaction === 'auto' && local ? ' · 本地提取' : ''}</option>}
                 {localSupported && <option value="local">本地提取，不请求模型</option>}
                 <option value="short">模型摘要 · 短摘录</option><option value="prefix">模型摘要 · 优先复用前缀</option>
-              </select></label>
+              </SelectField>
             </div>
             {local && <p className="settings-status">本地压缩保留任务要求、文件线索和验证记录。后续对话仍将精简后的上下文发给当前模型。</p>}
             <p className="settings-status">端点的自动缓存不受“不附加缓存参数”选项控制。自定义能力需与网关协议一致。</p>
@@ -207,9 +209,9 @@ export function ModelRuntimeSettings({ model, endpoint }: { model: string; endpo
         </details>
         <div className="settings-form-actions">
           {(provider !== 'auto' || searchMode !== 'auto' || effort || mode !== 'auto' || (localSupported && compaction !== 'auto')) &&
-            <Button label="恢复自动" type="button" onClick={() => update({ provider: 'auto', webSearchMode: 'auto', thinkingMode: 'auto', reasoningEffort: '',
+            <ActionButton size="md" variant="secondary" label="恢复自动" type="button" onClick={() => update({ provider: 'auto', webSearchMode: 'auto', thinkingMode: 'auto', reasoningEffort: '',
               ...(localSupported && { compactionMode: 'auto' }) })} />}
-          <Button label={busy ? '正在保存…' : '保存请求设置'} type="submit" isDisabled={busy} />
+          <ActionButton size="md" variant="primary" label="保存请求设置" loadingLabel="正在保存…" loading={busy} type="submit" />
         </div>
       </fieldset>
       {(error || notice) && <p ref={feedback} className="settings-status runtime-feedback" role={error ? 'alert' : 'status'}>{error || notice}</p>}

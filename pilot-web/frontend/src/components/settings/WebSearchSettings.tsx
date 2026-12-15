@@ -7,6 +7,7 @@ import { api } from "../../api.js";
 import { useStore } from "../../store.js";
 import { Icon } from "../Icon.jsx";
 import { ActionButton } from "../ui/ActionButton.js";
+import { SelectField } from "../ui/SelectField.js";
 import { StatusPill } from "../ui/StatusPill.js";
 
 const EFFECTIVE_PROVIDER_LABELS: Record<string, string> = {
@@ -398,16 +399,13 @@ export function WebSearchSettings() {
         <TextInput id="web-search-test-query" label="测试关键词" size="lg" width="100%"
           value={testQuery} onChange={setTestQuery} isDisabled={testing}
           placeholder="输入关键词，例如 Spring Boot 3" />
-        <label className="settings-native-field">
-          分类
-          <select value={testCategory} disabled={testing} onChange={event => setTestCategory(event.target.value)}>
-            <option value="general">综合</option>
-            <option value="news">新闻</option>
-            <option value="it">技术 / 代码</option>
-            <option value="science">学术</option>
-          </select>
-        </label>
-        <ActionButton type="submit" variant="primary" label={testing ? '测试中…' : '测试搜索'} disabled={testing} />
+        <SelectField label="分类" size="lg" value={testCategory} disabled={testing} onChange={event => setTestCategory(event.target.value)}>
+          <option value="general">综合</option>
+          <option value="news">新闻</option>
+          <option value="it">技术 / 代码</option>
+          <option value="science">学术</option>
+        </SelectField>
+        <ActionButton type="submit" variant="primary" label="测试搜索" loadingLabel="测试中…" loading={testing} />
       </form>
       {testError && <p className="settings-status" role="alert">{testError}</p>}
       {testResult && (

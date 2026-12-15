@@ -12,6 +12,7 @@ import { useStore } from '../../store.js';
 import type { ScheduledTask } from '../../types/server.js';
 import { ActionButton } from '../ui/ActionButton.js';
 import { EmptyState } from '../ui/EmptyState.js';
+import { SelectField } from '../ui/SelectField.js';
 import { StatusPill } from '../ui/StatusPill.js';
 import { AutomationDialog } from './AutomationDialog.jsx';
 import { ScheduleModelFields } from './ScheduleModelFields.jsx';
@@ -91,9 +92,9 @@ function ScheduleSelect({ label, value, options, onChange, disabled }: {
 }) {
   const id = useId();
   return <Field label={label} inputID={id} isDisabled={disabled} width="100%">
-    <select id={id} className="automation-native-control" disabled={disabled} value={value} onChange={event => onChange(event.target.value)}>
+    <SelectField id={id} size="lg" disabled={disabled} value={value} onChange={event => onChange(event.target.value)}>
       {options.map(([key, text]) => <option key={key} value={key}>{text}</option>)}
-    </select>
+    </SelectField>
   </Field>;
 }
 

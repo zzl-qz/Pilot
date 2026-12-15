@@ -496,8 +496,8 @@ function McpAddForm({ initial, onCancel, onDone }: {
       </div>
     </>}
     <div className="settings-inline-actions">
-      <ActionButton id="mcp-add-submit" type="submit" variant="primary" label={busy ? '保存中…' : (isEdit ? '保存修改' : '保存服务器')}
-        disabled={!canSubmit} />
+      <ActionButton id="mcp-add-submit" type="submit" variant="primary" label={isEdit ? '保存修改' : '保存服务器'}
+        loadingLabel="保存中…" loading={busy} disabled={!canSubmit} />
       {onCancel && <ActionButton type="button" variant="ghost" label="取消" disabled={busy} onClick={onCancel} />}
     </div>
     <p className="settings-status" role={hasError ? 'alert' : 'status'}>{hint}</p>
