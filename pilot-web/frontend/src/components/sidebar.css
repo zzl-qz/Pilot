@@ -458,19 +458,75 @@ html[data-theme] body .sidebar .session-row .session-item.pilot-btn {
   padding-right: var(--space-2);
 }
 
+html[data-theme] body .sidebar .session-item.pilot-btn.has-substatus {
+  padding-block: 5px;
+}
+
 html[data-theme] body .sidebar .session-item.pilot-btn > span {
   width: 100%;
   min-width: 0;
   justify-content: flex-start;
-  gap: var(--space-1);
+  gap: 6px;
 }
 
-html[data-theme] body .sidebar .session-item.pilot-btn > span > span:has(.session-title) {
+html[data-theme] body .sidebar .session-item.pilot-btn.has-substatus > span {
+  align-items: flex-start;
+}
+
+html[data-theme] body .sidebar .session-item.pilot-btn > span > span:has(.session-copy) {
   flex: 1 1 auto;
   min-width: 0;
   text-align: left;
   overflow: hidden;
+}
+
+html[data-theme] body .sidebar .session-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  width: 100%;
+}
+
+html[data-theme] body .sidebar .session-title {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 18px;
+}
+
+html[data-theme] body .sidebar .session-substatus-row {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  line-height: 1.25;
+}
+
+html[data-theme] body .sidebar .session-substatus {
+  font-size: var(--text-xs);
+  font-weight: 500;
+  line-height: 1.25;
+  white-space: nowrap;
+  color: var(--ink-tertiary);
+}
+
+html[data-theme] body .sidebar .session-substatus.tone-info {
+  color: var(--accent-primary);
+}
+
+html[data-theme] body .sidebar .session-substatus.tone-ok {
+  color: var(--status-ok-ink);
+}
+
+html[data-theme] body .sidebar .session-substatus.tone-warn {
+  color: var(--status-warn-ink);
+}
+
+html[data-theme] body .sidebar .session-substatus.tone-danger {
+  color: var(--status-danger-ink);
 }
 
 html[data-theme] body .sidebar .session-item.pilot-btn:not(.is-active):hover {
@@ -511,7 +567,9 @@ html[data-theme] body .sidebar .session-meta {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
+  min-height: 18px;
   margin-left: auto;
+  line-height: 18px;
   transition: opacity var(--motion-fast) var(--motion-ease);
 }
 
@@ -523,19 +581,11 @@ html[data-theme] body .sidebar .session-time {
   line-height: 1;
 }
 
-/* 悬停 / 键盘聚焦 / 菜单展开时整组淡出右侧状态与时间，彻底避免与行尾「…」重影碰撞 */
+/* 悬停 / 键盘聚焦 / 菜单展开时淡出右侧时间戳与置顶图标，彻底避免与行尾「…」重影碰撞 */
 html[data-theme] body .sidebar .session-row:is(:hover, :focus-within) .session-meta,
 html[data-theme] body .sidebar .session-row:has(.session-more[aria-expanded="true"]) .session-meta {
   opacity: 0;
   pointer-events: none;
-}
-
-html[data-theme] body .sidebar .session-pending-badge.pilot-status-pill,
-html[data-theme] body .sidebar .session-status-badge.pilot-status-pill {
-  min-height: 18px;
-  padding: 0 6px;
-  font-size: var(--text-xs);
-  line-height: 1;
 }
 
 /* Antigravity 风格前置语义状态图标（替代原始纯色圆点） */
@@ -548,6 +598,10 @@ html[data-theme] body .sidebar .session-status-glyph {
   height: 14px;
   color: var(--ink-tertiary);
   transition: color var(--motion-fast) var(--motion-ease), opacity var(--motion-fast) var(--motion-ease);
+}
+
+html[data-theme] body .sidebar .session-item.has-substatus .session-status-glyph {
+  margin-top: 2px;
 }
 
 html[data-theme] body .sidebar .session-status-glyph svg {
@@ -586,32 +640,6 @@ html[data-theme] body .sidebar .session-status-glyph .session-glyph-spin {
   animation: spin 0.85s linear infinite;
 }
 
-/* 未读徽标：无活跃状态胶囊时显示轻量文字胶囊，有活跃胶囊时收紧为高对比强调条 */
-html[data-theme] body .sidebar .session-unread {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 18px;
-  padding: 0 6px;
-  border-radius: var(--radius-full);
-  border: 1px solid var(--status-ok-border);
-  background: var(--status-ok-bg);
-  color: var(--status-ok-ink);
-  font-size: var(--text-xs);
-  font-weight: 500;
-  line-height: 1;
-}
-
-html[data-theme] body .sidebar .session-unread:empty {
-  width: 6px;
-  height: 6px;
-  min-height: 6px;
-  padding: 0;
-  border: 0;
-  background: var(--accent-primary);
-}
-
 html[data-theme] body .sidebar .session-pin {
   flex: none;
   display: inline-flex;
@@ -631,6 +659,11 @@ html[data-theme] body .sidebar .session-more {
   border-radius: var(--radius-xs);
   color: var(--ink-tertiary);
   transition: opacity var(--motion-fast) var(--motion-ease), background-color var(--motion-fast) var(--motion-ease), color var(--motion-fast) var(--motion-ease);
+}
+
+html[data-theme] body .sidebar .session-row.has-substatus .session-more {
+  top: 0;
+  transform: none;
 }
 
 html[data-theme] body .sidebar .session-more:hover {

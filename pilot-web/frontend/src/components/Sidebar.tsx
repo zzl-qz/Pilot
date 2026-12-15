@@ -1016,42 +1016,28 @@ const SessionRow = memo(function SessionRow({ session, isActive, visible, onActi
 
   const visual = resolveSessionStatusVisual(status, hasPendingApproval, hasPendingQuestion, Boolean(session.unread));
   const showUnreadBadge = Boolean(session.unread && !visual.isPendingBadge);
+  const unreadLabel = visual.glyph === 'completed' ? '新结果' : '未读';
+  const hasSubstatus = !blank && Boolean(visual.badgeLabel || showUnreadBadge);
   const leadingIcon = blank
     ? <span className="session-new-icon" aria-hidden="true"><Icon name="plus" /></span>
     : <SessionStatusGlyph kind={visual.glyph} tone={visual.tone} unread={Boolean(session.unread)} label={statusLabel} />;
-  const endMeta = !blank ? (
+  const endMeta = !blank && (session.pinned || relativeTime) ? (
     <span className="session-meta">
-      {visual.badgeLabel && (
-        <StatusPill
-          tone={visual.badgeTone}
-          size="sm"
-          className={visual.isPendingBadge
-            ? `session-pending-badge ${visual.pendingKind === 'approval' ? 'is-approval' : 'is-question'}`
-            : `session-status-badge is-${visual.glyph}`}
-        >
-          {visual.badgeLabel}
-        </StatusPill>
-      )}
       {session.pinned && <span className="session-pin" aria-label="已置顶"><Icon name="pin" /></span>}
-      {showUnreadBadge && (
-        <span className="session-unread" title="未读" aria-label="未读">
-          {!visual.badgeLabel && (visual.glyph === 'completed' ? '新结果' : '未读')}
-        </span>
-      )}
-      {!visual.badgeLabel && !showUnreadBadge && relativeTime && (
+      {relativeTime && (
         <span className="session-time tabular-nums" aria-hidden="true">{relativeTime}</span>
       )}
     </span>
   ) : undefined;
 
   return (
-    <li className={`session-row${session.unread ? ' is-unread' : ''}`} data-session-id={session.id}>
+    <li className={`session-row${session.unread ? ' is-unread' : ''}${hasSubstatus ? ' has-substatus' : ''}`} data-session-id={session.id}>
       <SessionMenu key={visible ? 'visible' : 'collapsed'} session={session} onAction={onAction}>
         <ActionButton
           variant="ghost"
           size="sm"
           width="100%"
-          className={`session-item${isActive ? ' is-active' : ''}${blank ? ' is-blank' : ''}${session.archived ? ' is-archived' : ''}`}
+          className={`session-item${isActive ? ' is-active' : ''}${blank ? ' is-blank' : ''}${session.archived ? ' is-archived' : ''}${hasSubstatus ? ' has-substatus' : ''}`}
           aria-current={isActive ? 'page' : undefined}
           label={titleText}
           title={rowTitle}
@@ -1059,7 +1045,33 @@ const SessionRow = memo(function SessionRow({ session, isActive, visible, onActi
           endContent={endMeta}
           onClick={() => useStore.getState().activate(session.id)}
         >
-          <span className="session-title">{blank ? '新对话' : session.title}</span>
+          <span className="session-copy">
+            <span className="session-title">{blank ? '新对话' : session.title}</span>
+            {hasSubstatus && (
+              <span className="session-substatus-row">
+                {visual.badgeLabel && (
+                  <span
+                    className={`session-substatus tone-${visual.badgeTone}${
+                      visual.isPendingBadge
+                        ? ` session-pending-badge ${visual.pendingKind === 'approval' ? 'is-approval' : 'is-question'}`
+                        : ` session-status-label is-${visual.glyph}`
+                    }`}
+                  >
+                    {visual.badgeLabel}
+                  </span>
+                )}
+                {showUnreadBadge && (
+                  <span
+                    className={`session-substatus session-unread tone-${visual.glyph === 'completed' ? 'ok' : 'info'}`}
+                    title={unreadLabel}
+                    aria-label="未读"
+                  >
+                    {visual.badgeLabel ? `· ${unreadLabel}` : unreadLabel}
+                  </span>
+                )}
+              </span>
+            )}
+          </span>
         </ActionButton>
       </SessionMenu>
     </li>
