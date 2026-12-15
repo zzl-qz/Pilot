@@ -13,7 +13,9 @@ export type IdeShortcutAction =
   | 'navigate-forward'
   | 'go-to-definition'
   | 'find-references'
+  | 'quick-fix'
   | 'close-tab'
+  | 'reopen-closed-tab'
   | 'run-current'
   | 'debug-current'
   | 'stop-current'
@@ -184,7 +186,7 @@ export function matchIdeGlobalShortcut(
 ): IdeShortcutAction | null {
   if (searchModal || modalBlocking) return null;
   const action = matchIdeShortcut(event, keymap, platform);
-  if (!action || ['go-to-definition', 'find-references', 'toggle-breakpoint'].includes(action)) return null;
+  if (!action || ['go-to-definition', 'find-references', 'toggle-breakpoint', 'quick-fix'].includes(action)) return null;
   if (action.startsWith('debug-') && action !== 'debug-current' && !activeDebugId) return null;
   return action;
 }
@@ -204,21 +206,36 @@ export function matchIdeShortcut(
   const alt = Boolean(event.altKey);
   const shift = Boolean(event.shiftKey);
 
-  // macOS JetBrains IDEA 经典运行/调试快捷键：⌃R 运行 / ⌃D 调试（使用 Ctrl 而非 Cmd）
-  if (keymap === 'jetbrains' && mac && ctrl && !meta && !alt && !shift) {
-    if (isLetterKey(event, 'r')) return 'run-current';
-    if (isLetterKey(event, 'd')) return 'debug-current';
+  // macOS 上显式使用 Ctrl 的跨方案快捷键：IDEA ⌃R/⌃D 与 VS Code ⌃G 跳行
+  if (mac && ctrl && !meta && !alt && !shift) {
+    if (keymap === 'jetbrains') {
+      if (isLetterKey(event, 'r')) return 'run-current';
+      if (isLetterKey(event, 'd')) return 'debug-current';
+    } else if (isLetterKey(event, 'g')) {
+      return 'goto-line';
+    }
   }
 
   if (otherPrimary) return null;
 
+  // 任一键位方案下通用高可用快捷键（三平台一致）
   if (mod && shift && !alt && isLetterKey(event, 'e')) return 'toggle-ide-mode';
   if (mod && shift && !alt && isLetterKey(event, 'f')) return 'find-in-files';
+  if (mod && !shift && !alt && isLetterKey(event, 'p')) return 'search-everywhere';
+  if (mod && shift && !alt && isLetterKey(event, 'o')) return 'file-structure';
+  if (mod && shift && !alt && isLetterKey(event, 't')) return 'reopen-closed-tab';
+  if (mod && !shift && !alt && (event.code === 'Period' || event.key === '.')) return 'quick-fix';
+  if (!mod && !shift && alt && (event.key === 'Enter' || event.code === 'Enter')) return 'quick-fix';
 
   if (keymap === 'vscode') {
-    if (mod && !shift && !alt && isLetterKey(event, 'p')) return 'search-everywhere';
     if (mod && !shift && !alt && (event.key === 'Tab' || event.code === 'Tab')) return 'recent-files';
-    if (mod && shift && !alt && isLetterKey(event, 'o')) return 'file-structure';
+    if (!mac && mod && !shift && !alt && isLetterKey(event, 'g')) return 'goto-line';
+    if (!mod && !shift && alt && event.key === 'ArrowLeft') return 'navigate-back';
+    if (!mod && !shift && alt && event.key === 'ArrowRight') return 'navigate-forward';
+    if (!mod && !shift && alt && isLetterKey(event, 'w')) return 'close-tab';
+    if (!mod && shift && !alt && isFunctionKey(event, 'F10')) return 'run-current';
+    if (!mod && shift && !alt && isFunctionKey(event, 'F9')) return 'debug-current';
+    if (mod && !shift && !alt && isFunctionKey(event, 'F2')) return 'stop-current';
     if (!mod && !shift && !alt && isFunctionKey(event, 'F12')) return 'go-to-definition';
     if (!mod && shift && !alt && isFunctionKey(event, 'F12')) return 'find-references';
     if (!mod && !shift && !alt && isFunctionKey(event, 'F9')) return 'toggle-breakpoint';
@@ -263,7 +280,9 @@ const JETBRAINS_MAC_SPECS: Record<IdeShortcutAction, string> = {
   'navigate-forward': 'Mod+]',
   'go-to-definition': 'Mod+B',
   'find-references': 'Alt+F7',
+  'quick-fix': 'Alt+Enter',
   'close-tab': 'Alt+W',
+  'reopen-closed-tab': 'Mod+Shift+T',
   'run-current': 'Ctrl+R',
   'debug-current': 'Ctrl+D',
   'stop-current': 'Mod+F2',
@@ -295,7 +314,9 @@ const VSCODE_SPECS: Record<IdeShortcutAction, string> = {
   'navigate-forward': 'Alt+→',
   'go-to-definition': 'F12',
   'find-references': 'Shift+F12',
+  'quick-fix': 'Mod+.',
   'close-tab': 'Alt+W',
+  'reopen-closed-tab': 'Mod+Shift+T',
   'run-current': 'Shift+F10',
   'debug-current': 'Shift+F9',
   'stop-current': 'Mod+F2',
@@ -323,7 +344,9 @@ const ACTION_LABELS: Record<IdeShortcutAction, string> = {
   'navigate-forward': '光标前进 (Forward)',
   'go-to-definition': '跳转到定义',
   'find-references': '查找所有引用',
+  'quick-fix': '快速修复 / 代码操作 (Quick Fix)',
   'close-tab': '关闭当前标签页',
+  'reopen-closed-tab': '重新打开刚关闭的标签页',
   'run-current': '运行当前配置',
   'debug-current': '调试当前配置',
   'stop-current': '停止当前运行/调试',
@@ -347,6 +370,7 @@ export function formatShortcutSpec(spec: string, platform?: string): string {
         if (token === 'Alt') return '⌥';
         if (token === 'Shift') return '⇧';
         if (token === 'Ctrl') return '⌃';
+        if (token === 'Backspace') return '⌫';
         return token;
       })
       .join('');

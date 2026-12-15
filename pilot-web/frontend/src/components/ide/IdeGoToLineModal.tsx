@@ -6,9 +6,10 @@ import { Icon } from '../Icon.js';
 import { ActionButton, IconActionButton } from '../ui/index.js';
 import { IdeIcon } from './IdeIcons.js';
 
-/** JetBrains IDEA 经典跳转到指定行:列弹窗（Go to Line:Column · ⌘L / Ctrl+G）。 */
+/** 跨平台跳转到指定行:列弹窗（Go to Line:Column，快捷键跟随当前键位方案）。 */
 export function IdeGoToLineModal() {
   const open = useIdeStore((s) => s.searchModal === 'goto-line');
+  const keymap = useIdeStore((s) => s.keymap);
   const activeTabPath = useIdeStore((s) => s.activeTabPath);
   const tabs = useIdeStore((s) => s.tabs);
   const activeTab = tabs.find((t) => t.path === activeTabPath) ?? null;
@@ -37,7 +38,7 @@ export function IdeGoToLineModal() {
   if (!open) return null;
 
   const totalLines = activeTab ? Math.max(1, activeTab.content.split('\n').length) : 1;
-  const hint = formatIdeShortcut('goto-line', 'jetbrains');
+  const hint = formatIdeShortcut('goto-line', keymap);
 
   const submit = () => {
     if (!activeTab) { close(); return; }

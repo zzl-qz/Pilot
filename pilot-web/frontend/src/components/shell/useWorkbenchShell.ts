@@ -3,6 +3,8 @@ import { errorInfo } from '../../lib/errors.js';
 import { closeStreams, useStore } from '../../store.js';
 import { isCommandActive } from '../../lib/command-tasks.js';
 import { isAltReviewShortcut, isShortcutModifier, isModalBlockingShortcuts, isSideChatShortcut, hasVisibleOverlay } from '../../lib/interaction.js';
+import { isImeComposing } from '../../lib/ime-guard.js';
+import type { IdeKeyEventLike, IdeKeymapScheme } from '../../lib/ide/ide-keymap.js';
 import { useIdeStore } from '../../lib/ide/ide-store.js';
 import { installSoundUnlock, isDndActive } from '../../lib/sound.js';
 import { watchWorkbench } from '../../lib/workbench-sync.js';
@@ -232,6 +234,53 @@ export function useDrawerFocusTrap(
   }, [appRef, sidebarOpen, narrowViewport]);
 }
 
+export type WorkbenchIdeShortcutAction =
+  | 'ide-toggle-terminal'
+  | 'shell-toggle-terminal'
+  | 'ide-toggle-bottom-dock'
+  | 'shell-toggle-inspector'
+  | 'ide-toggle-left-sidebar'
+  | 'shell-toggle-sidebar'
+  | 'shell-toggle-shortcuts'
+  | 'pass-to-editor'
+  | null;
+
+function isEventInsideCodeEditor(event: Pick<KeyboardEvent, 'target'>): boolean {
+  const target = event.target as HTMLElement | null;
+  const active = typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
+  return Boolean(target?.closest?.('.cm-editor') || active?.closest?.('.cm-editor'));
+}
+
+/** 统一仲裁宿主壳层与 IDE 模式之间的高频快捷键（Ctrl+` / Mod+J / Mod+B / Mod+/ / Mod+Shift+/）。 */
+export function resolveWorkbenchIdeShortcut(
+  event: IdeKeyEventLike,
+  opts: { ideMode: boolean; keymap: IdeKeymapScheme; insideCodeEditor: boolean; platform?: string }
+): WorkbenchIdeShortcutAction {
+  if (isImeComposing(event) || event.repeat || event.getModifierState?.('AltGraph')) return null;
+  const mod = isShortcutModifier(event, opts.platform);
+  const keyLower = typeof event.key === 'string' ? event.key.toLowerCase() : '';
+
+  if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey
+    && (event.code === 'Backquote' || event.key === '`')) {
+    return opts.ideMode ? 'ide-toggle-terminal' : 'shell-toggle-terminal';
+  }
+  if (mod && !event.shiftKey && !event.altKey && (event.code === 'KeyJ' || keyLower === 'j')) {
+    return opts.ideMode ? 'ide-toggle-bottom-dock' : 'shell-toggle-inspector';
+  }
+  if (mod && !event.shiftKey && !event.altKey && (event.code === 'KeyB' || keyLower === 'b')) {
+    if (!opts.ideMode) return 'shell-toggle-sidebar';
+    if (opts.keymap === 'jetbrains' && opts.insideCodeEditor) return 'pass-to-editor';
+    return 'ide-toggle-left-sidebar';
+  }
+  if (mod && !event.shiftKey && !event.altKey && (event.code === 'Slash' || event.key === '/')) {
+    return opts.insideCodeEditor ? 'pass-to-editor' : 'shell-toggle-shortcuts';
+  }
+  if (mod && event.shiftKey && !event.altKey && (event.code === 'Slash' || event.key === '?' || event.key === '/')) {
+    return 'shell-toggle-shortcuts';
+  }
+  return null;
+}
+
 /** 跨平台全局快捷键：macOS Meta / Win & Linux Ctrl，完整保护 IME 与弹层优先级。 */
 export function useWorkbenchShortcuts() {
   useEffect(() => {
@@ -313,7 +362,19 @@ export function useWorkbenchShortcuts() {
         ));
         return;
       }
-      if (mod && !event.shiftKey && !event.altKey && !event.repeat && event.key.toLowerCase() === 'j') {
+      const ideShellAction = resolveWorkbenchIdeShortcut(event, {
+        ideMode: Boolean(useStore.getState().ui.ideMode),
+        keymap: useIdeStore.getState().keymap,
+        insideCodeEditor: isEventInsideCodeEditor(event)
+      });
+      if (ideShellAction === 'pass-to-editor') return;
+      if (ideShellAction === 'ide-toggle-bottom-dock') {
+        event.preventDefault();
+        const ide = useIdeStore.getState();
+        ide.setBottomDock(!ide.bottomDockOpen);
+        return;
+      }
+      if (ideShellAction === 'shell-toggle-inspector') {
         event.preventDefault();
         useStore.getState().setUi((ui) => (
           ui.inspectorOpen
@@ -322,32 +383,30 @@ export function useWorkbenchShortcuts() {
         ));
         return;
       }
-      // Ctrl/⌘+N：新任务并聚焦输入框
-      if (mod && !event.shiftKey && !event.altKey && !event.repeat && event.key.toLowerCase() === 'n') {
+      if (ideShellAction === 'ide-toggle-left-sidebar') {
         event.preventDefault();
-        useStore.getState().startNewSession();
-        requestAnimationFrame(() => useStore.getState().composerApi?.focus());
+        const ide = useIdeStore.getState();
+        ide.setLeftSidebarCollapsed(!ide.leftSidebarCollapsed);
         return;
       }
-      if (mod && !event.shiftKey && !event.altKey && !event.repeat && event.key.toLowerCase() === 'b') {
+      if (ideShellAction === 'shell-toggle-sidebar') {
         event.preventDefault();
         useStore.getState().setUi({ sidebarOpen: !useStore.getState().ui.sidebarOpen });
         return;
       }
-      if (mod && !event.shiftKey && !event.altKey && !event.repeat && event.key === ',') {
-        event.preventDefault();
-        useStore.getState().setUi({ settingsOpen: !useStore.getState().ui.settingsOpen });
-        return;
-      }
-      if (mod && !event.shiftKey && !event.altKey && !event.repeat && event.key === '/') {
+      if (ideShellAction === 'shell-toggle-shortcuts') {
         event.preventDefault();
         useStore.getState().setUi({ shortcutsOpen: !useStore.getState().ui.shortcutsOpen });
         return;
       }
-      // Ctrl+`：直接开关右侧交互终端页签（三平台统一 Ctrl+`）
-      if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !event.repeat
-        && !event.getModifierState?.('AltGraph') && (event.code === 'Backquote' || event.key === '`')) {
-        if (event.isComposing || event.keyCode === 229) return;
+      if (ideShellAction === 'ide-toggle-terminal') {
+        event.preventDefault();
+        const ide = useIdeStore.getState();
+        const terminalOpen = ide.bottomDockOpen && ide.bottomDockTab === 'terminal';
+        ide.setBottomDock(!terminalOpen, 'terminal');
+        return;
+      }
+      if (ideShellAction === 'shell-toggle-terminal') {
         event.preventDefault();
         const state = useStore.getState();
         if (state.ui.workbenchLayout === 'knowledge') {
@@ -360,6 +419,18 @@ export function useWorkbenchShortcuts() {
         } else {
           state.setUi({ inspectorOpen: true, inspectorTab: 'terminal', ideMode: false });
         }
+        return;
+      }
+      // Ctrl/⌘+N：新任务并聚焦输入框
+      if (mod && !event.shiftKey && !event.altKey && !event.repeat && event.key.toLowerCase() === 'n') {
+        event.preventDefault();
+        useStore.getState().startNewSession();
+        requestAnimationFrame(() => useStore.getState().composerApi?.focus());
+        return;
+      }
+      if (mod && !event.shiftKey && !event.altKey && !event.repeat && event.key === ',') {
+        event.preventDefault();
+        useStore.getState().setUi({ settingsOpen: !useStore.getState().ui.settingsOpen });
         return;
       }
       // Ctrl+O：在普通 / 思考 / 详细三档过程疏密间切换

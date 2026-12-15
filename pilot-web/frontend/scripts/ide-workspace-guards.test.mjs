@@ -55,8 +55,12 @@ globalThis.document ??= {
 
 const { claimIdeRevealMarker } = await import('../src/components/ide/codemirror-theme.js');
 const { matchIdeGlobalShortcut } = await import('../src/lib/ide/ide-keymap.js');
+const { ideApi } = await import('../src/lib/ide/ide-api.js');
+const { normalizeDiagnostic } = await import('../src/lib/ide/ide-api-normalizers.js');
 const { useIdeStore } = await import('../src/lib/ide/ide-store.js');
 const { cleanWsKey, writeSavedTabs } = await import('../src/lib/ide/ide-persistence.js');
+const { resolveWorkbenchIdeShortcut } = await import('../src/components/shell/useWorkbenchShell.js');
+const { groupMatchesByFile } = await import('../src/components/ide/IdeFindInFilesModal.js');
 
 const state = () => useIdeStore.getState();
 
@@ -128,7 +132,7 @@ test('缺陷3：全局 IDE 快捷键跟随 ide.keymap（JetBrains / VS Code × m
   // 没有活跃调试会话时调试动作不生效
   assert.equal(matchIdeGlobalShortcut({ key: 'F5' }, { keymap: 'vscode', platform: 'Win32' }), null);
 
-  // 切回 JetBrains 键位后同一按键映射不同
+  // 切回 JetBrains 键位后：Mod+E 仍为 recent-files，而 Mod+P / Mod+Shift+O / Mod+Shift+T 全方案通用可用
   assert.equal(
     matchIdeGlobalShortcut({ key: 'e', ctrlKey: true }, { keymap: 'jetbrains', platform: 'Win32' }),
     'recent-files'
@@ -137,7 +141,19 @@ test('缺陷3：全局 IDE 快捷键跟随 ide.keymap（JetBrains / VS Code × m
     matchIdeGlobalShortcut({ key: 'e', metaKey: true }, { keymap: 'jetbrains', platform: 'MacIntel' }),
     'recent-files'
   );
-  assert.equal(matchIdeGlobalShortcut({ key: 'p', ctrlKey: true }, { keymap: 'jetbrains', platform: 'Win32' }), null);
+  assert.equal(
+    matchIdeGlobalShortcut({ key: 'p', ctrlKey: true }, { keymap: 'jetbrains', platform: 'Win32' }),
+    'search-everywhere'
+  );
+  assert.equal(
+    matchIdeGlobalShortcut({ key: 't', metaKey: true, shiftKey: true }, { keymap: 'jetbrains', platform: 'MacIntel' }),
+    'reopen-closed-tab'
+  );
+  assert.equal(
+    matchIdeGlobalShortcut({ key: '.', metaKey: true }, { keymap: 'vscode', platform: 'MacIntel' }),
+    null,
+    'quick-fix 应留给编辑器'
+  );
 
   // 只在编辑器焦点内成立的动作与弹窗态一律跳过全局处理
   assert.equal(
@@ -285,4 +301,181 @@ test('缺陷3：退出 IDE 时把主进程调试态归零，避免 F5 永久失�
     /return \(\) => \{[\s\S]{0,240}setIdeDebugActive\?\.\(false\)/,
     'IdeWorkspace 卸载清理必须上报 false'
   );
+});
+
+test('切片B：Store 共享契约（脏标签关闭拦截与恢复、force 覆盖保存、多定义弹窗、外部变更与 Pilot 审阅路径）', async () => {
+  resetStore();
+  const seenSaveBodies = [];
+  let defResponse = { locations: [{ path: 'src/ImplA.ts', line: 10, preview: 'export class ImplA' }, { path: 'src/ImplB.ts', line: 22, preview: 'export class ImplB' }] };
+  fetchHandler = async (url, method, body) => {
+    if (url.includes('/file/save') && method === 'POST') {
+      const parsed = JSON.parse(body || '{}');
+      seenSaveBodies.push(parsed);
+      if (parsed.expectedHash) return jsonResponse({ message: 'conflict' }, 409);
+      return jsonResponse({ path: parsed.path, size: parsed.content.length, sha256: 'hash-force-v3' });
+    }
+    if (url.includes('/file?')) return fileResponse('src/App.ts', 'const v = 1;', 'hash-v1');
+    if (url.includes('/ide/definition')) return jsonResponse(defResponse);
+    return jsonResponse({});
+  };
+
+  await state().openFile('s1', '/repo/b', 'src/App.ts');
+  state().updateTabDraft('src/App.ts', 'const v = 2;');
+
+  // 1. 脏标签未 force 关闭必须被拦截并返回 false
+  assert.equal(state().closeTab('src/App.ts'), false);
+  assert.equal(state().tabs.length, 1);
+
+  // 2. 409 冲突标记 conflict & externalChanged；force 保存不传 expectedHash 并清除冲突态
+  assert.equal(await state().saveActiveTab('s1', '/repo/b', 'src/App.ts'), false);
+  assert.equal(state().tabs[0].conflict, true);
+  assert.equal(state().tabs[0].externalChanged, true);
+  assert.equal(seenSaveBodies[0].expectedHash, 'hash-v1');
+
+  assert.equal(await state().saveActiveTab('s1', '/repo/b', 'src/App.ts', { force: true }), true);
+  assert.equal(seenSaveBodies[1].expectedHash, undefined);
+  assert.equal(state().tabs[0].dirty, false);
+  assert.equal(state().tabs[0].conflict, false);
+  assert.equal(state().tabs[0].externalChanged, false);
+
+  // 3. markTabExternalChange / pilotReviewPaths / leftSidebarCollapsed
+  state().markTabExternalChange('src/App.ts', true);
+  assert.equal(state().tabs[0].externalChanged, true);
+  state().markTabExternalChange('src/App.ts', false);
+  assert.equal(state().tabs[0].externalChanged, false);
+
+  state().markPilotReviewPaths(['./src\\App.ts', 'src/App.ts', 'src/Other.ts']);
+  assert.deepEqual(state().pilotReviewPaths, ['src/App.ts', 'src/Other.ts']);
+  state().clearPilotReviewPath('src/App.ts');
+  assert.deepEqual(state().pilotReviewPaths, ['src/Other.ts']);
+
+  state().setLeftSidebarCollapsed(true);
+  assert.equal(state().leftSidebarCollapsed, true);
+  state().setLeftSidebarCollapsed(false);
+  assert.equal(state().leftSidebarCollapsed, false);
+
+  // 4. 多定义（>1 处）打开 definitions 候选模态，而非静默丢弃 locations[1..N]
+  const multiDefs = await state().resolveDefinition('s1', '/repo/b', { path: 'src/App.ts', line: 1, symbol: 'Impl' });
+  assert.equal(multiDefs.length, 2);
+  assert.equal(state().searchModal, 'definitions');
+  assert.equal(state().definitionsResult?.symbol, 'Impl');
+  assert.equal(state().definitionsResult?.locations.length, 2);
+
+  // 5. 强制关闭脏标签并由 reopenLastClosedTab 恢复
+  state().updateTabDraft('src/App.ts', 'const v = 3;');
+  assert.equal(state().closeTab('src/App.ts', { force: true }), true);
+  assert.equal(state().tabs.length, 0);
+  assert.deepEqual(state().recentlyClosedTabs, ['src/App.ts']);
+  await state().reopenLastClosedTab('s1', '/repo/b');
+  assert.equal(state().tabs.length, 1);
+  assert.equal(state().tabs[0].path, 'src/App.ts');
+});
+
+test('切片B：诊断 endLine/endColumn 解析 & definition/references 草稿 POST 与 405 回落 GET', async () => {
+  const flatDiag = normalizeDiagnostic({ path: 'src\\A.ts', line: 4, column: 3, endLine: 4, endColumn: 9, severity: 'error', message: 'bad' });
+  assert.equal(flatDiag?.endLine, 4);
+  assert.equal(flatDiag?.endColumn, 9);
+
+  const lspRangeDiag = normalizeDiagnostic({
+    path: 'src/B.ts',
+    range: { start: { line: 2, character: 4 }, end: { line: 2, character: 10 } },
+    severity: 'warning',
+    message: 'unused'
+  });
+  assert.equal(lspRangeDiag?.line, 3);
+  assert.equal(lspRangeDiag?.column, 5);
+  assert.equal(lspRangeDiag?.endLine, 3);
+  assert.equal(lspRangeDiag?.endColumn, 11);
+
+  const calls = [];
+  fetchHandler = async (url, method, body) => {
+    calls.push({ url, method, body });
+    if (url.includes('/ide/definition') && method === 'POST') return jsonResponse({ message: 'Method Not Allowed' }, 405);
+    if (url.includes('/ide/definition') && method === 'GET') return jsonResponse({ locations: [{ path: 'src/Target.ts', line: 7 }] });
+    if (url.includes('/ide/references') && method === 'POST') {
+      return jsonResponse({ symbol: 'foo', references: [{ path: 'src/Use.ts', line: 12, preview: 'foo()' }] });
+    }
+    return jsonResponse({});
+  };
+
+  // POST 返回 405 时自动优雅回落旧 GET
+  const defs = await ideApi.definition('s1', { path: 'src/A.ts', line: 2, column: 5, symbol: 'Target', content: 'draft text' });
+  assert.equal(defs[0].path, 'src/Target.ts');
+  assert.equal(calls.filter((c) => c.url.includes('/ide/definition')).map((c) => c.method).join(','), 'POST,GET');
+
+  // 新后端支持 POST 时直接携带草稿 content
+  const refs = await ideApi.references('s1', { path: 'src/A.ts', line: 2, symbol: 'foo', content: 'const foo = 1;' });
+  assert.equal(refs.items[0].path, 'src/Use.ts');
+  const refPost = calls.find((c) => c.url.includes('/ide/references') && c.method === 'POST');
+  assert.equal(JSON.parse(refPost.body).content, 'const foo = 1;');
+});
+
+test('切片B：IDE 与宿主壳层快捷键无冲突仲裁（Ctrl+` / Mod+J / Mod+B / Mod+/ / Mod+Shift+/）与分组辅助', () => {
+  // Ctrl+` 在 IDE 模式切换 IDE 终端，绝不退出 IDE
+  assert.equal(
+    resolveWorkbenchIdeShortcut({ key: '`', code: 'Backquote', ctrlKey: true }, { ideMode: true, keymap: 'jetbrains', insideCodeEditor: true, platform: 'MacIntel' }),
+    'ide-toggle-terminal'
+  );
+  assert.equal(
+    resolveWorkbenchIdeShortcut({ key: '`', code: 'Backquote', ctrlKey: true }, { ideMode: false, keymap: 'jetbrains', insideCodeEditor: false, platform: 'Win32' }),
+    'shell-toggle-terminal'
+  );
+
+  // Mod+J 在 IDE 模式切换 bottomDockOpen
+  assert.equal(
+    resolveWorkbenchIdeShortcut({ key: 'j', metaKey: true }, { ideMode: true, keymap: 'jetbrains', insideCodeEditor: true, platform: 'MacIntel' }),
+    'ide-toggle-bottom-dock'
+  );
+  assert.equal(
+    resolveWorkbenchIdeShortcut({ key: 'j', ctrlKey: true }, { ideMode: false, keymap: 'vscode', insideCodeEditor: false, platform: 'Linux x86_64' }),
+    'shell-toggle-inspector'
+  );
+
+  // Mod+B：JetBrains 焦点在编辑器内放行跳定义；焦点在编辑器外或 VS Code 方案切换 IDE 左侧栏
+  assert.equal(
+    resolveWorkbenchIdeShortcut({ key: 'b', metaKey: true }, { ideMode: true, keymap: 'jetbrains', insideCodeEditor: true, platform: 'MacIntel' }),
+    'pass-to-editor'
+  );
+  assert.equal(
+    resolveWorkbenchIdeShortcut({ key: 'b', metaKey: true }, { ideMode: true, keymap: 'jetbrains', insideCodeEditor: false, platform: 'MacIntel' }),
+    'ide-toggle-left-sidebar'
+  );
+  assert.equal(
+    resolveWorkbenchIdeShortcut({ key: 'b', ctrlKey: true }, { ideMode: true, keymap: 'vscode', insideCodeEditor: true, platform: 'Win32' }),
+    'ide-toggle-left-sidebar'
+  );
+
+  // Mod+/ 在编辑器内放行行注释；Mod+Shift+/ 触发快捷键速查表
+  assert.equal(
+    resolveWorkbenchIdeShortcut({ key: '/', code: 'Slash', metaKey: true }, { ideMode: true, keymap: 'jetbrains', insideCodeEditor: true, platform: 'MacIntel' }),
+    'pass-to-editor'
+  );
+  assert.equal(
+    resolveWorkbenchIdeShortcut({ key: '/', code: 'Slash', ctrlKey: true }, { ideMode: true, keymap: 'vscode', insideCodeEditor: false, platform: 'Win32' }),
+    'shell-toggle-shortcuts'
+  );
+  assert.equal(
+    resolveWorkbenchIdeShortcut({ key: '?', code: 'Slash', metaKey: true, shiftKey: true }, { ideMode: true, keymap: 'jetbrains', insideCodeEditor: false, platform: 'MacIntel' }),
+    'shell-toggle-shortcuts'
+  );
+
+  // IME / AltGr 一律放行
+  assert.equal(
+    resolveWorkbenchIdeShortcut({ key: 'j', ctrlKey: true, isComposing: true }, { ideMode: true, keymap: 'vscode', insideCodeEditor: false, platform: 'Win32' }),
+    null
+  );
+  assert.equal(
+    resolveWorkbenchIdeShortcut({ key: 'b', ctrlKey: true, getModifierState: (k) => k === 'AltGraph' }, { ideMode: true, keymap: 'vscode', insideCodeEditor: false, platform: 'Win32' }),
+    null
+  );
+
+  // Find in Files 按文件分组保持原始平铺索引
+  const grouped = groupMatchesByFile([
+    { path: 'src/a.ts', line: 1, column: 1, matchLength: 3, lineText: 'foo', beforeLines: [], afterLines: [] },
+    { path: 'src/b.ts', line: 2, column: 1, matchLength: 3, lineText: 'foo', beforeLines: [], afterLines: [] },
+    { path: 'src/a.ts', line: 9, column: 1, matchLength: 3, lineText: 'foo', beforeLines: [], afterLines: [] }
+  ]);
+  assert.equal(grouped.length, 2);
+  assert.deepEqual(grouped[0].entries.map((e) => e.flatIndex), [0, 2]);
+  assert.deepEqual(grouped[1].entries.map((e) => e.flatIndex), [1]);
 });

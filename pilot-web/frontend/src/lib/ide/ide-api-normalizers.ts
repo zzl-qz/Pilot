@@ -135,16 +135,33 @@ function normalizeSeverity(value: string): IdeDiagnosticSeverity {
   return 'info';
 }
 
+function readPositiveInt(value: number | undefined): number | undefined {
+  if (value == null || !Number.isFinite(value)) return undefined;
+  const n = Math.trunc(value);
+  return n > 0 ? n : undefined;
+}
+
 export function normalizeDiagnostic(raw: unknown): IdeDiagnostic | null {
   if (!isRecord(raw)) return null;
   const message = readStr(raw, 'message', 'detail', 'text');
   if (!message) return null;
+  const range = isRecord(raw.range) ? raw.range : null;
+  const rangeStart = range && isRecord(range.start) ? range.start : null;
+  const rangeEnd = range && isRecord(range.end) ? range.end : null;
+  const lspStartLine = rangeStart ? readNum(rangeStart, 'line') : undefined;
+  const lspStartCol = rangeStart ? readNum(rangeStart, 'character', 'column') : undefined;
+  const lspEndLine = rangeEnd ? readNum(rangeEnd, 'line') : undefined;
+  const lspEndCol = rangeEnd ? readNum(rangeEnd, 'character', 'column') : undefined;
+  const line = readPositiveInt(readNum(raw, 'line', 'startLine')) ?? (lspStartLine != null ? Math.max(1, Math.trunc(lspStartLine) + 1) : 1);
+  const column = readPositiveInt(readNum(raw, 'column', 'startColumn', 'col')) ?? (lspStartCol != null ? Math.max(1, Math.trunc(lspStartCol) + 1) : undefined);
+  const endLine = readPositiveInt(readNum(raw, 'endLine', 'end_line')) ?? (lspEndLine != null ? Math.max(1, Math.trunc(lspEndLine) + 1) : undefined);
+  const endColumn = readPositiveInt(readNum(raw, 'endColumn', 'endCol', 'end_column')) ?? (lspEndCol != null ? Math.max(1, Math.trunc(lspEndCol) + 1) : undefined);
   return {
     path: normPath(readStr(raw, 'path', 'file', 'relativePath')),
-    line: Math.max(1, readNum(raw, 'line', 'startLine') ?? 1),
-    column: readNum(raw, 'column', 'startColumn', 'col'),
-    endLine: readNum(raw, 'endLine'),
-    endColumn: readNum(raw, 'endColumn'),
+    line,
+    column,
+    endLine,
+    endColumn,
     severity: normalizeSeverity(readStr(raw, 'severity', 'level') || 'error'),
     message,
     source: readStr(raw, 'source', 'tool') || undefined,

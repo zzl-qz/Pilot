@@ -106,6 +106,8 @@ const { CodeMirrorEditor, buildIdeSelectionPrompt } = await import('../src/compo
 const {
   IdeSearchEverywhere,
   flattenOutlineSymbols,
+  fuzzyMatchFilePath,
+  parseQuickOpenQuery,
   parseSearchQueryTarget
 } = await import('../src/components/ide/IdeSearchEverywhere.js');
 
@@ -245,10 +247,18 @@ test('ide-keymap: JetBrains & VS Code shortcuts match accurately across macOS an
   assert.equal(matchIdeShortcut({ key: 'e', metaKey: true }, 'jetbrains', 'Win32'), null);
   assert.equal(matchIdeShortcut({ key: 'b', ctrlKey: true }, 'jetbrains', 'Linux x86_64'), 'go-to-definition');
 
-  // VS Code scheme
+  // VS Code scheme (including all 7 previously missing action branches)
   assert.equal(matchIdeShortcut({ key: 'p', ctrlKey: true }, 'vscode', 'Win32'), 'search-everywhere');
   assert.equal(matchIdeShortcut({ key: 'Tab', metaKey: true }, 'vscode', 'MacIntel'), 'recent-files');
   assert.equal(matchIdeShortcut({ key: 'o', metaKey: true, shiftKey: true }, 'vscode', 'MacIntel'), 'file-structure');
+  assert.equal(matchIdeShortcut({ key: 'g', ctrlKey: true }, 'vscode', 'MacIntel'), 'goto-line');
+  assert.equal(matchIdeShortcut({ key: 'g', ctrlKey: true }, 'vscode', 'Win32'), 'goto-line');
+  assert.equal(matchIdeShortcut({ key: 'ArrowLeft', altKey: true }, 'vscode', 'Win32'), 'navigate-back');
+  assert.equal(matchIdeShortcut({ key: 'ArrowRight', altKey: true }, 'vscode', 'MacIntel'), 'navigate-forward');
+  assert.equal(matchIdeShortcut({ key: 'w', altKey: true }, 'vscode', 'Linux x86_64'), 'close-tab');
+  assert.equal(matchIdeShortcut({ key: 'F10', shiftKey: true }, 'vscode', 'Win32'), 'run-current');
+  assert.equal(matchIdeShortcut({ key: 'F9', shiftKey: true }, 'vscode', 'MacIntel'), 'debug-current');
+  assert.equal(matchIdeShortcut({ key: 'F2', metaKey: true }, 'vscode', 'MacIntel'), 'stop-current');
   assert.equal(matchIdeShortcut({ key: 'F12' }, 'vscode', 'Win32'), 'go-to-definition');
   assert.equal(matchIdeShortcut({ key: 'F12', shiftKey: true }, 'vscode', 'Win32'), 'find-references');
   assert.equal(matchIdeShortcut({ key: 'F9' }, 'vscode', 'Win32'), 'toggle-breakpoint');
@@ -256,6 +266,19 @@ test('ide-keymap: JetBrains & VS Code shortcuts match accurately across macOS an
   assert.equal(matchIdeShortcut({ key: 'F10' }, 'vscode', 'Win32'), 'debug-step-over');
   assert.equal(matchIdeShortcut({ key: 'F11' }, 'vscode', 'Win32'), 'debug-step-into');
   assert.equal(matchIdeShortcut({ key: 'F11', shiftKey: true }, 'vscode', 'Win32'), 'debug-step-out');
+
+  // Universal shortcuts work across BOTH jetbrains & vscode on all platforms
+  for (const scheme of ['jetbrains', 'vscode']) {
+    assert.equal(matchIdeShortcut({ key: 'p', metaKey: true }, scheme, 'MacIntel'), 'search-everywhere');
+    assert.equal(matchIdeShortcut({ key: 'p', ctrlKey: true }, scheme, 'Win32'), 'search-everywhere');
+    assert.equal(matchIdeShortcut({ key: 'o', metaKey: true, shiftKey: true }, scheme, 'MacIntel'), 'file-structure');
+    assert.equal(matchIdeShortcut({ key: 'o', ctrlKey: true, shiftKey: true }, scheme, 'Linux x86_64'), 'file-structure');
+    assert.equal(matchIdeShortcut({ key: 't', metaKey: true, shiftKey: true }, scheme, 'MacIntel'), 'reopen-closed-tab');
+    assert.equal(matchIdeShortcut({ key: 't', ctrlKey: true, shiftKey: true }, scheme, 'Win32'), 'reopen-closed-tab');
+    assert.equal(matchIdeShortcut({ key: '.', metaKey: true }, scheme, 'MacIntel'), 'quick-fix');
+    assert.equal(matchIdeShortcut({ key: '.', ctrlKey: true }, scheme, 'Win32'), 'quick-fix');
+    assert.equal(matchIdeShortcut({ key: 'Enter', altKey: true }, scheme, 'Linux x86_64'), 'quick-fix');
+  }
 
   // AltGr / IME ignored
   assert.equal(matchIdeShortcut({ key: 'b', ctrlKey: true, getModifierState: (k) => k === 'AltGraph' }, 'jetbrains', 'Win32'), null);
@@ -289,7 +312,11 @@ test('ide-keymap: JetBrains & VS Code shortcuts match accurately across macOS an
   assert.equal(formatIdeShortcut('run-current', 'jetbrains', 'Win32'), 'Shift+F10');
   assert.equal(formatIdeShortcut('toggle-ide-mode', 'jetbrains', 'MacIntel'), '⌘⇧E');
   assert.equal(formatIdeShortcut('toggle-ide-mode', 'jetbrains', 'Win32'), 'Ctrl+Shift+E');
-  assert.equal(getIdeShortcutBindings('jetbrains', 'MacIntel').length, 20);
+  assert.equal(formatIdeShortcut('reopen-closed-tab', 'jetbrains', 'MacIntel'), '⌘⇧T');
+  assert.equal(formatIdeShortcut('reopen-closed-tab', 'vscode', 'Win32'), 'Ctrl+Shift+T');
+  assert.equal(formatIdeShortcut('quick-fix', 'vscode', 'MacIntel'), '⌘.');
+  assert.equal(formatIdeShortcut('quick-fix', 'vscode', 'Win32'), 'Ctrl+.');
+  assert.equal(getIdeShortcutBindings('jetbrains', 'MacIntel').length, 22);
 
   // Persistence
   storageMap.clear();
@@ -595,18 +622,24 @@ test('CodeMirrorEditor & IdeSearchEverywhere: pure helpers and Node SSR renderin
     assert.match(editorHtml, /已暂停于 L5/);
     assert.match(editorHtml, /role="tablist"/);
 
-    for (const mode of ['everywhere', 'recent', 'outline', 'references']) {
+    for (const mode of ['everywhere', 'recent', 'outline', 'references', 'definitions']) {
       useIdeStore.setState({
         searchModal: mode,
         recentFiles: ['src/App.java'],
         outlineByFile: { 'src/App.java': [{ name: 'App', kind: 'class', line: 1 }] },
-        referencesResult: { symbol: 'App', items: [{ path: 'src/Main.java', line: 10, preview: 'new App()' }] }
+        referencesResult: { symbol: 'App', items: [{ path: 'src/Main.java', line: 10, preview: 'new App()' }] },
+        definitionsResult: { symbol: 'App', locations: [{ path: 'src/App.java', line: 1, preview: 'class App {}' }, { path: 'src/App2.java', line: 3 }] }
       });
       const modalHtml = renderToStaticMarkup(React.createElement(IdeSearchEverywhere, { sessionId: 's1', workspace: '/repo' }));
       assert.match(modalHtml, /role="dialog"/);
       assert.match(modalHtml, /role="listbox"/);
       assert.match(modalHtml, /role="option"/);
     }
+    assert.deepEqual(parseQuickOpenQuery('@render'), { prefix: 'symbol', term: 'render' });
+    assert.deepEqual(parseQuickOpenQuery(':42:8'), { prefix: 'goto', term: '42:8', line: 42, column: 8 });
+    assert.deepEqual(parseQuickOpenQuery('>diff'), { prefix: 'action', term: 'diff' });
+    assert.ok(fuzzyMatchFilePath('app', 'src/App.tsx') > fuzzyMatchFilePath('app', 'src/other/mapping.ts'));
+    assert.equal(fuzzyMatchFilePath('zzz', 'src/App.tsx'), 0);
   } finally {
     useIdeStore.getInitialState = originalGetInitial;
     useIdeStore.getState().resetIdeState();
@@ -797,12 +830,41 @@ test('Pure IDEA navigation, Find in Files API, FS CRUD, Tab persistence & contex
     useIdeStore.setState({ searchModal: 'find-in-files' });
     const fifHtml = renderToStaticMarkup(React.createElement(IdeFindInFilesModal, { sessionId: 's1', workspace: '/repo/idea' }));
     assert.match(fifHtml, /id="ide-find-in-files-modal"/);
+    assert.match(fifHtml, /id="ide-fif-group"/);
+    assert.match(fifHtml, /id="ide-fif-pin"/);
     assert.match(fifHtml, /Find in Files/);
 
     useIdeStore.setState({ searchModal: 'goto-line' });
     const gotoHtml = renderToStaticMarkup(React.createElement(IdeGoToLineModal));
     assert.match(gotoHtml, /id="ide-goto-line-modal"/);
     assert.match(gotoHtml, /跳转到行:列/);
+
+    const { IdeLspQuickFixPopover } = await import('../src/components/ide/IdeLspQuickFixPopover.js');
+    const qfHtml = renderToStaticMarkup(React.createElement(IdeLspQuickFixPopover, {
+      payload: {
+        line: 12,
+        column: 4,
+        anchor: { top: 20, left: 30 },
+        actions: [{ title: 'Import List', kind: 'quickfix', isPreferred: true, edits: [] }]
+      },
+      onApply: () => {},
+      onAskPilot: () => {},
+      onClose: () => {}
+    }));
+    assert.match(qfHtml, /Import List/);
+    assert.match(qfHtml, /快速修复 · L12/);
+    assert.match(qfHtml, /⌘\.|Ctrl\+\./);
+    assert.match(qfHtml, /role="menuitem"/);
+
+    const { ShortcutsModal } = await import('../src/components/modals/CommonDialogs.js');
+    useIdeStore.setState({ keymap: 'vscode' });
+    const scVscode = renderToStaticMarkup(React.createElement(ShortcutsModal));
+    assert.match(scVscode, /通用 \/ VS Code 键位/);
+    assert.match(scVscode, /id="shortcuts-keymap-vscode"/);
+    assert.match(scVscode, /id="shortcuts-keymap-jetbrains"/);
+    useIdeStore.setState({ keymap: 'jetbrains' });
+    const scIdea = renderToStaticMarkup(React.createElement(ShortcutsModal));
+    assert.match(scIdea, /JetBrains 键位/);
   } finally {
     useIdeStore.getInitialState = origInit;
     useIdeStore.getState().resetIdeState();

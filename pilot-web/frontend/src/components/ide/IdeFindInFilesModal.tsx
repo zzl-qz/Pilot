@@ -14,6 +14,52 @@ interface IdeFindInFilesModalProps {
   onSendToChat?: (prompt: string) => void | Promise<void>;
 }
 
+interface FindInFilesMemory {
+  query: string;
+  glob: string;
+  caseSensitive: boolean;
+  wholeWord: boolean;
+  regex: boolean;
+  groupByFile: boolean;
+  pinned: boolean;
+  result: FindInFilesResponse | null;
+  activeIndex: number;
+  lastSig: string;
+}
+
+const findInFilesMemory = new Map<string, FindInFilesMemory>();
+
+export function groupMatchesByFile(
+  items: readonly TextSearchMatch[]
+): Array<{ path: string; entries: Array<{ match: TextSearchMatch; flatIndex: number }> }> {
+  const byPath = new Map<string, Array<{ match: TextSearchMatch; flatIndex: number }>>();
+  items.forEach((match, flatIndex) => {
+    const bucket = byPath.get(match.path);
+    if (bucket) bucket.push({ match, flatIndex });
+    else byPath.set(match.path, [{ match, flatIndex }]);
+  });
+  return [...byPath.entries()].map(([path, entries]) => ({ path, entries }));
+}
+
+function memoryKey(workspace: string): string {
+  return String(workspace || '').trim().toLowerCase() || 'default';
+}
+
+function readMemory(workspace: string): FindInFilesMemory {
+  return findInFilesMemory.get(memoryKey(workspace)) ?? {
+    query: '',
+    glob: '',
+    caseSensitive: false,
+    wholeWord: false,
+    regex: false,
+    groupByFile: true,
+    pinned: false,
+    result: null,
+    activeIndex: 0,
+    lastSig: ''
+  };
+}
+
 function renderHighlightedLine(lineText: string, column: number, matchLength: number) {
   const start = Math.max(0, Math.min(column - 1, lineText.length));
   const end = Math.max(start, Math.min(start + matchLength, lineText.length));
@@ -27,24 +73,64 @@ function renderHighlightedLine(lineText: string, column: number, matchLength: nu
   );
 }
 
-/** JetBrains IDEA 经典双栏全局代码搜索弹窗（Find in Files · ⌘⇧F / Ctrl+Shift+F）。 */
+/** 跨平台双栏全局代码搜索弹窗（支持查询与结果记忆、按文件分组、钉住保持打开）。 */
 export function IdeFindInFilesModal({ sessionId, workspace, onSendToChat }: IdeFindInFilesModalProps) {
   const open = useIdeStore((s) => s.searchModal === 'find-in-files');
+  const keymap = useIdeStore((s) => s.keymap);
+  const wsKey = memoryKey(workspace);
 
-  const [query, setQuery] = useState('');
-  const [glob, setGlob] = useState('');
-  const [caseSensitive, setCaseSensitive] = useState(false);
-  const [wholeWord, setWholeWord] = useState(false);
-  const [regex, setRegex] = useState(false);
+  const initial = readMemory(workspace);
+  const [query, setQuery] = useState(initial.query);
+  const [glob, setGlob] = useState(initial.glob);
+  const [caseSensitive, setCaseSensitive] = useState(initial.caseSensitive);
+  const [wholeWord, setWholeWord] = useState(initial.wholeWord);
+  const [regex, setRegex] = useState(initial.regex);
+  const [groupByFile, setGroupByFile] = useState(initial.groupByFile);
+  const [pinned, setPinned] = useState(initial.pinned);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [result, setResult] = useState<FindInFilesResponse | null>(null);
-  const [activeIndex, setActiveIndex] = useState(0);
+  const [result, setResult] = useState<FindInFilesResponse | null>(initial.result);
+  const [activeIndex, setActiveIndex] = useState(initial.activeIndex);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const prevFocusRef = useRef<HTMLElement | null>(null);
   const reqSeq = useRef(0);
+  const lastSigRef = useRef(initial.lastSig);
+  const prevWsKeyRef = useRef(wsKey);
+
+  useEffect(() => {
+    if (prevWsKeyRef.current === wsKey) return;
+    prevWsKeyRef.current = wsKey;
+    const saved = readMemory(workspace);
+    setQuery(saved.query);
+    setGlob(saved.glob);
+    setCaseSensitive(saved.caseSensitive);
+    setWholeWord(saved.wholeWord);
+    setRegex(saved.regex);
+    setGroupByFile(saved.groupByFile);
+    setPinned(saved.pinned);
+    setResult(saved.result);
+    setActiveIndex(saved.activeIndex);
+    setError('');
+    setLoading(false);
+    lastSigRef.current = saved.lastSig;
+  }, [wsKey, workspace]);
+
+  useEffect(() => {
+    findInFilesMemory.set(wsKey, {
+      query,
+      glob,
+      caseSensitive,
+      wholeWord,
+      regex,
+      groupByFile,
+      pinned,
+      result,
+      activeIndex,
+      lastSig: lastSigRef.current
+    });
+  }, [wsKey, query, glob, caseSensitive, wholeWord, regex, groupByFile, pinned, result, activeIndex]);
 
   const close = useCallback(() => {
     useIdeStore.getState().setSearchModal(null);
@@ -73,8 +159,14 @@ export function IdeFindInFilesModal({ sessionId, workspace, onSendToChat }: IdeF
     if (!open || !sessionId) return;
     const trimmed = query.trim();
     if (!trimmed) {
+      lastSigRef.current = '';
       setResult(null);
       setError('');
+      setLoading(false);
+      return;
+    }
+    const sig = `${sessionId}|${trimmed}|${glob.trim()}|${caseSensitive}|${wholeWord}|${regex}`;
+    if (sig === lastSigRef.current && result !== null) {
       setLoading(false);
       return;
     }
@@ -93,6 +185,7 @@ export function IdeFindInFilesModal({ sessionId, workspace, onSendToChat }: IdeF
       })
         .then((res) => {
           if (reqSeq.current !== seq) return;
+          lastSigRef.current = sig;
           setResult(res);
           setActiveIndex(0);
           setLoading(false);
@@ -107,9 +200,10 @@ export function IdeFindInFilesModal({ sessionId, workspace, onSendToChat }: IdeF
       clearTimeout(timer);
       controller.abort();
     };
-  }, [open, sessionId, query, glob, caseSensitive, wholeWord, regex]);
+  }, [open, sessionId, query, glob, caseSensitive, wholeWord, regex, result]);
 
   const items = useMemo<TextSearchMatch[]>(() => result?.items ?? [], [result]);
+  const groupedItems = useMemo(() => (groupByFile ? groupMatchesByFile(items) : []), [groupByFile, items]);
   const safeIndex = items.length > 0 ? Math.min(activeIndex, items.length - 1) : -1;
   const selected = safeIndex >= 0 ? items[safeIndex] : null;
 
@@ -120,12 +214,12 @@ export function IdeFindInFilesModal({ sessionId, workspace, onSendToChat }: IdeF
   }, [safeIndex, open]);
 
   const jumpToMatch = useCallback(async (match: TextSearchMatch) => {
-    close();
+    if (!pinned) close();
     await useIdeStore.getState().openFile(sessionId, workspace, match.path, {
       line: match.line,
       column: match.column
     });
-  }, [close, sessionId, workspace]);
+  }, [pinned, close, sessionId, workspace]);
 
   const askPilotAboutMatch = useCallback(async (match: TextSearchMatch) => {
     if (!onSendToChat) return;
@@ -137,7 +231,7 @@ export function IdeFindInFilesModal({ sessionId, workspace, onSendToChat }: IdeF
 
   if (!open) return null;
 
-  const shortcutHint = formatIdeShortcut('find-in-files', 'jetbrains');
+  const shortcutHint = formatIdeShortcut('find-in-files', keymap);
 
   const handleKeyDown = (event: React.KeyboardEvent) => {
     if (isImeComposing(event)) return;
@@ -162,6 +256,33 @@ export function IdeFindInFilesModal({ sessionId, workspace, onSendToChat }: IdeF
     }
   };
 
+  const renderMatchRow = (item: TextSearchMatch, idx: number, showFullPath: boolean) => {
+    const isSelected = idx === safeIndex;
+    const fileName = item.path.split('/').pop() || item.path;
+    return (
+      <ActionButton
+        key={`${item.path}:${item.line}:${item.column}:${idx}`}
+        role="option"
+        variant="ghost"
+        size="xs"
+        aria-selected={isSelected}
+        className={`ide-fif-row${isSelected ? ' is-active' : ''}`}
+        onMouseEnter={() => setActiveIndex(idx)}
+        onClick={() => { void jumpToMatch(item); }}
+      >
+        <span className="ide-fif-row-code">
+          {showFullPath && <IdeFileIcon name={fileName} />}
+          <span className="ide-fif-line-snippet">
+            {renderHighlightedLine(item.lineText, item.column, item.matchLength)}
+          </span>
+        </span>
+        <span className="ide-fif-row-loc" title={`${item.path}:${item.line}`}>
+          {showFullPath ? `${item.path}:${item.line}` : `L${item.line}:${item.column}`}
+        </span>
+      </ActionButton>
+    );
+  };
+
   return (
     <div
       className="ide-se-backdrop"
@@ -183,6 +304,26 @@ export function IdeFindInFilesModal({ sessionId, workspace, onSendToChat }: IdeF
               <span>全局代码搜索 (Find in Files)</span>
             </span>
             <div className="ide-se-header-meta">
+              <ActionButton
+                id="ide-fif-group"
+                size="xs"
+                variant="ghost"
+                active={groupByFile}
+                title="按文件分组展示命中结果"
+                onClick={() => setGroupByFile((v) => !v)}
+              >
+                按文件分组
+              </ActionButton>
+              <ActionButton
+                id="ide-fif-pin"
+                size="xs"
+                variant="ghost"
+                active={pinned}
+                title="钉住弹窗：点击跳转命中行时不自动关闭"
+                onClick={() => setPinned((v) => !v)}
+              >
+                {pinned ? '已钉住' : '保持打开'}
+              </ActionButton>
               <span className="ide-se-hint">{shortcutHint} · ↑↓ 预览 · Enter 跳转</span>
               <IconActionButton size="xs" variant="ghost" label="关闭全局搜索" icon={<Icon name="close" />} onClick={close} />
             </div>
@@ -257,30 +398,20 @@ export function IdeFindInFilesModal({ sessionId, workspace, onSendToChat }: IdeF
           {!loading && !error && query.trim() && items.length === 0 && (
             <div className="ide-se-empty">没有找到匹配“{query.trim()}”的代码行</div>
           )}
-          {!loading && items.map((item, idx) => {
-            const isSelected = idx === safeIndex;
-            const fileName = item.path.split('/').pop() || item.path;
+          {!loading && !groupByFile && items.map((item, idx) => renderMatchRow(item, idx, true))}
+          {!loading && groupByFile && groupedItems.map((group) => {
+            const fileName = group.path.split('/').pop() || group.path;
             return (
-              <ActionButton
-                key={`${item.path}:${item.line}:${item.column}:${idx}`}
-                role="option"
-                variant="ghost"
-                size="xs"
-                aria-selected={isSelected}
-                className={`ide-fif-row${isSelected ? ' is-active' : ''}`}
-                onMouseEnter={() => setActiveIndex(idx)}
-                onClick={() => { void jumpToMatch(item); }}
-              >
-                <span className="ide-fif-row-code">
-                  <IdeFileIcon name={fileName} />
-                  <span className="ide-fif-line-snippet">
-                    {renderHighlightedLine(item.lineText, item.column, item.matchLength)}
+              <div key={group.path} role="presentation">
+                <div className="ide-fif-preview-head" role="presentation">
+                  <span className="ide-fif-preview-path" title={group.path}>
+                    <IdeFileIcon name={fileName} />
+                    <span>{group.path}</span>
                   </span>
-                </span>
-                <span className="ide-fif-row-loc" title={`${item.path}:${item.line}`}>
-                  {item.path}:{item.line}
-                </span>
-              </ActionButton>
+                  <StatusPill tone="neutral" mono size="sm">{group.entries.length}</StatusPill>
+                </div>
+                {group.entries.map(({ match, flatIndex }) => renderMatchRow(match, flatIndex, false))}
+              </div>
             );
           })}
         </div>
@@ -333,7 +464,7 @@ export function IdeFindInFilesModal({ sessionId, workspace, onSendToChat }: IdeF
           <span>
             {result
               ? `共命中 ${result.totalMatches} 处 · 涉及 ${result.fileCount} 个文件${result.truncated ? '（已截断，请收窄条件）' : ''}`
-              : '支持快捷键 ⌘⇧F / Ctrl+Shift+F 随时唤起'}
+              : `支持快捷键 ${shortcutHint} 随时唤起（自动记住上次查询与结果）`}
           </span>
           {result?.truncated && <StatusPill tone="warn" size="sm">结果已上限截断</StatusPill>}
         </footer>

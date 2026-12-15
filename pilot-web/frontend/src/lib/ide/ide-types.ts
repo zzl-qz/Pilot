@@ -39,6 +39,11 @@ export interface DefinitionLocation {
   preview?: string;
 }
 
+export interface DefinitionsResponse {
+  symbol: string;
+  locations: DefinitionLocation[];
+}
+
 export interface ReferenceHit {
   path: string;
   line: number;

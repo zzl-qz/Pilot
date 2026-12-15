@@ -1,4 +1,4 @@
-import { apiJson } from '../../api.js';
+import { ApiError, apiJson } from '../../api.js';
 import {
   extractNormalizedRuns, groupInitialBreakpoints, isRecord, normalizeActiveRun,
   normalizeDebugFrame, normalizeDebugSession, normalizeDebugVariable, normalizeDiagnostic,
@@ -17,7 +17,7 @@ import type {
 export type * from './ide-types.js';
 export { extractNormalizedRuns };
 
-type SymbolTarget = { path: string; line: number; column?: number; symbol?: string };
+type SymbolTarget = { path: string; line: number; column?: number; symbol?: string; content?: string };
 type StartRunOpts = { mode?: 'run' | 'debug'; debugPort?: number };
 
 const LONG_TIMEOUT_MS = 60000;
@@ -37,6 +37,35 @@ function buildSymbolQuery(params: SymbolTarget): URLSearchParams {
   if (params.column != null && Number.isFinite(params.column)) q.set('column', String(Math.max(1, Math.trunc(params.column))));
   if (params.symbol?.trim()) q.set('symbol', params.symbol.trim());
   return q;
+}
+
+function isLegacyMethodFallback(error: unknown): boolean {
+  const status = error instanceof ApiError
+    ? error.status
+    : (typeof error === 'object' && error !== null && 'status' in error ? Number((error as { status?: unknown }).status) : 0);
+  return status === 404 || status === 405;
+}
+
+async function requestSymbolEndpoint(
+  endpointUrl: string,
+  params: SymbolTarget,
+  signal?: AbortSignal
+): Promise<unknown> {
+  if (params.content !== undefined) {
+    const body = {
+      path: normPath(params.path),
+      line: Math.max(1, Math.trunc(params.line)),
+      ...(params.column != null && Number.isFinite(params.column) ? { column: Math.max(1, Math.trunc(params.column)) } : {}),
+      ...(params.symbol?.trim() ? { symbol: params.symbol.trim() } : {}),
+      content: params.content
+    };
+    try {
+      return await postJson<unknown>(endpointUrl, body, { signal });
+    } catch (error) {
+      if (signal?.aborted || !isLegacyMethodFallback(error)) throw error;
+    }
+  }
+  return apiJson<unknown>(`${endpointUrl}?${buildSymbolQuery(params)}`, { signal });
 }
 
 const requirePayload = <T,>(res: T | null, label: string): T => {
@@ -77,7 +106,7 @@ export const ideApi = {
   },
 
   async definition(sessionId: string, params: SymbolTarget, signal?: AbortSignal): Promise<DefinitionLocation[]> {
-    const raw = await apiJson<unknown>(`${ideBase(sessionId)}/definition?${buildSymbolQuery(params)}`, { signal });
+    const raw = await requestSymbolEndpoint(`${ideBase(sessionId)}/definition`, params, signal);
     const list = readList(raw, 'locations', 'definitions', 'items');
     if (list.length === 0 && isRecord(raw) && readStr(raw, 'path', 'file')) list.push(raw);
     const out: DefinitionLocation[] = [];
@@ -98,7 +127,7 @@ export const ideApi = {
   },
 
   async references(sessionId: string, params: SymbolTarget, signal?: AbortSignal): Promise<ReferencesResponse> {
-    const raw = await apiJson<unknown>(`${ideBase(sessionId)}/references?${buildSymbolQuery(params)}`, { signal });
+    const raw = await requestSymbolEndpoint(`${ideBase(sessionId)}/references`, params, signal);
     const list = readList(raw, 'references', 'items', 'hits', 'locations');
     const symbol = (isRecord(raw) && readStr(raw, 'symbol', 'name')) || params.symbol || '';
     const items: ReferenceHit[] = [];

@@ -4,7 +4,7 @@ import { hasDiffTruncation, normalizePath, parseDiff } from '../diff.js';
 import { safeLocalStorage } from '../safe-storage.js';
 import type {
   ActiveRun, BreakpointSpec, DebugAiSnapshot, DebugFrame, DebugSession,
-  DebugVariable, IdeDiagnostic, IdeNavLocation, OutlineSymbol,
+  DebugVariable, DefinitionsResponse, IdeDiagnostic, IdeNavLocation, OutlineSymbol,
   ReferencesResponse, RunConfig, StacktraceAnalysis
 } from './ide-api.js';
 import { readIdeKeymap } from './ide-keymap.js';
@@ -12,8 +12,12 @@ import { readIdeKeymap } from './ide-keymap.js';
 export type IdeDiffMode = 'code' | 'split' | 'inline';
 export type IdeBottomDockTab = 'run' | 'terminal' | 'debug' | 'problems' | 'stacktrace' | 'console';
 export type IdeLeftSidebarTab = 'files' | 'changes' | 'outline';
-export type IdeSearchModalKind = 'everywhere' | 'recent' | 'outline' | 'references' | 'find-in-files' | 'goto-line';
+export type IdeSearchModalKind = 'everywhere' | 'recent' | 'outline' | 'references' | 'definitions' | 'find-in-files' | 'goto-line';
 export type IdeRunCommandKind = 'run' | 'debug' | 'stop';
+export type OpenFileOpts = { line?: number; column?: number; diffMode?: IdeDiffMode; viewMode?: IdeFileViewMode; reload?: boolean; skipNavHistory?: boolean };
+export type SymbolQuery = { path: string; line: number; column?: number; symbol?: string; content?: string };
+export type ToggleBpOpts = { condition?: string; logMessage?: string; enabled?: boolean; sessionId?: string | null };
+export type StartRunOpts = { mode?: 'run' | 'debug'; debugPort?: number };
 
 export interface IdeTab {
   path: string; title: string; content: string; savedContent: string; baseContent: string | null;
@@ -23,6 +27,7 @@ export interface IdeTab {
   structured?: UniversalStructuredPreview | null; loadRevision?: number;
   cursorLine: number; cursorCol: number; revealNonce: number;
   binary?: boolean; truncated?: boolean; readOnly?: boolean;
+  externalChanged?: boolean; conflict?: boolean;
 }
 
 export interface PausedLocation { path: string; line: number; frameId: string | number; threadId: string | number }
@@ -30,11 +35,168 @@ interface DebugWatchItem { id: string; expression: string; result?: string; type
 export interface IdeNotice { tone: 'info' | 'ok' | 'warn' | 'danger'; text: string }
 
 const MAX_RECENT = 40;
+const MAX_CLOSED_TABS = 20;
 const MAX_SAVED_TABS = 16;
 const MAX_NAV_HISTORY = 60;
 const BP_PREFIX = 'pilot.ide.breakpoints.';
 const RECENT_PREFIX = 'pilot.ide.recent.';
 const TABS_PREFIX = 'pilot.ide.tabs.';
+
+export function pushClosedTab(list: string[], path: string): string[] {
+  const clean = normalizePath(path);
+  return clean ? [clean, ...list.filter((item) => item !== clean)].slice(0, MAX_CLOSED_TABS) : list;
+}
+
+type PathStateSlice = {
+  tabs: IdeTab[];
+  activeTabPath: string | null;
+  recentFiles: string[];
+  recentlyClosedTabs: string[];
+  pilotReviewPaths: string[];
+  navHistory: IdeNavLocation[];
+  navIndex: number;
+};
+
+export function remapRenamedPaths(d: PathStateSlice, fromClean: string, toClean: string): void {
+  const prefix = `${fromClean}/`;
+  const remap = (p: string) => (p === fromClean ? toClean : (p.startsWith(prefix) ? `${toClean}/${p.slice(prefix.length)}` : p));
+  for (const tab of d.tabs) {
+    const next = remap(tab.path);
+    if (next !== tab.path) { tab.path = next; tab.title = fileTitle(next); }
+  }
+  if (d.activeTabPath) d.activeTabPath = remap(d.activeTabPath);
+  d.recentFiles = d.recentFiles.map(remap);
+  d.recentlyClosedTabs = d.recentlyClosedTabs.map(remap);
+  d.pilotReviewPaths = d.pilotReviewPaths.map(remap);
+  d.navHistory = d.navHistory.map((item) => ({ ...item, path: remap(item.path) }));
+}
+
+export function pruneDeletedPaths(d: PathStateSlice, clean: string): void {
+  const prefix = `${clean}/`;
+  const matches = (p: string) => p === clean || p.startsWith(prefix);
+  d.tabs = d.tabs.filter((t) => !matches(t.path));
+  if (d.activeTabPath && matches(d.activeTabPath)) d.activeTabPath = d.tabs[0]?.path ?? null;
+  d.recentFiles = d.recentFiles.filter((p) => !matches(p));
+  d.recentlyClosedTabs = d.recentlyClosedTabs.filter((p) => !matches(p));
+  d.pilotReviewPaths = d.pilotReviewPaths.filter((p) => !matches(p));
+  d.navHistory = d.navHistory.filter((item) => !matches(item.path));
+  if (d.navIndex >= d.navHistory.length) d.navIndex = d.navHistory.length - 1;
+}
+
+export function mutateToggleBreakpoint(
+  map: Record<string, BreakpointSpec[]>,
+  cleanPath: string,
+  targetLine: number,
+  opts?: ToggleBpOpts
+): void {
+  const list = map[cleanPath] ?? [];
+  const idx = list.findIndex((item) => item.line === targetLine);
+  if (idx >= 0) {
+    list.splice(idx, 1);
+    if (list.length === 0) delete map[cleanPath];
+    else map[cleanPath] = list;
+  } else {
+    list.push({
+      path: cleanPath, line: targetLine, enabled: opts?.enabled ?? true,
+      condition: opts?.condition?.trim() || undefined, logMessage: opts?.logMessage?.trim() || undefined
+    });
+    map[cleanPath] = list.sort((a, b) => a.line - b.line);
+  }
+}
+
+export function mutateUpdateBreakpoint(
+  map: Record<string, BreakpointSpec[]>,
+  cleanPath: string,
+  targetLine: number,
+  patch: Partial<Omit<BreakpointSpec, 'path' | 'line'>>
+): void {
+  const list = map[cleanPath] ?? [];
+  const existing = list.find((item) => item.line === targetLine);
+  const next: BreakpointSpec = {
+    path: cleanPath, line: targetLine,
+    enabled: patch.enabled !== undefined ? patch.enabled : (existing?.enabled ?? true),
+    condition: patch.condition !== undefined ? patch.condition.trim() || undefined : existing?.condition,
+    logMessage: patch.logMessage !== undefined ? patch.logMessage.trim() || undefined : existing?.logMessage,
+    verified: patch.verified !== undefined ? patch.verified : existing?.verified
+  };
+  if (existing) Object.assign(existing, next);
+  else { list.push(next); map[cleanPath] = list.sort((a, b) => a.line - b.line); }
+}
+
+export type QuickOpenPrefix = 'default' | 'symbol' | 'goto' | 'action';
+
+const TRAILING_LINE_COL_RE = /^(.*?):(\d+)(?::(\d+))?$/;
+const GOTO_ONLY_RE = /^(\d+)(?:[:：,](\d+))?$/;
+
+export function parseSearchQueryTarget(raw: string): { term: string; line?: number; column?: number } {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return { term: '' };
+  const match = TRAILING_LINE_COL_RE.exec(trimmed);
+  if (match && match[1].trim().length > 0) {
+    return {
+      term: match[1].trim(),
+      line: Math.max(1, Number(match[2])),
+      column: match[3] ? Math.max(1, Number(match[3])) : undefined
+    };
+  }
+  return { term: trimmed };
+}
+
+/** 解析 Quick Open 前缀（@ 当前文件符号 / : 跳行号 / > 命令动作），默认兼容 file:line 语法。 */
+export function parseQuickOpenQuery(raw: string): {
+  prefix: QuickOpenPrefix;
+  term: string;
+  line?: number;
+  column?: number;
+} {
+  const trimmed = String(raw || '').trim();
+  if (trimmed.startsWith('@')) return { prefix: 'symbol', term: trimmed.slice(1).trim() };
+  if (trimmed.startsWith('>')) return { prefix: 'action', term: trimmed.slice(1).trim() };
+  if (trimmed.startsWith(':')) {
+    const rest = trimmed.slice(1).trim();
+    const m = GOTO_ONLY_RE.exec(rest);
+    return {
+      prefix: 'goto',
+      term: rest,
+      line: m ? Math.max(1, Number(m[1])) : undefined,
+      column: m?.[2] ? Math.max(1, Number(m[2])) : undefined
+    };
+  }
+  return { prefix: 'default', ...parseSearchQueryTarget(trimmed) };
+}
+
+/** 本地路径模糊打分（无 session 时回落工作区文件列表匹配）。 */
+export function fuzzyMatchFilePath(query: string, path: string): number {
+  const q = query.trim().toLowerCase();
+  if (!q) return 1;
+  const lowerPath = path.toLowerCase();
+  const base = lowerPath.split('/').pop() || lowerPath;
+  if (base === q) return 1000;
+  if (base.startsWith(q)) return 800 - base.length;
+  const baseIdx = base.indexOf(q);
+  if (baseIdx >= 0) return 600 - baseIdx * 4 - base.length;
+  const pathIdx = lowerPath.indexOf(q);
+  if (pathIdx >= 0) return 400 - pathIdx;
+  let qi = 0;
+  let gap = 0;
+  for (let i = 0; i < lowerPath.length && qi < q.length; i += 1) {
+    if (lowerPath[i] === q[qi]) qi += 1;
+    else if (qi > 0) gap += 1;
+  }
+  return qi === q.length ? Math.max(10, 220 - gap * 2 - lowerPath.length) : 0;
+}
+
+export function flattenOutlineSymbols(
+  symbols: readonly OutlineSymbol[],
+  depth = 0
+): Array<{ symbol: OutlineSymbol; depth: number }> {
+  const out: Array<{ symbol: OutlineSymbol; depth: number }> = [];
+  for (const sym of symbols) {
+    out.push({ symbol: sym, depth });
+    if (sym.children?.length) out.push(...flattenOutlineSymbols(sym.children, depth + 1));
+  }
+  return out;
+}
 
 export function pushNavEntry(
   history: IdeNavLocation[],
@@ -105,6 +267,8 @@ export function applyLoadedFileToTab(
     truncated: isTruncated,
     readOnly: nextReadOnly,
     error: '',
+    externalChanged: false,
+    conflict: false,
     viewMode: targetViewMode,
     diffMode: nextReadOnly ? 'code' : (opts?.diffMode ?? tab.diffMode ?? 'code')
   });
@@ -257,7 +421,9 @@ export function createInitialIdeState() {
     workspaceKey,
     tabs: [] as IdeTab[],
     activeTabPath: null as string | null,
+    recentlyClosedTabs: [] as string[],
     recentFiles: readRecent(workspaceKey),
+    pilotReviewPaths: [] as string[],
     keymap: readIdeKeymap(ideLocalStore),
     navHistory: [] as IdeNavLocation[],
     navIndex: -1,
@@ -284,8 +450,10 @@ export function createInitialIdeState() {
     bottomDockOpen: false,
     bottomDockTab: 'run' as IdeBottomDockTab,
     leftSidebarTab: 'files' as IdeLeftSidebarTab,
+    leftSidebarCollapsed: false,
     searchModal: null as IdeSearchModalKind | null,
     referencesResult: null as ReferencesResponse | null,
+    definitionsResult: null as DefinitionsResponse | null,
     notice: null as IdeNotice | null
   };
 }

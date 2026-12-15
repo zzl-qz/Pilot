@@ -33,7 +33,12 @@ export interface LspQuickFixPayload {
 
 export interface IdeLspExtensionHandlers {
   fetchHover: (line: number, column: number) => Promise<LspHoverResult | null>;
-  onQuickFix?: (line: number, column: number, anchor: { top: number; left: number }) => void;
+  onQuickFix?: (
+    line: number,
+    column: number,
+    anchor: { top: number; left: number },
+    range?: { endLine: number; endColumn: number }
+  ) => void;
 }
 
 /** 将 LSP 的 1-based 行列范围批量转为 CodeMirror 变更事务（按倒序安全应用，避免偏移错位）。 */
@@ -114,22 +119,25 @@ export function createIdeLspExtension(handlers?: IdeLspExtensionHandlers): Exten
     }
   }, { hoverTime: 360 });
 
+  const triggerQuickFix = (view: EditorView): boolean => {
+    if (!handlers.onQuickFix || view.composing) return false;
+    const sel = view.state.selection.main;
+    const fromInfo = view.state.doc.lineAt(sel.from);
+    const toInfo = view.state.doc.lineAt(sel.to);
+    const col = sel.from - fromInfo.from + 1;
+    const endCol = sel.to - toInfo.from + 1;
+    const coords = view.coordsAtPos(sel.head);
+    const hostRect = view.dom.getBoundingClientRect();
+    const top = coords ? Math.max(8, Math.min(coords.bottom - hostRect.top + 4, Math.max(8, hostRect.height - 160))) : 32;
+    const left = coords ? Math.max(8, Math.min(coords.left - hostRect.left, Math.max(8, hostRect.width - 280))) : 48;
+    const range = sel.from !== sel.to ? { endLine: toInfo.number, endColumn: endCol } : undefined;
+    handlers.onQuickFix(fromInfo.number, col, { top, left }, range);
+    return true;
+  };
+
   const quickFixKeys = keymap.of([
-    {
-      key: 'Alt-Enter',
-      run(view: EditorView) {
-        if (!handlers.onQuickFix) return false;
-        const head = view.state.selection.main.head;
-        const lineInfo = view.state.doc.lineAt(head);
-        const col = head - lineInfo.from + 1;
-        const coords = view.coordsAtPos(head);
-        const hostRect = view.dom.getBoundingClientRect();
-        const top = coords ? Math.max(8, Math.min(coords.bottom - hostRect.top + 4, Math.max(8, hostRect.height - 160))) : 32;
-        const left = coords ? Math.max(8, Math.min(coords.left - hostRect.left, Math.max(8, hostRect.width - 280))) : 48;
-        handlers.onQuickFix(lineInfo.number, col, { top, left });
-        return true;
-      }
-    }
+    { key: 'Mod-.', run: triggerQuickFix },
+    { key: 'Alt-Enter', run: triggerQuickFix }
   ]);
 
   return [hoverExt, quickFixKeys];

@@ -3,7 +3,8 @@ import { Modal } from '../Modal.jsx';
 import { ActionButton } from '../ui/ActionButton.js';
 import { useStore } from '../../store.js';
 import { altShortcut, shortcut } from '../../lib/interaction.js';
-import { formatIdeShortcut, isMacPlatform } from '../../lib/ide/ide-keymap.js';
+import { formatIdeShortcut, formatShortcutSpec } from '../../lib/ide/ide-keymap.js';
+import { useIdeStore } from '../../lib/ide/ide-store.js';
 
 export function ModalLoadError({ name, close }: { name: string; close: () => void }) {
   return (
@@ -128,26 +129,46 @@ export function ConfirmDialog() {
 export function ShortcutsModal() {
   const sendKey = useStore((state) => state.alertPrefs.sendKey);
   const ideMode = useStore((state) => Boolean(state.ui.ideMode));
+  const keymap = useIdeStore((state) => state.keymap);
+  const setKeymap = useIdeStore((state) => state.setKeymap);
   const close = () => useStore.getState().setUi({ shortcutsOpen: false });
+  const keymapTitle = keymap === 'vscode' ? 'AI-Native IDE（通用 / VS Code 键位）' : 'AI-Native IDE（JetBrains 键位）';
+  const quickOpenHint = keymap === 'vscode'
+    ? `${formatIdeShortcut('search-everywhere', keymap)} / ${formatShortcutSpec('Double Shift')}`
+    : `${formatShortcutSpec('Mod+P')} / ${formatIdeShortcut('search-everywhere', keymap)}`;
+  const quickFixHint = `${formatShortcutSpec('Mod+.')} / ${formatShortcutSpec('Alt+Enter')}`;
+  const lineEditHint = `${formatShortcutSpec('Mod+D')} / ${formatShortcutSpec('Mod+Backspace')} / ${formatShortcutSpec('Shift+Alt+↑↓')}`;
+  const commentCloseHint = `${formatShortcutSpec('Mod+/')} · ${formatShortcutSpec('Mod+Shift+/')} · ${formatIdeShortcut('close-tab', keymap)}`;
+  const debugStepHint = [
+    formatIdeShortcut('toggle-breakpoint', keymap),
+    formatIdeShortcut('debug-resume', keymap),
+    formatIdeShortcut('debug-step-over', keymap),
+    formatIdeShortcut('debug-step-into', keymap),
+    formatIdeShortcut('debug-step-out', keymap)
+  ].join(' · ');
   const ideGroup = {
-    title: 'AI-Native IDE（JetBrains IDEA 键位）',
+    title: keymapTitle,
+    isIde: true,
     items: [
-      ['切换对话 / IDE 视角', formatIdeShortcut('toggle-ide-mode', 'jetbrains')],
-      ['万能搜索（文件 / 符号 / 运行配置）', formatIdeShortcut('search-everywhere', 'jetbrains')],
-      ['全局代码搜索（Find in Files）', formatIdeShortcut('find-in-files', 'jetbrains')],
-      ['最近打开的文件 / 文件结构大纲', `${formatIdeShortcut('recent-files', 'jetbrains')} / ${formatIdeShortcut('file-structure', 'jetbrains')}`],
-      ['跳转到定义 / 查找所有引用', `${formatIdeShortcut('go-to-definition', 'jetbrains')} / ${formatIdeShortcut('find-references', 'jetbrains')}`],
-      ['光标后退 / 前进', `${formatIdeShortcut('navigate-back', 'jetbrains')} / ${formatIdeShortcut('navigate-forward', 'jetbrains')}`],
-      ['跳转到指定行:列', formatIdeShortcut('goto-line', 'jetbrains')],
-      ['复制行 / 删除行 / 上下移动行', isMacPlatform() ? '⌘D / ⌘⌫ / ⇧⌥↑↓' : 'Ctrl+D / Ctrl+Y / Shift+Alt+↑↓'],
-      ['行注释 / 块注释 / 关闭标签页', isMacPlatform() ? '⌘/ · ⌘⇧/ · ⌥W' : 'Ctrl+/ · Ctrl+Shift+/ · Alt+W'],
-      ['运行 / 调试 / 停止', `${formatIdeShortcut('run-current', 'jetbrains')} / ${formatIdeShortcut('debug-current', 'jetbrains')} / ${formatIdeShortcut('stop-current', 'jetbrains')}`],
-      ['切换断点 / 继续 / 步过 / 步入 / 步出', `${formatIdeShortcut('toggle-breakpoint', 'jetbrains')} · F9 · F8 · F7 · ⇧F8`]
+      ['切换对话 / IDE 视角', formatIdeShortcut('toggle-ide-mode', keymap)],
+      ['快速打开（@ 符号 / : 行号 / > 命令）', quickOpenHint],
+      ['全局代码搜索（Find in Files）', formatIdeShortcut('find-in-files', keymap)],
+      ['最近打开的文件 / 文件结构大纲', `${formatIdeShortcut('recent-files', keymap)} / ${formatIdeShortcut('file-structure', keymap)}`],
+      ['跳转到定义 / 查找所有引用', `${formatIdeShortcut('go-to-definition', keymap)} / ${formatIdeShortcut('find-references', keymap)}`],
+      ['快速修复 / 自动导包（Quick Fix）', quickFixHint],
+      ['光标后退 / 前进', `${formatIdeShortcut('navigate-back', keymap)} / ${formatIdeShortcut('navigate-forward', keymap)}`],
+      ['跳转到指定行:列 / 恢复刚关闭标签', `${formatIdeShortcut('goto-line', keymap)} / ${formatIdeShortcut('reopen-closed-tab', keymap)}`],
+      ['IDE 终端 / 底部面板 / 左侧栏', `${formatShortcutSpec('Ctrl+`')} / ${formatShortcutSpec('Mod+J')} / ${formatShortcutSpec('Mod+B')}`],
+      ['复制行 / 删除行 / 上下移动行', lineEditHint],
+      ['行注释 / 块注释 / 关闭标签页', commentCloseHint],
+      ['运行 / 调试 / 停止', `${formatIdeShortcut('run-current', keymap)} / ${formatIdeShortcut('debug-current', keymap)} / ${formatIdeShortcut('stop-current', keymap)}`],
+      ['断点 / 继续 / 步过 / 步入 / 步出', debugStepHint]
     ]
   };
   const baseGroups = [
     {
       title: '输入与对话控制',
+      isIde: false,
       items: [
         ['发送消息', sendKey === 'mod-enter' ? `${shortcut('Enter')}` : 'Enter'],
         ['换行', sendKey === 'mod-enter' ? 'Enter' : 'Shift+Enter'],
@@ -159,6 +180,7 @@ export function ShortcutsModal() {
     },
     {
       title: '等待审批与用户选择',
+      isIde: false,
       items: [
         ['批准第一条待审批操作', altShortcut('Y')],
         ['拒绝第一条待审批操作', altShortcut('N')],
@@ -170,14 +192,15 @@ export function ShortcutsModal() {
     },
     {
       title: '工作台导航',
+      isIde: false,
       items: [
         ['新建任务', shortcut('N')],
         ['命令面板 / 会话跳转', shortcut('K')],
         ['搜索历史消息与书签', shortcut('Shift+F')],
         ['展开 / 收起左侧栏', shortcut('B')],
-        ['展开 / 收起右侧审阅面板', shortcut('J')],
+        ['展开 / 收起右侧审阅 / 底部面板', shortcut('J')],
         ['打开设置', shortcut(',')],
-        ['打开 / 关闭快捷键速查表', shortcut('/')]
+        ['打开 / 关闭快捷键速查表', `${formatShortcutSpec('Mod+Shift+/')} / ${shortcut('/')}`]
       ]
     }
   ];
@@ -193,7 +216,31 @@ export function ShortcutsModal() {
       <div className="shortcuts-grid">
         {groups.map((group) => (
           <section key={group.title} className="shortcuts-section">
-            <h3>{group.title}</h3>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginBottom: '6px' }}>
+              <h3 style={{ margin: 0 }}>{group.title}</h3>
+              {group.isIde && (
+                <div role="group" aria-label="切换 IDE 键位方案" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                  <ActionButton
+                    id="shortcuts-keymap-vscode"
+                    size="xs"
+                    variant={keymap === 'vscode' ? 'primary' : 'ghost'}
+                    aria-pressed={keymap === 'vscode'}
+                    onClick={() => setKeymap('vscode')}
+                  >
+                    通用
+                  </ActionButton>
+                  <ActionButton
+                    id="shortcuts-keymap-jetbrains"
+                    size="xs"
+                    variant={keymap === 'jetbrains' ? 'primary' : 'ghost'}
+                    aria-pressed={keymap === 'jetbrains'}
+                    onClick={() => setKeymap('jetbrains')}
+                  >
+                    JetBrains
+                  </ActionButton>
+                </div>
+              )}
+            </div>
             <dl className="shortcut-list">
               {group.items.map(([label, keys]) => (
                 <div key={label}><dt>{label}</dt><dd><kbd>{keys}</kbd></dd></div>
