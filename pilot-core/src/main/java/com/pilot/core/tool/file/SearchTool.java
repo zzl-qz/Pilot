@@ -26,6 +26,7 @@ import java.util.regex.PatternSyntaxException;
 
 import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.message.ToolNames;
+import com.pilot.core.nativebridge.PilotNativeSearch;
 import com.pilot.core.permission.SensitiveFileGuard;
 import com.pilot.core.tool.BoundTool;
 import com.pilot.core.workspace.PathValidator;
@@ -122,8 +123,10 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
 
     private String executeFilesOnly(Path base, String patternText, Pattern pattern, String glob,
         SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
-        Optional<Map<String, Integer>> ripgrep =
-            allowRipgrep ? runRipgrepCounts(base, patternText, glob, sensitiveGuard) : Optional.empty();
+        Optional<Map<String, Integer>> nativeCounts =
+            allowRipgrep ? runNativeCounts(base, patternText, glob, sensitiveGuard) : Optional.empty();
+        Optional<Map<String, Integer>> ripgrep = nativeCounts.isPresent() ? nativeCounts
+            : (allowRipgrep ? runRipgrepCounts(base, patternText, glob, sensitiveGuard) : Optional.empty());
         WalkStatus fallbackStatus = WalkStatus.COMPLETE;
         Map<String, Integer> counts;
         if (ripgrep.isPresent()) {
@@ -162,8 +165,10 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
     private String executeContent(Path base, String patternText, Pattern pattern, String glob, int contextLines,
         SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
         int limit = contextLines > 0 ? MAX_CONTEXT_OUTPUT_LINES : MAX_MATCHES;
-        Optional<List<String>> ripgrep =
-            allowRipgrep ? runRipgrep(base, patternText, glob, contextLines, limit, sensitiveGuard) : Optional.empty();
+        Optional<List<String>> nativeMatches = allowRipgrep
+            ? runNativeContent(base, patternText, glob, contextLines, limit, sensitiveGuard) : Optional.empty();
+        Optional<List<String>> ripgrep = nativeMatches.isPresent() ? nativeMatches : (allowRipgrep
+            ? runRipgrep(base, patternText, glob, contextLines, limit, sensitiveGuard) : Optional.empty());
         WalkStatus fallbackStatus = WalkStatus.COMPLETE;
         List<String> matches;
         if (ripgrep.isPresent()) {
@@ -192,6 +197,63 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
             body.append("\n… ").append(fallbackStatus.notice());
         }
         return body.toString();
+    }
+
+    /** 优先使用进程内 Rust ripgrep 核心统计文件命中次数（零子进程开销，原生库不可用时返回空）。 */
+    private Optional<Map<String, Integer>> runNativeCounts(Path base, String regex, String glob,
+        SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
+        Optional<List<PilotNativeSearch.FileCount>> raw =
+            PilotNativeSearch.searchFiles(base, regex, glob, SKIPPED_DIRECTORIES);
+        if (raw.isEmpty()) {
+            return Optional.empty();
+        }
+        boolean isDir = Files.isDirectory(base);
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        for (PilotNativeSearch.FileCount entry : raw.get()) {
+            if (entry.count() <= 0) {
+                continue;
+            }
+            Path matched = isDir ? base.resolve(entry.path()) : base;
+            if (!paths.allows(matched) || isSensitiveFile(sensitiveGuard, matched)) {
+                continue;
+            }
+            counts.merge(paths.display(matched), entry.count(), Integer::sum);
+        }
+        return Optional.of(counts);
+    }
+
+    /** 优先使用进程内 Rust ripgrep 核心检索正文匹配（零子进程开销，原生库不可用时返回空）。 */
+    private Optional<List<String>> runNativeContent(Path base, String regex, String glob, int contextLines, int limit,
+        SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
+        Optional<PilotNativeSearch.ContentResult> raw =
+            PilotNativeSearch.searchContent(base, regex, glob, contextLines, limit + 1, SKIPPED_DIRECTORIES);
+        if (raw.isEmpty()) {
+            return Optional.empty();
+        }
+        boolean isDir = Files.isDirectory(base);
+        ArrayList<String> matches = new ArrayList<>();
+        boolean pendingSeparator = false;
+        for (PilotNativeSearch.ContentLine line : raw.get().lines()) {
+            Path matched = isDir ? base.resolve(line.path()) : base;
+            if (!paths.allows(matched) || isSensitiveFile(sensitiveGuard, matched)) {
+                continue;
+            }
+            if (contextLines > 0 && (line.separatorBefore() || pendingSeparator) && !matches.isEmpty()) {
+                matches.add("--");
+                pendingSeparator = false;
+                if (matches.size() > limit) {
+                    break;
+                }
+            }
+            String display = paths.display(matched);
+            String lineNum = Integer.toString(line.lineNumber());
+            matches.add(line.context() ? formatContext(display, lineNum, line.content())
+                : formatMatch(display, lineNum, line.content()));
+            if (matches.size() > limit) {
+                break;
+            }
+        }
+        return Optional.of(matches);
     }
 
     /** rg 不可用或执行失败时返回空 Optional，由调用方回退到 Java 遍历。 */

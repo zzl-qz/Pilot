@@ -15,6 +15,7 @@ import java.util.regex.Pattern;
 
 import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.message.ToolNames;
+import com.pilot.core.nativebridge.PilotNativeSearch;
 import com.pilot.core.permission.SensitiveFileGuard;
 import com.pilot.core.runtime.ExecutablePath;
 import com.pilot.core.tool.BoundTool;
@@ -83,7 +84,9 @@ public final class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesToo
         SearchTool.IgnoreRules ignoreRules = SearchTool.IgnoreRules.load(paths.root());
         List<Hit> hits = new ArrayList<>();
         int[] visited = {0};
-        boolean usedRipgrep = tryRipgrepFiles(base, normalized, compiled, ignoreRules, sensitiveGuard, hits);
+        boolean usedNative = tryNativeGlobFiles(base, normalized, compiled, ignoreRules, sensitiveGuard, hits);
+        boolean usedRipgrep =
+            usedNative || tryRipgrepFiles(base, normalized, compiled, ignoreRules, sensitiveGuard, hits);
         if (!usedRipgrep) {
             try {
                 Files.walkFileTree(base, new SimpleFileVisitor<>() {
@@ -146,6 +149,27 @@ public final class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesToo
             out.append("\n… 目录过大，只扫描了前 ").append(MAX_VISITED).append(" 个文件");
         }
         return out.toString();
+    }
+
+    private boolean tryNativeGlobFiles(Path base, String globPattern, Pattern compiled,
+        SearchTool.IgnoreRules ignoreRules, SensitiveFileGuard.WorkspaceGuard sensitiveGuard, List<Hit> hits) {
+        var nativeRes = PilotNativeSearch.globFiles(base, globPattern, MAX_LIMIT, SearchTool.SKIPPED_DIRECTORIES);
+        if (nativeRes.isEmpty()) {
+            return false;
+        }
+        for (PilotNativeSearch.GlobEntry entry : nativeRes.get().files()) {
+            String normalized = entry.path().replace('\\', '/');
+            Path file = base.resolve(normalized).normalize();
+            if (!Files.isRegularFile(file) || Files.isSymbolicLink(file) || !compiled.matcher(normalized).matches()
+                || !paths.allows(file) || ignoreRules.isIgnored(file, false)) {
+                continue;
+            }
+            String display = paths.display(file);
+            if (!sensitiveGuard.checkFile(display, file).blocked()) {
+                hits.add(new Hit(display, entry.modifiedMillis()));
+            }
+        }
+        return true;
     }
 
     private boolean tryRipgrepFiles(Path base, String globPattern, Pattern compiled, SearchTool.IgnoreRules ignoreRules,

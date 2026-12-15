@@ -2,12 +2,17 @@ package com.pilot.server.ide;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
+import com.pilot.core.nativebridge.PilotNativeSearch;
+import com.pilot.core.permission.SensitiveFileGuard;
 import com.pilot.core.util.Texts;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.kit.util.Checks;
@@ -48,6 +53,12 @@ final class IdeTextSearch {
         int effectiveLimit = opts.limit() == null ? DEFAULT_LIMIT : Math.clamp(opts.limit(), 1, MAX_LIMIT);
         Pattern pattern = compileSearchPattern(query, opts.caseSensitive(), opts.wholeWord(), opts.regex());
         Pattern globPattern = compileGlobFilter(opts.fileGlob());
+
+        var nativeHit = tryNativeSearch(validator, query, opts, effectiveLimit);
+        if (nativeHit.isPresent()) {
+            return nativeHit.get();
+        }
+
         String fastNeedle = !opts.regex() ? (opts.caseSensitive() ? query : query.toLowerCase(Locale.ROOT)) : null;
 
         WorkspaceSymbolCache.Snapshot snapshot = symbolCache.snapshot(validator, false);
@@ -88,6 +99,30 @@ final class IdeTextSearch {
             truncated |= fileCapped;
         }
         return new FindInFilesResponse(query, matches.size(), matchedFiles, truncated, List.copyOf(matches));
+    }
+
+    private static Optional<FindInFilesResponse> tryNativeSearch(PathValidator validator, String query,
+        SearchOptions opts, int effectiveLimit) {
+        var raw = PilotNativeSearch.searchIde(validator.root(), query, opts.caseSensitive(), opts.wholeWord(),
+            opts.regex(), opts.fileGlob(), effectiveLimit, PREVIEW_RADIUS, WorkspaceSymbolCache.SKIPPED_DIRS);
+        if (raw.isEmpty()) {
+            return Optional.empty();
+        }
+        SensitiveFileGuard.WorkspaceGuard guard = SensitiveFileGuard.forWorkspace(validator.root());
+        List<TextMatch> filtered = new ArrayList<>();
+        Set<String> matchedFiles = new HashSet<>();
+        for (PilotNativeSearch.IdeMatch item : raw.get().items()) {
+            Path resolved = validator.root().resolve(item.path()).normalize();
+            if (!resolved.startsWith(validator.root()) || !validator.allows(resolved)
+                || guard.checkFile(item.path(), resolved).blocked()) {
+                continue;
+            }
+            filtered.add(new TextMatch(item.path(), item.line(), item.column(), item.matchLength(), item.lineText(),
+                item.beforeLines(), item.afterLines()));
+            matchedFiles.add(item.path());
+        }
+        return Optional.of(new FindInFilesResponse(query, filtered.size(), matchedFiles.size(), raw.get().truncated(),
+            List.copyOf(filtered)));
     }
 
     private static boolean scanFile(String path, String content, Pattern pattern, int globalLimit,
