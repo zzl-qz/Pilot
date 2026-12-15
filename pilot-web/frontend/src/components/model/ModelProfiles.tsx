@@ -262,7 +262,7 @@ export function ModelProfiles({ draft, onActivated, refreshKey = 0 }: {
                         {profile.fallback && <span className="model-profile-badge is-fallback">备用</span>}
                         <span className="model-profile-key">{profile.apiKeySet ? `Key ${profile.apiKeyMasked}` : '免密钥'}</span>
                       </div>
-                      <p className="model-profile-detail">{profile.model} · {profile.endpoint}</p>
+                      <p className="model-profile-detail">{[profile.model, profile.endpoint].filter(Boolean).join(' · ')}</p>
                     </div>
                     <div className="model-profile-actions">
                       <Button

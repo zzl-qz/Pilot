@@ -685,8 +685,8 @@ html[data-theme] .workbench-workspace-heading h2:focus-visible { outline: none; 
 
   html[data-theme] body .app > .topbar .workbench-review .review-count-badge {
     position: absolute;
-    top: -3px;
-    right: -3px;
+    top: 2px;
+    right: 2px;
     min-width: 15px;
     height: 15px;
     padding: 0 3px;

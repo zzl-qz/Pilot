@@ -16,6 +16,11 @@ html[data-theme] body .app > .sidebar.rail {
   color: var(--ink-secondary);
 }
 
+/* 侧栏容器启用了 overflow: hidden，聚焦环内缩避免在桌面端与移动端抽屉边缘被裁切 */
+html[data-theme] body .app > .sidebar.rail :where(button, a, summary, [tabindex]:not([tabindex="-1"])):focus-visible {
+  outline-offset: -2px;
+}
+
 html[data-theme] body .app.sidebar-collapsed > .sidebar.rail {
   padding-inline: 0;
 }

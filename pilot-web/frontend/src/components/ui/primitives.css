@@ -73,6 +73,13 @@
   background-color: var(--action-primary-bg-hover);
 }
 
+/* 主按钮内嵌快捷键提示自适应反色前景，避免深色高对比白底按钮上出现黑块 kbd */
+html[data-theme] .pilot-btn--primary kbd {
+  border: 1px solid color-mix(in srgb, currentColor 24%, transparent);
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  color: currentColor;
+}
+
 .pilot-btn--secondary {
   background-color: var(--surface-canvas);
   color: var(--ink-primary);

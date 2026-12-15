@@ -321,6 +321,14 @@ dialog#palette.pilot-command-palette .pilot-palette-row {
   min-width: 0;
 }
 
+dialog#palette.pilot-command-palette [role="option"] {
+  transition: background-color var(--motion-fast) var(--motion-ease), color var(--motion-fast) var(--motion-ease);
+}
+
+dialog#palette.pilot-command-palette .pilot-palette-meta kbd {
+  font-variant-numeric: tabular-nums;
+}
+
 dialog#palette.pilot-command-palette .pilot-palette-copy {
   display: flex;
   flex-direction: column;
