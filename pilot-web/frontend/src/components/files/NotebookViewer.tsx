@@ -1,5 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { writeClipboard } from '../../lib/clipboard.js';
+import { useMemo, useRef, useState } from 'react';
 import { tokenizeCodeLines } from '../../lib/code-highlight.js';
 import {
   isCommentEnterSubmit,
@@ -14,6 +13,7 @@ import {
 } from '../../lib/unified-annotations.js';
 import { useStore } from '../../store.js';
 import { ActionButton } from '../ui/ActionButton.js';
+import { CopyButton } from '../ui/CopyButton.js';
 import { StatusPill } from '../ui/StatusPill.js';
 import './NotebookViewer.css';
 
@@ -189,7 +189,6 @@ export function NotebookViewer({
   const parsed: ParsedNotebook = useMemo(() => parseNotebookJson(content), [content]);
   const highlightLang = useMemo(() => resolveNotebookHighlightLang(parsed.language), [parsed.language]);
 
-  const [copiedCell, setCopiedCell] = useState<number | null>(null);
   const [selectedQuotes, setSelectedQuotes] = useState<Record<number, string>>({});
   const [activeCommentCell, setActiveCommentCell] = useState<number | null>(null);
   const [commentDraft, setCommentDraft] = useState('');
@@ -198,8 +197,6 @@ export function NotebookViewer({
 
   const composingRef = useRef(false);
   const compositionEndedAtRef = useRef(0);
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => () => clearTimeout(copyTimerRef.current), []);
 
   const captureCellSelection = (cellIndex: number, container: HTMLElement | null) => {
     if (!container || typeof window === 'undefined') return;
@@ -211,17 +208,6 @@ export function NotebookViewer({
 
   const resolveCellQuote = (cell: NotebookCell): string => {
     return (selectedQuotes[cell.index] || '').trim() || fallbackCellExcerpt(cell);
-  };
-
-  const handleCopyCode = async (cell: NotebookCell) => {
-    const ok = await writeClipboard(cell.source);
-    if (!ok) {
-      useStore.getState().showNotice('复制失败，请手动选择单元格代码');
-      return;
-    }
-    setCopiedCell(cell.index);
-    clearTimeout(copyTimerRef.current);
-    copyTimerRef.current = setTimeout(() => setCopiedCell(null), 1400);
   };
 
   const handleQuoteCell = (cell: NotebookCell) => {
@@ -357,7 +343,15 @@ export function NotebookViewer({
                 </div>
                 <div className="nb-actions">
                   {cell.cellType === 'code' && (
-                    <ActionButton size="xs" variant="ghost" label={copiedCell === cell.index ? '已复制' : '复制代码'} onClick={() => { void handleCopyCode(cell); }} />
+                    <CopyButton
+                      size="xs"
+                      variant="ghost"
+                      value={cell.source}
+                      label="复制代码"
+                      copiedLabel="已复制"
+                      resetMs={1400}
+                      onFailed={() => useStore.getState().showNotice('复制失败，请手动选择单元格代码', { tone: 'error' })}
+                    />
                   )}
                   <ActionButton size="xs" variant="ghost" label="引用" onClick={() => handleQuoteCell(cell)} />
                   <ActionButton size="xs" variant="secondary" label={isCommenting ? '收起批注' : '批注单元格'} onClick={() => (isCommenting ? setActiveCommentCell(null) : openCellComment(cell))} />

@@ -9,11 +9,10 @@ import { sumChangeLines } from '../../lib/changes.js';
 import { extractFileMeta } from '../../lib/tool-meta.js';
 import { planProgressLabel } from '../../lib/events.js';
 import { humanizeError } from '../../lib/errors.js';
-import { writeClipboard } from '../../lib/clipboard.js';
 import { latestThreadChecks, partitionChecks, stripView, usesThreadChecks } from '../../lib/verification/strip.js';
 import { extractLegacyHaltChecks, parseCheckEntry, type ParsedCheckEntry } from '../../lib/assistant-blocks.js';
 import { MarkdownBody } from '../MarkdownBody.jsx';
-import { ActionButton, StatusPill } from '../ui/index.js';
+import { ActionButton, CopyButton, StatusPill } from '../ui/index.js';
 import { TurnArtifactList } from './InlineArtifactCard.js';
 import { ProcessChevron, ProcessKindIcon } from './ProcessDetails.js';
 
@@ -446,8 +445,7 @@ export function ResultCard({ row, duplicate, hasPrecedingReply = false, hasFollo
       : undefined;
     return stripView(state.validation, state.hasRun, state.running, latestChecks).visible;
   });
-  const [copiedError, setCopiedError] = useState<'idle' | 'ok' | 'fail'>('idle');
-  const copyTimerRef = useRef<number | null>(null);
+  const [copyFailed, setCopyFailed] = useState(false);
   const files = row.changedFiles || [];
   const rawChecks = row.checks || [];
   const openSteps = row.openSteps || [];
@@ -483,17 +481,7 @@ export function ResultCard({ row, duplicate, hasPrecedingReply = false, hasFollo
   const hasBody = Boolean((visibleDetail && !duplicate) || facts.length || steps.length || techDetail);
 
   useEffect(() => {
-    setCopiedError('idle');
-    if (copyTimerRef.current != null) {
-      window.clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = null;
-    }
-    return () => {
-      if (copyTimerRef.current != null) {
-        window.clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = null;
-      }
-    };
+    setCopyFailed(false);
   }, [row.key, techDetail]);
 
   const compact = !hasBody || Boolean(row.continued);
@@ -504,21 +492,6 @@ export function ResultCard({ row, duplicate, hasPrecedingReply = false, hasFollo
     if (mode) state.setUi({ executionMode: mode });
     state.composerApi?.setText(prompt);
     state.composerApi?.focus();
-  };
-  const copyTechDetail = async () => {
-    if (!techDetail) return;
-    if (copyTimerRef.current != null) {
-      window.clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = null;
-    }
-    const ok = await writeClipboard(techDetail);
-    setCopiedError(ok ? 'ok' : 'fail');
-    if (ok) {
-      copyTimerRef.current = window.setTimeout(() => {
-        copyTimerRef.current = null;
-        setCopiedError('idle');
-      }, 1600);
-    }
   };
 
   const showNextSteps = isLastResult && !running && !row.continued && !row.resumable;
@@ -670,13 +643,17 @@ export function ResultCard({ row, duplicate, hasPrecedingReply = false, hasFollo
             </summary>
             <pre className="turn-card-tech-body">{techDetail}</pre>
             <div className="turn-card-tech-actions">
-              <ActionButton
+              <CopyButton
                 size="xs"
                 variant="ghost"
-                label={copiedError === 'ok' ? '已复制详情' : '复制错误详情'}
-                onClick={() => { void copyTechDetail(); }}
+                value={techDetail}
+                label="复制错误详情"
+                copiedLabel="已复制详情"
+                resetMs={1600}
+                onCopied={() => setCopyFailed(false)}
+                onFailed={() => setCopyFailed(true)}
               />
-              {copiedError === 'fail' && <span className="turn-card-copy-hint" role="status">当前浏览器不允许自动复制，请手动选中上方详情复制。</span>}
+              {copyFailed && <span className="turn-card-copy-hint" role="status">当前浏览器不允许自动复制，请手动选中上方详情复制。</span>}
             </div>
           </details>
         )}

@@ -126,7 +126,11 @@ html[data-theme] :is(.conversation-thread .bubble, #panel-preview .preview-markd
 }
 html[data-theme] :is(.conversation-thread .bubble, #panel-preview .preview-markdown .bubble-md) .md-code-head > .md-code-toggle:first-of-type { margin-inline-start: auto; }
 html[data-theme] :is(.conversation-thread .bubble, #panel-preview .preview-markdown .bubble-md) .md-code-toggle:hover { background: var(--surface-hover); border-color: var(--border-subtle); color: var(--ink-primary); }
+html[data-theme] :is(.conversation-thread .bubble, #panel-preview .preview-markdown .bubble-md) .md-code-toggle:active { transform: scale(0.97); }
+html[data-theme] :is(.conversation-thread .bubble, #panel-preview .preview-markdown .bubble-md) .md-code-toggle.is-done { color: var(--status-ok-ink); }
 html[data-theme] :is(.conversation-thread .bubble, #panel-preview .preview-markdown .bubble-md) .md-code pre { margin: 0; padding: 13px 15px; border: 0; border-radius: 0; background: transparent; font-size: var(--text-md); line-height: 1.64; overflow-x: auto; scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb) transparent; }
+html[data-theme] :is(.conversation-thread .bubble, #panel-preview .preview-markdown .bubble-md) .md-code pre::-webkit-scrollbar { height: 6px; }
+html[data-theme] :is(.conversation-thread .bubble, #panel-preview .preview-markdown .bubble-md) .md-code pre::-webkit-scrollbar-thumb { border-radius: var(--radius-pill); background: var(--scrollbar-thumb); }
 html[data-theme] :is(.conversation-thread .bubble, #panel-preview .preview-markdown .bubble-md) .md-code pre code { display: block; width: max-content; min-width: 100%; padding: 0; border: 0; border-radius: 0; background: transparent; font-family: var(--font-mono); font-size: var(--text-md); white-space: pre; overflow-wrap: normal; color: var(--ink-primary); tab-size: 2; }
 
 /* 语法高亮：100% 语义 Token（保留 .bubble-md 作用域以供 SideChat 共享） */
@@ -149,7 +153,7 @@ html[data-theme] :is(.conversation-thread .bubble, #panel-preview .preview-markd
 html[data-theme] .conversation-thread .bubble .md-table-wrap { margin-block: 14px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); overflow-x: auto; background: var(--surface-canvas); }
 html[data-theme] .conversation-thread .msg-assistant .bubble-md .md-table-wrap > table { display: table; width: 100%; margin: 0; border-collapse: collapse; }
 html[data-theme] .conversation-thread .md-table-wrap th { padding: var(--space-2) 14px; border: 0; border-bottom: 1px solid var(--border-subtle); background: var(--surface-subtle); color: var(--ink-tertiary); font-size: var(--text-sm); font-weight: 600; text-align: left; white-space: nowrap; }
-html[data-theme] .conversation-thread .md-table-wrap td { padding: 9px 14px; border: 0; border-bottom: 1px solid var(--border-subtle); font-size: var(--text-md); line-height: 1.55; font-variant-numeric: tabular-nums; color: var(--ink-secondary); }
+html[data-theme] .conversation-thread .md-table-wrap td { padding: 9px 14px; border: 0; border-bottom: 1px solid var(--border-subtle); font-size: var(--text-md); line-height: 1.55; font-variant-numeric: tabular-nums; color: var(--ink-secondary); transition: background-color var(--motion-fast) var(--motion-ease); }
 html[data-theme] .conversation-thread .md-table-wrap tbody tr:last-child td { border-bottom: 0; }
 html[data-theme] .conversation-thread .md-table-wrap tbody tr:nth-child(even) { background: transparent; }
 html[data-theme] .conversation-thread .md-table-wrap tbody tr:hover td { background: var(--surface-hover); }

@@ -270,6 +270,7 @@ html[data-theme] .composer-wrap.conversation-composer .composer-flyout {
   background: var(--surface-popover);
   color: var(--ink-primary);
   box-shadow: var(--shadow-pop);
+  animation: pilot-popover-in var(--motion-fast) var(--motion-ease);
 }
 
 html[data-theme] .composer-wrap.conversation-composer .composer-permissions {

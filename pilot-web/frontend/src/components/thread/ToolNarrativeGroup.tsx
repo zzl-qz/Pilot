@@ -6,7 +6,6 @@ import type { ToolRow as ToolView } from '../../types/thread.js';
 import type { ProcessTimelineStep } from '../../lib/assistant-blocks.js';
 import { useStore } from '../../store.js';
 import { api } from '../../api.js';
-import { writeClipboard } from '../../lib/clipboard.js';
 import {
   TOOL_STATUS_TITLES,
   computeToolSpanSeconds,
@@ -19,7 +18,7 @@ import {
 import { formatClock } from '../../thread-utils.js';
 import { Icon } from '../Icon.jsx';
 import { MarkdownBody } from '../MarkdownBody.jsx';
-import { ActionButton } from '../ui/index.js';
+import { ActionButton, CopyButton, SkeletonLines } from '../ui/index.js';
 import { ProcessChevron, elapsedSeconds, useSecondTick } from './process-helpers.js';
 import { ProcessKindIcon } from './ProcessKindIcon.js';
 import { ProcessScrollViewport } from './ProcessScrollViewport.js';
@@ -390,17 +389,14 @@ const ToolRow = memo(function ToolRow({ tool }: { tool: ToolView }) {
   const threadDensity = useStore((state) => state.ui.threadDensity || 'normal');
   const [open, setOpen] = useState(() => autoReveal || threadDensity === 'verbose');
   const [detail, setDetail] = useState<{ key: string; state: 'loading' | 'error' | 'ready'; body?: string }>();
-  const [copied, setCopied] = useState(false);
   const [bodyFilter, setBodyFilter] = useState('');
   const [imagePreviewFailed, setImagePreviewFailed] = useState(false);
   const rowRef = useRef<HTMLDivElement>(null);
   const userToggled = useRef(false);
-  const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   useEffect(() => {
     setOpen(autoReveal || threadDensity === 'verbose');
   }, [autoReveal, threadDensity]);
-  useEffect(() => () => clearTimeout(copyTimer.current), []);
 
   const sessionLive = useStore((state) => tool.status === 'run' && state.running);
   const sessionId = useStore((state) => state.sessionId);
@@ -496,17 +492,6 @@ const ToolRow = memo(function ToolRow({ tool }: { tool: ToolView }) {
     } else if (box.top < view.top + 8) { container.scrollTop -= (view.top + 12) - box.top; }
   }, [open, hasDetail]);
 
-  const copyDetail = async () => {
-    const ok = await writeClipboard(body);
-    if (!ok) {
-      useStore.getState().showNotice('复制失败，请手动选择文本');
-      return;
-    }
-    setCopied(true);
-    clearTimeout(copyTimer.current);
-    copyTimer.current = setTimeout(() => setCopied(false), 1400);
-  };
-
   const lineContent = (
     <span className="conversation-tool-line-inner">
       <ProcessKindIcon kind={display.kind} />
@@ -565,7 +550,7 @@ const ToolRow = memo(function ToolRow({ tool }: { tool: ToolView }) {
       )}
       {open && hasDetail && (
         <div className="tool-body">
-          {currentDetail?.state === 'loading' && <p className="tool-body-status" role="status">正在加载操作详情…</p>}
+          {currentDetail?.state === 'loading' && <SkeletonLines lines={3} compact label="正在加载操作详情…" />}
           {sequence != null && (!currentDetail || currentDetail.state === 'error') && (
             <p className="tool-body-status" role="alert">
               <span>{currentDetail ? '详情加载失败。' : '详情尚未加载。'}</span>
@@ -632,12 +617,15 @@ const ToolRow = memo(function ToolRow({ tool }: { tool: ToolView }) {
                       onClick={() => useStore.getState().setUi({ inspectorOpen: true, inspectorTab: 'commands' })}
                     />
                   )}
-                  <ActionButton
+                  <CopyButton
                     variant="ghost"
                     size="xs"
-                    className={`tool-body-action${copied ? ' is-done' : ''}`}
-                    label={copied ? '已复制' : '复制'}
-                    onClick={copyDetail}
+                    className="tool-body-action"
+                    value={body}
+                    label="复制"
+                    copiedLabel="已复制"
+                    resetMs={1400}
+                    onFailed={() => useStore.getState().showNotice('复制失败，请手动选择文本', { tone: 'error' })}
                   />
                 </div>
               </div>

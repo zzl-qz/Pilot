@@ -175,6 +175,7 @@ html[data-theme] .composer-wrap.conversation-composer .approval-card {
   border-radius: 0;
   background: var(--surface-popover);
   box-shadow: inset 2px 0 0 var(--status-warn-ink);
+  animation: rise var(--motion-fast) var(--motion-ease);
 }
 
 html[data-theme] .composer-wrap.conversation-composer .approval-card + .approval-card {
