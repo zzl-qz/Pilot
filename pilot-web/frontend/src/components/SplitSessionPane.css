@@ -178,21 +178,47 @@
   flex: none;
   display: flex;
   align-items: center;
-  gap: var(--space-1);
   padding: var(--space-2) var(--space-3);
   border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-subtle);
+}
+
+.split-pane-tab-track {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-canvas);
+}
+
+html[data-theme="dark"] .split-pane-tab-track {
   background: var(--surface-ground);
 }
 
-.split-pane-tab {
+.split-pane-tab.pilot-btn {
   gap: var(--space-1);
   border: 1px solid transparent;
+  border-radius: var(--radius-xs);
+  color: var(--ink-tertiary);
 }
 
-.split-pane-tab.is-selected {
-  background: var(--surface-canvas);
-  border-color: var(--border-default);
+.split-pane-tab.pilot-btn:hover:not(.is-selected) {
+  background: var(--surface-hover);
   color: var(--ink-primary);
+}
+
+.split-pane-tab.pilot-btn.is-selected {
+  background: var(--surface-subtle);
+  border-color: var(--border-subtle);
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+
+html[data-theme="dark"] .split-pane-tab.pilot-btn.is-selected {
+  background: var(--surface-elevated);
+  border-color: var(--border-default);
 }
 
 .split-pane-tab-badge {

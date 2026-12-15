@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react';
-import { Button } from '@astryxdesign/core/Button';
 import { Dialog } from '@astryxdesign/core/Dialog';
 import { TextInput } from '@astryxdesign/core/TextInput';
 import type { ApiResults } from '../types/api.js';
@@ -9,6 +8,8 @@ import { resolveFolders, samePath } from '../lib/project/sessions.js';
 import { useStore } from '../store.js';
 import { DialogCloseButton } from './DialogHeader.jsx';
 import { Icon } from './Icon.jsx';
+import { ActionButton } from './ui/ActionButton.js';
+import { CopyButton } from './ui/CopyButton.js';
 
 export default function WorkspaceDialog({ onClose }: { onClose: () => void }) {
   const workspace = useStore((state) => state.workspace);
@@ -80,19 +81,37 @@ export default function WorkspaceDialog({ onClose }: { onClose: () => void }) {
       {folders.length > 0 && <div className="workbench-workspace-folders">
         {folders.map(folder => {
           const current = samePath(folder, workspace);
-          return <Button key={folder} label={folder} tooltip={folder}
-            variant={current ? 'secondary' : 'ghost'} className="workbench-workspace-folder"
-            aria-current={current ? 'true' : undefined}
-            onClick={() => {
-              onClose();
-              if (!current) void useStore.getState().switchWorkspace(folder);
-            }} />;
+          return (
+            <div key={folder} className={`workbench-workspace-folder-row${current ? ' is-current' : ''}`}>
+              <ActionButton
+                label={folder}
+                title={folder}
+                variant={current ? 'secondary' : 'ghost'}
+                size="sm"
+                className="workbench-workspace-folder"
+                aria-current={current ? 'true' : undefined}
+                onClick={() => {
+                  onClose();
+                  if (!current) void useStore.getState().switchWorkspace(folder);
+                }}
+              />
+              <CopyButton
+                value={folder}
+                iconOnly
+                size="xs"
+                variant="ghost"
+                label="复制路径"
+                copiedLabel="已复制路径"
+                className="workbench-workspace-folder-copy"
+              />
+            </div>
+          );
         })}
       </div>}
       <div className="workbench-worktree-actions">
-        <Button label={folders.length ? '选择其他文件夹' : '选择文件夹'} icon={<Icon name="folder" />}
+        <ActionButton label={folders.length ? '选择其他文件夹' : '选择文件夹'} variant="secondary" size="sm" icon={<Icon name="folder" />}
           onClick={() => { onClose(); useStore.getState().setUi({ picker: { title: '切换工作区' } }); }} />
-        <Button label="在终端打开" variant="ghost" isDisabled={!workspace}
+        <ActionButton label="在终端打开" variant="ghost" size="sm" disabled={!workspace}
           onClick={() => {
             if (!workspace) return;
             onClose();
@@ -100,7 +119,7 @@ export default function WorkspaceDialog({ onClose }: { onClose: () => void }) {
               .then((res) => useStore.getState().showNotice(res?.ok ? res.message : [res?.message, res?.alternative].filter(Boolean).join(' ') || '打开外部终端失败'))
               .catch((error) => useStore.getState().showNotice(errorInfo(error).message || '打开外部终端失败'));
           }} />
-        <Button label="在 IDE 中打开" variant="ghost" isDisabled={!workspace}
+        <ActionButton label="在 IDE 中打开" variant="ghost" size="sm" disabled={!workspace}
           onClick={() => {
             if (!workspace) return;
             onClose();
@@ -127,7 +146,7 @@ export default function WorkspaceDialog({ onClose }: { onClose: () => void }) {
                 event.preventDefault();
               }
             }} />
-          <Button type="submit" label="创建并行副本" variant="primary" isDisabled={!workspace} />
+          <ActionButton type="submit" label="创建并行副本" variant="primary" size="md" disabled={!workspace} />
         </form>
         <details className="workbench-worktree-advanced">
           <summary>高级选项</summary>
@@ -144,7 +163,7 @@ export default function WorkspaceDialog({ onClose }: { onClose: () => void }) {
               当前副本：{worktree.worktreeBranch || worktree.branch}（基线 {worktree.branch} · {(worktree.commit || '').slice(0, 7)}）
             </p>
             <div className="workbench-worktree-actions">
-              <Button label="合并回主工作区" variant="primary" isDisabled={!sessionId}
+              <ActionButton label="合并回主工作区" variant="primary" size="sm" disabled={!sessionId}
                 onClick={() => {
                   onClose();
                   void useStore.getState().handoffWorktree({
@@ -154,7 +173,7 @@ export default function WorkspaceDialog({ onClose }: { onClose: () => void }) {
                     verifyAfterHandoff
                   });
                 }} />
-              <Button label="删除副本" variant="destructive"
+              <ActionButton label="删除副本" variant="danger" size="sm"
                 onClick={() => {
                   onClose();
                   const branchLabel = worktree.worktreeBranch || worktree.branch;
@@ -202,8 +221,8 @@ export default function WorkspaceDialog({ onClose }: { onClose: () => void }) {
             <div className="workbench-worktree-list-head">
               <span>已登记的并行副本（{worktreeList.length}）</span>
               {orphanCount > 0 && (
-                <Button size="sm" variant="ghost" label={pruning ? '清理中…' : `清理 ${orphanCount} 个闲置副本`}
-                  isDisabled={pruning}
+                <ActionButton size="xs" variant="ghost" label={`清理 ${orphanCount} 个闲置副本`}
+                  loading={pruning} loadingLabel="清理中"
                   onClick={async () => {
                     setPruning(true);
                     try {

@@ -42,7 +42,7 @@
   width: 96px;
   aspect-ratio: 192 / 208;
   overflow: hidden;
-  filter: drop-shadow(0 8px 12px rgba(126, 58, 82, 0.22));
+  filter: drop-shadow(0 8px 12px color-mix(in srgb, var(--ink-primary) 16%, transparent));
   transition: width var(--motion-base) var(--motion-ease), transform var(--motion-fast) var(--motion-ease);
 }
 
@@ -131,7 +131,7 @@
 .pet-sign {
   position: absolute;
   pointer-events: none;
-  filter: drop-shadow(0 1px 2px rgba(40, 20, 32, 0.28));
+  filter: drop-shadow(0 1px 2px color-mix(in srgb, var(--ink-primary) 22%, transparent));
 }
 
 .pet-sign-alert {

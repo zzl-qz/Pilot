@@ -376,6 +376,10 @@ html[data-theme] .pilot-btn--primary kbd {
   text-align: center;
 }
 
+.pilot-empty-state :is(h1, h2, h3, h4, p) {
+  text-wrap: balance;
+}
+
 .pilot-empty-state--borderless {
   border: 0;
   background: transparent;
@@ -632,6 +636,17 @@ html[data-theme] .pilot-btn--primary kbd {
   background: var(--surface-canvas);
   color: var(--ink-primary);
   font-weight: 600;
+}
+
+/* 深色模式下轨道沉入 ground、选中态抬升至 elevated，保持与浅色一致的凹凸层次 */
+html[data-theme="dark"] .pilot-segmented {
+  background: var(--surface-ground);
+  border-color: var(--border-subtle);
+}
+
+html[data-theme="dark"] .pilot-segmented__item.pilot-btn.is-selected {
+  border-color: var(--border-default);
+  background: var(--surface-elevated);
 }
 
 .pilot-segmented__count {

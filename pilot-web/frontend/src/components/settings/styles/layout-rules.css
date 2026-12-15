@@ -212,6 +212,17 @@
   height: 18px;
   border-radius: var(--radius-pill);
   border: 1px solid var(--border-default);
+  transition: transform var(--duration-fast) var(--ease-standard);
+}
+
+#settings .settings-swatch.pilot-icon-btn:hover .settings-color {
+  transform: scale(1.1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #settings .settings-swatch.pilot-icon-btn:hover .settings-color {
+    transform: none;
+  }
 }
 
 .settings-color.is-sky { background: var(--ft-code); }
@@ -362,14 +373,6 @@
   box-shadow: var(--focus-shadow);
 }
 
-#settings .settings-section-select select:not(.pilot-select-field__control),
-#settings .settings-native-field select:not(.pilot-select-field__control) {
-  padding-inline-end: var(--space-7);
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='gray' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 10px center;
-}
-
 #settings .settings-runtime-form {
   border: 0;
   margin: 0;
@@ -390,13 +393,53 @@
 }
 
 #settings .settings-disclosure > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
   width: fit-content;
   min-height: var(--control-row);
-  padding: 3px 0;
+  padding: 3px var(--space-2) 3px 2px;
+  border-radius: var(--radius-xs);
   font-size: var(--text-base);
   font-weight: 600;
   color: var(--ink-primary);
+  list-style: none;
   cursor: pointer;
+  user-select: none;
+  transition:
+    color var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard);
+}
+
+#settings .settings-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+#settings .settings-disclosure > summary::before {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-inline-start: 2px;
+  border-right: 1.5px solid var(--ink-tertiary);
+  border-bottom: 1.5px solid var(--ink-tertiary);
+  transform: rotate(-45deg);
+  transition:
+    transform var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard);
+}
+
+#settings .settings-disclosure[open] > summary::before {
+  transform: translateY(-1px) rotate(45deg);
+  border-color: var(--ink-secondary);
+}
+
+#settings .settings-disclosure > summary:hover {
+  background: var(--surface-hover);
+}
+
+#settings .settings-disclosure > summary:hover::before {
+  border-color: var(--ink-primary);
 }
 
 #settings .settings-disclosure[open] > summary {
@@ -553,14 +596,31 @@
 }
 
 #settings .settings-advanced-disclosure > summary::after {
-  content: '▾';
-  color: var(--ink-tertiary);
-  font-size: var(--text-sm);
-  transition: transform var(--duration-fast) var(--ease-standard);
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid var(--ink-tertiary);
+  border-bottom: 1.5px solid var(--ink-tertiary);
+  transform: translateY(-1px) rotate(45deg);
+  transition:
+    transform var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard);
 }
 
 #settings .settings-advanced-disclosure:not([open]) > summary::after {
-  transform: rotate(-90deg);
+  transform: rotate(-45deg);
+}
+
+#settings .settings-advanced-disclosure > summary:hover::after {
+  border-color: var(--ink-primary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #settings .settings-disclosure > summary::before,
+  #settings .settings-advanced-disclosure > summary::after {
+    transition: none;
+  }
 }
 
 #settings .settings-advanced-summary-hint {

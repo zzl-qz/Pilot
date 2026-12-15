@@ -136,14 +136,65 @@
   border-top: 1px solid var(--border-subtle);
 }
 
-.automation-disclosure summary {
+.automation-disclosure > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
   width: fit-content;
-  padding: 6px 0;
+  padding: 6px var(--space-2) 6px 2px;
+  border-radius: var(--radius-xs);
+  font-size: var(--text-md);
+  font-weight: 500;
+  color: var(--ink-secondary);
+  list-style: none;
   cursor: pointer;
+  user-select: none;
+  transition:
+    color var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard);
 }
 
-.automation-disclosure[open] summary {
+.automation-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+.automation-disclosure > summary::before {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-inline-start: 2px;
+  border-right: 1.5px solid var(--ink-tertiary);
+  border-bottom: 1.5px solid var(--ink-tertiary);
+  transform: rotate(-45deg);
+  transition:
+    transform var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard);
+}
+
+.automation-disclosure[open] > summary::before {
+  transform: translateY(-1px) rotate(45deg);
+  border-color: var(--ink-secondary);
+}
+
+.automation-disclosure > summary:hover {
+  color: var(--ink-primary);
+  background: var(--surface-hover);
+}
+
+.automation-disclosure > summary:hover::before {
+  border-color: var(--ink-primary);
+}
+
+.automation-disclosure[open] > summary {
   margin-bottom: var(--space-2);
+  color: var(--ink-primary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .automation-disclosure > summary::before {
+    transition: none;
+  }
 }
 
 .automation-disclosure p {

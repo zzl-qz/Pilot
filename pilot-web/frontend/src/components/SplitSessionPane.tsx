@@ -377,19 +377,21 @@ export function SplitSessionPane({
       )}
 
       <div className="split-pane-tabs" role="tablist" aria-label="分屏对照模式">
-        {MODE_TABS.map((tab) => {
-          const selected = mode === tab.id;
-          return (
-            <ActionButton
-              key={tab.id} size="xs" variant="ghost" role="tab" aria-selected={selected}
-              className={`split-pane-tab${selected ? ' is-selected' : ''}`} label={tab.label}
-              onClick={() => setMode(tab.id)}
-            >
-              <span>{tab.label}</span>
-              {tab.id === 'diff' && compareData?.diffAvailable && <span className="split-pane-tab-badge">{diffTotals.count}</span>}
-            </ActionButton>
-          );
-        })}
+        <div className="split-pane-tab-track">
+          {MODE_TABS.map((tab) => {
+            const selected = mode === tab.id;
+            return (
+              <ActionButton
+                key={tab.id} size="xs" variant="ghost" role="tab" aria-selected={selected}
+                className={`split-pane-tab${selected ? ' is-selected' : ''}`} label={tab.label}
+                onClick={() => setMode(tab.id)}
+              >
+                <span>{tab.label}</span>
+                {tab.id === 'diff' && compareData?.diffAvailable && <span className="split-pane-tab-badge">{diffTotals.count}</span>}
+              </ActionButton>
+            );
+          })}
+        </div>
       </div>
 
       <SubmissionNotice sessionId={compareSessionId} />
@@ -484,7 +486,7 @@ function ChatCompareView({
         />
         <div className="split-pane-composer-bar">
           <span className="split-pane-composer-hint">{running ? '该分支正在运行，新消息将自动排队' : '仅发送到当前对照会话'}</span>
-          <ActionButton type="submit" size="xs" variant="primary" label={sending ? '发送中…' : '发送'} disabled={sending || !draft.trim()} />
+          <ActionButton type="submit" size="xs" variant="primary" label="发送" loading={sending} loadingLabel="发送中" disabled={!draft.trim()} />
         </div>
       </form>
     </section>

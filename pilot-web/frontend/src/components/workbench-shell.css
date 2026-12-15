@@ -337,6 +337,9 @@ html[data-theme] body .app > .topbar .run-state .run-state-time {
   html[data-theme] body .app > .topbar .run-state.pilot-status-pill[data-tone="running"]::before {
     animation: none;
   }
+  .workbench-worktree-advanced > summary::before {
+    transition: none;
+  }
 }
 
 /* === 4. Sidebar Scrim & Split Gutters === */
@@ -541,12 +544,37 @@ html[data-theme] .workbench-workspace-heading h2:focus-visible { outline: none; 
 .workbench-workspace-folders {
   display: grid;
   gap: var(--space-1);
-  margin-bottom: var(--space-2);
+  margin-bottom: var(--space-3);
 }
 
-.workbench-workspace-folder {
+.workbench-workspace-folder-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.workbench-workspace-folder.pilot-btn {
+  flex: 1 1 auto;
   justify-content: flex-start;
-  width: 100%;
+  min-width: 0;
+  padding-inline: 10px;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+
+.workbench-workspace-folder-row.is-current .workbench-workspace-folder.pilot-btn {
+  border-color: var(--border-default);
+  background: var(--surface-subtle);
+}
+
+.workbench-workspace-folder-copy.pilot-icon-btn {
+  flex: none;
+  color: var(--ink-tertiary);
+}
+
+.workbench-workspace-folder-copy.pilot-icon-btn:hover {
+  color: var(--ink-primary);
 }
 
 .workbench-workspace-section {
@@ -562,6 +590,61 @@ html[data-theme] .workbench-workspace-heading h2:focus-visible { outline: none; 
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: end;
   gap: var(--space-2);
+}
+
+.workbench-worktree-advanced > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: fit-content;
+  padding: 4px var(--space-2) 4px 2px;
+  border-radius: var(--radius-xs);
+  font-size: var(--text-md);
+  font-weight: 500;
+  color: var(--ink-secondary);
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+  transition:
+    color var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard);
+}
+
+.workbench-worktree-advanced > summary::-webkit-details-marker {
+  display: none;
+}
+
+.workbench-worktree-advanced > summary::before {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-inline-start: 2px;
+  border-right: 1.5px solid var(--ink-tertiary);
+  border-bottom: 1.5px solid var(--ink-tertiary);
+  transform: rotate(-45deg);
+  transition:
+    transform var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard);
+}
+
+.workbench-worktree-advanced[open] > summary::before {
+  transform: translateY(-1px) rotate(45deg);
+  border-color: var(--ink-secondary);
+}
+
+.workbench-worktree-advanced > summary:hover {
+  color: var(--ink-primary);
+  background: var(--surface-hover);
+}
+
+.workbench-worktree-advanced > summary:hover::before {
+  border-color: var(--ink-primary);
+}
+
+.workbench-worktree-advanced[open] > summary {
+  margin-bottom: var(--space-2);
+  color: var(--ink-primary);
 }
 
 .workbench-worktree-actions {

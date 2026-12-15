@@ -12,6 +12,7 @@ import { api } from '../api.js';
 import { bookmarksChanged } from '../lib/bookmark-sync.js';
 import { Icon } from './Icon.jsx';
 import { ActionButton } from './ui/ActionButton.js';
+import { IconActionButton } from './ui/IconActionButton.js';
 import { SelectField } from './ui/SelectField.js';
 import './message-search.css';
 
@@ -245,9 +246,11 @@ function MessageSearchDialog() {
       <header className="message-search-head">
         <div className="message-search-title-group">
           <h2 id="message-search-title">搜索消息与书签</h2>
-          <span className="message-search-kbd-hint" aria-hidden="true">↑↓ 选择 · Enter 跳转 · Esc 关闭</span>
+          <span className="message-search-kbd-hint" aria-hidden="true">
+            <kbd>↑↓</kbd> 选择 · <kbd>Enter</kbd> 跳转 · <kbd>Esc</kbd> 关闭
+          </span>
         </div>
-        <Button label="关闭消息搜索" icon={<Icon name="close" />} isIconOnly variant="ghost" onClick={close} />
+        <IconActionButton label="关闭消息搜索" icon={<Icon name="close" />} variant="ghost" size="sm" onClick={close} />
       </header>
       <div className="message-search-scroll">
         <form className="message-search-form" onSubmit={event => {
@@ -274,7 +277,7 @@ function MessageSearchDialog() {
             <label htmlFor="message-search-scope">范围</label>
             <SelectField
               id="message-search-scope"
-              size="sm"
+              size="md"
               value={scope}
               disabled={Boolean(action)}
               onChange={event => changeFilters(() => {
@@ -301,7 +304,7 @@ function MessageSearchDialog() {
             </div>
             <CheckboxInput label="仅书签" value={onlySaved} size="sm" className="message-search-bookmarks-only" isReadOnly={Boolean(action)}
               onChange={value => changeFilters(() => setOnlySaved(value))} />
-            <Button label="搜索" type="submit" variant="primary" isDisabled={!canSearch} />
+            <ActionButton label="搜索" type="submit" variant="primary" size="md" loading={loading} loadingLabel="搜索中" disabled={!canSearch} />
           </div>
         </form>
 
@@ -346,7 +349,7 @@ function MessageSearchDialog() {
                     </span>
                     <span className="message-search-meta">{hit.role === 'assistant' ? '助手' : '你'} · 消息 #{hit.sequence}</span>
                   </ActionButton>
-                  <Button label={saved ? '已收藏' : '收藏所在轮次'} variant="ghost" size="sm"
+                  <ActionButton label={saved ? '已收藏' : '收藏所在轮次'} variant="ghost" size="sm"
                     className="message-search-bookmark" aria-disabled={saved || busy}
                     icon={<BookmarkIcon saved={saved} />} onClick={() => { if (!saved) bookmark(hit); }} />
                 </li>
