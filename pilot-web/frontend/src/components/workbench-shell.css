@@ -31,6 +31,11 @@ html[data-theme] body .app > .topbar {
   color: var(--ink-primary);
 }
 
+/* 顶栏按钮贴近视口上沿，内缩聚焦环避免在窄屏或桌面端顶部被裁切 */
+html[data-theme] body .app > .topbar :where(button, a, [tabindex]:not([tabindex="-1"])):focus-visible {
+  outline-offset: -2px;
+}
+
 html[data-theme] body .app.sidebar-open:not(.review-expanded) > .topbar > .topbar-leading {
   width: min(var(--sidebar-w), calc(100vw - 680px));
   background: var(--surface-sidebar);
@@ -340,16 +345,39 @@ html[data-theme] body .app .inspector-scrim.pilot-btn {
   display: none;
 }
 
+html[data-theme] body .app .gutter::after {
+  transition: background-color var(--motion-fast) var(--motion-ease), width var(--motion-fast) var(--motion-ease);
+}
+
 html[data-theme] body .app .gutter:hover::after,
+html[data-theme] body .app .gutter:focus-visible::after {
+  background: var(--accent-border);
+}
+
 html[data-theme] body .app .gutter.is-dragging::after,
 html[data-theme] body .app .gutter:active::after {
-  background: var(--accent-border);
+  background: var(--accent-primary);
+}
+
+html[data-theme] body .app .gutter:focus-visible {
+  outline: none;
 }
 
 /* === 6. Shell Feedback Banners (Notice & Background Attention) === */
 /* 通知条浮在对话区顶部居中，出现/消失不顶动排版，也不压住右侧审阅页签栏 */
 html[data-theme] body .app > .main {
   position: relative;
+}
+
+@keyframes pilot-notice-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
 }
 
 html[data-theme] body .app .notice {
@@ -359,19 +387,66 @@ html[data-theme] body .app .notice {
   right: auto;
   transform: translateX(-50%);
   box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
   width: max-content;
-  max-width: min(460px, calc(100% - var(--space-6)));
+  max-width: min(480px, calc(100% - var(--space-6)));
   z-index: 30;
   margin: 0;
-  padding: var(--space-2) var(--space-3);
+  padding: 7px var(--space-2) 7px var(--space-3);
   border: 1px solid var(--border-default);
   border-radius: var(--radius-md);
   background: var(--surface-popover);
   color: var(--ink-primary);
   font-size: var(--text-sm);
+  line-height: 1.45;
   overflow-wrap: anywhere;
   word-break: break-word;
   box-shadow: var(--shadow-modal);
+  animation: pilot-notice-in var(--motion-base) var(--motion-ease);
+}
+
+html[data-theme] body .app .notice .notice-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent-primary);
+}
+
+html[data-theme] body .app .notice .notice-icon svg {
+  width: 15px;
+  height: 15px;
+}
+
+html[data-theme] body .app .notice[data-tone="success"] {
+  border-color: var(--status-ok-border);
+}
+
+html[data-theme] body .app .notice[data-tone="success"] .notice-icon {
+  color: var(--status-ok-ink);
+}
+
+html[data-theme] body .app .notice[data-tone="warn"] {
+  border-color: var(--status-warn-border);
+}
+
+html[data-theme] body .app .notice[data-tone="warn"] .notice-icon {
+  color: var(--status-warn-ink);
+}
+
+html[data-theme] body .app .notice[data-tone="error"] {
+  border-color: var(--status-danger-border);
+}
+
+html[data-theme] body .app .notice[data-tone="error"] .notice-icon {
+  color: var(--status-danger-ink);
+}
+
+html[data-theme] body .app .notice #notice-text {
+  min-width: 0;
+  flex: 1 1 auto;
 }
 
 html[data-theme] body .app:not(.inspector-collapsed):not(.review-expanded) .notice {
@@ -385,11 +460,20 @@ html[data-theme] body .app.review-expanded .notice {
 }
 
 html[data-theme] body .app .notice .notice-action.pilot-btn {
+  flex: none;
   color: var(--accent-primary);
   font-size: var(--text-sm);
+  font-weight: 500;
+}
+
+html[data-theme] body .app .notice .notice-action.pilot-btn:hover {
+  color: var(--accent-primary);
+  border-color: var(--accent-border);
+  background: var(--accent-surface);
 }
 
 html[data-theme] body .app .notice .notice-close.pilot-icon-btn {
+  flex: none;
   color: var(--ink-tertiary);
 }
 

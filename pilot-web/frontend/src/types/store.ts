@@ -17,7 +17,7 @@ import type {
 } from './api.js';
 import type * as S from './server.js';
 import type { ProjectSummary, SessionSummary, ChangeFile } from './core.js';
-import type { ReducerState, PlanItem, RunUsage, Notice } from './thread.js';
+import type { ReducerState, PlanItem, RunUsage, Notice, NoticeTone } from './thread.js';
 export type SoundVolumeLevel = 'gentle' | 'standard' | 'crisp';
 export type FloatingAlertMode = 'background' | 'always' | 'off';
 export type ComposerSendKey = 'enter' | 'mod-enter';
@@ -358,12 +358,15 @@ export interface StoreActions {
   showNotice(
     text: string,
     action?: {
-      label: string;
-      onAction: () => unknown;
+      label?: string;
+      onAction?: () => unknown;
       durationMs?: number;
+      tone?: NoticeTone;
     },
   ): void;
   hideNotice(): void;
+  pauseNotice(): void;
+  resumeNotice(): void;
   runNoticeAction(): void;
   setTheme(mode: string): void;
   setAccent(accent: string): void;

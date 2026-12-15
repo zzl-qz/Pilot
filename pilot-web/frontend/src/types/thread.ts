@@ -142,7 +142,8 @@ interface ModelPhaseState {
   reason: string;
   at: number;
 }
-export interface Notice { text: string; at: number; actionLabel?: string }
+export type NoticeTone = 'info' | 'success' | 'warn' | 'error';
+export interface Notice { text: string; at: number; actionLabel?: string; tone?: NoticeTone }
 export interface ModelRetryInfo {
   attempt?: number;
   maxAttempts?: number;

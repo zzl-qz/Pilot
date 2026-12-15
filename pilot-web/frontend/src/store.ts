@@ -19,6 +19,7 @@ import {
 import { dismissDesktopAlert, requireData, setDesktopWindowAttention } from './store/shared.js';
 import type { Draft } from 'immer';
 import type { StoreState, UiState, AlertPreferences } from './types/store.js';
+import type { NoticeTone } from './types/thread.js';
 import type { BrowserHandoff, PendingInteractionsSnapshot } from './types/api.js';
 import { errorInfo } from './lib/errors.js';
 import { applyDocumentBackground, readCachedBackground } from './lib/background.js';
@@ -39,6 +40,20 @@ import { safeLocalStorage, safeSessionStorage } from './lib/safe-storage.js';
 
 const localStore = safeLocalStorage();
 const sessionStore = safeSessionStorage();
+
+const NOTICE_ERROR_PATTERN = /(失败|无法|错误|异常|不能为空|未获授权|不可用|中断|拒绝|超时|无效|未找到)/;
+const NOTICE_WARN_PATTERN = /(未完整|已暂停|受限|预算|请先|尚有|冲突|不是最新|没有保存|仍保留|重新加载|稍后重试|接管)/;
+const NOTICE_SUCCESS_PATTERN = /(已保存|已复制|已归档|已删除|已切换|已批准|已完成|已创建|已建立|已开启|已收藏|已撤销|已交回|已加入|已更新|已清空|已恢复|已提交|已插入)/;
+
+/** 按提示文案自动推断语义级别，让 80+ 处现有 showNotice 调用零改动即具备一致的状态视觉反馈。 */
+export function inferNoticeTone(text: string): NoticeTone {
+  const normalized = String(text || '').trim();
+  if (!normalized) return 'info';
+  if (NOTICE_ERROR_PATTERN.test(normalized)) return 'error';
+  if (NOTICE_WARN_PATTERN.test(normalized)) return 'warn';
+  if (NOTICE_SUCCESS_PATTERN.test(normalized)) return 'success';
+  return 'info';
+}
 
 /**
  * 全局状态：zustand + immer。
@@ -316,19 +331,28 @@ export const useStore = create<StoreState>()(immer((set, get) => {
   /* ---------- 通用 UI ---------- */
   showNotice(text, action) {
     const cb = typeof action?.onAction === 'function' ? action.onAction : null;
+    const tone = action?.tone ?? inferNoticeTone(text);
     set((draft) => {
       draft.ui.notice = {
         text,
         at: Date.now(),
+        tone,
         ...(action?.label ? { actionLabel: action.label } : {})
       };
     });
-    const duration = action?.durationMs ?? (action?.label ? 8000 : 3200);
+    const defaultDuration = action?.label ? 8000 : (tone === 'error' ? 5200 : 3200);
+    const duration = action?.durationMs ?? defaultDuration;
     storeRuntime.scheduleNotice(cb, duration, () => get().hideNotice());
   },
   hideNotice() {
     storeRuntime.clearNotice();
     set((draft) => { draft.ui.notice = null; });
+  },
+  pauseNotice() {
+    storeRuntime.pauseNotice();
+  },
+  resumeNotice() {
+    storeRuntime.resumeNotice();
   },
   runNoticeAction() {
     const cb = storeRuntime.takeNoticeCallback();

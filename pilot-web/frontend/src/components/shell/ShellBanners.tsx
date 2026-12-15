@@ -125,18 +125,45 @@ export function ConnectionBanner() {
   );
 }
 
-/** 主区顶部的即时通知条：使用纯标量订阅隔离 store 变化。 */
+const NOTICE_TONE_ICON: Record<string, string> = {
+  success: 'checkCircle',
+  warn: 'alertTriangle',
+  error: 'alertCircle',
+  info: 'info'
+};
+
+/** 主区顶部的即时通知条：语义状态图标、悬停/聚焦暂停倒计时，且不顶动主区布局。 */
 export function NoticeBanner() {
   const noticeText = useStore((state) => state.ui.notice?.text ?? null);
   const noticeActionLabel = useStore((state) => state.ui.notice?.actionLabel ?? null);
+  const noticeTone = useStore((state) => state.ui.notice?.tone ?? 'info');
   if (!noticeText) return null;
+  const isError = noticeTone === 'error';
+  const iconName = NOTICE_TONE_ICON[noticeTone] || 'info';
   return (
-    <div id="notice" className="notice" role="status">
+    <div
+      id="notice"
+      className="notice"
+      data-tone={noticeTone}
+      role={isError ? 'alert' : 'status'}
+      aria-live={isError ? 'assertive' : 'polite'}
+      onMouseEnter={() => useStore.getState().pauseNotice()}
+      onMouseLeave={() => useStore.getState().resumeNotice()}
+      onFocus={() => useStore.getState().pauseNotice()}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          useStore.getState().resumeNotice();
+        }
+      }}
+    >
+      <span className="notice-icon" aria-hidden="true">
+        <Icon name={iconName} />
+      </span>
       <span id="notice-text">{noticeText}</span>
       {noticeActionLabel && (
         <ActionButton
           size="xs"
-          variant="ghost"
+          variant="subtle"
           className="notice-action"
           label={noticeActionLabel}
           onClick={() => useStore.getState().runNoticeAction()}
