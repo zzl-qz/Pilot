@@ -3,6 +3,7 @@ package com.pilot.server.browser;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -16,6 +17,8 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 import org.springframework.core.io.ClassPathResource;
 
@@ -47,6 +50,17 @@ public class EgoBrowserBackend implements BrowserBackend {
         Set.of("Network.clearBrowserCookies", "Network.clearBrowserCache");
     private static final Set<String> FORBIDDEN_CDP_METHODS =
         Set.of("Browser.close", "Browser.crash", "Browser.crashGpuProcess");
+    private static final Set<String> HOST_CHECKED_OPS = Set.of("navigate", "open", "new_tab", "fetch");
+
+    /** 浏览器外网主机放行/拒绝清单（与内置 sidecar 保持一致语义：deny 始终优先，allow 留空时不额外收紧）。 */
+    public record HostPolicy(String allowHosts, String denyHosts) {
+        public static final HostPolicy UNRESTRICTED = new HostPolicy("", "");
+
+        public HostPolicy {
+            allowHosts = allowHosts == null ? "" : allowHosts.strip();
+            denyHosts = denyHosts == null ? "" : denyHosts.strip();
+        }
+    }
 
     /** 外部命令执行抽象，便于离线单元测试注入假实现。 */
     @FunctionalInterface
@@ -68,25 +82,42 @@ public class EgoBrowserBackend implements BrowserBackend {
         }
     }
 
-    private record EgoSessionState(String spaceName, Object spaceId, String activePageLabel, String lastUrl) {
+    enum SpacePhase {
+        ACTIVE, HANDED_OFF, RELEASED
+    }
+
+    private record EgoSessionState(String spaceName, Object spaceId, String activePageLabel, String lastUrl,
+        SpacePhase phase, boolean reclaimNext) {
     }
 
     private final ObjectMapper mapper;
     private final CommandRunner runner;
     private final Path explicitExecutable;
     private final String bridgeTemplate;
+    private final Supplier<HostPolicy> hostPolicySupplier;
     private final ConcurrentMap<String, EgoSessionState> sessions = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, String> sessionLabels = new ConcurrentHashMap<>();
     private volatile EgoProbeResult cachedProbe;
     private volatile long cachedProbeAtMs;
 
     public EgoBrowserBackend(ObjectMapper mapper) {
-        this(mapper, EgoBrowserBackend::runProcess, explicitFromEnvironment());
+        this(mapper, EgoBrowserBackend::runProcess, explicitFromEnvironment(), () -> HostPolicy.UNRESTRICTED);
+    }
+
+    public EgoBrowserBackend(ObjectMapper mapper, Supplier<HostPolicy> hostPolicySupplier) {
+        this(mapper, EgoBrowserBackend::runProcess, explicitFromEnvironment(), hostPolicySupplier);
     }
 
     EgoBrowserBackend(ObjectMapper mapper, CommandRunner runner, Path explicitExecutable) {
+        this(mapper, runner, explicitExecutable, () -> HostPolicy.UNRESTRICTED);
+    }
+
+    EgoBrowserBackend(ObjectMapper mapper, CommandRunner runner, Path explicitExecutable,
+        Supplier<HostPolicy> hostPolicySupplier) {
         this.mapper = mapper;
         this.runner = runner;
         this.explicitExecutable = explicitExecutable;
+        this.hostPolicySupplier = hostPolicySupplier == null ? () -> HostPolicy.UNRESTRICTED : hostPolicySupplier;
         this.bridgeTemplate = loadTemplate();
     }
 
@@ -131,27 +162,58 @@ public class EgoBrowserBackend implements BrowserBackend {
         return Availability.unavailable(status.error());
     }
 
+    /** 记录可读的浏览器子任务标签，供新建 Ego Lite 任务空间时展示清晰标题而非原始哈希。 */
+    public void registerSessionLabel(String sessionId, String label) {
+        if (sessionId == null || sessionId.isBlank() || label == null || label.isBlank()) {
+            return;
+        }
+        String sid = sessionId.strip();
+        String cleaned = sanitizeLabel(label);
+        if (!cleaned.isEmpty()) {
+            sessionLabels.put(sid, cleaned);
+        }
+    }
+
+    /** 返回当前仍处于 Agent 活跃占用态且满足条件的会话 ID 列表，供运行收尾兜底释放。 */
+    public List<String> activeSessionsMatching(Predicate<String> filter) {
+        List<String> matched = new ArrayList<>();
+        sessions.forEach((sid, state) -> {
+            if (state != null && state.spaceId() != null && state.phase() == SpacePhase.ACTIVE
+                && (filter == null || filter.test(sid))) {
+                matched.add(sid);
+            }
+        });
+        return List.copyOf(matched);
+    }
+
     @Override
     public Reply execute(String sessionId, Map<String, Object> command, Duration timeout) {
         String sid = sessionId == null || sessionId.isBlank() ? "default" : sessionId.strip();
         Map<String, Object> safeCommand = command == null ? Map.of() : command;
         enforceSecurityGuardrails(safeCommand);
+        enforceHostPolicy(safeCommand, hostPolicySupplier.get());
         Path bin = resolveExecutable();
         if (bin == null) {
             throw new BrowserException("未检测到本机 ego-browser 可执行程序，请在设置中切回 Pilot 内置引擎。");
         }
-        EgoSessionState state =
-            sessions.computeIfAbsent(sid, k -> new EgoSessionState("pilot-" + shortHash(k), null, "p1", ""));
-        String script = buildRunnerScript(state, safeCommand);
+        EgoSessionState state = sessions.computeIfAbsent(sid,
+            k -> new EgoSessionState(buildSpaceName(k, sessionLabels.get(k)), null, "p1", "", SpacePhase.ACTIVE,
+                false));
+        boolean reclaim = state.spaceId() != null && (state.phase() == SpacePhase.RELEASED || state.reclaimNext());
+        String script = buildRunnerScript(state, safeCommand, reclaim);
         Duration effectiveTimeout = timeout == null || timeout.isNegative() ? Duration.ofSeconds(45) : timeout;
         try {
             CommandOutput out = runner.run(List.of(bin.toString(), "nodejs"), script, effectiveTimeout);
             JsonNode payload = parseResultPayload(out);
             if (!payload.path("ok").asBoolean(false)) {
+                if (payload.path("userTookOver").asBoolean(false)) {
+                    sessions.put(sid, new EgoSessionState(state.spaceName(), state.spaceId(), state.activePageLabel(),
+                        state.lastUrl(), SpacePhase.HANDED_OFF, false));
+                }
                 String err = payload.path("error").asString("Ego Lite 执行失败");
                 throw new BrowserException(err);
             }
-            return toReply(sid, state, payload);
+            return toReply(sid, state, safeCommand, payload);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new BrowserException("等待 Ego Lite 响应被中断");
@@ -161,11 +223,119 @@ public class EgoBrowserBackend implements BrowserBackend {
     }
 
     @Override
+    public void releaseTurnControl(String sessionId) {
+        if (sessionId == null || sessionId.isBlank()) {
+            return;
+        }
+        String sid = sessionId.strip();
+        EgoSessionState state = sessions.get(sid);
+        if (state == null || state.spaceId() == null || state.phase() != SpacePhase.ACTIVE) {
+            return;
+        }
+        Path bin = resolveExecutable();
+        if (bin == null) {
+            return;
+        }
+        try {
+            String script = buildRunnerScript(state, Map.of("op", "release_control"), false);
+            runner.run(List.of(bin.toString(), "nodejs"), script, Duration.ofSeconds(6));
+            sessions.put(sid, new EgoSessionState(state.spaceName(), state.spaceId(), state.activePageLabel(),
+                state.lastUrl(), SpacePhase.RELEASED, true));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (IOException e) {
+            log.debug("释放 Ego Lite 单轮控制态失败：{}", e.getMessage());
+        }
+    }
+
+    @Override
+    public void clearOverlay(String sessionId) {
+        handOffSession(sessionId);
+    }
+
+    @Override
+    public void stopControl(String sessionId) {
+        handOffSession(sessionId);
+    }
+
+    @Override
+    public void setAgentControl(String sessionId, boolean active, String status, boolean resume) {
+        if (resume) {
+            markReclaimNext(sessionId);
+        }
+    }
+
+    @Override
+    public void invalidateRefs(String sessionId) {
+        markReclaimNext(sessionId);
+    }
+
+    @Override
+    public void focusPage(String sessionId) {
+        if (sessionId == null || sessionId.isBlank()) {
+            return;
+        }
+        String sid = sessionId.strip();
+        EgoSessionState state = sessions.get(sid);
+        if (state == null || state.spaceId() == null) {
+            return;
+        }
+        Path bin = resolveExecutable();
+        if (bin == null) {
+            return;
+        }
+        try {
+            String script = buildRunnerScript(state, Map.of("op", "focus"), false);
+            runner.run(List.of(bin.toString(), "nodejs"), script, Duration.ofSeconds(4));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (IOException e) {
+            log.debug("置前 Ego Lite 窗口失败：{}", e.getMessage());
+        }
+    }
+
+    private void handOffSession(String sessionId) {
+        if (sessionId == null || sessionId.isBlank()) {
+            return;
+        }
+        String sid = sessionId.strip();
+        EgoSessionState state = sessions.get(sid);
+        if (state == null || state.spaceId() == null || state.phase() != SpacePhase.ACTIVE) {
+            return;
+        }
+        Path bin = resolveExecutable();
+        if (bin == null) {
+            return;
+        }
+        try {
+            String script = buildRunnerScript(state, Map.of("op", "handoff"), false);
+            runner.run(List.of(bin.toString(), "nodejs"), script, Duration.ofSeconds(6));
+            sessions.put(sid, new EgoSessionState(state.spaceName(), state.spaceId(), state.activePageLabel(),
+                state.lastUrl(), SpacePhase.HANDED_OFF, false));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (IOException e) {
+            log.debug("移交 Ego Lite 控制权失败：{}", e.getMessage());
+        }
+    }
+
+    private void markReclaimNext(String sessionId) {
+        if (sessionId == null || sessionId.isBlank()) {
+            return;
+        }
+        String sid = sessionId.strip();
+        sessions.computeIfPresent(sid, (k, state) -> new EgoSessionState(state.spaceName(), state.spaceId(),
+            state.activePageLabel(), state.lastUrl(), state.phase(), true));
+    }
+
+    @Override
     public void closeSession(String sessionId) {
         if (sessionId == null || sessionId.isBlank()) {
             return;
         }
-        EgoSessionState removed = sessions.remove(sessionId.strip());
+        String sid = sessionId.strip();
+        sessionLabels.remove(sid);
+        EgoSessionState removed = sessions.remove(sid);
         if (removed == null || removed.spaceId() == null) {
             return;
         }
@@ -174,7 +344,7 @@ public class EgoBrowserBackend implements BrowserBackend {
             return;
         }
         try {
-            String script = buildRunnerScript(removed, Map.of("op", "close"));
+            String script = buildRunnerScript(removed, Map.of("op", "close"), true);
             runner.run(List.of(bin.toString(), "nodejs"), script, Duration.ofSeconds(5));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -265,7 +435,77 @@ public class EgoBrowserBackend implements BrowserBackend {
         }
     }
 
-    private Reply toReply(String sid, EgoSessionState previous, JsonNode payload) {
+    static void enforceHostPolicy(Map<String, Object> command, HostPolicy policy) {
+        if (command == null || policy == null) {
+            return;
+        }
+        String op = String.valueOf(command.getOrDefault("op", "")).strip().toLowerCase(Locale.ROOT);
+        if (!HOST_CHECKED_OPS.contains(op)) {
+            return;
+        }
+        if (policy.denyHosts().isEmpty() && policy.allowHosts().isEmpty()) {
+            return;
+        }
+        Object rawUrl = command.get("url");
+        if (rawUrl == null) {
+            return;
+        }
+        String urlText = String.valueOf(rawUrl).strip();
+        if (urlText.isEmpty() || urlText.startsWith("/")) {
+            return;
+        }
+        String host;
+        try {
+            URI uri = URI.create(urlText);
+            host = uri.getHost();
+        } catch (IllegalArgumentException e) {
+            return;
+        }
+        if (host == null || host.isBlank()) {
+            return;
+        }
+        String normalizedHost = host.strip().toLowerCase(Locale.ROOT);
+        if (isLoopbackHost(normalizedHost)) {
+            return;
+        }
+        if (matchesHostPatternList(normalizedHost, policy.denyHosts())) {
+            throw new BrowserException("主机 " + normalizedHost + " 在拒绝清单（PILOT_BROWSER_DENY_HOSTS）里，不能打开");
+        }
+        if (!policy.allowHosts().isEmpty() && !matchesHostPatternList(normalizedHost, policy.allowHosts())) {
+            throw new BrowserException("主机 " + normalizedHost + " 不在放行清单（PILOT_BROWSER_ALLOW_HOSTS）里，不能打开");
+        }
+    }
+
+    private static boolean isLoopbackHost(String host) {
+        String stripped = host.startsWith("[") && host.endsWith("]") ? host.substring(1, host.length() - 1) : host;
+        return "localhost".equals(stripped) || "::1".equals(stripped) || stripped.startsWith("127.");
+    }
+
+    private static boolean matchesHostPatternList(String host, String rawList) {
+        if (rawList == null || rawList.isBlank()) {
+            return false;
+        }
+        for (String token : rawList.split("[\\s,，]+")) {
+            String pattern = token.strip().toLowerCase(Locale.ROOT);
+            if (pattern.isEmpty()) {
+                continue;
+            }
+            if ("*".equals(pattern)) {
+                return true;
+            }
+            if (pattern.startsWith("*.")) {
+                String base = pattern.substring(2);
+                if (!base.isEmpty() && (host.equals(base) || host.endsWith("." + base))) {
+                    return true;
+                }
+            } else if (host.equals(pattern)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private Reply toReply(String sid, EgoSessionState previous, Map<String, Object> command, JsonNode payload) {
         String text = payload.path("text").asString("");
         String screenshot = payload.path("screenshot").isNull() ? null : payload.path("screenshot").asString(null);
         String url = payload.path("url").asString("");
@@ -274,7 +514,15 @@ public class EgoBrowserBackend implements BrowserBackend {
         JsonNode spaceNode = payload.path("spaceId");
         Object spaceId = spaceNode.isNumber() ? spaceNode.asLong()
             : spaceNode.isString() ? spaceNode.asString() : previous.spaceId();
-        sessions.put(sid, new EgoSessionState(previous.spaceName(), spaceId, activeLabel, url));
+        String op = String.valueOf(command.getOrDefault("op", "")).strip().toLowerCase(Locale.ROOT);
+        if ("close".equals(op) || ("task_space".equals(op)
+            && "finish".equalsIgnoreCase(String.valueOf(command.getOrDefault("mode", "")).strip()))) {
+            sessions.put(sid, new EgoSessionState(previous.spaceName(), spaceId, activeLabel, url,
+                SpacePhase.RELEASED, true));
+        } else {
+            sessions.put(sid,
+                new EgoSessionState(previous.spaceName(), spaceId, activeLabel, url, SpacePhase.ACTIVE, false));
+        }
         Map<String, Object> meta = new LinkedHashMap<>();
         meta.put("engine", "ego");
         if (!url.isEmpty()) {
@@ -289,11 +537,12 @@ public class EgoBrowserBackend implements BrowserBackend {
         return new Reply(text, screenshot, meta);
     }
 
-    private String buildRunnerScript(EgoSessionState state, Map<String, Object> command) {
+    private String buildRunnerScript(EgoSessionState state, Map<String, Object> command, boolean reclaim) {
         Map<String, Object> req = new LinkedHashMap<>();
         req.put("spaceName", state.spaceName());
         req.put("spaceId", state.spaceId());
         req.put("pageLabel", state.activePageLabel());
+        req.put("reclaim", reclaim);
         req.put("command", command);
         try {
             return "const __PILOT_REQ__ = " + mapper.writeValueAsString(req) + ";\n" + bridgeTemplate;
@@ -457,6 +706,24 @@ public class EgoBrowserBackend implements BrowserBackend {
             }
         }
         return "";
+    }
+
+    static String buildSpaceName(String sid, String label) {
+        String suffix = shortHash(sid);
+        String shortSuffix = suffix.length() > 4 ? suffix.substring(0, 4) : suffix;
+        String clean = sanitizeLabel(label);
+        if (clean.isEmpty() || "子代理浏览器".equals(clean) || "主会话".equals(clean)) {
+            return "Pilot 浏览器-" + shortSuffix;
+        }
+        return "Pilot · " + clean + " (" + shortSuffix + ")";
+    }
+
+    private static String sanitizeLabel(String label) {
+        if (label == null || label.isBlank()) {
+            return "";
+        }
+        String compact = label.replaceAll("[\\r\\n\\t]+", " ").replaceAll("\\s+", " ").strip();
+        return compact.length() > 24 ? compact.substring(0, 24) : compact;
     }
 
     private static String shortHash(String input) {

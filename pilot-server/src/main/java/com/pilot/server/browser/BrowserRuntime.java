@@ -335,6 +335,10 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
         String cleanLabel = label == null || label.isBlank() ? "子代理浏览器" : label.strip();
         LaneInfo lane = new LaneInfo(child, parent, cleanAgent, cleanLabel, Instant.now());
         childLanes.put(child, lane);
+        EgoBrowserBackend ego = egoBackend;
+        if (ego != null) {
+            ego.registerSessionLabel(child, cleanLabel);
+        }
         BiConsumer<String, LaneInfo> listener = laneListener;
         if (listener != null) {
             listener.accept(parent, lane);
@@ -397,6 +401,10 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
     @Override
     public void clearOverlay(String sessionId) {
         recordControlState(sessionId, false, "");
+        EgoBrowserBackend ego = egoBackend;
+        if (ego != null) {
+            ego.clearOverlay(sessionId);
+        }
         PlaywrightBackend current = backend;
         if (current != null) {
             current.clearOverlay(sessionId);
@@ -435,25 +443,47 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
     @Override
     public void setAgentControl(String sessionId, boolean active, String status, boolean resume) {
         recordControlState(sessionId, active, status);
+        EgoBrowserBackend ego = egoBackend;
+        if (ego != null) {
+            ego.setAgentControl(sessionId, active, status, resume);
+        }
         PlaywrightBackend current = backend;
         if (current != null) {
             current.setAgentControl(sessionId, active, status, resume);
         }
     }
 
-    /** 运行结束时清理主会话及所属浏览器子通道残留的智能体接管态，避免 Web 镜像交互被永久锁死。 */
+    /** 运行结束时清理主会话及所属浏览器子通道残留的智能体接管态，避免 Web 镜像交互与 Ego Lite 空间被永久锁死。 */
     public void releaseSessionControls(String sessionId) {
         if (sessionId == null || sessionId.isBlank()) {
             return;
         }
-        List<String> targets = new ArrayList<>();
+        Set<String> targets = new LinkedHashSet<>();
         for (String key : agentControls.keySet()) {
             if (sessionId.equals(key) || sessionId.equals(parentSessionOf(key))) {
                 targets.add(key);
             }
         }
+        EgoBrowserBackend ego = egoBackend;
+        if (ego != null) {
+            targets.addAll(ego.activeSessionsMatching(key -> sessionId.equals(key)
+                || sessionId.equals(parentSessionOf(key))));
+        }
         for (String target : targets) {
-            setAgentControl(target, false, "", false);
+            releaseTurnControl(target);
+        }
+    }
+
+    @Override
+    public void releaseTurnControl(String sessionId) {
+        recordControlState(sessionId, false, "");
+        EgoBrowserBackend ego = egoBackend;
+        if (ego != null) {
+            ego.releaseTurnControl(sessionId);
+        }
+        PlaywrightBackend current = backend;
+        if (current != null) {
+            current.releaseTurnControl(sessionId);
         }
     }
 
@@ -462,6 +492,10 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
         if (sessionId != null && !sessionId.isBlank()) {
             recordControlState(sessionId, false, "");
             setInteractionsPaused(sessionId, true);
+        }
+        EgoBrowserBackend ego = egoBackend;
+        if (ego != null) {
+            ego.stopControl(sessionId);
         }
         PlaywrightBackend current = backend;
         if (current != null) {
@@ -477,6 +511,10 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
 
     @Override
     public void invalidateRefs(String sessionId) {
+        EgoBrowserBackend ego = egoBackend;
+        if (ego != null) {
+            ego.invalidateRefs(sessionId);
+        }
         PlaywrightBackend current = backend;
         if (current != null) {
             current.invalidateRefs(sessionId);
@@ -526,6 +564,10 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
 
     @Override
     public void focusPage(String sessionId) {
+        if (usingEgoEngine()) {
+            egoBackend().focusPage(sessionId);
+            return;
+        }
         ensurePrepared();
         PlaywrightBackend current = backend;
         if (current != null) {
@@ -586,6 +628,101 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
         return egoBackend().cachedProbe();
     }
 
+    /** 返回定向路由至 Ego Lite 引擎的会话视图（供单轮 {@code /ego-browser} 显式唤起，不改写全局设置）。 */
+    public BrowserBackend forEgoSession() {
+        return new EgoSessionBackend();
+    }
+
+    /** 从会话视图解包底层 {@link BrowserRuntime}，供子代理注册与注销浏览器泳道。 */
+    public static BrowserRuntime unwrap(BrowserBackend backend) {
+        if (backend instanceof BrowserRuntime runtime) {
+            return runtime;
+        }
+        if (backend instanceof EgoSessionBackend view) {
+            return view.owner();
+        }
+        return null;
+    }
+
+    private final class EgoSessionBackend implements BrowserBackend {
+        private BrowserRuntime owner() {
+            return BrowserRuntime.this;
+        }
+
+        @Override
+        public Availability availability() {
+            if (!enabled) {
+                return Availability.unavailable("浏览器运行时已在配置中关闭（pilot.browser.enabled=false）");
+            }
+            return egoBackend().availability();
+        }
+
+        @Override
+        public Reply execute(String sessionId, Map<String, Object> command, Duration timeout) {
+            if (!enabled) {
+                throw new BrowserException("浏览器运行时已在配置中关闭（pilot.browser.enabled=false）");
+            }
+            return egoBackend().execute(sessionId, command, timeout);
+        }
+
+        @Override
+        public void closeSession(String sessionId) {
+            BrowserRuntime.this.closeSession(sessionId);
+        }
+
+        @Override
+        public String currentUrl(String sessionId) {
+            return egoBackend().currentUrl(sessionId);
+        }
+
+        @Override
+        public boolean interactionsPaused(String sessionId) {
+            return BrowserRuntime.this.interactionsPaused(sessionId);
+        }
+
+        @Override
+        public void clearOverlay(String sessionId) {
+            BrowserRuntime.this.recordControlState(sessionId, false, "");
+            egoBackend().clearOverlay(sessionId);
+        }
+
+        @Override
+        public boolean agentControlled(String sessionId) {
+            return BrowserRuntime.this.agentControlled(sessionId);
+        }
+
+        @Override
+        public void setAgentControl(String sessionId, boolean active, String status, boolean resume) {
+            BrowserRuntime.this.recordControlState(sessionId, active, status);
+            egoBackend().setAgentControl(sessionId, active, status, resume);
+        }
+
+        @Override
+        public void releaseTurnControl(String sessionId) {
+            BrowserRuntime.this.recordControlState(sessionId, false, "");
+            egoBackend().releaseTurnControl(sessionId);
+        }
+
+        @Override
+        public void stopControl(String sessionId) {
+            if (sessionId != null && !sessionId.isBlank()) {
+                BrowserRuntime.this.recordControlState(sessionId, false, "");
+                BrowserRuntime.this.setInteractionsPaused(sessionId, true);
+            }
+            egoBackend().stopControl(sessionId);
+        }
+
+        @Override
+        public void invalidateRefs(String sessionId) {
+            egoBackend().invalidateRefs(sessionId);
+        }
+
+        @Override
+        public void focusPage(String sessionId) {
+            egoBackend().focusPage(sessionId);
+        }
+    }
+
     private EgoBrowserBackend egoBackend() {
         EgoBrowserBackend current = egoBackend;
         if (current != null) {
@@ -593,10 +730,21 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
         }
         synchronized (this) {
             if (egoBackend == null) {
-                egoBackend = new EgoBrowserBackend(mapper);
+                EgoBrowserBackend created = new EgoBrowserBackend(mapper, this::currentEgoHostPolicy);
+                childLanes.forEach((childId, lane) -> created.registerSessionLabel(childId, lane.label()));
+                egoBackend = created;
             }
             return egoBackend;
         }
+    }
+
+    private EgoBrowserBackend.HostPolicy currentEgoHostPolicy() {
+        String effectiveAllow = allowHosts;
+        if (!effectiveAllow.isEmpty()) {
+            String trustedExtra = domainTrust == null ? "" : String.join(",", domainTrust.trustedDomains());
+            effectiveAllow = mergeAllowHosts(mergeAllowHosts(effectiveAllow, activeCdpAllowHosts()), trustedExtra);
+        }
+        return new EgoBrowserBackend.HostPolicy(effectiveAllow, denyHosts);
     }
 
     /**

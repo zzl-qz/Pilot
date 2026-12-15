@@ -152,4 +152,118 @@ class EgoBrowserBackendTest {
         assertFalse(probe.version().isBlank());
         assertFalse("unknown".equals(probe.version()), "实机 ego-browser --version 不应回退为 unknown");
     }
+
+    @Test
+    void runtimeEgoSessionViewRoutesWithoutMutatingGlobalEngineMode(@TempDir Path tempDir) {
+        BrowserHome home = new BrowserHome(new com.pilot.server.store.PilotDataDir(tempDir.toString()), "");
+        BrowserRuntime runtime = new BrowserRuntime(home, mapper,
+            com.pilot.server.runtime.RuntimeMirrors.defaults(), true, false, false, true, true, "", -1, "", "", "");
+        assertEquals("builtin", runtime.activeEngineMode());
+
+        BrowserBackend egoView = runtime.forEgoSession();
+        assertEquals(runtime, BrowserRuntime.unwrap(egoView));
+        assertEquals(runtime, BrowserRuntime.unwrap(runtime));
+        assertEquals(null, BrowserRuntime.unwrap(null));
+        assertFalse(egoView.supportsProcessRecording());
+
+        egoView.setAgentControl("sess-ego", true, "navigating");
+        assertTrue(runtime.agentControlled("sess-ego"));
+        egoView.stopControl("sess-ego");
+        assertFalse(runtime.agentControlled("sess-ego"));
+        assertTrue(egoView.interactionsPaused("sess-ego"));
+        assertEquals("builtin", runtime.activeEngineMode(), "单轮 Ego 视图不得改写全局默认引擎模式");
+    }
+
+    @Test
+    void releasesTurnControlHandsOffDetectsTakeoverAndUsesReadableSpaceName(@TempDir Path tempDir) throws Exception {
+        Path fakeBin = tempDir.resolve("ego-browser");
+        Files.writeString(fakeBin, "stub");
+        fakeBin.toFile().setExecutable(true);
+
+        List<String> capturedScripts = new ArrayList<>();
+        EgoBrowserBackend backend = new EgoBrowserBackend(mapper, (cmd, stdin, timeout) -> {
+            capturedScripts.add(stdin);
+            if (stdin.contains("\"op\":\"navigate\"")) {
+                return new EgoBrowserBackend.CommandOutput(0, EgoBrowserBackend.RESULT_MARKER
+                    + "{\"ok\":true,\"text\":\"nav ok\",\"url\":\"https://crm.example.com/189\",\"title\":\"CRM\",\"spaceId\":77,\"activePageLabel\":\"p1\"}\n",
+                    "");
+            }
+            if (stdin.contains("\"op\":\"release_control\"")) {
+                return new EgoBrowserBackend.CommandOutput(0,
+                    EgoBrowserBackend.RESULT_MARKER + "{\"ok\":true,\"text\":\"released\",\"spaceId\":77}\n", "");
+            }
+            if (stdin.contains("\"op\":\"handoff\"")) {
+                return new EgoBrowserBackend.CommandOutput(0,
+                    EgoBrowserBackend.RESULT_MARKER + "{\"ok\":true,\"text\":\"handed off\",\"spaceId\":77}\n", "");
+            }
+            if (stdin.contains("\"op\":\"click\"")) {
+                return new EgoBrowserBackend.CommandOutput(1, EgoBrowserBackend.RESULT_MARKER
+                    + "{\"ok\":false,\"userTookOver\":true,\"error\":\"用户已在 Ego Lite 窗口接管\"}\n", "");
+            }
+            return new EgoBrowserBackend.CommandOutput(0,
+                EgoBrowserBackend.RESULT_MARKER + "{\"ok\":true,\"text\":\"ok\",\"spaceId\":77}\n", "");
+        }, fakeBin);
+
+        backend.registerSessionLabel("sess-crm", "瑞思特 CRM 客户创建");
+        backend.execute("sess-crm", Map.of("op", "navigate", "url", "https://crm.example.com/189"),
+            Duration.ofSeconds(10));
+        assertTrue(capturedScripts.get(0).contains("Pilot · 瑞思特 CRM 客户创建 ("), "应使用可读任务空间名而非原始哈希");
+        assertTrue(capturedScripts.get(0).contains("\"reclaim\":false"));
+        assertEquals(List.of("sess-crm"), backend.activeSessionsMatching(s -> true));
+
+        // 1) 单轮任务结束释放占用态：发送 release_control，幂等不重复拉起子进程
+        backend.releaseTurnControl("sess-crm");
+        assertEquals(2, capturedScripts.size());
+        assertTrue(capturedScripts.get(1).contains("\"op\":\"release_control\""));
+        assertTrue(backend.activeSessionsMatching(s -> true).isEmpty(), "释放后不应仍标记为活跃占用态");
+        backend.releaseTurnControl("sess-crm");
+        assertEquals(2, capturedScripts.size(), "重复释放应为无副作用空操作");
+
+        // 2) 新一轮续跑自动携带 reclaim=true 以便 claimTaskSpace 复用原空间
+        backend.execute("sess-crm", Map.of("op", "snapshot"), Duration.ofSeconds(10));
+        assertTrue(capturedScripts.get(2).contains("\"reclaim\":true"), "释放后下一轮续跑应允许 reclaim");
+
+        // 3) 人工接管 clearOverlay 发送 handoff；接管完成 invalidateRefs 后下次调用允许 reclaim
+        backend.clearOverlay("sess-crm");
+        assertTrue(capturedScripts.get(3).contains("\"op\":\"handoff\""));
+        backend.invalidateRefs("sess-crm");
+        backend.execute("sess-crm", Map.of("op", "describe"), Duration.ofSeconds(10));
+        assertTrue(capturedScripts.get(4).contains("\"reclaim\":true"), "接管完成后应允许 takeOverTaskSpace 恢复");
+
+        // 4) 运行中途用户在 Ego Lite 点「接管」：识别 userTookOver 并退出活跃态
+        assertThrows(BrowserBackend.BrowserException.class,
+            () -> backend.execute("sess-crm", Map.of("op", "click", "ref", "@1"), Duration.ofSeconds(10)));
+        assertTrue(backend.activeSessionsMatching(s -> true).isEmpty(), "用户接管后不得继续视为 Agent 占有");
+    }
+
+    @Test
+    void enforcesHostAllowAndDenyGuardrailsAndFocusPage(@TempDir Path tempDir) throws Exception {
+        Path fakeBin = tempDir.resolve("ego-browser");
+        Files.writeString(fakeBin, "stub");
+        fakeBin.toFile().setExecutable(true);
+
+        List<String> scripts = new ArrayList<>();
+        EgoBrowserBackend backend = new EgoBrowserBackend(mapper, (cmd, stdin, timeout) -> {
+            scripts.add(stdin);
+            return new EgoBrowserBackend.CommandOutput(0, EgoBrowserBackend.RESULT_MARKER
+                + "{\"ok\":true,\"text\":\"ok\",\"url\":\"https://app.example.com\",\"title\":\"App\",\"spaceId\":88,\"activePageLabel\":\"p1\"}\n",
+                "");
+        }, fakeBin, () -> new EgoBrowserBackend.HostPolicy("*.example.com", "evil.example.com,blocked.test"));
+
+        // deny 优先于 allow
+        assertThrows(BrowserBackend.BrowserException.class, () -> backend.execute("s-host",
+            Map.of("op", "navigate", "url", "https://evil.example.com/x"), Duration.ofSeconds(5)));
+        // 非白名单外网拒绝
+        assertThrows(BrowserBackend.BrowserException.class, () -> backend.execute("s-host",
+            Map.of("op", "open", "url", "https://other.org/"), Duration.ofSeconds(5)));
+        assertTrue(scripts.isEmpty(), "被主机清单拦下的请求不得拉起 ego-browser 子进程");
+
+        // 白名单命中与本机回环放行，相对路径 fetch 放行
+        backend.execute("s-host", Map.of("op", "navigate", "url", "https://app.example.com"), Duration.ofSeconds(5));
+        backend.execute("s-host", Map.of("op", "navigate", "url", "http://127.0.0.1:5173/"), Duration.ofSeconds(5));
+        backend.execute("s-host", Map.of("op", "fetch", "url", "/api/customers"), Duration.ofSeconds(5));
+        backend.focusPage("s-host");
+        assertEquals(4, scripts.size());
+        assertTrue(scripts.get(3).contains("\"op\":\"focus\""), "focusPage 应发送 focus 命令置前 Ego Lite 窗口");
+    }
 }

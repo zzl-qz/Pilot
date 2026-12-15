@@ -89,6 +89,11 @@ public interface BrowserBackend {
         clearOverlay(sessionId);
     }
 
+    /** 单轮浏览器任务结束时释放占用态（例如 Ego Lite 调用 {@code finish({ keep: "all" })} 退出控制并保留结果页）。 */
+    default void releaseTurnControl(String sessionId) {
+        setAgentControl(sessionId, false, "", false);
+    }
+
     /** 后端是否支持子代理运行期间自动录制可回放过程录像。 */
     default boolean supportsProcessRecording() {
         return false;
