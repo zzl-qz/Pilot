@@ -986,9 +986,16 @@ export function PreviewPanel() {
         kind === 'pptx' ||
         kind === 'archive' ||
         kind === 'sqlite') &&
-      data.structured
+      (data.structured || rawUrl)
     ) {
-      return <OfficePreview structured={data.structured} />;
+      return (
+        <OfficePreview
+          structured={data.structured}
+          rawUrl={rawUrl || undefined}
+          fileName={activePath || undefined}
+          kind={kind}
+        />
+      );
     }
     if (kind === 'font' && rawUrl) {
       return (

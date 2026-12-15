@@ -11,6 +11,7 @@ import { Icon } from './Icon.jsx';
 import { MarkdownBody } from './MarkdownBody.jsx';
 import { SandboxFrame } from './SandboxFrame.jsx';
 import { StructuredDocumentView, isStructuredDocumentFormat } from './files/StructuredDocumentView.jsx';
+import { OfficePreview, resolveRichOfficeKind } from './inspector/PreviewMedia.jsx';
 import { formatDateTime } from '../lib/date-format.js';
 import { ActionButton } from './ui/ActionButton.js';
 import { ArtifactCommentsSection, WorkPlanApprovalBar } from './ArtifactCommentsSection.js';
@@ -296,6 +297,11 @@ function renderPreviewBody(
         loading="lazy"
       />
     );
+  }
+  const officeKind = resolveRichOfficeKind(product.filename);
+  if (officeKind) {
+    const rawUrl = `/api/sessions/${encodeURIComponent(session)}/products/${encodeURIComponent(product.id)}/download`;
+    return <OfficePreview kind={officeKind} rawUrl={rawUrl} fileName={product.filename} fallbackText={preview.text} embedded />;
   }
   if (preview.format === 'markdown') return <MarkdownBody text={preview.text} />;
   if (!preview.text) return null;

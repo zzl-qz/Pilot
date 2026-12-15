@@ -271,8 +271,12 @@ export function IdeFilePreviewPane({
     case 'office':
     case 'sqlite':
     case 'archive':
-      return tab.structured ? (
-        <OfficePreview structured={tab.structured} />
+      return tab.structured || (descriptor.category === 'office' && rawUrl) ? (
+        <OfficePreview
+          structured={tab.structured}
+          rawUrl={descriptor.category === 'office' ? rawUrl || undefined : undefined}
+          fileName={tab.path}
+        />
       ) : (
         <div className="ide-viewer-empty">
           <EmptyState
