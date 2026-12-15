@@ -19,7 +19,7 @@ import com.pilot.kit.wire.Jsons;
 import tools.jackson.databind.JsonNode;
 
 /**
- * 原生执行器 {@code pilot-exec} 桥接客户端：提供三端 PTY/ConPTY 与跨平台原生沙箱命令装配。
+ * 原生执行器 {@code pilot-exec} 桥接客户端：提供三端 PTY/ConPTY 以及 macOS 内核 Seatbelt 沙箱命令装配。
  */
 public final class PilotExecClient {
     private static final Logger LOG = LoggerFactory.getLogger(PilotExecClient.class);

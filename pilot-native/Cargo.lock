@@ -682,7 +682,6 @@ dependencies = [
 name = "pilot-exec"
 version = "0.1.0"
 dependencies = [
- "libc",
  "pilot-sys",
  "portable-pty",
  "serde",

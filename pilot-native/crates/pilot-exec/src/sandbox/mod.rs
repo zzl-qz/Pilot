@@ -1,13 +1,14 @@
-#[cfg(target_os = "linux")]
-mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
-#[cfg(target_os = "windows")]
-mod windows;
 
 use std::path::PathBuf;
 
+/// 沙箱职责边界（每平台保持唯一主实现，避免双份维护）：
+/// - macOS：本模块直接调用 `sandbox_init()` 启用内核 Seatbelt，替代已废弃的 `/usr/bin/sandbox-exec`；
+/// - Linux：由 Java 侧 `OsSandbox` 统一委派 `bwrap`（完整支持 mount/net namespace 与子路径拒绝）；
+/// - Windows：由 Java 侧 `OsSandbox` 统一委派 `pilot-sandbox.exe`（已验证的受限令牌 + DACL 实现）。
 #[derive(Debug, Default)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub struct SandboxConfig {
     pub probe_only: bool,
     pub workspace: Option<PathBuf>,
@@ -108,11 +109,11 @@ pub fn probe() -> (&'static str, bool) {
     }
     #[cfg(target_os = "linux")]
     {
-        ("linux-landlock", linux::is_available())
+        ("delegated-to-bwrap", false)
     }
     #[cfg(target_os = "windows")]
     {
-        ("windows-restricted-token", windows::is_available())
+        ("delegated-to-pilot-sandbox", false)
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
@@ -140,11 +141,15 @@ pub fn run(args: &[String]) -> u8 {
     }
     #[cfg(target_os = "linux")]
     {
-        linux::exec_sandboxed(&cfg)
+        let _ = cfg;
+        eprintln!("pilot-exec sandbox: Linux sandboxing is handled by bubblewrap (bwrap)");
+        127
     }
     #[cfg(target_os = "windows")]
     {
-        windows::exec_sandboxed(&cfg)
+        let _ = cfg;
+        eprintln!("pilot-exec sandbox: Windows sandboxing is handled by pilot-sandbox.exe");
+        127
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
