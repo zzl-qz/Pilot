@@ -98,6 +98,18 @@ api.fileDiff = async (_sid, path) => path === 'src/calc.mjs'
   ? ({ path: 'src/calc.mjs', status: 'M', diff: sampleDiff })
   : ({ path, status: 'unchanged', diff: '' });
 api.changes = async () => ({ gitRepository: true, files: [{ path: 'src/calc.mjs', status: 'M', added: 3, removed: 2 }], diff: sampleDiff });
+api.saveFile = async (_sid, _ws, path, content, expectedHash) => {
+  if (window.__forceSaveConflictOnce && expectedHash) {
+    window.__forceSaveConflictOnce = false;
+    const err = new Error('conflict');
+    err.status = 409;
+    throw err;
+  }
+  window.__savedFiles[path] = content;
+  return { path, size: content.length, sha256: 'sha-saved-' + Date.now() };
+};
+window.__savedFiles = {};
+window.__forceSaveConflictOnce = false;
 api.commands = async () => [];
 api.results = async () => ({ items: [] });
 api.schedules = async () => [];
@@ -348,30 +360,47 @@ async function runSuite(page, label, url) {
   await page.waitForSelector('#ide-workspace');
   await page.waitForFunction(() => document.querySelector('#ide-run-config-select')?.textContent?.includes('PilotServerApplication') || document.querySelector('#ide-run-config-select')?.textContent?.includes('DemoApp'));
 
-  // 2. Double Shift -> Search Everywhere -> open src/calc.mjs + verify JetBrains New UI icons & pure IDEA toolbar
-  assert.equal(await page.locator('#ide-btn-keymap').count(), 0, `${label}: VS Code keymap switcher should be removed`);
+  // 2. Minimalist topbar & Quick Open (Mod+P & Double Shift) -> open src/calc.mjs
+  assert.equal(await page.locator('#ide-btn-keymap').count(), 0, `${label}: keymap switcher should be removed`);
   assert.equal(await page.locator('#ide-btn-new-config').count(), 0, `${label}: redundant topbar +配置 button should be folded into dropdown`);
-  assert.equal(await page.locator('#ide-btn-pilot-launch').count(), 1, `${label}: Pilot 启动 button should exist on topbar`);
+  assert.equal(await page.locator('#ide-btn-pilot-launch').count(), 0, `${label}: Pilot 启动 should be folded inside config dropdown`);
+  assert.equal(await page.locator('.ide-dock-strip').count(), 0, `${label}: folded second bottom strip must be removed (S1)`);
   assert.ok(await page.locator('svg.ide-run-kind-icon').count() >= 1, `${label}: Run kind icon missing`);
-  await page.keyboard.press('Shift');
-  await page.waitForTimeout(60);
-  await page.keyboard.press('Shift');
+  const modKey = process.platform === 'darwin' ? 'Meta' : 'Control';
+  await page.keyboard.press(`${modKey}+p`);
   await page.waitForSelector('.ide-se-dialog');
   await page.fill('.ide-se-input', 'calc');
   await page.waitForSelector('.ide-se-item');
   await page.keyboard.press('Enter');
   await page.waitForSelector('.cm-editor .cm-content');
   assert.ok(await page.locator('.ide-tabbar svg.ide-file-icon').count() >= 1, `${label}: Tab file icon missing`);
+
+  // 2a. Minimalist chrome height budget (<= 145px top chrome, <= 44px single-row runbar) & zero Tab model button
+  const chromeMetrics = await page.evaluate(() => {
+    const h = (sel) => document.querySelector(sel)?.getBoundingClientRect().height || 0;
+    const runbarH = h('.ide-runbar');
+    const totalTop = h('.topbar') + runbarH + h('.ide-tabbar') + h('.ide-editor-toolbar');
+    return { runbarH, totalTop };
+  });
+  assert.ok(chromeMetrics.runbarH > 0 && chromeMetrics.runbarH <= 44, `${label}: .ide-runbar height must be <= 44px, got ${chromeMetrics.runbarH}`);
+  assert.ok(chromeMetrics.totalTop <= 145, `${label}: top chrome height must be <= 145px, got ${chromeMetrics.totalTop}`);
+  assert.equal(await page.locator('#ide-status-tab-model').count(), 0, `${label}: #ide-status-tab-model must be removed (S4)`);
+  assert.equal(await page.locator('.ide-inline-hunk-widget').count(), 0, `${label}: normal Git diff must not show inline hunk widgets (S6)`);
   await verifyIdeWallpaper(page);
 
-  // 2b. Find in Files dual-pane modal + preview + Go to Line modal + Tab context menu
-  await page.click('#ide-btn-find-in-files');
+  // 2b. Find in Files via Mod+Shift+F + Go to Line modal + Tab context menu + Ctrl+` terminal keeps IDE mode
+  await page.keyboard.press(`${modKey}+Shift+f`);
   await page.waitForSelector('#ide-find-in-files-modal');
   await page.fill('#ide-fif-input', 'total');
   await page.waitForSelector('.ide-fif-row');
   await page.waitForSelector('.ide-fif-preview-code');
   await page.keyboard.press('Enter');
   await page.waitForSelector('#ide-find-in-files-modal', { state: 'detached' });
+
+  await page.keyboard.press('Control+Backquote');
+  await page.waitForSelector('#ide-bottom-dock');
+  assert.equal(await page.locator('#ide-workspace').count(), 1, `${label}: Ctrl+\` must keep IDE workspace open`);
+  await page.keyboard.press('Control+Backquote');
 
   await page.click('.ide-editor-status button:has-text("Ln ")');
   await page.waitForSelector('#ide-goto-line-modal');
@@ -384,7 +413,9 @@ async function runSuite(page, label, url) {
   await page.keyboard.press('Escape');
   await page.waitForSelector('.ide-context-menu', { state: 'detached' });
 
-  // 2c. Open Java file -> verify IDEA default auto-folded import pill + click expand + green gutter ▶ run popover
+  // 2c. Open Java file -> verify auto-folded import pill + gutter ▶ run popover + tab switch preserves Undo history
+  await page.click('.cm-editor .cm-content');
+  await page.keyboard.type('// undo-check ');
   await page.evaluate(async () => {
     await window.__ideStore.getState().openFile('ide-smoke-1', '/workspace/demo', 'src/DemoApp.java');
   });
@@ -404,6 +435,31 @@ async function runSuite(page, label, url) {
   await page.keyboard.press('Escape');
   await page.waitForSelector('.ide-gutter-run-popover', { state: 'detached' });
   await page.click('.ide-tab-item:has-text("calc.mjs")');
+  await page.waitForSelector('.cm-editor .cm-content');
+
+  // Verify Undo stack survived tab switch + dirty close confirm + 409 conflict 3-way force save
+  await page.click('.cm-editor .cm-content');
+  await page.keyboard.press(`${modKey}+z`);
+  await page.waitForFunction(() => !document.querySelector('.cm-editor .cm-content')?.textContent?.includes('// undo-check '));
+
+  // Dirty close confirmation cancel keeps tab + 409 conflict force save succeeds
+  await page.keyboard.type('// dirty-guard ');
+  await page.waitForSelector('#ide-btn-save');
+  await page.locator('.ide-tab-item:has-text("calc.mjs") .ide-tab-close').click();
+  await page.waitForSelector('#ide-dirty-close-dialog');
+  await page.click('#ide-dirty-close-cancel');
+  await page.waitForSelector('#ide-dirty-close-dialog', { state: 'detached' });
+  assert.equal(await page.locator('.ide-tab-item:has-text("calc.mjs")').count(), 1, `${label}: cancel dirty close must preserve tab`);
+
+  await page.evaluate(() => { window.__forceSaveConflictOnce = true; });
+  await page.click('#ide-btn-save');
+  await page.waitForSelector('.ide-editor-banner.is-conflict');
+  assert.equal(await page.locator('.ide-editor-banner.is-conflict button:has-text("对比差异")').count(), 1);
+  assert.equal(await page.locator('.ide-editor-banner.is-conflict button:has-text("覆盖保存")').count(), 1);
+  assert.equal(await page.locator('.ide-editor-banner.is-conflict button:has-text("重新加载")').count(), 1);
+  await page.click('.ide-editor-banner.is-conflict button:has-text("覆盖保存")');
+  await page.waitForSelector('.ide-editor-banner.is-conflict', { state: 'detached' });
+  await page.evaluate(() => window.__ideStore.getState().openFile('ide-smoke-1', '/workspace/demo', 'src/calc.mjs', { reload: true }));
   await page.waitForSelector('.cm-editor .cm-content');
 
   // 2c-ii. Verify seamless active tab (no inner box border) + vertical mouse wheel scrolls overflowing tabbar horizontally + overflow dropdown
@@ -448,19 +504,19 @@ async function runSuite(page, label, url) {
   });
   await page.waitForSelector('.cm-editor .cm-content');
 
-  // 2d. Verify Wave 4 Top-Spec: inline red/green hunk Accept/Reject widget + LSP & Fast Tab Model status pills
+  // 2d. Verify Pilot-only inline hunk review (activates when marked in pilotReviewPaths) + LSP status indicator
+  assert.equal(await page.locator('.ide-hunk-review-banner').count(), 0, `${label}: hunk banner hidden before Pilot review`);
+  await page.evaluate(() => window.__ideStore.getState().markPilotReviewPaths(['src/calc.mjs']));
   await page.waitForSelector('.ide-hunk-review-banner');
   await page.waitForSelector('.ide-inline-hunk-widget');
   await page.click('.ide-inline-hunk-btn.is-accept');
   await page.waitForSelector('.ide-inline-hunk-widget', { state: 'detached' });
   await page.waitForSelector('#ide-status-lsp');
-  await page.click('#ide-status-tab-model');
-  await page.waitForSelector('.ide-tab-model-popover');
-  await page.keyboard.press('Escape');
-  await page.waitForSelector('.ide-tab-model-popover', { state: 'detached' });
 
-  // 3. Verify Side-by-Side Diff + back to Code + Gutter breakpoint
-  await page.click('.ide-mode-group button:has-text("并排 Diff")');
+  // 3. Verify Side-by-Side Diff via single Diff button + back to Code + Gutter breakpoint
+  await page.evaluate(() => window.__ideStore.getState().openFile('ide-smoke-1', '/workspace/demo', 'src/calc.mjs', { reload: true }));
+  await page.waitForSelector('#ide-btn-diff-toggle');
+  await page.click('#ide-btn-diff-toggle');
   await page.waitForSelector('.cm-mergeView');
   await page.click('.ide-mode-group button:has-text("代码")');
   await page.waitForSelector('.cm-mergeView', { state: 'detached' });
@@ -477,7 +533,9 @@ async function runSuite(page, label, url) {
   await page.mouse.click(pos.x, pos.y);
   await page.waitForSelector('.ide-bp-dot');
 
-  // 4. Launch Debug via Launch tab -> paused line + clean #0 · sumArray header + Evaluate + AI Snapshot
+  // 4. Launch Debug via config dropdown -> Attach / Launch tab -> paused line + Evaluate + AI Snapshot
+  await page.click('#ide-run-config-select');
+  await page.waitForSelector('#ide-btn-attach');
   await page.click('#ide-btn-attach');
   await page.click('.ide-attach-popover button:has-text("直接启动 (Launch)")');
   assert.equal(await page.inputValue('#ide-debug-launch-script'), 'src/calc.mjs');
@@ -495,8 +553,9 @@ async function runSuite(page, label, url) {
   await page.evaluate(() => window.__ideStore.getState().controlDebugSession('ide-smoke-1', 'terminate'));
   await page.waitForFunction(() => window.__ideStore.getState().activeDebugId === null);
 
-  // 5. StackTrace tab separates project vs external frames
-  await page.click('#ide-dock-tab-stacktrace');
+  // 5. StackTrace tab via on-demand + menu separates project vs external frames
+  await page.click('#ide-dock-more-btn');
+  await page.click('#ide-dock-open-stacktrace');
   await page.fill('#ide-stacktrace-textarea', 'RangeError\n at sumArray (src/calc.mjs:5:5)');
   await page.click('#ide-stacktrace-analyze-btn');
   await page.waitForSelector('.ide-st-frame.is-project');
