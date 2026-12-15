@@ -69,7 +69,7 @@ public final class WireModelClient implements ModelClient {
     public static WireModelClient gemini(HttpClient httpClient, ObjectMapper mapper, URI endpoint, String apiKey,
         String model, Duration timeout) {
         WireAdapter adapter = new GeminiGenerateContentAdapter(mapper, endpoint, apiKey);
-        WireClient wire = new WireClient(httpClient, adapter, List.of());
+        WireClient wire = new WireClient(httpClient, adapter, List.of(OutboundDlpGate.wireMiddleware(endpoint)));
         ModelProfile resolvedProfile = ModelProfile.resolve(endpoint, model, ModelProfile.PROVIDER_GEMINI,
             ModelProfile.AUTO, "", null, null, ModelProfile.COMPACTION_SHORT, null);
         String source =

@@ -151,4 +151,50 @@ class SecretScrubberTest {
         assertEquals(punctuated, SecretScrubber.scrub(punctuated));
         assertFalse(SecretScrubber.containsSecretPattern(punctuated));
     }
+
+    @Test
+    void scrubsChineseCloudKeysAndImWebhooksWithoutFalsePositivesOnCodeShaOrUuid() {
+        String raw =
+            """
+                ali=LTAI5tAbCdEfGhIjKlMnOpQr
+                tencent=AKIDz8krbsJ5yKBZQpn74WFkmLPx3EXAMPLE
+                volc=AKLTYjI3M2RmZTMtNGI5OS00
+                feishu=https://open.feishu.cn/open-apis/bot/v2/hook/9f8e7d6c-5b4a-3210-fedc-ba9876543210
+                lark=https://open.larksuite.com/open-apis/bot/v2/hook/abc12345-def6-7890
+                dingtalk=https://oapi.dingtalk.com/robot/send?timestamp=1700000&access_token=dingtok1234567890&sign=dingsig1234567890
+                wecom=https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=693axxx6-7aoc-4bc4-97a0-0ec2sifa5aaa
+                slack=https://hooks.slack.com/services/T00000000/B00000000/AbCdEfGhIjKlMnOp1234
+                """;
+        String scrubbed = SecretScrubber.scrub(raw);
+        for (String leaked : List.of("LTAI5tAbCdEfGhIjKlMnOpQr", "AKIDz8krbsJ5yKBZQpn74WFkmLPx3EXAMPLE",
+            "AKLTYjI3M2RmZTMtNGI5OS00", "9f8e7d6c-5b4a-3210-fedc-ba9876543210", "abc12345-def6-7890",
+            "dingtok1234567890", "dingsig1234567890", "693axxx6-7aoc-4bc4-97a0-0ec2sifa5aaa", "AbCdEfGhIjKlMnOp1234")) {
+            assertFalse(scrubbed.contains(leaked), "不应保留明文凭据 " + leaked + "：\n" + scrubbed);
+        }
+        assertTrue(scrubbed.contains("https://open.feishu.cn/open-apis/bot/v2/hook/***"), scrubbed);
+        assertTrue(scrubbed.contains("access_token=***&sign=***"), scrubbed);
+        assertTrue(scrubbed.contains("webhook/send?key=***"), scrubbed);
+        assertEquals(scrubbed, SecretScrubber.scrub(scrubbed), "二次脱敏必须幂等");
+        assertFalse(SecretScrubber.containsSecretPattern(scrubbed), "已脱敏结果不应再次触发凭据检测: " + scrubbed);
+
+        // 防误杀：Git SHA、UUID、正常代码标识符与常见源码赋值
+        String safeCode = """
+            commit=95b316e54a1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e
+            requestId=550e8400-e29b-41d4-a716-446655440000
+            class LTAIConfigurationManager {}
+            class AKIDAuthenticationProvider {}
+            class AKLTProviderConfiguration {}
+            String password = req.getPassword();
+            this.token = token;
+            boolean secret = false;
+            const apiKey = process.env.API_KEY;
+            """;
+        SecretScrubber.OutboundScanResult outboundSafe = SecretScrubber.scrubForOutbound(safeCode);
+        assertEquals(0, outboundSafe.hitCount(), "正常代码/Git SHA/UUID 不得触发出站 DLP 误杀: " + outboundSafe);
+        assertEquals(safeCode, outboundSafe.text());
+        assertFalse(SecretScrubber.containsSecretPattern("95b316e54a1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e"));
+        assertFalse(SecretScrubber.containsSecretPattern("550e8400-e29b-41d4-a716-446655440000"));
+        assertFalse(SecretScrubber.containsSecretPattern("class LTAIConfigurationManager {}"));
+        assertFalse(SecretScrubber.containsSecretPattern("class AKIDAuthenticationProvider {}"));
+    }
 }

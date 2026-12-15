@@ -98,9 +98,10 @@ final class ModelHttp {
 
     static HttpRequest.Builder jsonPost(URI endpoint, Duration timeout, ObjectMapper mapper, Map<String, Object> body) {
         Object ordered = CanonicalJson.ordered(body);
-        ModelRequestDumper.recordIfEnabled(endpoint, mapper, ordered);
+        Object guarded = OutboundDlpGate.guard(endpoint, ordered);
+        ModelRequestDumper.recordIfEnabled(endpoint, mapper, guarded);
         return HttpRequest.newBuilder(endpoint).header("Content-Type", "application/json").timeout(timeout)
-            .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(ordered), StandardCharsets.UTF_8));
+            .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(guarded), StandardCharsets.UTF_8));
     }
 
     /** 仅当密钥非空白时附加 Bearer 认证头，避免 Ollama / LM Studio 等免密钥本机服务收到空 Bearer 后返回 401。 */
