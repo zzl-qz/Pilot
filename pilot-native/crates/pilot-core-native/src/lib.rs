@@ -1,6 +1,12 @@
 use serde::Serialize;
+use std::any::Any;
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+
+const MAX_OP_BYTES: usize = 128;
+const MAX_REQ_JSON_BYTES: usize = 64 * 1024 * 1024;
+const MAX_PANIC_MSG_CHARS: usize = 200;
 
 #[derive(Serialize)]
 struct Envelope<T: Serialize> {
@@ -29,6 +35,10 @@ fn err_json(msg: &str) -> String {
     .unwrap_or_else(|_| r#"{"ok":false,"error":"internal serialization failure"}"#.to_string())
 }
 
+fn fallback_error_c_string() -> *mut c_char {
+    c"{\"ok\":false,\"error\":\"cstring error\"}".to_owned().into_raw()
+}
+
 fn into_c_string(s: String) -> *mut c_char {
     // Strip interior NUL bytes safely so CString::new never panics.
     let sanitized = if s.as_bytes().contains(&0) {
@@ -37,8 +47,41 @@ fn into_c_string(s: String) -> *mut c_char {
         s
     };
     CString::new(sanitized)
-        .unwrap_or_else(|_| CString::new(r#"{"ok":false,"error":"cstring error"}"#).unwrap())
-        .into_raw()
+        .map(CString::into_raw)
+        .unwrap_or_else(|_| fallback_error_c_string())
+}
+
+fn format_panic_message(payload: &(dyn Any + Send)) -> String {
+    let raw = if let Some(s) = payload.downcast_ref::<&str>() {
+        *s
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.as_str()
+    } else {
+        "unknown panic payload"
+    };
+    let mut cleaned = String::new();
+    for (idx, ch) in raw.chars().enumerate() {
+        if idx >= MAX_PANIC_MSG_CHARS {
+            cleaned.push('…');
+            break;
+        }
+        cleaned.push(if ch.is_control() { ' ' } else { ch });
+    }
+    format!("Native panic caught across FFM boundary: {}", cleaned.trim())
+}
+
+fn run_ffi_guarded<F>(f: F) -> *mut c_char
+where
+    F: FnOnce() -> String,
+{
+    match catch_unwind(AssertUnwindSafe(|| into_c_string(f()))) {
+        Ok(ptr) => ptr,
+        Err(payload) => {
+            let msg = format_panic_message(payload.as_ref());
+            catch_unwind(AssertUnwindSafe(|| into_c_string(err_json(&msg))))
+                .unwrap_or(std::ptr::null_mut())
+        }
+    }
 }
 
 pub fn dispatch(op: &str, req_json: &str) -> String {
@@ -152,7 +195,13 @@ pub fn dispatch(op: &str, req_json: &str) -> String {
 
 #[no_mangle]
 pub extern "C" fn pilot_native_version() -> *mut c_char {
-    into_c_string(env!("CARGO_PKG_VERSION").to_string())
+    catch_unwind(AssertUnwindSafe(|| {
+        into_c_string(env!("CARGO_PKG_VERSION").to_string())
+    }))
+    .unwrap_or_else(|_| {
+        catch_unwind(AssertUnwindSafe(|| c"0.0.0".to_owned().into_raw()))
+            .unwrap_or(std::ptr::null_mut())
+    })
 }
 
 /// Dispatches a JSON-encoded native operation across the C ABI boundary.
@@ -165,18 +214,26 @@ pub unsafe extern "C" fn pilot_native_call(
     op: *const c_char,
     req_json: *const c_char,
 ) -> *mut c_char {
-    if op.is_null() || req_json.is_null() {
-        return into_c_string(err_json("Null pointer argument"));
-    }
-    let result = std::panic::catch_unwind(|| {
-        let op_str = CStr::from_ptr(op).to_str().unwrap_or("");
-        let req_str = CStr::from_ptr(req_json).to_str().unwrap_or("{}");
+    run_ffi_guarded(|| {
+        if op.is_null() || req_json.is_null() {
+            return err_json("Null pointer argument");
+        }
+        let op_bytes = CStr::from_ptr(op).to_bytes();
+        if op_bytes.len() > MAX_OP_BYTES {
+            return err_json("Operation name exceeds safety limit");
+        }
+        let req_bytes = CStr::from_ptr(req_json).to_bytes();
+        if req_bytes.len() > MAX_REQ_JSON_BYTES {
+            return err_json("Request payload exceeds 64 MiB safety limit");
+        }
+        let Ok(op_str) = std::str::from_utf8(op_bytes) else {
+            return err_json("Invalid UTF-8 in op argument");
+        };
+        let Ok(req_str) = std::str::from_utf8(req_bytes) else {
+            return err_json("Invalid UTF-8 in request JSON");
+        };
         dispatch(op_str, req_str)
-    });
-    match result {
-        Ok(json) => into_c_string(json),
-        Err(_) => into_c_string(err_json("Native panic caught across FFM boundary")),
-    }
+    })
 }
 
 /// Frees a C string previously returned by [`pilot_native_version`] or [`pilot_native_call`].
@@ -186,13 +243,22 @@ pub unsafe extern "C" fn pilot_native_call(
 #[no_mangle]
 pub unsafe extern "C" fn pilot_native_free(ptr: *mut c_char) {
     if !ptr.is_null() {
-        let _ = CString::from_raw(ptr);
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            let _ = CString::from_raw(ptr);
+        }));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    unsafe fn take_c_string(ptr: *mut c_char) -> String {
+        assert!(!ptr.is_null());
+        let s = CStr::from_ptr(ptr).to_str().unwrap().to_string();
+        pilot_native_free(ptr);
+        s
+    }
 
     #[test]
     fn dispatches_ast_and_unknown_op_safely() {
@@ -207,5 +273,65 @@ mod tests {
         let err = dispatch("no.such.op", "{}");
         let parsed_err: serde_json::Value = serde_json::from_str(&err).unwrap();
         assert_eq!(parsed_err["ok"], false);
+    }
+
+    #[test]
+    fn ffi_handles_version_null_invalid_utf8_oversized_and_free_null() {
+        unsafe {
+            pilot_native_free(std::ptr::null_mut());
+
+            let ver = take_c_string(pilot_native_version());
+            assert_eq!(ver, env!("CARGO_PKG_VERSION"));
+
+            let null_op = take_c_string(pilot_native_call(std::ptr::null(), c"{}".as_ptr()));
+            let v: serde_json::Value = serde_json::from_str(&null_op).unwrap();
+            assert_eq!(v["ok"], false);
+            assert!(v["error"].as_str().unwrap().contains("Null pointer"));
+
+            let null_req = take_c_string(pilot_native_call(c"sys.awake_status".as_ptr(), std::ptr::null()));
+            let v: serde_json::Value = serde_json::from_str(&null_req).unwrap();
+            assert_eq!(v["ok"], false);
+
+            // Invalid UTF-8 in request must fail cleanly rather than silently becoming "{}"
+            let bad_utf8: [u8; 3] = [0xff, 0xfe, 0x00];
+            let bad_res = take_c_string(pilot_native_call(
+                c"sys.awake_status".as_ptr(),
+                bad_utf8.as_ptr().cast(),
+            ));
+            let v: serde_json::Value = serde_json::from_str(&bad_res).unwrap();
+            assert_eq!(v["ok"], false);
+            assert!(v["error"].as_str().unwrap().contains("Invalid UTF-8"));
+
+            // Oversized operation name rejected cleanly
+            let long_op = CString::new("a".repeat(MAX_OP_BYTES + 1)).unwrap();
+            let over_res = take_c_string(pilot_native_call(long_op.as_ptr(), c"{}".as_ptr()));
+            let v: serde_json::Value = serde_json::from_str(&over_res).unwrap();
+            assert_eq!(v["ok"], false);
+            assert!(v["error"].as_str().unwrap().contains("Operation name exceeds"));
+        }
+    }
+
+    #[test]
+    fn ffi_guard_converts_panic_into_json_error_without_aborting() {
+        let ptr = run_ffi_guarded(|| -> String {
+            panic!("simulated internal boom");
+        });
+        let json = unsafe { take_c_string(ptr) };
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["ok"], false);
+        assert!(
+            v["error"]
+                .as_str()
+                .unwrap()
+                .contains("simulated internal boom"),
+            "unexpected panic error: {json}"
+        );
+    }
+
+    #[test]
+    fn into_c_string_strips_interior_nul_without_panicking() {
+        let ptr = into_c_string("hello\0world".to_string());
+        let s = unsafe { take_c_string(ptr) };
+        assert_eq!(s, "helloworld");
     }
 }
