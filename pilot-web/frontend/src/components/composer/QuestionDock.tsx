@@ -281,8 +281,10 @@ function QuestionCard({
           type="submit"
           size="sm"
           variant="primary"
-          label={item.busy ? '提交中…' : '提交'}
-          disabled={!custom.trim() || Boolean(item.busy)}
+          label="提交"
+          loading={Boolean(item.busy)}
+          loadingLabel="提交中"
+          disabled={!custom.trim()}
         />
       </form>
       {parsedOptions.length > 0 && (

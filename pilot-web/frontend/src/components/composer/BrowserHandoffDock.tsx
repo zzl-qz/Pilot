@@ -32,8 +32,9 @@ export function BrowserControlDock() {
           size="xs"
           variant="danger"
           className="browser-stop-btn"
-          label={stopping ? '正在停止…' : '停止控制'}
-          disabled={stopping}
+          label="停止控制"
+          loading={stopping}
+          loadingLabel="正在停止"
           onClick={async () => {
             setStopping(true);
             try {
@@ -149,8 +150,9 @@ export function BrowserHandoffDock() {
                 type="submit"
                 size="sm"
                 variant="primary"
-                label={busy ? '交回中…' : '我已完成，交回智能体'}
-                disabled={busy}
+                label="我已完成，交回智能体"
+                loading={busy}
+                loadingLabel="交回中"
               />
             </form>
           </article>

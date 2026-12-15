@@ -6,7 +6,6 @@ import { errorInfo } from '../../lib/errors.js';
 import { isImeComposing } from '../../lib/ime-guard.js';
 import { safeLocalStorage } from '../../lib/safe-storage.js';
 import { useStore } from '../../store.js';
-import { writeClipboard } from '../../lib/clipboard.js';
 import {
   buildCommandFailurePrompt,
   commandStatusLabel,
@@ -27,6 +26,7 @@ import {
 } from '../../lib/command-tasks.js';
 import { Icon } from '../Icon.jsx';
 import { ActionButton } from '../ui/ActionButton.js';
+import { CopyButton } from '../ui/CopyButton.js';
 import { EmptyState } from '../ui/EmptyState.js';
 import { IconActionButton } from '../ui/IconActionButton.js';
 import './inspector.css';
@@ -155,7 +155,6 @@ export function CommandsPanel() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [matchOnly, setMatchOnly] = useState(false);
-  const [copied, setCopied] = useState(false);
   const [submittingFix, setSubmittingFix] = useState(false);
   const [commandDraft, setCommandDraft] = useState('');
   const [runningCommand, setRunningCommand] = useState(false);
@@ -171,7 +170,6 @@ export function CommandsPanel() {
   const logRef = useRef<HTMLPreElement>(null);
   const filterListRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fastPollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const matchCursorRef = useRef(0);
 
@@ -206,12 +204,10 @@ export function CommandsPanel() {
   }, [sessionId, counts.running]);
 
   useEffect(() => () => {
-    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
     if (fastPollTimerRef.current) clearTimeout(fastPollTimerRef.current);
   }, []);
 
   useEffect(() => {
-    setCopied(false);
     matchCursorRef.current = 0;
   }, [selectedId]);
 
@@ -281,18 +277,6 @@ export function CommandsPanel() {
       matchCursorRef.current = 1;
     }
   }, [searchQuery]);
-
-  const copyLog = async () => {
-    try {
-      if (!await writeClipboard(plainLogText)) throw new Error('clipboard unavailable');
-      setCopied(true);
-      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = setTimeout(() => setCopied(false), 1600);
-      useStore.getState().showNotice('已复制命令输出');
-    } catch {
-      useStore.getState().showNotice('复制失败，请手动选择输出');
-    }
-  };
 
   const openFileLink = (link: CommandFileLink) => {
     void useStore.getState().openPreview(link.path, link.line);
@@ -522,9 +506,10 @@ export function CommandsPanel() {
           type="submit"
           size="xs"
           variant="secondary"
-          label={runningCommand ? '启动中…' : '运行'}
-          disabled={runningCommand || !commandDraft.trim()}
-          aria-busy={runningCommand}
+          label="运行"
+          loading={runningCommand}
+          loadingLabel="启动中"
+          disabled={!commandDraft.trim()}
         />
       </form>
       {commandRunError && (
@@ -619,9 +604,10 @@ export function CommandsPanel() {
                     size="xs"
                     variant="primary"
                     className="command-pair-btn"
-                    label={submittingFix ? '发送中…' : '诊断修复'}
+                    label="诊断修复"
+                    loading={submittingFix}
+                    loadingLabel="发送中"
                     title="交由 Pilot 定位报错根因、修复代码并重跑验证"
-                    disabled={submittingFix}
                     onClick={() => void handleFixWithPilot()}
                   />
                   <ActionButton
@@ -678,13 +664,17 @@ export function CommandsPanel() {
                 title={follow ? '正在跟随最新输出（点击暂停）' : '已暂停跟随（点击滚底并恢复）'}
                 onClick={() => setFollow((value) => !value)}
               />
-              <ActionButton
+              <CopyButton
+                key={selectedId || 'command-copy'}
+                value={plainLogText}
                 size="xs"
                 variant="ghost"
-                className={`command-ctrl-btn${copied ? ' is-copied' : ''}`}
-                label={copied ? '已复制' : '复制'}
+                className="command-ctrl-btn"
+                label="复制"
+                copiedLabel="已复制"
                 title="复制纯文本输出"
-                onClick={() => void copyLog()}
+                onCopied={() => useStore.getState().showNotice('已复制命令输出')}
+                onFailed={() => useStore.getState().showNotice('复制失败，请手动选择输出')}
               />
             </div>
           </div>
@@ -872,8 +862,9 @@ export function CommandsPanel() {
                 type="submit"
                 size="xs"
                 variant="subtle"
-                label={sendingStdin ? '发送中…' : '发送'}
-                disabled={sendingStdin}
+                label="发送"
+                loading={sendingStdin}
+                loadingLabel="发送中"
               />
               <ActionButton
                 type="button"

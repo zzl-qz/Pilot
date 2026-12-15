@@ -11,7 +11,6 @@ import {
 import type { UniversalFileResponse } from '../../types/api.js';
 import { ApiError, api } from '../../api.js';
 import { formatBytes } from '../../lib/attachments/attachments.js';
-import { writeClipboard } from '../../lib/clipboard.js';
 import { detectCodeLanguage, tokenizeCodeLines } from '../../lib/code-highlight.js';
 import { sandboxDownloadFileName } from '../../lib/content/content-format.js';
 import { resolveMarkdownRelativePath } from '../../lib/content/gfm-html.js';
@@ -29,6 +28,7 @@ import { SandboxFrame } from '../SandboxFrame.js';
 import { StructuredDocumentView } from '../files/StructuredDocumentView.jsx';
 import { NotebookViewer } from '../files/NotebookViewer.js';
 import { ActionButton } from '../ui/ActionButton.js';
+import { CopyButton } from '../ui/CopyButton.js';
 import { EmptyState } from '../ui/EmptyState.jsx';
 import { IconActionButton } from '../ui/IconActionButton.js';
 import { StatusPill } from '../ui/StatusPill.js';
@@ -195,7 +195,9 @@ export interface PreviewPairBarProps {
           size="xs"
           variant="primary"
           className="preview-pair-send"
-          label={sending ? '发送中…' : '发送给 Pilot'}
+          label="发送给 Pilot"
+          loading={sending}
+          loadingLabel="发送中"
           disabled={!canSendQuestion}
           title={`发送给 Pilot (${shortcut('Enter')})`}
           onClick={() => {
@@ -226,7 +228,6 @@ export function PreviewPanel() {
   const [viewport, setViewport] = useState<'fluid' | 'mobile'>('fluid');
   const [wrap, setWrap] = useState(false);
   const [openingNative, setOpeningNative] = useState(false);
-  const [copied, setCopied] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
   const [saving, setSaving] = useState(false);
@@ -242,7 +243,6 @@ export function PreviewPanel() {
   const pathInputRef = useRef<HTMLInputElement>(null);
   const sourceRef = useRef<HTMLPreElement>(null);
   const editorRef = useRef<HTMLTextAreaElement>(null);
-  const copyTimerRef = useRef<number | null>(null);
   const autoOpenedKeyRef = useRef<string>('');
   const anchored = supportsAnchoredLayers();
   const kind = data?.kind || (data?.binary ? 'binary' : 'text');
@@ -332,7 +332,6 @@ export function PreviewPanel() {
     setDraft(content);
     setSaveError('');
     setConflict(false);
-    setCopied(false);
   }, [activePath, line, content]);
   useEffect(() => {
     if (wantEdit && canEdit && !loading) {
@@ -344,12 +343,6 @@ export function PreviewPanel() {
       requestAnimationFrame(() => editorRef.current?.focus());
     }
   }, [wantEdit, canEdit, loading, content]);
-  useEffect(
-    () => () => {
-      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
-    },
-    [],
-  );
   // 切换文件、进入编辑态或切回富预览时自动清空源码选行
   useEffect(() => {
     setLineSelection(null);
@@ -496,18 +489,6 @@ export function PreviewPanel() {
   const openMdFile = useCallback((resolvedPath: string) => {
     void useStore.getState().openPreview(resolvedPath);
   }, []);
-  const copySource = async () => {
-    const text = editing ? draft : content;
-    if (!text) return;
-    const ok = await writeClipboard(text);
-    if (!ok) {
-      useStore.getState().showNotice('复制失败，请手动选中内容复制');
-      return;
-    }
-    setCopied(true);
-    if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
-    copyTimerRef.current = window.setTimeout(() => setCopied(false), 1400);
-  };
   const startEdit = () => {
     if (!canEdit) return;
     setDraft(content);
@@ -1252,8 +1233,10 @@ export function PreviewPanel() {
               <ActionButton
                 size="xs"
                 variant="primary"
-                label={saving ? '保存中…' : '保存'}
-                disabled={saving || !dirty}
+                label="保存"
+                loading={saving}
+                loadingLabel="保存中"
+                disabled={!dirty}
                 title={`保存 (${shortcut('S')})`}
                 onClick={() => {
                   void saveEdit();
@@ -1280,15 +1263,16 @@ export function PreviewPanel() {
             />
           )}
           {data && kind === 'text' && (
-            <IconActionButton
+            <CopyButton
+              key={activePath || 'preview-copy'}
+              value={editing ? draft : content}
+              iconOnly
               size="xs"
               variant="ghost"
-              label={copied ? '已复制' : '复制内容'}
+              label="复制内容"
+              copiedLabel="已复制"
               disabled={!content && !draft}
-              icon={<Icon name={copied ? 'check' : 'copy'} />}
-              onClick={() => {
-                void copySource();
-              }}
+              onFailed={() => useStore.getState().showNotice('复制失败，请手动选中内容复制')}
             />
           )}
           {activePath && !editing && overflowItems.length > 0 && (

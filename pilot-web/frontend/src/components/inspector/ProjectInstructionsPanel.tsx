@@ -137,25 +137,31 @@ export function ProjectInstructionsPanel() {
               id="instructions-draft-btn"
               size="xs"
               variant={payload?.exists ? 'ghost' : 'secondary'}
-              label={drafting ? '起草中…' : '按仓库起草'}
-              disabled={drafting || loading}
+              label="按仓库起草"
+              loading={drafting}
+              loadingLabel="起草中"
+              disabled={loading}
               onClick={() => { void handleDraftByRepo(); }}
             />
             <ActionButton
               id="instructions-refresh-btn"
               size="xs"
               variant="ghost"
-              label={loading ? '刷新中…' : '刷新'}
-              disabled={loading || saving}
+              label="刷新"
+              loading={loading}
+              loadingLabel="刷新中"
+              disabled={saving}
               onClick={() => { void loadInstructions(); }}
             />
             <ActionButton
               id="instructions-save-btn"
               size="xs"
               variant="primary"
-              label={saving ? '保存中…' : '保存'}
+              label="保存"
+              loading={saving}
+              loadingLabel="保存中"
               title={`保存工作区根目录 AGENTS.md (${shortcut('S')})`}
-              disabled={!dirty || saving || loading || overLimit}
+              disabled={!dirty || loading || overLimit}
               onClick={() => { void handleSave(); }}
             />
           </div>
