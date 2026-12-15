@@ -29,6 +29,9 @@ flowchart TB
     PW & Ego --> Evidence["BrowserEvidenceService (.replay.json, Screenshots, Origins)"]
 ```
 
+![Pilot Browser Settings modal showing 3-engine switcher with Ego Lite Bridge active and runtime status badges](images/pilot-browser-ego-desktop.png)
+***Settings → Browser** modal showing the 3-engine segmented switcher (`Built-in Stealth` / `Local Chrome (CDP)` / **`Ego Lite Bridge`** active), runtime availability pills, detected `Ego Lite` binary version, persistent profile toggle, and local Chrome CDP scan/launch controls.*
+
 ---
 
 ## 2. Ego Lite (`/ego-browser`) Integration
@@ -98,9 +101,10 @@ Compare composer prompts for built-in Chromium vs. per-turn Ego Lite routing:
 
 ## 4. Subagent Isolation, Take Control & Interactive Replays
 
-### Isolated `browser_agent`
+### Isolated `browser_agent` (Engine v2)
 - Runs in a dedicated subagent context exposing only browser tools—**zero** filesystem tools, **zero** shell access, and `evaluate` disabled inside the subagent.
-- Supports nested same-origin `iframe` and open Shadow DOM traversal, element occlusion checks, HTML5/coordinate `drag`, visual `(x, y)` fallback, native dialogs, dynamic `filechooser` uploads, and up to 50-step `batch` runs.
+- Supports **3-anchor element targeting (v2)**, nested same-origin `iframe` and open Shadow DOM traversal, ARIA tree sensitive-field masking, element occlusion checks, HTML5/coordinate `drag`, visual `(x, y)` fallback, native dialogs, dynamic `filechooser` uploads, multi-tab popup reclaim, `storageState`, network mocks, and up to 50-step `batch` runs.
+- **Host-Side Save Attribution**: Browser observations verify action + active tab + required confirmation text + source revision rather than trusting a bare button click—preventing HTTP 500 save failures from being misreported as completed.
 - Multi-agent / sub-channel lanes sync automatically (`childLanes`) so the Browser panel can follow active `browser_agent` lanes cleanly.
 
 ### Live Mirror, Take Control & Human Handoff

@@ -30,8 +30,9 @@ Pilot intentionally excludes:
 | **Windows sandbox is `partial`, not `full`** | The Windows restricted-token runner restricts writes (`WORKSPACE_WRITE` / `READ_ONLY`) while leaving reads and network unrestricted, and NTFS hard links remain a known OS boundary. `/api/health` explicitly reports `enforcement: "partial"`. See [Windows Command Sandbox](windows-sandbox.md). |
 | **Office generation ≠ Microsoft Office layout parity** | Built-in preview and the `office` tool (`poi-ooxml`, `pdfbox`) produce and inspect structured DOCX/XLSX/PPTX/PDF deliverables, not VBA macros or pixel-identical Office layouts. |
 | **No multi-tenant remote collaboration** | `PILOT_SECURITY_MODE=token` validates a single shared bearer token without per-user, per-role, or per-session authorization. See [Security & Privacy](security.md#6-remote-access). |
-| **No unsupervised irreversible external actions** | Payment/checkout pages, CAPTCHA/anti-bot gates, and hard command redlines always block or hand off to a human rather than executing autonomously. |
+| **No unsupervised irreversible external actions** | Payment/checkout pages, CAPTCHA/anti-bot gates, and `CommandRiskGuard` hard redlines (root/home/workspace/out-of-workspace destructive deletes) always block or hand off to a human rather than executing autonomously. *(In `AUTO` mode, routine commands such as `git push` run automatically under active OS sandbox boundaries; use `AUTO_EDIT` or `ASK` when you want per-command confirmation.)* |
 | **No background push notifications on Android** | The Android companion (`0.2.7-preview`) syncs state when foregrounded and does not implement background OS push notifications; iOS is not currently in scope. |
+| **Provider adapter coverage ≠ live billing trials** | Pilot's unified 12-provider `ModelAdapter` is verified via wire/adapter/loopback continuity tests (`56/56` + 94-request replay); live commercial account billing trials are not guaranteed for every third-party Chat provider. |
 
 ---
 

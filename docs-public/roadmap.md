@@ -4,7 +4,7 @@
 
 > Last updated: 2026-12-15
 
-This roadmap reflects Pilot's **actual repository state**—distinguishing what is built and verified today from what is intentionally deferred or still undergoing cross-platform physical validation.
+This roadmap reflects Pilot's **actual December 2026 repository state**—distinguishing what is built and empirically verified today from what is intentionally deferred or still undergoing cross-platform physical validation.
 
 ---
 
@@ -12,26 +12,27 @@ This roadmap reflects Pilot's **actual repository state**—distinguishing what 
 
 | Subsystem | Status | Grounding & Known Boundaries |
 | --- | --- | --- |
-| **Core Agent Loop & Prompt Cache Discipline (`pilot-core`)** | **Mature** | Event-sourced loop, pre-flight localization, 4-tier hysteresis `ContextBudget`, two-stage compaction, OpenAI Chat/Responses & Anthropic SSE streaming, Multi-SWE-bench A/B verified (`+10.0 pp` official `pass@1`, `-40.7%` requests before first edit). |
-| **Runtime-Native Verification & Completion Bundles** | **Mature** | `ValidationLedger`, `WorkspaceFingerprint` `STALE` invalidation, `pilot.policy.yaml`, JSON/Markdown Completion Bundles, and Task Capsule export/import API. *(Capsule import UI remains API-driven.)* |
-| **Durability, Recovery & Backup/Restore** | **Mature** | SQLite WAL event store, SSE cursor replay, crash recovery tests (incl. process-level `SIGKILL` tests), read-only soak harness (`29,481` req / `0` errors), verified backups, and offline `maintenance restore/rollback`. |
-| **Permissions, MCP Trust & Plugin Contracts** | **Mature** | 4 permission modes, `CommandRiskGuard`, SHA-256 `configHash` + `toolHash` MCP pinning, 15 published capability contracts (`Contracts.java`), and out-of-process stdio plugins (`ext.plugin_host@1`). |
-| **Skills, Rules & Slash Modes** | **Mature** | `AGENTS.md` + `@import` + `.pilot/rules`, 25 built-in skills, external user compat discovery (`~/.agents`, `~/.agent`, `~/.claude`, `~/.cursor`), 3-level progressive disclosure, composer chips, `/<name>` fallback. |
-| **Browser Automation & Ego Lite Bridge** | **Active / Verified** | Isolated `browser_agent`, Playwright Chromium, loopback CDP, Ego Lite (`EgoBrowserBackend`, `/ego-browser`, `releaseTurnControl()`), Take Control, handoff, `.replay.json` annotations, payment hard-blocks. |
-| **OS Command Sandboxing** | **Platform-Scoped** | 3-tier `READ_ONLY` / `WORKSPACE_WRITE` / `FULL_ACCESS` modes across Global/Project/Session. Windows restricted-token runner is fail-closed (`partial` enforcement) with ACL repair/rollback; macOS Seatbelt & Linux bubblewrap covered by unit matrices and platform CI. |
-| **Web Workbench & Electron Desktop** | **Active / Verified** | React 19 + TypeScript 6 modularized workbench, CodeMirror 6, universal preview, sidebar status UI, Electron 45 host with `workbench-security.mjs` and `jlink` release bundler. *(Signed native installers & auto-update deferred.)* |
-| **Android Mobile Companion (`0.2.7-preview`)** | **Preview** | iroh 1.1.0 encrypted QUIC P2P/relay, idempotent receipts (`pilot/remote/2`), disconnect reconciliation, real-device cross-network testing completed. *(No background OS push, no iOS, broader OEM/3-topology latency captures ongoing.)* |
-| **Code Index (`CodeIndex` / `CodeGraph`)** | **Active** | Fast warm lookups (`36–55 µs` on 2,839 files) after excluding `.pilot-eval`/`.pilot-maintenance`. *(Identifier-level references; full-tree refresh hashing ~2.2s.)* |
+| **Core Agent Loop, KV-Cache & Compaction (`pilot-core`)** | **Mature** | Event-sourced loop, `PreFlightLocator` (`0–7 ms`, 19/19 hit), `InlineCodeDiagnostics` (`6–32 ms`), `write_file` + unique `old_string` edits, Flash V0→V2 **-51.8%** Turn-1 overhead / **94.14%** hot Turn-1 KV hit / **-78.1%** uncached input / **0%** prefix breaks, automatic local extractive compaction (**-13.7%** uncached input), plus Multi-SWE-bench baseline (**+10.0 pp** official `pass@1`). |
+| **Multi-Provider `ModelAdapter` (12 Providers)** | **Mature (Wire-Verified)** | Unified adapter across OpenAI/Codex, Anthropic, Gemini, DeepSeek, Zhipu/Z.ai GLM (incl. Coding Plan) + Qwen, Kimi, OpenRouter, Groq, Mistral, MiniMax, xAI Grok; `ModelAdapterTest` **56/56**, continuity harness **58 → 0** missing reasoning & **73 → 0** param mismatches. *(7 newly adapted Chat providers verified via wire/loopback tests, not live commercial accounts.)* |
+| **Runtime-Native Verification & Completion Bundles** | **Mature** | `ValidationLedger`, `WorkspaceFingerprint` `STALE` invalidation, host-side browser save attribution, multi-ecosystem scoped verification, missing-linter soft-pass (`0/11` redundant post-green loops), `pilot.policy.yaml`, JSON/Markdown Completion Bundles, and Task Capsule export/import API. *(Capsule import UI remains API-driven.)* |
+| **Durability, Recovery & Backup/Restore** | **Mature** | SQLite WAL event store, SSE v3 (`protocol=3`, `event:heartbeat`) cursor replay, restart lease-race fix, process-level `SIGKILL` tests, 104-point reliability audit (`19` direct / `75` partial / `10` pending), 25 MiB log-writer fix (`>45.22s → 4.44s–5.65s`), soak harness (`29,481` req / `0` errors), verified backups, and offline `maintenance restore/rollback`. |
+| **Permissions, MCP Trust & Plugin Contracts** | **Mature** | 4 permission modes (`AUTO` aligned with Full Access under non-bypassable `CommandRiskGuard` hard redlines), SHA-256 `configHash` + `toolHash` MCP pinning, 15 published capability contracts (`Contracts.java`), out-of-process stdio plugins (`ext.plugin_host@1`), Headless CLI (`exec / -p`), and ACP execution bridge. |
+| **Skills, Rules & Slash Modes** | **Mature** | `AGENTS.md` + `@import` + subdirectory rules + `.pilot/rules`, **25 built-in skills**, external user compat discovery (`~/.agents`, `~/.agent`, `~/.claude`, `~/.cursor/skills`), 3-level progressive disclosure, composer chips, `/<name>` fallback. |
+| **Browser Automation & Ego Lite Bridge** | **Active / Verified** | Isolated `browser_agent`, Playwright Chromium (3-anchor v2, ARIA sensitive masking, `storageState`, network mock, multi-tab popup reclaim), loopback CDP, Ego Lite (`EgoBrowserBackend`, `/ego-browser`, `releaseTurnControl()`), Take Control, handoff, `.replay.json` annotations, payment hard-blocks. |
+| **OS Command Sandboxing** | **Platform-Scoped** | 3-tier `READ_ONLY` / `WORKSPACE_WRITE` / `FULL_ACCESS` across Global/Project/Session; macOS Seatbelt & Linux bubblewrap PTY device passthrough (covered by unit matrices & platform CI); Windows fail-closed restricted-token runner (`partial` enforcement, shared-cache SID `~37s → ~0.5s`, ACL repair/rollback). |
+| **Web Workbench (Wave 4) & Electron Desktop** | **Active / Verified** | Wave 4 Visual QA **`APPROVE`** (36 scenarios, **0** overlaps, **0** contrast failures, 60fps `P99 16.8 ms`, CSS gzip **-9.7%**, score **9.3/10**); Generative UI HTML/SVG sandbox cards, inline Plan annotations, Antigravity/Codex sidebar states, composer chips, Doro executable task workbench, Electron 45 host + `jlink` bundler. *(Physical Win/Linux pixel checks & signed installers pending.)* |
+| **Android Mobile Companion (`0.2.7-preview`)** | **Preview** | iroh 1.1.0 encrypted QUIC P2P/relay, idempotent receipts (`pilot/remote/2`), disconnect reconciliation, real-device cross-network testing completed. *(No background OS push, no iOS, 3-topology physical latency captures ongoing.)* |
+| **Code Index & LSP 3.17 (`CodeIndex` / `LspPool`)** | **Active** | Warm lookups `36–55 µs` on 2,839 files (after `.pilot-eval`/`.pilot-maintenance` exclusion), Java/Python lexical precision fixes, LSP 3.17 Pull diagnostics & single `LspPool`. *(Identifier-level references; full-tree refresh hashing ~2.2s.)* |
 
 ---
 
-## 2. Recently Completed Milestones (from Repository History)
+## 2. December 2026 Completed Milestones (from Repository History)
 
-- **Ego Lite Browser Integration & Skill Routing**: `BrowserBackend.releaseTurnControl()`, `BrowserRuntime.forEgoSession()`, `EgoBrowserBackend` + `ego-bridge-template.mjs`, built-in `ego-browser` skill, and per-turn `/ego-browser` routing forcing `act` mode.
-- **External Skill Compatibility & Composer Ergonomics**: Automatic discovery of `~/.agents/skills`, `~/.agent/skills`, `~/.claude/skills`, and `~/.cursor/skills`, `/<name>` fallback for skills without explicit `command`, composer skill/mode chips, and streamlined sidebar session status indicators.
-- **Three-Tier Fail-Closed Command Sandbox & Diagnostics**: Global/Project/Session sandbox modes (`READ_ONLY` / `WORKSPACE_WRITE` / `FULL_ACCESS`), Windows ACL repair/rollback script, shared cache SID speedup (`~37s → ~0.5s`), and live Diagnostics environment + redacted bundle export.
-- **Hard-Kill Crash Proofs & Codebase Modularization**: Real process-level `SIGKILL` tests (`CommandTaskManagerHardKillTest`, `GitWorktreesMergeCrashTest`), modularized frontend `store/` / `api/` / CSS, unified `scripts/dev-verify.mjs`, and OpenAPI/Event schema + TS/Python SDK generation (`scripts/gen-schema.mjs`).
-- **Harness Discipline (`openspec/changes/`)**: Completed change tracks including `align-mature-agent-loop`, `evidence-guided-investigation`, `optimize-prompt-cache-stability`, `tighten-harness-discipline`, `harden-agent-and-export-session`, `reduce-agent-friction`, and `production-ui-polish`.
+- **Flash V0 → V1 → V2 Kernel, KV-Cache & Closing Discipline (`de9eb2ff`, `cc30ba56`, `4fd8c427`, `399c47c4`)**: `-51.8%` Turn-1 overhead, `0.0% → 94.14%` hot cross-session Turn-1 KV hits, `-78.1%` uncached input, `0%` prefix breaks, `0/11` redundant post-green checks, `write_file` + unique `old_string` fast edits, and `PreFlightLocator` + `InlineCodeDiagnostics`.
+- **Wave 4 Design System, Generative UI & Workbench Polish (`07368aaf`, `02d851d2`, `8ef96803`, `e97f1e9c`, `ffb769dd`)**: Visual QA `APPROVE` (`9.3/10`, 0 overlaps/contrast failures, 60fps), Assistant Message Blocks v3 (`protocol=3`), Generative UI HTML/SVG sandbox cards (256 KB), inline Plan item-by-item annotations, custom wallpapers, Antigravity/Codex sidebar states, unified `SelectField`/`CopyButton`/loading buttons, composer skill/mode chips, and **Doro executable task workbench**.
+- **12-Provider `ModelAdapter` & Local Extractive Compaction (`ac73f246`, `cc6113f6`, `eac417c7`)**: Added 7 adapted Chat providers + per-endpoint 400/422 optional-field rejection cache, fixed protocol replay (`58 → 0` missing reasoning, `73 → 0` param mismatches), shipped automatic local extractive compaction for DeepSeek Flash/V4, and verified full integrated build gate (**3,665** Maven + **917** Web + **343** Node tests).
+- **Ego Lite Browser Integration & External Skill Discovery (`9ee25f20`, `b157b30e`, `bbdd7c39`, `7b6b7ab2`)**: `BrowserBackend.releaseTurnControl()`, `BrowserRuntime.forEgoSession()`, `EgoBrowserBackend` + `ego-bridge-template.mjs`, 25 built-in skills (incl. `ego-browser`), external user compat dirs (`~/.agents`, `~/.agent`, `~/.claude`, `~/.cursor/skills`), and `/<name>` fallback.
+- **Headless CLI, ACP Bridge & Hardening (`e0a3c47a`, `17aef691`, `d4e844a2`, `c44bfc5a`, `c2a7ad44`)**: Headless `exec / -p` CLI, ACP execution bridge, macOS/Linux sandbox PTY passthrough, Shadow Git crash-safe snapshots, LSP 3.17 alignment, standard SSE `event:heartbeat`, 104-point reliability audit, and `scripts/dev-verify.mjs`.
 
 ---
 
@@ -39,9 +40,9 @@ This roadmap reflects Pilot's **actual repository state**—distinguishing what 
 
 Grounded in [benchmarks.md](benchmarks.md), [improvement-status.md](improvement-status.md), and the local workspace tracker `docs/DEVELOPMENT_PLAN.md` *(gitignored)*:
 
-1. **TypeScript & Monorepo Verification Polish**: Address trace-audited gaps from Multi-SWE-bench (recognizing custom Mocha/monorepo test invocations in `CompletionGate` and preferring local `node_modules/.bin` / `pnpm exec` over global `eslint` in post-edit lint).
-2. **Cross-Platform Physical Verification**: Expand physical-machine verification logs across Windows, Linux desktop, and macOS hosts (`node scripts/verify-desktop-host.mjs`) plus full 3-topology physical mobile latency tables (`--measure`).
-3. **UI Completeness for Handoff & Operations**: Add first-class UI flows for Task Capsule import alongside existing export, and continue converging remaining module checklists tracked in `docs/plans/`.
+1. **Close Remaining Monorepo & Multi-Repeat Benchmark Coverage**: Building on Dec 8–12 `LintGate` and multi-ecosystem verification fixes (`de9eb2ff`, `cc30ba56`, `4c8c409c`, `271d8ea1`), expand automated regression coverage for custom TypeScript monorepo scripts and run multi-repeat (`≥3`) larger-N architectural benchmarks.
+2. **Cross-Platform Physical Verification**: Execute physical Windows and Linux pixel checks for Wave 4 Visual QA, expand physical host logs via `node scripts/verify-desktop-host.mjs`, and publish standardized 3-topology physical mobile latency tables (`--measure`).
+3. **UI Completeness for Task Capsules & Remaining Reliability Checkpoints**: Add first-class UI flows for Task Capsule import alongside existing export, and advance the remaining 10 pending direct-evidence items in the [104-point local reliability checklist](../evaluation/LOCAL_AGENT_CHECKLIST_2026-12-12.md).
 4. **Large-Monorepo Indexing**: Evaluate on-disk persistent symbol indexing or an `mtime` fast path to bring incremental refreshes well under 1 second on very large repositories.
 
 ---
@@ -57,8 +58,8 @@ Grounded in [benchmarks.md](benchmarks.md), [improvement-status.md](improvement-
 
 ## Related Documentation
 
-- [Engineering Maturity & Improvement Status](improvement-status.md) — Detailed test evidence for recently completed hardening
-- [Benchmarks & Verification](benchmarks.md) — Empirical Multi-SWE-bench results and trace-driven follow-ups
+- [Engineering Maturity & Improvement Status](improvement-status.md) — Detailed Dec 2026 test & build-gate evidence
+- [Benchmarks & Verification](benchmarks.md) — Empirical Dec 2026 & Multi-SWE-bench reports
 - [Scope & Boundaries](scope.md) — Intentional non-goals and trade-offs
 - [CONTRIBUTING.md](../CONTRIBUTING.md) — How to propose changes and run verification gates
 - `docs/DEVELOPMENT_PLAN.md` *(local checkout only, gitignored)* — Internal per-module issue and refinement tracker

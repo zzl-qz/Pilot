@@ -47,7 +47,7 @@ Enabled plugin bundles (`PluginBundleService`) also contribute their `skills/` d
 
 ## 3. Built-In Skill Catalog (25 Skills)
 
-Pilot ships with **25 built-in skills** registered in [`pilot-core/src/main/resources/skills/index.txt`](../pilot-core/src/main/resources/skills/index.txt):
+Pilot ships with **25 built-in skills** registered in [`pilot-core/src/main/resources/skills/index.txt`](../pilot-core/src/main/resources/skills/index.txt) (expanded in Dec 2026 with `ego-browser`, 6 general engineering/research workflows, and an on-demand rule split for `human-craft` to keep base prompt overhead minimal):
 
 | Category | Built-In Skills |
 | --- | --- |
@@ -89,8 +89,11 @@ Typing `/` in the composer displays built-in mode commands (`/plan`, `/goal`, `/
 
 - **Explicit `command` frontmatter**: Skills declaring `command: /my-skill` register under that command.
 - **Automatic `/<name>` fallback**: External or user skills that omit `command` in their frontmatter automatically become invocable as `/<name>` in the composer menu—while safely yielding to reserved built-in system commands so core modes are never hijacked.
-- **Composer Chips**: Selected slash modes and skills render as removable chips in the composer input.
+- **Inline Composer Chips**: Selected slash modes and skills render as removable chips directly inside the composer alongside attached files.
 - **Automatic `act` switching**: Selecting `/ego-browser` or the `ego-browser` skill automatically switches the turn into `act` mode so browser actions can run without manual toggling.
+
+![Pilot composer with slash command and skill menu open highlighting /ego-browser and attached file chip](images/pilot-skills-composer-desktop.png)
+*Composer `/` popover highlighting `/ego-browser` under installed skills alongside `/design-review`, `/spring-audit`, `/release-check`, `/boost`, progressive on-demand `/swarm` & `/pipeline` hints, and an attached draft file chip (`checkout-qa-plan.md`).*
 
 ---
 
@@ -130,6 +133,6 @@ eager: false
 ## Related Documentation
 
 - [Plugin Contracts](plugin-contracts.md) — Versioned `requires` contracts and pre-upgrade compatibility checks
-- [User Guide](user-guide.md#slash-commands--composer-chips) — Complete slash command reference in the workbench
+- [User Guide](user-guide.md#slash-commands--inline-composer-chips) — Complete slash command reference in the workbench
 - [Browser Automation & Ego Lite](browser-automation.md) — How the built-in `ego-browser` skill routes to Ego Lite
 - [Configuration Reference](configuration.md) — `PILOT_SKILLS_DIR` and `PILOT_SKILLS_DISCOVER_USER_COMPAT`

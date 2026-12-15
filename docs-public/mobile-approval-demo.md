@@ -17,7 +17,11 @@ Remote mobile approval must uphold four invariants simultaneously:
 3. **Disconnecting mid-approval never blindly replays**—on reconnect, the app prompts the user to reconcile whether the host already received the decision.
 4. Strict session/run attribution prevents approving Task A from advancing Task B.
 
-![Pilot mobile result detail view](images/pilot-result-detail-mobile.png)
+![Pilot mobile dark-theme Result Inbox detail view with Goal Verified badge and acceptance checklist](images/pilot-result-detail-mobile.png)
+*Dark-theme mobile Result Inbox detail view showing filter tabs (`Pending / Unread / All / Handled`), section tabs (`Acceptance / Changes / Workspace / References`), green `Goal Verified` badge, and passed acceptance criteria with isolated worktree commit evidence.*
+
+![Pilot mobile light-theme Result Inbox detail view with crisp daytime contrast](images/pilot-result-detail-light-mobile.png)
+*Light-theme mobile Result Inbox detail view delivering identical verification and worktree evidence with crisp daytime contrast.*
 
 ---
 

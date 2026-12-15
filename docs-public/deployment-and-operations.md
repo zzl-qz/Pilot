@@ -13,7 +13,7 @@ Pilot is designed to run locally on a single developer workstation or self-hoste
 | Mode | When to Use | Launch Entry |
 | --- | --- | --- |
 | **Source Launcher (Web + Desktop)** | Local development or tracking `master` | `bash start.sh` (macOS/Linux) · `.\start.cmd` (Windows) |
-| **Headless CLI & Background Daemon** | Terminal workflows, CI scripts, or always-on headless workstation | `node scripts/pilot-cli.mjs daemon start` / `exec` |
+| **Headless CLI & Background Daemon** | Terminal workflows, CI scripts, or always-on headless workstation | `node scripts/pilot-cli.mjs exec -p "..."` / `daemon start` (also supports ACP execution bridge) |
 | **Self-Contained Desktop Release** | Running Pilot without host Java/Node setup | `node scripts/package-desktop-release.mjs --verify` (bundles trimmed JDK 25 `jlink` JRE + server + Electron) |
 | **Remote Web behind TLS Reverse Proxy** | Single-user remote browser access (never multi-tenant) | `PILOT_SECURITY_MODE=token` + `PILOT_SERVER_ADDRESS=127.0.0.1` behind Caddy/Nginx/Tailscale |
 | **Desktop Host + Android Mobile Companion** | Reviewing results and approving runs from your phone | Enable **Connect Mobile** in workbench (`pilot-mobile` iroh 1.1.0 bridge) |
@@ -33,7 +33,7 @@ node scripts/pilot-cli.mjs status
 node scripts/pilot-cli.mjs open /path/to/repo
 
 # Run a headless task and stream progress (returns task exit code)
-node scripts/pilot-cli.mjs exec -C /path/to/repo "Run unit tests and summarize failures"
+node scripts/pilot-cli.mjs exec -C /path/to/repo -p "Run unit tests and summarize failures"
 
 # Manage a headless background daemon
 node scripts/pilot-cli.mjs daemon start --port 9999 --data-dir /data/pilot
@@ -41,7 +41,10 @@ node scripts/pilot-cli.mjs daemon status
 node scripts/pilot-cli.mjs daemon stop
 ```
 
-On Windows PowerShell, pass Windows paths (e.g., `-C C:\work\repo` and `--data-dir C:\PilotData`).
+On Windows PowerShell, pass Windows paths (e.g., `-C C:\work\repo` and `--data-dir C:\PilotData`). Pilot also supports an **ACP execution bridge** (`17aef691`) for external editors and agent hosts, as well as recurring/one-shot schedules executed in isolated Git worktrees while the server is online:
+
+![Pilot Schedules and Automation workbench dialog showing scheduled task states, model/effort controls, and isolated worktree path](images/pilot-schedules-automation-desktop.png)
+*Schedules & Automation workbench dialog managing recurring and one-shot tasks with per-schedule model/effort bindings, isolated worktree paths, baseline commits, and execution history.*
 
 ### Building the Server JAR Manually
 

@@ -60,7 +60,7 @@ pilot:
 | Variable | YAML Property | Default | Description |
 | --- | --- | --- | --- |
 | `PILOT_MODEL_API_KEY` | `pilot.model.api-key` | Empty | Provider API key (leave empty for Mock mode or keyless Ollama/LM Studio/vLLM) |
-| `PILOT_MODEL_ENDPOINT` | `pilot.model.endpoint` | `https://api.openai.com/v1/chat/completions` | Base URL or full endpoint for OpenAI Chat Completions, OpenAI Responses, or Anthropic Messages |
+| `PILOT_MODEL_ENDPOINT` | `pilot.model.endpoint` | `https://api.openai.com/v1/chat/completions` | Base URL or full endpoint for OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, Gemini, or any of the 12 `ModelAdapter` providers (DeepSeek, Zhipu/Z.ai GLM + Coding Plan, Qwen, Kimi, OpenRouter, Groq, Mistral, MiniMax, xAI Grok) |
 | `PILOT_MODEL_MODEL` | `pilot.model.model` | `gpt-4o-mini` | Default model identifier |
 | `PILOT_MODEL_PROTOCOL` | `pilot.model.protocol` | Auto-detected | Optional explicit wire protocol override |
 | `PILOT_MODEL_TIMEOUT_SECONDS` | `pilot.model.timeout-seconds` | `900` | Per-request total timeout in seconds (headers + full body; overridable per model in UI) |

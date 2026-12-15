@@ -24,8 +24,8 @@ Pilot reads your chosen workspace, sends prompts and relevant snippets to your c
 
 | Mode | Behavior |
 | --- | --- |
-| `AUTO` *(default)* | Routine workspace edits and commands run automatically, **subject to non-bypassable hard redlines** and mandatory confirmation for package publishing, global installs, force-pushing/deleting protected branches, credential exfiltration, and high-risk actions. |
-| `AUTO_EDIT` | Workspace file edits and loopback browser interactions run automatically; shell commands and external high-risk actions require approval. |
+| `AUTO` *(default)* | Aligned with Full Access execution ergonomics: routine workspace edits, file writes, and ordinary commands (including routine `git push` and tool calls) run automatically, **while `CommandRiskGuard` hard redlines remain non-bypassably blocked** and active OS sandbox boundaries still apply. |
+| `AUTO_EDIT` | Workspace file edits and loopback browser interactions run automatically; shell commands and external high-risk actions require explicit approval. |
 | `ASK` | Read-only tools run automatically; file writes, interactive browser actions, and shell commands require per-action approval. |
 | `READ_ONLY` | Only read-only tools execute; writes, interactive browser actions, and commands are rejected. *(Already-trusted MCP servers may still launch; see [MCP Trust Model](design-mcp-trust.md).)* |
 
@@ -33,8 +33,8 @@ Message-level **`plan` mode**, **`/review`**, and **`/grill-me`** strip write an
 
 ### Command Redlines (`CommandRiskGuard`)
 Even under `AUTO` or broad workspace allow rules, `CommandRiskGuard`:
-- **Hard-blocks** deleting `/`, user home directories, system drives, the workspace root, or paths outside the workspace—including when wrapped inside nested shells (`sh -c`, `bash -c`, `cmd /c`, `powershell -Command`).
-- **Requires explicit confirmation** for force-pushing or deleting protected branches (`main`, `master`, `dev`, `develop`, `prod`, `release/*`) and commands suspected of credential exfiltration (`.env`, `.ssh`, private keys, or secret environment variables in single commands or pipelines).
+- **Hard-blocks (non-bypassable)** deleting `/`, user home directories, system drives, the workspace root, or paths outside the workspace—including when wrapped inside nested shells (`sh -c`, `bash -c`, `cmd /c`, `powershell -Command`).
+- **Gates high-risk actions under interactive modes (`AUTO_EDIT` / `ASK`)** such as force-pushing or deleting protected branches (`main`, `master`, `dev`, `develop`, `prod`, `release/*`) and commands suspected of credential exfiltration (`.env`, `.ssh`, private keys, or secret environment variables in single commands or pipelines).
 
 ### OS-Level Command Sandbox (`OsSandbox`)
 Main-session `run_command` executes inside a platform sandbox governed by three selectable **Sandbox Modes** configurable at **Global → Project → Session** precedence (`SESSION > PROJECT > GLOBAL`):
@@ -46,13 +46,13 @@ Main-session `run_command` executes inside a platform sandbox governed by three 
 | `FULL_ACCESS` | Explicitly disables OS sandboxing and runs directly on the host (clearly labeled in tool output). |
 
 Platform implementations:
-- **macOS (Seatbelt)** & **Linux (bubblewrap)**: Default-deny writes outside workspace/linked directories/build caches; `.git/config`, `.git/hooks`, and `.git/info` are locked read-only; optional network block via `PILOT_EXECUTION_COMMAND_NETWORK=false`.
+- **macOS (Seatbelt)** & **Linux (bubblewrap)**: Default-deny writes outside workspace/linked directories/build caches, with explicit PTY device allowlisting (`d4e844a2`) so interactive terminal commands work cleanly inside the sandbox; `.git/config`, `.git/hooks`, and `.git/info` are locked read-only; optional network block via `PILOT_EXECUTION_COMMAND_NETWORK=false`.
 - **Windows (Restricted Token + Low Integrity)**: Fail-closed restricted-token runner (`pilot-sandbox.exe`) restricting writes (`enforcement: "partial"`). If the runner is missing, probing fails, or ACL authorization fails, the command **does not execute** (exit code `127`) rather than silently falling back to unsandboxed host execution. See [Windows Command Sandbox](windows-sandbox.md).
 - **Optional Container Isolation**: Set `PILOT_EXECUTION_ISOLATION=container` to run verification commands inside Docker/Podman containers (`PILOT_EXECUTION_NETWORK=false` by default). If no container runtime is available, Pilot refuses silent fallback and reports the reason on `/api/maintenance/status`.
 
 ### Path & Checkpoint Boundaries
 - `PathValidator` resolves the deepest existing ancestor using `NOFOLLOW_LINKS` + `toRealPath()` to defeat symlink escapes and dangling links.
-- Checkpoints protect writes made through Pilot's file tools (`edit_file`, `create_file`, `delete_file`, `move_file`, `apply_patch`). Side effects from shell commands or external processes cannot be automatically rolled back—always maintain Git commits and independent backups.
+- Checkpoints (backed by Shadow Git crash-safe snapshots) protect writes made through Pilot's file tools (`edit_file`, `write_file`, `create_file`, `delete_file`, `move_file`, `apply_patch`). Side effects from shell commands or external processes cannot be automatically rolled back—always maintain Git commits and independent backups.
 
 ---
 

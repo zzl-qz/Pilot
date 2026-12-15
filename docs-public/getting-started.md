@@ -4,7 +4,7 @@
 
 > Last updated: 2026-12-15
 
-Pilot runs locally by default: your workspace files, SQLite event history, file snapshots, and execution guardrails stay on your machine. Before trying Pilot on a production codebase, start with a disposable test repository so you can observe its approval cards, verification ledger, and checkpoints safely.
+Pilot runs locally by default: your workspace files, SQLite WAL event history, Shadow Git snapshots, and execution guardrails stay on your machine. Before trying Pilot on a production codebase, start with a disposable test repository so you can observe its approval cards, verification ledger, and checkpoints safely.
 
 ---
 
@@ -44,7 +44,10 @@ First-time provisioning downloads the managed toolchains, builds the frontend an
 
 When startup completes:
 - The local server listens on **`http://127.0.0.1:9999`** (loopback only).
-- The **Electron desktop workbench** launches automatically when desktop dependencies are available (`PILOT_DESKTOP_LAUNCH=true`). You can also open <http://localhost:9999> in any modern browser.
+- The **Electron desktop workbench** launches automatically when desktop dependencies are available (`PILOT_DESKTOP_LAUNCH=true`). You can also open <http://localhost:9999> in any modern browser, with full Light and Dark Wave 4 themes.
+
+![Pilot light desktop workbench showing active streaming run, markdown table, code block with CopyButton, and bottom status bar](images/pilot-workbench-light-desktop.png)
+*Daytime light-theme desktop workbench showing an active streaming turn, structured markdown metrics table, syntax-highlighted TypeScript snippet with CopyButton, edited-files strip (`+26 -2`), and live sandbox/model/context budget footer.*
 
 ### Useful Launch Variations
 
@@ -54,18 +57,21 @@ When startup completes:
 | Prepare runtime & build only (no start) | `PILOT_START_CHECK_ONLY=true bash start.sh` | `$env:PILOT_START_CHECK_ONLY="true"; .\start.cmd` |
 | Web-only (skip Electron window) | `PILOT_DESKTOP_LAUNCH=false bash start.sh` | `$env:PILOT_DESKTOP_LAUNCH="false"; .\start.cmd` |
 | Open a directory via CLI (when server is running) | `node scripts/pilot-cli.mjs open /path/to/repo` | `node scripts/pilot-cli.mjs open C:\work\repo` |
+| Run a single headless task from terminal | `node scripts/pilot-cli.mjs exec -C /path/to/repo -p "Run tests"` | `node scripts/pilot-cli.mjs exec -C C:\work\repo -p "Run tests"` |
 
 ---
 
 ## 2. Configure a Model Provider
 
-You can explore the workbench immediately without an API key, or connect a live cloud or local model.
+You can explore the workbench immediately without an API key, or connect a live cloud or local model. Pilot's unified **`ModelAdapter`** supports **12 providers** across OpenAI Chat Completions (`/v1/chat/completions`), OpenAI Responses (`/v1/responses`), Anthropic Messages (`/v1/messages`), and Gemini wire protocols—complete with SSE streaming, Prompt Caching, per-model reasoning effort, usage tracking, per-endpoint 400/422 optional-field rejection caching, and automatic **local extractive compaction** for DeepSeek Flash/V4.
 
 ### Option A: Mock Mode (No API Key)
 
 Open **Settings → Model** and select **Mock mode** to inspect the workbench UI, session states, approvals, and diff viewers. Mock mode does not call a real LLM and cannot validate code accuracy.
 
 ### Option B: Cloud Model via Environment Variables or Settings
+
+Supported cloud providers out of the box include **OpenAI / Codex** (GPT-5 through 6.3 Astra), **Anthropic Claude**, **Google Gemini**, **DeepSeek** (Flash/V4), **Zhipu / Z.ai GLM** (4.5–5.4 + Coding Plan `/api/coding/paas/v4`), plus adapted Chat providers (**Qwen / DashScope**, **Kimi / Moonshot**, **OpenRouter**, **Groq**, **Mistral AI**, **MiniMax**, and **xAI Grok**).
 
 Configure multiple named presets under **Settings → Model**, or pass environment variables when launching (never commit API keys into a workspace or Git):
 
@@ -95,25 +101,21 @@ For persistent local development settings, place overrides in the git-ignored fi
 
 Leave `PILOT_MODEL_API_KEY` empty to omit authorization headers automatically—compatible with **Ollama**, **LM Studio**, **llama.cpp**, and **vLLM**.
 
-Pilot natively supports three wire protocols with SSE streaming, Prompt Caching, usage tracking, and per-endpoint/per-model timeout & pricing configuration:
-- **OpenAI Chat Completions** (`/v1/chat/completions`)
-- **OpenAI Responses** (`/v1/responses`)
-- **Anthropic Messages** (`/v1/messages`)
-
 ---
 
 ## 3. Recommended First-Run Walkthrough
 
-1. **Select a disposable workspace**: Create a new project in the sidebar and bind your test repository folder.
-2. **Start conservative**: Switch the permission mode from the default `AUTO` to **`ASK`** or **`READ_ONLY`** while learning how approval cards work.
-3. **Try a read-only planning turn**: Press **`Shift+Tab`** in the composer (or prefix your prompt with `/plan`) to inspect files and produce a plan with all write/side-effect tools stripped out.
+1. **Select a disposable workspace**: Create a new project in the sidebar and bind your test repository folder (up to 12 folders per project).
+2. **Start conservative**: Pilot defaults to **`AUTO`** permission mode and **Smart-Direct workflow** (`pilot.workflow.plan-approval-before-edit=false`, executing directly without pausing for pre-edit plan sign-off). Switch to **`ASK`** or **`READ_ONLY`** while learning how approval cards and inline diffs work.
+3. **Try a read-only planning turn**: Press **`Shift+Tab`** in the composer (or type `/plan` to attach a mode chip) to inspect files and produce an item-by-item plan with all write and side-effect tools stripped out. You can annotate individual plan items before switching to execution.
 4. **Execute and inspect verification**:
    - Switch to `act` mode and ask Pilot to make a small change and run tests.
-   - Review inline diffs in the **Changes** panel or approval cards.
-   - Open the **Deliverables** panel to inspect the **Completion Bundle** and verify workspace fingerprints.
-5. **Test checkpoints**: Try rewinding a change via **Checkpoints** (code only, conversation only, or both) to confirm how pre-write snapshots protect workspace edits.
+   - Review inline diffs in the **Approval Dock** (when in `ASK`) or right-hand **Changes** inspector.
+   - Open the **Work Products / Deliverables** inspector to view the **Completion Bundle**, passing checks, and green `Verified` workspace fingerprint strip.
+5. **Test checkpoints**: Try rewinding a change via **Checkpoints** (code only, conversation only, or both) to confirm how Shadow Git pre-write snapshots protect workspace edits.
 
-![Pilot desktop workbench inbox view](images/pilot-inbox-desktop.png)
+![Pilot dark desktop sidebar with single-row status rings, filter pills, and live sandboxed inline-diff Approval Dock](images/pilot-inbox-desktop.png)
+*Multi-session sidebar displaying Antigravity/Codex-style status rings (active spinner, red `Pending Approval` capsule, blue `Pending Choice` capsule, unread dots, filter pills) alongside a live sandboxed `RateLimitFilter.java` inline-diff Approval Dock.*
 
 ---
 
@@ -128,7 +130,7 @@ Pilot natively supports three wire protocols with SSE streaming, Prompt Caching,
 
 ## Related Documentation
 
-- [User Guide](user-guide.md) — Day-to-day workflows, slash commands, queueing, checkpoints, and preview
+- [User Guide](user-guide.md) — Day-to-day workflows, Wave 4 UI, Doro task workbench, slash commands, queueing, checkpoints, and schedules
 - [Configuration Reference](configuration.md) — All YAML keys, environment variables, and `.pilot/` directory structure
 - [Security & Privacy](security.md) — Permission tiers, OS sandboxes, redaction, and remote access rules
 - [Troubleshooting & FAQ](troubleshooting.md) — Resolving startup, model, sandbox, or port issues

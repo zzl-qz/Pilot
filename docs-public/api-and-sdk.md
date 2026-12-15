@@ -54,9 +54,12 @@ flowchart LR
 
 ---
 
-## 4. Server-Sent Events (SSE) & Cursor Replay
+## 4. Server-Sent Events (SSE), Message Blocks v3 & Cursor Replay
 
-Session event streams deliver immutable, monotonically sequenced `EventEnvelope` payloads defined in [`schema/events.schema.json`](../schema/events.schema.json).
+Session event streams deliver immutable, monotonically sequenced `EventEnvelope` payloads defined in [`schema/events.schema.json`](../schema/events.schema.json) using the **Assistant Message Block Model v3 (`protocol=3`)**, while remaining backward-compatible with v2 stream consumers:
+
+- **Typed Block Streaming (`protocol=3`)**: Assistant output streams as structured blocks (`assistant.block` and `assistant.block.preview`) supporting block-level search, citations, Generative UI sandbox cards, and bookmarks without reparsing monolithic text blobs.
+- **Standard SSE Heartbeats**: Long-running thinking and verification steps emit standard `event:heartbeat` keepalive frames so reverse proxies and browsers do not trigger false 45-second disconnect timeouts.
 
 Canonical event types (also exported as `PilotEventType` in TypeScript and `EVENT_TYPES` in Python):
 - **Run lifecycle**: `run.started`, `run.usage`, `model.request`, `model.phase`, `execution.updated`, `run.steered`, `run.continued`, `run.retrying`, `run.failed`, `run.cancelled`, `run.completed`, `run.ended`
@@ -64,6 +67,10 @@ Canonical event types (also exported as `PilotEventType` in TypeScript and `EVEN
 - **Tools, approvals & subagents**: `tool.started`, `tool.completed`, `approval.required`, `approval.resolved`, `subagent.started`, `subagent.finished`
 
 On disconnect, pass the last processed sequence cursor when reconnecting so the server replays only missed events from SQLite WAL without drops or duplicates.
+
+### Headless CLI & ACP Execution Bridge
+- **Headless CLI (`scripts/pilot-cli.mjs`)**: Supports non-interactive execution via `exec` / `-p` alongside `status`, `open`, and background `daemon` lifecycle commands, streaming structured progress and exiting with the underlying task verdict code.
+- **ACP Execution Bridge**: Pilot includes an Agent Client Protocol (ACP) execution chain (`17aef691`) allowing compatible external editors and agent hosts to delegate supervised runs through Pilot's server runtime.
 
 ---
 

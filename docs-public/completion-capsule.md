@@ -13,15 +13,15 @@ These three runtime primitives turn "the agent says it's done" into an auditable
 Export verifiable completion artifacts for any session:
 
 - `GET /api/sessions/{id}/completion` — Machine-readable JSON bundle.
-- `GET /api/sessions/{id}/completion/markdown` — Paste-ready Markdown summary for PRs or tickets.
+- `GET /api/sessions/{id}/completion/markdown` — Paste-ready Markdown summary for PRs or tickets (also one-click copyable via `CopyButton` in the workbench inspector).
 - `POST /api/sessions/{id}/completion/verify` — Re-checks whether existing evidence still matches current workspace file fingerprints without silently re-running shell commands.
 
 A Completion Bundle records:
-- Original goal, constraints, acceptance criteria, and mid-run corrections.
+- Original goal, constraints, acceptance criteria, plan completion count (e.g., `4/4`), and mid-run corrections.
 - Verification verdict (`VERIFIED` / `STALE` / `UNVERIFIED`) with machine-readable reason codes.
 - Evidence entries: artifact fingerprints, touched files, commands, exit codes, environment fingerprint, and run ID.
-- Host-side browser evidence (`browserEvidence`): verified visited origins, screenshot/replay paths, downloads, blocked actions, and errors.
-- Changed files and per-file diffs (when snapshots exist), required vs. missing policy checks, and next-step guidance.
+- Host-side browser evidence (`browserEvidence`): verified visited origins, action + active tab + required text + source revision attribution (separating click completion from HTTP 500 save failures), screenshot/replay paths, downloads, blocked actions, and errors.
+- Changed files and per-file diffs (when snapshots exist), required vs. missing policy checks, missing-linter soft-pass `> [!NOTE]` advisories when applicable, and next-step guidance.
 
 **Critical invariant**: Modifying any tracked file immediately transitions prior evidence to **`STALE`** rather than reusing outdated sign-offs.
 
@@ -41,7 +41,8 @@ Invoke-RestMethod http://127.0.0.1:9999/api/sessions/ses_xxx/completion/markdown
 Invoke-RestMethod -Method Post http://127.0.0.1:9999/api/sessions/ses_xxx/completion/verify
 ```
 
-![Pilot result detail view on desktop](images/pilot-result-detail-desktop.png)
+![Pilot desktop completion card, passing verification checks, green Verified strip, and right-hand Changes inspector with unified diff](images/pilot-result-detail-desktop.png)
+*Desktop completion & verification view showing the green completion card (`4/4` plan items, 3 edited files, 3 passing checks), `Verified` ledger strip, and right-hand Changes inspector displaying the 3-file list and syntax-highlighted unified diff for `TokenBucketLimiter.java`.*
 
 ---
 
@@ -67,8 +68,8 @@ completion:
 - Any edit matching a glob pattern requires an exit-code `0` record for the corresponding command(s) during the run.
 - `require: all` enforces every matched command; `any` requires at least one.
 - `allowOverride: false` *(default)* blocks completion on missing checks (`VERIFICATION_FAILED`); malformed policy files **fail closed**.
-- The coding workflow checks the current revision before delivery and reports outstanding requirements (allowing one follow-up in the implementation phase; restricted single-file edits report gaps immediately; the final ledger check always applies).
-- Pilot evaluates the latest recorded result for each command. Skipping tests or selecting a narrow subset cannot satisfy a full test command rule. Declaring a command in `pilot.policy.yaml` never executes it automatically—only results recorded through Pilot's `run_command` tool count.
+- The coding workflow checks the current revision before delivery and reports outstanding requirements without looping on redundant post-green checks (`0/11` redundant re-runs in Dec 2026 V2 validation). When an optional host linter is unavailable, `LintGate` records a sanitized `> [!NOTE]` soft-pass rather than falsely blocking a verified run.
+- Pilot evaluates the latest recorded result for each command. Skipping tests, enumerating tests without executing them, stale Surefire XML reports from prior commands, or selecting a narrow subset cannot satisfy a full test command rule. Declaring a command in `pilot.policy.yaml` never executes it automatically—only results recorded through Pilot's `run_command` tool count.
 
 ---
 
@@ -102,14 +103,14 @@ Importing creates a new session in `WAITING` state with the task contract, evide
 
 ## 4. Current Boundaries
 
-- The **Deliverables** panel exposes UI actions for Completion Bundles and Capsule Export; Capsule Import is currently API-driven.
+- The **Deliverables / Work Products** inspector exposes UI actions for Completion Bundles and Capsule Export; Capsule Import is currently API-driven.
 - Policies are workspace-scoped (no cross-branch inheritance), and capsule import does not merge Git histories.
 
 ---
 
 ## Related Documentation
 
-- [Verification Approach](verification-approach.md) — Runtime-native `ValidationLedger` and `STALE` mechanics
+- [Verification Approach](verification-approach.md) — Runtime-native `ValidationLedger`, host-side browser attribution, and `STALE` mechanics
 - [API, Schemas & SDKs](api-and-sdk.md) — REST endpoints and OpenAPI contracts
-- [User Guide](user-guide.md) — Deliverables panel and Changes panel workflow
+- [User Guide](user-guide.md) — Work Products and Changes inspector workflow
 - [Scope & Boundaries](scope.md) — Explicit verification non-coverage
