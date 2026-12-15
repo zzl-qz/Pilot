@@ -77,6 +77,23 @@ select {
   font-family: var(--font-sans);
 }
 
+/* 跨平台深色/浅色原生下拉选项可读性兜底（修复 Windows/Linux 深色模式下白底白字） */
+html[data-theme] select option,
+html[data-theme] select optgroup {
+  background-color: var(--surface-popover);
+  color: var(--ink-primary);
+}
+
+body.is-resizing {
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: col-resize;
+}
+
+body.is-resizing * {
+  cursor: col-resize !important;
+}
+
 ::selection {
   background: color-mix(in srgb, var(--accent-primary) 26%, transparent);
   color: var(--ink-primary);
@@ -150,6 +167,16 @@ html[data-theme] body :is(.astryx-text-input, .astryx-text-area):focus-within {
 }
 
 @keyframes rise {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes pilot-dialog-in {
+  from { opacity: 0; transform: translateY(6px) scale(0.985); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes pilot-popover-in {
   from { opacity: 0; transform: translateY(4px); }
   to { opacity: 1; transform: none; }
 }

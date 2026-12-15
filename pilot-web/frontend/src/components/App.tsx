@@ -290,7 +290,7 @@ function Workbench() {
       )}
       <div
         id="gutter-left"
-        className="gutter gutter-left"
+        className={`gutter gutter-left${resizing?.kind === 'sidebar' ? ' is-dragging' : ''}`}
         role="separator"
         aria-orientation="vertical"
         title="拖动或用左右方向键调整会话栏宽度，双击恢复默认"
@@ -333,7 +333,7 @@ function Workbench() {
           {ideMode && ideAgentOpen && (
             <div
               id="ide-gutter-agent"
-              className="ide-resize-handle ide-resize-handle--vertical"
+              className={`ide-resize-handle ide-resize-handle--vertical${resizing?.kind === 'ide-agent' ? ' is-dragging' : ''}`}
               role="separator"
               aria-orientation="vertical"
               title="拖动调整右侧 Pilot Agent 宽度"
@@ -381,7 +381,7 @@ function Workbench() {
           {!ideMode && (
             <div
               id="gutter-right"
-              className="gutter gutter-right"
+              className={`gutter gutter-right${resizing?.kind === 'activity' ? ' is-dragging' : ''}`}
               role="separator"
               aria-orientation="vertical"
               title="拖动或用左右方向键调整审阅面板宽度，双击恢复默认"

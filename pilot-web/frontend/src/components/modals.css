@@ -12,6 +12,10 @@ dialog.pilot-dialog {
   backdrop-filter: none;
 }
 
+dialog.pilot-dialog[open] {
+  animation: pilot-dialog-in var(--motion-base) var(--motion-ease);
+}
+
 dialog.pilot-dialog.modal {
   display: none;
 }

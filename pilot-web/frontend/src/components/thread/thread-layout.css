@@ -114,12 +114,27 @@ html[data-theme] .conversation-thread .conversation-latest {
   background: var(--surface-popover);
   color: var(--ink-primary);
   box-shadow: var(--shadow-composer);
+  animation: rise var(--motion-fast) var(--motion-ease);
 }
-html[data-theme] .conversation-thread .conversation-latest:hover { background: var(--surface-subtle); border-color: var(--border-strong); }
-html[data-theme] .conversation-thread .conversation-return-latest { border-radius: var(--radius-pill); box-shadow: var(--shadow-composer); }
+html[data-theme] .conversation-thread .conversation-latest:hover {
+  background: var(--surface-subtle);
+  border-color: var(--border-strong);
+  transform: translateY(-1px);
+}
+html[data-theme] .conversation-thread .conversation-latest:active {
+  transform: scale(0.96);
+}
+html[data-theme] .conversation-thread .conversation-return-latest {
+  border-radius: var(--radius-pill);
+  box-shadow: var(--shadow-composer);
+  animation: rise var(--motion-fast) var(--motion-ease);
+}
 .thread-bottom-dock .latest-hint {
   grid-column: 3;
   justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   min-width: 0;
   padding: 2px var(--space-2);
   border-radius: var(--radius-pill);
@@ -133,6 +148,25 @@ html[data-theme] .conversation-thread .conversation-return-latest { border-radiu
   text-overflow: ellipsis;
   pointer-events: none;
   box-shadow: var(--shadow-composer);
+  animation: rise var(--motion-fast) var(--motion-ease);
+}
+.thread-bottom-dock .latest-hint[data-tone="warn"] {
+  border-color: var(--status-warn-border);
+  background: var(--status-warn-bg);
+  color: var(--status-warn-ink);
+}
+.thread-bottom-dock .latest-hint[data-tone="info"] {
+  border-color: var(--accent-border);
+  background: var(--accent-surface-solid);
+  color: var(--accent-primary);
+}
+.thread-bottom-dock .latest-hint-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: currentColor;
+  animation: pulse 1.4s ease-in-out infinite;
 }
 
 /* ---------- 空态引导与任务示例 ---------- */
@@ -218,10 +252,23 @@ html[data-theme] .conversation-empty .conversation-prompt > span:not([role="stat
   min-width: 0;
   white-space: normal;
 }
-html[data-theme] .conversation-empty .conversation-prompt:hover { border-color: var(--border-default); background: var(--surface-subtle); }
+html[data-theme] .conversation-empty .conversation-prompt:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-subtle);
+  transform: translateY(-1px);
+}
+html[data-theme] .conversation-empty .conversation-prompt:active {
+  transform: scale(0.99);
+}
 .conversation-prompt-badge { display: inline-flex; flex: none; }
-html[data-theme] .conversation-empty .conversation-prompt .ui-icon { color: var(--ink-tertiary); }
-html[data-theme] .conversation-empty .conversation-prompt:hover .conversation-prompt-badge .ui-icon { color: var(--accent-primary); }
+html[data-theme] .conversation-empty .conversation-prompt .ui-icon {
+  color: var(--ink-tertiary);
+  transition: color var(--motion-fast) var(--motion-ease), transform var(--motion-fast) var(--motion-ease);
+}
+html[data-theme] .conversation-empty .conversation-prompt:hover .conversation-prompt-badge .ui-icon {
+  color: var(--accent-primary);
+  transform: scale(1.06);
+}
 .conversation-prompt-copy { display: grid; gap: var(--space-1); min-width: 0; }
 .conversation-prompt-title { font-size: var(--text-md); font-weight: 600; line-height: 1.45; }
 .conversation-prompt-note {

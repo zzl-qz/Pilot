@@ -134,8 +134,7 @@ export function WorkbenchTopbar({
       label="刷新工作台数据"
       isIconOnly={!moveRefresh}
       icon={<Icon name="refresh" />}
-      aria-busy={Boolean(refreshing)}
-      isDisabled={Boolean(refreshing)}
+      loading={Boolean(refreshing)}
       title={syncError ? `同步失败：${syncError}，点击重试` : '刷新工作台数据，保留草稿与附件 (F5)'}
       onClick={() => useStore.getState().refreshWorkbench()}
     >

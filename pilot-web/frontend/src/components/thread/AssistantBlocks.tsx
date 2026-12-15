@@ -1,6 +1,5 @@
-import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, memo, Suspense, useEffect, useMemo, useState } from 'react';
 import { api } from '../../api.js';
-import { writeClipboard } from '../../lib/clipboard.js';
 import { bookmarksChanged } from '../../lib/bookmark-sync.js';
 import { errorInfo } from '../../lib/errors.js';
 import { appendQuote } from '../../lib/side-chat.js';
@@ -13,34 +12,24 @@ import type { AssistantBlock, ToolRow, TurnRow } from '../../types/thread.js';
 import { ErrorBoundary } from '../ErrorBoundary.jsx';
 import { Icon } from '../Icon.jsx';
 import { MarkdownBody } from '../MarkdownBody.jsx';
-import { IconActionButton, StatusPill } from '../ui/index.js';
+import { CopyButton, IconActionButton, StatusPill } from '../ui/index.js';
 import { AgentGroup, ThinkingBlock, ToolGroup } from './ProcessDetails.jsx';
 
 const PlanReplyReview = lazy(() => import('./PlanReview.jsx').then((m) => ({ default: m.PlanReplyReview })));
 
-/** 复制按钮：图标点一下变对勾、1.4 秒后复原，走跨平台双通道剪贴板。 */
+/** 复制按钮：委托统一 CopyButton 原语，点击就地变对勾并在剪贴板不可用时明确提示。 */
 export const BlockCopyButton = memo(function BlockCopyButton({ text, label = '复制这条回复' }: { text: string; label?: string }) {
-  const [done, setDone] = useState(false);
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => () => clearTimeout(timer.current), []);
-  async function copy() {
-    const ok = await writeClipboard(text);
-    if (!ok) {
-      useStore.getState().showNotice('复制失败，请手动选择文本');
-      return;
-    }
-    setDone(true);
-    clearTimeout(timer.current);
-    timer.current = setTimeout(() => setDone(false), 1400);
-  }
   return (
-    <IconActionButton
-      className={`copy-control message-action${done ? ' is-done' : ''}`}
-      label={done ? '已复制' : label}
+    <CopyButton
+      className="copy-control message-action"
+      value={text}
+      label={label}
+      copiedLabel="已复制"
       size="sm"
       variant="ghost"
-      icon={<Icon name={done ? 'check' : 'copy'} />}
-      onClick={copy}
+      iconOnly
+      resetMs={1400}
+      onFailed={() => useStore.getState().showNotice('复制失败，请手动选择文本', { tone: 'error' })}
     />
   );
 });

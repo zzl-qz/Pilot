@@ -1,4 +1,5 @@
 import { ActionButton } from '../../ui/ActionButton.js';
+import { SelectField } from '../../ui/SelectField.js';
 import type { ReviewReport } from './shared.jsx';
 
 interface ChangeCountsSummary {
@@ -89,7 +90,9 @@ export function ChangesTotalsMeta({
 
   return (
     <div className="changes-meta">
-      <select
+      <SelectField
+        size="xs"
+        wrapperClassName="changes-scope-wrap"
         className="changes-scope-select"
         aria-label="审阅范围"
         aria-description="切换查看工作区未提交改动、最近一轮或当前分支相对基线的改动"
@@ -101,7 +104,7 @@ export function ChangesTotalsMeta({
         <option value="run" disabled={isGit && !lastRunId}>最近一轮</option>
         <option value="branch" disabled={!isGit}>当前分支</option>
         {scope === 'selected' && <option value="selected">所选轮次</option>}
-      </select>
+      </SelectField>
       {empty ? (
         <span id="changes-totals" className="changes-totals">
           <span className="changes-count" role={loading ? 'status' : undefined}>{totalSummary}</span>

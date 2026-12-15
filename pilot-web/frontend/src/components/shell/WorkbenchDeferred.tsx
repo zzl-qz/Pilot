@@ -5,6 +5,7 @@ import { useResultUnread } from '../../lib/result-unread.js';
 import { lazyPreloadable, scheduleIdlePreload } from '../../lib/lazy-preload.js';
 import { ErrorBoundary } from '../ErrorBoundary.jsx';
 import { ActionButton } from '../ui/ActionButton.js';
+import { SkeletonLines } from '../ui/Skeleton.js';
 
 const Schedules = lazyPreloadable(() => import('../automation/Schedules.jsx'));
 const RecurringPlans = lazyPreloadable(() => import('../automation/RecurringPlans.jsx'));
@@ -104,9 +105,13 @@ function DialogPlaceholder({ name, close, failed = false }: { name: string; clos
 }
 
 export function InspectorPlaceholder({ failed = false }: { failed?: boolean }) {
-  // 加载中只占位不出字，避免面板展开瞬间闪出一行加载文案再整体重排。
+  // 加载中只占位不出字，用克制骨架保持布局稳定，避免面板展开瞬间闪出一行加载文案再整体重排。
   if (!failed) {
-    return <aside className="activity inspector is-open workbench-inspector-placeholder" aria-label="工作区面板" aria-busy="true" />;
+    return (
+      <aside className="activity inspector is-open workbench-inspector-placeholder" aria-label="工作区面板" aria-busy="true">
+        <SkeletonLines lines={4} label="正在加载工作区面板" />
+      </aside>
+    );
   }
   return (
     <aside className="activity inspector is-open workbench-inspector-placeholder" aria-label="工作区面板">

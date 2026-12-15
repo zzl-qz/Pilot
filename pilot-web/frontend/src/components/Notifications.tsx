@@ -13,6 +13,8 @@ import { safeLocalStorage, safeSetItem } from '../lib/safe-storage.js';
 import type { DeliveryServiceDelivery, DeliveryServiceSettings } from '../types/server.js';
 import { AutomationDialog } from './automation/AutomationDialog.jsx';
 import { useAutomationList } from './automation/useAutomationList.js';
+import { ActionButton } from './ui/ActionButton.js';
+import { SkeletonLines } from './ui/Skeleton.js';
 
 const statuses: Record<string, string> = {
   PENDING: '待投递', SENDING: '投递中', RETRY: '等待重试', FAILED: '投递失败', DELIVERED: '已投递', CANCELLED: '已取消'
@@ -174,7 +176,7 @@ function NotificationDialog() {
           <h2 id="notification-channels-title">投递渠道</h2>
           <p className="automation-meta automation-section-note">启用后，只投递此后产生的新结果。</p>
           <form className="notifications-form" onSubmit={save} aria-busy={settingsLoading || busy}>
-            {settingsLoading && <p className="automation-meta" role="status">正在读取通知设置…</p>}
+            {settingsLoading && <SkeletonLines lines={2} compact label="正在读取通知设置…" />}
             {settingsError && <Banner status="error" role="alert" title={`读取通知设置失败：${settingsError}`}
               endContent={<Button label="重新加载" isDisabled={busy || settingsLoading} onClick={() => { void loadSettings(); }} />} />}
             <Switch label="桌面通知" labelPosition="start" labelSpacing="spread" width="100%"
@@ -193,7 +195,7 @@ function NotificationDialog() {
               description={saveError.conflict ? '重新加载后将显示服务端配置，请核对后再编辑。' : undefined}
               endContent={saveError.conflict ? <Button label="重新加载设置" isDisabled={settingsDisabled} onClick={() => { void loadSettings(); }} /> : undefined} />}
             <div className="automation-actions">
-              <Button label="保存通知设置" type="submit" variant="primary" isDisabled={settingsDisabled} />
+              <ActionButton label="保存通知设置" type="submit" variant="primary" size="md" loading={busy} disabled={settingsDisabled} />
               <span className="automation-meta" role="status">{saved && '通知设置已保存'}</span>
             </div>
           </form>
@@ -201,10 +203,11 @@ function NotificationDialog() {
         <section className="notification-deliveries" aria-labelledby="notification-deliveries-title" aria-busy={deliveries.loading}>
           <div className="automation-toolbar">
             <h2 id="notification-deliveries-title">最近投递</h2>
-            <Button label="刷新投递记录" variant="ghost" isDisabled={deliveries.loading || busy} onClick={() => { void deliveries.refresh(); }} />
+            <ActionButton label="刷新投递记录" variant="ghost" size="sm" loading={deliveries.loading} disabled={busy} onClick={() => { void deliveries.refresh(); }} />
           </div>
           <p className="automation-meta automation-section-note">自动重试最多 6 次。重试只发送通知，原任务执行记录保留。</p>
-          {deliveries.loading && <p className="automation-meta" role="status">{deliveries.rows ? '正在刷新投递记录…' : '正在读取投递记录…'}</p>}
+          {deliveries.loading && !deliveries.rows && <SkeletonLines lines={3} compact label="正在读取投递记录…" />}
+          {deliveries.loading && deliveries.rows && <p className="automation-meta" role="status">正在刷新投递记录…</p>}
           {deliveries.error && <Banner className="automation-message" status="error" role="alert" title={`读取投递记录失败：${deliveries.error}`}
             description={deliveries.rows ? '当前显示上次成功读取的记录。' : undefined}
             endContent={<Button label="重新加载记录" isDisabled={deliveries.loading || busy} onClick={() => { void deliveries.refresh(); }} />} />}

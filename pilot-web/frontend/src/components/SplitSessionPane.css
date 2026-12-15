@@ -99,7 +99,11 @@
 
 .split-pane-picker-label { font-weight: 500; }
 
-.split-pane-select,
+.split-pane-select-wrap {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 .split-pane-textarea {
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-default);
@@ -107,16 +111,6 @@
   color: var(--ink-primary);
   font-family: var(--font-sans);
   font-size: var(--text-sm);
-}
-
-.split-pane-select {
-  flex: 1 1 auto;
-  min-width: 0;
-  height: var(--control-sm);
-  padding: 0 var(--space-2);
-}
-
-.split-pane-textarea {
   width: 100%;
   box-sizing: border-box;
   resize: vertical;
@@ -126,7 +120,6 @@
   line-height: 1.45;
 }
 
-.split-pane-select:focus,
 .split-pane-textarea:focus {
   outline: none;
   border-color: var(--border-focus);

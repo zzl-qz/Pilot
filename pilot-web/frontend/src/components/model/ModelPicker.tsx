@@ -9,6 +9,8 @@ import { buildModelUpdate, normalizeModelNames } from '../../lib/model-settings.
 import { useModelDiscovery } from './ModelDiscovery.jsx';
 import { Icon } from '../Icon.jsx';
 import { ActionButton } from '../ui/ActionButton.js';
+import { IconActionButton } from '../ui/IconActionButton.js';
+import { SkeletonLines } from '../ui/Skeleton.js';
 import { modelProfileChipLabels } from './model-picker-state.js';
 import './model-picker.css';
 
@@ -135,6 +137,12 @@ export function ModelPicker({ onClose, models, initialModel = '', initialEndpoin
 
   function navigate(event: React.KeyboardEvent<HTMLElement>) {
     if (event.nativeEvent.isComposing || event.keyCode === 229 || feedback.busy) return;
+    if (event.key === 'Escape' && query) {
+      event.preventDefault();
+      event.stopPropagation();
+      setQuery('');
+      return;
+    }
     if (event.key === 'Enter') {
       event.preventDefault();
       void select(focused);
@@ -150,8 +158,8 @@ export function ModelPicker({ onClose, models, initialModel = '', initialEndpoin
     style={position || { visibility: 'hidden' }}>
     <div className="model-picker-head">
       <strong>切换模型</strong>
-      <Button label="刷新模型列表" variant="ghost" icon={<Icon name="refresh" />} isIconOnly
-        isDisabled={feedback.busy || discovery.probing} onClick={() => probe.current()} />
+      <IconActionButton label="刷新模型列表" title="刷新可用模型列表" variant="ghost" size="sm" icon={<Icon name="refresh" />}
+        loading={discovery.probing} disabled={feedback.busy} onClick={() => probe.current()} />
     </div>
     {profiles.length > 0 && <div className="model-picker-profiles" role="group" aria-label="已保存预设">
       <div className="model-picker-caption">
@@ -192,6 +200,21 @@ export function ModelPicker({ onClose, models, initialModel = '', initialEndpoin
       <input ref={input} role="combobox" aria-label="搜索模型" aria-autocomplete="list" aria-expanded="true" aria-controls={listId}
         aria-activedescendant={activeIndex >= 0 ? `${listId}-${activeIndex}` : undefined} autoComplete="off" spellCheck="false"
         placeholder="搜索模型…" value={query} readOnly={feedback.busy} onChange={event => setQuery(event.target.value)} onKeyDown={navigate} />
+      {query && !feedback.busy && (
+        <IconActionButton
+          variant="ghost"
+          size="xs"
+          className="model-picker-search-clear"
+          label="清空搜索"
+          title="清空搜索 (Esc)"
+          icon={<Icon name="close" />}
+          onMouseDown={event => event.preventDefault()}
+          onClick={() => {
+            setQuery('');
+            input.current?.focus({ preventScroll: true });
+          }}
+        />
+      )}
     </div>
     <div className="model-picker-caption" role="status">
       <span>{discovery.probing ? '正在获取可用模型…' : discovery.discovered ? '可用模型' : cached.current ? '上次获取的模型' : '已配置模型'}</span>
@@ -219,7 +242,9 @@ export function ModelPicker({ onClose, models, initialModel = '', initialEndpoin
         <span className="model-picker-name">{model}</span>
         {pending === model ? <span className="model-picker-current">切换中…</span> : model === initialModel && <span className="model-picker-current">当前 <Icon name="check" /></span>}
       </ActionButton>)}
-      {!shown.length && <p className="model-picker-empty">{query.trim() ? '没有匹配的模型，试试其他关键词。' : discovery.probing ? '正在加载模型列表…' : '暂无可选模型，可在模型设置中手动填写。'}</p>}
+      {!shown.length && (!query.trim() && discovery.probing
+        ? <SkeletonLines lines={4} compact label="正在加载模型列表…" className="model-picker-skeleton" />
+        : <p className="model-picker-empty">{query.trim() ? '没有匹配的模型，试试其他关键词。' : '暂无可选模型，可在模型设置中手动填写。'}</p>)}
     </div>
     {discovery.error && <p className="model-picker-message" role="alert">{discovery.hint}。可重试刷新，或打开模型设置。</p>}
     {discovery.discovered && !discovery.models.length && initialModel && <p className="model-picker-message" role="status">服务未返回模型列表，仍保留当前配置。可在模型设置中手动填写。</p>}

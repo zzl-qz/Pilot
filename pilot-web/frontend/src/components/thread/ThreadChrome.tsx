@@ -56,7 +56,16 @@ export function ThreadBottomButton({ visible, hasNewer = false, hint, onJump, on
               </svg>
             )}
           />
-          {hint && <span className="latest-hint" aria-hidden="true">{hint}</span>}
+          {hint && (
+            <span
+              className="latest-hint"
+              data-tone={hint === '等待批准' || hint === '等待选择' ? 'warn' : 'info'}
+              aria-hidden="true"
+            >
+              <span className="latest-hint-dot" />
+              {hint}
+            </span>
+          )}
         </>
       ) : null}
     </div>

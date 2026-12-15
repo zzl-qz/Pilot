@@ -16,6 +16,7 @@ import { MarkdownBody } from './MarkdownBody.jsx';
 import { ActionButton } from './ui/ActionButton.js';
 import { EmptyState } from './ui/EmptyState.js';
 import { IconActionButton } from './ui/IconActionButton.js';
+import { SelectField } from './ui/SelectField.js';
 import { StatusPill, type StatusPillTone } from './ui/StatusPill.js';
 import './SplitSessionPane.css';
 
@@ -329,14 +330,21 @@ export function SplitSessionPane({
         </div>
         <div className="split-pane-picker-row">
           <label className="split-pane-picker-label" htmlFor="split-session-select">对照会话</label>
-          <select id="split-session-select" className="split-pane-select" value={compareSessionId} onChange={(event) => onChangeCompareSession(event.target.value)}>
+          <SelectField
+            id="split-session-select"
+            size="sm"
+            wrapperClassName="split-pane-select-wrap"
+            className="split-pane-select"
+            value={compareSessionId}
+            onChange={(event) => onChangeCompareSession(event.target.value)}
+          >
             {!selectableSessions.some(item => item.id === compareSessionId) && <option value={compareSessionId}>{displayTitle}</option>}
             {selectableSessions.map((item) => (
               <option key={item.id} value={item.id}>
                 {item.title || item.id}
               </option>
             ))}
-          </select>
+          </SelectField>
         </div>
         {quickChips.length > 0 && (
           <div className="split-pane-chips" aria-label="分叉血缘快捷切换">

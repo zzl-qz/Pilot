@@ -12,6 +12,7 @@ import { api } from '../api.js';
 import { bookmarksChanged } from '../lib/bookmark-sync.js';
 import { Icon } from './Icon.jsx';
 import { ActionButton } from './ui/ActionButton.js';
+import { SelectField } from './ui/SelectField.js';
 import './message-search.css';
 
 const emptyPage: MessageLibraryPage = { items: [], hasMore: false, nextOffset: 0 };
@@ -271,14 +272,19 @@ function MessageSearchDialog() {
           {tooLong && <p className="message-search-limit" id="message-search-limit" role="alert">关键词最多 200 个字符。</p>}
           <div className="message-search-filters">
             <label htmlFor="message-search-scope">范围</label>
-            <select id="message-search-scope" value={scope} disabled={Boolean(action)}
+            <SelectField
+              id="message-search-scope"
+              size="sm"
+              value={scope}
+              disabled={Boolean(action)}
               onChange={event => changeFilters(() => {
                 setScope(parseSearchScope(event.target.value));
-              })}>
+              })}
+            >
               <option value="all">所有主对话</option>
               {projectId && <option value="project">当前项目</option>}
               {session && <option value="current">当前对话</option>}
-            </select>
+            </SelectField>
             <div className="message-search-roles" role="group" aria-label="按发言角色筛选">
               {([['', '全部'], ['user', '提问'], ['assistant', '回复']] as const).map(([value, label]) => (
                 <ActionButton
