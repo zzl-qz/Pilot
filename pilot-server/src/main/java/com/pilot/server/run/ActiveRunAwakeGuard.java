@@ -235,7 +235,10 @@ public class ActiveRunAwakeGuard implements AutoCloseable {
 
         @Override
         public boolean isAlive() {
-            return held;
+            if (!held) {
+                return false;
+            }
+            return PilotNativeSystem.awakeStatus().map(PilotNativeSystem.AwakeResult::active).orElse(false);
         }
 
         @Override

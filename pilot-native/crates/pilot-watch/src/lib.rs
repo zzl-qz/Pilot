@@ -1,11 +1,15 @@
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 const MAX_PENDING_PATHS: usize = 4096;
+const MAX_ACTIVE_WATCHERS: usize = 64;
+#[cfg(target_os = "linux")]
+const MAX_LINUX_WATCHED_DIRS: usize = 2048;
+
 const SKIPPED_SEGMENTS: &[&str] = &[
     ".git",
     "node_modules",
@@ -67,14 +71,22 @@ struct WatchEntry {
 
 struct WatchRegistry {
     next_id: AtomicU64,
-    watchers: Mutex<HashMap<u64, WatchEntry>>,
+    state: Mutex<RegistryState>,
+}
+
+struct RegistryState {
+    watchers: HashMap<u64, WatchEntry>,
+    order: VecDeque<u64>,
 }
 
 fn registry() -> &'static WatchRegistry {
     static REGISTRY: OnceLock<WatchRegistry> = OnceLock::new();
     REGISTRY.get_or_init(|| WatchRegistry {
         next_id: AtomicU64::new(1),
-        watchers: Mutex::new(HashMap::new()),
+        state: Mutex::new(RegistryState {
+            watchers: HashMap::new(),
+            order: VecDeque::new(),
+        }),
     })
 }
 
@@ -125,6 +137,49 @@ fn record_event(root: &Path, pending: &Mutex<PendingState>, event: Result<Event,
     }
 }
 
+#[cfg(target_os = "linux")]
+fn attach_watches(watcher: &mut RecommendedWatcher, root: &Path) -> Result<bool, String> {
+    let mut stack = vec![root.to_path_buf()];
+    let mut watched = 0usize;
+    let mut overflowed = false;
+    while let Some(dir) = stack.pop() {
+        if watched >= MAX_LINUX_WATCHED_DIRS {
+            overflowed = true;
+            break;
+        }
+        watcher
+            .watch(&dir, RecursiveMode::NonRecursive)
+            .map_err(|e| format!("Failed to watch directory {}: {e}", dir.display()))?;
+        watched += 1;
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if !ft.is_dir() || ft.is_symlink() {
+                continue;
+            }
+            if let Some(name) = entry.file_name().to_str() {
+                if SKIPPED_SEGMENTS.contains(&name) {
+                    continue;
+                }
+            }
+            stack.push(entry.path());
+        }
+    }
+    Ok(overflowed)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn attach_watches(watcher: &mut RecommendedWatcher, root: &Path) -> Result<bool, String> {
+    watcher
+        .watch(root, RecursiveMode::Recursive)
+        .map_err(|e| format!("Failed to watch directory {}: {e}", root.display()))?;
+    Ok(false)
+}
+
 pub fn start_watch(req: &WatchStartRequest) -> Result<WatchStartResponse, String> {
     let raw = PathBuf::from(&req.root);
     let root = std::fs::canonicalize(&raw).unwrap_or(raw);
@@ -143,34 +198,44 @@ pub fn start_watch(req: &WatchStartRequest) -> Result<WatchStartResponse, String
     })
     .map_err(|e| format!("Failed to create OS file watcher: {e}"))?;
 
-    watcher
-        .watch(&root, RecursiveMode::Recursive)
-        .map_err(|e| format!("Failed to watch directory {}: {e}", root.display()))?;
+    let initial_overflow = attach_watches(&mut watcher, &root)?;
+    if initial_overflow {
+        if let Ok(mut s) = pending.lock() {
+            s.overflowed = true;
+        }
+    }
 
     let id = registry().next_id.fetch_add(1, Ordering::Relaxed);
-    let mut map = registry()
-        .watchers
+    let mut reg = registry()
+        .state
         .lock()
         .map_err(|_| "Watch registry lock poisoned".to_string())?;
-    map.insert(
+    while reg.watchers.len() >= MAX_ACTIVE_WATCHERS {
+        let Some(oldest) = reg.order.pop_front() else {
+            break;
+        };
+        reg.watchers.remove(&oldest);
+    }
+    reg.watchers.insert(
         id,
         WatchEntry {
             _watcher: watcher,
             pending,
         },
     );
+    reg.order.push_back(id);
     Ok(WatchStartResponse { handle_id: id })
 }
 
 pub fn drain_watch(req: &WatchHandleRequest) -> WatchDrainResponse {
-    let Ok(map) = registry().watchers.lock() else {
+    let Ok(reg) = registry().state.lock() else {
         return WatchDrainResponse {
             active: false,
             overflowed: true,
             changed_paths: Vec::new(),
         };
     };
-    let Some(entry) = map.get(&req.handle_id) else {
+    let Some(entry) = reg.watchers.get(&req.handle_id) else {
         return WatchDrainResponse {
             active: false,
             overflowed: false,
@@ -197,11 +262,14 @@ pub fn drain_watch(req: &WatchHandleRequest) -> WatchDrainResponse {
 
 pub fn stop_watch(req: &WatchHandleRequest) -> WatchStopResponse {
     let stopped = registry()
-        .watchers
+        .state
         .lock()
         .ok()
-        .and_then(|mut map| map.remove(&req.handle_id))
-        .is_some();
+        .map(|mut reg| {
+            reg.order.retain(|&id| id != req.handle_id);
+            reg.watchers.remove(&req.handle_id).is_some()
+        })
+        .unwrap_or(false);
     WatchStopResponse { stopped }
 }
 

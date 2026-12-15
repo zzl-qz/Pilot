@@ -94,6 +94,7 @@ pub fn dispatch(op: &str, req_json: &str) -> String {
             Ok(status) => ok_json(status),
             Err(e) => err_json(&e),
         },
+        "sys.awake_status" => ok_json(pilot_sys::awake_status()),
         "sys.awake_release" => ok_json(pilot_sys::release_awake()),
         "sys.port_inspect" => match serde_json::from_str::<pilot_sys::PortInspectRequest>(req_json) {
             Ok(req) => ok_json(pilot_sys::inspect_port(req.port)),

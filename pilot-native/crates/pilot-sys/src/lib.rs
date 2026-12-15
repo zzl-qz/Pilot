@@ -23,8 +23,13 @@ pub struct AwakeStatus {
 static AWAKE_GUARD: Mutex<Option<AwakeHold>> = Mutex::new(None);
 
 struct AwakeHold {
+    ref_count: usize,
     #[cfg(target_os = "macos")]
     assertion_id: u32,
+    #[cfg(target_os = "windows")]
+    stop_tx: Option<std::sync::mpsc::Sender<()>>,
+    #[cfg(target_os = "windows")]
+    holder_thread: Option<std::thread::JoinHandle<()>>,
     #[cfg(target_os = "linux")]
     child: Option<std::process::Child>,
     backend: &'static str,
@@ -110,21 +115,71 @@ mod macos_awake {
     }
 }
 
+fn is_hold_alive(hold: &mut AwakeHold) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(child) = hold.child.as_mut() {
+            return matches!(child.try_wait(), Ok(None));
+        }
+        return false;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        return hold.holder_thread.as_ref().is_some_and(|t| !t.is_finished());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        hold.ref_count > 0
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        let _ = hold;
+        false
+    }
+}
+
+pub fn awake_status() -> AwakeStatus {
+    let Ok(mut guard) = AWAKE_GUARD.lock() else {
+        return AwakeStatus {
+            active: false,
+            backend: "none".to_string(),
+        };
+    };
+    if let Some(hold) = guard.as_mut() {
+        if is_hold_alive(hold) {
+            return AwakeStatus {
+                active: true,
+                backend: hold.backend.to_string(),
+            };
+        }
+        let _ = guard.take();
+    }
+    AwakeStatus {
+        active: false,
+        backend: "none".to_string(),
+    }
+}
+
 pub fn acquire_awake() -> Result<AwakeStatus, String> {
     let mut guard = AWAKE_GUARD
         .lock()
         .map_err(|_| "awake lock poisoned".to_string())?;
-    if let Some(existing) = guard.as_ref() {
-        return Ok(AwakeStatus {
-            active: true,
-            backend: existing.backend.to_string(),
-        });
+    if let Some(existing) = guard.as_mut() {
+        if is_hold_alive(existing) {
+            existing.ref_count = existing.ref_count.saturating_add(1);
+            return Ok(AwakeStatus {
+                active: true,
+                backend: existing.backend.to_string(),
+            });
+        }
+        let _ = guard.take();
     }
 
     #[cfg(target_os = "macos")]
     {
         let id = macos_awake::acquire()?;
         *guard = Some(AwakeHold {
+            ref_count: 1,
             assertion_id: id,
             backend: "macos-iokit",
         });
@@ -136,26 +191,57 @@ pub fn acquire_awake() -> Result<AwakeStatus, String> {
 
     #[cfg(target_os = "windows")]
     {
+        use std::sync::mpsc;
         use windows_sys::Win32::System::Power::{
             SetThreadExecutionState, ES_CONTINUOUS, ES_SYSTEM_REQUIRED,
         };
-        let prev = unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED) };
-        if prev == 0 {
-            return Err("SetThreadExecutionState failed".to_string());
+        // SetThreadExecutionState is thread-local: hold and release on one dedicated thread.
+        let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
+        let (stop_tx, stop_rx) = mpsc::channel::<()>();
+        let handle = std::thread::Builder::new()
+            .name("pilot-win-awake".to_string())
+            .spawn(move || {
+                let prev = unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED) };
+                if prev == 0 {
+                    let _ = ready_tx.send(Err("SetThreadExecutionState failed".to_string()));
+                    return;
+                }
+                let _ = ready_tx.send(Ok(()));
+                let _ = stop_rx.recv();
+                unsafe {
+                    let _ = SetThreadExecutionState(ES_CONTINUOUS);
+                }
+            })
+            .map_err(|e| format!("Failed to spawn Windows awake thread: {e}"))?;
+
+        match ready_rx.recv() {
+            Ok(Ok(())) => {
+                *guard = Some(AwakeHold {
+                    ref_count: 1,
+                    stop_tx: Some(stop_tx),
+                    holder_thread: Some(handle),
+                    backend: "windows-kernel32",
+                });
+                return Ok(AwakeStatus {
+                    active: true,
+                    backend: "windows-kernel32".to_string(),
+                });
+            }
+            Ok(Err(e)) => {
+                let _ = handle.join();
+                return Err(e);
+            }
+            Err(_) => {
+                let _ = handle.join();
+                return Err("Windows awake thread exited prematurely".to_string());
+            }
         }
-        *guard = Some(AwakeHold {
-            backend: "windows-kernel32",
-        });
-        return Ok(AwakeStatus {
-            active: true,
-            backend: "windows-kernel32".to_string(),
-        });
     }
 
     #[cfg(target_os = "linux")]
     {
         use std::process::{Command, Stdio};
-        let child = Command::new("systemd-inhibit")
+        let mut child = Command::new("systemd-inhibit")
             .args([
                 "--what=idle",
                 "--mode=block",
@@ -168,7 +254,11 @@ pub fn acquire_awake() -> Result<AwakeStatus, String> {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| format!("systemd-inhibit unavailable: {e}"))?;
+        if !matches!(child.try_wait(), Ok(None)) {
+            return Err("systemd-inhibit exited immediately".to_string());
+        }
         *guard = Some(AwakeHold {
+            ref_count: 1,
             child: Some(child),
             backend: "linux-systemd-inhibit",
         });
@@ -189,21 +279,34 @@ pub fn release_awake() -> AwakeStatus {
             backend: "none".to_string(),
         };
     };
+    if let Some(existing) = guard.as_mut() {
+        if existing.ref_count > 1 && is_hold_alive(existing) {
+            existing.ref_count -= 1;
+            return AwakeStatus {
+                active: true,
+                backend: existing.backend.to_string(),
+            };
+        }
+    }
     if let Some(hold) = guard.take() {
+        #[allow(unused_mut)]
+        let mut hold = hold;
         #[cfg(target_os = "macos")]
         {
             macos_awake::release(hold.assertion_id);
         }
         #[cfg(target_os = "windows")]
         {
-            use windows_sys::Win32::System::Power::{SetThreadExecutionState, ES_CONTINUOUS};
-            unsafe {
-                let _ = SetThreadExecutionState(ES_CONTINUOUS);
+            if let Some(tx) = hold.stop_tx.take() {
+                let _ = tx.send(());
+            }
+            if let Some(handle) = hold.holder_thread.take() {
+                let _ = handle.join();
             }
         }
         #[cfg(target_os = "linux")]
         {
-            if let Some(mut child) = hold.child {
+            if let Some(mut child) = hold.child.take() {
                 let _ = child.stdin.take();
                 let _ = child.kill();
                 let _ = child.wait();
@@ -284,7 +387,14 @@ mod macos_port {
                 .unwrap_or("unknown")
                 .trim()
                 .to_string();
-            Some((pid as u64, if name.is_empty() { "unknown".to_string() } else { name }))
+            Some((
+                pid as u64,
+                if name.is_empty() {
+                    "unknown".to_string()
+                } else {
+                    name
+                },
+            ))
         } else {
             None
         }
@@ -304,11 +414,7 @@ mod linux_port {
         let port_hex = format!("{port:04X}");
         for line in text.lines().skip(1) {
             let cols: Vec<&str> = line.split_whitespace().collect();
-            if cols.len() < 10 {
-                continue;
-            }
-            // State 0A = TCP_LISTEN
-            if cols[3] != "0A" {
+            if cols.len() < 10 || cols[3] != "0A" {
                 continue;
             }
             if let Some((_, phex)) = cols[1].rsplit_once(':') {
@@ -340,8 +446,7 @@ mod linux_port {
             if pid <= 1 {
                 continue;
             }
-            let fd_dir = entry.path().join("fd");
-            let Ok(fds) = fs::read_dir(fd_dir) else {
+            let Ok(fds) = fs::read_dir(entry.path().join("fd")) else {
                 continue;
             };
             for fd in fds.flatten() {
@@ -375,22 +480,27 @@ mod windows_port {
         MIB_TCP_STATE_LISTEN, TCP_TABLE_OWNER_PID_LISTENER,
     };
     use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6};
-    use windows_sys::Win32::System::ProcessStatus::GetModuleBaseNameW;
     use windows_sys::Win32::System::Threading::{
-        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
     };
 
     fn process_name(pid: u32) -> String {
         unsafe {
-            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, 0, pid);
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
             if handle.is_null() {
                 return "unknown".to_string();
             }
-            let mut buf = [0u16; 260];
-            let len = GetModuleBaseNameW(handle, std::ptr::null_mut(), buf.as_mut_ptr(), buf.len() as u32);
+            let mut buf = [0u16; 520];
+            let mut len = buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len);
             CloseHandle(handle);
-            if len > 0 {
-                String::from_utf16_lossy(&buf[..len as usize])
+            if ok != 0 && len > 0 {
+                let full = String::from_utf16_lossy(&buf[..len as usize]);
+                std::path::Path::new(&full)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("unknown")
+                    .to_string()
             } else {
                 "unknown".to_string()
             }
@@ -399,7 +509,6 @@ mod windows_port {
 
     pub fn find_listener(port: u16) -> Option<(u64, String)> {
         let target_be = port.to_be() as u32;
-        // IPv4 table
         unsafe {
             let mut size: u32 = 0;
             let rc = GetExtendedTcpTable(
@@ -436,7 +545,6 @@ mod windows_port {
                 }
             }
         }
-        // IPv6 table
         unsafe {
             let mut size: u32 = 0;
             let rc = GetExtendedTcpTable(
@@ -483,12 +591,17 @@ mod tests {
     use std::net::TcpListener;
 
     #[test]
-    fn acquires_and_releases_awake() {
-        let acquired = acquire_awake();
-        if let Ok(status) = acquired {
-            assert!(status.active);
-            let released = release_awake();
-            assert!(!released.active);
+    fn acquires_refcounted_and_releases_awake() {
+        if let Ok(first) = acquire_awake() {
+            assert!(first.active);
+            let second = acquire_awake().unwrap();
+            assert!(second.active);
+            assert!(awake_status().active);
+            // First release decrements refcount from 2 -> 1, still active
+            assert!(release_awake().active);
+            // Second release drops to 0, releases OS assertion
+            assert!(!release_awake().active);
+            assert!(!awake_status().active);
         }
     }
 

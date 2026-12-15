@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use tree_sitter::{Language, Node, Parser};
 
 const MAX_SIGNATURE_CHARS: usize = 140;
+const MAX_AST_DEPTH: usize = 256;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ExtractedSymbol {
@@ -139,11 +140,11 @@ pub fn extract(req: &AstExtractRequest) -> AstExtractResponse {
     let mut symbols = Vec::new();
     let mut containers: Vec<String> = Vec::new();
 
-    collect_symbols(lang, tree.root_node(), src, &lines, &mut containers, &mut symbols);
+    collect_symbols(lang, tree.root_node(), src, &lines, &mut containers, &mut symbols, 0);
 
     let identifiers = if req.include_identifiers {
         let mut set = BTreeSet::new();
-        collect_identifiers(tree.root_node(), src, &mut set);
+        collect_identifiers(tree.root_node(), src, &mut set, 0);
         set.into_iter().collect()
     } else {
         Vec::new()
@@ -248,19 +249,23 @@ fn collect_symbols(
     lines: &[&str],
     containers: &mut Vec<String>,
     out: &mut Vec<ExtractedSymbol>,
+    depth: usize,
 ) {
+    if depth >= MAX_AST_DEPTH {
+        return;
+    }
     match lang {
-        LangKind::Java => collect_java(node, src, lines, containers, out),
+        LangKind::Java => collect_java(node, src, lines, containers, out, depth),
         LangKind::TypeScript | LangKind::Tsx | LangKind::JavaScript => {
-            collect_ts_js(node, src, lines, containers, out)
+            collect_ts_js(node, src, lines, containers, out, depth)
         }
-        LangKind::Python => collect_python(node, src, lines, containers, out),
-        LangKind::Go => collect_go(node, src, lines, out),
-        LangKind::Rust => collect_rust(node, src, lines, containers, out),
-        LangKind::C | LangKind::Cpp => collect_c_cpp(node, src, lines, containers, out),
-        LangKind::CSharp => collect_csharp(node, src, lines, containers, out),
-        LangKind::Css => collect_css(node, src, lines, out),
-        LangKind::Json => collect_json(node, src, lines, containers, out),
+        LangKind::Python => collect_python(node, src, lines, containers, out, depth),
+        LangKind::Go => collect_go(node, src, lines, out, depth),
+        LangKind::Rust => collect_rust(node, src, lines, containers, out, depth),
+        LangKind::C | LangKind::Cpp => collect_c_cpp(node, src, lines, containers, out, depth),
+        LangKind::CSharp => collect_csharp(node, src, lines, containers, out, depth),
+        LangKind::Css => collect_css(node, src, lines, out, depth),
+        LangKind::Json => collect_json(node, src, lines, containers, out, depth),
     }
 }
 
@@ -297,7 +302,11 @@ fn collect_java(
     lines: &[&str],
     containers: &mut Vec<String>,
     out: &mut Vec<ExtractedSymbol>,
+    depth: usize,
 ) {
+    if depth >= MAX_AST_DEPTH {
+        return;
+    }
     let kind = node.kind();
     let mut pushed_container = false;
 
@@ -409,7 +418,7 @@ fn collect_java(
 
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        collect_java(child, src, lines, containers, out);
+        collect_java(child, src, lines, containers, out, depth + 1);
     }
 
     if pushed_container {
@@ -423,7 +432,11 @@ fn collect_ts_js(
     lines: &[&str],
     containers: &mut Vec<String>,
     out: &mut Vec<ExtractedSymbol>,
+    depth: usize,
 ) {
+    if depth >= MAX_AST_DEPTH {
+        return;
+    }
     let kind = node.kind();
     let mut pushed_container = false;
 
@@ -605,7 +618,7 @@ fn collect_ts_js(
 
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        collect_ts_js(child, src, lines, containers, out);
+        collect_ts_js(child, src, lines, containers, out, depth + 1);
     }
 
     if pushed_container {
@@ -619,7 +632,11 @@ fn collect_python(
     lines: &[&str],
     containers: &mut Vec<String>,
     out: &mut Vec<ExtractedSymbol>,
+    depth: usize,
 ) {
+    if depth >= MAX_AST_DEPTH {
+        return;
+    }
     let kind = node.kind();
     let mut pushed_container = false;
 
@@ -674,7 +691,7 @@ fn collect_python(
 
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        collect_python(child, src, lines, containers, out);
+        collect_python(child, src, lines, containers, out, depth + 1);
     }
 
     if pushed_container {
@@ -687,7 +704,11 @@ fn collect_go(
     src: &[u8],
     lines: &[&str],
     out: &mut Vec<ExtractedSymbol>,
+    depth: usize,
 ) {
+    if depth >= MAX_AST_DEPTH {
+        return;
+    }
     match node.kind() {
         "type_spec" => {
             if let Some(name_node) = node.child_by_field_name("name") {
@@ -770,7 +791,7 @@ fn collect_go(
 
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        collect_go(child, src, lines, out);
+        collect_go(child, src, lines, out, depth + 1);
     }
 }
 
@@ -780,7 +801,11 @@ fn collect_rust(
     lines: &[&str],
     containers: &mut Vec<String>,
     out: &mut Vec<ExtractedSymbol>,
+    depth: usize,
 ) {
+    if depth >= MAX_AST_DEPTH {
+        return;
+    }
     let mut pushed_container = false;
 
     match node.kind() {
@@ -875,7 +900,7 @@ fn collect_rust(
 
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        collect_rust(child, src, lines, containers, out);
+        collect_rust(child, src, lines, containers, out, depth + 1);
     }
 
     if pushed_container {
@@ -883,20 +908,23 @@ fn collect_rust(
     }
 }
 
-fn find_c_declarator_name<'a>(node: Node<'_>, src: &'a [u8]) -> Option<&'a str> {
+fn find_c_declarator_name<'a>(node: Node<'_>, src: &'a [u8], depth: usize) -> Option<&'a str> {
+    if depth >= MAX_AST_DEPTH {
+        return None;
+    }
     match node.kind() {
         "identifier" | "field_identifier" | "qualified_identifier" | "destructor_name" => {
             Some(node_text(node, src))
         }
         _ => {
             if let Some(inner) = node.child_by_field_name("declarator") {
-                if let Some(found) = find_c_declarator_name(inner, src) {
+                if let Some(found) = find_c_declarator_name(inner, src, depth + 1) {
                     return Some(found);
                 }
             }
             let mut cursor = node.walk();
             for child in node.children(&mut cursor) {
-                if let Some(found) = find_c_declarator_name(child, src) {
+                if let Some(found) = find_c_declarator_name(child, src, depth + 1) {
                     return Some(found);
                 }
             }
@@ -911,7 +939,11 @@ fn collect_c_cpp(
     lines: &[&str],
     containers: &mut Vec<String>,
     out: &mut Vec<ExtractedSymbol>,
+    depth: usize,
 ) {
+    if depth >= MAX_AST_DEPTH {
+        return;
+    }
     let mut pushed_container = false;
 
     match node.kind() {
@@ -943,7 +975,7 @@ fn collect_c_cpp(
         }
         "function_definition" => {
             if let Some(decl) = node.child_by_field_name("declarator") {
-                if let Some(name) = find_c_declarator_name(decl, src) {
+                if let Some(name) = find_c_declarator_name(decl, src, depth + 1) {
                     let start = node.start_position().row + 1;
                     let end = node.end_position().row + 1;
                     let container = current_container(containers);
@@ -966,7 +998,7 @@ fn collect_c_cpp(
 
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        collect_c_cpp(child, src, lines, containers, out);
+        collect_c_cpp(child, src, lines, containers, out, depth + 1);
     }
 
     if pushed_container {
@@ -980,7 +1012,11 @@ fn collect_csharp(
     lines: &[&str],
     containers: &mut Vec<String>,
     out: &mut Vec<ExtractedSymbol>,
+    depth: usize,
 ) {
+    if depth >= MAX_AST_DEPTH {
+        return;
+    }
     let mut pushed_container = false;
 
     match node.kind() {
@@ -1041,7 +1077,7 @@ fn collect_csharp(
 
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        collect_csharp(child, src, lines, containers, out);
+        collect_csharp(child, src, lines, containers, out, depth + 1);
     }
 
     if pushed_container {
@@ -1049,7 +1085,16 @@ fn collect_csharp(
     }
 }
 
-fn collect_css(node: Node<'_>, src: &[u8], lines: &[&str], out: &mut Vec<ExtractedSymbol>) {
+fn collect_css(
+    node: Node<'_>,
+    src: &[u8],
+    lines: &[&str],
+    out: &mut Vec<ExtractedSymbol>,
+    depth: usize,
+) {
+    if depth >= MAX_AST_DEPTH {
+        return;
+    }
     match node.kind() {
         "keyframes_statement" => {
             let mut cursor = node.walk();
@@ -1120,7 +1165,7 @@ fn collect_css(node: Node<'_>, src: &[u8], lines: &[&str], out: &mut Vec<Extract
 
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        collect_css(child, src, lines, out);
+        collect_css(child, src, lines, out, depth + 1);
     }
 }
 
@@ -1130,7 +1175,11 @@ fn collect_json(
     lines: &[&str],
     containers: &mut Vec<String>,
     out: &mut Vec<ExtractedSymbol>,
+    depth: usize,
 ) {
+    if depth >= MAX_AST_DEPTH {
+        return;
+    }
     if node.kind() == "pair" && containers.len() < 2 {
         if let Some(key_node) = node.child_by_field_name("key") {
             let key = node_text(key_node, src).trim_matches('"').to_string();
@@ -1149,7 +1198,7 @@ fn collect_json(
             );
             containers.push(key);
             if let Some(val) = node.child_by_field_name("value") {
-                collect_json(val, src, lines, containers, out);
+                collect_json(val, src, lines, containers, out, depth + 1);
             }
             containers.pop();
             return;
@@ -1158,7 +1207,7 @@ fn collect_json(
 
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        collect_json(child, src, lines, containers, out);
+        collect_json(child, src, lines, containers, out, depth + 1);
     }
 }
 
@@ -1172,7 +1221,10 @@ fn is_comment_or_string_node(kind: &str) -> bool {
         || kind == "interpreted_string_literal"
 }
 
-fn collect_identifiers(node: Node<'_>, src: &[u8], out: &mut BTreeSet<String>) {
+fn collect_identifiers(node: Node<'_>, src: &[u8], out: &mut BTreeSet<String>, depth: usize) {
+    if depth >= MAX_AST_DEPTH {
+        return;
+    }
     let kind = node.kind();
     if is_comment_or_string_node(kind) {
         return;
@@ -1194,7 +1246,7 @@ fn collect_identifiers(node: Node<'_>, src: &[u8], out: &mut BTreeSet<String>) {
 
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        collect_identifiers(child, src, out);
+        collect_identifiers(child, src, out, depth + 1);
     }
 }
 
@@ -1282,5 +1334,24 @@ public class Widget {
         assert!(rs.symbols.iter().any(|s| s.name == "Engine" && s.kind == "STRUCT"));
         assert!(rs.symbols.iter().any(|s| s.name == "tick" && s.kind == "METHOD" && s.container_name == "Engine"));
         assert!(rs.symbols.iter().any(|s| s.name == "checks" && s.kind == "TEST"));
+    }
+
+    #[test]
+    fn deeply_nested_input_does_not_overflow_stack() {
+        let mut nested = String::from("const x = ");
+        for _ in 0..400 {
+            nested.push('(');
+        }
+        nested.push_str("deepValue");
+        for _ in 0..400 {
+            nested.push(')');
+        }
+        nested.push(';');
+        let resp = extract(&AstExtractRequest {
+            ext: "js".to_string(),
+            content: nested,
+            include_identifiers: true,
+        });
+        assert!(resp.supported);
     }
 }

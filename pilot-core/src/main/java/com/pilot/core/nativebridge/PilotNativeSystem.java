@@ -16,13 +16,19 @@ public final class PilotNativeSystem {
     private PilotNativeSystem() {
     }
 
-    /** 申请系统防休眠断言（macOS IOKit / Windows kernel32 / Linux systemd-inhibit）。 */
+    /** 申请系统防休眠断言（macOS IOKit / Windows 专用保活线程 kernel32 / Linux systemd-inhibit，带引用计数）。 */
     public static Optional<AwakeResult> acquireAwake() {
         return PilotNativeLibrary.call("sys.awake_acquire", Map.of())
             .map(d -> new AwakeResult(d.path("active").asBoolean(false), d.path("backend").asString("")));
     }
 
-    /** 释放当前进程持有的原生防休眠断言。 */
+    /** 查询当前防休眠断言是否仍存活（Linux 会实际探测子进程是否意外退出）。 */
+    public static Optional<AwakeResult> awakeStatus() {
+        return PilotNativeLibrary.call("sys.awake_status", Map.of())
+            .map(d -> new AwakeResult(d.path("active").asBoolean(false), d.path("backend").asString("")));
+    }
+
+    /** 释放一次原生防休眠引用计数（归零时释放系统断言）。 */
     public static Optional<AwakeResult> releaseAwake() {
         return PilotNativeLibrary.call("sys.awake_release", Map.of())
             .map(d -> new AwakeResult(d.path("active").asBoolean(false), d.path("backend").asString("")));

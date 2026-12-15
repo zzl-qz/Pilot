@@ -25,6 +25,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.pilot.core.nativebridge.PilotNativeWatcher;
+import com.pilot.core.permission.SensitiveFileGuard;
 import com.pilot.core.util.FileNames;
 import com.pilot.core.util.HostOs;
 import com.pilot.core.workspace.PathValidator;
@@ -87,12 +88,13 @@ final class WorkspaceSymbolCache {
             if (largeAndFresh) {
                 PilotNativeWatcher.DrainResult drained = workspace.watcher.drain();
                 if (drained.active() && !drained.overflowed()) {
-                    if (!drained.changedPaths().isEmpty()) {
-                        applyWatcherDelta(validator, workspace, includeSymbols, drained.changedPaths());
+                    boolean applied = drained.changedPaths().isEmpty()
+                        || applyWatcherDelta(validator, workspace, includeSymbols, drained.changedPaths());
+                    if (applied) {
+                        List<FileEntry> ordered = new ArrayList<>(workspace.files.values());
+                        ordered.sort(Comparator.comparing(FileEntry::path, String.CASE_INSENSITIVE_ORDER));
+                        return new Snapshot(List.copyOf(ordered), workspace.lastTruncated);
                     }
-                    List<FileEntry> ordered = new ArrayList<>(workspace.files.values());
-                    ordered.sort(Comparator.comparing(FileEntry::path, String.CASE_INSENSITIVE_ORDER));
-                    return new Snapshot(List.copyOf(ordered), workspace.lastTruncated);
                 }
             }
             if (workspace.watcher == null) {
@@ -117,14 +119,35 @@ final class WorkspaceSymbolCache {
         }
     }
 
-    private void applyWatcherDelta(PathValidator validator, WorkspaceEntry workspace, boolean includeSymbols,
+    private boolean applyWatcherDelta(PathValidator validator, WorkspaceEntry workspace, boolean includeSymbols,
         List<String> changedPaths) {
         Path root = validator.root();
+        Path realRoot;
+        try {
+            realRoot = root.toRealPath();
+        } catch (IOException e) {
+            return false;
+        }
+        SensitiveFileGuard.WorkspaceGuard sensitiveGuard = SensitiveFileGuard.forWorkspace(root);
         for (String raw : changedPaths) {
             String relPath = raw.replace('\\', '/');
+            String leaf = relPath.contains("/") ? relPath.substring(relPath.lastIndexOf('/') + 1) : relPath;
+            if (SensitiveFileGuard.IGNORE_FILE_NAMES.contains(leaf)) {
+                return false;
+            }
+            if (hasSkippedAncestorDir(relPath)) {
+                continue;
+            }
             Path file = root.resolve(relPath).normalize();
-            if (!file.startsWith(root) || !Files.isRegularFile(file) || Files.isSymbolicLink(file)
-                || !validator.allows(file)) {
+            if (!file.startsWith(root)) {
+                continue;
+            }
+            if (!Files.exists(file)) {
+                removeSubtreeEntries(workspace, relPath);
+                continue;
+            }
+            if (!Files.isRegularFile(file) || Files.isSymbolicLink(file) || !validator.allows(file)
+                || sensitiveGuard.checkFile(relPath, file).blocked()) {
                 workspace.files.remove(relPath);
                 continue;
             }
@@ -133,12 +156,34 @@ final class WorkspaceSymbolCache {
                 continue;
             }
             try {
+                Path realFile = file.toRealPath();
+                if (!realFile.startsWith(realRoot)) {
+                    workspace.files.remove(relPath);
+                    continue;
+                }
                 BasicFileAttributes attrs = Files.readAttributes(file, BasicFileAttributes.class);
                 workspace.files.put(relPath, buildEntry(file, relPath, attrs, includeSymbols, workspace.parseCount));
             } catch (IOException e) {
                 workspace.files.remove(relPath);
             }
         }
+        return true;
+    }
+
+    private static boolean hasSkippedAncestorDir(String relPath) {
+        String[] parts = relPath.split("/");
+        for (int i = 0; i < parts.length - 1; i++) {
+            if (isSkippedDirectoryName(parts[i])) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void removeSubtreeEntries(WorkspaceEntry workspace, String relPath) {
+        workspace.files.remove(relPath);
+        String prefix = relPath.endsWith("/") ? relPath : relPath + "/";
+        workspace.files.keySet().removeIf(k -> k.startsWith(prefix));
     }
 
     /** 仅针对单文件按 {@code (mtime, size)} 检查缓存并提取大纲，O(1) 避免全仓遍历。 */

@@ -77,19 +77,27 @@ public final class CodeIndex implements AutoCloseable {
     /** 带最小刷新冷却窗口的全工作区增量扫描；在冷却窗口内利用原生 OS 文件监听即时消费增量变更，避免重复全盘遍历。 */
     public int refreshWorkspace(Duration cooldown) throws IOException {
         synchronized (refreshLock) {
-            boolean inCooldown = cooldown != null && !cooldown.isZero() && !cooldown.isNegative()
-                && lastRefreshNanos != 0L && (System.nanoTime() - lastRefreshNanos) < cooldown.toNanos();
+            boolean positiveCooldown = cooldown != null && !cooldown.isZero() && !cooldown.isNegative();
+            boolean inCooldown = positiveCooldown && lastRefreshNanos != 0L
+                && (System.nanoTime() - lastRefreshNanos) < cooldown.toNanos();
             if (inCooldown) {
                 if (fullScanCompleted && nativeWatcher != null) {
                     PilotNativeWatcher.DrainResult drained = nativeWatcher.drain();
                     if (drained.active() && !drained.overflowed()) {
-                        return drained.changedPaths().isEmpty() ? 0 : applyWatcherDeltaLocked(drained.changedPaths());
+                        if (drained.changedPaths().isEmpty()) {
+                            return 0;
+                        }
+                        int incremental = applyWatcherDeltaLocked(drained.changedPaths());
+                        if (incremental >= 0) {
+                            return incremental;
+                        }
                     }
                 } else {
                     return 0;
                 }
             }
-            if (nativeWatcher == null) {
+            // 仅在真正启用冷却窗口复用的长生命周期索引上挂载原生监听，避免一次性短命索引平白占监听句柄。
+            if (positiveCooldown && nativeWatcher == null) {
                 nativeWatcher = PilotNativeWatcher.start(workspaceRoot).orElse(null);
             }
             Set<String> seenPaths = new HashSet<>();
@@ -107,19 +115,28 @@ public final class CodeIndex implements AutoCloseable {
         }
     }
 
+    /** 应用监听增量变更；若忽略规则文件本身变更则返回 -1 触发全量重扫。 */
     private int applyWatcherDeltaLocked(List<String> changedPaths) {
+        for (String rel : changedPaths) {
+            String normalized = CodeIndexDiskReader.normalizeRelativeKey(rel);
+            if (isIgnoreRuleFile(normalized)) {
+                return -1;
+            }
+        }
         int updated = 0;
         SensitiveFileGuard.WorkspaceGuard sensitiveGuard = SensitiveFileGuard.forWorkspace(workspaceRoot);
         for (String rel : changedPaths) {
             String normalized = CodeIndexDiskReader.normalizeRelativeKey(rel);
-            if (normalized.isEmpty()) {
+            if (normalized.isEmpty() || hasSkippedAncestor(normalized)) {
                 continue;
             }
             Path candidate = workspaceRoot.resolve(normalized).normalize();
             if (!candidate.startsWith(workspaceRoot)) {
                 continue;
             }
-            if (!Files.isRegularFile(candidate) || sensitiveGuard.checkFile(normalized, candidate).blocked()) {
+            if (!Files.exists(candidate)) {
+                updated += removeSubtreeSnapshotsLocked(normalized);
+            } else if (!Files.isRegularFile(candidate) || sensitiveGuard.checkFile(normalized, candidate).blocked()) {
                 if (removeSnapshotLocked(normalized)) {
                     updated++;
                 }
@@ -128,6 +145,37 @@ public final class CodeIndex implements AutoCloseable {
             }
         }
         return updated;
+    }
+
+    private int removeSubtreeSnapshotsLocked(String normalizedPath) {
+        int removed = removeSnapshotLocked(normalizedPath) ? 1 : 0;
+        String dirPrefix = normalizedPath.endsWith("/") ? normalizedPath : normalizedPath + "/";
+        List<String> children = snapshots.keySet().stream().filter(k -> k.startsWith(dirPrefix)).toList();
+        for (String child : children) {
+            if (removeSnapshotLocked(child)) {
+                removed++;
+            }
+        }
+        return removed;
+    }
+
+    private static boolean isIgnoreRuleFile(String normalizedPath) {
+        if (normalizedPath == null || normalizedPath.isEmpty()) {
+            return false;
+        }
+        int slash = normalizedPath.lastIndexOf('/');
+        String fileName = slash >= 0 ? normalizedPath.substring(slash + 1) : normalizedPath;
+        return ".gitignore".equals(fileName) || SensitiveFileGuard.IGNORE_FILE_NAMES.contains(fileName);
+    }
+
+    private static boolean hasSkippedAncestor(String normalizedPath) {
+        String[] parts = normalizedPath.split("/");
+        for (int i = 0; i < parts.length - 1; i++) {
+            if (CodeIndexDiskReader.isSkippedDirectory(Path.of(parts[i]))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override

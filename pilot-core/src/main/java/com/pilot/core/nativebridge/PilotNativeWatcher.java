@@ -1,5 +1,6 @@
 package com.pilot.core.nativebridge;
 
+import java.lang.ref.Cleaner;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -11,16 +12,23 @@ import tools.jackson.databind.JsonNode;
 
 /**
  * 基于 Rust {@code notify}（FSEvents / inotify / ReadDirectoryChangesW）的增量文件变更监听器。
+ *
+ * <p>同时注册 {@link Cleaner} 兜底回收，即使调用方遗漏显式 {@link #close()}，GC 也会释放原生句柄与监听线程。
  */
 public final class PilotNativeWatcher implements AutoCloseable {
+    private static final Cleaner CLEANER = Cleaner.create();
+
     public record DrainResult(boolean active, boolean overflowed, List<String> changedPaths) {
     }
 
     private final long handleId;
-    private final AtomicBoolean closed = new AtomicBoolean(false);
+    private final AtomicBoolean closed;
+    private final Cleaner.Cleanable cleanable;
 
     private PilotNativeWatcher(long handleId) {
         this.handleId = handleId;
+        this.closed = new AtomicBoolean(false);
+        this.cleanable = CLEANER.register(this, new StopAction(handleId, this.closed));
     }
 
     /** 在指定工作区启动原生文件监听；原生库不可用或系统拒绝监听时返回空。 */
@@ -63,8 +71,23 @@ public final class PilotNativeWatcher implements AutoCloseable {
 
     @Override
     public void close() {
-        if (closed.compareAndSet(false, true)) {
-            PilotNativeLibrary.call("watch.stop", Map.of("handle_id", handleId));
+        cleanable.clean();
+    }
+
+    private static final class StopAction implements Runnable {
+        private final long handleId;
+        private final AtomicBoolean closed;
+
+        private StopAction(long handleId, AtomicBoolean closed) {
+            this.handleId = handleId;
+            this.closed = closed;
+        }
+
+        @Override
+        public void run() {
+            if (closed.compareAndSet(false, true)) {
+                PilotNativeLibrary.call("watch.stop", Map.of("handle_id", handleId));
+            }
         }
     }
 }
