@@ -103,8 +103,13 @@ final class IdeTextSearch {
 
     private static Optional<FindInFilesResponse> tryNativeSearch(PathValidator validator, String query,
         SearchOptions opts, int effectiveLimit) {
-        var raw = PilotNativeSearch.searchIde(validator.root(), query, opts.caseSensitive(), opts.wholeWord(),
-            opts.regex(), opts.fileGlob(), effectiveLimit, PREVIEW_RADIUS, WorkspaceSymbolCache.SKIPPED_DIRS);
+        if (validator.scope() != null) {
+            return Optional.empty();
+        }
+        var spec = new PilotNativeSearch.IdeSearchSpec(validator.root(), validator.root(), query, opts.caseSensitive(),
+            opts.wholeWord(), opts.regex(), opts.fileGlob(), effectiveLimit, PREVIEW_RADIUS,
+            WorkspaceSymbolCache.SKIPPED_DIRS, false);
+        var raw = PilotNativeSearch.searchIde(spec);
         if (raw.isEmpty()) {
             return Optional.empty();
         }

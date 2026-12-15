@@ -12,6 +12,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Assumptions;
@@ -88,25 +89,25 @@ class PilotNativeBridgeTest {
         Files.writeString(workspace.resolve("src/Alpha.java"), "class Alpha {\n  void needleToken() {}\n}\n");
         Files.writeString(workspace.resolve("node_modules/dep/index.js"), "needleToken();\n");
 
-        var content = PilotNativeSearch
-            .searchContent(workspace, "needleToken", null, 1, 50, SearchTool.SKIPPED_DIRECTORIES).orElseThrow();
+        var content = PilotNativeSearch.searchContent(new PilotNativeSearch.ContentSearchSpec(workspace, workspace,
+            "needleToken", null, 1, 50, SearchTool.SKIPPED_DIRECTORIES)).orElseThrow();
         assertTrue(content.lines().stream().anyMatch(l -> "src/Alpha.java".equals(l.path()) && !l.context()));
         assertFalse(content.lines().stream().anyMatch(l -> l.path().contains("node_modules")));
 
-        var counts = PilotNativeSearch.searchFiles(workspace, "needleToken", "*.java", SearchTool.SKIPPED_DIRECTORIES)
-            .orElseThrow();
+        var counts = PilotNativeSearch.searchFiles(new PilotNativeSearch.FilesSearchSpec(workspace, workspace,
+            "needleToken", "*.java", SearchTool.SKIPPED_DIRECTORIES)).orElseThrow();
         assertEquals(1, counts.size());
         assertEquals("src/Alpha.java", counts.getFirst().path());
 
-        var ide = PilotNativeSearch
-            .searchIde(workspace, "needleToken", true, true, false, "*.java", 20, 1, SearchTool.SKIPPED_DIRECTORIES)
-            .orElseThrow();
+        var ide = PilotNativeSearch.searchIde(new PilotNativeSearch.IdeSearchSpec(workspace, workspace, "needleToken",
+            true, true, false, "*.java", 20, 1, SearchTool.SKIPPED_DIRECTORIES, true)).orElseThrow();
         assertEquals(1, ide.totalMatches());
         assertEquals(2, ide.items().getFirst().line());
         assertEquals(8, ide.items().getFirst().column());
 
-        var globs =
-            PilotNativeSearch.globFiles(workspace, "**/*.java", 20, SearchTool.SKIPPED_DIRECTORIES).orElseThrow();
+        var globs = PilotNativeSearch.globFiles(
+            new PilotNativeSearch.GlobSearchSpec(workspace, workspace, "**/*.java", 20, SearchTool.SKIPPED_DIRECTORIES))
+            .orElseThrow();
         assertEquals(1, globs.files().size());
         assertEquals("src/Alpha.java", globs.files().getFirst().path());
 
@@ -200,6 +201,99 @@ class PilotNativeBridgeTest {
             }
             PilotNativeLibrary.resetForTests();
             PilotExecClient.resetForTests();
+        }
+    }
+
+    @Test
+    void nativeSearchFiltersSensitiveAndPilotIgnoredFilesBeforeBudgetLimit() throws Exception {
+        Assumptions.assumeTrue(PilotNativeLibrary.isAvailable(), "未构建 pilot_core_native 动态库时跳过原生实测");
+
+        Files.createDirectories(workspace.resolve("vault"));
+        Files.createDirectories(workspace.resolve("src"));
+        String spam = "NEEDLE_TOKEN\n".repeat(250);
+        Files.writeString(workspace.resolve(".env"), spam);
+        Files.writeString(workspace.resolve(".pilotignore"), "vault/\n");
+        Files.writeString(workspace.resolve("vault/leak.txt"), spam);
+        Files.writeString(workspace.resolve("src/App.java"), "class App { String k = \"NEEDLE_TOKEN\"; }\n");
+
+        PathValidator validator = new PathValidator(workspace);
+        String toolResult =
+            new SearchTool(validator).execute(new SearchTool.Args("NEEDLE_TOKEN", null, null, false, 0));
+        assertTrue(toolResult.contains("src/App.java"), toolResult);
+        assertFalse(toolResult.contains(".env"), toolResult);
+        assertFalse(toolResult.contains("vault/leak.txt"), toolResult);
+
+        var ide = PilotNativeSearch.searchIde(new PilotNativeSearch.IdeSearchSpec(workspace, workspace, "NEEDLE_TOKEN",
+            true, false, false, null, 200, 0, SearchTool.SKIPPED_DIRECTORIES, false)).orElseThrow();
+        assertEquals(1, ide.totalMatches());
+        assertFalse(ide.truncated());
+        assertEquals("src/App.java", ide.items().getFirst().path());
+    }
+
+    @Test
+    void macosNativeSandboxEnforcesDenyReadAndWorkspaceWriteAcrossSymlinkedTmp() throws Exception {
+        Assumptions.assumeTrue(HostOs.isMac(), "仅在 macOS Seatbelt 沙箱下执行");
+        Assumptions.assumeTrue(PilotExecClient.binary().isPresent(), "未构建 pilot-exec 二进制时跳过实测");
+
+        Path tmpRoot = Path.of("/tmp");
+        Assumptions.assumeTrue(Files.isDirectory(tmpRoot), "/tmp 不存在时跳过");
+        Path dir = Files.createTempDirectory(tmpRoot, "pilot-sb-test-");
+        try {
+            Path secret = dir.resolve("secret.txt");
+            Files.writeString(secret, "TOP_SECRET");
+
+            List<
+                String> denyCmd =
+                    PilotExecClient
+                        .buildSandboxCommand(new PilotExecClient.SandboxSpec(dir, null, null, List.of(), List.of(),
+                            List.of(secret), Set.of(), true, true, List.of("/bin/cat", secret.toString())))
+                        .orElseThrow();
+            Process denyProc = new ProcessBuilder(denyCmd).redirectErrorStream(true).start();
+            String denyOut = new String(denyProc.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            assertTrue(denyProc.waitFor(10, TimeUnit.SECONDS));
+            assertTrue(denyProc.exitValue() != 0, "Seatbelt 应拒绝读取通过 /tmp 符号链接传入的 deny-read 文件: " + denyOut);
+            assertFalse(denyOut.contains("TOP_SECRET"), denyOut);
+
+            Path writableOut = dir.resolve("out.txt");
+            List<String> writeCmd = PilotExecClient
+                .buildSandboxCommand(new PilotExecClient.SandboxSpec(dir, null, null, List.of(dir), List.of(),
+                    List.of(), Set.of(), true, false, List.of("/bin/sh", "-c", "echo ok > \"" + writableOut + "\"")))
+                .orElseThrow();
+            Process writeProc = new ProcessBuilder(writeCmd).redirectErrorStream(true).start();
+            String writeOut = new String(writeProc.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            assertTrue(writeProc.waitFor(10, TimeUnit.SECONDS));
+            assertEquals(0, writeProc.exitValue(), "Seatbelt 应允许写入 /tmp 符号链接下的工作区: " + writeOut);
+            assertEquals("ok", Files.readString(writableOut).trim());
+        } finally {
+            Files.deleteIfExists(dir.resolve("secret.txt"));
+            Files.deleteIfExists(dir.resolve("out.txt"));
+            Files.deleteIfExists(dir);
+        }
+    }
+
+    @Test
+    void locatorRejectsNonDevBuildClassesDirectoryAndLibraryNegativeCachesInvalidPath() throws Exception {
+        assertFalse(PilotNativeLocator.isDevBuildClassesDirectory(workspace));
+        Path fakeJarDir = Files.createDirectories(workspace.resolve("lib"));
+        assertFalse(PilotNativeLocator.isDevBuildClassesDirectory(fakeJarDir));
+        Path fakeClasses = Files.createDirectories(workspace.resolve("target/classes"));
+        assertTrue(PilotNativeLocator.isDevBuildClassesDirectory(fakeClasses));
+
+        Path bogusLib = workspace.resolve("not-a-real-lib.dylib");
+        Files.writeString(bogusLib, "corrupt");
+        String prevLib = System.getProperty(PilotNativeLocator.PROP_NATIVE_LIB);
+        System.setProperty(PilotNativeLocator.PROP_NATIVE_LIB, bogusLib.toString());
+        PilotNativeLibrary.resetForTests();
+        try {
+            assertFalse(PilotNativeLibrary.isAvailable());
+            assertFalse(PilotNativeLibrary.isAvailable(), "损坏动态库路径二次调用应命中负缓存并继续返回不可用");
+        } finally {
+            if (prevLib == null) {
+                System.clearProperty(PilotNativeLocator.PROP_NATIVE_LIB);
+            } else {
+                System.setProperty(PilotNativeLocator.PROP_NATIVE_LIB, prevLib);
+            }
+            PilotNativeLibrary.resetForTests();
         }
     }
 }

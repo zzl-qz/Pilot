@@ -199,11 +199,14 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
         return body.toString();
     }
 
-    /** 优先使用进程内 Rust ripgrep 核心统计文件命中次数（零子进程开销，原生库不可用时返回空）。 */
+    /** 优先使用进程内 Rust ripgrep 核心统计文件命中次数（零子进程开销，原生库不可用或启用 AgentScope 时回退）。 */
     private Optional<Map<String, Integer>> runNativeCounts(Path base, String regex, String glob,
         SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
-        Optional<List<PilotNativeSearch.FileCount>> raw =
-            PilotNativeSearch.searchFiles(base, regex, glob, SKIPPED_DIRECTORIES);
+        if (paths.scope() != null) {
+            return Optional.empty();
+        }
+        var spec = new PilotNativeSearch.FilesSearchSpec(base, paths.root(), regex, glob, SKIPPED_DIRECTORIES);
+        Optional<List<PilotNativeSearch.FileCount>> raw = PilotNativeSearch.searchFiles(spec);
         if (raw.isEmpty()) {
             return Optional.empty();
         }
@@ -222,11 +225,15 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
         return Optional.of(counts);
     }
 
-    /** 优先使用进程内 Rust ripgrep 核心检索正文匹配（零子进程开销，原生库不可用时返回空）。 */
+    /** 优先使用进程内 Rust ripgrep 核心检索正文匹配（零子进程开销，原生库不可用或启用 AgentScope 时回退）。 */
     private Optional<List<String>> runNativeContent(Path base, String regex, String glob, int contextLines, int limit,
         SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
-        Optional<PilotNativeSearch.ContentResult> raw =
-            PilotNativeSearch.searchContent(base, regex, glob, contextLines, limit + 1, SKIPPED_DIRECTORIES);
+        if (paths.scope() != null) {
+            return Optional.empty();
+        }
+        var spec = new PilotNativeSearch.ContentSearchSpec(base, paths.root(), regex, glob, contextLines, limit + 1,
+            SKIPPED_DIRECTORIES);
+        Optional<PilotNativeSearch.ContentResult> raw = PilotNativeSearch.searchContent(spec);
         if (raw.isEmpty()) {
             return Optional.empty();
         }

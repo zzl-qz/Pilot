@@ -12,8 +12,26 @@ import tools.jackson.databind.JsonNode;
 
 /**
  * 基于 Rust {@code ripgrep} 核心（{@code grep-searcher} + {@code ignore} + {@code globset}）的进程内搜索与 Glob 桥接。
+ *
+ * <p>Rust 侧在遍历与读盘前即执行与 {@code SensitiveFileGuard} 等价的硬敏感路径过滤以及工作区
+ * {@code .aiexclude}/{@code .cursorignore}/{@code .pilotignore} 过滤，避免敏感文件消耗结果预算或泄露存在性。
  */
 public final class PilotNativeSearch {
+    public record ContentSearchSpec(Path root, Path workspaceRoot, String pattern, String glob, int contextLines,
+        int limit, Set<String> skippedDirs) {
+    }
+
+    public record FilesSearchSpec(Path root, Path workspaceRoot, String pattern, String glob, Set<String> skippedDirs) {
+    }
+
+    public record IdeSearchSpec(Path root, Path workspaceRoot, String query, boolean caseSensitive, boolean wholeWord,
+        boolean regex, String fileGlob, int limit, int previewRadius, Set<String> skippedDirs,
+        boolean respectGitIgnore) {
+    }
+
+    public record GlobSearchSpec(Path root, Path workspaceRoot, String pattern, int limit, Set<String> skippedDirs) {
+    }
+
     public record ContentLine(String path, int lineNumber, String content, boolean context, boolean separatorBefore) {
     }
 
@@ -40,17 +58,14 @@ public final class PilotNativeSearch {
     }
 
     /** 工作区正文正则搜索（支持上下文行与截断上限）。 */
-    public static Optional<ContentResult> searchContent(Path root, String pattern, String glob, int contextLines,
-        int limit, Set<String> skippedDirs) {
-        Map<String, Object> req = new LinkedHashMap<>();
-        req.put("root", root.toAbsolutePath().normalize().toString());
-        req.put("pattern", pattern);
-        if (glob != null && !glob.isBlank()) {
-            req.put("glob", glob);
+    public static Optional<ContentResult> searchContent(ContentSearchSpec spec) {
+        if (spec == null || spec.root() == null) {
+            return Optional.empty();
         }
-        req.put("context_lines", Math.max(0, contextLines));
-        req.put("limit", Math.max(1, limit));
-        req.put("skipped_dirs", skippedDirs == null ? List.of() : List.copyOf(skippedDirs));
+        Map<String, Object> req =
+            buildPatternRequest(spec.root(), spec.workspaceRoot(), spec.pattern(), spec.glob(), spec.skippedDirs());
+        req.put("context_lines", Math.max(0, spec.contextLines()));
+        req.put("limit", Math.max(1, spec.limit()));
 
         return PilotNativeLibrary.call("search.content", req).map(data -> {
             List<ContentLine> lines = new ArrayList<>();
@@ -67,15 +82,12 @@ public final class PilotNativeSearch {
     }
 
     /** 工作区按文件统计命中次数（对应 {@code files_only=true}）。 */
-    public static Optional<List<FileCount>> searchFiles(Path root, String pattern, String glob,
-        Set<String> skippedDirs) {
-        Map<String, Object> req = new LinkedHashMap<>();
-        req.put("root", root.toAbsolutePath().normalize().toString());
-        req.put("pattern", pattern);
-        if (glob != null && !glob.isBlank()) {
-            req.put("glob", glob);
+    public static Optional<List<FileCount>> searchFiles(FilesSearchSpec spec) {
+        if (spec == null || spec.root() == null) {
+            return Optional.empty();
         }
-        req.put("skipped_dirs", skippedDirs == null ? List.of() : List.copyOf(skippedDirs));
+        Map<String, Object> req =
+            buildPatternRequest(spec.root(), spec.workspaceRoot(), spec.pattern(), spec.glob(), spec.skippedDirs());
 
         return PilotNativeLibrary.call("search.files", req).map(data -> {
             List<FileCount> out = new ArrayList<>();
@@ -90,20 +102,26 @@ public final class PilotNativeSearch {
     }
 
     /** IDE 全文代码搜索（返回精确行列与前后预览上下文）。 */
-    public static Optional<IdeResult> searchIde(Path root, String query, boolean caseSensitive, boolean wholeWord,
-        boolean regex, String fileGlob, int limit, int previewRadius, Set<String> skippedDirs) {
-        Map<String, Object> req = new LinkedHashMap<>();
-        req.put("root", root.toAbsolutePath().normalize().toString());
-        req.put("query", query);
-        req.put("case_sensitive", caseSensitive);
-        req.put("whole_word", wholeWord);
-        req.put("regex", regex);
-        if (fileGlob != null && !fileGlob.isBlank()) {
-            req.put("file_glob", fileGlob);
+    public static Optional<IdeResult> searchIde(IdeSearchSpec spec) {
+        if (spec == null || spec.root() == null) {
+            return Optional.empty();
         }
-        req.put("limit", Math.max(1, limit));
-        req.put("preview_radius", Math.max(0, previewRadius));
-        req.put("skipped_dirs", skippedDirs == null ? List.of() : List.copyOf(skippedDirs));
+        Map<String, Object> req = new LinkedHashMap<>();
+        req.put("root", normalizePath(spec.root()));
+        if (spec.workspaceRoot() != null) {
+            req.put("workspace_root", normalizePath(spec.workspaceRoot()));
+        }
+        req.put("query", spec.query());
+        req.put("case_sensitive", spec.caseSensitive());
+        req.put("whole_word", spec.wholeWord());
+        req.put("regex", spec.regex());
+        if (spec.fileGlob() != null && !spec.fileGlob().isBlank()) {
+            req.put("file_glob", spec.fileGlob());
+        }
+        req.put("limit", Math.max(1, spec.limit()));
+        req.put("preview_radius", Math.max(0, spec.previewRadius()));
+        req.put("skipped_dirs", spec.skippedDirs() == null ? List.of() : List.copyOf(spec.skippedDirs()));
+        req.put("respect_git_ignore", spec.respectGitIgnore());
 
         return PilotNativeLibrary.call("search.ide", req).map(data -> {
             List<IdeMatch> items = new ArrayList<>();
@@ -121,12 +139,18 @@ public final class PilotNativeSearch {
     }
 
     /** 工作区并行 Glob 文件检索（按修改时间倒序）。 */
-    public static Optional<GlobResult> globFiles(Path root, String pattern, int limit, Set<String> skippedDirs) {
+    public static Optional<GlobResult> globFiles(GlobSearchSpec spec) {
+        if (spec == null || spec.root() == null) {
+            return Optional.empty();
+        }
         Map<String, Object> req = new LinkedHashMap<>();
-        req.put("root", root.toAbsolutePath().normalize().toString());
-        req.put("pattern", pattern);
-        req.put("limit", Math.max(1, limit));
-        req.put("skipped_dirs", skippedDirs == null ? List.of() : List.copyOf(skippedDirs));
+        req.put("root", normalizePath(spec.root()));
+        if (spec.workspaceRoot() != null) {
+            req.put("workspace_root", normalizePath(spec.workspaceRoot()));
+        }
+        req.put("pattern", spec.pattern());
+        req.put("limit", Math.max(1, spec.limit()));
+        req.put("skipped_dirs", spec.skippedDirs() == null ? List.of() : List.copyOf(spec.skippedDirs()));
 
         return PilotNativeLibrary.call("glob.files", req).map(data -> {
             List<GlobEntry> files = new ArrayList<>();
@@ -138,6 +162,25 @@ public final class PilotNativeSearch {
             }
             return new GlobResult(List.copyOf(files), data.path("truncated").asBoolean(false));
         });
+    }
+
+    private static Map<String, Object> buildPatternRequest(Path root, Path workspaceRoot, String pattern, String glob,
+        Set<String> skippedDirs) {
+        Map<String, Object> req = new LinkedHashMap<>();
+        req.put("root", normalizePath(root));
+        if (workspaceRoot != null) {
+            req.put("workspace_root", normalizePath(workspaceRoot));
+        }
+        req.put("pattern", pattern);
+        if (glob != null && !glob.isBlank()) {
+            req.put("glob", glob);
+        }
+        req.put("skipped_dirs", skippedDirs == null ? List.of() : List.copyOf(skippedDirs));
+        return req;
+    }
+
+    private static String normalizePath(Path path) {
+        return path.toAbsolutePath().normalize().toString();
     }
 
     private static List<String> readStringList(JsonNode node) {

@@ -153,7 +153,12 @@ public final class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesToo
 
     private boolean tryNativeGlobFiles(Path base, String globPattern, Pattern compiled,
         SearchTool.IgnoreRules ignoreRules, SensitiveFileGuard.WorkspaceGuard sensitiveGuard, List<Hit> hits) {
-        var nativeRes = PilotNativeSearch.globFiles(base, globPattern, MAX_LIMIT, SearchTool.SKIPPED_DIRECTORIES);
+        if (paths.scope() != null) {
+            return false;
+        }
+        var spec = new PilotNativeSearch.GlobSearchSpec(base, paths.root(), globPattern, MAX_LIMIT,
+            SearchTool.SKIPPED_DIRECTORIES);
+        var nativeRes = PilotNativeSearch.globFiles(spec);
         if (nativeRes.isEmpty()) {
             return false;
         }

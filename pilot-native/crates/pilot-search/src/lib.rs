@@ -1,7 +1,8 @@
-use globset::{Glob, GlobSet, GlobSetBuilder};
+use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use grep_regex::RegexMatcherBuilder;
 use grep_searcher::sinks::UTF8;
 use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkContext, SinkMatch};
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use ignore::WalkBuilder;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -10,6 +11,9 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
+const MAX_IGNORE_FILE_BYTES: u64 = 256 * 1024;
+const IGNORE_FILE_NAMES: &[&str] = &[".aiexclude", ".cursorignore", ".pilotignore"];
+
 const DEFAULT_SKIPPED_DIRS: &[&str] = &[
     ".git",
     ".idea",
@@ -30,9 +34,49 @@ const DEFAULT_SKIPPED_DIRS: &[&str] = &[
     "dist",
 ];
 
+const SAFE_ENV_TEMPLATES: &[&str] = &[
+    ".env.example",
+    ".env.sample",
+    ".env.template",
+    ".env.dist",
+];
+
+const SENSITIVE_EXACT_NAMES: &[&str] = &[
+    ".env",
+    ".netrc",
+    ".npmrc",
+    ".pypirc",
+    ".git-credentials",
+    "id_rsa",
+    "id_ed25519",
+    "id_ecdsa",
+    "id_dsa",
+    "authorized_keys",
+];
+
+const SENSITIVE_DIRECTORIES: &[&str] = &[".ssh", ".aws", ".gnupg"];
+
+const SENSITIVE_EXTENSIONS: &[&str] = &[
+    ".pem",
+    ".key",
+    ".p12",
+    ".pfx",
+    ".jks",
+    ".keystore",
+    ".kdbx",
+];
+
+const NON_SECRET_SOURCE_EXTENSIONS: &[&str] = &[
+    ".java", ".kt", ".kts", ".groovy", ".scala", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx",
+    ".mjs", ".cjs", ".py", ".go", ".rs", ".c", ".cc", ".cpp", ".h", ".hpp", ".cs", ".rb", ".php",
+    ".swift", ".md", ".rst", ".adoc", ".html", ".htm", ".css", ".scss", ".less",
+];
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct SearchContentRequest {
     pub root: String,
+    #[serde(default)]
+    pub workspace_root: Option<String>,
     pub pattern: String,
     #[serde(default)]
     pub glob: Option<String>,
@@ -66,6 +110,8 @@ pub struct SearchContentResponse {
 #[derive(Debug, Clone, Deserialize)]
 pub struct SearchFilesRequest {
     pub root: String,
+    #[serde(default)]
+    pub workspace_root: Option<String>,
     pub pattern: String,
     #[serde(default)]
     pub glob: Option<String>,
@@ -87,6 +133,8 @@ pub struct SearchFilesResponse {
 #[derive(Debug, Clone, Deserialize)]
 pub struct IdeSearchRequest {
     pub root: String,
+    #[serde(default)]
+    pub workspace_root: Option<String>,
     pub query: String,
     #[serde(default)]
     pub case_sensitive: bool,
@@ -102,6 +150,8 @@ pub struct IdeSearchRequest {
     pub preview_radius: usize,
     #[serde(default)]
     pub skipped_dirs: Vec<String>,
+    #[serde(default)]
+    pub respect_git_ignore: bool,
 }
 
 fn default_ide_limit() -> usize {
@@ -134,6 +184,8 @@ pub struct IdeSearchResponse {
 #[derive(Debug, Clone, Deserialize)]
 pub struct GlobFilesRequest {
     pub root: String,
+    #[serde(default)]
+    pub workspace_root: Option<String>,
     pub pattern: String,
     #[serde(default = "default_glob_limit")]
     pub limit: usize,
@@ -157,6 +209,179 @@ pub struct GlobFilesResponse {
     pub truncated: bool,
 }
 
+/// Fail-closed sensitive path & `.aiexclude`/`.cursorignore`/`.pilotignore` filter matching Java `SensitiveFileGuard`.
+#[derive(Clone)]
+struct SensitiveWorkspaceFilter {
+    workspace_root: PathBuf,
+    ignore_matcher: Option<Gitignore>,
+}
+
+impl SensitiveWorkspaceFilter {
+    fn load(workspace_root: &Path) -> Self {
+        let canon = std::fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+        let mut builder = GitignoreBuilder::new(&canon);
+        let mut added = false;
+        for file_name in IGNORE_FILE_NAMES {
+            let ignore_file = canon.join(file_name);
+            let Ok(meta) = std::fs::symlink_metadata(&ignore_file) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_IGNORE_FILE_BYTES {
+                continue;
+            }
+            if builder.add(&ignore_file).is_none() {
+                added = true;
+            }
+        }
+        let ignore_matcher = if added { builder.build().ok() } else { None };
+        Self {
+            workspace_root: canon,
+            ignore_matcher,
+        }
+    }
+
+    fn is_blocked(&self, path: &Path, is_dir: bool) -> bool {
+        let rel_owned = if let Ok(r) = path.strip_prefix(&self.workspace_root) {
+            r.to_string_lossy().replace('\\', "/")
+        } else {
+            let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+            canon
+                .strip_prefix(&self.workspace_root)
+                .unwrap_or(&canon)
+                .to_string_lossy()
+                .replace('\\', "/")
+        };
+        let rel_str = rel_owned.as_str();
+
+        if is_dir {
+            if is_builtin_sensitive_dir(rel_str) {
+                return true;
+            }
+        } else if is_builtin_sensitive_path(rel_str) {
+            return true;
+        }
+
+        if let Some(matcher) = &self.ignore_matcher {
+            let check_path = self.workspace_root.join(rel_str);
+            if matcher.matched_path_or_any_parents(&check_path, is_dir).is_ignore() {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+fn is_builtin_sensitive_dir(raw_path: &str) -> bool {
+    let lower = raw_path.trim().replace('\\', "/").to_ascii_lowercase();
+    lower
+        .trim_end_matches('/')
+        .split('/')
+        .any(|seg| SENSITIVE_DIRECTORIES.contains(&seg))
+}
+
+fn is_builtin_sensitive_path(raw_path: &str) -> bool {
+    let lower = raw_path.trim().replace('\\', "/").to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    if lower
+        .split('/')
+        .any(|seg| SENSITIVE_DIRECTORIES.contains(&seg))
+    {
+        return true;
+    }
+    let name = lower.rsplit('/').next().unwrap_or("");
+    if name.is_empty() || SAFE_ENV_TEMPLATES.contains(&name) {
+        return false;
+    }
+    if SENSITIVE_EXACT_NAMES.contains(&name) || name.starts_with(".env.") {
+        return true;
+    }
+    if SENSITIVE_EXTENSIONS.iter().any(|ext| name.ends_with(ext)) {
+        return true;
+    }
+    if NON_SECRET_SOURCE_EXTENSIONS
+        .iter()
+        .any(|ext| name.ends_with(ext))
+    {
+        return false;
+    }
+    name.contains("credentials") || name.contains("secret")
+}
+
+struct GlobFilter {
+    glob_set: Option<GlobSet>,
+    negated: bool,
+    substring_lower: Option<String>,
+}
+
+impl GlobFilter {
+    fn compile(pattern: Option<&str>, case_insensitive: bool, allow_substring: bool) -> Result<Self, String> {
+        let Some(raw) = pattern.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Ok(Self {
+                glob_set: None,
+                negated: false,
+                substring_lower: None,
+            });
+        };
+        let (negated, body) = if let Some(rest) = raw.strip_prefix('!') {
+            (true, rest.trim())
+        } else {
+            (false, raw)
+        };
+        if body.is_empty() {
+            return Ok(Self {
+                glob_set: None,
+                negated: false,
+                substring_lower: None,
+            });
+        }
+        let has_meta = body.contains('*') || body.contains('?') || body.contains('[') || body.contains('{');
+        if allow_substring && !has_meta {
+            return Ok(Self {
+                glob_set: None,
+                negated,
+                substring_lower: Some(body.to_ascii_lowercase()),
+            });
+        }
+        let mut builder = GlobSetBuilder::new();
+        let normalized = body.replace('\\', "/");
+        let glob = GlobBuilder::new(&normalized)
+            .case_insensitive(case_insensitive)
+            .build()
+            .map_err(|e| format!("Invalid glob: {e}"))?;
+        builder.add(glob);
+        if !normalized.contains('/') && !normalized.starts_with("**/") {
+            if let Ok(nested) = GlobBuilder::new(&format!("**/{normalized}"))
+                .case_insensitive(case_insensitive)
+                .build()
+            {
+                builder.add(nested);
+            }
+        }
+        let set = builder
+            .build()
+            .map_err(|e| format!("Invalid glob set: {e}"))?;
+        Ok(Self {
+            glob_set: Some(set),
+            negated,
+            substring_lower: None,
+        })
+    }
+
+    fn matches(&self, rel: &str, fname: &str) -> bool {
+        if let Some(sub) = &self.substring_lower {
+            let hit = rel.to_ascii_lowercase().contains(sub) || fname.to_ascii_lowercase().contains(sub);
+            return if self.negated { !hit } else { hit };
+        }
+        let Some(gs) = &self.glob_set else {
+            return true;
+        };
+        let hit = gs.is_match(rel) || gs.is_match(fname);
+        if self.negated { !hit } else { hit }
+    }
+}
+
 fn build_skip_set(extra: &[String]) -> HashSet<String> {
     let mut set: HashSet<String> = DEFAULT_SKIPPED_DIRS.iter().map(|s| s.to_string()).collect();
     for s in extra {
@@ -167,25 +392,6 @@ fn build_skip_set(extra: &[String]) -> HashSet<String> {
     set
 }
 
-fn build_glob(pattern: Option<&str>) -> Result<Option<GlobSet>, String> {
-    let Some(raw) = pattern.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok(None);
-    };
-    let mut builder = GlobSetBuilder::new();
-    let normalized = raw.replace('\\', "/");
-    let glob = Glob::new(&normalized).map_err(|e| format!("Invalid glob: {e}"))?;
-    builder.add(glob);
-    if !normalized.contains('/') && !normalized.starts_with("**/") {
-        if let Ok(nested) = Glob::new(&format!("**/{normalized}")) {
-            builder.add(nested);
-        }
-    }
-    builder
-        .build()
-        .map(Some)
-        .map_err(|e| format!("Invalid glob set: {e}"))
-}
-
 fn to_rel_slash(base: &Path, path: &Path) -> String {
     path.strip_prefix(base)
         .unwrap_or(path)
@@ -193,12 +399,31 @@ fn to_rel_slash(base: &Path, path: &Path) -> String {
         .replace('\\', "/")
 }
 
+fn resolve_workspace_root(base: &Path, workspace_root: Option<&str>) -> PathBuf {
+    workspace_root
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            if base.is_file() {
+                base.parent().unwrap_or(base).to_path_buf()
+            } else {
+                base.to_path_buf()
+            }
+        })
+}
+
 fn collect_candidate_files(
     base: &Path,
-    glob: &Option<GlobSet>,
+    filter: &SensitiveWorkspaceFilter,
+    glob: &GlobFilter,
     skip_dirs: &HashSet<String>,
+    respect_git_ignore: bool,
 ) -> Vec<PathBuf> {
     if base.is_file() {
+        if filter.is_blocked(base, false) {
+            return Vec::new();
+        }
         return vec![base.to_path_buf()];
     }
     let mut files = Vec::new();
@@ -207,25 +432,27 @@ fn collect_candidate_files(
         .hidden(false)
         .follow_links(false)
         .require_git(false)
-        .git_ignore(true)
+        .git_ignore(respect_git_ignore)
         .git_global(false)
-        .git_exclude(true)
-        .parents(true)
+        .git_exclude(respect_git_ignore)
+        .parents(respect_git_ignore)
         .max_filesize(Some(MAX_FILE_BYTES));
 
     let skip_clone = skip_dirs.clone();
+    let filter_clone = filter.clone();
     walker.filter_entry(move |entry| {
         if entry.depth() == 0 {
             return true;
         }
-        if entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false) {
+        let is_dir = entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false);
+        if is_dir {
             if let Some(name) = entry.file_name().to_str() {
                 if skip_clone.contains(name) {
                     return false;
                 }
             }
         }
-        true
+        !filter_clone.is_blocked(entry.path(), is_dir)
     });
 
     for result in walker.build().flatten() {
@@ -233,12 +460,13 @@ fn collect_candidate_files(
             continue;
         }
         let path = result.into_path();
-        if let Some(gs) = glob {
-            let rel = to_rel_slash(base, &path);
-            let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if !gs.is_match(&rel) && !gs.is_match(fname) {
-                continue;
-            }
+        if filter.is_blocked(&path, false) {
+            continue;
+        }
+        let rel = to_rel_slash(base, &path);
+        let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if !glob.matches(&rel, fname) {
+            continue;
         }
         files.push(path);
     }
@@ -310,12 +538,14 @@ pub fn search_content(req: &SearchContentRequest) -> Result<SearchContentRespons
     if !base.exists() {
         return Err(format!("Path does not exist: {}", req.root));
     }
+    let ws = resolve_workspace_root(&base, req.workspace_root.as_deref());
+    let filter = SensitiveWorkspaceFilter::load(&ws);
     let matcher = RegexMatcherBuilder::new()
         .build(&req.pattern)
         .map_err(|e| format!("Invalid regex: {e}"))?;
-    let glob = build_glob(req.glob.as_deref())?;
+    let glob = GlobFilter::compile(req.glob.as_deref(), false, false)?;
     let skip = build_skip_set(&req.skipped_dirs);
-    let files = collect_candidate_files(&base, &glob, &skip);
+    let files = collect_candidate_files(&base, &filter, &glob, &skip, true);
 
     let limit = req.limit.clamp(1, 2000);
     let mut searcher = SearcherBuilder::new()
@@ -367,12 +597,14 @@ pub fn search_files(req: &SearchFilesRequest) -> Result<SearchFilesResponse, Str
     if !base.exists() {
         return Err(format!("Path does not exist: {}", req.root));
     }
+    let ws = resolve_workspace_root(&base, req.workspace_root.as_deref());
+    let filter = SensitiveWorkspaceFilter::load(&ws);
     let matcher = RegexMatcherBuilder::new()
         .build(&req.pattern)
         .map_err(|e| format!("Invalid regex: {e}"))?;
-    let glob = build_glob(req.glob.as_deref())?;
+    let glob = GlobFilter::compile(req.glob.as_deref(), false, false)?;
     let skip = build_skip_set(&req.skipped_dirs);
-    let files = collect_candidate_files(&base, &glob, &skip);
+    let files = collect_candidate_files(&base, &filter, &glob, &skip, true);
 
     let mut searcher = SearcherBuilder::new()
         .binary_detection(BinaryDetection::quit(b'\x00'))
@@ -410,26 +642,41 @@ pub fn search_files(req: &SearchFilesRequest) -> Result<SearchFilesResponse, Str
     Ok(SearchFilesResponse { files: entries })
 }
 
+fn is_ident_word_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_' || ch == '$'
+}
+
+fn has_word_boundaries(line: &str, byte_start: usize, byte_end: usize) -> bool {
+    let left_ok = line[..byte_start]
+        .chars()
+        .next_back()
+        .is_none_or(|c| !is_ident_word_char(c));
+    let right_ok = line[byte_end..]
+        .chars()
+        .next()
+        .is_none_or(|c| !is_ident_word_char(c));
+    left_ok && right_ok
+}
+
 pub fn search_ide(req: &IdeSearchRequest) -> Result<IdeSearchResponse, String> {
     let base = PathBuf::from(&req.root);
     if !base.exists() {
         return Err(format!("Path does not exist: {}", req.root));
     }
-    let mut pattern = if req.regex {
+    let ws = resolve_workspace_root(&base, req.workspace_root.as_deref());
+    let filter = SensitiveWorkspaceFilter::load(&ws);
+    let pattern = if req.regex {
         req.query.clone()
     } else {
         regex_escape(&req.query)
     };
-    if req.whole_word {
-        pattern = format!(r"\b(?:{pattern})\b");
-    }
     let matcher = RegexMatcherBuilder::new()
         .case_insensitive(!req.case_sensitive)
         .build(&pattern)
         .map_err(|e| format!("Invalid regex: {e}"))?;
-    let glob = build_glob(req.file_glob.as_deref())?;
+    let glob = GlobFilter::compile(req.file_glob.as_deref(), true, true)?;
     let skip = build_skip_set(&req.skipped_dirs);
-    let files = collect_candidate_files(&base, &glob, &skip);
+    let files = collect_candidate_files(&base, &filter, &glob, &skip, req.respect_git_ignore);
 
     let limit = req.limit.clamp(1, 300);
     let radius = req.preview_radius.min(5);
@@ -470,32 +717,34 @@ pub fn search_ide(req: &IdeSearchRequest) -> Result<IdeSearchResponse, String> {
                 let Ok(Some(m)) = grep_matcher::Matcher::find(&matcher, slice) else {
                     break;
                 };
-                if items.len() >= limit || per_file >= 40 {
-                    truncated = true;
-                    break;
-                }
                 let byte_start = cursor + m.start();
                 let byte_end = cursor + m.end();
-                let col_chars = line[..byte_start].chars().count() + 1;
-                let len_chars = line[byte_start..byte_end].chars().count().max(1);
-                let before_from = idx.saturating_sub(radius);
-                let after_to = (idx + 1 + radius).min(lines.len());
-                items.push(IdeMatch {
-                    path: rel.clone(),
-                    line: idx + 1,
-                    column: col_chars,
-                    match_length: len_chars,
-                    line_text: truncate_line(line, 240),
-                    before_lines: lines[before_from..idx]
-                        .iter()
-                        .map(|s| truncate_line(s, 240))
-                        .collect(),
-                    after_lines: lines[(idx + 1)..after_to]
-                        .iter()
-                        .map(|s| truncate_line(s, 240))
-                        .collect(),
-                });
-                per_file += 1;
+                if !req.whole_word || has_word_boundaries(line, byte_start, byte_end) {
+                    if items.len() >= limit || per_file >= 40 {
+                        truncated = true;
+                        break;
+                    }
+                    let col_chars = line[..byte_start].chars().count() + 1;
+                    let len_chars = line[byte_start..byte_end].chars().count().max(1);
+                    let before_from = idx.saturating_sub(radius);
+                    let after_to = (idx + 1 + radius).min(lines.len());
+                    items.push(IdeMatch {
+                        path: rel.clone(),
+                        line: idx + 1,
+                        column: col_chars,
+                        match_length: len_chars,
+                        line_text: truncate_line(line, 240),
+                        before_lines: lines[before_from..idx]
+                            .iter()
+                            .map(|s| truncate_line(s, 240))
+                            .collect(),
+                        after_lines: lines[(idx + 1)..after_to]
+                            .iter()
+                            .map(|s| truncate_line(s, 240))
+                            .collect(),
+                    });
+                    per_file += 1;
+                }
                 let step = m.end().max(m.start() + 1);
                 cursor += step;
                 while cursor < line.len() && !line.is_char_boundary(cursor) {
@@ -524,9 +773,11 @@ pub fn glob_files(req: &GlobFilesRequest) -> Result<GlobFilesResponse, String> {
     if !base.is_dir() {
         return Err(format!("Not a directory: {}", req.root));
     }
-    let glob = build_glob(Some(&req.pattern))?;
+    let ws = resolve_workspace_root(&base, req.workspace_root.as_deref());
+    let filter = SensitiveWorkspaceFilter::load(&ws);
+    let glob = GlobFilter::compile(Some(&req.pattern), false, false)?;
     let skip = build_skip_set(&req.skipped_dirs);
-    let files = collect_candidate_files(&base, &glob, &skip);
+    let files = collect_candidate_files(&base, &filter, &glob, &skip, true);
 
     let limit = req.limit.clamp(1, 1000);
     let mut entries: Vec<GlobFileEntry> = files
@@ -593,65 +844,74 @@ mod tests {
     use std::fs;
 
     #[test]
-    fn searches_and_globs_respecting_skips() {
-        let dir = std::env::temp_dir().join(format!("pilot-search-test-{}", std::process::id()));
+    fn filters_sensitive_and_pilotignore_before_applying_limit() {
+        let dir = std::env::temp_dir().join(format!("pilot-search-sec-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("src")).unwrap();
+        fs::create_dir_all(dir.join("vault")).unwrap();
         fs::create_dir_all(dir.join("gen")).unwrap();
-        fs::create_dir_all(dir.join("node_modules/pkg")).unwrap();
         fs::write(dir.join(".gitignore"), "gen/\n").unwrap();
-        fs::write(dir.join("src/App.java"), "class App {\n  void helloWorld() {}\n}\n").unwrap();
-        fs::write(dir.join("gen/Generated.java"), "class Generated { void helloWorld() {} }\n").unwrap();
-        fs::write(dir.join("node_modules/pkg/dep.js"), "helloWorld();\n").unwrap();
+        fs::write(dir.join(".pilotignore"), "vault/\n").unwrap();
+        // 250 lines in sensitive .env and pilotignored vault/ must NEVER consume limit or trigger truncated=true
+        let spam = "NEEDLE_TOKEN\n".repeat(250);
+        fs::write(dir.join(".env"), &spam).unwrap();
+        fs::write(dir.join("vault/secret.txt"), &spam).unwrap();
+        fs::write(dir.join("gen/Generated.java"), "class Generated { void NEEDLE_TOKEN() {} }\n").unwrap();
+        fs::write(dir.join("src/App.java"), "class App {\n  void NEEDLE_TOKEN() {}\n}\n").unwrap();
+
+        let content = search_content(&SearchContentRequest {
+            root: dir.to_string_lossy().to_string(),
+            workspace_root: Some(dir.to_string_lossy().to_string()),
+            pattern: "NEEDLE_TOKEN".to_string(),
+            glob: None,
+            context_lines: 0,
+            limit: 10,
+            skipped_dirs: vec![],
+        })
+        .unwrap();
+        assert!(!content.truncated);
+        assert_eq!(content.lines.len(), 1);
+        assert_eq!(content.lines[0].path, "src/App.java");
+
+        let ide = search_ide(&IdeSearchRequest {
+            root: dir.to_string_lossy().to_string(),
+            workspace_root: Some(dir.to_string_lossy().to_string()),
+            query: "NEEDLE_TOKEN".to_string(),
+            case_sensitive: true,
+            whole_word: true,
+            regex: false,
+            file_glob: Some("App".to_string()),
+            limit: 10,
+            preview_radius: 1,
+            skipped_dirs: vec![],
+            respect_git_ignore: false,
+        })
+        .unwrap();
+        assert!(!ide.truncated);
+        assert_eq!(ide.total_matches, 1);
+        assert_eq!(ide.items[0].path, "src/App.java");
 
         let counts = search_files(&SearchFilesRequest {
             root: dir.to_string_lossy().to_string(),
-            pattern: "helloWorld".to_string(),
-            glob: Some("*.java".to_string()),
+            workspace_root: Some(dir.to_string_lossy().to_string()),
+            pattern: "NEEDLE_TOKEN".to_string(),
+            glob: Some("!*Test.java".to_string()),
             skipped_dirs: vec![],
         })
         .unwrap();
         assert_eq!(counts.files.len(), 1);
         assert_eq!(counts.files[0].path, "src/App.java");
-        assert_eq!(counts.files[0].count, 1);
-
-        let content = search_content(&SearchContentRequest {
-            root: dir.to_string_lossy().to_string(),
-            pattern: "helloWorld".to_string(),
-            glob: None,
-            context_lines: 1,
-            limit: 50,
-            skipped_dirs: vec![],
-        })
-        .unwrap();
-        assert!(content.lines.iter().any(|l| l.path == "src/App.java" && !l.is_context));
-        assert!(!content.lines.iter().any(|l| l.path.contains("node_modules")));
 
         let globs = glob_files(&GlobFilesRequest {
             root: dir.to_string_lossy().to_string(),
-            pattern: "**/*.java".to_string(),
+            workspace_root: Some(dir.to_string_lossy().to_string()),
+            pattern: "**/*".to_string(),
             limit: 50,
             skipped_dirs: vec![],
         })
         .unwrap();
-        assert_eq!(globs.files.len(), 1);
-        assert_eq!(globs.files[0].path, "src/App.java");
-
-        let ide = search_ide(&IdeSearchRequest {
-            root: dir.to_string_lossy().to_string(),
-            query: "helloWorld".to_string(),
-            case_sensitive: true,
-            whole_word: true,
-            regex: false,
-            file_glob: Some("*.java".to_string()),
-            limit: 20,
-            preview_radius: 1,
-            skipped_dirs: vec![],
-        })
-        .unwrap();
-        assert_eq!(ide.total_matches, 1);
-        assert_eq!(ide.items[0].line, 2);
-        assert_eq!(ide.items[0].column, 8);
+        assert!(globs.files.iter().any(|f| f.path == "src/App.java"));
+        assert!(!globs.files.iter().any(|f| f.path == ".env" || f.path.starts_with("vault/")));
 
         let _ = fs::remove_dir_all(&dir);
     }
