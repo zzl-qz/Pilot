@@ -20,6 +20,8 @@ import org.slf4j.LoggerFactory;
 
 import com.pilot.core.exec.EnvironmentSanitizer;
 import com.pilot.core.exec.ProcessSupport;
+import com.pilot.core.nativebridge.FramedPtyProcess;
+import com.pilot.core.nativebridge.PilotExecClient;
 import com.pilot.core.util.HostOs;
 import com.pty4j.PtyProcess;
 import com.pty4j.PtyProcessBuilder;
@@ -120,6 +122,10 @@ public class TerminalPtyLauncher {
         boolean windows = HostOs.isWindows();
         String shell = windows ? resolveWindowsShell(System.getenv("PATH")) : resolvePosixShell(System.getenv("SHELL"));
         Map<String, String> cleanEnv = sanitizeEnvironment(System.getenv(), cols, rows);
+        LaunchResult rustPty = tryLaunchPilotExecPty(workdir, windows, shell, cleanEnv, cols, rows);
+        if (rustPty != null) {
+            return rustPty;
+        }
         LaunchResult nativePty = tryLaunchNativePty(workdir, windows, shell, cleanEnv, cols, rows);
         if (nativePty != null) {
             return nativePty;
@@ -142,6 +148,21 @@ public class TerminalPtyLauncher {
             cleanup(resizeFile);
             throw e;
         }
+    }
+
+    /** 优先通过 Rust 原生 {@code pilot-exec pty --framed} 启动跨平台 PTY/ConPTY（0ms 即时 resize，零临时文件与 JNA 风险）。 */
+    private LaunchResult tryLaunchPilotExecPty(Path workdir, boolean windows, String shell, Map<String, String> env,
+        int cols, int rows) {
+        try {
+            List<String> cmd = List.of(nativePtyCommand(windows, shell));
+            var launched = PilotExecClient.launchFramedPty(cmd, workdir, env, cols, rows);
+            if (launched.isPresent()) {
+                return new LaunchResult(launched.get(), shell, MODE_PTY, null, null);
+            }
+        } catch (IOException | RuntimeException error) {
+            LOG.debug("原生 pilot-exec PTY 启动不可用，回退 pty4j/兼容实现（shell={}）：{}", shell, error.getMessage());
+        }
+        return null;
     }
 
     /** 尝试通过 JetBrains pty4j 在 macOS / Windows ConPTY / Linux 上拉起原生伪终端，受限时返回 null 交由降级路径处理。 */
@@ -173,6 +194,14 @@ public class TerminalPtyLauncher {
     /** 同步终端尺寸：原生 pty4j 直接调用 setWinSize，降级模式走控制文件。 */
     public void resize(LaunchResult launched, int cols, int rows) {
         if (launched == null) {
+            return;
+        }
+        if (launched.process() instanceof FramedPtyProcess framed) {
+            try {
+                framed.resize(cols, rows);
+            } catch (IOException | RuntimeException error) {
+                LOG.debug("更新原生 pilot-exec PTY 窗口尺寸失败：{}", error.getMessage());
+            }
             return;
         }
         if (launched.process() instanceof PtyProcess pty) {

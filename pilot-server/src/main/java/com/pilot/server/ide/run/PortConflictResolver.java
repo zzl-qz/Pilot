@@ -11,6 +11,7 @@ import java.util.regex.Pattern;
 
 import org.springframework.stereotype.Service;
 
+import com.pilot.core.nativebridge.PilotNativeSystem;
 import com.pilot.core.util.HostOs;
 import com.pilot.kit.util.Checks;
 
@@ -54,15 +55,21 @@ public class PortConflictResolver {
     private final CommandRunner runner;
     private final boolean windows;
     private final long selfPid;
+    private final boolean allowNativeFfm;
 
     public PortConflictResolver() {
-        this(PortConflictResolver::execSystemCommand, HostOs.isWindows(), ProcessHandle.current().pid());
+        this(PortConflictResolver::execSystemCommand, HostOs.isWindows(), ProcessHandle.current().pid(), true);
     }
 
     PortConflictResolver(CommandRunner runner, boolean windows, long selfPid) {
+        this(runner, windows, selfPid, false);
+    }
+
+    private PortConflictResolver(CommandRunner runner, boolean windows, long selfPid, boolean allowNativeFfm) {
         this.runner = runner;
         this.windows = windows;
         this.selfPid = selfPid;
+        this.allowNativeFfm = allowNativeFfm;
     }
 
     /** 从 Spring Boot / Node / Vite / Python / Go 等启动日志中提取被占用的端口号。 */
@@ -85,6 +92,18 @@ public class PortConflictResolver {
     /** 探测监听指定本地 TCP 端口的进程信息。 */
     public Optional<PortOccupant> inspectPort(int port) {
         validateUserPort(port);
+        if (allowNativeFfm) {
+            var nativeInfo = PilotNativeSystem.inspectPort(port);
+            if (nativeInfo.isPresent()) {
+                PilotNativeSystem.PortOccupant info = nativeInfo.get();
+                if (!info.found() || info.pid() <= 0L) {
+                    return Optional.empty();
+                }
+                String name =
+                    info.processName() == null || info.processName().isBlank() ? "unknown" : info.processName();
+                return Optional.of(new PortOccupant(port, info.pid(), name, info.pid() == selfPid));
+            }
+        }
         try {
             if (windows) {
                 return inspectWindowsPort(port);

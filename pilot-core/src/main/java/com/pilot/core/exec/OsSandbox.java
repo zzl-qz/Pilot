@@ -18,6 +18,7 @@ import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import com.pilot.core.nativebridge.PilotExecClient;
 import com.pilot.core.util.FileTrees;
 import com.pilot.core.util.HostOs;
 import com.pilot.core.util.PilotTemp;
@@ -183,12 +184,25 @@ public final class OsSandbox {
     /** 返回当前操作系统平台支持的沙箱机制简述，供前端设置页展示跨平台能力状态。 */
     public static String platformSandboxSummary() {
         return switch (Family.current()) {
-            case MAC -> Files.isExecutable(Path.of("/usr/bin/sandbox-exec")) ? "macOS Seatbelt 就绪"
-                : "macOS 未检测到 /usr/bin/sandbox-exec";
-            case LINUX -> findBwrap(null) != null ? "Linux bubblewrap 就绪" : "Linux 未检测到 bubblewrap (bwrap)";
-            case WINDOWS -> windowsRunner() != null ? "Windows 受限令牌运行器就绪"
-                : "Windows 未找到 pilot-sandbox.exe（fail-closed：命令不会执行，可用 scripts/build-windows-sandbox.ps1 构建）";
+            case MAC -> hasNativeExecSandboxFor(Family.MAC) ? "macOS 原生 Seatbelt（pilot-exec）就绪"
+                : (Files.isExecutable(Path.of("/usr/bin/sandbox-exec")) ? "macOS Seatbelt 就绪"
+                    : "macOS 未检测到原生沙箱（pilot-exec / sandbox-exec）");
+            case LINUX -> findBwrap(null) != null ? "Linux bubblewrap 就绪" : (hasNativeExecSandboxFor(Family.LINUX)
+                ? "Linux 原生 Landlock（pilot-exec）就绪" : "Linux 未检测到 bubblewrap (bwrap) 或原生 Landlock（pilot-exec）");
+            case WINDOWS -> windowsRunner() != null ? "Windows 受限令牌运行器就绪" : (hasNativeExecSandboxFor(Family.WINDOWS)
+                ? "Windows 原生受限令牌（pilot-exec）就绪"
+                : "Windows 未找到 pilot-sandbox.exe / pilot-exec.exe（fail-closed：命令不会执行，可用 scripts/build-native.mjs 构建）");
         };
+    }
+
+    private static boolean hasNativeExecSandboxFor(Family family) {
+        String expectedOs = switch (family) {
+            case MAC -> "macos";
+            case LINUX -> "linux";
+            case WINDOWS -> "windows";
+        };
+        return PilotExecClient.probe().filter(info -> info.sandboxAvailable() && expectedOs.equalsIgnoreCase(info.os()))
+            .isPresent();
     }
 
     /** Windows 是否找到了运行器；fail-closed 模式下这决定命令能不能跑。 */
@@ -299,9 +313,9 @@ public final class OsSandbox {
      */
     public static boolean sandboxAvailable() {
         return switch (Family.current()) {
-            case WINDOWS -> windowsRunner() != null;
-            case MAC -> Files.isExecutable(Path.of("/usr/bin/sandbox-exec"));
-            case LINUX -> findBwrap(null) != null;
+            case WINDOWS -> windowsRunner() != null || hasNativeExecSandboxFor(Family.WINDOWS);
+            case MAC -> hasNativeExecSandboxFor(Family.MAC) || Files.isExecutable(Path.of("/usr/bin/sandbox-exec"));
+            case LINUX -> findBwrap(null) != null || hasNativeExecSandboxFor(Family.LINUX);
         };
     }
 
@@ -461,6 +475,13 @@ public final class OsSandbox {
 
     private static Launch mac(List<String> command, Path workspace, List<Path> writable, List<Path> locked,
         List<Path> sensitiveReads, Set<Integer> blockedPorts, boolean network, boolean readOnly) {
+        if (hasNativeExecSandboxFor(Family.MAC)) {
+            var nativeCmd = PilotExecClient.buildSandboxCommand(readOnly ? null : workspace, null, null, writable,
+                locked, sensitiveReads, blockedPorts, network, readOnly, command);
+            if (nativeCmd.isPresent()) {
+                return new Launch(nativeCmd.get(), label("macOS Seatbelt (pilot-exec)", network, readOnly), true);
+            }
+        }
         Path sandboxExec = Path.of("/usr/bin/sandbox-exec");
         if (!Files.isExecutable(sandboxExec)) {
             String reason = "隔离：未启用（找不到 /usr/bin/sandbox-exec" + (strictMode() ? "，严格沙箱模式下拒绝在本机裸跑）" : "，命令在本机执行）");
@@ -509,8 +530,20 @@ public final class OsSandbox {
         boolean readOnly, Path workdir) {
         Path runner = windowsRunner();
         if (runner == null) {
-            return refused("隔离：命令未启动（未找到 Windows 受限令牌运行器 pilot-sandbox.exe，"
-                + "先运行 scripts/build-windows-sandbox.ps1；要让命令在本机执行请显式申请脱离沙箱）");
+            if (hasNativeExecSandboxFor(Family.WINDOWS)) {
+                Path temp = sandboxTempDirectory(workspace);
+                List<Path> writeRoots = readOnly ? List.of() : windowsWriteRoots(writable, workspace);
+                List<Path> denyPaths = readOnly ? List.of() : locked.stream().filter(Files::exists).toList();
+                var nativeCmd = PilotExecClient.buildSandboxCommand(workspace, workdir, temp, writeRoots, denyPaths,
+                    List.of(), Set.of(), true, readOnly, command);
+                if (nativeCmd.isPresent()) {
+                    String modeText = readOnly ? "partial：工作区只读，只有本次私有临时目录可写，读盘和网络仍按系统原样"
+                        : "partial：写入已限制，工作区、构建缓存与本次私有临时目录可写，读盘和网络仍按系统原样";
+                    return new Launch(nativeCmd.get(), "隔离：Windows 原生受限令牌（pilot-exec，" + modeText + "）", true);
+                }
+            }
+            return refused("隔离：命令未启动（未找到 Windows 受限令牌运行器 pilot-sandbox.exe / pilot-exec.exe，"
+                + "先运行 scripts/build-native.mjs 或 scripts/build-windows-sandbox.ps1；要让命令在本机执行请显式申请脱离沙箱）");
         }
         if (!Files.isRegularFile(runner)) {
             return refused("隔离：命令未启动（Windows 写入限制运行器缺失，沙箱未能建立）");
@@ -784,10 +817,18 @@ public final class OsSandbox {
         List<Path> sensitiveReads, boolean network, boolean readOnly) {
         Path bwrap = findBwrap(workspace);
         if (bwrap == null) {
-            if (strictMode()) {
-                return refused("隔离：命令未启动（严格沙箱模式下找不到 bwrap，请先安装 bubblewrap）");
+            if (hasNativeExecSandboxFor(Family.LINUX)) {
+                var nativeCmd = PilotExecClient.buildSandboxCommand(readOnly ? null : workspace, null,
+                    sandboxTempDirectory(workspace), writable, locked, sensitiveReads, Set.of(), network, readOnly,
+                    command);
+                if (nativeCmd.isPresent()) {
+                    return new Launch(nativeCmd.get(), label("Linux Landlock (pilot-exec)", network, readOnly), true);
+                }
             }
-            return new Launch(List.copyOf(command), "隔离：未启用（找不到 bwrap，命令在本机执行。安装 bubblewrap 后才会限制文件系统）", false);
+            if (strictMode()) {
+                return refused("隔离：命令未启动（严格沙箱模式下找不到 bwrap 或原生 Landlock 运行器，请安装 bubblewrap 或构建 pilot-exec）");
+            }
+            return new Launch(List.copyOf(command), "隔离：未启用（找不到 bwrap 或原生 Landlock 运行器，命令在本机执行）", false);
         }
         return new Launch(bwrapCommand(bwrap, writable, locked, sensitiveReads, network, command),
             label("Linux bubblewrap", network, readOnly), true);

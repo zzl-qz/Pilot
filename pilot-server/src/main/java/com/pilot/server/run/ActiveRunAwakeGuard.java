@@ -11,6 +11,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
+import com.pilot.core.nativebridge.PilotNativeSystem;
 import com.pilot.core.util.HostOs;
 
 import lombok.extern.slf4j.Slf4j;
@@ -62,20 +63,27 @@ public class ActiveRunAwakeGuard implements AutoCloseable {
     private final String osName;
     private final long pid;
     private final InhibitorStarter starter;
+    private final boolean allowNativeFfm;
     private InhibitorHandle active;
     private boolean unavailable;
     private boolean closed;
 
     @Autowired
     public ActiveRunAwakeGuard(@Value("${pilot.awake.enabled:true}") boolean enabled) {
-        this(enabled, HostOs.name(), ProcessHandle.current().pid(), ActiveRunAwakeGuard::startSystemProcess);
+        this(enabled, HostOs.name(), ProcessHandle.current().pid(), ActiveRunAwakeGuard::startSystemProcess, true);
     }
 
     ActiveRunAwakeGuard(boolean enabled, String osName, long pid, InhibitorStarter starter) {
+        this(enabled, osName, pid, starter, false);
+    }
+
+    private ActiveRunAwakeGuard(boolean enabled, String osName, long pid, InhibitorStarter starter,
+        boolean allowNativeFfm) {
         this.enabled = enabled;
         this.osName = osName == null ? "" : osName;
         this.pid = pid;
         this.starter = starter == null ? ActiveRunAwakeGuard::startSystemProcess : starter;
+        this.allowNativeFfm = allowNativeFfm;
     }
 
     /** 单测或显式关闭场景使用的空实现：绝不拉起任何系统进程。 */
@@ -121,6 +129,14 @@ public class ActiveRunAwakeGuard implements AutoCloseable {
         }
         if (unavailable) {
             return;
+        }
+        if (allowNativeFfm) {
+            var nativeAwake = PilotNativeSystem.acquireAwake();
+            if (nativeAwake.isPresent() && nativeAwake.get().active()) {
+                active = new NativeFfmAwakeHandle();
+                log.debug("已通过 JDK 25 FFM 启用原生防休眠断言（backend={}）", nativeAwake.get().backend());
+                return;
+            }
         }
         Optional<List<String>> command = resolveCommand(osName, pid);
         if (command.isEmpty()) {
@@ -210,6 +226,23 @@ public class ActiveRunAwakeGuard implements AutoCloseable {
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return !process.isAlive();
+            }
+        }
+    }
+
+    private static final class NativeFfmAwakeHandle implements InhibitorHandle {
+        private volatile boolean held = true;
+
+        @Override
+        public boolean isAlive() {
+            return held;
+        }
+
+        @Override
+        public void release() {
+            if (held) {
+                held = false;
+                PilotNativeSystem.releaseAwake();
             }
         }
     }

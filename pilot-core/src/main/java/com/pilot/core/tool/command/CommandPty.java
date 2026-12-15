@@ -5,6 +5,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
+import com.pilot.core.nativebridge.PilotExecClient;
 import com.pilot.core.util.HostOs;
 
 /**
@@ -46,6 +47,12 @@ final class CommandPty {
     }
 
     static Wrapped wrap(List<String> command) {
+        if (command != null && !command.isEmpty()) {
+            var nativeWrapped = PilotExecClient.wrapRawPty(command);
+            if (nativeWrapped.isPresent()) {
+                return new Wrapped(nativeWrapped.get(), true, "终端：已启用原生 PTY/ConPTY 模式（pilot-exec）");
+            }
+        }
         return wrap(command, HostOs.isWindows(), HostOs.isMac(), System.getenv("PATH"));
     }
 
