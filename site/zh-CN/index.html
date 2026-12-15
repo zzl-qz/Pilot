@@ -3,978 +3,1593 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Pilot · 在你工作区里运行的任务执行 Agent</title>
-<meta name="description" content="Pilot 是一个用 Java 25 与 Spring Boot 4 构建、可自托管的本机任务执行与 Coding Agent。支持 12 家模型提供商适配、Web/Electron 桌面与 Android 客户端、Playwright 与 Ego Lite 浏览器自动化、25 项内置技能、跨平台文件系统沙箱（Seatbelt / bubblewrap / Windows ACL）、TS/Python SDK 与可复核完成凭证。">
-<meta name="theme-color" content="#0a0c10">
-<meta property="og:title" content="Pilot · 在你工作区里运行的任务执行 Agent">
-<meta property="og:description" content="Java 25 构建、可自托管、12 家模型适配：读仓库、改代码、驱动 Playwright / Ego Lite 测页面、跑验证并留下可复核的完成凭证。">
+<title>Pilot · 在你工作区里运行的本机任务执行 Agent</title>
+<meta name="description" content="Pilot 是基于 Java 25、Spring Boot 4.0.9、React 19 与 Electron 45 构建的本机优先、可复核任务执行与 Coding Agent。支持 Seatbelt / bubblewrap / Windows fail-closed ACL 沙箱、Playwright 与 Ego Lite 浏览器自动化、12 家模型适配、25 项内置技能与结构化完成凭证。">
+<meta name="theme-color" content="#08090b">
+<meta property="og:title" content="Pilot · 在你工作区里运行的本机任务执行 Agent">
+<meta property="og:description" content="Java 25 · Spring Boot 4.0.9 · 12 家模型适配：读仓库、原子改文件、在三平台沙箱中跑命令、驱动 Playwright 或 Ego Lite 验页面，并交付可核对的完成凭证。">
 <meta property="og:type" content="website">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='4' y1='2' x2='28' y2='30' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0' stop-color='%234F8CFF'/%3E%3Cstop offset='.55' stop-color='%233B5BFF'/%3E%3Cstop offset='1' stop-color='%236E3BFF'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='8.5' fill='url(%23g)'/%3E%3Cg transform='translate(-2.108 -2.808) scale(0.034)'%3E%3Cpath d='M370 232H457A235 180 0 0 1 482 591Q457 594 457 616V738A54 54 0 0 1 403 792H386A54 54 0 0 1 332 738V270A38 38 0 0 1 370 232ZM457 322A155 90 0 0 1 457 502Z' fill='%23FFFFFF' fill-rule='evenodd'/%3E%3C/g%3E%3C/svg%3E">
+<link rel="icon" href="../images/pilot-icon.png" type="image/png">
 <link rel="stylesheet" href="../styles.css">
 </head>
 <body>
-<a class="skip" href="#mechanics">跳到主要内容</a>
+<a class="skip" href="#showcase">跳到主要内容</a>
 
+<!-- ══ 顶栏 ═════════════════════════════════════════════════════════════════ -->
 <header class="topbar" id="topbar">
-  <a class="brand" href="#top">
-    <span class="mark" aria-hidden="true">
-      <svg viewBox="0 0 24 24" fill="none"><path d="M6 19V5h6.8a4.6 4.6 0 0 1 0 9.2H11" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/></svg>
-    </span>
-    Pilot
-    <span class="brand-sub">本机任务执行 Agent</span>
-  </a>
-  <nav class="nav" aria-label="主导航">
-    <a href="#showcase">实景</a>
-    <a href="#mechanics">机制</a>
-    <a href="#benchmarks">评测</a>
-    <a href="#permissions">安全</a>
-    <a href="#start">上手</a>
-    <a href="#docs">文档</a>
-  </nav>
-  <a class="gh gh-lang" href="../index.html" aria-label="Switch to English"><span>EN</span></a>
-  <a class="gh gh-repo" href="https://github.com/zzl-qz/Pilot" rel="noopener" aria-label="GitHub 仓库">
-    <svg viewBox="0 0 16 16" aria-hidden="true" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.4 7.4 0 0 1 2-.27c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A7.99 7.99 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
-    <span>GitHub</span>
-  </a>
+  <div class="container topbar-inner">
+    <a class="brand" href="#top">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none"><path d="M7.5 19V5.5h5.8a4.2 4.2 0 0 1 0 8.4H11" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </span>
+      Pilot
+      <span class="brand-tag">本机任务执行 Agent</span>
+    </a>
+
+    <nav class="nav" aria-label="主导航">
+      <a href="#showcase">工作台</a>
+      <a href="#mechanics">架构链路</a>
+      <a href="#benchmarks">实测基准</a>
+      <a href="#permissions">安全边界</a>
+      <a href="#start">快速上手</a>
+      <a href="#docs">文档</a>
+    </nav>
+
+    <div class="topbar-actions">
+      <a class="nav-btn" href="../index.html" aria-label="Switch to English">EN</a>
+      <a class="nav-btn" href="https://github.com/zzl-qz/Pilot" rel="noopener" aria-label="Pilot GitHub 仓库">
+        <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.4 7.4 0 0 1 2-.27c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A7.99 7.99 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+        <span>GitHub</span>
+      </a>
+    </div>
+  </div>
+  <div class="scroll-progress" id="scroll-progress" aria-hidden="true"></div>
 </header>
 
 <main id="top">
 
-  <!-- ══ Hero ═════════════════════════════════════════ -->
+  <!-- ══ 1. Hero 指挥头 + 实时工作台舞台 ════════════════════════════════════ -->
   <section class="hero">
-    <div class="hero-bg" aria-hidden="true">
-      <div class="hero-grid"></div>
-      <div class="hero-orb hero-orb-a"></div>
-      <div class="hero-orb hero-orb-b"></div>
-    </div>
+    <div class="container">
+      <div class="hero-grid">
+        <div class="hero-copy">
+          <h1>在你的工作区里<br>执行与验证。</h1>
+          <p class="hero-lede">
+            Pilot 是基于 Java 25 与 Spring Boot 4.0.9 构建的自托管任务执行与 Coding Agent。
+            读仓库、原子改文件、在三平台 OS 沙箱里跑命令、驱动 Playwright 或 Ego Lite 验页面，
+            并跨越 12 家模型提供商交付可核对的完成凭证。
+          </p>
+        </div>
 
-    <div class="hero-inner">
-      <p class="eyebrow"><span class="dot"></span>Java 25 · 自托管 · 12 家模型适配 · Web / 桌面 / Android</p>
+        <div class="hero-command">
+          <div class="install-wrap">
+            <div class="install" role="group" aria-label="安装命令">
+              <span class="install-prompt" aria-hidden="true">$</span>
+              <code>git clone https://github.com/zzl-qz/Pilot.git &amp;&amp; cd Pilot &amp;&amp; bash start.sh</code>
+              <button class="copy icon-only" type="button" data-copy="git clone https://github.com/zzl-qz/Pilot.git && cd Pilot && bash start.sh" aria-label="复制安装命令">
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.8"/><path d="M15 6H6a2 2 0 0 0-2 2v9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+              </button>
+            </div>
+          </div>
 
-      <h1>它在你自己的<br><span class="grad">工作区里执行与验证</span></h1>
+          <div class="hero-cta">
+            <a class="btn btn-primary" href="#start">
+              本机启动
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 12h13M13 6l6 6-6 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </a>
+            <a class="btn btn-secondary" href="#showcase">浏览实景工作台</a>
+          </div>
 
-      <p class="lede">
-        提交任务，Pilot 读仓库、列计划、改文件、操作内置浏览器或 Ego Lite 会话、跑完验证门禁，并把每一步证据摊开给你审阅。
-        原生适配 OpenAI、Anthropic、Gemini、DeepSeek、GLM 等 12 家模型端点，路径、权限与三平台沙箱边界全部在后端硬校验。
-      </p>
-
-      <div class="install" role="group" aria-label="安装命令">
-        <span class="install-prompt" aria-hidden="true">$</span>
-        <code>git clone https://github.com/zzl-qz/Pilot.git &amp;&amp; cd Pilot &amp;&amp; bash start.sh</code>
-        <button class="copy icon-only" data-copy="git clone https://github.com/zzl-qz/Pilot.git && cd Pilot && bash start.sh" aria-label="复制安装命令">
-          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.7"/><path d="M15 6H6a2 2 0 0 0-2 2v9" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
-        </button>
+          <p class="hero-meta-line">
+            Java 25 · Spring Boot 4.0.9 · React 19.3.1 · Electron 45.2.1 · Kotlin 2.2.21 / iroh 1.1.0 · Apache-2.0
+          </p>
+        </div>
       </div>
 
-      <div class="cta">
-        <a class="btn btn-primary" href="#start">
-          快速开始
-          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 12h13M13 6l6 6-6 6" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        </a>
-        <a class="btn btn-ghost" href="#showcase">查看实景界面</a>
-      </div>
-
-      <dl class="stats" aria-label="项目亮点">
-        <div><dt>Multi-SWE-bench (Java)</dt><dd><span class="count" data-count="75">75</span><small>%</small></dd></div>
-        <div><dt>首轮热 KV 命中</dt><dd><span class="count" data-count="94">94</span><small>.1%</small></dd></div>
-        <div><dt>内置技能</dt><dd><span class="count" data-count="25">25</span></dd></div>
-        <div><dt>Wave 4 视觉 QA</dt><dd><span class="count" data-count="36">36</span><small>/36</small></dd></div>
+      <dl class="telemetry-strip" aria-label="已验证核心工程指标">
+        <div class="telemetry-cell">
+          <dt>Multi-SWE-bench-flash (Java)</dt>
+          <dd>75.0%<em>+25 pp</em></dd>
+        </div>
+        <div class="telemetry-cell">
+          <dt>首轮跨会话热 KV 命中</dt>
+          <dd>94.14%<em>未命中 -78.1%</em></dd>
+        </div>
+        <div class="telemetry-cell">
+          <dt>Wave 4 视觉 QA 终审</dt>
+          <dd>36/36<em>9.3/10 · 60fps</em></dd>
+        </div>
+        <div class="telemetry-cell">
+          <dt>全仓集成验证门禁</dt>
+          <dd>4,925<em>0 失败</em></dd>
+        </div>
       </dl>
+
+      <!-- 实时工作台舞台：暗色 / 浅色 / 拖拽分屏对比 -->
+      <div class="hero-stage" data-ui>
+        <div class="stage-toolbar">
+          <div class="stage-id">
+            <span class="stage-status-dot" aria-hidden="true"></span>
+            <span id="hero-stage-label">Pilot 工作台 · Wave 4 暗色主题 (1440×900 @2x)</span>
+          </div>
+          <div class="stage-controls">
+            <div class="segmented" role="group" aria-label="工作台主题切换">
+              <button type="button" class="seg-btn active" data-hero-mode="dark" data-stage-label="Pilot 工作台 · Wave 4 暗色主题 (1440×900 @2x)" aria-pressed="true">暗色主题</button>
+              <button type="button" class="seg-btn" data-hero-mode="light" data-stage-label="Pilot 工作台 · Wave 4 浅色主题 (1440×900 @2x)" aria-pressed="false">浅色主题</button>
+              <button type="button" class="seg-btn" data-hero-mode="split" data-stage-label="暗色 vs 浅色分屏对比 — 拖动中轴实时切换" aria-pressed="false">分屏对比</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="hero-viewport mode-dark" id="hero-viewport" style="--split: 50%;">
+          <div class="hero-layer hero-layer-dark">
+            <img src="../images/pilot-work-product-desktop.png" width="2880" height="1800" fetchpriority="high" decoding="async" alt="Pilot 暗色桌面工作台：单行项目侧栏、已完成任务与 3 个文件编辑摘要、绿色已验证证据条及右侧 Markdown 成果验收面板">
+          </div>
+          <div class="hero-layer hero-layer-light">
+            <img src="../images/pilot-workbench-light-desktop.png" width="2880" height="1800" decoding="async" alt="Pilot 浅色桌面工作台：流式对比表格、带 CopyButton 的 TypeScript 代码块、文件改动条与底部沙箱状态栏">
+          </div>
+          <span class="split-tag split-tag-dark" aria-hidden="true">暗色</span>
+          <span class="split-tag split-tag-light" aria-hidden="true">浅色</span>
+          <div class="split-handle" aria-hidden="true">
+            <div class="split-knob">
+              <svg viewBox="0 0 24 24" fill="none"><path d="M9 7l-5 5 5 5M15 7l5 5-5 5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </div>
+          </div>
+          <input type="range" min="8" max="92" value="50" class="split-range" id="hero-split-range" aria-label="左右拖动对比暗色与浅色工作台主题">
+        </div>
+
+        <div class="stage-jump-bar">
+          <div class="jump-pills" aria-label="快速跳转至指定界面">
+            <button type="button" class="jump-pill" data-jump-slide="0">成果预览</button>
+            <button type="button" class="jump-pill" data-jump-slide="1">实时 Diff 审批</button>
+            <button type="button" class="jump-pill" data-jump-slide="2">完成凭证与 Diff</button>
+            <button type="button" class="jump-pill" data-jump-slide="4">技能与 /ego-browser</button>
+            <button type="button" class="jump-pill" data-jump-slide="5">三引擎浏览器</button>
+            <button type="button" class="jump-pill" data-jump-slide="6">定时与 Worktree</button>
+          </div>
+          <span class="stage-foot-note">React 19 真实前端实景 · 脱敏演示工作区</span>
+        </div>
+      </div>
     </div>
   </section>
 
-  <!-- ══ 技术栈流动条 ══════════════════════════════════ -->
-  <div class="marquee" aria-label="技术栈">
-    <div class="marquee-track">
-      <span>Java 25</span><i>·</i><span>Spring Boot 4</span><i>·</i><span>SQLite WAL</span><i>·</i>
-      <span>Protocol v3 消息块</span><i>·</i><span>OpenAI / Anthropic / Gemini 等 12 家模型</span><i>·</i><span>Playwright &amp; Ego Lite</span><i>·</i>
-      <span>本地抽取式压缩</span><i>·</i><span>25 项内置技能</span><i>·</i><span>Wave 4 设计系统</span><i>·</i>
-      <span>Doro 任务工作台</span><i>·</i><span>Generative UI 沙箱</span><i>·</i><span>无头 CLI 与 ACP</span><i>·</i>
-      <span>TypeScript &amp; Python SDK</span><i>·</i><span>Electron 45 &amp; Android</span><i>·</i><span>Seatbelt / bubblewrap / Windows ACL</span><i>·</i>
-      <span aria-hidden="true">Java 25</span><i aria-hidden="true">·</i><span aria-hidden="true">Spring Boot 4</span><i aria-hidden="true">·</i>
-      <span aria-hidden="true">SQLite WAL</span><i aria-hidden="true">·</i><span aria-hidden="true">Protocol v3 消息块</span><i aria-hidden="true">·</i>
-      <span aria-hidden="true">OpenAI / Anthropic / Gemini 等 12 家模型</span><i aria-hidden="true">·</i><span aria-hidden="true">Playwright &amp; Ego Lite</span><i aria-hidden="true">·</i>
-      <span aria-hidden="true">本地抽取式压缩</span><i aria-hidden="true">·</i><span aria-hidden="true">25 项内置技能</span><i aria-hidden="true">·</i>
-      <span aria-hidden="true">Wave 4 设计系统</span><i aria-hidden="true">·</i><span aria-hidden="true">Doro 任务工作台</span><i aria-hidden="true">·</i>
-      <span aria-hidden="true">Generative UI 沙箱</span><i aria-hidden="true">·</i><span aria-hidden="true">无头 CLI 与 ACP</span><i aria-hidden="true">·</i>
-      <span aria-hidden="true">TypeScript &amp; Python SDK</span><i aria-hidden="true">·</i><span aria-hidden="true">Electron 45 &amp; Android</span><i aria-hidden="true">·</i>
-      <span aria-hidden="true">Seatbelt / bubblewrap / Windows ACL</span><i aria-hidden="true">·</i>
-    </div>
-  </div>
+  <!-- ══ 2. 交互式多视图产品影院 (#showcase) ════════════════════════════════ -->
+  <section class="band band-alt" id="showcase">
+    <div class="container">
+      <header class="section-header reveal">
+        <h2>七组桌面实景界面，<br>外加移动端。</h2>
+        <p>
+          所有截图均直接采集自通过 12 月 8 日 Wave 4 视觉 QA 终审的 <code>pilot-web</code> 真实前端
+          （<code>36/36 APPROVE</code>、0 处 DOM 重叠、0 处 WCAG 2.1 AA 对比度失败、<code>P99 16.8ms</code> 60fps 流式渲染）。
+          点击画面或按方向键即可全屏放大检视 Retina 细节。
+        </p>
+      </header>
 
-  <!-- ══ 实景界面画廊 ══════════════════════════════════ -->
-  <section class="section" id="showcase">
-    <header class="section-head">
-      <p class="kicker">实景界面</p>
-      <h2>为真实工程打磨的工作台——暗色、浅色与移动端</h2>
-      <p class="sub">
-        通过 Wave 4 视觉 QA 终审（36 组 Chromium 与 Electron 场景 <code>VERDICT: APPROVE</code>——0 DOM 重叠、
-        0 处 WCAG 2.1 AA 对比度失败、60fps 流式输出 <code>P99 16.8ms</code>、纯中性暗色表面）。
-      </p>
-    </header>
-
-    <figure class="showcase-hero reveal">
-      <div class="shot-bar">
-        <span class="shot-dots" aria-hidden="true"><i></i><i></i><i></i></span>
-        <span class="shot-bar-title">Pilot 工作台 · 桌面暗色主题 (1440×900 @2x)</span>
-        <span class="shot-pill">成果预览与已验证证据</span>
-      </div>
-      <div class="shot-media">
-        <img src="../images/pilot-work-product-desktop.png" width="2880" height="1800" fetchpriority="high" decoding="async" alt="Pilot 暗色桌面工作台：左侧项目树与单行状态环，中间展示已完成任务及 3 个文件编辑摘要与绿色已验证证据条，右侧成果面板预览验收报告">
-      </div>
-      <figcaption class="shot-caption">
-        <div>
-          <h3>桌面暗色工作台与成果验收面板</h3>
-          <p>单行侧栏状态环与常驻时间戳、文件改动摘要（<code>+26 -2</code>）、检查通过记录、绿色「已验证」证据条，以及右侧并排 Markdown 成果预览与审阅。</p>
-        </div>
-      </figcaption>
-    </figure>
-
-    <div class="showcase-grid">
-      <figure class="shot-card spot reveal">
-        <div class="shot-media shot-media-light">
-          <img src="../images/pilot-workbench-light-desktop.png" width="2880" height="1800" loading="lazy" decoding="async" alt="Pilot 浅色桌面工作台：清晰日间对比度、实时流式回复、结构化对比表格、带复制按钮的 TypeScript 代码块与底部沙箱模型状态栏">
-        </div>
-        <figcaption class="shot-card-body">
-          <div class="shot-card-head">
-            <h3>浅色主题工作台</h3>
-            <span class="shot-tag">日间高对比度</span>
-          </div>
-          <p>清晰的日间高对比度排版，支持流式 Markdown 指标表格、带 <code>CopyButton</code> 的语法高亮代码块、文件改动条及底部沙箱/模型/上下文状态栏。</p>
-        </figcaption>
-      </figure>
-
-      <figure class="shot-card spot reveal">
-        <div class="shot-media">
-          <img src="../images/pilot-inbox-desktop.png" width="2880" height="1800" loading="lazy" decoding="async" alt="Pilot 桌面侧栏状态环与实时审批栏：包含执行中指示器、待批准与待选择胶囊、筛选标签及带 Diff 预览的沙箱内编辑审批面板">
-        </div>
-        <figcaption class="shot-card-body">
-          <div class="shot-card-head">
-            <h3>侧栏状态环与实时 Diff 审批</h3>
-            <span class="shot-tag">人在回路确认</span>
-          </div>
-          <p>Antigravity/Codex 风格单行旋转指示器、常驻时间戳、红/蓝「待批准」「待选择」胶囊，配合沙箱内逐行 Diff 审批栏与授权范围按钮。</p>
-        </figcaption>
-      </figure>
-
-      <figure class="shot-card spot reveal">
-        <div class="shot-media">
-          <img src="../images/pilot-result-detail-desktop.png" width="2880" height="1800" loading="lazy" decoding="async" alt="Pilot 桌面完成凭证卡片与变更审阅面板：展示 4/4 计划与 3 项检查通过、工作区指纹已验证条以及右侧 Java 文件统一 Diff 视图">
-        </div>
-        <figcaption class="shot-card-body">
-          <div class="shot-card-head">
-            <h3>完成凭证卡片与变更 Diff 审阅</h3>
-            <span class="shot-tag">可核对账本</span>
-          </div>
-          <p>绿色完成汇总卡集中呈现计划进度、改动文件数与验证门禁结果，右侧变更面板直接对比统一/分栏语法高亮 Diff 与工作区指纹。</p>
-        </figcaption>
-      </figure>
-
-      <figure class="shot-card spot reveal">
-        <div class="shot-media">
-          <img src="../images/pilot-skills-composer-desktop.png" width="2880" height="1800" loading="lazy" decoding="async" alt="Pilot 输入框斜杠命令与技能弹窗：高亮 /ego-browser 技能，并展示已安装技能、/boost 模式、按需高级模式提示与附件草稿">
-        </div>
-        <figcaption class="shot-card-body">
-          <div class="shot-card-head">
-            <h3>输入框技能菜单与 <code>/ego-browser</code></h3>
-            <span class="shot-tag">25 内置 + 外部兼容</span>
-          </div>
-          <p>键入 <code>/</code> 即刻检索内置与外部兼容技能（<code>/ego-browser</code>、<code>/design-review</code>、<code>/spring-audit</code>）及协作模式（<code>/boost</code>、<code>/swarm</code>），支持草稿附件卡片。</p>
-        </figcaption>
-      </figure>
-
-      <figure class="shot-card spot reveal">
-        <div class="shot-media">
-          <img src="../images/pilot-browser-ego-desktop.png" width="2880" height="1800" loading="lazy" decoding="async" alt="Pilot 浏览器设置面板：展示内置 Stealth、本机 Chrome (CDP) 与已激活的 Ego Lite 桥接三引擎热切换，以及检测到的运行时版本与持久化档案开关">
-        </div>
-        <figcaption class="shot-card-body">
-          <div class="shot-card-head">
-            <h3>浏览器自动化与 Ego Lite 桥接</h3>
-            <span class="shot-tag">三引擎免重启热切</span>
-          </div>
-          <p>免重启在内置 Stealth Playwright、仅本机回环 Chrome CDP 与 Ego Lite 桥接间热切换，并支持单轮 <code>/ego-browser</code> 路由与毫秒级人工接管。</p>
-        </figcaption>
-      </figure>
-
-      <figure class="shot-card spot reveal">
-        <div class="shot-media">
-          <img src="../images/pilot-schedules-automation-desktop.png" width="2880" height="1800" loading="lazy" decoding="async" alt="Pilot 定时任务弹窗：展示待执行、等待唤醒、已完成与需要处理四种状态的自动化任务，含隔离 worktree 路径、模型预设与推理力度及执行历史">
-        </div>
-        <figcaption class="shot-card-body">
-          <div class="shot-card-head">
-            <h3>定时任务与自动化巡检工作台</h3>
-            <span class="shot-tag">Worktree 隔离</span>
-          </div>
-          <p>按任务状态集中管理周期巡检与唤醒任务，支持独立模型预设、推理力度（<code>high</code>）、隔离 git worktree 基线与历史执行追踪。</p>
-        </figcaption>
-      </figure>
-    </div>
-
-    <div class="showcase-mobile reveal">
-      <div class="showcase-mobile-head">
-        <h3>窄屏移动端任务收件箱（暗色与浅色）</h3>
-        <p>在 <code>390×844 @2x</code> 移动端或加密 QUIC 的 Android 伴侣端随时核对验收清单、隔离 worktree 提交与改动摘要。</p>
-      </div>
-      <div class="showcase-mobile-grid">
-        <figure class="mobile-shot">
-          <div class="phone-bezel">
-            <img src="../images/pilot-result-detail-mobile.png" width="780" height="1688" loading="lazy" decoding="async" alt="Pilot 移动端暗色主题任务收件箱详情：展示状态筛选标签、目标核验通过徽章与隔离 worktree 验收条目">
-          </div>
-          <figcaption>
-            <strong>移动端暗色主题</strong>
-            状态筛选、目标核验通过徽章与隔离 git worktree 提交依据一览无余。
-          </figcaption>
-        </figure>
-        <figure class="mobile-shot">
-          <div class="phone-bezel">
-            <img src="../images/pilot-result-detail-light-mobile.png" width="780" height="1688" loading="lazy" decoding="async" alt="Pilot 移动端浅色主题任务收件箱详情：日间高对比度排版、目标核验通过徽章与隔离 worktree 验收清单">
-          </div>
-          <figcaption>
-            <strong>移动端浅色主题</strong>
-            与暗色视图完全对齐的日间高对比度界面，通过 WCAG 2.1 AA 文本对比度校验。
-          </figcaption>
-        </figure>
-      </div>
-    </div>
-
-    <p class="showcase-footnote">
-      以上截图均直接采集自当前 React 19 <code>pilot-web</code> 真实前端，基于脱敏示例工作区（<code>acme-api</code>、<code>checkout-web</code>）与模拟 API 数据生成，不含任何个人隐私或真实密钥。
-    </p>
-  </section>
-
-  <!-- ══ 交互界面 ═════════════════════════════════════ -->
-  <section class="section" id="demo">
-    <header class="section-head">
-      <p class="kicker">交互式事件流模拟</p>
-      <h2>过程本身就是证据</h2>
-      <p class="sub">体验 Web、桌面与移动端共享的同一套事件流契约——逐条工具调用、零轮询审批挂起与双指纹校验检查点回退。</p>
-    </header>
-
-    <div class="app-frame reveal">
-      <div class="app-tabs" role="tablist" aria-label="界面视图">
-        <button role="tab" id="tab-run" aria-selected="true" aria-controls="panel-run" data-panel="panel-run" class="tab active">
-          <span class="tab-dot"></span>运行与事件
+      <div class="cinema-tabs" role="tablist" data-custom-tabs aria-label="桌面端工作台视图">
+        <button type="button" role="tab" class="cinema-tab active" aria-selected="true"
+          data-src="../images/pilot-work-product-desktop.png"
+          data-alt="Pilot 暗色桌面工作台：左侧项目树与单行状态环，中间展示已完成任务及 3 个文件编辑摘要与绿色已验证证据条，右侧成果面板预览验收报告"
+          data-badge="Wave 4 暗色 · 成果验收"
+          data-title="成果面板与已验证证据条"
+          data-desc="单行项目侧栏与常驻时间戳、文件改动摘要（+26 -2）、检查记录折叠条、绿色「已验证」证据条，以及右侧并排 Markdown 验收报告预览。"
+          data-file="pilot-work-product-desktop.png · 2880×1800"
+          data-specs="纯中性暗色表面，零泛蓝底色，长时编码不刺眼||绿色「已验证」条在校验后再改文件时自动失效为 STALE||右侧并排预览 Markdown 成果交付物并支持一键导出||底部常驻沙箱模式、当前模型、上下文占比与本次花费">
+          成果与证据
         </button>
-        <button role="tab" id="tab-approve" aria-selected="false" aria-controls="panel-approve" data-panel="panel-approve" class="tab" tabindex="-1">
-          <span class="tab-dot"></span>审批挂起
+
+        <button type="button" role="tab" class="cinema-tab" aria-selected="false" tabindex="-1"
+          data-src="../images/pilot-inbox-desktop.png"
+          data-alt="Pilot 桌面侧栏状态环与实时审批栏：包含执行中指示器、待批准与待选择胶囊、筛选标签及带 Diff 预览的沙箱内编辑审批面板"
+          data-badge="人在回路 · 实时审批栏"
+          data-title="侧栏状态环与沙箱内 Diff 审批"
+          data-desc="Antigravity/Codex 风格单行旋转状态环、红/蓝「待批准」「待选择」胶囊，配合沙箱内逐行统一 Diff 审批栏与作用域授权按钮。"
+          data-file="pilot-inbox-desktop.png · 2880×1800"
+          data-specs="执行线程停在 CompletableFuture.join() 上，零轮询 CPU 开销||写入磁盘前直接展示逐行统一 Diff 差异预览||支持拒绝并附原因、仅本会话允许或本工作区始终允许||默认 300 秒无人响应自动按拒绝（fail-closed）处理">
+          侧栏与实时审批
         </button>
-        <button role="tab" id="tab-rewind" aria-selected="false" aria-controls="panel-rewind" data-panel="panel-rewind" class="tab" tabindex="-1">
-          <span class="tab-dot"></span>检查点回退
+
+        <button type="button" role="tab" class="cinema-tab" aria-selected="false" tabindex="-1"
+          data-src="../images/pilot-result-detail-desktop.png"
+          data-alt="Pilot 桌面完成凭证卡片与变更审阅面板：展示 4/4 计划与 3 项检查通过、工作区指纹已验证条以及右侧 Java 文件统一 Diff 视图"
+          data-badge="完成凭证 · 变更审阅"
+          data-title="完成凭证卡片与代码 Diff 面板"
+          data-desc="绿色完成汇总卡集中呈现 4/4 计划进度、改动文件数与验证门禁通过记录，右侧变更面板直接对比语法高亮统一/分栏 Diff 与工作区指纹。"
+          data-file="pilot-result-detail-desktop.png · 2880×1800"
+          data-specs="计划项、改动文件与测试退出码全部由不可变事件流直接汇总||工作区 SHA-256 指纹条证明检查通过后没有未核验改动||右侧变更抽屉支持统一与分栏语法高亮 Diff 审阅||受 pilot.policy.yaml 约束，可导出便携交接胶囊">
+          完成凭证与 Diff
+        </button>
+
+        <button type="button" role="tab" class="cinema-tab" aria-selected="false" tabindex="-1"
+          data-src="../images/pilot-workbench-light-desktop.png"
+          data-alt="Pilot 浅色桌面工作台：清晰日间对比度、实时流式回复、结构化对比表格、带复制按钮的 TypeScript 代码块与底部沙箱模型状态栏"
+          data-badge="Wave 4 浅色 · 日间对比度"
+          data-title="浅色主题流式工作台"
+          data-desc="全项通过 WCAG 2.1 AA 对比度校验的日间浅色主题，60fps 流畅渲染 Markdown 对比表格、带 CopyButton 的语法高亮代码块与文件改动条。"
+          data-file="pilot-workbench-light-desktop.png · 2880×1800"
+          data-specs="流式输出帧耗时 P99 16.8ms，0 帧超过 33.3ms（稳定 60fps）||深/浅色全套界面 0 处 WCAG 2.1 AA 文本对比度失败||代码块内置一键复制按钮（CopyButton）与语言行数标注||底部文件改动条点击即可直达右侧审阅面板">
+          浅色工作台
+        </button>
+
+        <button type="button" role="tab" class="cinema-tab" aria-selected="false" tabindex="-1"
+          data-src="../images/pilot-skills-composer-desktop.png"
+          data-alt="Pilot 输入框斜杠命令与技能弹窗：高亮 /ego-browser 技能，并展示已安装技能、/boost 模式、按需高级模式提示与附件草稿"
+          data-badge="25 内置 + 外部兼容技能"
+          data-title="斜杠技能菜单与 /ego-browser"
+          data-desc="在输入框键入 / 即刻检索 25 项内置技能、自动发现的外部兼容目录（~/.agents、~/.claude、~/.cursor）、/ego-browser 路由以及 /boost、/swarm 模式。"
+          data-file="pilot-skills-composer-desktop.png · 2880×1800"
+          data-specs="25 项内置技能随 pilot-core/src/main/resources/skills/ 打包发布||自动兼容发现 ~/.agents、~/.agent、~/.claude、~/.cursor 技能目录||支持 /<name> 回落唤起、项目 AGENTS.md 与草稿附件上下文||支持 Shift+Tab 切换消息级只读 /plan 与执行模式">
+          技能与 /ego-browser
+        </button>
+
+        <button type="button" role="tab" class="cinema-tab" aria-selected="false" tabindex="-1"
+          data-src="../images/pilot-browser-ego-desktop.png"
+          data-alt="Pilot 浏览器设置面板：展示内置 Stealth、本机 Chrome (CDP) 与已激活的 Ego Lite 桥接三引擎热切换，以及检测到的运行时版本与持久化档案开关"
+          data-badge="三引擎免重启热切 · Ego Lite"
+          data-title="浏览器设置与 Ego Lite 桥接"
+          data-desc="免重启在内置 Stealth Playwright、仅本机回环 Chrome CDP 与 Ego Lite 桥接间热切换，继续受 Pilot 域名护栏、宿主保存归因与 Take Control 保护。"
+          data-file="pilot-browser-ego-desktop.png · 2880×1800"
+          data-specs="自动探测本机 Ego Lite 运行时版本与 127.0.0.1 回环 CDP 端点||支持单轮 /ego-browser 路由并在回合结束后经 releaseTurnControl 归还控制权||宿主侧保存归因校验 + 支付页自动暂停交人处理||持久化浏览器档案开关与 .replay.json 操作录像">
+          三引擎浏览器
+        </button>
+
+        <button type="button" role="tab" class="cinema-tab" aria-selected="false" tabindex="-1"
+          data-src="../images/pilot-schedules-automation-desktop.png"
+          data-alt="Pilot 定时任务弹窗：展示待执行、等待唤醒、已完成与需要处理四种状态的自动化任务，含隔离 worktree 路径、模型预设与推理力度及执行历史"
+          data-badge="Cron 定时巡检 · Worktree 隔离"
+          data-title="定时任务与隔离 Worktree 工作台"
+          data-desc="按待执行、等待唤醒、已完成与需要处理四种状态集中管理 5 字段 Cron 周期任务，每个任务独立绑定模型预设、推理力度与隔离 git worktree。"
+          data-file="pilot-schedules-automation-desktop.png · 2880×1800"
+          data-specs="每个定时任务运行在独立 git worktree，不污染主工作区分支||支持按任务指定独立模型预设、推理力度（high）与基线提交||历史执行记录自动高亮需人工介入或失败的巡检项||与 Doro 可执行任务工作台及多智能体并行子代理无缝协同">
+          定时与 Worktree
         </button>
       </div>
 
-      <!-- 视图 1：运行与事件 -->
-      <div class="app-body" id="panel-run" role="tabpanel" aria-labelledby="tab-run">
-        <aside class="app-side">
-          <div class="side-group">
-            <p class="side-label">项目</p>
-            <p class="side-project">Pilot <span class="side-badge">3 对话</span></p>
+      <div class="cinema-shell reveal" data-ui>
+        <div class="cinema-stage">
+          <div class="cinema-stage-bar">
+            <span id="cinema-filename">pilot-work-product-desktop.png · 2880×1800</span>
+            <div class="cinema-stage-actions">
+              <span class="cinema-counter" id="cinema-counter">01 / 07</span>
+              <button type="button" class="icon-btn" id="cinema-prev" aria-label="上一张工作台视图">
+                <svg viewBox="0 0 24 24" fill="none"><path d="M15 6l-6 6 6 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+              <button type="button" class="icon-btn" id="cinema-next" aria-label="下一张工作台视图">
+                <svg viewBox="0 0 24 24" fill="none"><path d="M9 6l6 6-6 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+              <button type="button" class="icon-btn" id="cinema-zoom-btn" aria-label="全屏查看高清 Retina 原图">
+                <svg viewBox="0 0 24 24" fill="none"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                <span>全屏</span>
+              </button>
+            </div>
           </div>
-          <ul class="side-list">
-            <li class="active">
-              <span class="side-title">修复登录失败提示</span>
-              <span class="side-meta">12 事件 · 刚才</span>
-            </li>
-            <li>
-              <span class="side-title">补充注册页测试</span>
-              <span class="side-meta">3 事件 · 8 分钟前</span>
-            </li>
-            <li>
-              <span class="side-title">梳理 SSE 重连流程</span>
-              <span class="side-meta">已归档</span>
-            </li>
+
+          <button type="button" class="cinema-frame-btn" id="cinema-frame-btn" aria-label="点击全屏放大查看当前工作台截图">
+            <img id="cinema-img" src="../images/pilot-work-product-desktop.png" width="2880" height="1800" loading="lazy" decoding="async" alt="Pilot 暗色桌面工作台：左侧项目树与单行状态环，中间展示已完成任务及 3 个文件编辑摘要与绿色已验证证据条，右侧成果面板预览验收报告">
+            <span class="cinema-zoom-hint" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              点击查看 Retina 原图
+            </span>
+          </button>
+        </div>
+
+        <aside class="cinema-info" aria-live="polite">
+          <span class="cinema-badge" id="cinema-badge">Wave 4 暗色 · 成果验收</span>
+          <h3 id="cinema-title">成果面板与已验证证据条</h3>
+          <p id="cinema-desc">
+            单行项目侧栏与常驻时间戳、文件改动摘要（+26 -2）、检查记录折叠条、绿色「已验证」证据条，
+            以及右侧并排 Markdown 验收报告预览。
+          </p>
+          <ul class="spec-list" id="cinema-specs">
+            <li>纯中性暗色表面，零泛蓝底色，长时编码不刺眼</li>
+            <li>绿色「已验证」条在校验后再改文件时自动失效为 STALE</li>
+            <li>右侧并排预览 Markdown 成果交付物并支持一键导出</li>
+            <li>底部常驻沙箱模式、当前模型、上下文占比与本次花费</li>
           </ul>
+          <div class="cinema-info-foot">
+            <span>Wave 4 视觉 QA · 36/36 通过</span>
+            <span>放大支持 ESC / ← / →</span>
+          </div>
         </aside>
+      </div>
 
-        <div class="app-main">
-          <div class="msg user">
-            <span class="msg-role">你</span>
-            <p>修复登录失败时的提示文案，保持登录 API 兼容。</p>
+      <!-- 7 视图缩略图胶片条 -->
+      <div class="filmstrip reveal" aria-label="工作台视图缩略图切换">
+        <button type="button" class="thumb active" aria-pressed="true">
+          <img src="../images/pilot-work-product-desktop.png" width="2880" height="1800" loading="lazy" decoding="async" alt="">
+          <span>成果与证据</span>
+        </button>
+        <button type="button" class="thumb" aria-pressed="false">
+          <img src="../images/pilot-inbox-desktop.png" width="2880" height="1800" loading="lazy" decoding="async" alt="">
+          <span>实时审批</span>
+        </button>
+        <button type="button" class="thumb" aria-pressed="false">
+          <img src="../images/pilot-result-detail-desktop.png" width="2880" height="1800" loading="lazy" decoding="async" alt="">
+          <span>完成与 Diff</span>
+        </button>
+        <button type="button" class="thumb" aria-pressed="false">
+          <img src="../images/pilot-workbench-light-desktop.png" width="2880" height="1800" loading="lazy" decoding="async" alt="">
+          <span>浅色主题</span>
+        </button>
+        <button type="button" class="thumb" aria-pressed="false">
+          <img src="../images/pilot-skills-composer-desktop.png" width="2880" height="1800" loading="lazy" decoding="async" alt="">
+          <span>技能菜单</span>
+        </button>
+        <button type="button" class="thumb" aria-pressed="false">
+          <img src="../images/pilot-browser-ego-desktop.png" width="2880" height="1800" loading="lazy" decoding="async" alt="">
+          <span>三引擎浏览器</span>
+        </button>
+        <button type="button" class="thumb" aria-pressed="false">
+          <img src="../images/pilot-schedules-automation-desktop.png" width="2880" height="1800" loading="lazy" decoding="async" alt="">
+          <span>定时任务</span>
+        </button>
+      </div>
+
+      <!-- 移动端伴侣舞台 -->
+      <div class="mobile-stage reveal" data-ui>
+        <div class="mobile-copy">
+          <h3>随时在手机上审阅审批与改动。</h3>
+          <p>
+            窄屏响应式任务收件箱（<code>390×844 @2x</code>）配套可选 Android 伴侣客户端
+            （<code>0.2.7-preview</code>，Kotlin 2.2.21，Jetpack Compose），通过 <code>iroh 1.1.0</code>
+            加密 QUIC 连接你的电脑。代码执行与模型 API Key 全程只留在宿主电脑，不落手机。
+          </p>
+
+          <div class="segmented" role="group" aria-label="移动端预览视角">
+            <button type="button" class="seg-btn active" data-mobile-mode="both" aria-pressed="true">双主题并排</button>
+            <button type="button" class="seg-btn" data-mobile-mode="dark" aria-pressed="false">仅暗色</button>
+            <button type="button" class="seg-btn" data-mobile-mode="light" aria-pressed="false">仅浅色</button>
           </div>
 
-          <div class="msg agent">
-            <span class="msg-role">Pilot <span class="msg-tag">run_8f2c</span></span>
-            <p>先定位错误提示的来源，再改文案并跑相关测试。</p>
+          <dl class="mobile-facts">
+            <div>
+              <dt>通信协议</dt>
+              <dd>pilot/remote/2 · iroh 1.1.0 QUIC</dd>
+            </div>
+            <div>
+              <dt>密钥边界</dt>
+              <dd>手机端零模型 API Key 落盘</dd>
+            </div>
+          </dl>
+        </div>
 
-            <div class="tool">
-              <span class="tool-name">read_file</span>
-              <span class="tool-arg">src/main/java/com/acme/auth/LoginController.java</span>
-              <span class="tool-time">38ms</span>
-            </div>
-            <div class="tool">
-              <span class="tool-name">search_text</span>
-              <span class="tool-arg">pattern=errorMessage</span>
-              <span class="tool-time">12ms</span>
-            </div>
-            <div class="tool">
-              <span class="tool-name">edit_file</span>
-              <span class="tool-arg">LoginController.java  +4 −2</span>
-              <span class="tool-time ok">已审批</span>
-            </div>
-            <div class="tool">
-              <span class="tool-name">run_command</span>
-              <span class="tool-arg">mvn -q test</span>
-              <span class="tool-time ok">exit 0</span>
-            </div>
+        <div class="mobile-phones" id="mobile-phones">
+          <figure class="phone-item" data-theme="dark">
+            <button type="button" class="phone-btn"
+              data-title="移动端任务收件箱 · 暗色主题"
+              data-desc="390×844 @2x 暗色移动端收件箱：状态筛选标签、目标核验通过徽章与隔离 git worktree 提交依据一览无余。"
+              data-file="pilot-result-detail-mobile.png · 780×1688"
+              aria-label="放大查看移动端暗色主题任务收件箱截图">
+              <img src="../images/pilot-result-detail-mobile.png" width="780" height="1688" decoding="async" alt="Pilot 移动端暗色主题任务收件箱详情：展示状态筛选标签、目标核验通过徽章与隔离 worktree 验收条目">
+            </button>
+            <figcaption><strong>暗色移动端</strong> · 验收清单与 worktree 依据</figcaption>
+          </figure>
 
-            <p class="msg-done">
-              改了 1 个文件，验证 <code>mvn -q test → exit 0</code>。
-              计划 3/3 完成，没有越过你设置的「保持 API 兼容」约束。
+          <figure class="phone-item" data-theme="light">
+            <button type="button" class="phone-btn"
+              data-title="移动端任务收件箱 · 浅色主题"
+              data-desc="390×844 @2x 浅色移动端收件箱：与暗色视图完全对齐的日间高对比度界面，通过 WCAG 2.1 AA 校验。"
+              data-file="pilot-result-detail-light-mobile.png · 780×1688"
+              aria-label="放大查看移动端浅色主题任务收件箱截图">
+              <img src="../images/pilot-result-detail-light-mobile.png" width="780" height="1688" decoding="async" alt="Pilot 移动端浅色主题任务收件箱详情：日间高对比度排版、目标核验通过徽章与隔离 worktree 验收清单">
+            </button>
+            <figcaption><strong>浅色移动端</strong> · WCAG 2.1 AA 日间高对比度</figcaption>
+          </figure>
+        </div>
+      </div>
+
+      <p class="showcase-footnote">
+        以上全部 9 组实景图均直接采集自当前 React 19 <code>pilot-web</code> 真实前端，使用脱敏演示工作区（<code>acme-api</code>、<code>checkout-web</code>）与模拟 API 数据，不含任何个人隐私或真实密钥。
+      </p>
+    </div>
+  </section>
+
+  <!-- ══ 3. 交互式五阶段执行架构链路 (#mechanics) ═══════════════════════════ -->
+  <section class="band" id="mechanics">
+    <div class="container">
+      <header class="section-header reveal">
+        <h2>从输入到可核对凭证的五段执行链路。</h2>
+        <p>
+          点击下方任意执行阶段，查看真实 Java 类契约、不可绕过的安全不变量，以及 Web / 桌面 / Android
+          三端共享的 <code>protocol=3</code> 结构化事件流。
+        </p>
+      </header>
+
+      <div class="pipeline-rail" role="tablist" aria-label="执行架构五阶段">
+        <button type="button" role="tab" id="ptab-1" class="pipe-step active" aria-selected="true" aria-controls="ppanel-1" data-panel="ppanel-1">
+          <span class="pipe-step-title">上下文与预定位</span>
+          <span class="pipe-step-sub">PreFlightLocator · 94.14% KV</span>
+        </button>
+        <button type="button" role="tab" id="ptab-2" class="pipe-step" aria-selected="false" aria-controls="ppanel-2" data-panel="ppanel-2" tabindex="-1">
+          <span class="pipe-step-title">工具与沙箱执行</span>
+          <span class="pipe-step-sub">PathValidator · 三平台隔离</span>
+        </button>
+        <button type="button" role="tab" id="ptab-3" class="pipe-step" aria-selected="false" aria-controls="ppanel-3" data-panel="ppanel-3" tabindex="-1">
+          <span class="pipe-step-title">验证与收尾门禁</span>
+          <span class="pipe-step-sub">CompletionGate · STALE 失效</span>
+        </button>
+        <button type="button" role="tab" id="ptab-4" class="pipe-step" aria-selected="false" aria-controls="ppanel-4" data-panel="ppanel-4" tabindex="-1">
+          <span class="pipe-step-title">浏览器与技能体系</span>
+          <span class="pipe-step-sub">Ego Lite · 25 项内置技能</span>
+        </button>
+        <button type="button" role="tab" id="ptab-5" class="pipe-step" aria-selected="false" aria-controls="ppanel-5" data-panel="ppanel-5" tabindex="-1">
+          <span class="pipe-step-title">多智能体与同步恢复</span>
+          <span class="pipe-step-sub">Worktree · Shadow Git · 12 厂商</span>
+        </button>
+      </div>
+
+      <div class="pipeline-deck reveal">
+        <!-- 阶段 1 -->
+        <div class="pipe-panel" id="ppanel-1" role="tabpanel" aria-labelledby="ptab-1">
+          <div class="pipe-left">
+            <h3>毫秒级预定位与前缀保活上下文引擎</h3>
+            <p>
+              开始编辑前，<code>PreFlightLocator</code>（<code>0–7 ms</code>，均值 <code>2.8 ms</code>）先检索增量
+              <code>CodeIndex</code> / <code>CodeGraph</code>，并按路径加载 <code>AGENTS.md</code> 与子目录规则。
+              预算 80% 以下保持严格只追加（只追加 KV 命中率 <code>98.06%</code>）；跨过 90% 预压线时由本地抽取式压缩折叠旧轮次，绝不白白打穿热前缀。
+            </p>
+            <div class="class-pills">
+              <code>PreFlightLocator</code>
+              <code>CodeIndex</code>
+              <code>ContextBudget</code>
+              <code>ProjectRuleLoader</code>
+              <code>MemoryStore</code>
+            </div>
+            <div class="code-box">
+              <div class="code-box-head">
+                <strong>ContextBudget.java</strong>
+                <span>第 125 行 · 四层 (80/86/90/96%)</span>
+              </div>
+              <pre><code><span class="c-cm">// 跨过预压线先只读预演：本地压不回去就先保住热前缀做摘要</span>
+<span class="c-kw">boolean</span> compactFirst = !compactCircuitOpen
+    &amp;&amp; !inBackoff(messages, overhead)
+    &amp;&amp; usage(messages, charsLimit, tokensLimit, overhead)
+       &gt;= PRE_COMPACT_RATIO
+    &amp;&amp; !localCleanupSuffices(
+        messages, tokensLimit, charsLimit, overhead, boundary);
+<span class="c-kw">if</span> (!compactFirst) {
+    pruneAndTruncate(
+        messages, tokensLimit, charsLimit, overhead, boundary);
+}</code></pre>
+            </div>
+          </div>
+
+          <div class="pipe-right">
+            <div class="trace-head">
+              <strong>结构化事件流</strong>
+              <span class="trace-pill">protocol=3 · SSE</span>
+            </div>
+            <ul class="trace-list">
+              <li class="trace-row"><span class="trace-evt">run.started</span><span class="trace-detail">session=acme-api · budget=128k · mode=AUTO</span><span class="trace-meta">0.0ms</span></li>
+              <li class="trace-row"><span class="trace-evt">preflight.hit</span><span class="trace-detail">PreFlightLocator → TokenBucketLimiter.java</span><span class="trace-meta">2.8ms</span></li>
+              <li class="trace-row"><span class="trace-evt">rules.loaded</span><span class="trace-detail">AGENTS.md + src/gateway/rules.md</span><span class="trace-meta">4.1ms</span></li>
+              <li class="trace-row"><span class="trace-evt ok">kv.prefix_hit</span><span class="trace-detail">首轮热 KV 94.14% · 静态开销 8,412 tok</span><span class="trace-meta">0 次打断</span></li>
+              <li class="trace-row"><span class="trace-evt">context.guard</span><span class="trace-detail">只追加 KV 命中率 98.06% · 本地抽取就绪</span><span class="trace-meta">已用 61%</span></li>
+            </ul>
+            <p class="trace-footnote">
+              每一次状态迁移均先持久化为 SQLite WAL 不可变 <code>EventEnvelope</code> 再广播 SSE，断线重连后可按游标精确重放。
             </p>
           </div>
         </div>
 
-        <aside class="app-timeline">
-          <p class="side-label">事件流 <span class="live"><i></i>SSE</span></p>
-          <ol class="tl">
-            <li><span class="tl-type">run.started</span><span class="tl-t">09:41:02</span></li>
-            <li><span class="tl-type">assistant.delta</span><span class="tl-t">09:41:04</span></li>
-            <li><span class="tl-type">tool.started</span><span class="tl-t">09:41:05</span></li>
-            <li><span class="tl-type">tool.completed</span><span class="tl-t">09:41:05</span></li>
-            <li><span class="tl-type warn">approval.required</span><span class="tl-t">09:41:09</span></li>
-            <li><span class="tl-type">approval.resolved</span><span class="tl-t">09:41:14</span></li>
-            <li><span class="tl-type">tool.completed</span><span class="tl-t">09:41:31</span></li>
-            <li><span class="tl-type ok">run.completed</span><span class="tl-t">09:41:32</span></li>
-          </ol>
-        </aside>
-      </div>
-
-      <!-- 视图 2：审批挂起 -->
-      <div class="app-body" id="panel-approve" role="tabpanel" aria-labelledby="tab-approve" hidden>
-        <aside class="app-side">
-          <div class="side-group">
-            <p class="side-label">权限</p>
-            <p class="side-project">ASK <span class="side-badge">每次确认</span></p>
-          </div>
-          <ul class="side-list muted">
-            <li class="active"><span class="side-title">写文件</span><span class="side-meta">需批准</span></li>
-            <li><span class="side-title">执行命令</span><span class="side-meta">需批准</span></li>
-            <li><span class="side-title">只读工具</span><span class="side-meta">直接放行</span></li>
-          </ul>
-        </aside>
-
-        <div class="app-main">
-          <div class="approval-card">
-            <div class="approval-head">
-              <span class="approval-badge">待批准</span>
-              <span class="approval-tool">edit_file</span>
-              <span class="approval-call">call_a1f9</span>
+        <!-- 阶段 2 -->
+        <div class="pipe-panel" id="ppanel-2" role="tabpanel" aria-labelledby="ptab-2" hidden>
+          <div class="pipe-left">
+            <h3>穿透符号链接的路径校验、OS 沙箱与零轮询审批</h3>
+            <p>
+              <code>write_file</code> 全量写入与唯一 <code>old_string</code> 快速编辑在落盘前全部经过
+              <code>PathValidator</code> 真实路径校验。Shell 命令运行在三平台 OS 沙箱内（macOS Seatbelt、Linux
+              bubblewrap 含 PTY 放行、Windows fail-closed 受限令牌 + Low 完整性 ACL）；需审批时线程挂起在
+              <code>CompletableFuture.join()</code> 上，零 CPU 轮询且 300 秒超时默认拒绝。
+            </p>
+            <div class="class-pills">
+              <code>PathValidator</code>
+              <code>OsSandbox</code>
+              <code>CommandRiskGuard</code>
+              <code>InMemoryApprovalBroker</code>
             </div>
-            <p class="approval-target">src/main/java/com/acme/auth/LoginController.java</p>
-            <pre class="approval-diff"><span class="d-del">- throw new IllegalStateException("bad credentials");</span>
-<span class="d-add">+ throw new BadCredentialsException("用户名或密码不正确");</span></pre>
-            <div class="approval-actions">
-              <button class="btn btn-primary btn-sm" type="button" disabled>允许</button>
-              <button class="btn btn-ghost btn-sm" type="button" disabled>拒绝</button>
-              <span class="approval-note">附改动 Diff 预览；默认等待 300 秒后按拒绝处理</span>
-            </div>
-          </div>
-          <p class="mock-note">Agent 线程停在 <code>CompletableFuture.join()</code> 上，不轮询、不占 CPU；超时由 broker 直接完成成拒绝。</p>
-        </div>
-
-        <aside class="app-timeline">
-          <p class="side-label">状态</p>
-          <ol class="tl">
-            <li><span class="tl-type">tool.started</span><span class="tl-t">09:41:09</span></li>
-            <li><span class="tl-type warn">approval.required</span><span class="tl-t">09:41:09</span></li>
-            <li><span class="tl-type dim">approval.resolved</span><span class="tl-t">等待中</span></li>
-            <li><span class="tl-type dim">tool.completed</span><span class="tl-t">等待中</span></li>
-          </ol>
-        </aside>
-      </div>
-
-      <!-- 视图 3：检查点回退 -->
-      <div class="app-body" id="panel-rewind" role="tabpanel" aria-labelledby="tab-rewind" hidden>
-        <aside class="app-side">
-          <div class="side-group">
-            <p class="side-label">回退范围</p>
-            <p class="side-project">第 7 条消息前</p>
-          </div>
-          <ul class="side-list muted">
-            <li class="active"><span class="side-title">只撤代码</span><span class="side-meta">保留对话</span></li>
-            <li><span class="side-title">只撤对话</span><span class="side-meta">保留文件</span></li>
-            <li><span class="side-title">一起撤</span><span class="side-meta">先校验</span></li>
-          </ul>
-        </aside>
-
-        <div class="app-main">
-          <p class="rewind-title">涉及 2 轮运行、3 个文件</p>
-          <ul class="file-list">
-            <li><span class="f-path">src/main/java/com/acme/auth/LoginController.java</span><span class="f-state ok">可恢复</span></li>
-            <li><span class="f-path">src/test/java/com/acme/auth/LoginControllerTest.java</span><span class="f-state ok">可恢复</span></li>
-            <li><span class="f-path">src/main/resources/messages_zh.properties</span><span class="f-state warn">检测到手工修改</span></li>
-          </ul>
-          <p class="mock-note">指纹链对不上时直接拒绝恢复，<strong>不提供强制覆盖</strong>——宁可让你重跑，也不静默丢改动。</p>
-        </div>
-
-        <aside class="app-timeline">
-          <p class="side-label">校验</p>
-          <ol class="tl">
-            <li><span class="tl-type">快照链</span><span class="tl-t ok">一致</span></li>
-            <li><span class="tl-type">当前指纹</span><span class="tl-t">已比对</span></li>
-            <li><span class="tl-type warn">冲突</span><span class="tl-t">1 处</span></li>
-            <li><span class="tl-type dim">写入</span><span class="tl-t">已阻止</span></li>
-          </ol>
-        </aside>
-      </div>
-
-      <p class="frame-caption"><span>fig. 1</span> 界面示意：真实数据来自同一份事件流，预览与截图无关</p>
-    </div>
-  </section>
-
-  <!-- ══ 三条主张 ═════════════════════════════════════ -->
-  <section class="section" id="why">
-    <header class="section-head">
-      <p class="kicker">为什么</p>
-      <h2>三个必须先回答的问题</h2>
-      <p class="sub">可信度不来自「听起来对」，来自可追踪的执行痕迹。</p>
-    </header>
-    <div class="grid grid-3">
-      <article class="card spot reveal">
-        <p class="fig">fig. 2.1</p>
-        <h3>它到底改了什么</h3>
-        <p>每次调用、每个文件、每条验证都落成事件，最终汇成 diff 与检查清单。</p>
-        <p class="card-foot">事件 → 存储 → 重放，同一份数据喂给界面和审计</p>
-      </article>
-      <article class="card spot reveal">
-        <p class="fig">fig. 2.2</p>
-        <h3>自动执行有多危险</h3>
-        <p>四档权限按<b>可逆性</b>分级：写入能回滚，命令不能，两者策略不同。</p>
-        <p class="card-foot">路径校验穿透符号链接，越界在解析阶段就失败</p>
-      </article>
-      <article class="card spot reveal">
-        <p class="fig">fig. 2.3</p>
-        <h3>能不能换模型与扩展</h3>
-        <p>核心不依赖 Spring，换模型只需实现一个接口；加工具不用改循环。</p>
-        <p class="card-foot">Tool / PermissionGate / ModelClient 都是可替换契约</p>
-      </article>
-    </div>
-  </section>
-
-  <!-- ══ 九大机制 ═════════════════════════════════════ -->
-  <section class="section" id="mechanics">
-    <header class="section-head">
-      <p class="kicker">架构</p>
-      <h2>九组核心机制，各管一件事</h2>
-      <p class="sub">横跨 4 个 Maven 模块——<code>pilot-kit</code>（插件契约）、<code>pilot-core</code>（零 Spring 核心引擎）、<code>pilot-server</code>（Spring Boot 4 编排与 SQLite）、<code>pilot-web</code>，并延伸至 Electron 桌面、Android 客户端与 TS/Python SDK。</p>
-    </header>
-
-    <div class="mech-group reveal">
-      <p class="group-label"><span>01—04</span>执行内核</p>
-      <div class="grid grid-4">
-        <article class="card mech spot">
-          <span class="num">01</span>
-          <h3>会话与事件流</h3>
-          <p>状态先落成不可变事件再广播；支持 <code>protocol=3</code> 结构化消息块（向下兼容 v2）与断线游标精确重放。</p>
-          <p class="refs"><code>EventEnvelope</code><code>SessionService</code></p>
-        </article>
-        <article class="card mech spot">
-          <span class="num">02</span>
-          <h3>Agent 循环</h3>
-          <p><code>PreFlightLocator</code>（0–7 ms）、<code>write_file</code> 与唯一 <code>old_string</code> 快速编辑、<code>InlineCodeDiagnostics</code> 及 <code>CompletionGate</code> / <code>LintGate</code> 收尾门。</p>
-          <p class="refs"><code>AgentLoop</code><code>CompletionGate</code></p>
-        </article>
-        <article class="card mech spot">
-          <span class="num">03</span>
-          <h3>上下文与 KV 缓存</h3>
-          <p>四层滞回收缩（80%/86%/90%/96%）叠加<strong>自动本地抽取式压缩</strong>（DeepSeek Flash/V4），首轮热跨会话 KV 命中达 94.1%。</p>
-          <p class="refs"><code>ContextBudget</code><code>MemoryStore</code></p>
-        </article>
-        <article class="card mech spot">
-          <span class="num">04</span>
-          <h3>技能、提示词与规则</h3>
-          <p>25 项内置技能，兼容发现外部用户目录（<code>~/.agents</code>、<code>~/.claude</code>、<code>~/.cursor</code>）并支持 <code>/&lt;name&gt;</code> 回落唤起、<code>AGENTS.md</code> 与子目录规则。</p>
-          <p class="refs"><code>SkillRegistry</code><code>ProjectRuleLoader</code></p>
-        </article>
-      </div>
-    </div>
-
-    <div class="mech-group reveal">
-      <p class="group-label"><span>05—07</span>边界、浏览器与协作</p>
-      <div class="grid grid-3">
-        <article class="card mech spot">
-          <span class="num">05</span>
-          <h3>浏览器子代理与 Ego Lite</h3>
-          <p>隔离 Playwright 子代理与单轮 <code>/ego-browser</code> 定向路由至 Ego Lite（<code>releaseTurnControl</code>），支持宿主侧保存归因验证、Take Control 控制锁与 <code>.replay.json</code> 录像。</p>
-          <p class="refs"><code>BrowserSubagentTool</code><code>EgoBrowserBackend</code></p>
-        </article>
-        <article class="card mech spot">
-          <span class="num">06</span>
-          <h3>权限、红线与三平台沙箱</h3>
-          <p>四档热切换 + 只读 <code>/plan</code>；Seatbelt 与 bubblewrap（含 PTY 放行）、Windows fail-closed ACL（共享缓存 SID 复跑 ~0.5s），叠加 SHA-256 MCP 钉住。</p>
-          <p class="refs"><code>CommandRiskGuard</code><code>OsSandbox</code></p>
-        </article>
-        <article class="card mech spot">
-          <span class="num">07</span>
-          <h3>多智能体、Doro 与完成凭证</h3>
-          <p>Worktree 隔离子代理、定时任务、Doro 可执行任务工作台、Generative UI 沙箱卡片、无头 CLI（<code>exec / -p</code>）、ACP 桥接与结构化完成凭证。</p>
-          <p class="refs"><code>TaskGraph</code><code>CompletionBundleService</code></p>
-        </article>
-      </div>
-    </div>
-
-    <div class="mech-group reveal">
-      <p class="group-label"><span>08—09</span>恢复、12 家模型适配与观测</p>
-      <div class="grid grid-2">
-        <article class="card mech spot">
-          <span class="num">08</span>
-          <h3>快照回退与崩溃恢复</h3>
-          <p>Shadow Git 与写前快照冲突检测（绝不静默覆盖）；<code>SIGKILL</code> 接管恢复与重启租约竞态加固，做到工具副作用零重放。</p>
-          <p class="card-foot">崩溃与 SSE 恢复冒烟 8/8 通过，并配套 104 项本机 Agent 可靠性审计清单</p>
-          <p class="refs"><code>RunSnapshotService</code><code>InterruptedRunRecovery</code></p>
-        </article>
-        <article class="card mech spot">
-          <span class="num">09</span>
-          <h3>12 家模型适配、SDK 与脱敏诊断</h3>
-          <p>统一 <code>ModelAdapter</code>（OpenAI/Codex、Anthropic、Gemini、DeepSeek、GLM 与 Qwen、Kimi、OpenRouter、Groq、Mistral、MiniMax、xAI）+ 免密钥本机扫描、OpenAPI TS/Python SDK 与脱敏诊断导出。</p>
-          <p class="card-foot">SecretScrubber 全链路脱敏，POSIX 下数据库与落盘日志默认收紧为 0600</p>
-          <p class="refs"><code>ModelAdapter</code><code>SecretScrubber</code><code>DiagnosticsExportService</code></p>
-        </article>
-      </div>
-    </div>
-  </section>
-
-  <!-- ══ 代码证据 ═════════════════════════════════════ -->
-  <section class="section" id="evidence">
-    <header class="section-head">
-      <p class="kicker">代码</p>
-      <h2>三处不好写的地方</h2>
-      <p class="sub">这里的取舍比功能列表更能说明项目现在处在什么水平。代码摘自当前仓库，不是示意。</p>
-    </header>
-
-    <div class="code-tabs" role="tablist" aria-label="代码示例">
-      <button role="tab" id="ctab-ctx" aria-selected="true" aria-controls="cpanel-ctx" data-panel="cpanel-ctx" class="chip-tab active">
-        上下文四层
-      </button>
-      <button role="tab" id="ctab-path" aria-selected="false" aria-controls="cpanel-path" data-panel="cpanel-path" class="chip-tab" tabindex="-1">
-        路径穿透符号链接
-      </button>
-      <button role="tab" id="ctab-approve" aria-selected="false" aria-controls="cpanel-approve" data-panel="cpanel-approve" class="chip-tab" tabindex="-1">
-        审批不轮询
-      </button>
-    </div>
-
-    <div class="code-shell">
-      <div class="code-panel" id="cpanel-ctx" role="tabpanel" aria-labelledby="ctab-ctx">
-        <div class="code-head">
-          <span class="code-file">ContextBudget.java</span>
-          <span class="code-lang">java</span>
-          <span class="code-line">:101</span>
-        </div>
-        <div class="code-split">
-          <pre><code><span class="c-cm">// 跨过预压线时先只读预演：本地清理压不回去就先保住热前缀做摘要</span>
-<span class="c-kw">boolean</span> compactFirst = !compactCircuitOpen &amp;&amp; !inBackoff(messages, overhead)
-    &amp;&amp; usage(messages, charsLimit, tokensLimit, overhead) &gt;= PRE_COMPACT_RATIO
-    &amp;&amp; !localCleanupSuffices(messages, tokensLimit, charsLimit, overhead, boundary);
-<span class="c-kw">if</span> (!compactFirst) {
-    pruneAndTruncate(messages, tokensLimit, charsLimit, overhead, boundary);
-}</code></pre>
-          <aside class="code-notes">
-            <p><b>双预算与滞回冷却。</b>token 预算对齐模型输入窗口，字符上限独立作内存护栏；80% 以下保持严格只追加，减少打穿 Prompt Cache。</p>
-            <p><b>先预演再改写。</b>单步大输出直接越过 90% 预压线时，若本地清理不足以压回，先把原热前缀交给摘要压缩，避免白丢缓存命中。</p>
-          </aside>
-        </div>
-      </div>
-
-      <div class="code-panel" id="cpanel-path" role="tabpanel" aria-labelledby="ctab-path" hidden>
-        <div class="code-head">
-          <span class="code-file">PathValidator.java</span>
-          <span class="code-lang">java</span>
-          <span class="code-line">:138</span>
-        </div>
-        <div class="code-split">
-          <pre><code><span class="c-cm">// 取最近现存祖先的真实路径（含悬空链接检查），再拼回未创建后缀</span>
+            <div class="code-box">
+              <div class="code-box-head">
+                <strong>PathValidator :214 · ApprovalBroker :65</strong>
+                <span>仓库真实代码</span>
+              </div>
+              <pre><code><span class="c-cm">// 取最近现存祖先真实路径（NOFOLLOW_LINKS + toRealPath）</span>
 Path existing = candidate;
-<span class="c-kw">while</span> (existing != <span class="c-kw">null</span> &amp;&amp; !Files.exists(existing, LinkOption.NOFOLLOW_LINKS)) {
+<span class="c-kw">while</span> (existing != <span class="c-kw">null</span>
+    &amp;&amp; !Files.exists(existing, LinkOption.NOFOLLOW_LINKS)) {
     existing = existing.getParent();
 }
-<span class="c-kw">return</span> existing.toRealPath().resolve(existing.relativize(candidate)).normalize();</code></pre>
-          <aside class="code-notes">
-            <p><b>只做 startsWith 会被绕过。</b>工作区里一个 <code>link → /etc</code> 的符号链接，<code>link/passwd</code> 前缀检查是通的。</p>
-            <p><b>为什么要「现存祖先」加 NOFOLLOW。</b>既兼容新建文件和 Windows 8.3 短路径，也能拦住指向工作区外的悬空链接。</p>
-          </aside>
+<span class="c-kw">return</span> existing.toRealPath()
+    .resolve(existing.relativize(candidate)).normalize();
+
+<span class="c-cm">// 超时默认拒绝（fail-closed，300 秒后返回 false）</span>
+future.completeOnTimeout(
+    <span class="c-kw">false</span>, timeout.toMillis(), TimeUnit.MILLISECONDS);</code></pre>
+            </div>
+          </div>
+
+          <div class="pipe-right">
+            <div class="trace-head">
+              <strong>审批挂起与沙箱轨迹</strong>
+              <span class="trace-pill">ASK · 默认拒绝</span>
+            </div>
+            <ul class="trace-list">
+              <li class="trace-row"><span class="trace-evt">path.verified</span><span class="trace-detail">NOFOLLOW_LINKS + toRealPath 位于工作区内</span><span class="trace-meta">0.4ms</span></li>
+              <li class="trace-row"><span class="trace-evt warn">approval.required</span><span class="trace-detail">edit_file · LoginController.java (+4 -2)</span><span class="trace-meta">call_a1f9</span></li>
+              <li class="trace-row"><span class="trace-evt">approval.resolved</span><span class="trace-detail">桌面悬浮窗点击放行（零轮询开销）</span><span class="trace-meta">+5.1s</span></li>
+              <li class="trace-row"><span class="trace-evt ok">sandbox.exec</span><span class="trace-detail">seatbelt WORKSPACE_WRITE · mvn -q test</span><span class="trace-meta">exit 0</span></li>
+            </ul>
+            <pre class="trace-diff"><span class="c-del">- throw new IllegalStateException("bad credentials");</span>
+<span class="c-ok">+ throw new BadCredentialsException("用户名或密码不正确");</span></pre>
+            <p class="trace-footnote">
+              即便切到 <code>AUTO</code> 档位，<code>CommandRiskGuard</code> 仍会无条件拦截删根/家目录/工作区与越界破坏性删除命令。
+            </p>
+          </div>
+        </div>
+
+        <!-- 阶段 3 -->
+        <div class="pipe-panel" id="ppanel-3" role="tabpanel" aria-labelledby="ptab-3" hidden>
+          <div class="pipe-left">
+            <h3>收尾验证门禁、LSP 诊断与可复核完成凭证</h3>
+            <p>
+              Pilot 不凭一句口头“已完成”就交差。<code>InlineCodeDiagnostics</code> 与 LSP 3.17 拉取式诊断在每次改码后立刻捕捉类型错误；
+              <code>CompletionGate</code> 与 <code>LintGate</code>（由 <code>pilot.policy.yaml</code> 驱动，缺失 linter 时支持软通过）
+              统一验收测试与格式。只要检查通过后再改任意文件，历史核验证据会立刻降级为 <code>STALE</code>。
+            </p>
+            <div class="class-pills">
+              <code>InlineCodeDiagnostics</code>
+              <code>CompletionGate</code>
+              <code>LintGate</code>
+              <code>ValidationLedger</code>
+              <code>CompletionBundleService</code>
+            </div>
+            <div class="code-box">
+              <div class="code-box-head">
+                <strong>pilot.policy.yaml</strong>
+                <span>声明式收尾门禁与完成凭证策略</span>
+              </div>
+              <pre><code><span class="c-kw">completionGate</span>:
+  <span class="c-kw">requirePassingChecks</span>: <span class="c-ok">true</span>
+  <span class="c-kw">invalidateOnPostCheckEdit</span>: <span class="c-ok">true</span>   <span class="c-cm"># 检查后再改文件自动标 STALE</span>
+  <span class="c-kw">missingLinterBehavior</span>: soft_pass
+<span class="c-kw">evidence</span>:
+  <span class="c-kw">workspaceFingerprint</span>: sha256</code></pre>
+            </div>
+          </div>
+
+          <div class="pipe-right">
+            <div class="trace-head">
+              <strong>验证账本</strong>
+              <span class="trace-pill">已验证 · 4/4</span>
+            </div>
+            <ul class="trace-list">
+              <li class="trace-row"><span class="trace-evt">lsp.diagnostics</span><span class="trace-detail">TokenBucketLimiter.java · 0 错误 0 警告</span><span class="trace-meta">140ms</span></li>
+              <li class="trace-row"><span class="trace-evt ok">gate.tests</span><span class="trace-detail">mvn -q test · 44/44 单测与契约门禁</span><span class="trace-meta">exit 0</span></li>
+              <li class="trace-row"><span class="trace-evt ok">gate.lint</span><span class="trace-detail">spotless:check · 代码风格干净</span><span class="trace-meta">exit 0</span></li>
+              <li class="trace-row"><span class="trace-evt ok">fingerprint.seal</span><span class="trace-detail">工作区 SHA-256 指纹与核验快照一致</span><span class="trace-meta">有效</span></li>
+              <li class="trace-row"><span class="trace-evt ok">bundle.emitted</span><span class="trace-detail">CompletionBundle + rate-limit-walkthrough.md</span><span class="trace-meta">run.completed</span></li>
+            </ul>
+            <p class="trace-footnote">
+              完成凭证把计划进度、文件 Diff、测试退出码和工作区指纹打包落地，审阅者核对的是机器事实而非模型话术。
+            </p>
+          </div>
+        </div>
+
+        <!-- 阶段 4 -->
+        <div class="pipe-panel" id="ppanel-4" role="tabpanel" aria-labelledby="ptab-4" hidden>
+          <div class="pipe-left">
+            <h3>隔离 Playwright、/ego-browser 路由与 25 项内置技能</h3>
+            <p>
+              <code>BrowserSubagentTool</code> 在隔离环境运行 Playwright（无工作区文件、Shell 与裸 <code>evaluate</code> 权限），
+              支持多层 <code>iframe</code> / Shadow DOM 穿透、宿主侧保存归因校验、支付页人工交接与毫秒级 <strong>Take Control</strong> 接管。
+              输入 <code>/ego-browser</code> 即可单轮定向路由至 <code>EgoBrowserBackend</code>，回合结束自动经 <code>releaseTurnControl</code> 释放控制权。
+            </p>
+            <div class="class-pills">
+              <code>BrowserSubagentTool</code>
+              <code>EgoBrowserBackend</code>
+              <code>BrowserRuntime</code>
+              <code>SkillRegistry</code>
+              <code>McpTrustStore</code>
+            </div>
+            <div class="code-box">
+              <div class="code-box-head">
+                <strong>BrowserRuntime 与外部技能发现</strong>
+                <span>三引擎热切 · MCP 钉住</span>
+              </div>
+              <pre><code><span class="c-cm">// 免重启单轮路由至 Ego Lite，回合结束自动释放控制锁</span>
+BrowserRuntime.forEgoSession(sessionId)
+  .executeTurn(step)  <span class="c-cm">// 仅回环 CDP · Take Control</span>
+  .finally(() -&gt; egoBackend.releaseTurnControl(sessionId));
+
+<span class="c-cm">// 25 项内置技能 + 自动发现 ~/.agents / ~/.claude / ~/.cursor</span></code></pre>
+            </div>
+          </div>
+
+          <div class="pipe-right">
+            <div class="trace-head">
+              <strong>浏览器与技能调用轨迹</strong>
+              <span class="trace-pill">Ego Lite · 桥接</span>
+            </div>
+            <ul class="trace-list">
+              <li class="trace-row"><span class="trace-evt">skill.resolved</span><span class="trace-detail">/ego-browser（命中内置技能注册表）</span><span class="trace-meta">1.2ms</span></li>
+              <li class="trace-row"><span class="trace-evt">browser.route</span><span class="trace-detail">EgoBrowserBackend · http://127.0.0.1:9222</span><span class="trace-meta">已加锁</span></li>
+              <li class="trace-row"><span class="trace-evt">dom.inspect</span><span class="trace-detail">Shadow DOM + 嵌套 iframe 结账流验证</span><span class="trace-meta">已通过</span></li>
+              <li class="trace-row"><span class="trace-evt ok">save.attributed</span><span class="trace-detail">宿主侧保存归因校验 + .replay.json</span><span class="trace-meta">可审计</span></li>
+              <li class="trace-row"><span class="trace-evt ok">turn.released</span><span class="trace-detail">releaseTurnControl → 控制权即时归还</span><span class="trace-meta">0ms 滞留</span></li>
+            </ul>
+            <p class="trace-footnote">
+              外部 MCP 工具定义采用 SHA-256 哈希钉住防“地毯拉扯”篡改；Generative UI 卡片在独立沙箱内安全渲染 HTML/SVG。
+            </p>
+          </div>
+        </div>
+
+        <!-- 阶段 5 -->
+        <div class="pipe-panel" id="ppanel-5" role="tabpanel" aria-labelledby="ptab-5" hidden>
+          <div class="pipe-left">
+            <h3>Worktree 并行子代理、Shadow Git 冲突回退与 12 家模型</h3>
+            <p>
+              <code>SwarmBoardService</code> 与 <code>TaskGraph</code> 将并行子代理派发到隔离 git worktree，与 5 字段 Cron 定时任务、
+              Doro 任务工作台共同协作。<code>ShadowGitSnapshotStore</code> 回退前必做双指纹比对（绝不静默覆盖手工改动）；
+              <code>InterruptedRunRecovery</code> 在 <code>SIGKILL</code> 重启后无缝接管，做到工具副作用零重放。
+            </p>
+            <div class="class-pills">
+              <code>SwarmBoardService</code>
+              <code>TaskGraph</code>
+              <code>ShadowGitSnapshotStore</code>
+              <code>InterruptedRunRecovery</code>
+              <code>ModelAdapter</code>
+            </div>
+            <div class="code-box">
+              <div class="code-box-head">
+                <strong>ModelAdapter 与崩溃恢复</strong>
+                <span>12 家模型 · 8/8 强杀通过</span>
+              </div>
+              <pre><code><span class="c-cm">// 12 家云端模型统一适配 + 免密钥自动扫描本机 Ollama / vLLM</span>
+OpenAI/Codex · Anthropic · Gemini · DeepSeek · GLM · Qwen
+Kimi · OpenRouter · Groq · Mistral · MiniMax · xAI
+<span class="c-cm">// 环回协议审计：缺失历史推理 58→0 · 参数错配 73→0</span></code></pre>
+            </div>
+          </div>
+
+          <div class="pipe-right">
+            <div class="trace-head">
+              <strong>检查点回退与跨端同步</strong>
+              <span class="trace-pill">冲突拦截</span>
+            </div>
+            <ul class="trace-list">
+              <li class="trace-row"><span class="trace-evt ok">snapshot.chain</span><span class="trace-detail">ShadowGitSnapshotStore · 2 轮 3 文件</span><span class="trace-meta">链一致</span></li>
+              <li class="trace-row"><span class="trace-evt ok">file.check</span><span class="trace-detail">LoginController.java + Test.java</span><span class="trace-meta">可恢复</span></li>
+              <li class="trace-row"><span class="trace-evt warn">file.conflict</span><span class="trace-detail">messages_zh.properties · 检测到手工修改</span><span class="trace-meta">已阻止</span></li>
+              <li class="trace-row"><span class="trace-evt ok">recovery.lease</span><span class="trace-detail">SIGKILL 接管 · 重启租约竞态加固</span><span class="trace-meta">8/8 通过</span></li>
+              <li class="trace-row"><span class="trace-evt">mobile.bridge</span><span class="trace-detail">iroh 1.1.0 QUIC · 逐帧 gzip · 回执幂等</span><span class="trace-meta">已同步</span></li>
+            </ul>
+            <p class="trace-footnote">
+              无头 CLI（<code>exec / -p</code>）、ACP 桥接、进程外 stdio JSON-RPC 插件与单源 OpenAPI TS/Python SDK 均复用同一内核契约。
+            </p>
+          </div>
         </div>
       </div>
 
-      <div class="code-panel" id="cpanel-approve" role="tabpanel" aria-labelledby="ctab-approve" hidden>
-        <div class="code-head">
-          <span class="code-file">InMemoryApprovalBroker.java</span>
-          <span class="code-lang">java</span>
-          <span class="code-line">:63</span>
+      <!-- 4 模块 + 多端架构账本 -->
+      <div class="module-strip reveal">
+        <div class="module-item spot">
+          <div class="module-item-head">
+            <h4>pilot-kit &amp; pilot-core</h4>
+            <span>Java 25</span>
+          </div>
+          <p>零 Spring 核心引擎：<code>AgentLoop</code>、四层 <code>ContextBudget</code>、12 家 <code>ModelAdapter</code>、<code>OsSandbox</code>、25 项技能与 <code>PluginHost</code>。</p>
         </div>
-        <div class="code-split">
-          <pre><code>future.completeOnTimeout(<span class="c-kw">false</span>, timeout.toMillis(), TimeUnit.MILLISECONDS)
-    .whenComplete((approved, error) -&gt; {
-        <span class="c-kw">if</span> (pending.remove(callId, entry)) {
-            rejectionReasons.remove(callId);
-            notifyListeners();
-        }
-    });
-<span class="c-kw">return</span> future;</code></pre>
-          <aside class="code-notes">
-            <p><b>超时默认拒绝。</b><code>completeOnTimeout(false, …)</code> 把安全侧写进并发原语：默认 300 秒无人处理也不会变成放行。</p>
-            <p><b>跨端推送不轮询。</b>线程停在 Future 上，用户从 Web、桌面悬浮窗或 Android 点击即唤醒，拒绝时可回传具体原因。</p>
-          </aside>
+        <div class="module-item spot">
+          <div class="module-item-head">
+            <h4>pilot-server</h4>
+            <span>Spring Boot 4.0.9</span>
+          </div>
+          <p>REST / SSE（<code>protocol=3</code>）/ JSON-RPC 编排宿主、SQLite WAL 持久化、崩溃恢复、定时任务与 Doro 工作台。</p>
+        </div>
+        <div class="module-item spot">
+          <div class="module-item-head">
+            <h4>pilot-web &amp; 桌面宿主</h4>
+            <span>React 19 · Electron 45</span>
+          </div>
+          <p>TypeScript 6 + Vite 6 Wave 4 界面与 CodeMirror 6 内联 IDE，Electron 45.2.1 IPC 隔离、悬浮审批窗与 <code>jlink</code> 发行包。</p>
+        </div>
+        <div class="module-item spot">
+          <div class="module-item-head">
+            <h4>pilot-mobile &amp; SDK</h4>
+            <span>Kotlin 2.2 · TS / Py</span>
+          </div>
+          <p>可选 Android 伴侣端（<code>0.2.7-preview</code>，<code>iroh 1.1.0</code> 加密 QUIC），配合单源生成的 TypeScript 与 Python SDK。</p>
         </div>
       </div>
     </div>
   </section>
 
-  <!-- ══ 基准评测 ═════════════════════════════════════ -->
-  <section class="section" id="benchmarks">
-    <header class="section-head">
-      <p class="kicker">基准评测与 2026 年 12 月工程验证</p>
-      <h2>跨 SWE-bench、KV 缓存与界面视觉 QA 的实测增益</h2>
-      <p class="sub">结合 11 月 27 日容器隔离 <code>Multi-SWE-bench-flash</code> 交错对照，以及 12 月 7–12 日迭代内核、Wave 4 视觉 QA、本地抽取式压缩与 12 家模型协议回放实测。</p>
-    </header>
+  <!-- ══ 4. 交互式基准评测与遥测看板 (#benchmarks) ══════════════════════════ -->
+  <section class="band band-alt" id="benchmarks">
+    <div class="container">
+      <header class="section-header reveal">
+        <h2>可复核的固定模型<br>工程实测增益。</h2>
+        <p>
+          以下所有数据均源自仓库 <code>evaluation/</code> 中可复查的评测报告：固定同模型交错对照、容器隔离
+          <code>Multi-SWE-bench-flash</code>、Wave 4 实机像素验收与 12 家模型环回连续性审计。
+        </p>
+      </header>
 
-    <div class="bench-subhead reveal">
-      <h3>2026 年 12 月运行时、视觉 QA 与协议验证亮点</h3>
-      <p>全部来自仓库可复核评测报告（2026-12-07 至 2026-12-12）</p>
-    </div>
+      <div class="suite-tabs" role="tablist" aria-label="基准评测套件">
+        <button type="button" role="tab" id="btab-flash" class="suite-tab active" aria-selected="true" aria-controls="bpanel-flash" data-panel="bpanel-flash">
+          2026 年 12 月 Flash V0→V2
+        </button>
+        <button type="button" role="tab" id="btab-qa" class="suite-tab" aria-selected="false" aria-controls="bpanel-qa" data-panel="bpanel-qa" tabindex="-1">
+          视觉 QA、上下文与 12 家模型
+        </button>
+        <button type="button" role="tab" id="btab-swe" class="suite-tab" aria-selected="false" aria-controls="bpanel-swe" data-panel="bpanel-swe" tabindex="-1">
+          Multi-SWE-bench-flash
+        </button>
+      </div>
 
-    <div class="grid grid-4 bench-cards">
-      <article class="card spot bench-card reveal">
-        <p class="fig">12-07~08 · Flash V0→V2</p>
-        <div class="bench-metric">-78.1% <small>未命中输入</small></div>
-        <h4>KV 缓存与首轮瘦身</h4>
-        <p>首轮静态输入降 <b>-51.8%</b>（<code>17,446 → 8,412</code>），首轮热 KV 命中 <b>0% → 94.14%</b>，前缀打断 <b>33.3% → 0.0%</b>，6/6 外部 Pass@1。</p>
-        <p class="card-foot"><code>deepseek-flash</code> · <code>6d84b1e8 → 4fd8c427</code></p>
-      </article>
-      <article class="card spot bench-card reveal">
-        <p class="fig">12-08 · Wave 4 视觉 QA</p>
-        <div class="bench-metric">36/36 <small>APPROVE</small></div>
-        <h4>零重叠 · 60fps 流式</h4>
-        <p>34 组 Chromium + 2 组 Electron（深/浅色、桌面/移动）：<b>0</b> DOM 重叠、<b>0</b> WCAG 2.1 AA 失败，流式 <code>P99 16.8ms</code>，主 CSS gzip <b>-9.7%</b>。</p>
-        <p class="card-foot">视觉评分 8.0 → 9.3/10 · 11/11 缺陷闭环</p>
-      </article>
-      <article class="card spot bench-card reveal">
-        <p class="fig">12-12 · 上下文与集成门禁</p>
-        <div class="bench-metric">4,925 <small>测试通过</small></div>
-        <h4>本地抽取式压缩</h4>
-        <p>成对 A/B（每侧 12 轮）净降未命中输入 <b>-13.7%</b>（<code>10/12 → 11/12</code> 预算内全过）；集成构建：<b>3,665</b> Maven + <b>917</b> Web + <b>343</b> Node 全过。</p>
-        <p class="card-foot">0 失败 · 7 份 Schema/SDK 产物一致</p>
-      </article>
-      <article class="card spot bench-card reveal">
-        <p class="fig">12-12 · 协议回放与 104 项审计</p>
-        <div class="bench-metric">58 → 0 <small>回放缺陷</small></div>
-        <h4>12 家模型连续性</h4>
-        <p>环回连续性（94 请求 / 81 工具）：缺失必填推理 <b>58 → 0</b>、参数错配 <b>73 → 0</b>；104 项审计 + 25 MiB 日志写入热点 <b>&gt;45.2s → 4.4s</b>。</p>
-        <p class="card-foot"><code>ModelAdapterTest</code> 56/56 通过</p>
-      </article>
-    </div>
+      <!-- 套件 1：Flash V0 -> V2 -->
+      <div class="bench-panel" id="bpanel-flash" role="tabpanel" aria-labelledby="btab-flash">
+        <div class="delta-grid">
+          <div class="delta-card spot">
+            <div class="delta-top">
+              <span class="delta-label">真实未命中输入</span>
+              <span class="delta-value">-78.1%</span>
+            </div>
+            <div class="delta-bars">
+              <div class="bar-row">
+                <span class="bar-tag">V0</span>
+                <div class="bar-track"><div class="bar-fill" data-width="100%"></div></div>
+                <span class="bar-num">129,138</span>
+              </div>
+              <div class="bar-row">
+                <span class="bar-tag">V2</span>
+                <div class="bar-track"><div class="bar-fill is-after" data-width="22%"></div></div>
+                <span class="bar-num">28,274</span>
+              </div>
+            </div>
+            <p class="delta-sub"><code>input - cached</code> 下降近 5 倍，同时稳态保持 100%（6/6）外部 Pass@1。</p>
+          </div>
 
-    <div class="bench-subhead reveal">
-      <h3>Flash V0 → V1 → V2 内核与 KV 缓存迭代基准（12 月 7–8 日）</h3>
-      <p>固定 <code>deepseek-flash</code> / <code>AUTO</code> 与相同 <code>modelConfigHash</code>，恢复原始测试集进行外部确定性验收（6 题 × 1 轮）</p>
-    </div>
-    <div class="table-wrap reveal">
-      <table class="perm perm-bench perm-bench-5">
-        <thead>
-          <tr><th>核心指标</th><th>V0 <code>6d84b1e8</code></th><th>V1 <code>de9eb2ff</code></th><th>V2 <code>4fd8c427</code></th><th>V2 对比 V0</th></tr>
-        </thead>
-        <tbody>
-          <tr><td>外部 Pass@1 / 收尾准确率</td><td data-label="V0">100% (6/6)</td><td data-label="V1">100% (6/6)</td><td class="yes" data-label="V2">100% (6/6)</td><td class="yes" data-label="V2 对比 V0">稳态保持（0% 误判）</td></tr>
-          <tr><td>首轮静态输入开销</td><td data-label="V0">17,446</td><td data-label="V1">10,057</td><td class="yes" data-label="V2">8,412</td><td class="yes" data-label="V2 对比 V0">-51.8%（工具表 -62.7%）</td></tr>
-          <tr><td>首轮跨会话热 KV 命中</td><td data-label="V0">0.0%</td><td data-label="V1">94.01%</td><td class="yes" data-label="V2">94.14%</td><td class="yes" data-label="V2 对比 V0">+94.14 pp（全量 78.87%）</td></tr>
-          <tr><td>非首轮前缀打断率</td><td data-label="V0">33.3% (11/33)</td><td data-label="V1">0.0% (0/36)</td><td class="yes" data-label="V2">0.0% (0/29)</td><td class="yes" data-label="V2 对比 V0">-100%</td></tr>
-          <tr><td>真实未命中输入（<code>input - cached</code>）</td><td data-label="V0">129,138</td><td data-label="V1">37,963</td><td class="yes" data-label="V2">28,274</td><td class="yes" data-label="V2 对比 V0">-78.1%</td></tr>
-          <tr><td>端到端耗时 P50 / P95</td><td data-label="V0">12.3s / 18.4s</td><td data-label="V1">9.3s / 21.3s</td><td class="yes" data-label="V2">9.3s / 15.2s</td><td class="yes" data-label="V2 对比 V0">P95 -17.1%（较 V1 -28.4%）</td></tr>
-        </tbody>
-      </table>
-    </div>
+          <div class="delta-card spot">
+            <div class="delta-top">
+              <span class="delta-label">首轮跨会话热 KV 命中</span>
+              <span class="delta-value">94.14%</span>
+            </div>
+            <div class="delta-bars">
+              <div class="bar-row">
+                <span class="bar-tag">V0</span>
+                <div class="bar-track"><div class="bar-fill" data-width="2%"></div></div>
+                <span class="bar-num">0.0%</span>
+              </div>
+              <div class="bar-row">
+                <span class="bar-tag">V2</span>
+                <div class="bar-track"><div class="bar-fill is-after" data-width="94%"></div></div>
+                <span class="bar-num">94.14%</span>
+              </div>
+            </div>
+            <p class="delta-sub">跨会话首轮前缀复用直达 94.14%，非首轮前缀打断率从 33.3% 降至 0.0%。</p>
+          </div>
 
-    <div class="bench-subhead reveal">
-      <h3>Multi-SWE-bench-flash 交错 A/B 基线（11 月 27 日）</h3>
-      <p>官方 40 题分层子集（Java 20 + TypeScript 20，Golden 自检 40/40），销毁型防泄题 Docker 容器，锁死同模型（<code>gpt-6.1-sol</code>），0/104 作弊违规</p>
-    </div>
-    <div class="table-wrap reveal">
-      <table class="perm perm-bench">
-        <thead>
-          <tr><th>核心指标</th><th>优化前 <code>v0-0caa2257</code></th><th>优化后 <code>v1-9b862d35</code></th><th>净变化</th></tr>
-        </thead>
-        <tbody>
-          <tr><td>官方标准 <code>pass@1</code></td><td data-label="优化前">50.0% (20/40)</td><td class="yes" data-label="优化后">60.0% (24/40)</td><td class="yes" data-label="净变化">+10.0 pp</td></tr>
-          <tr><td>严格端到端 <code>COMPLETED &amp; Pass</code></td><td data-label="优化前">45.0% (18/40)</td><td class="yes" data-label="优化后">57.5% (23/40)</td><td class="yes" data-label="净变化">+12.5 pp</td></tr>
-          <tr><td>Java 子集（20 题）</td><td data-label="优化前">50.0% (10/20)</td><td class="yes" data-label="优化后">75.0% (15/20)</td><td class="yes" data-label="净变化">+25.0 pp（5 胜 0 负）</td></tr>
-          <tr><td>首次编辑定位 / 平均请求轮次</td><td data-label="优化前">9.87 / 29.0 reqs</td><td class="yes" data-label="优化后">5.85 / 23.1 reqs</td><td class="yes" data-label="净变化">-40.7% / -20.3%</td></tr>
-          <tr><td>重复稳定性（12 题 × <code>k=3</code>）</td><td data-label="优化前">—</td><td class="yes" data-label="优化后">avg@3 55.6% · pass^3 50.0%</td><td class="yes" data-label="净变化">11/12 题零方差</td></tr>
-          <tr><td>进程强杀与 SSE 断线恢复冒烟</td><td data-label="优化前">—</td><td class="yes" data-label="优化后">8 / 8 断言通过</td><td class="yes" data-label="净变化">副作用零重放</td></tr>
-        </tbody>
-      </table>
-    </div>
-    <p class="note">
-      <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.6"/><path d="M12 8v5M12 16h.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-      <span>以上评测均为固定同模型工程增量对照，不作跨模型榜单横比（Multi-SWE-bench 40 题 McNemar p=0.289、Java p=0.0625；Flash V0→V2 为 <code>--repeat 1</code> 快速架构对照；Wave 4 实机像素验收于 macOS arm64 完成）。完整报告见 <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/benchmarks.md" rel="noopener">基准评测文档 ↗</a> · <a href="https://github.com/zzl-qz/Pilot/blob/master/evaluation/V2_FINAL_FLASH_2026-12-08.md" rel="noopener">Flash V2 ↗</a> · <a href="https://github.com/zzl-qz/Pilot/blob/master/evaluation/WAVE4_VISUAL_QA_REPORT_2026-12-08.md" rel="noopener">Wave 4 QA ↗</a> · <a href="https://github.com/zzl-qz/Pilot/blob/master/evaluation/LOCAL_CONTEXT_2026-12-12.md" rel="noopener">上下文实验 ↗</a> · <a href="https://github.com/zzl-qz/Pilot/blob/master/evaluation/MODEL_ADAPTATION_2026-12-12.md" rel="noopener">多模型适配 ↗</a>。</span>
-    </p>
-  </section>
-
-  <!-- ══ 权限 ═════════════════════════════════════════ -->
-  <section class="section" id="permissions">
-    <header class="section-head">
-      <p class="kicker">安全</p>
-      <h2>四档权限，按可逆性分级</h2>
-      <p class="sub">不是按「危险程度」一刀切：文件改动有快照可回滚，命令的副作用没有等价物。</p>
-    </header>
-    <div class="table-wrap reveal">
-      <table class="perm">
-        <thead>
-          <tr><th>档位</th><th>读工具</th><th>写文件</th><th>执行命令</th><th>适用场景</th></tr>
-        </thead>
-        <tbody>
-          <tr>
-            <td><code>READ_ONLY</code></td>
-            <td class="yes" data-label="读">放行</td><td class="no" data-label="写">拒绝</td><td class="no" data-label="命令">拒绝</td>
-            <td>只读分析（也可通过 <code>plan</code> 模式或 <code>/review</code> 触发）</td>
-          </tr>
-          <tr>
-            <td><code>ASK</code></td>
-            <td class="yes" data-label="读">放行</td><td class="ask" data-label="写">逐次审批</td><td class="ask" data-label="命令">逐次审批</td>
-            <td>初次试用或重要仓库，每步看 Diff 确认</td>
-          </tr>
-          <tr>
-            <td><code>AUTO_EDIT</code></td>
-            <td class="yes" data-label="读">放行</td><td class="yes" data-label="写">直接执行</td><td class="ask" data-label="命令">逐次审批</td>
-            <td>信任编辑与本机浏览器交互，仍看住命令</td>
-          </tr>
-          <tr>
-            <td><code>AUTO</code><span class="tag">默认</span></td>
-            <td class="yes" data-label="读">放行</td><td class="yes" data-label="写">直接执行</td><td class="yes" data-label="命令">直接放行（硬红线拦截）</td>
-            <td>受信任仓库日常开发（仍硬拦截删根/家目录/工作区/越界破坏性删除；如需把关命令请切 <code>AUTO_EDIT</code> 或 <code>ASK</code>）</td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-    <p class="note">
-      <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.6"/><path d="M12 8v5M12 16h.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-      <span>macOS（Seatbelt）、Linux（bubblewrap）与 Windows（fail-closed 受限令牌 + Low 完整性 ACL，<code>partial</code> 强度）按全局、项目与会话三层支持 <code>READ_ONLY</code> / <code>WORKSPACE_WRITE</code> / <code>FULL_ACCESS</code>，但本地沙箱仍不等同于多租户虚拟机隔离。首次试用请先切换到 <code>ASK</code> 或 <code>READ_ONLY</code> 并在可丢弃工作区验证。</span>
-    </p>
-  </section>
-
-  <!-- ══ 上手 ═════════════════════════════════════════ -->
-  <section class="section" id="start">
-    <header class="section-head">
-      <p class="kicker">上手</p>
-      <h2>三步，跑在你自己机器上</h2>
-      <p class="sub">首次启动会自动在私有缓存内准备 JDK 25、Node 22 与桌面依赖，构建并验证通过后才启动服务；失败不会拿旧包顶上。</p>
-    </header>
-
-    <ol class="steps">
-      <li class="step reveal">
-        <span class="step-num">1</span>
-        <div class="step-body">
-          <h3>克隆仓库</h3>
-          <div class="mini-code">
-            <code>git clone https://github.com/zzl-qz/Pilot.git</code>
-            <button class="copy icon-only" data-copy="git clone https://github.com/zzl-qz/Pilot.git" aria-label="复制克隆命令">
-              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.7"/><path d="M15 6H6a2 2 0 0 0-2 2v9" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
-            </button>
+          <div class="delta-card spot">
+            <div class="delta-top">
+              <span class="delta-label">首轮静态输入开销</span>
+              <span class="delta-value">-51.8%</span>
+            </div>
+            <div class="delta-bars">
+              <div class="bar-row">
+                <span class="bar-tag">V0</span>
+                <div class="bar-track"><div class="bar-fill" data-width="100%"></div></div>
+                <span class="bar-num">17,446</span>
+              </div>
+              <div class="bar-row">
+                <span class="bar-tag">V2</span>
+                <div class="bar-track"><div class="bar-fill is-accent" data-width="48%"></div></div>
+                <span class="bar-num">8,412</span>
+              </div>
+            </div>
+            <p class="delta-sub">工具声明表精简 -62.7%，端到端 Wall-Clock P95 从 18.4s 压至 15.2s（-17.1%）。</p>
           </div>
         </div>
-      </li>
-      <li class="step reveal">
-        <span class="step-num">2</span>
-        <div class="step-body">
-          <h3>启动服务</h3>
-          <div class="os-tabs" role="tablist" aria-label="操作系统">
-            <button role="tab" id="os-win" aria-selected="true" aria-controls="os-panel-win" data-panel="os-panel-win" class="os-tab active">Windows</button>
-            <button role="tab" id="os-nix" aria-selected="false" aria-controls="os-panel-nix" data-panel="os-panel-nix" class="os-tab" tabindex="-1">macOS / Linux</button>
-          </div>
-          <div id="os-panel-win" role="tabpanel" aria-labelledby="os-win" class="mini-code">
-            <code>.\start.cmd</code>
-            <button class="copy icon-only" data-copy=".\\start.cmd" aria-label="复制启动命令">
-              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.7"/><path d="M15 6H6a2 2 0 0 0-2 2v9" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
-            </button>
-          </div>
-          <div id="os-panel-nix" role="tabpanel" aria-labelledby="os-nix" class="mini-code" hidden>
-            <code>bash start.sh</code>
-            <button class="copy icon-only" data-copy="bash start.sh" aria-label="复制启动命令">
-              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.7"/><path d="M15 6H6a2 2 0 0 0-2 2v9" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
-            </button>
-          </div>
-          <p class="step-hint">默认监听 <code>http://localhost:9999</code>（同步启动 Electron 桌面壳），默认权限为 <code>AUTO</code>，初次试用请先切到 <code>ASK</code> 或 <code>READ_ONLY</code>。</p>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>核心指标（12-07~08 · <code>deepseek-flash</code> · <code>AUTO</code>）</th>
+                <th>V0 <code>6d84b1e8</code></th>
+                <th>V1 <code>de9eb2ff</code></th>
+                <th>V2 <code>4fd8c427</code></th>
+                <th>V2 对比 V0</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>外部 Pass@1 / 收尾准确率</td>
+                <td data-label="V0">100% (6/6)</td>
+                <td data-label="V1">100% (6/6)</td>
+                <td class="val-ok" data-label="V2">100% (6/6)</td>
+                <td class="val-ok" data-label="V2 对比 V0">稳态保持（0% 误判）</td>
+              </tr>
+              <tr>
+                <td>首轮静态输入开销</td>
+                <td data-label="V0">17,446</td>
+                <td data-label="V1">10,057</td>
+                <td class="val-ok" data-label="V2">8,412</td>
+                <td class="val-ok" data-label="V2 对比 V0">-51.8%（工具表 -62.7%）</td>
+              </tr>
+              <tr>
+                <td>首轮跨会话热 KV 命中</td>
+                <td data-label="V0">0.0%</td>
+                <td data-label="V1">94.01%</td>
+                <td class="val-ok" data-label="V2">94.14%</td>
+                <td class="val-ok" data-label="V2 对比 V0">+94.14 pp（全量 78.87%）</td>
+              </tr>
+              <tr>
+                <td>非首轮前缀打断率</td>
+                <td data-label="V0">33.3% (11/33)</td>
+                <td data-label="V1">0.0% (0/36)</td>
+                <td class="val-ok" data-label="V2">0.0% (0/29)</td>
+                <td class="val-ok" data-label="V2 对比 V0">-100%</td>
+              </tr>
+              <tr>
+                <td>真实未命中输入（<code>input - cached</code>）</td>
+                <td data-label="V0">129,138</td>
+                <td data-label="V1">37,963</td>
+                <td class="val-ok" data-label="V2">28,274</td>
+                <td class="val-ok" data-label="V2 对比 V0">-78.1%</td>
+              </tr>
+              <tr>
+                <td>端到端耗时 P50 / P95</td>
+                <td data-label="V0">12.3s / 18.4s</td>
+                <td data-label="V1">9.3s / 21.3s</td>
+                <td class="val-ok" data-label="V2">9.3s / 15.2s</td>
+                <td class="val-ok" data-label="V2 对比 V0">P95 -17.1%（较 V1 -28.4%）</td>
+              </tr>
+            </tbody>
+          </table>
         </div>
-      </li>
-      <li class="step reveal">
-        <span class="step-num">3</span>
-        <div class="step-body">
-          <h3>接上真实模型</h3>
-          <div class="mini-code block">
-            <pre><code><span class="c-cm"># 支持 OpenAI/Codex、Anthropic、Gemini、DeepSeek、GLM 及 Qwen/Kimi/OpenRouter/Groq/Mistral/MiniMax/xAI 与本机 Ollama/vLLM</span>
-PILOT_MODEL_API_KEY=你的密钥
-PILOT_MODEL_ENDPOINT=https://api.openai.com/v1/chat/completions
-PILOT_MODEL_MODEL=gpt-4o-mini
-PILOT_WORKSPACE=/绝对/工作区路径</code></pre>
-            <button class="copy icon-only" data-copy="PILOT_MODEL_API_KEY=你的密钥&#10;PILOT_MODEL_ENDPOINT=https://api.openai.com/v1/chat/completions&#10;PILOT_MODEL_MODEL=gpt-4o-mini&#10;PILOT_WORKSPACE=/绝对/工作区路径" aria-label="复制配置">
-              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.7"/><path d="M15 6H6a2 2 0 0 0-2 2v9" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
-            </button>
-          </div>
-          <p class="step-hint">无密钥时可在模型设置切 Mock 模式体验界面流程。</p>
+      </div>
+
+      <!-- 套件 2：视觉 QA、上下文与 12 家模型 -->
+      <div class="bench-panel" id="bpanel-qa" role="tabpanel" aria-labelledby="btab-qa" hidden>
+        <div class="evidence-trio">
+          <article class="evidence-col spot">
+            <div class="evidence-kpi">36/36<small>VERDICT: APPROVE · 9.3/10</small></div>
+            <h3>Wave 4 设计系统与视觉 QA</h3>
+            <ul>
+              <li>34 组 Chromium + 2 组 Electron 实机验收（深/浅色、桌面/移动端全覆盖）</li>
+              <li>DOM 重叠缺陷 <code>6 → 0</code>；WCAG 2.1 AA 对比度失败 <code>19 → 0</code></li>
+              <li>60fps 流式输出实测 <code>P99 16.8ms</code>（0 帧 &gt; 33.3ms）</li>
+              <li>主样式表 gzip 体积缩减 <strong>-9.7%</strong>；视觉评分 <code>8.0 → 9.3/10</code></li>
+            </ul>
+            <p class="evidence-foot">2026-12-08 · macOS arm64 Chromium 与 Electron</p>
+          </article>
+
+          <article class="evidence-col spot">
+            <div class="evidence-kpi">4,925<small>集成门禁全过 · 0 失败</small></div>
+            <h3>本地抽取式压缩与全仓门禁</h3>
+            <ul>
+              <li>长会话上下文 <strong>98.06%</strong> 保持只追加不破前缀</li>
+              <li>成对 A/B（每侧 12 轮）：未命中输入净降 <strong>-13.7%</strong>，预算内全过 <code>10/12 → 11/12</code></li>
+              <li>集成构建门禁：<strong>3,665</strong> Maven + <strong>917</strong> Web + <strong>343</strong> Node 测试全绿</li>
+              <li>全部 7 份 OpenAPI / JSON Schema / TS &amp; Python SDK 产物校验一致</li>
+            </ul>
+            <p class="evidence-foot">2026-12-12 · DeepSeek Flash/V4 本地抽取实验</p>
+          </article>
+
+          <article class="evidence-col spot">
+            <div class="evidence-kpi">58 → 0<small>环回连续性缺陷归零</small></div>
+            <h3>12 家模型适配与 104 项审计</h3>
+            <ul>
+              <li>94 请求 / 81 工具环回审计：缺失必填历史推理 <code>58 → 0</code></li>
+              <li>模型参数错配 <code>73 → 0</code>；<code>ModelAdapterTest</code> <strong>56/56 通过</strong></li>
+              <li>104 项本机可靠性审计（A–M 13 组）：宿主保存归因 + 重启租约竞态加固</li>
+              <li>25 MiB 日志写入热点耗时 <code>&gt;45.2s → 4.4s</code></li>
+            </ul>
+            <p class="evidence-foot">2026-12-12 · 12 家模型端点适配验证</p>
+          </article>
         </div>
-      </li>
-    </ol>
+      </div>
+
+      <!-- 套件 3：Multi-SWE-bench-flash -->
+      <div class="bench-panel" id="bpanel-swe" role="tabpanel" aria-labelledby="btab-swe" hidden>
+        <div class="delta-grid">
+          <div class="delta-card spot">
+            <div class="delta-top">
+              <span class="delta-label">官方标准 pass@1（40 题）</span>
+              <span class="delta-value">+10.0 pp</span>
+            </div>
+            <div class="delta-bars">
+              <div class="bar-row">
+                <span class="bar-tag">优化前</span>
+                <div class="bar-track"><div class="bar-fill" data-width="50%"></div></div>
+                <span class="bar-num">50.0%</span>
+              </div>
+              <div class="bar-row">
+                <span class="bar-tag">优化后</span>
+                <div class="bar-track"><div class="bar-fill is-after" data-width="60%"></div></div>
+                <span class="bar-num">60.0%</span>
+              </div>
+            </div>
+            <p class="delta-sub">严格端到端 <code>COMPLETED &amp; Pass</code> 由 45.0%（18/40）提升至 57.5%（23/40，+12.5 pp）。</p>
+          </div>
+
+          <div class="delta-card spot">
+            <div class="delta-top">
+              <span class="delta-label">Java 子集（20 题）</span>
+              <span class="delta-value">+25.0 pp</span>
+            </div>
+            <div class="delta-bars">
+              <div class="bar-row">
+                <span class="bar-tag">优化前</span>
+                <div class="bar-track"><div class="bar-fill" data-width="50%"></div></div>
+                <span class="bar-num">50.0%</span>
+              </div>
+              <div class="bar-row">
+                <span class="bar-tag">优化后</span>
+                <div class="bar-track"><div class="bar-fill is-after" data-width="75%"></div></div>
+                <span class="bar-num">75.0%</span>
+              </div>
+            </div>
+            <p class="delta-sub">覆盖 Jackson、Gson、Jib：10/20 升至 15/20，净胜 5 题且 0 回退（5W / 0L）。</p>
+          </div>
+
+          <div class="delta-card spot">
+            <div class="delta-top">
+              <span class="delta-label">首次编辑定位轮次</span>
+              <span class="delta-value">-40.7%</span>
+            </div>
+            <div class="delta-bars">
+              <div class="bar-row">
+                <span class="bar-tag">优化前</span>
+                <div class="bar-track"><div class="bar-fill" data-width="100%"></div></div>
+                <span class="bar-num">9.87</span>
+              </div>
+              <div class="bar-row">
+                <span class="bar-tag">优化后</span>
+                <div class="bar-track"><div class="bar-fill is-accent" data-width="59%"></div></div>
+                <span class="bar-num">5.85</span>
+              </div>
+            </div>
+            <p class="delta-sub">单题平均请求数 29.0 → 23.1（-20.3%）；重复稳定性 11/12 题零方差。</p>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>核心指标（11-27 · 40 题 · <code>gpt-6.1-sol</code> · 0/104 违规）</th>
+                <th>优化前 <code>v0-0caa2257</code></th>
+                <th>优化后 <code>v1-9b862d35</code></th>
+                <th>净变化</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>官方标准 <code>pass@1</code>（Java 20 + TS 20）</td>
+                <td data-label="优化前">50.0% (20/40)</td>
+                <td class="val-ok" data-label="优化后">60.0% (24/40)</td>
+                <td class="val-ok" data-label="净变化">+10.0 pp</td>
+              </tr>
+              <tr>
+                <td>严格端到端 <code>COMPLETED &amp; Pass</code></td>
+                <td data-label="优化前">45.0% (18/40)</td>
+                <td class="val-ok" data-label="优化后">57.5% (23/40)</td>
+                <td class="val-ok" data-label="净变化">+12.5 pp</td>
+              </tr>
+              <tr>
+                <td>Java 子集（20 题）</td>
+                <td data-label="优化前">50.0% (10/20)</td>
+                <td class="val-ok" data-label="优化后">75.0% (15/20)</td>
+                <td class="val-ok" data-label="净变化">+25.0 pp（5 胜 0 负）</td>
+              </tr>
+              <tr>
+                <td>首次编辑定位 / 平均请求轮次</td>
+                <td data-label="优化前">9.87 / 29.0 reqs</td>
+                <td class="val-ok" data-label="优化后">5.85 / 23.1 reqs</td>
+                <td class="val-ok" data-label="净变化">-40.7% / -20.3%</td>
+              </tr>
+              <tr>
+                <td>重复稳定性（12 题 × <code>k=3</code>）</td>
+                <td data-label="优化前">—</td>
+                <td class="val-ok" data-label="优化后">avg@3 55.6% · pass^3 50.0%</td>
+                <td class="val-ok" data-label="净变化">11/12 题零方差</td>
+              </tr>
+              <tr>
+                <td>进程强杀与 SSE 断线恢复冒烟</td>
+                <td data-label="优化前">—</td>
+                <td class="val-ok" data-label="优化后">8 / 8 断言通过</td>
+                <td class="val-ok" data-label="净变化">副作用零重放</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <p class="bench-note reveal">
+        以上全部为固定同模型工程增量对照，不作跨模型榜单横比（Multi-SWE-bench 40 题 McNemar <code>p=0.289</code>、Java <code>p=0.0625</code>；
+        Flash V0→V2 为 <code>--repeat 1</code> 快速架构对照；Wave 4 实机像素验收于 macOS arm64 完成）。完整报告见：
+        <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/benchmarks.md" rel="noopener">基准评测文档 ↗</a> ·
+        <a href="https://github.com/zzl-qz/Pilot/blob/master/evaluation/V2_FINAL_FLASH_2026-12-08.md" rel="noopener">Flash V2 ↗</a> ·
+        <a href="https://github.com/zzl-qz/Pilot/blob/master/evaluation/WAVE4_VISUAL_QA_REPORT_2026-12-08.md" rel="noopener">Wave 4 QA ↗</a> ·
+        <a href="https://github.com/zzl-qz/Pilot/blob/master/evaluation/LOCAL_CONTEXT_2026-12-12.md" rel="noopener">上下文实验 ↗</a> ·
+        <a href="https://github.com/zzl-qz/Pilot/blob/master/evaluation/MODEL_ADAPTATION_2026-12-12.md" rel="noopener">多模型适配 ↗</a> ·
+        <a href="https://github.com/zzl-qz/Pilot/blob/master/evaluation/LOCAL_AGENT_QUALITY_2026-12-12.md" rel="noopener">104 项审计 ↗</a>。
+      </p>
+    </div>
   </section>
 
-  <!-- ══ 文档中心 ═════════════════════════════════════ -->
-  <section class="section" id="docs">
-    <header class="section-head">
-      <p class="kicker">文档中心</p>
-      <h2>25 篇双语文档，覆盖上手、架构与运维</h2>
-      <p class="sub"><code>docs-public/</code> 与 <code>docs-public/zh-CN/</code> 保持 1:1 结构对齐，所有接口、配置项与验证数据均直接对应真实代码与测试证据。</p>
-    </header>
+  <!-- ══ 5. 交互式安全权限与已知边界 (#permissions) ═════════════════════════ -->
+  <section class="band" id="permissions">
+    <div class="container">
+      <header class="section-header reveal">
+        <h2>按可逆性划分的四档权限与沙箱边界。</h2>
+        <p>
+          文件改动有 Shadow Git 快照可回滚，而 Shell 命令的副作用没有等价撤回手段。
+          点击切换不同权限档位，查看后端强制执行的拦截规则与三平台沙箱边界。
+        </p>
+      </header>
 
-    <div class="grid grid-2 docs-grid">
-      <article class="card spot doc-group reveal">
-        <div class="doc-group-head">
-          <h3>快速上手与日常工作流</h3>
-          <span class="doc-group-tag">06 篇</span>
-        </div>
-        <p class="doc-desc">完成本机启动、模型与沙箱配置、调用内置/外部技能、驱动内置浏览器或 Ego Lite，以及排查常见问题。</p>
-        <div class="doc-links">
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/getting-started.md" rel="noopener"><span>首次启动指南</span><span class="doc-meta">上手 ↗</span></a>
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/user-guide.md" rel="noopener"><span>工作台与功能参考</span><span class="doc-meta">使用 ↗</span></a>
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/configuration.md" rel="noopener"><span>完整配置参考</span><span class="doc-meta">Env / YAML ↗</span></a>
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/skills-and-rules.md" rel="noopener"><span>技能体系与项目规则</span><span class="doc-meta">25 项内置 ↗</span></a>
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/browser-automation.md" rel="noopener"><span>浏览器自动化与 Ego Lite</span><span class="doc-meta">/ego-browser ↗</span></a>
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/troubleshooting.md" rel="noopener"><span>故障排查与诊断</span><span class="doc-meta">排错 ↗</span></a>
-        </div>
-      </article>
+      <div class="perm-layout reveal">
+        <div class="tier-list" role="tablist" aria-label="权限档位">
+          <button type="button" role="tab" id="tier-tab-ro" class="tier-btn" aria-selected="false" aria-controls="tier-panel-ro" data-panel="tier-panel-ro" tabindex="-1">
+            <div>
+              <div class="tier-name"><code>READ_ONLY</code></div>
+              <p class="tier-desc">只读代码分析、架构走查、/plan 与 /review</p>
+            </div>
+            <div class="tier-chips">
+              <span class="t-chip allow">读放行</span>
+              <span class="t-chip deny">写拒绝</span>
+              <span class="t-chip deny">命令拒绝</span>
+            </div>
+          </button>
 
-      <article class="card spot doc-group reveal">
-        <div class="doc-group-head">
-          <h3>系统架构、API 与扩展能力</h3>
-          <span class="doc-group-tag">06 篇</span>
-        </div>
-        <p class="doc-desc">了解 4 模块 Java 25 架构、由 OpenAPI 生成的 TS/Python SDK、版本化插件契约、完成凭证与术语路线。</p>
-        <div class="doc-links">
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/architecture.md" rel="noopener"><span>系统架构概览</span><span class="doc-meta">核心不变量 ↗</span></a>
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/api-and-sdk.md" rel="noopener"><span>REST / SSE 接口与 SDK</span><span class="doc-meta">TS / Python ↗</span></a>
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/plugin-contracts.md" rel="noopener"><span>插件契约与兼容性</span><span class="doc-meta">pilot-kit ↗</span></a>
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/completion-capsule.md" rel="noopener"><span>完成凭证、策略与交接胶囊</span><span class="doc-meta">Policy YAML ↗</span></a>
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/glossary.md" rel="noopener"><span>核心术语表</span><span class="doc-meta">概念 ↗</span></a>
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/roadmap.md" rel="noopener"><span>演进路线图</span><span class="doc-meta">规划 ↗</span></a>
-        </div>
-      </article>
+          <button type="button" role="tab" id="tier-tab-ask" class="tier-btn" aria-selected="false" aria-controls="tier-panel-ask" data-panel="tier-panel-ask" tabindex="-1">
+            <div>
+              <div class="tier-name"><code>ASK</code></div>
+              <p class="tier-desc">每次写文件与执行命令都逐条审阅 Diff 后放行</p>
+            </div>
+            <div class="tier-chips">
+              <span class="t-chip allow">读放行</span>
+              <span class="t-chip ask">写审批</span>
+              <span class="t-chip ask">命令审批</span>
+            </div>
+          </button>
 
-      <article class="card spot doc-group reveal">
-        <div class="doc-group-head">
-          <h3>安全边界、沙箱与可信设计</h3>
-          <span class="doc-group-tag">05 篇</span>
-        </div>
-        <p class="doc-desc">核对权限档位、高危命令红线、Windows fail-closed ACL 沙箱、MCP 工具钉住及主动划界说明。</p>
-        <div class="doc-links">
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/security.md" rel="noopener"><span>安全与隐私</span><span class="doc-meta">权限与红线 ↗</span></a>
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/windows-sandbox.md" rel="noopener"><span>Windows 命令沙箱</span><span class="doc-meta">Fail-Closed ↗</span></a>
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/design-mcp-trust.md" rel="noopener"><span>MCP 信任模型</span><span class="doc-meta">SHA-256 ↗</span></a>
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/scope.md" rel="noopener"><span>范围与边界</span><span class="doc-meta">不承诺项 ↗</span></a>
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/verification-approach.md" rel="noopener"><span>与验证类工具的差异</span><span class="doc-meta">运行时验证 ↗</span></a>
-        </div>
-      </article>
+          <button type="button" role="tab" id="tier-tab-edit" class="tier-btn" aria-selected="false" aria-controls="tier-panel-edit" data-panel="tier-panel-edit" tabindex="-1">
+            <div>
+              <div class="tier-name"><code>AUTO_EDIT</code></div>
+              <p class="tier-desc">受快照保护的编辑自动执行，命令仍需人工确认</p>
+            </div>
+            <div class="tier-chips">
+              <span class="t-chip allow">读放行</span>
+              <span class="t-chip allow">写放行</span>
+              <span class="t-chip ask">命令审批</span>
+            </div>
+          </button>
 
-      <article class="card spot doc-group reveal">
-        <div class="doc-group-head">
-          <h3>可靠性、运维部署与实测基准</h3>
-          <span class="doc-group-tag">07 篇</span>
+          <button type="button" role="tab" id="tier-tab-auto" class="tier-btn active" aria-selected="true" aria-controls="tier-panel-auto" data-panel="tier-panel-auto">
+            <div>
+              <div class="tier-name"><code>AUTO</code><span class="tier-default">默认</span></div>
+              <p class="tier-desc">受信任仓库日常开发，硬红线命令仍无条件拦截</p>
+            </div>
+            <div class="tier-chips">
+              <span class="t-chip allow">读放行</span>
+              <span class="t-chip allow">写放行</span>
+              <span class="t-chip allow">红线拦截</span>
+            </div>
+          </button>
         </div>
-        <p class="doc-desc">查阅 104 项可靠性审计、崩溃恢复与长稳测试、部署备份手册、12 月 Flash V0→V2 与 Wave 4 视觉 QA、Multi-SWE-bench 交错数据及移动端验证。</p>
-        <div class="doc-links">
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/reliability.md" rel="noopener"><span>可靠性：持久化、重启与长稳</span><span class="doc-meta">SIGKILL ↗</span></a>
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/deployment-and-operations.md" rel="noopener"><span>部署、备份与运维</span><span class="doc-meta">备份与迁移 ↗</span></a>
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/benchmarks.md" rel="noopener"><span>基准评测与工程验证</span><span class="doc-meta">A/B 矩阵 ↗</span></a>
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/index-evaluation.md" rel="noopener"><span>代码索引评测</span><span class="doc-meta">性能基线 ↗</span></a>
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/improvement-status.md" rel="noopener"><span>工程完善状态快照</span><span class="doc-meta">证据汇总 ↗</span></a>
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/mobile-approval-demo.md" rel="noopener"><span>手机审批端到端演示</span><span class="doc-meta">Android ↗</span></a>
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/mobile-latency-measurement.md" rel="noopener"><span>手机连电脑延迟测量</span><span class="doc-meta">P2P / 中继 ↗</span></a>
-        </div>
-      </article>
-    </div>
 
-    <div class="docs-banner reveal">
-      <p><strong>完整文档总索引：</strong>按问题一站式检索全部 25 篇公开文档、新人接手地图与内部机制规格说明。</p>
-      <a class="btn btn-ghost btn-sm" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/README.md" rel="noopener">打开 docs-public/zh-CN/README.md ↗</a>
+        <div class="tier-detail-card">
+          <div class="tier-panel" id="tier-panel-ro" role="tabpanel" aria-labelledby="tier-tab-ro" hidden>
+            <h3><code>READ_ONLY</code> · 零磁盘修改</h3>
+            <p>
+              仅放行仓库读取、代码检索、诊断与规划类工具，所有写入与 Shell 命令在后端工具调度层直接拒绝。
+              亦可通过 <code>Shift+Tab</code> 开启消息级 <code>/plan</code> 或 <code>/review</code> 触发。
+            </p>
+            <dl class="policy-grid">
+              <div class="policy-box"><dt>只读工具</dt><dd class="val-ok">直接放行</dd></div>
+              <div class="policy-box"><dt>文件写入</dt><dd class="val-err">拒绝执行</dd></div>
+              <div class="policy-box"><dt>Shell 命令</dt><dd class="val-err">拒绝执行</dd></div>
+            </dl>
+            <div class="redline-box">
+              <strong>适用场景：</strong>首次接手陌生仓库、方案评审或只读安全审计，确保工作区一字节不被改动。
+            </div>
+          </div>
+
+          <div class="tier-panel" id="tier-panel-ask" role="tabpanel" aria-labelledby="tier-tab-ask" hidden>
+            <h3><code>ASK</code> · 逐条 Diff 与命令审批</h3>
+            <p>
+              每次文件写入与命令执行前自动挂起，把逐行统一 Diff 推送至 Web、Electron 悬浮审批窗或 Android 伴侣端。
+              默认等待 300 秒无人处理即按拒绝（fail-closed）结算。
+            </p>
+            <dl class="policy-grid">
+              <div class="policy-box"><dt>只读工具</dt><dd class="val-ok">直接放行</dd></div>
+              <div class="policy-box"><dt>文件写入</dt><dd class="val-warn">逐次审批</dd></div>
+              <div class="policy-box"><dt>Shell 命令</dt><dd class="val-warn">逐次审批</dd></div>
+            </dl>
+            <div class="redline-box">
+              <strong>初次试用推荐：</strong>先在可丢弃测试仓库或核心业务库用 <code>ASK</code> 看清每一步操作，确认符合预期再提权。
+            </div>
+          </div>
+
+          <div class="tier-panel" id="tier-panel-edit" role="tabpanel" aria-labelledby="tier-tab-edit" hidden>
+            <h3><code>AUTO_EDIT</code> · 可回退写入放行，命令继续把关</h3>
+            <p>
+              放行受 Shadow Git 写前快照保护的工作区内文件编辑与本机浏览器交互，让改码迭代不被频繁打断；
+              所有不可逆的 Shell 构建或脚本命令仍由你逐条把关。
+            </p>
+            <dl class="policy-grid">
+              <div class="policy-box"><dt>只读工具</dt><dd class="val-ok">直接放行</dd></div>
+              <div class="policy-box"><dt>文件写入</dt><dd class="val-ok">放行（含快照）</dd></div>
+              <div class="policy-box"><dt>Shell 命令</dt><dd class="val-warn">逐次审批</dd></div>
+            </dl>
+            <div class="redline-box">
+              <strong>适用场景：</strong>高频重构与多文件改动阶段，既享受流畅迭代又守住终端执行边界。
+            </div>
+          </div>
+
+          <div class="tier-panel" id="tier-panel-auto" role="tabpanel" aria-labelledby="tier-tab-auto">
+            <h3><code>AUTO</code> · 受信任仓库全流转 + 硬红线兜底</h3>
+            <p>
+              放行读取、快照保护写入与 OS 沙箱内的构建测试命令，但 <code>CommandRiskGuard</code> 仍会在后端无条件
+              拦截删除根目录、家目录、工作区根目录及越界破坏性删除命令。
+            </p>
+            <dl class="policy-grid">
+              <div class="policy-box"><dt>只读工具</dt><dd class="val-ok">直接放行</dd></div>
+              <div class="policy-box"><dt>文件写入</dt><dd class="val-ok">放行（含快照）</dd></div>
+              <div class="policy-box"><dt>Shell 命令</dt><dd class="val-ok">沙箱 + 硬红线</dd></div>
+            </dl>
+            <div class="redline-box">
+              <strong>不可绕过红线：</strong><code>CommandRiskGuard</code> 拦截高危破坏性命令不受档位豁免；面对不可信仓库请切至 <code>ASK</code> 或 <code>READ_ONLY</code>。
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 三平台沙箱与可信基线 -->
+      <div class="sandbox-strip reveal">
+        <div class="sandbox-item spot">
+          <h4>macOS Seatbelt</h4>
+          <p>按全局、项目与会话三层执行操作系统级文件沙箱（<code>READ_ONLY</code> / <code>WORKSPACE_WRITE</code> / <code>FULL_ACCESS</code>）。</p>
+        </div>
+        <div class="sandbox-item spot">
+          <h4>Linux bubblewrap</h4>
+          <p>命名空间文件系统隔离并透传 PTY 设备，确保交互式构建与测试在工作区边界内正常运行。</p>
+        </div>
+        <div class="sandbox-item spot">
+          <h4>Windows Fail-Closed ACL</h4>
+          <p>受限令牌 + Low 完整性 ACL 执行器（<code>partial</code> 强度），经共享缓存 SID 将复跑耗时由 <code>~37s → ~0.5s</code>。</p>
+        </div>
+        <div class="sandbox-item spot">
+          <h4>MCP 钉住与全链路脱敏</h4>
+          <p>SHA-256 钉住 MCP 配置与工具定义防“地毯拉扯”，叠加 <code>SecretScrubber</code> 脱敏与 POSIX <code>0600</code> 权限。</p>
+        </div>
+      </div>
+
+      <!-- 已知边界 (#limits) -->
+      <div class="limits-block reveal" id="limits">
+        <div class="limits-head">
+          <h3>如实划界——它现在还做不到什么</h3>
+          <p>明确的工程边界，才让验证结论真正可信。</p>
+        </div>
+        <div class="limits-grid">
+          <article class="limit-item">
+            <h4>不是多租户虚拟机隔离</h4>
+            <p>Seatbelt、bubblewrap 与 Windows 受限令牌 ACL 属于本机纵深防御；运行不可信代码仍建议放进容器或虚拟机。</p>
+          </article>
+          <article class="limit-item">
+            <h4>发包前 token 预算含估算</h4>
+            <p>模型响应会原样记录服务端真实 usage，但发包前预算采用保守估算，可能略早于真实 tokenizer 触发压缩。</p>
+          </article>
+          <article class="limit-item">
+            <h4>上下文压缩为有损摘要</h4>
+            <p>被折叠的历史对话保留抽取式交接摘要，长程续跑时关键源码区域可能需要按需重新读取。</p>
+          </article>
+          <article class="limit-item">
+            <h4>命令副作用无法自动撤回</h4>
+            <p>Shadow Git 检查点仅覆盖 Pilot 文件工具写入的路径，任意 Shell 命令的外部副作用不在自动回滚范围。</p>
+          </article>
+          <article class="limit-item">
+            <h4>绝不静默覆盖冲突</h4>
+            <p>检测到多智能体分歧或用户手工改动（内容指纹不一致）时，回退与合并一律暂停交由人工裁决。</p>
+          </article>
+          <article class="limit-item">
+            <h4>单机运行与单共享令牌</h4>
+            <p>面向个人单机受监督开发；远程访问采用单共享令牌，切勿直接裸露到公网环境。</p>
+          </article>
+        </div>
+      </div>
     </div>
   </section>
 
-  <!-- ══ 边界 ═════════════════════════════════════════ -->
-  <section class="section" id="limits">
-    <header class="section-head">
-      <p class="kicker">已知边界</p>
-      <h2>它现在还做不到什么</h2>
-      <p class="sub">如实记录，比含糊其辞更有用。</p>
-    </header>
-    <div class="grid grid-2 limits">
-      <article class="limit reveal"><h3>不是虚拟机级沙箱</h3><p>macOS（Seatbelt）、Linux（bubblewrap）与 Windows（受限令牌 + Low 完整性 ACL，fail-closed、<code>partial</code> 强度）用于限制本地写入；不可信代码仍建议放进容器或虚拟机。</p></article>
-      <article class="limit reveal"><h3>token 预算含估算</h3><p>响应会记录服务端真实 usage 与费用，但发包前预算控制采用字符/token 估算，可能略早于真实 tokenizer 触发压缩。</p></article>
-      <article class="limit reveal"><h3>摘要不可逆</h3><p>被折叠的对话细节只剩两段式交接摘要，续跑时关键源码可能需要按需复读。</p></article>
-      <article class="limit reveal"><h3>命令副作用不可回退</h3><p>检查点只覆盖写文件工具记录的路径，<code>sed -i</code> 或外部构建产物不在自动回退范围。</p></article>
-      <article class="limit reveal"><h3>多智能体不自动合并</h3><p>冲突与结论分歧一律交人裁决，不绕过审阅静默覆盖工作区。</p></article>
-      <article class="limit reveal"><h3>单机与共享令牌</h3><p>面向个人单机使用，没有多租户账号或集群调度；远程访问使用单共享令牌，不建议直接暴露公网。</p></article>
+  <!-- ══ 6. 跨平台快速上手 (#start) ═════════════════════════════════════════ -->
+  <section class="band band-alt" id="start">
+    <div class="container">
+      <header class="section-header reveal">
+        <h2>几分钟内跑在你自己的机器上。</h2>
+        <p>
+          首次启动会在私有目录 <code>.pilot/bootstrap</code> 自动准备锁定版本的 Temurin JDK 25 与 Node.js 22
+          （绝不污染系统 <code>JAVA_HOME</code> 或 <code>PATH</code>），构建验证通过后启动
+          <code>http://127.0.0.1:9999</code>。
+        </p>
+      </header>
+
+      <div class="start-grid reveal">
+        <div class="platform-card">
+          <div class="platform-tabs" role="tablist" aria-label="选择运行平台">
+            <button type="button" role="tab" id="plat-nix" class="plat-tab active" aria-selected="true" aria-controls="pp-nix" data-panel="pp-nix">macOS / Linux</button>
+            <button type="button" role="tab" id="plat-win" class="plat-tab" aria-selected="false" aria-controls="pp-win" data-panel="pp-win" tabindex="-1">Windows</button>
+            <button type="button" role="tab" id="plat-desktop" class="plat-tab" aria-selected="false" aria-controls="pp-desktop" data-panel="pp-desktop" tabindex="-1">Electron 桌面</button>
+            <button type="button" role="tab" id="plat-android" class="plat-tab" aria-selected="false" aria-controls="pp-android" data-panel="pp-android" tabindex="-1">Android</button>
+          </div>
+
+          <div class="plat-panel" id="pp-nix" role="tabpanel" aria-labelledby="plat-nix">
+            <div class="cmd-block">
+              <div class="cmd-row">
+                <pre><code>git clone https://github.com/zzl-qz/Pilot.git
+cd Pilot
+bash start.sh</code></pre>
+                <button type="button" class="copy" data-copy="git clone https://github.com/zzl-qz/Pilot.git&#10;cd Pilot&#10;bash start.sh" aria-label="复制 macOS 与 Linux 启动命令">
+                  <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.8"/><path d="M15 6H6a2 2 0 0 0-2 2v9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+                </button>
+              </div>
+            </div>
+            <p class="plat-note">
+              默认监听 <code>http://127.0.0.1:9999</code>（桌面依赖就绪时同步启动 Electron 窗口）。
+              设置 <code>PILOT_START_CHECK_ONLY=true</code> 可只准备运行时而不启动服务。
+            </p>
+          </div>
+
+          <div class="plat-panel" id="pp-win" role="tabpanel" aria-labelledby="plat-win" hidden>
+            <div class="cmd-block">
+              <div class="cmd-row">
+                <pre><code>git clone https://github.com/zzl-qz/Pilot.git
+cd Pilot
+.\start.cmd</code></pre>
+                <button type="button" class="copy" data-copy="git clone https://github.com/zzl-qz/Pilot.git&#10;cd Pilot&#10;.\start.cmd" aria-label="复制 Windows 启动命令">
+                  <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.8"/><path d="M15 6H6a2 2 0 0 0-2 2v9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+                </button>
+              </div>
+            </div>
+            <p class="plat-note">
+              请在 PowerShell 或命令提示符运行 <code>.\start.cmd</code> 或 <code>scripts\start.ps1</code>（切勿在 Windows Git Bash 里跑 <code>start.sh</code>），将自动启用 fail-closed 受限令牌沙箱。
+            </p>
+          </div>
+
+          <div class="plat-panel" id="pp-desktop" role="tabpanel" aria-labelledby="plat-desktop" hidden>
+            <div class="cmd-block">
+              <div class="cmd-row">
+                <pre><code># 单独启动 Electron 45.2.1 桌面宿主连接本机后台
+npm --prefix pilot-desktop start
+
+# 或打包带裁剪 JRE（jlink）的跨平台自包含发行包
+node scripts/package-desktop-release.mjs --verify</code></pre>
+                <button type="button" class="copy" data-copy="npm --prefix pilot-desktop start" aria-label="复制桌面端启动命令">
+                  <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.8"/><path d="M15 6H6a2 2 0 0 0-2 2v9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+                </button>
+              </div>
+            </div>
+            <p class="plat-note">
+              提供系统托盘常驻、后台置顶悬浮审批窗、严格 IPC 来源隔离以及内置浏览器 Take Control 锁定同步。
+            </p>
+          </div>
+
+          <div class="plat-panel" id="pp-android" role="tabpanel" aria-labelledby="plat-android" hidden>
+            <div class="cmd-block">
+              <div class="cmd-row">
+                <pre><code># 仅构建电脑侧 JVM/iroh 1.1.0 连接桥（需 JDK 21）
+node scripts/mobile.mjs build-bridge
+
+# 或同时构建连接桥与 Android APK（0.2.7-preview）
+node scripts/mobile.mjs build</code></pre>
+                <button type="button" class="copy" data-copy="node scripts/mobile.mjs build-bridge" aria-label="复制移动端连接桥构建命令">
+                  <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.8"/><path d="M15 6H6a2 2 0 0 0-2 2v9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+                </button>
+              </div>
+            </div>
+            <p class="plat-note">
+              在工作台最左侧栏点击「<strong>连接手机</strong>」扫码一次即可配对。基于 <code>pilot/remote/2</code> 加密 QUIC，单机最多授权 16 台设备，手机零 API Key 留存。
+            </p>
+          </div>
+        </div>
+
+        <div class="model-card">
+          <h3>接入 12 家模型提供商——或免密钥直接体验</h3>
+          <div class="cmd-block">
+            <div class="cmd-row">
+              <pre><code>PILOT_MODEL_API_KEY="你的密钥"
+PILOT_MODEL_ENDPOINT="https://api.openai.com/v1/chat/completions"
+PILOT_MODEL_MODEL="gpt-4o-mini"
+PILOT_WORKSPACE="/绝对/测试仓库路径"</code></pre>
+              <button type="button" class="copy" data-copy="PILOT_MODEL_API_KEY=&quot;你的密钥&quot;&#10;PILOT_MODEL_ENDPOINT=&quot;https://api.openai.com/v1/chat/completions&quot;&#10;PILOT_MODEL_MODEL=&quot;gpt-4o-mini&quot;&#10;PILOT_WORKSPACE=&quot;/绝对/测试仓库路径&quot;" aria-label="复制模型环境变量配置">
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.8"/><path d="M15 6H6a2 2 0 0 0-2 2v9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="provider-list" aria-label="已适配模型提供商">
+            <span>OpenAI / Codex</span>
+            <span>Anthropic</span>
+            <span>Gemini</span>
+            <span>DeepSeek</span>
+            <span>智谱 GLM</span>
+            <span>Qwen</span>
+            <span>Kimi</span>
+            <span>OpenRouter</span>
+            <span>Groq</span>
+            <span>Mistral</span>
+            <span>MiniMax</span>
+            <span>xAI Grok</span>
+            <span>Ollama / vLLM / LM Studio</span>
+          </div>
+
+          <p>
+            手头暂无密钥？可在模型设置中开启 <strong>Mock 模式</strong>直接体验完整工作台，或自动扫描本机免密钥模型服务。初次试用建议先切到 <code>ASK</code> 或 <code>READ_ONLY</code> 档位。
+          </p>
+        </div>
+      </div>
     </div>
   </section>
 
-  <!-- ══ 收尾 CTA ═════════════════════════════════════ -->
-  <section class="closing">
-    <div class="closing-inner">
-      <h2>先在自己的仓库里<br><span class="grad">试一件小事</span></h2>
-      <p class="sub">从 <code>plan</code> 模式或 <code>ASK</code> 档位开始，让它先读懂代码、列出改动 Diff；确认符合预期，再放手执行。</p>
-      <div class="cta">
-        <a class="btn btn-primary" href="https://github.com/zzl-qz/Pilot" rel="noopener">
-          打开仓库
-          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
+  <!-- ══ 7. 可检索 25 篇文档中心 (#docs) ════════════════════════════════════ -->
+  <section class="band" id="docs">
+    <div class="container">
+      <header class="section-header reveal">
+        <h2>25 篇双语文档，<br>直连真实代码契约。</h2>
+        <p>
+          按主题筛选或实时搜索 <code>docs-public/zh-CN/</code> 全部 25 篇公开文档（与英文版 1:1 对齐）——
+          每一项配置、接口与评测指标均直连 <code>master</code> 分支。
+        </p>
+      </header>
+
+      <div class="docs-controls reveal">
+        <div class="doc-filters" role="group" aria-label="按主题筛选文档">
+          <button type="button" class="filter-btn active" data-filter="all" aria-pressed="true">全部 (25)</button>
+          <button type="button" class="filter-btn" data-filter="start" aria-pressed="false">上手与日常 (6)</button>
+          <button type="button" class="filter-btn" data-filter="arch" aria-pressed="false">架构与运维 (5)</button>
+          <button type="button" class="filter-btn" data-filter="security" aria-pressed="false">安全与边界 (5)</button>
+          <button type="button" class="filter-btn" data-filter="sdk" aria-pressed="false">API 与 SDK (4)</button>
+          <button type="button" class="filter-btn" data-filter="eval" aria-pressed="false">评测与验证 (5)</button>
+        </div>
+
+        <label class="doc-search-wrap">
+          <span class="sr-only">搜索 25 篇中文文档</span>
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="1.9"/><path d="M20 20l-3.5-3.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>
+          <input type="search" id="doc-search" class="doc-search" placeholder="搜索 25 篇文档..." autocomplete="off">
+          <span class="doc-count" id="doc-count">25 / 25</span>
+        </label>
+      </div>
+
+      <div class="docs-index reveal" id="docs-index">
+        <!-- 上手与日常 (6) -->
+        <a class="doc-item spot" data-cat="start" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/README.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">公开文档总索引</span><span class="doc-item-tag">总览 ↗</span></div>
+          <p class="doc-item-desc">按场景一站式检索全部 25 篇中文文档、新人接手地图与核心工程规格。</p>
         </a>
-        <a class="btn btn-ghost" href="#docs">浏览文档中心</a>
+        <a class="doc-item spot" data-cat="start" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/getting-started.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">首次启动指南</span><span class="doc-item-tag">上手 ↗</span></div>
+          <p class="doc-item-desc">私有缓存自动准备 JDK 25 与 Node 22、模型接入及首次安全试跑流程。</p>
+        </a>
+        <a class="doc-item spot" data-cat="start" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/user-guide.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">工作台与功能参考</span><span class="doc-item-tag">日常使用 ↗</span></div>
+          <p class="doc-item-desc">工作台布局、内联 IDE、/plan 只读规划、审批流、快照回退与 Doro 任务台。</p>
+        </a>
+        <a class="doc-item spot" data-cat="start" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/skills-and-rules.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">技能体系与项目规则</span><span class="doc-item-tag">25 项内置 ↗</span></div>
+          <p class="doc-item-desc">内置技能清单、~/.agents / ~/.claude / ~/.cursor 外部目录兼容及 AGENTS.md 规则。</p>
+        </a>
+        <a class="doc-item spot" data-cat="start" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/browser-automation.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">浏览器自动化与 Ego Lite</span><span class="doc-item-tag">/ego-browser ↗</span></div>
+          <p class="doc-item-desc">内置 Stealth Playwright、回环 Chrome CDP、Ego Lite 单轮路由、人工接管与录像回放。</p>
+        </a>
+        <a class="doc-item spot" data-cat="start" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/troubleshooting.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">故障排查与诊断</span><span class="doc-item-tag">排错 ↗</span></div>
+          <p class="doc-item-desc">常见启动异常、沙箱权限、模型连接排障与脱敏诊断包导出流程。</p>
+        </a>
+
+        <!-- 架构与运维 (5) -->
+        <a class="doc-item spot" data-cat="arch" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/architecture.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">系统架构概览</span><span class="doc-item-tag">核心不变量 ↗</span></div>
+          <p class="doc-item-desc">4 模块 Java 25 分层设计、SQLite WAL 事件溯源流转、时序图与状态机。</p>
+        </a>
+        <a class="doc-item spot" data-cat="arch" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/reliability.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">可靠性：持久化、重启与长稳</span><span class="doc-item-tag">SIGKILL ↗</span></div>
+          <p class="doc-item-desc">强杀接管恢复、重启租约竞态加固、8/8 恢复冒烟与长稳耐久压测。</p>
+        </a>
+        <a class="doc-item spot" data-cat="arch" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/deployment-and-operations.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">部署、备份与运维</span><span class="doc-item-tag">备份迁移 ↗</span></div>
+          <p class="doc-item-desc">自托管运行手册、SQLite 数据备份与恢复、数据目录迁移及升级指南。</p>
+        </a>
+        <a class="doc-item spot" data-cat="arch" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/glossary.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">核心术语表</span><span class="doc-item-tag">概念定义 ↗</span></div>
+          <p class="doc-item-desc">运行、事件流、完成凭证、worktree、检查点与沙箱强度的统一术语定义。</p>
+        </a>
+        <a class="doc-item spot" data-cat="arch" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/roadmap.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">演进路线图</span><span class="doc-item-tag">规划 ↗</span></div>
+          <p class="doc-item-desc">内核、桌面宿主、移动端伴侣与自动化验证体系的后续里程碑。</p>
+        </a>
+
+        <!-- 安全与边界 (5) -->
+        <a class="doc-item spot" data-cat="security" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/security.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">安全与隐私</span><span class="doc-item-tag">权限红线 ↗</span></div>
+          <p class="doc-item-desc">四档权限、CommandRiskGuard 红线、PathValidator、SecretScrubber 与 0600 存储。</p>
+        </a>
+        <a class="doc-item spot" data-cat="security" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/windows-sandbox.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">Windows 命令沙箱</span><span class="doc-item-tag">Fail-Closed ↗</span></div>
+          <p class="doc-item-desc">受限令牌 + Low 完整性 ACL 执行器、共享缓存 SID（~0.5s）与保护范围说明。</p>
+        </a>
+        <a class="doc-item spot" data-cat="security" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/design-mcp-trust.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">MCP 信任模型</span><span class="doc-item-tag">SHA-256 ↗</span></div>
+          <p class="doc-item-desc">MCP 服务配置与工具定义的加密哈希钉住机制，防范工具描述静默篡改。</p>
+        </a>
+        <a class="doc-item spot" data-cat="security" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/scope.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">范围与边界</span><span class="doc-item-tag">不承诺项 ↗</span></div>
+          <p class="doc-item-desc">明确不做的事项、威胁模型假设以及受监督本机工程开发的定位边界。</p>
+        </a>
+        <a class="doc-item spot" data-cat="security" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/verification-approach.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">与验证类工具的差异</span><span class="doc-item-tag">运行时验证 ↗</span></div>
+          <p class="doc-item-desc">解释 Pilot 如何将运行时检查证据与工作区指纹绑定，区别于静态扫描工具。</p>
+        </a>
+
+        <!-- API 与 SDK (4) -->
+        <a class="doc-item spot" data-cat="sdk" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/api-and-sdk.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">REST / SSE 接口与 SDK</span><span class="doc-item-tag">TS / Python ↗</span></div>
+          <p class="doc-item-desc">Protocol v3 事件流、JSON-RPC 2.0 端点与单源生成的 TypeScript / Python 客户端。</p>
+        </a>
+        <a class="doc-item spot" data-cat="sdk" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/plugin-contracts.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">插件契约与兼容性</span><span class="doc-item-tag">pilot-kit ↗</span></div>
+          <p class="doc-item-desc">进程外 stdio JSON-RPC 2.0 插件规范、版本兼容策略与可运行 TS/Python 示例。</p>
+        </a>
+        <a class="doc-item spot" data-cat="sdk" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/completion-capsule.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">完成凭证、策略与交接胶囊</span><span class="doc-item-tag">Policy YAML ↗</span></div>
+          <p class="doc-item-desc">声明式 pilot.policy.yaml 门禁规则、便携交接胶囊格式与审计证据结构。</p>
+        </a>
+        <a class="doc-item spot" data-cat="sdk" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/configuration.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">完整配置参考</span><span class="doc-item-tag">Env / YAML ↗</span></div>
+          <p class="doc-item-desc">环境变量、模型端点、沙箱策略与本地 YAML 覆盖项的完整配置清单。</p>
+        </a>
+
+        <!-- 评测与验证 (5) -->
+        <a class="doc-item spot" data-cat="eval" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/benchmarks.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">基准评测与工程验证</span><span class="doc-item-tag">A/B 矩阵 ↗</span></div>
+          <p class="doc-item-desc">12 月 Flash V0→V2、Wave 4 视觉 QA、上下文实验、12 家模型与 Multi-SWE-bench 数据。</p>
+        </a>
+        <a class="doc-item spot" data-cat="eval" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/index-evaluation.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">代码索引评测</span><span class="doc-item-tag">性能基线 ↗</span></div>
+          <p class="doc-item-desc">增量 CodeIndex / CodeGraph 在真实工程仓库上的构建耗时与召回率基线。</p>
+        </a>
+        <a class="doc-item spot" data-cat="eval" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/improvement-status.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">工程完善状态快照</span><span class="doc-item-tag">证据汇总 ↗</span></div>
+          <p class="doc-item-desc">当前可靠性审计进展、已闭环加固项与待实机验证范围清单。</p>
+        </a>
+        <a class="doc-item spot" data-cat="eval" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/mobile-approval-demo.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">手机审批端到端演示</span><span class="doc-item-tag">Android ↗</span></div>
+          <p class="doc-item-desc">Android 远程审批、扫码配对、回执幂等与断线重连端到端验证记录。</p>
+        </a>
+        <a class="doc-item spot" data-cat="eval" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/mobile-latency-measurement.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">手机连电脑延迟测量</span><span class="doc-item-tag">P2P / 中继 ↗</span></div>
+          <p class="doc-item-desc">iroh 1.1.0 QUIC 局域网直连与跨网中继路径下的实测往返延迟数据。</p>
+        </a>
+      </div>
+
+      <div class="docs-empty" id="docs-empty" hidden>
+        <p>没有找到匹配的文档条目。</p>
+        <button type="button" class="btn btn-secondary btn-sm" id="docs-reset">显示全部 25 篇文档</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══ 8. 收尾 CTA ════════════════════════════════════════════════════════ -->
+  <section class="closing">
+    <div class="container closing-inner reveal">
+      <h2>先在自己的仓库里试一件小事。</h2>
+      <div class="closing-side">
+        <p>
+          从 <code>READ_ONLY</code> 或 <code>ASK</code> 档位起步，先看清它给出的统一 Diff 与验证凭证，
+          再按自己的节奏逐步放开自动化权限。
+        </p>
+        <div class="hero-cta">
+          <a class="btn btn-primary" href="https://github.com/zzl-qz/Pilot" rel="noopener">
+            打开 GitHub 仓库
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </a>
+          <a class="btn btn-secondary" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/README.md" rel="noopener">阅读全部 25 篇文档 ↗</a>
+        </div>
       </div>
     </div>
   </section>
 
 </main>
 
+<!-- ══ 页脚 ═════════════════════════════════════════════════════════════════ -->
 <footer class="footer">
-  <div class="footer-inner">
-    <div class="footer-brand-col">
-      <a class="brand" href="#top">
-        <span class="mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none"><path d="M6 19V5h6.8a4.6 4.6 0 0 1 0 9.2H11" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/></svg>
-        </span>
-        Pilot
-      </a>
-      <p class="footer-note">用 Java 25 构建的本机任务执行 Agent（开发预览）。适合受监督的本机开发与自动化验收，不建议用于无人值守生产操作。</p>
+  <div class="container">
+    <div class="footer-top">
+      <div>
+        <a class="brand" href="#top">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none"><path d="M7.5 19V5.5h5.8a4.2 4.2 0 0 1 0 8.4H11" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </span>
+          Pilot
+        </a>
+        <p class="footer-summary">
+          用 Java 25 构建的本机优先、可复核任务执行 Agent（开发预览）。适合受监督的本机开发与自动化验收，不建议用于无人值守生产操作。
+        </p>
+      </div>
+
+      <div class="footer-col">
+        <h3>产品</h3>
+        <ul>
+          <li><a href="#showcase">实景工作台</a></li>
+          <li><a href="#mechanics">五段执行链路</a></li>
+          <li><a href="#benchmarks">基准评测</a></li>
+          <li><a href="#permissions">安全与边界</a></li>
+        </ul>
+      </div>
+
+      <div class="footer-col">
+        <h3>开始使用</h3>
+        <ul>
+          <li><a href="#start">快速上手</a></li>
+          <li><a href="#docs">文档中心</a></li>
+          <li><a href="https://github.com/zzl-qz/Pilot" rel="noopener">源码仓库 ↗</a></li>
+          <li><a href="https://github.com/zzl-qz/Pilot/blob/master/CHANGELOG.md" rel="noopener">更新日志 ↗</a></li>
+        </ul>
+      </div>
+
+      <div class="footer-col">
+        <h3>参考文档</h3>
+        <ul>
+          <li><a href="https://github.com/zzl-qz/Pilot/blob/master/README.zh-CN.md" rel="noopener">README ↗</a></li>
+          <li><a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/architecture.md" rel="noopener">架构概览 ↗</a></li>
+          <li><a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/api-and-sdk.md" rel="noopener">API 与 SDK ↗</a></li>
+          <li><a href="../index.html">English</a></li>
+        </ul>
+      </div>
     </div>
-    <nav class="footer-nav" aria-label="页脚导航">
-      <div>
-        <p class="footer-head">产品</p>
-        <a href="#showcase">实景界面</a>
-        <a href="#demo">事件流模拟</a>
-        <a href="#mechanics">机制</a>
-        <a href="#benchmarks">评测</a>
-        <a href="#permissions">安全</a>
+
+    <div class="footer-wordmark" aria-hidden="true">PILOT</div>
+
+    <div class="footer-bottom">
+      <span>© 2026 Pilot</span>
+      <div class="footer-facts">
+        <span>代码与数据默认留在本机</span>
+        <span>无遥测</span>
+        <span>Apache-2.0</span>
       </div>
-      <div>
-        <p class="footer-head">开始</p>
-        <a href="#start">安装</a>
-        <a href="#docs">文档中心</a>
-        <a href="#limits">已知边界</a>
-        <a href="https://github.com/zzl-qz/Pilot" rel="noopener">源码 <span class="ext">↗</span></a>
-      </div>
-      <div>
-        <p class="footer-head">文档与社区</p>
-        <a href="https://github.com/zzl-qz/Pilot/blob/master/README.zh-CN.md" rel="noopener">README <span class="ext">↗</span></a>
-        <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/README.md" rel="noopener">全部 25 篇文档 <span class="ext">↗</span></a>
-        <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/configuration.md" rel="noopener">配置参考 <span class="ext">↗</span></a>
-        <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/zh-CN/api-and-sdk.md" rel="noopener">API 与 SDK <span class="ext">↗</span></a>
-        <a href="../index.html">English</a>
-      </div>
-    </nav>
-  </div>
-  <div class="footer-bar">
-    <span>© 2026 Pilot</span>
-    <span class="footer-facts">
-      <span>代码与数据默认留在本机</span>
-      <span>无遥测</span>
-      <span>Apache-2.0</span>
-    </span>
+    </div>
   </div>
 </footer>
+
+<!-- ══ 全屏高清 Retina 灯箱 ═════════════════════════════════════════════════ -->
+<div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-labelledby="lightbox-title" hidden>
+  <div class="lightbox-bar">
+    <div>
+      <span class="lightbox-title" id="lightbox-title">Pilot 工作台</span>
+      <span class="lightbox-sub" id="lightbox-sub">01 / 09</span>
+    </div>
+    <div class="lightbox-controls">
+      <button type="button" class="icon-btn" id="lightbox-prev" aria-label="上一张截图">
+        <svg viewBox="0 0 24 24" fill="none"><path d="M15 6l-6 6 6 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span>上一张</span>
+      </button>
+      <button type="button" class="icon-btn" id="lightbox-next" aria-label="下一张截图">
+        <span>下一张</span>
+        <svg viewBox="0 0 24 24" fill="none"><path d="M9 6l6 6-6 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+      <button type="button" class="icon-btn" id="lightbox-close" aria-label="关闭全屏预览">
+        <svg viewBox="0 0 24 24" fill="none"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        <span>ESC</span>
+      </button>
+    </div>
+  </div>
+  <div class="lightbox-body">
+    <img id="lightbox-img" src="../images/pilot-work-product-desktop.png" alt="">
+  </div>
+  <p class="lightbox-caption" id="lightbox-caption"></p>
+</div>
 
 <script src="../app.js" defer></script>
 </body>

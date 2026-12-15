@@ -4,975 +4,1605 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pilot · Local-First Verifiable Coding &amp; Task Execution Agent</title>
-<meta name="description" content="Pilot is a self-hosted coding and task execution agent built on Java 25 and Spring Boot 4. Features OS-level command sandboxes (Seatbelt, bubblewrap, Windows ACL), Playwright &amp; Ego Lite browser automation, 12-provider model adaptation, 25 built-in skills, crash recovery, typed SDKs, and verifiable completion bundles.">
-<meta name="theme-color" content="#0a0c10">
+<meta name="description" content="Pilot is a local-first coding and task execution agent built on Java 25, Spring Boot 4.0.9, React 19, and Electron 45. OS-level sandboxes (Seatbelt, bubblewrap, Windows fail-closed ACL), Playwright &amp; Ego Lite browser automation, 12-provider ModelAdapter, 25 built-in skills, and auditable completion bundles.">
+<meta name="theme-color" content="#08090b">
 <meta property="og:title" content="Pilot · Local-First Verifiable Coding &amp; Task Execution Agent">
-<meta property="og:description" content="Java 25 · Self-hosted · 12 Providers: read repositories, edit code, automate browsers with Playwright or Ego Lite, run verification, and deliver auditable completion bundles.">
+<meta property="og:description" content="Java 25 · Spring Boot 4.0.9 · 12 Providers: read repositories, edit atomically, automate browsers with Playwright or Ego Lite, run verification gates, and deliver auditable evidence.">
 <meta property="og:type" content="website">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='4' y1='2' x2='28' y2='30' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0' stop-color='%234F8CFF'/%3E%3Cstop offset='.55' stop-color='%233B5BFF'/%3E%3Cstop offset='1' stop-color='%236E3BFF'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='8.5' fill='url(%23g)'/%3E%3Cg transform='translate(-2.108 -2.808) scale(0.034)'%3E%3Cpath d='M370 232H457A235 180 0 0 1 482 591Q457 594 457 616V738A54 54 0 0 1 403 792H386A54 54 0 0 1 332 738V270A38 38 0 0 1 370 232ZM457 322A155 90 0 0 1 457 502Z' fill='%23FFFFFF' fill-rule='evenodd'/%3E%3C/g%3E%3C/svg%3E">
+<link rel="icon" href="./images/pilot-icon.png" type="image/png">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-<a class="skip" href="#mechanics">Skip to main content</a>
+<a class="skip" href="#showcase">Skip to main content</a>
 
+<!-- ══ Sticky Header ════════════════════════════════════════════════════════ -->
 <header class="topbar" id="topbar">
-  <a class="brand" href="#top">
-    <span class="mark" aria-hidden="true">
-      <svg viewBox="0 0 24 24" fill="none"><path d="M6 19V5h6.8a4.6 4.6 0 0 1 0 9.2H11" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/></svg>
-    </span>
-    Pilot
-    <span class="brand-sub">Local Coding Agent</span>
-  </a>
-  <nav class="nav" aria-label="Primary navigation">
-    <a href="#showcase">Showcase</a>
-    <a href="#mechanics">Architecture</a>
-    <a href="#benchmarks">Benchmarks</a>
-    <a href="#permissions">Security</a>
-    <a href="#start">Quick Start</a>
-    <a href="#docs">Docs</a>
-  </nav>
-  <a class="gh gh-lang" href="zh-CN/index.html" aria-label="切换到简体中文"><span>中文</span></a>
-  <a class="gh gh-repo" href="https://github.com/zzl-qz/Pilot" rel="noopener" aria-label="GitHub repository">
-    <svg viewBox="0 0 16 16" aria-hidden="true" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.4 7.4 0 0 1 2-.27c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A7.99 7.99 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
-    <span>GitHub</span>
-  </a>
+  <div class="container topbar-inner">
+    <a class="brand" href="#top">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none"><path d="M7.5 19V5.5h5.8a4.2 4.2 0 0 1 0 8.4H11" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </span>
+      Pilot
+      <span class="brand-tag">Local Coding Agent</span>
+    </a>
+
+    <nav class="nav" aria-label="Primary navigation">
+      <a href="#showcase">Workbench</a>
+      <a href="#mechanics">Architecture</a>
+      <a href="#benchmarks">Benchmarks</a>
+      <a href="#permissions">Security</a>
+      <a href="#start">Quick Start</a>
+      <a href="#docs">Docs</a>
+    </nav>
+
+    <div class="topbar-actions">
+      <a class="nav-btn" href="zh-CN/index.html" aria-label="切换到简体中文">中文</a>
+      <a class="nav-btn" href="https://github.com/zzl-qz/Pilot" rel="noopener" aria-label="Pilot GitHub repository">
+        <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.4 7.4 0 0 1 2-.27c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A7.99 7.99 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+        <span>GitHub</span>
+      </a>
+    </div>
+  </div>
+  <div class="scroll-progress" id="scroll-progress" aria-hidden="true"></div>
 </header>
 
 <main id="top">
 
-  <!-- ══ Hero ═════════════════════════════════════════ -->
+  <!-- ══ 1. Hero Command Header + Live Workbench Stage ══════════════════════ -->
   <section class="hero">
-    <div class="hero-bg" aria-hidden="true">
-      <div class="hero-grid"></div>
-      <div class="hero-orb hero-orb-a"></div>
-      <div class="hero-orb hero-orb-b"></div>
-    </div>
+    <div class="container">
+      <div class="hero-grid">
+        <div class="hero-copy">
+          <h1>Execute and verify inside your workspace.</h1>
+          <p class="hero-lede">
+            Pilot is a self-hosted coding and task execution agent built on Java 25 and Spring Boot 4.0.9.
+            It reads repositories, edits files atomically, runs commands inside OS sandboxes, drives Playwright
+            or Ego Lite browsers, and delivers auditable completion bundles across 12 model providers.
+          </p>
+        </div>
 
-    <div class="hero-inner">
-      <p class="eyebrow"><span class="dot"></span>Java 25 · Self-Hosted · 12 Model Providers · Web / Electron / Android</p>
+        <div class="hero-command">
+          <div class="install-wrap">
+            <div class="install" role="group" aria-label="Install command">
+              <span class="install-prompt" aria-hidden="true">$</span>
+              <code>git clone https://github.com/zzl-qz/Pilot.git &amp;&amp; cd Pilot &amp;&amp; bash start.sh</code>
+              <button class="copy icon-only" type="button" data-copy="git clone https://github.com/zzl-qz/Pilot.git && cd Pilot && bash start.sh" aria-label="Copy install command">
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.8"/><path d="M15 6H6a2 2 0 0 0-2 2v9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+              </button>
+            </div>
+          </div>
 
-      <h1>Execute &amp; verify right inside<br><span class="grad">your own workspace</span></h1>
+          <div class="hero-cta">
+            <a class="btn btn-primary" href="#start">
+              Run Locally
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 12h13M13 6l6 6-6 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </a>
+            <a class="btn btn-secondary" href="#showcase">Inspect Workbench</a>
+          </div>
 
-      <p class="lede">
-        Submit a task—Pilot reads the repository, plans changes, edits files, drives an isolated browser or Ego Lite
-        session, runs verification gates, and delivers auditable evidence for review. Supports OpenAI, Anthropic, Gemini,
-        DeepSeek, GLM &amp; 7 more providers with backend-enforced path, permission, and sandbox boundaries.
-      </p>
-
-      <div class="install" role="group" aria-label="Install command">
-        <span class="install-prompt" aria-hidden="true">$</span>
-        <code>git clone https://github.com/zzl-qz/Pilot.git &amp;&amp; cd Pilot &amp;&amp; bash start.sh</code>
-        <button class="copy icon-only" data-copy="git clone https://github.com/zzl-qz/Pilot.git && cd Pilot && bash start.sh" aria-label="Copy install command">
-          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.7"/><path d="M15 6H6a2 2 0 0 0-2 2v9" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
-        </button>
+          <p class="hero-meta-line">
+            Java 25 · Spring Boot 4.0.9 · React 19.3.1 · Electron 45.2.1 · Kotlin 2.2.21 / iroh 1.1.0 · Apache-2.0
+          </p>
+        </div>
       </div>
 
-      <div class="cta">
-        <a class="btn btn-primary" href="#start">
-          Quick Start
-          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 12h13M13 6l6 6-6 6" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        </a>
-        <a class="btn btn-ghost" href="#showcase">View Screenshots</a>
-      </div>
-
-      <dl class="stats" aria-label="Project highlights">
-        <div><dt>Multi-SWE-bench (Java)</dt><dd><span class="count" data-count="75">75</span><small>%</small></dd></div>
-        <div><dt>Hot Turn-1 KV Cache</dt><dd><span class="count" data-count="94">94</span><small>.1%</small></dd></div>
-        <div><dt>Built-in Skills</dt><dd><span class="count" data-count="25">25</span></dd></div>
-        <div><dt>Wave 4 Visual QA</dt><dd><span class="count" data-count="36">36</span><small>/36</small></dd></div>
+      <dl class="telemetry-strip" aria-label="Verified engineering highlights">
+        <div class="telemetry-cell">
+          <dt>Multi-SWE-bench-flash (Java)</dt>
+          <dd>75.0%<em>+25 pp</em></dd>
+        </div>
+        <div class="telemetry-cell">
+          <dt>Hot Turn-1 KV Cache Hit</dt>
+          <dd>94.14%<em>-78.1% uncached</em></dd>
+        </div>
+        <div class="telemetry-cell">
+          <dt>Wave 4 Visual QA</dt>
+          <dd>36/36<em>9.3/10 · 60fps</em></dd>
+        </div>
+        <div class="telemetry-cell">
+          <dt>Integrated Build Gate</dt>
+          <dd>4,925<em>0 failed</em></dd>
+        </div>
       </dl>
+
+      <!-- Live Workbench Stage: Interactive Dark / Light / Split Compare -->
+      <div class="hero-stage" data-ui>
+        <div class="stage-toolbar">
+          <div class="stage-id">
+            <span class="stage-status-dot" aria-hidden="true"></span>
+            <span id="hero-stage-label">Pilot Workbench · Wave 4 Dark (1440×900 @2x)</span>
+          </div>
+          <div class="stage-controls">
+            <div class="segmented" role="group" aria-label="Workbench theme preview">
+              <button type="button" class="seg-btn active" data-hero-mode="dark" data-stage-label="Pilot Workbench · Wave 4 Dark (1440×900 @2x)" aria-pressed="true">Dark</button>
+              <button type="button" class="seg-btn" data-hero-mode="light" data-stage-label="Pilot Workbench · Wave 4 Light (1440×900 @2x)" aria-pressed="false">Light</button>
+              <button type="button" class="seg-btn" data-hero-mode="split" data-stage-label="Dark vs. Light Split Comparison — drag slider" aria-pressed="false">Split Compare</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="hero-viewport mode-dark" id="hero-viewport" style="--split: 50%;">
+          <div class="hero-layer hero-layer-dark">
+            <img src="./images/pilot-work-product-desktop.png" width="2880" height="1800" fetchpriority="high" decoding="async" alt="Pilot dark desktop workbench showing single-row project sidebar, completed run with edited files summary, green verified evidence bar, and right Work Products markdown acceptance report">
+          </div>
+          <div class="hero-layer hero-layer-light">
+            <img src="./images/pilot-workbench-light-desktop.png" width="2880" height="1800" decoding="async" alt="Pilot light theme desktop workbench showing streaming benchmark comparison table, TypeScript code block with CopyButton, edited files strip, and bottom sandbox status bar">
+          </div>
+          <span class="split-tag split-tag-dark" aria-hidden="true">DARK</span>
+          <span class="split-tag split-tag-light" aria-hidden="true">LIGHT</span>
+          <div class="split-handle" aria-hidden="true">
+            <div class="split-knob">
+              <svg viewBox="0 0 24 24" fill="none"><path d="M9 7l-5 5 5 5M15 7l5 5-5 5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </div>
+          </div>
+          <input type="range" min="8" max="92" value="50" class="split-range" id="hero-split-range" aria-label="Slide to compare Dark and Light workbench themes">
+        </div>
+
+        <div class="stage-jump-bar">
+          <div class="jump-pills" aria-label="Jump to workbench surface">
+            <button type="button" class="jump-pill" data-jump-slide="0">Work Products</button>
+            <button type="button" class="jump-pill" data-jump-slide="1">Live Diff Approval</button>
+            <button type="button" class="jump-pill" data-jump-slide="2">Completion &amp; Diff</button>
+            <button type="button" class="jump-pill" data-jump-slide="4">Skills &amp; /ego-browser</button>
+            <button type="button" class="jump-pill" data-jump-slide="5">3-Engine Browser</button>
+            <button type="button" class="jump-pill" data-jump-slide="6">Schedules &amp; Worktrees</button>
+          </div>
+          <span class="stage-foot-note">Real React 19 UI · Sanitized demo workspace</span>
+        </div>
+      </div>
     </div>
   </section>
 
-  <!-- ══ Tech Marquee ═════════════════════════════════ -->
-  <div class="marquee" aria-label="Technology stack">
-    <div class="marquee-track">
-      <span>Java 25</span><i>·</i><span>Spring Boot 4</span><i>·</i><span>SQLite WAL</span><i>·</i>
-      <span>Protocol v3 Blocks</span><i>·</i><span>OpenAI / Anthropic / Gemini + 12 Providers</span><i>·</i><span>Playwright &amp; Ego Lite</span><i>·</i>
-      <span>Local Extractive Compaction</span><i>·</i><span>25 Built-in Skills</span><i>·</i><span>Wave 4 Design System</span><i>·</i>
-      <span>Doro Task Workbench</span><i>·</i><span>Generative UI Sandbox</span><i>·</i><span>Headless CLI &amp; ACP</span><i>·</i>
-      <span>TypeScript &amp; Python SDK</span><i>·</i><span>Electron 45 &amp; Android</span><i>·</i><span>Seatbelt / bubblewrap / Windows ACL</span><i>·</i>
-      <span aria-hidden="true">Java 25</span><i aria-hidden="true">·</i><span aria-hidden="true">Spring Boot 4</span><i aria-hidden="true">·</i>
-      <span aria-hidden="true">SQLite WAL</span><i aria-hidden="true">·</i><span aria-hidden="true">Protocol v3 Blocks</span><i aria-hidden="true">·</i>
-      <span aria-hidden="true">OpenAI / Anthropic / Gemini + 12 Providers</span><i aria-hidden="true">·</i><span aria-hidden="true">Playwright &amp; Ego Lite</span><i aria-hidden="true">·</i>
-      <span aria-hidden="true">Local Extractive Compaction</span><i aria-hidden="true">·</i><span aria-hidden="true">25 Built-in Skills</span><i aria-hidden="true">·</i>
-      <span aria-hidden="true">Wave 4 Design System</span><i aria-hidden="true">·</i><span aria-hidden="true">Doro Task Workbench</span><i aria-hidden="true">·</i>
-      <span aria-hidden="true">Generative UI Sandbox</span><i aria-hidden="true">·</i><span aria-hidden="true">Headless CLI &amp; ACP</span><i aria-hidden="true">·</i>
-      <span aria-hidden="true">TypeScript &amp; Python SDK</span><i aria-hidden="true">·</i><span aria-hidden="true">Electron 45 &amp; Android</span><i aria-hidden="true">·</i>
-      <span aria-hidden="true">Seatbelt / bubblewrap / Windows ACL</span><i aria-hidden="true">·</i>
-    </div>
-  </div>
+  <!-- ══ 2. Interactive Multi-View Product Cinema (#showcase) ═══════════════ -->
+  <section class="band band-alt" id="showcase">
+    <div class="container">
+      <header class="section-header reveal">
+        <h2>Seven audited workbench surfaces, plus mobile.</h2>
+        <p>
+          Every screenshot is captured live from <code>pilot-web</code> after the Dec 8 Wave 4 Visual QA gate
+          (<code>36/36 APPROVE</code>, 0 DOM overlaps, 0 WCAG 2.1 AA failures, <code>P99 16.8ms</code> 60fps streaming).
+          Click any view or press arrow keys to inspect at full Retina resolution.
+        </p>
+      </header>
 
-  <!-- ══ Real Product Showcase Gallery ════════════════ -->
-  <section class="section" id="showcase">
-    <header class="section-head">
-      <p class="kicker">Product Showcase</p>
-      <h2>Real workbench, audited across dark, light, and mobile</h2>
-      <p class="sub">
-        Wave 4 Visual QA verified (<code>VERDICT: APPROVE</code> across 36 Chromium &amp; Electron scenarios—0 DOM overlaps,
-        0 WCAG 2.1 AA contrast failures, 60fps streaming at <code>P99 16.8ms</code>, pure neutral dark surfaces).
-      </p>
-    </header>
-
-    <figure class="showcase-hero reveal">
-      <div class="shot-bar">
-        <span class="shot-dots" aria-hidden="true"><i></i><i></i><i></i></span>
-        <span class="shot-bar-title">Pilot Workbench · Desktop Dark (1440×900 @2x)</span>
-        <span class="shot-pill">Work Products &amp; Verified Evidence</span>
-      </div>
-      <div class="shot-media">
-        <img src="./images/pilot-work-product-desktop.png" width="2880" height="1800" fetchpriority="high" decoding="async" alt="Pilot dark desktop workbench showing project sidebar, completed agent run with 3 edited files, verified evidence strip, and right Work Products inspector displaying a markdown acceptance report">
-      </div>
-      <figcaption class="shot-caption">
-        <div>
-          <h3>Desktop Workbench &amp; Verified Work Products</h3>
-          <p>Single-row sidebar status rings &amp; timestamps, edited-file summary (<code>+26 -2</code>), passing checks ledger, green verified evidence bar, and side-by-side Work Products preview.</p>
-        </div>
-      </figcaption>
-    </figure>
-
-    <div class="showcase-grid">
-      <figure class="shot-card spot reveal">
-        <div class="shot-media shot-media-light">
-          <img src="./images/pilot-workbench-light-desktop.png" width="2880" height="1800" loading="lazy" decoding="async" alt="Pilot light theme desktop workbench with active streaming response, benchmark comparison table, TypeScript code block with copy button, and status bar">
-        </div>
-        <figcaption class="shot-card-body">
-          <div class="shot-card-head">
-            <h3>Light Theme Workbench</h3>
-            <span class="shot-tag">Daytime Contrast</span>
-          </div>
-          <p>Crisp daytime readability with live streaming markdown tables, syntax-highlighted code blocks with <code>CopyButton</code>, file-diff strip, and bottom sandbox/model/budget telemetry.</p>
-        </figcaption>
-      </figure>
-
-      <figure class="shot-card spot reveal">
-        <div class="shot-media">
-          <img src="./images/pilot-inbox-desktop.png" width="2880" height="1800" loading="lazy" decoding="async" alt="Pilot desktop sidebar showing running spinner, pending approval and choice capsules, project filter pills, and live inline unified-diff approval dock">
-        </div>
-        <figcaption class="shot-card-body">
-          <div class="shot-card-head">
-            <h3>Sidebar Status Rings &amp; Diff Approval</h3>
-            <span class="shot-tag">Human-in-the-Loop</span>
-          </div>
-          <p>Antigravity/Codex-style single-row running spinners, persistent timestamps, pending-approval &amp; choice capsules, and a live sandboxed unified-diff Approval Dock with scope controls.</p>
-        </figcaption>
-      </figure>
-
-      <figure class="shot-card spot reveal">
-        <div class="shot-media">
-          <img src="./images/pilot-result-detail-desktop.png" width="2880" height="1800" loading="lazy" decoding="async" alt="Pilot desktop completion capsule showing 4/4 plan checks passed, verified workspace fingerprint strip, and right Changes inspector displaying unified Java file diff">
-        </div>
-        <figcaption class="shot-card-body">
-          <div class="shot-card-head">
-            <h3>Completion Capsule &amp; Diff Inspector</h3>
-            <span class="shot-tag">Evidence Ledger</span>
-          </div>
-          <p>Completion card summarizing plan, file edits, and passing checks—paired with a verified workspace fingerprint strip and inline unified/split file diff review.</p>
-        </figcaption>
-      </figure>
-
-      <figure class="shot-card spot reveal">
-        <div class="shot-media">
-          <img src="./images/pilot-skills-composer-desktop.png" width="2880" height="1800" loading="lazy" decoding="async" alt="Pilot composer slash command and skill menu highlighting /ego-browser alongside installed skills, /boost mode, progressive /swarm hints, and attached draft file">
-        </div>
-        <figcaption class="shot-card-body">
-          <div class="shot-card-head">
-            <h3>Composer Skills &amp; <code>/ego-browser</code></h3>
-            <span class="shot-tag">25 Built-in + External</span>
-          </div>
-          <p>Invoke built-in or external compatible skills (<code>/ego-browser</code>, <code>/design-review</code>, <code>/spring-audit</code>) and modes (<code>/boost</code>, <code>/swarm</code>) inline with attached draft context.</p>
-        </figcaption>
-      </figure>
-
-      <figure class="shot-card spot reveal">
-        <div class="shot-media">
-          <img src="./images/pilot-browser-ego-desktop.png" width="2880" height="1800" loading="lazy" decoding="async" alt="Pilot Browser Settings dialog with hot-switchable Stealth, local Chrome CDP, and active Ego Lite bridge engine showing detected runtime and persistent profile toggle">
-        </div>
-        <figcaption class="shot-card-body">
-          <div class="shot-card-head">
-            <h3>Browser Automation &amp; Ego Lite Bridge</h3>
-            <span class="shot-tag">3-Engine Switcher</span>
-          </div>
-          <p>Hot-switch without restarting between built-in Stealth Playwright, loopback-only local Chrome CDP, and Ego Lite bridge—with per-turn <code>/ego-browser</code> routing and live Take Control.</p>
-        </figcaption>
-      </figure>
-
-      <figure class="shot-card spot reveal">
-        <div class="shot-media">
-          <img src="./images/pilot-schedules-automation-desktop.png" width="2880" height="1800" loading="lazy" decoding="async" alt="Pilot Scheduled Tasks automation dialog showing four tasks across pending, awaiting wakeup, completed, and needs-attention states with isolated worktree and model effort controls">
-        </div>
-        <figcaption class="shot-card-body">
-          <div class="shot-card-head">
-            <h3>Schedules &amp; Recurring Automation</h3>
-            <span class="shot-tag">Worktree Isolated</span>
-          </div>
-          <p>Manage recurring tasks across states with per-schedule model preset, reasoning effort (<code>high</code>), isolated git worktrees, baseline commits, and execution history.</p>
-        </figcaption>
-      </figure>
-    </div>
-
-    <div class="showcase-mobile reveal">
-      <div class="showcase-mobile-head">
-        <h3>Mobile Responsive Result Inbox (Dark &amp; Light)</h3>
-        <p>Inspect acceptance criteria, worktree commit evidence, and diffs on narrow viewports (<code>390×844 @2x</code>) or via the encrypted Android companion.</p>
-      </div>
-      <div class="showcase-mobile-grid">
-        <figure class="mobile-shot">
-          <div class="phone-bezel">
-            <img src="./images/pilot-result-detail-mobile.png" width="780" height="1688" loading="lazy" decoding="async" alt="Pilot mobile dark theme Result Inbox showing filter tabs, passed acceptance badge, and isolated worktree evidence">
-          </div>
-          <figcaption>
-            <strong>Mobile Dark Theme</strong>
-            Filter tabs, verified acceptance checklist, and isolated git worktree commit details.
-          </figcaption>
-        </figure>
-        <figure class="mobile-shot">
-          <div class="phone-bezel">
-            <img src="./images/pilot-result-detail-light-mobile.png" width="780" height="1688" loading="lazy" decoding="async" alt="Pilot mobile light theme Result Inbox showing crisp daytime contrast, passed acceptance badge, and isolated worktree evidence">
-          </div>
-          <figcaption>
-            <strong>Mobile Light Theme</strong>
-            Matching daytime palette with full WCAG 2.1 AA contrast across badges and verification items.
-          </figcaption>
-        </figure>
-      </div>
-    </div>
-
-    <p class="showcase-footnote">
-      Captured directly from the live React 19 <code>pilot-web</code> frontend using sanitized demo workspaces (<code>acme-api</code>, <code>checkout-web</code>) and mock API fixtures—zero personal data or private credentials.
-    </p>
-  </section>
-
-  <!-- ══ Workbench Preview ════════════════════════════ -->
-  <section class="section" id="demo">
-    <header class="section-head">
-      <p class="kicker">Interactive Protocol Trace</p>
-      <h2>The execution trace is the evidence</h2>
-      <p class="sub">Inspect the live event-stream contract behind Web, Electron, and Android—tool calls, zero-polling approvals, and fingerprint-verified checkpoint rewinds.</p>
-    </header>
-
-    <div class="app-frame reveal">
-      <div class="app-tabs" role="tablist" aria-label="Workbench views">
-        <button role="tab" id="tab-run" aria-selected="true" aria-controls="panel-run" data-panel="panel-run" class="tab active">
-          <span class="tab-dot"></span>Run &amp; Event Stream
+      <div class="cinema-tabs" role="tablist" data-custom-tabs aria-label="Desktop workbench views">
+        <button type="button" role="tab" class="cinema-tab active" aria-selected="true"
+          data-src="./images/pilot-work-product-desktop.png"
+          data-alt="Pilot dark desktop workbench with project sidebar, edited files summary, green verified evidence strip, and Work Products markdown report"
+          data-badge="Wave 4 Dark · Work Products"
+          data-title="Work Products &amp; Verified Evidence"
+          data-desc="Single-row project sidebar with persistent timestamps, edited-file ledger (+26 -2), passing checks accordion, green verified evidence strip, and side-by-side markdown deliverable inspection."
+          data-file="pilot-work-product-desktop.png · 2880×1800"
+          data-specs="Pure neutral obsidian surfaces with zero blue tint||Verified evidence banner invalidates to STALE on any post-check edit||Side-by-side markdown walkthrough preview and one-click export||Bottom bar surfaces sandbox mode, active model, context usage, and run cost">
+          Work Products
         </button>
-        <button role="tab" id="tab-approve" aria-selected="false" aria-controls="panel-approve" data-panel="panel-approve" class="tab" tabindex="-1">
-          <span class="tab-dot"></span>Approval Suspend
+
+        <button type="button" role="tab" class="cinema-tab" aria-selected="false" tabindex="-1"
+          data-src="./images/pilot-inbox-desktop.png"
+          data-alt="Pilot desktop sidebar with pending approval and choice capsules alongside live inline unified-diff Approval Dock"
+          data-badge="Human-in-the-Loop · Approval Dock"
+          data-title="Sidebar Status Rings &amp; Live Approval"
+          data-desc="Antigravity/Codex-style single-row running spinners, red and blue pending-approval or choice capsules, and an inline sandboxed unified-diff Approval Dock with scoped allow actions."
+          data-file="pilot-inbox-desktop.png · 2880×1800"
+          data-specs="Worker parks on CompletableFuture.join() with zero polling CPU||Inline unified diff previews exact line changes before write||Scoped grants: Reject with reason, Session Allow, or Workspace Allow||Fails closed to reject automatically on 300s timeout">
+          Sidebar &amp; Approval
         </button>
-        <button role="tab" id="tab-rewind" aria-selected="false" aria-controls="panel-rewind" data-panel="panel-rewind" class="tab" tabindex="-1">
-          <span class="tab-dot"></span>Checkpoint Rewind
+
+        <button type="button" role="tab" class="cinema-tab" aria-selected="false" tabindex="-1"
+          data-src="./images/pilot-result-detail-desktop.png"
+          data-alt="Pilot completion capsule showing 4/4 plan checks passed, verified workspace fingerprint strip, and unified Java diff inspector"
+          data-badge="Completion Capsule · Changes Diff"
+          data-title="Completion Capsule &amp; Diff Inspector"
+          data-desc="Structured completion card summarizing executed plan steps, edited files, and passing verification gates—paired with a verified workspace fingerprint strip and syntax-highlighted Changes diff."
+          data-file="pilot-result-detail-desktop.png · 2880×1800"
+          data-specs="4/4 plan checklist and 3 passing verification checks compiled from event stream||Workspace fingerprint strip proves no unverified edits landed after checks||Split or unified syntax-highlighted diff review directly in the right pane||Exportable completion bundle governed by pilot.policy.yaml">
+          Completion &amp; Diff
+        </button>
+
+        <button type="button" role="tab" class="cinema-tab" aria-selected="false" tabindex="-1"
+          data-src="./images/pilot-workbench-light-desktop.png"
+          data-alt="Pilot light theme desktop workbench with streaming comparison table, TypeScript code block with CopyButton, and sandbox status bar"
+          data-badge="Wave 4 Light · Daytime Contrast"
+          data-title="Light Theme Streaming Workbench"
+          data-desc="Crisp daytime contrast verified across all WCAG 2.1 AA checks, rendering streaming markdown tables, syntax-highlighted TypeScript code blocks with CopyButton, and edited-file chips at 60fps."
+          data-file="pilot-workbench-light-desktop.png · 2880×1800"
+          data-specs="60fps token streaming verified at P99 16.8ms (0 frames over 33.3ms)||0 WCAG 2.1 AA contrast failures across both Dark and Light palettes||Syntax-highlighted code blocks with built-in CopyButton||Compact bottom edited-files strip opens full diff drawer on click">
+          Light Workbench
+        </button>
+
+        <button type="button" role="tab" class="cinema-tab" aria-selected="false" tabindex="-1"
+          data-src="./images/pilot-skills-composer-desktop.png"
+          data-alt="Pilot composer slash command menu highlighting /ego-browser alongside installed skills, /boost mode, and draft attachment"
+          data-badge="25 Built-in + External Compat"
+          data-title="Composer Skills &amp; /ego-browser"
+          data-desc="Type / in the composer to invoke any of 25 built-in skills, auto-discovered external skills (~/.agents, ~/.claude, ~/.cursor), /ego-browser per-turn routing, or /boost and /swarm modes."
+          data-file="pilot-skills-composer-desktop.png · 2880×1800"
+          data-specs="25 built-in skills shipped in pilot-core/src/main/resources/skills/||Auto-discovers ~/.agents, ~/.agent, ~/.claude, and ~/.cursor skill trees||Supports /<name> fallback invocation and attached draft context files||Message-level read-only /plan toggle via Shift+Tab">
+          Skills &amp; /ego-browser
+        </button>
+
+        <button type="button" role="tab" class="cinema-tab" aria-selected="false" tabindex="-1"
+          data-src="./images/pilot-browser-ego-desktop.png"
+          data-alt="Pilot Browser Settings modal with hot-switchable Stealth Playwright, local Chrome CDP, and active Ego Lite bridge engine"
+          data-badge="3-Engine Hot Switch · Ego Lite"
+          data-title="3-Engine Browser Settings &amp; Ego Lite"
+          data-desc="Hot-switch without restarting between built-in Stealth Playwright, loopback-only local Chrome CDP, and Ego Lite bridge—retaining Pilot domain guardrails, save attribution, and live Take Control."
+          data-file="pilot-browser-ego-desktop.png · 2880×1800"
+          data-specs="Auto-detects installed Ego Lite runtime and active loopback CDP endpoint||Per-turn /ego-browser routing with clean releaseTurnControl handback||Host-side save attribution and payment-page human handoff||Persistent browser profile toggle and .replay.json recordings">
+          3-Engine Browser
+        </button>
+
+        <button type="button" role="tab" class="cinema-tab" aria-selected="false" tabindex="-1"
+          data-src="./images/pilot-schedules-automation-desktop.png"
+          data-alt="Pilot Scheduled Tasks workbench displaying pending, awaiting wakeup, completed, and needs-attention runs with git worktree isolation"
+          data-badge="Cron Automation · Worktree Isolated"
+          data-title="Schedules &amp; Recurring Worktrees"
+          data-desc="Coordinate 5-field Cron recurring tasks across pending, awaiting-wakeup, completed, and needs-attention states—each pinned to its own model preset, reasoning effort, and isolated git worktree."
+          data-file="pilot-schedules-automation-desktop.png · 2880×1800"
+          data-specs="Dedicated git worktree per schedule prevents dirtying your active branch||Per-schedule model preset, reasoning effort (high), and baseline commit||Run history ledger surfaces failures and attention-needed tasks immediately||Works alongside Doro executable task workbench and parallel subagents">
+          Schedules &amp; Worktrees
         </button>
       </div>
 
-      <div class="app-body" id="panel-run" role="tabpanel" aria-labelledby="tab-run">
-        <aside class="app-side">
-          <div class="side-group">
-            <p class="side-label">Project</p>
-            <p class="side-project">Pilot <span class="side-badge">3 sessions</span></p>
+      <div class="cinema-shell reveal" data-ui>
+        <div class="cinema-stage">
+          <div class="cinema-stage-bar">
+            <span id="cinema-filename">pilot-work-product-desktop.png · 2880×1800</span>
+            <div class="cinema-stage-actions">
+              <span class="cinema-counter" id="cinema-counter">01 / 07</span>
+              <button type="button" class="icon-btn" id="cinema-prev" aria-label="Previous workbench view">
+                <svg viewBox="0 0 24 24" fill="none"><path d="M15 6l-6 6 6 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+              <button type="button" class="icon-btn" id="cinema-next" aria-label="Next workbench view">
+                <svg viewBox="0 0 24 24" fill="none"><path d="M9 6l6 6-6 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+              <button type="button" class="icon-btn" id="cinema-zoom-btn" aria-label="Open fullscreen Retina lightbox">
+                <svg viewBox="0 0 24 24" fill="none"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                <span>Zoom</span>
+              </button>
+            </div>
           </div>
-          <ul class="side-list">
-            <li class="active">
-              <span class="side-title">Fix login error message</span>
-              <span class="side-meta">12 events · just now</span>
-            </li>
-            <li>
-              <span class="side-title">Add signup unit tests</span>
-              <span class="side-meta">3 events · 8m ago</span>
-            </li>
-            <li>
-              <span class="side-title">Audit SSE reconnect flow</span>
-              <span class="side-meta">Archived</span>
-            </li>
+
+          <button type="button" class="cinema-frame-btn" id="cinema-frame-btn" aria-label="Inspect current workbench screenshot in fullscreen">
+            <img id="cinema-img" src="./images/pilot-work-product-desktop.png" width="2880" height="1800" loading="lazy" decoding="async" alt="Pilot dark desktop workbench with project sidebar, edited files summary, green verified evidence strip, and Work Products markdown report">
+            <span class="cinema-zoom-hint" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Click to zoom Retina
+            </span>
+          </button>
+        </div>
+
+        <aside class="cinema-info" aria-live="polite">
+          <span class="cinema-badge" id="cinema-badge">Wave 4 Dark · Work Products</span>
+          <h3 id="cinema-title">Work Products &amp; Verified Evidence</h3>
+          <p id="cinema-desc">
+            Single-row project sidebar with persistent timestamps, edited-file ledger (+26 -2), passing checks
+            accordion, green verified evidence strip, and side-by-side markdown deliverable inspection.
+          </p>
+          <ul class="spec-list" id="cinema-specs">
+            <li>Pure neutral obsidian surfaces with zero blue tint</li>
+            <li>Verified evidence banner invalidates to STALE on any post-check edit</li>
+            <li>Side-by-side markdown walkthrough preview and one-click export</li>
+            <li>Bottom bar surfaces sandbox mode, active model, context usage, and run cost</li>
           </ul>
+          <div class="cinema-info-foot">
+            <span>Wave 4 Visual QA · 36/36 APPROVE</span>
+            <span>ESC / ← / → in zoom</span>
+          </div>
         </aside>
+      </div>
 
-        <div class="app-main">
-          <div class="msg user">
-            <span class="msg-role">You</span>
-            <p>Fix the login failure message while keeping the existing login API contract compatible.</p>
+      <!-- 7-Surface Filmstrip -->
+      <div class="filmstrip reveal" aria-label="Workbench thumbnail selector">
+        <button type="button" class="thumb active" aria-pressed="true">
+          <img src="./images/pilot-work-product-desktop.png" width="2880" height="1800" loading="lazy" decoding="async" alt="">
+          <span>Work Products</span>
+        </button>
+        <button type="button" class="thumb" aria-pressed="false">
+          <img src="./images/pilot-inbox-desktop.png" width="2880" height="1800" loading="lazy" decoding="async" alt="">
+          <span>Live Approval</span>
+        </button>
+        <button type="button" class="thumb" aria-pressed="false">
+          <img src="./images/pilot-result-detail-desktop.png" width="2880" height="1800" loading="lazy" decoding="async" alt="">
+          <span>Completion Diff</span>
+        </button>
+        <button type="button" class="thumb" aria-pressed="false">
+          <img src="./images/pilot-workbench-light-desktop.png" width="2880" height="1800" loading="lazy" decoding="async" alt="">
+          <span>Light Theme</span>
+        </button>
+        <button type="button" class="thumb" aria-pressed="false">
+          <img src="./images/pilot-skills-composer-desktop.png" width="2880" height="1800" loading="lazy" decoding="async" alt="">
+          <span>Skills Menu</span>
+        </button>
+        <button type="button" class="thumb" aria-pressed="false">
+          <img src="./images/pilot-browser-ego-desktop.png" width="2880" height="1800" loading="lazy" decoding="async" alt="">
+          <span>3-Engine Browser</span>
+        </button>
+        <button type="button" class="thumb" aria-pressed="false">
+          <img src="./images/pilot-schedules-automation-desktop.png" width="2880" height="1800" loading="lazy" decoding="async" alt="">
+          <span>Schedules</span>
+        </button>
+      </div>
+
+      <!-- Mobile Companion Stage -->
+      <div class="mobile-stage reveal" data-ui>
+        <div class="mobile-copy">
+          <h3>Review approvals and diffs from mobile.</h3>
+          <p>
+            Narrow-viewport responsive Result Inbox (<code>390×844 @2x</code>) pairs with the optional Android
+            companion (<code>0.2.7-preview</code>, Kotlin 2.2.21, Jetpack Compose) over encrypted QUIC via
+            <code>iroh 1.1.0</code>. Code and model API keys stay strictly on your host machine.
+          </p>
+
+          <div class="segmented" role="group" aria-label="Mobile preview focus">
+            <button type="button" class="seg-btn active" data-mobile-mode="both" aria-pressed="true">Side-by-Side</button>
+            <button type="button" class="seg-btn" data-mobile-mode="dark" aria-pressed="false">Dark Only</button>
+            <button type="button" class="seg-btn" data-mobile-mode="light" aria-pressed="false">Light Only</button>
           </div>
 
-          <div class="msg agent">
-            <span class="msg-role">Pilot <span class="msg-tag">run_8f2c</span></span>
-            <p>Locating the error response path, applying a minimal fix, and verifying with targeted tests.</p>
+          <dl class="mobile-facts">
+            <div>
+              <dt>Transport</dt>
+              <dd>pilot/remote/2 · iroh 1.1.0 QUIC</dd>
+            </div>
+            <div>
+              <dt>Secret Boundary</dt>
+              <dd>Zero API keys stored on phone</dd>
+            </div>
+          </dl>
+        </div>
 
-            <div class="tool">
-              <span class="tool-name">read_file</span>
-              <span class="tool-arg">src/main/java/com/acme/auth/LoginController.java</span>
-              <span class="tool-time">38ms</span>
-            </div>
-            <div class="tool">
-              <span class="tool-name">search_text</span>
-              <span class="tool-arg">pattern=errorMessage</span>
-              <span class="tool-time">12ms</span>
-            </div>
-            <div class="tool">
-              <span class="tool-name">edit_file</span>
-              <span class="tool-arg">LoginController.java  +4 −2</span>
-              <span class="tool-time ok">Approved</span>
-            </div>
-            <div class="tool">
-              <span class="tool-name">run_command</span>
-              <span class="tool-arg">mvn -q test</span>
-              <span class="tool-time ok">exit 0</span>
-            </div>
+        <div class="mobile-phones" id="mobile-phones">
+          <figure class="phone-item" data-theme="dark">
+            <button type="button" class="phone-btn"
+              data-title="Mobile Result Inbox · Dark Theme"
+              data-desc="390×844 @2x dark mobile inbox displaying status filters, verified acceptance checks, and isolated git worktree commit details."
+              data-file="pilot-result-detail-mobile.png · 780×1688"
+              aria-label="Zoom mobile dark theme Result Inbox screenshot">
+              <img src="./images/pilot-result-detail-mobile.png" width="780" height="1688" decoding="async" alt="Pilot mobile dark theme Result Inbox showing filter tabs, passed acceptance badge, and isolated worktree evidence">
+            </button>
+            <figcaption><strong>Dark Mobile</strong> · Result inbox &amp; worktree evidence</figcaption>
+          </figure>
 
-            <p class="msg-done">
-              Edited 1 file, verified <code>mvn -q test → exit 0</code>.
-              Plan 3/3 completed while respecting the "API compatible" constraint.
+          <figure class="phone-item" data-theme="light">
+            <button type="button" class="phone-btn"
+              data-title="Mobile Result Inbox · Light Theme"
+              data-desc="390×844 @2x light mobile inbox with full WCAG 2.1 AA daytime contrast across status filters and verification badges."
+              data-file="pilot-result-detail-light-mobile.png · 780×1688"
+              aria-label="Zoom mobile light theme Result Inbox screenshot">
+              <img src="./images/pilot-result-detail-light-mobile.png" width="780" height="1688" decoding="async" alt="Pilot mobile light theme Result Inbox showing crisp daytime contrast, passed acceptance badge, and isolated worktree evidence">
+            </button>
+            <figcaption><strong>Light Mobile</strong> · Full WCAG 2.1 AA daytime contrast</figcaption>
+          </figure>
+        </div>
+      </div>
+
+      <p class="showcase-footnote">
+        All 9 interface views captured directly from <code>pilot-web</code> using sanitized demo workspaces (<code>acme-api</code>, <code>checkout-web</code>) and mock fixtures—zero personal data or live credentials.
+      </p>
+    </div>
+  </section>
+
+  <!-- ══ 3. Interactive 5-Stage Execution Pipeline (#mechanics) ═════════════ -->
+  <section class="band" id="mechanics">
+    <div class="container">
+      <header class="section-header reveal">
+        <h2>Five stages from prompt to verified bundle.</h2>
+        <p>
+          Select any stage in the runtime loop to inspect its real Java contracts, non-negotiable safety invariants,
+          and live <code>protocol=3</code> event stream shared across Web, Electron, and Android.
+        </p>
+      </header>
+
+      <div class="pipeline-rail" role="tablist" aria-label="Execution architecture stages">
+        <button type="button" role="tab" id="ptab-1" class="pipe-step active" aria-selected="true" aria-controls="ppanel-1" data-panel="ppanel-1">
+          <span class="pipe-step-title">Context &amp; Preflight</span>
+          <span class="pipe-step-sub">PreFlightLocator · 94.14% KV</span>
+        </button>
+        <button type="button" role="tab" id="ptab-2" class="pipe-step" aria-selected="false" aria-controls="ppanel-2" data-panel="ppanel-2" tabindex="-1">
+          <span class="pipe-step-title">Tool &amp; Sandbox</span>
+          <span class="pipe-step-sub">PathValidator · OS Isolation</span>
+        </button>
+        <button type="button" role="tab" id="ptab-3" class="pipe-step" aria-selected="false" aria-controls="ppanel-3" data-panel="ppanel-3" tabindex="-1">
+          <span class="pipe-step-title">Verification Gate</span>
+          <span class="pipe-step-sub">CompletionGate · STALE Check</span>
+        </button>
+        <button type="button" role="tab" id="ptab-4" class="pipe-step" aria-selected="false" aria-controls="ppanel-4" data-panel="ppanel-4" tabindex="-1">
+          <span class="pipe-step-title">Browser &amp; Skills</span>
+          <span class="pipe-step-sub">Ego Lite · 25 Built-in Skills</span>
+        </button>
+        <button type="button" role="tab" id="ptab-5" class="pipe-step" aria-selected="false" aria-controls="ppanel-5" data-panel="ppanel-5" tabindex="-1">
+          <span class="pipe-step-title">Multi-Agent &amp; Sync</span>
+          <span class="pipe-step-sub">Worktrees · Shadow Git · 12 APIs</span>
+        </button>
+      </div>
+
+      <div class="pipeline-deck reveal">
+        <!-- Stage 1 -->
+        <div class="pipe-panel" id="ppanel-1" role="tabpanel" aria-labelledby="ptab-1">
+          <div class="pipe-left">
+            <h3>Sub-10ms Preflight &amp; Prefix-Preserving Context</h3>
+            <p>
+              Before the first edit, <code>PreFlightLocator</code> (<code>0–7 ms</code>, avg <code>2.8 ms</code>)
+              queries the incremental <code>CodeIndex</code> / <code>CodeGraph</code> and loads <code>AGENTS.md</code>
+              plus subdirectory rules. Under 80% budget, history stays strictly append-only (<code>98.06%</code>
+              append-only KV cache hit rate); above 90%, local extractive compaction folds turns without breaking hot prefixes.
+            </p>
+            <div class="class-pills">
+              <code>PreFlightLocator</code>
+              <code>CodeIndex</code>
+              <code>ContextBudget</code>
+              <code>ProjectRuleLoader</code>
+              <code>MemoryStore</code>
+            </div>
+            <div class="code-box">
+              <div class="code-box-head">
+                <strong>ContextBudget.java</strong>
+                <span>line 125 · 4-tier (80/86/90/96%)</span>
+              </div>
+              <pre><code><span class="c-cm">// Dry-run above pre-compact line; keep hot prefix intact</span>
+<span class="c-kw">boolean</span> compactFirst = !compactCircuitOpen
+    &amp;&amp; !inBackoff(messages, overhead)
+    &amp;&amp; usage(messages, charsLimit, tokensLimit, overhead)
+       &gt;= PRE_COMPACT_RATIO
+    &amp;&amp; !localCleanupSuffices(
+        messages, tokensLimit, charsLimit, overhead, boundary);
+<span class="c-kw">if</span> (!compactFirst) {
+    pruneAndTruncate(
+        messages, tokensLimit, charsLimit, overhead, boundary);
+}</code></pre>
+            </div>
+          </div>
+
+          <div class="pipe-right">
+            <div class="trace-head">
+              <strong>Structured Event Stream</strong>
+              <span class="trace-pill">protocol=3 · SSE</span>
+            </div>
+            <ul class="trace-list">
+              <li class="trace-row"><span class="trace-evt">run.started</span><span class="trace-detail">session=acme-api · budget=128k · mode=AUTO</span><span class="trace-meta">0.0ms</span></li>
+              <li class="trace-row"><span class="trace-evt">preflight.hit</span><span class="trace-detail">PreFlightLocator → TokenBucketLimiter.java</span><span class="trace-meta">2.8ms</span></li>
+              <li class="trace-row"><span class="trace-evt">rules.loaded</span><span class="trace-detail">AGENTS.md + src/gateway/rules.md</span><span class="trace-meta">4.1ms</span></li>
+              <li class="trace-row"><span class="trace-evt ok">kv.prefix_hit</span><span class="trace-detail">hot Turn-1 cache 94.14% · static=8,412 tok</span><span class="trace-meta">0 breaks</span></li>
+              <li class="trace-row"><span class="trace-evt">context.guard</span><span class="trace-detail">append-only KV hit 98.06% · extractive ready</span><span class="trace-meta">61% used</span></li>
+            </ul>
+            <p class="trace-footnote">
+              Every state transition is written to SQLite WAL as an immutable <code>EventEnvelope</code> before SSE broadcast—supporting exact cursor replay after disconnects.
             </p>
           </div>
         </div>
 
-        <aside class="app-timeline">
-          <p class="side-label">Events <span class="live"><i></i>SSE</span></p>
-          <ol class="tl">
-            <li><span class="tl-type">run.started</span><span class="tl-t">09:41:02</span></li>
-            <li><span class="tl-type">assistant.delta</span><span class="tl-t">09:41:04</span></li>
-            <li><span class="tl-type">tool.started</span><span class="tl-t">09:41:05</span></li>
-            <li><span class="tl-type">tool.completed</span><span class="tl-t">09:41:05</span></li>
-            <li><span class="tl-type warn">approval.required</span><span class="tl-t">09:41:09</span></li>
-            <li><span class="tl-type">approval.resolved</span><span class="tl-t">09:41:14</span></li>
-            <li><span class="tl-type">tool.completed</span><span class="tl-t">09:41:31</span></li>
-            <li><span class="tl-type ok">run.completed</span><span class="tl-t">09:41:32</span></li>
-          </ol>
-        </aside>
-      </div>
-
-      <div class="app-body" id="panel-approve" role="tabpanel" aria-labelledby="tab-approve" hidden>
-        <aside class="app-side">
-          <div class="side-group">
-            <p class="side-label">Permission</p>
-            <p class="side-project">ASK <span class="side-badge">Per action</span></p>
-          </div>
-          <ul class="side-list muted">
-            <li class="active"><span class="side-title">File writes</span><span class="side-meta">Approval</span></li>
-            <li><span class="side-title">Shell commands</span><span class="side-meta">Approval</span></li>
-            <li><span class="side-title">Read-only tools</span><span class="side-meta">Allowed</span></li>
-          </ul>
-        </aside>
-
-        <div class="app-main">
-          <div class="approval-card">
-            <div class="approval-head">
-              <span class="approval-badge">Pending</span>
-              <span class="approval-tool">edit_file</span>
-              <span class="approval-call">call_a1f9</span>
+        <!-- Stage 2 -->
+        <div class="pipe-panel" id="ppanel-2" role="tabpanel" aria-labelledby="ptab-2" hidden>
+          <div class="pipe-left">
+            <h3>Symlink-Safe Edits, OS Sandboxes &amp; Zero-Polling Approvals</h3>
+            <p>
+              <code>write_file</code> full rewrites and unique <code>old_string</code> edits pass through
+              <code>PathValidator</code> before any disk I/O. Shell execution runs inside OS-level sandboxes
+              (macOS Seatbelt, Linux bubblewrap with PTY passthrough, or Windows fail-closed Restricted Token + Low Integrity ACL).
+              Pending approvals park on <code>CompletableFuture.join()</code> with fail-closed 300s timeout.
+            </p>
+            <div class="class-pills">
+              <code>PathValidator</code>
+              <code>OsSandbox</code>
+              <code>CommandRiskGuard</code>
+              <code>InMemoryApprovalBroker</code>
             </div>
-            <p class="approval-target">src/main/java/com/acme/auth/LoginController.java</p>
-            <pre class="approval-diff"><span class="d-del">- throw new IllegalStateException("bad credentials");</span>
-<span class="d-add">+ throw new BadCredentialsException("Invalid username or password");</span></pre>
-            <div class="approval-actions">
-              <button class="btn btn-primary btn-sm" type="button" disabled>Approve</button>
-              <button class="btn btn-ghost btn-sm" type="button" disabled>Reject</button>
-              <span class="approval-note">Inline diff preview; times out to reject after 300s by default</span>
-            </div>
-          </div>
-          <p class="mock-note">The worker parks on <code>CompletableFuture.join()</code> with zero polling CPU; timeouts fail closed via the broker.</p>
-        </div>
-
-        <aside class="app-timeline">
-          <p class="side-label">State</p>
-          <ol class="tl">
-            <li><span class="tl-type">tool.started</span><span class="tl-t">09:41:09</span></li>
-            <li><span class="tl-type warn">approval.required</span><span class="tl-t">09:41:09</span></li>
-            <li><span class="tl-type dim">approval.resolved</span><span class="tl-t">waiting</span></li>
-            <li><span class="tl-type dim">tool.completed</span><span class="tl-t">waiting</span></li>
-          </ol>
-        </aside>
-      </div>
-
-      <div class="app-body" id="panel-rewind" role="tabpanel" aria-labelledby="tab-rewind" hidden>
-        <aside class="app-side">
-          <div class="side-group">
-            <p class="side-label">Rewind Scope</p>
-            <p class="side-project">Before message #7</p>
-          </div>
-          <ul class="side-list muted">
-            <li class="active"><span class="side-title">Code only</span><span class="side-meta">Keep chat</span></li>
-            <li><span class="side-title">Chat only</span><span class="side-meta">Keep files</span></li>
-            <li><span class="side-title">Both</span><span class="side-meta">Verified</span></li>
-          </ul>
-        </aside>
-
-        <div class="app-main">
-          <p class="rewind-title">Spans 2 runs, 3 files</p>
-          <ul class="file-list">
-            <li><span class="f-path">src/main/java/com/acme/auth/LoginController.java</span><span class="f-state ok">Safe to restore</span></li>
-            <li><span class="f-path">src/test/java/com/acme/auth/LoginControllerTest.java</span><span class="f-state ok">Safe to restore</span></li>
-            <li><span class="f-path">src/main/resources/messages.properties</span><span class="f-state warn">Manual edit detected</span></li>
-          </ul>
-          <p class="mock-note">When content fingerprints diverge, restore refuses rather than silently overwriting manual work.</p>
-        </div>
-
-        <aside class="app-timeline">
-          <p class="side-label">Check</p>
-          <ol class="tl">
-            <li><span class="tl-type">Snapshot chain</span><span class="tl-t ok">valid</span></li>
-            <li><span class="tl-type">Fingerprints</span><span class="tl-t">checked</span></li>
-            <li><span class="tl-type warn">Conflict</span><span class="tl-t">1 file</span></li>
-            <li><span class="tl-type dim">Write</span><span class="tl-t">blocked</span></li>
-          </ol>
-        </aside>
-      </div>
-
-      <p class="frame-caption"><span>fig. 1</span> Interactive preview backed by the exact same event-stream contract used by Web, Desktop, and Mobile</p>
-    </div>
-  </section>
-
-  <!-- ══ Three Pillars ════════════════════════════════ -->
-  <section class="section" id="why">
-    <header class="section-head">
-      <p class="kicker">Philosophy</p>
-      <h2>Three questions answered at runtime</h2>
-      <p class="sub">Trust comes from inspectable invariants, not confident prose.</p>
-    </header>
-    <div class="grid grid-3">
-      <article class="card spot reveal">
-        <p class="fig">fig. 2.1</p>
-        <h3>What actually changed?</h3>
-        <p>Every tool call, file write, and test exit code lands as an immutable event compiled into diffs and completion bundles.</p>
-        <p class="card-foot">Events → SQLite WAL → Cursor Replay for UI &amp; audits</p>
-      </article>
-      <article class="card spot reveal">
-        <p class="fig">fig. 2.2</p>
-        <h3>How safe is automation?</h3>
-        <p>Four permission tiers split by <b>reversibility</b>, backed by Seatbelt/bubblewrap sandboxes and non-bypassable command redlines.</p>
-        <p class="card-foot">Symlink-aware path validation fails escapes before I/O</p>
-      </article>
-      <article class="card spot reveal">
-        <p class="fig">fig. 2.3</p>
-        <h3>Is it vendor-locked?</h3>
-        <p><code>pilot-core</code> has zero Spring dependency. Swap between OpenAI, Anthropic, or keyless Ollama/vLLM seamlessly.</p>
-        <p class="card-foot">Tool / PermissionGate / ModelClient are replaceable contracts</p>
-      </article>
-    </div>
-  </section>
-
-  <!-- ══ Nine Mechanisms ══════════════════════════════ -->
-  <section class="section" id="mechanics">
-    <header class="section-head">
-      <p class="kicker">Architecture</p>
-      <h2>Nine core subsystems</h2>
-      <p class="sub">Clean separation across 4 Maven modules—<code>pilot-kit</code> (plugin contracts), <code>pilot-core</code> (zero-Spring engine), <code>pilot-server</code> (Spring Boot 4 orchestration &amp; SQLite), and <code>pilot-web</code>—plus Electron desktop, Android mobile, and typed TS/Python SDKs.</p>
-    </header>
-
-    <div class="mech-group reveal">
-      <p class="group-label"><span>01—04</span>Execution Kernel</p>
-      <div class="grid grid-4">
-        <article class="card mech spot">
-          <span class="num">01</span>
-          <h3>Event-Sourced Sessions</h3>
-          <p>Persist immutable envelopes before SSE broadcast; supports <code>protocol=3</code> Assistant Message Blocks (backward-compatible with v2) and exact cursor replay.</p>
-          <p class="refs"><code>EventEnvelope</code><code>SessionService</code></p>
-        </article>
-        <article class="card mech spot">
-          <span class="num">02</span>
-          <h3>Stepwise Agent Loop</h3>
-          <p><code>PreFlightLocator</code> (0–7 ms), <code>write_file</code> + unique <code>old_string</code> edits, <code>InlineCodeDiagnostics</code>, and <code>CompletionGate</code> / <code>LintGate</code> sign-off.</p>
-          <p class="refs"><code>AgentLoop</code><code>CompletionGate</code></p>
-        </article>
-        <article class="card mech spot">
-          <span class="num">03</span>
-          <h3>Context &amp; KV Cache</h3>
-          <p>4-tier hysteresis (80%/86%/90%/96%) + automatic <strong>local extractive compaction</strong> (DeepSeek Flash/V4), hitting 94.1% hot Turn-1 KV cache.</p>
-          <p class="refs"><code>ContextBudget</code><code>MemoryStore</code></p>
-        </article>
-        <article class="card mech spot">
-          <span class="num">04</span>
-          <h3>Skills, Prompts &amp; Rules</h3>
-          <p>25 built-in skills, external compat discovery (<code>~/.agents</code>, <code>~/.claude</code>, <code>~/.cursor</code>) with <code>/&lt;name&gt;</code> fallback, <code>AGENTS.md</code>, and subdirectory rules.</p>
-          <p class="refs"><code>SkillRegistry</code><code>ProjectRuleLoader</code></p>
-        </article>
-      </div>
-    </div>
-
-    <div class="mech-group reveal">
-      <p class="group-label"><span>05—07</span>Boundaries, Browser &amp; Verification</p>
-      <div class="grid grid-3">
-        <article class="card mech spot">
-          <span class="num">05</span>
-          <h3>Browser Subagent &amp; Ego Lite</h3>
-          <p>Isolated Playwright subagent plus per-turn <code>/ego-browser</code> routing to Ego Lite (<code>releaseTurnControl</code>), host-side save attribution, Take Control lock, and <code>.replay.json</code> recordings.</p>
-          <p class="refs"><code>BrowserSubagentTool</code><code>EgoBrowserBackend</code></p>
-        </article>
-        <article class="card mech spot">
-          <span class="num">06</span>
-          <h3>Sandboxes &amp; Hard Redlines</h3>
-          <p>4 permission tiers + read-only <code>/plan</code>; Seatbelt &amp; bubblewrap (with PTY passthrough), Windows fail-closed ACL (~0.5s shared cache SID), plus SHA-256 MCP pinning.</p>
-          <p class="refs"><code>CommandRiskGuard</code><code>OsSandbox</code></p>
-        </article>
-        <article class="card mech spot">
-          <span class="num">07</span>
-          <h3>Multi-Agent, Doro &amp; Capsules</h3>
-          <p>Worktree-isolated subagents, Schedules, Doro executable task workbench, Generative UI sandbox cards, Headless CLI (<code>exec / -p</code>), ACP bridge, and completion capsules.</p>
-          <p class="refs"><code>TaskGraph</code><code>CompletionBundleService</code></p>
-        </article>
-      </div>
-    </div>
-
-    <div class="mech-group reveal">
-      <p class="group-label"><span>08—09</span>Recovery, 12 Providers &amp; Diagnostics</p>
-      <div class="grid grid-2">
-        <article class="card mech spot">
-          <span class="num">08</span>
-          <h3>Checkpoints &amp; Crash Recovery</h3>
-          <p>Shadow Git &amp; pre-write snapshots with conflict detection (never silently overwrites); <code>SIGKILL</code> run takeover with restart lease-race hardening and zero replayed tool side effects.</p>
-          <p class="card-foot">Verified 8/8 recovery smoke assertions + 104-point Local Agent Reliability audit</p>
-          <p class="refs"><code>RunSnapshotService</code><code>InterruptedRunRecovery</code></p>
-        </article>
-        <article class="card mech spot">
-          <span class="num">09</span>
-          <h3>12-Provider Adapter, SDKs &amp; Redaction</h3>
-          <p>Unified <code>ModelAdapter</code> (OpenAI/Codex, Anthropic, Gemini, DeepSeek, GLM + Qwen, Kimi, OpenRouter, Groq, Mistral, MiniMax, xAI) + keyless local discovery, OpenAPI TS/Python SDKs, and sanitized diagnostics.</p>
-          <p class="card-foot">SecretScrubber redacts keys end-to-end; POSIX DB &amp; dumps default to 0600</p>
-          <p class="refs"><code>ModelAdapter</code><code>SecretScrubber</code><code>DiagnosticsExportService</code></p>
-        </article>
-      </div>
-    </div>
-  </section>
-
-  <!-- ══ Code Evidence ════════════════════════════════ -->
-  <section class="section" id="evidence">
-    <header class="section-head">
-      <p class="kicker">Code</p>
-      <h2>Three hard engineering details</h2>
-      <p class="sub">Real excerpts from the repository—not pseudo-code.</p>
-    </header>
-
-    <div class="code-tabs" role="tablist" aria-label="Code excerpts">
-      <button role="tab" id="ctab-ctx" aria-selected="true" aria-controls="cpanel-ctx" data-panel="cpanel-ctx" class="chip-tab active">
-        4-Tier Context Budget
-      </button>
-      <button role="tab" id="ctab-path" aria-selected="false" aria-controls="cpanel-path" data-panel="cpanel-path" class="chip-tab" tabindex="-1">
-        Symlink Escape Guard
-      </button>
-      <button role="tab" id="ctab-approve" aria-selected="false" aria-controls="cpanel-approve" data-panel="cpanel-approve" class="chip-tab" tabindex="-1">
-        Zero-Polling Approval
-      </button>
-    </div>
-
-    <div class="code-shell">
-      <div class="code-panel" id="cpanel-ctx" role="tabpanel" aria-labelledby="ctab-ctx">
-        <div class="code-head">
-          <span class="code-file">ContextBudget.java</span>
-          <span class="code-lang">java</span>
-          <span class="code-line">:101</span>
-        </div>
-        <div class="code-split">
-          <pre><code><span class="c-cm">// Dry-run local cleanup above pre-compact threshold; preserve hot cache prefix if compaction is needed</span>
-<span class="c-kw">boolean</span> compactFirst = !compactCircuitOpen &amp;&amp; !inBackoff(messages, overhead)
-    &amp;&amp; usage(messages, charsLimit, tokensLimit, overhead) &gt;= PRE_COMPACT_RATIO
-    &amp;&amp; !localCleanupSuffices(messages, tokensLimit, charsLimit, overhead, boundary);
-<span class="c-kw">if</span> (!compactFirst) {
-    pruneAndTruncate(messages, tokensLimit, charsLimit, overhead, boundary);
-}</code></pre>
-          <aside class="code-notes">
-            <p><b>Dual budgets &amp; hysteresis.</b> Token limits track provider windows while char caps bound heap; history stays append-only under 80% to preserve Prompt Caching.</p>
-            <p><b>Dry-run before mutation.</b> Prevents destructive pruning right before summarization so warm prefixes survive.</p>
-          </aside>
-        </div>
-      </div>
-
-      <div class="code-panel" id="cpanel-path" role="tabpanel" aria-labelledby="ctab-path" hidden>
-        <div class="code-head">
-          <span class="code-file">PathValidator.java</span>
-          <span class="code-lang">java</span>
-          <span class="code-line">:138</span>
-        </div>
-        <div class="code-split">
-          <pre><code><span class="c-cm">// Resolve deepest existing ancestor via NOFOLLOW_LINKS + toRealPath, then re-attach pending suffix</span>
+            <div class="code-box">
+              <div class="code-box-head">
+                <strong>PathValidator :214 · ApprovalBroker :65</strong>
+                <span>real excerpts</span>
+              </div>
+              <pre><code><span class="c-cm">// Deepest existing ancestor via NOFOLLOW_LINKS + toRealPath</span>
 Path existing = candidate;
-<span class="c-kw">while</span> (existing != <span class="c-kw">null</span> &amp;&amp; !Files.exists(existing, LinkOption.NOFOLLOW_LINKS)) {
+<span class="c-kw">while</span> (existing != <span class="c-kw">null</span>
+    &amp;&amp; !Files.exists(existing, LinkOption.NOFOLLOW_LINKS)) {
     existing = existing.getParent();
 }
-<span class="c-kw">return</span> existing.toRealPath().resolve(existing.relativize(candidate)).normalize();</code></pre>
-          <aside class="code-notes">
-            <p><b>Naive <code>startsWith</code> fails.</b> A symlink <code>link → /etc</code> inside the workspace bypasses lexical checks.</p>
-            <p><b>Deepest existing ancestor.</b> Handles brand-new file creation, Windows 8.3 short paths, and dangling external symlinks cleanly.</p>
-          </aside>
+<span class="c-kw">return</span> existing.toRealPath()
+    .resolve(existing.relativize(candidate)).normalize();
+
+<span class="c-cm">// Fail-closed approval future (300s timeout → false)</span>
+future.completeOnTimeout(
+    <span class="c-kw">false</span>, timeout.toMillis(), TimeUnit.MILLISECONDS);</code></pre>
+            </div>
+          </div>
+
+          <div class="pipe-right">
+            <div class="trace-head">
+              <strong>Approval Suspend &amp; Sandbox Trace</strong>
+              <span class="trace-pill">ASK · fail-closed</span>
+            </div>
+            <ul class="trace-list">
+              <li class="trace-row"><span class="trace-evt">path.verified</span><span class="trace-detail">NOFOLLOW_LINKS + toRealPath inside root</span><span class="trace-meta">0.4ms</span></li>
+              <li class="trace-row"><span class="trace-evt warn">approval.required</span><span class="trace-detail">edit_file · LoginController.java (+4 -2)</span><span class="trace-meta">call_a1f9</span></li>
+              <li class="trace-row"><span class="trace-evt">approval.resolved</span><span class="trace-detail">approved via Desktop popout (0% poll CPU)</span><span class="trace-meta">+5.1s</span></li>
+              <li class="trace-row"><span class="trace-evt ok">sandbox.exec</span><span class="trace-detail">seatbelt WORKSPACE_WRITE · mvn -q test</span><span class="trace-meta">exit 0</span></li>
+            </ul>
+            <pre class="trace-diff"><span class="c-del">- throw new IllegalStateException("bad credentials");</span>
+<span class="c-ok">+ throw new BadCredentialsException("Invalid credentials");</span></pre>
+            <p class="trace-footnote">
+              Non-bypassable <code>CommandRiskGuard</code> redlines block destructive root/home/workspace deletion even under <code>AUTO</code> mode.
+            </p>
+          </div>
+        </div>
+
+        <!-- Stage 3 -->
+        <div class="pipe-panel" id="ppanel-3" role="tabpanel" aria-labelledby="ptab-3" hidden>
+          <div class="pipe-left">
+            <h3>CompletionGate, LSP Diagnostics &amp; Auditable Capsules</h3>
+            <p>
+              Pilot refuses to declare victory from prose alone. <code>InlineCodeDiagnostics</code> and LSP 3.17 pull
+              diagnostics catch type errors immediately after edits; <code>CompletionGate</code> and <code>LintGate</code>
+              (governed by <code>pilot.policy.yaml</code>, with missing-linter soft-pass) verify tests and lints. Any file
+              write after a check automatically marks prior verification evidence <code>STALE</code>.
+            </p>
+            <div class="class-pills">
+              <code>InlineCodeDiagnostics</code>
+              <code>CompletionGate</code>
+              <code>LintGate</code>
+              <code>ValidationLedger</code>
+              <code>CompletionBundleService</code>
+            </div>
+            <div class="code-box">
+              <div class="code-box-head">
+                <strong>pilot.policy.yaml</strong>
+                <span>declarative completion gate &amp; capsule contract</span>
+              </div>
+              <pre><code><span class="c-kw">completionGate</span>:
+  <span class="c-kw">requirePassingChecks</span>: <span class="c-ok">true</span>
+  <span class="c-kw">invalidateOnPostCheckEdit</span>: <span class="c-ok">true</span>   <span class="c-cm"># marks stale checks STALE</span>
+  <span class="c-kw">missingLinterBehavior</span>: soft_pass
+<span class="c-kw">evidence</span>:
+  <span class="c-kw">workspaceFingerprint</span>: sha256</code></pre>
+            </div>
+          </div>
+
+          <div class="pipe-right">
+            <div class="trace-head">
+              <strong>Verification Ledger</strong>
+              <span class="trace-pill">VERIFIED · 4/4</span>
+            </div>
+            <ul class="trace-list">
+              <li class="trace-row"><span class="trace-evt">lsp.diagnostics</span><span class="trace-detail">TokenBucketLimiter.java · 0 errors, 0 warns</span><span class="trace-meta">140ms</span></li>
+              <li class="trace-row"><span class="trace-evt ok">gate.tests</span><span class="trace-detail">mvn -q test · 44/44 unit &amp; contract tests</span><span class="trace-meta">exit 0</span></li>
+              <li class="trace-row"><span class="trace-evt ok">gate.lint</span><span class="trace-detail">spotless:check · clean formatting</span><span class="trace-meta">exit 0</span></li>
+              <li class="trace-row"><span class="trace-evt ok">fingerprint.seal</span><span class="trace-detail">workspace sha256 matches checked tree</span><span class="trace-meta">FRESH</span></li>
+              <li class="trace-row"><span class="trace-evt ok">bundle.emitted</span><span class="trace-detail">CompletionBundle + rate-limit-walkthrough.md</span><span class="trace-meta">run.completed</span></li>
+            </ul>
+            <p class="trace-footnote">
+              Every completion capsule preserves plan steps, diffs, test exit codes, and workspace fingerprints so reviewers audit facts instead of chat claims.
+            </p>
+          </div>
+        </div>
+
+        <!-- Stage 4 -->
+        <div class="pipe-panel" id="ppanel-4" role="tabpanel" aria-labelledby="ptab-4" hidden>
+          <div class="pipe-left">
+            <h3>Isolated Playwright, /ego-browser &amp; 25 Built-in Skills</h3>
+            <p>
+              <code>BrowserSubagentTool</code> runs Playwright in isolation (zero workspace file, shell, or raw
+              <code>evaluate</code> access) with nested <code>iframe</code> / Shadow DOM traversal, host-side save
+              attribution, payment-page handoff, and instant <strong>Take Control</strong> lock. Per-turn
+              <code>/ego-browser</code> routes seamlessly to <code>EgoBrowserBackend</code> and cleanly returns control via
+              <code>releaseTurnControl</code>.
+            </p>
+            <div class="class-pills">
+              <code>BrowserSubagentTool</code>
+              <code>EgoBrowserBackend</code>
+              <code>BrowserRuntime</code>
+              <code>SkillRegistry</code>
+              <code>McpTrustStore</code>
+            </div>
+            <div class="code-box">
+              <div class="code-box-head">
+                <strong>BrowserRuntime &amp; Skill Discovery</strong>
+                <span>3-engine switch · MCP pin</span>
+              </div>
+              <pre><code><span class="c-cm">// Per-turn /ego-browser routing without server restart</span>
+BrowserRuntime.forEgoSession(sessionId)
+  .executeTurn(step)  <span class="c-cm">// loopback CDP · Take Control lock</span>
+  .finally(() -&gt; egoBackend.releaseTurnControl(sessionId));
+
+<span class="c-cm">// 25 built-in + external: ~/.agents, ~/.claude, ~/.cursor</span></code></pre>
+            </div>
+          </div>
+
+          <div class="pipe-right">
+            <div class="trace-head">
+              <strong>Browser &amp; Skill Trace</strong>
+              <span class="trace-pill">Ego Lite · Bridge</span>
+            </div>
+            <ul class="trace-list">
+              <li class="trace-row"><span class="trace-evt">skill.resolved</span><span class="trace-detail">/ego-browser (built-in skill registry)</span><span class="trace-meta">1.2ms</span></li>
+              <li class="trace-row"><span class="trace-evt">browser.route</span><span class="trace-detail">EgoBrowserBackend · http://127.0.0.1:9222</span><span class="trace-meta">locked</span></li>
+              <li class="trace-row"><span class="trace-evt">dom.inspect</span><span class="trace-detail">Shadow DOM + nested iframe checkout flow</span><span class="trace-meta">verified</span></li>
+              <li class="trace-row"><span class="trace-evt ok">save.attributed</span><span class="trace-detail">host-side download check + .replay.json</span><span class="trace-meta">clean</span></li>
+              <li class="trace-row"><span class="trace-evt ok">turn.released</span><span class="trace-detail">releaseTurnControl → user regains cursor</span><span class="trace-meta">0ms lag</span></li>
+            </ul>
+            <p class="trace-footnote">
+              External MCP tool definitions are SHA-256 pinned against rug-pull mutation; Generative UI renders HTML/SVG cards inside an isolated sandbox.
+            </p>
+          </div>
+        </div>
+
+        <!-- Stage 5 -->
+        <div class="pipe-panel" id="ppanel-5" role="tabpanel" aria-labelledby="ptab-5" hidden>
+          <div class="pipe-left">
+            <h3>Worktree Subagents, Shadow Git Rewind &amp; 12 Providers</h3>
+            <p>
+              <code>SwarmBoardService</code> and <code>TaskGraph</code> dispatch parallel subagents into isolated git
+              worktrees alongside 5-field Cron Schedules and the Doro task workbench. <code>ShadowGitSnapshotStore</code>
+              verifies content fingerprints before restoring (refusing to silently overwrite manual edits), while
+              <code>InterruptedRunRecovery</code> takes over after <code>SIGKILL</code> with zero replayed side effects.
+            </p>
+            <div class="class-pills">
+              <code>SwarmBoardService</code>
+              <code>TaskGraph</code>
+              <code>ShadowGitSnapshotStore</code>
+              <code>InterruptedRunRecovery</code>
+              <code>ModelAdapter</code>
+            </div>
+            <div class="code-box">
+              <div class="code-box-head">
+                <strong>ModelAdapter &amp; Crash Recovery</strong>
+                <span>12 providers · 8/8 smoke</span>
+              </div>
+              <pre><code><span class="c-cm">// Unified wire normalization across 12 cloud providers</span>
+OpenAI/Codex · Anthropic · Gemini · DeepSeek · GLM · Qwen
+Kimi · OpenRouter · Groq · Mistral · MiniMax · xAI
+<span class="c-cm">// + keyless local Ollama/vLLM · reasoning 58→0, params 73→0</span></code></pre>
+            </div>
+          </div>
+
+          <div class="pipe-right">
+            <div class="trace-head">
+              <strong>Checkpoint Rewind &amp; Sync Check</strong>
+              <span class="trace-pill">conflict-safe</span>
+            </div>
+            <ul class="trace-list">
+              <li class="trace-row"><span class="trace-evt ok">snapshot.chain</span><span class="trace-detail">ShadowGitSnapshotStore · 2 runs, 3 files</span><span class="trace-meta">valid</span></li>
+              <li class="trace-row"><span class="trace-evt ok">file.check</span><span class="trace-detail">LoginController.java + Test.java</span><span class="trace-meta">restorable</span></li>
+              <li class="trace-row"><span class="trace-evt warn">file.conflict</span><span class="trace-detail">messages.properties · manual edit detected</span><span class="trace-meta">blocked</span></li>
+              <li class="trace-row"><span class="trace-evt ok">recovery.lease</span><span class="trace-detail">SIGKILL takeover · 0 replayed side effects</span><span class="trace-meta">8/8 pass</span></li>
+              <li class="trace-row"><span class="trace-evt">mobile.bridge</span><span class="trace-detail">iroh 1.1.0 QUIC · gzip frames · receipt ack</span><span class="trace-meta">synced</span></li>
+            </ul>
+            <p class="trace-footnote">
+              Headless CLI (<code>exec / -p</code>), ACP bridge, out-of-process stdio JSON-RPC plugins, and OpenAPI-synced TypeScript &amp; Python SDKs share the same core contracts.
+            </p>
+          </div>
         </div>
       </div>
 
-      <div class="code-panel" id="cpanel-approve" role="tabpanel" aria-labelledby="ctab-approve" hidden>
-        <div class="code-head">
-          <span class="code-file">InMemoryApprovalBroker.java</span>
-          <span class="code-lang">java</span>
-          <span class="code-line">:63</span>
+      <!-- 4-Module + Multi-Surface Architecture Ledger -->
+      <div class="module-strip reveal">
+        <div class="module-item spot">
+          <div class="module-item-head">
+            <h4>pilot-kit &amp; pilot-core</h4>
+            <span>Java 25</span>
+          </div>
+          <p>Zero-Spring foundation: <code>AgentLoop</code>, 4-tier <code>ContextBudget</code>, 12-provider <code>ModelAdapter</code>, <code>OsSandbox</code>, 25 skills, and JSON-RPC <code>PluginHost</code>.</p>
         </div>
-        <div class="code-split">
-          <pre><code>future.completeOnTimeout(<span class="c-kw">false</span>, timeout.toMillis(), TimeUnit.MILLISECONDS)
-    .whenComplete((approved, error) -&gt; {
-        <span class="c-kw">if</span> (pending.remove(callId, entry)) {
-            rejectionReasons.remove(callId);
-            notifyListeners();
-        }
-    });
-<span class="c-kw">return</span> future;</code></pre>
-          <aside class="code-notes">
-            <p><b>Fail-closed timeouts.</b> <code>completeOnTimeout(false, …)</code> guarantees unattended prompts default to rejection after 300s.</p>
-            <p><b>Cross-surface wakeups.</b> Web, Electron popouts, or Android approvals complete the future immediately with optional rejection reasons.</p>
-          </aside>
+        <div class="module-item spot">
+          <div class="module-item-head">
+            <h4>pilot-server</h4>
+            <span>Spring Boot 4.0.9</span>
+          </div>
+          <p>REST, SSE (<code>protocol=3</code>) &amp; JSON-RPC orchestration, SQLite WAL persistence, crash recovery, scheduler, and Doro workbench.</p>
+        </div>
+        <div class="module-item spot">
+          <div class="module-item-head">
+            <h4>pilot-web &amp; desktop</h4>
+            <span>React 19 · Electron 45</span>
+          </div>
+          <p>TypeScript 6 + Vite 6 Wave 4 UI with CodeMirror 6 inline IDE, Electron 45.2.1 IPC boundary, floating approval alerts, and <code>jlink</code> releases.</p>
+        </div>
+        <div class="module-item spot">
+          <div class="module-item-head">
+            <h4>pilot-mobile &amp; SDKs</h4>
+            <span>Kotlin 2.2 · TS / Py</span>
+          </div>
+          <p>Optional Android companion (<code>0.2.7-preview</code>, <code>iroh 1.1.0</code> encrypted QUIC) plus single-source OpenAPI TypeScript &amp; Python SDKs.</p>
         </div>
       </div>
     </div>
   </section>
 
-  <!-- ══ Benchmarks ═══════════════════════════════════ -->
-  <section class="section" id="benchmarks">
-    <header class="section-head">
-      <p class="kicker">Benchmarks &amp; Dec 2026 Verification</p>
-      <h2>Measured harness gains across SWE-bench, KV cache, and UI QA</h2>
-      <p class="sub">Paired container-isolated <code>Multi-SWE-bench-flash</code> evaluation (Nov 27) alongside Dec 7–12 iterative kernel, Wave 4 Visual QA, local extractive compaction, and 12-provider protocol replay verification.</p>
-    </header>
+  <!-- ══ 4. Interactive Benchmark & Telemetry Deck (#benchmarks) ════════════ -->
+  <section class="band band-alt" id="benchmarks">
+    <div class="container">
+      <header class="section-header reveal">
+        <h2>Controlled engineering gains, verified in reports.</h2>
+        <p>
+          Every figure below comes from fixed-model paired A/B evaluations, container-isolated
+          <code>Multi-SWE-bench-flash</code> runs, Wave 4 Chromium/Electron visual QA, and loopback protocol audits
+          checked into <code>evaluation/</code>.
+        </p>
+      </header>
 
-    <div class="bench-subhead reveal">
-      <h3>Dec 2026 Runtime, Visual QA &amp; Protocol Highlights</h3>
-      <p>Verified across tracked evaluation reports (Dec 7–12, 2026)</p>
-    </div>
+      <div class="suite-tabs" role="tablist" aria-label="Benchmark suites">
+        <button type="button" role="tab" id="btab-flash" class="suite-tab active" aria-selected="true" aria-controls="bpanel-flash" data-panel="bpanel-flash">
+          Dec 2026 Flash V0→V2
+        </button>
+        <button type="button" role="tab" id="btab-qa" class="suite-tab" aria-selected="false" aria-controls="bpanel-qa" data-panel="bpanel-qa" tabindex="-1">
+          Visual QA, Context &amp; 12-Provider
+        </button>
+        <button type="button" role="tab" id="btab-swe" class="suite-tab" aria-selected="false" aria-controls="bpanel-swe" data-panel="bpanel-swe" tabindex="-1">
+          Multi-SWE-bench-flash
+        </button>
+      </div>
 
-    <div class="grid grid-4 bench-cards">
-      <article class="card spot bench-card reveal">
-        <p class="fig">Dec 7–8 · Flash V0→V2</p>
-        <div class="bench-metric">-78.1% <small>uncached input</small></div>
-        <h4>KV Cache &amp; Turn-1 Cut</h4>
-        <p>Turn-1 static overhead cut <b>-51.8%</b> (<code>17,446 → 8,412</code>), hot Turn-1 KV cache <b>0% → 94.14%</b>, prefix breaks <b>33.3% → 0.0%</b>, 6/6 external Pass@1.</p>
-        <p class="card-foot"><code>deepseek-flash</code> · <code>6d84b1e8 → 4fd8c427</code></p>
-      </article>
-      <article class="card spot bench-card reveal">
-        <p class="fig">Dec 8 · Wave 4 Visual QA</p>
-        <div class="bench-metric">36/36 <small>APPROVE</small></div>
-        <h4>Zero Overlaps · 60fps</h4>
-        <p>34 Chromium + 2 Electron scenarios (Light/Dark, desktop/mobile): <b>0</b> DOM overlaps, <b>0</b> WCAG 2.1 AA failures, <code>P99 16.8ms</code> streaming, CSS gzip <b>-9.7%</b>.</p>
-        <p class="card-foot">Visual score 8.0 → 9.3/10 · 11/11 fixes</p>
-      </article>
-      <article class="card spot bench-card reveal">
-        <p class="fig">Dec 12 · Context &amp; Build Gate</p>
-        <div class="bench-metric">4,925 <small>tests PASS</small></div>
-        <h4>Local Extractive Compaction</h4>
-        <p>Paired A/B (12 runs/side) cut uncached input <b>-13.7%</b> (<code>10/12 → 11/12</code> full pass); build gate: <b>3,665</b> Maven + <b>917</b> Web + <b>343</b> Node tests PASS.</p>
-        <p class="card-foot">0 failed · 7 schema/SDK artifacts in sync</p>
-      </article>
-      <article class="card spot bench-card reveal">
-        <p class="fig">Dec 12 · Replay &amp; 104-Pt Audit</p>
-        <div class="bench-metric">58 → 0 <small>replay bugs</small></div>
-        <h4>12-Provider Continuity</h4>
-        <p>Loopback audit (94 reqs / 81 tools): missing reasoning <b>58 → 0</b>, param mismatches <b>73 → 0</b>; 104-pt audit + 25 MiB log writer <b>&gt;45.2s → 4.4s</b>.</p>
-        <p class="card-foot"><code>ModelAdapterTest</code> 56/56 PASS</p>
-      </article>
-    </div>
+      <!-- Suite 1: Flash V0 -> V2 -->
+      <div class="bench-panel" id="bpanel-flash" role="tabpanel" aria-labelledby="btab-flash">
+        <div class="delta-grid">
+          <div class="delta-card spot">
+            <div class="delta-top">
+              <span class="delta-label">True Uncached Input</span>
+              <span class="delta-value">-78.1%</span>
+            </div>
+            <div class="delta-bars">
+              <div class="bar-row">
+                <span class="bar-tag">V0</span>
+                <div class="bar-track"><div class="bar-fill" data-width="100%"></div></div>
+                <span class="bar-num">129,138</span>
+              </div>
+              <div class="bar-row">
+                <span class="bar-tag">V2</span>
+                <div class="bar-track"><div class="bar-fill is-after" data-width="22%"></div></div>
+                <span class="bar-num">28,274</span>
+              </div>
+            </div>
+            <p class="delta-sub"><code>input - cached</code> tokens cut nearly 5× while holding 100% (6/6) external Pass@1.</p>
+          </div>
 
-    <div class="bench-subhead reveal">
-      <h3>Flash V0 → V1 → V2 Iterative Kernel &amp; KV-Cache Benchmark (Dec 7–8)</h3>
-      <p>Fixed <code>deepseek-flash</code> / <code>AUTO</code>, identical <code>modelConfigHash</code>, external deterministic test grading (6 tasks × 1 run)</p>
-    </div>
-    <div class="table-wrap reveal">
-      <table class="perm perm-bench perm-bench-5">
-        <thead>
-          <tr><th>Metric</th><th>V0 <code>6d84b1e8</code></th><th>V1 <code>de9eb2ff</code></th><th>V2 <code>4fd8c427</code></th><th>V2 vs V0</th></tr>
-        </thead>
-        <tbody>
-          <tr><td>External Pass@1 / Closing Accuracy</td><td data-label="V0">100% (6/6)</td><td data-label="V1">100% (6/6)</td><td class="yes" data-label="V2">100% (6/6)</td><td class="yes" data-label="V2 vs V0">Held (0% false negatives)</td></tr>
-          <tr><td>Turn-1 Static Input Overhead</td><td data-label="V0">17,446</td><td data-label="V1">10,057</td><td class="yes" data-label="V2">8,412</td><td class="yes" data-label="V2 vs V0">-51.8% (tools -62.7%)</td></tr>
-          <tr><td>Hot Turn-1 Cross-Session KV Hit</td><td data-label="V0">0.0%</td><td data-label="V1">94.01%</td><td class="yes" data-label="V2">94.14%</td><td class="yes" data-label="V2 vs V0">+94.14 pp (All: 78.87%)</td></tr>
-          <tr><td>Non-First-Turn Prefix Breaks</td><td data-label="V0">33.3% (11/33)</td><td data-label="V1">0.0% (0/36)</td><td class="yes" data-label="V2">0.0% (0/29)</td><td class="yes" data-label="V2 vs V0">-100%</td></tr>
-          <tr><td>True Uncached Input (<code>input - cached</code>)</td><td data-label="V0">129,138</td><td data-label="V1">37,963</td><td class="yes" data-label="V2">28,274</td><td class="yes" data-label="V2 vs V0">-78.1%</td></tr>
-          <tr><td>Wall-Clock P50 / P95</td><td data-label="V0">12.3s / 18.4s</td><td data-label="V1">9.3s / 21.3s</td><td class="yes" data-label="V2">9.3s / 15.2s</td><td class="yes" data-label="V2 vs V0">P95 -17.1% (-28.4% vs V1)</td></tr>
-        </tbody>
-      </table>
-    </div>
+          <div class="delta-card spot">
+            <div class="delta-top">
+              <span class="delta-label">Hot Turn-1 KV Cache Hit</span>
+              <span class="delta-value">94.14%</span>
+            </div>
+            <div class="delta-bars">
+              <div class="bar-row">
+                <span class="bar-tag">V0</span>
+                <div class="bar-track"><div class="bar-fill" data-width="2%"></div></div>
+                <span class="bar-num">0.0%</span>
+              </div>
+              <div class="bar-row">
+                <span class="bar-tag">V2</span>
+                <div class="bar-track"><div class="bar-fill is-after" data-width="94%"></div></div>
+                <span class="bar-num">94.14%</span>
+              </div>
+            </div>
+            <p class="delta-sub">Cross-session Turn-1 prefix reuse with non-first-turn prefix breaks cut 33.3% → 0.0%.</p>
+          </div>
 
-    <div class="bench-subhead reveal">
-      <h3>Multi-SWE-bench-flash Interleaved A/B Baseline (Nov 27)</h3>
-      <p>40 stratified tasks (20 Java + 20 TypeScript, 40/40 golden verified), sanitized Docker containers, fixed <code>gpt-6.1-sol</code>, 0/104 anti-cheat violations</p>
-    </div>
-    <div class="table-wrap reveal">
-      <table class="perm perm-bench">
-        <thead>
-          <tr><th>Metric</th><th>Before <code>v0-0caa2257</code></th><th>After <code>v1-9b862d35</code></th><th>Delta</th></tr>
-        </thead>
-        <tbody>
-          <tr><td>Official <code>pass@1</code></td><td data-label="Before">50.0% (20/40)</td><td class="yes" data-label="After">60.0% (24/40)</td><td class="yes" data-label="Delta">+10.0 pp</td></tr>
-          <tr><td>Strict <code>COMPLETED &amp; Pass</code></td><td data-label="Before">45.0% (18/40)</td><td class="yes" data-label="After">57.5% (23/40)</td><td class="yes" data-label="Delta">+12.5 pp</td></tr>
-          <tr><td>Java Subset (20 tasks)</td><td data-label="Before">50.0% (10/20)</td><td class="yes" data-label="After">75.0% (15/20)</td><td class="yes" data-label="Delta">+25.0 pp (5W / 0L)</td></tr>
-          <tr><td>First-Edit / Avg Requests</td><td data-label="Before">9.87 / 29.0 reqs</td><td class="yes" data-label="After">5.85 / 23.1 reqs</td><td class="yes" data-label="Delta">-40.7% / -20.3%</td></tr>
-          <tr><td>Repeat Consistency (12 tasks × <code>k=3</code>)</td><td data-label="Before">—</td><td class="yes" data-label="After">avg@3 55.6% · pass^3 50.0%</td><td class="yes" data-label="Delta">11/12 zero-variance</td></tr>
-          <tr><td>Crash &amp; SSE Recovery Smoke</td><td data-label="Before">—</td><td class="yes" data-label="After">8 / 8 passed</td><td class="yes" data-label="Delta">Zero replayed side effects</td></tr>
-        </tbody>
-      </table>
-    </div>
-    <p class="note">
-      <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.6"/><path d="M12 8v5M12 16h.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-      <span>All results measure controlled fixed-model engineering deltas—not cross-model leaderboard claims (Multi-SWE-bench 40-task McNemar p=0.289, Java p=0.0625; Flash V0→V2 uses <code>--repeat 1</code> fast A/B; Wave 4 Chromium/Electron verified on macOS arm64). Full reports: <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/benchmarks.md" rel="noopener">Benchmarks ↗</a> · <a href="https://github.com/zzl-qz/Pilot/blob/master/evaluation/V2_FINAL_FLASH_2026-12-08.md" rel="noopener">Flash V2 ↗</a> · <a href="https://github.com/zzl-qz/Pilot/blob/master/evaluation/WAVE4_VISUAL_QA_REPORT_2026-12-08.md" rel="noopener">Wave 4 QA ↗</a> · <a href="https://github.com/zzl-qz/Pilot/blob/master/evaluation/LOCAL_CONTEXT_2026-12-12.md" rel="noopener">Context Trials ↗</a> · <a href="https://github.com/zzl-qz/Pilot/blob/master/evaluation/MODEL_ADAPTATION_2026-12-12.md" rel="noopener">Model Adaptation ↗</a>.</span>
-    </p>
-  </section>
-
-  <!-- ══ Permissions ══════════════════════════════════ -->
-  <section class="section" id="permissions">
-    <header class="section-head">
-      <p class="kicker">Security</p>
-      <h2>Four permission tiers by reversibility</h2>
-      <p class="sub">File writes can be rolled back via snapshots; shell command side effects cannot.</p>
-    </header>
-    <div class="table-wrap reveal">
-      <table class="perm">
-        <thead>
-          <tr><th>Mode</th><th>Read</th><th>Write</th><th>Command</th><th>Best For</th></tr>
-        </thead>
-        <tbody>
-          <tr>
-            <td><code>READ_ONLY</code></td>
-            <td class="yes" data-label="Read">Allow</td><td class="no" data-label="Write">Deny</td><td class="no" data-label="Command">Deny</td>
-            <td>Code reading &amp; architecture analysis (also via <code>plan</code> or <code>/review</code>)</td>
-          </tr>
-          <tr>
-            <td><code>ASK</code></td>
-            <td class="yes" data-label="Read">Allow</td><td class="ask" data-label="Write">Approve</td><td class="ask" data-label="Command">Approve</td>
-            <td>First trials or sensitive repos—inspect every diff &amp; command</td>
-          </tr>
-          <tr>
-            <td><code>AUTO_EDIT</code></td>
-            <td class="yes" data-label="Read">Allow</td><td class="yes" data-label="Write">Allow</td><td class="ask" data-label="Command">Approve</td>
-            <td>Trusted edits &amp; local browser checks while gating shell commands</td>
-          </tr>
-          <tr>
-            <td><code>AUTO</code><span class="tag">Default</span></td>
-            <td class="yes" data-label="Read">Allow</td><td class="yes" data-label="Write">Allow</td><td class="yes" data-label="Command">Allow (hard redlines blocked)</td>
-            <td>Daily workflows inside trusted repos (still hard-blocks root/home/workspace/out-of-workspace destructive deletion; use <code>AUTO_EDIT</code> or <code>ASK</code> to gate commands)</td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-    <p class="note">
-      <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.6"/><path d="M12 8v5M12 16h.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-      <span>macOS (Seatbelt), Linux (bubblewrap), and Windows (fail-closed Restricted Token + Low Integrity ACL, <code>partial</code> enforcement) constrain workspace writes across Global, Project, and Session modes (<code>READ_ONLY</code>, <code>WORKSPACE_WRITE</code>, <code>FULL_ACCESS</code>), but local sandboxes are not multi-tenant VM isolation. Try <code>ASK</code> or <code>READ_ONLY</code> in a disposable repo first.</span>
-    </p>
-  </section>
-
-  <!-- ══ Quick Start ══════════════════════════════════ -->
-  <section class="section" id="start">
-    <header class="section-head">
-      <p class="kicker">Quick Start</p>
-      <h2>Running locally in three steps</h2>
-      <p class="sub">First launch provisions JDK 25, Node 22, and desktop dependencies into a private cache and verifies the build before starting.</p>
-    </header>
-
-    <ol class="steps">
-      <li class="step reveal">
-        <span class="step-num">1</span>
-        <div class="step-body">
-          <h3>Clone the repository</h3>
-          <div class="mini-code">
-            <code>git clone https://github.com/zzl-qz/Pilot.git</code>
-            <button class="copy icon-only" data-copy="git clone https://github.com/zzl-qz/Pilot.git" aria-label="Copy clone command">
-              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.7"/><path d="M15 6H6a2 2 0 0 0-2 2v9" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
-            </button>
+          <div class="delta-card spot">
+            <div class="delta-top">
+              <span class="delta-label">Turn-1 Static Overhead</span>
+              <span class="delta-value">-51.8%</span>
+            </div>
+            <div class="delta-bars">
+              <div class="bar-row">
+                <span class="bar-tag">V0</span>
+                <div class="bar-track"><div class="bar-fill" data-width="100%"></div></div>
+                <span class="bar-num">17,446</span>
+              </div>
+              <div class="bar-row">
+                <span class="bar-tag">V2</span>
+                <div class="bar-track"><div class="bar-fill is-accent" data-width="48%"></div></div>
+                <span class="bar-num">8,412</span>
+              </div>
+            </div>
+            <p class="delta-sub">Tool schema overhead trimmed -62.7%, lowering Wall-Clock P95 from 18.4s → 15.2s (-17.1%).</p>
           </div>
         </div>
-      </li>
-      <li class="step reveal">
-        <span class="step-num">2</span>
-        <div class="step-body">
-          <h3>Start Pilot</h3>
-          <div class="os-tabs" role="tablist" aria-label="Operating system">
-            <button role="tab" id="os-nix" aria-selected="true" aria-controls="os-panel-nix" data-panel="os-panel-nix" class="os-tab active">macOS / Linux</button>
-            <button role="tab" id="os-win" aria-selected="false" aria-controls="os-panel-win" data-panel="os-panel-win" class="os-tab" tabindex="-1">Windows</button>
-          </div>
-          <div id="os-panel-nix" role="tabpanel" aria-labelledby="os-nix" class="mini-code">
-            <code>bash start.sh</code>
-            <button class="copy icon-only" data-copy="bash start.sh" aria-label="Copy launch command">
-              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.7"/><path d="M15 6H6a2 2 0 0 0-2 2v9" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
-            </button>
-          </div>
-          <div id="os-panel-win" role="tabpanel" aria-labelledby="os-win" class="mini-code" hidden>
-            <code>.\start.cmd</code>
-            <button class="copy icon-only" data-copy=".\\start.cmd" aria-label="Copy launch command">
-              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.7"/><path d="M15 6H6a2 2 0 0 0-2 2v9" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
-            </button>
-          </div>
-          <p class="step-hint">Serves <code>http://localhost:9999</code> (and opens Electron desktop when available). Switch from <code>AUTO</code> to <code>ASK</code> or <code>READ_ONLY</code> for your first run.</p>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Metric (Dec 7–8 · <code>deepseek-flash</code> · <code>AUTO</code>)</th>
+                <th>V0 <code>6d84b1e8</code></th>
+                <th>V1 <code>de9eb2ff</code></th>
+                <th>V2 <code>4fd8c427</code></th>
+                <th>V2 vs V0</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>External Pass@1 / Closing Accuracy</td>
+                <td data-label="V0">100% (6/6)</td>
+                <td data-label="V1">100% (6/6)</td>
+                <td class="val-ok" data-label="V2">100% (6/6)</td>
+                <td class="val-ok" data-label="V2 vs V0">Held (0% false negatives)</td>
+              </tr>
+              <tr>
+                <td>Turn-1 Static Input Overhead</td>
+                <td data-label="V0">17,446</td>
+                <td data-label="V1">10,057</td>
+                <td class="val-ok" data-label="V2">8,412</td>
+                <td class="val-ok" data-label="V2 vs V0">-51.8% (tools -62.7%)</td>
+              </tr>
+              <tr>
+                <td>Hot Turn-1 Cross-Session KV Hit</td>
+                <td data-label="V0">0.0%</td>
+                <td data-label="V1">94.01%</td>
+                <td class="val-ok" data-label="V2">94.14%</td>
+                <td class="val-ok" data-label="V2 vs V0">+94.14 pp (All: 78.87%)</td>
+              </tr>
+              <tr>
+                <td>Non-First-Turn Prefix Breaks</td>
+                <td data-label="V0">33.3% (11/33)</td>
+                <td data-label="V1">0.0% (0/36)</td>
+                <td class="val-ok" data-label="V2">0.0% (0/29)</td>
+                <td class="val-ok" data-label="V2 vs V0">-100%</td>
+              </tr>
+              <tr>
+                <td>True Uncached Input (<code>input - cached</code>)</td>
+                <td data-label="V0">129,138</td>
+                <td data-label="V1">37,963</td>
+                <td class="val-ok" data-label="V2">28,274</td>
+                <td class="val-ok" data-label="V2 vs V0">-78.1%</td>
+              </tr>
+              <tr>
+                <td>Wall-Clock P50 / P95</td>
+                <td data-label="V0">12.3s / 18.4s</td>
+                <td data-label="V1">9.3s / 21.3s</td>
+                <td class="val-ok" data-label="V2">9.3s / 15.2s</td>
+                <td class="val-ok" data-label="V2 vs V0">P95 -17.1% (-28.4% vs V1)</td>
+              </tr>
+            </tbody>
+          </table>
         </div>
-      </li>
-      <li class="step reveal">
-        <span class="step-num">3</span>
-        <div class="step-body">
-          <h3>Connect a model</h3>
-          <div class="mini-code block">
-            <pre><code><span class="c-cm"># OpenAI/Codex, Anthropic, Gemini, DeepSeek, GLM, Qwen, Kimi, OpenRouter, Groq, Mistral, MiniMax, xAI, or Ollama/vLLM</span>
-PILOT_MODEL_API_KEY=your-api-key
-PILOT_MODEL_ENDPOINT=https://api.openai.com/v1/chat/completions
-PILOT_MODEL_MODEL=gpt-4o-mini
-PILOT_WORKSPACE=/path/to/test-repo</code></pre>
-            <button class="copy icon-only" data-copy="PILOT_MODEL_API_KEY=your-api-key&#10;PILOT_MODEL_ENDPOINT=https://api.openai.com/v1/chat/completions&#10;PILOT_MODEL_MODEL=gpt-4o-mini&#10;PILOT_WORKSPACE=/path/to/test-repo" aria-label="Copy environment variables">
-              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.7"/><path d="M15 6H6a2 2 0 0 0-2 2v9" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
-            </button>
-          </div>
-          <p class="step-hint">No key yet? Use Mock mode in Model Settings to explore the workbench UI.</p>
+      </div>
+
+      <!-- Suite 2: Visual QA, Local Context & 12-Provider -->
+      <div class="bench-panel" id="bpanel-qa" role="tabpanel" aria-labelledby="btab-qa" hidden>
+        <div class="evidence-trio">
+          <article class="evidence-col spot">
+            <div class="evidence-kpi">36/36<small>VERDICT: APPROVE · 9.3/10</small></div>
+            <h3>Wave 4 Design System &amp; Visual QA</h3>
+            <ul>
+              <li>34 Chromium + 2 Electron scenarios across Light/Dark and desktop/mobile viewports</li>
+              <li>DOM overlaps <code>6 → 0</code>; WCAG 2.1 AA contrast failures <code>19 → 0</code></li>
+              <li>60fps streaming verified at <code>P99 16.8ms</code> (0 frames &gt; 33.3ms)</li>
+              <li>Main stylesheet gzip size reduced <strong>-9.7%</strong>; visual score <code>8.0 → 9.3/10</code></li>
+            </ul>
+            <p class="evidence-foot">Dec 8, 2026 · macOS arm64 Chromium &amp; Electron</p>
+          </article>
+
+          <article class="evidence-col spot">
+            <div class="evidence-kpi">4,925<small>Integrated Tests PASS · 0 Failed</small></div>
+            <h3>Local Extractive Compaction &amp; Gate</h3>
+            <ul>
+              <li><strong>98.06%</strong> append-only prefix preservation under long sessions</li>
+              <li>Paired A/B (12 runs/side): uncached input <strong>-13.7%</strong>, within-budget pass <code>10/12 → 11/12</code></li>
+              <li>Full integrated build gate: <strong>3,665</strong> Maven + <strong>917</strong> Web + <strong>343</strong> Node tests PASS</li>
+              <li>All 7 OpenAPI / JSON Schema / TS &amp; Python SDK artifacts verified in sync</li>
+            </ul>
+            <p class="evidence-foot">Dec 12, 2026 · DeepSeek Flash/V4 extractive trials</p>
+          </article>
+
+          <article class="evidence-col spot">
+            <div class="evidence-kpi">58 → 0<small>Loopback Continuity Defects</small></div>
+            <h3>12-Provider Replay &amp; 104-Pt Audit</h3>
+            <ul>
+              <li>94-request / 81-tool loopback audit: missing historical reasoning <code>58 → 0</code></li>
+              <li>Provider parameter mismatches <code>73 → 0</code>; <code>ModelAdapterTest</code> <strong>56/56 PASS</strong></li>
+              <li>104-point Local Agent Reliability audit (13 groups A–M): host save attribution + lease-race hardening</li>
+              <li>25 MiB log-writer hotspot accelerated <code>&gt;45.2s → 4.4s</code></li>
+            </ul>
+            <p class="evidence-foot">Dec 12, 2026 · 12 adapted model providers</p>
+          </article>
         </div>
-      </li>
-    </ol>
+      </div>
+
+      <!-- Suite 3: Multi-SWE-bench-flash -->
+      <div class="bench-panel" id="bpanel-swe" role="tabpanel" aria-labelledby="btab-swe" hidden>
+        <div class="delta-grid">
+          <div class="delta-card spot">
+            <div class="delta-top">
+              <span class="delta-label">Official pass@1 (40 tasks)</span>
+              <span class="delta-value">+10.0 pp</span>
+            </div>
+            <div class="delta-bars">
+              <div class="bar-row">
+                <span class="bar-tag">Before</span>
+                <div class="bar-track"><div class="bar-fill" data-width="50%"></div></div>
+                <span class="bar-num">50.0%</span>
+              </div>
+              <div class="bar-row">
+                <span class="bar-tag">After</span>
+                <div class="bar-track"><div class="bar-fill is-after" data-width="60%"></div></div>
+                <span class="bar-num">60.0%</span>
+              </div>
+            </div>
+            <p class="delta-sub">Strict <code>COMPLETED &amp; Pass</code> rose from 45.0% (18/40) → 57.5% (23/40, +12.5 pp).</p>
+          </div>
+
+          <div class="delta-card spot">
+            <div class="delta-top">
+              <span class="delta-label">Java Subset (20 tasks)</span>
+              <span class="delta-value">+25.0 pp</span>
+            </div>
+            <div class="delta-bars">
+              <div class="bar-row">
+                <span class="bar-tag">Before</span>
+                <div class="bar-track"><div class="bar-fill" data-width="50%"></div></div>
+                <span class="bar-num">50.0%</span>
+              </div>
+              <div class="bar-row">
+                <span class="bar-tag">After</span>
+                <div class="bar-track"><div class="bar-fill is-after" data-width="75%"></div></div>
+                <span class="bar-num">75.0%</span>
+              </div>
+            </div>
+            <p class="delta-sub">10/20 → 15/20 across Jackson, Gson, and Jib with clean 5 wins / 0 losses.</p>
+          </div>
+
+          <div class="delta-card spot">
+            <div class="delta-top">
+              <span class="delta-label">Requests to First Edit</span>
+              <span class="delta-value">-40.7%</span>
+            </div>
+            <div class="delta-bars">
+              <div class="bar-row">
+                <span class="bar-tag">Before</span>
+                <div class="bar-track"><div class="bar-fill" data-width="100%"></div></div>
+                <span class="bar-num">9.87</span>
+              </div>
+              <div class="bar-row">
+                <span class="bar-tag">After</span>
+                <div class="bar-track"><div class="bar-fill is-accent" data-width="59%"></div></div>
+                <span class="bar-num">5.85</span>
+              </div>
+            </div>
+            <p class="delta-sub">Average requests per task fell 29.0 → 23.1 (-20.3%); 11/12 repeat tasks zero-variance.</p>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Metric (Nov 27 · 40 tasks · <code>gpt-6.1-sol</code> · 0/104 anti-cheat)</th>
+                <th>Before <code>v0-0caa2257</code></th>
+                <th>After <code>v1-9b862d35</code></th>
+                <th>Delta</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Official <code>pass@1</code> (20 Java + 20 TS)</td>
+                <td data-label="Before">50.0% (20/40)</td>
+                <td class="val-ok" data-label="After">60.0% (24/40)</td>
+                <td class="val-ok" data-label="Delta">+10.0 pp</td>
+              </tr>
+              <tr>
+                <td>Strict <code>COMPLETED &amp; Pass</code></td>
+                <td data-label="Before">45.0% (18/40)</td>
+                <td class="val-ok" data-label="After">57.5% (23/40)</td>
+                <td class="val-ok" data-label="Delta">+12.5 pp</td>
+              </tr>
+              <tr>
+                <td>Java Subset (20 tasks)</td>
+                <td data-label="Before">50.0% (10/20)</td>
+                <td class="val-ok" data-label="After">75.0% (15/20)</td>
+                <td class="val-ok" data-label="Delta">+25.0 pp (5W / 0L)</td>
+              </tr>
+              <tr>
+                <td>First-Edit / Avg Model Requests</td>
+                <td data-label="Before">9.87 / 29.0 reqs</td>
+                <td class="val-ok" data-label="After">5.85 / 23.1 reqs</td>
+                <td class="val-ok" data-label="Delta">-40.7% / -20.3%</td>
+              </tr>
+              <tr>
+                <td>Repeat Consistency (12 tasks × <code>k=3</code>)</td>
+                <td data-label="Before">—</td>
+                <td class="val-ok" data-label="After">avg@3 55.6% · pass^3 50.0%</td>
+                <td class="val-ok" data-label="Delta">11/12 zero-variance</td>
+              </tr>
+              <tr>
+                <td>Crash &amp; SSE Recovery Smoke</td>
+                <td data-label="Before">—</td>
+                <td class="val-ok" data-label="After">8 / 8 passed</td>
+                <td class="val-ok" data-label="Delta">Zero replayed side effects</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <p class="bench-note reveal">
+        All results measure controlled fixed-model engineering deltas rather than cross-model leaderboard claims
+        (Multi-SWE-bench 40-task McNemar <code>p=0.289</code>, Java <code>p=0.0625</code>; Flash V0→V2 uses
+        <code>--repeat 1</code> fast A/B; Wave 4 verified on macOS arm64). Read full tracked reports:
+        <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/benchmarks.md" rel="noopener">Benchmarks ↗</a> ·
+        <a href="https://github.com/zzl-qz/Pilot/blob/master/evaluation/V2_FINAL_FLASH_2026-12-08.md" rel="noopener">Flash V2 ↗</a> ·
+        <a href="https://github.com/zzl-qz/Pilot/blob/master/evaluation/WAVE4_VISUAL_QA_REPORT_2026-12-08.md" rel="noopener">Wave 4 QA ↗</a> ·
+        <a href="https://github.com/zzl-qz/Pilot/blob/master/evaluation/LOCAL_CONTEXT_2026-12-12.md" rel="noopener">Context Trials ↗</a> ·
+        <a href="https://github.com/zzl-qz/Pilot/blob/master/evaluation/MODEL_ADAPTATION_2026-12-12.md" rel="noopener">Model Adaptation ↗</a> ·
+        <a href="https://github.com/zzl-qz/Pilot/blob/master/evaluation/LOCAL_AGENT_QUALITY_2026-12-12.md" rel="noopener">104-Pt Audit ↗</a>.
+      </p>
+    </div>
   </section>
 
-  <!-- ══ Documentation Hub ════════════════════════════ -->
-  <section class="section" id="docs">
-    <header class="section-head">
-      <p class="kicker">Documentation Hub</p>
-      <h2>25 structured guides across setup, architecture, and ops</h2>
-      <p class="sub">Complete bilingual documentation in <code>docs-public/</code> and <code>docs-public/zh-CN/</code>—grounded in real codebase contracts, APIs, and test evidence.</p>
-    </header>
+  <!-- ══ 5. Interactive Security, Permissions & Boundaries (#permissions) ═══ -->
+  <section class="band" id="permissions">
+    <div class="container">
+      <header class="section-header reveal">
+        <h2>Four permission tiers split by reversibility.</h2>
+        <p>
+          File writes can be rolled back through Shadow Git snapshots; shell command side effects cannot.
+          Inspect each tier and the backend-enforced OS sandbox boundaries below.
+        </p>
+      </header>
 
-    <div class="grid grid-2 docs-grid">
-      <article class="card spot doc-group reveal">
-        <div class="doc-group-head">
-          <h3>Getting Started &amp; Daily Workflow</h3>
-          <span class="doc-group-tag">06 guides</span>
-        </div>
-        <p class="doc-desc">Launch locally, configure models and sandboxes, invoke built-in or external skills, automate browsers, and troubleshoot issues.</p>
-        <div class="doc-links">
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/getting-started.md" rel="noopener"><span>Getting Started</span><span class="doc-meta">Setup ↗</span></a>
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/user-guide.md" rel="noopener"><span>User Guide &amp; Workbench</span><span class="doc-meta">Workflow ↗</span></a>
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/configuration.md" rel="noopener"><span>Configuration Reference</span><span class="doc-meta">Env &amp; YAML ↗</span></a>
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/skills-and-rules.md" rel="noopener"><span>Skills &amp; Project Rules</span><span class="doc-meta">25 Built-in ↗</span></a>
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/browser-automation.md" rel="noopener"><span>Browser Automation &amp; Ego Lite</span><span class="doc-meta">/ego-browser ↗</span></a>
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/troubleshooting.md" rel="noopener"><span>Troubleshooting</span><span class="doc-meta">Diagnostics ↗</span></a>
-        </div>
-      </article>
+      <div class="perm-layout reveal">
+        <div class="tier-list" role="tablist" aria-label="Permission tiers">
+          <button type="button" role="tab" id="tier-tab-ro" class="tier-btn" aria-selected="false" aria-controls="tier-panel-ro" data-panel="tier-panel-ro" tabindex="-1">
+            <div>
+              <div class="tier-name"><code>READ_ONLY</code></div>
+              <p class="tier-desc">Architecture reading, audits, /plan &amp; /review</p>
+            </div>
+            <div class="tier-chips">
+              <span class="t-chip allow">Read</span>
+              <span class="t-chip deny">Write</span>
+              <span class="t-chip deny">Cmd</span>
+            </div>
+          </button>
 
-      <article class="card spot doc-group reveal">
-        <div class="doc-group-head">
-          <h3>Architecture, API &amp; Extensibility</h3>
-          <span class="doc-group-tag">06 guides</span>
-        </div>
-        <p class="doc-desc">Explore the 4-module Java 25 architecture, OpenAPI-generated TS/Python SDKs, versioned plugin contracts, and portable handoff capsules.</p>
-        <div class="doc-links">
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/architecture.md" rel="noopener"><span>Architecture Overview</span><span class="doc-meta">Invariants ↗</span></a>
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/api-and-sdk.md" rel="noopener"><span>REST, SSE API &amp; SDKs</span><span class="doc-meta">TS / Python ↗</span></a>
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/plugin-contracts.md" rel="noopener"><span>Versioned Plugin Contracts</span><span class="doc-meta">pilot-kit ↗</span></a>
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/completion-capsule.md" rel="noopener"><span>Completion Bundles &amp; Capsules</span><span class="doc-meta">Policy YAML ↗</span></a>
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/glossary.md" rel="noopener"><span>Glossary</span><span class="doc-meta">Terminology ↗</span></a>
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/roadmap.md" rel="noopener"><span>Roadmap</span><span class="doc-meta">Direction ↗</span></a>
-        </div>
-      </article>
+          <button type="button" role="tab" id="tier-tab-ask" class="tier-btn" aria-selected="false" aria-controls="tier-panel-ask" data-panel="tier-panel-ask" tabindex="-1">
+            <div>
+              <div class="tier-name"><code>ASK</code></div>
+              <p class="tier-desc">Approve every file diff and shell command</p>
+            </div>
+            <div class="tier-chips">
+              <span class="t-chip allow">Read</span>
+              <span class="t-chip ask">Write</span>
+              <span class="t-chip ask">Cmd</span>
+            </div>
+          </button>
 
-      <article class="card spot doc-group reveal">
-        <div class="doc-group-head">
-          <h3>Security, Sandboxes &amp; Boundaries</h3>
-          <span class="doc-group-tag">05 guides</span>
-        </div>
-        <p class="doc-desc">Understand permission tiers, Windows fail-closed ACL sandboxing, SHA-256 MCP tool pinning, and explicit non-goals.</p>
-        <div class="doc-links">
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/security.md" rel="noopener"><span>Security &amp; Privacy</span><span class="doc-meta">Redlines ↗</span></a>
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/windows-sandbox.md" rel="noopener"><span>Windows Command Sandbox</span><span class="doc-meta">Fail-Closed ↗</span></a>
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/design-mcp-trust.md" rel="noopener"><span>MCP Trust Model</span><span class="doc-meta">SHA-256 ↗</span></a>
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/scope.md" rel="noopener"><span>Scope &amp; Boundaries</span><span class="doc-meta">Non-Goals ↗</span></a>
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/verification-approach.md" rel="noopener"><span>Verification Approach</span><span class="doc-meta">Runtime ↗</span></a>
-        </div>
-      </article>
+          <button type="button" role="tab" id="tier-tab-edit" class="tier-btn" aria-selected="false" aria-controls="tier-panel-edit" data-panel="tier-panel-edit" tabindex="-1">
+            <div>
+              <div class="tier-name"><code>AUTO_EDIT</code></div>
+              <p class="tier-desc">Fast reversible edits while gating all commands</p>
+            </div>
+            <div class="tier-chips">
+              <span class="t-chip allow">Read</span>
+              <span class="t-chip allow">Write</span>
+              <span class="t-chip ask">Cmd</span>
+            </div>
+          </button>
 
-      <article class="card spot doc-group reveal">
-        <div class="doc-group-head">
-          <h3>Reliability, Operations &amp; Benchmarks</h3>
-          <span class="doc-group-tag">07 guides</span>
+          <button type="button" role="tab" id="tier-tab-auto" class="tier-btn active" aria-selected="true" aria-controls="tier-panel-auto" data-panel="tier-panel-auto">
+            <div>
+              <div class="tier-name"><code>AUTO</code><span class="tier-default">Default</span></div>
+              <p class="tier-desc">Daily dev in trusted repos with hard redlines enforced</p>
+            </div>
+            <div class="tier-chips">
+              <span class="t-chip allow">Read</span>
+              <span class="t-chip allow">Write</span>
+              <span class="t-chip allow">Guarded</span>
+            </div>
+          </button>
         </div>
-        <p class="doc-desc">Review 104-point reliability audits, durability soak tests, deployment playbooks, Dec 2026 Flash V0→V2 &amp; Wave 4 QA, Multi-SWE-bench A/B data, and mobile verification.</p>
-        <div class="doc-links">
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/reliability.md" rel="noopener"><span>Reliability, Restart &amp; Soak</span><span class="doc-meta">SIGKILL ↗</span></a>
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/deployment-and-operations.md" rel="noopener"><span>Deployment &amp; Operations</span><span class="doc-meta">Backup &amp; Ops ↗</span></a>
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/benchmarks.md" rel="noopener"><span>Benchmarks &amp; Verification</span><span class="doc-meta">A/B Matrix ↗</span></a>
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/index-evaluation.md" rel="noopener"><span>Code Index Evaluation</span><span class="doc-meta">Scale ↗</span></a>
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/improvement-status.md" rel="noopener"><span>Hardening &amp; Status Snapshot</span><span class="doc-meta">Evidence ↗</span></a>
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/mobile-approval-demo.md" rel="noopener"><span>Mobile Approval E2E Demo</span><span class="doc-meta">Android ↗</span></a>
-          <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/mobile-latency-measurement.md" rel="noopener"><span>Mobile Latency Measurement</span><span class="doc-meta">P2P / Relay ↗</span></a>
-        </div>
-      </article>
-    </div>
 
-    <div class="docs-banner reveal">
-      <p><strong>Full Documentation Index:</strong> Browse all 25 guides, repository onboarding maps, and engineering mechanism specs in one place.</p>
-      <a class="btn btn-ghost btn-sm" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/README.md" rel="noopener">Open docs-public/README.md ↗</a>
+        <div class="tier-detail-card">
+          <div class="tier-panel" id="tier-panel-ro" role="tabpanel" aria-labelledby="tier-tab-ro" hidden>
+            <h3><code>READ_ONLY</code> · Zero Workspace Mutation</h3>
+            <p>
+              Permits repository reading, symbol search, diagnostics, and planning while rejecting every write or shell
+              invocation at the backend tool dispatcher. Also triggered per-message via <code>/plan</code> (<code>Shift+Tab</code>) or <code>/review</code>.
+            </p>
+            <dl class="policy-grid">
+              <div class="policy-box"><dt>Read Tools</dt><dd class="val-ok">Allow</dd></div>
+              <div class="policy-box"><dt>File Writes</dt><dd class="val-err">Deny</dd></div>
+              <div class="policy-box"><dt>Shell Commands</dt><dd class="val-err">Deny</dd></div>
+            </dl>
+            <div class="redline-box">
+              <strong>Best for:</strong> Unfamiliar codebases, design reviews, and architecture walkthroughs where zero disk side effects are acceptable.
+            </div>
+          </div>
+
+          <div class="tier-panel" id="tier-panel-ask" role="tabpanel" aria-labelledby="tier-tab-ask" hidden>
+            <h3><code>ASK</code> · Per-Action Diff &amp; Command Approval</h3>
+            <p>
+              Suspends execution before every file mutation and shell command, streaming an inline unified diff to Web,
+              Electron floating alerts, or Android. Unattended prompts fail closed to reject after 300 seconds.
+            </p>
+            <dl class="policy-grid">
+              <div class="policy-box"><dt>Read Tools</dt><dd class="val-ok">Allow</dd></div>
+              <div class="policy-box"><dt>File Writes</dt><dd class="val-warn">Approve</dd></div>
+              <div class="policy-box"><dt>Shell Commands</dt><dd class="val-warn">Approve</dd></div>
+            </dl>
+            <div class="redline-box">
+              <strong>Recommended first-run tier:</strong> Inspect every diff and command on sensitive repositories before scaling up permissions.
+            </div>
+          </div>
+
+          <div class="tier-panel" id="tier-panel-edit" role="tabpanel" aria-labelledby="tier-tab-edit" hidden>
+            <h3><code>AUTO_EDIT</code> · Reversible Edits Auto, Commands Gated</h3>
+            <p>
+              Allows workspace-scoped file edits (each protected by pre-write Shadow Git snapshots for conflict-safe
+              rollback) and local browser inspections, while requiring explicit human approval for every shell command.
+            </p>
+            <dl class="policy-grid">
+              <div class="policy-box"><dt>Read Tools</dt><dd class="val-ok">Allow</dd></div>
+              <div class="policy-box"><dt>File Writes</dt><dd class="val-ok">Allow (Snapshot)</dd></div>
+              <div class="policy-box"><dt>Shell Commands</dt><dd class="val-warn">Approve</dd></div>
+            </dl>
+            <div class="redline-box">
+              <strong>Best for:</strong> Fast refactoring loops where you want Pilot to iterate on source files freely while you gate test/build commands.
+            </div>
+          </div>
+
+          <div class="tier-panel" id="tier-panel-auto" role="tabpanel" aria-labelledby="tier-tab-auto">
+            <h3><code>AUTO</code> · Trusted Workspace with Non-Bypassable Redlines</h3>
+            <p>
+              Allows read, snapshot-backed write, and sandboxed build/test commands inside trusted repositories.
+              <code>CommandRiskGuard</code> still hard-blocks destructive root, home, workspace, and out-of-workspace
+              deletion patterns unconditionally.
+            </p>
+            <dl class="policy-grid">
+              <div class="policy-box"><dt>Read Tools</dt><dd class="val-ok">Allow</dd></div>
+              <div class="policy-box"><dt>File Writes</dt><dd class="val-ok">Allow (Snapshot)</dd></div>
+              <div class="policy-box"><dt>Shell Commands</dt><dd class="val-ok">Guarded + Sandbox</dd></div>
+            </dl>
+            <div class="redline-box">
+              <strong>Non-bypassable redlines:</strong> <code>CommandRiskGuard</code> blocks catastrophic filesystem wipes regardless of tier; switch to <code>ASK</code> or <code>READ_ONLY</code> for untrusted repos.
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- OS Sandbox & Trust Posture -->
+      <div class="sandbox-strip reveal">
+        <div class="sandbox-item spot">
+          <h4>macOS Seatbelt</h4>
+          <p>OS-level filesystem sandboxing across Global, Project, and Session modes (<code>READ_ONLY</code>, <code>WORKSPACE_WRITE</code>, <code>FULL_ACCESS</code>).</p>
+        </div>
+        <div class="sandbox-item spot">
+          <h4>Linux bubblewrap</h4>
+          <p>Namespace filesystem isolation with PTY device passthrough so interactive builds and tests run cleanly inside the workspace boundary.</p>
+        </div>
+        <div class="sandbox-item spot">
+          <h4>Windows Fail-Closed ACL</h4>
+          <p>Restricted Token + Low Integrity ACL runner (<code>partial</code> enforcement), accelerated from <code>~37s → ~0.5s</code> on repeat runs via shared cache SID.</p>
+        </div>
+        <div class="sandbox-item spot">
+          <h4>MCP Pinning &amp; Redaction</h4>
+          <p>SHA-256 pinning of MCP server configs &amp; tool schemas against rug-pull changes, plus <code>SecretScrubber</code> redaction and POSIX <code>0600</code> storage.</p>
+        </div>
+      </div>
+
+      <!-- Explicit Known Boundaries (#limits) -->
+      <div class="limits-block reveal" id="limits">
+        <div class="limits-head">
+          <h3>Explicit boundaries — what Pilot does not promise</h3>
+          <p>Honest operational limits make verification verdicts trustworthy.</p>
+        </div>
+        <div class="limits-grid">
+          <article class="limit-item">
+            <h4>Not multi-tenant VM isolation</h4>
+            <p>Seatbelt, bubblewrap, and Windows Restricted Token ACL are local defense-in-depth; untrusted code still belongs in a container or VM.</p>
+          </article>
+          <article class="limit-item">
+            <h4>Pre-send token estimation</h4>
+            <p>Provider usage is recorded verbatim from responses, while pre-flight budgets use conservative estimators that may compact slightly early.</p>
+          </article>
+          <article class="limit-item">
+            <h4>Lossy context compaction</h4>
+            <p>Folded history retains extractive handoff summaries; key source regions may be re-read on demand when revisiting older context.</p>
+          </article>
+          <article class="limit-item">
+            <h4>Shell side effects are irreversible</h4>
+            <p>Snapshots cover Pilot file tools only—arbitrary shell side effects or external mutations cannot be rolled back automatically.</p>
+          </article>
+          <article class="limit-item">
+            <h4>No silent conflict overwrites</h4>
+            <p>Divergent multi-agent proposals or manual file edits detected via content fingerprints always pause for human resolution.</p>
+          </article>
+          <article class="limit-item">
+            <h4>Single-machine local runtime</h4>
+            <p>Built for individual local workflows; remote mode uses a single bearer token and must never be exposed raw to the public internet.</p>
+          </article>
+        </div>
+      </div>
     </div>
   </section>
 
-  <!-- ══ Known Limits ═════════════════════════════════ -->
-  <section class="section" id="limits">
-    <header class="section-head">
-      <p class="kicker">Known Boundaries</p>
-      <h2>What Pilot does not promise</h2>
-      <p class="sub">Explicit limits make verification verdicts trustworthy.</p>
-    </header>
-    <div class="grid grid-2 limits">
-      <article class="limit reveal"><h3>Not VM isolation</h3><p>Seatbelt (macOS), bubblewrap (Linux), and Windows Restricted Token ACL (fail-closed, <code>partial</code> enforcement) constrain local writes; untrusted code still belongs in a container or VM.</p></article>
-      <article class="limit reveal"><h3>Pre-send token estimation</h3><p>Provider usage is recorded verbatim on responses, while pre-flight budgets use conservative estimators that may compact slightly early.</p></article>
-      <article class="limit reveal"><h3>Lossy compaction</h3><p>Folded turns retain two-stage handoff summaries; key source regions may be re-read on demand.</p></article>
-      <article class="limit reveal"><h3>Command side effects</h3><p>Checkpoints cover Pilot file tools only—arbitrary shell side effects cannot be rolled back automatically.</p></article>
-      <article class="limit reveal"><h3>No silent conflict merges</h3><p>Divergent multi-agent proposals or manual edits always pause for human resolution.</p></article>
-      <article class="limit reveal"><h3>Single-machine &amp; shared token</h3><p>Built for individual local workflows; remote mode uses a single bearer token and should never be exposed raw to the public internet.</p></article>
+  <!-- ══ 6. Cross-Platform Quick Start (#start) ═════════════════════════════ -->
+  <section class="band band-alt" id="start">
+    <div class="container">
+      <header class="section-header reveal">
+        <h2>Running on your machine in minutes.</h2>
+        <p>
+          First launch provisions pinned private copies of Temurin JDK 25 and Node.js 22 into
+          <code>.pilot/bootstrap</code> without touching your system <code>JAVA_HOME</code> or <code>PATH</code>,
+          verifies the build, and starts the workbench at <code>http://127.0.0.1:9999</code>.
+        </p>
+      </header>
+
+      <div class="start-grid reveal">
+        <div class="platform-card">
+          <div class="platform-tabs" role="tablist" aria-label="Target platform">
+            <button type="button" role="tab" id="plat-nix" class="plat-tab active" aria-selected="true" aria-controls="pp-nix" data-panel="pp-nix">macOS / Linux</button>
+            <button type="button" role="tab" id="plat-win" class="plat-tab" aria-selected="false" aria-controls="pp-win" data-panel="pp-win" tabindex="-1">Windows</button>
+            <button type="button" role="tab" id="plat-desktop" class="plat-tab" aria-selected="false" aria-controls="pp-desktop" data-panel="pp-desktop" tabindex="-1">Electron</button>
+            <button type="button" role="tab" id="plat-android" class="plat-tab" aria-selected="false" aria-controls="pp-android" data-panel="pp-android" tabindex="-1">Android</button>
+          </div>
+
+          <div class="plat-panel" id="pp-nix" role="tabpanel" aria-labelledby="plat-nix">
+            <div class="cmd-block">
+              <div class="cmd-row">
+                <pre><code>git clone https://github.com/zzl-qz/Pilot.git
+cd Pilot
+bash start.sh</code></pre>
+                <button type="button" class="copy" data-copy="git clone https://github.com/zzl-qz/Pilot.git&#10;cd Pilot&#10;bash start.sh" aria-label="Copy macOS and Linux launch commands">
+                  <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.8"/><path d="M15 6H6a2 2 0 0 0-2 2v9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+                </button>
+              </div>
+            </div>
+            <p class="plat-note">
+              Serves <code>http://127.0.0.1:9999</code> and opens the Electron desktop host when available.
+              Set <code>PILOT_START_CHECK_ONLY=true</code> to provision runtimes without starting the server.
+            </p>
+          </div>
+
+          <div class="plat-panel" id="pp-win" role="tabpanel" aria-labelledby="plat-win" hidden>
+            <div class="cmd-block">
+              <div class="cmd-row">
+                <pre><code>git clone https://github.com/zzl-qz/Pilot.git
+cd Pilot
+.\start.cmd</code></pre>
+                <button type="button" class="copy" data-copy="git clone https://github.com/zzl-qz/Pilot.git&#10;cd Pilot&#10;.\start.cmd" aria-label="Copy Windows launch commands">
+                  <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.8"/><path d="M15 6H6a2 2 0 0 0-2 2v9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+                </button>
+              </div>
+            </div>
+            <p class="plat-note">
+              Run <code>.\start.cmd</code> or <code>scripts\start.ps1</code> from PowerShell / Command Prompt (do not run
+              <code>start.sh</code> inside Windows Git Bash). Auto-discovers the fail-closed Windows restricted-token sandbox.
+            </p>
+          </div>
+
+          <div class="plat-panel" id="pp-desktop" role="tabpanel" aria-labelledby="plat-desktop" hidden>
+            <div class="cmd-block">
+              <div class="cmd-row">
+                <pre><code># Launch Electron 45.2.1 desktop host (local server)
+npm --prefix pilot-desktop start
+
+# Or build a self-contained jlink release package
+node scripts/package-desktop-release.mjs --verify</code></pre>
+                <button type="button" class="copy" data-copy="npm --prefix pilot-desktop start" aria-label="Copy Electron desktop start command">
+                  <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.8"/><path d="M15 6H6a2 2 0 0 0-2 2v9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+                </button>
+              </div>
+            </div>
+            <p class="plat-note">
+              Adds system tray resident mode, floating background approval alerts, strict IPC origin isolation,
+              and embedded browser Take Control lock synchronization.
+            </p>
+          </div>
+
+          <div class="plat-panel" id="pp-android" role="tabpanel" aria-labelledby="plat-android" hidden>
+            <div class="cmd-block">
+              <div class="cmd-row">
+                <pre><code># Build JVM/iroh 1.1.0 desktop bridge (JDK 21)
+node scripts/mobile.mjs build-bridge
+
+# Or build bridge + Android APK (0.2.7-preview)
+node scripts/mobile.mjs build</code></pre>
+                <button type="button" class="copy" data-copy="node scripts/mobile.mjs build-bridge" aria-label="Copy Android bridge build command">
+                  <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.8"/><path d="M15 6H6a2 2 0 0 0-2 2v9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+                </button>
+              </div>
+            </div>
+            <p class="plat-note">
+              Pair in one scan from the workbench sidebar (<strong>Connect Phone</strong>). Encrypted QUIC over
+              <code>pilot/remote/2</code>; up to 16 paired devices with zero API keys stored on mobile.
+            </p>
+          </div>
+        </div>
+
+        <div class="model-card">
+          <h3>Connect any of 12 providers — or start keyless</h3>
+          <div class="cmd-block">
+            <div class="cmd-row">
+              <pre><code>PILOT_MODEL_API_KEY="your-api-key"
+PILOT_MODEL_ENDPOINT="https://api.openai.com/v1/chat/completions"
+PILOT_MODEL_MODEL="gpt-4o-mini"
+PILOT_WORKSPACE="/path/to/test-repo"</code></pre>
+              <button type="button" class="copy" data-copy="PILOT_MODEL_API_KEY=&quot;your-api-key&quot;&#10;PILOT_MODEL_ENDPOINT=&quot;https://api.openai.com/v1/chat/completions&quot;&#10;PILOT_MODEL_MODEL=&quot;gpt-4o-mini&quot;&#10;PILOT_WORKSPACE=&quot;/path/to/test-repo&quot;" aria-label="Copy model environment variables">
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.8"/><path d="M15 6H6a2 2 0 0 0-2 2v9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="provider-list" aria-label="Supported model providers">
+            <span>OpenAI / Codex</span>
+            <span>Anthropic</span>
+            <span>Gemini</span>
+            <span>DeepSeek</span>
+            <span>Zhipu GLM</span>
+            <span>Qwen</span>
+            <span>Kimi</span>
+            <span>OpenRouter</span>
+            <span>Groq</span>
+            <span>Mistral</span>
+            <span>MiniMax</span>
+            <span>xAI Grok</span>
+            <span>Ollama / vLLM / LM Studio</span>
+          </div>
+
+          <p>
+            No API key handy? Switch to <strong>Mock mode</strong> inside Model Settings or let Pilot auto-discover
+            keyless local runtimes. Start in <code>ASK</code> or <code>READ_ONLY</code> mode inside a disposable repo first.
+          </p>
+        </div>
+      </div>
     </div>
   </section>
 
-  <!-- ══ Closing CTA ══════════════════════════════════ -->
-  <section class="closing">
-    <div class="closing-inner">
-      <h2>Try one real task inside<br><span class="grad">your own repository</span></h2>
-      <p class="sub">Start in <code>plan</code> mode or <code>ASK</code> tier, inspect the diff and verification bundle, then scale up at your own pace.</p>
-      <div class="cta">
-        <a class="btn btn-primary" href="https://github.com/zzl-qz/Pilot" rel="noopener">
-          View on GitHub
-          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
+  <!-- ══ 7. Filterable 25-Doc Documentation Hub (#docs) ═════════════════════ -->
+  <section class="band" id="docs">
+    <div class="container">
+      <header class="section-header reveal">
+        <h2>25 bilingual guides grounded in the codebase.</h2>
+        <p>
+          Filter by topic or search across all 25 public guides in <code>docs-public/</code> (with 1:1 Chinese parity
+          in <code>docs-public/zh-CN/</code>)—every flag, API contract, and metric links straight to <code>master</code>.
+        </p>
+      </header>
+
+      <div class="docs-controls reveal">
+        <div class="doc-filters" role="group" aria-label="Filter documentation by category">
+          <button type="button" class="filter-btn active" data-filter="all" aria-pressed="true">All (25)</button>
+          <button type="button" class="filter-btn" data-filter="start" aria-pressed="false">Getting Started (6)</button>
+          <button type="button" class="filter-btn" data-filter="arch" aria-pressed="false">Architecture (5)</button>
+          <button type="button" class="filter-btn" data-filter="security" aria-pressed="false">Security (5)</button>
+          <button type="button" class="filter-btn" data-filter="sdk" aria-pressed="false">API &amp; SDK (4)</button>
+          <button type="button" class="filter-btn" data-filter="eval" aria-pressed="false">Evaluations (5)</button>
+        </div>
+
+        <label class="doc-search-wrap">
+          <span class="sr-only">Search 25 documentation guides</span>
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="1.9"/><path d="M20 20l-3.5-3.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>
+          <input type="search" id="doc-search" class="doc-search" placeholder="Search 25 guides..." autocomplete="off">
+          <span class="doc-count" id="doc-count">25 / 25</span>
+        </label>
+      </div>
+
+      <div class="docs-index reveal" id="docs-index">
+        <!-- Getting Started (6) -->
+        <a class="doc-item spot" data-cat="start" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/README.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">Full Documentation Index</span><span class="doc-item-tag">Index ↗</span></div>
+          <p class="doc-item-desc">Master map across all 25 guides, onboarding references, and engineering specifications.</p>
         </a>
-        <a class="btn btn-ghost" href="#docs">Browse Documentation</a>
+        <a class="doc-item spot" data-cat="start" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/getting-started.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">Getting Started</span><span class="doc-item-tag">Setup ↗</span></div>
+          <p class="doc-item-desc">First launch with auto-provisioned JDK 25 &amp; Node 22, model setup, and safe first runs.</p>
+        </a>
+        <a class="doc-item spot" data-cat="start" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/user-guide.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">User Guide &amp; Workbench</span><span class="doc-item-tag">Workflow ↗</span></div>
+          <p class="doc-item-desc">Daily workbench navigation, inline IDE, /plan mode, approvals, checkpoints, and Doro tasks.</p>
+        </a>
+        <a class="doc-item spot" data-cat="start" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/skills-and-rules.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">Skills &amp; Project Rules</span><span class="doc-item-tag">25 Built-in ↗</span></div>
+          <p class="doc-item-desc">Built-in skills, external ~/.agents / ~/.claude / ~/.cursor discovery, and AGENTS.md rules.</p>
+        </a>
+        <a class="doc-item spot" data-cat="start" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/browser-automation.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">Browser Automation &amp; Ego Lite</span><span class="doc-item-tag">/ego-browser ↗</span></div>
+          <p class="doc-item-desc">Stealth Playwright, loopback Chrome CDP, Ego Lite per-turn routing, Take Control, and replays.</p>
+        </a>
+        <a class="doc-item spot" data-cat="start" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/troubleshooting.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">Troubleshooting</span><span class="doc-item-tag">Diagnostics ↗</span></div>
+          <p class="doc-item-desc">Common launch, sandbox, model connection, and sanitized diagnostics export workflows.</p>
+        </a>
+
+        <!-- Architecture (5) -->
+        <a class="doc-item spot" data-cat="arch" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/architecture.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">Architecture Overview</span><span class="doc-item-tag">Invariants ↗</span></div>
+          <p class="doc-item-desc">4-module Java 25 separation, event-sourced SQLite WAL flow, sequence diagrams, and state machines.</p>
+        </a>
+        <a class="doc-item spot" data-cat="arch" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/reliability.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">Reliability, Restart &amp; Soak</span><span class="doc-item-tag">SIGKILL ↗</span></div>
+          <p class="doc-item-desc">Crash takeover, restart lease-race hardening, 8/8 recovery smoke, and durability soak testing.</p>
+        </a>
+        <a class="doc-item spot" data-cat="arch" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/deployment-and-operations.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">Deployment &amp; Operations</span><span class="doc-item-tag">Backup &amp; Ops ↗</span></div>
+          <p class="doc-item-desc">Self-hosted operations, SQLite backup/restore, data directory migration, and runtime upgrades.</p>
+        </a>
+        <a class="doc-item spot" data-cat="arch" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/glossary.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">Glossary</span><span class="doc-item-tag">Terminology ↗</span></div>
+          <p class="doc-item-desc">Canonical definitions for runs, events, capsules, worktrees, checkpoints, and sandboxes.</p>
+        </a>
+        <a class="doc-item spot" data-cat="arch" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/roadmap.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">Roadmap</span><span class="doc-item-tag">Direction ↗</span></div>
+          <p class="doc-item-desc">Upcoming harness, desktop, mobile, and verification milestones.</p>
+        </a>
+
+        <!-- Security (5) -->
+        <a class="doc-item spot" data-cat="security" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/security.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">Security &amp; Privacy</span><span class="doc-item-tag">Redlines ↗</span></div>
+          <p class="doc-item-desc">4 permission tiers, CommandRiskGuard redlines, PathValidator, SecretScrubber, and 0600 files.</p>
+        </a>
+        <a class="doc-item spot" data-cat="security" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/windows-sandbox.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">Windows Command Sandbox</span><span class="doc-item-tag">Fail-Closed ↗</span></div>
+          <p class="doc-item-desc">Restricted Token + Low Integrity ACL runner, shared cache SID (~0.5s), and enforcement scope.</p>
+        </a>
+        <a class="doc-item spot" data-cat="security" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/design-mcp-trust.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">MCP Trust Model</span><span class="doc-item-tag">SHA-256 ↗</span></div>
+          <p class="doc-item-desc">Cryptographic pinning of MCP configurations and tool definitions to block rug-pull drift.</p>
+        </a>
+        <a class="doc-item spot" data-cat="security" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/scope.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">Scope &amp; Boundaries</span><span class="doc-item-tag">Non-Goals ↗</span></div>
+          <p class="doc-item-desc">Explicit non-goals, threat model assumptions, and supervised local engineering boundaries.</p>
+        </a>
+        <a class="doc-item spot" data-cat="security" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/verification-approach.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">Verification Approach</span><span class="doc-item-tag">Runtime ↗</span></div>
+          <p class="doc-item-desc">How Pilot differs from static verifiers by binding runtime evidence directly to workspace state.</p>
+        </a>
+
+        <!-- API & SDK (4) -->
+        <a class="doc-item spot" data-cat="sdk" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/api-and-sdk.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">REST, SSE API &amp; SDKs</span><span class="doc-item-tag">TS / Python ↗</span></div>
+          <p class="doc-item-desc">Protocol v3 SSE streams, JSON-RPC 2.0 endpoints, and auto-generated TypeScript &amp; Python SDKs.</p>
+        </a>
+        <a class="doc-item spot" data-cat="sdk" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/plugin-contracts.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">Versioned Plugin Contracts</span><span class="doc-item-tag">pilot-kit ↗</span></div>
+          <p class="doc-item-desc">Out-of-process stdio JSON-RPC 2.0 plugins, compatibility rules, and runnable TS/Python samples.</p>
+        </a>
+        <a class="doc-item spot" data-cat="sdk" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/completion-capsule.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">Completion Bundles &amp; Capsules</span><span class="doc-item-tag">Policy YAML ↗</span></div>
+          <p class="doc-item-desc">Declarative pilot.policy.yaml rules, portable handoff capsules, and audit evidence schemas.</p>
+        </a>
+        <a class="doc-item spot" data-cat="sdk" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/configuration.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">Configuration Reference</span><span class="doc-item-tag">Env &amp; YAML ↗</span></div>
+          <p class="doc-item-desc">Complete reference for environment variables, model endpoints, sandboxes, and YAML overrides.</p>
+        </a>
+
+        <!-- Evaluations (5) -->
+        <a class="doc-item spot" data-cat="eval" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/benchmarks.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">Benchmarks &amp; Verification</span><span class="doc-item-tag">A/B Matrix ↗</span></div>
+          <p class="doc-item-desc">Dec 2026 Flash V0→V2, Wave 4 QA, Local Context, 12-Provider, and Multi-SWE-bench-flash reports.</p>
+        </a>
+        <a class="doc-item spot" data-cat="eval" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/index-evaluation.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">Code Index Evaluation</span><span class="doc-item-tag">Scale ↗</span></div>
+          <p class="doc-item-desc">Incremental CodeIndex / CodeGraph latency and recall baselines across real repositories.</p>
+        </a>
+        <a class="doc-item spot" data-cat="eval" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/improvement-status.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">Hardening &amp; Status Snapshot</span><span class="doc-item-tag">Evidence ↗</span></div>
+          <p class="doc-item-desc">Current reliability audit snapshot, verified closures, and open engineering verification items.</p>
+        </a>
+        <a class="doc-item spot" data-cat="eval" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/mobile-approval-demo.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">Mobile Approval E2E Demo</span><span class="doc-item-tag">Android ↗</span></div>
+          <p class="doc-item-desc">End-to-end remote approval, receipt idempotency, and QR pairing verification on Android.</p>
+        </a>
+        <a class="doc-item spot" data-cat="eval" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/mobile-latency-measurement.md" rel="noopener">
+          <div class="doc-item-top"><span class="doc-item-title">Mobile Latency Measurement</span><span class="doc-item-tag">P2P / Relay ↗</span></div>
+          <p class="doc-item-desc">Measured iroh 1.1.0 QUIC direct and relay round-trip latency across mobile networks.</p>
+        </a>
+      </div>
+
+      <div class="docs-empty" id="docs-empty" hidden>
+        <p>No documentation guides match your current filter.</p>
+        <button type="button" class="btn btn-secondary btn-sm" id="docs-reset">Show all 25 guides</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══ 8. Closing CTA ═════════════════════════════════════════════════════ -->
+  <section class="closing">
+    <div class="container closing-inner reveal">
+      <h2>Try one real task inside your repository.</h2>
+      <div class="closing-side">
+        <p>
+          Start in <code>READ_ONLY</code> or <code>ASK</code> mode, inspect the unified diff and verified completion
+          bundle, and scale up automation at your own pace.
+        </p>
+        <div class="hero-cta">
+          <a class="btn btn-primary" href="https://github.com/zzl-qz/Pilot" rel="noopener">
+            View on GitHub
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </a>
+          <a class="btn btn-secondary" href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/README.md" rel="noopener">Read All 25 Guides ↗</a>
+        </div>
       </div>
     </div>
   </section>
 
 </main>
 
+<!-- ══ Monumental Footer ════════════════════════════════════════════════════ -->
 <footer class="footer">
-  <div class="footer-inner">
-    <div class="footer-brand-col">
-      <a class="brand" href="#top">
-        <span class="mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none"><path d="M6 19V5h6.8a4.6 4.6 0 0 1 0 9.2H11" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/></svg>
-        </span>
-        Pilot
-      </a>
-      <p class="footer-note">Local-first verifiable coding agent built on Java 25 (development preview). Designed for supervised local engineering—not unattended production autonomy.</p>
+  <div class="container">
+    <div class="footer-top">
+      <div>
+        <a class="brand" href="#top">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none"><path d="M7.5 19V5.5h5.8a4.2 4.2 0 0 1 0 8.4H11" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </span>
+          Pilot
+        </a>
+        <p class="footer-summary">
+          Local-first verifiable coding and task execution agent built on Java 25 (development preview).
+          Designed for supervised local engineering—not unattended production autonomy.
+        </p>
+      </div>
+
+      <div class="footer-col">
+        <h3>Product</h3>
+        <ul>
+          <li><a href="#showcase">Workbench Cinema</a></li>
+          <li><a href="#mechanics">Execution Pipeline</a></li>
+          <li><a href="#benchmarks">Benchmarks</a></li>
+          <li><a href="#permissions">Security &amp; Limits</a></li>
+        </ul>
+      </div>
+
+      <div class="footer-col">
+        <h3>Start</h3>
+        <ul>
+          <li><a href="#start">Quick Start</a></li>
+          <li><a href="#docs">Documentation Hub</a></li>
+          <li><a href="https://github.com/zzl-qz/Pilot" rel="noopener">Source Repository ↗</a></li>
+          <li><a href="https://github.com/zzl-qz/Pilot/blob/master/CHANGELOG.md" rel="noopener">Changelog ↗</a></li>
+        </ul>
+      </div>
+
+      <div class="footer-col">
+        <h3>References</h3>
+        <ul>
+          <li><a href="https://github.com/zzl-qz/Pilot/blob/master/README.md" rel="noopener">README ↗</a></li>
+          <li><a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/architecture.md" rel="noopener">Architecture ↗</a></li>
+          <li><a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/api-and-sdk.md" rel="noopener">API &amp; SDK ↗</a></li>
+          <li><a href="zh-CN/index.html">简体中文</a></li>
+        </ul>
+      </div>
     </div>
-    <nav class="footer-nav" aria-label="Footer navigation">
-      <div>
-        <p class="footer-head">Product</p>
-        <a href="#showcase">Showcase</a>
-        <a href="#demo">Event Trace</a>
-        <a href="#mechanics">Architecture</a>
-        <a href="#benchmarks">Benchmarks</a>
-        <a href="#permissions">Security</a>
+
+    <div class="footer-wordmark" aria-hidden="true">PILOT</div>
+
+    <div class="footer-bottom">
+      <span>© 2026 Pilot</span>
+      <div class="footer-facts">
+        <span>Data stays local by default</span>
+        <span>Zero telemetry</span>
+        <span>Apache-2.0</span>
       </div>
-      <div>
-        <p class="footer-head">Start</p>
-        <a href="#start">Install</a>
-        <a href="#docs">Documentation Hub</a>
-        <a href="#limits">Boundaries</a>
-        <a href="https://github.com/zzl-qz/Pilot" rel="noopener">Source <span class="ext">↗</span></a>
-      </div>
-      <div>
-        <p class="footer-head">Docs</p>
-        <a href="https://github.com/zzl-qz/Pilot/blob/master/README.md" rel="noopener">README <span class="ext">↗</span></a>
-        <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/README.md" rel="noopener">All 25 Guides <span class="ext">↗</span></a>
-        <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/configuration.md" rel="noopener">Configuration <span class="ext">↗</span></a>
-        <a href="https://github.com/zzl-qz/Pilot/blob/master/docs-public/api-and-sdk.md" rel="noopener">API &amp; SDK <span class="ext">↗</span></a>
-        <a href="zh-CN/index.html">简体中文</a>
-      </div>
-    </nav>
-  </div>
-  <div class="footer-bar">
-    <span>© 2026 Pilot</span>
-    <span class="footer-facts">
-      <span>Data stays local by default</span>
-      <span>Zero telemetry</span>
-      <span>Apache-2.0</span>
-    </span>
+    </div>
   </div>
 </footer>
+
+<!-- ══ Fullscreen Retina Lightbox ═══════════════════════════════════════════ -->
+<div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-labelledby="lightbox-title" hidden>
+  <div class="lightbox-bar">
+    <div>
+      <span class="lightbox-title" id="lightbox-title">Pilot Workbench</span>
+      <span class="lightbox-sub" id="lightbox-sub">01 / 09</span>
+    </div>
+    <div class="lightbox-controls">
+      <button type="button" class="icon-btn" id="lightbox-prev" aria-label="Previous image">
+        <svg viewBox="0 0 24 24" fill="none"><path d="M15 6l-6 6 6 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span>Prev</span>
+      </button>
+      <button type="button" class="icon-btn" id="lightbox-next" aria-label="Next image">
+        <span>Next</span>
+        <svg viewBox="0 0 24 24" fill="none"><path d="M9 6l6 6-6 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+      <button type="button" class="icon-btn" id="lightbox-close" aria-label="Close fullscreen preview">
+        <svg viewBox="0 0 24 24" fill="none"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        <span>ESC</span>
+      </button>
+    </div>
+  </div>
+  <div class="lightbox-body">
+    <img id="lightbox-img" src="./images/pilot-work-product-desktop.png" alt="">
+  </div>
+  <p class="lightbox-caption" id="lightbox-caption"></p>
+</div>
 
 <script src="app.js" defer></script>
 </body>
