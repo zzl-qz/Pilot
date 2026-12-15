@@ -11,6 +11,9 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
+import com.pilot.core.nativebridge.PilotNativeLibrary;
+import com.pilot.core.nativebridge.PilotNativeLocator;
+
 class CommandChainTest {
     @Test
     void splitsOnOperatorsOutsideQuotes() {
@@ -100,5 +103,31 @@ class CommandChainTest {
 
         // 末尾只有转义双引号 \" 时引号仍未闭合，必须报错
         assertNotNull(CommandChain.parse("echo \"unterminated \\\"").error());
+    }
+
+    @Test
+    void rejectsAnsiCQuotingAndProcessSubstitutionEquivalentlyWithNativeOnAndOff() {
+        List<String> dangerous = List.of("echo $'hello\\nrm -rf /'", "tee >(cat)", "diff <(ls a) <(ls b)");
+        for (String cmd : dangerous) {
+            assertNotNull(CommandChain.parse(cmd).error(), "默认模式应拒绝: " + cmd);
+        }
+
+        String previous = System.getProperty(PilotNativeLocator.PROP_NATIVE_ENABLED);
+        System.setProperty(PilotNativeLocator.PROP_NATIVE_ENABLED, "false");
+        PilotNativeLibrary.resetForTests();
+        try {
+            for (String cmd : dangerous) {
+                assertNotNull(CommandChain.parse(cmd).error(), "纯 Java 回退模式也必须拒绝: " + cmd);
+            }
+            // 双引号内字面量仍允许
+            assertNull(CommandChain.parse("echo \"$'literal' >(ok)\"").error());
+        } finally {
+            if (previous == null) {
+                System.clearProperty(PilotNativeLocator.PROP_NATIVE_ENABLED);
+            } else {
+                System.setProperty(PilotNativeLocator.PROP_NATIVE_ENABLED, previous);
+            }
+            PilotNativeLibrary.resetForTests();
+        }
     }
 }
