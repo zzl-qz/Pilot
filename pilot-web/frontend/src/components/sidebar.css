@@ -139,11 +139,16 @@ html[data-theme] body .sidebar .session-filter-bar {
   container-type: inline-size;
   display: flex;
   align-items: center;
-  gap: 0;
+  gap: 2px;
   padding: 2px;
   margin: 0 0 var(--space-2);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   background: var(--surface-subtle);
+}
+
+html[data-theme="dark"] body .sidebar .session-filter-bar {
+  background: var(--surface-ground);
 }
 
 html[data-theme] body .sidebar .session-filter-pill.pilot-btn {
@@ -152,8 +157,8 @@ html[data-theme] body .sidebar .session-filter-pill.pilot-btn {
   height: var(--control-xs);
   min-height: var(--control-xs);
   padding-inline: 5px;
-  border: 0;
-  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  border-radius: var(--radius-xs);
   background: transparent;
   color: var(--ink-tertiary);
   font-size: var(--text-xs);
@@ -172,11 +177,15 @@ html[data-theme] body .sidebar .session-filter-pill.pilot-btn:hover:not(.is-acti
 }
 
 html[data-theme] body .sidebar .session-filter-pill.pilot-btn.is-active {
-  border-color: transparent;
+  border-color: var(--border-subtle);
   background: var(--surface-canvas);
   color: var(--ink-primary);
   font-weight: 600;
-  box-shadow: 0 1px 2px var(--border-subtle);
+}
+
+html[data-theme="dark"] body .sidebar .session-filter-pill.pilot-btn.is-active {
+  border-color: var(--border-default);
+  background: var(--surface-elevated);
 }
 
 html[data-theme] body .sidebar .session-filter-count {
@@ -385,9 +394,43 @@ html[data-theme] body .sidebar .project-empty {
 }
 
 html[data-theme] body .sidebar .project-archived > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-xs);
   color: var(--ink-tertiary);
   font-size: var(--text-xs);
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+  transition:
+    color var(--motion-fast) var(--motion-ease),
+    background-color var(--motion-fast) var(--motion-ease);
+}
+
+html[data-theme] body .sidebar .project-archived > summary::-webkit-details-marker {
+  display: none;
+}
+
+html[data-theme] body .sidebar .project-archived > summary::before {
+  content: '';
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform var(--motion-fast) var(--motion-ease);
+}
+
+html[data-theme] body .sidebar .project-archived[open] > summary::before {
+  transform: translateY(-1px) rotate(45deg);
+}
+
+html[data-theme] body .sidebar .project-archived > summary:hover {
+  background: var(--surface-hover);
+  color: var(--ink-primary);
 }
 
 html[data-theme] body .sidebar .project-archived[open] > summary {
@@ -987,6 +1030,9 @@ html[data-theme] body .sidebar .rail-foot .workspace-chip.pilot-btn:hover {
 @media (prefers-reduced-motion: reduce) {
   html[data-theme] body .sidebar .session-item .dot.is-running {
     animation: none;
+  }
+  html[data-theme] body .sidebar .project-archived > summary::before {
+    transition: none;
   }
 }
 

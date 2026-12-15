@@ -60,6 +60,10 @@ html[data-theme] .message-queue.message-queue .queue-head-row .queue-head {
   justify-content: flex-start;
 }
 
+html[data-theme] .message-queue.message-queue :where(button, [tabindex]:not([tabindex="-1"])):focus-visible {
+  outline-offset: -2px;
+}
+
 html[data-theme] .message-queue.message-queue .queue-head-row .queue-head > span:not([role="status"]),
 html[data-theme] .message-queue.message-queue .queue-head-row .queue-head > span:not([role="status"]) > span {
   width: 100%;

@@ -478,8 +478,13 @@ html[data-theme] .composer-wrap.conversation-composer .composer-suggestions > #c
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
+  scroll-padding-block: var(--space-2);
   scrollbar-width: thin;
   scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .composer-suggestions :where(button, [role="option"]):focus-visible {
+  outline-offset: -2px;
 }
 
 html[data-theme] .composer-wrap.conversation-composer .composer-suggestions.is-slash-menu > #composer-suggestions {
@@ -490,7 +495,8 @@ html[data-theme] .composer-wrap.conversation-composer .composer-slash-footer {
   flex: none;
   padding: var(--space-2) var(--space-3);
   border-top: 1px solid var(--border-subtle);
-  background: var(--surface-popover);
+  border-radius: 0 0 calc(var(--radius-lg) - 1px) calc(var(--radius-lg) - 1px);
+  background: var(--surface-subtle);
   color: var(--ink-tertiary);
   font-size: var(--text-xs);
   line-height: 1.45;
@@ -516,6 +522,9 @@ html[data-theme] .composer-wrap.conversation-composer .composer-suggestions .ref
   min-height: var(--control-row);
   padding: var(--space-1) var(--space-2);
   border-radius: var(--radius-sm);
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
 }
 
 html[data-theme] .composer-wrap.conversation-composer .composer-suggestions .ref-item > span:not([role="status"]),
