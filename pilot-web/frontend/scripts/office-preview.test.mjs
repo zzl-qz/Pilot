@@ -376,6 +376,9 @@ test('对抗安全测试：DOCX CSS 注入、外联泄露、样式逃逸与内�
     @font-face { font-family: Evil; src: url(https://evil.example/font.woff2); }
     body { background: u/**/rl(https://evil.example/leak); color: #222; }
     * { display: none; position: fixed; }
+    .office-docx-mount+div { display: none; }
+    .pilot-docx { --docx-accent1-color: #2563eb; --pilot-docx-font: Calibri; background: image-set("https://evil.example/a.png" 1x); color: \\75rl(https://evil.example/b); }
+    .pilot-docx li::before { content: "\\a0"; }
     .pilot-docx p { color: #333; background-image: url("https://evil.example/p.png"); }
     @media screen { .card { border: 1px solid #ccc; } }
   `;
@@ -384,8 +387,14 @@ test('对抗安全测试：DOCX CSS 注入、外联泄露、样式逃逸与内�
   assert.equal(clean.includes('@font-face'), false);
   assert.equal(clean.includes('https://evil.example'), false);
   assert.equal(clean.includes('position: fixed'), false);
+  assert.equal(clean.includes('image-set'), false);
+  assert.equal(clean.includes('\\75rl'), false);
   assert.equal(/^body\s*\{/m.test(clean), false);
   assert.equal(/^\*\s*\{/m.test(clean), false);
+  assert.equal(/^\.office-docx-mount\+div/m.test(clean), false);
+  assert.match(clean, /--docx-accent1-color: #2563eb/);
+  assert.match(clean, /--pilot-docx-font: Calibri/);
+  assert.match(clean, /content: "\\a0"/);
   assert.match(clean, /\.office-docx-mount \.pilot-docx\s*\{/);
   assert.match(clean, /\.office-docx-mount \*\s*\{/);
   assert.match(clean, /\.office-docx-mount \.card\s*\{/);

@@ -154,9 +154,12 @@ function sanitizeCssUrlValue(rawValue: string): string {
 function isSafeCssDecl(prop: string, value: string): boolean {
   const p = prop.trim().toLowerCase();
   const vCompact = value.replace(/[\u0000-\u0020]+/g, '').toLowerCase();
-  if (!p || !/^-?[a-z][a-z0-9-]*$/.test(p)) return false;
+  if (!p || !/^(?:--(?:docx|pilot-docx)-[a-z0-9-]+|-?[a-z][a-z0-9-]*)$/.test(p)) return false;
   if (p === 'behavior' || p === '-moz-binding') return false;
-  if (/expression\s*\(|(?:javascript|vbscript):|@import/.test(vCompact)) return false;
+  if (/(?:image-set|-webkit-image-set|cross-fade|src|expression)\s*\(|(?:javascript|vbscript):|https?:\/\/|@import/i.test(vCompact)) {
+    return false;
+  }
+  if (p !== 'content' && /[\\{}]/.test(value)) return false;
   if (p === 'position' && (vCompact === 'fixed' || vCompact === 'sticky')) return false;
   return true;
 }
@@ -183,7 +186,7 @@ function scopeSelectorList(rawSelector: string, scopePrefix: string): string {
     if (!sel || sel.startsWith('@')) continue;
     if (sel === 'html' || sel === 'body' || sel === ':root') {
       scoped.push(`${scopePrefix} .pilot-docx`);
-    } else if (sel.startsWith(scopePrefix)) {
+    } else if (sel === scopePrefix || sel.startsWith(`${scopePrefix} `) || sel.startsWith(`${scopePrefix}>`)) {
       scoped.push(sel);
     } else {
       scoped.push(`${scopePrefix} ${sel}`);
