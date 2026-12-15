@@ -17,10 +17,32 @@ class BrowserModeTest {
 
         BrowserMode bare = BrowserMode.parse(" /browser ");
         assertTrue(bare.active());
+        assertFalse(bare.preferEgo());
         assertEquals("", bare.prompt());
 
         BrowserMode withGoal = BrowserMode.parse("/BROWSER  验收 http://localhost:5173 登录流");
         assertTrue(withGoal.active());
+        assertFalse(withGoal.preferEgo());
         assertEquals("验收 http://localhost:5173 登录流", withGoal.prompt());
+    }
+
+    @Test
+    void parsesSlashEgoBrowserAndSkillActivationWithEgoRouting() {
+        assertFalse(BrowserMode.parse("/ego-browserx test").active());
+
+        BrowserMode egoSlash = BrowserMode.parse("  /EGO-BROWSER 打开 https://github.com 核对 PR  ");
+        assertTrue(egoSlash.active());
+        assertTrue(egoSlash.preferEgo());
+        assertEquals("打开 https://github.com 核对 PR", egoSlash.prompt());
+
+        BrowserMode egoBare = BrowserMode.parse("/ego-browser");
+        assertTrue(egoBare.active());
+        assertTrue(egoBare.preferEgo());
+        assertEquals("", egoBare.prompt());
+
+        BrowserMode viaSkill = BrowserMode.parse("检查已登录控制台状态", "ego-browser");
+        assertTrue(viaSkill.active());
+        assertTrue(viaSkill.preferEgo());
+        assertEquals("检查已登录控制台状态", viaSkill.prompt());
     }
 }

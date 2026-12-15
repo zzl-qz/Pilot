@@ -580,7 +580,7 @@ public final class AgentRunPreparation {
         PlanSlashMode planSlash = PlanSlashMode.parse(rawInput);
         GrillMode grillMode = GrillMode.parse(rawInput, input.requestedSkill());
         BoostMode boostMode = BoostMode.parse(rawInput);
-        BrowserMode browserMode = BrowserMode.parse(rawInput);
+        BrowserMode browserMode = BrowserMode.parse(rawInput, input.requestedSkill());
         TeamworkMode teamworkMode = TeamworkMode.parse(rawInput);
         SwarmMode swarmMode = SwarmMode.parse(rawInput);
         PipelineMode pipelineMode = PipelineMode.parse(rawInput);
@@ -591,10 +591,11 @@ public final class AgentRunPreparation {
             (requestedPlanMode || planSlash.active() || sideSession || grillMode.active()) && !review.active();
         boolean boostActive = (requestedBoost || boostMode.active()) && !review.active() && !sideSession;
         boolean browserModeActive = browserMode.active() && !review.active() && !planMode;
+        boolean egoBrowserModeActive = browserModeActive && browserMode.preferEgo();
         boolean teamworkModeActive = teamworkMode.active() && !review.active() && !planMode;
         boolean swarmModeActive = swarmMode.active() && !review.active() && !planMode;
         boolean pipelineModeActive = pipelineMode.active() && !review.active() && !planMode;
-        if (browserModeActive && browserRuntime != null) {
+        if (browserModeActive && !egoBrowserModeActive && browserRuntime != null) {
             browserRuntime.ensurePrepared();
         }
         boolean goalModeActive = parsedGoal.active() && !review.active() && !planMode;
@@ -630,14 +631,16 @@ public final class AgentRunPreparation {
         Set<String> promptTools = review.active() ? availableTools
             : new LinkedHashSet<>(stablePromptTools(tools, planMode, browserModeActive));
         promptTools.removeIf(denied);
-        PromptModes modes = new PromptModes(review, planMode, browserModeActive, goalModeActive, teamworkModeActive,
-            swarmModeActive, pipelineModeActive ? pipelineMode : null, grillMode.active(), boostActive, sideSession);
+        PromptModes modes =
+            new PromptModes(review, planMode, browserModeActive, egoBrowserModeActive, goalModeActive,
+                teamworkModeActive, swarmModeActive, pipelineModeActive ? pipelineMode : null, grillMode.active(),
+                boostActive, sideSession);
         List<ContextComposition.Source> promptSources = systemPromptParts(workspace, promptTools, catalog, modes);
         String systemPrompt =
             promptSources.stream().map(ContextComposition.Source::text).collect(Collectors.joining("\n\n"));
         return new PreparedRun(workspace, resolvedWorkspace, workspaceValidator, review, tools, availableTools,
-            promptSources, systemPrompt, inheritedDeferred, planMode, browserModeActive, goalMode, teamworkModeActive,
-            swarmModeActive, boostActive, grillMode.active());
+            promptSources, systemPrompt, inheritedDeferred, planMode, browserModeActive, egoBrowserModeActive,
+            goalMode, teamworkModeActive, swarmModeActive, boostActive, grillMode.active());
     }
 
     /** 按本轮用户输入召回工作区情景记忆，挂接在当前轮输入上下文而非系统提示，防止击穿多轮 KV 前缀缓存。 */
@@ -806,8 +809,10 @@ public final class AgentRunPreparation {
         if (!planMode && browserRuntime != null) {
             Path resolvedWorkspace = toolFactory.resolve(workspace);
             Supplier<PermissionRules> workspaceRules = PermissionRuleStore.cachedRules(resolvedWorkspace);
+            com.pilot.core.browser.BrowserBackend runBrowserBackend =
+                ctx.prepared().egoBrowserMode() ? browserRuntime.forEgoSession() : browserRuntime;
             BrowserSubagentTool browserTool =
-                new BrowserSubagentTool(new BrowserSubagentTool.Dependencies(browserRuntime, sessionId, runId,
+                new BrowserSubagentTool(new BrowserSubagentTool.Dependencies(runBrowserBackend, sessionId, runId,
                     new PathValidator(resolvedWorkspace, extraRoots), ctx.measuredChild(), ctx.sessionGate(),
                     ctx.approvals(), ctx.config(), ctx.sink(), ctx.cancelled(), ctx.childUsage(), browserHandoffs,
                     browserEvidence)).withAutoApprove(() -> executionPermissionMode(ctx) == PermissionMode.AUTO)
@@ -1183,9 +1188,9 @@ public final class AgentRunPreparation {
             .orElse("");
     }
 
-    private record PromptModes(ReviewMode review, boolean planMode, boolean browserMode, boolean goalMode,
-        boolean teamworkMode, boolean swarmMode, PipelineMode pipelineMode, boolean grillMode, boolean boostMode,
-        boolean sideSession) {
+    private record PromptModes(ReviewMode review, boolean planMode, boolean browserMode, boolean egoBrowserMode,
+        boolean goalMode, boolean teamworkMode, boolean swarmMode, PipelineMode pipelineMode, boolean grillMode,
+        boolean boostMode, boolean sideSession) {
     }
 
     private List<ContextComposition.Source> systemPromptParts(String workspace, Set<String> availableTools,
@@ -1242,6 +1247,10 @@ public final class AgentRunPreparation {
         if (modes.browserMode()) {
             staticParts
                 .add(new ContextComposition.Source("system", PROMPTS.render("browser/protocol", Map.of()).strip()));
+        }
+        if (modes.egoBrowserMode()) {
+            staticParts.add(new ContextComposition.Source("system",
+                "当前已通过 /ego-browser 将本轮 browser_agent 浏览器子代理定向路由至本机 Ego Lite 引擎（保留 Pilot 审批、敏感页拦截与事实证据链，且不受命令沙箱限制）。请直接调用 browser_agent 执行网页操作，不要通过 run_command 调用 ego-browser CLI；若本机 Ego Lite 未就绪，请如实反馈探测原因，不得伪造页面结果。"));
         }
         if (modes.teamworkMode()) {
             staticParts
@@ -1526,8 +1535,8 @@ public final class AgentRunPreparation {
     public record PreparedRun(String workspace, Path resolvedWorkspace, PathValidator workspaceValidator,
         ReviewMode review, ToolRegistry tools, Set<String> availableTools,
         List<ContextComposition.Source> promptSources, String systemPrompt, List<String> inheritedDeferredTools,
-        boolean planMode, boolean browserMode, GoalMode goalMode, boolean teamworkMode, boolean swarmMode,
-        boolean boostMode, boolean grillMode) {
+        boolean planMode, boolean browserMode, boolean egoBrowserMode, GoalMode goalMode, boolean teamworkMode,
+        boolean swarmMode, boolean boostMode, boolean grillMode) {
         public PreparedRun {
             availableTools = Set.copyOf(availableTools);
             promptSources = List.copyOf(promptSources);
@@ -1538,10 +1547,20 @@ public final class AgentRunPreparation {
         public PreparedRun(String workspace, Path resolvedWorkspace, PathValidator workspaceValidator,
             ReviewMode review, ToolRegistry tools, Set<String> availableTools,
             List<ContextComposition.Source> promptSources, String systemPrompt, List<String> inheritedDeferredTools,
+            boolean planMode, boolean browserMode, GoalMode goalMode, boolean teamworkMode, boolean swarmMode,
+            boolean boostMode, boolean grillMode) {
+            this(workspace, resolvedWorkspace, workspaceValidator, review, tools, availableTools, promptSources,
+                systemPrompt, inheritedDeferredTools, planMode, browserMode, false, goalMode, teamworkMode, swarmMode,
+                boostMode, grillMode);
+        }
+
+        public PreparedRun(String workspace, Path resolvedWorkspace, PathValidator workspaceValidator,
+            ReviewMode review, ToolRegistry tools, Set<String> availableTools,
+            List<ContextComposition.Source> promptSources, String systemPrompt, List<String> inheritedDeferredTools,
             boolean planMode, boolean browserMode, GoalMode goalMode, boolean teamworkMode, boolean swarmMode) {
             this(workspace, resolvedWorkspace, workspaceValidator, review, tools, availableTools, promptSources,
-                systemPrompt, inheritedDeferredTools, planMode, browserMode, goalMode, teamworkMode, swarmMode, false,
-                false);
+                systemPrompt, inheritedDeferredTools, planMode, browserMode, false, goalMode, teamworkMode, swarmMode,
+                false, false);
         }
 
         public PreparedRun(String workspace, Path resolvedWorkspace, PathValidator workspaceValidator,

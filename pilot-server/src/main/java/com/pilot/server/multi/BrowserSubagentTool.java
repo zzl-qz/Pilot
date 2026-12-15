@@ -293,7 +293,7 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
                 stopProcessRecording(browserSessionId, agentId, localRecorder, false);
             }
             try {
-                backend.setAgentControl(browserSessionId, false, "", false);
+                backend.releaseTurnControl(browserSessionId);
             } catch (RuntimeException releaseError) {
                 log.debug("释放浏览器子代理控制态失败（可能已关闭）: session={}", browserSessionId, releaseError);
             }
@@ -391,7 +391,8 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
     }
 
     private void registerChildSession(String browserSessionId, String agentId, String label) {
-        if (backend instanceof BrowserRuntime runtime) {
+        BrowserRuntime runtime = BrowserRuntime.unwrap(backend);
+        if (runtime != null) {
             runtime.registerChildSession(sessionId, browserSessionId, agentId, label);
         }
     }
@@ -423,7 +424,8 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
             sessionPool().remember(new BrowserSubagentSessionPool.SubagentContext(agentId, browserSessionId, label,
                 List.copyOf(result.conversation())));
         for (BrowserSubagentSessionPool.SubagentContext removed : evicted) {
-            if (backend instanceof BrowserRuntime runtime) {
+            BrowserRuntime runtime = BrowserRuntime.unwrap(backend);
+            if (runtime != null) {
                 runtime.unregisterChildSession(removed.browserSessionId());
             }
             backend.closeSession(removed.browserSessionId());
