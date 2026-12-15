@@ -1,6 +1,6 @@
 # Pilot 项目模块与技术导览
 
-更新日期 2026-11-24。
+更新日期：2026-12-15（代码基线 `7b6b7ab2`）。配套阅读：[架构与重构决策记录（ADR）](ARCHITECTURE_DECISIONS.md)、[公开用户与集成文档](docs-public/README.md)、[中文公开文档](docs-public/zh-CN/README.md)（本地工作区另含 gitignore 隔离的 24 篇机制规范索引 `docs/README.md`）。
 
 本指南面向第一次接触 Coding Agent 的开发者，解释 Pilot 的模块和技术分别解决什么问题，以及它们如何组成一条完整的任务执行链。先理解任务如何运行，再沿源码入口深入，比从目录和类名逐个阅读更容易建立整体认识。
 
@@ -29,7 +29,7 @@ Pilot 把用户需求交给大模型分析，再由本地程序检查权限、�
 | 计划 Plan | 执行任务时维护的步骤及其完成状态 | 计划可以调整，原始目标不能被计划悄悄替换 |
 | 命令任务 Command Task | 一次实际启动的命令和进程，具有 taskId、日志及退出码 | 后台进程可能在模型结束本轮回答后仍继续运行 |
 
-多智能体中还有 `TaskSpec`，它表示派发给某个子 Agent 的子任务。它与上表的会话级任务目标属于不同层次，不能因为都叫“任务”就混用状态。
+多智能体中还有子代理记录（`SubagentRecord` / `AgentProfile`），它表示由 `SubagentService` 派发给独立子 Agent 的子任务与角色配置。它与上表的会话级任务目标属于不同层次，不能混用状态。
 
 ### 建议阅读顺序
 
@@ -86,28 +86,33 @@ sequenceDiagram
 
 ## 3 物理模块和功能模块
 
-### 四个 Maven 模块
+### 四个 Maven 模块与配套端工程
 
 ```mermaid
 flowchart TD
-    UI[pilot-web 静态网页] -->|HTTP 请求与 SSE 事件| SERVER[pilot-server Spring Boot 服务]
-    SERVER --> CORE[pilot-core 代理执行机制]
-    SERVER --> KIT[pilot-kit 共享契约]
+    UI["pilot-web (React 19 静态网页)"] -->|"HTTP / 聚合快照 / SSE"| SERVER["pilot-server (Spring Boot 4.0.9)"]
+    DESKTOP["pilot-desktop (Electron 45.2.1)"] -->|"HTTP / SSE"| SERVER
+    MOBILE["pilot-mobile (Android + iroh Bridge)"] -->|"受限 API + 回执"| SERVER
+    SERVER --> CORE["pilot-core (代理执行机制)"]
+    SERVER --> KIT["pilot-kit (共享契约)"]
     CORE --> KIT
-    SERVER --> STORE[SQLite 与本地数据目录]
-    CORE --> MODEL[配置的模型服务]
-    CORE --> TOOLS[文件、命令和网页工具]
-    TOOLS --> LOCAL[本地文件与系统进程]
+    SERVER --> STORE["SQLite WAL 与 .pilot/ 本地数据目录"]
+    CORE --> MODEL["模型服务 (OpenAI / Anthropic / Gemini)"]
+    CORE --> TOOLS["文件、代码图谱、命令、浏览器与 MCP 工具"]
+    TOOLS --> LOCAL["工作区、OS 沙箱与外部进程"]
 ```
 
-| 模块 | 负责什么 | 为什么分开 | 当前实现方式 |
-| --- | --- | --- | --- |
-| `pilot-kit` | 插件宿主、模型传输适配、Schema 生成、类型化工具绑定、JSON-RPC 信封 | 被 core 与 server 同时使用的契约放在最底层，避免两边各写一份 | 纯 Java；只依赖 Jackson、SLF4J |
-| `pilot-core` | 执行循环、消息和模型协议、工具、权限、压缩、多智能体领域结构 | 核心行为可以脱离 Web 服务独立测试和复用 | 纯 Java；使用 Jackson、SLF4J；不依赖 Spring |
-| `pilot-server` | HTTP 接口、对象装配、会话调度、持久化、审批入口、工作区和运行时管理 | 把核心机制接入实际应用和操作环境 | Spring Boot、Spring Web MVC、JDBC、本地文件 |
-| `pilot-web` | 项目导航、聊天、进度、审批、变更、任务和命令面板 | 用户需要看见执行过程并随时介入 | React、TypeScript、Vite、Zustand（状态）、浏览器 Fetch 和 EventSource |
+| 模块 / 工程 | 负责什么 | 为什么分开 | 当前实现方式 |
+| :--- | :--- | :--- | :--- |
+| `pilot-kit` | 插件宿主（`PluginHost`）、模型传输适配（`WireClient` / Gemini）、Schema 生成（`SchemaGen`）、类型化工具绑定（`ArgsBinder`）、JSON-RPC 信封 | 被 core 与 server 同时使用的契约放在最底层，避免两边各写一份 | Maven 纯 Java 25；仅依赖 Jackson、SLF4J |
+| `pilot-core` | 执行循环、消息和模型协议、双层代码图谱（`CodeIndex`/`CodeGraph`）、行锚定编辑事务（`EditTransaction`）、结构化账本（`RunLedger`）、`DevFlow`、验证适配器（`VerifyAdapter`）、工具、权限、压缩、MCP 与蜂群/协同契约 | 核心行为可以脱离 Web 服务独立测试和复用 | Maven 纯 Java 25；不依赖 Spring |
+| `pilot-server` | 按领域包组织的 REST/SSE 接口（`com.pilot.server.<domain>.*`）、对象装配、会话调度、SQLite 持久化、浏览器运行时（Playwright/CDP/Ego Lite）、子代理、定时任务、安全与维护 | 把核心机制接入实际应用和操作环境 | Spring Boot 4.0.9、Spring Web MVC、JDBC、SQLite (`sqlite-jdbc` 3.50.3.0)、`pty4j` 0.14.0 |
+| `pilot-web` | 项目导航、聊天、侧边栏状态、进度、审批、变更、内置 IDE、任务和命令面板 | 用户需要看见执行过程并随时介入 | React 19.3.1、TypeScript 6、Vite 6、Zustand 5、CodeMirror 6、StyleX |
+| `pilot-desktop` | 跨平台桌面窗、托盘告警、原生目录选择、剪贴板文件桥接与端点安全守卫 | 复用 Web 工作台同时提供浏览器受限的原生能力 | Electron 45.2.1（Node ESM + Preload 隔离） |
+| `pilot-mobile` | Android 端随时查看进度与审批（`:app` / `:transport` / `:bridge`） | 离开工位时通过免公网部署通道安全接管审批 | Gradle 8.11.1、Kotlin 2.2.21、JDK 21、`iroh` 1.1.0 |
+| `schema/`、`sdk/`、`examples/` | OpenAPI / 事件 Schema、生成的 TS/Python SDK 与插件示例（`hello-py`、`hello-ts`） | 保持服务端协议与外部扩展/客户端单源一致 | `node scripts/gen-schema.mjs` 生成与校验 |
 
-模块边界与最终发布方式需要分别理解。`pilot-web` 保存网页资源，但这些资源会被 `pilot-server/pom.xml` 收入服务端包，所以普通启动只需要一个服务端进程，浏览器从该服务获取页面，无需另开前端开发服务器。
+模块边界与最终发布方式需要分别理解。`pilot-web` 的前端源码位于 `pilot-web/frontend/`，构建产物落入 `pilot-web/src/main/resources/static` 并由 `pilot-server` 收入服务端包，所以普通启动只需要一个服务端进程，浏览器访问 `http://127.0.0.1:9999` 即可使用；开发期可通过 `npm --prefix pilot-web/frontend run dev:ui`（端口 `5173` 代理 `/api` 到 `9999`）调试界面。
 
 ### 包的职责与依赖方向
 
@@ -140,28 +145,28 @@ flowchart TD
 | 上下文管理 | 会话变长后如何继续向模型提供信息 | 裁减工具输出、摘要、预算和记忆持久化 | 摘要会损失细节，重要代码需要复读 |
 | 事件与界面 | 用户如何实时知道发生了什么 | 事件信封、SSE、游标回放与前端去重 | 事件流断线不代表后端任务停止 |
 | 变更与检查点 | 如何查看修改并有条件回退 | Git diff、写前快照、内容指纹、对话检查点 | 不覆盖所有命令和其他进程的文件副作用 |
-| 多子智能体 | 如何分担独立调研和多任务实施 | 独立上下文、DAG、diff 提案、验证和仲裁 | 已有机制，尚有权限、文件视图和恢复缺口 |
-| 搜索和附件 | 如何给模型补充代码之外的信息 | SearXNG、网页读取、文本和图片附件 | 网页是外部资料，图片理解依赖模型能力 |
+| 多子智能体与协同 | 如何分担独立调研、并行写隔离与蜂群/团队协作 | `SubagentService`、Git Worktree 隔离合并、`SwarmBoardService`、跨会话协同 `SessionCoordinationService` | 非 Git 工作区回退至 `AgentScope` 路径约束 |
+| 搜索和附件 | 如何给模型补充代码之外的信息 | 多源 `web_search`（API 优先 → 本地懒启动 SearXNG → 公开只读源）、`web_fetch`、文本/PDF/图片附件与语音转写 | 网页是外部不可信资料，图片理解依赖模型能力 |
 | 观测与维护 | 如何判断失败原因及控制数据积累 | trace、指标、保留策略和启动恢复 | 指标有进程内范围，摘要日志不是完整回放 |
 
 ## 4 关键技术为什么出现在这里
 
 | 技术 | 本项目用它解决的问题 | 在哪里出现 | 它不自动解决什么 |
 | --- | --- | --- | --- |
-| Java 与 JDK 25 | 实现代理执行、文件、网络和进程管理；项目编译和启动要求统一 | 根 `pom.xml`、启动脚本、Java 源码 | 不会因为使用 Java 就自动具备进程沙箱 |
-| Maven 多模块与 Wrapper | 构建依赖顺序一致，开发者不必单独配置同版本 Maven | 根及各模块 `pom.xml`、`mvnw`、`mvnw.cmd` | 不负责替模型验证其生成代码的业务正确性 |
-| Spring Boot 4 与 Web MVC | 接收 API 请求、托管静态页面、装配服务对象和管理生命周期 | `pilot-server` | 不替代 AgentLoop 的执行策略 |
+| Java 与 JDK 25 | 实现代理执行、文件、网络和进程管理；后端编译和启动统一基线 | 根 `pom.xml`、启动脚本、Java 源码 | 不会因为使用 Java 就自动具备进程沙箱 |
+| Maven Wrapper 3.10.0 与质量门禁 | 保持四模块依赖构建顺序与 Spotless 3.11.0 / Checkstyle 14.4.0 一致校验 | 根及各模块 `pom.xml`、`mvnw`、`mvnw.cmd`、`config/java/` | 不负责替模型验证其生成代码的业务正确性 |
+| Spring Boot 4.0.9 与 Web MVC | 接收 API 请求、托管静态页面、装配服务对象和管理生命周期 | `pilot-server` | 不替代 AgentLoop 的执行策略 |
 | JDK HttpClient | 连接模型服务、搜索服务和网页 | 模型客户端及 Web 工具 | 不提供业务级模型任务成功保证 |
 | Jackson | Java 对象与 JSON 请求、响应、事件和本地记录之间转换 | 模型、仓储、配置和命令元数据 | JSON 格式合法不代表内容可信 |
 | 工具定义和 JSON Schema | 告诉模型工具名字、参数与用途 | `Tool.parameters`、`ToolDefinition` | 不能代替工具内部的参数和权限验证 |
 | SQLite 与 JDBC | 单机保存项目、会话、事件、消息、计划和配置 | `store` 包 | 本地数据库不能自动恢复已经失去所有权的系统进程 |
 | WAL 与事务 | 缓解读写竞争，并一起保存有关联的数据库变更 | `SqliteStore`、JDBC 仓储 | 不能把数据库与磁盘上多个文件变成同一个原子事务 |
 | SSE 与 EventSource | 后端向浏览器持续推送状态、文字、工具和审批事件 | SessionHistoryController、前端 `store/run-state.ts` | 浏览器断线恢复仍需事件存储、游标和去重 |
-| 线程池与 CompletableFuture | HTTP 接口及时返回，后台执行任务，等待异步审批或子任务 | AgentRunService、ApprovalBroker、MultiAgentService | 并发不等于工作区隔离 |
+| 线程池与 CompletableFuture | HTTP 接口及时返回，后台执行任务，等待异步审批或子任务 | AgentRunService、ApprovalBroker、SubagentService | 并发不等于工作区隔离 |
 | 虚拟线程 | 以较低线程管理开销处理命令输出和监控等待 | CommandTaskManager | 不限制子进程的文件、网络或 CPU 权限 |
 | ProcessBuilder 与 ProcessHandle | 启动工具命令、读取输出、追踪和停止相关进程 | RunCommandTool、CommandTaskManager | 指定工作目录不能阻止进程访问其他目录 |
-| Git 与 unified diff | 查看变更、管理分支、表达代码提案和创建验证副本 | ChangeService、multi 包、BranchController | 普通会话不会因此自动拥有独立 checkout |
-| SHA-256 内容指纹 | 判断准备回退或接受的文件是否已被其他修改改变 | RunSnapshotService、DiffSandbox、SandboxStore | 哈希比对不是进程隔离，也不能独自解决所有并发竞争 |
+| Git 与 unified diff | 查看变更、管理分支与创建子代理独立 Worktree | ChangeService、SubagentCheckouts、BranchController | 普通会话不会因此自动拥有独立 checkout |
+| SHA-256 内容指纹 | 判断准备回退的文件或已验证工作区是否被外部修改 | RunSnapshotService、ShadowGitSnapshotStore、WorkspaceFingerprint | 哈希比对不是进程隔离，也不能独自解决所有并发竞争 |
 | JSONL 与 JSON 文件 | 追加工具摘要、保存命令元数据、任务要求、快照和审计副本 | `.pilot/` 下的不同目录 | 审计副本不代表已有完整恢复流程 |
 | SearXNG 与 Python 虚拟环境 | 提供可配置的本地搜索服务，隔开它的 Python 依赖 | LocalSearchRuntime | 不负责隔离 Agent 启动的任意命令 |
 | JUnit 与 Node 内置测试器 | 验证核心、接口和前端纯逻辑的确定性行为 | Java 与 JavaScript 测试目录 | 不能从组件测试数量推导真实模型成功率 |
@@ -192,17 +197,19 @@ AgentLoop 负责“接下来还要不要继续”，不是“这些业务代码�
 
 源码：[ModelClient](pilot-core/src/main/java/com/pilot/core/model/ModelClient.java)、[OpenAiCompatibleModelClient](pilot-core/src/main/java/com/pilot/core/model/OpenAiCompatibleModelClient.java)、[AnthropicMessagesModelClient](pilot-core/src/main/java/com/pilot/core/model/AnthropicMessagesModelClient.java)、[ModelClientProvider](pilot-server/src/main/java/com/pilot/server/model/ModelClientProvider.java)、[ModelSettings](pilot-server/src/main/java/com/pilot/server/model/ModelSettings.java)。
 
-### PromptLibrary、项目规则与长期记忆
+### PromptLibrary、项目规则、技能体系与长期记忆
 
-**要解决的问题：**相同的工具能力，如果没有任务规则、项目约定和历史经验，模型仍可能做错方向。
+**要解决的问题：**相同的工具能力，如果没有任务规则、可复用工作流技能和历史经验，模型仍可能做错方向。
 
-系统提示由身份、流程、工具策略、浏览器/审查协议、多智能体规则和输出要求等 Markdown 模板组成。运行时注入仓库快照、Git 状态、构建线索和项目约定：支持工作区根目录的 `AGENTS.md` 以及 `.pilot/rules` 目录下的标准 Glob 路径匹配规则（由 `ProjectRuleLoader` 归一化解析）。外置长期记忆由 `MemoryStore` 管理，正式索引 `MEMORY.md` 经预算裁剪后注入，`remember` 仅写入待审草稿、`read_memory` 按需检索，用户在设置页审阅发布。
+系统提示由身份、流程、工具策略、浏览器/审查协议、多智能体与蜂群规则和输出要求等 Markdown 模板组成。运行时注入仓库快照（`pilot.agent.repository-brief` 可选 `full` / `brief` / `off`）、Git 状态、构建线索和项目约定：支持工作区根目录的 `AGENTS.md` 以及 `.pilot/rules` 目录下的标准 Glob 路径匹配规则（由 `ProjectRuleLoader` 归一化解析）。
+
+技能体系按 `PROJECT > USER > BUILTIN` 三级扫描（当前内置 **25 个**技能含 `ego-browser`、`swarm`、`plan-interview`、`deep-boost`、`parallel-teamwork`、`lesson-learn`、`human-craft` 等），默认开启 `pilot.skills.discover-user-compat=true` 自动发现本机 `~/.agents/skills`、`~/.agent/skills`、`~/.claude/skills`、`~/.cursor/skills` 兼容目录（Pilot 自有目录优先，卸载绝不误删外部目录），并以三层渐进式披露保护上下文预算；前端支持无显式 `command` 的外部技能以 `/<name>` 回落进入 `/` 命令菜单（详见 [技能与项目规则指南](docs-public/zh-CN/skills-and-rules.md) 及本地机制文档 `docs/mechanisms/14-project-rules-skills.md`）。外置长期记忆由 `MemoryStore` 管理，正式索引 `MEMORY.md` 经预算裁剪后注入，`remember` 仅写入待审草稿、`read_memory` 按需检索，情景记忆召回挂接在当轮输入上下文中以避免击穿多轮 KV 前缀缓存。
 
 提示词可通过 `PILOT_PROMPTS_DIR` 覆盖，减少调试时重新打包的成本。模板使用 `{{name}}` 变量，缺少变量就报错，避免把未渲染的提示词交给模型。
 
-提示词能告诉模型“不要越权”“先运行测试”。真正是否允许执行，还要由工具权限、高危命令红线和沙箱边界决定。
+提示词和技能能告诉模型“不要越权”“先运行测试”。真正是否允许执行，还要由工具权限、高危命令红线和沙箱边界决定。
 
-源码：[PromptLibrary](pilot-core/src/main/java/com/pilot/core/prompt/PromptLibrary.java)、[MemoryStore](pilot-core/src/main/java/com/pilot/core/memory/MemoryStore.java)、[提示词目录](pilot-core/src/main/resources/prompts)、[运行时提示装配](pilot-server/src/main/java/com/pilot/server/agent/AgentRunService.java)。
+源码：[PromptLibrary](pilot-core/src/main/java/com/pilot/core/prompt/PromptLibrary.java)、[SkillCatalog](pilot-core/src/main/java/com/pilot/core/skill/SkillCatalog.java)、[SkillService](pilot-server/src/main/java/com/pilot/server/skill/SkillService.java)、[MemoryStore](pilot-core/src/main/java/com/pilot/core/memory/MemoryStore.java)、[提示词目录](pilot-core/src/main/resources/prompts)、[运行时提示装配](pilot-server/src/main/java/com/pilot/server/agent/AgentRunPreparation.java)。
 
 ### ToolRegistry 和 ToolExecutor 执行明确能力
 
@@ -213,16 +220,17 @@ ToolRegistry 是工具目录；ToolExecutor 是单次调用的执行流程。执
 | 工具 | 解决的问题 | 结果或副作用 |
 | --- | --- | --- |
 | `list_dir`、`glob_files`、`search_text`、`read_file` | 查文件、按名字找文件、找调用、按范围读取源码；`read_file` 还能读图片，并对 PDF 抽取文本（扫描件渲染为图片） | 返回所见内容；图片以图片消息交给模型 |
-| `edit_file`、`create_file`、`apply_patch` | 精确替换、创建文件，或用一份补丁跨文件修改（含重命名、删除） | 主会话直接写工作区，补丁要么全部生效要么全部不落盘；调度子任务使用另外的沙箱版本 |
-| `run_command` | 编译、测试、lint、启动服务或检查 Git；支持 `&& \|\| ; \|` 串联，每一段独立校验 | 查看类命令只读放行，构建与写入类按权限档位审批；启动真实进程 |
-| `browser`、`browser_agent` | 在隔离浏览器或独立浏览器子代理中验证网页：支持多层同源 `iframe`/Shadow DOM 穿透、防偏遮挡校验、`drag`/`dialog`/`batch`/`record`、坐标兜底、常驻 Take Control 与 Stop 即时抢占、接管唤醒及交互式录像回放 | `browser_agent` 禁用 `evaluate` 与文件/Shell 工具；本机交互在 AUTO_EDIT 放行，支付页自动交互硬拦截，宿主机证据自动写入 `BrowserEvidenceService` |
+| `edit_file`、`create_file`、`apply_patch`、`anchored_edit` | 精确替换、创建文件、跨文件补丁（支持裸 `@@` 乱序 hunk 自动重排）与 2 位行指纹锚定编辑（`EditTransaction` 跨文件原子落盘） | 主会话直接写工作区并留写前快照；写子代理按配置在独立 Git Worktree 中运行 |
+| `read_symbol`、`impact_radius`、`code_symbol`、`code_diagnostics`、`lsp` | 基于双层代码图谱（`CodeIndex` / `CodeGraph`）与 `LspPool` 按符号精准读取、分析改动影响半径与增量诊断 | 只读放行，减少盲读整文件轮次 |
+| `run_command` | 编译、测试、lint、启动服务或检查 Git；支持 `&& \|\| ; \|` 串联，每一段独立校验 | 查看类命令只读放行，构建与写入类按权限档位审批；启动真实进程并受 `OsSandbox` 约束 |
+| `browser`、`browser_agent` | 统一 `BrowserBackend` 支持内置 Playwright Chromium、外部 CDP 以及可选本机 **Ego Lite (`ego-browser`)** 桥接引擎（`/ego-browser` 或 `ego-browser` 技能实现单轮定向路由而不改写全局设置，结束经 `releaseTurnControl` 释放控制保留结果页）；支持多层同源 `iframe`/Shadow DOM 穿透、Take Control 与 Stop 即时抢占及交互式录像回放 | `browser_agent` 禁用 `evaluate` 与文件/Shell 工具；双端强制主机黑白名单与 CDP 破坏性命令拦截，支付页自动交互硬拦截，宿主机证据自动写入 `BrowserEvidenceService` |
 | `remember`、`read_memory` | 写入长期记忆待审草稿与按关键词/类型按需检索正式记忆 | 候选草稿隔离在 `drafts.json`，需用户审阅后发布至 `MEMORY.md` |
 | `office` | 创建与检查 XLSX、PPTX、DOCX、PDF 及逐页渲染 | 工作区受控写路径，配合内置通用文件预览器检查 |
-| `mcp_tools`、`mcp_call` | 按需发现并调用 `.mcp.json` 里配置的 MCP 服务器工具 | 每次请求只带这两个定义；未信任服务器启动需审批，已信任服务器按配置哈希与工具哈希钉住，声明 `readOnlyHint` 的工具只有在钉住记录匹配时才免审批。见 [MCP 信任模型](docs-public/design-mcp-trust.md) |
+| `mcp_tools`、`mcp_call` | 按需发现并调用 `.mcp.json`（工作区 > 用户级 > 插件包）配置的 MCP **stdio 与 Streamable HTTP** 服务器工具 | 每次请求只带这两个定义；未信任服务器启动需审批，已信任服务器按配置哈希与工具哈希钉住，漂移退回审批；远程 HTTP 不跟随重定向且脱敏头信息。见 [MCP 信任模型](docs-public/design-mcp-trust.md) |
 | `command_status`、`command_logs`、`stop_command` | 跟踪已经启动的长命令 | 查询状态、增量日志或发出终止请求 |
-| `update_plan` | 保存步骤和完成状态 | 更新计划并发出事件 |
-| `web_search`、`web_fetch` | 搜索资料和读取网页 | 发起网络请求，返回资料 |
-| `spawn_agent`、`dispatch_agents` | 把工作交给子 Agent | 启动子运行或多任务调度 |
+| `update_plan`、`use_skill` | 维护任务计划步骤与按需加载技能正文/参考文件 | 更新计划并发出事件；技能仅注入指引不突破权限边界 |
+| `web_search`、`web_fetch` | 多源联网搜索（API 优先 → 本地懒启动 SearXNG → 公开只读源）和读取网页 | 发起受控网络请求，返回标记为不可信的外部资料 |
+| `spawn_agent`、`wait_agents`、`send_agent_message`、`close_agent`、`merge_agent_worktree`、`swarm_board`、`coordinate_session` | 派生独立上下文子代理、Git Worktree 写隔离合并、蜂群消息板与跨会话协同 | 只读子代理裁剪写入与递归工具；写子代理按配置在独立 Worktree 或受限 `AgentScope` 运行 |
 
 ### 工具能力随运行时声明
 
@@ -245,7 +253,7 @@ ToolRegistry 是工具目录；ToolExecutor 是单次调用的执行流程。执
 | AUTO_EDIT | 放行只读工具 | 实现 WritesFiles 的文件工具直接执行 | 等待审批 |
 | AUTO（默认） | 已注册工具范围内放行 | 放行 | 常规放行；`CommandRiskGuard` 强制阻断删根/家/工作区目录，强推受保护分支与敏感凭证外发强制二次确认 |
 
-消息级 `plan` 分析模式和 `/review` 只读审查模式会在 `AgentRunPreparation` 阶段直接剥离所有写入与副作用工具，并强制 `READ_ONLY` 权限门。判断以工具实际类型和 `readOnly()`/`confirm()` 属性为准，不能只看工具名字。`spawn_agent` 已按只读处理：子代理工具表在构造时就被裁剪成父级只读工具，READ_ONLY 会话可以派只读探索；`dispatch_agents` 会产生沙箱改动，仍按写操作走当前档位的审批。
+消息级 `plan` 分析模式和 `/review` 只读审查模式会在 `AgentRunPreparation` 阶段直接剥离所有写入与副作用工具，并强制 `READ_ONLY` 权限门。判断以工具实际类型和 `readOnly()`/`confirm()` 属性为准，不能只看工具名字。只读 `spawn_agent` 子代理的工具表在构造时就被裁剪为父级只读工具，`READ_ONLY` 会话也可派只读探索；可写子代理与 `merge_agent_worktree` 按当前权限档位及 Git Worktree / `AgentScope` 边界受控执行。
 
 审批请求通过 callId 登记，执行线程等待 CompletableFuture；界面批准或拒绝后完成该等待。超时按拒绝处理。审批当前在内存中，重启后不能把旧请求当成仍已获准。
 
@@ -267,9 +275,9 @@ PathValidator 把路径规范化，比较工作区真实路径，并检查目标
 
 | 隔离层次 | 具体作用 | 当前状态 |
 | --- | --- | --- |
-| 上下文独立 | 子 Agent 与浏览器子代理读过的大量内容不直接塞进父模型上下文 | 已实现（`spawn_agent`、`dispatch_agents`、`browser_agent`） |
-| 改动提案隔离 | 子任务文件修改先形成 diff 和目标内容，等接受后写入 | 已实现提案与清单验证机制，部分重启恢复边界见第 11 节 |
-| 系统进程隔离 | 操作系统限制命令实际能访问的文件、网络、凭据和资源 | macOS（Seatbelt）与 Linux（bubblewrap）已默认接入 `OsSandbox`，容器后端覆盖校验命令；Windows 受限运行器需独立配置与实机验收 |
+| 上下文独立 | 子 Agent 与浏览器子代理读过的大量内容不直接塞进父模型上下文 | 已实现（`spawn_agent`、`browser_agent`） |
+| 独立工作树写隔离 | 写子代理在独立 Git Worktree 开展修改并经审校合回主分支 | 已实现（`SubagentCheckouts` / `GitWorktrees` / `MergeAgentWorktreeTool`）；非 Git 工作区回退受限 `AgentScope` |
+| 系统进程隔离 | 操作系统限制命令实际能访问的文件、网络、凭据和资源 | macOS（Seatbelt）与 Linux（bubblewrap）已默认接入 `OsSandbox`（含 PTY 放行），容器后端覆盖校验命令；Windows 受限运行器需独立配置与实机验收 |
 
 后续可以自研统一执行层，并接入 Windows 原生限制或容器等后端。容器是实现进程边界和固定环境的一种选择，不是 Agent 多轮执行、多任务并行和持久化的前提。第 13 节说明讨论中的方案。
 
@@ -374,9 +382,9 @@ SSE 是服务端向浏览器推送的通道；提交消息、批准工具和停�
 
 模型服务向 Pilot 的文字流与 Pilot 向浏览器的会话事件流属于两条链路。前者是模型协议，后者还要传工具、审批、计划和状态，不能简单转发模型原始数据代替。
 
-界面是 React + TypeScript 单页应用，入口 `pilot-web/frontend/src/main.tsx`；状态集中在 `src/store/` 的 Zustand store，纯逻辑放在 `src/lib/`（如事件合并、附件、草稿、队列、浏览器镜像与提醒分发），组件在 `src/components/`。构建用 Vite（`pilot-web/frontend/package.json` 的 `build` 脚本），产物由 Maven 打进服务端静态资源，运行时只启动一个后端进程。开发期可用 `npm --prefix pilot-web/frontend run dev` 起前端开发服务器并代理到后端。
+界面是 React 19 + TypeScript 单页应用，入口 `pilot-web/frontend/src/main.tsx`；首屏通过 `GET /api/workbench/snapshot` 一次性聚合加载，切换会话通过 `GET /api/sessions/{id}/snapshot` 收敛元状态查询，实时事件经标准 `event:heartbeat` 保活的单一 SSE 通道增量同步；状态按领域拆分为 `src/store/*` 的 Zustand 切片，接口按领域拆分为 `src/api/*`，纯逻辑放在 `src/lib/`，组件在 `src/components/`（侧边栏 `Sidebar.tsx` 收敛为单行 Codex 风格旋转圆环、紧凑待处理胶囊与右侧常驻时间戳）。构建用 Vite（`pilot-web/frontend/package.json` 的 `build` 脚本），产物由 Maven 打进服务端静态资源，运行时只启动一个后端进程。开发期可用 `npm --prefix pilot-web/frontend run dev:ui`（5173 端口代理 `/api` 到 9999）起前端开发服务器。
 
-源码：[EventEnvelope](pilot-core/src/main/java/com/pilot/core/event/EventEnvelope.java)、[SessionService](pilot-core/src/main/java/com/pilot/core/session/SessionService.java)、[事件类型](pilot-core/src/main/java/com/pilot/core/event/EventType.java)、[SessionHistoryController](pilot-server/src/main/java/com/pilot/server/session/history/SessionHistoryController.java)、[前端入口](pilot-web/frontend/src/main.tsx)、[状态与事件流](pilot-web/frontend/src/store/run-state.ts)、[前端事件处理](pilot-web/frontend/src/lib/workbench-sync.ts)。
+源码：[EventEnvelope](pilot-core/src/main/java/com/pilot/core/event/EventEnvelope.java)、[SessionService](pilot-core/src/main/java/com/pilot/core/session/SessionService.java)、[事件类型](pilot-core/src/main/java/com/pilot/core/event/EventType.java)、[WorkbenchSnapshotController](pilot-server/src/main/java/com/pilot/server/workbench/WorkbenchSnapshotController.java)、[SessionSnapshotController](pilot-server/src/main/java/com/pilot/server/session/SessionSnapshotController.java)、[SessionHistoryController](pilot-server/src/main/java/com/pilot/server/session/history/SessionHistoryController.java)、[前端入口](pilot-web/frontend/src/main.tsx)、[状态与事件流](pilot-web/frontend/src/store/run-state.ts)、[前端事件处理](pilot-web/frontend/src/lib/workbench-sync.ts)。
 
 ## 10 变更 检查点和 Git 分支分别解决什么
 
@@ -395,44 +403,29 @@ RunSnapshotService 在文件写工具第一次修改某个路径前保存原内�
 
 源码：[RunSnapshotService](pilot-server/src/main/java/com/pilot/server/workspace/RunSnapshotService.java)、[ChangeService](pilot-server/src/main/java/com/pilot/server/workspace/ChangeService.java)、[CheckpointController](pilot-server/src/main/java/com/pilot/server/session/history/CheckpointController.java)、[BranchController](pilot-server/src/main/java/com/pilot/server/git/BranchController.java)。
 
-## 11 多子智能体在分担什么工作
+## 11 多子智能体、蜂群与跨会话协同
 
-### 两个委派入口
+### 统一子代理与三种协作形态
 
-**要解决的问题：**跨目录调研可能产生大量中间内容，多项相互独立的工作也可能适合并行处理。
+**要解决的问题：**跨目录调研容易把大量中间上下文塞满主对话；多项独立实施需要各自隔离的文件树；团队或蜂群模式还需要成员间直接沟通与防冲突协调。Pilot 已用统一 `SubagentService` + Git Worktree + `SwarmBoardService` + `SessionCoordinationService` 替代早期的内存 `DiffSandbox` / `MultiAgentService` 方案（详见 [ADR-109](ARCHITECTURE_DECISIONS.md#adr-109-子代理-git-worktree-写隔离蜂群消息板与跨会话协同) 及本地机制文档 `docs/mechanisms/07-multi-agent-dispatch.md`）。
 
-| 入口 | 预期用途 | 当前方式 | 需要注意 |
-| --- | --- | --- | --- |
-| spawn_agent | 边界清晰、读取多但结论短的独立探索 | 构造另一个 AgentLoop，同步等待后返回摘要；可选择继承父对话 | 构造时冻结并裁剪父工具表（只读、去递归与 Goal 控制）；同步执行会占住父轮次，单轮最多 4 次派生、24 次子请求 |
-| dispatch_agents | 多项调研或实现，带范围、风险、依赖和可选多方案 | MultiAgentService 调度子 Agent，文件修改形成沙箱提案 | 命令、依赖传递、沙箱视图和重启恢复仍有缺口 |
+| 协作入口 | 适用场景 | 当前实现方式 | 关键边界 |
+| :--- | :--- | :--- | :--- |
+| `spawn_agent` / `wait_agents` / `send_agent_message` / `close_agent` | 独立只读调研或并行子任务实施 | `SubagentService` 派生独立上下文 `AgentLoop`，支持自定义 `AgentProfile`、后台并发槽位控制与取消级联（含子代理登记命令的联动回收） | 只读子代理裁剪写入与递归工具；写子代理按配置在独立 Git Worktree 或受限 `AgentScope` 运行 |
+| `merge_agent_worktree` | 将写子代理在独立 Worktree 的成果审校合回主工作区 | `SubagentCheckouts` / `GitWorktrees` 为写子代理分配独立工作树，完成后校验冲突再合并 | 依赖 Git 仓库环境；非 Git 目录回退路径白名单约束 |
+| `swarm_board`（`/swarm`） | 多智能体共享消息板协作与并行攻坚 | `SwarmBoardService` 提供按序号增量同步的共享消息板与成员状态协调 | 需显式启用或由模型/用户按 `/swarm` 组织角色边界 |
+| `coordinate_session`（`/teamwork`） | 同工作区多会话并发时的存在感与防踩踏 | `SessionCoordinationService` + `WorkspaceCoordinationEventBus` 维护在线状态、文件认领（Claim）、请求与交接（Handoff） | 属于协作协议与告警提醒，不替代操作系统文件锁 |
+| `browser_agent` | 独立浏览器子代理（内置 Playwright / 外部 CDP / Ego Lite 定向路由） | `BrowserSubagentTool` + `BrowserSubagentSessionPool` 隔离网页观察上下文，结束自动释放控制态 | 默认禁用 `evaluate` 及文件/Shell 工具 |
 
-触发由模型选择工具，系统提示词提供使用场景，不是按文件数量自动触发。`pilot.multi.enabled` 控制 dispatch_agents 的注册；当前不能因此推断所有子任务入口同时关闭。
+持久化记录由 `JdbcSubagentStore` 写入 SQLite，前端 Agent Manager 通过 `SubagentController` 与 `AgentManagerController` 展示实时状态与用量。
 
-### DAG 是带依赖的任务图
-
-例如：T1 设计并实现登录接口，T2 适配页面依赖 T1，T3 补后端测试也依赖 T1，T4 集成验证依赖 T2 和 T3。T1 先运行，T2 和 T3 才有条件并行。
-
-TaskGraph 验证任务编号和依赖，寻找可执行任务；MultiAgentService 在可执行的一批中按线程池容量运行，子任务失败会阻断相关下游。每个子任务有独立上下文、文件和工具范围、风险以及有限重试次数。
-
-当前依赖只完成了执行顺序的一部分控制，上游生成的文件和结论没有完整物化到下游输入。不能把“等 T1 完了再启动 T2”直接等同于“T2 已经看到了 T1 的新接口”。
-
-### diff 沙箱 验证和仲裁
-
-DiffSandbox 保存子任务提交的 unified diff 和目标内容。MergePrecheck 检查重叠修改等冲突；CommandVerificationGate 尝试建立 Git worktree 验证副本，叠加改动后执行构建或测试。用户通过 MultiAgentController 接受或拒绝提案，接受时有原文件指纹检查。
-
-这是代码提案与检查机制。目前它没有给每个 Worker 提供完整可读写的独立文件树：沙箱编辑仍读真实文件，连续修改可能覆盖前次提案，新文件无法正常复读；允许的命令也在真实工作区执行。
-
-其他需要完成的环节包括：有代码改动时跳过验证仍可能算整批通过；接受接口没有完整验证门控；仲裁选择缺少状态恢复；内存沙箱没有自动从审计 JSON 重建。当前的“校验”和“仲裁”已有组件，但不能据此宣称生产交付闭环已经完成。
-
-> 说明：本节部分段落描述的是早期 DAG 方案，其中 `DispatchAgentsTool`、`TaskGraph`、`SandboxEditFileTool`、`CommandVerificationGate`、`SandboxStore` 已不存在，保留为行内代码仅作历史对照；当前实现以子代理服务与工作树工具为准。
-
-源码：[SpawnAgentTool](pilot-server/src/main/java/com/pilot/server/multi/SpawnAgentTool.java)、[SubagentService](pilot-server/src/main/java/com/pilot/server/multi/SubagentService.java)、[SubagentCheckouts](pilot-server/src/main/java/com/pilot/server/multi/SubagentCheckouts.java)、[JdbcSubagentStore](pilot-server/src/main/java/com/pilot/server/multi/JdbcSubagentStore.java)。
+源码：[SpawnAgentTool](pilot-server/src/main/java/com/pilot/server/multi/SpawnAgentTool.java)、[SubagentService](pilot-server/src/main/java/com/pilot/server/multi/SubagentService.java)、[SubagentCheckouts](pilot-server/src/main/java/com/pilot/server/multi/SubagentCheckouts.java)、[MergeAgentWorktreeTool](pilot-server/src/main/java/com/pilot/server/multi/MergeAgentWorktreeTool.java)、[JdbcSubagentStore](pilot-server/src/main/java/com/pilot/server/multi/JdbcSubagentStore.java)、[SwarmBoardService](pilot-core/src/main/java/com/pilot/core/multi/swarm/SwarmBoardService.java)、[SessionCoordinationService](pilot-core/src/main/java/com/pilot/core/coordination/SessionCoordinationService.java)。
 
 ## 12 辅助能力也有各自的问题边界
 
 ### 搜索 网页和附件
 
-WebSearchTool 请求 SearXNG 搜索服务，返回资料线索；WebFetchTool 读取已知网页，做响应大小、类型、协议和地址检查，并将内容标记为不可信资料。LocalSearchRuntime 可在本地管理 SearXNG 的源码、Python 虚拟环境和进程。
+WebSearchTool 支持 `auto`（已配置搜索 API 优先：`bocha`、`tavily`、`brave`、`serper`、`exa` → 本机按需懒启动的 SearXNG → 免密钥公开只读源 Wikipedia/GitHub/StackOverflow/arXiv）多源回退，并支持出网代理配置；WebFetchTool 读取已知网页，做响应大小、类型、协议与 `PublicHttpUrls` 地址校验（区分字面量 IP 与 DNS 解析结果，兼容本地代理 fake-ip 同时继续拦截内网/回环/云元数据），并将内容标记为不可信资料。LocalSearchRuntime 可在本地按需管理 SearXNG 的源码、Python 虚拟环境和进程。
 
 本地搜索服务本身当前不依赖 Docker；搜索引擎仍可能向外部来源请求结果。本地部署搜索服务不意味着搜索和模型调用都离线。
 
@@ -465,12 +458,11 @@ RetentionService 根据保留天数清理旧的事件、快照和 trace 等材�
 | 方案或机制 | 解决什么问题 | 当前状态 |
 | --- | --- | --- |
 | PathValidator、PermissionGate、`CommandRiskGuard` | 控制文件边界、权限审批与 `AUTO` 高危命令硬红线/二次确认 | 已实现 |
-| `OsSandbox`（Seatbelt / bubblewrap / Windows 运行器协议） | 限制主会话命令写入工作区外目录与篡改 `.git` 元数据 | macOS/Linux 已默认启用；Windows 需独立配置运行器并待实机全量验收 |
+| `OsSandbox`（Seatbelt / bubblewrap / Windows 运行器协议） | 限制主会话命令写入工作区外目录与篡改 `.git` 元数据（已放行 PTY 设备） | macOS/Linux 已默认启用；Windows 需独立配置运行器并待实机全量验收 |
 | CommandTaskManager | 命令状态、输出、超时、取消和恢复记录 | 已实现；进程追踪有平台与脱离子进程的限制 |
-| diff 提案和 Git worktree 验证 | 暂存子任务改动，尝试在副本构建 | 已有机制但存在缺口 |
+| 子代理 Git Worktree 隔离与合并 | 为写子代理提供独立可读写工作树并审校合并 | 已实现（`SubagentCheckouts` / `MergeAgentWorktreeTool`）；非 Git 工作区回退路径白名单 |
 | 统一执行层 `ExecutionBackend` | 把工作区、策略、进程和系统限制放到统一契约下 | 已实现（本地/容器两种后端） |
 | 容器校验执行 | 为编译/测试命令提供独立文件系统、网络与资源上限 | 已接入校验门；主会话命令另由 `OsSandbox` 提供本机文件系统隔离 |
-| 不可变产物清单与依赖传播 | 让上游输出、集成验证和最终接受精确对应 | 已实现（清单历史、差异、依赖失效） |
 
 Windows 原生方案可评估受限令牌、文件 ACL、Job Objects 和 AppContainer。它们的职责不同：Job Objects 主要管理一组进程及资源，文件和网络访问还需要另外的系统机制。原生辅助程序可以随 Pilot 打包，由 Java 调用；编译工具和运行时的兼容性需要实际验证。
 
@@ -502,23 +494,24 @@ Windows 原生方案可评估受限令牌、文件 ACL、Job Objects 和 AppCont
 | 文件读错或改错 | PathValidator、ReadFileTool、EditFileTool | 工作区绑定、链接、唯一匹配和并发外部修改 |
 | 运行中消息去向不对 | SessionController、AgentRunService、QueuedMessageRepository | Queue 与 Steer、runId 是否过期、队列交接 |
 | 后台服务停不干净 | CommandTaskManager、RunCommandTool | 进程归属、后代追踪、包装进程、脱离进程和平台差异 |
-| 页面重复消息或断线后状态不对 | SessionService、events API、前端 `store/run-state.ts`、`lib/workbench-sync.ts` | 持久序号、游标、去重和活跃运行校准 |
+| 页面重复消息或断线后状态不对 | SessionService、聚合快照控制器、前端 `store/run-state.ts`、`lib/workbench-sync.ts` | 持久序号、游标、去重、`event:heartbeat` 与活跃运行校准 |
 | 长会话忘记要求 | ContextBudget、ContextCompactor、TaskControlService | 摘要保留内容、原始目标注入、重要文件是否复读 |
-| 回退覆盖了人工修改或不可用 | RunSnapshotService、CheckpointController | 内容指纹、快照范围、保留策略和工作区互斥 |
-| 多 Agent 看不到上游修改 | MultiAgentService、DiffSandbox、工作区工具装配 | 当前没有完整的依赖产物与独立工作区协议 |
-| 要加入操作系统级隔离 | `com.pilot.core.exec`（ExecutionBackend、ContainerExecutionBackend） | 系统权限、网络、工具链、路径映射、进程树、故障恢复 |
+| 回退覆盖了人工修改或不可用 | RunSnapshotService、ShadowGitSnapshotStore、CheckpointController | 内容指纹、快照范围、保留策略和工作区互斥 |
+| 子代理或蜂群协作边界问题 | SubagentService、SubagentCheckouts、SwarmBoardService、SessionCoordinationService | Git Worktree 隔离、取消级联、工作区认领与权限裁剪 |
+| 浏览器自动化或 Ego Lite 桥接异常 | BrowserRuntime、EgoBrowserBackend、BrowserSubagentTool、BrowserControlService | 引擎模式、`/ego-browser` 单轮路由、`releaseTurnControl`、主机名单与 CDP 护栏 |
+| 要加入操作系统级隔离 | `com.pilot.core.exec`（ExecutionBackend、OsSandbox、ContainerExecutionBackend） | 系统权限、网络、工具链、路径映射、进程树、故障恢复 |
 
 ### 测试各自证明什么
 
 | 测试层次 | 典型位置 | 能证明什么 |
 | --- | --- | --- |
-| 核心单元测试 | `pilot-core/src/test/java/` | 工具、权限、循环、压缩和领域规则在给定输入下的行为 |
-| 服务与 API 测试 | `pilot-server/src/test/java/` | 请求、持久化、队列、恢复、检查点和服务装配的协作 |
-| 前端纯逻辑测试 | `pilot-web/frontend/scripts/*.test.mjs` | 事件去重、diff、请求参数、项目、命令、队列与附件等纯逻辑 |
-| 浏览器流程验证 | 按具体流程执行并记录 | 输入、审批、暂停、重连和变更等可见交互是否正确 |
+| 核心单元测试 | `pilot-core/src/test/java/` | 工具、权限、循环、压缩、代码图谱、验证适配器和领域规则在给定输入下的行为 |
+| 服务与 API 测试 | `pilot-server/src/test/java/` | 请求、持久化、队列、恢复、检查点、技能发现、Ego Lite 桥接与服务装配的协作 |
+| 前端纯逻辑与冒烟测试 | `pilot-web/frontend/scripts/*.test.mjs` 与 `*-smoke.mjs` | 事件去重、diff、斜杠命令、技能回落、侧栏状态、队列与附件等逻辑及界面烟测 |
+| 桌面宿主与移动端测试 | `pilot-desktop/test/`、`pilot-mobile/` | 桌面安全边界、窗口与剪贴板桥接、移动端传输与连接桥 |
 | 真实模型任务评估 | `evaluation/` 中的规格与结果 | 在冻结项目上能否完成真实开发任务及其成本和失败方式 |
 
-运行 Java 测试用根目录 `bash mvnw test`，Windows 用 `mvnw.cmd test`。前端纯逻辑测试在 `pilot-web/frontend` 下执行 `node --import ./scripts/register-typescript.mjs --test scripts/*.test.mjs`（或 `node scripts/verify-migration.mjs --unit-only`）。测试需要的本机端口、进程和运行时环境应与产品需求一起准备。
+统一本地验证入口为 `node scripts/dev-verify.mjs [--quick|--docs|--frontend|--desktop|--backend|--all]`。单独运行 Java 测试用根目录 `bash mvnw test`（Windows 用 `mvnw.cmd test`）；前端纯逻辑测试在 `pilot-web/frontend` 下执行 `npm run test:unit` 或 `node --import ./scripts/register-typescript.mjs --test scripts/*.test.mjs`。测试需要的本机端口、进程和运行时环境应与产品需求一起准备。
 
 当前 evaluation 目录包含测试映射和评估记录，它明确区分自动化测试与尚待开展的真实模型评估。开发时应把新增机制对应到失败用例和实际任务，不把单测全绿写成已经达到生产级任务成功率。
 
@@ -545,15 +538,14 @@ Windows 原生方案可评估受限令牌、文件 ACL、Job Objects 和 AppCont
 | 租约与安全接管 | `RunStateTracker.begin/claimLease/heartbeat/recoverAfterRestart` | 同一会话同一时刻只允许一个实例推进；租约过期或释放后才能接管；启动恢复只收敛为中断，不自动重放工具 |
 | 工具调用幂等 | `ToolCallJournal`、`JdbcToolCallJournal`、`ToolExecutor.withJournal` | 只对写文件重放，且要求文件现状与写入后指纹一致；命令重跑是预期行为，永不重放 |
 | 执行隔离 | `com.pilot.core.exec` 下的 `OsSandbox`、`ExecutionBackend`、`LocalExecutionBackend`、`ContainerExecutionBackend` | macOS/Linux 主会话命令默认走 Seatbelt/bubblewrap；容器校验不支持静默降级；Windows 受限运行器需显式配置 |
-| 浏览器自动化与证据 | `BrowserTool`、`BrowserSubagentTool`、`BrowserEvidenceService`、`browser-sidecar.mjs` | 支持同源 `iframe`/Shadow DOM 穿透、Take Control 蓝框与 Stop 即时抢占、跨平台 `.replay.json` 录像回放及完成凭证归档 |
-| 产物版本 | `ArtifactManifest`、`ArtifactFile`、`InputBundle`、`SandboxStore.manifestHistory/manifestDiff/linkDependency` | 清单只读、按修订递增；候选指纹包含依赖指纹；上游变化使下游校验失效 |
-| 校验与完成声明绑定 | `ValidationLedger`、`ValidationEvidence`、`WorkspaceFingerprint`、`/api/sessions/{id}/validation` | 证据绑定候选指纹、命令、环境和运行；产物变化后旧证据不再支撑完成 |
-| 重试与长任务韧性 | `RetryBudget`、`AgentLoop`、`RunRetrying`、`AgentRunService` | HTTP 429/5xx 分级退避与 `Retry-After` 识别、跨平台休眠唤醒补偿与自持租约续认、瞬态断网有界自动重连；余额与鉴权错误立即失败 |
+| 浏览器自动化与证据 | `BrowserRuntime`、`EgoBrowserBackend`、`BrowserTool`、`BrowserSubagentTool`、`BrowserEvidenceService`、`ego-bridge-template.mjs` | 支持内置 Playwright（同源 `iframe`/Shadow DOM 穿透与 `.replay.json` 录像回放）、外部 CDP 与可选 Ego Lite 单轮定向路由（`forEgoSession` / `releaseTurnControl`）及完成凭证归档 |
+| 结构化校验与证据绑定 | `VerifyCoordinator`、`VerifyAdapter`、`ValidationLedger`、`ValidationEvidence`、`WorkspaceFingerprint` | 直接解析 Maven/Node 等机器测试报告；证据绑定候选工作区指纹、命令与运行，代码变化后旧证据自动失效 |
+| 重试与长任务韧性 | `RetryBudget`、`AgentLoop`、`RunRetrying`、`ActiveRunAwakeGuard`、`AgentRunService` | HTTP 429/5xx 分级退避与 `Retry-After` 识别、跨平台防休眠守卫与唤醒后租约补偿、瞬态断网有界自动重连；余额与鉴权错误立即失败 |
 | 模型兼容契约 | `pilot-core/src/test/resources/model-contract/`、`ModelContractTest` | 脱敏样本覆盖 OpenAI/Anthropic 鉴权、余额、限流、网关错误、流式中断、结构异常 |
 | 诊断与脱敏 | `TaskDiagnosticsService`、`DiagnosticsExportService`、`SecretScrubber`、`/api/diagnostics/export` | 只读汇总与一键导出 `sanitized=true` 诊断包；全链路密钥脱敏；POSIX 下数据库与请求落盘默认 `0600` |
-| 数据生命周期 | `BackupService`、`RetentionService`、`StorageHealth`、`/api/maintenance/*` | 备份用 `VACUUM INTO`；恢复只能停服务后整体覆盖；写盘失败降级但继续任务 |
+| 数据生命周期 | `BackupService`、`RestoreService`、`RetentionService`、`StorageHealthService`、`/api/maintenance/*` | 备份用 `VACUUM INTO`；恢复只能停服务后原子交换；快照目录默认 1024 MB 上限自动回收 |
 | 远程访问边界 | `SecurityProperties`、`AccessControl`、`RemoteAccessFilter`、`AccessAudit` | 默认仅回环；令牌模式需显式配置；来源校验与限流；拒绝写审计 |
-| 跨平台与窄屏 | `.github/workflows/ci.yml`、`CrossPlatformPathTest`、`pilot-web/src/test/viewport/check-viewports.mjs` | 三平台跑完整测试；固定视口检查横向溢出与关键控件可见性 |
+| 跨平台与三端 CI | `.github/workflows/ci.yml`、`CrossPlatformPathTest`、`scripts/dev-verify.mjs` | 三平台跑完整 Java/前端/桌面测试，Linux 跑容器校验构建，Android 跑 API 26/35 仪表测试 |
 | 真实模型评估 | `evaluation/harness/tasks.json`、`runner.mjs`、`metrics.mjs` | 外部验收命令未执行就不算成功；记录模型/提示词/工具版本以便横向比较 |
 
 仍然明确没有做到的：

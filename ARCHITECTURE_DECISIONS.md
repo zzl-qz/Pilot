@@ -1,7 +1,8 @@
-# 结构重构决策记录
+# 架构与重构决策记录（ADR）
 
-> 记录本轮结构重构中不可从代码直接看出的取舍。每条包含：背景、决定、后果。
-> 与 [PLATFORM_REFACTOR_PLAN.md](docs-public/archive/PLATFORM_REFACTOR_PLAN.md) 第 13 节的批次表配合阅读。
+> **更新日期**：2026-12-15（`HEAD` `7b6b7ab2`）  
+> 记录 Pilot 架构演进与结构重构中无法直接从代码一眼看出的关键取舍。每条包含：背景、决定、后果。  
+> 配合阅读：[项目模块与技术导览](PROJECT_TECHNICAL_GUIDE.md)、[架构总览](docs-public/zh-CN/architecture.md)、[PLATFORM_REFACTOR_PLAN.md（历史归档）](docs-public/archive/PLATFORM_REFACTOR_PLAN.md)（本地工作区另含 gitignore 隔离的工程机制索引 `docs/README.md`）。
 
 ## ADR-1 包按「变化原因」划分，并用测试固定
 
@@ -108,7 +109,7 @@
 
 **背景**：`GoalExecutionPolicy`（1,429 行）与 `VerificationCheck`（1,040 行）用词典猜命令行、把模型文本里的 `"->"` 当性能实证；`IndependentCodeReviewer` 异常时静默返回 `PASS`。
 
-**决定**：引入自适应双轨 `DevFlow`（小改动直通快车道，复杂工程走「理解→设计→拆解→实施→增量验证→独立审查→Git/PR 交付」六阶段）；通过 `VerifyAdapter` 直接解析 Maven/Vitest/Jest/Pytest/Cargo/Go 机器测试报告；`ReviewGate` 实行 Fail-Closed（异常显式报失败态）。
+**决定**：引入自适应双轨 `DevFlow`（小改动直通快车道，复杂工程走「理解→设计→拆解→实施→增量验证→独立审查→Git/PR 交付」六阶段）；通过 `VerifyAdapter`（`MavenSurefireAdapter` / `NodeTestAdapter` / `GenericCompilerAdapter`）直接解析机器测试与构建报告；`IndependentCodeReviewer` 与 `AdversarialReasoningReviewer` 实行 Fail-Closed（异常显式报失败态）。
 
 **后果**：测试验证真实可审计、增量反馈更快、审查不再静默放水。
 
@@ -116,6 +117,50 @@
 
 **背景**：前端切换会话连发 10–12 次请求撞穿 HTTP/1.1 的 6 连接上限，3 套命令轮询并存，2 个浏览器 SSE 互抢，`store.ts` 与 `main.mjs` 分别膨胀至 1,240 行和 2,059 行，`main.tsx` 导入顺序倒置引发 1,685 处 `html[data-theme]` 权重内战。
 
-**决定**：新增 `/api/workbench/snapshot` 与 `/api/sessions/{id}/snapshot` 聚合端点；统一非阻塞 SSE 通道；前端拆为纯领域切片与 CSS `@layer`；桌面端拆分职责模块并加固三平台（Windows ACL / macOS 窗口生命周期与模板托盘 / Linux 异步剪贴板与隔离 CDP）；非编码杂项隔离至可选插件边界。
+**决定**：新增 `/api/workbench/snapshot` 与 `/api/sessions/{id}/snapshot` 聚合端点；统一非阻塞 SSE 通道（配标准 `event:heartbeat` 帧）；前端拆为领域切片 `src/store/*`、`src/api/*` 与按功能域拆分的 CSS；桌面端拆分职责模块并加固三平台（Windows ACL / macOS 窗口生命周期与模板托盘 / Linux 异步剪贴板与隔离 CDP）；非编码杂项隔离至可选插件边界。
 
 **后果**：页面切换请求数从 10+ 降至 1 次，前后端与桌面端回归清晰可单测的薄层结构。
+
+---
+
+## ADR-106 Ego Lite 单轮定向路由、控制态释放与双端安全护栏
+
+**背景**：用户经常需要在浏览器任务中复用本机已登录站点并与浏览器人工协作，但又不希望为了单次任务修改全局内置 Playwright 引擎设置，也不希望 Agent 结束本轮后继续锁死 Ego Lite 任务空间或通过 CDP 清空整档 Cookie/缓存。
+
+**决定**：
+1. 在 `EgoBrowserBackend` 中通过跨平台可执行探测与 `ego-browser nodejs` + `ego-bridge-template.mjs`（stdin 传递 JSON，零 Shell 注入）接入 Ego Lite；
+2. 在 `BrowserBackend` 新增默认方法 `releaseTurnControl(sessionId)`，单轮 `browser_agent` 结束及 `BrowserRuntime.releaseSessionControls` 时退出控制占用并保留结果页（`SpacePhase.RELEASED`），区分于人工接管的 `HANDED_OFF`；
+3. `BrowserMode.parse(input, requestedSkill)` 识别 `/ego-browser` 与显式 `ego-browser` 技能并置位 `preferEgo`，`AgentRunPreparation` 将本轮 `browser_agent` 定向路由至 `BrowserRuntime.forEgoSession()` 视图而不改写全局设置；`BrowserSubagentTool` 通过 `BrowserRuntime.unwrap` 解包底层运行时同步子泳道标签；
+4. `EgoBrowserBackend` 强制复用与内置 sidecar 一致的 `PILOT_BROWSER_DENY_HOSTS` / `ALLOW_HOSTS` 策略，并硬拦截 `Browser.close` / `Network.clearBrowserCookies` / `Network.clearBrowserCache` 与 CDP `sessionId` 伪造。
+
+**后果**：零依赖默认关闭，按需单轮即可切入本机 Ego Lite 复用登录态，结束不锁空间且保留完整 Pilot 审批与证据链；代价是 `BrowserRuntime` 需维护会话视图包装与底层解包契约（详见 [浏览器自动化与 Ego Lite 指南](docs-public/zh-CN/browser-automation.md) 及本地机制文档 `docs/mechanisms/18-browser-automation-observation.md`）。
+
+## ADR-107 三级技能发现、外部兼容目录保护与 `/<name>` 渐进回落
+
+**背景**：开发者本机往往已经在 `~/.agents/skills`、`~/.claude/skills`、`~/.cursor/skills` 等目录维护了既有技能库，且很多外部生态技能未在 frontmatter 中声明 Pilot 专有的 `command` 字段，无法直接从输入框 `/` 菜单唤起。
+
+**决定**：
+1. 确立 `PROJECT > USER > BUILTIN` 三级扫描与同名静默遮蔽，在 `pilot-core` 内置 25 个常用工程技能（含 `ego-browser`、`swarm`、`plan-interview`、`deep-boost` 等），默认按需发现以保护上下文预算；
+2. 通过 `pilot.skills.discover-user-compat`（默认 `true`，单测环境关闭以隔离宿主机）自动发现 `~/.agents/skills`、`~/.agent/skills`、`~/.claude/skills`、`~/.cursor/skills`，保持 Pilot 自有目录优先，且 Pilot 卸载流程**绝不删除外部兼容目录文件**；
+3. 前端 `resolveSkillSlashName` 支持未声明 `command` 的外部技能回落为 `/<name>` 进入斜杠命令菜单，同时避让内置保留系统指令集合且显式声明优先。
+
+**后果**：用户无需迁移或重写既有技能即可在 Pilot 中复用，上下文消耗保持受控，外部目录零误删风险（详见 [技能与项目规则指南](docs-public/zh-CN/skills-and-rules.md) 及本地机制文档 `docs/mechanisms/14-project-rules-skills.md`）。
+
+## ADR-108 提示词 KV Cache 前缀稳定化与动静分层装配
+
+**背景**：实测 `pilot.db` 1,200 次模型请求发现，稳态 `append_only` 缓存命中率已达 95.9%，但未命中 token 主要来自压缩改写中段、跨 run 冷启动与会话中途激活延迟工具引发的 `tools_changed`（本地实测记录见 `docs/PROMPT_CACHE_RESEARCH.md`）。
+
+**决定**：
+1. 系统提示词首轮冻结，工作区情景记忆召回与当轮动态任务状态挂接在当轮输入后缀而非改写首条 system；
+2. `ToolRegistry` / `DeferredToolRegistry` 对延迟工具严格执行末尾追加，并对高概率工具（如附件存在时的 `read_attachment`）在首轮预激活；
+3. 压缩请求的 `prefix` 复用路径维持 `toolsDisabled=true` 的安全契约（禁止摘要调用擅自触发工具，不以安全换缓存），同时通过 `ContextCompactor.prefixDecision(...)` 输出 6 类明确否决原因用于可观测排障。
+
+**后果**：兼顾高稳态缓存命中率与工具调用安全边界，后续缓存优化建立在可复现的 `prefix.change` 与 `prefixDecision` 指标之上。
+
+## ADR-109 子代理 Git Worktree 写隔离、蜂群消息板与跨会话协同
+
+**背景**：早期的内存 `DiffSandbox` / `MultiAgentService` 方案无法为写子代理提供完整可读写的独立文件树（新文件无法复读、命令仍在主工作区运行、重启后内存提案丢失）。
+
+**决定**：将多智能体收敛为统一 `SubagentService` 体系——只读探索裁剪父级只读工具集，写子代理通过 `SubagentCheckouts` / `GitWorktrees` 在独立 Git Worktree 中运行并经 `MergeAgentWorktreeTool` 审校合回；引入 `SwarmBoardService`（`/swarm`）支撑多代理共享消息板协作，引入 `SessionCoordinationService`（`/teamwork`）提供跨会话在线状态、文件认领与交接。
+
+**后果**：写子代理拥有真实独立文件系统与完整构建/测试能力，取消可级联回收子代理及其命令任务；代价是依赖 Git 仓库环境，非 Git 工作区需回退至受限 `AgentScope` 路径约束（本地机制文档见 `docs/mechanisms/07-multi-agent-dispatch.md`）。
