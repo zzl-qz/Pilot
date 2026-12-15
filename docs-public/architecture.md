@@ -2,44 +2,53 @@
 
 [English](architecture.md) | [简体中文](zh-CN/architecture.md)
 
-> Last updated: 2026-11-27
+> Last updated: 2026-12-15
 
-Pilot is structured around a strict separation between **core agent contracts and execution mechanics (`pilot-core`)**, **stateful persistence, HTTP/SSE orchestration, and runtime assembly (`pilot-server`)**, and **multi-surface interactive clients (`pilot-web`, `pilot-desktop`, `pilot-mobile`)**.
+Pilot enforces a strict separation between **shared wire/schema primitives (`pilot-kit`)**, **framework-agnostic agent execution contracts (`pilot-core`)**, **stateful persistence, HTTP/SSE/JSON-RPC orchestration, and runtime assembly (`pilot-server`)**, and **multi-surface clients (`pilot-web`, `pilot-desktop`, `pilot-mobile`, CLI/SDKs)**.
+
+---
 
 ## 1. System Overview
 
 ```mermaid
 flowchart TB
-    subgraph Clients["Clients (Human-in-the-Loop Workbench)"]
-        Web["React / TypeScript Web UI (pilot-web)"]
-        Desktop["Electron Desktop Shell (pilot-desktop)"]
-        Mobile["Android Remote Client (pilot-mobile)"]
+    subgraph Clients["Clients (Human-in-the-Loop Surfaces)"]
+        Web["React 19 / TypeScript Web UI (pilot-web)"]
+        Desktop["Electron 45 Desktop Shell (pilot-desktop)"]
+        Mobile["Android Compose Client + iroh 1.1.0 (pilot-mobile)"]
+        SDK["CLI & Generated TS / Python SDKs (scripts / sdk)"]
     end
 
-    subgraph Server["pilot-server (Spring Boot 4 · Java 25)"]
-        API["REST API & SSE Event Stream"]
-        Session["SessionService & Run Orchestrator"]
-        Store["SQLite WAL Event Store & Snapshots"]
-        Val["ValidationLedger & CompletionBundle"]
+    subgraph Server["pilot-server (Spring Boot 4.0.9 · Java 25)"]
+        API["REST API, SSE Cursor Stream & JSON-RPC 2.0 (/api/rpc)"]
+        Session["SessionService, RunStarter & Workflow Orchestrator"]
+        Store["SQLite WAL Event Store & Pre-Write Snapshots"]
+        Val["ValidationLedger, WorkProducts & CompletionBundle"]
         Approval["InMemoryApprovalBroker (Future-based)"]
-        BrowserSvc["BrowserRuntime & BrowserEvidenceService"]
+        BrowserSvc["BrowserRuntime (Playwright / CDP / Ego Lite Bridge)"]
+        SkillsSvc["SkillService & PluginBundleService"]
     end
 
-    subgraph Core["pilot-core (Framework-Agnostic Engine)"]
+    subgraph Core["pilot-core (Zero-Spring Engine)"]
         Loop["AgentLoop + PreFlightLocator + GoalPolicy"]
         Budget["ContextBudget (4-Tier Hysteresis & Compaction)"]
         Gates["CompletionGate & LintGate"]
         Proto["ModelClient (OpenAI Chat / Responses / Anthropic SSE)"]
         Tools["ToolExecutor + PathValidator + CommandRiskGuard"]
-        Sandbox["OsSandbox (Seatbelt / bubblewrap / Restricted Runner)"]
+        Sandbox["OsSandbox (Seatbelt / bubblewrap / Windows Restricted Runner)"]
         MCP["McpManager + McpTrustPolicy (SHA-256 Pinning)"]
     end
 
-    Web & Desktop & Mobile <-->|"REST + SSE Cursor Replay"| API
+    subgraph Kit["pilot-kit (Shared Primitives)"]
+        Wire["RpcDispatcher, PageResult, Checks & TsEmitter"]
+    end
+
+    Web & Desktop & Mobile & SDK <-->|"REST / JSON-RPC + SSE Cursor Replay"| API
     API --> Session
     Session --> Store
     Session --> Approval
     Session --> Loop
+    Session --> SkillsSvc
     Loop --> Budget
     Loop --> Proto
     Loop --> Gates
@@ -49,21 +58,32 @@ flowchart TB
     Tools --> BrowserSvc
     Session --> Val
     Val --> Store
+    Server --> Kit
+    Core --> Kit
 ```
+
+---
 
 ## 2. Module Boundaries
 
-| Module | Stack | Responsibility |
+Pilot's Maven reactor builds **four** JVM/web modules, complemented by Electron desktop, Android/Gradle mobile, schemas, and generated SDKs:
+
+| Module / Directory | Stack | Responsibility |
 | --- | --- | --- |
-| `pilot-core/` | Java 25 (zero Spring dependency) | Agent loop, prompt library, context budget/compaction, OpenAI & Anthropic SSE clients, tool contracts, `PathValidator`, `CommandRiskGuard`, `OsSandbox`, `CompletionGate`, `LintGate`, MCP trust policy, Playwright browser backend. |
-| `pilot-server/` | Spring Boot 4 + SQLite (WAL) | HTTP/SSE controllers, durable event store & cursor replay, run crash recovery, approval broker, file snapshot checkpoints, validation ledger, completion bundles & task capsules, multi-session coordination, scheduled tasks, diagnostics export. |
-| `pilot-web/` | React + TypeScript + Vite | Streaming workbench, `plan`/`act` mode bar, approval cards with inline diff preview, checkpoint rewind UI, browser live mirror & replay frame annotation, workspace file tree & universal file preview. |
-| `pilot-desktop/` | Electron | System tray host, always-on-top approval popout when unfocused, sleep prevention, offline reconnect, `jlink`-based self-contained desktop packaging. |
-| `pilot-mobile/` | Kotlin / Android + Bridge | Optional local/P2P/relay remote approval client with idempotent receipt reconciliation on disconnect. |
+| `pilot-kit/` | Java 25 (zero Spring) | Shared utilities (`Checks`, `Copies`), JSON-RPC 2.0 dispatcher (`RpcDispatcher`), pagination (`PageResult`), and schema/TypeScript emitters (`TsEmitter`). |
+| `pilot-core/` | Java 25 (zero Spring) | Agent loop, prompt library, 25 built-in skills, context budget/compaction, OpenAI & Anthropic SSE clients, tool contracts, `CodeIndex`/`CodeGraph`, `PathValidator`, `CommandRiskGuard`, `OsSandbox`, `CompletionGate`, `LintGate`, `McpTrustPolicy`, `Contracts`, and `BrowserBackend` / `PlaywrightBackend`. |
+| `pilot-server/` | Spring Boot 4.0.9 + SQLite WAL (`sqlite-jdbc` 3.50.3.0) | Domain-packaged controllers (`com.pilot.server.<domain>.*`), durable event store & SSE cursor replay, JSON-RPC `/api/rpc`, crash recovery, approval broker, checkpoints, `ValidationLedger`, completion bundles & capsules, `BrowserRuntime` & `EgoBrowserBackend`, `SkillService`, `ExternalPluginService`, schedules, and diagnostics/backup maintenance. |
+| `pilot-web/` | React 19.3 + TypeScript 6 + Vite 6 + Zustand 5 + CodeMirror 6 + StyleX | Modularized workbench (`frontend/src/store/`, `api/`, domain CSS), `plan`/`act` mode bar, composer skill/mode chips, sidebar session status indicators, inline diff approval cards, checkpoint rewind, browser live mirror & replay frame annotator, universal file preview. Built into `pilot-web/src/main/resources/static` and embedded by `pilot-server`. |
+| `pilot-desktop/` | Electron 45.2.1 | Single-instance desktop host, strict origin/IPC boundary (`workbench-security.mjs`), system tray, always-on-top approval popouts, sleep prevention, offline reconnect, and JDK 25 `jlink` self-contained release packaging. |
+| `pilot-mobile/` | Kotlin 2.2 / Gradle 8.11.1 / Jetpack Compose / iroh 1.1.0 (`:transport`, `:bridge`, `:app`) | Optional P2P/relay encrypted QUIC companion client (`0.2.7-preview`) with idempotent receipt reconciliation and cross-surface validation fingerprints. |
+| `schema/` & `sdk/` | OpenAPI 3.1.0, JSON Schema, TS & Python | Machine-generated API & `SessionEvent` contracts (`scripts/gen-schema.mjs`) producing zero-dependency TypeScript (`sdk/ts/`) and Python (`sdk/python/`) clients. |
+| `examples/plugins/` | Node.js / Python | Reference out-of-process stdio JSON-RPC plugins (`hello-ts`, `hello-py`) targeting `ext.plugin_host@1`. |
+
+---
 
 ## 3. Execution & Verification Lifecycle
 
-Every run follows an auditable event-sourced pipeline rather than fire-and-forget generation:
+Every user turn runs through an auditable, event-sourced pipeline rather than fire-and-forget generation:
 
 ```mermaid
 sequenceDiagram
@@ -71,17 +91,17 @@ sequenceDiagram
     participant Srv as pilot-server (SQLite WAL + SSE)
     participant Loop as AgentLoop & Harness
     participant Gate as CompletionGate / LintGate
-    participant Env as Workspace & OsSandbox
+    participant Env as Workspace, Sandbox & Browser
 
     User->>Srv: POST /api/sessions/{id}/messages (plan or act)
     Srv->>Srv: Persist user message & run.started (seq N)
     Srv-->>User: Stream SSE events (monotonic cursor)
-    Loop->>Env: PreFlightLocator + read/search tools (parallel read-only)
+    Loop->>Env: PreFlightLocator + parallel read/search tools
     Loop->>Srv: Request approval if policy requires (ASK / high-risk)
-    Srv-->>User: approval.required (with Diff preview)
+    Srv-->>User: approval.required (with inline Diff preview)
     User->>Srv: Approve / Reject (wakes CompletableFuture)
-    Loop->>Env: Snapshot before write -> edit_file / run_command in OsSandbox
-    Loop->>Gate: Candidate finish check (plan items, post-edit verification, lint)
+    Loop->>Env: Pre-write snapshot -> edit_file / run_command / browser_agent
+    Loop->>Gate: Candidate finish check (plan items, verification, policy, lint)
     alt Missing verification or lint errors
         Gate-->>Loop: Inject continuation nudge (bounded retries)
     else Verified or boundedly blocked
@@ -90,33 +110,41 @@ sequenceDiagram
     end
 ```
 
-### Key Architectural Invariants
+---
 
-1. **Event-Sourced Durability & Crash Recovery**:
+## 4. Key Architectural Invariants
+
+1. **Event-Sourced Durability & Crash Recovery**
    - State transitions are written to SQLite (WAL mode) as immutable `EventEnvelope` records before broadcast.
-   - SSE clients track the last received sequence cursor and seamlessly replay missed events on reconnect with zero duplication.
-   - On abrupt server kill (`SIGKILL`) and restart, `InterruptedRunRecovery` takes over interrupted runs, preserves already-persisted tool results without re-executing side effects, and resumes cleanly (verified by `evaluation/harness/recovery-smoke.mjs`, 8/8 assertions).
-2. **Prefix-Cache-Aware Context Management (`ContextBudget`)**:
-   - Dual token + character guards with 4-tier hysteresis (`80% / 86% / 90% / 96%`). Below `80%`, history remains strictly append-only to preserve provider Prompt Caching prefixes.
-   - Two-stage summarization compaction dry-runs local pruning first so hot prefixes are preserved when compacting long runs.
-3. **Runtime-Native Verification (`ValidationLedger` & `CompletionGate`)**:
-   - Instead of relying on an external prompt wrapper, verification evidence is recorded in the runtime ledger and bound to file content fingerprints.
-   - Any post-verification modification automatically transitions prior verification state to `STALE`, revoking stale sign-offs.
-   - Workspace-level `pilot.policy.yaml` rules enforce fail-closed completion gates.
-4. **Defense-in-Depth Execution Boundaries**:
-   - `PathValidator` resolves the deepest existing ancestor with `NOFOLLOW_LINKS` + `toRealPath()` to defeat symlink escapes and dangling links.
-   - `CommandRiskGuard` enforces non-bypassable hard blocks (deleting root/home/workspace, even via nested shells) and mandatory confirmations (force-pushing protected branches, credential exfiltration).
-   - `OsSandbox` wraps `run_command` with macOS Seatbelt / Linux bubblewrap (default-deny write, `.git/config` & `hooks` locked read-only, optional network block via `PILOT_EXECUTION_COMMAND_NETWORK=false`).
-   - `McpTrustPolicy` pins `SHA-256(command + args + env)` and individual tool definitions (`toolHash`) to prevent silent rug-pull mutations.
-   - `SecretScrubber` strips Bearer/Basic tokens, provider prefixes, PEM blocks, and embedded URL credentials across model errors, command outputs, logs, and exported diagnostics.
-5. **Isolated Browser Subagent (`browser_agent`)**:
-   - Runs Playwright in an isolated subagent context with `evaluate`, filesystem, and shell tools removed.
-   - Supports same-origin nested `iframe` and open Shadow DOM traversal, occlusion checks, coordinate fallback, hard-blocked payment pages with user `handoff`, instant preemption via **Take Control / Stop**, and zero-dependency `.replay.json` session recording with frame-level bounding-box feedback.
+   - SSE clients track the last received sequence cursor and replay missed events on reconnect without gaps or duplicates.
+   - On abrupt termination (`SIGKILL`) and restart, recovery coordinators (`InterruptedRunRecovery`, `TaskControlRecovery`, `SubagentRecovery`, `GitWorktreesRecovery`) transition orphaned `RUNNING` / `WAITING_APPROVAL` records to `INTERRUPTED` cleanly without blindly re-executing side effects or signaling stale OS PIDs. See [Reliability](reliability.md).
 
-## Further Reading
+2. **Prefix-Cache-Aware Context Management (`ContextBudget`)**
+   - Dual token and character guards with 4-tier hysteresis (`80% / 86% / 90% / 96%`). Below `80%`, message history stays strictly append-only so provider Prompt Caching prefixes remain warm.
+   - Two-stage summarization compaction dry-runs local pruning first and preserves active `use_skill` payloads so long runs do not lose loaded instructions mid-task.
 
-- [PROJECT_TECHNICAL_GUIDE.md](../PROJECT_TECHNICAL_GUIDE.md) — Deep code-reading roadmap by subsystem (Chinese)
-- [Security & Privacy](security.md) — Permission modes, sandbox coverage, browser privacy, and secret scrubbing
-- [Completion Bundle & Policies](completion-capsule.md) — Completion bundles, `pilot.policy.yaml`, and task capsules
-- [MCP Trust Model](design-mcp-trust.md) — Startup command hashing and tool definition pinning
-- [Benchmarks & Verification](benchmarks.md) — Reproducible Multi-SWE-bench evaluation results
+3. **Runtime-Native Verification (`ValidationLedger` & `CompletionGate`)**
+   - Verification evidence is recorded natively alongside tool executions and bound to workspace file fingerprints (`WorkspaceFingerprint`).
+   - Any edit after verification automatically marks prior evidence `STALE`, revoking outdated sign-offs.
+   - Workspace `pilot.policy.yaml` rules enforce fail-closed completion gates. See [Verification Approach](verification-approach.md) and [Completion Bundles](completion-capsule.md).
+
+4. **Defense-in-Depth Execution Boundaries**
+   - `PathValidator` resolves the deepest existing ancestor with `NOFOLLOW_LINKS` + `toRealPath()` to defeat symlink escapes.
+   - `CommandRiskGuard` enforces non-bypassable hard blocks and mandatory confirmations even under `AUTO`.
+   - `OsSandbox` wraps `run_command` in macOS Seatbelt, Linux bubblewrap, or the Windows fail-closed restricted-token runner with 3-tier global/project/session sandbox modes (`READ_ONLY`, `WORKSPACE_WRITE`, `FULL_ACCESS`).
+   - `McpTrustPolicy` pins `SHA-256(normalized startup config)` and per-tool `toolHash` to block silent rug-pull mutations.
+   - `SecretScrubber` masks tokens, provider keys, PEM blocks, and URL credentials across errors, outputs, logs, and diagnostic exports.
+
+5. **Multi-Engine Isolated Browser Runtime (`BrowserRuntime`)**
+   - `browser_agent` runs in an isolated subagent context without filesystem, shell, or arbitrary `evaluate` privileges.
+   - `BrowserRuntime` cleanly abstracts three backends: managed Playwright Chromium (`builtin`), loopback Chrome/Edge CDP (`cdp`), and local **Ego Lite** (`ego`)—supporting per-turn `/ego-browser` routing (`forEgoSession()`) and automatic turn-end control release (`releaseTurnControl()`) without mutating global browser settings. See [Browser Automation & Ego Lite](browser-automation.md).
+
+---
+
+## Related Documentation
+
+- [PROJECT_TECHNICAL_GUIDE.md](../PROJECT_TECHNICAL_GUIDE.md) — Deep subsystem walkthrough & source-reading roadmap
+- [ARCHITECTURE_DECISIONS.md](../ARCHITECTURE_DECISIONS.md) — Architecture Decision Records (ADRs)
+- [API, Schemas & SDKs](api-and-sdk.md) — REST, SSE, JSON-RPC 2.0, OpenAPI, and generated SDKs
+- [Security & Privacy](security.md) — Permissions, sandboxes, browser privacy, and secret scrubbing
+- [Reliability: Persistence, Restart & Soak](reliability.md) — Durability proofs and crash boundaries

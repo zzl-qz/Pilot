@@ -1,107 +1,125 @@
-# Windows 命令沙箱（fail-closed）
+# Windows Command Sandbox (Fail-Closed)
 
-Pilot 在 Windows 上用「受限令牌 + Low 完整性标签」限制命令能写哪里。设计对齐 DSH 的
-`windows-acl` 后端：**写受限、读不限制、网络不限制**，并且隔离建立不起来时命令直接不执行，
-绝不静默改到本机裸跑。
+[English](windows-sandbox.md) | [简体中文](zh-CN/windows-sandbox.md)
 
-## 模型
+> Last updated: 2026-12-15
 
-- 令牌：限制 SID 列表 = `登录 SID + Everyone + 工作区能力 SID`，并降到 Low 完整性。
-  - 登录 SID/Everyone 是 keep-alive：缺了它们，node/python 会在启动阶段 `0xC0000142`，
-    git 打开 `NUL` 会报 `Permission denied`。
-  - Everyone 带来的宽泛写权限由「令牌 Low + 授权目录 Low 标签」压回来。
-- 授权：只对**根目录**写一次（工作区、`--write` 的缓存目录、私有临时目录），Windows 把可继承
-  的 ACE 和 Low 标签传播到整棵子树；`Everyone` 被 deny 掉 `FILE_DELETE_CHILD`。
-- 私有临时目录必须在工作区之外；创建后先补当前用户完全控制（打 Low 标签需要 `WRITE_OWNER`）。
-- 拒绝的写法：命令能跑、但写到工作区外/改 `.git/config` 会得到 Access is denied。
+On Windows, Pilot restricts where `run_command` processes can write using a **Restricted Token + Low Integrity Level** runner (`pilot-sandbox.exe`). Its design aligns with the `windows-acl` isolation model: **writes are restricted, reads and network remain unrestricted**, and whenever isolation cannot be established the command **refuses to run** rather than silently falling back to unsandboxed host execution.
 
-## 强度：partial，不是 full
+---
 
-和 DSH 一样，Windows 后端只能承诺 **partial**：
+## 1. Security Model
 
-- NTFS 硬链接可以让授权文件从工作区外访问；
-- 读盘不受限（沙箱只限制写）；
-- 被其它 AppContainer 工具改过 ACL 的目录可能读不了。
+- **Restricted Token**: Restricting SIDs = `Logon SID + Everyone + Workspace Capability SID`, lowered to **Low** integrity level.
+  - `Logon SID` and `Everyone` act as keep-alive SIDs: without them, `node`/`python` fail during startup with `0xC0000142` and `git` fails opening `NUL` with `Permission denied`.
+  - Broad write access implied by `Everyone` is constrained by combining a **Low-integrity token** with **Low mandatory labels** only on explicitly authorized directories.
+- **Directory Authorization**: ACLs are applied once at each authorized root (active workspace, `--write` build cache directories, and the run's private temporary directory). Windows propagates inheritable ACEs and Low integrity labels down the subtree, while denying `FILE_DELETE_CHILD` for `Everyone`.
+- **Private Temp Isolation**: The private temporary directory must sit **outside** the workspace root. Upon creation, Pilot ensures current-user Full Control first (applying a Low mandatory label requires `WRITE_OWNER`).
+- **Denied Writes**: Sandboxed commands can execute normally, but attempting to write outside authorized roots or modify `.git/config` returns `Access is denied`.
 
-`/api/health` 的 `sandbox.enforcement` 会如实返回 `partial`，界面不要显示成完全隔离。
+---
 
-## fail-closed 与诊断
+## 2. Enforcement Level: `partial` (Not `full`)
 
-- 运行器缺失、令牌建不出、冒烟起不来、授权失败：命令**不执行**，退出码 127，stderr 带
-  `pilot-sandbox:` 诊断行；工具结果会以 `ERROR: 沙箱未能建立，命令没有执行` 开头。
-- `/api/health` 的 `sandbox` 字段给出 `enabled / available / enforcement / detail / repairHint`。
+Pilot transparently classifies the Windows backend as **`partial`** enforcement—never `full`:
 
-## 修复与回滚
+- NTFS hard links can expose an authorized file outside the workspace path;
+- Filesystem reads are unrestricted (write-only containment);
+- Directories whose ACLs were customized by other AppContainer tools may be unreadable from a Low-integrity process.
+
+`GET /api/health` reports `sandbox.enforcement: "partial"` honestly, and the Diagnostics UI reflects this exact status without claiming full VM-grade isolation.
+
+---
+
+## 3. Fail-Closed Behavior & Diagnostics
+
+If the sandbox runner binary is missing, token creation fails, the startup smoke probe fails, or ACL authorization cannot be applied:
+- The command **does not execute** and returns exit code **`127`**.
+- `stderr` includes structured `pilot-sandbox:` diagnostic lines.
+- The tool result returns an explicit sandbox establishment failure error rather than silently running unsandboxed.
+- `GET /api/health` exposes `sandbox.enabled`, `sandbox.available`, `sandbox.mode`, `sandbox.enforcement`, `sandbox.detail`, and `sandbox.repairHint` (also displayed live in **Settings → Diagnostics**).
+
+---
+
+## 4. Runner Placement & Build
+
+Build the native Windows runner from source with:
 
 ```powershell
-.\scripts\repair-windows-sandbox-acl.ps1 -Path "E:\Pilot" -AllowRoot "E:\Pilot"
+.\scripts\build-windows-sandbox.ps1
 ```
 
-脚本调用运行器的 `--repair-acl`：从目标向上逐级检查 `WRITE_DAC/WRITE_OWNER`，缺的补当前用户
-完全控制并回读验证，再对目标子树做有界扫描。只加权限、不改 owner、不删 deny、不跟 reparse point。
+Placement precedence:
+1. Explicit override via `PILOT_WINDOWS_SANDBOX_RUNNER`.
+2. `<dataDir>/bin/pilot-sandbox.exe` (preferred; relocate via `PILOT_DATA_DIR` if needed).
+3. Repository fallback `<repo>/.pilot/bin/pilot-sandbox.exe`.
 
-输出目录（默认 `<仓库>/.pilot/acl-repair`）：
+> **Important**: Never place `pilot-sandbox.exe` inside a directory carrying a **Low** integrity label. If the runner itself launches at Low integrity, it cannot update workspace ACLs (`SetNamedSecurityInfo` fails with error `5` / `ACCESS_DENIED`).
 
-| 文件 | 内容 |
-|---|---|
-| `acl-report.jsonl` | 每个目录的处理结果 + `recap`（含 `nextAction`） |
-| `acl-backup.jsonl` | 修复前的 DACL（SDDL） |
-| `acl-restore.ps1` | 按反向顺序回滚的命令（`--restore-acl <path> <sddl>`） |
+---
 
-修复后重跑原来失败的操作；仍然被拒且 `nextAction=stop` 时，说明有 deny ACE 或目录不归当前用户
-所有，需要用户手动处理（脚本不会删 deny、不会改 owner）。
+## 5. ACL Repair & Rollback
 
-修复还会遍历目标子树，把**缺能力 ACE 或 Low 标签**的目录补齐：SACL 受保护的历史目录不会继承
-工作区标签，漏掉就会写入被拒。扫描有上限，日志里出现 `truncated` 时，用仍然失败的那个更深路径
-再跑一次脚本即可（一次只修一条链，不动其它地方）。
+When a workspace or parent directory has missing `WRITE_DAC` / `WRITE_OWNER` permissions or protected historical subtrees that did not inherit the workspace capability ACE / Low label, run the repair helper:
 
-## 运行器放在哪
+```powershell
+.\scripts\repair-windows-sandbox-acl.ps1 -Path "C:\work\my-repo" -AllowRoot "C:\work\my-repo"
+```
 
-优先 `<数据目录>/bin/pilot-sandbox.exe`（数据目录可用 `PILOT_DATA_DIR` 指到别的盘），仓库
-`.pilot/bin` 只是兜底。**运行器不能放在带 Low 完整性标签的目录里**：那样它自己也会以 Low
-运行，连工作区的 ACL 都改不了（`SetNamedSecurityInfo` 返回 5）。
+What `--repair-acl` does safely:
+- Walks upward from the target path checking `WRITE_DAC` / `WRITE_OWNER`, grants current-user Full Control where missing, and reads back to verify.
+- Performs a bounded subtree scan to restore missing capability ACEs or Low labels on protected SACL subdirectories.
+- **Additive only**: never changes ownership, never deletes `DENY` ACEs, and never follows reparse points / junctions.
 
-## 命令沙箱模式
+Artifacts written to `<repo>/.pilot/acl-repair/` by default:
 
-设置 → 命令沙箱里有三档，默认「工作区可写」：
+| File | Contents |
+| --- | --- |
+| `acl-report.jsonl` | Per-directory outcome plus a `recap` entry (including `nextAction`) |
+| `acl-backup.jsonl` | Pre-repair DACLs recorded as SDDL strings |
+| `acl-restore.ps1` | Reverse-order rollback script invoking `--restore-acl <path> <sddl>` |
 
-| 模式 | 行为 |
-|---|---|
-| 只读 | 命令只能读；工作区和构建缓存都不可写，private temp 可写 |
-| 工作区可写（默认） | 工作区、构建缓存、本次私有临时目录可写，其它位置只读 |
-| 完全访问 | 不套沙箱，命令直接在本机执行（显式选择，工具结果会标明） |
+After repairing, re-run the failed command:
+- If `recap.nextAction=stop`, an explicit `DENY` ACE or foreign owner exists and requires manual administrator resolution.
+- If the scan hits its safety bound (`truncated`), re-run the script targeting the deeper failing subdirectory.
 
-接口：PUT /api/settings/sandbox，{"mode":"READ_ONLY"} 或 {"enabled":false}（兼容旧开关）。
-GET /api/settings 返回 sandboxMode；/api/health 的 sandbox.mode 同样返回当前模式。
+---
 
-## 项目级沙箱模式
+## 6. Three-Tier Command Sandbox Modes (Global → Project → Session)
 
-项目可以覆盖全局模式，优先级：会话显式覆盖 > 项目预设 > 全局设置。
+Pilot provides three command sandbox modes across all platforms, selectable in **Settings → Command Sandbox** and overridable per project and per session:
 
-- 项目编辑器里的「命令沙箱」四选一：继承全局 / 只读 / 工作区可写 / 完全访问。
-- 接口：项目创建、PATCH /api/projects/{id}、PUT /api/projects/{id}/security-preset 都接受
-  sandboxMode；旧字段 sandboxEnabled 仍兼容（true → 工作区可写，false → 完全访问）。
-- 数据库迁移 v5 增加 projects.sandbox_mode，旧 sandbox_enabled 自动回填；新写入两者保持同步，
-  回滚到旧版本仍能读到布尔值。
+| Mode | Behavior |
+| --- | --- |
+| `READ_ONLY` | Commands can only read; both workspace and build caches are read-only; only the run's private temp directory is writable. |
+| `WORKSPACE_WRITE` *(default)* | Workspace, linked project directories, build caches, and private temp directory are writable; all other paths are read-only. |
+| `FULL_ACCESS` | Runs directly on the host without OS sandboxing (explicit opt-in; labeled in tool outputs). |
 
-## 会话级沙箱模式
+### Resolution Precedence & APIs
 
-设置 → 命令沙箱 →「当前会话」可以给单个会话覆盖模式：继承项目/全局、只读、工作区可写、完全访问。
+Precedence is strictly **`SESSION > PROJECT > GLOBAL`**:
 
-- GET /api/sessions/{id}/sandbox-mode 返回 sandboxMode、sandboxEnabled 和来源
-  （SESSION / PROJECT / GLOBAL）。
-- PUT /api/sessions/{id}/sandbox-mode，body {"mode":"READ_ONLY"}；{"mode":"inherit"} 或
-  {"mode":null} 清除会话覆盖。
-- 优先级：会话覆盖 > 项目预设 > 全局默认；只影响该会话后续命令。
+- **Global**: `PUT /api/settings/sandbox` with `{"mode": "READ_ONLY"}` (or legacy `{"enabled": false}`). Read via `GET /api/settings` (`sandboxMode`) and `GET /api/health` (`sandbox.mode`).
+- **Project**: Project Editor offers `inherit` / `READ_ONLY` / `WORKSPACE_WRITE` / `FULL_ACCESS`. Supported on project creation, `PATCH /api/projects/{id}`, and `PUT /api/projects/{id}/security-preset` via `sandboxMode` (legacy `sandboxEnabled` stays synchronized via SQLite migration v5).
+- **Session**: **Settings → Command Sandbox → Current Session** overrides subsequent commands for that session only:
+  - `GET /api/sessions/{id}/sandbox-mode` returns `sandboxMode`, `sandboxEnabled`, and resolution source (`SESSION`, `PROJECT`, or `GLOBAL`).
+  - `PUT /api/sessions/{id}/sandbox-mode` accepts `{"mode": "READ_ONLY"}` or clears the override with `{"mode": "inherit"}` / `{"mode": null}`.
 
-工具层端到端：RunCommandToolTest.sandboxModeDecidesWhetherTheToolMayWriteTheWorkspace
-在 Windows 上真实跑两条命令——只读模式下写工作区被拒、工作区可写模式下同一命令成功，
-证明模式不只是参数，而是真的影响工具执行。
+Verified end-to-end on Windows via `RunCommandToolTest.sandboxModeDecidesWhetherTheToolMayWriteTheWorkspace` (confirming identical write commands are denied under `READ_ONLY` and succeed under `WORKSPACE_WRITE`).
 
-## 性能与工作目录
+---
 
-- 共享构建缓存（.m2 等）用固定的 cache SID 授权，不随工作区变化重复铺 ACL：首次授权可能较慢，
-  之后同一台机器上的新工作区只需授权工作区本身。实测第二次工具执行从 ~37s 降到 ~0.5s。
-- Windows 运行器支持 --workdir：工具的绝对工作目录不再被工作区根部覆盖。
-- 冒烟测试使用系统临时目录，且工作区与私有临时目录分开；修复了"临时目录放在工作区里"导致
-  smoke 永远失败的问题。
+## 7. Performance & Working Directory Fixes
+
+- **Shared Cache SID Reuse**: Shared build caches (such as `.m2`) are authorized once using a fixed cache SID rather than re-writing cache ACLs per workspace. Measured repeat tool execution time dropped from **~37s → ~0.5s**.
+- **Explicit `--workdir` Support**: The Windows runner supports `--workdir`, ensuring absolute working directories (such as linked extra project roots) are preserved instead of overwritten with the primary workspace root (`RunCommandToolTest.runsInExtraRootWhenWorkdirIsAbsolute`).
+- **Isolated Smoke Probe**: Startup smoke probes use a system temporary directory distinct from the workspace root, eliminating false smoke failures when temp paths overlapped workspace trees.
+
+---
+
+## Related Documentation
+
+- [Security & Privacy](security.md) — Full permission model and cross-platform sandbox overview
+- [Scope & Boundaries](scope.md) — Explicit `partial` sandbox non-guarantees
+- [Engineering Maturity & Improvement Status](improvement-status.md) — Test matrix covering Windows sandbox behavior
+- [Troubleshooting & FAQ](troubleshooting.md) — Resolving sandbox startup, exit code `127`, and ACL errors

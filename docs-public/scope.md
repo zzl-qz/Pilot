@@ -2,41 +2,52 @@
 
 [English](scope.md) | [简体中文](zh-CN/scope.md)
 
-> Last updated: 2026-11-27
+> Last updated: 2026-12-15
 
-This document answers one question directly: **what Pilot intentionally does NOT do.** Every boundary below reflects an architectural trade-off grounded in the codebase rather than generic boilerplate.
+This document answers one direct question: **what Pilot intentionally does NOT do.** Every boundary below reflects an architectural trade-off grounded in the real codebase rather than marketing disclaimers.
 
-## Target Audience
+---
 
-Pilot is built for **solo builders, students, indie developers, and independent engineers** who want an agent that keeps an auditable ledger of every change and check rather than asking them to blindly trust "Done!".
+## 1. Target Audience
+
+Pilot is built for **solo builders, students, indie developers, and independent engineers** who want a local-first AI workbench that keeps an auditable ledger of every change, command, and check—rather than asking them to blindly trust "Done!".
 
 Pilot intentionally excludes:
 
 | Out of Scope | Rationale |
 | --- | --- |
-| Enterprise teams | Teams already have PR review workflows, RBAC, and procurement compliance; Pilot does not build multi-user collaboration, RBAC, or enterprise audit pipelines. |
-| Non-technical zero-code users | Verification requires a real workspace and artifacts; Pilot starts from local repositories and workspaces rather than a hosted zero-setup SaaS. |
+| **Enterprise multi-user platforms** | Enterprise teams already rely on centralized PR review, RBAC, SSO, and compliance pipelines. Pilot does not implement multi-user accounts, RBAC, or tenant isolation. |
+| **Zero-code hosted SaaS** | Verification depends on real workspaces, local build/test toolchains, and inspectable artifacts rather than a hosted zero-setup web app. |
 
-## Explicit Non-Guarantees
+---
 
-| Non-Guarantee | Grounding |
+## 2. Explicit Non-Guarantees
+
+| Non-Guarantee | Grounding in Codebase |
 | --- | --- |
-| **Not smarter than your underlying model** | Reasoning quality comes from your configured model endpoint. Pilot's value is harness reliability, safety boundaries, and turning "done" into verifiable facts. |
-| **Not a multi-tenant VM sandbox** | macOS (Seatbelt) and Linux (bubblewrap) enable filesystem sandboxing for `run_command` by default, and hard redlines apply under `AUTO`, but local sandboxes do not replace VMs or dedicated OS accounts. |
-| **Windows native sandbox pending full physical verification** | `OsSandbox` defines a restricted-token Windows runner protocol (`scripts/build-windows-sandbox.ps1`), falling back transparently to the host process when unconfigured; full physical Windows validation is still in progress. |
-| **Office generation ≠ Microsoft Office layout parity** | Built-in preview & `office` generation handle structured DOCX/XLSX/PPTX/PDF creation and inspection, not complex macro/VBA or pixel-identical Office layouts. |
-| **No multi-tenant collaboration or public SaaS hosting** | Remote mode uses a single shared token without user/role/session isolation ([Security & Privacy](security.md)). |
-| **No unsupervised irreversible external actions** | Payment pages and high-risk command redlines always block or require explicit human confirmation. |
+| **Not smarter than your underlying model** | Reasoning quality comes from your configured model endpoint. Pilot's value is harness discipline, bounded safety, durable recovery, and turning completion claims into verifiable facts. |
+| **Not a multi-tenant VM sandbox** | macOS Seatbelt and Linux bubblewrap isolate filesystem writes by default, and Windows uses a fail-closed restricted-token + Low integrity runner (`partial` enforcement). Local OS sandboxes do **not** replace VMs, containers, or dedicated OS user accounts. |
+| **Windows sandbox is `partial`, not `full`** | The Windows restricted-token runner restricts writes (`WORKSPACE_WRITE` / `READ_ONLY`) while leaving reads and network unrestricted, and NTFS hard links remain a known OS boundary. `/api/health` explicitly reports `enforcement: "partial"`. See [Windows Command Sandbox](windows-sandbox.md). |
+| **Office generation ≠ Microsoft Office layout parity** | Built-in preview and the `office` tool (`poi-ooxml`, `pdfbox`) produce and inspect structured DOCX/XLSX/PPTX/PDF deliverables, not VBA macros or pixel-identical Office layouts. |
+| **No multi-tenant remote collaboration** | `PILOT_SECURITY_MODE=token` validates a single shared bearer token without per-user, per-role, or per-session authorization. See [Security & Privacy](security.md#6-remote-access). |
+| **No unsupervised irreversible external actions** | Payment/checkout pages, CAPTCHA/anti-bot gates, and hard command redlines always block or hand off to a human rather than executing autonomously. |
+| **No background push notifications on Android** | The Android companion (`0.2.7-preview`) syncs state when foregrounded and does not implement background OS push notifications; iOS is not currently in scope. |
 
-## Explicit Non-Coverage
+---
 
-- **Verification evidence only covers tracked artifacts**: Edits made outside Pilot's file tools (inside `run_command`, external editors, or manual tweaks) are never silently claimed as verified; prior evidence transitions to `STALE` or unverified.
-- **No blind replay of shell commands**: Evidence stores summaries and exit codes rather than blindly re-executing arbitrary past commands; re-verification runs a fresh session turn.
-- **Single-machine state**: Leases and schedules rely on local SQLite with no cross-machine cluster coordinator.
+## 3. Explicit Non-Coverage
 
-## Related Documents
+- **Verification only covers runtime-tracked artifacts**: Edits performed outside Pilot's file tools (inside shell commands, external editors, or manual tweaks) are never silently claimed as verified. Any change to a tracked file invalidates prior verification (`STALE`).
+- **No blind replay of historical commands**: `ValidationLedger` stores command records, exit codes, and workspace fingerprints rather than blindly re-running arbitrary historical shell commands during `POST /api/sessions/{id}/completion/verify`.
+- **Single-machine coordination**: Workspace directory leases, SQLite event storage, and scheduled tasks operate on one local machine with no distributed cluster coordinator.
+- **Orphaned child processes & mid-merge `SIGKILL`**: On hard kill of a command owner process, Pilot marks the task `INTERRUPTED` and records its PID without signaling unowned PIDs (to avoid PID reuse hazards). On `SIGKILL` mid-worktree merge, partial writes are not silently rolled back or retried. See [Reliability](reliability.md).
 
-- [Security & Privacy](security.md)
-- [User & Configuration Guide](user-guide.md)
-- [Verification Approach](verification-approach.md)
-- [Benchmarks & Verification](benchmarks.md)
+---
+
+## Related Documentation
+
+- [Security & Privacy](security.md) — Permission tiers, sandboxes, browser privacy, and remote access rules
+- [Windows Command Sandbox](windows-sandbox.md) — Detailed `partial` enforcement boundaries and ACL repair
+- [Verification Approach](verification-approach.md) — How runtime-native verification works
+- [Reliability: Persistence, Restart & Soak](reliability.md) — Crash boundaries and automated durability evidence
+- [Roadmap & Maturity Matrix](roadmap.md) — Current maturity by subsystem and deferred milestones

@@ -1,36 +1,75 @@
-# 完善状态（2026-12-13）
+# Engineering Maturity & Improvement Status
 
-这一轮按"沙箱模式 → 可靠性 → 子代理上限 → 索引评测 → 诊断"的顺序推进，下面是现在能拿出的证据。
+[English](improvement-status.md) | [简体中文](zh-CN/improvement-status.md)
 
-## 已完成
+> Last updated: 2026-12-15
 
-| 能力 | 现状 | 证据 |
+This status log tracks Pilot's core hardening track—**Command Sandbox Modes → Durability & Crash Recovery → Subagent Bounds → Code Index Scale → Diagnostics & Extensibility**—pairing each completed capability with its concrete automated test or empirical evidence.
+
+---
+
+## 1. Completed & Verified Capabilities
+
+| Capability | Current Status | Verification Evidence |
 | --- | --- | --- |
-| 沙箱模式 | 全局 / 项目 / 会话三层，只读、工作区可写、完全访问 | OsSandboxTest、PermissionSettingsTest、EffectivePermissionResolverTest、ProjectControllerTest、SessionApiTest、RunCommandToolTest 工具层端到端 |
-| fail-closed 与报告 | 运行器缺失/授权失败不执行，/api/health 与工具结果报 partial | OsSandboxTest、DiagnosticsExportControllerTest |
-| 沙箱性能 | 共享缓存固定 cache SID，第二次执行 ~37s → ~0.5s | 实测与 windows-sandbox.md |
-| 工作目录 | Windows 运行器支持 --workdir，绝对 workdir 不再被覆盖 | RunCommandToolTest.runsInExtraRootWhenWorkdirIsAbsolute |
-| 持久化/重启 | 事件序号连续、重启续写、并发会话不串号、工具账本可复用/拒绝复用 | ServerDurabilitySoakTest |
-| 中断恢复 | run / task / 子代理 / 等审批 / worktree 登记 | InterruptedRunRecoveryTest、TaskControlRecoveryTest、SubagentRecoveryTest、GitWorktreesRecoveryTest |
-| 进程清理 | 超时、手动 stop、manager 关闭、重启标记未归属 PID | CommandTaskManagerTest、RuntimeChaosStressTest |
-| 子代理上限 | 深度 3、步数 18、每 run spawn 6、并发 4 | 代码常量与 SubagentDualModeAndDepthTest |
-| 索引 | 300 文件缩比 + 真实仓库基线，跳过评测副本 | CodeIndexScaleTest、CodeIndexAndGraphTest、index-evaluation.md |
-| 诊断 | 导出包与诊断页都带运行时形态、数据/临时目录、沙箱模式/强度 | DiagnosticsExportControllerTest |
+| **3-Tier Sandbox Modes** | `READ_ONLY`, `WORKSPACE_WRITE`, and `FULL_ACCESS` across Global → Project → Session precedence (`SESSION > PROJECT > GLOBAL`). | `OsSandboxTest`, `PermissionSettingsTest`, `EffectivePermissionResolverTest`, `ProjectControllerTest`, `SessionApiTest`, `RunCommandToolTest` (end-to-end tool execution) |
+| **Fail-Closed Sandbox & Honest Reporting** | Missing runner or ACL authorization failure blocks command execution (exit `127`); `/api/health` and tool results report `partial` honestly on Windows. | `OsSandboxTest`, `DiagnosticsExportControllerTest` |
+| **Windows Sandbox Performance** | Fixed shared-cache SID avoids rewriting `.m2`/cache ACLs per workspace; repeat tool runs dropped from **~37s → ~0.5s**. | Measured baseline & [Windows Command Sandbox](windows-sandbox.md) |
+| **Absolute `--workdir` Preservation** | Windows runner supports `--workdir`, ensuring linked extra workspace roots are not overwritten by the primary root. | `RunCommandToolTest.runsInExtraRootWhenWorkdirIsAbsolute` |
+| **Persistence & Restart Continuity** | Gap-free monotonic event sequences across restarts, concurrent-session isolation, and fingerprint-checked tool-ledger reuse. | `ServerDurabilitySoakTest` |
+| **Interrupted State Recovery** | Clean recovery across active runs, task contracts, subagents, pending approvals, and vanished Git worktrees. | `InterruptedRunRecoveryTest`, `TaskControlRecoveryTest`, `SubagentRecoveryTest`, `GitWorktreesRecoveryTest` |
+| **Process Cleanup & Hard-Kill Safety** | Timeout, manual stop, manager shutdown, real process-level `SIGKILL` command-owner & mid-merge tests without signaling stale PIDs. | `CommandTaskManagerTest`, `CommandTaskManagerHardKillTest`, `GitWorktreesMergeCrashTest`, `RuntimeChaosStressTest` |
+| **Subagent Safety Caps** | Hard runtime ceilings: max depth **3**, max steps **18**, max spawns per run **6**, max concurrent subagents **4**. | Core runtime constants & `SubagentDualModeAndDepthTest` |
+| **Workspace Code Index** | Synthetic 300-file scale suite + real-repo 2,839-file baseline after excluding `.pilot-eval` and `.pilot-maintenance`. | `CodeIndexScaleTest`, `CodeIndexAndGraphTest`, [Code Index Evaluation](index-evaluation.md) |
+| **Live Diagnostics & Redacted Export** | Both **Settings → Diagnostics** and `GET /api/diagnostics/export` report runtime mode, `dataDir`, `tempDir`, sandbox mode, and enforcement level with recursive `SecretScrubber` redaction. | `DiagnosticsExportControllerTest` |
+| **Ego Lite & External Skill Discovery** | Built-in `ego-browser` skill + per-turn `/ego-browser` routing (`releaseTurnControl()`), 25 built-in skills, `~/.agents|~/.agent|~/.claude|~/.cursor/skills` discovery, and `/<name>` fallback. | `EgoBrowserBackendTest`, `BrowserModeTest`, `SkillCatalogTest`, `SkillServiceTest`, `pilot-web` unit suites |
 
-## 有意后置
+---
 
-- 真实 JVM kill 矩阵：CommandTaskManagerTest.restartMarksUnownedPidInterruptedWithoutSignallingIt
-  已覆盖"进程没了、元数据还在"的行为；再加真 kill 集成测试收益有限。
-- 打包 exe、自动更新、回滚：等产品阶段做。
-- 索引持久化 / mtime 快路径再优化：2,839 文件二次刷新约 2.2s，暂时够用。
-- macOS Seatbelt / Linux bwrap 的实机运行：本机只有 Windows，纯函数矩阵已覆盖参数生成。
+## 2. Intentionally Deferred Items
 
-## 复跑
+- **Expanded OS-wide JVM kill matrix**: Real process-level `SIGKILL` coverage is already in place for command owners (`CommandTaskManagerHardKillTest`) and worktree merges (`GitWorktreesMergeCrashTest`), alongside metadata recovery in `CommandTaskManagerTest`. Additional synthetic kill permutations have diminishing returns until crash-journal rollback is designed.
+- **Native signed installers, auto-update & automatic rollback**: Deferred to the formal product distribution stage (self-contained `jlink` desktop archives already exist via `scripts/package-desktop-release.mjs`).
+- **Persistent on-disk symbol index / `mtime` fast path**: Re-indexing 2,839 files currently takes ~2.2s, which is acceptable for medium-to-large repositories; persistent indexing is deferred until monorepo demand requires it.
+- **Physical multi-OS sandbox runs on every host**: Unit argument-generation matrices cover macOS Seatbelt and Linux bubblewrap; physical macOS/Linux verification is executed per platform CI and host runners rather than inferred from a single OS.
 
-``bash
-mvn -o -pl pilot-core -am -Dtest=OsSandboxTest,RunCommandToolTest,CodeIndexScaleTest \
+---
+
+## 3. Reproducing Verification Locally
+
+**macOS / Linux:**
+
+```sh
+./mvnw -o -pl pilot-core -am -Dtest=OsSandboxTest,RunCommandToolTest,CodeIndexScaleTest \
   -Dsurefire.failIfNoSpecifiedTests=false test
-mvn -o -pl pilot-server -am -Dtest=ServerDurabilitySoakTest,InterruptedRunRecoveryTest,SubagentRecoveryTest,GitWorktreesRecoveryTest,DiagnosticsExportControllerTest \
+
+./mvnw -o -pl pilot-server -am \
+  -Dtest=ServerDurabilitySoakTest,InterruptedRunRecoveryTest,SubagentRecoveryTest,GitWorktreesRecoveryTest,DiagnosticsExportControllerTest \
   -Dsurefire.failIfNoSpecifiedTests=false test
+
 node tools/soak-local.mjs --base http://127.0.0.1:9999 --seconds 30 --concurrency 4
-``
+```
+
+**Windows (PowerShell):**
+
+```powershell
+.\mvnw.cmd -o -pl pilot-core -am "-Dtest=OsSandboxTest,RunCommandToolTest,CodeIndexScaleTest" `
+  "-Dsurefire.failIfNoSpecifiedTests=false" test
+
+.\mvnw.cmd -o -pl pilot-server -am `
+  "-Dtest=ServerDurabilitySoakTest,InterruptedRunRecoveryTest,SubagentRecoveryTest,GitWorktreesRecoveryTest,DiagnosticsExportControllerTest" `
+  "-Dsurefire.failIfNoSpecifiedTests=false" test
+
+node tools/soak-local.mjs --base http://127.0.0.1:9999 --seconds 30 --concurrency 4
+```
+
+For a unified cross-module verification run, use `node scripts/dev-verify.mjs --quick` (or `--all`).
+
+---
+
+## Related Documentation
+
+- [Roadmap & Maturity Matrix](roadmap.md) — Subsystem maturity table and upcoming milestones
+- [Reliability: Persistence, Restart & Soak](reliability.md) — Detailed durability test coverage and crash boundaries
+- [Windows Command Sandbox](windows-sandbox.md) — Windows restricted-token sandbox design & ACL repair
+- [Code Index Evaluation](index-evaluation.md) — Symbol indexing scale and query latency measurements

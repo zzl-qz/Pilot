@@ -2,59 +2,74 @@
 
 [English](getting-started.md) | [简体中文](zh-CN/getting-started.md)
 
-> Last updated: 2026-11-27
+> Last updated: 2026-12-15
 
-Pilot runs locally by default: your model endpoint, workspace directory, and runtime data stay under your control. Before your first run, prepare a disposable test repository.
+Pilot runs locally by default: your workspace files, SQLite event history, file snapshots, and execution guardrails stay on your machine. Before trying Pilot on a production codebase, start with a disposable test repository so you can observe its approval cards, verification ledger, and checkpoints safely.
+
+---
 
 ## Prerequisites
 
-- 64-bit Windows, macOS, or Linux (automatic Linux runtime provisioning currently targets glibc distributions; musl is not auto-provisioned).
-- Git to clone the repository.
-- Internet access on first launch: the launcher provisions Java 25, Node.js 22, and desktop dependencies into Pilot's private cache (no pre-installed Maven required). For self-contained desktop installers without host Java, see [Release Packaging](../pilot-desktop/RELEASE_PACKAGING.md).
-- PowerShell or Command Prompt on Windows; Bash on macOS/Linux.
+| Requirement | Details |
+| --- | --- |
+| **Operating System** | 64-bit **macOS**, **Windows**, or **Linux**. Automatic Linux runtime provisioning targets **glibc** distributions (musl distributions such as Alpine are not auto-provisioned). |
+| **Git** | Required to clone the repository and enable Git status/diff/checkpoint features inside workspaces. |
+| **Shell** | Bash on macOS/Linux; PowerShell or Command Prompt on Windows. *(Do not run `start.sh` from Windows Git Bash—use `start.cmd` instead.)* |
+| **Network (first run)** | First launch automatically provisions **Java 25**, **Node.js 22**, and Electron desktop dependencies into Pilot's private cache (no system Maven required). |
+| **Optional: Android / Mobile Bridge** | **Java 21**, Gradle (wrapper included), and Android SDK are only needed if you build the optional Android companion app or mobile bridge. See [Android & Mobile Bridge](../pilot-mobile/README.md). |
+| **Optional: Self-Contained Desktop Build** | To package installers that bundle a trimmed JRE without host Java, see [Release Packaging](../pilot-desktop/RELEASE_PACKAGING.md). |
 
-Android SDK, Gradle, and Java 21 are only needed when building or testing the optional Android companion app; see [Android & Mobile Bridge](../pilot-mobile/README.md).
+---
 
-## Launch
+## 1. Clone and Launch
 
 ```sh
 git clone https://github.com/zzl-qz/Pilot.git
 cd Pilot
 ```
 
-macOS / Linux:
+### macOS / Linux
 
 ```sh
 bash start.sh
 ```
 
-Windows (PowerShell or Command Prompt):
+### Windows (PowerShell or Command Prompt)
 
 ```powershell
 .\start.cmd
 ```
 
-First-time provisioning may take a few minutes. The launcher builds and tests the server before starting and fails fast rather than serving a stale artifact. Once ready, open <http://localhost:9999> (Electron desktop also opens automatically when desktop dependencies are available).
+First-time provisioning downloads the managed toolchains, builds the frontend and backend, and runs startup checks before launching. Pilot fails fast on build failures rather than silently serving a stale artifact.
 
-To use a custom port if `9999` is occupied:
+When startup completes:
+- The local server listens on **`http://127.0.0.1:9999`** (loopback only).
+- The **Electron desktop workbench** launches automatically when desktop dependencies are available (`PILOT_DESKTOP_LAUNCH=true`). You can also open <http://localhost:9999> in any modern browser.
 
-```sh
-bash start.sh --server.port=10001
-```
+### Useful Launch Variations
 
-```powershell
-.\start.cmd --server.port=10001
-```
+| Goal | macOS / Linux | Windows (PowerShell) |
+| --- | --- | --- |
+| Custom port (if `9999` is busy) | `bash start.sh --server.port=10001` | `.\start.cmd --server.port=10001` |
+| Prepare runtime & build only (no start) | `PILOT_START_CHECK_ONLY=true bash start.sh` | `$env:PILOT_START_CHECK_ONLY="true"; .\start.cmd` |
+| Web-only (skip Electron window) | `PILOT_DESKTOP_LAUNCH=false bash start.sh` | `$env:PILOT_DESKTOP_LAUNCH="false"; .\start.cmd` |
+| Open a directory via CLI (when server is running) | `node scripts/pilot-cli.mjs open /path/to/repo` | `node scripts/pilot-cli.mjs open C:\work\repo` |
 
-## Choose a Workspace & Model
+---
 
-For your first trial, pick a disposable repository and switch the permission mode from `AUTO` to `ASK` or `READ_ONLY` (or press `Shift+Tab` in the composer to toggle message-level read-only `plan` mode; use `/review` for read-only code review or `/browser` for browser tasks). See [Security & Privacy](security.md#tool-permissions--local-execution) for permission rules and hard safety redlines.
+## 2. Configure a Model Provider
 
-Without an API key, select **Mock mode** in model settings to explore the workbench UI. Mock mode does not invoke a real model and cannot validate model accuracy.
+You can explore the workbench immediately without an API key, or connect a live cloud or local model.
 
-With a live model, pass environment variables in the same shell or configure multiple presets under **Settings → Model** (never place API keys inside your workspace or commit them to Git):
+### Option A: Mock Mode (No API Key)
 
-macOS / Linux:
+Open **Settings → Model** and select **Mock mode** to inspect the workbench UI, session states, approvals, and diff viewers. Mock mode does not call a real LLM and cannot validate code accuracy.
+
+### Option B: Cloud Model via Environment Variables or Settings
+
+Configure multiple named presets under **Settings → Model**, or pass environment variables when launching (never commit API keys into a workspace or Git):
+
+**macOS / Linux:**
 
 ```sh
 PILOT_MODEL_API_KEY="your-api-key" \
@@ -64,7 +79,7 @@ PILOT_WORKSPACE="/absolute/path/to/test-repo" \
 bash start.sh
 ```
 
-Windows PowerShell:
+**Windows (PowerShell):**
 
 ```powershell
 $env:PILOT_MODEL_API_KEY = "your-api-key"
@@ -74,13 +89,47 @@ $env:PILOT_WORKSPACE = "C:\work\sample-project"
 .\start.cmd
 ```
 
-Pilot supports **OpenAI Chat Completions**, **OpenAI Responses**, and **Anthropic Messages** (with native SSE streaming, Prompt Caching, usage accounting, and per-endpoint/per-model timeout & pricing configuration), as well as keyless local servers such as Ollama, LM Studio, llama.cpp, and vLLM.
+For persistent local development settings, place overrides in the git-ignored file `pilot-server/src/main/resources/application-local.yaml` (see [Configuration Reference](configuration.md)).
 
-## Local Data & Networking
+### Option C: Keyless Local Model Servers
 
-- The server listens on `http://localhost:9999` (`PILOT_SECURITY_MODE=local`, loopback only) by default.
-- SQLite session storage, attachments, snapshots, browser evidence, and traces are written to `.pilot/` under the repository root (overridable via `PILOT_DATA_DIR`). On POSIX filesystems, `.pilot/pilot.db` and request diagnostic dumps are restricted to `0600` (owner read/write only).
-- `.pilot/` contains local workspace context and run history. Inspect before backing up or sharing; for troubleshooting, use **Settings → Diagnostics** to export a redacted diagnostic bundle (`sanitized=true`).
-- Mobile pairing is optional and off by default. Read [Security & Privacy](security.md#remote-access) before enabling remote access.
+Leave `PILOT_MODEL_API_KEY` empty to omit authorization headers automatically—compatible with **Ollama**, **LM Studio**, **llama.cpp**, and **vLLM**.
 
-For provisioning internals, see [SOURCE_ENVIRONMENT.md](../SOURCE_ENVIRONMENT.md).
+Pilot natively supports three wire protocols with SSE streaming, Prompt Caching, usage tracking, and per-endpoint/per-model timeout & pricing configuration:
+- **OpenAI Chat Completions** (`/v1/chat/completions`)
+- **OpenAI Responses** (`/v1/responses`)
+- **Anthropic Messages** (`/v1/messages`)
+
+---
+
+## 3. Recommended First-Run Walkthrough
+
+1. **Select a disposable workspace**: Create a new project in the sidebar and bind your test repository folder.
+2. **Start conservative**: Switch the permission mode from the default `AUTO` to **`ASK`** or **`READ_ONLY`** while learning how approval cards work.
+3. **Try a read-only planning turn**: Press **`Shift+Tab`** in the composer (or prefix your prompt with `/plan`) to inspect files and produce a plan with all write/side-effect tools stripped out.
+4. **Execute and inspect verification**:
+   - Switch to `act` mode and ask Pilot to make a small change and run tests.
+   - Review inline diffs in the **Changes** panel or approval cards.
+   - Open the **Deliverables** panel to inspect the **Completion Bundle** and verify workspace fingerprints.
+5. **Test checkpoints**: Try rewinding a change via **Checkpoints** (code only, conversation only, or both) to confirm how pre-write snapshots protect workspace edits.
+
+![Pilot desktop workbench inbox view](images/pilot-inbox-desktop.png)
+
+---
+
+## 4. Local Data & Network Defaults
+
+- **Loopback only by default**: `PILOT_SECURITY_MODE=local` and `PILOT_SERVER_ADDRESS=127.0.0.1` keep Pilot unreachable from other machines on your network.
+- **Local runtime storage**: SQLite database (`.pilot/pilot.db` in WAL mode), attachments, snapshots, browser evidence, work products, and traces live in `.pilot/` under the launch directory (override with `PILOT_DATA_DIR`). On POSIX hosts, `pilot.db` and request dumps are restricted to `0600` (owner read/write only).
+- **Redacted diagnostics**: Use **Settings → Diagnostics** to inspect your live runtime environment and export a redacted diagnostic bundle (`sanitized=true`) before filing a bug report.
+- **Mobile pairing is opt-in**: Remote mobile bridging is off until you explicitly open **Connect Mobile** in the sidebar. Read [Security & Privacy](security.md#6-remote-access) before exposing Pilot beyond loopback.
+
+---
+
+## Related Documentation
+
+- [User Guide](user-guide.md) — Day-to-day workflows, slash commands, queueing, checkpoints, and preview
+- [Configuration Reference](configuration.md) — All YAML keys, environment variables, and `.pilot/` directory structure
+- [Security & Privacy](security.md) — Permission tiers, OS sandboxes, redaction, and remote access rules
+- [Troubleshooting & FAQ](troubleshooting.md) — Resolving startup, model, sandbox, or port issues
+- [SOURCE_ENVIRONMENT.md](../SOURCE_ENVIRONMENT.md) — Managed Java 25 / Node.js 22 provisioning internals

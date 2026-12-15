@@ -2,31 +2,47 @@
 
 [English](mobile-latency-measurement.md) | [简体中文](zh-CN/mobile-latency-measurement.md)
 
-> Last updated: 2026-11-27
+> Last updated: 2026-12-15
 
-Claims like "P2P direct preferred for lower latency" require comparable measurements across three network topologies:
+Claims such as *"P2P direct preferred for lower latency"* require comparable measurements across three distinct network topologies rather than loopback tests on one machine:
 
 | Scenario | Network Condition | Expected Behavior |
 | --- | --- | --- |
 | **A. Same LAN direct** | Phone and host on the same Wi-Fi | Fastest (~tens of ms connection setup) |
-| **B. Cross-network direct** | Cellular + remote host with hole-punching | Slower than LAN, still direct (no relay) |
-| **C. Relay fallback** | Symmetric NAT or strict firewall | Slowest; depends on relay geography |
+| **B. Cross-network direct** | Cellular + remote host with UDP hole-punching | Slower than LAN, still direct (no relay) |
+| **C. Relay fallback** | Symmetric NAT or strict corporate firewall | Slowest; depends on iroh relay geography |
 
-## Live Path Transparency
+---
 
-The mobile task header and Devices view render the actual active transport and RTT from `RemoteClient.pathLabel()` (e.g., `Direct · 12 ms` vs. `Relay · 68 ms`)—relayed traffic is never disguised as direct.
+## 1. Live Path Transparency
 
-## Running `--measure`
+The mobile task header and **Devices** view render the actual active transport and RTT reported by `RemoteClient.pathLabel()` (for example, `Direct · 12 ms` vs. `Relay · 68 ms`)—relayed traffic is never disguised as direct.
 
-`pilot-mobile/bridge` provides a repeatable `--measure` harness that establishes fresh connections `N` times against a host pairing ticket and reports exact nearest-rank percentiles (`p50`, `p95` using `ceil(0.95n)` without interpolation; missing RTTs remain `null`, never `0`):
+---
 
-```bash
+## 2. Running the `--measure` Harness
+
+`pilot-mobile/bridge` includes a repeatable `--measure` harness that establishes `N` fresh connections against a host pairing ticket and calculates exact nearest-rank percentiles (`p50` and `p95` using `ceil(0.95 * n)` without interpolation; missing RTT observations remain `null`, never `0`).
+
+> **Toolchain note**: Building `:bridge` requires **Java 21** (`pilot-mobile` Gradle toolchain).
+
+**macOS / Linux:**
+
+```sh
 cd pilot-mobile
 ./gradlew :bridge:installDist
-build/install/bridge/bin/bridge --measure <ticket> --samples 20 --label "A-LAN"
+bridge/build/install/bridge/bin/bridge --measure <ticket> --samples 20 --label "A-LAN"
 ```
 
-Example JSON output:
+**Windows (PowerShell):**
+
+```powershell
+cd pilot-mobile
+.\gradlew.bat :bridge:installDist
+.\bridge\build\install\bridge\bin\bridge.bat --measure <ticket> --samples 20 --label "A-LAN"
+```
+
+### Example JSON Output
 
 ```json
 {
@@ -39,9 +55,20 @@ Example JSON output:
 }
 ```
 
-- Never benchmark loopback endpoints on the same machine as "direct P2P".
+### Reporting Rules
+- Never benchmark loopback endpoints on the same host and report them as "direct P2P".
 - Always record device model, OS version, Wi-Fi/cellular band, geographic distance, and background traffic alongside the 20-sample JSON reports (`evaluation/MOBILE_LATENCY_<date>.md`).
 
-## Current Status
+---
 
-Measurement harness and percentile logic are implemented and unit-tested (`LatencyMeasureTest`, 5 tests). Physical three-network field captures remain pending real-device runs.
+## 3. Current Status
+
+The `--measure` harness and exact nearest-rank percentile calculation are implemented and unit-tested (`LatencyMeasureTest`, 5 tests). Standardized three-topology physical field capture tables remain pending full multi-network real-device benchmark runs.
+
+---
+
+## Related Documentation
+
+- [Mobile Approval End-to-End Demo](mobile-approval-demo.md) — End-to-end approval, disconnect, and receipt verification
+- [Deployment & Operations](deployment-and-operations.md#4-android-mobile-companion-operations) — Configuring `PILOT_MOBILE_MODE` and custom `PILOT_MOBILE_RELAY`
+- [Android & Mobile Bridge](../pilot-mobile/README.md) — Full Android companion build & bridge guide

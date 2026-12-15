@@ -1,83 +1,148 @@
-# User & Configuration Guide
+# User Guide
 
 [English](user-guide.md) | [简体中文](zh-CN/user-guide.md)
 
-> Last updated: 2026-11-27
+> Last updated: 2026-12-15
 
-This guide covers core workbench workflows, browser automation, model presets, scheduled tasks, backups, and environment variables. Start with [Getting Started](getting-started.md) for installation and read [Security & Privacy](security.md) before enabling remote access or external browser origins.
+This guide covers daily workflows in the Pilot workbench across Web and Electron Desktop: organizing projects and sessions, controlling execution modes and slash commands, handling approvals and mid-run corrections, reviewing code diffs and checkpoints, automating browsers, and managing models, schedules, and backups.
 
-## Projects, Sessions & Notes
+For first-time installation see [Getting Started](getting-started.md). For full environment variables and YAML settings see [Configuration Reference](configuration.md).
 
-- **Projects & Multi-Directory Workspaces**: Organize sessions under projects (up to 12 bound directories per project, selectable via native OS folder pickers or built-in server directory browser fallback). Each project tracks its initial Git baseline. Deleting a session or project cleans up its internal documents, exports, and managed browser evidence while leaving workspace source files untouched.
-- **Session Filtering & Coordination**: Filter sidebar sessions (`All / Active / Action Needed / Unread`), receive cross-session pending-approval banners, monitor concurrent sessions via the workspace coordination board (with lease handoff and deadlock/stall watchdogs), and open grouped shortcuts anytime via `Cmd/Ctrl + /`.
-- **Scratchpad Ideas**: Jot down session-scoped notes next to the composer while a run is active (never auto-sent); click any note to insert it back into the composer when ready.
+---
 
-## Active Runs & Execution Controls
+## 1. Projects, Sessions & Sidebar Navigation
 
-- **`plan` vs. `act` Modes (`Shift+Tab`)**: Toggle read-only planning (`plan`, stripping all write/side-effect tools at tool-assembly time and enforcing `READ_ONLY`) vs. execution (`act`), propagated per message including queued turns and resumes.
-- **Slash Commands, Built-In Skills & Subagents**: Type `/` for `/test`, `/fix`, `/run`, `/review` (read-only code review), `/browser`, `/explain`, and built-in skills (`/review-code`, `/triage`, `/refactor`, `/security`, `/tests`; overridable at project > user > built-in scope). Built-in multi-agent roles include `explorer` (read-only research), `reviewer` (read-only audit), and `verifier` (build/test verification), overridable via `.pilot/agents/`.
-- **Message Queueing & Attachments**: Queue follow-up tasks (carrying per-message `plan`/`act`, skills, attachments, and constraints/acceptance criteria) with independent queue pause/resume. Drag-and-drop or paste files (default 32 MiB/file, 64 MiB/message; configurable via `pilot.attachments.max-file-bytes` / `max-total-bytes`). Only PNG/JPEG/WebP/GIF are forwarded as vision images.
-- **Approvals, Corrections & Resilience**: File-edit approvals show inline diffs and support rejection reasons, batch low-risk approval, prefix allow rules, keyboard shortcuts (`Alt+1..9`, `Alt+Y`, `Alt+N`), and Electron always-on-top popout alerts. Mid-run **Correct Now** steers the active run without clobbering queued tasks. Built-in resilience handles HTTP 429/5xx tiered backoff (`Retry-After`), sleep/wake budget compensation, and bounded auto-reconnect on transient network drops.
-- **Context Compaction, Rules & Long-Term Memory**: Manual or automatic two-stage summarization compaction preserves warm Prompt Caching prefixes (optional `focus` hint). Project rules load `AGENTS.md` and `.pilot/rules` glob patterns. External memory indexes formal entries in `MEMORY.md`—the agent's `remember` tool writes reviewable drafts only, while `read_memory` performs keyless local multi-term weighted retrieval.
+### Projects & Multi-Directory Workspaces
+- Organize sessions under **Projects**, each binding **up to 12 directories** via native OS folder pickers or the built-in server directory browser fallback.
+- Every project records its initial Git baseline and supports project-level security/sandbox presets (`inherit`, `READ_ONLY`, `WORKSPACE_WRITE`, `FULL_ACCESS`).
+- Deleting a session or project removes its internal documents, exports, and managed browser evidence while leaving your workspace source files untouched.
 
-## Code Review, Diffs, Checkpoints & Universal Preview
+### Sidebar Session States & Filtering
+- Filter sessions by **`All` / `Active` / `Action Needed` / `Unread`**, pin priority threads, or archive finished work.
+- Each sidebar row displays a persistent right-aligned timestamp alongside compact status indicators:
+  - Active runs show a single-row spinner beside the timestamp.
+  - Pending approvals or user-choice prompts surface compact action capsules and cross-session banners.
+  - Paused, interrupted, failed, and unread sessions display minimal semantic icons; completed and canceled sessions stay visually quiet.
+- Monitor concurrent sessions operating on overlapping directories using the **Workspace Coordination Board** (exclusive directory leases with TTL expiration, lease handoff, and stall watchdogs).
+- Press **`Cmd/Ctrl + /`** anytime to open the grouped keyboard shortcut reference, or open the Command Palette for quick workspace/IDE/terminal actions.
 
-- **Code Intelligence Tools**: `code_symbol` (outline & cross-file definition search), `code_diagnostics` (Maven, Gradle, TypeScript/monorepo local `tsc`, Go, Python `pyright`/`ruff`, Rust `cargo check`), and parallel read-only Git tools (`git_status`, `git_diff`, `git_log`).
-- **Resilient File Edits & Checkpoints**: `edit_file` performs exact matching with unique trailing-whitespace/relative-indent fallback (rejecting ambiguous matches); `delete_file` and `move_file` integrate with pre-write snapshots. Checkpoints rewind **code only**, **conversation only**, or **both**, validating snapshot fingerprint chains first and refusing to overwrite conflicting manual edits.
-- **Changes Panel & Universal Preview**: Stage selected files and commit with UTF-8 safe `git commit --only -F -` (plus keyless deterministic commit-message drafting). Built-in zero-dependency preview renders syntax-highlighted code, PDF/images/audio/video, structured DOCX/XLSX/PPTX (with evaluated formula values), and `.zip`/`.jar`/`.war`/`.epub` manifests; the `office` tool creates and verifies XLSX/PPTX/DOCX/PDF deliverables.
+### Scratchpad Ideas & Doro Companion Workbench
+- **Scratchpad Ideas**: Capture session-scoped notes beside the composer while a run is active. Scratchpad notes are never auto-sent; click any note to insert it into the composer when ready.
+- **Doro Task Workbench**: The optional desktop/web companion pet provides quick access to an executable task workbench without interrupting your active thread.
 
-## Built-In Browser, Web Search & MCP
+---
 
-- **Browser Subagent (`browser_agent`)**: Isolated Playwright subagent (no `evaluate`, file, or shell access) supporting nested same-origin `iframe` and open Shadow DOM traversal, occlusion checks, HTML5/coordinate `drag`, visual `(x, y)` fallback, native dialog handling, dynamic `filechooser` uploads, and up to 50-step `batch` runs.
-- **In-Page Script Approval**: `evaluate` always asks before running JS in the page. Approve once with the card's **允许在 … 执行脚本** button to remember that site for the workspace (`browser(evaluate:https://host)` in `~/.pilot/workspace-allow.json`); the rule is action-scoped, revocable in Permissions settings, and never unlocks uploads, downloads, or sensitive pages.
-- **Take Control & Interactive Replays**: Permanent blue control border during automation with instant **Stop** preemption, human `handoff` for login/MFA/CAPTCHA/payment gates (payment automation is hard-blocked), and zero-dependency `.replay.json` recordings featuring `0.5x/1x/2x` playback, step timelines, and drag-box coordinate annotations sent back to the composer.
-- **Keyless-First Web Search & Fetch**: `web_search` runs out of the box via managed SearXNG (v4 keyless pool) with automatic fallback to public read-only APIs (Wikipedia, GitHub, StackOverflow, Hacker News, arXiv, OpenAlex), or optional API keys for Bocha, Tavily, Brave, Serper, or Exa. `web_fetch` decodes UTF-8/GBK/GB18030, extracts `<article>`/`<main>`, and re-validates SSRF boundaries on every redirect hop (max 5).
-- **MCP (`stdio` + Streamable HTTP / SSE)**: Supports `Mcp-Session-Id`, JSON and SSE responses, legacy SSE 405 fallback, one-click keyless templates (Filesystem, Fetch, Git, Memory, Sequential Thinking, Context7), and SHA-256 config + tool-definition pinning ([MCP Trust Model](design-mcp-trust.md)).
+## 2. Execution Controls: Modes, Slash Commands & Queues
 
-## Model Presets, Failover & Voice Input
+### `plan` vs. `act` Modes (`Shift+Tab`)
+Press **`Shift+Tab`** in the composer to toggle between:
+- **`plan` (Read-Only Planning)**: Strips all write and side-effect tools (including deferred tools) at tool-assembly time and enforces `READ_ONLY` permission checks.
+- **`act` (Execution)**: Enables workspace edits, commands, and browser actions subject to your active permission and sandbox settings.
 
-- **Keyless Local Models & Presets**: Empty API keys omit auth headers for native compatibility with Ollama, LM Studio, llama.cpp, and vLLM. Save and switch presets via Settings or the composer `ModelPicker`.
-- **Automatic Backup Failover**: Mark any preset as a fallback (e.g., cloud API → local Ollama) to seamlessly fail over on exhausted 429/401/402/403 or disconnects without altering global defaults (never blindly failing over on 400 bad requests, context overflow, or user cancel).
-- **Voice Input**: Supports `Auto`, keyless browser Web Speech API, or OpenAI-compatible / local `whisper.cpp` / `faster-whisper` transcription endpoints.
+The `plan`/`act` choice is attached **per message**, including queued follow-ups and resumed runs. Commands that inherently perform interactive actions—such as `/ego-browser` or invoking the `ego-browser` skill—automatically switch the turn into `act` mode.
 
-## Scheduled Tasks & Notifications
+### Slash Commands & Composer Chips
+Type `/` in the composer to pick built-in modes, quick prompts, or enabled skills. Selected modes and skills render as structured chips directly inside the composer.
 
-Schedules execute while the Pilot server is online, using each schedule's saved timezone with deterministic DST handling (repeated wall-clock times run once; skipped spring-forward times are skipped). Notifications support desktop alerts and `Idempotency-Key` webhooks (up to 6 delivery retries without re-running tasks).
-
-## Key Environment Variables
-
-Defaults live in [application.yaml](../pilot-server/src/main/resources/application.yaml); git-ignored local overrides belong in `pilot-server/src/main/resources/application-local.yaml`.
-
-| Variable | Purpose | Default |
+| Slash Command | Kind | Behavior |
 | --- | --- | --- |
-| `PILOT_MODEL_API_KEY` | Model API key | Empty (Mock mode or keyless local server) |
-| `PILOT_MODEL_ENDPOINT` | Model endpoint (OpenAI Chat / Responses, Anthropic Messages) | OpenAI Chat Completions URL |
-| `PILOT_MODEL_MODEL` | Provider model ID | `gpt-4o-mini` |
-| `PILOT_MODEL_PROMPT_CACHING` | Emit explicit `cache_control` breakpoints on compatible gateways | `false` (auto-managed on official Anthropic) |
-| `PILOT_MODEL_TIMEOUT_SECONDS` | Per-request total timeout (1–86400s; overridable per model in UI) | `900` |
-| `PILOT_MODEL_IDLE_TIMEOUT_SECONDS` | Stream idle timeout including TTFT (`0` = follow total) | `600` |
-| `PILOT_WORKSPACE` | Default workspace directory | Launch directory |
-| `PILOT_PERMISSION_MODE` | Permission tier (`AUTO` / `AUTO_EDIT` / `ASK` / `READ_ONLY`) | `AUTO` |
-| `PILOT_EXECUTION_COMMAND_NETWORK` | Allow outbound network inside macOS/Linux command sandbox | `true` |
-| `PILOT_BROWSER_ALLOW_HOSTS` / `PILOT_BROWSER_DENY_HOSTS` | Browser external host allowlist / denylist (`deny` wins) | Empty |
-| `PILOT_BROWSER_SENSITIVE_HOSTS` / `PILOT_BROWSER_SENSITIVE_ALLOW_HOSTS` | Extra sensitive auth domains & allowlist exceptions (payments non-overridable) | Empty |
-| `PILOT_BROWSER_MAX_DOWNLOAD_BYTES` | Browser single-file download limit in bytes | `0` (50 MiB default) |
-| `PILOT_BROWSER_CDP` | Loopback Chrome CDP debug endpoint | Empty (built-in Chromium) |
-| `PILOT_WEB_SEARCH_PROVIDER` | Search provider (`auto`/`bocha`/`tavily`/`brave`/`serper`/`exa`/`searxng`/`public`) | `auto` |
-| `PILOT_WEB_SEARCH_PROXY` | Outbound proxy for search & managed SearXNG (loopback always direct) | Empty |
-| `PILOT_DATA_DIR` | SQLite, snapshots, browser evidence, and trace directory | `.pilot/` |
-| `PILOT_RETENTION_DAYS` | Retention window for aged events/snapshots/traces | `0` (keep all) |
-| `PILOT_SECURITY_MODE` | `local` (loopback only) or `token` (shared bearer token) | `local` |
+| `/plan [goal]` | Mode | Read-only analysis and executable plan drafting before editing code |
+| `/goal [objective]` | Mode | Multi-step autonomous execution with independent completion verification |
+| `/review [scope]` | Mode | Fixed independent code-review protocol with read-only tools only |
+| `/browser [URL or task]` | Mode | Delegates web inspection or actions to the isolated `browser_agent` |
+| `/ego-browser [URL or task]` | Mode | Routes this turn's `browser_agent` to local **Ego Lite** without changing global browser settings |
+| `/teamwork [task]` | Mode | Splits complex tasks across parallel subagents in isolated Git worktrees with serial merge & review |
+| `/swarm [objective]` | Mode (Advanced) | Shared message-board coordination where subagents claim tasks and communicate via `@mention` |
+| `/pipeline [name args]` | Mode (Advanced) | Executes reusable multi-agent review or test-then-fix YAML pipelines |
+| `/grill-me [proposal]` | Mode | Strictly read-only interactive design interview asking one focused question at a time |
+| `/boost [problem]` | Mode | Multi-hypothesis deep reasoning with adversarial checks and a hypothesis ledger |
+| `/btw <question>` | Mode | Side-channel read-only question answered without interrupting or editing the main run |
+| `/effort <level> [task]` | Mode | Sets per-turn reasoning effort (`auto`, `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`) |
+| `/compact [focus]` | Mode | Runs immediate context compaction to reclaim context window space |
+| `/schedule [spec]` | Mode | Opens schedule management or drafts a recurring/one-shot schedule |
+| `/test`, `/fix`, `/run`, `/explain` | Quick Prompt | Expands into structured testing, failure-fixing, verification, or code-explanation prompts |
+| `/<skill-name>` | Skill | Activates any built-in, project, user, or external-compat skill (skills without an explicit `command` fall back to `/<name>`) |
 
-Response size caps: 32 MiB JSON, 64 MiB cumulative stream, 1,048,576 chars per SSE line, 64 KiB error body, 4 MiB model list/search response, 2 MiB `web_fetch`.
+For full rule and skill mechanics, see [Skills, Rules & Slash Commands](skills-and-rules.md).
 
-## Backups, Diagnostics & Offline Restore
+### Message Queueing, Steering & Attachments
+- **Follow-Up Queue**: Submit follow-up messages while a run is active. Each queued item preserves its own `plan`/`act` mode, attached skills, files, and acceptance criteria. You can pause/resume the queue, reorder items, edit drafts, or take back queued messages before dispatch.
+- **Mid-Run Steering (**Correct Now**)**: Steer an active run immediately without clobbering queued follow-up tasks.
+- **Attachments**: Drag-and-drop or paste files into the composer (default **32 MiB/file**, **64 MiB/message**; configurable via `pilot.attachments.*`). Only PNG, JPEG, WebP, and GIF images are forwarded as vision inputs; documents and archives are parsed/previewed safely.
 
-Use **Settings → Diagnostics** to trigger verified backups or export a redacted diagnostic bundle (`GET /api/diagnostics/export`, `sanitized=true`). For offline restore after stopping Pilot:
+### Approvals & Resilience
+- **Inline Diff Approvals**: Edit approvals display inline diffs and support rejection with a reason, batch low-risk approvals, workspace prefix allow rules, and keyboard shortcuts (`Alt+1..9`, `Alt+Y`, `Alt+N`).
+- **Desktop Popout Alerts**: When the Electron desktop window is unfocused or minimized, Pilot raises an always-on-top approval/choice alert with direct Approve/Reject actions plus OS dock/taskbar attention cues.
+- **Transient Fault Resilience**: Built-in retry handles HTTP 429/5xx tiered backoff (respecting `Retry-After`), sleep/wake budget compensation, and bounded SSE auto-reconnect with cursor replay.
 
-```text
-java --enable-native-access=ALL-UNNAMED -jar pilot-server.jar maintenance restore "--data-dir=<target>" "--backup=<backup>"
-java --enable-native-access=ALL-UNNAMED -jar pilot-server.jar maintenance restore "--data-dir=<target>" "--backup=<backup>" --apply
-```
+### Context Compaction, Rules & Long-Term Memory
+- **Two-Stage Context Compaction**: Manual (`/compact [focus]`) or automatic compaction protects warm Prompt Caching prefixes by keeping history append-only below 80% utilization and preserving active `use_skill` payloads during pruning.
+- **Project Rules & Memory**: Project rules load `AGENTS.md` (with `@import` and monorepo subdirectory support) and `.pilot/rules`. Long-term memory is kept in a separate budget via `MEMORY.md`: the agent's `remember` tool writes reviewable candidate drafts only, while `read_memory` performs keyless local weighted retrieval.
 
-The first command runs a preflight check; `--apply` switches cleanly while archiving prior data/WAL files for `maintenance rollback`. See the Chinese guide ([zh-CN/user-guide.md](zh-CN/user-guide.md)) for full workspace migration flags (`--workspace`, `--workspace-map`).
+---
+
+## 3. Code Intelligence, Diffs, Checkpoints & Preview
+
+### Built-In Code Intelligence & Git Tools
+- **`code_symbol`**: Workspace symbol outline and cross-file definition lookup backed by `CodeIndex` / `CodeGraph` (see [Code Index Evaluation](index-evaluation.md)).
+- **`code_diagnostics`**: Runs targeted local diagnostics for Maven, Gradle, TypeScript (including monorepo-local `tsc`), Go (`go vet`), Python (`pyright`/`ruff`), and Rust (`cargo check`).
+- **Read-Only Git & Isolated Worktrees**: Parallel `git_status`, `git_diff`, and `git_log` tools; isolated Git worktrees for parallel agent edits with explicit three-way merge handback.
+
+### Resilient Edits & Time-Travel Checkpoints
+- `edit_file` requires exact matches with a unique trailing-whitespace/relative-indent fallback (ambiguous matches are rejected). `delete_file` and `move_file` integrate with pre-write snapshots.
+- **Checkpoints** let you rewind **code only**, **conversation only**, or **both**. Before restoring files, Pilot validates snapshot fingerprint chains and refuses to silently overwrite conflicting manual edits made outside Pilot.
+
+### Changes Panel, Deliverables & Universal Preview
+- **Changes Panel**: Inspect workspace diffs, stage selected files, generate deterministic keyless commit messages, and commit using UTF-8 safe `git commit --only -F -`.
+- **Universal Zero-Dependency Preview**: Inspect syntax-highlighted code (CodeMirror 6), PDF (`pdfjs-dist`), images/audio/video, structured DOCX/XLSX/PPTX (including evaluated spreadsheet formula values), and `.zip`/`.jar`/`.war`/`.epub` archive manifests.
+- **Office Deliverables**: The `office` tool creates and verifies structured XLSX, PPTX, DOCX, and PDF work products directly inside the Deliverables panel.
+
+![Pilot work product preview](images/pilot-work-product-desktop.png)
+
+---
+
+## 4. Browser Automation, Web Search & MCP
+
+### Browser Engines & Subagent
+Pilot supports three browser engines configured in **Settings → Browser** (`PUT /api/settings/browser`):
+1. **`builtin` (default)**: Managed Playwright Chromium rendered inside the right-hand **Browser** panel with interactive mouse/keyboard control, Take Control preemption, human `handoff`, and `.replay.json` session recordings with drag-box coordinate annotations.
+2. **`cdp`**: Attaches to a loopback Chrome/Edge remote debugging port (`PILOT_BROWSER_CDP`) restricted strictly to configured `allow-hosts`.
+3. **`ego` (Ego Lite)**: Bridges to local `ego-browser` to reuse logged-in sessions while preserving Pilot's host policies, sensitive-page handoffs, and CDP destructive-call blocks. Even when your global engine is `builtin`, typing `/ego-browser` routes just that turn to Ego Lite.
+
+For in-page JS execution, `evaluate` always requests approval first; approving via the site-scoped button stores an action-scoped rule (`browser(evaluate:https://host)`) in `~/.pilot/workspace-allow.json` that never unlocks uploads, downloads, or sensitive pages.
+
+See [Browser Automation & Ego Lite](browser-automation.md) for the complete architecture and controls.
+
+### Keyless-First Web Search & Fetch
+- **`web_search`** works without API keys via a lazy-started local **SearXNG** instance with automatic fallback to public read-only APIs (Wikipedia, GitHub, StackOverflow, Hacker News, arXiv, OpenAlex). You can optionally configure keys for **Bocha**, **Tavily**, **Brave**, **Serper**, or **Exa** in **Settings → Search** or via environment variables.
+- **`web_fetch`** decodes UTF-8/GBK/GB18030 content, extracts `<article>`/`<main>`, enforces a 2 MiB body cap, and re-validates SSRF boundaries on every redirect hop (up to 5 hops).
+
+### MCP Servers
+- Supports both **`stdio`** and **Streamable HTTP / SSE** transports (`Mcp-Session-Id`, JSON/SSE replies, legacy SSE 405 fallback).
+- Includes one-click keyless templates (Filesystem, Fetch, Git, Memory, Sequential Thinking, Context7) and cryptographic config + tool-definition pinning ([MCP Trust Model](design-mcp-trust.md)).
+
+---
+
+## 5. Model Presets, Failover & Voice Input
+
+- **Presets & Picker**: Save multiple model presets (cloud + local) and switch from **Settings → Model** or the composer `ModelPicker`.
+- **Automatic Backup Failover**: Mark any preset as a fallback (for example, Cloud API → local Ollama). Pilot fails over on exhausted HTTP 429/401/402/403 or transport drops without mutating your global default—and never blindly fails over on 400 bad requests, context overflow, or user cancellation.
+- **Voice Input**: Choose `Auto`, keyless browser Web Speech API, or an OpenAI-compatible / local `whisper.cpp` / `faster-whisper` transcription endpoint (`PILOT_VOICE_MODEL`, `PILOT_VOICE_MAX_RECORDING_SECONDS`).
+
+---
+
+## 6. Scheduled Tasks, Notifications & Backups
+
+- **Schedules**: Run recurring or one-shot prompts while the Pilot server is online using each schedule's saved timezone with deterministic DST handling (repeated fall-back times run once; skipped spring-forward times are skipped).
+- **Notifications**: Desktop alerts plus `Idempotency-Key` webhooks with up to 6 delivery retries without re-running the underlying task.
+- **Backups & Diagnostics**: Trigger verified backups or download redacted diagnostic bundles (`sanitized=true`) under **Settings → Diagnostics**. For offline restore and rollback commands, see [Deployment & Operations](deployment-and-operations.md#6-backup-offline-restore--rollback).
+
+---
+
+## Related Documentation
+
+- [Configuration Reference](configuration.md) — Complete environment variables, YAML profiles, and `.pilot/` layout
+- [Skills, Rules & Slash Commands](skills-and-rules.md) — Custom skills, external skill discovery, and `AGENTS.md`
+- [Browser Automation & Ego Lite](browser-automation.md) — Browser engines, `/ego-browser`, replays, and privacy rules
+- [Completion Bundles, Policy-as-Code & Task Capsules](completion-capsule.md) — Auditing deliverables and handing off tasks
+- [Troubleshooting & FAQ](troubleshooting.md) — Common runtime issues and diagnostic steps
