@@ -405,9 +405,20 @@ html[data-theme] .composer-wrap.conversation-composer .composer-permission-optio
   text-align: start;
 }
 
-html[data-theme] .composer-wrap.conversation-composer .composer-permission-option > span:not([role="status"]),
-html[data-theme] .composer-wrap.conversation-composer .composer-permission-option > span:not([role="status"]) > span {
+html[data-theme] .composer-wrap.conversation-composer .composer-permission-option > span:not([role="status"]) {
   width: 100%;
+  min-width: 0;
+  display: flex;
+  white-space: normal;
+  overflow: visible;
+}
+
+/* Astryx Button 的图标与文字各包一层 span；只让文字层抢占剩余宽度，图标保持自身尺寸，
+   否则图标层 width:100% 会把文字挤成竖排。 */
+html[data-theme] .composer-wrap.conversation-composer .composer-permission-option > span:not([role="status"]) > span:last-child {
+  width: auto;
+  min-width: 0;
+  flex: 1 1 auto;
   display: flex;
   white-space: normal;
   overflow: visible;

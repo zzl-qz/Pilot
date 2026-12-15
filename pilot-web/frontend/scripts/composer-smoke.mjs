@@ -327,6 +327,14 @@ async function run(page, name) {
   assert.equal(plusMenu.position,'absolute','+ 工具菜单要浮出而不是占用工具栏布局');
   assert.doesNotMatch(plusMenu.background,/rgba\([^)]*,\s*0\)/,'+ 工具菜单需要不透明面板背景');
   assert.ok(plusMenu.width >= 200 && plusMenu.height >= 120,`+ 工具菜单尺寸异常：${plusMenu.width}x${plusMenu.height}`);
+  const optionLayout = await page.locator('#composer-plus-menu .composer-permission-option').first().evaluate(el => {
+    const text = el.querySelector('.composer-permission-text');
+    const title = el.querySelector('.composer-permission-text > strong');
+    return { textWidth: text.getBoundingClientRect().width, titleHeight: title.getBoundingClientRect().height, height: el.getBoundingClientRect().height };
+  });
+  assert.ok(optionLayout.textWidth >= 120, `+ 工具菜单文字区不能被打图标挤成竖排：width=${optionLayout.textWidth}`);
+  assert.ok(optionLayout.titleHeight <= 28, `+ 工具菜单标题应保持单行：height=${optionLayout.titleHeight}`);
+  assert.ok(optionLayout.height <= 72, `+ 工具菜单单项高度异常：${optionLayout.height}`);
   const barHeightAfter = await page.locator('.composer-bar').evaluate(el => el.getBoundingClientRect().height);
   assert.equal(barHeightAfter,barHeightBefore,'+ 工具菜单不能撑高工具栏');
   await page.locator('#composer-plus-chip').click();
