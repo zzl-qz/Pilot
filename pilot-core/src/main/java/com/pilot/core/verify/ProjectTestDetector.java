@@ -71,6 +71,25 @@ public final class ProjectTestDetector {
         return detectAll(workspace, changedFiles, windows).getFirst();
     }
 
+    /** 自动探测工作区与受影响模块中可用的端到端 / 集成 / 冒烟测试套件。 */
+    public static List<DetectedTestSuite> detectE2eSuites(Path workspace) {
+        return detectE2eSuites(workspace, List.of(), HostOs.isWindows());
+    }
+
+    public static List<DetectedTestSuite> detectE2eSuites(Path workspace, Collection<String> changedFiles) {
+        return detectE2eSuites(workspace, changedFiles, HostOs.isWindows());
+    }
+
+    public static List<DetectedTestSuite> detectE2eSuites(Path workspace, Collection<String> changedFiles,
+        boolean windows) {
+        return E2eSuiteDetector.detectE2eSuites(workspace, changedFiles, windows);
+    }
+
+    /** 判断本轮改动是否触及前端 UI 页面/组件/样式或 Web Controller / 路由 / API 端点。 */
+    public static boolean requiresLiveUiE2e(Collection<String> changedFiles) {
+        return E2eSuiteDetector.requiresLiveUiE2e(changedFiles);
+    }
+
     /** 按最近的项目清单归属改动，顺序稳定。自定义命令由项目明确指定，覆盖整个工作区。 */
     public static List<DetectedTestSuite> detectAll(Path workspace, Collection<String> changedFiles, boolean windows) {
         if (workspace == null || !Files.isDirectory(workspace)) {
@@ -147,8 +166,11 @@ public final class ProjectTestDetector {
         }
     }
 
-    /** 先用改动的文件类型和同目录清单配对。无法判定归属时沿用项目默认入口。 */
-    private static String affectedEcosystem(Path directory, String path) {
+    static boolean isIgnoredDir(String name) {
+        return IGNORED_DIRS.contains(name);
+    }
+
+    static String affectedEcosystem(Path directory, String path) {
         String normalized = path.strip().replace('\\', '/').toLowerCase(Locale.ROOT);
         String file = normalized.substring(normalized.lastIndexOf('/') + 1);
         if (file.matches(".*\\.(?:[cm]?[jt]sx?|vue|svelte|css|scss)|package(?:-lock)?\\.json")
@@ -174,7 +196,7 @@ public final class ProjectTestDetector {
         return "auto";
     }
 
-    private static Path projectForFile(Path root, String raw) {
+    static Path projectForFile(Path root, String raw) {
         if (!VerificationCheck.isVerifiableFile(raw)) {
             return null;
         }
@@ -212,14 +234,14 @@ public final class ProjectTestDetector {
             hasTests ? "检测到受影响 Maven 模块（" + moduleList + "）与单元测试" : "检测到 Maven 模块（" + moduleList + "），但尚无单元测试文件", root);
     }
 
-    private static boolean hasOwnProjectManifest(Path dir) {
+    static boolean hasOwnProjectManifest(Path dir) {
         return Files.isRegularFile(dir.resolve("package.json")) || Files.isRegularFile(dir.resolve("go.mod"))
             || Files.isRegularFile(dir.resolve("pom.xml")) || Files.isRegularFile(dir.resolve("Gemfile"))
             || Files.isRegularFile(dir.resolve("Cargo.toml")) || hasPythonManifest(dir) || hasGradleManifest(dir)
             || Files.isRegularFile(dir.resolve("Package.swift"));
     }
 
-    private static boolean hasGradleManifest(Path root) {
+    static boolean hasGradleManifest(Path root) {
         return Files.isRegularFile(root.resolve("build.gradle"))
             || Files.isRegularFile(root.resolve("build.gradle.kts"));
     }
@@ -372,7 +394,7 @@ public final class ProjectTestDetector {
         return new DetectedTestSuite("unknown", "", false, "未识别到项目测试配置文件与现有测试，请先编写可运行的测试并配置测试入口", root);
     }
 
-    private static String detectNodePackageManager(Path root, boolean windows) {
+    static String detectNodePackageManager(Path root, boolean windows) {
         if (Files.isRegularFile(root.resolve("pnpm-lock.yaml"))) {
             return windows ? "pnpm.cmd" : "pnpm";
         }
@@ -386,23 +408,25 @@ public final class ProjectTestDetector {
     }
 
     private static String mavenCommand(Path root, boolean windows) {
+        return mavenGoalCommand(root, "test", windows);
+    }
+
+    static String mavenGoalCommand(Path root, String goal, boolean windows) {
         if (windows && Files.isRegularFile(root.resolve("mvnw.cmd"))) {
-            return "mvnw.cmd test";
+            return "mvnw.cmd " + goal;
         }
-        if (!windows && Files.isRegularFile(root.resolve("mvnw"))) {
-            return "./mvnw test";
-        }
-        return "mvn test";
+        return (!windows && Files.isRegularFile(root.resolve("mvnw")) ? "./mvnw " : "mvn ") + goal;
     }
 
     private static String gradleCommand(Path root, boolean windows) {
+        return gradleTaskCommand(root, "test", windows);
+    }
+
+    static String gradleTaskCommand(Path root, String task, boolean windows) {
         if (windows && Files.isRegularFile(root.resolve("gradlew.bat"))) {
-            return "gradlew.bat test";
+            return "gradlew.bat " + task;
         }
-        if (!windows && Files.isRegularFile(root.resolve("gradlew"))) {
-            return "./gradlew test";
-        }
-        return "gradle test";
+        return (!windows && Files.isRegularFile(root.resolve("gradlew")) ? "./gradlew " : "gradle ") + task;
     }
 
     /** 仅在命令直接使用当前项目脚本时核对脚本内容，不推断组合命令或读取工作区外的文件。 */
@@ -421,7 +445,7 @@ public final class ProjectTestDetector {
         return isPlaceholderNpmTest(readPackageJsonScript(manifest, script.group(1)));
     }
 
-    private static boolean isPlaceholderNpmTest(String script) {
+    static boolean isPlaceholderNpmTest(String script) {
         String lower = script.strip().toLowerCase(Locale.ROOT);
         if (lower.contains("no test specified") || lower.matches("(?:true|false|exit [01]|echo(?: [^&|;]*)?)")) {
             return true;
@@ -435,7 +459,7 @@ public final class ProjectTestDetector {
     }
 
     @SuppressWarnings("unchecked")
-    private static String readPackageJsonScript(Path packageJson, String scriptName) {
+    static String readPackageJsonScript(Path packageJson, String scriptName) {
         try {
             Map<String, Object> root =
                 Jsons.mapper().readValue(Files.readString(packageJson, StandardCharsets.UTF_8), Map.class);
@@ -450,51 +474,18 @@ public final class ProjectTestDetector {
         return "";
     }
 
-    @SuppressWarnings("unchecked")
     private static String readConfiguredTestCommand(Path root) {
-        for (Path candidate : List.of(root.resolve(".pilot/settings.local.json"),
-            root.resolve(".pilot/settings.json"))) {
-            if (!Files.isRegularFile(candidate)) {
-                continue;
-            }
-            try {
-                Map<String, Object> map =
-                    Jsons.mapper().readValue(Files.readString(candidate, StandardCharsets.UTF_8), Map.class);
-                String direct = nestedString(map, "verification", "testCommand");
-                if (!direct.isBlank()) {
-                    return direct;
-                }
-                String fallback = nestedString(map, "quality", "testCommand");
-                if (!fallback.isBlank()) {
-                    return fallback;
-                }
-            } catch (IOException | RuntimeException e) {
-                LOG.debug("解析 {} 自定义测试命令失败: {}", candidate, e.getMessage());
-            }
-        }
-        return "";
+        return E2eSuiteDetector.readConfiguredCommand(root, "testCommand");
     }
 
-    private static String nestedString(Map<?, ?> root, String section, String key) {
-        if (root == null) {
-            return "";
-        }
-        Object sub = root.get(section);
-        if (sub instanceof Map<?, ?> nested) {
-            Object val = nested.get(key);
-            return val == null ? "" : String.valueOf(val).strip();
-        }
-        return "";
-    }
-
-    private static boolean hasPythonTestFiles(Path root) {
+    static boolean hasPythonTestFiles(Path root) {
         return hasMatchingFiles(root, path -> {
             String name = path.getFileName().toString().toLowerCase(Locale.ROOT);
             return name.endsWith(".py") && (name.startsWith("test_") || name.endsWith("_test.py"));
         });
     }
 
-    private static boolean isNodeTestFile(Path path) {
+    static boolean isNodeTestFile(Path path) {
         String norm = path.toString().replace('\\', '/').toLowerCase(Locale.ROOT);
         String name = path.getFileName().toString().toLowerCase(Locale.ROOT);
         return name.contains(".test.") || name.contains(".spec.") || norm.contains("/__tests__/");
@@ -544,7 +535,7 @@ public final class ProjectTestDetector {
         }
     }
 
-    private static boolean hasMatchingFiles(Path root, Predicate<Path> matcher) {
+    static boolean hasMatchingFiles(Path root, Predicate<Path> matcher) {
         if (root == null || !Files.isDirectory(root)) {
             return false;
         }
@@ -579,7 +570,7 @@ public final class ProjectTestDetector {
         return found[0];
     }
 
-    private static boolean fileContains(Path file, String needle) {
+    static boolean fileContains(Path file, String needle) {
         if (!Files.isRegularFile(file)) {
             return false;
         }
