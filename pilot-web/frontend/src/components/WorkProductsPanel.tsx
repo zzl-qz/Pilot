@@ -412,8 +412,9 @@ function ProductDetail({ session, product }: { session: string; product: S.WorkP
   const isSvgProduct = Boolean(preview?.format === 'svg' || /\.svg$/i.test(product.filename));
   const isImageProduct = Boolean(preview?.format === 'image' || /\.(png|jpe?g|webp)$/i.test(product.filename));
   const isMarkdownProduct = Boolean(preview?.format === 'markdown' || /\.(md|markdown|mdx)$/i.test(product.filename));
+  const isOfficeProduct = Boolean(resolveRichOfficeKind(product.filename));
   const canOpenPreviewCanvas = Boolean(product.sourcePath || ((isHtmlProduct || isSvgProduct || isMarkdownProduct) && preview?.text));
-  const isLongPreview = Boolean(!isImageProduct && !isHtmlProduct && !isSvgProduct && (preview?.text?.length || 0) > 1200);
+  const isLongPreview = Boolean(!isImageProduct && !isHtmlProduct && !isSvgProduct && !isOfficeProduct && (preview?.text?.length || 0) > 1200);
 
   const openInPreviewCanvas = () => {
     const sourcePath = String(product.sourcePath || '').trim();

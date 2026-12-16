@@ -9,7 +9,9 @@ export function resolveRichOfficeKind(fileName?: string, structuredKind?: string
   if (structuredKind === 'docx' || structuredKind === 'xlsx' || structuredKind === 'pptx') {
     return structuredKind;
   }
-  const ext = (fileName || '').split('.').pop()?.toLowerCase() ?? '';
+  const base = (fileName || '').split(/[\\/]/).pop()?.split(/[?#]/)[0] ?? '';
+  const dot = base.lastIndexOf('.');
+  const ext = dot > 0 ? base.slice(dot + 1).toLowerCase() : '';
   if (ext === 'docx') return 'docx';
   if (ext === 'xlsx' || ext === 'xls') return 'xlsx';
   if (ext === 'pptx') return 'pptx';
@@ -19,6 +21,7 @@ export function resolveRichOfficeKind(fileName?: string, structuredKind?: string
 interface OfficePreviewProps {
   structured?: UniversalStructuredPreview | null;
   rawUrl?: string;
+  cacheKey?: string;
   fileName?: string;
   kind?: string;
   fallbackText?: string;
@@ -29,6 +32,7 @@ interface OfficePreviewProps {
 export function OfficePreview({
   structured,
   rawUrl,
+  cacheKey,
   fileName,
   kind,
   fallbackText,
@@ -42,6 +46,7 @@ export function OfficePreview({
           <OfficeRichViewer
             kind={richKind}
             rawUrl={rawUrl}
+            cacheKey={cacheKey}
             fileName={fileName}
             structured={structured}
             fallbackText={fallbackText}

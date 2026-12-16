@@ -993,6 +993,7 @@ export function PreviewPanel() {
         <OfficePreview
           structured={data.structured}
           rawUrl={rawUrl || undefined}
+          cacheKey={data.sha256 || undefined}
           fileName={activePath || undefined}
           kind={kind}
         />
