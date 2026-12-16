@@ -15,7 +15,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.UUID;
 
 import com.pilot.core.session.model.Session;
 import com.pilot.core.session.repository.SessionRepository;
@@ -120,7 +119,7 @@ public final class SessionDelegationService {
             Checks.isTrue(!master.id().equals(worker.id()),
                 () -> new CoordinationRefusedException(CoordinationRefusedException.DENIED, worker.id(), null,
                     "不能将任务委派给自己"));
-            if (!command.worktreeIsolated() || !Objects.equals(master.projectId(), worker.projectId())) {
+            if (!SessionDelegation.isAuthorizedWorktreeBypass(master, worker, command.worktreeIsolated(), scopes)) {
                 requireSharedScope(master, worker);
             }
             Checks.isTrue(!wouldCreateCycleLocked(master.id(), worker.id()),
@@ -138,11 +137,12 @@ public final class SessionDelegationService {
                 Instant now = clock.instant();
                 String resolvedWorkspace = !command.workspace().isEmpty() ? command.workspace()
                     : Copies.firstNonBlank(worker.workspace(), master.workspace());
-                String resolvedTitle = command.title().isEmpty() ? deriveTitle(normalizedObjective) : command.title();
+                String resolvedTitle =
+                    command.title().isEmpty() ? SessionDelegation.deriveTitle(normalizedObjective) : command.title();
                 String projectId = master.projectId() != null ? master.projectId() : worker.projectId();
                 String workerStatus = worker.status() == null ? "" : worker.status().name();
-                result = new SessionDelegation(newId(), projectId, master.id(), worker.id(), resolvedTitle,
-                    normalizedObjective, objectiveHash, command.acceptanceCriteria(), resolvedWorkspace,
+                result = new SessionDelegation(SessionDelegation.newId(), projectId, master.id(), worker.id(),
+                    resolvedTitle, normalizedObjective, objectiveHash, command.acceptanceCriteria(), resolvedWorkspace,
                     command.worktreeIsolated(), SessionDelegationStatus.PENDING, command.autoRetry(), 0,
                     command.maxRetries(), 0, command.maxNudges(), "", "", workerStatus, now, null, null, now, now,
                     null);
@@ -200,7 +200,7 @@ public final class SessionDelegationService {
                 : SessionDelegation.truncate(Copies.trimmed(resultSummary), SessionDelegation.MAX_SUMMARY_LENGTH);
             String resolvedError = errorDetail == null ? current.errorDetail()
                 : SessionDelegation.truncate(Copies.trimmed(errorDetail), SessionDelegation.MAX_ERROR_LENGTH);
-            Instant resolvedActivity = resolveActivityAt(current.lastActivityAt(), lastActivityAt);
+            Instant resolvedActivity = SessionDelegation.resolveActivityAt(current.lastActivityAt(), lastActivityAt);
             boolean stateChanged =
                 resolvedStatus != current.status() || !resolvedWorkerStatus.equals(current.lastWorkerStatus())
                     || !resolvedSummary.equals(current.resultSummary()) || !resolvedError.equals(current.errorDetail());
@@ -235,7 +235,8 @@ public final class SessionDelegationService {
                 SessionDelegation current = delegations.get(index);
                 Instant now = clock.instant();
                 if (current.status() == SessionDelegationStatus.RUNNING && current.nudgeCount() < current.maxNudges()
-                    && cooldownElapsed(current.lastNudgedAt(), cooldown, DEFAULT_NUDGE_COOLDOWN, now)) {
+                    && SessionDelegation.cooldownElapsed(current.lastNudgedAt(), cooldown, DEFAULT_NUDGE_COOLDOWN,
+                        now)) {
                     SessionDelegation updated = current.withNudgeRecorded(now);
                     delegations.set(index, updated);
                     event = updated.toEvent(WorkspaceEventType.DELEGATION_UPDATED,
@@ -288,7 +289,7 @@ public final class SessionDelegationService {
                 SessionDelegation current = delegations.get(index);
                 Instant now = clock.instant();
                 if (current.retryableStatus() && current.autoRetry() && current.retryCount() < current.maxRetries()
-                    && cooldownElapsed(current.lastRetriedAt(), cooldown, DEFAULT_RETRY_COOLDOWN, now)
+                    && SessionDelegation.cooldownElapsed(current.lastRetriedAt(), cooldown, DEFAULT_RETRY_COOLDOWN, now)
                     && canReactivateLocked(current)) {
                     SessionDelegation updated = current.withRetryRecorded(now);
                     delegations.set(index, updated);
@@ -405,6 +406,16 @@ public final class SessionDelegationService {
         }
     }
 
+    /** 只读预检主会话是否允许按该指纹唤醒（复核去重与 10 分钟 12 次滑动窗口，不落盘、不消耗额度）。 */
+    public boolean canAcquireMasterWakeup(String masterSessionId, String digest) {
+        if (masterSessionId == null || masterSessionId.isBlank() || digest == null || digest.isBlank()) {
+            return false;
+        }
+        synchronized (lock) {
+            return canAcquireWakeupLocked(masterSessionId.strip(), digest.strip(), clock.instant());
+        }
+    }
+
     /** 主会话唤醒去重与滑动 10 分钟窗口熔断闸门（最多放行 12 次），通过后持久化已通知指纹。 */
     public boolean tryAcquireMasterWakeup(String masterSessionId, String digest) {
         if (masterSessionId == null || masterSessionId.isBlank() || digest == null || digest.isBlank()) {
@@ -413,23 +424,30 @@ public final class SessionDelegationService {
         String master = masterSessionId.strip();
         String cleanDigest = digest.strip();
         synchronized (lock) {
-            if (cleanDigest.equals(masterNotifiedDigests.get(master))) {
-                return false;
-            }
             Instant now = clock.instant();
-            Instant cutoff = now.minus(MASTER_WAKEUP_WINDOW);
-            Deque<Instant> timestamps = masterWakeupHistory.computeIfAbsent(master, ignored -> new ArrayDeque<>());
-            while (!timestamps.isEmpty() && !timestamps.peekFirst().isAfter(cutoff)) {
-                timestamps.removeFirst();
-            }
-            if (timestamps.size() >= MAX_MASTER_WAKEUPS_PER_WINDOW) {
+            if (!canAcquireWakeupLocked(master, cleanDigest, now)) {
                 return false;
             }
-            timestamps.addLast(now);
+            masterWakeupHistory.computeIfAbsent(master, ignored -> new ArrayDeque<>()).addLast(now);
             masterNotifiedDigests.put(master, cleanDigest);
             persistLocked();
             return true;
         }
+    }
+
+    private boolean canAcquireWakeupLocked(String master, String cleanDigest, Instant now) {
+        if (cleanDigest.equals(masterNotifiedDigests.get(master))) {
+            return false;
+        }
+        Instant cutoff = now.minus(MASTER_WAKEUP_WINDOW);
+        Deque<Instant> timestamps = masterWakeupHistory.get(master);
+        if (timestamps == null) {
+            return true;
+        }
+        while (!timestamps.isEmpty() && !timestamps.peekFirst().isAfter(cutoff)) {
+            timestamps.removeFirst();
+        }
+        return timestamps.size() < MAX_MASTER_WAKEUPS_PER_WINDOW;
     }
 
     private void enforceDepthAndFanoutLocked(String masterId, String workerId) {
@@ -562,27 +580,5 @@ public final class SessionDelegationService {
         if (event != null) {
             events.publish(event);
         }
-    }
-
-    private static boolean cooldownElapsed(Instant last, Duration cooldown, Duration fallback, Instant now) {
-        Duration effective = cooldown == null || cooldown.isNegative() ? fallback : cooldown;
-        return last == null || !last.plus(effective).isAfter(now);
-    }
-
-    private static Instant resolveActivityAt(Instant current, Instant candidate) {
-        if (candidate == null) {
-            return current;
-        }
-        return current == null || candidate.isAfter(current) ? candidate : current;
-    }
-
-    private static String deriveTitle(String objective) {
-        int newline = objective.indexOf('\n');
-        String firstLine = newline < 0 ? objective : objective.substring(0, newline).strip();
-        return SessionDelegation.truncate(firstLine, 80);
-    }
-
-    private static String newId() {
-        return "del_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
     }
 }

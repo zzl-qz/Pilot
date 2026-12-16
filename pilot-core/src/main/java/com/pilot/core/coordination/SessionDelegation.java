@@ -1,13 +1,20 @@
 package com.pilot.core.coordination;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.HexFormat;
 import java.util.Objects;
+import java.util.UUID;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.pilot.core.session.model.Session;
 import com.pilot.kit.util.Checks;
 import com.pilot.kit.util.Copies;
 
@@ -164,6 +171,76 @@ public record SessionDelegation(String id, String projectId, String masterSessio
             return HexFormat.of().formatHex(hash);
         } catch (NoSuchAlgorithmException impossible) {
             throw new IllegalStateException("JVM 缺少 SHA-256 算法", impossible);
+        }
+    }
+
+    /**
+     * 判断 {@code worktreeIsolated=true} 是否被授权放行跨目录作用域检查：
+     * 仅允许同一非空 {@code projectId}，或双方均无 {@code projectId} 且目标目录是归属主会话作用域的真实 linked git worktree。
+     */
+    static boolean isAuthorizedWorktreeBypass(Session master, Session worker, boolean worktreeIsolated,
+        CoordinationScopeResolver scopes) {
+        if (!worktreeIsolated) {
+            return false;
+        }
+        if (master.projectId() != null && master.projectId().equals(worker.projectId())) {
+            return true;
+        }
+        return master.projectId() == null && worker.projectId() == null
+            && isLinkedGitWorktree(worker.workspace(), scopes.resolve(master));
+    }
+
+    static boolean cooldownElapsed(Instant last, Duration cooldown, Duration fallback, Instant now) {
+        Duration effective = cooldown == null || cooldown.isNegative() ? fallback : cooldown;
+        return last == null || !last.plus(effective).isAfter(now);
+    }
+
+    static Instant resolveActivityAt(Instant current, Instant candidate) {
+        if (candidate == null) {
+            return current;
+        }
+        return current == null || candidate.isAfter(current) ? candidate : current;
+    }
+
+    static String deriveTitle(String objective) {
+        int newline = objective.indexOf('\n');
+        String firstLine = newline < 0 ? objective : objective.substring(0, newline).strip();
+        return truncate(firstLine, 80);
+    }
+
+    static String newId() {
+        return "del_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+    }
+
+    /**
+     * 校验 {@code workerWorkspace} 是否确为归属 {@code masterScope} 仓库的真实 linked git worktree：
+     * 要求存在常规文件 {@code .git}，且其 {@code gitdir:} 解析路径落入 {@code masterScope} 范围。
+     */
+    static boolean isLinkedGitWorktree(String workerWorkspace, ProjectCoordinationScope masterScope) {
+        if (workerWorkspace == null || workerWorkspace.isBlank() || masterScope == null || masterScope.isEmpty()) {
+            return false;
+        }
+        try {
+            Path workerDir = Path.of(workerWorkspace.strip()).toAbsolutePath().normalize();
+            Path dotGit = workerDir.resolve(".git");
+            if (!Files.isRegularFile(dotGit)) {
+                return false;
+            }
+            for (String line : Files.readAllLines(dotGit, StandardCharsets.UTF_8)) {
+                String trimmed = line.strip();
+                if (trimmed.regionMatches(true, 0, "gitdir:", 0, "gitdir:".length())) {
+                    String rawTarget = trimmed.substring("gitdir:".length()).strip();
+                    if (rawTarget.isEmpty()) {
+                        return false;
+                    }
+                    Path gitDir = Path.of(rawTarget);
+                    Path resolved = (gitDir.isAbsolute() ? gitDir : workerDir.resolve(gitDir)).normalize();
+                    return masterScope.includes(resolved);
+                }
+            }
+            return false;
+        } catch (IOException | InvalidPathException failure) {
+            return false;
         }
     }
 }

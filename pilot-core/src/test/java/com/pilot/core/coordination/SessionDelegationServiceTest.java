@@ -459,4 +459,52 @@ class SessionDelegationServiceTest {
         SessionDelegationService reloaded = env.reopen();
         assertEquals(2 + SessionDelegationService.MAX_RETAINED_TERMINAL, reloaded.listAll().size());
     }
+
+    @Test
+    void worktreeIsolatedRejectsUnrelatedNonProjectSessionsAndAllowsRealLinkedWorktree(@TempDir Path root)
+        throws Exception {
+        Env env = new Env();
+        Path repoA = Files.createDirectories(root.resolve("repoA"));
+        Path repoB = Files.createDirectories(root.resolve("repoB"));
+        Path linkedWt = Files.createDirectories(root.resolve("worktrees/wt-1"));
+        Path fakeWt = Files.createDirectories(root.resolve("worktrees/fake-wt"));
+        Path repoAGitWorktreeMeta = Files.createDirectories(repoA.resolve(".git/worktrees/wt-1"));
+        Files.writeString(linkedWt.resolve(".git"), "gitdir: " + repoAGitWorktreeMeta.toAbsolutePath() + "\n");
+        Files.createDirectories(repoB.resolve(".git")); // 普通仓库 .git 是目录，不是 linked worktree
+        Files.writeString(fakeWt.resolve(".git"), "gitdir: " + repoB.resolve(".git/worktrees/other") + "\n");
+
+        env.session("master-standalone", repoA, null);
+        env.session("unrelated-standalone", repoB, null);
+        env.session("fake-wt-session", fakeWt, null);
+        env.session("real-wt-session", linkedWt, null);
+
+        // 两个无关的非项目目录会话即使传 worktreeIsolated=true 仍必须抛 OUT_OF_SCOPE
+        CreateCommand bypassUnrelated = new CreateCommand("master-standalone", "unrelated-standalone", "越权绕过",
+            "试图跨目录派发", "", repoB.toString(), true, true, 1, 1);
+        assertEquals(CoordinationRefusedException.OUT_OF_SCOPE,
+            assertThrows(CoordinationRefusedException.class, () -> env.service.createDelegation(bypassUnrelated))
+                .code());
+
+        // .git 指向无关仓库的假 worktree 也必须拒绝
+        CreateCommand bypassFake = new CreateCommand("master-standalone", "fake-wt-session", "伪造 worktree", "指向 repoB",
+            "", fakeWt.toString(), true, true, 1, 1);
+        assertEquals(CoordinationRefusedException.OUT_OF_SCOPE,
+            assertThrows(CoordinationRefusedException.class, () -> env.service.createDelegation(bypassFake)).code());
+
+        // 指向主仓库 .git/worktrees/... 的真实 linked worktree 合法放行
+        CreateCommand legitimate = new CreateCommand("master-standalone", "real-wt-session", "合法隔离工作树",
+            "在主仓库真实 worktree 执行", "", linkedWt.toString(), true, true, 1, 1);
+        SessionDelegation created = env.service.createDelegation(legitimate);
+        assertTrue(created.worktreeIsolated());
+        assertEquals("real-wt-session", created.workerSessionId());
+
+        // canAcquireMasterWakeup 只读预检不消耗窗口额度且不持久化指纹
+        String digest = env.service.computeMasterDigest("master-standalone");
+        int savesBefore = env.store.saveCount();
+        assertTrue(env.service.canAcquireMasterWakeup("master-standalone", digest));
+        assertTrue(env.service.canAcquireMasterWakeup("master-standalone", digest));
+        assertEquals(savesBefore, env.store.saveCount(), "只读预检不得写盘");
+        assertTrue(env.service.tryAcquireMasterWakeup("master-standalone", digest));
+        assertFalse(env.service.canAcquireMasterWakeup("master-standalone", digest));
+    }
 }
