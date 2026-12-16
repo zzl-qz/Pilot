@@ -9,34 +9,37 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
-import java.nio.file.Files;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import com.pilot.core.nativebridge.PilotNativeLibrary;
+import com.pilot.core.nativebridge.PilotNativeLocator;
+import com.pilot.core.nativebridge.PilotNativeWebSearch;
+import com.pilot.kit.wire.Jsons;
 import com.pilot.server.config.WebSearchProperties;
 import com.pilot.server.store.PilotDataDir;
+
+import tools.jackson.databind.JsonNode;
 
 class LocalSearchRuntimeTest {
     @TempDir
     Path dataDir;
 
-    @Test
-    void pythonCandidateFilteringRejectsWindowsStoreZeroByteAliases() throws Exception {
-        Path store = dataDir.resolve("WindowsApps");
-        Files.createDirectories(store);
-        Path stub = Files.createFile(store.resolve("python.exe"));
-        assertFalse(LocalSearchRuntime.usablePythonPath(stub));
-        Path installed = Files.writeString(store.resolve("py.exe"), "python launcher");
-        assertTrue(LocalSearchRuntime.usablePythonPath(installed));
-
-        Path parent = Path.of("C:/pilot/search");
-        var cmd =
-            LocalSearchRuntime.tarExtractCommand(parent, parent.resolve("searxng.tar.gz"), parent.resolve("unpack"));
-        assertEquals("searxng.tar.gz", cmd.get(2));
-        assertEquals("unpack", cmd.get(4));
-        assertFalse(cmd.get(2).contains(":"));
+    @AfterEach
+    void restoreNativeFlag() {
+        System.clearProperty(PilotNativeLocator.PROP_NATIVE_ENABLED);
+        PilotNativeLibrary.resetForTests();
     }
 
     @Test
@@ -47,24 +50,98 @@ class LocalSearchRuntimeTest {
         runtime.start();
 
         assertFalse(runtime.isRunning());
+        assertFalse(runtime.status().managed());
     }
 
     @Test
     void lazyModeStaysIdleOnBootUntilExplicitlyTriggered() throws Exception {
-        int freePort;
-        try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
-            freePort = socket.getLocalPort();
-        }
+        int freePort = allocateFreePort();
         var properties = new WebSearchProperties(true, "http://127.0.0.1:" + freePort, "", "");
-        var runtime = new LocalSearchRuntime(properties, new PilotDataDir(dataDir.toString()));
+        var runtime = new LocalSearchRuntime(properties, new PilotDataDir(dataDir.toString()), stubBackend(null));
         runtime.setLazy(true);
 
         runtime.start();
 
         assertFalse(runtime.isRunning());
-        assertFalse(Files.exists(dataDir.resolve("searxng").resolve("src")));
         assertTrue(runtime.status().lazyStandby());
         assertTrue(runtime.status().message().contains("按需待命"), runtime.status().message());
+
+        try {
+            long t0 = System.nanoTime();
+            assertTrue(runtime.ensureStarted());
+            long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
+            assertTrue(elapsedMs < 1_000, "零 Python 本地搜索冷启动应毫秒级完成，实际 " + elapsedMs + "ms");
+            assertTrue(runtime.isRunning());
+            assertTrue(runtime.status().portOpen());
+        } finally {
+            runtime.stop();
+        }
+    }
+
+    @Test
+    void startsZeroPythonGatewayServesSearxngProtocolAndSupportsRestart() throws Exception {
+        int freePort = allocateFreePort();
+        AtomicReference<PilotNativeWebSearch.QueryRequest> captured = new AtomicReference<>();
+        var properties = new WebSearchProperties(true, "http://127.0.0.1:" + freePort, "", "");
+        var runtime = new LocalSearchRuntime(properties, new PilotDataDir(dataDir.toString()), stubBackend(captured));
+        runtime.setLazy(false);
+
+        runtime.start();
+        try {
+            assertTrue(runtime.isRunning());
+            assertTrue(runtime.status().message().contains("Rust"), runtime.status().message());
+
+            HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
+            HttpResponse<String> health = client.send(
+                HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + freePort + "/healthz")).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, health.statusCode());
+            assertTrue(health.body().contains("pilot-native-websearch"));
+
+            HttpResponse<String> resp = client.send(
+                HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + freePort
+                    + "/search?q=rust+typst&format=json&categories=general,it&language=zh-CN")).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, resp.statusCode());
+            JsonNode root = Jsons.readTree(resp.body());
+            assertEquals("rust typst", root.path("query").asString());
+            assertEquals(1, root.path("results").size());
+            assertEquals("Typst in Rust", root.path("results").get(0).path("title").asString());
+            assertEquals("https://typst.app/docs", root.path("results").get(0).path("url").asString());
+            assertEquals("it", captured.get().category());
+            assertEquals("zh", captured.get().language());
+
+            LocalSearchRuntime.RuntimeStatus restarted = runtime.restart();
+            assertTrue(restarted.running());
+            assertTrue(restarted.portOpen());
+            assertTrue(restarted.message().contains("重启"), restarted.message());
+        } finally {
+            runtime.stop();
+            assertFalse(runtime.isRunning());
+        }
+    }
+
+    @Test
+    void reportsGracefulFailureWhenNativeLibraryUnavailable() throws Exception {
+        int freePort = allocateFreePort();
+        var unavailable = new LocalSearchGateway.SearchBackend() {
+            @Override
+            public boolean isAvailable() {
+                return false;
+            }
+
+            @Override
+            public Optional<PilotNativeWebSearch.QueryResult> query(PilotNativeWebSearch.QueryRequest request) {
+                return Optional.empty();
+            }
+        };
+        var properties = new WebSearchProperties(true, "http://127.0.0.1:" + freePort, "", "");
+        var runtime = new LocalSearchRuntime(properties, new PilotDataDir(dataDir.toString()), unavailable);
+        runtime.setLazy(false);
+
+        assertFalse(runtime.ensureStarted());
+        assertFalse(runtime.isRunning());
+        assertTrue(runtime.status().message().contains("原生 Rust 搜索引擎未加载"), runtime.status().message());
     }
 
     @Test
@@ -96,41 +173,54 @@ class LocalSearchRuntimeTest {
     }
 
     @Test
-    void syncManagedSettingsCreatesUpgradesV1ToV3AndPreservesCustomUserFile() throws Exception {
-        Path settings = dataDir.resolve("searxng").resolve("settings.yml");
-        assertFalse(LocalSearchRuntime.isSettingsUpToDate(settings));
-        assertTrue(LocalSearchRuntime.syncManagedSettings(settings));
-        assertTrue(LocalSearchRuntime.isSettingsUpToDate(settings));
-        String v4 = Files.readString(settings);
-        assertTrue(v4.startsWith("# pilot-managed-settings: v4"));
-        assertTrue(v4.contains("- bing"));
-        assertTrue(v4.contains("- 360search"));
-        assertTrue(v4.contains("- duckduckgo news"));
-        assertTrue(v4.contains("- baidu kaifa"));
-        assertTrue(v4.contains("- openalex"));
-        assertFalse(v4.contains("- sogou"));
-        assertFalse(v4.contains("- baidu\n"));
-        assertFalse(v4.contains("- wikidata"));
+    void nativeWebSearchExtractsMarkdownAndBlocksSsrfOverFfm() {
+        System.setProperty(PilotNativeLocator.PROP_NATIVE_ENABLED, "true");
+        PilotNativeLibrary.resetForTests();
+        assumeTrue(PilotNativeWebSearch.isAvailable(), "本机未构建 pilot_core_native 动态库，跳过 FFM 实测");
 
-        // 已经是 v4 时不再重复覆盖
-        assertFalse(LocalSearchRuntime.syncManagedSettings(settings));
+        String html =
+            """
+                <html><head><title>Rust Search</title><script>evil()</script></head>
+                <body><nav>Menu</nav><article><h1>Zero Python</h1><p>Fast <strong>RRF</strong> search.</p></article></body></html>
+                """;
+        var extracted = PilotNativeWebSearch.extractMarkdown(
+            new PilotNativeWebSearch.ExtractRequest(html, "https://pilot.example/doc", false, 4096, null, null));
+        assertTrue(extracted.isPresent());
+        assertEquals("Rust Search", extracted.get().title());
+        assertTrue(extracted.get().markdown().contains("# Zero Python"));
+        assertTrue(extracted.get().markdown().contains("**RRF**"));
+        assertFalse(extracted.get().markdown().contains("evil()"));
 
-        // 模拟旧版 v2 / v3 托管文件：均应自动备份并升级为 v4
-        for (String legacy : new String[] {"# pilot-managed-settings: v2\nuse_default_settings: true\n",
-            "# pilot-managed-settings: v3\nuse_default_settings: true\n"}) {
-            Files.writeString(settings, legacy);
-            assertFalse(LocalSearchRuntime.isSettingsUpToDate(settings));
-            assertTrue(LocalSearchRuntime.syncManagedSettings(settings));
-            assertTrue(LocalSearchRuntime.isSettingsUpToDate(settings));
-            assertTrue(Files.readString(settings).startsWith("# pilot-managed-settings: v4"));
-            assertEquals(legacy, Files.readString(settings.resolveSibling("settings.yml.bak")));
+        // 内网 SSRF 地址必须在 Rust 侧被硬拦截（返回 empty）
+        var ssrfBlocked = PilotNativeWebSearch.extractMarkdown(new PilotNativeWebSearch.ExtractRequest(null,
+            "http://169.254.169.254/latest/meta-data/", true, 4096, 2000L, null));
+        assertTrue(ssrfBlocked.isEmpty(), "云元数据 SSRF 地址必须被拦截");
+    }
+
+    private static int allocateFreePort() throws IOException {
+        try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            return socket.getLocalPort();
         }
+    }
 
-        // 用户去掉托管头自行定制后，绝不覆盖
-        String custom = "# my custom searxng settings\nserver:\n  port: 8888\n";
-        Files.writeString(settings, custom);
-        assertTrue(LocalSearchRuntime.isSettingsUpToDate(settings));
-        assertFalse(LocalSearchRuntime.syncManagedSettings(settings));
-        assertEquals(custom, Files.readString(settings));
+    private static LocalSearchGateway.SearchBackend
+        stubBackend(AtomicReference<PilotNativeWebSearch.QueryRequest> capture) {
+        return new LocalSearchGateway.SearchBackend() {
+            @Override
+            public boolean isAvailable() {
+                return true;
+            }
+
+            @Override
+            public Optional<PilotNativeWebSearch.QueryResult> query(PilotNativeWebSearch.QueryRequest request) {
+                if (capture != null) {
+                    capture.set(request);
+                }
+                return Optional.of(new PilotNativeWebSearch.QueryResult(request.query(),
+                    List.of(new PilotNativeWebSearch.SearchHit("Typst in Rust", "https://typst.app/docs",
+                        "Zero-CLI publishing engine", "2026-10-01", List.of("duckduckgo", "github"), 1.95)),
+                    List.of("duckduckgo", "github"), List.of(), 8L));
+            }
+        };
     }
 }
