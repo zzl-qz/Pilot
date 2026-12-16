@@ -247,7 +247,9 @@ test('状态文案、色调、活跃判定与巡检间隔格式化', () => {
   assert.equal(delegationStatusTone('FAILED'), 'danger');
   assert.equal(isActiveDelegation('RUNNING'), true);
   assert.equal(isActiveDelegation('STALLED'), true);
+  assert.equal(isActiveDelegation('INTERRUPTED'), true);
   assert.equal(isActiveDelegation('COMPLETED'), false);
+  assert.equal(isActiveDelegation('FAILED'), false);
   assert.equal(isActiveDelegation('CANCELLED'), false);
   assert.equal(formatWatchdogInterval(30_000), '30 秒');
   assert.equal(formatWatchdogInterval(1_800_000), '30 分钟');
@@ -300,6 +302,28 @@ test('DelegationWatchdogSection 渲染看门狗状态、主从视图与降级空
   assert.match(fullHtml, /纠偏/);
   assert.match(fullHtml, /取消/);
   assert.match(fullHtml, /异常：缺少测试凭据/);
+
+  const interruptedHtml = renderToStaticMarkup(
+    React.createElement(DelegationWatchdogSection, {
+      workspace: '/repo',
+      sessionId: 'master-1',
+      refreshToken: 0,
+      onJumpSession: () => {},
+      disableAutoFetch: true,
+      initialWatchdog: sampleWatchdog(),
+      initialDelegations: {
+        masterDelegations: [
+          sampleDelegation({ id: 'del-interrupted', title: '中断待恢复任务', status: 'INTERRUPTED' })
+        ],
+        workerDelegations: [],
+        unavailable: false,
+        error: ''
+      }
+    })
+  );
+  assert.match(interruptedHtml, /已中断/);
+  assert.match(interruptedHtml, /纠偏/);
+  assert.match(interruptedHtml, /取消/);
 
   const degradedHtml = renderToStaticMarkup(
     React.createElement(DelegationWatchdogSection, {
