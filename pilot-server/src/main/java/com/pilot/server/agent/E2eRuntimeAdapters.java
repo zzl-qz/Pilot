@@ -92,15 +92,16 @@ final class E2eRuntimeAdapters {
 
     private static E2eSpecRunner.CommandExecutionResult executeCommand(CommandContext ctx, Path workingDir,
         List<String> argv, Duration timeout) {
-        RunCommandTool.DirectArgvLaunch launch = RunCommandTool.prepareDirectArgv(ctx.paths(), workingDir, argv,
-            ctx.sandboxEnabled(), ctx.sandboxMode());
+        RunCommandTool.DirectArgvLaunch launch =
+            RunCommandTool.prepareDirectArgv(ctx.paths(), workingDir, argv, ctx.sandboxEnabled(), ctx.sandboxMode());
         if (launch.error() != null) {
             return new E2eSpecRunner.CommandExecutionResult(-1, "", "", false, launch.error());
         }
         if (ctx.taskManager() == null) {
             return new E2eSpecRunner.CommandExecutionResult(-1, "", "", false, "命令任务管理器不可用");
         }
-        long timeoutMs = Math.max(100L, timeout == null ? E2eAcceptanceSpec.DEFAULT_STEP_TIMEOUT_MS : timeout.toMillis());
+        long timeoutMs =
+            Math.max(100L, timeout == null ? E2eAcceptanceSpec.DEFAULT_STEP_TIMEOUT_MS : timeout.toMillis());
         CommandTaskManager.Task started;
         try {
             started = ctx.taskManager().start(ctx.sessionId(), launch.displayCommand(), launch.builder(), false,
@@ -169,8 +170,7 @@ final class E2eRuntimeAdapters {
         } catch (RuntimeException e) {
             log.debug("执行 E2E 浏览器断言异常 url={}: {}", check.url(), e.getMessage());
             String msg = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
-            return GoalE2eEvidence.isBrowserUnavailableText(msg)
-                ? E2eSpecRunner.BrowserAssertionResult.unavailable(msg)
+            return GoalE2eEvidence.isBrowserUnavailableText(msg) ? E2eSpecRunner.BrowserAssertionResult.unavailable(msg)
                 : new E2eSpecRunner.BrowserAssertionResult(true, false, "", 0, 0, 0, false, false, msg);
         } finally {
             closeBrowserSessionQuietly(ctx.backend(), browserSessionId);
@@ -262,8 +262,7 @@ final class E2eRuntimeAdapters {
         ToolResult snapshot = browser.executeResult(Map.of("action", "snapshot"));
         BrowserTool.BrowserRuntimeHealth snapHealth = browser.lastRuntimeHealth().orElse(null);
         if (isToolError(snapshot)) {
-            return GoalE2eEvidence.isBrowserUnavailableText(snapshot.text())
-                ? PageSnapshot.unavailable(snapshot.text())
+            return GoalE2eEvidence.isBrowserUnavailableText(snapshot.text()) ? PageSnapshot.unavailable(snapshot.text())
                 : PageSnapshot.unreachable(RuntimeCounts.of(snapHealth), nonBlankOr(snapshot.text(), "页面快照采集失败"));
         }
         if (isBlockedOrErrorHealth(snapHealth)) {

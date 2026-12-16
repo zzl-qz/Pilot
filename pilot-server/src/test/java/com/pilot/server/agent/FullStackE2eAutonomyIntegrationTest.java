@@ -34,12 +34,14 @@ import java.util.regex.Pattern;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.beans.factory.ObjectProvider;
 
 import com.pilot.core.approval.ApprovalBroker;
 import com.pilot.core.approval.InMemoryApprovalBroker;
 import com.pilot.core.browser.BrowserBackend;
 import com.pilot.core.browser.BrowserHandoffBroker;
 import com.pilot.core.browser.BrowserTool;
+import com.pilot.core.event.RunCompleted;
 import com.pilot.core.event.RunEnded;
 import com.pilot.core.event.RunFailed;
 import com.pilot.core.event.RunFailureCode;
@@ -69,13 +71,13 @@ import com.pilot.core.tool.SnapshotSink;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.ToolResult;
-import com.pilot.core.util.HostOs;
 import com.pilot.core.tool.command.CommandTaskManager;
 import com.pilot.core.tool.command.ManageServiceTool;
 import com.pilot.core.tool.command.ServiceHarness;
 import com.pilot.core.tool.file.EditFileTool;
 import com.pilot.core.tool.file.ReadFileTool;
 import com.pilot.core.tool.runtime.ReadTracker;
+import com.pilot.core.util.HostOs;
 import com.pilot.core.verify.E2eAcceptanceSpec;
 import com.pilot.core.verify.E2eSpecRunner;
 import com.pilot.core.verify.RunE2eSpecTool;
@@ -86,6 +88,7 @@ import com.pilot.server.config.SkillProperties;
 import com.pilot.server.config.WebSearchProperties;
 import com.pilot.server.model.ModelProperties;
 import com.pilot.server.model.ModelSettings;
+import com.pilot.server.multi.SpawnAgentTool;
 import com.pilot.server.observability.RunMetrics;
 import com.pilot.server.permission.EffectivePermissionResolver;
 import com.pilot.server.permission.PermissionSettings;
@@ -94,6 +97,7 @@ import com.pilot.server.run.GoalAutoResumeConfiguration;
 import com.pilot.server.run.InterruptedRunRecovery;
 import com.pilot.server.run.RunRegistry;
 import com.pilot.server.run.RunStarter;
+import com.pilot.server.run.RunSubmissionService;
 import com.pilot.server.run.TaskControlService;
 import com.pilot.server.skill.SkillService;
 import com.pilot.server.store.InMemorySettingsStore;
@@ -130,13 +134,13 @@ class FullStackE2eAutonomyIntegrationTest {
         String sessionId = "ses_fullstack_e2e";
         String runId = "run_fullstack_e2e";
         try (CommandTaskManager taskManager = new CommandTaskManager(workspace.resolve(".pilot/commands"), mapper);
-             ServiceHarness harness = new ServiceHarness(taskManager)) {
-            ManageServiceTool manageService = new ManageServiceTool(harness, paths, sessionId).withRunId(runId)
-                .withSandboxEnabled(() -> false);
+            ServiceHarness harness = new ServiceHarness(taskManager)) {
+            ManageServiceTool manageService =
+                new ManageServiceTool(harness, paths, sessionId).withRunId(runId).withSandboxEnabled(() -> false);
             String javaBin = currentJavaBinary();
-            String startOut = manageService.execute(new ManageServiceTool.Args("start", "demo-api",
-                javaBin + " TestServer.java", null, null, true, "PORT", null, "http://127.0.0.1:${PORT}/health", null,
-                null, 20, null, null));
+            String startOut =
+                manageService.execute(new ManageServiceTool.Args("start", "demo-api", javaBin + " TestServer.java",
+                    null, null, true, "PORT", null, "http://127.0.0.1:${PORT}/health", null, null, 20, null, null));
             assertFalse(startOut.startsWith("ERROR:"), startOut);
             assertTrue(startOut.contains("状态: READY"), startOut);
 
@@ -146,8 +150,8 @@ class FullStackE2eAutonomyIntegrationTest {
             assertTrue(pid > 0, startOut);
 
             AtomicInteger browserClosedCount = new AtomicInteger();
-            BrowserBackend stubBrowser = new StubLoopbackBrowserBackend("Pilot E2E Dashboard Saved=alpha", 0, 0, 0,
-                true, browserClosedCount);
+            BrowserBackend stubBrowser =
+                new StubLoopbackBrowserBackend("Pilot E2E Dashboard Saved=alpha", 0, 0, 0, true, browserClosedCount);
             List<BrowserTool.BrowserRuntimeHealth> healthEvents = new ArrayList<>();
             E2eSpecRunner runner = new E2eSpecRunner(
                 E2eRuntimeAdapters.commandExecutor(taskManager, sessionId, paths, () -> false, () -> null),
@@ -155,8 +159,8 @@ class FullStackE2eAutonomyIntegrationTest {
                     healthEvents::add));
             RunE2eSpecTool e2eTool = new RunE2eSpecTool(workspace, sessionId, runner);
 
-            Map<String, Object> spec = Map.of("name", "fullstack-smoke", "description", "真实全栈 E2E 回归验证", "scenarios",
-                List.of(
+            Map<String,
+                Object> spec = Map.of("name", "fullstack-smoke", "description", "真实全栈 E2E 回归验证", "scenarios", List.of(
                     Map.of("id", "api-persist", "name", "POST 落盘接口", "type", "http", "http",
                         Map.of("url", "http://127.0.0.1:" + port + "/items", "method", "POST", "body",
                             "{\"item\":\"alpha\"}", "expectStatus", 200, "expectJsonPathEquals",
@@ -180,15 +184,16 @@ class FullStackE2eAutonomyIntegrationTest {
             assertTrue(Files.isRegularFile(reportFile), "应落盘 E2E Markdown 报告");
             String reportMd = Files.readString(reportFile, StandardCharsets.UTF_8);
             assertTrue(reportMd.contains("**PASS**"), reportMd);
-            assertTrue(reportMd.contains("api-persist") && reportMd.contains("disk-check") && reportMd.contains("ui-check"),
+            assertTrue(
+                reportMd.contains("api-persist") && reportMd.contains("disk-check") && reportMd.contains("ui-check"),
                 reportMd);
             assertFalse(healthEvents.isEmpty(), "浏览器断言应触发结构化运行态健康事件");
             assertEquals(1, browserClosedCount.get(), "浏览器断言隔离会话必须在 finally 中关闭");
 
             // 安全回归：受限命令执行器必须拒绝 shell 包装注入
-            E2eSpecRunner.CommandExecutionResult blockedShell = E2eRuntimeAdapters
-                .commandExecutor(taskManager, sessionId, paths, () -> false, () -> null)
-                .execute(workspace, List.of("sh", "-c", "echo pwned"), Duration.ofSeconds(5));
+            E2eSpecRunner.CommandExecutionResult blockedShell =
+                E2eRuntimeAdapters.commandExecutor(taskManager, sessionId, paths, () -> false, () -> null)
+                    .execute(workspace, List.of("sh", "-c", "echo pwned"), Duration.ofSeconds(5));
             assertFalse(blockedShell.error().isBlank(), "必须拦截 shell 包装器注入");
 
             // 零泄漏回收：stopByRun 后服务列表清空且底层子进程彻底退出
@@ -212,25 +217,25 @@ class FullStackE2eAutonomyIntegrationTest {
         tools.register(new StubPassingTestTool());
 
         AtomicInteger inspectCall = new AtomicInteger();
-        StubLoopbackBrowserBackend backend = new StubLoopbackBrowserBackend("Dashboard", 2, 0, 1, false,
-            new AtomicInteger()) {
-            @Override
-            public Reply execute(String sessionId, Map<String, Object> command, Duration timeout) {
-                if ("inspect".equals(command.get("op")) && inspectCall.incrementAndGet() >= 2) {
-                    return new Reply("DOM 和运行时检查通过", null,
-                        Map.of("url", "http://127.0.0.1:4173/", "consoleErrors", 0, "pageErrors", 0,
-                            "failedRequests", 0, "layoutPass", true));
+        StubLoopbackBrowserBackend backend =
+            new StubLoopbackBrowserBackend("Dashboard", 2, 0, 1, false, new AtomicInteger()) {
+                @Override
+                public Reply execute(String sessionId, Map<String, Object> command, Duration timeout) {
+                    if ("inspect".equals(command.get("op")) && inspectCall.incrementAndGet() >= 2) {
+                        return new Reply("DOM 和运行时检查通过", null, Map.of("url", "http://127.0.0.1:4173/", "consoleErrors",
+                            0, "pageErrors", 0, "failedRequests", 0, "layoutPass", true));
+                    }
+                    return super.execute(sessionId, command, timeout);
                 }
-                return super.execute(sessionId, command, timeout);
-            }
-        };
+            };
         BrowserTool browser = new BrowserTool(backend, "ses_gate", paths).withAllowEvaluate(false);
         tools.register(browser);
         tools.enable(List.of(ToolNames.BROWSER));
 
         AtomicInteger step = new AtomicInteger();
         ModelClient model = (messages, defs) -> switch (step.getAndIncrement()) {
-            case 0 -> new ModelResponse("", List.of(new ToolCall("r1", ToolNames.READ_FILE, Map.of("path", "App.java"))));
+            case 0 ->
+                new ModelResponse("", List.of(new ToolCall("r1", ToolNames.READ_FILE, Map.of("path", "App.java"))));
             case 1 -> new ModelResponse("", List.of(new ToolCall("e1", ToolNames.EDIT_FILE,
                 Map.of("path", "App.java", "old_text", "return 1;", "new_text", "return 2;"))));
             case 2 -> new ModelResponse("", List.of(new ToolCall("t1", "stub_test", Map.of())));
@@ -245,10 +250,10 @@ class FullStackE2eAutonomyIntegrationTest {
             default -> new ModelResponse("已修复浏览器运行态报错并通过全部验证。", List.of());
         };
 
-        AgentLoop.Config cfg =
-            new AgentLoop.Config(20, 0, 5, AgentLoop.DEFAULT_SYSTEM_PROMPT, List::of, 60_000, true);
-        AgentLoop loop = new AgentLoop(model, tools, new PolicyPermissionGate(PermissionMode.AUTO),
-            ApprovalBroker.denyAll(), cfg).withSelfReview(false);
+        AgentLoop.Config cfg = new AgentLoop.Config(20, 0, 5, AgentLoop.DEFAULT_SYSTEM_PROMPT, List::of, 60_000, true);
+        AgentLoop loop =
+            new AgentLoop(model, tools, new PolicyPermissionGate(PermissionMode.AUTO), ApprovalBroker.denyAll(), cfg)
+                .withSelfReview(false);
         browser.withRuntimeHealthListener(loop::recordBrowserRuntimeHealth);
 
         AgentLoop.Result result = loop.run("修复 App 并验证页面", List.of(), event -> {
@@ -282,7 +287,8 @@ class FullStackE2eAutonomyIntegrationTest {
 
         AtomicInteger turn = new AtomicInteger();
         ModelClient model = (messages, defs) -> switch (turn.getAndIncrement()) {
-            case 0 -> new ModelResponse("", List.of(new ToolCall("r0", ToolNames.READ_FILE, Map.of("path", "App.java"))));
+            case 0 ->
+                new ModelResponse("", List.of(new ToolCall("r0", ToolNames.READ_FILE, Map.of("path", "App.java"))));
             case 1 -> new ModelResponse("", List.of(new ToolCall("e1", ToolNames.EDIT_FILE,
                 Map.of("path", "App.java", "old_text", "return 3;", "new_text", "return 4;"))));
             case 2 -> new ModelResponse("", List.of(new ToolCall("s1", ToolNames.RUN_E2E_SPEC, Map.of("spec", spec))));
@@ -298,12 +304,11 @@ class FullStackE2eAutonomyIntegrationTest {
             default -> new ModelResponse("尝试交付但 E2E 仍在震荡。", List.of());
         };
 
-        AgentLoop.Config cfg =
-            new AgentLoop.Config(30, 0, 8, AgentLoop.DEFAULT_SYSTEM_PROMPT, List::of, 60_000, true);
-        AgentLoop loop = new AgentLoop(model, tools, new PolicyPermissionGate(PermissionMode.AUTO),
-            ApprovalBroker.denyAll(), cfg).withSelfReview(false)
-            .withConvergenceGuards(new ConvergenceGuard(),
-                new ConvergenceGuard(new ConvergenceGuard.Config(2, 2, 3, 12, 6, 12, 60_000L)));
+        AgentLoop.Config cfg = new AgentLoop.Config(30, 0, 8, AgentLoop.DEFAULT_SYSTEM_PROMPT, List::of, 60_000, true);
+        AgentLoop loop =
+            new AgentLoop(model, tools, new PolicyPermissionGate(PermissionMode.AUTO), ApprovalBroker.denyAll(), cfg)
+                .withSelfReview(false).withConvergenceGuards(new ConvergenceGuard(),
+                    new ConvergenceGuard(new ConvergenceGuard.Config(2, 2, 3, 12, 6, 12, 60_000L)));
 
         List<SessionEvent> events = new ArrayList<>();
         AgentLoop.Result result = loop.run("修复 E2E 震荡问题", List.of(), events::add);
@@ -326,9 +331,9 @@ class FullStackE2eAutonomyIntegrationTest {
         BrowserRuntime runtime = mockUploadBrowserRuntime(uploadCount);
 
         try (CommandTaskManager commandTasks = new CommandTaskManager(workspace.resolve(".pilot/commands"), mapper);
-             ServiceHarness harness = new ServiceHarness(commandTasks)) {
-            AgentRunPreparation preparation = buildFencePreparation(sessions, taskControls, commandTasks,
-                harness, dataDir, mapper, runtime);
+            ServiceHarness harness = new ServiceHarness(commandTasks)) {
+            AgentRunPreparation preparation =
+                buildFencePreparation(sessions, taskControls, commandTasks, harness, dataDir, mapper, runtime);
             AtomicInteger approvalPrompts = new AtomicInteger();
             ApprovalBroker denyBroker = (id, name, summary, args) -> {
                 approvalPrompts.incrementAndGet();
@@ -337,12 +342,11 @@ class FullStackE2eAutonomyIntegrationTest {
             ModelClient childModel = uploadCheckChildModel();
             String goalInput = "/goal 自主验收本机表单上传";
             taskControls.start(sessionId, goalInput, List.of(), List.of());
-            AgentRunPreparation.PreparedRun prepared = preparation.prepare(
-                new AgentRunPreparation.PreparationInput(sessionId, "run_fence", goalInput, null, false, List.of(),
-                    false, null, false, Set.of(), List.of()),
-                (items, explanation) -> {
-                }, ignored -> {
-                }, false);
+            AgentRunPreparation.PreparedRun prepared =
+                preparation.prepare(new AgentRunPreparation.PreparationInput(sessionId, "run_fence", goalInput, null,
+                    false, List.of(), false, null, false, Set.of(), List.of()), (items, explanation) -> {
+                    }, ignored -> {
+                    }, false);
             GoalExecutionPolicy policy =
                 new GoalExecutionPolicy(childModel, mapper, taskControls, sessionId, workspace, () -> false, 20)
                     .withExplicitGoal(prepared.goalMode());
@@ -351,8 +355,7 @@ class FullStackE2eAutonomyIntegrationTest {
                 name -> childModel,
                 preparation.sessionPermissionGate(sessionId, false, false,
                     new PolicyPermissionGate(PermissionMode.AUTO_EDIT), workspace),
-                preparation.loopConfig(prepared, sessionId), () -> false,
-                com.pilot.server.multi.SpawnAgentTool.UsageSink.none(), null, ev -> {
+                preparation.loopConfig(prepared, sessionId), () -> false, SpawnAgentTool.UsageSink.none(), null, ev -> {
                 }, denyBroker, null, stubModelSettings("main"), null);
             preparation.configureExecutionTools(ctx);
 
@@ -383,15 +386,16 @@ class FullStackE2eAutonomyIntegrationTest {
         ModelClient reviewer = (messages, defs) -> {
             int r = reviewRound.incrementAndGet();
             String reviewTool = defs.getFirst().name();
-            return new ModelResponse("", List.of(new ToolCall("rev_" + r, reviewTool,
-                Map.of("decision", "CONTINUE", "gap", "calc 测试持续失败", "next_action", "修复 calc 返回值并重跑 mvn test",
-                    "expected_observation", "mvn test 退出码为 0", "coverage",
-                    List.of(Map.of("criterion", 0, "satisfied", false, "evidence", List.of()))))));
+            return new ModelResponse("",
+                List.of(new ToolCall("rev_" + r, reviewTool,
+                    Map.of("decision", "CONTINUE", "gap", "calc 测试持续失败", "next_action", "修复 calc 返回值并重跑 mvn test",
+                        "expected_observation", "mvn test 退出码为 0", "coverage",
+                        List.of(Map.of("criterion", 0, "satisfied", false, "evidence", List.of()))))));
         };
 
         GoalExecutionPolicy policy = new GoalExecutionPolicy(reviewer, mapper, tasks, sessionId, workspace, () -> false,
-            30).withExplicitGoal(true, "实现并验证 calc").withGreenCheckpoints(
-                (version, checks) -> snapshots.captureCheckpoint(workspace),
+            30).withExplicitGoal(true, "实现并验证 calc")
+            .withGreenCheckpoints((version, checks) -> snapshots.captureCheckpoint(workspace),
                 cp -> !cp.snapshotHandle().isEmpty() && snapshots.restoreCheckpoint(workspace, cp.snapshotHandle()));
 
         snapshots.bind("run_gcp_1", workspace);
@@ -453,9 +457,8 @@ class FullStackE2eAutonomyIntegrationTest {
 
         String sessionId = sessions.createSession("goal-auto-resume", workspace.toString()).id();
         taskControls.start(sessionId, "/goal 长时间自治构建任务", List.of(), List.of());
-        taskControls.execution(sessionId, taskControls.load(sessionId),
-            new TaskControlService.Execution("GOAL", ExecutionPhase.EXECUTING.name(), List.of(), List.of(), 1, 0L,
-                List.of(), "", "", 0, "explicit"));
+        taskControls.execution(sessionId, taskControls.load(sessionId), new TaskControlService.Execution("GOAL",
+            ExecutionPhase.EXECUTING.name(), List.of(), List.of(), 1, 0L, List.of(), "", "", 0, "explicit"));
 
         AtomicInteger resumedCount = new AtomicInteger();
         RunStarter stubStarter = mock(RunStarter.class);
@@ -466,8 +469,7 @@ class FullStackE2eAutonomyIntegrationTest {
 
         GoalAutoResumeConfiguration config = new GoalAutoResumeConfiguration();
         @SuppressWarnings("unchecked")
-        org.springframework.beans.factory.ObjectProvider<RunStarter> provider =
-            mock(org.springframework.beans.factory.ObjectProvider.class);
+        ObjectProvider<RunStarter> provider = mock(ObjectProvider.class);
         when(provider.getIfAvailable()).thenReturn(stubStarter);
         var launcher = config.goalAutoResumeLauncher(sessions, provider);
 
@@ -475,9 +477,9 @@ class FullStackE2eAutonomyIntegrationTest {
         Instant t0 = Instant.parse("2026-12-16T00:00:00Z");
         sessions.publish(sessionId, "run_crash_0", new RunStarted("开始任务"));
         runRepo.started("run_crash_0", sessionId, t0);
-        InterruptedRunRecovery disabledRecovery = new InterruptedRunRecovery(runRepo, sessions)
-            .withTaskControls(taskControls).withResumeLauncher(launcher).withAutoResumeGoals(false)
-            .withClock(Clock.fixed(t0.plusSeconds(5), ZoneOffset.UTC));
+        InterruptedRunRecovery disabledRecovery =
+            new InterruptedRunRecovery(runRepo, sessions).withTaskControls(taskControls).withResumeLauncher(launcher)
+                .withAutoResumeGoals(false).withClock(Clock.fixed(t0.plusSeconds(5), ZoneOffset.UTC));
         disabledRecovery.afterSingletonsInstantiated();
         assertEquals(0, resumedCount.get(), "默认关闭时不得自动续跑");
         assertEquals(SessionStatus.INTERRUPTED, sessions.find(sessionId).orElseThrow().status());
@@ -515,8 +517,8 @@ class FullStackE2eAutonomyIntegrationTest {
         String sessionId = sessions.createSession("run-service-cleanup", workspace.toString()).id();
         AgentProperties properties = testProperties(PermissionMode.AUTO, false);
         RunSnapshotService snapshots = new RunSnapshotService(mapper, dataDir);
-        WorkspaceToolFactory factory = new WorkspaceToolFactory(properties,
-            new WebSearchProperties(false, "", "", ""), snapshots, mapper);
+        WorkspaceToolFactory factory =
+            new WorkspaceToolFactory(properties, new WebSearchProperties(false, "", "", ""), snapshots, mapper);
         TaskControlService taskControls = new TaskControlService(mapper, dataDir);
         InMemoryPlanRepository plans = new InMemoryPlanRepository();
         RunRegistry registry = new RunRegistry();
@@ -524,29 +526,29 @@ class FullStackE2eAutonomyIntegrationTest {
         ModelClient model = managedServiceE2eModel(startedPid);
 
         try (CommandTaskManager commandTasks = new CommandTaskManager(workspace.resolve(".pilot/commands"), mapper);
-             ServiceHarness harness = new ServiceHarness(commandTasks)) {
-            AgentRunPreparation preparation = new AgentRunPreparation(sessions, factory, properties, taskControls,
-                commandTasks, snapshots, plans, mapper,
-                new SkillService(new SkillProperties(false, null), properties, dataDir));
+            ServiceHarness harness = new ServiceHarness(commandTasks)) {
+            AgentRunPreparation preparation =
+                new AgentRunPreparation(sessions, factory, properties, taskControls, commandTasks, snapshots, plans,
+                    mapper, new SkillService(new SkillProperties(false, null), properties, dataDir));
             preparation.setServiceHarness(harness);
-            AgentRunService service = new AgentRunService(sessions, model, factory,
-                new PolicyPermissionGate(PermissionMode.AUTO), new InMemoryApprovalBroker(Duration.ofSeconds(10)),
-                properties, stubModelSettings("stub"), snapshots, registry, new TrackingRunRepository(),
-                new InMemoryConversationRepository(), plans, mapper, dataDir, new QueuedMessageRepository(),
-                new RunMetrics(), taskControls, commandTasks, preparation, new DeferredToolRegistry(), null, null,
-                null);
+            AgentRunService service =
+                new AgentRunService(sessions, model, factory, new PolicyPermissionGate(PermissionMode.AUTO),
+                    new InMemoryApprovalBroker(Duration.ofSeconds(10)), properties, stubModelSettings("stub"),
+                    snapshots, registry, new TrackingRunRepository(), new InMemoryConversationRepository(), plans,
+                    mapper, dataDir, new QueuedMessageRepository(), new RunMetrics(), taskControls, commandTasks,
+                    preparation, new DeferredToolRegistry(), null, null, null);
             service.setServiceHarness(harness);
 
             CountDownLatch done = new CountDownLatch(1);
             sessions.subscribe(sessionId, 0L, envelope -> {
-                if (envelope.payload() instanceof com.pilot.core.event.RunCompleted
-                    || envelope.payload() instanceof RunEnded || envelope.payload() instanceof RunFailed) {
+                if (envelope.payload() instanceof RunCompleted || envelope.payload() instanceof RunEnded
+                    || envelope.payload() instanceof RunFailed) {
                     done.countDown();
                 }
             });
             String runId = service.claimRun(sessionId).orElseThrow();
-            com.pilot.server.run.RunSubmissionService.start(sessions, service, sessionId, runId, "启动服务并跑 E2E 验证",
-                List.of(), List.of(), null, null);
+            RunSubmissionService.start(sessions, service, sessionId, runId, "启动服务并跑 E2E 验证", List.of(), List.of(), null,
+                null);
             assertTrue(done.await(30, TimeUnit.SECONDS), "AgentRunService 运行应在 30 秒内完成");
             awaitRunRelease(registry, sessionId);
 
@@ -554,7 +556,8 @@ class FullStackE2eAutonomyIntegrationTest {
             assertTrue(startedPid.get() > 0);
             assertTrue(harness.list(sessionId).isEmpty(), "AgentRunService execute finally 必须自动回收本轮受管服务");
             assertProcessExited(startedPid.get());
-            assertTrue(Files.isRegularFile(workspace.resolve(".pilot/workflows").resolve(sessionId).resolve("e2e-report.md")),
+            assertTrue(
+                Files.isRegularFile(workspace.resolve(".pilot/workflows").resolve(sessionId).resolve("e2e-report.md")),
                 "应生成落盘的 E2E 验收报告");
             service.shutdown();
         }
@@ -569,7 +572,7 @@ class FullStackE2eAutonomyIntegrationTest {
         when(crashedSnapshotBackend.availability()).thenReturn(Availability.ready());
         when(crashedSnapshotBackend.currentUrl(anyString())).thenReturn("http://127.0.0.1:4173/");
         when(crashedSnapshotBackend.execute(anyString(), any(), any(Duration.class))).thenAnswer(inv -> {
-            String op = String.valueOf(((Map<?, ?>) inv.getArgument(1)).get("op"));
+            String op = String.valueOf(((Map<?, ?>)inv.getArgument(1)).get("op"));
             if ("snapshot".equals(op)) {
                 throw new IllegalStateException("renderer crashed while capturing DOM");
             }
@@ -577,10 +580,9 @@ class FullStackE2eAutonomyIntegrationTest {
         });
         E2eSpecRunner.BrowserAssertionExecutor crashedExec = E2eRuntimeAdapters
             .browserAssertionExecutor(crashedSnapshotBackend, "ses_fail_snap", "run_1", paths, null, null);
-        E2eSpecRunner.BrowserAssertionResult crashedRes = crashedExec.execute(
-            new E2eAcceptanceSpec.BrowserAssertionCheck("http://127.0.0.1:4173/", List.of(), List.of(), true, true,
-                true, true, false),
-            Duration.ofSeconds(10));
+        E2eSpecRunner.BrowserAssertionResult crashedRes =
+            crashedExec.execute(new E2eAcceptanceSpec.BrowserAssertionCheck("http://127.0.0.1:4173/", List.of(),
+                List.of(), true, true, true, true, false), Duration.ofSeconds(10));
         assertTrue(crashedRes.available());
         assertFalse(crashedRes.reachable(), "snapshot 非不可用报错必须直接判为页面不可达失败，绝不能吞错放行");
         assertTrue(crashedRes.detail().contains("renderer crashed"), crashedRes.detail());
@@ -590,7 +592,7 @@ class FullStackE2eAutonomyIntegrationTest {
         when(blockedInspectBackend.availability()).thenReturn(Availability.ready());
         when(blockedInspectBackend.currentUrl(anyString())).thenReturn("http://127.0.0.1:4173/login");
         when(blockedInspectBackend.execute(anyString(), any(), any(Duration.class))).thenAnswer(inv -> {
-            String op = String.valueOf(((Map<?, ?>) inv.getArgument(1)).get("op"));
+            String op = String.valueOf(((Map<?, ?>)inv.getArgument(1)).get("op"));
             if ("snapshot".equals(op)) {
                 return new BrowserBackend.Reply("Login Form", null, Map.of("url", "http://127.0.0.1:4173/login",
                     "consoleErrors", 0, "pageErrors", 0, "failedRequests", 0));
@@ -603,10 +605,9 @@ class FullStackE2eAutonomyIntegrationTest {
         });
         E2eSpecRunner.BrowserAssertionExecutor blockedExec = E2eRuntimeAdapters
             .browserAssertionExecutor(blockedInspectBackend, "ses_fail_insp", "run_2", paths, null, null);
-        E2eSpecRunner.BrowserAssertionResult blockedRes = blockedExec.execute(
-            new E2eAcceptanceSpec.BrowserAssertionCheck("http://127.0.0.1:4173/login", List.of("Login Form"),
-                List.of(), true, true, true, true, false),
-            Duration.ofSeconds(10));
+        E2eSpecRunner.BrowserAssertionResult blockedRes =
+            blockedExec.execute(new E2eAcceptanceSpec.BrowserAssertionCheck("http://127.0.0.1:4173/login",
+                List.of("Login Form"), List.of(), true, true, true, true, false), Duration.ofSeconds(10));
         assertTrue(blockedRes.available());
         assertFalse(blockedRes.layoutPassed(), "inspect 返回 blocked 或 layoutPass=null 时必须判布局不通过");
     }
@@ -683,9 +684,9 @@ class FullStackE2eAutonomyIntegrationTest {
                     .reduce((a, b) -> b).orElse("");
                 startedPid.set(extractLong(PID_LINE, toolOut));
                 int port = extractInt(PORT_LINE, toolOut);
-                Map<String, Object> spec = Map.of("name", "run-reap-check", "scenarios", List.of(Map.of("id", "h1",
-                    "name", "health", "type", "http", "http",
-                    Map.of("url", "http://127.0.0.1:" + port + "/health", "expectStatus", 200))));
+                Map<String, Object> spec =
+                    Map.of("name", "run-reap-check", "scenarios", List.of(Map.of("id", "h1", "name", "health", "type",
+                        "http", "http", Map.of("url", "http://127.0.0.1:" + port + "/health", "expectStatus", 200))));
                 return new ModelResponse("",
                     List.of(new ToolCall("e2e_1", ToolNames.RUN_E2E_SPEC, Map.of("spec", spec))));
             }
@@ -883,8 +884,8 @@ class FullStackE2eAutonomyIntegrationTest {
 
         @Override
         public synchronized List<InterruptedRun> markInterrupted(Instant at) {
-            List<InterruptedRun> interrupted = running.entrySet().stream()
-                .map(entry -> new InterruptedRun(entry.getKey(), entry.getValue())).toList();
+            List<InterruptedRun> interrupted =
+                running.entrySet().stream().map(entry -> new InterruptedRun(entry.getKey(), entry.getValue())).toList();
             running.clear();
             return interrupted;
         }
