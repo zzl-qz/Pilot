@@ -30,6 +30,7 @@ export function E2eReportPanel({
   const [loading, setLoading] = useState(false);
   const [expanded, setExpanded] = useState(initialExpanded);
   const requestSeq = useRef(0);
+  const prevSessionId = useRef(sessionId);
 
   const load = useCallback(async (targetSessionId: string) => {
     const seq = ++requestSeq.current;
@@ -44,8 +45,13 @@ export function E2eReportPanel({
   }, []);
 
   useEffect(() => {
-    if (disableAutoFetch) return;
+    if (prevSessionId.current === sessionId) return;
+    prevSessionId.current = sessionId;
     setExpanded(false);
+  }, [sessionId]);
+
+  useEffect(() => {
+    if (disableAutoFetch) return;
     if (!sessionId) {
       requestSeq.current++;
       setReport(null);

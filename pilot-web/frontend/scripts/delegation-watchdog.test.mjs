@@ -634,6 +634,17 @@ test('fetchSessionE2eReport 与 E2eReportPanel 对接契约、优雅降级并渲
   assert.match(failedHtml, /失败 2/);
   assert.match(failedHtml, /6 \/ 8/);
   assert.match(failedHtml, /展开详情/);
+
+  const panelSrc = readFileSync(resolve(root, 'src/components/inspector/E2eReportPanel.tsx'), 'utf8');
+  const effects = panelSrc.match(/useEffect\([\s\S]*?\n  \}, \[[^\]]*\]\);/g) || [];
+  assert.equal(effects.length, 2, 'E2eReportPanel 应将重置折叠态与拉取报告拆分为两个独立 useEffect');
+  assert.ok(
+    effects.some((block) => block.includes('setExpanded(false)') && /\[sessionId\]\);$/.test(block)),
+    'E2eReportPanel 应仅在切换 sessionId 时重置折叠态'
+  );
+  const fetchEffect = effects.find((block) => block.includes('refreshToken'));
+  assert.ok(fetchEffect, '应存在监听 refreshToken 的拉取 effect');
+  assert.equal(fetchEffect.includes('setExpanded(false)'), false, 'refreshToken 触发刷新时不得调用 setExpanded(false)');
 });
 
 test('autonomy-settings 接口契约、范围校验与 AutonomyWatchdogSettings 渲染和降级', async () => {
