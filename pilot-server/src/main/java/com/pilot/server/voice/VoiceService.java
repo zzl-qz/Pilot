@@ -14,6 +14,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
@@ -26,7 +27,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import lombok.extern.slf4j.Slf4j;
 
-/** 只在用户完成录音后上传；密钥留在服务端，音频不持久保存、不写日志。 */
+/** 只在用户完成录音后上传；密钥留在服务端，音频不持久保存、不写日志。支持本地离线 Whisper 引擎与云端回退。 */
 @Service
 @Slf4j
 public class VoiceService {
@@ -38,15 +39,26 @@ public class VoiceService {
     private final ObjectMapper mapper;
     private final HttpClient client;
     private final String defaultModel;
+    private final String defaultMode;
     private final VoiceLimits limits;
+    private final LocalWhisperTranscriber localTranscriber;
 
     public VoiceService(ModelSettings models, SettingsStore store, ObjectMapper mapper, VoiceLimits limits,
-        @Value("${pilot.voice.model:gpt-4o-mini-transcribe}") String defaultModel) {
+        String defaultModel) {
+        this(models, store, mapper, limits, defaultModel, "auto", LocalWhisperTranscriber.disabled());
+    }
+
+    @Autowired
+    public VoiceService(ModelSettings models, SettingsStore store, ObjectMapper mapper, VoiceLimits limits,
+        @Value("${pilot.voice.model:gpt-4o-mini-transcribe}") String defaultModel,
+        @Value("${pilot.voice.mode:auto}") String defaultMode, LocalWhisperTranscriber localTranscriber) {
         this.models = models;
         this.store = store;
         this.mapper = mapper;
         this.defaultModel = defaultModel;
+        this.defaultMode = normalizeDefaultMode(defaultMode);
         this.limits = limits;
+        this.localTranscriber = localTranscriber == null ? LocalWhisperTranscriber.disabled() : localTranscriber;
         client =
             HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).followRedirects(HttpClient.Redirect.NEVER).build();
     }
@@ -56,14 +68,24 @@ public class VoiceService {
     }
 
     /**
-     * @param effectiveEndpoint 实际会请求的转写地址，界面直接显示，避免「配了却不知道打到哪」
-     * @param mode              识别方式：{@code auto}（默认，接口优先）/ {@code browser}（浏览器原生免密钥）/ {@code server}（仅转写接口）
-     * @param localEndpoint     当前转写端点是否指向本机回环（如本地 whisper.cpp / faster-whisper，无需 API Key）
+     * @param effectiveEndpoint     实际会请求的转写地址，界面直接显示，避免「配了却不知道打到哪」
+     * @param mode                  识别方式：{@code auto}（默认，本地优先并平滑回退云端）/ {@code local}（仅本地离线）/
+     *                              {@code cloud} / {@code server}（仅 HTTP 转写接口）/ {@code browser}（浏览器原生免密钥）
+     * @param localEndpoint         当前转写端点是否指向本机回环（如本地 whisper.cpp / faster-whisper，无需 API Key）
+     * @param localWhisperAvailable 本机离线 Whisper CLI 与模型是否已就绪（零 API Key）
+     * @param localWhisperEngine    已就绪的本地引擎名称（如 {@code whisper.cpp} / {@code openai-whisper}）
+     * @param localWhisperGuidance  未就绪时的跨平台安装与配置指引
      */
     public record Settings(String endpoint, String model, boolean apiKeySet, String effectiveEndpoint, String mode,
-        boolean localEndpoint) {
+        boolean localEndpoint, boolean localWhisperAvailable, String localWhisperEngine, String localWhisperGuidance) {
         public Settings(String endpoint, String model, boolean apiKeySet, String effectiveEndpoint) {
-            this(endpoint, model, apiKeySet, effectiveEndpoint, "auto", isLoopbackEndpoint(effectiveEndpoint));
+            this(endpoint, model, apiKeySet, effectiveEndpoint, "auto", isLoopbackEndpoint(effectiveEndpoint), false,
+                "", "");
+        }
+
+        public Settings(String endpoint, String model, boolean apiKeySet, String effectiveEndpoint, String mode,
+            boolean localEndpoint) {
+            this(endpoint, model, apiKeySet, effectiveEndpoint, mode, localEndpoint, false, "", "");
         }
     }
 
@@ -76,7 +98,9 @@ public class VoiceService {
     public synchronized Settings settings() {
         String configured = store.find("voice.endpoint").orElse("");
         String effective = effectiveEndpoint(configured);
-        return new Settings(configured, model(), !key().isBlank(), effective, mode(), isLoopbackEndpoint(effective));
+        LocalWhisperTranscriber.Availability local = localTranscriber.availability();
+        return new Settings(configured, model(), !key().isBlank(), effective, mode(), isLoopbackEndpoint(effective),
+            local.available(), local.engine(), local.guidance());
     }
 
     /** 留空时沿用聊天端点，把 /chat/completions 换成 /audio/transcriptions。 */
@@ -114,14 +138,24 @@ public class VoiceService {
     }
 
     private String mode() {
-        String raw = store.find("voice.mode").orElse("auto").strip().toLowerCase(Locale.ROOT);
-        return ("browser".equals(raw) || "server".equals(raw)) ? raw : "auto";
+        String raw = store.find("voice.mode").orElse(defaultMode).strip().toLowerCase(Locale.ROOT);
+        return isSupportedMode(raw) ? raw : defaultMode;
+    }
+
+    private static String normalizeDefaultMode(String raw) {
+        String value = raw == null ? "auto" : raw.strip().toLowerCase(Locale.ROOT);
+        return isSupportedMode(value) ? value : "auto";
+    }
+
+    private static boolean isSupportedMode(String value) {
+        return "auto".equals(value) || "local".equals(value) || "cloud".equals(value) || "browser".equals(value)
+            || "server".equals(value);
     }
 
     private static String normalizeMode(String raw) {
         String value = raw == null ? "auto" : raw.strip().toLowerCase(Locale.ROOT);
-        Checks.isTrue("auto".equals(value) || "browser".equals(value) || "server".equals(value),
-            () -> new IllegalArgumentException("语音识别方式只支持 auto / browser / server：" + raw));
+        Checks.isTrue(isSupportedMode(value),
+            () -> new IllegalArgumentException("语音识别方式只支持 auto / local / cloud / browser / server：" + raw));
         return value;
     }
 
@@ -183,8 +217,48 @@ public class VoiceService {
             () -> new IllegalArgumentException(limits.uploadLimitMessage()));
         String mime = contentType == null ? "" : contentType.split(";", 2)[0].strip().toLowerCase(Locale.ROOT);
         String extension = resolveAudioExtension(mime);
-        ProviderConfig config = resolveProviderConfig();
         String safePrompt = VoiceContextBuilder.sanitizePrompt(contextPrompt);
+        String activeMode = mode();
+
+        if ("local".equals(activeMode)) {
+            return transcribeViaLocal(audio, extension, safePrompt, terms);
+        }
+        if ("cloud".equals(activeMode) || "server".equals(activeMode)) {
+            return transcribeViaCloud(audio, mime, extension, safePrompt, terms);
+        }
+
+        // auto（或回落后端的 browser 模式）：优先本地离线 Whisper（零 API Key），不可用或失败时按配置平滑回退云端。
+        LocalWhisperTranscriber.Availability localStatus = localTranscriber.availability();
+        if (localStatus.available()) {
+            try {
+                return transcribeViaLocal(audio, extension, safePrompt, terms);
+            } catch (VoiceException localFailure) {
+                ProviderConfig cloudFallback = resolveCloudConfigOrNull();
+                if (canUseCloudEndpoint(cloudFallback)) {
+                    log.warn("本地离线 Whisper 转写失败，平滑回退云端转写端点 {}：{}", cloudFallback.endpoint(), localFailure.getMessage());
+                    return transcribeViaCloud(audio, mime, extension, safePrompt, terms);
+                }
+                throw localFailure;
+            }
+        }
+
+        ProviderConfig cloudConfig = resolveCloudConfigOrNull();
+        if (canUseCloudEndpoint(cloudConfig)) {
+            return transcribeViaCloud(audio, mime, extension, safePrompt, terms);
+        }
+        throw new VoiceException("未配置云端语音 API Key，且" + localStatus.reason() + "。" + localStatus.guidance());
+    }
+
+    private TranscriptionResult transcribeViaLocal(byte[] audio, String extension, String safePrompt,
+        List<String> terms) {
+        String rawText = localTranscriber.transcribe(audio, extension, safePrompt);
+        String corrected = VoiceContextBuilder.applyGlossaryCorrection(rawText, terms);
+        return new TranscriptionResult(corrected, rawText, !safePrompt.isBlank());
+    }
+
+    private TranscriptionResult transcribeViaCloud(byte[] audio, String mime, String extension, String safePrompt,
+        List<String> terms) {
+        ProviderConfig config = resolveProviderConfig();
         String boundary = "pilot-voice-" + UUID.randomUUID();
         try {
             byte[] payload = buildMultipartBody(boundary, config.model(), safePrompt, extension, mime, audio);
@@ -213,6 +287,22 @@ public class VoiceService {
         } catch (IOException e) {
             throw new VoiceException("无法连接语音服务，请检查端点或网络后重试");
         }
+    }
+
+    private ProviderConfig resolveCloudConfigOrNull() {
+        try {
+            return resolveProviderConfig();
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static boolean canUseCloudEndpoint(ProviderConfig config) {
+        if (config == null || config.endpoint() == null) {
+            return false;
+        }
+        return (config.apiKey() != null && !config.apiKey().isBlank())
+            || isLoopbackEndpoint(config.endpoint().toString());
     }
 
     private static String resolveAudioExtension(String mime) {
