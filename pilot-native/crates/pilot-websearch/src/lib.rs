@@ -19,7 +19,7 @@ const MAX_QUERY_CHARS: usize = 512;
 const MAX_HTML_INPUT_BYTES: usize = 4 * 1024 * 1024;
 const DEFAULT_MAX_RESULTS: usize = 10;
 const HARD_MAX_RESULTS: usize = 30;
-const DEFAULT_ENGINE_TIMEOUT_MS: u64 = 5_000;
+const DEFAULT_ENGINE_TIMEOUT_MS: u64 = 7_500;
 const MIN_ENGINE_TIMEOUT_MS: u64 = 500;
 const HARD_ENGINE_TIMEOUT_MS: u64 = 15_000;
 const DEFAULT_TOTAL_TIMEOUT_MS: u64 = 12_000;
@@ -48,11 +48,11 @@ pub struct WebSearchQueryRequest {
     pub category: Option<String>,
     #[serde(default)]
     pub language: Option<String>,
-    #[serde(default, alias = "maxResults", alias = "count")]
+    #[serde(default, alias = "maxResults", alias = "count", alias = "limit")]
     pub max_results: Option<usize>,
     #[serde(default, alias = "engineTimeoutMs")]
     pub engine_timeout_ms: Option<u64>,
-    #[serde(default, alias = "totalTimeoutMs")]
+    #[serde(default, alias = "totalTimeoutMs", alias = "timeoutMs", alias = "timeout_ms")]
     pub total_timeout_ms: Option<u64>,
     #[serde(default)]
     pub proxy: Option<String>,
@@ -704,5 +704,28 @@ mod tests {
             "total timeout should cap multi-hop fetch near 500ms, took {:?}",
             elapsed
         );
+    }
+
+    #[test]
+    fn allows_tun_fake_ip_only_for_public_domains_not_literals_or_internal_hosts() {
+        let fake_ip = IpAddr::V4(Ipv4Addr::new(198, 18, 0, 15));
+        assert!(ssrf::is_blocked_ip(fake_ip));
+        assert!(!ssrf::is_blocked_resolved_ip("api.github.com", fake_ip));
+        assert!(!ssrf::is_blocked_resolved_ip("zh.wikipedia.org", fake_ip));
+        assert!(ssrf::is_blocked_resolved_ip("198.18.0.15", fake_ip));
+        assert!(ssrf::is_blocked_resolved_ip("localhost", fake_ip));
+        assert!(ssrf::is_blocked_resolved_ip("svc.internal", fake_ip));
+        assert!(ssrf::is_blocked_resolved_ip(
+            "api.github.com",
+            IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))
+        ));
+        assert!(ssrf::is_blocked_resolved_ip(
+            "api.github.com",
+            IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254))
+        ));
+        assert!(ssrf::is_blocked_resolved_ip(
+            "api.github.com",
+            IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))
+        ));
     }
 }

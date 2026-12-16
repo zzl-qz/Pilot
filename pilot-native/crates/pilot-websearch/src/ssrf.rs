@@ -12,7 +12,9 @@ use url::Url;
 
 pub const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 3;
-const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (compatible; PilotWebSearch/2.0; +https://pilot.local)";
+const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+pub const API_BOT_USER_AGENT: &str =
+    "PilotWebSearch/2.0 (https://github.com/pilot-agent/pilot; contact@pilot.local)";
 
 #[derive(Debug, Clone, Copy)]
 pub struct FetchPolicy {
@@ -73,6 +75,9 @@ pub async fn validate_public_url(raw: &str, policy: FetchPolicy) -> Result<Url, 
     }
 
     // Resolve DNS and reject if ANY returned address is private/loopback/link-local.
+    // Validated public domains resolving into RFC 2544 (198.18.0.0/15) are permitted so OS-level
+    // TUN Fake-IP proxies (Clash/Mihomo/Surge/Sing-box) work seamlessly while raw IP literals and
+    // loopback/RFC1918/cloud-metadata targets remain strictly blocked.
     let resolved: Vec<SocketAddr> = lookup_host((host, port))
         .await
         .map_err(|e| format!("DNS resolution failed for '{host}': {e}"))?
@@ -81,7 +86,7 @@ pub async fn validate_public_url(raw: &str, policy: FetchPolicy) -> Result<Url, 
         return Err(format!("DNS resolution returned no addresses for '{host}'"));
     }
     for addr in &resolved {
-        if is_blocked_ip(addr.ip()) {
+        if is_blocked_resolved_ip(host, addr.ip()) {
             return Err(format!(
                 "Blocked SSRF target '{host}' resolving to non-public IP {}",
                 addr.ip()
@@ -195,6 +200,47 @@ pub fn is_blocked_ip(ip: IpAddr) -> bool {
         IpAddr::V4(v4) => is_blocked_ipv4(v4),
         IpAddr::V6(v6) => is_blocked_ipv6(v6),
     }
+}
+
+/// Checks whether a DNS-resolved IP for an already-validated hostname must be blocked.
+/// Allows RFC 2544 (`198.18.0.0/15`) Fake-IP addresses ONLY for multi-label public domain names
+/// (used by Clash/Mihomo/Surge/Sing-box TUN proxies), while still blocking raw IP literals,
+/// loopback, RFC 1918 LAN, link-local/cloud-metadata, CGNAT, and reserved ranges.
+pub fn is_blocked_resolved_ip(host: &str, ip: IpAddr) -> bool {
+    if !is_blocked_ip(ip) {
+        return false;
+    }
+    if is_tun_fake_ip(ip) && is_multi_label_public_domain(host) {
+        return false;
+    }
+    true
+}
+
+fn is_tun_fake_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, _, _] = v4.octets();
+            a == 198 && (18..=19).contains(&b)
+        }
+        IpAddr::V6(v6) => v6
+            .to_ipv4_mapped()
+            .map(|v4| {
+                let [a, b, _, _] = v4.octets();
+                a == 198 && (18..=19).contains(&b)
+            })
+            .unwrap_or(false),
+    }
+}
+
+fn is_multi_label_public_domain(host: &str) -> bool {
+    let trimmed = host.trim().trim_end_matches('.');
+    trimmed.contains('.')
+        && trimmed
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<IpAddr>()
+            .is_err()
+        && validate_hostname(trimmed).is_ok()
 }
 
 fn is_blocked_ipv4(ip: Ipv4Addr) -> bool {
@@ -319,7 +365,7 @@ impl Resolve for SsrfSafeDnsResolver {
                 )) as Box<dyn std::error::Error + Send + Sync>);
             }
             for addr in &resolved {
-                if is_blocked_ip(addr.ip()) {
+                if is_blocked_resolved_ip(&host, addr.ip()) {
                     return Err(Box::new(io::Error::new(
                         io::ErrorKind::PermissionDenied,
                         format!(

@@ -5,7 +5,9 @@ use url::Url;
 
 use crate::extract::collapse_whitespace;
 use crate::rrf::EngineHit;
-use crate::ssrf::{fetch_bounded_text, FetchPolicy, MAX_RESPONSE_BYTES};
+use crate::ssrf::{
+    fetch_bounded_text, FetchPolicy, API_BOT_USER_AGENT, MAX_RESPONSE_BYTES,
+};
 
 #[derive(Debug, Clone)]
 pub struct EngineEndpoints {
@@ -230,7 +232,10 @@ async fn search_wikipedia(
     let resp = fetch_bounded_text(
         client,
         url.as_str(),
-        &[("Accept", "application/json")],
+        &[
+            ("Accept", "application/json"),
+            ("User-Agent", API_BOT_USER_AGENT),
+        ],
         endpoints.policy,
         MAX_RESPONSE_BYTES,
     )
@@ -303,7 +308,10 @@ async fn search_github(
     let resp = fetch_bounded_text(
         client,
         url.as_str(),
-        &[("Accept", "application/vnd.github+json")],
+        &[
+            ("Accept", "application/vnd.github+json"),
+            ("User-Agent", API_BOT_USER_AGENT),
+        ],
         endpoints.policy,
         MAX_RESPONSE_BYTES,
     )
@@ -384,7 +392,10 @@ async fn search_arxiv(
     let resp = fetch_bounded_text(
         client,
         url.as_str(),
-        &[("Accept", "application/atom+xml,application/xml,text/xml")],
+        &[
+            ("Accept", "application/atom+xml,application/xml,text/xml"),
+            ("User-Agent", API_BOT_USER_AGENT),
+        ],
         endpoints.policy,
         MAX_RESPONSE_BYTES,
     )
