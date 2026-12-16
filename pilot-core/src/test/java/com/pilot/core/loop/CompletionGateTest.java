@@ -9,27 +9,35 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import com.pilot.core.approval.ApprovalBroker;
+import com.pilot.core.browser.BrowserTool;
 import com.pilot.core.lint.LintGate;
 import com.pilot.core.lint.LintRunner;
 import com.pilot.core.lint.SourceFiles;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.model.ModelResponse;
+import com.pilot.core.permission.PermissionMode;
+import com.pilot.core.permission.PolicyPermissionGate;
 import com.pilot.core.plan.PlanItem;
 import com.pilot.core.prompt.PromptLibrary;
 import com.pilot.core.quality.IndependentCodeReviewer;
 import com.pilot.core.quality.TextChange;
 import com.pilot.core.quality.VerificationCheck;
+import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.ToolResults;
 
 class CompletionGateTest {
@@ -1196,5 +1204,50 @@ class CompletionGateTest {
         assertNotNull(clockHalt);
         assertTrue(clockHalt.halt());
         assertEquals(CompletionGate.HaltKind.VERIFICATION_FAILED, clockHalt.haltKind());
+    }
+
+    @Test
+    void nullLayoutHealthDoesNotWhitewashLayoutFailureAndCleanObserveClearsRuntimeErrors() {
+        Set<String> changed = Set.of("src/Page.tsx");
+        List<String> unitPassed = List.of("npm test → exit 0");
+
+        // 1. inspect(layout=true) 记下布局失败后，后续不带布局检查（layoutPass=null）的 observe/click 不得洗白
+        CompletionGate gate = new CompletionGate(true, "修复页面布局与运行时错误", LintGate.disabled(), false, false);
+        gate.recordOutcome(changed, List.of());
+        gate.recordOutcome(List.of(), unitPassed);
+        gate.recordBrowserRuntimeHealth(0, 0, 0, Boolean.FALSE);
+        assertTrue(gate.hasBrowserRuntimeFailure());
+
+        gate.recordBrowserRuntimeHealth(1, 0, 0, (Boolean)null);
+        gate.recordBrowserRuntimeHealth(0, 0, 0, (Boolean)null);
+        assertTrue(gate.hasBrowserRuntimeFailure(), "layoutPass=null 的干净 observe 绝不能洗白已记录的布局失败");
+        assertNotNull(gate.evaluate(changed, unitPassed, List.of(), List.of()));
+
+        gate.recordBrowserRuntimeHealth(0, 0, 0, Boolean.TRUE);
+        assertFalse(gate.hasBrowserRuntimeFailure(), "重新执行 inspect(layout=true) 通过后才允许解除布局失败");
+        assertNull(gate.evaluate(changed, unitPassed, List.of(), List.of()));
+
+        // 2. AgentLoop 透传可空 layoutPass，并允许干净的 observe/snapshot 在同版本恢复瞬态运行态报错
+        var loopRef = new AtomicReference<AgentLoop>();
+        var turn = new AtomicInteger();
+        var loop = new AgentLoop((messages, defs) -> {
+            int step = turn.getAndIncrement();
+            if (step == 0) {
+                loopRef.get().recordBrowserRuntimeHealth(new BrowserTool.BrowserRuntimeHealth("observe",
+                    "http://127.0.0.1:4173/", 1, 0, 0, null, false, false, "ok", "err", Instant.now()));
+                return new ModelResponse("尝试收尾", List.of());
+            }
+            loopRef.get().recordBrowserRuntimeHealth(new BrowserTool.BrowserRuntimeHealth("observe",
+                "http://127.0.0.1:4173/", 0, 0, 0, null, false, false, "ok", "clean", Instant.now()));
+            return new ModelResponse("服务已恢复，页面零报错", List.of());
+        }, new ToolRegistry(), new PolicyPermissionGate(PermissionMode.AUTO), ApprovalBroker.denyAll(),
+            new AgentLoop.Config(6, 0, 4, AgentLoop.DEFAULT_SYSTEM_PROMPT, List::of, 60_000, true))
+            .withSelfReview(false);
+        loopRef.set(loop);
+
+        AgentLoop.Result result = loop.run("检查页面健康状态", List.of(), ev -> {
+        });
+        assertFalse(result.failed(), "干净的 observe 信号应能恢复瞬态 consoleErrors，避免门禁死卡: " + result.failureCode());
+        assertEquals(2, turn.get(), "第 1 轮应因 consoleErrors=1 被门禁阻断，第 2 轮干净 observe 后放行");
     }
 }

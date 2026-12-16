@@ -310,12 +310,23 @@ final class CompletionGate {
      */
     synchronized void recordBrowserRuntimeHealth(int consoleErrors, int pageErrors, int failedRequests,
         boolean layoutPassed) {
+        recordBrowserRuntimeHealth(consoleErrors, pageErrors, failedRequests, Boolean.valueOf(layoutPassed));
+    }
+
+    /**
+     * 记录当前代码版本的浏览器运行态健康快照；{@code layoutPassed} 为 {@code null} 时表示本次动作未执行布局检查，
+     * 保留当前代码版本已记录的布局通过/失败状态，避免未检布局动作洗白既有布局失败。
+     */
+    synchronized void recordBrowserRuntimeHealth(int consoleErrors, int pageErrors, int failedRequests,
+        Boolean layoutPassed) {
         observedAnyOutcome = true;
         browserHealthObservedOnCurrentCode = true;
         browserConsoleErrors = Math.max(0, consoleErrors);
         browserPageErrors = Math.max(0, pageErrors);
         browserFailedRequests = Math.max(0, failedRequests);
-        browserLayoutPassed = layoutPassed;
+        if (layoutPassed != null) {
+            browserLayoutPassed = layoutPassed;
+        }
         if (hasBrowserRuntimeFailure()) {
             String sig = "browser:console=" + browserConsoleErrors + ",page=" + browserPageErrors + ",net="
                 + browserFailedRequests + ",layout=" + browserLayoutPassed;

@@ -607,8 +607,8 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             return DirectArgvLaunch.error("工作目录越界或不存在: " + workingDir);
         }
         RunCommandTool validatorTool = forService(paths, sandboxEnabled, sandboxMode);
-        SegmentCheck check = validatorTool.checkSegment(new CommandChain.Segment(List.copyOf(argv), true),
-            resolvedWorkdir, true);
+        SegmentCheck check =
+            validatorTool.checkSegment(new CommandChain.Segment(List.copyOf(argv), true), resolvedWorkdir, true);
         String policyError = directArgvPolicyError(check);
         if (policyError != null) {
             return DirectArgvLaunch.error(policyError);

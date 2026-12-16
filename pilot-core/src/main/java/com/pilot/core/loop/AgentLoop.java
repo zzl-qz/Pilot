@@ -662,26 +662,35 @@ public final class AgentLoop {
 
     /**
      * 接收 {@link BrowserTool} 产出的结构化运行态健康信号并直连当前 {@link CompletionGate} 硬门禁。
-     * 仅在包含运行态报错、布局失败或有效页面巡检时更新门禁，代码修改后旧状态自动标脏失效。
+     * 仅在包含运行态报错、布局失败、有效页面巡检或干净页面观测（{@code observe}/{@code snapshot}）时更新门禁，
+     * 透传原始可空 {@code layoutPass} 避免未检布局动作洗白既有布局失败；代码修改后旧状态自动标脏失效。
      */
     public void recordBrowserRuntimeHealth(BrowserTool.BrowserRuntimeHealth health) {
         if (health == null) {
             return;
         }
-        if (!health.inspected() && !health.hasRuntimeErrors() && !health.layoutFailed()) {
+        boolean cleanPageObservation = !health.observationFailed() && "ok".equals(health.status())
+            && ("observe".equals(health.action()) || "snapshot".equals(health.action()));
+        if (!health.inspected() && !health.hasRuntimeErrors() && !health.layoutFailed() && !cleanPageObservation) {
             return;
         }
         recordBrowserRuntimeHealth(health.consoleErrors(), health.pageErrors(), health.failedRequests(),
-            !health.layoutFailed());
+            health.layoutPass());
+    }
+
+    /** 直接向当前 {@link CompletionGate} 上报浏览器运行态健康计数与布局结果；{@code layoutPassed} 为 {@code null} 时保留当前版本已记录的布局状态。 */
+    public void recordBrowserRuntimeHealth(int consoleErrors, int pageErrors, int failedRequests,
+        Boolean layoutPassed) {
+        CompletionGate gate = this.completionGate;
+        if (gate != null) {
+            gate.recordBrowserRuntimeHealth(consoleErrors, pageErrors, failedRequests, layoutPassed);
+        }
     }
 
     /** 直接向当前 {@link CompletionGate} 上报浏览器运行态健康计数与布局结果。 */
     public void recordBrowserRuntimeHealth(int consoleErrors, int pageErrors, int failedRequests,
         boolean layoutPassed) {
-        CompletionGate gate = this.completionGate;
-        if (gate != null) {
-            gate.recordBrowserRuntimeHealth(consoleErrors, pageErrors, failedRequests, layoutPassed);
-        }
+        recordBrowserRuntimeHealth(consoleErrors, pageErrors, failedRequests, Boolean.valueOf(layoutPassed));
     }
 
     private CompletionGate createCompletionGate(String goal) {
@@ -1883,8 +1892,8 @@ public final class AgentLoop {
     private void recordE2eSpecGateOutcome(ToolExecutor.Outcome outcome) {
         boolean passed = outcome.checks().stream()
             .anyMatch(check -> VerificationCheck.passingKind(check) == VerificationCheck.Kind.TEST);
-        boolean failed = outcome.checks().stream().anyMatch(VerificationCheck::isFailing)
-            || ToolResults.isError(outcome.result());
+        boolean failed =
+            outcome.checks().stream().anyMatch(VerificationCheck::isFailing) || ToolResults.isError(outcome.result());
         if (passed && !failed) {
             completionGate.recordE2eOutcome(true, "", "");
             return;
@@ -1892,8 +1901,8 @@ public final class AgentLoop {
         if (failed) {
             String raw = outcome.result() == null ? "" : outcome.result().strip();
             String digest = !outcome.failureDigest().isBlank() ? outcome.failureDigest() : Texts.oneLine(raw, 400);
-            String sig = !outcome.failureSignature().isBlank() ? outcome.failureSignature()
-                : deriveE2eFailureSignature(raw);
+            String sig =
+                !outcome.failureSignature().isBlank() ? outcome.failureSignature() : deriveE2eFailureSignature(raw);
             completionGate.recordE2eOutcome(false, digest, sig);
         }
     }
