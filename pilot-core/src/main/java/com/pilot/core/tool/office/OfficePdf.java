@@ -7,6 +7,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
@@ -17,6 +18,7 @@ import org.apache.pdfbox.pdmodel.font.PDFont;
 import org.apache.pdfbox.pdmodel.font.PDType0Font;
 import org.apache.pdfbox.text.PDFTextStripper;
 
+import com.pilot.core.nativebridge.PilotNativePdf;
 import com.pilot.core.tool.ToolResult;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.kit.util.Checks;
@@ -25,7 +27,7 @@ import com.pilot.kit.wire.Jsons;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-/** PDF：真实生成、逐页渲染与文本读回。中文必须嵌入可用字体，缺字体时明确拒绝。 */
+/** PDF：优先使用 Rust 嵌入式 Typst 出版级排版引擎，不可用时无缝回退 PDFBox；支持逐页渲染与文本读回。 */
 final class OfficePdf {
 
     private static final ObjectMapper JSON = Jsons.mapper();
@@ -37,18 +39,71 @@ final class OfficePdf {
     private static final float DPI = 110f;
     private static final int MAX_PAGES = 40;
     private static final long MAX_PNG_BYTES = 5L * 1024 * 1024;
+    private static final int MAX_MARKDOWN_CHARS = 200_000;
 
     private OfficePdf() {
     }
 
-    /** @return 字体来源说明，随生成结果一起回给模型，便于判断是否做了 CJK 嵌入。 */
+    /** @return 引擎与字体来源说明，随生成结果一起回给模型，便于判断是否做了 CJK 嵌入。 */
     static String create(Path target, JsonNode spec, PathValidator paths) throws IOException {
         String title = OfficeSupport.text(spec, "title", 500, false);
-        List<OfficeBlocks.Block> blocks = OfficeBlocks.parse(spec, "blocks");
-        if (!OfficeFonts.needsEmbeddedFont(OfficeBlocks.allText(title, blocks))) {
+        String markdown = OfficeSupport.text(spec, "markdown", MAX_MARKDOWN_CHARS, false);
+        List<OfficeBlocks.Block> blocks =
+            spec.has("blocks") || markdown.isBlank() ? OfficeBlocks.parse(spec, "blocks") : List.of();
+        String configuredFont = OfficeSupport.text(spec, "font_path", 500, false);
+        List<Path> explicitFonts = configuredFont.isBlank() ? List.of() : OfficeFonts.candidates(paths, configuredFont);
+        String combinedText = OfficeBlocks.allText(title, blocks) + markdown;
+        boolean needsCjk = OfficeFonts.needsEmbeddedFont(combinedText);
+
+        Optional<String> nativeResult =
+            tryCreateWithTypst(target, spec, title, markdown, blocks, explicitFonts, needsCjk);
+        if (nativeResult.isPresent()) {
+            return nativeResult.get();
+        }
+        List<OfficeBlocks.Block> fallbackBlocks = blocks.isEmpty() ? markdownToFallbackBlocks(markdown) : blocks;
+        return createWithPdfBox(target, title, fallbackBlocks, paths, configuredFont, needsCjk);
+    }
+
+    private static Optional<String> tryCreateWithTypst(Path target, JsonNode spec, String title, String markdown,
+        List<OfficeBlocks.Block> blocks, List<Path> explicitFonts, boolean needsCjk) throws IOException {
+        if (!PilotNativePdf.isAvailable()) {
+            return Optional.empty();
+        }
+        List<PilotNativePdf.BlockSpec> nativeBlocks = new ArrayList<>(blocks.size());
+        for (OfficeBlocks.Block block : blocks) {
+            nativeBlocks.add(new PilotNativePdf.BlockSpec(block.type(), block.text(), block.level(), block.rows(), ""));
+        }
+        String subtitle = OfficeSupport.text(spec, "subtitle", 500, false);
+        String author = OfficeSupport.text(spec, "author", 200, false);
+        String pageSize = OfficeSupport.text(spec, "page_size", 32, false);
+        Double marginMm = spec.path("margin_mm").isNumber() ? spec.path("margin_mm").asDouble() : null;
+        Boolean toc = spec.path("toc").isBoolean() ? spec.path("toc").asBoolean() : null;
+        List<String> fontPaths = explicitFonts.stream().map(p -> p.toAbsolutePath().toString()).toList();
+
+        var request = new PilotNativePdf.RenderRequest(title, subtitle, author, markdown, nativeBlocks, pageSize,
+            marginMm, toc, fontPaths, List.of());
+        Optional<PilotNativePdf.RenderResult> rendered = PilotNativePdf.renderDocument(request);
+        if (rendered.isEmpty()) {
+            return Optional.empty();
+        }
+        PilotNativePdf.RenderResult result = rendered.get();
+        if (needsCjk && !result.cjkReady()) {
+            // 未加载到覆盖中文的字体时不静默交付缺字 PDF，交由 PDFBox 给出明确提示。
+            return Optional.empty();
+        }
+        Files.write(target, result.pdfBytes());
+        String fontLabel = result.fontsLoaded().isEmpty() ? "Typst 内置字体"
+            : String.join(", ", result.fontsLoaded().stream().limit(3).toList());
+        return Optional
+            .of("引擎=typst（原生排版，页数=" + result.pages() + "，字体=" + fontLabel + (needsCjk ? "，已嵌入 CJK" : "，纯 ASCII") + "）");
+    }
+
+    private static String createWithPdfBox(Path target, String title, List<OfficeBlocks.Block> blocks,
+        PathValidator paths, String configuredFont, boolean needsCjk) throws IOException {
+        if (!needsCjk) {
             return write(target, title, blocks, null);
         }
-        List<Path> candidates = OfficeFonts.candidates(paths, OfficeSupport.text(spec, "font_path", 500, false));
+        List<Path> candidates = OfficeFonts.candidates(paths, configuredFont);
         Checks.isTrue(!candidates.isEmpty(), () -> new IllegalArgumentException(OfficeFonts.missingFontHint()));
         // 字体存在不等于可加载、也不等于覆盖所需字形：每个候选用独立文档试生成，全失败才报错。
         IOException last = null;
@@ -61,6 +116,29 @@ final class OfficePdf {
         }
         throw new IllegalArgumentException(OfficeFonts.missingFontHint() + " 已尝试 " + candidates.size() + " 个字体，最后错误："
             + (last == null ? "未知" : last.getMessage()));
+    }
+
+    private static List<OfficeBlocks.Block> markdownToFallbackBlocks(String markdown) {
+        List<OfficeBlocks.Block> out = new ArrayList<>();
+        for (String line : markdown.replace("\r\n", "\n").split("\n")) {
+            String trimmed = line.strip();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            if (trimmed.startsWith("# ")) {
+                out.add(new OfficeBlocks.Block("heading", trimmed.substring(2).strip(), 1, List.of()));
+            } else if (trimmed.startsWith("## ")) {
+                out.add(new OfficeBlocks.Block("heading", trimmed.substring(3).strip(), 2, List.of()));
+            } else if (trimmed.startsWith("- ") || trimmed.startsWith("* ")) {
+                out.add(new OfficeBlocks.Block("bullet", trimmed.substring(2).strip(), 1, List.of()));
+            } else {
+                out.add(new OfficeBlocks.Block("paragraph", trimmed, 1, List.of()));
+            }
+        }
+        if (out.isEmpty()) {
+            out.add(new OfficeBlocks.Block("paragraph", markdown.strip(), 1, List.of()));
+        }
+        return out;
     }
 
     private static String write(Path target, String title, List<OfficeBlocks.Block> blocks, Path fontPath)
