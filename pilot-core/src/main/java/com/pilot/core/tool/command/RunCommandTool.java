@@ -115,6 +115,7 @@ public final class RunCommandTool implements Tool, ProducesCheck {
     }
 
     private boolean enforceDedicatedTools;
+    private boolean managedServiceMode;
     private volatile BooleanSupplier sandboxEnabled;
     private volatile java.util.function.Supplier<SandboxMode> sandboxMode;
 
@@ -577,6 +578,42 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         return prepare(parsed, enforceScope);
     }
 
+    /** 仅供同包受管本地服务引擎复用命令安全校验与沙箱启动器，不依赖独立后台任务管理器。 */
+    static RunCommandTool forService(PathValidator paths, BooleanSupplier sandboxEnabled,
+        java.util.function.Supplier<SandboxMode> sandboxMode) {
+        RunCommandTool tool = new RunCommandTool(paths).withSandboxEnabled(sandboxEnabled).withSandboxMode(sandboxMode);
+        tool.managedServiceMode = true;
+        return tool;
+    }
+
+    /** 为受管本地服务准备并校验命令，完整复用 run_command 的词法解析、策略、路径与工作区安全边界。 */
+    Preparation prepareForService(String rawCommand, String workdir, boolean enforceScope) {
+        CommandArgs commandArgs;
+        try {
+            Map<String, Object> raw = new java.util.LinkedHashMap<>();
+            if (rawCommand != null) {
+                raw.put("command", rawCommand);
+            }
+            if (workdir != null && !workdir.isBlank()) {
+                raw.put("workdir", workdir);
+            }
+            raw.put("background", true);
+            raw.put("timeoutSeconds", 0);
+            commandArgs = CommandArgs.parse(raw);
+        } catch (IllegalArgumentException e) {
+            return Preparation.error("ERROR: " + e.getMessage());
+        }
+        Preparation prep = prepare(commandArgs, enforceScope);
+        if (prep.error() != null) {
+            return prep;
+        }
+        if (prep.prepared().unsandboxed()) {
+            return Preparation.error(
+                "ERROR: manage_service 仅用于启动本地受管服务，不支持需要脱离 OS 沙箱的宿主机安装命令（" + prep.prepared().unsandboxedReason() + "）");
+        }
+        return prep;
+    }
+
     private Preparation prepare(CommandArgs args, boolean enforceScope) {
         String raw = args.command();
         if (raw == null) {
@@ -667,7 +704,7 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         }
 
         boolean background = Boolean.TRUE.equals(args.background());
-        if (background && commandTasks == null) {
+        if (background && commandTasks == null && !managedServiceMode) {
             return Preparation.error("ERROR: 当前运行环境不支持后台命令");
         }
         long timeoutMs = timeout(args.timeoutSeconds(), background);
@@ -1489,7 +1526,16 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         return new CommandLaunch(builder, label);
     }
 
-    private record CommandLaunch(ProcessBuilder builder, String label) {
+    /** 为受管本地服务构造带 OS 沙箱与受限环境变量的 ProcessBuilder。 */
+    CommandLaunch launchForService(Prepared prepared, Map<String, String> extraEnv) {
+        Map<String, String> merged = new java.util.LinkedHashMap<>(prepared.env());
+        if (extraEnv != null && !extraEnv.isEmpty()) {
+            merged.putAll(extraEnv);
+        }
+        return launch(prepared.command(), prepared.workdir(), merged, false, prepared.discardStderr());
+    }
+
+    record CommandLaunch(ProcessBuilder builder, String label) {
     }
 
     private static String render(String displayCommand, List<String> actual, int exitCode, long latencyMs,
@@ -1679,14 +1725,14 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         }
     }
 
-    private record Prepared(List<String> command, List<String> displayTokens, Path workdir, boolean background,
-        long timeoutMs, boolean trackChanges, boolean readOnly, Map<String, String> env, boolean interactive,
-        String shell, boolean unsandboxed, String unsandboxedReason, String confirmReason, boolean discardStderr,
-        String stdinText, String ptyNote) {
+    record Prepared(List<String> command, List<String> displayTokens, Path workdir, boolean background, long timeoutMs,
+        boolean trackChanges, boolean readOnly, Map<String, String> env, boolean interactive, String shell,
+        boolean unsandboxed, String unsandboxedReason, String confirmReason, boolean discardStderr, String stdinText,
+        String ptyNote) {
     }
 
-    private record Preparation(Prepared prepared, String error) {
-        private static Preparation error(String message) {
+    record Preparation(Prepared prepared, String error) {
+        static Preparation error(String message) {
             return new Preparation(null, message);
         }
     }
@@ -1749,7 +1795,7 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         return ProcessSupport.decode(bytes);
     }
 
-    private static String redact(String text) {
+    static String redact(String text) {
         if (text == null || text.isEmpty()) {
             return text == null ? "" : text;
         }
