@@ -8,14 +8,26 @@ import JSZip from 'jszip';
 import { parseXml, child, attr, textContent } from '../src/lib/office/ooxml-xml.ts';
 import { parseThemeXml, resolveDrawingColor, applyExcelTint, safeFontFamily } from '../src/lib/office/ooxml-color.ts';
 import {
+  isSafeSvgAttrValue,
+  isUnsafeHtmlAttrName,
   sanitizeDataUrlImage,
   sanitizeDocxCssText,
   sanitizeEmbeddedSvg,
+  sanitizeHyperlinkHref,
   sanitizeInlineCssDeclarations,
 } from '../src/lib/office/ooxml-sanitize.ts';
-import { openOoxmlArchive, readMediaDataUrl, validateOoxmlZipArchive } from '../src/lib/office/ooxml-zip.ts';
+import {
+  createOfficeBufferCache,
+  isUnsafeZipEntryPath,
+  openOoxmlArchive,
+  readMediaDataUrl,
+  resolveRelTarget,
+  validateOoxmlZipArchive,
+} from '../src/lib/office/ooxml-zip.ts';
 import { parseStyledXlsx, columnIndexToLetters, formatExcelNumber } from '../src/lib/office/xlsx-parser.ts';
-import { parseStyledPptx } from '../src/lib/office/pptx-parser.ts';
+import { parseStyledPptx, revokePresentationUrls } from '../src/lib/office/pptx-parser.ts';
+import { formatSlideAspectLabel, resolvePptxKeyAction } from '../src/lib/office/pptx-text.ts';
+import { resolveRichOfficeKind } from '../src/components/office/OfficePreview.tsx';
 
 const FRONTEND_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -463,14 +475,404 @@ test('对抗安全测试：流式 Zip 炸弹预检拦截高压缩比超大条目
   assert.throws(() => parseXml(deepXml), /嵌套深度超过安全上限/);
 });
 
-test('设计系统与渲染安全护栏：office-rich-preview.css 零 !important，Docx 离线净化后挂载', () => {
+test('设计系统与渲染安全护栏：office-rich-preview.css 零 !important 与零硬编码色值，各渲染器生命周期安全', () => {
   const css = readFileSync(resolve(FRONTEND_ROOT, 'src/components/office/office-rich-preview.css'), 'utf8');
   assert.equal(css.includes('!important'), false, 'office-rich-preview.css 不得包含 !important');
+  const cssNoComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.equal(
+    /#[0-9a-f]{3,8}\b|rgba?\s*\(|hsla?\s*\(/i.test(cssNoComments),
+    false,
+    'office-rich-preview.css 必须 100% 使用语义设计 Token，不得包含硬编码色值',
+  );
 
   const docxTsx = readFileSync(resolve(FRONTEND_ROOT, 'src/components/office/DocxRichViewer.tsx'), 'utf8');
   assert.match(docxTsx, /validateOoxmlZipArchive\(/);
   assert.match(docxTsx, /const offBody = document\.createElement\('div'\)/);
   assert.match(docxTsx, /sanitizeRenderedDocxStyles\(/);
+  assert.match(docxTsx, /revokeDomBlobUrls\(/);
+  assert.match(docxTsx, /sanitizeHyperlinkHref\(/);
+
+  const pptxTsx = readFileSync(resolve(FRONTEND_ROOT, 'src/components/office/PptxRichViewer.tsx'), 'utf8');
+  assert.match(pptxTsx, /useBlobUrls:\s*true/);
+  assert.match(pptxTsx, /revokePresentationUrls\(/);
+  assert.match(pptxTsx, /resolvePptxKeyAction\(/);
+
+  const richViewerTsx = readFileSync(resolve(FRONTEND_ROOT, 'src/components/office/OfficeRichViewer.tsx'), 'utf8');
+  assert.match(richViewerTsx, /createOfficeBufferCache\(/);
+  assert.match(richViewerTsx, /readBoundedResponseBuffer\(/);
+});
+
+test('XLSX 进阶格式：负数括号/零值/科学计数/千分位缩放/累计时长/1900闰年边界/共享富文本/合并边框/隐藏表与公式回退', async () => {
+  const custom = new Map([
+    [164, '[$¥-804]#,##0.00;([$¥-804]#,##0.00);"-"'],
+    [165, '#,##0,'],
+    [166, '0E+0'],
+    [167, 'yyyy-mm-dd hh:mm:ss'],
+    [168, '#,##0.0%'],
+  ]);
+  assert.equal(formatExcelNumber(-1234.5, 164, custom, false), '(¥1,234.50)');
+  assert.equal(formatExcelNumber(0, 164, custom, false), '-');
+  assert.equal(formatExcelNumber(2500000, 165, custom, false), '2,500');
+  assert.equal(formatExcelNumber(12345, 11, custom, false), '1.23E+4');
+  assert.equal(formatExcelNumber(12345, 166, custom, false), '1E+4');
+  assert.equal(formatExcelNumber(12.345, 168, custom, false), '1,234.5%');
+  // 日期与时长：1900-01-01（serial=1）、mm:ss（45）、[h]:mm:ss（46）、完整时间戳
+  assert.equal(formatExcelNumber(1, 14, custom, false), '1900-01-01');
+  assert.equal(formatExcelNumber(45292 + 0.5005208333, 167, custom, false), '2024-01-01 12:00:45');
+  assert.equal(formatExcelNumber(5 / 1440, 45, custom, false), '05:00');
+  assert.equal(formatExcelNumber(1.5, 46, custom, false), '36:00:00');
+
+  const zip = new JSZip();
+  zip.file(
+    'xl/workbook.xml',
+    `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+               xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+      <sheets>
+        <sheet name="隐藏辅助表" sheetId="1" state="hidden" r:id="rId1"/>
+        <sheet name="深度隐藏表" sheetId="2" state="veryHidden" r:id="rId2"/>
+        <sheet name="主表" sheetId="3" r:id="rId3"/>
+        <sheet name="空表" sheetId="4" r:id="rId4"/>
+      </sheets>
+    </workbook>`,
+  );
+  zip.file(
+    'xl/_rels/workbook.xml.rels',
+    `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+      <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+      <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>
+      <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet3.xml"/>
+      <Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet4.xml"/>
+    </Relationships>`,
+  );
+  zip.file(
+    'xl/sharedStrings.xml',
+    `<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+      <si>
+        <r><t xml:space="preserve">收入 </t></r>
+        <r><rPr><b/><color rgb="FFDC2626"/></rPr><t>重点</t></r>
+      </si>
+    </sst>`,
+  );
+  zip.file(
+    'xl/styles.xml',
+    `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+      <fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>
+      <fills count="1"><fill><patternFill patternType="none"/></fill></fills>
+      <borders count="3">
+        <border/>
+        <border><top style="thin"><color rgb="FF111827"/></top><left style="thin"><color rgb="FF111827"/></left></border>
+        <border><right style="medium"><color rgb="FF2563EB"/></right><bottom style="medium"><color rgb="FF2563EB"/></bottom></border>
+      </borders>
+      <cellXfs count="4">
+        <xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>
+        <xf numFmtId="0" fontId="0" fillId="0" borderId="1"/>
+        <xf numFmtId="0" fontId="0" fillId="0" borderId="2"/>
+        <xf numFmtId="4" fontId="0" fillId="0" borderId="0"/>
+      </cellXfs>
+    </styleSheet>`,
+  );
+  zip.file('xl/worksheets/sheet1.xml', `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData></worksheet>`);
+  zip.file('xl/worksheets/sheet2.xml', `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><v>999</v></c></row></sheetData></worksheet>`);
+  zip.file(
+    'xl/worksheets/sheet3.xml',
+    `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+      <sheetViews><sheetView><pane xSplit="1" ySplit="1" state="frozen"/></sheetView></sheetViews>
+      <cols><col min="3" max="3" hidden="1"/></cols>
+      <sheetData>
+        <row r="1">
+          <c r="A1" t="s" s="1"><v>0</v></c>
+          <c r="B1" s="2"/>
+        </row>
+        <row r="2">
+          <c r="A2"><v>100</v></c>
+          <c r="B2" s="3"><f t="shared" si="0" ref="B2:B3">A2*2.5</f></c>
+        </row>
+        <row r="3">
+          <c r="A3"><v>200</v></c>
+          <c r="B3" s="3"><f t="shared" si="0"/></c>
+        </row>
+        <row r="4">
+          <c r="A4" t="d"><v>2026-04-15T08:30:00</v></c>
+          <c r="B4" s="3"><f>SUM(B2:B3)</f></c>
+        </row>
+        <row r="5">
+          <c r="A5"><f>B5+1</f></c>
+          <c r="B5"><f>A5+1</f></c>
+        </row>
+      </sheetData>
+      <mergeCells count="1"><mergeCell ref="A1:B1"/></mergeCells>
+    </worksheet>`,
+  );
+  zip.file('xl/worksheets/sheet4.xml', `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/></worksheet>`);
+
+  const bytes = await zip.generateAsync({ type: 'uint8array' });
+  const wb = await parseStyledXlsx(bytes);
+  // veryHidden 表在存在可见表时自动过滤，常规 hidden 表保留标记
+  assert.equal(wb.sheets.length, 3);
+  assert.equal(wb.sheets[0].name, '隐藏辅助表');
+  assert.equal(wb.sheets[0].hidden, true);
+
+  const main = wb.sheets[1];
+  assert.equal(main.name, '主表');
+  assert.equal(main.frozenRows, 1);
+  assert.equal(main.frozenCols, 1);
+  // 共享富文本保留空格与样式
+  assert.equal(main.rows[0][0]?.value, '收入 重点');
+  assert.equal(main.rows[0][0]?.runs?.length, 2);
+  assert.equal(main.rows[0][0]?.runs?.[0].text, '收入 ');
+  assert.equal(main.rows[0][0]?.runs?.[1].bold, true);
+  assert.equal(main.rows[0][0]?.runs?.[1].color, '#dc2626');
+  // 合并单元格自动继承末端右/下边框
+  assert.equal(main.rows[0][0]?.borders?.top, '1px solid #111827');
+  assert.equal(main.rows[0][0]?.borders?.right, '2px solid #2563eb');
+  assert.equal(main.rows[0][0]?.borders?.bottom, '2px solid #2563eb');
+  // 共享公式位移 + 轻量公式求值回退精度（无缓存 <v> 且无后端回退）
+  assert.equal(main.rows[1][1]?.value, '250.00');
+  assert.equal(main.rows[2][1]?.formula, 'A3*2.5');
+  assert.equal(main.rows[2][1]?.value, '500.00');
+  assert.equal(main.rows[3][0]?.value, '2026-04-15 08:30');
+  assert.equal(main.rows[3][1]?.value, '750.00');
+  // 循环公式安全终止而不死循环
+  assert.equal(main.rows[4][0]?.value, '');
+  // 空表安全解析
+  const empty = wb.sheets[2];
+  assert.equal(empty.rows.length, 0);
+  assert.equal(empty.totalCols, 0);
+});
+
+test('PPTX 进阶能力：母版样式与独立rels背景继承、表格vMerge/边框、多run备注、画幅比例、blob回收与键盘防劫持', async () => {
+  assert.equal(formatSlideAspectLabel(960, 540), '16:9');
+  assert.equal(formatSlideAspectLabel(720, 540), '4:3');
+  assert.equal(formatSlideAspectLabel(540, 960), '9:16');
+  assert.equal(formatSlideAspectLabel(800, 300), '800×300');
+
+  // 键盘翻页安全策略：严禁劫持输入框/IME/修饰键/弹窗/未聚焦区域
+  assert.equal(resolvePptxKeyAction({ key: 'ArrowRight', fullscreen: false, focusInsideViewer: true }), 'next');
+  assert.equal(resolvePptxKeyAction({ key: 'ArrowLeft', fullscreen: false, focusInsideViewer: true }), 'prev');
+  assert.equal(resolvePptxKeyAction({ key: 'ArrowRight', fullscreen: false, focusInsideViewer: false }), null);
+  assert.equal(resolvePptxKeyAction({ key: 'ArrowRight', fullscreen: true, focusInsideViewer: false }), 'next');
+  assert.equal(resolvePptxKeyAction({ key: 'Escape', fullscreen: true, focusInsideViewer: false }), 'exit-fullscreen');
+  assert.equal(resolvePptxKeyAction({ key: 'ArrowRight', isComposing: true, fullscreen: true, focusInsideViewer: true }), null);
+  assert.equal(resolvePptxKeyAction({ key: 'ArrowRight', keyCode: 229, fullscreen: true, focusInsideViewer: true }), null);
+  assert.equal(resolvePptxKeyAction({ key: 'ArrowRight', targetEditable: true, fullscreen: true, focusInsideViewer: true }), null);
+  assert.equal(resolvePptxKeyAction({ key: 'ArrowRight', metaKey: true, fullscreen: true, focusInsideViewer: true }), null);
+  assert.equal(resolvePptxKeyAction({ key: 'ArrowRight', modalBlocking: true, fullscreen: false, focusInsideViewer: true }), null);
+
+  const zip = new JSZip();
+  const pngBytes = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+    'base64',
+  );
+  zip.file('ppt/media/master-bg.png', pngBytes);
+  zip.file(
+    'ppt/presentation.xml',
+    `<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+      <p:sldSz cx="9144000" cy="6858000"/>
+      <p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>
+    </p:presentation>`,
+  );
+  zip.file(
+    'ppt/_rels/presentation.xml.rels',
+    `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+      <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+    </Relationships>`,
+  );
+  zip.file(
+    'ppt/slideMasters/_rels/slideMaster1.xml.rels',
+    `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+      <Relationship Id="rIdMasterBg" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/master-bg.png"/>
+    </Relationships>`,
+  );
+  zip.file(
+    'ppt/slideMasters/slideMaster1.xml',
+    `<p:sldMaster xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+      <p:clrMap bg1="lt1" tx1="dk1"/>
+      <p:txStyles>
+        <p:titleStyle><a:lvl1pPr algn="ctr"><a:defRPr sz="4000" b="1"><a:solidFill><a:srgbClr val="1D4ED8"/></a:solidFill></a:defRPr></a:lvl1pPr></p:titleStyle>
+      </p:txStyles>
+      <p:cSld>
+        <p:bg><p:bgPr><a:blipFill><a:blip r:embed="rIdMasterBg"/></a:blipFill></p:bgPr></p:bg>
+        <p:spTree/>
+      </p:cSld>
+    </p:sldMaster>`,
+  );
+  zip.file(
+    'ppt/slideLayouts/_rels/slideLayout1.xml.rels',
+    `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+      <Relationship Id="rIdM" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/>
+    </Relationships>`,
+  );
+  zip.file(
+    'ppt/slideLayouts/slideLayout1.xml',
+    `<p:sldLayout xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+      <p:cSld><p:spTree>
+        <p:sp>
+          <p:nvSpPr><p:cNvPr id="2" name="Title"/><p:nvPr><p:ph type="title" idx="1"/></p:nvPr></p:nvSpPr>
+          <p:spPr><a:xfrm><a:off x="635000" y="381000"/><a:ext cx="7620000" cy="1016000"/></a:xfrm></p:spPr>
+        </p:sp>
+      </p:spTree></p:cSld>
+    </p:sldLayout>`,
+  );
+  zip.file(
+    'ppt/notesSlides/notesSlide1.xml',
+    `<p:notes xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+      <p:cSld><p:spTree>
+        <p:sp>
+          <p:nvSpPr><p:cNvPr id="2" name="Num"/><p:nvPr><p:ph type="sldNum"/></p:nvPr></p:nvSpPr>
+          <p:txBody><a:p><a:r><a:t>1</a:t></a:r></a:p></p:txBody>
+        </p:sp>
+        <p:sp>
+          <p:nvSpPr><p:cNvPr id="3" name="Notes"/><p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr>
+          <p:txBody>
+            <a:p><a:r><a:t>第一句</a:t></a:r><a:r><a:t>完整合并</a:t></a:r></a:p>
+            <a:p><a:r><a:t>第二段</a:t></a:r></a:p>
+          </p:txBody>
+        </p:sp>
+      </p:spTree></p:cSld>
+    </p:notes>`,
+  );
+  zip.file(
+    'ppt/slides/_rels/slide1.xml.rels',
+    `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+      <Relationship Id="rIdL" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
+      <Relationship Id="rIdNotes" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide1.xml"/>
+    </Relationships>`,
+  );
+  zip.file(
+    'ppt/slides/slide1.xml',
+    `<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+      <p:cSld><p:spTree>
+        <p:sp>
+          <p:nvSpPr><p:cNvPr id="2" name="Title"/><p:nvPr><p:ph idx="1"/></p:nvPr></p:nvSpPr>
+          <p:spPr/>
+          <p:txBody><a:p><a:r><a:t>继承母版样式</a:t></a:r></a:p></p:txBody>
+        </p:sp>
+        <p:graphicFrame>
+          <p:xfrm><a:off x="635000" y="2032000"/><a:ext cx="5080000" cy="1270000"/></p:xfrm>
+          <a:graphic><a:graphicData><a:tbl>
+            <a:tblGrid><a:gridCol w="2540000"/><a:gridCol w="2540000"/></a:tblGrid>
+            <a:tr h="635000">
+              <a:tc rowSpan="5"><a:txBody><a:p><a:r><a:t>跨行</a:t></a:r></a:p></a:txBody><a:tcPr anchor="ctr"><a:lnT w="25400"><a:solidFill><a:srgbClr val="0F172A"/></a:solidFill></a:lnT></a:tcPr></a:tc>
+              <a:tc><a:txBody><a:p><a:r><a:t>R1C2</a:t></a:r></a:p></a:txBody></a:tc>
+            </a:tr>
+            <a:tr h="635000">
+              <a:tc vMerge="true"/>
+              <a:tc><a:txBody><a:p><a:r><a:t>R2C2</a:t></a:r></a:p></a:txBody></a:tc>
+            </a:tr>
+          </a:tbl></a:graphicData></a:graphic>
+        </p:graphicFrame>
+      </p:spTree></p:cSld>
+    </p:sld>`,
+  );
+
+  const bytes = await zip.generateAsync({ type: 'uint8array' });
+  const deck = await parseStyledPptx(bytes, { useBlobUrls: true });
+  assert.equal(formatSlideAspectLabel(deck.widthPt, deck.heightPt), '4:3');
+  const slide = deck.slides[0];
+  // 母版背景图通过 masterRels 正确解析为 blob: URL 并记入 objectUrls
+  assert.equal(deck.objectUrls.length, 1);
+  assert.match(deck.objectUrls[0], /^blob:/);
+  assert.ok(slide.backgroundCss.includes(deck.objectUrls[0]));
+
+  // idx 占位符继承了母版 txStyles 字号/颜色/居中对齐
+  const title = slide.elements.find((e) => e.kind === 'shape');
+  assert.ok(title && title.kind === 'shape');
+  assert.equal(title.paragraphs[0].align, 'center');
+  assert.equal(title.paragraphs[0].runs[0].fontSizePt, 40);
+  assert.equal(title.paragraphs[0].runs[0].color, '#1d4ed8');
+
+  // 表格 vMerge="true"、rowSpan 越界钳位至剩余行数(2)、独立上边框与垂直居中
+  const tbl = slide.elements.find((e) => e.kind === 'table');
+  assert.ok(tbl && tbl.kind === 'table');
+  assert.equal(tbl.rows[0].cells[0].rowSpan, 2);
+  assert.equal(tbl.rows[0].cells[0].verticalAlign, 'middle');
+  assert.equal(tbl.rows[0].cells[0].borders?.top, '2px solid #0f172a');
+  assert.equal(tbl.rows[1].cells[0].hidden, true);
+
+  // 备注合并同段落多 run 且过滤 sldNum
+  assert.equal(slide.notes, '第一句完整合并\n第二段');
+
+  // blob: URL 彻底回收
+  revokePresentationUrls(deck);
+});
+
+test('对抗安全与缓存测试：Zip Slip、CSS兄弟选择器/!important/@supports绕过、SVG命名空间切换、超链接与LRU总字节上限', async () => {
+  // 1. Zip Slip 与关系路径穿越防护
+  assert.equal(isUnsafeZipEntryPath('../evil.xml'), true);
+  assert.equal(isUnsafeZipEntryPath('word/%2e%2e/evil.xml'), true);
+  assert.equal(isUnsafeZipEntryPath('/etc/passwd'), true);
+  assert.equal(isUnsafeZipEntryPath('C:\\Windows\\win.ini'), true);
+  assert.equal(isUnsafeZipEntryPath('word/doc\0.xml'), true);
+  assert.equal(isUnsafeZipEntryPath('word/document.xml'), false);
+  assert.equal(resolveRelTarget('ppt/slides/slide1.xml', '../../../../etc/passwd'), '');
+  assert.equal(resolveRelTarget('ppt/slides/slide1.xml', 'file:///etc/passwd'), '');
+  assert.equal(resolveRelTarget('ppt/slides/slide1.xml', '../media/image%201.png'), 'ppt/media/image 1.png');
+
+  const slipZip = new JSZip();
+  slipZip.file('../../evil.xml', '<root/>');
+  const slipBytes = await slipZip.generateAsync({ type: 'uint8array' });
+  await assert.rejects(() => openOoxmlArchive(slipBytes), /非法路径条目/);
+
+  // 2. CSS 对抗绕过：兄弟选择器作用域逃逸、!important 绕过 position:fixed、@supports url 泄露、保留合法 base64 与子选择器
+  const bypassCss = `
+    .office-docx-mount ~ * { display: none; }
+    .office-docx-mount + div { opacity: 0; }
+    .box { position: fixed !important; background: image("https://evil.example/a.png"); color: #111 !important; }
+    @supports (background: url(https://evil.example/probe)) { .p { color: red; } }
+    .pilot-docx > p { background-image: url("data:image/png;base64,iVBORw0KGgo="); color: #222; }
+  `;
+  const cleanCss = sanitizeDocxCssText(bypassCss, '.office-docx-mount');
+  assert.equal(/^\.office-docx-mount\s*[+~]/m.test(cleanCss), false);
+  assert.equal(cleanCss.includes('fixed'), false);
+  assert.equal(cleanCss.includes('!important'), false);
+  assert.equal(cleanCss.includes('evil.example'), false);
+  assert.match(cleanCss, /\.office-docx-mount \.pilot-docx > p/);
+  assert.match(cleanCss, /url\("data:image\/png;base64,iVBORw0KGgo="\)/);
+
+  // 3. SVG 命名空间切换与反斜杠/未闭合 url 阻断
+  const xhtmlSvg = `<svg xmlns="http://www.w3.org/1999/xhtml"><rect xmlns="http://www.w3.org/1999/xhtml" fill="url(https://evil" width="10" height="10"/></svg>`;
+  const safeSvg = sanitizeEmbeddedSvg(xhtmlSvg);
+  assert.equal(safeSvg.includes('xhtml'), false);
+  assert.match(safeSvg, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg">/);
+  assert.equal(isSafeSvgAttrValue('url(#ok)'), true);
+  assert.equal(isSafeSvgAttrValue('url(https://evil'), false);
+  assert.equal(isSafeSvgAttrValue('\\75rl(https://evil)'), false);
+
+  // 4. HTML 危险属性与超链接协议实体/控制字符绕过拦截
+  for (const dangerousAttr of ['srcdoc', 'formaction', 'action', 'onclick', 'onError', 'xmlns:xlink']) {
+    assert.equal(isUnsafeHtmlAttrName(dangerousAttr), true, `应拦截属性 ${dangerousAttr}`);
+  }
+  for (const badHref of [
+    'javascript:alert(1)',
+    'java\tscript:alert(1)',
+    '&#x6a;avascript:alert(1)',
+    'data:text/html,<script>alert(1)</script>',
+    'vbscript:msgbox(1)',
+    'file:///etc/passwd',
+    'https://user:pass@evil.example/x',
+  ]) {
+    assert.equal(sanitizeHyperlinkHref(badHref), null, `应拦截危险链接 ${badHref}`);
+  }
+  assert.deepEqual(sanitizeHyperlinkHref('https://example.com/doc'), { safeHref: 'https://example.com/doc', external: true });
+  assert.deepEqual(sanitizeHyperlinkHref('#section-2'), { safeHref: '#section-2', external: false });
+  assert.equal(resolveRichOfficeKind('docx'), null);
+  assert.equal(resolveRichOfficeKind('dir/REPORT.DOCX?v=2'), 'docx');
+
+  // 5. LRU buffer 缓存上限与总字节上限（防多份大文档撑爆内存）
+  const cache = createOfficeBufferCache(4, 1000, 600);
+  assert.equal(cache.set('a', new ArrayBuffer(400)), true);
+  assert.equal(cache.set('b', new ArrayBuffer(400)), true);
+  assert.equal(cache.stats().totalBytes, 800);
+  // 命中 a 刷新热度后写入 c(400)，应按总字节上限驱逐最旧的 b
+  assert.ok(cache.get('a'));
+  assert.equal(cache.set('c', new ArrayBuffer(400)), true);
+  assert.equal(cache.get('b'), undefined);
+  assert.ok(cache.get('a'));
+  assert.equal(cache.stats().totalBytes, 800);
+  // 超过单文件缓存上限(600)直接跳过缓存，不撑爆内存也不误清已有缓存
+  assert.equal(cache.set('huge', new ArrayBuffer(700)), false);
+  assert.equal(cache.get('huge'), undefined);
+  assert.equal(cache.stats().totalBytes, 800);
 });
 
 test('预览入口统一：聊天附件复用 OfficePreview，成果 PDF 复用 PdfPreview', () => {
