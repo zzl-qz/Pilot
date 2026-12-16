@@ -442,16 +442,14 @@ export function XlsxRichViewer({ data, fallbackSheets, onRenderError }: XlsxRich
             className="office-xlsx-hidden-toggle"
             label={showHidden ? `收起隐藏表 (${hiddenSheetCount})` : `显示隐藏表 (${hiddenSheetCount})`}
             onClick={() => {
-              setShowHidden((prev) => {
-                const next = !prev;
-                if (!next && workbook.sheets[activeIdx]?.hidden) {
-                  const visibleIdx = firstVisibleSheetIndex(workbook.sheets);
-                  setActiveIdx(visibleIdx);
-                  setSelected(null);
-                  setGridlines(workbook.sheets[visibleIdx]?.showGridLines ?? true);
-                }
-                return next;
-              });
+              const next = !showHidden;
+              setShowHidden(next);
+              if (!next && workbook.sheets[activeIdx]?.hidden) {
+                const visibleIdx = firstVisibleSheetIndex(workbook.sheets);
+                setActiveIdx(visibleIdx);
+                setSelected(null);
+                setGridlines(workbook.sheets[visibleIdx]?.showGridLines ?? true);
+              }
             }}
           />
         )}

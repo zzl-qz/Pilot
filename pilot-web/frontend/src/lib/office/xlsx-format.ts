@@ -203,6 +203,8 @@ const BUILTIN_NUM_FMTS: Record<number, string> = {
 };
 
 const MAX_FORMULA_RANGE_CELLS = 10_000;
+const MAX_EXPR_DEPTH = 64;
+const MAX_EXPR_TOKENS = 512;
 
 function splitFormatSections(rawCode: string): string[] {
   const sections: string[] = [];
@@ -418,24 +420,28 @@ export function isPlainNumericString(raw: string): boolean {
   return /^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(raw.trim());
 }
 
-/** 调整共享公式中的相对单元格引用（保留带 $ 的绝对引用）。 */
+/** 调整共享公式中的相对单元格引用（跳过字符串字面量、函数名与工作表名，保留带 $ 的绝对引用）。 */
 export function shiftSharedFormula(formula: string, rowDelta: number, colDelta: number): string {
   if (rowDelta === 0 && colDelta === 0) return formula;
-  return formula.replace(/(\$?)([A-Z]{1,3})(\$?)(\d+)/g, (full, colAbs: string, colLetters: string, rowAbs: string, rowDigits: string) => {
-    let col = 0;
-    for (let i = 0; i < colLetters.length; i++) col = col * 26 + (colLetters.charCodeAt(i) - 64);
-    const nextCol = colAbs ? col : col + colDelta;
-    const nextRow = rowAbs ? Number.parseInt(rowDigits, 10) : Number.parseInt(rowDigits, 10) + rowDelta;
-    if (nextCol <= 0 || nextRow <= 0) return full;
-    let n = nextCol;
-    let letters = '';
-    while (n > 0) {
-      const rem = (n - 1) % 26;
-      letters = String.fromCharCode(65 + rem) + letters;
-      n = Math.floor((n - 1) / 26);
-    }
-    return `${colAbs}${letters}${rowAbs}${nextRow}`;
-  });
+  return formula.replace(
+    /"[^"]*"|(?<![A-Za-z0-9_])(\$?)([A-Z]{1,3})(\$?)(\d+)(?![A-Za-z0-9_(!])/g,
+    (full, colAbs: string | undefined, colLetters: string | undefined, rowAbs: string | undefined, rowDigits: string | undefined) => {
+      if (full.startsWith('"') || !colLetters || !rowDigits) return full;
+      let col = 0;
+      for (let i = 0; i < colLetters.length; i++) col = col * 26 + (colLetters.charCodeAt(i) - 64);
+      const nextCol = colAbs ? col : col + colDelta;
+      const nextRow = rowAbs ? Number.parseInt(rowDigits, 10) : Number.parseInt(rowDigits, 10) + rowDelta;
+      if (nextCol <= 0 || nextRow <= 0) return full;
+      let n = nextCol;
+      let letters = '';
+      while (n > 0) {
+        const rem = (n - 1) % 26;
+        letters = String.fromCharCode(65 + rem) + letters;
+        n = Math.floor((n - 1) / 26);
+      }
+      return `${colAbs ?? ''}${letters}${rowAbs ?? ''}${nextRow}`;
+    },
+  );
 }
 
 type CellRefParser = (ref: string) => { row: number; col: number } | null;
@@ -444,6 +450,7 @@ type CellNumLookup = (row: number, col: number) => number | undefined | null;
 
 function collectArgValues(rawArgs: string, parseRef: CellRefParser, getNum: CellNumLookup): number[] | null {
   const nums: number[] = [];
+  let scanned = 0;
   for (const part of rawArgs.split(',')) {
     const token = part.trim().replace(/\$/g, '');
     if (!token) continue;
@@ -456,7 +463,8 @@ function collectArgValues(rawArgs: string, parseRef: CellRefParser, getNum: Cell
       const r1 = Math.max(start.row, end.row);
       const c0 = Math.min(start.col, end.col);
       const c1 = Math.max(start.col, end.col);
-      if ((r1 - r0 + 1) * (c1 - c0 + 1) > MAX_FORMULA_RANGE_CELLS) return null;
+      scanned += (r1 - r0 + 1) * (c1 - c0 + 1);
+      if (scanned > MAX_FORMULA_RANGE_CELLS) return null;
       for (let r = r0; r <= r1; r++) {
         for (let c = c0; c <= c1; c++) {
           const v = getNum(r, c);
@@ -466,6 +474,8 @@ function collectArgValues(rawArgs: string, parseRef: CellRefParser, getNum: Cell
       }
       continue;
     }
+    scanned += 1;
+    if (scanned > MAX_FORMULA_RANGE_CELLS) return null;
     if (isPlainNumericString(token)) {
       nums.push(Number(token));
       continue;
@@ -485,54 +495,56 @@ function evalArithmeticExpr(expr: string, parseRef: CellRefParser, getNum: CellN
   let matchedLen = 0;
   let m: RegExpExecArray | null;
   while ((m = tokenRe.exec(expr)) !== null) {
-    if (m.index !== matchedLen) return null;
+    if (m.index !== matchedLen || tokens.length >= MAX_EXPR_TOKENS) return null;
     matchedLen = tokenRe.lastIndex;
     tokens.push(m[1]);
   }
   if (matchedLen !== expr.trimEnd().length || tokens.length === 0) return null;
 
   let idx = 0;
-  const parseExpr = (): number | null => {
-    let left = parseTerm();
+  const parseExpr = (depth: number): number | null => {
+    if (depth > MAX_EXPR_DEPTH) return null;
+    let left = parseTerm(depth);
     if (left === null) return null;
     while (idx < tokens.length && (tokens[idx] === '+' || tokens[idx] === '-')) {
       const op = tokens[idx++];
-      const right = parseTerm();
+      const right = parseTerm(depth);
       if (right === null) return null;
       left = op === '+' ? left + right : left - right;
     }
     return left;
   };
-  const parseTerm = (): number | null => {
-    let left = parseUnary();
+  const parseTerm = (depth: number): number | null => {
+    let left = parseUnary(depth);
     if (left === null) return null;
     while (idx < tokens.length && (tokens[idx] === '*' || tokens[idx] === '/')) {
       const op = tokens[idx++];
-      const right = parseUnary();
+      const right = parseUnary(depth);
       if (right === null) return null;
       if (op === '/' && right === 0) return null;
       left = op === '*' ? left * right : left / right;
     }
     return left;
   };
-  const parseUnary = (): number | null => {
+  const parseUnary = (depth: number): number | null => {
+    if (depth > MAX_EXPR_DEPTH) return null;
     if (tokens[idx] === '+') {
       idx += 1;
-      return parseUnary();
+      return parseUnary(depth + 1);
     }
     if (tokens[idx] === '-') {
       idx += 1;
-      const val = parseUnary();
+      const val = parseUnary(depth + 1);
       return val === null ? null : -val;
     }
-    return parsePrimary();
+    return parsePrimary(depth);
   };
-  const parsePrimary = (): number | null => {
+  const parsePrimary = (depth: number): number | null => {
     const tok = tokens[idx];
     if (!tok) return null;
     if (tok === '(') {
       idx += 1;
-      const inner = parseExpr();
+      const inner = parseExpr(depth + 1);
       if (inner === null || tokens[idx] !== ')') return null;
       idx += 1;
       return inner;
@@ -546,7 +558,7 @@ function evalArithmeticExpr(expr: string, parseRef: CellRefParser, getNum: CellN
     return looked ?? 0;
   };
 
-  const result = parseExpr();
+  const result = parseExpr(0);
   if (result === null || idx !== tokens.length || !Number.isFinite(result)) return null;
   return result;
 }
@@ -568,8 +580,11 @@ export function evaluateSimpleFormula(
     if (values.length === 0) return 0;
     if (fn === 'SUM') return values.reduce((acc, v) => acc + v, 0);
     if (fn === 'AVERAGE' || fn === 'AVG') return values.reduce((acc, v) => acc + v, 0) / values.length;
-    if (fn === 'MIN') return Math.min(...values);
-    return Math.max(...values);
+    let best = values[0];
+    for (let i = 1; i < values.length; i++) {
+      if (fn === 'MIN' ? values[i] < best : values[i] > best) best = values[i];
+    }
+    return best;
   }
   return evalArithmeticExpr(clean, parseRef, getNum);
 }

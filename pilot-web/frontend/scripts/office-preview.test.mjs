@@ -24,7 +24,8 @@ import {
   resolveRelTarget,
   validateOoxmlZipArchive,
 } from '../src/lib/office/ooxml-zip.ts';
-import { parseStyledXlsx, columnIndexToLetters, formatExcelNumber } from '../src/lib/office/xlsx-parser.ts';
+import { parseStyledXlsx, parseCellRef, columnIndexToLetters, formatExcelNumber } from '../src/lib/office/xlsx-parser.ts';
+import { evaluateSimpleFormula, shiftSharedFormula } from '../src/lib/office/xlsx-format.ts';
 import { parseStyledPptx, revokePresentationUrls } from '../src/lib/office/pptx-parser.ts';
 import { formatSlideAspectLabel, resolvePptxKeyAction } from '../src/lib/office/pptx-text.ts';
 import { resolveRichOfficeKind } from '../src/components/office/OfficePreview.tsx';
@@ -873,6 +874,23 @@ test('对抗安全与缓存测试：Zip Slip、CSS兄弟选择器/!important/@su
   assert.equal(cache.set('huge', new ArrayBuffer(700)), false);
   assert.equal(cache.get('huge'), undefined);
   assert.equal(cache.stats().totalBytes, 800);
+
+  // 6. 公式求值防栈溢出与累计区间上限 + 共享公式位移边界保护
+  const deepParens = '('.repeat(5000) + '1' + ')'.repeat(5000);
+  const deepUnary = '+'.repeat(5000) + '1';
+  const depthOnlyParens = '('.repeat(80) + '1' + ')'.repeat(80);
+  const depthOnlyUnary = '+'.repeat(80) + '1';
+  assert.equal(evaluateSimpleFormula(deepParens, parseCellRef, () => 1), null);
+  assert.equal(evaluateSimpleFormula(deepUnary, parseCellRef, () => 1), null);
+  assert.equal(evaluateSimpleFormula(depthOnlyParens, parseCellRef, () => 1), null);
+  assert.equal(evaluateSimpleFormula(depthOnlyUnary, parseCellRef, () => 1), null);
+  // 两段各 6000 格，单段不超 10000 但累计 12000 超过 MAX_FORMULA_RANGE_CELLS，必须拦截返回 null
+  assert.equal(evaluateSimpleFormula('SUM(A1:F1000, A1:F1000)', parseCellRef, () => 1), null);
+  assert.equal(evaluateSimpleFormula('MIN(A1:A3)', parseCellRef, (r) => [9, -2, 4][r]), -2);
+  assert.equal(evaluateSimpleFormula('MAX(A1:A3)', parseCellRef, (r) => [9, -2, 4][r]), 9);
+  // 共享公式位移：保护函数名 LOG10、工作表名 SHEET2!/S2!、字符串字面量 "A1" 与绝对引用 $C$1
+  assert.equal(shiftSharedFormula('LOG10(A1)+S2!A1+"A1"', 1, 0), 'LOG10(A2)+S2!A2+"A1"');
+  assert.equal(shiftSharedFormula('SHEET2!B1+$C$1', 2, 1), 'SHEET2!C3+$C$1');
 });
 
 test('预览入口统一：聊天附件复用 OfficePreview，成果 PDF 复用 PdfPreview', () => {
