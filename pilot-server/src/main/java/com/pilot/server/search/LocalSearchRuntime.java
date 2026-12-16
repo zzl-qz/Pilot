@@ -32,6 +32,7 @@ public class LocalSearchRuntime implements SmartLifecycle {
     private final WebSearchProperties properties;
     private final PilotDataDir dataDir;
     private final LocalSearchGateway.SearchBackend backend;
+    private final LegacySearxngCleanup legacySearxngCleanup;
     private final Object lifecycleLock = new Object();
     private WebSearchSettings webSearchSettings;
     private volatile boolean lazy;
@@ -47,6 +48,7 @@ public class LocalSearchRuntime implements SmartLifecycle {
         this.properties = properties;
         this.dataDir = dataDir;
         this.backend = backend;
+        this.legacySearxngCleanup = new LegacySearxngCleanup(properties, dataDir);
     }
 
     @Autowired(required = false)
@@ -112,6 +114,9 @@ public class LocalSearchRuntime implements SmartLifecycle {
         if (!portOpen(address)) {
             return false;
         }
+        if (legacySearxngCleanup.terminateIfPresent(address) && !portOpen(address)) {
+            return false;
+        }
         log.info("{} 已有外部搜索服务在监听，直接复用", properties.endpoint());
         running = true;
         return true;
@@ -157,6 +162,18 @@ public class LocalSearchRuntime implements SmartLifecycle {
             active.stop();
         }
         running = false;
+        stopLegacySearxngIfPresent();
+    }
+
+    private void stopLegacySearxngIfPresent() {
+        String host = properties.managedHost();
+        if (host == null) {
+            return;
+        }
+        var address = new InetSocketAddress(host, properties.endpointUri().getPort());
+        if (portOpen(address)) {
+            legacySearxngCleanup.terminateIfPresent(address);
+        }
     }
 
     @Override
@@ -211,7 +228,7 @@ public class LocalSearchRuntime implements SmartLifecycle {
                 gateway = null;
                 active.stop();
                 running = false;
-            } else if (portOpen(address)) {
+            } else if (portOpen(address) && !legacySearxngCleanup.terminateIfPresent(address)) {
                 RuntimeStatus current = status();
                 String msg = "端口 " + address.getPort() + " 当前由外部 SearXNG 进程占用，请重启该外部进程或改用其他端口";
                 return new RuntimeStatus(current.localEnabled(), current.managed(), current.running(), true, true,
