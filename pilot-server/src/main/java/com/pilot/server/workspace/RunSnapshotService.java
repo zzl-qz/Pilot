@@ -101,6 +101,10 @@ public class RunSnapshotService
             }, new java.util.concurrent.ThreadPoolExecutor.CallerRunsPolicy());
 
     private static final String UNDO_DIR = "_undo";
+    private static final String GREEN_CHECKPOINTS_DIR = "_green-checkpoints";
+    private static final String TREE_HANDLE_PREFIX = "tree:";
+    private static final String DIR_HANDLE_PREFIX = "dir:";
+    private static final int MAX_GREEN_CHECKPOINT_DIRS = 24;
     private static final String INTERNAL_SHADOW_DIR = "_shadow-git";
     private static final int MAX_PREVIEW_DIFF_CHARS = 64 * 1024;
     private static final int MAX_PREVIEW_DIFF_FILES = 40;
@@ -1527,6 +1531,148 @@ public class RunSnapshotService
             return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
         } catch (CharacterCodingException e) {
             return null;
+        }
+    }
+
+    /**
+     * 捕获运行中全绿检查点（Green Checkpoint）的工作区快照句柄。
+     * 优先使用私有 Shadow Git 树快照；若 git 不可用则降级到受限目录副本快照。任何异常均安全降级返回空。
+     */
+    public synchronized Optional<String> captureCheckpoint(Path workspace) {
+        if (workspace == null || !Files.isDirectory(workspace)) {
+            return Optional.empty();
+        }
+        Path normalized = workspace.toAbsolutePath().normalize();
+        try {
+            if (shadowGit != null && shadowGit.isAvailable()) {
+                Optional<String> tree = shadowGit.captureTree(normalized);
+                if (tree.isPresent()) {
+                    return Optional.of(TREE_HANDLE_PREFIX + tree.get());
+                }
+            }
+            String id = "cp_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+            Path dir = root.resolve(GREEN_CHECKPOINTS_DIR).resolve(id).normalize();
+            Files.createDirectories(dir);
+            CommandBaseline baseline = commandInventory(normalized, dir.resolve("files"),
+                System.nanoTime() + COMMAND_BASELINE_BUDGET_NANOS, Map.of());
+            Files.writeString(dir.resolve("baseline.json"), mapper.writeValueAsString(baseline));
+            pruneGreenCheckpoints();
+            return Optional.of(DIR_HANDLE_PREFIX + id);
+        } catch (IOException | RuntimeException e) {
+            log.debug("捕获全绿检查点快照失败 workspace={}: {}", normalized, e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * 将工作区恢复至 {@link #captureCheckpoint(Path)} 记录的全绿检查点，并同步刷新活跃运行快照状态。
+     * 句柄缺失、失效或发生 I/O 异常时安全降级返回 {@code false}，绝不抛异常阻断主流程。
+     */
+    public synchronized boolean restoreCheckpoint(Path workspace, String handle) {
+        if (workspace == null || !Files.isDirectory(workspace) || handle == null || handle.isBlank()) {
+            return false;
+        }
+        Path normalized = workspace.toAbsolutePath().normalize();
+        try {
+            if (handle.startsWith(TREE_HANDLE_PREFIX)) {
+                return restoreTreeCheckpoint(normalized, handle.substring(TREE_HANDLE_PREFIX.length()));
+            }
+            if (handle.startsWith(DIR_HANDLE_PREFIX)) {
+                return restoreDirectoryCheckpoint(normalized, handle.substring(DIR_HANDLE_PREFIX.length()));
+            }
+            return false;
+        } catch (IOException | RuntimeException e) {
+            log.warn("恢复全绿检查点 {} 失败: {}", handle, e.getMessage());
+            return false;
+        }
+    }
+
+    private boolean restoreTreeCheckpoint(Path workspace, String targetTree) throws IOException {
+        if (!ShadowGitSnapshotStore.isValidTree(targetTree) || shadowGit == null || !shadowGit.isAvailable()) {
+            return false;
+        }
+        Optional<String> currentTree = shadowGit.captureTree(workspace);
+        if (currentTree.isEmpty()) {
+            return false;
+        }
+        if (targetTree.equals(currentTree.get())) {
+            return true;
+        }
+        Optional<List<String>> diffOpt = shadowGit.diffNames(workspace, targetTree, currentTree.get());
+        if (diffOpt.isEmpty()) {
+            return false;
+        }
+        for (String rel : diffOpt.get()) {
+            Path target = workspace.resolve(rel).normalize();
+            if (!safePath(workspace, target)) {
+                log.warn("全绿检查点回滚拒绝不安全路径: {}", rel);
+                return false;
+            }
+            Optional<byte[]> blob = shadowGit.readBlob(workspace, targetTree, rel);
+            beforeWrite(target);
+            writeContent(target, blob.orElse(null));
+            afterWrite(target);
+        }
+        return true;
+    }
+
+    private boolean restoreDirectoryCheckpoint(Path workspace, String rawId) throws IOException {
+        String id = sanitize(rawId);
+        Path dir = root.resolve(GREEN_CHECKPOINTS_DIR).resolve(id).normalize();
+        Path baselineFile = dir.resolve("baseline.json");
+        if (!Files.isRegularFile(baselineFile)) {
+            return false;
+        }
+        CommandBaseline saved = mapper.readValue(Files.readString(baselineFile), CommandBaseline.class);
+        CommandBaseline currentInv = commandInventory(workspace, null, 0, saved.files());
+        Set<String> skipped = new LinkedHashSet<>(saved.skipped());
+        skipped.addAll(currentInv.skipped());
+        Set<String> allPaths = new LinkedHashSet<>(saved.files().keySet());
+        allPaths.addAll(currentInv.files().keySet());
+        allPaths.removeAll(skipped);
+        Path filesDir = dir.resolve("files").normalize();
+        for (String rel : allPaths) {
+            if (Objects.equals(saved.files().get(rel), currentInv.files().get(rel))) {
+                continue;
+            }
+            Path target = workspace.resolve(rel).normalize();
+            if (!safePath(workspace, target)) {
+                return false;
+            }
+            byte[] content = null;
+            if (saved.files().containsKey(rel)) {
+                Path backup = filesDir.resolve(rel).normalize();
+                if (!backup.startsWith(filesDir) || !Files.isRegularFile(backup)) {
+                    return false;
+                }
+                content = Files.readAllBytes(backup);
+            }
+            beforeWrite(target);
+            writeContent(target, content);
+            afterWrite(target);
+        }
+        return true;
+    }
+
+    private void pruneGreenCheckpoints() {
+        Path base = root.resolve(GREEN_CHECKPOINTS_DIR);
+        if (!Files.isDirectory(base)) {
+            return;
+        }
+        try (Stream<Path> entries = Files.list(base)) {
+            List<Path> sorted = entries.filter(Files::isDirectory).sorted(Comparator.comparing(path -> {
+                try {
+                    return Files.getLastModifiedTime(path).toInstant();
+                } catch (IOException e) {
+                    return Instant.EPOCH;
+                }
+            })).toList();
+            int excess = sorted.size() - MAX_GREEN_CHECKPOINT_DIRS;
+            for (int i = 0; i < excess; i++) {
+                FileTrees.delete(sorted.get(i));
+            }
+        } catch (IOException e) {
+            log.debug("清理旧全绿检查点目录失败: {}", e.getMessage());
         }
     }
 

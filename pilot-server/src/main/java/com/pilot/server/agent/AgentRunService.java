@@ -65,6 +65,7 @@ import com.pilot.core.session.repository.ConversationRepository;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.agent.AskUserTool;
 import com.pilot.core.tool.command.CommandTaskManager;
+import com.pilot.core.tool.command.ServiceHarness;
 import com.pilot.core.trace.JsonlTraceRecorder;
 import com.pilot.core.util.Texts;
 import com.pilot.core.util.WireEnum;
@@ -123,6 +124,7 @@ public class AgentRunService implements RunStarter {
     private final RunRegistry registry;
     private final TaskControlService taskControls;
     private final CommandTaskManager commandTasks;
+    private volatile ServiceHarness serviceHarness;
     private final com.pilot.core.session.repository.RunRepository runRepository;
     private final ExecutorService executor;
     private final ConversationRepository conversations;
@@ -1169,8 +1171,46 @@ public class AgentRunService implements RunStarter {
         return "";
     }
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setServiceHarness(ServiceHarness serviceHarness) {
+        this.serviceHarness = serviceHarness;
+    }
+
+    private ServiceHarness activeServiceHarness() {
+        ServiceHarness injected = this.serviceHarness;
+        return injected != null ? injected : preparation.serviceHarness();
+    }
+
+    private void stopManagedServicesForRun(String sessionId, String runId) {
+        ServiceHarness harness = activeServiceHarness();
+        if (harness == null) {
+            return;
+        }
+        try {
+            int stopped = harness.stopByRun(sessionId, runId);
+            if (stopped > 0) {
+                log.info("运行 {} 结束，已自动回收 {} 个受管本地服务", runId, stopped);
+            }
+        } catch (RuntimeException e) {
+            log.warn("回收运行 {} 受管本地服务失败：{}", runId, e.getMessage());
+        }
+    }
+
+    private void stopManagedServicesForSession(String sessionId) {
+        ServiceHarness harness = activeServiceHarness();
+        if (harness == null) {
+            return;
+        }
+        try {
+            harness.stopBySession(sessionId);
+        } catch (RuntimeException e) {
+            log.warn("回收会话 {} 受管本地服务失败：{}", sessionId, e.getMessage());
+        }
+    }
+
     @Override
     public void forget(String sessionId) {
+        stopManagedServicesForSession(sessionId);
         registry.forget(sessionId);
         sessionQueue.withLock(sessionId, () -> {
             sessionQueue.forget(sessionId);
@@ -1545,14 +1585,19 @@ public class AgentRunService implements RunStarter {
         java.util.function.Function<String, ModelClient> routedChild =
             AgentRunPreparation.meteredChildRoute(modelClient, sessionId, runId, reports, nativePolicy);
         AgentLoop.Config config = preparation.loopConfig(prepared, sessionId);
+        Path goalWorkspace = toolFactory.resolve(workspace);
         GoalExecutionPolicy goalPolicy =
             (unattended || prepared.goalMode().active() || (!reviewActive && properties.goalModeEnabledValue()))
-                ? new GoalExecutionPolicy(measuredMain, objectMapper, taskControls, sessionId,
-                    toolFactory.resolve(workspace), cancelled, properties.maxSteps(), properties.directMaxRequests(),
-                    properties.directMaxInputTokens(), properties.directMaxOutputTokens(),
-                    properties.directMaxActiveMillis(), properties.goalMaxInputTokens(),
-                    properties.goalMaxOutputTokens(), properties.goalMaxActiveMillis())
+                ? new GoalExecutionPolicy(measuredMain, objectMapper, taskControls, sessionId, goalWorkspace, cancelled,
+                    properties.maxSteps(), properties.directMaxRequests(), properties.directMaxInputTokens(),
+                    properties.directMaxOutputTokens(), properties.directMaxActiveMillis(),
+                    properties.goalMaxInputTokens(), properties.goalMaxOutputTokens(), properties.goalMaxActiveMillis())
                     .withRestoredPaths(snapshots::restoredPaths).withExplicitGoal(prepared.goalMode())
+                    .withGreenCheckpoints(
+                        (version, passedChecks) -> snapshots == null ? Optional.empty()
+                            : snapshots.captureCheckpoint(goalWorkspace),
+                        checkpoint -> snapshots != null && checkpoint != null && !checkpoint.snapshotHandle().isEmpty()
+                            && snapshots.restoreCheckpoint(goalWorkspace, checkpoint.snapshotHandle()))
                 : null;
         ModelClient executionClient = goalPolicy == null ? measuredMain : goalPolicy.budgetedClient();
         SpawnAgentTool.UsageSink childUsage = childUsageSink(goalPolicy, runUsage, sessionId, runId);
@@ -1773,6 +1818,7 @@ public class AgentRunService implements RunStarter {
             } finally {
                 snapshots.clear();
             }
+            stopManagedServicesForRun(sessionId, runId);
             extensions.resetViewport(sessionId);
         }
     }
@@ -2371,6 +2417,8 @@ public class AgentRunService implements RunStarter {
         } catch (InterruptedException interruptError) {
             Thread.currentThread().interrupt();
             log.warn("Interrupted while waiting for AgentRunService worker shutdown", interruptError);
+        } finally {
+            preparation.closeFallbackServiceHarness();
         }
     }
 }
