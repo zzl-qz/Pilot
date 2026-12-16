@@ -79,12 +79,104 @@ export interface CoordinationBoard {
   overview: S.WorkspaceOverviewServiceOverview | null;
 }
 
+/** 会话委派状态：与服务端二阶段 REST 契约保持一致。 */
+export type SessionDelegationStatus =
+  | 'PENDING'
+  | 'DISPATCHED'
+  | 'RUNNING'
+  | 'WAITING_APPROVAL'
+  | 'STALLED'
+  | 'COMPLETED'
+  | 'FAILED'
+  | 'INTERRUPTED'
+  | 'CANCELLED';
+
+/** 主会话与执行会话之间的委派任务视图。 */
+export interface SessionDelegationView {
+  id: string;
+  masterSessionId: string;
+  masterTitle: string | null;
+  workerSessionId: string;
+  workerTitle: string | null;
+  title: string;
+  objective: string;
+  acceptanceCriteria: string | null;
+  workspace: string;
+  worktreeIsolated: boolean;
+  status: SessionDelegationStatus;
+  autoRetry: boolean;
+  retryCount: number;
+  maxRetries: number;
+  nudgeCount: number;
+  maxNudges: number;
+  resultSummary: string | null;
+  errorDetail: string | null;
+  lastActivityAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+}
+
+/** GET /api/sessions/{sessionId}/delegations 响应结构。 */
+export interface SessionDelegationsPayload {
+  masterDelegations: SessionDelegationView[];
+  workerDelegations: SessionDelegationView[];
+}
+
+/** POST /api/sessions/{sessionId}/delegations 请求体。 */
+export interface DispatchSessionDelegationInput {
+  workerSessionId?: string;
+  title: string;
+  objective: string;
+  acceptanceCriteria?: string;
+  isolatedWorktree?: boolean;
+  autoRetry?: boolean;
+  skill?: string;
+  modelProfileId?: string;
+}
+
+/** POST /api/sessions/{sessionId}/delegations/{delegationId}/steer 响应结构。 */
+export interface SteerSessionDelegationResult {
+  delivered: boolean;
+  delegation: SessionDelegationView;
+}
+
+/** 单次看门狗巡检记录。 */
+export interface WatchdogPatrolRecord {
+  timestamp: string;
+  durationMs: number;
+  sweptClaimsAndRequests: number;
+  deadlocksDetected: number;
+  stalledSessionsDetected: number;
+  delegationsChecked: number;
+  nudgesSent: number;
+  autoRetriesTriggered: number;
+  masterWakeupsTriggered: number;
+  summary: string;
+}
+
+/** GET /api/coordination/watchdog/status 响应结构。 */
+export interface WatchdogStatusPayload {
+  enabled: boolean;
+  intervalMs: number;
+  stallTimeoutSeconds: number;
+  lastPatrolAt: string | null;
+  totalPatrols: number;
+  activeDelegations: number;
+  stalledDelegations: number;
+  totalNudges: number;
+  totalAutoRetries: number;
+  totalMasterWakeups: number;
+  recentPatrols: WatchdogPatrolRecord[];
+}
+
 /** WorkspaceEventType.java 的线上类型：事件名与单会话 SSE 保持点分风格。 */
 export const WORKSPACE_EVENT_TYPES = [
   'session.started', 'session.stopped', 'run.started', 'run.finished',
   'file.claimed', 'file.released',
   'coordination.requested', 'coordination.updated', 'handoff.created', 'handoff.resolved',
-  'coordination.alert'
+  'coordination.alert',
+  'delegation.created', 'delegation.updated', 'watchdog.patrol'
 ] as const;
 
 export type WorkspaceEventType = typeof WORKSPACE_EVENT_TYPES[number];
