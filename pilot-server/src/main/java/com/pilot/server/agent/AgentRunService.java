@@ -1182,21 +1182,6 @@ public class AgentRunService implements RunStarter {
         return injected != null ? injected : preparation.serviceHarness();
     }
 
-    private void stopManagedServicesForRun(String sessionId, String runId) {
-        ServiceHarness harness = activeServiceHarness();
-        if (harness == null) {
-            return;
-        }
-        try {
-            int stopped = harness.stopByRun(sessionId, runId);
-            if (stopped > 0) {
-                log.info("运行 {} 结束，已自动回收 {} 个受管本地服务", runId, stopped);
-            }
-        } catch (RuntimeException e) {
-            log.warn("回收运行 {} 受管本地服务失败：{}", runId, e.getMessage());
-        }
-    }
-
     private void stopManagedServicesForSession(String sessionId) {
         ServiceHarness harness = activeServiceHarness();
         if (harness == null) {
@@ -1664,8 +1649,9 @@ public class AgentRunService implements RunStarter {
                 com.pilot.core.prompt.PromptLibrary.standard()))
             .withIndependentCodeReviewer(review.active() || !properties.independentReviewEnabledValue() ? null
                 : new IndependentCodeReviewer(executionClient, resolvedWorkspace, handle.cancelled::get))
-            .withAdversarialReviewer(review.active() || !properties.adversarialReviewEnabledValue() ? null
-                : new com.pilot.core.quality.AdversarialReasoningReviewer(executionClient, handle.cancelled::get))
+            .withAdversarialReviewer(review.active()
+                || (!properties.adversarialReviewEnabledValue() && !prepared.boostMode()) ? null
+                    : new com.pilot.core.quality.AdversarialReasoningReviewer(executionClient, handle.cancelled::get))
             // 编辑后自动格式化/lint 之类交给 .pilot/settings.json，不再占用模型注意力
             .withHooks(hooksLoader.apply(toolFactory.resolve(workspace)))
             .withHookExecution(hookExecutionOverride != null ? hookExecutionOverride : toolFactory.executionSelection())
@@ -1696,7 +1682,7 @@ public class AgentRunService implements RunStarter {
         if (goalPolicy != null) {
             loop.withExecutionPolicy(goalPolicy);
         }
-        wireWorkflowAndVerification(sessionId, runId, input, handle, execution, sessionApprovals, loop);
+        wireWorkflow(sessionId, runId, input, handle, execution, sessionApprovals, loop);
         RunArtifactValidationTracker artifactTracker =
             validations == null ? null : new RunArtifactValidationTracker(sessionId, runId, resolvedWorkspace,
                 validations, snapshots, commandTasks);
@@ -1806,7 +1792,6 @@ public class AgentRunService implements RunStarter {
             fireNotificationHook(sessionId, runId, loop, failed);
             return TaskControlStatus.FAILED.name();
         } finally {
-            stopManagedServicesForRun(sessionId, runId);
             try {
                 if (!review.active()) {
                     List<String> enabledDeferred = tools.enabledDeferredTools();
@@ -1827,7 +1812,7 @@ public class AgentRunService implements RunStarter {
         }
     }
 
-    private void wireWorkflowAndVerification(String sessionId, String runId, String input, RunHandle handle,
+    private void wireWorkflow(String sessionId, String runId, String input, RunHandle handle,
         ExecutionRunContext execution, ApprovalBroker sessionApprovals, AgentLoop loop) {
         if (workflowSettings == null || !workflowSettings.enabled()) {
             return;
@@ -1837,7 +1822,6 @@ public class AgentRunService implements RunStarter {
         if (prepared.review().active()) {
             return;
         }
-        Path resolvedWorkspace = prepared.resolvedWorkspace();
         TaskControlService.TaskContract activeTask = taskControls.load(sessionId);
         String goal = activeTask != null && activeTask.originalGoal() != null && !activeTask.originalGoal().isBlank()
             ? activeTask.originalGoal() : input;
@@ -1859,14 +1843,8 @@ public class AgentRunService implements RunStarter {
         if (execution.goalPolicy() != null) {
             execution.goalPolicy().withAllowEditNudge(guard::allowsInvestigationEditNudge);
         }
-        com.pilot.core.loop.IndependentVerificationGate verifyGate =
-            com.pilot.core.loop.IndependentVerificationGate.create(resolvedWorkspace, sessionId, goal,
-                workflowSettings.maxVerifyRetries(), workflowSettings.sameFailureLimit(), null);
-        var policy = extensions.verificationPolicies();
-        if (policy != null) {
-            verifyGate.withProjectPolicy((files, checks) -> policy.deliveryGap(resolvedWorkspace, files, checks));
-        }
-        loop.withWorkflowGuard(guard).withIndependentVerificationGate(verifyGate);
+        // 验证由模型通过普通工具发起并留下证据；运行时不替模型执行隐藏测试命令或否决交付。
+        loop.withWorkflowGuard(guard);
     }
 
     private com.pilot.core.flow.WorkflowGuard.PlanApprovalHandler buildPlanApprovalHandler(String sessionId,

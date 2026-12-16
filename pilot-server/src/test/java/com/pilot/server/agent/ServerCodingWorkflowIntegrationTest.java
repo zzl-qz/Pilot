@@ -70,6 +70,7 @@ import com.pilot.server.store.PilotDataDir;
 import com.pilot.server.store.QueuedMessageRepository;
 import com.pilot.server.store.SqliteStore;
 import com.pilot.server.tool.WorkspaceToolFactory;
+import com.pilot.server.validation.ValidationLedger;
 import com.pilot.server.validation.VerificationPolicyService;
 import com.pilot.server.workspace.RunSnapshotService;
 
@@ -99,9 +100,10 @@ class ServerCodingWorkflowIntegrationTest {
     }
 
     @Test
-    void simpleNamedEditNeedsNoPlanAndStillRunsProjectTests() throws Exception {
+    void simpleNamedEditVerifiesThroughVisibleModelCommandWithoutPlan() throws Exception {
         Path workspace = nodeWorkspace();
         AtomicInteger turns = new AtomicInteger();
+        AtomicReference<String> verificationOutput = new AtomicReference<>();
         ModelClient model = (List<Message> msgs, List<ToolDefinition> defs) -> switch (turns.incrementAndGet()) {
             case 1 -> new ModelResponse("定位加法错误",
                 List.of(
@@ -110,7 +112,14 @@ class ServerCodingWorkflowIntegrationTest {
                     new ToolCall("r1", ToolNames.READ_FILE, Map.of("path", "calc.js"))));
             case 2 -> new ModelResponse("修正一处运算符", List.of(new ToolCall("e1", ToolNames.EDIT_FILE,
                 Map.of("path", "calc.js", "old_string", "a - b", "new_string", "a + b"))));
-            default -> new ModelResponse("已将减号改为加号。", List.of());
+            case 3 -> new ModelResponse("运行项目测试", List.of(new ToolCall("v1", ToolNames.RUN_COMMAND,
+                Map.of("command", "npm test"))));
+            case 4 -> {
+                verificationOutput.set(lastToolOutput(msgs));
+                yield new ModelResponse("已将减号改为加号，并运行项目测试验证通过。", List.of());
+            }
+            default -> throw new AssertionError("模型不应被隐藏验证强制追加轮次：" + turns.get()
+                + "；最后一条用户消息：" + lastUserMessage(msgs));
         };
 
         try (Harness h = new Harness(workspace, model)) {
@@ -124,18 +133,56 @@ class ServerCodingWorkflowIntegrationTest {
             String status = h.runAndWait("只把 calc.js 的 a - b 改成 a + b", false);
             assertTrue(Files.readString(workspace.resolve("calc.js")).contains("a + b"));
             assertEquals(TaskControlStatus.COMPLETED.name(), status);
-            assertEquals(3, turns.get());
+            assertEquals(4, turns.get());
             assertEquals(0, approvals.get());
+            assertTrue(verificationOutput.get().contains("REAL_NODE_TEST_PASSED_OK"), verificationOutput.get());
             assertTrue(h.plans.load(h.sessionId).isEmpty());
             assertFalse(Files.exists(WorkflowRecordStore.planPath(workspace, h.sessionId)));
-            String verified = Files.readString(WorkflowRecordStore.verificationPath(workspace, h.sessionId));
-            assertTrue(verified.contains("REAL_NODE_TEST_PASSED_OK"), verified);
+            assertFalse(Files.exists(WorkflowRecordStore.verificationPath(workspace, h.sessionId)),
+                "验证由模型发起，运行时不写独立验证报告");
+        }
+    }
+
+    @Test
+    void runtimeConfigTaskCompletesWithoutHiddenMavenVerification() throws Exception {
+        Path workspace = Files.createDirectories(tempDir.resolve("runtime-config"));
+        Files.writeString(workspace.resolve("pom.xml"), """
+            <project xmlns="http://maven.apache.org/POM/4.0.0">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>demo</groupId>
+              <artifactId>demo</artifactId>
+              <version>1.0</version>
+            </project>
+            """, StandardCharsets.UTF_8);
+        Files.createDirectories(workspace.resolve("src/test/java"));
+        Files.writeString(workspace.resolve("src/test/java/DemoTest.java"), "class DemoTest {}\n",
+            StandardCharsets.UTF_8);
+        AtomicInteger turns = new AtomicInteger();
+        AtomicReference<String> lastUser = new AtomicReference<>();
+        ModelClient model = (List<Message> msgs, List<ToolDefinition> defs) -> {
+            lastUser.set(lastUserMessage(msgs));
+            if (turns.incrementAndGet() == 1) {
+                return new ModelResponse("写入本地启动配置", List.of(new ToolCall("w1", ToolNames.CREATE_FILE,
+                    Map.of("path", "config/rover-gateway.yml",
+                        "content", "rover:\n  gateway:\n    port: 8080\n"))));
+            }
+            return new ModelResponse("服务已启动，接口实测通过。", List.of());
+        };
+
+        try (Harness h = new Harness(workspace, model, PermissionMode.AUTO, WorkflowSettings.smartDefaults())) {
+            String status = h.runAndWait("帮我启动起来，并进行测试一下是否真的可用呗", false);
+            assertEquals(TaskControlStatus.COMPLETED.name(), status, "last user: " + lastUser.get());
+            assertEquals(2, turns.get(), "运行时不替模型启动额外验证轮次");
+            assertFalse(Files.exists(WorkflowRecordStore.verificationPath(workspace, h.sessionId)),
+                "不应生成隐藏的独立验证报告");
+            assertFalse(Files.exists(workspace.resolve("target")), "不应暗中执行全仓 Maven 构建");
+            assertTrue(Files.readString(workspace.resolve("config/rover-gateway.yml")).contains("8080"));
         }
     }
 
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(strings = {"calc.js", "docs/example.md"})
-    void missingRequiredCheckIsVisibleBeforeDeliveryAndPolicyCannotExecuteShellText(String path) throws Exception {
+    void missingPolicyCheckBlocksFinalStatusWithoutExecutingShellText(String path) throws Exception {
         Path workspace = nodeWorkspace();
         if (path.startsWith("docs/")) {
             Files.writeString(Files.createDirectory(workspace.resolve("docs")).resolve("example.md"), "a - b");
@@ -157,22 +204,21 @@ class ServerCodingWorkflowIntegrationTest {
                 Map.of("path", path, "old_string", "a - b", "new_string", "a + b"))));
             default -> new ModelResponse("已经全部通过。", List.of());
         };
-        try (Harness harness = new Harness(workspace, model)) {
+        try (Harness harness = new Harness(workspace, model, PermissionMode.AUTO, WorkflowSettings.defaults(), true)) {
             var beans = new DefaultListableBeanFactory();
             beans.registerSingleton("policies", new VerificationPolicyService());
             harness.service.setExtensions(new RunExtensions(beans));
             String status = harness.runAndWait("只把 " + path + " 的 a - b 改成 a + b", false);
             assertEquals(TaskControlStatus.VERIFICATION_FAILED.name(), status);
-            String report = Files.readString(WorkflowRecordStore.verificationPath(workspace, harness.sessionId));
-            assertTrue(report.contains("pilot.policy.yaml") && report.contains("node unexpected.js"), report);
-            assertFalse(report.contains("**PASSED**"), report);
-            assertFalse(Files.exists(workspace.resolve("unexpected.txt")));
+            assertFalse(Files.exists(workspace.resolve("unexpected.txt")), "策略文本不能被当作 shell 执行");
+            assertFalse(Files.exists(WorkflowRecordStore.verificationPath(workspace, harness.sessionId)),
+                "不再由运行时生成独立验证报告");
             assertTrue(turns.get() <= 4);
         }
     }
 
     @Test
-    void scopedScriptEditWithoutTestsChecksSyntaxAndDoesNotCreateAProject() throws Exception {
+    void scopedScriptEditWithoutTestsDoesNotCreateProjectOrHiddenVerificationReport() throws Exception {
         Path workspace = Files.createDirectory(tempDir.resolve("single-file"));
         Files.writeString(workspace.resolve("calc.js"), "exports.sum = (a, b) => a - b;\n");
         AtomicInteger turns = new AtomicInteger();
@@ -192,9 +238,8 @@ class ServerCodingWorkflowIntegrationTest {
             assertEquals(3, turns.get());
             assertFalse(Files.exists(workspace.resolve("package.json")));
             assertTrue(Files.readString(workspace.resolve("calc.js")).contains("a + b"));
-            String verified = Files.readString(WorkflowRecordStore.verificationPath(workspace, harness.sessionId));
-            assertTrue(verified.contains("node --check") && verified.contains("语法"), verified);
-            assertFalse(verified.contains("**PASSED**"), "语法检查不等于单元测试");
+            assertFalse(Files.exists(WorkflowRecordStore.verificationPath(workspace, harness.sessionId)),
+                "没有测试工程时运行时不替模型创建工程或写验证报告");
         }
     }
 
@@ -203,8 +248,18 @@ class ServerCodingWorkflowIntegrationTest {
         Path workspace = nodeWorkspace();
 
         AtomicInteger turns = new AtomicInteger();
-        ModelClient model =
-            (List<Message> msgs, List<ToolDefinition> defs) -> codingModelTurn(turns.incrementAndGet(), msgs);
+        AtomicReference<String> failureOutput = new AtomicReference<>();
+        AtomicReference<String> passingOutput = new AtomicReference<>();
+        ModelClient model = (List<Message> msgs, List<ToolDefinition> defs) -> {
+            int turn = turns.incrementAndGet();
+            if (turn == 5) {
+                failureOutput.set(lastToolOutput(msgs));
+            }
+            if (turn == 7) {
+                passingOutput.set(lastToolOutput(msgs));
+            }
+            return codingModelTurn(turn, msgs);
+        };
 
         try (Harness h = new Harness(workspace, model)) {
             // 监听 ApprovalRequired，收到 request_plan_approval 时自动批准
@@ -224,16 +279,13 @@ class ServerCodingWorkflowIntegrationTest {
             assertEquals(1, savedPlan.size());
             assertTrue(savedPlan.getFirst().verification().contains("npm test"));
 
-            // 验证工作区 plan.md 与 verification.md 真实落盘且含真实 node 进程输出
+            // 验证真实 node 测试由模型主动执行：先失败、修正后再跑通过
             Path planFile = WorkflowRecordStore.planPath(workspace, h.sessionId);
-            Path verifyFile = WorkflowRecordStore.verificationPath(workspace, h.sessionId);
             assertTrue(Files.isRegularFile(planFile));
-            assertTrue(Files.isRegularFile(verifyFile));
             assertTrue(Files.readString(planFile, StandardCharsets.UTF_8).contains("**APPROVED**"));
-            String verifyText = Files.readString(verifyFile, StandardCharsets.UTF_8);
-            assertTrue(verifyText.contains("**PASSED**"), verifyText);
-            assertTrue(verifyText.contains("REAL_NODE_TEST_PASSED_OK"), verifyText);
-            assertTrue(verifyText.contains("exit 1"), "必须记录首次真实失败再自动修复通过的完整轨迹");
+            assertTrue(failureOutput.get().contains("AssertionError"), failureOutput.get());
+            assertTrue(passingOutput.get().contains("REAL_NODE_TEST_PASSED_OK"), passingOutput.get());
+            assertFalse(Files.exists(WorkflowRecordStore.verificationPath(workspace, h.sessionId)));
         }
     }
 
@@ -269,7 +321,8 @@ class ServerCodingWorkflowIntegrationTest {
 
         try (Harness h = new Harness(workspace, model)) {
             String planStatus = h.runAndWait("重构支付折扣计算模块", true);
-            assertEquals(TaskControlStatus.COMPLETED.name(), planStatus);
+            assertEquals(TaskControlStatus.AWAITING_REVIEW.name(), planStatus,
+                "默认关闭严格收尾门禁时，只有计划而尚未完成的轮次保留给用户复核");
             assertEquals(2, h.plans.load(h.sessionId).size());
 
             // 模拟前端 PlanReview 点击「批准并按此执行」切换到 act 模式
@@ -339,6 +392,7 @@ class ServerCodingWorkflowIntegrationTest {
         Path workspace = nodeWorkspace();
         var available = new AtomicReference<List<String>>();
         AtomicInteger turns = new AtomicInteger();
+        AtomicReference<String> verificationOutput = new AtomicReference<>();
         ModelClient model = (List<Message> msgs, List<ToolDefinition> defs) -> switch (turns.incrementAndGet()) {
             case 1 -> {
                 available.set(defs.stream().map(ToolDefinition::name).toList());
@@ -351,7 +405,14 @@ class ServerCodingWorkflowIntegrationTest {
                         Map.of("path", "calc.js", "old_string", "a - b", "new_string", "a + b")),
                     new ToolCall("c1", ToolNames.CREATE_FILE,
                         Map.of("path", "helper.js", "content", "exports.doubleSum = (a, b) => (a + b) * 2;\n"))));
-            default -> new ModelResponse("已修复 calc.js 并补充 helper.js。", List.of());
+            case 3 -> new ModelResponse("运行项目测试", List.of(new ToolCall("v1", ToolNames.RUN_COMMAND,
+                Map.of("command", "npm test"))));
+            case 4 -> {
+                verificationOutput.set(lastToolOutput(msgs));
+                yield new ModelResponse("已修复 calc.js 并补充 helper.js。", List.of());
+            }
+            default -> throw new AssertionError("模型不应被隐藏验证强制追加轮次：" + turns.get()
+                + "；最后一条用户消息：" + lastUserMessage(msgs));
         };
 
         try (Harness h = new Harness(workspace, model, PermissionMode.AUTO_EDIT, WorkflowSettings.smartDefaults())) {
@@ -373,13 +434,13 @@ class ServerCodingWorkflowIntegrationTest {
             assertTrue(Files.readString(workspace.resolve("calc.js")).contains("a + b"));
             assertTrue(Files.readString(workspace.resolve("helper.js")).contains("doubleSum"));
             assertEquals(0, planApprovals.get(), "默认智能直行模式不应弹窗请求计划审批");
-            assertTrue(commandApprovals.get() >= 1, "AUTO_EDIT 下仍应对独立验证命令做命令级确认");
+            assertTrue(commandApprovals.get() >= 1, "AUTO_EDIT 下仍应对模型发起的验证命令做命令级确认");
+            assertTrue(verificationOutput.get().contains("REAL_NODE_TEST_PASSED_OK"), verificationOutput.get());
             assertFalse(available.get().contains(ToolNames.CLASSIFY_REQUEST));
             assertFalse(available.get().contains(ToolNames.REQUEST_PLAN_APPROVAL));
             assertFalse(Files.exists(WorkflowRecordStore.planPath(workspace, h.sessionId)));
             assertFalse(Files.exists(WorkflowRecordStore.statePath(workspace, h.sessionId)));
-            String verified = Files.readString(WorkflowRecordStore.verificationPath(workspace, h.sessionId));
-            assertTrue(verified.contains("REAL_NODE_TEST_PASSED_OK"), verified);
+            assertFalse(Files.exists(WorkflowRecordStore.verificationPath(workspace, h.sessionId)));
         }
     }
 
@@ -453,11 +514,36 @@ class ServerCodingWorkflowIntegrationTest {
                             List.of(Map.of("step", "修正 sum 函数运算符", "verification", "运行 npm test 验证 sum(2,3)===5"))))));
             case 3 -> new ModelResponse("先改一版错误实现以验证真实测试失败与自修闭环", List.of(new ToolCall("e1", ToolNames.EDIT_FILE,
                 Map.of("path", "calc.js", "old_string", "a - b", "new_string", "a * b"))));
-            case 4 -> new ModelResponse("修完了", List.of());
+            case 4 -> new ModelResponse("运行项目测试观察真实失败", List.of(new ToolCall("v1", ToolNames.RUN_COMMAND,
+                Map.of("command", "npm test"))));
             case 5 -> new ModelResponse("读取真实 AssertionError 后修正为加法", List.of(new ToolCall("e2", ToolNames.EDIT_FILE,
                 Map.of("path", "calc.js", "old_string", "a * b", "new_string", "a + b"))));
+            case 6 -> new ModelResponse("修正后重跑项目测试", List.of(new ToolCall("v2", ToolNames.RUN_COMMAND,
+                Map.of("command", "npm test"))));
+            case 7 -> new ModelResponse("同步计划步骤为已完成", List.of(new ToolCall("u1", ToolNames.UPDATE_PLAN,
+                Map.of("explanation", "完成计划步骤", "plan",
+                    List.of(Map.of("step", "修正 sum 函数运算符", "status", "completed",
+                        "verification", "运行 npm test 验证 sum(2,3)===5"))))));
             default -> new ModelResponse("已修复 sum 函数并通过真实测试。", List.of());
         };
+    }
+
+    private static String lastToolOutput(List<Message> messages) {
+        for (int i = messages.size() - 1; i >= 0; i--) {
+            if ("tool".equals(messages.get(i).role())) {
+                return messages.get(i).content();
+            }
+        }
+        return "";
+    }
+
+    private static String lastUserMessage(List<Message> messages) {
+        for (int i = messages.size() - 1; i >= 0; i--) {
+            if ("user".equals(messages.get(i).role())) {
+                return messages.get(i).content();
+            }
+        }
+        return "";
     }
 
     private final class Harness implements AutoCloseable {
@@ -480,6 +566,11 @@ class ServerCodingWorkflowIntegrationTest {
 
         Harness(Path workspace, ModelClient model, PermissionMode permission, WorkflowSettings workflowSettings)
             throws Exception {
+            this(workspace, model, permission, workflowSettings, false);
+        }
+
+        Harness(Path workspace, ModelClient model, PermissionMode permission, WorkflowSettings workflowSettings,
+            boolean captureSnapshots) throws Exception {
             Path dataPath = Files.createTempDirectory(tempDir, "pilot-data-");
             this.sqlite = new SqliteStore(dataPath.resolve("pilot.db"));
             this.plans = new JdbcPlanRepository(sqlite);
@@ -487,8 +578,10 @@ class ServerCodingWorkflowIntegrationTest {
             JsonMapper mapper = JsonMapper.builder().build();
             PilotDataDir dataDir = new PilotDataDir(dataPath.toString());
             AgentProperties props =
-                new AgentProperties(workspace.toString(), permission, 30, 3, 5, 30, 2, 120_000, true, false);
+                new AgentProperties(workspace.toString(), permission, 30, 3, 5, 30, 2, 120_000, false, false);
             CommandTaskManager commandTasks = new CommandTaskManager(dataDir.file("commands"), mapper);
+            RunSnapshotService snapshots = new RunSnapshotService(mapper, dataDir);
+            SnapshotSink toolSnapshots = captureSnapshots ? snapshots : SnapshotSink.none();
             WorkspaceToolFactory factory = mock(WorkspaceToolFactory.class, withSettings().mockMaker(SUBCLASS));
             when(factory.resolve(any())).thenReturn(workspace);
             when(factory.registryFor(anyString(), anyList(), any(PlanSink.class))).thenAnswer(inv -> {
@@ -497,8 +590,8 @@ class ServerCodingWorkflowIntegrationTest {
                 PathValidator paths = new PathValidator(workspace);
                 ReadTracker tracker = new ReadTracker();
                 reg.register(new ReadFileTool(paths, tracker));
-                reg.register(new CreateFileTool(paths, SnapshotSink.none(), tracker));
-                reg.register(new EditFileTool(paths, SnapshotSink.none(), tracker));
+                reg.register(new CreateFileTool(paths, toolSnapshots, tracker));
+                reg.register(new EditFileTool(paths, toolSnapshots, tracker));
                 reg.register(new UpdatePlanTool(sink, () -> plans.load(sessionId)));
                 return reg;
             });
@@ -510,7 +603,6 @@ class ServerCodingWorkflowIntegrationTest {
                     finished.add(status);
                 }
             };
-            RunSnapshotService snapshots = new RunSnapshotService(mapper, dataDir);
             this.taskControls = new TaskControlService(mapper, dataDir);
             SkillService skills = new SkillService(new SkillProperties(true, null, false), props, dataDir);
             AgentRunPreparation prep = new AgentRunPreparation(sessions, factory, props, taskControls, commandTasks,
@@ -521,7 +613,7 @@ class ServerCodingWorkflowIntegrationTest {
                         new InMemorySettingsStore()),
                     snapshots, new RunRegistry(), RunRepository.noop(), new InMemoryConversationRepository(), plans,
                     mapper, dataDir, new QueuedMessageRepository(), metrics, taskControls, commandTasks, prep,
-                    new DeferredToolRegistry(), null, null, null);
+                    new DeferredToolRegistry(), null, null, new ValidationLedger(dataDir, mapper));
             this.service.setWorkflowSettings(workflowSettings);
         }
 

@@ -78,7 +78,8 @@ pilot:
 | `PILOT_WORKSPACE` | `pilot.agent.workspace` | `${user.dir}` | Default workspace root accessible to file/shell tools |
 | `PILOT_PERMISSION_MODE` | `pilot.agent.permission-mode` | `AUTO` | Tool approval tier: `READ_ONLY`, `ASK`, `AUTO_EDIT`, or `AUTO` |
 | `PILOT_AGENT_GOAL_MODE_ENABLED` | `pilot.agent.goal-mode-enabled` | `true` | Enable `/goal` autonomous task orchestration |
-| `PILOT_AGENT_COMPLETION_CHECKS` | `pilot.agent.completion-checks` | `true` *(in `application.yaml`)* | Require post-edit verification checks before marking coding turns complete |
+| `PILOT_AGENT_COMPLETION_CHECKS` | `pilot.agent.completion-checks` | `false` | Opt into strict completion checks (verification nudges before a coding turn finishes) |
+| `PILOT_AGENT_ADVERSARIAL_REVIEW_ENABLED` | `pilot.agent.adversarial-review-enabled` | `false` | Opt into an extra adversarial review after complex diagnostic or architecture answers |
 | `PILOT_AGENT_LINT_GATE_ENABLED` | `pilot.agent.lint-gate-enabled` | `false` | Run repository lint gate at completion |
 | `PILOT_AGENT_LINT_ON_FAILURE` | `pilot.agent.lint-on-failure` | `retry` | Policy on lint failure: `retry`, `pass`, or `stop` |
 | `PILOT_AGENT_REPOSITORY_BRIEF` | `pilot.agent.repository-brief` | `full` *(in `application.yaml`)* | Initial repo snapshot level: `full`, `brief`, or `off` |
@@ -90,10 +91,10 @@ pilot:
 | `PILOT_AGENT_RUN_THREADS` | `pilot.agent.run-threads` | `4` | Concurrent run execution threads (`1`–`16`) |
 | `PILOT_AGENT_DIRECT_MAX_INPUT_TOKENS` / `_OUTPUT_TOKENS` / `_ACTIVE_MILLIS` | `pilot.agent.direct-max-*` | `50M` / `2M` / `8h` | High-water accident circuit breakers for standard runs |
 | `PILOT_AGENT_GOAL_MAX_INPUT_TOKENS` / `_OUTPUT_TOKENS` / `_ACTIVE_MILLIS` | `pilot.agent.goal-max-*` | `50M` / `2M` / `8h` | High-water accident circuit breakers for `/goal` runs |
-| `PILOT_WORKFLOW_ENABLED` | `pilot.workflow.enabled` | `true` | Enable structured coding workflow & independent verification |
+| `PILOT_WORKFLOW_ENABLED` | `pilot.workflow.enabled` | `true` | Enable the structured coding workflow (plan approval and guardrails) |
 | `PILOT_WORKFLOW_PLAN_APPROVAL_BEFORE_EDIT` | `pilot.workflow.plan-approval-before-edit` | `false` | Require explicit plan approval before every code edit |
-| `PILOT_WORKFLOW_MAX_VERIFY_RETRIES` | `pilot.workflow.max-verify-retries` | `3` | Maximum automatic verification retry rounds |
-| `PILOT_WORKFLOW_SAME_FAILURE_LIMIT` | `pilot.workflow.same-failure-limit` | `2` | Stop retrying after identical verification failure repeats N times |
+
+Verification is model-driven: the agent runs the project's checks through ordinary tools and records real results. The runtime does not execute hidden test commands or overwrite the model's final answer on its own.
 
 ### Execution Sandbox & Containers
 

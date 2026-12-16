@@ -116,7 +116,7 @@ import tools.jackson.databind.json.JsonMapper;
  *   <li>{@code AgentRunPreparation} 本地回环自治围栏（Goal 放行非敏感上传，严格保留敏感文件/外网/登录/支付硬边界）；</li>
  *   <li>{@code GoalExecutionPolicy} 配合真实 {@code RunSnapshotService} 的 Green Checkpoint 自动回滚与上限 {@code NO_PROGRESS} 停机；</li>
  *   <li>{@code InterruptedRunRecovery} 配合真实 {@code goalAutoResumeLauncher} 有界自动续跑与快速崩溃环熔断；</li>
- *   <li>{@code AgentRunService} 真实完整运行结束 {@code finally} 自动回收受管服务进程树（零泄漏）。</li>
+ *   <li>{@code AgentRunService} 真实完整运行结束后保留受管服务供同一会话继续使用，会话删除时再回收进程树。</li>
  * </ul>
  */
 class FullStackE2eAutonomyIntegrationTest {
@@ -509,7 +509,7 @@ class FullStackE2eAutonomyIntegrationTest {
     }
 
     @Test
-    void agentRunServiceFinallyAutomaticallyReapsManagedServicesOnRunCompletion() throws Exception {
+    void agentRunServiceKeepsManagedServicesAcrossRunCompletion() throws Exception {
         writeLoopbackTestServer(workspace.resolve("RunServiceServer.java"));
         JsonMapper mapper = JsonMapper.builder().build();
         PilotDataDir dataDir = new PilotDataDir(workspace.resolve(".pilot").toString());
@@ -554,11 +554,15 @@ class FullStackE2eAutonomyIntegrationTest {
 
             assertNotNull(startedPid.get(), "本轮应成功启动受管服务并获得 PID");
             assertTrue(startedPid.get() > 0);
-            assertTrue(harness.list(sessionId).isEmpty(), "AgentRunService execute finally 必须自动回收本轮受管服务");
-            assertProcessExited(startedPid.get());
+            assertEquals(1, harness.list(sessionId).size(), "受管服务应跨运行保留给同一会话继续使用");
+            assertTrue(ProcessHandle.of(startedPid.get()).map(ProcessHandle::isAlive).orElse(false),
+                "运行结束后服务进程不应被自动回收");
             assertTrue(
                 Files.isRegularFile(workspace.resolve(".pilot/workflows").resolve(sessionId).resolve("e2e-report.md")),
                 "应生成落盘的 E2E 验收报告");
+            assertEquals(1, harness.stopBySession(sessionId), "会话清理时才回收受管服务");
+            assertTrue(harness.list(sessionId).isEmpty());
+            assertProcessExited(startedPid.get());
             service.shutdown();
         }
     }

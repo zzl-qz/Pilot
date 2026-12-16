@@ -175,7 +175,7 @@ public record AgentProperties(String workspace, PermissionMode permissionMode, i
             String flag = System.getProperty("pilot.agent.preflight-localization-enabled");
             preflightLocalizationEnabled = flag == null || flag.isBlank() || !"false".equalsIgnoreCase(flag.strip());
         }
-        // 高摩擦的收尾自审、同步阻塞独立代码审查与启发式浅检查默认关闭，避免撤回流式草稿或误拦正常改动。
+        // 高摩擦的收尾自审、同步阻塞独立代码审查、启发式浅检查与对抗复核默认关闭，避免撤回流式草稿或误拦正常改动。
         if (selfReviewEnabled == null) {
             selfReviewEnabled = systemFlagTrue("pilot.agent.self-review-enabled");
         }
@@ -186,8 +186,7 @@ public record AgentProperties(String workspace, PermissionMode permissionMode, i
             shallowLintEnabled = systemFlagTrue("pilot.agent.shallow-lint-enabled");
         }
         if (adversarialReviewEnabled == null) {
-            String flag = System.getProperty("pilot.agent.adversarial-review-enabled");
-            adversarialReviewEnabled = flag == null || flag.isBlank() || !"false".equalsIgnoreCase(flag.strip());
+            adversarialReviewEnabled = systemFlagTrue("pilot.agent.adversarial-review-enabled");
         }
         int reconnect = networkAutoReconnectAttempts != null ? networkAutoReconnectAttempts
             : firstIntegerProperty(DEFAULT_NETWORK_AUTO_RECONNECT_ATTEMPTS,
@@ -256,9 +255,9 @@ public record AgentProperties(String workspace, PermissionMode permissionMode, i
         return Boolean.TRUE.equals(shallowLintEnabled);
     }
 
-    /** 异步对抗性审查（Devil's Advocate）默认开启，复杂排查/架构决策时异步质疑逻辑漏洞；可显式关闭。 */
+    /** 异步对抗性审查（Devil's Advocate）默认关闭；/boost 或显式开启时，在复杂排查/架构决策下异步质疑逻辑漏洞。 */
     public boolean adversarialReviewEnabledValue() {
-        return !Boolean.FALSE.equals(adversarialReviewEnabled);
+        return Boolean.TRUE.equals(adversarialReviewEnabled);
     }
 
     /** 通用收尾检查门默认关闭；Goal 模式独立核验与 Stop 钩子始终生效。 */

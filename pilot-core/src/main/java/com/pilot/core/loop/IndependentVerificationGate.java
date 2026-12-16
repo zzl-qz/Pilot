@@ -24,6 +24,9 @@ import com.pilot.core.verify.VerifyCoordinator;
 /**
  * 独立于执行者的编码后验证门禁：
  *
+ * <p>默认产品装配不再连接此门禁；验证由模型通过普通工具发起，运行时只记录真实结果（对齐 DSH 的模型自主验证）。
+ * 仅在调用方显式通过 {@code AgentLoop.withIndependentVerificationGate} 接线时生效。
+ *
  * <ul>
  *   <li>由运行时亲自根据仓库配置自动识别项目测试命令并执行，不信任模型口头声称的「已通过」；</li>
  *   <li>项目尚无有效测试时核对测试入口，限定脚本小改可只报告语法检查结果；</li>

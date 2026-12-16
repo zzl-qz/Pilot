@@ -95,7 +95,7 @@ public final class ManageServiceTool extends BoundTool<ManageServiceTool.Args> {
             + "面对陌生项目优先调用 action=\"detect\"（只读免审批）自动探测前后端/API 可启动服务及推荐启动参数；"
             + "启动服务优先传 autoPort=true（自动分配空闲回环端口并注入 PORT 或 portEnv，readyUrl 支持 ${PORT} 占位符）并配置 readyUrl / readyPort / readyPattern 做有界就绪探活；"
             + "readyUrl 严格仅允许本机回环地址（127.0.0.1 / localhost / [::1]）。进程在就绪前崩溃会立即返回退出码与日志尾部，同名再次 start 自动替换旧实例；"
-            + "每会话最多 6 个活跃服务，单 run 同名最多重启 5 次，运行或会话结束时自动回收整棵进程树。";
+            + "每会话最多 6 个活跃服务，单 run 同名最多重启 5 次；服务跨运行保留，会话删除或应用退出时自动回收整棵进程树。";
     }
 
     @Override

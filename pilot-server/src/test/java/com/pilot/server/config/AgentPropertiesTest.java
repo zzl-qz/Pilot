@@ -45,6 +45,7 @@ class AgentPropertiesTest {
         assertFalse(properties.selfReviewEnabledValue(), "无条件收尾自审默认关闭，避免撤回流式草稿");
         assertFalse(properties.independentReviewEnabledValue(), "同步阻塞独立代码审查默认关闭");
         assertFalse(properties.shallowLintEnabledValue(), "启发式裸数字/ReuseScan 浅检查默认关闭");
+        assertFalse(properties.adversarialReviewEnabledValue(), "对抗复核默认关闭，避免模型答完后再被隐藏审查打回");
         assertFalse(properties.lintGate().shallowChecksEnabled(), "生产 LintGate 默认不启用浅检查");
         assertEquals(LintGate.LintAssessment.Kind.DISABLED,
             properties.lintGate().assess(Path.of("."), List.of("src/A.java")).kind(), "默认关闭时 lintGate() 返回禁用实例");

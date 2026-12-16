@@ -41,9 +41,11 @@ stateDiagram-v2
 Based on trace audits and the December 2026 evaluation runs ([V2 Final Report](../evaluation/V2_FINAL_FLASH_2026-12-08.md), [Local Agent Quality](../evaluation/LOCAL_AGENT_QUALITY_2026-12-12.md)), Pilot hardened four verification invariants:
 
 1. **Host-Side Browser Save Attribution**: Clicking a button is no longer equated with a saved state. `browser_agent` records host-side observations that verify the action, active tab, required confirmation text, and source revision—catching HTTP 500 save failures and retry regressions accurately instead of trusting agent prose.
-2. **Multi-Ecosystem Scoped Verification & Stale-Report Isolation**: Independent verification covers Node/TypeScript, Java (Maven/Gradle), Go, Python, and Rust toolchains with dynamic timeout scaling for multi-module builds (`c92a5cb4`). Non-Maven commands in mixed repositories are isolated from reading stale Surefire XML reports (`3b896145`), and skipped/enumerated test runs are strictly separated from real passing executions.
+2. **Multi-Ecosystem Scoped Verification & Stale-Report Isolation**: Project test detection covers Node/TypeScript, Java (Maven/Gradle), Go, Python, and Rust toolchains with dynamic timeout scaling for multi-module builds (`c92a5cb4`). Non-Maven commands in mixed repositories are isolated from reading stale Surefire XML reports (`3b896145`), and skipped/enumerated test runs are strictly separated from real passing executions.
 3. **Missing-Linter Soft-Pass & Zero Redundant Post-Green Loops**: When an optional project linter is absent in the host environment, `LintGate` emits a sanitized `> [!NOTE]` and allows a verified `COMPLETED` verdict instead of looping into a false negative. Across the Dec 8 closing stress suite, redundant post-green checks dropped from **6/9 (V1) → 0/11 (V2)** with **0.0%** closing false negatives.
 4. **Immediate Post-Edit Inline Diagnostics**: `InlineCodeDiagnostics` runs lightweight checks (`6–32 ms` on ordinary edits) right after `edit_file` / `write_file` mutations so syntax or import breaks surface before the final completion gate.
+
+The default coding run no longer executes a hidden project test suite behind the model. The model chooses and runs checks through ordinary visible tools, and the runtime binds their real results to the workspace fingerprint in the evidence ledger. Completion stays with the model, as in DSH; a pre-existing or unrelated build failure is reported as evidence instead of silently turning the task into `VERIFICATION_FAILED`.
 
 ---
 

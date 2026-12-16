@@ -15,6 +15,7 @@ import com.pilot.core.flow.WorkflowGuard.RequestCategory;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.permission.SensitiveFileGuard;
 import com.pilot.core.plan.PlanItem;
+import com.pilot.core.quality.VerificationCheck;
 
 /** 工作流守卫的纯规则判定与解析辅助：参数归类、计划完整性校验、阶段阻断文案与枚举解析。 */
 final class WorkflowToolRules {
@@ -128,7 +129,7 @@ final class WorkflowToolRules {
                 + "）。请直接向用户提出明确的澄清问题并等待回复。";
             case PLAN_ONLY -> "ERROR: [工作流硬门禁·只读规划模式] 当前处于只读 /plan 规划模式，禁止修改文件或执行副作用工具（" + toolName
                 + "）。请仅使用只读工具完成分析，并通过 update_plan 或文本输出完整实施计划交由用户确认。";
-            case SCOPED_EDIT -> "ERROR: 本次小改仅允许用 edit_file 修改用户指定的文件。项目测试由收尾验证执行。"
+            case SCOPED_EDIT -> "ERROR: 本次小改仅允许用 edit_file 修改用户指定的文件，以及运行只读/测试/构建类命令验证。"
                 + "若确实需要扩大范围或权限已变化，先用 request_plan_approval 提交含验证方式的计划，等待确认。";
             case PLAN_DECLINED -> "ERROR: 计划未获批准，请停止实施，不要重复请求确认。";
             case PLANNING, AWAITING_PLAN_APPROVAL -> "ERROR: [工作流硬门禁·计划审批卡点] 编码计划尚未获得用户确认，严禁修改任何文件或执行写命令（" + toolName
@@ -237,8 +238,16 @@ final class WorkflowToolRules {
     }
 
     static String scopedEditMessage() {
-        return "已限定单文件修改（SCOPED_EDIT）。读过原文后只用 edit_file 修改用户指定的文件，无需列计划或等待确认。"
-            + "收尾时系统会校验源码改动并运行项目测试。若需扩大范围，先提交计划等待确认。";
+        return "已限定单文件修改（SCOPED_EDIT）。读过原文后只用 edit_file 修改用户指定的文件，无需列计划或等待确认。" + "完成后自行运行项目测试或构建验证。若需扩大范围，先提交计划等待确认。";
+    }
+
+    /** 限定单文件修改阶段仍允许运行只读、测试或构建类命令；其他命令仍需走计划确认。 */
+    static boolean isScopedVerificationCommand(Map<String, Object> args) {
+        Object raw = args == null ? null : args.get("command");
+        if (raw == null || raw.toString().isBlank()) {
+            return false;
+        }
+        return VerificationCheck.classifyCommand(raw.toString()) != VerificationCheck.Kind.OTHER;
     }
 
     static String fastTrackMessage(String reason) {

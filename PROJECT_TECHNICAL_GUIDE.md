@@ -183,7 +183,7 @@ AgentLoop 每步整理消息并请求模型。模型可以返回文字，也可�
 
 循环还会处理取消、当前任务的纠正输入、重复工具调用、最大步数、未完成计划和收尾提醒。连续请求同样的工具及参数达到阈值时中断，防止无意义重复。模型失败按类别处理：断网、超时、连接中途断开、408、429、5xx 都一直重试，节奏约 3 秒一次，只有用户取消才停，避免一次抖动或一段服务端故障让任务判死；只有鉴权或权限不足、余额或额度耗尽、模型不支持、请求或响应结构非法这类重试也不会变好的错误才立刻失败并报告原因。
 
-AgentLoop 负责“接下来还要不要继续”，不是“这些业务代码是否已经正确”的最终裁判。当前收尾门有提醒次数上限，不能把它当成不可绕过的发布验证门。
+AgentLoop 负责“接下来还要不要继续”，不是“这些业务代码是否已经正确”的最终裁判。模型通过普通工具选择并执行验证，运行时记录真实结果；默认装配不会替模型自动执行隐藏的项目测试或据此否决交付。当前收尾门有提醒次数上限，不能把它当成不可绕过的发布验证门。
 
 源码：[AgentLoop](pilot-core/src/main/java/com/pilot/core/loop/AgentLoop.java)、[ModelRetryPolicy](pilot-core/src/main/java/com/pilot/core/loop/ModelRetryPolicy.java)、[CompletionGate](pilot-core/src/main/java/com/pilot/core/loop/CompletionGate.java)。
 

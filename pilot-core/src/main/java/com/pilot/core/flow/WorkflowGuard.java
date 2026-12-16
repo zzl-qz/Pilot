@@ -329,6 +329,10 @@ public final class WorkflowGuard {
             && singleEditTarget.equals(WorkflowToolRules.resolveSingleEdit(workspace, path))) {
             return null;
         }
+        if (current == Phase.SCOPED_EDIT && ToolNames.RUN_COMMAND.equals(toolName)
+            && (readOnlyForArgs || WorkflowToolRules.isScopedVerificationCommand(args))) {
+            return null;
+        }
         if (WorkflowToolRules.allowedBeforeApproval(current, toolName, writesFiles, readOnlyForArgs, args,
             allowBrowserAgent)) {
             return null;

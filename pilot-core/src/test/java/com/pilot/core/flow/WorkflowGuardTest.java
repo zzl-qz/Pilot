@@ -104,6 +104,10 @@ class WorkflowGuardTest {
         assertNotNull(guard.checkToolCall(ToolNames.DELETE_FILE, true, false, target));
         assertNotNull(guard.checkToolCall(ToolNames.SPAWN_AGENT, false, true, Map.of("mode", "write")));
         assertNotNull(guard.checkToolCall(ToolNames.RUN_COMMAND, false, false, Map.of("command", "git push")));
+        assertNull(guard.checkToolCall(ToolNames.RUN_COMMAND, false, false, Map.of("command", "npm test")),
+            "限定小改仍应允许模型运行项目验证命令");
+        assertNull(guard.checkToolCall(ToolNames.RUN_COMMAND, false, false, Map.of("command", "mvn -q test")),
+            "限定小改仍应允许模型运行 Maven 测试");
         assertFalse(guard.allowsWrites());
         auto.set(false);
         assertNotNull(guard.checkToolCall(ToolNames.EDIT_FILE, true, false, target));

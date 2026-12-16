@@ -10,7 +10,7 @@
 
 ### A
 
-- **Agent 循环（`AgentLoop`）**：位于 `pilot-core` 的核心执行状态机，负责统筹前置目标定位、模型流式请求、并行只读与受保护写工具调用、上下文预算治理、写后内联诊断以及收尾验证门禁。
+- **Agent 循环（`AgentLoop`）**：位于 `pilot-core` 的核心执行状态机，负责统筹前置目标定位、模型流式请求、并行只读与受保护写工具调用、上下文预算治理、写后内联诊断以及收尾提醒。
 - **审批协调器（`InMemoryApprovalBroker`）**：位于 `pilot-server` 的基于 `CompletableFuture` 的挂起同步组件。当工具需要人工审批（`approval.required`）时，挂起运行并向 Web / 桌面 / 移动端广播预览，待批准、拒绝或超时（`PILOT_AGENT_APPROVAL_TIMEOUT_SECONDS`，默认 300 秒）后立即唤醒。
 - **助手消息块 v3（Assistant Message Blocks v3，`protocol=3`）**：类型化 SSE 分块流式格式（`assistant.block`、`assistant.block.preview`），支持块级搜索、书签与生成式 UI 沙箱卡片，同时向后兼容 v2 消费端。
 
@@ -23,7 +23,7 @@
 - **检查点（Checkpoint）**：由 `.pilot/snapshots/` 中 Shadow Git 崩溃安全写前快照支撑的会话回退点。支持按**只撤代码**、**只撤对话**或**一起撤**三种范围回滚，并在写入前校验快照指纹链，拒绝静默覆盖外部手工修改。
 - **命令风险守卫（`CommandRiskGuard`）**：确定性安全策略层，深度解析 Shell 命令（含嵌套壳包装），即使在 `AUTO` 档位下也对删根/家目录/工作区根/工作区外等灾难性删除实施不可绕过的硬阻断，并在 `AUTO_EDIT` / `ASK` 档位下拦截受保护分支强推与凭证外发。
 - **完成凭证（Completion Bundle）**：可通过 JSON（`/api/sessions/{id}/completion`）与 Markdown（`/completion/markdown`）导出的交付凭证，汇集任务目标、验证结论（`VERIFIED`/`STALE`/`UNVERIFIED`）、命令退出码、文件 Diff、浏览器证据与工作区指纹。
-- **收尾门禁（`CompletionGate`）**：在编码轮次宣称完成前自动核对计划项、改动后验证证据、`LintGate` 状态（含缺失 linter 软放行）以及 `pilot.policy.yaml` 策略要求的运行时门禁。
+- **收尾门禁（`CompletionGate`）**：可选的运行时门禁（默认关闭），在编码轮次宣称完成前核对计划项、改动后验证证据、`LintGate` 状态（含缺失 linter 软放行）以及 `pilot.policy.yaml` 策略要求。它只针对模型实际运行过的检查作反应；运行时不替模型执行隐藏的项目测试命令。
 - **上下文预算（`ContextBudget`）**：结合 Token 与字符双护栏以及四层滞回阈值（`80% / 86% / 90% / 96%`）的上下文治理组件；80% 以下保持历史严格只追加以维持 Prompt Caching 热前缀，必要时触发本地抽取式或两段式压缩。
 - **能力契约（`Contracts`）**：版本化能力标识（`<id>@<major>`，如 `tool.read_file@1`、`ext.plugin_host@1`），用于在不锁死核心版本号的前提下校验技能、钩子与外部插件的兼容性。
 

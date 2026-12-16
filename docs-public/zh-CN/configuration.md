@@ -78,7 +78,8 @@ pilot:
 | `PILOT_WORKSPACE` | `pilot.agent.workspace` | `${user.dir}` | 文件与命令工具默认可访问的工作区根目录 |
 | `PILOT_PERMISSION_MODE` | `pilot.agent.permission-mode` | `AUTO` | 工具权限档位：`READ_ONLY`、`ASK`、`AUTO_EDIT` 或 `AUTO` |
 | `PILOT_AGENT_GOAL_MODE_ENABLED` | `pilot.agent.goal-mode-enabled` | `true` | 是否启用 `/goal` 自主目标编排模式 |
-| `PILOT_AGENT_COMPLETION_CHECKS` | `pilot.agent.completion-checks` | `true` *（`application.yaml`）* | 编码轮次收尾前是否要求改动后的验证检查 |
+| `PILOT_AGENT_COMPLETION_CHECKS` | `pilot.agent.completion-checks` | `false` | 显式开启严格收尾门禁（编码轮次收尾前催办验证检查） |
+| `PILOT_AGENT_ADVERSARIAL_REVIEW_ENABLED` | `pilot.agent.adversarial-review-enabled` | `false` | 显式开启复杂排查/架构结论的额外对抗复核 |
 | `PILOT_AGENT_LINT_GATE_ENABLED` | `pilot.agent.lint-gate-enabled` | `false` | 收尾时是否执行仓库级 Lint 门禁 |
 | `PILOT_AGENT_LINT_ON_FAILURE` | `pilot.agent.lint-on-failure` | `retry` | Lint 失败策略：`retry`、`pass` 或 `stop` |
 | `PILOT_AGENT_REPOSITORY_BRIEF` | `pilot.agent.repository-brief` | `full` *（`application.yaml`）* | 初始仓库摘要级别：`full`、`brief` 或 `off` |
@@ -90,10 +91,10 @@ pilot:
 | `PILOT_AGENT_RUN_THREADS` | `pilot.agent.run-threads` | `4` | 并发执行运行线程数（`1`–`16`） |
 | `PILOT_AGENT_DIRECT_MAX_INPUT_TOKENS` / `_OUTPUT_TOKENS` / `_ACTIVE_MILLIS` | `pilot.agent.direct-max-*` | `50M` / `2M` / `8h` | 普通运行的高水位异常熔断阈值 |
 | `PILOT_AGENT_GOAL_MAX_INPUT_TOKENS` / `_OUTPUT_TOKENS` / `_ACTIVE_MILLIS` | `pilot.agent.goal-max-*` | `50M` / `2M` / `8h` | `/goal` 运行的高水位异常熔断阈值 |
-| `PILOT_WORKFLOW_ENABLED` | `pilot.workflow.enabled` | `true` | 是否启用结构化编码工作流与独立验证环节 |
+| `PILOT_WORKFLOW_ENABLED` | `pilot.workflow.enabled` | `true` | 是否启用结构化编码工作流（计划审批与守卫） |
 | `PILOT_WORKFLOW_PLAN_APPROVAL_BEFORE_EDIT` | `pilot.workflow.plan-approval-before-edit` | `false` | 每次改代码前是否强制要求显式批准计划 |
-| `PILOT_WORKFLOW_MAX_VERIFY_RETRIES` | `pilot.workflow.max-verify-retries` | `3` | 自动验证最大重试轮次 |
-| `PILOT_WORKFLOW_SAME_FAILURE_LIMIT` | `pilot.workflow.same-failure-limit` | `2` | 相同验证失败连续出现 N 次后停止重试 |
+
+验证由模型通过普通工具发起并记录真实结果；运行时不替模型执行隐藏测试命令，也不在模型不知情时覆盖最终回答。
 
 ### 执行沙箱与容器隔离
 

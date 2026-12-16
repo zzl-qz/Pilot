@@ -35,24 +35,24 @@ class WorkflowSettingsTest {
     @Test
     void smartDefaultsAndStorePersistenceWorkAsExpected() {
         InMemorySettingsStore store = new InMemorySettingsStore();
-        WorkflowSettings settings = new WorkflowSettings(true, 3, 2, true, false, store);
+        WorkflowSettings settings = new WorkflowSettings(true, true, false, store);
         assertFalse(settings.planApprovalBeforeEdit());
         assertFalse(settings.updatePlanApprovalBeforeEdit(true));
         assertTrue(settings.planApprovalBeforeEdit());
         assertEquals("true", store.find(WorkflowSettings.PLAN_APPROVAL_KEY).orElse(""));
 
-        WorkflowSettings reloaded = new WorkflowSettings(true, 3, 2, true, false, store);
+        WorkflowSettings reloaded = new WorkflowSettings(true, true, false, store);
         assertTrue(reloaded.planApprovalBeforeEdit());
         assertTrue(reloaded.updatePlanApprovalBeforeEdit(false));
-        assertFalse(new WorkflowSettings(true, 3, 2, true, true, store).planApprovalBeforeEdit());
+        assertFalse(new WorkflowSettings(true, true, true, store).planApprovalBeforeEdit());
     }
 
     @Test
     void malformedStoredValueFallsBackToConfiguredDefault() {
         InMemorySettingsStore store = new InMemorySettingsStore();
         store.save(WorkflowSettings.PLAN_APPROVAL_KEY, "unexpected-value");
-        WorkflowSettings fallbackOff = new WorkflowSettings(true, 3, 2, true, false, store);
-        WorkflowSettings fallbackOn = new WorkflowSettings(true, 3, 2, true, true, store);
+        WorkflowSettings fallbackOff = new WorkflowSettings(true, true, false, store);
+        WorkflowSettings fallbackOn = new WorkflowSettings(true, true, true, store);
         assertFalse(fallbackOff.planApprovalBeforeEdit());
         assertTrue(fallbackOn.planApprovalBeforeEdit());
     }
@@ -68,7 +68,7 @@ class WorkflowSettingsTest {
             put("/api/settings/plan-approval").contentType(MediaType.APPLICATION_JSON).content("{\"enabled\":true}"))
             .andExpect(status().isServiceUnavailable());
 
-        controller.setWorkflowSettings(new WorkflowSettings(true, 3, 2, true, false, store));
+        controller.setWorkflowSettings(new WorkflowSettings(true, true, false, store));
         MockMvc mvc = MockMvcBuilders.standaloneSetup(controller).build();
         mvc.perform(
             put("/api/settings/plan-approval").contentType(MediaType.APPLICATION_JSON).content("{\"enabled\":true}"))

@@ -89,6 +89,8 @@ pilot:
     # PILOT_MODEL_CONNECT_TIMEOUT_SECONDS 默认 10，供聊天和模型列表共用。
   agent:
     goal-mode-enabled: ${PILOT_AGENT_GOAL_MODE_ENABLED:true}
+    # 复杂排查/架构结论的独立对抗复核。默认关闭（对齐 DSH 的模型自主收尾）；显式开启才追加审查。
+    adversarial-review-enabled: ${PILOT_AGENT_ADVERSARIAL_REVIEW_ENABLED:false}
     # 收尾时是否运行当前仓库自己的 lint 门禁。默认关闭；手动开启严格收尾门禁或显式设为 true 时启用。
     lint-gate-enabled: ${PILOT_AGENT_LINT_GATE_ENABLED:false}
     # 规范没过时：retry 先改，同一问题到次数上限且测试或构建已通过才放行（默认）。
@@ -120,16 +122,14 @@ pilot:
     # AUTO_EDIT 写入直接生效、命令仍批准；AUTO 全部放行（Pilot 默认，工作区边界仍生效）
     permission-mode: ${PILOT_PERMISSION_MODE:AUTO}
     # PILOT_AGENT_APPROVAL_TIMEOUT_SECONDS 可覆盖审批等待时限，默认 300 秒。
-    # 通用严格收尾门禁默认开启：确保代码改动后必须经过验证检查方可标记完成；可在设置页或设 false 覆盖。
-    completion-checks: ${PILOT_AGENT_COMPLETION_CHECKS:true}
+    # 严格收尾门禁默认关闭；需要强制验证检查时可在设置页或显式设为 true。
+    completion-checks: ${PILOT_AGENT_COMPLETION_CHECKS:false}
     # 同时能跑的任务数。一个任务卡住时，不要把后面的任务全堵死
     # PILOT_AGENT_RUN_THREADS 可覆盖默认的 4 个运行线程。
   workflow:
-    # 默认智能直行（仅 /plan、只读要求或显式方案请求先确认；源码改动仍走独立验证），可在设置页开启强制编码前计划审批。
+    # 默认智能直行（仅 /plan、只读要求或显式方案请求先确认）；验证由模型通过普通工具发起并留下证据。
     enabled: ${PILOT_WORKFLOW_ENABLED:true}
     plan-approval-before-edit: ${PILOT_WORKFLOW_PLAN_APPROVAL_BEFORE_EDIT:false}
-    max-verify-retries: ${PILOT_WORKFLOW_MAX_VERIFY_RETRIES:3}
-    same-failure-limit: ${PILOT_WORKFLOW_SAME_FAILURE_LIMIT:2}
   web-search:
     # 搜索提供商：auto（API 优先 → SearXNG → 公开只读源）、bocha、tavily、brave、serper、exa、searxng、public
     provider: ${PILOT_WEB_SEARCH_PROVIDER:auto}

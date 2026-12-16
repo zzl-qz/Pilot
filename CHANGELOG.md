@@ -48,6 +48,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Pil
   - Added subdirectory rules, reference expansion, memory lifecycle management, lazy tool discovery, and out-of-process stdio JSON-RPC 2.0 plugin examples (`examples/plugins/hello-ts`, `examples/plugins/hello-py`).
 
 ### Changed
+- **Model-Driven Verification (DSH-Aligned)**: Default production wiring no longer installs the hidden independent verification gate; the model runs checks through visible tools and the runtime records their real results. The strict `CompletionGate`, adversarial post-answer review, self-review, independent code review, lint gate, and shallow lint default to off; `SCOPED_EDIT` now permits read-only/test/build commands for verification, and `manage_service` processes persist across runs until the session or application ends.
 - **Modularized Backend & Frontend Architecture** (`0dc0d6c0`, `d8be9979`, `6e675498`, `c0f02554`, `2e7cc71e`, `53fc32e3`):
   - Extracted collaborators from `AgentRunService` (`SessionContextMaintenance`), `AgentLoop`, and `SubagentService`.
   - Split monolithic frontend `api.ts`, `store.ts` concerns, and global stylesheets into domain modules while preserving cascade order.
