@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
@@ -44,8 +45,9 @@ public final class E2eSpecRunner {
     private static final Logger LOG = LoggerFactory.getLogger(E2eSpecRunner.class);
     private static final int MAX_COMMAND_OUTPUT_BYTES = 512 * 1024;
     private static final long MAX_FILE_READ_BYTES = 4L * 1024 * 1024;
-    private static final Set<String> DISALLOWED_SHELL_BINARIES = Set.of("sh", "bash", "zsh", "dash", "fish", "csh",
-        "tcsh", "ksh", "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe", "sudo", "su");
+    private static final Set<String> DISALLOWED_SHELL_BINARIES =
+        Set.of("sh", "bash", "zsh", "dash", "fish", "csh", "tcsh", "ksh", "cmd", "cmd.exe", "cmd.com", "powershell",
+            "powershell.exe", "pwsh", "pwsh.exe", "env", "env.exe", "sudo", "su", "doas", "pkexec");
 
     public record CommandExecutionResult(int exitCode, String stdout, String stderr, boolean timedOut, String error) {
         public CommandExecutionResult {
@@ -172,13 +174,16 @@ public final class E2eSpecRunner {
         String safeName =
             E2eAcceptanceSpec.sanitizeSpecName(specName == null || specName.isBlank() ? spec.name() : specName);
         Path root = workspace.toAbsolutePath().normalize().toRealPath();
-        Path e2eDir = root.resolve(".pilot").resolve("e2e");
-        if (Files.exists(e2eDir)) {
-            Checks.isTrue(!Files.isSymbolicLink(e2eDir) && e2eDir.toRealPath().startsWith(root),
-                () -> new WorkspaceViolationException(".pilot/e2e 目录越界或为符号链接"));
-        }
+        Path pilotDir = root.resolve(".pilot");
+        assertSafeOptionalWorkspaceDir(root, pilotDir, ".pilot");
+        Path e2eDir = pilotDir.resolve("e2e");
+        assertSafeOptionalWorkspaceDir(root, e2eDir, ".pilot/e2e");
         Path target = e2eDir.resolve(safeName + ".json").normalize();
         Checks.isTrue(target.startsWith(e2eDir), () -> new WorkspaceViolationException("契约路径越界: " + safeName));
+        if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+            Checks.isTrue(!Files.isSymbolicLink(target),
+                () -> new WorkspaceViolationException("拒绝通过符号链接写入契约文件: " + safeName));
+        }
         String json = Jsons.mapper().writerWithDefaultPrettyPrinter().writeValueAsString(spec) + "\n";
         FileTrees.writeAtomic(target, json);
         return root.relativize(target).toString().replace('\\', '/');
@@ -189,19 +194,26 @@ public final class E2eSpecRunner {
         Checks.isNotNull(workspace, () -> new IllegalArgumentException("workspace 不能为空"));
         String raw = Checks.isNotBlank(nameOrPath, () -> new IllegalArgumentException("specPath 不能为空"));
         Path root = workspace.toAbsolutePath().normalize().toRealPath();
-        Path e2eDir = root.resolve(".pilot").resolve("e2e");
-        Checks.isTrue(
-            Files.isDirectory(e2eDir) && !Files.isSymbolicLink(e2eDir) && e2eDir.toRealPath().startsWith(root),
-            () -> new IllegalArgumentException("工作区尚无 .pilot/e2e 契约目录"));
+        Path pilotDir = root.resolve(".pilot");
+        assertSafeOptionalWorkspaceDir(root, pilotDir, ".pilot");
+        Path e2eDir = pilotDir.resolve("e2e");
+        Checks.isTrue(Files.isDirectory(e2eDir, LinkOption.NOFOLLOW_LINKS) && !Files.isSymbolicLink(e2eDir)
+            && e2eDir.toRealPath().startsWith(root), () -> new IllegalArgumentException("工作区尚无 .pilot/e2e 契约目录"));
         Path realE2eDir = e2eDir.toRealPath();
 
         String normalized = raw.replace('\\', '/');
         while (normalized.startsWith("./")) {
             normalized = normalized.substring(2);
         }
-        Path candidate = normalized.startsWith(".pilot/e2e/") ? root.resolve(normalized).normalize()
+        Path candidate = normalized.startsWith(".pilot/e2e/")
+            ? realE2eDir.resolve(normalized.substring(".pilot/e2e/".length())).normalize()
             : realE2eDir.resolve(E2eAcceptanceSpec.sanitizeSpecName(normalized) + ".json").normalize();
-        Checks.isTrue(Files.isRegularFile(candidate) && !Files.isSymbolicLink(candidate),
+        // 先校验路径边界，再探测文件存在性，杜绝跨目录存在性探测
+        Checks.isTrue(candidate.startsWith(realE2eDir),
+            () -> new WorkspaceViolationException("拒绝读取 .pilot/e2e 目录之外的文件: " + raw));
+        Checks.isTrue(!Files.isSymbolicLink(candidate),
+            () -> new WorkspaceViolationException("拒绝通过符号链接读取 E2E 契约: " + raw));
+        Checks.isTrue(Files.isRegularFile(candidate, LinkOption.NOFOLLOW_LINKS),
             () -> new IllegalArgumentException("未找到 E2E 验收契约: " + raw));
         Path realFile = candidate.toRealPath();
         Checks.isTrue(realFile.startsWith(realE2eDir),
@@ -209,6 +221,14 @@ public final class E2eSpecRunner {
         Checks.isTrue(Files.size(realFile) <= MAX_FILE_READ_BYTES,
             () -> new IllegalArgumentException("E2E 契约文件过大: " + raw));
         return E2eAcceptanceSpec.parse(Files.readString(realFile, StandardCharsets.UTF_8));
+    }
+
+    private static void assertSafeOptionalWorkspaceDir(Path realRoot, Path dir, String label) throws IOException {
+        if (!Files.exists(dir, LinkOption.NOFOLLOW_LINKS)) {
+            return;
+        }
+        Checks.isTrue(!Files.isSymbolicLink(dir) && Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)
+            && dir.toRealPath().startsWith(realRoot), () -> new WorkspaceViolationException(label + " 目录越界或为符号链接"));
     }
 
     /** 列举工作区 {@code .pilot/e2e/} 下的所有契约相对路径。 */
@@ -407,11 +427,10 @@ public final class E2eSpecRunner {
             || first.indexOf('\r') >= 0) {
             return new CommandExecutionResult(-1, "", "", false, "非法可执行文件名");
         }
-        Path fileName = Path.of(first.replace('\\', '/')).getFileName();
-        if (fileName == null) {
+        String leaf = normalizeExecutableLeaf(first);
+        if (leaf.isEmpty()) {
             return new CommandExecutionResult(-1, "", "", false, "非法可执行文件名");
         }
-        String leaf = fileName.toString().toLowerCase(Locale.ROOT);
         if (DISALLOWED_SHELL_BINARIES.contains(leaf)) {
             return new CommandExecutionResult(-1, "", "", false, "为防止 shell 注入，默认命令执行器禁止直接调用 shell/提权程序: " + leaf);
         }
@@ -433,6 +452,18 @@ public final class E2eSpecRunner {
         } catch (IOException e) {
             return new CommandExecutionResult(-1, "", "", false, e.getMessage());
         }
+    }
+
+    private static String normalizeExecutableLeaf(String rawExecutable) {
+        Path fileName = Path.of(rawExecutable.replace('\\', '/')).getFileName();
+        if (fileName == null) {
+            return "";
+        }
+        String leaf = fileName.toString().strip().toLowerCase(Locale.ROOT);
+        while (leaf.endsWith(".") || leaf.endsWith(" ")) {
+            leaf = leaf.substring(0, leaf.length() - 1);
+        }
+        return leaf;
     }
 
     private static BrowserAssertionResult defaultBrowserExecutor(E2eAcceptanceSpec.BrowserAssertionCheck check,

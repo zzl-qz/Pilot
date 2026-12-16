@@ -18,12 +18,14 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import com.pilot.core.tool.ToolResult;
 import com.pilot.core.util.HostOs;
+import com.pilot.core.workspace.WorkspaceViolationException;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 
@@ -269,5 +271,61 @@ class E2eSpecRunnerTest {
         ToolResult rerunByPath = tool.executeResult(Map.of("specPath", "smoke-api"));
         assertTrue(rerunByPath.text().contains("PASS"), rerunByPath.text());
         assertEquals("run_e2e_spec smoke-api → exit 0", tool.checkSummary(null, rerunByPath.text()));
+    }
+
+    @Test
+    void blocksShellWrapperBypassTrailingDotsAndSymlinkSpecEscape(@TempDir Path outsideDir) throws IOException {
+        E2eAcceptanceSpec bypassSpec = new E2eAcceptanceSpec("cmd-bypass", "拦截 shell 包装与尾部点号绕过", 30_000L, List.of(
+            new E2eAcceptanceSpec.Scenario("env-sh", "env 包装 sh", E2eAcceptanceSpec.ScenarioType.COMMAND, 5_000L, null,
+                new E2eAcceptanceSpec.CommandCheck(List.of("env", "sh", "-c", "echo pwned"), "", 0, List.of(),
+                    List.of()),
+                null, null),
+            new E2eAcceptanceSpec.Scenario("cmd-dot", "Windows cmd 尾部点号", E2eAcceptanceSpec.ScenarioType.COMMAND,
+                5_000L, null,
+                new E2eAcceptanceSpec.CommandCheck(List.of("cmd.exe.", "/c", "dir"), "", 0, List.of(), List.of()), null,
+                null),
+            new E2eAcceptanceSpec.Scenario("doas", "doas 提权", E2eAcceptanceSpec.ScenarioType.COMMAND, 5_000L, null,
+                new E2eAcceptanceSpec.CommandCheck(List.of("doas", "id"), "", 0, List.of(), List.of()), null, null),
+            new E2eAcceptanceSpec.Scenario("pkexec", "pkexec 提权", E2eAcceptanceSpec.ScenarioType.COMMAND, 5_000L, null,
+                new E2eAcceptanceSpec.CommandCheck(List.of("pkexec", "id"), "", 0, List.of(), List.of()), null, null),
+            new E2eAcceptanceSpec.Scenario("cmd-com", "cmd.com", E2eAcceptanceSpec.ScenarioType.COMMAND, 5_000L, null,
+                new E2eAcceptanceSpec.CommandCheck(List.of("cmd.com", "/c", "dir"), "", 0, List.of(), List.of()), null,
+                null)));
+
+        E2eSpecReport bypassReport = new E2eSpecRunner().run(workspace, bypassSpec);
+        assertEquals(0, bypassReport.passedCount());
+        assertEquals(5, bypassReport.failedCount());
+        for (E2eSpecReport.ScenarioResult r : bypassReport.results()) {
+            assertTrue(r.failures().getFirst().contains("防止 shell 注入"), r.id() + ": " + r.failures());
+        }
+
+        // 1. loadSpec 越界路径必须在存在性探测前抛出 WorkspaceViolationException
+        Files.createDirectories(workspace.resolve(".pilot/e2e"));
+        assertThrows(WorkspaceViolationException.class,
+            () -> E2eSpecRunner.loadSpec(workspace, ".pilot/e2e/../../nonexistent-outside.json"));
+
+        // 2. .pilot/e2e 下的符号链接指向工作区外文件必须被拒绝
+        Path outsideSpecFile = outsideDir.resolve("secret.json");
+        Files.writeString(outsideSpecFile, "{\"name\":\"secret\",\"scenarios\":[]}\n");
+        Path symlinkSpec = workspace.resolve(".pilot/e2e/evil.json");
+        try {
+            Files.createSymbolicLink(symlinkSpec, outsideSpecFile);
+        } catch (UnsupportedOperationException | IOException e) {
+            Assumptions.abort("当前环境不支持创建符号链接，跳过软链越界用例: " + e.getMessage());
+        }
+        assertThrows(WorkspaceViolationException.class, () -> E2eSpecRunner.loadSpec(workspace, "evil"));
+
+        // 3. .pilot 本身为符号链接且 .pilot/e2e 尚不存在时，saveSpec 必须拒绝写入工作区外
+        Path symlinkWorkspace = Files.createDirectories(workspace.resolve("sub-ws"));
+        Path pilotLink = symlinkWorkspace.resolve(".pilot");
+        E2eAcceptanceSpec sample = new E2eAcceptanceSpec("sample", "", 5_000L,
+            List.of(new E2eAcceptanceSpec.Scenario("f1", "check", E2eAcceptanceSpec.ScenarioType.FILE_PERSISTENCE,
+                1_000L, null, null,
+                new E2eAcceptanceSpec.FilePersistenceCheck("a.txt", false, List.of(), List.of(), Map.of(), List.of()),
+                null)));
+        Files.createSymbolicLink(pilotLink, outsideDir);
+        assertThrows(WorkspaceViolationException.class,
+            () -> E2eSpecRunner.saveSpec(symlinkWorkspace, "escape", sample));
+        assertFalse(Files.exists(outsideDir.resolve("e2e/escape.json")));
     }
 }
