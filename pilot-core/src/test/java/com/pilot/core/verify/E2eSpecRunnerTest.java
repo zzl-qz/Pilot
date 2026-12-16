@@ -93,11 +93,11 @@ class E2eSpecRunnerTest {
                 new E2eAcceptanceSpec.HttpCheck(baseUrl + "/api/orders", "POST",
                     Map.of("Content-Type", "application/json"), "{\"note\":\"e2e\"}", 201, 200, 299, List.of("BOOK-1"),
                     List.of("ERROR"), Map.of("$.status", "created", "order.id", 42, "$.order.items[0].sku", "BOOK-1"),
-                    List.of("$.order.items[0].qty", "echo.note"), null),
+                    List.of("$.order.items[0].qty", "echo.note"), null, Map.of()),
                 null, null, null),
             new E2eAcceptanceSpec.Scenario("local-redirect", "允许本机回环重定向", E2eAcceptanceSpec.ScenarioType.HTTP, 5_000L,
                 new E2eAcceptanceSpec.HttpCheck(baseUrl + "/redirect-local", "GET", Map.of(), null, 200, null, null,
-                    List.of("ok"), List.of(), Map.of("count", 3), List.of("$.status"), true),
+                    List.of("ok"), List.of(), Map.of("count", 3), List.of("$.status"), true, Map.of()),
                 null, null, null)));
 
         E2eSpecReport report = new E2eSpecRunner().run(workspace, spec, "sess-http");
@@ -124,11 +124,11 @@ class E2eSpecRunnerTest {
         E2eAcceptanceSpec spec = new E2eAcceptanceSpec("ssrf-guard", "防 SSRF 与重定向环", 30_000L, List.of(
             new E2eAcceptanceSpec.Scenario("ssrf-redirect", "拦截跳出回环重定向", E2eAcceptanceSpec.ScenarioType.HTTP, 5_000L,
                 new E2eAcceptanceSpec.HttpCheck(baseUrl + "/redirect-ssrf", "GET", Map.of(), null, 200, null, null,
-                    List.of(), List.of(), Map.of(), List.of(), true),
+                    List.of(), List.of(), Map.of(), List.of(), true, Map.of()),
                 null, null, null),
             new E2eAcceptanceSpec.Scenario("redirect-loop", "拦截重定向死循环", E2eAcceptanceSpec.ScenarioType.HTTP, 5_000L,
                 new E2eAcceptanceSpec.HttpCheck(baseUrl + "/redirect-loop", "GET", Map.of(), null, 200, null, null,
-                    List.of(), List.of(), Map.of(), List.of(), true),
+                    List.of(), List.of(), Map.of(), List.of(), true, Map.of()),
                 null, null, null)));
 
         E2eSpecReport report = new E2eSpecRunner().run(workspace, spec);

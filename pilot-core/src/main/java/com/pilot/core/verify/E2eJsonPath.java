@@ -10,12 +10,48 @@ import tools.jackson.databind.JsonNode;
 
 /** 轻量确定性 JSON 路径求值与文本/JSON 断言辅助类，供 {@link E2eSpecRunner} 与 {@link E2eLoopbackHttp} 复用。 */
 final class E2eJsonPath {
+    private static final ThreadLocal<TextCapture> ACTIVE_CAPTURE = new ThreadLocal<>();
+
+    static final class TextCapture implements AutoCloseable {
+        private final String targetSubject;
+        private final TextCapture previous;
+        private String captured;
+
+        private TextCapture(String targetSubject, TextCapture previous) {
+            this.targetSubject = targetSubject;
+            this.previous = previous;
+        }
+
+        String capturedText() {
+            return captured;
+        }
+
+        @Override
+        public void close() {
+            if (previous == null) {
+                ACTIVE_CAPTURE.remove();
+            } else {
+                ACTIVE_CAPTURE.set(previous);
+            }
+        }
+    }
+
     private E2eJsonPath() {
+    }
+
+    static TextCapture captureSubject(String subject) {
+        TextCapture capture = new TextCapture(subject, ACTIVE_CAPTURE.get());
+        ACTIVE_CAPTURE.set(capture);
+        return capture;
     }
 
     static void checkTextAssertions(String text, List<String> mustContain, List<String> mustNotContain, String subject,
         List<String> failures) {
         String safe = text == null ? "" : text;
+        TextCapture capture = ACTIVE_CAPTURE.get();
+        if (capture != null && capture.targetSubject.equals(subject)) {
+            capture.captured = safe;
+        }
         for (String expected : mustContain) {
             if (expected != null && !safe.contains(expected)) {
                 failures.add(subject + "缺少预期文本: \"" + expected + "\"");
