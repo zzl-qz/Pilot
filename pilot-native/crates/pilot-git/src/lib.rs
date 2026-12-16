@@ -1,3 +1,13 @@
+mod engine;
+mod objects;
+
+pub use engine::{
+    log_recent, status_porcelain, working_diff, worktrees, CommitLogItem, LogRecentRequest,
+    LogRecentResponse, StatusEntry, StatusPorcelainRequest, StatusPorcelainResponse,
+    WorkingDiffRequest, WorkingDiffResponse, WorkingFileDiff, WorktreeEntry, WorktreesRequest,
+    WorktreesResponse,
+};
+
 use imara_diff::intern::InternedInput;
 use imara_diff::{diff, Algorithm};
 use serde::{Deserialize, Serialize};
@@ -5,12 +15,76 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const MAX_DIFF_BYTES: usize = 16 * 1024 * 1024;
-const MAX_INDEX_BYTES: usize = 64 * 1024 * 1024;
-const MAX_INDEX_PATH_BYTES: usize = 4096;
+pub(crate) const MAX_INDEX_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_INDEX_PATH_BYTES: usize = 4096;
 const MAX_INDEX_OUTPUT_BYTES: usize = 64 * 1024 * 1024;
-const MAX_GIT_META_FILE_BYTES: u64 = 64 * 1024;
+pub(crate) const MAX_GIT_META_FILE_BYTES: u64 = 64 * 1024;
 const MAX_PACKED_REFS_BYTES: u64 = 64 * 1024 * 1024;
 const DEFAULT_CONTEXT: usize = 3;
+
+#[derive(Serialize)]
+struct DispatchEnvelope<T: Serialize> {
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    data: Option<T>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+fn envelope_ok<T: Serialize>(value: T) -> String {
+    serde_json::to_string(&DispatchEnvelope {
+        ok: true,
+        data: Some(value),
+        error: None,
+    })
+    .unwrap_or_else(|e| envelope_err(&format!("Serialization error: {e}")))
+}
+
+fn envelope_err(msg: &str) -> String {
+    serde_json::to_string(&DispatchEnvelope::<()> {
+        ok: false,
+        data: None,
+        error: Some(msg.to_string()),
+    })
+    .unwrap_or_else(|_| r#"{"ok":false,"error":"internal serialization failure"}"#.to_string())
+}
+
+/// Extension dispatcher for Phase-2 in-process Git operations (zero-conflict hook for `pilot-core-native`).
+pub fn dispatch_extra(op: &str, req_json: &str) -> Option<String> {
+    match op {
+        "git.status_porcelain" => {
+            Some(match serde_json::from_str::<StatusPorcelainRequest>(req_json) {
+                Ok(req) => match status_porcelain(&req) {
+                    Ok(res) => envelope_ok(res),
+                    Err(e) => envelope_err(&e),
+                },
+                Err(e) => envelope_err(&format!("Invalid git.status_porcelain request: {e}")),
+            })
+        }
+        "git.log_recent" => Some(match serde_json::from_str::<LogRecentRequest>(req_json) {
+            Ok(req) => match log_recent(&req) {
+                Ok(res) => envelope_ok(res),
+                Err(e) => envelope_err(&e),
+            },
+            Err(e) => envelope_err(&format!("Invalid git.log_recent request: {e}")),
+        }),
+        "git.worktrees" => Some(match serde_json::from_str::<WorktreesRequest>(req_json) {
+            Ok(req) => match worktrees(&req) {
+                Ok(res) => envelope_ok(res),
+                Err(e) => envelope_err(&e),
+            },
+            Err(e) => envelope_err(&format!("Invalid git.worktrees request: {e}")),
+        }),
+        "git.working_diff" => Some(match serde_json::from_str::<WorkingDiffRequest>(req_json) {
+            Ok(req) => match working_diff(&req) {
+                Ok(res) => envelope_ok(res),
+                Err(e) => envelope_err(&e),
+            },
+            Err(e) => envelope_err(&format!("Invalid git.working_diff request: {e}")),
+        }),
+        _ => None,
+    }
+}
 
 #[derive(Deserialize)]
 pub struct UnifiedDiffRequest {
@@ -217,7 +291,7 @@ pub fn create_unified_diff(req: &UnifiedDiffRequest) -> Result<UnifiedDiffRespon
     })
 }
 
-fn read_bounded_text(path: &Path, max_bytes: u64) -> Option<String> {
+pub(crate) fn read_bounded_text(path: &Path, max_bytes: u64) -> Option<String> {
     let meta = fs::metadata(path).ok()?;
     if !meta.is_file() || meta.len() > max_bytes {
         return None;
@@ -225,7 +299,7 @@ fn read_bounded_text(path: &Path, max_bytes: u64) -> Option<String> {
     fs::read_to_string(path).ok()
 }
 
-fn resolve_abs_dir(path: &Path) -> PathBuf {
+pub(crate) fn resolve_abs_dir(path: &Path) -> PathBuf {
     if let Ok(canon) = fs::canonicalize(path) {
         return canon;
     }
@@ -289,7 +363,7 @@ fn discover_git_dir(workspace: &Path) -> Option<(PathBuf, PathBuf)> {
     None
 }
 
-fn is_valid_git_sha(s: &str) -> bool {
+pub(crate) fn is_valid_git_sha(s: &str) -> bool {
     (s.len() == 40 || s.len() == 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
@@ -306,7 +380,7 @@ fn is_safe_ref_name(ref_name: &str) -> bool {
         .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
 }
 
-fn resolve_ref_sha(git_dir: &Path, common_dir: &Path, ref_name: &str) -> String {
+pub(crate) fn resolve_ref_sha(git_dir: &Path, common_dir: &Path, ref_name: &str) -> String {
     resolve_ref_sha_depth(git_dir, common_dir, ref_name, 0)
 }
 
@@ -390,19 +464,19 @@ pub fn repo_info(req: &RepoInfoRequest) -> RepoInfoResponse {
     }
 }
 
-fn read_u32_be(buf: &[u8], pos: usize) -> Option<u32> {
+pub(crate) fn read_u32_be(buf: &[u8], pos: usize) -> Option<u32> {
     let end = pos.checked_add(4)?;
     let slice: [u8; 4] = buf.get(pos..end)?.try_into().ok()?;
     Some(u32::from_be_bytes(slice))
 }
 
-fn read_u16_be(buf: &[u8], pos: usize) -> Option<u16> {
+pub(crate) fn read_u16_be(buf: &[u8], pos: usize) -> Option<u16> {
     let end = pos.checked_add(2)?;
     let slice: [u8; 2] = buf.get(pos..end)?.try_into().ok()?;
     Some(u16::from_be_bytes(slice))
 }
 
-fn read_varint(buf: &[u8], pos: &mut usize) -> Option<usize> {
+pub(crate) fn read_varint(buf: &[u8], pos: &mut usize) -> Option<usize> {
     let mut b = *buf.get(*pos)?;
     *pos = pos.checked_add(1)?;
     let mut val = (b & 0x7f) as usize;
@@ -770,5 +844,159 @@ mod tests {
         assert_eq!(res.removed, 1);
         assert!(res.diff.starts_with("diff --git a/sub/long.txtINJECT b/sub/long.txtINJECT\n"));
         assert!(!res.diff.lines().any(|l| l == "INJECT"));
+    }
+
+    fn run_git_cmd(dir: &Path, args: &[&str]) -> bool {
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "Pilot Tester")
+            .env("GIT_AUTHOR_EMAIL", "tester@pilot.local")
+            .env("GIT_COMMITTER_NAME", "Pilot Tester")
+            .env("GIT_COMMITTER_EMAIL", "tester@pilot.local")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    }
+
+    #[test]
+    fn in_process_status_log_worktrees_and_working_diff_cover_loose_and_packed_repos() {
+        let base = std::env::temp_dir().join(format!(
+            "pilot-git-engine-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let repo = base.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        if !run_git_cmd(&repo, &["init", "-b", "main"]) && !run_git_cmd(&repo, &["init"]) {
+            let _ = fs::remove_dir_all(&base);
+            return;
+        }
+        assert!(run_git_cmd(&repo, &["config", "core.autocrlf", "false"]));
+
+        fs::write(repo.join(".gitignore"), "*.ignored\nbuild/\n").unwrap();
+        fs::write(repo.join("keep.txt"), "line1\nline2\nline3\n").unwrap();
+        fs::write(repo.join("remove.txt"), "bye1\nbye2\n").unwrap();
+        fs::write(repo.join("bin.dat"), [0u8, 1, 2, 3]).unwrap();
+        assert!(run_git_cmd(&repo, &["add", "."]));
+        assert!(run_git_cmd(&repo, &["commit", "-m", "initial commit"]));
+
+        fs::write(repo.join("keep.txt"), "line1\nline2_v2\nline3\n").unwrap();
+        assert!(run_git_cmd(&repo, &["add", "keep.txt"]));
+        assert!(run_git_cmd(&repo, &["commit", "-m", "second commit: 更新 keep.txt"]));
+
+        // Pack objects to exercise packfile v2 + OFS_DELTA/REF_DELTA reader.
+        assert!(run_git_cmd(&repo, &["gc", "--quiet"]));
+
+        // Create worktree changes: modified, deleted, untracked, ignored, staged add, binary change.
+        fs::write(repo.join("keep.txt"), "line1\nline2_v3\nline3\nline4\n").unwrap();
+        fs::remove_file(repo.join("remove.txt")).unwrap();
+        fs::write(repo.join("untracked.txt"), "fresh\n").unwrap();
+        fs::write(repo.join("secret.ignored"), "should ignore\n").unwrap();
+        fs::create_dir_all(repo.join("build")).unwrap();
+        fs::write(repo.join("build/out.txt"), "ignored dir\n").unwrap();
+        fs::write(repo.join("staged_new.txt"), "added\n").unwrap();
+        assert!(run_git_cmd(&repo, &["add", "staged_new.txt"]));
+        fs::write(repo.join("bin.dat"), [0u8, 1, 2, 9]).unwrap();
+
+        let repo_str = repo.to_string_lossy().to_string();
+        let st = status_porcelain(&StatusPorcelainRequest {
+            workspace: repo_str.clone(),
+            limit: Some(100),
+            include_untracked: true,
+        })
+        .unwrap();
+        assert!(st.is_git_repo);
+        assert!(st.has_head);
+        assert!(!st.head_sha.is_empty());
+        assert!(st.entries.iter().any(|e| e.path == "keep.txt" && e.status == "M"));
+        assert!(st.entries.iter().any(|e| e.path == "remove.txt" && e.status == "D"));
+        assert!(st.entries.iter().any(|e| e.path == "untracked.txt" && e.status == "??"));
+        assert!(st.entries.iter().any(|e| e.path == "staged_new.txt" && e.status == "A"));
+        assert!(st.entries.iter().any(|e| e.path == "bin.dat" && e.status == "M"));
+        assert!(!st.entries.iter().any(|e| e.path.contains("ignored") || e.path.starts_with("build/")));
+
+        let log = log_recent(&LogRecentRequest {
+            workspace: repo_str.clone(),
+            limit: Some(5),
+        })
+        .unwrap();
+        assert!(log.is_git_repo);
+        assert_eq!(log.commits.len(), 2);
+        assert_eq!(log.commits[0].subject, "second commit: 更新 keep.txt");
+        assert_eq!(log.commits[1].subject, "initial commit");
+        assert_eq!(log.commits[0].author, "Pilot Tester");
+        assert!(log.commits[0].iso_date.contains('T'));
+
+        let wdiff = working_diff(&WorkingDiffRequest {
+            workspace: repo_str.clone(),
+            paths: None,
+            against: Some("head".to_string()),
+            context_lines: Some(3),
+            max_diff_bytes: None,
+        })
+        .unwrap();
+        assert!(wdiff.is_git_repo);
+        assert!(wdiff.diff.contains("-line2_v2\n+line2_v3\n"), "{}", wdiff.diff);
+        assert!(wdiff.diff.contains("+line4\n"), "{}", wdiff.diff);
+        assert!(wdiff.diff.contains("deleted file mode 100644"), "{}", wdiff.diff);
+        assert!(wdiff.files.iter().any(|f| f.path == "bin.dat" && f.binary && f.diff.is_empty()));
+        assert!(wdiff.total_added >= 3);
+        assert!(wdiff.total_removed >= 3);
+
+        // Linked worktree test
+        let wt_dir = base.join("wt-extra");
+        assert!(run_git_cmd(
+            &repo,
+            &["worktree", "add", "-b", "feat/wt-test", &wt_dir.to_string_lossy()]
+        ));
+        let wts = worktrees(&WorktreesRequest {
+            workspace: wt_dir.to_string_lossy().to_string(),
+        })
+        .unwrap();
+        assert!(wts.is_git_repo);
+        assert_eq!(wts.worktrees.len(), 2);
+        assert!(wts.worktrees.iter().any(|w| w.is_main));
+        assert!(wts
+            .worktrees
+            .iter()
+            .any(|w| !w.is_main && w.branch == "feat/wt-test" && !w.prunable));
+
+        // Verify dispatch_extra routes all 4 new ops and returns None for unknown ops
+        for op in [
+            "git.status_porcelain",
+            "git.log_recent",
+            "git.worktrees",
+            "git.working_diff",
+        ] {
+            let req = serde_json::json!({ "workspace": repo_str }).to_string();
+            let raw = dispatch_extra(op, &req).expect("expected handled op");
+            let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(v["ok"], true, "{op} failed: {raw}");
+        }
+        assert!(dispatch_extra("git.unknown_op", "{}").is_none());
+
+        let _ = run_git_cmd(
+            &repo,
+            &["worktree", "remove", "--force", &wt_dir.to_string_lossy()],
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn reads_current_packed_workspace_log_and_worktrees() {
+        let cwd = std::env::current_dir().unwrap();
+        let ws = cwd.to_string_lossy().to_string();
+        let log = log_recent(&LogRecentRequest {
+            workspace: ws.clone(),
+            limit: Some(5),
+        })
+        .unwrap();
+        assert!(log.is_git_repo);
+        assert!(!log.commits.is_empty());
+        assert_eq!(log.commits[0].sha.len(), 40);
+
+        let wts = worktrees(&WorktreesRequest { workspace: ws }).unwrap();
+        assert!(wts.is_git_repo);
+        assert!(!wts.worktrees.is_empty());
     }
 }

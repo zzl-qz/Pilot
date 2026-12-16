@@ -26,6 +26,7 @@ import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.stereotype.Component;
 
 import com.pilot.core.exec.ProcessSupport;
+import com.pilot.core.nativebridge.PilotNativeGit;
 import com.pilot.core.tool.command.CommandTaskManager;
 import com.pilot.core.util.FileTrees;
 import com.pilot.core.util.Sha256;
@@ -63,10 +64,23 @@ public class GitWorktrees {
         this.dataDir = dataDir;
     }
 
-    /** 只读展示执行位置；尚无提交的分支也能识别，detached HEAD 明示提交。 */
+    /** 只读展示执行位置；尚无提交的分支也能识别，detached HEAD 明示提交。优先进程内零 fork 读取。 */
     public String currentBranch(Path workspace) {
-        if (!Files.isDirectory(workspace)) {
+        if (workspace == null || !Files.isDirectory(workspace)) {
             return "";
+        }
+        var nativeInfo = PilotNativeGit.repoInfo(workspace);
+        if (nativeInfo.isPresent()) {
+            PilotNativeGit.RepoInfo info = nativeInfo.get();
+            if (!info.gitRepo()) {
+                return "";
+            }
+            if (!info.branch().isBlank()) {
+                return info.branch();
+            }
+            if (info.detached() && !info.headSha().isBlank()) {
+                return "detached @ " + info.headSha().substring(0, Math.min(7, info.headSha().length()));
+            }
         }
         Exec branch = git(workspace, "symbolic-ref", "--short", "-q", "HEAD");
         if (branch.exit == 0) {
@@ -76,12 +90,24 @@ public class GitWorktrees {
         return commit.exit == 0 ? "detached @ " + commit.output.strip() : "";
     }
 
-    /** 只读判断目录是否位于 Git 仓库内（兼容普通仓库与 worktree）。 */
+    /** 只读判断目录是否位于 Git 仓库内（兼容普通仓库与 worktree）。优先进程内零 fork 探测。 */
     public boolean isGitRepository(Path workspace) {
         if (workspace == null || !Files.isDirectory(workspace)) {
             return false;
         }
+        var nativeInfo = PilotNativeGit.repoInfo(workspace);
+        if (nativeInfo.isPresent()) {
+            return nativeInfo.get().gitRepo();
+        }
         return git(workspace.toAbsolutePath().normalize(), "rev-parse", "--show-toplevel").exit == 0;
+    }
+
+    /** 只读枚举主仓与全部 linked worktree 元数据（优先进程内解析 {@code .git/worktrees/*} 零 fork）。 */
+    public Optional<PilotNativeGit.WorktreesResult> inspectWorktreesNative(Path workspace) {
+        if (workspace == null || !Files.isDirectory(workspace)) {
+            return Optional.empty();
+        }
+        return PilotNativeGit.worktrees(workspace).filter(PilotNativeGit.WorktreesResult::gitRepo);
     }
 
     public Created create(Path workspace, String branch) {
@@ -723,6 +749,7 @@ public class GitWorktrees {
             return List.of();
         }
         List<Entry> entries = new ArrayList<>();
+        Map<String, Map<String, String>> nativeBranchCache = new LinkedHashMap<>();
         for (Meta meta : metas) {
             Path base = Path.of(meta.base);
             if (baseFilter != null && !baseFilter.isEmpty() && !RunRegistry.pathsOverlap(baseFilter, List.of(base))) {
@@ -731,12 +758,34 @@ public class GitWorktrees {
             Path path = Path.of(meta.path);
             boolean exists = Files.isDirectory(path);
             List<String> changed = exists ? changedFiles(meta) : List.of();
-            String branchLabel = meta.worktreeBranch != null && !meta.worktreeBranch.isBlank() ? meta.worktreeBranch
-                : exists ? currentBranch(path) : "";
+            String branchLabel = resolveEntryBranchLabel(meta, base, path, exists, nativeBranchCache);
             entries
                 .add(new Entry(meta.id, meta.path, meta.base, meta.branch, branchLabel, meta.commit, exists, changed));
         }
         return List.copyOf(entries);
+    }
+
+    private String resolveEntryBranchLabel(Meta meta, Path base, Path path, boolean exists,
+        Map<String, Map<String, String>> nativeBranchCache) {
+        if (meta.worktreeBranch != null && !meta.worktreeBranch.isBlank()) {
+            return meta.worktreeBranch;
+        }
+        if (!exists) {
+            return "";
+        }
+        Map<String, String> byPath = nativeBranchCache.computeIfAbsent(normalizePath(base), ignored -> {
+            Map<String, String> map = new LinkedHashMap<>();
+            inspectWorktreesNative(base).ifPresent(res -> {
+                for (PilotNativeGit.WorktreeInfo wt : res.worktrees()) {
+                    String label = !wt.branch().isBlank() ? wt.branch() : (wt.detached() && !wt.headSha().isBlank()
+                        ? "detached @ " + wt.headSha().substring(0, Math.min(7, wt.headSha().length())) : "");
+                    map.put(normalizePath(Path.of(wt.path())), label);
+                }
+            });
+            return map;
+        });
+        String cached = byPath.get(normalizePath(path));
+        return cached != null ? cached : currentBranch(path);
     }
 
     /** 清理没有活跃会话绑定、且当前未运行的孤儿 worktree。 */

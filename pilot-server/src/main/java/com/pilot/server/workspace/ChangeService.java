@@ -14,6 +14,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeoutException;
 import java.util.regex.Pattern;
@@ -23,6 +24,7 @@ import org.springframework.stereotype.Component;
 
 import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.multi.UnifiedDiff;
+import com.pilot.core.nativebridge.PilotNativeGit;
 import com.pilot.core.util.Texts;
 import com.pilot.kit.util.Checks;
 
@@ -146,16 +148,29 @@ public class ChangeService {
         StatusScan scan = statuses(workspace);
         // 相对 HEAD 取补丁，已暂存的改动才不会在工作区审阅面板里消失。
         boolean head = hasHead(workspace);
-        ArrayList<String> diffCommand =
-            new ArrayList<>(List.of("git", "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff"));
-        if (head) {
-            diffCommand.add("HEAD");
+        String diff;
+        Map<String, int[]> stats;
+        var nativeDiff = head && scan.renameSources().isEmpty()
+            ? PilotNativeGit.workingDiff(workspace, null, "head", 3).filter(res -> res.gitRepo() && !res.truncated())
+            : Optional.<PilotNativeGit.WorkingDiffResult>empty();
+        if (nativeDiff.isPresent()) {
+            diff = nativeDiff.get().diff();
+            stats = new LinkedHashMap<>();
+            for (PilotNativeGit.WorkingFileDiff file : nativeDiff.get().files()) {
+                stats.put(file.path(), new int[] {file.added(), file.removed()});
+            }
+        } else {
+            ArrayList<String> diffCommand =
+                new ArrayList<>(List.of("git", "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff"));
+            if (head) {
+                diffCommand.add("HEAD");
+            }
+            diffCommand.add("--");
+            diffCommand.add(".");
+            diff = stripNoise(exec(workspace, diffCommand));
+            // 行数用 numstat，不从可能被截断的补丁正文里数，否则大改动会显示成 +0 −0
+            stats = numstat(workspace, head);
         }
-        diffCommand.add("--");
-        diffCommand.add(".");
-        String diff = stripNoise(exec(workspace, diffCommand));
-        // 行数用 numstat，不从可能被截断的补丁正文里数，否则大改动会显示成 +0 −0
-        Map<String, int[]> stats = numstat(workspace, head);
         ArrayList<FileChange> files = new ArrayList<>();
         boolean truncated = false;
         for (Map.Entry<String, String> entry : scan.codes().entrySet()) {
@@ -300,6 +315,20 @@ public class ChangeService {
         boolean head = hasHead(root);
         StatusScan scan = statuses(root);
         String status = scan.codes().get(relative);
+        if (head && status != null && status.indexOf('R') < 0 && !"??".equals(status)) {
+            var nativeSingle = PilotNativeGit.workingDiff(root, List.of(relative), "head", 3)
+                .filter(PilotNativeGit.WorkingDiffResult::gitRepo);
+            if (nativeSingle.isPresent()) {
+                for (PilotNativeGit.WorkingFileDiff file : nativeSingle.get().files()) {
+                    if (relative.equals(file.path())) {
+                        String rawDiff = file.binary() ? "" : file.diff();
+                        boolean truncated = nativeSingle.get().truncated() || rawDiff.length() > MAX_FILE_DIFF_CHARS;
+                        String body = completeDiffLines(rawDiff, MAX_FILE_DIFF_CHARS);
+                        return new FilePatch(relative, status, file.added(), file.removed(), body, truncated);
+                    }
+                }
+            }
+        }
         // 重命名的补丁头写的是旧路径 → 新路径，只带新路径会被 git 过滤掉
         Set<String> wanted = new LinkedHashSet<>();
         wanted.add(relative);
@@ -616,6 +645,17 @@ public class ChangeService {
      * 重命名就退化成「删除 + 新增」，状态和 diff 都对不上。
      */
     private static StatusScan statuses(Path root) {
+        var nativeStatus = PilotNativeGit.statusPorcelain(root, MAX_FILES * 2, true);
+        if (nativeStatus.isPresent()) {
+            PilotNativeGit.StatusResult res = nativeStatus.get();
+            if (res.gitRepo() && !res.truncated() && !res.possibleRename()) {
+                Map<String, String> mapped = new LinkedHashMap<>();
+                for (PilotNativeGit.StatusEntry entry : res.entries()) {
+                    mapped.put(entry.path(), statusCode(entry.porcelain().strip()));
+                }
+                return new StatusScan(mapped, List.of());
+            }
+        }
         String output =
             exec(root, List.of("git", "-c", "core.quotePath=false", "status", "--porcelain=v1", "-z", "-uall"));
         Map<String, String> result = new LinkedHashMap<>();
@@ -802,6 +842,10 @@ public class ChangeService {
     }
 
     private static boolean hasHead(Path root) {
+        var info = PilotNativeGit.repoInfo(root);
+        if (info.isPresent() && info.get().gitRepo()) {
+            return !info.get().headSha().isBlank();
+        }
         return !exec(root, List.of("git", "rev-parse", "--verify", "--quiet", "HEAD")).isBlank();
     }
 
@@ -993,6 +1037,14 @@ public class ChangeService {
             return new CommitLogReport(false, "", List.of(), null);
         }
         int clamped = Math.max(1, Math.min(50, limit <= 0 ? 15 : limit));
+        var nativeLog = PilotNativeGit.logRecent(root, clamped).filter(PilotNativeGit.LogResult::gitRepo);
+        if (nativeLog.isPresent()) {
+            PilotNativeGit.LogResult res = nativeLog.get();
+            String branchLabel = res.branch().isBlank() && !res.headSha().isBlank() ? "HEAD" : res.branch();
+            List<CommitEntry> entries = res.commits().stream()
+                .map(c -> new CommitEntry(c.sha(), c.shortSha(), c.subject(), c.author(), c.isoDate())).toList();
+            return new CommitLogReport(true, branchLabel, entries, null);
+        }
         String branch = "";
         CommandResult branchRes = run(root, List.of("git", "symbolic-ref", "--short", "HEAD"));
         if (branchRes.exitCode() == 0 && !branchRes.output().isBlank()) {
