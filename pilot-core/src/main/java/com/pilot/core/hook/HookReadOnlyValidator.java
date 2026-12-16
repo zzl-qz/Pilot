@@ -14,7 +14,10 @@ import java.util.Set;
 public final class HookReadOnlyValidator {
     private static final Set<String> PURE_READ_ONLY_EXECUTABLES =
         Set.of("echo", "printf", "pwd", "whoami", "uname", "date", "id", "ls", "cat", "head", "tail", "wc", "stat",
-            "file", "basename", "dirname", "realpath", "grep", "rg", "test", "[", "true", "false");
+            "file", "basename", "dirname", "realpath", "grep", "test", "[", "true", "false");
+
+    private static final Set<String> SAFE_GIT_GLOBAL_FLAGS = Set.of("--no-pager", "--no-optional-locks",
+        "--literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs");
 
     private static final Set<String> GIT_READ_ONLY_SUBCOMMANDS = Set.of("status", "diff", "log", "show", "rev-parse",
         "describe", "ls-files", "rev-list", "symbolic-ref", "branch", "tag", "remote");
@@ -52,10 +55,29 @@ public final class HookReadOnlyValidator {
         if (PURE_READ_ONLY_EXECUTABLES.contains(executable)) {
             return true;
         }
+        if ("rg".equals(executable)) {
+            return isReadOnlyRipgrep(tokens);
+        }
         if ("git".equals(executable)) {
             return isReadOnlyGit(tokens);
         }
         return false;
+    }
+
+    /** ripgrep 支持 --pre / --hostname-bin 等外部程序调用选项，只读模式必须显式拦截。 */
+    private static boolean isReadOnlyRipgrep(List<String> tokens) {
+        for (int i = 1; i < tokens.size(); i++) {
+            String lower = tokens.get(i).toLowerCase(Locale.ROOT);
+            if ("--".equals(lower)) {
+                return true;
+            }
+            if (lower.equals("--pre") || lower.startsWith("--pre=") || lower.equals("--pre-glob")
+                || lower.startsWith("--pre-glob=") || lower.equals("--hostname-bin")
+                || lower.startsWith("--hostname-bin=")) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** 拒绝重定向、管道、逻辑串联、命令替换、变量展开与换行等任意 shell 组合语法。 */
@@ -177,6 +199,7 @@ public final class HookReadOnlyValidator {
         };
     }
 
+    /** 白名单校验 git 全局选项，严防 -ccore.fsmonitor=... / -ccore.pager=... 等紧凑参数绕过。 */
     private static int findGitSubcommandIndex(List<String> tokens) {
         int i = 1;
         while (i < tokens.size()) {
@@ -184,17 +207,22 @@ public final class HookReadOnlyValidator {
             if (!token.startsWith("-")) {
                 return i;
             }
-            if (token.equals("-c") || token.equals("--config-env") || token.startsWith("--config-env=")
-                || token.equals("--exec-path") || token.startsWith("--exec-path=") || token.equals("-p")
-                || token.equals("--paginate") || token.equals("--git-dir") || token.startsWith("--git-dir=")
-                || token.equals("--work-tree") || token.startsWith("--work-tree=")) {
-                return -1;
+            if (SAFE_GIT_GLOBAL_FLAGS.contains(token)) {
+                i++;
+                continue;
             }
-            if (token.equals("-C")) {
+            if ("-C".equals(token)) {
+                if (i + 1 >= tokens.size()) {
+                    return -1;
+                }
+                String dir = tokens.get(i + 1);
+                if (dir.isBlank() || dir.startsWith("-")) {
+                    return -1;
+                }
                 i += 2;
                 continue;
             }
-            i++;
+            return -1;
         }
         return -1;
     }

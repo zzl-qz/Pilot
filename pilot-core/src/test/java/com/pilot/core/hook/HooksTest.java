@@ -288,8 +288,9 @@ class HooksTest {
     void readOnlyCommandValidatorAllowsPureInspectionAndRejectsMutationsAndMetacharacters() {
         assertTrue(HookReadOnlyValidator.isSafeReadOnlyCommand("echo ok"));
         assertTrue(HookReadOnlyValidator.isSafeReadOnlyCommand("git status --short"));
-        assertTrue(HookReadOnlyValidator.isSafeReadOnlyCommand("git diff --stat"));
-        assertTrue(HookReadOnlyValidator.isSafeReadOnlyCommand("git branch --show-current"));
+        assertTrue(HookReadOnlyValidator.isSafeReadOnlyCommand("git --no-pager diff --stat"));
+        assertTrue(HookReadOnlyValidator.isSafeReadOnlyCommand("git -C subdir branch --show-current"));
+        assertTrue(HookReadOnlyValidator.isSafeReadOnlyCommand("rg TODO src/"));
 
         assertFalse(HookReadOnlyValidator.isSafeReadOnlyCommand("echo pwned > out.txt"));
         assertFalse(HookReadOnlyValidator.isSafeReadOnlyCommand("echo ok; touch evil.txt"));
@@ -299,8 +300,16 @@ class HooksTest {
         assertFalse(HookReadOnlyValidator.isSafeReadOnlyCommand("touch evil.txt"));
         assertFalse(HookReadOnlyValidator.isSafeReadOnlyCommand("sh -c 'echo ok'"));
         assertFalse(HookReadOnlyValidator.isSafeReadOnlyCommand("./local-script.sh"));
+        assertFalse(HookReadOnlyValidator.isSafeReadOnlyCommand("rg --pre sh pattern src/"));
+        assertFalse(HookReadOnlyValidator.isSafeReadOnlyCommand("rg --pre=python3 pattern src/"));
+        assertFalse(HookReadOnlyValidator.isSafeReadOnlyCommand("rg --pre-glob '*.pdf' pattern"));
+        assertFalse(HookReadOnlyValidator.isSafeReadOnlyCommand("rg --hostname-bin evil pattern"));
         assertFalse(HookReadOnlyValidator.isSafeReadOnlyCommand("git checkout main"));
         assertFalse(HookReadOnlyValidator.isSafeReadOnlyCommand("git -c core.fsmonitor=evil status"));
+        assertFalse(HookReadOnlyValidator.isSafeReadOnlyCommand("git -ccore.fsmonitor=evil status"));
+        assertFalse(HookReadOnlyValidator.isSafeReadOnlyCommand("git -ccore.pager=evil log"));
+        assertFalse(HookReadOnlyValidator.isSafeReadOnlyCommand("git -C"));
+        assertFalse(HookReadOnlyValidator.isSafeReadOnlyCommand("git --exec-path=/tmp status"));
         assertFalse(HookReadOnlyValidator.isSafeReadOnlyCommand("git diff --output=leak.txt"));
         assertFalse(HookReadOnlyValidator.isSafeReadOnlyCommand("git branch new-branch"));
     }
