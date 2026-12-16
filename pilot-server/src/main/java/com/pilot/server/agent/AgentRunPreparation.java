@@ -26,6 +26,7 @@ import org.springframework.stereotype.Component;
 import com.pilot.core.approval.ApprovalBroker;
 import com.pilot.core.browser.BrowserBackend;
 import com.pilot.core.browser.BrowserHandoffBroker;
+import com.pilot.core.browser.BrowserTool;
 import com.pilot.core.coordination.CoordinationClaim;
 import com.pilot.core.coordination.CoordinationClaimKind;
 import com.pilot.core.coordination.CoordinationRefusedException;
@@ -83,11 +84,15 @@ import com.pilot.core.tool.command.CommandLogsTool;
 import com.pilot.core.tool.command.CommandStatusTool;
 import com.pilot.core.tool.command.CommandTaskManager;
 import com.pilot.core.tool.command.CommandTasksTool;
+import com.pilot.core.tool.command.ManageServiceTool;
 import com.pilot.core.tool.command.RunCommandTool;
+import com.pilot.core.tool.command.ServiceHarness;
 import com.pilot.core.tool.command.StopCommandTool;
 import com.pilot.core.tool.file.ReadFileTool;
 import com.pilot.core.tool.plugin.ExternalPluginTool;
 import com.pilot.core.tool.runtime.ReadGuard;
+import com.pilot.core.verify.E2eSpecRunner;
+import com.pilot.core.verify.RunE2eSpecTool;
 import com.pilot.core.workspace.AgentScope;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.core.workspace.WorkspaceViolationException;
@@ -127,6 +132,7 @@ import com.pilot.server.pipeline.RunPipelineTool;
 import com.pilot.server.pipeline.SelectorStore;
 import com.pilot.server.run.BoostMode;
 import com.pilot.server.run.BrowserMode;
+import com.pilot.server.run.ExecutionMode;
 import com.pilot.server.run.GoalMode;
 import com.pilot.server.run.GrillMode;
 import com.pilot.server.run.PipelineMode;
@@ -159,14 +165,17 @@ public final class AgentRunPreparation {
     private static final PromptLibrary PROMPTS = PromptLibrary.standard();
     /** 只读分析/规划模式（mode="plan"）下除 WritesFiles 外一并剥离的副作用工具（保留 publish_artifact 以便发布内联实施计划）。 */
     private static final Set<String> PLAN_EXCLUDED_TOOLS = Set.of("propose_skill", "install_skill",
-        ToolNames.PREPARE_RUNTIME, "stop_command", "command_input", ToolNames.MERGE_AGENT_WORKTREE,
-        ToolNames.BROWSER_AGENT, ToolNames.RUN_PIPELINE, ToolNames.OFFICE, "browser", "mcp_call");
+        ToolNames.PREPARE_RUNTIME, "stop_command", "command_input", ToolNames.MANAGE_SERVICE, ToolNames.RUN_E2E_SPEC,
+        ToolNames.MERGE_AGENT_WORKTREE, ToolNames.BROWSER_AGENT, ToolNames.RUN_PIPELINE, ToolNames.OFFICE, "browser",
+        "mcp_call");
 
     private final SessionService sessions;
     private final WorkspaceToolFactory toolFactory;
     private final AgentProperties properties;
     private final TaskControlService taskControls;
     private final CommandTaskManager commandTasks;
+    private volatile ServiceHarness serviceHarness;
+    private volatile ServiceHarness fallbackServiceHarness;
     private final RunSnapshotService snapshots;
     private final PlanRepository plans;
     private final ObjectMapper objectMapper;
@@ -302,6 +311,44 @@ public final class AgentRunPreparation {
     @Autowired(required = false)
     public void setRunRegistry(RunRegistry runRegistry) {
         this.runRegistry = runRegistry;
+    }
+
+    @Autowired(required = false)
+    public void setServiceHarness(ServiceHarness serviceHarness) {
+        this.serviceHarness = serviceHarness;
+    }
+
+    /** 返回共享受管服务引擎；测试未注入 Spring Bean 时按当前 CommandTaskManager 懒创建兜底实例。 */
+    ServiceHarness serviceHarness() {
+        ServiceHarness injected = this.serviceHarness;
+        if (injected != null) {
+            return injected;
+        }
+        if (commandTasks == null) {
+            return null;
+        }
+        ServiceHarness fallback = this.fallbackServiceHarness;
+        if (fallback != null) {
+            return fallback;
+        }
+        synchronized (this) {
+            if (this.fallbackServiceHarness == null) {
+                this.fallbackServiceHarness = new ServiceHarness(commandTasks);
+            }
+            return this.fallbackServiceHarness;
+        }
+    }
+
+    /** 仅关闭由本类懒创建的非 Spring 兜底 ServiceHarness（Spring 托管实例由容器 destroyMethod 回收）。 */
+    void closeFallbackServiceHarness() {
+        ServiceHarness fallback;
+        synchronized (this) {
+            fallback = this.fallbackServiceHarness;
+            this.fallbackServiceHarness = null;
+        }
+        if (fallback != null) {
+            fallback.close();
+        }
     }
 
     @Autowired(required = false)
@@ -819,26 +866,61 @@ public final class AgentRunPreparation {
             tools.register(new CoordinateSessionTool(coordination, workspaceOverview, sessions,
                 toolFactory.resolve(workspace), sessionId, ctx.peerNotifier(), negotiationGuard));
         }
-        if (!planMode && browserRuntime != null) {
+        if (!planMode) {
             Path resolvedWorkspace = toolFactory.resolve(workspace);
-            Supplier<PermissionRules> workspaceRules = PermissionRuleStore.cachedRules(resolvedWorkspace);
-            BrowserBackend runBrowserBackend =
-                ctx.prepared().egoBrowserMode() ? browserRuntime.forEgoSession() : browserRuntime;
-            BrowserSubagentTool browserTool =
-                new BrowserSubagentTool(new BrowserSubagentTool.Dependencies(runBrowserBackend, sessionId, runId,
-                    new PathValidator(resolvedWorkspace, extraRoots), ctx.measuredChild(), ctx.sessionGate(),
-                    ctx.approvals(), ctx.config(), ctx.sink(), ctx.cancelled(), ctx.childUsage(), browserHandoffs,
-                    browserEvidence)).withAutoApprove(() -> executionPermissionMode(ctx) == PermissionMode.AUTO)
-                    .withSiteTrust((action, args) -> workspaceRules.get().allowsBrowserAction(action, args))
-                    .withDomainAllowlist(host -> isBrowserDomainAllowed(sessionId, workspaceRules, host));
-            if (ctx.routedChild() != null) {
-                browserTool.withChildRoute(() -> ctx.modelSettings().snapshot().effectiveBrowserModel(),
-                    ctx.routedChild());
+            PathValidator e2ePaths = new PathValidator(resolvedWorkspace, extraRoots);
+            BrowserBackend runBrowserBackend = browserRuntime == null ? null
+                : (ctx.prepared().egoBrowserMode() ? browserRuntime.forEgoSession() : browserRuntime);
+            Consumer<BrowserTool.BrowserRuntimeHealth> healthListener = health -> forwardBrowserHealth(ctx, health);
+            if (tools.find(ToolNames.RUN_E2E_SPEC).isEmpty()) {
+                E2eSpecRunner e2eRunner = new E2eSpecRunner(
+                    E2eRuntimeAdapters.commandExecutor(commandTasks, sessionId, e2ePaths,
+                        sandboxEnabledSupplier(sessionId), sandboxModeSupplier(sessionId)),
+                    E2eRuntimeAdapters.browserAssertionExecutor(runBrowserBackend, sessionId, runId, e2ePaths,
+                        browserEvidence, healthListener));
+                tools.register(new RunE2eSpecTool(resolvedWorkspace, sessionId, e2eRunner));
             }
-            if (ctx.goalPolicy() != null) {
-                browserTool.withHostObservations(ctx.goalPolicy()::captureBrowserEvidence);
+            if (runBrowserBackend != null) {
+                Supplier<PermissionRules> workspaceRules = PermissionRuleStore.cachedRules(resolvedWorkspace);
+                BrowserSubagentTool browserTool =
+                    new BrowserSubagentTool(new BrowserSubagentTool.Dependencies(runBrowserBackend, sessionId, runId,
+                        e2ePaths, ctx.measuredChild(), ctx.sessionGate(), ctx.approvals(), ctx.config(), ctx.sink(),
+                        ctx.cancelled(), ctx.childUsage(), browserHandoffs, browserEvidence))
+                        .withAutoApprove(() -> executionPermissionMode(ctx) == PermissionMode.AUTO)
+                        .withAutonomousLocalFence(() -> autonomousLocalBrowserFenceEnabled(ctx))
+                        .withRuntimeHealthListener(healthListener)
+                        .withSiteTrust((action, args) -> workspaceRules.get().allowsBrowserAction(action, args))
+                        .withDomainAllowlist(host -> isBrowserDomainAllowed(sessionId, workspaceRules, host));
+                if (ctx.routedChild() != null) {
+                    browserTool.withChildRoute(() -> ctx.modelSettings().snapshot().effectiveBrowserModel(),
+                        ctx.routedChild());
+                }
+                if (ctx.goalPolicy() != null) {
+                    browserTool.withHostObservations(ctx.goalPolicy()::captureBrowserEvidence);
+                }
+                tools.register(browserTool);
             }
-            tools.register(browserTool);
+        }
+    }
+
+    /** Goal 或 AUTO 自主模式且非只读会话时开启本地回环自治围栏；外网/登录/支付/敏感文件/CDP 硬边界由 BrowserTool 强制保留。 */
+    boolean autonomousLocalBrowserFenceEnabled(ExecutionToolsContext ctx) {
+        PermissionMode mode = executionPermissionMode(ctx);
+        if (mode == PermissionMode.READ_ONLY) {
+            return false;
+        }
+        boolean persistedGoal = ctx.executionTask() != null && ctx.executionTask().execution() != null
+            && ExecutionMode.GOAL.is(ctx.executionTask().execution().mode());
+        return mode == PermissionMode.AUTO || ctx.prepared().goalMode().active() || persistedGoal;
+    }
+
+    private static void forwardBrowserHealth(ExecutionToolsContext ctx, BrowserTool.BrowserRuntimeHealth health) {
+        if (ctx == null || health == null) {
+            return;
+        }
+        AgentLoop loop = ctx.activeLoop().get();
+        if (loop != null) {
+            loop.recordBrowserRuntimeHealth(health);
         }
     }
 
@@ -1387,6 +1469,9 @@ public final class AgentRunPreparation {
         if (coordination != null) {
             names.add(ToolNames.COORDINATE_SESSION);
         }
+        if (!planMode) {
+            names.add(ToolNames.RUN_E2E_SPEC);
+        }
         if (!planMode && ((browserRuntime != null && browserRuntime.availability().available()) || browserMode)) {
             names.add(ToolNames.BROWSER_AGENT);
         }
@@ -1461,6 +1546,12 @@ public final class AgentRunPreparation {
         tools.register(new CommandLogsTool(commandTasks, sessionId));
         tools.register(new CommandInputTool(commandTasks, sessionId));
         tools.register(new StopCommandTool(commandTasks, sessionId));
+        ServiceHarness harness = serviceHarness();
+        if (harness != null) {
+            tools.register(new ManageServiceTool(harness, new PathValidator(resolvedWorkspace, extraRoots), sessionId)
+                .withRunId(runId).withSandboxEnabled(sandboxEnabledSupplier(sessionId))
+                .withSandboxMode(sandboxModeSupplier(sessionId)));
+        }
         tools.register(new ReadTaskHistoryTool(sessions, sessionId));
         if (messageLibrary != null && contextMentions != null) {
             tools.register(new SearchHistoryTool(sessions, messageLibrary, contextMentions));

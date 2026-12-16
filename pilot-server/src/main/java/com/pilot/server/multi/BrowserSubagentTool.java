@@ -134,6 +134,8 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
     private Supplier<String> childRoute = () -> "";
     private Function<String, ModelClient> routedModels = name -> null;
     private BooleanSupplier autoApprove = () -> false;
+    private BooleanSupplier autonomousLocalFence = () -> false;
+    private Consumer<BrowserTool.BrowserRuntimeHealth> runtimeHealthListener;
     private BiPredicate<String, Map<String, Object>> siteTrust = (action, args) -> false;
     private Predicate<String> domainAllowed;
     private final AtomicInteger runSpawns = new AtomicInteger();
@@ -191,6 +193,16 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
 
     public BrowserSubagentTool withAutoApprove(BooleanSupplier autoApprove) {
         this.autoApprove = autoApprove == null ? () -> false : autoApprove;
+        return this;
+    }
+
+    public BrowserSubagentTool withAutonomousLocalFence(BooleanSupplier autonomousLocalFence) {
+        this.autonomousLocalFence = autonomousLocalFence == null ? () -> false : autonomousLocalFence;
+        return this;
+    }
+
+    public BrowserSubagentTool withRuntimeHealthListener(Consumer<BrowserTool.BrowserRuntimeHealth> listener) {
+        this.runtimeHealthListener = listener;
         return this;
     }
 
@@ -401,6 +413,7 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
         ToolRegistry registry = new ToolRegistry();
         BrowserTool browserTool = new BrowserTool(backend, browserSessionId, paths)
             .withRunContext(sessionId, runId, agentId).withAllowEvaluate(false).withAutoApprove(autoApprove)
+            .withAutonomousLocalFence(autonomousLocalFence).withRuntimeHealthListener(runtimeHealthListener)
             .withSiteTrust(siteTrust).withHandoffBroker(handoffs).withEvidenceRecorder(recorder);
         if (domainAllowed != null) {
             browserTool.withDomainAllowlist(domainAllowed);

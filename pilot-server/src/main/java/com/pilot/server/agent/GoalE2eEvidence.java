@@ -85,10 +85,20 @@ final class GoalE2eEvidence {
             && GoalEvidence.successfulEvidence(e) && isUiWebOrApiPath(e.target()));
     }
 
-    /** 判断验证命令是否属于 E2E 端到端测试（如 Playwright/Cypress/Selenium/test:e2e/*E2ETest）。 */
+    /** 判断验证命令是否属于 E2E 端到端测试（如 run_e2e_spec/Playwright/Cypress/Selenium/test:e2e/*E2ETest）。 */
     static boolean isE2eCommand(String command) {
         String key = VerificationCheck.commandKey(command);
-        return !key.isBlank() && E2E_COMMAND_PATTERN.matcher(key).find();
+        if (key.isBlank()) {
+            return false;
+        }
+        String lower = key.toLowerCase(Locale.ROOT);
+        return lower.equals(ToolNames.RUN_E2E_SPEC) || lower.startsWith(ToolNames.RUN_E2E_SPEC + " ")
+            || E2E_COMMAND_PATTERN.matcher(key).find();
+    }
+
+    /** 检测文本是否表明浏览器运行时缺失或不可用，供 E2E 断言适配器优雅降级。 */
+    static boolean isBrowserUnavailableText(String text) {
+        return text != null && !text.isBlank() && BROWSER_UNAVAILABLE_PATTERN.matcher(text).find();
     }
 
     /** 当前源码版本是否存在已通过的 E2E 测试且无未恢复的 E2E 测试失败。 */

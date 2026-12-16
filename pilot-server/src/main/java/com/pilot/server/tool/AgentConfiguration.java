@@ -6,6 +6,7 @@ import org.springframework.context.annotation.Configuration;
 
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.command.CommandTaskManager;
+import com.pilot.core.tool.command.ServiceHarness;
 import com.pilot.server.config.WebSearchProperties;
 import com.pilot.server.store.PilotDataDir;
 
@@ -18,6 +19,11 @@ public class AgentConfiguration {
     @Bean(destroyMethod = "close")
     CommandTaskManager commandTaskManager(PilotDataDir data, ObjectMapper mapper) {
         return new CommandTaskManager(data.file("commands"), mapper);
+    }
+
+    @Bean(destroyMethod = "close")
+    ServiceHarness serviceHarness(CommandTaskManager commandTasks) {
+        return new ServiceHarness(commandTasks);
     }
 
     /** 默认工作区的工具集，供 /api/health 展示可用工具。 */

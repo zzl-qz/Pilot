@@ -17,6 +17,7 @@ import com.pilot.core.session.repository.PlanRepository;
 import com.pilot.core.session.repository.RunCheckpointRepository;
 import com.pilot.core.session.repository.RunRepository;
 import com.pilot.core.tool.command.CommandTaskManager;
+import com.pilot.core.tool.command.ServiceHarness;
 import com.pilot.server.attachment.AttachmentReferences;
 import com.pilot.server.attachment.AttachmentService;
 import com.pilot.server.browser.BrowserDomainTrustStore;
@@ -78,6 +79,12 @@ public class SessionCleanupService {
     private EffectivePermissionResolver effectivePermissions;
     private SessionPermissionMemory sessionPermissionMemory;
     private RunSnapshotService snapshots;
+    private ServiceHarness serviceHarness;
+
+    @Autowired(required = false)
+    public void setServiceHarness(ServiceHarness serviceHarness) {
+        this.serviceHarness = serviceHarness;
+    }
 
     @Autowired(required = false)
     public void setSnapshots(RunSnapshotService snapshots) {
@@ -181,6 +188,9 @@ public class SessionCleanupService {
             if (sessionId.equals(child.parentSessionId())) {
                 deleteSession(child.id());
             }
+        }
+        if (serviceHarness != null) {
+            serviceHarness.stopBySession(sessionId);
         }
         commandTasks.stopSession(sessionId);
         if (browserHandoffs != null) {
