@@ -14,6 +14,7 @@ export interface XmlNode {
 }
 
 export const MAX_XML_DEPTH = 256;
+export const MAX_XML_NODES = 500_000;
 
 const ENTITY_MAP: Record<string, string> = {
   amp: '&',
@@ -23,16 +24,21 @@ const ENTITY_MAP: Record<string, string> = {
   apos: "'",
 };
 
+function decodeCodePoint(code: number, fallback: string): string {
+  if (!Number.isFinite(code) || code < 0 || code > 0x10ffff) return fallback;
+  // XML 1.0 禁止 NUL 与未配对代理项（U+D800..U+DFFF），剔除以防实体绕过下游净化器
+  if (code === 0 || (code >= 0xd800 && code <= 0xdfff)) return '';
+  return String.fromCodePoint(code);
+}
+
 export function decodeXmlEntities(raw: string): string {
   if (!raw || !raw.includes('&')) return raw;
   return raw.replace(/&(#x[0-9a-fA-F]+|#[0-9]+|[a-zA-Z]+);/g, (full, entity: string) => {
     if (entity.startsWith('#x') || entity.startsWith('#X')) {
-      const code = Number.parseInt(entity.slice(2), 16);
-      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : full;
+      return decodeCodePoint(Number.parseInt(entity.slice(2), 16), full);
     }
     if (entity.startsWith('#')) {
-      const code = Number.parseInt(entity.slice(1), 10);
-      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : full;
+      return decodeCodePoint(Number.parseInt(entity.slice(1), 10), full);
     }
     return ENTITY_MAP[entity] ?? full;
   });
@@ -60,7 +66,7 @@ function parseAttributes(raw: string): Record<string, string> {
   return attrs;
 }
 
-/** 跳过可能含内部子集 [...] 的 <!DOCTYPE ... [<!ENTITY ...>]> 声明。 */
+/** 跳过可能含内部子集 [...] 与注释的 <!DOCTYPE ... [<!ENTITY ...>]> 声明。 */
 function findDeclarationEnd(xml: string, start: number): number {
   let quote = '';
   let bracketDepth = 0;
@@ -69,6 +75,12 @@ function findDeclarationEnd(xml: string, start: number): number {
     const ch = xml[i];
     if (quote) {
       if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === '<' && xml.startsWith('<!--', i)) {
+      const commentEnd = xml.indexOf('-->', i + 4);
+      if (commentEnd < 0) return xml.length;
+      i = commentEnd + 2;
       continue;
     }
     if (ch === '"' || ch === "'") {
@@ -108,6 +120,7 @@ export function parseXml(xml: string): XmlNode | null {
   const stack: XmlNode[] = [root];
   const len = xml.length;
   let pos = 0;
+  let nodeCount = 0;
 
   while (pos < len) {
     const lt = xml.indexOf('<', pos);
@@ -149,8 +162,19 @@ export function parseXml(xml: string): XmlNode | null {
     if (!body) continue;
 
     if (body.startsWith('/')) {
-      if (stack.length > 1) stack.pop();
+      const closeLocal = stripPrefix(body.slice(1).trim());
+      for (let i = stack.length - 1; i >= 1; i--) {
+        if (stack[i].local === closeLocal) {
+          stack.length = i;
+          break;
+        }
+      }
       continue;
+    }
+
+    nodeCount += 1;
+    if (nodeCount > MAX_XML_NODES) {
+      throw new Error(`XML 节点数超过安全上限（${MAX_XML_NODES}），已中止解析。`);
     }
 
     const selfClosing = body.endsWith('/');

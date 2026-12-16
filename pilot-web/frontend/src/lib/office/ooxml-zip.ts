@@ -6,6 +6,34 @@ export const MAX_OFFICE_FILE_BYTES = 30 * 1024 * 1024;
 export const MAX_ZIP_ENTRIES = 2000;
 export const MAX_ENTRY_UNCOMPRESSED_BYTES = 20 * 1024 * 1024;
 export const MAX_TOTAL_UNCOMPRESSED_BYTES = 64 * 1024 * 1024;
+export const DEFAULT_CACHE_MAX_ENTRIES = 6;
+export const DEFAULT_CACHE_MAX_BYTES = 48 * 1024 * 1024;
+export const DEFAULT_CACHE_MAX_SINGLE_BYTES = 20 * 1024 * 1024;
+
+const EXTERNAL_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+
+function safeDecodePercent(raw: string): string {
+  if (!raw.includes('%')) return raw;
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+/** 拦截 Zip Slip 路径穿越、空字节、绝对路径与 Windows 盘符路径。 */
+export function isUnsafeZipEntryPath(rawPath: string): boolean {
+  const candidates = [rawPath, safeDecodePercent(rawPath)];
+  for (const candidate of candidates) {
+    if (!candidate) return true;
+    if (candidate.includes('\0')) return true;
+    if (/^[\\/]/.test(candidate)) return true;
+    if (/^[a-zA-Z]:/.test(candidate)) return true;
+    const normalized = candidate.replace(/\\/g, '/');
+    if (normalized.split('/').some((seg) => seg === '..')) return true;
+  }
+  return false;
+}
 
 const IMAGE_MIME_BY_EXT: Record<string, string> = {
   png: 'image/png',
@@ -51,6 +79,11 @@ export async function openOoxmlArchive(data: ArrayBuffer | Uint8Array): Promise<
   if (entryNames.length > MAX_ZIP_ENTRIES) {
     throw new Error(`压缩包条目数超过安全上限（${MAX_ZIP_ENTRIES}），已拒绝解析。`);
   }
+  for (const name of entryNames) {
+    if (isUnsafeZipEntryPath(name)) {
+      throw new Error(`压缩包包含非法路径条目（${name}），已拒绝解析。`);
+    }
+  }
   return { zip, totalBytesRead: 0 };
 }
 
@@ -66,7 +99,7 @@ async function readBoundedStream(
   collect: boolean,
 ): Promise<Uint8Array> {
   const declared = entry._data?.uncompressedSize;
-  if (typeof declared === 'number' && declared > MAX_ENTRY_UNCOMPRESSED_BYTES) {
+  if (typeof declared === 'number' && (!Number.isFinite(declared) || declared < 0 || declared > MAX_ENTRY_UNCOMPRESSED_BYTES)) {
     throw new Error(`内部条目 ${partPath} 声明体积超出安全上限，已中止预览。`);
   }
   if (typeof declared === 'number' && archive.totalBytesRead + declared > MAX_TOTAL_UNCOMPRESSED_BYTES) {
@@ -147,6 +180,7 @@ export function normalizeZipPath(rawPath: string): string {
   for (const seg of cleaned.split('/')) {
     if (!seg || seg === '.') continue;
     if (seg === '..') {
+      if (parts.length === 0) return '';
       parts.pop();
     } else {
       parts.push(seg);
@@ -157,11 +191,23 @@ export function normalizeZipPath(rawPath: string): string {
 
 export function resolveRelTarget(basePartPath: string, target: string): string {
   if (!target) return '';
-  if (target.startsWith('/')) return normalizeZipPath(target.slice(1));
+  const trimmed = target.trim();
+  if (!trimmed || trimmed.includes('\0') || EXTERNAL_SCHEME_RE.test(trimmed) || trimmed.startsWith('//')) {
+    return '';
+  }
+  const decoded = safeDecodePercent(trimmed);
+  if (decoded.includes('\0') || EXTERNAL_SCHEME_RE.test(decoded) || decoded.startsWith('//')) {
+    return '';
+  }
+  const normalizedTarget = decoded.replace(/\\/g, '/');
+  if (/^[a-zA-Z]:/.test(normalizedTarget)) return '';
+  if (normalizedTarget.startsWith('/')) {
+    return normalizeZipPath(normalizedTarget.slice(1));
+  }
   const normalizedBase = normalizeZipPath(basePartPath);
   const slash = normalizedBase.lastIndexOf('/');
   const dir = slash >= 0 ? normalizedBase.slice(0, slash + 1) : '';
-  return normalizeZipPath(dir + target);
+  return normalizeZipPath(dir + normalizedTarget);
 }
 
 export function relsPathFor(partPath: string): string {
@@ -173,6 +219,7 @@ export function relsPathFor(partPath: string): string {
 
 function findEntry(archive: OoxmlArchive, partPath: string): ZipEntryWithMeta | null {
   const normalized = normalizeZipPath(partPath);
+  if (!normalized) return null;
   const direct = archive.zip.file(normalized);
   if (direct) return direct as ZipEntryWithMeta;
   const lower = normalized.toLowerCase();
@@ -211,7 +258,9 @@ export async function readRelationships(
     const target = attr(rel, 'Target') ?? '';
     if (!id) continue;
     const mode = (attr(rel, 'TargetMode') ?? '').toLowerCase();
-    const external = mode === 'external' || /^https?:\/\//i.test(target);
+    const trimmedTarget = target.trim();
+    const external =
+      mode === 'external' || EXTERNAL_SCHEME_RE.test(trimmedTarget) || trimmedTarget.startsWith('//');
     map.set(id, {
       id,
       type: attr(rel, 'Type') ?? '',
@@ -235,16 +284,94 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-export async function readMediaDataUrl(archive: OoxmlArchive, mediaPath: string): Promise<string | null> {
+export async function readMediaUrl(
+  archive: OoxmlArchive,
+  mediaPath: string,
+  preferBlobUrl = false,
+): Promise<{ url: string; isObjectUrl: boolean } | null> {
   const ext = mediaPath.split('.').pop()?.toLowerCase() ?? '';
   const mime = IMAGE_MIME_BY_EXT[ext];
   if (!mime) return null;
   const bytes = await readEntryBytes(archive, mediaPath);
   if (!bytes || bytes.byteLength === 0) return null;
+
+  let payloadBytes = bytes;
+  let blobMime = mime;
   if (mime === 'image/svg+xml') {
     const clean = sanitizeEmbeddedSvg(new TextDecoder('utf-8').decode(bytes));
     if (!clean) return null;
-    return `data:${mime};base64,${bytesToBase64(new TextEncoder().encode(clean))}`;
+    payloadBytes = new TextEncoder().encode(clean);
+    blobMime = 'image/svg+xml;charset=utf-8';
   }
-  return `data:${mime};base64,${bytesToBase64(bytes)}`;
+
+  if (
+    preferBlobUrl &&
+    typeof URL !== 'undefined' &&
+    typeof URL.createObjectURL === 'function' &&
+    typeof Blob !== 'undefined'
+  ) {
+    const copy = new Uint8Array(payloadBytes.byteLength);
+    copy.set(payloadBytes);
+    const blobUrl = URL.createObjectURL(new Blob([copy], { type: blobMime }));
+    return { url: blobUrl, isObjectUrl: true };
+  }
+
+  return { url: `data:${mime};base64,${bytesToBase64(payloadBytes)}`, isObjectUrl: false };
+}
+
+export async function readMediaDataUrl(archive: OoxmlArchive, mediaPath: string): Promise<string | null> {
+  const res = await readMediaUrl(archive, mediaPath, false);
+  return res ? res.url : null;
+}
+
+/** 带条目上限与总字节上限的 LRU ArrayBuffer 缓存，防止多份大文档撑爆浏览器内存。 */
+export function createOfficeBufferCache(
+  maxEntries = DEFAULT_CACHE_MAX_ENTRIES,
+  maxTotalBytes = DEFAULT_CACHE_MAX_BYTES,
+  maxSingleBytes = DEFAULT_CACHE_MAX_SINGLE_BYTES,
+) {
+  const store = new Map<string, ArrayBuffer>();
+  let totalBytes = 0;
+
+  const removeKey = (key: string) => {
+    const existing = store.get(key);
+    if (!existing) return;
+    totalBytes -= existing.byteLength;
+    store.delete(key);
+  };
+
+  return {
+    get(key: string): ArrayBuffer | undefined {
+      const hit = store.get(key);
+      if (!hit) return undefined;
+      store.delete(key);
+      store.set(key, hit);
+      return hit;
+    },
+    set(key: string, data: ArrayBuffer): boolean {
+      const size = data.byteLength;
+      removeKey(key);
+      if (size > maxSingleBytes || size > maxTotalBytes) {
+        return false;
+      }
+      while (store.size >= maxEntries || totalBytes + size > maxTotalBytes) {
+        const oldest = store.keys().next().value;
+        if (oldest === undefined) break;
+        removeKey(oldest);
+      }
+      store.set(key, data);
+      totalBytes += size;
+      return true;
+    },
+    delete(key: string) {
+      removeKey(key);
+    },
+    clear() {
+      store.clear();
+      totalBytes = 0;
+    },
+    stats() {
+      return { entries: store.size, totalBytes };
+    },
+  };
 }
