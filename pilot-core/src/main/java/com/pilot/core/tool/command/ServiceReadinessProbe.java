@@ -38,6 +38,7 @@ final class ServiceReadinessProbe implements AutoCloseable {
     private static final int MAX_PORT_ALLOC_ATTEMPTS = 16;
     private static final int PATTERN_OVERLAP_CHARS = 512;
     private static final int PATTERN_BUFFER_MAX_CHARS = 32_768;
+    private static final int MAX_PATTERN_CHUNKS_PER_POLL = 16;
     private static final int MAX_READY_PATTERN_CHARS = 256;
     private static final Pattern SERVICE_NAME_PATTERN = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$");
     private static final Pattern ENV_NAME_PATTERN = Pattern.compile("^[A-Za-z_][A-Za-z0-9_]{0,63}$");
@@ -102,17 +103,25 @@ final class ServiceReadinessProbe implements AutoCloseable {
             if (matched) {
                 return true;
             }
-            CommandTaskManager.LogChunk chunk = taskManager.logs(sessionId, taskId, offset, 8_192);
-            if (chunk == null || chunk.text().isEmpty()) {
-                return false;
+            for (int i = 0; i < MAX_PATTERN_CHUNKS_PER_POLL; i++) {
+                CommandTaskManager.LogChunk chunk = taskManager.logs(sessionId, taskId, offset, 8_192);
+                if (chunk == null || chunk.text().isEmpty() || chunk.nextOffset() <= offset) {
+                    return false;
+                }
+                offset = chunk.nextOffset();
+                window.append(chunk.text());
+                if (window.length() > PATTERN_BUFFER_MAX_CHARS) {
+                    window.delete(0, window.length() - Math.max(PATTERN_OVERLAP_CHARS, PATTERN_BUFFER_MAX_CHARS / 2));
+                }
+                if (pattern.matcher(window).find()) {
+                    matched = true;
+                    return true;
+                }
+                if (chunk.eof()) {
+                    return false;
+                }
             }
-            offset = chunk.nextOffset();
-            window.append(chunk.text());
-            if (window.length() > PATTERN_BUFFER_MAX_CHARS) {
-                window.delete(0, window.length() - Math.max(PATTERN_OVERLAP_CHARS, PATTERN_BUFFER_MAX_CHARS / 2));
-            }
-            matched = pattern.matcher(window).find();
-            return matched;
+            return false;
         }
     }
 

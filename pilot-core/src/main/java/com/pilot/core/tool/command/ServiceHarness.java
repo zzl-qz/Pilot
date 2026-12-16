@@ -231,20 +231,24 @@ public final class ServiceHarness implements AutoCloseable {
                 readTail(v.sessionId(), task.taskId(), FAILURE_TAIL_CHARS));
         }
         ManagedService service = new ManagedService(initialInfo);
-        if (!registerLiveService(service)) {
-            return ServiceOutcome.error(null, "服务管理器已关闭，新启动的服务已回收", "");
+        String registerError = registerLiveService(service);
+        if (registerError != null) {
+            return ServiceOutcome.error(null, registerError, "");
         }
         return awaitReadiness(service, spec, v.readyTimeoutSeconds());
     }
 
-    private boolean registerLiveService(ManagedService service) {
+    private String registerLiveService(ManagedService service) {
         ManagedService raced = null;
-        boolean closedNow = false;
+        String rejectReason = null;
         ServiceKey key = new ServiceKey(service.base.sessionId(), service.base.name());
         synchronized (lock) {
             if (closed) {
                 service.cancelled = true;
-                closedNow = true;
+                rejectReason = "服务管理器已关闭，新启动的服务已回收";
+            } else if (countActiveServicesLocked(key.sessionId(), key.name()) >= maxServicesPerSession) {
+                service.cancelled = true;
+                rejectReason = "当前会话运行中的受管服务已达上限（" + maxServicesPerSession + " 个）；请先停止不再需要的服务再启动新服务。";
             } else {
                 pruneInactiveLocked();
                 raced = services.put(key, service);
@@ -253,14 +257,14 @@ public final class ServiceHarness implements AutoCloseable {
                 }
             }
         }
-        if (closedNow) {
-            stopTaskAndWait(service, "服务管理器已关闭");
-            return false;
+        if (rejectReason != null) {
+            stopTaskAndWait(service, rejectReason);
+            return rejectReason;
         }
         if (raced != null) {
             stopTaskAndWait(raced, "并发启动覆盖旧实例");
         }
-        return true;
+        return null;
     }
 
     /** 查询单个受管服务的实时状态（刷新底层进程存活态，崩溃即刻可见）。 */

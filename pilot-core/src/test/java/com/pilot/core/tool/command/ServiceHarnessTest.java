@@ -12,8 +12,10 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -31,91 +33,102 @@ import tools.jackson.databind.json.JsonMapper;
 class ServiceHarnessTest {
     private static final String SESSION = "session_svc";
     private static final String FIXTURE_SOURCE = """
-        import com.sun.net.httpserver.HttpServer;
-        import java.io.OutputStream;
-        import java.net.InetAddress;
-        import java.net.InetSocketAddress;
-        import java.net.ServerSocket;
-        import java.nio.charset.StandardCharsets;
+                import com.sun.net.httpserver.HttpServer;
+                import java.io.OutputStream;
+                import java.net.InetAddress;
+                import java.net.InetSocketAddress;
+                import java.net.ServerSocket;
+                import java.nio.charset.StandardCharsets;
+        import java.util.ArrayList;
+        import java.util.concurrent.CompletableFuture;
 
-        public class ServiceFixture {
-            public static void main(String[] args) throws Exception {
-                String mode = args.length > 0 ? args[0] : "sleep";
-                String token = System.getenv("API_TOKEN");
-                if (token != null && !token.isEmpty()) {
-                    System.out.println("BOOT_TOKEN=" + token);
-                    System.out.flush();
-                }
-                switch (mode) {
-                    case "crash" -> {
-                        System.out.println("FATAL_BOOT_LINE: missing database");
-                        System.out.flush();
-                        System.exit(42);
-                    }
-                    case "pattern" -> {
-                        System.out.println("BOOT_STEP_1");
-                        System.out.println("SERVICE_READY_MARKER");
-                        System.out.flush();
-                        Thread.sleep(60_000);
-                    }
-                    case "sleep" -> {
-                        System.out.println("HANGING_WITHOUT_PORT");
-                        System.out.flush();
-                        Thread.sleep(60_000);
-                    }
-                    case "tcp" -> {
-                        int port = resolvePort(args.length > 1 ? args[1] : "PORT");
-                        try (ServerSocket server = new ServerSocket()) {
-                            server.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), port));
-                            System.out.println("TCP_BOUND:" + port);
+                public class ServiceFixture {
+                    public static void main(String[] args) throws Exception {
+                        String mode = args.length > 0 ? args[0] : "sleep";
+                        String token = System.getenv("API_TOKEN");
+                        if (token != null && !token.isEmpty()) {
+                            System.out.println("BOOT_TOKEN=" + token);
                             System.out.flush();
-                            Thread.sleep(60_000);
+                        }
+                        switch (mode) {
+                            case "crash" -> {
+                                System.out.println("FATAL_BOOT_LINE: missing database");
+                                System.out.flush();
+                                System.exit(42);
+                            }
+                            case "pattern" -> {
+                                System.out.println("BOOT_STEP_1");
+                                System.out.println("SERVICE_READY_MARKER");
+                                System.out.flush();
+                                Thread.sleep(60_000);
+                            }
+                            case "burst_pattern" -> {
+                                String line = "NOISE_LINE_".repeat(100);
+                                for (int i = 0; i < 120; i++) {
+                                    System.out.println(i + ":" + line);
+                                }
+                                System.out.println("BURST_READY_MARKER");
+                                System.out.flush();
+                                Thread.sleep(60_000);
+                            }
+                            case "sleep" -> {
+                                System.out.println("HANGING_WITHOUT_PORT");
+                                System.out.flush();
+                                Thread.sleep(60_000);
+                            }
+                            case "tcp" -> {
+                                int port = resolvePort(args.length > 1 ? args[1] : "PORT");
+                                try (ServerSocket server = new ServerSocket()) {
+                                    server.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), port));
+                                    System.out.println("TCP_BOUND:" + port);
+                                    System.out.flush();
+                                    Thread.sleep(60_000);
+                                }
+                            }
+                            case "http" -> {
+                                int port = resolvePort(args.length > 1 ? args[1] : "PORT");
+                                HttpServer server = HttpServer.create(
+                                    new InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 0);
+                                server.createContext("/health", exchange -> {
+                                    byte[] body = "ok".getBytes(StandardCharsets.UTF_8);
+                                    exchange.sendResponseHeaders(200, body.length);
+                                    try (OutputStream out = exchange.getResponseBody()) {
+                                        out.write(body);
+                                    }
+                                });
+                                server.start();
+                                System.out.println("HTTP_BOUND:" + port);
+                                System.out.flush();
+                                Thread.sleep(60_000);
+                            }
+                            case "redirect" -> {
+                                int port = resolvePort("PORT");
+                                String target = args.length > 1 ? args[1] : "http://169.254.169.254/latest/meta-data";
+                                HttpServer server = HttpServer.create(
+                                    new InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 0);
+                                server.createContext("/health", exchange -> {
+                                    exchange.getResponseHeaders().add("Location", target);
+                                    exchange.sendResponseHeaders(302, -1);
+                                    exchange.close();
+                                });
+                                server.start();
+                                System.out.println("REDIRECT_BOUND:" + port);
+                                System.out.flush();
+                                Thread.sleep(60_000);
+                            }
+                            default -> Thread.sleep(60_000);
                         }
                     }
-                    case "http" -> {
-                        int port = resolvePort(args.length > 1 ? args[1] : "PORT");
-                        HttpServer server = HttpServer.create(
-                            new InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 0);
-                        server.createContext("/health", exchange -> {
-                            byte[] body = "ok".getBytes(StandardCharsets.UTF_8);
-                            exchange.sendResponseHeaders(200, body.length);
-                            try (OutputStream out = exchange.getResponseBody()) {
-                                out.write(body);
-                            }
-                        });
-                        server.start();
-                        System.out.println("HTTP_BOUND:" + port);
-                        System.out.flush();
-                        Thread.sleep(60_000);
-                    }
-                    case "redirect" -> {
-                        int port = resolvePort("PORT");
-                        String target = args.length > 1 ? args[1] : "http://169.254.169.254/latest/meta-data";
-                        HttpServer server = HttpServer.create(
-                            new InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 0);
-                        server.createContext("/health", exchange -> {
-                            exchange.getResponseHeaders().add("Location", target);
-                            exchange.sendResponseHeaders(302, -1);
-                            exchange.close();
-                        });
-                        server.start();
-                        System.out.println("REDIRECT_BOUND:" + port);
-                        System.out.flush();
-                        Thread.sleep(60_000);
-                    }
-                    default -> Thread.sleep(60_000);
-                }
-            }
 
-            private static int resolvePort(String envName) {
-                String raw = System.getenv(envName);
-                if (raw == null || raw.isBlank()) {
-                    throw new IllegalStateException("Missing env " + envName);
+                    private static int resolvePort(String envName) {
+                        String raw = System.getenv(envName);
+                        if (raw == null || raw.isBlank()) {
+                            throw new IllegalStateException("Missing env " + envName);
+                        }
+                        return Integer.parseInt(raw.trim());
+                    }
                 }
-                return Integer.parseInt(raw.trim());
-            }
-        }
-        """;
+                """;
 
     @TempDir
     Path workspace;
@@ -398,6 +411,39 @@ class ServiceHarnessTest {
                 assertFalse(rejectedPortEnv.ok(), "危险 portEnv 必须被拒绝: " + envKey);
             }
             assertTrue(tasks.list(SESSION).isEmpty(), "被安全边界拦截的调用不得启动任何进程");
+        }
+    }
+
+    @Test
+    void catchesUpThroughHighVolumeBootLogsForReadyPattern() {
+        try (CommandTaskManager tasks = taskManager();
+            ServiceHarness harness = new ServiceHarness(tasks, 6, 5, 150L, 500L, 50L, 2_000L)) {
+            long startedAt = System.nanoTime();
+            ServiceHarness.ServiceOutcome ready = harness.start(new ServiceHarness.StartRequest(SESSION, "run_burst",
+                "burst", "java ServiceFixture.java burst_pattern", paths(), null, null, false, null, Map.of(), null,
+                null, "BURST_READY_MARKER", 10, null, () -> SandboxMode.DANGER_FULL_ACCESS));
+            long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt);
+            assertTrue(ready.ok(), ready.message());
+            assertEquals(ServiceHarness.ServiceStatus.READY, ready.service().status());
+            assertTrue(elapsedMs < 6_000, "100KB+ 启动日志应在数轮内快速追平并就绪，实际耗时 ms=" + elapsedMs);
+        }
+    }
+
+    @Test
+    void enforcesMaxServicesPerSessionUnderConcurrentStartsWithoutLeakingProcesses() throws Exception {
+        try (CommandTaskManager tasks = taskManager();
+            ServiceHarness harness = new ServiceHarness(tasks, 2, 5, 50L, 150L, 50L, 2_000L)) {
+            List<CompletableFuture<ServiceHarness.ServiceOutcome>> futures = new ArrayList<>();
+            for (int i = 0; i < 4; i++) {
+                String name = "conc-" + i;
+                futures.add(CompletableFuture.supplyAsync(() -> startPattern(harness, SESSION, "run_conc", name)));
+            }
+            List<ServiceHarness.ServiceOutcome> outcomes = futures.stream().map(CompletableFuture::join).toList();
+            long succeeded = outcomes.stream().filter(ServiceHarness.ServiceOutcome::ok).count();
+            assertEquals(2L, succeeded, "并发启动不得突破每会话活跃服务上限 2");
+            assertEquals(2, harness.list(SESSION).size());
+            long runningTasks = tasks.list(SESSION).stream().filter(CommandToolSupport::running).count();
+            assertEquals(2L, runningTasks, "被并发上限拒绝的进程必须立即回收，不得残留孤儿进程");
         }
     }
 
