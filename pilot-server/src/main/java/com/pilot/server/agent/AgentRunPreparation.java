@@ -97,6 +97,7 @@ import com.pilot.core.verify.RunE2eSpecTool;
 import com.pilot.core.workspace.AgentScope;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.core.workspace.WorkspaceViolationException;
+import com.pilot.server.attachment.AttachmentService;
 import com.pilot.server.browser.BrowserDomainTrustStore;
 import com.pilot.server.browser.BrowserEvidenceService;
 import com.pilot.server.browser.BrowserRuntime;
@@ -195,6 +196,7 @@ public final class AgentRunPreparation {
     private AgentProfileService agentProfiles;
     private ProjectRepository projects;
     private PilotDataDir dataDir;
+    private AttachmentService attachmentService;
     private BrowserRuntime browserRuntime;
     private BrowserEvidenceService browserEvidence;
     private BrowserHandoffBroker browserHandoffs;
@@ -270,6 +272,11 @@ public final class AgentRunPreparation {
     @Autowired(required = false)
     public void setDataDir(PilotDataDir dataDir) {
         this.dataDir = dataDir;
+    }
+
+    @Autowired(required = false)
+    public void setAttachmentService(AttachmentService attachmentService) {
+        this.attachmentService = attachmentService;
     }
 
     @Autowired(required = false)
@@ -672,6 +679,7 @@ public final class AgentRunPreparation {
         GoalMode goalMode = goalModeActive ? parsedGoal : new GoalMode(false, "");
         ToolRegistry tools = review.active() ? reviewTools(workspace, extraRoots)
             : sessionTools(input.sessionId(), input.runId(), workspace, planSink, extraRoots);
+        bindSessionAttachmentRoot(tools, input.sessionId());
         List<String> inheritedDeferred = resolveModeDeferredTools(input, rawInput, review.active(), browserModeActive,
             teamworkModeActive || swarmModeActive || boostActive, pipelineModeActive);
         tools.enable(inheritedDeferred);
@@ -1221,6 +1229,29 @@ public final class AgentRunPreparation {
             }
         }
         return null;
+    }
+
+    private void bindSessionAttachmentRoot(ToolRegistry tools, String sessionId) {
+        Path attachmentDir = sessionAttachmentDir(sessionId);
+        if (tools == null || attachmentDir == null) {
+            return;
+        }
+        for (Tool tool : tools.tools()) {
+            if (tool instanceof ReadFileTool read) {
+                read.withReadOnlyAttachmentRoot(attachmentDir);
+            }
+        }
+    }
+
+    private Path sessionAttachmentDir(String sessionId) {
+        if (sessionId == null || sessionId.isBlank()) {
+            return null;
+        }
+        if (attachmentService != null) {
+            return attachmentService.sessionDir(sessionId);
+        }
+        return dataDir == null ? null
+            : dataDir.file("attachments").resolve(AttachmentService.storageDirectory(sessionId));
     }
 
     /**

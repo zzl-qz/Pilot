@@ -439,4 +439,75 @@ class ReadFileToolTest {
             LOGGER.debug("当前环境不支持符号链接，跳过别名穿透校验: {}", symlinkUnsupported.getMessage());
         }
     }
+
+    @Test
+    void readsOwnSessionAttachmentsReadOnlyAndBlocksTraversalSymlinksCrossSessionAndWrites(
+        @TempDir Path attachmentsRoot) throws IOException {
+        Path ownSession = Files.createDirectories(attachmentsRoot.resolve("ses_1"));
+        Path otherSession = Files.createDirectories(attachmentsRoot.resolve("ses_2"));
+        Path prefixCollisionSession = Files.createDirectories(attachmentsRoot.resolve("ses_10"));
+        Path ownFile = Files.writeString(ownSession.resolve("12345678-1234-1234-1234-123456789abc-report.txt"),
+            "line-a\nline-b\nline-c\n");
+        Path otherFile = Files.writeString(otherSession.resolve("12345678-1234-1234-1234-123456789abc-secret.txt"),
+            "other-session-secret\n");
+        Path collisionFile = Files.writeString(
+            prefixCollisionSession.resolve("12345678-1234-1234-1234-123456789abc-collision.txt"), "collision-secret\n");
+        Path outsideSecret = Files.writeString(attachmentsRoot.resolve("outside.txt"), "top-secret\n");
+
+        PathValidator validator = new PathValidator(workspace);
+        ReadTracker tracker = new ReadTracker();
+        ReadFileTool reader = new ReadFileTool(validator, tracker).withReadOnlyAttachmentRoot(ownSession);
+
+        // 1. 当前会话自己的附件可只读分页读取
+        String ok = reader.execute(Map.of("path", ownFile.toString(), "start_line", 2, "line_count", 2));
+        assertTrue(ok.contains("2 | line-b") && ok.contains("3 | line-c"), ok);
+        assertFalse(ok.contains("1 | line-a"), ok);
+        assertFalse(tracker.isObserved(ownFile.toRealPath()), "只读附件读取绝不应登记写工具的 ReadGuard");
+
+        // 2. 严格拒绝其他会话及前缀碰撞会话（ses_10 vs ses_1）
+        String cross = reader.execute(Map.of("path", otherFile.toString()));
+        assertTrue(cross.startsWith("ERROR:"), cross);
+        assertFalse(cross.contains("other-session-secret"), cross);
+
+        String prefixAttack = reader.execute(Map.of("path", collisionFile.toString()));
+        assertTrue(prefixAttack.startsWith("ERROR:"), prefixAttack);
+        assertFalse(prefixAttack.contains("collision-secret"), prefixAttack);
+
+        // 3. 严格拒绝 .. 路径穿越（即使归一化后落回目录内或逃出目录外）
+        String escapeTraversal = reader.execute(Map.of("path", ownSession + "/../ses_2/" + otherFile.getFileName()));
+        assertTrue(escapeTraversal.startsWith("ERROR:"), escapeTraversal);
+        assertFalse(escapeTraversal.contains("other-session-secret"), escapeTraversal);
+
+        String sneakyTraversal = reader.execute(Map.of("path", ownSession + "/sub/../" + ownFile.getFileName()));
+        assertTrue(sneakyTraversal.startsWith("ERROR:"), sneakyTraversal);
+
+        // 4. 严格拒绝符号链接逃逸
+        try {
+            Path linkFile = ownSession.resolve("12345678-1234-1234-1234-123456789abc-escape.txt");
+            Files.createSymbolicLink(linkFile, outsideSecret);
+            String linkResult = reader.execute(Map.of("path", linkFile.toString()));
+            assertTrue(linkResult.startsWith("ERROR:"), linkResult);
+            assertFalse(linkResult.contains("top-secret"), linkResult);
+
+            Path linkDir = ownSession.resolve("linked-dir");
+            Files.createSymbolicLink(linkDir, otherSession);
+            String dirLinkResult = reader.execute(Map.of("path", linkDir.resolve(otherFile.getFileName()).toString()));
+            assertTrue(dirLinkResult.startsWith("ERROR:"), dirLinkResult);
+            assertFalse(dirLinkResult.contains("other-session-secret"), dirLinkResult);
+        } catch (UnsupportedOperationException | IOException symlinkUnsupported) {
+            LOGGER.debug("当前环境不支持符号链接，跳过附件软链逃逸校验: {}", symlinkUnsupported.getMessage());
+        }
+
+        // 5. 绝不放宽任何写工具或 PathValidator 边界
+        EditFileTool editor = new EditFileTool(validator, SnapshotSink.none(), tracker);
+        WriteFileTool writer = new WriteFileTool(validator);
+        CreateFileTool creator = new CreateFileTool(validator, SnapshotSink.none(), tracker);
+        assertTrue(editor.execute(Map.of("path", ownFile.toString(), "old_string", "line-a", "new_string", "pwned"))
+            .startsWith("ERROR:"), "EditFileTool 绝不能修改会话附件目录");
+        assertTrue(writer.execute(Map.of("path", ownFile.toString(), "content", "pwned")).startsWith("ERROR:"),
+            "WriteFileTool 绝不能覆盖会话附件目录");
+        assertTrue(creator.execute(Map.of("path", ownSession.resolve("new.txt").toString(), "content", "pwned"))
+            .startsWith("ERROR:"), "CreateFileTool 绝不能在会话附件目录创建文件");
+        assertEquals("line-a\nline-b\nline-c\n", Files.readString(ownFile));
+    }
 }

@@ -72,6 +72,8 @@ import com.pilot.core.tool.file.EditFileTool;
 import com.pilot.core.tool.file.ReadFileTool;
 import com.pilot.core.workspace.AgentScope;
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.server.attachment.AttachmentLimits;
+import com.pilot.server.attachment.AttachmentService;
 import com.pilot.server.browser.BrowserRuntime;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.config.SkillProperties;
@@ -1096,5 +1098,52 @@ class AgentRunPreparationTest {
                 after.incrementAndGet();
             }
         };
+    }
+
+    @Test
+    void bindsReadFileToolToCurrentSessionAttachmentDirectoryOnly() throws IOException {
+        JsonMapper mapper = JsonMapper.builder().build();
+        SessionService sessions = new SessionService();
+        String sessionA = sessions.createSession("A", workspace.toString()).id();
+        String sessionB = sessions.createSession("B", workspace.toString()).id();
+        PilotDataDir dataDir = new PilotDataDir(workspace.resolve("data").toString());
+        AttachmentService attachmentService = new AttachmentService("", dataDir, AttachmentLimits.defaults());
+        Path fileA = Files.writeString(Files.createDirectories(attachmentService.sessionDir(sessionA))
+            .resolve("12345678-1234-1234-1234-123456789abc-notes.txt"), "session-a-body\n");
+        Path fileB = Files.writeString(Files.createDirectories(attachmentService.sessionDir(sessionB))
+            .resolve("12345678-1234-1234-1234-123456789abc-secret.txt"), "session-b-secret\n");
+
+        AgentProperties properties = new AgentProperties(workspace.toString(), null, 8, 3, 5, 300, 1, 60_000, false,
+            false, null, null, null, null, null, null, null, null, null, null);
+        WorkspaceToolFactory toolFactory = mock(WorkspaceToolFactory.class);
+        when(toolFactory.resolve(anyString())).thenReturn(workspace);
+        when(toolFactory.registryFor(anyString(), anyList(), any(PlanSink.class))).thenAnswer(inv -> {
+            ToolRegistry reg = new ToolRegistry();
+            reg.register(new ReadFileTool(new PathValidator(workspace)));
+            return reg;
+        });
+        when(toolFactory.sessionExtras(anyString(), anyString())).thenReturn(List.of());
+        var commandTasks = new CommandTaskManager(workspace.resolve("commands"), mapper);
+        AgentRunPreparation preparation =
+            new AgentRunPreparation(sessions, toolFactory, properties, new TaskControlService(mapper, dataDir),
+                commandTasks, new RunSnapshotService(mapper, dataDir), new InMemoryPlanRepository(), mapper,
+                new SkillService(new SkillProperties(false, null), properties, dataDir));
+        preparation.setDataDir(dataDir);
+        preparation.setAttachmentService(attachmentService);
+
+        try {
+            var prepared = preparation.prepare(new AgentRunPreparation.PreparationInput(sessionA, "run_attach", "查看附件",
+                null, false, List.of(), false, null, false, Set.of(), List.of()), (items, explanation) -> {
+                }, ignored -> {
+                });
+            ReadFileTool reader = (ReadFileTool)prepared.tools().find(ToolNames.READ_FILE).orElseThrow();
+            String own = reader.execute(Map.of("path", fileA.toString()));
+            assertTrue(own.contains("session-a-body"), own);
+            String other = reader.execute(Map.of("path", fileB.toString()));
+            assertTrue(other.startsWith("ERROR:"), other);
+            assertFalse(other.contains("session-b-secret"), other);
+        } finally {
+            commandTasks.close();
+        }
     }
 }

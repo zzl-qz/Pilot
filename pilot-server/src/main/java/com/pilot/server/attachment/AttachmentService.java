@@ -116,6 +116,7 @@ public class AttachmentService {
     public Prepared prepare(String sessionId, String content, List<Inbound> inbound, List<Integer> positions) {
         String body = Copies.text(content);
         if (inbound == null || inbound.isEmpty()) {
+            Checks.isTrue(!body.isBlank(), () -> new IllegalArgumentException("消息正文和附件不能同时为空"));
             return new Prepared(body, List.of(), List.of());
         }
         Checks.isTrue(inbound.size() <= limits.maxFiles(),
@@ -180,6 +181,9 @@ public class AttachmentService {
         if (text.toString().isBlank()) {
             text.append("请看随消息附上的文件：")
                 .append(attachments.stream().map(Attachment::name).collect(Collectors.joining("、")));
+        } else if (body.isBlank()) {
+            String fileNames = pending.stream().map(PendingAttachment::displayName).collect(Collectors.joining("、"));
+            text.insert(0, "请查看并处理随附文件：" + fileNames);
         }
         return new Prepared(text.toString(), List.copyOf(attachments), imagePositions);
     }
@@ -187,43 +191,95 @@ public class AttachmentService {
     private record EncodedAttachment(Inbound item, String raw) {
     }
 
-    /** 整批预检通过后才分配解码字节；长度包括 data URL 和空白，不能靠前缀绕过。 */
+    /** 整批预检通过后才分配解码字节；在单次扫描内校验编码长度、单文件字节上限与请求总字节上限，避免先分配超大内存再拒绝。 */
     private List<EncodedAttachment> preflight(List<Inbound> inbound) {
-        List<EncodedAttachment> encoded = new ArrayList<>();
-        long total = 0;
+        List<EncodedAttachment> encoded = new ArrayList<>(inbound.size());
+        long maxTotalEncoded = limits.maxTotalEncodedChars(inbound.size());
+        long totalEncoded = 0;
+        long totalBytes = 0;
         for (Inbound item : inbound) {
             Checks.isTrue(item != null && item.dataBase64() != null, () -> new IllegalArgumentException("附件缺少文件内容"));
             String raw = item.dataBase64();
             Checks.isTrue(raw.length() <= limits.maxEncodedFileChars(),
                 () -> new IllegalArgumentException("附件「" + item.name() + "」超过单文件编码长度预算"));
-            raw = raw.strip();
-            Checks.isTrue(!raw.isEmpty(), () -> new IllegalArgumentException("附件「" + item.name() + "」内容为空"));
-            if (raw.startsWith("data:")) {
-                int comma = raw.indexOf(',');
-                Checks.isTrue(comma >= 0 && raw.substring(0, comma).endsWith(";base64"),
-                    () -> new IllegalArgumentException("附件「" + item.name() + "」不是合法的 base64 data URL"));
-                raw = raw.substring(comma + 1);
-            }
-            raw = raw.replaceAll("[ \t\r\n]", "");
-            int padding = raw.endsWith("==") ? 2 : raw.endsWith("=") ? 1 : 0;
-            int symbols = raw.length() - padding;
-            Checks.isTrue(symbols % 4 != 1 && (padding == 0 || raw.length() % 4 == 0),
-                () -> new IllegalArgumentException("附件「" + item.name() + "」不是合法的 base64"));
-            for (int index = 0; index < symbols; index++) {
-                char ch = raw.charAt(index);
-                Checks.isTrue(ch >= 'A' && ch <= 'Z' || ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9' || ch == '+'
-                    || ch == '/', () -> new IllegalArgumentException("附件「" + item.name() + "」不是合法的 base64"));
-            }
-            long bytes = symbols * 6L / 8L;
-            Checks.isTrue(bytes > 0, () -> new IllegalArgumentException("附件「" + item.name() + "」是空文件，无法添加"));
-            Checks.isTrue(bytes <= limits.maxFileBytes(), () -> new IllegalArgumentException(
-                "附件「" + item.name() + "」超过单文件上限（" + humanBytes(limits.maxFileBytes()) + "）"));
-            total += bytes;
-            Checks.isTrue(total <= limits.maxTotalBytes(),
+            totalEncoded += raw.length();
+            Checks.isTrue(totalEncoded <= maxTotalEncoded,
                 () -> new IllegalArgumentException("附件总大小超过单条消息上限（" + humanBytes(limits.maxTotalBytes()) + "）"));
-            encoded.add(new EncodedAttachment(item, raw));
+
+            int start = 0;
+            int end = raw.length();
+            while (start < end && Character.isWhitespace(raw.charAt(start))) {
+                start++;
+            }
+            while (end > start && Character.isWhitespace(raw.charAt(end - 1))) {
+                end--;
+            }
+            Checks.isTrue(start < end, () -> new IllegalArgumentException("附件「" + item.name() + "」内容为空"));
+            if (raw.regionMatches(start, "data:", 0, 5)) {
+                int comma = raw.indexOf(',', start);
+                Checks.isTrue(comma >= 0 && comma < end && raw.substring(start, comma).endsWith(";base64"),
+                    () -> new IllegalArgumentException("附件「" + item.name() + "」不是合法的 base64 data URL"));
+                start = comma + 1;
+            }
+
+            Base64Scan scan = scanBase64Payload(raw, start, end, item.name());
+            long estimatedBytes = scan.symbols() * 6L / 8L;
+            Checks.isTrue(estimatedBytes > 0, () -> new IllegalArgumentException("附件「" + item.name() + "」是空文件，无法添加"));
+            Checks.isTrue(estimatedBytes <= limits.maxFileBytes(), () -> new IllegalArgumentException(
+                "附件「" + item.name() + "」超过单文件上限（" + humanBytes(limits.maxFileBytes()) + "）"));
+            totalBytes += estimatedBytes;
+            Checks.isTrue(totalBytes <= limits.maxTotalBytes(),
+                () -> new IllegalArgumentException("附件总大小超过单条消息上限（" + humanBytes(limits.maxTotalBytes()) + "）"));
+
+            String cleanPayload = extractCleanBase64(raw, start, end, scan);
+            encoded.add(new EncodedAttachment(item, cleanPayload));
         }
         return encoded;
+    }
+
+    private record Base64Scan(int nonWhitespace, int symbols, boolean hasWhitespace) {
+    }
+
+    private static Base64Scan scanBase64Payload(String raw, int start, int end, String name) {
+        int nonWhitespace = 0;
+        int padding = 0;
+        boolean hasWhitespace = false;
+        for (int index = start; index < end; index++) {
+            char ch = raw.charAt(index);
+            if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') {
+                hasWhitespace = true;
+                continue;
+            }
+            if (ch == '=') {
+                padding++;
+                Checks.isTrue(padding <= 2, () -> new IllegalArgumentException("附件「" + name + "」不是合法的 base64"));
+                nonWhitespace++;
+                continue;
+            }
+            Checks.isTrue(padding == 0, () -> new IllegalArgumentException("附件「" + name + "」不是合法的 base64"));
+            Checks.isTrue(
+                ch >= 'A' && ch <= 'Z' || ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9' || ch == '+' || ch == '/',
+                () -> new IllegalArgumentException("附件「" + name + "」不是合法的 base64"));
+            nonWhitespace++;
+        }
+        int symbols = nonWhitespace - padding;
+        Checks.isTrue(symbols % 4 != 1 && (padding == 0 || nonWhitespace % 4 == 0),
+            () -> new IllegalArgumentException("附件「" + name + "」不是合法的 base64"));
+        return new Base64Scan(nonWhitespace, symbols, hasWhitespace);
+    }
+
+    private static String extractCleanBase64(String raw, int start, int end, Base64Scan scan) {
+        if (!scan.hasWhitespace()) {
+            return start == 0 && end == raw.length() ? raw : raw.substring(start, end);
+        }
+        StringBuilder compact = new StringBuilder(scan.nonWhitespace());
+        for (int index = start; index < end; index++) {
+            char ch = raw.charAt(index);
+            if (ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n') {
+                compact.append(ch);
+            }
+        }
+        return compact.toString();
     }
 
     public record DisplayAttachment(String name, String mimeType, String url) {
@@ -358,7 +414,7 @@ public class AttachmentService {
         int headChars = Math.max(1, (int)(inlineMaxChars * 0.7));
         int tailChars = Math.max(1, inlineMaxChars - headChars);
         return "[附件 " + name + " (" + mime + ")]\n" + text.substring(0, headChars) + "\n…（正文过长：共 " + text.length()
-            + " 字符，保留头尾、省略中段。原文件已保存到 " + savedPath + "，可用 read_attachment 读取全文）\n"
+            + " 字符，保留头尾、省略中段。原文件已保存到 " + savedPath + "，可用 read_attachment 读取全文，或用 read_file 只读查看）\n"
             + text.substring(text.length() - tailChars) + "\n[附件结束 " + name + "]";
     }
 

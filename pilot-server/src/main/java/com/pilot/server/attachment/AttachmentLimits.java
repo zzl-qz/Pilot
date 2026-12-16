@@ -60,6 +60,12 @@ public class AttachmentLimits {
         return ((maxFileBytes + 2L) / 3L) * 4L + 1024L;
     }
 
+    /** 整批附件解码前的编码字符总预算，防止在解码分配前累积超大请求体。 */
+    public long maxTotalEncodedChars(int fileCount) {
+        int count = Math.max(1, Math.min(fileCount, maxFiles));
+        return ((maxTotalBytes + 2L) / 3L) * 4L + count * 1024L;
+    }
+
     public long maxRequestBytes() {
         return ((maxTotalBytes + 2L) / 3L) * 4L + maxFiles * 1024L + 2_000_000L;
     }

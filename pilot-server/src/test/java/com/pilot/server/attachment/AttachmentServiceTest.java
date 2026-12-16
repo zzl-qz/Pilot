@@ -542,6 +542,66 @@ class AttachmentServiceTest {
         assertFalse(Files.exists(service.sessionDir("ses_corrupt")), "任一图片失败时不得在磁盘写入同批其他附件");
     }
 
+    @Test
+    void allowsStandaloneBinaryDocumentsAndRejectsPureEmptyMessage() throws IOException {
+        AttachmentService service = new AttachmentService(root);
+
+        IllegalArgumentException emptyErr =
+            assertThrows(IllegalArgumentException.class, () -> service.prepare("ses_empty", "   ", List.of()));
+        assertTrue(emptyErr.getMessage().contains("不能同时为空"), emptyErr.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> service.prepare("ses_empty", "", null));
+
+        byte[] xlsxBytes = new byte[] {'P', 'K', 3, 4, 0, 1, 2, 3};
+        AttachmentService.Prepared prepared = service.prepare("ses_xlsx", "  ",
+            List.of(new AttachmentService.Inbound("报表.xlsx",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                Base64.getEncoder().encodeToString(xlsxBytes))));
+
+        assertTrue(prepared.content().startsWith("请查看并处理随附文件：报表.xlsx"), prepared.content());
+        assertTrue(prepared.content().contains("已保存到"), prepared.content());
+        assertTrue(prepared.content().contains("read_attachment"), prepared.content());
+        Path saved = Path.of(prepared.content().split("已保存到 ")[1].split("，")[0].trim());
+        assertTrue(Files.isRegularFile(saved));
+        assertEquals(xlsxBytes.length, Files.size(saved));
+    }
+
+    @Test
+    void rejectsOversizedWhitespacePaddedAndCumulativeEncodedBatchesBeforeDecoding() {
+        AttachmentService service = new AttachmentService(root, new AttachmentLimits(4, 100, 150, 20_000));
+        // 超过单文件字节上限（即使嵌入大量空白换行）必须在解码前拦截
+        String padded = "AAAA\n".repeat(40);
+        IllegalArgumentException singleErr = assertThrows(IllegalArgumentException.class, () -> service
+            .prepare("ses_pre", "检查", List.of(new AttachmentService.Inbound("big.txt", "text/plain", padded))));
+        assertTrue(singleErr.getMessage().contains("单文件上限"), singleErr.getMessage());
+        assertFalse(Files.exists(service.sessionDir("ses_pre")));
+
+        // 多文件累计超过总字节上限，整批在解码前拦截且零落盘
+        String chunk = Base64.getEncoder().encodeToString(new byte[80]);
+        IllegalArgumentException totalErr = assertThrows(IllegalArgumentException.class,
+            () -> service.prepare("ses_batch", "检查",
+                List.of(new AttachmentService.Inbound("a.bin", "application/octet-stream", chunk),
+                    new AttachmentService.Inbound("b.bin", "application/octet-stream", chunk))));
+        assertTrue(totalErr.getMessage().contains("总大小"), totalErr.getMessage());
+        assertFalse(Files.exists(service.sessionDir("ses_batch")));
+    }
+
+    @Test
+    void truncatedLongTextPreservesCompleteOriginalFileAndMentionsReadTools() throws IOException {
+        AttachmentService service =
+            new AttachmentService(root, new AttachmentLimits(64, 2 * 1024 * 1024, 10 * 1024 * 1024, 80));
+        String middle = "UNIQUE_MIDDLE_TOKEN_987654321";
+        String fullText = "START_PART_" + "a".repeat(120) + middle + "b".repeat(120) + "_END_PART";
+
+        AttachmentService.Prepared prepared = service.prepare("ses_longtxt", "",
+            List.of(new AttachmentService.Inbound("trace.log", "text/plain", base64(fullText))));
+
+        assertTrue(prepared.content().startsWith("请查看并处理随附文件：trace.log"), prepared.content());
+        assertFalse(prepared.content().contains(middle), "中段应被省略");
+        assertTrue(prepared.content().contains("read_file"), "截断提示应指引可用 read_file 回查原件：" + prepared.content());
+        Path saved = Path.of(prepared.content().split("已保存到 ")[1].split("，")[0].trim());
+        assertEquals(fullText, Files.readString(saved, StandardCharsets.UTF_8), "落盘原件必须完整保留被截断中段");
+    }
+
     private static String validOpaquePngBase64(int width, int height) throws IOException {
         BufferedImage img = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
         var g = img.createGraphics();

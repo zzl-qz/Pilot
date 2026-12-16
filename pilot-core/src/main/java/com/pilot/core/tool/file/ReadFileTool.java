@@ -5,6 +5,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.Charset;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -21,6 +23,7 @@ import com.pilot.core.tool.runtime.ReadGuard;
 import com.pilot.core.tool.runtime.ReadTracker;
 import com.pilot.core.util.Texts;
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.core.workspace.WorkspaceViolationException;
 import com.pilot.kit.schema.Param;
 import com.pilot.kit.tool.ToolMeta;
 
@@ -45,6 +48,7 @@ public final class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.
 
     private final PathValidator paths;
     private final ReadGuard reads;
+    private volatile Path readOnlyAttachmentRoot;
 
     public ReadFileTool(PathValidator paths) {
         this(paths, ReadGuard.allowAll());
@@ -54,6 +58,20 @@ public final class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.
         super(Args.class);
         this.paths = paths;
         this.reads = reads == null ? ReadGuard.allowAll() : reads;
+    }
+
+    /**
+     * 绑定当前会话专属的只读附件目录：仅放行 {@code read_file} 读取该目录内的普通文件；
+     * 严格拒绝 {@code ..} 路径穿越、符号链接逃逸与跨会话访问，绝不放宽 {@link PathValidator} 或写工具边界。
+     */
+    public ReadFileTool withReadOnlyAttachmentRoot(Path sessionAttachmentDir) {
+        this.readOnlyAttachmentRoot =
+            sessionAttachmentDir == null ? null : sessionAttachmentDir.toAbsolutePath().normalize();
+        return this;
+    }
+
+    public Path readOnlyAttachmentRoot() {
+        return readOnlyAttachmentRoot;
     }
 
     public ReadGuard guard() {
@@ -86,8 +104,9 @@ public final class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.
         String rawPath = args == null ? null : args.path();
         if (rawPath != null) {
             try {
-                Path file = paths.resolve(rawPath);
-                String denied = deniedReadMessage(rawPath, file);
+                ResolvedTarget target = resolveForRead(rawPath);
+                Path file = target.file();
+                String denied = deniedReadMessage(rawPath, target);
                 if (denied != null) {
                     return ToolResult.text(denied);
                 }
@@ -127,17 +146,18 @@ public final class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.
         }
         int startLine = requestedStart == null ? 1 : requestedStart;
         int lineCount = Math.min(requestedCount == null ? DEFAULT_LINES : requestedCount, MAX_LINES);
-        Path file;
+        ResolvedTarget target;
         try {
-            file = paths.resolve(rawPath);
+            target = resolveForRead(rawPath);
         } catch (RuntimeException e) {
             return "ERROR: " + e.getMessage();
         }
-        String denied = deniedReadMessage(rawPath, file);
+        Path file = target.file();
+        String denied = deniedReadMessage(rawPath, target);
         if (denied != null) {
             return denied;
         }
-        String displayPath = paths.display(file);
+        String displayPath = target.attachment() ? file.toString() : paths.display(file);
         if (!Files.exists(file)) {
             return "ERROR: 文件不存在: " + rawPath;
         }
@@ -148,7 +168,7 @@ public final class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.
             if (looksBinary(file)) {
                 return "ERROR: 二进制文件，无法读取: " + rawPath;
             }
-            String seen = reads.observationStamp(file);
+            String seen = target.attachment() ? "" : reads.observationStamp(file);
             ReadGuard.ReadCoverage coverage =
                 seen.isEmpty() ? ReadGuard.ReadCoverage.NONE : reads.checkDelivered(file, seen, startLine, lineCount);
             String reuse = "";
@@ -181,8 +201,8 @@ public final class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.
             }
             boolean showAnchors = Boolean.TRUE.equals(args == null ? null : args.show_anchors());
             ReadResult slice = readSlice(file, startLine, lineCount, showAnchors);
-            // 实际返回文件行，或文件本身为 0 字节空文件（如 __init__.py）时，均记录观察态以允许编辑/删除；越界读取仍不解锁。
-            if (slice.hasLines() || slice.totalLines() == 0) {
+            // 实际返回文件行，或文件本身为 0 字节空文件（如 __init__.py）时，均记录观察态以允许编辑/删除；越界读取与只读附件不解锁写操作。
+            if (!target.attachment() && (slice.hasLines() || slice.totalLines() == 0)) {
                 if (!reads.observedRead(file, seen, slice.startLine(), slice.endLine(), slice.totalLines())) {
                     return "ERROR: 读取期间文件已变化，请重新 read_file 核对原文: " + rawPath;
                 }
@@ -201,7 +221,117 @@ public final class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.
         }
     }
 
-    private String deniedReadMessage(String rawPath, Path file) {
+    private record ResolvedTarget(Path file, boolean attachment) {
+    }
+
+    private ResolvedTarget resolveForRead(String rawPath) {
+        try {
+            return new ResolvedTarget(paths.resolve(rawPath), false);
+        } catch (WorkspaceViolationException workspaceError) {
+            Path attachmentRoot = this.readOnlyAttachmentRoot;
+            if (attachmentRoot == null) {
+                throw workspaceError;
+            }
+            return new ResolvedTarget(resolveReadOnlyAttachment(rawPath, attachmentRoot, workspaceError), true);
+        }
+    }
+
+    /**
+     * 解析当前会话专属的只读附件路径：
+     * 仅接受绝对路径，显式禁止 {@code ..} 路径段，禁止符号链接文件及目录软链逃逸，禁止越出当前会话目录。
+     */
+    private static Path resolveReadOnlyAttachment(String rawPath, Path attachmentRoot,
+        WorkspaceViolationException fallbackError) {
+        String trimmed = rawPath == null ? "" : rawPath.strip();
+        Path given = parseAbsoluteAttachmentPath(trimmed, attachmentRoot, fallbackError);
+        Path realRoot = resolveAttachmentRealRoot(attachmentRoot, fallbackError);
+        Path relative = relativizeUnderAttachmentRoot(given.normalize(), attachmentRoot, realRoot, fallbackError);
+        if (relative.getNameCount() == 0 || relative.toString().isEmpty()) {
+            return realRoot;
+        }
+        Path cursor = walkWithoutSymlinks(realRoot, relative, trimmed);
+        if (!Files.exists(cursor, LinkOption.NOFOLLOW_LINKS)) {
+            return cursor;
+        }
+        try {
+            Path realTarget = cursor.toRealPath();
+            if (!realTarget.startsWith(realRoot)) {
+                throw new WorkspaceViolationException("路径超出当前会话附件目录: " + trimmed);
+            }
+            return realTarget;
+        } catch (IOException e) {
+            throw new WorkspaceViolationException("无法验证会话附件路径: " + trimmed);
+        }
+    }
+
+    private static Path parseAbsoluteAttachmentPath(String trimmed, Path attachmentRoot,
+        WorkspaceViolationException fallbackError) {
+        if (trimmed.isEmpty()) {
+            throw fallbackError;
+        }
+        Path given;
+        try {
+            given = attachmentRoot.getFileSystem().getPath(trimmed);
+        } catch (InvalidPathException e) {
+            throw fallbackError;
+        }
+        if (!given.isAbsolute()) {
+            throw fallbackError;
+        }
+        for (int i = 0; i < given.getNameCount(); i++) {
+            if ("..".equals(given.getName(i).toString())) {
+                throw new WorkspaceViolationException("路径超出工作区或包含禁止的父目录穿越: " + trimmed);
+            }
+        }
+        return given;
+    }
+
+    private static Path resolveAttachmentRealRoot(Path attachmentRoot, WorkspaceViolationException fallbackError) {
+        if (!Files.isDirectory(attachmentRoot, LinkOption.NOFOLLOW_LINKS)) {
+            throw fallbackError;
+        }
+        try {
+            return attachmentRoot.toRealPath();
+        } catch (IOException e) {
+            throw fallbackError;
+        }
+    }
+
+    private static Path relativizeUnderAttachmentRoot(Path normalized, Path attachmentRoot, Path realRoot,
+        WorkspaceViolationException fallbackError) {
+        if (normalized.startsWith(realRoot)) {
+            return realRoot.relativize(normalized);
+        }
+        if (normalized.startsWith(attachmentRoot)) {
+            return attachmentRoot.relativize(normalized);
+        }
+        throw fallbackError;
+    }
+
+    private static Path walkWithoutSymlinks(Path realRoot, Path relative, String trimmed) {
+        Path cursor = realRoot;
+        for (int i = 0; i < relative.getNameCount(); i++) {
+            String segment = relative.getName(i).toString();
+            if (segment.isEmpty() || ".".equals(segment) || "..".equals(segment)) {
+                throw new WorkspaceViolationException("路径超出工作区或包含禁止的父目录穿越: " + trimmed);
+            }
+            cursor = cursor.resolve(segment);
+            if (Files.exists(cursor, LinkOption.NOFOLLOW_LINKS) && Files.isSymbolicLink(cursor)) {
+                throw new WorkspaceViolationException("拒绝通过符号链接读取会话附件: " + trimmed);
+            }
+        }
+        return cursor;
+    }
+
+    private String deniedReadMessage(String rawPath, ResolvedTarget target) {
+        if (target.attachment()) {
+            Path name = target.file().getFileName();
+            if (name != null && SensitiveFileGuard.isSensitivePath(name.toString())) {
+                return "ERROR: 拒绝读取敏感凭据或密钥文件: " + rawPath + "（受 SensitiveFileGuard 保护）";
+            }
+            return null;
+        }
+        Path file = target.file();
         SensitiveFileGuard.Decision decision = SensitiveFileGuard.forWorkspace(paths.root()).checkFile(rawPath, file);
         if (!decision.blocked()) {
             return null;
