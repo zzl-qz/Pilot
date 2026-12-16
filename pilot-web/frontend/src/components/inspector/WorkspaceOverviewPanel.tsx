@@ -6,11 +6,13 @@ import {
   alertKindLabel, connectionLabel, handoffStatusLabel, openFor, readBoard,
   requestStatusLabel, sessionStatusLabel
 } from '../../lib/coordination/board.js';
+import { isDelegationOrWatchdogEvent } from '../../lib/coordination/delegation.js';
 import type { CoordinationBoard, CoordinationSessionView } from '../../types/coordination.js';
 import { ActionButton } from '../ui/ActionButton.js';
 import { EmptyState } from '../ui/EmptyState.js';
 import { PanelHeader } from '../ui/PanelHeader.js';
 import { StatusPill, type StatusPillTone } from '../ui/StatusPill.js';
+import { DelegationWatchdogSection } from './DelegationWatchdogSection.js';
 import './inspector.css';
 
 /** 一批事件合成一次重读：短时间内的多次改动不该每次都整块拉取看板。 */
@@ -46,6 +48,7 @@ export function WorkspaceOverviewPanel() {
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [epoch, setEpoch] = useState(0);
+  const [delegationEpoch, setDelegationEpoch] = useState(0);
   const [feed, setFeed] = useState<CoordinationFeedState | null>(null);
   const [target, setTarget] = useState('');
   const [reason, setReason] = useState('');
@@ -83,6 +86,7 @@ export function WorkspaceOverviewPanel() {
   useEffect(() => {
     if (!workspace) return;
     let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+    let delegationTimer: ReturnType<typeof setTimeout> | null = null;
     const refreshSoon = () => {
       if (refreshTimer) clearTimeout(refreshTimer);
       refreshTimer = setTimeout(() => {
@@ -90,12 +94,25 @@ export function WorkspaceOverviewPanel() {
         setEpoch((value) => value + 1);
       }, EVENT_REFRESH_MS);
     };
+    const refreshDelegationSoon = () => {
+      if (delegationTimer) clearTimeout(delegationTimer);
+      delegationTimer = setTimeout(() => {
+        delegationTimer = null;
+        setDelegationEpoch((value) => value + 1);
+      }, EVENT_REFRESH_MS);
+    };
     const stream = createCoordinationFeed({
       url: (cursor) => `/api/workspace/events?workspace=${encodeURIComponent(workspace)}`
         + (sessionId ? `&session=${encodeURIComponent(sessionId)}` : '') + `&after=${cursor}`,
       createSource: (url) => new EventSource(url),
-      onEvent: () => refreshSoon(),
-      onReset: () => refreshSoon(),
+      onEvent: (frame) => {
+        refreshSoon();
+        if (isDelegationOrWatchdogEvent(frame.type)) refreshDelegationSoon();
+      },
+      onReset: () => {
+        refreshSoon();
+        refreshDelegationSoon();
+      },
       onState: (state) => setFeed({ ...state })
     });
     feedRef.current = stream;
@@ -103,6 +120,7 @@ export function WorkspaceOverviewPanel() {
     setFeed({ ...stream.state() });
     return () => {
       if (refreshTimer) clearTimeout(refreshTimer);
+      if (delegationTimer) clearTimeout(delegationTimer);
       stream.stop();
       feedRef.current = null;
     };
@@ -182,7 +200,16 @@ export function WorkspaceOverviewPanel() {
             {feed && feed.status !== 'live' && feed.status !== 'idle' && (
               <ActionButton size="xs" variant="secondary" label="重连" disabled={busy} onClick={() => feedRef.current?.retry()} />
             )}
-            <ActionButton size="xs" variant="ghost" label="刷新" disabled={loading} onClick={() => setEpoch((value) => value + 1)} />
+            <ActionButton
+              size="xs"
+              variant="ghost"
+              label="刷新"
+              disabled={loading}
+              onClick={() => {
+                setEpoch((value) => value + 1);
+                setDelegationEpoch((value) => value + 1);
+              }}
+            />
           </span>
         }
       />
@@ -210,6 +237,13 @@ export function WorkspaceOverviewPanel() {
           </ul>
         </section>
       )}
+      <DelegationWatchdogSection
+        workspace={workspace}
+        sessionId={sessionId}
+        refreshToken={delegationEpoch}
+        onJumpSession={(targetId) => void useStore.getState().activate(targetId)}
+        onChanged={() => setEpoch((value) => value + 1)}
+      />
       {!error && (
         <section className="overview-coord-block" data-testid="overview-locks">
           <h4>工作区写入锁</h4>
