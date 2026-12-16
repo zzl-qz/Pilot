@@ -19,13 +19,14 @@ import com.pilot.server.coordination.SessionDelegationOrchestrator.CollectResult
 import com.pilot.server.coordination.SessionDelegationOrchestrator.DelegationReport;
 import com.pilot.server.coordination.SessionDelegationOrchestrator.DelegationView;
 import com.pilot.server.coordination.SessionDelegationOrchestrator.DispatchRequest;
+import com.pilot.server.coordination.SessionDelegationOrchestrator.MergeResult;
 import com.pilot.server.coordination.SessionDelegationOrchestrator.SteerResult;
 
 /**
- * {@code delegate_session}：主会话专属的多会话主从派发、巡检、纠偏、收集与取消工具。
+ * {@code delegate_session}：主会话专属的多会话主从派发、巡检、纠偏、收集、合并与取消工具。
  *
  * <p>权限边界：{@code status} / {@code collect} / {@code patrol} 为只读动作；
- * {@code dispatch} / {@code steer} / {@code cancel} 为写动作。
+ * {@code dispatch} / {@code steer} / {@code cancel} / {@code merge} 为写动作。
  */
 @ToolMeta(name = ToolNames.DELEGATE_SESSION, readOnly = false)
 public final class DelegateSessionTool extends BoundTool<DelegateSessionTool.Args> {
@@ -36,11 +37,13 @@ public final class DelegateSessionTool extends BoundTool<DelegateSessionTool.Arg
     public record Args(
         @Param(
             desc = "操作类型：dispatch 派发任务到已有或新建真实可见会话 | status 查看当前主会话委派态势与看门狗健康指标"
-                + " | collect 收集指定或全部子会话产出与变更清单 | steer 向执行会话发送实时纠偏指令 | cancel 取消委派并中止目标会话" + " | patrol 立即执行一次看门狗巡检",
+                + " | collect 收集指定或全部子会话产出与变更清单 | steer 向执行会话发送实时纠偏指令 | cancel 取消委派并中止目标会话"
+                + " | merge 安全合并已完成隔离 worktree 子会话分支到主工作区 | patrol 立即执行一次看门狗巡检",
             enumValues = {
-                "dispatch", "status", "collect", "steer", "cancel", "patrol"}) String action,
+                "dispatch", "status", "collect", "steer", "cancel", "merge", "patrol"}) String action,
         @Param(desc = "dispatch 时可选复用已有同作用域会话的 sessionId；留空则自动创建真实可见子会话", required = false) String worker_session_id,
-        @Param(desc = "collect / steer / cancel 时的委派 ID（collect 留空表示汇总全部子会话）", required = false) String delegation_id,
+        @Param(desc = "collect / steer / cancel / merge 时的委派 ID（collect 留空表示汇总全部子会话）",
+            required = false) String delegation_id,
         @Param(desc = "dispatch 时的任务与子会话标题", required = false) String title,
         @Param(desc = "dispatch 时的清晰任务目标", required = false) String objective,
         @Param(desc = "dispatch 时的验收标准与测试要求", required = false) String acceptance_criteria,
@@ -90,7 +93,8 @@ public final class DelegateSessionTool extends BoundTool<DelegateSessionTool.Arg
     public ToolResult executeResult(Args args) {
         String action = args == null || args.action() == null ? "" : args.action().trim().toLowerCase(Locale.ROOT);
         if (action.isEmpty()) {
-            return ToolResult.text("ERROR: action 不能为空（可选：dispatch / status / collect / steer / cancel / patrol）");
+            return ToolResult
+                .text("ERROR: action 不能为空（可选：dispatch / status / collect / steer / cancel / merge / patrol）");
         }
         try {
             return switch (action) {
@@ -99,6 +103,7 @@ public final class DelegateSessionTool extends BoundTool<DelegateSessionTool.Arg
                 case "collect" -> ToolResult.text(handleCollect(args));
                 case "steer" -> ToolResult.text(handleSteer(args));
                 case "cancel" -> ToolResult.text(handleCancel(args));
+                case "merge" -> ToolResult.text(handleMerge(args));
                 case "patrol" -> ToolResult.text(handlePatrol());
                 default -> ToolResult.text("ERROR: 不支持的 action=" + action);
             };
@@ -218,6 +223,26 @@ public final class DelegateSessionTool extends BoundTool<DelegateSessionTool.Arg
         DelegationView cancelled = orchestrator.cancel(masterSessionId, id, args.reason());
         return "已取消委派 " + cancelled.id() + "（执行会话 " + cancelled.workerSessionId() + " 已请求中止并释放文件占用，状态="
             + cancelled.status().name() + "）。";
+    }
+
+    private String handleMerge(Args args) {
+        String id = args.delegation_id() == null ? "" : args.delegation_id().strip();
+        if (id.isEmpty()) {
+            return "ERROR: merge 必须提供 delegation_id";
+        }
+        MergeResult res = orchestrator.merge(masterSessionId, id);
+        StringBuilder sb = new StringBuilder();
+        if (res.merged()) {
+            sb.append("已安全合并子会话 worktree 分支：\n");
+            sb.append("- 分支: ").append(res.branch()).append(" → ").append(res.targetBranch()).append('\n');
+            sb.append("- 摘要: ").append(res.summary());
+        } else {
+            sb.append("CONFLICT: 合并子会话 worktree 分支存在冲突，已自动执行 git merge --abort 恢复主工作区干净状态：\n");
+            sb.append("- 分支: ").append(res.branch()).append(" → ").append(res.targetBranch()).append('\n');
+            sb.append("- 冲突文件: ").append(String.join(", ", res.conflictFiles())).append('\n');
+            sb.append("- 说明: ").append(res.summary());
+        }
+        return sb.toString();
     }
 
     private String handlePatrol() {

@@ -6,4 +6,5 @@
 - `collect`（只读）：收集指定 `delegation_id` 或全部子会话的最新产出摘要、变更文件清单、验证状态与看门狗计数；
 - `steer`：向指定 `delegation_id` 的执行会话发送实时纠偏指令（`message`，运行中实时注入，空闲时启动新一轮继续执行）；
 - `cancel`：取消指定 `delegation_id` 委派（附可选 `reason`），立即中止运行中的执行会话并释放其文件占用；
+- `merge`：安全合并已完成且启用独立 worktree 的 `delegation_id` 子会话分支到主工作区当前分支（冲突时自动 `git merge --abort` 恢复干净并返回冲突文件清单）；
 - `patrol`（只读）：立即触发一次全局看门狗巡检并返回最新巡检记录。

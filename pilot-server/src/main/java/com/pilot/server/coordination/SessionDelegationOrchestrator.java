@@ -6,6 +6,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.locks.ReentrantLock;
 
 import org.springframework.beans.factory.ObjectProvider;
@@ -18,6 +19,9 @@ import com.pilot.core.coordination.SessionDelegation;
 import com.pilot.core.coordination.SessionDelegationService;
 import com.pilot.core.coordination.SessionDelegationService.CreateCommand;
 import com.pilot.core.coordination.SessionDelegationStatus;
+import com.pilot.core.coordination.WorkspaceEventDraft;
+import com.pilot.core.coordination.WorkspaceEventPublisher;
+import com.pilot.core.coordination.WorkspaceEventType;
 import com.pilot.core.session.SessionService;
 import com.pilot.core.session.model.Session;
 import com.pilot.core.session.model.SessionStatus;
@@ -25,10 +29,12 @@ import com.pilot.core.session.repository.ConversationRepository;
 import com.pilot.kit.util.Checks;
 import com.pilot.kit.util.Copies;
 import com.pilot.server.coordination.DelegationPatrolEngine.DeliveryMode;
+import com.pilot.server.coordination.DelegationPatrolEngine.WorktreeMergeOutcome;
 import com.pilot.server.coordination.DelegationPromptSupport.WorkerSnapshot;
 import com.pilot.server.git.GitWorktrees;
 import com.pilot.server.run.RunStarter;
 import com.pilot.server.run.RunStateTracker;
+import com.pilot.server.settings.AutonomySettingsStore;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -108,6 +114,11 @@ public class SessionDelegationOrchestrator {
     public record SteerResult(boolean delivered, DelegationView delegation) {
     }
 
+    /** 子会话独立 worktree 分支安全合并结果，与前端 6 字段契约精确对齐。 */
+    public record MergeResult(boolean merged, String branch, String targetBranch, String summary,
+        List<String> conflictFiles, DelegationView delegation) {
+    }
+
     /** 单条委派任务的完整收集报告（含最新回复摘要、改动文件与验证状态）。 */
     public record DelegationReport(DelegationView delegation, String workerStatus, String latestReplySummary,
         int changedFileCount, List<String> changedFiles, String verificationStatus, List<String> checks) {
@@ -154,6 +165,9 @@ public class SessionDelegationOrchestrator {
     private final Clock clock;
     private final DelegationPatrolEngine engine;
     private final ReentrantLock patrolLock = new ReentrantLock();
+    private final ReentrantLock mergeLock = new ReentrantLock();
+    private volatile WorkspaceEventPublisher events;
+    private volatile AutonomySettingsStore autonomySettings;
 
     @Autowired
     public SessionDelegationOrchestrator(SessionDelegationService delegations, SessionCoordinationService coordination,
@@ -282,6 +296,26 @@ public class SessionDelegationOrchestrator {
         return new SteerResult(true, toView(updated));
     }
 
+    @Autowired(required = false)
+    void useEvents(WorkspaceEventPublisher events) {
+        this.events = events;
+    }
+
+    @Autowired(required = false)
+    void useAutonomySettings(AutonomySettingsStore autonomySettings) {
+        this.autonomySettings = autonomySettings;
+    }
+
+    public SessionDelegationOrchestrator withEvents(WorkspaceEventPublisher events) {
+        this.events = events;
+        return this;
+    }
+
+    public SessionDelegationOrchestrator withAutonomySettings(AutonomySettingsStore autonomySettings) {
+        this.autonomySettings = autonomySettings;
+        return this;
+    }
+
     /** 取消委派：先鉴权落终态，再停止运行中的执行会话并释放其文件占用。 */
     public DelegationView cancel(String masterSessionId, String delegationId, String reason) {
         SessionDelegation cancelled = delegations.cancel(masterSessionId, delegationId, reason);
@@ -297,6 +331,66 @@ public class SessionDelegationOrchestrator {
         return toView(cancelled);
     }
 
+    /** 安全合并已完成隔离 worktree 子会话的分支到主工作区当前分支，冲突时自动 git merge --abort 保持主工作区干净。 */
+    public MergeResult merge(String masterSessionId, String delegationId) {
+        String cleanMaster =
+            Checks.isNotBlank(masterSessionId, () -> new IllegalArgumentException("masterSessionId must not be blank"));
+        String cleanDelegation =
+            Checks.isNotBlank(delegationId, () -> new IllegalArgumentException("delegationId must not be blank"));
+        mergeLock.lock();
+        try {
+            SessionDelegation current = delegations.find(cleanDelegation)
+                .orElseThrow(() -> new CoordinationRefusedException(CoordinationRefusedException.NOT_FOUND, null,
+                    cleanDelegation, "没有这个委派记录：" + cleanDelegation));
+            Checks.isTrue(cleanMaster.equals(current.masterSessionId()),
+                () -> new CoordinationRefusedException(CoordinationRefusedException.DENIED, current.masterSessionId(),
+                    current.id(), "只有主会话可以合并该委派分支：" + current.masterSessionId()));
+            Checks.isTrue(current.worktreeIsolated(),
+                () -> new IllegalArgumentException("该委派未启用独立 worktree 隔离，无法执行分支合并"));
+            Checks.isTrue(current.status() == SessionDelegationStatus.COMPLETED,
+                () -> new IllegalStateException("只有已完成（COMPLETED）的委派才允许合并分支，当前状态：" + current.status()));
+            RunStarter runs = runStarter();
+            Checks.isTrue(runs == null || runs.activeRun(current.workerSessionId()).isEmpty(),
+                () -> new IllegalStateException("子会话仍在运行中，请等待结束后再合并分支"));
+            Session master = sessions.find(cleanMaster)
+                .orElseThrow(() -> new CoordinationRefusedException(CoordinationRefusedException.NOT_FOUND, null, null,
+                    "没有这个主会话：" + cleanMaster));
+            Checks.isTrue(master.workspace() != null && !master.workspace().isBlank(),
+                () -> new IllegalArgumentException("主会话未绑定工作区，无法执行分支合并"));
+            Checks.isTrue(current.workspace() != null && !current.workspace().isBlank(),
+                () -> new IllegalArgumentException("委派记录缺少有效 worktree 工作区路径"));
+
+            WorktreeMergeOutcome outcome = DelegationPatrolEngine.mergeWorktreeBranch(Path.of(master.workspace()),
+                Path.of(current.workspace()), current.id());
+            publishMergeAuditEvent(current, outcome);
+            SessionDelegation latest = delegations.find(current.id()).orElse(current);
+            return new MergeResult(outcome.merged(), outcome.branch(), outcome.targetBranch(), outcome.summary(),
+                outcome.conflictFiles(), toView(latest));
+        } finally {
+            mergeLock.unlock();
+        }
+    }
+
+    private void publishMergeAuditEvent(SessionDelegation delegation, WorktreeMergeOutcome outcome) {
+        WorkspaceEventPublisher publisher = events;
+        if (publisher == null) {
+            return;
+        }
+        String action = outcome.merged() ? "merged" : "merge_conflict";
+        String subject = outcome.merged() ? "合并委派分支 " + outcome.branch() + " → " + outcome.targetBranch()
+            : "合并委派分支冲突并已回滚 " + outcome.branch() + " → " + outcome.targetBranch();
+        Map<String,
+            String> details = Map.of("delegationId", delegation.id(), "workerSessionId", delegation.workerSessionId(),
+                "action", action, "branch", outcome.branch(), "targetBranch", outcome.targetBranch(), "conflictCount",
+                Integer.toString(outcome.conflictFiles().size()));
+        try {
+            publisher.publish(new WorkspaceEventDraft(WorkspaceEventType.DELEGATION_UPDATED, delegation.projectId(),
+                delegation.masterSessionId(), delegation.workspace(), subject, details));
+        } catch (RuntimeException e) {
+            log.debug("发布委派分支合并审计事件失败：{}", e.getMessage());
+        }
+    }
+
     /** 事件驱动即时回调：当任意被委派的执行会话运行结束/失败/中断/待审批时即时同步并按需唤醒主会话。 */
     public PatrolSummary onSessionRunSettled(String sessionId) {
         if (sessionId == null || sessionId.isBlank()) {
@@ -307,9 +401,13 @@ public class SessionDelegationOrchestrator {
         if (active.isEmpty()) {
             return PatrolSummary.empty();
         }
+        AutonomySettingsStore store = autonomySettings;
+        Duration stallTimeout =
+            store != null ? Duration.ofSeconds(store.read().stallTimeoutSeconds()) : DEFAULT_STALL_TIMEOUT;
+        boolean autoWakeMaster = store == null || store.read().autoWakeMaster();
         patrolLock.lock();
         try {
-            return engine.patrolBatch(active, DEFAULT_STALL_TIMEOUT, true, false);
+            return engine.patrolBatch(active, stallTimeout, autoWakeMaster, false);
         } finally {
             patrolLock.unlock();
         }

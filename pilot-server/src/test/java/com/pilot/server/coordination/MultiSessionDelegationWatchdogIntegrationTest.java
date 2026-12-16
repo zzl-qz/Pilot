@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
@@ -49,10 +50,14 @@ import com.pilot.core.session.repository.memory.InMemorySessionRepository;
 import com.pilot.server.coordination.SessionDelegationOrchestrator.CollectResult;
 import com.pilot.server.coordination.SessionDelegationOrchestrator.DelegationView;
 import com.pilot.server.coordination.SessionDelegationOrchestrator.DispatchRequest;
+import com.pilot.server.coordination.SessionDelegationOrchestrator.MergeResult;
 import com.pilot.server.coordination.SessionDelegationOrchestrator.PatrolSummary;
 import com.pilot.server.coordination.SessionDelegationOrchestrator.RuntimeDeps;
 import com.pilot.server.coordination.SessionDelegationOrchestrator.SteerResult;
+import com.pilot.server.git.GitWorktrees;
 import com.pilot.server.run.RunStarter;
+import com.pilot.server.settings.AutonomySettingsStore;
+import com.pilot.server.settings.AutonomySettingsStore.AutonomySettingsUpdate;
 import com.pilot.server.store.PilotDataDir;
 
 import tools.jackson.databind.ObjectMapper;
@@ -193,22 +198,30 @@ class MultiSessionDelegationWatchdogIntegrationTest {
         final SessionDelegationService delegationService;
         final SessionDelegationOrchestrator orchestrator;
         final CoordinationWatchdog watchdog;
+        final AutonomySettingsStore autonomySettings;
+        final GitWorktrees worktrees;
         final Path repoDir;
 
         TestHarness(Path root) throws Exception {
             this.repoDir = Files.createDirectories(root.resolve("repo"));
-            Path dataDir = Files.createDirectories(root.resolve("data"));
+            Path dataDirPath = Files.createDirectories(root.resolve("data"));
+            PilotDataDir pilotDataDir = new PilotDataDir(dataDirPath.toString());
+            ObjectMapper mapper = new ObjectMapper();
             projects.create(PROJECT_ID, "多会话测试项目", List.of(repoDir.toString()), clock.instant());
-            this.delegationStore = new DelegationStateStore(new ObjectMapper(), new PilotDataDir(dataDir.toString()));
+            this.autonomySettings = new AutonomySettingsStore(pilotDataDir, mapper);
+            this.worktrees = new GitWorktrees(pilotDataDir);
+            this.delegationStore = new DelegationStateStore(mapper, pilotDataDir);
             this.coordination =
                 new SessionCoordinationService(sessionRepo, scopes, publisher, new CoordinationSnapshotStore.InMemory(),
                     new CoordinationSettings(id -> true, clock, Duration.ofMinutes(30), Duration.ofHours(12)));
             this.delegationService =
                 new SessionDelegationService(sessionRepo, scopes, publisher, delegationStore, clock);
             this.orchestrator = new SessionDelegationOrchestrator(delegationService, coordination, sessions,
-                new RuntimeDeps(runs, conversations, null, null, clock));
-            this.watchdog = new CoordinationWatchdog(coordination, orchestrator, delegationService, publisher, 15_000L,
-                180L, clock);
+                new RuntimeDeps(runs, conversations, null, worktrees, clock)).withEvents(publisher)
+                .withAutonomySettings(autonomySettings);
+            this.watchdog =
+                new CoordinationWatchdog(coordination, orchestrator, delegationService, publisher, 15_000L, 180L, clock)
+                    .withAutonomySettings(autonomySettings);
         }
 
         Session createVisibleSession(String title) {
@@ -507,5 +520,138 @@ class MultiSessionDelegationWatchdogIntegrationTest {
         h.clock.advance(Duration.ofSeconds(15));
         PatrolSummary thirdPatrol = h.orchestrator.patrolDelegations(Duration.ofSeconds(180), true);
         assertEquals(0, thirdPatrol.masterWakeupsTriggered(), "成功补发后再次巡检必须严格去重");
+    }
+
+    @Test
+    void mergesRealWorktreeBranchCleanlyAbortsOnConflictAndRejectsUnauthorized(@TempDir Path root) throws Exception {
+        TestHarness h = new TestHarness(root);
+        git(h.repoDir, "init", "-b", "main");
+        git(h.repoDir, "config", "user.name", "Pilot Test");
+        git(h.repoDir, "config", "user.email", "test@pilot.local");
+        Files.writeString(h.repoDir.resolve("shared.txt"), "line-1\n", StandardCharsets.UTF_8);
+        git(h.repoDir, "add", ".");
+        git(h.repoDir, "commit", "-m", "init repo");
+
+        Session master = h.createVisibleSession("主规划会话-合并");
+        Session other = h.createVisibleSession("旁观会话");
+
+        // 1. 成功合并隔离 worktree 分支 + 审计事件 + DelegateSessionTool(merge)
+        DelegationView okDel = h.orchestrator
+            .dispatch(DispatchRequest.of(master.id(), null, "新模块", "新增独立文件").withOptions(true, true, "", ""));
+        assertTrue(okDel.worktreeIsolated());
+        Path okWorktree = Path.of(okDel.workspace());
+        Files.writeString(okWorktree.resolve("added.txt"), "from-worktree\n", StandardCharsets.UTF_8);
+        git(okWorktree, "add", ".");
+        git(okWorktree, "commit", "-m", "feat: add added.txt");
+        h.completeWorker(okDel.workerSessionId(), "新增文件完成", List.of("added.txt"), List.of("ok"));
+        h.orchestrator.onSessionRunSettled(okDel.workerSessionId());
+        h.runs.finishSession(master.id());
+
+        // 非主会话越权合并拒绝
+        assertEquals(CoordinationRefusedException.DENIED,
+            assertThrows(CoordinationRefusedException.class, () -> h.orchestrator.merge(other.id(), okDel.id()))
+                .code());
+
+        // 主工作区脏改动时拒绝合并，不污染主工作区
+        Files.writeString(h.repoDir.resolve("shared.txt"), "dirty-uncommitted\n", StandardCharsets.UTF_8);
+        assertThrows(IllegalStateException.class, () -> h.orchestrator.merge(master.id(), okDel.id()));
+        git(h.repoDir, "checkout", "--", "shared.txt");
+
+        DelegateSessionTool tool = new DelegateSessionTool(h.orchestrator, h.watchdog, master.id());
+        assertFalse(tool.readOnly(Map.of("action", "merge")), "merge 必须为写操作");
+        String toolOut = tool.execute(Map.of("action", "merge", "delegation_id", okDel.id()));
+        assertTrue(toolOut.contains("已安全合并子会话 worktree 分支"), toolOut);
+        assertEquals("from-worktree\n", Files.readString(h.repoDir.resolve("added.txt"), StandardCharsets.UTF_8));
+        assertTrue(h.events.stream().anyMatch(
+            e -> e.type() == WorkspaceEventType.DELEGATION_UPDATED && "merged".equals(e.details().get("action"))));
+
+        // 2. 冲突场景：必须立即 git merge --abort 恢复主工作区干净状态并返回 conflictFiles
+        DelegationView conflictDel = h.orchestrator
+            .dispatch(DispatchRequest.of(master.id(), null, "冲突分支", "改同一行").withOptions(true, true, "", ""));
+        Path conflictWorktree = Path.of(conflictDel.workspace());
+        Files.writeString(conflictWorktree.resolve("shared.txt"), "worker-version\n", StandardCharsets.UTF_8);
+        git(conflictWorktree, "add", ".");
+        git(conflictWorktree, "commit", "-m", "worker edit shared.txt");
+        h.completeWorker(conflictDel.workerSessionId(), "改完 shared.txt", List.of("shared.txt"), List.of());
+        h.orchestrator.onSessionRunSettled(conflictDel.workerSessionId());
+        h.runs.finishSession(master.id());
+
+        Files.writeString(h.repoDir.resolve("shared.txt"), "master-version\n", StandardCharsets.UTF_8);
+        git(h.repoDir, "add", ".");
+        git(h.repoDir, "commit", "-m", "master edit shared.txt");
+
+        MergeResult conflictRes = h.orchestrator.merge(master.id(), conflictDel.id());
+        assertFalse(conflictRes.merged(), "冲突合并必须返回 merged=false");
+        assertEquals(List.of("shared.txt"), conflictRes.conflictFiles(), "必须精确列出冲突文件");
+        assertEquals("main", conflictRes.targetBranch());
+        assertTrue(conflictRes.branch().startsWith("pilot/wt_"));
+        assertTrue(conflictRes.summary().contains("git merge --abort"));
+        // 严查主工作区干净：无 MERGE_HEAD、无未提交脏态、无冲突标记
+        assertFalse(Files.exists(h.repoDir.resolve(".git").resolve("MERGE_HEAD")), "冲突回滚后绝不可残留 MERGE_HEAD");
+        assertEquals("", gitOutput(h.repoDir, "status", "--porcelain"), "冲突回滚后主工作区必须 100% 干净");
+        assertEquals("master-version\n", Files.readString(h.repoDir.resolve("shared.txt"), StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void watchdogAppliesAutonomySettingsDynamicallyWithoutRestart(@TempDir Path root) throws Exception {
+        TestHarness h = new TestHarness(root);
+        Session master = h.createVisibleSession("动态配置主会话");
+        DelegationView del = h.orchestrator.dispatch(DispatchRequest.of(master.id(), null, "配置子任务", "测试动态生效"));
+
+        // 1. 调整巡检周期为 30s：首次执行，+15s 跳过，+30s 执行；再动态降为 5s：+5s 立即执行
+        h.autonomySettings.update(new AutonomySettingsUpdate(null, null, true, 30_000L, 60L));
+        assertEquals(30_000L, h.watchdog.status().intervalMs());
+        assertEquals(60L, h.watchdog.status().stallTimeoutSeconds());
+        h.watchdog.patrol();
+        assertEquals(1L, h.watchdog.status().totalPatrols());
+
+        h.clock.advance(Duration.ofSeconds(15));
+        h.watchdog.patrol();
+        assertEquals(1L, h.watchdog.status().totalPatrols(), "未满动态 30s 间隔时定时巡检必须跳过");
+
+        h.clock.advance(Duration.ofSeconds(15));
+        h.watchdog.patrol();
+        assertEquals(2L, h.watchdog.status().totalPatrols(), "满 30s 间隔后定时巡检应立即执行");
+
+        h.autonomySettings.update(new AutonomySettingsUpdate(null, null, true, 5_000L, 60L));
+        h.clock.advance(Duration.ofSeconds(5));
+        h.watchdog.patrol();
+        assertEquals(3L, h.watchdog.status().totalPatrols(), "调小为 5s 后无需重启即可按 5s 生效");
+
+        // 2. 动态关闭 watchdogEnabled：定时巡检立刻停止
+        h.autonomySettings.update(new AutonomySettingsUpdate(null, null, false, null, null));
+        assertFalse(h.watchdog.status().enabled());
+        h.clock.advance(Duration.ofSeconds(30));
+        h.watchdog.patrol();
+        assertEquals(3L, h.watchdog.status().totalPatrols(), "关闭 watchdogEnabled 后定时巡检必须跳过");
+
+        // 3. 动态关闭 autoWakeMaster：子会话完成后不唤醒主会话；重新开启后自动补唤醒
+        h.autonomySettings.update(new AutonomySettingsUpdate(null, false, true, 5_000L, 60L));
+        h.completeWorker(del.workerSessionId(), "任务完成", List.of("A.java"), List.of("mvn test"));
+        assertEquals(0, h.orchestrator.onSessionRunSettled(del.workerSessionId()).masterWakeupsTriggered(),
+            "关闭 autoWakeMaster 时即时回调不得唤醒主会话");
+        assertEquals(0, h.watchdog.patrolNow().masterWakeupsTriggered(), "关闭 autoWakeMaster 时巡检不得唤醒主会话");
+
+        h.autonomySettings.update(new AutonomySettingsUpdate(null, true, true, 5_000L, 60L));
+        assertEquals(1, h.watchdog.patrolNow().masterWakeupsTriggered(), "重新开启 autoWakeMaster 后应立即唤醒主会话");
+    }
+
+    private static void git(Path dir, String... args) throws Exception {
+        List<String> cmd = new ArrayList<>();
+        cmd.add("git");
+        cmd.addAll(List.of(args));
+        Process p = new ProcessBuilder(cmd).directory(dir.toFile()).redirectErrorStream(true).start();
+        String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertEquals(0, p.waitFor(), "git failed: " + String.join(" ", cmd) + "\n" + out);
+    }
+
+    private static String gitOutput(Path dir, String... args) throws Exception {
+        List<String> cmd = new ArrayList<>();
+        cmd.add("git");
+        cmd.addAll(List.of(args));
+        Process p = new ProcessBuilder(cmd).directory(dir.toFile()).redirectErrorStream(true).start();
+        String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertEquals(0, p.waitFor(), "git failed: " + String.join(" ", cmd) + "\n" + out);
+        return out.strip();
     }
 }

@@ -20,6 +20,7 @@ import com.pilot.server.coordination.CoordinationWatchdog.WatchdogStatus;
 import com.pilot.server.coordination.SessionCoordinationController.Refusal;
 import com.pilot.server.coordination.SessionDelegationOrchestrator.DelegationView;
 import com.pilot.server.coordination.SessionDelegationOrchestrator.DispatchRequest;
+import com.pilot.server.coordination.SessionDelegationOrchestrator.MergeResult;
 import com.pilot.server.coordination.SessionDelegationOrchestrator.SteerResult;
 
 import lombok.RequiredArgsConstructor;
@@ -90,6 +91,12 @@ public class SessionDelegationController {
         touchPresence(sessionId);
         String reason = body == null ? "" : body.reason();
         return orchestrator.cancel(sessionId, delegationId, reason);
+    }
+
+    @PostMapping("/api/sessions/{sessionId}/delegations/{delegationId}/merge")
+    public MergeResult merge(@PathVariable String sessionId, @PathVariable String delegationId) {
+        touchPresence(sessionId);
+        return orchestrator.merge(sessionId, delegationId);
     }
 
     @GetMapping("/api/coordination/watchdog/status")
