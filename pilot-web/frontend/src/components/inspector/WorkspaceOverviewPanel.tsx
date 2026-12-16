@@ -13,6 +13,7 @@ import { EmptyState } from '../ui/EmptyState.js';
 import { PanelHeader } from '../ui/PanelHeader.js';
 import { StatusPill, type StatusPillTone } from '../ui/StatusPill.js';
 import { DelegationWatchdogSection } from './DelegationWatchdogSection.js';
+import { E2eReportPanel } from './E2eReportPanel.js';
 import './inspector.css';
 
 /** 一批事件合成一次重读：短时间内的多次改动不该每次都整块拉取看板。 */
@@ -241,8 +242,13 @@ export function WorkspaceOverviewPanel() {
         workspace={workspace}
         sessionId={sessionId}
         refreshToken={delegationEpoch}
+        availableSessions={sessions}
         onJumpSession={(targetId) => void useStore.getState().activate(targetId)}
         onChanged={() => setEpoch((value) => value + 1)}
+      />
+      <E2eReportPanel
+        sessionId={sessionId}
+        refreshToken={epoch + delegationEpoch}
       />
       {!error && (
         <section className="overview-coord-block" data-testid="overview-locks">
