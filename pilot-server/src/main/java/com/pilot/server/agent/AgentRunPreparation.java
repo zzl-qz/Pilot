@@ -20,6 +20,7 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
@@ -101,6 +102,9 @@ import com.pilot.server.browser.BrowserEvidenceService;
 import com.pilot.server.browser.BrowserRuntime;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.config.CompletionGateSettings;
+import com.pilot.server.coordination.CoordinationWatchdog;
+import com.pilot.server.coordination.DelegateSessionTool;
+import com.pilot.server.coordination.SessionDelegationOrchestrator;
 import com.pilot.server.git.GitWorktrees;
 import com.pilot.server.git.GitWorktrees.Created;
 import com.pilot.server.git.GitWorktrees.Handoff;
@@ -168,7 +172,7 @@ public final class AgentRunPreparation {
     private static final Set<String> PLAN_EXCLUDED_TOOLS =
         Set.of("propose_skill", "install_skill", ToolNames.PREPARE_RUNTIME, "stop_command", "command_input",
             ToolNames.MANAGE_SERVICE, ToolNames.RUN_E2E_SPEC, ToolNames.MERGE_AGENT_WORKTREE, ToolNames.BROWSER_AGENT,
-            ToolNames.RUN_PIPELINE, ToolNames.OFFICE, "browser", "mcp_call");
+            ToolNames.RUN_PIPELINE, ToolNames.OFFICE, ToolNames.DELEGATE_SESSION, "browser", "mcp_call");
 
     private final SessionService sessions;
     private final WorkspaceToolFactory toolFactory;
@@ -207,6 +211,10 @@ public final class AgentRunPreparation {
     private ContextMentionResolver contextMentions;
     private MemoryService memoryService;
     private SessionCoordinationService coordination;
+    private ObjectProvider<SessionDelegationOrchestrator> delegationOrchestratorProvider;
+    private ObjectProvider<CoordinationWatchdog> coordinationWatchdogProvider;
+    private SessionDelegationOrchestrator directDelegationOrchestrator;
+    private CoordinationWatchdog directCoordinationWatchdog;
     private RunRegistry runRegistry;
     private volatile CompletionGateSettings completionGateSettings;
     private volatile PermissionSettings permissionSettings;
@@ -307,6 +315,19 @@ public final class AgentRunPreparation {
     @Autowired(required = false)
     public void setCoordination(SessionCoordinationService coordination) {
         this.coordination = coordination;
+    }
+
+    @Autowired(required = false)
+    public void setDelegation(ObjectProvider<SessionDelegationOrchestrator> orchestrator,
+        ObjectProvider<CoordinationWatchdog> watchdog) {
+        this.delegationOrchestratorProvider = orchestrator;
+        this.coordinationWatchdogProvider = watchdog;
+    }
+
+    /** 测试直注入口：绕开 Spring ObjectProvider 直接装配多会话委派编排器与看门狗。 */
+    public void setDelegationDirect(SessionDelegationOrchestrator orchestrator, CoordinationWatchdog watchdog) {
+        this.directDelegationOrchestrator = orchestrator;
+        this.directCoordinationWatchdog = watchdog;
     }
 
     @Autowired(required = false)
@@ -868,6 +889,11 @@ public final class AgentRunPreparation {
             tools.register(new CoordinateSessionTool(coordination, workspaceOverview, sessions,
                 toolFactory.resolve(workspace), sessionId, ctx.peerNotifier(), negotiationGuard));
         }
+        SessionDelegationOrchestrator delegationOrchestrator = resolveDelegationOrchestrator();
+        if (!planMode && delegationOrchestrator != null && executionPermissionMode(ctx) != PermissionMode.READ_ONLY
+            && isMasterDelegationEligible(sessionId)) {
+            tools.register(new DelegateSessionTool(delegationOrchestrator, resolveCoordinationWatchdog(), sessionId));
+        }
         if (!planMode) {
             Path resolvedWorkspace = toolFactory.resolve(workspace);
             PathValidator e2ePaths = new PathValidator(resolvedWorkspace, extraRoots);
@@ -918,6 +944,20 @@ public final class AgentRunPreparation {
                     sandboxMode),
                 E2eRuntimeAdapters.browserAssertionExecutor(runBrowserBackend, serviceSessionId, subagentRunId,
                     childPaths, browserEvidence, healthListener)));
+    }
+
+    private boolean isMasterDelegationEligible(String sessionId) {
+        return sessions.find(sessionId).map(session -> !session.isSide()).orElse(false);
+    }
+
+    private SessionDelegationOrchestrator resolveDelegationOrchestrator() {
+        return directDelegationOrchestrator != null ? directDelegationOrchestrator
+            : (delegationOrchestratorProvider == null ? null : delegationOrchestratorProvider.getIfAvailable());
+    }
+
+    private CoordinationWatchdog resolveCoordinationWatchdog() {
+        return directCoordinationWatchdog != null ? directCoordinationWatchdog
+            : (coordinationWatchdogProvider == null ? null : coordinationWatchdogProvider.getIfAvailable());
     }
 
     /** Goal 或 AUTO 自主模式且非只读会话时开启本地回环自治围栏；外网/登录/支付/敏感文件/CDP 硬边界由 BrowserTool 强制保留。 */
@@ -1485,6 +1525,9 @@ public final class AgentRunPreparation {
         }
         if (coordination != null) {
             names.add(ToolNames.COORDINATE_SESSION);
+        }
+        if (!planMode && resolveDelegationOrchestrator() != null) {
+            names.add(ToolNames.DELEGATE_SESSION);
         }
         if (!planMode) {
             names.add(ToolNames.RUN_E2E_SPEC);

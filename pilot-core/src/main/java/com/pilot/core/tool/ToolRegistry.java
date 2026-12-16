@@ -34,13 +34,13 @@ public final class ToolRegistry implements AutoCloseable {
      * 低频与按需工具不进首轮请求的 schema，保持日常高频原语在首轮稳定可调用、低频工具按需激活，
      * 既避免日常文件/Git/命令状态激活中途打破 KV 前缀缓存，又防止冷门工具撑大首轮上下文。
      */
-    private static final Set<String> DEFERRED =
-        Set.of(ToolNames.OFFICE, ToolNames.BROWSER, ToolNames.BROWSER_AGENT, ToolNames.PREPARE_RUNTIME,
-            "local_resources", "publish_artifact", "mcp_tools", "mcp_call", "remember", "read_memory", "lsp",
-            "command_tasks", ToolNames.COMMAND_INPUT, "propose_skill", "install_skill", ToolNames.SEND_AGENT_MESSAGE,
-            ToolNames.WAIT_AGENTS, ToolNames.CLOSE_AGENT, ToolNames.MERGE_AGENT_WORKTREE, ToolNames.COORDINATE_SESSION,
-            ToolNames.SWARM_BOARD, ToolNames.RUN_PIPELINE, ToolNames.MAP_REDUCE, ToolNames.SEARCH_HISTORY,
-            ToolNames.SEARCH_MEMORY, "read_task_history", "workspace_overview", "process_list", "read_attachment");
+    private static final Set<String> DEFERRED = Set.of(ToolNames.OFFICE, ToolNames.BROWSER, ToolNames.BROWSER_AGENT,
+        ToolNames.PREPARE_RUNTIME, "local_resources", "publish_artifact", "mcp_tools", "mcp_call", "remember",
+        "read_memory", "lsp", "command_tasks", ToolNames.COMMAND_INPUT, "propose_skill", "install_skill",
+        ToolNames.SEND_AGENT_MESSAGE, ToolNames.WAIT_AGENTS, ToolNames.CLOSE_AGENT, ToolNames.MERGE_AGENT_WORKTREE,
+        ToolNames.COORDINATE_SESSION, ToolNames.DELEGATE_SESSION, ToolNames.SWARM_BOARD, ToolNames.RUN_PIPELINE,
+        ToolNames.MAP_REDUCE, ToolNames.SEARCH_HISTORY, ToolNames.SEARCH_MEMORY, "read_task_history",
+        "workspace_overview", "process_list", "read_attachment");
 
     /**
      * 主会话首轮延迟、但受 {@code AgentScope} 显式白名单约束的子代理与 review 模式仍可直接使用的低频工作区/搜索工具。

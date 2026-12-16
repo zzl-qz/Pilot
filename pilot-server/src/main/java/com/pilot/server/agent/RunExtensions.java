@@ -28,6 +28,7 @@ import com.pilot.core.tool.agent.AskUserTool;
 import com.pilot.core.tool.runtime.QuestionBroker;
 import com.pilot.server.config.CompletionGateSettings;
 import com.pilot.server.coordination.CoordinationEventRelay;
+import com.pilot.server.coordination.SessionDelegationOrchestrator;
 import com.pilot.server.desktop.DesktopViewportReset;
 import com.pilot.server.git.GitWorktrees;
 import com.pilot.server.interaction.InteractionHub;
@@ -59,6 +60,7 @@ public class RunExtensions {
     private final ObjectProvider<DesktopViewportReset> viewportReset;
     private final ObjectProvider<SubagentService> subagents;
     private final ObjectProvider<SessionCoordinationService> coordination;
+    private final ObjectProvider<SessionDelegationOrchestrator> delegationOrchestrator;
 
     private volatile CompletionGateSettings completionGateOverride;
 
@@ -75,6 +77,7 @@ public class RunExtensions {
         this.viewportReset = beanFactory.getBeanProvider(DesktopViewportReset.class);
         this.subagents = beanFactory.getBeanProvider(SubagentService.class);
         this.coordination = beanFactory.getBeanProvider(SessionCoordinationService.class);
+        this.delegationOrchestrator = beanFactory.getBeanProvider(SessionDelegationOrchestrator.class);
     }
 
     private RunExtensions() {
@@ -89,6 +92,7 @@ public class RunExtensions {
         this.viewportReset = null;
         this.subagents = null;
         this.coordination = null;
+        this.delegationOrchestrator = null;
     }
 
     /** 轻量单元测试使用的无外部协作者空实现。 */
@@ -191,6 +195,19 @@ public class RunExtensions {
         CoordinationEventRelay relay = resolve(coordinationEvents);
         if (relay != null) {
             relay.sessionEvent(sessionId, runId, event);
+        }
+    }
+
+    /** 任意被委派会话运行结束/失败/中断/进入待审批时即时同步委派状态并按需唤醒主会话。 */
+    public void onSessionRunSettled(String sessionId) {
+        SessionDelegationOrchestrator orchestrator = resolve(delegationOrchestrator);
+        if (orchestrator == null || sessionId == null || sessionId.isBlank()) {
+            return;
+        }
+        try {
+            orchestrator.onSessionRunSettled(sessionId);
+        } catch (RuntimeException e) {
+            log.warn("会话 {} 运行收尾触发委派状态同步失败：{}", sessionId, e.getMessage());
         }
     }
 

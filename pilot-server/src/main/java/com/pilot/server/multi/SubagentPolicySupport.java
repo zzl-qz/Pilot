@@ -27,11 +27,11 @@ import com.pilot.server.multi.SubagentLiveState.ExecutionPlan;
  * 子代理无状态策略与提示词辅助：权限作用域门、后台非交互门、提示词拼装、工具防递归过滤与结果摘要格式化。
  */
 final class SubagentPolicySupport {
-    private static final Set<String> FORBIDDEN_TOOLS =
-        Set.of(ToolNames.SPAWN_AGENT, ToolNames.SEND_AGENT_MESSAGE, ToolNames.WAIT_AGENTS, ToolNames.CLOSE_AGENT,
-            ToolNames.MERGE_AGENT_WORKTREE, ToolNames.COORDINATE_SESSION, ToolNames.RUN_PIPELINE, ToolNames.MAP_REDUCE,
-            ToolNames.PROMOTE_GOAL, ToolNames.UPDATE_PLAN, ToolNames.STOP_COMMAND, ToolNames.WAIT_UNTIL,
-            ToolNames.RECORD_RESEARCH, ToolNames.ASK_USER, ToolNames.BROWSER_AGENT);
+    private static final Set<String> FORBIDDEN_TOOLS = Set.of(ToolNames.SPAWN_AGENT, ToolNames.SEND_AGENT_MESSAGE,
+        ToolNames.WAIT_AGENTS, ToolNames.CLOSE_AGENT, ToolNames.MERGE_AGENT_WORKTREE, ToolNames.COORDINATE_SESSION,
+        ToolNames.DELEGATE_SESSION, ToolNames.RUN_PIPELINE, ToolNames.MAP_REDUCE, ToolNames.PROMOTE_GOAL,
+        ToolNames.UPDATE_PLAN, ToolNames.STOP_COMMAND, ToolNames.WAIT_UNTIL, ToolNames.RECORD_RESEARCH,
+        ToolNames.ASK_USER, ToolNames.BROWSER_AGENT);
     private static final PromptLibrary PROMPTS = PromptLibrary.standard();
 
     private SubagentPolicySupport() {

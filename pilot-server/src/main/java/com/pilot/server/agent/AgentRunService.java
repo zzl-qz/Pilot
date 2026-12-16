@@ -923,6 +923,7 @@ public class AgentRunService implements RunStarter {
             if (!continued) {
                 releaseSessionClaimsAndNotifyPeers(sessionId);
                 wakeWaitingWorkspaceSessions(sessionId, releasedWorkspaces);
+                notifyDelegationSettledAsync(sessionId);
             }
         } catch (RuntimeException e) {
             log.error("会话 {} 的排队消息交接失败，保留队列等待重试", sessionId, e);
@@ -2354,6 +2355,17 @@ public class AgentRunService implements RunStarter {
             }
         }
         extensions.relayCoordinationEvent(sessionId, runId, event);
+        if (event instanceof ApprovalRequired) {
+            notifyDelegationSettledAsync(sessionId);
+        }
+    }
+
+    private void notifyDelegationSettledAsync(String sessionId) {
+        try {
+            notificationHookExecutor.execute(() -> extensions.onSessionRunSettled(sessionId));
+        } catch (RuntimeException e) {
+            log.debug("异步派发会话 {} 委派收尾通知失败：{}", sessionId, e.getMessage());
+        }
     }
 
     private static boolean isTerminalEvent(SessionEvent event) {
