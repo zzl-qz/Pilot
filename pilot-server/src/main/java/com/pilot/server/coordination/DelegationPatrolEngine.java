@@ -83,6 +83,14 @@ final class DelegationPatrolEngine {
             }
         }
 
+        if (evaluateStall) {
+            for (SessionDelegation item : deps.delegations().listAll()) {
+                if (DelegationPromptSupport.requiresMasterAttention(item.status())) {
+                    mastersToWake.add(item.masterSessionId());
+                }
+            }
+        }
+
         int wakeups = autoWakeMaster ? wakeAffectedMasters(mastersToWake, notes) : 0;
         return new PatrolSummary(checked, nudges, retries, wakeups, List.copyOf(workspaces), List.copyOf(notes));
     }
@@ -278,16 +286,17 @@ final class DelegationPatrolEngine {
                 continue;
             }
             String digest = deps.delegations().computeMasterDigest(masterId);
-            if (!deps.delegations().tryAcquireMasterWakeup(masterId, digest)) {
+            if (!deps.delegations().canAcquireMasterWakeup(masterId, digest)) {
                 continue;
             }
             String summary = DelegationPromptSupport.buildMasterWakeupMessage(master, all, deps.sessions());
             try {
                 deliverPrompt(masterId, summary, "", "", true, true);
+                deps.delegations().tryAcquireMasterWakeup(masterId, digest);
                 wakeups++;
                 notes.add("唤醒主会话 " + masterId);
             } catch (RuntimeException e) {
-                log.warn("自动唤醒主会话 {} 失败：{}", masterId, safeMessage(e));
+                log.warn("自动唤醒主会话 {} 失败，保留未通知状态待下次巡检补发：{}", masterId, safeMessage(e));
             }
         }
         return wakeups;

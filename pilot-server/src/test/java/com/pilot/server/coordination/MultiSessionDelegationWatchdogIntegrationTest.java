@@ -478,4 +478,34 @@ class MultiSessionDelegationWatchdogIntegrationTest {
         assertEquals(0, restarted.patrolDelegations(Duration.ofSeconds(180), true).masterWakeupsTriggered());
         assertEquals(startsBefore, h.runs.starts.size());
     }
+
+    @Test
+    void retriesMasterWakeupOnNextPatrolAfterTransientDeliveryFailureThenDeduplicates(@TempDir Path root)
+        throws Exception {
+        TestHarness h = new TestHarness(root);
+        Session master = h.createVisibleSession("瞬时失败恢复主会话");
+
+        DelegationView d = h.orchestrator.dispatch(DispatchRequest.of(master.id(), null, "核心子任务", "产出报告"));
+        h.clock.advance(Duration.ofSeconds(15));
+        h.completeWorker(d.workerSessionId(), "报告已生成", List.of("Report.md"), List.of("mvn test"));
+
+        // 首次唤醒主会话时 deliverPrompt 瞬时抛错：不得污染已通知指纹
+        h.runs.failNextStart = new IllegalStateException("主会话工作区锁瞬时忙碌");
+        PatrolSummary firstPatrol = h.orchestrator.patrolDelegations(Duration.ofSeconds(180), true);
+        assertEquals(0, firstPatrol.masterWakeupsTriggered(), "投递失败不应计为已唤醒");
+        assertEquals(SessionDelegationStatus.COMPLETED, h.delegationService.find(d.id()).orElseThrow().status());
+
+        // 下次巡检自动补发并成功唤醒主会话 1 次
+        h.clock.advance(Duration.ofSeconds(15));
+        PatrolSummary retryPatrol = h.orchestrator.patrolDelegations(Duration.ofSeconds(180), true);
+        assertEquals(1, retryPatrol.masterWakeupsTriggered(), "瞬时失败后下次巡检必须自动补发唤醒");
+        assertTrue(h.runs.starts.stream()
+            .anyMatch(c -> c.sessionId().equals(master.id()) && c.input().contains("[巡检看门狗汇总通知]")));
+
+        // 成功唤醒后再巡检严格去重为 0 次
+        h.runs.finishSession(master.id());
+        h.clock.advance(Duration.ofSeconds(15));
+        PatrolSummary thirdPatrol = h.orchestrator.patrolDelegations(Duration.ofSeconds(180), true);
+        assertEquals(0, thirdPatrol.masterWakeupsTriggered(), "成功补发后再次巡检必须严格去重");
+    }
 }
