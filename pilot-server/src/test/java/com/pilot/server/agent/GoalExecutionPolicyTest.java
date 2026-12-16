@@ -9,6 +9,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
@@ -1831,7 +1833,8 @@ class GoalExecutionPolicyTest {
                     rollbacks.add(cp.id());
                     try {
                         Files.writeString(file, "green-v1");
-                    } catch (Exception ignored) {
+                    } catch (IOException e) {
+                        throw new UncheckedIOException("回滚测试写入绿点内容失败", e);
                     }
                     return true;
                 });
