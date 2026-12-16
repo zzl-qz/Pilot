@@ -303,8 +303,103 @@ class DesktopWindowLauncherTest {
         assertTrue(DesktopWindowLauncher.isDesktopShell(MAC_SHELL));
         assertTrue(DesktopWindowLauncher.isDesktopShell(LINUX_SHELL));
         assertTrue(DesktopWindowLauncher.isDesktopShell("C:\\Program Files\\Pilot\\pilot.exe"));
+        assertTrue(DesktopWindowLauncher.isDesktopShell("/opt/pilot/pilot-desktop-tauri/pilot-desktop-tauri"));
+        assertTrue(DesktopWindowLauncher.isDesktopShell("C:\\Pilot\\pilot-desktop-tauri\\pilot-desktop-tauri.exe"));
         assertFalse(DesktopWindowLauncher.isDesktopShell("C:\\Windows\\System32\\conhost.exe"));
         assertFalse(DesktopWindowLauncher.isDesktopShell("/usr/bin/java"));
+    }
+
+    @Test
+    void desktopRuntimeModeSupportsAutoTauriElectronAndDefaultsInvalidToAuto() {
+        assertEquals("auto", DesktopWindowLauncher.desktopRuntimeMode(null));
+        assertEquals("auto", DesktopWindowLauncher.desktopRuntimeMode(new StandardEnvironment()));
+
+        ConfigurableEnvironment tauriEnv = new StandardEnvironment();
+        tauriEnv.getPropertySources().addFirst(new MapPropertySource("test", Map.of("pilot.desktop.runtime", " TAURI ")));
+        assertEquals("tauri", DesktopWindowLauncher.desktopRuntimeMode(tauriEnv));
+
+        ConfigurableEnvironment electronEnv = new StandardEnvironment();
+        electronEnv.getPropertySources()
+            .addFirst(new MapPropertySource("test", Map.of("pilot.desktop.runtime", "electron")));
+        assertEquals("electron", DesktopWindowLauncher.desktopRuntimeMode(electronEnv));
+
+        ConfigurableEnvironment invalidEnv = new StandardEnvironment();
+        invalidEnv.getPropertySources().addFirst(new MapPropertySource("test", Map.of("pilot.desktop.runtime", "bogus")));
+        assertEquals("auto", DesktopWindowLauncher.desktopRuntimeMode(invalidEnv));
+    }
+
+    @Test
+    void findTauriBinaryDetectsPackagedAndReleaseBinariesAcrossPlatforms(@TempDir Path root) throws Exception {
+        assertEquals(Optional.empty(), DesktopWindowLauncher.findTauriBinary(root, "Mac OS X"));
+        assertEquals(Optional.empty(), DesktopWindowLauncher.findTauriBinary(root, "Windows 11"));
+        assertEquals(Optional.empty(), DesktopWindowLauncher.findTauriBinary(root, "Linux"));
+
+        Path macRelease = root.resolve("pilot-desktop-tauri/src-tauri/target/release/pilot-desktop-tauri");
+        Files.createDirectories(macRelease.getParent());
+        Files.writeString(macRelease, "#!/bin/sh\n");
+        assertTrue(macRelease.toFile().setExecutable(true));
+        assertEquals(Optional.of(macRelease), DesktopWindowLauncher.findTauriBinary(root, "Mac OS X"));
+
+        // 打包后的 Pilot.app 优先级高于源码 target/release
+        Path macBundle = root.resolve("pilot-desktop-tauri/Pilot.app/Contents/MacOS/pilot-desktop-tauri");
+        Files.createDirectories(macBundle.getParent());
+        Files.writeString(macBundle, "#!/bin/sh\n");
+        assertTrue(macBundle.toFile().setExecutable(true));
+        assertEquals(Optional.of(macBundle), DesktopWindowLauncher.findTauriBinary(root, "Mac OS X"));
+
+        Path winExe = root.resolve("pilot-desktop-tauri/pilot-desktop-tauri.exe");
+        Files.createDirectories(winExe.getParent());
+        Files.writeString(winExe, "MZ");
+        assertTrue(winExe.toFile().setExecutable(true));
+        assertEquals(Optional.of(winExe), DesktopWindowLauncher.findTauriBinary(root, "Windows 11"));
+
+        Path linuxBin = root.resolve("pilot-desktop-tauri/bin/pilot-desktop-tauri");
+        Files.createDirectories(linuxBin.getParent());
+        Files.writeString(linuxBin, "#!/bin/sh\n");
+        assertTrue(linuxBin.toFile().setExecutable(true));
+        assertEquals(Optional.of(linuxBin), DesktopWindowLauncher.findTauriBinary(root, "Linux"));
+    }
+
+    @Test
+    void bundledRootAcceptsTauriOnlyPackagedLayout(@TempDir Path app) throws Exception {
+        Files.createDirectories(app.resolve("pilot-desktop-tauri"));
+        Files.writeString(app.resolve("pilot-server.jar"), "jar");
+        assertEquals(app, DesktopWindowLauncher.bundledRoot(app.resolve("pilot-server.jar")));
+    }
+
+    @Test
+    void tauriModeFailsGracefullyWhenBinaryIsMissingAndAutoPrefersTauriWhenPresent(@TempDir Path root)
+        throws Exception {
+        ConfigurableEnvironment tauriOnly = new StandardEnvironment();
+        tauriOnly.getPropertySources().addFirst(
+            new MapPropertySource("test", Map.of("local.server.port", "10002", "pilot.desktop.runtime", "tauri")));
+        DesktopWindowLauncher tauriLauncher = new DesktopWindowLauncher(tauriOnly,
+            new DesktopShellInstaller(false, (dir, cmd, env, log, timeout) -> 1, RuntimeMirrors.defaults()),
+            browserHome(root.resolve("browser-missing").toString()));
+        LaunchResult missing = tauriLauncher.launch(() -> true, root);
+        assertEquals("unavailable", missing.status());
+        assertTrue(missing.message().contains("pilot.desktop.runtime=tauri"));
+
+        // 放一个可执行的模拟 Tauri 二进制：auto 模式下优先启动 Tauri，不触发 Electron 安装
+        Path fakeTauri = HostOs.isWindows(HostOs.name())
+            ? root.resolve("pilot-desktop-tauri/pilot-desktop-tauri.exe")
+            : root.resolve("pilot-desktop-tauri/pilot-desktop-tauri");
+        Files.createDirectories(fakeTauri.getParent());
+        Files.writeString(fakeTauri, "#!/bin/sh\nexit 0\n");
+        assertTrue(fakeTauri.toFile().setExecutable(true));
+
+        ConfigurableEnvironment autoEnv = new StandardEnvironment();
+        autoEnv.getPropertySources().addFirst(new MapPropertySource("test", Map.of("local.server.port", "10003")));
+        DesktopWindowLauncher autoLauncher = new DesktopWindowLauncher(autoEnv,
+            new DesktopShellInstaller(false, (dir, cmd, env, log, timeout) -> 1, RuntimeMirrors.defaults()),
+            browserHome(root.resolve("browser-auto").toString()));
+        try {
+            LaunchResult started = autoLauncher.launch(() -> true, root);
+            assertEquals("started", started.status());
+            assertTrue(started.message().contains("Tauri"));
+        } finally {
+            autoLauncher.destroy();
+        }
     }
 
     @Test

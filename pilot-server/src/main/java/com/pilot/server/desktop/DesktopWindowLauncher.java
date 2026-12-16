@@ -9,6 +9,7 @@ import java.security.CodeSource;
 import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
@@ -52,6 +53,9 @@ import lombok.extern.slf4j.Slf4j;
 @Component
 @Slf4j
 public class DesktopWindowLauncher {
+    private static final String RUNTIME_AUTO = "auto";
+    private static final String RUNTIME_TAURI = "tauri";
+    private static final String RUNTIME_ELECTRON = "electron";
     private static final Pattern PID = Pattern.compile("\"pid\"\\s*:\\s*(\\d+)");
     private static final Pattern CONTROL_PORT = Pattern.compile("\"controlPort\"\\s*:\\s*(\\d+)");
     private static final Pattern TOKEN = Pattern.compile("\"token\"\\s*:\\s*\"([^\"]+)\"");
@@ -116,9 +120,12 @@ public class DesktopWindowLauncher {
 
     /** 桌面会话能力可注入，便于在没有图形会话的平台上做单元测试。 */
     LaunchResult launch(BooleanSupplier desktopAvailable) {
+        return launch(desktopAvailable, repositoryRoot());
+    }
+
+    LaunchResult launch(BooleanSupplier desktopAvailable, Path root) {
         Path logFile = browserHome.directory().resolve("desktop-launch.log");
         try {
-            Path root = repositoryRoot();
             if (root == null) {
                 return LaunchResult.unavailable("没有找到 Pilot 源码目录，桌面窗口不可用；可访问 " + webUrl() + " 使用 Web 工作台。");
             }
@@ -132,6 +139,21 @@ public class DesktopWindowLauncher {
             if (!Files.exists(logFile)) {
                 Files.createFile(logFile);
             }
+            String url = webUrl();
+            String runtimeMode = desktopRuntimeMode(environment);
+            if (!RUNTIME_ELECTRON.equals(runtimeMode)) {
+                Optional<Path> tauri = findTauriBinary(root);
+                if (tauri.isPresent()) {
+                    ProcessBuilder builder = buildDesktopProcess(List.of(tauri.get().toString(), "--url", url), root,
+                        url, logFile, false);
+                    return startProcess(builder, logFile, url, "Tauri");
+                }
+                if (RUNTIME_TAURI.equals(runtimeMode)) {
+                    return LaunchResult.unavailable(
+                        "已配置 pilot.desktop.runtime=tauri，但未找到轻量原生桌面壳（pilot-desktop-tauri）；可访问 " + url
+                            + " 使用 Web 工作台。");
+                }
+            }
             Path electron = electronBinary(root);
             if (!Files.isExecutable(electron)) {
                 String pending = installer.ensureInstalled(root, browserHome.directory(), this::launchAfterInstall);
@@ -140,29 +162,44 @@ public class DesktopWindowLauncher {
                 }
                 electron = electronBinary(root);
             }
-            String url = webUrl();
             electron = prepareDesktopBinary(root, electron, logFile);
-            ProcessBuilder builder = new ProcessBuilder(electron.toString(), root.resolve("pilot-desktop").toString());
-            builder.directory(root.resolve("pilot-desktop").toFile());
-            builder.environment().remove("ELECTRON_RUN_AS_NODE");
-            builder.environment().put("PILOT_URL", url);
-            if (localControlGuard != null && localControlGuard.enabled()) {
-                builder.environment().put(LocalControlGuard.ENV_NAME, localControlGuard.token());
-            }
-            builder.environment().put("PILOT_BROWSER_HOME", browserHome.directory().toString());
-            builder.environment().put("PILOT_DESKTOP_ENDPOINT", browserHome.desktopEndpoint().toString());
-            applyCdpEnvironment(builder.environment(), environment);
-            builder.redirectErrorStream(true);
-            builder.redirectOutput(ProcessBuilder.Redirect.appendTo(logFile.toFile()));
-            Process process = builder.start();
-            launchedProcesses.add(process);
-            process.onExit().thenRun(() -> launchedProcesses.remove(process));
-            watchWindow(process, logFile, url);
-            return LaunchResult.started("正在打开桌面窗口；Web 工作台同样可用：" + url + "。");
+            Path desktopDir = root.resolve("pilot-desktop");
+            ProcessBuilder builder =
+                buildDesktopProcess(List.of(electron.toString(), desktopDir.toString()), desktopDir, url, logFile, true);
+            return startProcess(builder, logFile, url, "Electron");
         } catch (IOException e) {
             return LaunchResult
                 .failed("桌面窗口没有打开：" + e.getMessage() + "；请访问 " + webUrl() + " 使用 Web 工作台，或查看 " + logFile + "。");
         }
+    }
+
+    private LaunchResult startProcess(ProcessBuilder builder, Path logFile, String url, String runtimeLabel)
+        throws IOException {
+        Process process = builder.start();
+        launchedProcesses.add(process);
+        process.onExit().thenRun(() -> launchedProcesses.remove(process));
+        watchWindow(process, logFile, url);
+        return LaunchResult.started("正在打开桌面窗口（" + runtimeLabel + "）；Web 工作台同样可用：" + url + "。");
+    }
+
+    private ProcessBuilder buildDesktopProcess(List<String> command, Path workDir, String url, Path logFile,
+        boolean electronMode) {
+        ProcessBuilder builder = new ProcessBuilder(command);
+        builder.directory(workDir.toFile());
+        Map<String, String> env = builder.environment();
+        env.put("PILOT_URL", url);
+        if (localControlGuard != null && localControlGuard.enabled()) {
+            env.put(LocalControlGuard.ENV_NAME, localControlGuard.token());
+        }
+        env.put("PILOT_BROWSER_HOME", browserHome.directory().toString());
+        env.put("PILOT_DESKTOP_ENDPOINT", browserHome.desktopEndpoint().toString());
+        if (electronMode) {
+            env.remove("ELECTRON_RUN_AS_NODE");
+            applyCdpEnvironment(env, environment);
+        }
+        builder.redirectErrorStream(true);
+        builder.redirectOutput(ProcessBuilder.Redirect.appendTo(logFile.toFile()));
+        return builder;
     }
 
     @PreDestroy
@@ -206,26 +243,12 @@ public class DesktopWindowLauncher {
             return "started".equals(status);
         }
 
-        static LaunchResult started(String message) {
-            return new LaunchResult("started", message);
-        }
-
-        static LaunchResult already(String message) {
-            return new LaunchResult("already", message);
-        }
-
-        static LaunchResult unavailable(String message) {
-            return new LaunchResult("unavailable", message);
-        }
-
+        static LaunchResult started(String message) { return new LaunchResult("started", message); }
+        static LaunchResult already(String message) { return new LaunchResult("already", message); }
+        static LaunchResult unavailable(String message) { return new LaunchResult("unavailable", message); }
         /** 桌面壳缺失且已触发后台安装：窗口还没开，但也不是失败。 */
-        static LaunchResult installing(String message) {
-            return new LaunchResult("installing", message);
-        }
-
-        static LaunchResult failed(String message) {
-            return new LaunchResult("failed", message);
-        }
+        static LaunchResult installing(String message) { return new LaunchResult("installing", message); }
+        static LaunchResult failed(String message) { return new LaunchResult("failed", message); }
     }
 
     private String port() {
@@ -276,21 +299,16 @@ public class DesktopWindowLauncher {
             return null;
         }
         String filePart = location.substring(0, jarEnd + 4);
-        int marker = filePart.lastIndexOf("file:");
-        if (marker >= 0)
-            filePart = filePart.substring(marker + "file:".length());
-        else {
-            marker = filePart.lastIndexOf("nested:");
-            if (marker >= 0)
-                filePart = filePart.substring(marker + "nested:".length());
-            else {
-                marker = filePart.lastIndexOf("jar:");
-                if (marker >= 0)
-                    filePart = filePart.substring(marker + "jar:".length());
+        for (String prefix : List.of("file:", "nested:", "jar:")) {
+            int marker = filePart.lastIndexOf(prefix);
+            if (marker >= 0) {
+                filePart = filePart.substring(marker + prefix.length());
+                break;
             }
         }
-        if (filePart.matches("^/[A-Za-z]:.*"))
+        if (filePart.matches("^/[A-Za-z]:.*")) {
             filePart = filePart.substring(1);
+        }
         try {
             return bundledRoot(Path.of(filePart));
         } catch (Exception ignored) {
@@ -310,8 +328,41 @@ public class DesktopWindowLauncher {
         if (appDir == null) {
             return null;
         }
-        return Files.isDirectory(appDir.resolve("pilot-desktop"))
-            && Files.isRegularFile(appDir.resolve("pilot-server.jar")) ? appDir : null;
+        boolean hasDesktop = Files.isDirectory(appDir.resolve("pilot-desktop"))
+            || Files.isDirectory(appDir.resolve("pilot-desktop-tauri"));
+        return hasDesktop && Files.isRegularFile(appDir.resolve("pilot-server.jar")) ? appDir : null;
+    }
+
+    static String desktopRuntimeMode(Environment env) {
+        String raw = env == null ? RUNTIME_AUTO
+            : env.getProperty("pilot.desktop.runtime", RUNTIME_AUTO).trim().toLowerCase(Locale.ROOT);
+        return RUNTIME_TAURI.equals(raw) || RUNTIME_ELECTRON.equals(raw) ? raw : RUNTIME_AUTO;
+    }
+
+    static Optional<Path> findTauriBinary(Path root) {
+        return findTauriBinary(root, HostOs.name());
+    }
+
+    static Optional<Path> findTauriBinary(Path root, String osName) {
+        if (root == null) {
+            return Optional.empty();
+        }
+        Path base = root.resolve("pilot-desktop-tauri");
+        List<String> relPaths;
+        if (HostOs.isWindows(osName)) {
+            relPaths = List.of("pilot-desktop-tauri.exe", "bin/pilot-desktop-tauri.exe",
+                "src-tauri/target/release/pilot-desktop-tauri.exe");
+        } else if (HostOs.isMac(osName)) {
+            relPaths = List.of("Pilot.app/Contents/MacOS/pilot-desktop-tauri", "Pilot.app/Contents/MacOS/Pilot",
+                "pilot-desktop-tauri",
+                "src-tauri/target/release/bundle/macos/Pilot.app/Contents/MacOS/pilot-desktop-tauri",
+                "src-tauri/target/release/pilot-desktop-tauri");
+        } else {
+            relPaths = List.of("pilot-desktop-tauri", "bin/pilot-desktop-tauri",
+                "src-tauri/target/release/pilot-desktop-tauri");
+        }
+        return relPaths.stream().map(base::resolve).filter(p -> Files.isRegularFile(p) && Files.isExecutable(p))
+            .findFirst();
     }
 
     static Path electronBinary(Path root) {
@@ -394,24 +445,21 @@ public class DesktopWindowLauncher {
             return Optional.empty();
         }
         MessageDigest digest = Sha256.newDigest();
-        Sha256.update(digest, script);
-        Sha256.update(digest, electronPackage);
-        Sha256.update(digest, infoPlist);
-        Sha256.update(digest, icon);
+        for (Path input : List.of(script, electronPackage, infoPlist, icon)) {
+            Sha256.update(digest, input);
+        }
         digest.update(formatJsNumber(mtimeMs(sourceBinary)).getBytes(StandardCharsets.UTF_8));
         String fingerprint = Sha256.finishHex(digest).substring(0, 20);
 
-        Path destination = desktopDir.resolve("out").resolve("dev-host").resolve(fingerprint);
-        Path binary = destination.resolve("Pilot.app").resolve("Contents").resolve("MacOS").resolve("Pilot");
+        Path destination = desktopDir.resolve("out/dev-host").resolve(fingerprint);
+        Path binary = destination.resolve("Pilot.app/Contents/MacOS/Pilot");
         Path readyFile = destination.resolve("ready.json");
         if (!Files.isRegularFile(binary) || !Files.isExecutable(binary) || !Files.isRegularFile(readyFile)) {
             return Optional.empty();
         }
         JsonNode ready = JSON.readTree(Files.readString(readyFile, StandardCharsets.UTF_8));
-        if (!ready.isObject() || !fingerprint.equals(ready.path("fingerprint").asString(""))) {
-            return Optional.empty();
-        }
-        return Optional.of(binary);
+        return ready.isObject() && fingerprint.equals(ready.path("fingerprint").asString("")) ? Optional.of(binary)
+            : Optional.empty();
     }
 
     private static Optional<Path> findCachedWindowsBinary(Path desktopDir, Path sourceBinary) throws IOException {
@@ -431,10 +479,8 @@ public class DesktopWindowLauncher {
         double sourceMtime = mtimeMs(sourceBinary);
         JsonNode cached = JSON.readTree(Files.readString(marker, StandardCharsets.UTF_8));
         if (!cached.isObject() || !iconHash.equals(cached.path("iconHash").asString(""))
-            || !cached.path("sourceMtime").isNumber()) {
-            return Optional.empty();
-        }
-        if (Double.compare(cached.path("sourceMtime").asDouble(), sourceMtime) != 0) {
+            || !cached.path("sourceMtime").isNumber()
+            || Double.compare(cached.path("sourceMtime").asDouble(), sourceMtime) != 0) {
             return Optional.empty();
         }
         return Optional.of(target);
@@ -500,31 +546,26 @@ public class DesktopWindowLauncher {
             String json = Files.readString(file);
             Matcher matcher = PID.matcher(json);
             if (!matcher.find()) {
-                discard(file);
-                return false;
+                return discardAndFalse(file);
             }
             long pid = Long.parseLong(matcher.group(1));
             Optional<ProcessHandle> handle = ProcessHandle.of(pid);
             if (handle.isEmpty() || !handle.get().isAlive()) {
-                discard(file);
-                return false;
+                return discardAndFalse(file);
             }
             String command = commandOf.apply(pid);
             if (command != null && !isDesktopShell(command)) {
-                discard(file);
-                return false;
+                return discardAndFalse(file);
             }
             if (!CONTROL_PORT.matcher(json).find() || !TOKEN.matcher(json).find()) {
-                discard(file);
-                return false;
+                return discardAndFalse(file);
             }
             Matcher start = START_MILLIS.matcher(json);
             if (start.find()) {
                 Optional<Instant> actual = handle.get().info().startInstant();
                 if (actual.isPresent() && Math
                     .abs(actual.get().toEpochMilli() - Long.parseLong(start.group(1))) > START_TOLERANCE_MILLIS) {
-                    discard(file);
-                    return false;
+                    return discardAndFalse(file);
                 }
             }
             return true;
@@ -537,14 +578,15 @@ public class DesktopWindowLauncher {
     static boolean isDesktopShell(String command) {
         String name = command.toLowerCase(Locale.ROOT).replace('\\', '/');
         return name.contains("electron") || name.contains("pilot.app") || name.endsWith("/pilot")
-            || name.contains("pilot.exe");
+            || name.contains("pilot.exe") || name.contains("pilot-desktop-tauri");
     }
 
-    private static void discard(Path file) {
+    private static boolean discardAndFalse(Path file) {
         try {
             Files.deleteIfExists(file);
         } catch (IOException ignored) {
             // 只读或并发写入时保留即可，下次启动会再校验一次
         }
+        return false;
     }
 }

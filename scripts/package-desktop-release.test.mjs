@@ -20,6 +20,7 @@ import {
   macInfoPlist,
   macLauncherScript,
   parseArgs,
+  stageTauriDesktop,
   windowsLauncherCmd,
   windowsNsisScript
 } from './package-desktop-release.mjs';
@@ -308,6 +309,73 @@ test('stageNativeRuntime bundles matching target binaries and blocks cross-arch 
     assert.equal(linuxRes.bundled, true);
     assert.deepEqual(linuxRes.files, ['libpilot_core_native.so', 'pilot-exec']);
     await access(path.join(stage, 'Pilot.AppDir', 'usr', 'lib', 'pilot', 'native', 'linux-x64', 'libpilot_core_native.so'));
+  } finally {
+    await rm(stage, { recursive: true, force: true });
+  }
+});
+
+test('stageTauriDesktop optionally bundles matching Tauri binary, skips gracefully when absent, and blocks cross-arch leakage', async () => {
+  const stage = await mkdtemp(path.join(tmpdir(), 'pilot-tauri-stage-test-'));
+  try {
+    const fakeRoot = path.join(stage, 'repo');
+    const emptyApp = path.join(stage, 'empty-app');
+    await mkdir(emptyApp, { recursive: true });
+    const skipped = await stageTauriDesktop(emptyApp, {
+      platform: 'darwin',
+      arch: 'arm64',
+      root: fakeRoot,
+      hostPlatform: 'darwin',
+      hostArch: 'arm64'
+    });
+    assert.equal(skipped.bundled, false);
+
+    const releaseDir = path.join(fakeRoot, 'pilot-desktop-tauri', 'src-tauri', 'target', 'release');
+    await mkdir(releaseDir, { recursive: true });
+    await writeFile(path.join(releaseDir, 'pilot-desktop-tauri'), '#!/bin/sh\nexit 0\n');
+
+    // 同平台同架构：自动打包到 appDir/pilot-desktop-tauri/pilot-desktop-tauri
+    const macApp = path.join(stage, 'mac-app');
+    await mkdir(macApp, { recursive: true });
+    const bundled = await stageTauriDesktop(macApp, {
+      platform: 'darwin',
+      arch: 'arm64',
+      root: fakeRoot,
+      hostPlatform: 'darwin',
+      hostArch: 'arm64'
+    });
+    assert.equal(bundled.bundled, true);
+    assert.equal(bundled.file, 'pilot-desktop-tauri');
+    await access(path.join(macApp, 'pilot-desktop-tauri', 'pilot-desktop-tauri'));
+
+    // 跨架构防泄漏
+    const crossApp = path.join(stage, 'cross-app');
+    await mkdir(crossApp, { recursive: true });
+    const cross = await stageTauriDesktop(crossApp, {
+      platform: 'darwin',
+      arch: 'x64',
+      root: fakeRoot,
+      hostPlatform: 'darwin',
+      hostArch: 'arm64'
+    });
+    assert.equal(cross.bundled, false);
+
+    // 显式 --tauri-bin 支持 Windows 产物打包
+    const winBin = path.join(stage, 'prebuilt', 'pilot-desktop-tauri.exe');
+    await mkdir(path.dirname(winBin), { recursive: true });
+    await writeFile(winBin, 'MZ-tauri');
+    const winApp = path.join(stage, 'win-app');
+    await mkdir(winApp, { recursive: true });
+    const winBundled = await stageTauriDesktop(winApp, {
+      platform: 'win32',
+      arch: 'x64',
+      tauriBin: winBin,
+      root: fakeRoot,
+      hostPlatform: 'darwin',
+      hostArch: 'arm64'
+    });
+    assert.equal(winBundled.bundled, true);
+    assert.equal(winBundled.file, 'pilot-desktop-tauri.exe');
+    await access(path.join(winApp, 'pilot-desktop-tauri', 'pilot-desktop-tauri.exe'));
   } finally {
     await rm(stage, { recursive: true, force: true });
   }

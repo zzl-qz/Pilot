@@ -236,6 +236,42 @@ Terminal=false
 `;
 }
 
+export async function stageTauriDesktop(appDir, {
+  platform = process.platform,
+  arch = process.arch,
+  tauriBin = '',
+  root = ROOT,
+  hostPlatform = process.platform,
+  hostArch = process.arch
+} = {}) {
+  const binaryName = executableName('pilot-desktop-tauri', platform);
+  const candidates = [];
+  if (tauriBin) {
+    candidates.push(path.resolve(tauriBin));
+  } else if (platform === hostPlatform && arch === hostArch) {
+    candidates.push(
+      path.join(root, 'pilot-desktop-tauri', 'src-tauri', 'target', 'release', binaryName)
+    );
+  }
+  let source = '';
+  for (const candidate of candidates) {
+    try {
+      await access(candidate);
+      source = candidate;
+      break;
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
+  if (!source) return { bundled: false, file: '', targetPath: '' };
+  const targetDir = path.join(appDir, 'pilot-desktop-tauri');
+  const targetPath = path.join(targetDir, binaryName);
+  await mkdir(targetDir, { recursive: true });
+  await cp(source, targetPath);
+  if (platform !== 'win32') await chmod(targetPath, 0o755);
+  return { bundled: true, file: binaryName, targetPath };
+}
+
 export function parseArgs(argv) {
   const options = {
     out: '',
@@ -245,6 +281,7 @@ export function parseArgs(argv) {
     arch: process.arch,
     version: '0.1.0',
     nativeDir: '',
+    tauriBin: '',
     skipDmg: false,
     verify: false,
     extraModules: []
@@ -258,6 +295,7 @@ export function parseArgs(argv) {
     else if (arg === '--arch') options.arch = argv[++i] || options.arch;
     else if (arg === '--version') options.version = argv[++i] || options.version;
     else if (arg === '--native-dir') options.nativeDir = argv[++i] || '';
+    else if (arg === '--tauri-bin') options.tauriBin = argv[++i] || '';
     else if (arg === '--extra-modules') options.extraModules = (argv[++i] || '').split(',').filter(Boolean);
     else if (arg === '--skip-dmg') options.skipDmg = true;
     else if (arg === '--verify') options.verify = true;
@@ -488,6 +526,14 @@ export async function packageRelease(rawOptions) {
     const bundledJar = path.join(appDir, 'pilot-server.jar');
     await cp(options.jar, bundledJar);
     await copyDesktopRuntime(appDir, options.version);
+    const tauriDesktop = await stageTauriDesktop(appDir, {
+      platform: options.platform,
+      arch: options.arch,
+      tauriBin: options.tauriBin
+    });
+    if (tauriDesktop.bundled) {
+      artifacts.push(path.relative(stage, tauriDesktop.targetPath).split(path.sep).join('/'));
+    }
     const nativeRuntime = await stageNativeRuntime(appDir, {
       platform: options.platform,
       arch: options.arch,
@@ -542,6 +588,10 @@ export async function packageRelease(rawOptions) {
         bundled: nativeRuntime.bundled,
         files: nativeRuntime.files,
         missing: nativeRuntime.missing
+      },
+      tauriDesktop: {
+        bundled: tauriDesktop.bundled,
+        file: tauriDesktop.file
       },
       artifacts,
       verifiedOnHost: verifyResult
