@@ -1,13 +1,18 @@
 package com.pilot.server.run;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -19,6 +24,10 @@ import com.pilot.core.session.model.RunCheckpoint;
 import com.pilot.core.session.model.Session;
 import com.pilot.core.session.model.SessionStatus;
 import com.pilot.core.session.repository.RunRepository;
+import com.pilot.core.util.WireEnum;
+import com.pilot.server.store.PilotDataDir;
+
+import tools.jackson.databind.ObjectMapper;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -31,16 +40,20 @@ import lombok.extern.slf4j.Slf4j;
  * {@code SessionStatus.INTERRUPTED}，界面即可显示「已中断 · 可继续」。
  *
  * <p>第二轮收敛检查点：释放上次遗留的租约、把状态标成 INTERRUPTED，并记录「停在第几步、
- * 下一步是什么」。这一步只做安全接管准备，不自动重放工具调用——真正的继续仍由用户触发。
+ * 下一步是什么」。默认只做安全接管准备，不自动重放工具调用；当显式开启
+ * {@code pilot.recovery.auto-resume-goals=true} 且注入了 {@code resumeLauncher} 时，
+ * 才对活跃未完成的 {@code GOAL} 会话在持久化崩溃环熔断保护下触发有界自动续跑。
  */
 @Component
 @org.springframework.context.annotation.DependsOn("historyEditCoordinator")
 @Slf4j
 public class InterruptedRunRecovery implements SmartInitializingSingleton {
     private com.pilot.server.store.DataMaintenance maintenance = new com.pilot.server.store.DataMaintenance();
+    private PilotDataDir dataDir;
 
-    @org.springframework.beans.factory.annotation.Autowired
-    void useMaintenance(com.pilot.server.store.PilotDataDir dataDir) {
+    @Autowired
+    void useMaintenance(PilotDataDir dataDir) {
+        this.dataDir = dataDir;
         this.maintenance = dataDir.maintenance();
     }
 
@@ -52,15 +65,50 @@ public class InterruptedRunRecovery implements SmartInitializingSingleton {
     private final RecoveryReportService report;
     private RunRegistry registry;
     private com.pilot.server.workspace.RunSnapshotService snapshots;
+    private TaskControlService taskControls;
+    private ObjectMapper mapper;
+    private Consumer<String> resumeLauncher;
+    private GoalResumeCircuitBreaker circuitBreaker;
+    private Clock clock = Clock.systemUTC();
+    private boolean autoResumeGoals;
+    private int maxAutoResumes = GoalResumeCircuitBreaker.DEFAULT_MAX_AUTO_RESUMES;
+    private long rapidCrashWindowSeconds = GoalResumeCircuitBreaker.DEFAULT_RAPID_CRASH_WINDOW_SECONDS;
+    private int rapidCrashThreshold = GoalResumeCircuitBreaker.DEFAULT_RAPID_CRASH_THRESHOLD;
 
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    @Autowired(required = false)
     void useRegistry(RunRegistry registry) {
         this.registry = registry;
     }
 
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    @Autowired(required = false)
     void useSnapshots(com.pilot.server.workspace.RunSnapshotService snapshots) {
         this.snapshots = snapshots;
+    }
+
+    @Autowired(required = false)
+    void useTaskControls(TaskControlService taskControls) {
+        this.taskControls = taskControls;
+    }
+
+    @Autowired(required = false)
+    void useObjectMapper(ObjectMapper mapper) {
+        this.mapper = mapper;
+    }
+
+    @Autowired(required = false)
+    void useResumeLauncher(@Qualifier("goalAutoResumeLauncher") Consumer<String> resumeLauncher) {
+        this.resumeLauncher = resumeLauncher;
+    }
+
+    @Autowired(required = false)
+    void configureAutoResume(@Value("${pilot.recovery.auto-resume-goals:false}") boolean autoResumeGoals,
+        @Value("${pilot.recovery.max-auto-resumes:3}") int maxAutoResumes,
+        @Value("${pilot.recovery.rapid-crash-window-seconds:60}") long rapidCrashWindowSeconds,
+        @Value("${pilot.recovery.rapid-crash-threshold:2}") int rapidCrashThreshold) {
+        this.autoResumeGoals = autoResumeGoals;
+        this.maxAutoResumes = maxAutoResumes;
+        this.rapidCrashWindowSeconds = rapidCrashWindowSeconds;
+        this.rapidCrashThreshold = rapidCrashThreshold;
     }
 
     /** 兼容测试与无检查点场景。 */
@@ -77,6 +125,40 @@ public class InterruptedRunRecovery implements SmartInitializingSingleton {
         this.report = report;
     }
 
+    public InterruptedRunRecovery withAutoResumeGoals(boolean enabled) {
+        this.autoResumeGoals = enabled;
+        return this;
+    }
+
+    public InterruptedRunRecovery withAutoResumeLimits(int maxAutoResumes, long rapidCrashWindowSeconds,
+        int rapidCrashThreshold) {
+        this.maxAutoResumes = maxAutoResumes;
+        this.rapidCrashWindowSeconds = rapidCrashWindowSeconds;
+        this.rapidCrashThreshold = rapidCrashThreshold;
+        this.circuitBreaker = null;
+        return this;
+    }
+
+    public InterruptedRunRecovery withTaskControls(TaskControlService taskControls) {
+        this.taskControls = taskControls;
+        return this;
+    }
+
+    public InterruptedRunRecovery withResumeLauncher(Consumer<String> resumeLauncher) {
+        this.resumeLauncher = resumeLauncher;
+        return this;
+    }
+
+    public InterruptedRunRecovery withResumeCircuitBreaker(GoalResumeCircuitBreaker circuitBreaker) {
+        this.circuitBreaker = circuitBreaker;
+        return this;
+    }
+
+    public InterruptedRunRecovery withClock(Clock clock) {
+        this.clock = clock == null ? Clock.systemUTC() : clock;
+        return this;
+    }
+
     /** 在 Web 服务开始接收请求前处理旧状态，避免把刚刚续跑的任务也标为中断。 */
     @Override
     public void afterSingletonsInstantiated() {
@@ -85,17 +167,25 @@ public class InterruptedRunRecovery implements SmartInitializingSingleton {
         }
     }
 
+    private record AutoResumeSummary(int resumed, int circuitBroken) {
+        static final AutoResumeSummary NONE = new AutoResumeSummary(0, 0);
+    }
+
     private void recover() {
-        Instant now = Instant.now();
+        Instant now = clock.instant();
         List<InterruptedRun> interrupted = runs.markInterrupted(now);
         Set<String> handled = new HashSet<>();
         Set<String> interruptedRunIds = new HashSet<>();
+        Set<String> runningInterruptedSessions = new LinkedHashSet<>();
         for (InterruptedRun run : interrupted) {
             interruptedRunIds.add(run.runId());
             // 空白会话（从未发过消息）没有被中断的运行可言：给它补 run.failed 只会在界面上
             // 凭空造出一张「运行已中断 · 继续执行」的卡片，所以直接跳过，状态留原样。
             if (skippable(run.sessionId())) {
                 continue;
+            }
+            if (isRunningSession(run.sessionId())) {
+                runningInterruptedSessions.add(run.sessionId());
             }
             handled.add(run.sessionId());
             closeSession(run.sessionId(), run.runId());
@@ -104,6 +194,9 @@ public class InterruptedRunRecovery implements SmartInitializingSingleton {
         for (Session session : sessions.list()) {
             if (session.status().terminal() || handled.contains(session.id()) || !inFlight(session)) {
                 continue;
+            }
+            if (session.status() == SessionStatus.RUNNING) {
+                runningInterruptedSessions.add(session.id());
             }
             // 有检查点时用检查点里的 runId，界面才能把「继续」关联到同一次运行
             String runId =
@@ -128,18 +221,89 @@ public class InterruptedRunRecovery implements SmartInitializingSingleton {
                 log.warn("崩溃中断快照收敛失败", e);
             }
         }
+        List<RunStateTracker.RecoveryEntry> entries = List.of();
+        String trackerFailure = null;
+        if (tracker != null) {
+            try {
+                entries = tracker.recoverAfterRestart();
+            } catch (RuntimeException e) {
+                log.warn("启动恢复检查点失败", e);
+                trackerFailure = "检查点恢复失败：" + e.getMessage();
+            }
+        }
+        // 必须在租约、快照和会话状态全部收敛完成后，再评估是否触发有界 Goal 自动续跑。
+        AutoResumeSummary resumeSummary =
+            autoResumeGoals ? autoResumeInterruptedGoals(runningInterruptedSessions, now) : AutoResumeSummary.NONE;
         if (tracker == null || report == null) {
             return;
         }
-        try {
-            List<RunStateTracker.RecoveryEntry> entries = tracker.recoverAfterRestart();
-            String note = entries.isEmpty() ? "没有需要接管的遗留运行" : "已收敛 " + entries.size() + " 个遗留运行";
-            report.record(tracker.instanceId(), entries, note);
-            log.info("启动恢复完成：{}", note);
-        } catch (RuntimeException e) {
-            log.warn("启动恢复检查点失败", e);
-            report.record(tracker.instanceId(), List.of(), "检查点恢复失败：" + e.getMessage());
+        if (trackerFailure != null) {
+            report.record(tracker.instanceId(), List.of(), trackerFailure);
+            return;
         }
+        String note = entries.isEmpty() ? "没有需要接管的遗留运行" : "已收敛 " + entries.size() + " 个遗留运行";
+        if (resumeSummary.resumed() > 0 || resumeSummary.circuitBroken() > 0) {
+            note += "；Goal 自动续跑 " + resumeSummary.resumed() + " 个，崩溃环熔断 " + resumeSummary.circuitBroken() + " 个";
+        }
+        report.record(tracker.instanceId(), entries, note);
+        log.info("启动恢复完成：{}", note);
+    }
+
+    private AutoResumeSummary autoResumeInterruptedGoals(Set<String> candidates, Instant now) {
+        if (resumeLauncher == null || taskControls == null || candidates.isEmpty()) {
+            return AutoResumeSummary.NONE;
+        }
+        GoalResumeCircuitBreaker breaker = activeCircuitBreaker();
+        int resumed = 0;
+        int circuitBroken = 0;
+        for (String sessionId : candidates) {
+            if (!isAutoResumableGoal(sessionId)) {
+                continue;
+            }
+            GoalResumeCircuitBreaker.Decision decision = breaker.evaluateAndRecord(sessionId, now);
+            if (!decision.allowed()) {
+                circuitBroken++;
+                log.warn("会话 {} 已触发重启自动续跑熔断，保持 INTERRUPTED 等待人工介入：{}", sessionId, decision.reason());
+                continue;
+            }
+            log.info("会话 {} 满足重启后 Goal 自动续跑条件（第 {}/{} 次），正在触发续跑", sessionId, decision.attempt(),
+                decision.maxAttempts());
+            try {
+                resumeLauncher.accept(sessionId);
+                resumed++;
+            } catch (RuntimeException failure) {
+                log.warn("触发会话 {} 重启后自动续跑失败：{}", sessionId, failure.getMessage());
+            }
+        }
+        return new AutoResumeSummary(resumed, circuitBroken);
+    }
+
+    private boolean isAutoResumableGoal(String sessionId) {
+        TaskControlService.TaskContract task;
+        try {
+            task = taskControls.load(sessionId);
+        } catch (RuntimeException failure) {
+            log.warn("读取会话 {} 任务状态失败，跳过重启自动续跑：{}", sessionId, failure.getMessage());
+            return false;
+        }
+        if (task == null || task.execution() == null || !ExecutionMode.GOAL.is(task.execution().mode())) {
+            return false;
+        }
+        // TaskControlRecovery 可能在同一次启动中先于本组件把 ACTIVE 改为 INTERRUPTED；两者均代表重启前活跃未完成。
+        if (!WireEnum.in(task.status(), TaskControlStatus.ACTIVE, TaskControlStatus.INTERRUPTED)) {
+            return false;
+        }
+        return !WireEnum.in(task.execution().phase(), ExecutionPhase.VERIFIED, ExecutionPhase.NEED_INPUT,
+            ExecutionPhase.WAIT, ExecutionPhase.BLOCKED, ExecutionPhase.IMPOSSIBLE, ExecutionPhase.NO_PROGRESS);
+    }
+
+    private synchronized GoalResumeCircuitBreaker activeCircuitBreaker() {
+        if (circuitBreaker == null) {
+            circuitBreaker =
+                new GoalResumeCircuitBreaker(dataDir == null ? null : dataDir.file("recovery", "goal-auto-resume.json"),
+                    mapper, maxAutoResumes, rapidCrashWindowSeconds, rapidCrashThreshold);
+        }
+        return circuitBreaker;
     }
 
     /**
@@ -154,7 +318,7 @@ public class InterruptedRunRecovery implements SmartInitializingSingleton {
             return;
         }
         try {
-            Instant now = Instant.now();
+            Instant now = clock.instant();
             for (Session session : sessions.list()) {
                 if (!inFlight(session) || registry.activeRun(session.id()).isPresent()) {
                     continue;
@@ -183,6 +347,11 @@ public class InterruptedRunRecovery implements SmartInitializingSingleton {
             return false;
         }
         return session.status() == SessionStatus.RUNNING || session.status() == SessionStatus.WAITING_APPROVAL;
+    }
+
+    private boolean isRunningSession(String sessionId) {
+        return sessions.find(sessionId).map(session -> !session.isBlank() && session.status() == SessionStatus.RUNNING)
+            .orElse(false);
     }
 
     /** 空白会话（或状态本来就不在进行中）跳过收敛：避免给从没跑过的对话补中断事件。 */
