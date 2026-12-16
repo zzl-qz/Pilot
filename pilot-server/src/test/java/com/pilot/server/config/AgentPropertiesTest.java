@@ -95,4 +95,19 @@ class AgentPropertiesTest {
         assertEquals(80_000L, configured.goalMaxActiveMillis());
         assertThrows(IllegalArgumentException.class, () -> new AgentProperties(".", null, 1, 5, 5, 0, 0, null, true));
     }
+
+    @Test
+    void networkAutoReconnectDefaultsToFiveAndClampsToHardBounds() {
+        var defaults = new AgentProperties(".", null, 0, null, null, 0, 0, null, null);
+        assertEquals(5, defaults.networkAutoReconnectAttemptsValue());
+
+        var disabled = new AgentProperties(".", null, 0, null, null, 0, 0, null, null, null, null, null, null, null,
+            null, null, null, null, null, null, null, null, null, null, null, -3);
+        assertEquals(0, disabled.networkAutoReconnectAttemptsValue(), "负数应收敛到 0（关闭重连）");
+
+        var bounded = new AgentProperties(".", null, 0, null, null, 0, 0, null, null, null, null, null, null, null,
+            null, null, null, null, null, null, null, null, null, null, null, 999);
+        assertEquals(AgentProperties.HARD_MAX_NETWORK_AUTO_RECONNECT_ATTEMPTS,
+            bounded.networkAutoReconnectAttemptsValue(), "超大配置值必须被硬上限截断，防止无限重连");
+    }
 }

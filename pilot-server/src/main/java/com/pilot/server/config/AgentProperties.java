@@ -40,7 +40,7 @@ public record AgentProperties(String workspace, PermissionMode permissionMode, i
     Long directMaxOutputTokens, Long directMaxActiveMillis, Long goalMaxInputTokens, Long goalMaxOutputTokens,
     Long goalMaxActiveMillis, Boolean lintGateEnabled, String lintOnFailure, Boolean preflightLocalizationEnabled,
     String repositoryBrief, Boolean selfReviewEnabled, Boolean independentReviewEnabled, Boolean shallowLintEnabled,
-    Boolean adversarialReviewEnabled) {
+    Boolean adversarialReviewEnabled, Integer networkAutoReconnectAttempts) {
     private static final Set<String> REPOSITORY_BRIEF_MODES = Set.of("full", "brief", "off");
     private static final int DEFAULT_MAX_STEPS = 1_000;
     /** 单个普通任务的模型请求收敛上限；对齐 OpenHands 的 max_iterations 默认值 500，继续执行会开新一段额度。 */
@@ -48,17 +48,21 @@ public record AgentProperties(String workspace, PermissionMode permissionMode, i
     private static final long DEFAULT_MAX_INPUT_TOKENS = 50_000_000L;
     private static final long DEFAULT_MAX_OUTPUT_TOKENS = 2_000_000L;
     private static final long DEFAULT_MAX_ACTIVE_MILLIS = 8 * 60 * 60_000L;
+    /** 网络临时断连的默认自动重连次数。 */
+    public static final int DEFAULT_NETWORK_AUTO_RECONNECT_ATTEMPTS = 5;
+    /** 网络自动重连的硬上限，防止误配置引发无限重连循环。 */
+    public static final int HARD_MAX_NETWORK_AUTO_RECONNECT_ATTEMPTS = 10;
 
     public AgentProperties(String workspace, PermissionMode mode, int steps, Integer remind, Integer abort, int timeout,
         int threads, Integer chars, Boolean checks) {
         this(workspace, mode, steps, remind, abort, timeout, threads, chars, checks, false, null, null, null, null,
-            null, null, null, null, null, null, null, null, null, null, null);
+            null, null, null, null, null, null, null, null, null, null, null, null);
     }
 
     public AgentProperties(String workspace, PermissionMode mode, int steps, Integer remind, Integer abort, int timeout,
         int threads, Integer chars, Boolean checks, Boolean goals) {
         this(workspace, mode, steps, remind, abort, timeout, threads, chars, checks, goals, null, null, null, null,
-            null, null, null, null, null, null, null, null, null, null, null);
+            null, null, null, null, null, null, null, null, null, null, null, null);
     }
 
     public AgentProperties(String workspace, PermissionMode mode, int steps, Integer remind, Integer abort, int timeout,
@@ -67,7 +71,7 @@ public record AgentProperties(String workspace, PermissionMode permissionMode, i
         Long goalMaxActiveMillis, Boolean lintGateEnabled, String lintOnFailure) {
         this(workspace, mode, steps, remind, abort, timeout, threads, chars, checks, goals, directMaxRequests,
             directMaxInputTokens, directMaxOutputTokens, directMaxActiveMillis, goalMaxInputTokens, goalMaxOutputTokens,
-            goalMaxActiveMillis, lintGateEnabled, lintOnFailure, null, null, null, null, null, null);
+            goalMaxActiveMillis, lintGateEnabled, lintOnFailure, null, null, null, null, null, null, null);
     }
 
     /** 显式指定仓库快照档位的装配入口；其余字段照旧走默认值。 */
@@ -77,7 +81,7 @@ public record AgentProperties(String workspace, PermissionMode permissionMode, i
         Long goalMaxActiveMillis, Boolean lintGateEnabled, String lintOnFailure, String repositoryBrief) {
         this(workspace, mode, steps, remind, abort, timeout, threads, chars, checks, goals, directMaxRequests,
             directMaxInputTokens, directMaxOutputTokens, directMaxActiveMillis, goalMaxInputTokens, goalMaxOutputTokens,
-            goalMaxActiveMillis, lintGateEnabled, lintOnFailure, null, repositoryBrief, null, null, null, null);
+            goalMaxActiveMillis, lintGateEnabled, lintOnFailure, null, repositoryBrief, null, null, null, null, null);
     }
 
     /** 保留 21 参兼容构造，可选的高摩擦审查门禁默认关闭。 */
@@ -89,7 +93,7 @@ public record AgentProperties(String workspace, PermissionMode permissionMode, i
         this(workspace, mode, steps, remind, abort, timeout, threads, chars, checks, goals, directMaxRequests,
             directMaxInputTokens, directMaxOutputTokens, directMaxActiveMillis, goalMaxInputTokens, goalMaxOutputTokens,
             goalMaxActiveMillis, lintGateEnabled, lintOnFailure, preflightLocalizationEnabled, repositoryBrief, null,
-            null, null, null);
+            null, null, null, null);
     }
 
     /** 保留 24 参兼容构造，异步对抗性审查默认开启。 */
@@ -102,7 +106,20 @@ public record AgentProperties(String workspace, PermissionMode permissionMode, i
         this(workspace, mode, steps, remind, abort, timeout, threads, chars, checks, goals, directMaxRequests,
             directMaxInputTokens, directMaxOutputTokens, directMaxActiveMillis, goalMaxInputTokens, goalMaxOutputTokens,
             goalMaxActiveMillis, lintGateEnabled, lintOnFailure, preflightLocalizationEnabled, repositoryBrief,
-            selfReviewEnabled, independentReviewEnabled, shallowLintEnabled, null);
+            selfReviewEnabled, independentReviewEnabled, shallowLintEnabled, null, null);
+    }
+
+    /** 保留 25 参兼容构造，网络自动重连上限沿用默认有界配置。 */
+    public AgentProperties(String workspace, PermissionMode mode, int steps, Integer remind, Integer abort, int timeout,
+        int threads, Integer chars, Boolean checks, Boolean goals, Integer directMaxRequests, Long directMaxInputTokens,
+        Long directMaxOutputTokens, Long directMaxActiveMillis, Long goalMaxInputTokens, Long goalMaxOutputTokens,
+        Long goalMaxActiveMillis, Boolean lintGateEnabled, String lintOnFailure, Boolean preflightLocalizationEnabled,
+        String repositoryBrief, Boolean selfReviewEnabled, Boolean independentReviewEnabled, Boolean shallowLintEnabled,
+        Boolean adversarialReviewEnabled) {
+        this(workspace, mode, steps, remind, abort, timeout, threads, chars, checks, goals, directMaxRequests,
+            directMaxInputTokens, directMaxOutputTokens, directMaxActiveMillis, goalMaxInputTokens, goalMaxOutputTokens,
+            goalMaxActiveMillis, lintGateEnabled, lintOnFailure, preflightLocalizationEnabled, repositoryBrief,
+            selfReviewEnabled, independentReviewEnabled, shallowLintEnabled, adversarialReviewEnabled, null);
     }
 
     public boolean goalModeEnabledValue() {
@@ -172,6 +189,10 @@ public record AgentProperties(String workspace, PermissionMode permissionMode, i
             String flag = System.getProperty("pilot.agent.adversarial-review-enabled");
             adversarialReviewEnabled = flag == null || flag.isBlank() || !"false".equalsIgnoreCase(flag.strip());
         }
+        int reconnect = networkAutoReconnectAttempts != null ? networkAutoReconnectAttempts
+            : firstIntegerProperty(DEFAULT_NETWORK_AUTO_RECONNECT_ATTEMPTS,
+                "pilot.agent.network-auto-reconnect-attempts", "pilot.retry.network-auto-reconnect-attempts");
+        networkAutoReconnectAttempts = Math.max(0, Math.min(reconnect, HARD_MAX_NETWORK_AUTO_RECONNECT_ATTEMPTS));
         // 仓库快照档位：写错就启动失败，不静默当成 brief 或 full。
         // 默认 brief：目录树模型一条 list_dir 就能拿到更新的，没必要每会话先塞一份。
         repositoryBrief = repositoryBrief == null || repositoryBrief.isBlank() ? "brief"
@@ -257,7 +278,22 @@ public record AgentProperties(String workspace, PermissionMode permissionMode, i
             defaults.isOutputLimitEnabled(), defaults.isSandboxEnabled());
     }
 
+    /** 网络临时断连的自动重连上限（默认 5，严格收敛在 [0, 10]）。 */
+    public int networkAutoReconnectAttemptsValue() {
+        return networkAutoReconnectAttempts;
+    }
+
     private static boolean systemFlagTrue(String key) {
         return "true".equalsIgnoreCase(System.getProperty(key, "").strip());
+    }
+
+    private static int firstIntegerProperty(int fallback, String... keys) {
+        for (String key : keys) {
+            Integer parsed = Integer.getInteger(key);
+            if (parsed != null) {
+                return parsed;
+            }
+        }
+        return fallback;
     }
 }
