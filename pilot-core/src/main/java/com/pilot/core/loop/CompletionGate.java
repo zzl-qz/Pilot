@@ -221,7 +221,8 @@ final class CompletionGate {
      *                             属于环境受限而非代码失败：不污染 {@code failingCheckSinceLastCodeChange}，
      *                             也绝不满足通过验证或清零 {@code codeDirtySincePassingCheck}。
      */
-    void recordOutcome(Collection<String> changedPaths, List<String> outcomeChecks, boolean nestedSandboxFailure) {
+    synchronized void recordOutcome(Collection<String> changedPaths, List<String> outcomeChecks,
+        boolean nestedSandboxFailure) {
         observedAnyOutcome = true;
         boolean changed = changedPaths != null && !changedPaths.isEmpty();
         boolean codeChanged = changed && touchesCode(changedPaths);
@@ -248,18 +249,7 @@ final class CompletionGate {
         }
         boolean passedNow = !nestedSandboxFailure && outcomeChecks != null && hasPassingCheck(outcomeChecks);
         if (!changed && !nestedSandboxFailure && outcomeChecks != null) {
-            for (String line : outcomeChecks) {
-                String key = VerificationCheck.commandKey(line);
-                if (key.isBlank()) {
-                    continue;
-                }
-                currentChecks.put(key, line);
-                if (VerificationCheck.passingKind(line) == VerificationCheck.Kind.TEST) {
-                    currentTests.put(key, line);
-                } else if (currentTests.remove(key) != null && currentTests.isEmpty()) {
-                    codeDirtySincePassingCheck = true;
-                }
-            }
+            recordCurrentVersionChecks(outcomeChecks);
         }
         boolean failedNow = !nestedSandboxFailure && outcomeChecks != null && hasFailingCheck(outcomeChecks);
         boolean unresolvedFailure =
@@ -267,19 +257,38 @@ final class CompletionGate {
         if (failedNow || unresolvedFailure) {
             failingCheckSinceLastCodeChange = true;
         } else if (passedNow && !codeChanged) {
-            codeDirtySincePassingCheck = false;
-            failingCheckSinceLastCodeChange = false;
-            lastFailureDigest = "";
-            lastFailureSignature = "";
-            sameFailureSignatureCount = 0;
-            // 普通单测/构建通过仅重置单测通道收敛守卫，绝不清零 E2E/浏览器通道的震荡历史。
-            convergenceGuard.recordPass();
-            lastConvergenceVerdict = convergenceGuard.lastVerdict();
+            markCurrentVersionPassed();
         }
     }
 
+    private void recordCurrentVersionChecks(List<String> outcomeChecks) {
+        for (String line : outcomeChecks) {
+            String key = VerificationCheck.commandKey(line);
+            if (key.isBlank()) {
+                continue;
+            }
+            currentChecks.put(key, line);
+            if (VerificationCheck.passingKind(line) == VerificationCheck.Kind.TEST) {
+                currentTests.put(key, line);
+            } else if (currentTests.remove(key) != null && currentTests.isEmpty()) {
+                codeDirtySincePassingCheck = true;
+            }
+        }
+    }
+
+    private void markCurrentVersionPassed() {
+        codeDirtySincePassingCheck = false;
+        failingCheckSinceLastCodeChange = false;
+        lastFailureDigest = "";
+        lastFailureSignature = "";
+        sameFailureSignatureCount = 0;
+        // 普通单测/构建通过仅重置单测通道收敛守卫，绝不清零 E2E/浏览器通道的震荡历史。
+        convergenceGuard.recordPass();
+        lastConvergenceVerdict = convergenceGuard.lastVerdict();
+    }
+
     /** 记录结构化构建/测试失败摘要与归一化签名，供自修正催办精准定位与停滞/震荡熔断。 */
-    void recordVerificationFailure(String digest, String signature) {
+    synchronized void recordVerificationFailure(String digest, String signature) {
         if (digest == null || digest.isBlank()) {
             return;
         }
@@ -299,7 +308,8 @@ final class CompletionGate {
      * 记录当前代码版本的浏览器运行态健康快照；存在任何控制台报错、页面未捕获异常、失败网络请求或布局失败时，
      * 硬阻断收尾并纳入独立的 E2E/运行态 {@link ConvergenceGuard} 防死循环收敛监控。代码变更后自动失效旧记录。
      */
-    void recordBrowserRuntimeHealth(int consoleErrors, int pageErrors, int failedRequests, boolean layoutPassed) {
+    synchronized void recordBrowserRuntimeHealth(int consoleErrors, int pageErrors, int failedRequests,
+        boolean layoutPassed) {
         observedAnyOutcome = true;
         browserHealthObservedOnCurrentCode = true;
         browserConsoleErrors = Math.max(0, consoleErrors);
@@ -320,7 +330,7 @@ final class CompletionGate {
      * 记录当前代码版本的 E2E 验收结果；失败时硬阻断收尾并纳入独立的 E2E/运行态 {@link ConvergenceGuard} 停滞/震荡熔断监控，
      * 代码变更后自动失效旧的通过或失败记录。
      */
-    void recordE2eOutcome(boolean passed, String digest, String signature) {
+    synchronized void recordE2eOutcome(boolean passed, String digest, String signature) {
         observedAnyOutcome = true;
         e2eObservedOnCurrentCode = true;
         e2ePassedOnCurrentCode = passed;
@@ -459,7 +469,7 @@ final class CompletionGate {
      * 允许跳过计划补勾、自审、临时文件等非阻断软催办，但绝不放过篡改 lint 配置/抑制注释、显式 STOP lint、
      * 或当前版本尚未通过验证（含测试失败、E2E 失败或浏览器运行态报错）的代码改动。
      */
-    Nudge evaluateUnderPressure(Set<String> changedFiles, List<String> checks, Path workspaceRoot,
+    synchronized Nudge evaluateUnderPressure(Set<String> changedFiles, List<String> checks, Path workspaceRoot,
         IndependentCodeReviewer codeReviewer) {
         if (!enabled.getAsBoolean()) {
             return null;
@@ -506,7 +516,7 @@ final class CompletionGate {
         return null;
     }
 
-    private Nudge evaluate(GateContext ctx) {
+    private synchronized Nudge evaluate(GateContext ctx) {
         boolean readOnlyTask = isReadOnlySession();
         Nudge openPlan = checkOpenPlan(ctx, readOnlyTask);
         if (openPlan != null) {

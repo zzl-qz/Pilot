@@ -26,6 +26,8 @@ class ToolNamesTest {
         assertEquals("command_status", ToolNames.COMMAND_STATUS);
         assertEquals("command_logs", ToolNames.COMMAND_LOGS);
         assertEquals("stop_command", ToolNames.STOP_COMMAND);
+        assertEquals("manage_service", ToolNames.MANAGE_SERVICE);
+        assertEquals("run_e2e_spec", ToolNames.RUN_E2E_SPEC);
         assertEquals("web_search", ToolNames.WEB_SEARCH);
         assertEquals("web_fetch", ToolNames.WEB_FETCH);
         assertEquals("update_plan", ToolNames.UPDATE_PLAN);

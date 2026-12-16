@@ -19,6 +19,7 @@ import org.slf4j.LoggerFactory;
 import com.pilot.core.permission.SensitiveFileGuard;
 import com.pilot.core.tool.ToolSupport;
 import com.pilot.core.tool.runtime.ToolArtifacts;
+import com.pilot.core.util.Urls;
 import com.pilot.core.workspace.PathValidator;
 
 /** 将工具参数转换为浏览器后端的命令。 */
@@ -1124,35 +1125,11 @@ public final class BrowserCommand {
 
     /** 返回规范化 HTTP(S) origin（如 http://localhost:5173 或 https://example.com）；无效或非 HTTP(S) 返回 null。 */
     public static String originOf(String raw) {
-        if (raw == null || raw.isBlank()) {
-            return null;
-        }
-        try {
-            URI uri = new URI(raw.strip());
-            String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
-            if (!scheme.equals("http") && !scheme.equals("https")) {
-                return null;
-            }
-            String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
-            if (host.isEmpty()) {
-                return null;
-            }
-            int port = uri.getPort();
-            boolean defaultPort =
-                port < 0 || ("http".equals(scheme) && port == 80) || ("https".equals(scheme) && port == 443);
-            return scheme + "://" + host + (defaultPort ? "" : ":" + port);
-        } catch (URISyntaxException e) {
-            return null;
-        }
+        return Urls.originOf(raw);
     }
 
     public static boolean isLoopbackHost(String host) {
-        if (host == null || host.isBlank()) {
-            return false;
-        }
-        String normalized = host.strip().toLowerCase(Locale.ROOT);
-        return normalized.equals("localhost") || normalized.endsWith(".localhost") || normalized.equals("127.0.0.1")
-            || normalized.equals("[::1]") || normalized.equals("::1") || normalized.matches("127\\.\\d+\\.\\d+\\.\\d+");
+        return Urls.isLoopbackHost(host);
     }
 
     /** 是否为严格的本机回环 HTTP(S) URL（不含用户信息，且主机严格属于回环地址）。 */

@@ -8,6 +8,7 @@ import java.util.Map;
 import java.util.Objects;
 
 import com.pilot.core.message.ToolCall;
+import com.pilot.core.message.ToolNames;
 import com.pilot.core.tool.ProducesCheck;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolResult;
@@ -15,11 +16,11 @@ import com.pilot.core.tool.ToolSchemas;
 import com.pilot.core.tool.ToolSupport;
 
 /**
- * 可执行 E2E 验收契约工具（工具名固定字面量 {@value #TOOL_NAME}）：
+ * 可执行 E2E 验收契约工具（工具名对齐 {@link ToolNames#RUN_E2E_SPEC}）：
  * 支持内联运行或加载 {@code .pilot/e2e/<name>.json}，可选落盘为回归契约，并输出可追溯的 Markdown 证据报告。
  */
 public final class RunE2eSpecTool implements Tool, ProducesCheck {
-    public static final String TOOL_NAME = "run_e2e_spec";
+    public static final String TOOL_NAME = ToolNames.RUN_E2E_SPEC;
 
     private final Path workspace;
     private final String defaultSessionId;

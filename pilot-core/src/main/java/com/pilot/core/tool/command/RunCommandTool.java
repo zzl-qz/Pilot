@@ -578,6 +578,95 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         return prepare(parsed, enforceScope);
     }
 
+    /** 受限直接参数数组启动结果（供 E2E 规格等无 shell 注入路径复用 CommandPolicy 与 OS 沙箱）。 */
+    public record DirectArgvLaunch(ProcessBuilder builder, String displayCommand, String error) {
+        static DirectArgvLaunch error(String message) {
+            return new DirectArgvLaunch(null, "", message);
+        }
+    }
+
+    private static final Set<String> DIRECT_ARGV_DISALLOWED_BINARIES =
+        Set.of("sh", "bash", "zsh", "dash", "fish", "csh", "tcsh", "ksh", "cmd", "cmd.exe", "cmd.com", "powershell",
+            "powershell.exe", "pwsh", "pwsh.exe", "env", "env.exe", "sudo", "su", "doas", "pkexec");
+
+    /**
+     * 按与 {@code run_command} 相同的 {@link CommandPolicy}、{@link SelfProtection}、{@link PathValidator}
+     * 及 OS 沙箱边界校验直接参数数组（无 shell 解释、杜绝命令注入），返回可直接交由 {@link CommandTaskManager} 执行的 {@link ProcessBuilder}。
+     */
+    public static DirectArgvLaunch prepareDirectArgv(PathValidator paths, Path workingDir, List<String> argv,
+        BooleanSupplier sandboxEnabled, java.util.function.Supplier<SandboxMode> sandboxMode) {
+        if (paths == null) {
+            return DirectArgvLaunch.error("缺少工作区路径校验器");
+        }
+        String argvError = validateDirectArgv(argv);
+        if (argvError != null) {
+            return DirectArgvLaunch.error(argvError);
+        }
+        Path resolvedWorkdir = resolveDirectWorkdir(paths, workingDir);
+        if (resolvedWorkdir == null) {
+            return DirectArgvLaunch.error("工作目录越界或不存在: " + workingDir);
+        }
+        RunCommandTool validatorTool = forService(paths, sandboxEnabled, sandboxMode);
+        SegmentCheck check = validatorTool.checkSegment(new CommandChain.Segment(List.copyOf(argv), true),
+            resolvedWorkdir, true);
+        String policyError = directArgvPolicyError(check);
+        if (policyError != null) {
+            return DirectArgvLaunch.error(policyError);
+        }
+        List<String> actual = validatorTool.withWrapper(check.tokens());
+        CommandLaunch launch = validatorTool.launch(actual, resolvedWorkdir, check.env(), false, false);
+        if (launch.builder() == null) {
+            return DirectArgvLaunch.error(launch.label() == null ? "构造受限进程失败" : launch.label());
+        }
+        return new DirectArgvLaunch(launch.builder(), String.join(" ", check.tokens()), null);
+    }
+
+    private static String validateDirectArgv(List<String> argv) {
+        if (argv == null || argv.isEmpty()) {
+            return "argv 不能为空";
+        }
+        for (String arg : argv) {
+            if (arg == null || arg.indexOf('\0') >= 0) {
+                return "命令参数包含非法 NUL 字符";
+            }
+        }
+        String first = argv.getFirst();
+        if (first.isBlank() || first.indexOf('\n') >= 0 || first.indexOf('\r') >= 0) {
+            return "非法可执行文件名";
+        }
+        String leaf = CommandPolicy.leaf(first);
+        while (leaf.endsWith(".") || leaf.endsWith(" ")) {
+            leaf = leaf.substring(0, leaf.length() - 1);
+        }
+        if (leaf.isEmpty() || DIRECT_ARGV_DISALLOWED_BINARIES.contains(leaf)) {
+            return "为防止 shell 注入，受限命令执行器禁止直接调用 shell/提权程序: " + leaf;
+        }
+        return null;
+    }
+
+    private static Path resolveDirectWorkdir(PathValidator paths, Path workingDir) {
+        try {
+            Path target = workingDir == null ? paths.root() : workingDir.toAbsolutePath().normalize();
+            Path resolved = paths.resolve(target.toString());
+            return Files.isDirectory(resolved) ? resolved : null;
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static String directArgvPolicyError(SegmentCheck check) {
+        if (check.error() != null) {
+            return check.error();
+        }
+        if (check.hostInstallReason() != null) {
+            return "受限 E2E 命令不支持脱离沙箱的宿主机安装操作：" + check.hostInstallReason();
+        }
+        if (check.confirmReason() != null) {
+            return "受限 E2E 命令拒绝高危需确认命令：" + check.confirmReason();
+        }
+        return null;
+    }
+
     /** 仅供同包受管本地服务引擎复用命令安全校验与沙箱启动器，不依赖独立后台任务管理器。 */
     static RunCommandTool forService(PathValidator paths, BooleanSupplier sandboxEnabled,
         java.util.function.Supplier<SandboxMode> sandboxMode) {

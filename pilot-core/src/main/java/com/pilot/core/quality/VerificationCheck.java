@@ -15,6 +15,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
+import com.pilot.core.message.ToolNames;
 import com.pilot.core.util.FileNames;
 
 /**
@@ -178,7 +179,8 @@ public final class VerificationCheck {
             normalized = normalized.substring(2);
         }
         if (normalized.isEmpty() || normalized.startsWith(".pilot/workflows/")
-            || normalized.contains("/.pilot/workflows/")) {
+            || normalized.contains("/.pilot/workflows/") || normalized.startsWith(".pilot/e2e/")
+            || normalized.contains("/.pilot/e2e/")) {
             return false;
         }
         int slash = normalized.lastIndexOf('/');
@@ -862,6 +864,9 @@ public final class VerificationCheck {
         }
         if (SHELL_WRAPPERS.contains(executable)) {
             return classifyShellWrapper(args);
+        }
+        if (ToolNames.RUN_E2E_SPEC.equals(executable)) {
+            return Kind.TEST;
         }
 
         if (Set.of("mvn", "mvnw").contains(executable)) {

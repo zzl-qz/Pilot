@@ -13,9 +13,9 @@ import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
-import com.pilot.core.browser.BrowserCommand;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
+import com.pilot.core.util.Urls;
 
 /**
  * 细粒度权限规则，格式与 Claude Code / Codex 的 settings 一致：
@@ -374,7 +374,7 @@ public final class PermissionRules {
     }
 
     private static boolean siteMatches(String siteSpec, String rawUrl) {
-        String origin = BrowserCommand.originOf(rawUrl);
+        String origin = Urls.originOf(rawUrl);
         if (origin == null) {
             return false;
         }
@@ -383,11 +383,11 @@ public final class PermissionRules {
             return false;
         }
         host = host.toLowerCase(Locale.ROOT);
-        if (BrowserCommand.isLoopbackHost(host)) {
-            String expectedOrigin = BrowserCommand.originOf(siteSpec);
+        if (Urls.isLoopbackHost(host)) {
+            String expectedOrigin = Urls.originOf(siteSpec);
             return expectedOrigin != null && expectedOrigin.equals(origin);
         }
-        String expectedOrigin = BrowserCommand.originOf(siteSpec);
+        String expectedOrigin = Urls.originOf(siteSpec);
         if (expectedOrigin != null) {
             return expectedOrigin.equals(origin);
         }
@@ -564,7 +564,7 @@ public final class PermissionRules {
             if (uri.getHost() != null && !uri.getHost().isBlank()) {
                 candidates.add(uri.getHost().toLowerCase(Locale.ROOT));
             }
-            String origin = BrowserCommand.originOf(raw);
+            String origin = Urls.originOf(raw);
             if (origin != null) {
                 candidates.add(origin);
             }

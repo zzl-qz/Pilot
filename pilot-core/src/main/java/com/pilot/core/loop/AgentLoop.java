@@ -31,6 +31,7 @@ import org.slf4j.LoggerFactory;
 
 import com.pilot.core.approval.ApprovalBroker;
 import com.pilot.core.block.assembly.AssistantBlockAssembler;
+import com.pilot.core.browser.BrowserTool;
 import com.pilot.core.event.ApprovalRequired;
 import com.pilot.core.event.ApprovalResolved;
 import com.pilot.core.event.RunCancelled;
@@ -77,6 +78,7 @@ import com.pilot.core.tool.agent.RecordHypothesisTool;
 import com.pilot.core.tool.code.LocalCodeChecker;
 import com.pilot.core.tool.runtime.ToolCallJournal;
 import com.pilot.core.trace.TraceRecorder;
+import com.pilot.core.util.Sha256;
 import com.pilot.core.util.Texts;
 import com.pilot.core.util.WireEnum;
 import com.pilot.kit.util.Checks;
@@ -204,7 +206,9 @@ public final class AgentLoop {
     /** 助手消息块装配器：统一产出 assistant.block / assistant.block.preview 事件。 */
     private AssistantBlockAssembler blockAssembler = new AssistantBlockAssembler("run");
     /** 收尾门：有了目标之后在 run/resume 里创建，一次运行一个。 */
-    private CompletionGate completionGate;
+    private volatile CompletionGate completionGate;
+    private ConvergenceGuard configuredUnitConvergenceGuard;
+    private ConvergenceGuard configuredE2eConvergenceGuard;
     private boolean readOnlySession;
     private boolean selfReviewEnabled = true;
     private boolean boostMode;
@@ -631,8 +635,7 @@ public final class AgentLoop {
         if (!this.activeGoal.isBlank()) {
             runLedger.appendEntry(new LedgerEntry.UserGoalEntry(this.activeGoal, List.of(), Instant.now()));
         }
-        this.completionGate = new CompletionGate(this::strictCompletionChecks, goal, lintGate,
-            () -> readOnlySession || workflowGuard.isConfirmedReadOnly(), selfReviewEnabled);
+        this.completionGate = createCompletionGate(goal);
         lintGate.lock(qualityWorkspace);
         contextFitter.setRunStartIndex(messages.size());
         modelCaller.beginRun();
@@ -644,6 +647,50 @@ public final class AgentLoop {
     /** 返回当前运行的追加式结构化事实账本，供审计、验证与压缩投影使用。 */
     public RunLedger ledger() {
         return runLedger;
+    }
+
+    /** 注入单测与 E2E/运行态双通道防死循环收敛守卫，供测试或上层自定义收敛上限。 */
+    public AgentLoop withConvergenceGuards(ConvergenceGuard unitGuard, ConvergenceGuard e2eGuard) {
+        this.configuredUnitConvergenceGuard = unitGuard;
+        this.configuredE2eConvergenceGuard = e2eGuard;
+        CompletionGate gate = this.completionGate;
+        if (gate != null) {
+            gate.withConvergenceGuards(unitGuard, e2eGuard);
+        }
+        return this;
+    }
+
+    /**
+     * 接收 {@link BrowserTool} 产出的结构化运行态健康信号并直连当前 {@link CompletionGate} 硬门禁。
+     * 仅在包含运行态报错、布局失败或有效页面巡检时更新门禁，代码修改后旧状态自动标脏失效。
+     */
+    public void recordBrowserRuntimeHealth(BrowserTool.BrowserRuntimeHealth health) {
+        if (health == null) {
+            return;
+        }
+        if (!health.inspected() && !health.hasRuntimeErrors() && !health.layoutFailed()) {
+            return;
+        }
+        recordBrowserRuntimeHealth(health.consoleErrors(), health.pageErrors(), health.failedRequests(),
+            !health.layoutFailed());
+    }
+
+    /** 直接向当前 {@link CompletionGate} 上报浏览器运行态健康计数与布局结果。 */
+    public void recordBrowserRuntimeHealth(int consoleErrors, int pageErrors, int failedRequests,
+        boolean layoutPassed) {
+        CompletionGate gate = this.completionGate;
+        if (gate != null) {
+            gate.recordBrowserRuntimeHealth(consoleErrors, pageErrors, failedRequests, layoutPassed);
+        }
+    }
+
+    private CompletionGate createCompletionGate(String goal) {
+        CompletionGate gate = new CompletionGate(this::strictCompletionChecks, goal, lintGate,
+            () -> readOnlySession || workflowGuard.isConfirmedReadOnly(), selfReviewEnabled);
+        if (configuredUnitConvergenceGuard != null || configuredE2eConvergenceGuard != null) {
+            gate.withConvergenceGuards(configuredUnitConvergenceGuard, configuredE2eConvergenceGuard);
+        }
+        return gate;
     }
 
     /** 显式只读会话（如 mode="plan" 或 review）：收尾门直接放行无改动结果，不依赖 GoalIntent 动词推断。 */
@@ -700,8 +747,7 @@ public final class AgentLoop {
         if (!this.activeGoal.isBlank()) {
             runLedger.appendEntry(new LedgerEntry.UserGoalEntry(this.activeGoal, List.of(), Instant.now()));
         }
-        this.completionGate = new CompletionGate(this::strictCompletionChecks, goal, lintGate,
-            () -> readOnlySession || workflowGuard.isConfirmedReadOnly(), selfReviewEnabled);
+        this.completionGate = createCompletionGate(goal);
         lintGate.lock(qualityWorkspace);
         contextFitter.setRunStartIndex(LoopContextFitter.locateResumeStartIndex(messages, goal));
         this.completionGate.restoreFrom(history);
@@ -1753,6 +1799,9 @@ public final class AgentLoop {
             if (!outcome.failureDigest().isBlank()) {
                 completionGate.recordVerificationFailure(outcome.failureDigest(), outcome.failureSignature());
             }
+            if (ToolNames.RUN_E2E_SPEC.equals(call.name())) {
+                recordE2eSpecGateOutcome(outcome);
+            }
             if (phaseRouter != null) {
                 phaseRouter.onToolOutcome(call.name(), ToolResults.isError(outcome.result()),
                     !outcome.changedPaths().isEmpty(), !outcome.failureDigest().isBlank());
@@ -1829,6 +1878,36 @@ public final class AgentLoop {
         if (outcomeListener != null) {
             outcomeListener.accept(call, outcome);
         }
+    }
+
+    private void recordE2eSpecGateOutcome(ToolExecutor.Outcome outcome) {
+        boolean passed = outcome.checks().stream()
+            .anyMatch(check -> VerificationCheck.passingKind(check) == VerificationCheck.Kind.TEST);
+        boolean failed = outcome.checks().stream().anyMatch(VerificationCheck::isFailing)
+            || ToolResults.isError(outcome.result());
+        if (passed && !failed) {
+            completionGate.recordE2eOutcome(true, "", "");
+            return;
+        }
+        if (failed) {
+            String raw = outcome.result() == null ? "" : outcome.result().strip();
+            String digest = !outcome.failureDigest().isBlank() ? outcome.failureDigest() : Texts.oneLine(raw, 400);
+            String sig = !outcome.failureSignature().isBlank() ? outcome.failureSignature()
+                : deriveE2eFailureSignature(raw);
+            completionGate.recordE2eOutcome(false, digest, sig);
+        }
+    }
+
+    private static String deriveE2eFailureSignature(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "e2e:failed";
+        }
+        String failedLines = raw.lines().map(String::strip)
+            .filter(line -> line.startsWith("- [FAIL]") || line.startsWith("E2E 验收结果 [") || line.startsWith("ERROR:"))
+            .map(line -> line.replaceAll(",\\s*\\d+ms\\)", ")").replaceAll("耗时\\s*\\d+ms", "耗时"))
+            .collect(Collectors.joining("\n"));
+        String basis = failedLines.isBlank() ? Texts.oneLine(raw, 240) : failedLines;
+        return "e2e:" + Sha256.hex(basis).substring(0, 12);
     }
 
     private void recordLedgerToolFact(ToolCall call, ToolExecutor.Outcome outcome) {
