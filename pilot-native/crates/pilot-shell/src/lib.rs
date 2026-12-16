@@ -214,7 +214,10 @@ pub(crate) fn is_readonly_git_args(args: &[String]) -> bool {
     while i < args.len() {
         let a = args[i].as_str();
         if a == "-C" {
-            // Allow `git -C <dir> <readonly-subcmd>`
+            // Allow `git -C <dir> <readonly-subcmd>` only when a directory argument follows.
+            if i + 1 >= args.len() {
+                return false;
+            }
             i += 2;
             continue;
         }
@@ -223,7 +226,7 @@ pub(crate) fn is_readonly_git_args(args: &[String]) -> bool {
             continue;
         }
         if a.starts_with('-') {
-            // Reject `-c`, `--paginate`, `--exec-path`, `--git-dir`, `--work-tree`, etc.
+            // Reject `-c`, `-c<k>=<v>`, `--paginate`, `--exec-path`, `--git-dir`, `--work-tree`, etc.
             return false;
         }
         let sub = a;
@@ -234,6 +237,7 @@ pub(crate) fn is_readonly_git_args(args: &[String]) -> bool {
                 "--output" | "--ext-diff" | "--textconv" | "-O" | "--open-files-in-pager"
             ) || f.starts_with("--output=")
                 || f.starts_with("--open-files-in-pager=")
+                || f.starts_with("-O")
         });
         if has_unsafe_output_or_exec_flag {
             return false;
@@ -293,7 +297,12 @@ fn is_bash_readonly_command(leaf: &str, args: &[String]) -> bool {
         "git" => is_readonly_git_args(args),
         "find" => is_readonly_find_args(args),
         "sort" => !args.iter().any(|a| a == "-o" || a.starts_with("-o") || a.starts_with("--output")),
-        "rg" => !args.iter().any(|a| a == "--pre" || a.starts_with("--pre=")),
+        "rg" => !args.iter().any(|a| {
+            matches!(a.as_str(), "--pre" | "--pre-glob" | "--hostname-bin")
+                || a.starts_with("--pre=")
+                || a.starts_with("--pre-glob=")
+                || a.starts_with("--hostname-bin=")
+        }),
         "grep" | "egrep" | "fgrep" | "ls" | "cat" | "head" | "tail" | "wc" | "pwd"
         | "stat" | "file" | "which" | "whereis" | "uname" | "whoami" | "id" | "hostname"
         | "date" | "du" | "df" | "ps" | "tree" | "cut" | "uniq" | "tr" | "nl" | "basename"
@@ -699,6 +708,33 @@ mod tests {
         assert!(assign.has_variable_assignment);
         assert!(!assign.safe_multiline_readonly);
 
+        // PowerShell array subexpression @(...) command substitution & .NET static invocation
+        let arr_sub = analyze(&ps_req("Get-ChildItem @(whoami)"));
+        assert!(arr_sub.parsed);
+        assert!(arr_sub.has_command_substitution);
+        assert!(!arr_sub.safe_multiline_readonly);
+
+        let arr_multi = analyze(&ps_req("Get-Location\nGet-ChildItem @(Get-Location)"));
+        assert!(arr_multi.parsed);
+        assert!(arr_multi.has_command_substitution);
+        assert!(!arr_multi.safe_multiline_readonly);
+
+        let dotnet_write = analyze(&ps_req("[System.IO.File]::WriteAllText('a','b')"));
+        assert!(dotnet_write.parsed);
+        assert!(dotnet_write.has_invoke_or_call);
+        assert!(!dotnet_write.safe_multiline_readonly);
+
+        let dotnet_proc = analyze(&ps_req("Get-Location\n[System.Diagnostics.Process]::Start('calc')"));
+        assert!(dotnet_proc.parsed);
+        assert!(dotnet_proc.has_invoke_or_call);
+        assert!(!dotnet_proc.safe_multiline_readonly);
+
+        let ps_sort_out = analyze(&ps_req("Get-Location\nsort -o leak.txt a.txt"));
+        assert!(!ps_sort_out.safe_multiline_readonly);
+
+        let ps_rg_host = analyze(&ps_req("Get-Location\nrg --hostname-bin=evil pattern"));
+        assert!(!ps_rg_host.safe_multiline_readonly);
+
         // PowerShell DoS depth cap fail-closed
         let deep_ps = format!("{}Get-Location{}", "(".repeat(280), ")".repeat(280));
         let deep_res = analyze(&ps_req(&deep_ps));
@@ -735,7 +771,11 @@ mod tests {
             "git status\nsudo ls",
             "git status\nfind . -exec rm {} \\;",
             "git status\ngit diff --output=/tmp/leak.patch",
+            "git status\ngit grep -Osh pattern",
+            "git status\ngit -ccore.pager=evil log",
             "git status\nrg --pre=sh needle src/",
+            "git status\nrg --hostname-bin=sh needle src/",
+            "git status\nrg --hostname-bin sh needle src/",
             "echo a\necho b",
             "a\nb",
             "git status\nif true; then ls", // syntax error

@@ -170,8 +170,18 @@ fn is_ps_readonly_command(lower: &str, args: &[String]) -> bool {
     if lower == "find" {
         return is_readonly_find_args(args);
     }
+    if lower == "sort" {
+        return !args
+            .iter()
+            .any(|a| a == "-o" || a.starts_with("-o") || a.starts_with("--output"));
+    }
     if lower == "rg" || lower == "rg.exe" {
-        return !args.iter().any(|a| a == "--pre" || a.starts_with("--pre="));
+        return !args.iter().any(|a| {
+            matches!(a.as_str(), "--pre" | "--pre-glob" | "--hostname-bin")
+                || a.starts_with("--pre=")
+                || a.starts_with("--pre-glob=")
+                || a.starts_with("--hostname-bin=")
+        });
     }
     matches!(
         lower,
@@ -262,8 +272,11 @@ fn walk_powershell(node: Node<'_>, src: &[u8], out: &mut Findings, depth: usize)
     }
 
     match node.kind() {
-        "sub_expression" => {
+        "sub_expression" | "array_expression" => {
             out.has_command_substitution = true;
+        }
+        "parenthesized_expression" => {
+            out.has_unsafe_construct = true;
         }
         "command_invokation_operator" => {
             let op = node_text(node, src).trim();

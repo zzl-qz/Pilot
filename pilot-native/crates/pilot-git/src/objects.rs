@@ -668,6 +668,18 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (year, m, d)
 }
 
+fn read_file_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
+    let file = File::open(path).map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
+    let mut out = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut out)
+        .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+    if out.len() as u64 > max_bytes {
+        return Err("File exceeds blob hashing safety limit".to_string());
+    }
+    Ok(out)
+}
+
 pub fn git_blob_sha1_file(path: &Path) -> Result<[u8; 20], String> {
     let meta = fs::metadata(path).map_err(|e| format!("Failed to stat {}: {e}", path.display()))?;
     if meta.len() > MAX_BLOB_HASH_FILE_BYTES {
@@ -688,14 +700,14 @@ pub fn git_blob_sha1_file(path: &Path) -> Result<[u8; 20], String> {
         }
         total += n as u64;
         if total > meta.len() {
-            // File grew concurrently; re-hash cleanly via bounded full read.
-            let full = fs::read(path).map_err(|e| format!("Failed to re-read {}: {e}", path.display()))?;
+            // File grew concurrently; re-hash cleanly via strictly bounded read.
+            let full = read_file_bounded(path, MAX_BLOB_HASH_FILE_BYTES)?;
             return Ok(git_blob_sha1_bytes(&full));
         }
         hasher.update(&buf[..n]);
     }
     if total != meta.len() {
-        let full = fs::read(path).map_err(|e| format!("Failed to re-read {}: {e}", path.display()))?;
+        let full = read_file_bounded(path, MAX_BLOB_HASH_FILE_BYTES)?;
         return Ok(git_blob_sha1_bytes(&full));
     }
     Ok(hasher.digest().bytes())
@@ -740,5 +752,19 @@ fn hex_nibble(b: u8) -> Option<u8> {
         b'a'..=b'f' => Some(b - b'a' + 10),
         b'A'..=b'F' => Some(b - b'A' + 10),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_file_bounded_rejects_oversized_files_without_unbounded_read() {
+        let p = std::env::temp_dir().join(format!("pilot-git-bounded-{}.bin", std::process::id()));
+        fs::write(&p, vec![b'a'; 64]).unwrap();
+        assert_eq!(read_file_bounded(&p, 64).unwrap().len(), 64);
+        assert!(read_file_bounded(&p, 63).is_err());
+        let _ = fs::remove_file(&p);
     }
 }
