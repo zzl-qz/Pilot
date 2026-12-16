@@ -63,6 +63,7 @@ import com.pilot.core.event.ToolCompleted;
 import com.pilot.core.event.ToolStarted;
 import com.pilot.core.exec.ExecutionBackends;
 import com.pilot.core.exec.OsSandbox;
+import com.pilot.core.exec.SandboxMode;
 import com.pilot.core.hook.HookTrustStore;
 import com.pilot.core.hook.Hooks;
 import com.pilot.core.loop.AgentLoop;
@@ -80,9 +81,14 @@ import com.pilot.core.session.repository.ConversationRepository;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.command.CommandTaskManager;
+import com.pilot.core.tool.command.ManageServiceTool;
+import com.pilot.core.tool.command.ServiceHarness;
 import com.pilot.core.tool.runtime.ReadGuard;
 import com.pilot.core.util.Texts;
+import com.pilot.core.verify.E2eSpecRunner;
+import com.pilot.core.verify.RunE2eSpecTool;
 import com.pilot.core.workspace.AgentScope;
+import com.pilot.core.workspace.PathValidator;
 import com.pilot.core.workspace.PathValidator.WriteGuard;
 import com.pilot.core.workspace.WorkspaceViolationException;
 import com.pilot.kit.util.Checks;
@@ -131,6 +137,9 @@ public class SubagentService {
     private final WorkspaceToolFactory toolFactory;
     /** 子代理命令登记表：worktree 交回/删除前据此判断子代理是否仍有后台命令在跑。 */
     private volatile CommandTaskManager commandTasks;
+    /** 共享受管服务引擎：供非只读子代理运行 manage_service 并在退出时按子代理 runId 零泄漏回收。 */
+    private volatile ServiceHarness serviceHarness;
+    private volatile ServiceHarness fallbackServiceHarness;
     private final ExecutorService backgroundPool = Executors.newVirtualThreadPerTaskExecutor();
     private final ConcurrentMap<String, RunSession> runSessions = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, LiveAgent> liveAgents = new ConcurrentHashMap<>();
@@ -183,6 +192,36 @@ public class SubagentService {
     @Autowired(required = false)
     public void setCommandTasks(CommandTaskManager commandTasks) {
         this.commandTasks = commandTasks;
+    }
+
+    @Autowired(required = false)
+    public void setServiceHarness(ServiceHarness serviceHarness) {
+        this.serviceHarness = serviceHarness;
+    }
+
+    private ServiceHarness resolveServiceHarness(RunContext ctx) {
+        SubagentE2eSupport support = ctx == null ? null : ctx.nesting().e2eSupport();
+        if (support != null && support.serviceHarness() != null) {
+            return support.serviceHarness();
+        }
+        ServiceHarness injected = this.serviceHarness;
+        if (injected != null) {
+            return injected;
+        }
+        CommandTaskManager tasks = this.commandTasks;
+        if (tasks == null) {
+            return null;
+        }
+        ServiceHarness fallback = this.fallbackServiceHarness;
+        if (fallback != null) {
+            return fallback;
+        }
+        synchronized (this) {
+            if (this.fallbackServiceHarness == null) {
+                this.fallbackServiceHarness = new ServiceHarness(tasks);
+            }
+            return this.fallbackServiceHarness;
+        }
     }
 
     @Autowired(required = false)
@@ -310,17 +349,31 @@ public class SubagentService {
             live.cancel();
         }
         backgroundPool.shutdownNow();
+        ServiceHarness fallback;
+        synchronized (this) {
+            fallback = this.fallbackServiceHarness;
+            this.fallbackServiceHarness = null;
+        }
+        if (fallback != null) {
+            fallback.close();
+        }
     }
 
     public static final int MAX_SUBAGENT_DEPTH = 3;
 
-    /** 子 Agent 嵌套深度、根会话归属、工作流写门禁与后台完成通知配置（主 Agent 为第 0 层，最多允许 3 层嵌套派生）。 */
+    /** 子 Agent 嵌套深度、根会话归属、工作流写门禁、后台完成通知与 E2E 运行时配置（主 Agent 为第 0 层，最多允许 3 层嵌套派生）。 */
     public record Nesting(int depth, int maxDepth, Consumer<String> parentNotifier, String rootSessionId,
-        BooleanSupplier writesAllowed, boolean swarmActive) {
-        public static final Nesting ROOT = new Nesting(0, MAX_SUBAGENT_DEPTH, null, "", () -> true, false);
+        BooleanSupplier writesAllowed, boolean swarmActive, SubagentE2eSupport e2eSupport) {
+        public static final Nesting ROOT =
+            new Nesting(0, MAX_SUBAGENT_DEPTH, null, "", () -> true, false, SubagentE2eSupport.NONE);
 
         public Nesting(int depth, int maxDepth, Consumer<String> parentNotifier) {
-            this(depth, maxDepth, parentNotifier, "", () -> true, false);
+            this(depth, maxDepth, parentNotifier, "", () -> true, false, SubagentE2eSupport.NONE);
+        }
+
+        public Nesting(int depth, int maxDepth, Consumer<String> parentNotifier, String rootSessionId,
+            BooleanSupplier writesAllowed, boolean swarmActive) {
+            this(depth, maxDepth, parentNotifier, rootSessionId, writesAllowed, swarmActive, SubagentE2eSupport.NONE);
         }
 
         public Nesting {
@@ -328,20 +381,27 @@ public class SubagentService {
             maxDepth = maxDepth <= 0 ? MAX_SUBAGENT_DEPTH : Math.min(maxDepth, MAX_SUBAGENT_DEPTH);
             rootSessionId = rootSessionId == null ? "" : rootSessionId.strip();
             writesAllowed = writesAllowed == null ? () -> true : writesAllowed;
+            e2eSupport = e2eSupport == null ? SubagentE2eSupport.NONE : e2eSupport;
         }
 
         public static Nesting root(Consumer<String> parentNotifier) {
-            return new Nesting(0, MAX_SUBAGENT_DEPTH, parentNotifier, "", () -> true, false);
+            return new Nesting(0, MAX_SUBAGENT_DEPTH, parentNotifier, "", () -> true, false, SubagentE2eSupport.NONE);
         }
 
         public static Nesting root(Consumer<String> parentNotifier, String rootSessionId, BooleanSupplier writesAllowed,
             boolean swarmActive) {
-            return new Nesting(0, MAX_SUBAGENT_DEPTH, parentNotifier, rootSessionId, writesAllowed, swarmActive);
+            return new Nesting(0, MAX_SUBAGENT_DEPTH, parentNotifier, rootSessionId, writesAllowed, swarmActive,
+                SubagentE2eSupport.NONE);
+        }
+
+        public Nesting withE2eSupport(SubagentE2eSupport support) {
+            return new Nesting(depth, maxDepth, parentNotifier, rootSessionId, writesAllowed, swarmActive, support);
         }
 
         public Nesting child(Consumer<String> childParentNotifier, String fallbackRootSessionId) {
             String effectiveRoot = rootSessionId.isEmpty() ? fallbackRootSessionId : rootSessionId;
-            return new Nesting(depth + 1, maxDepth, childParentNotifier, effectiveRoot, writesAllowed, swarmActive);
+            return new Nesting(depth + 1, maxDepth, childParentNotifier, effectiveRoot, writesAllowed, swarmActive,
+                e2eSupport);
         }
 
         public Nesting child(Consumer<String> childParentNotifier) {
@@ -1235,10 +1295,14 @@ public class SubagentService {
         String rootSessionId = ctx.nesting().effectiveRootSessionId(ctx.parentSessionId());
         BooleanSupplier sandboxEnabled = () -> effectivePermissions != null
             ? effectivePermissions.resolve(rootSessionId).sandboxEnabled() : OsSandbox.isSandboxEnabled();
+        Supplier<SandboxMode> sandboxMode = () -> effectivePermissions != null
+            ? effectivePermissions.resolve(rootSessionId).sandboxMode() : OsSandbox.currentMode();
         ToolRegistry childTools =
             withoutRecursion(ctx.parentTools(), scopedChildTools(plan, ctx, new ChildToolScope(state.finalWorkspace,
                 effectiveScope, childExtraRoots, isolatedSnapshots, childWriteGuard, sandboxEnabled)));
         state.childTools = childTools;
+        registerChildE2eTools(ctx, plan, state,
+            new ChildE2eBinding(childTools, effectiveScope, childExtraRoots, sandboxEnabled, sandboxMode));
         if (swarmBoard != null) {
             childTools.register(new SwarmBoardTool(swarmBoard, rootSessionId, plan.agentId()));
             childTools.enable(List.of(ToolNames.SWARM_BOARD));
@@ -1273,6 +1337,48 @@ public class SubagentService {
                 .withCompletionClaim(live::claimCompletion);
         wireContextShrinkListener(loop, childTools);
         return new ChildRuntime(loop, childSink, childCancelled, isolatedSnapshots, rootSessionId);
+    }
+
+    private void registerChildE2eTools(RunContext ctx, ExecutionPlan plan, ExecutionState state,
+        ChildE2eBinding binding) {
+        if (ctx.planMode() || !binding.scope().writable()) {
+            return;
+        }
+        boolean allowService = SubagentPolicySupport.allowsE2eTool(binding.scope(), ToolNames.MANAGE_SERVICE);
+        boolean allowSpec = SubagentPolicySupport.allowsE2eTool(binding.scope(), ToolNames.RUN_E2E_SPEC);
+        if (!allowService && !allowSpec) {
+            return;
+        }
+        String serviceSessionId = !plan.childSessionId().isEmpty() ? plan.childSessionId() : plan.agentId();
+        String parentRun =
+            ctx.parentRunId() == null || ctx.parentRunId().isBlank() ? "subrun" : ctx.parentRunId().strip();
+        String subagentRunId = parentRun + ":" + plan.agentId() + ":" + UUID.randomUUID().toString().substring(0, 8);
+        Path childRoot = toolFactory.resolve(state.finalWorkspace);
+        PathValidator childPaths = new PathValidator(childRoot, binding.extraRoots(), binding.scope());
+        if (allowService && binding.tools().find(ToolNames.MANAGE_SERVICE).isEmpty()) {
+            ServiceHarness harness = resolveServiceHarness(ctx);
+            if (harness != null) {
+                state.activeServiceHarness = harness;
+                state.serviceSessionId = serviceSessionId;
+                state.subagentRunId = subagentRunId;
+                binding.tools()
+                    .register(new ManageServiceTool(harness, childPaths, serviceSessionId).withRunId(subagentRunId)
+                        .withSandboxEnabled(binding.sandboxEnabled()).withSandboxMode(binding.sandboxMode()));
+            }
+        }
+        if (allowSpec && binding.tools().find(ToolNames.RUN_E2E_SPEC).isEmpty()) {
+            E2eSpecRunner runner = SubagentE2eSupport.createRunner(ctx.nesting().e2eSupport(), commandTasks,
+                new SubagentE2eSupport.RunnerRequest(serviceSessionId, subagentRunId, childPaths,
+                    binding.sandboxEnabled(), binding.sandboxMode()));
+            binding.tools().register(new RunE2eSpecTool(childRoot, serviceSessionId, runner));
+        }
+    }
+
+    private void stopSubagentManagedServices(ExecutionState state) {
+        if (state == null) {
+            return;
+        }
+        SubagentE2eSupport.stopManagedServices(state.activeServiceHarness, state.serviceSessionId, state.subagentRunId);
     }
 
     private void registerNestedSubagentTools(RunContext ctx, ExecutionPlan plan, LiveAgent live, ExecutionState state,
@@ -1346,8 +1452,9 @@ public class SubagentService {
 
     private void settleLoopResult(RunContext ctx, RunSession runSession, ExecutionPlan plan, ExecutionState state,
         ChildRuntime runtime, AgentLoop.Result result) {
-        // 后代必须先收掉再收口 worktree：嵌套后台子代理可能仍在同一个目录里写盘。
+        // 后代与本子代理拉起的受管本地服务必须先回收，再收口 worktree，防止仍在运行的本地服务阻塞目录清理。
         cancelDescendants(plan.childSessionId());
+        stopSubagentManagedServices(state);
         // Worktree 后置收口：无改动自动清理；有改动保留分支与真实文件清单，不自动写回主工作区
         WorktreeFinalization wtFinal = finalizeWorktree(ctx, runSession, plan, state.artifacts.changedPaths());
         state.applyWorktree(ctx, wtFinal);
@@ -1436,6 +1543,7 @@ public class SubagentService {
         state.finalChecks = state.artifacts.checks();
         if (plan.worktreePath() != null) {
             cancelDescendants(plan.childSessionId());
+            stopSubagentManagedServices(state);
             try {
                 WorktreeFinalization wtFinal = finalizeWorktree(ctx, runSession, plan, state.finalChanged);
                 state.applyWorktree(ctx, wtFinal);
@@ -1464,8 +1572,9 @@ public class SubagentService {
 
     private void cleanupExecution(RunContext ctx, RunSession runSession, ExecutionPlan plan, LiveAgent live,
         ExecutionState state, Semaphore depthSlots) {
+        // 无论正常结束、异常还是取消，首位强制回收该子代理拉起的所有受管本地服务，绝不泄漏端口与子进程。
+        stopSubagentManagedServices(state);
         // 子代理退出前必须先收掉整棵后代树：嵌套后台子代理仍可能在父锁释放后继续写工作区或删 worktree。
-        // 无论正常结束、异常还是取消都要执行，因此放在 finally 最前面。
         cancelDescendants(plan.childSessionId());
         if (state.childTools != null) {
             state.childTools.close();
@@ -1980,6 +2089,10 @@ public class SubagentService {
         AgentLoop.Config config, Consumer<SessionEvent> sink, BooleanSupplier cancelled) {
     }
 
+    private record ChildE2eBinding(ToolRegistry tools, AgentScope scope, List<Path> extraRoots,
+        BooleanSupplier sandboxEnabled, Supplier<SandboxMode> sandboxMode) {
+    }
+
     private record ChildRuntime(AgentLoop loop, Consumer<SessionEvent> childSink, BooleanSupplier cancelled,
         boolean isolatedSnapshots, String rootSessionId) {
     }
@@ -2011,6 +2124,9 @@ public class SubagentService {
         String finalWorkspace;
         ToolResult toolResult = ToolResult.text("ERROR: 子代理执行中断");
         ToolRegistry childTools;
+        ServiceHarness activeServiceHarness;
+        String serviceSessionId = "";
+        String subagentRunId = "";
 
         ExecutionState(RunContext ctx, ExecutionPlan plan) {
             this.finalWorktreePath = plan.worktreePath() == null ? "" : plan.worktreePath().toString();

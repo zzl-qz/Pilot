@@ -116,6 +116,7 @@ import com.pilot.server.multi.SendAgentMessageTool;
 import com.pilot.server.multi.SpawnAgentTool;
 import com.pilot.server.multi.SubagentCheckouts;
 import com.pilot.server.multi.SubagentCheckouts.Opened;
+import com.pilot.server.multi.SubagentE2eSupport;
 import com.pilot.server.multi.SubagentService;
 import com.pilot.server.multi.SwarmBoardTool;
 import com.pilot.server.multi.WaitAgentsTool;
@@ -815,7 +816,8 @@ public final class AgentRunPreparation {
             }
             boolean swarmActive = ctx.prepared().swarmMode() || ctx.prepared().teamworkMode();
             SubagentService.Nesting rootNesting =
-                SubagentService.Nesting.root(parentNotifier, sessionId, ctx.writesAllowed(), swarmActive);
+                SubagentService.Nesting.root(parentNotifier, sessionId, ctx.writesAllowed(), swarmActive)
+                    .withE2eSupport(subagentE2eSupport(ctx));
             SubagentService.RunContext runContext = new SubagentService.RunContext(sessionId, runId, workspace,
                 extraRoots, planMode, ctx.measuredChild(), Map.of(),
                 ctx.routedChild() == null ? () -> "" : () -> ctx.modelSettings().snapshot().childModel(),
@@ -901,6 +903,21 @@ public final class AgentRunPreparation {
                 tools.register(browserTool);
             }
         }
+    }
+
+    private SubagentE2eSupport subagentE2eSupport(ExecutionToolsContext ctx) {
+        if (ctx.prepared().planMode()) {
+            return SubagentE2eSupport.NONE;
+        }
+        BrowserBackend runBrowserBackend = browserRuntime == null ? null
+            : (ctx.prepared().egoBrowserMode() ? browserRuntime.forEgoSession() : browserRuntime);
+        Consumer<BrowserTool.BrowserRuntimeHealth> healthListener = health -> forwardBrowserHealth(ctx, health);
+        return new SubagentE2eSupport(serviceHarness(),
+            (serviceSessionId, subagentRunId, childPaths, sandboxEnabled, sandboxMode) -> new E2eSpecRunner(
+                E2eRuntimeAdapters.commandExecutor(commandTasks, serviceSessionId, childPaths, sandboxEnabled,
+                    sandboxMode),
+                E2eRuntimeAdapters.browserAssertionExecutor(runBrowserBackend, serviceSessionId, subagentRunId,
+                    childPaths, browserEvidence, healthListener)));
     }
 
     /** Goal 或 AUTO 自主模式且非只读会话时开启本地回环自治围栏；外网/登录/支付/敏感文件/CDP 硬边界由 BrowserTool 强制保留。 */

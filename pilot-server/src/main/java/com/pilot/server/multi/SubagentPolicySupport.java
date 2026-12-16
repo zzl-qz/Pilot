@@ -104,6 +104,20 @@ final class SubagentPolicySupport {
         return prompt;
     }
 
+    static boolean allowsE2eTool(AgentScope scope, String toolName) {
+        if (scope == null || !scope.writable()) {
+            return false;
+        }
+        if (!ToolNames.MANAGE_SERVICE.equals(toolName) && !ToolNames.RUN_E2E_SPEC.equals(toolName)) {
+            return false;
+        }
+        if (!AgentScope.readWrite(List.of(), List.of()).withTools(List.of(), scope.denyTools()).allowsTool(toolName)) {
+            return false;
+        }
+        // 显式允许该工具，或已具备 run_command 命令执行能力的可写子代理（如内置 worker）自动透传 E2E 工具
+        return scope.allowsTool(toolName) || scope.allowsTool(ToolNames.RUN_COMMAND);
+    }
+
     static PermissionGate scopedPermissionGate(PermissionGate base, AgentScope scope, String roleName,
         boolean allowNestedSpawn) {
         String label = roleName == null || roleName.isBlank() ? "子代理" : "代理 " + roleName;
@@ -113,12 +127,18 @@ final class SubagentPolicySupport {
                 if (isBypassedControlTool(call.name(), allowNestedSpawn)) {
                     return PermissionResult.allow();
                 }
-                if (!scope.allowsTool(call.name())) {
+                if (!scope.allowsTool(call.name()) && !allowsE2eTool(scope, call.name())) {
                     return PermissionResult.deny(label + " 不允许使用工具 " + call.name());
                 }
                 Map<String, Object> callArgs = call.args();
                 if (ToolNames.RUN_COMMAND.equals(call.name())) {
                     return checkCommandScope(base, scope, label, call, tool, callArgs);
+                }
+                if (ToolNames.MANAGE_SERVICE.equals(call.name())) {
+                    PermissionResult serviceDenied = checkManageServiceScope(scope, label, callArgs);
+                    if (serviceDenied != null) {
+                        return serviceDenied;
+                    }
                 }
                 if (!scope.writable() && !tool.readOnly(callArgs)) {
                     return PermissionResult.deny(label + " 为只读角色，禁止写操作 " + call.name());
@@ -137,6 +157,27 @@ final class SubagentPolicySupport {
                 return base.fullyPermissive();
             }
         };
+    }
+
+    private static PermissionResult checkManageServiceScope(AgentScope scope, String label,
+        Map<String, Object> callArgs) {
+        if (!scope.writable()) {
+            return PermissionResult.deny(label + " 为只读角色，禁止使用 manage_service");
+        }
+        String action = callArgs == null ? "" : SubagentSupport.text(callArgs.get("action")).toLowerCase(Locale.ROOT);
+        if ("start".equals(action)) {
+            String cmd = SubagentSupport.text(callArgs.get("command"));
+            if (!cmd.isEmpty() && (!scope.allowCommands().isEmpty() || !scope.denyCommands().isEmpty())
+                && !scope.allowsCommand(cmd)) {
+                return PermissionResult.deny(scope.commandHint(cmd));
+            }
+            String workdir = SubagentSupport.text(callArgs.get("workdir"));
+            if (!workdir.isEmpty() && (!scope.allowFiles().isEmpty() || !scope.denyFiles().isEmpty())
+                && !scope.allowsDirectory(workdir)) {
+                return PermissionResult.deny("目录 " + workdir + " 不在" + label + "允许范围内");
+            }
+        }
+        return null;
     }
 
     private static boolean isBypassedControlTool(String toolName, boolean allowNestedSpawn) {
