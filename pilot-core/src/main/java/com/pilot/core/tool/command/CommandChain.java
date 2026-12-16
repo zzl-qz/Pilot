@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import com.pilot.core.nativebridge.PilotNativeShell;
+import com.pilot.core.util.HostOs;
 
 /**
  * 把一条命令行解析成「命令段 + 连接符」，只认 {@code && || ; |} 四种连接符。
@@ -54,12 +55,21 @@ final class CommandChain {
     }
 
     static Parsed parse(String raw) {
+        return parseInternal(raw, null);
+    }
+
+    /** 供单测注入预解析 AST 结果，验证多行只读放行与 fail-closed 拒绝路径。 */
+    static Parsed parseWithAst(String raw, PilotNativeShell.ShellAstAnalysis precomputedAst) {
+        return parseInternal(raw, precomputedAst);
+    }
+
+    private static Parsed parseInternal(String raw, PilotNativeShell.ShellAstAnalysis precomputedAst) {
         String effective = raw;
         String heredocBody = null;
         if (raw.indexOf('\n') >= 0 || raw.indexOf('\r') >= 0) {
             HeredocSplit split = tryExtractHeredoc(raw);
             if (split == null) {
-                return Parsed.error("命令不能包含换行；多条命令用 && 连接，或分次调用");
+                return parseSafeMultilineReadonly(raw, precomputedAst);
             }
             if (split.error() != null) {
                 return Parsed.error(split.error());
@@ -67,20 +77,79 @@ final class CommandChain {
             effective = split.header();
             heredocBody = split.body();
         }
-        String astReject = checkNativeShellAst(effective);
+        String astReject = checkNativeShellAst(effective, precomputedAst);
         if (astReject != null) {
             return Parsed.error(astReject);
         }
         return parseSingleLine(effective, heredocBody);
     }
 
-    /** 纵深防御：调用 Rust {@code tree-sitter-bash} 真 AST 拦下超深/不可解析命令、ANSI-C 转义走私与进程替换（fail-closed）。 */
-    private static String checkNativeShellAst(String command) {
-        var analyzedOpt = PilotNativeShell.analyze(command);
-        if (analyzedOpt.isEmpty()) {
+    private static String defaultShellDialect() {
+        return HostOs.isWindows() ? PilotNativeShell.SHELL_POWERSHELL : PilotNativeShell.SHELL_BASH;
+    }
+
+    private static PilotNativeShell.ShellAstAnalysis resolveAst(String command,
+        PilotNativeShell.ShellAstAnalysis precomputedAst) {
+        if (precomputedAst != null) {
+            return precomputedAst;
+        }
+        return PilotNativeShell.analyze(command, defaultShellDialect()).orElse(null);
+    }
+
+    /**
+     * 安全多行只读放行：仅当 Rust 真 AST（Bash / PowerShell）完整解析确认不含命令替换、重定向、
+     * 后台符、变量赋值写、提权或非只读命令时，才将多行只读检查脚本拆段放行；任何解析失败一律 fail-closed。
+     */
+    private static Parsed parseSafeMultilineReadonly(String raw, PilotNativeShell.ShellAstAnalysis precomputedAst) {
+        String rejectMsg = "命令不能包含换行；多条命令用 && 连接，或分次调用";
+        PilotNativeShell.ShellAstAnalysis ast = resolveAst(raw, precomputedAst);
+        if (!isSafeMultilineAst(ast)) {
+            return Parsed.error(rejectMsg);
+        }
+        String collapsed = raw.replace("\r\n", "\n").replace('\r', '\n').replace("\\\n", " ");
+        List<Segment> allSegments = new ArrayList<>();
+        List<String> allOperators = new ArrayList<>();
+        for (String line : collapsed.split("\n", -1)) {
+            String trimmed = line.strip();
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) {
+                continue;
+            }
+            Parsed single = parseSingleLine(trimmed, null);
+            if (single.error() != null) {
+                return Parsed.error(rejectMsg);
+            }
+            if (single.segments().stream().anyMatch(seg -> seg.redirectTo() != null)) {
+                return Parsed.error(rejectMsg);
+            }
+            if (!allSegments.isEmpty()) {
+                allOperators.add(";");
+            }
+            allSegments.addAll(single.segments());
+            allOperators.addAll(single.operators());
+            if (allSegments.size() > MAX_SEGMENTS) {
+                return Parsed.error("单次最多 " + MAX_SEGMENTS + " 条命令串联，请拆开执行");
+            }
+        }
+        if (allSegments.isEmpty()) {
+            return Parsed.error("命令为空");
+        }
+        return new Parsed(List.copyOf(allSegments), List.copyOf(allOperators), null);
+    }
+
+    private static boolean isSafeMultilineAst(PilotNativeShell.ShellAstAnalysis ast) {
+        return ast != null && ast.parsed() && !ast.depthExceeded() && !ast.hasSyntaxError()
+            && ast.safeMultilineReadonly() && !ast.hasCommandSubstitution() && !ast.hasProcessSubstitution()
+            && !ast.hasSubshell() && !ast.hasAnsiCString() && !ast.hasBackground() && !ast.hasEvalOrSource()
+            && !ast.hasRedirection() && !ast.hasVariableAssignment() && !ast.hasInvokeOrCall()
+            && !ast.hasWriteOrElevation();
+    }
+
+    /** 纵深防御：调用 Rust {@code tree-sitter-bash}/{@code tree-sitter-powershell} 真 AST 拦下危险构造（fail-closed）。 */
+    private static String checkNativeShellAst(String command, PilotNativeShell.ShellAstAnalysis precomputedAst) {
+        var ast = resolveAst(command, precomputedAst);
+        if (ast == null) {
             return null;
         }
-        var ast = analyzedOpt.get();
         if (!ast.parsed() || ast.depthExceeded()) {
             return "命令语法结构过深或无法安全解析，已拒绝执行";
         }
@@ -89,6 +158,10 @@ final class CommandChain {
         }
         if (ast.hasProcessSubstitution()) {
             return "命令包含进程替换（<(...) / >(...)），已拒绝执行";
+        }
+        if (PilotNativeShell.SHELL_POWERSHELL.equalsIgnoreCase(ast.shell())
+            && (ast.hasEvalOrSource() || ast.hasInvokeOrCall() || ast.hasCommandSubstitution())) {
+            return "PowerShell 命令包含动态求值、调用运算符或命令替换（iex / Invoke-Expression / & / $(...)），已拒绝执行";
         }
         return null;
     }

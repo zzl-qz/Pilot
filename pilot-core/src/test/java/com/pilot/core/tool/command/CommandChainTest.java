@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 
 import com.pilot.core.nativebridge.PilotNativeLibrary;
 import com.pilot.core.nativebridge.PilotNativeLocator;
+import com.pilot.core.nativebridge.PilotNativeShell;
 
 class CommandChainTest {
     @Test
@@ -129,5 +130,36 @@ class CommandChainTest {
             }
             PilotNativeLibrary.resetForTests();
         }
+    }
+
+    @Test
+    void allowsSafeMultilineReadonlyWhenAstVerifiedAndFailsClosedOtherwise() {
+        String script = "# inspect repo\ngit status -s\ngit log \\\n  -n 5 --oneline\nrg -n 'TODO' src/\n";
+        var safeAst = new PilotNativeShell.ShellAstAnalysis(PilotNativeShell.SHELL_BASH, true, false, false, false,
+            false, false, false, false, false, false, false, false, false, true, List.of("git", "rg"));
+        CommandChain.Parsed allowed = CommandChain.parseWithAst(script, safeAst);
+        assertNull(allowed.error());
+        assertEquals(3, allowed.segments().size());
+        assertEquals(List.of(";", ";"), allowed.operators());
+        assertEquals(List.of("git", "status", "-s"), allowed.segments().get(0).tokens());
+        assertEquals(List.of("git", "log", "-n", "5", "--oneline"), allowed.segments().get(1).tokens());
+        assertEquals(List.of("rg", "-n", "TODO", "src/"), allowed.segments().get(2).tokens());
+
+        // 任何语法错误、写操作、重定向、变量赋值或非只读命令都必须 fail-closed 拒绝
+        var unsafeFlagAst = new PilotNativeShell.ShellAstAnalysis(PilotNativeShell.SHELL_BASH, true, false, false,
+            false, false, false, false, false, false, false, false, false, true, true, List.of("git", "rm"));
+        assertNotNull(CommandChain.parseWithAst("git status\nrm -rf target", unsafeFlagAst).error());
+
+        var syntaxErrAst = new PilotNativeShell.ShellAstAnalysis(PilotNativeShell.SHELL_BASH, true, false, true, false,
+            false, false, false, false, false, false, false, false, false, false, List.of("git"));
+        assertNotNull(CommandChain.parseWithAst("git status\nif true; then", syntaxErrAst).error());
+
+        // 即使 AST 声称 safe，单行二次解析若发现文件重定向仍必须拒绝
+        assertNotNull(CommandChain.parseWithAst("git status > out.txt\nls", safeAst).error());
+
+        // PowerShell Invoke-Expression / & 调用运算符必须被 AST 守卫拦下
+        var psInvokeAst = new PilotNativeShell.ShellAstAnalysis(PilotNativeShell.SHELL_POWERSHELL, true, false, false,
+            false, false, false, false, false, true, false, false, true, false, false, List.of("Invoke-Expression"));
+        assertNotNull(CommandChain.parseWithAst("Invoke-Expression $x", psInvokeAst).error());
     }
 }

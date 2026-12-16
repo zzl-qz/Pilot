@@ -5,5 +5,7 @@ edition.workspace = true
 
 [dependencies]
 serde.workspace = true
+serde_json.workspace = true
 tree-sitter = "0.25"
 tree-sitter-bash = "0.23"
+tree-sitter-powershell = "0.25"

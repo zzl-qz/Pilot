@@ -368,4 +368,29 @@ class PilotNativeBridgeTest {
             }
         }
     }
+
+    @Test
+    void phase2GitNlpAndShellBridgesFallbackCleanlyWhenNativeDisabled() {
+        String previous = System.getProperty(PilotNativeLocator.PROP_NATIVE_ENABLED);
+        System.setProperty(PilotNativeLocator.PROP_NATIVE_ENABLED, "false");
+        PilotNativeLibrary.resetForTests();
+        try {
+            assertTrue(PilotNativeGit.statusPorcelain(workspace, 50).isEmpty());
+            assertTrue(PilotNativeGit.logRecent(workspace, 10).isEmpty());
+            assertTrue(PilotNativeGit.worktrees(workspace).isEmpty());
+            assertTrue(PilotNativeGit.workingDiff(workspace, List.of(), "head", 3).isEmpty());
+            assertTrue(PilotNativeNlp
+                .indexUpsert(workspace, "ns", List.of(new PilotNativeNlp.IndexDoc("id1", "title", "body"))).isEmpty());
+            assertTrue(PilotNativeNlp.indexDelete(workspace, "ns", List.of("id1")).isEmpty());
+            assertTrue(PilotNativeNlp.hybridSearch(workspace, "ns", "query", 10).isEmpty());
+            assertTrue(PilotNativeShell.analyze("Get-Location", PilotNativeShell.SHELL_POWERSHELL).isEmpty());
+        } finally {
+            if (previous == null) {
+                System.clearProperty(PilotNativeLocator.PROP_NATIVE_ENABLED);
+            } else {
+                System.setProperty(PilotNativeLocator.PROP_NATIVE_ENABLED, previous);
+            }
+            PilotNativeLibrary.resetForTests();
+        }
+    }
 }
