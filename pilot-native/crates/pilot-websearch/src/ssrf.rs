@@ -17,16 +17,27 @@ const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (compatible; PilotWebSearch/2.0; +
 #[derive(Debug, Clone, Copy)]
 pub struct FetchPolicy {
     pub allow_private_for_tests: bool,
+    pub strict_redirects_for_tests: bool,
 }
 
 impl FetchPolicy {
     pub const STRICT: Self = Self {
         allow_private_for_tests: false,
+        strict_redirects_for_tests: true,
     };
 
     #[cfg(test)]
     pub const TEST_LOCAL: Self = Self {
         allow_private_for_tests: true,
+        strict_redirects_for_tests: false,
+    };
+
+    /// Allows initial connection to a local mock server while still validating
+    /// every redirect hop under full `STRICT` SSRF rules.
+    #[cfg(test)]
+    pub const TEST_LOCAL_STRICT_REDIRECTS: Self = Self {
+        allow_private_for_tests: true,
+        strict_redirects_for_tests: true,
     };
 }
 
@@ -82,7 +93,7 @@ pub async fn validate_public_url(raw: &str, policy: FetchPolicy) -> Result<Url, 
 }
 
 /// Validates an optional proxy URL (must be http/https/socks5/socks5h without embedded credentials
-/// and not pointing at cloud metadata).
+/// and not pointing at cloud metadata or link-local ranges).
 pub fn validate_proxy_url(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     let parsed = Url::parse(trimmed).map_err(|e| format!("Invalid proxy URL: {e}"))?;
@@ -93,17 +104,72 @@ pub fn validate_proxy_url(raw: &str) -> Result<String, String> {
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err("Proxy URL with embedded credentials is not allowed".to_string());
     }
-    let host = parsed
+    let raw_host = parsed
         .host_str()
-        .ok_or_else(|| "Proxy URL missing host".to_string())?
+        .ok_or_else(|| "Proxy URL missing host".to_string())?;
+    let host = raw_host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
         .to_ascii_lowercase();
-    if host == "169.254.169.254"
-        || host == "metadata.google.internal"
+    if host.is_empty() {
+        return Err("Proxy URL missing host".to_string());
+    }
+    if host == "metadata.google.internal"
         || host == "metadata.goog"
+        || host == "instance-data"
+        || host == "metadata.azure.com"
+        || host == "metadata"
+        || host.ends_with(".metadata.google.internal")
     {
         return Err("Proxy URL cannot target cloud metadata endpoints".to_string());
     }
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        if is_proxy_metadata_ip(ip) {
+            return Err(format!(
+                "Proxy URL cannot target link-local or cloud metadata IP '{ip}'"
+            ));
+        }
+    }
     Ok(trimmed.to_string())
+}
+
+fn is_proxy_metadata_ipv4(ip: Ipv4Addr) -> bool {
+    let [a, b, _, _] = ip.octets();
+    // 169.254.0.0/16 (link-local & cloud metadata) or 0.0.0.0/8 (unspecified)
+    (a == 169 && b == 254) || a == 0
+}
+
+fn is_proxy_metadata_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_proxy_metadata_ipv4(v4),
+        IpAddr::V6(v6) => {
+            if v6.is_unspecified() {
+                return true;
+            }
+            if let Some(v4) = v6.to_ipv4_mapped().or_else(|| v6.to_ipv4()) {
+                return is_proxy_metadata_ipv4(v4);
+            }
+            let segs = v6.segments();
+            // NAT64 well-known prefix 64:ff9b::/96 -> inspect embedded IPv4
+            if segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2..6] == [0, 0, 0, 0] {
+                let embedded = Ipv4Addr::from((u32::from(segs[6]) << 16) | u32::from(segs[7]));
+                return is_proxy_metadata_ipv4(embedded);
+            }
+            // NAT64 local-use 64:ff9b:1::/48 -> block as metadata/internal risk
+            if segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 0x0001 {
+                return true;
+            }
+            // 6to4 (2002::/16) -> inspect embedded IPv4
+            if segs[0] == 0x2002 {
+                let embedded = Ipv4Addr::from((u32::from(segs[1]) << 16) | u32::from(segs[2]));
+                return is_proxy_metadata_ipv4(embedded);
+            }
+            // IPv6 link-local fe80::/10
+            (segs[0] & 0xffc0) == 0xfe80
+        }
+    }
 }
 
 fn validate_hostname(host: &str) -> Result<(), String> {
@@ -184,10 +250,34 @@ fn is_blocked_ipv6(ip: Ipv6Addr) -> bool {
     if ip.is_unspecified() || ip.is_loopback() || ip.is_multicast() {
         return true;
     }
-    if let Some(mapped_v4) = ip.to_ipv4_mapped() {
-        return is_blocked_ipv4(mapped_v4);
+    // Check both IPv4-mapped (::ffff:a.b.c.d) and deprecated IPv4-compatible (::a.b.c.d)
+    if let Some(embedded_v4) = ip.to_ipv4_mapped().or_else(|| ip.to_ipv4()) {
+        return is_blocked_ipv4(embedded_v4);
     }
-    let seg0 = ip.segments()[0];
+    let segs = ip.segments();
+    let seg0 = segs[0];
+    // NAT64 well-known prefix 64:ff9b::/96 (RFC 6052) -> inspect embedded IPv4
+    if seg0 == 0x0064 && segs[1] == 0xff9b && segs[2..6] == [0, 0, 0, 0] {
+        let embedded = Ipv4Addr::from((u32::from(segs[6]) << 16) | u32::from(segs[7]));
+        return is_blocked_ipv4(embedded);
+    }
+    // NAT64 local-use prefix 64:ff9b:1::/48 (RFC 8215)
+    if seg0 == 0x0064 && segs[1] == 0xff9b && segs[2] == 0x0001 {
+        return true;
+    }
+    // Discard-only prefix 100::/64 (RFC 6666)
+    if seg0 == 0x0100 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0 {
+        return true;
+    }
+    // 6to4 prefix 2002::/16 -> inspect embedded IPv4
+    if seg0 == 0x2002 {
+        let embedded = Ipv4Addr::from((u32::from(segs[1]) << 16) | u32::from(segs[2]));
+        return is_blocked_ipv4(embedded);
+    }
+    // Teredo tunneling 2001:0000::/32
+    if seg0 == 0x2001 && segs[1] == 0x0000 {
+        return true;
+    }
     // fc00::/7 (Unique Local Address)
     if (seg0 & 0xfe00) == 0xfc00 {
         return true;
@@ -201,7 +291,7 @@ fn is_blocked_ipv6(ip: Ipv6Addr) -> bool {
         return true;
     }
     // 2001:db8::/32 (Documentation)
-    if seg0 == 0x2001 && ip.segments()[1] == 0x0db8 {
+    if seg0 == 0x2001 && segs[1] == 0x0db8 {
         return true;
     }
     false
@@ -320,7 +410,12 @@ pub async fn fetch_bounded_text(
             let next = current
                 .join(loc)
                 .map_err(|e| format!("Invalid redirect URL: {e}"))?;
-            current = validate_public_url(next.as_str(), policy).await?;
+            let redirect_policy = if policy.strict_redirects_for_tests {
+                FetchPolicy::STRICT
+            } else {
+                policy
+            };
+            current = validate_public_url(next.as_str(), redirect_policy).await?;
             continue;
         }
 

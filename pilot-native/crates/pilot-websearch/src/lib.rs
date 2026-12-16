@@ -152,20 +152,21 @@ fn extract_markdown_with_policy(
         .unwrap_or(DEFAULT_ENGINE_TIMEOUT_MS)
         .clamp(MIN_ENGINE_TIMEOUT_MS, HARD_ENGINE_TIMEOUT_MS);
 
+    let total_timeout = Duration::from_millis(timeout_ms);
     runtime().block_on(async {
-        let client = build_http_client(
-            Duration::from_millis(timeout_ms),
-            req.proxy.as_deref(),
-            policy,
-        )?;
-        let resp = fetch_bounded_text(
-            &client,
-            url,
-            &[("Accept", "text/html,application/xhtml+xml")],
-            policy,
-            MAX_RESPONSE_BYTES,
+        let client = build_http_client(total_timeout, req.proxy.as_deref(), policy)?;
+        let resp = tokio::time::timeout(
+            total_timeout,
+            fetch_bounded_text(
+                &client,
+                url,
+                &[("Accept", "text/html,application/xhtml+xml")],
+                policy,
+                MAX_RESPONSE_BYTES,
+            ),
         )
-        .await?;
+        .await
+        .map_err(|_| format!("Fetch timed out after {timeout_ms}ms"))??;
         if resp.status >= 400 {
             return Err(format!("Target URL returned HTTP {}", resp.status));
         }
@@ -551,7 +552,35 @@ mod tests {
         assert!(ssrf::is_blocked_ip(IpAddr::V6("fe80::1".parse().unwrap())));
         assert!(ssrf::is_blocked_ip(IpAddr::V6("fc00::1".parse().unwrap())));
         assert!(ssrf::is_blocked_ip(IpAddr::V6("::ffff:127.0.0.1".parse().unwrap())));
+        assert!(ssrf::is_blocked_ip(IpAddr::V6("::127.0.0.1".parse().unwrap())));
+        assert!(ssrf::is_blocked_ip(IpAddr::V6("::169.254.169.254".parse().unwrap())));
+        assert!(ssrf::is_blocked_ip(IpAddr::V6("64:ff9b::169.254.169.254".parse().unwrap())));
+        assert!(ssrf::is_blocked_ip(IpAddr::V6("64:ff9b::127.0.0.1".parse().unwrap())));
+        assert!(ssrf::is_blocked_ip(IpAddr::V6("64:ff9b:1::1".parse().unwrap())));
+        assert!(ssrf::is_blocked_ip(IpAddr::V6("100::1".parse().unwrap())));
+        assert!(ssrf::is_blocked_ip(IpAddr::V6("2002:7f00:0001::1".parse().unwrap())));
         assert!(!ssrf::is_blocked_ip(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1))));
+        assert!(!ssrf::is_blocked_ip(IpAddr::V6("64:ff9b::1.1.1.1".parse().unwrap())));
+
+        // Proxy URL metadata & link-local blocking (including trailing dots and IPv6-encoded metadata)
+        for bad_proxy in [
+            "http://169.254.169.254:80",
+            "http://169.254.169.254.:80",
+            "http://169.254.42.1:8080",
+            "http://[::ffff:169.254.169.254]:80",
+            "http://[::169.254.169.254]:80",
+            "http://[64:ff9b::169.254.169.254]:80",
+            "http://[64:ff9b:1::1]:8080",
+            "http://[fe80::1]:8080",
+            "http://metadata.google.internal.:80",
+        ] {
+            assert!(
+                ssrf::validate_proxy_url(bad_proxy).is_err(),
+                "proxy metadata target must be rejected: {bad_proxy}"
+            );
+        }
+        assert!(ssrf::validate_proxy_url("http://127.0.0.1:7890").is_ok());
+        assert!(ssrf::validate_proxy_url("socks5://127.0.0.1:1080").is_ok());
 
         for target in [
             "http://127.0.0.1:8080/admin",
@@ -559,6 +588,8 @@ mod tests {
             "http://169.254.169.254/latest/meta-data/",
             "http://10.0.0.1/internal",
             "http://[::1]:8080/",
+            "http://[::127.0.0.1]:8080/",
+            "http://[64:ff9b::169.254.169.254]/latest/meta-data/",
             "file:///etc/passwd",
             "http://user:pass@example.com/",
         ] {
@@ -575,5 +606,103 @@ mod tests {
                 "unexpected error for {target}: {err}"
             );
         }
+    }
+
+    #[test]
+    fn blocks_ssrf_redirect_excessive_hops_and_enforces_total_timeout() {
+        async fn spawn_redirect_mock() -> String {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                loop {
+                    let Ok((mut socket, _)) = listener.accept().await else {
+                        break;
+                    };
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 2048];
+                        let n = socket.read(&mut buf).await.unwrap_or(0);
+                        let req_line = String::from_utf8_lossy(&buf[..n])
+                            .lines()
+                            .next()
+                            .unwrap_or("")
+                            .to_string();
+                        let resp = if req_line.contains("GET /to-metadata") {
+                            "HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest/meta-data/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                .to_string()
+                        } else if req_line.contains("GET /loop") {
+                            "HTTP/1.1 302 Found\r\nLocation: /loop\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                .to_string()
+                        } else if req_line.contains("GET /slow-hop") {
+                            tokio::time::sleep(Duration::from_millis(280)).await;
+                            "HTTP/1.1 302 Found\r\nLocation: /slow-hop\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                .to_string()
+                        } else {
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 14\r\nConnection: close\r\n\r\n<p>reached</p>"
+                                .to_string()
+                        };
+                        let _ = socket.write_all(resp.as_bytes()).await;
+                        let _ = socket.shutdown().await;
+                    });
+                }
+            });
+            format!("http://127.0.0.1:{}", addr.port())
+        }
+
+        let base = runtime().block_on(spawn_redirect_mock());
+
+        // 1. Redirect from allowed host -> cloud metadata IP must be blocked on redirect hop.
+        let metadata_err = extract_markdown_with_policy(
+            &ExtractMarkdownRequest {
+                url: Some(format!("{base}/to-metadata")),
+                fetch: Some(true),
+                timeout_ms: Some(2_000),
+                ..Default::default()
+            },
+            FetchPolicy::TEST_LOCAL_STRICT_REDIRECTS,
+        )
+        .expect_err("redirect to 169.254.169.254 must be blocked");
+        assert!(
+            metadata_err.contains("Blocked"),
+            "unexpected redirect SSRF error: {metadata_err}"
+        );
+
+        // 2. More than 3 redirects must fail cleanly.
+        let loop_err = extract_markdown_with_policy(
+            &ExtractMarkdownRequest {
+                url: Some(format!("{base}/loop")),
+                fetch: Some(true),
+                timeout_ms: Some(2_000),
+                ..Default::default()
+            },
+            FetchPolicy::TEST_LOCAL,
+        )
+        .expect_err("redirect loop >3 hops must be rejected");
+        assert!(
+            loop_err.contains("Too many HTTP redirects"),
+            "unexpected redirect loop error: {loop_err}"
+        );
+
+        // 3. Cumulative slow redirects must obey the single total timeout (not 4x timeout).
+        let started = Instant::now();
+        let timeout_err = extract_markdown_with_policy(
+            &ExtractMarkdownRequest {
+                url: Some(format!("{base}/slow-hop")),
+                fetch: Some(true),
+                timeout_ms: Some(500),
+                ..Default::default()
+            },
+            FetchPolicy::TEST_LOCAL,
+        )
+        .expect_err("cumulative slow redirects must hit total timeout");
+        let elapsed = started.elapsed();
+        assert!(
+            timeout_err.contains("timed out"),
+            "unexpected total timeout error: {timeout_err}"
+        );
+        assert!(
+            elapsed < Duration::from_millis(900),
+            "total timeout should cap multi-hop fetch near 500ms, took {:?}",
+            elapsed
+        );
     }
 }
