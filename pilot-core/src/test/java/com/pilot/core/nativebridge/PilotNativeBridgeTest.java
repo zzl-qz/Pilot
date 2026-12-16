@@ -414,9 +414,10 @@ class PilotNativeBridgeTest {
 
         // 2. Phase-2 Tantivy persistent hybrid index ops: index_upsert / hybrid_search / index_delete
         Path idxDir = workspace.resolve("tantivy-e2e");
-        int indexed = PilotNativeNlp.indexUpsert(idxDir, "bridge-e2e",
-            List.of(new PilotNativeNlp.IndexDoc("doc-pay", "PaymentGateway 超时重试策略",
-                "Handling retrying network timeouts with exponential backoff.", "project", "2026-12-16")))
+        int indexed = PilotNativeNlp
+            .indexUpsert(idxDir, "bridge-e2e",
+                List.of(new PilotNativeNlp.IndexDoc("doc-pay", "PaymentGateway 超时重试策略",
+                    "Handling retrying network timeouts with exponential backoff.", "project", "2026-12-16")))
             .orElseThrow();
         assertEquals(1, indexed);
         var hits = PilotNativeNlp.hybridSearch(idxDir, "bridge-e2e", "gateway retry 超时", 5, "project").orElseThrow();
