@@ -566,6 +566,7 @@ class BrowserControlServiceTest {
         when(runtime.parentSessionOf(childLane)).thenReturn("s1");
         SseEmitter emitter = mock(SseEmitter.class);
         service.subscribe("s1", emitter);
+        verify(runtime, timeout(2000)).mirrorControl("s1", true, 960, 55);
         clearInvocations(runtime, emitter);
 
         service.onLaneChanged("s1", new BrowserRuntime.LaneInfo(childLane, "s1", "bagent_live", "首页巡检", Instant.now()));
@@ -606,6 +607,9 @@ class BrowserControlServiceTest {
         service.subscribe("s1", emitter);
         service.onLaneChanged("s1", new BrowserRuntime.LaneInfo(childLane, "s1", "bagent_done", "子代理", Instant.now()));
         Assertions.assertEquals(childLane, service.status("s1").get("activeLane"));
+        // 必须等单线程 controls 执行器排空前序 subscribe / switchMirrorLane 的 mirrorControl，
+        // 避免 clearInvocations 之后延迟到达的旧 mirrorControl("s1", true) 造成间歇性双次计数抖动。
+        verify(runtime, timeout(2000)).mirrorControl(childLane, true, 960, 55);
         clearInvocations(runtime, emitter);
 
         when(runtime.activeLanes("s1"))
