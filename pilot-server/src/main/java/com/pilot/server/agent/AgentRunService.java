@@ -1805,21 +1805,24 @@ public class AgentRunService implements RunStarter {
             fireNotificationHook(sessionId, runId, loop, failed);
             return TaskControlStatus.FAILED.name();
         } finally {
-            if (!review.active()) {
-                List<String> enabledDeferred = tools.enabledDeferredTools();
-                deferredTools.remember(sessionId, enabledDeferred);
-                if (runStates != null) {
-                    runStates.updateDeferredTools(runId, enabledDeferred);
-                }
-                refreshPrefixTools(sessionId, tools.definitions());
-            }
-            try {
-                finishSnapshots(runId);
-            } finally {
-                snapshots.clear();
-            }
             stopManagedServicesForRun(sessionId, runId);
-            extensions.resetViewport(sessionId);
+            try {
+                if (!review.active()) {
+                    List<String> enabledDeferred = tools.enabledDeferredTools();
+                    deferredTools.remember(sessionId, enabledDeferred);
+                    if (runStates != null) {
+                        runStates.updateDeferredTools(runId, enabledDeferred);
+                    }
+                    refreshPrefixTools(sessionId, tools.definitions());
+                }
+            } finally {
+                try {
+                    finishSnapshots(runId);
+                } finally {
+                    snapshots.clear();
+                    extensions.resetViewport(sessionId);
+                }
+            }
         }
     }
 
