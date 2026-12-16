@@ -34,6 +34,7 @@ public final class GoalResumeCircuitBreaker {
     public static final int HARD_MAX_AUTO_RESUMES = 5;
     public static final long DEFAULT_RAPID_CRASH_WINDOW_SECONDS = 60L;
     public static final long MIN_RAPID_CRASH_WINDOW_SECONDS = 5L;
+    public static final long HARD_MAX_RAPID_CRASH_WINDOW_SECONDS = 3_600L;
     public static final int DEFAULT_RAPID_CRASH_THRESHOLD = 2;
     public static final int HARD_MAX_RAPID_CRASH_THRESHOLD = 5;
 
@@ -85,7 +86,8 @@ public final class GoalResumeCircuitBreaker {
         this.stateFile = stateFile == null ? null : stateFile.toAbsolutePath().normalize();
         this.mapper = mapper == null ? JsonMapper.builder().build() : mapper;
         this.maxAutoResumes = Math.max(0, Math.min(maxAutoResumes, HARD_MAX_AUTO_RESUMES));
-        this.rapidCrashWindowSeconds = Math.max(MIN_RAPID_CRASH_WINDOW_SECONDS, rapidCrashWindowSeconds);
+        this.rapidCrashWindowSeconds = Math.max(MIN_RAPID_CRASH_WINDOW_SECONDS,
+            Math.min(rapidCrashWindowSeconds, HARD_MAX_RAPID_CRASH_WINDOW_SECONDS));
         this.rapidCrashWindowMillis = this.rapidCrashWindowSeconds * 1_000L;
         this.rapidCrashThreshold = Math.max(1, Math.min(rapidCrashThreshold, HARD_MAX_RAPID_CRASH_THRESHOLD));
     }

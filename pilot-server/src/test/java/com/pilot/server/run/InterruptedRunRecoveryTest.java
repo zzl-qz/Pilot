@@ -237,12 +237,22 @@ class InterruptedRunRecoveryTest {
         assertFalse(decision.allowed(), "状态文件损坏时必须 fail-closed 拒绝自动续跑");
         assertTrue(decision.tripped());
 
-        // 超大配置也受硬上限约束
+        // 超大配置与极端窗口值也受硬上限约束，防止 rapidCrashWindowSeconds * 1000L 溢出变负导致熔断失效
         GoalResumeCircuitBreaker capped =
             new GoalResumeCircuitBreaker(tempDir.resolve("capped.json"), JsonMapper.builder().build(), 999, 1, 99);
         assertEquals(GoalResumeCircuitBreaker.HARD_MAX_AUTO_RESUMES, capped.maxAutoResumes());
         assertEquals(GoalResumeCircuitBreaker.MIN_RAPID_CRASH_WINDOW_SECONDS, capped.rapidCrashWindowSeconds());
         assertEquals(GoalResumeCircuitBreaker.HARD_MAX_RAPID_CRASH_THRESHOLD, capped.rapidCrashThreshold());
+
+        GoalResumeCircuitBreaker overflowGuarded = new GoalResumeCircuitBreaker(tempDir.resolve("overflow.json"),
+            JsonMapper.builder().build(), 3, Long.MAX_VALUE, 2);
+        assertEquals(GoalResumeCircuitBreaker.HARD_MAX_RAPID_CRASH_WINDOW_SECONDS,
+            overflowGuarded.rapidCrashWindowSeconds(), "极端大窗口必须受硬上界保护，避免毫秒换算溢出");
+        Instant t0 = Instant.parse("2026-12-16T05:00:00Z");
+        assertTrue(overflowGuarded.evaluateAndRecord("ses_overflow", t0).allowed());
+        assertTrue(overflowGuarded.evaluateAndRecord("ses_overflow", t0.plusSeconds(10)).allowed());
+        assertFalse(overflowGuarded.evaluateAndRecord("ses_overflow", t0.plusSeconds(20)).allowed(),
+            "受上界保护后快速崩溃熔断必须正常生效");
     }
 
     private static void startGoal(TaskControlService tasks, String sessionId, String phase) {
