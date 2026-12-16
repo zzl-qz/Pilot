@@ -26,6 +26,7 @@ import com.pilot.core.coordination.WorkspaceEventDraft;
 import com.pilot.core.coordination.WorkspaceEventPublisher;
 import com.pilot.core.coordination.WorkspaceEventType;
 import com.pilot.server.coordination.SessionDelegationOrchestrator.PatrolSummary;
+import com.pilot.server.settings.AutonomySettingsStore;
 
 /**
  * 跨会话协调与多会话委派主动看门狗。
@@ -55,10 +56,12 @@ public class CoordinationWatchdog {
     private final long intervalMs;
     private final long stallTimeoutSeconds;
     private final Clock clock;
+    private volatile AutonomySettingsStore autonomySettings;
 
     private final Object stateLock = new Object();
     private final Deque<DelegationPatrolRecord> recentPatrols = new ArrayDeque<>();
     private Instant lastPatrolAt;
+    private Instant lastScheduledPatrolAt;
     private long totalPatrols;
     private long totalNudges;
     private long totalAutoRetries;
@@ -84,16 +87,37 @@ public class CoordinationWatchdog {
         this.orchestrator = orchestrator;
         this.delegations = delegations;
         this.events = events;
-        this.intervalMs = Math.max(1_000L, intervalMs);
-        this.stallTimeoutSeconds = Math.max(30L, stallTimeoutSeconds);
+        this.intervalMs = AutonomySettingsStore.clampWatchdogIntervalMs(intervalMs);
+        this.stallTimeoutSeconds = AutonomySettingsStore.clampStallTimeoutSeconds(stallTimeoutSeconds);
         this.clock = clock == null ? Clock.systemUTC() : clock;
     }
 
-    @Scheduled(fixedDelayString = "${pilot.coordination.watchdog-ms:15000}",
-        initialDelayString = "${pilot.coordination.watchdog-ms:15000}")
+    @Autowired(required = false)
+    void useAutonomySettings(AutonomySettingsStore autonomySettings) {
+        this.autonomySettings = autonomySettings;
+    }
+
+    public CoordinationWatchdog withAutonomySettings(AutonomySettingsStore autonomySettings) {
+        this.autonomySettings = autonomySettings;
+        return this;
+    }
+
+    @Scheduled(fixedDelayString = "${pilot.coordination.watchdog-tick-ms:5000}",
+        initialDelayString = "${pilot.coordination.watchdog-tick-ms:5000}")
     public void patrol() {
         if (!isEnabled()) {
             return;
+        }
+        Instant now = clock.instant();
+        long effectiveIntervalMs = currentIntervalMs();
+        synchronized (stateLock) {
+            if (lastScheduledPatrolAt != null) {
+                Duration elapsed = Duration.between(lastScheduledPatrolAt, now);
+                if (!elapsed.isNegative() && elapsed.toMillis() < effectiveIntervalMs) {
+                    return;
+                }
+            }
+            lastScheduledPatrolAt = now;
         }
         try {
             runPatrol(false);
@@ -116,22 +140,44 @@ public class CoordinationWatchdog {
             activeCount = active.size();
             stalledCount = (int)active.stream().filter(d -> d.status() == SessionDelegationStatus.STALLED).count();
         }
+        boolean enabled = isEnabled();
+        long effectiveIntervalMs = currentIntervalMs();
+        long effectiveStallTimeoutSeconds = currentStallTimeoutSeconds();
         synchronized (stateLock) {
-            return new WatchdogStatus(isEnabled(), intervalMs, stallTimeoutSeconds,
+            return new WatchdogStatus(enabled, effectiveIntervalMs, effectiveStallTimeoutSeconds,
                 lastPatrolAt == null ? null : lastPatrolAt.toString(), totalPatrols, activeCount, stalledCount,
                 totalNudges, totalAutoRetries, totalMasterWakeups, List.copyOf(recentPatrols));
         }
     }
 
     public boolean isEnabled() {
-        return !"false".equalsIgnoreCase(System.getProperty("pilot.coordination.watchdog"));
+        if ("false".equalsIgnoreCase(System.getProperty("pilot.coordination.watchdog"))) {
+            return false;
+        }
+        AutonomySettingsStore store = autonomySettings;
+        return store == null || store.read().watchdogEnabled();
+    }
+
+    private long currentIntervalMs() {
+        AutonomySettingsStore store = autonomySettings;
+        return store != null ? store.read().watchdogIntervalMs() : intervalMs;
+    }
+
+    private long currentStallTimeoutSeconds() {
+        AutonomySettingsStore store = autonomySettings;
+        return store != null ? store.read().stallTimeoutSeconds() : stallTimeoutSeconds;
+    }
+
+    private boolean currentAutoWakeMaster() {
+        AutonomySettingsStore store = autonomySettings;
+        return store == null || store.read().autoWakeMaster();
     }
 
     private DelegationPatrolRecord runPatrol(boolean manualTrigger) {
         long startedNanos = System.nanoTime();
         SessionCoordinationService.WatchdogReport coordReport = coordination.patrol();
         PatrolSummary delReport = orchestrator == null ? PatrolSummary.empty()
-            : orchestrator.patrolDelegations(Duration.ofSeconds(stallTimeoutSeconds), true);
+            : orchestrator.patrolDelegations(Duration.ofSeconds(currentStallTimeoutSeconds()), currentAutoWakeMaster());
         long durationMs = Math.max(0L, (System.nanoTime() - startedNanos) / 1_000_000L);
         Instant now = clock.instant();
         String summary = formatSummary(coordReport, delReport, manualTrigger);

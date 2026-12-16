@@ -27,6 +27,8 @@ import com.pilot.core.session.model.Run;
 import com.pilot.core.session.model.Session;
 import com.pilot.core.session.model.SessionStatus;
 import com.pilot.core.session.repository.RunRepository;
+import com.pilot.server.settings.AutonomySettingsStore;
+import com.pilot.server.settings.AutonomySettingsStore.AutonomySettingsUpdate;
 import com.pilot.server.store.PilotDataDir;
 
 import tools.jackson.databind.json.JsonMapper;
@@ -253,6 +255,32 @@ class InterruptedRunRecoveryTest {
         assertTrue(overflowGuarded.evaluateAndRecord("ses_overflow", t0.plusSeconds(10)).allowed());
         assertFalse(overflowGuarded.evaluateAndRecord("ses_overflow", t0.plusSeconds(20)).allowed(),
             "受上界保护后快速崩溃熔断必须正常生效");
+    }
+
+    @Test
+    void readsAutoResumeGoalsDynamicallyFromAutonomySettingsStore(@TempDir Path tempDir) {
+        PilotDataDir dataDir = new PilotDataDir(tempDir.toString());
+        JsonMapper mapper = JsonMapper.builder().build();
+        AutonomySettingsStore store = new AutonomySettingsStore(dataDir, mapper);
+        TaskControlService tasks = new TaskControlService(mapper, dataDir);
+        SessionService sessions = new SessionService(Clock.systemUTC());
+
+        Session goalSession = sessions.createSession("动态开关 Goal");
+        Run run1 = sessions.sendMessage(goalSession.id(), "执行长程任务");
+        startGoal(tasks, goalSession.id(), ExecutionPhase.EXECUTING.name());
+
+        List<String> launchedOff = new ArrayList<>();
+        recovery(sessions, List.of(new InterruptedRun(run1.runId(), goalSession.id()))).withAutonomySettings(store)
+            .withTaskControls(tasks).withResumeLauncher(launchedOff::add).afterSingletonsInstantiated();
+        assertTrue(launchedOff.isEmpty(), "AutonomySettingsStore 默认 autoResumeGoals=false 不应触发续跑");
+
+        store.update(new AutonomySettingsUpdate(true, null, null, null, null));
+        Run run2 = sessions.sendMessage(goalSession.id(), "继续执行长程任务");
+        List<String> launchedOn = new ArrayList<>();
+        recovery(sessions, List.of(new InterruptedRun(run2.runId(), goalSession.id()))).withAutonomySettings(store)
+            .withTaskControls(tasks).withResumeCircuitBreaker(new GoalResumeCircuitBreaker(dataDir, mapper))
+            .withResumeLauncher(launchedOn::add).afterSingletonsInstantiated();
+        assertEquals(List.of(goalSession.id()), launchedOn, "动态开启 autoResumeGoals 后必须立即生效触发续跑");
     }
 
     private static void startGoal(TaskControlService tasks, String sessionId, String phase) {

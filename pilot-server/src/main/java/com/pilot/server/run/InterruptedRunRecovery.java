@@ -25,6 +25,7 @@ import com.pilot.core.session.model.Session;
 import com.pilot.core.session.model.SessionStatus;
 import com.pilot.core.session.repository.RunRepository;
 import com.pilot.core.util.WireEnum;
+import com.pilot.server.settings.AutonomySettingsStore;
 import com.pilot.server.store.PilotDataDir;
 
 import tools.jackson.databind.ObjectMapper;
@@ -69,8 +70,10 @@ public class InterruptedRunRecovery implements SmartInitializingSingleton {
     private ObjectMapper mapper;
     private Consumer<String> resumeLauncher;
     private GoalResumeCircuitBreaker circuitBreaker;
+    private AutonomySettingsStore autonomySettings;
     private Clock clock = Clock.systemUTC();
     private boolean autoResumeGoals;
+    private Boolean autoResumeOverride;
     private int maxAutoResumes = GoalResumeCircuitBreaker.DEFAULT_MAX_AUTO_RESUMES;
     private long rapidCrashWindowSeconds = GoalResumeCircuitBreaker.DEFAULT_RAPID_CRASH_WINDOW_SECONDS;
     private int rapidCrashThreshold = GoalResumeCircuitBreaker.DEFAULT_RAPID_CRASH_THRESHOLD;
@@ -101,6 +104,11 @@ public class InterruptedRunRecovery implements SmartInitializingSingleton {
     }
 
     @Autowired(required = false)
+    void useAutonomySettings(AutonomySettingsStore autonomySettings) {
+        this.autonomySettings = autonomySettings;
+    }
+
+    @Autowired(required = false)
     void configureAutoResume(@Value("${pilot.recovery.auto-resume-goals:false}") boolean autoResumeGoals,
         @Value("${pilot.recovery.max-auto-resumes:3}") int maxAutoResumes,
         @Value("${pilot.recovery.rapid-crash-window-seconds:60}") long rapidCrashWindowSeconds,
@@ -127,7 +135,20 @@ public class InterruptedRunRecovery implements SmartInitializingSingleton {
 
     public InterruptedRunRecovery withAutoResumeGoals(boolean enabled) {
         this.autoResumeGoals = enabled;
+        this.autoResumeOverride = enabled;
         return this;
+    }
+
+    public InterruptedRunRecovery withAutonomySettings(AutonomySettingsStore autonomySettings) {
+        this.autonomySettings = autonomySettings;
+        return this;
+    }
+
+    boolean isAutoResumeGoalsEnabled() {
+        if (autoResumeOverride != null) {
+            return autoResumeOverride;
+        }
+        return autonomySettings != null ? autonomySettings.read().autoResumeGoals() : autoResumeGoals;
     }
 
     public InterruptedRunRecovery withAutoResumeLimits(int maxAutoResumes, long rapidCrashWindowSeconds,
@@ -232,8 +253,8 @@ public class InterruptedRunRecovery implements SmartInitializingSingleton {
             }
         }
         // 必须在租约、快照和会话状态全部收敛完成后，再评估是否触发有界 Goal 自动续跑。
-        AutoResumeSummary resumeSummary =
-            autoResumeGoals ? autoResumeInterruptedGoals(runningInterruptedSessions, now) : AutoResumeSummary.NONE;
+        AutoResumeSummary resumeSummary = isAutoResumeGoalsEnabled()
+            ? autoResumeInterruptedGoals(runningInterruptedSessions, now) : AutoResumeSummary.NONE;
         if (tracker == null || report == null) {
             return;
         }
