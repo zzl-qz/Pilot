@@ -2,6 +2,7 @@ package com.pilot.server.agent;
 
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -23,6 +24,9 @@ import com.pilot.core.util.SecretScrubber;
 import com.pilot.core.verify.E2eAcceptanceSpec;
 import com.pilot.core.verify.E2eSpecRunner;
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.kit.wire.Jsons;
+
+import tools.jackson.databind.JsonNode;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -72,6 +76,9 @@ final class E2eRuntimeAdapters {
         static PageSnapshot unreachable(RuntimeCounts counts, String reason) {
             return new PageSnapshot(false, "", counts, false, reason, null);
         }
+    }
+
+    private record ActionSequenceResult(RuntimeCounts counts, E2eSpecRunner.BrowserAssertionResult failure) {
     }
 
     private E2eRuntimeAdapters() {
@@ -194,6 +201,10 @@ final class E2eRuntimeAdapters {
 
     private static E2eSpecRunner.BrowserAssertionResult runBrowserScenario(BrowserTool browser,
         E2eAcceptanceSpec.BrowserAssertionCheck check) {
+        String mainUrlError = validateLoopbackUrl(check.url());
+        if (mainUrlError != null) {
+            return new E2eSpecRunner.BrowserAssertionResult(true, false, "", 0, 0, 0, false, false, mainUrlError);
+        }
         ToolResult nav = browser.executeResult(Map.of("action", "navigate", "url", check.url()));
         if (isToolError(nav)) {
             return GoalE2eEvidence.isBrowserUnavailableText(nav.text())
@@ -201,11 +212,17 @@ final class E2eRuntimeAdapters {
                 : new E2eSpecRunner.BrowserAssertionResult(true, false, "", 0, 0, 0, false, false, nav.text());
         }
         BrowserTool.BrowserRuntimeHealth navHealth = browser.lastRuntimeHealth().orElse(null);
+        RuntimeCounts accumulated = RuntimeCounts.of(navHealth);
         if (isBlockedOrErrorHealth(navHealth)) {
-            return new E2eSpecRunner.BrowserAssertionResult(true, false, "", 0, 0, 0, false, false,
+            return new E2eSpecRunner.BrowserAssertionResult(true, false, "", accumulated.consoleErrors(),
+                accumulated.pageErrors(), accumulated.failedRequests(), false, false,
                 nonBlankOr(nav.text(), "页面导航被拦截或出错"));
         }
-        PageSnapshot first = capturePageSnapshot(browser);
+        ActionSequenceResult actionOutcome = executeBrowserActions(browser, check.actions(), accumulated);
+        if (actionOutcome.failure() != null) {
+            return actionOutcome.failure();
+        }
+        PageSnapshot first = capturePageSnapshot(browser, actionOutcome.counts());
         if (first.unavailableReason() != null) {
             return E2eSpecRunner.BrowserAssertionResult.unavailable(first.unavailableReason());
         }
@@ -222,20 +239,159 @@ final class E2eRuntimeAdapters {
         return verifyReloadPersistence(browser, check, first);
     }
 
+    private static ActionSequenceResult executeBrowserActions(BrowserTool browser,
+        List<E2eAcceptanceSpec.BrowserAction> actions, RuntimeCounts initialCounts) {
+        RuntimeCounts accumulated = initialCounts == null ? RuntimeCounts.ZERO : initialCounts;
+        if (actions == null || actions.isEmpty()) {
+            return new ActionSequenceResult(accumulated, null);
+        }
+        if (actions.size() > E2eAcceptanceSpec.MAX_BROWSER_ACTIONS) {
+            String msg = "浏览器交互步数超过硬上限（" + actions.size() + " > " + E2eAcceptanceSpec.MAX_BROWSER_ACTIONS + "）";
+            return new ActionSequenceResult(accumulated,
+                new E2eSpecRunner.BrowserAssertionResult(true, false, "", accumulated.consoleErrors(),
+                    accumulated.pageErrors(), accumulated.failedRequests(), false, false, msg));
+        }
+        for (int i = 0; i < actions.size(); i++) {
+            int stepNo = i + 1;
+            E2eAcceptanceSpec.BrowserAction action = actions.get(i);
+            String validationError = validateActionBeforeRun(action);
+            if (validationError != null) {
+                String actionName = action == null ? "null" : nonBlankOr(action.action(), "unknown");
+                return new ActionSequenceResult(accumulated,
+                    actionFailure(accumulated, stepNo, actionName, validationError));
+            }
+            Map<String, Object> args = buildBrowserActionArgs(action);
+            ToolResult result = browser.executeResult(args);
+            BrowserTool.BrowserRuntimeHealth health = browser.lastRuntimeHealth().orElse(null);
+            accumulated = accumulated.maxWith(RuntimeCounts.of(health));
+            if (isToolError(result)) {
+                String errText = result == null || result.text() == null ? "动作执行返回空结果" : result.text();
+                E2eSpecRunner.BrowserAssertionResult failure = GoalE2eEvidence.isBrowserUnavailableText(errText)
+                    ? E2eSpecRunner.BrowserAssertionResult.unavailable(errText)
+                    : actionFailure(accumulated, stepNo, action.action(), errText);
+                return new ActionSequenceResult(accumulated, failure);
+            }
+            if (isBlockedOrErrorHealth(health)) {
+                String reason = nonBlankOr(result.text(), "动作被拦截或运行态异常: " + health.status());
+                return new ActionSequenceResult(accumulated,
+                    actionFailure(accumulated, stepNo, action.action(), reason));
+            }
+        }
+        return new ActionSequenceResult(accumulated, null);
+    }
+
+    private static String validateActionBeforeRun(E2eAcceptanceSpec.BrowserAction action) {
+        if (action == null) {
+            return "交互动作不能为空";
+        }
+        if (!E2eAcceptanceSpec.ALLOWED_BROWSER_ACTIONS.contains(action.action())) {
+            return "不支持的浏览器交互动作（仅允许 fill/click/press/select/wait/navigate）: " + action.action();
+        }
+        if ("navigate".equals(action.action())) {
+            return validateLoopbackUrl(action.url());
+        }
+        return null;
+    }
+
+    private static String validateLoopbackUrl(String url) {
+        try {
+            E2eSpecRunner.validateLoopbackUri(url);
+            return null;
+        } catch (IllegalArgumentException | SecurityException e) {
+            return e.getMessage() == null || e.getMessage().isBlank() ? "非法的本机回环 URL: " + url : e.getMessage();
+        }
+    }
+
+    private static Map<String, Object> buildBrowserActionArgs(E2eAcceptanceSpec.BrowserAction action) {
+        Map<String, Object> args = new LinkedHashMap<>();
+        String type = action.action();
+        args.put("action", type);
+        switch (type) {
+            case "fill" -> {
+                putLocatorArgs(args, action);
+                if (action.text() != null) {
+                    args.put("text", action.text());
+                }
+            }
+            case "click" -> putLocatorArgs(args, action);
+            case "press" -> putIfNotBlank(args, "key", action.key());
+            case "select" -> {
+                putLocatorArgs(args, action);
+                if (action.values() != null) {
+                    args.put("values", action.values());
+                }
+            }
+            case "wait" -> putWaitArgs(args, action);
+            case "navigate" -> putIfNotBlank(args, "url", action.url());
+            default -> throw new IllegalArgumentException("不支持的浏览器交互动作: " + type);
+        }
+        return args;
+    }
+
+    private static void putLocatorArgs(Map<String, Object> args, E2eAcceptanceSpec.BrowserAction action) {
+        putIfNotBlank(args, "selector", action.selector());
+        putIfNotBlank(args, "targetText", action.targetText());
+        putIfNotBlank(args, "role", action.role());
+        if (action.exact() != null) {
+            args.put("exact", action.exact());
+        }
+    }
+
+    private static void putWaitArgs(Map<String, Object> args, E2eAcceptanceSpec.BrowserAction action) {
+        boolean hasCondition = false;
+        if (action.text() != null && !action.text().isBlank()) {
+            args.put("text", action.text());
+            hasCondition = true;
+        } else if (action.targetText() != null && !action.targetText().isBlank()) {
+            args.put("text", action.targetText());
+            hasCondition = true;
+        }
+        if (action.selector() != null && !action.selector().isBlank()) {
+            args.put("selector", action.selector());
+            hasCondition = true;
+        }
+        if (action.url() != null && !action.url().isBlank()) {
+            args.put("url", action.url());
+            hasCondition = true;
+        }
+        putIfNotBlank(args, "state", action.state());
+        if (action.ms() != null) {
+            args.put("ms", action.ms());
+        } else if (!hasCondition) {
+            args.put("ms", action.effectiveWaitMs());
+        }
+    }
+
+    private static void putIfNotBlank(Map<String, Object> args, String key, String value) {
+        if (value != null && !value.isBlank()) {
+            args.put(key, value);
+        }
+    }
+
+    private static E2eSpecRunner.BrowserAssertionResult actionFailure(RuntimeCounts counts, int stepNo, String action,
+        String reason) {
+        String detail = "浏览器交互步骤 #" + stepNo + "（" + action + "）失败: " + nonBlankOr(reason, "未知错误");
+        return new E2eSpecRunner.BrowserAssertionResult(true, false, "", counts.consoleErrors(), counts.pageErrors(),
+            counts.failedRequests(), false, false, detail);
+    }
+
     private static E2eSpecRunner.BrowserAssertionResult verifyReloadPersistence(BrowserTool browser,
         E2eAcceptanceSpec.BrowserAssertionCheck check, PageSnapshot first) {
         RuntimeCounts firstCounts = first.counts();
         ToolResult reload = browser.executeResult(Map.of("action", "reload"));
-        if (isToolError(reload)) {
-            return new E2eSpecRunner.BrowserAssertionResult(true, true, first.pageText(), firstCounts.consoleErrors(),
-                firstCounts.pageErrors(), firstCounts.failedRequests(), first.layoutPassed(), false,
-                appendDetail(first.detail(), "刷新页面失败: " + reload.text()));
+        BrowserTool.BrowserRuntimeHealth reloadHealth = browser.lastRuntimeHealth().orElse(null);
+        RuntimeCounts afterReloadCounts = firstCounts.maxWith(RuntimeCounts.of(reloadHealth));
+        if (isToolError(reload) || isBlockedOrErrorHealth(reloadHealth)) {
+            return new E2eSpecRunner.BrowserAssertionResult(true, true, first.pageText(),
+                afterReloadCounts.consoleErrors(), afterReloadCounts.pageErrors(), afterReloadCounts.failedRequests(),
+                first.layoutPassed(), false,
+                appendDetail(first.detail(), "刷新页面失败: " + nonBlankOr(reload == null ? "" : reload.text(), "刷新被拦截或出错")));
         }
-        PageSnapshot after = capturePageSnapshot(browser);
+        PageSnapshot after = capturePageSnapshot(browser, RuntimeCounts.ZERO);
         if (after.unavailableReason() != null) {
             return E2eSpecRunner.BrowserAssertionResult.unavailable(after.unavailableReason());
         }
-        RuntimeCounts merged = firstCounts.maxWith(after.counts());
+        RuntimeCounts merged = afterReloadCounts.maxWith(after.counts());
         if (!after.reachable()) {
             return new E2eSpecRunner.BrowserAssertionResult(true, true, first.pageText(), merged.consoleErrors(),
                 merged.pageErrors(), merged.failedRequests(), false, false,
@@ -258,15 +414,17 @@ final class E2eRuntimeAdapters {
             && (!check.checkLayoutPassed() || after.layoutPassed());
     }
 
-    private static PageSnapshot capturePageSnapshot(BrowserTool browser) {
+    private static PageSnapshot capturePageSnapshot(BrowserTool browser, RuntimeCounts priorCounts) {
+        RuntimeCounts baseCounts = priorCounts == null ? RuntimeCounts.ZERO : priorCounts;
         ToolResult snapshot = browser.executeResult(Map.of("action", "snapshot"));
         BrowserTool.BrowserRuntimeHealth snapHealth = browser.lastRuntimeHealth().orElse(null);
+        RuntimeCounts snapCounts = baseCounts.maxWith(RuntimeCounts.of(snapHealth));
         if (isToolError(snapshot)) {
             return GoalE2eEvidence.isBrowserUnavailableText(snapshot.text()) ? PageSnapshot.unavailable(snapshot.text())
-                : PageSnapshot.unreachable(RuntimeCounts.of(snapHealth), nonBlankOr(snapshot.text(), "页面快照采集失败"));
+                : PageSnapshot.unreachable(snapCounts, nonBlankOr(snapshot.text(), "页面快照采集失败"));
         }
         if (isBlockedOrErrorHealth(snapHealth)) {
-            return PageSnapshot.unreachable(RuntimeCounts.of(snapHealth),
+            return PageSnapshot.unreachable(snapCounts,
                 nonBlankOr(snapshot.text(), "页面快照被拦截或异常: " + snapHealth.status()));
         }
         ToolResult inspect = browser.executeResult(Map.of("action", "inspect", "layout", true));
@@ -274,16 +432,39 @@ final class E2eRuntimeAdapters {
             return PageSnapshot.unavailable(inspect.text());
         }
         BrowserTool.BrowserRuntimeHealth inspHealth = browser.lastRuntimeHealth().orElse(null);
-        RuntimeCounts counts = RuntimeCounts.of(snapHealth).maxWith(RuntimeCounts.of(inspHealth));
+        RuntimeCounts inspectJsonCounts = parseInspectRuntimeCounts(inspect == null ? null : inspect.text());
+        RuntimeCounts counts = snapCounts.maxWith(RuntimeCounts.of(inspHealth)).maxWith(inspectJsonCounts);
         boolean inspectHealthy = !isToolError(inspect) && !isBlockedOrErrorHealth(inspHealth);
         boolean layoutPassed = inspectHealthy && inspHealth != null && Boolean.TRUE.equals(inspHealth.layoutPass());
         String pageText = snapshot.text() == null ? "" : snapshot.text();
         String detail = "consoleErrors=" + counts.consoleErrors() + ", pageErrors=" + counts.pageErrors()
             + ", failedRequests=" + counts.failedRequests() + ", layoutPassed=" + layoutPassed;
         if (!inspectHealthy) {
-            detail = appendDetail(detail, nonBlankOr(inspect.text(), "inspect 布局检查失败或被拦截"));
+            detail = appendDetail(detail, nonBlankOr(inspect == null ? "" : inspect.text(), "inspect 布局检查失败或被拦截"));
         }
         return new PageSnapshot(true, pageText, counts, layoutPassed, detail, null);
+    }
+
+    private static RuntimeCounts parseInspectRuntimeCounts(String text) {
+        if (text == null || text.isBlank()) {
+            return RuntimeCounts.ZERO;
+        }
+        String firstLine = text.strip().lines().findFirst().orElse("").strip();
+        if (!firstLine.startsWith("{")) {
+            return RuntimeCounts.ZERO;
+        }
+        try {
+            JsonNode root = Jsons.mapper().readTree(firstLine);
+            JsonNode counts = root.path("layoutAudit").path("counts");
+            if (!counts.isObject()) {
+                return RuntimeCounts.ZERO;
+            }
+            return new RuntimeCounts(Math.max(0, counts.path("consoleErrors").asInt(0)),
+                Math.max(0, counts.path("pageErrors").asInt(0)), Math.max(0, counts.path("failedRequests").asInt(0)));
+        } catch (RuntimeException e) {
+            log.debug("解析 inspect 布局审计 JSON 运行态计数失败: {}", e.getMessage());
+            return RuntimeCounts.ZERO;
+        }
     }
 
     private static boolean isBlockedOrErrorHealth(BrowserTool.BrowserRuntimeHealth health) {
