@@ -12,8 +12,10 @@ import static org.junit.jupiter.api.Assertions.fail;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -1732,5 +1734,270 @@ class GoalExecutionPolicyTest {
         assertEquals(List.of("修复重连"), state.criteria().stream().map(TaskControlService.Criterion::outcome).toList());
         assertNotNull(upgraded.get(), "从 DIRECT 升级到显式 GOAL 时也必须通知前端更新状态");
         assertEquals("GOAL", upgraded.get().mode());
+    }
+
+    private void editFile(GoalExecutionPolicy policy, Path file, String relativePath, String content) throws Exception {
+        ToolCall call = new ToolCall(UUID.randomUUID().toString(), "edit_file", Map.of("path", relativePath));
+        policy.beforeTool(call);
+        Files.writeString(file, content);
+        policy.observed(call, new ToolExecutor.Outcome("edit_file", "updated:" + content, relativePath, null));
+    }
+
+    @Test
+    void reviewGoalDetectsPingPongOscillationAndHaltsWithNoProgress() throws Exception {
+        Path file = root.resolve("Service.java");
+        Files.writeString(file, "v0");
+        AtomicInteger round = new AtomicInteger();
+        GoalExecutionPolicy policy = policy((messages, tools) -> {
+            int n = round.incrementAndGet();
+            return n % 2 == 1
+                ? decision(Map.of("decision", "CONTINUE", "gap", "缺口 A", "next_action", "尝试方案 A",
+                    "expected_observation", "A 通过", "coverage", List.of()))
+                : decision(Map.of("decision", "CONTINUE", "gap", "缺口 B", "next_action", "尝试方案 B",
+                    "expected_observation", "B 通过", "coverage", List.of()));
+        }, 20).withExplicitGoal(true, "修复并发竞态");
+        policy.beforeRequest(history);
+
+        // 第 1 轮：状态 A (v1, 缺口 A, 尝试方案 A)，真实改盘使 startVersion != endVersion（idle=0）
+        editFile(policy, file, "Service.java", "v1");
+        assertNotNull(policy.review(history, Set.of(), List.of()));
+        assertEquals(0, tasks.load("s").execution().idleReviews());
+
+        // 第 2 轮：状态 B (v2, 缺口 B, 尝试方案 B)，idle 仍为 0
+        editFile(policy, file, "Service.java", "v2");
+        assertNotNull(policy.review(history, Set.of(), List.of()));
+        assertEquals(0, tasks.load("s").execution().idleReviews());
+
+        // 第 3 轮：回到状态 A (v1, 缺口 A, 尝试方案 A) -> 即使 idle=0，A -> B -> A 乒乓环必须立即熔断
+        editFile(policy, file, "Service.java", "v1");
+        ExecutionPolicy.Stop stop =
+            assertThrows(ExecutionPolicy.Stop.class, () -> policy.review(history, Set.of(), List.of()));
+        assertEquals("NO_PROGRESS", stop.code());
+        assertTrue(stop.getMessage().contains("乒乓震荡"), stop.getMessage());
+        assertEquals("NO_PROGRESS", tasks.load("s").execution().phase());
+    }
+
+    @Test
+    void reviewOscillationWithGreenCheckpointRollsBackOnceAndStopsIfRepeated() throws Exception {
+        Path file = root.resolve("Cache.java");
+        Files.writeString(file, "initial");
+        AtomicInteger rollbacks = new AtomicInteger();
+        AtomicInteger round = new AtomicInteger();
+        GoalExecutionPolicy policy = policy((messages, tools) -> {
+            int n = round.incrementAndGet();
+            return n == 2
+                ? decision(Map.of("decision", "CONTINUE", "gap", "缺口 B", "next_action", "尝试方案 B",
+                    "expected_observation", "B 通过", "coverage", List.of()))
+                : decision(Map.of("decision", "CONTINUE", "gap", "缺口 A", "next_action", "尝试方案 A",
+                    "expected_observation", "A 通过", "coverage", List.of()));
+        }, 30).withExplicitGoal(true, "修复缓存失效").withGreenCheckpoints((v, c) -> Optional.of("snap-green"), cp -> {
+            rollbacks.incrementAndGet();
+            return true;
+        });
+        policy.beforeRequest(history);
+
+        // 建立绿点 green-v0
+        editFile(policy, file, "Cache.java", "green-v0");
+        check(policy, "mvn test", ".", 0);
+
+        // A -> B -> A 震荡（每轮均真实改盘，idle=0）：第 3 轮触发一次绿点回滚与换路
+        editFile(policy, file, "Cache.java", "v1");
+        assertNotNull(policy.review(history, Set.of(), List.of()));
+
+        editFile(policy, file, "Cache.java", "v2");
+        assertNotNull(policy.review(history, Set.of(), List.of()));
+
+        editFile(policy, file, "Cache.java", "v1");
+        String switched = policy.review(history, Set.of(), List.of());
+        assertNotNull(switched);
+        assertEquals(1, rollbacks.get(), "A -> B -> A 且存在可用绿点时应触发一次有界回滚换路");
+        assertTrue(switched.contains("已自动回退到上次全绿检查点"), switched);
+
+        // 回滚后若再次重复陷入停滞/震荡，同一绿点已用完唯一配额，必须立即 NO_PROGRESS 熔断
+        ExecutionPolicy.Stop stop =
+            assertThrows(ExecutionPolicy.Stop.class, () -> policy.review(history, Set.of(), List.of()));
+        assertEquals("NO_PROGRESS", stop.code());
+        assertEquals(1, rollbacks.get());
+    }
+
+    @Test
+    void greenCheckpointAutoRollbackSwitchesStrategyOncePerCheckpointAndStopsOnNextStall() throws Exception {
+        Path file = root.resolve("Order.java");
+        Files.writeString(file, "green-v1");
+        List<String> rollbacks = new ArrayList<>();
+        GoalExecutionPolicy policy =
+            policy((messages, tools) -> continueDecision("OrderTest 失败"), 30).withExplicitGoal(true, "修复订单超时重试")
+                .withGreenCheckpoints((ver, checks) -> Optional.of("tree-" + ver.substring(0, 6)), cp -> {
+                    rollbacks.add(cp.id());
+                    try {
+                        Files.writeString(file, "green-v1");
+                    } catch (Exception ignored) {
+                    }
+                    return true;
+                });
+        policy.beforeRequest(history);
+
+        // 1. v1 全绿通过 -> 自动记录 Green Checkpoint
+        observe(policy, "edit_file", "Order.java", "green-v1", null);
+        check(policy, "mvn test", ".", 0);
+        assertEquals(1, policy.greenCheckpointManager().checkpoints().size());
+
+        // 2. 改坏到 v2 并测试失败
+        Files.writeString(file, "broken-v2");
+        observe(policy, "edit_file", "Order.java", "broken-v2", null);
+        check(policy, "mvn test", ".", 1);
+
+        // Review 1 (idle=0)：正常继续
+        String firstPrompt = policy.review(history, Set.of(), List.of());
+        assertNotNull(firstPrompt);
+        assertTrue(rollbacks.isEmpty(), "idle=0 时不应过早回滚");
+
+        // Review 2 (idle=1 且存在失败检查 + 更早绿点)：触发自动回滚并注入换路指令
+        String rollbackPrompt = policy.review(history, Set.of(), List.of());
+        assertNotNull(rollbackPrompt);
+        assertEquals(1, rollbacks.size());
+        assertEquals("green-v1", Files.readString(file), "回滚处理器应已将源码恢复到全绿版本");
+        assertTrue(rollbackPrompt.contains("已自动回退到上次全绿检查点"), rollbackPrompt);
+        assertTrue(rollbackPrompt.contains("必须换用不同方案，禁止重复旧补丁"), rollbackPrompt);
+        assertTrue(rollbackPrompt.contains("failed_approaches"), rollbackPrompt);
+
+        // Review 3：回滚后再次无进展 -> 绝不再回滚，直接以 NO_PROGRESS 优雅停机并附诊断
+        ExecutionPolicy.Stop stop =
+            assertThrows(ExecutionPolicy.Stop.class, () -> policy.review(history, Set.of(), List.of()));
+        assertEquals("NO_PROGRESS", stop.code());
+        assertEquals(1, rollbacks.size(), "再次无进展绝不能重复触发回滚死循环");
+        assertTrue(stop.getMessage().contains("Green Checkpoint 诊断"), stop.getMessage());
+        assertEquals("NO_PROGRESS", tasks.load("s").execution().phase());
+    }
+
+    @Test
+    void greenCheckpointRespectsGlobalCapOfTwoRollbacksAcrossGoalLifetime() throws Exception {
+        Path file = root.resolve("Engine.java");
+        AtomicInteger rollbackCount = new AtomicInteger();
+        GoalExecutionPolicy policy = policy((messages, tools) -> continueDecision("集成验证未通过"), 40)
+            .withExplicitGoal(true, "实现引擎状态机").withGreenCheckpoints((v, c) -> Optional.of("snap"), cp -> {
+                rollbackCount.incrementAndGet();
+                return true;
+            });
+        policy.beforeRequest(history);
+
+        // 轮次 1：green1 -> broken1 -> idle=1 回滚 #1/2
+        Files.writeString(file, "green-1");
+        observe(policy, "edit_file", "Engine.java", "g1", null);
+        check(policy, "mvn test", ".", 0);
+        Files.writeString(file, "broken-1");
+        observe(policy, "edit_file", "Engine.java", "b1", null);
+        check(policy, "mvn test", ".", 1);
+        assertNotNull(policy.review(history, Set.of(), List.of()));
+        assertNotNull(policy.review(history, Set.of(), List.of()));
+        assertEquals(1, rollbackCount.get());
+
+        // 轮次 2：green2 -> broken2 -> idle=1 回滚 #2/2
+        Files.writeString(file, "green-2");
+        observe(policy, "edit_file", "Engine.java", "g2", null);
+        check(policy, "mvn test", ".", 0);
+        Files.writeString(file, "broken-2");
+        observe(policy, "edit_file", "Engine.java", "b2", null);
+        check(policy, "mvn test", ".", 1);
+        assertNotNull(policy.review(history, Set.of(), List.of()));
+        assertNotNull(policy.review(history, Set.of(), List.of()));
+        assertEquals(2, rollbackCount.get());
+
+        // 轮次 3：即使再产生 green3 -> broken3，达到全局上限 2 次后绝不再回滚，并在 idle=2 熔断停机
+        Files.writeString(file, "green-3");
+        observe(policy, "edit_file", "Engine.java", "g3", null);
+        check(policy, "mvn test", ".", 0);
+        Files.writeString(file, "broken-3");
+        observe(policy, "edit_file", "Engine.java", "b3", null);
+        check(policy, "mvn test", ".", 1);
+        assertNotNull(policy.review(history, Set.of(), List.of()));
+        assertNotNull(policy.review(history, Set.of(), List.of()));
+        assertEquals(2, rollbackCount.get(), "全局最多回滚 2 次，不得产生第 3 次回滚");
+        ExecutionPolicy.Stop stop =
+            assertThrows(ExecutionPolicy.Stop.class, () -> policy.review(history, Set.of(), List.of()));
+        assertEquals("NO_PROGRESS", stop.code());
+        assertEquals(2, rollbackCount.get());
+    }
+
+    @Test
+    void uiWebApiGoalRequiresCurrentBrowserRuntimeOrE2eEvidenceWithoutExplicitBrowserKeyword() throws Exception {
+        Path uiDir = root.resolve("frontend/src");
+        Files.createDirectories(uiDir);
+        Files.writeString(uiDir.resolve("Checkout.tsx"), "export const Checkout = () => <button>Pay</button>;");
+
+        // 注意：用户目标中完全没有出现“浏览器”三个字！
+        GoalExecutionPolicy policy =
+            policy((messages, tools) -> complete(), 20).withExplicitGoal(true, "优化结账按钮样式并修复提交状态")
+                .withAvailableTools(Set.of("read_file", "edit_file", "run_command", "browser"));
+        policy.beforeRequest(history);
+        observe(policy, "edit_file", "frontend/src/Checkout.tsx", "updated", null);
+        check(policy, "npm test", ".", 0);
+
+        // 仅有普通单元测试，缺少浏览器运行时或 E2E 证据 -> 拦截完成
+        String firstGap = policy.review(history, Set.of("frontend/src/Checkout.tsx"), List.of());
+        assertNotNull(firstGap, "涉及 UI 代码且浏览器工具可用时，不能仅靠普通单测宣告 VERIFIED");
+        assertTrue(tasks.load("s").execution().gap().contains("真实浏览器运行时验证"), tasks.load("s").execution().gap());
+
+        // 浏览器 observe 报控制台错误 -> 继续拦截
+        ToolCall badObserve = new ToolCall("b-err", ToolNames.BROWSER, Map.of("action", "observe"));
+        policy.beforeTool(badObserve);
+        policy.observed(badObserve, new ToolExecutor.Outcome(ToolNames.BROWSER,
+            "{\"url\":\"http://localhost:5173\",\"consoleErrors\":[\"Uncaught TypeError\"]}", null, null));
+        String secondGap = policy.review(history, Set.of(), List.of());
+        assertNotNull(secondGap);
+        assertTrue(tasks.load("s").execution().gap().contains("控制台/网络错误"), tasks.load("s").execution().gap());
+
+        // 修复并获取干净的当前版本 observe 证据 -> 放行 VERIFIED
+        ToolCall goodObserve = new ToolCall("b-ok", ToolNames.BROWSER, Map.of("action", "observe"));
+        policy.beforeTool(goodObserve);
+        policy.observed(goodObserve, new ToolExecutor.Outcome(ToolNames.BROWSER,
+            "{\"url\":\"http://localhost:5173\",\"consoleErrors\":[],\"networkErrors\":[]}", null, null));
+        assertNull(policy.review(history, Set.of(), List.of()));
+        assertEquals("VERIFIED", tasks.load("s").execution().phase());
+    }
+
+    @Test
+    void serverControllerGoalPassesWithCurrentE2eTestAndDegradesGracefullyWhenBrowserUnavailable() throws Exception {
+        Path apiDir = root.resolve("src/main/java/com/demo");
+        Files.createDirectories(apiDir);
+        Files.writeString(apiDir.resolve("OrderController.java"), "class OrderController {}");
+
+        // 场景 A：服务端 Controller 改动可通过当前版本 E2E 测试放行
+        GoalExecutionPolicy e2ePolicy = policy((messages, tools) -> complete(), 20).withExplicitGoal(true, "修复订单接口校验")
+            .withAvailableTools(Set.of("read_file", "edit_file", "run_command", "browser"));
+        e2ePolicy.beforeRequest(history);
+        observe(e2ePolicy, "edit_file", "src/main/java/com/demo/OrderController.java", "updated", null);
+        check(e2ePolicy, "mvn test -Dtest=OrderControllerTest", ".", 0);
+        assertNotNull(e2ePolicy.review(history, Set.of("src/main/java/com/demo/OrderController.java"), List.of()));
+
+        check(e2ePolicy, "npx playwright test", ".", 0);
+        assertNull(e2ePolicy.review(history, Set.of(), List.of()));
+        assertEquals("VERIFIED", tasks.load("s").execution().phase());
+
+        // 场景 B：浏览器工具明确报错不可用时优雅降级，不死循环催办
+        tasks.start("s", "修复订单接口校验", List.of(), List.of());
+        GoalExecutionPolicy degraded = policy((messages, tools) -> complete(), 20).withExplicitGoal(true, "修复订单接口校验")
+            .withAvailableTools(Set.of("read_file", "edit_file", "run_command", "browser"));
+        degraded.beforeRequest(history);
+        observe(degraded, "edit_file", "src/main/java/com/demo/OrderController.java", "updated", null);
+        check(degraded, "mvn test -Dtest=OrderControllerTest", ".", 0);
+        ToolCall brokenBrowser = new ToolCall("b-down", ToolNames.BROWSER, Map.of("action", "observe"));
+        degraded.beforeTool(brokenBrowser);
+        degraded.observed(brokenBrowser,
+            new ToolExecutor.Outcome(ToolNames.BROWSER, "ERROR: 浏览器不可用：Chromium executable doesn't exist", List.of(),
+                List.of(), ToolExecutor.OutcomeStatus.PERMANENT_FAILURE));
+        assertNull(degraded.review(history, Set.of("src/main/java/com/demo/OrderController.java"), List.of()),
+            "浏览器工具明确不可用时必须优雅降级，绝不死循环催办");
+        assertEquals("VERIFIED", tasks.load("s").execution().phase());
+
+        // 场景 C：未注册浏览器工具时同样优雅降级
+        tasks.start("s", "修复订单接口校验", List.of(), List.of());
+        GoalExecutionPolicy noBrowser = policy((messages, tools) -> complete(), 20).withExplicitGoal(true, "修复订单接口校验")
+            .withAvailableTools(Set.of("read_file", "edit_file", "run_command"));
+        noBrowser.beforeRequest(history);
+        observe(noBrowser, "edit_file", "src/main/java/com/demo/OrderController.java", "updated", null);
+        check(noBrowser, "mvn test -Dtest=OrderControllerTest", ".", 0);
+        assertNull(noBrowser.review(history, Set.of("src/main/java/com/demo/OrderController.java"), List.of()));
+        assertEquals("VERIFIED", tasks.load("s").execution().phase());
     }
 }

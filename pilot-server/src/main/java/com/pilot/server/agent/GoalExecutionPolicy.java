@@ -71,6 +71,7 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
     private static final long DEFAULT_MAX_OUTPUT_TOKENS = 500_000L;
     private static final int REVIEWER_RESERVED_REQUESTS = 2;
     private static final int MAX_CONSECUTIVE_RESEARCH_FAILURES = 3;
+    private static final int MAX_REVIEW_HISTORY = 12;
     private static final Set<String> RESEARCH_TOOLS = Set.of(ToolNames.WEB_SEARCH, ToolNames.WEB_FETCH);
     /** 命令的发起与查询：两者的证据按同一条命令归并。 */
     private static final Set<String> COMMAND_TOOLS = Set.of(ToolNames.RUN_COMMAND, ToolNames.COMMAND_STATUS);
@@ -119,6 +120,12 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
     private boolean finalizationUsed;
     private boolean reviewing;
     private String issuedGuidanceSignature = "";
+    private GreenCheckpointManager greenCheckpoints = new GreenCheckpointManager();
+    private final List<ReviewPoint> reviewHistory = new ArrayList<>();
+    private GreenCheckpointManager.RollbackOutcome activeRollbackNotice;
+
+    private record ReviewPoint(String sourceVersion, String gap, String nextAction) {
+    }
 
     GoalExecutionPolicy(ModelClient model, ObjectMapper mapper, TaskControlService tasks, String session, Path root,
         BooleanSupplier cancelled, int requestBudget) {
@@ -204,6 +211,22 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
 
     GoalExecutionPolicy withExplicitGoal(GoalMode mode) {
         return mode == null ? withExplicitGoal(false, "") : withExplicitGoal(mode.active(), mode.prompt());
+    }
+
+    /** 注入全绿检查点快照与安全回滚回调；默认安全空实现，不强绑定具体快照存储。 */
+    GoalExecutionPolicy withGreenCheckpoints(GreenCheckpointManager.CheckpointSnapshotter snapshotter,
+        GreenCheckpointManager.RollbackHandler rollbackHandler) {
+        this.greenCheckpoints = new GreenCheckpointManager(snapshotter, rollbackHandler);
+        return this;
+    }
+
+    GoalExecutionPolicy withGreenCheckpointManager(GreenCheckpointManager manager) {
+        this.greenCheckpoints = manager == null ? new GreenCheckpointManager() : manager;
+        return this;
+    }
+
+    GreenCheckpointManager greenCheckpointManager() {
+        return greenCheckpoints;
     }
 
     private TaskControlService.TaskContract task() {
@@ -847,6 +870,9 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
             return stamp(current.withPhase(ExecutionPhase.EXECUTING.name(), current.gap())
                 .withEvidence(GoalEvidence.trimEvidence(merged)));
         });
+        if (currentRequirements && goalActive()) {
+            maybeRecordGreenCheckpoint(state());
+        }
     }
 
     private Optional<TaskControlService.Evidence> findLaunchedCommand(String taskId) {
@@ -991,6 +1017,7 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
     }
 
     private String reviewGoal(List<Message> history, TaskControlService.Execution beforeReview) {
+        activeRollbackNotice = null;
         updatePhase(beforeReview, ExecutionPhase.VERIFYING, beforeReview.gap());
         TaskControlService.TaskContract requirements = task();
         TaskControlService.Execution state = state();
@@ -1006,6 +1033,7 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
         String expected = string(answer, "expected_observation");
         String progress = meaningfulProgress(state.evidence());
         int idle = progress.equals(state.progress()) ? state.idleReviews() + 1 : 0;
+        String currentVersion = sourceVersion();
         String coverageIssue = ReviewDecision.COMPLETE.is(decision) ? coverageIssue(answer, state) : null;
         boolean complete = ReviewDecision.COMPLETE.is(decision) && coverageIssue == null;
         if (ReviewDecision.COMPLETE.is(decision) && !complete) {
@@ -1021,14 +1049,54 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
             nextAction = "运行最贴近改动的测试或构建";
             expected = "当前源码版本对应的验证命令成功退出";
         }
+        if (complete && requiresUiWebApiRuntimeVerification(state)) {
+            String e2eGap = uiWebApiVerificationGap(state, currentVersion);
+            if (e2eGap != null) {
+                decision = ReviewDecision.CONTINUE.name();
+                complete = false;
+                gap = e2eGap;
+                nextAction = "对当前版本执行真实浏览器运行时验证（browser observe 或 inspect(layout=true)）或运行通过的 E2E 测试";
+                expected = "当前版本获得无布局/控制台/网络失败的浏览器运行时验证证据，或 E2E 测试通过";
+            }
+        }
+        boolean continueExecutable =
+            !complete && ReviewDecision.CONTINUE.is(decision) && !nextAction.isBlank() && !expected.isBlank();
+        boolean oscillating = false;
+        boolean hasFailingChecks = false;
+        if (continueExecutable) {
+            ReviewPoint reviewPoint =
+                new ReviewPoint(currentVersion, normalizeReviewKey(gap), normalizeReviewKey(nextAction));
+            oscillating = isReviewOscillating(reviewPoint);
+            recordReviewPoint(reviewPoint);
+            hasFailingChecks = hasFailingCurrentChecks(state, currentVersion);
+            boolean rollbackCandidate = (idle == 1 && (hasFailingChecks || oscillating)) || (oscillating && idle < 2);
+            if (rollbackCandidate) {
+                String errorSignature = buildFailureSignature(state, currentVersion, gap);
+                String failedSummary = buildFailedSummary(gap, nextAction, state, currentVersion);
+                GreenCheckpointManager.RollbackOutcome rollback =
+                    greenCheckpoints.tryRollback(currentVersion, errorSignature, failedSummary);
+                if (rollback.rolledBack()) {
+                    activeRollbackNotice = rollback;
+                    idle = Math.max(idle, 1);
+                    oscillating = false;
+                    log.info("Goal 会话 {} 已触发 Green Checkpoint 自动回滚与换路：{}", session, rollback.reason());
+                }
+            }
+        }
+        boolean stopForOscillation = continueExecutable && oscillating;
+        boolean stopForIdle = continueExecutable && idle >= 2;
+        if (stopForIdle && hasFailingChecks) {
+            greenCheckpoints.recordFailedApproach(currentVersion, buildFailureSignature(state, currentVersion, gap),
+                buildFailedSummary(gap, nextAction, state, currentVersion));
+        }
         TaskControlService.Usage usage = state.usage();
-        if (ReviewDecision.CONTINUE.is(decision)) {
+        if (ReviewDecision.CONTINUE.is(decision) && !stopForOscillation && !stopForIdle) {
             usage = new TaskControlService.Usage(usage.inputTokens(), usage.outputTokens(), usage.reasoningTokens(),
                 usage.inputAllowance(), usage.outputAllowance(), usage.continuationRounds() + 1);
         }
         // 让任务停下的结论原样记为阶段，两边名字相同
-        String phase = complete ? ExecutionPhase.VERIFIED.name()
-            : ReviewDecision.stops(decision) ? decision : ExecutionPhase.EXECUTING.name();
+        String phase = complete ? ExecutionPhase.VERIFIED.name() : ReviewDecision.stops(decision) ? decision
+            : (stopForOscillation || stopForIdle) ? ExecutionPhase.NO_PROGRESS.name() : ExecutionPhase.EXECUTING.name();
         TaskControlService.Execution reviewed =
             stamp(state.withMode(ExecutionMode.GOAL.name(), state.reason(), state.criteria(), state.unknowns())
                 .withPhase(phase, gap).withReview(idle, progress, complete ? "" : nextAction, complete ? "" : expected)
@@ -1048,10 +1116,12 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
             () -> new Stop(RunFailureCode.NEED_INPUT, detail(finalGap, finalExpected)));
         Checks.isTrue(!WireEnum.in(decision, ReviewDecision.BLOCKED, ReviewDecision.IMPOSSIBLE),
             () -> new Stop(RunFailureCode.BLOCKED, detail(finalGap, finalExpected)));
-        Checks.isTrue(ReviewDecision.CONTINUE.is(decision) && !nextAction.isBlank() && !expected.isBlank(),
+        Checks.isTrue(continueExecutable,
             () -> new Stop(RunFailureCode.REVIEW_UNAVAILABLE, "核验器没有返回可执行的下一步，现有结果保持为未核验状态。"));
-        Checks.isTrue(idle < 2, () -> new Stop(RunFailureCode.NO_PROGRESS,
-            "同一目标缺口连续多轮没有新增有效证据：" + finalGap + "\n\n" + stuckNudge(reviewed)));
+        Checks.isTrue(!stopForOscillation, () -> new Stop(RunFailureCode.NO_PROGRESS,
+            formatNoProgressMessage("检测到核验缺口出现乒乓震荡循环（A -> B -> A），已熔断停止：" + finalGap, reviewed)));
+        Checks.isTrue(!stopForIdle, () -> new Stop(RunFailureCode.NO_PROGRESS,
+            formatNoProgressMessage("同一目标缺口连续多轮没有新增有效证据：" + finalGap, reviewed)));
         issuedGuidanceSignature = continuationSignature(reviewed);
         return continuationPrompt(reviewed);
     }
@@ -1071,7 +1141,162 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
         contract.put("evidence_delta", evidence.subList(start, evidence.size()).stream().map(
             e -> Map.of("id", e.id(), "tool", e.tool(), "status", e.status(), "result", Texts.oneLine(e.result(), 160)))
             .toList());
-        return prompts.render("goal/continue", Map.of("contractJson", mapper.writeValueAsString(contract))).strip();
+        contract.putAll(greenCheckpoints.continuationMetadata(activeRollbackNotice));
+        String rendered =
+            prompts.render("goal/continue", Map.of("contractJson", mapper.writeValueAsString(contract))).strip();
+        String rollbackNotice = greenCheckpoints.rollbackPromptNotice(activeRollbackNotice);
+        return rollbackNotice.isEmpty() ? rendered : rendered + "\n\n" + rollbackNotice;
+    }
+
+    private String formatNoProgressMessage(String headline, TaskControlService.Execution reviewed) {
+        String diagnostic = greenCheckpoints.diagnosticSummary();
+        if (diagnostic.isEmpty()) {
+            return headline + "\n\n" + stuckNudge(reviewed);
+        }
+        return headline + "\n" + diagnostic + "\n\n" + stuckNudge(reviewed);
+    }
+
+    private void maybeRecordGreenCheckpoint(TaskControlService.Execution state) {
+        String version = sourceVersion();
+        Map<String, TaskControlService.Evidence> latest = latestCurrentChecks(state);
+        if (!isAllGreenChecks(latest) || hasUnrecoveredBrowserFailureAtVersion(state, version)) {
+            return;
+        }
+        List<String> passedChecks = latest.values().stream().filter(GoalEvidence::isQualifyingVerification)
+            .map(e -> Objects.toString(e.check(), "").strip()).filter(s -> !s.isBlank()).distinct().sorted().toList();
+        if (!passedChecks.isEmpty()) {
+            greenCheckpoints.recordGreen(version, passedChecks);
+        }
+    }
+
+    private static boolean isAllGreenChecks(Map<String, TaskControlService.Evidence> latest) {
+        if (latest.isEmpty()) {
+            return false;
+        }
+        boolean hasPass = false;
+        for (TaskControlService.Evidence check : latest.values()) {
+            if (EvidenceStatus.RUNNING.is(check.status()) || GoalEvidence.emptyTestRun(check)) {
+                return false;
+            }
+            if (GoalEvidence.isQualifyingVerification(check)) {
+                hasPass = true;
+            } else if (!GoalEvidence.recovered(check, latest.values())) {
+                return false;
+            }
+        }
+        return hasPass;
+    }
+
+    private boolean hasFailingCurrentChecks(TaskControlService.Execution state, String version) {
+        Map<String, TaskControlService.Evidence> latest = latestCurrentChecks(state);
+        boolean checkFailed = latest.values().stream().anyMatch(e -> !EvidenceStatus.RUNNING.is(e.status())
+            && !GoalEvidence.isQualifyingVerification(e) && !GoalEvidence.recovered(e, latest.values()));
+        return checkFailed || hasUnrecoveredBrowserFailureAtVersion(state, version);
+    }
+
+    private boolean hasUnrecoveredBrowserFailureAtVersion(TaskControlService.Execution state, String version) {
+        boolean unrecoveredLayout = false;
+        boolean unrecoveredRuntime = false;
+        for (TaskControlService.Evidence evidence : state.evidence()) {
+            if (!ToolNames.BROWSER.equals(evidence.tool()) || !version.equals(evidence.endVersion())
+                || EvidenceStatus.STALE.is(evidence.status())) {
+                continue;
+            }
+            String action = Objects.toString(evidence.target(), "");
+            if ("inspect".equals(action)) {
+                if (GoalEvidence.hasBrowserRuntimeFailure(mapper, evidence)) {
+                    unrecoveredLayout = true;
+                    unrecoveredRuntime = true;
+                } else if (GoalEvidence.isPassingBrowserRuntimeCheck(mapper, evidence)) {
+                    unrecoveredLayout = false;
+                    unrecoveredRuntime = false;
+                }
+            } else if ("observe".equals(action)) {
+                if (GoalEvidence.hasBrowserRuntimeFailure(mapper, evidence)) {
+                    unrecoveredRuntime = true;
+                } else if (GoalEvidence.isPassingBrowserRuntimeCheck(mapper, evidence)) {
+                    unrecoveredRuntime = false;
+                }
+            }
+        }
+        return unrecoveredLayout || unrecoveredRuntime;
+    }
+
+    private boolean requiresUiWebApiRuntimeVerification(TaskControlService.Execution state) {
+        if (!browserToolAvailable() || GoalEvidence.isBrowserToolUnavailable(state.evidence())) {
+            return false;
+        }
+        return GoalEvidence.touchesUiWebOrApiCode(effectiveChangedPaths(state), state.evidence());
+    }
+
+    private String uiWebApiVerificationGap(TaskControlService.Execution state, String currentVersion) {
+        if (GoalEvidence.hasPassingCurrentE2eTest(state.evidence(), currentVersion)) {
+            return null;
+        }
+        return GoalEvidence.browserRuntimeVerificationGap(mapper, state.evidence(), currentVersion);
+    }
+
+    private Set<String> effectiveChangedPaths(TaskControlService.Execution state) {
+        Set<String> restored = restoredInCurrentRun();
+        Set<String> effective = new LinkedHashSet<>();
+        changedPaths.stream().filter(path -> !isRestoredCurrentRunPath(path, restored)).forEach(effective::add);
+        state.changedPaths().stream().filter(path -> !isRestoredCurrentRunPath(path, restored)).forEach(effective::add);
+        return effective;
+    }
+
+    private boolean isReviewOscillating(ReviewPoint next) {
+        int size = reviewHistory.size();
+        if (size < 2 || reviewHistory.get(size - 1).equals(next)) {
+            return false;
+        }
+        for (int i = 0; i < size - 1; i++) {
+            if (reviewHistory.get(i).equals(next)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void recordReviewPoint(ReviewPoint point) {
+        reviewHistory.add(point);
+        if (reviewHistory.size() > MAX_REVIEW_HISTORY) {
+            reviewHistory.removeFirst();
+        }
+    }
+
+    private static String normalizeReviewKey(String text) {
+        return Objects.toString(text, "").strip().replaceAll("\\s+", " ");
+    }
+
+    private String buildFailureSignature(TaskControlService.Execution state, String version, String gap) {
+        Map<String, TaskControlService.Evidence> latest = latestCurrentChecks(state);
+        String failedChecks = latest.values().stream()
+            .filter(e -> !EvidenceStatus.RUNNING.is(e.status()) && !GoalEvidence.isQualifyingVerification(e)
+                && !GoalEvidence.recovered(e, latest.values()))
+            .map(e -> Objects.toString(e.check(), e.tool()).strip()).filter(s -> !s.isBlank()).distinct().sorted()
+            .collect(Collectors.joining("; "));
+        if (!failedChecks.isEmpty()) {
+            return Texts.oneLine(failedChecks, 160);
+        }
+        return Texts.oneLine(gap.isBlank() ? "version:" + version : gap, 160);
+    }
+
+    private String buildFailedSummary(String gap, String nextAction, TaskControlService.Execution state,
+        String version) {
+        StringBuilder sb = new StringBuilder();
+        if (!gap.isBlank()) {
+            sb.append(Texts.oneLine(gap, 140));
+        }
+        if (!nextAction.isBlank()) {
+            if (!sb.isEmpty()) {
+                sb.append(" | 上次尝试方向: ");
+            }
+            sb.append(Texts.oneLine(nextAction, 100));
+        }
+        if (sb.isEmpty()) {
+            sb.append("版本 ").append(version).append(" 验证未通过");
+        }
+        return sb.toString();
     }
 
     private static String continuationSignature(TaskControlService.Execution state) {
@@ -1353,12 +1578,13 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
             && com.pilot.core.quality.VerificationCheck.touchesVerifiableCode(List.of(path));
     }
 
-    private static boolean isProgressEvidence(TaskControlService.Evidence evidence, boolean researchOnly) {
+    private boolean isProgressEvidence(TaskControlService.Evidence evidence, boolean researchOnly) {
         if (!Objects.toString(evidence.startVersion(), "").isBlank()
             && !Objects.equals(evidence.startVersion(), evidence.endVersion())) {
             return true;
         }
-        if (GoalEvidence.isQualifyingVerification(evidence)) {
+        if (GoalEvidence.isQualifyingVerification(evidence)
+            || GoalEvidence.isPassingBrowserRuntimeCheck(mapper, evidence)) {
             return true;
         }
         if (GoalEvidence.successfulEvidence(evidence) && ToolNames.WEB_FETCH.equals(evidence.tool())) {

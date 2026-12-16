@@ -1,6 +1,7 @@
 package com.pilot.server.agent;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -21,6 +22,7 @@ import com.pilot.server.run.EvidenceStatus;
 import com.pilot.server.run.TaskControlService;
 
 import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 /** 归并目标执行记录中的命令与验证证据。 */
@@ -31,6 +33,36 @@ final class GoalEvidence {
         Pattern.compile("布局审计|水平溢出|横向溢出|元素重叠|对比度不足|\\b(?:layout audit|horizontal overflow|low contrast)\\b");
     private static final String TEXT_MARKER = "(?:(不再|不|未|没有)(?:显示|出现)|显示|出现|看到|提示)\\s*";
     private static final Pattern TASK_ID = Pattern.compile("(?m)^任务ID: ([A-Za-z0-9_-]+)$");
+    /** 前端 UI / Web 资源后缀（不含 .d.ts 类型声明与测试文件）。 */
+    private static final Set<String> UI_WEB_SUFFIXES =
+        Set.of(".tsx", ".ts", ".jsx", ".vue", ".svelte", ".css", ".scss", ".sass", ".less", ".html", ".htm");
+    /** 后端或全栈常见代码后缀（用于识别服务端 Controller / Route / API 路径）。 */
+    private static final Set<String> SERVER_CODE_SUFFIXES =
+        Set.of(".java", ".kt", ".kts", ".groovy", ".js", ".mjs", ".cjs", ".py", ".go", ".rb", ".php", ".rs", ".cs");
+    private static final Set<String> SERVER_WEB_API_DIRS = Set.of("controller", "controllers", "route", "routes",
+        "router", "routers", "endpoint", "endpoints", "api", "web", "frontend", "pages", "views", "components");
+    private static final Pattern SERVER_WEB_API_STEM =
+        Pattern.compile(".*(?:controller|restcontroller|route|routes|router|endpoint|endpoints)$");
+    private static final Pattern TEST_FILE_NAME = Pattern.compile(
+        ".*(?:(?:\\.test|\\.spec|_test|_spec)\\.[^.]+|(?:test|tests|spec)\\.(?:java|kt|groovy|cs|go|py|rb|rs))$");
+    private static final Pattern E2E_COMMAND_PATTERN =
+        Pattern.compile(
+            "(?:\\b(?:playwright|cypress|puppeteer|selenium|webdriver|wdio|testcafe|e2e|end-to-end)\\b"
+                + "|test:e2e|e2e[-_.]test|e2e\\.spec|[a-z0-9_]+e2e(?:test|tests|spec|it)\\b)",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern BROWSER_RUNTIME_FAILURE_TEXT = Pattern.compile(
+        "(?:浏览器布局检查未通过|DOM\\s*和运行时检查未通过" + "|(?:控制台错误|console\\s*errors?)\\s*[:：=]\\s*[1-9]\\d*"
+            + "|(?:网络错误|失败请求|network\\s*errors?|failed\\s*requests?)\\s*[:：=]\\s*[1-9]\\d*"
+            + "|(?:页面异常|未捕获异常|page\\s*errors?|uncaught\\s*(?:error|exception))\\s*[:：=]\\s*[1-9]\\d*"
+            + "|(?:水平溢出|横向溢出|元素重叠|对比度不足|horizontal\\s+overflow|element\\s+overlap)\\s*[:：=]?\\s*[1-9]\\d*)",
+        Pattern.CASE_INSENSITIVE);
+    private static final Pattern BROWSER_UNAVAILABLE_PATTERN =
+        Pattern.compile("(?:浏览器不可用|浏览器未安装|浏览器启动失败|无法启动浏览器|未检测到浏览器|未启用浏览器|浏览器被禁用|浏览器服务不可用|无法连接.{0,12}(?:浏览器|cdp)"
+            + "|\\bbrowser\\s+(?:is\\s+)?(?:unavailable|disabled|not\\s+installed|not\\s+available|failed\\s+to\\s+launch|executable\\s+not\\s+found)"
+            + "|(?:chromium|chrome|playwright|puppeteer).{0,40}(?:not\\s+found|not\\s+installed|executable\\s+doesn't\\s+exist|failed\\s+to\\s+launch|unavailable|missing)"
+            + "|failed\\s+to\\s+launch\\s+(?:the\\s+)?browser"
+            + "|cdp\\s+(?:endpoint\\s+)?(?:unavailable|unreachable|connection\\s+refused)"
+            + "|no\\s+usable\\s+sandbox|missing\\s+x\\s+server|cannot\\s+open\\s+display)", Pattern.CASE_INSENSITIVE);
 
     private GoalEvidence() {
     }
@@ -353,6 +385,241 @@ final class GoalEvidence {
 
     static boolean isQualifyingVerification(TaskControlService.Evidence evidence) {
         return successfulEvidence(evidence) && VerificationCheck.passingKind(evidence.check()).qualifies();
+    }
+
+    /** 判断路径是否属于 UI / Web 前端代码或服务端 Controller / Route 代码（排除纯测试、文档与临时文件）。 */
+    static boolean isUiWebOrApiPath(String path) {
+        if (path == null || path.isBlank() || !VerificationCheck.isVerifiableFile(path)) {
+            return false;
+        }
+        String normalized = path.strip().replace('\\', '/').toLowerCase(Locale.ROOT);
+        while (normalized.startsWith("./")) {
+            normalized = normalized.substring(2);
+        }
+        if (normalized.isEmpty() || normalized.endsWith(".d.ts")) {
+            return false;
+        }
+        int slash = normalized.lastIndexOf('/');
+        String leaf = slash >= 0 ? normalized.substring(slash + 1) : normalized;
+        if (normalized.startsWith("src/test/") || normalized.contains("/src/test/")
+            || normalized.contains("/__tests__/") || normalized.contains("/__mocks__/")
+            || TEST_FILE_NAME.matcher(leaf).matches()) {
+            return false;
+        }
+        if (UI_WEB_SUFFIXES.stream().anyMatch(normalized::endsWith)) {
+            return true;
+        }
+        if (SERVER_CODE_SUFFIXES.stream().noneMatch(normalized::endsWith)) {
+            return false;
+        }
+        int dot = leaf.lastIndexOf('.');
+        String stem = dot > 0 ? leaf.substring(0, dot) : leaf;
+        if (SERVER_WEB_API_STEM.matcher(stem).matches()) {
+            return true;
+        }
+        if (slash > 0) {
+            for (String segment : normalized.substring(0, slash).split("/")) {
+                if (SERVER_WEB_API_DIRS.contains(segment)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** 判断本次 Goal 的实际代码改动是否涉及 UI / Web / API 层。 */
+    static boolean touchesUiWebOrApiCode(Collection<String> changedPaths,
+        List<TaskControlService.Evidence> evidenceList) {
+        if (changedPaths != null && changedPaths.stream().anyMatch(GoalEvidence::isUiWebOrApiPath)) {
+            return true;
+        }
+        if (evidenceList == null) {
+            return false;
+        }
+        return evidenceList.stream().anyMatch(
+            e -> ToolNames.FILE_EDITS.contains(e.tool()) && successfulEvidence(e) && isUiWebOrApiPath(e.target()));
+    }
+
+    /** 判断验证命令是否属于 E2E 端到端测试（如 Playwright/Cypress/Selenium/test:e2e/*E2ETest）。 */
+    static boolean isE2eCommand(String command) {
+        String key = VerificationCheck.commandKey(command);
+        return !key.isBlank() && E2E_COMMAND_PATTERN.matcher(key).find();
+    }
+
+    /** 当前源码版本是否存在已通过的 E2E 测试且无未恢复的 E2E 测试失败。 */
+    static boolean hasPassingCurrentE2eTest(List<TaskControlService.Evidence> evidenceList, String currentVersion) {
+        if (evidenceList == null || evidenceList.isEmpty() || currentVersion == null || currentVersion.isBlank()) {
+            return false;
+        }
+        Map<String, TaskControlService.Evidence> latest = latestChecks(evidenceList);
+        boolean hasPass = false;
+        for (TaskControlService.Evidence check : latest.values()) {
+            if (!currentVersion.equals(check.endVersion()) || EvidenceStatus.STALE.is(check.status())
+                || !isE2eCommand(check.check())) {
+                continue;
+            }
+            if (isQualifyingVerification(check)) {
+                hasPass = true;
+            } else if (!EvidenceStatus.RUNNING.is(check.status()) && !recovered(check, latest.values())) {
+                return false;
+            }
+        }
+        return hasPass;
+    }
+
+    /** 检测单条浏览器证据是否包含未通过的布局、控制台或网络失败。 */
+    static boolean hasBrowserRuntimeFailure(ObjectMapper mapper, TaskControlService.Evidence evidence) {
+        if (evidence == null || !ToolNames.BROWSER.equals(evidence.tool())) {
+            return false;
+        }
+        String action = Objects.toString(evidence.target(), "");
+        if (!Set.of("observe", "inspect").contains(action)) {
+            return false;
+        }
+        if (!EvidenceStatus.SUCCESS.is(evidence.status()) && !WireEnum.in(evidence.status(), EvidenceStatus.RUNNING,
+            EvidenceStatus.SKIPPED, EvidenceStatus.STALE, EvidenceStatus.STOPPING)) {
+            return true;
+        }
+        String result = Objects.toString(evidence.result(), "");
+        if (BROWSER_RUNTIME_FAILURE_TEXT.matcher(result).find()) {
+            return true;
+        }
+        if (mapper == null) {
+            return false;
+        }
+        String jsonLine = firstJsonLine(result);
+        if (jsonLine.isEmpty()) {
+            return false;
+        }
+        try {
+            JsonNode payload = mapper.readTree(jsonLine);
+            JsonNode audit = payload.path("layoutAudit");
+            if (audit.isObject() && ((!audit.path("pass").isMissingNode() && !audit.path("pass").asBoolean(true))
+                || audit.path("truncated").asBoolean(false))) {
+                return true;
+            }
+            return hasNonEmptyErrorField(payload, "consoleErrors", "networkErrors", "pageErrors", "failedRequests",
+                "consoleErrorCount", "networkErrorCount", "pageErrorCount", "failedRequestCount");
+        } catch (JacksonException ignored) {
+            return false;
+        }
+    }
+
+    private static String firstJsonLine(String result) {
+        if (result == null || result.isBlank()) {
+            return "";
+        }
+        return result.lines().limit(4).map(String::strip).filter(line -> line.startsWith("{")).findFirst().orElse("");
+    }
+
+    private static boolean hasNonEmptyErrorField(JsonNode payload, String... fields) {
+        for (String field : fields) {
+            JsonNode node = payload.path(field);
+            if (node.isArray() && !node.isEmpty()) {
+                return true;
+            }
+            if (node.isNumber() && node.asInt(0) > 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 判断单条浏览器证据是否为当前版本有效的运行时验证通过（observe 或 layout=true 的 inspect）。 */
+    static boolean isPassingBrowserRuntimeCheck(ObjectMapper mapper, TaskControlService.Evidence evidence) {
+        if (evidence == null || !ToolNames.BROWSER.equals(evidence.tool()) || !successfulEvidence(evidence)) {
+            return false;
+        }
+        String action = Objects.toString(evidence.target(), "");
+        String result = Objects.toString(evidence.result(), "");
+        if (result.startsWith("敏感登录或支付页面已隐藏") || result.startsWith("用户已接管浏览器") || result.startsWith("已拦截敏感支付")) {
+            return false;
+        }
+        if (hasBrowserRuntimeFailure(mapper, evidence)) {
+            return false;
+        }
+        if ("inspect".equals(action)) {
+            return LAYOUT_PASSED.matcher(result).find() || (mapper != null && passedLayoutInspection(mapper, result));
+        }
+        return "observe".equals(action) && !result.isBlank();
+    }
+
+    /**
+     * 评估当前源码版本是否满足 UI/Web/API 改动的真实浏览器运行时验证门禁。
+     * 返回 {@code null} 表示已具备有效的 observe/inspect(layout=true) 证据且无未修复布局/控制台/网络失败。
+     */
+    static String browserRuntimeVerificationGap(ObjectMapper mapper, List<TaskControlService.Evidence> evidenceList,
+        String currentVersion) {
+        if (evidenceList == null || currentVersion == null || currentVersion.isBlank()) {
+            return "改动涉及 UI/Web/API 且已注册浏览器工具，需补充当前版本的真实浏览器运行时验证（observe 或 inspect(layout=true)）或通过 E2E 测试";
+        }
+        boolean hasPass = false;
+        boolean unrecoveredLayoutFailure = false;
+        boolean unrecoveredRuntimeFailure = false;
+        for (TaskControlService.Evidence evidence : evidenceList) {
+            if (!ToolNames.BROWSER.equals(evidence.tool()) || !currentVersion.equals(evidence.endVersion())
+                || EvidenceStatus.STALE.is(evidence.status())) {
+                continue;
+            }
+            String action = Objects.toString(evidence.target(), "");
+            String result = Objects.toString(evidence.result(), "");
+            if ("handoff".equals(action) || result.startsWith("敏感登录或支付页面已隐藏") || result.startsWith("用户已接管浏览器")
+                || result.startsWith("已拦截敏感支付")) {
+                hasPass = false;
+                continue;
+            }
+            if ("inspect".equals(action)) {
+                if (hasBrowserRuntimeFailure(mapper, evidence)) {
+                    unrecoveredLayoutFailure = true;
+                    unrecoveredRuntimeFailure = true;
+                } else if (isPassingBrowserRuntimeCheck(mapper, evidence)) {
+                    hasPass = true;
+                    unrecoveredLayoutFailure = false;
+                    unrecoveredRuntimeFailure = false;
+                }
+            } else if ("observe".equals(action)) {
+                if (hasBrowserRuntimeFailure(mapper, evidence)) {
+                    unrecoveredRuntimeFailure = true;
+                } else if (isPassingBrowserRuntimeCheck(mapper, evidence)) {
+                    hasPass = true;
+                    unrecoveredRuntimeFailure = false;
+                }
+            }
+        }
+        if (unrecoveredLayoutFailure) {
+            return "当前版本浏览器布局检查存在未修复失败，请修复后重新执行 browser inspect(layout=true) 验证";
+        }
+        if (unrecoveredRuntimeFailure) {
+            return "当前版本浏览器运行时存在未修复的控制台/网络错误，请修复后重新执行 browser observe 或 inspect(layout=true) 验证";
+        }
+        if (!hasPass) {
+            return "改动涉及 UI/Web/API 且已注册浏览器工具，需补充当前版本的真实浏览器运行时验证（browser observe 或 inspect(layout=true) 且无布局/控制台/网络失败）或通过 E2E 测试";
+        }
+        return null;
+    }
+
+    /**
+     * 检测浏览器工具在当前会话中是否已明确报错不可用（如 Chromium 未安装、CDP 连接拒绝、无图形环境等），
+     * 以便门禁优雅降级，防止在环境缺失时无限催办死循环。
+     */
+    static boolean isBrowserToolUnavailable(List<TaskControlService.Evidence> evidenceList) {
+        if (evidenceList == null || evidenceList.isEmpty()) {
+            return false;
+        }
+        boolean unavailable = false;
+        for (TaskControlService.Evidence evidence : evidenceList) {
+            if (!ToolNames.BROWSER.equals(evidence.tool()) && !ToolNames.BROWSER_AGENT.equals(evidence.tool())) {
+                continue;
+            }
+            String result = Objects.toString(evidence.result(), "");
+            boolean matchesUnavailable = BROWSER_UNAVAILABLE_PATTERN.matcher(result).find();
+            if (matchesUnavailable) {
+                unavailable = true;
+            } else if (successfulEvidence(evidence)) {
+                unavailable = false;
+            }
+        }
+        return unavailable;
     }
 
     static String hash(String text) {
