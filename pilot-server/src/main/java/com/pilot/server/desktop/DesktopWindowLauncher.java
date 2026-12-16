@@ -70,6 +70,11 @@ public class DesktopWindowLauncher {
         Path run(Path root, Path electron, Path logFile) throws IOException;
     }
 
+    @FunctionalInterface
+    interface ProcessStarter {
+        Process start(ProcessBuilder builder) throws IOException;
+    }
+
     private final Environment environment;
     private final DesktopShellInstaller installer;
     private final BrowserHome browserHome;
@@ -120,10 +125,10 @@ public class DesktopWindowLauncher {
 
     /** 桌面会话能力可注入，便于在没有图形会话的平台上做单元测试。 */
     LaunchResult launch(BooleanSupplier desktopAvailable) {
-        return launch(desktopAvailable, repositoryRoot());
+        return launch(desktopAvailable, repositoryRoot(), ProcessBuilder::start);
     }
 
-    LaunchResult launch(BooleanSupplier desktopAvailable, Path root) {
+    LaunchResult launch(BooleanSupplier desktopAvailable, Path root, ProcessStarter starter) {
         Path logFile = browserHome.directory().resolve("desktop-launch.log");
         try {
             if (root == null) {
@@ -146,7 +151,7 @@ public class DesktopWindowLauncher {
                 if (tauri.isPresent()) {
                     ProcessBuilder builder = buildDesktopProcess(List.of(tauri.get().toString(), "--url", url), root,
                         url, logFile, false);
-                    return startProcess(builder, logFile, url, "Tauri");
+                    return startProcess(builder, starter, logFile, url, "Tauri");
                 }
                 if (RUNTIME_TAURI.equals(runtimeMode)) {
                     return LaunchResult.unavailable(
@@ -166,16 +171,16 @@ public class DesktopWindowLauncher {
             Path desktopDir = root.resolve("pilot-desktop");
             ProcessBuilder builder =
                 buildDesktopProcess(List.of(electron.toString(), desktopDir.toString()), desktopDir, url, logFile, true);
-            return startProcess(builder, logFile, url, "Electron");
+            return startProcess(builder, starter, logFile, url, "Electron");
         } catch (IOException e) {
             return LaunchResult
                 .failed("桌面窗口没有打开：" + e.getMessage() + "；请访问 " + webUrl() + " 使用 Web 工作台，或查看 " + logFile + "。");
         }
     }
 
-    private LaunchResult startProcess(ProcessBuilder builder, Path logFile, String url, String runtimeLabel)
-        throws IOException {
-        Process process = builder.start();
+    private LaunchResult startProcess(ProcessBuilder builder, ProcessStarter starter, Path logFile, String url,
+        String runtimeLabel) throws IOException {
+        Process process = starter.start(builder);
         launchedProcesses.add(process);
         process.onExit().thenRun(() -> launchedProcesses.remove(process));
         watchWindow(process, logFile, url);

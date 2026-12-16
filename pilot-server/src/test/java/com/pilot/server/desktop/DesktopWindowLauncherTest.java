@@ -7,7 +7,11 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -15,9 +19,12 @@ import java.nio.file.attribute.FileTime;
 import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
@@ -376,16 +383,18 @@ class DesktopWindowLauncherTest {
         DesktopWindowLauncher tauriLauncher = new DesktopWindowLauncher(tauriOnly,
             new DesktopShellInstaller(false, (dir, cmd, env, log, timeout) -> 1, RuntimeMirrors.defaults()),
             browserHome(root.resolve("browser-missing").toString()));
-        LaunchResult missing = tauriLauncher.launch(() -> true, root);
+        LaunchResult missing = tauriLauncher.launch(() -> true, root, builder -> {
+            throw new AssertionError("missing Tauri binary must not start any process");
+        });
         assertEquals("unavailable", missing.status());
         assertTrue(missing.message().contains("pilot.desktop.runtime=tauri"));
 
-        // 放一个可执行的模拟 Tauri 二进制：auto 模式下优先启动 Tauri，不触发 Electron 安装
+        // 放一个可执行的模拟 Tauri 占位文件，通过注入 ProcessStarter 跨平台验证拉起命令与环境变量（Windows 不执行伪 PE）
         Path fakeTauri = HostOs.isWindows(HostOs.name())
             ? root.resolve("pilot-desktop-tauri/pilot-desktop-tauri.exe")
             : root.resolve("pilot-desktop-tauri/pilot-desktop-tauri");
         Files.createDirectories(fakeTauri.getParent());
-        Files.writeString(fakeTauri, "#!/bin/sh\nexit 0\n");
+        Files.writeString(fakeTauri, "placeholder-tauri-binary");
         assertTrue(fakeTauri.toFile().setExecutable(true));
 
         ConfigurableEnvironment autoEnv = new StandardEnvironment();
@@ -393,13 +402,65 @@ class DesktopWindowLauncherTest {
         DesktopWindowLauncher autoLauncher = new DesktopWindowLauncher(autoEnv,
             new DesktopShellInstaller(false, (dir, cmd, env, log, timeout) -> 1, RuntimeMirrors.defaults()),
             browserHome(root.resolve("browser-auto").toString()));
+        AtomicReference<List<String>> capturedCommand = new AtomicReference<>();
+        AtomicReference<Map<String, String>> capturedEnv = new AtomicReference<>();
         try {
-            LaunchResult started = autoLauncher.launch(() -> true, root);
+            LaunchResult started = autoLauncher.launch(() -> true, root, builder -> {
+                capturedCommand.set(List.copyOf(builder.command()));
+                capturedEnv.set(Map.copyOf(builder.environment()));
+                return stubExitedProcess();
+            });
             assertEquals("started", started.status());
             assertTrue(started.message().contains("Tauri"));
+            assertEquals(List.of(fakeTauri.toString(), "--url", "http://127.0.0.1:10003"), capturedCommand.get());
+            assertEquals("http://127.0.0.1:10003", capturedEnv.get().get("PILOT_URL"));
         } finally {
             autoLauncher.destroy();
         }
+    }
+
+    private static Process stubExitedProcess() {
+        return new Process() {
+            @Override
+            public OutputStream getOutputStream() {
+                return new ByteArrayOutputStream();
+            }
+
+            @Override
+            public InputStream getInputStream() {
+                return new ByteArrayInputStream(new byte[0]);
+            }
+
+            @Override
+            public InputStream getErrorStream() {
+                return new ByteArrayInputStream(new byte[0]);
+            }
+
+            @Override
+            public int waitFor() {
+                return 0;
+            }
+
+            @Override
+            public int exitValue() {
+                return 0;
+            }
+
+            @Override
+            public boolean isAlive() {
+                return false;
+            }
+
+            @Override
+            public CompletableFuture<Process> onExit() {
+                return CompletableFuture.completedFuture(this);
+            }
+
+            @Override
+            public void destroy() {
+                // no-op for stub process
+            }
+        };
     }
 
     @Test
