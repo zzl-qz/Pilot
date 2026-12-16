@@ -144,7 +144,7 @@ public final class SessionDelegationService {
                 result = new SessionDelegation(SessionDelegation.newId(), projectId, master.id(), worker.id(),
                     resolvedTitle, normalizedObjective, objectiveHash, command.acceptanceCriteria(), resolvedWorkspace,
                     command.worktreeIsolated(), SessionDelegationStatus.PENDING, command.autoRetry(), 0,
-                    command.maxRetries(), 0, command.maxNudges(), "", "", workerStatus, now, null, null, now, now,
+                    command.maxRetries(), 0, command.maxNudges(), "", "", workerStatus, now, null, null, now, now, null,
                     null);
                 delegations.add(result);
                 event =
@@ -311,9 +311,7 @@ public final class SessionDelegationService {
         synchronized (lock) {
             int index = requireDelegationIndexLocked(delegationId);
             SessionDelegation current = delegations.get(index);
-            Checks.isTrue(current.masterSessionId().equals(callerSessionId),
-                () -> new CoordinationRefusedException(CoordinationRefusedException.DENIED, current.masterSessionId(),
-                    current.id(), "只有主会话可以取消委派：" + current.masterSessionId()));
+            requireMaster(current, callerSessionId, "只有主会话可以取消委派：");
             Checks.isTrue(!current.status().terminal(),
                 () -> new CoordinationRefusedException(CoordinationRefusedException.CLOSED, current.masterSessionId(),
                     current.id(), "委派已经结束：" + current.status()));
@@ -326,6 +324,32 @@ public final class SessionDelegationService {
         }
         publish(event);
         return result;
+    }
+
+    /** 持久化标记独立工作树委派分支已安全合并，防止刷新或重复点击二次触发合并。 */
+    public SessionDelegation markMerged(String callerSessionId, String delegationId) {
+        WorkspaceEventDraft event;
+        SessionDelegation result;
+        synchronized (lock) {
+            int index = requireDelegationIndexLocked(delegationId);
+            SessionDelegation current = delegations.get(index);
+            requireMaster(current, callerSessionId, "只有主会话可以标记委派分支已合并：");
+            if (current.worktreeMerged()) {
+                return current;
+            }
+            result = current.withMerged(clock.instant());
+            delegations.set(index, result);
+            event = result.toEvent(WorkspaceEventType.DELEGATION_UPDATED, "委派分支已合并", "merged", null);
+            persistLocked();
+        }
+        publish(event);
+        return result;
+    }
+
+    private static void requireMaster(SessionDelegation current, String callerSessionId, String messagePrefix) {
+        Checks.isTrue(current.masterSessionId().equals(callerSessionId),
+            () -> new CoordinationRefusedException(CoordinationRefusedException.DENIED, current.masterSessionId(),
+                current.id(), messagePrefix + current.masterSessionId()));
     }
 
     /** 检测新增 {@code masterSessionId -> workerSessionId} 边是否会在活跃委派图中构成环路。 */
@@ -556,23 +580,8 @@ public final class SessionDelegationService {
                 "目标会话不在主会话的协调范围内：" + worker.id()));
     }
 
-    private void pruneTerminalLocked() {
-        List<SessionDelegation> terminal = delegations.stream().filter(d -> d.status().terminal()).toList();
-        int excess = terminal.size() - MAX_RETAINED_TERMINAL;
-        if (excess <= 0) {
-            return;
-        }
-        List<SessionDelegation> ordered = new ArrayList<>(terminal);
-        ordered.sort(Comparator.comparing(SessionDelegation::effectiveFinishedAt));
-        Set<String> evictIds = new HashSet<>();
-        for (int i = 0; i < excess; i++) {
-            evictIds.add(ordered.get(i).id());
-        }
-        delegations.removeIf(d -> evictIds.contains(d.id()));
-    }
-
     private void persistLocked() {
-        pruneTerminalLocked();
+        SessionDelegation.pruneOldestTerminal(delegations, MAX_RETAINED_TERMINAL);
         store.save(new DelegationSnapshotStore.Snapshot(delegations, masterNotifiedDigests));
     }
 

@@ -67,8 +67,8 @@ class SessionDelegationControllerTest {
 
     private static final Set<String> EXPECTED_DELEGATION_VIEW_KEYS = Set.of("id", "masterSessionId", "masterTitle",
         "workerSessionId", "workerTitle", "title", "objective", "acceptanceCriteria", "workspace", "worktreeIsolated",
-        "status", "autoRetry", "retryCount", "maxRetries", "nudgeCount", "maxNudges", "resultSummary", "errorDetail",
-        "lastActivityAt", "createdAt", "updatedAt", "completedAt");
+        "worktreeMerged", "mergedAt", "status", "autoRetry", "retryCount", "maxRetries", "nudgeCount", "maxNudges",
+        "resultSummary", "errorDetail", "lastActivityAt", "createdAt", "updatedAt", "completedAt");
 
     private static final Set<String> EXPECTED_WATCHDOG_STATUS_KEYS =
         Set.of("enabled", "intervalMs", "stallTimeoutSeconds", "lastPatrolAt", "totalPatrols", "activeDelegations",
@@ -293,11 +293,16 @@ class SessionDelegationControllerTest {
         MvcResult mergeRes = mvc.perform(post("/api/sessions/{sid}/delegations/{did}/merge", master.id(), isoId))
             .andExpect(status().isOk()).andExpect(jsonPath("$.merged").value(true))
             .andExpect(jsonPath("$.targetBranch").value("main")).andExpect(jsonPath("$.conflictFiles", hasSize(0)))
-            .andExpect(jsonPath("$.delegation.id").value(isoId)).andReturn();
+            .andExpect(jsonPath("$.delegation.id").value(isoId))
+            .andExpect(jsonPath("$.delegation.worktreeMerged").value(true))
+            .andExpect(jsonPath("$.delegation.mergedAt", notNullValue())).andReturn();
         JsonNode mergeJson = mapper.readTree(mergeRes.getResponse().getContentAsString());
         assertEquals(EXPECTED_MERGE_RESULT_KEYS, mergeJson.propertyNames(), "MergeResult 字段必须与前端 6 字段 100% 一致");
         assertEquals(EXPECTED_DELEGATION_VIEW_KEYS, mergeJson.get("delegation").propertyNames());
         assertEquals("hello from worker\n", Files.readString(repo.resolve("feature.txt"), StandardCharsets.UTF_8));
+        // 重复触发合并必须返回 409 CONFLICT
+        mvc.perform(post("/api/sessions/{sid}/delegations/{did}/merge", master.id(), isoId))
+            .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("CONFLICT"));
     }
 
     private static void git(Path dir, String... args) throws Exception {

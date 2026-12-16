@@ -136,7 +136,7 @@ class SessionDelegationServiceTest {
         String huge = "x".repeat(5_000);
         SessionDelegation clamped = new SessionDelegation("del_1", PROJECT_A, "m1", "w1", huge, huge, "", huge, "/repo",
             true, SessionDelegationStatus.RUNNING, true, -3, 99, -1, 50, huge, huge, "RUNNING", now, null, null, now,
-            now, null);
+            now, null, null);
         assertEquals(SessionDelegation.MAX_RETRIES_LIMIT, clamped.maxRetries());
         assertEquals(0, clamped.retryCount());
         assertEquals(SessionDelegation.MAX_NUDGES_LIMIT, clamped.maxNudges());

@@ -87,6 +87,8 @@ export function normalizeDelegationView(payload: unknown): SessionDelegationView
     acceptanceCriteria: asNullableString(row.acceptanceCriteria),
     workspace: asString(row.workspace),
     worktreeIsolated: row.worktreeIsolated === true,
+    worktreeMerged: row.worktreeMerged === true,
+    mergedAt: asNullableString(row.mergedAt),
     status: asDelegationStatus(row.status),
     autoRetry: row.autoRetry === true,
     retryCount: asNumber(row.retryCount),
@@ -304,10 +306,13 @@ export async function mergeSessionDelegation(
 }
 
 export function canMergeDelegation(
-  item: Pick<SessionDelegationView, 'status' | 'worktreeIsolated'>,
+  item: Pick<SessionDelegationView, 'status' | 'worktreeIsolated' | 'worktreeMerged'>,
   role: 'master' | 'worker'
 ): boolean {
-  return role === 'master' && item.status === 'COMPLETED' && item.worktreeIsolated === true;
+  return role === 'master'
+    && item.status === 'COMPLETED'
+    && item.worktreeIsolated === true
+    && item.worktreeMerged !== true;
 }
 
 /** 读取全局看门狗巡检状态；遇到 404 或网络异常时优雅降级返回 null。 */

@@ -564,6 +564,13 @@ class MultiSessionDelegationWatchdogIntegrationTest {
         assertEquals("from-worktree\n", Files.readString(h.repoDir.resolve("added.txt"), StandardCharsets.UTF_8));
         assertTrue(h.events.stream().anyMatch(
             e -> e.type() == WorkspaceEventType.DELEGATION_UPDATED && "merged".equals(e.details().get("action"))));
+        DelegationView mergedView = h.orchestrator.listMasterViews(master.id()).stream()
+            .filter(d -> d.id().equals(okDel.id())).findFirst().orElseThrow();
+        assertTrue(mergedView.worktreeMerged(), "合并成功后应持久化标记 worktreeMerged=true");
+        assertNotNull(mergedView.mergedAt(), "合并成功后应记录 mergedAt 时间戳");
+        IllegalStateException duplicateMerge = assertThrows(IllegalStateException.class,
+            () -> h.orchestrator.merge(master.id(), okDel.id()), "已合并分支不可重复触发合并");
+        assertTrue(duplicateMerge.getMessage().contains("已合并"));
 
         // 2. 冲突场景：必须立即 git merge --abort 恢复主工作区干净状态并返回 conflictFiles
         DelegationView conflictDel = h.orchestrator

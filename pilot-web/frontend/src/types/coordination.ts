@@ -103,6 +103,8 @@ export interface SessionDelegationView {
   acceptanceCriteria: string | null;
   workspace: string;
   worktreeIsolated: boolean;
+  worktreeMerged?: boolean;
+  mergedAt?: string | null;
   status: SessionDelegationStatus;
   autoRetry: boolean;
   retryCount: number;

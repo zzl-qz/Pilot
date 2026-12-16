@@ -9,9 +9,13 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Comparator;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.pilot.core.session.model.Session;
@@ -30,7 +34,7 @@ public record SessionDelegation(String id, String projectId, String masterSessio
     boolean worktreeIsolated, SessionDelegationStatus status, boolean autoRetry, int retryCount, int maxRetries,
     int nudgeCount, int maxNudges, String resultSummary, String errorDetail, String lastWorkerStatus,
     Instant lastActivityAt, Instant lastNudgedAt, Instant lastRetriedAt, Instant createdAt, Instant updatedAt,
-    Instant completedAt) {
+    Instant completedAt, Instant mergedAt) {
 
     public static final int DEFAULT_MAX_RETRIES = 1;
     public static final int MAX_RETRIES_LIMIT = 2;
@@ -77,7 +81,7 @@ public record SessionDelegation(String id, String projectId, String masterSessio
         return new SessionDelegation(id, projectId, masterSessionId, workerSessionId, title, objective, objectiveHash,
             acceptanceCriteria, workspace, worktreeIsolated, nextStatus, autoRetry, retryCount, maxRetries, nudgeCount,
             maxNudges, resultSummary, errorDetail, workerStatus, at, lastNudgedAt, lastRetriedAt, createdAt, at,
-            completedAt);
+            completedAt, mergedAt);
     }
 
     SessionDelegation withSynced(SessionDelegationStatus nextStatus, String workerStatus, Instant activityAt,
@@ -86,35 +90,47 @@ public record SessionDelegation(String id, String projectId, String masterSessio
         return new SessionDelegation(id, projectId, masterSessionId, workerSessionId, title, objective, objectiveHash,
             acceptanceCriteria, workspace, worktreeIsolated, nextStatus, autoRetry, retryCount, maxRetries, nudgeCount,
             maxNudges, summary, error, workerStatus, activityAt, lastNudgedAt, lastRetriedAt, createdAt, at,
-            nextCompleted);
+            nextCompleted, mergedAt);
     }
 
     SessionDelegation withNudgeRecorded(Instant at) {
         return new SessionDelegation(id, projectId, masterSessionId, workerSessionId, title, objective, objectiveHash,
             acceptanceCriteria, workspace, worktreeIsolated, status, autoRetry, retryCount, maxRetries, nudgeCount + 1,
             maxNudges, resultSummary, errorDetail, lastWorkerStatus, lastActivityAt, at, lastRetriedAt, createdAt, at,
-            completedAt);
+            completedAt, mergedAt);
     }
 
     SessionDelegation withStalled(String nextError, Instant at) {
         return new SessionDelegation(id, projectId, masterSessionId, workerSessionId, title, objective, objectiveHash,
             acceptanceCriteria, workspace, worktreeIsolated, SessionDelegationStatus.STALLED, autoRetry, retryCount,
             maxRetries, nudgeCount, maxNudges, resultSummary, nextError, lastWorkerStatus, lastActivityAt, lastNudgedAt,
-            lastRetriedAt, createdAt, at, completedAt);
+            lastRetriedAt, createdAt, at, completedAt, mergedAt);
     }
 
     SessionDelegation withRetryRecorded(Instant at) {
         return new SessionDelegation(id, projectId, masterSessionId, workerSessionId, title, objective, objectiveHash,
             acceptanceCriteria, workspace, worktreeIsolated, SessionDelegationStatus.DISPATCHED, autoRetry,
             retryCount + 1, maxRetries, nudgeCount, maxNudges, resultSummary, errorDetail, lastWorkerStatus, at,
-            lastNudgedAt, at, createdAt, at, null);
+            lastNudgedAt, at, createdAt, at, null, null);
     }
 
     SessionDelegation withCancelled(String nextError, Instant at) {
         return new SessionDelegation(id, projectId, masterSessionId, workerSessionId, title, objective, objectiveHash,
             acceptanceCriteria, workspace, worktreeIsolated, SessionDelegationStatus.CANCELLED, autoRetry, retryCount,
             maxRetries, nudgeCount, maxNudges, resultSummary, nextError, lastWorkerStatus, lastActivityAt, lastNudgedAt,
-            lastRetriedAt, createdAt, at, at);
+            lastRetriedAt, createdAt, at, at, mergedAt);
+    }
+
+    SessionDelegation withMerged(Instant at) {
+        Instant effective = mergedAt != null ? mergedAt : at;
+        return new SessionDelegation(id, projectId, masterSessionId, workerSessionId, title, objective, objectiveHash,
+            acceptanceCriteria, workspace, worktreeIsolated, status, autoRetry, retryCount, maxRetries, nudgeCount,
+            maxNudges, resultSummary, errorDetail, lastWorkerStatus, lastActivityAt, lastNudgedAt, lastRetriedAt,
+            createdAt, at, completedAt, effective);
+    }
+
+    public boolean worktreeMerged() {
+        return mergedAt != null;
     }
 
     boolean retryableStatus() {
@@ -210,6 +226,17 @@ public record SessionDelegation(String id, String projectId, String masterSessio
 
     static String newId() {
         return "del_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+    }
+
+    static void pruneOldestTerminal(List<SessionDelegation> delegations, int maxRetained) {
+        List<SessionDelegation> terminal = delegations.stream().filter(d -> d.status().terminal()).toList();
+        int excess = terminal.size() - maxRetained;
+        if (excess <= 0) {
+            return;
+        }
+        Set<String> evictIds = terminal.stream().sorted(Comparator.comparing(SessionDelegation::effectiveFinishedAt))
+            .limit(excess).map(SessionDelegation::id).collect(Collectors.toSet());
+        delegations.removeIf(d -> evictIds.contains(d.id()));
     }
 
     /**

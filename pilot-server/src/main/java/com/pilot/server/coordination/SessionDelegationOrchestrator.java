@@ -102,12 +102,12 @@ public class SessionDelegationOrchestrator {
         }
     }
 
-    /** 与前端 {@code SessionDelegationView} 精确对齐的对外视图（22 字段）。 */
+    /** 与前端 {@code SessionDelegationView} 精确对齐的对外视图（24 字段）。 */
     public record DelegationView(String id, String masterSessionId, String masterTitle, String workerSessionId,
         String workerTitle, String title, String objective, String acceptanceCriteria, String workspace,
-        boolean worktreeIsolated, SessionDelegationStatus status, boolean autoRetry, int retryCount, int maxRetries,
-        int nudgeCount, int maxNudges, String resultSummary, String errorDetail, String lastActivityAt,
-        String createdAt, String updatedAt, String completedAt) {
+        boolean worktreeIsolated, boolean worktreeMerged, String mergedAt, SessionDelegationStatus status,
+        boolean autoRetry, int retryCount, int maxRetries, int nudgeCount, int maxNudges, String resultSummary,
+        String errorDetail, String lastActivityAt, String createdAt, String updatedAt, String completedAt) {
     }
 
     /** 实时纠偏执行结果，与前端 {@code SteerSessionDelegationResult} 对齐。 */
@@ -347,6 +347,7 @@ public class SessionDelegationOrchestrator {
                     current.id(), "只有主会话可以合并该委派分支：" + current.masterSessionId()));
             Checks.isTrue(current.worktreeIsolated(),
                 () -> new IllegalArgumentException("该委派未启用独立 worktree 隔离，无法执行分支合并"));
+            Checks.isTrue(!current.worktreeMerged(), () -> new IllegalStateException("该委派分支已合并，无需重复操作"));
             Checks.isTrue(current.status() == SessionDelegationStatus.COMPLETED,
                 () -> new IllegalStateException("只有已完成（COMPLETED）的委派才允许合并分支，当前状态：" + current.status()));
             RunStarter runs = runStarter();
@@ -362,8 +363,9 @@ public class SessionDelegationOrchestrator {
 
             WorktreeMergeOutcome outcome = DelegationPatrolEngine.mergeWorktreeBranch(Path.of(master.workspace()),
                 Path.of(current.workspace()), current.id());
-            publishMergeAuditEvent(current, outcome);
-            SessionDelegation latest = delegations.find(current.id()).orElse(current);
+            SessionDelegation latest = outcome.merged() ? delegations.markMerged(cleanMaster, current.id())
+                : delegations.find(current.id()).orElse(current);
+            publishMergeAuditEvent(latest, outcome);
             return new MergeResult(outcome.merged(), outcome.branch(), outcome.targetBranch(), outcome.summary(),
                 outcome.conflictFiles(), toView(latest));
         } finally {
@@ -430,10 +432,10 @@ public class SessionDelegationOrchestrator {
         String workerTitle = sessions.find(item.workerSessionId()).map(Session::title).orElse(null);
         return new DelegationView(item.id(), item.masterSessionId(), masterTitle, item.workerSessionId(), workerTitle,
             item.title(), item.objective(), blankToNull(item.acceptanceCriteria()), item.workspace(),
-            item.worktreeIsolated(), item.status(), item.autoRetry(), item.retryCount(), item.maxRetries(),
-            item.nudgeCount(), item.maxNudges(), blankToNull(item.resultSummary()), blankToNull(item.errorDetail()),
-            formatInstant(item.lastActivityAt()), formatInstant(item.createdAt()), formatInstant(item.updatedAt()),
-            formatInstant(item.completedAt()));
+            item.worktreeIsolated(), item.worktreeMerged(), formatInstant(item.mergedAt()), item.status(),
+            item.autoRetry(), item.retryCount(), item.maxRetries(), item.nudgeCount(), item.maxNudges(),
+            blankToNull(item.resultSummary()), blankToNull(item.errorDetail()), formatInstant(item.lastActivityAt()),
+            formatInstant(item.createdAt()), formatInstant(item.updatedAt()), formatInstant(item.completedAt()));
     }
 
     private Session requireNonSideMaster(String masterSessionId) {

@@ -109,9 +109,16 @@ function DelegationCard({
   const peerPrefix = role === 'master' ? '执行会话' : '上级会话';
   const active = isActiveDelegation(item.status);
   const canControl = role === 'master' && active && Boolean(currentSessionId);
-  const canMerge = canMergeDelegation(item, role) && Boolean(currentSessionId);
+  const alreadyMerged = item.worktreeMerged === true || Boolean(mergeResult?.merged);
+  const canMerge = canMergeDelegation(item, role) && Boolean(currentSessionId) && !alreadyMerged;
+  const showMergedButton = role === 'master'
+    && item.status === 'COMPLETED'
+    && item.worktreeIsolated === true
+    && alreadyMerged
+    && Boolean(currentSessionId);
   const isSteering = steeringId === item.id;
   const lastActivity = formatDateTime(item.lastActivityAt);
+  const mergedAtLabel = formatDateTime(item.mergedAt);
 
   return (
     <li className={delegationCardClass(item.status)} data-testid={`delegation-item-${item.id}`}>
@@ -152,7 +159,7 @@ function DelegationCard({
         <span>重试 {item.retryCount}/{item.maxRetries}{item.autoRetry ? '（自动）' : ''}</span>
         {lastActivity && <span>活动 {lastActivity}</span>}
       </div>
-      {(canControl || canMerge) && (
+      {(canControl || canMerge || showMergedButton) && (
         <div className="delegation-item-actions">
           {canControl && (
             <>
@@ -183,11 +190,24 @@ function DelegationCard({
               onClick={() => onMergeDelegation(item.id)}
             />
           )}
+          {showMergedButton && (
+            <ActionButton
+              size="xs"
+              variant="secondary"
+              label="已合并"
+              disabled
+            />
+          )}
         </div>
       )}
       {mergeResult && mergeResult.merged && (
         <div className="delegation-merge-result is-merged" role="status" data-testid={`delegation-merge-ok-${item.id}`}>
           <p>{formatMergeSuccessText(mergeResult)}</p>
+        </div>
+      )}
+      {!mergeResult && alreadyMerged && (
+        <div className="delegation-merge-result is-merged" role="status" data-testid={`delegation-merge-ok-${item.id}`}>
+          <p>{mergedAtLabel ? `工作树分支已合并（${mergedAtLabel}）` : '工作树分支已合并至主工作区'}</p>
         </div>
       )}
       {mergeResult && !mergeResult.merged && (
@@ -401,13 +421,6 @@ export function DelegationWatchdogSection({
     try {
       const result = await mergeSessionDelegation(sessionId, delegationId);
       setMergeResults((prev) => ({ ...prev, [delegationId]: result }));
-      if (result.merged) {
-        setNotice(formatMergeSuccessText(result));
-      } else if (result.conflictFiles.length > 0) {
-        setActionError(`分支 ${result.branch || delegationId} 存在 ${result.conflictFiles.length} 个冲突文件，请人工处理后重试`);
-      } else {
-        setActionError(result.summary || '分支合并未完成，请检查工作区状态');
-      }
       setLocalEpoch((value) => value + 1);
       onChanged?.();
     } catch (failure) {
