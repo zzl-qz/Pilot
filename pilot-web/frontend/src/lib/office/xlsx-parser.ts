@@ -3,7 +3,6 @@ import {
   defaultTheme,
   parseThemeXml,
   resolveExcelColor,
-  safeFontFamily,
   type OoxmlTheme,
 } from './ooxml-color.js';
 import { attr, child, children, numAttr, textContent, type XmlNode } from './ooxml-xml.js';
@@ -13,20 +12,31 @@ import {
   readRelationships,
   type OoxmlArchive,
 } from './ooxml-zip.js';
+import {
+  evaluateSimpleFormula,
+  formatExcelNumber,
+  formatIsoExcelDate,
+  isPlainNumericString,
+  parseRichTextContainer,
+  parseSharedStrings,
+  parseStyles,
+  shiftSharedFormula,
+  type ParsedCellXf,
+  type ParsedSharedString,
+  type ParsedStyles,
+  type StyledBorders,
+  type StyledRichRun,
+} from './xlsx-format.js';
+
+export { formatExcelNumber } from './xlsx-format.js';
 
 const MAX_SHEETS = 30;
 const MAX_ROWS = 600;
 const MAX_COLS = 60;
 
-interface StyledBorders {
-  top?: string;
-  right?: string;
-  bottom?: string;
-  left?: string;
-}
-
 export interface StyledCell {
   value: string;
+  runs?: StyledRichRun[];
   formula?: string;
   numeric: boolean;
   background?: string;
@@ -49,6 +59,7 @@ export interface StyledCell {
 
 export interface StyledSheet {
   name: string;
+  hidden?: boolean;
   tabColor?: string;
   showGridLines: boolean;
   frozenRows: number;
@@ -66,41 +77,18 @@ export interface StyledWorkbook {
   truncated: boolean;
 }
 
-interface ParsedFont {
-  family?: string;
-  sizePt?: number;
-  color?: string;
-  bold?: boolean;
-  italic?: boolean;
-  underline?: boolean;
-  strike?: boolean;
+interface SharedFormulaAnchor {
+  formula: string;
+  baseRow: number;
+  baseCol: number;
 }
 
-interface ParsedCellXf {
+interface PendingFormulaCell {
+  key: string;
+  formula: string;
   numFmtId: number;
-  fontId: number;
-  fillId: number;
-  borderId: number;
-  alignH?: 'left' | 'center' | 'right' | 'justify';
-  alignV?: 'top' | 'middle' | 'bottom';
-  wrapText?: boolean;
-  indent?: number;
+  cell: StyledCell;
 }
-
-interface ParsedStyles {
-  numFmts: Map<number, string>;
-  fonts: ParsedFont[];
-  fills: (string | undefined)[];
-  borders: (StyledBorders | undefined)[];
-  xfs: ParsedCellXf[];
-}
-
-const BUILTIN_NUM_FMTS: Record<number, string> = {
-  0: 'General', 1: '0', 2: '0.00', 3: '#,##0', 4: '#,##0.00', 9: '0%', 10: '0.00%', 11: '0.00E+00',
-  14: 'yyyy-mm-dd', 15: 'dd-mmm-yy', 16: 'dd-mmm', 17: 'mmm-yy', 18: 'hh:mm', 19: 'hh:mm:ss',
-  20: 'hh:mm', 21: 'hh:mm:ss', 22: 'yyyy-mm-dd hh:mm', 37: '#,##0;(#,##0)', 38: '#,##0;(#,##0)',
-  39: '#,##0.00;(#,##0.00)', 40: '#,##0.00;(#,##0.00)', 44: '$#,##0.00', 45: 'mm:ss', 49: '@',
-};
 
 export function columnIndexToLetters(colIdx: number): string {
   let n = colIdx + 1;
@@ -126,247 +114,119 @@ export function parseCellRef(ref: string): { row: number; col: number } | null {
   return { row, col: col - 1 };
 }
 
-function parseSharedStrings(root: XmlNode | null): string[] {
-  if (!root) return [];
-  return children(root, 'si').map((si) => {
-    const direct = child(si, 't');
-    if (direct) return textContent(direct);
-    return children(si, 'r')
-      .map((run) => textContent(child(run, 't')))
-      .join('');
-  });
+interface ExtractedCell {
+  value: string;
+  runs?: StyledRichRun[];
+  numeric: boolean;
+  rawNumber?: number;
+  formula?: string;
+  hasFormula: boolean;
 }
 
-function parseBorderSide(sideNode: XmlNode | undefined, theme: OoxmlTheme): string | undefined {
-  if (!sideNode) return undefined;
-  const style = attr(sideNode, 'style');
-  if (!style || style === 'none') return undefined;
-  const color = resolveExcelColor(child(sideNode, 'color'), theme) ?? '#9ca3af';
-  if (style === 'medium' || style === 'mediumDashed' || style === 'mediumDashDot') {
-    const line = style === 'medium' ? 'solid' : 'dashed';
-    return `2px ${line} ${color}`;
-  }
-  if (style === 'thick') return `3px solid ${color}`;
-  if (style === 'double') return `3px double ${color}`;
-  if (style === 'dotted' || style === 'hair') return `1px dotted ${color}`;
-  if (style.includes('dash') || style.includes('Dash')) return `1px dashed ${color}`;
-  return `1px solid ${color}`;
-}
-
-function parseStyles(stylesRoot: XmlNode | null, theme: OoxmlTheme): ParsedStyles {
-  const numFmts = new Map<number, string>();
-  const fonts: ParsedFont[] = [];
-  const fills: (string | undefined)[] = [];
-  const borders: (StyledBorders | undefined)[] = [];
-  const xfs: ParsedCellXf[] = [];
-  if (!stylesRoot) return { numFmts, fonts, fills, borders, xfs };
-
-  for (const nf of children(child(stylesRoot, 'numFmts'), 'numFmt')) {
-    const id = numAttr(nf, 'numFmtId');
-    const code = attr(nf, 'formatCode');
-    if (id !== undefined && code) numFmts.set(id, code);
-  }
-
-  for (const f of children(child(stylesRoot, 'fonts'), 'font')) {
-    const name = attr(child(f, 'name'), 'val');
-    const uNode = child(f, 'u');
-    const uVal = attr(uNode, 'val');
-    fonts.push({
-      family: safeFontFamily(name, theme) || undefined,
-      sizePt: numAttr(child(f, 'sz'), 'val'),
-      color: resolveExcelColor(child(f, 'color'), theme) ?? undefined,
-      bold: Boolean(child(f, 'b')) && attr(child(f, 'b'), 'val') !== '0',
-      italic: Boolean(child(f, 'i')) && attr(child(f, 'i'), 'val') !== '0',
-      underline: Boolean(uNode) && uVal !== 'none',
-      strike: Boolean(child(f, 'strike')) && attr(child(f, 'strike'), 'val') !== '0',
-    });
-  }
-
-  for (const fill of children(child(stylesRoot, 'fills'), 'fill')) {
-    const pat = child(fill, 'patternFill');
-    const patType = attr(pat, 'patternType');
-    if (!pat || !patType || patType === 'none' || patType === 'gray125') {
-      fills.push(undefined);
-    } else {
-      const fg = resolveExcelColor(child(pat, 'fgColor'), theme);
-      const bg = resolveExcelColor(child(pat, 'bgColor'), theme);
-      fills.push(fg ?? bg ?? undefined);
+function resolveCellFormula(
+  cellNode: XmlNode,
+  row: number,
+  col: number,
+  sharedFormulas: Map<string, SharedFormulaAnchor>,
+): { formula?: string; hasFormula: boolean } {
+  const fNode = child(cellNode, 'f');
+  if (!fNode) return { hasFormula: false };
+  const rawText = textContent(fNode).trim();
+  const fType = attr(fNode, 't');
+  const si = attr(fNode, 'si');
+  if (fType === 'shared' && si !== undefined) {
+    if (rawText) {
+      sharedFormulas.set(si, { formula: rawText, baseRow: row, baseCol: col });
+      return { formula: rawText, hasFormula: true };
+    }
+    const anchor = sharedFormulas.get(si);
+    if (anchor) {
+      return {
+        formula: shiftSharedFormula(anchor.formula, row - anchor.baseRow, col - anchor.baseCol),
+        hasFormula: true,
+      };
     }
   }
-
-  for (const b of children(child(stylesRoot, 'borders'), 'border')) {
-    const parsed: StyledBorders = {
-      top: parseBorderSide(child(b, 'top'), theme),
-      right: parseBorderSide(child(b, 'right'), theme),
-      bottom: parseBorderSide(child(b, 'bottom'), theme),
-      left: parseBorderSide(child(b, 'left'), theme),
-    };
-    borders.push(parsed.top || parsed.right || parsed.bottom || parsed.left ? parsed : undefined);
-  }
-
-  for (const xf of children(child(stylesRoot, 'cellXfs'), 'xf')) {
-    const align = child(xf, 'alignment');
-    xfs.push({
-      numFmtId: numAttr(xf, 'numFmtId') ?? 0,
-      fontId: numAttr(xf, 'fontId') ?? 0,
-      fillId: numAttr(xf, 'fillId') ?? 0,
-      borderId: numAttr(xf, 'borderId') ?? 0,
-      alignH: mapAlignH(attr(align, 'horizontal')),
-      alignV: mapAlignV(attr(align, 'vertical')),
-      wrapText: attr(align, 'wrapText') === '1' || attr(align, 'wrapText') === 'true',
-      indent: numAttr(align, 'indent'),
-    });
-  }
-
-  return { numFmts, fonts, fills, borders, xfs };
-}
-
-function mapAlignH(raw: string | undefined): StyledCell['alignH'] {
-  if (raw === 'center' || raw === 'centerContinuous') return 'center';
-  if (raw === 'right') return 'right';
-  if (raw === 'justify' || raw === 'distributed') return 'justify';
-  if (raw === 'left') return 'left';
-  return undefined;
-}
-
-function mapAlignV(raw: string | undefined): StyledCell['alignV'] {
-  if (raw === 'top') return 'top';
-  if (raw === 'center') return 'middle';
-  if (raw === 'bottom') return 'bottom';
-  return undefined;
-}
-
-function isDateFormat(fmtId: number, code: string): boolean {
-  if ((fmtId >= 14 && fmtId <= 22) || (fmtId >= 45 && fmtId <= 47)) return true;
-  const stripped = code.replace(/"[^"]*"|\[[^\]]*\]|\\./g, '').toLowerCase();
-  return /[ymd]/.test(stripped) && !stripped.includes('#') && !stripped.includes('0.0');
-}
-
-function formatExcelDate(serial: number, date1904: boolean, code: string): string {
-  const baseMs = date1904 ? Date.UTC(1904, 0, 1) : Date.UTC(1899, 11, 30);
-  const dt = new Date(baseMs + Math.round(serial * 86400) * 1000);
-  if (Number.isNaN(dt.getTime())) return String(serial);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  const y = dt.getUTCFullYear();
-  const m = pad(dt.getUTCMonth() + 1);
-  const d = pad(dt.getUTCDate());
-  const hh = pad(dt.getUTCHours());
-  const mm = pad(dt.getUTCMinutes());
-  const lower = code.toLowerCase();
-  if (lower.includes('h') && !lower.includes('y') && !lower.includes('d')) {
-    return `${hh}:${mm}`;
-  }
-  if (lower.includes('h')) return `${y}-${m}-${d} ${hh}:${mm}`;
-  return `${y}-${m}-${d}`;
-}
-
-export function formatExcelNumber(
-  num: number,
-  fmtId: number,
-  customFmts: Map<number, string>,
-  date1904: boolean,
-): string {
-  const rawCode = customFmts.get(fmtId) ?? BUILTIN_NUM_FMTS[fmtId] ?? 'General';
-  const section = rawCode.split(';')[0] ?? 'General';
-  if (section === 'General' || section === '@') {
-    return Number.isInteger(num) ? String(num) : String(Number(num.toPrecision(12)));
-  }
-  if (isDateFormat(fmtId, section)) {
-    return formatExcelDate(num, date1904, section);
-  }
-  if (section.includes('%')) {
-    const decimals = countFormatDecimals(section);
-    return `${(num * 100).toFixed(decimals)}%`;
-  }
-  if (/e\+/i.test(section)) {
-    return num.toExponential(Math.max(1, countFormatDecimals(section))).toUpperCase();
-  }
-  const currencyMatch = /([$¥€£])/.exec(section);
-  const prefix = currencyMatch ? currencyMatch[1] : '';
-  const decimals = countFormatDecimals(section);
-  const useGrouping = section.includes(',');
-  const formatted = num.toLocaleString('en-US', {
-    useGrouping,
-    minimumFractionDigits: decimals,
-    maximumFractionDigits: decimals,
-  });
-  return prefix ? `${prefix}${formatted}` : formatted;
-}
-
-function countFormatDecimals(code: string): number {
-  const clean = code.replace(/"[^"]*"|\[[^\]]*\]/g, '');
-  const dot = clean.indexOf('.');
-  if (dot < 0) return 0;
-  let count = 0;
-  for (let i = dot + 1; i < clean.length; i++) {
-    if (clean[i] === '0' || clean[i] === '#') count += 1;
-    else break;
-  }
-  return Math.min(count, 6);
+  return { formula: rawText || undefined, hasFormula: true };
 }
 
 function extractCellValue(
   cellNode: XmlNode,
-  sharedStrings: string[],
-  styles: ParsedStyles,
+  row: number,
+  col: number,
+  ctx: SheetParseContext,
   xf: ParsedCellXf | undefined,
-  date1904: boolean,
-): { value: string; numeric: boolean; formula?: string } {
+  sharedFormulas: Map<string, SharedFormulaAnchor>,
+): ExtractedCell {
   const t = attr(cellNode, 't') ?? 'n';
-  const fNode = child(cellNode, 'f');
-  const formula = fNode ? textContent(fNode).trim() || undefined : undefined;
+  const { formula, hasFormula } = resolveCellFormula(cellNode, row, col, sharedFormulas);
   const vNode = child(cellNode, 'v');
   const rawV = vNode ? textContent(vNode) : '';
 
   if (t === 's') {
     const idx = Number.parseInt(rawV, 10);
-    return { value: sharedStrings[idx] ?? '', numeric: false, formula };
+    const entry = ctx.sharedStrings[idx];
+    return { value: entry?.text ?? '', runs: entry?.runs, numeric: false, formula, hasFormula };
   }
   if (t === 'inlineStr') {
-    const isNode = child(cellNode, 'is');
-    const direct = child(isNode, 't');
-    const val = direct
-      ? textContent(direct)
-      : children(isNode, 'r')
-          .map((r) => textContent(child(r, 't')))
-          .join('');
-    return { value: val, numeric: false, formula };
+    const entry = parseRichTextContainer(child(cellNode, 'is'), ctx.theme);
+    return { value: entry.text, runs: entry.runs, numeric: false, formula, hasFormula };
   }
   if (t === 'b') {
-    return { value: rawV === '1' ? 'TRUE' : 'FALSE', numeric: false, formula };
+    return { value: rawV === '1' ? 'TRUE' : 'FALSE', numeric: false, formula, hasFormula };
+  }
+  if (t === 'd') {
+    return { value: rawV ? formatIsoExcelDate(rawV) : '', numeric: false, formula, hasFormula };
   }
   if (t === 'str' || t === 'e') {
-    return { value: rawV, numeric: false, formula };
+    return { value: rawV, numeric: false, formula, hasFormula };
   }
   if (rawV === '') {
-    return { value: '', numeric: false, formula };
+    return { value: '', numeric: false, formula, hasFormula };
   }
   const num = Number(rawV);
   if (!Number.isFinite(num)) {
-    return { value: rawV, numeric: false, formula };
+    return { value: rawV, numeric: false, formula, hasFormula };
   }
-  const value = formatExcelNumber(num, xf?.numFmtId ?? 0, styles.numFmts, date1904);
-  return { value, numeric: true, formula };
+  const value = formatExcelNumber(num, xf?.numFmtId ?? 0, ctx.styles.numFmts, ctx.date1904);
+  return { value, numeric: true, rawNumber: num, formula, hasFormula };
 }
 
 function buildStyledCell(
   cellNode: XmlNode,
-  sharedStrings: string[],
-  styles: ParsedStyles,
-  date1904: boolean,
+  row: number,
+  col: number,
+  ctx: SheetParseContext,
+  sharedFormulas: Map<string, SharedFormulaAnchor>,
   fallbackValue?: string,
-): StyledCell {
+): { cell: StyledCell; rawNumber?: number; numFmtId: number; needsFormulaEval: boolean } {
   const sIdx = numAttr(cellNode, 's');
-  const xf = sIdx !== undefined ? styles.xfs[sIdx] : undefined;
-  const font = xf ? styles.fonts[xf.fontId] : undefined;
-  const extracted = extractCellValue(cellNode, sharedStrings, styles, xf, date1904);
-  const value = extracted.value === '' && extracted.formula && fallbackValue ? fallbackValue : extracted.value;
+  const xf = sIdx !== undefined ? ctx.styles.xfs[sIdx] : undefined;
+  const font = xf ? ctx.styles.fonts[xf.fontId] : undefined;
+  const numFmtId = xf?.numFmtId ?? 0;
+  const extracted = extractCellValue(cellNode, row, col, ctx, xf, sharedFormulas);
 
-  return {
+  let value = extracted.value;
+  let numeric = extracted.numeric;
+  let rawNumber = extracted.rawNumber;
+
+  if (value === '' && extracted.hasFormula && fallbackValue !== undefined && fallbackValue !== '') {
+    if (isPlainNumericString(fallbackValue)) {
+      const fbNum = Number(fallbackValue);
+      rawNumber = fbNum;
+      numeric = true;
+      value = numFmtId !== 0 ? formatExcelNumber(fbNum, numFmtId, ctx.styles.numFmts, ctx.date1904) : fallbackValue;
+    } else {
+      value = fallbackValue;
+    }
+  }
+
+  const cell: StyledCell = {
     value,
+    runs: extracted.runs,
     formula: extracted.formula,
-    numeric: extracted.numeric,
-    background: xf ? styles.fills[xf.fillId] : undefined,
+    numeric,
+    background: xf ? ctx.styles.fills[xf.fillId] : undefined,
     color: font?.color,
     fontFamily: font?.family,
     fontSizePt: font?.sizePt,
@@ -378,7 +238,14 @@ function buildStyledCell(
     alignV: xf?.alignV,
     wrapText: xf?.wrapText || undefined,
     indent: xf?.indent,
-    borders: xf ? styles.borders[xf.borderId] : undefined,
+    borders: xf ? ctx.styles.borders[xf.borderId] : undefined,
+  };
+
+  return {
+    cell,
+    rawNumber,
+    numFmtId,
+    needsFormulaEval: value === '' && Boolean(extracted.formula),
   };
 }
 
@@ -402,18 +269,51 @@ function parseMerges(sheetRoot: XmlNode): { startRow: number; startCol: number; 
   return merges;
 }
 
-function parseColumnWidths(sheetRoot: XmlNode, colCount: number): number[] {
+function estimateTextDisplayUnits(text: string): number {
+  let units = 0;
+  for (let i = 0; i < Math.min(text.length, 64); i++) {
+    const code = text.charCodeAt(i);
+    units += code > 0x2e80 ? 1.85 : 1;
+  }
+  return units;
+}
+
+function parseColumnWidths(
+  sheetRoot: XmlNode,
+  colCount: number,
+  grid: (StyledCell | null)[][],
+): number[] {
   const widths = new Array<number>(colCount).fill(96);
+  const explicitCols = new Set<number>();
+
   for (const col of children(child(sheetRoot, 'cols'), 'col')) {
     const min = (numAttr(col, 'min') ?? 1) - 1;
     const max = (numAttr(col, 'max') ?? min + 1) - 1;
+    const isHidden = attr(col, 'hidden') === '1' || attr(col, 'hidden') === 'true';
     const w = numAttr(col, 'width');
-    if (w === undefined || w <= 0) continue;
-    const px = Math.max(36, Math.min(420, Math.round(w * 7.6 + 12)));
+    if (!isHidden && (w === undefined || w <= 0)) continue;
+    const px = isHidden ? 0 : Math.max(36, Math.min(420, Math.round(w! * 7.6 + 12)));
     for (let c = Math.max(0, min); c <= Math.min(colCount - 1, max); c++) {
       widths[c] = px;
+      explicitCols.add(c);
     }
   }
+
+  const scanRows = Math.min(grid.length, 120);
+  for (let c = 0; c < colCount; c++) {
+    if (explicitCols.has(c)) continue;
+    let maxUnits = 0;
+    for (let r = 0; r < scanRows; r++) {
+      const cell = grid[r]?.[c];
+      if (!cell || cell.hiddenByMerge || (cell.colSpan ?? 1) > 1 || !cell.value) continue;
+      const firstLine = cell.value.split('\n')[0] ?? cell.value;
+      maxUnits = Math.max(maxUnits, estimateTextDisplayUnits(firstLine));
+    }
+    if (maxUnits > 0) {
+      widths[c] = Math.max(72, Math.min(320, Math.round(maxUnits * 7.6 + 20)));
+    }
+  }
+
   return widths;
 }
 
@@ -425,9 +325,20 @@ function applyMerges(
 ) {
   for (const m of merges) {
     if (m.startRow >= rowCount || m.startCol >= colCount) continue;
+    if (grid[m.startRow][m.startCol]?.hiddenByMerge) continue;
     const rEnd = Math.min(m.endRow, rowCount - 1);
     const cEnd = Math.min(m.endCol, colCount - 1);
-    const anchor = grid[m.startRow][m.startCol] ?? { value: '', numeric: false };
+    const existing = grid[m.startRow][m.startCol];
+    const anchor: StyledCell = existing ? { ...existing } : { value: '', numeric: false };
+    const rightBorder = grid[m.startRow][cEnd]?.borders?.right ?? grid[rEnd][cEnd]?.borders?.right;
+    const bottomBorder = grid[rEnd][m.startCol]?.borders?.bottom ?? grid[rEnd][cEnd]?.borders?.bottom;
+    if (rightBorder || bottomBorder) {
+      anchor.borders = {
+        ...anchor.borders,
+        right: anchor.borders?.right ?? rightBorder,
+        bottom: anchor.borders?.bottom ?? bottomBorder,
+      };
+    }
     anchor.rowSpan = rEnd - m.startRow + 1;
     anchor.colSpan = cEnd - m.startCol + 1;
     grid[m.startRow][m.startCol] = anchor;
@@ -441,14 +352,47 @@ function applyMerges(
 }
 
 interface SheetParseContext {
-  sharedStrings: string[];
+  sharedStrings: ParsedSharedString[];
   styles: ParsedStyles;
   theme: OoxmlTheme;
   date1904: boolean;
 }
 
+function resolvePendingFormulas(
+  pending: PendingFormulaCell[],
+  rawNumMap: Map<string, number>,
+  ctx: SheetParseContext,
+) {
+  if (pending.length === 0) return;
+  const byKey = new Map(pending.map((item) => [item.key, item]));
+  const visiting = new Set<string>();
+
+  const getNumeric = (r: number, c: number): number | undefined | null => {
+    const key = `${r}:${c}`;
+    if (rawNumMap.has(key)) return rawNumMap.get(key);
+    const item = byKey.get(key);
+    if (!item) return undefined;
+    if (visiting.has(key)) return null;
+    visiting.add(key);
+    const val = evaluateSimpleFormula(item.formula, parseCellRef, getNumeric);
+    visiting.delete(key);
+    if (val !== null) rawNumMap.set(key, val);
+    return val;
+  };
+
+  for (const item of pending) {
+    const [rStr, cStr] = item.key.split(':');
+    const val = getNumeric(Number(rStr), Number(cStr));
+    if (val !== null && val !== undefined) {
+      item.cell.value = formatExcelNumber(val, item.numFmtId, ctx.styles.numFmts, ctx.date1904);
+      item.cell.numeric = true;
+    }
+  }
+}
+
 function parseWorksheet(
   name: string,
+  hidden: boolean,
   sheetRoot: XmlNode,
   ctx: SheetParseContext,
   fallback?: UniversalSheetData,
@@ -468,7 +412,10 @@ function parseWorksheet(
   let maxCol = 0;
   let truncated = false;
   const cellMap = new Map<string, StyledCell>();
+  const rawNumMap = new Map<string, number>();
   const rowHeightMap = new Map<number, number>();
+  const sharedFormulas = new Map<string, SharedFormulaAnchor>();
+  const pendingFormulas: PendingFormulaCell[] = [];
 
   for (const rowNode of rowNodes) {
     const rIdx = (numAttr(rowNode, 'r') ?? maxRow + 1) - 1;
@@ -491,15 +438,26 @@ function parseWorksheet(
         continue;
       }
       const fbVal = fallback?.rows?.[parsed.row]?.[parsed.col];
-      const cell = buildStyledCell(cNode, ctx.sharedStrings, ctx.styles, ctx.date1904, fbVal);
-      const hasContent = cell.value !== '' || Boolean(cell.background) || Boolean(cell.borders);
+      const built = buildStyledCell(cNode, parsed.row, parsed.col, ctx, sharedFormulas, fbVal);
+      const cellKey = `${parsed.row}:${parsed.col}`;
+      if (built.rawNumber !== undefined) rawNumMap.set(cellKey, built.rawNumber);
+      if (built.needsFormulaEval && built.cell.formula) {
+        pendingFormulas.push({ key: cellKey, formula: built.cell.formula, numFmtId: built.numFmtId, cell: built.cell });
+      }
+      const hasContent =
+        built.cell.value !== '' ||
+        Boolean(built.cell.formula) ||
+        Boolean(built.cell.background) ||
+        Boolean(built.cell.borders);
       if (hasContent) {
         maxRow = Math.max(maxRow, parsed.row + 1);
         maxCol = Math.max(maxCol, parsed.col + 1);
-        cellMap.set(`${parsed.row}:${parsed.col}`, cell);
+        cellMap.set(cellKey, built.cell);
       }
     }
   }
+
+  resolvePendingFormulas(pendingFormulas, rawNumMap, ctx);
 
   for (const m of merges) {
     if (m.startRow < MAX_ROWS && m.startCol < MAX_COLS) {
@@ -516,11 +474,12 @@ function parseWorksheet(
 
   return {
     name,
+    hidden: hidden || undefined,
     tabColor,
     showGridLines,
-    frozenRows,
-    frozenCols,
-    colWidths: parseColumnWidths(sheetRoot, maxCol),
+    frozenRows: Math.min(frozenRows, maxRow),
+    frozenCols: Math.min(frozenCols, maxCol),
+    colWidths: parseColumnWidths(sheetRoot, maxCol, grid),
     rowHeights,
     rows: grid,
     totalRows: Math.max(maxRow, fallback?.totalRows ?? maxRow),
@@ -554,7 +513,7 @@ export async function parseStyledXlsx(
   const workbookPr = child(wbXml, 'workbookPr');
   const date1904 = attr(workbookPr, 'date1904') === '1' || attr(workbookPr, 'date1904') === 'true';
   const ctx: SheetParseContext = {
-    sharedStrings: parseSharedStrings(sharedStringsXml),
+    sharedStrings: parseSharedStrings(sharedStringsXml, theme),
     styles: parseStyles(stylesXml, theme),
     theme,
     date1904,
@@ -562,19 +521,26 @@ export async function parseStyledXlsx(
 
   const sheetDefs = children(child(wbXml, 'sheets'), 'sheet');
   const truncatedWorkbook = sheetDefs.length > MAX_SHEETS;
-  const sheets: StyledSheet[] = [];
+  const parsed: { sheet: StyledSheet; veryHidden: boolean }[] = [];
 
   for (let i = 0; i < Math.min(sheetDefs.length, MAX_SHEETS); i++) {
     const def = sheetDefs[i];
     const name = attr(def, 'name') ?? `Sheet ${i + 1}`;
+    const state = (attr(def, 'state') ?? 'visible').toLowerCase();
+    const veryHidden = state === 'veryhidden';
+    const hidden = state === 'hidden' || veryHidden;
     const rId = attr(def, 'r:id') ?? attr(def, 'id');
     const rel = rId ? rels.get(rId) : undefined;
+    if (rel?.external) continue;
     const targetPath = rel?.target || `xl/worksheets/sheet${i + 1}.xml`;
     const sheetXml = await readEntryXml(archive, targetPath);
     if (!sheetXml) continue;
     const fallback = fallbackSheets?.find((s) => s.name === name) ?? fallbackSheets?.[i];
-    sheets.push(parseWorksheet(name, sheetXml, ctx, fallback));
+    parsed.push({ sheet: parseWorksheet(name, hidden, sheetXml, ctx, fallback), veryHidden });
   }
+
+  const hasVisibleOrNormal = parsed.some((item) => !item.veryHidden);
+  const sheets = (hasVisibleOrNormal ? parsed.filter((item) => !item.veryHidden) : parsed).map((item) => item.sheet);
 
   return {
     sheets,
