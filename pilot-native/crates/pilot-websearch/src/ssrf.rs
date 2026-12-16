@@ -1,6 +1,9 @@
+use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::Arc;
 use std::time::Duration;
 
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, ACCEPT_LANGUAGE, LOCATION, USER_AGENT};
 use reqwest::redirect::Policy;
 use reqwest::{Client, Proxy};
@@ -204,7 +207,49 @@ fn is_blocked_ipv6(ip: Ipv6Addr) -> bool {
     false
 }
 
-pub fn build_http_client(timeout: Duration, proxy_url: Option<&str>) -> Result<Client, String> {
+/// Connection-time DNS resolver that blocks non-public IPs to eliminate DNS rebinding SSRF.
+pub struct SsrfSafeDnsResolver;
+
+impl Resolve for SsrfSafeDnsResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            if let Err(msg) = validate_hostname(&host) {
+                return Err(Box::new(io::Error::new(io::ErrorKind::PermissionDenied, msg))
+                    as Box<dyn std::error::Error + Send + Sync>);
+            }
+            let resolved: Vec<SocketAddr> = lookup_host((host.as_str(), 0))
+                .await
+                .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?
+                .collect();
+            if resolved.is_empty() {
+                return Err(Box::new(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("No DNS records for '{host}'"),
+                )) as Box<dyn std::error::Error + Send + Sync>);
+            }
+            for addr in &resolved {
+                if is_blocked_ip(addr.ip()) {
+                    return Err(Box::new(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        format!(
+                            "Blocked SSRF DNS resolution for '{host}' -> {}",
+                            addr.ip()
+                        ),
+                    )) as Box<dyn std::error::Error + Send + Sync>);
+                }
+            }
+            let iter: Addrs = Box::new(resolved.into_iter());
+            Ok(iter)
+        })
+    }
+}
+
+pub fn build_http_client(
+    timeout: Duration,
+    proxy_url: Option<&str>,
+    policy: FetchPolicy,
+) -> Result<Client, String> {
     let mut headers = HeaderMap::new();
     headers.insert(USER_AGENT, HeaderValue::from_static(DEFAULT_USER_AGENT));
     headers.insert(
@@ -225,6 +270,9 @@ pub fn build_http_client(timeout: Duration, proxy_url: Option<&str>) -> Result<C
         builder = builder.proxy(proxy);
     } else {
         builder = builder.no_proxy();
+        if !policy.allow_private_for_tests {
+            builder = builder.dns_resolver(Arc::new(SsrfSafeDnsResolver));
+        }
     }
 
     builder

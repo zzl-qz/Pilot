@@ -153,7 +153,11 @@ fn extract_markdown_with_policy(
         .clamp(MIN_ENGINE_TIMEOUT_MS, HARD_ENGINE_TIMEOUT_MS);
 
     runtime().block_on(async {
-        let client = build_http_client(Duration::from_millis(timeout_ms), req.proxy.as_deref())?;
+        let client = build_http_client(
+            Duration::from_millis(timeout_ms),
+            req.proxy.as_deref(),
+            policy,
+        )?;
         let resp = fetch_bounded_text(
             &client,
             url,
@@ -207,7 +211,7 @@ async fn query_async(
         .unwrap_or("all")
         .to_string();
 
-    let client = build_http_client(engine_timeout, req.proxy.as_deref())?;
+    let client = build_http_client(engine_timeout, req.proxy.as_deref(), endpoints.policy)?;
 
     let mut join_set = JoinSet::new();
     for engine in &selected_engines {
