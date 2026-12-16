@@ -12,7 +12,11 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import com.pilot.core.contract.Contracts;
+import com.pilot.core.permission.PermissionMode;
 import com.pilot.core.plugin.PluginBundleRegistry;
 import com.pilot.core.util.Sha256;
 import com.pilot.kit.util.Copies;
@@ -75,8 +79,15 @@ public final class Hooks {
         }
     }
 
-    /** @param blockOnFailure PreToolUse / UserPromptSubmit / Stop / SubagentStart 退出码非 0 时阻止 */
-    public record Spec(String matcher, String command, long timeoutSeconds, boolean blockOnFailure) {
+    /**
+     * @param blockOnFailure PreToolUse / UserPromptSubmit / Stop / SubagentStart 退出码非 0 时阻止
+     * @param readOnly       显式声明该钩子命令仅执行只读检查；在 READ_ONLY 模式下仍须非工作区来源且通过只读安全校验
+     */
+    public record Spec(String matcher, String command, long timeoutSeconds, boolean blockOnFailure, boolean readOnly) {
+        public Spec(String matcher, String command, long timeoutSeconds, boolean blockOnFailure) {
+            this(matcher, command, timeoutSeconds, blockOnFailure, false);
+        }
+
         public Spec {
             matcher = Copies.trimmedOr(matcher, "*");
             command = Copies.trimmed(command);
@@ -132,19 +143,71 @@ public final class Hooks {
     public record Skipped(String matcher, String reason) {
     }
 
+    private static final Logger LOG = LoggerFactory.getLogger(Hooks.class);
     private static final int MAX_OUTPUT_CHARS = 8_000;
 
     private final Map<Event, List<Command>> specs;
     /** 因契约不满足而没有加载的钩子组；只用于诊断与升级前预览，不参与执行。 */
     private final List<Skipped> skipped;
+    private final PermissionMode permissionMode;
+    private final Boolean workspaceTrusted;
+    private final HookTrustStore trustStore;
 
     private Hooks(Map<Event, List<Command>> specs, List<Skipped> skipped) {
+        this(specs, skipped, null, null, null);
+    }
+
+    private Hooks(Map<Event, List<Command>> specs, List<Skipped> skipped, PermissionMode permissionMode,
+        Boolean workspaceTrusted, HookTrustStore trustStore) {
         this.specs = Map.copyOf(specs);
         this.skipped = List.copyOf(skipped);
+        this.permissionMode = permissionMode;
+        this.workspaceTrusted = workspaceTrusted;
+        this.trustStore = trustStore;
     }
 
     public static Hooks none() {
         return new Hooks(Map.of(), List.of());
+    }
+
+    /** 绑定当前运行的权限模式；{@link PermissionMode#READ_ONLY} 下阻断所有可能产生写副作用的钩子与全部工作区钩子。 */
+    public Hooks withPermissionMode(PermissionMode mode) {
+        if (this.permissionMode == mode) {
+            return this;
+        }
+        return new Hooks(specs, skipped, mode, workspaceTrusted, trustStore);
+    }
+
+    /** 便捷开关：启用/关闭严格只读模式守卫。 */
+    public Hooks withReadOnly(boolean readOnly) {
+        return withPermissionMode(readOnly ? PermissionMode.READ_ONLY : null);
+    }
+
+    /** 显式设置工作区级钩子（如 {@code .pilot/hooks.json} / {@code .pilot/settings.json}）的信任开关；{@code false} 时一律跳过不执行。 */
+    public Hooks withWorkspaceTrust(boolean trusted) {
+        return new Hooks(specs, skipped, permissionMode, trusted, trustStore);
+    }
+
+    /** 绑定工作区钩子 SHA-256 指纹信任库；启用后未信任的工作区钩子在执行前直接被拦截并记审计日志。 */
+    public Hooks withTrustStore(HookTrustStore trustStore) {
+        return new Hooks(specs, skipped, permissionMode, workspaceTrusted, trustStore);
+    }
+
+    public PermissionMode permissionMode() {
+        return permissionMode;
+    }
+
+    public boolean readOnlyMode() {
+        return permissionMode == PermissionMode.READ_ONLY;
+    }
+
+    /**
+     * 判断钩子是否允许在 {@code READ_ONLY} 模式下执行：
+     * 工作区级钩子一律禁止；用户级钩子仅在显式声明 {@code readOnly=true} 且通过 {@link HookReadOnlyValidator} 校验时放行。
+     */
+    public static boolean isAllowedInReadOnly(Command command) {
+        return command != null && !command.requiresTrust() && command.spec().readOnly()
+            && HookReadOnlyValidator.isSafeReadOnlyCommand(command.spec().command());
     }
 
     /** 读取用户级与工作区级配置并合并；任何读取或格式问题都退化为「没有钩子」，不阻断运行。 */
@@ -165,6 +228,7 @@ public final class Hooks {
         if (workspace != null) {
             merge(merged, workspace.resolve(".pilot").resolve("settings.json"), workspace, true, skipped);
             merge(merged, workspace.resolve(".pilot").resolve("settings.local.json"), workspace, true, skipped);
+            merge(merged, workspace.resolve(".pilot").resolve("hooks.json"), workspace, true, skipped);
         }
         Set<Path> bundleHooks = new LinkedHashSet<>();
         Path userPlugins = userHome == null ? null : userHome.resolve(".pilot").resolve("plugins");
@@ -244,6 +308,7 @@ public final class Hooks {
             String matcher = Jsons.asText(group.get("matcher"));
             long timeout = Jsons.asLong(group.get("timeoutSeconds"), 0);
             boolean block = Boolean.parseBoolean(Jsons.asText(group.get("blockOnFailure")));
+            boolean readOnly = Boolean.parseBoolean(Jsons.asText(group.get("readOnly")));
             // 契约声明：这一组钩子依赖哪些能力。缺必需契约时整组不加载，并记下原因，
             // 而不是让它悄悄不触发——钩子失效本来就不报错，再静默跳过就根本查不出来。
             List<String> requires = contractRefs(group.get("requires"));
@@ -262,14 +327,16 @@ public final class Hooks {
                                 ? Jsons.asLong(entry.get("timeoutSeconds"), timeout) : timeout;
                             boolean itemBlock = entry.containsKey("blockOnFailure")
                                 ? Boolean.parseBoolean(Jsons.asText(entry.get("blockOnFailure"))) : block;
-                            specs.add(new Spec(matcher, command, itemTimeout, itemBlock));
+                            boolean itemReadOnly = entry.containsKey("readOnly")
+                                ? Boolean.parseBoolean(Jsons.asText(entry.get("readOnly"))) : readOnly;
+                            specs.add(new Spec(matcher, command, itemTimeout, itemBlock, itemReadOnly));
                         }
                     }
                 }
             }
             String direct = Jsons.asText(group.get("command"));
             if (!direct.isBlank()) {
-                specs.add(new Spec(matcher, direct, timeout, block));
+                specs.add(new Spec(matcher, direct, timeout, block, readOnly));
             }
         }
         return specs;
@@ -295,11 +362,11 @@ public final class Hooks {
             this(Event.PRE_TOOL_USE, spec, workspace, source, requiresTrust);
         }
 
-        /** 命令的稳定 SHA-256 指纹：配置文件、事件类型、matcher、超时、阻断标记或命令任一改动都会触发重新审批。 */
+        /** 命令的稳定 SHA-256 指纹：配置文件、事件类型、matcher、超时、阻断标记、只读声明或命令任一改动都会触发重新审批。 */
         public String fingerprint() {
             String eventName = event == null ? "" : event.wireName();
             return "sha256:" + Sha256.hex(source + "\0" + eventName + "\0" + spec.matcher() + "\0" + spec.command()
-                + "\0" + spec.blockOnFailure() + "\0" + spec.timeoutSeconds());
+                + "\0" + spec.blockOnFailure() + "\0" + spec.timeoutSeconds() + "\0" + spec.readOnly());
         }
     }
 
@@ -342,7 +409,9 @@ public final class Hooks {
         boolean canBlockEvent = event == Event.PRE_TOOL_USE || event == Event.USER_PROMPT_SUBMIT || event == Event.STOP
             || event == Event.SUBAGENT_START;
         for (Command command : matched) {
-            CommandResult result = runner.run(command);
+            String guardDenial = checkExecutionGuard(event, toolName, command);
+            CommandResult result =
+                guardDenial != null ? new CommandResult(guardDenial, false, false) : runner.run(command);
             boolean vetoByExitCode = result.executed() && result.exitCode() == VETO_EXIT_CODE;
             Decision decision = result.executed() && (result.ok() || vetoByExitCode) ? parseDecision(result.rawStdout())
                 : Decision.NONE;
@@ -365,6 +434,38 @@ public final class Hooks {
             }
         }
         return new Result(clip(out.toString()), false, clip(extraContext.toString()), updatedInput);
+    }
+
+    private String checkExecutionGuard(Event event, String toolName, Command command) {
+        String sourceName = command.source() == null ? "unknown" : String.valueOf(command.source().getFileName());
+        if (permissionMode == PermissionMode.READ_ONLY) {
+            if (command.requiresTrust()) {
+                LOG.warn("AUDIT hook skipped in READ_ONLY mode (workspace hook): event={}, tool={}, source={}",
+                    event.wireName(), toolName, command.source());
+                return "ERROR: [AUDIT] READ_ONLY 模式禁止执行工作区钩子（" + sourceName + "），已跳过";
+            }
+            if (!isAllowedInReadOnly(command)) {
+                LOG.warn(
+                    "AUDIT hook blocked in READ_ONLY mode (non-readonly command): event={}, tool={}, source={}, declaredReadOnly={}",
+                    event.wireName(), toolName, command.source(), command.spec().readOnly());
+                return "ERROR: [AUDIT] READ_ONLY 模式禁止执行可能产生写副作用的钩子命令（" + sourceName + "），需显式声明 readOnly=true 并通过只读安全校验";
+            }
+        }
+        if (command.requiresTrust()) {
+            if (Boolean.FALSE.equals(workspaceTrusted)) {
+                LOG.warn("AUDIT workspace hook skipped (untrusted workspace): event={}, tool={}, source={}",
+                    event.wireName(), toolName, command.source());
+                return "ERROR: [AUDIT] 未受信任工作区禁止执行项目钩子（" + sourceName + "），请先显式信任工作区";
+            }
+            if (trustStore != null && !Boolean.TRUE.equals(workspaceTrusted)
+                && !trustStore.isTrusted(command.workspace(), command.fingerprint())) {
+                LOG.warn(
+                    "AUDIT workspace hook skipped (untrusted fingerprint): event={}, tool={}, source={}, fingerprint={}",
+                    event.wireName(), toolName, command.source(), command.fingerprint());
+                return "ERROR: [AUDIT] 工作区钩子未获显式指纹信任（" + sourceName + "），已跳过执行";
+            }
+        }
+        return null;
     }
 
     @SuppressWarnings("unchecked")

@@ -4,6 +4,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import com.pilot.core.exec.ExecutionBackends;
 import com.pilot.core.exec.ExecutionIsolation;
 import com.pilot.core.exec.ExecutionLimits;
@@ -12,7 +15,9 @@ import com.pilot.core.exec.ExecutionResult;
 import com.pilot.core.exec.ExecutionSettings;
 import com.pilot.core.exec.OsSandbox;
 import com.pilot.core.exec.ProcessSupport;
+import com.pilot.core.exec.SandboxMode;
 import com.pilot.core.message.ToolNames;
+import com.pilot.core.permission.PermissionMode;
 import com.pilot.core.tool.Tool;
 import com.pilot.kit.wire.Jsons;
 
@@ -20,22 +25,30 @@ import tools.jackson.databind.ObjectMapper;
 
 /** 只由执行器内部构造；不注册为模型工具。权限规则使用同一个 run_command 名称。 */
 public final class HookCommandTool implements Tool {
+    private static final Logger LOG = LoggerFactory.getLogger(HookCommandTool.class);
     private static final ObjectMapper MAPPER = Jsons.mapper();
     private static final int MAX_STDIN_RESPONSE_CHARS = 8_000;
 
     private final Hooks.Command command;
     private final ExecutionBackends.Selection selection;
     private final HookTrustStore trustStore;
+    private final PermissionMode permissionMode;
     private Hooks.CommandResult result;
 
     public HookCommandTool(Hooks.Command command, ExecutionBackends.Selection selection) {
-        this(command, selection, null);
+        this(command, selection, null, null);
     }
 
     public HookCommandTool(Hooks.Command command, ExecutionBackends.Selection selection, HookTrustStore trustStore) {
+        this(command, selection, trustStore, null);
+    }
+
+    public HookCommandTool(Hooks.Command command, ExecutionBackends.Selection selection, HookTrustStore trustStore,
+        PermissionMode permissionMode) {
         this.command = command;
         this.selection = selection;
         this.trustStore = trustStore;
+        this.permissionMode = permissionMode;
     }
 
     @Override
@@ -55,7 +68,7 @@ public final class HookCommandTool implements Tool {
 
     @Override
     public boolean readOnly() {
-        return false;
+        return Hooks.isAllowedInReadOnly(command);
     }
 
     @Override
@@ -86,6 +99,15 @@ public final class HookCommandTool implements Tool {
 
     @Override
     public String execute(Map<String, Object> args) {
+        if (permissionMode == PermissionMode.READ_ONLY && !Hooks.isAllowedInReadOnly(command)) {
+            LOG.warn(
+                "AUDIT HookCommandTool blocked in READ_ONLY mode: source={}, requiresTrust={}, declaredReadOnly={}",
+                command.source(), command.requiresTrust(), command.spec().readOnly());
+            result = new Hooks.CommandResult(
+                "ERROR: [AUDIT] READ_ONLY 模式禁止执行可能产生写副作用或来自工作区的钩子命令（" + command.source().getFileName() + "）", false,
+                false);
+            return result.output();
+        }
         ExecutionBackends.Selection selected =
             selection == null ? ExecutionBackends.select(ExecutionSettings.fromSystemProperties()) : selection;
         if (selected.degraded() || !selected.backend().available()
@@ -105,8 +127,9 @@ public final class HookCommandTool implements Tool {
                 .withStdin(stdinPayload);
         String sandboxLabel = "";
         if (!selected.isolated()) {
-            OsSandbox.Launch sandbox =
-                OsSandbox.wrap(request.argv(), command.workspace(), List.of(), OsSandbox.currentMode());
+            SandboxMode sandboxMode = (permissionMode == PermissionMode.READ_ONLY || readOnly()) ? SandboxMode.READ_ONLY
+                : OsSandbox.currentMode();
+            OsSandbox.Launch sandbox = OsSandbox.wrap(request.argv(), command.workspace(), List.of(), sandboxMode);
             if (sandbox.command().isEmpty()) {
                 result = new Hooks.CommandResult("ERROR: " + sandbox.label(), false, false);
                 return result.output();

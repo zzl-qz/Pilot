@@ -399,7 +399,8 @@ public final class AgentLoop {
 
     /** 确定性钩子：编辑后自动格式化/lint 之类的事情交给配置，不占用模型注意力。 */
     public AgentLoop withHooks(Hooks hooks) {
-        this.hooks = hooks == null ? Hooks.none() : hooks;
+        Hooks base = hooks == null ? Hooks.none() : hooks;
+        this.hooks = readOnlySession ? base.withReadOnly(true) : base;
         // 执行器在构造时已经建好，这里补挂一次，否则配置的钩子不会生效
         this.toolExecutor.withHooks(this.hooks);
         return this;
@@ -705,6 +706,10 @@ public final class AgentLoop {
     /** 显式只读会话（如 mode="plan" 或 review）：收尾门直接放行无改动结果，不依赖 GoalIntent 动词推断。 */
     public AgentLoop withReadOnlySession(boolean readOnlySession) {
         this.readOnlySession = readOnlySession;
+        if (this.hooks != null) {
+            this.hooks = this.hooks.withReadOnly(readOnlySession);
+            this.toolExecutor.withHooks(this.hooks);
+        }
         return this;
     }
 
