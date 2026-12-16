@@ -120,7 +120,9 @@ public final class SessionDelegationService {
             Checks.isTrue(!master.id().equals(worker.id()),
                 () -> new CoordinationRefusedException(CoordinationRefusedException.DENIED, worker.id(), null,
                     "不能将任务委派给自己"));
-            requireSharedScope(master, worker);
+            if (!command.worktreeIsolated() || !Objects.equals(master.projectId(), worker.projectId())) {
+                requireSharedScope(master, worker);
+            }
             Checks.isTrue(!wouldCreateCycleLocked(master.id(), worker.id()),
                 () -> new CoordinationRefusedException(CoordinationRefusedException.DENIED, worker.id(), null,
                     "检测到委派环路，拒绝形成互派死循环：" + master.id() + " -> " + worker.id()));

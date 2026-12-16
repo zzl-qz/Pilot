@@ -10,7 +10,9 @@ import org.springframework.context.annotation.Configuration;
 import com.pilot.core.coordination.CoordinationScopeResolver;
 import com.pilot.core.coordination.CoordinationSettings;
 import com.pilot.core.coordination.CoordinationSnapshotStore;
+import com.pilot.core.coordination.DelegationSnapshotStore;
 import com.pilot.core.coordination.SessionCoordinationService;
+import com.pilot.core.coordination.SessionDelegationService;
 import com.pilot.core.coordination.WorkspaceEventPublisher;
 import com.pilot.core.session.repository.SessionRepository;
 
@@ -31,5 +33,11 @@ public class CoordinationProtocolConfiguration {
             Duration.ofMinutes(Math.max(1, claimTtlMinutes)), Duration.ofHours(Math.max(1, handoffTtlHours)),
             Duration.ofMinutes(Math.max(1, requestTtlMinutes)), Duration.ofSeconds(Math.max(30, stallTimeoutSeconds)));
         return new SessionCoordinationService(sessions, scopes, events, store, settings);
+    }
+
+    @Bean
+    public SessionDelegationService sessionDelegationService(SessionRepository sessions,
+        CoordinationScopeResolver scopes, WorkspaceEventPublisher events, DelegationSnapshotStore store) {
+        return new SessionDelegationService(sessions, scopes, events, store, Clock.systemUTC());
     }
 }
