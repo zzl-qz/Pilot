@@ -1,5 +1,7 @@
 package com.pilot.core.tool.command;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -13,24 +15,26 @@ import com.pilot.core.message.ToolNames;
 import com.pilot.core.tool.BoundTool;
 import com.pilot.core.tool.ToolSupport;
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.core.workspace.WorkspaceViolationException;
 import com.pilot.kit.schema.Param;
 import com.pilot.kit.tool.ToolMeta;
 
 /**
  * 受管本地服务生命周期工具（{@code manage_service}）。
  *
- * <p>用于在工作区内安全启动、就绪探活、查看状态/日志并回收本地开发或测试服务：
- * 支持 {@code start} / {@code status} / {@code logs} / {@code stop} / {@code stop_all} / {@code list}；
+ * <p>用于在工作区内安全探测、启动、就绪探活、查看状态/日志并回收本地开发或测试服务：
+ * 支持 {@code detect} / {@code start} / {@code status} / {@code logs} / {@code stop} / {@code stop_all} / {@code list}；
  * 自动处理端口防冲突（{@code autoPort=true}）、有界就绪探活（仅限本机回环防 SSRF）、早退快返与整棵进程树清理。
  */
 @ToolMeta(name = ToolNames.MANAGE_SERVICE)
 public final class ManageServiceTool extends BoundTool<ManageServiceTool.Args> {
-    private static final Set<String> READ_ONLY_ACTIONS = Set.of("status", "logs", "list");
-    private static final Set<String> ALL_ACTIONS = Set.of("start", "status", "logs", "stop", "stop_all", "list");
+    private static final Set<String> READ_ONLY_ACTIONS = Set.of("status", "logs", "list", "detect");
+    private static final Set<String> ALL_ACTIONS =
+        Set.of("start", "status", "logs", "stop", "stop_all", "list", "detect");
 
     public record Args(@Param(required = true, enumValues = {
-        "start", "status", "logs", "stop", "stop_all", "list"},
-        desc = "要执行的动作：start 启动并就绪探活、status 查状态、logs 增量读日志、stop 停单个服务、stop_all 停当前会话全部服务、list 列出服务") String action,
+        "start", "status", "logs", "stop", "stop_all", "list", "detect"},
+        desc = "要执行的动作：detect 只读探测可启动服务与建议参数、start 启动并就绪探活、status 查状态、logs 增量读日志、stop 停单个服务、stop_all 停当前会话全部服务、list 列出服务") String action,
         @Param(required = false, desc = "服务名称（1-64 位字母数字._-，start / status / logs / stop 必填）") String name,
         @Param(required = false, desc = "start 必填：启动服务的完整命令（受与 run_command 相同的安全策略与 OS 沙箱约束）") String command,
         @Param(required = false, desc = "可选：工作区内相对目录，默认根目录") String workdir,
@@ -87,7 +91,8 @@ public final class ManageServiceTool extends BoundTool<ManageServiceTool.Args> {
 
     @Override
     public String description() {
-        return "管理本地开发/测试服务的完整生命周期（start / status / logs / stop / stop_all / list）。"
+        return "管理本地开发/测试服务的完整生命周期（detect / start / status / logs / stop / stop_all / list）。"
+            + "面对陌生项目优先调用 action=\"detect\"（只读免审批）自动探测前后端/API 可启动服务及推荐启动参数；"
             + "启动服务优先传 autoPort=true（自动分配空闲回环端口并注入 PORT 或 portEnv，readyUrl 支持 ${PORT} 占位符）并配置 readyUrl / readyPort / readyPattern 做有界就绪探活；"
             + "readyUrl 严格仅允许本机回环地址（127.0.0.1 / localhost / [::1]）。进程在就绪前崩溃会立即返回退出码与日志尾部，同名再次 start 自动替换旧实例；"
             + "每会话最多 6 个活跃服务，单 run 同名最多重启 5 次，运行或会话结束时自动回收整棵进程树。";
@@ -150,6 +155,7 @@ public final class ManageServiceTool extends BoundTool<ManageServiceTool.Args> {
     public String execute(Args args) {
         String action = args.action() == null ? "" : args.action().strip().toLowerCase(Locale.ROOT);
         return switch (action) {
+            case "detect" -> handleDetect(args);
             case "start" -> handleStart(args);
             case "status" -> handleStatus(args);
             case "logs" -> handleLogs(args);
@@ -158,6 +164,84 @@ public final class ManageServiceTool extends BoundTool<ManageServiceTool.Args> {
             case "list" -> handleList();
             default -> "ERROR: 不支持的动作：" + action;
         };
+    }
+
+    private String handleDetect(Args args) {
+        Path scanRoot = paths.root();
+        String basePrefix = "";
+        if (args.workdir() != null && !args.workdir().isBlank()) {
+            try {
+                scanRoot = paths.resolve(args.workdir());
+            } catch (WorkspaceViolationException | IllegalArgumentException e) {
+                return "ERROR: " + e.getMessage();
+            }
+            if (!Files.isDirectory(scanRoot)) {
+                return "ERROR: 探测目录不存在或不是目录：" + args.workdir();
+            }
+            String rel = paths.display(scanRoot);
+            basePrefix = ".".equals(rel) ? "" : rel;
+        }
+        List<ProjectServiceDetector.DetectedService> services = ProjectServiceDetector.detect(scanRoot);
+        if (services.isEmpty()) {
+            return "未在工作区自动探测到可启动服务。可在 .pilot/settings.json 或 .pilot/settings.local.json 中配置 services 自定义启动项。";
+        }
+        StringBuilder out = new StringBuilder("检测到 ").append(services.size()).append(" 个可启动服务：\n");
+        for (int i = 0; i < services.size(); i++) {
+            ProjectServiceDetector.DetectedService svc = services.get(i);
+            String workdir = rebaseWorkdir(basePrefix, svc.workdir());
+            out.append(i + 1).append(". ").append(svc.name()).append(" [").append(svc.kind()).append("]\n");
+            out.append("   目录: ").append(workdir).append('\n');
+            out.append("   命令: ").append(svc.command()).append('\n');
+            if (svc.defaultPort() > 0) {
+                out.append("   默认端口: ").append(svc.defaultPort()).append(" (portEnv=").append(svc.portEnv())
+                    .append(")\n");
+            } else {
+                out.append("   端口环境变量: ").append(svc.portEnv()).append('\n');
+            }
+            if (svc.readyUrl() != null && !svc.readyUrl().isBlank()) {
+                out.append("   就绪地址: ").append(svc.readyUrl()).append('\n');
+            }
+            if (svc.readyPattern() != null && !svc.readyPattern().isBlank()) {
+                out.append("   就绪日志: ").append(svc.readyPattern()).append('\n');
+            }
+            out.append("   来源: ").append(svc.source()).append('\n');
+            out.append("   启动建议: ").append(buildStartSuggestion(svc, workdir)).append('\n');
+        }
+        return out.toString().stripTrailing();
+    }
+
+    private static String rebaseWorkdir(String basePrefix, String detectedWorkdir) {
+        if (basePrefix == null || basePrefix.isBlank()) {
+            return detectedWorkdir == null || detectedWorkdir.isBlank() ? "." : detectedWorkdir;
+        }
+        if (detectedWorkdir == null || detectedWorkdir.isBlank() || ".".equals(detectedWorkdir)) {
+            return basePrefix;
+        }
+        return basePrefix + "/" + detectedWorkdir;
+    }
+
+    private static String buildStartSuggestion(ProjectServiceDetector.DetectedService svc, String workdir) {
+        StringBuilder sb = new StringBuilder("manage_service(action=\"start\", name=\"")
+            .append(escapeQuoted(svc.name())).append("\", command=\"").append(escapeQuoted(svc.command())).append('"');
+        if (!".".equals(workdir)) {
+            sb.append(", workdir=\"").append(escapeQuoted(workdir)).append('"');
+        }
+        sb.append(", autoPort=true");
+        if (svc.portEnv() != null && !svc.portEnv().isBlank()) {
+            sb.append(", portEnv=\"").append(escapeQuoted(svc.portEnv())).append('"');
+        }
+        if (svc.readyUrl() != null && !svc.readyUrl().isBlank()) {
+            sb.append(", readyUrl=\"").append(escapeQuoted(svc.readyUrl())).append('"');
+        }
+        if (svc.readyPattern() != null && !svc.readyPattern().isBlank()) {
+            sb.append(", readyPattern=\"").append(escapeQuoted(svc.readyPattern())).append('"');
+        }
+        sb.append(')');
+        return sb.toString();
+    }
+
+    private static String escapeQuoted(String text) {
+        return text == null ? "" : text.replace("\\", "\\\\").replace("\"", "\\\"");
     }
 
     private String handleStart(Args args) {

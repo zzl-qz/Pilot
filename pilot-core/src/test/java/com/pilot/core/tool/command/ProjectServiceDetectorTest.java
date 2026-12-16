@@ -1,0 +1,339 @@
+package com.pilot.core.tool.command;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import com.pilot.core.tool.command.ProjectServiceDetector.DetectedService;
+
+class ProjectServiceDetectorTest {
+
+    @TempDir
+    Path tempDir;
+
+    @Test
+    void detectsNodeFrameworksAndPackageManagersAcrossUnixAndWindows() throws Exception {
+        Path ws = tempDir.resolve("node-mono");
+        Path fe = ws.resolve("frontend");
+        Path nextApp = ws.resolve("web");
+        Path astroApp = ws.resolve("client");
+        Path nestApi = ws.resolve("api");
+        Files.createDirectories(fe);
+        Files.createDirectories(nextApp);
+        Files.createDirectories(astroApp);
+        Files.createDirectories(nestApi);
+
+        // 工具型根目录 package.json（无 dev/start/preview）不应误报
+        Files.writeString(ws.resolve("package.json"), """
+            {"name": "root-tools", "scripts": {"format": "prettier --write ."}}
+            """);
+
+        Files.writeString(fe.resolve("pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+        Files.writeString(fe.resolve("package.json"), """
+            {"name": "@acme/web-ui", "scripts": {"dev": "vite --host"}, "devDependencies": {"vite": "^6.0.0"}}
+            """);
+
+        Files.writeString(nextApp.resolve("yarn.lock"), "# yarn lockfile v1\n");
+        Files.writeString(nextApp.resolve("package.json"), """
+            {"name": "docs-next", "scripts": {"dev": "next dev -p 3100"}, "dependencies": {"next": "^15.0.0"}}
+            """);
+
+        Files.writeString(astroApp.resolve("bun.lock"), "");
+        Files.writeString(astroApp.resolve("package.json"), """
+            {"name": "marketing", "scripts": {"dev": "astro dev"}, "dependencies": {"astro": "^5.0.0"}}
+            """);
+
+        Files.writeString(nestApi.resolve("package.json"),
+            """
+                {"name": "nest-api", "scripts": {"start": "nest start --watch"}, "dependencies": {"@nestjs/core": "^11.0.0"}}
+                """);
+
+        List<DetectedService> unix = ProjectServiceDetector.detect(ws, false);
+        assertEquals(4, unix.size(), "should detect 4 node services: " + unix);
+
+        DetectedService viteSvc = findByWorkdir(unix, "frontend");
+        assertEquals("node-vite", viteSvc.kind());
+        assertEquals("pnpm run dev", viteSvc.command());
+        assertEquals(5173, viteSvc.defaultPort());
+        assertEquals("PORT", viteSvc.portEnv());
+        assertEquals("http://127.0.0.1:${PORT}/", viteSvc.readyUrl());
+        assertTrue(viteSvc.source().contains("--port"), viteSvc.source());
+
+        DetectedService nextSvc = findByWorkdir(unix, "web");
+        assertEquals("node-next", nextSvc.kind());
+        assertEquals("yarn run dev", nextSvc.command());
+        assertEquals(3100, nextSvc.defaultPort());
+
+        DetectedService astroSvc = findByWorkdir(unix, "client");
+        assertEquals("node-astro", astroSvc.kind());
+        assertEquals("bun run dev", astroSvc.command());
+        assertEquals(4321, astroSvc.defaultPort());
+
+        DetectedService nestSvc = findByWorkdir(unix, "api");
+        assertEquals("node-nest", nestSvc.kind());
+        assertEquals("npm run start", nestSvc.command());
+        assertEquals(3000, nestSvc.defaultPort());
+
+        // Windows 形态验证 .cmd 后缀
+        List<DetectedService> win = ProjectServiceDetector.detect(ws, true);
+        assertEquals("pnpm.cmd run dev", findByWorkdir(win, "frontend").command());
+        assertEquals("yarn.cmd run dev", findByWorkdir(win, "web").command());
+        assertEquals("bun run dev", findByWorkdir(win, "client").command());
+        assertEquals("npm.cmd run start", findByWorkdir(win, "api").command());
+    }
+
+    @Test
+    void detectsSpringBootMavenAndGradleAcrossUnixAndWindows() throws Exception {
+        Path ws = tempDir.resolve("jvm-mono");
+        Path mavenDir = ws.resolve("backend");
+        Path gradleDir = ws.resolve("service");
+        Files.createDirectories(mavenDir.resolve("src/main/resources"));
+        Files.createDirectories(gradleDir);
+
+        // 根聚合 POM 不应被误识别为可独立 spring-boot:run 的模块
+        Files.writeString(ws.resolve("pom.xml"), """
+            <project>
+              <packaging>pom</packaging>
+              <modules><module>backend</module></modules>
+              <dependencyManagement><dependencies>
+                <dependency><artifactId>spring-boot-dependencies</artifactId></dependency>
+              </dependencies></dependencyManagement>
+            </project>
+            """);
+
+        Files.writeString(mavenDir.resolve("pom.xml"), """
+            <project><dependencies>
+              <dependency><artifactId>spring-boot-starter-web</artifactId></dependency>
+            </dependencies></project>
+            """);
+        Files.writeString(mavenDir.resolve("mvnw"), "#!/bin/sh\n");
+        Files.writeString(mavenDir.resolve("mvnw.cmd"), "@echo off\n");
+        Files.writeString(mavenDir.resolve("src/main/resources/application.properties"), "server.port=8088\n");
+
+        Files.writeString(gradleDir.resolve("build.gradle.kts"), """
+            plugins { id("org.springframework.boot") version "3.4.0" }
+            """);
+        Files.writeString(gradleDir.resolve("gradlew"), "#!/bin/sh\n");
+        Files.writeString(gradleDir.resolve("gradlew.bat"), "@echo off\n");
+
+        List<DetectedService> unix = ProjectServiceDetector.detect(ws, false);
+        assertEquals(2, unix.size(), "should detect maven + gradle spring boot: " + unix);
+
+        DetectedService mavenUnix = findByWorkdir(unix, "backend");
+        assertEquals("java-spring-boot", mavenUnix.kind());
+        assertEquals("./mvnw spring-boot:run", mavenUnix.command());
+        assertEquals(8088, mavenUnix.defaultPort());
+        assertEquals("SERVER_PORT", mavenUnix.portEnv());
+        assertEquals("http://127.0.0.1:${SERVER_PORT}/", mavenUnix.readyUrl());
+
+        DetectedService gradleUnix = findByWorkdir(unix, "service");
+        assertEquals("java-spring-boot", gradleUnix.kind());
+        assertEquals("./gradlew bootRun", gradleUnix.command());
+        assertEquals(8080, gradleUnix.defaultPort());
+        assertEquals("SERVER_PORT", gradleUnix.portEnv());
+
+        List<DetectedService> win = ProjectServiceDetector.detect(ws, true);
+        assertEquals("mvnw.cmd spring-boot:run", findByWorkdir(win, "backend").command());
+        assertEquals("gradlew.bat bootRun", findByWorkdir(win, "service").command());
+    }
+
+    @Test
+    void detectsPythonGoAndRustWebServices() throws Exception {
+        Path ws = tempDir.resolve("polyglot");
+        Path fastapiDir = ws.resolve("api");
+        Path flaskDir = ws.resolve("web");
+        Path djangoDir = ws.resolve("app");
+        Path goDir = ws.resolve("backend");
+        Path rustDir = ws.resolve("server");
+        Path rustCliDir = ws.resolve("cli");
+        Files.createDirectories(fastapiDir.resolve("app"));
+        Files.createDirectories(flaskDir);
+        Files.createDirectories(djangoDir);
+        Files.createDirectories(goDir.resolve("cmd/gateway"));
+        Files.createDirectories(rustDir);
+        Files.createDirectories(rustCliDir);
+
+        Files.writeString(fastapiDir.resolve("pyproject.toml"), """
+            [project]
+            dependencies = ["fastapi>=0.115", "uvicorn>=0.30"]
+            """);
+        Files.writeString(fastapiDir.resolve("app/main.py"), "app = object()\n");
+
+        Files.writeString(flaskDir.resolve("requirements.txt"), "flask==3.0.3\n");
+        Files.writeString(djangoDir.resolve("manage.py"), "#!/usr/bin/env python\n");
+
+        Files.writeString(goDir.resolve("go.mod"), "module example.com/gateway\ngo 1.23\n");
+        Files.writeString(goDir.resolve("cmd/gateway/main.go"), "package main\nfunc main() {}\n");
+
+        Files.writeString(rustDir.resolve("Cargo.toml"), """
+            [package]
+            name = "web-server"
+            version = "0.1.0"
+            [dependencies]
+            axum = "0.8"
+            """);
+        // 普通 Rust CLI 不含 web crate，不应误报
+        Files.writeString(rustCliDir.resolve("Cargo.toml"), """
+            [package]
+            name = "plain-cli"
+            version = "0.1.0"
+            [dependencies]
+            clap = "4"
+            """);
+
+        List<DetectedService> unix = ProjectServiceDetector.detect(ws, false);
+        assertEquals(5, unix.size(), "should detect fastapi/flask/django/go/rust-axum: " + unix);
+
+        DetectedService fastapi = findByWorkdir(unix, "api");
+        assertEquals("python-fastapi", fastapi.kind());
+        assertTrue(fastapi.command().contains("python3 -m uvicorn app.main:app"), fastapi.command());
+        assertEquals(8000, fastapi.defaultPort());
+        assertEquals("PORT", fastapi.portEnv());
+        assertEquals("http://127.0.0.1:${PORT}/", fastapi.readyUrl());
+
+        DetectedService flask = findByWorkdir(unix, "web");
+        assertEquals("python-flask", flask.kind());
+        assertEquals(5000, flask.defaultPort());
+
+        DetectedService django = findByWorkdir(unix, "app");
+        assertEquals("python-django", django.kind());
+        assertTrue(django.command().contains("manage.py runserver"), django.command());
+
+        DetectedService goSvc = findByWorkdir(unix, "backend");
+        assertEquals("go", goSvc.kind());
+        assertEquals("go run ./cmd/gateway", goSvc.command());
+        assertEquals(8080, goSvc.defaultPort());
+
+        DetectedService rustSvc = findByWorkdir(unix, "server");
+        assertEquals("rust-axum", rustSvc.kind());
+        assertEquals("cargo run", rustSvc.command());
+        assertEquals("PORT", rustSvc.portEnv());
+
+        // Windows 下 Python 应使用 python 而不是 python3
+        List<DetectedService> win = ProjectServiceDetector.detect(ws, true);
+        assertTrue(findByWorkdir(win, "api").command().startsWith("python -m uvicorn"),
+            findByWorkdir(win, "api").command());
+    }
+
+    @Test
+    void prioritizesCustomSettingsAndLocalOverridesOverAutoDetection() throws Exception {
+        Path ws = tempDir.resolve("custom-cfg");
+        Files.createDirectories(ws.resolve(".pilot"));
+        Files.createDirectories(ws.resolve("frontend"));
+        Files.writeString(ws.resolve("package.json"), """
+            {"name": "auto-root", "scripts": {"dev": "vite"}}
+            """);
+        Files.writeString(ws.resolve("frontend/package.json"), """
+            {"name": "auto-fe", "scripts": {"dev": "vite"}}
+            """);
+        Files.writeString(ws.resolve(".pilot/settings.json"), """
+            {
+              "services": [
+                {
+                  "name": "app",
+                  "kind": "custom-node",
+                  "workdir": ".",
+                  "command": "pnpm dev --port 4000",
+                  "defaultPort": 4000,
+                  "portEnv": "PORT",
+                  "readyUrl": "http://127.0.0.1:${PORT}/health"
+                },
+                {
+                  "name": "escaped",
+                  "workdir": "../outside",
+                  "command": "node index.js"
+                }
+              ]
+            }
+            """);
+        Files.writeString(ws.resolve(".pilot/settings.local.json"), """
+            {
+              "services": {
+                "app": {
+                  "workdir": ".",
+                  "command": "pnpm dev --port 4001",
+                  "port": 4001,
+                  "readyUrl": "http://127.0.0.1:${PORT}/local-health"
+                }
+              }
+            }
+            """);
+
+        List<DetectedService> detected = ProjectServiceDetector.detect(ws, false);
+        assertEquals(2, detected.size(), "local override for '.' + auto-detected 'frontend': " + detected);
+        DetectedService first = detected.getFirst();
+        assertEquals("app", first.name());
+        assertEquals("pnpm dev --port 4001", first.command());
+        assertEquals(4001, first.defaultPort());
+        assertEquals("http://127.0.0.1:${PORT}/local-health", first.readyUrl());
+        assertEquals(".pilot/settings.local.json", first.source());
+        assertFalse(detected.stream().anyMatch(s -> "escaped".equals(s.name())), "越界 workdir 配置必须被拒绝");
+        assertEquals("frontend", detected.get(1).workdir());
+    }
+
+    @Test
+    void enforcesMaxDepthIgnoredDirsAndRejectsExternalSymlinks() throws Exception {
+        Path ws = tempDir.resolve("bounded-scan");
+        Path outside = tempDir.resolve("outside-secret");
+        Files.createDirectories(outside);
+        Files.writeString(outside.resolve("package.json"), """
+            {"name": "secret", "scripts": {"dev": "vite"}}
+            """);
+
+        // 合法的 2 层嵌套目录（apps/web）应被探测
+        Path depth2 = ws.resolve("apps/web");
+        Files.createDirectories(depth2);
+        Files.writeString(depth2.resolve("package.json"), """
+            {"name": "depth2-web", "scripts": {"dev": "vite"}}
+            """);
+
+        // 超过 2 层的目录（a/b/c）不应被扫描
+        Path depth3 = ws.resolve("a/b/c");
+        Files.createDirectories(depth3);
+        Files.writeString(depth3.resolve("package.json"), """
+            {"name": "too-deep", "scripts": {"dev": "vite"}}
+            """);
+
+        // 忽略目录（node_modules / target / dist / build / .venv）不应被扫描
+        for (String ignored : List.of("node_modules/pkg", "target/app", "dist/web", "build/srv", ".venv/site")) {
+            Path dir = ws.resolve(ignored);
+            Files.createDirectories(dir);
+            Files.writeString(dir.resolve("package.json"), """
+                {"name": "ignored", "scripts": {"dev": "vite"}}
+                """);
+        }
+
+        // 尝试创建指向工作区外的符号链接（在支持软链的平台上验证不跟随）
+        boolean symlinkCreated;
+        try {
+            Files.createSymbolicLink(ws.resolve("linked-outside"), outside);
+            symlinkCreated = true;
+        } catch (UnsupportedOperationException | SecurityException | IOException e) {
+            // Windows 无管理员权限可能无法创建符号链接
+            symlinkCreated = false;
+        }
+
+        List<DetectedService> detected = ProjectServiceDetector.detect(ws, false);
+        assertEquals(1, detected.size(), "only depth-2 apps/web should be detected: " + detected);
+        assertEquals("apps/web", detected.getFirst().workdir());
+        if (symlinkCreated) {
+            assertFalse(detected.stream().anyMatch(s -> s.workdir().contains("linked-outside")));
+        }
+
+        // 空目录与不存在目录安全返回空列表
+        assertTrue(ProjectServiceDetector.detect(tempDir.resolve("does-not-exist"), false).isEmpty());
+    }
+
+    private static DetectedService findByWorkdir(List<DetectedService> services, String workdir) {
+        return services.stream().filter(s -> workdir.equals(s.workdir())).findFirst()
+            .orElseThrow(() -> new AssertionError("missing service for workdir=" + workdir + " in " + services));
+    }
+}

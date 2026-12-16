@@ -120,6 +120,11 @@ class ManageServiceToolTest {
                 new ToolCall("c3", ToolNames.MANAGE_SERVICE, Map.of("action", "status", "name", "web"));
             ToolCall logsCall = new ToolCall("c4", ToolNames.MANAGE_SERVICE, Map.of("action", "logs", "name", "web"));
             ToolCall listCall = new ToolCall("c5", ToolNames.MANAGE_SERVICE, Map.of("action", "list"));
+            ToolCall detectCall = new ToolCall("c6", ToolNames.MANAGE_SERVICE, Map.of("action", "detect"));
+
+            assertTrue(tool.readOnly(Map.of("action", "detect")));
+            assertFalse(tool.confirm(Map.of("action", "detect")));
+            assertFalse(tool.hardBlocked(Map.of("action", "detect")));
 
             for (PermissionMode mode : PermissionMode.values()) {
                 PolicyPermissionGate gate = new PolicyPermissionGate(mode);
@@ -133,6 +138,7 @@ class ManageServiceToolTest {
                 assertEquals(PermissionDecision.ALLOW, gate.check(statusCall, tool).decision(), "status in " + mode);
                 assertEquals(PermissionDecision.ALLOW, gate.check(logsCall, tool).decision(), "logs in " + mode);
                 assertEquals(PermissionDecision.ALLOW, gate.check(listCall, tool).decision(), "list in " + mode);
+                assertEquals(PermissionDecision.ALLOW, gate.check(detectCall, tool).decision(), "detect in " + mode);
             }
 
             // 策略红线命令和 SSRF readyUrl 直接硬阻断（不弹无意义审批）
@@ -167,6 +173,45 @@ class ManageServiceToolTest {
             assertTrue(tool.execute(Map.of("action", "status")).startsWith("ERROR:"));
             assertTrue(tool.execute(Map.of("action", "logs")).startsWith("ERROR:"));
             assertTrue(tool.execute(Map.of("action", "stop")).startsWith("ERROR:"));
+            assertTrue(tool.execute(Map.of("action", "detect", "workdir", "../outside")).startsWith("ERROR:"));
+        }
+    }
+
+    @Test
+    void detectsWorkspaceServicesAndProducesCopyableStartSuggestions() throws Exception {
+        try (CommandTaskManager tasks = new CommandTaskManager(data, JsonMapper.builder().build());
+            ServiceHarness harness = new ServiceHarness(tasks)) {
+            ManageServiceTool tool = new ManageServiceTool(harness, new PathValidator(workspace), SESSION);
+
+            String emptyOut = tool.execute(Map.of("action", "detect"));
+            assertTrue(emptyOut.contains("未在工作区自动探测到可启动服务"), emptyOut);
+
+            Path frontend = workspace.resolve("frontend");
+            Path backend = workspace.resolve("backend");
+            Files.createDirectories(frontend);
+            Files.createDirectories(backend);
+            Files.writeString(frontend.resolve("pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+            Files.writeString(frontend.resolve("package.json"), """
+                {"name": "demo-fe", "scripts": {"dev": "vite"}, "devDependencies": {"vite": "^6.0.0"}}
+                """);
+            Files.writeString(backend.resolve("pom.xml"), """
+                <project><dependencies>
+                  <dependency><artifactId>spring-boot-starter-web</artifactId></dependency>
+                </dependencies></project>
+                """);
+
+            String detected = tool.execute(Map.of("action", "detect"));
+            assertTrue(detected.contains("检测到 2 个可启动服务"), detected);
+            assertTrue(detected.contains("node-vite"), detected);
+            assertTrue(detected.contains("java-spring-boot"), detected);
+            assertTrue(detected.contains("SERVER_PORT"), detected);
+            assertTrue(detected.contains("manage_service(action=\"start\""), detected);
+            assertTrue(detected.contains("workdir=\"frontend\""), detected);
+            assertTrue(detected.contains("workdir=\"backend\""), detected);
+
+            String scoped = tool.execute(Map.of("action", "detect", "workdir", "frontend"));
+            assertTrue(scoped.contains("检测到 1 个可启动服务"), scoped);
+            assertTrue(scoped.contains("workdir=\"frontend\""), scoped);
         }
     }
 }
