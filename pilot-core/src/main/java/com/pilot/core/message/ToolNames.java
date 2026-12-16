@@ -56,6 +56,7 @@ public final class ToolNames {
     public static final String CLOSE_AGENT = "close_agent";
     public static final String MERGE_AGENT_WORKTREE = "merge_agent_worktree";
     public static final String COORDINATE_SESSION = "coordinate_session";
+    public static final String DELEGATE_SESSION = "delegate_session";
     public static final String SWARM_BOARD = "swarm_board";
     public static final String RUN_PIPELINE = "run_pipeline";
     public static final String MAP_REDUCE = "map_reduce";
