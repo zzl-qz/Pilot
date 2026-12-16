@@ -15,6 +15,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const MAX_CONTROL_BODY_BYTES: usize = 1024 * 1024;
+pub const MAX_CONTROL_HEADER_BYTES: usize = 16 * 1024;
 const MAX_HEADER_LINES: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -496,14 +497,35 @@ fn parse_json_body<T: for<'de> Deserialize<'de> + Default>(
     serde_json::from_value(val).map_err(|e| (400, format!("invalid request schema: {e}")))
 }
 
+fn read_bounded_line(
+    reader: &mut BufReader<&mut TcpStream>,
+    remaining_budget: &mut usize,
+) -> Result<String, (u16, String)> {
+    if *remaining_budget == 0 {
+        return Err((431, "request headers exceed 16 KiB limit".to_string()));
+    }
+    let mut buf = Vec::new();
+    let limit = (*remaining_budget).saturating_add(1) as u64;
+    let bytes_read = reader
+        .take(limit)
+        .read_until(b'\n', &mut buf)
+        .map_err(|_| (400, "failed to read request header".to_string()))?;
+    if bytes_read > *remaining_budget {
+        return Err((431, "request headers exceed 16 KiB limit".to_string()));
+    }
+    *remaining_budget -= bytes_read;
+    String::from_utf8(buf).map_err(|_| (400, "request header must be valid UTF-8".to_string()))
+}
+
 fn read_http_request(stream: &mut TcpStream) -> Result<HttpRequest, (u16, String)> {
     let mut reader = BufReader::new(stream);
-    let mut request_line = String::new();
-    let n = reader
-        .read_line(&mut request_line)
-        .map_err(|_| (400, "failed to read request line".to_string()))?;
-    if n == 0 {
+    let mut header_budget = MAX_CONTROL_HEADER_BYTES;
+    let request_line = read_bounded_line(&mut reader, &mut header_budget)?;
+    if request_line.is_empty() {
         return Err((400, "empty request".to_string()));
+    }
+    if !request_line.ends_with('\n') {
+        return Err((400, "unterminated request line".to_string()));
     }
     let parts: Vec<&str> = request_line.split_whitespace().collect();
     if parts.len() < 2 {
@@ -518,17 +540,19 @@ fn read_http_request(stream: &mut TcpStream) -> Result<HttpRequest, (u16, String
         .to_string();
 
     let mut headers = HashMap::new();
+    let mut saw_header_end = false;
     for _ in 0..MAX_HEADER_LINES {
-        let mut line = String::new();
-        let bytes_read = reader
-            .read_line(&mut line)
-            .map_err(|_| (400, "failed to read headers".to_string()))?;
-        if bytes_read == 0 || line == "\r\n" || line == "\n" {
+        let line = read_bounded_line(&mut reader, &mut header_budget)?;
+        if line.is_empty() || line == "\r\n" || line == "\n" {
+            saw_header_end = true;
             break;
         }
         if let Some((name, value)) = line.split_once(':') {
             headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_string());
         }
+    }
+    if !saw_header_end {
+        return Err((431, "too many request headers".to_string()));
     }
 
     let content_length = match headers.get("content-length") {
@@ -567,6 +591,7 @@ fn write_json_response(
         401 => "Unauthorized",
         404 => "Not Found",
         413 => "Payload Too Large",
+        431 => "Request Header Fields Too Large",
         _ => "Internal Server Error",
     };
     let json = serde_json::to_string(body).unwrap_or_else(|_| "{}".to_string());
@@ -836,6 +861,11 @@ mod tests {
             ),
         );
         assert_eq!(status, 413);
+
+        // Oversized header line without newline rejected with 431 before allocating unbounded memory
+        let huge_line = "X".repeat(MAX_CONTROL_HEADER_BYTES + 128);
+        let (status, _) = send_raw_http(port, &format!("GET /health HTTP/1.1\r\nX-Padding: {huge_line}"));
+        assert_eq!(status, 431);
 
         // Shutdown call succeeds
         let (status, body) = send_raw_http(

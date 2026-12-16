@@ -308,6 +308,14 @@ fn toggle_main_window(app: &AppHandle) {
     }
 }
 
+fn is_internal_bootstrap_url(url: &Url) -> bool {
+    match url.scheme() {
+        "tauri" => url.host_str() == Some("localhost"),
+        "http" | "https" => url.host_str() == Some("tauri.localhost"),
+        _ => false,
+    }
+}
+
 fn create_workbench_window(
     app: &AppHandle,
     policy: &WorkbenchPolicy,
@@ -319,19 +327,38 @@ fn create_workbench_window(
     let nav_app = app.clone();
     let popup_policy = policy.clone();
     let popup_app = app.clone();
+    let control_cookie = policy.local_control_cookie();
+    let bootstrap_pending = Arc::new(AtomicBool::new(control_cookie.is_some()));
+    let nav_bootstrap = Arc::clone(&bootstrap_pending);
 
-    let window = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
+    let initial_url = if control_cookie.is_some() {
+        // Start on local embedded placeholder so we can plant HttpOnly SameSite=Strict
+        // PILOT_LOCAL_GUARD cookie before the first request reaches the strict backend.
+        WebviewUrl::App("index.html".into())
+    } else {
+        WebviewUrl::External(url.clone())
+    };
+
+    let window = WebviewWindowBuilder::new(app, label, initial_url)
         .title(title)
         .inner_size(DEFAULT_WIDTH, DEFAULT_HEIGHT)
         .min_inner_size(MIN_WIDTH, MIN_HEIGHT)
         .resizable(true)
-        .on_navigation(move |target| match nav_policy.decide_navigation(target) {
-            NavigationDecision::Allow => true,
-            NavigationDecision::OpenExternal(external) => {
-                let _ = nav_app.opener().open_url(external.as_str(), None::<&str>);
-                false
+        .on_navigation(move |target| {
+            if nav_bootstrap.load(Ordering::Acquire) && is_internal_bootstrap_url(target) {
+                return true;
             }
-            NavigationDecision::Deny(_) => false,
+            match nav_policy.decide_navigation(target) {
+                NavigationDecision::Allow => {
+                    nav_bootstrap.store(false, Ordering::Release);
+                    true
+                }
+                NavigationDecision::OpenExternal(external) => {
+                    let _ = nav_app.opener().open_url(external.as_str(), None::<&str>);
+                    false
+                }
+                NavigationDecision::Deny(_) => false,
+            }
         })
         .on_new_window(move |target, _features| {
             if let NavigationDecision::OpenExternal(external) =
@@ -342,6 +369,20 @@ fn create_workbench_window(
             NewWindowResponse::Deny
         })
         .build()?;
+
+    if let Some(cookie) = control_cookie {
+        let target_nav = match window.set_cookie(cookie) {
+            Ok(()) => url,
+            Err(err) => {
+                eprintln!(
+                    "[pilot-desktop-tauri] native set_cookie failed ({err}); falling back to one-time server cookie exchange"
+                );
+                policy.control_exchange_url().unwrap_or(url)
+            }
+        };
+        bootstrap_pending.store(false, Ordering::Release);
+        window.navigate(target_nav)?;
+    }
 
     let drop_window = window.clone();
     let drop_policy = policy.clone();
@@ -368,7 +409,7 @@ fn create_workbench_window(
             let Ok(current_url) = drop_window.url() else {
                 return;
             };
-            if !drop_policy.is_authorized_navigation_url(&current_url) {
+            if !drop_policy.is_trusted_ipc_origin(&current_url) {
                 return;
             }
             let sanitized = sanitize_dropped_paths(paths.clone());

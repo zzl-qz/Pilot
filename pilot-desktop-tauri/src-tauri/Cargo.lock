@@ -2408,6 +2408,7 @@ dependencies = [
 name = "pilot-desktop-tauri"
 version = "0.1.0"
 dependencies = [
+ "cookie",
  "rand 0.8.8",
  "serde",
  "serde_json",

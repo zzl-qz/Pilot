@@ -1,9 +1,11 @@
+use cookie::{Cookie, SameSite};
 use std::collections::BTreeSet;
 use std::fmt;
 use std::path::PathBuf;
 use url::{Host, Url};
 
 pub const DEFAULT_WORKBENCH_PORT: u16 = 9999;
+pub const LOCAL_CONTROL_COOKIE_NAME: &str = "PILOT_LOCAL_GUARD";
 pub const MAX_EXTERNAL_URL_LEN: usize = 8192;
 pub const MAX_DROPPED_PATHS: usize = 256;
 pub const MAX_NOTIFICATION_TITLE_LEN: usize = 160;
@@ -113,6 +115,56 @@ impl WorkbenchPolicy {
 
     pub fn allowed_ports(&self) -> &BTreeSet<u16> {
         &self.allowed_ports
+    }
+
+    /// Strict origin check for privileged IPC & drag-drop events:
+    /// must match the exact primary workbench scheme, loopback host, and port
+    /// (never trusts `--allowed-port` extra ports or alternate loopback hostnames).
+    pub fn is_trusted_ipc_origin(&self, candidate: &Url) -> bool {
+        if has_credentials(candidate) || !is_loopback_url(candidate) {
+            return false;
+        }
+        candidate.origin().ascii_serialization() == self.origin
+    }
+
+    /// Builds the `PILOT_LOCAL_GUARD` HttpOnly + SameSite=Strict cookie matching
+    /// `LocalControlGuard` / `RemoteAccessFilter` for injection before workbench load.
+    pub fn local_control_cookie(&self) -> Option<Cookie<'static>> {
+        let token = self.control_token.as_deref()?;
+        let domain = self.cookie_domain()?;
+        let secure = self.scheme == "https";
+        Some(
+            Cookie::build((LOCAL_CONTROL_COOKIE_NAME, token.to_string()))
+                .domain(domain)
+                .path("/")
+                .http_only(true)
+                .same_site(SameSite::Strict)
+                .secure(secure)
+                .build(),
+        )
+    }
+
+    /// Fallback one-time bootstrap URL used only if native `set_cookie` fails:
+    /// hits `RemoteAccessFilter`'s `GET /?controlToken=...` which sets the HttpOnly
+    /// SameSite=Strict cookie and immediately responds with `302 /` (`Referrer-Policy: no-referrer`).
+    pub fn control_exchange_url(&self) -> Option<Url> {
+        let token = self.control_token.as_deref()?;
+        let mut exchange = self.workbench_url.clone();
+        exchange.set_path("/");
+        exchange.set_query(None);
+        exchange.set_fragment(None);
+        exchange
+            .query_pairs_mut()
+            .append_pair("controlToken", token);
+        Some(exchange)
+    }
+
+    fn cookie_domain(&self) -> Option<String> {
+        match self.workbench_url.host()? {
+            Host::Domain(domain) => Some(domain.to_ascii_lowercase()),
+            Host::Ipv4(ip) => Some(ip.to_string()),
+            Host::Ipv6(ip) => Some(ip.to_string()),
+        }
     }
 
     pub fn is_authorized_navigation_url(&self, candidate: &Url) -> bool {
@@ -286,9 +338,10 @@ pub fn verify_ipc_caller(
             "untrusted window label: {window_label}"
         )));
     }
-    if !policy.is_authorized_navigation_url(webview_url) {
+    if !policy.is_trusted_ipc_origin(webview_url) {
         return Err(SecurityError::UntrustedIpcCaller(format!(
-            "caller origin is not authorized: {}",
+            "caller origin does not match primary workbench origin {}: {}",
+            policy.origin(),
             webview_url.origin().ascii_serialization()
         )));
     }
@@ -353,9 +406,11 @@ fn non_empty_trimmed(raw: &str) -> Option<String> {
 fn strip_control_token_query(url: &Url) -> (Url, Option<String>) {
     let mut clean = url.clone();
     let mut extracted = None;
+    let mut saw_control_token_key = false;
     let mut kept = Vec::new();
     for (k, v) in url.query_pairs() {
         if k == "controlToken" {
+            saw_control_token_key = true;
             if extracted.is_none() {
                 extracted = non_empty_trimmed(&v);
             }
@@ -363,7 +418,7 @@ fn strip_control_token_query(url: &Url) -> (Url, Option<String>) {
             kept.push((k.into_owned(), v.into_owned()));
         }
     }
-    if extracted.is_some() {
+    if saw_control_token_key {
         if kept.is_empty() {
             clean.set_query(None);
         } else {
@@ -490,16 +545,35 @@ mod tests {
 
     #[test]
     fn verify_ipc_caller_blocks_subframes_untrusted_origins_and_rogue_windows() {
-        let policy =
-            WorkbenchPolicy::from_inputs(Some("http://127.0.0.1:9999/"), None, None, None, &[])
-                .unwrap();
+        let policy = WorkbenchPolicy::from_inputs(
+            Some("http://127.0.0.1:9999/"),
+            None,
+            None,
+            None,
+            &[10000],
+        )
+        .unwrap();
         let trusted = Url::parse("http://127.0.0.1:9999/chat").unwrap();
+        let extra_port = Url::parse("http://127.0.0.1:10000/preview").unwrap();
+        let alt_loopback_host = Url::parse("http://localhost:9999/chat").unwrap();
+        let ipv6_loopback_host = Url::parse("http://[::1]:9999/chat").unwrap();
         let untrusted = Url::parse("https://evil.example/phish").unwrap();
         let wrong_port = Url::parse("http://127.0.0.1:9998/").unwrap();
         let wrong_scheme = Url::parse("https://127.0.0.1:9999/").unwrap();
 
         assert!(verify_ipc_caller(&policy, &trusted, "main", true).is_ok());
         assert!(verify_ipc_caller(&policy, &trusted, "workspace-1", true).is_ok());
+
+        // --allowed-port extra port is allowed for navigation, but MUST be denied privileged IPC
+        assert_eq!(
+            policy.decide_navigation(&extra_port),
+            NavigationDecision::Allow
+        );
+        assert!(verify_ipc_caller(&policy, &extra_port, "main", true).is_err());
+
+        // Different loopback hostname MUST be denied privileged IPC
+        assert!(verify_ipc_caller(&policy, &alt_loopback_host, "main", true).is_err());
+        assert!(verify_ipc_caller(&policy, &ipv6_loopback_host, "main", true).is_err());
 
         // Subframe denied even on trusted origin
         assert!(verify_ipc_caller(&policy, &trusted, "main", false).is_err());
@@ -510,6 +584,62 @@ mod tests {
         assert!(verify_ipc_caller(&policy, &untrusted, "main", true).is_err());
         assert!(verify_ipc_caller(&policy, &wrong_port, "main", true).is_err());
         assert!(verify_ipc_caller(&policy, &wrong_scheme, "main", true).is_err());
+    }
+
+    #[test]
+    fn builds_httponly_strict_local_control_cookie_and_strips_empty_control_token() {
+        let http_policy = WorkbenchPolicy::from_inputs(
+            Some("http://127.0.0.1:9999/?controlToken=&view=chat"),
+            None,
+            None,
+            Some("guard-secret-xyz"),
+            &[],
+        )
+        .unwrap();
+        // Empty ?controlToken= key must still be stripped from the workbench URL
+        assert_eq!(
+            http_policy.workbench_url().as_str(),
+            "http://127.0.0.1:9999/?view=chat"
+        );
+        let cookie = http_policy
+            .local_control_cookie()
+            .expect("cookie should be built when control token exists");
+        assert_eq!(cookie.name(), LOCAL_CONTROL_COOKIE_NAME);
+        assert_eq!(cookie.value(), "guard-secret-xyz");
+        assert_eq!(cookie.domain(), Some("127.0.0.1"));
+        assert_eq!(cookie.path(), Some("/"));
+        assert_eq!(cookie.http_only(), Some(true));
+        assert_eq!(cookie.same_site(), Some(SameSite::Strict));
+        assert_eq!(cookie.secure(), Some(false));
+        assert_eq!(
+            http_policy.control_exchange_url().unwrap().as_str(),
+            "http://127.0.0.1:9999/?controlToken=guard-secret-xyz"
+        );
+
+        let https_ipv6 = WorkbenchPolicy::from_inputs(
+            Some("https://[::1]:12800/?controlToken=   "),
+            None,
+            Some("tok-tls"),
+            None,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(https_ipv6.workbench_url().as_str(), "https://[::1]:12800/");
+        let tls_cookie = https_ipv6.local_control_cookie().unwrap();
+        assert_eq!(tls_cookie.secure(), Some(true));
+        assert_eq!(tls_cookie.domain(), Some("::1"));
+
+        let no_token = WorkbenchPolicy::from_inputs(
+            Some("http://127.0.0.1:9999/?controlToken="),
+            None,
+            None,
+            None,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(no_token.workbench_url().as_str(), "http://127.0.0.1:9999/");
+        assert!(no_token.local_control_cookie().is_none());
+        assert!(no_token.control_exchange_url().is_none());
     }
 
     #[test]
