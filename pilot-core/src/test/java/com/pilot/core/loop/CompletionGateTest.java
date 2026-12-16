@@ -12,7 +12,9 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -1179,5 +1181,20 @@ class CompletionGateTest {
         assertTrue(oscHalt.halt(), "触发乒乓震荡环后必须立即熔断，不再浪费催办轮次");
         assertEquals(CompletionGate.HaltKind.VERIFICATION_FAILED, oscHalt.haltKind());
         assertTrue(oscHalt.reason().contains("乒乓震荡环"), oscHalt.reason());
+
+        // 3. 通过 withConvergenceGuards 可独立注入 E2E 守卫确定性时钟并触发墙钟熔断
+        AtomicLong nanos = new AtomicLong(0L);
+        CompletionGate timedGate = new CompletionGate(true, "修复接口", LintGate.disabled(), false, false)
+            .withConvergenceGuards(new ConvergenceGuard(),
+                new ConvergenceGuard(ConvergenceGuard.Config.forGate(2, 10, 2_000L), nanos::get));
+        timedGate.recordOutcome(changed, List.of());
+        timedGate.recordOutcome(List.of(), unitPassed);
+        nanos.addAndGet(TimeUnit.MILLISECONDS.toNanos(3_000L));
+        timedGate.recordE2eOutcome(false, "E2E 超时", "e2e:timeout");
+        assertEquals(ConvergenceGuard.Reason.WALL_CLOCK_EXCEEDED, timedGate.lastConvergenceVerdict().reason());
+        CompletionGate.Nudge clockHalt = timedGate.evaluate(changed, unitPassed, List.of(), List.of());
+        assertNotNull(clockHalt);
+        assertTrue(clockHalt.halt());
+        assertEquals(CompletionGate.HaltKind.VERIFICATION_FAILED, clockHalt.haltKind());
     }
 }

@@ -210,7 +210,8 @@ final class VerificationLoopTracker {
 
         ConvergenceGuard.Verdict verdict = convergenceGuard.recordFailure(signature, "edit-" + editRevision);
         if (verdict.reason() == ConvergenceGuard.Reason.OSCILLATION_CYCLE
-            || verdict.reason() == ConvergenceGuard.Reason.WALL_CLOCK_EXCEEDED) {
+            || verdict.reason() == ConvergenceGuard.Reason.WALL_CLOCK_EXCEEDED
+            || verdict.reason() == ConvergenceGuard.Reason.MAX_ATTEMPTS_EXCEEDED) {
             String detail = lastFailureHeadline.isBlank() ? lastFailedCommand : lastFailureHeadline;
             return Decision.abort(verdict.summary() + (detail.isBlank() ? "" : "\n最近失败：" + Texts.oneLine(detail, 180)));
         }

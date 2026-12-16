@@ -204,5 +204,21 @@ class VerificationLoopTrackerTest {
             clockTracker.observeOutcome(run, failedTest("mvn test → exit 1", "1. YTest#m", "sig-2"), 500L);
         assertTrue(timedOut.abort(), "超过墙钟上限必须立即中止");
         assertTrue(timedOut.abortMessage().contains("墙钟时间硬上限"), timedOut.abortMessage());
+
+        // pass <-> fail 交替活锁必须在 maxLifetimeAttempts 内确定性中止
+        VerificationLoopTracker passFailTracker = new VerificationLoopTracker();
+        boolean lifetimeHalted = false;
+        for (int i = 1; i <= 60; i++) {
+            passFailTracker.observeEdit();
+            VerificationLoopTracker.Decision fail =
+                passFailTracker.observeOutcome(run, failedTest("mvn test → exit 1", "1. Loop#" + i, "sig-" + i), 100L);
+            if (fail.abort()) {
+                assertTrue(fail.abortMessage().contains("全生命周期累计验证失败已达硬上限"), fail.abortMessage());
+                lifetimeHalted = true;
+                break;
+            }
+            passFailTracker.observeOutcome(run, passedTest("mvn test → exit 0"), 100L);
+        }
+        assertTrue(lifetimeHalted, "pass <-> fail 交替活锁必须在全生命周期硬上限内确定性中止");
     }
 }

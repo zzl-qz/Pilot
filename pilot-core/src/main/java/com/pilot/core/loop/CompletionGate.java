@@ -146,8 +146,12 @@ final class CompletionGate {
     }
 
     CompletionGate withConvergenceGuard(ConvergenceGuard guard) {
-        this.convergenceGuard = guard == null ? new ConvergenceGuard() : guard;
-        this.e2eConvergenceGuard = new ConvergenceGuard();
+        return withConvergenceGuards(guard, new ConvergenceGuard());
+    }
+
+    CompletionGate withConvergenceGuards(ConvergenceGuard unitGuard, ConvergenceGuard e2eGuard) {
+        this.convergenceGuard = unitGuard == null ? new ConvergenceGuard() : unitGuard;
+        this.e2eConvergenceGuard = e2eGuard == null ? new ConvergenceGuard() : e2eGuard;
         this.lastConvergenceVerdict = ConvergenceGuard.Verdict.ok(0, 0, 0L);
         this.lastE2eConvergenceVerdict = ConvergenceGuard.Verdict.ok(0, 0, 0L);
         return this;
