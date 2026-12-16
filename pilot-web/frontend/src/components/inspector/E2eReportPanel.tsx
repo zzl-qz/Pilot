@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchSessionE2eReport } from '../../lib/coordination/e2e-report.js';
 import { formatDateTime } from '../../lib/date-format.js';
 import type { E2eReportPayload } from '../../types/coordination.js';
+import { MarkdownBody } from '../MarkdownBody.js';
 import { ActionButton } from '../ui/ActionButton.js';
 import { StatusPill } from '../ui/StatusPill.js';
 import './E2eReportPanel.css';
@@ -114,7 +115,9 @@ export function E2eReportPanel({
 
       {expanded && hasDetails && (
         <div className="e2e-report-body" data-testid="e2e-report-markdown">
-          <pre className="e2e-report-markdown">{report.markdown}</pre>
+          <div className="e2e-report-markdown">
+            <MarkdownBody text={report.markdown} />
+          </div>
         </div>
       )}
     </section>

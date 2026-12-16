@@ -42,6 +42,7 @@ import {
 } from '../src/components/inspector/DelegationDispatchForm.tsx';
 import { E2eReportPanel } from '../src/components/inspector/E2eReportPanel.tsx';
 import { AutonomyWatchdogSettings } from '../src/components/settings/AutonomyWatchdogSettings.tsx';
+import { loadMarkdownModules } from './markdown-test-dom.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -523,6 +524,7 @@ test('DelegationDispatchForm 构造派发载荷并渲染新建表单、合并按
       initialDelegations: {
         masterDelegations: [
           sampleDelegation({ id: 'del-merge-ok', title: '分支合并成功项', status: 'COMPLETED', worktreeIsolated: true }),
+          sampleDelegation({ id: 'del-merge-persisted', title: '刷新后已合并项', status: 'COMPLETED', worktreeIsolated: true, worktreeMerged: true, mergedAt: '2026-12-16T08:38:00Z' }),
           sampleDelegation({ id: 'del-merge-conflict', title: '分支合并冲突项', status: 'COMPLETED', worktreeIsolated: true }),
           sampleDelegation({ id: 'del-no-wt', title: '非隔离完成项', status: 'COMPLETED', worktreeIsolated: false })
         ],
@@ -537,7 +539,7 @@ test('DelegationDispatchForm 构造派发载荷并渲染新建表单、合并按
           targetBranch: 'master',
           summary: '2 个文件合并完成',
           conflictFiles: [],
-          delegation: sampleDelegation({ id: 'del-merge-ok', status: 'COMPLETED', worktreeIsolated: true })
+          delegation: sampleDelegation({ id: 'del-merge-ok', status: 'COMPLETED', worktreeIsolated: true, worktreeMerged: true })
         },
         'del-merge-conflict': {
           merged: false,
@@ -550,13 +552,22 @@ test('DelegationDispatchForm 构造派发载荷并渲染新建表单、合并按
       }
     })
   );
+  assert.equal(canMergeDelegation({ status: 'COMPLETED', worktreeIsolated: true, worktreeMerged: true }, 'master'), false);
   assert.match(mergedAndConflictHtml, /data-testid="delegation-dispatch-form"/);
   assert.match(mergedAndConflictHtml, /收起派发/);
-  assert.equal((mergedAndConflictHtml.match(/>合并分支</g) || []).length, 2, '仅已完成且工作树隔离的主委派展示合并分支按钮');
-  assert.match(mergedAndConflictHtml, /已合并分支 pilot\/wt-ok → master：2 个文件合并完成/);
+  assert.equal((mergedAndConflictHtml.match(/>合并分支</g) || []).length, 1, '仅未合并且工作树隔离的已完成主委派展示可点合并分支按钮');
+  assert.equal((mergedAndConflictHtml.match(/<button[^>]*\bdisabled\b[^>]*>(?:(?!<\/button>).)*已合并(?:(?!<\/button>).)*<\/button>/g) || []).length, 2, '合并成功与持久化已合并项均展示禁用态已合并按钮');
+  assert.equal((mergedAndConflictHtml.match(/已合并分支 pilot\/wt-ok → master：2 个文件合并完成/g) || []).length, 1, '合并成功提示仅在对应委派卡片内出现一次，不重复出现在顶部巡检区');
+  assert.doesNotMatch(mergedAndConflictHtml, /class="watchdog-notice"/, '合并结果不得在顶部巡检区重复渲染绿色横幅');
+  assert.match(mergedAndConflictHtml, /工作树分支已合并/);
   assert.match(mergedAndConflictHtml, /请人工处理以下冲突文件后重试/);
   assert.match(mergedAndConflictHtml, /pilot-web\/frontend\/src\/App\.tsx/);
   assert.match(mergedAndConflictHtml, /pilot-web\/frontend\/src\/store\.ts/);
+
+  const sectionSrc = readFileSync(resolve(root, 'src/components/inspector/DelegationWatchdogSection.tsx'), 'utf8');
+  const handleMergeMatch = sectionSrc.match(/const handleMerge = async[\s\S]*?\n  \};/);
+  assert.ok(handleMergeMatch, '应存在 handleMerge 实现');
+  assert.equal(handleMergeMatch[0].includes('setNotice(formatMergeSuccessText'), false, 'handleMerge 不得向顶部 notice 重复写入合并成功文案');
 });
 
 test('fetchSessionE2eReport 与 E2eReportPanel 对接契约、优雅降级并渲染通过/失败/不可用状态', async () => {
@@ -615,7 +626,41 @@ test('fetchSessionE2eReport 与 E2eReportPanel 对接契约、优雅降级并渲
   assert.match(passedHtml, /通过/);
   assert.match(passedHtml, /8 \/ 8/);
   assert.match(passedHtml, /收起详情/);
-  assert.match(passedHtml, /登录与派发闭环通过/);
+  assert.doesNotMatch(passedHtml, /<pre class="e2e-report-markdown"/, 'E2E 报告不得使用裸 <pre> 输出原始 Markdown');
+  assert.match(passedHtml, /class="e2e-report-markdown"><div class="bubble-md"><\/div><\/div>/, 'E2E 报告应复用安全 MarkdownBody 容器渲染');
+
+  // 真实经过 Markdown 渲染器验证 E2E 报告标题、加粗、列表、表格与 XSS 防护
+  const { markdownBlockRecords } = await loadMarkdownModules();
+  const sampleReportMd = [
+    '# E2E 验收报告',
+    '',
+    '- 总结论：**PASS**',
+    '- 统计：通过 `3` / 失败 `0` / 总计 `3`',
+    '',
+    '| 场景 | 状态 | 耗时 |',
+    '| --- | --- | --- |',
+    '| 自治配置持久化 | **PASS** | 420ms |',
+    '',
+    '<script>window.__xss=1</script>'
+  ].join('\n');
+  const blocks = markdownBlockRecords(sampleReportMd.split('\n'), 0, {});
+  const dumpNode = (node) => {
+    if (!node) return '';
+    if (node.nodeType === 3) return String(node.textContent || '');
+    const tag = String(node.tagName || '').toLowerCase();
+    const cls = node.className ? ` class="${node.className}"` : '';
+    const inner = (node.childNodes || []).map(dumpNode).join('');
+    return tag ? `<${tag}${cls}>${inner}</${tag}>` : inner;
+  };
+  const renderedMdHtml = blocks.map((b) => dumpNode(b.node)).join('');
+  assert.match(renderedMdHtml, /<h1>E2E 验收报告<\/h1>/);
+  assert.match(renderedMdHtml, /<strong>PASS<\/strong>/);
+  assert.match(renderedMdHtml, /class="md-table-wrap".*<table>/);
+  assert.match(renderedMdHtml, /<th>场景<\/th>/);
+  assert.match(renderedMdHtml, /<td>自治配置持久化<\/td>/);
+  assert.doesNotMatch(renderedMdHtml, /\*\*PASS\*\*/, '加粗语法应渲染为 <strong> 而非裸露星号');
+  assert.doesNotMatch(renderedMdHtml, /\| --- \|/, 'GFM 表格应渲染为 <table> 而非裸露管道符');
+  assert.doesNotMatch(renderedMdHtml, /<script/i, '安全渲染器不得输出可执行 script 标签');
 
   const failedHtml = renderToStaticMarkup(
     React.createElement(E2eReportPanel, {
