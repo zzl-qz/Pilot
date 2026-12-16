@@ -17,6 +17,9 @@ const DEFAULT_TARGET_BYTES: usize = 2_000_000;
 const DEFAULT_HARD_LIMIT_BYTES: usize = 4_500_000;
 const SCALE_DIMENSIONS: [u32; 4] = [2048, 1536, 1024, 768];
 const JPEG_QUALITIES: [u8; 4] = [78, 72, 60, 50];
+// 当常规画质阶梯仍超出 hard_limit_bytes 时启用有界降级阶梯（如 4:4:4 JPEG 编码高频图遇严格体积预算）
+const FALLBACK_SCALE_DIMENSIONS: [u32; 5] = [640, 512, 384, 256, 192];
+const FALLBACK_JPEG_QUALITIES: [u8; 5] = [45, 40, 34, 28, 24];
 
 #[derive(Deserialize)]
 pub struct MediaInspectRequest {
@@ -181,32 +184,41 @@ fn has_visible_transparency(img: &DynamicImage) -> bool {
 }
 
 fn resize_simd(img: &DynamicImage, max_dim: u32, preserve_alpha: bool) -> DynamicImage {
-    let (w, h) = img.dimensions();
-    let max_side = w.max(h);
-    if max_side <= max_dim {
-        return if preserve_alpha {
-            DynamicImage::ImageRgba8(img.to_rgba8())
-        } else {
-            flatten_on_white(img)
-        };
-    }
-    let scale = (max_dim as f64) / (max_side as f64);
-    let dst_w = (((w as f64) * scale).round().max(1.0) as u32).clamp(1, max_dim);
-    let dst_h = (((h as f64) * scale).round().max(1.0) as u32).clamp(1, max_dim);
-
     let prepared = if preserve_alpha {
         DynamicImage::ImageRgba8(img.to_rgba8())
     } else {
         flatten_on_white(img)
     };
+    resize_prepared_simd(&prepared, max_dim, preserve_alpha, FilterType::Lanczos3)
+}
+
+fn resize_prepared_simd(
+    prepared: &DynamicImage,
+    max_dim: u32,
+    preserve_alpha: bool,
+    filter: FilterType,
+) -> DynamicImage {
+    let (w, h) = prepared.dimensions();
+    let max_side = w.max(h);
+    if max_side <= max_dim {
+        return prepared.clone();
+    }
+    let scale = (max_dim as f64) / (max_side as f64);
+    let dst_w = (((w as f64) * scale).round().max(1.0) as u32).clamp(1, max_dim);
+    let dst_h = (((h as f64) * scale).round().max(1.0) as u32).clamp(1, max_dim);
+
+    let fallback_filter = match filter {
+        FilterType::Bilinear => image::imageops::FilterType::Triangle,
+        _ => image::imageops::FilterType::Lanczos3,
+    };
     let pixel_type = match prepared.pixel_type() {
         Some(pt) => pt,
-        None => return prepared.resize_exact(dst_w, dst_h, image::imageops::FilterType::Lanczos3),
+        None => return prepared.resize_exact(dst_w, dst_h, fallback_filter),
     };
     let mut dst_image = Image::new(dst_w, dst_h, pixel_type);
     let mut resizer = Resizer::new();
-    let opts = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::Lanczos3));
-    if resizer.resize(&prepared, &mut dst_image, &opts).is_ok() {
+    let opts = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(filter));
+    if resizer.resize(prepared, &mut dst_image, &opts).is_ok() {
         if preserve_alpha {
             if let Some(buf) = image::RgbaImage::from_raw(dst_w, dst_h, dst_image.into_vec()) {
                 return DynamicImage::ImageRgba8(buf);
@@ -215,7 +227,7 @@ fn resize_simd(img: &DynamicImage, max_dim: u32, preserve_alpha: bool) -> Dynami
             return DynamicImage::ImageRgb8(buf);
         }
     }
-    prepared.resize_exact(dst_w, dst_h, image::imageops::FilterType::Lanczos3)
+    prepared.resize_exact(dst_w, dst_h, fallback_filter)
 }
 
 fn flatten_on_white(img: &DynamicImage) -> DynamicImage {
@@ -354,42 +366,25 @@ pub fn normalize(req: &MediaNormalizeRequest) -> MediaNormalizeResponse {
         }
     }
 
+    let opaque = flatten_on_white(&decoded);
     let mut best: Option<(Vec<u8>, u32, u32)> = None;
     let initial_dim = max_dim.min(w.max(h));
-    let initial = resize_simd(&decoded, initial_dim, false);
+    let initial = resize_prepared_simd(&opaque, initial_dim, false, FilterType::Lanczos3);
     if let Some(jpg) = encode_jpeg(&initial, 86) {
         let (sw, sh) = initial.dimensions();
         if jpg.len() <= target {
-            return MediaNormalizeResponse {
-                ok: true,
-                base64: BASE64.encode(&jpg),
-                mime_type: "image/jpeg".to_string(),
-                extension: "jpg".to_string(),
-                width: sw,
-                height: sh,
-                reencoded: true,
-                reason: String::new(),
-            };
+            return ok_jpeg(jpg, sw, sh);
         }
         best = Some((jpg, sw, sh));
     }
 
     for (step_dim, quality) in SCALE_DIMENSIONS.iter().zip(JPEG_QUALITIES.iter()) {
         let dim = max_dim.min(*step_dim);
-        let scaled = resize_simd(&decoded, dim, false);
+        let scaled = resize_prepared_simd(&opaque, dim, false, FilterType::Lanczos3);
         if let Some(jpg) = encode_jpeg(&scaled, *quality) {
             let (sw, sh) = scaled.dimensions();
             if jpg.len() <= target {
-                return MediaNormalizeResponse {
-                    ok: true,
-                    base64: BASE64.encode(&jpg),
-                    mime_type: "image/jpeg".to_string(),
-                    extension: "jpg".to_string(),
-                    width: sw,
-                    height: sh,
-                    reencoded: true,
-                    reason: String::new(),
-                };
+                return ok_jpeg(jpg, sw, sh);
             }
             if best.as_ref().is_none_or(|b| jpg.len() < b.0.len()) {
                 best = Some((jpg, sw, sh));
@@ -399,20 +394,39 @@ pub fn normalize(req: &MediaNormalizeRequest) -> MediaNormalizeResponse {
 
     if let Some((jpg, sw, sh)) = best {
         if jpg.len() <= hard {
-            return MediaNormalizeResponse {
-                ok: true,
-                base64: BASE64.encode(&jpg),
-                mime_type: "image/jpeg".to_string(),
-                extension: "jpg".to_string(),
-                width: sw,
-                height: sh,
-                reencoded: true,
-                reason: String::new(),
-            };
+            return ok_jpeg(jpg, sw, sh);
+        }
+    }
+
+    // 常规阶梯仍超硬上限时，改用 Bilinear 抑制高频振铃并继续有界降分辨率/质量，返回首个满足 hard_limit_bytes 的结果
+    for (step_dim, quality) in FALLBACK_SCALE_DIMENSIONS
+        .iter()
+        .zip(FALLBACK_JPEG_QUALITIES.iter())
+    {
+        let dim = max_dim.min(*step_dim);
+        let scaled = resize_prepared_simd(&opaque, dim, false, FilterType::Bilinear);
+        if let Some(jpg) = encode_jpeg(&scaled, *quality) {
+            if jpg.len() <= hard {
+                let (sw, sh) = scaled.dimensions();
+                return ok_jpeg(jpg, sw, sh);
+            }
         }
     }
 
     normalize_fail("图片超过单图大小上限且无法自动压缩")
+}
+
+fn ok_jpeg(jpg: Vec<u8>, width: u32, height: u32) -> MediaNormalizeResponse {
+    MediaNormalizeResponse {
+        ok: true,
+        base64: BASE64.encode(&jpg),
+        mime_type: "image/jpeg".to_string(),
+        extension: "jpg".to_string(),
+        width,
+        height,
+        reencoded: true,
+        reason: String::new(),
+    }
 }
 
 #[cfg(test)]
@@ -499,5 +513,57 @@ mod tests {
         assert!(validate_dimensions(0, 10).is_err());
         assert!(validate_dimensions(10_000, 10_000).is_err());
         assert!(validate_dimensions(8_000, 8_000).is_ok());
+    }
+
+    #[test]
+    fn compresses_high_frequency_image_within_tight_hard_limit_and_rejects_impossible_budget() {
+        // 复现 1200x900 高频彩色斜线 PNG 在 15KB 软上限 / 50KB 硬上限下的压缩场景
+        let mut rgba = image::RgbaImage::from_pixel(1200, 900, image::Rgba([0, 0, 255, 255]));
+        for i in (0..600usize).step_by(4) {
+            let color = image::Rgba([
+                ((i * 37) % 255) as u8,
+                ((i * 19) % 255) as u8,
+                ((i * 73) % 255) as u8,
+                255,
+            ]);
+            let x0 = i as i32;
+            let x1 = (1199 - i) as i32;
+            let steps = 900i32;
+            for step in 0..steps {
+                let x = (x0 + (x1 - x0) * step / (steps - 1)).clamp(0, 1199) as u32;
+                let y = step as u32;
+                rgba.put_pixel(x, y, color);
+            }
+        }
+        let mut png_buf = Vec::new();
+        DynamicImage::ImageRgba8(rgba)
+            .write_to(&mut Cursor::new(&mut png_buf), ImageFormat::Png)
+            .unwrap();
+        let b64 = BASE64.encode(&png_buf);
+
+        let norm = normalize(&MediaNormalizeRequest {
+            base64: b64.clone(),
+            max_dimension: Some(2048),
+            target_bytes: Some(15_000),
+            hard_limit_bytes: Some(50_000),
+        });
+        assert!(norm.ok, "high-frequency PNG should compress within 50KB: {}", norm.reason);
+        assert_eq!(norm.mime_type, "image/jpeg");
+        assert_eq!(norm.extension, "jpg");
+        let jpg_bytes = BASE64.decode(&norm.base64).unwrap();
+        assert!(jpg_bytes.len() <= 50_000, "encoded JPEG too large: {}", jpg_bytes.len());
+        assert!(jpg_bytes.len() < png_buf.len());
+        let check = inspect(&MediaInspectRequest { base64: norm.base64 });
+        assert!(check.valid, "reencoded JPEG must be decodable: {}", check.reason);
+
+        // 不可满足的极小硬上限仍须诚实失败
+        let impossible = normalize(&MediaNormalizeRequest {
+            base64: b64,
+            max_dimension: Some(2048),
+            target_bytes: Some(128),
+            hard_limit_bytes: Some(256),
+        });
+        assert!(!impossible.ok);
+        assert!(impossible.reason.contains("无法自动压缩"), "{}", impossible.reason);
     }
 }

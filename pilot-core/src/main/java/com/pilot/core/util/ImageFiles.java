@@ -41,6 +41,8 @@ public final class ImageFiles {
 
     private static final int[] SCALE_DIMENSIONS = {2048, 1536, 1024, 768};
     private static final float[] JPEG_QUALITIES = {0.78f, 0.72f, 0.60f, 0.50f};
+    private static final int[] FALLBACK_SCALE_DIMENSIONS = {640, 512, 384, 256, 192};
+    private static final float[] FALLBACK_JPEG_QUALITIES = {0.45f, 0.40f, 0.34f, 0.28f, 0.24f};
     private static final byte[] PNG_MAGIC = {(byte)0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
 
     /** 校验结果：合法性、真实 MIME、像素尺寸、是否需转码为 JPEG 以及失败原因。 */
@@ -243,6 +245,14 @@ public final class ImageFiles {
         }
         if (bestBytes != null && bestBytes.length <= hard) {
             return Normalization.ok(bestBytes, "image/jpeg", "jpg", bestWidth, bestHeight, true);
+        }
+        for (int i = 0; i < FALLBACK_SCALE_DIMENSIONS.length; i++) {
+            int stepDim = Math.min(maxDim, FALLBACK_SCALE_DIMENSIONS[i]);
+            BufferedImage scaled = scaleImage(decoded, stepDim, false);
+            byte[] jpeg = encodeJpeg(scaled, FALLBACK_JPEG_QUALITIES[i]);
+            if (jpeg != null && jpeg.length <= hard) {
+                return Normalization.ok(jpeg, "image/jpeg", "jpg", scaled.getWidth(), scaled.getHeight(), true);
+            }
         }
         return Normalization.fail("图片超过单图大小上限且无法自动压缩");
     }

@@ -213,4 +213,34 @@ class ImageFilesTest {
         assertEquals("my.clip.jpg", ImageFiles.replaceExtension("my.clip.png", "jpg"));
         assertEquals("dir.v1/img.jpg", ImageFiles.replaceExtension("dir.v1/img", "jpg"));
     }
+
+    @Test
+    void compressesHighFrequencyPngWithinTightBudgetAndRejectsImpossibleLimit() throws IOException {
+        BufferedImage dense = new BufferedImage(1200, 900, BufferedImage.TYPE_INT_ARGB);
+        var g = dense.createGraphics();
+        try {
+            g.setColor(Color.BLUE);
+            g.fillRect(0, 0, 1200, 900);
+            for (int i = 0; i < 600; i += 4) {
+                g.setColor(new Color((i * 37) % 255, (i * 19) % 255, (i * 73) % 255));
+                g.drawLine(i, 0, 1199 - i, 899);
+            }
+        } finally {
+            g.dispose();
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        assertTrue(ImageIO.write(dense, "png", out));
+        byte[] rawPng = out.toByteArray();
+
+        ImageFiles.Normalization compressed = ImageFiles.normalize(rawPng, 2048, 15_000, 50_000);
+        assertTrue(compressed.ok(), compressed.reason());
+        assertEquals("image/jpeg", compressed.mimeType());
+        assertTrue(compressed.bytes().length <= 50_000, "compressed len=" + compressed.bytes().length);
+        assertTrue(compressed.bytes().length < rawPng.length);
+        assertTrue(ImageFiles.inspect(compressed.bytes()).valid());
+
+        ImageFiles.Normalization impossible = ImageFiles.normalize(rawPng, 2048, 128, 256);
+        assertFalse(impossible.ok());
+        assertTrue(impossible.reason().contains("无法自动压缩"), impossible.reason());
+    }
 }
