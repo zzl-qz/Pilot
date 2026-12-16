@@ -46,15 +46,17 @@ test('filterSettingsGroups 支持按功能关键词检索并在所有分组中�
   const { SECTION_GROUPS, filterSettingsGroups } = await import('../src/components/Settings.tsx');
 
   const allItems = SECTION_GROUPS.flatMap((group) => group.items);
-  assert.equal(allItems.length, 15, '应包含 15 个设置分组项（含插件包与 SSH 远程主机）');
+  assert.equal(allItems.length, 16, '应包含 16 个设置分组项（含插件包、SSH 远程主机与自治看门狗）');
   for (const item of allItems) {
     assert.ok(Array.isArray(item.keywords) && item.keywords.length > 0, `设置项 ${item.id} 应定义搜索关键词`);
   }
 
   const workflowGroup = SECTION_GROUPS.find((group) => group.id === 'workflow');
   assert.ok(workflowGroup?.items.some((item) => item.id === 'browser'), '浏览器设置应挂载在工作流分组中');
+  assert.ok(workflowGroup?.items.some((item) => item.id === 'autonomy'), '自治与看门狗设置应挂载在工作流分组中');
 
   const pickIds = (query) => filterSettingsGroups(SECTION_GROUPS, query).flatMap((g) => g.items.map((item) => item.id));
+  assert.deepEqual(pickIds('看门狗'), ['autonomy']);
   assert.deepEqual(pickIds('勿扰'), ['alerts']);
   assert.deepEqual(pickIds('Ollama'), ['model']);
   assert.deepEqual(pickIds('ollama'), ['model']);

@@ -9,6 +9,7 @@ import { ApiError } from '../src/api/client.js';
 import { WORKSPACE_EVENT_TYPES } from '../src/types/coordination.js';
 import { createCoordinationFeed } from '../src/lib/coordination/feed.js';
 import {
+  canMergeDelegation,
   cancelSessionDelegation,
   delegationStatusLabel,
   delegationStatusTone,
@@ -18,10 +19,29 @@ import {
   formatWatchdogInterval,
   isActiveDelegation,
   isDelegationOrWatchdogEvent,
+  mergeSessionDelegation,
   steerSessionDelegation,
   triggerWatchdogPatrol
 } from '../src/lib/coordination/delegation.js';
+import {
+  fetchSessionE2eReport,
+  normalizeE2eReport
+} from '../src/lib/coordination/e2e-report.js';
+import {
+  fetchAutonomySettings,
+  saveAutonomySettings,
+  validateStallTimeoutSeconds,
+  validateWatchdogIntervalSeconds,
+  watchdogIntervalMsToSeconds
+} from '../src/lib/coordination/autonomy-settings.js';
+import { searchSettingsControls } from '../src/lib/settings-index.js';
 import { DelegationWatchdogSection } from '../src/components/inspector/DelegationWatchdogSection.tsx';
+import {
+  DelegationDispatchForm,
+  buildDispatchDelegationInput
+} from '../src/components/inspector/DelegationDispatchForm.tsx';
+import { E2eReportPanel } from '../src/components/inspector/E2eReportPanel.tsx';
+import { AutonomyWatchdogSettings } from '../src/components/settings/AutonomyWatchdogSettings.tsx';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -341,14 +361,373 @@ test('DelegationWatchdogSection 渲染看门狗状态、主从视图与降级空
   assert.match(degradedHtml, /当前会话暂无派出或收到的委派任务/);
 });
 
-test('DelegationWatchdogSection.css 严格遵循语义令牌、无硬编码颜色与 !important', () => {
-  const css = readFileSync(resolve(root, 'src/components/inspector/DelegationWatchdogSection.css'), 'utf8');
-  const clean = css.replace(/\/\*[\s\S]*?\*\//g, '');
-  assert.equal(/!important/i.test(clean), false, '禁止使用 !important');
-  assert.equal(/(#[0-9a-f]{3,8}\b|rgba?\s*\(|hsla?\s*\()/i.test(clean), false, '禁止硬编码颜色值');
-  assert.equal(/(linear|radial|conic)-gradient\s*\(/i.test(clean), false, '禁止装饰渐变');
-  assert.equal(/backdrop-filter\s*:/i.test(clean), false, '禁止 backdrop-filter');
-  const openBraces = (clean.match(/\{/g) || []).length;
-  const closeBraces = (clean.match(/\}/g) || []).length;
-  assert.equal(openBraces, closeBraces, 'CSS 花括号必须成对闭合');
+test('DelegationWatchdogSection.css 与 E2eReportPanel.css 及新组件严格遵循设计系统卫生规范', () => {
+  for (const cssRel of [
+    'src/components/inspector/DelegationWatchdogSection.css',
+    'src/components/inspector/E2eReportPanel.css'
+  ]) {
+    const css = readFileSync(resolve(root, cssRel), 'utf8');
+    const clean = css.replace(/\/\*[\s\S]*?\*\//g, '');
+    assert.equal(/!important/i.test(clean), false, `${cssRel} 禁止使用 !important`);
+    assert.equal(/(#[0-9a-f]{3,8}\b|rgba?\s*\(|hsla?\s*\()/i.test(clean), false, `${cssRel} 禁止硬编码颜色值`);
+    assert.equal(/(linear|radial|conic)-gradient\s*\(/i.test(clean), false, `${cssRel} 禁止装饰渐变`);
+    assert.equal(/backdrop-filter\s*:/i.test(clean), false, `${cssRel} 禁止 backdrop-filter`);
+    const openBraces = (clean.match(/\{/g) || []).length;
+    const closeBraces = (clean.match(/\}/g) || []).length;
+    assert.equal(openBraces, closeBraces, `${cssRel} CSS 花括号必须成对闭合`);
+  }
+
+  for (const tsxRel of [
+    'src/components/inspector/DelegationWatchdogSection.tsx',
+    'src/components/inspector/DelegationDispatchForm.tsx',
+    'src/components/inspector/E2eReportPanel.tsx',
+    'src/components/settings/AutonomyWatchdogSettings.tsx'
+  ]) {
+    const src = readFileSync(resolve(root, tsxRel), 'utf8');
+    const lines = src.split('\n').length;
+    assert.ok(lines <= 600, `${tsxRel} 超过 600 行上限（当前 ${lines} 行）`);
+    assert.equal(/<button\b/.test(src), false, `${tsxRel} 禁止裸 <button>，应使用 ActionButton`);
+    assert.equal(/<select\b/.test(src), false, `${tsxRel} 禁止裸 <select>，应使用 SelectField`);
+  }
+});
+
+test('mergeSessionDelegation 对接合并契约，区分成功与冲突文件提示，并校验可合并条件', async () => {
+  assert.equal(canMergeDelegation({ status: 'COMPLETED', worktreeIsolated: true }, 'master'), true);
+  assert.equal(canMergeDelegation({ status: 'COMPLETED', worktreeIsolated: false }, 'master'), false);
+  assert.equal(canMergeDelegation({ status: 'RUNNING', worktreeIsolated: true }, 'master'), false);
+  assert.equal(canMergeDelegation({ status: 'COMPLETED', worktreeIsolated: true }, 'worker'), false);
+
+  const requests = [];
+  const merged = await mergeSessionDelegation('master/1', 'del-done', async (url, init) => {
+    requests.push({ url, init });
+    return {
+      merged: true,
+      branch: 'pilot/wt-del-done',
+      targetBranch: 'master',
+      summary: '已合并 3 个文件',
+      conflictFiles: [],
+      delegation: sampleDelegation({ id: 'del-done', status: 'COMPLETED', worktreeIsolated: true })
+    };
+  });
+  assert.equal(requests[0].url, '/api/sessions/master%2F1/delegations/del-done/merge');
+  assert.equal(requests[0].init?.method, 'POST');
+  assert.equal(merged.merged, true);
+  assert.equal(merged.branch, 'pilot/wt-del-done');
+  assert.equal(merged.targetBranch, 'master');
+  assert.equal(merged.summary, '已合并 3 个文件');
+  assert.deepEqual(merged.conflictFiles, []);
+
+  const conflicted = await mergeSessionDelegation('master-1', 'del-conflict', async () => ({
+    merged: false,
+    branch: 'pilot/wt-del-conflict',
+    targetBranch: 'master',
+    summary: '检测到合并冲突并已中止',
+    conflictFiles: ['src/app.ts', 'src/store.ts'],
+    delegation: sampleDelegation({ id: 'del-conflict', status: 'COMPLETED', worktreeIsolated: true })
+  }));
+  assert.equal(conflicted.merged, false);
+  assert.deepEqual(conflicted.conflictFiles, ['src/app.ts', 'src/store.ts']);
+
+  await assert.rejects(
+    () => mergeSessionDelegation('master-1', 'del-404', async () => {
+      throw new ApiError('Not Found', 404);
+    }),
+    /尚未启用/
+  );
+  await assert.rejects(
+    () => mergeSessionDelegation('master-1', 'del-bad', async () => ({ ok: true })),
+    /无法识别/
+  );
+});
+
+test('DelegationDispatchForm 构造派发载荷并渲染新建表单、合并按钮与成功/冲突反馈', () => {
+  assert.equal(
+    buildDispatchDelegationInput({
+      title: '   ',
+      objective: '写测试',
+      acceptanceCriteria: '',
+      workerSessionId: '',
+      isolatedWorktree: true,
+      autoRetry: true
+    }),
+    null
+  );
+  assert.deepEqual(
+    buildDispatchDelegationInput({
+      title: ' 补齐 E2E 校验 ',
+      objective: ' 增加前端单测与集成用例 ',
+      acceptanceCriteria: ' 全绿 ',
+      workerSessionId: 'worker-2',
+      isolatedWorktree: true,
+      autoRetry: false
+    }),
+    {
+      title: '补齐 E2E 校验',
+      objective: '增加前端单测与集成用例',
+      acceptanceCriteria: '全绿',
+      workerSessionId: 'worker-2',
+      isolatedWorktree: true,
+      autoRetry: false
+    }
+  );
+  assert.deepEqual(
+    buildDispatchDelegationInput({
+      title: '自动子会话任务',
+      objective: '清理冗余日志',
+      acceptanceCriteria: '',
+      workerSessionId: '',
+      isolatedWorktree: false,
+      autoRetry: true
+    }),
+    {
+      title: '自动子会话任务',
+      objective: '清理冗余日志',
+      isolatedWorktree: false,
+      autoRetry: true
+    }
+  );
+
+  const formHtml = renderToStaticMarkup(
+    React.createElement(DelegationDispatchForm, {
+      currentSessionId: 'master-1',
+      availableSessions: [
+        { sessionId: 'master-1', title: '主控会话', status: 'RUNNING', workspace: '/repo', online: true, archived: false },
+        { sessionId: 'worker-2', title: '前端执行会话', status: 'PAUSED', workspace: '/repo', online: true, archived: false },
+        { sessionId: 'archived-1', title: '旧归档会话', status: 'COMPLETED', workspace: '/repo', online: false, archived: true }
+      ],
+      error: '目标会话正忙',
+      onSubmit: () => true,
+      onClose: () => {}
+    })
+  );
+  assert.match(formHtml, /派发子会话任务/);
+  assert.match(formHtml, /自动新建可见子会话/);
+  assert.match(formHtml, /前端执行会话/);
+  assert.doesNotMatch(formHtml, /旧归档会话/);
+  assert.match(formHtml, /独立 Worktree 分支隔离/);
+  assert.match(formHtml, /崩溃自动重试/);
+  assert.match(formHtml, /目标会话正忙/);
+
+  const mergedAndConflictHtml = renderToStaticMarkup(
+    React.createElement(DelegationWatchdogSection, {
+      workspace: '/repo',
+      sessionId: 'master-1',
+      refreshToken: 0,
+      availableSessions: [
+        { sessionId: 'worker-2', title: '前端执行会话', status: 'PAUSED', workspace: '/repo', online: true, archived: false }
+      ],
+      onJumpSession: () => {},
+      disableAutoFetch: true,
+      initialDispatchOpen: true,
+      initialWatchdog: sampleWatchdog(),
+      initialDelegations: {
+        masterDelegations: [
+          sampleDelegation({ id: 'del-merge-ok', title: '分支合并成功项', status: 'COMPLETED', worktreeIsolated: true }),
+          sampleDelegation({ id: 'del-merge-conflict', title: '分支合并冲突项', status: 'COMPLETED', worktreeIsolated: true }),
+          sampleDelegation({ id: 'del-no-wt', title: '非隔离完成项', status: 'COMPLETED', worktreeIsolated: false })
+        ],
+        workerDelegations: [],
+        unavailable: false,
+        error: ''
+      },
+      initialMergeResults: {
+        'del-merge-ok': {
+          merged: true,
+          branch: 'pilot/wt-ok',
+          targetBranch: 'master',
+          summary: '2 个文件合并完成',
+          conflictFiles: [],
+          delegation: sampleDelegation({ id: 'del-merge-ok', status: 'COMPLETED', worktreeIsolated: true })
+        },
+        'del-merge-conflict': {
+          merged: false,
+          branch: 'pilot/wt-conflict',
+          targetBranch: 'master',
+          summary: '合并冲突已中止',
+          conflictFiles: ['pilot-web/frontend/src/App.tsx', 'pilot-web/frontend/src/store.ts'],
+          delegation: sampleDelegation({ id: 'del-merge-conflict', status: 'COMPLETED', worktreeIsolated: true })
+        }
+      }
+    })
+  );
+  assert.match(mergedAndConflictHtml, /data-testid="delegation-dispatch-form"/);
+  assert.match(mergedAndConflictHtml, /收起派发/);
+  assert.equal((mergedAndConflictHtml.match(/>合并分支</g) || []).length, 2, '仅已完成且工作树隔离的主委派展示合并分支按钮');
+  assert.match(mergedAndConflictHtml, /已合并分支 pilot\/wt-ok → master：2 个文件合并完成/);
+  assert.match(mergedAndConflictHtml, /请人工处理以下冲突文件后重试/);
+  assert.match(mergedAndConflictHtml, /pilot-web\/frontend\/src\/App\.tsx/);
+  assert.match(mergedAndConflictHtml, /pilot-web\/frontend\/src\/store\.ts/);
+});
+
+test('fetchSessionE2eReport 与 E2eReportPanel 对接契约、优雅降级并渲染通过/失败/不可用状态', async () => {
+  const calls = [];
+  const report = await fetchSessionE2eReport('s/42', async (url, init) => {
+    calls.push({ url, init });
+    return {
+      available: true,
+      sessionId: 's/42',
+      passed: true,
+      passedCount: 8,
+      failedCount: 0,
+      totalCount: 8,
+      updatedAt: '2026-12-16T05:10:00Z',
+      markdown: '## 验收结论\n- 登录与派发闭环通过'
+    };
+  });
+  assert.equal(calls[0].url, '/api/sessions/s%2F42/e2e-report');
+  assert.equal(calls[0].init?.method, 'GET');
+  assert.equal(report.available, true);
+  assert.equal(report.passed, true);
+  assert.equal(report.passedCount, 8);
+  assert.equal(report.totalCount, 8);
+
+  const degraded404 = await fetchSessionE2eReport('s1', async () => {
+    throw new ApiError('Not Found', 404);
+  });
+  assert.equal(degraded404.available, false);
+  assert.equal(degraded404.markdown, '');
+
+  const degradedNet = await fetchSessionE2eReport('s1', async () => {
+    throw new TypeError('Failed to fetch');
+  });
+  assert.equal(degradedNet.available, false);
+
+  assert.equal(normalizeE2eReport({ available: false }, 's1').available, false);
+
+  const unavailableHtml = renderToStaticMarkup(
+    React.createElement(E2eReportPanel, {
+      sessionId: 's1',
+      disableAutoFetch: true,
+      initialReport: degraded404
+    })
+  );
+  assert.equal(unavailableHtml, '', 'available === false 时不占用概览版面');
+
+  const passedHtml = renderToStaticMarkup(
+    React.createElement(E2eReportPanel, {
+      sessionId: 's/42',
+      disableAutoFetch: true,
+      initialReport: report,
+      initialExpanded: true
+    })
+  );
+  assert.match(passedHtml, /E2E 验收报告/);
+  assert.match(passedHtml, /通过/);
+  assert.match(passedHtml, /8 \/ 8/);
+  assert.match(passedHtml, /收起详情/);
+  assert.match(passedHtml, /登录与派发闭环通过/);
+
+  const failedHtml = renderToStaticMarkup(
+    React.createElement(E2eReportPanel, {
+      sessionId: 's/42',
+      disableAutoFetch: true,
+      initialReport: {
+        ...report,
+        passed: false,
+        passedCount: 6,
+        failedCount: 2,
+        totalCount: 8
+      }
+    })
+  );
+  assert.match(failedHtml, /未通过/);
+  assert.match(failedHtml, /失败 2/);
+  assert.match(failedHtml, /6 \/ 8/);
+  assert.match(failedHtml, /展开详情/);
+});
+
+test('autonomy-settings 接口契约、范围校验与 AutonomyWatchdogSettings 渲染和降级', async () => {
+  assert.deepEqual(validateWatchdogIntervalSeconds('5'), { ok: true, value: 5 });
+  assert.deepEqual(validateWatchdogIntervalSeconds('300'), { ok: true, value: 300 });
+  assert.equal(validateWatchdogIntervalSeconds('4').ok, false);
+  assert.equal(validateWatchdogIntervalSeconds('301').ok, false);
+  assert.equal(validateWatchdogIntervalSeconds('12.5').ok, false);
+  assert.equal(validateWatchdogIntervalSeconds('').ok, false);
+
+  assert.deepEqual(validateStallTimeoutSeconds('30'), { ok: true, value: 30 });
+  assert.deepEqual(validateStallTimeoutSeconds('3600'), { ok: true, value: 3600 });
+  assert.equal(validateStallTimeoutSeconds('29').ok, false);
+  assert.equal(validateStallTimeoutSeconds('3601').ok, false);
+  assert.equal(validateStallTimeoutSeconds('abc').ok, false);
+  assert.equal(watchdogIntervalMsToSeconds(45_000), 45);
+
+  const calls = [];
+  const loaded = await fetchAutonomySettings(async (url, init) => {
+    calls.push({ url, init });
+    return {
+      autoResumeGoals: true,
+      autoWakeMaster: true,
+      watchdogEnabled: true,
+      watchdogIntervalMs: 60_000,
+      stallTimeoutSeconds: 600
+    };
+  });
+  assert.equal(calls[0].url, '/api/settings/autonomy');
+  assert.equal(calls[0].init?.method, 'GET');
+  assert.equal(loaded.unavailable, false);
+  assert.deepEqual(loaded.data, {
+    autoResumeGoals: true,
+    autoWakeMaster: true,
+    watchdogEnabled: true,
+    watchdogIntervalMs: 60_000,
+    stallTimeoutSeconds: 600
+  });
+
+  const saved = await saveAutonomySettings(
+    {
+      autoResumeGoals: false,
+      autoWakeMaster: true,
+      watchdogEnabled: true,
+      watchdogIntervalMs: 15_000,
+      stallTimeoutSeconds: 180
+    },
+    async (url, init) => {
+      calls.push({ url, init });
+      return JSON.parse(String(init?.body));
+    }
+  );
+  assert.equal(calls[1].url, '/api/settings/autonomy');
+  assert.equal(calls[1].init?.method, 'PUT');
+  assert.deepEqual(JSON.parse(String(calls[1].init?.body)), {
+    autoResumeGoals: false,
+    autoWakeMaster: true,
+    watchdogEnabled: true,
+    watchdogIntervalMs: 15_000,
+    stallTimeoutSeconds: 180
+  });
+  assert.equal(saved.watchdogIntervalMs, 15_000);
+  assert.equal(saved.stallTimeoutSeconds, 180);
+
+  const degraded = await fetchAutonomySettings(async () => {
+    throw new ApiError('Not Found', 404);
+  });
+  assert.equal(degraded.unavailable, true);
+  assert.equal(degraded.data, null);
+  assert.equal(degraded.error, '');
+
+  const settingsHtml = renderToStaticMarkup(
+    React.createElement(AutonomyWatchdogSettings, {
+      disableAutoFetch: true,
+      initialSettings: loaded.data
+    })
+  );
+  assert.match(settingsHtml, /受 3 次\/快速崩溃熔断保护/);
+  assert.match(settingsHtml, /重启后自动续跑 Goal 任务/);
+  assert.match(settingsHtml, /看门狗定时巡检/);
+  assert.match(settingsHtml, /子会话完成\/异常自动唤醒主会话/);
+  assert.match(settingsHtml, /id="autonomy-watchdog-interval"[^>]*value="60"/);
+  assert.match(settingsHtml, /id="autonomy-stall-timeout"[^>]*value="600"/);
+  assert.match(settingsHtml, /id="autonomy-save-btn"/);
+
+  const unavailableHtml = renderToStaticMarkup(
+    React.createElement(AutonomyWatchdogSettings, {
+      disableAutoFetch: true,
+      initialUnavailable: true
+    })
+  );
+  assert.match(unavailableHtml, /data-testid="autonomy-settings-unavailable"/);
+  assert.match(unavailableHtml, /重新检测/);
+
+  const indexed = searchSettingsControls('熔断');
+  assert.ok(indexed.some((item) => item.sectionId === 'autonomy'), '设置检索索引应覆盖自治与看门狗控件');
 });
