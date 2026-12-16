@@ -56,22 +56,44 @@ export function isWorkbenchUrl(value, appUrl) {
   catch { return false; }
 }
 
-export function trustedWorkbench(event, window, appUrl) {
+export function trustedWorkbench(event, window, appUrl, options = {}) {
   try {
     if (!window || window.isDestroyed()) return false;
     const contents = window.webContents;
     const frame = event?.senderFrame;
-    return Boolean(contents && !contents.isDestroyed() && event.sender === contents && frame && !frame.detached
-      && frame === contents.mainFrame && frame.origin === workbenchOrigin(appUrl)
-      && isWorkbenchUrl(contents.getURL(), appUrl));
+    if (!contents || contents.isDestroyed() || event?.sender !== contents) return false;
+    if (typeof options.resolveWindow === 'function' && options.resolveWindow(event.sender) !== window) return false;
+    if (!frame || frame.detached || frame !== contents.mainFrame) return false;
+    const expectedOrigin = workbenchOrigin(appUrl);
+    if (frame.origin !== expectedOrigin) return false;
+    if (typeof frame.url === 'string' && !isWorkbenchUrl(frame.url, appUrl)) return false;
+    return isWorkbenchUrl(contents.getURL(), appUrl);
+  } catch { return false; }
+}
+
+/** 校验悬浮提醒窗 IPC：必须来自当前存活的提醒窗主框架且仍处于内置 data:text/html 文档。 */
+export function trustedAlertFrame(event, alertContents, options = {}) {
+  try {
+    if (!alertContents || alertContents.isDestroyed?.()) return false;
+    if (event?.sender !== alertContents) return false;
+    if (typeof options.resolveWindow === 'function') {
+      const owner = options.resolveWindow(event.sender);
+      if (!owner || owner.isDestroyed?.() || owner.webContents !== alertContents) return false;
+    }
+    const frame = event?.senderFrame;
+    if (!frame || frame.detached || frame !== alertContents.mainFrame) return false;
+    const currentUrl = typeof alertContents.getURL === 'function' ? alertContents.getURL() : '';
+    if (!currentUrl.startsWith('data:text/html')) return false;
+    if (typeof frame.url === 'string' && !frame.url.startsWith('data:text/html')) return false;
+    return true;
   } catch { return false; }
 }
 
 const denied = () => ({ ok: false, error: '此操作只能从 Pilot 工作台主页面发起', code: 'UNTRUSTED_WORKBENCH' });
 
 /** 全部接收和推送复用此入口；异步结果返回前重新校验，防止页面在等待期间离开。 */
-export function workbenchIpc(ipcMain, getWindow, appUrl) {
-  const trusted = event => trustedWorkbench(event, getWindow(), appUrl);
+export function workbenchIpc(ipcMain, getWindow, appUrl, options = {}) {
+  const trusted = event => trustedWorkbench(event, getWindow(), appUrl, options);
   const current = () => {
     try {
       const contents = getWindow()?.webContents;
@@ -103,7 +125,7 @@ export function workbenchIpc(ipcMain, getWindow, appUrl) {
         const window = getWindow();
         const sender = window?.webContents;
         const senderFrame = sender?.mainFrame;
-        if (!trustedWorkbench({sender, senderFrame}, window, appUrl)) return false;
+        if (!trustedWorkbench({ sender, senderFrame }, window, appUrl, options)) return false;
         // 绑定刚刚校验过的框架，不能在导航切换期间转发给新的主文档。
         senderFrame.send(channel, ...args);
         return true;
@@ -114,9 +136,9 @@ export function workbenchIpc(ipcMain, getWindow, appUrl) {
 
 /** 只限制工作台；普通浏览器页依旧可以访问 HTTP(S) 网站。 */
 export function installWorkbenchNavigation(contents, appUrl, { openPage, notify } = {}) {
-  const guard = (event, redirect = false) => {
-    const url = event.url;
-    const mainFrame = event.isMainFrame ?? true;
+  const guard = (event, { redirect = false, urlArg = '', isMainFrameArg } = {}) => {
+    const url = event?.url || urlArg;
+    const mainFrame = event?.isMainFrame ?? isMainFrameArg ?? true;
     if (isWorkbenchUrl(url, appUrl) || (!mainFrame && ['about:blank', 'about:srcdoc'].includes(url))) return;
     event.preventDefault();
     // 子框架和重定向不自动创建标签，避免恶意页面通过循环请求制造窗口。
@@ -124,8 +146,10 @@ export function installWorkbenchNavigation(contents, appUrl, { openPage, notify 
     else if (mainFrame) notify?.('已阻止工作台离开可信地址；请直接打开目标网页链接');
   };
   contents.on('will-frame-navigate', event => guard(event));
-  contents.on('will-navigate', event => guard(event));
-  contents.on('will-redirect', event => guard(event, true));
+  contents.on('will-navigate', (event, url) => guard(event, { urlArg: url }));
+  contents.on('will-redirect', (event, url, _isInPlace, isMainFrame) => {
+    guard(event, { redirect: true, urlArg: url, isMainFrameArg: isMainFrame });
+  });
   contents.setWindowOpenHandler(({ url }) => {
     if (['http:', 'https:'].includes(safeProtocol(url))) {
       openPage?.(url);
@@ -134,6 +158,16 @@ export function installWorkbenchNavigation(contents, appUrl, { openPage, notify 
     }
     return { action: 'deny' };
   });
+}
+
+/** 禁止无工作台职责的宿主容器窗口发生任意导航或弹窗。 */
+export function installIsolatedNavigation(contents) {
+  if (!contents) return;
+  const block = event => event?.preventDefault?.();
+  contents.on?.('will-frame-navigate', block);
+  contents.on?.('will-navigate', block);
+  contents.on?.('will-redirect', block);
+  contents.setWindowOpenHandler?.(() => ({ action: 'deny' }));
 }
 
 function safeProtocol(value) {

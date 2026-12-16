@@ -2,7 +2,7 @@ import { saveSessionMarkdown } from './session-export.mjs';
 import { brandedExecutableFor } from './branded-launch.mjs';
 import { selectProjectDirectories } from './directory-picker.mjs';
 import { installMicrophonePermissions } from './media-permission.mjs';
-import { configuredWorkbenchUrl, extractWorkbenchBootstrap, installLocalControlCookie, workbenchOrigin, workbenchIpc, installWorkbenchNavigation, validateExternalHttpUrl } from './workbench-security.mjs';
+import { configuredWorkbenchUrl, extractWorkbenchBootstrap, installIsolatedNavigation, installLocalControlCookie, trustedAlertFrame, workbenchOrigin, workbenchIpc, installWorkbenchNavigation, validateExternalHttpUrl } from './workbench-security.mjs';
 import { app, BrowserWindow, WebContentsView, ipcMain, session, Menu, Tray, globalShortcut, powerSaveBlocker, nativeImage, nativeTheme, systemPreferences, dialog, clipboard, Notification, screen, shell as electronShell } from 'electron';
 import { createDesktopClipboardBridge } from './clipboard-bridge.mjs';
 import { resolveBrowserHome, resolveDefaultEndpointFile, resolveStateDirectory } from './desktop-paths.mjs';
@@ -185,7 +185,9 @@ const recents = [];
 const tabsByContentsId = new Map();
 const hookedSessions = new WeakSet();
 
-const workbench = workbenchIpc(ipcMain, () => shell, workbenchUrl);
+const workbench = workbenchIpc(ipcMain, () => shell, workbenchUrl, {
+  resolveWindow: (sender) => BrowserWindow.fromWebContents(sender)
+});
 
 function activeTab() {
   return tabs.get(activeId) || null;
@@ -764,8 +766,14 @@ function detachActive() {
     width: 1100,
     height: 760,
     title: 'Pilot 浏览器',
-    backgroundColor: themeController.current().chrome.backgroundColor
+    backgroundColor: themeController.current().chrome.backgroundColor,
+    webPreferences: {
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false
+    }
   });
+  installIsolatedNavigation(win.webContents);
   tab.detached = true;
   tab.window = win;
   win.contentView.addChildView(tab.view);
@@ -1520,8 +1528,11 @@ workbench.handle('pilot:desktop-shortcut-set', (_event, accelerator) => {
 
 function alertOn(channel, handler) {
   ipcMain.on(channel, (event, payload) => {
-    const contents = alerts?.webContents();
-    if (contents && event.sender === contents) handler(payload);
+    if (trustedAlertFrame(event, alerts?.webContents(), {
+      resolveWindow: (sender) => BrowserWindow.fromWebContents(sender)
+    })) {
+      handler(payload);
+    }
   });
 }
 alertOn('pilot-alert-act', (payload) => alerts.handleAlertAct(payload));
