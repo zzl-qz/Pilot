@@ -216,9 +216,41 @@ pub struct GlobFilesResponse {
 /// Fail-closed sensitive path & `.aiexclude`/`.cursorignore`/`.pilotignore` filter matching Java `SensitiveFileGuard`.
 #[derive(Clone)]
 struct SensitiveWorkspaceFilter {
+    raw_workspace_root: PathBuf,
     workspace_root: PathBuf,
     /// Ignore matchers along the ancestor chain from `workspace_root` down to `search_root` (deepest last).
     ancestor_matchers: Vec<(PathBuf, Gitignore)>,
+}
+
+fn canonicalize_parent_keep_leaf(path: &Path) -> PathBuf {
+    if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+        if !parent.as_os_str().is_empty() {
+            if let Ok(parent_canon) = std::fs::canonicalize(parent) {
+                return parent_canon.join(name);
+            }
+        }
+    }
+    path.to_path_buf()
+}
+
+/// Maps `path` into `ws_canon` without following a leaf symlink when the path itself sits under the workspace.
+fn map_into_workspace(ws_raw: &Path, ws_canon: &Path, path: &Path) -> Option<PathBuf> {
+    if let Ok(rel) = path.strip_prefix(ws_canon) {
+        return Some(ws_canon.join(rel));
+    }
+    if let Ok(rel) = path.strip_prefix(ws_raw) {
+        return Some(ws_canon.join(rel));
+    }
+    let parent_canon = canonicalize_parent_keep_leaf(path);
+    if let Ok(rel) = parent_canon.strip_prefix(ws_canon) {
+        return Some(ws_canon.join(rel));
+    }
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        if let Ok(rel) = canon.strip_prefix(ws_canon) {
+            return Some(ws_canon.join(rel));
+        }
+    }
+    None
 }
 
 fn load_dir_ignore_matcher(dir: &Path) -> Option<Gitignore> {
@@ -243,24 +275,46 @@ fn load_dir_ignore_matcher(dir: &Path) -> Option<Gitignore> {
     }
 }
 
+fn collect_ancestor_dirs_in_workspace(
+    ws_raw: &Path,
+    ws_canon: &Path,
+    candidate: &Path,
+    out: &mut HashSet<PathBuf>,
+) {
+    let Some(mapped) = map_into_workspace(ws_raw, ws_canon, candidate) else {
+        return;
+    };
+    let dir = if candidate.is_file() {
+        mapped.parent().unwrap_or(&mapped)
+    } else {
+        mapped.as_path()
+    };
+    if let Ok(rel) = dir.strip_prefix(ws_canon) {
+        let mut cur = ws_canon.to_path_buf();
+        out.insert(cur.clone());
+        for comp in rel.components() {
+            cur.push(comp);
+            out.insert(cur.clone());
+        }
+    }
+}
+
 impl SensitiveWorkspaceFilter {
-    fn load(workspace_root: &Path, search_root: &Path) -> Self {
+    fn load(workspace_root: &Path, raw_root: &Path, canon_root: &Path) -> Self {
         let ws_canon =
             std::fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
-        let search_dir = if search_root.is_file() {
-            search_root.parent().unwrap_or(search_root)
-        } else {
-            search_root
-        };
+        let mut dir_set = HashSet::new();
+        dir_set.insert(ws_canon.clone());
+        collect_ancestor_dirs_in_workspace(workspace_root, &ws_canon, raw_root, &mut dir_set);
+        collect_ancestor_dirs_in_workspace(workspace_root, &ws_canon, canon_root, &mut dir_set);
 
-        let mut dirs = vec![ws_canon.clone()];
-        if let Ok(rel) = search_dir.strip_prefix(&ws_canon) {
-            let mut cur = ws_canon.clone();
-            for comp in rel.components() {
-                cur.push(comp);
-                dirs.push(cur.clone());
-            }
-        }
+        let mut dirs: Vec<PathBuf> = dir_set.into_iter().collect();
+        dirs.sort_by(|a, b| {
+            a.components()
+                .count()
+                .cmp(&b.components().count())
+                .then_with(|| a.cmp(b))
+        });
 
         let mut ancestor_matchers = Vec::new();
         for dir in dirs {
@@ -270,21 +324,25 @@ impl SensitiveWorkspaceFilter {
         }
 
         Self {
+            raw_workspace_root: workspace_root.to_path_buf(),
             workspace_root: ws_canon,
             ancestor_matchers,
         }
     }
 
     fn is_blocked(&self, path: &Path, is_dir: bool) -> bool {
-        let (inside_ws, rel_owned) = if let Ok(r) = path.strip_prefix(&self.workspace_root) {
-            (true, r.to_string_lossy().replace('\\', "/"))
+        let mapped = map_into_workspace(&self.raw_workspace_root, &self.workspace_root, path);
+        let (inside_ws, check_path, rel_owned) = if let Some(in_ws) = mapped {
+            let rel = in_ws
+                .strip_prefix(&self.workspace_root)
+                .unwrap_or(&in_ws)
+                .to_string_lossy()
+                .replace('\\', "/");
+            (true, in_ws, rel)
         } else {
             let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-            if let Ok(r) = canon.strip_prefix(&self.workspace_root) {
-                (true, r.to_string_lossy().replace('\\', "/"))
-            } else {
-                (false, canon.to_string_lossy().replace('\\', "/"))
-            }
+            let rel = canon.to_string_lossy().replace('\\', "/");
+            (false, canon, rel)
         };
         let rel_str = rel_owned.as_str();
 
@@ -300,7 +358,6 @@ impl SensitiveWorkspaceFilter {
             return false;
         }
 
-        let check_path = self.workspace_root.join(rel_str);
         // Evaluate deepest ancestor matcher first so nested `.pilotignore` overrides shallower rules.
         for (dir, matcher) in self.ancestor_matchers.iter().rev() {
             if check_path.strip_prefix(dir).is_err() {
@@ -546,6 +603,16 @@ fn is_single_file_blocked(
     false
 }
 
+fn is_dir_root_blocked(
+    raw_base: &Path,
+    base: &Path,
+    filter: &SensitiveWorkspaceFilter,
+) -> bool {
+    is_builtin_sensitive_dir(&raw_base.to_string_lossy())
+        || filter.is_blocked(raw_base, true)
+        || filter.is_blocked(base, true)
+}
+
 fn single_file_rel_name(base: &Path) -> String {
     base.file_name()
         .map(|n| n.to_string_lossy().to_string())
@@ -631,7 +698,7 @@ pub fn search_content(req: &SearchContentRequest) -> Result<SearchContentRespons
     }
     let base = std::fs::canonicalize(&raw_base).unwrap_or_else(|_| raw_base.clone());
     let ws = resolve_workspace_root(&base, req.workspace_root.as_deref());
-    let filter = SensitiveWorkspaceFilter::load(&ws, &base);
+    let filter = SensitiveWorkspaceFilter::load(&ws, &raw_base, &base);
     let matcher = Arc::new(
         RegexMatcherBuilder::new()
             .build(&req.pattern)
@@ -643,7 +710,10 @@ pub fn search_content(req: &SearchContentRequest) -> Result<SearchContentRespons
     let ctx_lines = req.context_lines.min(5);
 
     if base.is_file() {
-        if is_single_file_blocked(&raw_base, &base, &filter, Some(MAX_FILE_BYTES)) {
+        let rel = single_file_rel_name(&base);
+        if is_single_file_blocked(&raw_base, &base, &filter, Some(MAX_FILE_BYTES))
+            || !glob.matches(&rel, &rel)
+        {
             return Ok(SearchContentResponse {
                 lines: Vec::new(),
                 truncated: false,
@@ -656,7 +726,7 @@ pub fn search_content(req: &SearchContentRequest) -> Result<SearchContentRespons
             .after_context(ctx_lines)
             .build();
         let mut collector = ContentCollector {
-            rel_path: single_file_rel_name(&base),
+            rel_path: rel,
             limit: limit + 1,
             out: Vec::new(),
             pending_sep: false,
@@ -668,6 +738,13 @@ pub fn search_content(req: &SearchContentRequest) -> Result<SearchContentRespons
         return Ok(SearchContentResponse {
             lines: collector.out,
             truncated,
+        });
+    }
+
+    if is_dir_root_blocked(&raw_base, &base, &filter) {
+        return Ok(SearchContentResponse {
+            lines: Vec::new(),
+            truncated: false,
         });
     }
 
@@ -787,7 +864,7 @@ pub fn search_files(req: &SearchFilesRequest) -> Result<SearchFilesResponse, Str
     }
     let base = std::fs::canonicalize(&raw_base).unwrap_or_else(|_| raw_base.clone());
     let ws = resolve_workspace_root(&base, req.workspace_root.as_deref());
-    let filter = SensitiveWorkspaceFilter::load(&ws, &base);
+    let filter = SensitiveWorkspaceFilter::load(&ws, &raw_base, &base);
     let matcher = Arc::new(
         RegexMatcherBuilder::new()
             .build(&req.pattern)
@@ -797,7 +874,10 @@ pub fn search_files(req: &SearchFilesRequest) -> Result<SearchFilesResponse, Str
     let skip = build_skip_set(&req.skipped_dirs);
 
     if base.is_file() {
-        if is_single_file_blocked(&raw_base, &base, &filter, Some(MAX_FILE_BYTES)) {
+        let rel = single_file_rel_name(&base);
+        if is_single_file_blocked(&raw_base, &base, &filter, Some(MAX_FILE_BYTES))
+            || !glob.matches(&rel, &rel)
+        {
             return Ok(SearchFilesResponse { files: Vec::new() });
         }
         let mut searcher = SearcherBuilder::new()
@@ -808,13 +888,17 @@ pub fn search_files(req: &SearchFilesRequest) -> Result<SearchFilesResponse, Str
         let _ = searcher.search_path(&*matcher, &base, &mut sink);
         let files = if sink.count > 0 {
             vec![FileCountEntry {
-                path: single_file_rel_name(&base),
+                path: rel,
                 count: sink.count,
             }]
         } else {
             Vec::new()
         };
         return Ok(SearchFilesResponse { files });
+    }
+
+    if is_dir_root_blocked(&raw_base, &base, &filter) {
+        return Ok(SearchFilesResponse { files: Vec::new() });
     }
 
     let walker = configure_walker(&base, true, Some(MAX_FILE_BYTES));
@@ -994,7 +1078,7 @@ pub fn search_ide(req: &IdeSearchRequest) -> Result<IdeSearchResponse, String> {
     }
     let base = std::fs::canonicalize(&raw_base).unwrap_or_else(|_| raw_base.clone());
     let ws = resolve_workspace_root(&base, req.workspace_root.as_deref());
-    let filter = SensitiveWorkspaceFilter::load(&ws, &base);
+    let filter = SensitiveWorkspaceFilter::load(&ws, &raw_base, &base);
     let pattern = if req.regex {
         req.query.clone()
     } else {
@@ -1014,7 +1098,10 @@ pub fn search_ide(req: &IdeSearchRequest) -> Result<IdeSearchResponse, String> {
     let per_file_cap = IDE_PER_FILE_LIMIT.min(limit);
 
     if base.is_file() {
-        if is_single_file_blocked(&raw_base, &base, &filter, Some(MAX_IDE_FILE_BYTES as u64)) {
+        let rel = single_file_rel_name(&base);
+        if is_single_file_blocked(&raw_base, &base, &filter, Some(MAX_IDE_FILE_BYTES as u64))
+            || !glob.matches(&rel, &rel)
+        {
             return Ok(IdeSearchResponse {
                 total_matches: 0,
                 file_count: 0,
@@ -1022,7 +1109,6 @@ pub fn search_ide(req: &IdeSearchRequest) -> Result<IdeSearchResponse, String> {
                 items: Vec::new(),
             });
         }
-        let rel = single_file_rel_name(&base);
         let (items, truncated) = scan_ide_file(&base, &rel, &matcher, whole_word, radius, per_file_cap);
         let file_count = usize::from(!items.is_empty());
         return Ok(IdeSearchResponse {
@@ -1030,6 +1116,15 @@ pub fn search_ide(req: &IdeSearchRequest) -> Result<IdeSearchResponse, String> {
             file_count,
             truncated,
             items,
+        });
+    }
+
+    if is_dir_root_blocked(&raw_base, &base, &filter) {
+        return Ok(IdeSearchResponse {
+            total_matches: 0,
+            file_count: 0,
+            truncated: false,
+            items: Vec::new(),
         });
     }
 
@@ -1137,12 +1232,19 @@ pub fn glob_files(req: &GlobFilesRequest) -> Result<GlobFilesResponse, String> {
     if !raw_base.is_dir() {
         return Err(format!("Not a directory: {}", req.root));
     }
-    let base = std::fs::canonicalize(&raw_base).unwrap_or(raw_base);
+    let base = std::fs::canonicalize(&raw_base).unwrap_or_else(|_| raw_base.clone());
     let ws = resolve_workspace_root(&base, req.workspace_root.as_deref());
-    let filter = SensitiveWorkspaceFilter::load(&ws, &base);
+    let filter = SensitiveWorkspaceFilter::load(&ws, &raw_base, &base);
     let glob = GlobFilter::compile(Some(&req.pattern), false, false)?;
     let skip = build_skip_set(&req.skipped_dirs);
     let limit = req.limit.clamp(1, 1000);
+
+    if is_dir_root_blocked(&raw_base, &base, &filter) {
+        return Ok(GlobFilesResponse {
+            files: Vec::new(),
+            truncated: false,
+        });
+    }
 
     // glob_files lists filenames & mtimes without reading content, so do NOT drop >1 MiB files.
     let walker = configure_walker(&base, true, None);
@@ -1453,5 +1555,263 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn enforces_single_file_glob_and_blocks_ignored_root_or_external_symlink_root() {
+        let dir = std::env::temp_dir().join(format!("pilot-search-rootguard-{}", std::process::id()));
+        let outside =
+            std::env::temp_dir().join(format!("pilot-search-outside-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&outside);
+        fs::create_dir_all(dir.join("sub/blocked_dir")).unwrap();
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+
+        fs::write(dir.join("src/App.java"), "class App { String k = \"ROOT_NEEDLE\"; }\n").unwrap();
+        fs::write(
+            dir.join("sub/.pilotignore"),
+            "blocked_dir/\nblocked_link.txt\nblocked_link_dir/\n",
+        )
+        .unwrap();
+        fs::write(dir.join("sub/blocked_dir/inner.txt"), "ROOT_NEEDLE\n").unwrap();
+        fs::write(outside.join("ext.txt"), "ROOT_NEEDLE\n").unwrap();
+
+        let ws = dir.to_string_lossy().to_string();
+        let app_file = dir.join("src/App.java").to_string_lossy().to_string();
+
+        // 1. Single-file glob filtering in search_content / search_files / search_ide
+        let c_miss = search_content(&SearchContentRequest {
+            root: app_file.clone(),
+            workspace_root: Some(ws.clone()),
+            pattern: "ROOT_NEEDLE".to_string(),
+            glob: Some("*.ts".to_string()),
+            context_lines: 0,
+            limit: 10,
+            skipped_dirs: vec![],
+        })
+        .unwrap();
+        assert!(c_miss.lines.is_empty());
+        let c_hit = search_content(&SearchContentRequest {
+            root: app_file.clone(),
+            workspace_root: Some(ws.clone()),
+            pattern: "ROOT_NEEDLE".to_string(),
+            glob: Some("*.java".to_string()),
+            context_lines: 0,
+            limit: 10,
+            skipped_dirs: vec![],
+        })
+        .unwrap();
+        assert_eq!(c_hit.lines.len(), 1);
+
+        let f_miss = search_files(&SearchFilesRequest {
+            root: app_file.clone(),
+            workspace_root: Some(ws.clone()),
+            pattern: "ROOT_NEEDLE".to_string(),
+            glob: Some("*.ts".to_string()),
+            skipped_dirs: vec![],
+        })
+        .unwrap();
+        assert!(f_miss.files.is_empty());
+        let f_hit = search_files(&SearchFilesRequest {
+            root: app_file.clone(),
+            workspace_root: Some(ws.clone()),
+            pattern: "ROOT_NEEDLE".to_string(),
+            glob: Some("*.java".to_string()),
+            skipped_dirs: vec![],
+        })
+        .unwrap();
+        assert_eq!(f_hit.files.len(), 1);
+
+        let ide_miss = search_ide(&IdeSearchRequest {
+            root: app_file.clone(),
+            workspace_root: Some(ws.clone()),
+            query: "ROOT_NEEDLE".to_string(),
+            case_sensitive: true,
+            whole_word: false,
+            regex: false,
+            file_glob: Some("*.ts".to_string()),
+            limit: 10,
+            preview_radius: 0,
+            skipped_dirs: vec![],
+            respect_git_ignore: false,
+        })
+        .unwrap();
+        assert_eq!(ide_miss.total_matches, 0);
+        let ide_hit = search_ide(&IdeSearchRequest {
+            root: app_file,
+            workspace_root: Some(ws.clone()),
+            query: "ROOT_NEEDLE".to_string(),
+            case_sensitive: true,
+            whole_word: false,
+            regex: false,
+            file_glob: Some("App".to_string()),
+            limit: 10,
+            preview_radius: 0,
+            skipped_dirs: vec![],
+            respect_git_ignore: false,
+        })
+        .unwrap();
+        assert_eq!(ide_hit.total_matches, 1);
+
+        // 2. Directory blocked by nested .pilotignore passed directly as `root`
+        let blocked_dir = dir.join("sub/blocked_dir").to_string_lossy().to_string();
+        assert!(search_content(&SearchContentRequest {
+            root: blocked_dir.clone(),
+            workspace_root: Some(ws.clone()),
+            pattern: "ROOT_NEEDLE".to_string(),
+            glob: None,
+            context_lines: 0,
+            limit: 10,
+            skipped_dirs: vec![],
+        })
+        .unwrap()
+        .lines
+        .is_empty());
+        assert!(search_files(&SearchFilesRequest {
+            root: blocked_dir.clone(),
+            workspace_root: Some(ws.clone()),
+            pattern: "ROOT_NEEDLE".to_string(),
+            glob: None,
+            skipped_dirs: vec![],
+        })
+        .unwrap()
+        .files
+        .is_empty());
+        assert_eq!(
+            search_ide(&IdeSearchRequest {
+                root: blocked_dir.clone(),
+                workspace_root: Some(ws.clone()),
+                query: "ROOT_NEEDLE".to_string(),
+                case_sensitive: true,
+                whole_word: false,
+                regex: false,
+                file_glob: None,
+                limit: 10,
+                preview_radius: 0,
+                skipped_dirs: vec![],
+                respect_git_ignore: false,
+            })
+            .unwrap()
+            .total_matches,
+            0
+        );
+        assert!(glob_files(&GlobFilesRequest {
+            root: blocked_dir,
+            workspace_root: Some(ws.clone()),
+            pattern: "**/*".to_string(),
+            limit: 10,
+            skipped_dirs: vec![],
+        })
+        .unwrap()
+        .files
+        .is_empty());
+
+        // 3. Symlink file and symlink dir inside nested subdir pointing OUTSIDE workspace while blocked by sub/.pilotignore
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let link_file = dir.join("sub/blocked_link.txt");
+            let link_dir = dir.join("sub/blocked_link_dir");
+            symlink(outside.join("ext.txt"), &link_file).unwrap();
+            symlink(&outside, &link_dir).unwrap();
+
+            let lf = link_file.to_string_lossy().to_string();
+            assert!(search_content(&SearchContentRequest {
+                root: lf.clone(),
+                workspace_root: Some(ws.clone()),
+                pattern: "ROOT_NEEDLE".to_string(),
+                glob: None,
+                context_lines: 0,
+                limit: 10,
+                skipped_dirs: vec![],
+            })
+            .unwrap()
+            .lines
+            .is_empty());
+            assert!(search_files(&SearchFilesRequest {
+                root: lf.clone(),
+                workspace_root: Some(ws.clone()),
+                pattern: "ROOT_NEEDLE".to_string(),
+                glob: None,
+                skipped_dirs: vec![],
+            })
+            .unwrap()
+            .files
+            .is_empty());
+            assert_eq!(
+                search_ide(&IdeSearchRequest {
+                    root: lf,
+                    workspace_root: Some(ws.clone()),
+                    query: "ROOT_NEEDLE".to_string(),
+                    case_sensitive: true,
+                    whole_word: false,
+                    regex: false,
+                    file_glob: None,
+                    limit: 10,
+                    preview_radius: 0,
+                    skipped_dirs: vec![],
+                    respect_git_ignore: false,
+                })
+                .unwrap()
+                .total_matches,
+                0
+            );
+
+            let ld = link_dir.to_string_lossy().to_string();
+            assert!(search_content(&SearchContentRequest {
+                root: ld.clone(),
+                workspace_root: Some(ws.clone()),
+                pattern: "ROOT_NEEDLE".to_string(),
+                glob: None,
+                context_lines: 0,
+                limit: 10,
+                skipped_dirs: vec![],
+            })
+            .unwrap()
+            .lines
+            .is_empty());
+            assert!(search_files(&SearchFilesRequest {
+                root: ld.clone(),
+                workspace_root: Some(ws.clone()),
+                pattern: "ROOT_NEEDLE".to_string(),
+                glob: None,
+                skipped_dirs: vec![],
+            })
+            .unwrap()
+            .files
+            .is_empty());
+            assert_eq!(
+                search_ide(&IdeSearchRequest {
+                    root: ld.clone(),
+                    workspace_root: Some(ws.clone()),
+                    query: "ROOT_NEEDLE".to_string(),
+                    case_sensitive: true,
+                    whole_word: false,
+                    regex: false,
+                    file_glob: None,
+                    limit: 10,
+                    preview_radius: 0,
+                    skipped_dirs: vec![],
+                    respect_git_ignore: false,
+                })
+                .unwrap()
+                .total_matches,
+                0
+            );
+            assert!(glob_files(&GlobFilesRequest {
+                root: ld,
+                workspace_root: Some(ws),
+                pattern: "**/*".to_string(),
+                limit: 10,
+                skipped_dirs: vec![],
+            })
+            .unwrap()
+            .files
+            .is_empty());
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&outside);
     }
 }
