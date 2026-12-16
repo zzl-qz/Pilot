@@ -49,8 +49,29 @@ final class E2eRuntimeAdapters {
         BrowserEvidenceRecorder evidenceRecorder, Consumer<BrowserTool.BrowserRuntimeHealth> healthListener) {
     }
 
-    private record PageSnapshot(String pageText, int consoleErrors, int pageErrors, int failedRequests,
-        boolean layoutPassed, String detail, String unavailableReason) {
+    private record RuntimeCounts(int consoleErrors, int pageErrors, int failedRequests) {
+        static final RuntimeCounts ZERO = new RuntimeCounts(0, 0, 0);
+
+        static RuntimeCounts of(BrowserTool.BrowserRuntimeHealth health) {
+            return health == null ? ZERO
+                : new RuntimeCounts(health.consoleErrors(), health.pageErrors(), health.failedRequests());
+        }
+
+        RuntimeCounts maxWith(RuntimeCounts other) {
+            return new RuntimeCounts(Math.max(consoleErrors, other.consoleErrors),
+                Math.max(pageErrors, other.pageErrors), Math.max(failedRequests, other.failedRequests));
+        }
+    }
+
+    private record PageSnapshot(boolean reachable, String pageText, RuntimeCounts counts, boolean layoutPassed,
+        String detail, String unavailableReason) {
+        static PageSnapshot unavailable(String reason) {
+            return new PageSnapshot(false, "", RuntimeCounts.ZERO, false, "", reason);
+        }
+
+        static PageSnapshot unreachable(RuntimeCounts counts, String reason) {
+            return new PageSnapshot(false, "", counts, false, reason, null);
+        }
     }
 
     private E2eRuntimeAdapters() {
@@ -179,77 +200,102 @@ final class E2eRuntimeAdapters {
                 ? E2eSpecRunner.BrowserAssertionResult.unavailable(nav.text())
                 : new E2eSpecRunner.BrowserAssertionResult(true, false, "", 0, 0, 0, false, false, nav.text());
         }
+        BrowserTool.BrowserRuntimeHealth navHealth = browser.lastRuntimeHealth().orElse(null);
+        if (isBlockedOrErrorHealth(navHealth)) {
+            return new E2eSpecRunner.BrowserAssertionResult(true, false, "", 0, 0, 0, false, false,
+                nonBlankOr(nav.text(), "页面导航被拦截或出错"));
+        }
         PageSnapshot first = capturePageSnapshot(browser);
         if (first.unavailableReason() != null) {
             return E2eSpecRunner.BrowserAssertionResult.unavailable(first.unavailableReason());
         }
+        if (!first.reachable()) {
+            RuntimeCounts c = first.counts();
+            return new E2eSpecRunner.BrowserAssertionResult(true, false, "", c.consoleErrors(), c.pageErrors(),
+                c.failedRequests(), false, false, first.detail());
+        }
         if (!check.checkReloadPersistence()) {
-            return new E2eSpecRunner.BrowserAssertionResult(true, true, first.pageText(), first.consoleErrors(),
-                first.pageErrors(), first.failedRequests(), first.layoutPassed(), true, first.detail());
+            RuntimeCounts c = first.counts();
+            return new E2eSpecRunner.BrowserAssertionResult(true, true, first.pageText(), c.consoleErrors(),
+                c.pageErrors(), c.failedRequests(), first.layoutPassed(), true, first.detail());
         }
         return verifyReloadPersistence(browser, check, first);
     }
 
     private static E2eSpecRunner.BrowserAssertionResult verifyReloadPersistence(BrowserTool browser,
         E2eAcceptanceSpec.BrowserAssertionCheck check, PageSnapshot first) {
+        RuntimeCounts firstCounts = first.counts();
         ToolResult reload = browser.executeResult(Map.of("action", "reload"));
         if (isToolError(reload)) {
-            return new E2eSpecRunner.BrowserAssertionResult(true, true, first.pageText(), first.consoleErrors(),
-                first.pageErrors(), first.failedRequests(), first.layoutPassed(), false,
+            return new E2eSpecRunner.BrowserAssertionResult(true, true, first.pageText(), firstCounts.consoleErrors(),
+                firstCounts.pageErrors(), firstCounts.failedRequests(), first.layoutPassed(), false,
                 appendDetail(first.detail(), "刷新页面失败: " + reload.text()));
         }
         PageSnapshot after = capturePageSnapshot(browser);
         if (after.unavailableReason() != null) {
             return E2eSpecRunner.BrowserAssertionResult.unavailable(after.unavailableReason());
         }
-        int consoleErrors = Math.max(first.consoleErrors(), after.consoleErrors());
-        int pageErrors = Math.max(first.pageErrors(), after.pageErrors());
-        int failedRequests = Math.max(first.failedRequests(), after.failedRequests());
+        RuntimeCounts merged = firstCounts.maxWith(after.counts());
+        if (!after.reachable()) {
+            return new E2eSpecRunner.BrowserAssertionResult(true, true, first.pageText(), merged.consoleErrors(),
+                merged.pageErrors(), merged.failedRequests(), false, false,
+                appendDetail(first.detail(), "刷新后页面采样失败: " + after.detail()));
+        }
         boolean layoutPassed = first.layoutPassed() && after.layoutPassed();
         boolean persisted = reloadSatisfiesCheck(after, check);
         String detail = persisted ? first.detail() : appendDetail(first.detail(), "刷新后页面状态/文本未满足持久化断言");
-        return new E2eSpecRunner.BrowserAssertionResult(true, true, first.pageText(), consoleErrors, pageErrors,
-            failedRequests, layoutPassed, persisted, detail);
+        return new E2eSpecRunner.BrowserAssertionResult(true, true, first.pageText(), merged.consoleErrors(),
+            merged.pageErrors(), merged.failedRequests(), layoutPassed, persisted, detail);
     }
 
     private static boolean reloadSatisfiesCheck(PageSnapshot after, E2eAcceptanceSpec.BrowserAssertionCheck check) {
-        return matchesTextExpectations(after.pageText(), check.expectVisibleText(), check.expectAbsentText())
-            && (!check.checkZeroConsoleErrors() || after.consoleErrors() == 0)
-            && (!check.checkZeroPageErrors() || after.pageErrors() == 0)
-            && (!check.checkZeroFailedRequests() || after.failedRequests() == 0)
+        RuntimeCounts c = after.counts();
+        return after.reachable()
+            && matchesTextExpectations(after.pageText(), check.expectVisibleText(), check.expectAbsentText())
+            && (!check.checkZeroConsoleErrors() || c.consoleErrors() == 0)
+            && (!check.checkZeroPageErrors() || c.pageErrors() == 0)
+            && (!check.checkZeroFailedRequests() || c.failedRequests() == 0)
             && (!check.checkLayoutPassed() || after.layoutPassed());
     }
 
     private static PageSnapshot capturePageSnapshot(BrowserTool browser) {
-        ToolResult observe = browser.executeResult(Map.of("action", "observe"));
-        if (isToolError(observe) && GoalE2eEvidence.isBrowserUnavailableText(observe.text())) {
-            return new PageSnapshot("", 0, 0, 0, false, "", observe.text());
+        ToolResult snapshot = browser.executeResult(Map.of("action", "snapshot"));
+        BrowserTool.BrowserRuntimeHealth snapHealth = browser.lastRuntimeHealth().orElse(null);
+        if (isToolError(snapshot)) {
+            return GoalE2eEvidence.isBrowserUnavailableText(snapshot.text())
+                ? PageSnapshot.unavailable(snapshot.text())
+                : PageSnapshot.unreachable(RuntimeCounts.of(snapHealth), nonBlankOr(snapshot.text(), "页面快照采集失败"));
         }
-        BrowserTool.BrowserRuntimeHealth obsHealth = browser.lastRuntimeHealth().orElse(null);
+        if (isBlockedOrErrorHealth(snapHealth)) {
+            return PageSnapshot.unreachable(RuntimeCounts.of(snapHealth),
+                nonBlankOr(snapshot.text(), "页面快照被拦截或异常: " + snapHealth.status()));
+        }
         ToolResult inspect = browser.executeResult(Map.of("action", "inspect", "layout", true));
         if (isToolError(inspect) && GoalE2eEvidence.isBrowserUnavailableText(inspect.text())) {
-            return new PageSnapshot("", 0, 0, 0, false, "", inspect.text());
+            return PageSnapshot.unavailable(inspect.text());
         }
         BrowserTool.BrowserRuntimeHealth inspHealth = browser.lastRuntimeHealth().orElse(null);
-        int consoleErrors = Math.max(countOrZero(obsHealth, 0), countOrZero(inspHealth, 0));
-        int pageErrors = Math.max(countOrZero(obsHealth, 1), countOrZero(inspHealth, 1));
-        int failedRequests = Math.max(countOrZero(obsHealth, 2), countOrZero(inspHealth, 2));
-        boolean layoutPassed = !isToolError(inspect) && (inspHealth == null || !inspHealth.layoutFailed());
-        String pageText = observe.text() == null ? "" : observe.text();
-        String detail = "consoleErrors=" + consoleErrors + ", pageErrors=" + pageErrors + ", failedRequests="
-            + failedRequests + ", layoutPassed=" + layoutPassed;
-        return new PageSnapshot(pageText, consoleErrors, pageErrors, failedRequests, layoutPassed, detail, null);
+        RuntimeCounts counts = RuntimeCounts.of(snapHealth).maxWith(RuntimeCounts.of(inspHealth));
+        boolean inspectHealthy = !isToolError(inspect) && !isBlockedOrErrorHealth(inspHealth);
+        boolean layoutPassed = inspectHealthy && inspHealth != null && Boolean.TRUE.equals(inspHealth.layoutPass());
+        String pageText = snapshot.text() == null ? "" : snapshot.text();
+        String detail = "consoleErrors=" + counts.consoleErrors() + ", pageErrors=" + counts.pageErrors()
+            + ", failedRequests=" + counts.failedRequests() + ", layoutPassed=" + layoutPassed;
+        if (!inspectHealthy) {
+            detail = appendDetail(detail, nonBlankOr(inspect.text(), "inspect 布局检查失败或被拦截"));
+        }
+        return new PageSnapshot(true, pageText, counts, layoutPassed, detail, null);
     }
 
-    private static int countOrZero(BrowserTool.BrowserRuntimeHealth health, int field) {
+    private static boolean isBlockedOrErrorHealth(BrowserTool.BrowserRuntimeHealth health) {
         if (health == null) {
-            return 0;
+            return false;
         }
-        return switch (field) {
-            case 0 -> health.consoleErrors();
-            case 1 -> health.pageErrors();
-            default -> health.failedRequests();
-        };
+        return health.observationFailed() || "blocked".equals(health.status()) || "error".equals(health.status());
+    }
+
+    private static String nonBlankOr(String text, String fallback) {
+        return text == null || text.isBlank() ? fallback : text.strip();
     }
 
     private static boolean matchesTextExpectations(String text, List<String> expected, List<String> absent) {

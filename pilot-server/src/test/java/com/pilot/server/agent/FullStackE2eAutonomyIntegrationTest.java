@@ -69,12 +69,14 @@ import com.pilot.core.tool.SnapshotSink;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.ToolResult;
+import com.pilot.core.util.HostOs;
 import com.pilot.core.tool.command.CommandTaskManager;
 import com.pilot.core.tool.command.ManageServiceTool;
 import com.pilot.core.tool.command.ServiceHarness;
 import com.pilot.core.tool.file.EditFileTool;
 import com.pilot.core.tool.file.ReadFileTool;
 import com.pilot.core.tool.runtime.ReadTracker;
+import com.pilot.core.verify.E2eAcceptanceSpec;
 import com.pilot.core.verify.E2eSpecRunner;
 import com.pilot.core.verify.RunE2eSpecTool;
 import com.pilot.core.workspace.PathValidator;
@@ -131,7 +133,7 @@ class FullStackE2eAutonomyIntegrationTest {
              ServiceHarness harness = new ServiceHarness(taskManager)) {
             ManageServiceTool manageService = new ManageServiceTool(harness, paths, sessionId).withRunId(runId)
                 .withSandboxEnabled(() -> false);
-            String javaBin = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+            String javaBin = currentJavaBinary();
             String startOut = manageService.execute(new ManageServiceTool.Args("start", "demo-api",
                 javaBin + " TestServer.java", null, null, true, "PORT", null, "http://127.0.0.1:${PORT}/health", null,
                 null, 20, null, null));
@@ -558,6 +560,61 @@ class FullStackE2eAutonomyIntegrationTest {
         }
     }
 
+    @Test
+    void browserAssertionExecutorFailsClosedOnSnapshotErrorAndBlockedInspect() {
+        PathValidator paths = new PathValidator(workspace);
+
+        // 1. snapshot 返回非不可用错误（如页面崩溃/超时）时，即使 expectVisibleText 为空也必须判 FAIL 且 reachable=false
+        BrowserBackend crashedSnapshotBackend = mock(BrowserBackend.class);
+        when(crashedSnapshotBackend.availability()).thenReturn(Availability.ready());
+        when(crashedSnapshotBackend.currentUrl(anyString())).thenReturn("http://127.0.0.1:4173/");
+        when(crashedSnapshotBackend.execute(anyString(), any(), any(Duration.class))).thenAnswer(inv -> {
+            String op = String.valueOf(((Map<?, ?>) inv.getArgument(1)).get("op"));
+            if ("snapshot".equals(op)) {
+                throw new IllegalStateException("renderer crashed while capturing DOM");
+            }
+            return new BrowserBackend.Reply("ok", null, Map.of("url", "http://127.0.0.1:4173/"));
+        });
+        E2eSpecRunner.BrowserAssertionExecutor crashedExec = E2eRuntimeAdapters
+            .browserAssertionExecutor(crashedSnapshotBackend, "ses_fail_snap", "run_1", paths, null, null);
+        E2eSpecRunner.BrowserAssertionResult crashedRes = crashedExec.execute(
+            new E2eAcceptanceSpec.BrowserAssertionCheck("http://127.0.0.1:4173/", List.of(), List.of(), true, true,
+                true, true, false),
+            Duration.ofSeconds(10));
+        assertTrue(crashedRes.available());
+        assertFalse(crashedRes.reachable(), "snapshot 非不可用报错必须直接判为页面不可达失败，绝不能吞错放行");
+        assertTrue(crashedRes.detail().contains("renderer crashed"), crashedRes.detail());
+
+        // 2. inspect(layout=true) 返回 blocked 且 layoutPass=null（且无 ERROR: 前缀）时，layoutPassed 必须为 false
+        BrowserBackend blockedInspectBackend = mock(BrowserBackend.class);
+        when(blockedInspectBackend.availability()).thenReturn(Availability.ready());
+        when(blockedInspectBackend.currentUrl(anyString())).thenReturn("http://127.0.0.1:4173/login");
+        when(blockedInspectBackend.execute(anyString(), any(), any(Duration.class))).thenAnswer(inv -> {
+            String op = String.valueOf(((Map<?, ?>) inv.getArgument(1)).get("op"));
+            if ("snapshot".equals(op)) {
+                return new BrowserBackend.Reply("Login Form", null, Map.of("url", "http://127.0.0.1:4173/login",
+                    "consoleErrors", 0, "pageErrors", 0, "failedRequests", 0));
+            }
+            if ("inspect".equals(op)) {
+                return new BrowserBackend.Reply("敏感页面已拦截", null,
+                    Map.of("url", "http://127.0.0.1:4173/login", "blocked", true));
+            }
+            return new BrowserBackend.Reply("ok", null, Map.of("url", "http://127.0.0.1:4173/login"));
+        });
+        E2eSpecRunner.BrowserAssertionExecutor blockedExec = E2eRuntimeAdapters
+            .browserAssertionExecutor(blockedInspectBackend, "ses_fail_insp", "run_2", paths, null, null);
+        E2eSpecRunner.BrowserAssertionResult blockedRes = blockedExec.execute(
+            new E2eAcceptanceSpec.BrowserAssertionCheck("http://127.0.0.1:4173/login", List.of("Login Form"),
+                List.of(), true, true, true, true, false),
+            Duration.ofSeconds(10));
+        assertTrue(blockedRes.available());
+        assertFalse(blockedRes.layoutPassed(), "inspect 返回 blocked 或 layoutPass=null 时必须判布局不通过");
+    }
+
+    private static String currentJavaBinary() {
+        return Path.of(System.getProperty("java.home"), "bin", HostOs.isWindows() ? "java.exe" : "java").toString();
+    }
+
     private AgentProperties testProperties(PermissionMode mode, boolean goalModeEnabled) {
         return new AgentProperties(workspace.toString(), mode, 10, 3, 5, 30, 1, 60_000, false, goalModeEnabled, null,
             null, null, null, null, null, null, null, null, null);
@@ -611,7 +668,7 @@ class FullStackE2eAutonomyIntegrationTest {
     }
 
     private static ModelClient managedServiceE2eModel(AtomicReference<Long> startedPid) {
-        String javaBin = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        String javaBin = currentJavaBinary();
         AtomicInteger turn = new AtomicInteger();
         return (messages, defs) -> {
             int t = turn.getAndIncrement();
@@ -785,7 +842,7 @@ class FullStackE2eAutonomyIntegrationTest {
             if ("reload".equals(op)) {
                 return new Reply("已刷新 " + lastUrl, null, Map.of("url", lastUrl));
             }
-            if ("observe".equals(op)) {
+            if ("snapshot".equals(op) || "observe".equals(op)) {
                 Map<String, Object> meta = new LinkedHashMap<>();
                 meta.put("url", lastUrl);
                 meta.put("consoleErrors", consoleErrors);
