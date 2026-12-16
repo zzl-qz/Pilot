@@ -13,12 +13,21 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import com.pilot.core.permission.SensitiveFileGuard;
 import com.pilot.core.tool.ToolSupport;
 import com.pilot.core.tool.runtime.ToolArtifacts;
 import com.pilot.core.workspace.PathValidator;
 
 /** 将工具参数转换为浏览器后端的命令。 */
 public final class BrowserCommand {
+    private static final Logger LOGGER = LoggerFactory.getLogger(BrowserCommand.class);
+    private static final Set<String> SENSITIVE_UPLOAD_EXACT_NAMES =
+        Set.of(".env", "id_rsa", "id_ed25519", "id_dsa", "id_ecdsa", ".npmrc", ".netrc", ".pypirc");
+    private static final Set<String> SENSITIVE_UPLOAD_EXTENSIONS =
+        Set.of(".pem", ".key", ".p12", ".pfx", ".jks", ".keystore");
     private static final int MAX_UPLOAD_FILES = 10;
     static final long MAX_UPLOAD_FILE_BYTES = 25L * 1024L * 1024L;
     static final long MAX_UPLOAD_TOTAL_BYTES = 50L * 1024L * 1024L;
@@ -724,20 +733,80 @@ public final class BrowserCommand {
     }
 
     static boolean hasSensitiveUploadFile(Map<String, Object> args) {
+        return hasSensitiveUploadFile(args, null);
+    }
+
+    static boolean hasSensitiveUploadFile(Map<String, Object> args, PathValidator paths) {
         if (args == null) {
             return false;
         }
+        SensitiveFileGuard.WorkspaceGuard guard = paths == null ? null : SensitiveFileGuard.forWorkspace(paths.root());
         for (String raw : strings(args.get("files"))) {
-            String name = Path.of(raw.replace('\\', '/')).getFileName().toString().toLowerCase(Locale.ROOT);
-            if (name.equals(".env") || name.startsWith(".env.") || name.equals("id_rsa") || name.equals("id_ed25519")
-                || name.equals("id_dsa") || name.equals("id_ecdsa") || name.equals(".npmrc") || name.equals(".netrc")
-                || name.equals(".pypirc") || name.endsWith(".pem") || name.endsWith(".key") || name.endsWith(".p12")
-                || name.endsWith(".pfx") || name.endsWith(".jks") || name.endsWith(".keystore")
-                || name.contains("credentials") || name.contains("secret")) {
+            if (isSensitiveUploadPath(raw)) {
                 return true;
+            }
+            if (paths != null) {
+                try {
+                    Path resolved = paths.resolve(raw);
+                    if (isSensitiveUploadPath(resolved.toString())
+                        || (guard != null && guard.checkFile(raw, resolved).blocked())) {
+                        return true;
+                    }
+                } catch (RuntimeException e) {
+                    LOGGER.debug("跳过无法在工作区内解析的上传敏感性检查路径：{}", raw, e);
+                }
             }
         }
         return false;
+    }
+
+    /** 校验 upload 的全部文件均严格位于工作区内且不属于敏感文件，供本地回环自治围栏判定使用。 */
+    static boolean areAllWorkspaceNonSensitiveUploadFiles(Map<String, Object> args, PathValidator paths) {
+        if (args == null || paths == null) {
+            return false;
+        }
+        List<String> files = strings(args.get("files"));
+        if (files.isEmpty() || files.size() > MAX_UPLOAD_FILES) {
+            return false;
+        }
+        SensitiveFileGuard.WorkspaceGuard guard = SensitiveFileGuard.forWorkspace(paths.root());
+        for (String raw : files) {
+            if (isSensitiveUploadPath(raw)) {
+                return false;
+            }
+            try {
+                Path resolved = paths.resolve(raw);
+                if (isSensitiveUploadPath(resolved.toString()) || guard.checkFile(raw, resolved).blocked()) {
+                    return false;
+                }
+            } catch (RuntimeException e) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isSensitiveUploadPath(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return false;
+        }
+        if (SensitiveFileGuard.isSensitivePath(raw)) {
+            return true;
+        }
+        Path fileName = Path.of(raw.replace('\\', '/')).getFileName();
+        if (fileName == null) {
+            return false;
+        }
+        String name = fileName.toString().toLowerCase(Locale.ROOT);
+        if (SENSITIVE_UPLOAD_EXACT_NAMES.contains(name) || name.startsWith(".env.")) {
+            return true;
+        }
+        for (String ext : SENSITIVE_UPLOAD_EXTENSIONS) {
+            if (name.endsWith(ext)) {
+                return true;
+            }
+        }
+        return name.contains("credentials") || name.contains("secret");
     }
 
     static List<String> uploadSummaries(Map<String, Object> args, PathValidator paths) {
@@ -1084,6 +1153,23 @@ public final class BrowserCommand {
         String normalized = host.strip().toLowerCase(Locale.ROOT);
         return normalized.equals("localhost") || normalized.endsWith(".localhost") || normalized.equals("127.0.0.1")
             || normalized.equals("[::1]") || normalized.equals("::1") || normalized.matches("127\\.\\d+\\.\\d+\\.\\d+");
+    }
+
+    /** 是否为严格的本机回环 HTTP(S) URL（不含用户信息，且主机严格属于回环地址）。 */
+    public static boolean isLoopbackUrl(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return false;
+        }
+        try {
+            URI uri = new URI(raw.strip());
+            if (uri.getRawUserInfo() != null || uri.getUserInfo() != null) {
+                return false;
+            }
+            String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+            return ("http".equals(scheme) || "https".equals(scheme)) && isLoopbackHost(uri.getHost());
+        } catch (URISyntaxException e) {
+            return false;
+        }
     }
 
     /** 是否为非本机回环的 HTTP(S) 外网地址，用于识别针对已打开外网页面的后续交互。 */

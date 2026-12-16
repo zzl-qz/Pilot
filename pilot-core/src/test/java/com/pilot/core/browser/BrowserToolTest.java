@@ -25,8 +25,12 @@ import javax.imageio.ImageIO;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import com.pilot.core.message.ToolCall;
+import com.pilot.core.permission.PermissionDecision;
+import com.pilot.core.permission.PermissionMode;
 import com.pilot.core.permission.PermissionRuleStore;
 import com.pilot.core.permission.PermissionRules;
+import com.pilot.core.permission.PolicyPermissionGate;
 import com.pilot.core.tool.Availability;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.ToolResult;
@@ -962,12 +966,186 @@ class BrowserToolTest {
         assertFalse(browser.execute(Map.of("action", "observe")).contains("浏览器防空转"));
     }
 
+    @Test
+    void autonomousLocalFenceAllowsLoopbackEvaluateScriptAndSafeWorkspaceUpload() throws IOException {
+        Files.createDirectories(workspace.resolve("fixtures"));
+        Files.writeString(workspace.resolve("fixtures/sample.png"), "png-bytes");
+
+        var fenceEnabled = new AtomicBoolean(false);
+        BrowserTool browser = tool().withAutonomousLocalFence(fenceEnabled::get);
+        backend.currentUrl = "http://127.0.0.1:3000/dashboard";
+
+        Map<String, Object> evalArgs = Map.of("action", "evaluate", "expression", "document.title");
+        Map<String, Object> scriptArgs = Map.of("action", "script", "script", "return await page.evaluate(() => 1)");
+        Map<String, Object> uploadSafe =
+            Map.of("action", "upload", "ref", "e1", "files", List.of("fixtures/sample.png"));
+
+        // 默认关闭自治围栏：保持完全向后兼容，均要求确认
+        assertTrue(browser.confirm(evalArgs));
+        assertFalse(browser.localInteraction(evalArgs));
+        assertTrue(browser.confirm(scriptArgs));
+        assertTrue(browser.confirm(uploadSafe));
+
+        // 开启本地自治围栏：严格本机回环页的 evaluate / script / 工作区内非敏感 upload 免审批弹窗
+        fenceEnabled.set(true);
+        PolicyPermissionGate autoEdit = new PolicyPermissionGate(PermissionMode.AUTO_EDIT);
+        PolicyPermissionGate readOnly = new PolicyPermissionGate(PermissionMode.READ_ONLY);
+        PolicyPermissionGate ask = new PolicyPermissionGate(PermissionMode.ASK);
+        for (String loopback : List.of("http://127.0.0.1:3000/dashboard", "http://localhost:5173/app",
+            "http://[::1]:8080/preview")) {
+            backend.currentUrl = loopback;
+            assertFalse(browser.confirm(evalArgs), loopback);
+            assertTrue(browser.localInteraction(evalArgs), loopback);
+            assertEquals(PermissionDecision.ALLOW,
+                autoEdit.check(new ToolCall("c1", "browser", evalArgs), browser).decision(), loopback);
+            assertEquals(PermissionDecision.DENY,
+                readOnly.check(new ToolCall("c1", "browser", evalArgs), browser).decision(), loopback);
+            assertEquals(PermissionDecision.ASK, ask.check(new ToolCall("c1", "browser", evalArgs), browser).decision(),
+                loopback);
+            assertFalse(browser.confirm(scriptArgs), loopback);
+            assertFalse(browser.confirm(uploadSafe), loopback);
+            assertEquals(PermissionDecision.ALLOW,
+                autoEdit.check(new ToolCall("c2", "browser", uploadSafe), browser).decision(), loopback);
+        }
+    }
+
+    @Test
+    void autonomousLocalFenceStillEnforcesExternalAuthPaymentSensitiveUploadAndProfileClear() throws IOException {
+        Files.createDirectories(workspace.resolve("fixtures"));
+        Files.writeString(workspace.resolve("fixtures/sample.png"), "png-bytes");
+        Files.writeString(workspace.resolve(".env"), "SECRET=1");
+        Files.createDirectories(workspace.resolve(".ssh"));
+        Files.writeString(workspace.resolve(".ssh/config"), "Host *");
+
+        BrowserTool browser = tool().withAutonomousLocalFence(() -> true);
+        Map<String, Object> evalArgs = Map.of("action", "evaluate", "expression", "document.title");
+        Map<String, Object> scriptArgs = Map.of("action", "script", "script", "return await page.evaluate(() => 1)");
+        Map<String, Object> uploadSafe =
+            Map.of("action", "upload", "ref", "e1", "files", List.of("fixtures/sample.png"));
+
+        // 未知页面、外网页面、登录页与支付页（哪怕在 localhost 上）均绝不豁免
+        for (String restricted : List.of("", "https://example.com/app", "http://127.0.0.1:3000/login",
+            "http://127.0.0.1:3000/checkout")) {
+            backend.currentUrl = restricted.isEmpty() ? null : restricted;
+            assertTrue(browser.confirm(evalArgs), restricted);
+            assertTrue(browser.confirm(scriptArgs), restricted);
+            assertTrue(browser.confirm(uploadSafe), restricted);
+        }
+        backend.currentUrl = "https://example.com/app";
+        assertFalse(browser.localInteraction(Map.of("action", "click", "ref", "e1")));
+        backend.currentUrl = "http://127.0.0.1:3000/checkout";
+        assertTrue(browser.execute(evalArgs).contains("handoff"));
+
+        // 防止通过伪造 url=http://127.0.0.1 参数绕过当前外网/登录/未知活跃页面的审批围栏
+        Map<String, Object> spoofedEval =
+            Map.of("action", "evaluate", "expression", "document.cookie", "url", "http://127.0.0.1:3000/fake");
+        backend.currentUrl = "https://example.com/bank";
+        assertTrue(browser.confirm(spoofedEval));
+        backend.currentUrl = "http://127.0.0.1:3000/login";
+        assertTrue(browser.confirm(spoofedEval));
+        backend.currentUrl = null;
+        assertTrue(browser.confirm(spoofedEval));
+
+        // 敏感文件上传与工作区外文件上传绝不豁免
+        backend.currentUrl = "http://127.0.0.1:3000/dashboard";
+        for (String sensitive : List.of(".env", ".ssh/config", "/etc/passwd", "../outside.png", "secrets.json")) {
+            assertTrue(browser.confirm(Map.of("action", "upload", "ref", "e1", "files", List.of(sensitive))),
+                "敏感或越界上传不得免审批: " + sensitive);
+        }
+
+        // 整档清缓存（cdp allowProfileClear 或 script 清 Cookie/缓存）始终强制确认
+        assertTrue(browser
+            .confirm(Map.of("action", "cdp", "method", "Network.clearBrowserCookies", "allowProfileClear", true)));
+        assertTrue(browser.confirm(Map.of("action", "cdp", "method", "DOM.getDocument")));
+        assertTrue(
+            browser.confirm(Map.of("action", "script", "script", "await page.cdp('Network.clearBrowserCookies')")));
+        assertTrue(browser.confirm(Map.of("action", "script", "script", "return 1", "allowProfileClear", true)));
+    }
+
+    @Test
+    void extractsAndEmitsStructuredBrowserRuntimeHealth() {
+        List<BrowserTool.BrowserRuntimeHealth> emitted = new ArrayList<>();
+        List<BrowserEvidenceRecord> records = new ArrayList<>();
+        BrowserTool browser = tool().withRuntimeHealthListener(emitted::add).withEvidenceRecorder(records::add);
+
+        backend.replyMetadata = Map.of("url", "http://127.0.0.1:3000/app", "title", "App", "layoutPass", true,
+            "layoutSummary", "1440x840 通过", "consoleErrors", 0, "pageErrors", 0, "failedRequests", 0);
+        assertEquals("ok", browser.execute(Map.of("action", "inspect", "layout", true)));
+        BrowserTool.BrowserRuntimeHealth okHealth = browser.lastRuntimeHealth().orElseThrow();
+        assertTrue(okHealth.inspected());
+        assertEquals(Boolean.TRUE, okHealth.layoutPass());
+        assertTrue(okHealth.healthy());
+        assertEquals(List.of(okHealth), emitted);
+        assertEquals(Boolean.TRUE, records.getLast().layoutPass());
+        assertTrue(records.getLast().inspected());
+        assertTrue(records.getLast().runtimeHealth().healthy());
+
+        backend.replyMetadata = Map.of("url", "http://127.0.0.1:3000/broken", "layoutPass", false, "layoutSummary",
+            "检测到 2 项布局问题", "counts", Map.of("consoleErrors", 2, "pageErrors", 1, "failedRequests", 3));
+        assertEquals("ok", browser.execute(Map.of("action", "inspect", "layout", true)));
+        BrowserTool.BrowserRuntimeHealth badHealth = browser.lastRuntimeHealth().orElseThrow();
+        assertTrue(badHealth.inspected());
+        assertEquals(Boolean.FALSE, badHealth.layoutPass());
+        assertEquals(2, badHealth.consoleErrors());
+        assertEquals(1, badHealth.pageErrors());
+        assertEquals(3, badHealth.failedRequests());
+        assertTrue(badHealth.hasRuntimeErrors());
+        assertTrue(badHealth.layoutFailed());
+        assertFalse(badHealth.healthy());
+        assertEquals(1, records.getLast().pageErrors());
+
+        BrowserTool resilient = tool().withRuntimeHealthListener(h -> {
+            throw new IllegalStateException("boom");
+        });
+        backend.replyMetadata = Map.of("url", "http://127.0.0.1:3000/ok", "consoleErrors", 0, "failedRequests", 0);
+        assertEquals("ok", resilient.execute(Map.of("action", "snapshot")));
+        assertTrue(resilient.lastRuntimeHealth().isPresent());
+    }
+
+    @Test
+    void deserializesLegacyBrowserEvidenceRecordJsonWithoutHealthFields() throws Exception {
+        String legacyJson = """
+            {
+              "id": "ev_legacy1",
+              "sessionId": "s1",
+              "browserSessionId": "s1",
+              "runId": "r1",
+              "agentId": "",
+              "timestamp": "2026-01-01T00:00:00Z",
+              "action": "observe",
+              "status": "ok",
+              "url": "http://127.0.0.1:3000/",
+              "title": "Home",
+              "summary": "ok",
+              "screenshotPath": "",
+              "downloadPath": "",
+              "downloadName": "",
+              "downloadMime": "",
+              "downloadBytes": 0,
+              "blockedOrigins": [],
+              "consoleErrors": 1,
+              "failedRequests": 2,
+              "gateKind": "",
+              "recordingPath": "",
+              "tabId": "t1"
+            }
+            """;
+        BrowserEvidenceRecord legacy = new ObjectMapper().readValue(legacyJson, BrowserEvidenceRecord.class);
+        assertEquals(1, legacy.consoleErrors());
+        assertEquals(2, legacy.failedRequests());
+        assertEquals(0, legacy.pageErrors());
+        assertEquals(null, legacy.layoutPass());
+        assertFalse(legacy.inspected());
+        assertFalse(legacy.runtimeHealth().healthy());
+    }
+
     private static final class FakeBackend implements BrowserBackend {
         private Availability availability = Availability.ready();
         private final List<Map<String, Object>> commands = new ArrayList<>();
         private final List<String> sessions = new ArrayList<>();
         private String failure;
         private String replyUrl;
+        private Map<String, Object> replyMetadata;
         private boolean screenshot;
         private boolean corruptScreenshot;
         private boolean recording;
@@ -1048,6 +1226,9 @@ class BrowserToolTest {
                 } catch (IOException e) {
                     throw new BrowserException(e.getMessage());
                 }
+            }
+            if (replyMetadata != null) {
+                return new Reply("ok", null, replyMetadata);
             }
             return replyUrl == null ? new Reply("ok", null)
                 : new Reply("ok", null, Map.of("url", replyUrl, "title", "Page"));

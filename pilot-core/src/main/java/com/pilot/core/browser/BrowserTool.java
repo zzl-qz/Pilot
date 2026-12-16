@@ -5,12 +5,14 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
@@ -19,8 +21,12 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiPredicate;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import com.pilot.core.message.Attachment;
 import com.pilot.core.message.ToolNames;
@@ -47,6 +53,7 @@ import com.pilot.core.workspace.PathValidator;
  * 在页面里执行任意脚本（evaluate）默认每次审批，除非用户为这个站点单独记住了授权。
  */
 public final class BrowserTool extends PromptedTool implements LocalInteraction {
+    private static final Logger LOGGER = LoggerFactory.getLogger(BrowserTool.class);
     private static final Set<String> OBSERVATIONS =
         Set.of("navigate", "new_tab", "handoff", "reload", "back", "forward", "observe", "snapshot", "screenshot",
             "console", "network", "wait", "close", "text", "links", "tabs", "inspect", "resize", "record");
@@ -99,6 +106,9 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
     private BiPredicate<String, Map<String, Object>> siteTrust = (action, args) -> false;
     private Predicate<String> domainAllowed = host -> false;
     private BooleanSupplier autoApprove = () -> false;
+    private BooleanSupplier autonomousLocalFence = () -> false;
+    private Consumer<BrowserRuntimeHealth> runtimeHealthListener;
+    private volatile BrowserRuntimeHealth lastRuntimeHealth;
     private boolean allowEvaluate = true;
     private Duration handoffTimeout = HANDOFF_TIMEOUT;
     private int consecutiveBackendErrors;
@@ -158,6 +168,107 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
     public BrowserTool withAutoApprove(BooleanSupplier autoApprove) {
         this.autoApprove = autoApprove == null ? () -> false : autoApprove;
         return this;
+    }
+
+    /**
+     * 本地回环自治围栏：开启时，在严格确认目标为本机回环地址、非登录/支付页、非整档清缓存且非敏感文件的前提下，
+     * 允许本机页面的 {@code evaluate}、{@code script} 与工作区内非敏感 {@code upload} 免人工审批弹窗；
+     * 外网写操作、登录/支付页、敏感文件上传与整档清缓存始终保持严格审批或拦截。默认关闭以保持完全向后兼容。
+     */
+    public BrowserTool withAutonomousLocalFence(BooleanSupplier autonomousLocalFence) {
+        this.autonomousLocalFence = autonomousLocalFence == null ? () -> false : autonomousLocalFence;
+        return this;
+    }
+
+    /** 注册浏览器运行态健康信号回调，供完成门禁等组件直接消费结构化健康证据而不依赖脆正则猜文本。 */
+    public BrowserTool withRuntimeHealthListener(Consumer<BrowserRuntimeHealth> listener) {
+        this.runtimeHealthListener = listener;
+        return this;
+    }
+
+    /** 返回最近一次浏览器操作提取出的结构化运行态健康信号。 */
+    public Optional<BrowserRuntimeHealth> lastRuntimeHealth() {
+        return Optional.ofNullable(lastRuntimeHealth);
+    }
+
+    /**
+     * 从 sidecar 返回的 {@code metadata} 规范化提取的浏览器运行态健康证据。
+     */
+    public record BrowserRuntimeHealth(String action, String url, int consoleErrors, int pageErrors, int failedRequests,
+        Boolean layoutPass, boolean inspected, boolean observationFailed, String status, String summary,
+        Instant timestamp) {
+        public BrowserRuntimeHealth {
+            action = action == null ? "" : action.strip();
+            url = url == null ? "" : url.strip();
+            consoleErrors = Math.max(0, consoleErrors);
+            pageErrors = Math.max(0, pageErrors);
+            failedRequests = Math.max(0, failedRequests);
+            status = status == null ? "" : status.strip();
+            summary = summary == null ? "" : summary.strip();
+            timestamp = timestamp == null ? Instant.now() : timestamp;
+        }
+
+        public boolean hasRuntimeErrors() {
+            return consoleErrors > 0 || pageErrors > 0 || failedRequests > 0;
+        }
+
+        public boolean layoutFailed() {
+            return Boolean.FALSE.equals(layoutPass);
+        }
+
+        public boolean healthy() {
+            return !hasRuntimeErrors() && !observationFailed && !layoutFailed() && !"error".equals(status)
+                && !"blocked".equals(status);
+        }
+
+        /** 从 sidecar 返回的原始 metadata 规范化构造健康对象，兼容顶层计数、嵌套 runtime/counts 对象与列表形态。 */
+        public static BrowserRuntimeHealth fromMetadata(String action, String url, Map<String, Object> metadata,
+            String status, String summary, boolean inspected) {
+            Map<String, Object> meta = metadata == null ? Map.of() : metadata;
+            int consoleErrors = extractErrorCount(meta, "consoleErrors", "consoleErrorCount");
+            int pageErrors = extractErrorCount(meta, "pageErrors", "pageErrorCount");
+            int failedRequests = extractErrorCount(meta, "failedRequests", "failedRequestCount");
+            Boolean layoutPass = meta.get("layoutPass") instanceof Boolean pass ? pass : null;
+            boolean observationFailed = Boolean.TRUE.equals(meta.get("observationFailed"))
+                || BrowserEvidenceRecord.OBSERVATION_FAILED.equals(summary);
+            boolean effectiveInspected = inspected || Boolean.TRUE.equals(meta.get("inspected")) || layoutPass != null;
+            return new BrowserRuntimeHealth(action, url, consoleErrors, pageErrors, failedRequests, layoutPass,
+                effectiveInspected, observationFailed, status, summary, Instant.now());
+        }
+
+        private static int extractErrorCount(Map<String, Object> meta, String primaryKey, String altKey) {
+            int direct = readCount(meta.get(primaryKey));
+            if (direct >= 0) {
+                return direct;
+            }
+            int alt = readCount(meta.get(altKey));
+            if (alt >= 0) {
+                return alt;
+            }
+            for (String containerKey : List.of("counts", "runtime", "health", "diagnostics")) {
+                if (meta.get(containerKey) instanceof Map<?, ?> nested) {
+                    int nestedPrimary = readCount(nested.get(primaryKey));
+                    if (nestedPrimary >= 0) {
+                        return nestedPrimary;
+                    }
+                    int nestedAlt = readCount(nested.get(altKey));
+                    if (nestedAlt >= 0) {
+                        return nestedAlt;
+                    }
+                }
+            }
+            return 0;
+        }
+
+        private static int readCount(Object raw) {
+            if (raw instanceof Number n) {
+                return Math.max(0, n.intValue());
+            }
+            if (raw instanceof Collection<?> list) {
+                return list.size();
+            }
+            return -1;
+        }
     }
 
     public BrowserTool withAllowEvaluate(boolean allowEvaluate) {
@@ -313,7 +424,13 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
             return false;
         }
         String action = action(args);
-        return action != null && INTERACTIONS.contains(action);
+        if (action == null) {
+            return false;
+        }
+        if (INTERACTIONS.contains(action)) {
+            return true;
+        }
+        return "evaluate".equals(action) && autonomousLocalActionExempt(action, args, effectiveTargetUrl(args));
     }
 
     @Override
@@ -327,25 +444,31 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
             return false;
         }
         String action = action(args);
-        if ("cdp".equals(action) && Boolean.TRUE.equals(args.get("allowProfileClear"))) {
+        if (args != null && Boolean.TRUE.equals(args.get("allowProfileClear"))) {
             return true;
         }
-        if ("upload".equals(action)) {
+        if ("script".equals(action) && scriptUsesProfileClear(args)) {
             return true;
         }
         String targetUrl = effectiveTargetUrl(args);
-        if ("download".equals(action) && BrowserCommand.isSensitiveDownloadTarget(args, targetUrl)) {
+        boolean isNavigation = "navigate".equals(action) || "new_tab".equals(action);
+        if (action != null && (INTERACTIONS.contains(action) || isNavigation || "evaluate".equals(action))
+            && (BrowserCommand.isAuthUrl(targetUrl) || BrowserCommand.isPaymentUrl(targetUrl))) {
             return true;
         }
-        boolean isNavigation = "navigate".equals(action) || "new_tab".equals(action);
-        if (action != null && (INTERACTIONS.contains(action) || isNavigation)
-            && (BrowserCommand.isAuthUrl(targetUrl) || BrowserCommand.isPaymentUrl(targetUrl))) {
+        if ("upload".equals(action)) {
+            return !autonomousLocalActionExempt(action, args, targetUrl);
+        }
+        if ("download".equals(action) && BrowserCommand.isSensitiveDownloadTarget(args, targetUrl)) {
             return true;
         }
         if (isNavigation && isNonAllowlistedExternalTarget(targetUrl)) {
             return true;
         }
         if ("evaluate".equals(action)) {
+            if (autonomousLocalActionExempt(action, args, targetUrl)) {
+                return false;
+            }
             // 用户为「这个动作 + 这个站点」记住过授权时不再逐次审批
             return !trustedFor(action, args);
         }
@@ -353,9 +476,49 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
             return !trustedFor("evaluate", args);
         }
         if ("script".equals(action) && scriptUsesUnsafeApi(args)) {
+            if (autonomousLocalActionExempt(action, args, targetUrl)) {
+                return false;
+            }
             return !trustedFor("evaluate", args);
         }
         return "download".equals(action) && isExternalCall(args);
+    }
+
+    private boolean isAutonomousLocalFenceTarget(Map<String, Object> args, String targetUrl) {
+        if (!autonomousLocalFence.getAsBoolean() || external(args) || !isSafeAutonomousLoopbackUrl(targetUrl)) {
+            return false;
+        }
+        if (args != null && Boolean.TRUE.equals(args.get("allowProfileClear"))) {
+            return false;
+        }
+        // evaluate/script/upload 均作用于当前活跃页面；必须以运行时观测到的 liveUrl 为准，防止调用方伪造 url 参数绕过外网/登录/支付页围栏
+        String liveUrl = backend.currentUrl(sessionId);
+        return isSafeAutonomousLoopbackUrl(liveUrl);
+    }
+
+    private static boolean isSafeAutonomousLoopbackUrl(String url) {
+        if (url == null || url.isBlank()) {
+            return false;
+        }
+        return BrowserCommand.isLoopbackUrl(url) && !BrowserCommand.isExternalUrl(url)
+            && !BrowserCommand.isPaymentUrl(url) && !BrowserCommand.isAuthUrl(url);
+    }
+
+    private boolean autonomousLocalActionExempt(String action, Map<String, Object> args, String targetUrl) {
+        if (!isAutonomousLocalFenceTarget(args, targetUrl)) {
+            return false;
+        }
+        if ("evaluate".equals(action)) {
+            return allowEvaluate;
+        }
+        if ("script".equals(action)) {
+            return !scriptUsesProfileClear(args);
+        }
+        if ("upload".equals(action)) {
+            return !BrowserCommand.hasSensitiveUploadFile(args, paths)
+                && BrowserCommand.areAllWorkspaceNonSensitiveUploadFiles(args, paths);
+        }
+        return false;
     }
 
     private boolean isNonAllowlistedExternalTarget(String targetUrl) {
@@ -426,7 +589,7 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
             if (!files.isEmpty()) {
                 sb.append("- 上传文件：").append(String.join("、", files)).append('\n');
             }
-            if (BrowserCommand.hasSensitiveUploadFile(args)) {
+            if (BrowserCommand.hasSensitiveUploadFile(args, paths)) {
                 sb.append("- 风险提示：包含疑似敏感本地文件（如环境变量或密钥文件），确认是否允许上传。\n");
             } else {
                 sb.append("- 风险提示：文件上传属于敏感操作，即使在自动模式下也需要人工确认。\n");
@@ -860,11 +1023,27 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
     }
 
     private String recordEvidence(EvidenceSource source, String status, String summary, String screenshotPath) {
+        Map<String, Object> meta = source.metadata();
+        boolean inspected = "inspect".equals(source.action()) && !"error".equals(status) && !"blocked".equals(status);
+        String shortSummary = summary == null ? "" : summary.strip();
+        if (shortSummary.length() > 360) {
+            shortSummary = shortSummary.substring(0, 360) + "…";
+        }
+        BrowserRuntimeHealth health =
+            BrowserRuntimeHealth.fromMetadata(source.action(), source.url(), meta, status, shortSummary, inspected);
+        lastRuntimeHealth = health;
+        Consumer<BrowserRuntimeHealth> listener = runtimeHealthListener;
+        if (listener != null) {
+            try {
+                listener.accept(health);
+            } catch (RuntimeException e) {
+                LOGGER.debug("浏览器运行态健康回调执行失败", e);
+            }
+        }
         if (evidenceRecorder == null) {
             return "";
         }
         try {
-            Map<String, Object> meta = source.metadata();
             String dlPath = "";
             String dlName = "";
             String dlMime = "";
@@ -879,12 +1058,6 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
             }
             List<String> blocked = meta.get("blockedOrigins") instanceof List<?> list
                 ? list.stream().map(String::valueOf).toList() : List.of();
-            int consoleErrors = meta.get("consoleErrors") instanceof Number n ? n.intValue() : 0;
-            int failedRequests = meta.get("failedRequests") instanceof Number n ? n.intValue() : 0;
-            String shortSummary = summary == null ? "" : summary.strip();
-            if (shortSummary.length() > 360) {
-                shortSummary = shortSummary.substring(0, 360) + "…";
-            }
             String recPath = "";
             if (meta.get("recording") instanceof Map<?, ?> rec) {
                 recPath = str(rec.get("path"));
@@ -894,10 +1067,10 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
                 tabId = str(meta.get("activeTabId"));
             }
             String evidenceId = "ev_" + UUID.randomUUID().toString().substring(0, 12);
-            evidenceRecorder
-                .record(new BrowserEvidenceRecord(evidenceId, parentSessionId, sessionId, runId, agentId, Instant.now(),
-                    source.action(), status, source.url(), source.title(), shortSummary, screenshotPath, dlPath, dlName,
-                    dlMime, dlBytes, blocked, consoleErrors, failedRequests, source.gateKind(), recPath, tabId));
+            evidenceRecorder.record(new BrowserEvidenceRecord(evidenceId, parentSessionId, sessionId, runId, agentId,
+                health.timestamp(), source.action(), status, source.url(), source.title(), shortSummary, screenshotPath,
+                dlPath, dlName, dlMime, dlBytes, blocked, health.consoleErrors(), health.failedRequests(),
+                source.gateKind(), recPath, tabId, health.pageErrors(), health.layoutPass(), health.inspected()));
             return evidenceId;
         } catch (RuntimeException ignored) {
             // 证据记录异常不阻断工具主执行
@@ -952,6 +1125,19 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
     private static boolean scriptUsesUnsafeApi(Map<String, Object> args) {
         String code = ToolSupport.stringArg(args, "script");
         return code != null && (code.contains(".evaluate(") || code.contains(".cdp("));
+    }
+
+    private static boolean scriptUsesProfileClear(Map<String, Object> args) {
+        if (args != null && Boolean.TRUE.equals(args.get("allowProfileClear"))) {
+            return true;
+        }
+        String code = ToolSupport.stringArg(args, "script");
+        if (code == null) {
+            return false;
+        }
+        String lower = code.toLowerCase(Locale.ROOT);
+        return lower.contains("clearbrowsercookies") || lower.contains("clearbrowsercache")
+            || lower.contains("cleardatafororigin") || lower.contains("allowprofileclear");
     }
 
     private BrowserBackend.Reply describeQuietly() {
