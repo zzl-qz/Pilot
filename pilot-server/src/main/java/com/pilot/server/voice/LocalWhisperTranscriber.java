@@ -9,6 +9,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -44,6 +45,8 @@ public class LocalWhisperTranscriber {
     static final int MAX_OUTPUT_BYTES = 256 * 1024;
     static final int MAX_STDERR_BYTES = 16 * 1024;
     private static final int MAX_TEXT_CHARS = 20_000;
+    private static final Pattern CLI_METACHARS = Pattern.compile("[&|<>^%!;$`\"'()\\r\\n\\x00]+");
+    private static final Pattern BATCH_UNSAFE_ARG = Pattern.compile("[&|<>^%!;\"\\r\\n\\x00]");
     private static final Set<String> ALLOWED_EXTENSIONS = Set.of("webm", "mp4", "ogg", "wav");
     private static final List<String> PREFERRED_GGML_MODELS =
         List.of("ggml-small.bin", "ggml-base.bin", "ggml-medium.bin", "ggml-tiny.bin");
@@ -77,7 +80,7 @@ public class LocalWhisperTranscriber {
         }
     }
 
-    private record ResolvedEngine(EngineKind kind, Path binary, String model) {
+    record ResolvedEngine(EngineKind kind, Path binary, String model) {
     }
 
     record SearchEnvironment(Path tempBaseDir, List<Path> searchDirs, List<Path> modelSearchDirs) {
@@ -202,45 +205,27 @@ public class LocalWhisperTranscriber {
         String contextPrompt) {
         String safePrompt = sanitizeCliPrompt(contextPrompt);
         List<String> argv = new ArrayList<>();
-        argv.add(engine.binary().toString());
         if (engine.kind() == EngineKind.WHISPER_CPP) {
-            argv.add("-m");
-            argv.add(engine.model());
-            argv.add("-f");
-            argv.add(audioFile.toString());
-            argv.add("-nt");
-            argv.add("-otxt");
-            argv.add("-of");
-            argv.add(outputPrefix.toString());
-            argv.add("-l");
-            argv.add(language);
+            argv.addAll(List.of(engine.binary().toString(), "-m", engine.model(), "-f", audioFile.toString(), "-nt",
+                "-otxt", "-of", outputPrefix.toString(), "-l", language));
             if (!safePrompt.isEmpty()) {
-                argv.add("--prompt");
-                argv.add(safePrompt);
+                argv.addAll(List.of("--prompt", safePrompt));
             }
         } else {
-            argv.add(audioFile.toString());
-            argv.add("--model");
-            argv.add(engine.model());
-            argv.add("--output_format");
-            argv.add("txt");
-            argv.add("--output_dir");
-            argv.add(workDir.toString());
-            argv.add("--fp16");
-            argv.add("False");
+            argv.addAll(List.of(engine.binary().toString(), audioFile.toString(), "--model", engine.model(),
+                "--output_format", "txt", "--output_dir", workDir.toString(), "--fp16", "False"));
             if (!"auto".equalsIgnoreCase(language)) {
-                argv.add("--language");
-                argv.add(language);
+                argv.addAll(List.of("--language", language));
             }
             if (!safePrompt.isEmpty()) {
-                argv.add("--initial_prompt");
-                argv.add(safePrompt);
+                argv.addAll(List.of("--initial_prompt", safePrompt));
             }
         }
         return List.copyOf(argv);
     }
 
     private ExecutionOutput executeBounded(List<String> argv, Path workDir) throws IOException {
+        validateBatchArguments(argv);
         ProcessBuilder builder = new ProcessBuilder(argv);
         builder.directory(workDir.toFile());
         Process process = builder.start();
@@ -260,17 +245,12 @@ public class LocalWhisperTranscriber {
         try {
             finished = process.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS);
         } catch (InterruptedException e) {
-            process.destroyForcibly();
+            terminateProcessTree(process);
             Thread.currentThread().interrupt();
             throw new VoiceService.VoiceException("本地语音转写已取消");
         }
         if (!finished) {
-            process.destroyForcibly();
-            try {
-                process.waitFor(2, TimeUnit.SECONDS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
+            terminateProcessTree(process);
             joinQuietly(outThread);
             joinQuietly(errThread);
             return new ExecutionOutput(-1, true, stdoutRef.get(), stderrRef.get());
@@ -278,6 +258,37 @@ public class LocalWhisperTranscriber {
         joinQuietly(outThread);
         joinQuietly(errThread);
         return new ExecutionOutput(process.exitValue(), false, stdoutRef.get(), stderrRef.get());
+    }
+
+    /** 先递归终止子进程树再终止主进程，避免 Windows wrapper / 子进程残留锁住临时目录。 */
+    private static void terminateProcessTree(Process process) {
+        try {
+            process.descendants().forEach(ProcessHandle::destroyForcibly);
+        } catch (RuntimeException e) {
+            log.debug("清理本地 Whisper 子进程树异常（继续终止主进程）: {}", e.getMessage());
+        }
+        process.destroyForcibly();
+        try {
+            process.waitFor(2, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** 防御 Windows BatBadBut（CVE-2024-24576）：调用 .cmd/.bat 时拒绝任何含 cmd.exe 元字符的参数。 */
+    static void validateBatchArguments(List<String> argv) {
+        if (argv == null || argv.isEmpty()) {
+            return;
+        }
+        String exe = argv.getFirst().toLowerCase(Locale.ROOT);
+        if (!exe.endsWith(".cmd") && !exe.endsWith(".bat")) {
+            return;
+        }
+        for (int i = 1; i < argv.size(); i++) {
+            String arg = argv.get(i);
+            Checks.isTrue(arg == null || !BATCH_UNSAFE_ARG.matcher(arg).find(),
+                () -> new VoiceService.VoiceException("本地 Whisper 批处理参数包含不安全的命令行元字符，已拒绝执行"));
+        }
     }
 
     private static String extractText(Path expectedTxt, ExecutionOutput exec) throws IOException {
@@ -343,19 +354,23 @@ public class LocalWhisperTranscriber {
             dedicated.add(Path.of(home, ".pilot", "whisper"));
         }
         if (HostOs.isWindows()) {
-            String localAppData = System.getenv("LOCALAPPDATA");
-            if (localAppData != null && !localAppData.isBlank()) {
-                dedicated.add(Path.of(localAppData, "Programs", "whisper.cpp"));
-            }
-            String programFiles = System.getenv("ProgramFiles");
-            if (programFiles != null && !programFiles.isBlank()) {
-                dedicated.add(Path.of(programFiles, "whisper.cpp"));
-            }
+            addWindowsWhisperDirs(dedicated);
         } else {
             dedicated.add(Path.of("/opt/homebrew/opt/whisper-cpp/bin"));
             dedicated.add(Path.of("/usr/local/opt/whisper-cpp/bin"));
         }
         return findOnDirs(dedicated, "main");
+    }
+
+    private static void addWindowsWhisperDirs(Collection<Path> target) {
+        String localAppData = System.getenv("LOCALAPPDATA");
+        if (localAppData != null && !localAppData.isBlank()) {
+            target.add(Path.of(localAppData, "Programs", "whisper.cpp"));
+        }
+        String programFiles = System.getenv("ProgramFiles");
+        if (programFiles != null && !programFiles.isBlank()) {
+            target.add(Path.of(programFiles, "whisper.cpp"));
+        }
     }
 
     private static Path findOnDirs(List<Path> dirs, String name) {
@@ -457,24 +472,14 @@ public class LocalWhisperTranscriber {
         }
         String home = System.getProperty("user.home", "");
         if (HostOs.isWindows()) {
-            String localAppData = System.getenv("LOCALAPPDATA");
-            if (localAppData != null && !localAppData.isBlank()) {
-                dirs.add(Path.of(localAppData, "Programs", "whisper.cpp"));
-            }
-            String programFiles = System.getenv("ProgramFiles");
-            if (programFiles != null && !programFiles.isBlank()) {
-                dirs.add(Path.of(programFiles, "whisper.cpp"));
-            }
-            if (!home.isBlank()) {
-                dirs.add(Path.of(home, ".local", "bin"));
-            }
+            addWindowsWhisperDirs(dirs);
         } else {
             dirs.add(Path.of("/opt/homebrew/bin"));
             dirs.add(Path.of("/usr/local/bin"));
             dirs.add(Path.of("/usr/bin"));
-            if (!home.isBlank()) {
-                dirs.add(Path.of(home, ".local", "bin"));
-            }
+        }
+        if (!home.isBlank()) {
+            dirs.add(Path.of(home, ".local", "bin"));
         }
         return List.copyOf(dirs);
     }
@@ -514,8 +519,13 @@ public class LocalWhisperTranscriber {
         return value.matches("[A-Za-z-]{2,16}") ? value : "auto";
     }
 
-    private static String sanitizeCliPrompt(String rawPrompt) {
+    static String sanitizeCliPrompt(String rawPrompt) {
         String safe = VoiceContextBuilder.sanitizePrompt(rawPrompt);
+        if (safe.isEmpty()) {
+            return "";
+        }
+        // 剥离所有 POSIX shell 与 Windows cmd.exe 元字符，彻底阻断 .cmd/.bat（BatBadBut）与参数注入
+        safe = CLI_METACHARS.matcher(safe).replaceAll(" ").replaceAll("\\s+", " ").strip();
         if (safe.isEmpty()) {
             return "";
         }

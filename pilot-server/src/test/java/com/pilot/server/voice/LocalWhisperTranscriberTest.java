@@ -98,11 +98,34 @@ class LocalWhisperTranscriberTest {
             new LocalWhisperTranscriber.SearchEnvironment(workTmp, List.of(binDir), List.of(modelDir)));
 
         Path marker = tempRoot.resolve("injected-marker.txt");
-        String maliciousPrompt = "--bad-flag $(touch " + marker + "); touch " + marker + " && `touch " + marker + "`";
+        String maliciousPrompt = "--bad-flag & && | < > ^ %PATH% !VAR! $(touch " + marker + "); touch " + marker
+            + " && `touch " + marker + "` \"quoted\"";
+
+        // 1. buildCommand 直接验证跨平台（含 Windows .cmd/.bat）参数数组与元字符彻底净化
+        List<String> argv = transcriber.buildCommand(
+            new LocalWhisperTranscriber.ResolvedEngine(LocalWhisperTranscriber.EngineKind.WHISPER_CPP,
+                binDir.resolve("whisper-cli.cmd"), modelDir.resolve("ggml-base.bin").toString()),
+            workTmp.resolve("recording.wav"), workTmp.resolve("transcript"), workTmp, maliciousPrompt);
+        int promptIdx = argv.indexOf("--prompt");
+        assertTrue(promptIdx > 0 && promptIdx + 1 < argv.size(), "buildCommand 应包含 --prompt 参数：" + argv);
+        String sanitizedArg = argv.get(promptIdx + 1);
+        assertTrue(sanitizedArg.startsWith("Context: --bad-flag"), sanitizedArg);
+        for (String forbidden : List.of("&", "|", "<", ">", "^", "%", "!", ";", "$", "(", ")", "`", "\"")) {
+            assertFalse(sanitizedArg.contains(forbidden),
+                "净化后的命令行提示词绝不能保留 shell/cmd.exe 元字符 " + forbidden + "：" + sanitizedArg);
+        }
+        // .cmd/.bat 批处理调用发现任何未净化危险参数时必须 fail-closed 拒绝
+        assertThrows(VoiceService.VoiceException.class,
+            () -> LocalWhisperTranscriber.validateBatchArguments(List.of("whisper-cli.cmd", "--prompt", "a && calc")));
+        assertThrows(VoiceService.VoiceException.class,
+            () -> LocalWhisperTranscriber.validateBatchArguments(List.of("whisper-cli.bat", "--prompt", "%TEMP%")));
+
+        // 2. 真实子进程执行验证：绝不触发 shell/cmd.exe 注入且临时目录零残留
         String out = transcriber.transcribe("ECHO_PROMPT".getBytes(StandardCharsets.UTF_8), "wav", maliciousPrompt);
 
-        assertFalse(Files.exists(marker), "提示词中的 shell 注入载荷绝不能被执行");
+        assertFalse(Files.exists(marker), "提示词中的 shell/cmd.exe 注入载荷绝不能被执行");
         assertTrue(out.startsWith("Context: --bad-flag"), "以 '-' 开头的提示词应添加安全前缀避免被当作参数选项：" + out);
+        assertFalse(out.contains("&&") || out.contains("|") || out.contains("%") || out.contains("$"), out);
         assertTempDirEmpty(workTmp);
 
         VoiceService.VoiceException crash = assertThrows(VoiceService.VoiceException.class,
