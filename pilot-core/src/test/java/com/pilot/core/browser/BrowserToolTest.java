@@ -1053,13 +1053,17 @@ class BrowserToolTest {
                 "敏感或越界上传不得免审批: " + sensitive);
         }
 
-        // 整档清缓存（cdp allowProfileClear 或 script 清 Cookie/缓存）始终强制确认
+        // 整档清缓存与任何脚本内 CDP 调用（含动态拼接绕过）及禁 evaluate 时均强制确认
         assertTrue(browser
             .confirm(Map.of("action", "cdp", "method", "Network.clearBrowserCookies", "allowProfileClear", true)));
         assertTrue(browser.confirm(Map.of("action", "cdp", "method", "DOM.getDocument")));
-        assertTrue(
-            browser.confirm(Map.of("action", "script", "script", "await page.cdp('Network.clearBrowserCookies')")));
+        assertTrue(browser.confirm(Map.of("action", "script", "script", "await page.cdp('DOM.getDocument')")));
+        assertTrue(browser
+            .confirm(Map.of("action", "script", "script", "await page.cdp('Network.' + 'clearBrowserCookies')")));
         assertTrue(browser.confirm(Map.of("action", "script", "script", "return 1", "allowProfileClear", true)));
+        BrowserTool noEval = tool().withAllowEvaluate(false).withAutonomousLocalFence(() -> true);
+        assertTrue(noEval.confirm(evalArgs));
+        assertTrue(noEval.confirm(scriptArgs));
     }
 
     @Test

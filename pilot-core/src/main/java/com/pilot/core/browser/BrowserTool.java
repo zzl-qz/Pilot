@@ -512,7 +512,7 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
             return allowEvaluate;
         }
         if ("script".equals(action)) {
-            return !scriptUsesProfileClear(args);
+            return allowEvaluate && !scriptUsesCdp(args) && !scriptUsesProfileClear(args);
         }
         if ("upload".equals(action)) {
             return !BrowserCommand.hasSensitiveUploadFile(args, paths)
@@ -1124,7 +1124,12 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
 
     private static boolean scriptUsesUnsafeApi(Map<String, Object> args) {
         String code = ToolSupport.stringArg(args, "script");
-        return code != null && (code.contains(".evaluate(") || code.contains(".cdp("));
+        return (code != null && code.contains(".evaluate(")) || scriptUsesCdp(args);
+    }
+
+    private static boolean scriptUsesCdp(Map<String, Object> args) {
+        String code = ToolSupport.stringArg(args, "script");
+        return code != null && code.contains(".cdp(");
     }
 
     private static boolean scriptUsesProfileClear(Map<String, Object> args) {
