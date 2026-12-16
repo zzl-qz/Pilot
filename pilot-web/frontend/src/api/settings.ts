@@ -9,6 +9,7 @@ import type {
   WebSearchTestRequest,
 } from "../types/api.js";
 import type { BackgroundConfig } from "../lib/background.js";
+import type { AutonomySettingsPayload } from "../types/coordination.js";
 import type * as S from "../types/server.js";
 import {
   apiFetch,
@@ -78,6 +79,10 @@ export const settingsApi = {
       '/api/settings/budget',
       jsonBody('PUT', body),
     ),
+  autonomySettings: (signal?: AbortSignal) =>
+    apiJson<AutonomySettingsPayload>('/api/settings/autonomy', { signal }),
+  saveAutonomySettings: (body: AutonomySettingsPayload) =>
+    apiJson<AutonomySettingsPayload>('/api/settings/autonomy', jsonBody('PUT', body)),
   /** 工作区 .pilot/settings.json 的 allow/deny/ask 规则；每次请求都重新读盘，改完立即生效。 */ permissionRules:
     (workspace: string, signal?: AbortSignal) =>
       apiJson<ApiResults['permissionRules']>(

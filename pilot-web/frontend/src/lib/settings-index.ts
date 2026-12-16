@@ -82,6 +82,11 @@ const RAW_CONTROLS: readonly RawControlEntry[] = [
   ['permission-completion', 'permission', '权限与模式', '严格收尾门禁', '控制代码改动完成后是否强制要求测试与检查通过再交付', ['completion', '门禁', '校验', '收尾', '测试通过'], '严格收尾门禁', '#completion-gate-options'],
   ['permission-sandbox', 'permission', '权限与模式', 'OS 级命令沙箱隔离', '开启 macOS Seatbelt / Linux bubblewrap / Windows 受限令牌沙箱', ['sandbox', 'Seatbelt', 'bubblewrap', '受限令牌', '隔离'], '命令沙箱', '#sandbox-options'],
 
+  // 自治与看门狗 (autonomy)
+  ['autonomy-auto-resume', 'autonomy', '自治与看门狗', '重启后自动续跑 Goal 任务', '控制进程重启后是否自动恢复中断的 Goal 任务（受 3 次/快速崩溃熔断保护）', ['autoResumeGoals', 'Goal', '续跑', '熔断', '无人值守', '重启'], '重启后自动续跑 Goal 任务', '#autonomy-auto-resume-goals'],
+  ['autonomy-watchdog', 'autonomy', '自治与看门狗', '看门狗定时巡检与主会话唤醒', '启停看门狗后台定时巡检及子会话完成/异常时自动唤醒主会话', ['watchdog', '看门狗', 'watchdogEnabled', 'autoWakeMaster', '自动唤醒', '巡检'], '看门狗定时巡检', '#autonomy-watchdog-enabled'],
+  ['autonomy-thresholds', 'autonomy', '自治与看门狗', '巡检周期与停滞超时参数', '配置看门狗巡检周期（5–300 秒）与委派任务停滞超时（30–3600 秒）', ['watchdogIntervalMs', 'stallTimeoutSeconds', '巡检周期', '停滞超时'], '巡检与停滞超时参数', '#autonomy-watchdog-interval'],
+
   // 技能 (skills)
   ['skills-manage', 'skills', '技能', '常驻技能与内置技能库', '搜索、预览 SKILL.md，设置内置技能常驻/按需或启停个人技能', ['skill', '斜杠命令', '常驻', '按需', '启用', '禁用', 'SKILL.md'], '技能管理', '#skills-search'],
   ['skills-install', 'skills', '技能', '安装与卸载外部技能', '从 Git 仓库或本机目录安装外部技能到项目级或用户级目录', ['install', 'git', '本地路径', '卸载技能'], '安装技能', '#skills-install-open'],

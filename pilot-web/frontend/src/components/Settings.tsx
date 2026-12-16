@@ -30,6 +30,7 @@ import { LocalServicesList } from "./model/LocalServicesList.js";
 import { ModelRuntimeSettings } from "./model/ModelRuntimeSettings.jsx";
 import { VoiceSettings } from "./model/VoiceSettingsSection.js";
 import { PermissionSettings } from "./settings/PermissionSettings.js";
+import { AutonomyWatchdogSettings } from "./settings/AutonomyWatchdogSettings.js";
 import { AlertSettings } from "./settings/AlertSettings.js";
 import { BackgroundSettings } from "./settings/BackgroundSettings.js";
 import { SkillsSettings } from "./settings/SkillsSettings.js";
@@ -85,6 +86,7 @@ export const SECTION_GROUPS: readonly SettingsGroup[] = [
     label: '工作流',
     items: [
       { id: 'permission', label: '权限与模式', icon: 'shield', description: '一键切换工作模式组合，或按需微调权限档位、规则与安全隔离。', keywords: ['自动', '只读', '审批', '门禁', '放行', '规则', '收尾', '组合', '预设'], Content: PermissionSettings },
+      { id: 'autonomy', label: '自治与看门狗', icon: 'pulse', description: '配置重启自动续跑 Goal、看门狗定时巡检周期、停滞超时与子会话自动唤醒主会话。', keywords: ['自治', '无人值守', '看门狗', 'watchdog', 'Goal', '续跑', '熔断', '巡检', '停滞', '自动唤醒', '委派'], Content: AutonomyWatchdogSettings },
       { id: 'skills', label: '技能', icon: 'skill', description: '管理常驻技能、按需内置技能库与外部技能安装。', keywords: ['斜杠', '按需', '内置', '安装', '常驻', 'SKILL'], Content: SkillsSettings },
       { id: 'plugins', label: '插件包', icon: 'plug', description: '统一安装、启停与卸载打包 skills / agents / rules / mcp / hooks 的插件目录包。', keywords: ['插件', 'plugin', 'bundle', '五件套', 'hooks', 'rules', '安装', '启停'], Content: PluginsSettings },
       { id: 'mcp', label: 'MCP', icon: 'plug', description: '管理 MCP 服务器与信任关系，接入外部工具。', keywords: ['服务器', '信任', 'stdio', 'HTTP', '外部工具', 'JSON'], Content: McpSettings },
