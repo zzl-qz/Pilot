@@ -183,11 +183,13 @@ final class GoalE2eEvidence {
             if (!ToolNames.BROWSER.equals(evidence.tool()) && !ToolNames.BROWSER_AGENT.equals(evidence.tool())) {
                 continue;
             }
-            String result = Objects.toString(evidence.result(), "");
-            if (BROWSER_UNAVAILABLE_PATTERN.matcher(result).find()) {
-                unavailable = true;
-            } else if (GoalEvidence.successfulEvidence(evidence)) {
+            if (GoalEvidence.successfulEvidence(evidence)) {
                 unavailable = false;
+                continue;
+            }
+            String result = Objects.toString(evidence.result(), "");
+            if (isFailedEvidenceStatus(evidence.status()) && BROWSER_UNAVAILABLE_PATTERN.matcher(result).find()) {
+                unavailable = true;
             }
         }
         return unavailable;

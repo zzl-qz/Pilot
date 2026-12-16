@@ -123,5 +123,18 @@ class GoalEvidenceTest {
         var recovered = new TaskControlService.Evidence("b4", ToolNames.BROWSER, "observe", "页面已加载正常", "v1", null,
             EvidenceStatus.SUCCESS.name(), "v1", "v1", 4L, "b:4");
         assertFalse(GoalEvidence.isBrowserToolUnavailable(List.of(unavailable, recovered)));
+
+        // 成功执行的 browser observe 正文或 consoleErrors 中即使出现“浏览器不可用 / chromium not found”，
+        // 也绝不能误判工具不可用从而绕过门禁
+        var successPageMentioningUnavailable = new TaskControlService.Evidence("b5", ToolNames.BROWSER, "observe",
+            "{\"title\":\"帮助文档：浏览器不可用排查\",\"consoleErrors\":[\"Chromium not found in mock banner\"]}", "v1", null,
+            EvidenceStatus.SUCCESS.name(), "v1", "v1", 5L, "b:5");
+        assertFalse(GoalEvidence.isBrowserToolUnavailable(List.of(successPageMentioningUnavailable)),
+            "SUCCESS 状态的浏览器观测正文提及不可用关键字时不得误判工具不可用");
+        assertFalse(GoalEvidence.isBrowserToolUnavailable(List.of(unavailable, successPageMentioningUnavailable)),
+            "后续浏览器调用已 SUCCESS 时应清除先前的不可用标记");
+        assertNotNull(
+            GoalEvidence.browserRuntimeVerificationGap(mapper, List.of(successPageMentioningUnavailable), "v1"),
+            "含 consoleErrors 的 SUCCESS 观测仍必须被门禁拦截");
     }
 }

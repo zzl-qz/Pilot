@@ -1230,7 +1230,8 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
     }
 
     private String uiWebApiVerificationGap(TaskControlService.Execution state, String currentVersion) {
-        if (GoalEvidence.hasPassingCurrentE2eTest(state.evidence(), currentVersion)) {
+        if (!hasUnrecoveredBrowserFailureAtVersion(state, currentVersion)
+            && GoalEvidence.hasPassingCurrentE2eTest(state.evidence(), currentVersion)) {
             return null;
         }
         return GoalEvidence.browserRuntimeVerificationGap(mapper, state.evidence(), currentVersion);

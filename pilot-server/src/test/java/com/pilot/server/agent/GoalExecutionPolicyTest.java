@@ -2003,4 +2003,37 @@ class GoalExecutionPolicyTest {
         assertNull(noBrowser.review(history, Set.of("src/main/java/com/demo/OrderController.java"), List.of()));
         assertEquals("VERIFIED", tasks.load("s").execution().phase());
     }
+
+    @Test
+    void passingE2eTestCannotMaskUnrecoveredCurrentVersionBrowserFailure() throws Exception {
+        Path uiDir = root.resolve("frontend/src");
+        Files.createDirectories(uiDir);
+        Files.writeString(uiDir.resolve("Cart.tsx"), "export const Cart = () => <div/>;");
+
+        GoalExecutionPolicy policy = policy((messages, tools) -> complete(), 20).withExplicitGoal(true, "修复购物车渲染异常")
+            .withAvailableTools(Set.of("read_file", "edit_file", "run_command", "browser"));
+        policy.beforeRequest(history);
+        observe(policy, "edit_file", "frontend/src/Cart.tsx", "updated", null);
+        check(policy, "npm test", ".", 0);
+
+        // 当前版本观测到真实控制台错误（且即使正文含“浏览器不可用”也不应触发工具不可用降级）
+        ToolCall failingObserve = new ToolCall("b-console-fail", ToolNames.BROWSER, Map.of("action", "observe"));
+        policy.beforeTool(failingObserve);
+        policy.observed(failingObserve, new ToolExecutor.Outcome(ToolNames.BROWSER,
+            "{\"title\":\"浏览器不可用提示页\",\"consoleErrors\":[\"TypeError: cart.items is undefined\"]}", null, null));
+
+        // 同版本跑通 E2E 命令也不能掩盖已观测到的未修复浏览器运行时故障
+        check(policy, "npx playwright test", ".", 0);
+        String gap = policy.review(history, Set.of("frontend/src/Cart.tsx"), List.of());
+        assertNotNull(gap, "当前版本存在未修复的浏览器运行时报错时，通过的 E2E 命令不得将其掩盖放行");
+        assertTrue(tasks.load("s").execution().gap().contains("控制台/网络错误"), tasks.load("s").execution().gap());
+
+        // 重新干净 observe 后才允许放行 VERIFIED
+        ToolCall cleanObserve = new ToolCall("b-console-ok", ToolNames.BROWSER, Map.of("action", "observe"));
+        policy.beforeTool(cleanObserve);
+        policy.observed(cleanObserve, new ToolExecutor.Outcome(ToolNames.BROWSER,
+            "{\"title\":\"购物车\",\"consoleErrors\":[],\"networkErrors\":[]}", null, null));
+        assertNull(policy.review(history, Set.of(), List.of()));
+        assertEquals("VERIFIED", tasks.load("s").execution().phase());
+    }
 }
