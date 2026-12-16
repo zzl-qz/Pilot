@@ -393,4 +393,55 @@ class PilotNativeBridgeTest {
             PilotNativeLibrary.resetForTests();
         }
     }
+
+    @Test
+    void phase2GitNlpAndShellBridgesWorkEndToEndOverFfm() throws Exception {
+        Assumptions.assumeTrue(PilotNativeLibrary.isAvailable(), "未构建 pilot_core_native 动态库时跳过 Phase-2 原生实测");
+
+        // 1. Phase-2 in-process Git ops: status_porcelain / log_recent / worktrees / working_diff
+        Path repoDir = Path.of("").toAbsolutePath().normalize();
+        var status = PilotNativeGit.statusPorcelain(repoDir, 200, true).orElseThrow();
+        assertTrue(status.gitRepo());
+        assertTrue(status.hasHead());
+        var log = PilotNativeGit.logRecent(repoDir, 5).orElseThrow();
+        assertTrue(log.gitRepo());
+        assertFalse(log.commits().isEmpty());
+        var worktrees = PilotNativeGit.worktrees(repoDir).orElseThrow();
+        assertTrue(worktrees.gitRepo());
+        assertFalse(worktrees.worktrees().isEmpty());
+        var workingDiff = PilotNativeGit.workingDiff(repoDir, List.of(), "head", 3).orElseThrow();
+        assertTrue(workingDiff.gitRepo());
+
+        // 2. Phase-2 Tantivy persistent hybrid index ops: index_upsert / hybrid_search / index_delete
+        Path idxDir = workspace.resolve("tantivy-e2e");
+        int indexed = PilotNativeNlp.indexUpsert(idxDir, "bridge-e2e",
+            List.of(new PilotNativeNlp.IndexDoc("doc-pay", "PaymentGateway 超时重试策略",
+                "Handling retrying network timeouts with exponential backoff.", "project", "2026-12-16")))
+            .orElseThrow();
+        assertEquals(1, indexed);
+        var hits = PilotNativeNlp.hybridSearch(idxDir, "bridge-e2e", "gateway retry 超时", 5, "project").orElseThrow();
+        assertEquals(1, hits.size());
+        assertEquals("doc-pay", hits.getFirst().id());
+        assertTrue(hits.getFirst().score() > 0.0);
+        int deleted = PilotNativeNlp.indexDelete(idxDir, "bridge-e2e", List.of("doc-pay")).orElseThrow();
+        assertEquals(1, deleted);
+        var afterDelete = PilotNativeNlp.hybridSearch(idxDir, "bridge-e2e", "gateway retry", 5).orElseThrow();
+        assertTrue(afterDelete.isEmpty());
+
+        // 3. Phase-2 PowerShell AST + safe multiline readonly ops
+        var psSafe = PilotNativeShell
+            .analyze("Get-Location\nGet-ChildItem src\ngit status -s", PilotNativeShell.SHELL_POWERSHELL).orElseThrow();
+        assertEquals(PilotNativeShell.SHELL_POWERSHELL, psSafe.shell());
+        assertTrue(psSafe.parsed());
+        assertTrue(psSafe.safeMultilineReadonly());
+        var psUnsafe =
+            PilotNativeShell.analyze("Invoke-Expression $payload", PilotNativeShell.SHELL_POWERSHELL).orElseThrow();
+        assertTrue(psUnsafe.parsed());
+        assertTrue(psUnsafe.hasEvalOrSource());
+        assertFalse(psUnsafe.safeMultilineReadonly());
+        var bashSafe = PilotNativeShell.analyze("git status -s\ngit log -n 3 --oneline").orElseThrow();
+        assertTrue(bashSafe.safeMultilineReadonly());
+        var bashUnsafe = PilotNativeShell.analyze("git status -s\nrm -rf target").orElseThrow();
+        assertFalse(bashUnsafe.safeMultilineReadonly());
+    }
 }

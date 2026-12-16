@@ -165,6 +165,10 @@ pub fn dispatch(op: &str, req_json: &str) -> String {
             },
             Err(e) => err_json(&format!("Invalid git.ls_files request: {e}")),
         },
+        "git.status_porcelain" | "git.log_recent" | "git.worktrees" | "git.working_diff" => {
+            pilot_git::dispatch_extra(op, req_json)
+                .unwrap_or_else(|| err_json(&format!("Unhandled native git op: {op}")))
+        }
         "nlp.count_tokens" => match serde_json::from_str::<pilot_nlp::CountTokensRequest>(req_json) {
             Ok(req) => ok_json(pilot_nlp::count_tokens(&req)),
             Err(e) => err_json(&format!("Invalid nlp.count_tokens request: {e}")),
@@ -177,10 +181,19 @@ pub fn dispatch(op: &str, req_json: &str) -> String {
             Ok(req) => ok_json(pilot_nlp::bm25_rank(&req)),
             Err(e) => err_json(&format!("Invalid nlp.bm25_rank request: {e}")),
         },
+        "nlp.index_upsert" | "nlp.index_delete" | "nlp.hybrid_search" => {
+            pilot_nlp::dispatch_extra(op, req_json)
+                .unwrap_or_else(|| err_json(&format!("Unhandled native nlp op: {op}")))
+        }
         "shell.analyze" => match serde_json::from_str::<pilot_shell::ShellAnalyzeRequest>(req_json) {
             Ok(req) => ok_json(pilot_shell::analyze(&req)),
             Err(e) => err_json(&format!("Invalid shell.analyze request: {e}")),
         },
+        "shell.analyze_powershell"
+        | "shell.analyze_v2"
+        | "shell.safe_multiline"
+        | "shell.safe_multiline_readonly" => pilot_shell::dispatch_extra(op, req_json)
+            .unwrap_or_else(|| err_json(&format!("Unhandled native shell op: {op}"))),
         "media.inspect" => match serde_json::from_str::<pilot_media::MediaInspectRequest>(req_json) {
             Ok(req) => ok_json(pilot_media::inspect(&req)),
             Err(e) => err_json(&format!("Invalid media.inspect request: {e}")),
@@ -388,5 +401,178 @@ mod tests {
         let empty_q = dispatch("websearch.query", r#"{"query":"   "}"#);
         let empty_json: serde_json::Value = serde_json::from_str(&empty_q).unwrap();
         assert_eq!(empty_json["ok"], false);
+    }
+
+    #[test]
+    fn dispatches_phase2_git_ops_end_to_end() {
+        let cwd = std::env::current_dir().unwrap();
+        let ws = cwd.to_string_lossy().to_string();
+
+        let status_raw = dispatch(
+            "git.status_porcelain",
+            &serde_json::json!({ "workspace": ws, "limit": 200, "include_untracked": true })
+                .to_string(),
+        );
+        let status_v: serde_json::Value = serde_json::from_str(&status_raw).unwrap();
+        assert_eq!(status_v["ok"], true, "git.status_porcelain failed: {status_raw}");
+        assert_eq!(status_v["data"]["is_git_repo"], true);
+        assert!(status_v["data"]["entries"].is_array());
+
+        let log_raw = dispatch(
+            "git.log_recent",
+            &serde_json::json!({ "workspace": ws, "limit": 5 }).to_string(),
+        );
+        let log_v: serde_json::Value = serde_json::from_str(&log_raw).unwrap();
+        assert_eq!(log_v["ok"], true, "git.log_recent failed: {log_raw}");
+        assert_eq!(log_v["data"]["is_git_repo"], true);
+        assert!(!log_v["data"]["commits"].as_array().unwrap().is_empty());
+
+        let wt_raw = dispatch(
+            "git.worktrees",
+            &serde_json::json!({ "workspace": ws }).to_string(),
+        );
+        let wt_v: serde_json::Value = serde_json::from_str(&wt_raw).unwrap();
+        assert_eq!(wt_v["ok"], true, "git.worktrees failed: {wt_raw}");
+        assert_eq!(wt_v["data"]["is_git_repo"], true);
+        assert!(!wt_v["data"]["worktrees"].as_array().unwrap().is_empty());
+
+        let diff_raw = dispatch(
+            "git.working_diff",
+            &serde_json::json!({ "workspace": ws, "against": "head", "context_lines": 3 })
+                .to_string(),
+        );
+        let diff_v: serde_json::Value = serde_json::from_str(&diff_raw).unwrap();
+        assert_eq!(diff_v["ok"], true, "git.working_diff failed: {diff_raw}");
+        assert_eq!(diff_v["data"]["is_git_repo"], true);
+        assert!(diff_v["data"]["files"].is_array());
+
+        let bad = dispatch("git.status_porcelain", "{not-json");
+        let bad_v: serde_json::Value = serde_json::from_str(&bad).unwrap();
+        assert_eq!(bad_v["ok"], false);
+    }
+
+    #[test]
+    fn dispatches_phase2_nlp_hybrid_index_ops_end_to_end() {
+        let dir = std::env::temp_dir().join(format!(
+            "pilot-core-native-nlp-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let dir_str = dir.to_string_lossy().to_string();
+
+        let upsert_raw = dispatch(
+            "nlp.index_upsert",
+            &serde_json::json!({
+                "index_dir": dir_str,
+                "namespace": "dispatch-e2e",
+                "documents": [
+                    {
+                        "id": "doc-1",
+                        "title": "PaymentGateway 超时重试",
+                        "body": "Use exponential backoff when retrying network timeouts.",
+                        "tags": "project",
+                        "updated_at": "2026-12-16"
+                    }
+                ]
+            })
+            .to_string(),
+        );
+        let upsert_v: serde_json::Value = serde_json::from_str(&upsert_raw).unwrap();
+        assert_eq!(upsert_v["ok"], true, "nlp.index_upsert failed: {upsert_raw}");
+        assert_eq!(upsert_v["data"]["indexed"], 1);
+
+        let search_raw = dispatch(
+            "nlp.hybrid_search",
+            &serde_json::json!({
+                "index_dir": dir_str,
+                "namespace": "dispatch-e2e",
+                "query": "gateway retry 超时",
+                "limit": 5,
+                "filter_tag": "project"
+            })
+            .to_string(),
+        );
+        let search_v: serde_json::Value = serde_json::from_str(&search_raw).unwrap();
+        assert_eq!(search_v["ok"], true, "nlp.hybrid_search failed: {search_raw}");
+        let hits = search_v["data"]["hits"].as_array().unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0]["id"], "doc-1");
+
+        let del_raw = dispatch(
+            "nlp.index_delete",
+            &serde_json::json!({
+                "index_dir": dir_str,
+                "namespace": "dispatch-e2e",
+                "ids": ["doc-1"]
+            })
+            .to_string(),
+        );
+        let del_v: serde_json::Value = serde_json::from_str(&del_raw).unwrap();
+        assert_eq!(del_v["ok"], true, "nlp.index_delete failed: {del_raw}");
+        assert_eq!(del_v["data"]["deleted"], 1);
+
+        let after_raw = dispatch(
+            "nlp.hybrid_search",
+            &serde_json::json!({
+                "index_dir": dir_str,
+                "namespace": "dispatch-e2e",
+                "query": "gateway retry"
+            })
+            .to_string(),
+        );
+        let after_v: serde_json::Value = serde_json::from_str(&after_raw).unwrap();
+        assert_eq!(after_v["ok"], true);
+        assert!(after_v["data"]["hits"].as_array().unwrap().is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dispatches_phase2_shell_powershell_and_multiline_ops_end_to_end() {
+        let ps_safe_raw = dispatch(
+            "shell.analyze_powershell",
+            r#"{"command":"Get-Location\nGet-ChildItem src\ngit status -s"}"#,
+        );
+        let ps_safe_v: serde_json::Value = serde_json::from_str(&ps_safe_raw).unwrap();
+        assert_eq!(ps_safe_v["ok"], true, "shell.analyze_powershell failed: {ps_safe_raw}");
+        assert_eq!(ps_safe_v["data"]["shell"], "powershell");
+        assert_eq!(ps_safe_v["data"]["parsed"], true);
+        assert_eq!(ps_safe_v["data"]["safe_multiline_readonly"], true);
+
+        let ps_bad_raw = dispatch(
+            "shell.analyze_powershell",
+            r#"{"command":"Invoke-Expression $payload"}"#,
+        );
+        let ps_bad_v: serde_json::Value = serde_json::from_str(&ps_bad_raw).unwrap();
+        assert_eq!(ps_bad_v["ok"], true);
+        assert_eq!(ps_bad_v["data"]["has_eval_or_source"], true);
+        assert_eq!(ps_bad_v["data"]["safe_multiline_readonly"], false);
+
+        for op in [
+            "shell.analyze",
+            "shell.analyze_v2",
+            "shell.safe_multiline",
+            "shell.safe_multiline_readonly",
+        ] {
+            let safe_raw = dispatch(
+                op,
+                r#"{"command":"git status -s\ngit log -n 3 --oneline","shell":"bash"}"#,
+            );
+            let safe_v: serde_json::Value = serde_json::from_str(&safe_raw).unwrap();
+            assert_eq!(safe_v["ok"], true, "{op} failed: {safe_raw}");
+            assert_eq!(safe_v["data"]["safe_multiline_readonly"], true, "{op} safe check failed");
+
+            let bad_raw = dispatch(
+                op,
+                r#"{"command":"git status -s\nrm -rf target","shell":"bash"}"#,
+            );
+            let bad_v: serde_json::Value = serde_json::from_str(&bad_raw).unwrap();
+            assert_eq!(bad_v["ok"], true);
+            assert_eq!(bad_v["data"]["safe_multiline_readonly"], false, "{op} deny check failed");
+        }
     }
 }

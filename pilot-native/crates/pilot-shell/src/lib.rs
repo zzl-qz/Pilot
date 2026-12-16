@@ -85,7 +85,7 @@ fn envelope_err(msg: &str) -> String {
 /// Extension dispatcher for Phase-2 PowerShell & safe multiline AST operations.
 pub fn dispatch_extra(op: &str, req_json: &str) -> Option<String> {
     match op {
-        "shell.analyze_v2" | "shell.safe_multiline" => {
+        "shell.analyze_v2" | "shell.safe_multiline" | "shell.safe_multiline_readonly" => {
             Some(match serde_json::from_str::<ShellAnalyzeRequest>(req_json) {
                 Ok(req) => envelope_ok(analyze(&req)),
                 Err(e) => envelope_err(&format!("Invalid {op} request: {e}")),
