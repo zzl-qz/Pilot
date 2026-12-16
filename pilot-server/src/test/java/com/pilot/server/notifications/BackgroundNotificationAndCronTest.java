@@ -153,7 +153,8 @@ class BackgroundNotificationAndCronTest {
             new RecurringScheduleService(store, mapper, scheduleService, sessions, clock);
 
         var starters = recurring.starterTemplates();
-        assertEquals(3, starters.size());
+        assertEquals(4, starters.size());
+        assertTrue(starters.stream().anyMatch(t -> "multi-session-patrol".equals(t.id())));
         var triage = starters.stream().filter(t -> "daily-issue-triage".equals(t.id())).findFirst().orElseThrow();
 
         // 不依赖预先存在的会话，直接指定工作区与 5 段 cron 即可创建周期任务并自动推导首次触发时刻

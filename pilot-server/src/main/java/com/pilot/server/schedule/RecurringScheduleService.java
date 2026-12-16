@@ -199,7 +199,7 @@ public class RecurringScheduleService {
         return sessions.createSession(title, requested).id();
     }
 
-    /** 内置常用研发周期任务模板（如每日分拣 issue、起草 PR、夜间回归），可直接实例化为工作区 Cron 任务。 */
+    /** 内置常用研发周期任务模板（如每日分拣 issue、起草 PR、夜间回归、多会话巡检），可直接实例化为工作区 Cron 任务。 */
     public List<StarterTemplate> starterTemplates() {
         return List.of(
             new StarterTemplate("daily-issue-triage", "每日 Issue 与待办分拣",
@@ -210,7 +210,11 @@ public class RecurringScheduleService {
                 "请检查当前分支自上次同步以来的变更与测试状态，运行核心构建/测试验证，输出一份可直接用于提交的 PR 描述草稿（包含背景、改动清单、测试结果与潜在风险）。", true, false),
             new StarterTemplate("nightly-regression", "夜间回归测试与修复建议", "每日凌晨在隔离工作区执行构建与自动化回归测试，归类失败用例并给出根因分析与修复建议。",
                 "0 2 * * *", MisfirePolicy.SKIP.name(), "请在隔离工作区执行仓库的构建与核心测试套件；若全部通过请汇报简洁摘要，若有失败请提取报错流、定位根因并给出具体修复方案。",
-                true, false));
+                true, false),
+            new StarterTemplate("multi-session-patrol", "多会话看门狗与项目健康定时巡检",
+                "每 30 分钟触发一次多会话看门狗巡检，汇总活跃委派会话状态与停滞/失败/待审批告警，必要时发起纠偏或提醒用户。", "*/30 * * * *", MisfirePolicy.SKIP.name(),
+                "请先调用 delegate_session(action=\"patrol\") 与 delegate_session(action=\"status\") 巡检全部活跃委派会话与看门狗告警，识别停滞、失败或待审批任务并按需纠偏或汇总提醒用户；如无进展或已达上限请停止重试并明确告知阻塞原因，严禁重复无进展重试。",
+                false, false));
     }
 
     private ScheduleService.Create resolveSourceTask(Create input) {
