@@ -32,6 +32,8 @@ public final class ToolNames {
     public static final String COMMAND_LOGS = "command_logs";
     public static final String COMMAND_INPUT = "command_input";
     public static final String STOP_COMMAND = "stop_command";
+    public static final String MANAGE_SERVICE = "manage_service";
+    public static final String RUN_E2E_SPEC = "run_e2e_spec";
 
     public static final String WEB_SEARCH = "web_search";
     public static final String WEB_FETCH = "web_fetch";
