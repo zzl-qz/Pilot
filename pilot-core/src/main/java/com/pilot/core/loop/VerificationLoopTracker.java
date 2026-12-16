@@ -3,6 +3,7 @@ package com.pilot.core.loop;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.function.LongSupplier;
 
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.quality.VerificationCheck;
@@ -83,6 +84,8 @@ final class VerificationLoopTracker {
     }
 
     private final Thresholds thresholds;
+    private final ConvergenceGuard convergenceGuard;
+    private long editRevision;
     private int editsSinceLastFailure;
     private String lastCommandFamily = "";
     private int familyFailureStreak;
@@ -100,7 +103,17 @@ final class VerificationLoopTracker {
     }
 
     VerificationLoopTracker(Thresholds thresholds) {
+        this(thresholds, ConvergenceGuard.Config.DEFAULT_MAX_WALL_CLOCK_MS, System::nanoTime);
+    }
+
+    VerificationLoopTracker(Thresholds thresholds, long maxWallClockMs, LongSupplier nanosSource) {
         this.thresholds = Objects.requireNonNull(thresholds, "thresholds must not be null");
+        this.convergenceGuard = new ConvergenceGuard(
+            new ConvergenceGuard.Config(thresholds.sameSignatureAbort(), thresholds.sameSignatureAbort(),
+                ConvergenceGuard.Config.DEFAULT_MAX_CYCLE_LENGTH, ConvergenceGuard.Config.DEFAULT_WINDOW_SIZE,
+                thresholds.totalFailureAbort(), Math.max(thresholds.totalFailureAbort() * 3, 24), maxWallClockMs),
+            nanosSource);
+        this.convergenceGuard.onCodeChanged("edit-0");
     }
 
     /** 任意合格验证真正通过或用户主动纠偏时清零，避免影响后续正常调试。 */
@@ -116,11 +129,14 @@ final class VerificationLoopTracker {
         nudge2Issued = false;
         lastFailedCommand = "";
         lastFailureHeadline = "";
+        convergenceGuard.recordPass();
     }
 
     /** 代码修改本身不清除验证失败连击，只记录期间发生过改动。 */
     void observeEdit() {
         editsSinceLastFailure++;
+        editRevision++;
+        convergenceGuard.onCodeChanged("edit-" + editRevision);
     }
 
     Decision observeBatch(List<ToolCall> calls, List<ToolExecutor.Outcome> outcomes, long batchElapsedMs) {
@@ -191,6 +207,13 @@ final class VerificationLoopTracker {
         }
         int editsBetween = editsSinceLastFailure;
         editsSinceLastFailure = 0;
+
+        ConvergenceGuard.Verdict verdict = convergenceGuard.recordFailure(signature, "edit-" + editRevision);
+        if (verdict.reason() == ConvergenceGuard.Reason.OSCILLATION_CYCLE
+            || verdict.reason() == ConvergenceGuard.Reason.WALL_CLOCK_EXCEEDED) {
+            String detail = lastFailureHeadline.isBlank() ? lastFailedCommand : lastFailureHeadline;
+            return Decision.abort(verdict.summary() + (detail.isBlank() ? "" : "\n最近失败：" + Texts.oneLine(detail, 180)));
+        }
 
         if (sameSignatureStreak >= thresholds.sameSignatureAbort()
             || familyFailureStreak >= thresholds.familyFailureAbort()

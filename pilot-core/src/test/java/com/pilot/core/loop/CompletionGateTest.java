@@ -1086,4 +1086,98 @@ class CompletionGateTest {
         assertNotNull(withoutWorkspace);
         assertFalse(withoutWorkspace.prompt().contains("关联候选测试"), withoutWorkspace.prompt());
     }
+
+    @Test
+    void browserRuntimeErrorsHardBlockCompletionAndPressureEvaluationAndInvalidateOnCodeEdit() {
+        CompletionGate gate = new CompletionGate(true, "修复首页渲染", LintGate.disabled(), false, false);
+        Set<String> changed = Set.of("frontend/src/App.tsx");
+        List<String> unitPassed = List.of("npm test → exit 0");
+
+        gate.recordOutcome(changed, List.of());
+        gate.recordOutcome(List.of(), unitPassed);
+        gate.recordBrowserRuntimeHealth(1, 0, 1, false);
+
+        assertFalse(gate.isVerifiedDelivery(changed, unitPassed), "浏览器运行态报错时即使单测通过也不得认定为已验证交付");
+        CompletionGate.Nudge pressure = gate.evaluateUnderPressure(changed, unitPassed, null, null);
+        assertNotNull(pressure, "高压兜底不得放过当前版本未修复的浏览器运行态报错");
+        assertTrue(pressure.halt());
+        assertEquals(CompletionGate.HaltKind.VERIFICATION_FAILED, pressure.haltKind());
+        assertTrue(pressure.prompt().contains("consoleErrors=1"), pressure.prompt());
+        assertTrue(pressure.prompt().contains("layoutPassed=false"), pressure.prompt());
+
+        // 有界催办最多 2 次，第 3 次硬停绝不死循环
+        CompletionGate.Nudge nudge1 = gate.evaluate(changed, unitPassed, List.of(), List.of());
+        assertNotNull(nudge1);
+        assertFalse(nudge1.halt());
+        assertTrue(nudge1.prompt().contains("consoleErrors=1"), nudge1.prompt());
+
+        CompletionGate.Nudge nudge2 = gate.evaluate(changed, unitPassed, List.of(), List.of());
+        assertNotNull(nudge2);
+        assertFalse(nudge2.halt());
+
+        CompletionGate.Nudge halt = gate.evaluate(changed, unitPassed, List.of(), List.of());
+        assertNotNull(halt);
+        assertTrue(halt.halt());
+        assertEquals(CompletionGate.HaltKind.VERIFICATION_FAILED, halt.haltKind());
+
+        // 改码修复后恢复健康，且再改码会使旧的浏览器通过记录自动失效
+        CompletionGate recoverGate = new CompletionGate(true, "修复首页渲染", LintGate.disabled(), false, false);
+        recoverGate.recordOutcome(changed, List.of());
+        recoverGate.recordOutcome(List.of(), unitPassed);
+        recoverGate.recordBrowserRuntimeHealth(0, 0, 0, true);
+        assertTrue(recoverGate.hasCurrentBrowserHealthPass());
+        assertNull(recoverGate.evaluate(changed, unitPassed, List.of(), List.of()));
+
+        recoverGate.recordOutcome(changed, List.of());
+        assertFalse(recoverGate.hasCurrentBrowserHealthPass(), "代码变更后旧的浏览器运行态通过记录必须自动失效");
+    }
+
+    @Test
+    void e2eFailureHardBlocksAndConvergenceGuardHaltsOscillationAndStagnationImmediately() {
+        // 1. E2E 失败阻断普通收尾与高压兜底，改码后旧 E2E 通过记录自动失效
+        CompletionGate e2eGate = new CompletionGate(true, "实现订单创建端到端流程", LintGate.disabled(), false, false);
+        Set<String> changed = Set.of("src/OrderController.java");
+        List<String> unitPassed = List.of("mvn test → exit 0");
+
+        e2eGate.recordOutcome(changed, List.of());
+        e2eGate.recordOutcome(List.of(), unitPassed);
+        e2eGate.recordE2eOutcome(true, "", "");
+        assertTrue(e2eGate.hasCurrentE2ePass());
+
+        e2eGate.recordOutcome(changed, List.of());
+        assertFalse(e2eGate.hasCurrentE2ePass(), "代码变更后旧的 E2E 通过记录必须自动失效");
+        e2eGate.recordOutcome(List.of(), unitPassed);
+        e2eGate.recordE2eOutcome(false, "POST /api/orders 期望 201 实际 500", "e2e:order-500");
+
+        assertFalse(e2eGate.isVerifiedDelivery(changed, unitPassed));
+        CompletionGate.Nudge pressure = e2eGate.evaluateUnderPressure(changed, unitPassed, null, null);
+        assertNotNull(pressure);
+        assertTrue(pressure.halt());
+        assertEquals(CompletionGate.HaltKind.VERIFICATION_FAILED, pressure.haltKind());
+
+        // 2. A -> B -> A -> B 跨改码震荡触发 ConvergenceGuard 立即硬停
+        CompletionGate oscGate = new CompletionGate(true, "修复订单与库存联动", LintGate.disabled(), false, false);
+        oscGate.recordOutcome(changed, List.of());
+        oscGate.recordOutcome(List.of(), unitPassed);
+        oscGate.recordE2eOutcome(false, "订单校验失败", "sig-order");
+
+        oscGate.recordOutcome(changed, List.of());
+        oscGate.recordOutcome(List.of(), unitPassed);
+        oscGate.recordE2eOutcome(false, "库存扣减失败", "sig-stock");
+
+        oscGate.recordOutcome(changed, List.of());
+        oscGate.recordOutcome(List.of(), unitPassed);
+        oscGate.recordE2eOutcome(false, "订单校验失败", "sig-order");
+
+        oscGate.recordOutcome(changed, List.of());
+        oscGate.recordOutcome(List.of(), unitPassed);
+        oscGate.recordE2eOutcome(false, "库存扣减失败", "sig-stock");
+
+        assertEquals(ConvergenceGuard.Reason.OSCILLATION_CYCLE, oscGate.lastConvergenceVerdict().reason());
+        CompletionGate.Nudge oscHalt = oscGate.evaluate(changed, unitPassed, List.of(), List.of());
+        assertNotNull(oscHalt);
+        assertTrue(oscHalt.halt(), "触发乒乓震荡环后必须立即熔断，不再浪费催办轮次");
+        assertEquals(CompletionGate.HaltKind.VERIFICATION_FAILED, oscHalt.haltKind());
+        assertTrue(oscHalt.reason().contains("乒乓震荡环"), oscHalt.reason());
+    }
 }

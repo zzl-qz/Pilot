@@ -91,6 +91,20 @@ final class CompletionGate {
     private String lastFailureDigest = "";
     private String lastFailureSignature = "";
     private int sameFailureSignatureCount;
+    private ConvergenceGuard convergenceGuard = new ConvergenceGuard();
+    private ConvergenceGuard e2eConvergenceGuard = new ConvergenceGuard();
+    private ConvergenceGuard.Verdict lastConvergenceVerdict = ConvergenceGuard.Verdict.ok(0, 0, 0L);
+    private ConvergenceGuard.Verdict lastE2eConvergenceVerdict = ConvergenceGuard.Verdict.ok(0, 0, 0L);
+    private long codeRevision;
+    private boolean browserHealthObservedOnCurrentCode;
+    private int browserConsoleErrors;
+    private int browserPageErrors;
+    private int browserFailedRequests;
+    private boolean browserLayoutPassed = true;
+    private boolean e2eObservedOnCurrentCode;
+    private boolean e2ePassedOnCurrentCode;
+    private String e2eFailureDigest = "";
+    private String e2eFailureSignature = "";
     private boolean observedAnyOutcome;
     private int toolCalls;
     private final Set<String> inspected = new LinkedHashSet<>();
@@ -129,6 +143,14 @@ final class CompletionGate {
         this.selfReviewEnabled = selfReviewEnabled;
         this.evidenceGate = new RefactorEvidenceGate(goal);
         this.lintGate = lintGate == null ? LintGate.disabled() : lintGate;
+    }
+
+    CompletionGate withConvergenceGuard(ConvergenceGuard guard) {
+        this.convergenceGuard = guard == null ? new ConvergenceGuard() : guard;
+        this.e2eConvergenceGuard = new ConvergenceGuard();
+        this.lastConvergenceVerdict = ConvergenceGuard.Verdict.ok(0, 0, 0L);
+        this.lastE2eConvergenceVerdict = ConvergenceGuard.Verdict.ok(0, 0, 0L);
+        return this;
     }
 
     void countToolCall() {
@@ -210,6 +232,15 @@ final class CompletionGate {
             launchedOnCurrentCode.clear();
             assessedWithoutTestSuite = false;
             latestCheckPassedByCommand.clear();
+            clearCurrentRuntimeAndE2eState();
+            codeRevision++;
+            String fp = currentSourceFingerprint();
+            convergenceGuard.onCodeChanged(fp);
+            e2eConvergenceGuard.onCodeChanged(fp);
+            lastConvergenceVerdict = ConvergenceGuard.Verdict.ok(convergenceGuard.totalAttempts(),
+                convergenceGuard.sameSignatureStreak(), convergenceGuard.elapsedMillis());
+            lastE2eConvergenceVerdict = ConvergenceGuard.Verdict.ok(e2eConvergenceGuard.totalAttempts(),
+                e2eConvergenceGuard.sameSignatureStreak(), e2eConvergenceGuard.elapsedMillis());
         }
         boolean passedNow = !nestedSandboxFailure && outcomeChecks != null && hasPassingCheck(outcomeChecks);
         if (!changed && !nestedSandboxFailure && outcomeChecks != null) {
@@ -237,10 +268,13 @@ final class CompletionGate {
             lastFailureDigest = "";
             lastFailureSignature = "";
             sameFailureSignatureCount = 0;
+            // 普通单测/构建通过仅重置单测通道收敛守卫，绝不清零 E2E/浏览器通道的震荡历史。
+            convergenceGuard.recordPass();
+            lastConvergenceVerdict = convergenceGuard.lastVerdict();
         }
     }
 
-    /** 记录结构化构建/测试失败摘要与归一化签名，供自修正催办精准定位与停滞预警。 */
+    /** 记录结构化构建/测试失败摘要与归一化签名，供自修正催办精准定位与停滞/震荡熔断。 */
     void recordVerificationFailure(String digest, String signature) {
         if (digest == null || digest.isBlank()) {
             return;
@@ -253,6 +287,68 @@ final class CompletionGate {
             lastFailureSignature = sig;
             sameFailureSignatureCount = sig.isEmpty() ? 0 : 1;
         }
+        String effectiveSig = sig.isEmpty() ? lastFailureDigest : sig;
+        lastConvergenceVerdict = convergenceGuard.recordFailure(effectiveSig, currentSourceFingerprint());
+    }
+
+    /**
+     * 记录当前代码版本的浏览器运行态健康快照；存在任何控制台报错、页面未捕获异常、失败网络请求或布局失败时，
+     * 硬阻断收尾并纳入独立的 E2E/运行态 {@link ConvergenceGuard} 防死循环收敛监控。代码变更后自动失效旧记录。
+     */
+    void recordBrowserRuntimeHealth(int consoleErrors, int pageErrors, int failedRequests, boolean layoutPassed) {
+        observedAnyOutcome = true;
+        browserHealthObservedOnCurrentCode = true;
+        browserConsoleErrors = Math.max(0, consoleErrors);
+        browserPageErrors = Math.max(0, pageErrors);
+        browserFailedRequests = Math.max(0, failedRequests);
+        browserLayoutPassed = layoutPassed;
+        if (hasBrowserRuntimeFailure()) {
+            String sig = "browser:console=" + browserConsoleErrors + ",page=" + browserPageErrors + ",net="
+                + browserFailedRequests + ",layout=" + browserLayoutPassed;
+            lastE2eConvergenceVerdict = e2eConvergenceGuard.recordFailure(sig, currentSourceFingerprint());
+        } else if (!hasE2eFailure()) {
+            e2eConvergenceGuard.recordPass();
+            lastE2eConvergenceVerdict = e2eConvergenceGuard.lastVerdict();
+        }
+    }
+
+    /**
+     * 记录当前代码版本的 E2E 验收结果；失败时硬阻断收尾并纳入独立的 E2E/运行态 {@link ConvergenceGuard} 停滞/震荡熔断监控，
+     * 代码变更后自动失效旧的通过或失败记录。
+     */
+    void recordE2eOutcome(boolean passed, String digest, String signature) {
+        observedAnyOutcome = true;
+        e2eObservedOnCurrentCode = true;
+        e2ePassedOnCurrentCode = passed;
+        if (passed) {
+            e2eFailureDigest = "";
+            e2eFailureSignature = "";
+            if (!hasBrowserRuntimeFailure()) {
+                e2eConvergenceGuard.recordPass();
+                lastE2eConvergenceVerdict = e2eConvergenceGuard.lastVerdict();
+            }
+            return;
+        }
+        e2eFailureDigest = digest == null ? "" : digest.strip();
+        String sig = signature == null ? "" : signature.strip();
+        e2eFailureSignature = sig.isEmpty() ? (e2eFailureDigest.isEmpty() ? "e2e:failed" : e2eFailureDigest) : sig;
+        lastE2eConvergenceVerdict = e2eConvergenceGuard.recordFailure(e2eFailureSignature, currentSourceFingerprint());
+    }
+
+    private void clearCurrentRuntimeAndE2eState() {
+        browserHealthObservedOnCurrentCode = false;
+        browserConsoleErrors = 0;
+        browserPageErrors = 0;
+        browserFailedRequests = 0;
+        browserLayoutPassed = true;
+        e2eObservedOnCurrentCode = false;
+        e2ePassedOnCurrentCode = false;
+        e2eFailureDigest = "";
+        e2eFailureSignature = "";
+    }
+
+    private String currentSourceFingerprint() {
+        return "rev-" + codeRevision;
     }
 
     /** 记下这次调用碰过的路径，只读任务自审时说明「已经看过哪些」。 */
@@ -357,11 +453,22 @@ final class CompletionGate {
     /**
      * 上下文接近上限无法再追加普通催办轮次时的硬门禁兜底评估：
      * 允许跳过计划补勾、自审、临时文件等非阻断软催办，但绝不放过篡改 lint 配置/抑制注释、显式 STOP lint、
-     * 或当前版本尚未通过验证（含测试失败）的代码改动。
+     * 或当前版本尚未通过验证（含测试失败、E2E 失败或浏览器运行态报错）的代码改动。
      */
     Nudge evaluateUnderPressure(Set<String> changedFiles, List<String> checks, Path workspaceRoot,
         IndependentCodeReviewer codeReviewer) {
-        if (!enabled.getAsBoolean() || changedFiles == null || changedFiles.isEmpty()) {
+        if (!enabled.getAsBoolean()) {
+            return null;
+        }
+        if (hasRuntimeOrE2eFailure()) {
+            String detail = describeRuntimeOrE2eFailure();
+            ConvergenceGuard.Verdict activeVerdict = activeConvergenceVerdict();
+            String reason =
+                activeVerdict.shouldHalt() ? activeVerdict.summary() : "上下文接近上限且当前版本 E2E 或浏览器运行态存在未修复报错，已停止";
+            return new Nudge("当前版本的 E2E 或浏览器运行态存在未解决报错。停止并如实报告已完成项与以下失败详情：\n" + detail, reason, MAX_VERIFY_PROMPTS,
+                MAX_VERIFY_PROMPTS, HaltKind.VERIFICATION_FAILED);
+        }
+        if (changedFiles == null || changedFiles.isEmpty()) {
             return null;
         }
         boolean pureVcsRun = isPureRoutineVcsRun();
@@ -407,7 +514,7 @@ final class CompletionGate {
         if (noAction != null) {
             return noAction;
         }
-        if (!ctx.changed() && !researching) {
+        if (!ctx.changed() && !researching && !hasRuntimeOrE2eFailure()) {
             return null;
         }
         boolean needsVerify = needsVerification(ctx.checks());
@@ -508,31 +615,45 @@ final class CompletionGate {
     }
 
     private Nudge checkVerification(GateContext ctx, boolean needsVerify) {
-        if (!ctx.changed() || !touchesCode(ctx.changedFiles()) || !needsVerify
-            || (isPureRoutineVcsRun() && !hasCurrentVersionFailure(ctx.checks()))) {
+        boolean runtimeOrE2eFailed = hasRuntimeOrE2eFailure();
+        if (!runtimeOrE2eFailed && (!ctx.changed() || !touchesCode(ctx.changedFiles()) || !needsVerify
+            || (isPureRoutineVcsRun() && !hasCurrentVersionFailure(ctx.checks())))) {
             return null;
         }
+        // 收敛守卫已判定停滞、震荡环、零改动空转或超限时立即硬停，绝不继续催办进入死循环。
+        ConvergenceGuard.Verdict activeVerdict = activeConvergenceVerdict();
+        if (hasCurrentVersionFailure(ctx.checks()) && activeVerdict.shouldHalt()) {
+            String detail = describeChecksForVerify(ctx.checks());
+            return new Nudge(activeVerdict.summary() + "\n停止并如实报告已完成项与以下未解决失败：\n" + detail, activeVerdict.summary(),
+                Math.min(verifyPrompts + 1, MAX_VERIFY_PROMPTS), MAX_VERIFY_PROMPTS, HaltKind.VERIFICATION_FAILED);
+        }
         // 续跑继承上一执行段的失败检查且本轮未修改代码：不再反复催促重跑，但绝不能将失败基线放行为已完成。
-        if (!codeDirtySincePassingCheck && sameAsBaseline(ctx.checks()) && hasCurrentVersionFailure(ctx.checks())) {
+        if (!runtimeOrE2eFailed && !codeDirtySincePassingCheck && sameAsBaseline(ctx.checks())
+            && hasCurrentVersionFailure(ctx.checks())) {
             return new Nudge("上一轮的构建或测试验证仍处于失败状态。停止并如实报告已完成改动与验证失败原因。", "构建或测试验证仍失败，已停止", MAX_VERIFY_PROMPTS,
                 MAX_VERIFY_PROMPTS, HaltKind.VERIFICATION_FAILED);
         }
         if (verifyPrompts < MAX_VERIFY_PROMPTS) {
             verifyPrompts++;
             String checkDesc = describeChecksForVerify(ctx.checks());
+            String changedDesc = ctx.changedFiles().isEmpty() ? "（无仓库文件变更记录）" : bullets(ctx.changedFiles());
             String prompt = LoopPromptCatalog
-                .render("completion/verify", Map.of("changedFiles", bullets(ctx.changedFiles()), "checks", checkDesc))
-                .strip();
+                .render("completion/verify", Map.of("changedFiles", changedDesc, "checks", checkDesc)).strip();
             String relatedTestsHint =
                 VerifyCoordinator.formatIncrementalTestHint(verifyCoordinator.suggestIncrementalTests(ctx.workspace(),
                     ctx.changedFiles(), VerifyCoordinator.DEFAULT_MAX_SUGGESTED_TESTS));
             if (!relatedTestsHint.isEmpty()) {
                 prompt = prompt + "\n\n" + relatedTestsHint;
             }
-            String reason = hasCurrentVersionFailure(ctx.checks()) ? "构建或测试验证失败，已要求修复并重跑"
-                : codeDirtySincePassingCheck && hasPassingCheck(ctx.checks()) ? "最近一次代码整理后尚未重新验证，已要求重跑测试"
-                    : "改动未验证，已要求先跑构建或测试";
+            String reason = runtimeOrE2eFailed ? describeRuntimeOrE2eNudgeReason()
+                : hasCurrentVersionFailure(ctx.checks()) ? "构建或测试验证失败，已要求修复并重跑"
+                    : codeDirtySincePassingCheck && hasPassingCheck(ctx.checks()) ? "最近一次代码整理后尚未重新验证，已要求重跑测试"
+                        : "改动未验证，已要求先跑构建或测试";
             return new Nudge(prompt, reason, verifyPrompts, MAX_VERIFY_PROMPTS);
+        }
+        if (runtimeOrE2eFailed) {
+            return new Nudge("当前版本的 E2E 或浏览器运行态仍存在未修复报错。停止并如实报告已完成项与以下失败详情：\n" + describeRuntimeOrE2eFailure(),
+                "达到验证提醒上限，E2E 或浏览器运行态仍存在报错，已停止", MAX_VERIFY_PROMPTS, MAX_VERIFY_PROMPTS, HaltKind.VERIFICATION_FAILED);
         }
         if (hasCurrentVersionFailure(ctx.checks())) {
             return new Nudge("当前版本的构建或测试验证失败。停止并如实报告已完成项与验证失败原因。", "达到验证提醒上限，构建或测试验证仍失败，已停止", MAX_VERIFY_PROMPTS,
@@ -543,10 +664,7 @@ final class CompletionGate {
     }
 
     private String describeChecksForVerify(List<String> checks) {
-        if (checks.isEmpty()) {
-            return "（本轮没有跑过构建或测试）";
-        }
-        String base = bullets(checks);
+        String base = checks.isEmpty() ? "（本轮没有跑过构建或测试）" : bullets(checks);
         if (codeDirtySincePassingCheck && hasPassingCheck(checks)) {
             base += "\n（注意：上述验证早于最近一次代码修改，请对最新代码重跑验证）";
         }
@@ -556,7 +674,38 @@ final class CompletionGate {
                 base += "\n（停滞预警：同一错误签名已连续出现 " + sameFailureSignatureCount + " 次，请勿重复相同补丁，先重读根因并更换修复方案。）";
             }
         }
+        if (hasRuntimeOrE2eFailure()) {
+            base += "\n\n" + describeRuntimeOrE2eFailure();
+        }
         return base;
+    }
+
+    private String describeRuntimeOrE2eNudgeReason() {
+        if (hasBrowserRuntimeFailure() && hasE2eFailure()) {
+            return "当前版本 E2E 验收失败且浏览器运行态存在报错，已要求修复并重验";
+        }
+        if (hasBrowserRuntimeFailure()) {
+            return "当前版本浏览器运行态存在报错（控制台/页面异常/失败请求或布局未通过），已要求修复并重验";
+        }
+        return "当前版本 E2E 验收失败，已要求修复并重跑";
+    }
+
+    private String describeRuntimeOrE2eFailure() {
+        StringBuilder out = new StringBuilder();
+        if (hasBrowserRuntimeFailure()) {
+            out.append("[浏览器运行态硬门禁拦截] 当前代码版本存在未解决的浏览器运行态问题：").append("consoleErrors=").append(browserConsoleErrors)
+                .append(", pageErrors=").append(browserPageErrors).append(", failedRequests=")
+                .append(browserFailedRequests).append(", layoutPassed=").append(browserLayoutPassed);
+        }
+        if (hasE2eFailure()) {
+            if (!out.isEmpty()) {
+                out.append('\n');
+            }
+            out.append("[E2E 验收硬门禁拦截] ");
+            out.append(
+                e2eFailureDigest.isBlank() ? "当前代码版本 E2E 验收未通过（签名：" + e2eFailureSignature + "）" : e2eFailureDigest);
+        }
+        return out.toString();
     }
 
     private Nudge checkEvidence(GateContext ctx, boolean readOnlyTask, boolean needsVerify) {
@@ -661,7 +810,43 @@ final class CompletionGate {
     }
 
     private boolean isCurrentVersionVerified(List<String> checks) {
-        return hasPassingCheck(checks) && !codeDirtySincePassingCheck && !failingCheckSinceLastCodeChange;
+        return hasPassingCheck(checks) && !codeDirtySincePassingCheck && !failingCheckSinceLastCodeChange
+            && !hasRuntimeOrE2eFailure();
+    }
+
+    boolean hasBrowserRuntimeFailure() {
+        return browserHealthObservedOnCurrentCode
+            && (browserConsoleErrors > 0 || browserPageErrors > 0 || browserFailedRequests > 0 || !browserLayoutPassed);
+    }
+
+    boolean hasE2eFailure() {
+        return e2eObservedOnCurrentCode && !e2ePassedOnCurrentCode;
+    }
+
+    boolean hasRuntimeOrE2eFailure() {
+        return hasBrowserRuntimeFailure() || hasE2eFailure();
+    }
+
+    boolean hasCurrentE2ePass() {
+        return e2eObservedOnCurrentCode && e2ePassedOnCurrentCode;
+    }
+
+    boolean hasCurrentBrowserHealthPass() {
+        return browserHealthObservedOnCurrentCode && !hasBrowserRuntimeFailure();
+    }
+
+    ConvergenceGuard.Verdict lastConvergenceVerdict() {
+        return activeConvergenceVerdict();
+    }
+
+    private ConvergenceGuard.Verdict activeConvergenceVerdict() {
+        if (lastE2eConvergenceVerdict.shouldHalt()) {
+            return lastE2eConvergenceVerdict;
+        }
+        if (lastConvergenceVerdict.shouldHalt()) {
+            return lastConvergenceVerdict;
+        }
+        return hasRuntimeOrE2eFailure() ? lastE2eConvergenceVerdict : lastConvergenceVerdict;
     }
 
     /** 当前代码版本在最后一次源码改动后是否已真实跑通至少一条测试命令，且无未恢复的失败检查。 */
@@ -670,7 +855,7 @@ final class CompletionGate {
     }
 
     List<String> currentPassingTests() {
-        if (codeDirtySincePassingCheck || failingCheckSinceLastCodeChange) {
+        if (codeDirtySincePassingCheck || failingCheckSinceLastCodeChange || hasRuntimeOrE2eFailure()) {
             return List.of();
         }
         return List.copyOf(currentTests.values());
@@ -682,7 +867,7 @@ final class CompletionGate {
 
     /** 独立验证已确认当前目录无工程测试框架并允许收尾（仍受任何真实失败检查约束）。 */
     void markAssessedWithoutTestSuite() {
-        if (!failingCheckSinceLastCodeChange) {
+        if (!failingCheckSinceLastCodeChange && !hasRuntimeOrE2eFailure()) {
             assessedWithoutTestSuite = true;
         }
     }
@@ -696,8 +881,8 @@ final class CompletionGate {
     }
 
     private boolean hasCurrentVersionFailure(List<String> checks) {
-        return observedAnyOutcome ? failingCheckSinceLastCodeChange
-            : (failingCheckSinceLastCodeChange || hasFailingCheck(checks));
+        return hasRuntimeOrE2eFailure() || (observedAnyOutcome ? failingCheckSinceLastCodeChange
+            : (failingCheckSinceLastCodeChange || hasFailingCheck(checks)));
     }
 
     private static boolean hasFailingCheck(Collection<String> checks) {

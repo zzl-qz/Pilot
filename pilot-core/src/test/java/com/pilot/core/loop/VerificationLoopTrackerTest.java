@@ -6,6 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 import org.junit.jupiter.api.Test;
 
@@ -171,5 +173,36 @@ class VerificationLoopTrackerTest {
                 assertEquals(VerificationLoopTracker.Decision.Action.NONE, decision.action(), "step=" + (i + 1));
             }
         }
+    }
+
+    @Test
+    void abortsImmediatelyOnPingPongOscillationAndWallClockLimit() {
+        VerificationLoopTracker tracker = new VerificationLoopTracker();
+        ToolCall run = new ToolCall("c1", "run_command", Map.of("command", "mvn test"));
+
+        tracker.observeEdit();
+        assertFalse(tracker.observeOutcome(run, failedTest("mvn test → exit 1", "1. ATest#m", "sig-A"), 500L).abort());
+        tracker.observeEdit();
+        assertFalse(tracker.observeOutcome(run, failedTest("mvn test → exit 1", "1. BTest#m", "sig-B"), 500L).abort());
+        tracker.observeEdit();
+        assertFalse(tracker.observeOutcome(run, failedTest("mvn test → exit 1", "1. ATest#m", "sig-A"), 500L).abort());
+        tracker.observeEdit();
+        VerificationLoopTracker.Decision fourth =
+            tracker.observeOutcome(run, failedTest("mvn test → exit 1", "1. BTest#m", "sig-B"), 500L);
+        assertTrue(fourth.abort(), "A -> B -> A -> B 乒乓震荡必须立即熔断中止");
+        assertTrue(fourth.abortMessage().contains("乒乓震荡环"), fourth.abortMessage());
+
+        AtomicLong nanos = new AtomicLong(0L);
+        VerificationLoopTracker clockTracker =
+            new VerificationLoopTracker(VerificationLoopTracker.Thresholds.defaults(), 3_000L, nanos::get);
+        clockTracker.observeEdit();
+        assertFalse(
+            clockTracker.observeOutcome(run, failedTest("mvn test → exit 1", "1. XTest#m", "sig-1"), 500L).abort());
+        nanos.addAndGet(TimeUnit.MILLISECONDS.toNanos(4_000L));
+        clockTracker.observeEdit();
+        VerificationLoopTracker.Decision timedOut =
+            clockTracker.observeOutcome(run, failedTest("mvn test → exit 1", "1. YTest#m", "sig-2"), 500L);
+        assertTrue(timedOut.abort(), "超过墙钟上限必须立即中止");
+        assertTrue(timedOut.abortMessage().contains("墙钟时间硬上限"), timedOut.abortMessage());
     }
 }

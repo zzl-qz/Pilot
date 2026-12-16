@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
+import java.util.function.LongSupplier;
 import java.util.regex.Pattern;
 
 import com.pilot.core.flow.WorkflowRecordStore;
@@ -104,10 +105,10 @@ public final class IndependentVerificationGate {
     private String lastReportSummary = "";
     private int fixAttempts;
 
-    private record FailureStreak(String fingerprint, int count) {
-    }
-
-    private final Map<String, FailureStreak> failures = new LinkedHashMap<>();
+    private final Map<String, ConvergenceGuard> convergenceGuards = new LinkedHashMap<>();
+    private long codeRevision;
+    private long maxWallClockMs = ConvergenceGuard.Config.DEFAULT_MAX_WALL_CLOCK_MS;
+    private LongSupplier nanosSource = System::nanoTime;
     private String lastVerificationPath = "";
     private boolean lastPassNoSuite;
     private BiFunction<List<String>, List<String>, String> projectPolicy;
@@ -168,6 +169,15 @@ public final class IndependentVerificationGate {
         return this;
     }
 
+    /** 配置收敛守卫墙钟上限与时钟源（供确定性超时单测或自定义长跑预算使用）。 */
+    public synchronized IndependentVerificationGate withConvergenceClock(long maxWallClockMs,
+        LongSupplier nanosSource) {
+        this.maxWallClockMs = Math.max(1L, maxWallClockMs);
+        this.nanosSource = nanosSource == null ? System::nanoTime : nanosSource;
+        this.convergenceGuards.clear();
+        return this;
+    }
+
     private boolean isCancelled() {
         return cancelled != null && cancelled.getAsBoolean();
     }
@@ -180,10 +190,28 @@ public final class IndependentVerificationGate {
         return enabled;
     }
 
-    /** 代码改动后各项目原有的通过记录均过期。 */
+    /** 代码改动后各项目原有的通过记录均过期；同时推进源码版本指纹（不清空震荡窗口）。 */
     public synchronized void onCodeChanged() {
         passedSuites.clear();
         lastReportSummary = "";
+        codeRevision++;
+        String fp = currentSourceFingerprint();
+        for (ConvergenceGuard guard : convergenceGuards.values()) {
+            guard.onCodeChanged(fp);
+        }
+    }
+
+    private String currentSourceFingerprint() {
+        return "rev-" + codeRevision;
+    }
+
+    private ConvergenceGuard guardFor(String command) {
+        return convergenceGuards.computeIfAbsent(command, ignored -> {
+            ConvergenceGuard guard = new ConvergenceGuard(
+                ConvergenceGuard.Config.forGate(sameFailureLimit, maxRetries + 1, maxWallClockMs), nanosSource);
+            guard.onCodeChanged(currentSourceFingerprint());
+            return guard;
+        });
     }
 
     /** 执行独立验证门禁：无代码改动直接放行；有代码改动则强制探测并真实运行项目测试。 */
@@ -251,7 +279,7 @@ public final class IndependentVerificationGate {
                     if (suites.size() == 1) {
                         attempts.add(new WorkflowRecordStore.VerificationAttempt(attempts.size() + 1, "(无工程测试框架)", 0,
                             true, "", "当前目录未检测到标准工程构建或测试配置，按只读记录放行", suite.detail()));
-                        failures.clear();
+                        convergenceGuards.values().forEach(ConvergenceGuard::recordPass);
                         lastPassNoSuite = true;
                         lastVerificationPath = saveReport(suite, changedFiles, "PASSED_NO_SUITE");
                         lastReportSummary = "### 独立验证记录（未配置测试框架）\n- 检测结论：" + suite.detail()
@@ -278,7 +306,7 @@ public final class IndependentVerificationGate {
         if (!problems.isEmpty()) {
             return summarizeProblems(suites.getFirst(), changedFiles, problems);
         }
-        failures.clear();
+        convergenceGuards.values().forEach(ConvergenceGuard::recordPass);
         lastVerificationPath = saveReport(suites.getFirst(), changedFiles, "PASSED");
         if (executed.isEmpty()) {
             return Outcome.pass("", lastReportSummary, lastVerificationPath);
@@ -396,7 +424,10 @@ public final class IndependentVerificationGate {
         if (exitCode == 0 && checkLine.endsWith(" → exit 0")) {
             attempts.add(new WorkflowRecordStore.VerificationAttempt(attempts.size() + 1, command, 0, true, "",
                 "syntax".equals(detected.ecosystem()) ? "脚本语法检查通过，未运行测试" : "测试命令通过", excerpt));
-            failures.remove(command);
+            ConvergenceGuard guard = convergenceGuards.get(command);
+            if (guard != null) {
+                guard.recordPass();
+            }
             return Outcome.pass(checkLine, excerpt, "");
         }
 
@@ -405,13 +436,16 @@ public final class IndependentVerificationGate {
             String guidance = checkLine.contains(" → NO_TESTS") ? "检查测试选择器、脚本和跳过参数，选择实际覆盖改动的用例重新验证。"
                 : "检查项目包装脚本、依赖缓存与执行权限。优先完成离线可做的检查，环境未恢复时明确说明缺口，避免改动业务代码。";
             String fingerprint = reason + " " + command;
-            FailureStreak previous = failures.put(command, new FailureStreak(fingerprint, 1));
-            boolean repeated = previous != null && fingerprint.equals(previous.fingerprint());
+            ConvergenceGuard.Verdict verdict = guardFor(command).recordFailure(fingerprint, currentSourceFingerprint());
+            boolean repeated = verdict.sameSignatureStreak() >= 2 || verdict.shouldHalt();
             attempts.add(new WorkflowRecordStore.VerificationAttempt(attempts.size() + 1, command, exitCode, false,
                 fingerprint, reason, excerpt));
             lastVerificationPath = saveReport(detected, changedFiles, repeated ? "VERIFICATION_FAILED" : "INCOMPLETE");
-            String description = reason + "，" + checkLine + "\n" + guidance + "\n" + excerpt;
-            return new Outcome(repeated ? Status.HALT_FAILED : Status.RETRY_FIX, reason, description, checkLine,
+            String finalReason =
+                verdict.shouldHalt() && verdict.reason() != ConvergenceGuard.Reason.STAGNATION_SAME_ERROR
+                    && verdict.reason() != ConvergenceGuard.Reason.ZERO_EDIT_RERUN ? verdict.summary() : reason;
+            String description = finalReason + "，" + checkLine + "\n" + guidance + "\n" + excerpt;
+            return new Outcome(repeated ? Status.HALT_FAILED : Status.RETRY_FIX, finalReason, description, checkLine,
                 description, lastVerificationPath, fixAttempts, maxRetries);
         }
         return handleFailedCheck(detected, changedFiles, command, execution, checkLine, excerpt, nextAttempt,
@@ -454,20 +488,26 @@ public final class IndependentVerificationGate {
             VerificationFailureExtractor.extract(runDir, checkLine, rawOutput, startedAt);
         String fingerprint = digest.hasDetails() ? Sha256.hex(command + "\n" + digest.signature()).substring(0, 12)
             : fallbackFingerprint(command, exitCode, excerpt);
-        FailureStreak previous = failures.get(command);
-        int sameFailureStreak =
-            previous != null && fingerprint.equals(previous.fingerprint()) ? previous.count() + 1 : 1;
-        failures.put(command, new FailureStreak(fingerprint, sameFailureStreak));
+        ConvergenceGuard.Verdict verdict = guardFor(command).recordFailure(fingerprint, currentSourceFingerprint());
+        int sameFailureStreak = verdict.sameSignatureStreak();
         attempts.add(new WorkflowRecordStore.VerificationAttempt(attempts.size() + 1, command, exitCode, false,
             fingerprint, digest.hasDetails() ? digest.formatted() : "测试命令执行失败（exit " + exitCode + "）", excerpt));
 
         boolean fingerprintTripped = sameFailureStreak >= sameFailureLimit;
         boolean retriesExhausted = nextAttempt > maxRetries;
-        if (fingerprintTripped || retriesExhausted) {
+        if (verdict.shouldHalt() || fingerprintTripped || retriesExhausted) {
             lastVerificationPath = saveReport(detected, changedFiles, "VERIFICATION_FAILED");
-            String stopReason =
-                fingerprintTripped ? "同一测试失败指纹（" + fingerprint + "）连续出现 " + sameFailureStreak + " 次，已触发熔断避免死循环"
-                    : "测试失败自动修复已达上限（" + maxRetries + " 次）仍未通过";
+            String stopReason;
+            if (verdict.shouldHalt() && verdict.reason() != ConvergenceGuard.Reason.STAGNATION_SAME_ERROR
+                && verdict.reason() != ConvergenceGuard.Reason.MAX_ATTEMPTS_EXCEEDED) {
+                stopReason = verdict.summary();
+            } else if (fingerprintTripped) {
+                stopReason = "同一测试失败指纹（" + fingerprint + "）连续出现 " + sameFailureStreak + " 次，已触发熔断避免死循环";
+            } else if (verdict.shouldHalt()) {
+                stopReason = verdict.summary();
+            } else {
+                stopReason = "测试失败自动修复已达上限（" + maxRetries + " 次）仍未通过";
+            }
             String summary = buildFailureSummary(command, exitCode, stopReason, excerpt, lastVerificationPath);
             return new Outcome(Status.HALT_FAILED, stopReason, "", checkLine, summary, lastVerificationPath,
                 fixAttempts, maxRetries);
