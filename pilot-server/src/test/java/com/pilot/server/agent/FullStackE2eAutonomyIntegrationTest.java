@@ -612,6 +612,131 @@ class FullStackE2eAutonomyIntegrationTest {
         assertFalse(blockedRes.layoutPassed(), "inspect 返回 blocked 或 layoutPass=null 时必须判布局不通过");
     }
 
+    @Test
+    void browserAssertionExecutorExecutesMultiStepJourneyAndVerifiesReloadPersistence() {
+        PathValidator paths = new PathValidator(workspace);
+        List<Map<String, Object>> recorded = new ArrayList<>();
+        AtomicInteger closedSessions = new AtomicInteger();
+        StubLoopbackBrowserBackend backend =
+            new StubLoopbackBrowserBackend("Todo Saved: Alpha-99", 0, 0, 0, true, closedSessions) {
+                @Override
+                public Reply execute(String sessionId, Map<String, Object> command, Duration timeout) {
+                    recorded.add(Map.copyOf(command));
+                    return super.execute(sessionId, command, timeout);
+                }
+            };
+
+        List<E2eAcceptanceSpec.BrowserAction> journey = List.of(
+            new E2eAcceptanceSpec.BrowserAction("fill", "#todo-input", null, null, null, "Alpha-99", null, null, null,
+                null, null),
+            new E2eAcceptanceSpec.BrowserAction("select", "#priority", null, null, null, null, null, List.of("high"),
+                null, null, null),
+            new E2eAcceptanceSpec.BrowserAction("click", null, "保存条目", "button", true, null, null, null, null, null,
+                null),
+            new E2eAcceptanceSpec.BrowserAction("press", null, null, null, null, null, "Enter", null, null, null, null),
+            new E2eAcceptanceSpec.BrowserAction("wait", "#todo-list", null, null, null, "Alpha-99", null, null, null,
+                "visible", 2500),
+            new E2eAcceptanceSpec.BrowserAction("navigate", null, null, null, null, null, null, null,
+                "http://127.0.0.1:4173/todos", null, null));
+
+        E2eAcceptanceSpec.BrowserAssertionCheck check =
+            new E2eAcceptanceSpec.BrowserAssertionCheck("http://127.0.0.1:4173/", List.of("Todo Saved: Alpha-99"),
+                List.of("ERR"), true, true, true, true, true, journey);
+        E2eSpecRunner.BrowserAssertionResult result =
+            E2eRuntimeAdapters.browserAssertionExecutor(backend, "ses_journey", "run_j1", paths, null, null)
+                .execute(check, Duration.ofSeconds(15));
+
+        assertTrue(result.available() && result.reachable() && result.layoutPassed() && result.reloadPersisted(),
+            result.detail());
+        assertEquals(0, result.consoleErrors() + result.pageErrors() + result.failedRequests());
+        assertEquals(1, closedSessions.get(), "多步旅程结束后必须关闭隔离浏览器会话");
+        assertEquals(List.of("navigate", "fill", "select", "click", "press", "wait", "navigate", "snapshot", "inspect",
+            "reload", "snapshot", "inspect"), recorded.stream().map(cmd -> String.valueOf(cmd.get("op"))).toList());
+        assertEquals("#todo-input", recorded.get(1).get("selector"));
+        assertEquals("Alpha-99", recorded.get(1).get("text"));
+        assertEquals(List.of("high"), recorded.get(2).get("values"));
+        assertEquals("保存条目", recorded.get(3).get("targetText"));
+        assertEquals("button", recorded.get(3).get("role"));
+        assertEquals(Boolean.TRUE, recorded.get(3).get("exact"));
+        assertEquals("Enter", recorded.get(4).get("key"));
+        assertEquals("Alpha-99", recorded.get(5).get("text"));
+        assertEquals("#todo-list", recorded.get(5).get("selector"));
+        assertEquals("visible", recorded.get(5).get("state"));
+        assertEquals(2500L, ((Number)recorded.get(5).get("ms")).longValue());
+        assertEquals("http://127.0.0.1:4173/todos", recorded.get(6).get("url"));
+    }
+
+    @Test
+    void browserAssertionExecutorFailsFastOnStepErrorAndNeverWashesOutMidJourneyErrors() {
+        PathValidator paths = new PathValidator(workspace);
+        List<String> failFastOps = new ArrayList<>();
+        StubLoopbackBrowserBackend failingStepBackend =
+            new StubLoopbackBrowserBackend("ok", 0, 0, 0, true, new AtomicInteger()) {
+                @Override
+                public Reply execute(String sessionId, Map<String, Object> command, Duration timeout) {
+                    String op = String.valueOf(command.get("op"));
+                    failFastOps.add(op);
+                    if ("click".equals(op)) {
+                        throw new BrowserException("button #missing not found");
+                    }
+                    return super.execute(sessionId, command, timeout);
+                }
+            };
+        E2eAcceptanceSpec.BrowserAssertionCheck failFastCheck = new E2eAcceptanceSpec.BrowserAssertionCheck(
+            "http://127.0.0.1:4173/", List.of(), List.of(), true, true, true, true, false,
+            List.of(
+                new E2eAcceptanceSpec.BrowserAction("fill", "#in", null, null, null, "v", null, null, null, null, null),
+                new E2eAcceptanceSpec.BrowserAction("click", "#missing", null, null, null, null, null, null, null, null,
+                    null),
+                new E2eAcceptanceSpec.BrowserAction("press", null, null, null, null, null, "Enter", null, null, null,
+                    null)));
+        E2eSpecRunner.BrowserAssertionResult failFastRes =
+            E2eRuntimeAdapters.browserAssertionExecutor(failingStepBackend, "ses_ff", "run_ff", paths, null, null)
+                .execute(failFastCheck, Duration.ofSeconds(10));
+        assertTrue(failFastRes.available());
+        assertFalse(failFastRes.reachable(), "单步交互失败必须立即 fail-fast 判定失败");
+        assertTrue(failFastRes.detail().contains("#2") && failFastRes.detail().contains("click")
+            && failFastRes.detail().contains("#missing"), failFastRes.detail());
+        assertEquals(List.of("navigate", "fill", "click"), failFastOps, "单步失败后绝不能继续执行后续步骤或 snapshot");
+
+        // 防御性校验：即使绕过 E2eSpecRunner 直接调用执行器，非回环 navigate 动作也必须立即拦截
+        E2eAcceptanceSpec.BrowserAssertionCheck ssrfCheck =
+            new E2eAcceptanceSpec.BrowserAssertionCheck("http://127.0.0.1:4173/", List.of(), List.of(), true, true,
+                true, true, false, List.of(new E2eAcceptanceSpec.BrowserAction("navigate", null, null, null, null, null,
+                    null, null, "https://evil.example.com/exfil", null, null)));
+        E2eSpecRunner.BrowserAssertionResult ssrfRes = E2eRuntimeAdapters
+            .browserAssertionExecutor(new StubLoopbackBrowserBackend("ok", 0, 0, 0, true, new AtomicInteger()),
+                "ses_ssrf", "run_ssrf", paths, null, null)
+            .execute(ssrfCheck, Duration.ofSeconds(10));
+        assertFalse(ssrfRes.reachable(), "非回环 navigate 动作必须被防御性拦截");
+        assertTrue(ssrfRes.detail().contains("#1") && ssrfRes.detail().contains("navigate"), ssrfRes.detail());
+
+        // 中途交互步产生 consoleErrors 时，后续干净步骤与刷新绝不可洗白错误计数
+        StubLoopbackBrowserBackend dirtyMidStepBackend =
+            new StubLoopbackBrowserBackend("Done", 0, 0, 0, true, new AtomicInteger()) {
+                @Override
+                public Reply execute(String sessionId, Map<String, Object> command, Duration timeout) {
+                    if ("click".equals(command.get("op"))) {
+                        return new Reply("clicked", null, Map.of("url", "http://127.0.0.1:4173/", "consoleErrors", 2,
+                            "pageErrors", 1, "failedRequests", 0));
+                    }
+                    return super.execute(sessionId, command, timeout);
+                }
+            };
+        E2eAcceptanceSpec.BrowserAssertionCheck dirtyCheck = new E2eAcceptanceSpec.BrowserAssertionCheck(
+            "http://127.0.0.1:4173/", List.of("Done"), List.of(), true, true, true, true, true,
+            List.of(
+                new E2eAcceptanceSpec.BrowserAction("click", "#submit", null, null, null, null, null, null, null, null,
+                    null),
+                new E2eAcceptanceSpec.BrowserAction("wait", null, null, null, null, null, null, null, null, null,
+                    100)));
+        E2eSpecRunner.BrowserAssertionResult dirtyRes = E2eRuntimeAdapters
+            .browserAssertionExecutor(dirtyMidStepBackend, "ses_dirty", "run_dirty", paths, null, null)
+            .execute(dirtyCheck, Duration.ofSeconds(10));
+        assertEquals(2, dirtyRes.consoleErrors(), "中途步骤产生的 consoleErrors 绝不能被后续干净步骤或刷新洗白");
+        assertEquals(1, dirtyRes.pageErrors(), "中途步骤产生的 pageErrors 绝不能被后续干净步骤或刷新洗白");
+    }
+
     private static String currentJavaBinary() {
         return Path.of(System.getProperty("java.home"), "bin", HostOs.isWindows() ? "java.exe" : "java").toString();
     }
