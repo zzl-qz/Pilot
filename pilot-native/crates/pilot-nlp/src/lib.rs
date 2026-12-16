@@ -1,3 +1,11 @@
+mod index;
+
+pub use index::{
+    hybrid_search, index_delete, index_upsert, HybridSearchHit, HybridSearchRequest,
+    HybridSearchResponse, IndexDeleteRequest, IndexDeleteResponse, IndexDocument,
+    IndexUpsertRequest, IndexUpsertResponse, MAX_CACHED_INDEXES, MAX_DOC_BYTES, MAX_SEARCH_LIMIT,
+};
+
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
@@ -5,6 +13,61 @@ use tiktoken_rs::{cl100k_base, o200k_base, CoreBPE};
 
 static O200K: OnceLock<Option<CoreBPE>> = OnceLock::new();
 static CL100K: OnceLock<Option<CoreBPE>> = OnceLock::new();
+
+#[derive(Serialize)]
+struct DispatchEnvelope<T: Serialize> {
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    data: Option<T>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+fn envelope_ok<T: Serialize>(value: T) -> String {
+    serde_json::to_string(&DispatchEnvelope {
+        ok: true,
+        data: Some(value),
+        error: None,
+    })
+    .unwrap_or_else(|e| envelope_err(&format!("Serialization error: {e}")))
+}
+
+fn envelope_err(msg: &str) -> String {
+    serde_json::to_string(&DispatchEnvelope::<()> {
+        ok: false,
+        data: None,
+        error: Some(msg.to_string()),
+    })
+    .unwrap_or_else(|_| r#"{"ok":false,"error":"internal serialization failure"}"#.to_string())
+}
+
+/// Extension dispatcher for Phase-2 Tantivy persistent hybrid NLP index operations.
+pub fn dispatch_extra(op: &str, req_json: &str) -> Option<String> {
+    match op {
+        "nlp.index_upsert" => Some(match serde_json::from_str::<IndexUpsertRequest>(req_json) {
+            Ok(req) => match index_upsert(&req) {
+                Ok(res) => envelope_ok(res),
+                Err(e) => envelope_err(&e),
+            },
+            Err(e) => envelope_err(&format!("Invalid nlp.index_upsert request: {e}")),
+        }),
+        "nlp.index_delete" => Some(match serde_json::from_str::<IndexDeleteRequest>(req_json) {
+            Ok(req) => match index_delete(&req) {
+                Ok(res) => envelope_ok(res),
+                Err(e) => envelope_err(&e),
+            },
+            Err(e) => envelope_err(&format!("Invalid nlp.index_delete request: {e}")),
+        }),
+        "nlp.hybrid_search" => Some(match serde_json::from_str::<HybridSearchRequest>(req_json) {
+            Ok(req) => match hybrid_search(&req) {
+                Ok(res) => envelope_ok(res),
+                Err(e) => envelope_err(&e),
+            },
+            Err(e) => envelope_err(&format!("Invalid nlp.hybrid_search request: {e}")),
+        }),
+        _ => None,
+    }
+}
 
 #[derive(Deserialize)]
 pub struct CountTokensRequest {
@@ -158,7 +221,7 @@ pub fn count_tokens_batch(req: &CountTokensBatchRequest) -> CountTokensBatchResp
     }
 }
 
-fn is_cjk(ch: char) -> bool {
+pub(crate) fn is_cjk(ch: char) -> bool {
     matches!(
         ch as u32,
         0x3400..=0x4DBF
@@ -368,5 +431,202 @@ mod tests {
         });
         assert_eq!(empty.tokens, 0);
         assert_eq!(empty.encoding, "o200k_base");
+    }
+
+    #[test]
+    fn tantivy_persistent_hybrid_index_supports_cjk_stemming_camelcase_upsert_delete_and_lru() {
+        let base = std::env::temp_dir().join(format!("pilot-nlp-tantivy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dir_str = base.to_string_lossy().to_string();
+
+        // 1. Upsert documents with CJK, camelCase, and inflected English terms
+        let up = index_upsert(&IndexUpsertRequest {
+            index_dir: dir_str.clone(),
+            namespace: Some("proj-alpha".to_string()),
+            documents: vec![
+                IndexDocument {
+                    id: "mem-retry".to_string(),
+                    title: "PaymentGateway 超时重试策略".to_string(),
+                    body: "Handling retrying network timeouts with exponential backoff and idempotency keys.".to_string(),
+                    tags: "project feedback".to_string(),
+                    updated_at: "2026-12-16".to_string(),
+                },
+                IndexDocument {
+                    id: "mem-test".to_string(),
+                    title: "Maven 单元测试规范".to_string(),
+                    body: "后端代码改动后使用 Maven 运行完整单元测试，并确保 MemoryStore 持久化。".to_string(),
+                    tags: "project".to_string(),
+                    updated_at: "2026-12-16".to_string(),
+                },
+                IndexDocument {
+                    id: "mem-ui".to_string(),
+                    title: "深色主题调色板".to_string(),
+                    body: "纯炭灰背景搭配高对比文字。".to_string(),
+                    tags: "user".to_string(),
+                    updated_at: "2026-12-16".to_string(),
+                },
+            ],
+        })
+        .unwrap();
+        assert_eq!(up.indexed, 3);
+
+        // 2. English stemming ("retry" matches "retrying") + camelCase ("gateway" matches "PaymentGateway")
+        let eng = hybrid_search(&HybridSearchRequest {
+            index_dir: dir_str.clone(),
+            namespace: Some("proj-alpha".to_string()),
+            query: "gateway retry timeout".to_string(),
+            limit: Some(5),
+            bm25_weight: None,
+            semantic_weight: None,
+            filter_tag: None,
+        })
+        .unwrap();
+        assert!(!eng.hits.is_empty());
+        assert_eq!(eng.hits[0].id, "mem-retry");
+        assert!(eng.hits[0].bm25_score > 0.0);
+        assert!(eng.hits[0].semantic_score > 0.0);
+
+        // 3. CJK bigram + skip-bigram hybrid recall ("单测" matches "单元测试")
+        let cjk = hybrid_search(&HybridSearchRequest {
+            index_dir: dir_str.clone(),
+            namespace: Some("proj-alpha".to_string()),
+            query: "maven 单测".to_string(),
+            limit: Some(5),
+            bm25_weight: None,
+            semantic_weight: None,
+            filter_tag: Some("project".to_string()),
+        })
+        .unwrap();
+        assert!(!cjk.hits.is_empty());
+        assert_eq!(cjk.hits[0].id, "mem-test");
+
+        // 4. Upsert overwrite + delete
+        index_upsert(&IndexUpsertRequest {
+            index_dir: dir_str.clone(),
+            namespace: Some("proj-alpha".to_string()),
+            documents: vec![IndexDocument {
+                id: "mem-ui".to_string(),
+                title: "亮色主题调色板".to_string(),
+                body: "改用纸白高可读主题。".to_string(),
+                tags: "user".to_string(),
+                updated_at: "2026-12-16".to_string(),
+            }],
+        })
+        .unwrap();
+        let del = index_delete(&IndexDeleteRequest {
+            index_dir: dir_str.clone(),
+            namespace: Some("proj-alpha".to_string()),
+            ids: vec!["mem-ui".to_string()],
+            clear_all: false,
+        })
+        .unwrap();
+        assert_eq!(del.deleted, 1);
+        let after_del = hybrid_search(&HybridSearchRequest {
+            index_dir: dir_str.clone(),
+            namespace: Some("proj-alpha".to_string()),
+            query: "调色板 纸白".to_string(),
+            limit: Some(5),
+            bm25_weight: None,
+            semantic_weight: None,
+            filter_tag: None,
+        })
+        .unwrap();
+        assert!(after_del.hits.iter().all(|h| h.id != "mem-ui"));
+
+        // 5. Resource safety limits: oversized doc (>256 KiB) & path traversal namespace rejected
+        let oversized = index_upsert(&IndexUpsertRequest {
+            index_dir: dir_str.clone(),
+            namespace: Some("proj-alpha".to_string()),
+            documents: vec![IndexDocument {
+                id: "too-big".to_string(),
+                title: "big".to_string(),
+                body: "x".repeat(MAX_DOC_BYTES + 1),
+                tags: String::new(),
+                updated_at: String::new(),
+            }],
+        });
+        assert!(oversized.is_err());
+
+        let bad_ns = index_upsert(&IndexUpsertRequest {
+            index_dir: dir_str.clone(),
+            namespace: Some("../escape".to_string()),
+            documents: vec![],
+        });
+        assert!(bad_ns.is_err());
+
+        // 6. LRU cache eviction cap (<= 16 active handles) + disk persistence after eviction
+        for i in 0..20 {
+            index_upsert(&IndexUpsertRequest {
+                index_dir: dir_str.clone(),
+                namespace: Some(format!("ns-{i}")),
+                documents: vec![IndexDocument {
+                    id: format!("d-{i}"),
+                    title: format!("Topic {i}"),
+                    body: format!("Persisted content number {i}"),
+                    tags: "lru".to_string(),
+                    updated_at: String::new(),
+                }],
+            })
+            .unwrap();
+            assert!(index::cached_index_count() <= MAX_CACHED_INDEXES);
+        }
+        // Re-open evicted "proj-alpha" from disk: persisted data must still be searchable!
+        let reopened = hybrid_search(&HybridSearchRequest {
+            index_dir: dir_str.clone(),
+            namespace: Some("proj-alpha".to_string()),
+            query: "MemoryStore".to_string(),
+            limit: Some(150),
+            bm25_weight: None,
+            semantic_weight: None,
+            filter_tag: None,
+        })
+        .unwrap();
+        assert!(!reopened.hits.is_empty());
+        assert_eq!(reopened.hits[0].id, "mem-test");
+
+        // 7. dispatch_extra routing
+        let upsert_raw = dispatch_extra(
+            "nlp.index_upsert",
+            &serde_json::json!({
+                "index_dir": dir_str,
+                "namespace": "dispatch-ns",
+                "documents": [{"id": "k1", "title": "Hello", "body": "World hybrid search"}]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&upsert_raw).unwrap();
+        assert_eq!(v["ok"], true);
+
+        let search_raw = dispatch_extra(
+            "nlp.hybrid_search",
+            &serde_json::json!({
+                "index_dir": dir_str,
+                "namespace": "dispatch-ns",
+                "query": "hybrid"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let sv: serde_json::Value = serde_json::from_str(&search_raw).unwrap();
+        assert_eq!(sv["ok"], true);
+        assert_eq!(sv["data"]["hits"][0]["id"], "k1");
+
+        let del_raw = dispatch_extra(
+            "nlp.index_delete",
+            &serde_json::json!({
+                "index_dir": dir_str,
+                "namespace": "dispatch-ns",
+                "ids": ["k1"]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let dv: serde_json::Value = serde_json::from_str(&del_raw).unwrap();
+        assert_eq!(dv["ok"], true);
+
+        assert!(dispatch_extra("nlp.unknown", "{}").is_none());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

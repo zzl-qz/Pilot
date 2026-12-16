@@ -199,5 +199,6 @@ class MemoryStoreTest {
         List<MemoryStore.Entry> threeCharHits = store.searchEntries(workspace, null, "发布流", null, 10);
         assertFalse(threeCharHits.isEmpty());
         assertEquals(bodyOnly.slug(), threeCharHits.getFirst().slug());
+        assertFalse(Files.exists(workspace.resolve(".search-index")), "搜索索引不得写入目标代码仓库");
     }
 }

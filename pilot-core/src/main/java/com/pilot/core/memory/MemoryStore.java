@@ -30,6 +30,7 @@ import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
 import org.yaml.snakeyaml.error.YAMLException;
 
+import com.pilot.core.nativebridge.PilotNativeLibrary;
 import com.pilot.core.nativebridge.PilotNativeNlp;
 import com.pilot.core.util.FileTrees;
 import com.pilot.core.util.HostOs;
@@ -53,6 +54,7 @@ public final class MemoryStore {
     public static final String INDEX_FILE = "MEMORY.md";
     public static final String TOPICS_DIR = "topics";
     public static final String DRAFTS_FILE = "drafts.json";
+    private static final String SEARCH_INDEX_DIR = ".search-index";
     public static final String SCOPE_PROJECT = "project";
     public static final String SCOPE_USER = "user";
 
@@ -311,6 +313,7 @@ public final class MemoryStore {
             Entry entry = new Entry(slug, actualScope, actualType.wire(), cleanTitle, description, body, updated);
             writeTopicFile(topicsDir.resolve(slug + ".md"), entry);
             rebuildIndex(dir, actualScope);
+            syncNativeIndexUpsert(dir, actualScope, entry);
             return entry;
         }
     }
@@ -326,6 +329,7 @@ public final class MemoryStore {
                 () -> new NoSuchElementException("记忆条目不存在：" + slug));
             deleteIfRegular(file);
             rebuildIndex(dir, actualScope);
+            syncNativeIndexDelete(dir, actualScope, actualScope + ":" + slug);
         }
     }
 
@@ -361,12 +365,13 @@ public final class MemoryStore {
                 return typed.stream().limit(cap).toList();
             }
             List<String> terms = tokenizeQuery(needle);
-            Map<String, Integer> bm25Boosts = computeNativeBm25Boosts(needle, typed, cap);
+            Map<String, Integer> nativeBoosts =
+                computeNativeSearchBoosts(workspace, scopeOrNull, needle, typed, typeOrNull, cap);
             record Scored(Entry entry, int score) {
             }
             return typed.stream()
                 .map(entry -> new Scored(entry,
-                    scoreEntry(entry, needle, terms) + bm25Boosts.getOrDefault(entryKey(entry), 0)))
+                    scoreEntry(entry, needle, terms) + nativeBoosts.getOrDefault(entryKey(entry), 0)))
                 .filter(item -> item.score() > 0)
                 .sorted(Comparator.comparingInt(Scored::score).reversed()
                     .thenComparing(item -> SCOPE_PROJECT.equals(item.entry().scope()) ? 0 : 1)
@@ -377,6 +382,75 @@ public final class MemoryStore {
 
     private static String entryKey(Entry entry) {
         return entry.scope() + ":" + entry.slug();
+    }
+
+    private static PilotNativeNlp.IndexDoc toIndexDoc(Entry entry) {
+        String title = entry.slug() + " " + entry.title();
+        String body = (entry.description() == null ? "" : entry.description()) + "\n"
+            + (entry.body() == null ? "" : entry.body());
+        String tags = entry.scope() + " " + entry.type();
+        return new PilotNativeNlp.IndexDoc(entryKey(entry), title, body, tags,
+            entry.updated() == null ? "" : entry.updated());
+    }
+
+    private void syncNativeIndexUpsert(Path scopeDir, String scope, Entry entry) {
+        Path indexDir = scopeDir.resolve(SEARCH_INDEX_DIR);
+        if (!PilotNativeLibrary.isAvailable() || hasSymlinkUnderRoot(indexDir)) {
+            return;
+        }
+        PilotNativeNlp.indexUpsert(indexDir, scope, List.of(toIndexDoc(entry)));
+    }
+
+    private void syncNativeIndexDelete(Path scopeDir, String scope, String docId) {
+        Path indexDir = scopeDir.resolve(SEARCH_INDEX_DIR);
+        if (!PilotNativeLibrary.isAvailable() || hasSymlinkUnderRoot(indexDir)) {
+            return;
+        }
+        PilotNativeNlp.indexDelete(indexDir, scope, List.of(docId));
+    }
+
+    private Map<String, Integer> computeNativeSearchBoosts(Path workspace, String scopeOrNull, String query,
+        List<Entry> entries, MemoryType typeOrNull, int cap) {
+        if (entries.isEmpty() || !PilotNativeLibrary.isAvailable()) {
+            return Map.of();
+        }
+        Map<String, Integer> hybrid =
+            computeNativeHybridBoosts(workspace, scopeOrNull, query, entries, typeOrNull, cap);
+        if (!hybrid.isEmpty()) {
+            return hybrid;
+        }
+        return computeNativeBm25Boosts(query, entries, cap);
+    }
+
+    private Map<String, Integer> computeNativeHybridBoosts(Path workspace, String scopeOrNull, String query,
+        List<Entry> entries, MemoryType typeOrNull, int cap) {
+        List<String> scopes = scopeOrNull != null && !scopeOrNull.isBlank() ? List.of(validateScope(scopeOrNull))
+            : List.of(SCOPE_PROJECT, SCOPE_USER);
+        String filterTag = typeOrNull == null ? null : typeOrNull.wire();
+        Map<String, Integer> boosts = new LinkedHashMap<>();
+        int fetchCap = Math.max(cap * 2, 20);
+        for (String scope : scopes) {
+            Path indexDir = scopeDir(workspace, scope).resolve(SEARCH_INDEX_DIR);
+            if (hasSymlinkUnderRoot(indexDir)) {
+                continue;
+            }
+            if (!Files.isRegularFile(indexDir.resolve(scope).resolve("meta.json"), LinkOption.NOFOLLOW_LINKS)) {
+                List<PilotNativeNlp.IndexDoc> seed =
+                    entries.stream().filter(e -> scope.equals(e.scope())).map(MemoryStore::toIndexDoc).toList();
+                if (!seed.isEmpty() && PilotNativeNlp.indexUpsert(indexDir, scope, seed).isEmpty()) {
+                    return Map.of();
+                }
+            }
+            var searched = PilotNativeNlp.hybridSearch(indexDir, scope, query, fetchCap, filterTag);
+            if (searched.isEmpty()) {
+                return Map.of();
+            }
+            for (PilotNativeNlp.HybridHit hit : searched.get()) {
+                int scaled = Math.max(1, (int)Math.round(hit.score() * 40.0));
+                boosts.merge(hit.id(), scaled, Math::max);
+            }
+        }
+        return boosts;
     }
 
     private static Map<String, Integer> computeNativeBm25Boosts(String query, List<Entry> entries, int cap) {
