@@ -18,3 +18,5 @@ pilot-git = { path = "../pilot-git" }
 pilot-nlp = { path = "../pilot-nlp" }
 pilot-shell = { path = "../pilot-shell" }
 pilot-media = { path = "../pilot-media" }
+pilot-pdf = { path = "../pilot-pdf" }
+pilot-websearch = { path = "../pilot-websearch" }

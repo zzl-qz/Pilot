@@ -189,6 +189,27 @@ pub fn dispatch(op: &str, req_json: &str) -> String {
             Ok(req) => ok_json(pilot_media::normalize(&req)),
             Err(e) => err_json(&format!("Invalid media.normalize request: {e}")),
         },
+        "pdf.render_document" => match serde_json::from_str::<pilot_pdf::RenderDocumentRequest>(req_json) {
+            Ok(req) => match pilot_pdf::render_document(&req) {
+                Ok(res) => ok_json(res),
+                Err(e) => err_json(&e),
+            },
+            Err(e) => err_json(&format!("Invalid pdf.render_document request: {e}")),
+        },
+        "websearch.query" => match serde_json::from_str::<pilot_websearch::WebSearchQueryRequest>(req_json) {
+            Ok(req) => match pilot_websearch::query(&req) {
+                Ok(res) => ok_json(res),
+                Err(e) => err_json(&e),
+            },
+            Err(e) => err_json(&format!("Invalid websearch.query request: {e}")),
+        },
+        "websearch.extract_markdown" => match serde_json::from_str::<pilot_websearch::ExtractMarkdownRequest>(req_json) {
+            Ok(req) => match pilot_websearch::extract_markdown(&req) {
+                Ok(res) => ok_json(res),
+                Err(e) => err_json(&e),
+            },
+            Err(e) => err_json(&format!("Invalid websearch.extract_markdown request: {e}")),
+        },
         other => err_json(&format!("Unknown native op: {other}")),
     }
 }
@@ -333,5 +354,39 @@ mod tests {
         let ptr = into_c_string("hello\0world".to_string());
         let s = unsafe { take_c_string(ptr) };
         assert_eq!(s, "helloworld");
+    }
+
+    #[test]
+    fn dispatches_pdf_render_and_websearch_ops_safely() {
+        let pdf_out = dispatch(
+            "pdf.render_document",
+            r##"{"title":"FFI Smoke","markdown":"# Hello\n\nWorld"}"##,
+        );
+        let pdf_json: serde_json::Value = serde_json::from_str(&pdf_out).unwrap();
+        assert_eq!(pdf_json["ok"], true, "pdf render failed: {pdf_out}");
+        assert_eq!(pdf_json["data"]["engine"], "typst");
+        assert_eq!(pdf_json["data"]["pages"], 1);
+
+        let md_out = dispatch(
+            "websearch.extract_markdown",
+            r#"{"html":"<html><head><title>Hi</title></head><body><article><h1>Hello</h1><p>Body</p></article></body></html>"}"#,
+        );
+        let md_json: serde_json::Value = serde_json::from_str(&md_out).unwrap();
+        assert_eq!(md_json["ok"], true, "extract_markdown failed: {md_out}");
+        assert!(md_json["data"]["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("# Hello"));
+
+        let ssrf_out = dispatch(
+            "websearch.extract_markdown",
+            r#"{"url":"http://127.0.0.1:8080/secret","fetch":true}"#,
+        );
+        let ssrf_json: serde_json::Value = serde_json::from_str(&ssrf_out).unwrap();
+        assert_eq!(ssrf_json["ok"], false);
+
+        let empty_q = dispatch("websearch.query", r#"{"query":"   "}"#);
+        let empty_json: serde_json::Value = serde_json::from_str(&empty_q).unwrap();
+        assert_eq!(empty_json["ok"], false);
     }
 }

@@ -9,6 +9,8 @@ members = [
     "crates/pilot-nlp",
     "crates/pilot-shell",
     "crates/pilot-media",
+    "crates/pilot-pdf",
+    "crates/pilot-websearch",
     "crates/pilot-core-native",
     "crates/pilot-exec",
 ]
