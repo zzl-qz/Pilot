@@ -210,3 +210,118 @@
   padding-top: 6px;
   border-top: 1px solid var(--border-subtle);
 }
+
+.watchdog-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.delegation-dispatch-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: 10px 12px;
+  border: 1px solid var(--border-default);
+  border-radius: 10px;
+  background: var(--surface-canvas);
+  min-width: 0;
+}
+
+.delegation-dispatch-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.delegation-dispatch-head h4 {
+  margin: 0;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.delegation-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.delegation-field-label {
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--ink-secondary);
+}
+
+.delegation-textarea {
+  resize: vertical;
+  min-height: 60px;
+  line-height: 1.45;
+  font-family: var(--font-sans);
+}
+
+.delegation-dispatch-checkboxes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+}
+
+.delegation-checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-xs);
+  color: var(--ink-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.delegation-checkbox-label input[type="checkbox"] {
+  margin: 0;
+  accent-color: var(--accent-primary);
+}
+
+.delegation-merge-result {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  font-size: var(--text-xs);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.delegation-merge-result p {
+  margin: 0;
+}
+
+.delegation-merge-result.is-merged {
+  border-color: color-mix(in srgb, var(--status-ok-ink) 35%, var(--border-subtle));
+  background: color-mix(in srgb, var(--status-ok-ink) 10%, transparent);
+  color: var(--status-ok-ink);
+}
+
+.delegation-merge-result.is-conflict {
+  border-color: color-mix(in srgb, var(--status-danger-ink) 40%, var(--border-subtle));
+  background: color-mix(in srgb, var(--status-danger-ink) 10%, transparent);
+  color: var(--status-danger-ink);
+}
+
+.delegation-conflict-list {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.delegation-conflict-list code {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}

@@ -141,6 +141,37 @@ export interface SteerSessionDelegationResult {
   delegation: SessionDelegationView;
 }
 
+/** POST /api/sessions/{sessionId}/delegations/{delegationId}/merge 响应结构。 */
+export interface MergeSessionDelegationResult {
+  merged: boolean;
+  branch: string;
+  targetBranch: string;
+  summary: string;
+  conflictFiles: string[];
+  delegation: SessionDelegationView;
+}
+
+/** GET /api/sessions/{sessionId}/e2e-report 响应结构。 */
+export interface E2eReportPayload {
+  available: boolean;
+  sessionId: string;
+  passed: boolean;
+  passedCount: number;
+  failedCount: number;
+  totalCount: number;
+  updatedAt: string | null;
+  markdown: string;
+}
+
+/** GET & PUT /api/settings/autonomy 请求与响应结构。 */
+export interface AutonomySettingsPayload {
+  autoResumeGoals: boolean;
+  autoWakeMaster: boolean;
+  watchdogEnabled: boolean;
+  watchdogIntervalMs: number;
+  stallTimeoutSeconds: number;
+}
+
 /** 单次看门狗巡检记录。 */
 export interface WatchdogPatrolRecord {
   timestamp: string;

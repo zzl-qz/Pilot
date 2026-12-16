@@ -1,6 +1,7 @@
 import { ApiError, apiJson, jsonBody, sessionBase } from '../../api/client.js';
 import type {
   DispatchSessionDelegationInput,
+  MergeSessionDelegationResult,
   SessionDelegationStatus,
   SessionDelegationView,
   SessionDelegationsPayload,
@@ -259,6 +260,54 @@ export async function cancelSessionDelegation(
   } catch (error) {
     throw new Error(formatReadableError(error, '取消委派任务失败'));
   }
+}
+
+export function normalizeMergeDelegationResult(payload: unknown): MergeSessionDelegationResult | null {
+  const row = asRecord(payload);
+  if (!row || typeof row.merged !== 'boolean') return null;
+  const delegation = normalizeDelegationView(row.delegation);
+  if (!delegation) return null;
+  const conflictFiles = Array.isArray(row.conflictFiles)
+    ? row.conflictFiles
+      .filter((item): item is string => typeof item === 'string')
+      .map((item) => item.trim())
+      .filter(Boolean)
+    : [];
+  return {
+    merged: row.merged,
+    branch: asString(row.branch).trim(),
+    targetBranch: asString(row.targetBranch).trim(),
+    summary: asString(row.summary).trim(),
+    conflictFiles,
+    delegation
+  };
+}
+
+/** 合并已完成的独立 Worktree 子会话分支回目标分支；冲突时原样返回 conflictFiles 供人工处理。 */
+export async function mergeSessionDelegation(
+  sessionId: string,
+  delegationId: string,
+  requester: JsonRequester = apiJson
+): Promise<MergeSessionDelegationResult> {
+  const sid = sessionId.trim();
+  const did = delegationId.trim();
+  if (!sid || !did) throw new Error('缺少会话或委派任务标识');
+  try {
+    const url = `${sessionBase(sid)}/delegations/${encodeURIComponent(did)}/merge`;
+    const raw = await requester(url, jsonBody('POST', {}));
+    const result = normalizeMergeDelegationResult(raw);
+    if (!result) throw new Error('合并分支响应无法识别');
+    return result;
+  } catch (error) {
+    throw new Error(formatReadableError(error, '合并工作树分支失败'));
+  }
+}
+
+export function canMergeDelegation(
+  item: Pick<SessionDelegationView, 'status' | 'worktreeIsolated'>,
+  role: 'master' | 'worker'
+): boolean {
+  return role === 'master' && item.status === 'COMPLETED' && item.worktreeIsolated === true;
 }
 
 /** 读取全局看门狗巡检状态；遇到 404 或网络异常时优雅降级返回 null。 */

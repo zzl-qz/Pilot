@@ -1,34 +1,44 @@
 import { useEffect, useState } from 'react';
 import {
+  canMergeDelegation,
   cancelSessionDelegation,
   delegationStatusLabel,
   delegationStatusTone,
+  dispatchSessionDelegation,
   fetchSessionDelegations,
   fetchWatchdogStatus,
   formatWatchdogInterval,
   isActiveDelegation,
+  mergeSessionDelegation,
   steerSessionDelegation,
   triggerWatchdogPatrol,
   type SessionDelegationsResult
 } from '../../lib/coordination/delegation.js';
 import { formatDateTime } from '../../lib/date-format.js';
 import type {
+  CoordinationSessionView,
+  DispatchSessionDelegationInput,
+  MergeSessionDelegationResult,
   SessionDelegationView,
   WatchdogPatrolRecord,
   WatchdogStatusPayload
 } from '../../types/coordination.js';
 import { ActionButton } from '../ui/ActionButton.js';
 import { StatusPill } from '../ui/StatusPill.js';
+import { DelegationDispatchForm } from './DelegationDispatchForm.js';
 import './DelegationWatchdogSection.css';
 
 interface DelegationWatchdogSectionProps {
   workspace: string;
   sessionId: string | null;
   refreshToken: number;
+  availableSessions?: readonly CoordinationSessionView[];
   onJumpSession: (targetSessionId: string) => void;
   onChanged?: () => void;
   initialWatchdog?: WatchdogStatusPayload | null;
   initialDelegations?: SessionDelegationsResult;
+  initialDispatchOpen?: boolean;
+  initialMergeResults?: Record<string, MergeSessionDelegationResult>;
   disableAutoFetch?: boolean;
 }
 
@@ -37,6 +47,8 @@ interface DelegationCardProps {
   role: 'master' | 'worker';
   currentSessionId: string | null;
   busy: boolean;
+  merging: boolean;
+  mergeResult?: MergeSessionDelegationResult;
   steeringId: string;
   steerText: string;
   onJumpSession: (targetSessionId: string) => void;
@@ -45,6 +57,7 @@ interface DelegationCardProps {
   onSubmitSteer: (delegationId: string) => void;
   onCancelSteer: () => void;
   onCancelDelegation: (delegationId: string) => void;
+  onMergeDelegation: (delegationId: string) => void;
 }
 
 const EMPTY_DELEGATIONS: SessionDelegationsResult = {
@@ -65,11 +78,22 @@ function watchdogStatusLabel(watchdog: WatchdogStatusPayload | null): string {
   return watchdog.enabled ? '运行中' : '已关闭';
 }
 
+function formatMergeSuccessText(result: MergeSessionDelegationResult): string {
+  const branchFlow = result.branch && result.targetBranch
+    ? `${result.branch} → ${result.targetBranch}`
+    : (result.branch || result.targetBranch);
+  const parts = [branchFlow ? `已合并分支 ${branchFlow}` : '分支合并完成'];
+  if (result.summary) parts.push(result.summary);
+  return parts.join('：');
+}
+
 function DelegationCard({
   item,
   role,
   currentSessionId,
   busy,
+  merging,
+  mergeResult,
   steeringId,
   steerText,
   onJumpSession,
@@ -77,13 +101,15 @@ function DelegationCard({
   onSteerTextChange,
   onSubmitSteer,
   onCancelSteer,
-  onCancelDelegation
+  onCancelDelegation,
+  onMergeDelegation
 }: DelegationCardProps) {
   const peerSessionId = role === 'master' ? item.workerSessionId : item.masterSessionId;
   const peerTitle = role === 'master' ? (item.workerTitle || item.workerSessionId) : (item.masterTitle || item.masterSessionId);
   const peerPrefix = role === 'master' ? '执行会话' : '上级会话';
   const active = isActiveDelegation(item.status);
   const canControl = role === 'master' && active && Boolean(currentSessionId);
+  const canMerge = canMergeDelegation(item, role) && Boolean(currentSessionId);
   const isSteering = steeringId === item.id;
   const lastActivity = formatDateTime(item.lastActivityAt);
 
@@ -126,22 +152,58 @@ function DelegationCard({
         <span>重试 {item.retryCount}/{item.maxRetries}{item.autoRetry ? '（自动）' : ''}</span>
         {lastActivity && <span>活动 {lastActivity}</span>}
       </div>
-      {canControl && (
+      {(canControl || canMerge) && (
         <div className="delegation-item-actions">
-          <ActionButton
-            size="xs"
-            variant="secondary"
-            label={isSteering ? '收起纠偏' : '纠偏'}
-            disabled={busy}
-            onClick={() => (isSteering ? onCancelSteer() : onStartSteer(item.id))}
-          />
-          <ActionButton
-            size="xs"
-            variant="danger"
-            label="取消"
-            disabled={busy}
-            onClick={() => onCancelDelegation(item.id)}
-          />
+          {canControl && (
+            <>
+              <ActionButton
+                size="xs"
+                variant="secondary"
+                label={isSteering ? '收起纠偏' : '纠偏'}
+                disabled={busy}
+                onClick={() => (isSteering ? onCancelSteer() : onStartSteer(item.id))}
+              />
+              <ActionButton
+                size="xs"
+                variant="danger"
+                label="取消"
+                disabled={busy}
+                onClick={() => onCancelDelegation(item.id)}
+              />
+            </>
+          )}
+          {canMerge && (
+            <ActionButton
+              size="xs"
+              variant="primary"
+              label="合并分支"
+              loading={merging}
+              loadingLabel="合并中…"
+              disabled={busy}
+              onClick={() => onMergeDelegation(item.id)}
+            />
+          )}
+        </div>
+      )}
+      {mergeResult && mergeResult.merged && (
+        <div className="delegation-merge-result is-merged" role="status" data-testid={`delegation-merge-ok-${item.id}`}>
+          <p>{formatMergeSuccessText(mergeResult)}</p>
+        </div>
+      )}
+      {mergeResult && !mergeResult.merged && (
+        <div className="delegation-merge-result is-conflict" role="alert" data-testid={`delegation-merge-conflict-${item.id}`}>
+          <p>
+            {mergeResult.conflictFiles.length > 0
+              ? '分支合并存在冲突，已中止合并以保护主工作区，请人工处理以下冲突文件后重试：'
+              : (mergeResult.summary || '分支合并未完成，请人工检查工作区状态后重试。')}
+          </p>
+          {mergeResult.conflictFiles.length > 0 && (
+            <ul className="delegation-conflict-list">
+              {mergeResult.conflictFiles.map((file) => (
+                <li key={file}><code>{file}</code></li>
+              ))}
+            </ul>
+          )}
         </div>
       )}
       {canControl && isSteering && (
@@ -181,16 +243,19 @@ function DelegationCard({
 
 /**
  * 多会话委派与看门狗巡检区块：
- * 顶部展示看门狗实时状态与「立即巡检」；下方分主会话与执行会话视图展示委派任务、进度计数与纠偏/取消/跳转操作。
+ * 顶部展示看门狗实时状态与「立即巡检」；支持折叠派发子会话任务、查看主从委派进度与纠偏/取消/合并分支。
  */
 export function DelegationWatchdogSection({
   workspace,
   sessionId,
   refreshToken,
+  availableSessions = [],
   onJumpSession,
   onChanged,
   initialWatchdog = null,
   initialDelegations = EMPTY_DELEGATIONS,
+  initialDispatchOpen = false,
+  initialMergeResults = {},
   disableAutoFetch = false
 }: DelegationWatchdogSectionProps) {
   const [watchdog, setWatchdog] = useState<WatchdogStatusPayload | null>(initialWatchdog);
@@ -201,6 +266,11 @@ export function DelegationWatchdogSection({
   const [loading, setLoading] = useState(false);
   const [patrolling, setPatrolling] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [dispatching, setDispatching] = useState(false);
+  const [dispatchOpen, setDispatchOpen] = useState(initialDispatchOpen);
+  const [dispatchError, setDispatchError] = useState('');
+  const [mergingId, setMergingId] = useState('');
+  const [mergeResults, setMergeResults] = useState<Record<string, MergeSessionDelegationResult>>(initialMergeResults);
   const [localEpoch, setLocalEpoch] = useState(0);
   const [actionError, setActionError] = useState('');
   const [notice, setNotice] = useState('');
@@ -210,8 +280,11 @@ export function DelegationWatchdogSection({
   useEffect(() => {
     setSteeringId('');
     setSteerText('');
+    setDispatchError('');
     setActionError('');
     setNotice('');
+    setMergingId('');
+    setMergeResults({});
   }, [sessionId]);
 
   useEffect(() => {
@@ -255,6 +328,30 @@ export function DelegationWatchdogSection({
     }
   };
 
+  const handleDispatch = async (input: DispatchSessionDelegationInput): Promise<boolean> => {
+    if (!sessionId) {
+      setDispatchError('请先选定或创建主会话后再派发任务');
+      return false;
+    }
+    setDispatching(true);
+    setDispatchError('');
+    setActionError('');
+    setNotice('');
+    try {
+      const created = await dispatchSessionDelegation(sessionId, input);
+      setDispatchOpen(false);
+      setNotice(`已派发子会话任务：${created.title}`);
+      setLocalEpoch((value) => value + 1);
+      onChanged?.();
+      return true;
+    } catch (failure) {
+      setDispatchError(failure instanceof Error ? failure.message : String(failure));
+      return false;
+    } finally {
+      setDispatching(false);
+    }
+  };
+
   const handleSteer = async (delegationId: string) => {
     if (!sessionId || !steerText.trim()) return;
     setBusy(true);
@@ -295,6 +392,32 @@ export function DelegationWatchdogSection({
     }
   };
 
+  const handleMerge = async (delegationId: string) => {
+    if (!sessionId) return;
+    setBusy(true);
+    setMergingId(delegationId);
+    setActionError('');
+    setNotice('');
+    try {
+      const result = await mergeSessionDelegation(sessionId, delegationId);
+      setMergeResults((prev) => ({ ...prev, [delegationId]: result }));
+      if (result.merged) {
+        setNotice(formatMergeSuccessText(result));
+      } else if (result.conflictFiles.length > 0) {
+        setActionError(`分支 ${result.branch || delegationId} 存在 ${result.conflictFiles.length} 个冲突文件，请人工处理后重试`);
+      } else {
+        setActionError(result.summary || '分支合并未完成，请检查工作区状态');
+      }
+      setLocalEpoch((value) => value + 1);
+      onChanged?.();
+    } catch (failure) {
+      setActionError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      setBusy(false);
+      setMergingId('');
+    }
+  };
+
   const effectivePatrol = latestPatrol ?? watchdog?.recentPatrols?.[0] ?? null;
   const lastPatrolText = formatDateTime(effectivePatrol?.timestamp || watchdog?.lastPatrolAt, { fallback: '尚未巡检' });
   const masterList = delegations.masterDelegations;
@@ -302,6 +425,7 @@ export function DelegationWatchdogSection({
   const hasStalled = Boolean(watchdog && watchdog.stalledDelegations > 0);
   const watchdogLabel = watchdogStatusLabel(watchdog);
   const watchdogTone = watchdog?.enabled ? 'ok' : 'neutral';
+  const actionsDisabled = busy || patrolling || dispatching;
 
   const renderGroup = (
     items: SessionDelegationView[],
@@ -318,7 +442,9 @@ export function DelegationWatchdogSection({
             item={item}
             role={role}
             currentSessionId={sessionId}
-            busy={busy || patrolling}
+            busy={actionsDisabled}
+            merging={mergingId === item.id}
+            mergeResult={mergeResults[item.id]}
             steeringId={steeringId}
             steerText={steerText}
             onJumpSession={onJumpSession}
@@ -327,6 +453,7 @@ export function DelegationWatchdogSection({
             onSubmitSteer={(id) => void handleSteer(id)}
             onCancelSteer={() => { setSteeringId(''); setSteerText(''); }}
             onCancelDelegation={(id) => void handleCancel(id)}
+            onMergeDelegation={(id) => void handleMerge(id)}
           />
         ))}
       </ul>
@@ -346,15 +473,29 @@ export function DelegationWatchdogSection({
               <StatusPill size="sm" tone="warn">停滞 {watchdog.stalledDelegations}</StatusPill>
             )}
           </div>
-          <ActionButton
-            size="xs"
-            variant="secondary"
-            label="立即巡检"
-            loading={patrolling}
-            loadingLabel="巡检中…"
-            disabled={busy}
-            onClick={() => void handlePatrol()}
-          />
+          <div className="watchdog-head-actions">
+            {sessionId && (
+              <ActionButton
+                size="xs"
+                variant={dispatchOpen ? 'ghost' : 'primary'}
+                label={dispatchOpen ? '收起派发' : '+ 派发任务'}
+                disabled={actionsDisabled}
+                onClick={() => {
+                  setDispatchError('');
+                  setDispatchOpen((open) => !open);
+                }}
+              />
+            )}
+            <ActionButton
+              size="xs"
+              variant="secondary"
+              label="立即巡检"
+              loading={patrolling}
+              loadingLabel="巡检中…"
+              disabled={busy || dispatching}
+              onClick={() => void handlePatrol()}
+            />
+          </div>
         </div>
         {watchdog ? (
           <>
@@ -398,6 +539,21 @@ export function DelegationWatchdogSection({
         {notice && <p className="watchdog-notice" role="status">{notice}</p>}
         {actionError && <p className="overview-error" role="alert">{actionError}</p>}
       </section>
+
+      {dispatchOpen && sessionId && (
+        <DelegationDispatchForm
+          currentSessionId={sessionId}
+          availableSessions={availableSessions}
+          disabled={busy || patrolling}
+          submitting={dispatching}
+          error={dispatchError}
+          onSubmit={handleDispatch}
+          onClose={() => {
+            setDispatchOpen(false);
+            setDispatchError('');
+          }}
+        />
+      )}
 
       {delegations.error && (
         <p className="overview-line is-warn" role="status">委派列表暂不可用：{delegations.error}</p>
