@@ -1,6 +1,8 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { isModalBlockingShortcuts } from '../../lib/interaction.js';
 import {
   parseStyledPptx,
+  revokePresentationUrls,
   type ParsedSlide,
   type SlideBox,
   type SlideConnectorElement,
@@ -11,9 +13,18 @@ import {
   type SlideTableElement,
   type StyledPresentation,
 } from '../../lib/office/pptx-parser.js';
+import { formatSlideAspectLabel, resolvePptxKeyAction } from '../../lib/office/pptx-text.js';
 import { ActionButton } from '../ui/ActionButton.js';
 import { EmptyState } from '../ui/EmptyState.js';
 import { IconActionButton } from '../ui/IconActionButton.js';
+
+function isEditableEventTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  const tag = target.tagName.toUpperCase();
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (target instanceof HTMLElement && target.isContentEditable) return true;
+  return Boolean(target.closest('[contenteditable="true"], [role="textbox"], .cm-editor'));
+}
 
 function boxStyle(box: SlideBox): CSSProperties {
   const transforms: string[] = [];
@@ -196,18 +207,25 @@ function renderTable(el: SlideTableElement, key: number) {
             <tr key={rIdx} style={{ height: `${row.heightPt}px` }}>
               {row.cells.map((cell, cIdx) => {
                 if (cell.hidden) return null;
+                const fallbackBorder = `1px solid ${cell.borderColor ?? '#cbd5e1'}`;
+                const tdStyle: CSSProperties = {
+                  backgroundColor: cell.fill,
+                  borderTop: cell.borders?.top ?? fallbackBorder,
+                  borderRight: cell.borders?.right ?? fallbackBorder,
+                  borderBottom: cell.borders?.bottom ?? fallbackBorder,
+                  borderLeft: cell.borders?.left ?? fallbackBorder,
+                  verticalAlign: cell.verticalAlign,
+                  padding: cell.insetsPt
+                    ? `${cell.insetsPt.top}px ${cell.insetsPt.right}px ${cell.insetsPt.bottom}px ${cell.insetsPt.left}px`
+                    : '4px 6px',
+                  overflow: 'hidden',
+                };
                 return (
                   <td
                     key={cIdx}
                     rowSpan={cell.rowSpan > 1 ? cell.rowSpan : undefined}
                     colSpan={cell.colSpan > 1 ? cell.colSpan : undefined}
-                    style={{
-                      backgroundColor: cell.fill,
-                      border: `1px solid ${cell.borderColor ?? '#cbd5e1'}`,
-                      verticalAlign: cell.verticalAlign,
-                      padding: '4px 6px',
-                      overflow: 'hidden',
-                    }}
+                    style={tdStyle}
                   >
                     {renderParagraphs(cell.paragraphs)}
                   </td>
@@ -280,11 +298,6 @@ function SlideCanvas({
   );
 }
 
-interface PptxRichViewerProps {
-  data: ArrayBuffer;
-  onRenderError?: (message: string) => void;
-}
-
 function SlidePager({
   index,
   total,
@@ -305,24 +318,52 @@ function SlidePager({
   );
 }
 
+function formatNotesPreview(notes: string): string {
+  const firstLine = notes.split(/\r?\n/).find((line) => line.trim())?.trim() ?? '';
+  return firstLine.length > 64 ? `${firstLine.slice(0, 64)}…` : firstLine;
+}
+
+interface PptxRichViewerProps {
+  data: ArrayBuffer;
+  onRenderError?: (message: string) => void;
+}
+
 export function PptxRichViewer({ data, onRenderError }: PptxRichViewerProps) {
+  const rootRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
+  const activeDeckRef = useRef<StyledPresentation | null>(null);
+  const onErrorRef = useRef(onRenderError);
+  onErrorRef.current = onRenderError;
+
   const [deck, setDeck] = useState<StyledPresentation | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [slideIdx, setSlideIdx] = useState(0);
   const [zoomMul, setZoomMul] = useState(1);
   const [fullscreen, setFullscreen] = useState(false);
+  const [notesOpen, setNotesOpen] = useState(false);
   const [stageBox, setStageBox] = useState({ w: 800, h: 500 });
+
+  const releaseActiveDeckUrls = useCallback(() => {
+    if (activeDeckRef.current) {
+      revokePresentationUrls(activeDeckRef.current);
+      activeDeckRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setError('');
     setSlideIdx(0);
-    void parseStyledPptx(data)
+    void parseStyledPptx(data, { useBlobUrls: true })
       .then((parsed) => {
-        if (cancelled) return;
+        if (cancelled) {
+          revokePresentationUrls(parsed);
+          return;
+        }
+        releaseActiveDeckUrls();
+        activeDeckRef.current = parsed;
         setDeck(parsed);
         setLoading(false);
       })
@@ -331,12 +372,13 @@ export function PptxRichViewer({ data, onRenderError }: PptxRichViewerProps) {
         const msg = err instanceof Error ? err.message : 'PPTX 幻灯片解析失败';
         setError(msg);
         setLoading(false);
-        onRenderError?.(msg);
+        onErrorRef.current?.(msg);
       });
     return () => {
       cancelled = true;
+      releaseActiveDeckUrls();
     };
-  }, [data, onRenderError]);
+  }, [data, releaseActiveDeckUrls]);
 
   useEffect(() => {
     const stage = stageRef.current;
@@ -352,22 +394,40 @@ export function PptxRichViewer({ data, onRenderError }: PptxRichViewerProps) {
     const observer = new ResizeObserver(measure);
     observer.observe(stage);
     return () => observer.disconnect();
-  }, [loading, fullscreen]);
+  }, [loading, fullscreen, notesOpen]);
 
   useEffect(() => {
     if (!deck || deck.slides.length === 0) return;
+    const total = deck.slides.length;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && fullscreen) {
+      const rootEl = rootRef.current;
+      const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+      const focusInsideViewer = Boolean(rootEl && activeEl && rootEl.contains(activeEl));
+      const action = resolvePptxKeyAction({
+        key: e.key,
+        defaultPrevented: e.defaultPrevented,
+        isComposing: e.isComposing,
+        keyCode: e.keyCode,
+        ctrlKey: e.ctrlKey,
+        metaKey: e.metaKey,
+        altKey: e.altKey,
+        targetEditable: isEditableEventTarget(e.target) || isEditableEventTarget(activeEl),
+        modalBlocking: isModalBlockingShortcuts(),
+        fullscreen,
+        focusInsideViewer,
+      });
+      if (!action) return;
+      e.preventDefault();
+      if (action === 'exit-fullscreen') {
         setFullscreen(false);
-        return;
-      }
-      if (!fullscreen) return;
-      if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') {
-        e.preventDefault();
-        setSlideIdx((i) => Math.min(deck.slides.length - 1, i + 1));
-      } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
-        e.preventDefault();
+      } else if (action === 'next') {
+        setSlideIdx((i) => Math.min(total - 1, i + 1));
+      } else if (action === 'prev') {
         setSlideIdx((i) => Math.max(0, i - 1));
+      } else if (action === 'first') {
+        setSlideIdx(0);
+      } else if (action === 'last') {
+        setSlideIdx(total - 1);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -395,13 +455,14 @@ export function PptxRichViewer({ data, onRenderError }: PptxRichViewerProps) {
   const current = deck.slides[Math.min(slideIdx, deck.slides.length - 1)] ?? deck.slides[0];
   const fitScale = Math.min(stageBox.w / deck.widthPt, stageBox.h / deck.heightPt);
   const scale = Math.max(0.15, fitScale * zoomMul);
-  const thumbScale = 124 / deck.widthPt;
+  const thumbScale = Math.min(124 / deck.widthPt, 110 / deck.heightPt);
+  const aspectLabel = formatSlideAspectLabel(deck.widthPt, deck.heightPt);
 
   const prevSlide = () => setSlideIdx((i) => Math.max(0, i - 1));
   const nextSlide = () => setSlideIdx((i) => Math.min(deck.slides.length - 1, i + 1));
 
   return (
-    <div className="office-rich-root">
+    <div ref={rootRef} className="office-rich-root" tabIndex={-1}>
       <div className="office-rich-bar">
         <SlidePager index={slideIdx} total={deck.slides.length} onPrev={prevSlide} onNext={nextSlide} />
         <span className="office-rich-sep" aria-hidden="true" />
@@ -426,13 +487,20 @@ export function PptxRichViewer({ data, onRenderError }: PptxRichViewerProps) {
         </div>
         <ActionButton
           size="xs"
+          variant={zoomMul === 1 ? 'secondary' : 'ghost'}
+          active={zoomMul === 1}
+          label="适应画布"
+          onClick={() => setZoomMul(1)}
+        />
+        <ActionButton
+          size="xs"
           variant={fullscreen ? 'secondary' : 'ghost'}
           active={fullscreen}
           label={fullscreen ? '退出全屏' : '全屏演示'}
           onClick={() => setFullscreen((v) => !v)}
         />
         <span className="office-rich-badge">
-          {`PPTX 原样版式 · ${Math.round(deck.widthPt)}×${Math.round(deck.heightPt)}`}
+          {`PPTX ${aspectLabel} · ${Math.round(deck.widthPt)}×${Math.round(deck.heightPt)}`}
         </span>
       </div>
 
@@ -467,14 +535,33 @@ export function PptxRichViewer({ data, onRenderError }: PptxRichViewerProps) {
               <ActionButton size="xs" variant="secondary" label="退出全屏 (Esc)" onClick={() => setFullscreen(false)} />
             </div>
           )}
-          <div ref={stageRef} className="office-pptx-stage">
+          <div
+            ref={stageRef}
+            className="office-pptx-stage"
+            onMouseDown={() => rootRef.current?.focus({ preventScroll: true })}
+          >
             <SlideCanvas slide={current} widthPt={deck.widthPt} heightPt={deck.heightPt} scale={scale} />
           </div>
           {current.notes && !fullscreen && (
-            <details className="office-pptx-notes">
-              <summary>演讲者备注</summary>
-              <p>{current.notes}</p>
-            </details>
+            <section className={`office-pptx-notes${notesOpen ? ' is-open' : ''}`} aria-label="演讲者备注">
+              <div className="office-pptx-notes-head">
+                <ActionButton
+                  size="xs"
+                  variant="ghost"
+                  className="office-pptx-notes-toggle"
+                  aria-expanded={notesOpen}
+                  label={notesOpen ? '收起演讲者备注' : '展开演讲者备注'}
+                  onClick={() => setNotesOpen((v) => !v)}
+                >
+                  <span className="office-pptx-notes-caret" aria-hidden="true">
+                    {notesOpen ? '▾' : '▸'}
+                  </span>
+                  <span>演讲者备注</span>
+                </ActionButton>
+                {!notesOpen && <span className="office-pptx-notes-preview">{formatNotesPreview(current.notes)}</span>}
+              </div>
+              {notesOpen && <p className="office-pptx-notes-body">{current.notes}</p>}
+            </section>
           )}
         </div>
       </div>

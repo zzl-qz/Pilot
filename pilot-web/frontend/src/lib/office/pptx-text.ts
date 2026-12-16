@@ -88,10 +88,79 @@ export function placeholderKey(spNode: XmlNode): string | null {
   return idx ? `${type}:${idx}` : type;
 }
 
+export function lookupPlaceholder(
+  spNode: XmlNode,
+  placeholders: Map<string, PlaceholderDefault>,
+): PlaceholderDefault | undefined {
+  const ph = child(child(child(spNode, 'nvSpPr'), 'nvPr'), 'ph');
+  if (!ph) return undefined;
+  const type = attr(ph, 'type');
+  const idx = attr(ph, 'idx');
+  if (type && idx) {
+    const exact = placeholders.get(`${type}:${idx}`);
+    if (exact) return exact;
+  }
+  if (idx) {
+    const byIdx = placeholders.get(`idx:${idx}`);
+    if (byIdx) return byIdx;
+  }
+  if (type) {
+    const byType = placeholders.get(type);
+    if (byType) return byType;
+  }
+  return placeholders.get('body');
+}
+
 function defaultPlaceholderSize(typeOnly: string): number {
   if (typeOnly === 'ctrTitle' || typeOnly === 'title') return 32;
   if (typeOnly === 'subTitle') return 18;
   return 16;
+}
+
+function extractLevelStyle(
+  levelNode: XmlNode | undefined,
+  ctx: TextStyleCtx,
+): Omit<PlaceholderDefault, 'box'> {
+  if (!levelNode) return {};
+  const defRPr = child(levelNode, 'defRPr');
+  const szRaw = numAttr(defRPr, 'sz');
+  const bRaw = attr(defRPr, 'b');
+  return {
+    fontSizePt: szRaw ? szRaw / 100 : undefined,
+    bold: bRaw !== undefined ? bRaw === '1' || bRaw === 'true' : undefined,
+    color: resolveDrawingColor(child(defRPr, 'solidFill'), ctx.theme, ctx.colorMap) ?? undefined,
+    align: attr(levelNode, 'algn') ? mapParaAlign(attr(levelNode, 'algn')) : undefined,
+  };
+}
+
+/** 从母版 <p:txStyles>（titleStyle/bodyStyle/otherStyle）提取默认标题与正文排版样式。 */
+export function collectMasterTextStyles(
+  masterXml: XmlNode | null | undefined,
+  ctx: TextStyleCtx,
+  target: Map<string, PlaceholderDefault>,
+) {
+  const txStyles = child(masterXml, 'txStyles');
+  if (!txStyles) return;
+  const mapping: [string, string[]][] = [
+    ['titleStyle', ['title', 'ctrTitle']],
+    ['bodyStyle', ['body', 'subTitle', 'obj']],
+    ['otherStyle', ['other']],
+  ];
+  for (const [styleTag, keys] of mapping) {
+    const styleNode = child(txStyles, styleTag);
+    const lvl1 = child(styleNode, 'lvl1pPr');
+    const extracted = extractLevelStyle(lvl1, ctx);
+    for (const key of keys) {
+      const existing = target.get(key);
+      target.set(key, {
+        box: existing?.box,
+        fontSizePt: extracted.fontSizePt ?? existing?.fontSizePt ?? defaultPlaceholderSize(key),
+        bold: extracted.bold ?? existing?.bold ?? (key === 'title' || key === 'ctrTitle' ? true : undefined),
+        color: extracted.color ?? existing?.color,
+        align: extracted.align ?? existing?.align,
+      });
+    }
+  }
 }
 
 export function collectPlaceholders(
@@ -103,50 +172,68 @@ export function collectPlaceholders(
   for (const sp of children(spTree, 'sp')) {
     const key = placeholderKey(sp);
     if (!key) continue;
-    const box = parseSlideBox(child(child(sp, 'spPr'), 'xfrm')) ?? undefined;
-    const pPr = child(child(child(sp, 'txBody'), 'p'), 'pPr');
-    const defRPr = child(pPr, 'defRPr');
-    const szRaw = numAttr(defRPr, 'sz');
+    const ph = child(child(child(sp, 'nvSpPr'), 'nvPr'), 'ph');
+    const idx = attr(ph, 'idx');
     const typeOnly = key.split(':')[0];
-    const existing = target.get(key) ?? target.get(typeOnly);
+    const box = parseSlideBox(child(child(sp, 'spPr'), 'xfrm')) ?? undefined;
+    const txBody = child(sp, 'txBody');
+    const lstStyle = extractLevelStyle(child(child(txBody, 'lstStyle'), 'lvl1pPr'), ctx);
+    const paraStyle = extractLevelStyle(child(child(txBody, 'p'), 'pPr'), ctx);
+    const existing =
+      target.get(key) ?? (idx ? target.get(`idx:${idx}`) : undefined) ?? target.get(typeOnly);
+
     const entry: PlaceholderDefault = {
       box: box ?? existing?.box,
-      fontSizePt: szRaw ? szRaw / 100 : existing?.fontSizePt ?? defaultPlaceholderSize(typeOnly),
-      bold: attr(defRPr, 'b') === '1' || typeOnly === 'title' || typeOnly === 'ctrTitle' || existing?.bold,
-      color: resolveDrawingColor(child(defRPr, 'solidFill'), ctx.theme, ctx.colorMap) ?? existing?.color,
-      align: attr(pPr, 'algn') ? mapParaAlign(attr(pPr, 'algn')) : existing?.align,
+      fontSizePt: paraStyle.fontSizePt ?? lstStyle.fontSizePt ?? existing?.fontSizePt ?? defaultPlaceholderSize(typeOnly),
+      bold:
+        paraStyle.bold ??
+        lstStyle.bold ??
+        existing?.bold ??
+        (typeOnly === 'title' || typeOnly === 'ctrTitle' ? true : undefined),
+      color: paraStyle.color ?? lstStyle.color ?? existing?.color,
+      align: paraStyle.align ?? lstStyle.align ?? existing?.align,
     };
     target.set(key, entry);
-    if (!target.has(typeOnly)) target.set(typeOnly, entry);
+    if (idx) target.set(`idx:${idx}`, entry);
+    if (!target.has(typeOnly) || box) target.set(typeOnly, { ...target.get(typeOnly), ...entry });
   }
+}
+
+function defaultThemeTextColor(ctx: TextStyleCtx): string | undefined {
+  const mapped = ctx.colorMap.tx1 ?? 'tx1';
+  return ctx.theme.colors[mapped] ?? ctx.theme.colors.tx1 ?? ctx.theme.colors.dk1;
 }
 
 function resolveRunStyle(
   rPr: XmlNode | undefined,
   defRPr: XmlNode | undefined,
+  lvlDefRPr: XmlNode | undefined,
   placeholder: PlaceholderDefault | undefined,
   ctx: TextStyleCtx,
 ): Omit<SlideRun, 'text'> {
-  const szRaw = numAttr(rPr, 'sz') ?? numAttr(defRPr, 'sz');
+  const szRaw = numAttr(rPr, 'sz') ?? numAttr(defRPr, 'sz') ?? numAttr(lvlDefRPr, 'sz');
   const fontSizePt = szRaw ? szRaw / 100 : placeholder?.fontSizePt ?? 14;
-  const bAttr = attr(rPr, 'b') ?? attr(defRPr, 'b');
+  const bAttr = attr(rPr, 'b') ?? attr(defRPr, 'b') ?? attr(lvlDefRPr, 'b');
   const bold = bAttr !== undefined ? bAttr === '1' || bAttr === 'true' : placeholder?.bold;
-  const iAttr = attr(rPr, 'i') ?? attr(defRPr, 'i');
+  const iAttr = attr(rPr, 'i') ?? attr(defRPr, 'i') ?? attr(lvlDefRPr, 'i');
   const italic = iAttr === '1' || iAttr === 'true';
-  const uAttr = attr(rPr, 'u') ?? attr(defRPr, 'u');
+  const uAttr = attr(rPr, 'u') ?? attr(defRPr, 'u') ?? attr(lvlDefRPr, 'u');
   const underline = Boolean(uAttr && uAttr !== 'none');
-  const sAttr = attr(rPr, 'strike') ?? attr(defRPr, 'strike');
+  const sAttr = attr(rPr, 'strike') ?? attr(defRPr, 'strike') ?? attr(lvlDefRPr, 'strike');
   const strike = Boolean(sAttr && sAttr !== 'noStrike');
 
   const fillColor =
     resolveDrawingColor(child(rPr, 'solidFill'), ctx.theme, ctx.colorMap) ??
     resolveDrawingColor(child(defRPr, 'solidFill'), ctx.theme, ctx.colorMap) ??
-    placeholder?.color;
+    resolveDrawingColor(child(lvlDefRPr, 'solidFill'), ctx.theme, ctx.colorMap) ??
+    placeholder?.color ??
+    defaultThemeTextColor(ctx);
 
   const typeface =
     attr(child(rPr, 'ea'), 'typeface') ??
     attr(child(rPr, 'latin'), 'typeface') ??
-    attr(child(defRPr, 'latin'), 'typeface');
+    attr(child(defRPr, 'latin'), 'typeface') ??
+    attr(child(lvlDefRPr, 'latin'), 'typeface');
   const fontFamily = safeFontFamily(typeface, ctx.theme) || undefined;
 
   return {
@@ -166,19 +253,23 @@ export function parseTextBody(
   ctx: TextStyleCtx,
 ): SlideParagraph[] {
   if (!txBody) return [];
+  const lstStyle = child(txBody, 'lstStyle');
   const paragraphs: SlideParagraph[] = [];
   let autoNumIndex = 0;
 
   for (const p of children(txBody, 'p')) {
     const pPr = child(p, 'pPr');
-    const defRPr = child(pPr, 'defRPr');
     const level = Math.min(5, numAttr(pPr, 'lvl') ?? 0);
-    const align = attr(pPr, 'algn') ? mapParaAlign(attr(pPr, 'algn')) : placeholder?.align ?? 'left';
+    const lvlPPr = child(lstStyle, `lvl${level + 1}pPr`);
+    const defRPr = child(pPr, 'defRPr');
+    const lvlDefRPr = child(lvlPPr, 'defRPr');
+    const algnRaw = attr(pPr, 'algn') ?? attr(lvlPPr, 'algn');
+    const align = algnRaw ? mapParaAlign(algnRaw) : placeholder?.align ?? 'left';
 
     let bullet: string | undefined;
     if (!child(pPr, 'buNone')) {
-      const buChar = attr(child(pPr, 'buChar'), 'char');
-      const buAuto = child(pPr, 'buAutoNum');
+      const buChar = attr(child(pPr, 'buChar'), 'char') ?? attr(child(lvlPPr, 'buChar'), 'char');
+      const buAuto = child(pPr, 'buAutoNum') ?? child(lvlPPr, 'buAutoNum');
       if (buChar) {
         bullet = buChar;
       } else if (buAuto) {
@@ -195,7 +286,7 @@ export function parseTextBody(
       if (item.local === 'r' || item.local === 'fld') {
         const text = textContent(child(item, 't'));
         if (!text) continue;
-        runs.push({ text, ...resolveRunStyle(child(item, 'rPr'), defRPr, placeholder, ctx) });
+        runs.push({ text, ...resolveRunStyle(child(item, 'rPr'), defRPr, lvlDefRPr, placeholder, ctx) });
       } else if (item.local === 'br') {
         runs.push({ text: '\n' });
       }
@@ -213,4 +304,42 @@ export function parseTextBody(
     }
   }
   return paragraphs;
+}
+
+/** 根据幻灯片逻辑宽高生成常见画幅比例标签（16:9 / 4:3 / 16:10 / 自定义尺寸）。 */
+export function formatSlideAspectLabel(widthPt: number, heightPt: number): string {
+  if (widthPt <= 0 || heightPt <= 0) return '自定义';
+  const ratio = widthPt / heightPt;
+  if (Math.abs(ratio - 16 / 9) < 0.04) return '16:9';
+  if (Math.abs(ratio - 4 / 3) < 0.04) return '4:3';
+  if (Math.abs(ratio - 16 / 10) < 0.04) return '16:10';
+  if (Math.abs(ratio - 9 / 16) < 0.04) return '9:16';
+  return `${Math.round(widthPt)}×${Math.round(heightPt)}`;
+}
+
+/** 判定 PPTX 键盘翻页快捷键意图，严格避让输入框、IME 组合态、修饰键与模态弹窗。 */
+export function resolvePptxKeyAction(opts: {
+  key: string;
+  defaultPrevented?: boolean;
+  isComposing?: boolean;
+  keyCode?: number;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  altKey?: boolean;
+  targetEditable?: boolean;
+  modalBlocking?: boolean;
+  fullscreen: boolean;
+  focusInsideViewer: boolean;
+}): 'prev' | 'next' | 'first' | 'last' | 'exit-fullscreen' | null {
+  if (opts.defaultPrevented || opts.isComposing || opts.keyCode === 229) return null;
+  if (opts.ctrlKey || opts.metaKey || opts.altKey) return null;
+  if (opts.targetEditable) return null;
+  if (opts.key === 'Escape' && opts.fullscreen) return 'exit-fullscreen';
+  if (!opts.fullscreen && (opts.modalBlocking || !opts.focusInsideViewer)) return null;
+  if (opts.key === 'ArrowRight' || opts.key === 'PageDown') return 'next';
+  if (opts.key === ' ' && opts.fullscreen) return 'next';
+  if (opts.key === 'ArrowLeft' || opts.key === 'PageUp') return 'prev';
+  if (opts.key === 'Home') return 'first';
+  if (opts.key === 'End') return 'last';
+  return null;
 }

@@ -1,20 +1,21 @@
 import { defaultTheme, parseThemeXml, resolveDrawingColor, type OoxmlTheme } from './ooxml-color.js';
-import { attr, child, children, findDescendants, numAttr, textContent, type XmlNode } from './ooxml-xml.js';
+import { attr, child, children, numAttr, textContent, type XmlNode } from './ooxml-xml.js';
 import {
   openOoxmlArchive,
   readEntryXml,
-  readMediaDataUrl,
+  readMediaUrl,
   readRelationships,
   type OoxmlArchive,
   type OoxmlRelationship,
 } from './ooxml-zip.js';
 import {
+  collectMasterTextStyles,
   collectPlaceholders,
   emuToPt,
+  lookupPlaceholder,
   mapVerticalAnchor,
   parseSlideBox,
   parseTextBody,
-  placeholderKey,
   type PlaceholderDefault,
   type SlideBox,
   type SlideParagraph,
@@ -56,13 +57,22 @@ export interface SlideImageElement {
   borderRadiusPt?: number;
 }
 
+interface SlideTableCellBorders {
+  top?: string;
+  right?: string;
+  bottom?: string;
+  left?: string;
+}
+
 interface SlideTableCell {
   rowSpan: number;
   colSpan: number;
   hidden?: boolean;
   fill?: string;
   borderColor?: string;
+  borders?: SlideTableCellBorders;
   verticalAlign: 'top' | 'middle' | 'bottom';
+  insetsPt?: { top: number; right: number; bottom: number; left: number };
   paragraphs: SlideParagraph[];
 }
 
@@ -99,6 +109,7 @@ export interface StyledPresentation {
   heightPt: number;
   slides: ParsedSlide[];
   truncated: boolean;
+  objectUrls: string[];
 }
 
 interface SlideRenderCtx {
@@ -108,25 +119,56 @@ interface SlideRenderCtx {
   rels: Map<string, OoxmlRelationship>;
   placeholders: Map<string, PlaceholderDefault>;
   mediaCache: Map<string, string | null>;
+  objectUrls: string[];
+  useBlobUrls: boolean;
 }
 
-function parseColorMap(node: XmlNode | null | undefined): Record<string, string> {
+/** 释放演示文稿解析阶段创建的全部图片 blob: URL，防止切换或卸载时内存泄漏。 */
+export function revokePresentationUrls(deck: Pick<StyledPresentation, 'objectUrls'> | null | undefined): void {
+  if (!deck?.objectUrls?.length) return;
+  if (typeof URL === 'undefined' || typeof URL.revokeObjectURL !== 'function') return;
+  for (const url of deck.objectUrls) {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function parseColorMap(
+  masterXml: XmlNode | null | undefined,
+  layoutXml?: XmlNode | null,
+  slideXml?: XmlNode | null,
+): Record<string, string> {
   const out: Record<string, string> = {};
-  const mapNode = child(node, 'clrMap');
-  if (!mapNode) return out;
-  for (const [key, val] of Object.entries(mapNode.attrs)) {
-    if (!key.includes(':')) out[key] = val;
+  const mapNode = child(masterXml, 'clrMap');
+  if (mapNode) {
+    for (const [key, val] of Object.entries(mapNode.attrs)) {
+      if (!key.includes(':')) out[key] = val;
+    }
+  }
+  for (const doc of [layoutXml, slideXml]) {
+    const ovr = child(child(doc, 'clrMapOvr'), 'overrideClrMapping');
+    if (!ovr) continue;
+    for (const [key, val] of Object.entries(ovr.attrs)) {
+      if (!key.includes(':')) out[key] = val;
+    }
   }
   return out;
 }
 
-async function resolveMediaByRel(ctx: SlideRenderCtx, relId: string): Promise<string | null> {
-  const rel = ctx.rels.get(relId);
+async function resolveMediaByRel(
+  ctx: SlideRenderCtx,
+  relId: string,
+  relsOverride?: Map<string, OoxmlRelationship>,
+): Promise<string | null> {
+  const rel = (relsOverride ?? ctx.rels).get(relId);
   if (!rel || rel.external || !rel.target) return null;
   if (ctx.mediaCache.has(rel.target)) {
     return ctx.mediaCache.get(rel.target) ?? null;
   }
-  const url = await readMediaDataUrl(ctx.archive, rel.target);
+  const media = await readMediaUrl(ctx.archive, rel.target, ctx.useBlobUrls);
+  const url = media?.url ?? null;
+  if (media?.isObjectUrl && url) {
+    ctx.objectUrls.push(url);
+  }
   ctx.mediaCache.set(rel.target, url);
   return url;
 }
@@ -134,6 +176,7 @@ async function resolveMediaByRel(ctx: SlideRenderCtx, relId: string): Promise<st
 async function resolveFill(
   container: XmlNode | undefined,
   ctx: SlideRenderCtx,
+  relsOverride?: Map<string, OoxmlRelationship>,
 ): Promise<SlideFill | undefined> {
   if (!container || child(container, 'noFill')) return undefined;
 
@@ -163,8 +206,8 @@ async function resolveFill(
   const blip = child(child(container, 'blipFill'), 'blip');
   const embedId = attr(blip, 'r:embed') ?? attr(blip, 'embed');
   if (embedId) {
-    const dataUrl = await resolveMediaByRel(ctx, embedId);
-    if (dataUrl) return { kind: 'image', css: `url("${dataUrl}") center / cover no-repeat` };
+    const mediaUrl = await resolveMediaByRel(ctx, embedId, relsOverride);
+    if (mediaUrl) return { kind: 'image', css: `url("${mediaUrl}") center / cover no-repeat` };
   }
   return undefined;
 }
@@ -182,6 +225,17 @@ function resolveStroke(spPr: XmlNode | undefined, ctx: SlideRenderCtx): SlideStr
   };
 }
 
+function resolveCellBorderCss(ln: XmlNode | undefined, ctx: SlideRenderCtx): string | undefined {
+  if (!ln) return undefined;
+  if (child(ln, 'noFill')) return 'none';
+  const color = resolveDrawingColor(child(ln, 'solidFill'), ctx.theme, ctx.colorMap);
+  if (!color) return undefined;
+  const widthPt = Math.max(0.5, Math.min(4, emuToPt(numAttr(ln, 'w') ?? 12700)));
+  const dash = attr(child(ln, 'prstDash'), 'val');
+  const style = dash && dash !== 'solid' ? 'dashed' : 'solid';
+  return `${Number(widthPt.toFixed(1))}px ${style} ${color}`;
+}
+
 function imageRadiusForPreset(preset: string | undefined): number | undefined {
   if (preset === 'ellipse') return 9999;
   if (preset === 'roundRect') return 8;
@@ -190,8 +244,7 @@ function imageRadiusForPreset(preset: string | undefined): number | undefined {
 
 async function parseShape(sp: XmlNode, ctx: SlideRenderCtx): Promise<SlideShapeElement | null> {
   const spPr = child(sp, 'spPr');
-  const phKey = placeholderKey(sp);
-  const ph = phKey ? ctx.placeholders.get(phKey) ?? ctx.placeholders.get(phKey.split(':')[0]) : undefined;
+  const ph = lookupPlaceholder(sp, ctx.placeholders);
   const box = parseSlideBox(child(spPr, 'xfrm')) ?? ph?.box ?? null;
   if (!box) return null;
 
@@ -245,32 +298,75 @@ async function parsePicture(pic: XmlNode, ctx: SlideRenderCtx): Promise<SlideIma
   };
 }
 
+function isTruthyMergeAttr(val: string | undefined): boolean {
+  return val === '1' || val === 'true';
+}
+
 function parseTable(frame: XmlNode, ctx: SlideRenderCtx): SlideTableElement | null {
   const box = parseSlideBox(child(frame, 'xfrm'));
   const tbl = child(child(child(frame, 'graphic'), 'graphicData'), 'tbl');
   if (!box || !tbl) return null;
 
-  const colWidthsPt = children(child(tbl, 'tblGrid'), 'gridCol').map((gc) => Math.max(12, emuToPt(numAttr(gc, 'w'))));
-  const rows: { heightPt: number; cells: SlideTableCell[] }[] = [];
+  const trNodes = children(tbl, 'tr');
+  if (trNodes.length === 0) return null;
 
-  for (const tr of children(tbl, 'tr')) {
+  const gridCols = children(child(tbl, 'tblGrid'), 'gridCol').map((gc) => Math.max(12, emuToPt(numAttr(gc, 'w'))));
+  const maxRowCols = trNodes.reduce((acc, tr) => Math.max(acc, children(tr, 'tc').length), 0);
+  const colCount = Math.max(gridCols.length, maxRowCols);
+  if (colCount === 0) return null;
+  const colWidthsPt =
+    gridCols.length >= colCount
+      ? gridCols
+      : Array.from({ length: colCount }, (_, idx) => gridCols[idx] ?? Math.max(12, box.w / colCount));
+
+  const rows: { heightPt: number; cells: SlideTableCell[] }[] = [];
+  const totalRows = trNodes.length;
+
+  for (let rIdx = 0; rIdx < totalRows; rIdx++) {
+    const tr = trNodes[rIdx];
     const heightPt = Math.max(18, emuToPt(numAttr(tr, 'h') ?? 370840));
+    const tcNodes = children(tr, 'tc');
     const cells: SlideTableCell[] = [];
-    for (const tc of children(tr, 'tc')) {
+    for (let cIdx = 0; cIdx < tcNodes.length; cIdx++) {
+      const tc = tcNodes[cIdx];
       const tcPr = child(tc, 'tcPr');
-      const hidden = attr(tc, 'hMerge') === '1' || attr(tc, 'vMerge') === '1';
+      const hidden = isTruthyMergeAttr(attr(tc, 'hMerge')) || isTruthyMergeAttr(attr(tc, 'vMerge'));
       const fill = resolveDrawingColor(child(tcPr, 'solidFill'), ctx.theme, ctx.colorMap) ?? undefined;
+      const borders: SlideTableCellBorders = {
+        top: resolveCellBorderCss(child(tcPr, 'lnT'), ctx),
+        right: resolveCellBorderCss(child(tcPr, 'lnR'), ctx),
+        bottom: resolveCellBorderCss(child(tcPr, 'lnB'), ctx),
+        left: resolveCellBorderCss(child(tcPr, 'lnL'), ctx),
+      };
+      const hasExplicitBorders = Boolean(borders.top || borders.right || borders.bottom || borders.left);
       const borderColor =
         resolveDrawingColor(child(child(tcPr, 'lnB'), 'solidFill'), ctx.theme, ctx.colorMap) ??
         resolveDrawingColor(child(child(tcPr, 'lnR'), 'solidFill'), ctx.theme, ctx.colorMap) ??
         undefined;
+      const rawRowSpan = Math.max(1, numAttr(tc, 'rowSpan') ?? 1);
+      const rawColSpan = Math.max(1, numAttr(tc, 'gridSpan') ?? 1);
+      const marL = numAttr(tcPr, 'marL');
+      const marR = numAttr(tcPr, 'marR');
+      const marT = numAttr(tcPr, 'marT');
+      const marB = numAttr(tcPr, 'marB');
+      const insetsPt =
+        marL !== undefined || marR !== undefined || marT !== undefined || marB !== undefined
+          ? {
+              top: emuToPt(marT ?? 45720),
+              right: emuToPt(marR ?? 91440),
+              bottom: emuToPt(marB ?? 45720),
+              left: emuToPt(marL ?? 91440),
+            }
+          : undefined;
       cells.push({
-        rowSpan: Math.max(1, numAttr(tc, 'rowSpan') ?? 1),
-        colSpan: Math.max(1, numAttr(tc, 'gridSpan') ?? 1),
+        rowSpan: Math.min(rawRowSpan, totalRows - rIdx),
+        colSpan: Math.min(rawColSpan, colCount - cIdx),
         hidden: hidden || undefined,
         fill,
         borderColor,
+        borders: hasExplicitBorders ? borders : undefined,
         verticalAlign: mapVerticalAnchor(attr(tcPr, 'anchor')),
+        insetsPt,
         paragraphs: parseTextBody(child(tc, 'txBody'), { fontSizePt: 11 }, ctx),
       });
     }
@@ -341,38 +437,58 @@ async function parseShapeTree(spTree: XmlNode | undefined, ctx: SlideRenderCtx, 
 }
 
 async function resolveBackground(
-  slideXml: XmlNode,
-  layoutXml: XmlNode | null,
-  masterXml: XmlNode | null,
+  layers: [XmlNode | null, Map<string, OoxmlRelationship>][],
   ctx: SlideRenderCtx,
 ): Promise<string> {
-  for (const doc of [slideXml, layoutXml, masterXml]) {
+  for (const [doc, rels] of layers) {
     const bg = child(child(doc, 'cSld'), 'bg');
     if (!bg) continue;
-    const fill = await resolveFill(child(bg, 'bgPr'), ctx);
+    const fill = await resolveFill(child(bg, 'bgPr'), ctx, rels);
     if (fill) return fill.css;
     const refColor = resolveDrawingColor(child(bg, 'bgRef'), ctx.theme, ctx.colorMap);
     if (refColor) return refColor;
   }
-  return ctx.theme.colors.lt1 ?? '#ffffff';
+  const bgKey = ctx.colorMap.bg1 ?? 'lt1';
+  return ctx.theme.colors[bgKey] ?? ctx.theme.colors.lt1 ?? '#ffffff';
 }
+
+const SKIP_NOTES_PH_TYPES = new Set(['sldNum', 'sldImg', 'hdr', 'ftr', 'dt']);
 
 async function readSlideNotes(archive: OoxmlArchive, rels: Map<string, OoxmlRelationship>): Promise<string | undefined> {
   for (const rel of rels.values()) {
     if (!rel.external && rel.type.includes('notesSlide')) {
       const notesXml = await readEntryXml(archive, rel.target);
       if (!notesXml) return undefined;
-      const texts = findDescendants(notesXml, 't')
-        .map((t) => textContent(t).trim())
-        .filter((s) => s.length > 0 && !/^\d+$/.test(s));
-      const joined = texts.join('\n').trim();
+      const spTree = child(child(notesXml, 'cSld'), 'spTree');
+      const lines: string[] = [];
+      for (const sp of children(spTree, 'sp')) {
+        const phType = attr(child(child(child(sp, 'nvSpPr'), 'nvPr'), 'ph'), 'type');
+        if (phType && SKIP_NOTES_PH_TYPES.has(phType)) continue;
+        const txBody = child(sp, 'txBody');
+        for (const p of children(txBody, 'p')) {
+          const paraText = children(p)
+            .map((node) => {
+              if (node.local === 'r' || node.local === 'fld') return textContent(child(node, 't'));
+              if (node.local === 'br') return '\n';
+              return '';
+            })
+            .join('')
+            .trim();
+          if (paraText) lines.push(paraText);
+        }
+      }
+      const joined = lines.join('\n').trim();
       return joined || undefined;
     }
   }
   return undefined;
 }
 
-export async function parseStyledPptx(data: ArrayBuffer | Uint8Array): Promise<StyledPresentation> {
+export async function parseStyledPptx(
+  data: ArrayBuffer | Uint8Array,
+  options?: { useBlobUrls?: boolean },
+): Promise<StyledPresentation> {
+  const useBlobUrls = Boolean(options?.useBlobUrls);
   const archive = await openOoxmlArchive(data);
   const presXml = await readEntryXml(archive, 'ppt/presentation.xml');
   if (!presXml) throw new Error('不是有效的 .pptx 演示文稿（缺少 ppt/presentation.xml）');
@@ -381,14 +497,16 @@ export async function parseStyledPptx(data: ArrayBuffer | Uint8Array): Promise<S
   const widthPt = sldSz ? Math.max(240, emuToPt(numAttr(sldSz, 'cx'))) : DEFAULT_SLIDE_W_PT;
   const heightPt = sldSz ? Math.max(180, emuToPt(numAttr(sldSz, 'cy'))) : DEFAULT_SLIDE_H_PT;
 
-  const [presRels, themeXml] = await Promise.all([
+  const [presRels, defaultThemeXml] = await Promise.all([
     readRelationships(archive, 'ppt/presentation.xml'),
     readEntryXml(archive, 'ppt/theme/theme1.xml'),
   ]);
-  const theme = themeXml ? parseThemeXml(themeXml) : defaultTheme();
+  const fallbackTheme = defaultThemeXml ? parseThemeXml(defaultThemeXml) : defaultTheme();
   const mediaCache = new Map<string, string | null>();
   const xmlCache = new Map<string, XmlNode | null>();
   const relsCache = new Map<string, Map<string, OoxmlRelationship>>();
+  const themeCache = new Map<string, OoxmlTheme>();
+  const objectUrls: string[] = [];
 
   const loadXmlCached = async (p: string) => {
     if (!xmlCache.has(p)) xmlCache.set(p, await readEntryXml(archive, p));
@@ -398,37 +516,71 @@ export async function parseStyledPptx(data: ArrayBuffer | Uint8Array): Promise<S
     if (!relsCache.has(p)) relsCache.set(p, await readRelationships(archive, p));
     return relsCache.get(p)!;
   };
+  const resolveMasterTheme = async (masterRels: Map<string, OoxmlRelationship>) => {
+    const themeRel = [...masterRels.values()].find((r) => !r.external && r.type.includes('/theme'));
+    if (!themeRel?.target) return fallbackTheme;
+    if (!themeCache.has(themeRel.target)) {
+      const tXml = await loadXmlCached(themeRel.target);
+      themeCache.set(themeRel.target, tXml ? parseThemeXml(tXml) : fallbackTheme);
+    }
+    return themeCache.get(themeRel.target) ?? fallbackTheme;
+  };
 
   const sldIds = children(child(presXml, 'sldIdLst'), 'sldId');
   const truncated = sldIds.length > MAX_SLIDES;
   const slides: ParsedSlide[] = [];
 
-  for (let i = 0; i < Math.min(sldIds.length, MAX_SLIDES); i++) {
-    const rId = attr(sldIds[i], 'r:id') ?? attr(sldIds[i], 'id');
-    const rel = rId ? presRels.get(rId) : undefined;
-    const slidePath = rel?.target || `ppt/slides/slide${i + 1}.xml`;
-    const slideXml = await readEntryXml(archive, slidePath);
-    if (!slideXml) continue;
+  try {
+    for (let i = 0; i < Math.min(sldIds.length, MAX_SLIDES); i++) {
+      const rId = attr(sldIds[i], 'r:id') ?? attr(sldIds[i], 'id');
+      const rel = rId ? presRels.get(rId) : undefined;
+      if (rel?.external) continue;
+      const slidePath = rel?.target || `ppt/slides/slide${i + 1}.xml`;
+      const slideXml = await readEntryXml(archive, slidePath);
+      if (!slideXml) continue;
 
-    const slideRels = await readRelationships(archive, slidePath);
-    const layoutRel = [...slideRels.values()].find((r) => !r.external && r.type.includes('slideLayout'));
-    const layoutXml = layoutRel ? await loadXmlCached(layoutRel.target) : null;
-    const layoutRels = layoutRel ? await loadRelsCached(layoutRel.target) : new Map<string, OoxmlRelationship>();
-    const masterRel = [...layoutRels.values()].find((r) => !r.external && r.type.includes('slideMaster'));
-    const masterXml = masterRel ? await loadXmlCached(masterRel.target) : null;
+      const slideRels = await readRelationships(archive, slidePath);
+      const layoutRel = [...slideRels.values()].find((r) => !r.external && r.type.includes('slideLayout'));
+      const layoutXml = layoutRel ? await loadXmlCached(layoutRel.target) : null;
+      const layoutRels = layoutRel ? await loadRelsCached(layoutRel.target) : new Map<string, OoxmlRelationship>();
+      const masterRel = [...layoutRels.values()].find((r) => !r.external && r.type.includes('slideMaster'));
+      const masterXml = masterRel ? await loadXmlCached(masterRel.target) : null;
+      const masterRels = masterRel ? await loadRelsCached(masterRel.target) : new Map<string, OoxmlRelationship>();
 
-    const colorMap = parseColorMap(masterXml);
-    const placeholders = new Map<string, PlaceholderDefault>();
-    const ctx: SlideRenderCtx = { archive, theme, colorMap, rels: slideRels, placeholders, mediaCache };
-    collectPlaceholders(child(child(masterXml, 'cSld'), 'spTree'), ctx, placeholders);
-    collectPlaceholders(child(child(layoutXml, 'cSld'), 'spTree'), ctx, placeholders);
+      const theme = await resolveMasterTheme(masterRels);
+      const colorMap = parseColorMap(masterXml, layoutXml, slideXml);
+      const placeholders = new Map<string, PlaceholderDefault>();
+      const ctx: SlideRenderCtx = {
+        archive,
+        theme,
+        colorMap,
+        rels: slideRels,
+        placeholders,
+        mediaCache,
+        objectUrls,
+        useBlobUrls,
+      };
+      collectMasterTextStyles(masterXml, ctx, placeholders);
+      collectPlaceholders(child(child(masterXml, 'cSld'), 'spTree'), ctx, placeholders);
+      collectPlaceholders(child(child(layoutXml, 'cSld'), 'spTree'), ctx, placeholders);
 
-    const backgroundCss = await resolveBackground(slideXml, layoutXml, masterXml, ctx);
-    const elements: SlideElement[] = [];
-    await parseShapeTree(child(child(slideXml, 'cSld'), 'spTree'), ctx, elements);
-    const notes = await readSlideNotes(archive, slideRels);
-    slides.push({ index: i + 1, backgroundCss, elements, notes });
+      const backgroundCss = await resolveBackground(
+        [
+          [slideXml, slideRels],
+          [layoutXml, layoutRels],
+          [masterXml, masterRels],
+        ],
+        ctx,
+      );
+      const elements: SlideElement[] = [];
+      await parseShapeTree(child(child(slideXml, 'cSld'), 'spTree'), ctx, elements);
+      const notes = await readSlideNotes(archive, slideRels);
+      slides.push({ index: i + 1, backgroundCss, elements, notes });
+    }
+  } catch (err) {
+    revokePresentationUrls({ objectUrls });
+    throw err;
   }
 
-  return { widthPt, heightPt, slides, truncated };
+  return { widthPt, heightPt, slides, truncated, objectUrls };
 }
