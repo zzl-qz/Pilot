@@ -1,5 +1,6 @@
 package com.pilot.server.architecture;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -8,7 +9,9 @@ import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -20,9 +23,31 @@ import org.junit.jupiter.api.Test;
  * 从根源杜绝 {@link java.util.regex.Pattern} 递归回溯导致的 {@link StackOverflowError} 与指数级 ReDoS。
  */
 class RegexSafetyArchitectureTest {
-    private static final Pattern REGEX_CALL =
-        Pattern.compile("(?:Pattern\\s*\\.\\s*compile|\\.\\s*replaceAll|\\.\\s*replaceFirst|\\.\\s*matches)\\s*\\(");
+    private static final Pattern REGEX_CALL = Pattern.compile(
+        "(?:Pattern\\s*\\.\\s*compile|\\.\\s*replaceAll|\\.\\s*replaceFirst|\\.\\s*matches|\\.\\s*split)\\s*\\(");
+    private static final Pattern STRING_CONST_DECL =
+        Pattern.compile("\\bstatic\\s+final\\s+String\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*=");
     private static final Pattern BRACE_QUANT = Pattern.compile("^\\{(\\d+)(?:,(\\d*))?\\}([?+]?)");
+
+    @Test
+    void analyzerCatchesSplitConcatenationsAndStaticConstants() {
+        String sample = """
+            class Sample {
+                private static final String BAD = "(a|b)+";
+                void run(String s) {
+                    s.split("(foo|bar)+");
+                    Pattern.compile(Pattern.quote("x") + "(c|d)*");
+                    Pattern.compile(BAD);
+                }
+            }
+            """;
+        List<String> found = new ArrayList<>();
+        inspectSource("Sample.java", sample, found);
+        assertFalse(found.isEmpty());
+        assertTrue(found.stream().anyMatch(v -> v.contains("(foo|bar)+")), () -> "未拦截 .split: " + found);
+        assertTrue(found.stream().anyMatch(v -> v.contains("(c|d)*")), () -> "未拦截带括号拼接: " + found);
+        assertTrue(found.stream().anyMatch(v -> v.contains("(a|b)+")), () -> "未拦截常量引用: " + found);
+    }
 
     @Test
     void noJavaMainSourceContainsNonPossessiveUnboundedRepeatedGroups() throws IOException {
@@ -37,7 +62,8 @@ class RegexSafetyArchitectureTest {
                 List<Path> files =
                     walk.filter(Files::isRegularFile).filter(p -> p.toString().endsWith(".java")).sorted().toList();
                 for (Path file : files) {
-                    inspectFile(repoRoot, file, violations);
+                    String rel = repoRoot.relativize(file).toString().replace('\\', '/');
+                    inspectSource(rel, Files.readString(file), violations);
                 }
             }
         }
@@ -45,21 +71,32 @@ class RegexSafetyArchitectureTest {
             "发现非占有无界重复分组正则（请改用占有量词 ++/*+ 或线性词法扫描，防止 StackOverflowError / ReDoS）：\n" + String.join("\n", violations));
     }
 
-    private static void inspectFile(Path repoRoot, Path file, List<String> violations) throws IOException {
-        String src = Files.readString(file);
+    private static void inspectSource(String relPath, String src, List<String> violations) {
+        Map<String, String> constants = extractStaticStringConstants(src);
         Matcher call = REGEX_CALL.matcher(src);
         while (call.find()) {
-            ParsedLiteral literal = parseFirstStringArg(src, call.end());
+            ParsedLiteral literal = parseFirstStringArg(src, call.end(), constants);
             if (!literal.found()) {
                 continue;
             }
             List<String> issues = findNonPossessiveRepeatedGroups(literal.value());
             if (!issues.isEmpty()) {
                 int line = countLine(src, call.start());
-                String rel = repoRoot.relativize(file).toString().replace('\\', '/');
-                violations.add(rel + ":" + line + " -> " + String.join(" | ", issues));
+                violations.add(relPath + ":" + line + " -> " + String.join(" | ", issues));
             }
         }
+    }
+
+    private static Map<String, String> extractStaticStringConstants(String src) {
+        Map<String, String> constants = new HashMap<>();
+        Matcher decl = STRING_CONST_DECL.matcher(src);
+        while (decl.find()) {
+            ParsedLiteral parsed = parseStringExprUntil(src, decl.end(), ';', constants);
+            if (parsed.found()) {
+                constants.put(decl.group(1), parsed.value());
+            }
+        }
+        return constants;
     }
 
     private static List<String> findNonPossessiveRepeatedGroups(String pattern) {
@@ -202,18 +239,22 @@ class RegexSafetyArchitectureTest {
         return new Quantifier("", false, false, index);
     }
 
-    private static ParsedLiteral parseFirstStringArg(String src, int start) {
+    private static ParsedLiteral parseFirstStringArg(String src, int start, Map<String, String> constants) {
+        return parseStringExprUntil(src, start, ')', constants);
+    }
+
+    private static ParsedLiteral parseStringExprUntil(String src, int start, char stopChar,
+        Map<String, String> constants) {
         StringBuilder out = new StringBuilder();
         boolean found = false;
         int i = start;
-        int parenDepth = 0;
         while (i < src.length()) {
             i = skipWhitespaceAndComments(src, i);
             if (i >= src.length()) {
                 break;
             }
             char ch = src.charAt(i);
-            if (ch == ',' || ch == ')') {
+            if (ch == stopChar || (stopChar == ')' && ch == ',')) {
                 break;
             }
             if (ch == '+') {
@@ -235,19 +276,52 @@ class RegexSafetyArchitectureTest {
                 i = readJavaStringLiteral(src, i + 1, out);
                 continue;
             }
-            while (i < src.length() && src.charAt(i) != '+' && src.charAt(i) != ',' && src.charAt(i) != ')') {
-                if (src.charAt(i) == '(') {
-                    parenDepth++;
-                } else if (src.charAt(i) == ')') {
-                    if (parenDepth == 0) {
-                        break;
-                    }
-                    parenDepth--;
-                }
-                i++;
+            int next = scanNonLiteralToken(src, i, stopChar);
+            String token = src.substring(i, next).strip();
+            String resolved = constants.get(token);
+            if (resolved != null) {
+                found = true;
+                out.append(resolved);
             }
+            i = next;
         }
         return new ParsedLiteral(found, out.toString());
+    }
+
+    private static int scanNonLiteralToken(String src, int start, char stopChar) {
+        int i = start;
+        int parenDepth = 0;
+        while (i < src.length()) {
+            char cur = src.charAt(i);
+            if (cur == '"') {
+                i = skipJavaStringLiteral(src, i + 1);
+                continue;
+            }
+            if (cur == '(') {
+                parenDepth++;
+            } else if (cur == ')') {
+                if (parenDepth == 0) {
+                    break;
+                }
+                parenDepth--;
+            } else if (parenDepth == 0 && isExprBoundary(cur, stopChar)) {
+                break;
+            }
+            i++;
+        }
+        return i;
+    }
+
+    private static boolean isExprBoundary(char cur, char stopChar) {
+        return cur == '+' || cur == stopChar || (stopChar == ')' && cur == ',');
+    }
+
+    private static int skipJavaStringLiteral(String src, int start) {
+        int i = start;
+        while (i < src.length() && src.charAt(i) != '"') {
+            i += src.charAt(i) == '\\' && i + 1 < src.length() ? 2 : 1;
+        }
+        return i < src.length() ? i + 1 : i;
     }
 
     private static int readJavaStringLiteral(String src, int start, StringBuilder out) {
