@@ -34,10 +34,13 @@ class RegexSafetyArchitectureTest {
         String sample = """
             class Sample {
                 private static final String BAD = "(a|b)+";
+                private static final String PART_1 = "(m";
+                private static final String PART_2 = "|n)+";
                 void run(String s) {
                     s.split("(foo|bar)+");
                     Pattern.compile(Pattern.quote("x") + "(c|d)*");
                     Pattern.compile(BAD);
+                    Pattern.compile((PART_1 + PART_2));
                 }
             }
             """;
@@ -47,6 +50,7 @@ class RegexSafetyArchitectureTest {
         assertTrue(found.stream().anyMatch(v -> v.contains("(foo|bar)+")), () -> "未拦截 .split: " + found);
         assertTrue(found.stream().anyMatch(v -> v.contains("(c|d)*")), () -> "未拦截带括号拼接: " + found);
         assertTrue(found.stream().anyMatch(v -> v.contains("(a|b)+")), () -> "未拦截常量引用: " + found);
+        assertTrue(found.stream().anyMatch(v -> v.contains("(m|n)+")), () -> "未拦截外层括号拼接: " + found);
     }
 
     @Test
@@ -276,6 +280,16 @@ class RegexSafetyArchitectureTest {
                 i = readJavaStringLiteral(src, i + 1, out);
                 continue;
             }
+            if (ch == '(') {
+                int close = findMatchingParen(src, i);
+                ParsedLiteral nested = parseStringExprUntil(src.substring(i + 1, close), 0, '\0', constants);
+                if (nested.found()) {
+                    found = true;
+                    out.append(nested.value());
+                }
+                i = close < src.length() ? close + 1 : close;
+                continue;
+            }
             int next = scanNonLiteralToken(src, i, stopChar);
             String token = src.substring(i, next).strip();
             String resolved = constants.get(token);
@@ -286,6 +300,28 @@ class RegexSafetyArchitectureTest {
             i = next;
         }
         return new ParsedLiteral(found, out.toString());
+    }
+
+    private static int findMatchingParen(String src, int openIndex) {
+        int i = openIndex + 1;
+        int depth = 1;
+        while (i < src.length()) {
+            char cur = src.charAt(i);
+            if (cur == '"') {
+                i = skipJavaStringLiteral(src, i + 1);
+                continue;
+            }
+            if (cur == '(') {
+                depth++;
+            } else if (cur == ')') {
+                depth--;
+                if (depth == 0) {
+                    return i;
+                }
+            }
+            i++;
+        }
+        return i;
     }
 
     private static int scanNonLiteralToken(String src, int start, char stopChar) {
