@@ -392,6 +392,9 @@ public final class PlaywrightBackend implements BrowserBackend, AutoCloseable {
         if (reply.has("consoleErrors") && reply.get("consoleErrors").isNumber()) {
             metadata.put("consoleErrors", reply.get("consoleErrors").asInt());
         }
+        if (reply.has("pageErrors") && reply.get("pageErrors").isNumber()) {
+            metadata.put("pageErrors", reply.get("pageErrors").asInt());
+        }
         if (reply.has("failedRequests") && reply.get("failedRequests").isNumber()) {
             metadata.put("failedRequests", reply.get("failedRequests").asInt());
         }

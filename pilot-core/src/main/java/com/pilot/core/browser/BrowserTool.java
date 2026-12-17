@@ -316,7 +316,7 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
         properties.put("accept", ToolSchemas.bool("dialog 预设下一次 confirm/prompt/alert 确认(true)或取消(false)"));
         properties.put("promptText", ToolSchemas.string("dialog 为 prompt 且 accept=true 时填入的文本"));
         properties.put("steps", Map.of("type", "array", "items", Map.of("type", "object"), "description",
-            "batch 批量子动作数组（1–50 项，每项含 action 与对应参数，如 click/fill/check/select/scroll/drag/wait/dialog）"));
+            "batch 批量子动作数组（含 navigate/fill_form/assert_text/console/network/observe/screenshot/snapshot 的验证链最多 12 步，纯微交互最多 50 步；每项含 action 与对应参数）"));
         properties.put("fields", Map.of("type", "array", "items", Map.of("type", "object"), "description",
             "fill_form 的表单字段数组（1–40 项），每项支持 ref / selector / targetText / role / label 与 value（文本或布尔）"));
         properties.put("submitRef", ToolSchemas.string("fill_form 填完后点击的提交按钮 ref"));
@@ -456,6 +456,9 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
             && (BrowserCommand.isAuthUrl(targetUrl) || BrowserCommand.isPaymentUrl(targetUrl))) {
             return true;
         }
+        if ("batch".equals(action) && batchStepRequiresConfirmation(args)) {
+            return true;
+        }
         if ("upload".equals(action)) {
             return !autonomousLocalActionExempt(action, args, targetUrl);
         }
@@ -529,6 +532,16 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
         return !host.isEmpty() && !domainAllowed.test(host);
     }
 
+    private boolean batchStepRequiresConfirmation(Map<String, Object> args) {
+        for (String stepUrl : BrowserCommand.batchStepUrls(args)) {
+            if (BrowserCommand.isAuthUrl(stepUrl) || BrowserCommand.isPaymentUrl(stepUrl)
+                || isNonAllowlistedExternalTarget(stepUrl)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** 站点信任只作用于显式记住的动作；没有站点信息时一律按需审批。 */
     private boolean trustedFor(String action, Map<String, Object> args) {
         String url = effectiveTargetUrl(args);
@@ -583,6 +596,12 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
         String purpose = ToolSupport.stringArg(args, "purpose");
         if (purpose != null) {
             sb.append("- 操作目的：").append(purpose).append('\n');
+        }
+        if ("batch".equals(action)) {
+            List<String> stepUrls = BrowserCommand.batchStepUrls(args);
+            if (!stepUrls.isEmpty()) {
+                sb.append("- 批量导航地址：").append(String.join("、", stepUrls)).append('\n');
+            }
         }
         if ("upload".equals(action)) {
             List<String> files = BrowserCommand.uploadSummaries(args, paths);
@@ -704,10 +723,11 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
             return ToolResult.text("ERROR: 当前浏览器子代理不允许执行 " + action + "；请使用 observe / snapshot / script 等结构化动作。");
         }
         String targetUrl = effectiveTargetUrl(args);
-        if ((INTERACTIONS.contains(action) || "evaluate".equals(action)) && BrowserCommand.isPaymentUrl(targetUrl)) {
-            String blocked = "已拦截敏感支付或结账页面上的自动操作（" + targetUrl
+        String paymentUrl = paymentTargetUrl(action, args, targetUrl);
+        if (!paymentUrl.isEmpty()) {
+            String blocked = "已拦截敏感支付或结账页面上的自动操作（" + paymentUrl
                 + "）。请改用 browser(action=\"handoff\", kind=\"payment\", reason=\"请用户在页面上亲自完成支付或确认订单\") 交由用户完成。";
-            recordEvidence(new EvidenceSource(action, targetUrl, "", Map.of(), "payment"), "blocked", blocked, null);
+            recordEvidence(new EvidenceSource(action, paymentUrl, "", Map.of(), "payment"), "blocked", blocked, null);
             return ToolResult.text(blocked);
         }
         // 用户接管：交互与导航被温和拦下（普通提示而非 ERROR，模型理解为等待用户，不会重试风暴）；
@@ -738,6 +758,9 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
             if (!approvedHost.isEmpty()) {
                 command.put("approvedHost", approvedHost);
             }
+        }
+        if ("batch".equals(action) && BrowserCommand.isTurboBatchCommand(command)) {
+            return executeTurboBatch(targetUrl, command);
         }
 
         if ("screenshot".equals(action) || "observe".equals(action)) {
@@ -816,7 +839,59 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
             recordEvidence(source, status, summary, null);
             return ToolResult.text(reply.text() + suffix);
         }
-        Path file = Path.of(reply.screenshot());
+        return attachValidatedScreenshot(source, status, summary, reply.text(), reply.screenshot(), suffix);
+    }
+
+    private String paymentTargetUrl(String action, Map<String, Object> args, String targetUrl) {
+        if ((INTERACTIONS.contains(action) || "evaluate".equals(action)) && BrowserCommand.isPaymentUrl(targetUrl)) {
+            return targetUrl;
+        }
+        if ("batch".equals(action)) {
+            for (String stepUrl : BrowserCommand.batchStepUrls(args)) {
+                if (BrowserCommand.isPaymentUrl(stepUrl)) {
+                    return stepUrl;
+                }
+            }
+        }
+        return "";
+    }
+
+    private ToolResult executeTurboBatch(String targetUrl, Map<String, Object> command) {
+        var ctx =
+            new BrowserBatchExecutor.Context(backend, sessionId, this::nextScreenshot, (status, text, screenshotPath,
+                meta, gateKind) -> finalizeTurboBatch(targetUrl, status, text, screenshotPath, meta, gateKind));
+        return BrowserBatchExecutor.execute(ctx, command);
+    }
+
+    private ToolResult finalizeTurboBatch(String targetUrl, String status, String text, String screenshotPath,
+        Map<String, Object> meta, String gateKind) {
+        String url = str(meta.get("url")).isEmpty() ? targetUrl : str(meta.get("url"));
+        String title = str(meta.get("title"));
+        String effectiveGate = !gateKind.isEmpty() ? gateKind : gateKindOf(meta.get("gate"));
+        var source = new EvidenceSource("batch", url, title, meta, effectiveGate);
+        if ("error".equals(status) || "blocked".equals(status)) {
+            if (screenshotPath == null || screenshotPath.isBlank()) {
+                recordEvidence(source, status, text, null);
+                return ToolResult.text(text);
+            }
+            return attachValidatedScreenshot(source, status, text, text, screenshotPath, "");
+        }
+        String antiSpinNotice = observePageProgress("batch", url, title, text);
+        if (antiSpinNotice != null && antiSpinNotice.startsWith("ERROR:")) {
+            recordEvidence(source, "blocked", antiSpinNotice, null);
+            return ToolResult.text(antiSpinNotice);
+        }
+        String suffix = antiSpinNotice == null ? "" : antiSpinNotice;
+        if (screenshotPath == null || screenshotPath.isBlank()) {
+            recordEvidence(source, status, text, null);
+            return ToolResult.text(text + suffix);
+        }
+        return attachValidatedScreenshot(source, status, text, text, screenshotPath, suffix);
+    }
+
+    private ToolResult attachValidatedScreenshot(EvidenceSource source, String status, String summary, String bodyText,
+        String rawScreenshotPath, String suffix) {
+        Path file = Path.of(rawScreenshotPath);
         String invalidReason = null;
         ImageFiles.Normalization norm = null;
         try {
@@ -841,7 +916,7 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
         if (norm == null || !norm.ok()) {
             prune(file.getParent(), MAX_SCREENSHOTS_KEPT);
             return screenshotFailure(source, "截图文件无效或已损坏（" + (invalidReason == null ? "图片数据无效" : invalidReason) + "）",
-                summary, reply.text(), suffix);
+                summary, bodyText, suffix);
         }
         Path stored = file.resolveSibling(ImageFiles.replaceExtension(file.getFileName().toString(), norm.extension()));
         try {
@@ -853,12 +928,12 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
             }
         } catch (IOException e) {
             prune(file.getParent(), MAX_SCREENSHOTS_KEPT);
-            return screenshotFailure(source, "截图标准化写入失败", summary, reply.text(), suffix);
+            return screenshotFailure(source, "截图标准化写入失败", summary, bodyText, suffix);
         }
         prune(stored.getParent(), MAX_SCREENSHOTS_KEPT);
         String id = recordEvidence(source, status, summary, stored.toString());
         String receipt = id.isEmpty() ? "" : "证据 " + id + "，";
-        return ToolResult.withImages(reply.text() + "\n[" + receipt + "已截图，未做视觉核验]\n截图文件: " + stored + suffix,
+        return ToolResult.withImages(bodyText + "\n[" + receipt + "已截图，未做视觉核验]\n截图文件: " + stored + suffix,
             List.of(new Attachment(stored.getFileName().toString(), norm.mimeType(), stored.toString())));
     }
 

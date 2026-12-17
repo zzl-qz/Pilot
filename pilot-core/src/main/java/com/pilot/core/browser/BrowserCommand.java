@@ -54,6 +54,7 @@ public final class BrowserCommand {
         Set.of("txt", "csv", "json", "png", "jpg", "jpeg", "gif", "webp", "svg", "md", "log", "xml", "yaml", "yml");
 
     private static final int MAX_BATCH_STEPS = 50;
+    static final int MAX_TURBO_BATCH_STEPS = 12;
     private static final int MAX_FILL_FORM_FIELDS = 40;
     private static final int MAX_SCRIPT_CHARS = 32_000;
     private static final int MAX_OWNERSHIP_ID_CHARS = 128;
@@ -64,8 +65,11 @@ public final class BrowserCommand {
     private static final Set<String> EMULATE_COLOR_SCHEMES = Set.of("dark", "light", "no-preference");
     private static final Set<String> EMULATE_REDUCED_MOTIONS = Set.of("reduce", "no-preference");
     private static final Set<String> EMULATE_DEVICES = Set.of("desktop", "tablet", "mobile");
-    private static final Set<String> BATCH_ACTIONS = Set.of("click", "dblclick", "right_click", "hover", "fill", "type",
-        "press", "paste", "select", "check", "uncheck", "scroll", "drag", "wait", "dialog");
+    private static final Set<String> SIDECAR_BATCH_ACTIONS = Set.of("click", "dblclick", "right_click", "hover", "fill",
+        "type", "press", "paste", "select", "check", "uncheck", "scroll", "drag", "wait", "dialog");
+    private static final Set<String> TURBO_BATCH_EXTRA_ACTIONS =
+        Set.of("navigate", "reload", "back", "forward", "fill_form", "assert_text", "console", "network", "observe",
+            "screenshot", "snapshot", "text", "resize", "emulate");
     private static final Set<String> EXTERNAL_NO_EXPECTED_URL =
         Set.of("navigate", "new_tab", "open", "observe", "snapshot", "screenshot", "inspect", "console", "network",
             "text", "links", "tabs", "wait", "scroll", "hover", "close", "task_space", "stop_lane", "stop_tab");
@@ -259,12 +263,17 @@ public final class BrowserCommand {
     }
 
     private static String navigateUrl(Map<String, Object> args, Map<String, Object> command, boolean required) {
+        return navigateUrl(args, command, required, Boolean.TRUE.equals(args.get("external")));
+    }
+
+    private static String navigateUrl(Map<String, Object> args, Map<String, Object> command, boolean required,
+        boolean external) {
         copy(args, command, "tabId");
         String url = ToolSupport.stringArg(args, "url");
         if (url == null) {
             return required ? "navigate 需要 url" : null;
         }
-        String problem = Boolean.TRUE.equals(args.get("external")) ? checkExternalUrl(url) : checkUrl(url);
+        String problem = external ? checkExternalUrl(url) : checkUrl(url);
         if (problem != null) {
             return problem;
         }
@@ -591,42 +600,28 @@ public final class BrowserCommand {
         if (!(rawSteps instanceof List<?> list) || list.isEmpty() || list.size() > MAX_BATCH_STEPS) {
             return "batch 的 steps 必须是包含 1–" + MAX_BATCH_STEPS + " 项动作对象的数组";
         }
+        boolean batchExternal = Boolean.TRUE.equals(args.get("external"));
+        String pinnedExternalHost = hostOf(ToolSupport.stringArg(args, "expected_url"));
+        boolean hasTurboAction = false;
         List<Map<String, Object>> normalizedSteps = new ArrayList<>();
         for (int i = 0; i < list.size(); i++) {
-            Object rawItem = list.get(i);
-            if (!(rawItem instanceof Map<?, ?> rawMap)) {
-                return "batch 第 " + (i + 1) + " 步必须是对象";
-            }
-            Map<String, Object> stepArgs = new LinkedHashMap<>();
-            rawMap.forEach((k, v) -> {
-                if (k != null) {
-                    stepArgs.put(String.valueOf(k), v);
-                }
-            });
-            String subAction = ToolSupport.stringArg(stepArgs, "action");
-            if (subAction == null) {
-                subAction = ToolSupport.stringArg(stepArgs, "op");
-            }
-            if (subAction == null) {
-                return "batch 第 " + (i + 1) + " 步缺少 action";
-            }
-            String lower = subAction.toLowerCase(Locale.ROOT);
-            if (!BATCH_ACTIONS.contains(lower)) {
-                return "batch 第 " + (i + 1) + " 步不支持动作 " + lower;
-            }
-            if (Boolean.TRUE.equals(stepArgs.get("external"))) {
-                return "batch 子步骤不允许单独设置 external";
-            }
             Map<String, Object> subCmd = new LinkedHashMap<>();
-            subCmd.put("op", lower);
-            String stepProblem = dispatch(lower, stepArgs, subCmd, paths);
-            if (stepProblem == null && needsTarget(lower, stepArgs)) {
-                stepProblem = target(stepArgs, subCmd);
+            String problem = validateBatchStep(i + 1, list.get(i), subCmd, paths, batchExternal, pinnedExternalHost);
+            if (problem != null) {
+                return problem;
             }
-            if (stepProblem != null) {
-                return "batch 第 " + (i + 1) + " 步参数错误：" + stepProblem;
+            String op = String.valueOf(subCmd.get("op"));
+            if (TURBO_BATCH_EXTRA_ACTIONS.contains(op)) {
+                hasTurboAction = true;
+            }
+            if ("navigate".equals(op) && batchExternal && pinnedExternalHost.isEmpty()) {
+                pinnedExternalHost = hostOf(String.valueOf(subCmd.get("url")));
             }
             normalizedSteps.add(subCmd);
+        }
+        if (hasTurboAction && normalizedSteps.size() > MAX_TURBO_BATCH_STEPS) {
+            return "含导航/表单/断言/观测的 turbo batch 最多包含 " + MAX_TURBO_BATCH_STEPS + " 步（当前 " + normalizedSteps.size()
+                + " 步）";
         }
         command.put("steps", List.copyOf(normalizedSteps));
         if (args.get("stopOnError") instanceof Boolean stopOnError) {
@@ -636,6 +631,130 @@ public final class BrowserCommand {
             command.put("delayMs", Math.max(0, Math.min(1000, delayMs.intValue())));
         }
         return null;
+    }
+
+    private static String validateBatchStep(int stepNumber, Object rawItem, Map<String, Object> subCmd,
+        PathValidator paths, boolean batchExternal, String pinnedExternalHost) {
+        Map<String, Object> stepArgs = toStringKeyMap(rawItem);
+        if (stepArgs == null) {
+            return "batch 第 " + stepNumber + " 步必须是对象";
+        }
+        String lower = batchSubAction(stepArgs);
+        if (lower == null) {
+            return "batch 第 " + stepNumber + " 步缺少 action";
+        }
+        if (!SIDECAR_BATCH_ACTIONS.contains(lower) && !TURBO_BATCH_EXTRA_ACTIONS.contains(lower)) {
+            return "batch 第 " + stepNumber + " 步不支持动作 " + lower;
+        }
+        if (Boolean.TRUE.equals(stepArgs.get("external"))) {
+            return "batch 子步骤不允许单独设置 external";
+        }
+        subCmd.put("op", lower);
+        String stepProblem = buildBatchStep(lower, stepArgs, subCmd, paths, batchExternal);
+        if (stepProblem != null) {
+            return "batch 第 " + stepNumber + " 步参数错误：" + stepProblem;
+        }
+        if ("navigate".equals(lower) && batchExternal && !pinnedExternalHost.isEmpty()) {
+            String navHost = hostOf(String.valueOf(subCmd.get("url")));
+            if (!sameBatchExternalHost(navHost, pinnedExternalHost)) {
+                return "batch 第 " + stepNumber + " 步越过已审批外网站点边界：" + navHost + "（预期：" + pinnedExternalHost + "）";
+            }
+        }
+        return null;
+    }
+
+    static boolean isTurboBatchCommand(Map<String, Object> command) {
+        if (command == null || !(command.get("steps") instanceof List<?> steps)) {
+            return false;
+        }
+        for (Object item : steps) {
+            if (item instanceof Map<?, ?> step && step.get("op") instanceof String op
+                && TURBO_BATCH_EXTRA_ACTIONS.contains(op.toLowerCase(Locale.ROOT))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 提取 batch 中所有 navigate 子步骤的目标 URL，供审批与支付/外网边界校验使用。 */
+    static List<String> batchStepUrls(Map<String, Object> args) {
+        if (args == null || !(args.get("steps") instanceof List<?> list)) {
+            return List.of();
+        }
+        List<String> urls = new ArrayList<>();
+        for (Object item : list) {
+            Map<String, Object> step = toStringKeyMap(item);
+            if (step == null) {
+                continue;
+            }
+            String sub = batchSubAction(step);
+            if ("navigate".equals(sub)) {
+                String url = ToolSupport.stringArg(step, "url");
+                if (url != null) {
+                    urls.add(url);
+                }
+            }
+        }
+        return List.copyOf(urls);
+    }
+
+    private static Map<String, Object> toStringKeyMap(Object raw) {
+        if (!(raw instanceof Map<?, ?> rawMap)) {
+            return null;
+        }
+        Map<String, Object> copy = new LinkedHashMap<>();
+        rawMap.forEach((k, v) -> {
+            if (k != null) {
+                copy.put(String.valueOf(k), v);
+            }
+        });
+        return copy;
+    }
+
+    private static String batchSubAction(Map<String, Object> stepArgs) {
+        String subAction = ToolSupport.stringArg(stepArgs, "action");
+        if (subAction == null) {
+            subAction = ToolSupport.stringArg(stepArgs, "op");
+        }
+        return subAction == null ? null : subAction.toLowerCase(Locale.ROOT);
+    }
+
+    private static String buildBatchStep(String lower, Map<String, Object> stepArgs, Map<String, Object> subCmd,
+        PathValidator paths, boolean batchExternal) {
+        if ("navigate".equals(lower)) {
+            return navigateUrl(stepArgs, subCmd, true, batchExternal);
+        }
+        if ("assert_text".equals(lower)) {
+            return assertText(stepArgs, subCmd);
+        }
+        String problem = dispatch(lower, stepArgs, subCmd, paths);
+        if (problem == null && needsTarget(lower, stepArgs)) {
+            problem = target(stepArgs, subCmd);
+        }
+        return problem;
+    }
+
+    private static String assertText(Map<String, Object> args, Map<String, Object> command) {
+        String text = ToolSupport.stringArg(args, "text");
+        if (text == null) {
+            return "assert_text 需要非空 text";
+        }
+        command.put("text", text);
+        copyFlag(args, command, "absent");
+        copyFlag(args, command, "caseSensitive");
+        if (args.get("ms") instanceof Number ms) {
+            command.put("ms", Math.max(0, Math.min(15_000, ms.longValue())));
+        }
+        return null;
+    }
+
+    static boolean sameBatchExternalHost(String candidateHost, String approvedHost) {
+        if (candidateHost == null || candidateHost.isBlank() || approvedHost == null || approvedHost.isBlank()) {
+            return false;
+        }
+        String candidate = candidateHost.toLowerCase(Locale.ROOT);
+        String approved = approvedHost.toLowerCase(Locale.ROOT);
+        return candidate.equals(approved) || candidate.endsWith("." + approved);
     }
 
     private static String record(Map<String, Object> args, Map<String, Object> command) {

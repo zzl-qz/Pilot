@@ -680,8 +680,7 @@ class BrowserToolTest {
 
         assertTrue(browser.execute(Map.of("action", "batch", "steps", List.of())).startsWith("ERROR:"));
         assertTrue(browser
-            .execute(
-                Map.of("action", "batch", "steps", List.of(Map.of("action", "navigate", "url", "http://127.0.0.1"))))
+            .execute(Map.of("action", "batch", "steps", List.of(Map.of("action", "evaluate", "expression", "1+1"))))
             .startsWith("ERROR:"));
         assertTrue(browser
             .execute(
