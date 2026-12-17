@@ -1,14 +1,19 @@
 package com.pilot.core.tool.file;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
+import com.pilot.core.edit.EditTransaction;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.tool.SnapshotSink;
+import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.ToolSupport;
 import com.pilot.core.tool.WritesFiles;
 import com.pilot.core.tool.runtime.ReadGuard;
@@ -16,12 +21,16 @@ import com.pilot.core.util.FileTrees;
 import com.pilot.core.workspace.PathValidator;
 
 /**
- * 精确文本替换。old_string 必须唯一命中，否则返回结构化错误让模型补充上下文后重试。
- * 这是 Coding Agent 与普通文本替换的关键区别：绝不自动选择第一处匹配。
+ * 精确文本替换与跨文件原子编辑工具：支持单文件替换、同文件多处 edits，以及基于 {@link EditTransaction}
+ * 的跨文件原子批量修改/新建（任意文件或 hunk 失败整体回滚，零半改状态）。
  */
 public final class EditFileTool extends EditFileOperation implements WritesFiles {
     private final SnapshotSink snapshots;
     private final PostEditDiagnostics diagnostics;
+
+    private record StagedFile(Path file, String rawPath, String displayPath, boolean create, String summaryLine,
+        ExactEditBatch.Applied applied, FastSyntaxDiagnostics.FileDelta syntaxDelta) {
+    }
 
     public EditFileTool(PathValidator paths) {
         this(paths, SnapshotSink.none());
@@ -49,14 +58,13 @@ public final class EditFileTool extends EditFileOperation implements WritesFiles
         if (!Files.isRegularFile(file)) {
             return "ERROR: 不是普通文件: " + rawPath;
         }
-        // 先读后改是机制约束：本次运行没读过的文件拒绝编辑，不依赖提示词劝导。
-        // 刚创建或刚编辑过的文件已在 ReadGuard 登记过，连续编辑不受影响。
         String guardError = checkObserved(file, rawPath, true);
         if (guardError != null) {
             return guardError;
         }
         Object diagBaseline;
         String baseResult;
+        FastSyntaxDiagnostics.FileDelta syntaxDelta;
         try {
             EditableText.DecodedText decoded;
             ExactEditBatch.Applied applied;
@@ -65,16 +73,10 @@ public final class EditFileTool extends EditFileOperation implements WritesFiles
                 applied = ExactEditBatch.apply(decoded.text(), edits, rawPath);
             } catch (IllegalArgumentException e) {
                 reads.invalidateDeliveredView(file);
-                String message = String.valueOf(e.getMessage());
-                String hint = message.contains("匹配") || message.contains("未找到")
-                    ? "\n提示：同一处 old_string 连续匹配失败时，改用 write_file 写完整文件。" : "";
-                return "ERROR: " + message + hint;
+                return formatMatchFailure(null, e.getMessage());
             }
-            // 精确唯一 old_string 本身已证明模型掌握待替换原文，且 checkObserved 已通过 isFresh 防并发覆盖；
-            // 不再因先前只读过文件局部片段而拒绝唯一匹配替换，避免「读过部分行反而比没读更受限」的非单调摩擦。
             diagBaseline = PostEditDiagnostics.captureBaselineSafe(diagnostics, List.of(file));
             snapshots.beforeWrite(file);
-            // 诊断或快照期间用户可能已保存新版本，不能用先前准备的替换结果覆盖。
             guardError = checkObserved(file, rawPath, true);
             if (guardError != null) {
                 return guardError;
@@ -83,25 +85,170 @@ public final class EditFileTool extends EditFileOperation implements WritesFiles
             snapshots.afterWrite(file);
             reads.observedEdit(file, applied.changes());
             reads.noteWrite();
-            String note = applied.tolerantMatches() > 0 ? "，含 " + applied.tolerantMatches() + " 处缩进/行尾空白自动对齐" : "";
-            String rangeNote = applied.lineRanges().isEmpty() ? "" : "，行段 " + String.join(", ", applied.lineRanges());
-            baseResult = "已修改 " + paths.display(file) + "：替换 " + applied.count() + " 处（" + applied.oldLines() + " 行 → "
-                + applied.newLines() + " 行" + rangeNote + note + "）";
+            String display = paths.display(file);
+            baseResult = formatSingleEditSummary(display, applied);
+            syntaxDelta = new FastSyntaxDiagnostics.FileDelta(file, display, decoded.text(), applied.content());
         } catch (IOException e) {
             return "ERROR: 写入失败: " + e.getMessage();
         }
-        return PostEditDiagnostics.appendDiagnosticsSafe(baseResult, diagnostics, List.of(file), diagBaseline);
+        return appendAllDiagnostics(baseResult, List.of(file), List.of(syntaxDelta), diagBaseline);
+    }
+
+    @Override
+    ToolResult editFiles(List<FileSpec> specs) {
+        EditTransaction transaction = new EditTransaction();
+        Map<Path, StagedFile> staged = new LinkedHashMap<>();
+        for (FileSpec spec : specs) {
+            String error = stageFileSpec(transaction, staged, spec);
+            if (error != null) {
+                return ToolResult.text(error);
+            }
+        }
+        List<StagedFile> items = List.copyOf(staged.values());
+        List<Path> targetFiles = items.stream().map(StagedFile::file).toList();
+        Object diagBaseline = PostEditDiagnostics.captureBaselineSafe(diagnostics, targetFiles);
+        for (StagedFile item : items) {
+            snapshots.beforeWrite(item.file());
+        }
+        for (StagedFile item : items) {
+            if (!item.create()) {
+                String guardError = checkObserved(item.file(), item.rawPath(), true);
+                if (guardError != null) {
+                    return ToolResult.text(guardError);
+                }
+            }
+        }
+        try {
+            transaction.commit();
+        } catch (IOException | RuntimeException e) {
+            return ToolResult.text("ERROR: 原子提交失败（已自动回滚全部改动）: " + formatCommitFailure(e));
+        }
+        List<String> changedPaths = new ArrayList<>(items.size());
+        List<String> summaries = new ArrayList<>(items.size());
+        List<FastSyntaxDiagnostics.FileDelta> deltas = new ArrayList<>(items.size());
+        for (StagedFile item : items) {
+            snapshots.afterWrite(item.file());
+            if (item.create()) {
+                reads.observed(item.file());
+            } else {
+                reads.observedEdit(item.file(), item.applied().changes());
+            }
+            changedPaths.add(item.displayPath());
+            summaries.add("- " + item.summaryLine());
+            deltas.add(item.syntaxDelta());
+        }
+        reads.noteWrite();
+        String baseResult = "已原子提交 " + items.size() + " 个文件：\n" + String.join("\n", summaries);
+        String finalResult = appendAllDiagnostics(baseResult, targetFiles, deltas, diagBaseline);
+        return new ToolResult(finalResult, List.copyOf(changedPaths), List.of());
+    }
+
+    private String stageFileSpec(EditTransaction transaction, Map<Path, StagedFile> staged, FileSpec spec) {
+        Path file;
+        try {
+            file = resolveTarget(spec.rawPath());
+        } catch (RuntimeException e) {
+            return "ERROR: " + e.getMessage();
+        }
+        Path normalized = file.toAbsolutePath().normalize();
+        if (staged.containsKey(normalized)) {
+            return "ERROR: files 中同一文件出现多次: " + paths.display(file) + "（请合并到同一项的 edits 数组中）";
+        }
+        String display = paths.display(file);
+        if (spec.create()) {
+            return stageNewFile(transaction, staged, normalized, file, spec, display);
+        }
+        return stageEditedFile(transaction, staged, normalized, file, spec, display);
+    }
+
+    private String stageNewFile(EditTransaction transaction, Map<Path, StagedFile> staged, Path normalized, Path file,
+        FileSpec spec, String display) {
+        if (file.getParent() == null) {
+            return "ERROR: 非法路径: " + spec.rawPath();
+        }
+        if (Files.exists(file)) {
+            return "ERROR: 文件已存在: " + spec.rawPath() + "（修改已有文件请省略 create: true 并使用 edits）";
+        }
+        byte[] payload = spec.content().getBytes(StandardCharsets.UTF_8);
+        transaction.stageNewEncodedContent(file, spec.content(), payload);
+        String summary = "新建 " + display + "（" + payload.length + " 字节，" + (int)spec.content().lines().count() + " 行）";
+        FastSyntaxDiagnostics.FileDelta delta =
+            new FastSyntaxDiagnostics.FileDelta(file, display, null, spec.content());
+        staged.put(normalized, new StagedFile(file, spec.rawPath(), display, true, summary, null, delta));
+        return null;
+    }
+
+    private String stageEditedFile(EditTransaction transaction, Map<Path, StagedFile> staged, Path normalized,
+        Path file, FileSpec spec, String display) {
+        if (!Files.exists(file)) {
+            return "ERROR: 文件不存在: " + spec.rawPath();
+        }
+        if (!Files.isRegularFile(file)) {
+            return "ERROR: 不是普通文件: " + spec.rawPath();
+        }
+        String guardError = checkObserved(file, spec.rawPath(), true);
+        if (guardError != null) {
+            return guardError;
+        }
+        try {
+            EditableText.RawDecoded rawDecoded = EditableText.readRawAndDecodeForReplacement(file, spec.rawPath());
+            ExactEditBatch.Applied applied =
+                ExactEditBatch.apply(rawDecoded.decoded().text(), spec.edits(), spec.rawPath());
+            byte[] encoded = rawDecoded.decoded().encode(applied.content());
+            transaction.stageEncodedContent(file, applied.content(), encoded, rawDecoded.rawBytes());
+            String summary = formatSingleEditSummary(display, applied);
+            FastSyntaxDiagnostics.FileDelta delta =
+                new FastSyntaxDiagnostics.FileDelta(file, display, rawDecoded.decoded().text(), applied.content());
+            staged.put(normalized, new StagedFile(file, spec.rawPath(), display, false, summary, applied, delta));
+            return null;
+        } catch (IllegalArgumentException e) {
+            reads.invalidateDeliveredView(file);
+            return formatMatchFailure(spec.rawPath(), e.getMessage());
+        } catch (IOException e) {
+            return "ERROR: 读取 " + spec.rawPath() + " 失败: " + e.getMessage();
+        }
+    }
+
+    private String appendAllDiagnostics(String baseResult, List<Path> files,
+        List<FastSyntaxDiagnostics.FileDelta> deltas, Object diagBaseline) {
+        return FastSyntaxDiagnostics.appendWithPostEdit(baseResult, diagnostics, files, deltas, diagBaseline);
+    }
+
+    private static String formatSingleEditSummary(String displayPath, ExactEditBatch.Applied applied) {
+        String note = applied.tolerantMatches() > 0 ? "，含 " + applied.tolerantMatches() + " 处缩进/行尾空白自动对齐" : "";
+        String rangeNote = applied.lineRanges().isEmpty() ? "" : "，行段 " + String.join(", ", applied.lineRanges());
+        return "已修改 " + displayPath + "：替换 " + applied.count() + " 处（" + applied.oldLines() + " 行 → "
+            + applied.newLines() + " 行" + rangeNote + note + "）";
+    }
+
+    private static String formatMatchFailure(String filePrefix, String rawMessage) {
+        String message = String.valueOf(rawMessage);
+        String prefix = filePrefix == null || filePrefix.isBlank() ? "" : "[" + filePrefix + "] ";
+        String hint =
+            message.contains("匹配") || message.contains("未找到") ? "\n提示：同一处 old_string 连续匹配失败时，改用 write_file 写完整文件。" : "";
+        return "ERROR: " + prefix + message + hint;
+    }
+
+    private static String formatCommitFailure(Throwable failure) {
+        StringBuilder message = new StringBuilder();
+        message.append(failure.getMessage() == null ? failure.getClass().getSimpleName() : failure.getMessage());
+        Throwable[] suppressed = failure.getSuppressed();
+        if (suppressed != null && suppressed.length > 0) {
+            message.append("（回滚异常: ");
+            for (int i = 0; i < suppressed.length; i++) {
+                if (i > 0) {
+                    message.append("; ");
+                }
+                Throwable err = suppressed[i];
+                message.append(err.getMessage() == null ? err.getClass().getSimpleName() : err.getMessage());
+            }
+            message.append('）');
+        }
+        return message.toString();
     }
 
     @Override
     public String changedPath(ToolCall call) {
         return ToolSupport.changedWorkspacePath(paths, call);
     }
-
-    @Override
-    public List<String> writtenPaths(Map<String, Object> args) {
-        Object path = args == null ? null : args.get("path");
-        return path instanceof String value && !value.isBlank() ? List.of(value) : List.of();
-    }
-
 }

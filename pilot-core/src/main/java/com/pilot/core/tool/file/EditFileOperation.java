@@ -1,19 +1,28 @@
 package com.pilot.core.tool.file;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.tool.PromptedTool;
+import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.ToolSchemas;
 import com.pilot.core.tool.ToolSupport;
 import com.pilot.core.tool.runtime.ReadGuard;
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.kit.util.Checks;
 
 /** 普通和沙箱编辑共用的参数校验、模式定义、写前观察检查与审批预览。 */
 abstract class EditFileOperation extends PromptedTool {
+    private static final int MAX_BATCH_FILES = 64;
+
+    record FileSpec(String rawPath, List<ExactEditBatch.Edit> edits, boolean create, String content) {
+    }
+
     final PathValidator paths;
     final ReadGuard reads;
 
@@ -25,36 +34,126 @@ abstract class EditFileOperation extends PromptedTool {
 
     @Override
     public Map<String, Object> parameters() {
-        return ToolSchemas
-            .object(
-                Map.of("path", ToolSchemas.string("工作区内的相对文件路径"), "old_string",
-                    ToolSchemas.string("单处替换的原文，必须唯一匹配；与 edits 二选一"), "new_string",
-                    ToolSchemas.string("单处替换的新内容，可为空；与 edits 二选一"), "edits", Map
-                        .of("type", "array", "description", "同一文件内多处互不重叠的替换；均匹配原文件，整体成功或整体失败", "items",
-                            ToolSchemas.object(Map.of("old_string", ToolSchemas.string("唯一匹配的原文"), "new_string",
-                                ToolSchemas.string("替换后的内容，可为空")), List.of("old_string", "new_string")))),
-                List.of("path"));
+        Map<String,
+            Object> editItem = ToolSchemas.object(Map.of("old_string", ToolSchemas.string("唯一匹配的原文"), "new_string",
+                ToolSchemas.string("替换后的内容，可为空"), "start_line", ToolSchemas.integer("可选起始行号提示（1-based），用于多处命中时消歧"),
+                "end_line", ToolSchemas.integer("可选结束行号提示（1-based，含），与 start_line 配合限定窗口"), "replace_all",
+                ToolSchemas.bool("可选，为 true 时替换全部命中，默认 false")), List.of("old_string", "new_string"));
+        Map<String, Object> editsArray =
+            Map.of("type", "array", "description", "同一文件内多处互不重叠的替换；均匹配原文件，整体成功或整体失败", "items", editItem);
+        Map<String,
+            Object> fileItem = ToolSchemas.object(Map.ofEntries(Map.entry("path", ToolSchemas.string("工作区内的相对文件路径")),
+                Map.entry("edits", editsArray), Map.entry("old_string", ToolSchemas.string("单处替换原文；与 edits 二选一")),
+                Map.entry("new_string", ToolSchemas.string("单处替换新内容，可为空")),
+                Map.entry("start_line", ToolSchemas.integer("可选起始行号提示（1-based）")),
+                Map.entry("end_line", ToolSchemas.integer("可选结束行号提示（1-based，含）")),
+                Map.entry("replace_all", ToolSchemas.bool("可选，为 true 时替换全部命中")),
+                Map.entry("create", ToolSchemas.bool("可选，为 true 时与 content 配合原子新建文件")),
+                Map.entry("content", ToolSchemas.string("仅 create=true 时使用的新文件完整内容"))), List.of("path"));
+        return ToolSchemas.object(
+            Map.ofEntries(Map.entry("path", ToolSchemas.string("工作区内的相对文件路径（单文件编辑；与 files 二选一）")),
+                Map.entry("old_string", ToolSchemas.string("单处替换的原文，必须唯一匹配；与 edits 二选一")),
+                Map.entry("new_string", ToolSchemas.string("单处替换的新内容，可为空；与 edits 二选一")),
+                Map.entry("start_line", ToolSchemas.integer("可选起始行号提示（1-based），多处命中时消歧")),
+                Map.entry("end_line", ToolSchemas.integer("可选结束行号提示（1-based，含），与 start_line 配合限定匹配范围")),
+                Map.entry("replace_all", ToolSchemas.bool("可选，为 true 时替换全部命中（或指定行范围内的全部命中），默认 false")),
+                Map.entry("edits", editsArray),
+                Map.entry("files",
+                    Map.of("type", "array", "description",
+                        "跨文件原子批量编辑（整体成功或整体回滚；与 path 二选一），支持同时修改多个文件及 create=true 新建文件", "items", fileItem))),
+            List.of());
     }
 
     @Override
     public final String execute(Map<String, Object> args) {
+        return executeResult(args).text();
+    }
+
+    @Override
+    public final ToolResult executeResult(Map<String, Object> args) {
+        if (args != null && args.get("files") != null) {
+            if (args.get("path") != null) {
+                return ToolResult.text("ERROR: files 与 path 不能同时提供");
+            }
+            List<FileSpec> specs;
+            try {
+                specs = parseFiles(args);
+            } catch (IllegalArgumentException e) {
+                return ToolResult.text("ERROR: " + e.getMessage());
+            }
+            return editFiles(specs);
+        }
         String rawPath = ToolSupport.stringArg(args, "path");
         if (rawPath == null) {
-            return "ERROR: 缺少参数 path";
+            return ToolResult.text("ERROR: 缺少参数 path");
         }
         List<ExactEditBatch.Edit> edits;
         try {
             edits = ExactEditBatch.parse(args);
         } catch (IllegalArgumentException e) {
-            return "ERROR: " + e.getMessage();
+            return ToolResult.text("ERROR: " + e.getMessage());
         }
         Path file;
         try {
             file = resolveTarget(rawPath);
         } catch (RuntimeException e) {
-            return "ERROR: " + e.getMessage();
+            return ToolResult.text("ERROR: " + e.getMessage());
         }
-        return edit(file, rawPath, edits);
+        return ToolResult.text(edit(file, rawPath, edits));
+    }
+
+    static List<FileSpec> parseFiles(Map<String, Object> args) {
+        Object rawFiles = args == null ? null : args.get("files");
+        Checks.isTrue(
+            rawFiles instanceof List<?> && !((List<?>)rawFiles).isEmpty()
+                && ((List<?>)rawFiles).size() <= MAX_BATCH_FILES,
+            () -> new IllegalArgumentException("files 必须包含 1 到 " + MAX_BATCH_FILES + " 个文件项"));
+        List<?> list = (List<?>)rawFiles;
+        List<FileSpec> specs = new ArrayList<>(list.size());
+        for (int i = 0; i < list.size(); i++) {
+            int index = i;
+            Checks.isTrue(list.get(i) instanceof Map<?, ?>,
+                () -> new IllegalArgumentException("files[" + index + "] 必须是对象"));
+            specs.add(parseFileEntry((Map<?, ?>)list.get(i), index));
+        }
+        return List.copyOf(specs);
+    }
+
+    private static FileSpec parseFileEntry(Map<?, ?> entry, int index) {
+        Object rawPathObj = entry.get("path");
+        Checks.isTrue(rawPathObj instanceof String && !((String)rawPathObj).isBlank(),
+            () -> new IllegalArgumentException("files[" + index + "] 缺少非空 path"));
+        String rawPath = ((String)rawPathObj).strip();
+        Object createRaw = entry.get("create");
+        Checks.isTrue(createRaw == null || createRaw instanceof Boolean,
+            () -> new IllegalArgumentException("files[" + index + "] 的 create 必须是布尔值"));
+        boolean create = Boolean.TRUE.equals(createRaw);
+        if (create) {
+            Checks.isTrue(
+                !entry.containsKey("edits") && !entry.containsKey("old_string") && !entry.containsKey("old_text"),
+                () -> new IllegalArgumentException("files[" + index + "] 设置 create=true 时不能同时提供 edits 或 old_string"));
+            Object rawContent = entry.get("content");
+            Checks.isTrue(rawContent instanceof String,
+                () -> new IllegalArgumentException("files[" + index + "] 设置 create=true 时需要字符串 content"));
+            String content = (String)rawContent;
+            String placeholder = OmissionPlaceholderGuard.findPlaceholderLine(content, "");
+            Checks.isTrue(placeholder == null, () -> new IllegalArgumentException(
+                OmissionPlaceholderGuard.formatError("files[" + index + "] (" + rawPath + ")", placeholder)));
+            return new FileSpec(rawPath, List.of(), true, content);
+        }
+        Checks.isTrue(!entry.containsKey("content"),
+            () -> new IllegalArgumentException("files[" + index + "] 提供 content 新建文件时请同时设置 create: true"));
+        Map<String, Object> editArgs = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> kv : entry.entrySet()) {
+            if (kv.getKey() instanceof String key) {
+                editArgs.put(key, kv.getValue());
+            }
+        }
+        try {
+            return new FileSpec(rawPath, ExactEditBatch.parse(editArgs), false, null);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("files[" + index + "] (" + rawPath + ") " + e.getMessage());
+        }
     }
 
     Path resolveTarget(String rawPath) {
@@ -78,10 +177,29 @@ abstract class EditFileOperation extends PromptedTool {
     }
 
     @Override
+    public List<String> writtenPaths(Map<String, Object> args) {
+        if (args == null) {
+            return List.of();
+        }
+        if (args.get("files") instanceof List<?> rawFiles) {
+            List<String> result = new ArrayList<>();
+            for (Object item : rawFiles) {
+                if (item instanceof Map<?, ?> map && map.get("path") instanceof String value && !value.isBlank()) {
+                    result.add(value.strip());
+                }
+            }
+            return List.copyOf(result);
+        }
+        Object path = args.get("path");
+        return path instanceof String value && !value.isBlank() ? List.of(value) : List.of();
+    }
+
+    @Override
     public boolean confirm(Map<String, Object> args) {
-        Object path = args == null ? null : args.get("path");
-        return path instanceof String value && FileWriteTool.isSensitiveTarget(paths, value);
+        return writtenPaths(args).stream().anyMatch(path -> FileWriteTool.isSensitiveTarget(paths, path));
     }
 
     abstract String edit(Path file, String rawPath, List<ExactEditBatch.Edit> edits);
+
+    abstract ToolResult editFiles(List<FileSpec> specs);
 }

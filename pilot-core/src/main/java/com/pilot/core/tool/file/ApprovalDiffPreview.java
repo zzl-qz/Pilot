@@ -1,5 +1,6 @@
 package com.pilot.core.tool.file;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -17,6 +18,9 @@ final class ApprovalDiffPreview {
     }
 
     static Map<String, Object> forEdit(Map<String, Object> args) {
+        if (args != null && args.get("files") != null) {
+            return forEditBatch(args);
+        }
         String path = ToolSupport.stringArg(args, "path");
         StringBuilder out = new StringBuilder();
         if (path != null) {
@@ -25,16 +29,42 @@ final class ApprovalDiffPreview {
         }
         try {
             List<ExactEditBatch.Edit> edits = ExactEditBatch.parse(args);
-            for (int i = 0; i < edits.size(); i++) {
-                ExactEditBatch.Edit edit = edits.get(i);
-                out.append("@@ 替换 #").append(i + 1).append(" @@\n");
-                appendPrefixed(out, "-", edit.oldText());
-                appendPrefixed(out, "+", edit.newText());
-            }
-        } catch (IllegalArgumentException ignored) {
-            // 参数不完整时不抛出异常，由工具执行阶段给出结构化错误
+            appendEdits(out, edits);
+        } catch (IllegalArgumentException invalid) {
+            return result(path, "");
         }
         return result(path, out.toString());
+    }
+
+    private static Map<String, Object> forEditBatch(Map<String, Object> args) {
+        StringBuilder out = new StringBuilder();
+        List<String> paths = new ArrayList<>();
+        try {
+            for (EditFileOperation.FileSpec spec : EditFileOperation.parseFiles(args)) {
+                paths.add(spec.rawPath());
+                if (spec.create()) {
+                    out.append("--- /dev/null\n+++ b/").append(spec.rawPath()).append("\n@@ 新建文件 @@\n");
+                    appendPrefixed(out, "+", spec.content());
+                } else {
+                    out.append("--- a/").append(spec.rawPath()).append("\n+++ b/").append(spec.rawPath()).append('\n');
+                    appendEdits(out, spec.edits());
+                }
+            }
+        } catch (IllegalArgumentException invalid) {
+            out.setLength(0);
+            paths.clear();
+        }
+        String summaryPath = paths.size() == 1 ? paths.getFirst() : null;
+        return result(summaryPath, out.toString());
+    }
+
+    private static void appendEdits(StringBuilder out, List<ExactEditBatch.Edit> edits) {
+        for (int i = 0; i < edits.size(); i++) {
+            ExactEditBatch.Edit edit = edits.get(i);
+            out.append("@@ 替换 #").append(i + 1).append(" @@\n");
+            appendPrefixed(out, "-", edit.oldText());
+            appendPrefixed(out, "+", edit.newText());
+        }
     }
 
     static Map<String, Object> forCreate(Map<String, Object> args) {
