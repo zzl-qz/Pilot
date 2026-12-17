@@ -237,7 +237,8 @@ class LocalCodeCheckerTest {
     void nestedMultiModuleMavenResolvesAggregatorRootAndInProcessJavaSyntaxCheckAvoidsSiblingFalsePositives()
         throws Exception {
         Path backend = Files.createDirectories(workspace.resolve("backend"));
-        Files.writeString(backend.resolve("pom.xml"), "<project><modules><module>service-a</module></modules></project>");
+        Files.writeString(backend.resolve("pom.xml"),
+            "<project><modules><module>service-a</module></modules></project>");
         Path serviceA = Files.createDirectories(backend.resolve("service-a/src/main/java/com/demo"));
         Files.writeString(backend.resolve("service-a/pom.xml"), "<project/>");
         Path validJava = serviceA.resolve("ServiceA.java");
@@ -245,7 +246,8 @@ class LocalCodeCheckerTest {
             "package com.demo;\nimport com.sibling.UnknownExternalType;\npublic class ServiceA { UnknownExternalType ref; }\n");
 
         LocalCodeChecker checker = new LocalCodeChecker(workspace, "mvn"::equals, (dir, cmd) -> "");
-        LocalCodeChecker.CheckPlan plan = checker.resolvePlanForTest("backend/service-a/src/main/java/com/demo/ServiceA.java");
+        LocalCodeChecker.CheckPlan plan =
+            checker.resolvePlanForTest("backend/service-a/src/main/java/com/demo/ServiceA.java");
         assertNotNull(plan);
         assertEquals(backend.toAbsolutePath().normalize(), plan.workingDir());
         assertEquals(List.of("mvn", "test-compile", "-B", "-pl", "service-a", "-am"), plan.command());

@@ -45,11 +45,8 @@ class CompactionStateCollectorTest {
 
         String sessionId = "sess-compact-1";
         String runId = "run-compact-1";
-        taskControls.start(sessionId, "构建前后端联调环境，详见 docs/stage2-plan.md",
-            List.of("禁止修改认证模块", "保持端口向后兼容"), List.of());
-        plans.save(sessionId, List.of(
-            new PlanItem("启动本地服务", "completed"),
-            new PlanItem("验证联调接口", "in_progress")));
+        taskControls.start(sessionId, "构建前后端联调环境，详见 docs/stage2-plan.md", List.of("禁止修改认证模块", "保持端口向后兼容"), List.of());
+        plans.save(sessionId, List.of(new PlanItem("启动本地服务", "completed"), new PlanItem("验证联调接口", "in_progress")));
         snapshots.bind(runId, workspace);
         snapshots.beforeWrite(edited);
         Files.writeString(edited, "class App { int v = 2; }\n");

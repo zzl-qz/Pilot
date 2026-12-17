@@ -24,6 +24,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -63,18 +64,19 @@ class LspManagerWarmUpTest {
         Thread server = Thread.ofVirtual().name("mock-warmup-java-lsp")
             .start(() -> runJavaMockServer(serverIn, serverToClient, fileUri));
 
-        try (LspManager manager = new LspManager(workspace, lang -> "java".equals(lang) ? List.of("mock-jdtls")
-            : List.of(), Duration.ofSeconds(5), (ws, spec, timeout) -> {
-                startCalls.incrementAndGet();
-                startEntered.countDown();
-                try {
-                    assertTrue(allowStart.await(5, TimeUnit.SECONDS), "测试应在超时前放行后台预热");
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    throw new IOException("interrupted", e);
-                }
-                return LspClient.connectStreams(ws, clientIn, clientToServer, timeout);
-            }, System::currentTimeMillis, 60_000L, 30_000L)) {
+        try (LspManager manager =
+            new LspManager(workspace, lang -> "java".equals(lang) ? List.of("mock-jdtls") : List.of(),
+                Duration.ofSeconds(5), (ws, spec, timeout) -> {
+                    startCalls.incrementAndGet();
+                    startEntered.countDown();
+                    try {
+                        assertTrue(allowStart.await(5, TimeUnit.SECONDS), "测试应在超时前放行后台预热");
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new IOException("interrupted", e);
+                    }
+                    return LspClient.connectStreams(ws, clientIn, clientToServer, timeout);
+                }, System::currentTimeMillis, 60_000L, 30_000L)) {
 
             PathValidator paths = new PathValidator(workspace);
             InlineCodeDiagnostics inline = new InlineCodeDiagnostics(paths, null, manager);
@@ -156,8 +158,8 @@ class LspManagerWarmUpTest {
         Path pyFile = workspace.resolve("app.py");
         Files.writeString(pyFile, "x = 1\n");
         AtomicInteger crashStarts = new AtomicInteger();
-        try (LspManager failingManager = new LspManager(workspace, lang -> List.of("broken-pyright"),
-            Duration.ofSeconds(2), (ws, spec, timeout) -> {
+        try (LspManager failingManager =
+            new LspManager(workspace, lang -> List.of("broken-pyright"), Duration.ofSeconds(2), (ws, spec, timeout) -> {
                 crashStarts.incrementAndGet();
                 throw new IOException("synthetic handshake failure");
             }, now::get, 60_000L, 20_000L)) {
@@ -171,8 +173,7 @@ class LspManagerWarmUpTest {
         }
     }
 
-    private static void waitUntil(java.util.function.BooleanSupplier condition, long timeoutMs)
-        throws InterruptedException {
+    private static void waitUntil(BooleanSupplier condition, long timeoutMs) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
         while (System.nanoTime() < deadline) {
             if (condition.getAsBoolean()) {
@@ -196,15 +197,17 @@ class LspManagerWarmUpTest {
                 if ("initialize".equals(method)) {
                     writeFrame(out, Map.of("jsonrpc", "2.0", "id", id, "result", Map.of("capabilities", Map.of())));
                 } else if ("textDocument/didOpen".equals(method)) {
-                    writeFrame(out, Map.of("jsonrpc", "2.0", "method", "textDocument/publishDiagnostics", "params",
-                        Map.of("uri", fileUri, "version", 1, "diagnostics",
-                            List.of(diag(1, 0, 0, "pre-existing semantic error")))));
+                    writeFrame(out,
+                        Map.of("jsonrpc", "2.0", "method", "textDocument/publishDiagnostics", "params",
+                            Map.of("uri", fileUri, "version", 1, "diagnostics",
+                                List.of(diag(1, 0, 0, "pre-existing semantic error")))));
                 } else if ("textDocument/didChange".equals(method)) {
                     int version = req.path("params").path("textDocument").path("version").asInt(2);
-                    writeFrame(out, Map.of("jsonrpc", "2.0", "method", "textDocument/publishDiagnostics", "params",
-                        Map.of("uri", fileUri, "version", version, "diagnostics",
-                            List.of(diag(1, 0, 0, "pre-existing semantic error"),
-                                diag(1, 1, 16, "cannot find symbol unknownSymbol")))));
+                    writeFrame(out,
+                        Map.of("jsonrpc", "2.0", "method", "textDocument/publishDiagnostics", "params",
+                            Map.of("uri", fileUri, "version", version, "diagnostics",
+                                List.of(diag(1, 0, 0, "pre-existing semantic error"),
+                                    diag(1, 1, 16, "cannot find symbol unknownSymbol")))));
                 } else if ("exit".equals(method)) {
                     break;
                 }

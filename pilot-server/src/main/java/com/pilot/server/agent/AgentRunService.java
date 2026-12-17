@@ -1653,8 +1653,8 @@ public class AgentRunService implements RunStarter {
                 com.pilot.core.prompt.PromptLibrary.standard()))
             .withIndependentCodeReviewer(review.active() || !properties.independentReviewEnabledValue() ? null
                 : new IndependentCodeReviewer(executionClient, resolvedWorkspace, handle.cancelled::get))
-            .withAdversarialReviewer(review.active()
-                || (!properties.adversarialReviewEnabledValue() && !prepared.boostMode()) ? null
+            .withAdversarialReviewer(
+                review.active() || (!properties.adversarialReviewEnabledValue() && !prepared.boostMode()) ? null
                     : new com.pilot.core.quality.AdversarialReasoningReviewer(executionClient, handle.cancelled::get))
             // 编辑后自动格式化/lint 之类交给 .pilot/settings.json，不再占用模型注意力
             .withHooks(hooksLoader.apply(toolFactory.resolve(workspace)))

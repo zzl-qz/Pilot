@@ -2,6 +2,7 @@ package com.pilot.server.agent;
 
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
@@ -142,7 +143,7 @@ final class CompactionStateCollector {
         if (path == null || path.isBlank()) {
             return false;
         }
-        String lower = path.replace('\\', '/').toLowerCase(java.util.Locale.ROOT);
+        String lower = path.replace('\\', '/').toLowerCase(Locale.ROOT);
         return lower.endsWith(".md") && (lower.contains("/plans/") || lower.contains("plan") || lower.contains("spec"));
     }
 

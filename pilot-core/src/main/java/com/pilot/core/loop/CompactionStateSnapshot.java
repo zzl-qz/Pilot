@@ -51,8 +51,8 @@ public record CompactionStateSnapshot(String objective, String planPath, List<St
         planPath = sanitizeInline(planPath, MAX_PLAN_PATH_CHARS);
         nonGoals = boundStrings(nonGoals, MAX_NON_GOALS, MAX_NON_GOAL_CHARS);
         modifiedFiles = boundPaths(modifiedFiles, MAX_MODIFIED_FILES);
-        activeServices = activeServices == null ? List.of() : activeServices.stream().filter(s -> s != null
-            && !s.name().isBlank()).limit(MAX_ACTIVE_SERVICES).toList();
+        activeServices = activeServices == null ? List.of()
+            : activeServices.stream().filter(s -> s != null && !s.name().isBlank()).limit(MAX_ACTIVE_SERVICES).toList();
         latestVerification = latestVerification != null && latestVerification.hasContent() ? latestVerification : null;
     }
 
@@ -202,8 +202,8 @@ public record CompactionStateSnapshot(String objective, String planPath, List<St
         var latestOpt = ledger.findLatestVerification();
         if (latestOpt.isPresent()) {
             ToolOutcome.VerifyOutcome v = latestOpt.get().outcome();
-            String status = v.isSucceeded() ? "PASSED"
-                : "FAILED (passed=" + v.passedCount() + ", failed=" + v.failedCount() + ")";
+            String status =
+                v.isSucceeded() ? "PASSED" : "FAILED (passed=" + v.passedCount() + ", failed=" + v.failedCount() + ")";
             String fingerprint = "";
             if (!v.isSucceeded()) {
                 fingerprint = !v.failureSummaries().isEmpty() ? v.failureSummaries().getFirst()

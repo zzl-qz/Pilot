@@ -474,10 +474,9 @@ public final class ContextCompactor {
                 lines = lines.dropWhile(line -> !LOCAL_SECTIONS.contains(line))
                     .filter(line -> !LOCAL_SECTIONS.contains(line));
             }
-            String previous = lines
-                .takeWhile(line -> !READ_FILES_START.equals(line) && !MODIFIED_FILES_START.equals(line)
-                    && !CompactionStateSnapshot.START_TAG.equals(line))
-                .collect(Collectors.joining(" ")).strip();
+            String previous =
+                lines.takeWhile(line -> !READ_FILES_START.equals(line) && !MODIFIED_FILES_START.equals(line)
+                    && !CompactionStateSnapshot.START_TAG.equals(line)).collect(Collectors.joining(" ")).strip();
             if (!previous.isEmpty()) {
                 return Texts.oneLine(previous, 1_000);
             }
