@@ -59,8 +59,13 @@ class RunConfigurationDetectorTest {
             public class CommentOnly {
                 static final String MARKER = "@SpringBootApplication";
                 static final String MAIN_SNIPPET = "public static void main(String[] args) {}";
+                static final String HUGE_TEXT_BLOCK = \"\"\"
+                    %s
+                    @SpringBootApplication
+                    public static void main(String[] args) {}
+                    \"\"\";
             }
-            """);
+            """.formatted("x".repeat(30_000)));
         Path cliFile = repo.resolve("cli/src/main/java/com/demo/CliTool.java");
         Files.createDirectories(cliFile.getParent());
         Files.writeString(cliFile, """

@@ -50,8 +50,6 @@ public class RunConfigurationDetector {
     private static final List<String> PRIORITY_NPM_SCRIPTS = List.of("dev", "start", "build", "test", "check");
     private static final List<Map.Entry<String, String>> NODE_LOCKFILES = List.of(Map.entry("pnpm-lock.yaml", "pnpm"),
         Map.entry("yarn.lock", "yarn"), Map.entry("bun.lockb", "bun"), Map.entry("bun.lock", "bun"));
-    private static final Pattern COMMENTS_AND_STRINGS =
-        Pattern.compile("(?s)/\\*.*?\\*/|//[^\\r\\n]*|\"\"\"(?:\\\\.|[^\\\\])*?\"\"\"|\"(?:\\\\.|[^\"\\\\\\r\\n])*\"");
     private static final Pattern PACKAGE_DECL = Pattern.compile("(?m)^\\s*package\\s+([A-Za-z_][\\w.]*)\\s*;");
     private static final Pattern SPRING_BOOT_ANNOTATION =
         Pattern.compile("@(?:org\\.springframework\\.boot\\.autoconfigure\\.)?SpringBootApplication\\b");
@@ -229,7 +227,7 @@ public class RunConfigurationDetector {
         if (raw.isBlank()) {
             return null;
         }
-        String code = COMMENTS_AND_STRINGS.matcher(raw).replaceAll(" ");
+        String code = JavaSourceStripper.stripCommentsAndStrings(raw);
         boolean isSpringBoot = SPRING_BOOT_ANNOTATION.matcher(code).find();
         if (!isSpringBoot && !JAVA_MAIN_METHOD.matcher(code).find()) {
             return null;
