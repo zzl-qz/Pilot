@@ -46,11 +46,19 @@ final class EditableText {
         }
     }
 
+    record RawDecoded(byte[] rawBytes, DecodedText decoded) {
+    }
+
     private EditableText() {
     }
 
     static DecodedText readDecodedForReplacement(Path file, String displayPath) throws IOException {
         return decode(readTextBytes(file, "，无法整份替换。", "二进制文件，无法编辑: " + displayPath));
+    }
+
+    static RawDecoded readRawAndDecodeForReplacement(Path file, String displayPath) throws IOException {
+        byte[] raw = readTextBytes(file, "，无法整份替换。", "二进制文件，无法编辑: " + displayPath);
+        return new RawDecoded(raw, decode(raw));
     }
 
     static byte[] readBytesForPatch(Path file, String displayPath) throws IOException {

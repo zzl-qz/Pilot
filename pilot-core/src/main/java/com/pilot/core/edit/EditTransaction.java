@@ -25,6 +25,7 @@ import com.pilot.kit.util.Checks;
  * 保留 POSIX 权限，并在任意文件失败时尽最大努力逆序回滚全部已修改文件。
  */
 public final class EditTransaction {
+    private static final byte[] EXPECT_ABSENT = new byte[0];
     private final String transactionId;
     private final Map<Path, String> stagedTexts = new LinkedHashMap<>();
     private final Map<Path, byte[]> stagedBytes = new LinkedHashMap<>();
@@ -87,10 +88,39 @@ public final class EditTransaction {
      * <p>示例：{@code transaction.stageEncodedContent(file, text, encodedBytes);}
      */
     public EditTransaction stageEncodedContent(Path filePath, String previewText, byte[] encodedBytes) {
+        return stageEncodedContent(filePath, previewText, encodedBytes, null);
+    }
+
+    /**
+     * 在内存中暂存已按原始编码（含 BOM/UTF-16/GB18030）编码后的字节内容，并绑定写前基线字节以防并发覆盖。
+     *
+     * <p>示例：{@code transaction.stageEncodedContent(file, text, encodedBytes, originalBytes);}
+     */
+    public EditTransaction stageEncodedContent(Path filePath, String previewText, byte[] encodedBytes,
+        byte[] expectedOriginalBytes) {
         ensureMutable();
         Checks.isTrue(previewText != null && encodedBytes != null,
             () -> new IllegalArgumentException("Preview text or bytes is null: expected non-null text and bytes"));
         Path normalized = normalizePath(filePath);
+        if (expectedOriginalBytes != null) {
+            baselineHashes.putIfAbsent(normalized, sha256(expectedOriginalBytes));
+        }
+        stagedTexts.put(normalized, previewText);
+        stagedBytes.put(normalized, Arrays.copyOf(encodedBytes, encodedBytes.length));
+        return this;
+    }
+
+    /**
+     * 在内存中暂存待新建文件的编码字节，并在提交前校验目标路径仍不存在以防并发覆盖。
+     *
+     * <p>示例：{@code transaction.stageNewEncodedContent(file, content, bytes);}
+     */
+    public EditTransaction stageNewEncodedContent(Path filePath, String previewText, byte[] encodedBytes) {
+        ensureMutable();
+        Checks.isTrue(previewText != null && encodedBytes != null,
+            () -> new IllegalArgumentException("Preview text or bytes is null: expected non-null text and bytes"));
+        Path normalized = normalizePath(filePath);
+        baselineHashes.putIfAbsent(normalized, EXPECT_ABSENT);
         stagedTexts.put(normalized, previewText);
         stagedBytes.put(normalized, Arrays.copyOf(encodedBytes, encodedBytes.length));
         return this;
@@ -181,6 +211,13 @@ public final class EditTransaction {
         for (Path target : stagedBytes.keySet()) {
             byte[] expected = baselineHashes.get(target);
             if (expected == null) {
+                continue;
+            }
+            if (expected == EXPECT_ABSENT) {
+                if (Files.exists(target)) {
+                    throw new IllegalStateException(
+                        "Target file \"" + target + "\" already exists on disk since staging: refuse to overwrite");
+                }
                 continue;
             }
             if (!Files.isRegularFile(target)) {
