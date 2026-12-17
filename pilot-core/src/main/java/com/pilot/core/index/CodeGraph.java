@@ -310,7 +310,7 @@ public final class CodeGraph {
         return lower.contains("/test/") || lower.contains("/tests/") || lower.contains("/__tests__/")
             || lower.endsWith("test.java") || lower.endsWith("tests.java") || lower.endsWith(".test.ts")
             || lower.endsWith(".test.tsx") || lower.endsWith(".test.js") || lower.endsWith(".test.mjs")
-            || lower.endsWith(".spec.ts") || lower.endsWith(".spec.js") || lower.contains("/test_")
-            || lower.startsWith("test_");
+            || lower.endsWith(".spec.ts") || lower.endsWith(".spec.js") || lower.endsWith("_test.go")
+            || lower.endsWith("_test.rs") || lower.contains("/test_") || lower.startsWith("test_");
     }
 }

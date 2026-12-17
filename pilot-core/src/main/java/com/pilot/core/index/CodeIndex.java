@@ -48,8 +48,9 @@ public final class CodeIndex implements AutoCloseable {
      * <p>示例：{@code CodeIndex index = new CodeIndex(Path.of("/repo"));}
      */
     public CodeIndex(Path workspaceRoot) {
-        this(workspaceRoot, List.of(new TreeSitterSymbolExtractor(), new JavaSymbolExtractor(),
-            new TypeScriptSymbolExtractor(), new PythonSymbolExtractor()));
+        this(workspaceRoot,
+            List.of(new TreeSitterSymbolExtractor(), new JavaSymbolExtractor(), new TypeScriptSymbolExtractor(),
+                new PythonSymbolExtractor(), new GoSymbolExtractor(), new RustSymbolExtractor()));
     }
 
     /**

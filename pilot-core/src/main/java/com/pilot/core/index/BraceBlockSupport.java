@@ -31,12 +31,16 @@ final class BraceBlockSupport {
         char activeQuote;
         final boolean javaTextBlocks;
         final boolean python;
+        final boolean go;
+        final boolean rust;
         final Deque<Integer> templateExprDepths = new ArrayDeque<>();
 
         MaskState(String language) {
             String normalized = language == null ? "" : language.strip().toLowerCase(Locale.ROOT);
             this.javaTextBlocks = "java".equals(normalized);
             this.python = "python".equals(normalized) || "py".equals(normalized);
+            this.go = "go".equals(normalized);
+            this.rust = "rust".equals(normalized) || "rs".equals(normalized);
         }
     }
 
@@ -171,11 +175,12 @@ final class BraceBlockSupport {
         char current = line.charAt(cursor);
         char next = cursor + 1 < line.length() ? line.charAt(cursor + 1) : 0;
         cleaned.append(' ');
-        if (current == '\\' && cursor + 1 < line.length()) {
+        // Go 原始反引号字符串不支持反斜杠转义
+        if (!(state.go && state.activeQuote == '`') && current == '\\' && cursor + 1 < line.length()) {
             cleaned.append(' ');
             return cursor + 2;
         }
-        if (state.activeQuote == '`' && current == '$' && next == '{') {
+        if (!state.go && state.activeQuote == '`' && current == '$' && next == '{') {
             cleaned.append(' ');
             state.templateExprDepths.push(0);
             state.activeQuote = 0;
@@ -212,8 +217,9 @@ final class BraceBlockSupport {
             cleaned.append("   ");
             return cursor + 3;
         }
-        // Python 没有反引号模板字面量，按普通代码字符处理
-        if (current == '"' || current == '\'' || (current == '`' && !state.python)) {
+        // Python 没有反引号模板字面量；Rust 生命周期参数（'a / 'static）不能按字符字面量吞掉整行
+        if (current == '"' || (current == '\'' && (!state.rust || isRustCharLiteral(line, cursor)))
+            || (current == '`' && !state.python)) {
             state.activeQuote = current;
             cleaned.append(' ');
             return cursor + 1;
@@ -233,5 +239,13 @@ final class BraceBlockSupport {
         }
         cleaned.append(current);
         return cursor + 1;
+    }
+
+    private static boolean isRustCharLiteral(String line, int quoteIdx) {
+        int len = line.length();
+        if (quoteIdx + 2 < len && line.charAt(quoteIdx + 1) != '\\' && line.charAt(quoteIdx + 2) == '\'') {
+            return true;
+        }
+        return quoteIdx + 1 < len && line.charAt(quoteIdx + 1) == '\\';
     }
 }

@@ -15,12 +15,15 @@ import com.pilot.core.util.FileNames;
  */
 public final class TypeScriptSymbolExtractor implements LanguageSymbolExtractor {
     private static final Set<String> EXTENSIONS = Set.of("ts", "tsx", "js", "jsx", "mjs", "cjs");
+    private static final int MAX_SIGNATURE_LINE_LENGTH = 512;
     private static final Pattern TYPE_PATTERN = Pattern.compile("^\\s*(?:export\\s+)?(?:default\\s+)?(?:declare\\s+)?"
         + "(class|interface|type|enum)\\s+([A-Za-z_$][A-Za-z0-9_$]*)");
     private static final Pattern FUNCTION_PATTERN = Pattern.compile(
-        "^\\s*(?:export\\s+)?(?:default\\s+)?(?:async\\s+)?function\\s+([A-Za-z_$][A-Za-z0-9_$]*)(?:\\s*<[^>]*+>)?\\s*\\(");
-    private static final Pattern ARROW_CONST_PATTERN = Pattern.compile(
-        "^\\s*(?:export\\s+)?const\\s+([A-Za-z_$][A-Za-z0-9_$]*)\\s*(?::(?:[^=]++|=>)++)?=\\s*(?:async\\s+)?(?:<[^>]*+>\\s*)?\\([^)]*\\)\\s*(?::(?:[^=]++|=>)++)?=>");
+        "^\\s*(?:export\\s+)?(?:default\\s+)?(?:async\\s+)?function\\s*\\*?\\s*([A-Za-z_$][A-Za-z0-9_$]*)(?:\\s*<[^>]*+>)?\\s*\\(");
+    private static final Pattern CONST_DECL_PREFIX =
+        Pattern.compile("^\\s*(?:export\\s+)?(?:const|let|var)\\s+([A-Za-z_$][A-Za-z0-9_$]*)\\b");
+    private static final Pattern CJS_EXPORT_PREFIX =
+        Pattern.compile("^\\s*(?:module\\.)?exports\\.([A-Za-z_$][A-Za-z0-9_$]*)\\s*=");
     private static final Pattern CLASS_METHOD_PATTERN =
         Pattern.compile("^\\s+(?:(?:public|private|protected|static|async|override|readonly)\\s++)*+"
             + "(?:(?:get|set)\\s+)?([A-Za-z_$][A-Za-z0-9_$]*)(?:\\s*<[^>]*+>)?\\s*\\([^)]*+\\)\\s*(?::[^{;]+)?\\{");
@@ -87,16 +90,19 @@ public final class TypeScriptSymbolExtractor implements LanguageSymbolExtractor 
     private static SymbolEntry matchFunctionSymbol(String relativePath, String rawLine, List<String> masked,
         int lineIndex, ScanState state) {
         String maskedLine = masked.get(lineIndex);
+        if (maskedLine.length() > MAX_SIGNATURE_LINE_LENGTH) {
+            return null;
+        }
         Matcher functionMatcher = FUNCTION_PATTERN.matcher(maskedLine);
         if (functionMatcher.find()) {
             int endLine = BraceBlockSupport.findMatchingBraceEndLine(masked, lineIndex);
             return new SymbolEntry(functionMatcher.group(1), SymbolKind.FUNCTION, relativePath, lineIndex + 1, endLine,
                 rawLine.strip(), "");
         }
-        Matcher arrowMatcher = ARROW_CONST_PATTERN.matcher(maskedLine);
-        if (arrowMatcher.find()) {
+        String arrowOrExportFn = matchConstOrCjsFunctionName(maskedLine);
+        if (arrowOrExportFn != null) {
             int endLine = BraceBlockSupport.findMatchingBraceEndLine(masked, lineIndex);
-            return new SymbolEntry(arrowMatcher.group(1), SymbolKind.FUNCTION, relativePath, lineIndex + 1, endLine,
+            return new SymbolEntry(arrowOrExportFn, SymbolKind.FUNCTION, relativePath, lineIndex + 1, endLine,
                 rawLine.strip(), "");
         }
         Matcher methodMatcher = CLASS_METHOD_PATTERN.matcher(maskedLine);
@@ -107,6 +113,70 @@ public final class TypeScriptSymbolExtractor implements LanguageSymbolExtractor 
                 rawLine.strip(), state.currentContainer);
         }
         return null;
+    }
+
+    /** 线性扫描 const/let/var 与 CommonJS exports 函数定义，避免复杂 TS 函数类型标注触发正则回溯。 */
+    public static String matchConstOrCjsFunctionName(String maskedLine) {
+        Matcher cjs = CJS_EXPORT_PREFIX.matcher(maskedLine);
+        if (cjs.find() && isFunctionRhs(maskedLine, cjs.end())) {
+            return cjs.group(1);
+        }
+        Matcher decl = CONST_DECL_PREFIX.matcher(maskedLine);
+        if (!decl.find()) {
+            return null;
+        }
+        int assignIdx = findTopLevelAssignment(maskedLine, decl.end());
+        if (assignIdx < 0) {
+            return null;
+        }
+        return isFunctionRhs(maskedLine, assignIdx + 1) ? decl.group(1) : null;
+    }
+
+    private static int findTopLevelAssignment(String line, int from) {
+        int depth = 0;
+        for (int i = from; i < line.length(); i++) {
+            char c = line.charAt(i);
+            if (isOpeningDelimiter(c)) {
+                depth++;
+                continue;
+            }
+            if (isClosingDelimiter(c) && depth > 0) {
+                depth--;
+                continue;
+            }
+            if (c != '=' || depth != 0) {
+                continue;
+            }
+            char next = i + 1 < line.length() ? line.charAt(i + 1) : 0;
+            if (next == '>') {
+                i++;
+                continue;
+            }
+            char prev = i > 0 ? line.charAt(i - 1) : 0;
+            if (prev != '!' && prev != '=' && next != '=') {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static boolean isOpeningDelimiter(char c) {
+        return c == '<' || c == '(' || c == '{' || c == '[';
+    }
+
+    private static boolean isClosingDelimiter(char c) {
+        return c == '>' || c == ')' || c == '}' || c == ']';
+    }
+
+    private static boolean isFunctionRhs(String line, int from) {
+        String rhs = line.substring(Math.min(from, line.length())).stripLeading();
+        if (rhs.startsWith("async ")) {
+            rhs = rhs.substring("async ".length()).stripLeading();
+        }
+        if (rhs.startsWith("function ") || rhs.startsWith("function(") || rhs.startsWith("function*")) {
+            return true;
+        }
+        return rhs.contains("=>");
     }
 
     private static SymbolKind mapTypeKind(String keyword) {
