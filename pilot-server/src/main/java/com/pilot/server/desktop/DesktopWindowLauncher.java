@@ -1,6 +1,10 @@
 package com.pilot.server.desktop;
 
 import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.CodeSource;
@@ -113,7 +117,8 @@ public class DesktopWindowLauncher {
                 return LaunchResult.unavailable("当前没有可用的图形桌面，桌面窗口无法打开；请访问 " + webUrl() + " 使用 Web 工作台。");
             }
             if (alreadyOpen(browserHome.desktopEndpoint())) {
-                return LaunchResult.already("桌面窗口已经在运行，请切换到那个窗口使用。");
+                syncRunningWindowAuth(browserHome.desktopEndpoint());
+                return LaunchResult.already("桌面窗口已经在运行，已同步最新工作台令牌并切换到该窗口。");
             }
             Files.createDirectories(logFile.getParent());
             if (!Files.exists(logFile)) {
@@ -122,11 +127,11 @@ public class DesktopWindowLauncher {
             String url = webUrl();
             Optional<Path> tauri = findTauriBinary(root);
             if (tauri.isEmpty()) {
-                return LaunchResult.unavailable("未找到 Tauri 桌面可执行文件（pilot-desktop-tauri）；可执行 `" + BUILD_HINT
-                    + "` 构建，或直接访问 " + url + " 使用 Web 工作台。");
+                return LaunchResult.unavailable(
+                    "未找到 Tauri 桌面可执行文件（pilot-desktop-tauri）；可执行 `" + BUILD_HINT + "` 构建，或直接访问 " + url + " 使用 Web 工作台。");
             }
-            ProcessBuilder builder = buildDesktopProcess(List.of(tauri.get().toString(), "--url", url), root, url,
-                logFile);
+            ProcessBuilder builder =
+                buildDesktopProcess(List.of(tauri.get().toString(), "--url", url), root, url, logFile);
             return startProcess(builder, starter, logFile, url);
         } catch (IOException e) {
             return LaunchResult
@@ -359,6 +364,65 @@ public class DesktopWindowLauncher {
         String name = command.toLowerCase(Locale.ROOT).replace('\\', '/');
         return name.contains("pilot-desktop-tauri") || name.contains("pilot.app") || name.endsWith("/pilot")
             || name.contains("pilot.exe");
+    }
+
+    /** 服务端重启且桌面壳仍在运行时，通过受令牌保护的本地控制口推送新控制面 Cookie，避免旧 Cookie 导致 403。 */
+    boolean syncRunningWindowAuth(Path endpointFile) {
+        Optional<RunningEndpoint> endpoint = readRunningEndpoint(endpointFile);
+        if (endpoint.isEmpty()) {
+            return false;
+        }
+        RunningEndpoint target = endpoint.get();
+        boolean hasGuard = localControlGuard != null && localControlGuard.enabled() && localControlGuard.token() != null
+            && !localControlGuard.token().isBlank();
+        String route = hasGuard ? "/sync-control-token" : "/focus";
+        String body =
+            hasGuard ? "{\"controlToken\":\"" + escapeJson(localControlGuard.token()) + "\",\"focus\":true}" : "{}";
+        try {
+            HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
+            HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create("http://127.0.0.1:" + target.controlPort() + route)).timeout(Duration.ofSeconds(2))
+                .header("X-Pilot-Token", target.token()).header("Content-Type", "application/json; charset=utf-8")
+                .POST(HttpRequest.BodyPublishers.ofString(body)).build();
+            HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() >= 200 && response.statusCode() < 300) {
+                log.info("已向运行中的 Tauri 桌面窗口同步工作台控制令牌（端口={}）", target.controlPort());
+                return true;
+            }
+            log.warn("向运行中的 Tauri 桌面窗口同步控制令牌失败（HTTP {}）", response.statusCode());
+        } catch (Exception e) {
+            log.warn("向运行中的 Tauri 桌面窗口同步控制令牌异常：{}", e.getMessage());
+        }
+        return false;
+    }
+
+    static Optional<RunningEndpoint> readRunningEndpoint(Path file) {
+        if (file == null || !Files.isRegularFile(file)) {
+            return Optional.empty();
+        }
+        try {
+            String json = Files.readString(file);
+            Matcher portMatcher = CONTROL_PORT.matcher(json);
+            Matcher tokenMatcher = TOKEN.matcher(json);
+            if (!portMatcher.find() || !tokenMatcher.find()) {
+                return Optional.empty();
+            }
+            int port = Integer.parseInt(portMatcher.group(1));
+            String token = tokenMatcher.group(1);
+            if (port <= 0 || port > 65535 || token.isBlank()) {
+                return Optional.empty();
+            }
+            return Optional.of(new RunningEndpoint(port, token));
+        } catch (IOException | NumberFormatException e) {
+            return Optional.empty();
+        }
+    }
+
+    private static String escapeJson(String value) {
+        return value.replace("\\", "\\\\").replace("\"", "\\\"");
+    }
+
+    record RunningEndpoint(int controlPort, String token) {
     }
 
     private static boolean discardAndFalse(Path file) {

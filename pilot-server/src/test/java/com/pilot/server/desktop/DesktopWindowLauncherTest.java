@@ -9,8 +9,11 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -28,6 +31,7 @@ import com.pilot.server.browser.BrowserHome;
 import com.pilot.server.desktop.DesktopWindowLauncher.LaunchResult;
 import com.pilot.server.security.LocalControlGuard;
 import com.pilot.server.store.PilotDataDir;
+import com.sun.net.httpserver.HttpServer;
 
 class DesktopWindowLauncherTest {
 
@@ -93,8 +97,8 @@ class DesktopWindowLauncherTest {
         assertFalse(DesktopWindowLauncher.alreadyOpen(endpoint));
 
         long pid = ProcessHandle.current().pid();
-        long startMillis = ProcessHandle.current().info().startInstant().map(java.time.Instant::toEpochMilli)
-            .orElse(System.currentTimeMillis());
+        long startMillis =
+            ProcessHandle.current().info().startInstant().map(Instant::toEpochMilli).orElse(System.currentTimeMillis());
 
         // 完整且进程为 Tauri 桌面壳时返回 true
         Files.writeString(endpoint,
@@ -122,8 +126,8 @@ class DesktopWindowLauncherTest {
         env.getPropertySources().addFirst(new MapPropertySource("test", Map.of("local.server.port", "10003")));
         LocalControlGuard guard = new LocalControlGuard(true, false);
 
-        DesktopWindowLauncher missingLauncher = new DesktopWindowLauncher(env,
-            browserHome(root.resolve("browser-missing").toString()), guard);
+        DesktopWindowLauncher missingLauncher =
+            new DesktopWindowLauncher(env, browserHome(root.resolve("browser-missing").toString()), guard);
         LaunchResult missing = missingLauncher.launch(() -> true, root, builder -> {
             throw new AssertionError("missing Tauri binary must not start any process");
         });
@@ -131,15 +135,14 @@ class DesktopWindowLauncherTest {
         assertTrue(missing.message().contains(DesktopWindowLauncher.BUILD_HINT));
         assertTrue(missing.message().contains("http://127.0.0.1:10003"));
 
-        Path fakeTauri = HostOs.isWindows(HostOs.name())
-            ? root.resolve("pilot-desktop-tauri/pilot-desktop-tauri.exe")
+        Path fakeTauri = HostOs.isWindows(HostOs.name()) ? root.resolve("pilot-desktop-tauri/pilot-desktop-tauri.exe")
             : root.resolve("pilot-desktop-tauri/pilot-desktop-tauri");
         Files.createDirectories(fakeTauri.getParent());
         Files.writeString(fakeTauri, "placeholder-tauri-binary");
         assertTrue(fakeTauri.toFile().setExecutable(true));
 
-        DesktopWindowLauncher launcher = new DesktopWindowLauncher(env,
-            browserHome(root.resolve("browser-auto").toString()), guard);
+        DesktopWindowLauncher launcher =
+            new DesktopWindowLauncher(env, browserHome(root.resolve("browser-auto").toString()), guard);
         AtomicReference<List<String>> capturedCommand = new AtomicReference<>();
         AtomicReference<Map<String, String>> capturedEnv = new AtomicReference<>();
         try {
@@ -168,6 +171,41 @@ class DesktopWindowLauncherTest {
         assertEquals("unavailable", result.status());
         assertTrue(result.message().contains("http://127.0.0.1:10001"));
         assertTrue(result.message().contains("Web 工作台"));
+    }
+
+    @Test
+    void syncRunningWindowAuthPushesFreshGuardTokenToTauriControlEndpoint(@TempDir Path dir) throws Exception {
+        AtomicReference<String> receivedPath = new AtomicReference<>();
+        AtomicReference<String> receivedTokenHeader = new AtomicReference<>();
+        AtomicReference<String> receivedBody = new AtomicReference<>();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/sync-control-token", exchange -> {
+            receivedPath.set(exchange.getRequestURI().getPath());
+            receivedTokenHeader.set(exchange.getRequestHeaders().getFirst("X-Pilot-Token"));
+            receivedBody.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            byte[] resp = "{\"ok\":true,\"action\":\"sync-control-token\"}".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, resp.length);
+            try (OutputStream out = exchange.getResponseBody()) {
+                out.write(resp);
+            }
+        });
+        server.start();
+        try {
+            int controlPort = server.getAddress().getPort();
+            Path endpoint = dir.resolve("desktop-browser.json");
+            Files.writeString(endpoint,
+                "{\"pid\":1,\"controlPort\":" + controlPort + ",\"token\":\"tauri-ctrl-secret\",\"startMillis\":1}");
+            ConfigurableEnvironment env = new StandardEnvironment();
+            LocalControlGuard guard = new LocalControlGuard(true, true);
+            DesktopWindowLauncher launcher = new DesktopWindowLauncher(env, browserHome(dir.toString()), guard);
+
+            assertTrue(launcher.syncRunningWindowAuth(endpoint));
+            assertEquals("/sync-control-token", receivedPath.get());
+            assertEquals("tauri-ctrl-secret", receivedTokenHeader.get());
+            assertTrue(receivedBody.get().contains(guard.token()));
+        } finally {
+            server.stop(0);
+        }
     }
 
     private static BrowserHome browserHome(String path) {

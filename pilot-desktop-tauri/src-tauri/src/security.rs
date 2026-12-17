@@ -131,8 +131,15 @@ impl WorkbenchPolicy {
     /// `LocalControlGuard` / `RemoteAccessFilter` for injection before workbench load.
     pub fn local_control_cookie(&self) -> Option<Cookie<'static>> {
         let token = self.control_token.as_deref()?;
+        self.build_local_control_cookie(token)
+    }
+
+    /// Builds a `PILOT_LOCAL_GUARD` cookie for a freshly rotated server token while
+    /// preserving the exact macOS-safe `Secure` semantics for this workbench origin.
+    pub fn build_local_control_cookie(&self, raw_token: &str) -> Option<Cookie<'static>> {
+        let token = non_empty_trimmed(raw_token)?;
         let domain = self.cookie_domain()?;
-        let mut builder = Cookie::build((LOCAL_CONTROL_COOKIE_NAME, token.to_string()))
+        let mut builder = Cookie::build((LOCAL_CONTROL_COOKIE_NAME, token))
             .domain(domain)
             .path("/")
             .http_only(true)

@@ -171,6 +171,13 @@ pub struct OpenWorkspaceRequest {
     pub title: Option<String>,
 }
 
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncControlTokenRequest {
+    pub control_token: Option<String>,
+    pub focus: Option<bool>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StatusSnapshot {
@@ -199,6 +206,8 @@ pub trait ControlHandler: Send + Sync + 'static {
     fn status(&self) -> StatusSnapshot;
     fn focus_main(&self) -> Result<ActionResult, ControlError>;
     fn open_workspace(&self, req: OpenWorkspaceRequest) -> Result<ActionResult, ControlError>;
+    fn sync_control_token(&self, req: SyncControlTokenRequest)
+        -> Result<ActionResult, ControlError>;
     fn request_shutdown(&self) -> Result<ActionResult, ControlError>;
 }
 
@@ -261,7 +270,7 @@ pub fn write_endpoint_file(path: &Path, descriptor: &EndpointDescriptor) -> Resu
         file.sync_all().map_err(|e| ControlError::Io(e.to_string()))?;
     }
 
-    fs::rename(&temp_path, path).map_err(|e| {
+    replace_file_cross_platform(&temp_path, path).map_err(|e| {
         let _ = fs::remove_file(&temp_path);
         ControlError::Io(e.to_string())
     })?;
@@ -272,6 +281,18 @@ pub fn write_endpoint_file(path: &Path, descriptor: &EndpointDescriptor) -> Resu
         let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
     }
     Ok(())
+}
+
+/// Replaces `dst` with `src` across Unix and Windows (where `fs::rename` fails if `dst` already exists).
+fn replace_file_cross_platform(src: &Path, dst: &Path) -> io::Result<()> {
+    match fs::rename(src, dst) {
+        Ok(()) => Ok(()),
+        Err(_err) if cfg!(windows) && dst.exists() => {
+            let _ = fs::remove_file(dst);
+            fs::rename(src, dst)
+        }
+        Err(err) => Err(err),
+    }
 }
 
 pub fn remove_endpoint_file(path: &Path, expected_pid: u32) {
@@ -466,6 +487,15 @@ fn dispatch_request(request: &HttpRequest, handler: &dyn ControlHandler) -> (u16
             },
             Err((code, msg)) => (code, serde_json::json!({ "ok": false, "error": msg })),
         },
+        ("POST", "/sync-control-token") => {
+            match parse_json_body::<SyncControlTokenRequest>(&request.body) {
+                Ok(body) => match handler.sync_control_token(body) {
+                    Ok(result) => (200, serde_json::to_value(result).unwrap_or_default()),
+                    Err(err) => error_to_response(err),
+                },
+                Err((code, msg)) => (code, serde_json::json!({ "ok": false, "error": msg })),
+            }
+        }
         ("POST", "/shutdown") => match handler.request_shutdown() {
             Ok(result) => (200, serde_json::to_value(result).unwrap_or_default()),
             Err(err) => error_to_response(err),
@@ -713,6 +743,28 @@ mod tests {
             })
         }
 
+        fn sync_control_token(
+            &self,
+            req: SyncControlTokenRequest,
+        ) -> Result<ActionResult, ControlError> {
+            let token = req
+                .control_token
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| ControlError::BadArgs("missing controlToken".to_string()))?;
+            let _ = self.policy.build_local_control_cookie(token);
+            if req.focus.unwrap_or(true) {
+                self.focus_calls.fetch_add(1, Ordering::SeqCst);
+            }
+            Ok(ActionResult {
+                ok: true,
+                action: "sync-control-token".to_string(),
+                window_label: Some("main".to_string()),
+                url: None,
+            })
+        }
+
         fn request_shutdown(&self) -> Result<ActionResult, ControlError> {
             self.shutdown_calls.fetch_add(1, Ordering::SeqCst);
             Ok(ActionResult {
@@ -867,6 +919,30 @@ mod tests {
         let (status, _) = send_raw_http(port, &format!("GET /health HTTP/1.1\r\nX-Padding: {huge_line}"));
         assert_eq!(status, 431);
 
+        // Authorized sync-control-token updates token and focuses main window
+        let sync_body = r#"{"controlToken":"rotated-guard-token-456","focus":true}"#;
+        let (status, body) = send_raw_http(
+            port,
+            &format!(
+                "POST /sync-control-token HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Pilot-Token: {token}\r\nContent-Length: {}\r\n\r\n{sync_body}",
+                sync_body.len()
+            ),
+        );
+        assert_eq!(status, 200);
+        assert!(body.contains("\"action\":\"sync-control-token\""));
+        assert_eq!(handler.focus_calls.load(Ordering::SeqCst), 2);
+
+        // sync-control-token without controlToken is rejected with 400
+        let empty_sync = r#"{"controlToken":"   "}"#;
+        let (status, _) = send_raw_http(
+            port,
+            &format!(
+                "POST /sync-control-token HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Pilot-Token: {token}\r\nContent-Length: {}\r\n\r\n{empty_sync}",
+                empty_sync.len()
+            ),
+        );
+        assert_eq!(status, 400);
+
         // Shutdown call succeeds
         let (status, body) = send_raw_http(
             port,
@@ -899,6 +975,15 @@ mod tests {
         assert!(raw.contains("\"pid\":424242"));
         assert!(raw.contains("\"controlPort\":55123"));
         assert!(raw.contains("\"token\":"));
+
+        // Overwriting an existing endpoint file must succeed cross-platform (including Windows)
+        let updated = EndpointDescriptor {
+            control_port: 55999,
+            ..desc.clone()
+        };
+        write_endpoint_file(&file, &updated).expect("overwrite existing endpoint");
+        let raw_updated = fs::read_to_string(&file).expect("read overwritten endpoint");
+        assert!(raw_updated.contains("\"controlPort\":55999"));
 
         // Different PID must not delete our endpoint file
         remove_endpoint_file(&file, 999999);

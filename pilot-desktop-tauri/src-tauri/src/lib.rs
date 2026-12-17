@@ -13,7 +13,7 @@ use crate::clipboard::{
 use crate::control::{
     current_epoch_millis, generate_control_token, remove_endpoint_file, write_endpoint_file,
     ActionResult, ControlError, ControlHandler, ControlServer, EndpointDescriptor, LaunchConfig,
-    OpenWorkspaceRequest, StatusSnapshot,
+    OpenWorkspaceRequest, StatusSnapshot, SyncControlTokenRequest,
 };
 use crate::security::{
     sanitize_dropped_paths, sanitize_notification_text, validate_external_http_url,
@@ -286,6 +286,36 @@ impl ControlHandler for TauriControlHandler {
             action: "open-workspace".to_string(),
             window_label: Some(label),
             url: Some(resolved.to_string()),
+        })
+    }
+
+    fn sync_control_token(
+        &self,
+        req: SyncControlTokenRequest,
+    ) -> Result<ActionResult, ControlError> {
+        let state = self.app.state::<Arc<AppState>>();
+        let raw_token = req
+            .control_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| ControlError::BadArgs("missing controlToken".to_string()))?;
+        let cookie = state
+            .policy
+            .build_local_control_cookie(raw_token)
+            .ok_or_else(|| ControlError::BadArgs("unable to construct control cookie".to_string()))?;
+        if let Some(main_win) = self.app.get_webview_window(MAIN_WINDOW_LABEL) {
+            sync_window_control_cookie(&main_win, &cookie)
+                .map_err(|e| ControlError::Io(e.to_string()))?;
+        }
+        if req.focus.unwrap_or(true) {
+            focus_main_window(&self.app);
+        }
+        Ok(ActionResult {
+            ok: true,
+            action: "sync-control-token".to_string(),
+            window_label: Some(MAIN_WINDOW_LABEL.to_string()),
+            url: None,
         })
     }
 
@@ -1180,6 +1210,64 @@ fn is_internal_bootstrap_url(url: &Url) -> bool {
     }
 }
 
+/// Syncs the `PILOT_LOCAL_GUARD` cookie into the shared WebView cookie store without
+/// creating a deletion race window when an identical valid cookie is already present.
+fn sync_window_control_cookie(
+    window: &WebviewWindow,
+    cookie: &cookie::Cookie<'static>,
+) -> tauri::Result<()> {
+    let target_domain = cookie
+        .domain()
+        .map(|d| d.trim_start_matches('.').to_ascii_lowercase());
+    let expected_secure = cookie.secure().unwrap_or(false);
+    let mut exact_valid_present = false;
+    let mut purged_any = false;
+
+    if let Ok(existing) = window.cookies() {
+        for entry in existing {
+            if entry.name() != LOCAL_CONTROL_COOKIE_NAME {
+                continue;
+            }
+            let entry_domain = entry
+                .domain()
+                .map(|d| d.trim_start_matches('.').to_ascii_lowercase());
+            if target_domain.is_some() && entry_domain != target_domain {
+                continue;
+            }
+            let same_value = entry.value() == cookie.value();
+            let same_secure = entry.secure().unwrap_or(false) == expected_secure;
+            if same_value && same_secure && !exact_valid_present {
+                exact_valid_present = true;
+            } else {
+                purged_any = true;
+                let _ = window.delete_cookie(entry);
+            }
+        }
+    }
+
+    if !exact_valid_present || purged_any {
+        window.set_cookie(cookie.clone())?;
+    }
+    Ok(())
+}
+
+/// Decides whether `RunEvent::ExitRequested` should prevent application exit.
+/// Explicit quits (`Cmd+Q` / Dock Quit / `app.exit()`) happen while the main window still exists
+/// (visible or hidden) or carry an exit code and must NEVER be blocked.
+pub fn should_prevent_exit(
+    quitting: bool,
+    main_window_exists: bool,
+    has_exit_code: bool,
+    is_macos: bool,
+    minimize_to_tray: bool,
+    tray_available: bool,
+) -> bool {
+    if quitting || has_exit_code || main_window_exists {
+        return false;
+    }
+    is_macos || (minimize_to_tray && tray_available)
+}
+
 fn create_workbench_window(
     app: &AppHandle,
     policy: &WorkbenchPolicy,
@@ -1240,24 +1328,7 @@ fn create_workbench_window(
         .build()?;
 
     if let Some(cookie) = control_cookie {
-        // Purge stale PILOT_LOCAL_GUARD cookies (including any persisted or mistakenly Secure
-        // entries from older builds) so the freshly injected token is never shadowed or blocked.
-        if let Ok(existing) = window.cookies() {
-            let target_domain = cookie
-                .domain()
-                .map(|d| d.trim_start_matches('.').to_ascii_lowercase());
-            for stale in existing {
-                if stale.name() == LOCAL_CONTROL_COOKIE_NAME {
-                    let stale_domain = stale
-                        .domain()
-                        .map(|d| d.trim_start_matches('.').to_ascii_lowercase());
-                    if target_domain.is_none() || stale_domain == target_domain {
-                        let _ = window.delete_cookie(stale);
-                    }
-                }
-            }
-        }
-        let target_nav = match window.set_cookie(cookie) {
+        let target_nav = match sync_window_control_cookie(&window, &cookie) {
             Ok(()) => url,
             Err(err) => {
                 eprintln!(
@@ -1423,6 +1494,9 @@ fn setup_tray(app: &AppHandle, state: &Arc<AppState>) -> bool {
                 let st = app.state::<Arc<AppState>>();
                 let prev = st.minimize_to_tray.load(Ordering::Acquire);
                 st.minimize_to_tray.store(!prev, Ordering::Release);
+                if let Some(win) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+                    let _ = win.emit("pilot-desktop-pref-action", "toggle-minimize-to-tray");
+                }
             }
             MENU_QUIT => {
                 let st = app.state::<Arc<AppState>>();
@@ -1579,15 +1653,21 @@ pub fn run() {
         .expect("error while building Pilot Tauri desktop shell");
 
     app.run(|app_handle, event| match event {
-        RunEvent::ExitRequested { api, .. } => {
+        RunEvent::ExitRequested { code, api, .. } => {
             let state = app_handle.state::<Arc<AppState>>();
-            let keep_alive = !state.quitting.load(Ordering::Acquire)
-                && (cfg!(target_os = "macos")
-                    || (state.minimize_to_tray.load(Ordering::Acquire)
-                        && state.tray_available.load(Ordering::Acquire)));
+            let main_exists = app_handle.get_webview_window(MAIN_WINDOW_LABEL).is_some();
+            let keep_alive = should_prevent_exit(
+                state.quitting.load(Ordering::Acquire),
+                main_exists,
+                code.is_some(),
+                cfg!(target_os = "macos"),
+                state.minimize_to_tray.load(Ordering::Acquire),
+                state.tray_available.load(Ordering::Acquire),
+            );
             if keep_alive {
                 api.prevent_exit();
             } else {
+                state.quitting.store(true, Ordering::Release);
                 state.shutdown_resources();
             }
         }
@@ -1642,5 +1722,21 @@ mod tests {
         assert!(script.contains("pilot_select_directories"));
         assert!(script.contains("pilot_read_clipboard_files"));
         assert!(script.contains("pilot_alert_show"));
+    }
+
+    #[test]
+    fn exit_requested_allows_explicit_macos_quit_when_main_window_exists() {
+        // Cmd+Q / Dock Quit while main window exists (visible or hidden) must NEVER be blocked.
+        assert!(!should_prevent_exit(false, true, false, true, false, true));
+        assert!(!should_prevent_exit(false, true, false, false, true, true));
+        // Explicit app.exit(0) with exit code must NEVER be blocked.
+        assert!(!should_prevent_exit(false, false, true, true, true, true));
+        // Explicit quitting flag must NEVER be blocked.
+        assert!(!should_prevent_exit(true, false, false, true, true, true));
+        // Only when main window was actually destroyed and no explicit quit is active:
+        assert!(should_prevent_exit(false, false, false, true, false, false));
+        assert!(should_prevent_exit(false, false, false, false, true, true));
+        assert!(!should_prevent_exit(false, false, false, false, false, true));
+        assert!(!should_prevent_exit(false, false, false, false, true, false));
     }
 }
