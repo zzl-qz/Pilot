@@ -685,6 +685,42 @@
         }
       }
     },
+    "/api/coordination/watchdog/patrol": {
+      "post": {
+        "operationId": "SessionDelegationController.triggerPatrol",
+        "tags": [
+          "SessionDelegation"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/coordination/watchdog/status": {
+      "get": {
+        "operationId": "SessionDelegationController.watchdogStatus",
+        "tags": [
+          "SessionDelegation"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
     "/api/deliveries": {
       "get": {
         "operationId": "DeliveryController.list",
@@ -8836,6 +8872,206 @@
         }
       }
     },
+    "/api/sessions/{sessionId}/delegations": {
+      "get": {
+        "operationId": "SessionDelegationController.listDelegations",
+        "tags": [
+          "SessionDelegation"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "post": {
+        "operationId": "SessionDelegationController.dispatch",
+        "tags": [
+          "SessionDelegation"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sessions/{sessionId}/delegations/{delegationId}/cancel": {
+      "post": {
+        "operationId": "SessionDelegationController.cancel",
+        "tags": [
+          "SessionDelegation"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "delegationId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sessions/{sessionId}/delegations/{delegationId}/merge": {
+      "post": {
+        "operationId": "SessionDelegationController.merge",
+        "tags": [
+          "SessionDelegation"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "delegationId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sessions/{sessionId}/delegations/{delegationId}/steer": {
+      "post": {
+        "operationId": "SessionDelegationController.steer",
+        "tags": [
+          "SessionDelegation"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "delegationId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sessions/{sessionId}/e2e-report": {
+      "get": {
+        "operationId": "E2eReportController.readE2eReport",
+        "tags": [
+          "E2eReport"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
     "/api/sessions/{sessionId}/products": {
       "get": {
         "operationId": "WorkProductsController.products",
@@ -10174,6 +10410,40 @@
         "responses": {
           "200": {
             "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/settings/autonomy": {
+      "get": {
+        "operationId": "AutonomySettingsController.read",
+        "tags": [
+          "AutonomySettings"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "put": {
+        "operationId": "AutonomySettingsController.update",
+        "tags": [
+          "AutonomySettings"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
           }
         }
       }

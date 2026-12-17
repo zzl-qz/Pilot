@@ -1700,6 +1700,9 @@ export interface VoiceServiceSettings {
   effectiveEndpoint: string;
   mode?: 'auto' | 'browser' | 'server' | string;
   localEndpoint?: boolean;
+  localWhisperAvailable: boolean;
+  localWhisperEngine: string;
+  localWhisperGuidance: string;
 }
 
 /** VoiceService.java / Update */
