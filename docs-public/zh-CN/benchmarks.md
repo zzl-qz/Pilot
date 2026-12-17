@@ -2,8 +2,8 @@
 
 [English](../benchmarks.md) | [简体中文](benchmarks.md)
 
-> 最后更新：2026-12-15  
-> 可复现套件与已追踪报告：[Multi-SWE-bench 评测套件](../../evaluation/multi-swe-bench/README.zh-CN.md) · [Flash V2 最终报告（2026-12-08）](../../evaluation/V2_FINAL_FLASH_2026-12-08.md) · [Wave 4 视觉 QA（2026-12-08）](../../evaluation/WAVE4_VISUAL_QA_REPORT_2026-12-08.md) · [本地上下文试验（2026-12-12）](../../evaluation/LOCAL_CONTEXT_2026-12-12.md) · [多模型适配审计（2026-12-12）](../../evaluation/MODEL_ADAPTATION_2026-12-12.md)
+> 最后更新：2026-12-17  
+> 可复现套件与已追踪报告：[Codex 对标五题同台评测（2026-12-17）](../../evaluation/CODEX_PARITY_BENCHMARK_2026-12-17.md) · [Multi-SWE-bench 评测套件](../../evaluation/multi-swe-bench/README.zh-CN.md) · [Flash V2 最终报告（2026-12-08）](../../evaluation/V2_FINAL_FLASH_2026-12-08.md) · [Wave 4 视觉 QA（2026-12-08）](../../evaluation/WAVE4_VISUAL_QA_REPORT_2026-12-08.md) · [本地上下文试验（2026-12-12）](../../evaluation/LOCAL_CONTEXT_2026-12-12.md) · [多模型适配审计（2026-12-12）](../../evaluation/MODEL_ADAPTATION_2026-12-12.md)
 
 Pilot 使用**可复现、外部独立验收的基准评测套件**来衡量编码能力、Prompt Cache 效率、前端视觉品质、协议连续性与运行时可靠性，而非依赖精选演示。以下每一项指标均对应明确的提交号、固定模型与配置，以及透明披露的边界条件。
 
@@ -13,6 +13,7 @@ Pilot 使用**可复现、外部独立验收的基准评测套件**来衡量编�
 
 | 评测套件 | 日期 | 范围与方法 | 核心已验证结果 | 已追踪报告 |
 | --- | --- | --- | --- | --- |
+| **Codex 对标五题端到端生产实测** | 2026-12-17 | 固定 `gpt-6-sol`（`6434ec5a → 54184f2d → 65c470b8 / 59ccac02`）对比 `codex-cli 0.147.0`，覆盖多模块 Maven 起服、全栈 UI 真点击、8 文件重构、模糊需求澄清与 Shell/Cookie 排障 | **5/5 全过（33/33 原子检查项）**；`rover-fullstack` 从 **483s 超时 / 38.9% 缓存 → 288.3s 全绿 / 78.5% 缓存**；`rover-boot` **9 → 0 审批**、请求 **-62%**、输入 Token **-75%**；在 B3（`7/7` vs. `6/7`）与 B5（`6/6` vs. `4/6`）反超 `codex-cli`；全仓 **4,153 条 Java 单测** 通过 | [CODEX_PARITY_BENCHMARK](../../evaluation/CODEX_PARITY_BENCHMARK_2026-12-17.md) |
 | **Flash V0 → V1 → V2 内核与 KV-Cache 对比** | 2026-12-07 – 12-08 | 固定 `deepseek-flash` / `AUTO`（`modelConfigHash fd14de63...`）；还原原单测后外部确定性验收 | **100%（6/6）Pass@1** 保持不变；首轮静态开销 **-51.8%**（`17,446 → 8,412`）；热任务跨会话首轮 KV 命中 **0.0% → 94.14%**；未命中输入 **-78.1%**；非首轮前缀断裂 **33.3% → 0.0%** | [V0](../../evaluation/V0_BASELINE_FLASH_2026-12-07.md) · [V1](../../evaluation/V1_COMPARE_FLASH_2026-12-08.md) · [V2](../../evaluation/V2_FINAL_FLASH_2026-12-08.md) |
 | **Wave 4 视觉 QA 与设计系统终审** | 2026-12-08 | 36 场景（34 个无头 Chromium + 2 个真实 Electron 桌面端，3 套视口，浅色/深色双主题） | **结论：APPROVE**；DOM 重叠 **6 → 0**；WCAG 2.1 AA 对比度失败 **19 → 0**；60fps 流式压测（`P99 16.8 ms`，0 掉帧）；主 CSS gzip **-9.7%**；视觉评分 **8.0 → 9.3 / 10** | [WAVE4_VISUAL_QA_REPORT](../../evaluation/WAVE4_VISUAL_QA_REPORT_2026-12-08.md) |
 | **本地上下文治理、DeepSeek KV 与集成门禁** | 2026-12-12 | 1,270 次真实遥测请求 + 10 轮 `dsh` 对照 + 24 轮配对 A/B + 全仓验证门禁 | 纯追加轮次 KV 命中 **98.06%**；自动本地抽取式压缩使未命中输入 **-13.7%**（预算内全过 **10/12 → 11/12**）；全仓门禁 **3,665 Maven + 917 Web + 343 Node** 测试全过 | [LOCAL_CONTEXT](../../evaluation/LOCAL_CONTEXT_2026-12-12.md) · [TRIALS.json](../../evaluation/LOCAL_CONTEXT_TRIALS_2026-12-12.json) |

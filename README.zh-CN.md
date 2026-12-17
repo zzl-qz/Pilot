@@ -12,7 +12,7 @@
   <a href="https://github.com/zzl-qz/Pilot/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/zzl-qz/Pilot/actions/workflows/ci.yml/badge.svg?branch=master"></a>
   <img alt="Java 25" src="https://img.shields.io/badge/Java-25-orange?logo=openjdk&logoColor=white">
   <img alt="Spring Boot 4.0.9" src="https://img.shields.io/badge/Spring%20Boot-4.0.9-brightgreen?logo=springboot&logoColor=white">
-  <img alt="React 19 + Electron 45" src="https://img.shields.io/badge/UI-React%2019%20%7C%20Electron%2045-0ea5e9">
+  <img alt="React 19 + Tauri v2" src="https://img.shields.io/badge/UI-React%2019%20%7C%20Tauri%20v2-0ea5e9">
   <img alt="Multi-SWE-bench" src="https://img.shields.io/badge/Multi--SWE--bench--flash-60.0%25%20(Java%2075.0%25)-2563eb">
   <img alt="License" src="https://img.shields.io/badge/License-Apache--2.0-blue">
   <img alt="Status" src="https://img.shields.io/badge/Status-开发预览-yellow">
@@ -79,13 +79,13 @@
 
 多数本地 Coding Agent 在回复「已完成」后便停步——你无从确认哪些文件发生了修改、最终编辑后是否真跑过测试，也不清楚进程中断后会留下什么脏状态。Pilot 将**验证、隔离、持久化恢复与扩展契约**直接内建到运行时：
 
-- **可核对的执行 Harness**：内置 `PreFlightLocator`（`0–7 ms`）、增量 `CodeIndex`/`CodeGraph`、LSP 3.17 Pull 诊断、`write_file` 全量覆写与唯一 `old_string` 快速编辑、`InlineCodeDiagnostics`、消息级只读 `/plan` 与 `act` 模式切换（`Shift+Tab`）、四层前缀缓存友好压缩 + **自动本地抽取式压缩**（DeepSeek Flash/V4），以及由 `pilot.policy.yaml` 驱动的 `CompletionGate` / `LintGate`（含缺失 Linter 软放行）；验证后再修改任意文件都会自动将旧证据标记为 `STALE`。
+- **可核对的执行 Harness 与 Codex 级编码引擎**：精简核心工具面（`13` 个常驻核心工具，`manage_service` 提升为核心工具支持多模块 Maven/Docker 按序起服与探活），确定性多模块 `RepoMap`（`<700` tokens）+ `PreFlightLocator`（`0–7 ms`）+ `<30 ms` 结构化符号/路由导航（LSP 就绪优先、预热期无缝降级），基于 SHA-256 `EditTransaction` 的跨文件原子批量编辑 `edit_file(files=[...])` + 六语言进程内 `FastSyntaxDiagnostics`，`ToolOutputSpillover` 溢出落盘句柄 + 稳定 `prompt_cache_key`（覆盖 OpenAI/GPT-6/兼容中转）+ 四层前缀缓存友好压缩，`BuildTestFailureDigest` + `TestFailureClassifier`（区分端口/服务冲突与真实代码回归）+ `CompletionVerificationChecklist`，以及消息级只读 `/plan` 与 `act` 模式切换（`Shift+Tab`）；验证后再修改任意文件都会自动将旧证据标记为 `STALE`。
 - **事件溯源运行时与崩溃恢复**：基于 **Java 25 + Spring Boot 4.0.9 + SQLite (WAL)**。状态变化先落库为单调序列事件再广播，支持 **Protocol v3** 结构化消息块（`protocol=3`，向下兼容 `v2`）、SSE 断线游标无漏无重回放、`SIGKILL` 进程强杀接管与重启租约竞态加固且已完成工具零副作用重放（**8/8** 恢复冒烟断言通过 + 104 项本机 Agent 可靠性审计）、提交回执防重复执行，以及备用模型自动故障转移。
-- **OS 级沙箱与纵深防线**：支持全局/项目/会话三层三档命令沙箱（**只读** / **工作区可写** / **完全访问**），由 **macOS Seatbelt** 与 **Linux bubblewrap**（均含 PTY 伪终端设备放行）以及 **Windows fail-closed 受限令牌运行器**（共享缓存 SID 将复跑由 `~37s` 压至 `~0.5s`）承接；配合 `PathValidator` 符号链接越界防护、`CommandRiskGuard` 硬红线、`SecretScrubber` 统一凭据脱敏，以及 **SHA-256 MCP 配置与工具定义钉住**防 Rug-Pull 篡改。
-- **浏览器自动化与 Ego Lite 定向路由**：独立 Playwright `browser_agent`（无工作区文件/Shell/`evaluate` 权限），支持同源多层 `iframe` / Shadow DOM 穿透、宿主侧保存归因验证、支付页硬拦截与人工 `handoff`、毫秒级 **Take Control / Stop** 控制锁抢占和 `.replay.json` 过程录像；内置 **`/ego-browser`（Ego Lite）** 单轮定向路由（`BrowserRuntime.forEgoSession()`、`releaseTurnControl`）及免重启三引擎浏览器设置（`Stealth` / `Chrome CDP` / `Ego Lite`）。
+- **OS 级沙箱与纵深防线**：支持全局/项目/会话三层三档命令沙箱（**只读** / **工作区可写** / **完全访问**），由 **macOS Seatbelt** 与 **Linux bubblewrap**（均含 PTY 伪终端设备放行）以及 **Windows fail-closed 受限令牌运行器**（共享缓存 SID 将复跑由 `~37s` 压至 `~0.5s`）承接；OS 沙箱感知的 `CurlCommandPolicy`（放行本机回环 `curl` Cookie Jar 与临时输出调试，同时严守 `-L` SSRF/代理/`@file` 红队边界）与只读过滤管道放行；配合 `PathValidator` 符号链接越界防护、`CommandRiskGuard` 硬红线、`SecretScrubber` 统一凭据脱敏，以及 **SHA-256 MCP 配置与工具定义钉住**防 Rug-Pull 篡改。
+- **浏览器自动化、Turbo 批验证与 Ego Lite 定向路由**：独立 Playwright `browser_agent`（无工作区文件/Shell/`evaluate` 权限），支持 1–12 步确定性 `BrowserBatchExecutor` 验证链（失败短路附脱敏轨迹、最新视口截图与 `截图证据:` 路径显式透出）、同源多层 `iframe` / Shadow DOM 穿透、宿主侧保存归因验证、支付页硬拦截与人工 `handoff`、毫秒级 **Take Control / Stop** 控制锁抢占和 `.replay.json` 过程录像；内置 **`/ego-browser`（Ego Lite）** 单轮定向路由（`BrowserRuntime.forEgoSession()`、`releaseTurnControl`）及免重启三引擎浏览器设置（`Stealth` / `Chrome CDP` / `Ego Lite`）。
 - **技能、规则、无头 CLI 与开放扩展**：内置 **25 个专业技能**（`pilot-core/src/main/resources/skills/`）、`AGENTS.md` 与子目录规则，并自动发现外部兼容技能目录（`~/.agents/skills`、`~/.agent/skills`、`~/.claude/skills`、`~/.cursor/skills`），支持无显式 `command` 的外部技能按 `/<name>` 回落唤起；提供 **无头 CLI（`exec / -p`）** 与 **ACP 执行桥接**、跨进程 stdio JSON-RPC 2.0 插件宿主（`examples/plugins/`）及单源 OpenAPI / JSON Schema / TypeScript / Python SDK 生成器（`scripts/gen-schema.mjs`）。
 - **多智能体、定时任务、Doro 工作台与检查点**：支持并行子代理（`dispatch` / `spawn`）与 git worktree 隔离、5 段 Cron 定时任务（支持任务级模型与推理力度）、**Doro 可执行任务工作台**、Shadow Git / 写前文件检查点事务回退，以及结构化完成凭证。
-- **12 家模型适配与 Wave 4 全端工作台**：统一 `ModelAdapter` 原生适配 **12 家提供商**（**OpenAI/Codex**、**Anthropic**、**Gemini**、**DeepSeek**、**智谱 GLM** 及 **Qwen**、**Kimi**、**OpenRouter**、**Groq**、**Mistral**、**MiniMax**、**xAI Grok**），并支持免密钥自动发现本机模型服务（**Ollama**、**LM Studio**、**llama.cpp**、**vLLM**）；Wave 4 `APPROVE` 验收 **Web 工作台**（纯中性暗色 + 浅色主题、60fps 流式渲染、Antigravity/Codex 单行侧栏状态环、输入框技能/模式芯片、Generative UI HTML/SVG 沙箱卡片、Plan 逐条审阅批注、`CopyButton` 与双会话分屏 IDE）、**Electron 45 桌面宿主**及可选 **Android 伴侣客户端**（`0.2.7-preview`，基于 `iroh 1.1.0` 加密 QUIC）。
+- **12 家模型适配与 Wave 4 全端工作台**：统一 `ModelAdapter` 原生适配 **12 家提供商**（**OpenAI/Codex**、**Anthropic**、**Gemini**、**DeepSeek**、**智谱 GLM** 及 **Qwen**、**Kimi**、**OpenRouter**、**Groq**、**Mistral**、**MiniMax**、**xAI Grok**），支持流式上游中转瞬态错误自动重连与免密钥自动发现本机模型服务（**Ollama**、**LM Studio**、**llama.cpp**、**vLLM**）；Wave 4 `APPROVE` 验收 **Web 工作台**（纯中性暗色 + 浅色主题、60fps 流式渲染、Antigravity/Codex 单行侧栏状态环、输入框技能/模式芯片、Generative UI HTML/SVG 沙箱卡片、Plan 逐条审阅批注、`CopyButton` 与双会话分屏 IDE）、**Tauri v2 原生桌面宿主**（`pilot-desktop-tauri`）及可选 **Android 伴侣客户端**（`0.2.7-preview`，基于 `iroh 1.1.0` 加密 QUIC）。
 
 ---
 
@@ -93,7 +93,7 @@
 
 ```mermaid
 flowchart LR
-    UI["Web / Electron 45 / Android<br/>SSE protocol=3 (兼容 v2) · Diff 审阅 · 实时接管"] <-->|"REST + JSON-RPC + SSE"| Server["pilot-server (Spring Boot 4.0.9)<br/>SQLite WAL · 崩溃恢复 · 定时任务 · 验证账本"]
+    UI["Web / Tauri v2 / Android<br/>SSE protocol=3 (兼容 v2) · Diff 审阅 · 实时接管"] <-->|"REST + JSON-RPC + SSE"| Server["pilot-server (Spring Boot 4.0.9)<br/>SQLite WAL · 崩溃恢复 · 定时任务 · 验证账本"]
     Server <--> Core["pilot-core (Java 25，零 Spring 依赖)<br/>AgentLoop · 上下文预算 · 12 家模型适配 · 25 个内置技能"]
     Core --> Kit["pilot-kit (公共底座)<br/>模型协议适配 · SchemaGen · 插件宿主 · Checks"]
     Core --> Exec["沙箱与安全防线<br/>Seatbelt · bubblewrap · Windows 运行器 · PathValidator"]
@@ -141,7 +141,7 @@ bash start.sh
 
 > **Windows 提示**：请勿在 Windows Git Bash 中运行 `start.sh`，应使用 PowerShell 或命令提示符运行 `.\start.cmd`（或 `scripts\start.ps1`）。
 
-首次启动会自动将锁定版本的私有 **Temurin JDK 25** 与 **Node.js 22** 准备到 `.pilot/bootstrap`（不修改系统全局 `JAVA_HOME` 或 `PATH`），构建并校验后端后在 **`http://127.0.0.1:9999`** 启动工作台（桌面依赖就绪时同步启动 Electron 窗口）。如需仅预热环境不启动服务，可设置 `PILOT_START_CHECK_ONLY=true`。
+首次启动会自动将锁定版本的私有 **Temurin JDK 25** 与 **Node.js 22** 准备到 `.pilot/bootstrap`（不修改系统全局 `JAVA_HOME` 或 `PATH`），构建并校验后端后在 **`http://127.0.0.1:9999`** 启动工作台（桌面依赖就绪时同步启动 Tauri v2 原生桌面窗口）。如需仅预热环境不启动服务，可设置 `PILOT_START_CHECK_ONLY=true`。
 
 ### 2. 配置模型并安全试用
 

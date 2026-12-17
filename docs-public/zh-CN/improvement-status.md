@@ -2,7 +2,7 @@
 
 [English](../improvement-status.md) | [简体中文](improvement-status.md)
 
-> 最后更新：2026-12-15
+> 最后更新：2026-12-17
 
 本工程状态总账记录截至 **2026 年 12 月** Pilot 在 **执行内核与上下文效率 → 验证与持久性 → 安全与沙箱 → 多模型适配 → 设计系统与工作台体验 → 扩展能力** 六条主线上的成熟度，并将每项已落地能力与具体的自动化测试或实测报告一一对应。
 
@@ -18,13 +18,14 @@
 | **自动本地抽取式压缩** | 针对 DeepSeek Flash/V4 自动启用免密钥本地抽取式压缩（其他模型可按需手动开启），绕开独立摘要模型仅 `3.81%` 命中的缓存断崖；配对 A/B 中未命中输入再降 **-13.7%**（预算内全过 **10/12 → 11/12**）。 | [LOCAL_CONTEXT_2026-12-12.md](../../evaluation/LOCAL_CONTEXT_2026-12-12.md) · [TRIALS.json](../../evaluation/LOCAL_CONTEXT_TRIALS_2026-12-12.json) |
 | **统一 12 提供商 `ModelAdapter` 与协议重放** | 统一适配 OpenAI/Codex、Anthropic、Gemini、DeepSeek、智谱/Z.ai GLM（含 Coding Plan）以及 Qwen、Kimi、OpenRouter、Groq、Mistral、MiniMax、xAI Grok，并内置按端点隔离的 400/422 可选字段拒绝缓存（128 条 / 30 分钟 TTL）。 | `ModelAdapterTest`（**56/56 PASS**）、[`verify-model-continuity.mjs`](../../scripts/verify-model-continuity.mjs)（推理缺失 **58 → 0**、参数失配 **73 → 0**）、[MODEL_ADAPTATION](../../evaluation/MODEL_ADAPTATION_2026-12-12.md) |
 | **快速定位、内联诊断与安全文件重写** | `PreFlightLocator`（`0–7 ms`，**19/19** 命中，含中文界面文案 → i18n 键定位）、`InlineCodeDiagnostics`（`6–32 ms`，0 错误）、LSP 3.17 单 `LspPool`、专用 `write_file` 工具以及唯一 `old_string` 编辑（不再强制冗余重读整文件）。 | `PreFlightLocatorTest`、`CodeIndexScaleTest`、[代码索引与定位评测](index-evaluation.md) |
+| **Codex 级编码引擎、工具溢出落盘与跨文件原子编辑** | 为 GPT-5.6/GPT-6 与 OpenAI 兼容中转补齐稳定 `prompt_cache_key`、全工具 `ToolOutputSpillover` 首尾定型与流式上游瞬态错误自动重连；升级 `edit_file(files=[...])` 支持 SHA-256 `EditTransaction` 跨文件原子批量提交、`start_line` 消歧与六语言进程内 `FastSyntaxDiagnostics`；接入确定性多模块 `RepoMap`（`<700` tokens）与 `<30 ms` 结构化符号/路由导航（LSP 就绪优先）；放行回环 `curl` 与过滤管道并新增 `BuildTestFailureDigest`。 | [CODEX_PARITY_BENCHMARK](../../evaluation/CODEX_PARITY_BENCHMARK_2026-12-17.md)（`gpt-6-sol` **5/5 全过、33/33 原子检查项**）、`PromptPrefixByteStabilityTest`、`EditFileAtomicBatchAndLineHintTest`、`MultiModuleRepoMapAndSymbolNavTest`、`BuildTestFailureDigestTest` |
 | **助手消息块协议 v3（`protocol=3`）** | 类型化 `assistant.block` / `assistant.block.preview` 流式分块、块级搜索与书签（向后兼容 v2），配合标准 `event:heartbeat` SSE 心跳帧消除 45 秒误判断连超时。 | `pilot-server` 与 `pilot-web` SSE / reducer 测试集 |
 
 ### B. 验证纪律、持久性与性能加固
 
 | 能力领域 | 当前状态 | 验证证据 |
 | --- | --- | --- |
-| **跨模块集成构建门禁** | 在 `eac417c7` 记录完整零失败基线，涵盖后端、前端、Node 独立脚本与自动生成 Schema/SDK 漂移校验。 | Maven `verify`（**3,665 通过 / 17 跳过 / 0 失败**）、Web（**917 项单测** + 类型检查）、Node（**343 通过 / 1 跳过**）、`scripts/dev-verify.mjs`、`scripts/gen-schema.mjs --check` |
+| **跨模块集成构建门禁** | 在 `59ccac02` 更新完整零失败基线，涵盖全仓 Java Reactor、正则安全架构守卫、增量质量门禁与 Schema/SDK 漂移校验。 | Maven Java Reactor（**4,153 项测试全部通过验证**：`pilot-kit` 23、`pilot-core` 2,268、`pilot-server` 1,862）、`RegexSafetyArchitectureTest`、`PackageDependencyTest`、`scripts/quality-gate.mjs`（新增违例 0 处）、`scripts/dev-verify.mjs`、`scripts/gen-schema.mjs --check` |
 | **本地 Agent 104 项可靠性审计** | 13 组回归项（A–M）按证据等级透明追踪（**19 直接验证 / 75 部分覆盖 / 10 待取证**），闭环宿主机侧浏览器保存归因、重启租约竞态以及 25 MiB 日志写入热点（**>45.22s → 4.44s–5.65s**）。 | [LOCAL_AGENT_QUALITY](../../evaluation/LOCAL_AGENT_QUALITY_2026-12-12.md) · [CHECKLIST](../../evaluation/LOCAL_AGENT_CHECKLIST_2026-12-12.md) · [可靠性](reliability.md) |
 | **持久化、重启连续性与强杀安全** | 跨重启无跳号单调 SQLite WAL 序号、先完成中断恢复再接新请求、真实进程级 `SIGKILL` 命令持有者与合并中途强杀（绝不向陈旧 PID 发信号），以及只读长稳基线（**29,481 请求 / 0 错误**，`p99 = 5 ms`）。 | `ServerDurabilitySoakTest`、`InterruptedRunRecoveryTest`、`TaskControlRecoveryTest`、`SubagentRecoveryTest`、`GitWorktreesRecoveryTest`、`CommandTaskManagerHardKillTest`、`GitWorktreesMergeCrashTest`、`recovery-smoke.mjs`（**8/8**） |
 | **收尾纪律与多生态验证隔离** | 消除绿灯后冗余复检（**6/9 → 0/11**），落地缺失 linter 软放行（`COMPLETED` + 脱敏 `> [!NOTE]`），隔离非 Maven 命令与陈旧 Surefire XML，并强制宿主机侧浏览器证据归因。 | **116/116** Harness 单测、[V2 最终报告](../../evaluation/V2_FINAL_FLASH_2026-12-08.md)、[与验证类工具的差异](verification-approach.md) |

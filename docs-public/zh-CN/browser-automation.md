@@ -2,7 +2,7 @@
 
 [English](../browser-automation.md) | [简体中文](browser-automation.md)
 
-> 最后更新：2026-12-15
+> 最后更新：2026-12-17
 
 Pilot 为 Web 页面验收、表单流程与可视化排错提供受监督、可审计的浏览器自动化能力。Pilot 不会把无约束的浏览器脚本直接交给编码 Agent，而是通过隔离子代理（`browser_agent`）、多引擎 `BrowserRuntime`、毫秒级人工接管（**Take Control**）以及宿主机侧浏览器证据链完成闭环。
 
@@ -103,7 +103,7 @@ Invoke-RestMethod -Method Post http://127.0.0.1:9999/api/settings/browser/probe-
 
 ### 隔离的 `browser_agent`（引擎 v2）
 - 运行在独立子代理上下文中，仅暴露浏览器动作——**零**文件系统工具、**零** Shell 权限，并在子代理内禁用 `evaluate`。
-- 支持**三锚点元素定位（v2）**、嵌套同源 `iframe` 与开放 Shadow DOM 穿透、ARIA 树敏感字段脱敏、元素遮挡检测、HTML5/坐标 `drag`、视觉 `(x, y)` 坐标兜底、原生对话框处理、动态 `filechooser` 上传、多标签弹窗回收、`storageState`、网络 Mock 以及最多 50 步的 `batch` 连续操作。
+- 支持**三锚点元素定位（v2）**、嵌套同源 `iframe` 与开放 Shadow DOM 穿透、ARIA 树敏感字段脱敏、元素遮挡检测、HTML5/坐标 `drag`、视觉 `(x, y)` 坐标兜底、原生对话框处理、动态 `filechooser` 上传、多标签弹窗回收、`storageState`、网络 Mock、传统最多 50 步 sidecar `batch` 以及 **1–12 步确定性 `BrowserBatchExecutor` 验证链**（`navigate`/`fill_form`/`wait`/`click`/`assert_text`/`console`/`network`/`observe`/`screenshot`，失败默认立即短路并返回脱敏轨迹与视口截图，且 `browser_agent` 摘要显式透出已保存截图路径）。
 - **宿主机侧保存归因**：浏览器观测核对动作、当前标签页、必需确认文案与源站修订版本，而非轻信单次按钮点击——杜绝保存接口返回 HTTP 500 却被误报为已完成。
 - 多代理与子通道状态自动同步（`childLanes`），浏览器面板可清晰跟随当前活跃的 `browser_agent` 泳道。
 

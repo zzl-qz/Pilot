@@ -2,7 +2,7 @@
 
 [English](browser-automation.md) | [简体中文](zh-CN/browser-automation.md)
 
-> Last updated: 2026-12-15
+> Last updated: 2026-12-17
 
 Pilot provides supervised, auditable browser automation for web UI verification, form workflows, and visual debugging. Instead of giving a coding agent unrestricted browser scripts, Pilot runs browser work through an isolated subagent (`browser_agent`), a multi-engine `BrowserRuntime`, live human preemption (**Take Control**), and tamper-evident host-side browser evidence.
 
@@ -103,7 +103,7 @@ Compare composer prompts for built-in Chromium vs. per-turn Ego Lite routing:
 
 ### Isolated `browser_agent` (Engine v2)
 - Runs in a dedicated subagent context exposing only browser tools—**zero** filesystem tools, **zero** shell access, and `evaluate` disabled inside the subagent.
-- Supports **3-anchor element targeting (v2)**, nested same-origin `iframe` and open Shadow DOM traversal, ARIA tree sensitive-field masking, element occlusion checks, HTML5/coordinate `drag`, visual `(x, y)` fallback, native dialogs, dynamic `filechooser` uploads, multi-tab popup reclaim, `storageState`, network mocks, and up to 50-step `batch` runs.
+- Supports **3-anchor element targeting (v2)**, nested same-origin `iframe` and open Shadow DOM traversal, ARIA tree sensitive-field masking, element occlusion checks, HTML5/coordinate `drag`, visual `(x, y)` fallback, native dialogs, dynamic `filechooser` uploads, multi-tab popup reclaim, `storageState`, network mocks, classic up to 50-step sidecar `batch` runs, and **1–12 step deterministic `BrowserBatchExecutor` verification chains** (`navigate`, `fill_form`, `wait`, `click`, `assert_text`, `console`, `network`, `observe`, `screenshot`) with fail-fast masked traces, viewport screenshot capture, and explicit screenshot path surfacing in `browser_agent` summaries.
 - **Host-Side Save Attribution**: Browser observations verify action + active tab + required confirmation text + source revision rather than trusting a bare button click—preventing HTTP 500 save failures from being misreported as completed.
 - Multi-agent / sub-channel lanes sync automatically (`childLanes`) so the Browser panel can follow active `browser_agent` lanes cleanly.
 

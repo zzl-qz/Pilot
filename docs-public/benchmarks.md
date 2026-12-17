@@ -2,8 +2,8 @@
 
 [English](benchmarks.md) | [简体中文](zh-CN/benchmarks.md)
 
-> Last updated: 2026-12-15  
-> Reproducible suites & tracked reports: [Multi-SWE-bench Suite](../evaluation/multi-swe-bench/README.md) · [Flash V2 Final Report (2026-12-08)](../evaluation/V2_FINAL_FLASH_2026-12-08.md) · [Wave 4 Visual QA (2026-12-08)](../evaluation/WAVE4_VISUAL_QA_REPORT_2026-12-08.md) · [Local Context Trials (2026-12-12)](../evaluation/LOCAL_CONTEXT_2026-12-12.md) · [Model Adaptation Audit (2026-12-12)](../evaluation/MODEL_ADAPTATION_2026-12-12.md)
+> Last updated: 2026-12-17  
+> Reproducible suites & tracked reports: [Codex-Parity 5-Task Showdown (2026-12-17)](../evaluation/CODEX_PARITY_BENCHMARK_2026-12-17.md) · [Multi-SWE-bench Suite](../evaluation/multi-swe-bench/README.md) · [Flash V2 Final Report (2026-12-08)](../evaluation/V2_FINAL_FLASH_2026-12-08.md) · [Wave 4 Visual QA (2026-12-08)](../evaluation/WAVE4_VISUAL_QA_REPORT_2026-12-08.md) · [Local Context Trials (2026-12-12)](../evaluation/LOCAL_CONTEXT_2026-12-12.md) · [Model Adaptation Audit (2026-12-12)](../evaluation/MODEL_ADAPTATION_2026-12-12.md)
 
 Pilot evaluates coding capability, prompt-cache efficiency, frontend visual polish, protocol continuity, and runtime reliability using **reproducible, externally verified benchmark suites** rather than cherry-picked demos. Every metric below is tied to a specific commit, fixed model/config, and documented boundary.
 
@@ -13,6 +13,7 @@ Pilot evaluates coding capability, prompt-cache efficiency, frontend visual poli
 
 | Evaluation Suite | Date | Scope & Method | Headline Verified Outcome | Tracked Report |
 | --- | --- | --- | --- | --- |
+| **Codex-Parity 5-Task Production Showdown** | 2026-12-17 | Fixed `gpt-6-sol` (`6434ec5a → 54184f2d → 65c470b8 / 59ccac02`) vs. `codex-cli 0.147.0` across multi-module Maven boot, full-stack UI click, 8-file refactor, spec clarification, and shell/curl debug | **5/5 PASS (33/33 checks)**; `rover-fullstack` **483s timeout / 38.9% cache → 288.3s PASS / 78.5% cache**; `rover-boot` **9 → 0 approvals**, reqs **-62%**, tokens **-75%**; outperformed `codex-cli` on B3 (`7/7` vs. `6/7`) & B5 (`6/6` vs. `4/6`); reactor **4,153 Java tests** verified | [CODEX_PARITY_BENCHMARK](../evaluation/CODEX_PARITY_BENCHMARK_2026-12-17.md) |
 | **Flash V0 → V1 → V2 Kernel & KV-Cache A/B** | 2026-12-07 – 12-08 | Fixed `deepseek-flash` / `AUTO` (`modelConfigHash fd14de63...`); external deterministic tests | **100% (6/6) Pass@1** held; Turn-1 static overhead **-51.8%** (`17,446 → 8,412`); hot cross-session Turn-1 KV hit **0.0% → 94.14%**; uncached input **-78.1%**; prefix breaks **33.3% → 0.0%** | [V0](../evaluation/V0_BASELINE_FLASH_2026-12-07.md) · [V1](../evaluation/V1_COMPARE_FLASH_2026-12-08.md) · [V2](../evaluation/V2_FINAL_FLASH_2026-12-08.md) |
 | **Wave 4 Visual QA & Design System Audit** | 2026-12-08 | 36 scenarios (34 Headless Chromium + 2 real Electron, 3 viewports, Light & Dark) | **VERDICT: APPROVE**; DOM overlaps **6 → 0**; WCAG 2.1 AA contrast failures **19 → 0**; 60fps streaming (`P99 16.8 ms`, 0 drops); main CSS gzip **-9.7%**; visual score **8.0 → 9.3 / 10** | [WAVE4_VISUAL_QA_REPORT](../evaluation/WAVE4_VISUAL_QA_REPORT_2026-12-08.md) |
 | **Local Context, DeepSeek KV & Build Gate** | 2026-12-12 | 1,270 real telemetry reqs + 10-turn `dsh` comparison + 24-run paired A/B + full repo gate | Append-only KV hit **98.06%**; automatic local extractive compaction cut uncached input **-13.7%** (`10/12 → 11/12` full pass); gate **3,665 Maven + 917 Web + 343 Node** tests PASS | [LOCAL_CONTEXT](../evaluation/LOCAL_CONTEXT_2026-12-12.md) · [TRIALS.json](../evaluation/LOCAL_CONTEXT_TRIALS_2026-12-12.json) |
