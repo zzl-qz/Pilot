@@ -1060,6 +1060,30 @@ class OpenAiCompatibleModelClientTest {
         }
     }
 
+    @Test
+    void streamingUpstreamAccessForbiddenErrorFrameIsClassifiedAsTransientRetryable() throws Exception {
+        String sse = "data: {\"error\":{\"message\":\"Upstream access forbidden, please contact administrator\"}}\n\n";
+        HttpServer sseServer = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
+        sseServer.createContext("/v1/chat/completions", exchange -> {
+            byte[] payload = sse.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+            exchange.sendResponseHeaders(200, payload.length);
+            try (OutputStream out = exchange.getResponseBody()) {
+                out.write(payload);
+            }
+        });
+        sseServer.start();
+        try {
+            ModelClientException ex = assertThrows(ModelClientException.class,
+                () -> client(sseServer).chat(List.of(Message.user("run")), List.of(), d -> {
+                }));
+            assertEquals(ModelFailureKind.TRANSIENT, ex.kind(), ex.getMessage());
+            assertTrue(ex.kind().retryable());
+        } finally {
+            sseServer.stop(0);
+        }
+    }
+
     private static OpenAiCompatibleModelClient client(HttpServer server) {
         return new OpenAiCompatibleModelClient(HttpClient.newHttpClient(), JsonMapper.builder().build(),
             URI.create("http://localhost:" + server.getAddress().getPort() + "/v1/chat/completions"), "test-key",

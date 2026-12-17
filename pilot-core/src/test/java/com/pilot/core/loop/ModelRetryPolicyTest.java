@@ -209,4 +209,23 @@ class ModelRetryPolicyTest {
             ModelRetryPolicy.tierOf(new UncheckedIOException(new IOException("connection reset"))));
         assertEquals(-1L, ModelRetryPolicy.retryAfterMs(new RuntimeException("no hint")));
     }
+
+    @Test
+    void retriesTransientUpstreamRelayBlipsWhileFailingFastOnRealAuthErrors() {
+        assertTrue(ModelRetryPolicy.isTransient(
+            new RuntimeException("HTTP 403 Upstream access forbidden, please contact administrator")));
+        assertTrue(com.pilot.core.model.ModelFailureSignals.transientStreamError("", "error",
+            "Upstream access forbidden, please contact administrator", false));
+        assertTrue(com.pilot.core.model.ModelFailureSignals.transientStreamError("", "",
+            "Upstream service temporarily unavailable", false));
+        assertTrue(com.pilot.core.model.ModelFailureSignals.transientStreamError("unknown", "", "transient blip", true));
+
+        // 真实客户端鉴权与额度错误仍必须立即失败（不重试）
+        assertFalse(ModelRetryPolicy.isTransient(new RuntimeException("HTTP 401 invalid_api_key")));
+        assertFalse(ModelRetryPolicy.isTransient(new RuntimeException("HTTP 403 Forbidden: invalid api key")));
+        assertFalse(com.pilot.core.model.ModelFailureSignals.transientStreamError("invalid_api_key",
+            "authentication_error", "Incorrect API key provided", true));
+        assertFalse(com.pilot.core.model.ModelFailureSignals.transientStreamError("insufficient_quota", "",
+            "You exceeded your current quota", true));
+    }
 }

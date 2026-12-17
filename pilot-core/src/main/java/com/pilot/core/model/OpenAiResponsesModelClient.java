@@ -356,6 +356,7 @@ public final class OpenAiResponsesModelClient implements ModelClient {
         String code = errorNode == null ? "" : ModelHttp.text(errorNode.get("code"));
         String type = errorNode == null ? "" : ModelHttp.text(errorNode.get("type"));
         String message = errorNode == null ? "" : ModelHttp.text(errorNode.get("message"));
+        boolean explicitRetryable = errorNode != null && errorNode.isObject() && errorNode.path("retryable").asBoolean(false);
         String rawDetail = (code + " " + type + " " + message).strip();
         if (rawDetail.isBlank()) {
             rawDetail = fallbackRaw == null ? "" : fallbackRaw;
@@ -375,10 +376,7 @@ public final class OpenAiResponsesModelClient implements ModelClient {
             return new ModelClientException(ModelFailureKind.INVALID_IMAGE,
                 "模型请求包含损坏或无法解码的图片：" + ModelHttp.snippet(rawDetail));
         }
-        if ("rate_limit_exceeded".equals(code) || "server_error".equals(code) || "internal_error".equals(code)
-            || "overloaded".equals(code) || "timeout".equals(code) || lower.contains("rate_limit")
-            || lower.contains("overloaded") || lower.contains("temporarily unavailable")
-            || lower.contains("server_error")) {
+        if (ModelFailureSignals.transientStreamError(code, type, rawDetail, explicitRetryable)) {
             int status = "rate_limit_exceeded".equals(code) || lower.contains("rate_limit") ? 429 : 503;
             return ModelClientException.httpError(ModelFailureKind.TRANSIENT, status, -1L,
                 "服务端暂时无法完成模型请求（" + ModelHttp.snippet(rawDetail) + "）");

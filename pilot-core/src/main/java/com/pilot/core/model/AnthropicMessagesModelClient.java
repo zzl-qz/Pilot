@@ -851,6 +851,11 @@ public final class AnthropicMessagesModelClient implements ModelClient {
                 throw ModelClientException.httpError(ModelFailureSignals.statusKind(413, rawDetail), 413, -1L,
                     "模型流返回请求过大：" + detail);
             }
+            boolean explicitRetryable = error.isObject() && error.path("retryable").asBoolean(false);
+            if (ModelFailureSignals.transientStreamError(ModelHttp.text(error.get("code")), errType, rawDetail,
+                explicitRetryable)) {
+                throw ModelClientException.httpError(ModelFailureKind.TRANSIENT, 503, -1L, "模型流返回临时错误：" + detail);
+            }
             ModelFailureKind kind =
                 "invalid_request_error".equals(errType) ? ModelFailureSignals.statusKind(400, rawDetail)
                     : (ModelFailureSignals.contextOverflow(400, rawDetail) ? ModelFailureKind.CONTEXT_OVERFLOW

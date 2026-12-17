@@ -799,23 +799,24 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         String detail = error.isObject() ? ModelHttp.text(error.get("message")) : ModelHttp.text(error);
         String errType = error.isObject() ? ModelHttp.text(error.get("type")) : "";
         String errCode = error.isObject() ? ModelHttp.text(error.get("code")) : "";
+        boolean explicitRetryable = error.isObject() && error.path("retryable").asBoolean(false);
         String fullText = detail.isBlank() ? (raw == null ? "" : raw) : detail;
         String summary = detail.isBlank() ? ModelHttp.snippet(raw) : ModelHttp.snippet(detail);
         String probe = (errType + " " + errCode + " " + fullText).toLowerCase(Locale.ROOT);
-        ModelFailureKind kind;
         if (ModelFailureSignals.contextOverflow(400, probe)) {
-            kind = ModelFailureKind.CONTEXT_OVERFLOW;
-        } else if (ModelFailureSignals.invalidImage(400, probe)) {
-            kind = ModelFailureKind.INVALID_IMAGE;
-        } else if (ModelFailureSignals.billingOrQuota(probe)) {
-            kind = ModelFailureKind.PERMANENT;
-        } else if (probe.contains("rate_limit") || probe.contains("overloaded") || probe.contains("server_error")
-            || probe.contains("temporarily")) {
-            kind = ModelFailureKind.TRANSIENT;
-        } else {
-            kind = ModelFailureKind.PERMANENT;
+            return new ModelClientException(ModelFailureKind.CONTEXT_OVERFLOW, "流式模型返回错误帧：" + summary);
         }
-        return new ModelClientException(kind, "流式模型返回错误帧：" + summary);
+        if (ModelFailureSignals.invalidImage(400, probe)) {
+            return new ModelClientException(ModelFailureKind.INVALID_IMAGE, "流式模型返回错误帧：" + summary);
+        }
+        if (ModelFailureSignals.billingOrQuota(probe)) {
+            return new ModelClientException(ModelFailureKind.PERMANENT, "流式模型返回错误帧：" + summary);
+        }
+        if (ModelFailureSignals.transientStreamError(errCode, errType, fullText, explicitRetryable)) {
+            int status = probe.contains("rate_limit") || probe.contains("too many requests") ? 429 : 503;
+            return ModelClientException.httpError(ModelFailureKind.TRANSIENT, status, -1L, "流式模型返回错误帧：" + summary);
+        }
+        return new ModelClientException(ModelFailureKind.PERMANENT, "流式模型返回错误帧：" + summary);
     }
 
     private final class StreamAccumulator {

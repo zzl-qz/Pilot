@@ -43,6 +43,16 @@ public final class ModelFailureSignals {
             "does not support function calling", "do not support function calling", "function calling is not supported",
             "tool calling is not supported", "tool_choice is not supported", "unsupported parameter: 'tools'",
             "unsupported parameter: \"tools\"", "unknown field `tools`", "不支持工具调用", "不支持函数调用");
+    private static final List<String> CLIENT_AUTH_MARKERS =
+        List.of("invalid_api_key", "incorrect api key", "invalid api key", "authentication_error", "invalid x-api-key",
+            "missing api key", "api key not valid", "expired api key", "api_key_invalid");
+    private static final List<String> TRANSIENT_UPSTREAM_RELAY_MARKERS = List.of("upstream access forbidden",
+        "upstream service", "upstream error", "upstream_error", "upstream unavailable", "upstream timeout",
+        "upstream request failed", "upstream closed", "bad gateway", "service unavailable", "gateway timeout",
+        "temporarily unavailable", "temporarily overloaded", "connection reset", "unexpected eof");
+    private static final List<String> TRANSIENT_STREAM_CODES = List.of("rate_limit_exceeded", "rate_limit_error",
+        "server_error", "internal_error", "overloaded", "overloaded_error", "timeout", "upstream_error",
+        "service_unavailable", "bad_gateway", "gateway_timeout", "api_error");
 
     private ModelFailureSignals() {
     }
@@ -96,8 +106,62 @@ public final class ModelFailureSignals {
         if (invalidImage(statusCode, body)) {
             return ModelFailureKind.INVALID_IMAGE;
         }
+        // 中转网关在已鉴权请求上因上游节点池抖动返回的明确 upstream 故障（非客户端 API Key 401/403）属于可重试临时错误
+        if (statusCode == 403 && transientUpstreamRelay(body)) {
+            return ModelFailureKind.TRANSIENT;
+        }
         return statusCode == 408 || statusCode == 429 || statusCode >= 500 ? ModelFailureKind.TRANSIENT
             : ModelFailureKind.PERMANENT;
+    }
+
+    /** 是否属于中转网关/上游服务池瞬态故障（排除客户端 API Key 鉴权失败与余额耗尽）。 */
+    public static boolean transientUpstreamRelay(String text) {
+        if (text == null || text.isBlank() || billingOrQuota(text) || clientAuthError(text)) {
+            return false;
+        }
+        String lower = text.toLowerCase(Locale.ROOT);
+        for (String marker : TRANSIENT_UPSTREAM_RELAY_MARKERS) {
+            if (lower.contains(marker)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 流式响应中（HTTP 200 建连后）服务端下发的错误帧是否属于可自动重试的瞬态上游/限流/过载故障。 */
+    public static boolean transientStreamError(String code, String type, String detail, boolean explicitRetryable) {
+        String combined = ((code == null ? "" : code) + " " + (type == null ? "" : type) + " "
+            + (detail == null ? "" : detail)).strip();
+        if (combined.isEmpty() && !explicitRetryable) {
+            return false;
+        }
+        if (billingOrQuota(combined) || clientAuthError(combined)) {
+            return false;
+        }
+        if (explicitRetryable) {
+            return true;
+        }
+        String lowerCode = code == null ? "" : code.strip().toLowerCase(Locale.ROOT);
+        String lowerType = type == null ? "" : type.strip().toLowerCase(Locale.ROOT);
+        if (TRANSIENT_STREAM_CODES.contains(lowerCode) || TRANSIENT_STREAM_CODES.contains(lowerType)) {
+            return true;
+        }
+        if (transientUpstreamRelay(combined)) {
+            return true;
+        }
+        String lower = combined.toLowerCase(Locale.ROOT);
+        return lower.contains("rate_limit") || lower.contains("too many requests") || lower.contains("overloaded")
+            || lower.contains("server_error") || lower.contains("internal_error") || lower.contains("temporarily");
+    }
+
+    private static boolean clientAuthError(String text) {
+        String lower = text.toLowerCase(Locale.ROOT);
+        for (String marker : CLIENT_AUTH_MARKERS) {
+            if (lower.contains(marker)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** 上游模型接口明确拒绝损坏、截断、格式不匹配或当前纯文本模型不支持的图片输入（常见 HTTP 400 / 422）。 */
