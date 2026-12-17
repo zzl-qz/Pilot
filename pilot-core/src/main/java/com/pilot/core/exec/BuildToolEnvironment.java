@@ -51,13 +51,16 @@ public final class BuildToolEnvironment {
 
     static void applyTo(Map<String, String> environment, List<String> command, Path workdir, String classpath,
         String pilotJavaHome) {
-        if (environment == null || command == null || command.isEmpty() || !isBuildTool(command))
+        if (environment == null || command == null || command.isEmpty() || !isBuildTool(command)) {
             return;
-        if (!hasCompiler(pilotJavaHome))
+        }
+        if (!hasCompiler(pilotJavaHome)) {
             return;
+        }
         int pilotFeature = feature(pilotJavaHome);
-        if (pilotFeature <= 0)
+        if (pilotFeature <= 0) {
             return;
+        }
         String javaHomeKey = findKey(environment, "JAVA_HOME");
         String existingJavaHome = environment.get(javaHomeKey);
         boolean existingValid = hasValidJavaHome(existingJavaHome);
@@ -91,28 +94,34 @@ public final class BuildToolEnvironment {
 
     static void applyMavenIncrementalGuard(Map<String, String> environment, List<String> command, Path workdir,
         String classpath) {
-        if (environment == null || command == null || command.isEmpty() || workdir == null)
+        if (environment == null || command == null || command.isEmpty() || workdir == null) {
             return;
-        if (!containsTool(command, MAVEN_TOOLS))
+        }
+        if (!containsTool(command, MAVEN_TOOLS)) {
             return;
-        if (!writesIntoRunningClasspath(workdir, classpath))
+        }
+        if (!writesIntoRunningClasspath(workdir, classpath)) {
             return;
+        }
         String key = findKey(environment, "MAVEN_ARGS");
         String existing = environment.getOrDefault(key, "").strip();
-        if (existing.contains(INCREMENTAL_OFF))
+        if (existing.contains(INCREMENTAL_OFF)) {
             return;
+        }
         environment.put(key, existing.isEmpty() ? INCREMENTAL_OFF : INCREMENTAL_OFF + " " + existing);
     }
 
     private static boolean writesIntoRunningClasspath(Path workdir, String classpath) {
         Path root = workdir.toAbsolutePath().normalize();
         for (String entry : classpath.split(File.pathSeparator)) {
-            if (entry == null || entry.isBlank())
+            if (entry == null || entry.isBlank()) {
                 continue;
+            }
             try {
                 Path dir = Path.of(entry).toAbsolutePath().normalize();
-                if (Files.isDirectory(dir) && dir.startsWith(root))
+                if (Files.isDirectory(dir) && dir.startsWith(root)) {
                     return true;
+                }
             } catch (InvalidPathException ignored) {
                 // 非文件系统路径（例如 URL）不参与判断
             }
@@ -126,22 +135,26 @@ public final class BuildToolEnvironment {
 
     private static boolean containsTool(List<String> command, Set<String> tools) {
         for (String token : command) {
-            if (token == null)
+            if (token == null) {
                 continue;
+            }
             for (String part : token.split("[^A-Za-z0-9._-]+")) {
                 String name = part.toLowerCase(Locale.ROOT);
-                if (name.endsWith(".cmd") || name.endsWith(".bat"))
+                if (name.endsWith(".cmd") || name.endsWith(".bat")) {
                     name = name.substring(0, name.length() - 4);
-                if (tools.contains(name))
+                }
+                if (tools.contains(name)) {
                     return true;
+                }
             }
         }
         return false;
     }
 
     private static boolean hasValidJavaHome(String javaHome) {
-        if (javaHome == null || javaHome.isBlank())
+        if (javaHome == null || javaHome.isBlank()) {
             return false;
+        }
         boolean windows = HostOs.isWindows();
         try {
             Path bin = Path.of(javaHome.strip(), "bin");
@@ -152,8 +165,9 @@ public final class BuildToolEnvironment {
     }
 
     private static boolean hasCompiler(String javaHome) {
-        if (javaHome == null || javaHome.isBlank())
+        if (javaHome == null || javaHome.isBlank()) {
             return false;
+        }
         boolean windows = HostOs.isWindows();
         try {
             Path bin = Path.of(javaHome.strip(), "bin");
@@ -166,16 +180,19 @@ public final class BuildToolEnvironment {
 
     /** 从 JDK 的 release 文件读 feature 版本；不是 JDK 或读不到时返回 0。 */
     private static int feature(String javaHome) {
-        if (javaHome == null || javaHome.isBlank())
+        if (javaHome == null || javaHome.isBlank()) {
             return 0;
+        }
         try {
             Path release = Path.of(javaHome.strip(), "release");
-            if (!Files.isRegularFile(release))
+            if (!Files.isRegularFile(release)) {
                 return 0;
+            }
             for (String line : Files.readAllLines(release, StandardCharsets.UTF_8)) {
                 String text = line.strip();
-                if (!text.startsWith(VERSION_KEY))
+                if (!text.startsWith(VERSION_KEY)) {
                     continue;
+                }
                 return parseFeature(text.substring(VERSION_KEY.length()).replace("\"", "").strip());
             }
             return 0;
@@ -193,8 +210,9 @@ public final class BuildToolEnvironment {
 
     private static String findKey(Map<String, String> environment, String fallback) {
         for (String key : environment.keySet()) {
-            if (fallback.equalsIgnoreCase(key))
+            if (fallback.equalsIgnoreCase(key)) {
                 return key;
+            }
         }
         return fallback;
     }

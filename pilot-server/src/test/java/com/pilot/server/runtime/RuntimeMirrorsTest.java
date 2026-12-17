@@ -22,9 +22,8 @@ class RuntimeMirrorsTest {
     void bindsEnvironmentOverridesAndUsesDefaultRegistryOtherwise() {
         assertEquals("https://registry.npmmirror.com",
             RuntimeMirrors.defaults().npmAttempts(Map.of()).getLast().get("npm_config_registry"));
-        Map<String,
-            Object> variables = Map.of("PILOT_RUNTIME_NPM_FALLBACK_REGISTRY", "https://internal.test/npm",
-                "PILOT_RUNTIME_CHROMIUM_FALLBACK_MIRROR", "http://internal.test:8080/chromium/");
+        Map<String, Object> variables = Map.of("PILOT_RUNTIME_NPM_FALLBACK_REGISTRY", "https://internal.test/npm",
+            "PILOT_RUNTIME_CHROMIUM_FALLBACK_MIRROR", "http://internal.test:8080/chromium/");
         new ApplicationContextRunner().withInitializer(context -> context.getEnvironment().getPropertySources()
             .replace(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME, new SystemEnvironmentPropertySource(
                 StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME, variables)))

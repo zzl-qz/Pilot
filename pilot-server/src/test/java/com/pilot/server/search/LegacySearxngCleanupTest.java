@@ -27,12 +27,12 @@ class LegacySearxngCleanupTest {
 
         assertTrue(LegacySearxngCleanup.matchesCommand(
             "python.exe \"" + source.resolve(".venv").resolve("Scripts").resolve("searxng-run.exe") + "\"", source));
-        assertTrue(LegacySearxngCleanup.matchesCommand(
-            "python -m searx.webapp --settings " + source.resolve("settings.yml"), source));
-        assertFalse(LegacySearxngCleanup.matchesCommand(
-            "python.exe \"" + otherSource.resolve("searxng-run.exe") + "\"", source));
-        assertFalse(LegacySearxngCleanup.matchesCommand(
-            "python.exe \"" + source.resolve("unrelated.py") + "\"", source));
+        assertTrue(LegacySearxngCleanup
+            .matchesCommand("python -m searx.webapp --settings " + source.resolve("settings.yml"), source));
+        assertFalse(LegacySearxngCleanup.matchesCommand("python.exe \"" + otherSource.resolve("searxng-run.exe") + "\"",
+            source));
+        assertFalse(
+            LegacySearxngCleanup.matchesCommand("python.exe \"" + source.resolve("unrelated.py") + "\"", source));
         assertFalse(LegacySearxngCleanup.matchesCommand(
             "python.exe \"" + tempDir.resolve("managed").resolve("src-backup").resolve("searxng-run.exe") + "\"",
             source));
@@ -53,8 +53,8 @@ class LegacySearxngCleanupTest {
             assertTrue(other.isAlive());
             var cleanup = new LegacySearxngCleanup(Set.of(managedRoot), Set.of(managedSource));
 
-            boolean cleaned = cleanup.terminateIfPresent(
-                new InetSocketAddress(InetAddress.getLoopbackAddress(), allocateFreePort()));
+            boolean cleaned =
+                cleanup.terminateIfPresent(new InetSocketAddress(InetAddress.getLoopbackAddress(), allocateFreePort()));
 
             assertTrue(cleaned);
             assertTrue(managed.waitFor(5, TimeUnit.SECONDS), "旧版 Pilot 托管进程应被结束");
@@ -69,8 +69,9 @@ class LegacySearxngCleanupTest {
     private static Process launchDormantProcess(Path source) throws IOException, URISyntaxException {
         Path java = Path.of(System.getProperty("java.home"), "bin",
             System.getProperty("os.name", "").toLowerCase().contains("win") ? "java.exe" : "java");
-        String classpath = Path.of(LegacySearchDormantProcess.class.getProtectionDomain().getCodeSource().getLocation()
-            .toURI()).toString();
+        String classpath =
+            Path.of(LegacySearchDormantProcess.class.getProtectionDomain().getCodeSource().getLocation().toURI())
+                .toString();
         return new ProcessBuilder(java.toString(), "-cp", classpath, LegacySearchDormantProcess.class.getName(),
             source.toString(), "searxng-run").redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD)
             .start();

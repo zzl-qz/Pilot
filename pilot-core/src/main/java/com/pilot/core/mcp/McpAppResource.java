@@ -36,11 +36,9 @@ public record McpAppResource(String uri, String mimeType, String text, String cs
 
     private static final Set<String> FORBIDDEN_SCHEMES =
         Set.of("javascript", "data", "vbscript", "file", "blob", "about", "ftp", "ws", "wss");
-    private static final Pattern META_TAG_RE =
-        Pattern.compile("(?is)<meta\\b(?:[^>\"']++|\"[^\"]*+\"|'[^']*+')*+>");
+    private static final Pattern META_TAG_RE = Pattern.compile("(?is)<meta\\b(?:[^>\"']++|\"[^\"]*+\"|'[^']*+')*+>");
     private static final Pattern HTTP_EQUIV_ATTR = Pattern.compile("(?i)\\bhttp-equiv\\b");
-    private static final Pattern BASE_TAG_RE =
-        Pattern.compile("(?is)<base\\b(?:[^>\"']++|\"[^\"]*+\"|'[^']*+')*+>");
+    private static final Pattern BASE_TAG_RE = Pattern.compile("(?is)<base\\b(?:[^>\"']++|\"[^\"]*+\"|'[^']*+')*+>");
 
     public McpAppResource {
         uri = uri == null ? "" : uri.strip();

@@ -112,14 +112,14 @@ class ServerCodingWorkflowIntegrationTest {
                     new ToolCall("r1", ToolNames.READ_FILE, Map.of("path", "calc.js"))));
             case 2 -> new ModelResponse("修正一处运算符", List.of(new ToolCall("e1", ToolNames.EDIT_FILE,
                 Map.of("path", "calc.js", "old_string", "a - b", "new_string", "a + b"))));
-            case 3 -> new ModelResponse("运行项目测试", List.of(new ToolCall("v1", ToolNames.RUN_COMMAND,
-                Map.of("command", "npm test"))));
+            case 3 -> new ModelResponse("运行项目测试",
+                List.of(new ToolCall("v1", ToolNames.RUN_COMMAND, Map.of("command", "npm test"))));
             case 4 -> {
                 verificationOutput.set(lastToolOutput(msgs));
                 yield new ModelResponse("已将减号改为加号，并运行项目测试验证通过。", List.of());
             }
-            default -> throw new AssertionError("模型不应被隐藏验证强制追加轮次：" + turns.get()
-                + "；最后一条用户消息：" + lastUserMessage(msgs));
+            default ->
+                throw new AssertionError("模型不应被隐藏验证强制追加轮次：" + turns.get() + "；最后一条用户消息：" + lastUserMessage(msgs));
         };
 
         try (Harness h = new Harness(workspace, model)) {
@@ -163,8 +163,7 @@ class ServerCodingWorkflowIntegrationTest {
             lastUser.set(lastUserMessage(msgs));
             if (turns.incrementAndGet() == 1) {
                 return new ModelResponse("写入本地启动配置", List.of(new ToolCall("w1", ToolNames.CREATE_FILE,
-                    Map.of("path", "config/rover-gateway.yml",
-                        "content", "rover:\n  gateway:\n    port: 8080\n"))));
+                    Map.of("path", "config/rover-gateway.yml", "content", "rover:\n  gateway:\n    port: 8080\n"))));
             }
             return new ModelResponse("服务已启动，接口实测通过。", List.of());
         };
@@ -173,8 +172,7 @@ class ServerCodingWorkflowIntegrationTest {
             String status = h.runAndWait("帮我启动起来，并进行测试一下是否真的可用呗", false);
             assertEquals(TaskControlStatus.COMPLETED.name(), status, "last user: " + lastUser.get());
             assertEquals(2, turns.get(), "运行时不替模型启动额外验证轮次");
-            assertFalse(Files.exists(WorkflowRecordStore.verificationPath(workspace, h.sessionId)),
-                "不应生成隐藏的独立验证报告");
+            assertFalse(Files.exists(WorkflowRecordStore.verificationPath(workspace, h.sessionId)), "不应生成隐藏的独立验证报告");
             assertFalse(Files.exists(workspace.resolve("target")), "不应暗中执行全仓 Maven 构建");
             assertTrue(Files.readString(workspace.resolve("config/rover-gateway.yml")).contains("8080"));
         }
@@ -321,8 +319,7 @@ class ServerCodingWorkflowIntegrationTest {
 
         try (Harness h = new Harness(workspace, model)) {
             String planStatus = h.runAndWait("重构支付折扣计算模块", true);
-            assertEquals(TaskControlStatus.AWAITING_REVIEW.name(), planStatus,
-                "默认关闭严格收尾门禁时，只有计划而尚未完成的轮次保留给用户复核");
+            assertEquals(TaskControlStatus.AWAITING_REVIEW.name(), planStatus, "默认关闭严格收尾门禁时，只有计划而尚未完成的轮次保留给用户复核");
             assertEquals(2, h.plans.load(h.sessionId).size());
 
             // 模拟前端 PlanReview 点击「批准并按此执行」切换到 act 模式
@@ -405,14 +402,14 @@ class ServerCodingWorkflowIntegrationTest {
                         Map.of("path", "calc.js", "old_string", "a - b", "new_string", "a + b")),
                     new ToolCall("c1", ToolNames.CREATE_FILE,
                         Map.of("path", "helper.js", "content", "exports.doubleSum = (a, b) => (a + b) * 2;\n"))));
-            case 3 -> new ModelResponse("运行项目测试", List.of(new ToolCall("v1", ToolNames.RUN_COMMAND,
-                Map.of("command", "npm test"))));
+            case 3 -> new ModelResponse("运行项目测试",
+                List.of(new ToolCall("v1", ToolNames.RUN_COMMAND, Map.of("command", "npm test"))));
             case 4 -> {
                 verificationOutput.set(lastToolOutput(msgs));
                 yield new ModelResponse("已修复 calc.js 并补充 helper.js。", List.of());
             }
-            default -> throw new AssertionError("模型不应被隐藏验证强制追加轮次：" + turns.get()
-                + "；最后一条用户消息：" + lastUserMessage(msgs));
+            default ->
+                throw new AssertionError("模型不应被隐藏验证强制追加轮次：" + turns.get() + "；最后一条用户消息：" + lastUserMessage(msgs));
         };
 
         try (Harness h = new Harness(workspace, model, PermissionMode.AUTO_EDIT, WorkflowSettings.smartDefaults())) {
@@ -514,16 +511,16 @@ class ServerCodingWorkflowIntegrationTest {
                             List.of(Map.of("step", "修正 sum 函数运算符", "verification", "运行 npm test 验证 sum(2,3)===5"))))));
             case 3 -> new ModelResponse("先改一版错误实现以验证真实测试失败与自修闭环", List.of(new ToolCall("e1", ToolNames.EDIT_FILE,
                 Map.of("path", "calc.js", "old_string", "a - b", "new_string", "a * b"))));
-            case 4 -> new ModelResponse("运行项目测试观察真实失败", List.of(new ToolCall("v1", ToolNames.RUN_COMMAND,
-                Map.of("command", "npm test"))));
+            case 4 -> new ModelResponse("运行项目测试观察真实失败",
+                List.of(new ToolCall("v1", ToolNames.RUN_COMMAND, Map.of("command", "npm test"))));
             case 5 -> new ModelResponse("读取真实 AssertionError 后修正为加法", List.of(new ToolCall("e2", ToolNames.EDIT_FILE,
                 Map.of("path", "calc.js", "old_string", "a * b", "new_string", "a + b"))));
-            case 6 -> new ModelResponse("修正后重跑项目测试", List.of(new ToolCall("v2", ToolNames.RUN_COMMAND,
-                Map.of("command", "npm test"))));
-            case 7 -> new ModelResponse("同步计划步骤为已完成", List.of(new ToolCall("u1", ToolNames.UPDATE_PLAN,
-                Map.of("explanation", "完成计划步骤", "plan",
-                    List.of(Map.of("step", "修正 sum 函数运算符", "status", "completed",
-                        "verification", "运行 npm test 验证 sum(2,3)===5"))))));
+            case 6 -> new ModelResponse("修正后重跑项目测试",
+                List.of(new ToolCall("v2", ToolNames.RUN_COMMAND, Map.of("command", "npm test"))));
+            case 7 -> new ModelResponse("同步计划步骤为已完成",
+                List.of(new ToolCall("u1", ToolNames.UPDATE_PLAN,
+                    Map.of("explanation", "完成计划步骤", "plan", List.of(Map.of("step", "修正 sum 函数运算符", "status",
+                        "completed", "verification", "运行 npm test 验证 sum(2,3)===5"))))));
             default -> new ModelResponse("已修复 sum 函数并通过真实测试。", List.of());
         };
     }

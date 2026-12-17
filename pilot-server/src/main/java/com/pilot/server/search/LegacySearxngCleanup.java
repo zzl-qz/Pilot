@@ -142,7 +142,8 @@ final class LegacySearxngCleanup {
                     + "Get-CimInstance Win32_Process | ForEach-Object { "
                     + "if ($_.CommandLine) { \"$($_.ProcessId)`t$($_.CommandLine)\" } }";
                 String encoded = Base64.getEncoder().encodeToString(script.getBytes(StandardCharsets.UTF_16LE));
-                builder = new ProcessBuilder("powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded);
+                builder =
+                    new ProcessBuilder("powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded);
             } else {
                 builder = new ProcessBuilder("ps", "-axww", "-o", "pid=,command=");
             }
@@ -240,8 +241,7 @@ final class LegacySearxngCleanup {
         if (!properties.home().isBlank()) {
             sources.add(Path.of(properties.home()).toAbsolutePath().normalize());
         }
-        Path bundled = Path.of(System.getProperty("user.dir", "."), "runtime", "searxng")
-            .toAbsolutePath().normalize();
+        Path bundled = Path.of(System.getProperty("user.dir", "."), "runtime", "searxng").toAbsolutePath().normalize();
         if (Files.isRegularFile(bundled.resolve("searx").resolve("webapp.py"))) {
             sources.add(bundled);
         }

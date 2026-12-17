@@ -196,9 +196,9 @@ public class EgoBrowserBackend implements BrowserBackend {
         if (bin == null) {
             throw new BrowserException("未检测到本机 ego-browser 可执行程序，请在设置中切回 Pilot 内置引擎。");
         }
-        EgoSessionState state = sessions.computeIfAbsent(sid,
-            k -> new EgoSessionState(buildSpaceName(k, sessionLabels.get(k)), null, "p1", "", SpacePhase.ACTIVE,
-                false));
+        EgoSessionState state =
+            sessions.computeIfAbsent(sid, k -> new EgoSessionState(buildSpaceName(k, sessionLabels.get(k)), null, "p1",
+                "", SpacePhase.ACTIVE, false));
         boolean reclaim = state.spaceId() != null && (state.phase() == SpacePhase.RELEASED || state.reclaimNext());
         String script = buildRunnerScript(state, safeCommand, reclaim);
         Duration effectiveTimeout = timeout == null || timeout.isNegative() ? Duration.ofSeconds(45) : timeout;
@@ -517,8 +517,8 @@ public class EgoBrowserBackend implements BrowserBackend {
         String op = String.valueOf(command.getOrDefault("op", "")).strip().toLowerCase(Locale.ROOT);
         if ("close".equals(op) || ("task_space".equals(op)
             && "finish".equalsIgnoreCase(String.valueOf(command.getOrDefault("mode", "")).strip()))) {
-            sessions.put(sid, new EgoSessionState(previous.spaceName(), spaceId, activeLabel, url,
-                SpacePhase.RELEASED, true));
+            sessions.put(sid,
+                new EgoSessionState(previous.spaceName(), spaceId, activeLabel, url, SpacePhase.RELEASED, true));
         } else {
             sessions.put(sid,
                 new EgoSessionState(previous.spaceName(), spaceId, activeLabel, url, SpacePhase.ACTIVE, false));

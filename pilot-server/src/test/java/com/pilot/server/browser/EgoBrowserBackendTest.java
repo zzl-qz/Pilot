@@ -19,6 +19,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import com.pilot.core.browser.BrowserBackend;
+import com.pilot.server.runtime.RuntimeMirrors;
+import com.pilot.server.store.PilotDataDir;
 
 import tools.jackson.databind.ObjectMapper;
 
@@ -155,9 +157,9 @@ class EgoBrowserBackendTest {
 
     @Test
     void runtimeEgoSessionViewRoutesWithoutMutatingGlobalEngineMode(@TempDir Path tempDir) {
-        BrowserHome home = new BrowserHome(new com.pilot.server.store.PilotDataDir(tempDir.toString()), "");
-        BrowserRuntime runtime = new BrowserRuntime(home, mapper,
-            com.pilot.server.runtime.RuntimeMirrors.defaults(), true, false, false, true, true, "", -1, "", "", "");
+        BrowserHome home = new BrowserHome(new PilotDataDir(tempDir.toString()), "");
+        BrowserRuntime runtime = new BrowserRuntime(home, mapper, RuntimeMirrors.defaults(), true, false, false, true,
+            true, "", -1, "", "", "");
         assertEquals("builtin", runtime.activeEngineMode());
 
         BrowserBackend egoView = runtime.forEgoSession();
@@ -254,8 +256,8 @@ class EgoBrowserBackendTest {
         assertThrows(BrowserBackend.BrowserException.class, () -> backend.execute("s-host",
             Map.of("op", "navigate", "url", "https://evil.example.com/x"), Duration.ofSeconds(5)));
         // 非白名单外网拒绝
-        assertThrows(BrowserBackend.BrowserException.class, () -> backend.execute("s-host",
-            Map.of("op", "open", "url", "https://other.org/"), Duration.ofSeconds(5)));
+        assertThrows(BrowserBackend.BrowserException.class,
+            () -> backend.execute("s-host", Map.of("op", "open", "url", "https://other.org/"), Duration.ofSeconds(5)));
         assertTrue(scripts.isEmpty(), "被主机清单拦下的请求不得拉起 ego-browser 子进程");
 
         // 白名单命中与本机回环放行，相对路径 fetch 放行

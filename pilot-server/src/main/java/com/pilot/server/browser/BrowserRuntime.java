@@ -466,8 +466,8 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
         }
         EgoBrowserBackend ego = egoBackend;
         if (ego != null) {
-            targets.addAll(ego.activeSessionsMatching(key -> sessionId.equals(key)
-                || sessionId.equals(parentSessionOf(key))));
+            targets.addAll(
+                ego.activeSessionsMatching(key -> sessionId.equals(key) || sessionId.equals(parentSessionOf(key))));
         }
         for (String target : targets) {
             releaseTurnControl(target);
