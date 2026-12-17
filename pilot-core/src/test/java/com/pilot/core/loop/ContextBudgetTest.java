@@ -361,6 +361,39 @@ class ContextBudgetTest {
         }
     }
 
+    @Test
+    void pruneBoundaryAdvancesTruncateCooldownSoSubsequentTurnsDoNotDoubleBreakCache() {
+        List<Message> messages = new ArrayList<>();
+        messages.add(Message.system("sys"));
+        // 混合大工具输出与较近的 10k 工具输出，使 Tier 1 清理将水位压回 80% 以下
+        for (int i = 0; i < 6; i++) {
+            messages.add(Message.assistant("old " + i, List.of(new ToolCall("o" + i, "read_file", Map.of()))));
+            messages.add(Message.tool("o" + i, "x".repeat(6_000)));
+        }
+        messages.add(Message.assistant("recent", List.of(new ToolCall("r1", "read_file", Map.of()))));
+        messages.add(Message.tool("r1", "r".repeat(10_000)));
+        ContextBudget budget = new ContextBudget(recording(new AtomicInteger(), notCompacted()));
+
+        // charBudget = 55_000，当前约 46_000 (83.6%) 触发一次 Tier 1 清理
+        budget.apply(messages, 55_000, 55_000, 0, event -> {
+        }, messages.size());
+        int prefixAfterPrune = messages.size();
+        List<Message> snapshotAfterPrune = List.copyOf(messages);
+        assertTrue(messages.stream().anyMatch(m -> "tool".equals(m.role()) && m.content().startsWith("[旧工具输出已清理")));
+
+        // 随后增长跨过 86% 但仍在冷却步长内（且未触及 95% 硬保护线），不应触发 Tier 2 二次改写 r1
+        int charsAfterPrune = ContextCompactor.totalChars(messages);
+        int fill = Math.max(1_000, (int)(55_000 * 0.87) - charsAfterPrune);
+        if (fill < (int)(55_000 * 0.15)) {
+            messages.add(Message.assistant("follow", List.of()));
+            messages.add(Message.user("u".repeat(fill)));
+            budget.apply(messages, 55_000, 55_000, 0, event -> {
+            }, prefixAfterPrune);
+            assertEquals(snapshotAfterPrune, messages.subList(0, prefixAfterPrune),
+                "同一冷却窗口内不应在 Tier 1 清理后再触发 Tier 2 二次改写前缀");
+        }
+    }
+
     /** 纯文本历史：prune / truncate 只处理 tool 消息，这里可以精确控制水位。 */
     private static List<Message> textHistory(int groups, int chars) {
         ArrayList<Message> messages = new ArrayList<Message>();

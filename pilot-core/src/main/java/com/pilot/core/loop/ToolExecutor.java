@@ -161,6 +161,8 @@ public final class ToolExecutor {
     /** 工具调用幂等账本；为空表示不记录也不重放。 */
     private volatile ToolCallJournal journal = ToolCallJournal.none();
     private volatile String journalRunId;
+    private volatile ToolOutputSpillover spillover = ToolOutputSpillover.defaultTemp();
+    private volatile boolean spilloverWithoutJournal;
 
     public ToolExecutor(ToolRegistry tools, PermissionGate permissionGate, ApprovalBroker approvals) {
         this(tools, permissionGate, approvals, (call, result, latencyMs) -> {
@@ -190,6 +192,13 @@ public final class ToolExecutor {
     public ToolExecutor withJournal(String runId, ToolCallJournal journal) {
         this.journalRunId = runId == null || runId.isBlank() ? null : runId;
         this.journal = journal == null ? ToolCallJournal.none() : journal;
+        return this;
+    }
+
+    /** 指定超长工具输出溢出目录（无账本场景显式启用首写首尾截断与落盘句柄）。 */
+    public ToolExecutor withSpilloverDir(Path dir) {
+        this.spillover = ToolOutputSpillover.under(dir);
+        this.spilloverWithoutJournal = dir != null;
         return this;
     }
 
@@ -393,13 +402,17 @@ public final class ToolExecutor {
     }
 
     private String archiveObservation(ToolCall call, String result, String postHookSection) {
-        boolean archiveReader =
-            ToolNames.READ_TOOL_OUTPUT.equals(call.name()) || ToolNames.COMMAND_LOGS.equals(call.name());
-        // run_command 首次输出 > 6k 即定型；command_logs 属于显式分页读取，保留 <= 8,192（不触发二次截断）的请求切片原文。
-        int compactTrigger = ToolNames.RUN_COMMAND.equals(call.name()) ? ToolOutputPresenter.COMPACT_TRIGGER_CHARS
-            : ToolNames.COMMAND_LOGS.equals(call.name()) ? 8_192 : Integer.MAX_VALUE;
-        if (journalRunId == null || ToolNames.READ_TOOL_OUTPUT.equals(call.name())) {
+        if (ToolNames.READ_TOOL_OUTPUT.equals(call.name())) {
             return result;
+        }
+        boolean archiveReader = ToolNames.COMMAND_LOGS.equals(call.name());
+        if (journalRunId == null) {
+            if (!spilloverWithoutJournal || !ToolOutputPresenter.shouldCompact(call.name(), result)) {
+                return result;
+            }
+            return spillover.spill("run", call.name(), call.callId(), result).map(path -> ToolOutputPresenter
+                .present(call.name(), result, postHookSection, ToolOutputSpillover.formatHandle(path), ""))
+                .orElse(result);
         }
         try {
             journal.recordObservation(journalRunId, call, result);
@@ -408,14 +421,12 @@ public final class ToolExecutor {
             }
             String archiveRef =
                 "\n[工具输出存档 run_id=" + journalRunId + " call_id=" + call.callId() + "；使用 read_tool_output 分页读取，禁止重放原操作]";
-            if (result.length() > compactTrigger) {
-                String compacted = ToolOutputPresenter.compactCommandOutput(result, "");
-                if (!postHookSection.isBlank() && !compacted.contains(postHookSection.strip())) {
-                    compacted = compacted + postHookSection;
-                }
+            if (ToolOutputPresenter.shouldCompact(call.name(), result)) {
+                String spilloverHandle = spillover.spill(journalRunId, call.name(), call.callId(), result)
+                    .map(ToolOutputSpillover::formatHandle).orElse("");
                 // 归档引用必须压在整个结果的最末尾：ToolOutputArchiveReference 依赖行尾锚点识别，
-                // 任何尾随文本（尤其是 PostToolUse 反馈）都会让压缩阶段丢失这条找回原文的线索。
-                return compacted + archiveRef;
+                // 任何尾随文本（尤其是 PostToolUse 反馈与溢出路径句柄）都必须放在归档引用之前。
+                return ToolOutputPresenter.present(call.name(), result, postHookSection, spilloverHandle, archiveRef);
             }
             if (!archiveReader && (result.length() >= 4_000 || result.contains("已截断") || result.contains("后续日志使用"))) {
                 // 短结果第一屏已经看全，不再提示去读存档。长结果被压缩裁掉时仍靠这句找回原文。

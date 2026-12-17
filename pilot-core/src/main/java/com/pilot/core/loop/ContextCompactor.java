@@ -593,9 +593,12 @@ public final class ContextCompactor {
             }
             String target = Texts.oneLine(calls.getOrDefault(message.toolCallId(), "工具"), 240);
             String hookTail = extractHookFeedback(message.content(), 1_200);
+            String spilloverHandle = ToolOutputSpillover.extractHandle(message.content());
             String outcome = prunedOutcome(toolNames.get(message.toolCallId()), message.content());
-            messages.set(i, Message.tool(message.toolCallId(), outcome + PRUNED_PREFIX + "：" + target + "，约 " + length
-                + " 字符]" + (hookTail.isEmpty() ? "" : "\n" + hookTail) + archiveReference(message.content())));
+            messages.set(i,
+                Message.tool(message.toolCallId(), outcome + PRUNED_PREFIX + "：" + target + "，约 " + length + " 字符]"
+                    + (hookTail.isEmpty() ? "" : "\n" + hookTail)
+                    + (spilloverHandle.isEmpty() ? "" : "\n" + spilloverHandle) + archiveReference(message.content())));
             pruned++;
         }
         return pruned;
@@ -802,8 +805,10 @@ public final class ContextCompactor {
             }
             String tail = content.substring(content.length() - TRUNCATE_TAIL_CHARS);
             String hookTail = extractHookFeedback(content, 1_600);
+            String spilloverHandle = ToolOutputSpillover.extractHandle(content);
             String trimmed = head + "\n" + TRUNCATE_MARK + "\n" + tail
                 + (!hookTail.isEmpty() && !tail.contains(hookTail) ? "\n" + hookTail : "")
+                + (!spilloverHandle.isEmpty() && !tail.contains(spilloverHandle) ? "\n" + spilloverHandle : "")
                 + (ref == null ? "" : "\n" + ref) + (unarchivedTruncated ? "\n" + UNARCHIVED_TRUNCATED_NOTE : "");
             messages.set(i, Message.tool(message.toolCallId(), trimmed));
             changed++;

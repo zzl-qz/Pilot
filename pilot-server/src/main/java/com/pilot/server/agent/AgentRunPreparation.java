@@ -1019,16 +1019,16 @@ public final class AgentRunPreparation {
     }
 
     public String currentTaskContext(String sessionId) {
-        return currentTaskContext(sessionId, planBrief(sessionId));
+        return currentTaskContext(sessionId, planBrief(sessionId), LocalDate.now().toString());
     }
 
-    private String currentTaskContext(String sessionId, String planSummary) {
+    private String currentTaskContext(String sessionId, String planSummary, String todayDate) {
         String workspace = sessions.find(sessionId).map(Session::workspace).orElse(null);
         String workspaceName = PromptLibrary.environment(workspace).get("workspace");
         StringBuilder out = new StringBuilder();
         out.append("当前工作区：").append(workspaceName).append("\n\n").append(taskControls.stablePrompt(sessionId))
             .append("\n历史目标或验收范围不明时，先 read_task_history 恢复用户原文，不能按摘要自行缩小范围。\n\n")
-            .append(PROMPTS.render("system/today", Map.of("today", LocalDate.now().toString())).strip());
+            .append(PROMPTS.render("system/today", Map.of("today", todayDate)).strip());
         if (planSummary != null && !planSummary.isBlank()) {
             out.append("\n\n").append(planSummary);
         }
@@ -1158,12 +1158,13 @@ public final class AgentRunPreparation {
     }
 
     /**
-     * 冻结本次运行启动时的初始计划快照：续跑/重启时仍能看到既有未完成计划，但运行中调用 {@code update_plan}
-     * 已通过工具返回值向模型展示最新计划，不再触发每步重复把整份 {@code user_task_data_json} 塞进持久历史。
+     * 冻结本次运行启动时的初始计划快照与运行日期：续跑/重启时仍能看到既有未完成计划，但运行中调用 {@code update_plan}
+     * 或跨午夜不再触发重复把整份 {@code user_task_data_json} 塞进持久历史，保持多轮上下文稳定。
      */
     public Supplier<String> taskContextSource(String sessionId) {
         String initialPlan = planBrief(sessionId);
-        return () -> currentTaskContext(sessionId, initialPlan);
+        String runDate = LocalDate.now().toString();
+        return () -> currentTaskContext(sessionId, initialPlan, runDate);
     }
 
     public List<Message> activateSkill(List<Message> history, String workspace, String requestedSkill) {

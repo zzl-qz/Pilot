@@ -20,7 +20,6 @@ import com.pilot.core.message.Message;
 import com.pilot.core.model.ModelClient;
 import com.pilot.core.model.ModelProfile;
 import com.pilot.core.model.RequestBudget;
-import com.pilot.core.model.TokenEstimate;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.util.Texts;
 
@@ -33,10 +32,6 @@ import com.pilot.core.util.Texts;
 final class LoopContextFitter {
     /** 预算压力下保留最近几条带图片的工具观察；更早的换成文字说明。 */
     private static final int MAX_TOOL_IMAGE_MESSAGES = 3;
-    /** 低水位不逐轮改写旧工具图以保护 KV 前缀缓存，仅保留纯内存硬上限保险丝。 */
-    private static final int MAX_TOOL_IMAGE_MESSAGES_HARD = 3;
-    /** 正常对话流中最多随请求内联保留的已观察用户图片数，更早的用户原图自动退化为按路径读取的文本引用。 */
-    private static final int MAX_USER_IMAGES_HARD = 4;
     /** 服务端已用真实窗口拒绝超长输入时，按当前实际大小的这个比例强制收缩，一次留出重试余量。 */
     private static final double OVERFLOW_SHRINK_RATIO = 0.70;
     private static final Pattern ERROR_MESSAGE_INDEX =
@@ -155,12 +150,7 @@ final class LoopContextFitter {
         } : events;
         int beforeCompression = messages.size();
         int beforeChars = ContextCompactor.totalChars(messages);
-        int estimatedTokens = TokenEstimate.of(messages);
-        // 仅在接近上下文高水位（75% 字符或 token 预算）时淘汰旧图，防止低水位改写已观察历史击穿 KV 前缀缓存
-        if (beforeChars >= (long)(contextLimit() * 0.75) || estimatedTokens >= (long)(admissionLimit() * 0.75)) {
-            ContextCompactor.dropStaleToolImages(messages, MAX_TOOL_IMAGE_MESSAGES_HARD, observedThroughIndex);
-            ContextCompactor.dropStaleUserImages(messages, MAX_USER_IMAGES_HARD, observedThroughIndex);
-        }
+        // 旧图淘汰与工具输出裁剪统一收口到 ContextBudget 的滞回冷却边界执行，避免 75% 之后每步逐条改写旧消息击穿 KV 前缀缓存。
         budget.apply(messages, admissionLimit(), contextLimit(), fixedOverheadTokens(messages), events,
             observedThroughIndex, preservePrefixForCompaction());
         shiftMessageBoundaries(beforeCompression, messages.size());

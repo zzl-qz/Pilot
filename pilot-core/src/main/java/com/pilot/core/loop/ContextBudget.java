@@ -197,21 +197,29 @@ final class ContextBudget {
         int curTokens = ContextCompactor.estimateTokens(messages) + overhead;
         int pruneCharsAt = nextPruneChars;
         int pruneTokensAt = nextPruneTokens;
+        int truncateCharsAt = nextTruncateChars;
+        int truncateTokensAt = nextTruncateTokens;
+        boolean prunedThisBoundary = false;
         if (usage >= PRUNE_RATIO
             && (usage >= HARD_PROTECT_RATIO || curTokens >= nextPruneTokens || curChars >= nextPruneChars)) {
-            ContextCompactor.dropStaleToolImages(messages, PRUNE_KEEP_TOOL_IMAGES, boundary);
-            ContextCompactor.dropStaleUserImages(messages, ContextCompactor.MAX_PINNED_USER_IMAGES, boundary);
-            ContextCompactor.pruneToolOutputs(messages, tokensLimit, charsLimit, boundary);
+            int droppedToolImgs = ContextCompactor.dropStaleToolImages(messages, PRUNE_KEEP_TOOL_IMAGES, boundary);
+            int droppedUserImgs =
+                ContextCompactor.dropStaleUserImages(messages, ContextCompactor.MAX_PINNED_USER_IMAGES, boundary);
+            int prunedOutputs = ContextCompactor.pruneToolOutputs(messages, tokensLimit, charsLimit, boundary);
+            prunedThisBoundary = droppedToolImgs > 0 || droppedUserImgs > 0 || prunedOutputs > 0;
             pruneCharsAt = ContextCompactor.totalChars(messages) + charStep;
             pruneTokensAt = ContextCompactor.estimateTokens(messages) + overhead + tokenStep;
             usage = usage(messages, charsLimit, tokensLimit, overhead);
+            if (prunedThisBoundary && usage < TRUNCATE_RATIO) {
+                // 同一冷却窗口内已改写过前缀并把水位压回安全线：同步推进 Tier 2 冷却线，防止数轮后二次破缓存。
+                truncateCharsAt = Math.max(truncateCharsAt, pruneCharsAt);
+                truncateTokensAt = Math.max(truncateTokensAt, pruneTokensAt);
+            }
         }
         curChars = ContextCompactor.totalChars(messages);
         curTokens = ContextCompactor.estimateTokens(messages) + overhead;
-        int truncateCharsAt = nextTruncateChars;
-        int truncateTokensAt = nextTruncateTokens;
-        if (usage >= TRUNCATE_RATIO
-            && (usage >= HARD_PROTECT_RATIO || curTokens >= nextTruncateTokens || curChars >= nextTruncateChars)) {
+        if (usage >= TRUNCATE_RATIO && (prunedThisBoundary || usage >= HARD_PROTECT_RATIO
+            || curTokens >= truncateTokensAt || curChars >= truncateCharsAt)) {
             ContextCompactor.truncateLongToolOutputs(messages, boundary);
             truncateCharsAt = ContextCompactor.totalChars(messages) + charStep;
             truncateTokensAt = ContextCompactor.estimateTokens(messages) + overhead + tokenStep;

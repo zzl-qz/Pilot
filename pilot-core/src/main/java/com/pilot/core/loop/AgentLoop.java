@@ -399,6 +399,12 @@ public final class AgentLoop {
         return this;
     }
 
+    /** 指定超长工具输出溢出目录，便于测试隔离或在无账本模式下保留可恢复落盘句柄。 */
+    public AgentLoop withSpilloverDir(Path dir) {
+        this.toolExecutor.withSpilloverDir(dir);
+        return this;
+    }
+
     /** 确定性钩子：编辑后自动格式化/lint 之类的事情交给配置，不占用模型注意力。 */
     public AgentLoop withHooks(Hooks hooks) {
         Hooks base = hooks == null ? Hooks.none() : hooks;
