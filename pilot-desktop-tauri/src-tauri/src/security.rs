@@ -132,16 +132,19 @@ impl WorkbenchPolicy {
     pub fn local_control_cookie(&self) -> Option<Cookie<'static>> {
         let token = self.control_token.as_deref()?;
         let domain = self.cookie_domain()?;
-        let secure = self.scheme == "https";
-        Some(
-            Cookie::build((LOCAL_CONTROL_COOKIE_NAME, token.to_string()))
-                .domain(domain)
-                .path("/")
-                .http_only(true)
-                .same_site(SameSite::Strict)
-                .secure(secure)
-                .build(),
-        )
+        let mut builder = Cookie::build((LOCAL_CONTROL_COOKIE_NAME, token.to_string()))
+            .domain(domain)
+            .path("/")
+            .http_only(true)
+            .same_site(SameSite::Strict);
+        // Only emit Secure on HTTPS origins. On macOS, wry maps `Some(false)` to
+        // `NSHTTPCookieSecure = "FALSE"`, and Foundation treats ANY presence of that key as
+        // `isSecure == true`, which blocks sending the cookie over http://127.0.0.1 and prevents
+        // HTTP Set-Cookie refreshes from overwriting it.
+        if self.scheme == "https" {
+            builder = builder.secure(true);
+        }
+        Some(builder.build())
     }
 
     /// Fallback one-time bootstrap URL used only if native `set_cookie` fails:
@@ -610,7 +613,8 @@ mod tests {
         assert_eq!(cookie.path(), Some("/"));
         assert_eq!(cookie.http_only(), Some(true));
         assert_eq!(cookie.same_site(), Some(SameSite::Strict));
-        assert_eq!(cookie.secure(), Some(false));
+        // Must remain None (not Some(false)) for HTTP origins so macOS WKWebView never marks it Secure.
+        assert_eq!(cookie.secure(), None);
         assert_eq!(
             http_policy.control_exchange_url().unwrap().as_str(),
             "http://127.0.0.1:9999/?controlToken=guard-secret-xyz"

@@ -8,8 +8,8 @@ use crate::control::{
 };
 use crate::security::{
     sanitize_dropped_paths, sanitize_notification_text, validate_external_http_url,
-    verify_ipc_caller, NavigationDecision, WorkbenchPolicy, MAX_NOTIFICATION_BODY_LEN,
-    MAX_NOTIFICATION_TITLE_LEN,
+    verify_ipc_caller, NavigationDecision, WorkbenchPolicy, LOCAL_CONTROL_COOKIE_NAME,
+    MAX_NOTIFICATION_BODY_LEN, MAX_NOTIFICATION_TITLE_LEN,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -371,6 +371,21 @@ fn create_workbench_window(
         .build()?;
 
     if let Some(cookie) = control_cookie {
+        // Purge stale PILOT_LOCAL_GUARD cookies (including any persisted or mistakenly Secure
+        // entries from older builds) so the freshly injected token is never shadowed or blocked.
+        if let Ok(existing) = window.cookies() {
+            let target_domain = cookie.domain().map(|d| d.trim_start_matches('.').to_ascii_lowercase());
+            for stale in existing {
+                if stale.name() == LOCAL_CONTROL_COOKIE_NAME {
+                    let stale_domain = stale
+                        .domain()
+                        .map(|d| d.trim_start_matches('.').to_ascii_lowercase());
+                    if target_domain.is_none() || stale_domain == target_domain {
+                        let _ = window.delete_cookie(stale);
+                    }
+                }
+            }
+        }
         let target_nav = match window.set_cookie(cookie) {
             Ok(()) => url,
             Err(err) => {
