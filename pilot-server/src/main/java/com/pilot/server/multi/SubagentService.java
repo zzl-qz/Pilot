@@ -1366,11 +1366,15 @@ public class SubagentService {
                         .withSandboxEnabled(binding.sandboxEnabled()).withSandboxMode(binding.sandboxMode()));
             }
         }
-        if (allowSpec && binding.tools().find(ToolNames.RUN_E2E_SPEC).isEmpty()) {
-            E2eSpecRunner runner = SubagentE2eSupport.createRunner(ctx.nesting().e2eSupport(), commandTasks,
-                new SubagentE2eSupport.RunnerRequest(serviceSessionId, subagentRunId, childPaths,
-                    binding.sandboxEnabled(), binding.sandboxMode()));
-            binding.tools().register(new RunE2eSpecTool(childRoot, serviceSessionId, runner));
+        if (allowSpec) {
+            if (binding.tools().find(ToolNames.RUN_E2E_SPEC).isEmpty()) {
+                E2eSpecRunner runner = SubagentE2eSupport.createRunner(ctx.nesting().e2eSupport(), commandTasks,
+                    new SubagentE2eSupport.RunnerRequest(serviceSessionId, subagentRunId, childPaths,
+                        binding.sandboxEnabled(), binding.sandboxMode()));
+                binding.tools().register(new RunE2eSpecTool(childRoot, serviceSessionId, runner));
+            }
+            // 主会话默认延迟加载 run_e2e_spec，但显式授权 E2E 的非只读验证/worker 子代理首轮必须直接可见。
+            binding.tools().enable(List.of(ToolNames.RUN_E2E_SPEC));
         }
     }
 

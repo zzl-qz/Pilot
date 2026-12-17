@@ -624,8 +624,7 @@ class AgentRunTaskControlTest {
             if (tools.size() == 1 && "submit_decision".equals(tools.getFirst().name())) {
                 return new ModelResponse("无效核验结果", List.of());
             }
-            if (tools.stream().anyMatch(tool -> "promote_goal".equals(tool.name()))
-                && mainCalls.getAndIncrement() == 0) {
+            if (mainCalls.getAndIncrement() == 0) {
                 return new ModelResponse("", List.of(new ToolCall("goal", "promote_goal",
                     Map.of("reason", "需要跨轮独立核验", "completion_conditions", List.of("结果经过独立核验")))));
             }

@@ -18,12 +18,10 @@ import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 /** 按调用方指定的优先级查找程序。调用方负责判断候选文件是否可用。 */
 public final class ExecutablePath {
-    private static final Logger LOG = LoggerFactory.getLogger(ExecutablePath.class);
+    // SourceEnvironment 通过 JEP 458 无外部依赖直启时会编译本类，因此只使用 JDK 内置 System.Logger，不能引入 slf4j。
+    private static final System.Logger LOG = System.getLogger(ExecutablePath.class.getName());
     private static final Pattern SEPARATOR = Pattern.compile(Pattern.quote(File.pathSeparator));
 
     private ExecutablePath() {
@@ -50,7 +48,7 @@ public final class ExecutablePath {
                 try {
                     return Stream.of(Path.of(entry));
                 } catch (InvalidPathException e) {
-                    LOG.debug("忽略非法 PATH 条目 ({}): {}", entry, e.getMessage());
+                    LOG.log(System.Logger.Level.DEBUG, () -> "忽略非法 PATH 条目 (" + entry + "): " + e.getMessage());
                     return Stream.empty();
                 }
             });
@@ -165,7 +163,7 @@ public final class ExecutablePath {
         try (Stream<Path> stream = Files.list(versionsDir)) {
             stream.filter(Files::isDirectory).forEach(dirs::add);
         } catch (IOException e) {
-            LOG.debug("扫描 nvm Node 版本目录失败 ({}): {}", versionsDir, e.getMessage());
+            LOG.log(System.Logger.Level.DEBUG, () -> "扫描 nvm Node 版本目录失败 (" + versionsDir + "): " + e.getMessage());
             return List.of();
         }
         dirs.sort(Comparator.comparing((Path p) -> parseSemverKey(p.getFileName().toString())).reversed());
@@ -203,7 +201,7 @@ public final class ExecutablePath {
         try {
             return Files.readString(aliasFile, StandardCharsets.UTF_8).strip();
         } catch (IOException e) {
-            LOG.debug("读取 nvm 默认别名失败 ({}): {}", aliasFile, e.getMessage());
+            LOG.log(System.Logger.Level.DEBUG, () -> "读取 nvm 默认别名失败 (" + aliasFile + "): " + e.getMessage());
             return "";
         }
     }
@@ -215,7 +213,7 @@ public final class ExecutablePath {
         try {
             return Path.of(homeDir.strip());
         } catch (InvalidPathException e) {
-            LOG.debug("忽略非法用户主目录路径 ({}): {}", homeDir, e.getMessage());
+            LOG.log(System.Logger.Level.DEBUG, () -> "忽略非法用户主目录路径 (" + homeDir + "): " + e.getMessage());
             return null;
         }
     }

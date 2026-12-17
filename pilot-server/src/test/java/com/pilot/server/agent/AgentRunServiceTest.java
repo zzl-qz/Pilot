@@ -551,27 +551,47 @@ class AgentRunServiceTest {
     }
 
     /**
-     * 普通 run 必须真的把 spawn_agent 声明给模型：工具注册发生在提示词组装之后，
-     * 任何一侧漏改都会让「子代理从没触发」变成默认状态。
+     * 普通 run 首轮保持精简核心工具面（spawn_agent 延迟至 enable_tools 按需激活），
+     * 显式协同模式（如 /boost）首轮直接暴露 spawn_agent 并注入子代理协同指引。
      */
     @Test
     void normalRunsExposeSpawnAgentAndItsGuidance() throws Exception {
-        CopyOnWriteArrayList<List<ToolDefinition>> toolSets = new CopyOnWriteArrayList<>();
-        CopyOnWriteArrayList<List<Message>> requests = new CopyOnWriteArrayList<>();
-        ModelClient model = (messages, tools) -> {
-            requests.add(messages);
-            toolSets.add(tools);
-            return done();
+        CopyOnWriteArrayList<List<ToolDefinition>> normalToolSets = new CopyOnWriteArrayList<>();
+        AtomicInteger normalCalls = new AtomicInteger();
+        ModelClient normalModel = (messages, tools) -> {
+            normalToolSets.add(tools);
+            return normalCalls.getAndIncrement() == 0
+                ? new ModelResponse("",
+                    List.of(new ToolCall("open-spawn", "enable_tools", Map.of("names", List.of("spawn_agent")))))
+                : done();
         };
 
-        try (Fixture fixture = new Fixture(model, 8)) {
+        try (Fixture fixture = new Fixture(normalModel, 8)) {
             fixture.start();
             fixture.awaitFinished("COMPLETED");
 
-            List<String> names = toolSets.getFirst().stream().map(ToolDefinition::name).toList();
-            assertTrue(names.contains("spawn_agent"), "普通 run 应向模型暴露 spawn_agent：" + names);
-            String system = requests.getFirst().getFirst().content();
-            assertTrue(system.contains("子代理协同"), "工具可见时系统提示词应带子代理使用场景");
+            List<String> firstTurnNames = normalToolSets.getFirst().stream().map(ToolDefinition::name).toList();
+            assertFalse(firstTurnNames.contains("spawn_agent"), "普通 run 首轮应延迟加载 spawn_agent：" + firstTurnNames);
+            List<String> secondTurnNames = normalToolSets.get(1).stream().map(ToolDefinition::name).toList();
+            assertTrue(secondTurnNames.contains("spawn_agent"),
+                "普通 run 通过 enable_tools 激活后应暴露 spawn_agent：" + secondTurnNames);
+        }
+
+        CopyOnWriteArrayList<List<ToolDefinition>> boostToolSets = new CopyOnWriteArrayList<>();
+        CopyOnWriteArrayList<List<Message>> boostRequests = new CopyOnWriteArrayList<>();
+        ModelClient boostModel = (messages, tools) -> {
+            boostRequests.add(messages);
+            boostToolSets.add(tools);
+            return done();
+        };
+        try (Fixture fixture = new Fixture(boostModel, 8)) {
+            fixture.startWithSkill("/boost 并行调研并修改", null);
+            fixture.awaitFinished("COMPLETED");
+
+            List<String> names = boostToolSets.getFirst().stream().map(ToolDefinition::name).toList();
+            assertTrue(names.contains("spawn_agent"), "/boost 协同 run 首轮应直接向模型暴露 spawn_agent：" + names);
+            String system = boostRequests.getFirst().getFirst().content();
+            assertTrue(system.contains("子代理协同"), "协同模式工具可见时系统提示词应带子代理使用场景");
         }
     }
 
@@ -795,7 +815,7 @@ class AgentRunServiceTest {
         }
     }
 
-    /** 同会话里工作区变了要再补一份快照，否则模型拿着过期的分支名继续干活。 */
+    /** 同会话里普通文件增改不重复注入快照（保护 KV 缓存），工作区构建/分支等结构变化时才补一份新快照。 */
     @Test
     void appendsAnotherSnapshotWhenTheWorkspaceChangesMidSession() throws Exception {
         CopyOnWriteArrayList<List<Message>> requests = new CopyOnWriteArrayList<List<Message>>();
@@ -808,19 +828,28 @@ class AgentRunServiceTest {
             fixture.start();
             fixture.awaitFinished("COMPLETED");
 
+            // 仅新增普通文件不改变构建方式，不应重复追加「## 仓库现状」
             Files.writeString(workspace.resolve("added-later.txt"), "evidence");
             String secondRun = fixture.service.claimRun(fixture.sessionId).orElseThrow();
-            fixture.service.start(fixture.sessionId, secondRun, "第二个任务");
+            fixture.service.start(fixture.sessionId, secondRun, "普通改动任务");
             fixture.awaitFinished("COMPLETED");
 
             assertEquals(1, snapshotCount(requests.get(0)), "首条请求注入一份快照");
-            List<Message> second = requests.get(1);
-            assertEquals(2, snapshotCount(second), "工作区变了要补一份新快照");
-            List<String> snapshots = second.stream().filter(message -> "user".equals(message.role()))
+            assertEquals(1, snapshotCount(requests.get(1)), "仅新增普通文件不应重复追加仓库现状");
+
+            // 新增构建描述文件改变工作区构建方式，应追加一份新快照
+            Files.writeString(workspace.resolve("pom.xml"), "<project/>");
+            String thirdRun = fixture.service.claimRun(fixture.sessionId).orElseThrow();
+            fixture.service.start(fixture.sessionId, thirdRun, "第二个任务");
+            fixture.awaitFinished("COMPLETED");
+
+            List<Message> third = requests.get(2);
+            assertEquals(2, snapshotCount(third), "工作区构建结构变了要补一份新快照");
+            List<String> snapshots = third.stream().filter(message -> "user".equals(message.role()))
                 .map(Message::content).filter(content -> content.startsWith("## 仓库现状")).toList();
             assertTrue(snapshots.getLast().contains("构建："), "新快照仍要带构建方式：" + snapshots.getLast());
             assertTrue(
-                second.stream().anyMatch(message -> "user".equals(message.role()) && "第二个任务".equals(message.content())),
+                third.stream().anyMatch(message -> "user".equals(message.role()) && "第二个任务".equals(message.content())),
                 "本步输入仍在快照之后");
         }
     }
