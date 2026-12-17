@@ -121,6 +121,19 @@ class CacheWireTest {
         assertEquals(first, again);
         assertNotEquals(first, other);
         assertFalse(first.contains("session-a"));
+
+        // 通用 OpenAI 兼容中转（provider=generic）运行 gpt-6-sol 时同样发送稳定 prompt_cache_key，显式禁缓存时不发
+        var relay = new OpenAiCompatibleModelClient(HttpClient.newHttpClient(), new JsonMapper(),
+            URI.create("https://relay.example.test/v1"), "test", "gpt-6-sol");
+        String relayKey = ModelRequestScope.within("main", "session-a", false,
+            () -> relay.requestBody(List.of(), List.of(), true).get("prompt_cache_key").toString());
+        assertEquals(first, relayKey);
+        var relayDisabled = new OpenAiCompatibleModelClient(HttpClient.newHttpClient(), new JsonMapper(),
+            URI.create("https://relay.example.test/v1"), "test", "gpt-6-sol")
+            .withProfile(ModelProfile.resolve(URI.create("https://relay.example.test/v1"), "gpt-6-sol", "auto",
+                ModelProfile.CACHE_NONE, "", null, null, "short", null));
+        assertFalse(ModelRequestScope.within("main", "session-a", false,
+            () -> relayDisabled.requestBody(List.of(), List.of(), true).containsKey("prompt_cache_key")));
     }
 
     /**

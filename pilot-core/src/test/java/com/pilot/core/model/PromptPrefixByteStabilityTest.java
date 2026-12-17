@@ -9,6 +9,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -16,8 +18,10 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import com.pilot.core.event.ToolCompleted;
 import com.pilot.core.loop.AgentLoop;
@@ -382,6 +386,162 @@ class PromptPrefixByteStabilityTest {
         assertFalse(result.conversation().stream().anyMatch(Message::isEphemeralRuntimeContext), "瞬态尾部上下文绝不能进入持久化会话历史");
     }
 
+    @Test
+    void tenTurnGpt6SolRunKeepsSystemPrefixCacheKeyAndSpilledOutputsByteIdentical(@TempDir Path spillDir)
+        throws Exception {
+        ModelProfile gpt6Sol = ModelProfile.resolve(OPENAI_RESP_URI, "gpt-6-sol", "openai", ModelProfile.AUTO, "", true,
+            null, ModelProfile.COMPACTION_SHORT, null);
+        OpenAiResponsesModelClient responsesEncoder = new OpenAiResponsesModelClient(http, mapper, OPENAI_RESP_URI,
+            "key", "gpt-6-sol", Duration.ofSeconds(10), gpt6Sol, Set.of());
+        OpenAiCompatibleModelClient chatEncoder =
+            new OpenAiCompatibleModelClient(http, mapper, OPENAI_CHAT_URI, "key", "gpt-6-sol").withProfile(gpt6Sol);
+        AnthropicMessagesModelClient anthropicEncoder = new AnthropicMessagesModelClient(http, mapper, ANTHROPIC_URI,
+            "key", "claude-sonnet-4-6", Duration.ofSeconds(10), anthropicExplicit, Set.of());
+
+        String bigFile = "line-code-payload-0123456789\n".repeat(650);
+        String bigSearch = "src/App.java:42: match-entry-payload\n".repeat(450);
+        String bigCmd = "任务ID: cmd_9\n状态: COMPLETED\n退出码: 0\n命令: mvn test\n输出:\n"
+            + "[INFO] test-progress-line-0123456789\n".repeat(420)
+            + "Tests run: 24, Failures: 0\n[INFO] BUILD SUCCESS\n";
+        ToolRegistry registry = buildTenTurnRegistry(bigFile, bigSearch, bigCmd);
+
+        List<JsonNode> respBodies = new ArrayList<>();
+        List<JsonNode> chatBodies = new ArrayList<>();
+        List<JsonNode> anthBodies = new ArrayList<>();
+        List<List<Message>> rawRequests = new ArrayList<>();
+        List<RequestReport> reports = new ArrayList<>();
+        ModelClient scripted = new ModelClient() {
+            private int turn;
+
+            @Override
+            public ModelProfile profile() {
+                return gpt6Sol;
+            }
+
+            @Override
+            public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools) {
+                rawRequests.add(List.copyOf(messages));
+                respBodies.add(canonicalNode(responsesEncoder.requestBody(messages, tools, true)));
+                chatBodies.add(canonicalNode(chatEncoder.requestBody(messages, tools, true)));
+                anthBodies.add(canonicalNode(anthropicEncoder.requestBody(messages, tools, true)));
+                return scriptedTenTurnResponse(++turn);
+            }
+        };
+
+        String systemPrompt = "静态系统主指令：严格不可变前缀\n\n" + ContextComposition.DYNAMIC_SYSTEM_BOUNDARY + "\n技能目录：- audit";
+        AtomicReference<String> frozenTaskCtx = new AtomicReference<>("当前工作区：roverSuite\n今天：2026-12-17");
+        MeteredModelClient metered = new MeteredModelClient(scripted, "ses-10turn", "main", List.of(), reports::add);
+        AgentLoop loop = new AgentLoop(metered, registry, new PolicyPermissionGate(PermissionMode.AUTO),
+            new AgentLoop.Config(14, 0, 12, systemPrompt, List::of, 200_000, false)).withSpilloverDir(spillDir)
+            .withTaskContext(frozenTaskCtx::get)
+            .withInitialPhaseHint("<candidate-targets>\n- src/Big.java\n</candidate-targets>", Set.of("src/Big.java"))
+            .withScopedRules(paths -> paths.isEmpty() ? "" : "遵循 roverSuite 规范");
+
+        AgentLoop.Result result = loop.run("执行 10 轮开发与验证任务", List.of(), ignored -> {
+        });
+        assertNull(result.failureCode());
+        assertTenTurnPrefixInvariants(respBodies, chatBodies, anthBodies, rawRequests, reports);
+        assertTenTurnSpilloverInvariants(rawRequests.getLast(), spillDir, bigFile, bigSearch, bigCmd);
+    }
+
+    private ToolRegistry buildTenTurnRegistry(String bigFile, String bigSearch, String bigCmd) {
+        ToolRegistry registry = new ToolRegistry();
+        registry.register(stubTool(ToolNames.READ_FILE, "读文件", bigFile));
+        registry.register(stubTool(ToolNames.SEARCH_TEXT, "搜代码", bigSearch));
+        registry.register(stubTool(ToolNames.RUN_COMMAND, "跑命令", bigCmd));
+        registry.register(stubTool(ToolNames.MANAGE_SERVICE, "管理本地服务", "service=web status=RUNNING port=3000"));
+        registry.register(stubTool(ToolNames.UPDATE_PLAN, "更新计划", "计划已更新（2/4 完成）"));
+        registry.register(new EnableToolsTool(registry));
+        registry.registerDeferred(stubTool("git_diff", "查看 git 差异", "diff --git a/App.java b/App.java"));
+        return registry;
+    }
+
+    private static ModelResponse scriptedTenTurnResponse(int turn) {
+        return switch (turn) {
+            case 1 -> new ModelResponse("", List.of(new ToolCall("c1", ToolNames.UPDATE_PLAN, Map.of("step", "1"))));
+            case 2 ->
+                new ModelResponse("", List.of(new ToolCall("c2", ToolNames.READ_FILE, Map.of("path", "src/Big.java"))));
+            case 3 ->
+                new ModelResponse("", List.of(new ToolCall("c3", ToolNames.SEARCH_TEXT, Map.of("pattern", "match"))));
+            case 4 ->
+                new ModelResponse("", List.of(new ToolCall("c4", ToolNames.MANAGE_SERVICE, Map.of("action", "start"))));
+            case 5 -> new ModelResponse("",
+                List.of(new ToolCall("c5", ToolNames.RUN_COMMAND, Map.of("command", "mvn test"))));
+            case 6 -> new ModelResponse("", List.of(new ToolCall("c6", ToolNames.UPDATE_PLAN, Map.of("step", "2"))));
+            case 7 -> new ModelResponse("",
+                List.of(new ToolCall("c7", EnableToolsTool.NAME, Map.of("names", List.of("git_diff")))));
+            case 8 -> new ModelResponse("", List.of(new ToolCall("c8", "git_diff", Map.of())));
+            case 9 -> new ModelResponse("", List.of(new ToolCall("c9", ToolNames.UPDATE_PLAN, Map.of("step", "3"))));
+            default -> new ModelResponse("10 轮验证全部完成", List.of());
+        };
+    }
+
+    private static void assertTenTurnPrefixInvariants(List<JsonNode> respBodies, List<JsonNode> chatBodies,
+        List<JsonNode> anthBodies, List<List<Message>> rawRequests, List<RequestReport> reports) {
+        assertEquals(10, respBodies.size(), "应完整跑满 10 轮模型调用");
+        String expectedCacheKey = respBodies.getFirst().path("prompt_cache_key").asString();
+        assertTrue(expectedCacheKey.startsWith("pilot-"), "gpt-6-sol 必须发送非空 prompt_cache_key");
+
+        int coreToolCount = respBodies.getFirst().path("tools").size();
+        for (int t = 0; t < 10; t++) {
+            JsonNode resp = respBodies.get(t);
+            JsonNode chat = chatBodies.get(t);
+            JsonNode anth = anthBodies.get(t);
+            assertZeroByteDrift(respBodies.getFirst().path("input").get(0), resp.path("input").get(0),
+                "Responses system T1→T" + (t + 1));
+            assertZeroByteDrift(chatBodies.getFirst().path("messages").get(0), chat.path("messages").get(0),
+                "Chat system T1→T" + (t + 1));
+            assertZeroByteDrift(anthBodies.getFirst().path("system"), anth.path("system"),
+                "Anthropic system T1→T" + (t + 1));
+            assertEquals(expectedCacheKey, resp.path("prompt_cache_key").asString(), "Responses cache key T" + (t + 1));
+            assertEquals(expectedCacheKey, chat.path("prompt_cache_key").asString(), "Chat cache key T" + (t + 1));
+            assertArrayPrefixZeroByteDrift(respBodies.getFirst().path("tools"), resp.path("tools"), coreToolCount,
+                "Responses core tools T" + (t + 1));
+            assertArrayPrefixZeroByteDrift(chatBodies.getFirst().path("tools"), chat.path("tools"), coreToolCount,
+                "Chat core tools T" + (t + 1));
+        }
+
+        for (int t = 1; t < 7; t++) {
+            assertZeroByteDrift(respBodies.get(0).path("tools"), respBodies.get(t).path("tools"),
+                "Responses tools unchanged T1→T" + (t + 1));
+        }
+        assertEquals(coreToolCount + 1, respBodies.get(7).path("tools").size());
+        assertEquals("git_diff", respBodies.get(7).path("tools").get(coreToolCount).path("name").asString());
+        for (int t = 8; t < 10; t++) {
+            assertZeroByteDrift(respBodies.get(7).path("tools"), respBodies.get(t).path("tools"),
+                "Responses tools stable after enable T8→T" + (t + 1));
+        }
+
+        for (int t = 1; t < 10; t++) {
+            int prevStableLen = stableMessageCount(rawRequests.get(t - 1));
+            assertArrayPrefixZeroByteDrift(respBodies.get(t - 1).path("input"), respBodies.get(t).path("input"),
+                prevStableLen, "Responses history prefix T" + t + "→T" + (t + 1));
+        }
+        assertEquals("initial", reports.get(0).prefix().change());
+        for (int t = 1; t < 10; t++) {
+            String expected = (t == 7) ? "tools_changed" : "append_only";
+            assertEquals(expected, reports.get(t).prefix().change(), "Turn " + (t + 1) + " prefix change");
+        }
+    }
+
+    private static void assertTenTurnSpilloverInvariants(List<Message> finalTurn, Path spillDir, String bigFile,
+        String bigSearch, String bigCmd) throws Exception {
+        long maxToolLen =
+            finalTurn.stream().filter(m -> "tool".equals(m.role())).mapToInt(m -> m.content().length()).max().orElse(0);
+        assertTrue(maxToolLen <= 7_800, "所有工具输出首写定型后必须 <= 7800 字符，实际 " + maxToolLen);
+        assertEquals(bigFile, Files.readString(spillDir.resolve("run").resolve("read_file-c2.txt")));
+        assertEquals(bigSearch, Files.readString(spillDir.resolve("run").resolve("search_text-c3.txt")));
+        assertEquals(bigCmd, Files.readString(spillDir.resolve("run").resolve("run_command-c5.txt")));
+    }
+
+    private static int stableMessageCount(List<Message> messages) {
+        int end = messages.size();
+        while (end > 0 && messages.get(end - 1).isEphemeralRuntimeContext()) {
+            end--;
+        }
+        return end;
+    }
+
     private void verifyAnthropic(ModelProfile profile, boolean explicit, List<Message> turn1, List<Message> turn2,
         List<Message> turn3AssistantTail, List<ToolDefinition> tools) {
         JsonNode b1 = anthropicNode(profile, turn1, tools);
@@ -564,6 +724,10 @@ class PromptPrefixByteStabilityTest {
     }
 
     private static Tool stubTool(String name, String description) {
+        return stubTool(name, description, "ok");
+    }
+
+    private static Tool stubTool(String name, String description, String output) {
         return new Tool() {
             @Override
             public String name() {
@@ -587,7 +751,7 @@ class PromptPrefixByteStabilityTest {
 
             @Override
             public String execute(Map<String, Object> args) {
-                return "ok";
+                return output;
             }
         };
     }

@@ -465,7 +465,10 @@ public final class OpenAiResponsesModelClient implements ModelClient {
         }
         body.put("input", input);
         addReasoningOptions(body, scope);
-        if (profile.cacheKey() && !scope.cacheGroup().isBlank()) {
+        ModelProfile activeProfile = profile();
+        if (!deepSeek && !ModelProfile.CACHE_NONE.equals(activeProfile.cacheMode())
+            && !parameters.disabled("prompt_cache_key") && !scope.cacheGroup().isBlank()
+            && (activeProfile.cacheKey() || ModelProfile.supportsOpenAiCacheKey(model))) {
             body.put("prompt_cache_key", ModelHttp.promptCacheKey(scope.cacheGroup()));
         }
         if (!toolsDisabled) {

@@ -205,6 +205,66 @@ class OpenAiResponsesModelClientTest {
     }
 
     @Test
+    void gpt6SolSendsStablePromptCacheKeyOnBothOfficialAndResponsesRelayAndDegradesOn400() throws Exception {
+        ModelProfile official = ModelProfile.resolve(URI.create("https://api.openai.com/v1"), "gpt-6-sol", "auto",
+            "auto", "", null, null, "short", null);
+        ModelProfile relay = ModelProfile.resolve(URI.create("https://relay.example.test/v1"), "gpt-6-sol", "auto",
+            "auto", "", null, null, "short", null);
+        ModelProfile cacheDisabled = ModelProfile.resolve(URI.create("https://relay.example.test/v1"), "gpt-6-sol",
+            "auto", ModelProfile.CACHE_NONE, "", null, null, "short", null);
+        List<ToolDefinition> defs = List.of(new ToolDefinition("read_file", "Read", Map.of("type", "object")));
+
+        OpenAiResponsesModelClient officialClient = new OpenAiResponsesModelClient(HttpClient.newHttpClient(), mapper,
+            URI.create("https://api.openai.com/v1/responses"), "key", "gpt-6-sol", Duration.ofSeconds(10), official);
+        OpenAiResponsesModelClient relayClient = new OpenAiResponsesModelClient(HttpClient.newHttpClient(), mapper,
+            URI.create("https://relay.example.test/v1/responses"), "key", "gpt-6-sol", Duration.ofSeconds(10), relay);
+        OpenAiResponsesModelClient disabledClient = new OpenAiResponsesModelClient(HttpClient.newHttpClient(), mapper,
+            URI.create("https://relay.example.test/v1/responses"), "key", "gpt-6-sol", Duration.ofSeconds(10),
+            cacheDisabled);
+
+        String officialKey = ModelRequestScope.within("main", "ses-gpt6", false, () -> String
+            .valueOf(officialClient.requestBody(List.of(Message.user("hi")), defs).get("prompt_cache_key")));
+        String relayKey = ModelRequestScope.within("main", "ses-gpt6", false,
+            () -> String.valueOf(relayClient.requestBody(List.of(Message.user("hi")), defs).get("prompt_cache_key")));
+        Map<String, Object> disabledBody = ModelRequestScope.within("main", "ses-gpt6", false,
+            () -> disabledClient.requestBody(List.of(Message.user("hi")), defs));
+
+        assertTrue(officialKey.startsWith("pilot-"), officialKey);
+        assertEquals(officialKey, relayKey, "gpt-6-sol 经由 Responses 中转也必须发送一致的 prompt_cache_key");
+        assertFalse(disabledBody.containsKey("prompt_cache_key"), "显式禁用缓存时不得发送 prompt_cache_key");
+
+        List<String> bodies = new ArrayList<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/responses", exchange -> {
+            String raw = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            bodies.add(raw);
+            boolean rejected = raw.contains("prompt_cache_key");
+            String payload = rejected ? "{\"error\":{\"message\":\"Unknown parameter: 'prompt_cache_key'\"}}"
+                : "{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}],\"usage\":{\"input_tokens\":10,\"output_tokens\":2}}";
+            byte[] bytes = payload.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(rejected ? 400 : 200, bytes.length);
+            try (var out = exchange.getResponseBody()) {
+                out.write(bytes);
+            }
+        });
+        server.start();
+        try {
+            URI endpoint = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/v1/responses");
+            OpenAiResponsesModelClient retryingRelay = new OpenAiResponsesModelClient(HttpClient.newHttpClient(),
+                mapper, endpoint, "key", "gpt-6-sol", Duration.ofSeconds(10), relay);
+            MeteredModelClient metered = new MeteredModelClient(retryingRelay, "ses-relay", "main", List.of(), r -> {
+            });
+            assertEquals("ok", metered.chat(List.of(Message.user("hello")), defs).content());
+            assertEquals(2, bodies.size());
+            assertTrue(bodies.get(0).contains("prompt_cache_key"));
+            assertFalse(bodies.get(1).contains("prompt_cache_key"));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void streamsSseTextReasoningEncryptedItemsToolCallsAndReplaysReasoningInCurrentTurn() throws Exception {
         AtomicReference<String> requestBody = new AtomicReference<>();
         String sse =

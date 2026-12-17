@@ -223,7 +223,11 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
                 body.put("tool_choice", "auto");
             }
         }
-        if (profile().cacheKey() && !ModelRequestScope.current().cacheGroup().isBlank()) {
+        ModelProfile activeProfile = profile();
+        if (!ModelProfile.CACHE_NONE.equals(activeProfile.cacheMode()) && !parameters.disabled("prompt_cache_key")
+            && !ModelRequestScope.current().cacheGroup().isBlank()
+            && (activeProfile.cacheKey() || (ModelProfile.PROVIDER_GENERIC.equals(activeProfile.provider())
+                && ModelProfile.supportsOpenAiCacheKey(model)))) {
             body.put("prompt_cache_key", ModelHttp.promptCacheKey(ModelRequestScope.current().cacheGroup()));
         }
         boolean disabled = ModelRequestScope.current().toolsDisabled();

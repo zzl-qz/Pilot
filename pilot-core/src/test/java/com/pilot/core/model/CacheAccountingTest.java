@@ -122,8 +122,14 @@ class CacheAccountingTest {
             null, "short", null);
         var recent = ModelProfile.resolve(URI.create("https://api.openai.com/v1"), "gpt-5.6", "auto", "auto", "", null,
             null, "short", null);
+        var gpt6 = ModelProfile.resolve(URI.create("https://api.openai.com/v1"), "gpt-6-sol", "auto", "auto", "", null,
+            null, "short", null);
+        var nonOpenAi = ModelProfile.resolve(URI.create("https://api.openai.com/v1"), "custom-model", "auto", "auto",
+            "", null, null, "short", null);
         assertTrue(old.cacheKey());
-        assertFalse(recent.cacheKey());
+        assertTrue(recent.cacheKey());
+        assertTrue(gpt6.cacheKey());
+        assertFalse(nonOpenAi.cacheKey());
     }
 
     @Test

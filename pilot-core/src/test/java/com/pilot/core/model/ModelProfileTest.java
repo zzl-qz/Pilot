@@ -52,15 +52,18 @@ class ModelProfileTest {
         assertEquals("glm", auto("https://api.z.ai/api/paas/v4").provider());
         assertEquals("glm", auto("https://open.bigmodel.cn/api/coding/paas/v4").provider());
         assertEquals("generic", auto("https://api.z.ai.example.test/api/paas/v4").provider());
-        for (String name : List.of("gpt-5.5", "gpt-6", "gpt-6.2", "gpt-5.3-codex")) {
+        for (String name : List.of("gpt-5.5", "gpt-5.6", "gpt-6", "gpt-6-sol", "gpt-6.2", "gpt-5.3-codex",
+            "codex-mini")) {
             ModelProfile direct = ModelProfile.resolve(URI.create("https://api.openai.com/v1"), name, "auto", "auto",
                 "", null, null, null, null);
             ModelProfile relay = ModelProfile.resolve(URI.create("https://relay.example.test/v1"), name, "auto", "auto",
                 "", null, null, null, null);
-            assertEquals(name.startsWith("gpt-5."), direct.cacheKey(), name);
+            assertTrue(direct.cacheKey(), name);
             Assertions.assertTrue(direct.streamUsage(), name);
             Assertions.assertFalse(relay.cacheKey() || relay.streamUsage(), name);
         }
+        assertFalse(ModelProfile.supportsOpenAiCacheKey("alias-gpt-6"));
+        assertTrue(ModelProfile.supportsOpenAiCacheKey("openai/gpt-6-sol"));
     }
 
     @Test

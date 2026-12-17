@@ -102,13 +102,43 @@ public record ModelProfile(String provider, String model, String cacheMode, Stri
         }
         Checks.isTrue(Set.of(COMPACTION_SHORT, COMPACTION_PREFIX, COMPACTION_LOCAL).contains(compact),
             () -> new IllegalArgumentException("不支持的压缩策略"));
-        boolean key = actual.equals(PROVIDER_OPENAI) && model != null
-            && model.matches("(?:gpt-4.*|gpt-5(?:[.][0-5])?(?:-.*)?|o[134].*)");
+        boolean key = actual.equals(PROVIDER_OPENAI) && supportsOpenAiCacheKey(model);
         boolean defaultStreamUsage = actual.equals(PROVIDER_OPENAI) || actual.equals(PROVIDER_DEEPSEEK)
             || (!actual.equals(PROVIDER_ANTHROPIC) && !actual.equals(PROVIDER_ANTHROPIC_COMPATIBLE)
                 && !actual.equals(PROVIDER_GEMINI) && STREAM_USAGE_GATEWAYS.contains(host));
         return new ModelProfile(actual, model == null ? "" : model, mode, lifetime,
             instructionMessages == null ? actual.equals(PROVIDER_OPENAI) : instructionMessages,
             streamUsage == null ? defaultStreamUsage : streamUsage, key && !mode.equals(CACHE_NONE), compact, pricing);
+    }
+
+    /**
+     * 判断模型名是否属于支持 OpenAI {@code prompt_cache_key} 路由亲和的模型家族
+     * （覆盖 GPT-4/5/6、o1/o3/o4 与 Codex 系列，忽略大小写及 {@code openai/} 前缀）。
+     */
+    public static boolean supportsOpenAiCacheKey(String model) {
+        if (model == null || model.isBlank()) {
+            return false;
+        }
+        String normalized = model.strip().toLowerCase(Locale.ROOT);
+        if (normalized.startsWith("openai/")) {
+            normalized = normalized.substring("openai/".length());
+        }
+        if (normalized.startsWith("gpt-4") || normalized.startsWith("gpt-5") || normalized.startsWith("gpt-6")) {
+            return true;
+        }
+        if (normalized.startsWith("codex")) {
+            return normalized.length() == 5 || isModelDelimiter(normalized.charAt(5));
+        }
+        if (normalized.length() >= 2 && normalized.charAt(0) == 'o') {
+            char gen = normalized.charAt(1);
+            if (gen == '1' || gen == '3' || gen == '4') {
+                return normalized.length() == 2 || isModelDelimiter(normalized.charAt(2));
+            }
+        }
+        return false;
+    }
+
+    private static boolean isModelDelimiter(char c) {
+        return c == '-' || c == '.' || c == '_';
     }
 }
