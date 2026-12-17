@@ -268,6 +268,17 @@ class SkillServiceTest {
         assertEquals(SkillSource.USER, catalog.find("claude-global").orElseThrow().manifest().source());
         assertEquals("来自 Pilot 用户库。", catalog.find("shared-skill").orElseThrow().manifest().description(),
             "Pilot 自身用户目录应优先于 ~/.agents/skills");
+        assertFalse(compatEnabled.isEager(catalog.find("ego-browser").orElseThrow().manifest()),
+            "外部兼容目录技能默认按需发现，不得在首轮常驻展开");
+        assertFalse(compatEnabled.isEager(catalog.find("claude-global").orElseThrow().manifest()),
+            "外部 ~/.claude/skills 技能默认按需发现，不得在首轮常驻展开");
+        assertTrue(compatEnabled.isEager(catalog.find("shared-skill").orElseThrow().manifest()),
+            "Pilot 自身用户目录技能仍保持默认常驻");
+        String catalogText = compatEnabled.catalogText(catalog);
+        assertFalse(catalogText.contains("- ego-browser："), "首轮技能目录不得展开外部 ego-browser 描述");
+        assertFalse(catalogText.contains("- claude-global："), "首轮技能目录不得展开外部 claude-global 描述");
+        assertTrue(catalogText.contains("- shared-skill："), catalogText);
+        assertTrue(catalogText.contains("本机兼容目录另有 2 个扩展技能未预加载"), catalogText);
         assertFalse(compatEnabled.uninstall(workspace.toString(), "claude-global", "user"),
             "卸载用户技能不得误删外部 ~/.claude/skills 中的全局技能");
 

@@ -31,24 +31,24 @@ import com.pilot.kit.util.Checks;
 public final class ToolRegistry implements AutoCloseable {
     private static final org.slf4j.Logger LOGGER = org.slf4j.LoggerFactory.getLogger(ToolRegistry.class);
     /**
-     * 低频与按需工具不进首轮请求的 schema，保持日常高频原语在首轮稳定可调用、低频工具按需激活，
-     * 既避免日常文件/Git/命令状态激活中途打破 KV 前缀缓存，又防止冷门工具撑大首轮上下文。
+     * 低频与按需工具不进首轮请求的 schema，保持日常高频正交原语（含 {@code manage_service}）在首轮稳定可调用、
+     * 低频工具按需激活，既保护 KV 前缀缓存，又防止冷门工具撑大首轮上下文。
      */
     private static final Set<String> DEFERRED = Set.of(ToolNames.OFFICE, ToolNames.BROWSER, ToolNames.BROWSER_AGENT,
-        ToolNames.PREPARE_RUNTIME, "local_resources", "publish_artifact", "mcp_tools", "mcp_call", "remember",
-        "read_memory", "lsp", "command_tasks", ToolNames.COMMAND_INPUT, "propose_skill", "install_skill",
+        ToolNames.RUN_E2E_SPEC, ToolNames.PROMOTE_GOAL, ToolNames.PREPARE_RUNTIME, "local_resources",
+        "publish_artifact", "mcp_tools", "mcp_call", "remember", "read_memory", "lsp", "command_tasks",
+        ToolNames.COMMAND_LOGS, ToolNames.COMMAND_INPUT, ToolNames.STOP_COMMAND, "propose_skill", "install_skill",
         ToolNames.SEND_AGENT_MESSAGE, ToolNames.WAIT_AGENTS, ToolNames.CLOSE_AGENT, ToolNames.MERGE_AGENT_WORKTREE,
         ToolNames.COORDINATE_SESSION, ToolNames.DELEGATE_SESSION, ToolNames.SWARM_BOARD, ToolNames.RUN_PIPELINE,
         ToolNames.MAP_REDUCE, ToolNames.SEARCH_HISTORY, ToolNames.SEARCH_MEMORY, "read_task_history",
         "workspace_overview", "process_list", "read_attachment");
 
     /**
-     * 主会话首轮延迟、但受 {@code AgentScope} 显式白名单约束的子代理与 review 模式仍可直接使用的低频工作区/搜索工具。
+     * 主会话首轮延迟、但受 {@code AgentScope} 显式白名单约束的子代理与 review 模式仍可直接使用的工作区/搜索/扩展编辑工具。
      * 由主会话装配层通过 {@link #registerDeferred(Tool)} 登记，避免影响无 {@code enable_tools} 的窄白名单子代理。
      */
     public static final Set<String> SESSION_DEFERRED =
-        Set.of(ToolNames.GIT_BRANCH, ToolNames.GIT_COMMIT, ToolNames.GIT_STASH, ToolNames.READ_SYMBOL,
-            ToolNames.IMPACT_RADIUS, ToolNames.ANCHORED_EDIT, ToolNames.WEB_SEARCH, ToolNames.WEB_FETCH);
+        CoreToolExposure.sessionDeferred(CoreToolExposure.EditMode.EDIT_AND_CREATE);
     private final Set<String> deferredNames = ConcurrentHashMap.newKeySet();
     private final ConcurrentMap<String, Tool> tools = new ConcurrentHashMap<>();
     private volatile Supplier<List<String>> declarationDenials = List::of;

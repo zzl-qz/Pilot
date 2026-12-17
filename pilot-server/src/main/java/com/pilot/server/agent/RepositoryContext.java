@@ -62,6 +62,8 @@ final class RepositoryContext {
         this.lintGateEnabled = lintGateEnabled == null ? properties::lintGateEnabledValue : lintGateEnabled;
     }
 
+    private static final String BRIEF_HEADER_PREFIX = "## 仓库现状";
+
     List<Message> withRepositoryBrief(List<Message> history, String workspace, String sessionId) {
         if (!properties.repositoryBriefEnabled()) {
             return history;
@@ -85,10 +87,42 @@ final class RepositoryContext {
         if (brief.isEmpty()) {
             return history;
         }
+        // 服务重启后内存 sessionBriefs 为空：检查历史中是否已注入结构等价的仓库现状，避免跨重启/多轮重复追加破坏 KV 前缀缓存。
+        String latestExisting = latestBriefInHistory(history);
+        if (latestExisting != null && sameStructuralBrief(latestExisting, brief)) {
+            sessionBriefs.put(sessionId, fingerprint);
+            return history;
+        }
         sessionBriefs.put(sessionId, fingerprint);
         List<Message> seeded = new ArrayList<>(history);
         seeded.add(Message.user(brief));
         return List.copyOf(seeded);
+    }
+
+    private static String latestBriefInHistory(List<Message> history) {
+        if (history == null || history.isEmpty()) {
+            return null;
+        }
+        for (int i = history.size() - 1; i >= 0; i--) {
+            Message msg = history.get(i);
+            if ("user".equals(msg.role()) && msg.content() != null
+                && msg.content().stripLeading().startsWith(BRIEF_HEADER_PREFIX)) {
+                return msg.content().strip();
+            }
+        }
+        return null;
+    }
+
+    /** 忽略未提交文件数量漂移，仅在分支、构建方式或规范门禁状态实质变化时才视为需要重新注入。 */
+    private static boolean sameStructuralBrief(String existing, String candidate) {
+        if (existing.equals(candidate)) {
+            return true;
+        }
+        return normalizeVolatileGitCount(existing).equals(normalizeVolatileGitCount(candidate));
+    }
+
+    private static String normalizeVolatileGitCount(String brief) {
+        return brief.replaceAll("，(?:工作区干净|(?:有 )?\\d+ 个文件未提交[：:]?(?:\\n- .*)*)", "");
     }
 
     /** 仓库现状包括 Git、构建方式和规范检查；full 模式还包含顶层目录结构。 */
@@ -148,14 +182,10 @@ final class RepositoryContext {
 
     private static String sessionFingerprint(Path root, RepoState state, boolean lintEnabled) {
         if (!state.git()) {
-            try {
-                return NON_GIT + "\u0000" + String.join("\u0000", topEntries(root)) + "\u0000" + lintEnabled;
-            } catch (IOException e) {
-                return NON_GIT + "\u0000" + lintEnabled;
-            }
+            return NON_GIT + "\u0000" + buildHint(root) + "\u0000" + lintEnabled;
         }
-        long dirty = state.status() == null ? -1 : state.status().lines().filter(line -> !line.isBlank()).count();
-        return state.branch() + "\u0000" + dirty + "\u0000" + state.head() + "\u0000" + lintEnabled;
+        // 不把易变的 dirty 文件数纳入会话指纹，防止每次编辑或运行写盘都在下一轮重复追加「## 仓库现状」。
+        return state.branch() + "\u0000" + state.head() + "\u0000" + lintEnabled;
     }
 
     private String lintNote(Path root, boolean lintEnabled) {

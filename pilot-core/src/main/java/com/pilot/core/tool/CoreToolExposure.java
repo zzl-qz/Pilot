@@ -1,0 +1,65 @@
+package com.pilot.core.tool;
+
+import java.util.LinkedHashSet;
+import java.util.Set;
+
+import com.pilot.core.message.ToolNames;
+
+/**
+ * 首轮精简核心工具暴露策略：控制主会话 Turn-1 的正交核心原语与互斥编辑集合，
+ * 将其余低频或重叠工具收归延迟目录（由 {@code enable_tools} 或直调按需激活）。
+ */
+public final class CoreToolExposure {
+    /** 互斥的规范编辑工具组：默认/通用模型暴露 edit_file + create_file，补丁优先模型族可切至 apply_patch。 */
+    public enum EditMode {
+        EDIT_AND_CREATE, PATCH_ONLY
+    }
+
+    /** 跨模型恒定暴露的非编辑核心原语（manage_service 始终首轮可见、绝不延迟）。 */
+    public static final Set<String> CORE_NON_EDIT_TOOLS = Set.of(ToolNames.READ_FILE, ToolNames.GLOB_FILES,
+        ToolNames.SEARCH_TEXT, ToolNames.RUN_COMMAND, ToolNames.MANAGE_SERVICE, ToolNames.COMMAND_STATUS,
+        ToolNames.ASK_USER, ToolNames.UPDATE_PLAN, "enable_tools", ToolNames.USE_SKILL);
+
+    private static final Set<String> ALL_EDIT_TOOLS = Set.of(ToolNames.EDIT_FILE, ToolNames.CREATE_FILE,
+        ToolNames.WRITE_FILE, ToolNames.APPLY_PATCH, ToolNames.ANCHORED_EDIT);
+
+    private static final Set<String> BASE_SESSION_DEFERRED = Set.of(ToolNames.DELETE_FILE, ToolNames.MOVE_FILE,
+        ToolNames.LIST_DIR, "code_diagnostics", "code_symbol", ToolNames.READ_SYMBOL, ToolNames.IMPACT_RADIUS,
+        "git_status", "git_diff", "git_log", ToolNames.GIT_BRANCH, ToolNames.GIT_COMMIT, ToolNames.GIT_STASH,
+        ToolNames.WEB_SEARCH, ToolNames.WEB_FETCH, ToolNames.SPAWN_AGENT);
+
+    private static final Set<String> DEFAULT_SESSION_DEFERRED = buildSessionDeferred(EditMode.EDIT_AND_CREATE);
+    private static final Set<String> PATCH_ONLY_SESSION_DEFERRED = buildSessionDeferred(EditMode.PATCH_ONLY);
+
+    private CoreToolExposure() {
+    }
+
+    /** 返回指定编辑模式下主会话应延迟加载的工具集合（保证 manage_service 永不在其中）。 */
+    public static Set<String> sessionDeferred(EditMode mode) {
+        return mode == EditMode.PATCH_ONLY ? PATCH_ONLY_SESSION_DEFERRED : DEFAULT_SESSION_DEFERRED;
+    }
+
+    /** 返回指定编辑模式下允许首轮直接暴露的互斥编辑工具名集合。 */
+    public static Set<String> canonicalEditTools(EditMode mode) {
+        return mode == EditMode.PATCH_ONLY ? Set.of(ToolNames.APPLY_PATCH)
+            : Set.of(ToolNames.EDIT_FILE, ToolNames.CREATE_FILE);
+    }
+
+    /** 判断工具名在指定编辑模式下是否应作为主会话首轮延迟工具登记。 */
+    public static boolean isSessionDeferred(String toolName, EditMode mode) {
+        return toolName != null && !ToolNames.MANAGE_SERVICE.equals(toolName)
+            && sessionDeferred(mode).contains(toolName);
+    }
+
+    private static Set<String> buildSessionDeferred(EditMode mode) {
+        Set<String> deferred = new LinkedHashSet<>(BASE_SESSION_DEFERRED);
+        Set<String> canonical = canonicalEditTools(mode);
+        for (String editTool : ALL_EDIT_TOOLS) {
+            if (!canonical.contains(editTool)) {
+                deferred.add(editTool);
+            }
+        }
+        deferred.remove(ToolNames.MANAGE_SERVICE);
+        return Set.copyOf(deferred);
+    }
+}

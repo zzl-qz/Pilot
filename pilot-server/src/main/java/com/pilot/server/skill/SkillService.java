@@ -193,7 +193,9 @@ public class SkillService {
     }
 
     /**
-     * 判断技能是否常驻系统提示词目录：项目/用户技能默认常驻；内置技能按「用户置顶 > 用户取消常驻 > frontmatter 默认声明」生效。
+     * 判断技能是否常驻系统提示词目录：项目技能与 Pilot 自管用户技能默认常驻；
+     * 外部用户兼容目录（{@code ~/.agents/skills}、{@code ~/.claude/skills}、{@code ~/.cursor/skills} 等）
+     * 与内置技能默认按需发现，避免第三方技能描述撑大首轮上下文或劫持内置能力（用户置顶后可常驻）。
      */
     public boolean isEager(SkillManifest manifest) {
         return manifest != null && isEager(manifest, preferences.load());
@@ -203,10 +205,13 @@ public class SkillService {
         if (!isEnabled(manifest, prefs)) {
             return false;
         }
+        String key = manifest.name().toLowerCase(Locale.ROOT);
+        if (isUserCompatSkill(manifest)) {
+            return prefs.pinnedBuiltins().contains(key);
+        }
         if (manifest.source() != SkillSource.BUILTIN) {
             return true;
         }
-        String key = manifest.name().toLowerCase(Locale.ROOT);
         if (prefs.pinnedBuiltins().contains(key)) {
             return true;
         }
@@ -214,6 +219,23 @@ public class SkillService {
             return false;
         }
         return manifest.defaultEager();
+    }
+
+    boolean isUserCompatSkill(SkillManifest manifest) {
+        if (manifest == null || manifest.source() != SkillSource.USER || manifest.directory() == null) {
+            return false;
+        }
+        Path dir = manifest.directory().toAbsolutePath().normalize();
+        Path pilotUserRoot = userRootOf().toAbsolutePath().normalize();
+        if (dir.startsWith(pilotUserRoot)) {
+            return false;
+        }
+        for (Path compatRoot : userCompatRoots()) {
+            if (dir.startsWith(compatRoot.toAbsolutePath().normalize())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** 更新技能的启用/常驻偏好并持久化。 */
@@ -262,30 +284,49 @@ public class SkillService {
         return false;
     }
 
+    private static final int MAX_CATALOG_DESC_CHARS = 160;
+
     /**
      * 目录段数据（{@code system/skills.md} 的 {@code {{skills}}} 变量）：
-     * 仅常驻技能逐行展开，其余已启用的内置按需技能压缩为单行检索提示以节省提示词预算。
+     * 仅常驻技能逐行展开单行摘要，其余已启用的内置与外部兼容技能压缩为单行按需检索提示以节省提示词预算。
      */
     public String catalogText(SkillCatalog catalog) {
         SkillPreferencesStore.SkillPreferences prefs = preferences.load();
         List<String> lines = new ArrayList<>();
-        int onDemandCount = 0;
+        int onDemandBuiltinCount = 0;
+        int onDemandCompatCount = 0;
         for (SkillManifest manifest : catalog.list()) {
             if (!isEnabled(manifest, prefs)) {
                 continue;
             }
             if (isEager(manifest, prefs)) {
-                lines.add("- " + manifest.name() + "：" + manifest.description()
+                lines.add("- " + manifest.name() + "：" + compactDescription(manifest.description())
                     + (manifest.command() == null ? "" : "（快捷命令 " + manifest.command() + "）"));
+            } else if (isUserCompatSkill(manifest)) {
+                onDemandCompatCount++;
             } else {
-                onDemandCount++;
+                onDemandBuiltinCount++;
             }
         }
-        if (onDemandCount > 0) {
-            lines.add("- （内置技能库另有 " + onDemandCount
+        if (onDemandBuiltinCount > 0 && onDemandCompatCount == 0) {
+            lines.add("- （内置技能库另有 " + onDemandBuiltinCount
                 + " 个按需技能未预加载；遇专项工程任务时可用 use_skill(query=\"关键词\") 检索或 use_skill(query=\"*\") 浏览，用户也可直接用 /快捷命令 触发）");
+        } else if (onDemandBuiltinCount > 0) {
+            lines.add("- （内置技能库另有 " + onDemandBuiltinCount + " 个按需技能、本机兼容目录另有 " + onDemandCompatCount
+                + " 个扩展技能未预加载；仅在明确需要时用 use_skill(query=\"关键词\") 按需检索）");
+        } else if (onDemandCompatCount > 0) {
+            lines.add("- （本机兼容目录另有 " + onDemandCompatCount + " 个按需技能未预加载；仅在用户明确需要时用 use_skill(query=\"关键词\") 按需检索）");
         }
         return String.join("\n", lines);
+    }
+
+    private static String compactDescription(String description) {
+        if (description == null || description.isBlank()) {
+            return "";
+        }
+        String singleLine = description.replace('\r', ' ').replace('\n', ' ').replaceAll("\\s+", " ").strip();
+        return singleLine.length() <= MAX_CATALOG_DESC_CHARS ? singleLine
+            : singleLine.substring(0, MAX_CATALOG_DESC_CHARS) + "…";
     }
 
     /**

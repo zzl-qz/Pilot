@@ -354,7 +354,7 @@ public final class WorkflowGuard {
         if (inputError != null) {
             return inputError;
         }
-        if (phase == Phase.IMPLEMENTING || phase == Phase.VERIFYING) {
+        if (directExecution || phase == Phase.IMPLEMENTING || phase == Phase.VERIFYING) {
             return "当前已处于 " + phase + " 阶段，无需重复分类。";
         }
         if (phase == Phase.SCOPED_EDIT && nextCategory == RequestCategory.SIMPLE_EDIT) {
@@ -425,6 +425,13 @@ public final class WorkflowGuard {
         }
         if (phase == Phase.PLAN_ONLY) {
             return PendingPlan.done(submitPlanOnly(submission));
+        }
+        // 在严格/显式计划审批模式下，若模型已直接提交有效计划，自动进入 PLANNING 省去无意义的 classify_request 填表往返。
+        if (phase == Phase.CLASSIFYING && submission != null && submission.plan() != null
+            && !submission.plan().isEmpty()) {
+            this.category = RequestCategory.COMPLEX_CODING;
+            this.categoryReason = "直接提交编码实施计划";
+            this.phase = Phase.PLANNING;
         }
         PlanSubmissionResult early = WorkflowToolRules.earlyPlanError(phase, category, persistedPlanPath);
         if (early != null) {

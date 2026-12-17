@@ -177,14 +177,20 @@ public final class PromptLibrary {
     public List<Source> systemParts(Map<String, String> variables, Set<String> availableTools) {
         List<SystemSection> ordered =
             SYSTEM_SECTIONS.stream().sorted(Comparator.comparingInt(SystemSection::order)).toList();
+        Map<String, String> resolvedVars = withDynamicToolGuidance(variables, availableTools);
         List<Source> sections = new ArrayList<>(ordered.size());
         for (SystemSection section : ordered) {
+            if ("system/operations".equals(section.name()) && availableTools != null
+                && !availableTools.contains(ToolNames.RUN_COMMAND)
+                && !availableTools.contains(ToolNames.MANAGE_SERVICE)) {
+                continue;
+            }
             Parsed parsed = parseFrontmatter(section.name(), get(section.name()));
             Set<String> requires = !section.requiresTools().isEmpty() ? section.requiresTools() : parsed.requires();
             if (availableTools != null && !requires.isEmpty() && !availableTools.containsAll(requires)) {
                 continue;
             }
-            String text = interpolate(section.name(), parsed.body(), variables).strip();
+            String text = interpolate(section.name(), parsed.body(), resolvedVars).strip();
             if (!text.isEmpty()) {
                 String category = section.name().equals("system/skills") ? "skills"
                     : "system/tools-spawn".equals(section.name()) ? "agents" : "system";
@@ -192,6 +198,104 @@ public final class PromptLibrary {
             }
         }
         return List.copyOf(sections);
+    }
+
+    private static Map<String, String> withDynamicToolGuidance(Map<String, String> variables,
+        Set<String> availableTools) {
+        if (variables != null && variables.containsKey("toolGuidance")) {
+            return variables;
+        }
+        Map<String, String> merged = new LinkedHashMap<>();
+        if (variables != null) {
+            merged.putAll(variables);
+        }
+        merged.put("toolGuidance", renderToolGuidance(availableTools));
+        return merged;
+    }
+
+    /** 按本轮实际启用的工具动态渲染精简 1 行用法规则，绝不注入未启用工具的死规则。 */
+    static String renderToolGuidance(Set<String> availableTools) {
+        List<String> lines = new ArrayList<>();
+        appendReadGuidance(lines, availableTools);
+        appendEditGuidance(lines, availableTools);
+        appendCommandGuidance(lines, availableTools);
+        appendControlGuidance(lines, availableTools);
+        return String.join("\n", lines);
+    }
+
+    private static boolean hasTool(Set<String> availableTools, String name, boolean includeWhenUnfiltered) {
+        return availableTools == null ? includeWhenUnfiltered : availableTools.contains(name);
+    }
+
+    private static void appendReadGuidance(List<String> lines, Set<String> tools) {
+        List<String> readTools = new ArrayList<>(3);
+        if (hasTool(tools, ToolNames.READ_FILE, true)) {
+            readTools.add("`read_file`");
+        }
+        if (hasTool(tools, ToolNames.GLOB_FILES, true)) {
+            readTools.add("`glob_files`");
+        }
+        if (hasTool(tools, ToolNames.SEARCH_TEXT, true)) {
+            readTools.add("`search_text`");
+        }
+        if (!readTools.isEmpty()) {
+            lines.add(
+                "- **读与搜**：优先用 " + String.join(" / ", readTools) + "（图片与 PDF 亦可直读），勿用 shell 跑 `cat`/`grep`/`find`。");
+        }
+    }
+
+    private static void appendEditGuidance(List<String> lines, Set<String> tools) {
+        boolean hasEdit = hasTool(tools, ToolNames.EDIT_FILE, true);
+        boolean hasCreate = hasTool(tools, ToolNames.CREATE_FILE, true);
+        boolean hasPatch = hasTool(tools, ToolNames.APPLY_PATCH, false);
+        if (!hasEdit && !hasCreate && !hasPatch) {
+            return;
+        }
+        if (hasPatch && !hasEdit && !hasCreate) {
+            lines.add("- **改与写**：统一用 `apply_patch` 完成文件增删改。");
+            return;
+        }
+        List<String> clauses = new ArrayList<>(3);
+        if (hasEdit) {
+            clauses.add("已有文件用 `edit_file`（多处合为 `edits`）");
+        }
+        if (hasCreate) {
+            clauses.add("新建文件用 `create_file`");
+        }
+        if (hasPatch) {
+            clauses.add("跨文件批量改可用 `apply_patch`");
+        }
+        lines.add("- **改与写**：" + String.join("，", clauses) + "。");
+    }
+
+    private static void appendCommandGuidance(List<String> lines, Set<String> tools) {
+        if (hasTool(tools, ToolNames.MANAGE_SERVICE, true)) {
+            lines.add(
+                "- **本地服务**：启动与探活优先 `manage_service(action=\"detect\")` + `manage_service(action=\"start\")`，避免用裸 `run_command` 后台挂服务。");
+        }
+        if (hasTool(tools, ToolNames.RUN_COMMAND, true)) {
+            String statusHint = hasTool(tools, ToolNames.COMMAND_STATUS, true) ? "；转后台后用 `command_status` 等终态" : "";
+            lines.add("- **命令执行**：构建、测试、lint 与 git 用 `run_command`（默认前台执行，超时自动转后台" + statusHint + "）。");
+        }
+        if (hasTool(tools, "code_diagnostics", false)) {
+            lines.add("- **诊断**：改完代码可用 `code_diagnostics` 核对编译与类型错误。");
+        }
+    }
+
+    private static void appendControlGuidance(List<String> lines, Set<String> tools) {
+        if (hasTool(tools, ToolNames.ASK_USER, true)) {
+            lines.add("- **澄清**：仅在需求存在实质产品/UX/API 歧义时，读完代码后用 `ask_user` 一次给出 2–3 个选项（首项标 `(Recommended)`）。");
+        }
+        if (hasTool(tools, ToolNames.UPDATE_PLAN, true)) {
+            lines.add("- **进度**：≥3 步的复杂任务用 `update_plan` 同步进度，简单指令免用。");
+        }
+        if (hasTool(tools, "enable_tools", true)) {
+            lines.add(
+                "- **按需扩展**：Web UI 点击验收用 `browser_agent`，其余扩展（删除/移动文件、补丁、Git、E2E、联网检索等）用 `enable_tools` 检索开启或直调激活。");
+        }
+        if (hasTool(tools, ToolNames.REQUEST_PLAN_APPROVAL, false)) {
+            lines.add("- **计划审批**：当前需先经 `request_plan_approval` 提交含每步 `verification` 的计划获批后再改代码。");
+        }
     }
 
     /** 单段渲染，用于 plan / subagent 这类运行时拼接的片段；头部 frontmatter 不进正文。 */

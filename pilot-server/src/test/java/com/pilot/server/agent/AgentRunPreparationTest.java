@@ -356,13 +356,15 @@ class AgentRunPreparationTest {
             assertTrue(client.nativeCapabilities().isEmpty());
             PermissionRuleStore.saveWorkspaceDenyAsk(workspace, List.of("apply_patch(private/**)"), List.of());
             assertEquals(input.nativeCapabilities(), client.nativeCapabilities());
+            assertEquals(List.of("apply_patch"), tools.enable(List.of("apply_patch")),
+                "解除无条件拒绝后，延迟工具 apply_patch 应可正常按需开启");
             assertTrue(tools.names().contains("apply_patch"));
             assertEquals(PermissionDecision.ALLOW, gate.check(call, patch).decision());
         }
     }
 
     @Test
-    void fullWorkspacePreparationConvergesFirstTurnCoreToolSurfaceTo11To14Primitives() {
+    void fullWorkspacePreparationConvergesFirstTurnCoreToolSurfaceToLeanOrthogonalPrimitives() {
         JsonMapper mapper = JsonMapper.builder().build();
         SessionService sessions = new SessionService();
         String sessionId = sessions.createSession("lean-tools", workspace.toString()).id();
@@ -387,16 +389,16 @@ class AgentRunPreparationTest {
                 }, ignored -> {
                 });
             List<String> coreNames = prepared.tools().definitions().stream().map(d -> d.name()).toList();
-            assertTrue(coreNames.size() >= 15 && coreNames.size() <= 24,
-                "常驻高频核心工具（含 delete/move_file、command_status/logs/stop 等，非 Git 目录下不含 git_status/diff/log）应保持稳定暴露，实际 "
-                    + coreNames.size() + " 个：" + coreNames);
-            for (String coreEveryday : List.of("delete_file", "move_file", "command_status", "command_logs",
-                "stop_command")) {
-                assertTrue(coreNames.contains(coreEveryday), "高频核心原语首轮应常驻暴露避免破 KV 前缀缓存：" + coreEveryday);
+            assertTrue(coreNames.size() >= 8 && coreNames.size() <= 11,
+                "首轮精简核心工具应收敛到 8–11 个正交原语，实际 " + coreNames.size() + " 个：" + coreNames);
+            for (String coreTool : List.of("read_file", "glob_files", "search_text", "edit_file", "create_file",
+                "run_command", "manage_service", "command_status", "update_plan", "enable_tools")) {
+                assertTrue(coreNames.contains(coreTool), "核心原语首轮必须直接暴露：" + coreTool);
             }
-            // 低频延迟工具依然完整注册在 ToolRegistry 中，可随时按需激活
-            for (String deferred : List.of("git_branch", "git_commit", "git_stash", "anchored_edit", "web_fetch",
-                "command_tasks", "command_input", "read_task_history", "workspace_overview", "process_list")) {
+            // 低频/重叠延迟工具依然完整注册在 ToolRegistry 中，可随时通过 enable_tools 或直调激活
+            for (String deferred : List.of("apply_patch", "write_file", "delete_file", "move_file", "list_dir",
+                "command_logs", "stop_command", "command_tasks", "command_input", "git_branch", "git_commit",
+                "git_stash", "anchored_edit", "web_fetch", "read_task_history", "workspace_overview", "process_list")) {
                 assertTrue(prepared.tools().find(deferred).isPresent(), "延迟工具必须保持已注册：" + deferred);
                 assertFalse(coreNames.contains(deferred), "延迟工具首轮不应暴露：" + deferred);
             }

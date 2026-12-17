@@ -590,10 +590,10 @@ public final class AgentRunPreparation {
         }
     }
 
-    /** 仅新任务需要分类。只读规划可以发布方案，已批准的执行和纯只读会话不再提示重新审批。 */
+    /** 仅新任务且非直行模式需要分类。只读规划可以发布方案，直行/已批准的执行和纯只读会话不注册审批与分类表单元数据。 */
     void registerWorkflowTools(ToolRegistry tools, WorkflowGuard guard, PlanSink planSink,
         Supplier<List<PlanItem>> planSupplier) {
-        if (tools == null || guard == null || !guard.enabled()) {
+        if (tools == null || guard == null || !guard.enabled() || guard.isDirectExecution()) {
             return;
         }
         WorkflowGuard.Phase phase = guard.phase();
@@ -607,12 +607,15 @@ public final class AgentRunPreparation {
     }
 
     private List<String> resolveModeDeferredTools(PreparationInput input, String rawInput, boolean reviewActive,
-        boolean browserModeActive, boolean multiAgentActive, boolean pipelineModeActive) {
+        boolean browserModeActive, boolean multiAgentActive, boolean goalModeActive, boolean pipelineModeActive) {
         List<String> base =
             reviewActive ? List.of() : inheritedDeferredTools(input.deferredToolSnapshot(), input.history());
         ArrayList<String> combined = new ArrayList<>(base);
         if (browserModeActive && !combined.contains(ToolNames.BROWSER_AGENT)) {
             combined.add(ToolNames.BROWSER_AGENT);
+        }
+        if ((multiAgentActive || goalModeActive) && !combined.contains(ToolNames.SPAWN_AGENT)) {
+            combined.add(ToolNames.SPAWN_AGENT);
         }
         if (multiAgentActive) {
             for (String toolName : List.of(ToolNames.SEND_AGENT_MESSAGE, ToolNames.WAIT_AGENTS, ToolNames.CLOSE_AGENT,
@@ -681,7 +684,7 @@ public final class AgentRunPreparation {
             : sessionTools(input.sessionId(), input.runId(), workspace, planSink, extraRoots);
         bindSessionAttachmentRoot(tools, input.sessionId());
         List<String> inheritedDeferred = resolveModeDeferredTools(input, rawInput, review.active(), browserModeActive,
-            teamworkModeActive || swarmModeActive || boostActive, pipelineModeActive);
+            teamworkModeActive || swarmModeActive || boostActive, goalModeActive, pipelineModeActive);
         tools.enable(inheritedDeferred);
         var workspaceRules = PermissionRuleStore.cachedRules(resolvedWorkspace);
         tools.withDeclarationDenials(() -> workspaceRules.get().denyRules());
@@ -706,8 +709,9 @@ public final class AgentRunPreparation {
             .forEach(availableTools::add);
         availableTools.removeIf(denied);
         // 顶层系统提示词只按会话稳定核心能力裁剪，避免中途激活延迟工具或每轮记忆召回改写 systemPrompt 击穿前缀缓存。
+        boolean spawnPromptActive = teamworkModeActive || swarmModeActive || boostActive || goalModeActive;
         Set<String> promptTools = review.active() ? availableTools
-            : new LinkedHashSet<>(stablePromptTools(tools, planMode, browserModeActive));
+            : new LinkedHashSet<>(stablePromptTools(tools, planMode, browserModeActive, spawnPromptActive));
         promptTools.removeIf(denied);
         PromptModes modes = new PromptModes(review, planMode, browserModeActive, egoBrowserModeActive, goalModeActive,
             teamworkModeActive, swarmModeActive, pipelineModeActive ? pipelineMode : null, grillMode.active(),
@@ -860,7 +864,7 @@ public final class AgentRunPreparation {
                 ctx.config(), () -> ctx.conversations().load(sessionId), ctx.sink(), ctx.cancelled(), ctx.childUsage(),
                 ctx.profiles(), new SpawnAgentTool.Budget(24, 12, 60), childGuard, rootNesting, null, ctx.activeLoop());
             spawnAgent.withRuntime(subagents, runContext);
-            tools.register(spawnAgent);
+            tools.registerDeferred(spawnAgent);
             tools.register(new SendAgentMessageTool(subagents, runContext));
             tools.register(new WaitAgentsTool(subagents, runContext));
             tools.register(new CloseAgentTool(subagents, sessionId));
@@ -871,7 +875,7 @@ public final class AgentRunPreparation {
             if (ctx.worktrees() != null && !planMode) {
                 attachWorktreeCheckouts(ctx, spawnAgent, extraRoots);
             }
-            tools.register(spawnAgent);
+            tools.registerDeferred(spawnAgent);
         }
         if (swarmBoard != null) {
             tools.register(new SwarmBoardTool(swarmBoard, sessionId, "coordinator"));
@@ -1523,14 +1527,17 @@ public final class AgentRunPreparation {
      * 用于渲染稳定顶层 systemPrompt 的能力集合：只保留核心能力与显式模式能力，
      * 防止跨 run 继承已激活的延迟工具（如 browser、publish_artifact）时中途插入新系统段落击穿前缀缓存。
      */
-    private Set<String> stablePromptTools(ToolRegistry base, boolean planMode, boolean browserMode) {
+    private Set<String> stablePromptTools(ToolRegistry base, boolean planMode, boolean browserMode,
+        boolean spawnPromptActive) {
         Set<String> names = new LinkedHashSet<>();
         for (Tool tool : base.availableTools()) {
             if (!base.isDeferred(tool.name())) {
                 names.add(tool.name());
             }
         }
-        names.add(ToolNames.SPAWN_AGENT);
+        if (spawnPromptActive) {
+            names.add(ToolNames.SPAWN_AGENT);
+        }
         if (!planMode && base.find("publish_artifact").isPresent()) {
             names.add("publish_artifact");
         }

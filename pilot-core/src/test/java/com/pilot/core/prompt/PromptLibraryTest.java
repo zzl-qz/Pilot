@@ -305,4 +305,26 @@ class PromptLibraryTest {
         assertEquals("候选流程 B", after.get(1).text());
         assertEquals(before.subList(2, before.size()), after.subList(2, after.size()), "单段覆盖应保留其余工具能力与规则，便于独立对照");
     }
+
+    @Test
+    void rendersDynamicPerToolGuidanceAndSlimHighSignalSystemPrompt() {
+        PromptLibrary prompts = PromptLibrary.classpathOnly();
+        Set<String> leanCore = Set.of("read_file", "glob_files", "search_text", "edit_file", "create_file",
+            "run_command", "manage_service", "command_status", "ask_user", "update_plan", "enable_tools");
+        String rendered = prompts.system(VARS, leanCore);
+
+        assertTrue(rendered.contains("manage_service(action=\"detect\")"), rendered);
+        assertTrue(rendered.contains("ask_user") && rendered.contains("(Recommended)"), rendered);
+        assertTrue(rendered.contains("browser_agent") && rendered.contains("ego-browser"), rendered);
+        assertFalse(rendered.contains("apply_patch"), "未启用 apply_patch 时不应注入补丁工具死规则");
+        assertFalse(rendered.contains("request_plan_approval"), "默认直行模式不应注入计划审批死规则");
+        assertFalse(rendered.contains("spawn_agent"), "未启用 spawn_agent 时不应注入子代理死规则");
+        assertTrue(rendered.length() < 3500, "精简后首轮系统提示词应保持高信噪比且总长可控，实际：" + rendered.length());
+
+        // 仅只读文件工具时跳过 operations 进程/服务段落
+        String readOnly = prompts.system(VARS, Set.of("read_file", "glob_files", "search_text"));
+        assertFalse(readOnly.contains("## 服务启动与进程安全"), readOnly);
+        assertFalse(readOnly.contains("edit_file"), readOnly);
+        assertFalse(readOnly.contains("manage_service"), readOnly);
+    }
 }

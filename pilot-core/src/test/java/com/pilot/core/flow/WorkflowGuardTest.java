@@ -273,4 +273,17 @@ class WorkflowGuardTest {
         assertEquals(WorkflowGuard.Phase.CLASSIFYING, resettable.phase());
         assertFalse(resettable.isConfirmedReadOnly());
     }
+
+    @Test
+    void submittingAValidPlanDirectlyFromClassifyingSkipsClassifyRequestBureaucracy() {
+        var guard = WorkflowGuard.enforce(workspace, "direct-plan", "先给方案再改认证模块",
+            (s, md, items) -> WorkflowGuard.PlanApprovalDecision.approve(), null);
+        assertEquals(WorkflowGuard.Phase.CLASSIFYING, guard.phase());
+        var result = guard.submitPlanForApproval(new WorkflowGuard.PlanSubmission("重构认证校验", "运行单测",
+            List.of(new PlanItem("拆分校验逻辑", PlanItem.PENDING, "", "运行 AuthTest"))));
+        assertTrue(result.accepted(), result.message());
+        assertTrue(result.approved(), result.message());
+        assertEquals(WorkflowGuard.Phase.IMPLEMENTING, guard.phase());
+        assertTrue(guard.allowsWrites());
+    }
 }
