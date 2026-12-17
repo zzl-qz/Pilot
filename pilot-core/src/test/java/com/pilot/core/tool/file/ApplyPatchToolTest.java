@@ -744,4 +744,86 @@ class ApplyPatchToolTest {
         assertTrue(overlapping.text().contains("重叠"), overlapping.text());
         assertTrue(Files.readString(file).contains("return 2;"), "重叠补丁拒绝后不得修改文件");
     }
+
+    @Test
+    void disambiguatesBySymbolScopeAndUnifiedLineHeaderAndReindentsTier4Matches() throws IOException {
+        Path demo = write("src/Scope.java", """
+            class Scope {
+                void first() {
+                    int x = 1;
+                }
+                void second() {
+                    int x = 1;
+                }
+                void third() {
+                    String msg = “ok”;
+                }
+            }
+            """);
+
+        // @@ void first() 作用域内唯一命中（即便后面 void second() 也有完全相同的 int x = 1;）
+        ToolResult bySymbolScope = apply("""
+            *** Begin Patch
+            *** Update File: src/Scope.java
+            @@ void first()
+            -        int x = 1;
+            +        int x = 100;
+            *** End Patch
+            """);
+        assertTrue(bySymbolScope.text().startsWith("已应用补丁"), bySymbolScope.text());
+        assertTrue(Files.readString(demo).contains("void first() {\n        int x = 100;\n    }"),
+            Files.readString(demo));
+        assertTrue(Files.readString(demo).contains("void second() {\n        int x = 1;\n    }"),
+            Files.readString(demo));
+
+        // 档位 4：Unicode 弯引号归一化 + 自动保留新增行缩进
+        ToolResult unicodeAndIndent = apply("""
+            *** Begin Patch
+            *** Update File: src/Scope.java
+            @@
+            -String msg = "ok";
+            +String msg = "done";
+            *** End Patch
+            """);
+        assertTrue(unicodeAndIndent.text().startsWith("已应用补丁"), unicodeAndIndent.text());
+        assertTrue(Files.readString(demo).contains("        String msg = \"done\";"), Files.readString(demo));
+
+        // unified diff 行号头 @@ -L,N +L,N @@ 在多处相同时精准消歧
+        StringBuilder repeated = new StringBuilder("class Repeat {\n");
+        for (int i = 0; i < 20; i++) {
+            repeated.append("    // pad ").append(i).append("\n");
+        }
+        repeated.append("    void a() {\n        tick();\n    }\n");
+        for (int i = 0; i < 20; i++) {
+            repeated.append("    // mid ").append(i).append("\n");
+        }
+        repeated.append("    void b() {\n        tick();\n    }\n}\n");
+        Path rep = write("src/Repeat.java", repeated.toString());
+
+        ToolResult byLineHeader = apply("""
+            *** Begin Patch
+            *** Update File: src/Repeat.java
+            @@ -23,1 +23,1 @@
+            -        tick();
+            +        tickFirst();
+            *** End Patch
+            """);
+        assertTrue(byLineHeader.text().startsWith("已应用补丁"), byLineHeader.text());
+        String updatedRep = Files.readString(rep);
+        assertTrue(updatedRep.contains("void a() {\n        tickFirst();\n    }"), updatedRep);
+        assertTrue(updatedRep.contains("void b() {\n        tick();\n    }"), updatedRep);
+
+        // apply_patch 修改 YAML 引入新语法错时给出紧凑语法诊断
+        write("config.yaml", "app:\n  port: 8080\n");
+        ToolResult badYaml = apply("""
+            *** Begin Patch
+            *** Update File: config.yaml
+            -  port: 8080
+            +  port: [8080
+            *** End Patch
+            """);
+        assertTrue(badYaml.text().startsWith("已应用补丁"), badYaml.text());
+        assertTrue(badYaml.text().contains("[语法诊断] 本次新增 1 处语法错误") && badYaml.text().contains("config.yaml:"),
+            badYaml.text());
+    }
 }

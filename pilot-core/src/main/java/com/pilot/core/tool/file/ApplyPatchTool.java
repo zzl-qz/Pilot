@@ -110,11 +110,15 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
         }
 
         List<Path> writtenTargets = new ArrayList<>();
+        List<FastSyntaxDiagnostics.FileDelta> syntaxDeltas = new ArrayList<>();
         for (Planned step : plan) {
             if (step.kind() == Kind.ADD) {
                 writtenTargets.add(step.file());
             } else if (step.kind() == Kind.UPDATE) {
                 writtenTargets.add(step.target() != null ? step.target() : step.file());
+            }
+            if (step.syntaxDelta() != null) {
+                syntaxDeltas.add(step.syntaxDelta());
             }
         }
         Object diagBaseline = PostEditDiagnostics.captureBaselineSafe(diagnostics, writtenTargets);
@@ -139,7 +143,8 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
                 + String.join("；", rollbackErrors) + "）。请 read_file 核对当前状态后再继续。", List.copyOf(changed), List.of());
         }
         String baseText = "已应用补丁（" + plan.size() + " 个文件）：\n" + String.join("\n", applied);
-        String text = PostEditDiagnostics.appendDiagnosticsSafe(baseText, diagnostics, writtenTargets, diagBaseline);
+        String text =
+            FastSyntaxDiagnostics.appendWithPostEdit(baseText, diagnostics, writtenTargets, syntaxDeltas, diagBaseline);
         return new ToolResult(text, List.copyOf(changed), List.of());
     }
 
@@ -162,7 +167,7 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
     }
 
     private record Planned(Kind kind, Path file, Path target, byte[] originalBytes, byte[] encodedBytes, String summary,
-        List<String> changed, List<LineChange> changes) {
+        List<String> changed, List<LineChange> changes, FastSyntaxDiagnostics.FileDelta syntaxDelta) {
     }
 
     private List<Planned> plan(List<Operation> rawOperations) throws IOException {
@@ -181,14 +186,16 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
                     Checks.isTrue(placeholder == null,
                         () -> new PatchException(OmissionPlaceholderGuard.formatError(shown, placeholder)));
                     String content = String.join("\n", op.addLines()) + (op.addLines().isEmpty() ? "" : "\n");
+                    FastSyntaxDiagnostics.FileDelta delta =
+                        new FastSyntaxDiagnostics.FileDelta(file, shown, null, content);
                     plan.add(new Planned(Kind.ADD, file, null, null, content.getBytes(StandardCharsets.UTF_8),
-                        "新增 " + shown + "（" + op.addLines().size() + " 行）", List.of(shown), List.of()));
+                        "新增 " + shown + "（" + op.addLines().size() + " 行）", List.of(shown), List.of(), delta));
                 }
                 case DELETE -> {
                     requireExistingFile(file, shown);
                     requireObservedForDelete(file, shown);
                     plan.add(new Planned(Kind.DELETE, file, null, Files.readAllBytes(file), null, "删除 " + shown,
-                        List.of(shown), List.of()));
+                        List.of(shown), List.of(), null));
                 }
                 case UPDATE -> {
                     Planned update = planUpdate(op, file, shown);
@@ -291,8 +298,10 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
         String rangeNote = updated.lineRanges().isEmpty() ? "" : "，" + String.join(", ", updated.lineRanges());
         String summary = (moved ? "重命名 " + shown + " → " + targetShown : "修改 " + shown) + "（+" + updated.added() + " -"
             + updated.removed() + rangeNote + "）";
+        FastSyntaxDiagnostics.FileDelta delta =
+            new FastSyntaxDiagnostics.FileDelta(target, targetShown, decoded.text(), updated.text());
         return new Planned(Kind.UPDATE, file, moved ? target : null, originalBytes, decoded.encode(updated.text()),
-            summary, changed, updated.changes());
+            summary, changed, updated.changes(), delta);
     }
 
     private static final java.util.regex.Pattern UNIFIED_HEADER =
@@ -314,6 +323,12 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
     }
 
     private record ResolvedHunk(int index, Hunk hunk, LocatedHunk located, int origStart, int origEnd) {
+    }
+
+    private record HeaderScope(int start, int preferredLine, int scopeEndExclusive) {
+        static HeaderScope plain(int start) {
+            return new HeaderScope(start, -1, Integer.MAX_VALUE);
+        }
     }
 
     private record TextFormat(String bom, String eol, boolean trailingNewline) {
@@ -341,8 +356,8 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
         for (int i = 0; i < hunks.size(); i++) {
             Hunk hunk = hunks.get(i);
             boolean headerAnchored = hunk.header() != null && !hunk.header().isBlank();
-            int start = resolveHunkStart(lines, hunk, cursor, shown, i + 1);
-            LocatedHunk located = locateHunkOrFallback(lines, originalLines, hunk, start, headerAnchored, shown, i + 1);
+            HeaderScope scope = resolveHunkScope(lines, hunk, cursor, shown, i + 1);
+            LocatedHunk located = locateHunkOrFallback(lines, originalLines, hunk, scope, headerAnchored, shown, i + 1);
             if (located == null) {
                 return applyHunksOutOfOrder(originalLines, hunks, shown, format);
             }
@@ -362,29 +377,29 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
         return finishPatchedText(lines, format, added, removed, lineRanges, changes);
     }
 
-    private static int resolveHunkStart(List<String> lines, Hunk hunk, int cursor, String shown, int number) {
+    private static HeaderScope resolveHunkScope(List<String> lines, Hunk hunk, int cursor, String shown, int number) {
         if (hunk.header() == null || hunk.header().isBlank()) {
-            return cursor;
+            return HeaderScope.plain(cursor);
         }
-        int at = resolveHeaderStart(lines, hunk.header(), cursor);
-        if (at >= 0) {
-            return at;
+        HeaderScope scope = resolveHeaderScope(lines, hunk.header(), cursor);
+        if (scope != null) {
+            return scope;
         }
         Checks.isTrue(!hunk.oldLines().isEmpty(),
             () -> new PatchException(shown + " 的 hunk " + number + " 找不到定位行 @@ " + hunk.header()));
-        return cursor;
+        return HeaderScope.plain(cursor);
     }
 
     /** 单调推进优先；仅对无显式 @@ 锚点且前文存在匹配的乱序 hunk 返回 null 触发按原文件行号独立重排。 */
     private static LocatedHunk locateHunkOrFallback(List<String> lines, List<String> originalLines, Hunk hunk,
-        int start, boolean headerAnchored, String shown, int number) {
+        HeaderScope scope, boolean headerAnchored, String shown, int number) {
         if (hunk.oldLines().isEmpty()) {
-            return new LocatedHunk(headerAnchored ? start : lines.size(), null, null);
+            return new LocatedHunk(headerAnchored ? scope.start() : lines.size(), null, null);
         }
         try {
-            return locate(lines, hunk, start, shown, number);
+            return locate(lines, hunk, scope, shown, number);
         } catch (PatchException failure) {
-            if (!headerAnchored && start > 0
+            if (!headerAnchored && scope.start() > 0
                 && findEarlierMatch(originalLines, hunk.oldLines(), originalLines.size()) >= 0) {
                 return null;
             }
@@ -402,10 +417,10 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
         for (int i = 0; i < hunks.size(); i++) {
             Hunk hunk = hunks.get(i);
             boolean headerAnchored = hunk.header() != null && !hunk.header().isBlank();
-            int start = resolveHunkStart(originalLines, hunk, 0, shown, i + 1);
-            LocatedHunk located =
-                hunk.oldLines().isEmpty() ? new LocatedHunk(headerAnchored ? start : originalLines.size(), null, null)
-                    : locate(originalLines, hunk, start, shown, i + 1);
+            HeaderScope scope = resolveHunkScope(originalLines, hunk, 0, shown, i + 1);
+            LocatedHunk located = hunk.oldLines().isEmpty()
+                ? new LocatedHunk(headerAnchored ? scope.start() : originalLines.size(), null, null)
+                : locate(originalLines, hunk, scope, shown, i + 1);
             int origStart = located.position();
             int origEnd = origStart + hunk.oldLines().size();
             resolved.add(new ResolvedHunk(i, hunk, located, origStart, origEnd));
@@ -509,32 +524,36 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
     }
 
     /**
-     * 唯一命中：精确 → 忽略行尾空白 → 相对缩进偏移（自动对齐新增行缩进）→ 忽略首尾空白（对缩进敏感语言禁用）；
-     * 同一档位命中多处即刻报错并列出全部命中行号与前后 1 行区分上下文。
+     * 4 档 Codex V4A 容错唯一命中：精确 → 忽略行尾空白 → 相对缩进偏移 → 忽略首尾空白 / Unicode 标点归一化；
+     * 支持基于 @@ 符号作用域与 unified 行号头的唯一上下文消歧；仍命中多处时输出全部行号与 ±3 行区分片段。
      */
-    private static LocatedHunk locate(List<String> lines, Hunk hunk, int from, String shown, int number) {
+    private static LocatedHunk locate(List<String> lines, Hunk hunk, HeaderScope scope, String shown, int number) {
         List<String> wanted = hunk.oldLines();
+        int from = scope.start();
 
-        // 档位 1 & 2：精确、忽略行尾空白（预规范化消除滑窗内重复字符串分配）
-        LocatedHunk exactOrTrailing = locateByNormalizedModes(lines, wanted, hunk.endOfFile(), from, shown, number,
-            List.of(UnaryOperator.identity(), String::stripTrailing));
+        // 档位 1 & 2：精确、忽略行尾空白
+        LocatedHunk exactOrTrailing =
+            locateByNormalizedModes(new ModeQuery(lines, wanted, hunk.endOfFile(), scope, shown, number, false),
+                List.of(UnaryOperator.identity(), String::stripTrailing));
         if (exactOrTrailing != null) {
             return exactOrTrailing;
         }
 
         // 档位 3：整体缩进偏移（与 ExactEditBatch 共享逻辑，自动重排 + 新增行缩进）
-        LocatedHunk relativeIndent = locateByRelativeIndent(lines, wanted, hunk.endOfFile(), from, shown, number);
+        LocatedHunk relativeIndent = locateByRelativeIndent(lines, wanted, hunk.endOfFile(), scope, shown, number);
         if (relativeIndent != null) {
             return relativeIndent;
         }
 
-        // 档位 4：兜底忽略首尾空白（对 Python/YAML 等缩进敏感文件禁用，避免破坏缩进语义）
-        if (!isIndentSensitive(shown)) {
-            LocatedHunk stripped =
-                locateByNormalizedModes(lines, wanted, hunk.endOfFile(), from, shown, number, List.of(String::strip));
-            if (stripped != null) {
-                return stripped;
-            }
+        // 档位 4：忽略首尾空白（对 Python/YAML 禁用）+ Unicode 标点归一化（自动对齐新增行缩进）
+        boolean indentSensitive = isIndentSensitive(shown);
+        List<UnaryOperator<String>> tier4Modes =
+            indentSensitive ? List.of(s -> ExactEditBatch.normalizeUnicodePunctuation(s).stripTrailing())
+                : List.of(String::strip, s -> ExactEditBatch.normalizeUnicodePunctuation(s).strip());
+        LocatedHunk fuzzy = locateByNormalizedModes(
+            new ModeQuery(lines, wanted, hunk.endOfFile(), scope, shown, number, !indentSensitive), tier4Modes);
+        if (fuzzy != null) {
+            return fuzzy;
         }
 
         String orderHint = "";
@@ -554,47 +573,76 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
             + "\n请基于该片段重写 hunk（首行：" + Texts.oneLine(firstLine, 80) + "）");
     }
 
-    private static LocatedHunk locateByNormalizedModes(List<String> lines, List<String> wanted, boolean endOfFile,
-        int from, String shown, int number, List<UnaryOperator<String>> modes) {
-        int wantedSize = wanted.size();
+    private record ModeQuery(List<String> lines, List<String> wanted, boolean endOfFile, HeaderScope scope,
+        String shown, int number, boolean reindent) {
+    }
+
+    private static LocatedHunk locateByNormalizedModes(ModeQuery query, List<UnaryOperator<String>> modes) {
         for (UnaryOperator<String> mode : modes) {
-            String[] normWanted = new String[wantedSize];
-            for (int i = 0; i < wantedSize; i++) {
-                normWanted[i] = mode.apply(wanted.get(i));
-            }
-            if (endOfFile) {
-                int at = lines.size() - wantedSize;
-                if (at >= from && matchesNormalized(lines, normWanted, at, mode)) {
-                    return new LocatedHunk(at, null, null);
-                }
-                continue;
-            }
-            String[] normLines = new String[lines.size()];
-            for (int i = from; i < lines.size(); i++) {
-                normLines[i] = mode.apply(lines.get(i));
-            }
-            List<Integer> hits = new ArrayList<>();
-            for (int at = from; at + wantedSize <= lines.size(); at++) {
-                if (!matchesPreNormalized(normLines, normWanted, at)) {
-                    continue;
-                }
-                hits.add(at);
-                if (hits.size() >= 16) {
-                    break;
-                }
-            }
-            if (hits.size() > 1) {
-                throw ambiguousHunk(lines, hits, wantedSize, shown, number);
-            }
-            if (hits.size() == 1) {
-                return new LocatedHunk(hits.getFirst(), null, null);
+            LocatedHunk found = locateSingleNormalizedMode(query, mode);
+            if (found != null) {
+                return found;
             }
         }
         return null;
     }
 
+    private static LocatedHunk locateSingleNormalizedMode(ModeQuery q, UnaryOperator<String> mode) {
+        int wantedSize = q.wanted().size();
+        int from = q.scope().start();
+        String[] normWanted = new String[wantedSize];
+        for (int i = 0; i < wantedSize; i++) {
+            normWanted[i] = mode.apply(q.wanted().get(i));
+        }
+        if (q.endOfFile()) {
+            int at = q.lines().size() - wantedSize;
+            if (at >= from && matchesNormalized(q.lines(), normWanted, at, mode)) {
+                return buildNormalizedHit(q.lines(), q.wanted(), at, q.reindent());
+            }
+            return null;
+        }
+        String[] normLines = new String[q.lines().size()];
+        for (int i = from; i < q.lines().size(); i++) {
+            normLines[i] = mode.apply(q.lines().get(i));
+        }
+        List<Integer> hits = new ArrayList<>();
+        for (int at = from; at + wantedSize <= q.lines().size(); at++) {
+            if (matchesPreNormalized(normLines, normWanted, at)) {
+                hits.add(at);
+            }
+        }
+        List<Integer> resolved = disambiguateHunkHits(hits, q.scope());
+        if (resolved.size() > 1) {
+            throw ambiguousHunk(q.lines(), resolved, wantedSize, q.shown(), q.number());
+        }
+        return resolved.size() == 1 ? buildNormalizedHit(q.lines(), q.wanted(), resolved.getFirst(), q.reindent())
+            : null;
+    }
+
+    private static LocatedHunk buildNormalizedHit(List<String> lines, List<String> wanted, int at, boolean reindent) {
+        if (!reindent) {
+            return new LocatedHunk(at, null, null);
+        }
+        return new LocatedHunk(at, firstNonBlankIndent(wanted),
+            firstNonBlankIndent(lines.subList(at, at + wanted.size())));
+    }
+
+    private static String firstNonBlankIndent(List<String> lines) {
+        for (String line : lines) {
+            if (line != null && !line.isBlank()) {
+                int i = 0;
+                while (i < line.length() && (line.charAt(i) == ' ' || line.charAt(i) == '\t')) {
+                    i++;
+                }
+                return line.substring(0, i);
+            }
+        }
+        return "";
+    }
+
     private static LocatedHunk locateByRelativeIndent(List<String> lines, List<String> wanted, boolean endOfFile,
-        int from, String shown, int number) {
+        HeaderScope scope, String shown, int number) {
+        int from = scope.start();
         int wantedSize = wanted.size();
         if (wantedSize > lines.size() - from) {
             return null;
@@ -614,26 +662,52 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
             return fileIndent == null ? null : new LocatedHunk(at, searchBaseIndent, fileIndent);
         }
         List<Integer> hits = new ArrayList<>();
-        String matchedFileIndent = null;
+        Map<Integer, String> indents = new HashMap<>();
         for (int at = from; at + wantedSize <= lines.size(); at++) {
             String fileIndent = matchRelativeIndentAt(lines, at, dedentedNeedle);
             if (fileIndent != null) {
                 hits.add(at);
-                if (matchedFileIndent == null) {
-                    matchedFileIndent = fileIndent;
-                }
-                if (hits.size() >= 8) {
-                    break;
-                }
+                indents.put(at, fileIndent);
             }
         }
-        if (hits.size() > 1) {
-            throw ambiguousHunk(lines, hits, wantedSize, shown, number);
+        List<Integer> resolved = disambiguateHunkHits(hits, scope);
+        if (resolved.size() > 1) {
+            throw ambiguousHunk(lines, resolved, wantedSize, shown, number);
         }
-        if (hits.size() == 1) {
-            return new LocatedHunk(hits.getFirst(), searchBaseIndent, matchedFileIndent);
+        if (resolved.size() == 1) {
+            int pos = resolved.getFirst();
+            return new LocatedHunk(pos, searchBaseIndent, indents.get(pos));
         }
         return null;
+    }
+
+    /** 基于 @@ 符号作用域与 unified 行号头消歧；无 @@ 或作用域内仍不唯一时保持严格报错，绝不猜测。 */
+    private static List<Integer> disambiguateHunkHits(List<Integer> hits, HeaderScope scope) {
+        if (hits.size() <= 1 || scope == null) {
+            return hits;
+        }
+        List<Integer> current = hits;
+        if (scope.scopeEndExclusive() < Integer.MAX_VALUE) {
+            List<Integer> inScope = current.stream().filter(at -> at < scope.scopeEndExclusive()).toList();
+            if (inScope.size() == 1) {
+                return inScope;
+            }
+            if (inScope.size() > 1) {
+                current = inScope;
+            }
+        }
+        if (scope.preferredLine() > 0) {
+            int target = scope.preferredLine();
+            List<Integer> exact = current.stream().filter(at -> at + 1 == target).toList();
+            if (exact.size() == 1) {
+                return exact;
+            }
+            List<Integer> near = current.stream().filter(at -> Math.abs((at + 1) - target) <= 8).toList();
+            if (near.size() == 1) {
+                return near;
+            }
+        }
+        return current;
     }
 
     private static String matchRelativeIndentAt(List<String> lines, int start, String[] dedentedNeedle) {
@@ -650,8 +724,10 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
 
     private static PatchException ambiguousHunk(List<String> lines, List<Integer> hits, int wantedSize, String shown,
         int number) {
+        int firstLine = hits.getFirst() + 1;
         return new PatchException(shown + " 的 hunk " + number + " 匹配到多处（第 " + ExactEditBatch.formatZeroBasedLines(hits)
-            + " 行），无法唯一定位。请增加上下文行，或用 @@ 指定所在的函数/类：\n" + ExactEditBatch.formatAmbiguousMatches(lines, hits, wantedSize));
+            + " 行），无法唯一定位。请增加上下文行、用 @@ -" + firstLine + ",1 +" + firstLine + ",1 @@ 或 @@ 函数/类名 缩小范围：\n"
+            + ExactEditBatch.formatAmbiguousMatches(lines, hits, wantedSize));
     }
 
     private static int findEarlierMatch(List<String> lines, List<String> wanted, int limitExclusive) {
@@ -703,8 +779,8 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
         return true;
     }
 
-    /** 支持标准 unified diff 行号头（@@ -L,N +L,N @@）及符号定位头（精确 / 前缀 / 子串三档，兼容 public final class Foo）。 */
-    private static int resolveHeaderStart(List<String> lines, String header, int from) {
+    /** 支持标准 unified diff 行号头（@@ -L,N +L,N @@）及符号定位头（含作用域边界用于多处命中消歧）。 */
+    private static HeaderScope resolveHeaderScope(List<String> lines, String header, int from) {
         String trimmed = header.strip();
         var unified = UNIFIED_HEADER.matcher(trimmed);
         if (unified.matches()) {
@@ -714,13 +790,49 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
             if (trailing != null && !trailing.isBlank()) {
                 int found = indexOfLine(lines, trailing, approx);
                 if (found >= 0) {
-                    return found + 1;
+                    return new HeaderScope(found + 1, lineNum, findSymbolScopeEnd(lines, found));
                 }
             }
-            return approx;
+            return new HeaderScope(approx, lineNum, Integer.MAX_VALUE);
         }
         int at = indexOfLine(lines, trimmed, from);
-        return at >= 0 ? at + 1 : -1;
+        return at >= 0 ? new HeaderScope(at + 1, -1, findSymbolScopeEnd(lines, at)) : null;
+    }
+
+    private static int findSymbolScopeEnd(List<String> lines, int anchorIdx) {
+        int anchorIndent = leadingIndentWidth(lines.get(anchorIdx));
+        for (int i = anchorIdx + 1; i < lines.size(); i++) {
+            String line = lines.get(i);
+            if (line.isBlank()) {
+                continue;
+            }
+            int indent = leadingIndentWidth(line);
+            if (indent <= anchorIndent) {
+                String trimmed = line.strip();
+                if (trimmed.startsWith("}")) {
+                    return i + 1;
+                }
+                if (!trimmed.startsWith("else") && !trimmed.startsWith("catch") && !trimmed.startsWith("finally")) {
+                    return i;
+                }
+            }
+        }
+        return lines.size();
+    }
+
+    private static int leadingIndentWidth(String line) {
+        int width = 0;
+        for (int i = 0; i < line.length(); i++) {
+            char c = line.charAt(i);
+            if (c == ' ') {
+                width++;
+            } else if (c == '\t') {
+                width += 4;
+            } else {
+                break;
+            }
+        }
+        return width;
     }
 
     private static int indexOfLine(List<String> lines, String header, int from) {
