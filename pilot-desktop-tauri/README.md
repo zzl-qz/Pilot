@@ -1,6 +1,6 @@
 # Pilot 轻量原生桌面壳（Tauri v2）
 
-基于 **Rust + Tauri v2** 的跨平台轻量原生桌面宿主，复用操作系统原生 WebView（macOS WKWebView / Windows WebView2 / Linux WebKitGTK），与 `pilot-server` 的 `DesktopWindowLauncher` 无缝协同并在未安装时平滑回退到既有 Electron 桌面壳。
+基于 **Rust + Tauri v2** 的跨平台轻量原生桌面宿主，复用操作系统原生 WebView（macOS WKWebView / Windows WebView2 / Linux WebKitGTK），作为 Pilot 唯一原生桌面宿主与 `pilot-server` 的 `DesktopWindowLauncher` 无缝协同。
 
 ## 核心能力与安全边界
 

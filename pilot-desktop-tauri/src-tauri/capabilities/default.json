@@ -15,7 +15,31 @@
   },
   "permissions": [
     "core:event:default",
+    "clipboard-manager:default",
+    "dialog:default",
+    "global-shortcut:default",
     "notification:default",
-    "opener:default"
+    "opener:default",
+    "allow-pilot-runtime-info",
+    "allow-pilot-send-notification",
+    "allow-pilot-open-external",
+    "allow-pilot-open-external-url",
+    "allow-pilot-focus-window",
+    "allow-pilot-focus-main-window",
+    "allow-pilot-reload-workbench",
+    "allow-pilot-set-ide-debug-active",
+    "allow-pilot-open-mobile-connection",
+    "allow-pilot-sync-theme",
+    "allow-pilot-copy-text",
+    "allow-pilot-select-directories",
+    "allow-pilot-save-session-markdown",
+    "allow-pilot-read-clipboard-files",
+    "allow-pilot-alert-show",
+    "allow-pilot-alert-dismiss",
+    "allow-pilot-window-attention",
+    "allow-pilot-desktop-runtime-sync",
+    "allow-pilot-set-global-shortcut",
+    "allow-pilot-set-minimize-to-tray",
+    "allow-pilot-open-workspace-window"
   ]
 }
