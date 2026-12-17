@@ -72,7 +72,7 @@ abstract class EditFileOperation extends PromptedTool {
     @Override
     public final ToolResult executeResult(Map<String, Object> args) {
         if (args != null && args.get("files") != null) {
-            if (args.get("path") != null) {
+            if (hasConcretePathArg(args.get("path"))) {
                 return ToolResult.text("ERROR: files 与 path 不能同时提供");
             }
             List<FileSpec> specs;
@@ -100,6 +100,14 @@ abstract class EditFileOperation extends PromptedTool {
             return ToolResult.text("ERROR: " + e.getMessage());
         }
         return ToolResult.text(edit(file, rawPath, edits));
+    }
+
+    private static boolean hasConcretePathArg(Object rawPath) {
+        if (rawPath == null) {
+            return false;
+        }
+        String text = String.valueOf(rawPath).strip().replace('\\', '/');
+        return !text.isEmpty() && !".".equals(text) && !"./".equals(text);
     }
 
     static List<FileSpec> parseFiles(Map<String, Object> args) {
