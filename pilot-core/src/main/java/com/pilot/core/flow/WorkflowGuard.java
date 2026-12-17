@@ -14,6 +14,7 @@ import java.util.function.BooleanSupplier;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.plan.PlanItem;
 import com.pilot.core.quality.VerificationCheck;
+import com.pilot.core.verify.CompletionVerificationChecklist;
 
 /**
  * 强约束研发工作流守卫（运行时状态机）：
@@ -119,6 +120,7 @@ public final class WorkflowGuard {
     private volatile int planNudges;
     private volatile int editsSinceCheckpoint;
     private volatile boolean checkpointDue;
+    private volatile CompletionVerificationChecklist.Result lastCompletionChecklist;
 
     private WorkflowGuard(boolean enabled, Phase initialPhase, Path workspace, String sessionId, String goal,
         PlanApprovalHandler approvalHandler, BiConsumer<String, String> planArtifactPublisher) {
@@ -594,6 +596,22 @@ public final class WorkflowGuard {
             return WorkflowToolRules.classifyPendingNudge();
         }
         return new GateAction(GateActionType.HALT_BLOCKED, "连续未完成入口请求分类，已阻止未经分流直接结束", "");
+    }
+
+    /** 返回最近一次评估的交付前确定性验证清单。 */
+    public Optional<CompletionVerificationChecklist.Result> lastCompletionChecklist() {
+        return Optional.ofNullable(lastCompletionChecklist);
+    }
+
+    /** 评估交付前确定性验证清单（构建/语法清洁、测试零未决失败、UI 0 报错与截图留证），未通过时返回 NUDGE 门禁动作。 */
+    public synchronized GateAction evaluateCompletionChecklist(CompletionVerificationChecklist.Input input) {
+        CompletionVerificationChecklist.Result checklist = CompletionVerificationChecklist.evaluate(input);
+        this.lastCompletionChecklist = checklist;
+        if (!enabled || isReadOnlyPhase(phase) || checklist.passed()) {
+            return GateAction.allow();
+        }
+        String reason = "交付前验证清单未全部通过：" + String.join("；", checklist.blockers());
+        return new GateAction(GateActionType.NUDGE, reason, checklist.formatMarkdown());
     }
 
     public synchronized void enterVerifying() {

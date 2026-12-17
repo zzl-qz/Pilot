@@ -7,6 +7,7 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
@@ -16,6 +17,8 @@ import org.slf4j.LoggerFactory;
 
 import com.pilot.core.plan.PlanItem;
 import com.pilot.core.util.FileTrees;
+import com.pilot.core.verify.CompletionVerificationChecklist;
+import com.pilot.core.verify.TestFailureClassifier;
 import com.pilot.kit.wire.Jsons;
 
 /**
@@ -168,6 +171,11 @@ public final class WorkflowRecordStore {
     }
 
     public static String renderVerificationMarkdown(VerificationDocument doc) {
+        return renderVerificationMarkdown(doc, buildChecklistFromDocument(doc));
+    }
+
+    public static String renderVerificationMarkdown(VerificationDocument doc,
+        CompletionVerificationChecklist.Result checklist) {
         StringBuilder out = new StringBuilder();
         out.append("# 独立验证记录（Verification Report）\n\n");
         out.append("- 会话 ID：`").append(safe(doc.sessionId())).append("`\n");
@@ -176,6 +184,9 @@ public final class WorkflowRecordStore {
         out.append("- 项目生态：`").append(safe(doc.ecosystem())).append("`\n");
         out.append("- 识别测试命令：`").append(safe(doc.detectedCommand())).append("`\n");
         out.append("- 仓库已有测试：").append(doc.hasExistingTests() ? "是" : "否（需先补测）").append('\n');
+        if (checklist != null) {
+            out.append('\n').append(checklist.formatMarkdown()).append('\n');
+        }
         if (doc.changedFiles() != null && !doc.changedFiles().isEmpty()) {
             out.append("\n## 变更文件\n\n");
             for (String path : doc.changedFiles()) {
@@ -203,6 +214,30 @@ public final class WorkflowRecordStore {
             }
         }
         return out.toString();
+    }
+
+    private static CompletionVerificationChecklist.Result buildChecklistFromDocument(VerificationDocument doc) {
+        if (doc == null) {
+            return null;
+        }
+        List<String> checks = new ArrayList<>();
+        TestFailureClassifier.Classification latestFailure = null;
+        if (doc.attempts() != null) {
+            for (VerificationAttempt attempt : doc.attempts()) {
+                String cmd = safe(attempt.command());
+                String check = cmd + " → exit " + attempt.exitCode();
+                if (!attempt.passed() && attempt.exitCode() == 0) {
+                    check = cmd + " → TEST_REPORT_FAILED（" + safe(attempt.summary()) + "）";
+                }
+                checks.add(check);
+                if (!attempt.passed()) {
+                    latestFailure = TestFailureClassifier.classify("", check,
+                        safe(attempt.summary()) + "\n" + safe(attempt.outputExcerpt()), List.of());
+                }
+            }
+        }
+        return CompletionVerificationChecklist.evaluate(CompletionVerificationChecklist.Input.builder()
+            .changedFiles(doc.changedFiles()).verificationChecks(checks).latestFailure(latestFailure).build());
     }
 
     private static void writeUtf8(Path target, String content) {

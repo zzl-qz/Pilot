@@ -80,6 +80,11 @@ public final class VerificationFailureExtractor {
         return extractInternal(workspace, "", rawOutput, exitCode, notBefore);
     }
 
+    /** 对失败输出进行根因分类（端口/已运行服务冲突、环境依赖、编译语法、超时或真实代码回归）。 */
+    public static TestFailureClassifier.Classification classify(String checkSummary, String rawOutput) {
+        return TestFailureClassifier.classify("", checkSummary, rawOutput, List.of());
+    }
+
     private static FailureDigest extractInternal(Path workspace, String checkSummary, String rawOutput, int exitCode,
         Instant notBefore) {
         if (exitCode == 0) {
@@ -274,19 +279,28 @@ public final class VerificationFailureExtractor {
 
     private static String formatDigest(String adapter, int exitCode, List<TestFailureDetail> failures,
         String checkSummary, String rawOutput) {
+        TestFailureClassifier.Classification classification =
+            TestFailureClassifier.classify(adapter, checkSummary, rawOutput, failures);
         StringBuilder out = new StringBuilder();
-        out.append("[结构化错误分析 adapter=").append(adapter).append(" exit=").append(exitCode).append("]\n");
+        out.append("[结构化错误分析 adapter=").append(adapter).append(" exit=").append(exitCode).append(" category=")
+            .append(classification.category().name()).append("]\n");
         for (int i = 0; i < failures.size(); i++) {
             out.append(i + 1).append(". ").append(failures.get(i).formatSummary()).append('\n');
         }
+        out.append("失败分类：").append(classification.category().name()).append("（").append(classification.reason())
+            .append("）\n");
         if (hasTimeoutOrNullPollSignal(rawOutput)) {
             out.append("超时/空等信号：检测到慢测或等待返回 null，请先排查预期事件为何未触发或重试退避是否超出等待窗口，勿盲目调大超时。\n");
         }
-        String narrowHint = suggestNarrowRerun(checkSummary, failures);
-        if (!narrowHint.isEmpty()) {
-            out.append(narrowHint).append('\n');
+        if (classification.isPortCollision()) {
+            out.append("环境冲突警告：").append(classification.guidance()).append('\n');
+        } else {
+            String narrowHint = suggestNarrowRerun(checkSummary, failures);
+            if (!narrowHint.isEmpty()) {
+                out.append(narrowHint).append('\n');
+            }
+            out.append("自修正指引：").append(classification.guidance());
         }
-        out.append("自修正指引：请先基于以上精准错误定位分析根因并修复，再重跑受影响的定向测试或构建，不要直接把报错抛给用户。");
         return out.toString().strip();
     }
 
