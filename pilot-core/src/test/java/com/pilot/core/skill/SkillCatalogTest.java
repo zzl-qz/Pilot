@@ -346,7 +346,7 @@ class SkillCatalogTest {
         assertTrue(builtins.find("release-readiness").orElseThrow().body().contains("Windows"));
         Skill humanCraft = builtins.find("human-craft").orElseThrow();
         assertEquals("/craft", humanCraft.manifest().command());
-        assertTrue(humanCraft.manifest().defaultEager(), "human-craft 应声明默认常驻单行触发摘要");
+        assertFalse(humanCraft.manifest().defaultEager(), "human-craft 应默认按需加载，避免首轮抢占常规编码任务");
         assertFalse(builtins.find("code-review").orElseThrow().manifest().defaultEager(), "其他内置技能默认按需发现");
         assertTrue(humanCraft.manifest().allowedTools().contains("git_diff"));
         assertTrue(humanCraft.manifest().allowedTools().contains("remember"));

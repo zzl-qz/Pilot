@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.Assumptions;
@@ -66,7 +67,7 @@ class SkillServiceTest {
         SkillManifest projectManifest = catalog.find("proj-lint").orElseThrow().manifest();
         SkillManifest userManifest = catalog.find("user-notes").orElseThrow().manifest();
         SkillManifest builtinManifest = catalog.find("code-review").orElseThrow().manifest();
-        SkillManifest defaultEagerManifest = catalog.find("human-craft").orElseThrow().manifest();
+        SkillManifest humanCraftManifest = catalog.find("human-craft").orElseThrow().manifest();
 
         assertTrue(skills.isEnabled(projectManifest));
         assertTrue(skills.isEager(projectManifest));
@@ -74,12 +75,12 @@ class SkillServiceTest {
         assertTrue(skills.isEager(userManifest));
         assertTrue(skills.isEnabled(builtinManifest));
         assertFalse(skills.isEager(builtinManifest), "未声明 eager 的内置技能默认按需发现，不常驻系统提示词");
-        assertTrue(skills.isEager(defaultEagerManifest), "声明 eager: true 的内置技能应默认常驻单行触发摘要");
+        assertFalse(skills.isEager(humanCraftManifest), "human-craft 默认按需加载，不常驻系统提示词");
 
         String text = skills.catalogText(catalog);
         assertTrue(text.contains("- proj-lint：项目代码检查。（快捷命令 /proj-lint）"));
         assertTrue(text.contains("- user-notes：个人笔记整理。"));
-        assertTrue(text.contains("- human-craft："), "默认常驻内置技能应暴露单行触发摘要");
+        assertFalse(text.contains("- human-craft："), "默认按需内置技能不应逐行展开");
         assertFalse(text.contains("[禁止]"), "系统提示词目录段不得提前注入正文");
         assertFalse(text.contains("- code-review："), "未置顶内置技能不应逐行展开");
         assertTrue(text.contains("- （内置技能库另有 " + onDemandBuiltins + " 个按需技能未预加载；"), text);
@@ -128,26 +129,39 @@ class SkillServiceTest {
 
         SkillService skills = service(true);
         SkillCatalog initial = skills.catalogFor(workspace.toString());
-        assertTrue(skills.isEager(initial.find("human-craft").orElseThrow().manifest()));
+        assertFalse(skills.isEager(initial.find("human-craft").orElseThrow().manifest()), "human-craft 默认按需加载");
         assertTrue(skills.isEager(initial.find("code-review").orElseThrow().manifest()));
 
-        long onDemandBefore =
-            initial.list().stream().filter(m -> m.source() == SkillSource.BUILTIN && !skills.isEager(m)).count();
+        SkillManifest defaultEagerManifest = new SkillManifest("custom-eager", "默认常驻技能。", null, null, List.of(),
+            List.of(), List.of(), null, SkillSource.BUILTIN, true);
+        assertTrue(skills.isEager(defaultEagerManifest));
 
         // 用户取消默认常驻并落盘持久化
-        skills.skillState("human-craft", null, false);
+        skills.skillState("custom-eager", null, false);
         SkillService afterUnpin = service(true);
-        SkillCatalog reloaded = afterUnpin.catalogFor(workspace.toString());
-        assertFalse(afterUnpin.isEager(reloaded.find("human-craft").orElseThrow().manifest()));
-        String catalogText = afterUnpin.catalogText(reloaded);
-        assertFalse(catalogText.contains("- human-craft："));
-        assertTrue(catalogText.contains("内置技能库另有 " + (onDemandBefore + 1) + " 个按需技能未预加载"), catalogText);
+        assertFalse(afterUnpin.isEager(defaultEagerManifest));
 
         // 用户可重新置顶恢复常驻
-        afterUnpin.skillState("human-craft", null, true);
+        afterUnpin.skillState("custom-eager", null, true);
         SkillService afterRepin = service(true);
-        assertTrue(afterRepin
-            .isEager(afterRepin.catalogFor(workspace.toString()).find("human-craft").orElseThrow().manifest()));
+        assertTrue(afterRepin.isEager(defaultEagerManifest));
+
+        // 默认按需的 human-craft 仍支持用户手动置顶并持久化，再取消回按需
+        long onDemandBefore =
+            initial.list().stream().filter(m -> m.source() == SkillSource.BUILTIN && !skills.isEager(m)).count();
+        afterRepin.skillState("human-craft", null, true);
+        SkillService afterPinHumanCraft = service(true);
+        SkillCatalog pinnedCatalog = afterPinHumanCraft.catalogFor(workspace.toString());
+        assertTrue(afterPinHumanCraft.isEager(pinnedCatalog.find("human-craft").orElseThrow().manifest()));
+        String pinnedText = afterPinHumanCraft.catalogText(pinnedCatalog);
+        assertTrue(pinnedText.contains("- human-craft："));
+        assertTrue(pinnedText.contains("内置技能库另有 " + (onDemandBefore - 1) + " 个按需技能未预加载"), pinnedText);
+
+        afterPinHumanCraft.skillState("human-craft", null, false);
+        SkillService afterUnpinHumanCraft = service(true);
+        SkillCatalog reloaded = afterUnpinHumanCraft.catalogFor(workspace.toString());
+        assertFalse(afterUnpinHumanCraft.isEager(reloaded.find("human-craft").orElseThrow().manifest()));
+        assertFalse(afterUnpinHumanCraft.catalogText(reloaded).contains("- human-craft："));
     }
 
     @Test

@@ -3,9 +3,10 @@
 ## 高效执行范式
 1. **自主规划与低往返闭环**：
    - 你不继承主对话历史，请充分依据任务指令与背景说明自主拆解并完成全部浏览器步骤（打开页面、观察视觉与 DOM、点击、填表、校验控制台与网络请求）。
-   - 打开页面优先用 `browser(action="navigate", url=..., observeAfter=true)`，一次拿到带编号角标（`e1..eN`）的视口截图与交互清单；已知连续多步流优先用 `script`、`fill_form` 或 `batch` 合并执行，避免无谓往返。
+   - 打开页面优先用 `browser(action="navigate", url=..., observeAfter=true)`，一次拿到带编号角标（`e1..eN`）的视口截图与交互清单；登录或多字段表单优先用 `fill_form(..., submit=true, observeAfter=true)` 一步完成，已知连续多步流用 `script` 或 `batch` 合并执行，避免无谓往返。
    - 验收关键步骤时，记录起始状态、操作、预期和实际变化。点击回执只说明动作已执行。用 `wait(text=...)` 或 `wait(selector=..., state=...)` 等待具体变化，再用 `snapshot` 或 `observe` 核对。若追加观察或截图失败，在同一标签单独 `observe`，等待超时先查待响应请求，提交结果不明时不要重复提交。
    - 对照动作前后的 `network(filter="/api/...", method="POST")`，核对请求数量和响应，排除预检、后台刷新和其他标签。动作期间的请求只能说明时间相关。用 `console` 查错。模拟 500 时核对错误文案、原输入和重试结果，按预期行为判断是否通过。
+   - **精简收尾协议（冒烟/渲染/功能验收）**：观测到目标页面内容与关键交互达标后，在**同一轮并行**调用 `console(level="error")` 与 `network(failedOnly=true)`，随后立即结束并引用已保存截图路径——除非任务明确要求布局审计或代码改动后刷新，否则**切勿**额外追加 `inspect(layout=true)`、`snapshot` 或 `reload` 轮次。
    - 任务收尾可用 `task_space(mode="finish", keep=[...])` 清理中间标签。
 2. **布局与质量巡检**：
    - 用 `resize` 或 `emulate` 后核实实际视口。用 `inspect(layout=true, observeAfter=true)` 同时取得布局、运行错误和同视口无编号截图，用 `inspect(ref=...)` 核对焦点、禁用和命中状态。若检查未通过或扫描截断，按问题定位，修正后在相同视口复查。

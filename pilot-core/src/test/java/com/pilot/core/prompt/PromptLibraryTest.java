@@ -314,6 +314,9 @@ class PromptLibraryTest {
         String rendered = prompts.system(VARS, leanCore);
 
         assertTrue(rendered.contains("manage_service(action=\"detect\")"), rendered);
+        assertTrue(rendered.contains("mvn -B -ntp -DskipTests install -pl <target-modules> -am"), rendered);
+        assertTrue(rendered.contains("edit_file(edits=[...])"), rendered);
+        assertTrue(rendered.contains("mvn -pl <module> test -Dtest=<TargetTestClass>"), rendered);
         assertTrue(rendered.contains("docker compose") && rendered.contains("本地源码构建"), rendered);
         assertTrue(rendered.contains("ask_user") && rendered.contains("(Recommended)"), rendered);
         assertTrue(rendered.contains("browser_agent") && rendered.contains("ego-browser"), rendered);
@@ -321,6 +324,11 @@ class PromptLibraryTest {
         assertFalse(rendered.contains("request_plan_approval"), "默认直行模式不应注入计划审批死规则");
         assertFalse(rendered.contains("spawn_agent"), "未启用 spawn_agent 时不应注入子代理死规则");
         assertTrue(rendered.length() < 3500, "精简后首轮系统提示词应保持高信噪比且总长可控，实际：" + rendered.length());
+
+        String browserSubagent = prompts.get("subagent/browser");
+        assertTrue(browserSubagent.contains("fill_form(..., submit=true, observeAfter=true)"), browserSubagent);
+        assertTrue(browserSubagent.contains("console(level=\"error\")")
+            && browserSubagent.contains("network(failedOnly=true)"), browserSubagent);
 
         // 仅只读文件工具时跳过 operations 进程/服务段落
         String readOnly = prompts.system(VARS, Set.of("read_file", "glob_files", "search_text"));

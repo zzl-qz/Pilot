@@ -88,7 +88,7 @@ class SkillsApiTest {
             .andExpect(jsonPath("$.available[?(@.name == 'code-review')].source").value("builtin"))
             .andExpect(jsonPath("$.available[?(@.name == 'code-review')].eager").value(false))
             .andExpect(jsonPath("$.available[?(@.name == 'human-craft')].source").value("builtin"))
-            .andExpect(jsonPath("$.available[?(@.name == 'human-craft')].eager").value(true))
+            .andExpect(jsonPath("$.available[?(@.name == 'human-craft')].eager").value(false))
             .andExpect(jsonPath("$.available[?(@.name == 'bug-triage')].source").value("builtin"))
             .andExpect(jsonPath("$.available[?(@.name == 'security-audit')].source").value("builtin"))
             .andExpect(jsonPath("$.invalid").isEmpty()).andExpect(jsonPath("$.projectRoot").isNotEmpty())
@@ -130,7 +130,7 @@ class SkillsApiTest {
 
         mvc.perform(get("/api/skills/detail").param("name", "human-craft").param("sessionId", session))
             .andExpect(status().isOk()).andExpect(jsonPath("$.source").value("builtin"))
-            .andExpect(jsonPath("$.eager").value(true))
+            .andExpect(jsonPath("$.eager").value(false))
             .andExpect(jsonPath("$.files[0]").value("references/data-concurrency.md"));
 
         mvc.perform(get("/api/skills/detail").param("name", "  ").param("sessionId", session))
@@ -149,6 +149,12 @@ class SkillsApiTest {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.available[?(@.name == 'code-review')].enabled").value(true))
             .andExpect(jsonPath("$.available[?(@.name == 'code-review')].eager").value(true));
+
+        mvc.perform(put("/api/skills/state").contentType(MediaType.APPLICATION_JSON)
+            .content("{\"name\":\"human-craft\",\"eager\":true,\"sessionId\":\"" + session + "\"}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.available[?(@.name == 'human-craft')].enabled").value(true))
+            .andExpect(jsonPath("$.available[?(@.name == 'human-craft')].eager").value(true));
 
         mvc.perform(put("/api/skills/state").contentType(MediaType.APPLICATION_JSON)
             .content("{\"name\":\"human-craft\",\"eager\":false,\"sessionId\":\"" + session + "\"}"))

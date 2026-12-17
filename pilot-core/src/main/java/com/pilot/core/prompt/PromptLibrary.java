@@ -257,7 +257,7 @@ public final class PromptLibrary {
         }
         List<String> clauses = new ArrayList<>(3);
         if (hasEdit) {
-            clauses.add("已有文件用 `edit_file`（多处合为 `edits`）");
+            clauses.add("已有文件用 `edit_file`（同文件多处必合为单次 `edit_file(edits=[...])`，跨独立文件同轮并行发出）");
         }
         if (hasCreate) {
             clauses.add("新建文件用 `create_file`");

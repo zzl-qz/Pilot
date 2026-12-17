@@ -3,7 +3,7 @@ name: human-craft
 description: 编写或重构核心/多文件生产代码、排查编码隐患与坏味道、落实跨语言工程规范与禁止写法时加载（纯问答或单行小修免用）。
 command: /craft
 argument-hint: "[目标文件、模块、重构范围或编码规范检查]"
-eager: true
+eager: false
 allowed-tools: read_file, search_text, code_symbol, code_diagnostics, edit_file, apply_patch, git_diff, run_command, remember
 ---
 
