@@ -410,9 +410,11 @@ public final class ToolExecutor {
             if (!spilloverWithoutJournal || !ToolOutputPresenter.shouldCompact(call.name(), result)) {
                 return result;
             }
-            return spillover.spill("run", call.name(), call.callId(), result).map(path -> ToolOutputPresenter
-                .present(call.name(), result, postHookSection, ToolOutputSpillover.formatHandle(path), ""))
-                .orElse(result);
+            return spillover.spill("run", call.name(), call.callId(), result).map(path -> {
+                invalidateCompactedReadView(call);
+                return ToolOutputPresenter.present(call.name(), result, postHookSection,
+                    ToolOutputSpillover.formatHandle(path), "");
+            }).orElse(result);
         }
         try {
             journal.recordObservation(journalRunId, call, result);
@@ -422,6 +424,7 @@ public final class ToolExecutor {
             String archiveRef =
                 "\n[工具输出存档 run_id=" + journalRunId + " call_id=" + call.callId() + "；使用 read_tool_output 分页读取，禁止重放原操作]";
             if (ToolOutputPresenter.shouldCompact(call.name(), result)) {
+                invalidateCompactedReadView(call);
                 String spilloverHandle = spillover.spill(journalRunId, call.name(), call.callId(), result)
                     .map(ToolOutputSpillover::formatHandle).orElse("");
                 // 归档引用必须压在整个结果的最末尾：ToolOutputArchiveReference 依赖行尾锚点识别，
@@ -435,6 +438,25 @@ public final class ToolExecutor {
             return result;
         } catch (RuntimeException ignored) {
             return archiveReader ? result : result + "\n" + ToolOutputArchiveReference.UNARCHIVED_MARKER;
+        }
+    }
+
+    /** 首尾定型省略了 read_file 中间行时清空该文件已交付视图，防止后续按行补读被误判为「100% 覆盖」。 */
+    private void invalidateCompactedReadView(ToolCall call) {
+        if (!ToolNames.READ_FILE.equals(call.name()) || call.args() == null) {
+            return;
+        }
+        Object rawPath = call.args().get("path");
+        if (!(rawPath instanceof String pathText) || pathText.isBlank()) {
+            return;
+        }
+        if (!(tools.find(ToolNames.READ_FILE).orElse(null) instanceof ReadFileTool reader)) {
+            return;
+        }
+        try {
+            reader.guard().invalidateDeliveredView(reader.resolve(pathText));
+        } catch (RuntimeException ignored) {
+            // 只读附件或非工作区路径未登记工作区 ReadGuard
         }
     }
 

@@ -44,6 +44,8 @@ public final class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.
     public static final int DEFAULT_LINES = 400;
     private static final int MAX_LINES = 2000;
     private static final int MAX_LINE_CHARS = 2000;
+    /** 单次返回切片的字符上限：严格低于 ToolOutputPresenter 的 read_file 首尾压缩阈值（24,000），避免中间被掏空后与已交付区间失真。 */
+    static final int MAX_SLICE_CHARS = 20_000;
     private static final int MAX_TAIL_BUFFER = 10_000;
 
     private final PathValidator paths;
@@ -206,7 +208,7 @@ public final class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.
                 if (!reads.observedRead(file, seen, slice.startLine(), slice.endLine(), slice.totalLines())) {
                     return "ERROR: 读取期间文件已变化，请重新 read_file 核对原文: " + rawPath;
                 }
-                if (slice.hasLines()) {
+                if (slice.hasLines() && !slice.charCapped()) {
                     int deliveredLines = slice.endLine() - slice.startLine() + 1;
                     if (deliveredLines <= ReadTracker.TINY_READ_LINES && slice.endLine() < slice.totalLines()
                         && coverage.tinyReadCount() + 1 >= ReadTracker.TINY_READ_HINT_AT) {
@@ -352,48 +354,54 @@ public final class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.
     private static ReadResult readSlice(Path file, int startLine, int lineCount, boolean showAnchors)
         throws IOException {
         Charset charset = EditableText.detectCharset(file);
+        int lineOverhead = showAnchors ? 18 : 12;
         if (startLine < 0) {
             long tailKeep = -(long)startLine;
             if (tailKeep <= MAX_TAIL_BUFFER) {
-                Slice tailSlice = scanTailSlice(file, charset, (int)tailKeep, lineCount);
+                Slice tailSlice = scanTailSlice(file, charset, (int)tailKeep, lineCount, lineOverhead);
                 if (tailSlice.total == 0) {
-                    return new ReadResult("(空文件，共 0 行)", false, 0, 0, 0);
+                    return new ReadResult("(空文件，共 0 行)", false, 0, 0, 0, false);
                 }
                 long resolved = (long)tailSlice.total + startLine + 1;
                 boolean clamped = resolved < 1;
                 int start = clamped ? 1 : (int)resolved;
                 String clampNote = clamped ? "（负向起点超出文件开头，已从第 1 行读起）" : "";
+                String blockNote = tailSlice.charCapped ? "（已达单次读取字符上限）" : "";
                 int end = tailSlice.lines.isEmpty() ? 0 : start + tailSlice.lines.size() - 1;
-                return new ReadResult(render(start, tailSlice.lines, tailSlice.total, "", clampNote, showAnchors),
-                    !tailSlice.lines.isEmpty(), start, end, tailSlice.total);
+                return new ReadResult(
+                    render(start, tailSlice.lines, tailSlice.total, blockNote, clampNote, showAnchors),
+                    !tailSlice.lines.isEmpty(), start, end, tailSlice.total, tailSlice.charCapped);
             }
             int total = countLines(file, charset);
             if (total == 0) {
-                return new ReadResult("(空文件，共 0 行)", false, 0, 0, 0);
+                return new ReadResult("(空文件，共 0 行)", false, 0, 0, 0, false);
             }
             long resolved = (long)total + startLine + 1;
             boolean clamped = resolved < 1;
             int start = clamped ? 1 : (int)resolved;
-            List<String> lines = collect(file, charset, start, lineCount);
+            Slice collected = collect(file, charset, start, lineCount, total, lineOverhead);
             String clampNote = clamped ? "（负向起点超出文件开头，已从第 1 行读起）" : "";
-            int end = lines.isEmpty() ? 0 : start + lines.size() - 1;
-            return new ReadResult(render(start, lines, total, "", clampNote, showAnchors), !lines.isEmpty(), start, end,
-                total);
+            String blockNote = collected.charCapped ? "（已达单次读取字符上限）" : "";
+            int end = collected.lines.isEmpty() ? 0 : start + collected.lines.size() - 1;
+            return new ReadResult(render(start, collected.lines, total, blockNote, clampNote, showAnchors),
+                !collected.lines.isEmpty(), start, end, total, collected.charCapped);
         }
-        Slice slice = scanSlice(file, charset, startLine, lineCount);
+        Slice slice = scanSlice(file, charset, startLine, lineCount, lineOverhead);
         if (slice.total == 0) {
-            return new ReadResult("(空文件，共 0 行)", false, 0, 0, 0);
+            return new ReadResult("(空文件，共 0 行)", false, 0, 0, 0, false);
         }
         if (slice.lines.isEmpty()) {
             return new ReadResult("请求范围从第 " + startLine + " 行开始，但文件共 " + slice.total + " 行（无内容返回）", false, 0, 0,
-                slice.total);
+                slice.total, false);
         }
         int end = startLine + slice.lines.size() - 1;
-        return new ReadResult(render(startLine, slice.lines, slice.total, "", "", showAnchors), true, startLine, end,
-            slice.total);
+        String blockNote = slice.charCapped ? "（已达单次读取字符上限）" : "";
+        return new ReadResult(render(startLine, slice.lines, slice.total, blockNote, "", showAnchors), true, startLine,
+            end, slice.total, slice.charCapped);
     }
 
-    private static Slice scanTailSlice(Path file, Charset charset, int tailKeep, int lineCount) throws IOException {
+    private static Slice scanTailSlice(Path file, Charset charset, int tailKeep, int lineCount, int lineOverhead)
+        throws IOException {
         try (BufferedReader reader = Files.newBufferedReader(file, charset)) {
             Scan scan = new Scan(reader);
             ArrayDeque<String> ring = new ArrayDeque<>(Math.min(tailKeep, 256));
@@ -412,33 +420,50 @@ public final class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.
             }
             int take = Math.min(lineCount, ring.size());
             List<String> window = new ArrayList<>(take);
+            int chars = 0;
+            boolean charCapped = false;
             for (String line : ring) {
                 if (window.size() >= take) {
                     break;
                 }
+                int cost = line.length() + lineOverhead;
+                if (!window.isEmpty() && chars + cost > MAX_SLICE_CHARS) {
+                    charCapped = true;
+                    break;
+                }
                 window.add(line);
+                chars += cost;
             }
-            return new Slice(window, seen);
+            return new Slice(window, seen, charCapped);
         }
     }
 
-    private static Slice scanSlice(Path file, Charset charset, int startLine, int lineCount) throws IOException {
+    private static Slice scanSlice(Path file, Charset charset, int startLine, int lineCount, int lineOverhead)
+        throws IOException {
         try (BufferedReader reader = Files.newBufferedReader(file, charset)) {
             Scan scan = new Scan(reader);
             List<String> window = new ArrayList<>();
             int seen = 0;
+            int chars = 0;
+            boolean charCapped = false;
             while (true) {
                 LineChunk chunk = scan.readLine();
                 if (chunk == null) {
                     break;
                 }
                 seen++;
-                if (seen >= startLine && window.size() < lineCount) {
+                if (seen >= startLine && window.size() < lineCount && !charCapped) {
                     String line = seen == 1 ? stripLeadingBom(chunk.display()) : chunk.display();
-                    window.add(line);
+                    int cost = line.length() + lineOverhead;
+                    if (!window.isEmpty() && chars + cost > MAX_SLICE_CHARS) {
+                        charCapped = true;
+                    } else {
+                        window.add(line);
+                        chars += cost;
+                    }
                 }
             }
-            return new Slice(window, seen);
+            return new Slice(window, seen, charCapped);
         }
     }
 
@@ -453,11 +478,14 @@ public final class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.
         }
     }
 
-    private static List<String> collect(Path file, Charset charset, int startLine, int lineCount) throws IOException {
+    private static Slice collect(Path file, Charset charset, int startLine, int lineCount, int total, int lineOverhead)
+        throws IOException {
         try (BufferedReader reader = Files.newBufferedReader(file, charset)) {
             Scan scan = new Scan(reader);
             List<String> window = new ArrayList<>();
             int seen = 0;
+            int chars = 0;
+            boolean charCapped = false;
             while (window.size() < lineCount) {
                 LineChunk chunk = scan.readLine();
                 if (chunk == null) {
@@ -466,10 +494,16 @@ public final class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.
                 seen++;
                 if (seen >= startLine) {
                     String line = seen == 1 ? stripLeadingBom(chunk.display()) : chunk.display();
+                    int cost = line.length() + lineOverhead;
+                    if (!window.isEmpty() && chars + cost > MAX_SLICE_CHARS) {
+                        charCapped = true;
+                        break;
+                    }
                     window.add(line);
+                    chars += cost;
                 }
             }
-            return window;
+            return new Slice(window, total, charCapped);
         }
     }
 
@@ -502,10 +536,11 @@ public final class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.
         return out.toString();
     }
 
-    private record ReadResult(String text, boolean hasLines, int startLine, int endLine, int totalLines) {
+    private record ReadResult(String text, boolean hasLines, int startLine, int endLine, int totalLines,
+        boolean charCapped) {
     }
 
-    private record Slice(List<String> lines, int total) {
+    private record Slice(List<String> lines, int total, boolean charCapped) {
     }
 
     private record LineChunk(String text, boolean truncated) {

@@ -26,8 +26,11 @@ import com.pilot.core.permission.PolicyPermissionGate;
 import com.pilot.core.testing.FakeTool;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.ToolResult;
+import com.pilot.core.tool.file.ReadFileTool;
+import com.pilot.core.tool.runtime.ReadTracker;
 import com.pilot.core.tool.runtime.ToolCallJournal;
 import com.pilot.core.tool.runtime.ToolOutputArchiveReference;
+import com.pilot.core.workspace.PathValidator;
 
 class ToolOutputPresenterTest {
 
@@ -169,6 +172,39 @@ class ToolOutputPresenterTest {
             executor.execute(new ToolCall("call_skill_1", ToolNames.USE_SKILL, Map.of("name", "audit")), e -> {
             });
         assertTrue(skillOutcome.result().length() > 10_000, "use_skill 输出不得被首次截断");
+    }
+
+    @Test
+    void readFileThroughToolExecutorNeverLocksOutMiddleLinesAfterLargeWindowRead(@TempDir Path tempDir)
+        throws Exception {
+        Path workspace = Files.createDirectories(tempDir.resolve("ws"));
+        StringBuilder source = new StringBuilder();
+        for (int i = 1; i <= 750; i++) {
+            source.append("    public void handler").append(i).append("() { /* streaming request body handler payload ")
+                .append(i).append(" */ }\n");
+        }
+        Files.writeString(workspace.resolve("BigPlugin.java"), source.toString());
+
+        Map<String, String> observations = new ConcurrentHashMap<>();
+        ToolCallJournal journal = inMemoryJournal(observations);
+        ReadTracker tracker = new ReadTracker();
+        ToolRegistry registry = new ToolRegistry();
+        registry.register(new ReadFileTool(new PathValidator(workspace), tracker));
+        ToolExecutor executor = new ToolExecutor(registry, new PolicyPermissionGate(PermissionMode.AUTO),
+            (id, name, args, structured) -> CompletableFuture.completedFuture(true)).withJournal("run_read", journal)
+            .withSpilloverDir(tempDir.resolve("spill"));
+
+        ToolExecutor.Outcome first = executor.execute(new ToolCall("call_1", ToolNames.READ_FILE,
+            Map.of("path", "BigPlugin.java", "start_line", 1, "line_count", 700)), e -> {
+            });
+        assertFalse(first.result().contains("输出已按首尾定型"), "ReadFileTool 应在字符上限内按整行切页，不应触发中间掏空: " + first.result());
+
+        ToolExecutor.Outcome middle = executor.execute(new ToolCall("call_2", ToolNames.READ_FILE,
+            Map.of("path", "BigPlugin.java", "start_line", 490, "line_count", 135)), e -> {
+            });
+        assertFalse(middle.result().startsWith("文件未变化"), "读取中段行绝不能被已交付去重缓存误拦: " + middle.result());
+        assertTrue(middle.result().contains("490 |     public void handler490()"), middle.result());
+        assertTrue(middle.result().contains("610 |     public void handler610()"), middle.result());
     }
 
     private static ToolCallJournal inMemoryJournal(Map<String, String> observations) {

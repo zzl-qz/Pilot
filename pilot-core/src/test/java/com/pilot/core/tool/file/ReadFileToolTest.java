@@ -510,4 +510,42 @@ class ReadFileToolTest {
             .startsWith("ERROR:"), "CreateFileTool 绝不能在会话附件目录创建文件");
         assertEquals("line-a\nline-b\nline-c\n", Files.readString(ownFile));
     }
+
+    @Test
+    void capsOversizedSliceByCharBudgetSoDeliveredRangesStayHonest() throws IOException {
+        StringBuilder body = new StringBuilder();
+        for (int i = 1; i <= 750; i++) {
+            body.append("    public void methodNumber").append(i)
+                .append("() { /* realistic java source line padding payload ").append(i).append(" */ }\n");
+        }
+        Path bigJava = Files.writeString(workspace.resolve("RequestValidationPluginFactory.java"), body.toString());
+        ReadTracker tracker = new ReadTracker();
+        ReadFileTool tracked = new ReadFileTool(new PathValidator(workspace), tracker);
+
+        // 请求 1..700 行（原文 > 50KB）：必须在字符上限内按整行截停，且 ReadTracker 只登记实际返回的行区间
+        String first =
+            tracked.execute(Map.of("path", "RequestValidationPluginFactory.java", "start_line", 1, "line_count", 700));
+        assertTrue(first.length() < 24_000, "单次切片必须低于 ToolOutputPresenter 压缩阈值，实际 " + first.length());
+        assertTrue(first.contains("已达单次读取字符上限"), first);
+        assertFalse(first.contains("500 | "), "超出字符上限的中后段行不应声称已返回");
+
+        String stamp = tracker.observationStamp(bigJava);
+        var delivered = tracker.deliveredRanges(bigJava, stamp);
+        assertEquals(1, delivered.size());
+        int firstEnd = delivered.getFirst().end();
+        assertTrue(firstEnd > 100 && firstEnd < 490, "首片实际交付行号应在合理范围: " + firstEnd);
+
+        // 随后直接按行读取原本可能被拦腰省略的中段（490..624）：必须正常返回原文，绝不能被去重误拦
+        String middle = tracked
+            .execute(Map.of("path", "RequestValidationPluginFactory.java", "start_line", 490, "line_count", 135));
+        assertFalse(middle.startsWith("文件未变化"), "未交付中段绝不能被去重缓存误拦: " + middle);
+        assertTrue(middle.contains("490 |     public void methodNumber490()"), middle);
+        assertTrue(middle.contains("600 |     public void methodNumber600()"), middle);
+
+        // 负向尾部大窗口同样遵守单次字符上限
+        String tail = tracked
+            .execute(Map.of("path", "RequestValidationPluginFactory.java", "start_line", -600, "line_count", 600));
+        assertTrue(tail.length() < 24_000, "负向尾部切片同样须低于压缩阈值，实际 " + tail.length());
+        assertTrue(tail.contains("151 |     public void methodNumber151()"), tail);
+    }
 }
