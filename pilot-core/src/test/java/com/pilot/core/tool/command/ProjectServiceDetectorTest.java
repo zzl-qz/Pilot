@@ -332,6 +332,154 @@ class ProjectServiceDetectorTest {
         assertTrue(ProjectServiceDetector.detect(tempDir.resolve("does-not-exist"), false).isEmpty());
     }
 
+    @Test
+    void detectsNodeScriptVariantsCustomPortEnvAndConfigPorts() throws Exception {
+        Path ws = tempDir.resolve("node-variants");
+        Path bootApp = ws.resolve("app");
+        Path todoApp = ws.resolve("backend");
+        Path uiApp = ws.resolve("frontend");
+        Path apiApp = ws.resolve("service");
+        Path nonServer = ws.resolve("tools");
+        Files.createDirectories(bootApp);
+        Files.createDirectories(todoApp.resolve("src"));
+        Files.createDirectories(uiApp);
+        Files.createDirectories(apiApp);
+        Files.createDirectories(nonServer);
+
+        // Bench A 形态：start:dev + server.js 读取 process.env.APP_PORT || 3456
+        Files.writeString(bootApp.resolve("package.json"), """
+            {"name": "service-boot-app", "scripts": {"start:dev": "node server.js", "test": "node --test"}}
+            """);
+        Files.writeString(bootApp.resolve("server.js"), """
+            const port = Number(process.env.APP_PORT || 3456);
+            console.log(port);
+            """);
+
+        // Bench B 形态：start + src/server.js 读取 process.env.PORT ?? 3457
+        Files.writeString(todoApp.resolve("package.json"), """
+            {"name": "fullstack-todo-app", "scripts": {"start": "node src/server.js"}}
+            """);
+        Files.writeString(todoApp.resolve("src/server.js"), """
+            const PORT = process.env.PORT ?? 3457;
+            """);
+
+        // dev:ui + vite.config.ts 自定义端口
+        Files.writeString(uiApp.resolve("package.json"),
+            """
+                {"name": "ui-shell", "scripts": {"dev:ui": "vite", "dev:lint": "eslint ."}, "devDependencies": {"vite": "^6.0.0"}}
+                """);
+        Files.writeString(uiApp.resolve("vite.config.ts"), """
+            export default { server: { port: 5179 } };
+            """);
+
+        // serve:api 变体脚本
+        Files.writeString(apiApp.resolve("package.json"), """
+            {"name": "edge-api", "scripts": {"serve:api": "node index.js", "start:build": "tsc"}}
+            """);
+        Files.writeString(apiApp.resolve("index.js"), """
+            server.listen(4040);
+            """);
+
+        // 仅含 build/test/lint/format 变体不应误判为服务
+        Files.writeString(nonServer.resolve("package.json"),
+            """
+                {"name": "tooling", "scripts": {"dev:test": "vitest", "start:build": "tsc", "dev:lint": "eslint .", "format": "prettier -w ."}}
+                """);
+
+        List<DetectedService> detected = ProjectServiceDetector.detect(ws, false);
+        assertEquals(4, detected.size(), "should detect 4 variant services and skip tooling: " + detected);
+
+        DetectedService boot = findByWorkdir(detected, "app");
+        assertEquals("npm run start:dev", boot.command());
+        assertEquals(3456, boot.defaultPort());
+        assertEquals("APP_PORT", boot.portEnv());
+        assertEquals("http://127.0.0.1:${APP_PORT}/", boot.readyUrl());
+
+        DetectedService todo = findByWorkdir(detected, "backend");
+        assertEquals("npm run start", todo.command());
+        assertEquals(3457, todo.defaultPort());
+        assertEquals("PORT", todo.portEnv());
+
+        DetectedService ui = findByWorkdir(detected, "frontend");
+        assertEquals("npm run dev:ui", ui.command());
+        assertEquals(5179, ui.defaultPort());
+
+        DetectedService api = findByWorkdir(detected, "service");
+        assertEquals("npm run serve:api", api.command());
+        assertEquals(4040, api.defaultPort());
+    }
+
+    @Test
+    void rewritesAllocatedPortFlagsForPythonAndCliPortNodeFrameworks() throws Exception {
+        Path ws = tempDir.resolve("port-rewrite");
+        Files.createDirectories(ws);
+        Files.writeString(ws.resolve("package.json"), """
+            {"name": "fe", "scripts": {"dev": "vite --host", "start:dev": "node server.js"}}
+            """);
+
+        assertEquals(List.of("python3", "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "41234"),
+            ServiceLaunchPlanner.applyAllocatedPort(
+                List.of("python3", "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8000"), ws,
+                41234));
+        assertEquals(List.of("python3", "-m", "flask", "run", "--host", "127.0.0.1", "--port", "41235"),
+            ServiceLaunchPlanner.applyAllocatedPort(
+                List.of("python3", "-m", "flask", "run", "--host", "127.0.0.1", "--port", "5000"), ws, 41235));
+        assertEquals(List.of("python3", "manage.py", "runserver", "127.0.0.1:41236"), ServiceLaunchPlanner
+            .applyAllocatedPort(List.of("python3", "manage.py", "runserver", "127.0.0.1:8000"), ws, 41236));
+        assertEquals(List.of("npm", "run", "dev", "--", "--port", "41237"),
+            ServiceLaunchPlanner.applyAllocatedPort(List.of("npm", "run", "dev"), ws, 41237));
+        assertEquals(List.of("pnpm", "run", "dev", "--port", "41238"),
+            ServiceLaunchPlanner.applyAllocatedPort(List.of("pnpm", "run", "dev"), ws, 41238));
+        // 普通 Node 服务走环境变量，不附加 --port
+        assertEquals(List.of("npm", "run", "start:dev"),
+            ServiceLaunchPlanner.applyAllocatedPort(List.of("npm", "run", "start:dev"), ws, 41239));
+    }
+
+    @Test
+    void surfacesRuntimeVerifiedRecipesAndLetsSettingsOverrideThem() throws Exception {
+        Path ws = tempDir.resolve("runtime-recipes");
+        Files.createDirectories(ws.resolve(".pilot"));
+        Files.writeString(ws.resolve(".pilot/runtime-services.json"), """
+            {
+              "services": {
+                "boot": {
+                  "name": "boot",
+                  "kind": "runtime-verified",
+                  "workdir": ".",
+                  "command": "npm run start:dev",
+                  "defaultPort": 3456,
+                  "portEnv": "APP_PORT",
+                  "readyUrl": "http://127.0.0.1:${APP_PORT}/api/health"
+                }
+              }
+            }
+            """);
+
+        List<DetectedService> fromRuntime = ProjectServiceDetector.detect(ws, false);
+        assertEquals(1, fromRuntime.size());
+        assertEquals("boot", fromRuntime.getFirst().name());
+        assertEquals(3456, fromRuntime.getFirst().defaultPort());
+        assertEquals("APP_PORT", fromRuntime.getFirst().portEnv());
+        assertEquals("http://127.0.0.1:${APP_PORT}/api/health", fromRuntime.getFirst().readyUrl());
+
+        Files.writeString(ws.resolve(".pilot/settings.json"), """
+            {
+              "services": {
+                "boot": {
+                  "workdir": ".",
+                  "command": "npm run start:override",
+                  "defaultPort": 4567,
+                  "portEnv": "APP_PORT"
+                }
+              }
+            }
+            """);
+        List<DetectedService> overridden = ProjectServiceDetector.detect(ws, false);
+        assertEquals(1, overridden.size());
+        assertEquals("npm run start:override", overridden.getFirst().command());
+        assertEquals(4567, overridden.getFirst().defaultPort());
+    }
+
     private static DetectedService findByWorkdir(List<DetectedService> services, String workdir) {
         return services.stream().filter(s -> workdir.equals(s.workdir())).findFirst()
             .orElseThrow(() -> new AssertionError("missing service for workdir=" + workdir + " in " + services));

@@ -39,8 +39,9 @@ public final class ManageServiceTool extends BoundTool<ManageServiceTool.Args> {
         @Param(required = false, desc = "start 必填：启动服务的完整命令（受与 run_command 相同的安全策略与 OS 沙箱约束）") String command,
         @Param(required = false, desc = "可选：工作区内相对目录，默认根目录") String workdir,
         @Param(required = false, min = 1, max = 65535,
-            desc = "可选：指定监听端口；与 autoPort=true 配合时端口冲突会自动改分配空闲端口") Integer port,
-        @Param(required = false, desc = "可选：为 true 时自动分配空闲本机回环端口并注入 portEnv（默认 PORT）环境变量") Boolean autoPort,
+            desc = "可选：首选监听端口；配 autoPort=true 时端口空闲优先绑定该端口，仅被占用时才自动改分配空闲回环端口") Integer port,
+        @Param(required = false,
+            desc = "可选：为 true 时优先使用空闲的 port（或探测到的默认端口），冲突或未指定时自动分配空闲回环端口并注入 portEnv（默认 PORT）") Boolean autoPort,
         @Param(required = false, desc = "可选：端口注入的环境变量名，默认 PORT") String portEnv,
         @Param(required = false, desc = "可选：附加环境变量键值映射（禁止覆盖 PATH/LD_*/DYLD_*/PILOT_* 等危险变量）") Map<String, String> env,
         @Param(required = false,
@@ -225,6 +226,9 @@ public final class ManageServiceTool extends BoundTool<ManageServiceTool.Args> {
             .append(escapeQuoted(svc.name())).append("\", command=\"").append(escapeQuoted(svc.command())).append('"');
         if (!".".equals(workdir)) {
             sb.append(", workdir=\"").append(escapeQuoted(workdir)).append('"');
+        }
+        if (svc.defaultPort() > 0) {
+            sb.append(", port=").append(svc.defaultPort());
         }
         sb.append(", autoPort=true");
         if (svc.portEnv() != null && !svc.portEnv().isBlank()) {

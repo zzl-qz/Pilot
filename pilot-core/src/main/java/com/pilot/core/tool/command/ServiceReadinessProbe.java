@@ -212,13 +212,30 @@ final class ServiceReadinessProbe implements AutoCloseable {
         if (requestedPort == null) {
             return autoPort ? allocateLoopbackPort() : null;
         }
-        if (!isPortListening(requestedPort)) {
+        if (isLoopbackPortFree(requestedPort)) {
             return requestedPort;
         }
         if (autoPort) {
             return allocateLoopbackPort();
         }
         throw new IllegalStateException("端口 " + requestedPort + " 已被占用；可改传 autoPort=true 自动分配空闲回环端口");
+    }
+
+    static boolean isLoopbackPortFree(int port) {
+        if (port < 1 || port > 65535 || OsSandbox.protectedLocalPorts().contains(port)) {
+            return false;
+        }
+        if (isPortListening(port)) {
+            return false;
+        }
+        try (ServerSocket socket = new ServerSocket()) {
+            socket.setReuseAddress(true);
+            socket.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), port));
+            return true;
+        } catch (IOException e) {
+            LOGGER.debug("回环端口 {} 试绑失败，判定为已占用：{}", port, e.getMessage());
+            return false;
+        }
     }
 
     private static boolean isPortListening(int port) {
@@ -481,7 +498,7 @@ final class ServiceReadinessProbe implements AutoCloseable {
         return null;
     }
 
-    private static String resolvePortEnv(String raw) {
+    static String resolvePortEnv(String raw) {
         if (raw == null || raw.isBlank()) {
             return DEFAULT_PORT_ENV;
         }

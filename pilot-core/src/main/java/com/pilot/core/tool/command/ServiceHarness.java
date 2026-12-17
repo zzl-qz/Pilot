@@ -1,10 +1,8 @@
 package com.pilot.core.tool.command;
 
-import java.io.IOException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -179,37 +177,17 @@ public final class ServiceHarness implements AutoCloseable {
     }
 
     private ServiceOutcome launchAndAwait(ServiceReadinessProbe.ValidatedStart v) {
-        Integer resolvedPort;
-        try {
-            resolvedPort = ServiceReadinessProbe.resolveServicePort(v.request().port(), v.request().autoPort());
-        } catch (IOException | IllegalStateException e) {
-            return ServiceOutcome.error(null, e.getMessage(), "");
+        ServiceLaunchPlanner.LaunchPlan plan = ServiceLaunchPlanner.prepare(v);
+        if (plan.error() != null) {
+            return ServiceOutcome.error(null, plan.error(), "");
         }
-        ServiceReadinessProbe.ValidatedReadyUrl validatedReadyUrl;
-        try {
-            validatedReadyUrl =
-                ServiceReadinessProbe.resolveRuntimeReadyUrl(v.rawReadyUrl(), v.portEnv(), resolvedPort);
-        } catch (IllegalArgumentException e) {
-            return ServiceOutcome.error(null, e.getMessage(), "");
-        }
-        Integer effectiveReadyPort = v.request().readyPort();
-        if (effectiveReadyPort == null && validatedReadyUrl == null && v.readyPattern() == null
-            && resolvedPort != null) {
-            effectiveReadyPort = resolvedPort;
-        }
-        var spec = new ServiceReadinessProbe.ProbeSpec(validatedReadyUrl, effectiveReadyPort, v.readyPattern(),
-            v.rawReadyPattern());
-
-        Map<String, String> injectedEnv = new LinkedHashMap<>(v.request().env());
-        String injectedPortEnv = resolvedPort == null ? null : v.portEnv();
-        if (resolvedPort != null) {
-            injectedEnv.put(v.portEnv(), String.valueOf(resolvedPort));
-        }
-        RunCommandTool.CommandLaunch launch = v.launcher().launchForService(v.prepared(), injectedEnv);
+        RunCommandTool.CommandLaunch launch =
+            v.launcher().launchForService(v.prepared(), plan.effectiveCommand(), plan.injectedEnv());
         if (launch.builder() == null) {
             return ServiceOutcome.error(null, launch.label(), "");
         }
         if (closed) {
+            launch.cleanup();
             return ServiceOutcome.error(null, "服务管理器已关闭，无法启动新服务", "");
         }
         CommandTaskManager.Task task;
@@ -217,14 +195,18 @@ public final class ServiceHarness implements AutoCloseable {
             task = taskManager.start(v.sessionId(), String.join(" ", v.prepared().displayTokens()), launch.builder(),
                 true, 0L, null, false, v.prepared().stdinText());
         } catch (RuntimeException e) {
+            launch.cleanup();
             return ServiceOutcome.error(null, "启动服务进程失败：" + RunCommandTool.redact(String.valueOf(e.getMessage())), "");
         }
-        Integer displayPort = ServiceReadinessProbe.displayPortOf(resolvedPort, validatedReadyUrl, effectiveReadyPort);
-        String serviceUrl = ServiceReadinessProbe.computeServiceUrl(validatedReadyUrl, displayPort);
+        launch.cleanupOnExit(task.pid());
+        Integer displayPort =
+            ServiceReadinessProbe.displayPortOf(plan.resolvedPort(), plan.spec().readyUrl(), plan.spec().readyPort());
+        String serviceUrl = ServiceReadinessProbe.computeServiceUrl(plan.spec().readyUrl(), displayPort);
         boolean live = CommandToolSupport.running(task);
         ServiceInfo initialInfo = new ServiceInfo(v.sessionId(), v.runId(), v.name(), task.taskId(), task.command(),
             task.workdir(), live ? ServiceStatus.STARTING : ServiceStatus.FAILED, task.pid(), task.exitCode(),
-            displayPort, injectedPortEnv, serviceUrl, spec.describe(), task.startedAt(), live ? "" : task.reason());
+            displayPort, plan.injectedPortEnv(), serviceUrl, plan.spec().describe(), task.startedAt(),
+            live ? "" : task.reason());
         if (!live) {
             return ServiceOutcome.error(initialInfo,
                 "服务 \"" + v.name() + "\" 启动失败" + (task.reason().isBlank() ? "" : "：" + task.reason()),
@@ -235,7 +217,12 @@ public final class ServiceHarness implements AutoCloseable {
         if (registerError != null) {
             return ServiceOutcome.error(null, registerError, "");
         }
-        return awaitReadiness(service, spec, v.readyTimeoutSeconds());
+        ServiceOutcome outcome = awaitReadiness(service, plan.spec(), v.readyTimeoutSeconds());
+        if (outcome.ok()) {
+            ServiceRecipeSupport.persistVerifiedRecipe(v.request(), outcome.service(), v.rawReadyUrl(),
+                v.rawReadyPattern());
+        }
+        return outcome;
     }
 
     private String registerLiveService(ManagedService service) {

@@ -206,12 +206,36 @@ class ManageServiceToolTest {
             assertTrue(detected.contains("java-spring-boot"), detected);
             assertTrue(detected.contains("SERVER_PORT"), detected);
             assertTrue(detected.contains("manage_service(action=\"start\""), detected);
+            assertTrue(detected.contains("port=5173, autoPort=true"), detected);
+            assertTrue(detected.contains("port=8080, autoPort=true"), detected);
             assertTrue(detected.contains("workdir=\"frontend\""), detected);
             assertTrue(detected.contains("workdir=\"backend\""), detected);
 
             String scoped = tool.execute(Map.of("action", "detect", "workdir", "frontend"));
             assertTrue(scoped.contains("检测到 1 个可启动服务"), scoped);
             assertTrue(scoped.contains("workdir=\"frontend\""), scoped);
+        }
+    }
+
+    @Test
+    void persistsVerifiedStartRecipeSoSubsequentDetectSurfacesIt() throws Exception {
+        try (CommandTaskManager tasks = new CommandTaskManager(data, JsonMapper.builder().build());
+            ServiceHarness harness = new ServiceHarness(tasks, 6, 5, 50L, 150L, 50L, 2_000L)) {
+            ManageServiceTool tool = new ManageServiceTool(harness, new PathValidator(workspace), SESSION)
+                .withRunId("run_recipe").withSandboxMode(() -> SandboxMode.DANGER_FULL_ACCESS);
+
+            String started =
+                tool.execute(Map.of("action", "start", "name", "demo-api", "command", "java ToolServiceFixture.java",
+                    "autoPort", true, "readyUrl", "http://127.0.0.1:${PORT}/health", "readyTimeoutSeconds", 15));
+            assertFalse(started.startsWith("ERROR:"), started);
+            assertTrue(Files.isRegularFile(workspace.resolve(".pilot/runtime-services.json")),
+                "成功启动的服务应持久化到 .pilot/runtime-services.json");
+
+            String detected = tool.execute(Map.of("action", "detect"));
+            assertTrue(detected.contains("demo-api"), detected);
+            assertTrue(detected.contains("java ToolServiceFixture.java"), detected);
+            assertTrue(detected.contains("http://127.0.0.1:${PORT}/health"), detected);
+            assertTrue(detected.contains(".pilot/runtime-services.json"), detected);
         }
     }
 }

@@ -44,12 +44,10 @@ public final class ProjectServiceDetector {
     private static final Set<String> IGNORED_DIRS =
         Set.of("node_modules", ".git", "target", "dist", "build", ".venv", "venv", "__pycache__", ".idea", ".gradle",
             ".next", ".nuxt", ".output", ".cache", "out", "coverage", ".pilot", "vendor");
-    private static final List<String> NODE_SCRIPT_PRIORITY = List.of("dev", "start", "preview", "serve");
     private static final List<String> PYTHON_ASGI_CANDIDATES =
         List.of("main.py", "app.py", "server.py", "app/main.py", "src/main.py", "api/main.py");
     private static final List<String> RUST_WEB_CRATES = List.of("axum", "actix-web", "rocket", "warp", "poem", "salvo");
 
-    private static final Pattern EXPLICIT_PORT_FLAG = Pattern.compile("(?:--port|-p)(?:=|\\s+)(\\d{2,5})\\b");
     private static final Pattern SPRING_PORT_PROP = Pattern.compile("(?m)^\\s*server\\.port\\s*=\\s*(\\d{2,5})\\s*$");
     private static final Pattern SPRING_PORT_YML = Pattern.compile("(?m)^\\s*port\\s*:\\s*(\\d{2,5})\\s*$");
     private static final Pattern NON_NAME_CHARS = Pattern.compile("[^A-Za-z0-9._-]+");
@@ -171,27 +169,22 @@ public final class ProjectServiceDetector {
         if (manifest == null || !(manifest.get("scripts") instanceof Map<?, ?> scripts)) {
             return null;
         }
-        String chosenName = null;
-        String chosenScript = "";
-        for (String candidate : NODE_SCRIPT_PRIORITY) {
-            String text = str(scripts.get(candidate));
-            if (!text.isBlank()) {
-                chosenName = candidate;
-                chosenScript = text;
-                break;
-            }
-        }
-        if (chosenName == null) {
+        ServiceRecipeSupport.NodeScriptSelection selected = ServiceRecipeSupport.selectNodeScript(scripts);
+        if (selected == null) {
             return null;
         }
+        String chosenName = selected.name();
+        String chosenScript = selected.script();
         String command = detectNodePackageManager(realRoot, dir, windows) + " run " + chosenName;
         NodeProfile profile = classifyNodeProfile(chosenName, chosenScript, collectDependencyNames(manifest));
-        int port = firstMatchedPort(EXPLICIT_PORT_FLAG, chosenScript);
-        int effectivePort = port > 0 ? port : profile.defaultPort();
+        ServiceRecipeSupport.PortHint portHintObj =
+            ServiceRecipeSupport.detectNodePortHint(realRoot, dir, manifest, chosenScript, profile.defaultPort());
+        int effectivePort = portHintObj.port() > 0 ? portHintObj.port() : profile.defaultPort();
+        String portEnv = nonBlankOr(portHintObj.portEnv(), DEFAULT_PORT_ENV);
         String portHint = profile.cliPortFlag() ? "；支持 --port 覆盖端口" : "";
         String name = deriveServiceName(workdir, str(manifest.get("name")), profile.defaultName());
-        return new DetectedService(name, profile.kind(), workdir, command, effectivePort, DEFAULT_PORT_ENV,
-            loopbackReadyUrl(DEFAULT_PORT_ENV), profile.readyPattern(),
+        return new DetectedService(name, profile.kind(), workdir, command, effectivePort, portEnv,
+            loopbackReadyUrl(portEnv), profile.readyPattern(),
             "package.json (scripts." + chosenName + ", " + profile.label() + portHint + ")");
     }
 
@@ -216,7 +209,9 @@ public final class ProjectServiceDetector {
                 default -> lower.contains(p.label()) || deps.contains(p.label());
             };
             if (matched) {
-                return "vite".equals(p.label()) && "preview".equals(scriptName)
+                boolean preview = "preview".equals(scriptName) || scriptName.startsWith("preview:")
+                    || scriptName.startsWith("preview-") || scriptName.startsWith("preview_");
+                return "vite".equals(p.label()) && preview
                     ? new NodeProfile(p.kind(), p.label(), p.defaultName(), 4173, true, p.readyPattern()) : p;
             }
         }
@@ -408,8 +403,9 @@ public final class ProjectServiceDetector {
     @SuppressWarnings("unchecked")
     private static List<DetectedService> readConfiguredServices(Path realRoot) {
         Map<String, DetectedService> merged = new LinkedHashMap<>();
-        // settings.json 先读，settings.local.json 后读覆盖同名服务
-        for (String rel : List.of(".pilot/settings.json", ".pilot/settings.local.json")) {
+        // runtime-services.json 最低优先级，settings.json 次之，settings.local.json 最高优先级覆盖同名服务
+        for (String rel : List.of(ServiceRecipeSupport.RUNTIME_SERVICES_REL, ".pilot/settings.json",
+            ".pilot/settings.local.json")) {
             String raw = readBoundedFile(realRoot, realRoot.resolve(rel));
             if (raw.isBlank()) {
                 continue;

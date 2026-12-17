@@ -45,6 +45,9 @@ class ServiceHarnessTest {
                 public class ServiceFixture {
                     public static void main(String[] args) throws Exception {
                         String mode = args.length > 0 ? args[0] : "sleep";
+                        String ciEnv = System.getenv("CI");
+                        System.out.println("BOOT_CI=" + (ciEnv == null ? "<unset>" : ciEnv));
+                        System.out.flush();
                         String token = System.getenv("API_TOKEN");
                         if (token != null && !token.isEmpty()) {
                             System.out.println("BOOT_TOKEN=" + token);
@@ -444,6 +447,35 @@ class ServiceHarnessTest {
             assertEquals(2, harness.list(SESSION).size());
             long runningTasks = tasks.list(SESSION).stream().filter(CommandToolSupport::running).count();
             assertEquals(2L, runningTasks, "被并发上限拒绝的进程必须立即回收，不得残留孤儿进程");
+        }
+    }
+
+    @Test
+    void autoPortPrefersFreeRequestedPortFallsBackWhenOccupiedAndOmitsCiEnv() throws Exception {
+        int freePort;
+        try (ServerSocket probe = new ServerSocket()) {
+            probe.setReuseAddress(true);
+            probe.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0));
+            freePort = probe.getLocalPort();
+        }
+        try (CommandTaskManager tasks = taskManager(); ServiceHarness harness = harness(tasks)) {
+            // 1. 首选端口空闲且 autoPort=true：优先使用首选端口，并且不注入 CI=true
+            ServiceHarness.ServiceOutcome preferred =
+                harness.start(new ServiceHarness.StartRequest(SESSION, "run_pref", "pref-api",
+                    "java ServiceFixture.java http APP_PORT", paths(), null, freePort, true, "APP_PORT", Map.of(),
+                    "http://127.0.0.1:${APP_PORT}/health", null, null, 15, null, () -> SandboxMode.DANGER_FULL_ACCESS));
+            assertTrue(preferred.ok(), preferred.message() + "\n" + preferred.logTail());
+            assertEquals(freePort, preferred.service().port(), "首选回环端口空闲时 autoPort=true 必须优先绑定首选端口");
+            ServiceHarness.ServiceLogs logs = harness.logs(SESSION, "pref-api", 0, 4000);
+            assertTrue(logs.text().contains("BOOT_CI=<unset>"), "受管开发服务不得被强制注入 CI=true: " + logs.text());
+
+            // 2. 同一端口已被上述服务占用，再启动另一个服务指定同一端口 + autoPort=true：自动回退到空闲临时端口
+            ServiceHarness.ServiceOutcome fallback =
+                harness.start(new ServiceHarness.StartRequest(SESSION, "run_pref", "pref-api-2",
+                    "java ServiceFixture.java http APP_PORT", paths(), null, freePort, true, "APP_PORT", Map.of(),
+                    "http://127.0.0.1:${APP_PORT}/health", null, null, 15, null, () -> SandboxMode.DANGER_FULL_ACCESS));
+            assertTrue(fallback.ok(), fallback.message() + "\n" + fallback.logTail());
+            assertNotEquals(freePort, fallback.service().port(), "首选端口被占用时 autoPort=true 应自动改用空闲端口");
         }
     }
 
