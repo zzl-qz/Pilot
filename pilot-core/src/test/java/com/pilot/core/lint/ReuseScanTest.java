@@ -141,4 +141,14 @@ class ReuseScanTest {
         assertTrue(realCopyHits.stream().anyMatch(line -> line.contains("换名复制")),
             "真正新增粘贴一整段相似方法时仍应检出换名复制: " + realCopyHits);
     }
+
+    @Test
+    void handlesHugeStringsAndAdversarialWhitespaceWithoutStackOverflowOrReDoS() {
+        String hugeLiteral = "String data = \"" + "a".repeat(30_000) + "\\\"tail\";";
+        assertTrue(BuiltinLint.scan("Huge.java", "", hugeLiteral).isEmpty());
+        String hugeSingleQuoted = "const sql = '" + "b".repeat(30_000) + "\\'tail';";
+        assertTrue(BuiltinLint.scan("huge.ts", "", hugeSingleQuoted).isEmpty());
+        String adversarialMods = "public ".repeat(3_000) + "void run() {";
+        assertTrue(ReuseScan.scan("Adversarial.java", "", adversarialMods, List.of()).isEmpty());
+    }
 }

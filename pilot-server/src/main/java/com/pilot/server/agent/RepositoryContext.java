@@ -122,7 +122,7 @@ final class RepositoryContext {
     }
 
     private static String normalizeVolatileGitCount(String brief) {
-        return brief.replaceAll("，(?:工作区干净|(?:有 )?\\d+ 个文件未提交[：:]?(?:\\n- .*)*)", "");
+        return brief.replaceAll("，(?:工作区干净|(?:有 )?\\d+ 个文件未提交[：:]?(?:\\n- [^\\n]*+)*+)", "");
     }
 
     /** 仓库现状包括 Git、构建方式和规范检查；full 模式还包含顶层目录结构。 */

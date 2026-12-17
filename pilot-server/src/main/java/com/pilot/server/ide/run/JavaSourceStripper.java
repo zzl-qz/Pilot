@@ -9,6 +9,9 @@ final class JavaSourceStripper {
     }
 
     static String stripCommentsAndStrings(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return "";
+        }
         int len = raw.length();
         StringBuilder out = new StringBuilder(len);
         int i = 0;

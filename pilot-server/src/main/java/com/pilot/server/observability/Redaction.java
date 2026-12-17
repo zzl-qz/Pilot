@@ -19,28 +19,28 @@ public final class Redaction {
     private static final String ESCAPED_QUOTE_GUARD = "\t\uE000";
 
     private static final Pattern PAIRING_URI = Pattern.compile("(?i)\\bpilot://pair/[A-Za-z0-9_-]{8,}");
-    // 严格线性 O(N) 分支：跳过成对 \\ 而不吞掉 JSON 转义引号 \" 或换行 \n，杜绝 ReDoS 与语法破坏。
+    // 严格线性 O(N) + 占有量词：跳过成对 \\ 而不吞掉 JSON 转义引号 \" 或换行 \n，杜绝 ReDoS、递归爆栈与语法破坏。
     private static final Pattern AUTHORIZATION_HEADER = Pattern.compile(
         "(?i)(\\bauthorization[\\t ]*:[\\t ]*)(?!(?:(?:bearer|basic|token|apikey|digest|aws4-hmac-sha256)[\\t ]+)?\\*{3})"
             + "((?:(?:bearer|basic|token|apikey|digest|aws4-hmac-sha256)[\\t ]+)?)"
-            + "(?:[^\\s\"',}|\\\\]+|\\\\\\\\)+(?:[ \\t]+(?:[^\\s\"',}|\\\\]+|\\\\\\\\)+)*");
+            + "(?:[^\\s\"',}|\\\\]++|\\\\\\\\)++(?:[ \\t]++(?:[^\\s\"',}|\\\\]++|\\\\\\\\)++)*+");
     private static final Pattern COOKIE_HEADER =
         Pattern.compile("(?i)(^|[\\r\\n\\t \"'])((?:set-)?cookie[\\t ]*:[\\t ]*)(?!\\*{3})"
-            + "(?:[^\\s\"|\\\\]+|\\\\\\\\)+(?:[ \\t]+(?:[^\\s\"|\\\\]+|\\\\\\\\)+)*");
+            + "(?:[^\\s\"|\\\\]++|\\\\\\\\)++(?:[ \\t]++(?:[^\\s\"|\\\\]++|\\\\\\\\)++)*+");
     private static final Pattern JSON_EXTRA_SECRET = Pattern
         .compile("(?i)(\"(?:cookie|set-cookie|x-pilot-token|x-pilot-control-token|aws_access_key_id|aws_session_token|"
-            + "controltoken|id_token|token)\"\\s*:\\s*\")((?:[^\"\\\\]|\\\\.)(?:[^\"\\\\]++|\\\\.)+)(\")");
+            + "controltoken|id_token|token)\"\\s*:\\s*\")((?:[^\"\\\\]|\\\\.)(?:[^\"\\\\]++|\\\\.)++)(\")");
     private static final Pattern ESCAPED_JSON_EXTRA_SECRET = Pattern
         .compile("(?i)(\\\\\\\"(?:authorization|cookie|set-cookie|x-pilot-token|x-pilot-control-token|private[_-]?key|"
-            + "passwd|controltoken|id_token)\\\\\\\"\\s*:\\s*\\\\\\\")((?:[^\\\\]|\\\\(?!\"))(?:[^\\\\]++|\\\\(?!\"))+)(\\\\\\\")");
+            + "passwd|controltoken|id_token)\\\\\\\"\\s*:\\s*\\\\\\\")((?:[^\\\\]|\\\\(?!\"))(?:[^\\\\]++|\\\\(?!\"))++)(\\\\\\\")");
     private static final Pattern ESCAPED_QUOTED_SECRET_EQ =
         Pattern.compile("(?i)(\\b(?:api[_-]?key|apikey|x-api-key|x-pilot-token|x-pilot-control-token|access[_-]?token|"
             + "refresh[_-]?token|client[_-]?secret|private[_-]?key|password|passwd|authorization|cookie|set-cookie|"
-            + "secret|token|controltoken)\\s*[=:]\\s*)(\\\\\\\")((?!\\*{3}\\\\\\\")(?:[^\\\\\\r\\n]|\\\\(?!\"))(?:[^\\\\\\r\\n]++|\\\\(?!\"))+)(\\\\\\\")");
+            + "secret|token|controltoken)\\s*[=:]\\s*)(\\\\\\\")((?!\\*{3}\\\\\\\")(?:[^\\\\\\r\\n]|\\\\(?!\"))(?:[^\\\\\\r\\n]++|\\\\(?!\"))++)(\\\\\\\")");
     private static final Pattern QUOTED_SECRET_EQ =
         Pattern.compile("(?i)(\\b(?:api[_-]?key|apikey|x-api-key|x-pilot-token|x-pilot-control-token|access[_-]?token|"
             + "refresh[_-]?token|client[_-]?secret|private[_-]?key|password|passwd|authorization|cookie|set-cookie|"
-            + "secret|token|controltoken)\\s*[=:]\\s*)([\"'])(?!\\*{3}\\2)((?:[^\"'\\\\\\r\\n]|\\\\.)(?:[^\"'\\\\\\r\\n]++|\\\\.)+)\\2");
+            + "secret|token|controltoken)\\s*[=:]\\s*)([\"'])(?!\\*{3}\\2)((?:[^\"'\\\\\\r\\n]|\\\\.)(?:[^\"'\\\\\\r\\n]++|\\\\.)++)\\2");
     private static final Pattern PLAIN_SECRET_KV =
         Pattern.compile("(?i)(\\b(?:api[_-]?key|apikey|x-api-key|x-pilot-token|x-pilot-control-token|access[_-]?token|"
             + "refresh[_-]?token|client[_-]?secret|private[_-]?key|password|passwd|secret|token|controltoken|"

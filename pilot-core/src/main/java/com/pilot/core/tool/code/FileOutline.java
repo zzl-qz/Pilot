@@ -56,15 +56,15 @@ public final class FileOutline {
         "go", "rs", "c", "h", "cc", "cpp", "cxx", "hpp", "hh", "cs", "rb", "php", "swift", "scala", "md", "markdown");
     private static final Pattern INLINE_ANNOTATION = Pattern.compile("^@[A-Za-z_][\\w$.]*(?:\\([^)]*\\))?\\s+");
     private static final Pattern C_FAMILY_TYPE = Pattern.compile(
-        "^\\s*(?:(?:public|protected|private|internal|static|sealed|abstract|partial|readonly|ref|unsafe|extern|typedef|template\\s*<[^>]*>)\\s+)*(class|struct|interface|enum|record|namespace|union)\\s+([A-Za-z_][\\w:]*)");
+        "^\\s*(?:(?:public|protected|private|internal|static|sealed|abstract|partial|readonly|ref|unsafe|extern|typedef|template\\s*<[^>]*>)\\s++)*+(class|struct|interface|enum|record|namespace|union)\\s+([A-Za-z_][\\w:]*)");
     private static final Pattern C_FAMILY_FUNC = Pattern.compile(
-        "^\\s*(?:(?:public|protected|private|internal|static|virtual|override|abstract|sealed|async|inline|constexpr|extern|friend|explicit|unsafe|const|unsigned|signed|struct|typename)\\s+)*(?:[A-Za-z_~][\\w:<>*&\\[\\],\\s]*?\\s+)([A-Za-z_~][\\w:~]*)\\s*\\(([^;{}]*?)\\)\\s*(?:const\\s*)?(?:noexcept\\s*)?(?:override\\s*)?(?:final\\s*)?(?:where\\s+[^{]+)?\\{");
+        "^\\s*(?:(?:public|protected|private|internal|static|virtual|override|abstract|sealed|async|inline|constexpr|extern|friend|explicit|unsafe|const|unsigned|signed|struct|typename)\\s++)*+(?:[A-Za-z_~][\\w:<>*&\\[\\],\\s]*?\\s+)([A-Za-z_~][\\w:~]*)\\s*\\(([^;{}]*?)\\)\\s*(?:const\\s*)?(?:noexcept\\s*)?(?:override\\s*)?(?:final\\s*)?(?:where\\s+[^{]+)?\\{");
     private static final Pattern JAVA_TYPE = Pattern.compile(
-        "^\\s*(?:(?:public|protected|private|static|final|abstract|sealed|non-sealed|strictfp)\\s+)*(@?interface|class|record|enum)\\s+([A-Za-z_][\\w$]*)");
+        "^\\s*(?:(?:public|protected|private|static|final|abstract|sealed|non-sealed|strictfp)\\s++)*+(@?interface|class|record|enum)\\s+([A-Za-z_][\\w$]*)");
     private static final Pattern JAVA_METHOD = Pattern.compile(
-        "^\\s*(?:(?:public|protected|private|static|final|abstract|synchronized|default|native|strictfp)\\s+)*(?:<[^>{};]+>\\s+)?(?:[\\w$.<>\\[\\], ?@]+\\s+)?([A-Za-z_][\\w$]*)\\s*\\(([^;{}]*?)\\)\\s*(?:throws\\s+[\\w$.,\\s]+)?(?:\\{|;)");
+        "^\\s*(?:(?:public|protected|private|static|final|abstract|synchronized|default|native|strictfp)\\s++)*+(?:<[^>{};]+>\\s+)?(?:[\\w$.<>\\[\\], ?@]+\\s+)?([A-Za-z_][\\w$]*)\\s*\\(([^;{}]*?)\\)\\s*(?:throws\\s+[\\w$.,\\s]+)?(?:\\{|;)");
     private static final Pattern KT_DECL = Pattern.compile(
-        "^\\s*(?:(?:public|protected|private|internal|open|final|abstract|sealed|data|value|enum|inner|override|suspend|inline|operator|infix|tailrec|external|companion)\\s+)*(class|interface|object|fun|typealias)\\s+(?:<[^>]+>\\s+)?([A-Za-z_][\\w$.<>]*)");
+        "^\\s*(?:(?:public|protected|private|internal|open|final|abstract|sealed|data|value|enum|inner|override|suspend|inline|operator|infix|tailrec|external|companion)\\s++)*+(class|interface|object|fun|typealias)\\s+(?:<[^>]+>\\s+)?([A-Za-z_][\\w$.<>]*)");
     private static final Pattern TS_TYPE = Pattern.compile(
         "^\\s*(?:export\\s+(?:default\\s+)?)?(?:declare\\s+)?(?:abstract\\s+)?(class|interface|enum|type|namespace)\\s+([A-Za-z_$][\\w$]*)");
     private static final Pattern TS_FUNCTION = Pattern.compile(
@@ -72,7 +72,7 @@ public final class FileOutline {
     private static final Pattern TS_ARROW = Pattern.compile(
         "^\\s*(?:export\\s+)?(?:const|let|var)\\s+([A-Za-z_$][\\w$]*)\\s*(?::[^=]+)?=\\s*(?:async\\s*)?(?:<[^>]+>\\s*)?(?:\\([^)]*\\)|[A-Za-z_$][\\w$]*)\\s*(?::[^=]+)?=>");
     private static final Pattern TS_METHOD = Pattern.compile(
-        "^\\s{2,}(?:(?:public|protected|private|static|readonly|abstract|override|async|get|set)\\s+)*([A-Za-z_$#][\\w$]*)\\s*(?:<[^>]+>)?\\s*\\([^;]*\\)\\s*(?::\\s*[^{;=]+)?\\{");
+        "^\\s{2,}(?:(?:public|protected|private|static|readonly|abstract|override|async|get|set)\\s++)*+([A-Za-z_$#][\\w$]*)\\s*(?:<[^>]+>)?\\s*\\([^;]*\\)\\s*(?::\\s*[^{;=]+)?\\{");
     private static final Pattern PYTHON_DECL = Pattern.compile("^(\\s*)(?:async\\s+)?(class|def)\\s+([A-Za-z_]\\w*)");
     private static final Pattern GO_TYPE = Pattern.compile("^\\s*type\\s+([A-Za-z_]\\w*)\\s+(struct|interface|\\S+)");
     private static final Pattern GO_FUNC = Pattern.compile("^\\s*func\\s+(?:\\(([^)]+)\\)\\s+)?([A-Za-z_]\\w*)\\s*\\(");

@@ -149,7 +149,7 @@ final class GoalEvidence {
     /** 只对用户明确点名的实测行为施加约束；源码解释和静态核查仍可引用阅读结果。 */
     static String observationGap(String criterion, List<TaskControlService.Evidence> observations) {
         String text = criterion.toLowerCase(Locale.ROOT);
-        boolean explicitRun = text.matches("(?s).*(?:运行|执行|跑一下|跑完)(?:项目的?|全部|相关|定向|单元|集成|回归|端到端)*测试.*")
+        boolean explicitRun = text.matches("(?s).*(?:运行|执行|跑一下|跑完)(?:项目的?|全部|相关|定向|单元|集成|回归|端到端)*+测试.*")
             || text.matches("(?s).*\\brun (?:the )?(?:unit |integration )?tests\\b.*");
         if (explicitRun && !text.matches("(?s).*(?:无需|不必|不用|不要|禁止|如何|怎么|do not|don't).{0,6}(?:跑|运行|执行|run).*")
             && observations.stream()

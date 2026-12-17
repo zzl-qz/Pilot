@@ -54,14 +54,15 @@ final class PreFlightLocator {
         Pattern.compile("^(?:你好|您好|嗨|hi|hello|ok|okay|好的|好|可以|继续|开始|开始吧|谢谢|thanks|thank you|收到|没问题)[！!。.~～\\s]*$",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern PATH_OR_FILE = Pattern.compile(
-        "(?<![\\w./\\\\-])([\\w.-]+(?:[/\\\\][\\w.-]+)+\\.[A-Za-z0-9]{1,8}|[A-Za-z0-9_.-]+\\.(?:java|kt|kts|ts|tsx|js|jsx|mjs|cjs|vue|py|go|rs|md|yml|yaml|json|sql|xml|css|scss|html|sh|cmd|ps1|c|h|cpp))(?:(?:#L?|:|L)([1-9]\\d{0,8}))?(?![\\w.-])");
+        "(?<![\\w./\\\\-])([\\w.-]++(?:[/\\\\][\\w.-]++)++|[A-Za-z0-9_.-]++\\.(?:java|kt|kts|ts|tsx|js|jsx|mjs|cjs|vue|py|go|rs|md|yml|yaml|json|sql|xml|css|scss|html|sh|cmd|ps1|c|h|cpp))(?:(?:#L?|:|L)([1-9]\\d{0,8}))?(?![\\w.-])");
     private static final Pattern JAVA_FRAME = Pattern
-        .compile("\\bat\\s+(?:[\\w.$@-]+/)?((?:[\\w$]+\\.)+)[\\w$]+\\.[\\w$<>]+\\(([\\w$]+\\.java):([1-9]\\d{0,8})\\)");
-    private static final Pattern CAMEL_IDENTIFIER =
-        Pattern.compile("(?<![\\w./\\\\-])([A-Z][a-z0-9]+(?:[A-Z][A-Za-z0-9]+)+|[a-z]+[A-Z][A-Za-z0-9]{2,})(?![\\w-])");
+        .compile("\\bat\\s+(?:[\\w.$@-]+/)?([\\w$]++(?:\\.[\\w$<>]++)++)\\(([\\w$]++\\.java):([1-9]\\d{0,8})\\)");
+    private static final Pattern CAMEL_IDENTIFIER = Pattern
+        .compile("(?<![\\w./\\\\-])([A-Z][a-z0-9]++(?:[A-Z]++[a-z0-9]*+)++|[a-z]++[A-Z][A-Za-z0-9]{2,})(?![\\w-])");
     private static final Pattern DELIMITED_IDENTIFIER =
-        Pattern.compile("(?<![\\w./\\\\-])([A-Za-z][A-Za-z0-9]*(?:[_-][A-Za-z0-9]+)+)(?![\\w-])");
-    private static final Pattern ROUTE_ANCHOR = Pattern.compile("(?<![\\w])(/[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_{}:-]+)+)");
+        Pattern.compile("(?<![\\w./\\\\-])([A-Za-z][A-Za-z0-9]*+(?:[_-][A-Za-z0-9]++)++)(?![\\w-])");
+    private static final Pattern ROUTE_ANCHOR =
+        Pattern.compile("(?<![\\w])(/[a-zA-Z0-9_-]++(?:/[a-zA-Z0-9_{}:-]++)++)");
     private static final Pattern BACKTICK_OR_QUOTED =
         Pattern.compile("`[^`\\r\\n]{2,80}`|\"[^\"\\r\\n]{2,80}\"|「[^」\\r\\n]{2,80}」|“[^”\\r\\n]{2,80}”");
     private static final Pattern UI_LABEL = Pattern.compile("(?:点击?|按下|选择)\\s*([\\p{IsHan}]{2,12}?)(?:按钮|以后|之后|后|时)");
@@ -304,8 +305,12 @@ final class PreFlightLocator {
         Set<Integer> frameFileOffsets = new LinkedHashSet<>();
         Matcher frame = JAVA_FRAME.matcher(query);
         while (frame.find()) {
+            String pkgPrefix = javaFramePackagePrefix(frame.group(1));
+            if (pkgPrefix.isEmpty()) {
+                continue;
+            }
             frameFileOffsets.add(frame.start(2));
-            String suffix = frame.group(1).replace('.', '/') + frame.group(2);
+            String suffix = pkgPrefix.replace('.', '/') + frame.group(2);
             addAnchor(found, suffix, AnchorKind.PATH, TIER_PATH, frame.group(3));
         }
         Matcher pathMatcher = PATH_OR_FILE.matcher(query);
@@ -314,7 +319,11 @@ final class PreFlightLocator {
             if (frameFileOffsets.contains(pathMatcher.start(1))) {
                 continue;
             }
-            String clean = stripLeadingDotSlash(pathMatcher.group(1).strip().replace('\\', '/'));
+            String rawPath = pathMatcher.group(1);
+            if (!hasPathExtension(rawPath)) {
+                continue;
+            }
+            String clean = stripLeadingDotSlash(rawPath.strip().replace('\\', '/'));
             if (clean.length() >= 4 && !isStopWord(clean)) {
                 addAnchor(found, clean, AnchorKind.PATH, TIER_PATH, pathMatcher.group(2));
             }
@@ -351,7 +360,7 @@ final class PreFlightLocator {
             String quoted = quotedMatcher.group();
             String trimmed = quoted.substring(1, quoted.length() - 1).strip();
             if (trimmed.length() < 2 || (trimmed.length() < 4 && !trimmed.matches("\\p{IsHan}+")) || isStopWord(trimmed)
-                || looksLikeCliOrGateNoise(trimmed) || PATH_OR_FILE.matcher(trimmed).matches()) {
+                || looksLikeCliOrGateNoise(trimmed) || isPathOrFileToken(trimmed)) {
                 continue;
             }
             if (!trimmed.contains("  ")) {
@@ -883,7 +892,40 @@ final class PreFlightLocator {
     }
 
     private static boolean looksLikeVersionOrDate(String value) {
-        return value.matches("^[vV]?\\d+(?:[-_]\\d+)+$");
+        return value.matches("^[vV]?\\d++(?:[-_]\\d++)++$");
+    }
+
+    private static boolean isPathOrFileToken(String value) {
+        Matcher matcher = PATH_OR_FILE.matcher(value);
+        return matcher.matches() && hasPathExtension(matcher.group(1));
+    }
+
+    private static boolean hasPathExtension(String rawPath) {
+        int lastSep = Math.max(rawPath.lastIndexOf('/'), rawPath.lastIndexOf('\\'));
+        if (lastSep < 0) {
+            return true;
+        }
+        int lastDot = rawPath.lastIndexOf('.');
+        int extLen = rawPath.length() - lastDot - 1;
+        if (lastDot <= lastSep || extLen < 1 || extLen > 8) {
+            return false;
+        }
+        for (int i = lastDot + 1; i < rawPath.length(); i++) {
+            char ch = rawPath.charAt(i);
+            if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9'))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static String javaFramePackagePrefix(String qualifiedMethod) {
+        int methodDot = qualifiedMethod.lastIndexOf('.');
+        if (methodDot <= 0) {
+            return "";
+        }
+        int classDot = qualifiedMethod.lastIndexOf('.', methodDot - 1);
+        return classDot > 0 ? qualifiedMethod.substring(0, classDot + 1) : "";
     }
 
     private static boolean looksLikeTypeStem(String value) {

@@ -146,6 +146,16 @@ public class GlobalApiExceptionHandler {
         return response(HttpStatus.INTERNAL_SERVER_ERROR, "服务器处理请求失败");
     }
 
+    @ExceptionHandler(StackOverflowError.class)
+    public ResponseEntity<Map<String, Object>> stackOverflow(StackOverflowError error) {
+        if (isEventStreamOrCommitted(currentResponse())) {
+            log.error("SSE 或已提交响应触发栈溢出，跳过 JSON 错误输出", error);
+            return null;
+        }
+        log.error("接口处理触发栈溢出", error);
+        return response(HttpStatus.INTERNAL_SERVER_ERROR, "服务器处理请求失败");
+    }
+
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Map<String, Object>> fallback(Exception exception) {
         HttpServletResponse current = currentResponse();

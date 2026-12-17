@@ -64,8 +64,8 @@ final class DeliveryWebhookSupport {
             }
             String path = uri.getPath();
             if (path != null) {
-                path =
-                    path.replaceAll("(?i)/(token|key|secret|hook|hooks|webhook|webhooks)/[^/]+(?:/[^/]+)*", "/$1/***");
+                path = path.replaceAll("(?i)/(token|key|secret|hook|hooks|webhook|webhooks)/[^/]++(?:/[^/]++)*+",
+                    "/$1/***");
                 path = path.replaceAll("(?i)/services/[^/]+/[^/]+/[^/]+", "/services/***");
             }
             return new URI(uri.getScheme(), userInfo, uri.getHost(), uri.getPort(), path, query, null).toString();

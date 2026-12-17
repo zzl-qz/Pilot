@@ -34,7 +34,7 @@ final class BuiltinLint {
             if (isComment(line)) {
                 continue;
             }
-            String code = line.replaceAll("\"(?:\\\\.|[^\"\\\\])*\"", "\"\"").replaceAll("'(?:\\\\.|[^'\\\\])*'", "''");
+            String code = ReuseScan.maskStringLiterals(line);
             Matcher numbers = NUMBER.matcher(code);
             if (numbers.find() && !ALLOWED_NUMBERS.contains(numbers.group())) {
                 out.add(path + ": 裸数字 " + numbers.group() + "。业务阈值建议写成有名字的常量；一次性的值可以保留");

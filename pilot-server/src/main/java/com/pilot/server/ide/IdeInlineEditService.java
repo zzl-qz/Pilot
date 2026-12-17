@@ -276,7 +276,7 @@ public class IdeInlineEditService {
         if (path == null || path.isBlank()) {
             return "untitled";
         }
-        String clean = path.replace('\\', '/').strip().replaceAll("^(?:\\./|/)+", "");
+        String clean = path.replace('\\', '/').strip().replaceAll("^(?:\\./|/)++", "");
         return clean.isEmpty() ? "untitled" : clean;
     }
 

@@ -43,8 +43,7 @@ final class MavenServiceDetector {
     private static final Pattern XML_STRIP_SECTIONS =
         Pattern.compile("(?s)<(?:parent|dependencies|dependencyManagement|build|profiles|reporting)\\b[^>]*>.*?"
             + "</(?:parent|dependencies|dependencyManagement|build|profiles|reporting)>");
-    private static final Pattern XML_TEST_DEP =
-        Pattern.compile("(?s)<dependency\\b[^>]*>(?:(?!</dependency>).)*?<scope>\\s*test\\s*</scope>.*?</dependency>");
+    private static final Pattern XML_TEST_SCOPE = Pattern.compile("(?is)<scope>\\s*test\\s*</scope>");
     private static final Pattern XML_DEP_MGMT =
         Pattern.compile("(?s)<dependencyManagement\\b[^>]*>.*?</dependencyManagement>");
     private static final Pattern SPRING_WEB_STARTER =
@@ -204,7 +203,7 @@ final class MavenServiceDetector {
         if (pom.toLowerCase(Locale.ROOT).contains("spring-boot-maven-plugin")) {
             return true;
         }
-        String runtimePom = XML_TEST_DEP.matcher(XML_DEP_MGMT.matcher(pom).replaceAll("")).replaceAll("");
+        String runtimePom = stripTestDependencies(XML_DEP_MGMT.matcher(pom).replaceAll(""));
         if (SPRING_WEB_STARTER.matcher(runtimePom).find()) {
             return true;
         }
@@ -325,7 +324,7 @@ final class MavenServiceDetector {
     private static String detectJavaHealthPath(Path realRoot, Path dir, String rawPom, boolean springBoot,
         boolean separateMgmtPort, int managePort) {
         if (springBoot) {
-            String runtimePom = XML_TEST_DEP.matcher(stripXmlComments(rawPom)).replaceAll("");
+            String runtimePom = stripTestDependencies(stripXmlComments(rawPom));
             if (runtimePom.toLowerCase(Locale.ROOT).contains("spring-boot-starter-actuator") && !separateMgmtPort) {
                 return "/actuator/health";
             }
@@ -507,6 +506,47 @@ final class MavenServiceDetector {
 
     private static String stripXmlComments(String xml) {
         return xml == null || xml.isBlank() ? "" : XML_COMMENT.matcher(xml).replaceAll("");
+    }
+
+    /** 线性剔除 {@code <scope>test</scope>} 依赖块（O(n) 时间、O(1) 栈深），避免长依赖块触发正则栈溢出。 */
+    static String stripTestDependencies(String xml) {
+        if (xml == null || xml.isEmpty()) {
+            return "";
+        }
+        String lower = xml.toLowerCase(Locale.ROOT);
+        int openLen = "<dependency".length();
+        int closeLen = "</dependency>".length();
+        StringBuilder out = new StringBuilder(xml.length());
+        int cursor = 0;
+        while (cursor < xml.length()) {
+            int start = lower.indexOf("<dependency", cursor);
+            if (start < 0) {
+                out.append(xml, cursor, xml.length());
+                break;
+            }
+            int nextIdx = start + openLen;
+            if (nextIdx < xml.length()) {
+                char next = lower.charAt(nextIdx);
+                if (next != '>' && !Character.isWhitespace(next)) {
+                    out.append(xml, cursor, nextIdx);
+                    cursor = nextIdx;
+                    continue;
+                }
+            }
+            int end = lower.indexOf("</dependency>", nextIdx);
+            if (end < 0) {
+                out.append(xml, cursor, xml.length());
+                break;
+            }
+            int blockEnd = end + closeLen;
+            out.append(xml, cursor, start);
+            String block = xml.substring(start, blockEnd);
+            if (!XML_TEST_SCOPE.matcher(block).find()) {
+                out.append(block);
+            }
+            cursor = blockEnd;
+        }
+        return out.toString();
     }
 
     private static String firstGroup(Pattern pattern, String text) {

@@ -6,9 +6,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.Set;
 
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -239,5 +241,17 @@ class PreFlightLocatorTest {
             "排查 pilot-server-0.0.1-SNAPSHOT.jar 启动时 TypeScript 与 Playwright 报错", Set.of());
         assertFalse(result.candidatePaths().contains("scripts/smoke.mjs"),
             "jar 构建产物和通用框架名不应把无关脚本推入候选: " + result.candidates());
+    }
+
+    @Test
+    void adversarialInputsDoNotTriggerReDoSOrStackOverflow() {
+        String hugeUpperRun = "Aa" + "A".repeat(12_000) + "-";
+        String deepPath = "a" + "/b".repeat(6_000) + ".java";
+        String deepRoute = "/api" + "/seg".repeat(6_000);
+        Assertions.assertTimeoutPreemptively(Duration.ofSeconds(3), () -> {
+            PreFlightLocator.extractAnchors(hugeUpperRun);
+            PreFlightLocator.extractAnchors(deepPath);
+            PreFlightLocator.extractAnchors(deepRoute);
+        });
     }
 }

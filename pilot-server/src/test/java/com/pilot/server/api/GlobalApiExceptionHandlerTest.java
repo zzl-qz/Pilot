@@ -184,6 +184,13 @@ class GlobalApiExceptionHandlerTest {
             .andExpect(jsonPath("$.status").value(404)).andExpect(jsonPath("$.message").value("未找到指定的模型预设: p-1"));
     }
 
+    @Test
+    void stackOverflowErrorReturnsStructured500JsonInsteadOfRawServletCrash() {
+        var response = handler.stackOverflow(new StackOverflowError("deep recursion"));
+        assertEquals(500, response.getStatusCode().value());
+        assertBody(response.getBody(), HttpStatus.INTERNAL_SERVER_ERROR, "服务器处理请求失败");
+    }
+
     @RestController
     private static final class AnnotatedExceptionController {
         @GetMapping("/test/profile-missing")

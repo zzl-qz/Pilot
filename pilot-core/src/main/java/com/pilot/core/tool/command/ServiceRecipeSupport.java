@@ -52,7 +52,7 @@ final class ServiceRecipeSupport {
     private static final Pattern INLINE_PORT_ENV =
         Pattern.compile("\\b([A-Z][A-Z0-9_]*PORT[A-Z0-9_]*)\\s*=\\s*(\\d{2,5})\\b");
     private static final Pattern SCRIPT_ENTRY_FILE = Pattern.compile(
-        "(?:^|[\\s&;])(?:node|nodemon|tsx|ts-node|ts-node-dev|bun(?:\\s+run)?)\\s+(?:-[^\\s]+\\s+)*['\"]?([A-Za-z0-9_./-]+\\.[cm]?[jt]s)['\"]?");
+        "(?:^|[\\s&;])(?:node|nodemon|tsx|ts-node|ts-node-dev|bun(?:\\s+run)?)\\s+(?:-[^\\s]++\\s++)*+['\"]?([A-Za-z0-9_./-]+\\.[cm]?[jt]s)['\"]?");
     private static final Pattern PROCESS_ENV_PORT_FALLBACK = Pattern.compile(
         "(?:Number\\(\\s*|parseInt\\(\\s*)?process\\.env(?:\\.([A-Z][A-Z0-9_]*)|\\[['\"]([A-Z][A-Z0-9_]*)['\"]\\])\\s*(?:,\\s*10\\s*)?\\)?\\s*(?:\\|\\||\\?\\?)\\s*['\"]?(\\d{2,5})['\"]?");
     private static final Pattern PROCESS_ENV_PORT_REF = Pattern

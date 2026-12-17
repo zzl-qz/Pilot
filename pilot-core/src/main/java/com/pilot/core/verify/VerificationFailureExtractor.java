@@ -25,7 +25,7 @@ public final class VerificationFailureExtractor {
     private static final double SLOW_TEST_WARN_SECONDS = 15.0;
     private static final Pattern EXIT_CODE_PATTERN = Pattern.compile("exit\\s+(-?\\d+)");
     private static final Pattern PYTEST_FAILED_PATTERN =
-        Pattern.compile("(?m)^FAILED[ \\t]+([^\\s:]+(?:::\\S+)*)(?:[ \\t]+-[ \\t]+(.+))?$");
+        Pattern.compile("(?m)^FAILED[ \\t]+([^\\s:]++(?:::\\S++)?)(?:[ \\t]+-[ \\t]+(.+))?$");
     private static final Pattern GO_FAIL_PATTERN =
         Pattern.compile("(?m)^---[ \\t]+FAIL:[ \\t]+(\\S+)[ \\t]+\\(([^)]+)\\)$");
     private static final Pattern SUREFIRE_ERROR_LINE =

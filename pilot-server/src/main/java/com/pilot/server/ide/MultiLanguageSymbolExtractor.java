@@ -40,11 +40,11 @@ final class MultiLanguageSymbolExtractor {
         Pattern.compile("^\\s*(?:(?:public|protected|private)\\s+)?static\\s+final\\s+[A-Za-z0-9_.<>\\[\\],? ]+\\s+"
             + "([A-Z][A-Z0-9_]{1,})\\s*=");
     private static final Pattern JAVA_ABSTRACT_METHOD =
-        Pattern.compile("^\\s*(?:(?:public|protected|private|abstract|default|static)\\s+)*(?:<[^>]+>\\s+)?"
-            + "(?:[A-Za-z_][A-Za-z0-9_.<>\\[\\], ?]*\\s+)+([a-zA-Z_][A-Za-z0-9_]*)\\s*\\([^;{}]*\\)\\s*"
-            + "(?:throws\\s+[\\w$.,\\s]+)?;\\s*$");
-    private static final Pattern TS_CLASS_METHOD =
-        Pattern.compile("^\\s{2,}(?:(?:public|protected|private|static|readonly|abstract|override|async|get|set)\\s+)*"
+        Pattern.compile("^\\s*(?:(?:public|protected|private|abstract|default|static)\\s++)*+(?:<[^>]+>\\s++)?"
+            + "[A-Za-z_][A-Za-z0-9_.$]*+(?:<[^>;{}]*+>)?+(?:\\[\\])*+\\s++([a-zA-Z_][A-Za-z0-9_]*)\\s*+\\([^;{}()]*+\\)\\s*+"
+            + "(?:throws\\s++[\\w$.,\\s]++)?;\\s*$");
+    private static final Pattern TS_CLASS_METHOD = Pattern
+        .compile("^\\s{2,}(?:(?:public|protected|private|static|readonly|abstract|override|async|get|set)\\s++)*+"
             + "([A-Za-z_$#][A-Za-z0-9_$]*)\\s*(?:<[^>]+>)?\\s*\\([^;]*\\)\\s*(?::\\s*[^{;=]+)?\\{");
     private static final Pattern TS_EXPORT_CONST =
         Pattern.compile("^\\s*export\\s+(?:const|let|var)\\s+([A-Za-z_$][A-Za-z0-9_$]*)\\b");
@@ -68,10 +68,10 @@ final class MultiLanguageSymbolExtractor {
     private static final Pattern JSON_KEY = Pattern.compile("^(\\s*)\"([^\"]{1,120})\"\\s*:\\s*(.*)$");
     private static final Pattern KT_DECL = Pattern.compile(
         "^\\s*(?:(?:public|protected|private|internal|open|final|abstract|sealed|data|value|enum|inner|override|"
-            + "suspend|inline|operator|companion)\\s+)*(class|interface|object|fun|typealias)\\s+(?:<[^>]+>\\s+)?"
+            + "suspend|inline|operator|companion)\\s++)*+(class|interface|object|fun|typealias)\\s+(?:<[^>]+>\\s+)?"
             + "([A-Za-z_][A-Za-z0-9_]*)");
     private static final Pattern C_TYPE =
-        Pattern.compile("^\\s*(?:(?:public|private|protected|internal|static|sealed|abstract|partial|typedef)\\s+)*"
+        Pattern.compile("^\\s*(?:(?:public|private|protected|internal|static|sealed|abstract|partial|typedef)\\s++)*+"
             + "(class|struct|interface|enum|namespace)\\s+([A-Za-z_][A-Za-z0-9_:]*)");
     private static final Pattern MD_HEADING = Pattern.compile("^(#{1,4})\\s+(.+?)\\s*#*$");
     private static final Pattern YAML_KEY = Pattern.compile("^([A-Za-z_][A-Za-z0-9_.-]*)\\s*:(?:\\s|$)");

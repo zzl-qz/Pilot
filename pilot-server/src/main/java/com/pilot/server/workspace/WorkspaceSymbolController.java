@@ -42,7 +42,7 @@ public class WorkspaceSymbolController {
 
     private static final Pattern TYPE_DECL = Pattern.compile(
         "^\\s*(?:export\\s+)?(?:default\\s+)?(?:public|private|protected|internal|open|sealed|abstract|final|static|data|pub)?\\s*"
-            + "(?:(?:abstract|final|static|sealed|non-sealed|data|open|pub(?:\\([^)]*\\))?)\\s+)*"
+            + "(?:(?:abstract|final|static|sealed|non-sealed|data|open|pub(?:\\([^)]*\\))?)\\s++)*+"
             + "(class|interface|record|enum|struct|trait)\\s+([A-Za-z_$][A-Za-z0-9_$]*)");
     private static final Pattern FUNC_DECL =
         Pattern.compile("^\\s*(?:export\\s+)?(?:default\\s+)?(?:async\\s+)?(?:pub(?:\\([^)]*\\))?\\s+)?(?:suspend\\s+)?"

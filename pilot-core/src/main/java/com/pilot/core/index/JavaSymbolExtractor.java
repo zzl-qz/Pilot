@@ -17,11 +17,11 @@ import com.pilot.core.util.FileNames;
  */
 public final class JavaSymbolExtractor implements LanguageSymbolExtractor {
     private static final Pattern TYPE_PATTERN =
-        Pattern.compile("^\\s*(?:(?:public|protected|private|static|final|abstract|sealed|non-sealed)\\s+)*"
+        Pattern.compile("^\\s*(?:(?:public|protected|private|static|final|abstract|sealed|non-sealed)\\s++)*+"
             + "(class|interface|record|enum)\\s+([A-Za-z_][A-Za-z0-9_]*)\\b");
     private static final Pattern METHOD_PATTERN =
-        Pattern.compile("^\\s*(?:(?:public|protected|private|static|final|synchronized|default|abstract|native)\\s++)*"
-            + "(?:<[^>]*+>\\s++)?(?:[A-Za-z_$][A-Za-z0-9_.\\[\\]$]*+(?:<[^>]*+>)?+(?:\\[\\])*+\\s++)+([a-zA-Z_$][A-Za-z0-9_$]*)\\s*+\\([^)]*+\\)?");
+        Pattern.compile("^\\s*(?:(?:public|protected|private|static|final|synchronized|default|abstract|native)\\s++)*+"
+            + "(?:<[^>]*+>\\s++)?(?:[A-Za-z_$][A-Za-z0-9_.\\[\\]$]*+(?:<[^>]*+>)?+(?:\\[\\])*+\\s++(?=[A-Za-z_$]))++([a-zA-Z_$][A-Za-z0-9_$]*)\\s*+\\([^)]*+\\)?");
     private static final Pattern CONSTRUCTOR_PATTERN =
         Pattern.compile("^\\s*(?:(?:public|protected|private)\\s++)?([A-Za-z_$][A-Za-z0-9_$]*)\\s*+\\([^)]*+\\)?");
     private static final int MAX_METHOD_SIGNATURE_LINE_LENGTH = 500;

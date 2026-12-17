@@ -23,7 +23,7 @@ final class ReuseScan {
     private static final Pattern IDENT = Pattern.compile("\\b[A-Za-z_][A-Za-z0-9_]*\\b");
     /** 纯方法/构造器声明行与简单字段赋值不算业务控制逻辑，避免连续 fluent setter 误报换名复制。 */
     private static final Pattern METHOD_DECLARATION = Pattern.compile(
-        "^(?:public|private|protected|static|final|synchronized|default|abstract|\\s)+[\\w<>\\[\\],.?\\s]+\\([^)]*\\)\\s*(?:throws\\s+[\\w.,\\s]+)?\\{?$");
+        "^(?:(?:public|private|protected|static|final|synchronized|default|abstract)\\s++)++[\\w<>\\[\\],.?\\s]++\\([^)]*+\\)\\s*+(?:throws\\s++[\\w.,\\s]++)?\\{?$");
     private static final Pattern SIMPLE_FIELD_ASSIGN =
         Pattern.compile("^this\\.[A-Za-z_][A-Za-z0-9_]*\\s*=\\s*[^;]+;$");
     private static final Set<String> KEEP = Set.of("if", "else", "for", "while", "return", "new", "null", "true",
@@ -322,7 +322,7 @@ final class ReuseScan {
     }
 
     /** 线性脱敏单/双引号字符串字面量，避免超长字符串触发正则回溯栈溢出。 */
-    private static String maskStringLiterals(String line) {
+    static String maskStringLiterals(String line) {
         int len = line.length();
         StringBuilder out = new StringBuilder(len);
         int i = 0;
