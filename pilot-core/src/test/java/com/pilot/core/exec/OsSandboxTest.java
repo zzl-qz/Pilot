@@ -10,7 +10,9 @@ import java.io.IOException;
 import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -795,6 +797,44 @@ class OsSandboxTest {
                     () -> OsSandbox.seatbeltProfile(List.of(), List.of(badPath), List.of(), Set.of(), true),
                     "Seatbelt profile 构造不得静默改写含控制字符的拒绝路径: " + badPath);
             }
+        }
+    }
+
+    @Test
+    void deletesPerInvocationSeatbeltProfileAfterExitAndPrunesStaleProfiles() throws Exception {
+        Path fakeHome = Files.createDirectories(workspace.resolve("sb-cleanup-home"));
+        String previousHome = System.getProperty("user.home");
+        System.setProperty("user.home", fakeHome.toString());
+        try {
+            String profileText = OsSandbox.seatbeltProfile(List.of(workspace), List.of(), true);
+            Path first = OsSandbox.profileFile(profileText);
+            Path second = OsSandbox.profileFile(profileText);
+            assertTrue(Files.isRegularFile(first));
+            assertTrue(Files.isRegularFile(second));
+            assertFalse(first.equals(second), "每次调用应生成独立 .sb 文件避免并发误删");
+
+            OsSandbox.Launch syntheticLaunch = new OsSandbox.Launch(List.of("true"), "macOS Seatbelt", true, first);
+            syntheticLaunch.cleanup();
+            assertFalse(Files.exists(first), "cleanup() 必须删除本次调用的 .sb 配置文件");
+            assertTrue(Files.exists(second), "清理 first 不得影响并发中的 second");
+
+            // 模拟 2 小时前的陈旧 .sb 文件应被 pruneStaleProfiles 清理，新文件与非 .sb 文件保留
+            Path stale =
+                Files.writeString(OsSandbox.profileDirectory().resolve("pilot-seatbelt-old.sb"), "(version 1)");
+            Files.setLastModifiedTime(stale, FileTime.from(Instant.now().minusSeconds(7_200)));
+            Path nonSb = Files.writeString(OsSandbox.profileDirectory().resolve("keep.txt"), "keep");
+            Files.setLastModifiedTime(nonSb, FileTime.from(Instant.now().minusSeconds(7_200)));
+
+            int pruned = OsSandbox.pruneStaleProfiles(OsSandbox.profileDirectory(), Instant.now().minusSeconds(3_600));
+            assertEquals(1, pruned);
+            assertFalse(Files.exists(stale), "超过 1 小时的陈旧 .sb 文件应被清理");
+            assertTrue(Files.exists(second), "新生成的 .sb 文件应保留");
+            assertTrue(Files.exists(nonSb), "非 .sb 文件不得被误删");
+
+            OsSandbox.deleteProfileFile(second);
+            assertFalse(Files.exists(second));
+        } finally {
+            restoreProperty("user.home", previousHome);
         }
     }
 

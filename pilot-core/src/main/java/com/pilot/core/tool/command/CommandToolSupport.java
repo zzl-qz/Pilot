@@ -32,7 +32,6 @@ final class CommandToolSupport {
     private static final int CHECK_COMMAND_TAIL_CHARS = 70;
     private static final int SANDBOX_LOG_TAIL_CHARS = 8_000;
     private static final int FAILURE_LOG_TAIL_CHARS = 4_000;
-    private static final int MAC_SEATBELT_EX_OSERR = 71;
     private static final int MAX_REPORT_FILES = 24;
     private static final int MAX_REPORT_READ_BYTES = 256 * 1024;
     private static final long REPORT_MTIME_SKEW_MILLIS = 2_000L;
@@ -151,9 +150,11 @@ final class CommandToolSupport {
             return "";
         }
         String lower = output.toLowerCase(Locale.ROOT);
-        boolean macSeatbelt = lower.contains("sandbox_apply: operation not permitted") || (lower
-            .contains("sandbox-exec")
-            && (lower.contains("operation not permitted") || Integer.valueOf(MAC_SEATBELT_EX_OSERR).equals(exitCode)));
+        // sandbox-exec: execvp() of '<cmd>' failed: ... 属于命令不存在或 setuid 二进制（如 /bin/ps）无法 exec，并非嵌套沙箱失败。
+        boolean execvpFailure = lower.contains("execvp() of") && lower.contains("failed:");
+        boolean macSeatbelt = !execvpFailure && (lower.contains("sandbox_apply: operation not permitted")
+            || lower.contains("sandbox_init: operation not permitted")
+            || (lower.contains("sandbox-exec") && (lower.contains("sandbox_apply") || lower.contains("sandbox_init"))));
         boolean linuxBwrap = lower.contains("bwrap:") && (lower.contains("no permissions to creating new namespace")
             || lower.contains("operation not permitted") || lower.contains("setting up uid map"));
         boolean chromiumSandbox = lower.contains("sandbox initialization failed: operation not permitted")

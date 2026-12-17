@@ -7,16 +7,24 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import com.pilot.core.nativebridge.PilotExecClient;
 import com.pilot.core.util.FileTrees;
@@ -39,7 +47,12 @@ import com.pilot.kit.PilotBrand;
  * <p>Windows 用独立运行器创建写入受限令牌，并通过 {@code --deny} 锁定工作区与附加目录的 git 元数据与配置。
  */
 public final class OsSandbox {
+    private static final Logger LOG = LoggerFactory.getLogger(OsSandbox.class);
     private static final String WINDOWS_RUNNER_NAME = "pilot-sandbox.exe";
+    private static final Duration STALE_PROFILE_AGE = Duration.ofHours(1);
+    private static final long PRUNE_INTERVAL_MS = TimeUnit.MINUTES.toMillis(5);
+    private static final AtomicLong PROFILE_SEQ = new AtomicLong();
+    private static final AtomicLong LAST_PROFILE_PRUNE_MS = new AtomicLong();
     private static final List<String> CACHE_DIRS = List.of(".m2", ".gradle", ".npm", ".cache", ".cargo", ".nuget");
     private static final List<String> SENSITIVE_HOME_SUBPATHS =
         List.of(".ssh", ".aws", ".gnupg", ".kube", ".docker/config.json", ".netrc", ".git-credentials", ".npmrc",
@@ -335,7 +348,38 @@ public final class OsSandbox {
     }
 
     /** @param enforced 这次启动是否真的进了系统沙箱 */
-    public record Launch(List<String> command, String label, boolean enforced) {
+    public record Launch(List<String> command, String label, boolean enforced, Path profileFile) {
+        public Launch(List<String> command, String label, boolean enforced) {
+            this(command, label, enforced, null);
+        }
+
+        public void cleanup() {
+            deleteProfileFile(profileFile);
+        }
+
+        public void cleanupOnExit(Process process) {
+            if (profileFile == null) {
+                return;
+            }
+            if (process == null) {
+                deleteProfileFile(profileFile);
+                return;
+            }
+            process.onExit().whenComplete((p, err) -> deleteProfileFile(profileFile));
+        }
+
+        public void cleanupOnExit(Long pid) {
+            if (profileFile == null) {
+                return;
+            }
+            if (pid == null) {
+                deleteProfileFile(profileFile);
+                return;
+            }
+            ProcessHandle.of(pid).ifPresentOrElse(
+                handle -> handle.onExit().whenComplete((ph, err) -> deleteProfileFile(profileFile)),
+                () -> deleteProfileFile(profileFile));
+        }
     }
 
     /** 登记需禁止沙箱子进程连接的本机控制端口（如 Pilot 服务端口）。 */
@@ -499,7 +543,7 @@ public final class OsSandbox {
         argv.add(file.toString());
         argv.add("--");
         argv.addAll(command);
-        return new Launch(List.copyOf(argv), label("macOS Seatbelt", network, readOnly), true);
+        return new Launch(List.copyOf(argv), label("macOS Seatbelt", network, readOnly), true, file);
     }
 
     /**
@@ -1137,23 +1181,76 @@ public final class OsSandbox {
     static Path profileFile(String profile) throws IOException {
         Path dir = profileDirectory();
         Files.createDirectories(dir);
+        pruneStaleProfilesLazily(dir);
         var privateDirectory = PosixFilePermissions.fromString("rwx------");
         var privateFile = PosixFilePermissions.fromString("rw-------");
         try {
             Files.setPosixFilePermissions(dir, privateDirectory);
-        } catch (UnsupportedOperationException ignored) {
-            // POSIX permissions are unavailable on non-POSIX filesystems.
+        } catch (UnsupportedOperationException e) {
+            LOG.debug("当前文件系统不支持 POSIX 权限设置 ({}): {}", dir, e.getMessage());
         }
-        Path file = dir.resolve("pilot-seatbelt-" + profileHash(profile) + ".sb");
-        if (!Files.isRegularFile(file) || !profile.equals(Files.readString(file, StandardCharsets.UTF_8))) {
-            FileTrees.writeAtomic(file, profile);
-            try {
-                Files.setPosixFilePermissions(file, privateFile);
-            } catch (UnsupportedOperationException ignored) {
-                // POSIX permissions are unavailable on non-POSIX filesystems.
-            }
+        String unique =
+            Long.toHexString(PROFILE_SEQ.incrementAndGet()) + "-" + UUID.randomUUID().toString().substring(0, 8);
+        Path file = dir.resolve("pilot-seatbelt-" + profileHash(profile) + "-" + unique + ".sb");
+        FileTrees.writeAtomic(file, profile);
+        try {
+            Files.setPosixFilePermissions(file, privateFile);
+        } catch (UnsupportedOperationException e) {
+            LOG.debug("当前文件系统不支持设置沙箱配置文件权限 ({}): {}", file, e.getMessage());
         }
         return file;
+    }
+
+    /** 删除单次调用生成的临时 Seatbelt 配置文件（仅限 {@code .sb} 普通文件，安全幂等）。 */
+    public static void deleteProfileFile(Path file) {
+        if (file == null || file.getFileName() == null || !file.getFileName().toString().endsWith(".sb")) {
+            return;
+        }
+        try {
+            Files.deleteIfExists(file);
+        } catch (IOException e) {
+            LOG.debug("清理临时 Seatbelt 配置文件失败 ({}): {}", file, e.getMessage());
+        }
+    }
+
+    /** 清理 {@code ~/.pilot/sandbox-profiles/} 下超过 1 小时的陈旧 {@code .sb} 配置文件。 */
+    public static int pruneStaleProfiles() {
+        return pruneStaleProfiles(profileDirectory(), Instant.now().minus(STALE_PROFILE_AGE));
+    }
+
+    static int pruneStaleProfiles(Path dir, Instant cutoff) {
+        if (dir == null || cutoff == null || !Files.isDirectory(dir)) {
+            return 0;
+        }
+        int removed = 0;
+        try (Stream<Path> stream = Files.list(dir)) {
+            List<Path> candidates = stream.filter(Files::isRegularFile)
+                .filter(p -> p.getFileName() != null && p.getFileName().toString().endsWith(".sb")).toList();
+            for (Path candidate : candidates) {
+                try {
+                    if (Files.getLastModifiedTime(candidate).toInstant().isBefore(cutoff)
+                        && Files.deleteIfExists(candidate)) {
+                        removed++;
+                    }
+                } catch (IOException e) {
+                    LOG.debug("删除陈旧 Seatbelt 配置文件失败 ({}): {}", candidate, e.getMessage());
+                }
+            }
+        } catch (IOException e) {
+            LOG.debug("扫描 Seatbelt 配置目录失败 ({}): {}", dir, e.getMessage());
+        }
+        return removed;
+    }
+
+    private static void pruneStaleProfilesLazily(Path dir) {
+        long now = System.currentTimeMillis();
+        long last = LAST_PROFILE_PRUNE_MS.get();
+        if (last != 0L && now - last < PRUNE_INTERVAL_MS) {
+            return;
+        }
+        if (LAST_PROFILE_PRUNE_MS.compareAndSet(last, now)) {
+            pruneStaleProfiles(dir, Instant.now().minus(STALE_PROFILE_AGE));
+        }
     }
 
     private static String profileHash(String profile) {
