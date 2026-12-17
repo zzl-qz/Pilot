@@ -1262,8 +1262,53 @@ pub fn normalize_cookie_for_wry_delete(mut entry: cookie::Cookie<'static>) -> co
     entry
 }
 
+/// Returns true only when an existing cookie in the WebView store matches the target
+/// `PILOT_LOCAL_GUARD` cookie's value, `Secure` flag, `Path`, and `HttpOnly` attribute.
+pub fn is_matching_control_cookie(
+    entry: &cookie::Cookie<'_>,
+    expected: &cookie::Cookie<'_>,
+) -> bool {
+    entry.value() == expected.value()
+        && entry.secure().unwrap_or(false) == expected.secure().unwrap_or(false)
+        && entry.path().unwrap_or("/") == expected.path().unwrap_or("/")
+        && entry.http_only().unwrap_or(false) == expected.http_only().unwrap_or(false)
+}
+
+/// Evaluates whether the WebView cookie store has converged to a single exact
+/// `PILOT_LOCAL_GUARD` cookie for `target_domain` with zero stale entries.
+pub fn control_cookie_store_converged<'a, I>(
+    cookies: I,
+    expected: &cookie::Cookie<'_>,
+    target_domain: Option<&str>,
+) -> bool
+where
+    I: IntoIterator<Item = &'a cookie::Cookie<'static>>,
+{
+    let mut matched = 0usize;
+    let mut stale = 0usize;
+    for entry in cookies {
+        if entry.name() != LOCAL_CONTROL_COOKIE_NAME {
+            continue;
+        }
+        let entry_domain = entry
+            .domain()
+            .map(|d| d.trim_start_matches('.').to_ascii_lowercase());
+        if target_domain.is_some() && entry_domain.as_deref() != target_domain {
+            continue;
+        }
+        if is_matching_control_cookie(entry, expected) {
+            matched += 1;
+        } else {
+            stale += 1;
+        }
+    }
+    matched == 1 && stale == 0
+}
+
 /// Syncs the `PILOT_LOCAL_GUARD` cookie into the shared WebView cookie store without
-/// creating a deletion race window when an identical valid cookie is already present.
+/// creating a deletion race window when an identical valid cookie is already present,
+/// then performs a bounded `window.cookies()` read barrier so async WebKit/WebView2
+/// cookie commits settle before the caller navigates or responds HTTP 200.
 fn sync_window_control_cookie(
     window: &WebviewWindow,
     cookie: &cookie::Cookie<'static>,
@@ -1271,7 +1316,6 @@ fn sync_window_control_cookie(
     let target_domain = cookie
         .domain()
         .map(|d| d.trim_start_matches('.').to_ascii_lowercase());
-    let expected_secure = cookie.secure().unwrap_or(false);
     let mut exact_valid_present = false;
     let mut purged_any = false;
 
@@ -1286,9 +1330,7 @@ fn sync_window_control_cookie(
             if target_domain.is_some() && entry_domain != target_domain {
                 continue;
             }
-            let same_value = entry.value() == cookie.value();
-            let same_secure = entry.secure().unwrap_or(false) == expected_secure;
-            if same_value && same_secure && !exact_valid_present {
+            if is_matching_control_cookie(&entry, cookie) && !exact_valid_present {
                 exact_valid_present = true;
             } else {
                 purged_any = true;
@@ -1299,6 +1341,23 @@ fn sync_window_control_cookie(
 
     if !exact_valid_present || purged_any {
         window.set_cookie(cookie.clone())?;
+        // Read-back barrier: on macOS WKHTTPCookieStore, delete_cookie/set_cookie fire
+        // asynchronously with nil completion handlers. Querying window.cookies() serializes
+        // behind them in the networking process IPC queue so subsequent requests see the new token.
+        for attempt in 0..8 {
+            if let Ok(current) = window.cookies() {
+                if control_cookie_store_converged(
+                    current.iter(),
+                    cookie,
+                    target_domain.as_deref(),
+                ) {
+                    break;
+                }
+            }
+            if attempt < 7 {
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+        }
     }
     Ok(())
 }
@@ -1874,5 +1933,64 @@ mod tests {
             state.current_control_cookie().unwrap().value(),
             "rotated-token-2"
         );
+    }
+
+    #[test]
+    fn is_matching_control_cookie_rejects_mismatched_path_or_httponly_or_secure() {
+        let policy = WorkbenchPolicy::from_inputs(
+            Some("http://127.0.0.1:9999/"),
+            None,
+            Some("tok-abc"),
+            None,
+            &[],
+        )
+        .unwrap();
+        let expected = policy.local_control_cookie().unwrap();
+
+        let exact = cookie::Cookie::build((LOCAL_CONTROL_COOKIE_NAME, "tok-abc"))
+            .domain("127.0.0.1")
+            .path("/")
+            .http_only(true)
+            .secure(false)
+            .build();
+        assert!(is_matching_control_cookie(&exact, &expected));
+
+        let wrong_path = cookie::Cookie::build((LOCAL_CONTROL_COOKIE_NAME, "tok-abc"))
+            .domain("127.0.0.1")
+            .path("/api")
+            .http_only(true)
+            .build();
+        assert!(!is_matching_control_cookie(&wrong_path, &expected));
+
+        let non_httponly = cookie::Cookie::build((LOCAL_CONTROL_COOKIE_NAME, "tok-abc"))
+            .domain("127.0.0.1")
+            .path("/")
+            .http_only(false)
+            .build();
+        assert!(!is_matching_control_cookie(&non_httponly, &expected));
+
+        let wrong_secure = cookie::Cookie::build((LOCAL_CONTROL_COOKIE_NAME, "tok-abc"))
+            .domain("127.0.0.1")
+            .path("/")
+            .http_only(true)
+            .secure(true)
+            .build();
+        assert!(!is_matching_control_cookie(&wrong_secure, &expected));
+
+        assert!(control_cookie_store_converged(
+            [&exact],
+            &expected,
+            Some("127.0.0.1")
+        ));
+        assert!(!control_cookie_store_converged(
+            [&exact, &wrong_path],
+            &expected,
+            Some("127.0.0.1")
+        ));
+        assert!(!control_cookie_store_converged(
+            [&exact, &exact],
+            &expected,
+            Some("127.0.0.1")
+        ));
     }
 }
