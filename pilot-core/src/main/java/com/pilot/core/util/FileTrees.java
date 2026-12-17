@@ -19,6 +19,7 @@ import java.nio.file.attribute.DosFileAttributeView;
 import java.nio.file.attribute.PosixFilePermission;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.BiConsumer;
@@ -29,6 +30,31 @@ public final class FileTrees {
     }
 
     private FileTrees() {
+    }
+
+    /** 返回工作区下会话级工作流记录目录 {@code <workspace>/.pilot/workflows/<sessionId>}，避免 verify 与 flow 产生包循环依赖。 */
+    public static Path workflowDir(Path workspace, String sessionId) {
+        return workspace.toAbsolutePath().normalize().resolve(".pilot").resolve("workflows")
+            .resolve(sanitizeWorkflowSessionId(sessionId));
+    }
+
+    private static String sanitizeWorkflowSessionId(String sessionId) {
+        if (sessionId == null || sessionId.isBlank()) {
+            return "default";
+        }
+        String stripped = sessionId.strip();
+        StringBuilder cleaned = new StringBuilder(stripped.length());
+        for (int i = 0; i < stripped.length(); i++) {
+            char c = stripped.charAt(i);
+            boolean safe = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.'
+                || c == '_' || c == '-';
+            cleaned.append(safe ? c : '_');
+        }
+        String result = cleaned.toString();
+        if (result.isEmpty() || ".".equals(result) || "..".equals(result)) {
+            return "default";
+        }
+        return result.toLowerCase(Locale.ROOT);
     }
 
     /** 原子写文件（UTF-8）：父目录不存在时自动创建，写同目录临时文件后再尽量原子替换目标。 */

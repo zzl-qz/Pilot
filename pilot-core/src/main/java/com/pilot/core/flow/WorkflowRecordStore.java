@@ -9,7 +9,6 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.Optional;
 
 import org.slf4j.Logger;
@@ -52,8 +51,7 @@ public final class WorkflowRecordStore {
     }
 
     public static Path workflowDir(Path workspace, String sessionId) {
-        return workspace.toAbsolutePath().normalize().resolve(".pilot").resolve("workflows")
-            .resolve(sanitizeSessionId(sessionId));
+        return FileTrees.workflowDir(workspace, sessionId);
     }
 
     public static Path planPath(Path workspace, String sessionId) {
@@ -256,17 +254,6 @@ public final class WorkflowRecordStore {
             LOG.debug("无法计算相对路径 ({}): {}", target, e.getMessage());
             return target.toString().replace('\\', '/');
         }
-    }
-
-    private static String sanitizeSessionId(String sessionId) {
-        if (sessionId == null || sessionId.isBlank()) {
-            return "default";
-        }
-        String cleaned = sessionId.strip().replaceAll("[^a-zA-Z0-9._-]", "_");
-        if (cleaned.isEmpty() || ".".equals(cleaned) || "..".equals(cleaned)) {
-            return "default";
-        }
-        return cleaned.toLowerCase(Locale.ROOT);
     }
 
     private static String safe(String value) {

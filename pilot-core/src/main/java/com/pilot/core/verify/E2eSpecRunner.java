@@ -22,7 +22,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.pilot.core.exec.ProcessSupport;
-import com.pilot.core.flow.WorkflowRecordStore;
 import com.pilot.core.util.FileTrees;
 import com.pilot.core.util.Sha256;
 import com.pilot.core.workspace.PathValidator;
@@ -171,7 +170,7 @@ public final class E2eSpecRunner {
             return "";
         }
         Path root = workspace.toAbsolutePath().normalize();
-        Path target = WorkflowRecordStore.workflowDir(root, sessionId).resolve("e2e-report.md");
+        Path target = FileTrees.workflowDir(root, sessionId).resolve("e2e-report.md");
         String relative = root.relativize(target.toAbsolutePath().normalize()).toString().replace('\\', '/');
         try {
             FileTrees.writeAtomic(target, report.withPersistedReportPath(relative).toMarkdown());
