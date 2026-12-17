@@ -11,9 +11,12 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
+import java.util.function.LongSupplier;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -33,23 +36,52 @@ public final class LspManager implements AutoCloseable {
     private static final Logger LOGGER = LoggerFactory.getLogger(LspManager.class);
     private static final boolean WINDOWS = HostOs.isWindows();
     private static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(10);
+    private static final Duration WARMUP_DIAG_TIMEOUT = Duration.ofSeconds(2);
+    static final long DEFAULT_MISSING_BINARY_COOLDOWN_MS = 10L * 60_000L;
+    static final long DEFAULT_STARTUP_FAILURE_COOLDOWN_MS = 2L * 60_000L;
 
     public record ServerSpec(String languageKey, String languageId, List<String> command, String installHint) {
+    }
+
+    @FunctionalInterface
+    interface ClientFactory {
+        LspClient start(Path workspace, ServerSpec spec, Duration timeout) throws IOException;
     }
 
     private final Path workspace;
     private final Function<String, List<String>> customCommandResolver;
     private final Duration timeout;
+    private final ClientFactory clientFactory;
+    private final LongSupplier clockMillis;
+    private final long missingBinaryCooldownMs;
+    private final long startupFailureCooldownMs;
     private final ConcurrentMap<String, LspClient> clients = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, Object> languageLocks = new ConcurrentHashMap<>();
+    private final Set<String> warmingLanguages = ConcurrentHashMap.newKeySet();
+    private final ConcurrentMap<String, Thread> warmUpThreads = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, Long> warmUpBlockedUntilMs = new ConcurrentHashMap<>();
+    private final AtomicBoolean closed = new AtomicBoolean(false);
 
     public LspManager(Path workspace) {
         this(workspace, null, DEFAULT_TIMEOUT);
     }
 
     LspManager(Path workspace, Function<String, List<String>> customCommandResolver, Duration timeout) {
+        this(workspace, customCommandResolver, timeout, null, System::currentTimeMillis,
+            DEFAULT_MISSING_BINARY_COOLDOWN_MS, DEFAULT_STARTUP_FAILURE_COOLDOWN_MS);
+    }
+
+    LspManager(Path workspace, Function<String, List<String>> customCommandResolver, Duration timeout,
+        ClientFactory clientFactory, LongSupplier clockMillis, long missingBinaryCooldownMs,
+        long startupFailureCooldownMs) {
         this.workspace = Objects.requireNonNull(workspace, "workspace must not be null").toAbsolutePath().normalize();
         this.customCommandResolver = customCommandResolver;
         this.timeout = timeout == null ? DEFAULT_TIMEOUT : timeout;
+        this.clientFactory =
+            clientFactory == null ? (ws, spec, t) -> LspClient.startProcess(ws, spec.command(), t) : clientFactory;
+        this.clockMillis = clockMillis == null ? System::currentTimeMillis : clockMillis;
+        this.missingBinaryCooldownMs = Math.max(1_000L, missingBinaryCooldownMs);
+        this.startupFailureCooldownMs = Math.max(1_000L, startupFailureCooldownMs);
     }
 
     /** 按文件扩展名映射到 LSP 语言标识。 */
@@ -102,6 +134,10 @@ public final class LspManager implements AutoCloseable {
             LspClient active = clients.get(lang);
             if (active != null && active.isAlive()) {
                 status.put(lang, "running");
+                continue;
+            }
+            if (warmingLanguages.contains(lang)) {
+                status.put(lang, "warming");
                 continue;
             }
             List<String> cmd = customCommandResolver != null ? customCommandResolver.apply(lang)
@@ -164,20 +200,122 @@ public final class LspManager implements AutoCloseable {
         }
     }
 
-    public synchronized LspClient clientFor(ServerSpec spec) throws IOException {
+    /**
+     * 非阻塞触发指定文件对应语言的后台 LSP 懒预热：按工作区 + 语言去重，缺失二进制或启动失败自动进入冷却熔断，
+     * 绝不阻塞写文件工具返回延迟；预热完成后同步当前文件并预拉诊断，使后续编辑直接获得增量 LSP 诊断。
+     *
+     * @return {@code true} 表示本次新建了后台预热任务；{@code false} 表示已热启动、预热中、冷却中或不支持
+     */
+    public boolean warmUpAsync(Path file) {
+        if (closed.get() || file == null || file.getFileName() == null) {
+            return false;
+        }
+        String langKey = languageKeyForExtension(FileNames.extension(file));
+        if (langKey.isEmpty() || isLanguageWarm(langKey) || isWarmUpCoolingDown(langKey)) {
+            return false;
+        }
+        if (!warmingLanguages.add(langKey)) {
+            return false;
+        }
+        Path target = file.toAbsolutePath().normalize();
+        Thread worker = Thread.ofVirtual().name("lsp-warmup-" + langKey).unstarted(() -> runWarmUp(langKey, target));
+        warmUpThreads.put(langKey, worker);
+        if (closed.get()) {
+            warmUpThreads.remove(langKey, worker);
+            warmingLanguages.remove(langKey);
+            return false;
+        }
+        worker.start();
+        return true;
+    }
+
+    boolean isWarming(String langKey) {
+        return langKey != null && warmingLanguages.contains(langKey);
+    }
+
+    boolean isWarmUpCoolingDown(String langKey) {
+        if (langKey == null || langKey.isEmpty()) {
+            return false;
+        }
+        Long until = warmUpBlockedUntilMs.get(langKey);
+        if (until == null) {
+            return false;
+        }
+        if (clockMillis.getAsLong() < until) {
+            return true;
+        }
+        warmUpBlockedUntilMs.remove(langKey, until);
+        return false;
+    }
+
+    private boolean isLanguageWarm(String langKey) {
+        LspClient existing = clients.get(langKey);
+        return existing != null && existing.isAlive();
+    }
+
+    private void runWarmUp(String langKey, Path file) {
+        try {
+            if (closed.get() || isLanguageWarm(langKey)) {
+                return;
+            }
+            ServerSpec spec = detectForFile(file);
+            if (spec.command().isEmpty()) {
+                warmUpBlockedUntilMs.put(langKey, clockMillis.getAsLong() + missingBinaryCooldownMs);
+                return;
+            }
+            if (closed.get()) {
+                return;
+            }
+            LspClient started = clientFor(spec);
+            if (started != null && started.isAlive() && !closed.get() && Files.isRegularFile(file)
+                && !spec.languageId().isEmpty()) {
+                try {
+                    started.diagnostics(file, spec.languageId(), WARMUP_DIAG_TIMEOUT);
+                } catch (IOException | RuntimeException syncError) {
+                    LOGGER.debug("LSP 后台预热初始化诊断同步失败 {}: {}", file, syncError.getMessage());
+                }
+            }
+        } catch (IOException | RuntimeException failure) {
+            if (!closed.get()) {
+                warmUpBlockedUntilMs.put(langKey, clockMillis.getAsLong() + startupFailureCooldownMs);
+                LOGGER.debug("LSP 后台预热失败 [{}]: {}", langKey, failure.getMessage());
+            }
+        } finally {
+            warmUpThreads.remove(langKey, Thread.currentThread());
+            warmingLanguages.remove(langKey);
+            if (closed.get()) {
+                LspClient leaked = clients.remove(langKey);
+                if (leaked != null) {
+                    leaked.close();
+                }
+            }
+        }
+    }
+
+    public LspClient clientFor(ServerSpec spec) throws IOException {
+        Checks.isTrue(!closed.get(), () -> new IOException("LspManager 已关闭"));
         Checks.isTrue(spec != null && !spec.command().isEmpty(),
             () -> new IOException(spec == null ? "未知语言服务器" : spec.installHint()));
-        LspClient existing = clients.get(spec.languageKey());
-        if (existing != null && existing.isAlive()) {
-            return existing;
+        Object lock = languageLocks.computeIfAbsent(spec.languageKey(), ignored -> new Object());
+        synchronized (lock) {
+            Checks.isTrue(!closed.get(), () -> new IOException("LspManager 已关闭"));
+            LspClient existing = clients.get(spec.languageKey());
+            if (existing != null && existing.isAlive()) {
+                return existing;
+            }
+            if (existing != null) {
+                clients.remove(spec.languageKey(), existing);
+                existing.close();
+            }
+            LspClient started = clientFactory.start(workspace, spec, timeout);
+            if (closed.get()) {
+                started.close();
+                throw new IOException("LspManager 已关闭");
+            }
+            clients.put(spec.languageKey(), started);
+            warmUpBlockedUntilMs.remove(spec.languageKey());
+            return started;
         }
-        if (existing != null) {
-            clients.remove(spec.languageKey(), existing);
-            existing.close();
-        }
-        LspClient started = LspClient.startProcess(workspace, spec.command(), timeout);
-        clients.put(spec.languageKey(), started);
-        return started;
     }
 
     /** 供测试注入已连接的内存管道 LspClient。 */
@@ -283,6 +421,12 @@ public final class LspManager implements AutoCloseable {
 
     @Override
     public void close() {
+        closed.set(true);
+        List<Thread> workers = new ArrayList<>(warmUpThreads.values());
+        warmUpThreads.clear();
+        for (Thread worker : workers) {
+            worker.interrupt();
+        }
         List<LspClient> toClose = new ArrayList<>(clients.values());
         clients.clear();
         for (LspClient client : toClose) {

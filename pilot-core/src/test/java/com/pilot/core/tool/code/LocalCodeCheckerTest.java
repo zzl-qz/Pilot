@@ -233,6 +233,36 @@ class LocalCodeCheckerTest {
         assertTrue(res.entries().getFirst().message().contains("SyntaxError"));
     }
 
+    @Test
+    void nestedMultiModuleMavenResolvesAggregatorRootAndInProcessJavaSyntaxCheckAvoidsSiblingFalsePositives()
+        throws Exception {
+        Path backend = Files.createDirectories(workspace.resolve("backend"));
+        Files.writeString(backend.resolve("pom.xml"), "<project><modules><module>service-a</module></modules></project>");
+        Path serviceA = Files.createDirectories(backend.resolve("service-a/src/main/java/com/demo"));
+        Files.writeString(backend.resolve("service-a/pom.xml"), "<project/>");
+        Path validJava = serviceA.resolve("ServiceA.java");
+        Files.writeString(validJava,
+            "package com.demo;\nimport com.sibling.UnknownExternalType;\npublic class ServiceA { UnknownExternalType ref; }\n");
+
+        LocalCodeChecker checker = new LocalCodeChecker(workspace, "mvn"::equals, (dir, cmd) -> "");
+        LocalCodeChecker.CheckPlan plan = checker.resolvePlanForTest("backend/service-a/src/main/java/com/demo/ServiceA.java");
+        assertNotNull(plan);
+        assertEquals(backend.toAbsolutePath().normalize(), plan.workingDir());
+        assertEquals(List.of("mvn", "test-compile", "-B", "-pl", "service-a", "-am"), plan.command());
+
+        // 进程内 Java 语法检查不因引用兄弟模块符号误报，但立即捕获真实语法错误
+        assertTrue(LocalCodeChecker.checkJavaSyntax(validJava, "backend/service-a/src/main/java/com/demo/ServiceA.java")
+            .isEmpty());
+
+        Path brokenJava = serviceA.resolve("Broken.java");
+        Files.writeString(brokenJava, "package com.demo;\npublic class Broken {\n    void run( {\n}\n");
+        List<LocalCodeChecker.DiagnosticEntry> syntaxErrors =
+            LocalCodeChecker.checkJavaSyntax(brokenJava, "backend/service-a/src/main/java/com/demo/Broken.java");
+        assertFalse(syntaxErrors.isEmpty(), "应立即捕获 Java 语法错误");
+        assertEquals(LocalCodeChecker.Severity.ERROR, syntaxErrors.getFirst().severity());
+        assertEquals(3, syntaxErrors.getFirst().line());
+    }
+
     /** npm 在 Windows 上装的是 {@code tsc.cmd}；只写无后缀 sh 脚本时调度器认不到。 */
     private static String tscShim() {
         return HostOs.isWindows() ? "tsc.cmd" : "tsc";

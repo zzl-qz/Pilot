@@ -3,6 +3,9 @@ package com.pilot.core.tool.code;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.Writer;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -17,11 +20,20 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
+import javax.tools.Diagnostic;
+import javax.tools.DiagnosticCollector;
+import javax.tools.JavaCompiler;
+import javax.tools.JavaFileObject;
+import javax.tools.SimpleJavaFileObject;
+import javax.tools.StandardJavaFileManager;
+import javax.tools.ToolProvider;
+
 import com.pilot.core.exec.BuildToolEnvironment;
 import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.runtime.ExecutablePath;
 import com.pilot.core.util.HostOs;
 import com.pilot.core.workspace.RealPaths;
+import com.sun.source.util.JavacTask;
 
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.TokenStreamLocation;
@@ -210,6 +222,53 @@ public final class LocalCodeChecker {
     static boolean isJsonFile(Path file) {
         return file != null && file.getFileName() != null
             && file.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".json");
+    }
+
+    static boolean isJavaFile(Path file) {
+        return file != null && file.getFileName() != null
+            && file.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".java");
+    }
+
+    /**
+     * 进程内快速 Java 语法解析（仅运行 {@link JavacTask#parse()}，不启动 {@code mvn} 子进程、不写盘、不做跨模块符号解析），
+     * 在多模块 Maven 仓库 LSP 尚未热启动或缺少 {@code jdtls} 时提供毫秒级语法错误反馈，绝不挂起也不盲掉兄弟模块。
+     */
+    static List<DiagnosticEntry> checkJavaSyntax(Path file, String displayPath) {
+        JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
+        if (compiler == null || file == null) {
+            return List.of();
+        }
+        try {
+            if (!Files.isRegularFile(file) || Files.size(file) > MAX_JSON_CHECK_BYTES) {
+                return List.of();
+            }
+            String text = Files.readString(file);
+            DiagnosticCollector<JavaFileObject> collector = new DiagnosticCollector<>();
+            JavaFileObject source = new InMemoryJavaSource(file, text);
+            try (StandardJavaFileManager fm =
+                compiler.getStandardFileManager(collector, Locale.ROOT, StandardCharsets.UTF_8)) {
+                JavaCompiler.CompilationTask task =
+                    compiler.getTask(Writer.nullWriter(), fm, collector, List.of("-proc:none"), null, List.of(source));
+                if (!(task instanceof JavacTask javacTask)) {
+                    return List.of();
+                }
+                javacTask.parse();
+            }
+            List<DiagnosticEntry> errors = new ArrayList<>();
+            for (Diagnostic<? extends JavaFileObject> diag : collector.getDiagnostics()) {
+                if (diag.getKind() != Diagnostic.Kind.ERROR) {
+                    continue;
+                }
+                int line = diag.getLineNumber() > 0 ? (int)diag.getLineNumber() : 1;
+                int col = diag.getColumnNumber() > 0 ? (int)diag.getColumnNumber() : 0;
+                String msg = diag.getMessage(Locale.ROOT);
+                String summary = msg == null || msg.isBlank() ? "Java syntax error" : msg.replace('\n', ' ').strip();
+                errors.add(new DiagnosticEntry(displayPath, line, col, Severity.ERROR, summary));
+            }
+            return errors.isEmpty() ? List.of() : List.copyOf(errors);
+        } catch (IOException | RuntimeException ignored) {
+            return List.of();
+        }
     }
 
     private static boolean isJsoncFile(Path file) {
@@ -542,7 +601,8 @@ public final class LocalCodeChecker {
     }
 
     private CheckPlan buildMavenPlan(Path moduleDir) {
-        Path rootPomDir = Files.exists(workspace.resolve("pom.xml")) ? workspace : moduleDir;
+        Path highestPomDir = findHighestAncestorWith(moduleDir, "pom.xml");
+        Path rootPomDir = highestPomDir != null ? highestPomDir : moduleDir;
         Path wrapper = findWrapper(rootPomDir, WINDOWS ? "mvnw.cmd" : "mvnw");
         if (wrapper == null && !installed.test("mvn")) {
             return null;
@@ -635,6 +695,22 @@ public final class LocalCodeChecker {
 
     private Path findAncestorWith(Path startDir, String fileName) {
         return findAncestorWithAny(startDir, List.of(fileName));
+    }
+
+    /** 在工作区范围内向上查找最顶层包含指定标志文件的目录，支持 monorepo 嵌套多模块 Maven 聚合根。 */
+    private Path findHighestAncestorWith(Path startDir, String fileName) {
+        Path cursor = startDir;
+        Path highest = null;
+        while (cursor != null && cursor.startsWith(workspace)) {
+            if (Files.exists(cursor.resolve(fileName))) {
+                highest = cursor;
+            }
+            if (cursor.equals(workspace)) {
+                break;
+            }
+            cursor = cursor.getParent();
+        }
+        return highest;
     }
 
     private Path findAncestorWithAny(Path startDir, List<String> fileNames) {
@@ -957,6 +1033,26 @@ public final class LocalCodeChecker {
             buffer.write(bytes);
         } catch (IOException ignored) {
             // 进程被终止时流会关闭，忽略即可
+        }
+    }
+
+    private static final class InMemoryJavaSource extends SimpleJavaFileObject {
+        private final String code;
+
+        private InMemoryJavaSource(Path file, String code) {
+            super(toJavaUri(file), Kind.SOURCE);
+            this.code = code;
+        }
+
+        @Override
+        public CharSequence getCharContent(boolean ignoreEncodingErrors) {
+            return code;
+        }
+
+        private static URI toJavaUri(Path file) {
+            String name = file.getFileName() == null ? "Inline.java" : file.getFileName().toString();
+            String safeName = name.endsWith(".java") ? name : name + ".java";
+            return URI.create("string:///" + safeName.replaceAll("[^A-Za-z0-9._-]", "_"));
         }
     }
 

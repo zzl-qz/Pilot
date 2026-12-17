@@ -95,9 +95,15 @@ public final class InlineCodeDiagnostics implements PostEditDiagnostics {
                 baselines.put(key, checkJsonBlockingErrors(file, paths.display(file)));
                 continue;
             }
-            Optional<List<BlockingError>> lspBaseline = warmLspBaseline(file);
-            if (lspBaseline.isPresent()) {
-                baselines.put(key, lspBaseline.get());
+            boolean hasWarmLsp = lspManager != null && lspManager.runningClientFor(file) != null;
+            if (hasWarmLsp) {
+                Optional<List<BlockingError>> lspBaseline = warmLspBaseline(file);
+                if (lspBaseline.isPresent()) {
+                    baselines.put(key, lspBaseline.get());
+                    continue;
+                }
+            } else if (LocalCodeChecker.isJavaFile(file)) {
+                baselines.put(key, checkJavaSyntaxBlockingErrors(file, paths.display(file)));
                 continue;
             }
             List<BlockingError> cached = state.baseline(key);
@@ -144,7 +150,7 @@ public final class InlineCodeDiagnostics implements PostEditDiagnostics {
                 reported, flags);
         }
 
-        // 优先级 1：已热启动的 LSP 客户端（毫秒级，零冷启动，覆盖含 Java/Rust 在内的全部已激活语言）
+        // 优先级 1：已热启动的 LSP 客户端（毫秒级）；未热启动时异步触发后台懒预热并立即回退本地快速检查
         for (int i = 0; i < nonJsonTargets.size(); i++) {
             if (Thread.currentThread().isInterrupted()) {
                 break;
@@ -152,7 +158,10 @@ public final class InlineCodeDiagnostics implements PostEditDiagnostics {
             TargetFile target = nonJsonTargets.get(i);
             LspClient client = lspManager == null ? null : lspManager.runningClientFor(target.path());
             if (client == null) {
-                remainingForCli.add(target);
+                if (lspManager != null) {
+                    lspManager.warmUpAsync(target.path());
+                }
+                fallbackAfterLspMiss(target, remainingForCli, baselines, reported, flags);
                 continue;
             }
             lspManager.notifyFileChanged(target.path());
@@ -168,7 +177,7 @@ public final class InlineCodeDiagnostics implements PostEditDiagnostics {
                 break;
             }
             if (lspResult.isEmpty()) {
-                remainingForCli.add(target);
+                fallbackAfterLspMiss(target, remainingForCli, baselines, reported, flags);
                 continue;
             }
             recordTargetErrors(target, lspResult.get(), baselines, reported, flags);
@@ -227,6 +236,16 @@ public final class InlineCodeDiagnostics implements PostEditDiagnostics {
         return formatReport(reported, flags[0]);
     }
 
+    private void fallbackAfterLspMiss(TargetFile target, List<TargetFile> remainingForCli,
+        Map<String, List<BlockingError>> baselines, List<BlockingError> reported, boolean[] flags) {
+        if (LocalCodeChecker.isJavaFile(target.path())) {
+            recordTargetErrors(target, checkJavaSyntaxBlockingErrors(target.path(), target.displayPath()), baselines,
+                reported, flags);
+            return;
+        }
+        remainingForCli.add(target);
+    }
+
     private void recordTargetErrors(TargetFile target, List<BlockingError> errors,
         Map<String, List<BlockingError>> baselines, List<BlockingError> reported, boolean[] flags) {
         state.putBaseline(target.fileKey(), errors);
@@ -261,6 +280,11 @@ public final class InlineCodeDiagnostics implements PostEditDiagnostics {
 
     private static List<BlockingError> checkJsonBlockingErrors(Path file, String displayPath) {
         return LocalCodeChecker.checkJsonSyntax(file, displayPath).stream()
+            .map(entry -> new BlockingError(displayPath, entry.line(), entry.column(), entry.message())).toList();
+    }
+
+    private static List<BlockingError> checkJavaSyntaxBlockingErrors(Path file, String displayPath) {
+        return LocalCodeChecker.checkJavaSyntax(file, displayPath).stream()
             .map(entry -> new BlockingError(displayPath, entry.line(), entry.column(), entry.message())).toList();
     }
 
