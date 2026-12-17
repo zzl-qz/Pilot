@@ -73,6 +73,7 @@ pub struct AppState {
     pub ide_debug_active: AtomicBool,
     pub quitting: AtomicBool,
     workspace_counter: AtomicU64,
+    current_control_token: Mutex<Option<String>>,
     control_server: Mutex<Option<ControlServer>>,
     alerts: Mutex<AlertQueue>,
     keep_awake_guard: Mutex<Option<keepawake::KeepAwake>>,
@@ -84,6 +85,36 @@ impl AppState {
     fn next_workspace_label(&self) -> String {
         let id = self.workspace_counter.fetch_add(1, Ordering::Relaxed) + 1;
         format!("workspace-{id}")
+    }
+
+    fn update_control_token(&self, raw_token: &str) -> Option<cookie::Cookie<'static>> {
+        let trimmed = raw_token.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let cookie = self.policy.build_local_control_cookie(trimmed)?;
+        if let Ok(mut guard) = self.current_control_token.lock() {
+            *guard = Some(trimmed.to_string());
+        }
+        Some(cookie)
+    }
+
+    fn current_control_cookie(&self) -> Option<cookie::Cookie<'static>> {
+        let token = self
+            .current_control_token
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())?;
+        self.policy.build_local_control_cookie(&token)
+    }
+
+    fn current_control_exchange_url(&self) -> Option<Url> {
+        let token = self
+            .current_control_token
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())?;
+        self.policy.build_control_exchange_url(&token)
     }
 
     fn shutdown_resources(&self) {
@@ -279,7 +310,7 @@ impl ControlHandler for TauriControlHandler {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or("Pilot Workspace");
-        create_workbench_window(&self.app, &state.policy, &label, title, resolved.clone())
+        create_workbench_window(&self.app, state.inner(), &label, title, resolved.clone())
             .map_err(|e| ControlError::Io(e.to_string()))?;
         Ok(ActionResult {
             ok: true,
@@ -301,11 +332,21 @@ impl ControlHandler for TauriControlHandler {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| ControlError::BadArgs("missing controlToken".to_string()))?;
         let cookie = state
-            .policy
-            .build_local_control_cookie(raw_token)
+            .update_control_token(raw_token)
             .ok_or_else(|| ControlError::BadArgs("unable to construct control cookie".to_string()))?;
-        if let Some(main_win) = self.app.get_webview_window(MAIN_WINDOW_LABEL) {
-            sync_window_control_cookie(&main_win, &cookie)
+        let target_window = self.app.get_webview_window(MAIN_WINDOW_LABEL).or_else(|| {
+            self.app
+                .webview_windows()
+                .into_iter()
+                .find(|(label, _)| label.starts_with("workspace-"))
+                .map(|(_, win)| win)
+        });
+        let target_label = target_window
+            .as_ref()
+            .map(|win| win.label().to_string())
+            .unwrap_or_else(|| MAIN_WINDOW_LABEL.to_string());
+        if let Some(win) = target_window {
+            sync_window_control_cookie(&win, &cookie)
                 .map_err(|e| ControlError::Io(e.to_string()))?;
         }
         if req.focus.unwrap_or(true) {
@@ -314,7 +355,7 @@ impl ControlHandler for TauriControlHandler {
         Ok(ActionResult {
             ok: true,
             action: "sync-control-token".to_string(),
-            window_label: Some(MAIN_WINDOW_LABEL.to_string()),
+            window_label: Some(target_label),
             url: None,
         })
     }
@@ -1172,7 +1213,7 @@ fn pilot_open_workspace_window(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("Pilot Workspace");
-    create_workbench_window(&app, &state.policy, &label, window_title, resolved.clone())
+    create_workbench_window(&app, state.inner(), &label, window_title, resolved.clone())
         .map_err(|e| format!("failed to open workspace window: {e}"))?;
     Ok(ActionResult {
         ok: true,
@@ -1210,6 +1251,17 @@ fn is_internal_bootstrap_url(url: &Url) -> bool {
     }
 }
 
+/// Normalizes a cookie retrieved from `window.cookies()` before passing it to `window.delete_cookie()`.
+/// On macOS, `wry` populates `secure = Some(false)` for non-Secure cookies, and `cookie_into_wkwebview`
+/// maps `Some(false)` to `NSHTTPCookieSecure = "FALSE"`, which Foundation treats as `isSecure == true`.
+/// Clearing `Some(false)` to `None` ensures `delete_cookie` actually matches non-Secure HTTP cookies.
+pub fn normalize_cookie_for_wry_delete(mut entry: cookie::Cookie<'static>) -> cookie::Cookie<'static> {
+    if entry.secure() == Some(false) {
+        entry.set_secure(None);
+    }
+    entry
+}
+
 /// Syncs the `PILOT_LOCAL_GUARD` cookie into the shared WebView cookie store without
 /// creating a deletion race window when an identical valid cookie is already present.
 fn sync_window_control_cookie(
@@ -1240,7 +1292,7 @@ fn sync_window_control_cookie(
                 exact_valid_present = true;
             } else {
                 purged_any = true;
-                let _ = window.delete_cookie(entry);
+                let _ = window.delete_cookie(normalize_cookie_for_wry_delete(entry));
             }
         }
     }
@@ -1270,16 +1322,18 @@ pub fn should_prevent_exit(
 
 fn create_workbench_window(
     app: &AppHandle,
-    policy: &WorkbenchPolicy,
+    state: &AppState,
     label: &str,
     title: &str,
     url: Url,
 ) -> tauri::Result<WebviewWindow> {
+    let policy = &state.policy;
     let nav_policy = policy.clone();
     let nav_app = app.clone();
     let popup_policy = policy.clone();
     let popup_app = app.clone();
-    let control_cookie = policy.local_control_cookie();
+    let control_cookie = state.current_control_cookie();
+    let exchange_url = state.current_control_exchange_url();
     let bootstrap_pending = Arc::new(AtomicBool::new(control_cookie.is_some()));
     let nav_bootstrap = Arc::clone(&bootstrap_pending);
     let bridge_script = build_bridge_script(policy);
@@ -1334,7 +1388,7 @@ fn create_workbench_window(
                 eprintln!(
                     "[pilot-desktop-tauri] native set_cookie failed ({err}); falling back to one-time server cookie exchange"
                 );
-                policy.control_exchange_url().unwrap_or(url)
+                exchange_url.unwrap_or(url)
             }
         };
         bootstrap_pending.store(false, Ordering::Release);
@@ -1472,7 +1526,7 @@ fn setup_tray(app: &AppHandle, state: &Arc<AppState>) -> bool {
                 let st = app.state::<Arc<AppState>>();
                 let label = st.next_workspace_label();
                 let url = st.policy.workbench_url().clone();
-                let _ = create_workbench_window(app, &st.policy, &label, "Pilot Workspace", url);
+                let _ = create_workbench_window(app, st.inner(), &label, "Pilot Workspace", url);
             }
             MENU_MOBILE_CONNECTION => {
                 focus_main_window(app);
@@ -1574,6 +1628,7 @@ pub fn run() {
             let bound_port = control_server.port();
             let server_token = control_server.token().to_string();
 
+            let initial_control_token = setup_config.policy.control_token().map(str::to_string);
             let state = Arc::new(AppState {
                 policy: setup_config.policy.clone(),
                 control_port: bound_port,
@@ -1583,6 +1638,7 @@ pub fn run() {
                 ide_debug_active: AtomicBool::new(false),
                 quitting: AtomicBool::new(false),
                 workspace_counter: AtomicU64::new(0),
+                current_control_token: Mutex::new(initial_control_token),
                 control_server: Mutex::new(Some(control_server)),
                 alerts: Mutex::new(AlertQueue::new()),
                 keep_awake_guard: Mutex::new(None),
@@ -1600,7 +1656,7 @@ pub fn run() {
 
             create_workbench_window(
                 &handle,
-                &state.policy,
+                &state,
                 MAIN_WINDOW_LABEL,
                 "Pilot",
                 state.policy.workbench_url().clone(),
@@ -1615,6 +1671,7 @@ pub fn run() {
                     token: server_token,
                     runtime: "tauri".to_string(),
                     host: "localhost".to_string(),
+                    workbench_origin: state.policy.origin().to_string(),
                 };
                 if let Err(err) = write_endpoint_file(endpoint_path, &descriptor) {
                     eprintln!("[pilot-desktop-tauri] failed to write endpoint file: {err}");
@@ -1738,5 +1795,84 @@ mod tests {
         assert!(should_prevent_exit(false, false, false, false, true, true));
         assert!(!should_prevent_exit(false, false, false, false, false, true));
         assert!(!should_prevent_exit(false, false, false, false, true, false));
+    }
+
+    #[test]
+    fn normalize_cookie_for_wry_delete_clears_explicit_false_secure_flag() {
+        let http_cookie = cookie::Cookie::build((LOCAL_CONTROL_COOKIE_NAME, "old-tok"))
+            .domain("127.0.0.1")
+            .path("/")
+            .secure(false)
+            .build();
+        assert_eq!(http_cookie.secure(), Some(false));
+        let normalized_http = normalize_cookie_for_wry_delete(http_cookie);
+        assert_eq!(normalized_http.secure(), None);
+
+        let https_cookie = cookie::Cookie::build((LOCAL_CONTROL_COOKIE_NAME, "tls-tok"))
+            .domain("127.0.0.1")
+            .path("/")
+            .secure(true)
+            .build();
+        let normalized_https = normalize_cookie_for_wry_delete(https_cookie);
+        assert_eq!(normalized_https.secure(), Some(true));
+
+        let unset_cookie = cookie::Cookie::build((LOCAL_CONTROL_COOKIE_NAME, "plain-tok"))
+            .domain("127.0.0.1")
+            .path("/")
+            .build();
+        let normalized_unset = normalize_cookie_for_wry_delete(unset_cookie);
+        assert_eq!(normalized_unset.secure(), None);
+    }
+
+    #[test]
+    fn app_state_token_rotation_updates_future_workspace_window_cookie_and_exchange_url() {
+        let policy = WorkbenchPolicy::from_inputs(
+            Some("http://127.0.0.1:9999/"),
+            None,
+            Some("initial-token-1"),
+            None,
+            &[],
+        )
+        .unwrap();
+        let state = AppState {
+            policy,
+            control_port: 54321,
+            endpoint_file: None,
+            minimize_to_tray: AtomicBool::new(false),
+            tray_available: AtomicBool::new(false),
+            ide_debug_active: AtomicBool::new(false),
+            quitting: AtomicBool::new(false),
+            workspace_counter: AtomicU64::new(0),
+            current_control_token: Mutex::new(Some("initial-token-1".to_string())),
+            control_server: Mutex::new(None),
+            alerts: Mutex::new(AlertQueue::new()),
+            keep_awake_guard: Mutex::new(None),
+            registered_shortcut: Mutex::new(None),
+            tray_items: Mutex::new(None),
+        };
+
+        assert_eq!(
+            state.current_control_cookie().unwrap().value(),
+            "initial-token-1"
+        );
+        let rotated = state
+            .update_control_token("  rotated-token-2  ")
+            .expect("rotated cookie");
+        assert_eq!(rotated.value(), "rotated-token-2");
+        assert_eq!(rotated.secure(), None);
+        assert_eq!(
+            state.current_control_cookie().unwrap().value(),
+            "rotated-token-2"
+        );
+        assert_eq!(
+            state.current_control_exchange_url().unwrap().as_str(),
+            "http://127.0.0.1:9999/?controlToken=rotated-token-2"
+        );
+        // Blank token must be rejected without clobbering the active token
+        assert!(state.update_control_token("   ").is_none());
+        assert_eq!(
+            state.current_control_cookie().unwrap().value(),
+            "rotated-token-2"
+        );
     }
 }

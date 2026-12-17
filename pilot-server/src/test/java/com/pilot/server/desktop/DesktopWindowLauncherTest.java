@@ -193,8 +193,8 @@ class DesktopWindowLauncherTest {
         try {
             int controlPort = server.getAddress().getPort();
             Path endpoint = dir.resolve("desktop-browser.json");
-            Files.writeString(endpoint,
-                "{\"pid\":1,\"controlPort\":" + controlPort + ",\"token\":\"tauri-ctrl-secret\",\"startMillis\":1}");
+            Files.writeString(endpoint, "{\"pid\":1,\"controlPort\":" + controlPort
+                + ",\"token\":\"tauri-ctrl-secret\",\"startMillis\":1,\"workbenchOrigin\":\"http://127.0.0.1:9999\"}");
             ConfigurableEnvironment env = new StandardEnvironment();
             LocalControlGuard guard = new LocalControlGuard(true, true);
             DesktopWindowLauncher launcher = new DesktopWindowLauncher(env, browserHome(dir.toString()), guard);
@@ -203,6 +203,45 @@ class DesktopWindowLauncherTest {
             assertEquals("/sync-control-token", receivedPath.get());
             assertEquals("tauri-ctrl-secret", receivedTokenHeader.get());
             assertTrue(receivedBody.get().contains(guard.token()));
+
+            // 另一个端口的运行中桌面窗口不得被覆盖控制令牌
+            receivedPath.set(null);
+            ConfigurableEnvironment otherPortEnv = new StandardEnvironment();
+            otherPortEnv.getPropertySources()
+                .addFirst(new MapPropertySource("test", Map.of("local.server.port", "10088")));
+            DesktopWindowLauncher otherLauncher =
+                new DesktopWindowLauncher(otherPortEnv, browserHome(dir.toString()), guard);
+            LaunchResult mismatch = otherLauncher.alreadyOpenResult(endpoint);
+            assertEquals("already", mismatch.status());
+            assertNull(receivedPath.get(), "跨端口不匹配时不得向旧桌面窗口推送令牌");
+            assertTrue(mismatch.message().contains("http://127.0.0.1:10088"));
+            assertFalse(mismatch.message().contains("已同步最新工作台令牌"));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void alreadyOpenResultReportsHonestFallbackWhenControlSyncFails(@TempDir Path dir) throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/sync-control-token", exchange -> {
+            exchange.sendResponseHeaders(404, -1);
+            exchange.close();
+        });
+        server.start();
+        try {
+            int controlPort = server.getAddress().getPort();
+            Path endpoint = dir.resolve("desktop-browser.json");
+            Files.writeString(endpoint, "{\"pid\":1,\"controlPort\":" + controlPort
+                + ",\"token\":\"tauri-ctrl-secret\",\"startMillis\":1,\"workbenchOrigin\":\"http://127.0.0.1:9999\"}");
+            ConfigurableEnvironment env = new StandardEnvironment();
+            LocalControlGuard guard = new LocalControlGuard(true, true);
+            DesktopWindowLauncher launcher = new DesktopWindowLauncher(env, browserHome(dir.toString()), guard);
+
+            LaunchResult failed = launcher.alreadyOpenResult(endpoint);
+            assertEquals("already", failed.status());
+            assertTrue(failed.message().contains("未能自动同步"));
+            assertTrue(failed.message().contains("http://127.0.0.1:9999"));
         } finally {
             server.stop(0);
         }

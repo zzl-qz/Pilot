@@ -159,13 +159,18 @@ impl WorkbenchPolicy {
     /// SameSite=Strict cookie and immediately responds with `302 /` (`Referrer-Policy: no-referrer`).
     pub fn control_exchange_url(&self) -> Option<Url> {
         let token = self.control_token.as_deref()?;
+        self.build_control_exchange_url(token)
+    }
+
+    pub fn build_control_exchange_url(&self, raw_token: &str) -> Option<Url> {
+        let token = non_empty_trimmed(raw_token)?;
         let mut exchange = self.workbench_url.clone();
         exchange.set_path("/");
         exchange.set_query(None);
         exchange.set_fragment(None);
         exchange
             .query_pairs_mut()
-            .append_pair("controlToken", token);
+            .append_pair("controlToken", &token);
         Some(exchange)
     }
 

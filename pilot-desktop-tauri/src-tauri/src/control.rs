@@ -221,6 +221,8 @@ pub struct EndpointDescriptor {
     pub token: String,
     pub runtime: String,
     pub host: String,
+    #[serde(default)]
+    pub workbench_origin: String,
 }
 
 pub fn generate_control_token() -> String {
@@ -968,6 +970,7 @@ mod tests {
             token: generate_control_token(),
             runtime: "tauri".to_string(),
             host: "localhost".to_string(),
+            workbench_origin: "http://127.0.0.1:9999".to_string(),
         };
 
         write_endpoint_file(&file, &desc).expect("write endpoint");
@@ -975,6 +978,7 @@ mod tests {
         assert!(raw.contains("\"pid\":424242"));
         assert!(raw.contains("\"controlPort\":55123"));
         assert!(raw.contains("\"token\":"));
+        assert!(raw.contains("\"workbenchOrigin\":\"http://127.0.0.1:9999\""));
 
         // Overwriting an existing endpoint file must succeed cross-platform (including Windows)
         let updated = EndpointDescriptor {

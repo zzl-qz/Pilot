@@ -51,6 +51,7 @@ public class DesktopWindowLauncher {
     private static final Pattern CONTROL_PORT = Pattern.compile("\"controlPort\"\\s*:\\s*(\\d+)");
     private static final Pattern TOKEN = Pattern.compile("\"token\"\\s*:\\s*\"([^\"]+)\"");
     private static final Pattern START_MILLIS = Pattern.compile("\"startMillis\"\\s*:\\s*(\\d+)");
+    private static final Pattern WORKBENCH_ORIGIN = Pattern.compile("\"workbenchOrigin\"\\s*:\\s*\"([^\"]*)\"");
     /** 墙钟在两个进程里可能略有偏差，但足够区分系统复用 PID 后的另一个进程。 */
     private static final long START_TOLERANCE_MILLIS = 10_000L;
     private static final Duration WINDOW_TIMEOUT = Duration.ofSeconds(20);
@@ -117,8 +118,7 @@ public class DesktopWindowLauncher {
                 return LaunchResult.unavailable("当前没有可用的图形桌面，桌面窗口无法打开；请访问 " + webUrl() + " 使用 Web 工作台。");
             }
             if (alreadyOpen(browserHome.desktopEndpoint())) {
-                syncRunningWindowAuth(browserHome.desktopEndpoint());
-                return LaunchResult.already("桌面窗口已经在运行，已同步最新工作台令牌并切换到该窗口。");
+                return alreadyOpenResult(browserHome.desktopEndpoint());
             }
             Files.createDirectories(logFile.getParent());
             if (!Files.exists(logFile)) {
@@ -368,11 +368,32 @@ public class DesktopWindowLauncher {
 
     /** 服务端重启且桌面壳仍在运行时，通过受令牌保护的本地控制口推送新控制面 Cookie，避免旧 Cookie 导致 403。 */
     boolean syncRunningWindowAuth(Path endpointFile) {
+        return syncRunningWindow(endpointFile) == SyncOutcome.SYNCED;
+    }
+
+    LaunchResult alreadyOpenResult(Path endpointFile) {
+        SyncOutcome outcome = syncRunningWindow(endpointFile);
+        if (outcome == SyncOutcome.SYNCED) {
+            return LaunchResult.already("桌面窗口已经在运行，已同步最新工作台令牌并切换到该窗口。");
+        }
+        if (outcome == SyncOutcome.ORIGIN_MISMATCH) {
+            return LaunchResult.already("检测到另一个端口的桌面窗口正在运行，未覆盖其会话令牌；请访问 " + webUrl() + " 使用当前工作台，或关闭旧桌面窗口后重试。");
+        }
+        return LaunchResult.already("桌面窗口已在运行，但未能自动同步最新工作台令牌；若写操作提示 403，请重启桌面窗口或直接访问 " + webUrl() + "。");
+    }
+
+    SyncOutcome syncRunningWindow(Path endpointFile) {
         Optional<RunningEndpoint> endpoint = readRunningEndpoint(endpointFile);
         if (endpoint.isEmpty()) {
-            return false;
+            return SyncOutcome.FAILED;
         }
         RunningEndpoint target = endpoint.get();
+        String expectedOrigin = normalizeOrigin(webUrl());
+        if (target.workbenchOrigin() != null && !target.workbenchOrigin().isBlank()
+            && !normalizeOrigin(target.workbenchOrigin()).equals(expectedOrigin)) {
+            log.warn("运行中的 Tauri 桌面窗口绑定在 {}，与当前服务 {} 不一致，跳过令牌同步以免覆盖其会话", target.workbenchOrigin(), expectedOrigin);
+            return SyncOutcome.ORIGIN_MISMATCH;
+        }
         boolean hasGuard = localControlGuard != null && localControlGuard.enabled() && localControlGuard.token() != null
             && !localControlGuard.token().isBlank();
         String route = hasGuard ? "/sync-control-token" : "/focus";
@@ -387,13 +408,13 @@ public class DesktopWindowLauncher {
             HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() >= 200 && response.statusCode() < 300) {
                 log.info("已向运行中的 Tauri 桌面窗口同步工作台控制令牌（端口={}）", target.controlPort());
-                return true;
+                return SyncOutcome.SYNCED;
             }
             log.warn("向运行中的 Tauri 桌面窗口同步控制令牌失败（HTTP {}）", response.statusCode());
         } catch (Exception e) {
             log.warn("向运行中的 Tauri 桌面窗口同步控制令牌异常：{}", e.getMessage());
         }
-        return false;
+        return SyncOutcome.FAILED;
     }
 
     static Optional<RunningEndpoint> readRunningEndpoint(Path file) {
@@ -412,17 +433,31 @@ public class DesktopWindowLauncher {
             if (port <= 0 || port > 65535 || token.isBlank()) {
                 return Optional.empty();
             }
-            return Optional.of(new RunningEndpoint(port, token));
+            Matcher originMatcher = WORKBENCH_ORIGIN.matcher(json);
+            String origin = originMatcher.find() ? originMatcher.group(1) : "";
+            return Optional.of(new RunningEndpoint(port, token, origin));
         } catch (IOException | NumberFormatException e) {
             return Optional.empty();
         }
+    }
+
+    private static String normalizeOrigin(String value) {
+        String trimmed = value == null ? "" : value.strip().toLowerCase(Locale.ROOT);
+        while (trimmed.endsWith("/")) {
+            trimmed = trimmed.substring(0, trimmed.length() - 1);
+        }
+        return trimmed;
     }
 
     private static String escapeJson(String value) {
         return value.replace("\\", "\\\\").replace("\"", "\\\"");
     }
 
-    record RunningEndpoint(int controlPort, String token) {
+    enum SyncOutcome {
+        SYNCED, ORIGIN_MISMATCH, FAILED
+    }
+
+    record RunningEndpoint(int controlPort, String token, String workbenchOrigin) {
     }
 
     private static boolean discardAndFalse(Path file) {
