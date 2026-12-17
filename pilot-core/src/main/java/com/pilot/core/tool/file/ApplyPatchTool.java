@@ -8,6 +8,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -164,7 +165,8 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
         List<String> changed, List<LineChange> changes) {
     }
 
-    private List<Planned> plan(List<Operation> operations) throws IOException {
+    private List<Planned> plan(List<Operation> rawOperations) throws IOException {
+        List<Operation> operations = mergeDuplicateUpdates(rawOperations);
         Set<Path> seen = new HashSet<>();
         List<Planned> plan = new ArrayList<>();
         for (Operation op : operations) {
@@ -175,13 +177,16 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
                 case ADD -> {
                     Checks.isTrue(!Files.exists(file),
                         () -> new PatchException("文件已存在: " + shown + "，修改请用 Update File"));
+                    String placeholder = OmissionPlaceholderGuard.findPlaceholderLine(op.addLines(), List.of());
+                    Checks.isTrue(placeholder == null,
+                        () -> new PatchException(OmissionPlaceholderGuard.formatError(shown, placeholder)));
                     String content = String.join("\n", op.addLines()) + (op.addLines().isEmpty() ? "" : "\n");
                     plan.add(new Planned(Kind.ADD, file, null, null, content.getBytes(StandardCharsets.UTF_8),
                         "新增 " + shown + "（" + op.addLines().size() + " 行）", List.of(shown), List.of()));
                 }
                 case DELETE -> {
                     requireExistingFile(file, shown);
-                    requireObserved(file, shown);
+                    requireObservedForDelete(file, shown);
                     plan.add(new Planned(Kind.DELETE, file, null, Files.readAllBytes(file), null, "删除 " + shown,
                         List.of(shown), List.of()));
                 }
@@ -200,9 +205,65 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
         return plan;
     }
 
+    /** 合并同一补丁中针对同一文件的多个 Update File 段落，避免因模型分段写补丁而整批拒绝。 */
+    private List<Operation> mergeDuplicateUpdates(List<Operation> rawOperations) {
+        List<Operation> merged = new ArrayList<>(rawOperations.size());
+        Map<Path, Integer> updateIndexByFile = new HashMap<>();
+        Set<Path> nonUpdateFiles = new HashSet<>();
+        for (Operation op : rawOperations) {
+            Path file = paths.resolveWritable(op.path());
+            String shown = paths.display(file);
+            if (op.kind() != Kind.UPDATE) {
+                Checks.isTrue(!updateIndexByFile.containsKey(file) && nonUpdateFiles.add(file),
+                    () -> new PatchException("同一文件在补丁中出现多次：" + shown));
+                merged.add(op);
+                continue;
+            }
+            Checks.isTrue(!nonUpdateFiles.contains(file), () -> new PatchException("同一文件在补丁中出现多次：" + shown));
+            Integer existingIdx = updateIndexByFile.get(file);
+            if (existingIdx == null) {
+                updateIndexByFile.put(file, merged.size());
+                merged.add(op);
+                continue;
+            }
+            Operation prev = merged.get(existingIdx);
+            String moveTo = mergeMoveTo(prev.moveTo(), op.moveTo(), shown);
+            List<Hunk> combinedHunks = new ArrayList<>(prev.hunks().size() + op.hunks().size());
+            combinedHunks.addAll(prev.hunks());
+            combinedHunks.addAll(op.hunks());
+            merged.set(existingIdx,
+                new Operation(Kind.UPDATE, prev.path(), moveTo, List.of(), List.copyOf(combinedHunks)));
+        }
+        return merged;
+    }
+
+    private String mergeMoveTo(String first, String second, String shown) {
+        boolean hasFirst = first != null && !first.isBlank();
+        boolean hasSecond = second != null && !second.isBlank();
+        if (!hasFirst) {
+            return hasSecond ? second : null;
+        }
+        if (!hasSecond) {
+            return first;
+        }
+        Path firstPath = paths.resolveWritable(first);
+        Path secondPath = paths.resolveWritable(second);
+        Checks.isTrue(firstPath.equals(secondPath), () -> new PatchException("同一文件在补丁中出现多次且指定了冲突的重命名目标：" + shown));
+        return first;
+    }
+
     private Planned planUpdate(Operation op, Path file, String shown) throws IOException {
         requireExistingFile(file, shown);
         requireObserved(file, shown);
+        for (int i = 0; i < op.hunks().size(); i++) {
+            Hunk hunk = op.hunks().get(i);
+            List<String> addedLines =
+                hunk.ordered().stream().filter(line -> line.mark() == '+').map(Line::text).toList();
+            String placeholder = OmissionPlaceholderGuard.findPlaceholderLine(addedLines, hunk.oldLines());
+            int hunkNumber = i + 1;
+            Checks.isTrue(placeholder == null, () -> new PatchException(
+                OmissionPlaceholderGuard.formatError(shown + " 的 hunk " + hunkNumber, placeholder)));
+        }
         byte[] originalBytes = EditableText.readBytesForPatch(file, shown);
         EditableText.DecodedText decoded = EditableText.decode(originalBytes);
         PatchedText updated;
@@ -213,8 +274,8 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
             throw e;
         }
 
-        String unseen = reads.checkEdit(file, updated.changes());
-        Checks.isTrue(unseen.isEmpty(), () -> new PatchException(unseen));
+        // 与 EditFileTool 对齐：每个 hunk 已通过唯一匹配验证且 requireObserved 已校验 isObserved + isFresh，
+        // 不再因先前仅读过文件局部行段而拒绝唯一命中的补丁修改。
         Path target = file;
         String targetShown = shown;
         if (op.moveTo() != null && !op.moveTo().isBlank()) {
@@ -518,7 +579,7 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
                     continue;
                 }
                 hits.add(at);
-                if (hits.size() >= 8) {
+                if (hits.size() >= 16) {
                     break;
                 }
             }
@@ -692,6 +753,13 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
             () -> new PatchException("本次运行尚未读取过 " + shown + "，无法确认原文。先 read_file 查看当前内容"));
         Checks.isTrue(reads.isFresh(file),
             () -> new PatchException("文件 " + shown + " 自上次读取后已被外部修改，请先 read_file 查看最新内容"));
+    }
+
+    private void requireObservedForDelete(Path file, String shown) {
+        if (!reads.isObserved(file) && ReadGuard.isExemptFromReadBeforeDelete(file)) {
+            return;
+        }
+        requireObserved(file, shown);
     }
 
     // ---- 落盘 ----

@@ -103,6 +103,62 @@ class ExactEditTolerantAndFileOpsTest {
         assertFalse(Files.exists(file));
         assertEquals(List.of("old.txt"), ok.changedPaths());
         assertEquals(List.of(paths.resolve("old.txt").normalize()), snapshotted.stream().map(Path::normalize).toList());
+
+        // 非文本/运行态产物（.png / .pid / .lock / .tmp）无需先 read_file 即可直接删除
+        Path png = root.resolve("shot.png");
+        Path pid = root.resolve("server.pid");
+        Path lock = root.resolve("app.lock");
+        Path tmp = root.resolve("cache.tmp");
+        Files.write(png, new byte[] {(byte)0x89, 'P', 'N', 'G', 0, 1});
+        Files.writeString(pid, "999999", StandardCharsets.UTF_8);
+        Files.writeString(lock, "locked", StandardCharsets.UTF_8);
+        Files.writeString(tmp, "scratch", StandardCharsets.UTF_8);
+        for (String artifact : List.of("shot.png", "server.pid", "app.lock", "cache.tmp")) {
+            ToolResult removed = deleteTool.executeResult(Map.of("path", artifact));
+            assertFalse(removed.text().startsWith("ERROR:"), artifact + " 应允许免 read_file 删除: " + removed.text());
+            assertFalse(Files.exists(root.resolve(artifact)));
+        }
+    }
+
+    @Test
+    void trimmedLineFallbackMatchesUniqueBlockRejectsPlaceholdersAndReturnsTenLineContext() {
+        StringBuilder big = new StringBuilder();
+        for (int i = 1; i <= 30; i++) {
+            big.append("    int line").append(i).append(" = ").append(i).append(";\n");
+        }
+        String source = big.toString();
+
+        // 1. 逐行忽略首尾空白（内部相对缩进有差异但唯一命中）自动对齐替换
+        ExactEditBatch.Applied trimmed =
+            ExactEditBatch.apply(source, List.of(new ExactEditBatch.Edit("int line15 = 15;\n        int line16 = 16;\n",
+                "int line15 = 150;\nint line16 = 160;\n")), "Demo.java");
+        assertEquals(1, trimmed.tolerantMatches());
+        assertTrue(trimmed.content().contains("    int line15 = 150;\n    int line16 = 160;\n"), trimmed.content());
+
+        // Python 缩进敏感文件禁用逐行 strip 兜底
+        assertThrows(IllegalArgumentException.class,
+            () -> ExactEditBatch.apply("def f():\n    if ok:\n        return 1\n",
+                List.of(new ExactEditBatch.Edit("if ok:\nreturn 1\n", "if ok:\n    return 2\n")), "app.py"));
+
+        // 2. 失配时返回 ±10 行带行号片段
+        IllegalArgumentException mismatch =
+            assertThrows(IllegalArgumentException.class, () -> ExactEditBatch.apply(source,
+                List.of(new ExactEditBatch.Edit("    int line15 = 999;\n    int line16 = 16;\n", "x\n")), "Demo.java"));
+        assertTrue(mismatch.getMessage().contains("5:     int line5 = 5;"), mismatch.getMessage());
+        assertTrue(mismatch.getMessage().contains("25:     int line25 = 25;"), mismatch.getMessage());
+
+        // 3. 拒绝懒惰省略占位注释
+        IllegalArgumentException lazy = assertThrows(IllegalArgumentException.class, () -> ExactEditBatch.apply(source,
+            List.of(new ExactEditBatch.Edit("    int line15 = 15;\n", "    // ... rest of code ...\n")), "Demo.java"));
+        assertTrue(lazy.getMessage().contains("占位"), lazy.getMessage());
+
+        // 原文已存在的同类注释不受误伤
+        String withExisting = "    // ... rest of code ...\n    int x = 1;\n";
+        ExactEditBatch.Applied kept = ExactEditBatch.apply(withExisting,
+            List.of(new ExactEditBatch.Edit("    // ... rest of code ...\n    int x = 1;\n",
+                "    // ... rest of code ...\n    int x = 2;\n")),
+            "Demo.java");
+        assertTrue(kept.content().contains("int x = 2;"));
     }
 
     @Test

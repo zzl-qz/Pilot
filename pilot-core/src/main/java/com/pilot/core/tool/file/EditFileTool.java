@@ -62,7 +62,7 @@ public final class EditFileTool extends EditFileOperation implements WritesFiles
             ExactEditBatch.Applied applied;
             try {
                 decoded = EditableText.readDecodedForReplacement(file, rawPath);
-                applied = ExactEditBatch.apply(decoded.text(), edits);
+                applied = ExactEditBatch.apply(decoded.text(), edits, rawPath);
             } catch (IllegalArgumentException e) {
                 reads.invalidateDeliveredView(file);
                 String message = String.valueOf(e.getMessage());

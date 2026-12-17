@@ -1,8 +1,13 @@
 package com.pilot.core.tool.runtime;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import com.pilot.kit.util.Checks;
@@ -218,6 +223,43 @@ public interface ReadGuard {
      */
     default boolean isFresh(Path file) {
         return true;
+    }
+
+    /** 非文本二进制产物或运行态临时/锁/PID 文件后缀集合：删除前无需强制 read_file。 */
+    Set<String> DELETE_WITHOUT_READ_EXTENSIONS = Set.of(".pid", ".lock", ".lck", ".tmp", ".temp", ".bak", ".swp",
+        ".swo", ".orig", ".log", ".sock", ".cache", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".icns",
+        ".tif", ".tiff", ".pdf", ".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar", ".jar", ".war", ".class",
+        ".wasm", ".o", ".obj", ".a", ".so", ".dylib", ".dll", ".exe", ".bin", ".dat", ".db", ".sqlite", ".sqlite3",
+        ".wal", ".shm", ".mp3", ".mp4", ".wav", ".webm", ".mov", ".avi", ".ttf", ".otf", ".woff", ".woff2");
+
+    /** 非文本或运行态临时产物允许直接删除，避免强制对 .png/.pid/.lock/.tmp 等执行无意义的 read_file。 */
+    static boolean isExemptFromReadBeforeDelete(Path file) {
+        if (file == null || file.getFileName() == null) {
+            return false;
+        }
+        String name = file.getFileName().toString().toLowerCase(Locale.ROOT);
+        if (".ds_store".equals(name) || "thumbs.db".equals(name)) {
+            return true;
+        }
+        int dot = name.lastIndexOf('.');
+        if (dot >= 0 && DELETE_WITHOUT_READ_EXTENSIONS.contains(name.substring(dot))) {
+            return true;
+        }
+        if (!Files.isRegularFile(file)) {
+            return false;
+        }
+        try (InputStream in = Files.newInputStream(file)) {
+            byte[] buf = new byte[1024];
+            int n = in.read(buf);
+            for (int i = 0; i < n; i++) {
+                if (buf[i] == 0) {
+                    return true;
+                }
+            }
+        } catch (IOException ignored) {
+            return false;
+        }
+        return false;
     }
 
     /** 全放行：测试与未装配场景的默认值。 */

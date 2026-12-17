@@ -49,10 +49,10 @@ public final class DeleteFileTool extends FileWriteTool<DeleteFileTool.Args> {
         if (Files.isSymbolicLink(file) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
             return ToolResult.text("ERROR: 仅支持删除普通文件，不支持删除目录或符号链接: " + rawPath);
         }
-        if (!reads.isObserved(file)) {
+        if (!reads.isObserved(file) && !ReadGuard.isExemptFromReadBeforeDelete(file)) {
             return ToolResult.text("ERROR: 本次运行尚未读取过 " + rawPath + "，请先 read_file 确认内容后再删除。");
         }
-        if (!reads.isFresh(file)) {
+        if (reads.isObserved(file) && !reads.isFresh(file)) {
             return ToolResult.text("ERROR: 文件 " + rawPath + " 自上次读取后已被外部修改，请先 read_file 确认最新内容后再删除。");
         }
         String shown = paths.display(file);

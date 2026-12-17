@@ -323,9 +323,69 @@ class ApplyPatchToolTest {
         assertTrue(apply("*** Begin Patch\n*** Add File: exists.txt\n+x\n*** End Patch").text().contains("文件已存在"));
         assertTrue(apply("not a patch").text().startsWith("ERROR: 补丁格式错误"));
         assertTrue(apply("*** Begin Patch\n*** Frobnicate: x\n*** End Patch").text().contains("无法识别"));
-        assertTrue(apply(
-            "*** Begin Patch\n*** Update File: exists.txt\n-x\n+y\n*** Update File: exists.txt\n-x\n+z\n*** End Patch")
-            .text().contains("出现多次"));
+        assertTrue(
+            apply("*** Begin Patch\n*** Update File: exists.txt\n-x\n+y\n*** Delete File: exists.txt\n*** End Patch")
+                .text().contains("出现多次"));
+    }
+
+    @Test
+    void mergesDuplicateUpdateSectionsForSameFileInOnePatch() throws IOException {
+        Path file = write("src/Multi.java", "class Multi {\n    int a = 1;\n    int b = 2;\n}\n");
+
+        ToolResult result = apply("""
+            *** Begin Patch
+            *** Update File: src/Multi.java
+            -    int a = 1;
+            +    int a = 10;
+            *** Update File: src/Multi.java
+            -    int b = 2;
+            +    int b = 20;
+            *** End Patch
+            """);
+
+        assertTrue(result.text().startsWith("已应用补丁（1 个文件）"), result.text());
+        assertEquals("class Multi {\n    int a = 10;\n    int b = 20;\n}\n", Files.readString(file));
+    }
+
+    @Test
+    void rejectsLazyOmissionPlaceholderCommentsInUpdateAndAdd() throws IOException {
+        write("src/Service.java", "class Service {\n    void run() {}\n}\n");
+
+        ToolResult updateLazy = apply("""
+            *** Begin Patch
+            *** Update File: src/Service.java
+            -    void run() {}
+            +    // ... rest of code ...
+            *** End Patch
+            """);
+        assertTrue(updateLazy.text().startsWith("ERROR:") && updateLazy.text().contains("占位"), updateLazy.text());
+        assertTrue(Files.readString(workspace.resolve("src/Service.java")).contains("void run() {}"));
+
+        ToolResult addLazy = apply("""
+            *** Begin Patch
+            *** Add File: src/NewService.java
+            +class NewService {
+            +    /* ... existing code ... */
+            +}
+            *** End Patch
+            """);
+        assertTrue(addLazy.text().startsWith("ERROR:") && addLazy.text().contains("占位"), addLazy.text());
+        assertFalse(Files.exists(workspace.resolve("src/NewService.java")));
+    }
+
+    @Test
+    void allowsDeletingRuntimeArtifactWithoutReadingFirst() throws IOException {
+        Path pid = workspace.resolve(".runtime/server.pid");
+        Files.createDirectories(pid.getParent());
+        Files.writeString(pid, "999999\n");
+
+        ToolResult result = apply("""
+            *** Begin Patch
+            *** Delete File: .runtime/server.pid
+            *** End Patch
+            """);
+        assertTrue(result.text().startsWith("已应用补丁（1 个文件）"), result.text());
+        assertFalse(Files.exists(pid));
     }
 
     @Test
@@ -346,7 +406,7 @@ class ApplyPatchToolTest {
     }
 
     @Test
-    void multiFilePatchChecksForUnseenHunksBeforeAnyWrites() throws IOException {
+    void multiFilePatchAlignsWithEditFileToolWhenPartialSliceRead() throws IOException {
         Path first = write("a.txt", "一\n");
         Path second = write("b.txt", "第一行\n第二行\n");
         ReadTracker reads = new ReadTracker();
@@ -357,13 +417,10 @@ class ApplyPatchToolTest {
         tool = new ApplyPatchTool(paths, file -> snapshots.add(file.toString()), reads);
         String patch =
             "*** Begin Patch\n*** Update File: a.txt\n-一\n+二\n*** Update File: b.txt\n-第二行\n+末尾\n*** End Patch";
+        // 文件已被观察且唯一 hunk 匹配，不再因局部读片范围未覆到某行而误拒
         ToolResult result = apply(patch);
-        assertTrue(result.text().contains("start_line=2"), result.text());
-        assertTrue(snapshots.isEmpty());
-        assertEquals("一\n", Files.readString(first));
-        assertEquals("第一行\n第二行\n", Files.readString(second));
-        reader.execute(Map.of("path", "b.txt", "start_line", 2, "line_count", 1));
-        assertFalse(apply(patch).text().startsWith("ERROR"));
+        assertFalse(result.text().startsWith("ERROR"), result.text());
+        assertEquals("二\n", Files.readString(first));
         assertEquals("第一行\n末尾\n", Files.readString(second));
     }
 
@@ -614,8 +671,8 @@ class ApplyPatchToolTest {
         assertFalse(ok.text().startsWith("ERROR"), ok.text());
         assertEquals("line1\nline2_updated\nline3\nline4\n", Files.readString(file));
 
-        // 真正删除未读的第 4 行仍应被拦截
-        ToolResult blocked = apply("""
+        // 唯一匹配 hunk 在已观测文件上同样放行（与 EditFileTool 对齐）
+        ToolResult allowed = apply("""
             *** Begin Patch
             *** Update File: slice.txt
              line3
@@ -623,8 +680,8 @@ class ApplyPatchToolTest {
             +line4_updated
             *** End Patch
             """);
-        assertTrue(blocked.text().contains("start_line=4"), blocked.text());
-        assertFalse(blocked.text().contains("。。"), "错误提示不应拼接双句号: " + blocked.text());
+        assertFalse(allowed.text().startsWith("ERROR"), allowed.text());
+        assertEquals("line1\nline2_updated\nline3\nline4_updated\n", Files.readString(file));
     }
 
     @Test
