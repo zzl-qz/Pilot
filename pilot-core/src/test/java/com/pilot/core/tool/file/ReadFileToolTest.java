@@ -547,5 +547,12 @@ class ReadFileToolTest {
             .execute(Map.of("path", "RequestValidationPluginFactory.java", "start_line", -600, "line_count", 600));
         assertTrue(tail.length() < 24_000, "负向尾部切片同样须低于压缩阈值，实际 " + tail.length());
         assertTrue(tail.contains("151 |     public void methodNumber151()"), tail);
+
+        // show_anchors=true 请求行指纹锚点时不受普通去重阻拦
+        String anchored = tracked.execute(Map.of("path", "RequestValidationPluginFactory.java", "start_line", 1,
+            "line_count", 2, "show_anchors", true));
+        assertFalse(anchored.startsWith("文件未变化"), "显式请求行锚点不应被普通读取去重拦截: " + anchored);
+        assertTrue(anchored.contains(LineFingerprint.formatLine(1,
+            "    public void methodNumber1() { /* realistic java source line padding payload 1 */ }")), anchored);
     }
 }

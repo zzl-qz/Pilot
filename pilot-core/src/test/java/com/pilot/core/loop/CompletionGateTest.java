@@ -1252,4 +1252,52 @@ class CompletionGateTest {
         assertFalse(result.failed(), "干净的 observe 信号应能恢复瞬态 consoleErrors，避免门禁死卡: " + result.failureCode());
         assertEquals(2, turn.get(), "第 1 轮应因 consoleErrors=1 被门禁阻断，第 2 轮干净 observe 后放行");
     }
+
+    @Test
+    void nudgesDeferredContinuationCommentaryEvenWhenStrictGateIsDisabled() {
+        List<PlanItem> openPlan =
+            List.of(new PlanItem("定位代码", PlanItem.COMPLETED), new PlanItem("实现非对称验签", PlanItem.IN_PROGRESS));
+        List<String> openSteps = List.of("实现非对称验签");
+
+        // 1. 默认关闭严格门禁时，口头说“当前还没有修改文件；我会继续完成改动”必须自动续推，不得直接结束
+        CompletionGate gate =
+            new CompletionGate(false, "帮我给网关加上 RS256/ES256 验签并跑测试", LintGate.disabled(), false, false);
+        CompletionGate.Nudge first = gate.evaluate(Set.of(), List.of(), openPlan, openSteps, false, Map.of(), null,
+            null, "当前还没有修改文件或运行测试；我会继续完成改动，并以测试结果报告通过或未完成项。");
+        assertNotNull(first, "默认关闭严格门禁时，未调用工具却承诺继续执行必须自动续推");
+        assertFalse(first.halt());
+        assertEquals(1, first.attempt());
+        assertTrue(first.prompt().contains("实现非对称验签"), first.prompt());
+
+        // 2. 最多续推 2 次，第 3 次放行，避免死循环
+        assertNotNull(gate.evaluate(Set.of(), List.of(), openPlan, openSteps, false, Map.of(), null, null,
+            "接下来我会修改 JwtAuthPluginFactory 并跑测试。"));
+        assertNull(
+            gate.evaluate(Set.of(), List.of(), openPlan, openSteps, false, Map.of(), null, null, "接下来我会继续完成改动。"));
+
+        // 3. 明确结束、向用户提问、或只读会话均不得误触发
+        CompletionGate plainGate = new CompletionGate(false, "修复网关验签", LintGate.disabled(), false, false);
+        assertNull(plainGate.evaluate(Set.of(), List.of(), openPlan, openSteps, false, Map.of(), null, null, "先做到这里。"));
+        assertNull(plainGate.evaluate(Set.of(), List.of(), openPlan, openSteps, false, Map.of(), null, null,
+            "我准备继续修改，是否继续执行？"));
+        CompletionGate readOnlyGate = new CompletionGate(false, "修复网关验签", LintGate.disabled(), true, false);
+        assertNull(readOnlyGate.evaluate(Set.of(), List.of(), openPlan, openSteps, false, Map.of(), null, null,
+            "当前还没有修改文件；我会继续完成改动。"));
+
+        // 4. 端到端 AgentLoop（strict gate = false）：第一轮仅发“我会继续”被自动续推，第二轮真正执行工具后完成
+        var turn = new AtomicInteger();
+        var loop = new AgentLoop((messages, defs) -> {
+            int step = turn.getAndIncrement();
+            if (step == 0) {
+                return new ModelResponse("当前还没有修改文件或运行测试；我会继续完成改动。", List.of());
+            }
+            return new ModelResponse("已完成修改并验证通过。", List.of());
+        }, new ToolRegistry(), new PolicyPermissionGate(PermissionMode.AUTO), ApprovalBroker.denyAll(),
+            new AgentLoop.Config(6, 0, 4, AgentLoop.DEFAULT_SYSTEM_PROMPT, () -> openPlan, 60_000, false));
+        AgentLoop.Result result = loop.run("帮我给网关加上 RS256 验签并跑测试", List.of(), ev -> {
+        });
+        assertFalse(result.failed());
+        assertEquals(2, turn.get(), "半途口头承诺继续执行必须自动续推进入第 2 轮");
+        assertEquals("已完成修改并验证通过。", result.finalText());
+    }
 }

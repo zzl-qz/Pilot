@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import org.slf4j.Logger;
@@ -39,6 +40,14 @@ final class CompletionGate {
     private static final int MAX_ACTION_PROMPTS = 1;
     private static final int MAX_EVIDENCE_PROMPTS = 1;
     private static final int MAX_SCRATCH_PROMPTS = 1;
+    private static final int MAX_DEFERRED_PROMPTS = 2;
+    /** 识别模型未调用工具却口头承诺“接下来继续执行/尚未修改文件”的半途停顿文案。 */
+    private static final Pattern DEFERRED_CONTINUATION = Pattern.compile(
+        "(?i)(?:(?:我将|我会|我准备|下面我|接下来(?:我|会|将|继续)|随后(?:我|会|将)|下一步(?:我|会|将)).{0,24}(?:继续|修改|改动|实现|编写|补|运行|验证|测试|处理|完成|落地|排查)"
+            + "|(?:当前|目前|暂时)?(?:还|尚)没有(?:修改|改动|开始|运行|执行)"
+            + "|\\b(?:i will|i'll|i am going to|i'm going to|next,?\\s*i(?:'ll| will)|let me now)\\s+(?:now\\s+)?(?:continue|proceed|implement|edit|modify|update|write|fix|run|verify|test)\\b)");
+    private static final Pattern USER_CONFIRMATION_PROMPT =
+        Pattern.compile("(?i)(?:[?？]\\s*$|请确认|请告诉我|是否继续|请选择|需要你确认|please confirm|would you like)");
 
     enum HaltKind {
         NONE, LINT_BLOCKED, LINT_STOP, VERIFICATION_FAILED, VERIFICATION_MISSING
@@ -73,6 +82,7 @@ final class CompletionGate {
     private int actionPrompts;
     private int evidencePrompts;
     private int scratchPrompts;
+    private int deferredPrompts;
     private boolean independentCodeReviewed;
     /** 记录最近一次通过的构建/测试之后是否又改了代码，防止收尾重构改坏原有功能却漏跑验证。 */
     private boolean codeDirtySincePassingCheck;
@@ -467,12 +477,46 @@ final class CompletionGate {
         boolean independentReview, Map<String, TextChange> qualityChanges, Path workspaceRoot,
         IndependentCodeReviewer codeReviewer, String candidateAnswer) {
         if (!enabled.getAsBoolean()) {
-            return null;
+            return checkDeferredContinuation(changedFiles, openSteps, candidateAnswer);
         }
         Path workspace =
             workspaceRoot != null ? workspaceRoot : codeReviewer == null ? null : codeReviewer.workspaceRoot();
         return evaluate(new GateContext(changedFiles, checks, plan, openSteps, workspace,
             new ReviewScope(independentReview, qualityChanges, codeReviewer, candidateAnswer)));
+    }
+
+    /**
+     * 即便默认关闭严格收尾门禁，模型在有未完成计划或尚未改任何文件时仅输出“我会继续完成改动”却未调用工具，
+     * 也不应被误判为已完成交付；自动续推一轮促使其直接调用工具落地。
+     */
+    private synchronized Nudge checkDeferredContinuation(Set<String> changedFiles, List<String> openSteps,
+        String candidateAnswer) {
+        if (isReadOnlySession() || deferredPrompts >= MAX_DEFERRED_PROMPTS
+            || !looksLikeDeferredContinuation(candidateAnswer)) {
+            return null;
+        }
+        boolean hasOpenPlan = openSteps != null && !openSteps.isEmpty();
+        boolean unstartedAction = (changedFiles == null || changedFiles.isEmpty()) && GoalIntent.looksLikeAction(goal)
+            && !GoalIntent.looksLikeResearch(goal);
+        if (!hasOpenPlan && !unstartedAction) {
+            return null;
+        }
+        deferredPrompts++;
+        String pendingNote = hasOpenPlan ? "\n当前仍有未完成计划步骤：\n" + bullets(openSteps) : "";
+        return new Nudge("你刚才只输出了进度说明或后续打算，没有调用任何工具执行改动。" + pendingNote
+            + "\n请不要只口头承诺「接下来继续」，请立即直接调用工具（如 edit_file / create_file / run_command）落地实现并完成验证；"
+            + "若确有外部阻塞无法继续，请明确说明具体阻塞原因并停止承诺继续。", "模型仅输出了后续打算但未调用工具，自动继续执行", deferredPrompts, MAX_DEFERRED_PROMPTS);
+    }
+
+    static boolean looksLikeDeferredContinuation(String text) {
+        if (text == null || text.isBlank()) {
+            return false;
+        }
+        String trimmed = text.strip();
+        if (USER_CONFIRMATION_PROMPT.matcher(trimmed).find()) {
+            return false;
+        }
+        return DEFERRED_CONTINUATION.matcher(trimmed).find();
     }
 
     /**

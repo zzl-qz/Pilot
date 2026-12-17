@@ -170,9 +170,10 @@ public final class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.
             if (looksBinary(file)) {
                 return "ERROR: 二进制文件，无法读取: " + rawPath;
             }
+            boolean showAnchors = Boolean.TRUE.equals(args == null ? null : args.show_anchors());
             String seen = target.attachment() ? "" : reads.observationStamp(file);
-            ReadGuard.ReadCoverage coverage =
-                seen.isEmpty() ? ReadGuard.ReadCoverage.NONE : reads.checkDelivered(file, seen, startLine, lineCount);
+            ReadGuard.ReadCoverage coverage = seen.isEmpty() || showAnchors ? ReadGuard.ReadCoverage.NONE
+                : reads.checkDelivered(file, seen, startLine, lineCount);
             String reuse = "";
             if (!seen.isEmpty() && coverage.overlapRatio() >= ReadTracker.OVERLAP_DEDUP_RATIO) {
                 int pct = (int)(coverage.overlapRatio() * 100);
@@ -182,7 +183,7 @@ public final class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.
                 reuse = "文件未变化，沿用刚才读过的 " + displayPath + "（请求" + requested + "已有 " + pct + "% 覆盖；已交付区间："
                     + ReadGuard.LineRange.formatAll(coverage.delivered()) + "）。";
                 if (coverage.overlapRatio() == 1.0) {
-                    return reuse + "如需查看其他部分，请指定未覆盖的 start_line。";
+                    return reuse + "原文已在上文历史消息中完整返回，请直接基于上文推进修改或验证，勿重复调用 read_file；如需查看其他部分，请指定未覆盖的 start_line。";
                 }
                 // 两端已读部分可复用。中间有多段空缺时，一次补齐从首个缺口到最后一个缺口的连续区间。
                 startLine = coverage.resolvedStart();
@@ -201,7 +202,6 @@ public final class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.
             if (Files.size(file) > 16L * 1024 * 1024) {
                 return "ERROR: 文件超过 16 MB 文本读取上限（" + Files.size(file) + " 字节），请改用 search_text 定位或用脚本分段查看: " + rawPath;
             }
-            boolean showAnchors = Boolean.TRUE.equals(args == null ? null : args.show_anchors());
             ReadResult slice = readSlice(file, startLine, lineCount, showAnchors);
             // 实际返回文件行，或文件本身为 0 字节空文件（如 __init__.py）时，均记录观察态以允许编辑/删除；越界读取与只读附件不解锁写操作。
             if (!target.attachment() && (slice.hasLines() || slice.totalLines() == 0)) {
