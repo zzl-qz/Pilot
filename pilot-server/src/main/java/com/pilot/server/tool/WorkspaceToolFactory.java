@@ -412,7 +412,8 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup, AutoCloseable 
             registry.register(new SearchTool(validator));
         }
         if (view.allowsTool(CodeSymbolTool.NAME)) {
-            registry.register(new CodeSymbolTool(validator));
+            LspManager scopedLsp = cacheWorkspaceResources ? existingLspManagerFor(validator.root()) : null;
+            registry.register(new CodeSymbolTool(validator, scopedLsp));
         }
         if (view.allowsTool(ImpactRadiusTool.NAME)) {
             registry.register(new ImpactRadiusTool(validator, codeIndexFor(validator.root(), cacheWorkspaceResources)));
@@ -581,7 +582,7 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup, AutoCloseable 
             registry.register(new UpdatePlanTool(planSink, plans.get()));
         }
         registry.register(new CodeDiagnosticsTool(() -> code.available() ? "ready" : "", code::diagnose));
-        registry.register(new CodeSymbolTool(validator));
+        registry.register(new CodeSymbolTool(validator, lsp));
         CoreWorkspaceTools.registerCodeIndexTools(registry, validator,
             codeIndexFor(validator.root(), cacheWorkspaceResources), reads);
         registry.register(new LspTool(validator, lsp));

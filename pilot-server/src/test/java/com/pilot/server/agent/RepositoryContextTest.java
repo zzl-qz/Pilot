@@ -1,6 +1,7 @@
 package com.pilot.server.agent;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
@@ -65,6 +66,59 @@ class RepositoryContextTest {
             List<Message> afterLintToggle = restarted.withRepositoryBrief(afterRestart, repoDir.toString(), "ses-1");
             assertEquals(2, afterLintToggle.size(), "热开启规范门禁后应刷新仓库现状");
             assertTrue(afterLintToggle.getLast().content().contains("运行开始后命令和规则文件会被锁定"));
+            assertFalse(turn1.getFirst().content().contains("# Repo Map ("), "单文件极简仓库不应注入冗长 Repo Map");
+        }
+    }
+
+    @Test
+    void injectsDeterministicCompactRepoMapForMultiModuleWorkspaceAndStaysCacheStable() throws Exception {
+        Path repoDir = Files.createDirectories(tempRoot.resolve("multi-mod"));
+        Files.writeString(repoDir.resolve("pom.xml"),
+            "<project><modules><module>mod-api</module><module>mod-web</module></modules></project>\n");
+        Path apiSrc = Files.createDirectories(repoDir.resolve("mod-api/src/main/java/demo"));
+        Files.writeString(apiSrc.resolve("DemoApplication.java"),
+            "@SpringBootApplication\npublic class DemoApplication {\n    public static void main(String[] args) {}\n}\n");
+        Files.writeString(apiSrc.resolve("HealthController.java"),
+            "@RestController\n@RequestMapping(\"/api\")\npublic class HealthController {\n"
+                + "    @GetMapping(\"/health\")\n    public String health() { return \"ok\"; }\n}\n");
+        Path webStatic = Files.createDirectories(repoDir.resolve("mod-web/src/main/resources/static"));
+        Files.writeString(webStatic.resolve("index.html"), "<html><body>Demo</body></html>\n");
+        git(repoDir, "init");
+        git(repoDir, "config", "user.email", "test@example.com");
+        git(repoDir, "config", "user.name", "Test");
+        git(repoDir, "add", ".");
+        git(repoDir, "commit", "-m", "init");
+
+        Path cacheDir = Files.createDirectories(tempRoot.resolve("multi-cache"));
+        AgentProperties properties = new AgentProperties(repoDir.toString(), null, 8, 3, 5, 300, 1, 60_000, false,
+            false, null, null, null, null, null, null, null, null, null, null);
+        try (WorkspaceToolFactory factory = new WorkspaceToolFactory(properties,
+            new WebSearchProperties(false, "", "", ""), SnapshotSink.none(), JsonMapper.builder().build())) {
+            RepositoryContext first = new RepositoryContext(properties, factory, new RepositoryBriefCache(cacheDir));
+            List<Message> turn1 = first.withRepositoryBrief(List.of(), repoDir.toString(), "ses-multi-1");
+            assertEquals(1, turn1.size());
+            String brief = turn1.getFirst().content();
+            assertTrue(brief.contains("# Repo Map ("), brief);
+            assertTrue(brief.contains("Modules: mod-api, mod-web"), brief);
+            assertTrue(brief.contains("DemoApplication.java"), brief);
+            assertTrue(brief.contains("GET /api/health"), brief);
+            assertTrue(brief.contains("index.html"), brief);
+            assertTrue(brief.length() < 2_600, "紧凑 Repo Map 摘要应保持 <2600 字符以稳定 KV Cache，实际：" + brief.length());
+
+            // 独立新实例对同一仓库必须输出字节级完全一致的仓库现状
+            RepositoryContext second =
+                new RepositoryContext(properties, factory, new RepositoryBriefCache(tempRoot.resolve("multi-cache-2")));
+            List<Message> fresh = second.withRepositoryBrief(List.of(), repoDir.toString(), "ses-multi-2");
+            assertEquals(brief, fresh.getFirst().content(), "多模块仓库摘要与 Repo Map 必须 100% 确定性字节一致");
+
+            // 改动新增接口并模拟服务重启后，不应在同会话历史中重复追加仓库现状破坏 KV Cache
+            Files.writeString(apiSrc.resolve("ExtraController.java"),
+                "@RestController\npublic class ExtraController {\n"
+                    + "    @GetMapping(\"/api/extra\")\n    public String extra() { return \"ok\"; }\n}\n");
+            RepositoryContext restarted =
+                new RepositoryContext(properties, factory, new RepositoryBriefCache(cacheDir));
+            List<Message> afterRestart = restarted.withRepositoryBrief(turn1, repoDir.toString(), "ses-multi-1");
+            assertEquals(1, afterRestart.size(), "运行中新增文件并重启后不得重复注入仓库现状");
         }
     }
 

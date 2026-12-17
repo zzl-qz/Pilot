@@ -257,7 +257,7 @@ public final class PromptLibrary {
         }
         List<String> clauses = new ArrayList<>(3);
         if (hasEdit) {
-            clauses.add("已有文件直接用 `edit_file` 完成单/多文件改动（同文件多处必合为单次 `edit_file(edits=[...])`，跨独立文件同轮并行发出"
+            clauses.add("已有文件直接用 `edit_file` 完成单/多文件改动（同文件多处必合为单次 `edit_file(edits=[...])`，跨文件协同优先单次原子 `files=[...]` 或同轮并行发出"
                 + (hasPatch ? "" : "，无需再启用补丁工具") + "）");
         }
         if (hasCreate) {

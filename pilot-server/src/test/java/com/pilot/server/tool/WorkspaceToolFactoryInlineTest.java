@@ -1,7 +1,11 @@
 package com.pilot.server.tool;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.lang.reflect.Field;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -48,11 +52,22 @@ class WorkspaceToolFactoryInlineTest {
             assertTrue(main.names().contains("write_file"), "write_file 必须在首轮 schema 中");
             assertTrue(main.find("create_file").isPresent());
             assertTrue(main.find("apply_patch").isPresent());
-            String factoryMap = main.find(CodeSymbolTool.NAME).orElseThrow().execute(Map.of("mode", "map"));
+            Tool mainSymbol = main.find(CodeSymbolTool.NAME).orElseThrow();
+            assertNotNull(readLspManager(mainSymbol), "主工作区 CodeSymbolTool 必须接入工厂 LspManager 以复用热 LSP");
+            String factoryMap = mainSymbol.execute(Map.of("mode", "map"));
             assertTrue(factoryMap.contains("src/Alpha.java"), factoryMap);
+            String factoryDef = mainSymbol.execute(Map.of("mode", "definition", "query", "Alpha"));
+            assertTrue(factoryDef.contains("src/Alpha.java"), factoryDef);
 
             AgentScope workerScope = AgentScope.readWrite(List.of("src/**"), List.of());
+            ToolRegistry sharedScoped =
+                factory.scopedLocalRegistryFor(workspace.toString(), workerScope, List.of(), false);
+            assertNotNull(readLspManager(sharedScoped.find(CodeSymbolTool.NAME).orElseThrow()),
+                "共享工作区子代理 CodeSymbolTool 应复用已有热 LspManager");
+
             ToolRegistry scoped = factory.scopedLocalRegistryFor(workspace.toString(), workerScope, List.of(), true);
+            assertNull(readLspManager(scoped.find(CodeSymbolTool.NAME).orElseThrow()),
+                "隔离 worktree 子代理 CodeSymbolTool 不应绑定工厂级 LspManager");
             assertTrue(scoped.find("edit_file").isPresent());
             assertTrue(scoped.find("write_file").isPresent());
             assertTrue(scoped.find("apply_patch").isPresent());
@@ -70,5 +85,11 @@ class WorkspaceToolFactoryInlineTest {
         } finally {
             factory.closeWebClient();
         }
+    }
+
+    private static Object readLspManager(Tool tool) throws Exception {
+        Field field = CodeSymbolTool.class.getDeclaredField("lspManager");
+        field.setAccessible(true);
+        return field.get(tool);
     }
 }

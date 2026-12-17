@@ -21,7 +21,9 @@ import com.pilot.core.lint.ProjectLint;
 import com.pilot.core.message.Message;
 import com.pilot.core.nativebridge.PilotNativeGit;
 import com.pilot.core.prompt.PromptLibrary;
+import com.pilot.core.tool.code.RepoMapBuilder;
 import com.pilot.core.util.Sha256;
+import com.pilot.core.workspace.PathValidator;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.tool.WorkspaceToolFactory;
 
@@ -38,8 +40,10 @@ final class RepositoryContext {
     private static final PromptLibrary PROMPTS = PromptLibrary.standard();
     private static final int MAX_TREE_ENTRIES = 30;
     private static final int MAX_GIT_CHANGES = 12;
+    private static final int COMPACT_REPO_MAP_CHARS = 2_000;
     private static final long GIT_TIMEOUT_MS = 2_000L;
     private static final String NON_GIT = "<no-git>";
+    private static final String REPO_MAP_HEADER_PREFIX = "# Repo Map (";
     private static final Set<String> IGNORED_ENTRIES = Set.of(".git", ".pilot", ".idea", ".vscode", ".gradle", ".venv",
         "__pycache__", "node_modules", "target", "build", "dist", "out");
 
@@ -113,39 +117,89 @@ final class RepositoryContext {
         return null;
     }
 
-    /** 忽略未提交文件数量漂移，仅在分支、构建方式或规范门禁状态实质变化时才视为需要重新注入。 */
+    /** 忽略未提交文件数量与代码骨架增量漂移，仅在分支、构建方式或规范门禁状态实质变化时才视为需要重新注入。 */
     private static boolean sameStructuralBrief(String existing, String candidate) {
         if (existing.equals(candidate)) {
             return true;
         }
-        return normalizeVolatileGitCount(existing).equals(normalizeVolatileGitCount(candidate));
+        return normalizeVolatileGitCount(stripCompactRepoMap(existing))
+            .equals(normalizeVolatileGitCount(stripCompactRepoMap(candidate)));
+    }
+
+    private static String stripCompactRepoMap(String brief) {
+        int idx = brief.indexOf("\n\n" + REPO_MAP_HEADER_PREFIX);
+        return idx < 0 ? brief : brief.substring(0, idx);
     }
 
     private static String normalizeVolatileGitCount(String brief) {
         return brief.replaceAll("，(?:工作区干净|(?:有 )?\\d+ 个文件未提交[：:]?(?:\\n- [^\\n]*+)*+)", "");
     }
 
-    /** 仓库现状包括 Git、构建方式和规范检查；full 模式还包含顶层目录结构。 */
+    /** 仓库现状包括 Git、构建方式、规范检查与确定性紧凑 Repo Map；full 模式还包含顶层目录结构。 */
     private String repositoryBrief(Path root, RepoState state, boolean lintEnabled) {
         boolean detailed = properties.repositoryBriefDetailed();
         String tree = detailed ? workspaceTree(root) : "";
         String build = buildHint(root);
+        String repoMap = compactRepoMap(root);
         String key = RepositoryBriefCache.key(root);
         String fingerprint = Sha256.hex(state.branch() + "\u0000" + state.status() + "\u0000" + detailed + "\u0000"
-            + lintEnabled + "\u0000" + tree + "\u0000" + build);
+            + lintEnabled + "\u0000" + tree + "\u0000" + build + "\u0000" + repoMap);
         String cached = repositoryBriefs.cached(key, fingerprint);
         if (cached != null) {
             return cached;
         }
         try {
-            String text = PROMPTS.render(detailed ? "context/repository" : "context/repository-brief", Map.of("tree",
+            String base = PROMPTS.render(detailed ? "context/repository" : "context/repository-brief", Map.of("tree",
                 tree, "git", gitState(state, detailed), "build", build, "lint", lintNote(root, lintEnabled))).strip();
+            String text = repoMap.isEmpty() ? base : base + "\n\n" + repoMap;
             repositoryBriefs.store(key, fingerprint, text);
             return text;
         } catch (RuntimeException e) {
             log.debug("生成仓库摘要失败", e);
             return "";
         }
+    }
+
+    private static String compactRepoMap(Path root) {
+        try {
+            String map = new RepoMapBuilder(new PathValidator(root)).buildCompactMap(COMPACT_REPO_MAP_CHARS);
+            if (map == null || map.isBlank() || map.startsWith("ERROR:")) {
+                return "";
+            }
+            return hasSubstantialRepoMap(map) ? map.strip() : "";
+        } catch (RuntimeException e) {
+            log.debug("生成紧凑 Repo Map 失败", e);
+            return "";
+        }
+    }
+
+    /** 单文件/空仓库保持极简，仅在具备多模块/入口/路由/前端信号或至少 2 个核心符号文件时附带确定性 Repo Map。 */
+    private static boolean hasSubstantialRepoMap(String map) {
+        if (map.contains("\nModules:") || map.contains("\nEntrypoints:") || map.contains("\nRoutes:")
+            || map.contains("\nFrontend:")) {
+            return true;
+        }
+        int coreIdx = map.indexOf("\nCore Symbols:");
+        if (coreIdx < 0) {
+            return false;
+        }
+        int lines = 0;
+        int pos = coreIdx + "\nCore Symbols:".length();
+        while (pos < map.length()) {
+            int nl = map.indexOf('\n', pos);
+            int end = nl < 0 ? map.length() : nl;
+            if (end > pos && !map.substring(pos, end).isBlank()) {
+                lines++;
+                if (lines >= 2) {
+                    return true;
+                }
+            }
+            if (nl < 0) {
+                break;
+            }
+            pos = nl + 1;
+        }
+        return false;
     }
 
     private record RepoState(boolean git, String branch, String status, String head) {
