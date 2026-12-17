@@ -50,13 +50,16 @@ class RunConfigurationDetectorTest {
                             public static void main(String[] args) {}
                         }
                         """);
-        // 注释中的注解与 main 不应被误判为真实入口
+        // 注释与字符串字面量中的注解和 main 均不应被误判为真实入口
         Path commentOnly = repo.resolve("backend/src/main/java/com/demo/CommentOnly.java");
         Files.writeString(commentOnly, """
             package com.demo;
             /* @SpringBootApplication
                public static void main(String[] args) {} */
-            public class CommentOnly {}
+            public class CommentOnly {
+                static final String MARKER = "@SpringBootApplication";
+                static final String MAIN_SNIPPET = "public static void main(String[] args) {}";
+            }
             """);
         Path cliFile = repo.resolve("cli/src/main/java/com/demo/CliTool.java");
         Files.createDirectories(cliFile.getParent());
