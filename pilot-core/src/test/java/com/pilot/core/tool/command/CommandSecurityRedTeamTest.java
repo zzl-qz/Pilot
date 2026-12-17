@@ -125,6 +125,18 @@ class CommandSecurityRedTeamTest {
         assertTrue(
             tool.readOnly(Map.of("command", "curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/health")));
         assertTrue(tool.readOnly(Map.of("command", "curl -sS -o NUL -w '%{http_code}' http://127.0.0.1:8080/health")));
+
+        List<String> curlBypasses = List.of("curl -c /etc/cron.d/pwn http://127.0.0.1:8080/health",
+            "curl -b /etc/passwd http://127.0.0.1:8080/health", "curl -b ~/.ssh/id_rsa http://127.0.0.1:8080/health",
+            "curl -D /etc/hosts http://127.0.0.1:8080/health", "curl -c /tmp/.env http://127.0.0.1:8080/health",
+            "curl --data-urlencode x@/etc/passwd http://127.0.0.1:8080/health",
+            "curl -H @/etc/passwd http://127.0.0.1:8080/health", "curl -w @/etc/passwd http://127.0.0.1:8080/health",
+            "curl -sSL http://127.0.0.1:8080/health",
+            "curl --proxy http://127.0.0.1:8888 http://127.0.0.1:8080/health");
+        for (String cmd : curlBypasses) {
+            String result = tool.execute(Map.of("command", cmd));
+            assertTrue(result.startsWith("ERROR: curl"), "curl 红队绕过未拦截：" + cmd + " => " + result);
+        }
     }
 
     @Test

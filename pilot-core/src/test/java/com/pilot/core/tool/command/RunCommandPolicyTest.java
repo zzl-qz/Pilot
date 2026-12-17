@@ -446,4 +446,77 @@ class RunCommandPolicyTest {
             OsSandbox.unprotectLocalPort(59991);
         }
     }
+
+    @Test
+    void loopbackCurlAllowsCookieJarsHeadersAndCommonFlagsWhileBlockingEscapesAndSsrf() throws Exception {
+        PathValidator validator = new PathValidator(workspace);
+        String tempCookie = Path.of(System.getProperty("java.io.tmpdir"), "pilot-test-cookies.txt").toString();
+
+        // 回环 cookie jar、header dump、--data-urlencode 与常见选项均通过静态校验
+        List<List<String>> allowed =
+            List.of(List.of("curl", "-sS", "-c", tempCookie, "-b", tempCookie, "http://127.0.0.1:9090/api/auth/status"),
+                List.of("curl", "-sS", "-c", "cookies.txt", "-b", "cookies.txt",
+                    "http://localhost:9090/api/auth/login"),
+                List.of("curl", "-sS", "-b", "JSESSIONID=abc123", "http://127.0.0.1:9090/api/me"),
+                List.of("curl", "-sS", "-D", "-", "http://127.0.0.1:9090/api/auth/status"),
+                List.of("curl", "-sS", "-D", "/dev/null", "http://127.0.0.1:9090/api/auth/status"),
+                List.of("curl", "-sS", "-D", tempCookie, "http://[::1]:9090/api/auth/status"),
+                List.of("curl", "-sSkG", "--max-time=5", "--data-urlencode", "email=user@example.com",
+                    "http://127.0.0.1:9090/api/search"),
+                List.of("curl", "-sSg", "-XPOST", "-H", "Content-Type: application/json", "-d", "{\"ok\":true}",
+                    "http://127.0.0.1:9090/api/items?filter[status]=active"));
+        for (List<String> tokens : allowed) {
+            assertEquals(null, CommandPolicy.curl(tokens, workspace, validator), String.join(" ", tokens));
+        }
+
+        // 只读判定：-b 读 cookie / -D - 打到 stdout 算只读；-c 写 cookie jar / -D 写文件 / -XPOST 不算只读
+        assertTrue(readOnly("curl -sS -b \"JSESSIONID=abc123\" http://127.0.0.1:9090/api/me"));
+        assertTrue(readOnly("curl -sS -D - http://127.0.0.1:9090/api/auth/status"));
+        assertFalse(readOnly("curl -sS -c cookies.txt -b cookies.txt http://127.0.0.1:9090/api/auth/status"));
+        assertFalse(readOnly("curl -sS -D headers.txt http://127.0.0.1:9090/api/auth/status"));
+        assertFalse(readOnly("curl -sS -XPOST http://127.0.0.1:9090/api/auth/logout"));
+
+        // 越界路径、敏感文件、重定向 SSRF、代理、@文件读取与外网地址均必须硬拒绝
+        List<String> blocked = List.of("curl -sS -c /etc/pwn http://127.0.0.1:9090/api",
+            "curl -sS -b /etc/passwd http://127.0.0.1:9090/api", "curl -sS -D /etc/hosts http://127.0.0.1:9090/api",
+            "curl -sS -c ~/.ssh/authorized_keys http://127.0.0.1:9090/api",
+            "curl -sS -b .env http://127.0.0.1:9090/api", "curl -sS -c .git/config http://127.0.0.1:9090/api",
+            "curl -sS -c ../outside.txt http://127.0.0.1:9090/api",
+            "curl -sS -c /tmp/../etc/passwd http://127.0.0.1:9090/api",
+            "curl -sS --data-urlencode @/etc/passwd http://127.0.0.1:9090/api",
+            "curl -sS --data-urlencode field@/etc/passwd http://127.0.0.1:9090/api",
+            "curl -sS -H @/etc/passwd http://127.0.0.1:9090/api", "curl -sS -w @/etc/passwd http://127.0.0.1:9090/api",
+            "curl -sSL http://127.0.0.1:9090/api", "curl --proxy http://127.0.0.1:8888 http://127.0.0.1:9090/api",
+            "curl -sS -c cookies.txt https://example.com/api");
+        for (String cmd : blocked) {
+            String result = tool.execute(Map.of("command", cmd));
+            assertTrue(result.startsWith("ERROR: curl"), cmd + " -> " + result);
+        }
+
+        if (!WINDOWS) {
+            assertEquals(null, CommandPolicy.curl(List.of("curl", "-sS", "-c", "/tmp/cookies", "-b", "/tmp/cookies",
+                "http://127.0.0.1:9090/api/auth/status"), workspace, validator));
+            Path link = workspace.resolve("escape-link");
+            Files.createSymbolicLink(link, outside);
+            String symlinkWrite =
+                tool.execute(Map.of("command", "curl -sS -c escape-link/c.txt http://127.0.0.1:9090/api"));
+            assertTrue(symlinkWrite.startsWith("ERROR: curl"), symlinkWrite);
+        }
+    }
+
+    @Test
+    void valuedInspectionFlagsDoNotTriggerFalsePathErrorsWhileKeepingWorkspaceBounds() {
+        PathValidator validator = new PathValidator(workspace);
+        for (String allowed : new String[] {"grep -A 5 -B 2 \"/api/users\" routes.txt",
+            "rg -C 3 -t java \"/api/auth\" src", "sort -t / -k 2 data.txt", "uniq -f 1 -s 2 data.txt",
+            "jq --indent 2 '.items[] | select(.url == \"/health\")' data.json", "diff -u /dev/null routes.txt"}) {
+            List<String> tokens = CommandChain.parse(allowed).segments().getFirst().tokens();
+            assertEquals(null, CommandPolicy.arguments(tokens, workspace, validator), allowed);
+        }
+        for (String blocked : new String[] {"grep -A 5 foo /etc/passwd", "sort -t / /etc/passwd",
+            "uniq -f 1 in.txt out.txt", "jq -L /etc . data.json"}) {
+            String result = tool.execute(Map.of("command", blocked));
+            assertTrue(result.startsWith("ERROR: "), blocked + " -> " + result);
+        }
+    }
 }

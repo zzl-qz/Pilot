@@ -1,6 +1,5 @@
 package com.pilot.core.tool.command;
 
-import java.net.URI;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -8,7 +7,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
-import com.pilot.core.exec.OsSandbox;
 import com.pilot.core.workspace.PathValidator;
 
 /**
@@ -82,7 +80,19 @@ final class CommandPolicy {
     private static final Set<String> GIT_BRANCH_READ_FLAGS =
         Set.of("-a", "--all", "-r", "--remotes", "-v", "-vv", "--verbose", "--show-current", "--list", "-l",
             "--no-color", "--color", "--merged", "--no-merged", "--contains", "--no-contains", "--sort");
-    private static final Set<String> LOOPBACK_HOSTS = Set.of("localhost", "127.0.0.1", "[::1]", "::1");
+    private static final Set<String> UNIQ_VALUED_FLAGS =
+        Set.of("-f", "-s", "-w", "--skip-fields", "--skip-chars", "--check-chars");
+    private static final Set<String> SEARCH_NON_PATH_VALUED_FLAGS = Set.of("-A", "-B", "-C", "-m", "--max-count",
+        "--after-context", "--before-context", "--context", "-g", "--glob", "--iglob", "-t", "--type", "-T",
+        "--type-not", "--color", "--colors", "-j", "--threads", "-d", "--directories", "-D", "--devices", "--include",
+        "--exclude", "--exclude-dir", "--label", "-M", "--max-columns", "--max-depth");
+    private static final Set<String> SORT_NON_PATH_VALUED_FLAGS =
+        Set.of("-t", "--field-separator", "-k", "--key", "-S", "--buffer-size");
+    private static final Set<String> NON_PATH_LONG_OPTIONS =
+        Set.of("--color", "--colors", "--after-context", "--before-context", "--context", "--max-count", "--glob",
+            "--iglob", "--type", "--type-not", "--threads", "--directories", "--devices", "--include", "--exclude",
+            "--exclude-dir", "--label", "--max-columns", "--max-depth", "--field-separator", "--key", "--buffer-size",
+            "--indent", "--format", "--time-style", "--skip-fields", "--skip-chars", "--check-chars");
 
     private CommandPolicy() {
     }
@@ -297,12 +307,12 @@ final class CommandPolicy {
                 }
             }
             case "uniq" -> {
-                if (tokens.subList(1, tokens.size()).stream().filter(token -> !token.startsWith("-")).count() > 1) {
+                if (countUniqPositionals(tokens) > 1) {
                     return "uniq 只接受一个输入文件（第二个位置参数会被当作输出文件写入）";
                 }
             }
             case "curl" -> {
-                String problem = curl(tokens);
+                String problem = curl(tokens, workdir, paths);
                 return problem == null ? null : "curl：" + problem;
             }
             default -> {
@@ -432,113 +442,214 @@ final class CommandPolicy {
         }
     }
 
-    private static String pathProblem(List<String> tokens, Path workdir, PathValidator paths) {
-        String executable = leaf(tokens.getFirst());
-        boolean searchTool = executable.equals("grep") || executable.equals("rg");
-        boolean jqTool = executable.equals("jq");
-        // grep / rg 的第一个位置参数是正则，不是路径；用 -e/-f 给出模式时则全部位置参数都是路径
-        boolean explicitPattern =
-            searchTool && tokens.stream().anyMatch(token -> token.equals("-e") || token.equals("-f")
-                || token.startsWith("--regexp") || token.startsWith("--file") || token.equals("--files"));
-        boolean jqExplicitFilter = jqTool && tokens.stream()
-            .anyMatch(token -> token.equals("-f") || token.equals("--from-file") || token.startsWith("--from-file="));
-        boolean patternPending = (searchTool && !explicitPattern) || (jqTool && !jqExplicitFilter);
-        boolean regexpValuePending = false;
-        boolean pathValuePending = false;
-        int skipValues = 0;
-        boolean expression = false;
-        boolean findSeenPath = false;
+    private static int countUniqPositionals(List<String> tokens) {
+        int count = 0;
+        boolean skipNext = false;
+        boolean afterDoubleDash = false;
         for (int i = 1; i < tokens.size(); i++) {
             String token = tokens.get(i);
-            if (skipValues > 0) {
-                skipValues--;
+            if (skipNext) {
+                skipNext = false;
                 continue;
             }
-            if (pathValuePending) {
-                pathValuePending = false;
-                try {
-                    paths.resolve(workdir.resolve(token).toString());
-                } catch (RuntimeException e) {
-                    return executable + " 的路径参数必须在工作区内：" + token;
+            if (!afterDoubleDash) {
+                if ("--".equals(token)) {
+                    afterDoubleDash = true;
+                    continue;
+                }
+                if (UNIQ_VALUED_FLAGS.contains(token)) {
+                    skipNext = true;
+                    continue;
+                }
+                if (token.startsWith("-")) {
+                    continue;
+                }
+            }
+            count++;
+        }
+        return count;
+    }
+
+    private static final class PathScanState {
+        final String executable;
+        final boolean searchTool;
+        final boolean jqTool;
+        final boolean sortTool;
+        final boolean uniqTool;
+        boolean patternPending;
+        boolean pathValuePending;
+        int skipValues;
+        boolean expression;
+        boolean findSeenPath;
+
+        PathScanState(List<String> tokens) {
+            this.executable = leaf(tokens.getFirst());
+            this.searchTool = "grep".equals(executable) || "rg".equals(executable);
+            this.jqTool = "jq".equals(executable);
+            this.sortTool = "sort".equals(executable);
+            this.uniqTool = "uniq".equals(executable);
+            boolean explicitPattern =
+                searchTool && tokens.stream().anyMatch(token -> token.equals("-e") || token.equals("-f")
+                    || token.startsWith("--regexp") || token.startsWith("--file") || token.equals("--files"));
+            boolean jqExplicitFilter = jqTool && tokens.stream().anyMatch(
+                token -> token.equals("-f") || token.equals("--from-file") || token.startsWith("--from-file="));
+            this.patternPending = (searchTool && !explicitPattern) || (jqTool && !jqExplicitFilter);
+        }
+    }
+
+    private static String pathProblem(List<String> tokens, Path workdir, PathValidator paths) {
+        PathScanState state = new PathScanState(tokens);
+        for (int i = 1; i < tokens.size(); i++) {
+            String token = tokens.get(i);
+            if (state.skipValues > 0) {
+                state.skipValues--;
+                continue;
+            }
+            if (state.pathValuePending) {
+                state.pathValuePending = false;
+                String problem = validateCheckedPath(state.executable, token, workdir, paths);
+                if (problem != null) {
+                    return problem;
                 }
                 continue;
             }
-            if (regexpValuePending) {
-                regexpValuePending = false;
+            String optionResult = consumeToolOption(state, token, workdir, paths);
+            if (optionResult != null) {
+                return optionResult.isEmpty() ? null : optionResult;
+            }
+            if (state.skipValues > 0 || state.pathValuePending || isSkippedOptionToken(state, token)) {
                 continue;
             }
-            if (searchTool && (token.equals("-e") || token.equals("--regexp"))) {
-                regexpValuePending = true;
+            String value = extractCandidatePath(token, state.patternPending);
+            if (!token.startsWith("-") && state.patternPending) {
+                state.patternPending = false;
                 continue;
-            }
-            if (searchTool && (token.startsWith("--regexp=") || token.startsWith("-e") && token.length() > 2)) {
-                continue;
-            }
-            if (jqTool) {
-                if (token.equals("--arg") || token.equals("--argjson")) {
-                    skipValues = 2;
-                    continue;
-                }
-                if (token.equals("--rawfile") || token.equals("--slurpfile") || token.equals("--argfile")) {
-                    skipValues = 1;
-                    pathValuePending = true;
-                    continue;
-                }
-                if (token.equals("-f") || token.equals("--from-file")) {
-                    pathValuePending = true;
-                    continue;
-                }
-                if (token.startsWith("--from-file=")) {
-                    String value = token.substring("--from-file=".length());
-                    try {
-                        paths.resolve(workdir.resolve(value).toString());
-                    } catch (RuntimeException e) {
-                        return executable + " 的路径参数必须在工作区内：" + value;
-                    }
-                    continue;
-                }
-            }
-            if (executable.equals("find")) {
-                if (!findSeenPath && !expression) {
-                    if (Set.of("-H", "-L", "-P").contains(token) || token.matches("-O[0-9]+")) {
-                        continue;
-                    }
-                    if (token.equals("-D")) {
-                        skipValues = 1;
-                        continue;
-                    }
-                }
-                if (token.startsWith("-") || token.equals("(") || token.equals("!")) {
-                    expression = true;
-                }
-                if (expression) {
-                    continue;
-                }
-                findSeenPath = true;
-            }
-            String value = null;
-            if (token.startsWith("--") && token.contains("=")) {
-                value = token.substring(token.indexOf('=') + 1);
-            } else if (token.startsWith("-") && token.length() > 2 && token.charAt(1) != '-'
-                && (token.charAt(2) == '/' || token.charAt(2) == '~')) {
-                value = token.substring(2);
-            } else if (!token.startsWith("-")) {
-                if (patternPending) {
-                    patternPending = false;
-                    continue;
-                }
-                value = token;
             }
             if (value == null) {
                 continue;
             }
-            try {
-                paths.resolve(workdir.resolve(value).toString());
-            } catch (RuntimeException e) {
-                return executable + " 的路径参数必须在工作区内：" + value;
+            String problem = validateCheckedPath(state.executable, value, workdir, paths);
+            if (problem != null) {
+                return problem;
             }
         }
         return null;
+    }
+
+    /** 处理工具专属的带值/路径选项；返回非空错误文本表示拒绝，返回 null 表示继续常规路径提取。 */
+    private static String consumeToolOption(PathScanState state, String token, Path workdir, PathValidator paths) {
+        if (state.searchTool) {
+            if (token.equals("-e") || token.equals("--regexp") || SEARCH_NON_PATH_VALUED_FLAGS.contains(token)) {
+                state.skipValues = 1;
+                return null;
+            }
+            if (token.equals("-f") || token.equals("--file")) {
+                state.pathValuePending = true;
+                return null;
+            }
+        }
+        if (state.sortTool && SORT_NON_PATH_VALUED_FLAGS.contains(token)) {
+            state.skipValues = 1;
+            return null;
+        }
+        if (state.uniqTool && UNIQ_VALUED_FLAGS.contains(token)) {
+            state.skipValues = 1;
+            return null;
+        }
+        if (state.jqTool) {
+            return consumeJqOption(state, token, workdir, paths);
+        }
+        if ("find".equals(state.executable)) {
+            consumeFindOption(state, token);
+        }
+        return null;
+    }
+
+    private static String consumeJqOption(PathScanState state, String token, Path workdir, PathValidator paths) {
+        int jqSkip = jqNonPathSkipCount(token);
+        if (jqSkip > 0) {
+            state.skipValues = jqSkip;
+            return null;
+        }
+        if (token.equals("--rawfile") || token.equals("--slurpfile") || token.equals("--argfile")) {
+            state.skipValues = 1;
+            state.pathValuePending = true;
+            return null;
+        }
+        if (token.equals("-f") || token.equals("--from-file") || token.equals("-L")) {
+            state.pathValuePending = true;
+            return null;
+        }
+        if (token.startsWith("--from-file=")) {
+            return validateCheckedPath(state.executable, token.substring("--from-file=".length()), workdir, paths);
+        }
+        return null;
+    }
+
+    private static void consumeFindOption(PathScanState state, String token) {
+        if (!state.findSeenPath && !state.expression) {
+            if (Set.of("-H", "-L", "-P").contains(token) || token.matches("-O[0-9]+")) {
+                return;
+            }
+            if (token.equals("-D")) {
+                state.skipValues = 1;
+                return;
+            }
+        }
+        if (token.startsWith("-") || token.equals("(") || token.equals("!")) {
+            state.expression = true;
+        } else if (!state.expression) {
+            state.findSeenPath = true;
+        }
+    }
+
+    private static boolean isSkippedOptionToken(PathScanState state, String token) {
+        if (state.searchTool && (token.startsWith("--regexp=") || (token.startsWith("-e") && token.length() > 2))) {
+            return true;
+        }
+        if (state.jqTool && token.startsWith("--from-file=")) {
+            return true;
+        }
+        if ("find".equals(state.executable)) {
+            return state.expression
+                || (!state.findSeenPath && (Set.of("-H", "-L", "-P").contains(token) || token.matches("-O[0-9]+")));
+        }
+        return false;
+    }
+
+    private static int jqNonPathSkipCount(String token) {
+        if (token.equals("--arg") || token.equals("--argjson")) {
+            return 2;
+        }
+        return token.equals("--indent") ? 1 : 0;
+    }
+
+    private static String extractCandidatePath(String token, boolean patternPending) {
+        if (token.startsWith("--") && token.contains("=")) {
+            int eq = token.indexOf('=');
+            String flagName = token.substring(0, eq);
+            return NON_PATH_LONG_OPTIONS.contains(flagName) ? null : token.substring(eq + 1);
+        }
+        if (token.startsWith("-") && token.length() > 2 && token.charAt(1) != '-'
+            && (token.charAt(2) == '/' || token.charAt(2) == '~')) {
+            return token.substring(2);
+        }
+        if (!token.startsWith("-") && !patternPending) {
+            return token;
+        }
+        return null;
+    }
+
+    private static String validateCheckedPath(String executable, String value, Path workdir, PathValidator paths) {
+        if (INSPECTION.contains(executable) && ("/dev/null".equals(value) || "nul".equalsIgnoreCase(value))) {
+            return null;
+        }
+        try {
+            paths.resolve(workdir.resolve(value).toString());
+            return null;
+        } catch (RuntimeException e) {
+            return executable + " 的路径参数必须在工作区内：" + value;
+        }
     }
 
     /** 命令段是否只读：不改文件、不改仓库状态、不触发网络写入或高危外发。 */
@@ -609,109 +720,17 @@ final class CommandPolicy {
 
     // ---- curl：只允许访问本机服务，用来验证开发服务器 ----
 
-    private static final Set<String> CURL_BARE = Set.of("-s", "-S", "-i", "-I", "-v", "-f", "--silent", "--show-error",
-        "--include", "--head", "--verbose", "--fail", "--compressed", "--fail-with-body");
-    private static final Set<String> CURL_VALUED =
-        Set.of("-m", "--max-time", "--connect-timeout", "-H", "--header", "-X", "--request", "-w", "--write-out", "-d",
-            "--data", "--data-raw", "--data-binary", "--data-urlencode", "--json");
-
-    /** 返回 curl 命令的拒绝原因；符合「只访问本机、不读写本地文件、不跟随重定向、不访问 Pilot 控制端口」时返回 null。 */
+    /** 返回 curl 命令的拒绝原因；符合「只访问本机、不读写任意本地文件、不跟随重定向、不访问 Pilot 控制端口」时返回 null。 */
     static String curl(List<String> tokens) {
-        boolean sawUrl = false;
-        Set<Integer> protectedPorts = OsSandbox.protectedLocalPorts();
-        for (int i = 1; i < tokens.size(); i++) {
-            String token = tokens.get(i);
-            if (CURL_BARE.contains(token)) {
-                continue;
-            }
-            if (token.startsWith("-") && !token.startsWith("--") && token.length() > 2
-                && token.chars().skip(1).allMatch(ch -> "sSiIvf".indexOf(ch) >= 0)) {
-                continue;
-            }
-            if (isCurlOutputOption(token)) {
-                boolean separate = token.equals("-o") || token.equals("--output");
-                String outputError = curlOutputError(token, tokens, separate ? ++i : i);
-                if (outputError != null) {
-                    return outputError;
-                }
-                continue;
-            }
-            if (CURL_VALUED.contains(token)) {
-                if (++i >= tokens.size()) {
-                    return token + " 缺少参数值";
-                }
-                String value = tokens.get(i);
-                boolean data = token.startsWith("-d") || token.startsWith("--data") || token.equals("--json");
-                if (data && value.startsWith("@")) {
-                    return "不允许用 @文件 作为请求体，请把内容直接写在参数里";
-                }
-                continue;
-            }
-            if (token.startsWith("-")) {
-                return "不支持选项 " + token + "（只开放访问本机服务所需的常用选项，不能读写本地文件、跟随重定向或使用代理）";
-            }
-            String host;
-            int port;
-            try {
-                URI uri = URI.create(token.contains("://") ? token : "http://" + token);
-                if (uri.getUserInfo() != null) {
-                    return "URL 不能带用户信息";
-                }
-                String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
-                if (!scheme.equals("http") && !scheme.equals("https")) {
-                    return "只支持 http/https";
-                }
-                host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
-                port = uri.getPort() > 0 ? uri.getPort() : ("https".equals(scheme) ? 443 : 80);
-            } catch (IllegalArgumentException e) {
-                return "URL 格式不合法：" + token;
-            }
-            if (!LOOPBACK_HOSTS.contains(host)) {
-                return "只允许访问本机地址（localhost / 127.0.0.1 / [::1]），外部网页请用 web_fetch：" + token;
-            }
-            if (protectedPorts.contains(port)) {
-                return "禁止访问 Pilot 控制面或桌面调试端口（" + port + "）";
-            }
-            sawUrl = true;
-        }
-        return sawUrl ? null : "缺少 URL";
+        return CurlCommandPolicy.validate(tokens);
     }
 
-    private static boolean isCurlOutputOption(String token) {
-        return token.equals("-o") || token.equals("--output") || token.startsWith("--output=")
-            || (token.startsWith("-o") && token.length() > 2);
-    }
-
-    private static String curlOutputError(String token, List<String> tokens, int valueIndex) {
-        String value;
-        if (token.equals("-o") || token.equals("--output")) {
-            if (valueIndex >= tokens.size()) {
-                return token + " 缺少参数值";
-            }
-            value = tokens.get(valueIndex);
-        } else if (token.startsWith("--output=")) {
-            value = token.substring("--output=".length());
-        } else {
-            value = token.substring(2);
-        }
-        return "/dev/null".equals(value) || "nul".equalsIgnoreCase(value) ? null
-            : "选项 " + token + " 仅允许丢弃到 /dev/null 或 NUL，禁止写入本地文件：" + value;
+    static String curl(List<String> tokens, Path workdir, PathValidator paths) {
+        return CurlCommandPolicy.validate(tokens, workdir, paths);
     }
 
     private static boolean curlReadOnly(List<String> tokens) {
-        for (int i = 1; i < tokens.size(); i++) {
-            String token = tokens.get(i);
-            if (token.startsWith("-d") || token.startsWith("--data") || token.equals("--json")) {
-                return false;
-            }
-            if (token.equals("-X") || token.equals("--request")) {
-                String method = i + 1 < tokens.size() ? tokens.get(i + 1).toUpperCase(Locale.ROOT) : "";
-                if (!method.equals("GET") && !method.equals("HEAD")) {
-                    return false;
-                }
-            }
-        }
-        return true;
+        return CurlCommandPolicy.isReadOnly(tokens);
     }
 
     /** 命令段开头的 {@code NAME=value}。危险覆盖直接拒绝，其余只保留清洗器允许的名字。 */
