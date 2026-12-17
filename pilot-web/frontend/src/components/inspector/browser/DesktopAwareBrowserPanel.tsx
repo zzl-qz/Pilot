@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useStore } from '../../../store.js';
-import type { DesktopBridge } from '../../../types/desktop.js';
+import type { FullDesktopBrowserBridge } from '../../../types/desktop.js';
 import {
   hasLiveMirrorSession,
   isInternalMarkerUrl,
@@ -15,7 +15,7 @@ export function DesktopAwareBrowserPanel({
   desktopBridge,
   toolsMenuOpen
 }: {
-  desktopBridge: DesktopBridge;
+  desktopBridge: FullDesktopBrowserBridge;
   toolsMenuOpen: boolean;
 }) {
   const sessionId = useStore((state) => state.sessionId);

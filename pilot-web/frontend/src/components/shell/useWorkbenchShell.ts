@@ -37,14 +37,20 @@ export function useWorkbenchBridge(ready: boolean) {
 
   useEffect(() => {
     const bridge = window.pilotDesktop;
-    return bridge?.onBrowserOpen(async (url) => {
+    return bridge?.onBrowserOpen?.(async (url) => {
       const state = useStore.getState();
       try {
-        await bridge.ensureTab(state.sessionId || null);
-        const result = await bridge.navigate(url);
-        if (!result?.ok) throw new Error(result?.error || '链接暂时无法打开');
-        state.setUi({ inspectorOpen: true, inspectorTab: 'browser' });
-        state.showNotice('已在内置浏览器打开链接');
+        if (bridge.ensureTab && bridge.navigate) {
+          await bridge.ensureTab(state.sessionId || null);
+          const result = await bridge.navigate(url);
+          if (!result?.ok) throw new Error(result?.error || '链接暂时无法打开');
+          state.setUi({ inspectorOpen: true, inspectorTab: 'browser' });
+          state.showNotice('已在内置浏览器打开链接');
+        } else if (bridge.openExternalUrl) {
+          const result = await bridge.openExternalUrl(url);
+          if (!result?.ok) throw new Error(result?.error || '链接暂时无法打开');
+          state.showNotice('已在系统默认浏览器打开链接');
+        }
       } catch (error) {
         state.showNotice(errorInfo(error).message || '链接暂时无法打开');
       }

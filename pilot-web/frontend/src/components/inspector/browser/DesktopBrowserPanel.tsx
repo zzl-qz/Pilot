@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import type { DesktopBridge, DesktopBrowserState } from '../../../types/desktop.js';
+import type { DesktopBrowserState, FullDesktopBrowserBridge } from '../../../types/desktop.js';
 import { useStore } from '../../../store.js';
 import { humanizeError } from '../../../lib/errors.js';
 import { isModalBlockingShortcuts, isShortcutModifier, platformModifier } from '../../../lib/interaction.js';
@@ -38,7 +38,7 @@ export function DesktopBrowserPanel({
   childLaneCount = 0,
   onSwitchToMirror
 }: {
-  desktopBridge: DesktopBridge;
+  desktopBridge: FullDesktopBrowserBridge;
   toolsMenuOpen: boolean;
   liveMirrorAvailable?: boolean;
   childLaneCount?: number;
