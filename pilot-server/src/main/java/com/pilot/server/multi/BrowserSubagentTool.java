@@ -150,32 +150,22 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
 
     public BrowserSubagentTool(Dependencies dependencies, Budget budget) {
         super(Args.class);
-        BrowserBackend backend = dependencies.backend();
-        String sessionId = dependencies.sessionId();
-        String runId = dependencies.runId();
-        PathValidator paths = dependencies.paths();
-        ModelClient client = dependencies.client();
-        PermissionGate permissionGate = dependencies.permissionGate();
-        ApprovalBroker approvals = dependencies.approvals();
-        AgentLoop.Config config = dependencies.config();
-        Consumer<SessionEvent> events = dependencies.events();
-        BooleanSupplier cancelled = dependencies.cancelled();
-        SpawnAgentTool.UsageSink usageSink = dependencies.usageSink();
-        BrowserHandoffBroker handoffs = dependencies.handoffs();
-        BrowserEvidenceRecorder evidenceSink = dependencies.evidenceSink();
-        this.backend = Objects.requireNonNull(backend, "backend must not be null");
-        this.sessionId = sessionId == null || sessionId.isBlank() ? "default" : sessionId.strip();
-        this.runId = runId == null ? "" : runId.strip();
-        this.paths = Objects.requireNonNull(paths, "paths must not be null");
-        this.client = Objects.requireNonNull(client, "client must not be null");
-        this.permissionGate = Objects.requireNonNull(permissionGate, "permissionGate must not be null");
-        this.approvals = Objects.requireNonNull(approvals, "approvals must not be null");
-        this.parentConfig = Objects.requireNonNull(config, "config must not be null");
-        this.events = Objects.requireNonNull(events, "events must not be null");
-        this.cancelled = Objects.requireNonNull(cancelled, "cancelled must not be null");
-        this.usageSink = usageSink == null ? SpawnAgentTool.UsageSink.none() : usageSink;
-        this.handoffs = handoffs;
-        this.evidenceSink = evidenceSink == null ? BrowserEvidenceRecorder.none() : evidenceSink;
+        this.backend = Objects.requireNonNull(dependencies.backend(), "backend must not be null");
+        String sid = dependencies.sessionId();
+        this.sessionId = sid == null || sid.isBlank() ? "default" : sid.strip();
+        String rid = dependencies.runId();
+        this.runId = rid == null ? "" : rid.strip();
+        this.paths = Objects.requireNonNull(dependencies.paths(), "paths must not be null");
+        this.client = Objects.requireNonNull(dependencies.client(), "client must not be null");
+        this.permissionGate = Objects.requireNonNull(dependencies.permissionGate(), "permissionGate must not be null");
+        this.approvals = Objects.requireNonNull(dependencies.approvals(), "approvals must not be null");
+        this.parentConfig = Objects.requireNonNull(dependencies.config(), "config must not be null");
+        this.events = Objects.requireNonNull(dependencies.events(), "events must not be null");
+        this.cancelled = Objects.requireNonNull(dependencies.cancelled(), "cancelled must not be null");
+        this.usageSink = dependencies.usageSink() == null ? SpawnAgentTool.UsageSink.none() : dependencies.usageSink();
+        this.handoffs = dependencies.handoffs();
+        this.evidenceSink =
+            dependencies.evidenceSink() == null ? BrowserEvidenceRecorder.none() : dependencies.evidenceSink();
         this.budget = budget == null ? Budget.DEFAULT : budget;
         this.parallelSlots = new Semaphore(this.budget.maxConcurrent());
     }
@@ -309,9 +299,32 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
             } catch (RuntimeException releaseError) {
                 log.debug("释放浏览器子代理控制态失败（可能已关闭）: session={}", browserSessionId, releaseError);
             }
+            if (!needsUserHandoff(captured)) {
+                closeSubagentSession(browserSessionId);
+            }
             if (slotHeld) {
                 parallelSlots.release();
             }
+        }
+    }
+
+    private static boolean needsUserHandoff(List<BrowserEvidenceRecord> captured) {
+        if (captured == null || captured.isEmpty()) {
+            return false;
+        }
+        BrowserEvidenceRecord last = captured.getLast();
+        return "handoff".equals(last.status()) || ("blocked".equals(last.status()) && !last.gateKind().isBlank());
+    }
+
+    private void closeSubagentSession(String browserSessionId) {
+        try {
+            BrowserRuntime runtime = BrowserRuntime.unwrap(backend);
+            if (runtime != null) {
+                runtime.unregisterChildSession(browserSessionId);
+            }
+            backend.closeSession(browserSessionId);
+        } catch (RuntimeException closeError) {
+            log.debug("清理浏览器子代理页面/空间失败: session={}", browserSessionId, closeError);
         }
     }
 
@@ -437,11 +450,7 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
             sessionPool().remember(new BrowserSubagentSessionPool.SubagentContext(agentId, browserSessionId, label,
                 List.copyOf(result.conversation())));
         for (BrowserSubagentSessionPool.SubagentContext removed : evicted) {
-            BrowserRuntime runtime = BrowserRuntime.unwrap(backend);
-            if (runtime != null) {
-                runtime.unregisterChildSession(removed.browserSessionId());
-            }
-            backend.closeSession(removed.browserSessionId());
+            closeSubagentSession(removed.browserSessionId());
         }
     }
 

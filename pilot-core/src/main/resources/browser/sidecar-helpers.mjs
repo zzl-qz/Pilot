@@ -520,6 +520,44 @@ function shouldRenderPageOverlay(session, headlessDefault = true) {
   return true;
 }
 
+function isPointerInterceptError(err) {
+  const msg = String(err?.message || err || '');
+  return /intercepts pointer events|element is outside of the viewport|not receiving pointer events/i.test(msg);
+}
+
+/** 点击被子元素/浮层拦截时，滚动居中并回退交互祖先或强制点击，避免无谓超时。 */
+async function clickWithInterceptFallback(locator, clickOpts, current) {
+  const baseOpts = { timeout: Math.min(clickOpts.timeout || ACTION_TIMEOUT_MS, 4000), button: clickOpts.button, clickCount: clickOpts.clickCount };
+  try {
+    await locator.click(clickOpts);
+  } catch (err) {
+    if (current.controlAborted) throw err;
+    if (clickOpts.position) {
+      try {
+        await locator.click(baseOpts);
+        return;
+      } catch (centerErr) {
+        if (!isPointerInterceptError(centerErr) && !isPointerInterceptError(err)) throw centerErr;
+      }
+    } else if (!isPointerInterceptError(err)) {
+      throw err;
+    }
+    await locator.evaluate((el) => el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }))
+      .catch(() => false);
+    const clickedAncestor = await locator.evaluate((el) => {
+      const host = el.closest('button,a,[role="button"],[role="tab"],[role="menuitem"],[role="option"],label');
+      if (host && host !== el && typeof host.click === 'function') {
+        host.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+        host.click();
+        return true;
+      }
+      return false;
+    }).catch(() => false);
+    if (clickedAncestor) return;
+    await locator.click({ ...baseOpts, force: true });
+  }
+}
+
 function sessionBackendMode(session) {
   if (!session) return '';
   if (session.external) return 'external-cdp';
@@ -534,7 +572,7 @@ export {
   MAX_AUDIT_ISSUES_PER_CATEGORY, MAX_AUDIT_NODES, MAX_LOG_ENTRIES, MAX_SCREENSHOT_BYTES, MAX_SNAPSHOT_CHARS,
   MAX_SNAPSHOT_NODES, NAVIGATION_TIMEOUT_MS, SENSITIVE_FIELD_KEYWORDS, SENSITIVE_FIELD_PATTERN_SOURCE,
   SENSITIVE_FIELD_SELECTOR, SENSITIVE_MASK_COLOR,
-  cleanPageTitle, computeHistoryFlags, computeSnapshotDiff, controlStatusLabel, elementMissing,
+  cleanPageTitle, clickWithInterceptFallback, computeHistoryFlags, computeSnapshotDiff, controlStatusLabel, elementMissing,
   escapeAttrValue, frameMatchesViewport, framePolicy, healNote, isHttpPage, isTopLevelNavigationRequest,
   itemsToMap, jpegSize, matchMockRoute, normalizePointerCommand, parseBooleanValue, pushLimited,
   readHeadBytes, recordBlockedOrigin, recordFallbackHistory, redirectChainOf, refFingerprintDrifted,

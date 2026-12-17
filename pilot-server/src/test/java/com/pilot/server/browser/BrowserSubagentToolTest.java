@@ -288,6 +288,45 @@ class BrowserSubagentToolTest {
         }
     }
 
+    @Test
+    void closesBrowserSessionOnCompletionAndKeepsOpenWhenAwaitingHandoff() throws Exception {
+        Path workspace = Files.createDirectories(temp.resolve("workspace-close"));
+        FakeBackend backend = new FakeBackend();
+        AtomicInteger turn = new AtomicInteger();
+        ModelClient client = (request, definitions) -> turn.getAndIncrement() == 0
+            ? new ModelResponse("", List.of(new ToolCall("c1", "browser", Map.of("action", "screenshot"))))
+            : new ModelResponse("检查完毕。", List.of());
+
+        BrowserSubagentTool subagent =
+            new BrowserSubagentTool(new BrowserSubagentTool.Dependencies(backend, "ses_close", "run_close",
+                new PathValidator(workspace), client, new PolicyPermissionGate(PermissionMode.ASK),
+                ApprovalBroker.denyAll(), new AgentLoop.Config(6, 4, "parent"), event -> {
+                }, () -> false, SpawnAgentTool.UsageSink.none(), new BrowserHandoffBroker(), null));
+
+        subagent.execute(Map.of("task", "截图后结束"));
+        assertEquals(1, backend.closedSessions.size(), "子代理完成后必须关闭临时浏览器页面/空间");
+        assertTrue(backend.closedSessions.getFirst().startsWith("ses_close::browser::bagent_"));
+
+        // 遇到 handoff（需用户接管登录）时保留浏览器页面，不提前关闭
+        FakeBackend handoffBackend = new FakeBackend();
+        AtomicInteger handoffTurn = new AtomicInteger();
+        ModelClient handoffClient =
+            (request,
+                definitions) -> handoffTurn.getAndIncrement() == 0
+                    ? new ModelResponse("",
+                        List.of(new ToolCall("h1", "browser",
+                            Map.of("action", "handoff", "kind", "auth", "reason", "请登录"))))
+                    : new ModelResponse("等待用户登录。", List.of());
+        BrowserSubagentTool handoffSubagent =
+            new BrowserSubagentTool(new BrowserSubagentTool.Dependencies(handoffBackend, "ses_handoff", "run_handoff",
+                new PathValidator(workspace), handoffClient, new PolicyPermissionGate(PermissionMode.ASK),
+                ApprovalBroker.denyAll(), new AgentLoop.Config(6, 4, "parent"), event -> {
+                }, () -> false, SpawnAgentTool.UsageSink.none(), null, null));
+
+        handoffSubagent.execute(Map.of("task", "登录后台"));
+        assertTrue(handoffBackend.closedSessions.isEmpty(), "等待用户 handoff 接管时应保留页面打开");
+    }
+
     private BrowserSubagentTool createTool(FakeBackend backend, String sessionId, String runId, ModelClient model,
         ApprovalBroker approvals, List<ApprovalRequired> captured, CountDownLatch latch) {
         return new BrowserSubagentTool(new BrowserSubagentTool.Dependencies(backend, sessionId, runId,
@@ -312,6 +351,7 @@ class BrowserSubagentToolTest {
     private static final class FakeBackend implements BrowserBackend {
         private final List<Map<String, Object>> commands = new ArrayList<>();
         private final List<String> sessions = new ArrayList<>();
+        private final List<String> closedSessions = new CopyOnWriteArrayList<>();
         private final boolean recordSupported;
 
         private FakeBackend() {
@@ -367,6 +407,7 @@ class BrowserSubagentToolTest {
 
         @Override
         public void closeSession(String sessionId) {
+            closedSessions.add(sessionId);
         }
     }
 }

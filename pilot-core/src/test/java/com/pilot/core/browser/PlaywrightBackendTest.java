@@ -225,6 +225,87 @@ class PlaywrightBackendTest {
         }
     }
 
+    @Test
+    void fallsBackOnPointerInterceptClickAndRetriesTransientScreenshotFailure() throws Exception {
+        Path node = findNode();
+        Assumptions.assumeTrue(node != null, "当前环境缺少 Node.js");
+
+        Path home = Files.createDirectories(temp.resolve("stability-home"));
+        Path shotFile = temp.resolve("recovered-shot.png");
+        Path logFile = temp.resolve("stability.log");
+        Path script = temp.resolve("stability-sidecar.mjs");
+        Files.writeString(script,
+            """
+                import fs from 'node:fs';
+                import readline from 'node:readline';
+
+                const logPath = process.env.PILOT_STAB_LOG;
+                const shotPath = process.env.PILOT_STAB_SHOT;
+                let shotAttempts = 0;
+                process.stdout.write(JSON.stringify({ id: 0, ok: true }) + '\\n');
+                const rl = readline.createInterface({ input: process.stdin });
+                rl.on('line', (line) => {
+                  if (!line.trim()) return;
+                  const req = JSON.parse(line);
+                  fs.appendFileSync(logPath, req.op + ':' + Boolean(req.force) + '\\n');
+                  if (req.op === 'probe') {
+                    process.stdout.write(JSON.stringify({ id: req.id, ok: true, text: 'ready' }) + '\\n');
+                    return;
+                  }
+                  if (req.op === 'click') {
+                    if (!req.force) {
+                      process.stdout.write(JSON.stringify({
+                        id: req.id, ok: false,
+                        error: 'locator.click: Timeout 5000ms exceeded. <span> intercepts pointer events'
+                      }) + '\\n');
+                      return;
+                    }
+                    process.stdout.write(JSON.stringify({ id: req.id, ok: true, text: '已点击 #submit' }) + '\\n');
+                    return;
+                  }
+                  if (req.op === 'scroll') {
+                    process.stdout.write(JSON.stringify({ id: req.id, ok: true, text: '已滚动' }) + '\\n');
+                    return;
+                  }
+                  if (req.op === 'screenshot') {
+                    shotAttempts += 1;
+                    if (shotAttempts === 1) {
+                      process.stdout.write(JSON.stringify({ id: req.id, ok: true, text: 'empty' }) + '\\n');
+                      return;
+                    }
+                    fs.writeFileSync(shotPath, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]));
+                    process.stdout.write(JSON.stringify({ id: req.id, ok: true, text: '已截图', screenshot: shotPath }) + '\\n');
+                    return;
+                  }
+                  process.stdout.write(JSON.stringify({ id: req.id, ok: true, text: 'ok' }) + '\\n');
+                });
+                """,
+            StandardCharsets.UTF_8);
+
+        PlaywrightBackend backend = new PlaywrightBackend(node, script, home, MAPPER, 0L,
+            Map.of("PILOT_STAB_LOG", logFile.toString(), "PILOT_STAB_SHOT", shotFile.toString()));
+        try {
+            assertTrue(backend.probe().available());
+
+            // 1. 点击遇 pointer-events 拦截 -> 自动滚动并带 force=true 回退成功
+            BrowserBackend.Reply clickReply =
+                backend.execute("s1", Map.of("op", "click", "selector", "#submit"), Duration.ofSeconds(5));
+            assertEquals("已点击 #submit", clickReply.text());
+
+            // 2. 首次截图未产出文件 -> 有界重试并在第 2 次成功取得截图
+            BrowserBackend.Reply shotReply =
+                backend.execute("s1", Map.of("op", "screenshot", "path", shotFile.toString()), Duration.ofSeconds(5));
+            assertEquals(shotFile.toString(), shotReply.screenshot());
+
+            List<String> ops = Files.readAllLines(logFile, StandardCharsets.UTF_8);
+            assertTrue(ops.contains("click:false") && ops.contains("scroll:false") && ops.contains("click:true"),
+                ops.toString());
+            assertEquals(2, ops.stream().filter("screenshot:false"::equals).count(), ops.toString());
+        } finally {
+            backend.close();
+        }
+    }
+
     private static void waitFor(BooleanSupplier condition) throws InterruptedException {
         long deadline = System.currentTimeMillis() + 5_000;
         while (System.currentTimeMillis() < deadline) {

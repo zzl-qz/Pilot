@@ -62,6 +62,9 @@ public final class PlaywrightBackend implements BrowserBackend, AutoCloseable {
     private static final Duration PAGE_SIGNAL_TIMEOUT = Duration.ofSeconds(10);
     private static final long REPROBE_INTERVAL_MS = 60_000L;
     private static final long IDLE_SHUTDOWN_MS = 10 * 60_000L;
+    private static final int MAX_SCREENSHOT_RETRIES = 2;
+    private static final long SCREENSHOT_RETRY_DELAY_MS = 180L;
+    private static final Duration CLICK_FALLBACK_SCROLL_TIMEOUT = Duration.ofSeconds(4);
 
     /** {@code browser-sidecar.mjs} 运行所需的全部同目录 ES 模块清单（单一事实源，供运行期解包与测试复用）。 */
     public static final List<String> SIDECAR_SUPPORT_FILES =
@@ -192,7 +195,7 @@ public final class PlaywrightBackend implements BrowserBackend, AutoCloseable {
         String op = String.valueOf(arguments.remove("op"));
         JsonNode reply;
         try {
-            reply = request(sessionId, op, arguments, timeout);
+            reply = executeWithStabilityFallback(sessionId, op, arguments, timeout);
         } catch (BrowserException e) {
             String message = e.getMessage() == null ? "" : e.getMessage();
             if (message.startsWith("浏览器启动失败") || message.startsWith("没有找到可用的")) {
@@ -207,6 +210,151 @@ public final class PlaywrightBackend implements BrowserBackend, AutoCloseable {
             lastUrls.put(sessionId, live);
         }
         return new Reply(prefix + reply.path("text").asString(""), screenshot.isBlank() ? null : screenshot, metadata);
+    }
+
+    /** 针对点击指针事件拦截与瞬态截图缺失提供有界兜底，避免重复超时与空截图失败。 */
+    private JsonNode executeWithStabilityFallback(String sessionId, String op, Map<String, Object> arguments,
+        Duration timeout) {
+        if (isClickOp(op)) {
+            return executeClickWithInterceptFallback(sessionId, op, arguments, timeout);
+        }
+        if (requiresScreenshotCapture(op, arguments)) {
+            return executeScreenshotWithRetry(sessionId, op, arguments, timeout);
+        }
+        return request(sessionId, op, arguments, timeout);
+    }
+
+    private JsonNode executeClickWithInterceptFallback(String sessionId, String op, Map<String, Object> arguments,
+        Duration timeout) {
+        try {
+            return request(sessionId, op, arguments, timeout);
+        } catch (BrowserException e) {
+            if (!isPointerInterceptFailure(e.getMessage()) || Boolean.TRUE.equals(arguments.get("force"))) {
+                throw e;
+            }
+            scrollTargetIntoViewQuietly(sessionId, arguments);
+            Map<String, Object> forced = new LinkedHashMap<>(arguments);
+            forced.put("force", true);
+            return request(sessionId, op, forced, timeout);
+        }
+    }
+
+    private void scrollTargetIntoViewQuietly(String sessionId, Map<String, Object> arguments) {
+        Object ref = arguments.get("ref");
+        Object selector = arguments.get("selector");
+        if (ref == null && selector == null) {
+            return;
+        }
+        Map<String, Object> scrollArgs = new LinkedHashMap<>();
+        if (ref != null) {
+            scrollArgs.put("ref", ref);
+        }
+        if (selector != null) {
+            scrollArgs.put("selector", selector);
+        }
+        Object frame = arguments.get("frame");
+        if (frame != null) {
+            scrollArgs.put("frame", frame);
+        }
+        try {
+            request(sessionId, "scroll", scrollArgs, CLICK_FALLBACK_SCROLL_TIMEOUT);
+        } catch (BrowserException ignored) {
+            // 滚入视口失败不阻断后续强制点击兜底
+        }
+    }
+
+    private JsonNode executeScreenshotWithRetry(String sessionId, String op, Map<String, Object> arguments,
+        Duration timeout) {
+        long deadlineNanos = System.nanoTime() + Math.max(1L, timeout.toNanos());
+        JsonNode lastReply = null;
+        BrowserException lastError = null;
+        for (int attempt = 0; attempt <= MAX_SCREENSHOT_RETRIES; attempt++) {
+            long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
+            if (attempt > 0 && remainingMs < 250L) {
+                break;
+            }
+            Duration attemptTimeout = Duration.ofMillis(Math.max(250L, remainingMs));
+            try {
+                JsonNode reply = request(sessionId, op, arguments, attemptTimeout);
+                lastReply = reply;
+                if (hasNonEmptyScreenshot(reply)) {
+                    return reply;
+                }
+                if (attempt >= MAX_SCREENSHOT_RETRIES) {
+                    return reply;
+                }
+            } catch (BrowserException e) {
+                lastError = e;
+                if (attempt >= MAX_SCREENSHOT_RETRIES || !isTransientScreenshotError(e.getMessage())) {
+                    throw e;
+                }
+            }
+            sleepRetryPause(deadlineNanos);
+        }
+        if (lastReply != null) {
+            return lastReply;
+        }
+        throw lastError != null ? lastError : new BrowserException("未取得截图");
+    }
+
+    private static void sleepRetryPause(long deadlineNanos) {
+        long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
+        long delay = Math.min(SCREENSHOT_RETRY_DELAY_MS, Math.max(0L, remainingMs / 4));
+        if (delay <= 0L) {
+            return;
+        }
+        try {
+            Thread.sleep(delay);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new BrowserException("浏览器操作被中断");
+        }
+    }
+
+    private static boolean isClickOp(String op) {
+        return "click".equals(op) || "dblclick".equals(op) || "right_click".equals(op);
+    }
+
+    private static boolean isPointerInterceptFailure(String message) {
+        if (message == null || message.isBlank()) {
+            return false;
+        }
+        String lower = message.toLowerCase(java.util.Locale.ROOT);
+        return lower.contains("intercepts pointer events") || lower.contains("not receiving pointer events")
+            || lower.contains("outside of the viewport");
+    }
+
+    private static boolean requiresScreenshotCapture(String op, Map<String, Object> arguments) {
+        return "screenshot".equals(op) || "observe".equals(op)
+            || ("inspect".equals(op) && Boolean.TRUE.equals(arguments.get("observeAfter")));
+    }
+
+    private static boolean hasNonEmptyScreenshot(JsonNode reply) {
+        if (reply == null) {
+            return false;
+        }
+        String screenshot = reply.path("screenshot").asString("");
+        if (screenshot.isBlank()) {
+            return false;
+        }
+        try {
+            Path file = Path.of(screenshot);
+            return Files.isRegularFile(file) && Files.size(file) > 0L;
+        } catch (RuntimeException | IOException ignored) {
+            return false;
+        }
+    }
+
+    private static boolean isTransientScreenshotError(String message) {
+        if (message == null || message.isBlank()) {
+            return false;
+        }
+        if (message.startsWith("浏览器启动失败") || message.startsWith("没有找到可用的") || message.contains("浏览器已关闭")
+            || message.contains("找不到 Node.js") || message.contains("sidecar 脚本缺失")) {
+            return false;
+        }
+        String lower = message.toLowerCase(java.util.Locale.ROOT);
+        return message.contains("未取得截图") || message.contains("截图失败") || lower.contains("screenshot");
     }
 
     private static Map<String, Object> extractMetadata(JsonNode reply) {

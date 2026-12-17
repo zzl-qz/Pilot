@@ -42,6 +42,21 @@ export function createObserveHandlers(ctx) {
     }
   }
 
+  async function captureWithRetry(fn, attempts = 2) {
+    let lastErr;
+    for (let i = 0; i < attempts; i += 1) {
+      try {
+        return await fn();
+      } catch (err) {
+        lastErr = err;
+        if (i + 1 < attempts) {
+          await new Promise((resolve) => setTimeout(resolve, 180));
+        }
+      }
+    }
+    throw lastErr;
+  }
+
   return {
   async snapshot(args, current) {
     const page = pageOf(current);
@@ -93,10 +108,10 @@ export function createObserveHandlers(ctx) {
         current.suppressMirrorCapture = true;
         await drawSomMarks(page, marks);
       }
-      await page.screenshot(shotOpts);
+      await captureWithRetry(() => page.screenshot(shotOpts));
       if (statSync(shotPath).size > MAX_SCREENSHOT_BYTES) {
         shotPath = shotPath.replace(/\.png$/i, '') + '.jpg';
-        await page.screenshot({ ...shotOpts, path: shotPath, type: 'jpeg', quality: 72 });
+        await captureWithRetry(() => page.screenshot({ ...shotOpts, path: shotPath, type: 'jpeg', quality: 72 }));
       }
     } finally {
       if (drawMarks) {
@@ -306,10 +321,10 @@ export function createObserveHandlers(ctx) {
           await drawSomMarks(page, marks);
         }
       }
-      await capture(options);
+      await captureWithRetry(() => capture(options));
       if (statSync(path).size > MAX_SCREENSHOT_BYTES) {
         path = path.replace(/\.png$/i, '') + '.jpg';
-        await capture({ ...options, path, type: 'jpeg', quality: 70 });
+        await captureWithRetry(() => capture({ ...options, path, type: 'jpeg', quality: 70 }));
       }
     } finally {
       if (drawMarks && markCount > 0) {

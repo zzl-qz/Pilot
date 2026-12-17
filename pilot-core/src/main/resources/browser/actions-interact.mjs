@@ -1,7 +1,7 @@
 // DOM 交互处理器（鼠标、键盘、点击、表单、滚动、拖拽、粘贴与弹窗；从 browser-sidecar 拆出）。
 import { movePointerSmoothly, transactionalPaste } from './input-clipboard.mjs';
 import { createReceiptTracker, formatReceiptSummary } from './script-runner.mjs';
-import { ACTION_TIMEOUT_MS, DEFAULT_VIEWPORT, SENSITIVE_FIELD_PATTERN_SOURCE, elementMissing, healNote, normalizePointerCommand, parseBooleanValue, sensitiveMessage, sessionDiagnostics } from './sidecar-helpers.mjs';
+import { ACTION_TIMEOUT_MS, DEFAULT_VIEWPORT, SENSITIVE_FIELD_PATTERN_SOURCE, clickWithInterceptFallback, elementMissing, healNote, normalizePointerCommand, parseBooleanValue, sensitiveMessage, sessionDiagnostics } from './sidecar-helpers.mjs';
 
 export function createInteractHandlers(ctx) {
   const attachObserveAfter = (...a) => ctx.attachObserveAfter(...a);
@@ -119,17 +119,10 @@ export function createInteractHandlers(ctx) {
       await movePointerSmoothly(page, x, y, current, smoothPointerOptions(current, page)).catch(() => {});
     }
     const clickOpts = { timeout: ACTION_TIMEOUT_MS, button, clickCount };
-    if (hitPosition) clickOpts.position = hitPosition;
+    if (args.force === true) clickOpts.force = true;
+    if (hitPosition && !clickOpts.force) clickOpts.position = hitPosition;
     try {
-      await stopIfPageGone(page, async () => {
-        try {
-          await locator.click(clickOpts);
-        } catch (err) {
-          if (current.controlAborted || !hitPosition) throw err;
-          // 轻微布局偏移导致相对偏移点超时时，自动回退中心点击
-          await locator.click({ timeout: Math.min(ACTION_TIMEOUT_MS, 4000), button, clickCount });
-        }
-      }, current);
+      await stopIfPageGone(page, () => clickWithInterceptFallback(locator, clickOpts, current), current);
     } catch (error) {
       await receiptTracker.finish().catch(() => {});
       throw await elementMissing(error, args);
