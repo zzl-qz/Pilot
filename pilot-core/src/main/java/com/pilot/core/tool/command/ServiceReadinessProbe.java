@@ -164,6 +164,9 @@ final class ServiceReadinessProbe implements AutoCloseable {
             if (code >= 300 && code < 400) {
                 return evaluateRedirect(target, resp.headers().firstValue("Location").orElse("").strip(), code);
             }
+            if (code >= 400 && code < 500 && isBareRootPath(target.uri())) {
+                return ProbeResult.READY;
+            }
             return ProbeResult.notReady("HTTP " + code + " (" + target.uri() + ")");
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -175,6 +178,16 @@ final class ServiceReadinessProbe implements AutoCloseable {
             LOGGER.debug("HTTP 就绪探测暂未就绪（{}）：{}", target.uri(), e.getMessage());
             return ProbeResult.notReady(describeHttpError(target, e));
         }
+    }
+
+    /** 仅根路径（空路径或 "/" 且无显式查询串）时，4xx 说明 HTTP 服务已监听并可响应，无需死等超时。 */
+    static boolean isBareRootPath(URI uri) {
+        if (uri == null) {
+            return false;
+        }
+        String path = uri.getPath();
+        return (path == null || path.isEmpty() || "/".equals(path))
+            && (uri.getRawQuery() == null || uri.getRawQuery().isEmpty());
     }
 
     private static String describeHttpError(ValidatedReadyUrl target, Exception e) {

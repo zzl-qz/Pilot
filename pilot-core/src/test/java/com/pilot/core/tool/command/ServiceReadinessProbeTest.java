@@ -14,10 +14,12 @@ import java.net.ServerSocket;
 import java.net.SocketException;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
 
 import com.pilot.core.exec.OsSandbox;
+import com.sun.net.httpserver.HttpServer;
 
 class ServiceReadinessProbeTest {
 
@@ -115,5 +117,59 @@ class ServiceReadinessProbeTest {
         assertEquals("http://[::1]:8080/health", rewrittenV6.uri().toString());
 
         assertNull(ServiceLaunchPlanner.rewriteReadyUrlPort(orig, 0));
+    }
+
+    @Test
+    void treatsBareRoot4xxAsReadyWhileKeeping5xxAndExplicitPath404NotReady() throws IOException {
+        AtomicInteger rootStatus = new AtomicInteger(404);
+        AtomicInteger healthStatus = new AtomicInteger(404);
+        HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0);
+        server.createContext("/health", exchange -> {
+            exchange.sendResponseHeaders(healthStatus.get(), -1);
+            exchange.close();
+        });
+        server.createContext("/", exchange -> {
+            exchange.sendResponseHeaders(rootStatus.get(), -1);
+            exchange.close();
+        });
+        server.start();
+        int port = server.getAddress().getPort();
+        try (ServiceReadinessProbe probe = new ServiceReadinessProbe()) {
+            ServiceReadinessProbe.ValidatedReadyUrl bareRootSlash =
+                ServiceReadinessProbe.validateLoopbackReadyUrl("http://127.0.0.1:" + port + "/");
+            ServiceReadinessProbe.ValidatedReadyUrl bareRootEmpty =
+                ServiceReadinessProbe.validateLoopbackReadyUrl("http://127.0.0.1:" + port);
+            ServiceReadinessProbe.ValidatedReadyUrl explicitHealth =
+                ServiceReadinessProbe.validateLoopbackReadyUrl("http://127.0.0.1:" + port + "/health");
+
+            // 裸根路径返回 404 / 401（如 API 网关或鉴权控制台）应判定为 HTTP 服务就绪
+            rootStatus.set(404);
+            assertEquals(ServiceReadinessProbe.ProbeState.READY,
+                probe.probeHttpLoopback(bareRootSlash, 2_000L).state());
+            assertEquals(ServiceReadinessProbe.ProbeState.READY,
+                probe.probeHttpLoopback(bareRootEmpty, 2_000L).state());
+
+            rootStatus.set(401);
+            assertEquals(ServiceReadinessProbe.ProbeState.READY,
+                probe.probeHttpLoopback(bareRootSlash, 2_000L).state());
+
+            // 裸根路径返回 500 仍应判定为未就绪，继续重试
+            rootStatus.set(500);
+            ServiceReadinessProbe.ProbeResult root500 = probe.probeHttpLoopback(bareRootSlash, 2_000L);
+            assertEquals(ServiceReadinessProbe.ProbeState.NOT_READY, root500.state());
+            assertTrue(root500.reason().contains("HTTP 500"), root500.reason());
+
+            // 显式健康路径返回 404 必须仍判定为未就绪，返回 200 才就绪
+            healthStatus.set(404);
+            ServiceReadinessProbe.ProbeResult health404 = probe.probeHttpLoopback(explicitHealth, 2_000L);
+            assertEquals(ServiceReadinessProbe.ProbeState.NOT_READY, health404.state());
+            assertTrue(health404.reason().contains("HTTP 404"), health404.reason());
+
+            healthStatus.set(200);
+            assertEquals(ServiceReadinessProbe.ProbeState.READY,
+                probe.probeHttpLoopback(explicitHealth, 2_000L).state());
+        } finally {
+            server.stop(0);
+        }
     }
 }
