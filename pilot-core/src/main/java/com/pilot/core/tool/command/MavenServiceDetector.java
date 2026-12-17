@@ -153,7 +153,10 @@ final class MavenServiceDetector {
         String buildHint;
         if (!builtJar.isBlank()) {
             command = "java -jar " + relWorkdir + "/target/" + builtJar;
-            buildHint = "已构建 jar，重打: " + rootMvn + " -DskipTests install";
+            boolean staleJar = ServiceRecipeSupport.isBuiltJarStale(modDir, modDir.resolve("target").resolve(builtJar),
+                MAX_JAVA_SCAN_FILES);
+            buildHint =
+                (staleJar ? "检测到旧 jar（早于 pom.xml/源码），建议先重打: " : "已构建 jar，重打: ") + rootMvn + " -DskipTests install";
         } else if (springBoot) {
             command = rootMvn + " -pl " + relWorkdir + " -am spring-boot:run";
             buildHint = "构建前提: " + rootMvn + " -DskipTests install";
@@ -167,7 +170,9 @@ final class MavenServiceDetector {
         String readyPattern = springBoot ? SPRING_READY_LOG : EXEC_JAR_READY_LOG;
         String kind = springBoot ? "java-spring-boot" : "java-maven-app";
         String mgmtNote = cfg.managePort() > 0 ? "; managePort=" + cfg.managePort() : "";
-        String source = relWorkdir + "/pom.xml (maven multi-module, " + kind + "; " + buildHint + mgmtNote + ")";
+        String privilegedPortNote = cfg.port() > 0 && cfg.port() < 1024 ? "; 低端口(<1024)本机直启可改用高位端口" : "";
+        String source = relWorkdir + "/pom.xml (maven multi-module, " + kind + "; " + buildHint + mgmtNote
+            + privilegedPortNote + ")";
         int tier = classifyStartupTier(name, relWorkdir);
         return new MavenCandidate(name, kind, ".", command, cfg.port(), portEnv, readyUrl, readyPattern, source, tier,
             startupRoleLabel(tier), index);
@@ -405,11 +410,17 @@ final class MavenServiceDetector {
         if (Files.isSymbolicLink(targetDir) || !Files.isDirectory(targetDir)) {
             return "";
         }
-        if (!finalName.isBlank()) {
+        if (!finalName.isBlank() && !finalName.contains("${")) {
             Path preferred = targetDir.resolve(finalName + ".jar");
             if (isSafeRegularJar(realRoot, preferred)) {
                 return finalName + ".jar";
             }
+            Path shaded = targetDir.resolve(finalName + "-shaded.jar");
+            if (isSafeRegularJar(realRoot, shaded)) {
+                return finalName + "-shaded.jar";
+            }
+            // pom.xml 已显式声明固定 finalName，对应 jar 尚未生成时绝不回退到历史残留的旧 SNAPSHOT jar。
+            return "";
         }
         try (Stream<Path> list = Files.list(targetDir)) {
             List<String> jars = list.filter(p -> isSafeRegularJar(realRoot, p)).map(p -> p.getFileName().toString())

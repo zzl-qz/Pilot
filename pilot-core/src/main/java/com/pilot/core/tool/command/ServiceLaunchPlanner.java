@@ -38,6 +38,7 @@ final class ServiceLaunchPlanner {
     private static final Pattern HOST_PORT_TOKEN = Pattern.compile("^([^:\\s]+:)?(\\d{2,5})$");
     private static final List<Pattern> ACTUAL_PORT_PATTERNS = List.of(Pattern.compile(
         "(?i)listening\\s+on\\s+(?:https?://)?(?:0\\.0\\.0\\.0|127\\.0\\.0\\.1|localhost|\\[::\\]|\\[::1\\]):(\\d{1,5})\\b"),
+        Pattern.compile("(?i)Local:\\s+https?://(?:127\\.0\\.0\\.1|localhost|\\[::1\\]):(\\d{1,5})\\b"),
         Pattern.compile("(?i)Tomcat\\s+started\\s+on\\s+port(?:\\(s\\)|s)?:?\\s*(\\d{1,5})\\b"),
         Pattern.compile("(?i)Netty\\s+started\\s+on\\s+port(?:\\(s\\)|s)?:?\\s*(\\d{1,5})\\b"),
         Pattern.compile("(?i)started\\s+on\\s+port(?:\\(s\\)|s)?:?\\s*(\\d{1,5})\\b"));
@@ -204,14 +205,23 @@ final class ServiceLaunchPlanner {
         if (runserverIdx > 0 && containsToken(tokens, "manage.py")) {
             return rewriteDjangoRunserverPort(tokens, runserverIdx, port);
         }
-        if (CLI_PORT_FRAMEWORKS.contains(head)) {
-            return replaceOrAppendPortFlag(tokens, port, false);
+        if (CLI_PORT_FRAMEWORKS.contains(head) || ServiceRecipeSupport.isDirectViteScriptInvocation(tokens)) {
+            List<String> updated = replaceOrAppendPortFlag(tokens, port, false);
+            return ServiceRecipeSupport.isViteCommand(head, tokens)
+                ? ServiceRecipeSupport.ensureViteLoopbackHost(updated, "", false) : updated;
         }
         if (NODE_PACKAGE_MANAGERS.contains(head)) {
-            String scriptName = extractPackageScriptName(tokens);
-            if (scriptName != null && isCliPortNodeScript(workdir, scriptName)) {
+            int scriptIndex = packageScriptIndex(tokens);
+            String scriptName = scriptIndex >= 0 ? tokens.get(scriptIndex) : null;
+            String scriptBody = findCliPortNodeScriptBody(workdir, scriptName);
+            if (scriptBody != null) {
+                boolean isPnpm = "pnpm".equals(head) || "pnpm.cmd".equals(head);
+                List<String> normalized =
+                    isPnpm ? ServiceRecipeSupport.stripPnpmDoubleDash(tokens, scriptIndex) : tokens;
                 boolean needsDoubleDash = "npm".equals(head) || "npm.cmd".equals(head);
-                return replaceOrAppendPortFlag(tokens, port, needsDoubleDash);
+                List<String> updated = replaceOrAppendPortFlag(normalized, port, needsDoubleDash);
+                return ServiceRecipeSupport.invokesVite(scriptBody)
+                    ? ServiceRecipeSupport.ensureViteLoopbackHost(updated, scriptBody, needsDoubleDash) : updated;
             }
         }
         return tokens;
@@ -262,47 +272,48 @@ final class ServiceLaunchPlanner {
         return out;
     }
 
-    private static String extractPackageScriptName(List<String> tokens) {
+    private static int packageScriptIndex(List<String> tokens) {
         if (tokens.size() >= 3 && "run".equalsIgnoreCase(tokens.get(1))) {
-            return tokens.get(2);
+            return 2;
         }
         if (tokens.size() >= 2 && !tokens.get(1).startsWith("-") && !"exec".equalsIgnoreCase(tokens.get(1))
             && !"install".equalsIgnoreCase(tokens.get(1)) && !"test".equalsIgnoreCase(tokens.get(1))) {
-            return tokens.get(1);
+            return 1;
         }
-        return null;
+        return -1;
     }
 
     @SuppressWarnings("unchecked")
-    private static boolean isCliPortNodeScript(Path workdir, String scriptName) {
+    private static String findCliPortNodeScriptBody(Path workdir, String scriptName) {
         if (workdir == null || scriptName == null || scriptName.isBlank()) {
-            return false;
+            return null;
         }
         Path pkg = workdir.resolve("package.json");
         if (!Files.isRegularFile(pkg)) {
-            return false;
+            return null;
         }
         try {
             if (Files.size(pkg) > MAX_MANIFEST_BYTES) {
-                return false;
+                return null;
             }
             Map<String, Object> manifest =
                 Jsons.mapper().readValue(Files.readString(pkg, StandardCharsets.UTF_8), Map.class);
             if (manifest == null || !(manifest.get("scripts") instanceof Map<?, ?> scripts)) {
-                return false;
+                return null;
             }
             Object raw = scripts.get(scriptName);
-            String body = raw == null ? "" : String.valueOf(raw).strip().toLowerCase(Locale.ROOT);
+            String body = raw == null ? "" : String.valueOf(raw).strip();
+            String lower = body.toLowerCase(Locale.ROOT);
             for (String fw : CLI_PORT_FRAMEWORKS) {
-                if (Pattern.compile("(?i)(?:^|[\\s&;/\\\\])" + Pattern.quote(fw) + "(?:$|[\\s\"'])").matcher(body)
+                if (Pattern.compile("(?i)(?:^|[\\s&;/\\\\])" + Pattern.quote(fw) + "(?:$|[\\s\"'])").matcher(lower)
                     .find()) {
-                    return true;
+                    return body;
                 }
             }
-            return false;
+            return null;
         } catch (IOException | RuntimeException e) {
             LOG.debug("读取 package.json 判断 CLI 端口框架失败 ({}): {}", pkg, e.getMessage());
-            return false;
+            return null;
         }
     }
 

@@ -174,13 +174,18 @@ public final class ProjectServiceDetector {
         }
         String chosenName = selected.name();
         String chosenScript = selected.script();
-        String command = detectNodePackageManager(realRoot, dir, windows) + " run " + chosenName;
+        String packageManager = detectNodePackageManager(realRoot, dir, windows);
+        String command = packageManager + " run " + chosenName;
         NodeProfile profile = classifyNodeProfile(chosenName, chosenScript, collectDependencyNames(manifest));
         ServiceRecipeSupport.PortHint portHintObj =
             ServiceRecipeSupport.detectNodePortHint(realRoot, dir, manifest, chosenScript, profile.defaultPort());
         int effectivePort = portHintObj.port() > 0 ? portHintObj.port() : profile.defaultPort();
         String portEnv = nonBlankOr(portHintObj.portEnv(), DEFAULT_PORT_ENV);
-        String portHint = profile.cliPortFlag() ? "；支持 --port 覆盖端口" : "";
+        boolean isPnpm = "pnpm".equals(packageManager) || "pnpm.cmd".equals(packageManager);
+        String portHint = "";
+        if (profile.cliPortFlag()) {
+            portHint = isPnpm ? "；支持 --port 覆盖端口（pnpm 直接传参勿加 --）" : "；支持 --port 覆盖端口";
+        }
         String name = deriveServiceName(workdir, str(manifest.get("name")), profile.defaultName());
         return new DetectedService(name, profile.kind(), workdir, command, effectivePort, portEnv,
             loopbackReadyUrl(portEnv), profile.readyPattern(),

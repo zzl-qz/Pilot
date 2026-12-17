@@ -334,18 +334,18 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup, AutoCloseable 
 
     /** @param extraRoots 项目关联的其他文件夹：绝对路径可读写，相对路径仍按默认工作区 */
     public ToolRegistry registryFor(String workspace, List<Path> extraRoots, PlanSink planSink) {
-        return create(resolve(workspace), planSink, extraRoots, currentSession.get(), currentWriteGuard.get());
+        return create(resolve(workspace), planSink, extraRoots, currentSession.get(), currentWriteGuard.get(), true);
     }
 
     /** 带会话 ID 的工具集，让 ask_user 等交互等待与具体会话绑定。 */
     public ToolRegistry registryFor(String workspace, List<Path> extraRoots, PlanSink planSink, String sessionId) {
-        return create(resolve(workspace), planSink, extraRoots, sessionId, null);
+        return create(resolve(workspace), planSink, extraRoots, sessionId, null, true);
     }
 
     /** 带动态写前守卫（用于跨会话协同路径认领校验）的会话级工具集。 */
     public ToolRegistry registryFor(String workspace, List<Path> extraRoots, PlanSink planSink, String sessionId,
         PathValidator.WriteGuard writeGuard) {
-        return create(resolve(workspace), planSink, extraRoots, sessionId, writeGuard);
+        return create(resolve(workspace), planSink, extraRoots, sessionId, writeGuard, true);
     }
 
     /** 只在构建这一次工具表时有效，用完要清掉。 */
@@ -462,7 +462,8 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup, AutoCloseable 
         boolean isolatedSnapshots, PathValidator.WriteGuard writeGuard, BooleanSupplier sandboxEnabled) {
         AgentScope view = scope == null ? AgentScope.readOnly(List.of(), List.of()) : scope;
         Path root = resolve(workspace);
-        PathValidator validator = new PathValidator(root, extraRoots == null ? List.of() : extraRoots, view);
+        PathValidator validator = new PathValidator(root, extraRoots == null ? List.of() : extraRoots, view)
+            .withReadOnlyRoots(properties == null ? List.of() : properties.readOnlyRootPaths());
         if (writeGuard != null) {
             validator = validator.withWriteGuard(writeGuard);
         }
@@ -533,21 +534,17 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup, AutoCloseable 
     }
 
     private ToolRegistry create(Path root, PlanSink planSink) {
-        return create(root, planSink, List.of(), "", null);
+        return create(root, planSink, List.of(), "", null, true);
     }
 
     private ToolRegistry create(Path root, PlanSink planSink, List<Path> extraRoots, String sessionId) {
-        return create(root, planSink, extraRoots, sessionId, null);
-    }
-
-    private ToolRegistry create(Path root, PlanSink planSink, List<Path> extraRoots, String sessionId,
-        PathValidator.WriteGuard writeGuard) {
-        return create(root, planSink, extraRoots, sessionId, writeGuard, true);
+        return create(root, planSink, extraRoots, sessionId, null, true);
     }
 
     private ToolRegistry create(Path root, PlanSink planSink, List<Path> extraRoots, String sessionId,
         PathValidator.WriteGuard writeGuard, boolean cacheWorkspaceResources) {
-        PathValidator validator = new PathValidator(root, extraRoots);
+        PathValidator validator = new PathValidator(root, extraRoots)
+            .withReadOnlyRoots(properties == null ? List.of() : properties.readOnlyRootPaths());
         if (writeGuard != null) {
             validator = validator.withWriteGuard(writeGuard);
         }

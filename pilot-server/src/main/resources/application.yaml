@@ -97,6 +97,7 @@ pilot:
     # off 完全不注入。工作区指纹没变时复用上次生成的正文，不重复跑 git。
     repository-brief: ${PILOT_AGENT_REPOSITORY_BRIEF:full}
     # 工具能碰到的根目录，默认是进程工作目录。建议显式指到项目根
+    # 如需跨仓库只读参考，可通过 PILOT_AGENT_READ_ONLY_ROOTS（或 -Dpilot.agent.read-only-roots）配置分号/逗号分隔的只读目录清单
     workspace: ${PILOT_WORKSPACE:${user.dir}}
     # 单轮步数上限，只当事故熔断。触顶后界面可以继续接着跑
     # 默认值由 AgentProperties 提供，可用 PILOT_AGENT_MAX_STEPS 覆盖。

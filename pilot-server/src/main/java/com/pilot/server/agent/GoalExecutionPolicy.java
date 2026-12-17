@@ -344,7 +344,7 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
         if (!allowEditNudge.getAsBoolean()) {
             return null;
         }
-        InvestigationTracker.Nudge nudge = investigation.nextNudge(researchOnlyGoal());
+        InvestigationTracker.Nudge nudge = investigation.nextNudge(researchOnlyGoal(), serviceOpsGoal());
         if (nudge == null) {
             return null;
         }
@@ -1624,6 +1624,26 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
         return GoalIntent.isResearchOnly(current.originalGoal());
     }
 
+    boolean serviceOpsGoal() {
+        if (researchOnlyGoal()) {
+            return false;
+        }
+        TaskControlService.TaskContract current = task();
+        if (current == null) {
+            return false;
+        }
+        if (!current.corrections().isEmpty()) {
+            String latest = current.corrections().getLast();
+            if (GoalIntent.looksLikeAction(latest)) {
+                return false;
+            }
+            if (GoalIntent.isServiceOpsGoal(latest)) {
+                return true;
+            }
+        }
+        return GoalIntent.isServiceOpsGoal(current.originalGoal());
+    }
+
     private String meaningfulProgress(List<TaskControlService.Evidence> evidence) {
         boolean researchOnly = researchOnlyGoal();
         String material =
@@ -1639,7 +1659,7 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
             Set<String> restored = restoredInCurrentRun();
             var digest = Sha256.newDigest();
             for (String name : changedPaths) {
-                if (isRestoredCurrentRunPath(name, restored)) {
+                if (isRestoredCurrentRunPath(name, restored) || isEphemeralRuntimePath(name)) {
                     continue;
                 }
                 Path file = root.resolve(name).normalize();
@@ -1667,6 +1687,12 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
         } catch (RuntimeException ignored) {
             return Set.of();
         }
+    }
+
+    private boolean isEphemeralRuntimePath(String path) {
+        return !inheritedChangedPaths.contains(path)
+            && (com.pilot.core.quality.VerificationCheck.isLocalRuntimeConfigPath(path)
+                || com.pilot.core.quality.VerificationCheck.scratchToken(path) != null);
     }
 
     private boolean isRestoredCurrentRunPath(String path, Set<String> restored) {

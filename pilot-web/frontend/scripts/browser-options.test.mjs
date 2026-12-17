@@ -11,6 +11,9 @@ const win = chromeCandidates({
 assert.ok(win.includes('C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'), win.join('\n'));
 assert.ok(win.includes('C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe'), win.join('\n'));
 assert.ok(win.includes('C:\\Users\\me\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe'), win.join('\n'));
+assert.ok(win.includes('C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe'), win.join('\n'));
+assert.ok(win.indexOf('C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe')
+  < win.indexOf('C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe'));
 
 const mac = chromeCandidates({ platform: 'darwin', env: {} });
 assert.equal(mac[0], '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome');

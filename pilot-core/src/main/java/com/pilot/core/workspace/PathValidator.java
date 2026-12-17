@@ -6,6 +6,7 @@ import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
@@ -31,6 +32,7 @@ public final class PathValidator {
 
     private final Path root;
     private final List<Path> roots;
+    private final List<Path> readOnlyRoots;
     private final AgentScope scope;
     private final WriteGuard writeGuard;
 
@@ -64,19 +66,42 @@ public final class PathValidator {
         }
         this.scope = scope;
         this.roots = RealPaths.visible(this.root, extraRoots, true);
+        this.readOnlyRoots = List.of();
         this.writeGuard = writeGuard;
     }
 
-    private PathValidator(Path root, List<Path> roots, AgentScope scope, WriteGuard writeGuard, boolean resolved) {
+    private PathValidator(Path root, List<Path> roots, List<Path> readOnlyRoots, AgentScope scope,
+        WriteGuard writeGuard, boolean resolved) {
         this.root = root;
         this.roots = roots;
+        this.readOnlyRoots = readOnlyRoots;
         this.scope = scope;
         this.writeGuard = writeGuard;
     }
 
     /** 附加写前动态守卫，返回共享同一根边界的新校验器。 */
     public PathValidator withWriteGuard(WriteGuard guard) {
-        return new PathValidator(this.root, this.roots, this.scope, guard, true);
+        return new PathValidator(this.root, this.roots, this.readOnlyRoots, this.scope, guard, true);
+    }
+
+    /**
+     * 附加受控的外部只读参考目录：允许绝对路径读取/搜索，但 {@link #resolveWritable} 严格拒绝写入且不计入 {@link #roots()}。
+     *
+     * <p>示例：{@code PathValidator validator = new PathValidator(workspace).withReadOnlyRoots(List.of(referenceDir));}
+     */
+    public PathValidator withReadOnlyRoots(List<Path> extraReadOnlyRoots) {
+        if (extraReadOnlyRoots == null || extraReadOnlyRoots.isEmpty()) {
+            return this;
+        }
+        List<Path> resolved = new ArrayList<>(this.readOnlyRoots);
+        for (Path candidate : extraReadOnlyRoots) {
+            Path real = candidate == null ? null : RealPaths.directory(candidate);
+            if (real == null || isUnderAny(real, this.roots) || isUnderAny(real, resolved)) {
+                continue;
+            }
+            resolved.add(real);
+        }
+        return new PathValidator(this.root, this.roots, List.copyOf(resolved), this.scope, this.writeGuard, true);
     }
 
     public Path root() {
@@ -86,6 +111,11 @@ public final class PathValidator {
     /** 本次运行可见可写的全部根：默认工作区在前，其余项目文件夹在后。 */
     public List<Path> roots() {
         return roots;
+    }
+
+    /** 受控的外部只读参考目录（仅允许读/搜，严禁写入）。 */
+    public List<Path> readOnlyRoots() {
+        return readOnlyRoots;
     }
 
     public AgentScope scope() {
@@ -115,7 +145,7 @@ public final class PathValidator {
     public Path resolve(String rawPath) {
         ParsedCandidate candidate = parseCandidate(rawPath);
         Path resolved = canonical(candidate.path(), candidate.value());
-        Checks.isTrue(resolved.startsWith(boundFor(resolved)),
+        Checks.isTrue(resolved.startsWith(boundFor(resolved, true)),
             () -> new WorkspaceViolationException("路径超出工作区: " + candidate.value()));
         // 额外目录的展示形式是绝对路径，子 Agent 白名单里没有它，等于继续对子 Agent 关闭。
         enforceScope(resolved);
@@ -141,7 +171,8 @@ public final class PathValidator {
         }
         Path realParent = canonical(parent, candidate.value());
         Path leafPath = realParent.resolve(leaf).normalize();
-        Checks.isTrue(realParent.startsWith(boundFor(realParent)) && leafPath.startsWith(boundFor(leafPath)),
+        Checks.isTrue(
+            realParent.startsWith(boundFor(realParent, true)) && leafPath.startsWith(boundFor(leafPath, true)),
             () -> new WorkspaceViolationException("路径超出工作区: " + candidate.value()));
         enforceScope(leafPath);
         return checkWritable(leafPath);
@@ -168,18 +199,18 @@ public final class PathValidator {
     }
 
     private Path checkWritable(Path resolved) {
-        Path owningBound = boundFor(resolved);
-        if (resolved.startsWith(owningBound)) {
-            Path relative = owningBound.relativize(resolved);
-            for (int i = 0; i < relative.getNameCount(); i++) {
-                String segment = relative.getName(i).toString();
-                Checks.isTrue(!segment.equalsIgnoreCase(".git") && !segment.equalsIgnoreCase(".pilot"),
-                    () -> new WorkspaceViolationException("禁止写入工作区的 .git 或 .pilot 受保护目录"));
-            }
+        Path owningBound = boundFor(resolved, false);
+        Checks.isTrue(resolved.startsWith(owningBound),
+            () -> new WorkspaceViolationException("路径位于只读参考目录，禁止写入: " + display(resolved)));
+        Path relative = owningBound.relativize(resolved);
+        for (int i = 0; i < relative.getNameCount(); i++) {
+            String segment = relative.getName(i).toString();
+            Checks.isTrue(!segment.equalsIgnoreCase(".git") && !segment.equalsIgnoreCase(".pilot"),
+                () -> new WorkspaceViolationException("禁止写入工作区的 .git 或 .pilot 受保护目录"));
         }
-        String relative = display(resolved);
-        Checks.isTrue(scope == null || ".".equals(relative) || scope.allowsWritePath(relative),
-            () -> new WorkspaceViolationException(scope.writeDenialHint(relative)));
+        String displayRelative = display(resolved);
+        Checks.isTrue(scope == null || ".".equals(displayRelative) || scope.allowsWritePath(displayRelative),
+            () -> new WorkspaceViolationException(scope.writeDenialHint(displayRelative)));
         if (writeGuard != null) {
             writeGuard.checkWrite(resolved);
         }
@@ -187,7 +218,7 @@ public final class PathValidator {
     }
 
     /** 候选路径落在哪个可见根上：命中多个时取更具体的那个，都不命中时交给默认根统一报越界。 */
-    private Path boundFor(Path candidate) {
+    private Path boundFor(Path candidate, boolean includeReadOnly) {
         Path match = root;
         int best = -1;
         for (Path bound : roots) {
@@ -196,7 +227,19 @@ public final class PathValidator {
                 best = bound.getNameCount();
             }
         }
+        if (includeReadOnly) {
+            for (Path bound : readOnlyRoots) {
+                if (candidate.startsWith(bound) && bound.getNameCount() > best) {
+                    match = bound;
+                    best = bound.getNameCount();
+                }
+            }
+        }
         return match;
+    }
+
+    private static boolean isUnderAny(Path candidate, List<Path> bases) {
+        return bases.stream().anyMatch(candidate::startsWith);
     }
 
     /**

@@ -131,6 +131,11 @@ public final class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesToo
             }
         }
         if (hits.isEmpty()) {
+            String skippedSegment = findSkippedDirectorySegment(rawPath, normalized);
+            if (skippedSegment != null) {
+                return "没有匹配的文件: " + pattern + "（提示：glob_files 默认跳过 " + skippedSegment
+                    + " 等构建/依赖目录及 .gitignore 忽略项；如需检查构建产物或依赖，请直接用 list_dir 指定该目录或运行命令核对）";
+            }
             return "没有匹配的文件: " + pattern;
         }
         hits.sort(Comparator.comparingLong(Hit::modified).reversed().thenComparing(Hit::path));
@@ -153,6 +158,17 @@ public final class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesToo
             out.append("\n… 目录过大，只扫描了前 ").append(MAX_VISITED).append(" 个文件");
         }
         return out.toString();
+    }
+
+    private static String findSkippedDirectorySegment(String rawPath, String normalizedPattern) {
+        String combined =
+            (rawPath == null || rawPath.isBlank() ? "" : rawPath.replace('\\', '/') + "/") + normalizedPattern;
+        for (String segment : combined.split("/")) {
+            if (!segment.isEmpty() && SearchTool.SKIPPED_DIRECTORIES.contains(segment)) {
+                return segment;
+            }
+        }
+        return null;
     }
 
     private boolean tryNativeGlobFiles(Path base, String globPattern, Pattern compiled,

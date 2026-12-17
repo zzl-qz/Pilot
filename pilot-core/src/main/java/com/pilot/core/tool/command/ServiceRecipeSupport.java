@@ -16,6 +16,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -61,6 +62,8 @@ final class ServiceRecipeSupport {
         Pattern.compile("(?:\\.listen\\(\\s*|\\b(?:DEFAULT_)?PORT\\s*=\\s*|\\bport\\s*:\\s*)(\\d{2,5})\\b");
     private static final Pattern DOTENV_PORT_LINE =
         Pattern.compile("(?m)^\\s*([A-Z][A-Z0-9_]*PORT[A-Z0-9_]*)\\s*=\\s*['\"]?(\\d{2,5})['\"]?\\s*$");
+    private static final Pattern SCRIPT_HOST_FLAG = Pattern.compile("(?i)(?:^|\\s)(?:--host(?:=|\\s|$)|-H(?:\\s|$))");
+    private static final Pattern SCRIPT_VITE_TOKEN = Pattern.compile("(?i)(?:^|[\\s&;/\\\\])vite(?:$|[\\s\"'])");
 
     record NodeScriptSelection(String name, String script) {
     }
@@ -405,6 +408,97 @@ final class ServiceRecipeSupport {
             LOG.debug("读取 Node 端口探测候选文件失败 ({}): {}", candidate, e.getMessage());
             return "";
         }
+    }
+
+    /** 剥离 pnpm 脚本后的裸 `--` 分隔符，避免 pnpm v10 原样透传给 vite/next 导致后续参数失效。 */
+    static List<String> stripPnpmDoubleDash(List<String> tokens, int scriptIndex) {
+        int separatorIndex = scriptIndex >= 0 ? scriptIndex + 1 : -1;
+        if (separatorIndex <= 0 || separatorIndex >= tokens.size() - 1 || !"--".equals(tokens.get(separatorIndex))) {
+            return tokens;
+        }
+        List<String> result = new ArrayList<>(tokens.size() - 1);
+        result.addAll(tokens.subList(0, separatorIndex));
+        result.addAll(tokens.subList(separatorIndex + 1, tokens.size()));
+        return result;
+    }
+
+    /** Vite 未显式指定 --host 时补齐 --host 127.0.0.1，避免 Windows/Node 仅绑定 ::1 导致 127.0.0.1 探活失败。 */
+    static List<String> ensureViteLoopbackHost(List<String> tokens, String scriptBody, boolean insertDoubleDash) {
+        if (hasHostFlag(tokens) || hasHostFlagInScript(scriptBody)) {
+            return tokens;
+        }
+        List<String> result = new ArrayList<>(tokens);
+        if (insertDoubleDash && !result.contains("--")) {
+            result.add("--");
+        }
+        result.add("--host");
+        result.add("127.0.0.1");
+        return result;
+    }
+
+    static boolean isDirectViteScriptInvocation(List<String> tokens) {
+        if (tokens.size() < 2) {
+            return false;
+        }
+        String head = CommandPolicy.leaf(tokens.getFirst()).toLowerCase(Locale.ROOT);
+        if (!"node".equals(head) && !"node.exe".equals(head)) {
+            return false;
+        }
+        String entry = tokens.get(1).replace('\\', '/').toLowerCase(Locale.ROOT);
+        return entry.endsWith("/vite/bin/vite.js") || entry.endsWith("/vite.js");
+    }
+
+    static boolean isViteCommand(String head, List<String> tokens) {
+        return "vite".equals(head) || "vite.cmd".equals(head) || isDirectViteScriptInvocation(tokens);
+    }
+
+    static boolean invokesVite(String scriptBody) {
+        return scriptBody != null && SCRIPT_VITE_TOKEN.matcher(scriptBody).find();
+    }
+
+    /** 检查已构建 JAR 是否明显早于模块 pom.xml 或 src/main 源码，避免把陈旧产物报成已就绪构件。 */
+    static boolean isBuiltJarStale(Path modDir, Path jarFile, int maxSourceScanFiles) {
+        try {
+            long jarMillis = Files.getLastModifiedTime(jarFile).toMillis();
+            Path pomFile = modDir.resolve("pom.xml");
+            if (Files.isRegularFile(pomFile) && Files.getLastModifiedTime(pomFile).toMillis() - jarMillis > 1_000L) {
+                return true;
+            }
+            Path srcMain = modDir.resolve("src/main");
+            if (!Files.isDirectory(srcMain)) {
+                return false;
+            }
+            try (Stream<Path> walk = Files.walk(srcMain, 6)) {
+                return walk.filter(Files::isRegularFile).limit(maxSourceScanFiles)
+                    .anyMatch(sourceFile -> isFileNewerThan(sourceFile, jarMillis));
+            }
+        } catch (IOException ioError) {
+            LOG.debug("检查 JAR 新鲜度失败 ({}): {}", jarFile, ioError.getMessage());
+            return false;
+        }
+    }
+
+    private static boolean isFileNewerThan(Path file, long baselineMillis) {
+        try {
+            return Files.getLastModifiedTime(file).toMillis() - baselineMillis > 1_000L;
+        } catch (IOException ioError) {
+            LOG.debug("跳过不可读取修改时间的源文件 ({}): {}", file, ioError.getMessage());
+            return false;
+        }
+    }
+
+    private static boolean hasHostFlag(List<String> tokens) {
+        for (int i = 1; i < tokens.size(); i++) {
+            String token = tokens.get(i);
+            if ("--host".equals(token) || "-H".equals(token) || token.startsWith("--host=")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasHostFlagInScript(String scriptBody) {
+        return scriptBody != null && !scriptBody.isBlank() && SCRIPT_HOST_FLAG.matcher(scriptBody).find();
     }
 
     private static String str(Object value) {

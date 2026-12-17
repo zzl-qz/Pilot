@@ -311,4 +311,13 @@ class VerificationCheckTest {
         assertEquals(VerificationCheck.Kind.BUILD, VerificationCheck.classifyCommand("cargo test --no-run"));
         assertEquals(VerificationCheck.Kind.TEST, VerificationCheck.classifyCommand("mvn test -DskipTests=false"));
     }
+
+    @Test
+    void treatsLocalRuntimeConfigDirsAsNonVerifiableWithoutMarkingAsScratch() {
+        assertTrue(VerificationCheck.isLocalRuntimeConfigPath(".local-run/gateway/config/rover-gateway.yml"));
+        assertTrue(VerificationCheck.isLocalRuntimeConfigPath(".pilot-run-dev/application.yml"));
+        assertFalse(VerificationCheck.isLocalRuntimeConfigPath("config/application.yml"));
+        assertFalse(VerificationCheck.isVerifiableFile(".local-run/gateway/config/rover-gateway.yml"));
+        assertEquals(null, VerificationCheck.scratchToken(".local-run/gateway/config/rover-gateway.yml"));
+    }
 }

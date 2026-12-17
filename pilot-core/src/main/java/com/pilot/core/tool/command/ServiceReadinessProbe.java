@@ -134,8 +134,10 @@ final class ServiceReadinessProbe implements AutoCloseable {
     private final HttpClient httpClient;
 
     ServiceReadinessProbe() {
-        this.httpClient = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER)
-            .proxy(ProxySelector.of(null)).connectTimeout(Duration.ofMillis(HTTP_PROBE_TIMEOUT_MS)).build();
+        // 本机明文回环探活锁定 HTTP/1.1，避免 Java HttpClient 默认发 h2c 升级请求导致 Vite/Node 等纯 HTTP/1.1 服务挂起超时。
+        this.httpClient =
+            HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).followRedirects(HttpClient.Redirect.NEVER)
+                .proxy(ProxySelector.of(null)).connectTimeout(Duration.ofMillis(HTTP_PROBE_TIMEOUT_MS)).build();
     }
 
     ProbeResult evaluateOnce(CommandTaskManager taskManager, String sessionId, String taskId, ProbeSpec spec,

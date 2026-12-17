@@ -1190,15 +1190,17 @@ class CompletionGateTest {
         assertEquals(CompletionGate.HaltKind.VERIFICATION_FAILED, oscHalt.haltKind());
         assertTrue(oscHalt.reason().contains("乒乓震荡环"), oscHalt.reason());
 
-        // 3. 通过 withConvergenceGuards 可独立注入 E2E 守卫确定性时钟并触发墙钟熔断
+        // 3. 通过 withConvergenceGuards 可独立注入 E2E 守卫确定性时钟：首次失败启动计时不误熔断，跨墙钟上限后的第二次失败立即熔断
         AtomicLong nanos = new AtomicLong(0L);
         CompletionGate timedGate = new CompletionGate(true, "修复接口", LintGate.disabled(), false, false)
             .withConvergenceGuards(new ConvergenceGuard(),
                 new ConvergenceGuard(ConvergenceGuard.Config.forGate(2, 10, 2_000L), nanos::get));
         timedGate.recordOutcome(changed, List.of());
         timedGate.recordOutcome(List.of(), unitPassed);
+        timedGate.recordE2eOutcome(false, "E2E 超时 #1", "e2e:timeout-1");
+        assertEquals(ConvergenceGuard.Reason.CONTINUE, timedGate.lastConvergenceVerdict().reason());
         nanos.addAndGet(TimeUnit.MILLISECONDS.toNanos(3_000L));
-        timedGate.recordE2eOutcome(false, "E2E 超时", "e2e:timeout");
+        timedGate.recordE2eOutcome(false, "E2E 超时 #2", "e2e:timeout-2");
         assertEquals(ConvergenceGuard.Reason.WALL_CLOCK_EXCEEDED, timedGate.lastConvergenceVerdict().reason());
         CompletionGate.Nudge clockHalt = timedGate.evaluate(changed, unitPassed, List.of(), List.of());
         assertNotNull(clockHalt);

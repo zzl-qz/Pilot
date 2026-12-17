@@ -180,7 +180,7 @@ public final class VerificationCheck {
         }
         if (normalized.isEmpty() || normalized.startsWith(".pilot/workflows/")
             || normalized.contains("/.pilot/workflows/") || normalized.startsWith(".pilot/e2e/")
-            || normalized.contains("/.pilot/e2e/")) {
+            || normalized.contains("/.pilot/e2e/") || isLocalRuntimeConfigPath(normalized)) {
             return false;
         }
         int slash = normalized.lastIndexOf('/');
@@ -221,6 +221,24 @@ public final class VerificationCheck {
      */
     public static String scratchToken(String rawPath) {
         return FileNames.scratchToken(rawPath);
+    }
+
+    /**
+     * 判断路径是否位于本地运行期临时配置目录（如 {@code .local-run/}、{@code .pilot-run/}）：
+     * 这些目录承载本地启动覆盖配置而非仓库源码，不应触发代码验证过期（{@code CHECKS_STALE}）也不应被强制删除。
+     */
+    public static boolean isLocalRuntimeConfigPath(String rawPath) {
+        if (rawPath == null || rawPath.isBlank()) {
+            return false;
+        }
+        String normalized = rawPath.strip().replace('\\', '/').toLowerCase(Locale.ROOT);
+        for (String segment : normalized.split("/")) {
+            if (segment.equals(".local-run") || segment.startsWith(".local-run-") || segment.equals(".local_run")
+                || segment.equals(".pilot-run") || segment.startsWith(".pilot-run-")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** 是否属于可发布交付的独立文档/可视化成果（而非工程源码）。 */

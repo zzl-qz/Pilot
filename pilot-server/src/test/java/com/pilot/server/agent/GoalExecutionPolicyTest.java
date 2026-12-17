@@ -30,6 +30,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import com.pilot.core.browser.BrowserEvidenceRecord;
+import com.pilot.core.flow.GoalIntent;
 import com.pilot.core.loop.ExecutionPolicy;
 import com.pilot.core.loop.ToolExecutor;
 import com.pilot.core.message.Message;
@@ -2035,5 +2036,28 @@ class GoalExecutionPolicyTest {
             "{\"title\":\"购物车\",\"consoleErrors\":[],\"networkErrors\":[]}", null, null));
         assertNull(policy.review(history, Set.of(), List.of()));
         assertEquals("VERIFIED", tasks.load("s").execution().phase());
+    }
+
+    @Test
+    void localRuntimeConfigWritesAfterBuildDoNotMarkServiceStartupRunStale() throws Exception {
+        tasks.start("s", "帮我启动起来", List.of(), List.of());
+        var policy = policy((messages, tools) -> fail("no extra model call"), 20);
+        policy.beforeRequest(history);
+        assertTrue(policy.serviceOpsGoal(), "纯启动项目请求应识别为服务运维任务");
+
+        check(policy, "mvn -B -ntp -DskipTests install", ".", 0);
+
+        Path runtimeConfig = root.resolve(".local-run/gateway/config/rover-gateway.yml");
+        Files.createDirectories(runtimeConfig.getParent());
+        Files.writeString(runtimeConfig, "rover:\n  gateway:\n    port: 8080\n");
+        observe(policy, "edit_file", ".local-run/gateway/config/rover-gateway.yml", "created", null);
+
+        assertNull(policy.review(history, Set.of(".local-run/gateway/config/rover-gateway.yml"), List.of()));
+        assertEquals("CHECKS_PASSED", tasks.load("s").execution().phase(),
+            "新建 .local-run 本地运行覆盖配置不应把已通过的 Maven 构建误判为 CHECKS_STALE");
+        assertTrue(GoalIntent.isServiceOpsGoal("帮我启动起来"));
+        assertTrue(GoalIntent.isServiceOpsGoal("start the server locally"));
+        assertFalse(GoalIntent.isServiceOpsGoal("修复启动报错"));
+        assertFalse(GoalIntent.isServiceOpsGoal("为什么启动失败"));
     }
 }

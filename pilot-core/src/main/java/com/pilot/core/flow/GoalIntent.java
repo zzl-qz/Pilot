@@ -40,6 +40,14 @@ public final class GoalIntent {
         "流程", "审查", "评估", "调研", "研究", "看一下", "读一下", "哪些", "对比", "定位");
     private static final List<String> RESEARCH_HINTS_EN =
         List.of("explain", "analyze", "analyse", "research", "review", "how does", "why", "walk through");
+    private static final List<String> SERVICE_OPS_HINTS =
+        List.of("启动", "跑起来", "运行起来", "拉起", "重启", "停止服务", "停掉服务", "起服务", "起一下", "把服务", "把项目跑", "部署到本地");
+    private static final List<String> SERVICE_OPS_HINTS_EN =
+        List.of("start the ", "start server", "start service", "start app", "boot ", "run the app", "run the server",
+            "run the project", "bring up", "spin up", "launch the ", "restart ");
+    private static final List<String> DIAGNOSTIC_HINTS = List.of("报错", "异常", "失败", "为什么", "怎么", "排查", "慢");
+    private static final List<String> DIAGNOSTIC_HINTS_EN =
+        List.of("error", "exception", "fail", "why", "debug", "slow");
 
     private GoalIntent() {
     }
@@ -91,5 +99,21 @@ public final class GoalIntent {
             return true;
         }
         return looksLikeResearch(goal) && !hasActionVerb(goal);
+    }
+
+    /** 判断目标是否属于纯本地服务构建/启动/重启/停止等运维动作（不含修改源码或排查报错意图）。 */
+    public static boolean isServiceOpsGoal(String goal) {
+        if (goal == null || goal.isBlank() || isExplicitReadOnly(goal) || hasActionVerb(goal)) {
+            return false;
+        }
+        String lower = goal.toLowerCase(Locale.ROOT);
+        boolean mentionsOps = SERVICE_OPS_HINTS.stream().anyMatch(goal::contains)
+            || SERVICE_OPS_HINTS_EN.stream().anyMatch(lower::contains);
+        if (!mentionsOps) {
+            return false;
+        }
+        boolean diagnostic = DIAGNOSTIC_HINTS.stream().anyMatch(goal::contains)
+            || DIAGNOSTIC_HINTS_EN.stream().anyMatch(lower::contains);
+        return !diagnostic;
     }
 }

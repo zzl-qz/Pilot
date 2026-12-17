@@ -133,4 +133,16 @@ class GlobFilesToolTest {
         assertFalse(hits.contains("ai/Exclude.java"), hits);
         assertFalse(hits.contains(".env"), hits);
     }
+
+    @Test
+    void explainsSkippedBuildDirectoryWhenExplicitlyQueriedWithNoMatch() throws IOException {
+        file("target/app.jar", 1_000);
+        GlobFilesTool tool = new GlobFilesTool(new PathValidator(workspace));
+
+        String result = tool.execute(Map.of("pattern", "**/target/*.jar"));
+
+        assertTrue(result.startsWith("没有匹配的文件: **/target/*.jar"), result);
+        assertTrue(result.contains("默认跳过 target"), result);
+        assertTrue(result.contains("list_dir"), result);
+    }
 }

@@ -6,15 +6,21 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.net.BindException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.SocketException;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
 
@@ -92,10 +98,12 @@ class ServiceReadinessProbeTest {
                 2026-12-17 INFO Netty started on port 9091
                 2026-12-17 INFO Custom service started on ports: 7070
                 2026-12-17 INFO IPv6 server listening on [::]:8443
+                  ➜  Local:   http://localhost:5173/
+                  ➜  Local:   http://127.0.0.1:3001/
                 """.formatted(protectedPort);
 
             List<Integer> ports = ServiceLaunchPlanner.extractBoundPorts(logs);
-            assertEquals(List.of(80, 8443, 8082, 9091, 7070), ports);
+            assertEquals(List.of(80, 8443, 5173, 3001, 8082, 9091, 7070), ports);
         } finally {
             OsSandbox.unprotectLocalPort(protectedPort);
         }
@@ -170,6 +178,44 @@ class ServiceReadinessProbeTest {
                 probe.probeHttpLoopback(explicitHealth, 2_000L).state());
         } finally {
             server.stop(0);
+        }
+    }
+
+    @Test
+    void usesHttp11WithoutH2cUpgradeForPlaintextLoopbackReadinessProbe() throws Exception {
+        AtomicReference<String> requestLine = new AtomicReference<>("");
+        AtomicBoolean sawUpgradeHeader = new AtomicBoolean(false);
+        try (ServerSocket server = new ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))) {
+            int port = server.getLocalPort();
+            Thread acceptThread = Thread.ofVirtual().start(() -> {
+                try (Socket client = server.accept();
+                    BufferedReader reader =
+                        new BufferedReader(new InputStreamReader(client.getInputStream(), StandardCharsets.US_ASCII));
+                    OutputStream output = client.getOutputStream()) {
+                    String line = reader.readLine();
+                    requestLine.set(line == null ? "" : line);
+                    while (line != null && !line.isEmpty()) {
+                        line = reader.readLine();
+                        if (line != null && line.toLowerCase().startsWith("upgrade:")) {
+                            sawUpgradeHeader.set(true);
+                        }
+                    }
+                    String response = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK";
+                    output.write(response.getBytes(StandardCharsets.US_ASCII));
+                    output.flush();
+                } catch (IOException ioError) {
+                    requestLine.set("ERR:" + ioError.getMessage());
+                }
+            });
+            try (ServiceReadinessProbe probe = new ServiceReadinessProbe()) {
+                ServiceReadinessProbe.ValidatedReadyUrl target =
+                    ServiceReadinessProbe.validateLoopbackReadyUrl("http://127.0.0.1:" + port + "/");
+                ServiceReadinessProbe.ProbeResult result = probe.probeHttpLoopback(target, 2_000L);
+                acceptThread.join(2_000L);
+                assertEquals(ServiceReadinessProbe.ProbeState.READY, result.state(), result.reason());
+                assertTrue(requestLine.get().endsWith("HTTP/1.1"), requestLine.get());
+                assertFalse(sawUpgradeHeader.get(), "回环明文探活不应携带 h2c Upgrade 头");
+            }
         }
     }
 }

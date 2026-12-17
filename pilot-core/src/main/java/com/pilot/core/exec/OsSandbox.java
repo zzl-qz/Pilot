@@ -202,9 +202,19 @@ public final class OsSandbox {
                 : (Files.isExecutable(Path.of("/usr/bin/sandbox-exec")) ? "macOS Seatbelt 就绪"
                     : "macOS 未检测到原生沙箱（pilot-exec / sandbox-exec）");
             case LINUX -> findBwrap(null) != null ? "Linux bubblewrap 就绪" : "Linux 未检测到 bubblewrap (bwrap)";
-            case WINDOWS -> windowsRunner() != null ? "Windows 受限令牌运行器就绪"
-                : "Windows 未找到 pilot-sandbox.exe（fail-closed：命令不会执行，可用 scripts/build-windows-sandbox.ps1 构建）";
+            case WINDOWS -> windowsSandboxSummary();
         };
+    }
+
+    private static String windowsSandboxSummary() {
+        Path runner = windowsRunner();
+        if (runner == null) {
+            return "Windows 未找到 pilot-sandbox.exe（fail-closed：命令不会执行，可用 scripts/build-windows-sandbox.ps1 构建）";
+        }
+        if (WINDOWS_SMOKE_FAILURES.contains(runnerFingerprint(runner))) {
+            return "Windows 受限令牌运行器存在但冒烟未通过（当前环境限制受限令牌子进程启动，可运行 scripts/repair-windows-sandbox-acl.ps1 排查）";
+        }
+        return "Windows 受限令牌运行器就绪";
     }
 
     private static boolean hasNativeExecSandboxFor(Family family) {

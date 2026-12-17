@@ -31,6 +31,7 @@ export function chromeCandidates({ platform = process.platform, env = process.en
   return [
     ...programDirs.map((dir) => win32.join(dir, 'Google', 'Chrome', 'Application', 'chrome.exe')),
     win32.join(localAppData, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    ...programDirs.map((dir) => win32.join(dir, 'Microsoft', 'Edge', 'Application', 'msedge.exe')),
   ];
 }
 

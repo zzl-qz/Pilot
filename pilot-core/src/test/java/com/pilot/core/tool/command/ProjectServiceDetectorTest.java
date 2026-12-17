@@ -7,6 +7,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import java.time.Instant;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
@@ -433,6 +435,69 @@ class ProjectServiceDetectorTest {
         // 普通 Node 服务走环境变量，不附加 --port
         assertEquals(List.of("npm", "run", "start:dev"),
             ServiceLaunchPlanner.applyAllocatedPort(List.of("npm", "run", "start:dev"), ws, 41239));
+    }
+
+    @Test
+    void stripsStrayPnpmDoubleDashAndEnsuresViteLoopbackHostFlag() throws Exception {
+        Path ws = tempDir.resolve("vite-loopback");
+        Files.createDirectories(ws);
+        Files.writeString(ws.resolve("package.json"), """
+            {"name": "demo-ui", "scripts": {"dev": "vite"}}
+            """);
+
+        assertEquals(List.of("pnpm.cmd", "run", "dev", "--port", "3000", "--host", "127.0.0.1"),
+            ServiceLaunchPlanner.applyAllocatedPort(
+                List.of("pnpm.cmd", "run", "dev", "--", "--port", "3000", "--host", "127.0.0.1"), ws, 3000));
+        assertEquals(List.of("pnpm.cmd", "run", "dev", "--port", "3000", "--host", "127.0.0.1"),
+            ServiceLaunchPlanner.applyAllocatedPort(List.of("pnpm.cmd", "run", "dev"), ws, 3000));
+        assertEquals(List.of("npm.cmd", "run", "dev", "--", "--port", "3000", "--host", "127.0.0.1"),
+            ServiceLaunchPlanner.applyAllocatedPort(List.of("npm.cmd", "run", "dev"), ws, 3000));
+        assertEquals(List.of("node", "node_modules/vite/bin/vite.js", "--port", "3000", "--host", "127.0.0.1"),
+            ServiceLaunchPlanner.applyAllocatedPort(List.of("node", "node_modules/vite/bin/vite.js", "--port", "3000"),
+                ws, 3000));
+    }
+
+    @Test
+    void ignoresLeftoverSnapshotJarWhenFinalNameMissingAndFlagsStaleFinalNameJar() throws Exception {
+        Path ws = tempDir.resolve("maven-final-name");
+        Files.createDirectories(ws.resolve("demo-admin/src/main/resources"));
+        Files.createDirectories(ws.resolve("demo-admin/target"));
+        Files.writeString(ws.resolve("pom.xml"), """
+            <project><groupId>com.example</groupId><artifactId>parent</artifactId><packaging>pom</packaging>
+              <modules><module>demo-admin</module></modules>
+            </project>
+            """);
+        Path modulePom = ws.resolve("demo-admin/pom.xml");
+        Files.writeString(modulePom,
+            """
+                <project><parent><groupId>com.example</groupId><artifactId>parent</artifactId><version>1.0</version></parent>
+                  <artifactId>demo-admin</artifactId>
+                  <dependencies><dependency><artifactId>spring-boot-starter-web</artifactId></dependency></dependencies>
+                  <build><finalName>app</finalName><plugins>
+                    <plugin><artifactId>spring-boot-maven-plugin</artifactId></plugin>
+                  </plugins></build>
+                </project>
+                """);
+        Files.writeString(ws.resolve("demo-admin/src/main/resources/application.yml"), "server:\n  port: 80\n");
+        // target 下只有历史残留的 SNAPSHOT jar，尚未生成 <finalName> 对应的 app.jar
+        Files.writeString(ws.resolve("demo-admin/target/demo-admin-1.0.0-SNAPSHOT.jar"), "old-snapshot");
+
+        List<DetectedService> beforeBuild = ProjectServiceDetector.detect(ws, false);
+        assertEquals(1, beforeBuild.size());
+        assertEquals("mvn -pl demo-admin -am spring-boot:run", beforeBuild.getFirst().command());
+        assertFalse(beforeBuild.getFirst().source().contains("已构建 jar"), beforeBuild.getFirst().source());
+        assertTrue(beforeBuild.getFirst().source().contains("低端口(<1024)"), beforeBuild.getFirst().source());
+
+        // 存在 app.jar 但其时间明显早于 pom.xml 时，应明确提示旧 jar 建议重打
+        Path appJar = ws.resolve("demo-admin/target/app.jar");
+        Files.writeString(appJar, "stale-app-jar");
+        Instant now = Instant.now();
+        Files.setLastModifiedTime(appJar, FileTime.from(now.minusSeconds(120)));
+        Files.setLastModifiedTime(modulePom, FileTime.from(now));
+
+        List<DetectedService> staleDetected = ProjectServiceDetector.detect(ws, false);
+        assertEquals("java -jar demo-admin/target/app.jar", staleDetected.getFirst().command());
+        assertTrue(staleDetected.getFirst().source().contains("检测到旧 jar"), staleDetected.getFirst().source());
     }
 
     @Test

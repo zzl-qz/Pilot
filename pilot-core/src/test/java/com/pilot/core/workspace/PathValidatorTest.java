@@ -207,4 +207,22 @@ class PathValidatorTest {
         Assertions.assertTrue(Files.isSymbolicLink(leaf), "末段软链不得被解引用为真实目标");
         assertEquals("link.txt", leaf.getFileName().toString());
     }
+
+    @Test
+    void readOnlyRootsAllowReadsWhileBlockingWritesAndExcludingFromWritableRoots() throws IOException {
+        Path refFile = Files.writeString(other.resolve("README.md"), "reference");
+        PathValidator validator = new PathValidator(workspace).withReadOnlyRoots(List.of(other));
+
+        assertEquals(refFile.toRealPath(), validator.resolve(refFile.toString()));
+        assertEquals(List.of(workspace.toRealPath()), validator.roots(), "只读参考目录不得混入可写根列表");
+        assertEquals(List.of(other.toRealPath()), validator.readOnlyRoots());
+
+        WorkspaceViolationException writeErr =
+            assertThrows(WorkspaceViolationException.class, () -> validator.resolveWritable(refFile.toString()));
+        Assertions.assertTrue(writeErr.getMessage().contains("只读参考目录"), writeErr.getMessage());
+        assertThrows(WorkspaceViolationException.class,
+            () -> validator.resolveWritableLeaf(other.resolve("new-file.txt").toString()));
+        assertThrows(WorkspaceViolationException.class,
+            () -> validator.resolve(other.resolve("../escape.txt").toString()));
+    }
 }

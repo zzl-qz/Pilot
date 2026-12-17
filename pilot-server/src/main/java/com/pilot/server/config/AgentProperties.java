@@ -1,9 +1,14 @@
 package com.pilot.server.config;
 
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 import com.pilot.core.config.EngineConfig;
@@ -41,6 +46,7 @@ public record AgentProperties(String workspace, PermissionMode permissionMode, i
     Long goalMaxActiveMillis, Boolean lintGateEnabled, String lintOnFailure, Boolean preflightLocalizationEnabled,
     String repositoryBrief, Boolean selfReviewEnabled, Boolean independentReviewEnabled, Boolean shallowLintEnabled,
     Boolean adversarialReviewEnabled, Integer networkAutoReconnectAttempts) {
+    private static final Logger LOG = LoggerFactory.getLogger(AgentProperties.class);
     private static final Set<String> REPOSITORY_BRIEF_MODES = Set.of("full", "brief", "off");
     private static final int DEFAULT_MAX_STEPS = 1_000;
     /** 单个普通任务的模型请求收敛上限；对齐 OpenHands 的 max_iterations 默认值 500，继续执行会开新一段额度。 */
@@ -280,6 +286,36 @@ public record AgentProperties(String workspace, PermissionMode permissionMode, i
     /** 网络临时断连的自动重连上限（默认 5，严格收敛在 [0, 10]）。 */
     public int networkAutoReconnectAttemptsValue() {
         return networkAutoReconnectAttempts;
+    }
+
+    /**
+     * 解析受控的外部只读参考目录清单（优先系统属性 {@code pilot.agent.read-only-roots}，其次环境变量
+     * {@code PILOT_AGENT_READ_ONLY_ROOTS}，以分号、逗号或换行分隔以兼容 Windows 盘符路径）。
+     *
+     * <p>示例：{@code List<Path> referenceDirs = agentProperties.readOnlyRootPaths();}
+     */
+    public List<Path> readOnlyRootPaths() {
+        String raw = System.getProperty("pilot.agent.read-only-roots", "").strip();
+        if (raw.isEmpty()) {
+            String env = System.getenv("PILOT_AGENT_READ_ONLY_ROOTS");
+            raw = env == null ? "" : env.strip();
+        }
+        if (raw.isEmpty()) {
+            return List.of();
+        }
+        List<Path> parsed = new ArrayList<>();
+        for (String entry : raw.split("[;,\\r\\n]+")) {
+            String trimmed = entry.strip();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            try {
+                parsed.add(Path.of(trimmed));
+            } catch (InvalidPathException pathError) {
+                LOG.warn("忽略非法只读参考目录配置项 ({}): {}", trimmed, pathError.getMessage());
+            }
+        }
+        return List.copyOf(parsed);
     }
 
     private static boolean systemFlagTrue(String key) {

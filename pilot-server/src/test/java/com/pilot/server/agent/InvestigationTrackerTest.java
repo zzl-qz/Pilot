@@ -303,4 +303,36 @@ class InvestigationTrackerTest {
                 List.of("mvn test → exit 1"), ToolExecutor.OutcomeStatus.PERMANENT_FAILURE));
         assertEquals(1, tracker.phaseObservations(), "相同失败复现（仅任务ID/PID不同）不应再次清空窗口，也不应被误判为只读命令");
     }
+
+    @Test
+    void serviceOpsModeNeverDemandsCodeEditsAndResetsOnServiceStart() {
+        InvestigationTracker tracker = new InvestigationTracker();
+        tracker.observe(new ToolCall("d1", ToolNames.MANAGE_SERVICE, Map.of("action", "detect")),
+            new ToolExecutor.Outcome(ToolNames.MANAGE_SERVICE, "检测到 5 个可启动服务", List.of(), List.of(),
+                ToolExecutor.OutcomeStatus.SUCCESS));
+
+        for (int i = 1; i <= 16; i++) {
+            String path = "config/file" + i + ".yml";
+            tracker.observe(new ToolCall("r" + i, ToolNames.READ_FILE, Map.of("path", path)), new ToolExecutor.Outcome(
+                ToolNames.READ_FILE, "1 | port: 8080\n… 显示第 1 到第 10 行，文件共 10 行 …", null, null));
+        }
+        assertNull(tracker.nextNudge(false, true), "服务启动/运维任务有效读取配置文件不应触发催改代码检查点");
+
+        // 连续 4 次空搜索时应给出运维导向收敛提示，而不是催调用 edit_file/apply_patch
+        for (int i = 1; i <= 4; i++) {
+            tracker.observe(new ToolCall("g" + i, ToolNames.GLOB_FILES, Map.of("pattern", "**/missing-" + i)),
+                new ToolExecutor.Outcome(ToolNames.GLOB_FILES, "没有匹配的文件: **/missing-" + i, null, null));
+        }
+        InvestigationTracker.Nudge opsNudge = tracker.nextNudge(false, true);
+        assertNotNull(opsNudge);
+        assertTrue(opsNudge.lowGain());
+        assertTrue(opsNudge.action().contains("manage_service"), opsNudge.action());
+        assertFalse(opsNudge.action().contains("apply_patch"), opsNudge.action());
+
+        // 成功启动受管服务后应重置调查停滞窗口
+        tracker.observe(new ToolCall("st1", ToolNames.MANAGE_SERVICE, Map.of("action", "start", "name", "gateway")),
+            new ToolExecutor.Outcome(ToolNames.MANAGE_SERVICE, "服务 \"gateway\" 已就绪", List.of(), List.of(),
+                ToolExecutor.OutcomeStatus.SUCCESS));
+        assertEquals(0, tracker.phaseObservations(), "成功启动受管服务属于有效推进，应重置调查观察计数");
+    }
 }
