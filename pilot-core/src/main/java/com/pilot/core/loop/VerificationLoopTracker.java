@@ -241,17 +241,15 @@ final class VerificationLoopTracker {
 
     private String buildDiagnosticGuidance() {
         String waitSec = String.valueOf(Math.max(1L, cumulativeFailureWaitMs / MILLIS_PER_SECOND));
-        return "[调试收敛提示] 同一验证或相同错误已连续失败 " + Math.max(sameSignatureStreak, familyFailureStreak) + " 次（累计已失败 "
-            + totalFailuresSincePass + " 次，命令等待约 " + waitSec + "s）：\n"
-            + "1. 先缩窄到单个失败用例（如 `-Dtest=Class#method` / `-t` / `-k`），避免每次全量/整类重跑；\n"
-            + "2. 在下一次改文件前，完整读清失败断言与关联的生产守卫逻辑；\n" + "3. 若测试超时或等待返回 `null`，先查预期事件为何没触发或重试退避是否超过等待窗口，勿盲目调大超时。";
+        return "<system-update>\n[调试收敛提示] 同一验证已连续失败 " + Math.max(sameSignatureStreak, familyFailureStreak) + " 次（累计 "
+            + totalFailuresSincePass + " 次，约 " + waitSec + "s）：请缩窄到单个失败用例（如 `-Dtest=Class#method`）并先通读原始报错与断言。\n"
+            + "勿盲目重复整类重跑或调大超时；确认根因后再做最小修改。\n</system-update>";
     }
 
     private String buildStrategyResetGuidance(int editsBetween) {
-        return "[策略重置要求] 连续 " + totalFailuresSincePass + " 次验证仍未通过（期间已历经跨编辑重试，"
-            + (editsBetween > 0 ? "含刚修改后的复测" : "同一问题反复复现") + "）。请先停下局部微调：\n" + "1. 用简短要点对照列出「已证伪的猜测」与当前真实观测到的日志/事件流；\n"
-            + "2. 明确排查是否测试夹具、前提状态或生产判断条件存在认知偏差，若因生产改动引发无关既有测试回归，先重审并回退误改，勿强行扭曲测试或继续微调同一处分支；\n"
-            + "3. 只选一个可证伪的最小切入点并先跑单个目标用例验证。";
+        return "<system-update>\n[策略重置要求] 连续 " + totalFailuresSincePass + " 次验证未通过（"
+            + (editsBetween > 0 ? "含刚修改后的复测" : "同一问题反复复现") + "）：立即停止局部微调，对照已证伪假设重新核对原始日志与前提条件。\n"
+            + "请切换实现/排查策略或回退误改，若受环境/外部依赖阻塞则直接向用户汇报。\n</system-update>";
     }
 
     private String buildAbortMessage() {

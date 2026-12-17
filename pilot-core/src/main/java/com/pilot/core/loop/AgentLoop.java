@@ -239,6 +239,8 @@ public final class AgentLoop {
     private final PhaseHintTracker phaseHint = new PhaseHintTracker(DEFAULT_PHASE_HINT_TURNS);
     private Function<String, String> steeringHintProvider;
     private VerificationLoopTracker verificationLoopTracker = new VerificationLoopTracker();
+    private final RuntimeGuidance.FailureCircuitBreaker failureCircuitBreaker =
+        new RuntimeGuidance.FailureCircuitBreaker();
 
     /** 绑定规划/执行双模型阶段路由器：工具产出与卡住/验证失败事件自动驱动阶段切换与回退。 */
     public AgentLoop withPhaseRouter(PhaseRoutingModelClient phaseRouter) {
@@ -810,6 +812,7 @@ public final class AgentLoop {
         researchConvergenceNudged = false;
         editedCodeDirectly = false;
         verificationLoopTracker.reset();
+        failureCircuitBreaker.reset();
 
         Result loopOutcome = null;
         try {
@@ -1087,6 +1090,7 @@ public final class AgentLoop {
             }
             checkDynamicPolls(dynamicPolls, signature, calls, batch.outcomes(), context);
             checkVerificationLoop(calls, batch.outcomes(), batchElapsedMs, context);
+            checkFailureCircuitBreaker(calls, batch.outcomes(), context);
             runMidCodingCheckpointIfDue(context);
             nudgeResearchConvergenceIfDue(context);
         }
@@ -1130,6 +1134,17 @@ public final class AgentLoop {
             context.runtimeGuidance().add(decision.guidance());
             context.events().accept(new RunContinued(1, 1, decision.eventReason()));
         }
+    }
+
+    private void checkFailureCircuitBreaker(List<ToolCall> calls, List<ToolExecutor.Outcome> outcomes,
+        LoopContext context) {
+        failureCircuitBreaker.observeBatch(calls, outcomes).ifPresent(alert -> {
+            if (phaseRouter != null) {
+                phaseRouter.escalateToPlanner("同一错误连续失败 " + alert.count() + " 次，触发策略切换");
+            }
+            context.runtimeGuidance().addSystemUpdate(alert.line1(), alert.line2());
+            context.events().accept(new RunContinued(1, 1, "同一错误连续失败 " + alert.count() + " 次，停止重复修改并重读原始错误"));
+        });
     }
 
     /** 返回 null 表示需要下一轮；只有完成门、模式审查和输入交接均通过才结束。 */
@@ -1972,6 +1987,7 @@ public final class AgentLoop {
         messages.add(input);
         workflowGuard.onSteering(input.content());
         verificationLoopTracker.reset();
+        failureCircuitBreaker.reset();
         if (executionPolicy != null) {
             executionPolicy.onSteering();
         }

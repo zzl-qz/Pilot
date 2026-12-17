@@ -194,6 +194,25 @@ class VerifyCoordinatorTest {
         assertTrue(coordinator.suggestIncrementalTests(workspace, List.of(), 6).isEmpty());
     }
 
+    @Test
+    void scopesDetectedAdaptersToModifiedLanguageWithoutSelectingMavenForFrontendCss() throws IOException {
+        Files.writeString(workspace.resolve("pom.xml"), "<project/>", StandardCharsets.UTF_8);
+        Path fe = Files.createDirectories(workspace.resolve("pilot-web/frontend/src"));
+        Files.writeString(workspace.resolve("pilot-web/frontend/package.json"),
+            "{\"scripts\":{\"test\":\"node --test\"}}", StandardCharsets.UTF_8);
+        Files.writeString(fe.resolve("layout.css"), ".main { margin: 0; }\n", StandardCharsets.UTF_8);
+
+        VerifyCoordinator coordinator = VerifyCoordinator.createDefault();
+        List<String> cssAdapters = coordinator.detectAdapters(workspace, List.of("pilot-web/frontend/src/layout.css"))
+            .stream().map(VerifyAdapter::getAdapterName).toList();
+        assertTrue(cssAdapters.contains("node-test"), cssAdapters.toString());
+        assertFalse(cssAdapters.contains("maven-surefire"), cssAdapters.toString());
+
+        List<String> javaAdapters = coordinator.detectAdapters(workspace, List.of("src/main/java/App.java")).stream()
+            .map(VerifyAdapter::getAdapterName).toList();
+        assertTrue(javaAdapters.contains("maven-surefire"), javaAdapters.toString());
+    }
+
     private void seedSubmoduleSurefireXml() throws IOException {
         Files.writeString(workspace.resolve("pom.xml"), "<project/>", StandardCharsets.UTF_8);
         Path reportsDir = workspace.resolve("module-a/target/surefire-reports");

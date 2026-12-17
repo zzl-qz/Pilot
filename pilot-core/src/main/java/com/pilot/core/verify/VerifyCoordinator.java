@@ -18,6 +18,7 @@ import com.pilot.core.index.CodeGraph;
 import com.pilot.core.index.CodeIndex;
 import com.pilot.core.ledger.LedgerEntry;
 import com.pilot.core.ledger.RunLedger;
+import com.pilot.core.util.HostOs;
 import com.pilot.core.util.Texts;
 import com.pilot.kit.util.Checks;
 
@@ -111,6 +112,39 @@ public final class VerifyCoordinator implements AutoCloseable {
             }
         }
         return List.copyOf(matched);
+    }
+
+    /** 仅按实际改动文件受影响的语言生态筛选验证适配器，避免纯前端/样式改动误选 Maven 全仓测试适配器。 */
+    public List<VerifyAdapter> detectAdapters(Path workspace, Collection<String> changedFiles) {
+        if (changedFiles == null || changedFiles.isEmpty()) {
+            return detectAdapters(workspace);
+        }
+        List<ProjectTestDetector.DetectedTestSuite> suites =
+            planScopedSuites(workspace, changedFiles, HostOs.isWindows());
+        boolean needsMaven = suites.stream().anyMatch(s -> "maven".equals(s.ecosystem()));
+        boolean needsNode = suites.stream().anyMatch(s -> "node".equals(s.ecosystem()));
+        List<VerifyAdapter> matched = new ArrayList<>();
+        for (VerifyAdapter adapter : adapters) {
+            String name = adapter.getAdapterName();
+            if ("maven-surefire".equals(name)) {
+                if (needsMaven && adapter.canVerifyWorkspace(workspace)) {
+                    matched.add(adapter);
+                }
+            } else if ("node-test".equals(name)) {
+                if (needsNode) {
+                    matched.add(adapter);
+                }
+            } else if (adapter.canVerifyWorkspace(workspace)) {
+                matched.add(adapter);
+            }
+        }
+        return List.copyOf(matched);
+    }
+
+    /** 仅按实际改动模块与语言生态推导受影响的测试套件，不触发无关语言或全仓构建。 */
+    public List<ProjectTestDetector.DetectedTestSuite> planScopedSuites(Path workspace, Collection<String> changedFiles,
+        boolean windows) {
+        return ProjectTestDetector.detectAll(workspace, changedFiles, windows);
     }
 
     /**

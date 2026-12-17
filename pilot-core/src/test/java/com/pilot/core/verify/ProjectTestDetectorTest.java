@@ -172,4 +172,34 @@ class ProjectTestDetectorTest {
             .requiresLiveUiE2e(List.of("pilot-server/src/test/java/com/pilot/SessionControllerTest.java")));
         assertFalse(ProjectTestDetector.requiresLiveUiE2e(List.of(".pilot/workflows/s1/e2e-report.md")));
     }
+
+    @Test
+    void scopesFrontendCssAndDocsChangesAwayFromFullRepoMavenTest() throws IOException {
+        Files.writeString(workspace.resolve("pom.xml"), "<project><artifactId>root</artifactId></project>\n");
+        Files.writeString(workspace.resolve("mvnw"), "#!/bin/sh\n");
+        Path coreTest = workspace.resolve("pilot-core/src/test/java/DemoTest.java");
+        Files.createDirectories(coreTest.getParent());
+        Files.writeString(workspace.resolve("pilot-core/pom.xml"), "<project/>\n");
+        Files.writeString(coreTest, "class DemoTest {}\n");
+        Path fe = Files.createDirectories(workspace.resolve("pilot-web/frontend/src"));
+        Files.writeString(workspace.resolve("pilot-web/pom.xml"), "<project/>\n");
+        Files.writeString(workspace.resolve("pilot-web/frontend/package.json"),
+            "{\"scripts\":{\"test:unit\":\"node --test\"}}");
+        Files.writeString(fe.resolve("App.css"), ".box { display: flex; }\n");
+
+        // 仅改前端 CSS：只跑前端单测，绝不触发 ./mvnw test
+        var cssSuites = ProjectTestDetector.detectAll(workspace, List.of("pilot-web/frontend/src/App.css"), false);
+        assertEquals(1, cssSuites.size(), cssSuites.toString());
+        assertEquals("node", cssSuites.getFirst().ecosystem());
+        assertEquals("npm run test:unit", cssSuites.getFirst().command());
+        assertFalse(cssSuites.stream().anyMatch(s -> s.command().contains("mvnw")), cssSuites.toString());
+
+        // 仅改根目录或资源目录的样式/脚本且无 package.json：不得退化为全仓 ./mvnw test
+        var looseCss = ProjectTestDetector.detectAll(workspace, List.of("pilot-web/src/main/resources/app.css"), false);
+        assertTrue(looseCss.stream().noneMatch(s -> "maven".equals(s.ecosystem())), looseCss.toString());
+
+        // 仅改文档文件：不得退化为全仓 ./mvnw test
+        var docOnly = ProjectTestDetector.detectAll(workspace, List.of("README.md"), false);
+        assertTrue(docOnly.stream().noneMatch(s -> "maven".equals(s.ecosystem())), docOnly.toString());
+    }
 }

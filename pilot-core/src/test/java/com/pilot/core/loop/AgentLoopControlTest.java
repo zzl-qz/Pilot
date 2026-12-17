@@ -325,6 +325,38 @@ class AgentLoopControlTest {
         assertTrue(resumed.conversation().stream().noneMatch(Message::isEphemeralRuntimeContext), "瞬态续跑指引不得写入持久化对话历史");
     }
 
+    @Test
+    void threeStrikeCircuitBreakerInjectsTwoLineSystemUpdateOnRepeatedIdenticalErrors() {
+        ToolRegistry tools = new ToolRegistry();
+        tools.register(FakeTool.readOnly("patch_tool", args -> "ERROR: hunk 匹配到多处（第 12、34 行），无法唯一定位"));
+        AtomicInteger turns = new AtomicInteger();
+        ArrayList<List<Message>> requests = new ArrayList<>();
+        ModelClient model = (messages, definitions) -> {
+            requests.add(messages);
+            int turn = turns.incrementAndGet();
+            if (turn <= 3) {
+                // 参数每次微调绕过精确 RepeatState，但返回相同错误签名
+                return new ModelResponse("", List.of(new ToolCall("c" + turn, "patch_tool", Map.of("attempt", turn))));
+            }
+            return new ModelResponse("已停止重复补丁并汇报阻塞点。", List.of());
+        };
+        AgentLoop loop = new AgentLoop(model, tools, new PolicyPermissionGate(PermissionMode.AUTO),
+            ApprovalBroker.denyAll(), new AgentLoop.Config(10, 0, 5, "system", List::of, 120_000, false));
+
+        AgentLoop.Result result = loop.run("修改目标文件", List.of(), event -> {
+        });
+        assertNull(result.failureCode());
+        assertEquals(4, requests.size());
+        // 前两次失败不触发 3-strike，第 3 次失败后在第 4 轮请求注入精简 2 行 <system-update>
+        assertFalse(requests.get(2).getLast().content().contains("<system-update>"));
+        String fourthTail = requests.get(3).getLast().content();
+        assertTrue(fourthTail.contains("<system-update>"), fourthTail);
+        assertTrue(fourthTail.contains("连续失败 3 次"), fourthTail);
+        String inner = fourthTail.substring(fourthTail.indexOf("<system-update>") + "<system-update>".length(),
+            fourthTail.indexOf("</system-update>")).strip();
+        assertEquals(2, inner.lines().count(), "熔断提示必须保持精简 2 行：\n" + inner);
+    }
+
     private static ToolCall call(String id) {
         return new ToolCall(id, "write", Map.of("path", id));
     }

@@ -148,6 +148,9 @@ public final class ProjectTestDetector {
         if (!suites.isEmpty()) {
             return suites.stream().distinct().toList();
         }
+        if (changedFiles != null && !changedFiles.isEmpty()) {
+            return List.of(new DetectedTestSuite("unknown", "", false, "本次改动未涉及可构建测试的源码模块，跳过全仓测试", root));
+        }
         DetectedTestSuite direct = detectDirectory(root, windows);
         return List.of(direct != null ? direct : detectSingleSubproject(root, windows));
     }
@@ -161,6 +164,8 @@ public final class ProjectTestDetector {
                 case "go" -> detectGo(directory);
                 case "rust" -> detectRust(directory);
                 case "python" -> detectPython(directory, windows);
+                case "unscoped" ->
+                    new DetectedTestSuite("unknown", "", false, "改动文件所在目录未配置同语言测试入口，跳过跨语言全仓构建", directory);
                 default -> detectDirectory(directory, windows);
             };
         }
@@ -173,19 +178,18 @@ public final class ProjectTestDetector {
     static String affectedEcosystem(Path directory, String path) {
         String normalized = path.strip().replace('\\', '/').toLowerCase(Locale.ROOT);
         String file = normalized.substring(normalized.lastIndexOf('/') + 1);
-        if (file.matches(".*\\.(?:[cm]?[jt]sx?|vue|svelte|css|scss)|package(?:-lock)?\\.json")
-            && Files.isRegularFile(directory.resolve("package.json"))) {
-            return "node";
+        if (file.matches(
+            ".*\\.(?:[cm]?[jt]sx?|vue|svelte|css|scss|sass|less|styl|html?)|package(?:-lock)?\\.json|pnpm-lock\\.yaml|yarn\\.lock|tsconfig.*\\.json|vite\\.config\\..*")) {
+            return Files.isRegularFile(directory.resolve("package.json")) ? "node" : "unscoped";
         }
-        if (file.matches(".*\\.go|go\\.(?:mod|sum)") && Files.isRegularFile(directory.resolve("go.mod"))) {
-            return "go";
+        if (file.matches(".*\\.go|go\\.(?:mod|sum)")) {
+            return Files.isRegularFile(directory.resolve("go.mod")) ? "go" : "unscoped";
         }
-        if (file.matches(".*\\.rs|cargo\\.(?:toml|lock)") && Files.isRegularFile(directory.resolve("Cargo.toml"))) {
-            return "rust";
+        if (file.matches(".*\\.rs|cargo\\.(?:toml|lock)")) {
+            return Files.isRegularFile(directory.resolve("Cargo.toml")) ? "rust" : "unscoped";
         }
-        if (file.matches(".*\\.py|pyproject\\.toml|pytest\\.ini|setup\\.cfg|requirements\\.txt")
-            && hasPythonManifest(directory)) {
-            return "python";
+        if (file.matches(".*\\.py|pyproject\\.toml|pytest\\.ini|setup\\.cfg|requirements\\.txt")) {
+            return hasPythonManifest(directory) ? "python" : "unscoped";
         }
         if (Files.isRegularFile(directory.resolve("pom.xml"))) {
             return "maven";
