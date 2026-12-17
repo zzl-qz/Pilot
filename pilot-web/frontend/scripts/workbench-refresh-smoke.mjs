@@ -1,15 +1,13 @@
 import { browserOptions, artifactDirectory } from './browser-options.mjs';
 import assert from 'node:assert/strict';
 import { createServer } from 'vite';
-import { chromium, _electron } from 'playwright-core';
-import { prepareDevelopmentHost } from '../../../pilot-desktop/brand-host.mjs';
+import { chromium } from 'playwright-core';
 import { mkdtemp } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// 隔离的只读 HTTP/SSE 后端，使用真实 App、store、api 与桌面主进程，不调用模型。
+// 隔离的只读 HTTP/SSE 后端，使用真实 App、store、api，不调用模型。
 const root = fileURLToPath(new URL('..', import.meta.url));
-const desktopRoot = fileURLToPath(new URL('../../../pilot-desktop', import.meta.url));
 const output = await mkdtemp(join(artifactDirectory(), 'pilot-workbench-refresh-'));
 const calls = [], streams = new Set();
 let revision = 0, fail = false;
@@ -160,77 +158,9 @@ async function run(page, name) {
 try {
   browser = await chromium.launch(browserOptions({ headless: true }));
   await run(await browser.newPage(), 'chromium'); await browser.close(); browser = null;
-  const env = { ...process.env, PILOT_URL: url, PILOT_BROWSER_HOME: join(output, 'browser') };
-  delete env.ELECTRON_RUN_AS_NODE; delete env.PILOT_DESKTOP_SMOKE;
-  desktop = await _electron.launch({ executablePath: await prepareDevelopmentHost(), args: [desktopRoot, `--user-data-dir=${join(output, 'profile')}`], env });
-  const page = await desktop.firstWindow();
-  await desktop.evaluate(({ BrowserWindow }) => { const win = BrowserWindow.getAllWindows()[0]; win.show(); win.focus(); });
-  await run(page, 'electron');
-  await page.setViewportSize({ width: 1440, height: 900 });
-  revision = 5;
-  await desktop.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('workbench-refresh').click());
-  await page.waitForFunction(() => store.getState().sessionTitle === '手机更新 5'); await settled(page);
-  const old = await page.evaluate(() => pageInstance);
-  await desktop.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('workbench-reload').click());
-  await page.waitForFunction(old => pageInstance !== old && window.store?.getState().ready, old);
-  assert.equal(await page.evaluate(() => store.getState().sessionId), 'two');
-
-  await page.evaluate(async target => { await pilotDesktop.ensureTab('two'); await pilotDesktop.navigate(target); pilotDesktop.setBounds({ x: 500, y: 200, width: 400, height: 300, visible: true }); }, url.replace('/__refresh', '/__embedded'));
-  await page.waitForTimeout(500);
-  revision = 6;
-  const embeddedId = await desktop.evaluate(({ webContents }) => webContents.getAllWebContents().find(c => c.getURL().endsWith('/__embedded')).id);
-  const embeddedInstance = await desktop.evaluate(({ webContents }, id) => webContents.fromId(id).executeJavaScript('pageInstance'), embeddedId);
-  await desktop.evaluate(({ webContents }, id) => { const contents = webContents.fromId(id); contents.focus(); contents.sendInputEvent({ type: 'keyDown', keyCode: 'F5' }); contents.sendInputEvent({ type: 'keyUp', keyCode: 'F5' }); }, embeddedId);
-  await page.waitForFunction(() => store.getState().sessionTitle === '手机更新 6');
-  assert.equal(await desktop.evaluate(({ webContents }, id) => webContents.fromId(id).executeJavaScript('pageInstance'), embeddedId), embeddedInstance);
-  const external = url.replace('127.0.0.1', 'localhost').replace('/__refresh', '/__embedded');
-  await page.evaluate(target => { const link = document.createElement('a'); link.href = target; document.body.append(link); link.click(); link.remove(); }, external);
-  await page.waitForFunction(() => store.getState().ui.inspectorOpen && store.getState().ui.inspectorTab === 'browser');
-  await page.waitForFunction(() => store.getState().ui.notice?.text === '已在内置浏览器打开链接');
-  assert.equal(page.url(), url, '外部链接不能替换工作台');
-  let externalLoaded = false; const externalDeadline = Date.now() + 10000;
-  while (!externalLoaded && Date.now() < externalDeadline) { externalLoaded = await desktop.evaluate(({ webContents }, target) => webContents.getAllWebContents().some(c => c.getURL() === target), external); if (!externalLoaded) await new Promise(resolve => setTimeout(resolve, 50)); }
-  assert.ok(externalLoaded, '内置浏览器加载目标网页');
-  async function waitForBrowserVisibility(visible) {
-    let actual;
-    const deadline = Date.now() + 8000;
-    do {
-      actual = await desktop.evaluate(({ BrowserWindow }, target) => BrowserWindow.getAllWindows()[0].contentView.children
-        .some(view => view.webContents?.getURL() === target && view.getVisible()), external);
-      if (actual === visible) return;
-      await new Promise(resolve => setTimeout(resolve, 50));
-    } while (Date.now() < deadline);
-    assert.equal(actual, visible, '内置浏览器 WebContentsView 的可见性应随菜单开关恢复');
-  }
-  await waitForBrowserVisibility(true);
-  await page.waitForFunction(() => document.querySelector('.inspector-more-menu > button')?.getClientRects().length);
-  await page.evaluate(() => document.querySelector('.inspector-more-menu > button').focus());
-  // 内嵌网页也能持有焦点。把键盘事件发给真实工作台 WebContents。
-  await desktop.evaluate(({ BrowserWindow }) => {
-    const web = BrowserWindow.getAllWindows()[0].webContents;
-    web.focus();
-    web.sendInputEvent({ type: 'keyDown', keyCode: 'Down' });
-    web.sendInputEvent({ type: 'keyUp', keyCode: 'Down' });
-  });
-  await page.waitForFunction(() => document.querySelector('.inspector-more-menu > button')?.getAttribute('aria-expanded') === 'true');
-  await waitForBrowserVisibility(false);
-  await page.screenshot({ path: join(output, 'electron-browser-tools-menu.png'), animations: 'disabled' });
-  await desktop.evaluate(({ BrowserWindow }) => {
-    const web = BrowserWindow.getAllWindows()[0].webContents;
-    web.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
-    web.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
-  });
-  await page.waitForFunction(() => document.querySelector('.inspector-more-menu > button')?.getAttribute('aria-expanded') === 'false');
-  await waitForBrowserVisibility(true);
-  console.log('electron: PASS 真实 WebContentsView 在更多工具菜单打开时隐藏，关闭后恢复');
-  // 主进程主动加载不经过导航事件；独立检查 preload 和 IPC 的防护。
-  await desktop.evaluate(({ BrowserWindow }, target) => BrowserWindow.getAllWindows()[0].loadURL(target), url.replace('127.0.0.1', 'localhost'));
-
-  assert.equal(await page.evaluate(() => typeof window.pilotDesktop), 'undefined', '不同来源不获得桌面桥');
-  console.log('PASS: 真实桌面原生菜单、内置浏览器焦点下刷新工作台、重载 IPC 来源限制');
   console.log('Screenshots:', output);
 } finally {
-  await browser?.close(); await desktop?.close();
+  await browser?.close();
   for (const response of streams) response.end();
   await server.close();
 }

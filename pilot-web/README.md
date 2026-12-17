@@ -2,7 +2,7 @@
 
 > React 19 + TypeScript 6 + Vite 6 workbench frontend (`pilot-web/frontend/`), packaged into `pilot-web/src/main/resources/static/` and embedded directly by `pilot-server`.
 
-[← Repository Root](../README.md) · [Onboarding Map](../ONBOARDING.md) · [User Guide](../docs-public/user-guide.md) · [Desktop Host](../pilot-desktop/README.md)
+[← Repository Root](../README.md) · [Onboarding Map](../ONBOARDING.md) · [User Guide](../docs-public/user-guide.md) · [Desktop Host](../pilot-desktop-tauri/README.md)
 
 ---
 

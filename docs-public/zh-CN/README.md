@@ -94,7 +94,7 @@ Pilot 是一款以**可审计验证、有界执行与持久化恢复**为核心�
 | [SOURCE_ENVIRONMENT.md](../../SOURCE_ENVIRONMENT.md) | Java 25 与 Node.js 22 源码运行时自动准备机制 |
 | [CONTRIBUTING.md](../../CONTRIBUTING.md) | 贡献流程、验证门禁与跨平台兼容规范 |
 | [SECURITY.md](../../SECURITY.md) | 私密安全漏洞报告政策 |
-| [桌面端指南](../../pilot-desktop/README.md) · [自包含发行包构建指南](../../pilot-desktop/RELEASE_PACKAGING.md) | Electron 宿主安全边界、宿主验收与三平台 `jlink` 打包 |
+| [桌面端指南](../../pilot-desktop-tauri/README.md) · [自包含发行包构建脚本](../../scripts/package-desktop-release.mjs) | Tauri v2 宿主安全边界、宿主验收与三平台 `jlink` 打包 |
 | [Android 与移动连接](../../pilot-mobile/README.md) | Android 伴侣应用（`0.2.7-preview`）、iroh 1.1.0 桥接与移动端构建命令 |
 | [产品方向（归档）](../archive/PRODUCT_DIRECTION.md) · [通用 Agent 工作流（归档）](../archive/GENERAL_AGENT_WORKFLOW.md) | 早期产品方向与工作流历史归档 |
 

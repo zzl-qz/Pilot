@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { build, preview } from 'vite';
-import { chromium, _electron } from 'playwright-core';
-import { electronBinary } from '../../../pilot-desktop/brand-host.mjs';
+import { chromium } from 'playwright-core';
 import { browserOptions, artifactDirectory } from './browser-options.mjs';
 import { mkdtemp, writeFile, rm, cp } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -226,17 +225,7 @@ try {
   await browser.close();
   browser = null;
 
-  if (!process.argv.includes('--web-only')) {
-    const main = join(output, 'main.cjs');
-    await writeFile(main, `const {app,BrowserWindow}=require('electron');app.whenReady().then(()=>new BrowserWindow({show:false,webPreferences:{contextIsolation:true,nodeIntegration:false}}).loadURL(${JSON.stringify(url)}));`);
-    const env = { ...process.env };
-    delete env.ELECTRON_RUN_AS_NODE;
-    electron = await _electron.launch({ executablePath: electronBinary(), args: [main], env });
-    const win = await electron.firstWindow();
-    await verify(win, 'electron');
-  }
 } finally {
-  if (electron) await electron.close();
   if (browser) await browser.close();
   await new Promise(resolve => server.httpServer.close(resolve));
   await rm(output, { recursive: true, force: true });

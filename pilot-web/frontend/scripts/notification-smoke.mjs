@@ -1,9 +1,8 @@
 import { checkDialogLayout } from './dialog-layout.mjs';
 import assert from 'node:assert/strict';
 import { build, preview } from 'vite';
-import { chromium, _electron } from 'playwright-core';
+import { chromium } from 'playwright-core';
 import { browserOptions } from './browser-options.mjs';
-import { electronBinary } from '../../../pilot-desktop/brand-host.mjs';
 import { mkdtemp, writeFile, rm, cp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -110,11 +109,6 @@ async function run(page, name) {
   console.log(`${name}: PASS permission/save failure/show timeout/lost receipt/stable tag/result target/retry/error boundary/responsive (Notification API simulated)`);
 }
 try {
-browser = await chromium.launch(browserOptions({ headless: true })); await run(await browser.newPage(), 'chromium'); await browser.close(); browser = null;
-  if (!process.argv.includes('--chromium-only')) {
-    const main = join(output, 'main.cjs'); await writeFile(main, `const{app,BrowserWindow}=require('electron');app.setPath('userData',${JSON.stringify(join(output,'electron-profile'))});app.whenReady().then(()=>{const w=new BrowserWindow({show:false,webPreferences:{contextIsolation:true,nodeIntegration:false}});w.loadURL(${JSON.stringify(url)});});`);
-    const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE;
-    desktop = await _electron.launch({ executablePath: electronBinary(), args: [main], env }); await run(await desktop.firstWindow(), 'electron');
-  }
+  browser = await chromium.launch(browserOptions({ headless: true })); await run(await browser.newPage(), 'chromium'); await browser.close(); browser = null;
   console.log('Evidence:', output);
-} finally { await browser?.close(); await desktop?.close(); await new Promise(resolve => server.httpServer.close(resolve)); }
+} finally { await browser?.close(); await new Promise(resolve => server.httpServer.close(resolve)); }

@@ -1,16 +1,14 @@
 import { openGlobalFunction } from './global-navigation.mjs';
 import assert from 'node:assert/strict';
 import { createServer } from 'vite';
-import { chromium, _electron } from 'playwright-core';
+import { chromium } from 'playwright-core';
 import { browserOptions } from './browser-options.mjs';
-import { prepareDevelopmentHost } from '../../../pilot-desktop/brand-host.mjs';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-const desktopRoot = fileURLToPath(new URL('../../../pilot-desktop', import.meta.url));
 const output = await mkdtemp(join(tmpdir(), 'pilot-model-discovery-'));
 let mode = 'success', saveMode = 'success', scanMode = 'online', probes = [], saves = [], held = [], heldSaves = [], heldSettings = [], holdSettings = false, saved, settingsReads = 0, clears = 0;
 const models = ['gpt-test-a', 'gpt-test-b', 'gpt-test-c', 'agent-test-d', 'agent-test-e', 'agent-test-f'];
@@ -470,16 +468,12 @@ async function run(page, name) {
   console.log(`${name}: PASS 模型设置、快速搜索切换、键盘/IME/焦点、失败重试/写入锁/重开竞态、深浅主题/三个宽度/短窗口/长模型名`);
 }
 try {
-browser = await chromium.launch(browserOptions({ headless: true }));
+  browser = await chromium.launch(browserOptions({ headless: true }));
   await run(await browser.newPage(), 'chromium'); await browser.close(); browser = null;
-  const env = { ...process.env, PILOT_URL: url, PILOT_BROWSER_HOME: join(output, 'browser') };
-  delete env.ELECTRON_RUN_AS_NODE; delete env.PILOT_DESKTOP_SMOKE;
-  desktop = await _electron.launch({ executablePath: await prepareDevelopmentHost(), args: [desktopRoot, `--user-data-dir=${join(output, 'profile')}`], env, timeout: 30_000 });
-  await run(await desktop.firstWindow(), 'electron');
   console.log('Screenshots:', output);
 } finally {
   held.splice(0).forEach(resolve => resolve());
   heldSaves.splice(0).forEach(resolve => resolve());
   heldSettings.splice(0).forEach(resolve => resolve());
-  await browser?.close(); await desktop?.close(); await server.close();
+  await browser?.close(); await server.close();
 }

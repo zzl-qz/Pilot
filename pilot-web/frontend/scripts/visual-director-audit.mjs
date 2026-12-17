@@ -4,9 +4,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build, preview } from 'vite';
-import { chromium, _electron } from 'playwright-core';
+import { chromium } from 'playwright-core';
 import { browserOptions } from './browser-options.mjs';
-import { electronBinary } from '../../../pilot-desktop/brand-host.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const repoRoot = resolve(root, '../..');
@@ -134,7 +133,7 @@ const fixtureHtml = `<html lang="zh-CN">
         { name: 'pilot-core', path: 'pilot-core', directory: true },
         { name: 'pilot-server', path: 'pilot-server', directory: true },
         { name: 'pilot-web', path: 'pilot-web', directory: true },
-        { name: 'pilot-desktop', path: 'pilot-desktop', directory: true },
+        { name: 'pilot-desktop-tauri', path: 'pilot-desktop-tauri', directory: true },
         { name: 'README.md', path: 'README.md', directory: false }
       ]
     });
@@ -1577,86 +1576,7 @@ try {
   await browser.close();
   browser = null;
 
-  // =========================================================================
-  // SCENARIO 10B: Real Electron Desktop Window (Dark & Light)
-  // =========================================================================
-  const candidateElectronBins = [
-    electronBinary(),
-    electronBinary(resolve(repoRoot, 'pilot-desktop')),
-    ...(process.platform === 'darwin'
-      ? ['/Users/smt/Desktop/pilot/pilot-desktop/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron']
-      : [])
-  ];
-  const resolvedElectron = candidateElectronBins.find((p) => p && existsSync(p));
-  if (resolvedElectron) {
-    try {
-      const mainCjs = join(buildTmp, 'electron-main.cjs');
-      await writeFile(mainCjs, `
-        const { app, BrowserWindow } = require('electron');
-        app.whenReady().then(() => {
-          const win = new BrowserWindow({
-            width: 1440,
-            height: 900,
-            show: false,
-            titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
-            webPreferences: { contextIsolation: true, nodeIntegration: false }
-          });
-          win.loadURL(${JSON.stringify(url)});
-        });
-      `, 'utf8');
-      const env = { ...process.env };
-      delete env.ELECTRON_RUN_AS_NODE;
-      electronApp = await _electron.launch({ executablePath: resolvedElectron, args: [mainCjs], env });
-      const winPage = await electronApp.firstWindow();
-      winPage.setDefaultTimeout(12000);
-      winPage.on('console', (msg) => { if (msg.type() === 'error') consoleErrors.push(`[electron] ${msg.text()}`); });
-      winPage.on('pageerror', (err) => pageErrors.push(`[electron] ${err.message}`));
-      await winPage.route('**/api/**', (route) => {
-        const reqUrl = route.request().url();
-        const accept = route.request().headers()['accept'] || '';
-        if (accept.includes('text/event-stream') || /\/(events|stream|mirror)(\?|$)/.test(reqUrl)) {
-          return route.fulfill({ status: 200, contentType: 'text/event-stream', body: ': ok\n\n' });
-        }
-        return route.fulfill({ json: {} });
-      });
-      await winPage.setViewportSize({ width: 1440, height: 900 });
-      await winPage.waitForFunction(() => Boolean(window.store?.getState?.().ready));
-
-      const desktopPlatform = process.platform === 'darwin' ? 'darwin' : process.platform === 'win32' ? 'win32' : 'standard';
-      for (const theme of ['dark', 'light']) {
-        await winPage.evaluate(({ theme, rows, report, desktopPlatform }) => {
-          document.documentElement.dataset.desktopChrome = desktopPlatform;
-          const s = window.store.getState();
-          s.setTheme(theme);
-          s.setUi({ themeMode: theme, accent: 'sky', sidebarOpen: true, inspectorOpen: true, inspectorTab: 'changes', changeView: null });
-          window.store.setState({
-            running: true,
-            runId: 'run-2',
-            runStartedAt: Date.now() - 4500,
-            lastEventAt: Date.now(),
-            changeReport: report,
-            thread: {
-              rows,
-              windowEvents: [],
-              cursor: 10,
-              replaying: false,
-              activityCount: 4,
-              history: { hasMore: false, hasNewer: false, loading: false, forwardError: false, error: false, pageSize: 40, loadId: 1 }
-            }
-          });
-        }, { theme, rows: states.activeThreadRows, report: changeReport, desktopPlatform });
-        results.push(await settleAndCapture(winPage, `10c-electron-desktop-${theme}.png`, `S10c Real Electron Desktop (${theme})`));
-      }
-      electronStatus = `PASS (${resolvedElectron})`;
-    } catch (err) {
-      electronStatus = `FAILED (${err instanceof Error ? err.message : String(err)})`;
-    } finally {
-      await electronApp?.close();
-      electronApp = null;
-    }
-  } else {
-    electronStatus = 'SKIPPED (Electron binary not found)';
-  }
+  electronStatus = 'SKIPPED (migrated to Tauri v2 desktop host)';
 
   const summary = {
     generatedAt: new Date().toISOString(),

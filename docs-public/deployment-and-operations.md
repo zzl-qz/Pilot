@@ -76,7 +76,7 @@ java --enable-native-access=ALL-UNNAMED -jar pilot-server/target/pilot-server-*.
   node scripts/package-desktop-release.mjs --verify
   ```
 - Note on portable packages: Portable bundles default to a fresh `.pilot/` beside the package directory. To attach a portable bundle to existing history, set `PILOT_DATA_DIR` to your existing data directory before launching.
-- For full packaging options and platform host verification (`node scripts/verify-desktop-host.mjs`), see [Desktop Host Guide](../pilot-desktop/README.md) and [Release Packaging](../pilot-desktop/RELEASE_PACKAGING.md).
+- For full packaging options and platform host verification (`node scripts/verify-desktop-host.mjs`), see [Desktop Host Guide](../pilot-desktop-tauri/README.md) and [Release Packaging](../scripts/package-desktop-release.mjs).
 
 ---
 
@@ -165,4 +165,4 @@ Before upgrading Pilot to a new commit or release:
 - [Reliability: Persistence, Restart & Soak](reliability.md) — Crash recovery proofs and soak testing
 - [Security & Privacy](security.md#6-remote-access) — Reverse proxy hardening for `PILOT_SECURITY_MODE=token`
 - [Troubleshooting & FAQ](troubleshooting.md) — Diagnosing upgrade, restore, mobile bridge, or sandbox errors
-- [Release Packaging](../pilot-desktop/RELEASE_PACKAGING.md) — Building self-contained macOS/Windows/Linux bundles
+- [Release Packaging](../scripts/package-desktop-release.mjs) — Building self-contained macOS/Windows/Linux bundles

@@ -1,16 +1,14 @@
 import { openGlobalFunction } from './global-navigation.mjs';
 import assert from 'node:assert/strict';
 import { build, preview } from 'vite';
-import { chromium, _electron } from 'playwright-core';
+import { chromium } from 'playwright-core';
 import { browserOptions } from './browser-options.mjs';
-import { prepareDevelopmentHost } from '../../../pilot-desktop/brand-host.mjs';
 import { mkdtemp, writeFile, rm, cp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-const desktopRoot = fileURLToPath(new URL('../../../pilot-desktop', import.meta.url));
 const output = await mkdtemp(join(tmpdir(), 'pilot-mobile-entry-'));
 const entry = `.mobile-entry-${process.pid}.html`;
 const fixture = `<html lang="zh-CN" data-theme="dark"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:,"></head><body><div id="root"></div><script type="module">
@@ -261,37 +259,10 @@ browser = await chromium.launch(browserOptions({ headless: true }));
   devices.splice(2); invite = create(); pairingState = 'ready';
   assert.deepEqual(errors, []);
   await browser.close(); browser = null;
-
-  const env = {...process.env, PILOT_URL:url, PILOT_BROWSER_HOME:join(output,'browser')};
-  delete env.ELECTRON_RUN_AS_NODE; delete env.PILOT_DESKTOP_SMOKE;
-  desktop = await _electron.launch({executablePath:await prepareDevelopmentHost(),args:[desktopRoot,`--user-data-dir=${join(output,'profile')}`],env});
-  const shell = await desktop.firstWindow(); await routes(shell);
-  await desktop.evaluate(async ({clipboard, ClipboardItem}) => {
-    globalThis.savedClipboard = await Promise.all((await clipboard.read()).map(async item =>
-      new ClipboardItem(Object.fromEntries(await Promise.all(item.types.map(async type => [type, await item.getType(type)]))))));
-  });
-  await openGlobalFunction(shell, '连接手机');
-  await shell.getByAltText('用 Pilot 手机 App 扫描此配对二维码').waitFor();
-  await shell.getByRole('button',{name:'复制配对码',exact:true}).click();
-  await shell.getByText('已复制到这台电脑的剪贴板',{exact:true}).waitFor();
-  const nativeText = await desktop.evaluate(async ({clipboard}) => typeof clipboard.readText === 'function' ? clipboard.readText() : (await clipboard.read()).find(item => item.types.includes('text/plain')).getType('text/plain').then(blob=>blob.text()));
-  assert.equal(nativeText, code, '真实系统剪贴板必须含完整配对码');
-  assert.equal(desktop.windows().length, 1, '配对集成在工作台中');
-  pairedDevice = devices[1]; invite = null; pairingState = 'paired';
-  await shell.getByText('配对成功',{exact:true}).waitFor();
-  assert.equal(await shell.getByText('已复制到这台电脑的剪贴板',{exact:true}).count(),0,'成功后清除旧的复制提示');
-  await shell.getByRole('button',{name:'完成',exact:true}).click();
-  assert.equal(await shell.locator('#mobile-connection').count(),0);
-
-  await shell.evaluate(() => window.pilotDesktop.openMobileConnection());
-  await shell.getByRole('radio',{name:'已配对设备 · 2',checked:true}).waitFor();
-  await shell.screenshot({path:join(output,'desktop-pairing.png')});
-  await desktop.evaluate(({BrowserWindow},target)=>BrowserWindow.getAllWindows()[0].loadURL(target),url.replace('127.0.0.1','localhost'));
-  assert.equal(await shell.evaluate(()=>typeof window.pilotDesktop),'undefined','不同来源不获得剪贴板或其他桌面桥能力');
-  console.log('PASS: 配对完成退出、成功后旧操作清理、重开设备管理、多设备与满额处理、三种宽度/明暗主题、复制兜底、真实 Electron 剪贴板和来源限制');
+  console.log('PASS: 配对完成退出、成功后旧操作清理、重开设备管理、多设备与满额处理、三种宽度/明暗主题、复制兜底');
   console.log('Screenshots:', output);
 } catch(error) {
-  const current=desktop?.windows()[0]||browser?.contexts()[0]?.pages()[0];
+  const current=browser?.contexts()[0]?.pages()[0];
   console.log('Fixture failure state:',JSON.stringify({recentRequests,page:await current?.evaluate(()=>({hidden:document.hidden,visibility:document.visibilityState,text:document.querySelector('#mobile-connection')?.innerText})).catch(()=>null)}));
   throw error;
 } finally {

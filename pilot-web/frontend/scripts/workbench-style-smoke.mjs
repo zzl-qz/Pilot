@@ -1,8 +1,7 @@
 import { build, preview } from 'vite';
-import { chromium, _electron } from 'playwright-core';
+import { chromium } from 'playwright-core';
 import { browserOptions } from './browser-options.mjs';
 import { checkWorkbenchOverview } from './workbench-overview-cases.mjs';
-import { electronBinary } from '../../../pilot-desktop/brand-host.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, rm, cp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -277,9 +276,5 @@ browser=await chromium.launch(browserOptions({headless:true}));await run(await b
  await capabilities.click();
  assert.equal(await touchPage.evaluate(()=>store.getState().ui.inspectorTab),'capabilities','触屏菜单可以切换工具面板');
  await touchContext.close();await browser.close();browser=null;
- if(!process.argv.includes('--capture-only')){
-  const main=join(output,'main.cjs');await writeFile(main,`const {app,BrowserWindow}=require('electron');app.whenReady().then(()=>{let w=new BrowserWindow({show:false,webPreferences:{contextIsolation:true,nodeIntegration:false}});w.loadURL(${JSON.stringify(url)});});`);
-  const env={...process.env};delete env.ELECTRON_RUN_AS_NODE;electron=await _electron.launch({executablePath:electronBinary(),args:[main],env});await run(await electron.firstWindow(),'electron');
- }
  console.log('Screenshots:',output);
-}finally{await browser?.close();await electron?.close();await new Promise(resolve=>server.httpServer.close(resolve));}
+}finally{await browser?.close();await new Promise(resolve=>server.httpServer.close(resolve));}

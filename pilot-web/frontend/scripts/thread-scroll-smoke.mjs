@@ -2,8 +2,7 @@ import { browserOptions, artifactDirectory } from './browser-options.mjs';
 // Linux 的截图需映射到虚拟显示；隐藏/恢复行为另由真实 SSE 生命周期测试覆盖。
 import assert from 'node:assert/strict';
 import { build, preview } from 'vite';
-import { chromium, _electron } from 'playwright-core';
-import { prepareDevelopmentHost } from '../../../pilot-desktop/brand-host.mjs';
+import { chromium } from 'playwright-core';
 import { mkdtemp, writeFile, rm, cp } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -223,14 +222,5 @@ async function run(page, name, { screenshots = true } = {}) {
 try{
   if(process.argv.includes('--serve')){console.log(url);await new Promise(()=>{});}
   browser=await chromium.launch(browserOptions({ headless: true }));await run(await browser.newPage(),'chromium');await browser.close();browser=null;
-  if(!process.argv.includes('--web-only')){
-    const desktopRoot = fileURLToPath(new URL('../../../pilot-desktop', import.meta.url));
-    const env = { ...process.env, PILOT_URL: url, PILOT_BROWSER_HOME: join(output, 'browser') };
-    delete env.ELECTRON_RUN_AS_NODE;
-    delete env.PILOT_DESKTOP_SMOKE;
-    electron = await _electron.launch({ chromiumSandbox: true, executablePath: await prepareDevelopmentHost(),
-      args: [desktopRoot, `--user-data-dir=${join(output, 'profile')}`], env });
-    await run(await electron.firstWindow(), 'electron');
-  }
   console.log('Screenshots:',output);
-}finally{await browser?.close();await electron?.close();await new Promise(resolve=>server.httpServer.close(resolve));}
+}finally{await browser?.close();await new Promise(resolve=>server.httpServer.close(resolve));}

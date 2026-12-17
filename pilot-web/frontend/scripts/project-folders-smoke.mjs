@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
 import { build, preview } from 'vite';
-import { chromium, _electron } from 'playwright-core';
+import { chromium } from 'playwright-core';
 import { browserOptions } from './browser-options.mjs';
 import { mkdtemp, writeFile, rm, cp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { electronBinary } from '../../../pilot-desktop/brand-host.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const output = await mkdtemp(join(tmpdir(), 'pilot-project-folders-'));
@@ -97,16 +96,11 @@ async function run(page, name) {
 }
 
 try {
-browser = await chromium.launch(browserOptions({ headless: true }));
+  browser = await chromium.launch(browserOptions({ headless: true }));
   await run(await browser.newPage(), 'chrome');
   await browser.close(); browser = null;
-  const main = join(output, 'electron-fixture.cjs');
-  await writeFile(main, `const {app,BrowserWindow}=require('electron');app.whenReady().then(()=>{const w=new BrowserWindow({width:1440,height:900,webPreferences:{contextIsolation:true,nodeIntegration:false}});w.loadURL(${JSON.stringify(url)});});`);
-  const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE;
-  electron = await _electron.launch({ executablePath: electronBinary(), args: [main], env });
-  await run(await electron.firstWindow(), 'electron');
   console.log('目录多选、去重、取消、失败重试、远程降级与三种屏宽通过。Screenshots:', output);
 } finally {
-  await browser?.close(); await electron?.close();
+  await browser?.close();
   await new Promise(resolve => server.httpServer.close(resolve));
 }

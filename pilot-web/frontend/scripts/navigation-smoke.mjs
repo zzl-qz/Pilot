@@ -2,8 +2,7 @@ import { browserOptions, artifactDirectory } from './browser-options.mjs';
 // Linux 的截图需映射到虚拟显示；隐藏/恢复行为另由真实 SSE 生命周期测试覆盖。
 import { checkShell } from './shell-cases.mjs';
 import { build, preview } from 'vite';
-import { chromium, _electron } from 'playwright-core';
-import { electronBinary } from '../../../pilot-desktop/brand-host.mjs';
+import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, rm, cp } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -263,7 +262,5 @@ try {
   browser=await chromium.launch(browserOptions({ headless: true }));const context=await browser.newContext();await run(await context.newPage(),'chromium');
   for (const capability of ['anchor','popover']) await checkMenuFallback(browser,capability);
   await browser.close();browser=null;
-  bookmarks.clear();
-  const main=join(output,'main.cjs');await writeFile(main,`const {app,BrowserWindow}=require('electron');app.setPath('userData',${JSON.stringify(join(output,'profile'))});app.whenReady().then(()=>{let w=new BrowserWindow({show:process.platform==='linux',webPreferences:{contextIsolation:true,nodeIntegration:false}});w.loadURL(${JSON.stringify(url)});});`);
-  const env={...process.env};delete env.ELECTRON_RUN_AS_NODE;electron=await _electron.launch({executablePath:electronBinary(),args:[main],env});await run(await electron.firstWindow(),'electron');console.log('Screenshots:',output);
-} finally {await browser?.close();await electron?.close();await new Promise(resolve=>server.httpServer.close(resolve));}
+  console.log('Screenshots:',output);
+} finally {await browser?.close();await new Promise(resolve=>server.httpServer.close(resolve));}

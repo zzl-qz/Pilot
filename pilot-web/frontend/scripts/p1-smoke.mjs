@@ -1,9 +1,8 @@
 import { openGlobalFunction } from './global-navigation.mjs';
 import { checkDialogLayout } from './dialog-layout.mjs';
 import { createServer, build, preview } from 'vite';
-import { chromium, _electron } from 'playwright-core';
+import { chromium } from 'playwright-core';
 import { browserOptions } from './browser-options.mjs';
-import { electronBinary } from '../../../pilot-desktop/brand-host.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, rm, cp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -225,11 +224,6 @@ async function run(page,name,url) {
 try {
   await server.listen();const url=`http://127.0.0.1:${server.httpServer.address().port}/${entry}`;
   if(process.argv.includes('--serve')) {console.log(url+'?screen=series');await new Promise(()=>{});}
-browser=await chromium.launch(browserOptions({headless:true})); await run(await browser.newPage(),'chromium',url); await browser.close();browser=null;
-  // Keep storage isolated and let run() perform the only initial fixture navigation.
-  // Loading it here as well can finish migration before run() resets the call log.
-  const main=join(output,'main.cjs'); await writeFile(main,`const {app,BrowserWindow}=require('electron');app.setPath('userData',${JSON.stringify(join(output,'electron-profile'))});app.whenReady().then(()=>{let w=new BrowserWindow({show:false,webPreferences:{contextIsolation:true,nodeIntegration:false}});w.loadURL('about:blank');});`);
-  const env={...process.env};delete env.ELECTRON_RUN_AS_NODE;
-  electron=await _electron.launch({executablePath:electronBinary(),args:[main],env});await run(await electron.firstWindow(),'electron',url);
+  browser=await chromium.launch(browserOptions({headless:true})); await run(await browser.newPage(),'chromium',url); await browser.close();browser=null;
   console.log('Screenshots:',output);
-} finally {await browser?.close();await electron?.close();await server.close();}
+} finally {await browser?.close();await server.close();}

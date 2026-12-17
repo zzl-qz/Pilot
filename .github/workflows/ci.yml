@@ -273,6 +273,6 @@ jobs:
           retention-days: 14
           path: |
             pilot-web/frontend/.tmp-check/migration/**
-            pilot-desktop/out/host-report/**
+            pilot-desktop-tauri/out/host-report/**
             pilot-mobile/bridge/build/reports/**
             pilot-mobile/transport/build/reports/**

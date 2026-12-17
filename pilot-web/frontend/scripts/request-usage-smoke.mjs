@@ -1,6 +1,5 @@
-import { electronBinary } from '../../../pilot-desktop/brand-host.mjs';
 import { build, preview } from 'vite';
-import { chromium, _electron } from 'playwright-core';
+import { chromium } from 'playwright-core';
 import { browserOptions } from './browser-options.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, rm, cp } from 'node:fs/promises';
@@ -283,14 +282,11 @@ async function run(page,name){
 }
 try{
   url=`http://127.0.0.1:${server.httpServer.address().port}/${entry}`;
-browser=await chromium.launch(browserOptions({headless:true})); await run(await browser.newPage(),'chromium'); await browser.close(); browser=null;
-  const main=join(temp,'main.cjs'); await writeFile(main,`const {app,BrowserWindow}=require('electron');app.whenReady().then(()=>{new BrowserWindow({webPreferences:{contextIsolation:true,nodeIntegration:false}}).loadURL(${JSON.stringify(url)});});`);
-  const env={...process.env}; delete env.ELECTRON_RUN_AS_NODE;
-  electron=await _electron.launch({executablePath:electronBinary(),args:[main],env}); await run(await electron.firstWindow(),'electron');
+  browser=await chromium.launch(browserOptions({headless:true})); await run(await browser.newPage(),'chromium'); await browser.close(); browser=null;
   if(process.env.PILOT_UI_INSPECTOR) await new Promise((resolve,reject)=>{
     // 这是独立弹层组件夹具，无页面标题；不为检查器向产品内添加多余的 h1。
     const processChild=spawn(process.execPath,[process.env.PILOT_UI_INSPECTOR,url+'?inspect','--app','--allow','no-title','--out',join(temp,'inspection')],{stdio:'inherit'});
     processChild.on('error',reject);processChild.on('exit',code=>code===0?resolve():reject(Error('UI inspection exit '+code)));
   });
   console.log(`Screenshots: ${temp}`);
-}finally{await browser?.close();await electron?.close();await new Promise(resolve=>server.httpServer.close(resolve));}
+}finally{await browser?.close();await new Promise(resolve=>server.httpServer.close(resolve));}

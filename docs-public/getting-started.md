@@ -17,7 +17,7 @@ Pilot runs locally by default: your workspace files, SQLite WAL event history, S
 | **Shell** | Bash on macOS/Linux; PowerShell or Command Prompt on Windows. *(Do not run `start.sh` from Windows Git Bash—use `start.cmd` instead.)* |
 | **Network (first run)** | First launch automatically provisions **Java 25**, **Node.js 22**, and Electron desktop dependencies into Pilot's private cache (no system Maven required). |
 | **Optional: Android / Mobile Bridge** | **Java 21**, Gradle (wrapper included), and Android SDK are only needed if you build the optional Android companion app or mobile bridge. See [Android & Mobile Bridge](../pilot-mobile/README.md). |
-| **Optional: Self-Contained Desktop Build** | To package installers that bundle a trimmed JRE without host Java, see [Release Packaging](../pilot-desktop/RELEASE_PACKAGING.md). |
+| **Optional: Self-Contained Desktop Build** | To package installers that bundle a trimmed JRE without host Java, see [Release Packaging](../scripts/package-desktop-release.mjs). |
 
 ---
 

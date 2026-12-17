@@ -46,7 +46,7 @@ body:
       label: Affected Surface / Subsystem
       options:
         - Web UI (browser)
-        - Electron Desktop Host
+        - Tauri Desktop Host
         - Android Companion / Mobile Bridge
         - Server / Agent Runtime / Sandbox
         - Browser Automation / Ego Lite (/ego-browser)
@@ -64,7 +64,7 @@ body:
     id: runtimes
     attributes:
       label: Runtime Versions (if known)
-      placeholder: e.g. JDK 25.0.5, Node 22.23.4, Electron 45.2.1
+      placeholder: e.g. JDK 25.0.5, Node 22.23.4, Tauri 2.x
   - type: textarea
     id: logs
     attributes:

@@ -94,7 +94,7 @@ If you are contributing code, building release packages, or exploring subsystem 
 | [SOURCE_ENVIRONMENT.md](../SOURCE_ENVIRONMENT.md) | Automatic Java 25 and Node.js 22 runtime provisioning |
 | [CONTRIBUTING.md](../CONTRIBUTING.md) | Contribution workflow, verification gates, and cross-platform rules |
 | [SECURITY.md](../SECURITY.md) | Private vulnerability disclosure policy |
-| [Desktop Host Guide](../pilot-desktop/README.md) · [Release Packaging](../pilot-desktop/RELEASE_PACKAGING.md) | Electron host security, host verification, and `jlink` desktop bundles |
+| [Desktop Host Guide](../pilot-desktop-tauri/README.md) · [Release Packaging](../scripts/package-desktop-release.mjs) | Tauri v2 host security, host verification, and `jlink` desktop bundles |
 | [Android & Mobile Bridge](../pilot-mobile/README.md) | Android companion app (`0.2.7-preview`), iroh 1.1.0 bridge, and mobile build commands |
 | [Archived Product Direction](archive/PRODUCT_DIRECTION.md) · [General Agent Workflow](archive/GENERAL_AGENT_WORKFLOW.md) | Historical product direction and workflow archive |
 

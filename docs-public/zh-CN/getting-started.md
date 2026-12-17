@@ -17,7 +17,7 @@ Pilot 默认完全运行在本机：工作区文件、SQLite WAL 事件历史、
 | **命令行环境** | macOS / Linux 使用 Bash；Windows 使用 PowerShell 或命令提示符。*（请勿在 Windows Git Bash 中运行 `start.sh`，请改用 `start.cmd`。）* |
 | **首次启动需联网** | 首次启动会在 Pilot 私有缓存中自动准备 **Java 25**、**Node.js 22** 与 Electron 桌面端依赖，不要求本机预装 Maven。 |
 | **可选：Android / 移动桥接** | 仅在构建或测试可选 Android 伴侣客户端或移动桥接组件时需要 **Java 21**、Gradle（仓库自带 Wrapper）与 Android SDK。详见 [Android 与移动连接](../../pilot-mobile/README.md)。 |
-| **可选：自包含桌面发行包** | 若需构建内置精简 JRE、不依赖宿主 Java 的安装包，见[自包含发行包构建指南](../../pilot-desktop/RELEASE_PACKAGING.md)。 |
+| **可选：自包含桌面发行包** | 若需构建内置精简 JRE、不依赖宿主 Java 的安装包，见[自包含发行包构建脚本](../../scripts/package-desktop-release.mjs)。 |
 
 ---
 

@@ -4,9 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'vite';
-import { chromium, _electron } from 'playwright-core';
+import { chromium } from 'playwright-core';
 import { browserOptions } from './browser-options.mjs';
-import { electronBinary } from '../../../pilot-desktop/brand-host.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const temp = await mkdtemp(join(tmpdir(), 'pilot-ide-smoke-'));
@@ -622,23 +621,7 @@ try {
   await runSuite(page, 'Chromium', url);
   await ctx.close();
 
-  const mainJs = join(temp, 'main.cjs');
-  const electronUserData = join(temp, 'electron-userdata');
-  await writeFile(mainJs, `
-    const { app, BrowserWindow } = require('electron');
-    app.setPath('userData', ${JSON.stringify(electronUserData)});
-    app.whenReady().then(() => {
-      const win = new BrowserWindow({ width: 1440, height: 900, show: false, webPreferences: { contextIsolation: true } });
-      win.loadURL(${JSON.stringify(url)});
-    });
-  `);
-  const env = { ...process.env };
-  delete env.ELECTRON_RUN_AS_NODE;
-  electron = await _electron.launch({ executablePath: electronBinary(), args: [mainJs], env });
-  const ePage = await electron.firstWindow();
-  await runSuite(ePage, 'Electron', url);
 } finally {
-  if (electron) await electron.close().catch(() => {});
   if (browser) await browser.close().catch(() => {});
   await server.close();
 }

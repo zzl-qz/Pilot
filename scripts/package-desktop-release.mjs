@@ -18,56 +18,18 @@ import { checkJdkMajor, isDirectRun, resolveJava, waitFor } from './smoke-env.mj
 
 const execFileAsync = promisify(execFile);
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-export const DESKTOP_RUNTIME_FILES = [
-  'package.json', 'main.mjs', 'preload.cjs', 'alert-preload.cjs', 'alert-window.html',
-  'brand-host.mjs', 'branded-launch.mjs', 'browser-control.mjs', 'clipboard-bridge.mjs',
-  'clipboard-files.mjs', 'desktop-alerts.mjs', 'desktop-paths.mjs', 'desktop-shell.mjs',
-  'detached-window.mjs',
-  'directory-picker.mjs', 'endpoint-security.mjs', 'media-permission.mjs', 'offline-page.mjs',
-  'platform-menu.mjs', 'prepare-runtime.mjs', 'protocol.mjs', 'recent-filter.mjs',
-  'session-export.mjs', 'start.mjs', 'workbench-security.mjs'
-];
+export const TAURI_ICONS_DIR = path.join(ROOT, 'pilot-desktop-tauri', 'src-tauri', 'icons');
 
-export async function copyDesktopRuntime(target, version, { desktopDir = path.join(ROOT, 'pilot-desktop') } = {}) {
-  const destination = path.join(target, 'pilot-desktop');
-  await mkdir(destination, { recursive: true });
-  for (const file of DESKTOP_RUNTIME_FILES) {
-    try { await cp(path.join(desktopDir, file), path.join(destination, file)); }
-    catch (error) { if (error.code !== 'ENOENT') throw error; }
-  }
-  await cp(
-    path.join(ROOT, 'pilot-core/src/main/resources/browser/browser-policy.mjs'),
-    path.join(destination, 'browser-policy.mjs')
-  );
-  try { await cp(path.join(desktopDir, 'assets'), path.join(destination, 'assets'), { recursive: true }); }
-  catch (error) { if (error.code !== 'ENOENT') throw error; }
-  const electronSource = path.join(desktopDir, 'node_modules', 'electron');
-  const electronDest = path.join(destination, 'node_modules', 'electron');
-  try {
-    await access(electronSource);
-    await rm(electronDest, { recursive: true, force: true });
-    await mkdir(path.dirname(electronDest), { recursive: true });
-    await cp(electronSource, electronDest, {
-      recursive: true,
-      verbatimSymlinks: true,
-      filter: (src) => !path.basename(src).startsWith('.dist-invalid-')
-    });
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-    console.warn(`警告：未找到桌面运行时（${electronSource}），请先在 pilot-desktop 执行 npm ci。`);
-  }
-  // 发布包的 package.json 版本要跟安装器一致；开发目录仍保留仓库里的默认版本。
-  const manifestPath = path.join(destination, 'package.json');
-  const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
-  manifest.version = version;
-  await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
-  const bridge = path.join(ROOT, 'pilot-mobile/bridge/build/install/bridge/lib');
+export async function stageMobileBridge(target, { root = ROOT } = {}) {
+  const bridge = path.join(root, 'pilot-mobile/bridge/build/install/bridge/lib');
   try {
     await access(bridge);
     await cp(bridge, path.join(target, 'mobile-bridge/lib'), { recursive: true });
+    return { bundled: true, targetDir: path.join(target, 'mobile-bridge/lib') };
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
     console.warn(`警告：未找到移动端桥接构建产物（${bridge}），请先在 pilot-mobile 执行 ./gradlew :bridge:installDist。`);
+    return { bundled: false, targetDir: null };
   }
 }
 
@@ -302,7 +264,7 @@ export function parseArgs(argv) {
     else throw new Error(`未知参数：${arg}`);
   }
   if (!options.out) {
-    options.out = path.join(ROOT, 'pilot-desktop/out/release', `${options.platform}-${options.arch}`);
+    options.out = path.join(ROOT, 'pilot-desktop-tauri/out/release', `${options.platform}-${options.arch}`);
   }
   return options;
 }
@@ -473,7 +435,7 @@ export async function packageRelease(rawOptions) {
       await mkdir(appDir, { recursive: true });
       const resourcesDir = path.join(appBundle, 'Contents/Resources');
       await mkdir(resourcesDir, { recursive: true });
-      await cp(path.join(ROOT, 'pilot-desktop/assets/icon.icns'), path.join(resourcesDir, 'Pilot.icns'));
+      await cp(path.join(TAURI_ICONS_DIR, 'icon.icns'), path.join(resourcesDir, 'Pilot.icns'));
       await writeFile(path.join(appBundle, 'Contents/Info.plist'), macInfoPlist(options.version));
       const launcher = path.join(appBundle, 'Contents/MacOS/Pilot');
       await writeFile(launcher, macLauncherScript());
@@ -496,7 +458,7 @@ export async function packageRelease(rawOptions) {
         if (error.code !== 'ENOENT') throw error;
         console.warn(`警告：未找到 Windows 沙箱运行器（${runnerSource}），发行包将不包含 OS 命令沙箱；先运行 scripts/build-windows-sandbox.ps1。`);
       }
-      const iconIco = path.join(ROOT, 'pilot-desktop/assets/icon.ico');
+      const iconIco = path.join(TAURI_ICONS_DIR, 'icon.ico');
       // bundle 里的图标随安装写入 $INSTDIR，供桌面/开始菜单快捷方式引用；stage 里的一份给 NSIS 编译器当安装器图标。
       await cp(iconIco, path.join(bundle, 'pilot.ico'));
       await cp(iconIco, path.join(stage, 'pilot.ico'));
@@ -512,10 +474,10 @@ export async function packageRelease(rawOptions) {
       await writeFile(appRun, linuxAppRunScript());
       await chmod(appRun, 0o755);
       await writeFile(path.join(appImageDir, 'Pilot.desktop'), linuxDesktopEntry());
-      await cp(path.join(ROOT, 'pilot-desktop/assets/icon.png'), path.join(appImageDir, 'pilot.png'));
+      await cp(path.join(TAURI_ICONS_DIR, 'icon.png'), path.join(appImageDir, 'pilot.png'));
       const hicolorDir = path.join(appImageDir, 'usr/share/icons/hicolor/1024x1024/apps');
       await mkdir(hicolorDir, { recursive: true });
-      await cp(path.join(ROOT, 'pilot-desktop/assets/icon.png'), path.join(hicolorDir, 'pilot.png'));
+      await cp(path.join(TAURI_ICONS_DIR, 'icon.png'), path.join(hicolorDir, 'pilot.png'));
       artifacts.push('Pilot.AppDir');
     } else {
       throw new Error(`不支持的目标平台：${options.platform}`);
@@ -525,7 +487,7 @@ export async function packageRelease(rawOptions) {
     await runCommand(jlinkBin, buildJlinkArgs(runtimeDir, options.extraModules));
     const bundledJar = path.join(appDir, 'pilot-server.jar');
     await cp(options.jar, bundledJar);
-    await copyDesktopRuntime(appDir, options.version);
+    await stageMobileBridge(appDir);
     const tauriDesktop = await stageTauriDesktop(appDir, {
       platform: options.platform,
       arch: options.arch,

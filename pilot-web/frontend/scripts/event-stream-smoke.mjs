@@ -1,7 +1,6 @@
 import { browserOptions, artifactDirectory } from './browser-options.mjs';
 import { createServer } from 'vite';
-import { chromium, _electron } from 'playwright-core';
-import { electronBinary } from '../../../pilot-desktop/brand-host.mjs';
+import { chromium } from 'playwright-core';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -95,16 +94,9 @@ try {
   const page = await browser.newPage(), other = await browser.newPage();
   await verify(page, 'chrome', async hidden => { await (hidden ? other : page).bringToFront(); });
   await browser.close(); browser = null;
-  if (!process.argv.includes('--web-only')) {
-    const main = join(output, 'main.cjs');
-    await writeFile(main, `const {app,BrowserWindow}=require('electron');app.setPath('userData',${JSON.stringify(join(output,'profile'))});app.whenReady().then(()=>new BrowserWindow({show:true,webPreferences:{contextIsolation:true,nodeIntegration:false}}).loadURL('about:blank'));`);
-    const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE;
-    electron = await _electron.launch({ executablePath: electronBinary(), args: [main], env });
-    await verify(await electron.firstWindow(), 'electron', hidden => electron.evaluate(({BrowserWindow}, hide) => {const w=BrowserWindow.getAllWindows()[0];if(hide)w.hide();else w.show();}, hidden));
-  }
   console.log('验证产物:', output);
 } finally {
   for (const set of streams.values()) for (const response of set) response.end();
-  await browser?.close(); await electron?.close(); await server.close();
+  await browser?.close(); await server.close();
   await rm(join(output, 'cache'), { recursive: true, force: true });
 }

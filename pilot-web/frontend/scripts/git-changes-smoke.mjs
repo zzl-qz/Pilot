@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'vite';
-import { chromium, _electron } from 'playwright-core';
-import { mkdtemp, writeFile } from 'node:fs/promises';
+import { chromium } from 'playwright-core';
+import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { browserOptions } from './browser-options.mjs';
-import { electronBinary } from '../../../pilot-desktop/brand-host.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const output = await mkdtemp(join(tmpdir(), 'pilot-git-changes-'));
@@ -420,18 +419,8 @@ try {
   await runChecks(await browser.newPage(), 'chromium');
   await browser.close();
   browser = null;
-
-  if (!process.argv.includes('--chromium-only') && !process.argv.includes('--web-only')) {
-    const main = join(output, 'main.cjs');
-    await writeFile(main, `const{app,BrowserWindow}=require('electron');app.whenReady().then(()=>{const w=new BrowserWindow({show:false,webPreferences:{contextIsolation:true,nodeIntegration:false}});w.loadURL(${JSON.stringify(url)});});`);
-    const env = { ...process.env };
-    delete env.ELECTRON_RUN_AS_NODE;
-    desktop = await _electron.launch({ executablePath: electronBinary(), args: [main], env });
-    await runChecks(await desktop.firstWindow(), 'electron');
-  }
   console.log('Evidence:', output);
 } finally {
   await browser?.close();
-  await desktop?.close();
   await server.close();
 }

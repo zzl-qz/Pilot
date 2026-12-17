@@ -10,16 +10,16 @@ import {
   stageNativeRuntime
 } from './build-native.mjs';
 import {
-  DESKTOP_RUNTIME_FILES,
   PILOT_JLINK_MODULES,
+  TAURI_ICONS_DIR,
   buildJlinkArgs,
-  copyDesktopRuntime,
   executableName,
   linuxAppRunScript,
   linuxDesktopEntry,
   macInfoPlist,
   macLauncherScript,
   parseArgs,
+  stageMobileBridge,
   stageTauriDesktop,
   windowsLauncherCmd,
   windowsNsisScript
@@ -96,116 +96,35 @@ test('parseArgs parses flags and rejects unknown flags', () => {
   assert.throws(() => parseArgs(['--bogus']), /未知参数/);
 });
 
-test('verify uses the desktop launch property', async () => {
+test('verify uses the desktop launch property and Tauri icon assets exist', async () => {
   const script = await readFile(new URL('./package-desktop-release.mjs', import.meta.url), 'utf8');
   assert.match(script, /--pilot\.desktop\.launch=false/);
   assert.doesNotMatch(script, /--pilot\.desktop\.open-browser=false/);
-  assert.ok(DESKTOP_RUNTIME_FILES.includes('alert-window.html'));
-  assert.ok(DESKTOP_RUNTIME_FILES.includes('clipboard-files.mjs'));
-  assert.ok(DESKTOP_RUNTIME_FILES.includes('clipboard-bridge.mjs'));
-  assert.ok(DESKTOP_RUNTIME_FILES.includes('detached-window.mjs'));
-  assert.ok(DESKTOP_RUNTIME_FILES.includes('desktop-paths.mjs'));
-  assert.ok(DESKTOP_RUNTIME_FILES.includes('endpoint-security.mjs'));
-  assert.ok(DESKTOP_RUNTIME_FILES.includes('recent-filter.mjs'));
-  assert.ok(!DESKTOP_RUNTIME_FILES.includes('mobile-bridge.mjs'));
   assert.match(script, /bin\/pilot-sandbox\.exe/);
   assert.ok(!windowsLauncherCmd().includes('PILOT_WINDOWS_SANDBOX_RUNNER'), '发行包靠自动发现，不靠环境变量');
   assert.match(script, /pilot-mobile\/bridge\/build\/install\/bridge\/lib/);
+  await access(path.join(TAURI_ICONS_DIR, 'icon.icns'));
+  await access(path.join(TAURI_ICONS_DIR, 'icon.ico'));
+  await access(path.join(TAURI_ICONS_DIR, 'icon.png'));
   const appYaml = await readFile(new URL('../pilot-server/src/main/resources/application.yaml', import.meta.url), 'utf8');
   assert.doesNotMatch(appYaml, /local-control-strict\s*:\s*true/);
 });
 
-function extractStaticRelativeImports(source) {
-  const withoutComments = source
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/^\s*\/\/.*$/gm, '');
-  const specs = [];
-  const pattern = /(?:^|[;\n])\s*(?:import|export)\s+(?:[^'"`]*?\s+from\s+)?['"](\.[^'"`]+)['"]/g;
-  let match;
-  while ((match = pattern.exec(withoutComments)) !== null) {
-    specs.push(match[1]);
-  }
-  return specs;
-}
-
-test('DESKTOP_RUNTIME_FILES covers recursive static import graph under pilot-desktop', async () => {
-  const desktopDir = path.resolve(fileURLToPath(new URL('../pilot-desktop', import.meta.url)));
-  const runtimeSet = new Set(DESKTOP_RUNTIME_FILES);
-  const entrypoints = [
-    'main.mjs',
-    'brand-host.mjs',
-    'start.mjs',
-    'prepare-runtime.mjs',
-    ...DESKTOP_RUNTIME_FILES.filter((file) => file.endsWith('.mjs'))
-  ];
-  const visited = new Set();
-  const queue = [...new Set(entrypoints)];
-
-  while (queue.length > 0) {
-    const relPosix = queue.shift();
-    if (visited.has(relPosix)) continue;
-    visited.add(relPosix);
-
-    const absFile = path.resolve(desktopDir, relPosix);
-    const relFromDesktop = path.relative(desktopDir, absFile).split(path.sep).join('/');
-    assert.ok(!relFromDesktop.startsWith('..') && !path.isAbsolute(relFromDesktop),
-      `Static runtime import escapes pilot-desktop: ${relPosix}`);
-    await access(absFile);
-    assert.ok(runtimeSet.has(relFromDesktop),
-      `Statically imported desktop runtime file missing from DESKTOP_RUNTIME_FILES: ${relFromDesktop}`);
-
-    const source = await readFile(absFile, 'utf8');
-    const currentDir = path.dirname(absFile);
-    for (const specifier of extractStaticRelativeImports(source)) {
-      const targetAbs = path.resolve(currentDir, specifier);
-      const targetRel = path.relative(desktopDir, targetAbs).split(path.sep).join('/');
-      assert.ok(!targetRel.startsWith('..') && !path.isAbsolute(targetRel),
-        `Import "${specifier}" in ${relFromDesktop} escapes pilot-desktop`);
-      if (targetRel.endsWith('.mjs')) {
-        queue.push(targetRel);
-      }
-    }
-  }
-  assert.ok(visited.has('clipboard-bridge.mjs'));
-  assert.ok(visited.has('desktop-paths.mjs'));
-  assert.ok(visited.has('endpoint-security.mjs'));
-  assert.ok(visited.has('recent-filter.mjs'));
-});
-
-test('copyDesktopRuntime bundles all runtime files and node_modules/electron cleanly', async () => {
-  const realDesktop = path.resolve(fileURLToPath(new URL('../pilot-desktop', import.meta.url)));
+test('stageMobileBridge copies bridge libraries when present and skips cleanly when absent', async () => {
   const stage = await mkdtemp(path.join(tmpdir(), 'pilot-desktop-pkg-test-'));
   try {
-    const fixtureDesktop = path.join(stage, 'src-desktop');
+    const fakeRoot = path.join(stage, 'repo');
     const targetDir = path.join(stage, 'out');
-    await mkdir(path.join(fixtureDesktop, 'assets'), { recursive: true });
-    await writeFile(path.join(fixtureDesktop, 'assets', 'icon.png'), 'png');
-    for (const file of DESKTOP_RUNTIME_FILES) {
-      await writeFile(path.join(fixtureDesktop, file), await readFile(path.join(realDesktop, file)));
-    }
-    const electronDir = path.join(fixtureDesktop, 'node_modules', 'electron');
-    await mkdir(path.join(electronDir, 'dist', 'Frameworks'), { recursive: true });
-    await mkdir(path.join(electronDir, '.dist-invalid-stale'), { recursive: true });
-    await writeFile(path.join(electronDir, 'package.json'), '{"name":"electron","version":"45.2.1"}\n');
-    await writeFile(path.join(electronDir, 'path.txt'), 'Electron.app/Contents/MacOS/Electron\n');
-    await writeFile(path.join(electronDir, 'dist', 'version'), 'v45.2.1\n');
-    await writeFile(path.join(electronDir, '.dist-invalid-stale', 'junk'), 'skip-me');
-    if (process.platform !== 'win32') {
-      await symlink('../version', path.join(electronDir, 'dist', 'Frameworks', 'version-link'));
-    }
+    await mkdir(targetDir, { recursive: true });
+    const absent = await stageMobileBridge(targetDir, { root: fakeRoot });
+    assert.equal(absent.bundled, false);
 
-    await copyDesktopRuntime(targetDir, '9.8.7', { desktopDir: fixtureDesktop });
-
-    const packaged = path.join(targetDir, 'pilot-desktop');
-    for (const file of DESKTOP_RUNTIME_FILES) {
-      await access(path.join(packaged, file));
-    }
-    await access(path.join(packaged, 'browser-policy.mjs'));
-    await access(path.join(packaged, 'node_modules', 'electron', 'package.json'));
-    await access(path.join(packaged, 'node_modules', 'electron', 'dist', 'version'));
-    await assert.rejects(access(path.join(packaged, 'node_modules', 'electron', '.dist-invalid-stale')));
-    const manifest = JSON.parse(await readFile(path.join(packaged, 'package.json'), 'utf8'));
-    assert.equal(manifest.version, '9.8.7');
+    const bridgeLib = path.join(fakeRoot, 'pilot-mobile', 'bridge', 'build', 'install', 'bridge', 'lib');
+    await mkdir(bridgeLib, { recursive: true });
+    await writeFile(path.join(bridgeLib, 'bridge.jar'), 'jar');
+    const present = await stageMobileBridge(targetDir, { root: fakeRoot });
+    assert.equal(present.bundled, true);
+    await access(path.join(targetDir, 'mobile-bridge', 'lib', 'bridge.jar'));
   } finally {
     await rm(stage, { recursive: true, force: true });
   }

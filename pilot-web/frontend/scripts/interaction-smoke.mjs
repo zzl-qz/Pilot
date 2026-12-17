@@ -1,7 +1,6 @@
 import { once } from 'node:events';
-import { electronBinary } from '../../../pilot-desktop/brand-host.mjs';
 import { createServer } from 'vite';
-import { chromium, _electron } from 'playwright-core';
+import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -469,11 +468,5 @@ try {
   const url=`http://127.0.0.1:${server.httpServer.address().port}/__interaction`;
   if(process.argv.includes('--serve')) { console.log('Fixture:',url); await new Promise(()=>{}); }
   browser=await chromium.launch({...browserOptions(),args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream']});await run(await browser.newPage(), 'chromium',url);await browser.close();browser=null;
-  if (!process.argv.includes('--chromium-only')) {
-    const main=join(temp,'main.cjs');await writeFile(main,`const {app,BrowserWindow}=require('electron');app.commandLine.appendSwitch('use-fake-device-for-media-stream');app.commandLine.appendSwitch('use-fake-ui-for-media-stream');app.whenReady().then(()=>{let w=new BrowserWindow({show:false,webPreferences:{contextIsolation:true,nodeIntegration:false}});w.loadURL(${JSON.stringify(url)});});`);
-    const env={...process.env};delete env.ELECTRON_RUN_AS_NODE;
-    electron=await _electron.launch({executablePath:electronBinary(),args:[main],env});
-    await run(await electron.firstWindow(),'electron',url);
-  }
   console.log('Screenshots:',temp);
-} finally {await browser?.close();await electron?.close();await server.close();}
+} finally {await browser?.close();await server.close();}

@@ -14,7 +14,7 @@
 
 - [ ] `pilot-kit` / `pilot-core` / `pilot-server`
 - [ ] `pilot-web` (frontend)
-- [ ] `pilot-desktop` (Electron)
+- [ ] `pilot-desktop-tauri` (Tauri)
 - [ ] `pilot-mobile` (Android / bridge)
 - [ ] `schema` / `sdk` / `examples`
 - [ ] Documentation (`README*`, `docs-public/`, `docs/`, `site/`)

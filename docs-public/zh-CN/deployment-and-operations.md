@@ -76,7 +76,7 @@ java --enable-native-access=ALL-UNNAMED -jar pilot-server/target/pilot-server-*.
   node scripts/package-desktop-release.mjs --verify
   ```
 - **便携包数据目录说明**：便携发行包默认在包目录旁创建全新的 `.pilot/`。若希望复用既有历史数据，启动前设置 `PILOT_DATA_DIR` 指向原数据目录即可。
-- 完整打包选项与宿主验收脚本（`node scripts/verify-desktop-host.mjs`）见[桌面端指南](../../pilot-desktop/README.md)与[自包含发行包构建指南](../../pilot-desktop/RELEASE_PACKAGING.md)。
+- 完整打包选项与宿主验收脚本（`node scripts/verify-desktop-host.mjs`）见[桌面端指南](../../pilot-desktop-tauri/README.md)与[自包含发行包构建脚本](../../scripts/package-desktop-release.mjs)。
 
 ---
 
@@ -165,4 +165,4 @@ java --enable-native-access=ALL-UNNAMED -jar pilot-server.jar \
 - [可靠性：持久化、重启与长稳](reliability.md) — 崩溃恢复验证与长稳测试
 - [安全与隐私](security.md#6-远程访问) — `PILOT_SECURITY_MODE=token` 反向代理安全加固
 - [故障排查与 FAQ](troubleshooting.md) — 升级、恢复、移动桥接与沙箱故障排查
-- [自包含发行包构建指南](../../pilot-desktop/RELEASE_PACKAGING.md) — 构建 macOS / Windows / Linux 自包含桌面包
+- [自包含发行包构建脚本](../../scripts/package-desktop-release.mjs) — 构建 macOS / Windows / Linux 自包含桌面包
