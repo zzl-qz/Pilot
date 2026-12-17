@@ -78,15 +78,20 @@ const FALLBACK_TOKENS: Record<SandboxTheme, Record<string, string>> = {
 
 const SAFE_TOKEN_VALUE = /^[^;{}<>\\]{1,160}$/;
 const UNSAFE_CSS_PATTERN = /(?:url\s*\(|@import|expression\s*\(|javascript:|\/\*|\*\/)/i;
-const META_TAG_RE = /<meta\b(?:[^>"']+|"[^"]*"|'[^']*')*>/gi;
-const HTTP_EQUIV_ATTR_RE = /\bhttp-equiv\b/i;
-const BASE_TAG_RE = /<base\b(?:[^>"']+|"[^"]*"|'[^']*')*>/gi;
-const TAG_ATTRS_SRC = '(?:[^>"\']+|"[^"]*"|\'[^\']*\')*';
-const LEADING_PROLOG_RE = new RegExp(`^(?:\\uFEFF|\\s|<!--[\\s\\S]*?-->|<!doctype\\s+html${TAG_ATTRS_SRC}>)*`, 'i');
+const TAG_ATTRS_SRC = '[^>"\']*(?:(?:"[^"]*"|\'[^\']*\')[^>"\']*)*';
+const META_TAG_RE = new RegExp(`<meta\\b${TAG_ATTRS_SRC}>`, 'gi');
+const HTTP_EQUIV_ATTR_RE = /(?:^|[\s/])http-equiv(?=\s*=|\s|\/|$)/i;
+const BASE_TAG_RE = new RegExp(`<base\\b${TAG_ATTRS_SRC}>`, 'gi');
+const LEADING_PROLOG_RE = new RegExp(`^[\\uFEFF\\s]*(?:(?:<!--[\\s\\S]*?-->|<!doctype\\s+html${TAG_ATTRS_SRC}>)[\\uFEFF\\s]*)*`, 'i');
 const OPENING_HTML_RE = new RegExp(`^<html\\b(${TAG_ATTRS_SRC})>`, 'i');
-const SPACE_OR_COMMENT_RE = /^(?:\s|<!--[\s\S]*?-->)*/;
+const SPACE_OR_COMMENT_RE = /^\s*(?:<!--[\s\S]*?-->\s*)*/;
 const OPENING_HEAD_RE = new RegExp(`^<head\\b${TAG_ATTRS_SRC}>`, 'i');
 const DATA_THEME_ATTR_RE = /(?:^|\s)data-theme\s*=/i;
+
+function hasHttpEquivAttr(tag: string): boolean {
+  const attrs = tag.slice(5, -1).replace(/"[^"]*"|'[^']*'/g, ' ');
+  return HTTP_EQUIV_ATTR_RE.test(attrs);
+}
 
 /** 生成不可预测的沙箱实例标识，拒绝使用 Math.random。 */
 export function createSandboxWidgetId(): string {
@@ -371,7 +376,7 @@ export function buildSandboxDocument(source: string, options: SandboxBuildOption
     }
   }
   const cleaned = String(source || '')
-    .replace(META_TAG_RE, (tag) => (HTTP_EQUIV_ATTR_RE.test(tag) ? '' : tag))
+    .replace(META_TAG_RE, (tag) => (hasHttpEquivAttr(tag) ? '' : tag))
     .replace(BASE_TAG_RE, '');
 
   const svgCss = options.centerSvg

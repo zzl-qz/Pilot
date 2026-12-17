@@ -45,10 +45,10 @@ export interface SandboxFrameProps {
 const MAX_SANDBOX_QUOTE = 2000;
 const MAX_SANDBOX_PAYLOAD_BYTES = 16 * 1024;
 const BRIDGE_TAG_MARKER = 'data-pilot-interactive-bridge';
-const TAG_ATTRS_SRC = '(?:[^>"\']|"[^"]*"|\'[^\']*\')*';
-const LEADING_PROLOG_RE = new RegExp(`^(?:\\uFEFF|\\s|<!--[\\s\\S]*?-->|<!doctype\\s+html${TAG_ATTRS_SRC}>)*`, 'i');
+const TAG_ATTRS_SRC = '[^>"\']*(?:(?:"[^"]*"|\'[^\']*\')[^>"\']*)*';
+const LEADING_PROLOG_RE = new RegExp(`^[\\uFEFF\\s]*(?:(?:<!--[\\s\\S]*?-->|<!doctype\\s+html${TAG_ATTRS_SRC}>)[\\uFEFF\\s]*)*`, 'i');
 const OPENING_HTML_RE = new RegExp(`^<html\\b${TAG_ATTRS_SRC}>`, 'i');
-const SPACE_OR_COMMENT_RE = /^(?:\s|<!--[\s\S]*?-->)*/;
+const SPACE_OR_COMMENT_RE = /^\s*(?:<!--[\s\S]*?-->\s*)*/;
 const OPENING_HEAD_RE = new RegExp(`^<head\\b${TAG_ATTRS_SRC}>`, 'i');
 
 type ParsedSandboxInteractiveMessage =

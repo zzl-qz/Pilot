@@ -10,14 +10,19 @@ const MIN_FRAME_HEIGHT = 160;
 const DEFAULT_FRAME_HEIGHT = 360;
 const MAX_FRAME_HEIGHT = 960;
 
-const STRIP_META_TAG = /<meta\b(?:[^>"']+|"[^"]*"|'[^']*')*>/gi;
-const HTTP_EQUIV_ATTR = /\bhttp-equiv\b/i;
-const STRIP_BASE_ELEMENT = /<base\b(?:[^>"']+|"[^"]*"|'[^']*')*>/gi;
-const ATTR_SEGMENT = '(?:[^>"\']+|"[^"]*"|\'[^\']*\')*';
-const DOC_PROLOG = new RegExp(`^(?:\\uFEFF|\\s|<!--[\\s\\S]*?-->|<!doctype\\s+html${ATTR_SEGMENT}>)*`, 'i');
+const ATTR_SEGMENT = '[^>"\']*(?:(?:"[^"]*"|\'[^\']*\')[^>"\']*)*';
+const STRIP_META_TAG = new RegExp(`<meta\\b${ATTR_SEGMENT}>`, 'gi');
+const HTTP_EQUIV_ATTR = /(?:^|[\s/])http-equiv(?=\s*=|\s|\/|$)/i;
+const STRIP_BASE_ELEMENT = new RegExp(`<base\\b${ATTR_SEGMENT}>`, 'gi');
+const DOC_PROLOG = new RegExp(`^[\\uFEFF\\s]*(?:(?:<!--[\\s\\S]*?-->|<!doctype\\s+html${ATTR_SEGMENT}>)[\\uFEFF\\s]*)*`, 'i');
 const HTML_OPEN_TAG = new RegExp(`^<html\\b${ATTR_SEGMENT}>`, 'i');
 const HEAD_OPEN_TAG = new RegExp(`^<head\\b${ATTR_SEGMENT}>`, 'i');
-const LEADING_GAP = /^(?:\s|<!--[\s\S]*?-->)*/;
+const LEADING_GAP = /^\s*(?:<!--[\s\S]*?-->\s*)*/;
+
+function hasHttpEquivAttr(tag: string): boolean {
+  const attrs = tag.slice(5, -1).replace(/"[^"]*"|'[^']*'/g, ' ');
+  return HTTP_EQUIV_ATTR.test(attrs);
+}
 
 interface McpAppResourcePayload {
   server?: string;
@@ -100,7 +105,7 @@ export function buildMcpAppSrcDoc(text: string, mimeType = 'text/html'): string 
 
   const sanitized = String(text ?? '')
     .replace(/\0/g, '')
-    .replace(STRIP_META_TAG, (tag) => (HTTP_EQUIV_ATTR.test(tag) ? '' : tag))
+    .replace(STRIP_META_TAG, (tag) => (hasHttpEquivAttr(tag) ? '' : tag))
     .replace(STRIP_BASE_ELEMENT, '');
 
   const prolog = sanitized.match(DOC_PROLOG)?.[0] ?? '';
