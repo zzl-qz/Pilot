@@ -100,9 +100,11 @@ class ConvergenceGuardTest {
         }
         assertTrue(halted, "pass-fail 交替环必须在 maxLifetimeAttempts 内硬终止");
 
-        // 3. 墙钟时间硬上限（注入确定性时钟，零 sleep）
+        // 3. 墙钟时间硬上限从首次验证失败开始计时，且绝不在第 1 次验证失败时直接熔断（注入确定性时钟，零 sleep）
         AtomicLong nanos = new AtomicLong(0L);
         ConvergenceGuard clockGuard = new ConvergenceGuard(ConvergenceGuard.Config.forGate(2, 20, 5_000L), nanos::get);
+        // 即使探索与编码阶段已耗时远超 maxWallClockMs，首次验证失败也必须给模型修复机会
+        nanos.addAndGet(TimeUnit.MILLISECONDS.toNanos(60_000L));
         clockGuard.onCodeChanged("rev-1");
         assertFalse(clockGuard.recordFailure("err-1").shouldHalt());
         nanos.addAndGet(TimeUnit.MILLISECONDS.toNanos(5_001L));

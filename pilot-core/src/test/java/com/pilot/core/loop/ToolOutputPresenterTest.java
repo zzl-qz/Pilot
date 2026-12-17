@@ -73,34 +73,71 @@ class ToolOutputPresenterTest {
     @Test
     void oversizedReadFileAndSearchTextCompactLineAlignedWithSpilloverHandleBelowTruncationLimit(@TempDir Path tempDir)
         throws Exception {
-        StringBuilder fileContent = new StringBuilder();
-        for (int i = 1; i <= 400; i++) {
-            fileContent.append(i).append(" | public void method").append(i).append("() { /* line-payload-").append(i)
+        StringBuilder mediumFile = new StringBuilder();
+        for (int i = 1; i <= 260; i++) {
+            mediumFile.append(i).append(" | public void method").append(i).append("() { /* payload-").append(i)
                 .append(" */ }\n");
         }
-        String raw = fileContent.toString();
-        assertTrue(raw.length() > 15_000);
+        String mediumRaw = mediumFile.toString();
+        assertTrue(
+            mediumRaw.length() > 12_000 && mediumRaw.length() < ToolOutputPresenter.READ_FILE_COMPACT_TRIGGER_CHARS);
+
+        StringBuilder hugeFile = new StringBuilder();
+        for (int i = 1; i <= 600; i++) {
+            hugeFile.append(i).append(" | public void hugeMethod").append(i).append("() { /* line-payload-").append(i)
+                .append(" */ }\n");
+        }
+        String hugeRaw = hugeFile.toString();
+        assertTrue(hugeRaw.length() > ToolOutputPresenter.READ_FILE_COMPACT_TRIGGER_CHARS);
+
+        StringBuilder searchRawBuilder = new StringBuilder();
+        for (int i = 1; i <= 250; i++) {
+            searchRawBuilder.append("src/Service").append(i).append(".java:").append(i)
+                .append(": matched line payload for search_text ").append(i).append('\n');
+        }
+        String searchRaw = searchRawBuilder.toString();
+        assertTrue(searchRaw.length() > 12_000);
 
         Map<String, String> observations = new ConcurrentHashMap<>();
         ToolCallJournal journal = inMemoryJournal(observations);
         ToolRegistry registry = new ToolRegistry();
         registry.register(new FakeTool(ToolNames.READ_FILE, "读文件", Map.of("type", "object"), true, true,
-            args -> ToolResult.text(raw)));
+            args -> ToolResult.text("Huge.java".equals(args.get("path")) ? hugeRaw : mediumRaw)));
+        registry.register(new FakeTool(ToolNames.SEARCH_TEXT, "搜文本", Map.of("type", "object"), true, true,
+            args -> ToolResult.text(searchRaw)));
         registry.register(new FakeTool(ToolNames.USE_SKILL, "激活技能", Map.of("type", "object"), true, true,
             args -> ToolResult.text("skill-step\n".repeat(1_200))));
         ToolExecutor executor = new ToolExecutor(registry, new PolicyPermissionGate(PermissionMode.AUTO),
             (id, name, args, structured) -> CompletableFuture.completedFuture(true)).withJournal("run_spill", journal)
             .withSpilloverDir(tempDir);
 
-        ToolExecutor.Outcome readOutcome =
-            executor.execute(new ToolCall("call_read_1", ToolNames.READ_FILE, Map.of("path", "BigService.java")), e -> {
+        // 常规 200-400 行源码（~15KB）必须完整返回，不得拦腰截断诱发十余次反复分页重读
+        ToolExecutor.Outcome mediumReadOutcome =
+            executor.execute(new ToolCall("call_read_med", ToolNames.READ_FILE, Map.of("path", "Medium.java")), e -> {
             });
-        String presented = readOutcome.result();
+        assertTrue(mediumReadOutcome.result().contains("130 | public void method130()"), "常规源码中间行必须完整保留");
+
+        // 超大文件（>24KB）触发溢出落盘并按行首尾定型
+        ToolExecutor.Outcome hugeReadOutcome =
+            executor.execute(new ToolCall("call_read_huge", ToolNames.READ_FILE, Map.of("path", "Huge.java")), e -> {
+            });
+        String hugePresented = hugeReadOutcome.result();
+        assertTrue(hugePresented.length() <= ToolOutputPresenter.READ_FILE_MAX_PRESENTED_CHARS,
+            "超大文件定型必须 <= 23500 字符，实际 " + hugePresented.length());
+        assertTrue(hugePresented.contains("1 | public void hugeMethod1()"), "必须保留头部行");
+        assertTrue(hugePresented.contains("600 | public void hugeMethod600()"), "必须保留尾部行");
+        assertFalse(ToolOutputSpillover.extractHandle(hugePresented).isEmpty(), "超大文件必须带溢出句柄");
+
+        // search_text 等检索类工具仍严格定型在 7800 字符以内（低于 8192 截断阈值）
+        ToolExecutor.Outcome searchOutcome =
+            executor.execute(new ToolCall("call_search_1", ToolNames.SEARCH_TEXT, Map.of("pattern", "payload")), e -> {
+            });
+        String presented = searchOutcome.result();
 
         assertTrue(presented.length() <= ToolOutputPresenter.GENERAL_MAX_PRESENTED_CHARS,
-            "通用工具首次定型必须 <= 7800 字符（低于 8192 截断阈值），实际 " + presented.length());
-        assertTrue(presented.contains("1 | public void method1()"), "必须保留头部行");
-        assertTrue(presented.contains("400 | public void method400()"), "必须保留尾部行");
+            "通用检索工具首次定型必须 <= 7800 字符（低于 8192 截断阈值），实际 " + presented.length());
+        assertTrue(presented.contains("src/Service1.java:1:"), "必须保留头部命中");
+        assertTrue(presented.contains("src/Service250.java:250:"), "必须保留尾部命中");
         String handle = ToolOutputSpillover.extractHandle(presented);
         assertFalse(handle.isEmpty(), "必须包含溢出文件句柄：" + presented);
         String ref = ToolOutputArchiveReference.trailingReference(presented);
@@ -109,15 +146,15 @@ class ToolOutputPresenterTest {
         assertTrue(presented.indexOf(handle) < presented.indexOf(ref), "溢出句柄必须在存档引用之前");
 
         // 验证溢出文件确实落盘且包含完整原文
-        Path spilledFile = tempDir.resolve("run_spill").resolve("read_file-call_read_1.txt");
+        Path spilledFile = tempDir.resolve("run_spill").resolve("search_text-call_search_1.txt");
         assertTrue(Files.isRegularFile(spilledFile), "溢出文件必须已写入：" + spilledFile);
-        assertEquals(raw, Files.readString(spilledFile, StandardCharsets.UTF_8));
+        assertEquals(searchRaw, Files.readString(spilledFile, StandardCharsets.UTF_8));
 
         // 首次定型后的输出低于 8,192 字符，不会被 ContextCompactor.truncateLongToolOutputs 事后改写破坏前缀缓存
         List<Message> history = new ArrayList<>(List.of(Message.system("s"),
             Message.assistant("",
-                List.of(new ToolCall("call_read_1", ToolNames.READ_FILE, Map.of("path", "Big.java")))),
-            Message.tool("call_read_1", presented), Message.user("继续")));
+                List.of(new ToolCall("call_search_1", ToolNames.SEARCH_TEXT, Map.of("pattern", "payload")))),
+            Message.tool("call_search_1", presented), Message.user("继续")));
         assertEquals(0, ContextCompactor.truncateLongToolOutputs(history, history.size()));
 
         // 高水位占位符清理后仍保留溢出句柄和存档引用

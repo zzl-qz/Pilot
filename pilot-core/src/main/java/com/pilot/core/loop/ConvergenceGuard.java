@@ -77,7 +77,7 @@ public final class ConvergenceGuard {
 
     private final Config config;
     private final LongSupplier nanosSource;
-    private final long startedAtNanos;
+    private long firstFailureNanos = -1L;
 
     private final List<String> recentSignatures = new ArrayList<>();
     private String currentSourceFingerprint = "";
@@ -100,7 +100,6 @@ public final class ConvergenceGuard {
     public ConvergenceGuard(Config config, LongSupplier nanosSource) {
         this.config = Objects.requireNonNull(config, "config must not be null");
         this.nanosSource = nanosSource == null ? System::nanoTime : nanosSource;
-        this.startedAtNanos = this.nanosSource.getAsLong();
     }
 
     /** 记录源码发生变化：更新源码指纹，但不清空震荡窗口与总失败计数，确保跨编辑的乒乓震荡与同错停滞无处可逃。 */
@@ -134,6 +133,9 @@ public final class ConvergenceGuard {
 
         totalAttempts++;
         lifetimeAttempts++;
+        if (firstFailureNanos < 0L) {
+            firstFailureNanos = nanosSource.getAsLong();
+        }
         long elapsedMs = elapsedMillis();
 
         boolean sameSig = sig.equals(lastSignature);
@@ -146,7 +148,7 @@ public final class ConvergenceGuard {
         lastFailureSourceFingerprint = fp;
         appendWindow(sig);
 
-        if (elapsedMs >= config.maxWallClockMs()) {
+        if (lifetimeAttempts >= 2 && elapsedMs >= config.maxWallClockMs()) {
             lastVerdict = new Verdict(Reason.WALL_CLOCK_EXCEEDED, totalAttempts, sameSignatureStreak, List.of(),
                 elapsedMs, "验证修复循环已超过墙钟时间硬上限（" + elapsedMs + "ms >= " + config.maxWallClockMs() + "ms），已自动熔断止损");
             return lastVerdict;
@@ -196,8 +198,11 @@ public final class ConvergenceGuard {
         return List.copyOf(recentSignatures);
     }
 
-    public long elapsedMillis() {
-        return Math.max(0L, TimeUnit.NANOSECONDS.toMillis(nanosSource.getAsLong() - startedAtNanos));
+    public synchronized long elapsedMillis() {
+        if (firstFailureNanos < 0L) {
+            return 0L;
+        }
+        return Math.max(0L, TimeUnit.NANOSECONDS.toMillis(nanosSource.getAsLong() - firstFailureNanos));
     }
 
     private void appendWindow(String signature) {

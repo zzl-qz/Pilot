@@ -21,10 +21,14 @@ final class ToolOutputPresenter {
     static final int COMMAND_LOGS_TRIGGER_CHARS = 8_192;
     static final int GENERAL_COMPACT_TRIGGER_CHARS = 8_000;
     static final int GENERAL_MAX_PRESENTED_CHARS = 7_800;
+    static final int READ_FILE_COMPACT_TRIGGER_CHARS = 24_000;
+    static final int READ_FILE_MAX_PRESENTED_CHARS = 23_500;
     private static final int HEAD_CHARS = 1_800;
     private static final int TAIL_CHARS = 1_800;
     private static final int GENERAL_HEAD_CHARS = 4_500;
     private static final int GENERAL_TAIL_CHARS = 2_200;
+    private static final int READ_FILE_HEAD_CHARS = 15_000;
+    private static final int READ_FILE_TAIL_CHARS = 7_500;
     private static final int LINE_SNAP_WINDOW = 260;
     private static final int ERROR_SUMMARY_CHARS = 1_500;
     private static final int MAX_HEADER_CHARS = 700;
@@ -45,6 +49,9 @@ final class ToolOutputPresenter {
     static int compactTriggerFor(String toolName) {
         if (ToolNames.READ_TOOL_OUTPUT.equals(toolName) || ToolNames.USE_SKILL.equals(toolName)) {
             return Integer.MAX_VALUE;
+        }
+        if (ToolNames.READ_FILE.equals(toolName)) {
+            return READ_FILE_COMPACT_TRIGGER_CHARS;
         }
         if (COMMAND_STYLE_TOOLS.contains(toolName)) {
             return COMPACT_TRIGGER_CHARS;
@@ -68,11 +75,16 @@ final class ToolOutputPresenter {
         String spilloverLine =
             spilloverHandle == null || spilloverHandle.isBlank() ? "" : "\n" + spilloverHandle.strip();
         String hookLine = postHookSection == null || postHookSection.isBlank() ? "" : postHookSection;
+        boolean readFile = ToolNames.READ_FILE.equals(toolName);
         String base = COMMAND_STYLE_TOOLS.contains(toolName) || ToolNames.COMMAND_LOGS.equals(toolName)
-            ? compactCommandOutput(safeRaw, "") : compactGeneralOutput(safeRaw, "");
+            ? compactCommandOutput(safeRaw, "")
+            : (readFile ? compactBoundedOutput(safeRaw, "", READ_FILE_COMPACT_TRIGGER_CHARS,
+                READ_FILE_MAX_PRESENTED_CHARS, READ_FILE_HEAD_CHARS, READ_FILE_TAIL_CHARS)
+                : compactGeneralOutput(safeRaw, ""));
         String preservedHook = !hookLine.isBlank() && !base.contains(hookLine.strip()) ? hookLine : "";
         String tailSuffix = preservedHook + spilloverLine + safeArchive;
-        int maxPresented = COMMAND_STYLE_TOOLS.contains(toolName) ? MAX_PRESENTED_CHARS : GENERAL_MAX_PRESENTED_CHARS;
+        int maxPresented = COMMAND_STYLE_TOOLS.contains(toolName) ? MAX_PRESENTED_CHARS
+            : (readFile ? READ_FILE_MAX_PRESENTED_CHARS : GENERAL_MAX_PRESENTED_CHARS);
         if (base.length() + tailSuffix.length() > maxPresented) {
             int bodyBudget = Math.max(200, maxPresented - tailSuffix.length());
             base = tightenToBudget(base, bodyBudget);
@@ -81,19 +93,25 @@ final class ToolOutputPresenter {
     }
 
     static String compactGeneralOutput(String raw, String suffix) {
-        if (raw == null || raw.length() <= GENERAL_COMPACT_TRIGGER_CHARS) {
+        return compactBoundedOutput(raw, suffix, GENERAL_COMPACT_TRIGGER_CHARS, GENERAL_MAX_PRESENTED_CHARS,
+            GENERAL_HEAD_CHARS, GENERAL_TAIL_CHARS);
+    }
+
+    private static String compactBoundedOutput(String raw, String suffix, int triggerChars, int maxPresentedChars,
+        int headChars, int tailChars) {
+        if (raw == null || raw.length() <= triggerChars) {
             return raw == null ? "" : raw + (suffix == null ? "" : suffix);
         }
         String normalized = normalizeLineEndings(raw);
-        int headEnd = snapHeadToLineBoundary(normalized, Math.min(normalized.length(), GENERAL_HEAD_CHARS));
-        int tailStart = snapTailToLineBoundary(normalized, Math.max(headEnd, normalized.length() - GENERAL_TAIL_CHARS));
+        int headEnd = snapHeadToLineBoundary(normalized, Math.min(normalized.length(), headChars));
+        int tailStart = snapTailToLineBoundary(normalized, Math.max(headEnd, normalized.length() - tailChars));
         String head = normalized.substring(0, headEnd).stripTrailing();
         String tail = tailStart >= normalized.length() ? "" : normalized.substring(tailStart).stripLeading();
         int omittedChars = Math.max(0, tailStart - headEnd);
         int totalLines = countLines(normalized, 0, normalized.length());
         int omittedLines = tailStart > headEnd ? countNewlines(normalized, headEnd, tailStart) : 0;
 
-        StringBuilder out = new StringBuilder(GENERAL_MAX_PRESENTED_CHARS);
+        StringBuilder out = new StringBuilder(maxPresentedChars);
         out.append(head);
         if (omittedChars > 0) {
             out.append("\n\n…（输出已按首尾定型，共 ").append(normalized.length()).append(" 字符 / ").append(totalLines)
@@ -109,7 +127,7 @@ final class ToolOutputPresenter {
             out.append(tail);
         }
         String safeSuffix = suffix == null ? "" : suffix;
-        int bodyBudget = Math.max(200, GENERAL_MAX_PRESENTED_CHARS - safeSuffix.length());
+        int bodyBudget = Math.max(200, maxPresentedChars - safeSuffix.length());
         String result = out.toString();
         if (result.length() > bodyBudget) {
             result = tightenToBudget(result, bodyBudget);
