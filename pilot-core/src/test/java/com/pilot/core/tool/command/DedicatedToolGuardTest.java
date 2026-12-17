@@ -48,11 +48,19 @@ class DedicatedToolGuardTest {
         for (String allowed : new String[] {"mvn -q test", "git status --porcelain", "git diff --stat | head -20",
             "git log --oneline -10 | grep fix", "ps aux | grep java", "ps -p 999999", "lsof -nP -iTCP:3456",
             "ls -la src", "cd sub && ls -la", "node --version", "cat <<'EOF'\nhello\nEOF",
-            "git status --short && ls -la target", "mvn -q test && tail -n 20 target/run.log"}) {
+            "git status --short && ls -la target", "mvn -q test && tail -n 20 target/run.log",
+            "mvn -q test 2>&1 | tail -n 80", "cat data.json | jq '.items | length'", "cat app.log | grep ERROR | wc -l",
+            "cat list.txt | sort | uniq -c", "grep ERROR app.log | wc -l",
+            "curl -sS -c cookies.txt -b cookies.txt http://127.0.0.1:9090/api/auth/status | jq .",
+            "NODE_ENV=test mvn test && tail -n 20 target/run.log"}) {
             assertNull(DedicatedToolGuard.check(allowed), "不应误拦合理命令: " + allowed);
         }
-        // 纯 cd + 读/查找文件仍会被拦截，防止借 cd 绕过专用工具约束
+        // 纯 cd + 读/查找文件、纯读管道与环境变量前缀包装的读/改命令仍会被拦截
         assertNotNull(DedicatedToolGuard.check("cd sub && find . -name '*.java'"));
+        assertNotNull(DedicatedToolGuard.check("cat README.md | head -n 20"));
+        assertNotNull(DedicatedToolGuard.check("cat README.md | head -n 5 && echo done"));
+        assertNotNull(DedicatedToolGuard.check("FOO=1 cat README.md"));
+        assertNotNull(DedicatedToolGuard.check("FOO=1 sed -i 's/a/b/' a.txt"));
     }
 
     @Test

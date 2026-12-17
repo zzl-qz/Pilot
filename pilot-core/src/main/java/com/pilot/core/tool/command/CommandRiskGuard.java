@@ -8,7 +8,6 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Pattern;
 
-import com.pilot.core.permission.SensitiveFileGuard;
 import com.pilot.core.util.HostOs;
 import com.pilot.core.util.SecretScrubber;
 import com.pilot.core.workspace.PathValidator;
@@ -221,23 +220,7 @@ final class CommandRiskGuard {
 
     /** 检测单条 shell 命令直接读/写/删/复制敏感凭据或私钥文件（如 cat .env / rm .env / cp id_rsa）。 */
     private static String sensitiveFileAccessReason(List<String> tokens) {
-        if (tokens == null || tokens.size() < 2) {
-            return null;
-        }
-        String executable = CommandPolicy.leaf(tokens.getFirst()).toLowerCase(Locale.ROOT);
-        if ("git".equals(executable) || "ls".equals(executable) || "stat".equals(executable)) {
-            return null;
-        }
-        for (int i = 1; i < tokens.size(); i++) {
-            String raw = stripQuotes(tokens.get(i));
-            if (raw.isEmpty() || raw.startsWith("-")) {
-                continue;
-            }
-            if (SensitiveFileGuard.isSensitivePath(raw)) {
-                return "高危命令需二次确认：命令访问或操作疑似敏感凭据/密钥文件（" + raw + "）";
-            }
-        }
-        return null;
+        return CommandSensitiveArgumentGuard.reason(tokens, inlineRuntimeScriptIndex(tokens));
     }
 
     private static String deleteTargetValue(List<String> tokens, int index) {
@@ -504,6 +487,9 @@ final class CommandRiskGuard {
 
     private static boolean looksLikeSensitivePath(String raw) {
         String cleaned = stripQuotes(raw).replace('\\', '/').toLowerCase(Locale.ROOT);
+        if (cleaned.startsWith("http://") || cleaned.startsWith("https://")) {
+            return false;
+        }
         if (cleaned.startsWith("@")) {
             cleaned = cleaned.substring(1);
         }
@@ -524,8 +510,13 @@ final class CommandRiskGuard {
     }
 
     private static String inlineRuntimeScript(List<String> tokens) {
+        int idx = inlineRuntimeScriptIndex(tokens);
+        return idx < 0 ? null : tokens.get(idx);
+    }
+
+    private static int inlineRuntimeScriptIndex(List<String> tokens) {
         if (tokens.size() < 3) {
-            return null;
+            return -1;
         }
         String executable = CommandPolicy.leaf(tokens.getFirst());
         Set<String> flags = switch (executable) {
@@ -536,14 +527,14 @@ final class CommandRiskGuard {
             default -> Set.of();
         };
         if (flags.isEmpty()) {
-            return null;
+            return -1;
         }
         for (int i = 1; i < tokens.size() - 1; i++) {
             if (flags.contains(tokens.get(i))) {
-                return tokens.get(i + 1);
+                return i + 1;
             }
         }
-        return null;
+        return -1;
     }
 
     private static String inlineShellScript(List<String> tokens) {

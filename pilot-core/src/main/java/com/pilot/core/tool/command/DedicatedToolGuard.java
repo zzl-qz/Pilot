@@ -50,7 +50,9 @@ public final class DedicatedToolGuard {
                 continue;
             }
             boolean downstreamPipe = i > 0 && i - 1 < operators.size() && "|".equals(operators.get(i - 1));
-            String blocked = checkSegment(segment, tokens, downstreamPipe, hasPrimaryNonBlocked);
+            boolean upstreamOfWorkPipe =
+                i < operators.size() && "|".equals(operators.get(i)) && pipeHasPrimaryWork(segments, operators, i);
+            String blocked = checkSegment(segment, tokens, downstreamPipe, upstreamOfWorkPipe, hasPrimaryNonBlocked);
             if (blocked != null) {
                 return blocked;
             }
@@ -60,22 +62,44 @@ public final class DedicatedToolGuard {
 
     private static boolean hasPrimaryWorkSegment(List<CommandChain.Segment> segments) {
         for (CommandChain.Segment segment : segments) {
-            List<String> effective = CommandPolicy.unwrapWrappers(segment.tokens()).tokens();
-            if (effective.isEmpty()) {
-                continue;
-            }
-            String leaf = CommandPolicy.leaf(effective.getFirst()).toLowerCase(Locale.ROOT);
-            if (!"cd".equals(leaf) && !READ_COMMANDS.contains(leaf) && !EDIT_COMMANDS.contains(leaf)
-                && !SEARCH_COMMANDS.contains(leaf) && !DISCOVERY_COMMANDS.contains(leaf)) {
+            if (isPrimaryWorkSegment(segment)) {
                 return true;
             }
         }
         return false;
     }
 
+    /** 检查从 {@code start} 开始的连续管道组（由 {@code |} 连接）里是否存在非平凡聚合/处理命令（如 jq/wc/sort/uniq/python3/node）。 */
+    private static boolean pipeHasPrimaryWork(List<CommandChain.Segment> segments, List<String> operators, int start) {
+        int end = start;
+        while (end < operators.size() && "|".equals(operators.get(end)) && end + 1 < segments.size()) {
+            end++;
+            if (isPrimaryWorkSegment(segments.get(end))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isPrimaryWorkSegment(CommandChain.Segment segment) {
+        List<String> effective = unwrapEffectiveTokens(segment.tokens());
+        if (effective.isEmpty()) {
+            return false;
+        }
+        String leaf = CommandPolicy.leaf(effective.getFirst()).toLowerCase(Locale.ROOT);
+        return !"cd".equals(leaf) && !READ_COMMANDS.contains(leaf) && !EDIT_COMMANDS.contains(leaf)
+            && !SEARCH_COMMANDS.contains(leaf) && !DISCOVERY_COMMANDS.contains(leaf);
+    }
+
+    private static List<String> unwrapEffectiveTokens(List<String> tokens) {
+        CommandPolicy.Prefix prefix = CommandPolicy.prefix(tokens);
+        List<String> stripped = prefix.error() == null && !prefix.tokens().isEmpty() ? prefix.tokens() : tokens;
+        return CommandPolicy.unwrapWrappers(stripped).tokens();
+    }
+
     private static String checkSegment(CommandChain.Segment segment, List<String> tokens, boolean downstreamPipe,
-        boolean hasPrimaryNonBlocked) {
-        List<String> effective = CommandPolicy.unwrapWrappers(tokens).tokens();
+        boolean upstreamOfWorkPipe, boolean hasPrimaryNonBlocked) {
+        List<String> effective = unwrapEffectiveTokens(tokens);
         if (effective.isEmpty()) {
             return null;
         }
@@ -97,15 +121,20 @@ public final class DedicatedToolGuard {
         if (downstreamPipe) {
             return checkDownstreamPipe(leaf, effective);
         }
-        if (isExemptSegment(segment, leaf, effective, hasPrimaryNonBlocked)) {
+        if (isExemptSegment(segment, leaf, effective, upstreamOfWorkPipe, hasPrimaryNonBlocked)) {
             return null;
         }
         return blockedCommandMessage(leaf);
     }
 
     private static boolean isExemptSegment(CommandChain.Segment segment, String leaf, List<String> effective,
-        boolean hasPrimaryNonBlocked) {
+        boolean upstreamOfWorkPipe, boolean hasPrimaryNonBlocked) {
         if (hasPrimaryNonBlocked && COMPOUND_INSPECTION_COMMANDS.contains(leaf)) {
+            return true;
+        }
+        // cat / grep / rg 作为管道上游喂给同一管道内的 jq / wc / sort / uniq / python3 / node 等聚合处理命令时放行；
+        // 纯读/搜管道（如 cat a | head -20 && echo done）仍拦截改用专用工具。
+        if (upstreamOfWorkPipe && ("cat".equals(leaf) || SEARCH_COMMANDS.contains(leaf))) {
             return true;
         }
         if ("cat".equals(leaf) && (segment.stdinText() != null || segment.redirectTo() != null)) {

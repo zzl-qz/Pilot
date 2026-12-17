@@ -163,5 +163,12 @@ class CommandRiskGuardTest {
         assertTrue(
             tool.confirm(Map.of("command", "python3 -c \"import os; os.system('git push --force origin main')\"")));
         assertFalse(tool.confirm(Map.of("command", "python3 -c \"print('hello')\"")));
+        assertFalse(tool.confirm(
+            Map.of("command", "python3 -c \"import json; d = json.loads('{}'); print(d.get('secret_count'))\"")));
+        assertFalse(tool.confirm(Map.of("command", "node -e \"console.log({credentials: 'ok'})\"")));
+        assertFalse(tool.confirm(Map.of("command", "jq -r '.credentials' data.json")));
+        assertTrue(tool.confirm(Map.of("command", "jq . secrets.json")));
+        assertFalse(tool.confirm(
+            Map.of("command", "curl -sS -c cookies.txt -b cookies.txt http://127.0.0.1:9090/api/auth/credentials")));
     }
 }
