@@ -45,11 +45,13 @@ public final class LspTool extends BoundTool.ParallelReadOnly<LspTool.Args> {
 
     private final PathValidator paths;
     private final LspManager manager;
+    private final FileOutline structural;
 
     public LspTool(PathValidator paths, LspManager manager) {
         super(Args.class);
         this.paths = Objects.requireNonNull(paths, "paths must not be null");
         this.manager = Objects.requireNonNull(manager, "manager must not be null");
+        this.structural = new FileOutline(this.paths, RepoMapCache.shared());
     }
 
     @Override
@@ -92,6 +94,13 @@ public final class LspTool extends BoundTool.ParallelReadOnly<LspTool.Args> {
         if (spec.command().isEmpty()) {
             return "ERROR: " + spec.installHint();
         }
+        // LSP 正在后台预热时，结构导航动作直接走 <30ms 本地结构索引兜底，绝不阻塞等待重型语言服务器启动
+        if (manager.runningClientFor(file) == null && manager.isWarming(spec.languageKey())) {
+            String fallback = structuralFallback(normalized, rawPath, file, args);
+            if (fallback != null) {
+                return "（LSP 正在后台预热，已返回即时结构索引结果）\n" + fallback;
+            }
+        }
 
         try {
             LspClient client = manager.clientFor(spec);
@@ -112,7 +121,7 @@ public final class LspTool extends BoundTool.ParallelReadOnly<LspTool.Args> {
                     yield formatHover(client.hover(file, spec.languageId(), pos[0], pos[1]));
                 }
                 case "document_symbols" ->
-                    formatSymbols(paths.display(file), client.documentSymbols(file, spec.languageId()));
+                    formatDocumentSymbols(paths.display(file), client.documentSymbols(file, spec.languageId()));
                 case "implementation" -> {
                     int[] pos = requirePosition(args);
                     String missing = unsupported(client, spec.languageKey(), "implementationProvider",
@@ -140,9 +149,45 @@ public final class LspTool extends BoundTool.ParallelReadOnly<LspTool.Args> {
         } catch (IllegalArgumentException e) {
             return "ERROR: " + e.getMessage();
         } catch (IOException e) {
+            String fallback = structuralFallback(normalized, rawPath, file, args);
+            if (fallback != null) {
+                return "（LSP 查询失败，已自动回退本地结构索引：" + e.getMessage() + "）\n" + fallback;
+            }
             return "ERROR: LSP 查询失败（" + spec.languageKey() + "）：" + e.getMessage()
                 + "。可改用 code_symbol / search_text / code_diagnostics。";
         }
+    }
+
+    private String structuralFallback(String action, String rawPath, Path file, Args args) {
+        return switch (action) {
+            case "document_symbols" -> {
+                String out = structural.outline(rawPath);
+                yield out.startsWith("ERROR:") ? null : out;
+            }
+            case "definition" -> {
+                if (args == null || args.line() == null || args.character() == null) {
+                    yield null;
+                }
+                String ident = FileOutline.identifierAt(file, args.line(), args.character());
+                if (ident.isEmpty()) {
+                    yield null;
+                }
+                String out = structural.findDefinition(ident, "", "", "");
+                yield out.startsWith("ERROR:") ? null : out;
+            }
+            case "references" -> {
+                if (args == null || args.line() == null || args.character() == null) {
+                    yield null;
+                }
+                String ident = FileOutline.identifierAt(file, args.line(), args.character());
+                if (ident.isEmpty()) {
+                    yield null;
+                }
+                String out = structural.references(ident, "", "");
+                yield out.startsWith("ERROR:") ? null : out;
+            }
+            default -> null;
+        };
     }
 
     private String formatStatus() {
@@ -178,9 +223,15 @@ public final class LspTool extends BoundTool.ParallelReadOnly<LspTool.Args> {
             if (spec.command().isEmpty()) {
                 return "ERROR: " + spec.installHint();
             }
+            if (manager.runningClientFor(file) == null && manager.isWarming(spec.languageKey()) && !query.isEmpty()) {
+                return "（LSP 正在后台预热，已返回即时结构索引结果）\n" + structural.search(query, "", "", "");
+            }
             try {
                 client = manager.clientFor(spec);
             } catch (IOException e) {
+                if (!query.isEmpty()) {
+                    return "（LSP 启动失败，已自动回退本地结构索引：" + e.getMessage() + "）\n" + structural.search(query, "", "", "");
+                }
                 return "ERROR: LSP 启动失败（" + spec.languageKey() + "）：" + e.getMessage();
             }
             languageKey = spec.languageKey();
@@ -197,8 +248,11 @@ public final class LspTool extends BoundTool.ParallelReadOnly<LspTool.Args> {
             return missing;
         }
         try {
-            return formatWorkspaceSymbols(query, client.workspaceSymbols(query));
+            return formatWorkspaceSymbols(paths, query, client.workspaceSymbols(query));
         } catch (IOException e) {
+            if (!query.isEmpty()) {
+                return "（LSP 查询失败，已自动回退本地结构索引：" + e.getMessage() + "）\n" + structural.search(query, "", "", "");
+            }
             return "ERROR: LSP 查询失败（" + languageKey + "）：" + e.getMessage() + "。可改用 code_symbol / search_text。";
         }
     }
@@ -212,7 +266,7 @@ public final class LspTool extends BoundTool.ParallelReadOnly<LspTool.Args> {
             + "）；可改用 definition / references / code_symbol / search_text。";
     }
 
-    private String formatWorkspaceSymbols(String query, JsonNode result) {
+    static String formatWorkspaceSymbols(PathValidator paths, String query, JsonNode result) {
         if (result == null || !result.isArray() || result.isEmpty()) {
             return "工作区符号（query=\"" + query + "\"）：未找到结果。";
         }
@@ -220,7 +274,7 @@ public final class LspTool extends BoundTool.ParallelReadOnly<LspTool.Args> {
         for (JsonNode symbol : result) {
             JsonNode location = symbol.path("location");
             JsonNode range = location.path("range");
-            StringBuilder site = new StringBuilder(displayUri(location.path("uri").asText("")));
+            StringBuilder site = new StringBuilder(displayUri(paths, location.path("uri").asText("")));
             // LSP 3.17 允许 WorkspaceSymbol 不带 range；不要伪造 1:1，只显示路径
             if (range.path("start").isObject()) {
                 site.append(':').append(range.path("start").path("line").asInt(0) + 1).append(':')
@@ -396,7 +450,7 @@ public final class LspTool extends BoundTool.ParallelReadOnly<LspTool.Args> {
         return contents.toString();
     }
 
-    private String formatSymbols(String displayPath, JsonNode result) {
+    static String formatDocumentSymbols(String displayPath, JsonNode result) {
         if (result == null || !result.isArray() || result.isEmpty()) {
             return displayPath + "：LSP 未返回文档符号。";
         }
@@ -458,6 +512,10 @@ public final class LspTool extends BoundTool.ParallelReadOnly<LspTool.Args> {
     }
 
     private String displayUri(String rawUri) {
+        return displayUri(paths, rawUri);
+    }
+
+    private static String displayUri(PathValidator paths, String rawUri) {
         if (rawUri == null || rawUri.isBlank()) {
             return "";
         }

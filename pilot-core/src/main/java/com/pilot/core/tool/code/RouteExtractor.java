@@ -1,0 +1,414 @@
+package com.pilot.core.tool.code;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+
+/**
+ * 多语言 HTTP 路由端点与架构角色线性提取器：不依赖 LSP，零回溯正则，
+ * 支持 Java/Kotlin (Spring/JAX-RS)、JS/TS (Express/Fastify/Hono/Next.js)、Python (FastAPI/Flask)、Go 与 Rust。
+ */
+final class RouteExtractor {
+    static final int MAX_LINE_CHARS = 1_024;
+    private static final int MAX_LOOKAHEAD_LINES = 6;
+    private static final Set<String> HTTP_VERBS = Set.of("get", "post", "put", "delete", "patch", "head", "options");
+    private static final Set<String> ROUTER_RECEIVERS =
+        Set.of("app", "router", "server", "api", "fastify", "hono", "mux", "r", "e", "v1");
+
+    enum ArchRole {
+        ENTRYPOINT, CONTROLLER, SERVICE, FRONTEND_ENTRY
+    }
+
+    record RouteEndpoint(int line, String httpMethod, String path, String handlerName) {
+        String displayLabel() {
+            String base = httpMethod + " " + path;
+            return handlerName == null || handlerName.isBlank() ? base : base + " -> " + handlerName;
+        }
+    }
+
+    record FileArchitecture(List<RouteEndpoint> routes, Set<ArchRole> roles) {
+        static final FileArchitecture EMPTY = new FileArchitecture(List.of(), Set.of());
+    }
+
+    private RouteExtractor() {
+    }
+
+    static FileArchitecture analyze(String ext, String[] lines, List<FileOutline.Symbol> symbols) {
+        if (ext == null || lines == null || lines.length == 0) {
+            return FileArchitecture.EMPTY;
+        }
+        EnumSet<ArchRole> roles = EnumSet.noneOf(ArchRole.class);
+        List<RouteEndpoint> routes = switch (ext) {
+            case "java", "kt", "kts" -> JvmRouteExtractor.extract(lines, symbols, roles);
+            case "ts", "tsx", "js", "jsx", "mjs", "cjs" -> extractJsTs(lines, roles);
+            case "py" -> extractPython(lines, roles);
+            case "go" -> extractGo(lines, roles);
+            case "rs" -> extractRust(lines, roles);
+            default -> List.of();
+        };
+        if (!routes.isEmpty()) {
+            roles.add(ArchRole.CONTROLLER);
+        }
+        return new FileArchitecture(List.copyOf(routes),
+            roles.isEmpty() ? Set.of() : Collections.unmodifiableSet(roles));
+    }
+
+    private static List<RouteEndpoint> extractJsTs(String[] lines, EnumSet<ArchRole> roles) {
+        List<RouteEndpoint> routes = new ArrayList<>();
+        FileOutline.scanCStyleLines(lines, (i, raw) -> {
+            String trimmed = raw.strip();
+            if (trimmed.contains(".listen(") || trimmed.contains("createServer(") || trimmed.contains("createRoot(")
+                || trimmed.contains("createApp(")) {
+                roles.add(ArchRole.ENTRYPOINT);
+            }
+            RouteEndpoint nextHandler = matchNextJsRouteHandler(i + 1, trimmed);
+            if (nextHandler != null) {
+                routes.add(nextHandler);
+                return;
+            }
+            RouteEndpoint callRoute = matchMethodCallRoute(i + 1, trimmed, false);
+            if (callRoute != null) {
+                routes.add(callRoute);
+            }
+        });
+        return routes;
+    }
+
+    private static RouteEndpoint matchNextJsRouteHandler(int lineNumber, String trimmed) {
+        if (!trimmed.startsWith("export ")) {
+            return null;
+        }
+        for (String verb : List.of("GET", "POST", "PUT", "DELETE", "PATCH")) {
+            if (trimmed.contains("function " + verb + "(") || trimmed.contains("const " + verb + " =")) {
+                return new RouteEndpoint(lineNumber, verb, "(file-route)", verb);
+            }
+        }
+        return null;
+    }
+
+    private static List<RouteEndpoint> extractPython(String[] lines, EnumSet<ArchRole> roles) {
+        List<RouteEndpoint> routes = new ArrayList<>();
+        for (int i = 0; i < lines.length; i++) {
+            String raw = lines[i];
+            if (raw.length() > MAX_LINE_CHARS) {
+                continue;
+            }
+            String trimmed = raw.strip();
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) {
+                continue;
+            }
+            if ((trimmed.contains("__name__") && trimmed.contains("__main__")) || trimmed.contains("FastAPI(")
+                || trimmed.contains("Flask(")) {
+                roles.add(ArchRole.ENTRYPOINT);
+            }
+            if (trimmed.startsWith("@")) {
+                RouteEndpoint decoratorRoute = parsePythonDecoratorRoute(lines, i, trimmed);
+                if (decoratorRoute != null) {
+                    routes.add(decoratorRoute);
+                }
+            }
+        }
+        return routes;
+    }
+
+    private static RouteEndpoint parsePythonDecoratorRoute(String[] lines, int lineIndex, String trimmed) {
+        int dot = trimmed.indexOf('.');
+        int open = trimmed.indexOf('(');
+        if (dot < 0 || open < 0 || dot > open) {
+            return null;
+        }
+        String verbToken = trimmed.substring(dot + 1, open).strip().toLowerCase(Locale.ROOT);
+        String verb;
+        if (HTTP_VERBS.contains(verbToken)) {
+            verb = verbToken.toUpperCase(Locale.ROOT);
+        } else if ("route".equals(verbToken) || "api_route".equals(verbToken)) {
+            verb = extractPythonRouteMethod(trimmed);
+        } else {
+            return null;
+        }
+        String path = extractFirstQuotedLiteral(trimmed.substring(open + 1));
+        if (!path.startsWith("/")) {
+            return null;
+        }
+        String handler = findNextPythonDefName(lines, lineIndex + 1);
+        int targetLine = handler.isEmpty() ? lineIndex + 1 : findNextPythonDefLine(lines, lineIndex + 1);
+        return new RouteEndpoint(targetLine, verb, path, handler);
+    }
+
+    private static String extractPythonRouteMethod(String decorator) {
+        for (String verb : List.of("GET", "POST", "PUT", "DELETE", "PATCH")) {
+            if (decorator.contains("\"" + verb + "\"") || decorator.contains("'" + verb + "'")) {
+                return verb;
+            }
+        }
+        return "ANY";
+    }
+
+    private static String findNextPythonDefName(String[] lines, int from) {
+        int end = Math.min(lines.length, from + MAX_LOOKAHEAD_LINES);
+        for (int i = from; i < end; i++) {
+            String t = lines[i].strip();
+            if (t.startsWith("async def ")) {
+                return extractIdentAfter(t, "async def ".length());
+            }
+            if (t.startsWith("def ")) {
+                return extractIdentAfter(t, "def ".length());
+            }
+        }
+        return "";
+    }
+
+    private static int findNextPythonDefLine(String[] lines, int from) {
+        int end = Math.min(lines.length, from + MAX_LOOKAHEAD_LINES);
+        for (int i = from; i < end; i++) {
+            String t = lines[i].strip();
+            if (t.startsWith("async def ") || t.startsWith("def ")) {
+                return i + 1;
+            }
+        }
+        return from;
+    }
+
+    private static List<RouteEndpoint> extractGo(String[] lines, EnumSet<ArchRole> roles) {
+        List<RouteEndpoint> routes = new ArrayList<>();
+        FileOutline.scanCStyleLines(lines, (i, raw) -> {
+            String trimmed = raw.strip();
+            if (trimmed.startsWith("func main(")) {
+                roles.add(ArchRole.ENTRYPOINT);
+            }
+            RouteEndpoint route = matchMethodCallRoute(i + 1, trimmed, true);
+            if (route != null) {
+                routes.add(route);
+            }
+        });
+        return routes;
+    }
+
+    private static List<RouteEndpoint> extractRust(String[] lines, EnumSet<ArchRole> roles) {
+        List<RouteEndpoint> routes = new ArrayList<>();
+        FileOutline.scanCStyleLines(lines, (i, raw) -> {
+            String trimmed = raw.strip();
+            if (trimmed.contains("fn main(")) {
+                roles.add(ArchRole.ENTRYPOINT);
+            }
+            if (trimmed.startsWith("#[")) {
+                RouteEndpoint attr = parseRustRouteAttribute(lines, i, trimmed);
+                if (attr != null) {
+                    routes.add(attr);
+                    return;
+                }
+            }
+            int routeIdx = trimmed.indexOf(".route(");
+            if (routeIdx >= 0) {
+                String args = trimmed.substring(routeIdx + ".route(".length());
+                String path = extractFirstQuotedLiteral(args);
+                if (path.startsWith("/")) {
+                    routes.add(new RouteEndpoint(i + 1, detectRustAxumVerb(args), path, ""));
+                }
+            }
+        });
+        return routes;
+    }
+
+    private static RouteEndpoint parseRustRouteAttribute(String[] lines, int lineIndex, String trimmed) {
+        int open = trimmed.indexOf('(');
+        if (open <= 2) {
+            return null;
+        }
+        String attrName = trimmed.substring(2, open).strip();
+        int sep = attrName.lastIndexOf("::");
+        String verbToken = (sep >= 0 ? attrName.substring(sep + 2) : attrName).toLowerCase(Locale.ROOT);
+        if (!HTTP_VERBS.contains(verbToken)) {
+            return null;
+        }
+        String path = extractFirstQuotedLiteral(trimmed.substring(open + 1));
+        if (!path.startsWith("/")) {
+            return null;
+        }
+        return new RouteEndpoint(lineIndex + 1, verbToken.toUpperCase(Locale.ROOT), path,
+            findNextRustFnName(lines, lineIndex + 1));
+    }
+
+    private static String detectRustAxumVerb(String args) {
+        for (String verb : List.of("get", "post", "put", "delete", "patch")) {
+            if (args.contains(verb + "(")) {
+                return verb.toUpperCase(Locale.ROOT);
+            }
+        }
+        return "ANY";
+    }
+
+    private static String findNextRustFnName(String[] lines, int from) {
+        int end = Math.min(lines.length, from + MAX_LOOKAHEAD_LINES);
+        for (int i = from; i < end; i++) {
+            String t = lines[i].strip();
+            int fnIdx = t.indexOf("fn ");
+            if (fnIdx >= 0) {
+                return extractIdentAfter(t, fnIdx + 3);
+            }
+        }
+        return "";
+    }
+
+    /** 线性识别 Express/Fastify/Hono/Gin/Chi/net/http 风格 `receiver.verb("/path", handler)` 路由注册。 */
+    private static RouteEndpoint matchMethodCallRoute(int lineNumber, String trimmed, boolean goMode) {
+        int dot = 0;
+        while ((dot = trimmed.indexOf('.', dot)) >= 0) {
+            int open = trimmed.indexOf('(', dot + 1);
+            if (open <= dot + 1) {
+                break;
+            }
+            String receiver = extractPrecedingIdent(trimmed, dot);
+            String lower = trimmed.substring(dot + 1, open).strip().toLowerCase(Locale.ROOT);
+            if (isRouteMethod(receiver, lower, goMode)) {
+                String argText = trimmed.substring(open + 1);
+                String path = extractFirstQuotedLiteral(argText);
+                if (path.startsWith("/")) {
+                    String verb = HTTP_VERBS.contains(lower) ? lower.toUpperCase(Locale.ROOT) : "ANY";
+                    return new RouteEndpoint(lineNumber, verb, path, extractSecondArgHandler(argText));
+                }
+            }
+            dot = open + 1;
+        }
+        return null;
+    }
+
+    private static boolean isRouteMethod(String receiver, String lowerMethod, boolean goMode) {
+        if ("handlefunc".equals(lowerMethod) || "handle".equals(lowerMethod)) {
+            return goMode;
+        }
+        if ("use".equals(lowerMethod) || "all".equals(lowerMethod) || HTTP_VERBS.contains(lowerMethod)) {
+            return isRouterLikeReceiver(receiver);
+        }
+        return false;
+    }
+
+    private static boolean isRouterLikeReceiver(String receiver) {
+        if (receiver.isEmpty()) {
+            return false;
+        }
+        String lower = receiver.toLowerCase(Locale.ROOT);
+        return ROUTER_RECEIVERS.contains(lower) || lower.endsWith("router") || lower.endsWith("routes")
+            || lower.endsWith("group") || lower.endsWith("app");
+    }
+
+    private static String extractSecondArgHandler(String argText) {
+        int comma = findTopLevelComma(argText);
+        if (comma < 0 || comma + 1 >= argText.length()) {
+            return "";
+        }
+        String ident = extractIdentAfter(argText.substring(comma + 1), 0);
+        if (ident.isEmpty() || "async".equals(ident) || "function".equals(ident) || "func".equals(ident)) {
+            return "";
+        }
+        return ident;
+    }
+
+    static String joinPaths(String base, String sub) {
+        String a = base == null ? "" : base.strip();
+        String b = sub == null ? "" : sub.strip();
+        if (a.isEmpty()) {
+            return b;
+        }
+        if (b.isEmpty()) {
+            return a;
+        }
+        if (b.startsWith("/") && a.endsWith("/")) {
+            return a + b.substring(1);
+        }
+        if (!b.startsWith("/") && !a.endsWith("/") && b.charAt(0) != '$') {
+            return a + "/" + b;
+        }
+        return a + b;
+    }
+
+    static String extractFirstQuotedLiteral(String text) {
+        if (text == null || text.isEmpty()) {
+            return "";
+        }
+        int len = text.length();
+        for (int i = 0; i < len; i++) {
+            char quote = text.charAt(i);
+            if (quote != '"' && quote != '\'' && quote != '`') {
+                continue;
+            }
+            return readUntilClosingQuote(text, i + 1, quote);
+        }
+        return "";
+    }
+
+    private static String readUntilClosingQuote(String text, int from, char quote) {
+        StringBuilder literal = new StringBuilder();
+        int len = text.length();
+        for (int j = from; j < len; j++) {
+            char c = text.charAt(j);
+            if (c == '\\' && j + 1 < len) {
+                literal.append(text.charAt(++j));
+                continue;
+            }
+            if (c == quote) {
+                return literal.toString();
+            }
+            literal.append(c);
+        }
+        return "";
+    }
+
+    static int findTopLevelComma(String text) {
+        int depth = 0;
+        char quote = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (quote != 0) {
+                if (c == '\\' && i + 1 < text.length()) {
+                    i++;
+                } else if (c == quote) {
+                    quote = 0;
+                }
+                continue;
+            }
+            if (c == '"' || c == '\'' || c == '`') {
+                quote = c;
+            } else if (c == '(' || c == '{' || c == '[') {
+                depth++;
+            } else if ((c == ')' || c == '}' || c == ']') && depth > 0) {
+                depth--;
+            } else if (c == ',' && depth == 0) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static String extractPrecedingIdent(String text, int beforeIdx) {
+        int start = beforeIdx;
+        while (start > 0 && isIdentChar(text.charAt(start - 1))) {
+            start--;
+        }
+        return text.substring(start, beforeIdx);
+    }
+
+    private static String extractIdentAfter(String text, int start) {
+        int i = skipSpaces(text, start);
+        int begin = i;
+        while (i < text.length() && isIdentChar(text.charAt(i))) {
+            i++;
+        }
+        return text.substring(begin, i);
+    }
+
+    static int skipSpaces(String text, int from) {
+        int i = from;
+        while (i < text.length() && Character.isWhitespace(text.charAt(i))) {
+            i++;
+        }
+        return i;
+    }
+
+    static boolean isIdentChar(char c) {
+        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '$';
+    }
+}

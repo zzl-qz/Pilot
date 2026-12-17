@@ -2,16 +2,13 @@ package com.pilot.core.tool.code;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.FileVisitOption;
-import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
-import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -19,29 +16,30 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import com.pilot.core.permission.SensitiveFileGuard;
-import com.pilot.core.tool.file.SearchTool;
 import com.pilot.core.util.FileNames;
 import com.pilot.core.util.Texts;
 import com.pilot.core.workspace.PathValidator;
 
 /**
- * 轻量本地 Repo Map 构建器：直接复用 {@link FileOutline} 多语言大纲抽取能力，
- * 结合单文件 {@code (mtime, size, hash)} 增量缓存与 O(N) 跨文件符号引用热度排序，
- * 在显式字符预算内输出高信息密度的全仓或子目录代码骨架图。
+ * 轻量本地 Repo Map 构建器：直接复用 {@link FileOutline} 多语言大纲抽取与 {@link RouteExtractor} 路由/架构识别能力，
+ * 结合单文件 {@code (mtime, size, hash)} 增量缓存、严格字典序目录遍历与 O(N) 跨文件符号引用热度排序，
+ * 在显式字符预算内输出 100% 确定性、缓存稳定的多模块仓库代码骨架图。
  */
 public final class RepoMapBuilder {
     public static final int DEFAULT_MAX_CHARS = 3_600;
+    public static final int COMPACT_MAX_CHARS = 2_200;
     public static final int MIN_MAX_CHARS = 500;
     public static final int MAX_MAX_CHARS = 16_000;
 
     private static final int MAX_SCAN_FILES = 2_000;
     private static final int MAX_WALK_DEPTH = 16;
     private static final long MAX_FILE_BYTES = 256 * 1024;
-    private static final long SCAN_BUDGET_NANOS = 1_500_000_000L;
     private static final int MAX_IDENTIFIERS_PER_FILE = 1_500;
     private static final int MAX_DEF_FILES_FOR_REF = 5;
     private static final int MAX_SIGNATURE_CHARS = 80;
@@ -49,6 +47,7 @@ public final class RepoMapBuilder {
     private static final int TOP_FILE_MAX_SYMBOLS = 8;
     private static final int REGULAR_FILE_MAX_SYMBOLS = 4;
     private static final int HEADER_AND_FOOTER_RESERVE = 180;
+    private static final int EMBEDDED_ARCH_MIN_BUDGET = 900;
 
     private static final Set<String> STOP_IDENTIFIERS =
         Set.of("abstract", "and", "any", "args", "array", "assert", "async", "await", "bool", "boolean", "break",
@@ -77,18 +76,54 @@ public final class RepoMapBuilder {
         this.cache = Objects.requireNonNull(cache, "cache must not be null");
     }
 
+    /** 生成 100% 确定性、缓存稳定的紧凑多模块架构 Repo Map（默认 2200 字符，约 <700 tokens）。 */
+    public String buildCompactMap() {
+        return buildCompactMap(COMPACT_MAX_CHARS);
+    }
+
+    /** 生成指定字符预算内的紧凑多模块架构 Repo Map，输出按路径/路由严格排序以稳定 Prompt Cache 前缀。 */
+    public String buildCompactMap(int maxChars) {
+        int budget = maxChars <= 0 ? COMPACT_MAX_CHARS : Math.max(MIN_MAX_CHARS, Math.min(MAX_MAX_CHARS, maxChars));
+        ScanOutcome outcome = scanWorkspace("", "");
+        if (outcome.error() != null) {
+            return outcome.error();
+        }
+        if (outcome.scanned().isEmpty() && !outcome.architecture().hasSignals()) {
+            return "";
+        }
+        List<RankedFile> ranked = rankFiles(outcome.scanned());
+        return RepoArchitectureScanner.renderCompactMap(outcome.architecture(), ranked, outcome.scanned().size(),
+            budget);
+    }
+
     public String build(String scopePath, String glob, int maxChars) {
         int budget = maxChars <= 0 ? DEFAULT_MAX_CHARS : Math.max(MIN_MAX_CHARS, Math.min(MAX_MAX_CHARS, maxChars));
+        ScanOutcome outcome = scanWorkspace(scopePath, glob);
+        if (outcome.error() != null) {
+            return outcome.error();
+        }
+        if (outcome.scanned().isEmpty()) {
+            return "未在目标范围内发现可提取骨架的源码文件" + (outcome.capped() ? "（已达扫描上限，请传 path 或 glob 缩小范围）" : "。");
+        }
+
+        List<RankedFile> ranked = rankFiles(outcome.scanned());
+        if (ranked.isEmpty()) {
+            return "已扫描 " + outcome.scanned().size() + " 个源码文件，但未提取到结构符号，请直接用 search_text 或 read_file。";
+        }
+        return renderMap(ranked, outcome.architecture(), outcome.scanned().size(), budget, outcome.capped());
+    }
+
+    private ScanOutcome scanWorkspace(String scopePath, String glob) {
         List<Path> rootsToScan = new ArrayList<>();
         if (scopePath != null && !scopePath.isBlank()) {
             Path resolved;
             try {
                 resolved = paths.resolve(scopePath);
             } catch (RuntimeException e) {
-                return "ERROR: " + e.getMessage();
+                return ScanOutcome.fail("ERROR: " + e.getMessage());
             }
             if (!Files.exists(resolved)) {
-                return "ERROR: 路径不存在: " + scopePath;
+                return ScanOutcome.fail("ERROR: 路径不存在: " + scopePath);
             }
             rootsToScan.add(resolved);
         } else if (paths.scope() != null) {
@@ -97,20 +132,22 @@ public final class RepoMapBuilder {
         } else {
             rootsToScan.addAll(paths.roots());
         }
+        rootsToScan.sort(Comparator.comparing(p -> p.toAbsolutePath().normalize().toString().replace('\\', '/')));
 
         FileOutline.GlobFilter globFilter;
         try {
             globFilter = FileOutline.GlobFilter.compile(glob);
         } catch (IllegalArgumentException e) {
-            return "ERROR: 无效的 glob 表达式: " + glob;
+            return ScanOutcome.fail("ERROR: 无效的 glob 表达式: " + glob);
         }
 
         List<ScannedFile> scanned = new ArrayList<>();
         AtomicInteger scannedCount = new AtomicInteger();
         AtomicBoolean capped = new AtomicBoolean();
-        long deadline = System.nanoTime() + SCAN_BUDGET_NANOS;
         SensitiveFileGuard.WorkspaceGuard sensitiveGuard = SensitiveFileGuard.forWorkspace(paths.root());
 
+        RepoArchitectureScanner.WalkOptions walkOpts = new RepoArchitectureScanner.WalkOptions(paths, sensitiveGuard,
+            MAX_SCAN_FILES, MAX_WALK_DEPTH, 0L, scannedCount, capped);
         for (Path base : rootsToScan) {
             if (capped.get()) {
                 break;
@@ -120,7 +157,8 @@ public final class RepoMapBuilder {
                     continue;
                 }
                 try {
-                    BasicFileAttributes attrs = Files.readAttributes(base, BasicFileAttributes.class);
+                    BasicFileAttributes attrs =
+                        Files.readAttributes(base, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
                     scanFile(base, attrs, globFilter, sensitiveGuard, scanned, scannedCount);
                 } catch (IOException ignored) {
                     // 跳过无法读取的文件
@@ -130,60 +168,54 @@ public final class RepoMapBuilder {
             if (sensitiveGuard.isDirectoryBlocked(base)) {
                 continue;
             }
-            walkDirectory(base, globFilter, sensitiveGuard, scanned, scannedCount, capped, deadline);
+            RepoArchitectureScanner.walkSortedDirectory(base, base, 0, walkOpts,
+                (child, attrs) -> scanFile(child, attrs, globFilter, sensitiveGuard, scanned, scannedCount));
         }
 
-        if (scanned.isEmpty()) {
-            return "未在目标范围内发现可提取骨架的源码文件" + (capped.get() ? "（已达扫描上限，请传 path 或 glob 缩小范围）" : "。");
-        }
-
-        List<RankedFile> ranked = rankFiles(scanned);
-        if (ranked.isEmpty()) {
-            return "已扫描 " + scanned.size() + " 个源码文件，但未提取到结构符号，请直接用 search_text 或 read_file。";
-        }
-        return renderMap(ranked, scanned.size(), budget, capped.get());
+        RepoArchitectureScanner.ArchSnapshot arch =
+            buildArchitectureSnapshot(rootsToScan, scanned, scopePath, globFilter, sensitiveGuard);
+        return new ScanOutcome(null, scanned, arch, capped.get());
     }
 
-    private void walkDirectory(Path base, FileOutline.GlobFilter globFilter,
-        SensitiveFileGuard.WorkspaceGuard sensitiveGuard, List<ScannedFile> scanned, AtomicInteger scannedCount,
-        AtomicBoolean capped, long deadline) {
-        try {
-            Files.walkFileTree(base, EnumSet.noneOf(FileVisitOption.class), MAX_WALK_DEPTH, new SimpleFileVisitor<>() {
-                @Override
-                public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
-                    if (System.nanoTime() >= deadline || scannedCount.get() >= MAX_SCAN_FILES) {
-                        capped.set(true);
-                        return FileVisitResult.TERMINATE;
-                    }
-                    if (!dir.equals(base)) {
-                        String name = dir.getFileName().toString();
-                        if (attrs.isSymbolicLink() || attrs.isOther() || SearchTool.SKIPPED_DIRECTORIES.contains(name)
-                            || name.startsWith(".") || !paths.allowsDirectory(dir)
-                            || sensitiveGuard.isDirectoryBlocked(dir)) {
-                            return FileVisitResult.SKIP_SUBTREE;
-                        }
-                    }
-                    return FileVisitResult.CONTINUE;
-                }
+    private RepoArchitectureScanner.ArchSnapshot buildArchitectureSnapshot(List<Path> rootsToScan,
+        List<ScannedFile> scanned, String scopePath, FileOutline.GlobFilter globFilter,
+        SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
+        Path moduleRoot = (scopePath == null || scopePath.isBlank()) ? paths.root()
+            : (rootsToScan.size() == 1 && Files.isDirectory(rootsToScan.getFirst()) ? rootsToScan.getFirst() : null);
+        List<String> modules =
+            moduleRoot == null ? List.of() : RepoArchitectureScanner.discoverModules(moduleRoot, paths, sensitiveGuard);
 
-                @Override
-                public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
-                    if (System.nanoTime() >= deadline || scannedCount.get() >= MAX_SCAN_FILES) {
-                        capped.set(true);
-                        return FileVisitResult.TERMINATE;
-                    }
-                    scanFile(file, attrs, globFilter, sensitiveGuard, scanned, scannedCount);
-                    return FileVisitResult.CONTINUE;
-                }
+        TreeSet<String> entrypoints = new TreeSet<>();
+        List<RepoArchitectureScanner.RouteRecord> routes = new ArrayList<>();
+        TreeMap<String, List<String>> frontend = new TreeMap<>();
 
-                @Override
-                public FileVisitResult visitFileFailed(Path file, IOException exc) {
-                    return FileVisitResult.CONTINUE;
-                }
-            });
-        } catch (IOException ignored) {
-            // 跳过不可访问目录
+        if (globFilter == null) {
+            for (String html : RepoArchitectureScanner.discoverFrontendHtmlEntries(rootsToScan, paths,
+                sensitiveGuard)) {
+                frontend.putIfAbsent(html, List.of());
+            }
         }
+        for (ScannedFile file : scanned) {
+            if (isTestPath(file.displayPath())) {
+                continue;
+            }
+            if (file.roles().contains(RouteExtractor.ArchRole.ENTRYPOINT)) {
+                entrypoints.add(file.displayPath());
+            }
+            for (RouteExtractor.RouteEndpoint route : file.routes()) {
+                routes.add(new RepoArchitectureScanner.RouteRecord(file.displayPath(), route.line(), route.httpMethod(),
+                    route.path(), route.handlerName()));
+            }
+            if (RepoArchitectureScanner.isFrontendScriptPath(file.displayPath())) {
+                frontend.put(file.displayPath(), RepoArchitectureScanner.topSymbolNames(file.symbols(), 4));
+            }
+        }
+        List<RepoArchitectureScanner.FrontendEntry> frontendEntries = new ArrayList<>(frontend.size());
+        for (Map.Entry<String, List<String>> entry : frontend.entrySet()) {
+            frontendEntries.add(new RepoArchitectureScanner.FrontendEntry(entry.getKey(), entry.getValue()));
+        }
+        return new RepoArchitectureScanner.ArchSnapshot(modules, List.copyOf(entrypoints), List.copyOf(routes),
+            List.copyOf(frontendEntries));
     }
 
     private void scanFile(Path file, BasicFileAttributes attrs, FileOutline.GlobFilter globFilter,
@@ -213,15 +245,29 @@ public final class RepoMapBuilder {
         if (parsed == null) {
             return;
         }
-        scanned.add(new ScannedFile(display, directoryDepth(display), parsed.symbols(), parsed.identifiers()));
+        scanned.add(new ScannedFile(display, directoryDepth(display), parsed.symbols(), parsed.identifiers(),
+            parsed.routes(), parsed.roles()));
     }
 
-    private static RepoMapCache.ParsedContent parseFile(String ext, byte[] bytes) {
+    static RepoMapCache.ParsedContent parseFile(String ext, byte[] bytes) {
         String content = new String(bytes, StandardCharsets.UTF_8);
         String[] lines = content.split("\\R", -1);
         List<FileOutline.Symbol> symbols = FileOutline.extract(ext, lines);
         Set<String> identifiers = extractIdentifiers(content, ext);
-        return new RepoMapCache.ParsedContent(lines.length, symbols, identifiers);
+        RouteExtractor.FileArchitecture arch = RouteExtractor.analyze(ext, lines, symbols);
+        return new RepoMapCache.ParsedContent(lines.length, symbols, identifiers, arch.routes(), arch.roles());
+    }
+
+    /** 基于缓存标识符集合判断是否可零读盘跳过引用扫描；短符号、停用词或达标识符上限时不跳过以保证 100% 召回。 */
+    static boolean canSkipReferenceScan(RepoMapCache.ParsedFile parsed, String symbol) {
+        if (parsed == null || symbol == null || symbol.length() < 3
+            || STOP_IDENTIFIERS.contains(symbol.toLowerCase(Locale.ROOT))) {
+            return false;
+        }
+        if (parsed.identifiers().size() >= MAX_IDENTIFIERS_PER_FILE) {
+            return false;
+        }
+        return !parsed.identifiers().contains(symbol);
     }
 
     /** 单趟字符状态机抽取去重标识符集合，跳过注释与字符串字面量，防止 "\"src/**\"" / "\"https://...\"" 吞掉后续代码。 */
@@ -438,8 +484,9 @@ public final class RepoMapBuilder {
             if (file.symbols().isEmpty()) {
                 continue;
             }
+            double archBonus = architectureBonus(file);
             double base = Math.log1p(rawRefScores[i]) * 10.0 + Math.min(distinctReferrers[i], 50) * 0.5
-                + Math.min(typeCounts[i], 6) * 0.8 + Math.min(file.symbols().size(), 8) * 0.15;
+                + Math.min(typeCounts[i], 6) * 0.8 + Math.min(file.symbols().size(), 8) * 0.15 + archBonus;
             double score = base * pathRoleMultiplier(file.displayPath()) / (1.0 + 0.03 * file.depth());
             ranked.add(new RankedFile(file.displayPath(), file.symbols(), symbolRefCounts[i], score));
         }
@@ -447,8 +494,28 @@ public final class RepoMapBuilder {
         return ranked;
     }
 
-    private static String renderMap(List<RankedFile> ranked, int totalScanned, int budget, boolean capped) {
-        int bodyLimit = Math.max(200, budget - HEADER_AND_FOOTER_RESERVE);
+    private static double architectureBonus(ScannedFile file) {
+        if (isTestPath(file.displayPath())) {
+            return 0.0;
+        }
+        double bonus = 0.0;
+        if (file.roles().contains(RouteExtractor.ArchRole.CONTROLLER)) {
+            bonus += 1.4;
+        }
+        if (file.roles().contains(RouteExtractor.ArchRole.ENTRYPOINT)) {
+            bonus += 1.2;
+        }
+        if (file.roles().contains(RouteExtractor.ArchRole.SERVICE)) {
+            bonus += 0.6;
+        }
+        return bonus;
+    }
+
+    private static String renderMap(List<RankedFile> ranked, RepoArchitectureScanner.ArchSnapshot arch,
+        int totalScanned, int budget, boolean capped) {
+        String archHeader = budget >= EMBEDDED_ARCH_MIN_BUDGET
+            ? RepoArchitectureScanner.renderEmbeddedHeader(arch, Math.min(900, budget / 3)) : "";
+        int bodyLimit = Math.max(200, budget - HEADER_AND_FOOTER_RESERVE - archHeader.length());
         StringBuilder body = new StringBuilder();
         int shownFiles = 0;
 
@@ -477,8 +544,9 @@ public final class RepoMapBuilder {
 
         String header = "仓库代码骨架（共扫描 " + totalScanned + " 个源码文件，按跨文件引用热度展示前 " + shownFiles + " 个"
             + (capped ? "，已达扫描上限" : "") + "，预算 " + budget + " 字符）：";
-        StringBuilder out = new StringBuilder(Math.min(budget, header.length() + body.length() + 160));
-        out.append(header).append(body);
+        StringBuilder out =
+            new StringBuilder(Math.min(budget, header.length() + archHeader.length() + body.length() + 160));
+        out.append(header).append(archHeader).append(body);
 
         int omitted = ranked.size() - shownFiles;
         if (omitted > 0) {
@@ -517,7 +585,7 @@ public final class RepoMapBuilder {
         return "\n" + file.displayPath() + ": L" + primary.line() + " " + Texts.oneLine(primary.label(), 48) + extra;
     }
 
-    private static List<FileOutline.Symbol> selectSymbols(List<FileOutline.Symbol> symbols, int[] refs, int limit) {
+    static List<FileOutline.Symbol> selectSymbols(List<FileOutline.Symbol> symbols, int[] refs, int limit) {
         if (symbols.size() <= limit) {
             return symbols;
         }
@@ -617,7 +685,7 @@ public final class RepoMapBuilder {
         return 1.0;
     }
 
-    private static boolean isTestPath(String displayPath) {
+    static boolean isTestPath(String displayPath) {
         String lower = displayPath.toLowerCase(Locale.ROOT);
         int slash = lower.lastIndexOf('/');
         String name = slash < 0 ? lower : lower.substring(slash + 1);
@@ -643,13 +711,21 @@ public final class RepoMapBuilder {
             || name.equals("id_ed25519") || name.contains("credential") || name.contains("secret");
     }
 
-    private record ScannedFile(String displayPath, int depth, List<FileOutline.Symbol> symbols,
-        Set<String> identifiers) {
+    private record ScanOutcome(String error, List<ScannedFile> scanned,
+        RepoArchitectureScanner.ArchSnapshot architecture, boolean capped) {
+        static ScanOutcome fail(String error) {
+            return new ScanOutcome(error, List.of(),
+                new RepoArchitectureScanner.ArchSnapshot(List.of(), List.of(), List.of(), List.of()), false);
+        }
+    }
+
+    private record ScannedFile(String displayPath, int depth, List<FileOutline.Symbol> symbols, Set<String> identifiers,
+        List<RouteExtractor.RouteEndpoint> routes, Set<RouteExtractor.ArchRole> roles) {
     }
 
     private record DefRef(int fileIndex, int symbolIndex, double weight) {
     }
 
-    private record RankedFile(String displayPath, List<FileOutline.Symbol> symbols, int[] symbolRefs, double score) {
+    record RankedFile(String displayPath, List<FileOutline.Symbol> symbols, int[] symbolRefs, double score) {
     }
 }

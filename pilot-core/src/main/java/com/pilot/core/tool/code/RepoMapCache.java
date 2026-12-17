@@ -34,11 +34,13 @@ final class RepoMapCache {
         ParsedContent parse(String ext, byte[] bytes);
     }
 
-    record ParsedContent(int lineCount, List<FileOutline.Symbol> symbols, Set<String> identifiers) {
+    record ParsedContent(int lineCount, List<FileOutline.Symbol> symbols, Set<String> identifiers,
+        List<RouteExtractor.RouteEndpoint> routes, Set<RouteExtractor.ArchRole> roles) {
     }
 
     record ParsedFile(FileTime lastModified, long size, long contentHash, boolean racy, int lineCount,
-        List<FileOutline.Symbol> symbols, Set<String> identifiers) {
+        List<FileOutline.Symbol> symbols, Set<String> identifiers, List<RouteExtractor.RouteEndpoint> routes,
+        Set<RouteExtractor.ArchRole> roles) {
     }
 
     private final Map<String, ParsedFile> entries;
@@ -93,7 +95,7 @@ final class RepoMapCache {
             ParsedFile result = cached;
             if (cached.racy() && outsideRacyWindow) {
                 result = new ParsedFile(cached.lastModified(), cached.size(), cached.contentHash(), false,
-                    cached.lineCount(), cached.symbols(), cached.identifiers());
+                    cached.lineCount(), cached.symbols(), cached.identifiers(), cached.routes(), cached.roles());
                 put(key, result);
             }
             hits.incrementAndGet();
@@ -101,8 +103,9 @@ final class RepoMapCache {
         }
         ParsedContent parsed = parser.parse(ext, bytes);
         boolean entryRacy = Math.abs(clockMillis.getAsLong() - mtime.toMillis()) < RACY_WINDOW_MILLIS;
-        ParsedFile updated = new ParsedFile(mtime, bytes.length, hash, entryRacy, parsed.lineCount(),
-            List.copyOf(parsed.symbols()), Set.copyOf(parsed.identifiers()));
+        ParsedFile updated =
+            new ParsedFile(mtime, bytes.length, hash, entryRacy, parsed.lineCount(), List.copyOf(parsed.symbols()),
+                Set.copyOf(parsed.identifiers()), List.copyOf(parsed.routes()), Set.copyOf(parsed.roles()));
         put(key, updated);
         misses.incrementAndGet();
         return updated;

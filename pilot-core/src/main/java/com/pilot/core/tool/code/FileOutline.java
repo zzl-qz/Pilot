@@ -3,19 +3,18 @@ package com.pilot.core.tool.code;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileSystems;
-import java.nio.file.FileVisitOption;
-import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.PathMatcher;
-import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -25,9 +24,9 @@ import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import com.pilot.core.index.TypeScriptSymbolExtractor;
 import com.pilot.core.nativebridge.PilotNativeAst;
 import com.pilot.core.permission.SensitiveFileGuard;
-import com.pilot.core.tool.file.SearchTool;
 import com.pilot.core.util.FileNames;
 import com.pilot.core.util.Texts;
 import com.pilot.core.workspace.PathValidator;
@@ -48,45 +47,51 @@ public final class FileOutline {
     private static final long MAX_FILE_BYTES = 1024 * 1024;
     static final long MAX_SCAN_FILE_BYTES = 512 * 1024;
     private static final int MAX_SIGNATURE_CHARS = 120;
+    private static final int MAX_REGEX_LINE_LENGTH = 1_024;
     private static final Pattern VALID_SYMBOL_NAME = Pattern.compile("^[A-Za-z_$][A-Za-z0-9_$]{1,127}$");
     private static final Set<String> CONTROL_KEYWORDS = Set.of("if", "else", "for", "while", "switch", "case", "catch",
         "try", "finally", "synchronized", "return", "throw", "new", "super", "this", "assert", "yield", "do", "await",
         "typeof", "delete", "void", "constructor", "import", "export", "from", "package");
     static final Set<String> CODE_EXTENSIONS = Set.of("java", "kt", "kts", "ts", "tsx", "js", "jsx", "mjs", "cjs", "py",
         "go", "rs", "c", "h", "cc", "cpp", "cxx", "hpp", "hh", "cs", "rb", "php", "swift", "scala", "md", "markdown");
-    private static final Pattern INLINE_ANNOTATION = Pattern.compile("^@[A-Za-z_][\\w$.]*(?:\\([^)]*\\))?\\s+");
+    private static final Pattern INLINE_ANNOTATION = Pattern.compile("^@[A-Za-z_][\\w$.]*+(?:\\([^)]*+\\))?\\s++");
     private static final Pattern C_FAMILY_TYPE = Pattern.compile(
-        "^\\s*(?:(?:public|protected|private|internal|static|sealed|abstract|partial|readonly|ref|unsafe|extern|typedef|template\\s*<[^>]*>)\\s++)*+(class|struct|interface|enum|record|namespace|union)\\s+([A-Za-z_][\\w:]*)");
+        "^\\s*(?:(?:public|protected|private|internal|static|sealed|abstract|partial|readonly|ref|unsafe|extern|typedef|template\\s*+<[^>]*+>)\\s++)*+(class|struct|interface|enum|record|namespace|union)\\s++([A-Za-z_][\\w:]*)");
     private static final Pattern C_FAMILY_FUNC = Pattern.compile(
-        "^\\s*(?:(?:public|protected|private|internal|static|virtual|override|abstract|sealed|async|inline|constexpr|extern|friend|explicit|unsafe|const|unsigned|signed|struct|typename)\\s++)*+(?:[A-Za-z_~][\\w:<>*&\\[\\],\\s]*?\\s+)([A-Za-z_~][\\w:~]*)\\s*\\(([^;{}]*?)\\)\\s*(?:const\\s*)?(?:noexcept\\s*)?(?:override\\s*)?(?:final\\s*)?(?:where\\s+[^{]+)?\\{");
+        "^\\s*(?:(?:public|protected|private|internal|static|virtual|override|abstract|sealed|async|inline|constexpr|extern|friend|explicit|unsafe|const|unsigned|signed|struct|typename)\\s++)*+(?:[A-Za-z_~][\\w:<>*&\\[\\],]*+\\s++)++([A-Za-z_~][\\w:~]*)\\s*+\\(([^;{}]*?)\\)\\s*+(?:const\\s*+)?(?:noexcept\\s*+)?(?:override\\s*+)?(?:final\\s*+)?(?:where\\s++[^{]++)?\\{");
     private static final Pattern JAVA_TYPE = Pattern.compile(
-        "^\\s*(?:(?:public|protected|private|static|final|abstract|sealed|non-sealed|strictfp)\\s++)*+(@?interface|class|record|enum)\\s+([A-Za-z_][\\w$]*)");
+        "^\\s*(?:(?:public|protected|private|static|final|abstract|sealed|non-sealed|strictfp)\\s++)*+(@?interface|class|record|enum)\\s++([A-Za-z_][\\w$]*)");
     private static final Pattern JAVA_METHOD = Pattern.compile(
-        "^\\s*(?:(?:public|protected|private|static|final|abstract|synchronized|default|native|strictfp)\\s++)*+(?:<[^>{};]+>\\s+)?(?:[\\w$.<>\\[\\], ?@]+\\s+)?([A-Za-z_][\\w$]*)\\s*\\(([^;{}]*?)\\)\\s*(?:throws\\s+[\\w$.,\\s]+)?(?:\\{|;)");
+        "^\\s*(?:(?:public|protected|private|static|final|abstract|synchronized|default|native|strictfp)\\s++)*+(?:<[^>{};]++>\\s++)?(?:[\\w$.<>\\[\\],?@]++\\s++(?=[A-Za-z_]))*+([A-Za-z_][\\w$]*)\\s*+\\(([^;{}]*?)\\)\\s*+(?:throws\\s++[\\w$.,\\s]++)?(?:\\{|;)");
     private static final Pattern KT_DECL = Pattern.compile(
-        "^\\s*(?:(?:public|protected|private|internal|open|final|abstract|sealed|data|value|enum|inner|override|suspend|inline|operator|infix|tailrec|external|companion)\\s++)*+(class|interface|object|fun|typealias)\\s+(?:<[^>]+>\\s+)?([A-Za-z_][\\w$.<>]*)");
+        "^\\s*(?:(?:public|protected|private|internal|open|final|abstract|sealed|data|value|enum|inner|override|suspend|inline|operator|infix|tailrec|external|companion)\\s++)*+(class|interface|object|fun|typealias)\\s++(?:<[^>]++>\\s++)?([A-Za-z_][\\w$.<>]*)");
     private static final Pattern TS_TYPE = Pattern.compile(
-        "^\\s*(?:export\\s+(?:default\\s+)?)?(?:declare\\s+)?(?:abstract\\s+)?(class|interface|enum|type|namespace)\\s+([A-Za-z_$][\\w$]*)");
+        "^\\s*(?:export\\s++(?:default\\s++)?)?(?:declare\\s++)?(?:abstract\\s++)?(class|interface|enum|type|namespace)\\s++([A-Za-z_$][\\w$]*)");
     private static final Pattern TS_FUNCTION = Pattern.compile(
-        "^\\s*(?:export\\s+(?:default\\s+)?)?(?:declare\\s+)?(?:async\\s+)?function\\s*\\*?\\s*([A-Za-z_$][\\w$]*)\\s*(?:<[^>]+>)?\\s*\\(");
-    private static final Pattern TS_ARROW = Pattern.compile(
-        "^\\s*(?:export\\s+)?(?:const|let|var)\\s+([A-Za-z_$][\\w$]*)\\s*(?::[^=]+)?=\\s*(?:async\\s*)?(?:<[^>]+>\\s*)?(?:\\([^)]*\\)|[A-Za-z_$][\\w$]*)\\s*(?::[^=]+)?=>");
+        "^\\s*(?:export\\s++(?:default\\s++)?)?(?:declare\\s++)?(?:async\\s++)?function\\s*+\\*?\\s*+([A-Za-z_$][\\w$]*)\\s*+(?:<[^>]++>)?\\s*+\\(");
     private static final Pattern TS_METHOD = Pattern.compile(
-        "^\\s{2,}(?:(?:public|protected|private|static|readonly|abstract|override|async|get|set)\\s++)*+([A-Za-z_$#][\\w$]*)\\s*(?:<[^>]+>)?\\s*\\([^;]*\\)\\s*(?::\\s*[^{;=]+)?\\{");
-    private static final Pattern PYTHON_DECL = Pattern.compile("^(\\s*)(?:async\\s+)?(class|def)\\s+([A-Za-z_]\\w*)");
-    private static final Pattern GO_TYPE = Pattern.compile("^\\s*type\\s+([A-Za-z_]\\w*)\\s+(struct|interface|\\S+)");
-    private static final Pattern GO_FUNC = Pattern.compile("^\\s*func\\s+(?:\\(([^)]+)\\)\\s+)?([A-Za-z_]\\w*)\\s*\\(");
+        "^\\s{2,}(?:(?:public|protected|private|static|readonly|abstract|override|async|get|set)\\s++)*+([A-Za-z_$#][\\w$]*)\\s*+(?:<[^>]++>)?\\s*+\\([^;]*?\\)\\s*+(?::\\s*+[^{;=]++)?\\{");
+    private static final Pattern PYTHON_DECL = Pattern.compile("^(\\s*)(?:async\\s++)?(class|def)\\s++([A-Za-z_]\\w*)");
+    private static final Pattern GO_TYPE = Pattern.compile("^\\s*type\\s++([A-Za-z_]\\w*)\\s++(struct|interface|\\S+)");
+    private static final Pattern GO_FUNC =
+        Pattern.compile("^\\s*func\\s++(?:\\(([^)]++)\\)\\s++)?([A-Za-z_]\\w*)\\s*+(?:\\[[^\\]]*+\\])?\\s*+\\(");
     private static final Pattern RUST_TYPE = Pattern.compile(
-        "^\\s*(?:pub(?:\\([^)]*\\))?\\s+)?(?:unsafe\\s+)?(struct|enum|trait|impl|mod|type)\\s+([A-Za-z_][\\w:]*)");
-    private static final Pattern RUST_FN = Pattern
-        .compile("^\\s*(?:pub(?:\\([^)]*\\))?\\s+)?(?:async\\s+)?(?:unsafe\\s+)?(?:const\\s+)?fn\\s+([A-Za-z_]\\w*)");
-    private static final Pattern MD_HEADING = Pattern.compile("^(#{1,3})\\s+(.+?)\\s*#*$");
+        "^\\s*(?:pub(?:\\([^)]*+\\))?\\s++)?(?:unsafe\\s++)?(struct|enum|trait|impl|mod|type)\\s++([A-Za-z_][\\w:]*)");
+    private static final Pattern RUST_FN = Pattern.compile(
+        "^\\s*(?:pub(?:\\([^)]*+\\))?\\s++)?(?:async\\s++)?(?:unsafe\\s++)?(?:const\\s++)?fn\\s++([A-Za-z_]\\w*)");
+    private static final Pattern MD_HEADING = Pattern.compile("^(#{1,3})\\s++(.+?)\\s*+#*$");
     private static final Pattern GENERIC_DECL = Pattern.compile(
-        "^\\s*(?:public\\s+|private\\s+|protected\\s+|export\\s+)?(class|interface|enum|struct|trait|func|function|def|fn|type)\\s+([A-Za-z_][\\w$]*)");
+        "^\\s*(?:public\\s++|private\\s++|protected\\s++|export\\s++)?(class|interface|enum|struct|trait|func|function|def|fn|type)\\s++([A-Za-z_][\\w$]*)");
     private final PathValidator paths;
+    private final RepoMapCache cache;
 
     public FileOutline(PathValidator paths) {
+        this(paths, RepoMapCache.shared());
+    }
+
+    FileOutline(PathValidator paths, RepoMapCache cache) {
         this.paths = Objects.requireNonNull(paths, "paths must not be null");
+        this.cache = Objects.requireNonNull(cache, "cache must not be null");
     }
 
     public String outline(String rawPath) {
@@ -123,15 +128,18 @@ public final class FileOutline {
                 return "ERROR: 二进制文件，无法提取大纲: " + rawPath;
             }
             String display = paths.display(file);
+            String ext = FileNames.extension(display);
             String[] lines = new String(bytes, StandardCharsets.UTF_8).split("\\R", -1);
-            List<Symbol> symbols = extract(FileNames.extension(display), lines);
-            if (symbols.isEmpty()) {
+            List<Symbol> symbols = extract(ext, lines);
+            List<RouteExtractor.RouteEndpoint> routes = RouteExtractor.analyze(ext, lines, symbols).routes();
+            List<Symbol> merged = mergeRouteAnnotations(symbols, routes);
+            if (merged.isEmpty()) {
                 return "未在 " + display + " 中提取到结构符号（文件共 " + lines.length + " 行），可直接用 read_file 或 search_text。";
             }
-            boolean truncated = symbols.size() > MAX_SYMBOLS;
-            List<Symbol> shown = truncated ? symbols.subList(0, MAX_SYMBOLS) : symbols;
+            boolean truncated = merged.size() > MAX_SYMBOLS;
+            List<Symbol> shown = truncated ? merged.subList(0, MAX_SYMBOLS) : merged;
             StringBuilder out = new StringBuilder();
-            out.append(display).append("（共 ").append(lines.length).append(" 行，提取 ").append(symbols.size())
+            out.append(display).append("（共 ").append(lines.length).append(" 行，提取 ").append(merged.size())
                 .append(" 个符号）");
             for (Symbol symbol : shown) {
                 out.append('\n');
@@ -141,7 +149,7 @@ public final class FileOutline {
                 out.append('L').append(symbol.line()).append(": ").append(symbol.label());
             }
             if (truncated) {
-                out.append("\n… 仅显示前 ").append(MAX_SYMBOLS).append(" 个符号（其余 ").append(symbols.size() - MAX_SYMBOLS)
+                out.append("\n… 仅显示前 ").append(MAX_SYMBOLS).append(" 个符号（其余 ").append(merged.size() - MAX_SYMBOLS)
                     .append(" 个已省略）");
             }
             return out.toString();
@@ -150,14 +158,52 @@ public final class FileOutline {
         }
     }
 
-    /** 跨文件符号定义搜索：在工作区或指定子目录内按名称/类型/glob 检索类、接口、方法与函数定义。 */
+    private static List<Symbol> mergeRouteAnnotations(List<Symbol> symbols, List<RouteExtractor.RouteEndpoint> routes) {
+        if (routes.isEmpty()) {
+            return symbols;
+        }
+        Map<Integer, String> routeTagByLine = new HashMap<>();
+        for (RouteExtractor.RouteEndpoint route : routes) {
+            routeTagByLine.putIfAbsent(route.line(), "[" + route.httpMethod() + " " + route.path() + "] ");
+        }
+        Set<Integer> symbolLines = new HashSet<>();
+        List<Symbol> merged = new ArrayList<>(symbols.size() + routes.size());
+        for (Symbol sym : symbols) {
+            symbolLines.add(sym.line());
+            String tag = routeTagByLine.get(sym.line());
+            if (tag != null && !isTypeKind(sym.kind())) {
+                merged.add(new Symbol(sym.line(), sym.name(), sym.kind(), tag + sym.label(), sym.nested()));
+            } else {
+                merged.add(sym);
+            }
+        }
+        for (RouteExtractor.RouteEndpoint route : routes) {
+            if (!symbolLines.contains(route.line())) {
+                merged.add(new Symbol(route.line(), route.path(), "route", route.displayLabel(), false));
+            }
+        }
+        merged.sort(Comparator.comparingInt(Symbol::line));
+        return merged;
+    }
+
+    /** 跨文件符号定义精确查找（支持类/接口/record/方法/函数/导出符号及 HTTP 路由端点），优先返回精确命中与生产代码。 */
+    public String findDefinition(String query, String scopePath, String glob, String kindFilter) {
+        return runSymbolQuery(query, scopePath, glob, kindFilter, true);
+    }
+
+    /** 跨文件符号定义搜索：在工作区或指定子目录内按名称/类型/glob 检索类、接口、方法、函数、导出与 HTTP 路由定义。 */
     public String search(String query, String scopePath, String glob, String kindFilter) {
-        if (query == null || query.isBlank()) {
+        return runSymbolQuery(query, scopePath, glob, kindFilter, false);
+    }
+
+    private String runSymbolQuery(String query, String scopePath, String glob, String kindFilter, boolean exactFirst) {
+        String normalizedKind = normalizeKindFilter(kindFilter);
+        boolean listAllRoutes = "route".equals(normalizedKind) && (query == null || query.isBlank());
+        if (!listAllRoutes && (query == null || query.isBlank())) {
             return "ERROR: 缺少参数 query";
         }
-        String needle = query.strip();
+        String needle = query == null ? "" : query.strip();
         String needleLower = needle.toLowerCase(Locale.ROOT);
-        String normalizedKind = normalizeKindFilter(kindFilter);
         List<Path> rootsToScan = new ArrayList<>();
         String rootError = resolveScanRoots(scopePath, rootsToScan);
         if (rootError != null) {
@@ -173,20 +219,26 @@ public final class FileOutline {
         AtomicInteger scannedFiles = new AtomicInteger();
         AtomicBoolean capped = new AtomicBoolean();
         long deadline = System.nanoTime() + SEARCH_TIME_BUDGET_NANOS;
-        walkFiles(rootsToScan, scannedFiles, capped, deadline,
-            file -> scanSingleFile(file, needle, needleLower, normalizedKind, globFilter, hits, scannedFiles));
+        QuerySpec spec = new QuerySpec(needle, needleLower, normalizedKind, globFilter, exactFirst);
+        walkFiles(rootsToScan, scannedFiles, capped, deadline, file -> scanSingleFile(file, spec, hits, scannedFiles));
         if (hits.isEmpty()) {
             return "未找到匹配符号「" + needle + "」（已扫描 " + scannedFiles.get() + " 个文件"
                 + (capped.get() ? "，已达扫描上限，建议指定 path 或 glob 缩小范围" : "") + "）。";
         }
         hits.sort(Comparator.comparingInt(SearchHit::score).reversed().thenComparing(SearchHit::path)
             .thenComparingInt(SearchHit::line));
+        return formatSearchHits(needle, hits, scannedFiles.get(), capped.get(), exactFirst);
+    }
+
+    private static String formatSearchHits(String needle, List<SearchHit> hits, int scannedFiles, boolean capped,
+        boolean exactFirst) {
         boolean truncated = hits.size() > MAX_SEARCH_RESULTS;
         List<SearchHit> shown = truncated ? hits.subList(0, MAX_SEARCH_RESULTS) : hits;
+        String title = exactFirst ? "定义查找「" : "符号搜索「";
         StringBuilder out = new StringBuilder();
-        out.append("符号搜索「").append(needle).append("」（共命中 ").append(hits.size()).append(" 处，已扫描 ")
-            .append(scannedFiles.get()).append(" 个文件");
-        if (capped.get()) {
+        out.append(title).append(needle.isEmpty() ? "*" : needle).append("」（共命中 ").append(hits.size()).append(" 处，已扫描 ")
+            .append(scannedFiles).append(" 个文件");
+        if (capped) {
             out.append("，已达扫描上限");
         }
         out.append("）：");
@@ -261,6 +313,9 @@ public final class FileOutline {
     private void walkFiles(List<Path> rootsToScan, AtomicInteger scannedFiles, AtomicBoolean capped, long deadline,
         Consumer<Path> fileConsumer) {
         SensitiveFileGuard.WorkspaceGuard sensitiveGuard = SensitiveFileGuard.forWorkspace(paths.root());
+        rootsToScan.sort(Comparator.comparing(p -> p.toAbsolutePath().normalize().toString().replace('\\', '/')));
+        RepoArchitectureScanner.WalkOptions opts = new RepoArchitectureScanner.WalkOptions(paths, sensitiveGuard,
+            MAX_SCAN_FILES, Integer.MAX_VALUE, deadline, scannedFiles, capped);
         for (Path base : rootsToScan) {
             if (capped.get()) {
                 break;
@@ -274,76 +329,50 @@ public final class FileOutline {
             if (sensitiveGuard.isDirectoryBlocked(base)) {
                 continue;
             }
-            try {
-                Files.walkFileTree(base, EnumSet.noneOf(FileVisitOption.class), Integer.MAX_VALUE,
-                    new SimpleFileVisitor<>() {
-                        @Override
-                        public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
-                            if (System.nanoTime() >= deadline || scannedFiles.get() >= MAX_SCAN_FILES) {
-                                capped.set(true);
-                                return FileVisitResult.TERMINATE;
-                            }
-                            if (!dir.equals(base)) {
-                                String dirName = dir.getFileName().toString();
-                                if (attrs.isSymbolicLink() || attrs.isOther()
-                                    || SearchTool.SKIPPED_DIRECTORIES.contains(dirName) || dirName.startsWith(".")
-                                    || !paths.allowsDirectory(dir) || sensitiveGuard.isDirectoryBlocked(dir)) {
-                                    return FileVisitResult.SKIP_SUBTREE;
-                                }
-                            }
-                            return FileVisitResult.CONTINUE;
-                        }
-
-                        @Override
-                        public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
-                            if (System.nanoTime() >= deadline || scannedFiles.get() >= MAX_SCAN_FILES) {
-                                capped.set(true);
-                                return FileVisitResult.TERMINATE;
-                            }
-                            if (!attrs.isRegularFile() || attrs.isSymbolicLink() || attrs.size() > MAX_SCAN_FILE_BYTES
-                                || !paths.allows(file) || sensitiveGuard.isFileBlocked(file)) {
-                                return FileVisitResult.CONTINUE;
-                            }
-                            fileConsumer.accept(file);
-                            return FileVisitResult.CONTINUE;
-                        }
-
-                        @Override
-                        public FileVisitResult visitFileFailed(Path file, IOException exc) {
-                            return FileVisitResult.CONTINUE;
-                        }
-                    });
-            } catch (IOException ignored) {
-                // 忽略个别不可访问目录
-            }
+            RepoArchitectureScanner.walkSortedDirectory(base, base, 0, opts, (child, attrs) -> {
+                if (attrs.isRegularFile() && attrs.size() <= MAX_SCAN_FILE_BYTES && paths.allows(child)
+                    && !sensitiveGuard.isFileBlocked(child)) {
+                    fileConsumer.accept(child);
+                }
+            });
         }
     }
 
-    private void scanSingleFile(Path file, String needle, String needleLower, String kindFilter, GlobFilter globFilter,
-        List<SearchHit> hits, AtomicInteger scannedFiles) {
+    private void scanSingleFile(Path file, QuerySpec spec, List<SearchHit> hits, AtomicInteger scannedFiles) {
         String display = paths.display(file).replace('\\', '/');
         String ext = FileNames.extension(display);
-        if (globFilter != null) {
-            if (!globFilter.matches(display, file.getFileName().toString())) {
+        if (spec.globFilter() != null) {
+            if (!spec.globFilter().matches(display, file.getFileName().toString())) {
                 return;
             }
         } else if (!CODE_EXTENSIONS.contains(ext)) {
             return;
         }
         scannedFiles.incrementAndGet();
-        String content = readUtf8TextFile(file);
-        // 大小写不敏感快速预过滤：文件内容完全不含查询子串时跳过正则提取
-        if (content == null || !Texts.containsIgnoreCase(content, needleLower)) {
+        RepoMapCache.ParsedFile parsed = loadCachedParsed(file, ext);
+        if (parsed == null) {
             return;
         }
-        String[] lines = content.split("\\R", -1);
-        for (Symbol symbol : extract(ext, lines)) {
-            if (!matchesKind(symbol.kind(), kindFilter)) {
+        int prodBonus = spec.exactFirst() && !RepoMapBuilder.isTestPath(display) ? 12 : 0;
+        if (spec.kindFilter().isEmpty() || "route".equals(spec.kindFilter())) {
+            for (RouteExtractor.RouteEndpoint route : parsed.routes()) {
+                int routeScore = scoreRouteMatch(route, spec.needle(), spec.needleLower());
+                if (routeScore > 0) {
+                    hits.add(
+                        new SearchHit(display, route.line(), "route", route.displayLabel(), routeScore + prodBonus));
+                }
+            }
+        }
+        if ("route".equals(spec.kindFilter())) {
+            return;
+        }
+        for (Symbol symbol : parsed.symbols()) {
+            if (!matchesKind(symbol, spec.kindFilter())) {
                 continue;
             }
-            int score = scoreMatch(symbol, needle, needleLower);
+            int score = scoreMatch(symbol, spec.needle(), spec.needleLower());
             if (score > 0) {
-                hits.add(new SearchHit(display, symbol.line(), symbol.kind(), symbol.label(), score));
+                hits.add(new SearchHit(display, symbol.line(), symbol.kind(), symbol.label(), score + prodBonus));
             }
         }
     }
@@ -365,22 +394,81 @@ public final class FileOutline {
             return;
         }
         scannedFiles.incrementAndGet();
+        RepoMapCache.ParsedFile parsed = loadCachedParsed(file, ext);
+        if (parsed == null) {
+            return;
+        }
+        boolean hasExactDef = false;
+        Set<Integer> defLines = new HashSet<>();
+        for (Symbol extracted : parsed.symbols()) {
+            if (matchesExactSymbolName(extracted.name(), symbol)) {
+                definitions.add(new DefinitionHit(display, extracted.line(), extracted.kind(), extracted.label()));
+                defLines.add(extracted.line());
+                hasExactDef = true;
+            }
+        }
+        if (!hasExactDef && RepoMapBuilder.canSkipReferenceScan(parsed, symbol)) {
+            return;
+        }
         String content = readUtf8TextFile(file);
         if (content == null || !content.contains(symbol)) {
             return;
         }
         String[] lines = content.split("\\R", -1);
-        Set<Integer> defLines = new HashSet<>();
-        for (Symbol extracted : extract(ext, lines)) {
-            if (matchesExactSymbolName(extracted.name(), symbol)) {
-                definitions.add(new DefinitionHit(display, extracted.line(), extracted.kind(), extracted.label()));
-                defLines.add(extracted.line());
-            }
-        }
         List<ReferenceLine> refs = collectReferenceLines(ext, lines, wordPattern, defLines);
         if (!refs.isEmpty()) {
             refFiles.add(new FileReferences(display, refs));
         }
+    }
+
+    private RepoMapCache.ParsedFile loadCachedParsed(Path file, String ext) {
+        try {
+            BasicFileAttributes attrs =
+                Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (!attrs.isRegularFile() || attrs.size() > MAX_SCAN_FILE_BYTES) {
+                return null;
+            }
+            return cache.getOrParse(file, attrs, ext, MAX_SCAN_FILE_BYTES, RepoMapBuilder::parseFile);
+        } catch (IOException ignored) {
+            return null;
+        }
+    }
+
+    /** 读取文件指定 (1-based line, 1-based char) 处光标所在的标识符，用于 LSP 预热期即时降级定位。 */
+    static String identifierAt(Path file, int oneBasedLine, int oneBasedChar) {
+        String content = readUtf8TextFile(file);
+        if (content == null || oneBasedLine < 1 || oneBasedChar < 1) {
+            return "";
+        }
+        String[] lines = content.split("\\R", -1);
+        if (oneBasedLine > lines.length) {
+            return "";
+        }
+        String line = lines[oneBasedLine - 1];
+        if (line.isEmpty()) {
+            return "";
+        }
+        int col = Math.min(oneBasedChar - 1, line.length() - 1);
+        if (!isSymbolIdentChar(line.charAt(col)) && col > 0 && isSymbolIdentChar(line.charAt(col - 1))) {
+            col--;
+        }
+        if (!isSymbolIdentChar(line.charAt(col))) {
+            return "";
+        }
+        int start = col;
+        while (start > 0 && isSymbolIdentChar(line.charAt(start - 1))) {
+            start--;
+        }
+        int end = col + 1;
+        while (end < line.length() && isSymbolIdentChar(line.charAt(end))) {
+            end++;
+        }
+        String token = line.substring(start, end);
+        return VALID_SYMBOL_NAME.matcher(token).matches() ? token : "";
+    }
+
+    private static boolean isSymbolIdentChar(char c) {
+        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '$';
     }
 
     private static String readUtf8TextFile(Path file) {
@@ -586,12 +674,42 @@ public final class FileOutline {
         return raw.strip().toLowerCase(Locale.ROOT);
     }
 
-    private static boolean matchesKind(String symbolKind, String filter) {
+    private static int scoreRouteMatch(RouteExtractor.RouteEndpoint route, String needle, String needleLower) {
+        if (needleLower.isEmpty()) {
+            return 60;
+        }
+        String pathLower = route.path().toLowerCase(Locale.ROOT);
+        String verbAndPath = (route.httpMethod() + " " + route.path()).toLowerCase(Locale.ROOT);
+        String handlerLower = route.handlerName() == null ? "" : route.handlerName().toLowerCase(Locale.ROOT);
+        if (pathLower.equals(needleLower) || verbAndPath.equals(needleLower)) {
+            return 115;
+        }
+        if (pathLower.startsWith(needleLower) || verbAndPath.startsWith(needleLower)) {
+            return 95;
+        }
+        if (pathLower.contains(needleLower) || verbAndPath.contains(needleLower)) {
+            return 80;
+        }
+        if (!handlerLower.isEmpty() && handlerLower.equals(needleLower)) {
+            return 85;
+        }
+        if (!handlerLower.isEmpty() && handlerLower.contains(needleLower)) {
+            return 45;
+        }
+        return 0;
+    }
+
+    private static boolean matchesKind(Symbol symbol, String filter) {
         if (filter.isEmpty()) {
             return true;
         }
+        String symbolKind = symbol.kind();
         if (symbolKind.equals(filter)) {
             return true;
+        }
+        if ("export".equals(filter)) {
+            String label = symbol.label() == null ? "" : symbol.label();
+            return label.startsWith("export ") || label.startsWith("exports.") || label.startsWith("module.exports.");
         }
         if ("func".equals(filter) || "fn".equals(filter) || "def".equals(filter) || "function".equals(filter)
             || "method".equals(filter)) {
@@ -687,11 +805,17 @@ public final class FileOutline {
         return current;
     }
 
-    /** 跳过 C 风格块注释、单行注释与空白行，向回调传递非注释代码行的索引与原文。 */
-    private static void scanCStyleLines(String[] lines, BiConsumer<Integer, String> visitor) {
+    /** 跳过 C 风格块注释、单行注释与空白行，向回调传递非注释代码行的索引与原文（超长压缩行自动跳过防止正则回溯）。 */
+    static void scanCStyleLines(String[] lines, BiConsumer<Integer, String> visitor) {
         boolean inBlockComment = false;
         for (int i = 0; i < lines.length; i++) {
             String raw = lines[i];
+            if (raw.length() > MAX_REGEX_LINE_LENGTH) {
+                if (inBlockComment && raw.contains("*/")) {
+                    inBlockComment = false;
+                }
+                continue;
+            }
             String trimmed = raw.strip();
             if (inBlockComment) {
                 if (trimmed.contains("*/")) {
@@ -782,10 +906,10 @@ public final class FileOutline {
                     leadingSpaces(raw) >= 2));
                 return;
             }
-            Matcher arrowMatch = TS_ARROW.matcher(raw);
-            if (arrowMatch.find()) {
-                symbols.add(new Symbol(i + 1, arrowMatch.group(1), "function",
-                    clipSignature(trimTrailingBrace(trimmed)), leadingSpaces(raw) >= 2));
+            String arrowOrExport = TypeScriptSymbolExtractor.matchConstOrCjsFunctionName(raw);
+            if (arrowOrExport != null) {
+                symbols.add(new Symbol(i + 1, arrowOrExport, "function", clipSignature(trimTrailingBrace(trimmed)),
+                    leadingSpaces(raw) >= 2));
                 return;
             }
             Matcher method = TS_METHOD.matcher(raw);
@@ -804,6 +928,9 @@ public final class FileOutline {
         String tripleQuote = null;
         for (int i = 0; i < lines.length; i++) {
             String raw = lines[i];
+            if (raw.length() > MAX_REGEX_LINE_LENGTH) {
+                continue;
+            }
             String trimmed = raw.strip();
             if (tripleQuote != null) {
                 if (countTripleQuotes(trimmed, tripleQuote) % 2 == 1) {
@@ -996,6 +1123,10 @@ public final class FileOutline {
     }
 
     record Symbol(int line, String name, String kind, String label, boolean nested) {
+    }
+
+    private record QuerySpec(String needle, String needleLower, String kindFilter, GlobFilter globFilter,
+        boolean exactFirst) {
     }
 
     private record SearchHit(String path, int line, String kind, String label, int score) {
