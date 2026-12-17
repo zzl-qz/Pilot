@@ -628,6 +628,14 @@ final class CommandPolicy {
                 && token.chars().skip(1).allMatch(ch -> "sSiIvf".indexOf(ch) >= 0)) {
                 continue;
             }
+            if (isCurlOutputOption(token)) {
+                boolean separate = token.equals("-o") || token.equals("--output");
+                String outputError = curlOutputError(token, tokens, separate ? ++i : i);
+                if (outputError != null) {
+                    return outputError;
+                }
+                continue;
+            }
             if (CURL_VALUED.contains(token)) {
                 if (++i >= tokens.size()) {
                     return token + " 缺少参数值";
@@ -667,6 +675,27 @@ final class CommandPolicy {
             sawUrl = true;
         }
         return sawUrl ? null : "缺少 URL";
+    }
+
+    private static boolean isCurlOutputOption(String token) {
+        return token.equals("-o") || token.equals("--output") || token.startsWith("--output=")
+            || (token.startsWith("-o") && token.length() > 2);
+    }
+
+    private static String curlOutputError(String token, List<String> tokens, int valueIndex) {
+        String value;
+        if (token.equals("-o") || token.equals("--output")) {
+            if (valueIndex >= tokens.size()) {
+                return token + " 缺少参数值";
+            }
+            value = tokens.get(valueIndex);
+        } else if (token.startsWith("--output=")) {
+            value = token.substring("--output=".length());
+        } else {
+            value = token.substring(2);
+        }
+        return "/dev/null".equals(value) || "nul".equalsIgnoreCase(value) ? null
+            : "选项 " + token + " 仅允许丢弃到 /dev/null 或 NUL，禁止写入本地文件：" + value;
     }
 
     private static boolean curlReadOnly(List<String> tokens) {

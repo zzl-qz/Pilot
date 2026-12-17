@@ -108,6 +108,26 @@ class CommandSecurityRedTeamTest {
     }
 
     @Test
+    void blocksCurlFileWritesWhileAllowingNullDiscardProbes() throws Exception {
+        Path workspace = Files.createDirectory(tempDir.resolve("ws"));
+        RunCommandTool tool = new RunCommandTool(new PathValidator(workspace));
+
+        List<String> blockedCurl = List.of("curl -o /tmp/evil.sh http://127.0.0.1:8080/health",
+            "curl --output /tmp/evil.sh http://127.0.0.1:8080/health",
+            "curl --output=/tmp/evil.sh http://127.0.0.1:8080/health",
+            "curl -o/tmp/evil.sh http://127.0.0.1:8080/health",
+            "curl -o /dev/null/../tmp/evil.sh http://127.0.0.1:8080/health",
+            "curl -o NUL.txt http://127.0.0.1:8080/health");
+        for (String cmd : blockedCurl) {
+            String result = tool.execute(Map.of("command", cmd));
+            assertTrue(result.startsWith("ERROR: curl"), "curl 写文件绕过未拦截：" + cmd + " => " + result);
+        }
+        assertTrue(
+            tool.readOnly(Map.of("command", "curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/health")));
+        assertTrue(tool.readOnly(Map.of("command", "curl -sS -o NUL -w '%{http_code}' http://127.0.0.1:8080/health")));
+    }
+
+    @Test
     void blockedCommandsNeverPromptForApprovalEvenWhenUnsandboxedIsRequested() throws Exception {
         Path workspace = Files.createDirectory(tempDir.resolve("ws"));
         RunCommandTool tool = new RunCommandTool(new PathValidator(workspace));

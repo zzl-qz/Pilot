@@ -233,13 +233,24 @@ class RunCommandPolicyTest {
     @Test
     void curlOnlyReachesLoopbackAndNeverTouchesLocalFiles() {
         for (String command : new String[] {"curl https://example.com", "curl -o out.html http://localhost:3000",
-            "curl -d @secret.txt http://localhost:3000", "curl -x http://proxy http://localhost:3000", "curl",
-            "curl http://user:pw@localhost:3000", "curl http://127.0.0.1.evil.com/"}) {
+            "curl -o /tmp/evil.sh http://127.0.0.1:8080/health", "curl --output /tmp/evil.sh http://127.0.0.1:8080/",
+            "curl --output=/tmp/evil.sh http://127.0.0.1:8080/", "curl -o/tmp/evil.sh http://127.0.0.1:8080/",
+            "curl -o /dev/null/../tmp/evil.sh http://127.0.0.1:8080/", "curl -d @secret.txt http://localhost:3000",
+            "curl -x http://proxy http://localhost:3000", "curl", "curl http://user:pw@localhost:3000",
+            "curl http://127.0.0.1.evil.com/"}) {
             String result = tool.execute(Map.of("command", command));
             assertTrue(result.startsWith("ERROR: curl"), command + " -> " + result);
         }
         assertEquals(null, CommandPolicy.curl(List.of("curl", "-sS", "localhost:8080/health")));
         assertEquals(null, CommandPolicy.curl(List.of("curl", "http://[::1]:8080/")));
+        assertEquals(null, CommandPolicy
+            .curl(List.of("curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}", "http://127.0.0.1:8080/health")));
+        assertEquals(null,
+            CommandPolicy.curl(List.of("curl", "--output", "/dev/null", "http://127.0.0.1:8080/health")));
+        assertEquals(null, CommandPolicy.curl(List.of("curl", "-o", "NUL", "http://127.0.0.1:8080/health")));
+        assertEquals(null, CommandPolicy.curl(List.of("curl", "--output=nul", "http://127.0.0.1:8080/health")));
+        assertTrue(readOnly("curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/health"));
+        assertTrue(readOnly("curl -sS -o NUL http://127.0.0.1:8080/health"));
     }
 
     @Test

@@ -493,6 +493,7 @@ class ProjectServiceDetectorTest {
         assertEquals("java-maven-app", nsSvc.kind());
         assertEquals("java -jar suite-nameserver-bootstrap/target/app.jar", nsSvc.command());
         assertEquals(8888, nsSvc.defaultPort());
+        assertTrue(nsSvc.source().contains("mvn -DskipTests install"), nsSvc.source());
         assertTrue(nsSvc.source().contains("启动顺序: #1 registry/nameserver"), nsSvc.source());
 
         DetectedService gwSvc = unix.get(1);
@@ -501,7 +502,7 @@ class ProjectServiceDetectorTest {
         assertEquals(8082, gwSvc.defaultPort());
         assertEquals("SERVER_PORT", gwSvc.portEnv());
         assertEquals("http://127.0.0.1:${SERVER_PORT}/actuator/health", gwSvc.readyUrl());
-        assertTrue(gwSvc.source().contains("mvn -DskipTests compile"), gwSvc.source());
+        assertTrue(gwSvc.source().contains("mvn -DskipTests install"), gwSvc.source());
         assertTrue(gwSvc.source().contains("启动顺序: #2 gateway"), gwSvc.source());
 
         DetectedService demoSvc = unix.get(2);
@@ -519,6 +520,50 @@ class ProjectServiceDetectorTest {
 
         List<DetectedService> win = ProjectServiceDetector.detect(ws, true);
         assertEquals("mvn.cmd -pl suite-admin -am spring-boot:run", win.get(3).command());
+    }
+
+    @Test
+    void detectsManageHealthPathFromJavaSourceAndResourcesInMultiModuleMaven() throws Exception {
+        Path ws = tempDir.resolve("rover-manage-health");
+        Files.createDirectories(ws);
+        Files.writeString(ws.resolve("pom.xml"), """
+            <project><groupId>com.example</groupId><artifactId>parent</artifactId><packaging>pom</packaging>
+              <modules>
+                <module>rover-nameserver-bootstrap</module>
+                <module>rover-gateway-bootstrap</module>
+              </modules>
+            </project>
+            """);
+
+        Path nsRes = Files.createDirectories(ws.resolve("rover-nameserver-bootstrap/src/main/resources"));
+        Path nsSrc = Files.createDirectories(ws.resolve("rover-nameserver-bootstrap/src/main/java/com/rover"));
+        Files.writeString(ws.resolve("rover-nameserver-bootstrap/pom.xml"),
+            "<project><parent><groupId>com.example</groupId><artifactId>parent</artifactId><version>1.0</version></parent>"
+                + "<artifactId>rover-nameserver-bootstrap</artifactId><build><plugins>"
+                + "<plugin><artifactId>maven-shade-plugin</artifactId>"
+                + "<configuration><mainClass>com.rover.NsMain</mainClass></configuration></plugin>"
+                + "</plugins></build></project>\n");
+        Files.writeString(nsRes.resolve("nameserver.yml"),
+            "rover:\n  nameserver:\n    port: 8888\n    managePort: 8889\n");
+        Files.writeString(nsSrc.resolve("ManageServer.java"),
+            "class ManageServer { static final String HEALTH = \"/_manage/health\"; }\n");
+
+        Path gwRes = Files.createDirectories(ws.resolve("rover-gateway-bootstrap/src/main/resources"));
+        Files.writeString(ws.resolve("rover-gateway-bootstrap/pom.xml"),
+            "<project><parent><groupId>com.example</groupId><artifactId>parent</artifactId><version>1.0</version></parent>"
+                + "<artifactId>rover-gateway-bootstrap</artifactId><build><plugins>"
+                + "<plugin><artifactId>maven-shade-plugin</artifactId>"
+                + "<configuration><mainClass>com.rover.GwMain</mainClass></configuration></plugin>"
+                + "</plugins></build></project>\n");
+        Files.writeString(gwRes.resolve("gateway.yml"),
+            "rover:\n  gateway:\n    port: 80\n    healthPath: /_manage/health\n");
+
+        List<DetectedService> services = ProjectServiceDetector.detect(ws, false);
+        assertEquals(2, services.size());
+        assertEquals("http://127.0.0.1:8889/_manage/health", services.get(0).readyUrl());
+        assertTrue(services.get(0).source().contains("mvn -DskipTests install"), services.get(0).source());
+        assertEquals("http://127.0.0.1:${PORT}/_manage/health", services.get(1).readyUrl());
+        assertTrue(services.get(1).source().contains("mvn -DskipTests install"), services.get(1).source());
     }
 
     private static void seedMultiModuleMavenSuite(Path ws) throws IOException {

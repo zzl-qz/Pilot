@@ -64,7 +64,8 @@ final class MavenServiceDetector {
     private static final Pattern YAML_MANAGE_PORT =
         Pattern.compile("(?i)^\\s*managePort\\s*:\\s*['\"]?(?:\\$\\{[^}:]+:)?(\\d{2,5})\\}?['\"]?(?:\\s+#.*)?$");
     private static final Pattern HEALTH_ROUTE_MAPPING =
-        Pattern.compile("@(?:Get|Request)Mapping\\s*\\([^)]*\"(/(?:healthz?|api/health))\"");
+        Pattern.compile("@(?:Get|Request)Mapping\\s*\\([^)]*\"(/(?:healthz?|api/health|_manage/health))\"");
+    private static final Pattern MANAGE_HEALTH_LITERAL = Pattern.compile("(?<![A-Za-z0-9_])/_manage/health\\b");
 
     record JavaServiceConfig(int port, boolean separateMgmtPort, int managePort, String healthPath) {
     }
@@ -153,14 +154,14 @@ final class MavenServiceDetector {
         String buildHint;
         if (!builtJar.isBlank()) {
             command = "java -jar " + relWorkdir + "/target/" + builtJar;
-            buildHint = "已构建 jar，重打: " + rootMvn + " -pl " + relWorkdir + " -am -DskipTests package";
+            buildHint = "已构建 jar，重打: " + rootMvn + " -DskipTests install";
         } else if (springBoot) {
             command = rootMvn + " -pl " + relWorkdir + " -am spring-boot:run";
-            buildHint = "构建前提: " + rootMvn + " -DskipTests compile";
+            buildHint = "构建前提: " + rootMvn + " -DskipTests install";
         } else {
             String jarName = (!finalName.isBlank() ? finalName : name) + ".jar";
             command = "java -jar " + relWorkdir + "/target/" + jarName;
-            buildHint = "构建前提: " + rootMvn + " -pl " + relWorkdir + " -am -DskipTests package";
+            buildHint = "构建前提: " + rootMvn + " -DskipTests install";
         }
         String portEnv = springBoot ? SPRING_PORT_ENV : ServiceReadinessProbe.DEFAULT_PORT_ENV;
         String readyUrl = resolveJavaReadyUrl(portEnv, cfg, springBoot);
@@ -243,7 +244,8 @@ final class MavenServiceDetector {
 
     static String resolveJavaReadyUrl(String portEnv, JavaServiceConfig cfg, boolean springBoot) {
         if (!springBoot && cfg.managePort() > 0) {
-            return "";
+            return cfg.healthPath() == null || cfg.healthPath().isBlank() ? ""
+                : "http://127.0.0.1:" + cfg.managePort() + cfg.healthPath();
         }
         String path = cfg.healthPath() == null || cfg.healthPath().isBlank() ? "/" : cfg.healthPath();
         return "http://127.0.0.1:${" + portEnv + "}" + path;
@@ -327,11 +329,36 @@ final class MavenServiceDetector {
             if (runtimePom.toLowerCase(Locale.ROOT).contains("spring-boot-starter-actuator") && !separateMgmtPort) {
                 return "/actuator/health";
             }
-        } else if (managePort > 0) {
-            return "";
         }
         String found = scanJavaMainFiles(realRoot, dir, null);
-        return found == null ? "/" : found;
+        if (found == null) {
+            found = scanResourceManageHealth(realRoot, dir.resolve("src/main/resources"));
+        }
+        if (found != null) {
+            return found;
+        }
+        return !springBoot && managePort > 0 ? "" : "/";
+    }
+
+    private static String scanResourceManageHealth(Path realRoot, Path resDir) {
+        if (!Files.isDirectory(resDir)) {
+            return null;
+        }
+        try (Stream<Path> files = Files.list(resDir)) {
+            List<Path> candidates = files.filter(Files::isRegularFile).sorted().toList();
+            for (Path file : candidates) {
+                String fn = file.getFileName().toString().toLowerCase(Locale.ROOT);
+                if (!fn.endsWith(".yml") && !fn.endsWith(".yaml") && !fn.endsWith(".properties")) {
+                    continue;
+                }
+                if (MANAGE_HEALTH_LITERAL.matcher(ServiceRecipeSupport.readBounded(realRoot, file)).find()) {
+                    return "/_manage/health";
+                }
+            }
+        } catch (IOException e) {
+            LOG.debug("扫描资源文件健康检查路径失败 ({}): {}", resDir, e.getMessage());
+        }
+        return null;
     }
 
     private static String scanJavaMainFiles(Path realRoot, Path dir, String literalNeedle) {
@@ -354,6 +381,9 @@ final class MavenServiceDetector {
                     Matcher m = HEALTH_ROUTE_MAPPING.matcher(code);
                     if (m.find()) {
                         return m.group(1);
+                    }
+                    if (MANAGE_HEALTH_LITERAL.matcher(code).find()) {
+                        return "/_manage/health";
                     }
                 }
             }
