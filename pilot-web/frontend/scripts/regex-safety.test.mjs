@@ -4,6 +4,7 @@ import { register } from 'node:module';
 import { dirname, relative, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const srcDir = resolve(root, 'src');
@@ -129,36 +130,156 @@ function findNestedUnboundedQuantifiers(pattern) {
   return issues;
 }
 
-function extractInlineRegexSources(source) {
+function scriptKindFor(fileName) {
+  if (fileName.endsWith('.tsx')) return ts.ScriptKind.TSX;
+  if (fileName.endsWith('.ts')) return ts.ScriptKind.TS;
+  if (fileName.endsWith('.jsx')) return ts.ScriptKind.JSX;
+  return ts.ScriptKind.JS;
+}
+
+function unwrapExpression(expr) {
+  let current = expr;
+  while (current) {
+    if (ts.isParenthesizedExpression(current) || ts.isAsExpression(current) || ts.isSatisfiesExpression(current) || ts.isNonNullExpression(current)) {
+      current = current.expression;
+    } else {
+      break;
+    }
+  }
+  return current;
+}
+
+function evalStringExpr(expr, constants, depth = 0) {
+  if (!expr || depth > 16) return null;
+  const node = unwrapExpression(expr);
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+    return node.text;
+  }
+  if (ts.isTemplateExpression(node)) {
+    let out = node.head.text;
+    for (const span of node.templateSpans) {
+      const val = evalStringExpr(span.expression, constants, depth + 1);
+      // 无法静态求值的动态插值按中性占位符处理，保证模板其余部分的嵌套量词仍可被完整检查
+      out += val ?? 'X';
+      out += span.literal.text;
+    }
+    return out;
+  }
+  if (ts.isIdentifier(node)) {
+    return constants.has(node.text) ? constants.get(node.text) : null;
+  }
+  if (ts.isPropertyAccessExpression(node) && node.name.text === 'source') {
+    const base = unwrapExpression(node.expression);
+    if (ts.isRegularExpressionLiteral(base)) {
+      return parseRegexLiteralSource(base.text);
+    }
+    if (ts.isIdentifier(base) && constants.has(base.text)) {
+      return constants.get(base.text);
+    }
+  }
+  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    const left = evalStringExpr(node.left, constants, depth + 1);
+    const right = evalStringExpr(node.right, constants, depth + 1);
+    if (left === null && right === null) return null;
+    return `${left ?? 'X'}${right ?? 'X'}`;
+  }
+  if (
+    ts.isCallExpression(node)
+    && ts.isPropertyAccessExpression(node.expression)
+    && node.expression.name.text === 'join'
+    && ts.isArrayLiteralExpression(unwrapExpression(node.expression.expression))
+  ) {
+    const arr = unwrapExpression(node.expression.expression);
+    const sep = node.arguments.length > 0 ? (evalStringExpr(node.arguments[0], constants, depth + 1) ?? ',') : ',';
+    const parts = arr.elements.map((el) => evalStringExpr(el, constants, depth + 1));
+    if (parts.every((p) => p !== null)) return parts.join(sep);
+  }
+  return null;
+}
+
+function parseRegexLiteralSource(rawText) {
+  const lastSlash = rawText.lastIndexOf('/');
+  if (!rawText.startsWith('/') || lastSlash <= 0) return '';
+  return rawText.slice(1, lastSlash);
+}
+
+function isRegExpCallee(expr) {
+  const node = unwrapExpression(expr);
+  if (ts.isIdentifier(node)) return node.text === 'RegExp';
+  if (ts.isPropertyAccessExpression(node) && node.name.text === 'RegExp') {
+    const base = unwrapExpression(node.expression);
+    return ts.isIdentifier(base) && (base.text === 'globalThis' || base.text === 'window');
+  }
+  return false;
+}
+
+function extractInlineRegexSources(source, fileName = 'input.tsx') {
+  const sf = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true, scriptKindFor(fileName));
+  const moduleConstants = new Map();
   const results = [];
-  const constants = new Map();
-  const constDef = /\bconst\s+([A-Z][A-Z0-9_]*)\s*=\s*(['"])((?:\\.|(?!\2)[^\\\n])+)\2/g;
-  for (const m of source.matchAll(constDef)) {
-    constants.set(m[1], m[3].replace(/\\\\/g, '\\'));
+
+  function resolveInit(init, scope) {
+    const unwrapped = unwrapExpression(init);
+    if (ts.isRegularExpressionLiteral(unwrapped)) {
+      return parseRegexLiteralSource(unwrapped.text);
+    }
+    return evalStringExpr(unwrapped, scope);
   }
-  const lines = source.split('\n');
-  const regexLiteral = /(?:^|[=(:,[!?&|;\s])\/((?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n])+)\/[dgimsuvy]*/g;
-  const newRegExpLiteral = /new\s+RegExp\(\s*['"]((?:\\.|[^'"\\\n])+)['"]/g;
-  const newRegExpTemplate = /new\s+RegExp\(\s*`((?:\\.|[^`\\\n])+)`/g;
-  for (let idx = 0; idx < lines.length; idx += 1) {
-    const line = lines[idx];
-    const trimmed = line.trim();
-    if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) continue;
-    for (const m of line.matchAll(regexLiteral)) {
-      const body = m[1];
-      if (!body || body.startsWith('*')) continue;
-      results.push({ line: idx + 1, pattern: body });
-    }
-    for (const m of line.matchAll(newRegExpLiteral)) {
-      results.push({ line: idx + 1, pattern: m[1].replace(/\\\\/g, '\\') });
-    }
-    for (const m of line.matchAll(newRegExpTemplate)) {
-      const expanded = m[1]
-        .replace(/\$\{([A-Z][A-Z0-9_]*)\}/g, (_, name) => constants.get(name) ?? '')
-        .replace(/\\\\/g, '\\');
-      results.push({ line: idx + 1, pattern: expanded });
+
+  // 第一遍：收集模块顶层静态常量（支持多行拼接、模板字面量、括号与链式引用）
+  const topDecls = [];
+  for (const stmt of sf.statements) {
+    if (ts.isVariableStatement(stmt)) {
+      for (const decl of stmt.declarationList.declarations) {
+        if (ts.isIdentifier(decl.name) && decl.initializer) topDecls.push(decl);
+      }
     }
   }
+  for (let pass = 0; pass < 4; pass += 1) {
+    let changed = false;
+    for (const decl of topDecls) {
+      const name = decl.name.text;
+      if (moduleConstants.has(name)) continue;
+      const val = resolveInit(decl.initializer, moduleConstants);
+      if (val !== null) {
+        moduleConstants.set(name, val);
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+
+  // 第二遍：按词法作用域遍历 AST，支持同名局部常量覆盖，提取正则字面量与 RegExp(...) / new RegExp(...)
+  function visit(node, scope) {
+    let nextScope = scope;
+    if (ts.isBlock(node) || ts.isModuleBlock(node) || ts.isCaseClause(node) || ts.isDefaultClause(node)) {
+      nextScope = new Map(scope);
+    }
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+      const val = resolveInit(node.initializer, nextScope);
+      if (val !== null) nextScope.set(node.name.text, val);
+    }
+    if (ts.isRegularExpressionLiteral(node)) {
+      const pattern = parseRegexLiteralSource(node.text);
+      if (pattern) {
+        const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
+        results.push({ line: line + 1, pattern });
+      }
+    } else if (
+      (ts.isNewExpression(node) || ts.isCallExpression(node))
+      && isRegExpCallee(node.expression)
+      && node.arguments
+      && node.arguments.length > 0
+    ) {
+      const pattern = evalStringExpr(node.arguments[0], nextScope);
+      if (pattern) {
+        const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
+        results.push({ line: line + 1, pattern });
+      }
+    }
+    ts.forEachChild(node, (child) => visit(child, nextScope));
+  }
+  visit(sf, new Map(moduleConstants));
   return results;
 }
 
@@ -198,10 +319,56 @@ test('静态扫描：前端源码禁止单分支无界量词嵌套在重复分�
   assert.ok(findNestedUnboundedQuantifiers('(a+)+').length > 0);
   assert.equal(findNestedUnboundedQuantifiers('<meta\\b[^>"\']*(?:(?:"[^"]*"|\'[^\']*\')[^>"\']*)*>').length, 0);
 
+  // 自测：确认 AST 提取器覆盖多行 new RegExp(...)、含引号字符串、跨行拼接、常量展开、无 new 的 RegExp(...) 及忽略注释
+  const synthetic = `
+    // 注释中的 /(a+)+/ 不应触发误报
+    const PART_A = '(?:[^>"\\']+';
+    const PART_B =
+      '|"[^"]*"' +
+      "|'[^']*')*";
+    const r1 = new RegExp(
+      '<meta\\\\b' +
+      (PART_A + PART_B) +
+      '>',
+      'gi'
+    );
+    const r2 = new RegExp(
+      \`<base\\\\b\${PART_A}\${PART_B}>\`,
+      'i'
+    );
+    const r3 = RegExp(
+      [
+        '(x+',
+        ')+'
+      ].join(''),
+      'g'
+    );
+    const r4 = new RegExp('<tag\\\\b(?:[^>"\\']+|"[^"]*")*>', 'i');
+    function safeScope() {
+      const P = 'ok';
+      return P;
+    }
+    function badScope() {
+      const P = '(z+)+';
+      return new RegExp(
+        P,
+        'i'
+      );
+    }
+  `;
+  const extracted = extractInlineRegexSources(synthetic, 'synthetic.ts');
+  assert.equal(extracted.length, 5, `应提取到全部 5 个动态正则，实际：${extracted.length}`);
+  for (const item of extracted) {
+    assert.ok(
+      findNestedUnboundedQuantifiers(item.pattern).length > 0,
+      `第 ${item.line} 行多行/动态 ReDoS 正则未被拦截：${item.pattern}`
+    );
+  }
+
   const violations = [];
   for (const file of walkSourceFiles(srcDir)) {
     const src = readFileSync(file, 'utf8');
-    for (const { line, pattern } of extractInlineRegexSources(src)) {
+    for (const { line, pattern } of extractInlineRegexSources(src, file)) {
       const issues = findNestedUnboundedQuantifiers(pattern);
       if (issues.length > 0) {
         violations.push(`${relative(root, file)}:${line} -> ${issues.join(' | ')}`);
