@@ -187,6 +187,12 @@ public final class ManageServiceTool extends BoundTool<ManageServiceTool.Args> {
             return "未在工作区自动探测到可启动服务。可在 .pilot/settings.json 或 .pilot/settings.local.json 中配置 services 自定义启动项。";
         }
         StringBuilder out = new StringBuilder("检测到 ").append(services.size()).append(" 个可启动服务：\n");
+        List<String> orderedNames =
+            services.stream().filter(svc -> svc.source() != null && svc.source().contains("启动顺序: #"))
+                .map(ProjectServiceDetector.DetectedService::name).toList();
+        if (orderedNames.size() >= 2) {
+            out.append("推荐启动顺序: ").append(String.join(" -> ", orderedNames)).append('\n');
+        }
         for (int i = 0; i < services.size(); i++) {
             ProjectServiceDetector.DetectedService svc = services.get(i);
             String workdir = rebaseWorkdir(basePrefix, svc.workdir());

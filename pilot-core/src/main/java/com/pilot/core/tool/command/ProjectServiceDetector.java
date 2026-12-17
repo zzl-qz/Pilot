@@ -15,7 +15,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -48,8 +47,6 @@ public final class ProjectServiceDetector {
         List.of("main.py", "app.py", "server.py", "app/main.py", "src/main.py", "api/main.py");
     private static final List<String> RUST_WEB_CRATES = List.of("axum", "actix-web", "rocket", "warp", "poem", "salvo");
 
-    private static final Pattern SPRING_PORT_PROP = Pattern.compile("(?m)^\\s*server\\.port\\s*=\\s*(\\d{2,5})\\s*$");
-    private static final Pattern SPRING_PORT_YML = Pattern.compile("(?m)^\\s*port\\s*:\\s*(\\d{2,5})\\s*$");
     private static final Pattern NON_NAME_CHARS = Pattern.compile("[^A-Za-z0-9._-]+");
     private static final Pattern SPRING_MARKER = Pattern.compile("(?i)spring-boot|org\\.springframework\\.boot");
 
@@ -87,10 +84,12 @@ public final class ProjectServiceDetector {
         Set<String> coveredWorkdirs = new LinkedHashSet<>();
         configured.forEach(svc -> coveredWorkdirs.add(svc.workdir()));
         List<DetectedService> raw = new ArrayList<>(configured);
+        Set<Path> claimedMavenDirs = new LinkedHashSet<>();
+        raw.addAll(MavenServiceDetector.detectReactorServices(realRoot, windows, coveredWorkdirs, claimedMavenDirs));
         for (Path dir : collectScanDirectories(realRoot)) {
             String relWorkdir = toRelativeWorkdir(realRoot, dir);
             if (!coveredWorkdirs.contains(relWorkdir)) {
-                detectDirectory(realRoot, dir, relWorkdir, windows, raw);
+                detectDirectory(realRoot, dir, relWorkdir, windows, claimedMavenDirs.contains(dir), raw);
             }
         }
         return deduplicateNames(raw);
@@ -142,10 +141,10 @@ public final class ProjectServiceDetector {
         return idx >= 0 ? idx : COMMON_SERVICE_DIRS.size();
     }
 
-    private static void detectDirectory(Path realRoot, Path dir, String workdir, boolean windows,
+    private static void detectDirectory(Path realRoot, Path dir, String workdir, boolean windows, boolean skipMaven,
         List<DetectedService> out) {
         for (DetectedService svc : Arrays.asList(detectNode(realRoot, dir, workdir, windows),
-            detectSpringBoot(realRoot, dir, workdir, windows), detectPython(realRoot, dir, workdir, windows),
+            detectSpringBoot(realRoot, dir, workdir, windows, skipMaven), detectPython(realRoot, dir, workdir, windows),
             detectGo(realRoot, dir, workdir), detectRust(realRoot, dir, workdir))) {
             if (svc != null) {
                 out.add(svc);
@@ -245,11 +244,12 @@ public final class ProjectServiceDetector {
         return windows ? "npm.cmd" : "npm";
     }
 
-    private static DetectedService detectSpringBoot(Path realRoot, Path dir, String workdir, boolean windows) {
+    private static DetectedService detectSpringBoot(Path realRoot, Path dir, String workdir, boolean windows,
+        boolean skipMaven) {
         String command = null;
         String source = null;
-        String pom = readBoundedFile(realRoot, dir.resolve("pom.xml"));
-        if (!pom.isBlank() && SPRING_MARKER.matcher(pom).find() && !isAggregatorPom(pom)) {
+        String pom = skipMaven ? "" : readBoundedFile(realRoot, dir.resolve("pom.xml"));
+        if (!pom.isBlank() && MavenServiceDetector.isSpringBootRunnable(realRoot, dir, pom)) {
             command = wrapperCommand(realRoot, dir, windows, MAVEN_SPRING);
             source = "pom.xml (spring-boot)";
         } else {
@@ -267,14 +267,11 @@ public final class ProjectServiceDetector {
         if (command == null) {
             return null;
         }
+        MavenServiceDetector.JavaServiceConfig cfg =
+            MavenServiceDetector.inspectJavaServiceConfig(realRoot, dir, pom, true);
         return new DetectedService(deriveServiceName(workdir, "", "backend"), "java-spring-boot", workdir, command,
-            detectSpringConfiguredPort(realRoot, dir), SPRING_PORT_ENV, loopbackReadyUrl(SPRING_PORT_ENV),
+            cfg.port(), SPRING_PORT_ENV, MavenServiceDetector.resolveJavaReadyUrl(SPRING_PORT_ENV, cfg, true),
             SPRING_READY_LOG, source);
-    }
-
-    private static boolean isAggregatorPom(String pom) {
-        String lower = pom.toLowerCase(Locale.ROOT);
-        return lower.contains("<packaging>pom</packaging>") && lower.contains("<modules>");
     }
 
     private static String wrapperCommand(Path realRoot, Path dir, boolean windows, BuildWrapper spec) {
@@ -285,22 +282,6 @@ public final class ProjectServiceDetector {
             return "./" + spec.unixWrapper() + " " + spec.goal();
         }
         return (windows ? spec.winTool() : spec.unixTool()) + " " + spec.goal();
-    }
-
-    private static int detectSpringConfiguredPort(Path realRoot, Path dir) {
-        int port = firstMatchedPort(SPRING_PORT_PROP,
-            readBoundedFile(realRoot, dir.resolve("src/main/resources/application.properties")));
-        if (port > 0) {
-            return port;
-        }
-        for (String ymlName : List.of("application.yml", "application.yaml")) {
-            port = firstMatchedPort(SPRING_PORT_YML,
-                readBoundedFile(realRoot, dir.resolve("src/main/resources/" + ymlName)));
-            if (port > 0) {
-                return port;
-            }
-        }
-        return 8080;
     }
 
     private static DetectedService detectPython(Path realRoot, Path dir, String workdir, boolean windows) {
@@ -514,14 +495,6 @@ public final class ProjectServiceDetector {
 
     private static String loopbackReadyUrl(String portEnv) {
         return "http://127.0.0.1:${" + portEnv + "}/";
-    }
-
-    private static int firstMatchedPort(Pattern pattern, String text) {
-        if (text == null || text.isBlank()) {
-            return 0;
-        }
-        Matcher m = pattern.matcher(text);
-        return m.find() ? parsePortString(m.group(1), 0) : 0;
     }
 
     private static int parseIntPort(Object raw, int fallback) {

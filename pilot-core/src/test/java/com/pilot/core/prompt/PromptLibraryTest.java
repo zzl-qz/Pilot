@@ -314,6 +314,7 @@ class PromptLibraryTest {
         String rendered = prompts.system(VARS, leanCore);
 
         assertTrue(rendered.contains("manage_service(action=\"detect\")"), rendered);
+        assertTrue(rendered.contains("docker compose") && rendered.contains("本地源码构建"), rendered);
         assertTrue(rendered.contains("ask_user") && rendered.contains("(Recommended)"), rendered);
         assertTrue(rendered.contains("browser_agent") && rendered.contains("ego-browser"), rendered);
         assertFalse(rendered.contains("apply_patch"), "未启用 apply_patch 时不应注入补丁工具死规则");

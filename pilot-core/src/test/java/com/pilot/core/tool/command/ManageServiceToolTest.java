@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -236,6 +237,42 @@ class ManageServiceToolTest {
             assertTrue(detected.contains("java ToolServiceFixture.java"), detected);
             assertTrue(detected.contains("http://127.0.0.1:${PORT}/health"), detected);
             assertTrue(detected.contains(".pilot/runtime-services.json"), detected);
+        }
+    }
+
+    @Test
+    void detectRendersRecommendedStartupOrderForMultiModuleMavenReactor() throws Exception {
+        Files.writeString(workspace.resolve("pom.xml"), """
+            <project><packaging>pom</packaging><modules>
+              <module>rover-admin</module>
+              <module>rover-gateway-bootstrap</module>
+              <module>rover-nameserver-bootstrap</module>
+            </modules></project>
+            """);
+        for (String mod : List.of("rover-nameserver-bootstrap", "rover-gateway-bootstrap", "rover-admin")) {
+            Path res = Files.createDirectories(workspace.resolve(mod + "/src/main/resources"));
+            Files.writeString(workspace.resolve(mod + "/pom.xml"),
+                """
+                    <project>
+                      <parent><groupId>com.rover</groupId><artifactId>rover-suite</artifactId><version>1.0</version></parent>
+                      <artifactId>%s</artifactId>
+                      <build><plugins><plugin><artifactId>spring-boot-maven-plugin</artifactId></plugin></plugins></build>
+                    </project>
+                    """
+                    .formatted(mod));
+            int port = mod.contains("nameserver") ? 8889 : (mod.contains("gateway") ? 8080 : 9090);
+            Files.writeString(res.resolve("application.yml"), "server:\n  port: " + port + "\n");
+        }
+        try (CommandTaskManager tasks = new CommandTaskManager(data, JsonMapper.builder().build());
+            ServiceHarness harness = new ServiceHarness(tasks)) {
+            ManageServiceTool tool = new ManageServiceTool(harness, new PathValidator(workspace), SESSION);
+            String detected = tool.execute(Map.of("action", "detect"));
+            assertTrue(detected.contains("检测到 3 个可启动服务"), detected);
+            assertTrue(
+                detected.contains("推荐启动顺序: rover-nameserver-bootstrap -> rover-gateway-bootstrap -> rover-admin"),
+                detected);
+            assertTrue(detected.contains("-pl rover-nameserver-bootstrap -am spring-boot:run"), detected);
+            assertTrue(detected.contains("-pl rover-admin -am spring-boot:run"), detected);
         }
     }
 }

@@ -480,6 +480,119 @@ class ProjectServiceDetectorTest {
         assertEquals(4567, overridden.getFirst().defaultPort());
     }
 
+    @Test
+    void detectsMultiModuleMavenServicesWithStartupOrderPortsHealthAndBuiltJars() throws Exception {
+        Path ws = tempDir.resolve("rover-like-suite");
+        seedMultiModuleMavenSuite(ws);
+
+        List<DetectedService> unix = ProjectServiceDetector.detect(ws, false);
+        assertEquals(List.of("suite-nameserver-bootstrap", "suite-gateway-bootstrap", "demo-backend", "suite-admin"),
+            unix.stream().map(DetectedService::name).toList(), "应按 registry -> gateway -> service -> admin 排序并跳过库模块");
+
+        DetectedService nsSvc = unix.get(0);
+        assertEquals("java-maven-app", nsSvc.kind());
+        assertEquals("java -jar suite-nameserver-bootstrap/target/app.jar", nsSvc.command());
+        assertEquals(8888, nsSvc.defaultPort());
+        assertTrue(nsSvc.source().contains("启动顺序: #1 registry/nameserver"), nsSvc.source());
+
+        DetectedService gwSvc = unix.get(1);
+        assertEquals("java-spring-boot", gwSvc.kind());
+        assertEquals("mvn -pl suite-gateway-bootstrap -am spring-boot:run", gwSvc.command());
+        assertEquals(8082, gwSvc.defaultPort());
+        assertEquals("SERVER_PORT", gwSvc.portEnv());
+        assertEquals("http://127.0.0.1:${SERVER_PORT}/actuator/health", gwSvc.readyUrl());
+        assertTrue(gwSvc.source().contains("mvn -DskipTests compile"), gwSvc.source());
+        assertTrue(gwSvc.source().contains("启动顺序: #2 gateway"), gwSvc.source());
+
+        DetectedService demoSvc = unix.get(2);
+        assertEquals("java-spring-boot", demoSvc.kind());
+        assertEquals("mvn -pl apps/demo-backend -am spring-boot:run", demoSvc.command());
+        assertEquals(8085, demoSvc.defaultPort());
+        assertEquals("http://127.0.0.1:${SERVER_PORT}/health", demoSvc.readyUrl());
+
+        DetectedService adminSvc = unix.get(3);
+        assertEquals("java-spring-boot", adminSvc.kind());
+        assertEquals("mvn -pl suite-admin -am spring-boot:run", adminSvc.command());
+        assertEquals(9090, adminSvc.defaultPort());
+        assertEquals("http://127.0.0.1:${SERVER_PORT}/", adminSvc.readyUrl());
+        assertTrue(adminSvc.source().contains("启动顺序: #4 admin"), adminSvc.source());
+
+        List<DetectedService> win = ProjectServiceDetector.detect(ws, true);
+        assertEquals("mvn.cmd -pl suite-admin -am spring-boot:run", win.get(3).command());
+    }
+
+    private static void seedMultiModuleMavenSuite(Path ws) throws IOException {
+        Files.createDirectories(ws);
+        Files.writeString(ws.resolve("pom.xml"), """
+            <project><groupId>com.example</groupId><artifactId>suite-parent</artifactId><packaging>pom</packaging>
+              <modules>
+                <module>suite-common</module><module>suite-nameserver-starter</module>
+                <module>suite-admin</module><module>suite-gateway-bootstrap</module>
+                <module>suite-nameserver-bootstrap</module><module>apps/demo-backend</module>
+              </modules>
+            </project>
+            """);
+        seedMavenLibraryModules(ws);
+        seedMavenRunnableModules(ws);
+    }
+
+    private static void seedMavenLibraryModules(Path ws) throws IOException {
+        Path common = Files.createDirectories(ws.resolve("suite-common"));
+        Files.writeString(common.resolve("pom.xml"),
+            "<project><parent><groupId>com.example</groupId><artifactId>suite-parent</artifactId><version>1.0</version></parent>"
+                + "<artifactId>suite-common</artifactId><dependencies>"
+                + "<dependency><artifactId>spring-boot-starter-test</artifactId><scope>test</scope></dependency>"
+                + "</dependencies></project>\n");
+        Path starter = Files.createDirectories(ws.resolve("suite-nameserver-starter"));
+        Files.writeString(starter.resolve("pom.xml"),
+            "<project><parent><groupId>com.example</groupId><artifactId>suite-parent</artifactId><version>1.0</version></parent>"
+                + "<artifactId>suite-nameserver-starter</artifactId><dependencies>"
+                + "<dependency><artifactId>spring-boot-autoconfigure</artifactId></dependency>"
+                + "</dependencies></project>\n");
+    }
+
+    private static void seedMavenRunnableModules(Path ws) throws IOException {
+        Path ns = Files.createDirectories(ws.resolve("suite-nameserver-bootstrap/src/main/resources"));
+        Files.createDirectories(ws.resolve("suite-nameserver-bootstrap/target"));
+        Files.writeString(ws.resolve("suite-nameserver-bootstrap/pom.xml"),
+            "<project><parent><groupId>com.example</groupId><artifactId>suite-parent</artifactId><version>1.0</version></parent>"
+                + "<artifactId>suite-nameserver-bootstrap</artifactId><build><finalName>app</finalName><plugins>"
+                + "<plugin><artifactId>maven-shade-plugin</artifactId>"
+                + "<configuration><mainClass>com.example.NameserverApp</mainClass></configuration></plugin>"
+                + "</plugins></build></project>\n");
+        Files.writeString(ns.resolve("nameserver.yml"),
+            "rover:\n  nameserver:\n    port: 8888\n    managePort: 8889\n");
+        Files.writeString(ws.resolve("suite-nameserver-bootstrap/target/app.jar"), "fake-jar");
+
+        Path gw = Files.createDirectories(ws.resolve("suite-gateway-bootstrap/src/main/resources"));
+        Files.writeString(ws.resolve("suite-gateway-bootstrap/pom.xml"),
+            "<project><parent><groupId>com.example</groupId><artifactId>suite-parent</artifactId><version>1.0</version></parent>"
+                + "<artifactId>suite-gateway-bootstrap</artifactId><dependencies>"
+                + "<dependency><artifactId>spring-boot-starter-web</artifactId></dependency>"
+                + "<dependency><artifactId>spring-boot-starter-actuator</artifactId></dependency></dependencies>"
+                + "<build><plugins><plugin><artifactId>spring-boot-maven-plugin</artifactId></plugin></plugins></build></project>\n");
+        Files.writeString(gw.resolve("application.yml"), "server:\n  port: ${GATEWAY_PORT:8082}\n");
+
+        Path demoRes = Files.createDirectories(ws.resolve("apps/demo-backend/src/main/resources"));
+        Path demoSrc = Files.createDirectories(ws.resolve("apps/demo-backend/src/main/java/com/example"));
+        Files.writeString(ws.resolve("apps/demo-backend/pom.xml"),
+            "<project><parent><groupId>com.example</groupId><artifactId>suite-parent</artifactId><version>1.0</version></parent>"
+                + "<artifactId>demo-backend</artifactId></project>\n");
+        Files.writeString(demoRes.resolve("application.yml"), "server.port: 8085\n");
+        Files.writeString(demoSrc.resolve("DemoApplication.java"),
+            "@SpringBootApplication\nclass DemoApplication { @GetMapping(\"/health\") String ok() { return \"ok\"; } }\n");
+
+        Path adminRes = Files.createDirectories(ws.resolve("suite-admin/src/main/resources"));
+        Files.writeString(ws.resolve("suite-admin/pom.xml"),
+            "<project><parent><groupId>com.example</groupId><artifactId>suite-parent</artifactId><version>1.0</version></parent>"
+                + "<artifactId>suite-admin</artifactId><dependencies>"
+                + "<dependency><artifactId>spring-boot-starter-web</artifactId></dependency>"
+                + "<dependency><artifactId>spring-boot-starter-actuator</artifactId></dependency></dependencies>"
+                + "<build><plugins><plugin><artifactId>spring-boot-maven-plugin</artifactId></plugin></plugins></build></project>\n");
+        Files.writeString(adminRes.resolve("application.yml"),
+            "server:\n  port: 9090\nmanagement:\n  server:\n    port: ${ADMIN_MGMT_PORT:9091}\n");
+    }
+
     private static DetectedService findByWorkdir(List<DetectedService> services, String workdir) {
         return services.stream().filter(s -> workdir.equals(s.workdir())).findFirst()
             .orElseThrow(() -> new AssertionError("missing service for workdir=" + workdir + " in " + services));

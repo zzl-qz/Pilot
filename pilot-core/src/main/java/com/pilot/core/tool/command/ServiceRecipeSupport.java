@@ -326,7 +326,7 @@ final class ServiceRecipeSupport {
         return entry;
     }
 
-    private static String normalizeRelativeWorkdir(Path root, String rawWorkdir) {
+    static String normalizeRelativeWorkdir(Path root, String rawWorkdir) {
         if (rawWorkdir == null || rawWorkdir.isBlank()) {
             return ".";
         }
@@ -371,7 +371,7 @@ final class ServiceRecipeSupport {
         return port > 0 ? new PortHint(port, safePortEnv(m.group(1))) : null;
     }
 
-    private static int firstPort(Pattern pattern, String text) {
+    static int firstPort(Pattern pattern, String text) {
         if (text == null || text.isBlank()) {
             return 0;
         }
@@ -391,7 +391,7 @@ final class ServiceRecipeSupport {
         }
     }
 
-    private static String readBounded(Path realRoot, Path candidate) {
+    static String readBounded(Path realRoot, Path candidate) {
         if (candidate == null || !Files.isRegularFile(candidate)) {
             return "";
         }
