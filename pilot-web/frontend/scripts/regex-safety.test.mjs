@@ -29,102 +29,136 @@ function walkSourceFiles(dir, out = []) {
   return out;
 }
 
+function readQuantifier(pattern, index) {
+  if (index >= pattern.length) return { kind: 'none', raw: '', next: index };
+  const ch = pattern[index];
+  if (ch === '*' || ch === '+') {
+    let next = index + 1;
+    let raw = ch;
+    if (next < pattern.length && pattern[next] === '?') {
+      raw += '?';
+      next += 1;
+    }
+    return { kind: 'unbounded', raw, next };
+  }
+  if (ch === '?') {
+    let next = index + 1;
+    let raw = '?';
+    if (next < pattern.length && pattern[next] === '?') {
+      raw += '?';
+      next += 1;
+    }
+    return { kind: 'optional', raw, next };
+  }
+  if (ch === '{') {
+    const m = /^\{(\d+)(?:,(\d*))?\}\??/.exec(pattern.slice(index));
+    if (m) {
+      const min = Number(m[1]);
+      const hasComma = m[0].includes(',');
+      const maxStr = m[2];
+      const unbounded = hasComma && (!maxStr || Number(maxStr) > 50);
+      const kind = unbounded ? 'unbounded' : (min === 0 ? 'optional' : 'fixed');
+      return { kind, raw: m[0], next: index + m[0].length };
+    }
+  }
+  return { kind: 'none', raw: '', next: index };
+}
+
+function skipCharClass(pattern, start) {
+  let i = start;
+  if (i < pattern.length && pattern[i] === '^') i += 1;
+  if (i < pattern.length && pattern[i] === ']') i += 1;
+  while (i < pattern.length) {
+    if (pattern[i] === '\\') i += 2;
+    else if (pattern[i] === ']') return i + 1;
+    else i += 1;
+  }
+  return i;
+}
+
+function parseGroupHeader(pattern, openIndex) {
+  if (pattern.startsWith('(?:', openIndex)) return { bodyStart: openIndex + 3, isLookaround: false };
+  if (pattern.startsWith('(?=', openIndex) || pattern.startsWith('(?!', openIndex)) {
+    return { bodyStart: openIndex + 3, isLookaround: true };
+  }
+  if (pattern.startsWith('(?<=', openIndex) || pattern.startsWith('(?<!', openIndex)) {
+    return { bodyStart: openIndex + 4, isLookaround: true };
+  }
+  if (pattern.startsWith('(?<', openIndex)) {
+    const gt = pattern.indexOf('>', openIndex + 3);
+    return { bodyStart: gt >= 0 ? gt + 1 : openIndex + 3, isLookaround: false };
+  }
+  if (pattern.startsWith('(?', openIndex)) {
+    const colon = pattern.indexOf(':', openIndex + 2);
+    if (colon >= 0) return { bodyStart: colon + 1, isLookaround: false };
+  }
+  return { bodyStart: openIndex + 1, isLookaround: false };
+}
+
 /**
- * 扫描单个 JS 正则源文本，检测重复分组内直接包含无界量词且无强制分隔符的指数回溯形态
- * （如 `(?:[^>"']+|...)*`、`(a+)+`、`([a-z]*)*`）。
+ * 扫描单个 JS 正则源文本，检测重复分组内包含无强制分隔符的无界量词形态
+ * （如 `(?:[^>"']+|...)*`、`(a+)+`、`(a{1,})+`、`((a+))+`、`(a+b*)+`、`(a+b?)+`、`(a+a+)+`）。
  */
 function findNestedUnboundedQuantifiers(pattern) {
   const issues = [];
   const stack = [];
   let i = 0;
+
+  function recordAtom(atomKind, quant) {
+    if (!stack.length || atomKind === 'assertion') return;
+    const branches = stack[stack.length - 1].branches;
+    const branch = branches[branches.length - 1];
+    if (quant.kind === 'unbounded' || atomKind === 'unseparated-unbounded') {
+      branch.hasUnbounded = true;
+    } else if (quant.kind !== 'optional' && atomKind !== 'nullable') {
+      branch.mandatorySeparators += 1;
+    }
+  }
+
   while (i < pattern.length) {
     const ch = pattern[i];
     if (ch === '\\') {
-      if (stack.length) {
-        const branch = stack[stack.length - 1].branches[stack[stack.length - 1].branches.length - 1];
-        branch.atoms += 1;
-      }
+      const esc = pattern[i + 1] || '';
+      const isAssertion = esc === 'b' || esc === 'B';
       i += 2;
+      const q = readQuantifier(pattern, i);
+      i = q.next;
+      recordAtom(isAssertion ? 'assertion' : 'consuming', q);
     } else if (ch === '[') {
-      if (stack.length) {
-        const branch = stack[stack.length - 1].branches[stack[stack.length - 1].branches.length - 1];
-        branch.atoms += 1;
-      }
-      i += 1;
-      if (i < pattern.length && pattern[i] === '^') i += 1;
-      if (i < pattern.length && pattern[i] === ']') i += 1;
-      while (i < pattern.length) {
-        if (pattern[i] === '\\') i += 2;
-        else if (pattern[i] === ']') {
-          i += 1;
-          break;
-        } else i += 1;
-      }
+      i = skipCharClass(pattern, i + 1);
+      const q = readQuantifier(pattern, i);
+      i = q.next;
+      recordAtom('consuming', q);
     } else if (ch === '(') {
-      let bodyStart = i + 1;
-      if (pattern.startsWith('(?:', i) || pattern.startsWith('(?=', i) || pattern.startsWith('(?!', i)) {
-        bodyStart = i + 3;
-      } else if (pattern.startsWith('(?<=', i) || pattern.startsWith('(?<!', i)) {
-        bodyStart = i + 4;
-      } else if (pattern.startsWith('(?<', i)) {
-        const gt = pattern.indexOf('>', i + 3);
-        bodyStart = gt >= 0 ? gt + 1 : i + 3;
-      }
-      stack.push({ start: bodyStart, branches: [{ atoms: 0, hasUnbounded: false }] });
+      const { bodyStart, isLookaround } = parseGroupHeader(pattern, i);
+      stack.push({ start: bodyStart, isLookaround, branches: [{ mandatorySeparators: 0, hasUnbounded: false }] });
       i = bodyStart;
     } else if (ch === '|') {
-      if (stack.length) {
-        stack[stack.length - 1].branches.push({ atoms: 0, hasUnbounded: false });
-      }
+      if (stack.length) stack[stack.length - 1].branches.push({ mandatorySeparators: 0, hasUnbounded: false });
       i += 1;
     } else if (ch === ')') {
       const frame = stack.pop();
-      let qStart = i + 1;
-      let unbounded = false;
-      let qRaw = '';
-      if (qStart < pattern.length && (pattern[qStart] === '*' || pattern[qStart] === '+')) {
-        unbounded = true;
-        qRaw = pattern[qStart];
-        qStart += 1;
-        if (qStart < pattern.length && pattern[qStart] === '?') {
-          qRaw += '?';
-          qStart += 1;
-        }
-      } else if (qStart < pattern.length && pattern[qStart] === '{') {
-        const m = /^\{(\d+),(\d*)\}\??/.exec(pattern.slice(qStart));
-        if (m && (!m[2] || Number(m[2]) > 50)) {
-          unbounded = true;
-          qRaw = m[0];
-          qStart += m[0].length;
-        }
+      const q = readQuantifier(pattern, i + 1);
+      const closeIdx = i;
+      i = q.next;
+      if (!frame) continue;
+      const hasUnseparatedUnbounded = frame.branches.some((b) => b.hasUnbounded && b.mandatorySeparators === 0);
+      const isNullableGroup = frame.branches.some((b) => b.mandatorySeparators === 0 && !b.hasUnbounded);
+      if (!frame.isLookaround && q.kind === 'unbounded' && hasUnseparatedUnbounded) {
+        issues.push(`(${pattern.slice(frame.start, closeIdx)})${q.raw}`);
       }
-      if (frame && unbounded) {
-        const dangerous = frame.branches.some((branch) => branch.hasUnbounded && branch.atoms <= 1);
-        if (dangerous) {
-          issues.push(`(${pattern.slice(frame.start, i)})${qRaw}`);
-        }
-      }
-      if (stack.length) {
-        const parentBranch = stack[stack.length - 1].branches[stack[stack.length - 1].branches.length - 1];
-        parentBranch.atoms += 1;
-        if (unbounded) parentBranch.hasUnbounded = true;
-      }
-      i = qStart;
-    } else if (ch === '*' || ch === '+') {
-      if (stack.length) {
-        const branch = stack[stack.length - 1].branches[stack[stack.length - 1].branches.length - 1];
-        branch.hasUnbounded = true;
-      }
+      if (frame.isLookaround) recordAtom('assertion', q);
+      else if (hasUnseparatedUnbounded) recordAtom('unseparated-unbounded', q);
+      else if (isNullableGroup) recordAtom('nullable', q);
+      else recordAtom('consuming', q);
+    } else if (ch === '^' || ch === '$') {
       i += 1;
-      if (i < pattern.length && pattern[i] === '?') i += 1;
-    } else if (ch === '?') {
-      i += 1;
+      recordAtom('assertion', { kind: 'none' });
     } else {
-      if (stack.length) {
-        const branch = stack[stack.length - 1].branches[stack[stack.length - 1].branches.length - 1];
-        branch.atoms += 1;
-      }
       i += 1;
+      const q = readQuantifier(pattern, i);
+      i = q.next;
+      recordAtom('consuming', q);
     }
   }
   return issues;
@@ -149,6 +183,58 @@ function unwrapExpression(expr) {
   return current;
 }
 
+function isStringRawTag(expr) {
+  const tag = unwrapExpression(expr);
+  return ts.isPropertyAccessExpression(tag)
+    && tag.name.text === 'raw'
+    && ts.isIdentifier(unwrapExpression(tag.expression))
+    && unwrapExpression(tag.expression).text === 'String';
+}
+
+function evalTemplateNode(template, constants, depth, raw) {
+  if (ts.isNoSubstitutionTemplateLiteral(template)) {
+    return raw ? (template.rawText ?? template.text) : template.text;
+  }
+  if (!ts.isTemplateExpression(template)) return null;
+  let out = raw ? (template.head.rawText ?? template.head.text) : template.head.text;
+  for (const span of template.templateSpans) {
+    const val = evalStringExpr(span.expression, constants, depth + 1);
+    // 无法静态求值的动态插值按中性占位符处理，保证模板其余部分的嵌套量词仍可被完整检查
+    out += val ?? 'X';
+    out += raw ? (span.literal.rawText ?? span.literal.text) : span.literal.text;
+  }
+  return out;
+}
+
+function evalStringArrayExpr(expr, constants, depth) {
+  const node = unwrapExpression(expr);
+  if (ts.isIdentifier(node)) {
+    const val = constants.get(node.text);
+    return Array.isArray(val) ? val : null;
+  }
+  if (!ts.isArrayLiteralExpression(node)) return null;
+  const parts = node.elements.map((el) => evalStringExpr(el, constants, depth + 1));
+  return parts.every((p) => typeof p === 'string') ? parts : null;
+}
+
+function evalStringCallExpr(node, constants, depth) {
+  if (!ts.isPropertyAccessExpression(node.expression)) return null;
+  const method = node.expression.name.text;
+  if (method === 'join') {
+    const parts = evalStringArrayExpr(node.expression.expression, constants, depth + 1);
+    if (!parts) return null;
+    const sep = node.arguments.length > 0 ? (evalStringExpr(node.arguments[0], constants, depth + 1) ?? ',') : ',';
+    return parts.join(sep);
+  }
+  if (method === 'concat') {
+    const receiver = evalStringExpr(node.expression.expression, constants, depth + 1);
+    const args = node.arguments.map((arg) => evalStringExpr(arg, constants, depth + 1));
+    if (receiver === null && args.every((arg) => arg === null)) return null;
+    return [receiver ?? 'X', ...args.map((arg) => arg ?? 'X')].join('');
+  }
+  return null;
+}
+
 function evalStringExpr(expr, constants, depth = 0) {
   if (!expr || depth > 16) return null;
   const node = unwrapExpression(expr);
@@ -156,25 +242,21 @@ function evalStringExpr(expr, constants, depth = 0) {
     return node.text;
   }
   if (ts.isTemplateExpression(node)) {
-    let out = node.head.text;
-    for (const span of node.templateSpans) {
-      const val = evalStringExpr(span.expression, constants, depth + 1);
-      // 无法静态求值的动态插值按中性占位符处理，保证模板其余部分的嵌套量词仍可被完整检查
-      out += val ?? 'X';
-      out += span.literal.text;
-    }
-    return out;
+    return evalTemplateNode(node, constants, depth, false);
+  }
+  if (ts.isTaggedTemplateExpression(node) && isStringRawTag(node.tag)) {
+    return evalTemplateNode(node.template, constants, depth, true);
   }
   if (ts.isIdentifier(node)) {
-    return constants.has(node.text) ? constants.get(node.text) : null;
+    const val = constants.get(node.text);
+    return typeof val === 'string' ? val : null;
   }
   if (ts.isPropertyAccessExpression(node) && node.name.text === 'source') {
     const base = unwrapExpression(node.expression);
-    if (ts.isRegularExpressionLiteral(base)) {
-      return parseRegexLiteralSource(base.text);
-    }
-    if (ts.isIdentifier(base) && constants.has(base.text)) {
-      return constants.get(base.text);
+    if (ts.isRegularExpressionLiteral(base)) return parseRegexLiteralSource(base.text);
+    if (ts.isIdentifier(base)) {
+      const val = constants.get(base.text);
+      return typeof val === 'string' ? val : null;
     }
   }
   if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
@@ -183,16 +265,8 @@ function evalStringExpr(expr, constants, depth = 0) {
     if (left === null && right === null) return null;
     return `${left ?? 'X'}${right ?? 'X'}`;
   }
-  if (
-    ts.isCallExpression(node)
-    && ts.isPropertyAccessExpression(node.expression)
-    && node.expression.name.text === 'join'
-    && ts.isArrayLiteralExpression(unwrapExpression(node.expression.expression))
-  ) {
-    const arr = unwrapExpression(node.expression.expression);
-    const sep = node.arguments.length > 0 ? (evalStringExpr(node.arguments[0], constants, depth + 1) ?? ',') : ',';
-    const parts = arr.elements.map((el) => evalStringExpr(el, constants, depth + 1));
-    if (parts.every((p) => p !== null)) return parts.join(sep);
+  if (ts.isCallExpression(node)) {
+    return evalStringCallExpr(node, constants, depth);
   }
   return null;
 }
@@ -213,23 +287,53 @@ function isRegExpCallee(expr) {
   return false;
 }
 
-function extractInlineRegexSources(source, fileName = 'input.tsx') {
-  const sf = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true, scriptKindFor(fileName));
-  const moduleConstants = new Map();
-  const results = [];
-
-  function resolveInit(init, scope) {
-    const unwrapped = unwrapExpression(init);
-    if (ts.isRegularExpressionLiteral(unwrapped)) {
-      return parseRegexLiteralSource(unwrapped.text);
+function deleteBindingNames(binding, scope) {
+  if (!binding) return;
+  if (ts.isIdentifier(binding)) {
+    scope.delete(binding.text);
+  } else if (ts.isObjectBindingPattern(binding) || ts.isArrayBindingPattern(binding)) {
+    for (const el of binding.elements) {
+      if (ts.isBindingElement(el)) deleteBindingNames(el.name, scope);
     }
-    return evalStringExpr(unwrapped, scope);
   }
+}
 
-  // 第一遍：收集模块顶层静态常量（支持多行拼接、模板字面量、括号与链式引用）
+function isScopeBoundary(node) {
+  return ts.isBlock(node)
+    || ts.isModuleBlock(node)
+    || ts.isCaseClause(node)
+    || ts.isDefaultClause(node)
+    || ts.isFunctionLike(node)
+    || ts.isCatchClause(node)
+    || ts.isForStatement(node)
+    || ts.isForInStatement(node)
+    || ts.isForOfStatement(node);
+}
+
+function resolveBindingInit(init, scope) {
+  const unwrapped = unwrapExpression(init);
+  if (ts.isRegularExpressionLiteral(unwrapped)) {
+    return parseRegexLiteralSource(unwrapped.text);
+  }
+  if (
+    (ts.isNewExpression(unwrapped) || ts.isCallExpression(unwrapped))
+    && isRegExpCallee(unwrapped.expression)
+    && unwrapped.arguments
+    && unwrapped.arguments.length > 0
+  ) {
+    return evalStringExpr(unwrapped.arguments[0], scope);
+  }
+  if (ts.isArrayLiteralExpression(unwrapped)) {
+    return evalStringArrayExpr(unwrapped, scope, 0);
+  }
+  return evalStringExpr(unwrapped, scope);
+}
+
+function collectModuleConstants(sf) {
+  const moduleConstants = new Map();
   const topDecls = [];
   for (const stmt of sf.statements) {
-    if (ts.isVariableStatement(stmt)) {
+    if (ts.isVariableStatement(stmt) && (stmt.declarationList.flags & ts.NodeFlags.Const) !== 0) {
       for (const decl of stmt.declarationList.declarations) {
         if (ts.isIdentifier(decl.name) && decl.initializer) topDecls.push(decl);
       }
@@ -240,7 +344,7 @@ function extractInlineRegexSources(source, fileName = 'input.tsx') {
     for (const decl of topDecls) {
       const name = decl.name.text;
       if (moduleConstants.has(name)) continue;
-      const val = resolveInit(decl.initializer, moduleConstants);
+      const val = resolveBindingInit(decl.initializer, moduleConstants);
       if (val !== null) {
         moduleConstants.set(name, val);
         changed = true;
@@ -248,16 +352,34 @@ function extractInlineRegexSources(source, fileName = 'input.tsx') {
     }
     if (!changed) break;
   }
+  return moduleConstants;
+}
 
-  // 第二遍：按词法作用域遍历 AST，支持同名局部常量覆盖，提取正则字面量与 RegExp(...) / new RegExp(...)
+function extractInlineRegexSources(source, fileName = 'input.tsx') {
+  const sf = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true, scriptKindFor(fileName));
+  const moduleConstants = collectModuleConstants(sf);
+  const results = [];
+
+  // 按词法作用域遍历 AST，支持块级/形参遮蔽、String.raw、常量数组 join 与 RegExp.source 展开
   function visit(node, scope) {
     let nextScope = scope;
-    if (ts.isBlock(node) || ts.isModuleBlock(node) || ts.isCaseClause(node) || ts.isDefaultClause(node)) {
+    if (isScopeBoundary(node)) {
       nextScope = new Map(scope);
+      if (ts.isFunctionLike(node) && node.parameters) {
+        for (const param of node.parameters) deleteBindingNames(param.name, nextScope);
+      }
+      if (ts.isCatchClause(node) && node.variableDeclaration) {
+        deleteBindingNames(node.variableDeclaration.name, nextScope);
+      }
     }
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
-      const val = resolveInit(node.initializer, nextScope);
-      if (val !== null) nextScope.set(node.name.text, val);
+    if (ts.isVariableDeclaration(node)) {
+      if (ts.isIdentifier(node.name)) {
+        const val = node.initializer ? resolveBindingInit(node.initializer, nextScope) : null;
+        if (val !== null) nextScope.set(node.name.text, val);
+        else nextScope.delete(node.name.text);
+      } else {
+        deleteBindingNames(node.name, nextScope);
+      }
     }
     if (ts.isRegularExpressionLiteral(node)) {
       const pattern = parseRegexLiteralSource(node.text);
@@ -313,19 +435,39 @@ test('前端 HTML 消毒正则对 50KB 未闭合标签与注释保持严格线�
   assert.ok(sbxBenign.includes('name="description"'), 'sandbox-widget 不应误删普通 meta description');
 });
 
-test('静态扫描：前端源码禁止单分支无界量词嵌套在重复分组内的指数 ReDoS 正则', () => {
-  // 自测：确认检测器能准确拦截 `(?:[^>"']+|"[^"]*"|'[^']*')*` 等经典 ReDoS
-  assert.ok(findNestedUnboundedQuantifiers('<meta\\b(?:[^>"\']+|"[^"]*"|\'[^\']*\')*>').length > 0);
-  assert.ok(findNestedUnboundedQuantifiers('(a+)+').length > 0);
+test('静态扫描：前端源码禁止无强制分隔符的无界量词嵌套在重复分组内的指数 ReDoS 正则', () => {
+  // 自测：确认检测器能准确拦截各类经典 ReDoS 形态且不误报线性互斥分组
+  const mustReject = [
+    '<meta\\b(?:[^>"\']+|"[^"]*"|\'[^\']*\')*>',
+    '(a+)+',
+    '(a{1,})+',
+    '(a{2,})+',
+    '(a{0,100})+',
+    '((a+))+',
+    '((?:a+))+',
+    '((a+){2})+',
+    '(a+b*)+',
+    '(a+b?)+',
+    '(a+a+)+',
+    '(?:\\s*a+)+',
+    '(?:\\ba+)+',
+  ];
+  for (const bad of mustReject) {
+    assert.ok(findNestedUnboundedQuantifiers(bad).length > 0, `检测器漏报 ReDoS 形态：${bad}`);
+  }
   assert.equal(findNestedUnboundedQuantifiers('<meta\\b[^>"\']*(?:(?:"[^"]*"|\'[^\']*\')[^>"\']*)*>').length, 0);
+  assert.equal(findNestedUnboundedQuantifiers('^\\s*(?:<!--[\\s\\S]*?-->\\s*)*').length, 0);
 
-  // 自测：确认 AST 提取器覆盖多行 new RegExp(...)、含引号字符串、跨行拼接、常量展开、无 new 的 RegExp(...) 及忽略注释
+  // 自测：确认 AST 提取器覆盖多行 new RegExp(...)、String.raw、具名数组 join、RegExp.source、concat 及形参遮蔽
   const synthetic = `
     // 注释中的 /(a+)+/ 不应触发误报
     const PART_A = '(?:[^>"\\']+';
     const PART_B =
       '|"[^"]*"' +
       "|'[^']*')*";
+    const PARTS_ARR = ['(w{1,}', ')+'];
+    const BASE_RE = new RegExp('(v+)');
+    const SHADOWED = '(q+)+';
     const r1 = new RegExp(
       '<meta\\\\b' +
       (PART_A + PART_B) +
@@ -344,12 +486,19 @@ test('静态扫描：前端源码禁止单分支无界量词嵌套在重复分�
       'g'
     );
     const r4 = new RegExp('<tag\\\\b(?:[^>"\\']+|"[^"]*")*>', 'i');
+    const r5 = new RegExp(String.raw\`<link\\b(?:[^>"']+|"[^"]*")*>\`, 'gi');
+    const r6 = new RegExp(PARTS_ARR.join(''), 'g');
+    const r7 = new RegExp(BASE_RE.source + '+', 'g');
+    const r8 = new RegExp('(y+'.concat(')+'), 'g');
     function safeScope() {
       const P = 'ok';
       return P;
     }
+    function shadowedParam(SHADOWED: string) {
+      return new RegExp(SHADOWED);
+    }
     function badScope() {
-      const P = '(z+)+';
+      const P = '((z+))+';
       return new RegExp(
         P,
         'i'
@@ -357,13 +506,10 @@ test('静态扫描：前端源码禁止单分支无界量词嵌套在重复分�
     }
   `;
   const extracted = extractInlineRegexSources(synthetic, 'synthetic.ts');
-  assert.equal(extracted.length, 5, `应提取到全部 5 个动态正则，实际：${extracted.length}`);
-  for (const item of extracted) {
-    assert.ok(
-      findNestedUnboundedQuantifiers(item.pattern).length > 0,
-      `第 ${item.line} 行多行/动态 ReDoS 正则未被拦截：${item.pattern}`
-    );
-  }
+  // 应提取到 BASE_RE + r1..r8 + badScope 共 10 个正则；shadowedParam(SHADOWED) 因形参遮蔽不应泄漏外层常量
+  assert.equal(extracted.length, 10, `应提取到 10 个正则（不含被形参遮蔽的动态参数），实际：${extracted.length}`);
+  const dangerousHits = extracted.filter((item) => findNestedUnboundedQuantifiers(item.pattern).length > 0);
+  assert.equal(dangerousHits.length, 9, `应拦截全部 9 个动态 ReDoS 正则，实际：${dangerousHits.length}`);
 
   const violations = [];
   for (const file of walkSourceFiles(srcDir)) {
