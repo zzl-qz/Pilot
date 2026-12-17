@@ -20,7 +20,7 @@ public final class TypeScriptSymbolExtractor implements LanguageSymbolExtractor 
     private static final Pattern FUNCTION_PATTERN = Pattern.compile(
         "^\\s*(?:export\\s+)?(?:default\\s+)?(?:async\\s+)?function\\s+([A-Za-z_$][A-Za-z0-9_$]*)(?:\\s*<[^>]*+>)?\\s*\\(");
     private static final Pattern ARROW_CONST_PATTERN = Pattern.compile(
-        "^\\s*(?:export\\s+)?const\\s+([A-Za-z_$][A-Za-z0-9_$]*)\\s*(?::(?:[^=]|=>)+)?=\\s*(?:async\\s+)?(?:<[^>]*+>\\s*)?\\([^)]*\\)\\s*(?::(?:[^=]|=>)+)?=>");
+        "^\\s*(?:export\\s+)?const\\s+([A-Za-z_$][A-Za-z0-9_$]*)\\s*(?::(?:[^=]++|=>)++)?=\\s*(?:async\\s+)?(?:<[^>]*+>\\s*)?\\([^)]*\\)\\s*(?::(?:[^=]++|=>)++)?=>");
     private static final Pattern CLASS_METHOD_PATTERN =
         Pattern.compile("^\\s+(?:(?:public|private|protected|static|async|override|readonly)\\s++)*"
             + "(?:(?:get|set)\\s+)?([A-Za-z_$][A-Za-z0-9_$]*)(?:\\s*<[^>]*+>)?\\s*\\([^)]*+\\)\\s*(?::[^{;]+)?\\{");

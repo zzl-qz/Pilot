@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import com.pilot.kit.util.Checks;
@@ -35,9 +36,11 @@ public record McpAppResource(String uri, String mimeType, String text, String cs
 
     private static final Set<String> FORBIDDEN_SCHEMES =
         Set.of("javascript", "data", "vbscript", "file", "blob", "about", "ftp", "ws", "wss");
-    private static final Pattern META_HTTP_EQUIV_RE =
-        Pattern.compile("(?is)<meta\\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*\\bhttp-equiv\\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>");
-    private static final Pattern BASE_TAG_RE = Pattern.compile("(?is)<base\\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>");
+    private static final Pattern META_TAG_RE =
+        Pattern.compile("(?is)<meta\\b(?:[^>\"']++|\"[^\"]*+\"|'[^']*+')*+>");
+    private static final Pattern HTTP_EQUIV_ATTR = Pattern.compile("(?i)\\bhttp-equiv\\b");
+    private static final Pattern BASE_TAG_RE =
+        Pattern.compile("(?is)<base\\b(?:[^>\"']++|\"[^\"]*+\"|'[^']*+')*+>");
 
     public McpAppResource {
         uri = uri == null ? "" : uri.strip();
@@ -147,7 +150,8 @@ public record McpAppResource(String uri, String mimeType, String text, String cs
         }
         String cleaned = text.indexOf('\0') >= 0 ? text.replace("\0", "") : text;
         if ("text/html".equals(normalizeMimeType(mimeType))) {
-            cleaned = META_HTTP_EQUIV_RE.matcher(cleaned).replaceAll("");
+            cleaned = META_TAG_RE.matcher(cleaned)
+                .replaceAll(m -> HTTP_EQUIV_ATTR.matcher(m.group()).find() ? "" : Matcher.quoteReplacement(m.group()));
             cleaned = BASE_TAG_RE.matcher(cleaned).replaceAll("");
         }
         return cleaned;

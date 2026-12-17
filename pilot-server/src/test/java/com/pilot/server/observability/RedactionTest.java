@@ -89,9 +89,13 @@ class RedactionTest {
         assertFalse(scrubbed.contains("endCtrl99"));
         assertEquals(scrubbed, Redaction.scrub(scrubbed, "C:\\Users\\John Doe"));
 
-        // 线性时间检查：长串空白无 O(N^2) 回溯退化
+        // 线性时间检查：长串空白与超长密钥值无 O(N^2) 回溯退化及 StackOverflowError
         String longSpaces = "Authorization: Token " + " ".repeat(20_000) + "end";
         assertTrue(Redaction.scrub(longSpaces, "").contains("***"));
+        String hugeJsonToken = "{\"token\": \"" + "a".repeat(30_000) + "\"}";
+        assertEquals("{\"token\": \"***\"}", Redaction.scrub(hugeJsonToken, ""));
+        String hugeQuotedSecret = "password=\"" + "b".repeat(30_000) + "\"";
+        assertEquals("password=\"***\"", Redaction.scrub(hugeQuotedSecret, ""));
     }
 
     @Test

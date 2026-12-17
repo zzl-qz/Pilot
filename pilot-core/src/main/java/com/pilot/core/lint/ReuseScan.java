@@ -19,8 +19,6 @@ final class ReuseScan {
     private static final int SHORT_WINDOW = 4;
     private static final int SHORT_TIMES = 3;
     private static final int LINE_TIMES = 4;
-    private static final Pattern STRING =
-        Pattern.compile("\"(?:\\\\[\\s\\S]|[^\"\\\\])*+\"|'(?:\\\\[\\s\\S]|[^'\\\\])*+'");
     private static final Pattern NUMBER = Pattern.compile("(?<![\\w.])-?\\d+(?:\\.\\d+)?(?![\\w.])");
     private static final Pattern IDENT = Pattern.compile("\\b[A-Za-z_][A-Za-z0-9_]*\\b");
     /** 纯方法/构造器声明行与简单字段赋值不算业务控制逻辑，避免连续 fluent setter 误报换名复制。 */
@@ -311,7 +309,7 @@ final class ReuseScan {
     }
 
     static String skeleton(String line) {
-        String masked = STRING.matcher(line).replaceAll("\"\"");
+        String masked = maskStringLiterals(line);
         masked = NUMBER.matcher(masked).replaceAll("0");
         Matcher id = IDENT.matcher(masked);
         StringBuilder out = new StringBuilder();
@@ -321,6 +319,43 @@ final class ReuseScan {
         }
         id.appendTail(out);
         return out.toString().replaceAll("\\s+", " ").strip();
+    }
+
+    /** 线性脱敏单/双引号字符串字面量，避免超长字符串触发正则回溯栈溢出。 */
+    private static String maskStringLiterals(String line) {
+        int len = line.length();
+        StringBuilder out = new StringBuilder(len);
+        int i = 0;
+        while (i < len) {
+            char c = line.charAt(i);
+            if (c == '"' || c == '\'') {
+                int j = i + 1;
+                boolean closed = false;
+                while (j < len) {
+                    char ch = line.charAt(j);
+                    if (ch == '\\') {
+                        j += (j + 1 < len) ? 2 : 1;
+                    } else if (ch == c) {
+                        j++;
+                        closed = true;
+                        break;
+                    } else {
+                        j++;
+                    }
+                }
+                if (closed) {
+                    out.append("\"\"");
+                    i = j;
+                } else {
+                    out.append(c);
+                    i++;
+                }
+            } else {
+                out.append(c);
+                i++;
+            }
+        }
+        return out.toString();
     }
 
     private static List<String> meaningful(String text) {

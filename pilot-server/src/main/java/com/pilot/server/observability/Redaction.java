@@ -29,18 +29,18 @@ public final class Redaction {
             + "(?:[^\\s\"|\\\\]+|\\\\\\\\)+(?:[ \\t]+(?:[^\\s\"|\\\\]+|\\\\\\\\)+)*");
     private static final Pattern JSON_EXTRA_SECRET = Pattern
         .compile("(?i)(\"(?:cookie|set-cookie|x-pilot-token|x-pilot-control-token|aws_access_key_id|aws_session_token|"
-            + "controltoken|id_token|token)\"\\s*:\\s*\")((?:\\\\.|[^\"\\\\]){2,})(\")");
+            + "controltoken|id_token|token)\"\\s*:\\s*\")((?:[^\"\\\\]|\\\\.)(?:[^\"\\\\]++|\\\\.)+)(\")");
     private static final Pattern ESCAPED_JSON_EXTRA_SECRET = Pattern
         .compile("(?i)(\\\\\\\"(?:authorization|cookie|set-cookie|x-pilot-token|x-pilot-control-token|private[_-]?key|"
-            + "passwd|controltoken|id_token)\\\\\\\"\\s*:\\s*\\\\\\\")((?:(?!\\\\\\\").){2,})(\\\\\\\")");
+            + "passwd|controltoken|id_token)\\\\\\\"\\s*:\\s*\\\\\\\")((?:[^\\\\]|\\\\(?!\"))(?:[^\\\\]++|\\\\(?!\"))+)(\\\\\\\")");
     private static final Pattern ESCAPED_QUOTED_SECRET_EQ =
         Pattern.compile("(?i)(\\b(?:api[_-]?key|apikey|x-api-key|x-pilot-token|x-pilot-control-token|access[_-]?token|"
             + "refresh[_-]?token|client[_-]?secret|private[_-]?key|password|passwd|authorization|cookie|set-cookie|"
-            + "secret|token|controltoken)\\s*[=:]\\s*)(\\\\\\\")((?!\\*{3}\\\\\\\")(?:(?!\\\\\\\")[^\\r\\n]){2,})(\\\\\\\")");
+            + "secret|token|controltoken)\\s*[=:]\\s*)(\\\\\\\")((?!\\*{3}\\\\\\\")(?:[^\\\\\\r\\n]|\\\\(?!\"))(?:[^\\\\\\r\\n]++|\\\\(?!\"))+)(\\\\\\\")");
     private static final Pattern QUOTED_SECRET_EQ =
         Pattern.compile("(?i)(\\b(?:api[_-]?key|apikey|x-api-key|x-pilot-token|x-pilot-control-token|access[_-]?token|"
             + "refresh[_-]?token|client[_-]?secret|private[_-]?key|password|passwd|authorization|cookie|set-cookie|"
-            + "secret|token|controltoken)\\s*[=:]\\s*)([\"'])(?!\\*{3}\\2)((?:\\\\.|[^\"'\\\\\\r\\n]){2,})\\2");
+            + "secret|token|controltoken)\\s*[=:]\\s*)([\"'])(?!\\*{3}\\2)((?:[^\"'\\\\\\r\\n]|\\\\.)(?:[^\"'\\\\\\r\\n]++|\\\\.)+)\\2");
     private static final Pattern PLAIN_SECRET_KV =
         Pattern.compile("(?i)(\\b(?:api[_-]?key|apikey|x-api-key|x-pilot-token|x-pilot-control-token|access[_-]?token|"
             + "refresh[_-]?token|client[_-]?secret|private[_-]?key|password|passwd|secret|token|controltoken|"
