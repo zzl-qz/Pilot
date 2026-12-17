@@ -10,9 +10,10 @@ const MIN_FRAME_HEIGHT = 160;
 const DEFAULT_FRAME_HEIGHT = 360;
 const MAX_FRAME_HEIGHT = 960;
 
-const STRIP_META_HTTP_EQUIV = /<meta\b(?:[^>"']|"[^"]*"|'[^']*')*\bhttp-equiv\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi;
-const STRIP_BASE_ELEMENT = /<base\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi;
-const ATTR_SEGMENT = '(?:[^>"\']|"[^"]*"|\'[^\']*\')*';
+const STRIP_META_TAG = /<meta\b(?:[^>"']+|"[^"]*"|'[^']*')*>/gi;
+const HTTP_EQUIV_ATTR = /\bhttp-equiv\b/i;
+const STRIP_BASE_ELEMENT = /<base\b(?:[^>"']+|"[^"]*"|'[^']*')*>/gi;
+const ATTR_SEGMENT = '(?:[^>"\']+|"[^"]*"|\'[^\']*\')*';
 const DOC_PROLOG = new RegExp(`^(?:\\uFEFF|\\s|<!--[\\s\\S]*?-->|<!doctype\\s+html${ATTR_SEGMENT}>)*`, 'i');
 const HTML_OPEN_TAG = new RegExp(`^<html\\b${ATTR_SEGMENT}>`, 'i');
 const HEAD_OPEN_TAG = new RegExp(`^<head\\b${ATTR_SEGMENT}>`, 'i');
@@ -99,7 +100,7 @@ export function buildMcpAppSrcDoc(text: string, mimeType = 'text/html'): string 
 
   const sanitized = String(text ?? '')
     .replace(/\0/g, '')
-    .replace(STRIP_META_HTTP_EQUIV, '')
+    .replace(STRIP_META_TAG, (tag) => (HTTP_EQUIV_ATTR.test(tag) ? '' : tag))
     .replace(STRIP_BASE_ELEMENT, '');
 
   const prolog = sanitized.match(DOC_PROLOG)?.[0] ?? '';

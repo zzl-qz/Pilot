@@ -159,7 +159,16 @@ async function runBuild() {
   fs.writeFileSync(stamp, source + '\n' + outputFingerprint());
 }
 
-const isMain = Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+function canonicalPath(filePath) {
+  try {
+    return fs.realpathSync(filePath);
+  } catch {
+    return path.resolve(filePath);
+  }
+}
+
+const isMain = Boolean(process.argv[1])
+  && canonicalPath(path.resolve(process.argv[1])) === canonicalPath(fileURLToPath(import.meta.url));
 if (isMain) {
   await runBuild();
 }

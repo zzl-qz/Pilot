@@ -78,9 +78,10 @@ const FALLBACK_TOKENS: Record<SandboxTheme, Record<string, string>> = {
 
 const SAFE_TOKEN_VALUE = /^[^;{}<>\\]{1,160}$/;
 const UNSAFE_CSS_PATTERN = /(?:url\s*\(|@import|expression\s*\(|javascript:|\/\*|\*\/)/i;
-const META_HTTP_EQUIV_RE = /<meta\b(?:[^>"']|"[^"]*"|'[^']*')*\bhttp-equiv\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi;
-const BASE_TAG_RE = /<base\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi;
-const TAG_ATTRS_SRC = '(?:[^>"\']|"[^"]*"|\'[^\']*\')*';
+const META_TAG_RE = /<meta\b(?:[^>"']+|"[^"]*"|'[^']*')*>/gi;
+const HTTP_EQUIV_ATTR_RE = /\bhttp-equiv\b/i;
+const BASE_TAG_RE = /<base\b(?:[^>"']+|"[^"]*"|'[^']*')*>/gi;
+const TAG_ATTRS_SRC = '(?:[^>"\']+|"[^"]*"|\'[^\']*\')*';
 const LEADING_PROLOG_RE = new RegExp(`^(?:\\uFEFF|\\s|<!--[\\s\\S]*?-->|<!doctype\\s+html${TAG_ATTRS_SRC}>)*`, 'i');
 const OPENING_HTML_RE = new RegExp(`^<html\\b(${TAG_ATTRS_SRC})>`, 'i');
 const SPACE_OR_COMMENT_RE = /^(?:\s|<!--[\s\S]*?-->)*/;
@@ -370,7 +371,7 @@ export function buildSandboxDocument(source: string, options: SandboxBuildOption
     }
   }
   const cleaned = String(source || '')
-    .replace(META_HTTP_EQUIV_RE, '')
+    .replace(META_TAG_RE, (tag) => (HTTP_EQUIV_ATTR_RE.test(tag) ? '' : tag))
     .replace(BASE_TAG_RE, '');
 
   const svgCss = options.centerSvg

@@ -163,6 +163,10 @@ export function useWorkbenchBridge(ready: boolean) {
         const next = !state.alertPrefs.keepAwake;
         state.updateAlertPrefs({ keepAwake: next });
         state.showNotice(next ? '已开启任务运行防休眠' : '已关闭防休眠');
+      } else if (action === 'toggle-minimize-to-tray') {
+        const next = !state.alertPrefs.minimizeToTray;
+        state.updateAlertPrefs({ minimizeToTray: next });
+        state.showNotice(next ? '已开启关闭时最小化到托盘' : '已关闭最小化到托盘');
       }
     });
     return () => {
