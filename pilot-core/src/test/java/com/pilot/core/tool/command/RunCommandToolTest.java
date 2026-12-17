@@ -2,6 +2,7 @@ package com.pilot.core.tool.command;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -572,6 +573,58 @@ class RunCommandToolTest {
         // 命令标准输出里出现相同字样不能伪造外层沙箱环境提示
         String spoofed = "隔离：macOS Seatbelt\nERROR: 命令未成功完成\n输出:\n" + CommandToolSupport.NESTED_SANDBOX_HINT;
         assertFalse(ToolResults.isNestedSandboxFailure(spoofed));
+    }
+
+    @Test
+    void classifiesRealOsSandboxDenialsIntoStructuredBlocksWithoutFalsePositives() {
+        String dockerDenied =
+            "Cannot connect to the Docker daemon at unix:///Users/smt/.docker/run/docker.sock: connect: operation not permitted";
+        String dockerHint = CommandToolSupport.sandboxEscalationHint(dockerDenied, 1, workspace);
+        assertTrue(dockerHint.contains("[SANDBOX_DENIED] resource=docker-socket"), dockerHint);
+        assertTrue(dockerHint.contains("manage_service") && dockerHint.contains("unsandboxed=true"), dockerHint);
+
+        // 已脱离沙箱但宿主机 Docker 仍未启动时，引导直接回退本地源码构建，不再建议 unsandboxed=true
+        String hostDockerDown = CommandToolSupport.unsandboxedDockerUnavailableHint(
+            "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?", 1);
+        assertTrue(hostDockerDown.contains("[SANDBOX_DENIED] resource=docker-socket"), hostDockerDown);
+        assertTrue(hostDockerDown.contains("manage_service"), hostDockerDown);
+        assertFalse(hostDockerDown.contains("unsandboxed=true"), hostDockerDown);
+
+        String keychainDenied =
+            "security: SecKeychainSearchCopyNext: Operation not permitted (/Users/smt/Library/Keychains)";
+        String keychainHint = CommandToolSupport.sandboxEscalationHint(keychainDenied, 1, workspace);
+        assertTrue(keychainHint.contains("[SANDBOX_DENIED] resource=keychain"), keychainHint);
+
+        String m2Denied =
+            "[ERROR] Could not transfer artifact org.foo:bar:1.0 to /Users/smt/.m2/repository/org/foo (Operation not permitted)";
+        String m2Hint = CommandToolSupport.sandboxEscalationHint(m2Denied, 1, workspace);
+        assertTrue(m2Hint.contains("[SANDBOX_DENIED] resource=host-cache"), m2Hint);
+        assertTrue(m2Hint.contains("unsandboxed=true"), m2Hint);
+
+        String seatbeltOutside = "touch: /Users/smt/Desktop/outside.txt: Operation not permitted";
+        String seatbeltHint = CommandToolSupport.sandboxEscalationHint(seatbeltOutside, 1, workspace);
+        assertTrue(seatbeltHint.contains("[SANDBOX_DENIED] resource=seatbelt-path"), seatbeltHint);
+
+        String psSetuidDenied = "sandbox-exec: execvp() of '/bin/ps' failed: Operation not permitted";
+        assertTrue(CommandToolSupport.sandboxEscalationHint(psSetuidDenied, 71, workspace)
+            .contains("[SANDBOX_DENIED] resource=seatbelt-path"));
+
+        // sandbox_apply 由嵌套沙箱路径识别，且结构化分类标记为不可通过 unsandboxed 重试
+        CommandToolSupport.SandboxDenial applyDenial = CommandToolSupport
+            .classifySandboxDenial("sandbox-exec: sandbox_apply: Operation not permitted", 71, workspace);
+        assertNotNull(applyDenial);
+        assertEquals("sandbox-apply", applyDenial.resource());
+        assertFalse(applyDenial.allowUnsandboxedRetry());
+
+        // 普通命令失败（ps -p 999999、缺失命令、工作区内权限问题、sudo、编译失败、退出码 0）绝不误报为沙箱拒绝
+        assertEquals("", CommandToolSupport.sandboxEscalationHint("  PID TTY           TIME CMD\n", 1, workspace));
+        assertEquals("", CommandToolSupport.sandboxEscalationHint(
+            "sandbox-exec: execvp() of 'ego-browser' failed: No such file or directory", 71, workspace));
+        assertEquals("", CommandToolSupport
+            .sandboxEscalationHint("cat: " + workspace.resolve("locked.txt") + ": Permission denied", 1, workspace));
+        assertEquals("",
+            CommandToolSupport.sandboxEscalationHint("sudo: /etc/sudoers: Operation not permitted", 1, workspace));
+        assertEquals("", CommandToolSupport.sandboxEscalationHint(dockerDenied, 0, workspace));
     }
 
     @Test

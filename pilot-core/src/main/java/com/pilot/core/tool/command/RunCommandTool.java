@@ -1356,9 +1356,14 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         if (!sandboxHint.isEmpty()) {
             rendered = sandboxHint + "\n" + rendered;
         } else if (!unsandboxed) {
-            String escalationHint = CommandToolSupport.sandboxEscalationHint(commandTasks, task);
+            String escalationHint = CommandToolSupport.sandboxEscalationHint(commandTasks, task, paths.root());
             if (!escalationHint.isEmpty()) {
                 rendered = escalationHint + "\n" + rendered;
+            }
+        } else {
+            String dockerFallback = CommandToolSupport.unsandboxedDockerUnavailableHint(commandTasks, task);
+            if (!dockerFallback.isEmpty()) {
+                rendered = dockerFallback + "\n" + rendered;
             }
         }
         rendered += formatCompletedOutput(taskId);
@@ -1601,7 +1606,7 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             }
             long latencyMs = Math.max(0L, (System.nanoTime() - startedAt) / 1_000_000L);
             String rendered = render(String.join(" ", displayTokens), command, finished ? exitCode(process) : -1,
-                latencyMs, text, unsandboxed);
+                latencyMs, text, unsandboxed, paths.root());
             rendered = launch.label() + "\n工作目录: " + workdir + "\n" + rendered;
             return finished ? rendered : "ERROR: 命令超时（" + (timeoutMs / 1000) + " 秒）已被终止\n" + rendered;
         } finally {
@@ -1702,16 +1707,21 @@ public final class RunCommandTool implements Tool, ProducesCheck {
     }
 
     private static String render(String displayCommand, List<String> actual, int exitCode, long latencyMs,
-        String output, boolean unsandboxed) {
+        String output, boolean unsandboxed, Path workspace) {
         StringBuilder out = new StringBuilder();
         if (exitCode != 0) {
             String sandboxHint = CommandToolSupport.nestedSandboxHint(output, exitCode);
             if (!sandboxHint.isEmpty()) {
                 out.append(sandboxHint).append('\n');
             } else if (!unsandboxed) {
-                String escalationHint = CommandToolSupport.sandboxEscalationHint(output, exitCode);
+                String escalationHint = CommandToolSupport.sandboxEscalationHint(output, exitCode, workspace);
                 if (!escalationHint.isEmpty()) {
                     out.append(escalationHint).append('\n');
+                }
+            } else {
+                String dockerFallback = CommandToolSupport.unsandboxedDockerUnavailableHint(output, exitCode);
+                if (!dockerFallback.isEmpty()) {
+                    out.append(dockerFallback).append('\n');
                 }
             }
         }

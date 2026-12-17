@@ -15,6 +15,9 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import com.pilot.core.quality.VerificationCheck;
 import com.pilot.core.tool.ToolResults;
 import com.pilot.core.util.Sha256;
@@ -23,6 +26,7 @@ import com.pilot.core.verify.VerifyCoordinator;
 
 /** 进程状态来自任务记录。测试输出只能否决有冲突的通过记录，不能把失败进程改判成功。 */
 final class CommandToolSupport {
+    private static final Logger LOG = LoggerFactory.getLogger(CommandToolSupport.class);
     static final Pattern SECRET_KEY = Pattern.compile("(?i)(key|token|secret|password|credential|passwd)");
     private static final Pattern TASK_ID = Pattern.compile("(?m)^任务ID: ([A-Za-z0-9_-]+)$");
     private static final Pattern STATUS = Pattern.compile("(?m)^状态: ([A-Z_]+)$");
@@ -38,18 +42,55 @@ final class CommandToolSupport {
     private static final Pattern TEST_REPORT_FAIL_ATTR = Pattern.compile("(?:failures|errors)=\"[1-9][0-9]*\"");
     private static final Pattern CONSOLE_TEST_FAILURE = Pattern.compile(
         "(?i)(?:surefire-reports|failsafe-reports|\\[ERROR\\]\\s+(?:Failures|Errors):|Failures:\\s*[1-9]|Errors:\\s*[1-9])");
-    static final String NESTED_SANDBOX_HINT =
-        ToolResults.NESTED_SANDBOX_HINT_PREFIX + "（当前命令已在系统沙箱内运行，macOS Seatbelt / Linux bwrap 禁止在沙箱内再次创建子沙箱），"
-            + "这属于外层沙箱环境限制而非业务代码缺陷。请优先运行与本次改动直接相关的定向单测并明确区分环境限制，不要反复排查无关的沙箱隔离测试。";
-    static final String SANDBOX_ESCALATION_HINT = "[沙箱提示] 该命令在 OS 沙箱内因系统目录或全局路径写入受限而失败。如果这是用户需要的系统工具或全局包安装，"
-        + "可重新调用 run_command 并传入 unsandboxed=true 与 escalation_reason，向用户弹窗申请仅本条命令临时脱离 OS 沙箱在宿主机执行。";
+    static final String NESTED_SANDBOX_HINT = ToolResults.NESTED_SANDBOX_HINT_PREFIX
+        + " [SANDBOX_DENIED] resource=sandbox-apply" + "（当前命令已在系统沙箱内运行，macOS Seatbelt / Linux bwrap 禁止在沙箱内再次创建子沙箱），"
+        + "这属于外层沙箱环境限制而非业务代码缺陷。请优先运行与本次改动直接相关的定向单测并明确区分环境限制，不要反复排查无关的沙箱隔离测试。";
+    static final String SANDBOX_DENIED_TAG = "[SANDBOX_DENIED]";
     private static final Pattern SANDBOX_DENIAL_ERR =
         Pattern.compile("(?i)(?:operation not permitted|read-only file system|\\beacces\\b|\\beperm\\b|\\berofs\\b|"
-            + "permission denied|access is denied|拒绝访问|不允许的操作)");
+            + "permission denied|access is denied|accessdeniedexception|拒绝访问|不允许的操作)");
+    private static final Pattern CACHE_WRITE_ERR =
+        Pattern.compile("(?i)(?:could not create directory|failed to create directory|unable to create directory|"
+            + "cannot create directory|could not lock|cannot write to|could not transfer artifact)");
+    private static final Pattern DOCKER_SOCKET_TARGET =
+        Pattern.compile("(?i)(?:docker\\.sock|dockerdesktoplinuxengine|pipe/docker_engine)");
+    private static final Pattern DOCKER_DAEMON_ERR = Pattern.compile(
+        "(?i)(?:cannot connect to the docker daemon|got permission denied while trying to connect to the docker daemon|"
+            + "failed to connect to the docker api|error during connect:.*docker|is the docker daemon running|"
+            + "dial unix [^\\s]*docker\\.sock)");
+    private static final Pattern DOCKER_CONNECT_ERR = Pattern
+        .compile("(?i)(?:operation not permitted|permission denied|access is denied|cannot connect|failed to connect|"
+            + "connect:|dial unix|no such file or directory|cannot find the file|\\beperm\\b|\\beacces\\b)");
+    private static final Pattern KEYCHAIN_CONTEXT = Pattern
+        .compile("(?i)(?:library/keychains|seckeychain|com\\.apple\\.securityserver|errsecauthfailed|\\bkeychain\\b)");
+    private static final Pattern KEYCHAIN_DENIAL = Pattern
+        .compile("(?i)(?:operation not permitted|permission denied|not allowed|authorization failed|denied|\\beperm\\b|"
+            + "\\beacces\\b|errsecauthfailed)");
+    private static final Pattern HOST_CACHE_CONTEXT =
+        Pattern.compile("(?i)(?:[/\\\\]\\.m2(?:[/\\\\]|\\b)|\\.m2/repository|[/\\\\]\\.gradle(?:[/\\\\]|\\b)|"
+            + "[/\\\\]\\.npm(?:[/\\\\]|\\b)|[/\\\\]\\.cargo(?:[/\\\\]|\\b)|[/\\\\]\\.nuget(?:[/\\\\]|\\b)|"
+            + "library/caches|[/\\\\]\\.cache[/\\\\])");
     private static final Pattern HOST_INSTALL_CONTEXT = Pattern
         .compile("(?i)(?:/opt/homebrew|/usr/local|/usr/lib|/usr/bin|/library|\\\\appdata\\\\|program files|programdata|"
             + "site-packages|homebrew|cellar|caskroom|\\bbrew\\b|npm err!|\\bpnpm\\b|\\byarn\\b|\\bwinget\\b|"
             + "\\bchoco\\b|\\bscoop\\b|\\bpipx\\b|\\bdpkg\\b|\\bapt\\b|\\.cargo/bin|go/bin|--global|\\s-g\\b)");
+    private static final Pattern EXPLICIT_SANDBOX_EXEC_DENIAL =
+        Pattern.compile("(?i)(?:sandbox-exec:\\s*execvp\\(\\)\\s+of\\s+.+?failed:\\s*operation not permitted|"
+            + "deny\\(1\\)\\s+(?:file-|mach-lookup|network-)|\\bbwrap:.*(?:operation not permitted|permission denied|"
+            + "read-only file system)|pilot-sandbox:.*(?:access is denied|denied|not permitted))");
+    private static final Pattern ALWAYS_EXTERNAL_HOST_PATH =
+        Pattern.compile("(?i)(?:[/\\\\]\\.(?:ssh|aws|gnupg|kube|docker|pilot)(?:[/\\\\]|\\b)|"
+            + "(?:^|[\\s'\"(:=])(?:/etc/|/private/var/run/|/var/run/|/system/|/library/|[a-z]:\\\\windows\\\\|"
+            + "[a-z]:\\\\programdata\\\\))");
+    private static final Pattern ABS_HOST_PATH =
+        Pattern.compile("(?:^|[\\s'\"(:=])(/(?:Users|home|opt|var|etc|Library|System|private/var)/[^\\s'\":;,)\\]]+|"
+            + "[A-Za-z]:\\\\(?:Users|Windows|ProgramData|Program Files)[^\\s'\";,)\\]]+)");
+
+    record SandboxDenial(String resource, String summary, String nextStep, boolean allowUnsandboxedRetry) {
+        String formatBlock() {
+            return SANDBOX_DENIED_TAG + " resource=" + resource + "\n原因: " + summary + "\n建议: " + nextStep;
+        }
+    }
 
     private CommandToolSupport() {
     }
@@ -167,30 +208,170 @@ final class CommandToolSupport {
         return nestedSandboxHint(tasks, task, null);
     }
 
-    /** 沙箱内命令因系统/全局目录只读或权限受限失败时，提示模型可携带 unsandboxed=true 向用户发起单次出沙箱审批。 */
+    /** 区分真实 OS 沙箱拒绝（Docker socket、Keychain、构建缓存、系统安装目录、工作区外路径或嵌套 sandbox_apply）与普通命令失败。 */
+    static SandboxDenial classifySandboxDenial(String output, Integer exitCode) {
+        return classifySandboxDenial(output, exitCode, null);
+    }
+
+    static SandboxDenial classifySandboxDenial(String output, Integer exitCode, Path workspace) {
+        if (output == null || output.isBlank() || exitCode == null || exitCode == 0) {
+            return null;
+        }
+        String lower = output.toLowerCase(Locale.ROOT);
+        if (isPrivilegeEscalationFailure(lower) || isMissingExecutableFailure(lower)) {
+            return null;
+        }
+        if (!nestedSandboxHint(output, exitCode).isEmpty()) {
+            return new SandboxDenial("sandbox-apply", "当前进程已在 OS 沙箱内，系统禁止嵌套创建子沙箱（sandbox_apply / bwrap namespace）",
+                "不要反复重试嵌套沙箱命令；改跑与改动直接相关的定向单测或本地非嵌套流程。", false);
+        }
+        if (isDockerSocketDenial(output)) {
+            return new SandboxDenial("docker-socket", "OS 沙箱拦截或当前环境无法连接 Docker 守护进程套接字（docker.sock）",
+                "不要反复重试 docker 命令；立即回退到本地源码构建并通过 manage_service 按依赖顺序启动服务。"
+                    + "如用户明确要求运行 Docker 容器，仅可尝试一次 run_command(unsandboxed=true, escalation_reason=\"访问宿主机 Docker socket\")（需用户审批）。",
+                true);
+        }
+        if (KEYCHAIN_CONTEXT.matcher(output).find() && KEYCHAIN_DENIAL.matcher(output).find()) {
+            return new SandboxDenial("keychain", "OS 沙箱阻止访问宿主机钥匙串/系统凭据库（Library/Keychains）",
+                "不要在沙箱内反复重试；请改用本地环境变量或免钥匙串配置，确需宿主机钥匙串认证时再仅重试一次 "
+                    + "run_command(unsandboxed=true, escalation_reason=\"访问宿主机 Keychain 凭据\")（需用户审批）。",
+                true);
+        }
+        boolean hasDenialErr = SANDBOX_DENIAL_ERR.matcher(output).find();
+        if (HOST_CACHE_CONTEXT.matcher(output).find() && (hasDenialErr || CACHE_WRITE_ERR.matcher(output).find())) {
+            return new SandboxDenial("host-cache",
+                "OS 沙箱阻止写入宿主机本地构建缓存（如 ~/.m2/repository、~/.npm 或 ~/.cargo，可能处于只读沙箱或缓存指向工作区外）",
+                "不要原样重试；可优先使用离线模式（如 mvn -o）或将仓库指到工作区内（如 -Dmaven.repo.local=.m2），"
+                    + "或仅重试一次 run_command(unsandboxed=true, escalation_reason=\"写入宿主机本地构建缓存\")（需用户审批）。",
+                true);
+        }
+        if (hasDenialErr && HOST_INSTALL_CONTEXT.matcher(output).find()) {
+            return new SandboxDenial("host-install", "OS 沙箱阻止写入宿主机系统目录或全局工具路径", "不要在沙箱内重复安装；如为用户需要的系统工具或全局包，请仅重试一次 "
+                + "run_command(unsandboxed=true, escalation_reason=\"安装宿主机全局工具或依赖\")（需用户审批），否则改用工作区本地依赖。", true);
+        }
+        if (EXPLICIT_SANDBOX_EXEC_DENIAL.matcher(output).find()
+            || (hasDenialErr && hasExternalHostPath(output, workspace))) {
+            return new SandboxDenial("seatbelt-path", "OS 沙箱拦截了对工作区外宿主路径或受限系统能力的访问",
+                "不要在沙箱内反复重试同一访问；优先改用工作区内路径或本地替代方案，确需访问宿主机路径时再仅重试一次 "
+                    + "run_command(unsandboxed=true, escalation_reason=\"访问工作区外宿主路径\")（需用户审批）。",
+                true);
+        }
+        return null;
+    }
+
+    /** 沙箱内命令被 OS 沙箱明确拒绝时，返回结构化 [SANDBOX_DENIED] 诊断块与可执行下一步，避免盲目循环重试。 */
     static String sandboxEscalationHint(String output, Integer exitCode) {
+        return sandboxEscalationHint(output, exitCode, null);
+    }
+
+    static String sandboxEscalationHint(String output, Integer exitCode, Path workspace) {
         if (output == null || output.isBlank() || exitCode == null || exitCode == 0) {
             return "";
         }
         if (!nestedSandboxHint(output, exitCode).isEmpty()) {
             return "";
         }
-        // 绝不对提权命令（sudo/su/doas/pkexec/runas）提示脱离沙箱重试
-        String lower = output.toLowerCase(Locale.ROOT);
-        if (lower.contains("/sudo:") || lower.contains(": sudo:") || lower.contains("/doas:")
-            || lower.contains("/pkexec:") || lower.contains("/su:")) {
-            return "";
-        }
-        return SANDBOX_DENIAL_ERR.matcher(output).find() && HOST_INSTALL_CONTEXT.matcher(output).find()
-            ? SANDBOX_ESCALATION_HINT : "";
+        SandboxDenial denial = classifySandboxDenial(output, exitCode, workspace);
+        return denial == null ? "" : denial.formatBlock();
     }
 
     static String sandboxEscalationHint(CommandTaskManager tasks, CommandTaskManager.Task task) {
+        return sandboxEscalationHint(tasks, task, null);
+    }
+
+    static String sandboxEscalationHint(CommandTaskManager tasks, CommandTaskManager.Task task, Path workspace) {
         if (tasks == null || task == null || running(task) || CommandTaskStatus.COMPLETED.is(task.status())) {
             return "";
         }
         LogTail tail = readLogTail(tasks, task, null, SANDBOX_LOG_TAIL_CHARS);
-        return tail == null ? "" : sandboxEscalationHint(tail.text(), task.exitCode());
+        return tail == null ? "" : sandboxEscalationHint(tail.text(), task.exitCode(), workspace);
+    }
+
+    /** 即使命令已脱离沙箱，宿主机 Docker 守护进程仍不可用时也直接引导回退到本地源码构建，防止死循环重试 docker。 */
+    static String unsandboxedDockerUnavailableHint(String output, Integer exitCode) {
+        if (output == null || output.isBlank() || exitCode == null || exitCode == 0) {
+            return "";
+        }
+        if (!isDockerSocketDenial(output)) {
+            return "";
+        }
+        return SANDBOX_DENIED_TAG + " resource=docker-socket\n" + "原因: 宿主机 Docker 守护进程未运行或 docker.sock 不可达\n"
+            + "建议: 不要再重试 docker 命令；请立即回退到本地源码构建并用 manage_service 按依赖顺序启动服务。";
+    }
+
+    static String unsandboxedDockerUnavailableHint(CommandTaskManager tasks, CommandTaskManager.Task task) {
+        if (tasks == null || task == null || running(task) || CommandTaskStatus.COMPLETED.is(task.status())) {
+            return "";
+        }
+        LogTail tail = readLogTail(tasks, task, null, SANDBOX_LOG_TAIL_CHARS);
+        return tail == null ? "" : unsandboxedDockerUnavailableHint(tail.text(), task.exitCode());
+    }
+
+    private static boolean isPrivilegeEscalationFailure(String lower) {
+        return lower.contains("/sudo:") || lower.contains(": sudo:") || lower.startsWith("sudo:")
+            || lower.contains("\nsudo:") || lower.contains("/doas:") || lower.contains("/pkexec:")
+            || lower.contains("/su:");
+    }
+
+    private static boolean isMissingExecutableFailure(String lower) {
+        boolean execvpMissing = lower.contains("execvp() of") && lower.contains("no such file or directory");
+        return execvpMissing || lower.contains("command not found")
+            || lower.contains("is not recognized as an internal or external command");
+    }
+
+    private static boolean isDockerSocketDenial(String output) {
+        if (DOCKER_DAEMON_ERR.matcher(output).find()) {
+            return true;
+        }
+        return DOCKER_SOCKET_TARGET.matcher(output).find() && DOCKER_CONNECT_ERR.matcher(output).find();
+    }
+
+    private static boolean hasExternalHostPath(String output, Path workspace) {
+        if (ALWAYS_EXTERNAL_HOST_PATH.matcher(output).find()) {
+            return true;
+        }
+        List<String> wsPrefixes = workspacePrefixes(workspace);
+        Matcher matcher = ABS_HOST_PATH.matcher(output);
+        while (matcher.find()) {
+            String candidateNorm = matcher.group(1).replace('\\', '/');
+            if (!isInsideAnyPrefix(candidateNorm, wsPrefixes)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static List<String> workspacePrefixes(Path workspace) {
+        if (workspace == null) {
+            return List.of();
+        }
+        List<String> prefixes = new ArrayList<>(2);
+        Path normalized = workspace.toAbsolutePath().normalize();
+        prefixes.add(stripTrailingSlash(normalized.toString().replace('\\', '/')));
+        try {
+            if (Files.exists(normalized)) {
+                String real = stripTrailingSlash(normalized.toRealPath().toString().replace('\\', '/'));
+                if (!prefixes.contains(real)) {
+                    prefixes.add(real);
+                }
+            }
+        } catch (IOException e) {
+            LOG.debug("规范化工作区路径失败 ({}): {}", normalized, e.getMessage());
+        }
+        return prefixes;
+    }
+
+    private static String stripTrailingSlash(String text) {
+        return text.endsWith("/") && text.length() > 1 ? text.substring(0, text.length() - 1) : text;
+    }
+
+    private static boolean isInsideAnyPrefix(String path, List<String> prefixes) {
+        for (String prefix : prefixes) {
+            if (path.equals(prefix) || path.startsWith(prefix + "/")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** 收集敏感环境变量值（按长度降序去重），供流式与同步输出脱敏共享。 */

@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
@@ -1002,14 +1003,51 @@ public final class OsSandbox {
         }
         Path home = Path.of(System.getProperty("user.home", ""));
         if (!home.toString().isBlank()) {
-            for (String cache : CACHE_DIRS) {
-                roots.add(real(home.resolve(cache)));
-            }
-            if (family == Family.MAC) {
-                roots.add(real(home.resolve("Library/Caches")));
-            }
+            addBuildCacheRoots(roots, real(home), family);
         }
         return List.copyOf(roots);
+    }
+
+    private static void addBuildCacheRoots(Set<Path> roots, Path realHome, Family family) {
+        for (String cache : CACHE_DIRS) {
+            roots.add(real(realHome.resolve(cache)));
+        }
+        Path m2Repo = realHome.resolve(".m2").resolve("repository");
+        if (Files.isSymbolicLink(m2Repo) || Files.exists(m2Repo)) {
+            Path realRepo = real(m2Repo);
+            if (!realRepo.startsWith(real(realHome.resolve(".m2")))) {
+                roots.add(realRepo);
+            }
+        }
+        if (family == Family.MAC) {
+            roots.add(real(realHome.resolve("Library/Caches")));
+        }
+        for (String envKey : List.of("MAVEN_REPO", "GRADLE_USER_HOME", "NPM_CONFIG_CACHE", "CARGO_HOME")) {
+            addEnvCacheRoot(roots, System.getenv(envKey), realHome);
+        }
+    }
+
+    private static void addEnvCacheRoot(Set<Path> roots, String rawPath, Path realHome) {
+        if (rawPath == null || rawPath.isBlank()) {
+            return;
+        }
+        Path candidate;
+        try {
+            candidate = real(Path.of(rawPath.strip()));
+        } catch (InvalidPathException e) {
+            LOG.debug("跳过非法构建缓存环境变量路径 ({}): {}", rawPath, e.getMessage());
+            return;
+        }
+        if (!Files.isDirectory(candidate) || candidate.equals(realHome) || candidate.getNameCount() < 2) {
+            return;
+        }
+        for (String sensitive : SENSITIVE_HOME_SUBPATHS) {
+            Path denied = real(realHome.resolve(sensitive));
+            if (candidate.startsWith(denied) || denied.startsWith(candidate)) {
+                return;
+            }
+        }
+        roots.add(candidate);
     }
 
     static List<Path> protectedWrites(Path workspace) {

@@ -838,6 +838,33 @@ class OsSandboxTest {
         }
     }
 
+    @Test
+    void writableRootsIncludeMavenNpmCargoCachesAndResolveSymlinkedM2Repository() throws Exception {
+        Path fakeHome = Files.createDirectories(workspace.resolve("cache-home")).toRealPath();
+        Path m2Dir = Files.createDirectories(fakeHome.resolve(".m2"));
+        Path externalRepo = Files.createDirectories(workspace.resolve("external-m2-repo")).toRealPath();
+        boolean linked;
+        try {
+            Files.createSymbolicLink(m2Dir.resolve("repository"), externalRepo);
+            linked = true;
+        } catch (UnsupportedOperationException | SecurityException | IOException e) {
+            linked = false;
+        }
+        String previousHome = System.getProperty("user.home");
+        System.setProperty("user.home", fakeHome.toString());
+        try {
+            List<Path> roots = OsSandbox.writableRoots(workspace.toRealPath(), OsSandbox.Family.MAC, List.of());
+            assertTrue(roots.contains(fakeHome.resolve(".m2")), roots.toString());
+            assertTrue(roots.contains(fakeHome.resolve(".npm")), roots.toString());
+            assertTrue(roots.contains(fakeHome.resolve(".cargo")), roots.toString());
+            if (linked) {
+                assertTrue(roots.contains(externalRepo), "符号链接指向工作区外仓库时应放行真实目标目录：" + roots);
+            }
+        } finally {
+            restoreProperty("user.home", previousHome);
+        }
+    }
+
     private static String escaped(Path path) {
         return path.toString().replace("\\", "\\\\").replace("\"", "\\\"");
     }
