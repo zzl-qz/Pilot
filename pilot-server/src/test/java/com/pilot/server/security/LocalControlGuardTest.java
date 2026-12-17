@@ -131,4 +131,28 @@ class LocalControlGuardTest {
         assertEquals(204, exchangeRes.getStatus());
         assertTrue(exchangeRes.getHeader("Set-Cookie").contains(LocalControlGuard.COOKIE_NAME + "=" + guard.token()));
     }
+
+    @Test
+    void duplicateLocalControlCookiesAcceptValidTokenAndRejectAllStale() throws Exception {
+        LocalControlGuard guard = new LocalControlGuard(true, false);
+        RemoteAccessFilter filter = new RemoteAccessFilter(localProps(), audit(), guard);
+
+        MockHttpServletRequest withValidSecond = new MockHttpServletRequest("POST", "/api/settings/model/models");
+        withValidSecond.setRemoteAddr("127.0.0.1");
+        withValidSecond.addHeader("Host", "127.0.0.1:9999");
+        withValidSecond.setCookies(new MockCookie(LocalControlGuard.COOKIE_NAME, "stale-old-token"),
+            new MockCookie(LocalControlGuard.COOKIE_NAME, guard.token()));
+        MockHttpServletResponse validRes = new MockHttpServletResponse();
+        filter.doFilter(withValidSecond, validRes, new MockFilterChain());
+        assertEquals(200, validRes.getStatus(), "存在旧同名 Cookie 时，后续有效令牌仍应放行");
+
+        MockHttpServletRequest allStale = new MockHttpServletRequest("POST", "/api/settings/model/models");
+        allStale.setRemoteAddr("127.0.0.1");
+        allStale.addHeader("Host", "127.0.0.1:9999");
+        allStale.setCookies(new MockCookie(LocalControlGuard.COOKIE_NAME, "stale-one"),
+            new MockCookie(LocalControlGuard.COOKIE_NAME, "stale-two"));
+        MockHttpServletResponse staleRes = new MockHttpServletResponse();
+        filter.doFilter(allStale, staleRes, new MockFilterChain());
+        assertEquals(403, staleRes.getStatus(), "全部为失效令牌时仍必须 403");
+    }
 }

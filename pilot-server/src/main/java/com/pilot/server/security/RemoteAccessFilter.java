@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Predicate;
 
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -358,9 +359,9 @@ public class RemoteAccessFilter extends OncePerRequestFilter {
                     STATIC_COOKIE_SECONDS);
             }
         } else if (LocalControlGuard.isProtectedMutation(request.getMethod(), path)) {
-            String guardCookie = cookie(request, LocalControlGuard.COOKIE_NAME);
             String guardHeader = request.getHeader(LocalControlGuard.HEADER_NAME);
-            if (!localGuard.matches(guardCookie) && !localGuard.matches(guardHeader)) {
+            if (!anyCookieMatches(request, LocalControlGuard.COOKIE_NAME, localGuard::matches)
+                && !localGuard.matches(guardHeader)) {
                 deny(response, remote, request, AccessControl.Decision.reject(403,
                     "敏感权限控制接口需要有效的工作台会话令牌（请从 Pilot 工作台操作，或携带 " + LocalControlGuard.HEADER_NAME + "）"), candidate);
                 return false;
@@ -419,6 +420,21 @@ public class RemoteAccessFilter extends OncePerRequestFilter {
             }
         }
         return null;
+    }
+
+    /** 浏览器/WebView 偶尔会同时携带旧域 Cookie 与新主机 Cookie，逐一比对避免旧值遮蔽有效令牌。 */
+    private static boolean anyCookieMatches(HttpServletRequest request, String name, Predicate<String> matcher) {
+        jakarta.servlet.http.Cookie[] cookies = request.getCookies();
+        if (cookies == null) {
+            return false;
+        }
+        for (jakarta.servlet.http.Cookie item : cookies) {
+            if (name.equals(item.getName()) && item.getValue() != null && !item.getValue().isBlank()
+                && matcher.test(item.getValue())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void deny(HttpServletResponse response, String remote, HttpServletRequest request,
