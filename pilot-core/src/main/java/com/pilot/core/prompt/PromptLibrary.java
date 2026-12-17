@@ -257,13 +257,14 @@ public final class PromptLibrary {
         }
         List<String> clauses = new ArrayList<>(3);
         if (hasEdit) {
-            clauses.add("已有文件用 `edit_file`（同文件多处必合为单次 `edit_file(edits=[...])`，跨独立文件同轮并行发出）");
+            clauses.add("已有文件直接用 `edit_file` 完成单/多文件改动（同文件多处必合为单次 `edit_file(edits=[...])`，跨独立文件同轮并行发出"
+                + (hasPatch ? "" : "，无需再启用补丁工具") + "）");
         }
         if (hasCreate) {
             clauses.add("新建文件用 `create_file`");
         }
         if (hasPatch) {
-            clauses.add("跨文件批量改可用 `apply_patch`");
+            clauses.add("按补丁格式改文件可用 `apply_patch`");
         }
         lines.add("- **改与写**：" + String.join("，", clauses) + "。");
     }
@@ -290,8 +291,7 @@ public final class PromptLibrary {
             lines.add("- **进度**：≥3 步的复杂任务用 `update_plan` 同步进度，简单指令免用。");
         }
         if (hasTool(tools, "enable_tools", true)) {
-            lines.add(
-                "- **按需扩展**：Web UI 点击验收用 `browser_agent`，其余扩展（删除/移动文件、补丁、Git、E2E、联网检索等）用 `enable_tools` 检索开启或直调激活。");
+            lines.add("- **按需扩展**：Web UI 点击验收用 `browser_agent`，其余扩展（删除/移动文件、Git、E2E、联网检索等）用 `enable_tools` 检索开启或直调激活。");
         }
         if (hasTool(tools, ToolNames.REQUEST_PLAN_APPROVAL, false)) {
             lines.add("- **计划审批**：当前需先经 `request_plan_approval` 提交含每步 `verification` 的计划获批后再改代码。");

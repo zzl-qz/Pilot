@@ -316,6 +316,7 @@ class PromptLibraryTest {
         assertTrue(rendered.contains("manage_service(action=\"detect\")"), rendered);
         assertTrue(rendered.contains("mvn -B -ntp -DskipTests install -pl <target-modules> -am"), rendered);
         assertTrue(rendered.contains("edit_file(edits=[...])"), rendered);
+        assertTrue(rendered.contains("无需再启用补丁工具"), rendered);
         assertTrue(rendered.contains("mvn -pl <module> test -Dtest=<TargetTestClass>"), rendered);
         assertTrue(rendered.contains("docker compose") && rendered.contains("本地源码构建"), rendered);
         assertTrue(rendered.contains("ask_user") && rendered.contains("(Recommended)"), rendered);

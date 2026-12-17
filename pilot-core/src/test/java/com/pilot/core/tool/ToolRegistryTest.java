@@ -18,6 +18,7 @@ import org.junit.jupiter.api.io.TempDir;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.model.ToolDefinition;
 import com.pilot.core.permission.PermissionRuleStore;
+import com.pilot.core.prompt.PromptLibrary;
 import com.pilot.core.tool.agent.EnableToolsTool;
 
 class ToolRegistryTest {
@@ -369,6 +370,11 @@ class ToolRegistryTest {
         assertTrue(catalog.contains("- apply_patch："), catalog);
         assertTrue(catalog.contains("- delete_file："), catalog);
         assertTrue(catalog.contains("- run_e2e_spec："), catalog);
+        assertFalse(new EnableToolsTool(session).description().contains("apply_patch"),
+            "enable_tools 核心描述不应主动诱导模型从 edit_file 切到 apply_patch");
+        String applyPatchFirstLine =
+            PromptLibrary.classpathOnly().get("tools/apply_patch").lines().findFirst().orElse("");
+        assertTrue(applyPatchFirstLine.contains("已有 edit_file 时通常无需启用"), applyPatchFirstLine);
     }
 
     private static Tool tool(String name, String description, Availability availability) {
