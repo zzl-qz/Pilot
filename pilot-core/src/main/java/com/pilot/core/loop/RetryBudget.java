@@ -183,17 +183,19 @@ public final class RetryBudget {
                 clip(reason) + "（重试总时长已达上限 " + (settings.maxElapsedMs() / 1000) + " 秒）");
         }
         if (retryAfterMs > 0) {
-            long hintCap = effectiveTier == Tier.RATE_LIMIT ? MAX_RETRY_AFTER_HINT_MS
+            boolean strictRateLimit = effectiveTier == Tier.RATE_LIMIT;
+            long hintCap = strictRateLimit ? MAX_RETRY_AFTER_HINT_MS
                 : consecutiveFailures <= 1 ? MAX_SERVER_ERROR_RETRY_AFTER_FIRST_MS : MAX_SERVER_ERROR_RETRY_AFTER_MS;
-            if (retryAfterMs > hintCap || (remaining > 0 && retryAfterMs > remaining)) {
+            if (strictRateLimit && (retryAfterMs > hintCap || (remaining > 0 && retryAfterMs > remaining))) {
                 return new Decision(false, attempts, 0, elapsed, remaining, false,
                     clip(reason) + "（服务端要求冷却 " + retryAfterMs + " 毫秒，超过可用等待时间）");
             }
-            // 服务端给出了最早可重试时间，抖动只能往后加，避免收到相同提示的客户端同步重发。
-            long spread = effectiveTier == Tier.RATE_LIMIT || effectiveTier == Tier.SERVER_ERROR
-                ? Math.min(1_000L, retryAfterMs / 10) : 0;
+            // 429 限流严格遵守服务端最早可重试时间；5xx 网关故障常见粗粒度 Retry-After（如 60s），按上限封顶后继续重试，避免单次抖动 0 秒中断。
+            long effectiveHint = strictRateLimit ? retryAfterMs : Math.min(hintCap, retryAfterMs);
+            long spread =
+                strictRateLimit || effectiveTier == Tier.SERVER_ERROR ? Math.min(1_000L, effectiveHint / 10) : 0;
             long jitter = spread == 0 ? 0 : (long)(spread * Math.clamp(random.getAsDouble(), 0.0, 1.0));
-            delay = Math.max(delay, Math.min(hintCap, retryAfterMs + jitter));
+            delay = Math.max(delay, Math.min(hintCap, effectiveHint + jitter));
         }
         // 最后一次可用预算不足以覆盖完整等待时，缩短等待，避免「等完就超预算」
         long bounded = remaining > 0 ? Math.min(delay, remaining) : delay;

@@ -147,9 +147,31 @@ class RetryBudgetTest {
         assertFalse(hugeHint.retry(), "超过 120 秒等待上限时停止，不能提早重发");
 
         RetryBudget serverHint = budget(new RetryBudget.Settings(10, 600_000, 1_000, 30_000, 0), clock, 1.0);
-        assertEquals(15_000L, serverHint.afterFailure("HTTP 504", RetryBudget.Tier.SERVER_ERROR, 15_000L).delayMs());
-        assertEquals(30_000L, serverHint.afterFailure("HTTP 504", RetryBudget.Tier.SERVER_ERROR, 30_000L).delayMs());
-        assertFalse(serverHint.afterFailure("HTTP 504", RetryBudget.Tier.SERVER_ERROR, 120_000L).retry());
+        RetryBudget.Decision first502 = serverHint.afterFailure("HTTP 502", RetryBudget.Tier.SERVER_ERROR, 60_000L);
+        assertTrue(first502.retry(), "5xx 首次带 60s 冷却提示应按 15s 封顶重试，不能 0 次重试即中断");
+        assertEquals(15_000L, first502.delayMs());
+        RetryBudget.Decision second504 = serverHint.afterFailure("HTTP 504", RetryBudget.Tier.SERVER_ERROR, 60_000L);
+        assertTrue(second504.retry());
+        assertEquals(30_000L, second504.delayMs());
+        RetryBudget.Decision third504 = serverHint.afterFailure("HTTP 504", RetryBudget.Tier.SERVER_ERROR, 120_000L);
+        assertTrue(third504.retry(), "5xx 超大 Retry-After 应封顶到 30s 继续重试");
+        assertEquals(30_000L, third504.delayMs());
+    }
+
+    @Test
+    void capsServerErrorRetryAfterEvenWhenHintExceedsRemainingBudget() {
+        AtomicLong clock = new AtomicLong();
+        RetryBudget serverBudget = budget(new RetryBudget.Settings(5, 10_000, 1_000, 30_000, 0), clock, 0.5);
+        // 5xx 带 60s Retry-After 但剩余总预算仅 10s：按剩余预算缩短等待并尝试重试，而非 0 秒直接放弃
+        RetryBudget.Decision first = serverBudget.afterFailure("HTTP 502", RetryBudget.Tier.SERVER_ERROR, 60_000L);
+        assertTrue(first.retry());
+        assertEquals(10_000L, first.delayMs());
+
+        // 5xx 短 Retry-After 仍在上限内时保留前向抖动
+        RetryBudget shortHint = budget(new RetryBudget.Settings(5, 60_000, 1_000, 30_000, 0), clock, 0.5);
+        RetryBudget.Decision hinted = shortHint.afterFailure("HTTP 503", RetryBudget.Tier.SERVER_ERROR, 5_000L);
+        assertTrue(hinted.retry());
+        assertEquals(5_250L, hinted.delayMs());
     }
 
     @Test
