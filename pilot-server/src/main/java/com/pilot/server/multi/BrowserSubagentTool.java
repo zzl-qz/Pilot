@@ -5,14 +5,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayDeque;
-import java.util.ArrayList;
-import java.util.Deque;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Semaphore;
@@ -286,8 +281,10 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
                 recordingStarted = false;
             }
             String message = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
-            String report = "ERROR: 浏览器子代理异常：" + message
-                + buildHostFacts(agentId, browserSessionId, routedModelName, captured) + "\nagent_id: " + agentId;
+            BrowserSubagentHostFacts.Report facts =
+                BrowserSubagentHostFacts.buildReport(agentId, browserSessionId, routedModelName, captured);
+            String report =
+                "ERROR: 浏览器子代理异常：" + message + facts.screenshotSummary() + facts.hostFacts() + "\nagent_id: " + agentId;
             events.accept(new SubagentFinished(agentId, report, false, "RUNTIME_ERROR", false));
             return ToolResult.text(report);
         } finally {
@@ -362,18 +359,21 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
         if (recordingStarted) {
             stopProcessRecording(browserSessionId, agentId, recorder, !captured.isEmpty());
         }
-        String hostFacts = buildHostFacts(agentId, browserSessionId, routedModelName, captured);
+        BrowserSubagentHostFacts.Report facts =
+            BrowserSubagentHostFacts.buildReport(agentId, browserSessionId, routedModelName, captured);
+        String screenshotSummary = facts.screenshotSummary();
+        String hostFacts = facts.hostFacts();
         String closing = SubagentSupport.truncateSummary(sanitizeConclusion(result.finalText()));
         if (result.failed()) {
             String code = result.failureCode() == null ? "UNKNOWN" : result.failureCode();
             boolean authored = SubagentSupport.hasAuthoredConclusion(closing, code);
-            String report = authored ? "[浏览器子代理阶段结算：" + code + "]\n\n" + closing + hostFacts
-                : "ERROR: 浏览器子代理未完成：" + code + hostFacts;
+            String report = authored ? "[浏览器子代理阶段结算：" + code + "]\n\n" + closing + screenshotSummary + hostFacts
+                : "ERROR: 浏览器子代理未完成：" + code + screenshotSummary + hostFacts;
             events.accept(new SubagentFinished(agentId, report, false, code, authored));
             return ToolResult.text(report + "\nagent_id: " + agentId);
         }
         String body = closing.isBlank() ? "浏览器子代理已完成操作。" : closing;
-        String report = body + hostFacts + "\nagent_id: " + agentId;
+        String report = body + screenshotSummary + hostFacts + "\nagent_id: " + agentId;
         events.accept(new SubagentFinished(agentId, report, true, "COMPLETED", false));
         return ToolResult.text(report);
     }
@@ -483,62 +483,7 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
 
     static String buildHostFacts(String agentId, String browserSessionId, String routedModel,
         List<BrowserEvidenceRecord> records) {
-        Set<String> visitedOrigins = new LinkedHashSet<>();
-        Set<String> blockedOrigins = new LinkedHashSet<>();
-        List<String> downloads = new ArrayList<>();
-        List<String> handoffs = new ArrayList<>();
-        Deque<String> recentSteps = new ArrayDeque<>();
-        int consoleErrors = 0;
-        int failedRequests = 0;
-        int screenshotCount = 0;
-        String latestScreenshot = "";
-        String screenshotEvidence = "";
-        String latestRecording = "";
-        for (BrowserEvidenceRecord rec : records) {
-            String tab = rec.tabId().isBlank() ? "?" : rec.tabId();
-            if (!"record".equals(rec.action())) {
-                recentSteps.addLast(tab + "/" + rec.action() + "=" + rec.status());
-                if (recentSteps.size() > 8) {
-                    recentSteps.removeFirst();
-                }
-            }
-            if (!rec.url().isBlank()) {
-                String origin = BrowserCommand.originOf(rec.url());
-                if (origin != null && !origin.isBlank()) {
-                    visitedOrigins.add(origin);
-                }
-            }
-            blockedOrigins.addAll(rec.blockedOrigins());
-            consoleErrors = Math.max(consoleErrors, rec.consoleErrors());
-            failedRequests = Math.max(failedRequests, rec.failedRequests());
-            if (!rec.downloadName().isBlank() || !rec.downloadPath().isBlank()) {
-                String dlLabel = rec.downloadName().isBlank() ? rec.downloadPath() : rec.downloadName();
-                downloads.add(dlLabel + " (" + rec.downloadBytes() + " bytes, status=" + rec.status() + ")");
-            }
-            if ("handoff".equals(rec.action()) || !rec.gateKind().isBlank()) {
-                handoffs.add((rec.gateKind().isBlank() ? rec.action() : rec.gateKind()) + ":" + rec.status());
-            }
-            if (!rec.screenshotPath().isBlank() && Files.isRegularFile(Path.of(rec.screenshotPath()))) {
-                screenshotCount++;
-                latestScreenshot = rec.screenshotPath();
-                screenshotEvidence = rec.id() + " run=" + rec.runId() + " tab=" + tab + " at=" + rec.timestamp()
-                    + " action=" + rec.action() + (rec.gateKind().isBlank() ? "" : " gate=" + rec.gateKind());
-            }
-            if (!rec.recordingPath().isBlank() && Files.isRegularFile(Path.of(rec.recordingPath()))) {
-                latestRecording = rec.recordingPath();
-            }
-        }
-        String modelLabel = routedModel == null || routedModel.isBlank() ? "default" : routedModel.strip();
-        String scope = recentSteps.isEmpty() ? "本轮没有浏览器操作证据，不能据此确认页面表现。"
-            : "ok 仅表示动作已执行。业务结果须核对同一标签的页面变化和相关响应。错误数是各次页面观测的峰值，含预期失败。";
-        return "\n\n<browser_host_facts>\n" + "agent_id: " + agentId + "\n" + "browser_session_id: " + browserSessionId
-            + "\n" + "model: " + modelLabel + "\n" + "steps_recorded: " + records.size() + "\n" + "recent_steps: "
-            + recentSteps + "\n" + "evidence_scope: " + scope + "\n" + "screenshots_saved_in_evidence: "
-            + screenshotCount + "\n" + "latest_screenshot_path: " + latestScreenshot + "\n"
-            + "latest_screenshot_evidence: " + screenshotEvidence + "\n" + "visited_origins: " + visitedOrigins + "\n"
-            + "blocked_origins: " + blockedOrigins + "\n" + "console_errors: " + consoleErrors + "\n"
-            + "failed_requests: " + failedRequests + "\n" + "downloads: " + downloads + "\n" + "handoffs: " + handoffs
-            + "\n" + "recording_path: " + latestRecording + "\n" + "</browser_host_facts>";
+        return BrowserSubagentHostFacts.build(agentId, browserSessionId, routedModel, records);
     }
 
     /** 防止子代理把整页原始 HTML 或 base64 图片直接粘贴进最终结论，污染主代理对话上下文。 */

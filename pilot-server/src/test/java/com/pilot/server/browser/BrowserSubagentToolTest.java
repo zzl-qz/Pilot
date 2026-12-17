@@ -96,6 +96,8 @@ class BrowserSubagentToolTest {
         Path latestShot = Path.of(latestScreenshotLine.substring("latest_screenshot_path: ".length()).strip());
         assertTrue(latestShot.getFileName().toString().endsWith(".jpg"), latestShot.toString());
         assertTrue(Files.isRegularFile(latestShot), latestShot.toString());
+        String summaryBeforeFacts = result.text().substring(0, result.text().indexOf("<browser_host_facts>"));
+        assertTrue(summaryBeforeFacts.contains("截图证据: " + latestShot), result.text());
         assertTrue(result.images().isEmpty(), "主代理上下文不得混入原始页面截图附件（截图保存在证据面板中）");
         assertEquals(1, backend.commands.size(), "evaluate 被禁用后不得发往后端，只有 screenshot 到达后端");
         assertEquals("screenshot", backend.commands.getFirst().get("op"));
@@ -325,6 +327,96 @@ class BrowserSubagentToolTest {
 
         handoffSubagent.execute(Map.of("task", "登录后台"));
         assertTrue(handoffBackend.closedSessions.isEmpty(), "等待用户 handoff 接管时应保留页面打开");
+    }
+
+    @Test
+    void surfacesSavedScreenshotPathsInReturnSummaryAndCapsToLatestThree() throws Exception {
+        Path workspace = Files.createDirectories(temp.resolve("workspace-shots"));
+        BrowserEvidenceService evidence =
+            new BrowserEvidenceService(temp.resolve("evidence-shots"), new ObjectMapper());
+        FakeBackend backend = new FakeBackend();
+        List<SessionEvent> events = new ArrayList<>();
+        AtomicInteger turn = new AtomicInteger();
+        ModelClient client = (request, definitions) -> {
+            int step = turn.getAndIncrement();
+            if (step < 4) {
+                return new ModelResponse("",
+                    List.of(new ToolCall("shot_" + step, "browser", Map.of("action", "screenshot"))));
+            }
+            return new ModelResponse("验证通过，控制台无错误。", List.of());
+        };
+
+        String prevArtifacts = System.getProperty("pilot.artifacts.dir");
+        Path artifactsDir = temp.resolve("artifacts-shots");
+        System.setProperty("pilot.artifacts.dir", artifactsDir.toString());
+        try {
+            BrowserSubagentTool subagent =
+                new BrowserSubagentTool(new BrowserSubagentTool.Dependencies(backend, "ses_shots", "run_shots",
+                    new PathValidator(workspace), client, new PolicyPermissionGate(PermissionMode.ASK),
+                    ApprovalBroker.denyAll(), new AgentLoop.Config(10, 4, "parent"), events::add, () -> false,
+                    SpawnAgentTool.UsageSink.none(), new BrowserHandoffBroker(), evidence));
+
+            ToolResult result = subagent.executeResult(Map.of("task", "完成验收并留截图"));
+            String text = result.text();
+            String beforeFacts = text.substring(0, text.indexOf("<browser_host_facts>"));
+            String surfacedLine = beforeFacts.lines().filter(l -> l.startsWith("截图证据: ")).findFirst().orElse("");
+            assertFalse(surfacedLine.isBlank(), text);
+
+            String[] surfacedPaths = surfacedLine.substring("截图证据: ".length()).split(", ");
+            assertEquals(3, surfacedPaths.length, surfacedLine);
+            for (String rawPath : surfacedPaths) {
+                Path shot = Path.of(rawPath);
+                assertTrue(shot.isAbsolute(), rawPath);
+                assertTrue(shot.startsWith(artifactsDir.toAbsolutePath().normalize()), rawPath);
+                assertTrue(shot.getFileName().toString().startsWith("shot-"), rawPath);
+                assertTrue(shot.getFileName().toString().endsWith(".jpg"), rawPath);
+                assertTrue(Files.isRegularFile(shot), rawPath);
+            }
+            assertTrue(text.contains("screenshots_saved_in_evidence: 4"), text);
+            assertTrue(text.contains("latest_screenshot_path: " + surfacedPaths[2]), text);
+            assertTrue(text.contains("screenshot_paths: [" + String.join(", ", surfacedPaths) + "]"), text);
+            assertTrue(events.stream()
+                .anyMatch(e -> e instanceof SubagentFinished sf && sf.ok() && sf.summary().contains(surfacedLine)));
+        } finally {
+            if (prevArtifacts == null) {
+                System.clearProperty("pilot.artifacts.dir");
+            } else {
+                System.setProperty("pilot.artifacts.dir", prevArtifacts);
+            }
+        }
+    }
+
+    @Test
+    void omitsScreenshotSummaryWhenNoneCapturedAndPreservesOnFailure() throws Exception {
+        Path workspace = Files.createDirectories(temp.resolve("workspace-shot-edges"));
+        ModelClient noShotClient = (request, definitions) -> new ModelResponse("仅文字总结", List.of());
+        BrowserSubagentTool noShotTool =
+            new BrowserSubagentTool(new BrowserSubagentTool.Dependencies(new FakeBackend(), "ses_noshots",
+                "run_noshots", new PathValidator(workspace), noShotClient, new PolicyPermissionGate(PermissionMode.ASK),
+                ApprovalBroker.denyAll(), new AgentLoop.Config(6, 4, "parent"), event -> {
+                }, () -> false, SpawnAgentTool.UsageSink.none(), new BrowserHandoffBroker(), null));
+        String noShotOutput = noShotTool.execute(Map.of("task", "不截图直接结束"));
+        assertFalse(noShotOutput.contains("截图证据:"), noShotOutput);
+
+        // 截图后子代理失败（MODEL_ERROR）时，已落盘截图路径仍应回传
+        AtomicInteger errTurn = new AtomicInteger();
+        ModelClient errorAfterShotClient = (request, definitions) -> {
+            if (errTurn.getAndIncrement() == 0) {
+                return new ModelResponse("", List.of(new ToolCall("s0", "browser", Map.of("action", "screenshot"))));
+            }
+            throw new IllegalStateException("模拟中途异常");
+        };
+        BrowserSubagentTool errorTool = new BrowserSubagentTool(
+            new BrowserSubagentTool.Dependencies(new FakeBackend(), "ses_errshot", "run_errshot",
+                new PathValidator(workspace), errorAfterShotClient, new PolicyPermissionGate(PermissionMode.ASK),
+                ApprovalBroker.denyAll(), new AgentLoop.Config(6, 4, "parent"), event -> {
+                }, () -> false, SpawnAgentTool.UsageSink.none(), new BrowserHandoffBroker(), null));
+        String errorOutput = errorTool.execute(Map.of("task", "复现异常并截图"));
+        assertTrue(errorOutput.startsWith("ERROR: 浏览器子代理未完成：MODEL_ERROR"), errorOutput);
+        String errBeforeFacts = errorOutput.substring(0, errorOutput.indexOf("<browser_host_facts>"));
+        String errShotLine = errBeforeFacts.lines().filter(l -> l.startsWith("截图证据: ")).findFirst().orElse("");
+        assertFalse(errShotLine.isBlank(), errorOutput);
+        assertTrue(Files.isRegularFile(Path.of(errShotLine.substring("截图证据: ".length()).strip())), errShotLine);
     }
 
     private BrowserSubagentTool createTool(FakeBackend backend, String sessionId, String runId, ModelClient model,
