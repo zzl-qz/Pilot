@@ -328,4 +328,15 @@ class PromptLibraryTest {
         assertFalse(readOnly.contains("edit_file"), readOnly);
         assertFalse(readOnly.contains("manage_service"), readOnly);
     }
+
+    @Test
+    void compactSummaryPromptGuidesStructuredLongRunStatePreservation() {
+        String compact = PromptLibrary.classpathOnly().get("compact/summary");
+        assertTrue(compact.contains("<analysis>") && compact.contains("<summary>"), compact);
+        assertTrue(compact.contains("<state_snapshot>"), compact);
+        assertTrue(compact.contains("manage_service"), compact);
+        assertTrue(compact.contains("目标与非目标"), compact);
+        assertTrue(compact.contains("失败指纹"), compact);
+        assertTrue(compact.length() < 2_200, "压缩提示词应保持精炼高信噪比，实际长度：" + compact.length());
+    }
 }

@@ -116,6 +116,30 @@ final class VerificationLoopTracker {
         this.convergenceGuard.onCodeChanged("edit-0");
     }
 
+    /** 返回当前尚未被通过验证清零的活跃失败命令与失败指纹，供上下文压缩 {@code <state_snapshot>} 确定性保留。 */
+    CompactionStateSnapshot.VerificationSummary activeFailureSummary() {
+        if (totalFailuresSincePass <= 0 && lastFailureSignature.isBlank() && lastFailedCommand.isBlank()) {
+            return null;
+        }
+        StringBuilder fingerprint = new StringBuilder();
+        if (!lastFailureSignature.isBlank()) {
+            fingerprint.append("sig=").append(lastFailureSignature);
+        }
+        if (sameSignatureStreak > 1) {
+            if (!fingerprint.isEmpty()) {
+                fingerprint.append(' ');
+            }
+            fingerprint.append("(streak=").append(sameSignatureStreak).append(')');
+        }
+        if (!lastFailureHeadline.isBlank()) {
+            if (!fingerprint.isEmpty()) {
+                fingerprint.append(" | ");
+            }
+            fingerprint.append(lastFailureHeadline);
+        }
+        return new CompactionStateSnapshot.VerificationSummary(lastFailedCommand, "FAILED", fingerprint.toString());
+    }
+
     /** 任意合格验证真正通过或用户主动纠偏时清零，避免影响后续正常调试。 */
     void reset() {
         editsSinceLastFailure = 0;

@@ -107,7 +107,7 @@ public final class ContextCompactor {
     private static final Pattern OPEN_ANALYSIS = Pattern.compile("(?is)<analysis>");
     private static final Pattern SUMMARY_TAGS = Pattern.compile("(?i)</?summary>");
     private static final Pattern HANDOFF_TAG =
-        Pattern.compile("<(/?(?:read_files|modified_files|pilot_context_metadata))>");
+        Pattern.compile("<(/?(?:read_files|modified_files|state_snapshot|pilot_context_metadata))>");
     /** 前缀复用摘要的容量护栏：token 口径留 2000 余量给回复，字符口径留 8000 给协议包装。 */
     private static final int PREFIX_TOKEN_SAFETY = 2_000;
     private static final int PREFIX_CHAR_SAFETY = 8_000;
@@ -157,6 +157,8 @@ public final class ContextCompactor {
     private IntSupplier charLimit = () -> Integer.MAX_VALUE;
     /** 本 run 是否已观测到端点缓存命中；兼容网关据此决定是否值得复用前缀。 */
     private BooleanSupplier observedCacheHit = () -> false;
+    /** 运行时工作态快照供应器（活跃受管服务、RunLedger 修改文件、计划路径与最新验证失败指纹）。 */
+    private Supplier<CompactionStateSnapshot> stateSnapshotSupplier = CompactionStateSnapshot::empty;
 
     public ContextCompactor withTools(Supplier<List<ToolDefinition>> value) {
         this.tools = value;
@@ -186,6 +188,12 @@ public final class ContextCompactor {
     /** 本 run 是否已观测到端点缓存命中；兼容网关据此决定是否值得复用前缀。 */
     public ContextCompactor withObservedCacheHit(BooleanSupplier value) {
         this.observedCacheHit = value;
+        return this;
+    }
+
+    /** 注入运行时工作态快照供应器，压缩时确定性渲染并附加 {@code <state_snapshot>}。 */
+    public ContextCompactor withStateSnapshotSupplier(Supplier<CompactionStateSnapshot> value) {
+        this.stateSnapshotSupplier = value == null ? CompactionStateSnapshot::empty : value;
         return this;
     }
 
@@ -260,6 +268,7 @@ public final class ContextCompactor {
         summary = boundedSummary(summary);
         summary += fileHistory(messages, 1, end);
         summary += userClues(messages, 1, end, summary);
+        summary += renderStateSnapshot(messages, 1, end, pins);
 
         // 摘要可以替代旧文本，但不能替代图像本身。把被折叠消息中最近几张稳定原图引用
         // 挂到交接摘要上，更早原图在正文里保留文件名与路径供模型按需 read_file 查看。
@@ -334,6 +343,7 @@ public final class ContextCompactor {
         summary = boundedSummary(summary);
         summary += fileHistory(messages, start, end);
         summary += userClues(messages, start, end, summary);
+        summary += renderStateSnapshot(messages, start, end, pins);
         PinnedAttachments pinned = boundedAttachments(attachments(messages, start, end));
         if (!pinned.omittedNote().isEmpty()) {
             summary += pinned.omittedNote();
@@ -421,7 +431,7 @@ public final class ContextCompactor {
             }
         }
         var findings = new LinkedHashSet<String>();
-        int remaining = MAX_SUMMARY_CHARS - result.length() - 1_200;
+        int remaining = MAX_SUMMARY_CHARS - result.length() - 1_800;
         remaining = appendFindings(highSignal, LOCAL_SIGNAL_ENTRY_CHARS, focused, previous, findings, remaining);
         appendFindings(general, LOCAL_GENERAL_ENTRY_CHARS, focused, previous, findings, remaining);
         if (!findings.isEmpty()) {
@@ -464,9 +474,10 @@ public final class ContextCompactor {
                 lines = lines.dropWhile(line -> !LOCAL_SECTIONS.contains(line))
                     .filter(line -> !LOCAL_SECTIONS.contains(line));
             }
-            String previous =
-                lines.takeWhile(line -> !READ_FILES_START.equals(line) && !MODIFIED_FILES_START.equals(line))
-                    .collect(Collectors.joining(" ")).strip();
+            String previous = lines
+                .takeWhile(line -> !READ_FILES_START.equals(line) && !MODIFIED_FILES_START.equals(line)
+                    && !CompactionStateSnapshot.START_TAG.equals(line))
+                .collect(Collectors.joining(" ")).strip();
             if (!previous.isEmpty()) {
                 return Texts.oneLine(previous, 1_000);
             }
@@ -1193,6 +1204,20 @@ public final class ContextCompactor {
     private String fileHistory(List<Message> messages, int from, int to) {
         LinkedHashSet<String> read = new LinkedHashSet<>();
         LinkedHashSet<String> modified = new LinkedHashSet<>();
+        collectTouchedFiles(messages, from, to, read, modified, null);
+        read.removeAll(modified);
+        if (read.isEmpty() && modified.isEmpty()) {
+            return "";
+        }
+        int sectionMax = FILE_LIST_MAX_CHARS / 2;
+        StringBuilder output = new StringBuilder("\n\n");
+        appendPaths(output, READ_FILES_START, READ_FILES_END, read, sectionMax);
+        appendPaths(output, MODIFIED_FILES_START, MODIFIED_FILES_END, modified, sectionMax);
+        return output.toString().stripTrailing();
+    }
+
+    private void collectTouchedFiles(List<Message> messages, int from, int to, Set<String> read, Set<String> modified,
+        String[] planPathHolder) {
         Map<String, String> results = new HashMap<>();
         for (int index = from; index < to; index++) {
             Message message = messages.get(index);
@@ -1205,6 +1230,7 @@ public final class ContextCompactor {
             if ("user".equals(message.role()) && ContextPins.isHandoff(message.content())) {
                 inheritedFiles(message.content(), read, modified);
                 ContextPins.extractModifiedFiles(message.content(), modified);
+                CompactionStateSnapshot.inheritFromHandoff(message.content(), modified, planPathHolder);
             }
             for (ToolCall call : message.toolCalls()) {
                 String result = results.get(call.callId());
@@ -1215,15 +1241,28 @@ public final class ContextCompactor {
                 ToolCallPaths.collectTouched(call, read, modified, toolLookup);
             }
         }
-        read.removeAll(modified);
-        if (read.isEmpty() && modified.isEmpty()) {
-            return "";
+    }
+
+    /** 确定性拼装并渲染 {@code <state_snapshot>}：合并实时运行时快照（活跃服务/账本/验证指纹）与消息元数据的回退提取。 */
+    private String renderStateSnapshot(List<Message> messages, int from, int to, String pins) {
+        CompactionStateSnapshot runtime = safeRuntimeSnapshot();
+        LinkedHashSet<String> historyModified = new LinkedHashSet<>();
+        String[] inheritedPlanPath = {""};
+        collectTouchedFiles(messages, from, to, new LinkedHashSet<>(), historyModified, inheritedPlanPath);
+        CompactionStateSnapshot fallback = CompactionStateSnapshot.fromPinsJson(ContextPins.parsedMetadata(pins),
+            historyModified, inheritedPlanPath[0]);
+        String xml = runtime.merge(fallback).renderXml();
+        return xml.isEmpty() ? "" : "\n\n" + xml;
+    }
+
+    private CompactionStateSnapshot safeRuntimeSnapshot() {
+        try {
+            CompactionStateSnapshot snapshot = stateSnapshotSupplier.get();
+            return snapshot == null ? CompactionStateSnapshot.empty() : snapshot;
+        } catch (RuntimeException failure) {
+            LOG.log(System.Logger.Level.DEBUG, "采集压缩运行态快照失败，回退历史元数据提取", failure);
+            return CompactionStateSnapshot.empty();
         }
-        int sectionMax = FILE_LIST_MAX_CHARS / 2;
-        StringBuilder output = new StringBuilder("\n\n");
-        appendPaths(output, READ_FILES_START, READ_FILES_END, read, sectionMax);
-        appendPaths(output, MODIFIED_FILES_START, MODIFIED_FILES_END, modified, sectionMax);
-        return output.toString().stripTrailing();
     }
 
     /** 压缩不能把「点的是哪个控件 / 哪一个名字」这句唯一线索折丢。 */

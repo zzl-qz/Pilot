@@ -582,7 +582,7 @@ final class ContextPins {
     }
 
     /** 仅解析最外层闭合元数据块中的 JSON。 */
-    private static JsonNode parsedMetadata(String text) {
+    static JsonNode parsedMetadata(String text) {
         int start = text.lastIndexOf(MARKER);
         int endTag = start < 0 ? -1 : text.lastIndexOf(END);
         if (start < 0 || endTag <= start) {

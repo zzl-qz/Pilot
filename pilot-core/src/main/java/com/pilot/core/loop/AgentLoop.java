@@ -451,6 +451,7 @@ public final class AgentLoop {
     private LoopContext activeContext;
 
     private Supplier<String> taskContext = () -> "";
+    private Supplier<CompactionStateSnapshot> compactionStateOverlay = CompactionStateSnapshot::empty;
     private BooleanSupplier completionClaim = () -> true;
     /** 计划门：长任务前段一直没有 update_plan 时提醒一次。 */
     private final PlanGate planGate = new PlanGate();
@@ -526,6 +527,7 @@ public final class AgentLoop {
             new LoopContextFitter(this.client, this.tools, this.config, this.toolExecutor, this.observedCacheHit,
                 new LoopContextFitter.Callbacks(() -> this.hooks, this::beforeHookGuard, this::requestMessages));
         this.contextFitter.setCompactionFactsSupplier(() -> LedgerModelProjector.renderCompactSummary(this.runLedger));
+        this.contextFitter.setStateSnapshotSupplier(this::captureCompactionStateSnapshot);
         this.modelCaller =
             new LoopModelCaller(this.client, this.tools, this.contextFitter, createModelCallerHost(), retryPause);
     }
@@ -650,6 +652,24 @@ public final class AgentLoop {
     /** 返回当前运行的追加式结构化事实账本，供审计、验证与压缩投影使用。 */
     public RunLedger ledger() {
         return runLedger;
+    }
+
+    /** 注入外部运行态工作态快照叠加层（如活跃受管服务、任务契约与计划路径），在上下文压缩时确定性合并入 {@code <state_snapshot>}。 */
+    public AgentLoop withCompactionStateOverlay(Supplier<CompactionStateSnapshot> overlaySupplier) {
+        this.compactionStateOverlay = overlaySupplier == null ? CompactionStateSnapshot::empty : overlaySupplier;
+        return this;
+    }
+
+    private CompactionStateSnapshot captureCompactionStateSnapshot() {
+        CompactionStateSnapshot ledgerSnapshot =
+            CompactionStateSnapshot.fromLedger(activeGoal, runLedger, verificationLoopTracker.activeFailureSummary());
+        CompactionStateSnapshot overlay;
+        try {
+            overlay = compactionStateOverlay.get();
+        } catch (RuntimeException ignored) {
+            overlay = CompactionStateSnapshot.empty();
+        }
+        return (overlay == null ? CompactionStateSnapshot.empty() : overlay).merge(ledgerSnapshot);
     }
 
     /** 注入单测与 E2E/运行态双通道防死循环收敛守卫，供测试或上层自定义收敛上限。 */

@@ -59,6 +59,7 @@ final class LoopContextFitter {
     private Runnable shrinkListener = () -> {
     };
     private Supplier<String> compactionFactsSupplier = () -> "";
+    private Supplier<CompactionStateSnapshot> stateSnapshotSupplier = CompactionStateSnapshot::empty;
     /** Exclusive message index that was included in the last successful model request. */
     private int observedThroughIndex;
     /** 本轮对话在 messages 中的起始下标（排除同会话前序已结束轮次），随前缀压缩同步左移且最低保住 messages[1]。 */
@@ -75,7 +76,8 @@ final class LoopContextFitter {
         this.callbacks = callbacks;
         ContextCompactor compactor = new ContextCompactor(client).withTools(tools::definitions)
             .withToolLookup(name -> tools.find(name).orElse(null)).withTokenLimit(this::admissionLimit)
-            .withCharLimit(this::contextLimit).withObservedCacheHit(observedCacheHit::get);
+            .withCharLimit(this::contextLimit).withObservedCacheHit(observedCacheHit::get)
+            .withStateSnapshotSupplier(() -> stateSnapshotSupplier.get());
         this.budget = new ContextBudget((messages, charLimit, tokenLimit) -> {
             if (!compactor.wouldCompact(messages, charLimit, tokenLimit)) {
                 return ContextCompactor.Outcome.none(ContextCompactor.totalChars(messages));
@@ -90,6 +92,10 @@ final class LoopContextFitter {
 
     void setCompactionFactsSupplier(Supplier<String> supplier) {
         this.compactionFactsSupplier = supplier == null ? () -> "" : supplier;
+    }
+
+    void setStateSnapshotSupplier(Supplier<CompactionStateSnapshot> supplier) {
+        this.stateSnapshotSupplier = supplier == null ? CompactionStateSnapshot::empty : supplier;
     }
 
     private static String mergeCompactionFocus(String hookFocus, String factsFocus) {

@@ -155,6 +155,7 @@ public class AgentRunService implements RunStarter {
     private final AgentRunPreparation preparation;
     private final DeferredToolRegistry deferredTools;
     private final SessionContextMaintenance contextMaintenance;
+    private final CompactionStateCollector compactionStateCollector;
     private static final long[] TERMINAL_RETRY_BACKOFF_MS = {25L, 50L, 100L};
     private final ObjectMapper objectMapper;
     private final PilotDataDir dataDir;
@@ -274,10 +275,12 @@ public class AgentRunService implements RunStarter {
         this.metrics = metrics;
         this.preparation = preparation;
         this.deferredTools = deferredTools;
+        this.compactionStateCollector =
+            new CompactionStateCollector(this::activeServiceHarness, taskControls, plans, snapshots);
         this.contextMaintenance = new SessionContextMaintenance(
             new SessionContextMaintenance.ContextDeps(sessions, conversations, registry, sessionQueue),
             new SessionContextMaintenance.ModelDeps(modelClient, properties, modelSettings), preparation, deferredTools,
-            this::publish);
+            this::publish, compactionStateCollector);
         this.autoContinuePolicy = new AutoContinuePolicy(plans, taskControls, runStates, conversations, properties);
         // 每次运行使用独立虚拟线程：审批/AskUser 阻塞不再占满固定平台线程池造成后续运行饥饿。
         this.executor = Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("pilot-agent-run-", 0).factory());
@@ -1641,6 +1644,7 @@ public class AgentRunService implements RunStarter {
             .withObservationMessages(() -> pollObservation(sessionId))
             .withBlockAssembler(new com.pilot.core.block.assembly.AssistantBlockAssembler(runId))
             .withTaskContext(runContext.taskContextSource())
+            .withCompactionStateOverlay(() -> compactionStateCollector.collect(sessionId, runId))
             .withCompletionClaim(() -> claimCompletion(sessionId, handle)).withRestoredPaths(snapshots::restoredPaths)
             .withQualityWorkspace(resolvedWorkspace)
             .withQualityTexts(snapshots::originalText, path -> WorkspaceTexts.read(resolvedWorkspace, path))

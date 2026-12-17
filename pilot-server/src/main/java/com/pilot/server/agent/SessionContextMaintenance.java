@@ -11,6 +11,7 @@ import java.util.UUID;
 import com.pilot.core.event.ContextCompacted;
 import com.pilot.core.event.ModelRequestCompleted;
 import com.pilot.core.event.SessionEvent;
+import com.pilot.core.loop.CompactionStateSnapshot;
 import com.pilot.core.loop.ContextCompactor;
 import com.pilot.core.message.Message;
 import com.pilot.core.model.ContextComposition;
@@ -80,6 +81,7 @@ final class SessionContextMaintenance {
     private final AgentRunPreparation preparation;
     private final DeferredToolRegistry deferredTools;
     private final EventPublisher publisher;
+    private final CompactionStateCollector stateCollector;
 
     /** 最近一次主运行冻结的系统提示与工具表快照，让手动压缩与自动压缩保持同一前缀缓存键；按 LRU 上限淘汰。 */
     private final Map<String, SessionPrefixSnapshot> sessionPrefixes =
@@ -92,6 +94,11 @@ final class SessionContextMaintenance {
 
     SessionContextMaintenance(ContextDeps context, ModelDeps model, AgentRunPreparation preparation,
         DeferredToolRegistry deferredTools, EventPublisher publisher) {
+        this(context, model, preparation, deferredTools, publisher, null);
+    }
+
+    SessionContextMaintenance(ContextDeps context, ModelDeps model, AgentRunPreparation preparation,
+        DeferredToolRegistry deferredTools, EventPublisher publisher, CompactionStateCollector stateCollector) {
         this.sessions = context.sessions();
         this.conversations = context.conversations();
         this.registry = context.registry();
@@ -102,6 +109,7 @@ final class SessionContextMaintenance {
         this.preparation = preparation;
         this.deferredTools = deferredTools;
         this.publisher = publisher;
+        this.stateCollector = stateCollector;
     }
 
     ContextStatus contextStatus(String sessionId) {
@@ -289,7 +297,9 @@ final class SessionContextMaintenance {
             }).withRunContext(sessionId, compactRun)
                 .withNativeToolPolicy(preparation.nativeToolPolicy(snapshot.prefix().workspace()));
         ContextCompactor compactor = new ContextCompactor(measured).withTools(snapshot.prefix()::tools)
-            .withTokenLimit(this::manualCompactionAdmissionLimit).withCharLimit(properties::contextMaxChars);
+            .withTokenLimit(this::manualCompactionAdmissionLimit).withCharLimit(properties::contextMaxChars)
+            .withStateSnapshotSupplier(stateCollector == null ? CompactionStateSnapshot::empty
+                : () -> stateCollector.collect(sessionId, null));
         if (passCacheWarm) {
             compactor.withObservedCacheHit(snapshot.prefix()::cacheWarm);
         }
