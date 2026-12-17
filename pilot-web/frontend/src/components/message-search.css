@@ -67,10 +67,13 @@
   line-height: 1.35;
 }
 
-.message-search-head button {
+.message-search-head button,
+.message-search-head .pilot-icon-btn.pilot-btn--sm {
   flex: none;
   width: var(--control-lg);
+  min-width: var(--control-lg);
   height: var(--control-lg);
+  min-height: var(--control-lg);
 }
 
 .message-search-scroll {
@@ -398,8 +401,12 @@ html[data-theme="dark"] .message-search-role-btn.pilot-btn.is-active {
   .message-search-more {
     min-height: var(--control-touch);
   }
-  .message-search-head button {
+  .message-search-head button,
+  .message-search-head .pilot-icon-btn.pilot-btn--sm {
     width: var(--control-touch);
+    min-width: var(--control-touch);
+    height: var(--control-touch);
+    min-height: var(--control-touch);
   }
   .message-search-field input {
     font-size: var(--text-lg);

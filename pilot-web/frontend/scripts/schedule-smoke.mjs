@@ -92,7 +92,8 @@ async function run(page, name, url) {
   await page.getByRole('button',{name:'打开执行对话',exact:true}).click();
   assert.equal(await page.evaluate(()=>window.activated),'scheduled-session');
   await page.locator('#input-flow').fill('稍后检查项目');
-  await page.getByRole('button',{name:'定时执行',exact:true}).click();
+  await page.locator('#composer-plus-chip').click();
+  await page.locator('#composer-plus-menu').getByRole('menuitem',{name:/^定时执行/}).click();
   assert.equal(await page.getByRole('textbox',{name:/^任务目标/}).inputValue(),'稍后检查项目');
   await page.keyboard.press('Escape');
   assert.equal(await page.locator('#input-flow').innerText(),'稍后检查项目');

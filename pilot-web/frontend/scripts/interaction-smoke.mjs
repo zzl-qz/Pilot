@@ -161,27 +161,38 @@ async function run(page,name,url) {
     delete window.savedLayerSupport;
   });
 
-  // 审批失败后允许重试；发送给服务端的判定仍由用户选择，卡片等 SSE 确认后才消失。
+  // 审批失败后允许重试；请求在途显示“正在确认审批…”，接口确认后立即收起卡片且容忍后续 SSE 事件重复到达。
   await page.evaluate(()=>{
     store.setState({pendingApprovals:{'approval-ui':{callId:'approval-ui',agent:null,name:'运行检查命令',args:'npm run check'}}});
     window.failApproval=true;
-    api.approval=async (...args)=>{calls.push({name:'approval',args});if(failApproval) throw Error('模拟审批失败');};
+    window.approvalWait=null;
+    api.approval=async (...args)=>{
+      calls.push({name:'approval',args});
+      if(failApproval) throw Error('模拟审批失败');
+      if(window.approvalWait) await window.approvalWait;
+    };
   });
   const approval = page.getByRole('region',{name:'待审批操作'});
   await approval.getByRole('button',{name:'拒绝',exact:true}).press('Enter');
   await page.locator('#notice-text').filter({hasText:/模拟审批失败/}).waitFor();
   assert.equal(await approval.getByRole('button',{name:'批准',exact:true}).isEnabled(),true);
-  await page.evaluate(()=>window.failApproval=false);
+  await page.evaluate(()=>{
+    window.failApproval=false;
+    window.approvalWait=new Promise(resolve=>{window.resolveApprovalRequest=resolve;});
+  });
   await approval.getByRole('button',{name:'批准',exact:true}).press('Enter');
   await approval.getByRole('status').filter({hasText:'正在确认审批'}).waitFor();
+  assert.equal(await approval.getByRole('button',{name:'批准',exact:true}).isDisabled(),true);
   assert.deepEqual(await page.evaluate(()=>calls.filter(call=>call.name==='approval').map(call=>call.args)),[
     ['approval-ui',false,undefined,undefined],['approval-ui',true,undefined,undefined]
   ]);
+  await page.evaluate(()=>window.resolveApprovalRequest());
+  await approval.waitFor({state:'hidden'});
   await page.evaluate(async()=>{
     const {applyEvent}=await import('/src/thread-reducer.js');
     store.setState(draft=>applyEvent(draft,{type:'approval.resolved',sequence:3,payload:{callId:'approval-ui',decision:'APPROVED'}},{live:true}));
   });
-  await approval.waitFor({state:'hidden'});
+  assert.equal(await approval.count(),0);
   await page.evaluate(()=>store.getState().hideNotice());
 
   // Failed settings save preserves the form; this fixture never changes real credentials.

@@ -129,7 +129,7 @@ async function run(page,name,url) {
   await page.getByRole('heading',{name:'工作日维护的最近一轮',exact:true}).waitFor();
   assert.equal(await page.evaluate(()=>store.getState().ui.scheduleTarget),'recent-round');
   await page.keyboard.press('Escape');
-  const searchTrigger=page.getByRole('button',{name:'搜索消息与书签',exact:true});
+  const searchTrigger=page.getByRole('button',{name:'全文搜索消息与书签',exact:true});
   const query=page.getByLabel('搜索消息内容'), search=page.getByRole('button',{name:'搜索',exact:true});
   await searchTrigger.click();
   await page.waitForFunction(()=>document.activeElement.id==='message-search-query');
@@ -145,7 +145,7 @@ async function run(page,name,url) {
   await page.locator('.search-hit').click();await page.getByRole('alert').filter({hasText:'无法打开该对话'}).waitFor();
   await page.evaluate(()=>window.failOpen=false);
   await page.locator('.search-hit').click();await page.waitForFunction(()=>!document.querySelector('.search-dialog'));await page.waitForFunction(()=>document.querySelector('[data-sequence="1"]')?.classList.contains('is-navigation-target'));
-  await page.waitForFunction(()=>document.activeElement.getAttribute('aria-label')==='搜索消息与书签');
+  await page.waitForFunction(()=>document.activeElement.getAttribute('aria-label')==='全文搜索消息与书签');
   await searchTrigger.click();await query.fill('无匹配');await search.click();
   await page.getByText('没有匹配的消息，请更换关键词或搜索范围。').waitFor();
   await page.screenshot({path:join(output,`${name}-search-empty.png`),animations:'disabled'});
