@@ -496,6 +496,13 @@ class RunCommandPolicyTest {
         if (!WINDOWS) {
             assertEquals(null, CommandPolicy.curl(List.of("curl", "-sS", "-c", "/tmp/cookies", "-b", "/tmp/cookies",
                 "http://127.0.0.1:9090/api/auth/status"), workspace, validator));
+            assertEquals(null, CommandPolicy.curl(List.of("curl", "-sS", "-o", "/tmp/rover-admin-status.json",
+                "http://127.0.0.1:9090/api/auth/status"), workspace, validator));
+            assertFalse(readOnly("curl -sS -o /tmp/rover-admin-status.json http://127.0.0.1:9090/api/auth/status"));
+            assertTrue(tool.execute(Map.of("command", "curl -sS -o /tmp/.env http://127.0.0.1:9090/api"))
+                .startsWith("ERROR: curl"));
+            assertTrue(tool.execute(Map.of("command", "curl -sS -o /tmp/out.json https://example.com/api"))
+                .startsWith("ERROR: curl"));
             Path link = workspace.resolve("escape-link");
             Files.createSymbolicLink(link, outside);
             String symlinkWrite =

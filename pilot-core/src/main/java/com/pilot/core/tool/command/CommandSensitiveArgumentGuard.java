@@ -5,6 +5,7 @@ import java.util.Locale;
 import java.util.Set;
 
 import com.pilot.core.permission.SensitiveFileGuard;
+import com.pilot.core.util.SecretScrubber;
 
 /**
  * 单条命令参数的敏感文件访问检测：识别直接读/写/删/复制敏感凭据或私钥文件（如 {@code cat .env} / {@code jq . secrets.json}），
@@ -18,6 +19,13 @@ final class CommandSensitiveArgumentGuard {
     private static final Set<String> SEARCH_SKIP_FLAGS =
         Set.of("-A", "-B", "-C", "-m", "--max-count", "--after-context", "--before-context", "--context", "-g",
             "--glob", "--iglob", "-t", "--type", "-T", "--type-not");
+    private static final Set<String> SECRET_ENV_NAMES = Set.of("PILOT_MODEL_API_KEY", "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY", "GEMINI_API_KEY", "AWS_SECRET_ACCESS_KEY", "AWS_ACCESS_KEY_ID",
+        "AWS_SESSION_TOKEN", "GITHUB_TOKEN", "GH_TOKEN", "GITLAB_TOKEN", "NPM_TOKEN", "PYPI_TOKEN", "DOCKER_PASSWORD");
+    private static final Set<String> SENSITIVE_FILENAMES =
+        Set.of(".env", ".npmrc", ".pypirc", ".netrc", ".git-credentials", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa",
+            "credentials", "credentials.json", "secrets.json", "secrets.yaml", "secrets.yml", "pilot.db", "kubeconfig");
+    private static final Set<String> SAFE_ENV_SUFFIXES = Set.of(".example", ".sample", ".template", ".dist");
 
     private CommandSensitiveArgumentGuard() {
     }
@@ -131,6 +139,53 @@ final class CommandSensitiveArgumentGuard {
             return 2;
         }
         return "--indent".equals(token) || "-L".equals(token) ? 1 : 0;
+    }
+
+    static boolean referencesSecretOrSensitiveFile(String token) {
+        return token != null && !token.isBlank()
+            && (SecretScrubber.containsSecretPattern(token) || referencesEnvHeaderOrSensitivePath(token));
+    }
+
+    static boolean referencesHighConfidenceSecretOrSensitiveFile(String token) {
+        return token != null && !token.isBlank()
+            && (SecretScrubber.containsHighConfidenceSecret(token) || referencesEnvHeaderOrSensitivePath(token));
+    }
+
+    private static boolean referencesEnvHeaderOrSensitivePath(String token) {
+        String upper = token.toUpperCase(Locale.ROOT);
+        for (String envName : SECRET_ENV_NAMES) {
+            if (upper.contains(envName)) {
+                return true;
+            }
+        }
+        if (upper.contains("AUTHORIZATION:") || upper.contains("X-API-KEY:")) {
+            return true;
+        }
+        return looksLikeSensitivePath(token);
+    }
+
+    private static boolean looksLikeSensitivePath(String raw) {
+        String cleaned = stripQuotes(raw).replace('\\', '/').toLowerCase(Locale.ROOT);
+        if (cleaned.startsWith("http://") || cleaned.startsWith("https://")) {
+            return false;
+        }
+        if (cleaned.startsWith("@")) {
+            cleaned = cleaned.substring(1);
+        }
+        int eq = cleaned.indexOf('=');
+        if (eq > 0 && cleaned.startsWith("-")) {
+            cleaned = cleaned.substring(eq + 1);
+        }
+        if (cleaned.contains("/.ssh/") || cleaned.startsWith(".ssh/") || cleaned.contains("/.aws/credentials")
+            || cleaned.endsWith("/.kube/config") || cleaned.equals(".kube/config")) {
+            return true;
+        }
+        String leaf = cleaned.substring(cleaned.lastIndexOf('/') + 1);
+        if (SENSITIVE_FILENAMES.contains(leaf)) {
+            return true;
+        }
+        return (leaf.startsWith(".env.") && SAFE_ENV_SUFFIXES.stream().noneMatch(leaf::endsWith))
+            || leaf.endsWith(".pem") || leaf.endsWith(".key") || leaf.endsWith(".p12") || leaf.endsWith(".pfx");
     }
 
     private static String stripQuotes(String value) {

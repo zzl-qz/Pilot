@@ -40,6 +40,10 @@ final class CurlCommandPolicy {
         Set.of("-d", "--data", "--data-raw", "--data-binary", "--json", "-H", "--header", "-w", "--write-out");
     private static final String SHORT_VALUED_CHARS = "mHXwdAe";
     private static final Set<String> PROTECTED_RELATIVE_SEGMENTS = Set.of(".git", ".pilot", ".mcp.json");
+    /** 本机回环 curl -o 仅允许写入 OS 临时目录下的非敏感文本/数据调试文件，禁止落盘任意脚本或可执行文件。 */
+    private static final Set<String> SAFE_TEMP_OUTPUT_EXTENSIONS =
+        Set.of(".json", ".txt", ".log", ".out", ".body", ".html", ".htm", ".xml", ".csv", ".yaml", ".yml", ".ndjson",
+            ".jsonl", ".tmp");
 
     private record OptionValue(String flag, String value, int nextIndex, String error) {
     }
@@ -93,8 +97,9 @@ final class CurlCommandPolicy {
             if (opt.error() != null) {
                 return new OptionStep(index, opt.error());
             }
-            if (!isNullDevice(opt.value())) {
-                return new OptionStep(index, "选项 " + token + " 仅允许丢弃到 /dev/null 或 NUL，禁止写入本地文件：" + opt.value());
+            if (!isNullDevice(opt.value()) && !isSafeTempOutputArtifact(opt.value())) {
+                return new OptionStep(index,
+                    "选项 " + token + " 仅允许丢弃到 /dev/null、NUL 或系统临时目录（如 /tmp/*.json）下的非敏感数据文件，禁止写入工作区或可执行文件：" + opt.value());
             }
             return new OptionStep(opt.nextIndex(), null);
         }
@@ -135,6 +140,14 @@ final class CurlCommandPolicy {
             }
             if ("--".equals(token)) {
                 afterDoubleDash = true;
+                continue;
+            }
+            if (isOutputOption(token)) {
+                OptionValue opt = readOptionValue(token, tokens, i, "-o", "--output");
+                if (opt.error() != null || !isNullDevice(opt.value())) {
+                    return false;
+                }
+                i = opt.nextIndex();
                 continue;
             }
             if (isCookieJarOption(token) || isDumpHeaderOption(token)) {
@@ -326,6 +339,29 @@ final class CurlCommandPolicy {
         } catch (RuntimeException e) {
             return "选项 " + flag + " 仅允许工作区内路径或系统临时目录（如 /tmp/...）下的普通文件：" + value;
         }
+    }
+
+    private static boolean isSafeTempOutputArtifact(String rawValue) {
+        if (rawValue == null || rawValue.isBlank()) {
+            return false;
+        }
+        String value = rawValue.strip();
+        if (hasControlOrNullChar(value) || value.startsWith("~") || hasParentTraversal(value)
+            || !isAbsoluteOrDrivePath(value) || isSensitiveTarget(value)) {
+            return false;
+        }
+        if (!hasSafeTempOutputExtension(value)) {
+            return false;
+        }
+        return isSafeTempFile(value);
+    }
+
+    private static boolean hasSafeTempOutputExtension(String value) {
+        String normalized = value.replace('\\', '/').toLowerCase(Locale.ROOT);
+        int slash = normalized.lastIndexOf('/');
+        String name = slash >= 0 ? normalized.substring(slash + 1) : normalized;
+        int dot = name.lastIndexOf('.');
+        return dot > 0 && SAFE_TEMP_OUTPUT_EXTENSIONS.contains(name.substring(dot));
     }
 
     private static boolean isSafeTempFile(String rawValue) {

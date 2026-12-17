@@ -109,13 +109,20 @@ public final class SecretScrubber {
         if (value == null || value.isEmpty()) {
             return false;
         }
+        return containsHighConfidenceSecret(value) || JSON_SECRET.matcher(value).find()
+            || ESCAPED_JSON_SECRET.matcher(value).find() || QUOTED_SECRET.matcher(value).find()
+            || CLI_FLAG.matcher(value).find() || KEY_VALUE.matcher(value).find();
+    }
+
+    /** 文本是否包含高置信度外部密钥/私钥/令牌特征（不含通用表单 password/token/cookie 字段，用于本机回环调试防误报）。 */
+    public static boolean containsHighConfidenceSecret(String value) {
+        if (value == null || value.isEmpty()) {
+            return false;
+        }
         return PEM_PRIVATE_KEY.matcher(value).find() || containsWebhookSecret(value)
             || AUTH_SCHEME.matcher(value).find() || URL_CREDENTIALS.matcher(value).find()
-            || KNOWN_PREFIX.matcher(value).find() || JSON_SECRET.matcher(value).find()
-            || ESCAPED_JSON_SECRET.matcher(value).find() || QUOTED_SECRET.matcher(value).find()
-            || CLI_FLAG.matcher(value).find() || KEY_VALUE.matcher(value).find()
-            || AZURE_ACCOUNT_KEY.matcher(value).find() || SAS_SIGNATURE.matcher(value).find()
-            || JWT.matcher(value).find();
+            || KNOWN_PREFIX.matcher(value).find() || AZURE_ACCOUNT_KEY.matcher(value).find()
+            || SAS_SIGNATURE.matcher(value).find() || JWT.matcher(value).find();
     }
 
     /**

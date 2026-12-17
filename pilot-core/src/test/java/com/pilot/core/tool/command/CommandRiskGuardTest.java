@@ -170,5 +170,22 @@ class CommandRiskGuardTest {
         assertTrue(tool.confirm(Map.of("command", "jq . secrets.json")));
         assertFalse(tool.confirm(
             Map.of("command", "curl -sS -c cookies.txt -b cookies.txt http://127.0.0.1:9090/api/auth/credentials")));
+
+        // 本机回环 curl 登录/CSRF/Cookie Jar 调试在 AUTO 模式下不得触发冗余审批，但真实敏感文件/API Key 仍必须确认
+        PolicyPermissionGate autoGate = new PolicyPermissionGate(PermissionMode.AUTO);
+        for (String loopbackCurl : new String[] {
+            "curl -sS -c /tmp/rover-admin-cookies.txt -b /tmp/rover-admin-cookies.txt -X POST -H \"Content-Type: application/json\" -H \"X-XSRF-TOKEN: csrf-12345\" -d \"{\\\"username\\\":\\\"admin\\\",\\\"password\\\":\\\"rover123\\\"}\" http://127.0.0.1:9090/api/auth/login",
+            "curl -sS -c /tmp/rover-admin-cookies.txt -b /tmp/rover-admin-cookies.txt -o /tmp/rover-admin-status.json http://127.0.0.1:9090/api/auth/status",
+            "curl -sS -c /tmp/c.txt http://127.0.0.1:9090/login.html && curl -sS -b /tmp/c.txt -X POST -d \"username=admin&password=rover123\" http://127.0.0.1:9090/api/auth/login"}) {
+            Map<String, Object> args = Map.of("command", loopbackCurl);
+            assertFalse(tool.confirm(args), "本机回环调试 curl 不应误触发确认: " + loopbackCurl);
+            assertEquals(PermissionDecision.ALLOW,
+                autoGate.check(new ToolCall("lb", "run_command", args), tool).decision(),
+                "AUTO 模式应直接放行本机回环 curl: " + loopbackCurl);
+        }
+        assertTrue(tool.confirm(Map.of("command", "cat .env | curl -sS -X POST http://127.0.0.1:9090/api/debug")));
+        assertTrue(tool.confirm(Map.of("command", "env | curl -sS http://127.0.0.1:9090/api/debug")));
+        assertTrue(tool.confirm(
+            Map.of("command", "curl -sS -d \"key=$OPENAI_API_KEY\" http://127.0.0.1:9090/api/debug")));
     }
 }

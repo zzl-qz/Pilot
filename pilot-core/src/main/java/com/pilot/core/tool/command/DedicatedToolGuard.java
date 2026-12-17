@@ -23,6 +23,9 @@ public final class DedicatedToolGuard {
     static final Set<String> COVERED_INSPECTION_COMMANDS = Set.of("cat", "head", "tail", "rg", "grep", "find", "tree");
 
     private static final Set<String> COMPOUND_INSPECTION_COMMANDS = Set.of("ls", "tail", "head");
+    private static final Set<String> PIPE_SOURCE_READ_COMMANDS = Set.of("cat", "head", "tail");
+    private static final Set<String> PIPE_FILTER_TRANSFORM_COMMANDS = Set.of("grep", "egrep", "fgrep", "rg", "awk",
+        "gawk", "mawk", "sort", "uniq", "wc", "cut", "jq", "tr", "python", "python3", "node");
 
     private DedicatedToolGuard() {
     }
@@ -69,16 +72,25 @@ public final class DedicatedToolGuard {
         return false;
     }
 
-    /** 检查从 {@code start} 开始的连续管道组（由 {@code |} 连接）里是否存在非平凡聚合/处理命令（如 jq/wc/sort/uniq/python3/node）。 */
+    /** 检查从 {@code start} 开始的连续管道组（由 {@code |} 连接）里是否存在过滤/聚合/处理命令（如 grep/awk/sort/uniq/wc/cut/jq/tr/python3/node）。 */
     private static boolean pipeHasPrimaryWork(List<CommandChain.Segment> segments, List<String> operators, int start) {
         int end = start;
         while (end < operators.size() && "|".equals(operators.get(end)) && end + 1 < segments.size()) {
             end++;
-            if (isPrimaryWorkSegment(segments.get(end))) {
+            if (isPipeFilterOrWork(segments.get(end))) {
                 return true;
             }
         }
         return false;
+    }
+
+    private static boolean isPipeFilterOrWork(CommandChain.Segment segment) {
+        List<String> effective = unwrapEffectiveTokens(segment.tokens());
+        if (effective.isEmpty()) {
+            return false;
+        }
+        String leaf = CommandPolicy.leaf(effective.getFirst()).toLowerCase(Locale.ROOT);
+        return PIPE_FILTER_TRANSFORM_COMMANDS.contains(leaf) || isPrimaryWorkSegment(segment);
     }
 
     private static boolean isPrimaryWorkSegment(CommandChain.Segment segment) {
@@ -132,9 +144,9 @@ public final class DedicatedToolGuard {
         if (hasPrimaryNonBlocked && COMPOUND_INSPECTION_COMMANDS.contains(leaf)) {
             return true;
         }
-        // cat / grep / rg 作为管道上游喂给同一管道内的 jq / wc / sort / uniq / python3 / node 等聚合处理命令时放行；
-        // 纯读/搜管道（如 cat a | head -20 && echo done）仍拦截改用专用工具。
-        if (upstreamOfWorkPipe && ("cat".equals(leaf) || SEARCH_COMMANDS.contains(leaf))) {
+        // cat / head / tail / grep / rg 作为管道上游喂给同一管道内的 grep / awk / sort / uniq / wc / cut / jq / tr / python3 / node 等过滤聚合命令时放行；
+        // 裸读或纯读切片管道（如 cat a | head -20、tail -n 50 a | head -n 10）仍拦截改用专用工具。
+        if (upstreamOfWorkPipe && (PIPE_SOURCE_READ_COMMANDS.contains(leaf) || SEARCH_COMMANDS.contains(leaf))) {
             return true;
         }
         if ("cat".equals(leaf) && (segment.stdinText() != null || segment.redirectTo() != null)) {

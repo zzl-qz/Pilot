@@ -9,7 +9,6 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 import com.pilot.core.util.HostOs;
-import com.pilot.core.util.SecretScrubber;
 import com.pilot.core.workspace.PathValidator;
 
 /**
@@ -37,15 +36,8 @@ final class CommandRiskGuard {
             "invoke-webrequest", "invoke-restmethod", "iwr", "irm", "gh", "aws", "gcloud", "az");
     private static final Set<String> SCRIPT_RUNTIMES =
         Set.of("python", "python3", "node", "ruby", "perl", "php", "powershell", "pwsh", "sh", "bash", "zsh");
-    private static final Set<String> SECRET_ENV_NAMES = Set.of("PILOT_MODEL_API_KEY", "OPENAI_API_KEY",
-        "ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY", "GEMINI_API_KEY", "AWS_SECRET_ACCESS_KEY", "AWS_ACCESS_KEY_ID",
-        "AWS_SESSION_TOKEN", "GITHUB_TOKEN", "GH_TOKEN", "GITLAB_TOKEN", "NPM_TOKEN", "PYPI_TOKEN", "DOCKER_PASSWORD");
     private static final Set<String> UPLOAD_FLAGS = Set.of("--post-file", "--post-data", "--upload-file", "-t", "-f",
         "--form", "--data", "--data-raw", "--data-binary", "--data-urlencode", "-d", "--json", "-infile", "-body");
-    private static final Set<String> SENSITIVE_FILENAMES =
-        Set.of(".env", ".npmrc", ".pypirc", ".netrc", ".git-credentials", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa",
-            "credentials", "credentials.json", "secrets.json", "secrets.yaml", "secrets.yml", "pilot.db", "kubeconfig");
-    private static final Set<String> SAFE_ENV_SUFFIXES = Set.of(".example", ".sample", ".template", ".dist");
 
     private static final Pattern WINDOWS_DRIVE_ROOT = Pattern.compile("^[a-zA-Z]:([/\\\\]\\*?)?$");
     private static final Pattern HOME_OR_SYSTEM_ENV = Pattern
@@ -200,7 +192,9 @@ final class CommandRiskGuard {
             return null;
         }
         boolean touchesSecret = false;
+        boolean touchesHighConfidenceSecret = false;
         boolean sendsNetwork = false;
+        boolean sendsNonLoopbackNetwork = false;
         for (List<String> tokens : segmentTokens) {
             if (tokens.isEmpty()) {
                 continue;
@@ -208,11 +202,17 @@ final class CommandRiskGuard {
             if (readsOrExposesSecret(tokens)) {
                 touchesSecret = true;
             }
+            if (readsOrExposesHighConfidenceSecret(tokens)) {
+                touchesHighConfidenceSecret = true;
+            }
             if (canExfiltrateOverNetwork(tokens)) {
                 sendsNetwork = true;
+                if (!isStrictLoopbackCurl(tokens)) {
+                    sendsNonLoopbackNetwork = true;
+                }
             }
         }
-        if (touchesSecret && sendsNetwork) {
+        if (sendsNetwork && (sendsNonLoopbackNetwork ? touchesSecret : touchesHighConfidenceSecret)) {
             return "高危命令需二次确认：检测到管道或串联命令可能外发敏感凭证或密钥文件";
         }
         return null;
@@ -393,13 +393,24 @@ final class CommandRiskGuard {
         if (!networkTool && !scriptWithNetwork) {
             return null;
         }
-        if (tokens.stream().anyMatch(CommandRiskGuard::referencesSecretOrSensitiveFile)) {
+        // 严格验证为纯本机回环 curl（无 -L 重定向/无代理/目标仅限 127.0.0.1/localhost/[::1]）时，
+        // 放行本地登录表单 password / CSRF X-XSRF-TOKEN / cookie 调试载荷，仅在引用敏感文件、密钥环境变量或高置信令牌时触发确认。
+        boolean strictLoopbackCurl = isStrictLoopbackCurl(tokens);
+        boolean matchedSecret = strictLoopbackCurl
+            ? tokens.stream().anyMatch(CommandRiskGuard::referencesHighConfidenceSecretOrSensitiveFile)
+            : tokens.stream().anyMatch(CommandRiskGuard::referencesSecretOrSensitiveFile);
+        if (matchedSecret) {
             return "高危命令需二次确认：检测到网络命令可能外发敏感凭证或密钥文件";
         }
         if (isNonLoopbackUpload(executable, tokens)) {
             return "高危命令需二次确认：检测到向外部主机上传或传输本地数据";
         }
         return null;
+    }
+
+    private static boolean isStrictLoopbackCurl(List<String> tokens) {
+        return tokens != null && !tokens.isEmpty() && "curl".equals(CommandPolicy.leaf(tokens.getFirst()))
+            && CurlCommandPolicy.validate(tokens) == null;
     }
 
     private static boolean isNonLoopbackUpload(String executable, List<String> tokens) {
@@ -457,6 +468,14 @@ final class CommandRiskGuard {
         return tokens.stream().anyMatch(CommandRiskGuard::referencesSecretOrSensitiveFile);
     }
 
+    private static boolean readsOrExposesHighConfidenceSecret(List<String> tokens) {
+        String executable = CommandPolicy.leaf(tokens.getFirst());
+        if (Set.of("env", "printenv", "set", "export").contains(executable)) {
+            return true;
+        }
+        return tokens.stream().anyMatch(CommandRiskGuard::referencesHighConfidenceSecretOrSensitiveFile);
+    }
+
     private static boolean canExfiltrateOverNetwork(List<String> tokens) {
         String executable = CommandPolicy.leaf(tokens.getFirst());
         if (NETWORK_TOOLS.contains(executable)) {
@@ -467,46 +486,11 @@ final class CommandRiskGuard {
     }
 
     static boolean referencesSecretOrSensitiveFile(String token) {
-        if (token == null || token.isBlank()) {
-            return false;
-        }
-        if (SecretScrubber.containsSecretPattern(token)) {
-            return true;
-        }
-        String upper = token.toUpperCase(Locale.ROOT);
-        for (String envName : SECRET_ENV_NAMES) {
-            if (upper.contains(envName)) {
-                return true;
-            }
-        }
-        if (upper.contains("AUTHORIZATION:") || upper.contains("X-API-KEY:")) {
-            return true;
-        }
-        return looksLikeSensitivePath(token);
+        return CommandSensitiveArgumentGuard.referencesSecretOrSensitiveFile(token);
     }
 
-    private static boolean looksLikeSensitivePath(String raw) {
-        String cleaned = stripQuotes(raw).replace('\\', '/').toLowerCase(Locale.ROOT);
-        if (cleaned.startsWith("http://") || cleaned.startsWith("https://")) {
-            return false;
-        }
-        if (cleaned.startsWith("@")) {
-            cleaned = cleaned.substring(1);
-        }
-        int eq = cleaned.indexOf('=');
-        if (eq > 0 && cleaned.startsWith("-")) {
-            cleaned = cleaned.substring(eq + 1);
-        }
-        if (cleaned.contains("/.ssh/") || cleaned.startsWith(".ssh/") || cleaned.contains("/.aws/credentials")
-            || cleaned.endsWith("/.kube/config") || cleaned.equals(".kube/config")) {
-            return true;
-        }
-        String leaf = cleaned.substring(cleaned.lastIndexOf('/') + 1);
-        if (SENSITIVE_FILENAMES.contains(leaf)) {
-            return true;
-        }
-        return (leaf.startsWith(".env.") && SAFE_ENV_SUFFIXES.stream().noneMatch(leaf::endsWith))
-            || leaf.endsWith(".pem") || leaf.endsWith(".key") || leaf.endsWith(".p12") || leaf.endsWith(".pfx");
+    private static boolean referencesHighConfidenceSecretOrSensitiveFile(String token) {
+        return CommandSensitiveArgumentGuard.referencesHighConfidenceSecretOrSensitiveFile(token);
     }
 
     private static String inlineRuntimeScript(List<String> tokens) {
