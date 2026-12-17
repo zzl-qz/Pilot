@@ -43,10 +43,6 @@ jobs:
       - name: Quality rules catalog in sync
         run: node scripts/quality-sync.mjs
 
-      - name: Install desktop dependencies
-        working-directory: pilot-desktop
-        run: npm ci
-
       # 三个平台都跑完整测试：路径大小写、符号链接、换行、进程清理的差异只会在跨平台时暴露
       - name: Maven verify
         shell: bash
@@ -68,10 +64,6 @@ jobs:
       - name: Web and TypeScript regressions
         working-directory: pilot-web/frontend
         run: node scripts/verify-migration.mjs --unit-only
-
-      - name: Desktop unit tests
-        working-directory: pilot-desktop
-        run: npm test
 
       - name: Evaluation harness and fault proxy tests
         run: node --test "evaluation/harness/*.test.mjs" "evaluation/harness/support/*.test.mjs"
@@ -118,10 +110,8 @@ jobs:
           docker pull alpine:3.20
           docker pull node:22-alpine
           docker pull maven:3.9-eclipse-temurin-25
-      - name: Install UI and desktop test dependencies
-        run: |
-          npm --prefix pilot-web/frontend ci
-          npm --prefix pilot-desktop ci
+      - name: Install UI test dependencies
+        run: npm --prefix pilot-web/frontend ci
       - name: Portable reliability suite (no model API)
         run: node scripts/verify-reliability.mjs --containers --ui --web-only
       - name: Upload test reports
@@ -245,10 +235,8 @@ jobs:
           distribution: temurin
           java-version: "25"
           cache: maven
-      - name: Install desktop and UI test dependencies
-        run: |
-          npm --prefix pilot-desktop ci
-          npm --prefix pilot-web/frontend ci
+      - name: Install UI test dependencies
+        run: npm --prefix pilot-web/frontend ci
       - name: Build isolated backend fixture
         shell: bash
         run: sh mvnw -B -ntp -pl pilot-server -am -DskipTests package
@@ -259,14 +247,6 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y xvfb libgtk-3-0 libnss3 libgbm1 libasound2t64
-          sudo chown root:root pilot-desktop/node_modules/electron/dist/chrome-sandbox
-          sudo chmod 4755 pilot-desktop/node_modules/electron/dist/chrome-sandbox
-      - name: Verify actual Linux GUI process, native libraries and recovery
-        if: runner.os == 'Linux'
-        run: xvfb-run -a node scripts/verify-desktop-host.mjs
-      - name: Verify actual Windows or macOS GUI process, native libraries and recovery
-        if: runner.os != 'Linux'
-        run: node scripts/verify-desktop-host.mjs
       - name: Web and desktop UI regressions (Linux)
         if: runner.os == 'Linux'
         run: |

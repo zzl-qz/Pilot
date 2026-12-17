@@ -24,16 +24,14 @@ class RuntimeMirrorsTest {
             RuntimeMirrors.defaults().npmAttempts(Map.of()).getLast().get("npm_config_registry"));
         Map<String,
             Object> variables = Map.of("PILOT_RUNTIME_NPM_FALLBACK_REGISTRY", "https://internal.test/npm",
-                "PILOT_RUNTIME_CHROMIUM_FALLBACK_MIRROR", "http://internal.test:8080/chromium/",
-                "PILOT_RUNTIME_ELECTRON_FALLBACK_MIRROR", "https://internal.test/electron");
+                "PILOT_RUNTIME_CHROMIUM_FALLBACK_MIRROR", "http://internal.test:8080/chromium/");
         new ApplicationContextRunner().withInitializer(context -> context.getEnvironment().getPropertySources()
             .replace(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME, new SystemEnvironmentPropertySource(
                 StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME, variables)))
             .withUserConfiguration(RuntimeMirrors.class).run(context -> {
                 var mirrors = context.getBean(RuntimeMirrors.class);
-                assertEquals(List.of(Map.of(), Map.of("npm_config_registry", "https://internal.test/npm",
-                    "ELECTRON_MIRROR", "https://internal.test/electron/")),
-                    mirrors.npmAttempts(mirrors.electronEnvironment()));
+                assertEquals(List.of(Map.of(), Map.of("npm_config_registry", "https://internal.test/npm")),
+                    mirrors.npmAttempts(Map.of()));
                 assertEquals("http://internal.test:8080/chromium",
                     mirrors.chromiumEnvironment().get("PLAYWRIGHT_CHROMIUM_DOWNLOAD_HOST"));
             });
@@ -41,15 +39,13 @@ class RuntimeMirrorsTest {
 
     @Test
     void overridesAliasesOnlyForTheFallbackProcess() {
-        var env = new LinkedHashMap<>(Map.of("NPM_CONFIG_REGISTRY", "primary", "npm_config_electron_mirror",
-            "electron-primary", "HTTPS_PROXY", "proxy"));
+        var env = new LinkedHashMap<>(Map.of("NPM_CONFIG_REGISTRY", "primary", "HTTPS_PROXY", "proxy"));
         var mirrors = RuntimeMirrors.defaults();
-        var attempts = mirrors.npmAttempts(mirrors.electronEnvironment());
+        var attempts = mirrors.npmAttempts(Map.of());
         RuntimeMirrors.applyEnvironment(env, attempts.getFirst());
         assertEquals("primary", env.get("NPM_CONFIG_REGISTRY"));
         RuntimeMirrors.applyEnvironment(env, attempts.getLast());
         assertFalse(env.containsKey("NPM_CONFIG_REGISTRY"));
-        assertFalse(env.containsKey("npm_config_electron_mirror"));
         assertEquals("proxy", env.get("HTTPS_PROXY"));
         assertEquals(attempts.getLast().get("npm_config_registry"), env.get("npm_config_registry"));
     }
@@ -59,7 +55,7 @@ class RuntimeMirrorsTest {
         for (String bad : List.of(" ", "file:///tmp/npm", "https://token@mirror.test", "https://mirror.test/?key=token",
             "https://mirror.test/#token", "http://mirror.test:65536")) {
             var error = assertThrows(IllegalArgumentException.class,
-                () -> new RuntimeMirrors(bad, "https://mirror.test/chromium", "https://mirror.test/electron"));
+                () -> new RuntimeMirrors(bad, "https://mirror.test/chromium"));
             assertTrue(error.getMessage().contains("pilot.runtime.npm-fallback-registry"));
             assertFalse(error.getMessage().contains("token"));
         }

@@ -21,7 +21,7 @@ import com.pilot.core.exec.OsSandbox;
 /**
  * 本机回环模式下的写接口控制面防护（Fail-Closed）：
  * <ul>
- *   <li>每次进程启动生成高熵随机令牌，仅保存在服务端内存，并通过工作台页、Header 交换接口或 Electron 私有环境变量下发到
+ *   <li>每次进程启动生成高熵随机令牌，仅保存在服务端内存，并通过工作台页、Header 交换接口或 Tauri 桌面壳私有环境变量下发到
  *       {@code HttpOnly; SameSite=Strict} Cookie，绝不暴露给沙箱子进程环境；</li>
  *   <li>默认保护所有非只读 {@code /api/**} 写接口，仅对经审计的无提权工作流入口（如 CLI 会话发消息、续跑、取消/暂停、
  *       登录登出与送达回执）显式豁免，防止新增管理/执行接口遗漏防护导致沙箱内脚本通过 {@code curl 127.0.0.1} 越权；</li>

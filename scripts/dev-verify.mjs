@@ -70,7 +70,7 @@ export function buildPlan(mode, { platform = process.platform, repoRoot, nodeExe
   const mvnCmd = isWin ? join(repoRoot, 'mvnw.cmd') : 'sh';
   const mvnPrefix = isWin ? [] : [join(repoRoot, 'mvnw')];
   const frontendDir = join(repoRoot, 'pilot-web', 'frontend');
-  const desktopDir = join(repoRoot, 'pilot-desktop');
+  const tauriDir = join(repoRoot, 'pilot-desktop-tauri', 'src-tauri');
 
   const docs = [
     { name: '文档链接巡检', cmd: nodeExec, args: ['scripts/check-doc-links.mjs'], cwd: repoRoot, needsJava: false },
@@ -81,7 +81,7 @@ export function buildPlan(mode, { platform = process.platform, repoRoot, nodeExe
     { name: '前端纯逻辑单元测试', cmd: npmCmd, args: ['run', 'test:unit'], cwd: frontendDir, needsJava: false }
   ];
   const desktop = [
-    { name: '桌面端单元测试', cmd: npmCmd, args: ['test'], cwd: desktopDir, needsJava: false }
+    { name: 'Tauri 桌面端单元测试', cmd: 'cargo', args: ['test'], cwd: tauriDir, needsJava: false }
   ];
   const backendFast = [
     {
@@ -132,7 +132,7 @@ function printUsage() {
     '  --quick    默认：文档链接 + 质量同步 + 前端 check/test:unit + 桌面单测 + 后端 test-compile/spotless',
     '  --docs     文档相对链接与质量规则同步检查',
     '  --frontend 前端 TypeScript 校验、构建与纯单元测试',
-    '  --desktop  Electron 桌面端单元测试',
+    '  --desktop  Tauri 桌面端单元测试',
     '  --backend  后端完整 Maven verify（自动定位 JDK 25）',
     '  --all      执行全部检查（docs + frontend + desktop + backend verify）',
     '  --dry-run  仅打印执行计划，不运行命令'

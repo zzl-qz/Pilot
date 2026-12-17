@@ -95,8 +95,7 @@ class BrowserRuntimeTest {
         Path dependency = home.resolve("node_modules/playwright-core");
         var environments = new ArrayList<Map<String, String>>();
         var commands = new ArrayList<List<String>>();
-        var mirrors = new RuntimeMirrors("https://mirror.test/npm", "https://mirror.test/chromium/",
-            "https://mirror.test/electron");
+        var mirrors = new RuntimeMirrors("https://mirror.test/npm", "https://mirror.test/chromium/");
         BrowserRuntime runtime = new BrowserRuntime(browserHome(home.toString()), new ObjectMapper(), mirrors, true,
             true, true, true, true, "", -1, "", "", "") {
             @Override

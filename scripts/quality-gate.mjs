@@ -20,7 +20,6 @@ const JAVA_DIRS = [
 ];
 const TS_DIRS = ['pilot-web/frontend/src'];
 const MJS_DIRS = [
-  'pilot-desktop',
   'pilot-core/src/main/resources/browser',
   'pilot-server/src/main/resources/browser'
 ];

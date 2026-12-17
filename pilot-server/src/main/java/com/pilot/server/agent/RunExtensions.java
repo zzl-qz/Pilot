@@ -29,7 +29,6 @@ import com.pilot.core.tool.runtime.QuestionBroker;
 import com.pilot.server.config.CompletionGateSettings;
 import com.pilot.server.coordination.CoordinationEventRelay;
 import com.pilot.server.coordination.SessionDelegationOrchestrator;
-import com.pilot.server.desktop.DesktopViewportReset;
 import com.pilot.server.git.GitWorktrees;
 import com.pilot.server.interaction.InteractionHub;
 import com.pilot.server.multi.SubagentService;
@@ -57,7 +56,6 @@ public class RunExtensions {
     private final ObjectProvider<VerificationPolicyService> verificationPolicies;
     private final ObjectProvider<CompletionGateSettings> completionGateSettings;
     private final ObjectProvider<ScheduleService> scheduleService;
-    private final ObjectProvider<DesktopViewportReset> viewportReset;
     private final ObjectProvider<SubagentService> subagents;
     private final ObjectProvider<SessionCoordinationService> coordination;
     private final ObjectProvider<SessionDelegationOrchestrator> delegationOrchestrator;
@@ -74,7 +72,6 @@ public class RunExtensions {
         this.verificationPolicies = beanFactory.getBeanProvider(VerificationPolicyService.class);
         this.completionGateSettings = beanFactory.getBeanProvider(CompletionGateSettings.class);
         this.scheduleService = beanFactory.getBeanProvider(ScheduleService.class);
-        this.viewportReset = beanFactory.getBeanProvider(DesktopViewportReset.class);
         this.subagents = beanFactory.getBeanProvider(SubagentService.class);
         this.coordination = beanFactory.getBeanProvider(SessionCoordinationService.class);
         this.delegationOrchestrator = beanFactory.getBeanProvider(SessionDelegationOrchestrator.class);
@@ -89,7 +86,6 @@ public class RunExtensions {
         this.verificationPolicies = null;
         this.completionGateSettings = null;
         this.scheduleService = null;
-        this.viewportReset = null;
         this.subagents = null;
         this.coordination = null;
         this.delegationOrchestrator = null;
@@ -128,13 +124,6 @@ public class RunExtensions {
         SubagentService service = resolve(subagents);
         if (service != null) {
             service.cancelRunAgents(runId);
-        }
-    }
-
-    public void resetViewport(String sessionId) {
-        DesktopViewportReset reset = resolve(viewportReset);
-        if (reset != null) {
-            reset.clear(sessionId);
         }
     }
 

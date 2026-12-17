@@ -8,38 +8,29 @@ import java.util.Map;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
-/** 浏览器与桌面运行时的备用下载源。首次安装继续使用进程继承的工具配置。 */
+/** 浏览器与运行时的备用下载源。首次安装继续使用进程继承的工具配置。 */
 @Component
 public final class RuntimeMirrors {
     private static final String DEFAULT_NPM = "https://registry.npmmirror.com";
     private static final String DEFAULT_CHROMIUM = "https://npmmirror.com/mirrors/playwright";
-    private static final String DEFAULT_ELECTRON = "https://npmmirror.com/mirrors/electron/";
 
     private final Map<String, String> npm;
     private final Map<String, String> chromium;
-    private final Map<String, String> electron;
 
     public RuntimeMirrors(@Value("${pilot.runtime.npm-fallback-registry:" + DEFAULT_NPM + "}") String npmRegistry,
-        @Value("${pilot.runtime.chromium-fallback-mirror:" + DEFAULT_CHROMIUM + "}") String chromiumMirror,
-        @Value("${pilot.runtime.electron-fallback-mirror:" + DEFAULT_ELECTRON + "}") String electronMirror) {
+        @Value("${pilot.runtime.chromium-fallback-mirror:" + DEFAULT_CHROMIUM + "}") String chromiumMirror) {
         String registry = endpoint("pilot.runtime.npm-fallback-registry", npmRegistry);
         npm = Map.of("npm_config_registry", registry);
         String chromiumUrl = endpoint("pilot.runtime.chromium-fallback-mirror", chromiumMirror).replaceFirst("/+$", "");
         chromium = Map.of("PLAYWRIGHT_DOWNLOAD_HOST", chromiumUrl, "PLAYWRIGHT_CHROMIUM_DOWNLOAD_HOST", chromiumUrl);
-        String electronUrl = endpoint("pilot.runtime.electron-fallback-mirror", electronMirror);
-        electron = Map.of("ELECTRON_MIRROR", electronUrl.endsWith("/") ? electronUrl : electronUrl + "/");
     }
 
     public static RuntimeMirrors defaults() {
-        return new RuntimeMirrors(DEFAULT_NPM, DEFAULT_CHROMIUM, DEFAULT_ELECTRON);
+        return new RuntimeMirrors(DEFAULT_NPM, DEFAULT_CHROMIUM);
     }
 
     public Map<String, String> chromiumEnvironment() {
         return chromium;
-    }
-
-    public Map<String, String> electronEnvironment() {
-        return electron;
     }
 
     public List<Map<String, String>> npmAttempts(Map<String, String> binaryMirror) {
@@ -52,10 +43,6 @@ public final class RuntimeMirrors {
     public static void applyEnvironment(Map<String, String> inherited, Map<String, String> overrides) {
         if (overrides.containsKey("npm_config_registry")) {
             inherited.keySet().removeIf("npm_config_registry"::equalsIgnoreCase);
-        }
-        if (overrides.containsKey("ELECTRON_MIRROR")) {
-            inherited.keySet().removeIf(name -> "npm_config_electron_mirror".equalsIgnoreCase(name)
-                || "npm_package_config_electron_mirror".equalsIgnoreCase(name));
         }
         inherited.putAll(overrides);
     }

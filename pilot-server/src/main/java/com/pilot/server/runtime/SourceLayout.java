@@ -31,7 +31,7 @@ public final class SourceLayout {
 
     public static Path desktopRoot(Path start) {
         return find(start, SOURCE_SEARCH_LEVELS,
-            path -> hasServer(path) && Files.isDirectory(path.resolve("pilot-desktop")));
+            path -> hasServer(path) && Files.isDirectory(path.resolve("pilot-desktop-tauri")));
     }
 
     public static Path frontendRoot(Path start) {

@@ -1810,7 +1810,6 @@ public class AgentRunService implements RunStarter {
                     finishSnapshots(runId);
                 } finally {
                     snapshots.clear();
-                    extensions.resetViewport(sessionId);
                 }
             }
         }

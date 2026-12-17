@@ -26,7 +26,7 @@ class SourceLayoutTest {
         assertNull(SourceLayout.frontendRoot(start));
         assertNull(SourceLayout.staticSource(start));
 
-        Files.createDirectory(root.resolve("pilot-desktop"));
+        Files.createDirectory(root.resolve("pilot-desktop-tauri"));
         Path frontend = Files.createDirectories(root.resolve("pilot-web/frontend"));
         Files.createFile(frontend.resolve("package.json"));
         Path staticFiles = Files.createDirectories(root.resolve("pilot-web/src/main/resources/static"));
