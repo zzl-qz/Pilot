@@ -1367,6 +1367,10 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             }
         }
         rendered += formatCompletedOutput(taskId);
+        String failureDigest = BuildTestFailureDigest.formatForTask(commandTasks, task, null);
+        if (!failureDigest.isEmpty()) {
+            rendered += failureDigest;
+        }
         return new ManagedRun(launch.label() + "\n" + rendered, true);
     }
 
@@ -1730,9 +1734,16 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         if (!actual.isEmpty() && !displayCommand.equals(String.join(" ", actual))) {
             out.append("实际执行: ").append(String.join(" ", actual)).append('\n');
         }
-        out.append("输出:\n").append(truncate(redact(output)));
+        String redacted = redact(output);
+        out.append("输出:\n").append(truncate(redacted));
         while (!out.isEmpty() && out.charAt(out.length() - 1) == '\n') {
             out.setLength(out.length() - 1);
+        }
+        if (exitCode != 0) {
+            String digest = BuildTestFailureDigest.format(displayCommand, exitCode, redacted);
+            if (!digest.isEmpty()) {
+                out.append(digest);
+            }
         }
         return out.toString();
     }

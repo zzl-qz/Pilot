@@ -82,6 +82,10 @@ public final class CommandStatusTool extends BoundTool.ReadOnly<CommandStatusToo
                     rendered += "\n输出尾部:\n" + tail.text();
                 }
             }
+            String failureDigest = BuildTestFailureDigest.formatForTask(tasks, task, owner);
+            if (!failureDigest.isEmpty()) {
+                rendered += failureDigest;
+            }
             if (task == null || CommandToolSupport.running(task) || task.changeTracking() == null
                 || !task.changeTracking().active()) {
                 return ToolResult.text(rendered);

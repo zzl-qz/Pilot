@@ -1,0 +1,484 @@
+package com.pilot.core.tool.command;
+
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+
+import com.pilot.core.util.SecretScrubber;
+
+/**
+ * 构建/测试失败高信号摘要提取器：当 {@code mvn test}、{@code npm test}、{@code pytest}、{@code cargo test}、
+ * {@code go test} 等命令失败时，在线性扫描全量或尾部日志后提取精确失败用例、断言与编译错误行，
+ * 附在命令输出底部，避免模型再花多轮去翻长日志。
+ */
+final class BuildTestFailureDigest {
+    static final String HEADER = "[失败摘要]";
+    private static final int MAX_ITEMS = 18;
+    private static final int MAX_LINE_CHARS = 220;
+    private static final int MAX_DIGEST_CHARS = 1_800;
+    private static final int MAX_LOG_WINDOW_CHARS = 65_536;
+
+    enum Kind {
+        NONE, MAVEN, JS, PYTEST, CARGO, GO
+    }
+
+    private static final Set<String> MAVEN_GOALS =
+        Set.of("test", "verify", "compile", "test-compile", "package", "install", "check", "build", "integration-test");
+    private static final Set<String> JS_DIRECT_TOOLS = Set.of("vitest", "jest", "mocha", "tsc");
+    private static final Set<String> CARGO_SUBCOMMANDS = Set.of("test", "check", "build", "clippy");
+    private static final Set<String> GO_SUBCOMMANDS = Set.of("test", "build", "vet");
+
+    private BuildTestFailureDigest() {
+    }
+
+    /** 命令是否属于需要生成结构化失败摘要的构建或测试命令。 */
+    static boolean supportsCommand(String command) {
+        return detectKind(command) != Kind.NONE;
+    }
+
+    /** 识别构建/测试生态类型；串联或带环境变量前缀的命令按全部命令段线性检测。 */
+    static Kind detectKind(String command) {
+        if (command == null || command.isBlank()) {
+            return Kind.NONE;
+        }
+        CommandChain.Parsed parsed = CommandChain.parse(command.strip());
+        if (parsed.error() == null && !parsed.segments().isEmpty()) {
+            for (CommandChain.Segment segment : parsed.segments()) {
+                Kind kind = detectSegmentKind(segment.tokens());
+                if (kind != Kind.NONE) {
+                    return kind;
+                }
+            }
+            return Kind.NONE;
+        }
+        return detectSegmentKind(List.of(command.strip().split("\\s+")));
+    }
+
+    /** 从失败命令输出提取结构化失败摘要；退出码为 0、非构建测试命令或无有效失败特征时返回空串。 */
+    static String format(String command, Integer exitCode, String output) {
+        if (exitCode == null || exitCode == 0 || output == null || output.isBlank()) {
+            return "";
+        }
+        Kind kind = detectKind(command);
+        if (kind == Kind.NONE) {
+            return "";
+        }
+        List<String> items = extractItems(kind, stripAnsi(output));
+        if (items.isEmpty()) {
+            return "";
+        }
+        StringBuilder out = new StringBuilder("\n").append(HEADER);
+        for (String item : items) {
+            String safe = SecretScrubber.scrub(trimLine(item));
+            if (out.length() + safe.length() + 3 > MAX_DIGEST_CHARS) {
+                break;
+            }
+            out.append("\n- ").append(safe);
+        }
+        return out.toString();
+    }
+
+    /** 为托管命令任务的失败日志提取结构化摘要（仅当命令属于构建/测试且非 0 退出时才读取日志尾部）。 */
+    static String formatForTask(CommandTaskManager tasks, CommandTaskManager.Task task, String ownerSessionId) {
+        if (tasks == null || task == null || CommandToolSupport.running(task) || task.exitCode() == null
+            || task.exitCode() == 0 || !supportsCommand(task.command())) {
+            return "";
+        }
+        String session = ownerSessionId == null ? task.sessionId() : ownerSessionId;
+        long total = tasks.logLength(session, task.taskId());
+        if (total <= 0L) {
+            return "";
+        }
+        long offset = Math.max(0L, total - MAX_LOG_WINDOW_CHARS);
+        CommandTaskManager.LogChunk chunk = tasks.logs(session, task.taskId(), offset, MAX_LOG_WINDOW_CHARS + 256);
+        if (chunk == null || chunk.text() == null || chunk.text().isBlank()) {
+            return "";
+        }
+        return format(task.command(), task.exitCode(), chunk.text());
+    }
+
+    private static Kind detectSegmentKind(List<String> rawTokens) {
+        if (rawTokens == null || rawTokens.isEmpty()) {
+            return Kind.NONE;
+        }
+        List<String> tokens = unwrapEffectiveTokens(rawTokens);
+        if (tokens.isEmpty()) {
+            return Kind.NONE;
+        }
+        String exec = CommandPolicy.leaf(tokens.getFirst()).toLowerCase(Locale.ROOT);
+        return switch (exec) {
+            case "mvn", "mvnw", "gradle", "gradlew" -> hasAnyToken(tokens, MAVEN_GOALS) ? Kind.MAVEN : Kind.NONE;
+            case "vitest", "jest", "mocha", "tsc" -> Kind.JS;
+            case "npm", "pnpm", "yarn", "bun", "npx" -> isJsTestOrBuild(tokens) ? Kind.JS : Kind.NONE;
+            case "node" -> tokens.contains("--test") ? Kind.JS : Kind.NONE;
+            case "pytest" -> Kind.PYTEST;
+            case "python", "python3" -> isPythonTestModule(tokens) ? Kind.PYTEST : Kind.NONE;
+            case "cargo" -> hasAnyToken(tokens, CARGO_SUBCOMMANDS) ? Kind.CARGO : Kind.NONE;
+            case "go" -> hasAnyToken(tokens, GO_SUBCOMMANDS) ? Kind.GO : Kind.NONE;
+            default -> Kind.NONE;
+        };
+    }
+
+    private static List<String> unwrapEffectiveTokens(List<String> rawTokens) {
+        CommandPolicy.Prefix prefix = CommandPolicy.prefix(rawTokens);
+        List<String> stripped = prefix.error() == null && !prefix.tokens().isEmpty() ? prefix.tokens() : rawTokens;
+        return CommandPolicy.unwrapWrappers(stripped).tokens();
+    }
+
+    private static boolean hasAnyToken(List<String> tokens, Set<String> targets) {
+        for (int i = 1; i < tokens.size(); i++) {
+            String lower = tokens.get(i).toLowerCase(Locale.ROOT);
+            if (targets.contains(lower)) {
+                return true;
+            }
+            int colon = lower.lastIndexOf(':');
+            if (colon >= 0 && targets.contains(lower.substring(colon + 1))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isJsTestOrBuild(List<String> tokens) {
+        for (int i = 1; i < tokens.size(); i++) {
+            String lower = tokens.get(i).toLowerCase(Locale.ROOT);
+            if (lower.startsWith("-")) {
+                continue;
+            }
+            if (lower.equals("test") || lower.startsWith("test:") || lower.startsWith("test-") || lower.equals("build")
+                || lower.equals("typecheck") || lower.equals("check") || JS_DIRECT_TOOLS.contains(lower)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isPythonTestModule(List<String> tokens) {
+        for (int i = 1; i < tokens.size() - 1; i++) {
+            if ("-m".equals(tokens.get(i))) {
+                String mod = tokens.get(i + 1).toLowerCase(Locale.ROOT);
+                return "pytest".equals(mod) || "unittest".equals(mod);
+            }
+        }
+        return false;
+    }
+
+    private static List<String> extractItems(Kind kind, String cleanOutput) {
+        List<String> lines = splitLines(cleanOutput);
+        Set<String> items = new LinkedHashSet<>();
+        switch (kind) {
+            case MAVEN -> extractMaven(lines, items);
+            case JS -> extractJs(lines, items);
+            case PYTEST -> extractPytest(lines, items);
+            case CARGO -> extractCargo(lines, items);
+            case GO -> extractGo(lines, items);
+            default -> {
+            }
+        }
+        return List.copyOf(items);
+    }
+
+    private static void extractMaven(List<String> lines, Set<String> items) {
+        boolean inFailureSummary = false;
+        int followDetails = 0;
+        for (String raw : lines) {
+            if (items.size() >= MAX_ITEMS) {
+                break;
+            }
+            String trimmed = raw.strip();
+            String body = stripMavenPrefix(trimmed);
+            if (trimmed.isEmpty() || trimmed.startsWith("[INFO]")) {
+                inFailureSummary = false;
+                followDetails = 0;
+                continue;
+            }
+            if ("[ERROR] Failures:".equals(trimmed) || "[ERROR] Errors:".equals(trimmed)) {
+                inFailureSummary = true;
+                continue;
+            }
+            if (body.startsWith("Tests run:") && hasNonZeroMavenFailureCount(body)) {
+                inFailureSummary = false;
+                items.add(body);
+                continue;
+            }
+            if (inFailureSummary && trimmed.startsWith("[ERROR]") && !body.isEmpty()) {
+                items.add(body);
+                continue;
+            }
+            if (body.contains("<<< FAILURE!") || body.contains("<<< ERROR!") || isGradleFailureLine(body)) {
+                items.add(body);
+                followDetails = 2;
+                continue;
+            }
+            if (isJavaCompilerError(body)) {
+                items.add(body);
+                followDetails = 2;
+                continue;
+            }
+            if (followDetails > 0) {
+                if (isJavaDetailLine(body)) {
+                    items.add(body);
+                    followDetails--;
+                } else {
+                    followDetails = 0;
+                }
+            }
+        }
+    }
+
+    private static void extractJs(List<String> lines, Set<String> items) {
+        for (String raw : lines) {
+            if (items.size() >= MAX_ITEMS) {
+                break;
+            }
+            String trimmed = raw.strip();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            if (isJsFailureHeader(trimmed) || isTypeScriptError(trimmed) || isJsSummaryLine(trimmed)
+                || isJsAssertionLine(trimmed)) {
+                items.add(trimmed);
+            }
+        }
+    }
+
+    private static void extractPytest(List<String> lines, Set<String> items) {
+        for (String raw : lines) {
+            if (items.size() >= MAX_ITEMS) {
+                break;
+            }
+            String trimmed = raw.strip();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            if (isPytestFailureLine(trimmed) || isPytestAssertionLine(trimmed) || isPytestSummaryLine(trimmed)) {
+                items.add(trimmed);
+            }
+        }
+    }
+
+    private static void extractCargo(List<String> lines, Set<String> items) {
+        int followLocation = 0;
+        for (String raw : lines) {
+            if (items.size() >= MAX_ITEMS) {
+                break;
+            }
+            String trimmed = raw.strip();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            if (isCargoTestFailure(trimmed) || isCargoCompilerError(trimmed)) {
+                items.add(trimmed);
+                followLocation = 2;
+                continue;
+            }
+            if (isCargoPanicOrAssertion(trimmed) || trimmed.startsWith("test result: FAILED.")) {
+                items.add(trimmed);
+                continue;
+            }
+            if (followLocation > 0 && trimmed.startsWith("-->")) {
+                items.add(trimmed);
+                followLocation = 0;
+            }
+        }
+    }
+
+    private static void extractGo(List<String> lines, Set<String> items) {
+        boolean inFailedTest = false;
+        int testDetailRemaining = 0;
+        for (String raw : lines) {
+            if (items.size() >= MAX_ITEMS) {
+                break;
+            }
+            String trimmed = raw.strip();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            if (trimmed.startsWith("=== RUN") || trimmed.startsWith("--- PASS:") || trimmed.startsWith("--- SKIP:")
+                || "PASS".equals(trimmed)) {
+                inFailedTest = false;
+                testDetailRemaining = 0;
+                continue;
+            }
+            if (trimmed.startsWith("--- FAIL:")) {
+                items.add(trimmed);
+                inFailedTest = true;
+                testDetailRemaining = 3;
+                continue;
+            }
+            if (trimmed.startsWith("FAIL\t") || trimmed.startsWith("FAIL ")) {
+                items.add(trimmed);
+                inFailedTest = false;
+                testDetailRemaining = 0;
+                continue;
+            }
+            boolean indented = !raw.isEmpty() && Character.isWhitespace(raw.charAt(0));
+            if (isGoCompilerOrTestLine(trimmed)) {
+                if (!indented) {
+                    items.add(trimmed);
+                } else if (inFailedTest && testDetailRemaining > 0) {
+                    items.add(trimmed);
+                    testDetailRemaining--;
+                }
+            }
+        }
+    }
+
+    private static String stripMavenPrefix(String line) {
+        if (line.startsWith("[ERROR]")) {
+            return line.substring("[ERROR]".length()).strip();
+        }
+        return line;
+    }
+
+    private static boolean hasNonZeroMavenFailureCount(String line) {
+        return hasPositiveNumberAfter(line, "Failures:") || hasPositiveNumberAfter(line, "Errors:");
+    }
+
+    private static boolean hasPositiveNumberAfter(String text, String label) {
+        int idx = text.indexOf(label);
+        if (idx < 0) {
+            return false;
+        }
+        int cursor = idx + label.length();
+        while (cursor < text.length() && text.charAt(cursor) == ' ') {
+            cursor++;
+        }
+        return cursor < text.length() && text.charAt(cursor) >= '1' && text.charAt(cursor) <= '9';
+    }
+
+    private static boolean isGradleFailureLine(String line) {
+        return line.contains(" > ") && line.endsWith(" FAILED");
+    }
+
+    private static boolean isJavaCompilerError(String line) {
+        return (line.contains(".java:[") && line.contains("]"))
+            || (line.contains(".java:") && line.contains(": error:"));
+    }
+
+    private static boolean isJavaDetailLine(String line) {
+        if (line.startsWith("at ")) {
+            return false;
+        }
+        return line.startsWith("symbol:") || line.startsWith("location:") || line.contains("Assertion")
+            || line.contains("Exception") || line.contains("Error:") || line.contains("expected:")
+            || line.contains("Expected") || line.contains("but was");
+    }
+
+    private static boolean isJsFailureHeader(String line) {
+        return line.startsWith("FAIL ") || line.startsWith("FAIL\t") || line.startsWith("× ") || line.startsWith("✕ ")
+            || line.startsWith("✖ ") || line.startsWith("● ") || line.startsWith("not ok ");
+    }
+
+    private static boolean isTypeScriptError(String line) {
+        return line.contains(": error TS") || line.contains(" - error TS");
+    }
+
+    private static boolean isJsAssertionLine(String line) {
+        return line.startsWith("AssertionError:") || line.startsWith("TypeError:") || line.startsWith("ReferenceError:")
+            || line.startsWith("RangeError:") || line.startsWith("Error:") || line.startsWith("Expected:")
+            || line.startsWith("Received:") || line.startsWith("- Expected") || line.startsWith("+ Received")
+            || line.startsWith("expect(");
+    }
+
+    private static boolean isJsSummaryLine(String line) {
+        return (line.startsWith("Tests:") && line.contains("failed"))
+            || (line.startsWith("Test Files") && line.contains("failed"))
+            || (line.startsWith("# fail ") && !line.equals("# fail 0"));
+    }
+
+    private static boolean isPytestFailureLine(String line) {
+        return (line.startsWith("FAILED ") && (line.contains("::") || line.contains(".py")))
+            || (line.startsWith("ERROR ") && (line.contains("::") || line.contains(".py"))) || line.startsWith("FAIL: ")
+            || line.startsWith("ERROR: ");
+    }
+
+    private static boolean isPytestAssertionLine(String line) {
+        return line.startsWith("E   ") || line.startsWith("AssertionError:") || line.startsWith("SyntaxError:")
+            || line.startsWith("ImportError:") || line.startsWith("ModuleNotFoundError:")
+            || line.startsWith("TypeError:") || line.startsWith("ValueError:");
+    }
+
+    private static boolean isPytestSummaryLine(String line) {
+        return (line.startsWith("=") && line.endsWith("=") && (line.contains(" failed") || line.contains(" error")))
+            || line.startsWith("FAILED (");
+    }
+
+    private static boolean isCargoTestFailure(String line) {
+        return line.startsWith("test ") && line.endsWith("... FAILED");
+    }
+
+    private static boolean isCargoCompilerError(String line) {
+        return line.startsWith("error[E") || (line.startsWith("error:") && !line.startsWith("error: test failed"));
+    }
+
+    private static boolean isCargoPanicOrAssertion(String line) {
+        return (line.startsWith("thread '") && line.contains("panicked at"))
+            || (line.startsWith("assertion") && line.contains("failed")) || line.startsWith("left:")
+            || line.startsWith("right:");
+    }
+
+    private static boolean isGoCompilerOrTestLine(String line) {
+        int goIdx = line.indexOf(".go:");
+        if (goIdx <= 0) {
+            return false;
+        }
+        int after = goIdx + 4;
+        return after < line.length() && Character.isDigit(line.charAt(after));
+    }
+
+    /** 线性去除 ANSI 转义序列（O(n) 时间，无正则回溯）。 */
+    static String stripAnsi(String text) {
+        if (text == null || text.indexOf('\u001B') < 0) {
+            return text == null ? "" : text;
+        }
+        StringBuilder out = new StringBuilder(text.length());
+        int len = text.length();
+        for (int i = 0; i < len; i++) {
+            char ch = text.charAt(i);
+            if (ch == '\u001B' && i + 1 < len && text.charAt(i + 1) == '[') {
+                i += 2;
+                while (i < len) {
+                    char code = text.charAt(i);
+                    if (code >= '@' && code <= '~') {
+                        break;
+                    }
+                    i++;
+                }
+                continue;
+            }
+            out.append(ch);
+        }
+        return out.toString();
+    }
+
+    private static List<String> splitLines(String text) {
+        List<String> lines = new ArrayList<>();
+        int len = text.length();
+        int start = 0;
+        for (int i = 0; i < len; i++) {
+            char ch = text.charAt(i);
+            if (ch == '\n' || ch == '\r') {
+                lines.add(text.substring(start, i));
+                if (ch == '\r' && i + 1 < len && text.charAt(i + 1) == '\n') {
+                    i++;
+                }
+                start = i + 1;
+            }
+        }
+        if (start < len) {
+            lines.add(text.substring(start));
+        }
+        return lines;
+    }
+
+    private static String trimLine(String line) {
+        String single = line.strip();
+        if (single.length() <= MAX_LINE_CHARS) {
+            return single;
+        }
+        return single.substring(0, MAX_LINE_CHARS - 1) + "…";
+    }
+}

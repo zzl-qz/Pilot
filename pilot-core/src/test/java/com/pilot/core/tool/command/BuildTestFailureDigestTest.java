@@ -1,0 +1,152 @@
+package com.pilot.core.tool.command;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Locale;
+import java.util.Map;
+
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import com.pilot.core.exec.SandboxMode;
+import com.pilot.core.workspace.PathValidator;
+
+import tools.jackson.databind.json.JsonMapper;
+
+class BuildTestFailureDigestTest {
+    private static final boolean WINDOWS = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
+
+    @TempDir
+    Path workspace;
+
+    @Test
+    void extractsMavenTestAndCompilerFailures() {
+        String mavenOut =
+            """
+                [INFO] Scanning for projects...
+                [INFO] Running com.example.AuthControllerTest
+                [ERROR] Tests run: 3, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.42 s <<< FAILURE! -- in com.example.AuthControllerTest
+                [ERROR] com.example.AuthControllerTest.loginReturns200 -- Time elapsed: 0.12 s <<< FAILURE!
+                org.opentest4j.AssertionFailedError: expected: <200> but was: <401>
+                    at com.example.AuthControllerTest.loginReturns200(AuthControllerTest.java:42)
+                [INFO] Results:
+                [ERROR] Failures:
+                [ERROR]   AuthControllerTest.loginReturns200:42 expected: <200> but was: <401>
+                [ERROR] Tests run: 3, Failures: 1, Errors: 0, Skipped: 0
+                [INFO] BUILD FAILURE
+                """;
+        String digest = BuildTestFailureDigest.format("./mvnw -q -pl backend test", 1, mavenOut);
+        assertTrue(digest.contains("[失败摘要]"), digest);
+        assertTrue(digest.contains("AuthControllerTest.loginReturns200:42 expected: <200> but was: <401>"), digest);
+        assertTrue(digest.contains("Tests run: 3, Failures: 1, Errors: 0, Skipped: 0"), digest);
+
+        String javacOut = """
+            [ERROR] COMPILATION ERROR :
+            [ERROR] /repo/src/main/java/com/example/App.java:[18,22] cannot find symbol
+              symbol:   method missingHelper()
+              location: class com.example.App
+            """;
+        String compileDigest = BuildTestFailureDigest.format("mvn test-compile", 1, javacOut);
+        assertTrue(compileDigest.contains("App.java:[18,22] cannot find symbol"), compileDigest);
+        assertTrue(compileDigest.contains("symbol:   method missingHelper()"), compileDigest);
+    }
+
+    @Test
+    void extractsNpmVitestJestAndTypeScriptFailuresWithAnsiStripped() {
+        String vitestOut = "\u001B[31mFAIL\u001B[0m  src/auth.test.ts > Auth > rejects expired token\n"
+            + "AssertionError: expected 403 to be 401\n" + "Expected: 401\n" + "Received: 403\n"
+            + "Tests:       1 failed, 4 passed, 5 total\n";
+        String digest = BuildTestFailureDigest.format("npm test", 1, vitestOut);
+        assertTrue(digest.contains("FAIL  src/auth.test.ts > Auth > rejects expired token"), digest);
+        assertTrue(digest.contains("AssertionError: expected 403 to be 401"), digest);
+        assertTrue(digest.contains("Tests:       1 failed, 4 passed, 5 total"), digest);
+
+        String tscOut = "src/api.ts(27,9): error TS2345: Argument of type 'number' is not assignable to 'string'.\n";
+        String tsDigest = BuildTestFailureDigest.format("pnpm run typecheck", 2, tscOut);
+        assertTrue(tsDigest.contains("error TS2345"), tsDigest);
+    }
+
+    @Test
+    void extractsPytestCargoAndGoFailuresWithoutPassingLogNoise() {
+        String pytestOut = """
+            E       AssertionError: assert 401 == 200
+            FAILED tests/test_auth.py::TestAuth::test_login - AssertionError: assert 401 == 200
+            =========================== 1 failed, 8 passed in 0.85s ===========================
+            """;
+        String pyDigest = BuildTestFailureDigest.format("python3 -m pytest -q", 1, pytestOut);
+        assertTrue(pyDigest.contains("FAILED tests/test_auth.py::TestAuth::test_login"), pyDigest);
+        assertTrue(pyDigest.contains("1 failed, 8 passed"), pyDigest);
+
+        String cargoOut = """
+            test auth::tests::verify_cookie ... FAILED
+            thread 'auth::tests::verify_cookie' panicked at src/auth.rs:51:9:
+            assertion `left == right` failed
+              left: 401
+             right: 200
+            test result: FAILED. 12 passed; 1 failed; 0 ignored
+            """;
+        String cargoDigest = BuildTestFailureDigest.format("cargo test --lib", 101, cargoOut);
+        assertTrue(cargoDigest.contains("test auth::tests::verify_cookie ... FAILED"), cargoDigest);
+        assertTrue(cargoDigest.contains("assertion `left == right` failed"), cargoDigest);
+        assertTrue(cargoDigest.contains("test result: FAILED."), cargoDigest);
+
+        String goOut =
+            "=== RUN   TestHealthy\n" + "    health_test.go:10: debug passing log should not appear in digest\n"
+                + "--- PASS: TestHealthy (0.00s)\n" + "=== RUN   TestLogin\n" + "--- FAIL: TestLogin (0.02s)\n"
+                + "    auth_test.go:42: expected 200, got 401\n" + "FAIL\texample.com/app/auth\t0.021s\n";
+        String goDigest = BuildTestFailureDigest.format("go test -v ./...", 1, goOut);
+        assertTrue(goDigest.contains("--- FAIL: TestLogin (0.02s)"), goDigest);
+        assertTrue(goDigest.contains("auth_test.go:42: expected 200, got 401"), goDigest);
+        assertFalse(goDigest.contains("health_test.go:10"), "通过用例的调试日志不应混入失败摘要: " + goDigest);
+    }
+
+    @Test
+    void ignoresSuccessOrNonTestCommandsAndScrubsSecrets() {
+        assertEquals("", BuildTestFailureDigest.format("mvn test", 0, "[ERROR] FooTest.bar <<< FAILURE!"));
+        assertEquals("", BuildTestFailureDigest.format("git status", 1, "FAIL something"));
+        assertEquals("", BuildTestFailureDigest.format("mvn test", 1, "plain exit without test lines"));
+
+        String leaky = "FAILED tests/test_secret.py::test_key - AssertionError: sk-secret1234567890 != ok\n";
+        String scrubbed = BuildTestFailureDigest.format("pytest", 1, leaky);
+        assertFalse(scrubbed.contains("sk-secret1234567890"), scrubbed);
+        assertTrue(scrubbed.contains("***"), scrubbed);
+    }
+
+    @Test
+    void runCommandToolAppendsDigestOnFailingTestCommandForBothSyncAndManagedPaths() throws Exception {
+        Assumptions.assumeFalse(WINDOWS);
+        Path fakeMvn = workspace.resolve("mvnw");
+        Files.writeString(fakeMvn, """
+            #!/bin/sh
+            echo "[INFO] Running com.example.DemoTest"
+            echo "[ERROR] com.example.DemoTest.fails -- Time elapsed: 0.01 s <<< FAILURE!"
+            echo "org.opentest4j.AssertionFailedError: expected: <true> but was: <false>"
+            echo "[ERROR] Failures:"
+            echo "[ERROR]   DemoTest.fails:19 expected: <true> but was: <false>"
+            echo "[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0"
+            exit 1
+            """);
+
+        RunCommandTool syncTool =
+            new RunCommandTool(new PathValidator(workspace)).withSandboxMode(() -> SandboxMode.DANGER_FULL_ACCESS);
+        String syncResult = syncTool.execute(Map.of("command", "./mvnw -q test"));
+        assertTrue(syncResult.contains("[失败摘要]"), syncResult);
+        assertTrue(syncResult.contains("DemoTest.fails:19 expected: <true> but was: <false>"), syncResult);
+        assertTrue(syncResult.strip().endsWith("Shell: /bin/sh"), syncResult);
+
+        Path dataDir = Files.createDirectories(workspace.resolve(".cmd-data"));
+        try (CommandTaskManager tasks = new CommandTaskManager(dataDir, JsonMapper.builder().build())) {
+            RunCommandTool managedTool = new RunCommandTool(new PathValidator(workspace), tasks, "s-digest")
+                .withSandboxMode(() -> SandboxMode.DANGER_FULL_ACCESS);
+            String managedResult = managedTool.execute(Map.of("command", "./mvnw -q test"));
+            assertTrue(managedResult.contains("[失败摘要]"), managedResult);
+            assertTrue(managedResult.contains("DemoTest.fails:19 expected: <true> but was: <false>"), managedResult);
+            assertTrue(managedResult.strip().endsWith("Shell: /bin/sh"), managedResult);
+        }
+    }
+}
