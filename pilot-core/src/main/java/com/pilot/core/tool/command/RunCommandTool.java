@@ -18,6 +18,9 @@ import java.util.function.BooleanSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import com.pilot.core.exec.BuildToolEnvironment;
 import com.pilot.core.exec.OsSandbox;
 import com.pilot.core.exec.ProcessSupport;
@@ -62,6 +65,7 @@ import com.pilot.kit.util.Checks;
  * {@code ASK} 档位直接放行；其余沿用「READ_ONLY 拒绝、ASK/AUTO_EDIT 逐次审批」。
  */
 public final class RunCommandTool implements Tool, ProducesCheck {
+    private static final Logger LOG = LoggerFactory.getLogger(RunCommandTool.class);
     private static final Pattern EXIT_CODE = Pattern.compile("^退出码: (-?\\d+)", Pattern.MULTILINE);
     /** 运行器自己的失败退出码（沙箱没建立起来，命令根本没跑），与命令自身失败区分。 */
     private static final int SANDBOX_RUNNER_FAILURE = 127;
@@ -74,6 +78,16 @@ public final class RunCommandTool implements Tool, ProducesCheck {
     private static final List<String> SEARCH_COMMANDS = List.of("rg", "grep");
     /** 启动失败里代表「可执行文件不存在」的两种写法（Windows 与 POSIX）。 */
     private static final Pattern MISSING_EXECUTABLE = Pattern.compile("CreateProcess error=2|Cannot run program");
+    private static final Pattern DEV_SERVER_COMMAND = Pattern.compile(
+        "(?i)(?:\\b(?:npm|pnpm|yarn|bun)(?:\\.cmd)?\\s+(?:run\\s+)?(?:dev|start|serve|preview)(?:[:_-][a-z0-9_-]+)?\\b"
+            + "|\\b(?:vite|next\\s+(?:dev|start)|nuxt\\s+dev|nuxi\\s+dev|astro\\s+dev|webpack-dev-server|nodemon|ts-node-dev)\\b"
+            + "|\\b(?:uvicorn|gunicorn|hypercorn|flask\\s+run|manage\\.py\\s+runserver)\\b"
+            + "|\\b(?:spring-boot:run|bootrun|quarkus:dev|micronaut:run)\\b"
+            + "|\\b(?:rails\\s+(?:server|s)|php\\s+artisan\\s+serve|hugo\\s+server|jekyll\\s+serve)\\b"
+            + "|\\bnode\\s+\\S*(?:server|app|index|main)\\.[cm]?[jt]s\\b)");
+    private static final String DEV_SERVER_MANAGE_HINT =
+        "[服务提示] 检测到常驻开发服务命令仍在运行，建议优先改用 manage_service(action=\"start\", ...) 启动与探活" + "（自动端口防冲突、HTTP/TCP 就绪检查与进程树回收）。";
+    private static final int BACKGROUND_TAIL_CHARS = 2_000;
     /**
      * Windows PowerShell 5.1 链式脚本里每个管道单元执行后的退出码捕获。必须先置 null 的
      * {@code $global:LASTEXITCODE}：块内赋值不加 {@code global:} 只会建块内局部变量，原生命令写入的值盖不住，
@@ -1264,29 +1278,27 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             return new ManagedRun("ERROR: " + launch.label(), true);
         }
         ProcessBuilder builder = launch.builder();
+        String displayCommand = String.join(" ", displayTokens);
         CommandTaskManager.Task task;
         try {
-            task = commandTasks.start(sessionId, String.join(" ", displayTokens), builder, background, timeoutMs,
+            task = commandTasks.start(sessionId, displayCommand, builder, background, timeoutMs,
                 tracking.active() ? tracking : null, interactive, stdinText);
         } catch (RuntimeException e) {
+            launch.cleanup();
             return new ManagedRun(launchFailure(command, displayTokens, String.valueOf(e.getMessage())), true);
         }
+        launch.cleanupOnExit(task.pid());
         String taskId = task.taskId();
-        boolean longCommand = ForegroundPace.expectsLong(String.join(" ", displayTokens));
+        boolean longCommand = ForegroundPace.expectsLong(displayCommand);
+        boolean devServer = isDevServerCommand(displayCommand);
         if (background && CommandToolSupport.running(task)) {
-            if (!interactive && longCommand && backgroundTestGraceMs > 0) {
-                long graceDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(backgroundTestGraceMs);
-                try {
-                    while (CommandToolSupport.running(task) && System.nanoTime() < graceDeadline) {
-                        Thread.sleep(50);
-                        task = commandTasks.get(sessionId, taskId);
-                    }
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
+            long graceMs = !interactive && longCommand ? backgroundTestGraceMs
+                : (!interactive && devServer ? Math.min(250L, backgroundTestGraceMs) : 0L);
+            if (graceMs > 0) {
+                task = awaitBackgroundGrace(taskId, task, graceMs, devServer && !longCommand);
             }
             if (CommandToolSupport.running(task)) {
-                String renderedBg = CommandToolSupport.render(task);
+                String renderedBg = CommandToolSupport.render(task) + backgroundTailAndDevHint(taskId, displayCommand);
                 return new ManagedRun(ptyNote == null || ptyNote.isBlank() ? renderedBg : ptyNote + "\n" + renderedBg,
                     false);
             }
@@ -1318,7 +1330,7 @@ public final class RunCommandTool implements Tool, ProducesCheck {
                     commandTasks.markBackground(sessionId, taskId);
                     task = commandTasks.get(sessionId, taskId);
                     String liveHint = CommandToolSupport.liveNestedSandboxHint(commandTasks, task, null);
-                    String body = handoff(task, release);
+                    String body = handoff(task, release) + backgroundTailAndDevHint(taskId, displayCommand);
                     return new ManagedRun(liveHint.isEmpty() ? body : liveHint + "\n" + body, false);
                 }
             }
@@ -1387,6 +1399,40 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             out.append('\n');
         }
         out.append("[输出结尾]\n").append(tailText);
+        return out.toString();
+    }
+
+    static boolean isDevServerCommand(String command) {
+        return command != null && !command.isBlank() && DEV_SERVER_COMMAND.matcher(command).find();
+    }
+
+    private CommandTaskManager.Task awaitBackgroundGrace(String taskId, CommandTaskManager.Task task, long graceMs,
+        boolean stopOnceOutputSeen) {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(graceMs);
+        CommandTaskManager.Task current = task;
+        try {
+            while (CommandToolSupport.running(current) && System.nanoTime() < deadline) {
+                if (stopOnceOutputSeen && commandTasks.logLength(sessionId, taskId) > 0L) {
+                    break;
+                }
+                Thread.sleep(50);
+                current = commandTasks.get(sessionId, taskId);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        return current;
+    }
+
+    private String backgroundTailAndDevHint(String taskId, String displayCommand) {
+        StringBuilder out = new StringBuilder();
+        CommandTaskManager.LogChunk tail = commandTasks.tail(sessionId, taskId, BACKGROUND_TAIL_CHARS, null);
+        if (tail != null && tail.text() != null && !tail.text().isBlank()) {
+            out.append("\n当前输出尾部:\n").append(tail.text().stripTrailing());
+        }
+        if (isDevServerCommand(displayCommand)) {
+            out.append('\n').append(DEV_SERVER_MANAGE_HINT);
+        }
         return out.toString();
     }
 
@@ -1503,60 +1549,64 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         }
         ProcessBuilder builder = launch.builder();
 
-        Process process;
         try {
-            process = builder.start();
-        } catch (IOException e) {
-            return launchFailure(command, displayTokens, String.valueOf(e.getMessage()));
-        }
-        if (stdinText != null && !stdinText.isEmpty()) {
-            byte[] payload = stdinText.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-            Thread.ofVirtual().start(() -> {
-                try (java.io.OutputStream stdin = process.getOutputStream()) {
-                    stdin.write(payload);
-                    stdin.flush();
-                } catch (IOException ignored) {
-                    // 子进程提前退出时停止写入
-                }
-            });
-        } else {
+            Process process;
             try {
-                process.getOutputStream().close();
-            } catch (IOException ignored) {
-                // stdin 关闭失败不影响执行
+                process = builder.start();
+            } catch (IOException e) {
+                return launchFailure(command, displayTokens, String.valueOf(e.getMessage()));
             }
-        }
+            if (stdinText != null && !stdinText.isEmpty()) {
+                byte[] payload = stdinText.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                Thread.ofVirtual().start(() -> {
+                    try (java.io.OutputStream stdin = process.getOutputStream()) {
+                        stdin.write(payload);
+                        stdin.flush();
+                    } catch (IOException e) {
+                        LOG.debug("子进程提前退出，停止写入 stdin：{}", e.getMessage());
+                    }
+                });
+            } else {
+                try {
+                    process.getOutputStream().close();
+                } catch (IOException e) {
+                    LOG.debug("关闭子进程 stdin 失败：{}", e.getMessage());
+                }
+            }
 
-        CompletableFuture<CapturedOutput> output =
-            CompletableFuture.supplyAsync(() -> readLimited(process), task -> Thread.ofVirtual().start(task));
-        boolean finished;
-        try {
-            finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            ProcessSupport.terminate(process);
-            closeQuietly(process.getInputStream());
-            return "ERROR: 命令执行被中断";
-        }
-        if (!finished) {
-            ProcessSupport.terminate(process);
+            CompletableFuture<CapturedOutput> output =
+                CompletableFuture.supplyAsync(() -> readLimited(process), task -> Thread.ofVirtual().start(task));
+            boolean finished;
             try {
-                process.waitFor(2, TimeUnit.SECONDS);
+                finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
+                ProcessSupport.terminate(process);
+                closeQuietly(process.getInputStream());
+                return "ERROR: 命令执行被中断";
             }
-        }
+            if (!finished) {
+                ProcessSupport.terminate(process);
+                try {
+                    process.waitFor(2, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
 
-        CapturedOutput captured = await(output, process);
-        String text = decode(captured.bytes());
-        if (captured.truncated()) {
-            text += "\n… 输出已截断（同步执行上限 " + MAX_SYNC_OUTPUT_BYTES + " 字节）…";
+            CapturedOutput captured = await(output, process);
+            String text = decode(captured.bytes());
+            if (captured.truncated()) {
+                text += "\n… 输出已截断（同步执行上限 " + MAX_SYNC_OUTPUT_BYTES + " 字节）…";
+            }
+            long latencyMs = Math.max(0L, (System.nanoTime() - startedAt) / 1_000_000L);
+            String rendered = render(String.join(" ", displayTokens), command, finished ? exitCode(process) : -1,
+                latencyMs, text, unsandboxed);
+            rendered = launch.label() + "\n工作目录: " + workdir + "\n" + rendered;
+            return finished ? rendered : "ERROR: 命令超时（" + (timeoutMs / 1000) + " 秒）已被终止\n" + rendered;
+        } finally {
+            launch.cleanup();
         }
-        long latencyMs = Math.max(0L, (System.nanoTime() - startedAt) / 1_000_000L);
-        String rendered = render(String.join(" ", displayTokens), command, finished ? exitCode(process) : -1, latencyMs,
-            text, unsandboxed);
-        rendered = launch.label() + "\n工作目录: " + workdir + "\n" + rendered;
-        return finished ? rendered : "ERROR: 命令超时（" + (timeoutMs / 1000) + " 秒）已被终止\n" + rendered;
     }
 
     /**
@@ -1568,6 +1618,7 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         boolean discardStderr) {
         List<String> actualCommand;
         String label;
+        Path profileFile = null;
         if (unsandboxed) {
             actualCommand = command;
             label = "隔离：已按用户本次批准临时脱离 OS 沙箱在宿主机执行（仅本条命令生效）";
@@ -1584,14 +1635,15 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             }
             String prepareError = OsSandbox.prepareWindowsWorkspace(paths.root(), paths.roots(), mode);
             if (prepareError != null) {
-                return new CommandLaunch(null, prepareError);
+                return new CommandLaunch(null, prepareError, null);
             }
             OsSandbox.Launch sandbox = OsSandbox.wrap(command, paths.root(), paths.roots(), mode, workdir);
             if (sandbox.command().isEmpty()) {
-                return new CommandLaunch(null, sandbox.label());
+                return new CommandLaunch(null, sandbox.label(), null);
             }
             actualCommand = sandbox.command();
             label = sandbox.label();
+            profileFile = sandbox.profileFile();
         }
         ProcessBuilder builder = new ProcessBuilder(actualCommand).directory(workdir.toFile());
         if (discardStderr) {
@@ -1599,8 +1651,8 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         } else {
             builder.redirectErrorStream(true);
         }
-        CommandRuntimeEnvironment.prepareEnvironment(builder.environment());
-        BuildToolEnvironment.applyTo(builder.environment(), actualCommand);
+        CommandRuntimeEnvironment.prepareEnvironment(builder.environment(), this.managedServiceMode);
+        BuildToolEnvironment.applyTo(builder.environment(), actualCommand, workdir);
         BuildToolEnvironment.applyMavenIncrementalGuard(builder.environment(), actualCommand, workdir);
         // 显式前缀放在 JDK 默认值之后，并校验禁令前缀环境变量，防止经额外映射注入危险运行时变量。
         if (extra != null) {
@@ -1612,19 +1664,41 @@ public final class RunCommandTool implements Tool, ProducesCheck {
                 builder.environment().put(key, entry.getValue());
             }
         }
-        return new CommandLaunch(builder, label);
+        return new CommandLaunch(builder, label, profileFile);
     }
 
     /** 为受管本地服务构造带 OS 沙箱与受限环境变量的 ProcessBuilder。 */
     CommandLaunch launchForService(Prepared prepared, Map<String, String> extraEnv) {
+        return launchForService(prepared, prepared.command(), extraEnv);
+    }
+
+    CommandLaunch launchForService(Prepared prepared, List<String> overrideCommand, Map<String, String> extraEnv) {
         Map<String, String> merged = new java.util.LinkedHashMap<>(prepared.env());
         if (extraEnv != null && !extraEnv.isEmpty()) {
             merged.putAll(extraEnv);
         }
-        return launch(prepared.command(), prepared.workdir(), merged, false, prepared.discardStderr());
+        List<String> effective =
+            overrideCommand == null || overrideCommand.isEmpty() ? prepared.command() : overrideCommand;
+        return launch(effective, prepared.workdir(), merged, false, prepared.discardStderr());
     }
 
-    record CommandLaunch(ProcessBuilder builder, String label) {
+    record CommandLaunch(ProcessBuilder builder, String label, Path profileFile) {
+        void cleanup() {
+            OsSandbox.deleteProfileFile(profileFile);
+        }
+
+        void cleanupOnExit(Long pid) {
+            if (profileFile == null) {
+                return;
+            }
+            if (pid == null) {
+                OsSandbox.deleteProfileFile(profileFile);
+                return;
+            }
+            ProcessHandle.of(pid).ifPresentOrElse(
+                handle -> handle.onExit().whenComplete((ph, err) -> OsSandbox.deleteProfileFile(profileFile)),
+                () -> OsSandbox.deleteProfileFile(profileFile));
+        }
     }
 
     private static String render(String displayCommand, List<String> actual, int exitCode, long latencyMs,

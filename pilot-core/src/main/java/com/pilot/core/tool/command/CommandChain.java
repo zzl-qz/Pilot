@@ -2,6 +2,8 @@ package com.pilot.core.tool.command;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 
 import com.pilot.core.nativebridge.PilotNativeShell;
 import com.pilot.core.util.HostOs;
@@ -19,6 +21,10 @@ import com.pilot.core.util.HostOs;
 final class CommandChain {
     static final int MAX_SEGMENTS = 8;
     private static final int MAX_HEREDOC_CHARS = 256 * 1024;
+    /** 无原生 AST 时允许在多行脚本中安全拆段执行的严格只读诊断/查看命令（禁止任何写、控制流、未知或可变命令）。 */
+    private static final Set<String> SAFE_MULTILINE_READONLY_COMMANDS =
+        Set.of("git", "ls", "ps", "lsof", "pwd", "which", "where", "uname", "id", "whoami", "wc", "stat", "file", "rg",
+            "grep", "head", "tail", "ss", "netstat", "df", "du", "env", "printenv", "curl");
 
     /**
      * @param mergeStderr   该段带 {@code 2>&1}；受管命令本来就合并输出，多段脚本里需要原样保留
@@ -97,16 +103,26 @@ final class CommandChain {
     }
 
     /**
-     * 安全多行只读放行：仅当 Rust 真 AST（Bash / PowerShell）完整解析确认不含命令替换、重定向、
-     * 后台符、变量赋值写、提权或非只读命令时，才将多行只读检查脚本拆段放行；任何解析失败一律 fail-closed。
+     * 安全多行只读放行：
+     * <ol>
+     *   <li>若存在 Rust 真 AST（或单测注入的 AST），严格遵循 AST 结论（fail-closed）；</li>
+     *   <li>若多行仅来自反斜杠续行（{@code \\\n}）折叠后即为单行命令，走正常单行解析与策略校验；</li>
+     *   <li>原生 AST 不可用时，仅当每一行都能通过单行解析且所有段均为无重定向的严格只读命令时才拆段放行。</li>
+     * </ol>
      */
     private static Parsed parseSafeMultilineReadonly(String raw, PilotNativeShell.ShellAstAnalysis precomputedAst) {
         String rejectMsg = "命令不能包含换行；多条命令用 && 连接，或分次调用";
+        String normalized = raw.replace("\r\n", "\n").replace('\r', '\n');
+        String collapsed = collapseLineContinuations(normalized);
+        if (collapsed.indexOf('\n') < 0 && precomputedAst == null) {
+            String astReject = checkNativeShellAst(collapsed, null);
+            return astReject != null ? Parsed.error(astReject) : parseSingleLine(collapsed, null);
+        }
         PilotNativeShell.ShellAstAnalysis ast = resolveAst(raw, precomputedAst);
-        if (!isSafeMultilineAst(ast)) {
+        boolean astVerified = isSafeMultilineAst(ast);
+        if (ast != null && !astVerified) {
             return Parsed.error(rejectMsg);
         }
-        String collapsed = raw.replace("\r\n", "\n").replace('\r', '\n').replace("\\\n", " ");
         List<Segment> allSegments = new ArrayList<>();
         List<String> allOperators = new ArrayList<>();
         for (String line : collapsed.split("\n", -1)) {
@@ -119,6 +135,9 @@ final class CommandChain {
                 return Parsed.error(rejectMsg);
             }
             if (single.segments().stream().anyMatch(seg -> seg.redirectTo() != null)) {
+                return Parsed.error(rejectMsg);
+            }
+            if (!astVerified && !allSegmentsStrictReadonly(single.segments())) {
                 return Parsed.error(rejectMsg);
             }
             if (!allSegments.isEmpty()) {
@@ -134,6 +153,55 @@ final class CommandChain {
             return Parsed.error("命令为空");
         }
         return new Parsed(List.copyOf(allSegments), List.copyOf(allOperators), null);
+    }
+
+    /** 仅折叠引号外的反斜杠续行（{@code \\\n}），不改变引号内字面量。 */
+    private static String collapseLineContinuations(String normalized) {
+        StringBuilder out = new StringBuilder(normalized.length());
+        char quote = 0;
+        for (int i = 0; i < normalized.length(); i++) {
+            char ch = normalized.charAt(i);
+            if (quote != 0) {
+                if (isDoubleQuoteEscape(quote, normalized, i)) {
+                    out.append(ch).append(normalized.charAt(++i));
+                } else {
+                    if (ch == quote) {
+                        quote = 0;
+                    }
+                    out.append(ch);
+                }
+                continue;
+            }
+            if (ch == '\'' || ch == '"') {
+                quote = ch;
+                out.append(ch);
+            } else if (ch == '\\' && i + 1 < normalized.length() && normalized.charAt(i + 1) == '\n') {
+                out.append(' ');
+                i++;
+            } else {
+                out.append(ch);
+            }
+        }
+        return out.toString();
+    }
+
+    private static boolean allSegmentsStrictReadonly(List<Segment> segments) {
+        for (Segment seg : segments) {
+            List<String> tokens = seg.tokens();
+            if (tokens.isEmpty()) {
+                return false;
+            }
+            CommandPolicy.Prefix prefix = CommandPolicy.prefix(tokens);
+            if (prefix.error() != null || prefix.tokens().isEmpty() || !prefix.env().isEmpty()) {
+                return false;
+            }
+            List<String> effective = prefix.tokens();
+            String leaf = CommandPolicy.leaf(effective.getFirst()).toLowerCase(Locale.ROOT);
+            if (!SAFE_MULTILINE_READONLY_COMMANDS.contains(leaf) || !CommandPolicy.readOnly(effective)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static boolean isSafeMultilineAst(PilotNativeShell.ShellAstAnalysis ast) {

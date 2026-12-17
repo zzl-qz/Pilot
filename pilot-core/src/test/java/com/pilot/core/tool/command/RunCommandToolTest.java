@@ -30,6 +30,8 @@ import com.pilot.core.tool.ToolResults;
 import com.pilot.core.workspace.AgentScope;
 import com.pilot.core.workspace.PathValidator;
 
+import tools.jackson.databind.json.JsonMapper;
+
 class RunCommandToolTest {
     @TempDir
     Path workspace;
@@ -505,8 +507,16 @@ class RunCommandToolTest {
             CommandToolSupport.nestedSandboxHint("sandbox-exec: sandbox_apply: Operation not permitted", 71);
         assertTrue(macSeatbelt.contains("[环境提示]") && macSeatbelt.contains("嵌套 OS 沙箱"), macSeatbelt);
 
-        String macExitOnly = CommandToolSupport.nestedSandboxHint("/usr/bin/sandbox-exec failed", 71);
-        assertTrue(macExitOnly.contains("[环境提示]"), macExitOnly);
+        String macSandboxInit =
+            CommandToolSupport.nestedSandboxHint("sandbox-exec: sandbox_init: Operation not permitted", 71);
+        assertTrue(macSandboxInit.contains("[环境提示]"), macSandboxInit);
+
+        // execvp 失败（如 setuid 的 /bin/ps 或缺失命令 ego-browser 退出 71）绝不能误报为嵌套沙箱失败
+        assertEquals("", CommandToolSupport
+            .nestedSandboxHint("sandbox-exec: execvp() of '/bin/ps' failed: Operation not permitted", 71));
+        assertEquals("", CommandToolSupport
+            .nestedSandboxHint("sandbox-exec: execvp() of 'ego-browser' failed: No such file or directory", 71));
+        assertEquals("", CommandToolSupport.nestedSandboxHint("PID TTY TIME CMD", 71));
 
         String linuxBwrap = CommandToolSupport.nestedSandboxHint("bwrap: No permissions to creating new namespace", 1);
         assertTrue(linuxBwrap.contains("[环境提示]"), linuxBwrap);
@@ -562,6 +572,31 @@ class RunCommandToolTest {
         // 命令标准输出里出现相同字样不能伪造外层沙箱环境提示
         String spoofed = "隔离：macOS Seatbelt\nERROR: 命令未成功完成\n输出:\n" + CommandToolSupport.NESTED_SANDBOX_HINT;
         assertFalse(ToolResults.isNestedSandboxFailure(spoofed));
+    }
+
+    @Test
+    void identifiesDevServerCommandsAndIncludesGuidanceAndOutputTailOnBackgrounding() throws Exception {
+        assertTrue(RunCommandTool.isDevServerCommand("npm run start:dev"));
+        assertTrue(RunCommandTool.isDevServerCommand("pnpm run dev:ui"));
+        assertTrue(RunCommandTool.isDevServerCommand("npx vite --host"));
+        assertTrue(RunCommandTool.isDevServerCommand("python3 -m uvicorn app.main:app --port 8000"));
+        assertTrue(RunCommandTool.isDevServerCommand("./mvnw spring-boot:run"));
+        assertTrue(RunCommandTool.isDevServerCommand("npx next dev -p 3000"));
+        assertFalse(RunCommandTool.isDevServerCommand("mvn -q test"));
+        assertFalse(RunCommandTool.isDevServerCommand("git status --porcelain"));
+
+        Assumptions.assumeTrue(nodeRuns(), "需要 node 才能运行开发服务脚本");
+        Files.writeString(workspace.resolve("server.js"),
+            "console.log('DEV_SERVER_BOOT_LINE'); setTimeout(() => {}, 30000);\n");
+        Path dataDir = Files.createDirectories(workspace.resolve(".test-cmd-data"));
+        try (CommandTaskManager tasks = new CommandTaskManager(dataDir, JsonMapper.builder().build())) {
+            RunCommandTool tool = new RunCommandTool(new PathValidator(workspace), tasks, "sess_dev_hint")
+                .withSandboxMode(() -> SandboxMode.DANGER_FULL_ACCESS);
+            tool.backgroundTestGraceMs = 1_500L;
+            String out = tool.execute(Map.of("command", "node server.js", "background", true));
+            assertTrue(out.contains("DEV_SERVER_BOOT_LINE"), "后台常驻开发服务应返回已捕获输出尾部: " + out);
+            assertTrue(out.contains("manage_service(action=\"start\""), "应提示优先使用 manage_service: " + out);
+        }
     }
 
     @Test

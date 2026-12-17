@@ -18,10 +18,9 @@ public final class DedicatedToolGuard {
     static final Set<String> EDIT_COMMANDS = Set.of("sed", "awk", "gawk", "mawk");
     static final Set<String> SEARCH_COMMANDS =
         Set.of("grep", "egrep", "fgrep", "rg", "ag", "ack", "findstr", "select-string", "sls");
-    static final Set<String> DISCOVERY_COMMANDS = Set.of("find", "fd", "ls", "dir", "tree", "get-childitem", "gci");
+    static final Set<String> DISCOVERY_COMMANDS = Set.of("find", "fd", "tree");
     /** 不再在 run_command 工具说明的 inspection 列表里向模型推荐这些已被专用工具覆盖的命令。 */
-    static final Set<String> COVERED_INSPECTION_COMMANDS =
-        Set.of("ls", "cat", "head", "tail", "rg", "grep", "find", "tree");
+    static final Set<String> COVERED_INSPECTION_COMMANDS = Set.of("cat", "head", "tail", "rg", "grep", "find", "tree");
 
     private static final Set<String> COMPOUND_INSPECTION_COMMANDS = Set.of("ls", "tail", "head");
 

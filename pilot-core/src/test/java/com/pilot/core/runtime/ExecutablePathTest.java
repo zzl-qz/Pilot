@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -61,5 +62,36 @@ class ExecutablePathTest {
         assertEquals("system-bin", ExecutablePath.inherited(env));
         assertEquals("PATH", ExecutablePath.key(Map.of()));
         assertEquals("", ExecutablePath.inherited(Map.of()));
+    }
+
+    @Test
+    void augmentsMinimalDeveloperPathAcrossUnixAndWindowsWithoutOverridingExistingOrder() throws Exception {
+        Path fakeHome = Files.createDirectories(directory.resolve("dev-home"));
+        Path volta = Files.createDirectories(fakeHome.resolve(".volta/bin"));
+        Path cargo = Files.createDirectories(fakeHome.resolve(".cargo/bin"));
+        Path goBin = Files.createDirectories(fakeHome.resolve("go/bin"));
+        Path nvm20 = Files.createDirectories(fakeHome.resolve(".nvm/versions/node/v20.11.0/bin"));
+        Path nvm22 = Files.createDirectories(fakeHome.resolve(".nvm/versions/node/v22.14.0/bin"));
+        Files.createDirectories(fakeHome.resolve(".nvm/alias"));
+        Files.writeString(fakeHome.resolve(".nvm/alias/default"), "20\n");
+
+        String unixPath = ExecutablePath.augmentDeveloperPath("/usr/bin:/bin", fakeHome.toString(), false);
+        assertTrue(unixPath.startsWith("/usr/bin:/bin"), unixPath);
+        assertTrue(unixPath.contains(volta.toString()), unixPath);
+        assertTrue(unixPath.contains(cargo.toString()), unixPath);
+        assertTrue(unixPath.contains(goBin.toString()), unixPath);
+        assertTrue(unixPath.contains(nvm20.toString()), "应优先匹配 .nvm/alias/default 指定的版本: " + unixPath);
+
+        // 删除 alias 后回退到最高 semver 版本
+        Files.delete(fakeHome.resolve(".nvm/alias/default"));
+        String latestNvmPath = ExecutablePath.augmentDeveloperPath("/usr/bin", fakeHome.toString(), false);
+        assertTrue(latestNvmPath.contains(nvm22.toString()), latestNvmPath);
+
+        // Windows 形态使用分号分隔并只追加存在的用户工具目录
+        String winPath = ExecutablePath.augmentDeveloperPath("C:\\Windows\\System32", fakeHome.toString(), true);
+        assertTrue(winPath.startsWith("C:\\Windows\\System32;"), winPath);
+        assertTrue(winPath.contains(volta.toString()), winPath);
+        assertTrue(winPath.contains(cargo.toString()), winPath);
+        assertTrue(winPath.contains(goBin.toString()), winPath);
     }
 }

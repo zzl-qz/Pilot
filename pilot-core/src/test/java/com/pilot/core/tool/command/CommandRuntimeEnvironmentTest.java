@@ -171,6 +171,21 @@ class CommandRuntimeEnvironmentTest {
         assertFalse(CommandRuntimeEnvironment.isWrapperMissingJar(workspace, gradlew, "gradlew"));
     }
 
+    @Test
+    void omitsCiEnvForManagedServiceModeWhileKeepingCiForNormalCommands() {
+        Map<String, String> normalEnv = new LinkedHashMap<>();
+        normalEnv.put("PATH", workspace.toString());
+        CommandRuntimeEnvironment.prepareEnvironment(normalEnv, "", isWindows(), false);
+        assertEquals("true", normalEnv.get("CI"));
+
+        Map<String, String> serviceEnv = new LinkedHashMap<>();
+        serviceEnv.put("PATH", workspace.toString());
+        serviceEnv.put("CI", "true");
+        CommandRuntimeEnvironment.prepareEnvironment(serviceEnv, "", isWindows(), true);
+        assertFalse(serviceEnv.containsKey("CI"), "受管开发服务不应被强行注入 CI=true");
+        assertEquals("cat", serviceEnv.get("PAGER"));
+    }
+
     private static boolean isWindows() {
         return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
     }

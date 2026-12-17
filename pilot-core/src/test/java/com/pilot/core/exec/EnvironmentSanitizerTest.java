@@ -96,4 +96,32 @@ class EnvironmentSanitizerTest {
         assertFalse(inherited.containsKey("PROGRAMDATA_PASSWORD"));
         assertFalse(inherited.containsKey("LOCALAPPDATA_CREDENTIAL"));
     }
+
+    @Test
+    void allowsSafeDeveloperToolchainAndServiceEnvVars() {
+        Map<String, String> host = new LinkedHashMap<>();
+        host.put("VOLTA_HOME", "/Users/dev/.volta");
+        host.put("FNM_DIR", "/Users/dev/.fnm");
+        host.put("PYENV_ROOT", "/Users/dev/.pyenv");
+        host.put("SDKMAN_DIR", "/Users/dev/.sdkman");
+        host.put("BUN_INSTALL", "/Users/dev/.bun");
+        host.put("DENO_INSTALL", "/Users/dev/.deno");
+        host.put("APP_PORT", "3456");
+        host.put("SPRING_PROFILES_ACTIVE", "dev");
+        host.put("NODE_ENV", "development");
+        host.put("VOLTA_TOKEN", "must-stay-blocked");
+
+        Map<String, String> inherited = EnvironmentSanitizer.defaults().inherit(host);
+
+        assertEquals("/Users/dev/.volta", inherited.get("VOLTA_HOME"));
+        assertEquals("/Users/dev/.fnm", inherited.get("FNM_DIR"));
+        assertEquals("/Users/dev/.pyenv", inherited.get("PYENV_ROOT"));
+        assertEquals("/Users/dev/.sdkman", inherited.get("SDKMAN_DIR"));
+        assertEquals("/Users/dev/.bun", inherited.get("BUN_INSTALL"));
+        assertEquals("/Users/dev/.deno", inherited.get("DENO_INSTALL"));
+        assertEquals("3456", inherited.get("APP_PORT"));
+        assertEquals("dev", inherited.get("SPRING_PROFILES_ACTIVE"));
+        assertEquals("development", inherited.get("NODE_ENV"));
+        assertFalse(inherited.containsKey("VOLTA_TOKEN"));
+    }
 }

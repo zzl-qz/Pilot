@@ -162,4 +162,33 @@ class CommandChainTest {
             false, false, false, false, false, true, false, false, true, false, false, List.of("Invoke-Expression"));
         assertNotNull(CommandChain.parseWithAst("Invoke-Expression $x", psInvokeAst).error());
     }
+
+    @Test
+    void allowsLineContinuationAndStrictReadonlyMultilineWithoutNativeAstWhileBlockingUnsafeLines() {
+        String previous = System.getProperty(PilotNativeLocator.PROP_NATIVE_ENABLED);
+        System.setProperty(PilotNativeLocator.PROP_NATIVE_ENABLED, "false");
+        PilotNativeLibrary.resetForTests();
+        try {
+            CommandChain.Parsed continued = CommandChain.parse("git log \\\n  -n 5 --oneline");
+            assertNull(continued.error(), String.valueOf(continued.error()));
+            assertEquals(List.of("git", "log", "-n", "5", "--oneline"), continued.segments().getFirst().tokens());
+
+            CommandChain.Parsed readonlyMulti = CommandChain.parse("git status -s\nls -la\nps aux | head -n 5");
+            assertNull(readonlyMulti.error(), String.valueOf(readonlyMulti.error()));
+            assertEquals(4, readonlyMulti.segments().size());
+            assertEquals(List.of(";", ";", "|"), readonlyMulti.operators());
+
+            // 写操作、命令替换、未知命令与重定向在纯 Java 回退下仍必须拒绝
+            assertNotNull(CommandChain.parse("git status\nrm -rf target").error());
+            assertNotNull(CommandChain.parse("ls\necho $(whoami)").error());
+            assertNotNull(CommandChain.parse("git status > out.txt\nls").error());
+        } finally {
+            if (previous == null) {
+                System.clearProperty(PilotNativeLocator.PROP_NATIVE_ENABLED);
+            } else {
+                System.setProperty(PilotNativeLocator.PROP_NATIVE_ENABLED, previous);
+            }
+            PilotNativeLibrary.resetForTests();
+        }
+    }
 }

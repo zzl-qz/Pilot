@@ -23,14 +23,36 @@ final class CommandRuntimeEnvironment {
     }
 
     static void prepareEnvironment(Map<String, String> environment) {
-        prepareEnvironment(environment, System.getProperty("java.home"), HostOs.isWindows());
+        prepareEnvironment(environment, false);
+    }
+
+    static void prepareEnvironment(Map<String, String> environment, boolean managedServiceMode) {
+        prepareEnvironment(environment, System.getProperty("java.home"), HostOs.isWindows(), managedServiceMode);
     }
 
     static void prepareEnvironment(Map<String, String> environment, String pilotJavaHome, boolean windows) {
+        prepareEnvironment(environment, pilotJavaHome, windows, false);
+    }
+
+    static void prepareEnvironment(Map<String, String> environment, String pilotJavaHome, boolean windows,
+        boolean managedServiceMode) {
+        prepareEnvironment(environment, pilotJavaHome, windows, managedServiceMode, true);
+    }
+
+    private static void prepareEnvironment(Map<String, String> environment, String pilotJavaHome, boolean windows,
+        boolean managedServiceMode, boolean augmentDeveloperPath) {
         EnvironmentSanitizer sanitizer = EnvironmentSanitizer.defaults();
         environment.keySet().removeIf(key -> !sanitizer.allowed(key));
 
         String pathKey = ExecutablePath.key(environment);
+        if (augmentDeveloperPath) {
+            String homeDir = resolveHomeDirectory(environment, windows);
+            String augmentedPath = ExecutablePath.augmentDeveloperPath(environment.get(pathKey), homeDir, windows);
+            if (!augmentedPath.isBlank()) {
+                environment.put(pathKey, augmentedPath);
+            }
+        }
+
         String javaHomeKey = findKey(environment, "JAVA_HOME");
         String existingJavaHome = environment.get(javaHomeKey);
         // 已有有效 JAVA_HOME（如用户项目配置的 JDK 8/11/17）必须保留，避免被 Pilot 自身的 JDK 25 或 jlink 最小 JRE 劫持。
@@ -45,10 +67,27 @@ final class CommandRuntimeEnvironment {
             prependPath(environment, pathKey, bundledBin);
         }
 
-        environment.putIfAbsent("CI", "true");
+        if (managedServiceMode) {
+            removeIgnoreCase(environment, "CI");
+        } else {
+            environment.putIfAbsent("CI", "true");
+        }
         environment.put("PAGER", "cat");
         environment.put("GIT_PAGER", "cat");
         environment.put("GIT_TERMINAL_PROMPT", "0");
+    }
+
+    private static String resolveHomeDirectory(Map<String, String> environment, boolean windows) {
+        String key = findKey(environment, windows ? "USERPROFILE" : "HOME");
+        String value = environment.get(key);
+        if (value != null && !value.isBlank()) {
+            return value.strip();
+        }
+        return System.getProperty("user.home", "");
+    }
+
+    private static void removeIgnoreCase(Map<String, String> environment, String targetKey) {
+        environment.keySet().removeIf(key -> targetKey.equalsIgnoreCase(key));
     }
 
     private static void prependPath(Map<String, String> environment, String pathKey, String bin) {
@@ -90,8 +129,9 @@ final class CommandRuntimeEnvironment {
     static Path resolveOnPath(String name, String path, boolean windows) {
         try {
             Map<String, String> environment = new HashMap<>();
-            environment.put("PATH", path == null ? "" : path);
-            prepareEnvironment(environment);
+            boolean hasPath = path != null && !path.isBlank();
+            environment.put("PATH", hasPath ? path : "");
+            prepareEnvironment(environment, System.getProperty("java.home"), HostOs.isWindows(), false, hasPath);
 
             var directories = ExecutablePath.directories(ExecutablePath.inherited(environment), String::trim);
             return ExecutablePath.executableCandidates(directories, name, windows).filter(Files::isRegularFile)

@@ -36,7 +36,7 @@ class DedicatedToolGuardTest {
             assertNotNull(msg, "应拦截搜索命令: " + searchCmd);
             assertTrue(msg.contains("search_text"), searchCmd + " -> " + msg);
         }
-        for (String findCmd : new String[] {"find . -name '*.java'", "ls -la src", "Get-ChildItem src", "tree src"}) {
+        for (String findCmd : new String[] {"find . -name '*.java'", "tree src"}) {
             String msg = DedicatedToolGuard.check(findCmd);
             assertNotNull(msg, "应拦截查找/列举命令: " + findCmd);
             assertTrue(msg.contains("glob_files") && msg.contains("list_dir"), findCmd + " -> " + msg);
@@ -46,12 +46,13 @@ class DedicatedToolGuardTest {
     @Test
     void allowsLegitimateBuildGitProcessPipelinesAndHeredoc() {
         for (String allowed : new String[] {"mvn -q test", "git status --porcelain", "git diff --stat | head -20",
-            "git log --oneline -10 | grep fix", "ps aux | grep java", "node --version", "cat <<'EOF'\nhello\nEOF",
+            "git log --oneline -10 | grep fix", "ps aux | grep java", "ps -p 999999", "lsof -nP -iTCP:3456",
+            "ls -la src", "cd sub && ls -la", "node --version", "cat <<'EOF'\nhello\nEOF",
             "git status --short && ls -la target", "mvn -q test && tail -n 20 target/run.log"}) {
             assertNull(DedicatedToolGuard.check(allowed), "不应误拦合理命令: " + allowed);
         }
-        // 纯 cd + 读/列举文件仍会被拦截，防止借 cd 绕过专用工具约束
-        assertNotNull(DedicatedToolGuard.check("cd sub && ls -la"));
+        // 纯 cd + 读/查找文件仍会被拦截，防止借 cd 绕过专用工具约束
+        assertNotNull(DedicatedToolGuard.check("cd sub && find . -name '*.java'"));
     }
 
     @Test

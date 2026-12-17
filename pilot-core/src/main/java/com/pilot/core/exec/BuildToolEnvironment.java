@@ -18,9 +18,12 @@ import com.pilot.core.util.HostOs;
 /**
  * 构建工具启动前对齐 JAVA_HOME。
  *
- * <p>外部 JAVA_HOME 比 Pilot 自身的 JDK 旧时（典型是用 JDK 21 编 {@code release 25} 的模块），Maven 会先按上次的
- * 产出清单删掉模块旧 class 再编译，然后失败，正在运行的服务随即 {@code NoClassDefFoundError}。这里只在「外部 JDK
- * 更旧」时改用 Pilot 自己的 JDK；用户配置的更新版本保持不动，非构建命令完全不碰。
+ * <p>保留用户已配置的有效 {@code JAVA_HOME}（例如项目需要的 JDK 8/11/17/21），绝不无条件覆盖为 Pilot 自身的 JDK 25；
+ * 仅在以下两种场景才回退到 Pilot 完整 JDK：
+ * <ol>
+ *   <li>当前环境未配置 {@code JAVA_HOME} 或其指向的路径不是有效 JDK；</li>
+ *   <li>当前构建直接写入 Pilot 自身运行期 classpath 目录且外部 JDK 版本更旧（避免编译失败掏空在跑服务的 class）。</li>
+ * </ol>
  */
 public final class BuildToolEnvironment {
     private static final Set<String> BUILD_TOOLS =
@@ -34,10 +37,20 @@ public final class BuildToolEnvironment {
     }
 
     public static void applyTo(Map<String, String> environment, List<String> command) {
-        applyTo(environment, command, System.getProperty("java.home"));
+        applyTo(environment, command, null, "", System.getProperty("java.home"));
+    }
+
+    public static void applyTo(Map<String, String> environment, List<String> command, Path workdir) {
+        applyTo(environment, command, workdir, System.getProperty("java.class.path", ""),
+            System.getProperty("java.home"));
     }
 
     static void applyTo(Map<String, String> environment, List<String> command, String pilotJavaHome) {
+        applyTo(environment, command, null, "", pilotJavaHome);
+    }
+
+    static void applyTo(Map<String, String> environment, List<String> command, Path workdir, String classpath,
+        String pilotJavaHome) {
         if (environment == null || command == null || command.isEmpty() || !isBuildTool(command))
             return;
         if (!hasCompiler(pilotJavaHome))
@@ -46,8 +59,14 @@ public final class BuildToolEnvironment {
         if (pilotFeature <= 0)
             return;
         String javaHomeKey = findKey(environment, "JAVA_HOME");
-        if (feature(environment.get(javaHomeKey)) >= pilotFeature)
-            return;
+        String existingJavaHome = environment.get(javaHomeKey);
+        boolean existingValid = hasValidJavaHome(existingJavaHome);
+        if (existingValid) {
+            boolean selfBuild = workdir != null && writesIntoRunningClasspath(workdir, classpath);
+            if (!selfBuild || feature(existingJavaHome) >= pilotFeature) {
+                return;
+            }
+        }
         environment.put(javaHomeKey, pilotJavaHome);
         String bin = Path.of(pilotJavaHome, "bin").toString();
         String pathKey = findKey(environment, "PATH");
@@ -118,6 +137,18 @@ public final class BuildToolEnvironment {
             }
         }
         return false;
+    }
+
+    private static boolean hasValidJavaHome(String javaHome) {
+        if (javaHome == null || javaHome.isBlank())
+            return false;
+        boolean windows = HostOs.isWindows();
+        try {
+            Path bin = Path.of(javaHome.strip(), "bin");
+            return Files.isRegularFile(bin.resolve(windows ? "java.exe" : "java"));
+        } catch (InvalidPathException e) {
+            return false;
+        }
     }
 
     private static boolean hasCompiler(String javaHome) {

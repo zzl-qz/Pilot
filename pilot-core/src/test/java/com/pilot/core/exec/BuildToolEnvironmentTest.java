@@ -22,27 +22,33 @@ class BuildToolEnvironmentTest {
     Path workspace;
 
     @Test
-    void upgradesOlderJavaHomeForBuildTools() throws IOException {
+    void preservesValidUserJavaHomeForNormalProjectBuilds() throws IOException {
+        Path pilot = jdk("pilot-jdk", "25.0.5");
+        for (String[] spec : List.of(new String[] {"jdk-8", "1.8.0_412"}, new String[] {"jdk-11", "11.0.22"},
+            new String[] {"jdk-17", "17.0.11"}, new String[] {"jdk-21", "21.0.5"})) {
+            Path userJdk = jdk(spec[0], spec[1]);
+            Map<String, String> environment = environment(userJdk.toString());
+
+            BuildToolEnvironment.applyTo(environment, List.of("mvnw.cmd", "-q", "test"), pilot.toString());
+
+            assertEquals(userJdk.toString(), environment.get("JAVA_HOME"), "应保留用户配置的 " + spec[0]);
+            assertFalse(environment.get("PATH").contains(pilot.resolve("bin").toString()), environment.get("PATH"));
+        }
+    }
+
+    @Test
+    void upgradesOlderJavaHomeOnlyWhenBuildingPilotOwnRunningClasspath() throws IOException {
         Path pilot = jdk("pilot-jdk", "25.0.5");
         Path older = jdk("jdk-17", "17.0.11");
+        Path project = Files.createDirectory(workspace.resolve("pilot-self"));
+        Path classes = Files.createDirectories(project.resolve("pilot-core/target/classes"));
         Map<String, String> environment = environment(older.toString());
 
-        BuildToolEnvironment.applyTo(environment, List.of("mvnw.cmd", "-q", "-pl", "pilot-core", "test"),
+        BuildToolEnvironment.applyTo(environment, List.of("mvn", "test"), project, classes.toString(),
             pilot.toString());
 
         assertEquals(pilot.toString(), environment.get("JAVA_HOME"));
         assertTrue(environment.get("PATH").startsWith(pilot.resolve("bin").toString()), environment.get("PATH"));
-    }
-
-    @Test
-    void upgradesLegacyVersionScheme() throws IOException {
-        Path pilot = jdk("pilot-jdk", "25.0.5");
-        Path older = jdk("jdk-8", "1.8.0_412");
-        Map<String, String> environment = environment(older.toString());
-
-        BuildToolEnvironment.applyTo(environment, List.of("mvn", "test"), pilot.toString());
-
-        assertEquals(pilot.toString(), environment.get("JAVA_HOME"));
     }
 
     @Test
