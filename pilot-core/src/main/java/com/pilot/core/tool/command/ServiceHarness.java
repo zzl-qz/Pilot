@@ -38,6 +38,7 @@ public final class ServiceHarness implements AutoCloseable {
     private static final long STARTUP_GRACE_MS = 200L;
     private static final long STOP_WAIT_TIMEOUT_MS = 3_000L;
     private static final int FAILURE_TAIL_CHARS = 4_000;
+    private static final int FAILURE_TAIL_LINES = 15;
     private static final int MAX_RETAINED_SERVICES = 64;
 
     public enum ServiceStatus {
@@ -59,6 +60,11 @@ public final class ServiceHarness implements AutoCloseable {
         ServiceInfo withRuntime(ServiceStatus nextStatus, Long nextPid, Integer nextExit, String nextDetail) {
             return new ServiceInfo(sessionId, runId, name, taskId, command, workdir, nextStatus, nextPid, nextExit,
                 port, portEnv, url, readyCheck, startedAt, nextDetail);
+        }
+
+        ServiceInfo withEndpoint(Integer nextPort, String nextUrl, String nextReadyCheck) {
+            return new ServiceInfo(sessionId, runId, name, taskId, command, workdir, status, pid, exitCode, nextPort,
+                portEnv, nextUrl, nextReadyCheck, startedAt, detail);
         }
     }
 
@@ -90,7 +96,7 @@ public final class ServiceHarness implements AutoCloseable {
     }
 
     private static final class ManagedService {
-        private final ServiceInfo base;
+        private volatile ServiceInfo base;
         private volatile ServiceStatus status;
         private volatile String detail;
         private volatile boolean cancelled;
@@ -137,7 +143,7 @@ public final class ServiceHarness implements AutoCloseable {
 
     /** 启动受管本地服务并执行有界就绪探活。同名服务先停旧实例（幂等替换）。 */
     public ServiceOutcome start(StartRequest request) {
-        ServiceReadinessProbe.ValidatedStart validated = ServiceReadinessProbe.validateStartRequest(request);
+        ServiceLaunchPlanner.ValidatedStart validated = ServiceLaunchPlanner.validateStartRequest(request);
         if (validated.error() != null) {
             return ServiceOutcome.error(null, validated.error(), "");
         }
@@ -176,7 +182,7 @@ public final class ServiceHarness implements AutoCloseable {
         }
     }
 
-    private ServiceOutcome launchAndAwait(ServiceReadinessProbe.ValidatedStart v) {
+    private ServiceOutcome launchAndAwait(ServiceLaunchPlanner.ValidatedStart v) {
         ServiceLaunchPlanner.LaunchPlan plan = ServiceLaunchPlanner.prepare(v);
         if (plan.error() != null) {
             return ServiceOutcome.error(null, plan.error(), "");
@@ -207,12 +213,19 @@ public final class ServiceHarness implements AutoCloseable {
             task.workdir(), live ? ServiceStatus.STARTING : ServiceStatus.FAILED, task.pid(), task.exitCode(),
             displayPort, plan.injectedPortEnv(), serviceUrl, plan.spec().describe(), task.startedAt(),
             live ? "" : task.reason());
+        ManagedService service = new ManagedService(initialInfo);
         if (!live) {
+            synchronized (lock) {
+                if (!closed) {
+                    pruneInactiveLocked();
+                    services.put(new ServiceKey(v.sessionId(), v.name()), service);
+                }
+            }
             return ServiceOutcome.error(initialInfo,
                 "服务 \"" + v.name() + "\" 启动失败" + (task.reason().isBlank() ? "" : "：" + task.reason()),
-                readTail(v.sessionId(), task.taskId(), FAILURE_TAIL_CHARS));
+                ServiceLaunchPlanner.readLogTail(taskManager, v.sessionId(), task.taskId(), FAILURE_TAIL_CHARS,
+                    FAILURE_TAIL_LINES));
         }
-        ManagedService service = new ManagedService(initialInfo);
         String registerError = registerLiveService(service);
         if (registerError != null) {
             return ServiceOutcome.error(null, registerError, "");
@@ -265,7 +278,8 @@ public final class ServiceHarness implements AutoCloseable {
             return ServiceOutcome.error(null, "当前会话没有名为 \"" + key.name() + "\" 的受管服务", "");
         }
         ServiceInfo info = snapshot(service);
-        String tail = readTail(key.sessionId(), service.base.taskId(), FAILURE_TAIL_CHARS);
+        String tail = ServiceLaunchPlanner.readLogTail(taskManager, key.sessionId(), service.base.taskId(),
+            FAILURE_TAIL_CHARS, 0);
         String msg = isActiveStatus(info.status()) ? "服务运行中"
             : (info.detail().isBlank() ? "服务已结束（" + info.status() + "）" : info.detail());
         return ServiceOutcome.ok(info, msg, tail);
@@ -414,6 +428,7 @@ public final class ServiceHarness implements AutoCloseable {
         long pollMs = initialPollMs;
         int maxIterations = (int)Math.max(2L, (timeoutMs / Math.max(1L, initialPollMs)) + 16L);
         var patternTracker = new ServiceReadinessProbe.PatternTracker(spec.readyPattern());
+        String[] lastProbeReason = {""};
 
         for (int iteration = 0; iteration < maxIterations; iteration++) {
             if (Thread.currentThread().isInterrupted()) {
@@ -428,7 +443,8 @@ public final class ServiceHarness implements AutoCloseable {
                 return exited;
             }
             long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
-            ServiceOutcome stepOutcome = evaluateReadinessStep(service, spec, patternTracker, remainingMs);
+            ServiceOutcome stepOutcome =
+                evaluateReadinessStep(service, spec, patternTracker, remainingMs, lastProbeReason);
             if (stepOutcome != null) {
                 return stepOutcome;
             }
@@ -441,7 +457,8 @@ public final class ServiceHarness implements AutoCloseable {
             }
             pollMs = Math.min(maxPollMs, (long)Math.ceil(pollMs * 1.5));
         }
-        String reason = "就绪探活超时（" + timeoutSeconds + " 秒），已自动终止进程树";
+        String probeNote = lastProbeReason[0].isBlank() ? "" : "（" + lastProbeReason[0] + "）";
+        String reason = "就绪探活超时（" + timeoutSeconds + " 秒）" + probeNote + "，已自动终止进程树";
         return terminateAndFail(service, ServiceStatus.TIMED_OUT, reason,
             "服务 \"" + service.base.name() + "\" " + reason);
     }
@@ -456,29 +473,40 @@ public final class ServiceHarness implements AutoCloseable {
             : "进程在就绪前提前退出（退出码: " + task.exitCode() + (task.reason().isBlank() ? "" : "，" + task.reason()) + "）";
         service.detail = exitDetail;
         return ServiceOutcome.error(snapshot(service), "服务 \"" + service.base.name() + "\" " + exitDetail,
-            readTail(service.base.sessionId(), service.base.taskId(), FAILURE_TAIL_CHARS));
+            ServiceLaunchPlanner.readLogTail(taskManager, service.base.sessionId(), service.base.taskId(),
+                FAILURE_TAIL_CHARS, FAILURE_TAIL_LINES));
     }
 
     private ServiceOutcome evaluateReadinessStep(ManagedService service, ServiceReadinessProbe.ProbeSpec spec,
-        ServiceReadinessProbe.PatternTracker patternTracker, long remainingMs) {
+        ServiceReadinessProbe.PatternTracker patternTracker, long remainingMs, String[] lastProbeReason) {
         if (!spec.hasAny()) {
             if (remainingMs > 0L) {
                 return null;
             }
             service.status = ServiceStatus.RUNNING;
             service.detail = "进程已启动并运行中";
-            return ServiceOutcome.ok(snapshot(service), "服务 \"" + service.base.name() + "\" 已启动",
-                readTail(service.base.sessionId(), service.base.taskId(), FAILURE_TAIL_CHARS));
+            return ServiceOutcome.ok(snapshot(service), "服务 \"" + service.base.name() + "\" 已启动", ServiceLaunchPlanner
+                .readLogTail(taskManager, service.base.sessionId(), service.base.taskId(), FAILURE_TAIL_CHARS, 0));
         }
-        ServiceReadinessProbe.ProbeResult result = probe.evaluateOnce(taskManager, service.base.sessionId(),
-            service.base.taskId(), spec, patternTracker, remainingMs);
+        ServiceLaunchPlanner.AdoptedPort step = ServiceLaunchPlanner.evaluateWithActualPort(probe, taskManager,
+            service.base.sessionId(), service.base.taskId(), spec, patternTracker, remainingMs);
+        ServiceReadinessProbe.ProbeResult result = step.result();
         if (result.state() == ServiceReadinessProbe.ProbeState.SSRF_REJECTED) {
             return terminateAndFail(service, ServiceStatus.FAILED, result.reason(), result.reason());
         }
         if (result.state() == ServiceReadinessProbe.ProbeState.READY) {
+            boolean adopted = step.port() > 0;
+            if (adopted) {
+                service.base = service.base.withEndpoint(step.port(), step.url(), step.readyCheck());
+            }
             service.status = ServiceStatus.READY;
-            service.detail = "就绪探活通过";
-            return ServiceOutcome.ok(snapshot(service), "服务 \"" + service.base.name() + "\" 已就绪", "");
+            service.detail = adopted ? "就绪探活通过（已从日志识别实际监听端口 " + step.port() + "）" : "就绪探活通过";
+            String okMsg = adopted ? "服务 \"" + service.base.name() + "\" 已就绪（实际端口 " + step.port() + "）"
+                : "服务 \"" + service.base.name() + "\" 已就绪";
+            return ServiceOutcome.ok(snapshot(service), okMsg, "");
+        }
+        if (!result.reason().isBlank()) {
+            lastProbeReason[0] = result.reason();
         }
         return null;
     }
@@ -489,33 +517,18 @@ public final class ServiceHarness implements AutoCloseable {
         stopTaskAndWait(service, reason);
         service.status = terminalStatus;
         service.detail = reason;
-        services.remove(new ServiceKey(service.base.sessionId(), service.base.name()), service);
-        return ServiceOutcome.error(snapshot(service), message,
-            readTail(service.base.sessionId(), service.base.taskId(), FAILURE_TAIL_CHARS));
+        if (terminalStatus != ServiceStatus.TIMED_OUT && terminalStatus != ServiceStatus.FAILED) {
+            services.remove(new ServiceKey(service.base.sessionId(), service.base.name()), service);
+        }
+        return ServiceOutcome.error(snapshot(service), message, ServiceLaunchPlanner.readLogTail(taskManager,
+            service.base.sessionId(), service.base.taskId(), FAILURE_TAIL_CHARS, FAILURE_TAIL_LINES));
     }
 
     private void stopTaskAndWait(ManagedService service, String reason) {
         if (service == null) {
             return;
         }
-        try {
-            taskManager.stop(service.base.sessionId(), service.base.taskId());
-        } catch (RuntimeException e) {
-            LOGGER.debug("停止受管服务任务 {} 时出现状态偏差：{}", service.base.taskId(), e.getMessage());
-        }
-        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(stopWaitMs);
-        while (System.nanoTime() < deadline) {
-            CommandTaskManager.Task task;
-            try {
-                task = taskManager.get(service.base.sessionId(), service.base.taskId());
-            } catch (RuntimeException e) {
-                LOGGER.debug("等待服务停止时读取任务 {} 失败：{}", service.base.taskId(), e.getMessage());
-                break;
-            }
-            if (task == null || !CommandToolSupport.running(task) || !ServiceReadinessProbe.sleepBounded(25L)) {
-                break;
-            }
-        }
+        ServiceReadinessProbe.stopTaskAndWait(taskManager, service.base.sessionId(), service.base.taskId(), stopWaitMs);
         if (service.status != ServiceStatus.FAILED && service.status != ServiceStatus.TIMED_OUT) {
             service.status = ServiceStatus.STOPPED;
             service.detail = reason == null ? "已停止" : reason;
@@ -548,6 +561,7 @@ public final class ServiceHarness implements AutoCloseable {
         int count = 0;
         for (ManagedService svc : services.values()) {
             if (svc.base.sessionId().equals(sessionId) && !svc.base.name().equals(excludedName)
+                && isActiveStatus(svc.status)
                 && CommandToolSupport.running(taskManager.get(sessionId, svc.base.taskId()))) {
                 count++;
             }
@@ -568,16 +582,6 @@ public final class ServiceHarness implements AutoCloseable {
                 break;
             }
             services.remove(entry.getKey(), entry.getValue());
-        }
-    }
-
-    private String readTail(String sessionId, String taskId, int limit) {
-        try {
-            CommandTaskManager.LogChunk tail = taskManager.tail(sessionId, taskId, limit, null);
-            return tail == null || tail.text() == null ? "" : tail.text().strip();
-        } catch (RuntimeException e) {
-            LOGGER.debug("读取受管服务日志尾部 {} 失败：{}", taskId, e.getMessage());
-            return "";
         }
     }
 

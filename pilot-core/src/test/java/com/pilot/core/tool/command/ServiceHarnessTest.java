@@ -104,6 +104,40 @@ class ServiceHarnessTest {
                                 System.out.flush();
                                 Thread.sleep(60_000);
                             }
+                            case "http_fixed" -> {
+                                int fixedPort = Integer.parseInt(args[1].trim());
+                                HttpServer server = HttpServer.create(
+                                    new InetSocketAddress(InetAddress.getByName("127.0.0.1"), fixedPort), 0);
+                                server.createContext("/health", exchange -> {
+                                    byte[] body = "ok".getBytes(StandardCharsets.UTF_8);
+                                    exchange.sendResponseHeaders(200, body.length);
+                                    try (OutputStream out = exchange.getResponseBody()) {
+                                        out.write(body);
+                                    }
+                                });
+                                server.start();
+                                System.out.println("Rover Gateway HTTP server listening on 0.0.0.0:" + fixedPort);
+                                System.out.flush();
+                                Thread.sleep(60_000);
+                            }
+                            case "http_404" -> {
+                                int port = resolvePort("PORT");
+                                HttpServer server = HttpServer.create(
+                                    new InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 0);
+                                server.createContext("/health", exchange -> {
+                                    byte[] body = "not-found".getBytes(StandardCharsets.UTF_8);
+                                    exchange.sendResponseHeaders(404, body.length);
+                                    try (OutputStream out = exchange.getResponseBody()) {
+                                        out.write(body);
+                                    }
+                                });
+                                server.start();
+                                for (int i = 1; i <= 20; i++) {
+                                    System.out.println("BOOT_LOG_LINE_" + i);
+                                }
+                                System.out.flush();
+                                Thread.sleep(60_000);
+                            }
                             case "redirect" -> {
                                 int port = resolvePort("PORT");
                                 String target = args.length > 1 ? args[1] : "http://169.254.169.254/latest/meta-data";
@@ -476,6 +510,65 @@ class ServiceHarnessTest {
                     "http://127.0.0.1:${APP_PORT}/health", null, null, 15, null, () -> SandboxMode.DANGER_FULL_ACCESS));
             assertTrue(fallback.ok(), fallback.message() + "\n" + fallback.logTail());
             assertNotEquals(freePort, fallback.service().port(), "首选端口被占用时 autoPort=true 应自动改用空闲端口");
+        }
+    }
+
+    @Test
+    void adoptsActualBoundPortFromLogsWhenProcessIgnoresAllocatedPort() throws Exception {
+        int fixedPort;
+        try (ServerSocket probe = new ServerSocket()) {
+            probe.setReuseAddress(true);
+            probe.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0));
+            fixedPort = probe.getLocalPort();
+        }
+        try (CommandTaskManager tasks = taskManager(); ServiceHarness harness = harness(tasks)) {
+            long startedAt = System.nanoTime();
+            ServiceHarness.ServiceOutcome outcome =
+                harness.start(new ServiceHarness.StartRequest(SESSION, "run_adopt", "gateway",
+                    "java ServiceFixture.java http_fixed " + fixedPort, paths(), null, null, true, null, Map.of(),
+                    "http://127.0.0.1:${PORT}/health", null, null, 20, null, () -> SandboxMode.DANGER_FULL_ACCESS));
+            long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt);
+
+            assertTrue(outcome.ok(), outcome.message() + "\n" + outcome.logTail());
+            assertTrue(elapsedMs < 10_000, "从日志识别实际端口后应立即就绪，不应死等超时，实际 ms=" + elapsedMs);
+            assertEquals(ServiceHarness.ServiceStatus.READY, outcome.service().status());
+            assertEquals(fixedPort, outcome.service().port());
+            assertEquals("http://127.0.0.1:" + fixedPort + "/health", outcome.service().url());
+
+            ServiceHarness.ServiceOutcome status = harness.status(SESSION, "gateway");
+            assertTrue(status.ok());
+            assertEquals(fixedPort, status.service().port());
+            assertEquals("http://127.0.0.1:" + fixedPort + "/health", status.service().url());
+        }
+    }
+
+    @Test
+    void retainsTimedOutServiceRecordForLogsStatusAndSurfacesHttpStatusDiagnostic() {
+        try (CommandTaskManager tasks = taskManager();
+            ServiceHarness harness = new ServiceHarness(tasks, 1, 5, 50L, 150L, 50L, 2_000L)) {
+            ServiceHarness.ServiceOutcome timedOut = harness.start(new ServiceHarness.StartRequest(SESSION, "run_404",
+                "err-404", "java ServiceFixture.java http_404", paths(), null, null, true, null, Map.of(),
+                "http://127.0.0.1:${PORT}/health", null, null, 1, null, () -> SandboxMode.DANGER_FULL_ACCESS));
+
+            assertFalse(timedOut.ok());
+            assertNotNull(timedOut.service());
+            assertEquals(ServiceHarness.ServiceStatus.TIMED_OUT, timedOut.service().status());
+            assertTrue(timedOut.message().contains("HTTP 404"), timedOut.message());
+            assertTrue(timedOut.logTail().contains("BOOT_LOG_LINE_20"), timedOut.logTail());
+            assertFalse(timedOut.logTail().contains("BOOT_LOG_LINE_1\n"), "超时日志尾部应裁剪到最近 15 行：" + timedOut.logTail());
+            assertFalse(ProcessHandle.of(timedOut.service().pid()).map(ProcessHandle::isAlive).orElse(false));
+
+            // 超时终止后仍保留只读记录，status 与 logs 立即可查
+            ServiceHarness.ServiceOutcome status = harness.status(SESSION, "err-404");
+            assertTrue(status.ok(), status.message());
+            assertEquals(ServiceHarness.ServiceStatus.TIMED_OUT, status.service().status());
+            ServiceHarness.ServiceLogs logs = harness.logs(SESSION, "err-404", 0, 8_000);
+            assertTrue(logs.ok(), logs.error());
+            assertTrue(logs.text().contains("BOOT_LOG_LINE_20"), logs.text());
+
+            // 保留的 TIMED_OUT 记录不得占用活跃服务上限（本测试上限=1）
+            ServiceHarness.ServiceOutcome next = startPattern(harness, SESSION, "run_404", "healthy-next");
+            assertTrue(next.ok(), next.message());
         }
     }
 

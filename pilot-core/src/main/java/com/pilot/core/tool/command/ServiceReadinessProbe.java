@@ -1,6 +1,7 @@
 package com.pilot.core.tool.command;
 
 import java.io.IOException;
+import java.net.ConnectException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ProxySelector;
@@ -11,14 +12,15 @@ import java.net.URISyntaxException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import java.util.function.IntPredicate;
 import java.util.regex.Pattern;
-import java.util.regex.PatternSyntaxException;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -26,7 +28,7 @@ import org.slf4j.LoggerFactory;
 import com.pilot.core.exec.OsSandbox;
 
 /**
- * 受管本地服务的请求校验、端口防冲突分配、严格回环 SSRF 校验与有界 HTTP/TCP/日志就绪探活协作器。
+ * 受管本地服务的端口防冲突分配、严格回环 SSRF 校验与有界 HTTP/TCP/日志就绪探活协作器。
  */
 final class ServiceReadinessProbe implements AutoCloseable {
     private static final Logger LOGGER = LoggerFactory.getLogger(ServiceReadinessProbe.class);
@@ -39,18 +41,9 @@ final class ServiceReadinessProbe implements AutoCloseable {
     private static final int PATTERN_OVERLAP_CHARS = 512;
     private static final int PATTERN_BUFFER_MAX_CHARS = 32_768;
     private static final int MAX_PATTERN_CHUNKS_PER_POLL = 16;
-    private static final int MAX_READY_PATTERN_CHARS = 256;
     private static final Pattern SERVICE_NAME_PATTERN = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$");
-    private static final Pattern ENV_NAME_PATTERN = Pattern.compile("^[A-Za-z_][A-Za-z0-9_]{0,63}$");
+    static final Pattern ENV_NAME_PATTERN = Pattern.compile("^[A-Za-z_][A-Za-z0-9_]{0,63}$");
     private static final Set<String> STRICT_LOOPBACK_HOSTS = Set.of("localhost", "127.0.0.1", "::1");
-
-    record ValidatedStart(String sessionId, String runId, String name, RunCommandTool launcher,
-        RunCommandTool.Prepared prepared, String portEnv, String rawReadyUrl, Pattern readyPattern,
-        String rawReadyPattern, int readyTimeoutSeconds, ServiceHarness.StartRequest request, String error) {
-        static ValidatedStart error(String message) {
-            return new ValidatedStart(null, null, null, null, null, null, null, null, null, 0, null, message);
-        }
-    }
 
     record ValidatedReadyUrl(URI uri, String scheme, String host, int port) {
     }
@@ -63,9 +56,18 @@ final class ServiceReadinessProbe implements AutoCloseable {
         static final ProbeResult READY = new ProbeResult(ProbeState.READY, "");
         static final ProbeResult NOT_READY = new ProbeResult(ProbeState.NOT_READY, "");
 
+        static ProbeResult notReady(String reason) {
+            return new ProbeResult(ProbeState.NOT_READY, reason == null ? "" : reason);
+        }
+
         static ProbeResult ssrfRejected(String reason) {
             return new ProbeResult(ProbeState.SSRF_REJECTED, reason);
         }
+    }
+
+    @FunctionalInterface
+    interface PortBinder {
+        void bind(int port) throws IOException;
     }
 
     record ProbeSpec(ValidatedReadyUrl readyUrl, Integer readyPort, Pattern readyPattern, String rawPattern) {
@@ -97,6 +99,10 @@ final class ServiceReadinessProbe implements AutoCloseable {
         PatternTracker(Pattern pattern) {
             this.pattern = pattern;
             this.matched = pattern == null;
+        }
+
+        boolean isMatched() {
+            return matched;
         }
 
         boolean check(CommandTaskManager taskManager, String sessionId, String taskId) {
@@ -135,10 +141,10 @@ final class ServiceReadinessProbe implements AutoCloseable {
     ProbeResult evaluateOnce(CommandTaskManager taskManager, String sessionId, String taskId, ProbeSpec spec,
         PatternTracker patternTracker, long remainingMs) {
         if (!patternTracker.check(taskManager, sessionId, taskId)) {
-            return ProbeResult.NOT_READY;
+            return ProbeResult.notReady("日志尚未匹配 readyPattern");
         }
         if (spec.readyPort() != null && !probeTcpLoopback(spec.readyPort(), Math.max(50L, remainingMs))) {
-            return ProbeResult.NOT_READY;
+            return ProbeResult.notReady("TCP 端口 127.0.0.1:" + spec.readyPort() + " 连接被拒绝");
         }
         if (spec.readyUrl() != null) {
             return probeHttpLoopback(spec.readyUrl(), Math.max(100L, remainingMs));
@@ -146,7 +152,7 @@ final class ServiceReadinessProbe implements AutoCloseable {
         return ProbeResult.READY;
     }
 
-    private ProbeResult probeHttpLoopback(ValidatedReadyUrl target, long remainingMs) {
+    ProbeResult probeHttpLoopback(ValidatedReadyUrl target, long remainingMs) {
         long timeoutMs = Math.max(100L, Math.min(HTTP_PROBE_TIMEOUT_MS, remainingMs));
         try {
             HttpRequest req = HttpRequest.newBuilder(target.uri()).GET().timeout(Duration.ofMillis(timeoutMs)).build();
@@ -156,21 +162,46 @@ final class ServiceReadinessProbe implements AutoCloseable {
                 return ProbeResult.READY;
             }
             if (code >= 300 && code < 400) {
-                return evaluateRedirect(target, resp.headers().firstValue("Location").orElse("").strip());
+                return evaluateRedirect(target, resp.headers().firstValue("Location").orElse("").strip(), code);
             }
-            return ProbeResult.NOT_READY;
+            return ProbeResult.notReady("HTTP " + code + " (" + target.uri() + ")");
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return ProbeResult.NOT_READY;
+        } catch (HttpTimeoutException e) {
+            LOGGER.debug("HTTP 就绪探测超时（{}）：{}", target.uri(), e.getMessage());
+            return ProbeResult.notReady("HTTP 探测超时 (" + target.uri() + ")");
         } catch (IOException | RuntimeException e) {
             LOGGER.debug("HTTP 就绪探测暂未就绪（{}）：{}", target.uri(), e.getMessage());
-            return ProbeResult.NOT_READY;
+            return ProbeResult.notReady(describeHttpError(target, e));
         }
     }
 
-    private static ProbeResult evaluateRedirect(ValidatedReadyUrl target, String location) {
+    private static String describeHttpError(ValidatedReadyUrl target, Exception e) {
+        if (isConnectRefused(e)) {
+            return "连接被拒绝 (" + target.uri() + ")";
+        }
+        String msg = e.getMessage();
+        String detail = msg == null || msg.isBlank() ? e.getClass().getSimpleName() : msg;
+        return "HTTP 探测失败 (" + target.uri() + "): " + detail;
+    }
+
+    private static boolean isConnectRefused(Throwable e) {
+        for (Throwable cur = e; cur != null; cur = cur.getCause()) {
+            if (cur instanceof ConnectException) {
+                return true;
+            }
+            String msg = cur.getMessage();
+            if (msg != null && msg.toLowerCase(Locale.ROOT).contains("connection refused")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static ProbeResult evaluateRedirect(ValidatedReadyUrl target, String location, int statusCode) {
         if (location.isEmpty()) {
-            return ProbeResult.NOT_READY;
+            return ProbeResult.notReady("HTTP " + statusCode + " 缺少 Location (" + target.uri() + ")");
         }
         URI redirected;
         try {
@@ -222,20 +253,61 @@ final class ServiceReadinessProbe implements AutoCloseable {
     }
 
     static boolean isLoopbackPortFree(int port) {
+        return isLoopbackPortFree(port, ServiceReadinessProbe::isPortListening, ServiceReadinessProbe::tryBindLoopback,
+            ServiceReadinessProbe::tryBindWildcard);
+    }
+
+    static boolean isLoopbackPortFree(int port, IntPredicate listeningCheck, PortBinder loopbackBind,
+        PortBinder wildcardBind) {
         if (port < 1 || port > 65535 || OsSandbox.protectedLocalPorts().contains(port)) {
             return false;
         }
-        if (isPortListening(port)) {
+        if (listeningCheck.test(port)) {
             return false;
         }
-        try (ServerSocket socket = new ServerSocket()) {
-            socket.setReuseAddress(true);
-            socket.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), port));
+        try {
+            loopbackBind.bind(port);
             return true;
         } catch (IOException e) {
+            if (isPermissionDenied(e)) {
+                return tryBindWildcardFallback(port, wildcardBind);
+            }
             LOGGER.debug("回环端口 {} 试绑失败，判定为已占用：{}", port, e.getMessage());
             return false;
         }
+    }
+
+    private static boolean tryBindWildcardFallback(int port, PortBinder wildcardBind) {
+        try {
+            wildcardBind.bind(port);
+            return true;
+        } catch (IOException wildcardError) {
+            LOGGER.debug("通配端口 {} 试绑失败，判定为不可用：{}", port, wildcardError.getMessage());
+            return false;
+        }
+    }
+
+    private static void tryBindLoopback(int port) throws IOException {
+        try (ServerSocket socket = new ServerSocket()) {
+            socket.setReuseAddress(true);
+            socket.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), port));
+        }
+    }
+
+    private static void tryBindWildcard(int port) throws IOException {
+        try (ServerSocket socket = new ServerSocket()) {
+            socket.setReuseAddress(true);
+            socket.bind(new InetSocketAddress(port));
+        }
+    }
+
+    static boolean isPermissionDenied(IOException e) {
+        String msg = e == null || e.getMessage() == null ? "" : e.getMessage().toLowerCase(Locale.ROOT);
+        if (msg.contains("address already in use") || msg.contains("in use")) {
+            return false;
+        }
+        return msg.contains("permission denied") || msg.contains("access is denied") || msg.contains("eacces")
+            || msg.contains("operation not permitted");
     }
 
     private static boolean isPortListening(int port) {
@@ -369,49 +441,6 @@ final class ServiceReadinessProbe implements AutoCloseable {
         }
     }
 
-    static ValidatedStart validateStartRequest(ServiceHarness.StartRequest request) {
-        if (request == null) {
-            return ValidatedStart.error("缺少启动参数");
-        }
-        String sessionId = normalizeSession(request.sessionId());
-        if (sessionId == null) {
-            return ValidatedStart.error("非法会话标识符");
-        }
-        String name = normalizeServiceName(request.name());
-        if (name == null) {
-            return ValidatedStart.error("服务名无效：需为 1-64 位字母、数字、点、下划线或连字符，且以字母或数字开头");
-        }
-        if (request.paths() == null) {
-            return ValidatedStart.error("缺少工作区路径校验器");
-        }
-        RunCommandTool launcher =
-            RunCommandTool.forService(request.paths(), request.sandboxEnabled(), request.sandboxMode());
-        RunCommandTool.Preparation prep = launcher.prepareForService(request.command(), request.workdir(), true);
-        if (prep.error() != null) {
-            return ValidatedStart.error(stripErrorPrefix(prep.error()));
-        }
-        String portEnv = resolvePortEnv(request.portEnv());
-        if (portEnv == null) {
-            return ValidatedStart.error("portEnv 无效或不允许覆盖受保护环境变量：" + request.portEnv());
-        }
-        String configError = validatePortsEnvAndReadyUrl(request, portEnv);
-        if (configError != null) {
-            return ValidatedStart.error(configError);
-        }
-        Pattern readyPattern;
-        try {
-            readyPattern = compileReadyPattern(request.readyPattern());
-        } catch (IllegalArgumentException e) {
-            return ValidatedStart.error(e.getMessage());
-        }
-        String rawReadyUrl =
-            request.readyUrl() == null || request.readyUrl().isBlank() ? null : request.readyUrl().strip();
-        int timeout = request.readyTimeoutSeconds() == null ? ServiceHarness.DEFAULT_READY_TIMEOUT_SECONDS
-            : Math.clamp(request.readyTimeoutSeconds(), 1, ServiceHarness.MAX_READY_TIMEOUT_SECONDS);
-        return new ValidatedStart(sessionId, normalizeRunId(request.runId()), name, launcher, prep.prepared(), portEnv,
-            rawReadyUrl, readyPattern, request.readyPattern(), timeout, request, null);
-    }
-
     static ValidatedReadyUrl resolveRuntimeReadyUrl(String rawReadyUrl, String portEnv, Integer resolvedPort) {
         if (rawReadyUrl == null) {
             return null;
@@ -454,50 +483,6 @@ final class ServiceReadinessProbe implements AutoCloseable {
         return runId == null || runId.isBlank() ? DEFAULT_RUN_ID : runId.strip();
     }
 
-    private static String validatePortsEnvAndReadyUrl(ServiceHarness.StartRequest request, String portEnv) {
-        String envError = validateExtraEnv(request.env());
-        if (envError != null) {
-            return envError;
-        }
-        if (request.port() != null) {
-            String portError = validatePortNumber("port", request.port());
-            if (portError != null) {
-                return portError;
-            }
-        }
-        if (request.readyPort() != null) {
-            String readyPortError = validatePortNumber("readyPort", request.readyPort());
-            if (readyPortError != null) {
-                return readyPortError;
-            }
-        }
-        return validateStaticReadyUrl(request.readyUrl(), portEnv, request.port() != null || request.autoPort());
-    }
-
-    private static Pattern compileReadyPattern(String rawPattern) {
-        if (rawPattern == null || rawPattern.isBlank()) {
-            return null;
-        }
-        if (rawPattern.length() > MAX_READY_PATTERN_CHARS) {
-            throw new IllegalArgumentException("readyPattern 长度超过上限（" + MAX_READY_PATTERN_CHARS + " 字符）");
-        }
-        try {
-            return Pattern.compile(rawPattern, Pattern.MULTILINE);
-        } catch (PatternSyntaxException e) {
-            throw new IllegalArgumentException("readyPattern 正则表达式无效：" + e.getDescription());
-        }
-    }
-
-    private static String validatePortNumber(String field, int port) {
-        if (port < 1 || port > 65535) {
-            return field + " 必须在 1-65535 之间";
-        }
-        if (OsSandbox.protectedLocalPorts().contains(port)) {
-            return field + " 禁止使用 Pilot 受保护控制端口（" + port + "）";
-        }
-        return null;
-    }
-
     static String resolvePortEnv(String raw) {
         if (raw == null || raw.isBlank()) {
             return DEFAULT_PORT_ENV;
@@ -510,36 +495,6 @@ final class ServiceReadinessProbe implements AutoCloseable {
         return trimmed;
     }
 
-    private static String validateExtraEnv(Map<String, String> env) {
-        if (env == null || env.isEmpty()) {
-            return null;
-        }
-        for (Map.Entry<String, String> entry : env.entrySet()) {
-            String key = entry.getKey();
-            if (key == null || !ENV_NAME_PATTERN.matcher(key).matches()) {
-                return "环境变量名无效：" + key;
-            }
-            String unsafe = CommandPolicy.unsafeEnv(key);
-            if (unsafe != null) {
-                return unsafe;
-            }
-            if (CommandPolicy.isBlockedPrefixEnv(key)) {
-                return "禁止覆盖受保护环境变量：" + key;
-            }
-            if (entry.getValue() == null) {
-                return "环境变量值不能为 null：" + key;
-            }
-        }
-        return null;
-    }
-
-    private static String stripErrorPrefix(String text) {
-        if (text == null) {
-            return "命令校验失败";
-        }
-        return text.startsWith("ERROR:") ? text.substring("ERROR:".length()).strip() : text;
-    }
-
     static boolean sleepBounded(long millis) {
         try {
             Thread.sleep(millis);
@@ -547,6 +502,27 @@ final class ServiceReadinessProbe implements AutoCloseable {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return false;
+        }
+    }
+
+    static void stopTaskAndWait(CommandTaskManager taskManager, String sessionId, String taskId, long stopWaitMs) {
+        try {
+            taskManager.stop(sessionId, taskId);
+        } catch (RuntimeException e) {
+            LOGGER.debug("停止受管服务任务 {} 时出现状态偏差：{}", taskId, e.getMessage());
+        }
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(stopWaitMs);
+        while (System.nanoTime() < deadline) {
+            CommandTaskManager.Task task;
+            try {
+                task = taskManager.get(sessionId, taskId);
+            } catch (RuntimeException e) {
+                LOGGER.debug("等待服务停止时读取任务 {} 失败：{}", taskId, e.getMessage());
+                break;
+            }
+            if (task == null || !CommandToolSupport.running(task) || !sleepBounded(25L)) {
+                break;
+            }
         }
     }
 
