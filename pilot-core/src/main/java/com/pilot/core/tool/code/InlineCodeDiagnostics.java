@@ -28,28 +28,21 @@ import com.pilot.core.workspace.PathValidator;
 import tools.jackson.databind.JsonNode;
 
 /**
- * 写盘后内联增量诊断器：在严格短超时预算（默认 1200ms）内复用已热启动的 {@link LspManager}
- * 与快速单文件/单包级 {@link LocalCodeChecker}，仅回传本次新引入或本文件阻塞级 ERROR（Top 5）。
- *
- * <p>设计要点：
- * <ul>
- *   <li>绝不冷启动重型 LSP 或在短超时内强杀 Maven/Gradle/Cargo 重构建进程，杜绝拖慢主链路与构建锁冲突；</li>
- *   <li>单次超时触发按项目维度 120s 冷却与并发重入防护，避免大仓反复空烧 1200ms；</li>
- *   <li>写前仅捕获 0ms 内存基线（新文件为空基线、暖 LSP 或上次诊断缓存），结合抗行号平移的多重集差集计算增量；</li>
- *   <li>严格遵守 {@link PathValidator#allows(Path)} 权限视图，绝不泄露 {@code AgentScope} 范围外文件诊断。</li>
- * </ul>
+ * 写盘后内联增量诊断器：在短超时预算（默认 3000ms）内结合进程内 JSON 校验、已热启动的 {@link LspManager}
+ * 与快速单文件/单包级 {@link LocalCodeChecker}（含 {@code node --check}），仅回传本次净新增阻塞级 ERROR（Top 5）。
  */
 public final class InlineCodeDiagnostics implements PostEditDiagnostics {
-    public static final long DEFAULT_BUDGET_MILLIS = 1_200L;
+    public static final long DEFAULT_BUDGET_MILLIS = 3_000L;
     private static final int MAX_REPORTED_ERRORS = 5;
     private static final int MAX_OUTPUT_CHARS = 900;
     private static final int MAX_BATCH_FILES = 6;
     private static final int MAX_MESSAGE_CHARS = 160;
     private static final long MIN_LSP_BUDGET_MILLIS = 50L;
     private static final long MIN_CLI_BUDGET_MILLIS = 80L;
-    private static final long DEFAULT_COOLDOWN_MILLIS = 120_000L;
+    private static final long JS_BASELINE_BUDGET_MILLIS = 600L;
+    private static final long DEFAULT_COOLDOWN_MILLIS = 15_000L;
     private static final int MAX_BASELINE_FILES = 256;
-    private static final int MAX_COOLDOWN_KEYS = 64;
+    private static final int MAX_COOLDOWN_KEYS = 128;
     private static final boolean WINDOWS = HostOs.isWindows();
 
     private final PathValidator paths;
@@ -98,6 +91,10 @@ public final class InlineCodeDiagnostics implements PostEditDiagnostics {
                 baselines.put(key, List.of());
                 continue;
             }
+            if (LocalCodeChecker.isJsonFile(file)) {
+                baselines.put(key, checkJsonBlockingErrors(file, paths.display(file)));
+                continue;
+            }
             Optional<List<BlockingError>> lspBaseline = warmLspBaseline(file);
             if (lspBaseline.isPresent()) {
                 baselines.put(key, lspBaseline.get());
@@ -106,7 +103,10 @@ public final class InlineCodeDiagnostics implements PostEditDiagnostics {
             List<BlockingError> cached = state.baseline(key);
             if (cached != null) {
                 baselines.put(key, cached);
+                continue;
             }
+            Optional<List<BlockingError>> jsBaseline = fastJavaScriptBaseline(file, key);
+            jsBaseline.ifPresent(errors -> baselines.put(key, errors));
         }
         return baselines.isEmpty() ? null : new BaselineSnapshot(baselines);
     }
@@ -129,31 +129,39 @@ public final class InlineCodeDiagnostics implements PostEditDiagnostics {
             baseline instanceof BaselineSnapshot snapshot ? snapshot.byFileKey() : Map.of();
         long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budgetMillis);
 
+        List<TargetFile> nonJsonTargets = new ArrayList<>();
         List<TargetFile> remainingForCli = new ArrayList<>();
         List<BlockingError> reported = new ArrayList<>();
-        boolean allFromDelta = true;
-        boolean hasAnyError = false;
+        boolean[] flags = {true, false}; // [0]=allFromDelta, [1]=hasAnyError
+
+        // 优先级 0：进程内 JSON 语法解析（< 1ms，零外部进程开销，精准写前/写后增量）
+        for (TargetFile target : targets) {
+            if (!LocalCodeChecker.isJsonFile(target.path())) {
+                nonJsonTargets.add(target);
+                continue;
+            }
+            recordTargetErrors(target, checkJsonBlockingErrors(target.path(), target.displayPath()), baselines,
+                reported, flags);
+        }
 
         // 优先级 1：已热启动的 LSP 客户端（毫秒级，零冷启动，覆盖含 Java/Rust 在内的全部已激活语言）
-        for (int i = 0; i < targets.size(); i++) {
+        for (int i = 0; i < nonJsonTargets.size(); i++) {
             if (Thread.currentThread().isInterrupted()) {
                 break;
             }
-            TargetFile target = targets.get(i);
+            TargetFile target = nonJsonTargets.get(i);
             LspClient client = lspManager == null ? null : lspManager.runningClientFor(target.path());
             if (client == null) {
                 remainingForCli.add(target);
                 continue;
             }
-            // 文件刚被写工具改过：先让已热启动的服务器重读，避免这一轮诊断和后续符号查询拿到改动前的结果。
             lspManager.notifyFileChanged(target.path());
             long remainingMs = remainingMillis(deadlineNanos);
             if (remainingMs < MIN_LSP_BUDGET_MILLIS) {
-                // 预算耗尽前补齐本批剩余文件的变更通知，别让服务器长期拿着旧 buffer 出旧诊断
-                notifyRemainingChanges(targets, i + 1);
+                notifyRemainingChanges(nonJsonTargets, i + 1);
                 break;
             }
-            int filesLeft = targets.size() - i;
+            int filesLeft = nonJsonTargets.size() - i;
             long shareMs = Math.min(remainingMs, Math.max(150L, remainingMs / Math.max(1, filesLeft)));
             Optional<List<BlockingError>> lspResult = queryWarmLsp(client, target, shareMs);
             if (Thread.currentThread().isInterrupted()) {
@@ -163,20 +171,10 @@ public final class InlineCodeDiagnostics implements PostEditDiagnostics {
                 remainingForCli.add(target);
                 continue;
             }
-            List<BlockingError> errors = lspResult.get();
-            state.putBaseline(target.fileKey(), errors);
-            List<BlockingError> before = baselines.get(target.fileKey());
-            List<BlockingError> selected = before != null ? computeDelta(before, errors) : errors;
-            if (!selected.isEmpty()) {
-                hasAnyError = true;
-                if (before == null) {
-                    allFromDelta = false;
-                }
-                reported.addAll(selected);
-            }
+            recordTargetErrors(target, lspResult.get(), baselines, reported, flags);
         }
 
-        // 优先级 2：快速单文件/单包级 LocalCodeChecker（按检查计划去重，多文件 patch 只跑一次同项目 tsc）
+        // 优先级 2：快速单文件/单包级 LocalCodeChecker（按检查计划去重，单文件短退避避免一个慢文件盲掉全仓）
         if (checker != null && !remainingForCli.isEmpty() && !Thread.currentThread().isInterrupted()
             && remainingMillis(deadlineNanos) >= MIN_CLI_BUDGET_MILLIS) {
             Map<PlanKey, PlanBatch> batches = groupByFastPlan(remainingForCli);
@@ -188,47 +186,59 @@ public final class InlineCodeDiagnostics implements PostEditDiagnostics {
                 if (remainingMs < MIN_CLI_BUDGET_MILLIS) {
                     break;
                 }
-                String cooldownKey = batch.plan().kind() + "|" + canonicalPathKey(batch.plan().workingDir());
-                if (state.isCoolingDown(cooldownKey) || !state.tryEnter(cooldownKey)) {
+                List<TargetFile> activeFiles = batch.files().stream()
+                    .filter(target -> !state.isCoolingDown(fileCooldownKey(batch.plan().kind(), target.fileKey())))
+                    .toList();
+                if (activeFiles.isEmpty()) {
+                    continue;
+                }
+                String lockKey = batch.plan().kind() + "|" + canonicalPathKey(batch.plan().workingDir());
+                if (!state.tryEnter(lockKey)) {
                     continue;
                 }
                 LocalCodeChecker.StructuredOutcome outcome;
                 try {
                     outcome = checker.executeStructured(batch.plan(), remainingMs);
                 } finally {
-                    state.exit(cooldownKey);
+                    state.exit(lockKey);
                 }
                 if (Thread.currentThread().isInterrupted()) {
                     break;
                 }
                 if (outcome.timedOut()) {
-                    state.markTimedOut(cooldownKey, cooldownMillis);
+                    for (TargetFile target : activeFiles) {
+                        state.markTimedOut(fileCooldownKey(batch.plan().kind(), target.fileKey()), cooldownMillis);
+                    }
                     continue;
                 }
-                // 检查器启动失败或异常非零退出且未产出任何结构化诊断时，绝不用空列表覆盖有效基线
                 if (outcome.exitCode() != 0 && outcome.entries().isEmpty()) {
                     continue;
                 }
-                for (TargetFile target : batch.files()) {
-                    List<BlockingError> errors = filterCheckerErrors(outcome.entries(), target);
-                    state.putBaseline(target.fileKey(), errors);
-                    List<BlockingError> before = baselines.get(target.fileKey());
-                    List<BlockingError> selected = before != null ? computeDelta(before, errors) : errors;
-                    if (!selected.isEmpty()) {
-                        hasAnyError = true;
-                        if (before == null) {
-                            allFromDelta = false;
-                        }
-                        reported.addAll(selected);
-                    }
+                for (TargetFile target : activeFiles) {
+                    recordTargetErrors(target, filterCheckerErrors(outcome.entries(), target), baselines, reported,
+                        flags);
                 }
             }
         }
 
-        if (!hasAnyError || reported.isEmpty()) {
+        if (!flags[1] || reported.isEmpty()) {
             return "";
         }
-        return formatReport(reported, allFromDelta);
+        return formatReport(reported, flags[0]);
+    }
+
+    private void recordTargetErrors(TargetFile target, List<BlockingError> errors,
+        Map<String, List<BlockingError>> baselines, List<BlockingError> reported, boolean[] flags) {
+        state.putBaseline(target.fileKey(), errors);
+        List<BlockingError> before = baselines.get(target.fileKey());
+        List<BlockingError> selected = before != null ? computeDelta(before, errors) : errors;
+        if (!selected.isEmpty()) {
+            flags[1] = true;
+            if (before == null) {
+                flags[0] = false;
+            }
+            reported.addAll(selected);
+        }
     }
 
     private List<TargetFile> collectTargets(List<Path> writtenFiles) {
@@ -247,6 +257,41 @@ public final class InlineCodeDiagnostics implements PostEditDiagnostics {
             }
         }
         return targets;
+    }
+
+    private static List<BlockingError> checkJsonBlockingErrors(Path file, String displayPath) {
+        return LocalCodeChecker.checkJsonSyntax(file, displayPath).stream()
+            .map(entry -> new BlockingError(displayPath, entry.line(), entry.column(), entry.message())).toList();
+    }
+
+    /** 单文件 node --check 写前基线（仅在未缓存且未退避时以短预算执行，保证首次编辑即可精准做前后差集）。 */
+    private Optional<List<BlockingError>> fastJavaScriptBaseline(Path file, String fileKey) {
+        if (checker == null) {
+            return Optional.empty();
+        }
+        LocalCodeChecker.CheckPlan plan = checker.resolvePlanForFile(file);
+        if (plan == null || plan.kind() != LocalCodeChecker.Kind.JAVASCRIPT) {
+            return Optional.empty();
+        }
+        String cooldownKey = fileCooldownKey(plan.kind(), fileKey);
+        if (state.isCoolingDown(cooldownKey)) {
+            return Optional.empty();
+        }
+        long budget = Math.min(JS_BASELINE_BUDGET_MILLIS, budgetMillis);
+        LocalCodeChecker.StructuredOutcome outcome = checker.executeStructured(plan, budget);
+        if (outcome.timedOut()) {
+            state.markTimedOut(cooldownKey, cooldownMillis);
+            return Optional.empty();
+        }
+        if (outcome.exitCode() != 0 && outcome.entries().isEmpty()) {
+            return Optional.empty();
+        }
+        TargetFile target = new TargetFile(file, fileKey, paths.display(file));
+        return Optional.of(filterCheckerErrors(outcome.entries(), target));
+    }
+
+    private static String fileCooldownKey(LocalCodeChecker.Kind kind, String fileKey) {
+        return kind + "|" + fileKey;
     }
 
     /** LSP 未启动或尚未推送该文件诊断时返回空，调用方需继续走本地检查器兜底。 */

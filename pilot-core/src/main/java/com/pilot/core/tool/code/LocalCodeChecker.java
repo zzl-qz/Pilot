@@ -23,6 +23,12 @@ import com.pilot.core.runtime.ExecutablePath;
 import com.pilot.core.util.HostOs;
 import com.pilot.core.workspace.RealPaths;
 
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.TokenStreamLocation;
+import tools.jackson.core.json.JsonReadFeature;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+
 /** 本机已安装的跨语言代码检查器（Maven/Gradle/TypeScript/Go/Python/Rust）。 */
 public final class LocalCodeChecker {
     private static final boolean WINDOWS = HostOs.isWindows();
@@ -31,6 +37,9 @@ public final class LocalCodeChecker {
     private static final Pattern MAVEN_ERROR_LINE = Pattern.compile("^\\[ERROR]\\s+(.+?):\\[(\\d+),(\\d+)]\\s*(.+)$");
     private static final Pattern PYRIGHT_LINE =
         Pattern.compile("^(.+?):(\\d+):(\\d+)\\s+-\\s+(error|warning|information):\\s*(.+)$");
+    private static final Pattern NODE_CHECK_LOCATION = Pattern.compile("^(.+?):(\\d+)$");
+    private static final Pattern NODE_CHECK_ERROR =
+        Pattern.compile("^((?:Syntax|Reference|Type|Range|URI|Eval)?Error:\\s*.+)$");
     private static final Pattern RUFF_CODE = Pattern.compile("^([A-Z]{1,4}\\d{3,4})\\b.*");
     private static final Pattern OUTLINE = Pattern.compile(
         "^\\s*(?:public\\s+|private\\s+|protected\\s+)?(?:class|interface|enum|func|function|def|type)\\s+(\\w+)");
@@ -38,6 +47,10 @@ public final class LocalCodeChecker {
     private static final int MAX_STRUCTURED_ENTRIES = 200;
     private static final int OTHER_FILE_PREVIEW = 10;
     private static final int MAX_CAPTURE_BYTES = 512 * 1024;
+    private static final long MAX_JSON_CHECK_BYTES = 2L * 1024 * 1024;
+    private static final ObjectMapper STRICT_JSON = JsonMapper.builder().build();
+    private static final ObjectMapper LENIENT_JSONC =
+        JsonMapper.builder().enable(JsonReadFeature.ALLOW_JAVA_COMMENTS, JsonReadFeature.ALLOW_TRAILING_COMMA).build();
     private static final long FAST_TIMEOUT_SECONDS = 25;
     private static final long BUILD_TIMEOUT_SECONDS = 60;
     private static final long TIMEOUT_DRAIN_JOIN_MILLIS = 50;
@@ -194,9 +207,48 @@ public final class LocalCodeChecker {
         return resolveByFileHint(normalized, startDir);
     }
 
+    static boolean isJsonFile(Path file) {
+        return file != null && file.getFileName() != null
+            && file.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".json");
+    }
+
+    private static boolean isJsoncFile(Path file) {
+        String name = file.getFileName().toString().toLowerCase(Locale.ROOT);
+        if ((name.startsWith("tsconfig") || name.startsWith("jsconfig")) && name.endsWith(".json")) {
+            return true;
+        }
+        return file.toString().replace('\\', '/').toLowerCase(Locale.ROOT).contains("/.vscode/");
+    }
+
+    /** 进程内 Jackson JSON 语法校验（<1ms），tsconfig/jsconfig/.vscode 允许 JSONC 注释与尾逗号。 */
+    static List<DiagnosticEntry> checkJsonSyntax(Path file, String displayPath) {
+        try {
+            if (!Files.isRegularFile(file) || Files.size(file) > MAX_JSON_CHECK_BYTES) {
+                return List.of();
+            }
+            String text = Files.readString(file);
+            if (text.isBlank()) {
+                return List.of(
+                    new DiagnosticEntry(displayPath, 1, 1, Severity.ERROR, "JSON syntax error: empty JSON document"));
+            }
+            (isJsoncFile(file) ? LENIENT_JSONC : STRICT_JSON).readTree(text);
+            return List.of();
+        } catch (JacksonException e) {
+            TokenStreamLocation loc = e.getLocation();
+            int line = loc != null && loc.getLineNr() > 0 ? loc.getLineNr() : 1;
+            int col = loc != null && loc.getColumnNr() > 0 ? loc.getColumnNr() : 1;
+            String msg = e.getOriginalMessage();
+            String summary = msg == null || msg.isBlank() ? "invalid JSON syntax" : msg.strip();
+            return List
+                .of(new DiagnosticEntry(displayPath, line, col, Severity.ERROR, "JSON syntax error: " + summary));
+        } catch (IOException ignored) {
+            return List.of();
+        }
+    }
+
     /** 仅单文件/单包级快检查器允许走写盘内联子进程，避免在短超时内强杀 Maven/Gradle/Cargo 导致构建产物损坏或锁冲突。 */
     static boolean isFastInlineKind(Kind kind) {
-        return kind == Kind.PYTHON || kind == Kind.GO || kind == Kind.TYPESCRIPT;
+        return kind == Kind.PYTHON || kind == Kind.GO || kind == Kind.TYPESCRIPT || kind == Kind.JAVASCRIPT;
     }
 
     /** 按严格毫秒超时执行指定检查计划并返回结构化诊断（保留列号与严重级别）。 */
@@ -260,7 +312,8 @@ public final class LocalCodeChecker {
         }
         String lower = target.getFileName().toString().toLowerCase(Locale.ROOT);
         return lower.endsWith(".ts") || lower.endsWith(".tsx") || lower.endsWith(".mts") || lower.endsWith(".cts")
-            || lower.endsWith(".java") || lower.endsWith(".go") || lower.endsWith(".py") || lower.endsWith(".rs");
+            || lower.endsWith(".js") || lower.endsWith(".mjs") || lower.endsWith(".cjs") || lower.endsWith(".java")
+            || lower.endsWith(".go") || lower.endsWith(".py") || lower.endsWith(".rs");
     }
 
     private CheckPlan resolveByFileHint(Path target, Path startDir) {
@@ -273,6 +326,10 @@ public final class LocalCodeChecker {
             if (tsDir != null) {
                 return buildTypeScriptPlan(tsDir);
             }
+        }
+        if (lower.endsWith(".js") || lower.endsWith(".mjs") || lower.endsWith(".cjs")) {
+            Path jsDir = findAncestorWith(startDir, "package.json");
+            return buildJavaScriptPlan(jsDir == null ? workspace : jsDir, target);
         }
         if (lower.endsWith(".java")) {
             CheckPlan javaPlan = findUpwardJavaPlan(startDir);
@@ -397,6 +454,16 @@ public final class LocalCodeChecker {
             }
         }
         return null;
+    }
+
+    private CheckPlan buildJavaScriptPlan(Path projectDir, Path target) {
+        if (target == null || !Files.isRegularFile(target) || !installed.test("node")) {
+            return null;
+        }
+        Path workingDir = target.startsWith(projectDir) ? projectDir : workspace;
+        String fileArg = workingDir.relativize(target).toString().replace('\\', '/');
+        return new CheckPlan(Kind.JAVASCRIPT, "node --check", workingDir,
+            buildPathCommand("node", List.of("--check", fileArg)), FAST_TIMEOUT_SECONDS);
     }
 
     private CheckPlan buildTypeScriptPlan(Path projectDir) {
@@ -608,6 +675,12 @@ public final class LocalCodeChecker {
     }
 
     private List<DiagnosticEntry> parseDiagnostics(String output, Path workingDir, Kind kind) {
+        if (kind == Kind.JAVASCRIPT) {
+            List<DiagnosticEntry> jsEntries = parseNodeCheckDiagnostics(output, workingDir);
+            if (!jsEntries.isEmpty()) {
+                return jsEntries;
+            }
+        }
         List<DiagnosticEntry> entries = new ArrayList<>();
         Set<String> seen = new LinkedHashSet<>();
         List<String> rawLines = output.lines().toList();
@@ -631,6 +704,44 @@ public final class LocalCodeChecker {
             String key = entry.formatWithColumn();
             if (seen.add(key)) {
                 entries.add(entry);
+            }
+        }
+        return entries;
+    }
+
+    private List<DiagnosticEntry> parseNodeCheckDiagnostics(String output, Path workingDir) {
+        List<String> rawLines = output.lines().toList();
+        List<DiagnosticEntry> entries = new ArrayList<>();
+        for (int i = 0; i < rawLines.size(); i++) {
+            Matcher loc = NODE_CHECK_LOCATION.matcher(rawLines.get(i).strip());
+            if (!loc.matches()) {
+                continue;
+            }
+            String rawPath = loc.group(1).strip();
+            if (rawPath.startsWith("node:") || rawPath.startsWith("http://") || rawPath.startsWith("https://")) {
+                continue;
+            }
+            int line = parsePositiveInt(loc.group(2));
+            int col = 0;
+            String message = "";
+            int lookaheadEnd = Math.min(rawLines.size(), i + 8);
+            for (int j = i + 1; j < lookaheadEnd; j++) {
+                String candidate = rawLines.get(j);
+                String trimmed = candidate.strip();
+                if (col == 0 && !trimmed.isEmpty() && trimmed.chars().allMatch(c -> c == '^')) {
+                    col = candidate.indexOf('^') + 1;
+                    continue;
+                }
+                Matcher err = NODE_CHECK_ERROR.matcher(trimmed);
+                if (err.matches()) {
+                    message = err.group(1).strip();
+                    break;
+                }
+            }
+            if (!message.isEmpty()) {
+                entries.add(new DiagnosticEntry(normalizeDiagnosticPath(rawPath, workingDir), line, col, Severity.ERROR,
+                    message));
+                break;
             }
         }
         return entries;
@@ -850,7 +961,7 @@ public final class LocalCodeChecker {
     }
 
     enum Kind {
-        TYPESCRIPT, MAVEN, GRADLE, GO, PYTHON, RUST
+        TYPESCRIPT, JAVASCRIPT, MAVEN, GRADLE, GO, PYTHON, RUST
     }
 
     public enum Severity {

@@ -253,6 +253,59 @@ class InlineCodeDiagnosticsTest {
     }
 
     @Test
+    void perFileBackoffDoesNotBlindSiblingFilesAndChecksJsonAndJsWithBeforeAfterDiff() throws Exception {
+        // 1. 单文件超时退避不影响同项目其他文件诊断
+        Files.writeString(workspace.resolve("tsconfig.json"), "{ /* comment allowed */ \"strict\": true, }");
+        Files.writeString(workspace.resolve("slow.ts"), "export const a = 1;\n");
+        Files.writeString(workspace.resolve("fast.ts"), "export const b = 1;\n");
+        AtomicLong now = new AtomicLong(1_000L);
+        AtomicInteger tscCalls = new AtomicInteger();
+        LocalCodeChecker tsChecker = new LocalCodeChecker(workspace, "tsc"::equals, (dir, cmd) -> {
+            if (tscCalls.incrementAndGet() == 1) {
+                return "__PILOT_CHECKER_TIMEOUT__";
+            }
+            return "fast.ts(1,14): error TS2304: Cannot find name 'badFast'.\n";
+        });
+        PathValidator paths = new PathValidator(workspace);
+        InlineCodeDiagnostics.SharedState state = new InlineCodeDiagnostics.SharedState(now::get);
+        EditFileTool tsEditor = new EditFileTool(paths, SnapshotSink.none(), ReadGuard.allowAll(),
+            new InlineCodeDiagnostics(paths, tsChecker, null, state, 500L, 15_000L));
+        tsEditor.execute(Map.of("path", "slow.ts", "old_string", "a = 1", "new_string", "a = 2"));
+        String siblingOut =
+            tsEditor.execute(Map.of("path", "fast.ts", "old_string", "b = 1", "new_string", "b = badFast"));
+        assertTrue(siblingOut.contains("fast.ts:1:14: error TS2304"), "slow.ts 退避不应盲掉 fast.ts：" + siblingOut);
+
+        // 2. 进程内 JSON 语法检查 + 写前/写后增量（含 JSONC 放行 tsconfig.json）
+        Files.writeString(workspace.resolve("config.json"), "{\"port\": 3000}\n");
+        String badJson = tsEditor.execute(Map.of("path", "config.json", "old_string", "3000", "new_string", "3000,"));
+        assertTrue(badJson.contains("[内联诊断] 本次新增 1 处错误：") && badJson.contains("JSON syntax error"), badJson);
+        String fixedJson = tsEditor.execute(Map.of("path", "config.json", "old_string", "3000,", "new_string", "3456"));
+        assertFalse(fixedJson.contains("[内联诊断]"), fixedJson);
+        String tsconfigEdit =
+            tsEditor.execute(Map.of("path", "tsconfig.json", "old_string", "true,", "new_string", "false,"));
+        assertFalse(tsconfigEdit.contains("[内联诊断]"), "tsconfig.json 允许注释与尾逗号：" + tsconfigEdit);
+
+        // 3. JavaScript node --check 写前/写后增量（首次编辑已有语法错文件改其他行不误报，新引入语法错立即报告）
+        Files.writeString(workspace.resolve("app.mjs"), "const ok = 1;\nexport default ok;\n");
+        AtomicInteger nodeStep = new AtomicInteger();
+        LocalCodeChecker jsChecker = new LocalCodeChecker(workspace, "node"::equals, (dir, cmd) -> {
+            assertEquals("node", cmd.get(0));
+            assertEquals("--check", cmd.get(1));
+            if (nodeStep.incrementAndGet() == 1) {
+                return "";
+            }
+            return workspace.resolve("app.mjs")
+                + ":1\nconst ok = {;\n            ^\n\nSyntaxError: Unexpected token ';'\n";
+        });
+        EditFileTool jsEditor = new EditFileTool(paths, SnapshotSink.none(), ReadGuard.allowAll(),
+            new InlineCodeDiagnostics(paths, jsChecker, null));
+        String brokenJs =
+            jsEditor.execute(Map.of("path", "app.mjs", "old_string", "const ok = 1;", "new_string", "const ok = {;"));
+        assertTrue(brokenJs.contains("[内联诊断] 本次新增 1 处错误："), brokenJs);
+        assertTrue(brokenJs.contains("app.mjs:1:13: SyntaxError: Unexpected token ';'"), brokenJs);
+    }
+
+    @Test
     void warmLspProvidesFreshDeltaAfterDidChangeWithoutStaleSnapshotAndRespectsScope() throws Exception {
         Path src = Files.createDirectories(workspace.resolve("src"));
         Path file = src.resolve("live.ts");

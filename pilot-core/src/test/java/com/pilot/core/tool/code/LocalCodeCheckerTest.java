@@ -215,6 +215,24 @@ class LocalCodeCheckerTest {
         assertTrue(escaped.rawSummary().startsWith("ERROR:"));
     }
 
+    @Test
+    void checksJavaScriptFilesWithNodeCheckAndParsesCaretColumn() throws Exception {
+        Path js = workspace.resolve("public/app.js");
+        Files.createDirectories(js.getParent());
+        Files.writeString(js, "const a = {;\n");
+        LocalCodeChecker checker = new LocalCodeChecker(workspace, "node"::equals, (dir, cmd) -> js.toAbsolutePath()
+            + ":1\nconst a = {;\n           ^\n\nSyntaxError: Unexpected token ';'\n");
+        LocalCodeChecker.CheckPlan plan = checker.resolvePlanForTest("public/app.js");
+        assertNotNull(plan);
+        assertEquals(List.of("node", "--check", "public/app.js"), plan.command());
+        LocalCodeChecker.StructuredResult res = checker.diagnoseStructured("public/app.js");
+        assertEquals(1, res.entries().size());
+        assertEquals("public/app.js", res.entries().getFirst().path());
+        assertEquals(1, res.entries().getFirst().line());
+        assertEquals(12, res.entries().getFirst().column());
+        assertTrue(res.entries().getFirst().message().contains("SyntaxError"));
+    }
+
     /** npm 在 Windows 上装的是 {@code tsc.cmd}；只写无后缀 sh 脚本时调度器认不到。 */
     private static String tscShim() {
         return HostOs.isWindows() ? "tsc.cmd" : "tsc";
