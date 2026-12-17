@@ -46,9 +46,6 @@ cargo test
 node pilot-desktop-tauri/scripts/build-tauri-desktop.mjs --release
 ```
 
-### 在 `pilot-server` 中切换运行时
+### 在 `pilot-server` 中自动拉起
 
-通过配置项 `pilot.desktop.runtime` 控制桌面宿主选择：
-- `auto`（默认）：优先探测已构建或随包分发的 `pilot-desktop-tauri` 原生可执行文件，未找到时自动回退至 Electron。
-- `tauri`：强制使用 Tauri 桌面壳。
-- `electron`：强制使用 Electron 桌面壳。
+服务启动后（`pilot.desktop.launch=true`，默认开启）会自动探测已构建或随包分发的 `pilot-desktop-tauri` 原生可执行文件并注入隔离控制令牌；当未找到二进制或处于无图形桌面环境时，自动给出构建指引并降级到本机 Web 工作台（`http://127.0.0.1:9999`）。

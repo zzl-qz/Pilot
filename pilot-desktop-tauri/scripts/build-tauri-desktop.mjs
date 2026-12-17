@@ -6,6 +6,7 @@
  *   node pilot-desktop-tauri/scripts/build-tauri-desktop.mjs [--debug|--release] [--target <rust-triple>] [--out <dir>]
  */
 import { spawn } from 'node:child_process';
+import { realpathSync } from 'node:fs';
 import { access, chmod, copyFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -91,7 +92,16 @@ async function main() {
   }
 }
 
-const isDirect = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+function canonicalPath(filePath) {
+  try {
+    return realpathSync(filePath);
+  } catch {
+    return path.resolve(filePath);
+  }
+}
+
+const isDirect = Boolean(process.argv[1])
+  && canonicalPath(path.resolve(process.argv[1])) === canonicalPath(fileURLToPath(import.meta.url));
 if (isDirect) {
   main().catch((error) => {
     console.error(`[pilot-desktop-tauri] 构建失败：${error.message}`);
