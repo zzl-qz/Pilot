@@ -156,7 +156,10 @@ final class RunFinisher {
                 line = "本轮尚未完成全部验证，可继续执行或补充验证步骤。";
             }
         } else if (haltKind == CompletionGate.HaltKind.VERIFICATION_FAILED) {
-            if (!changed.isEmpty() && !checks.isEmpty()) {
+            String compactReason = singleLineReason(reason);
+            if (compactReason.contains("语法错误")) {
+                line = "本轮改动仍存在未修复语法错误（" + compactReason + "），请先修复语法错误并验证后再交付。";
+            } else if (!changed.isEmpty() && !checks.isEmpty()) {
                 line = "本轮已改动 " + changed.size() + " 个文件，但验证尚未通过，可展开下方检查记录查看详情并继续修复。";
             } else if (!checks.isEmpty()) {
                 line = "本轮验证尚未通过，可展开下方检查记录查看详情并继续修复。";

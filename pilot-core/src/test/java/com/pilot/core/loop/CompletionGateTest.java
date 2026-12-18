@@ -37,8 +37,12 @@ import com.pilot.core.prompt.PromptLibrary;
 import com.pilot.core.quality.IndependentCodeReviewer;
 import com.pilot.core.quality.TextChange;
 import com.pilot.core.quality.VerificationCheck;
+import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolRegistry;
+import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.ToolResults;
+import com.pilot.core.tool.file.EditFileTool;
+import com.pilot.core.workspace.PathValidator;
 
 class CompletionGateTest {
     @Test
@@ -1331,11 +1335,147 @@ class CompletionGateTest {
         assertTrue(nudge.prompt().contains("-am"), nudge.prompt());
 
         gate.recordOutcome(List.of(), List.of("mvn -pl gateway -am -Dtest=StoreTest test → exit 0"));
-        assertNull(
-            gate.evaluate(changed,
-                List.of("mvn -pl gateway -Dtest=StoreTest test → exit 0",
-                    "mvn -pl gateway -am -Dtest=StoreTest test → exit 0"),
-                List.of(), List.of(), false, Map.of(), tempDir, null),
-            "补跑带 -am 的验证后应直接放行");
+        assertNull(gate.evaluate(changed,
+            List.of("mvn -pl gateway -Dtest=StoreTest test → exit 0",
+                "mvn -pl gateway -am -Dtest=StoreTest test → exit 0"),
+            List.of(), List.of(), false, Map.of(), tempDir, null), "补跑带 -am 的验证后应直接放行");
+    }
+
+    @Test
+    void blocksUnresolvedSyntaxErrorsWithBoundedRetryAndClearsAfterDiskFix(@TempDir Path tempDir) throws Exception {
+        Path brokenJava = tempDir.resolve("Broken.java");
+        Files.writeString(brokenJava, "class Broken { int x = ; }\n");
+
+        CompletionGate gate = new CompletionGate(false, "修复 Broken.java", LintGate.disabled(), false, false);
+        Set<String> changed = Set.of("Broken.java");
+        gate.recordOutcome(changed, List.of());
+        gate.recordFileEditDiagnostics(changed,
+            "已修改 Broken.java：替换 1 处\n[语法诊断] 本次新增 1 处语法错误：\nBroken.java:1:24: illegal start of expression", tempDir);
+
+        // 二次编辑未报“新增”语法错但磁盘文件仍然破损：不得误清语法错误记录
+        gate.recordFileEditDiagnostics(changed, "已修改 Broken.java：替换 1 处", tempDir);
+
+        CompletionGate.Nudge first =
+            gate.evaluate(changed, List.of(), List.of(), List.of(), false, Map.of(), tempDir, null, "已完成修改。");
+        assertNotNull(first, "默认模式下存在未修复语法错误也必须拦截交付");
+        assertFalse(first.halt());
+        assertEquals(1, first.attempt());
+        assertTrue(first.prompt().contains("Broken.java"), first.prompt());
+        assertTrue(first.prompt().contains("git diff"), first.prompt());
+
+        CompletionGate.Nudge second =
+            gate.evaluate(changed, List.of(), List.of(), List.of(), false, Map.of(), tempDir, null, "已完成修改。");
+        assertNotNull(second);
+        assertFalse(second.halt());
+        assertEquals(2, second.attempt());
+
+        // 超过有界重试上限（2 次）后硬停并诚实标未通过，绝不死循环也不静默放行
+        CompletionGate.Nudge halted =
+            gate.evaluate(changed, List.of(), List.of(), List.of(), false, Map.of(), tempDir, null, "已完成修改。");
+        assertNotNull(halted);
+        assertTrue(halted.halt());
+        assertEquals(CompletionGate.HaltKind.VERIFICATION_FAILED, halted.haltKind());
+
+        // 磁盘语法修复后立即解除语法拦截
+        Files.writeString(brokenJava, "class Broken { int x = 1; }\n");
+        assertNull(gate.evaluate(changed, List.of(), List.of(), List.of(), false, Map.of(), tempDir, null, "已修复语法错误。"),
+            "磁盘语法恢复合法后应立即解除语法门禁拦截");
+    }
+
+    @Test
+    void blocksUnverifiedPostEditDeliveryInDefaultModeWithBoundedRetryAndHalt(@TempDir Path tempDir) {
+        CompletionGate gate = new CompletionGate(false, "修复分页器参数透传", LintGate.disabled(), false, false)
+            .withCommandVerificationAvailable(true);
+        Set<String> changed = Set.of("src/click/_termui_impl.py");
+        gate.recordOutcome(changed, List.of());
+
+        CompletionGate.Nudge first =
+            gate.evaluate(changed, List.of(), List.of(), List.of(), false, Map.of(), tempDir, null, "改完了。");
+        assertNotNull(first, "最后一次源码修改后从未运行验证命令（validation=skipped）必须拦截");
+        assertFalse(first.halt());
+        assertEquals(1, first.attempt());
+        assertTrue(first.prompt().contains("git diff"), first.prompt());
+        assertTrue(first.prompt().contains("回归断言"), first.prompt());
+
+        CompletionGate.Nudge second =
+            gate.evaluate(changed, List.of(), List.of(), List.of(), false, Map.of(), tempDir, null, "改完了。");
+        assertNotNull(second);
+        assertFalse(second.halt());
+        assertEquals(2, second.attempt());
+
+        CompletionGate.Nudge halted =
+            gate.evaluate(changed, List.of(), List.of(), List.of(), false, Map.of(), tempDir, null, "改完了。");
+        assertNotNull(halted);
+        assertTrue(halted.halt(), "超过有界重试上限后必须诚实标未验证停止，而非静默放行");
+        assertEquals(CompletionGate.HaltKind.VERIFICATION_MISSING, halted.haltKind());
+
+        // 跑过当前版本的验证命令后允许交付
+        CompletionGate verifiedGate = new CompletionGate(false, "修复分页器参数透传", LintGate.disabled(), false, false)
+            .withCommandVerificationAvailable(true);
+        verifiedGate.recordOutcome(changed, List.of());
+        verifiedGate.recordOutcome(List.of(), List.of("pytest -q → exit 0"));
+        assertNull(verifiedGate.evaluate(changed, List.of("pytest -q → exit 0"), List.of(), List.of(), false, Map.of(),
+            tempDir, null, "已修复并通过 pytest。"));
+    }
+
+    @Test
+    void agentLoopDefaultModeBlocksBrokenSyntaxAndUnverifiedCodeUntilFixedAndTested(@TempDir Path tempDir)
+        throws Exception {
+        Path javaFile = tempDir.resolve("Sample.java");
+        Files.writeString(javaFile, "class Sample { int v = 1; }\n");
+
+        ToolRegistry registry = new ToolRegistry();
+        registry.register(new EditFileTool(new PathValidator(tempDir)));
+        registry.register(new Tool() {
+            @Override
+            public String name() {
+                return "run_command";
+            }
+
+            @Override
+            public String description() {
+                return "run command";
+            }
+
+            @Override
+            public Map<String, Object> parameters() {
+                return Map.of("type", "object");
+            }
+
+            @Override
+            public boolean readOnly() {
+                return false;
+            }
+
+            @Override
+            public String execute(Map<String, Object> args) {
+                return executeResult(args).text();
+            }
+
+            @Override
+            public ToolResult executeResult(Map<String, Object> args) {
+                return new ToolResult("命令: mvn test\n退出码: 0\n输出:\nOK", List.of(), List.of("mvn test → exit 0"));
+            }
+        });
+
+        AtomicInteger turn = new AtomicInteger();
+        AgentLoop loop = new AgentLoop((messages, defs) -> switch (turn.getAndIncrement()) {
+            case 0 -> new ModelResponse("", List.of(new ToolCall("e1", "edit_file",
+                Map.of("path", "Sample.java", "old_string", "int v = 1;", "new_string", "int v = ;"))));
+            case 1 -> new ModelResponse("已完成修改。", List.of());
+            case 2 -> new ModelResponse("", List.of(new ToolCall("e2", "edit_file",
+                Map.of("path", "Sample.java", "old_string", "int v = ;", "new_string", "int v = 2;"))));
+            case 3 -> new ModelResponse("已修好语法错误。", List.of());
+            case 4 -> new ModelResponse("", List.of(new ToolCall("r1", "run_command", Map.of("command", "mvn test"))));
+            default -> new ModelResponse("已修复并通过 mvn test。", List.of());
+        }, registry, new PolicyPermissionGate(PermissionMode.AUTO), ApprovalBroker.denyAll(),
+            new AgentLoop.Config(10, 0, 4, AgentLoop.DEFAULT_SYSTEM_PROMPT, List::of, 60_000, false))
+            .withQualityWorkspace(tempDir).withLintGate(LintGate.disabled());
+
+        AgentLoop.Result result = loop.run("修复 Sample.java", List.of(), ignored -> {
+        });
+        assertFalse(result.failed(), "修复语法并跑通验证后应顺利交付：" + result.failureCode());
+        assertEquals(6, turn.get(), "第 1 次收尾应因语法错被拦截，第 2 次收尾应因未跑验证被拦截，验证通过后第 3 次放行");
+        assertTrue(Files.readString(javaFile).contains("int v = 2;"));
     }
 }

@@ -37,6 +37,7 @@ import com.pilot.core.verify.VerifyCoordinator;
 final class CompletionGate {
     private static final Logger LOGGER = LoggerFactory.getLogger(CompletionGate.class);
     private static final int MAX_VERIFY_PROMPTS = 2;
+    private static final int MAX_SYNTAX_PROMPTS = 2;
     private static final int MAX_REVIEW_PROMPTS = 1;
     private static final int MAX_ACTION_PROMPTS = 1;
     private static final int MAX_EVIDENCE_PROMPTS = 1;
@@ -81,16 +82,22 @@ final class CompletionGate {
     /** 本轮开始前就已经失败、且之后没有变化的检查。 */
     private Set<String> baselineChecks = Set.of();
     private final LintGate lintGate;
+    private final DeliverySyntaxGuard syntaxGuard = new DeliverySyntaxGuard();
     private int planPrompts;
     private int verifyPrompts;
+    private int syntaxPrompts;
     private int reviewPrompts;
     private int actionPrompts;
     private int evidencePrompts;
     private int scratchPrompts;
     private int deferredPrompts;
     private boolean independentCodeReviewed;
+    /** 当前运行是否具备可执行验证命令的工具（如 run_command）；用于默认模式下拦截未验证的代码交付。 */
+    private boolean canVerifyWithCommand;
     /** 记录最近一次通过的构建/测试之后是否又改了代码，防止收尾重构改坏原有功能却漏跑验证。 */
     private boolean codeDirtySincePassingCheck;
+    /** 记录最近一次源码修改后是否至少尝试执行过验证命令，防止 validation=skipped 被静默放行。 */
+    private boolean verificationAttemptedSinceLastCodeChange;
     /** 按命令键追踪最近一次代码修改后的最新通过/失败状态，避免运行另一条无关命令掩盖前序失败测试。 */
     private final Map<String, Boolean> latestCheckPassedByCommand = new LinkedHashMap<>();
     /** 记录最近一次代码修改之后是否出现过失败的构建/测试，避免旧版本已修复的失败记录污染最新版本的分类。 */
@@ -172,6 +179,16 @@ final class CompletionGate {
         return this;
     }
 
+    CompletionGate withCommandVerificationAvailable(boolean available) {
+        this.canVerifyWithCommand = available;
+        return this;
+    }
+
+    /** 记录文件编辑工具回执中的快速语法诊断状态；未报语法错时按磁盘复检确认是否真正修复。 */
+    void recordFileEditDiagnostics(Collection<String> changedPaths, String toolOutput, Path workspaceRoot) {
+        syntaxGuard.recordFromToolResult(changedPaths, toolOutput, workspaceRoot);
+    }
+
     void countToolCall() {
         toolCalls++;
     }
@@ -247,6 +264,7 @@ final class CompletionGate {
         }
         if (codeChanged) {
             codeDirtySincePassingCheck = true;
+            verificationAttemptedSinceLastCodeChange = false;
             failingCheckSinceLastCodeChange = false;
             currentTests.clear();
             launchedOnCurrentCode.clear();
@@ -267,6 +285,9 @@ final class CompletionGate {
             recordCurrentVersionChecks(outcomeChecks);
         }
         boolean failedNow = !nestedSandboxFailure && outcomeChecks != null && hasFailingCheck(outcomeChecks);
+        if (!changed && !nestedSandboxFailure && (passedNow || failedNow)) {
+            verificationAttemptedSinceLastCodeChange = true;
+        }
         boolean unresolvedFailure =
             !nestedSandboxFailure && VerificationCheck.updateCommandStatuses(latestCheckPassedByCommand, outcomeChecks);
         if (failedNow || unresolvedFailure) {
@@ -483,13 +504,77 @@ final class CompletionGate {
     Nudge evaluate(Set<String> changedFiles, List<String> checks, List<PlanItem> plan, List<String> openSteps,
         boolean independentReview, Map<String, TextChange> qualityChanges, Path workspaceRoot,
         IndependentCodeReviewer codeReviewer, String candidateAnswer) {
-        if (!enabled.getAsBoolean()) {
-            return checkDeferredContinuation(changedFiles, openSteps, candidateAnswer);
-        }
         Path workspace =
             workspaceRoot != null ? workspaceRoot : codeReviewer == null ? null : codeReviewer.workspaceRoot();
+        Nudge syntaxNudge = checkSyntaxErrors(changedFiles, workspace);
+        if (syntaxNudge != null) {
+            return syntaxNudge;
+        }
+        if (!enabled.getAsBoolean()) {
+            Nudge unverified = checkUnverifiedPostEditDelivery(changedFiles, checks, workspace);
+            if (unverified != null) {
+                return unverified;
+            }
+            return checkDeferredContinuation(changedFiles, openSteps, candidateAnswer);
+        }
         return evaluate(new GateContext(changedFiles, checks, plan, openSteps, workspace,
             new ReviewScope(independentReview, qualityChanges, codeReviewer, candidateAnswer)));
+    }
+
+    /** 拦截仍存在未消除语法诊断错误的文件交付（默认与严格模式均生效，有界重试上限 2 次，超限诚实标记未通过）。 */
+    private synchronized Nudge checkSyntaxErrors(Set<String> changedFiles, Path workspace) {
+        if (isReadOnlySession() || !syntaxGuard.hasUnresolved(workspace)) {
+            return null;
+        }
+        String detail = syntaxGuard.formatSummary();
+        if (syntaxPrompts < MAX_SYNTAX_PROMPTS) {
+            syntaxPrompts++;
+            String prompt = "[交付门禁：存在未修复语法错误]\n以下已改动文件仍存在语法诊断错误，禁止直接交付：\n" + detail + "\n\n请立即：\n1. 先修复上述全部语法/缩进错误；\n"
+                + "2. 运行与改动最相关的验证命令（构建、测试或语法检查）确认最新代码可通过；\n"
+                + "3. 核对 `git diff` 并逐条对照用户需求，确认每项行为改动均已真实落地且补齐对应回归断言（不要仅依赖基线旧测试）。";
+            return new Nudge(prompt, "存在未修复语法诊断错误，已要求先修复并验证", syntaxPrompts, MAX_SYNTAX_PROMPTS);
+        }
+        return new Nudge("以下已改动文件仍存在未修复语法错误，已停止交付：\n" + detail,
+            "达到语法修复提醒上限，仍存在未修复语法错误（" + String.join(", ", syntaxGuard.unresolvedPaths()) + "），已停止", MAX_SYNTAX_PROMPTS,
+            MAX_SYNTAX_PROMPTS, HaltKind.VERIFICATION_FAILED);
+    }
+
+    /** 默认模式下同样禁止“最后一次源码修改后从未运行任何验证命令（validation=skipped）”的静默放行，有界重试上限 2 次。 */
+    private synchronized Nudge checkUnverifiedPostEditDelivery(Set<String> changedFiles, List<String> checks,
+        Path workspace) {
+        if (!shouldBlockUnverifiedPostEdit(changedFiles, checks, workspace)) {
+            return null;
+        }
+        if (verifyPrompts < MAX_VERIFY_PROMPTS) {
+            verifyPrompts++;
+            String changedDesc = bullets(changedFiles);
+            String checkDesc = describeChecksForVerify(checks == null ? List.of() : checks);
+            String prompt = LoopPromptCatalog
+                .render("completion/verify", Map.of("changedFiles", changedDesc, "checks", checkDesc)).strip();
+            String relatedTestsHint = VerifyCoordinator.formatIncrementalTestHint(verifyCoordinator
+                .suggestIncrementalTests(workspace, changedFiles, VerifyCoordinator.DEFAULT_MAX_SUGGESTED_TESTS));
+            if (!relatedTestsHint.isEmpty()) {
+                prompt = prompt + "\n\n" + relatedTestsHint;
+            }
+            String reason = hasPassingCheck(checks == null ? List.of() : checks) ? "最后一次源码修改后尚未重新验证，已要求运行验证并核对改动"
+                : "源码修改后未运行任何验证命令，已要求先验证并核对 git diff";
+            return new Nudge(prompt, reason, verifyPrompts, MAX_VERIFY_PROMPTS);
+        }
+        return new Nudge("最后一次源码修改后仍未运行任何验证命令。停止并如实报告已完成改动及未验证限制。", "达到验证提醒上限，最后一次源码修改后仍未运行验证，已停止", MAX_VERIFY_PROMPTS,
+            MAX_VERIFY_PROMPTS, HaltKind.VERIFICATION_MISSING);
+    }
+
+    private boolean shouldBlockUnverifiedPostEdit(Set<String> changedFiles, List<String> checks, Path workspace) {
+        if (workspace == null || isReadOnlySession() || isPureRoutineVcsRun() || !canVerifyWithCommand
+            || assessedWithoutTestSuite) {
+            return false;
+        }
+        if (changedFiles == null || changedFiles.isEmpty() || !touchesCode(changedFiles)) {
+            return false;
+        }
+        List<String> safeChecks = checks == null ? List.of() : checks;
+        return !isCurrentVersionVerified(safeChecks) && !verificationAttemptedSinceLastCodeChange
+            && (codeDirtySincePassingCheck || !hasPassingCheck(safeChecks));
     }
 
     /**
@@ -536,7 +621,18 @@ final class CompletionGate {
      */
     synchronized Nudge evaluateUnderPressure(Set<String> changedFiles, List<String> checks, Path workspaceRoot,
         IndependentCodeReviewer codeReviewer) {
+        Path workspace =
+            workspaceRoot != null ? workspaceRoot : codeReviewer == null ? null : codeReviewer.workspaceRoot();
+        if (!isReadOnlySession() && syntaxGuard.hasUnresolved(workspace)) {
+            return new Nudge("当前代码仍存在未修复语法错误，已停止交付：\n" + syntaxGuard.formatSummary(),
+                "上下文接近上限且仍存在未修复语法错误（" + String.join(", ", syntaxGuard.unresolvedPaths()) + "），已停止", MAX_SYNTAX_PROMPTS,
+                MAX_SYNTAX_PROMPTS, HaltKind.VERIFICATION_FAILED);
+        }
         if (!enabled.getAsBoolean()) {
+            if (shouldBlockUnverifiedPostEdit(changedFiles, checks, workspace)) {
+                return new Nudge("最后一次源码修改后尚未运行任何验证命令。停止并如实报告已完成改动及未验证限制。", "上下文接近上限且最后一次源码修改后仍未验证，已停止",
+                    MAX_VERIFY_PROMPTS, MAX_VERIFY_PROMPTS, HaltKind.VERIFICATION_MISSING);
+            }
             return null;
         }
         if (hasRuntimeOrE2eFailure()) {
@@ -551,8 +647,6 @@ final class CompletionGate {
             return null;
         }
         boolean pureVcsRun = isPureRoutineVcsRun();
-        Path workspace =
-            workspaceRoot != null ? workspaceRoot : codeReviewer == null ? null : codeReviewer.workspaceRoot();
         if (!pureVcsRun) {
             LintGate.LintAssessment lint = lintGate.assess(workspace, changedFiles, false);
             if (lint.kind() == LintGate.LintAssessment.Kind.BLOCKED) {
@@ -581,8 +675,8 @@ final class CompletionGate {
         if (!pureVcsRun && touchesCode(changedFiles)) {
             String reactorGap = mavenReactorGap(workspace, changedFiles, checks);
             if (reactorGap != null) {
-                return new Nudge(reactorGap, "上下文接近上限且多模块 Maven 验证未覆盖上游改动，已停止", MAX_VERIFY_PROMPTS,
-                    MAX_VERIFY_PROMPTS, HaltKind.VERIFICATION_MISSING);
+                return new Nudge(reactorGap, "上下文接近上限且多模块 Maven 验证未覆盖上游改动，已停止", MAX_VERIFY_PROMPTS, MAX_VERIFY_PROMPTS,
+                    HaltKind.VERIFICATION_MISSING);
             }
         }
         return null;
@@ -765,8 +859,8 @@ final class CompletionGate {
         }
         List<String> source = !currentChecks.isEmpty() ? List.copyOf(currentChecks.values())
             : fallbackChecks == null ? List.of() : fallbackChecks;
-        List<String> passing =
-            source.stream().filter(line -> VerificationCheck.passingKind(line) != VerificationCheck.Kind.OTHER).toList();
+        List<String> passing = source.stream()
+            .filter(line -> VerificationCheck.passingKind(line) != VerificationCheck.Kind.OTHER).toList();
         return MavenReactorCoverage.staleUpstreamGap(workspace, changedFiles, passing);
     }
 
@@ -918,7 +1012,7 @@ final class CompletionGate {
 
     private boolean isCurrentVersionVerified(List<String> checks) {
         return hasPassingCheck(checks) && !codeDirtySincePassingCheck && !failingCheckSinceLastCodeChange
-            && !hasRuntimeOrE2eFailure();
+            && !hasRuntimeOrE2eFailure() && !syntaxGuard.hasTrackedErrors();
     }
 
     boolean hasBrowserRuntimeFailure() {

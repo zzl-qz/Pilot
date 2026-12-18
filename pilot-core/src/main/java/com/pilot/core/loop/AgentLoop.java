@@ -724,7 +724,8 @@ public final class AgentLoop {
 
     private CompletionGate createCompletionGate(String goal) {
         CompletionGate gate = new CompletionGate(this::strictCompletionChecks, goal, lintGate,
-            () -> readOnlySession || workflowGuard.isConfirmedReadOnly(), selfReviewEnabled);
+            () -> readOnlySession || workflowGuard.isConfirmedReadOnly(), selfReviewEnabled)
+            .withCommandVerificationAvailable(tools.find(ToolNames.RUN_COMMAND).isPresent());
         if (configuredUnitConvergenceGuard != null || configuredE2eConvergenceGuard != null) {
             gate.withConvergenceGuards(configuredUnitConvergenceGuard, configuredE2eConvergenceGuard);
         } else if (isGoalActive()) {
@@ -1881,6 +1882,10 @@ public final class AgentLoop {
                     && workflowGuard.phase() == WorkflowGuard.Phase.IMPLEMENTING) {
                     phaseRouter.switchToExecution("编码计划已获用户批准，切换至执行模型");
                 }
+            }
+            if (!outcome.changedPaths().isEmpty() && !ToolResults.isError(outcome.result())
+                && ToolNames.FILE_EDITS.contains(call.name())) {
+                completionGate.recordFileEditDiagnostics(outcome.changedPaths(), outcome.result(), qualityWorkspace);
             }
             if (!outcome.changedPaths().isEmpty() && VerificationCheck.touchesVerifiableCode(outcome.changedPaths())) {
                 if (ToolNames.FILE_EDITS.contains(call.name())) {
