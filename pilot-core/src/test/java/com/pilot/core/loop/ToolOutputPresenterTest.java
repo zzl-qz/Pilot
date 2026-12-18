@@ -244,6 +244,27 @@ class ToolOutputPresenterTest {
         assertTrue(m2.result().contains("自纠偏提示"), m2.result());
     }
 
+    @Test
+    void longAssertionFailedLinePreservesBothExpectedAndActualPathsInHighlights() {
+        StringBuilder log = new StringBuilder();
+        log.append("任务ID: cmd_9\n状态: FAILED\n退出码: 1\n命令: mvnw test\n输出:\n");
+        for (int i = 0; i < 300; i++) {
+            log.append("[INFO] Compiling module item ").append(i).append(" padding-padding-padding\n");
+        }
+        log.append("org.opentest4j.AssertionFailedError: expected: ").append(
+            "</var/folders/v3/fbb0zyg91pd0qyt0gp6fnqcc0000gn/T/junit18060927327937520286/custom-rover.config-actions.db>")
+            .append(" but was: ").append(
+                "</var/folders/v3/fbb0zyg91pd0qyt0gp6fnqcc0000gn/T/junit18060927327937520286/routes.overlay.config-actions.db>\n");
+        for (int i = 0; i < 200; i++) {
+            log.append("[INFO] After step ").append(i).append(" padding-padding\n");
+        }
+        String compacted = ToolOutputPresenter.compactCommandOutput(log.toString(), "");
+        assertTrue(compacted.contains("custom-rover.config-actions.db"), compacted);
+        assertTrue(compacted.contains("routes.overlay.config-actions.db"),
+            "长路径断言失败行不得把 but was: 实际文件名截断丢失：" + compacted);
+        assertTrue(compacted.length() <= ToolOutputPresenter.MAX_PRESENTED_CHARS);
+    }
+
     private static ToolCallJournal inMemoryJournal(Map<String, String> observations) {
         return new ToolCallJournal() {
             @Override

@@ -33,6 +33,13 @@ final class GoalE2eEvidence {
         "router", "routers", "endpoint", "endpoints", "api", "web", "frontend", "pages", "views", "components");
     private static final Pattern SERVER_WEB_API_STEM =
         Pattern.compile(".*(?:controller|restcontroller|route|routes|router|endpoint|endpoints)$");
+    /** 明确属于后端数据存储/配置/领域/工具类的文件名后缀；即便位于 route/api/web 包下也不应触发浏览器 UI 门禁。 */
+    private static final Set<String> NON_WEB_BACKEND_STEM_SUFFIXES =
+        Set.of("store", "storeimpl", "repository", "repositoryimpl", "dao", "mapper", "entity", "model", "dto",
+            "schema", "config", "configuration", "properties", "options", "settings", "service", "serviceimpl",
+            "manager", "client", "codec", "serializer", "deserializer", "parser", "validator", "formatter", "util",
+            "utils", "helper", "exception", "event", "record", "state", "snapshot", "cache", "metrics", "registry",
+            "loader", "factory", "builder", "adapter", "provider", "spec", "policy");
     private static final Pattern TEST_FILE_NAME = Pattern.compile(
         ".*(?:(?:\\.test|\\.spec|_test|_spec)\\.[^.]+|(?:test|tests|spec)\\.(?:java|kt|groovy|cs|go|py|rb|rs))$");
     private static final Pattern E2E_COMMAND_PATTERN =
@@ -40,6 +47,8 @@ final class GoalE2eEvidence {
             "(?:\\b(?:playwright|cypress|puppeteer|selenium|webdriver|wdio|testcafe|e2e|end-to-end)\\b"
                 + "|test:e2e|e2e[-_.]test|e2e\\.spec|[a-z0-9_]+e2e(?:test|tests|spec|it)\\b)",
             Pattern.CASE_INSENSITIVE);
+    private static final Pattern INTEGRATION_COMMAND_PATTERN = Pattern.compile(
+        "(?:(?i:\\b(?:integration[-_.]?test|integrationtest|failsafe:integration-test|verify)\\b)|[A-Za-z0-9_]+(?:IntegrationTest|IT)\\b)");
     private static final Pattern BROWSER_RUNTIME_FAILURE_TEXT = Pattern.compile(
         "(?:浏览器布局检查未通过|DOM\\s*和运行时检查未通过" + "|(?:控制台错误|console\\s*errors?)\\s*[:：=]\\s*[1-9]\\d*"
             + "|(?:网络错误|失败请求|network\\s*errors?|failed\\s*requests?)\\s*[:：=]\\s*[1-9]\\d*"
@@ -83,6 +92,50 @@ final class GoalE2eEvidence {
         }
         return evidenceList != null && evidenceList.stream().anyMatch(e -> ToolNames.FILE_EDITS.contains(e.tool())
             && GoalEvidence.successfulEvidence(e) && isUiWebOrApiPath(e.target()));
+    }
+
+    /** 判断改动是否触及前端 UI 资源（.tsx/.jsx/.vue/.svelte/.css/.html 等，排除服务端纯 API 代码）。 */
+    static boolean touchesFrontendUiCode(Collection<String> changedPaths,
+        List<TaskControlService.Evidence> evidenceList) {
+        if (changedPaths != null && changedPaths.stream().anyMatch(GoalE2eEvidence::isFrontendUiPath)) {
+            return true;
+        }
+        return evidenceList != null && evidenceList.stream().anyMatch(e -> ToolNames.FILE_EDITS.contains(e.tool())
+            && GoalEvidence.successfulEvidence(e) && isFrontendUiPath(e.target()));
+    }
+
+    private static boolean isFrontendUiPath(String path) {
+        if (path == null || path.isBlank() || !VerificationCheck.isVerifiableFile(path)) {
+            return false;
+        }
+        String normalized = normalizePath(path);
+        return !normalized.isEmpty() && !normalized.endsWith(".d.ts") && !isTestPath(normalized)
+            && UI_WEB_SUFFIXES.stream().anyMatch(normalized::endsWith);
+    }
+
+    /** 当前源码版本是否存在已通过的后端集成测试（如 *IntegrationTest / *IT / mvn verify）且无未恢复失败。 */
+    static boolean hasPassingCurrentIntegrationTest(List<TaskControlService.Evidence> evidenceList,
+        String currentVersion) {
+        if (evidenceList == null || evidenceList.isEmpty() || currentVersion == null || currentVersion.isBlank()) {
+            return false;
+        }
+        Map<String, TaskControlService.Evidence> latest = GoalEvidence.latestChecks(evidenceList);
+        boolean hasPass = false;
+        for (TaskControlService.Evidence check : latest.values()) {
+            if (!currentVersion.equals(check.endVersion()) || EvidenceStatus.STALE.is(check.status())) {
+                continue;
+            }
+            String key = VerificationCheck.commandKey(check.check());
+            if (key.isBlank() || !INTEGRATION_COMMAND_PATTERN.matcher(key).find()) {
+                continue;
+            }
+            if (GoalEvidence.isQualifyingVerification(check)) {
+                hasPass = true;
+            } else if (!EvidenceStatus.RUNNING.is(check.status()) && !GoalEvidence.recovered(check, latest.values())) {
+                return false;
+            }
+        }
+        return hasPass;
     }
 
     /** 判断验证命令是否属于 E2E 端到端测试（如 run_e2e_spec/Playwright/Cypress/Selenium/test:e2e/*E2ETest）。 */
@@ -328,7 +381,7 @@ final class GoalE2eEvidence {
         if (SERVER_WEB_API_STEM.matcher(stem).matches()) {
             return true;
         }
-        if (slash <= 0) {
+        if (slash <= 0 || NON_WEB_BACKEND_STEM_SUFFIXES.stream().anyMatch(stem::endsWith)) {
             return false;
         }
         for (String segment : normalized.substring(0, slash).split("/")) {

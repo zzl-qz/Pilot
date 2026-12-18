@@ -16,6 +16,7 @@ import com.pilot.core.util.WireEnum;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.run.ExecutionMode;
 import com.pilot.server.run.ExecutionPhase;
+import com.pilot.server.run.GoalMode;
 import com.pilot.server.run.RunStateTracker;
 import com.pilot.server.run.TaskControlService;
 import com.pilot.server.run.TaskControlStatus;
@@ -323,13 +324,15 @@ final class AutoContinuePolicy {
             "检测到运行框架意外异常（非用户取消），进度已保存，正在自动重新接手第 " + attempt + "/" + reconnectCap + " 次");
     }
 
-    /** 目标模式且还没核验通过、也不是在等用户时，步数用完不应结束整个任务。 */
+    /** 目标模式且还没核验通过、也不是在等用户时，步数用完不应结束整个任务（显式 /goal 同样适用）。 */
     private boolean goalStillOpen(String sessionId) {
-        if (properties == null || !properties.goalModeEnabledValue()) {
-            return false;
-        }
         TaskControlService.TaskContract task = taskControls.load(sessionId);
         if (task == null || task.execution() == null || !ExecutionMode.GOAL.is(task.execution().mode())) {
+            return false;
+        }
+        boolean autoGoalEnabled = properties != null && properties.goalModeEnabledValue();
+        boolean explicitOrAutomatedGoal = task.automation() != null || GoalMode.parse(task.originalGoal()).active();
+        if (!autoGoalEnabled && !explicitOrAutomatedGoal) {
             return false;
         }
         if (ExecutionPhase.VERIFIED.is(task.execution().phase())

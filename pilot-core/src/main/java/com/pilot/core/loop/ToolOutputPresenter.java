@@ -23,14 +23,15 @@ final class ToolOutputPresenter {
     static final int GENERAL_MAX_PRESENTED_CHARS = 7_800;
     static final int READ_FILE_COMPACT_TRIGGER_CHARS = 24_000;
     static final int READ_FILE_MAX_PRESENTED_CHARS = 23_500;
-    private static final int HEAD_CHARS = 1_800;
-    private static final int TAIL_CHARS = 1_800;
+    private static final int HEAD_CHARS = 1_400;
+    private static final int TAIL_CHARS = 1_400;
     private static final int GENERAL_HEAD_CHARS = 4_500;
     private static final int GENERAL_TAIL_CHARS = 2_200;
     private static final int READ_FILE_HEAD_CHARS = 15_000;
     private static final int READ_FILE_TAIL_CHARS = 7_500;
     private static final int LINE_SNAP_WINDOW = 260;
-    private static final int ERROR_SUMMARY_CHARS = 1_500;
+    private static final int ERROR_SUMMARY_CHARS = 2_200;
+    private static final int MAX_HIGHLIGHT_LINE_CHARS = 600;
     private static final int MAX_HEADER_CHARS = 700;
     private static final Set<String> COMMAND_STYLE_TOOLS =
         Set.of(ToolNames.RUN_COMMAND, ToolNames.COMMAND_STATUS, ToolNames.RUN_E2E_SPEC, ToolNames.MANAGE_SERVICE);
@@ -256,7 +257,8 @@ final class ToolOutputPresenter {
             if (line.isEmpty() || line.length() < 4 || !isHighlightLine(line, failed)) {
                 continue;
             }
-            String clipped = line.length() > 220 ? line.substring(0, 220) + "…" : line;
+            String clipped =
+                line.length() > MAX_HIGHLIGHT_LINE_CHARS ? line.substring(0, MAX_HIGHLIGHT_LINE_CHARS) + "…" : line;
             if (picked.contains(clipped)) {
                 continue;
             }

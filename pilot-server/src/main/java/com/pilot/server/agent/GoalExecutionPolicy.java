@@ -1021,20 +1021,34 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
         updatePhase(beforeReview, ExecutionPhase.VERIFYING, beforeReview.gap());
         TaskControlService.TaskContract requirements = task();
         TaskControlService.Execution state = state();
-        Map<String, Object> answer = reviewDecision(reviewContext(history, state));
+        String reviewCtx = reviewContext(history, state);
+        Map<String, Object> answer = reviewDecision(reviewCtx);
         if (!sameRequirements(requirements, task())) {
             return "用户要求已变更，请重新核对目标。";
         }
         // 核验调用本身也更新请求、token 与活动时长，决策不能把它们覆写成调用前的快照。
         state = state();
         String decision = string(answer, "decision");
+        String currentVersion = sourceVersion();
+        String coverageIssue = ReviewDecision.COMPLETE.is(decision) ? coverageIssue(answer, state) : null;
+        if (coverageIssue != null && isReviewerCitationMistake(coverageIssue)
+            && hasEligibleCoverageEvidence(state, currentVersion) && canRetryReviewer(state)) {
+            String correctionPrompt = reviewCtx + "\n\n【核验格式纠偏】你刚才提交的 COMPLETE coverage 无效：" + coverageIssue
+                + "。请只引用上方账本中 eligible_for_coverage=true 的真实证据 id 并完整覆盖全部必需 criterion 索引后重新调用 submit_decision；若确实缺少实测证据则改判 CONTINUE。";
+            answer = reviewDecision(correctionPrompt);
+            if (!sameRequirements(requirements, task())) {
+                return "用户要求已变更，请重新核对目标。";
+            }
+            state = state();
+            decision = string(answer, "decision");
+            currentVersion = sourceVersion();
+            coverageIssue = ReviewDecision.COMPLETE.is(decision) ? coverageIssue(answer, state) : null;
+        }
         String gap = string(answer, "gap");
         String nextAction = string(answer, "next_action");
         String expected = string(answer, "expected_observation");
         String progress = meaningfulProgress(state.evidence());
         int idle = progress.equals(state.progress()) ? state.idleReviews() + 1 : 0;
-        String currentVersion = sourceVersion();
-        String coverageIssue = ReviewDecision.COMPLETE.is(decision) ? coverageIssue(answer, state) : null;
         boolean complete = ReviewDecision.COMPLETE.is(decision) && coverageIssue == null;
         if (ReviewDecision.COMPLETE.is(decision) && !complete) {
             decision = ReviewDecision.CONTINUE.name();
@@ -1055,7 +1069,10 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
                 decision = ReviewDecision.CONTINUE.name();
                 complete = false;
                 gap = e2eGap;
-                nextAction = "对当前版本执行真实浏览器运行时验证（browser observe 或 inspect(layout=true)）或运行通过的 E2E 测试";
+                boolean usesBrowserAgent = availableTools != null && availableTools.contains(ToolNames.BROWSER_AGENT)
+                    && !availableTools.contains(ToolNames.BROWSER);
+                nextAction = usesBrowserAgent ? "对当前版本执行真实浏览器运行时验证（调用 browser_agent 或 run_e2e_spec）或运行通过的 E2E/集成测试"
+                    : "对当前版本执行真实浏览器运行时验证（browser observe 或 inspect(layout=true)）或运行通过的 E2E 测试";
                 expected = "当前版本获得无布局/控制台/网络失败的浏览器运行时验证证据，或 E2E 测试通过";
             }
         }
@@ -1170,6 +1187,11 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
     }
 
     private static boolean isAllGreenChecks(Map<String, TaskControlService.Evidence> latest) {
+        return isAllGreenChecks(latest, false);
+    }
+
+    private static boolean isAllGreenChecks(Map<String, TaskControlService.Evidence> latest,
+        boolean allowNestedSandboxFailure) {
         if (latest.isEmpty()) {
             return false;
         }
@@ -1180,7 +1202,8 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
             }
             if (GoalEvidence.isQualifyingVerification(check)) {
                 hasPass = true;
-            } else if (!GoalEvidence.recovered(check, latest.values())) {
+            } else if (!GoalEvidence.recovered(check, latest.values())
+                && (!allowNestedSandboxFailure || !ToolResults.isNestedSandboxFailure(check.result()))) {
                 return false;
             }
         }
@@ -1230,11 +1253,38 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
     }
 
     private String uiWebApiVerificationGap(TaskControlService.Execution state, String currentVersion) {
-        if (!hasUnrecoveredBrowserFailureAtVersion(state, currentVersion)
-            && GoalEvidence.hasPassingCurrentE2eTest(state.evidence(), currentVersion)) {
-            return null;
+        boolean frontendTouched = GoalE2eEvidence.touchesFrontendUiCode(effectiveChangedPaths(state), state.evidence());
+        if (!hasUnrecoveredBrowserFailureAtVersion(state, currentVersion)) {
+            if (GoalEvidence.hasPassingCurrentE2eTest(state.evidence(), currentVersion)) {
+                return null;
+            }
+            // 纯后端 API/Controller 改动（未涉及前端 UI 资源）允许通过当前版本的集成测试（*IntegrationTest/*IT/verify）放行，
+            // 避免无浏览器前端的后端仓库被困死在 Playwright 门禁里；普通单测（*Test）仍不绕过本门禁。
+            if (!frontendTouched
+                && GoalE2eEvidence.hasPassingCurrentIntegrationTest(state.evidence(), currentVersion)) {
+                return null;
+            }
         }
-        return GoalEvidence.browserRuntimeVerificationGap(mapper, state.evidence(), currentVersion);
+        String gap = GoalEvidence.browserRuntimeVerificationGap(mapper, state.evidence(), currentVersion);
+        if (gap != null && !frontendTouched && gap.endsWith("或通过 E2E 测试")) {
+            return gap + "、后端集成测试（*IntegrationTest / *IT / mvn verify）";
+        }
+        return gap;
+    }
+
+    private boolean canRetryReviewer(TaskControlService.Execution state) {
+        long used = state.requests() - state.requestAllowance();
+        return !cancelled.getAsBoolean() && used < requestBudget;
+    }
+
+    private static boolean isReviewerCitationMistake(String coverageIssue) {
+        return coverageIssue.contains("证据 id 不存在") || coverageIssue.contains("计划声明或非验证命令")
+            || coverageIssue.contains("缺少必需条件") || coverageIssue.contains("条件索引") || coverageIssue.contains("重复提交")
+            || coverageIssue.contains("未满足或没有证据引用");
+    }
+
+    private static boolean hasEligibleCoverageEvidence(TaskControlService.Execution state, String currentVersion) {
+        return state.evidence().stream().anyMatch(e -> evidenceIssue(e, currentVersion) == null);
     }
 
     private Set<String> effectiveChangedPaths(TaskControlService.Execution state) {
@@ -1417,13 +1467,17 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
         addRecent(selected,
             all.stream()
                 .filter(e -> Set
-                    .of(ToolNames.EDIT_FILE, ToolNames.CREATE_FILE, ToolNames.APPLY_PATCH, ToolNames.SPAWN_AGENT)
+                    .of(ToolNames.EDIT_FILE, ToolNames.CREATE_FILE, ToolNames.APPLY_PATCH, ToolNames.SPAWN_AGENT,
+                        ToolNames.MERGE_AGENT_WORKTREE, ToolNames.RUN_E2E_SPEC, ToolNames.MANAGE_SERVICE,
+                        com.pilot.core.tool.code.CodeDiagnosticsTool.NAME)
                     .contains(e.tool()) || GoalEvidence.isVerificationAttempt(e))
                 .toList(),
-            18);
+            20);
         addRecent(selected, all.stream().filter(e -> GoalEvidence.successfulEvidence(e)
             && Set.of(ToolNames.WEB_FETCH, ToolNames.READ_FILE).contains(e.tool())).toList(), 12);
-        addRecent(selected, all.stream().filter(e -> ToolNames.BROWSER.equals(e.tool())).toList(), 12);
+        addRecent(selected,
+            all.stream().filter(e -> Set.of(ToolNames.BROWSER, ToolNames.BROWSER_AGENT).contains(e.tool())).toList(),
+            12);
         addRecent(selected, GoalEvidence.recentHistoricalWaits(all), 4);
         String currentVersion = sourceVersion();
         List<Map<String, Object>> rows = selected.values().stream().map(e -> {
@@ -1514,8 +1568,7 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
     }
 
     private boolean passingCurrentCheck(TaskControlService.Execution state) {
-        Map<String, TaskControlService.Evidence> latest = latestCurrentChecks(state);
-        return !latest.isEmpty() && latest.values().stream().allMatch(GoalEvidence::isQualifyingVerification);
+        return isAllGreenChecks(latestCurrentChecks(state), true);
     }
 
     private Map<String, TaskControlService.Evidence> latestCurrentChecks(TaskControlService.Execution state) {
@@ -1546,18 +1599,18 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
                 && !isRestoredCurrentRunPath(e.target(), restored) && GoalEvidence.successfulEvidence(e));
     }
 
-    private static boolean codeEvidence(TaskControlService.Execution state) {
-        return state.changedPaths().stream().anyMatch(GoalExecutionPolicy::isCodePath)
-            || state.evidence().stream().anyMatch(e -> ToolNames.FILE_EDITS.contains(e.tool()) && isCodePath(e.target())
-                && GoalEvidence.successfulEvidence(e));
+    private boolean codeEvidence(TaskControlService.Execution state) {
+        return hasVerifiableCodeChanges(state);
     }
 
     private static boolean coverageEligible(TaskControlService.Evidence evidence) {
         if (!GoalEvidence.successfulEvidence(evidence)) {
             return false;
         }
-        if (Set.of(ToolNames.PROMOTE_GOAL, ToolNames.UPDATE_PLAN, ToolNames.CLASSIFY_REQUEST,
-            ToolNames.REQUEST_PLAN_APPROVAL, ToolNames.RECORD_HYPOTHESIS).contains(evidence.tool())) {
+        if (Set
+            .of(ToolNames.PROMOTE_GOAL, ToolNames.UPDATE_PLAN, ToolNames.CLASSIFY_REQUEST,
+                ToolNames.REQUEST_PLAN_APPROVAL, ToolNames.RECORD_HYPOTHESIS, ToolNames.SWARM_BOARD)
+            .contains(evidence.tool())) {
             return false;
         }
         // check 证据必须真的是测试/构建/静态检查，任意 exit 0 不能充当验收依据。

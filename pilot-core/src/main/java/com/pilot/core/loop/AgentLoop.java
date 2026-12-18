@@ -727,6 +727,13 @@ public final class AgentLoop {
             () -> readOnlySession || workflowGuard.isConfirmedReadOnly(), selfReviewEnabled);
         if (configuredUnitConvergenceGuard != null || configuredE2eConvergenceGuard != null) {
             gate.withConvergenceGuards(configuredUnitConvergenceGuard, configuredE2eConvergenceGuard);
+        } else if (isGoalActive()) {
+            // Goal 模式面向长周期自主迭代：对齐 VerificationLoopTracker 墙钟与总尝试容忍度，避免被普通模式 10 分钟/6 次上限误杀。
+            gate.withConvergenceGuards(
+                new ConvergenceGuard(
+                    ConvergenceGuard.Config.forGate(4, 16, VerificationLoopTracker.DEFAULT_TRACKER_MAX_WALL_CLOCK_MS)),
+                new ConvergenceGuard(
+                    ConvergenceGuard.Config.forGate(3, 10, VerificationLoopTracker.DEFAULT_TRACKER_MAX_WALL_CLOCK_MS)));
         }
         return gate;
     }
@@ -1290,6 +1297,7 @@ public final class AgentLoop {
         }
         String guidance = "";
         String reason = "";
+        String challengeBrief = "";
         if (counterexample == null) {
             if (adversarialChallengeRounds >= maxAdversarialRounds || step >= config.maxSteps()) {
                 if (boostMode && step >= config.maxSteps() && adversarialChallengeRounds == 0) {
@@ -1321,6 +1329,7 @@ public final class AgentLoop {
                     return PostGateDecision.PASS;
                 }
                 counterexample = new CounterexampleTracker(review.experiment());
+                challengeBrief = review.formattedGuidance();
             } else {
                 guidance = review.formattedGuidance();
                 reason = "对抗性审查提出 " + review.challenges().size() + " 条逻辑质疑，要求回应或修正";
@@ -1343,7 +1352,8 @@ public final class AgentLoop {
                 return PostGateDecision.PASS;
             }
             reason = "复核反例，核对当前版本的定向测试记录";
-            guidance = counterexample.request.guidance(available);
+            String probeGuidance = counterexample.request.guidance(available);
+            guidance = challengeBrief.isBlank() ? probeGuidance : challengeBrief + "\n\n" + probeGuidance;
             if (adversarialChallengeRounds > 0) {
                 guidance += counterexample.check.isEmpty() ? "\n尚无匹配的工具检查记录，文字说明不能替代实测。"
                     : "\n上次实测记录　" + counterexample.source + "　" + counterexample.check;
@@ -1672,7 +1682,8 @@ public final class AgentLoop {
         AtomicBoolean timedOut = new AtomicBoolean(false);
         CompletableFuture<AdversarialReasoningReviewer.ReviewOutcome> future =
             adversarialReviewer.reviewAsync(packet, timedOut::get);
-        long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(25);
+        long timeoutSeconds = adversarialReviewTimeoutSeconds();
+        long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
         while (!future.isDone()) {
             if (cancellation.cancelled() || System.nanoTime() >= deadlineNanos) {
                 timedOut.set(true);
@@ -1694,6 +1705,12 @@ public final class AgentLoop {
             }
         }
         return future.getNow(AdversarialReasoningReviewer.ReviewOutcome.skipped("empty"));
+    }
+
+    private long adversarialReviewTimeoutSeconds() {
+        long defaultSeconds = boostMode ? 90L : 45L;
+        long configured = Long.getLong("pilot.loop.adversarial-timeout-seconds", defaultSeconds);
+        return Math.max(5L, Math.min(300L, configured));
     }
 
     private boolean isGoalActive() {
@@ -1915,9 +1932,10 @@ public final class AgentLoop {
             } else {
                 // 失败实验的真实输出可以推翻假设。拒绝、取消、超时和启动错误不提供执行证据。
                 boolean running = outcome.status() == ToolExecutor.OutcomeStatus.RUNNING;
-                boolean exited = ToolNames.RUN_COMMAND.equals(call.name())
-                    && outcome.status() == ToolExecutor.OutcomeStatus.PERMANENT_FAILURE && outcome.check() != null
-                    && (outcome.check().contains(" → exit ") || VerificationCheck.isFailing(outcome.check()));
+                boolean exited =
+                    (ToolNames.RUN_COMMAND.equals(call.name()) || ToolNames.COMMAND_STATUS.equals(call.name()))
+                        && outcome.status() == ToolExecutor.OutcomeStatus.PERMANENT_FAILURE && outcome.check() != null
+                        && (outcome.check().contains(" → exit ") || VerificationCheck.isFailing(outcome.check()));
                 if (outcome.usableEvidence() || running || exited) {
                     hypotheses.observe(call, outcome.result(), running);
                 }

@@ -2060,4 +2060,47 @@ class GoalExecutionPolicyTest {
         assertFalse(GoalIntent.isServiceOpsGoal("修复启动报错"));
         assertFalse(GoalIntent.isServiceOpsGoal("为什么启动失败"));
     }
+
+    @Test
+    void passingCurrentCheckAllowsRecoveredSameSubjectFailureAndReviewerRetriesCitationMistake() throws Exception {
+        Path srcDir = root.resolve("src/main/java/com/demo");
+        Files.createDirectories(srcDir);
+        Files.writeString(srcDir.resolve("TokenService.java"), "class TokenService {}");
+
+        AtomicInteger reviewCalls = new AtomicInteger();
+        GoalExecutionPolicy policy = policy((messages, tools) -> {
+            if (reviewCalls.incrementAndGet() == 1) {
+                return decision(Map.of("decision", "COMPLETE", "gap", "", "next_action", "", "expected_observation", "",
+                    "coverage", List.of(Map.of("criterion", 0, "satisfied", true, "evidence", List.of("missing-id")))));
+            }
+            return complete();
+        }, 20).withExplicitGoal(true, "实现令牌校验并跑通单测");
+        policy.beforeRequest(history);
+        observe(policy, "edit_file", "src/main/java/com/demo/TokenService.java", "updated", null);
+        check(policy, "mvn test -Dtest=TokenServiceTest", ".", 1);
+        Thread.sleep(5);
+        check(policy, "mvn -q test -Dtest=TokenServiceTest", ".", 0);
+
+        assertNull(policy.review(history, Set.of("src/main/java/com/demo/TokenService.java"), List.of()),
+            "同范围失败已被后续通过覆盖且核验器自纠偏后应直接 VERIFIED");
+        assertEquals(2, reviewCalls.get(), "核验器引用格式错误应触发 1 次原地自纠偏重试");
+        assertEquals("VERIFIED", tasks.load("s").execution().phase());
+    }
+
+    @Test
+    void backendOnlyControllerPassesWithIntegrationTestWhileUiStillRequiresBrowserOrE2e() throws Exception {
+        Path apiDir = root.resolve("src/main/java/com/demo");
+        Files.createDirectories(apiDir);
+        Files.writeString(apiDir.resolve("OrderController.java"), "class OrderController {}");
+
+        GoalExecutionPolicy backendPolicy =
+            policy((messages, tools) -> complete(), 20).withExplicitGoal(true, "修复订单接口校验")
+                .withAvailableTools(Set.of("read_file", "edit_file", "run_command", "browser_agent"));
+        backendPolicy.beforeRequest(history);
+        observe(backendPolicy, "edit_file", "src/main/java/com/demo/OrderController.java", "updated", null);
+        check(backendPolicy, "mvn test -Dtest=OrderIntegrationTest", ".", 0);
+        assertNull(backendPolicy.review(history, Set.of("src/main/java/com/demo/OrderController.java"), List.of()),
+            "纯后端 API 改动通过当前版本集成测试后应允许 VERIFIED");
+        assertEquals("VERIFIED", tasks.load("s").execution().phase());
+    }
 }

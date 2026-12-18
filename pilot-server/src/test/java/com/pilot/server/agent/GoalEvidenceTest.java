@@ -32,6 +32,12 @@ class GoalEvidenceTest {
         assertTrue(GoalEvidence.isUiWebOrApiPath("src/router/index.js"));
 
         assertFalse(GoalEvidence.isUiWebOrApiPath("pilot-server/src/main/java/com/pilot/OrderService.java"));
+        assertFalse(GoalEvidence.isUiWebOrApiPath(
+            "rover-gateway-core/src/main/java/com/rover/gateway/core/route/RouteOperationStore.java"));
+        assertFalse(GoalEvidence.isUiWebOrApiPath(
+            "rover-gateway-core/src/main/java/com/rover/gateway/core/route/RouteInstanceIsolationStore.java"));
+        assertFalse(GoalEvidence.isUiWebOrApiPath("src/main/java/com/demo/api/OrderDto.java"));
+        assertFalse(GoalEvidence.isUiWebOrApiPath("src/main/java/com/demo/web/WebConfig.java"));
         assertFalse(GoalEvidence.isUiWebOrApiPath("pilot-server/src/test/java/com/pilot/OrderControllerTest.java"));
         assertFalse(GoalEvidence.isUiWebOrApiPath("frontend/src/App.test.tsx"));
         assertFalse(GoalEvidence.isUiWebOrApiPath("frontend/src/types.d.ts"));
