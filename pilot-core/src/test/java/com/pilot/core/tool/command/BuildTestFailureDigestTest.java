@@ -118,6 +118,19 @@ class BuildTestFailureDigestTest {
     }
 
     @Test
+    void preservesLongAssertionPathsWithoutTruncatingExpectedAndActualAt220Chars() {
+        String expectedPath =
+            "/private/var/folders/v3/fbb0zyg91pd0qyt0gp6fnqcc0000gn/T/junit-rover-gateway-config-expected/config/application-production.yaml";
+        String actualPath =
+            "/private/var/folders/v3/fbb0zyg91pd0qyt0gp6fnqcc0000gn/T/junit-rover-gateway-config-actual/config/application-staging.yaml";
+        String out = "[ERROR] Failures:\n" + "[ERROR]   ConfigLoaderTest.loadsPath:88 expected: <" + expectedPath
+            + "> but was: <" + actualPath + ">\n" + "[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0\n";
+        String digest = BuildTestFailureDigest.format("mvn test", 1, out);
+        assertTrue(digest.contains(expectedPath), digest);
+        assertTrue(digest.contains(actualPath), digest);
+    }
+
+    @Test
     void runCommandToolAppendsDigestOnFailingTestCommandForBothSyncAndManagedPaths() throws Exception {
         Assumptions.assumeFalse(WINDOWS);
         Path fakeMvn = workspace.resolve("mvnw");

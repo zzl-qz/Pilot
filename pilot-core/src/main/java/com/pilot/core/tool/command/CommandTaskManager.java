@@ -273,7 +273,12 @@ public final class CommandTaskManager implements AutoCloseable {
 
     /** 距离最近一次新输出过了多久。还没有任何输出时，从进程启动算起。 */
     public long quietMillis(String sessionId, String taskId) {
-        Entry entry = owned(sessionId, taskId);
+        return quietMillis(sessionId, taskId, null);
+    }
+
+    /** 跨会话查询距离最近一次新输出过了多久；ownerSessionId 非空时按它查找。 */
+    public long quietMillis(String sessionId, String taskId, String ownerSessionId) {
+        Entry entry = owned(ownerOf(sessionId, ownerSessionId), taskId);
         if (entry == null) {
             return 0;
         }
@@ -317,7 +322,12 @@ public final class CommandTaskManager implements AutoCloseable {
 
     /** 返回命令日志已落盘的码点总数；不存在时返回 0。 */
     public long logLength(String sessionId, String taskId) {
-        Entry entry = owned(sessionId, taskId);
+        return logLength(sessionId, taskId, null);
+    }
+
+    /** 跨会话返回命令日志已落盘的码点总数；ownerSessionId 非空时按它查找。 */
+    public long logLength(String sessionId, String taskId, String ownerSessionId) {
+        Entry entry = owned(ownerOf(sessionId, ownerSessionId), taskId);
         if (entry == null) {
             return 0L;
         }

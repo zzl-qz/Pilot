@@ -461,6 +461,26 @@ class ManagedCommandToolsTest {
         }
     }
 
+    @Test
+    void statusWakesEarlyWithStallDiagnosticWhenBackgroundProcessStopsProducingOutput() throws Exception {
+        try (CommandTaskManager manager = manager()) {
+            run(manager).execute(Map.of("command", command("wait"), "background", true));
+            CommandTaskManager.Task task = manager.list(SESSION).getFirst();
+            await(() -> manager.logs(SESSION, task.taskId(), 0, 1000).text().contains("READY"));
+            Thread.sleep(1_100);
+            CommandStatusTool status =
+                new CommandStatusTool(manager, SESSION, CommandChangeTracker.none(), null, 1_000L, 200L);
+            long started = System.nanoTime();
+            String result = status.execute(Map.of("taskId", task.taskId(), "waitSeconds", 10));
+            long tookMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+            assertTrue(tookMs < 3_000, "静默挂起应提前唤醒而不是死等 10s，实际耗时: " + tookMs + "ms");
+            assertTrue(result.contains("静默无输出:"), result);
+            assertTrue(result.contains("stop_command"), result);
+            assertTrue(result.contains("READY"), result);
+            new StopCommandTool(manager, SESSION).execute(Map.of("taskId", task.taskId()));
+        }
+    }
+
     private CommandTaskManager manager() {
         return new CommandTaskManager(data, JsonMapper.builder().build());
     }

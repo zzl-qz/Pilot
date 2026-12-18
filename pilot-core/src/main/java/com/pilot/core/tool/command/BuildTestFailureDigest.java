@@ -16,8 +16,8 @@ import com.pilot.core.util.SecretScrubber;
 final class BuildTestFailureDigest {
     static final String HEADER = "[失败摘要]";
     private static final int MAX_ITEMS = 18;
-    private static final int MAX_LINE_CHARS = 220;
-    private static final int MAX_DIGEST_CHARS = 1_800;
+    private static final int MAX_LINE_CHARS = 480;
+    private static final int MAX_DIGEST_CHARS = 3_200;
     private static final int MAX_LOG_WINDOW_CHARS = 65_536;
 
     enum Kind {

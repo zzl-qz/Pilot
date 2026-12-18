@@ -27,10 +27,16 @@ public final class CommandStatusTool extends BoundTool.ReadOnly<CommandStatusToo
             desc = "可选：该任务所属会话 ID（command_tasks 输出里的会话列）。只在操作不属于当前会话的任务时传；不传就只找当前会话。") String ownerSessionId) {
     }
 
+    private static final long DEFAULT_STALL_QUIET_MILLIS = 45_000L;
+    private static final long DEFAULT_STALL_MIN_WAIT_MILLIS = 20_000L;
+    private static final long QUIET_DISPLAY_THRESHOLD_SECONDS = 10L;
+
     private final CommandTaskManager tasks;
     private final String sessionId;
     private final CommandChangeTracker changes;
     private final Path root;
+    private final long stallQuietMillis;
+    private final long stallMinWaitMillis;
 
     public CommandStatusTool(CommandTaskManager tasks, String sessionId) {
         this(tasks, sessionId, CommandChangeTracker.none());
@@ -41,11 +47,18 @@ public final class CommandStatusTool extends BoundTool.ReadOnly<CommandStatusToo
     }
 
     public CommandStatusTool(CommandTaskManager tasks, String sessionId, CommandChangeTracker changes, Path root) {
+        this(tasks, sessionId, changes, root, DEFAULT_STALL_QUIET_MILLIS, DEFAULT_STALL_MIN_WAIT_MILLIS);
+    }
+
+    CommandStatusTool(CommandTaskManager tasks, String sessionId, CommandChangeTracker changes, Path root,
+        long stallQuietMillis, long stallMinWaitMillis) {
         super(Args.class);
         this.root = root;
         this.tasks = Objects.requireNonNull(tasks);
         this.sessionId = Objects.requireNonNull(sessionId);
         this.changes = changes == null ? CommandChangeTracker.none() : changes;
+        this.stallQuietMillis = Math.max(1_000L, stallQuietMillis);
+        this.stallMinWaitMillis = Math.max(0L, stallMinWaitMillis);
     }
 
     @Override
@@ -60,12 +73,35 @@ public final class CommandStatusTool extends BoundTool.ReadOnly<CommandStatusToo
             long wait = args.waitSeconds() == null ? 0L : args.waitSeconds();
             String owner = args.ownerSessionId();
             CommandTaskManager.Task task = tasks.get(sessionId, args.taskId(), owner);
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(wait);
+            long initialLogLen = task == null ? 0L : tasks.logLength(sessionId, task.taskId(), owner);
+            long waitStart = System.nanoTime();
+            long deadline = waitStart + TimeUnit.SECONDS.toNanos(wait);
+            boolean stalledEarly = false;
             while (CommandToolSupport.running(task) && System.nanoTime() < deadline) {
                 Thread.sleep(100);
                 task = tasks.get(sessionId, args.taskId(), owner);
+                if (CommandToolSupport.running(task)) {
+                    long waitedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - waitStart);
+                    if (waitedMillis >= stallMinWaitMillis
+                        && tasks.logLength(sessionId, task.taskId(), owner) == initialLogLen
+                        && tasks.quietMillis(sessionId, task.taskId(), owner) >= stallQuietMillis) {
+                        stalledEarly = true;
+                        break;
+                    }
+                }
             }
             String rendered = CommandToolSupport.render(task);
+            if (CommandToolSupport.running(task)) {
+                long quietMillis = tasks.quietMillis(sessionId, task.taskId(), owner);
+                long quietSeconds = TimeUnit.MILLISECONDS.toSeconds(quietMillis);
+                if (quietSeconds >= QUIET_DISPLAY_THRESHOLD_SECONDS || stalledEarly) {
+                    rendered += "\n静默无输出: " + quietSeconds + "s";
+                }
+                if (stalledEarly || quietMillis >= stallQuietMillis) {
+                    rendered += "\n提示：进程已连续静默 " + quietSeconds
+                        + "s 无新输出，疑似测试死锁、端口阻塞或等待交互输入；请结合下方输出尾部判断是否卡住，确认挂起可直接用 stop_command 终止后定位根因，无需继续盲等超时。";
+                }
+            }
             String sandboxHint =
                 CommandToolSupport.running(task) ? CommandToolSupport.liveNestedSandboxHint(tasks, task, owner)
                     : CommandToolSupport.nestedSandboxHint(tasks, task, owner);
