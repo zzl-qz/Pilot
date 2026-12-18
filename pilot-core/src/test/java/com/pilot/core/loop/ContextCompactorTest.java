@@ -1092,6 +1092,32 @@ class ContextCompactorTest {
         assertTrue(handoff.contains("RunCommandTool.java:862"), "高信号根因与文件位置应优先保留于普通过渡叙述：" + handoff);
     }
 
+    @Test
+    void summaryPromptAndLocalCompactionPreserveModifiedFilesConclusionsAndUnfinishedChanges() {
+        assertTrue(ContextCompactor.SUMMARY_PROMPT.contains("已修改文件清单"), ContextCompactor.SUMMARY_PROMPT);
+        assertTrue(ContextCompactor.SUMMARY_PROMPT.contains("关键排查结论"), ContextCompactor.SUMMARY_PROMPT);
+        assertTrue(ContextCompactor.SUMMARY_PROMPT.contains("未完成的改动点"), ContextCompactor.SUMMARY_PROMPT);
+
+        var messages = new ArrayList<Message>();
+        messages.add(Message.system("sys"));
+        messages.add(Message.user("修复客户分享脱敏与婉拒撤权"));
+        messages.add(Message.assistant("已确认结论：CustomerShareMapper.xml 遗漏 s.customer_id 字段，待补改。",
+            List.of(new ToolCall("ed1", "edit_file", Map.of("path", "src/CustomerShareService.java")))));
+        messages.add(Message.tool("ed1", "已修改 src/CustomerShareService.java"));
+        for (int i = 0; i < 12; i++) {
+            messages.add(Message.assistant("普通过渡日志 " + i,
+                List.of(new ToolCall("r" + i, "read_file", Map.of("path", "src/F" + i + ".java")))));
+            messages.add(Message.tool("r" + i, "x".repeat(3_000)));
+        }
+
+        ContextCompactor.Outcome outcome = new ContextCompactor(localOnly(), 2).compact(messages, 12_000, 12_000);
+        assertTrue(outcome.compacted());
+        String handoff = messages.get(1).content();
+        assertTrue(handoff.contains("<modified_files>\nsrc/CustomerShareService.java\n</modified_files>"), handoff);
+        assertTrue(handoff.contains("CustomerShareMapper.xml"), handoff);
+        assertTrue(handoff.contains("待补改"), handoff);
+    }
+
     private static ModelClient localOnly() {
         return new ModelClient() {
             @Override

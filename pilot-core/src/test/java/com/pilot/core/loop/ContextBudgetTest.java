@@ -7,18 +7,26 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
 
+import com.pilot.core.approval.ApprovalBroker;
 import com.pilot.core.event.ContextCompacted;
 import com.pilot.core.event.SessionEvent;
+import com.pilot.core.hook.Hooks;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
+import com.pilot.core.model.ModelCapacity;
 import com.pilot.core.model.ModelClient;
 import com.pilot.core.model.ModelClientException;
 import com.pilot.core.model.ModelResponse;
 import com.pilot.core.model.RequestBudget;
+import com.pilot.core.model.ToolDefinition;
+import com.pilot.core.permission.PermissionMode;
+import com.pilot.core.permission.PolicyPermissionGate;
+import com.pilot.core.tool.ToolRegistry;
 
 class ContextBudgetTest {
 
@@ -392,6 +400,48 @@ class ContextBudgetTest {
             assertEquals(snapshotAfterPrune, messages.subList(0, prefixAfterPrune),
                 "同一冷却窗口内不应在 Tier 1 清理后再触发 Tier 2 二次改写前缀");
         }
+    }
+
+    @Test
+    void largeWindowModelScalesCharGuardrailSoHalfFullJavaSessionNeverPrematurelyPrunesKvPrefix() {
+        // 复现 batch1-java 第 53 轮：256k 上下文模型（inputBudget=216_000）+ 默认 400_000 字符上限，
+        // 读入 ~340k 字符英文 Java 源码（约 ~95k-113k tokens，仅占 216k 窗口 ~52%）时严禁提前触发裁剪击穿 KV Cache！
+        ModelCapacity largeWindow = ModelCapacity.of(256_000L, 32_000);
+        ModelClient client = new ModelClient() {
+            @Override
+            public ModelCapacity capacity() {
+                return largeWindow;
+            }
+
+            @Override
+            public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools) {
+                return new ModelResponse("ok", List.of());
+            }
+        };
+        ToolRegistry tools = new ToolRegistry();
+        ToolExecutor executor = new ToolExecutor(tools, new PolicyPermissionGate(PermissionMode.AUTO),
+            ApprovalBroker.denyAll(), (c, r, ms) -> {
+            }, Hooks.none());
+        AgentLoop.Config config = new AgentLoop.Config(60, 0, 3, "sys", List::of, 400_000, false);
+        LoopContextFitter fitter = new LoopContextFitter(client, tools, config, executor, new AtomicBoolean(true),
+            new LoopContextFitter.Callbacks(Hooks::none, () -> "", (msgs, g) -> msgs));
+
+        assertEquals(216_000, fitter.admissionLimit());
+        assertEquals(864_000, fitter.effectiveCharLimit(), "216k token 窗口的字符护栏应至少匹配 4 倍字符/token，避免 52% 处误触发");
+
+        List<Message> messages = toolHistory(19, 18_000); // ~342k ASCII 字符 ≈ 85.5k tokens + overhead (~40-52% of 216k)
+        List<Message> snapshot = List.copyOf(messages);
+        fitter.markObserved(messages.size());
+        fitter.applyStepBudget(messages, ignored -> {
+        });
+
+        assertEquals(snapshot, messages, "256k 窗口在 ~52% 占用下严禁改写任何历史前缀以保护 KV Cache");
+
+        // 小测试预算（如 14_000）仍严格遵守原配置字符上限，不受大窗口自动扩展影响
+        AgentLoop.Config smallConfig = new AgentLoop.Config(10, 0, 3, "sys", List::of, 14_000, false);
+        LoopContextFitter smallFitter = new LoopContextFitter(client, tools, smallConfig, executor,
+            new AtomicBoolean(false), new LoopContextFitter.Callbacks(Hooks::none, () -> "", (msgs, g) -> msgs));
+        assertEquals(14_000, smallFitter.effectiveCharLimit());
     }
 
     /** 纯文本历史：prune / truncate 只处理 tool 消息，这里可以精确控制水位。 */

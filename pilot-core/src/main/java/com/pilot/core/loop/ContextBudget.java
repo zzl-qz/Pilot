@@ -23,10 +23,10 @@ import com.pilot.core.message.Message;
  * 能脱离 AgentLoop 单独测；AgentLoop 只剩「调用它」这一行。
  */
 final class ContextBudget {
-    /** 旧工具输出换占位符与超额工具截图降级的起点（预算占比；留足工作集空间避免频繁清掉刚读的文件）。 */
-    private static final double PRUNE_RATIO = 0.80;
+    /** 旧工具输出换占位符与超额工具截图降级的起点（预算占比；保持 82% 以下严格 append-only 以保护 KV 前缀缓存）。 */
+    private static final double PRUNE_RATIO = 0.82;
     /** 窗口内超长工具输出首尾截断的起点。 */
-    private static final double TRUNCATE_RATIO = 0.86;
+    private static final double TRUNCATE_RATIO = 0.87;
     /** 达到这个比例先压一次；超过强制档时允许多压几轮。 */
     private static final double PRE_COMPACT_RATIO = 0.90;
     private static final double FORCE_COMPACT_RATIO = 0.94;

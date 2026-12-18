@@ -89,7 +89,7 @@ public final class ContextCompactor {
     private static final int LOCAL_GENERAL_ENTRY_CHARS = 280;
     private static final Pattern HIGH_SIGNAL_NOTE = Pattern
         .compile("(?:[A-Za-z0-9_./-]+\\.(?:java|ts|tsx|js|mjs|py|go|rs|md|json|ya?ml|sql|xml|sh)|:[0-9]{1,5}\\b|`"
-            + "|通过|失败|退出码|根因|修复|修改|已更新|阻塞|ERROR|FAIL|TODO|待修|待复)");
+            + "|通过|失败|退出码|根因|结论|已确认|修复|修改|已更新|遗漏|漏改|待补|未改|未完成|待同步|阻塞|ERROR|FAIL|TODO|待修|待复)");
     /** 压缩至少省下目标预算的 5%，否则不值得多调一次模型。 */
     private static final double MIN_GAIN_RATIO = 0.05;
     /** 摘要正文上限，约 1500 token。 */
@@ -112,8 +112,8 @@ public final class ContextCompactor {
     private static final int PREFIX_TOKEN_SAFETY = 2_000;
     private static final int PREFIX_CHAR_SAFETY = 8_000;
 
-    /** 占位符化：触发高水位清理时保留最近 35% 预算的完整工具输出，一次腾出足够冷却跑道避免每 4 步反复破缓存。 */
-    private static final double PRUNE_KEEP_RATIO = 0.35;
+    /** 占位符化：触发高水位清理时保留最近 45% 预算的完整工具输出，兼顾近期工作集完整度与只追加冷却跑道。 */
+    private static final double PRUNE_KEEP_RATIO = 0.45;
     /** 硬裁剪时允许钉住的最大元数据字符数，防止 messages[1] 吞掉整个窗口。 */
     private static final int DROP_PIN_MAX_CHARS = 16_000;
     /** 折叠或硬裁剪时最多永久钉住最近几张用户原图，更早原图在摘要正文保留文件名与路径引用。 */
@@ -934,7 +934,8 @@ public final class ContextCompactor {
         List<ToolDefinition> definitions = tools.get();
         String focus = focusNote(focusInstruction);
         String tailBoundary = prefixTailBoundaryNote(history, foldEnd);
-        String instruction = "请只生成当前对话的交接摘要，不调用工具。保留目标、约束、已完成工作、验证证据和剩余事项。\n" + SUMMARY_PROMPT + tailBoundary + focus;
+        String instruction =
+            "请只生成当前对话的交接摘要，不调用工具。务必保留目标、约束、已修改文件清单与改动点、关键排查结论、验证证据和未完成的改动点。\n" + SUMMARY_PROMPT + tailBoundary + focus;
         int input = estimateTokens(history) + estimateTokens(String.valueOf(definitions));
         int tokenBudget = Math.max(0, tokenLimit.getAsInt());
         int charBudget = Math.max(0, charLimit.getAsInt());

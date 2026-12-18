@@ -34,6 +34,10 @@ final class LoopContextFitter {
     private static final int MAX_TOOL_IMAGE_MESSAGES = 3;
     /** 服务端已用真实窗口拒绝超长输入时，按当前实际大小的这个比例强制收缩，一次留出重试余量。 */
     private static final double OVERFLOW_SHRINK_RATIO = 0.70;
+    /** 英文/源码场景约 3.5–4 字符/token；内存字符护栏至少匹配真实 token 窗口的 4 倍，防止大窗口在 ~52% 处因默认 400k 字符线提前清缓存。 */
+    private static final int CHARS_PER_TOKEN_GUARDRAIL = 4;
+    private static final int MAX_EFFECTIVE_CHAR_LIMIT = 2_000_000;
+    private static final int AUTO_SCALE_MIN_CONFIG_LIMIT = 120_000;
     private static final Pattern ERROR_MESSAGE_INDEX =
         Pattern.compile("(?i)(?:messages|input|contents)\\s*(?:\\[|\\.)\\s*(\\d+)"
             + "(?:\\]?\\s*\\.\\s*(?:content|parts)\\s*(?:\\[|\\.)\\s*(\\d+))?");
@@ -71,7 +75,7 @@ final class LoopContextFitter {
         this.callbacks = callbacks;
         ContextCompactor compactor = new ContextCompactor(client).withTools(tools::definitions)
             .withToolLookup(name -> tools.find(name).orElse(null)).withTokenLimit(this::admissionLimit)
-            .withCharLimit(this::contextLimit).withObservedCacheHit(observedCacheHit::get)
+            .withCharLimit(this::effectiveCharLimit).withObservedCacheHit(observedCacheHit::get)
             .withStateSnapshotSupplier(() -> stateSnapshotSupplier.get());
         this.budget = new ContextBudget((messages, charLimit, tokenLimit) -> {
             if (!compactor.wouldCompact(messages, charLimit, tokenLimit)) {
@@ -150,8 +154,9 @@ final class LoopContextFitter {
         } : events;
         int beforeCompression = messages.size();
         int beforeChars = ContextCompactor.totalChars(messages);
-        // 旧图淘汰与工具输出裁剪统一收口到 ContextBudget 的滞回冷却边界执行，避免 75% 之后每步逐条改写旧消息击穿 KV 前缀缓存。
-        budget.apply(messages, admissionLimit(), contextLimit(), fixedOverheadTokens(messages), events,
+        int tokenBudget = admissionLimit();
+        // 旧图淘汰与工具输出裁剪统一收口到 ContextBudget 的滞回冷却边界执行，避免中途逐条改写旧消息击穿 KV 前缀缓存。
+        budget.apply(messages, tokenBudget, effectiveCharLimit(tokenBudget), fixedOverheadTokens(messages), events,
             observedThroughIndex, preservePrefixForCompaction());
         shiftMessageBoundaries(beforeCompression, messages.size());
         if (ContextCompactor.totalChars(messages) < beforeChars) {
@@ -176,10 +181,10 @@ final class LoopContextFitter {
             ContextCompactor.truncateLongToolOutputs(messages, messages.size());
         }
         if (!requestFits(messages, guidance) && historyCanShrink(messages)) {
-            int wireLimit = (int)Math.min(Integer.MAX_VALUE,
-                assessBudget(callbacks.requestBuilder().apply(messages, guidance)).inputLimit());
+            int wireLimit = Math.max(1, (int)Math.min(Integer.MAX_VALUE,
+                assessBudget(callbacks.requestBuilder().apply(messages, guidance)).inputLimit()));
             int beforeSize = messages.size();
-            budget.apply(messages, Math.max(1, wireLimit), contextLimit(), fixedOverheadTokens(messages), events,
+            budget.apply(messages, wireLimit, effectiveCharLimit(wireLimit), fixedOverheadTokens(messages), events,
                 observedThroughIndex, preservePrefixForCompaction());
             shiftMessageBoundaries(beforeSize, messages.size());
         }
@@ -268,6 +273,37 @@ final class LoopContextFitter {
     int contextLimit() {
         int configured = configuredContextLimit();
         return contextCeiling > 0 ? Math.min(configured, contextCeiling) : configured;
+    }
+
+    int effectiveCharLimit() {
+        return effectiveCharLimit(admissionLimit());
+    }
+
+    /**
+     * 计算与真实模型 token 预算匹配的字符护栏：大窗口模型（如 256k / 400k）下默认 400k 字符上限仅相当于
+     * ~100k 英文代码 token，会导致 ~52% 窗口即提前触发裁剪并击穿 KV 前缀缓存。
+     * 若服务端已返回超限 ceiling、显式配置了系统属性或使用了小测试预算，则严格尊重原上限。
+     */
+    int effectiveCharLimit(int tokenBudget) {
+        int base = contextLimit();
+        if (contextCeiling > 0 || hasExplicitCharOverride() || config.contextLimit() < AUTO_SCALE_MIN_CONFIG_LIMIT) {
+            return base;
+        }
+        int scaled =
+            (int)Math.min(MAX_EFFECTIVE_CHAR_LIMIT, Math.max(1L, (long)tokenBudget * CHARS_PER_TOKEN_GUARDRAIL));
+        return Math.max(base, scaled);
+    }
+
+    private static boolean hasExplicitCharOverride() {
+        String override = System.getProperty("pilot.context.max-chars");
+        if (override == null || override.isBlank()) {
+            return false;
+        }
+        try {
+            return Integer.parseInt(override.trim()) > 0;
+        } catch (NumberFormatException ignored) {
+            return false;
+        }
     }
 
     RequestBudget.Assessment assessBudget(List<Message> request) {
