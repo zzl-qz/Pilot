@@ -67,6 +67,23 @@ class EditFileAtomicBatchAndLineHintTest {
     }
 
     @Test
+    void acceptsUnambiguousPathAliasesAndSharedPathInsideEdits() throws IOException {
+        Path file = workspace.resolve("src/Alias.java");
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, "class Alias {\n    int a = 1;\n    int b = 2;\n}\n");
+
+        EditFileTool tool = new EditFileTool(new PathValidator(workspace), SnapshotSink.none(), new ReadTracker());
+        String byAlias = tool
+            .execute(Map.of("file_path", "src/Alias.java", "old_string", "int a = 1;", "new_string", "int a = 11;"));
+        assertTrue(byAlias.startsWith("已修改"), byAlias);
+
+        String byEditPath = tool.execute(Map.of("edits",
+            List.of(Map.of("path", "src/Alias.java", "old_string", "int b = 2;", "new_string", "int b = 22;"))));
+        assertTrue(byEditPath.startsWith("已修改"), byEditPath);
+        assertEquals("class Alias {\n    int a = 11;\n    int b = 22;\n}\n", Files.readString(file));
+    }
+
+    @Test
     void multiFileBatchValidationFailureLeavesEarlierFilesUntouched() throws IOException {
         Path first = workspace.resolve("a.txt");
         Path second = workspace.resolve("b.txt");

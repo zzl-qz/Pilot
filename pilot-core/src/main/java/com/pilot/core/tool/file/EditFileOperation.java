@@ -11,7 +11,6 @@ import com.pilot.core.message.ToolNames;
 import com.pilot.core.tool.PromptedTool;
 import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.ToolSchemas;
-import com.pilot.core.tool.ToolSupport;
 import com.pilot.core.tool.runtime.ReadGuard;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.kit.util.Checks;
@@ -83,7 +82,7 @@ abstract class EditFileOperation extends PromptedTool {
             }
             return editFiles(specs);
         }
-        String rawPath = ToolSupport.stringArg(args, "path");
+        String rawPath = resolveSinglePath(args);
         if (rawPath == null) {
             return ToolResult.text("ERROR: 缺少参数 path（单文件编辑需提供顶层 path，跨文件批量编辑请使用 files 数组）");
         }
@@ -127,11 +126,50 @@ abstract class EditFileOperation extends PromptedTool {
         return List.copyOf(specs);
     }
 
+    private static String resolveSinglePath(Map<String, Object> args) {
+        String direct = extractPathAlias(args);
+        if (direct != null) {
+            return direct;
+        }
+        Object rawEdits = args == null ? null : args.get("edits");
+        if (!(rawEdits instanceof List<?> entries) || entries.isEmpty()) {
+            return null;
+        }
+        String shared = null;
+        for (Object item : entries) {
+            if (!(item instanceof Map<?, ?> map)) {
+                return null;
+            }
+            String candidate = extractPathAlias(map);
+            if (candidate == null) {
+                return null;
+            }
+            if (shared == null) {
+                shared = candidate;
+            } else if (!shared.equals(candidate)) {
+                return null;
+            }
+        }
+        return shared;
+    }
+
+    private static String extractPathAlias(Map<?, ?> map) {
+        if (map == null) {
+            return null;
+        }
+        for (String key : List.of("path", "file_path", "filePath", "target_file")) {
+            Object raw = map.get(key);
+            if (raw instanceof String text && !text.isBlank()) {
+                return text.strip();
+            }
+        }
+        return null;
+    }
+
     private static FileSpec parseFileEntry(Map<?, ?> entry, int index) {
-        Object rawPathObj = entry.get("path");
-        Checks.isTrue(rawPathObj instanceof String && !((String)rawPathObj).isBlank(),
+        String rawPath = extractPathAlias(entry);
+        Checks.isTrue(rawPath != null && !rawPath.isBlank(),
             () -> new IllegalArgumentException("files[" + index + "] 缺少非空 path"));
-        String rawPath = ((String)rawPathObj).strip();
         Object createRaw = entry.get("create");
         Checks.isTrue(createRaw == null || createRaw instanceof Boolean,
             () -> new IllegalArgumentException("files[" + index + "] 的 create 必须是布尔值"));
