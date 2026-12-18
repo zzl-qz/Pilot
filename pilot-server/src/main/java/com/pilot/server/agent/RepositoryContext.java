@@ -34,9 +34,10 @@ import com.pilot.core.workspace.PathValidator;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.tool.WorkspaceToolFactory;
 
-import lombok.extern.slf4j.Slf4j;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+
+import lombok.extern.slf4j.Slf4j;
 
 /**
  * 采集工作区状态，并在状态变化时把仓库快照注入运行历史。
@@ -434,8 +435,8 @@ final class RepositoryContext {
     }
 
     private static String buildOtherEcosystemHint(Path root, String toolchainSuffix, String nodeHint) {
-        if (Files.isRegularFile(root.resolve("Cargo.toml"))) {
-            return "Rust 项目：`cargo test` / `cargo build`" + toolchainSuffix;
+        if (Files.isRegularFile(root.resolve(CargoProjectHint.MANIFEST))) {
+            return CargoProjectHint.describe(root) + toolchainSuffix;
         }
         if (Files.isRegularFile(root.resolve("go.mod"))) {
             return "Go 项目：`go build ./...` / `go test ./...`" + toolchainSuffix;
@@ -464,8 +465,8 @@ final class RepositoryContext {
         List<String> scripts = extractKeyPackageScripts(root.resolve("package.json"));
         if (!scripts.isEmpty()) {
             String listed = scripts.stream().map(s -> "`" + s + "`").collect(Collectors.joining("、"));
-            return "Node 项目（" + pm + "）：关键 scripts（" + listed + "），优先用 `" + pm + " run <script>` 或 `npm run <script>`（避免盲跑 `"
-                + pm + " exec`）" + toolchainSuffix + nodeHint;
+            return "Node 项目（" + pm + "）：关键 scripts（" + listed + "），优先用 `" + pm
+                + " run <script>` 或 `npm run <script>`（避免盲跑 `" + pm + " exec`）" + toolchainSuffix + nodeHint;
         }
         return "Node 项目（" + pm + "）：先看 package.json 的 scripts，再跑 `" + pm + " test` / `" + pm + " run build`"
             + toolchainSuffix + nodeHint;
@@ -524,23 +525,23 @@ final class RepositoryContext {
         if (venv.isPresent()) {
             String sep = windows ? "\\" : "/";
             String binName = windows ? "Scripts" : "bin";
-            String venvRel = root.toAbsolutePath().normalize().relativize(venv.get()).toString().replace('/',
-                windows ? '\\' : '/');
+            String venvRel =
+                root.toAbsolutePath().normalize().relativize(venv.get()).toString().replace('/', windows ? '\\' : '/');
             Path binDir = venv.get().resolve(binName);
             String pytestExe = windows ? "pytest.exe" : "pytest";
             if (Files.isRegularFile(binDir.resolve(pytestExe))) {
                 venvPytest = venvRel + sep + binName + sep + pytestExe;
                 venvBins.add("`" + venvPytest + "`");
             }
-            String pyExe = windows ? "python.exe" : (Files.isRegularFile(binDir.resolve("python")) ? "python" : "python3");
+            String pyExe =
+                windows ? "python.exe" : (Files.isRegularFile(binDir.resolve("python")) ? "python" : "python3");
             if (Files.isRegularFile(binDir.resolve(pyExe))) {
                 venvPython = venvRel + sep + binName + sep + pyExe;
                 venvBins.add("`" + venvPython + "`");
             }
         }
-        String primary = uvInstalled ? "uv run pytest"
-            : venvPytest != null ? venvPytest
-                : venvPython != null ? venvPython + " -m pytest" : poetryInstalled ? "poetry run pytest" : "pytest";
+        String primary = uvInstalled ? "uv run pytest" : venvPytest != null ? venvPytest
+            : venvPython != null ? venvPython + " -m pytest" : poetryInstalled ? "poetry run pytest" : "pytest";
         List<String> notes = new ArrayList<>();
         if (hasUvLock && !uvInstalled) {
             notes.add("检测到 uv.lock 但本机未安装 uv，勿执行 uv run");
