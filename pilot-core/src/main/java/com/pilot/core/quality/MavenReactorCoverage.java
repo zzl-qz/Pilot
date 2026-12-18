@@ -80,7 +80,8 @@ public final class MavenReactorCoverage {
             if (entry.contains(" → ") && VerificationCheck.passingKind(entry) == VerificationCheck.Kind.OTHER) {
                 continue;
             }
-            VerificationScope.ParsedMaven mvn = VerificationScope.parseMavenCommand(VerificationCheck.commandKey(entry));
+            VerificationScope.ParsedMaven mvn =
+                VerificationScope.parseMavenCommand(VerificationCheck.commandKey(entry));
             if (mvn == null) {
                 continue;
             }
@@ -229,8 +230,8 @@ public final class MavenReactorCoverage {
             .collect(Collectors.joining("；"));
         String suggested = String.join(",", staleByTarget.keySet());
         return "检测到多模块 Maven 验证未联动编译上游改动（" + details
-            + "），当前通过的测试命令仅单独指定了下游模块且未带 -am/--also-make（也未在当前版本先行 install 上游模块），"
-            + "可能误用了本地 ~/.m2 中的旧快照包。请改用 mvn -pl " + suggested + " -am ... 或仓库根目录完整命令重新验证当前版本。";
+            + "），当前通过的测试命令仅单独指定了下游模块且未带 -am/--also-make（也未在当前版本先行 install 上游模块），" + "可能误用了本地 ~/.m2 中的旧快照包。请改用 mvn -pl "
+            + suggested + " -am ... 或仓库根目录完整命令重新验证当前版本。";
     }
 
     /* ---------- Reactor Discovery ---------- */
@@ -338,24 +339,14 @@ public final class MavenReactorCoverage {
     /* ---------- Zero-Regex XML Helpers ---------- */
 
     private static String stripXmlComments(String xml) {
-        StringBuilder out = new StringBuilder(xml.length());
-        int pos = 0;
-        while (pos < xml.length()) {
-            int start = xml.indexOf("<!--", pos);
-            if (start < 0) {
-                out.append(xml, pos, xml.length());
-                break;
-            }
-            out.append(xml, pos, start);
-            int end = xml.indexOf("-->", start + 4);
-            pos = end < 0 ? xml.length() : end + 3;
-        }
-        return out.toString();
+        return stripDelimitedBlocks(xml, "<!--", "-->");
     }
 
     private static String stripTagBlocks(String xml, String tag) {
-        String open = "<" + tag + ">";
-        String close = "</" + tag + ">";
+        return stripDelimitedBlocks(xml, "<" + tag + ">", "</" + tag + ">");
+    }
+
+    private static String stripDelimitedBlocks(String xml, String open, String close) {
         StringBuilder out = new StringBuilder(xml.length());
         int pos = 0;
         while (pos < xml.length()) {

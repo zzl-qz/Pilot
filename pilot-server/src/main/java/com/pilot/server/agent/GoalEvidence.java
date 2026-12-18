@@ -446,8 +446,7 @@ final class GoalEvidence {
         List<String> otherTests = new ArrayList<>();
         for (String raw : commandResult.lines().toList()) {
             String line = raw.strip();
-            if (line.isEmpty() || line.startsWith("隔离：") || line.startsWith("任务ID:") || line.startsWith("命令:")
-                || line.startsWith("工作目录:") || line.startsWith("日志:")) {
+            if (isVerificationNoiseLine(line)) {
                 continue;
             }
             if (CHECKSTYLE_SUMMARY_LINE.matcher(line).find()) {
@@ -465,6 +464,16 @@ final class GoalEvidence {
                 otherTests.add(line);
             }
         }
+        return formatVerificationSummary(checkstyle, aggregateTests, perClassTests, otherTests, buildStatus);
+    }
+
+    private static boolean isVerificationNoiseLine(String line) {
+        return line.isEmpty() || line.startsWith("隔离：") || line.startsWith("任务ID:") || line.startsWith("命令:")
+            || line.startsWith("工作目录:") || line.startsWith("日志:");
+    }
+
+    private static String formatVerificationSummary(String checkstyle, String aggregateTests, String perClassTests,
+        List<String> otherTests, String buildStatus) {
         List<String> summary = new ArrayList<>();
         if (!checkstyle.isEmpty()) {
             summary.add(checkstyle);
@@ -480,10 +489,7 @@ final class GoalEvidence {
         if (!buildStatus.isEmpty()) {
             summary.add(buildStatus);
         }
-        if (summary.isEmpty()) {
-            return "";
-        }
-        return Texts.oneLine(String.join(" | ", summary), 300);
+        return summary.isEmpty() ? "" : Texts.oneLine(String.join(" | ", summary), 300);
     }
 
     /** 为 Goal 独立核验账本生成高信息密度结果摘要：命令跳过沙箱头直出关键验证/尾部输出，文件读取跳过分隔线。 */

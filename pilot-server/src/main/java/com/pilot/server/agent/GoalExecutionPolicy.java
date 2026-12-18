@@ -940,49 +940,63 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
             initialSourceVersion = startVersion;
             observedSourceVersions.add(initialSourceVersion);
         }
-        boolean passedOnNewVersion = !Objects.equals(endVersion, initialSourceVersion)
-            && deltaEntries.stream().anyMatch(GoalEvidence::isQualifyingVerification);
-        if (passedOnNewVersion) {
-            revertCycleCount = 0;
-            lastRevertedVersion = null;
-            partialRevertPendingBaseline = false;
-            pendingAntiRevertGuidance = false;
-            revertedSinceLastReview = false;
-        }
-        boolean versionChanged = !Objects.equals(startVersion, endVersion);
-        boolean modifiedCode = (versionChanged || !outcome.changedPaths().isEmpty())
-            && (outcome.changedPaths().stream().anyMatch(GoalExecutionPolicy::isCodePath)
-                || (ToolNames.FILE_EDITS.contains(call.name()) && isCodePath(path)
-                    && outcome.status() == ToolExecutor.OutcomeStatus.SUCCESS));
         boolean returnedToBaseline = Objects.equals(endVersion, initialSourceVersion);
-        GitRevertKind gitRevert =
-            COMMAND_TOOLS.contains(call.name()) ? classifyGitRevert(actualCommand) : GitRevertKind.NONE;
+        if (!returnedToBaseline && deltaEntries.stream().anyMatch(GoalEvidence::isQualifyingVerification)) {
+            resetRevertCycleTracking();
+        }
         if (!researchOnlyGoal() && !serviceOpsGoal()) {
-            if (sawCodeEditSinceBaseline
-                && (returnedToBaseline || (gitRevert != GitRevertKind.NONE && versionChanged))) {
-                boolean fullOrOscillating = returnedToBaseline || gitRevert == GitRevertKind.BULK
-                    || Objects.equals(endVersion, lastRevertedVersion);
-                if (fullOrOscillating) {
-                    revertCycleCount++;
-                    partialRevertPendingBaseline = false;
-                } else {
-                    partialRevertPendingBaseline = true;
-                }
-                lastRevertedVersion = endVersion;
-                pendingAntiRevertGuidance = true;
-                revertedSinceLastReview = true;
-                sawCodeEditSinceBaseline = false;
-                log.info("Detected edit-then-revert cycle: session={} count={} tool={} kind={} returnedToBaseline={}",
-                    session, revertCycleCount, call.name(), gitRevert, returnedToBaseline);
-            } else if (partialRevertPendingBaseline && returnedToBaseline) {
-                revertCycleCount++;
-                partialRevertPendingBaseline = false;
-            } else if (modifiedCode && !returnedToBaseline) {
-                sawCodeEditSinceBaseline = true;
-                partialRevertPendingBaseline = false;
-            }
+            boolean versionChanged = !Objects.equals(startVersion, endVersion);
+            GitRevertKind gitRevert =
+                COMMAND_TOOLS.contains(call.name()) ? classifyGitRevert(actualCommand) : GitRevertKind.NONE;
+            boolean modifiedCode = didModifyCodeForRevertTracking(call, outcome, path, versionChanged);
+            updateRevertCycleState(call.name(), gitRevert, endVersion, returnedToBaseline, versionChanged,
+                modifiedCode);
         }
         observedSourceVersions.add(endVersion);
+    }
+
+    private void resetRevertCycleTracking() {
+        revertCycleCount = 0;
+        lastRevertedVersion = null;
+        partialRevertPendingBaseline = false;
+        pendingAntiRevertGuidance = false;
+        revertedSinceLastReview = false;
+    }
+
+    private boolean didModifyCodeForRevertTracking(ToolCall call, ToolExecutor.Outcome outcome, String path,
+        boolean versionChanged) {
+        if (!versionChanged && outcome.changedPaths().isEmpty()) {
+            return false;
+        }
+        return outcome.changedPaths().stream().anyMatch(GoalExecutionPolicy::isCodePath)
+            || (ToolNames.FILE_EDITS.contains(call.name()) && isCodePath(path)
+                && outcome.status() == ToolExecutor.OutcomeStatus.SUCCESS);
+    }
+
+    private void updateRevertCycleState(String toolName, GitRevertKind gitRevert, String endVersion,
+        boolean returnedToBaseline, boolean versionChanged, boolean modifiedCode) {
+        if (sawCodeEditSinceBaseline && (returnedToBaseline || (gitRevert != GitRevertKind.NONE && versionChanged))) {
+            boolean fullOrOscillating = returnedToBaseline || gitRevert == GitRevertKind.BULK
+                || Objects.equals(endVersion, lastRevertedVersion);
+            if (fullOrOscillating) {
+                revertCycleCount++;
+                partialRevertPendingBaseline = false;
+            } else {
+                partialRevertPendingBaseline = true;
+            }
+            lastRevertedVersion = endVersion;
+            pendingAntiRevertGuidance = true;
+            revertedSinceLastReview = true;
+            sawCodeEditSinceBaseline = false;
+            log.info("Detected edit-then-revert cycle: session={} count={} tool={} kind={} returnedToBaseline={}",
+                session, revertCycleCount, toolName, gitRevert, returnedToBaseline);
+        } else if (partialRevertPendingBaseline && returnedToBaseline) {
+            revertCycleCount++;
+            partialRevertPendingBaseline = false;
+        } else if (modifiedCode && !returnedToBaseline) {
+            sawCodeEditSinceBaseline = true;
+            partialRevertPendingBaseline = false;
+        }
     }
 
     static GitRevertKind classifyGitRevert(String command) {
