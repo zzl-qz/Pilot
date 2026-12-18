@@ -22,6 +22,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.pilot.core.exec.BuildToolEnvironment;
+import com.pilot.core.exec.NativeShellResolver;
 import com.pilot.core.exec.OsSandbox;
 import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.exec.SandboxMode;
@@ -859,9 +860,7 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         String display = String.join(" ", segmentsDisplay(checked, operators));
         if (WINDOWS) {
             List<List<String>> resolved = withWrapperSegments(checked);
-            Path pwsh = CommandRuntimeEnvironment.resolveOnPath("pwsh", System.getenv("PATH"), WINDOWS);
-            Path shell = pwsh != null ? pwsh
-                : CommandRuntimeEnvironment.resolveOnPath("powershell", System.getenv("PATH"), WINDOWS);
+            Path shell = NativeShellResolver.resolveWindowsPowerShell().orElse(null);
             if (shell == null) {
                 return Preparation.error("ERROR: Windows 上执行命令需要 PowerShell（powershell.exe 或 pwsh.exe），当前都没找到");
             }
@@ -873,9 +872,10 @@ public final class RunCommandTool implements Tool, ProducesCheck {
                 confirmReason, false, stdinText, ""), null);
         }
         String scriptText = script(withWrapperSegments(checked), checks, operators, segments);
-        return new Preparation(new Prepared(List.of("/bin/sh", "-c", scriptText), List.of(display), workdir, background,
-            timeoutMs, trackChanges, readOnly, Map.of(), false, shellLabel(List.of("/bin/sh")), unsandboxed,
-            unsandboxedReason, confirmReason, false, stdinText, ""), null);
+        String posixShell = NativeShellResolver.resolvePosixBash();
+        return new Preparation(new Prepared(List.of(posixShell, "-c", scriptText), List.of(display), workdir,
+            background, timeoutMs, trackChanges, readOnly, Map.of(), false, shellLabel(List.of(posixShell)),
+            unsandboxed, unsandboxedReason, confirmReason, false, stdinText, ""), null);
     }
 
     private List<List<String>> withWrapperSegments(List<List<String>> checked) {
@@ -928,9 +928,9 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         return chainScript(units, gates);
     }
 
-    /** 把已经转义好的段脚本拼成 PowerShell 5.1 能执行的链式脚本；{@code gates.get(k-1)} 是第 k 段前的连接符。 */
+    /** 把已经转义好的段脚本拼成 PowerShell 5.1/7 通用 UTF-8 链式脚本；{@code gates.get(k-1)} 是第 k 段前的连接符。 */
     static String chainScript(List<String> units, List<String> gates) {
-        StringBuilder out = new StringBuilder("$pilotCode = 0; ");
+        StringBuilder out = new StringBuilder(NativeShellResolver.PWSH_UTF8_PREAMBLE).append("$pilotCode = 0; ");
         for (int i = 0; i < units.size(); i++) {
             String gate = i == 0 ? null : gates.get(i - 1);
             boolean gated = "&&".equals(gate) || "||".equals(gate);
@@ -969,7 +969,8 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         String value = token.substring(equals + 1);
         StringBuilder out = new StringBuilder();
         if (WINDOWS) {
-            out.append(name).append('=').append(psQuote(value)).append("; ");
+            String psName = name.startsWith("$env:") ? name : "$env:" + name;
+            out.append(psName).append('=').append(psQuote(value)).append("; ");
             check.env().forEach(
                 (key, envValue) -> out.append("$env:").append(key).append('=').append(psQuote(envValue)).append("; "));
         } else {

@@ -19,6 +19,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.pilot.core.exec.EnvironmentSanitizer;
+import com.pilot.core.exec.NativeShellResolver;
 import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.nativebridge.FramedPtyProcess;
 import com.pilot.core.nativebridge.PilotExecClient;
@@ -38,8 +39,6 @@ public class TerminalPtyLauncher {
 
     private static final Logger LOG = LoggerFactory.getLogger(TerminalPtyLauncher.class);
     private static final Duration PYTHON_PROBE_TIMEOUT = Duration.ofSeconds(3);
-    private static final List<String> POSIX_SHELLS = List.of("/bin/zsh", "/bin/bash", "/bin/sh");
-    private static final List<String> WINDOWS_SHELLS = List.of("pwsh.exe", "powershell.exe", "cmd.exe");
     private static final String PWSH_UTF8_INIT = "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); "
         + "[Console]::InputEncoding = [Text.UTF8Encoding]::new($false)\r\n";
     private static final EnvironmentSanitizer SANITIZER = new EnvironmentSanitizer(
@@ -271,12 +270,13 @@ public class TerminalPtyLauncher {
         if (envShell != null && !envShell.isBlank() && isExecutableFile(Path.of(envShell.strip()))) {
             return envShell.strip();
         }
-        return POSIX_SHELLS.stream().filter(s -> isExecutableFile(Path.of(s))).findFirst().orElse("/bin/sh");
+        return NativeShellResolver.posixInteractiveCandidates().stream().filter(s -> isExecutableFile(Path.of(s)))
+            .findFirst().orElse("/bin/sh");
     }
 
     String resolveWindowsShell(String pathEnv) {
-        return WINDOWS_SHELLS.stream().map(c -> findOnPath(c, pathEnv)).filter(p -> p != null).map(Path::toString)
-            .findFirst().orElse("cmd.exe");
+        return NativeShellResolver.resolveWindowsPowerShell(pathEnv, System.getenv()).map(Path::toString)
+            .orElseGet(() -> NativeShellResolver.resolveWindowsCmd(pathEnv, System.getenv()));
     }
 
     private String resolvePython3() {

@@ -38,16 +38,21 @@ public final class ProcessSupport {
     private ProcessSupport() {
     }
 
-    /** 用平台 shell 执行一条命令行：Windows 走 {@code cmd.exe /c}，其余走 {@code /bin/sh -c}。 */
+    /** 用平台 shell 执行一条命令行：Windows 走 {@code cmd.exe /c}，POSIX 优先原生 {@code bash -c} 并回退 {@code /bin/sh -c}。 */
     public static List<String> shell(String command) {
-        return WINDOWS ? List.of("cmd.exe", "/c", command) : List.of("/bin/sh", "-c", command);
+        return WINDOWS
+            ? List.of(NativeShellResolver.resolveWindowsCmd(System.getenv("PATH"), System.getenv()), "/c", command)
+            : List.of(NativeShellResolver.resolvePosixBash(), "-c", command);
     }
 
     /** Hook 协议用 PowerShell：cmd 的 echo 会吞掉 JSON 里的双引号。普通文本/重定向仍用 cmd。 */
     public static List<String> hookShell(String command) {
         if (WINDOWS && command != null && command.contains("updatedInput")) {
-            String encoded = Base64.getEncoder().encodeToString(command.getBytes(StandardCharsets.UTF_16LE));
-            return List.of("powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded);
+            String shellExe =
+                NativeShellResolver.resolveWindowsPowerShell().map(Path::toString).orElse("powershell.exe");
+            String utf8Command = NativeShellResolver.PWSH_UTF8_PREAMBLE + command;
+            String encoded = Base64.getEncoder().encodeToString(utf8Command.getBytes(StandardCharsets.UTF_16LE));
+            return List.of(shellExe, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded);
         }
         return shell(command);
     }

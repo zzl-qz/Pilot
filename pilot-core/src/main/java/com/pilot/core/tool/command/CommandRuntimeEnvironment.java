@@ -94,6 +94,11 @@ final class CommandRuntimeEnvironment {
         environment.put("PAGER", "cat");
         environment.put("GIT_PAGER", "cat");
         environment.put("GIT_TERMINAL_PROMPT", "0");
+        environment.putIfAbsent("PYTHONUTF8", "1");
+        environment.putIfAbsent("PYTHONIOENCODING", "utf-8");
+        if (!windows && !environment.containsKey("LANG") && !environment.containsKey("LC_ALL")) {
+            environment.put("LANG", "en_US.UTF-8");
+        }
     }
 
     private static boolean applyWorkspaceJdk(Map<String, String> environment, Path workspace, String javaHomeKey,
