@@ -826,4 +826,88 @@ class ApplyPatchToolTest {
         assertTrue(badYaml.text().contains("[语法诊断] 本次新增 1 处语法错误") && badYaml.text().contains("config.yaml:"),
             badYaml.text());
     }
+
+    @Test
+    void acceptsStandardUnifiedGitDiffAndMarkdownCodeFences() throws IOException {
+        Path existing = write("src/Old.java", "class Old {\n    int v = 1;\n}\n");
+        Path toDelete = write("src/Gone.java", "class Gone {}\n");
+
+        ToolResult unified = apply("""
+            ```diff
+            diff --git a/src/Old.java b/src/Old.java
+            index 1111111..2222222 100644
+            --- a/src/Old.java
+            +++ b/src/Old.java
+            @@ -1,3 +1,3 @@
+             class Old {
+            -    int v = 1;
+            +    int v = 42;
+             }
+            diff --git a/src/New.java b/src/New.java
+            new file mode 100644
+            --- /dev/null
+            +++ b/src/New.java
+            @@ -0,0 +1,2 @@
+            +class New {
+            +}
+            diff --git a/src/Gone.java b/src/Gone.java
+            deleted file mode 100644
+            --- a/src/Gone.java
+            +++ /dev/null
+            @@ -1 +0,0 @@
+            -class Gone {}
+            ```
+            """);
+        assertTrue(unified.text().startsWith("已应用补丁（3 个文件）"), unified.text());
+        assertEquals("class Old {\n    int v = 42;\n}\n", Files.readString(existing));
+        assertEquals("class New {\n}\n", Files.readString(workspace.resolve("src/New.java")));
+        assertFalse(Files.exists(toDelete));
+    }
+
+    @Test
+    void searchTextContentMatchEnablesDirectApplyPatchWhileKeepingWriteFileStrictAndFreshnessChecked()
+        throws IOException {
+        Path file = Files.createDirectories(workspace.resolve("src/api")).resolve("Client.java");
+        Files.writeString(file, "class Client {\n    void oldApi() {}\n}\n");
+
+        PathValidator validator = new PathValidator(workspace);
+        ReadTracker tracker = new ReadTracker();
+        SearchTool search = new SearchTool(validator, tracker);
+        ApplyPatchTool patchTool = new ApplyPatchTool(validator, SnapshotSink.none(), tracker);
+        WriteFileTool writeTool =
+            new WriteFileTool(validator, SnapshotSink.none(), tracker, PostEditDiagnostics.none());
+
+        // 1. files_only 仅返回文件名统计，不授予编辑观察权
+        String countsOnly = search.execute(Map.of("pattern", "oldApi", "files_only", true));
+        assertTrue(countsOnly.contains("Client.java"), countsOnly);
+        assertFalse(tracker.isObservedForTargetedEdit(file));
+
+        // 2. 正文搜索返回真实代码片段后，允许直接 apply_patch，但整文件 write_file 仍强制 read_file
+        String contentHit = search.execute(Map.of("pattern", "oldApi", "context_lines", 1));
+        assertTrue(contentHit.contains("oldApi"), contentHit);
+        assertTrue(tracker.isObservedForTargetedEdit(file));
+        assertFalse(tracker.isObserved(file));
+        assertTrue(writeTool.execute(Map.of("path", "src/api/Client.java", "content", "overwrite")).contains("尚未读取过"));
+
+        ToolResult directPatch = patchTool.executeResult(Map.of("patch", """
+            *** Begin Patch
+            *** Update File: src/api/Client.java
+            -    void oldApi() {}
+            +    void newApi() {}
+            *** End Patch
+            """));
+        assertTrue(directPatch.text().startsWith("已应用补丁"), directPatch.text());
+        assertTrue(Files.readString(file).contains("void newApi() {}"));
+
+        // 3. 缺文件补丁直接返回候选相似文件
+        ToolResult missingTarget = patchTool.executeResult(Map.of("patch", """
+            *** Begin Patch
+            *** Update File: src/wrong/Client.java
+            -    void newApi() {}
+            +    void v3() {}
+            *** End Patch
+            """));
+        assertTrue(missingTarget.text().contains("候选相似文件:"), missingTarget.text());
+        assertTrue(missingTarget.text().contains("src/api/Client.java"), missingTarget.text());
+    }
 }

@@ -60,7 +60,8 @@ import com.pilot.kit.util.Checks;
  */
 @ToolMeta(name = ToolNames.APPLY_PATCH)
 public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> implements WritesFiles {
-    public record Args(@Param(desc = "完整补丁文本，以 *** Begin Patch 开头、*** End Patch 结尾") String patch) {
+    public record Args(@Param(
+        desc = "完整补丁文本，支持 Codex V4A（*** Begin Patch...*** End Patch）及标准 Unified/Git Diff（--- a/... +++ b/...）") String patch) {
     }
 
     private final PathValidator paths;
@@ -94,7 +95,7 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
         }
         List<Operation> operations;
         try {
-            operations = new PatchParser(patch).parse();
+            operations = new PatchParser(UnifiedDiffAdapter.normalize(patch)).parse();
         } catch (IllegalArgumentException e) {
             return ToolResult.text("ERROR: 补丁格式错误：" + e.getMessage());
         }
@@ -856,12 +857,13 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
     }
 
     private void requireExistingFile(Path file, String shown) {
-        Checks.isTrue(Files.exists(file), () -> new PatchException("文件不存在: " + shown));
+        Checks.isTrue(Files.exists(file),
+            () -> new PatchException("文件不存在: " + shown + WorkspacePathSuggester.formatHint(paths, shown, true)));
         Checks.isTrue(Files.isRegularFile(file), () -> new PatchException("不是普通文件: " + shown));
     }
 
     private void requireObserved(Path file, String shown) {
-        Checks.isTrue(reads.isObserved(file),
+        Checks.isTrue(reads.isObservedForTargetedEdit(file),
             () -> new PatchException("本次运行尚未读取过 " + shown + "，无法确认原文。先 read_file 查看当前内容"));
         Checks.isTrue(reads.isFresh(file),
             () -> new PatchException("文件 " + shown + " 自上次读取后已被外部修改，请先 read_file 查看最新内容"));
@@ -871,7 +873,10 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
         if (!reads.isObserved(file) && ReadGuard.isExemptFromReadBeforeDelete(file)) {
             return;
         }
-        requireObserved(file, shown);
+        Checks.isTrue(reads.isObserved(file),
+            () -> new PatchException("本次运行尚未读取过 " + shown + "，无法确认原文。先 read_file 查看当前内容"));
+        Checks.isTrue(reads.isFresh(file),
+            () -> new PatchException("文件 " + shown + " 自上次读取后已被外部修改，请先 read_file 查看最新内容"));
     }
 
     // ---- 落盘 ----
