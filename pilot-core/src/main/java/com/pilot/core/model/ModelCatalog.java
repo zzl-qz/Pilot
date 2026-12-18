@@ -152,7 +152,7 @@ public final class ModelCatalog {
             Thread.currentThread().interrupt();
             throw new ModelClientException("模型列表请求被中断", e);
         } catch (IOException e) {
-            throw new ModelClientException("模型列表请求失败（" + modelsUri + "）：" + e.getMessage(), e);
+            throw new ModelClientException("模型列表请求失败（" + modelsUri + "）：" + ModelHttp.ioDetail(e), e);
         }
 
         String body = response.body();

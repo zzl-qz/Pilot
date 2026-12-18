@@ -299,6 +299,7 @@ class ModelTransportAcceptanceTest {
 
     @Test
     void formatsIoExceptionWithoutMessageUsingCauseOrClassName() {
+        assertEquals("未知网络错误", ModelHttp.ioDetail(null));
         assertEquals("ClosedChannelException", ModelHttp.ioDetail(new ClosedChannelException()));
         assertEquals("IOException: host down", ModelHttp.ioDetail(new IOException(null, new IOException("host down"))));
         assertEquals("connection reset", ModelHttp.ioDetail(new IOException("connection reset")));

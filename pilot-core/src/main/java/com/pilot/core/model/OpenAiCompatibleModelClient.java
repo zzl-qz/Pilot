@@ -427,7 +427,8 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         } catch (InterruptedException e) {
             throw ModelHttp.wrapInterrupted(e);
         } catch (IOException e) {
-            throw ModelHttp.wrapIo(e, "模型请求失败（" + elapsedMs(startedAt) + " ms, model=" + model + "）：" + e.getMessage());
+            throw ModelHttp.wrapIo(e,
+                "模型请求失败（" + elapsedMs(startedAt) + " ms, model=" + model + "）：" + ModelHttp.ioDetail(e));
         }
 
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
