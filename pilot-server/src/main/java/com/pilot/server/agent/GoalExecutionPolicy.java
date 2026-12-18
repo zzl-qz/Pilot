@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -14,7 +15,6 @@ import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
-import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import org.slf4j.Logger;
@@ -74,8 +74,6 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
     private static final int MAX_CONSECUTIVE_RESEARCH_FAILURES = 3;
     private static final int MAX_REVIEW_HISTORY = 12;
     private static final int MAX_REVERT_CYCLES_BEFORE_STOP = 3;
-    private static final Pattern GIT_REVERT_COMMAND =
-        Pattern.compile("(?i)\\bgit\\s+(?:checkout\\s+(?:--|HEAD\\b)|restore\\b|reset\\s+--hard\\b)");
     private static final Set<String> RESEARCH_TOOLS = Set.of(ToolNames.WEB_SEARCH, ToolNames.WEB_FETCH);
     /** 命令的发起与查询：两者的证据按同一条命令归并。 */
     private static final Set<String> COMMAND_TOOLS = Set.of(ToolNames.RUN_COMMAND, ToolNames.COMMAND_STATUS);
@@ -128,11 +126,17 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
     private final List<ReviewPoint> reviewHistory = new ArrayList<>();
     private GreenCheckpointManager.RollbackOutcome activeRollbackNotice;
     private String initialSourceVersion;
+    private String lastRevertedVersion;
     private final Set<String> observedSourceVersions = new LinkedHashSet<>();
     private boolean sawCodeEditSinceBaseline;
+    private boolean partialRevertPendingBaseline;
     private int revertCycleCount;
     private boolean pendingAntiRevertGuidance;
     private boolean revertedSinceLastReview;
+
+    enum GitRevertKind {
+        NONE, PARTIAL, BULK
+    }
 
     private record ReviewPoint(String sourceVersion, String progress, String gap, String nextAction) {
     }
@@ -361,8 +365,9 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
         }
         pendingAntiRevertGuidance = false;
         if (revertCycleCount >= MAX_REVERT_CYCLES_BEFORE_STOP) {
-            throw new Stop(RunFailureCode.NO_PROGRESS,
-                "连续 " + revertCycleCount + " 次修改代码后又撤销回退，工作区仍未保留可验证的新改动，已停止以避免空转。请在保留局部改动的基础上针对具体报错增量修正。");
+            String reason = "连续 " + revertCycleCount + " 次修改代码后又撤销回退，工作区仍未保留可验证的新改动，已停止以避免空转。请在保留局部改动的基础上针对具体报错增量修正。";
+            updatePhase(state(), ExecutionPhase.NO_PROGRESS, reason);
+            throw new Stop(RunFailureCode.NO_PROGRESS, reason);
         }
         if (revertCycleCount >= 2) {
             return "【运行时防空转警告（第 " + revertCycleCount + " 次撤销回退）】你已连续 " + revertCycleCount
@@ -778,6 +783,8 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
     public synchronized void onSteering() {
         investigation.reset();
         revertCycleCount = 0;
+        lastRevertedVersion = null;
+        partialRevertPendingBaseline = false;
         pendingAntiRevertGuidance = false;
         revertedSinceLastReview = false;
     }
@@ -937,31 +944,249 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
             && deltaEntries.stream().anyMatch(GoalEvidence::isQualifyingVerification);
         if (passedOnNewVersion) {
             revertCycleCount = 0;
+            lastRevertedVersion = null;
+            partialRevertPendingBaseline = false;
             pendingAntiRevertGuidance = false;
             revertedSinceLastReview = false;
         }
-        boolean touchedCode = outcome.changedPaths().stream().anyMatch(GoalExecutionPolicy::isCodePath)
-            || (ToolNames.FILE_EDITS.contains(call.name()) && isCodePath(path));
-        boolean returnedToBaseline = Objects.equals(endVersion, initialSourceVersion);
-        boolean gitRevert = ToolNames.RUN_COMMAND.equals(call.name()) && isGitRevertCommand(actualCommand);
         boolean versionChanged = !Objects.equals(startVersion, endVersion);
+        boolean modifiedCode = (versionChanged || !outcome.changedPaths().isEmpty())
+            && (outcome.changedPaths().stream().anyMatch(GoalExecutionPolicy::isCodePath)
+                || (ToolNames.FILE_EDITS.contains(call.name()) && isCodePath(path)
+                    && outcome.status() == ToolExecutor.OutcomeStatus.SUCCESS));
+        boolean returnedToBaseline = Objects.equals(endVersion, initialSourceVersion);
+        GitRevertKind gitRevert =
+            COMMAND_TOOLS.contains(call.name()) ? classifyGitRevert(actualCommand) : GitRevertKind.NONE;
         if (!researchOnlyGoal() && !serviceOpsGoal()) {
-            if (sawCodeEditSinceBaseline && (returnedToBaseline || (gitRevert && versionChanged))) {
-                revertCycleCount++;
+            if (sawCodeEditSinceBaseline
+                && (returnedToBaseline || (gitRevert != GitRevertKind.NONE && versionChanged))) {
+                boolean fullOrOscillating = returnedToBaseline || gitRevert == GitRevertKind.BULK
+                    || Objects.equals(endVersion, lastRevertedVersion);
+                if (fullOrOscillating) {
+                    revertCycleCount++;
+                    partialRevertPendingBaseline = false;
+                } else {
+                    partialRevertPendingBaseline = true;
+                }
+                lastRevertedVersion = endVersion;
                 pendingAntiRevertGuidance = true;
                 revertedSinceLastReview = true;
                 sawCodeEditSinceBaseline = false;
-                log.info("Detected edit-then-revert cycle: session={} count={} tool={} returnedToBaseline={}", session,
-                    revertCycleCount, call.name(), returnedToBaseline);
-            } else if (touchedCode && !returnedToBaseline) {
+                log.info("Detected edit-then-revert cycle: session={} count={} tool={} kind={} returnedToBaseline={}",
+                    session, revertCycleCount, call.name(), gitRevert, returnedToBaseline);
+            } else if (partialRevertPendingBaseline && returnedToBaseline) {
+                revertCycleCount++;
+                partialRevertPendingBaseline = false;
+            } else if (modifiedCode && !returnedToBaseline) {
                 sawCodeEditSinceBaseline = true;
+                partialRevertPendingBaseline = false;
             }
         }
         observedSourceVersions.add(endVersion);
     }
 
-    private static boolean isGitRevertCommand(String command) {
-        return command != null && !command.isBlank() && GIT_REVERT_COMMAND.matcher(command).find();
+    static GitRevertKind classifyGitRevert(String command) {
+        if (command == null || command.isBlank()) {
+            return GitRevertKind.NONE;
+        }
+        GitRevertKind best = GitRevertKind.NONE;
+        for (String segment : splitShellSegments(command)) {
+            GitRevertKind kind = classifyGitSegment(segment);
+            if (kind == GitRevertKind.BULK) {
+                return GitRevertKind.BULK;
+            }
+            if (kind == GitRevertKind.PARTIAL) {
+                best = GitRevertKind.PARTIAL;
+            }
+        }
+        return best;
+    }
+
+    private static List<String> splitShellSegments(String command) {
+        List<String> segments = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        char quote = 0;
+        for (int i = 0; i < command.length(); i++) {
+            char ch = command.charAt(i);
+            if (quote != 0) {
+                current.append(ch);
+                if (ch == quote) {
+                    quote = 0;
+                }
+                continue;
+            }
+            if (ch == '\'' || ch == '"') {
+                quote = ch;
+                current.append(ch);
+            } else if (ch == ';' || ch == '\n' || ch == '\r' || ch == '|' || ch == '&') {
+                if (!current.isEmpty()) {
+                    segments.add(current.toString());
+                    current.setLength(0);
+                }
+            } else {
+                current.append(ch);
+            }
+        }
+        if (!current.isEmpty()) {
+            segments.add(current.toString());
+        }
+        return segments;
+    }
+
+    private static GitRevertKind classifyGitSegment(String segment) {
+        List<String> tokens = tokenizeShellWords(segment);
+        int idx = skipEnvPrefix(tokens);
+        if (idx >= tokens.size() || !isGitExecutable(tokens.get(idx))) {
+            return GitRevertKind.NONE;
+        }
+        idx = skipGitGlobalOptions(tokens, idx + 1);
+        if (idx >= tokens.size()) {
+            return GitRevertKind.NONE;
+        }
+        String sub = tokens.get(idx).toLowerCase(Locale.ROOT);
+        List<String> args = tokens.subList(idx + 1, tokens.size());
+        return switch (sub) {
+            case "checkout" -> classifyGitCheckout(args);
+            case "restore" -> classifyGitRestore(args);
+            case "reset" -> args.contains("--hard") ? GitRevertKind.BULK : GitRevertKind.NONE;
+            case "stash" -> isGitStashSave(args) ? GitRevertKind.BULK : GitRevertKind.NONE;
+            case "clean" -> isGitCleanForce(args) ? GitRevertKind.BULK : GitRevertKind.NONE;
+            default -> GitRevertKind.NONE;
+        };
+    }
+
+    private static int skipEnvPrefix(List<String> tokens) {
+        int idx = 0;
+        while (idx < tokens.size() && (tokens.get(idx).contains("=") || "env".equals(tokens.get(idx)))) {
+            idx++;
+        }
+        return idx;
+    }
+
+    private static int skipGitGlobalOptions(List<String> tokens, int start) {
+        int idx = start;
+        while (idx < tokens.size()) {
+            String tok = tokens.get(idx);
+            if ("-C".equals(tok) || "-c".equals(tok) || "--git-dir".equals(tok) || "--work-tree".equals(tok)) {
+                idx += 2;
+            } else if (tok.startsWith("-")) {
+                idx++;
+            } else {
+                break;
+            }
+        }
+        return idx;
+    }
+
+    private static GitRevertKind classifyGitCheckout(List<String> args) {
+        if (args.isEmpty()) {
+            return GitRevertKind.NONE;
+        }
+        if (args.contains("-f") || args.contains("--force")) {
+            return GitRevertKind.BULK;
+        }
+        boolean hasDoubleDash = false;
+        boolean hasHead = false;
+        for (int i = 0; i < args.size(); i++) {
+            String arg = args.get(i);
+            if ("--".equals(arg)) {
+                hasDoubleDash = true;
+                for (int j = i + 1; j < args.size(); j++) {
+                    if (isWholeTreePathspec(args.get(j))) {
+                        return GitRevertKind.BULK;
+                    }
+                }
+                break;
+            }
+            if ("HEAD".equalsIgnoreCase(arg)) {
+                hasHead = true;
+            } else if (isWholeTreePathspec(arg)) {
+                return GitRevertKind.BULK;
+            }
+        }
+        return (hasDoubleDash || hasHead) ? GitRevertKind.PARTIAL : GitRevertKind.NONE;
+    }
+
+    private static GitRevertKind classifyGitRestore(List<String> args) {
+        if (args.isEmpty()) {
+            return GitRevertKind.NONE;
+        }
+        for (String arg : args) {
+            if (!arg.startsWith("-") && isWholeTreePathspec(arg)) {
+                return GitRevertKind.BULK;
+            }
+        }
+        return GitRevertKind.PARTIAL;
+    }
+
+    private static boolean isGitStashSave(List<String> args) {
+        if (args.isEmpty()) {
+            return true;
+        }
+        String first = args.getFirst().toLowerCase(Locale.ROOT);
+        return "push".equals(first) || "save".equals(first) || first.startsWith("-");
+    }
+
+    private static boolean isGitCleanForce(List<String> args) {
+        boolean force = false;
+        boolean dryRun = false;
+        for (String arg : args) {
+            if ("--force".equals(arg)) {
+                force = true;
+            } else if ("--dry-run".equals(arg)) {
+                dryRun = true;
+            } else if (arg.startsWith("-") && !arg.startsWith("--")) {
+                if (arg.indexOf('f') >= 0) {
+                    force = true;
+                }
+                if (arg.indexOf('n') >= 0) {
+                    dryRun = true;
+                }
+            }
+        }
+        return force && !dryRun;
+    }
+
+    private static boolean isWholeTreePathspec(String arg) {
+        return ".".equals(arg) || "./".equals(arg) || ":/".equals(arg) || "*".equals(arg);
+    }
+
+    private static boolean isGitExecutable(String token) {
+        String normalized = token.replace('\\', '/');
+        int slash = normalized.lastIndexOf('/');
+        String base = (slash >= 0 ? normalized.substring(slash + 1) : normalized).toLowerCase(Locale.ROOT);
+        return "git".equals(base) || "git.exe".equals(base);
+    }
+
+    private static List<String> tokenizeShellWords(String segment) {
+        List<String> words = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        char quote = 0;
+        for (int i = 0; i < segment.length(); i++) {
+            char ch = segment.charAt(i);
+            if (quote != 0) {
+                if (ch == quote) {
+                    quote = 0;
+                } else {
+                    current.append(ch);
+                }
+                continue;
+            }
+            if (ch == '\'' || ch == '"') {
+                quote = ch;
+            } else if (Character.isWhitespace(ch)) {
+                if (!current.isEmpty()) {
+                    words.add(current.toString());
+                    current.setLength(0);
+                }
+            } else {
+                current.append(ch);
+            }
+        }
+        if (!current.isEmpty()) {
+            words.add(current.toString());
+        }
+        return words;
     }
 
     private Optional<TaskControlService.Evidence> findLaunchedCommand(String taskId) {
@@ -1262,8 +1487,7 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
             e -> Map.of("id", e.id(), "tool", e.tool(), "status", e.status(), "result", Texts.oneLine(e.result(), 160)))
             .toList());
         contract.putAll(greenCheckpoints.continuationMetadata(activeRollbackNotice));
-        boolean includeAntiRevert = revertedSinceLastReview || revertCycleCount > 0;
-        revertedSinceLastReview = false;
+        boolean includeAntiRevert = consumeAntiRevertNotice();
         if (includeAntiRevert) {
             contract.put("anti_revert_directive",
                 "检测到此前改动被撤销/回退。请保留局部改动并针对具体报错增量修正、用定向单测迭代，严禁再次使用 git checkout -- / git restore 清空工作区重来。");
@@ -1277,6 +1501,13 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
             rendered = rendered + "\n\n" + antiRevertNote;
         }
         return rollbackNotice.isEmpty() ? rendered : rendered + "\n\n" + rollbackNotice;
+    }
+
+    private synchronized boolean consumeAntiRevertNotice() {
+        boolean include =
+            revertedSinceLastReview || (revertCycleCount > 0 && Objects.equals(sourceVersion(), initialSourceVersion));
+        revertedSinceLastReview = false;
+        return include;
     }
 
     private String formatNoProgressMessage(String headline, TaskControlService.Execution reviewed) {
@@ -1394,7 +1625,8 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
     private static boolean isReviewerCitationMistake(String coverageIssue) {
         return coverageIssue.contains("证据 id 不存在") || coverageIssue.contains("计划声明或非验证命令")
             || coverageIssue.contains("缺少必需条件") || coverageIssue.contains("条件索引") || coverageIssue.contains("重复提交")
-            || coverageIssue.contains("未满足或没有证据引用");
+            || coverageIssue.contains("未满足或没有证据引用") || coverageIssue.contains("证据对应旧文件版本")
+            || coverageIssue.contains("工具未成功执行");
     }
 
     private static boolean hasEligibleCoverageEvidence(TaskControlService.Execution state, String currentVersion) {
@@ -1776,8 +2008,9 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
             || GoalEvidence.isPassingBrowserRuntimeCheck(mapper, evidence)) {
             return true;
         }
-        return ToolNames.COMMAND_STATUS.equals(evidence.tool())
-            && evidence.result().matches("(?is).*状态:\\s*(COMPLETED|FAILED|CANCELLED).*");
+        return ToolNames.COMMAND_STATUS.equals(evidence.tool()) && GoalEvidence.successfulEvidence(evidence)
+            && evidence.result().matches("(?is).*状态:\\s*COMPLETED\\b.*")
+            && classifyGitRevert(evidence.result()) == GitRevertKind.NONE;
     }
 
     private static String progressFingerprint(TaskControlService.Evidence evidence) {
@@ -1786,8 +2019,9 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
                 + VerificationCheck.commandKey(evidence.check()) + "|" + evidence.endVersion();
         }
         if (ToolNames.COMMAND_STATUS.equals(evidence.tool())) {
-            return "cmd|" + Objects.toString(evidence.operationKey(), "") + "|" + evidence.status() + "|"
-                + evidence.endVersion();
+            String key = Objects.toString(evidence.operationKey(), "");
+            String stableKey = key.startsWith("command:") ? key : Objects.toString(evidence.target(), "");
+            return "cmd|" + stableKey + "|" + evidence.status() + "|" + evidence.endVersion();
         }
         return evidence.tool() + "|" + Objects.toString(evidence.target(), "") + "|"
             + GoalEvidence.hash(evidence.result()) + "|" + evidence.endVersion();

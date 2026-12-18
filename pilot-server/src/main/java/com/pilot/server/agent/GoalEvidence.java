@@ -35,8 +35,12 @@ final class GoalEvidence {
     private static final Pattern TASK_ID = Pattern.compile("(?m)^任务ID: ([A-Za-z0-9_-]+)$");
     private static final Set<String> COMMAND_OUTPUT_TOOLS =
         Set.of(ToolNames.RUN_COMMAND, ToolNames.COMMAND_STATUS, ToolNames.COMMAND_LOGS);
-    private static final Pattern VERIFICATION_SUMMARY_LINE = Pattern.compile(
-        "(?i)(?:Tests run:\\s*\\d+|BUILD\\s+(?:SUCCESS|FAILURE)|Checkstyle violations|test result:\\s*(?:ok|FAILED)|\\b\\d+\\s+(?:passed|passing|failed|failing)\\b|^ok\\s+\\S+|^(?:PASS|FAIL)\\b)");
+    private static final Pattern CHECKSTYLE_SUMMARY_LINE = Pattern.compile("(?i)Checkstyle violations");
+    private static final Pattern MAVEN_TESTS_RUN_LINE = Pattern.compile("(?i)Tests run:\\s*\\d+");
+    private static final Pattern MAVEN_PER_CLASS_TEST_LINE = Pattern.compile("(?i)(?:--\\s+in\\s+\\S+|Time elapsed:)");
+    private static final Pattern BUILD_STATUS_LINE = Pattern.compile("(?i)\\bBUILD\\s+(?:SUCCESS|FAILURE)\\b");
+    private static final Pattern OTHER_TEST_SUMMARY_LINE = Pattern.compile(
+        "(?i)(?:test result:\\s*(?:ok|FAILED)|\\b\\d+\\s+(?:passed|passing|failed|failing)\\b|^ok\\s+\\S+|^(?:PASS|FAIL)\\b)");
 
     private GoalEvidence() {
     }
@@ -410,43 +414,76 @@ final class GoalEvidence {
         return GoalE2eEvidence.isBrowserToolUnavailable(evidenceList);
     }
 
-    /** 命令输出保留头部元信息与尾部测试/构建摘要，避免长日志只留开头扫描信息而丢掉 Tests run / BUILD SUCCESS。 */
+    /** 命令输出保留头部元信息、关键验证摘要与尾部输出，避免长日志丢掉中间 Checkstyle 或末尾 Tests run / BUILD SUCCESS。 */
     static String clipStoredResult(String tool, String value, int max) {
         String text = value == null ? "" : value;
         if (text.length() <= max) {
             return text;
         }
         if (COMMAND_OUTPUT_TOOLS.contains(tool) && max > 400) {
-            String marker = "\n...[中间输出已省略]...\n";
+            String summary = verificationSummaryLine(text);
+            String marker = summary.isEmpty() ? "\n...[中间输出已省略]...\n" : "\n...[中间输出已省略；关键摘要: " + summary + "]...\n";
             int head = Math.min(700, max / 4);
             int tail = Math.max(120, max - head - marker.length());
-            return text.substring(0, head) + marker + text.substring(text.length() - tail);
+            if (head + marker.length() + tail > max) {
+                head = Math.max(120, max - marker.length() - tail);
+            }
+            return text.substring(0, Math.min(head, text.length())) + marker
+                + text.substring(Math.max(0, text.length() - tail));
         }
         return text.substring(0, max) + "\n[展示已截断，可按目标定向补查]";
     }
 
-    /** 提取验证命令输出中的关键统计与终态行（如 Tests run / Checkstyle / BUILD SUCCESS），附着到 check 证据供独立核验器审阅。 */
+    /** 按类别提取验证命令输出中的关键统计与终态行（Checkstyle + 汇总测试数 + BUILD 状态），避免单类 Tests run 挤掉 Checkstyle 与总计。 */
     static String verificationSummaryLine(String commandResult) {
         if (commandResult == null || commandResult.isBlank()) {
             return "";
         }
-        List<String> matched = new ArrayList<>();
+        String checkstyle = "";
+        String aggregateTests = "";
+        String perClassTests = "";
+        String buildStatus = "";
+        List<String> otherTests = new ArrayList<>();
         for (String raw : commandResult.lines().toList()) {
             String line = raw.strip();
             if (line.isEmpty() || line.startsWith("隔离：") || line.startsWith("任务ID:") || line.startsWith("命令:")
                 || line.startsWith("工作目录:") || line.startsWith("日志:")) {
                 continue;
             }
-            if (VERIFICATION_SUMMARY_LINE.matcher(line).find()) {
-                matched.remove(line);
-                matched.add(line);
+            if (CHECKSTYLE_SUMMARY_LINE.matcher(line).find()) {
+                checkstyle = line;
+            } else if (MAVEN_TESTS_RUN_LINE.matcher(line).find()) {
+                if (MAVEN_PER_CLASS_TEST_LINE.matcher(line).find()) {
+                    perClassTests = line;
+                } else {
+                    aggregateTests = line;
+                }
+            } else if (BUILD_STATUS_LINE.matcher(line).find()) {
+                buildStatus = line;
+            } else if (OTHER_TEST_SUMMARY_LINE.matcher(line).find()) {
+                otherTests.remove(line);
+                otherTests.add(line);
             }
         }
-        if (matched.isEmpty()) {
+        List<String> summary = new ArrayList<>();
+        if (!checkstyle.isEmpty()) {
+            summary.add(checkstyle);
+        }
+        if (!aggregateTests.isEmpty()) {
+            summary.add(aggregateTests);
+        } else if (!otherTests.isEmpty()) {
+            int start = Math.max(0, otherTests.size() - 2);
+            summary.addAll(otherTests.subList(start, otherTests.size()));
+        } else if (!perClassTests.isEmpty()) {
+            summary.add(perClassTests);
+        }
+        if (!buildStatus.isEmpty()) {
+            summary.add(buildStatus);
+        }
+        if (summary.isEmpty()) {
             return "";
         }
-        List<String> tail = matched.subList(Math.max(0, matched.size() - 3), matched.size());
-        return Texts.oneLine(String.join(" | ", tail), 260);
+        return Texts.oneLine(String.join(" | ", summary), 300);
     }
 
     /** 为 Goal 独立核验账本生成高信息密度结果摘要：命令跳过沙箱头直出关键验证/尾部输出，文件读取跳过分隔线。 */

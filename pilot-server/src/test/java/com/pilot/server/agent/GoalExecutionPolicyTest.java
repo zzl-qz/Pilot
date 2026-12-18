@@ -2255,6 +2255,8 @@ class GoalExecutionPolicyTest {
                     ExecutionPolicy.Stop stop = assertThrows(ExecutionPolicy.Stop.class, policy::requestGuidance);
                     assertEquals("NO_PROGRESS", stop.code());
                     assertTrue(stop.getMessage().contains("连续 3 次"), stop.getMessage());
+                    assertEquals("NO_PROGRESS", tasks.load("s").execution().phase(),
+                        "第 3 次编辑后撤销熔断必须同步持久化 NO_PROGRESS 阶段");
                 }
             }
             policy.onSteering();
@@ -2321,5 +2323,139 @@ class GoalExecutionPolicyTest {
         assertTrue(ctx.contains("Tests run: 473, Failures: 0, Errors: 0, Skipped: 0"), ctx);
         assertTrue(ctx.contains("BUILD SUCCESS"), ctx);
         assertTrue(ctx.contains("You have 0 Checkstyle violations"), ctx);
+    }
+
+    @Test
+    void reviewerStaleCitationSlipRetriesOnceAndCompletesWhenCurrentEvidenceExists() throws Exception {
+        Path file = root.resolve("JwtAuth.java");
+        Files.writeString(file, "v0");
+        AtomicInteger calls = new AtomicInteger();
+        AtomicReference<String> staleId = new AtomicReference<>();
+        AtomicReference<String> currentCheckId = new AtomicReference<>();
+        AtomicReference<String> retryPrompt = new AtomicReference<>();
+        GoalExecutionPolicy policy = policy((messages, tools) -> {
+            int attempt = calls.incrementAndGet();
+            if (attempt == 1) {
+                return decision(
+                    Map.of("decision", "COMPLETE", "gap", "", "next_action", "", "expected_observation", "", "coverage",
+                        List.of(Map.of("criterion", 0, "satisfied", true, "evidence", List.of(staleId.get())))));
+            }
+            retryPrompt.set(messages.getLast().content());
+            return decision(
+                Map.of("decision", "COMPLETE", "gap", "", "next_action", "", "expected_observation", "", "coverage",
+                    List.of(Map.of("criterion", 0, "satisfied", true, "evidence", List.of(currentCheckId.get())))));
+        }, 20);
+        policy.beforeRequest(history);
+        policy.promotionTool().execute(Map.of("reason", "验证 JWKS 闭环", "completion_conditions", List.of("当前实现通过测试")));
+
+        editFile(policy, file, "JwtAuth.java", "v1");
+        staleId.set(tasks.load("s").execution().evidence().stream().filter(e -> "edit_file".equals(e.tool()))
+            .findFirst().orElseThrow().id());
+
+        editFile(policy, file, "JwtAuth.java", "v2");
+        check(policy, "mvn -pl rover-gateway-core -am test", ".", 0);
+        currentCheckId.set(tasks.load("s").execution().evidence().stream()
+            .filter(e -> e.check() != null && e.check().contains("mvn -pl rover-gateway-core -am test")).findFirst()
+            .orElseThrow().id());
+
+        assertNull(policy.review(history, Set.of("JwtAuth.java"), List.of()),
+            "核验器首次误引用旧版本证据但当前版本已有有效通过测试时，应触发一次格式纠偏重试并顺利 VERIFIED");
+        assertEquals(2, calls.get());
+        assertNotNull(retryPrompt.get());
+        assertTrue(retryPrompt.get().contains("核验格式纠偏"), retryPrompt.get());
+        assertEquals("VERIFIED", tasks.load("s").execution().phase());
+    }
+
+    @Test
+    void gitRevertClassifierCoversCrossPlatformBulkAndPartialCommands() {
+        assertEquals("BULK", GoalExecutionPolicy.classifyGitRevert("git checkout .").name());
+        assertEquals("BULK", GoalExecutionPolicy.classifyGitRevert("git -C repo checkout -- .").name());
+        assertEquals("BULK", GoalExecutionPolicy.classifyGitRevert("git.exe restore --worktree .").name());
+        assertEquals("BULK", GoalExecutionPolicy.classifyGitRevert("cd sub && git stash -u").name());
+        assertEquals("BULK", GoalExecutionPolicy.classifyGitRevert("git clean -fd").name());
+        assertEquals("PARTIAL", GoalExecutionPolicy.classifyGitRevert("git checkout -- Foo.java").name());
+        assertEquals("NONE", GoalExecutionPolicy.classifyGitRevert("git checkout -b feat/new").name());
+        assertEquals("NONE", GoalExecutionPolicy.classifyGitRevert("git stash list").name());
+        assertEquals("NONE", GoalExecutionPolicy.classifyGitRevert("git clean -nd").name());
+    }
+
+    @Test
+    void surgicalSingleFileRevertDoesNotFalseStopAndFailedCommandStatusDoesNotResetIdle() throws Exception {
+        // 精准单文件撤销（仍保留其他文件有效净改动）只发温和提醒，不误触发 3 次 NO_PROGRESS 熔断；失败编辑不污染状态
+        Path keep = root.resolve("Keep.java");
+        Path scratch1 = root.resolve("Scratch1.java");
+        Path scratch2 = root.resolve("Scratch2.java");
+        Path scratch3 = root.resolve("Scratch3.java");
+        Files.writeString(keep, "k0");
+        Files.writeString(scratch1, "s1-0");
+        Files.writeString(scratch2, "s2-0");
+        Files.writeString(scratch3, "s3-0");
+        RunSnapshotService snapshots = new RunSnapshotService(JsonMapper.builder().build(),
+            new PilotDataDir(root.resolve("snap-surgical").toString()));
+        snapshots.bind("run-surgical", root);
+        try {
+            AtomicInteger round = new AtomicInteger();
+            GoalExecutionPolicy policy = policy((messages, tools) -> {
+                int n = round.incrementAndGet();
+                return decision(Map.of("decision", "CONTINUE", "gap", "第 " + n + " 轮仍缺测试", "next_action", "运行测试",
+                    "expected_observation", "退出码 0", "coverage", List.of()));
+            }, 30).withExplicitGoal(true, "保留有效修改并完成功能").withRestoredPaths(snapshots::restoredPaths);
+            policy.beforeRequest(history);
+
+            editWithSnapshot(policy, snapshots, keep, "Keep.java", "k1-valid");
+            editWithSnapshot(policy, snapshots, scratch1, "Scratch1.java", "s1-oops");
+            revertWithCommand(policy, scratch1, "s1-0", "git checkout -- Scratch1.java", "s-rev-1");
+            String gentle1 = policy.requestGuidance();
+            assertNotNull(gentle1);
+            assertTrue(gentle1.contains("运行时防空转提醒"), gentle1);
+
+            // 持续在 Keep.java 前进时，再做两次精准单文件撤销也不应误熔断为 NO_PROGRESS
+            editWithSnapshot(policy, snapshots, keep, "Keep.java", "k2-valid");
+            editWithSnapshot(policy, snapshots, scratch2, "Scratch2.java", "s2-oops");
+            revertWithCommand(policy, scratch2, "s2-0", "git checkout -- Scratch2.java", "s-rev-2");
+            assertTrue(policy.requestGuidance().contains("运行时防空转提醒"));
+
+            editWithSnapshot(policy, snapshots, keep, "Keep.java", "k3-valid");
+            editWithSnapshot(policy, snapshots, scratch3, "Scratch3.java", "s3-oops");
+            revertWithCommand(policy, scratch3, "s3-0", "git checkout -- Scratch3.java", "s-rev-3");
+            assertTrue(policy.requestGuidance().contains("运行时防空转提醒"), "保留推进中主改动时的精准单文件回退不应误触发 NO_PROGRESS");
+
+            // 失败的 edit_file 不能伪造新代码改动
+            ToolCall failedEdit = new ToolCall("fail-edit", ToolNames.EDIT_FILE, Map.of("path", "Keep.java"));
+            policy.beforeTool(failedEdit);
+            policy.observed(failedEdit, new ToolExecutor.Outcome(ToolNames.EDIT_FILE, "ERROR: old_string 未找到",
+                List.of(), List.of(), ToolExecutor.OutcomeStatus.PERMANENT_FAILURE));
+            assertNull(policy.requestGuidance());
+
+            // 后续两轮继续保留 Keep.java 且不再撤销，下一轮续推合同不应误报“上一轮存在撤销回退”
+            String c1 = policy.review(history, Set.of("Keep.java"), List.of());
+            assertNotNull(c1);
+            assertTrue(c1.contains("防撤销重来指令"), c1);
+            editWithSnapshot(policy, snapshots, keep, "Keep.java", "k4-valid");
+            String c2 = policy.review(history, Set.of("Keep.java"), List.of());
+            assertNotNull(c2);
+            assertFalse(c2.contains("防撤销重来指令"), "本轮保留有效改动且未发生撤销时，不应继续误报上一轮存在撤销回退");
+
+            // 3. 后台 FAILED command_status 不得算作有效进展重置 idleReviews
+            ToolCall failedStatus1 = new ToolCall("cs-1", ToolNames.COMMAND_STATUS, Map.of("taskId", "bg_1"));
+            policy.beforeTool(failedStatus1);
+            policy.observed(failedStatus1,
+                new ToolExecutor.Outcome(ToolNames.COMMAND_STATUS, "任务ID: bg_1\n状态: FAILED\n退出码: 1", List.of(),
+                    List.of("mvn test → exit 1"), ToolExecutor.OutcomeStatus.PERMANENT_FAILURE));
+            assertNotNull(policy.review(history, Set.of("Keep.java"), List.of()));
+            assertEquals(1, tasks.load("s").execution().idleReviews(), "FAILED command_status 不能重置 idleReviews");
+
+            ToolCall failedStatus2 = new ToolCall("cs-2", ToolNames.COMMAND_STATUS, Map.of("taskId", "bg_2"));
+            policy.beforeTool(failedStatus2);
+            policy.observed(failedStatus2,
+                new ToolExecutor.Outcome(ToolNames.COMMAND_STATUS, "任务ID: bg_2\n状态: FAILED\n退出码: 1", List.of(),
+                    List.of("mvn test → exit 1"), ToolExecutor.OutcomeStatus.PERMANENT_FAILURE));
+            ExecutionPolicy.Stop stop =
+                assertThrows(ExecutionPolicy.Stop.class, () -> policy.review(history, Set.of("Keep.java"), List.of()));
+            assertEquals("NO_PROGRESS", stop.code());
+        } finally {
+            snapshots.finish();
+            snapshots.clear();
+        }
     }
 }

@@ -158,4 +158,31 @@ class GoalEvidenceTest {
         assertFalse(GoalEvidence.recovered(verifyFail, List.of(verifyFail, testPass)),
             "仅通过 mvn test 不得覆盖前序失败的 mvn verify");
     }
+
+    @Test
+    void verificationSummaryAndClipRetainCheckstyleAndAggregateTestsAcrossManyPerClassLines() {
+        StringBuilder mavenLog = new StringBuilder();
+        mavenLog.append("隔离：已隔离，macOS Seatbelt\n任务ID: cmd_99\n状态: COMPLETED\n")
+            .append("命令: mvn -pl rover-gateway-core -am checkstyle:check test\n工作目录: /tmp/repo\n退出码: 0\n输出:\n")
+            .append("[INFO] Scanning for projects...\n".repeat(40))
+            .append("[INFO] You have 0 Checkstyle violations.\n");
+        for (int i = 1; i <= 35; i++) {
+            mavenLog.append("[INFO] Running com.rover.gateway.core.Suite").append(i).append("Test\n").append(
+                "[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.12 s -- in com.rover.gateway.core.Suite")
+                .append(i).append("Test\n");
+        }
+        mavenLog.append("[INFO] Results:\n[INFO] Tests run: 539, Failures: 0, Errors: 0, Skipped: 0\n")
+            .append("[INFO] BUILD SUCCESS\n");
+
+        String summary = GoalEvidence.verificationSummaryLine(mavenLog.toString());
+        assertTrue(summary.contains("You have 0 Checkstyle violations"), summary);
+        assertTrue(summary.contains("Tests run: 539, Failures: 0, Errors: 0, Skipped: 0"), summary);
+        assertTrue(summary.contains("BUILD SUCCESS"), summary);
+        assertFalse(summary.contains("-- in com.rover.gateway.core.Suite"), summary);
+
+        String clipped = GoalEvidence.clipStoredResult(ToolNames.RUN_COMMAND, mavenLog.toString(), 3_000);
+        assertTrue(clipped.contains("You have 0 Checkstyle violations"), clipped);
+        assertTrue(clipped.contains("Tests run: 539, Failures: 0, Errors: 0, Skipped: 0"), clipped);
+        assertTrue(clipped.contains("BUILD SUCCESS"), clipped);
+    }
 }
