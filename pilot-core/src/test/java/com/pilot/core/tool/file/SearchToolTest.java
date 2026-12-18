@@ -110,10 +110,33 @@ class SearchToolTest {
     }
 
     @Test
-    void rejectsInvalidPattern() {
-        String result = tool.execute(Map.of("pattern", "[unclosed"));
+    void fallsBackToLiteralSearchOnInvalidRegexAndSupportsFixedStrings() throws IOException {
+        Files.writeString(workspace.resolve("code.txt"), "val x = [unclosed;\nMap<String, Object> m = foo({bar});\n");
+        SearchTool fallback = new SearchTool(new PathValidator(workspace), false);
 
-        assertTrue(result.startsWith("ERROR: 正则表达式非法"), result);
+        for (SearchTool candidate : List.of(tool, fallback)) {
+            String autoLiteral = candidate.execute(Map.of("pattern", "[unclosed"));
+            assertTrue(autoLiteral.contains("已自动按字面量搜索"), autoLiteral);
+            assertTrue(autoLiteral.contains("code.txt:1: val x = [unclosed;"), autoLiteral);
+
+            String braceAuto = candidate.execute(Map.of("pattern", "foo({bar})"));
+            assertTrue(braceAuto.contains("code.txt:2:"), braceAuto);
+
+            String explicitFixed = candidate.execute(Map.of("pattern", "foo({bar})", "fixed_strings", true));
+            assertFalse(explicitFixed.contains("已自动按字面量搜索"), explicitFixed);
+            assertTrue(explicitFixed.contains("code.txt:2:"), explicitFixed);
+        }
+    }
+
+    @Test
+    void suggestsSimilarWorkspacePathWhenSearchPathIsMissing() throws IOException {
+        Path configDir = Files.createDirectories(workspace.resolve("mod-a/src/main/java/config"));
+        Files.writeString(configDir.resolve("GatewayOptions.java"), "class GatewayOptions {}\n");
+        String result = tool
+            .execute(Map.of("pattern", "GatewayOptions", "path", "mod-a/src/main/java/runtime/GatewayOptions.java"));
+        assertTrue(result.startsWith("ERROR: 路径不存在"), result);
+        assertTrue(result.contains("候选相似路径:"), result);
+        assertTrue(result.contains("mod-a/src/main/java/config/GatewayOptions.java"), result);
     }
 
     @Test

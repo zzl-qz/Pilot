@@ -40,12 +40,15 @@ import com.pilot.kit.util.Checks;
  */
 @ToolMeta(name = ToolNames.SEARCH_TEXT, parallelSafe = true)
 public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args> {
-    public record Args(@Param(desc = "正则表达式；先精确定位符号再用宽松模式，避免一次命中过多") String pattern,
+    public record Args(@Param(desc = "正则表达式（若含未转义代码符号导致正则非法会自动回退为字面量搜索）；先精确定位符号再用宽松模式") String pattern,
         @Param(desc = "工作区内的相对路径，省略表示根目录", required = false) String path,
         @Param(desc = "文件 glob，例如 *.java", required = false) String glob,
         @Param(desc = "为 true 时仅返回命中文件路径与匹配次数，适合宽搜摸清分布；会忽略 context_lines", required = false) Boolean files_only,
-        @Param(desc = "每处命中前后附带的上文行数（0–5），常用于直接看清调用片段、省去二次 read_file", required = false,
-            min = 0) Integer context_lines) {
+        @Param(desc = "每处命中前后附带的上文行数（0–5），常用于直接看清调用片段、省去二次 read_file", required = false, min = 0) Integer context_lines,
+        @Param(desc = "为 true 时按纯字面量精确搜索（自动转义正则元字符），适合搜含括号/花括号的代码片段", required = false) Boolean fixed_strings) {
+        public Args(String pattern, String path, String glob, Boolean filesOnly, Integer contextLines) {
+            this(pattern, path, glob, filesOnly, contextLines, null);
+        }
     }
 
     private static final int MAX_MATCHES = 200;
@@ -83,11 +86,16 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
         if (patternText == null) {
             return "ERROR: 缺少参数 pattern";
         }
+        boolean fixedStrings = args != null && Boolean.TRUE.equals(args.fixed_strings());
+        String effectiveRegex = fixedStrings ? escapeRegexLiteral(patternText) : patternText;
+        boolean literalFallback = false;
         Pattern pattern;
         try {
-            pattern = Pattern.compile(patternText);
+            pattern = Pattern.compile(effectiveRegex);
         } catch (PatternSyntaxException e) {
-            return "ERROR: 正则表达式非法: " + e.getDescription();
+            effectiveRegex = escapeRegexLiteral(patternText);
+            pattern = Pattern.compile(effectiveRegex);
+            literalFallback = true;
         }
         boolean filesOnly = args != null && Boolean.TRUE.equals(args.files_only());
         int contextLines = filesOnly ? 0
@@ -101,7 +109,8 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
             return "ERROR: " + e.getMessage();
         }
         if (!Files.exists(base)) {
-            return "ERROR: 路径不存在: " + (rawPath == null ? "." : rawPath);
+            String target = rawPath == null ? "." : rawPath;
+            return "ERROR: 路径不存在: " + target + WorkspacePathSuggester.formatHint(paths, target, false);
         }
 
         SensitiveFileGuard.WorkspaceGuard sensitiveGuard = SensitiveFileGuard.forWorkspace(paths.root());
@@ -115,18 +124,30 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
         }
 
         String glob = args == null ? null : args.glob();
-        if (filesOnly) {
-            return executeFilesOnly(base, patternText, pattern, glob, sensitiveGuard);
-        }
-        return executeContent(base, patternText, pattern, glob, contextLines, sensitiveGuard);
+        String result = filesOnly ? executeFilesOnly(base, effectiveRegex, patternText, pattern, glob, sensitiveGuard)
+            : executeContent(base, effectiveRegex, patternText, pattern, glob, contextLines, sensitiveGuard);
+        return literalFallback ? "(注：查询含非法正则语法，已自动按字面量搜索)\n" + result : result;
     }
 
-    private String executeFilesOnly(Path base, String patternText, Pattern pattern, String glob,
+    /** 将任意字符串转义为同时兼容 Java Pattern、ripgrep 与 Rust regex 的精确字面量正则。 */
+    static String escapeRegexLiteral(String raw) {
+        StringBuilder out = new StringBuilder(raw.length() + 16);
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if ("\\.^$|?*+()[]{}".indexOf(c) >= 0) {
+                out.append('\\');
+            }
+            out.append(c);
+        }
+        return out.toString();
+    }
+
+    private String executeFilesOnly(Path base, String regex, String displayPattern, Pattern pattern, String glob,
         SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
         Optional<Map<String, Integer>> nativeCounts =
-            allowRipgrep ? runNativeCounts(base, patternText, glob, sensitiveGuard) : Optional.empty();
+            allowRipgrep ? runNativeCounts(base, regex, glob, sensitiveGuard) : Optional.empty();
         Optional<Map<String, Integer>> ripgrep = nativeCounts.isPresent() ? nativeCounts
-            : (allowRipgrep ? runRipgrepCounts(base, patternText, glob, sensitiveGuard) : Optional.empty());
+            : (allowRipgrep ? runRipgrepCounts(base, regex, glob, sensitiveGuard) : Optional.empty());
         WalkStatus fallbackStatus = WalkStatus.COMPLETE;
         Map<String, Integer> counts;
         if (ripgrep.isPresent()) {
@@ -137,8 +158,8 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
             fallbackStatus = fallback.status();
         }
         if (counts.isEmpty()) {
-            return fallbackStatus.incomplete() ? "未找到匹配项: " + patternText + "\n… " + fallbackStatus.notice()
-                : "未找到匹配项: " + patternText;
+            return fallbackStatus.incomplete() ? "未找到匹配项: " + displayPattern + "\n… " + fallbackStatus.notice()
+                : "未找到匹配项: " + displayPattern;
         }
         List<Map.Entry<String, Integer>> sorted =
             counts.entrySet().stream().sorted(Comparator.<Map.Entry<String, Integer>>comparingInt(Map.Entry::getValue)
@@ -162,13 +183,13 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
         return out.toString();
     }
 
-    private String executeContent(Path base, String patternText, Pattern pattern, String glob, int contextLines,
-        SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
+    private String executeContent(Path base, String regex, String displayPattern, Pattern pattern, String glob,
+        int contextLines, SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
         int limit = contextLines > 0 ? MAX_CONTEXT_OUTPUT_LINES : MAX_MATCHES;
-        Optional<List<String>> nativeMatches = allowRipgrep
-            ? runNativeContent(base, patternText, glob, contextLines, limit, sensitiveGuard) : Optional.empty();
-        Optional<List<String>> ripgrep = nativeMatches.isPresent() ? nativeMatches : (allowRipgrep
-            ? runRipgrep(base, patternText, glob, contextLines, limit, sensitiveGuard) : Optional.empty());
+        Optional<List<String>> nativeMatches =
+            allowRipgrep ? runNativeContent(base, regex, glob, contextLines, limit, sensitiveGuard) : Optional.empty();
+        Optional<List<String>> ripgrep = nativeMatches.isPresent() ? nativeMatches
+            : (allowRipgrep ? runRipgrep(base, regex, glob, contextLines, limit, sensitiveGuard) : Optional.empty());
         WalkStatus fallbackStatus = WalkStatus.COMPLETE;
         List<String> matches;
         if (ripgrep.isPresent()) {
@@ -186,8 +207,8 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
             }
         }
         if (matches.isEmpty()) {
-            return fallbackStatus.incomplete() ? "未找到匹配项: " + patternText + "\n… " + fallbackStatus.notice()
-                : "未找到匹配项: " + patternText;
+            return fallbackStatus.incomplete() ? "未找到匹配项: " + displayPattern + "\n… " + fallbackStatus.notice()
+                : "未找到匹配项: " + displayPattern;
         }
         StringBuilder body = new StringBuilder(String.join("\n", matches));
         if (truncated) {

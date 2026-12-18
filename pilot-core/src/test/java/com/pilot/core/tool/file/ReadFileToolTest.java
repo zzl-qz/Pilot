@@ -220,6 +220,19 @@ class ReadFileToolTest {
     }
 
     @Test
+    void suggestsSiblingCandidateWhenFileMovedOrWrongPackageGuessed() throws IOException {
+        Path realDir = Files.createDirectories(workspace.resolve("gateway/src/main/java/config"));
+        Files.writeString(realDir.resolve("GatewayOptions.java"), "class GatewayOptions {}\n");
+        Files.writeString(workspace.resolve(".env"), "SECRET=123\n");
+
+        String result = tool.execute(Map.of("path", "gateway/src/main/java/runtime/GatewayOptions.java"));
+        assertTrue(result.startsWith("ERROR: 文件不存在"), result);
+        assertTrue(result.contains("候选相似文件:"), result);
+        assertTrue(result.contains("gateway/src/main/java/config/GatewayOptions.java"), result);
+        assertFalse(result.contains(".env"), result);
+    }
+
+    @Test
     void rejectsPathOutsideWorkspace() {
         String result = tool.execute(Map.of("path", "../../etc/passwd"));
 
