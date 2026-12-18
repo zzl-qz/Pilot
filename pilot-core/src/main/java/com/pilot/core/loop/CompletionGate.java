@@ -610,7 +610,10 @@ final class CompletionGate {
         return new Nudge(prompt, "检测到既有测试断言净减少或被放宽，已要求核实", assertionGuardPrompts, MAX_ASSERTION_GUARD_PROMPTS);
     }
 
-    /** 默认模式下同样禁止“最后一次源码修改后从未运行任何验证命令（validation=skipped）”的静默放行，有界重试上限 2 次。 */
+    /**
+     * 默认模式下，若本轮已跑通验证后又再次改动源码却未重新验证（防止收尾重构改坏原有功能却漏跑验证），
+     * 实施有界拦截（最多 2 次，超限诚实标记未验证停止）；未曾跑过验证的首次编辑尊重 {@code completionChecks=false} 开关。
+     */
     private synchronized Nudge checkUnverifiedPostEditDelivery(Set<String> changedFiles, List<String> checks,
         Path workspace) {
         if (!shouldBlockUnverifiedPostEdit(changedFiles, checks, workspace)) {
@@ -627,8 +630,7 @@ final class CompletionGate {
             if (!relatedTestsHint.isEmpty()) {
                 prompt = prompt + "\n\n" + relatedTestsHint;
             }
-            String reason = hasPassingCheck(checks == null ? List.of() : checks) ? "最后一次源码修改后尚未重新验证，已要求运行验证并核对改动"
-                : "源码修改后未运行任何验证命令，已要求先验证并核对 git diff";
+            String reason = "最后一次源码修改后尚未重新验证，已要求运行验证并核对改动";
             return new Nudge(prompt, reason, verifyPrompts, MAX_VERIFY_PROMPTS);
         }
         return new Nudge("最后一次源码修改后仍未运行任何验证命令。停止并如实报告已完成改动及未验证限制。", "达到验证提醒上限，最后一次源码修改后仍未运行验证，已停止", MAX_VERIFY_PROMPTS,
@@ -645,7 +647,7 @@ final class CompletionGate {
         }
         List<String> safeChecks = checks == null ? List.of() : checks;
         return !isCurrentVersionVerified(safeChecks) && !verificationAttemptedSinceLastCodeChange
-            && (codeDirtySincePassingCheck || !hasPassingCheck(safeChecks));
+            && codeDirtySincePassingCheck && hasPassingCheck(safeChecks) && !sameAsBaseline(safeChecks);
     }
 
     /**

@@ -344,6 +344,24 @@ final class ToolOutputPresenter {
         return line.contains("Failed to delete temp directory") || line.contains("另一个程序正在使用此文件");
     }
 
+    /** 提取失败命令正文中的首条高信号诊断行（与首尾定型共用同一高亮规则，供本地压缩摘要复用）。 */
+    static String firstDiagnosticLine(String body) {
+        if (body == null || body.isBlank()) {
+            return "";
+        }
+        for (String rawLine : body.split("\n", -1)) {
+            String line = rawLine.strip();
+            if (line.length() < 4 || line.startsWith("[工具输出存档 ") || line.equals("[关键摘要/错误行]")
+                || line.equals("[输出开头]") || line.equals("[输出结尾]")) {
+                continue;
+            }
+            if (isHighlightLine(line, true)) {
+                return clipHighlightLine(line, MAX_HIGHLIGHT_LINE_CHARS);
+            }
+        }
+        return "";
+    }
+
     /** 单行超长异常/断言采用头尾保留，防止末尾方法签名、参数列表或 actual 值被硬截断。 */
     private static String clipHighlightLine(String line, int maxChars) {
         if (line.length() <= maxChars) {

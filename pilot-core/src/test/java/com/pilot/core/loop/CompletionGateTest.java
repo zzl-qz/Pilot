@@ -1389,38 +1389,50 @@ class CompletionGateTest {
 
     @Test
     void blocksUnverifiedPostEditDeliveryInDefaultModeWithBoundedRetryAndHalt(@TempDir Path tempDir) {
+        Set<String> changed = Set.of("src/click/_termui_impl.py");
+        // 1. 默认模式（completionChecks=false）未曾跑过验证的首次编辑尊重关闭开关，不覆盖运行时开关
+        CompletionGate initialDefaultGate =
+            new CompletionGate(false, "修复分页器参数透传", LintGate.disabled(), false, false)
+                .withCommandVerificationAvailable(true);
+        initialDefaultGate.recordOutcome(changed, List.of());
+        assertNull(initialDefaultGate.evaluate(changed, List.of(), List.of(), List.of(), false, Map.of(), tempDir, null,
+            "改完了。"), "默认关闭严格收尾门禁时，未跑过验证的首次编辑应尊重开关直接放行");
+
+        // 2. 本轮已跑通验证后又二次改码却未重跑验证：即使默认模式也必须有界拦截，防收尾重构破坏已通过验证
         CompletionGate gate = new CompletionGate(false, "修复分页器参数透传", LintGate.disabled(), false, false)
             .withCommandVerificationAvailable(true);
-        Set<String> changed = Set.of("src/click/_termui_impl.py");
+        List<String> priorPass = List.of("pytest -q → exit 0");
+        gate.recordOutcome(List.of(), priorPass);
         gate.recordOutcome(changed, List.of());
 
         CompletionGate.Nudge first =
-            gate.evaluate(changed, List.of(), List.of(), List.of(), false, Map.of(), tempDir, null, "改完了。");
-        assertNotNull(first, "最后一次源码修改后从未运行验证命令（validation=skipped）必须拦截");
+            gate.evaluate(changed, priorPass, List.of(), List.of(), false, Map.of(), tempDir, null, "改完了。");
+        assertNotNull(first, "跑通验证后再次改动源码却未重新验证必须拦截");
         assertFalse(first.halt());
         assertEquals(1, first.attempt());
         assertTrue(first.prompt().contains("git diff"), first.prompt());
         assertTrue(first.prompt().contains("回归断言"), first.prompt());
 
         CompletionGate.Nudge second =
-            gate.evaluate(changed, List.of(), List.of(), List.of(), false, Map.of(), tempDir, null, "改完了。");
+            gate.evaluate(changed, priorPass, List.of(), List.of(), false, Map.of(), tempDir, null, "改完了。");
         assertNotNull(second);
         assertFalse(second.halt());
         assertEquals(2, second.attempt());
 
         CompletionGate.Nudge halted =
-            gate.evaluate(changed, List.of(), List.of(), List.of(), false, Map.of(), tempDir, null, "改完了。");
+            gate.evaluate(changed, priorPass, List.of(), List.of(), false, Map.of(), tempDir, null, "改完了。");
         assertNotNull(halted);
         assertTrue(halted.halt(), "超过有界重试上限后必须诚实标未验证停止，而非静默放行");
         assertEquals(CompletionGate.HaltKind.VERIFICATION_MISSING, halted.haltKind());
 
-        // 跑过当前版本的验证命令后允许交付
+        // 3. 补跑当前版本的验证命令后允许交付
         CompletionGate verifiedGate = new CompletionGate(false, "修复分页器参数透传", LintGate.disabled(), false, false)
             .withCommandVerificationAvailable(true);
+        verifiedGate.recordOutcome(List.of(), priorPass);
         verifiedGate.recordOutcome(changed, List.of());
-        verifiedGate.recordOutcome(List.of(), List.of("pytest -q → exit 0"));
-        assertNull(verifiedGate.evaluate(changed, List.of("pytest -q → exit 0"), List.of(), List.of(), false, Map.of(),
-            tempDir, null, "已修复并通过 pytest。"));
+        verifiedGate.recordOutcome(List.of(), priorPass);
+        assertNull(verifiedGate.evaluate(changed, priorPass, List.of(), List.of(), false, Map.of(), tempDir, null,
+            "已修复并通过 pytest。"));
     }
 
     @Test
@@ -1465,13 +1477,14 @@ class CompletionGateTest {
 
         AtomicInteger turn = new AtomicInteger();
         AgentLoop loop = new AgentLoop((messages, defs) -> switch (turn.getAndIncrement()) {
-            case 0 -> new ModelResponse("", List.of(new ToolCall("e1", "edit_file",
+            case 0 -> new ModelResponse("", List.of(new ToolCall("r0", "run_command", Map.of("command", "mvn test"))));
+            case 1 -> new ModelResponse("", List.of(new ToolCall("e1", "edit_file",
                 Map.of("path", "Sample.java", "old_string", "int v = 1;", "new_string", "int v = ;"))));
-            case 1 -> new ModelResponse("已完成修改。", List.of());
-            case 2 -> new ModelResponse("", List.of(new ToolCall("e2", "edit_file",
+            case 2 -> new ModelResponse("已完成修改。", List.of());
+            case 3 -> new ModelResponse("", List.of(new ToolCall("e2", "edit_file",
                 Map.of("path", "Sample.java", "old_string", "int v = ;", "new_string", "int v = 2;"))));
-            case 3 -> new ModelResponse("已修好语法错误。", List.of());
-            case 4 -> new ModelResponse("", List.of(new ToolCall("r1", "run_command", Map.of("command", "mvn test"))));
+            case 4 -> new ModelResponse("已修好语法错误。", List.of());
+            case 5 -> new ModelResponse("", List.of(new ToolCall("r1", "run_command", Map.of("command", "mvn test"))));
             default -> new ModelResponse("已修复并通过 mvn test。", List.of());
         }, registry, new PolicyPermissionGate(PermissionMode.AUTO), ApprovalBroker.denyAll(),
             new AgentLoop.Config(10, 0, 4, AgentLoop.DEFAULT_SYSTEM_PROMPT, List::of, 60_000, false))
@@ -1480,7 +1493,7 @@ class CompletionGateTest {
         AgentLoop.Result result = loop.run("修复 Sample.java", List.of(), ignored -> {
         });
         assertFalse(result.failed(), "修复语法并跑通验证后应顺利交付：" + result.failureCode());
-        assertEquals(6, turn.get(), "第 1 次收尾应因语法错被拦截，第 2 次收尾应因未跑验证被拦截，验证通过后第 3 次放行");
+        assertEquals(7, turn.get(), "第 1 次收尾应因语法错被拦截，第 2 次收尾应因已通过验证后二次改码未重验被拦截，补跑验证后第 3 次放行");
         assertTrue(Files.readString(javaFile).contains("int v = 2;"));
     }
 

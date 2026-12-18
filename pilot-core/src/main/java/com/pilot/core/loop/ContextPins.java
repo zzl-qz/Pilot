@@ -367,10 +367,15 @@ final class ContextPins {
             return "";
         }
         String reason = exit == null || exit == 0 ? status : "exit " + exit;
-        String detail = normalized
-            .substring(header.length()).stripLeading().lines().skip(1).map(String::strip).filter(line -> !line.isBlank()
+        String body = normalized.substring(header.length()).stripLeading();
+        int firstNewline = body.indexOf('\n');
+        String contentBody = firstNewline >= 0 ? body.substring(firstNewline + 1) : "";
+        String detail = ToolOutputPresenter.firstDiagnosticLine(contentBody);
+        if (detail.isEmpty()) {
+            detail = contentBody.lines().map(String::strip).filter(line -> !line.isBlank()
                 && !line.startsWith("[工具输出存档 ") && !line.equals("[关键摘要/错误行]") && !line.equals("[输出开头]"))
-            .findFirst().orElse("");
+                .findFirst().orElse("");
+        }
         return detail.isEmpty() ? reason : reason + " · " + detail;
     }
 
