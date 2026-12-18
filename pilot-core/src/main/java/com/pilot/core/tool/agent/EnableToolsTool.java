@@ -39,11 +39,21 @@ public final class EnableToolsTool extends BoundTool.ReadOnly<EnableToolsTool.Ar
         if (names.isEmpty()) {
             return searchResponse(args.query());
         }
+        List<String> previouslyEnabled = registry.enabledDeferredTools();
         ToolRegistry.EnableResult result = registry.enableDetailed(names);
+        List<String> newlyOpened = result.opened().stream().filter(name -> !previouslyEnabled.contains(name)).toList();
+        List<String> alreadyOpen = result.opened().stream().filter(previouslyEnabled::contains).toList();
         List<String> lines = new ArrayList<>();
-        if (!result.opened().isEmpty()) {
-            lines.add("已打开：" + String.join("、", result.opened()) + "。下一轮请求会带上它们的完整参数说明。");
-            for (String opened : result.opened()) {
+        if (!newlyOpened.isEmpty()) {
+            lines.add("已打开：" + String.join("、", newlyOpened) + "。下一轮请求会带上它们的完整参数说明。");
+            for (String opened : newlyOpened) {
+                registry.find(opened).ifPresent(tool -> lines.add("- " + opened + parameterSummary(tool)));
+            }
+        }
+        // 重复开启不改变任何状态，明确告知已就绪，避免模型以为上次没生效而反复调用
+        if (!alreadyOpen.isEmpty()) {
+            lines.add("以下扩展工具此前已打开，可直接调用（无需重复 enable_tools）：" + String.join("、", alreadyOpen) + "。");
+            for (String opened : alreadyOpen) {
                 registry.find(opened).ifPresent(tool -> lines.add("- " + opened + parameterSummary(tool)));
             }
         }

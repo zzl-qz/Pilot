@@ -302,6 +302,15 @@ class ToolRegistryTest {
         assertEquals(List.of("read_file", "mcp_linear_search"),
             registry.definitions().stream().map(ToolDefinition::name).toList());
 
+        // 重复开启已打开的扩展工具：幂等、不报错、不重复登记，并明确告知此前已打开可直接调用
+        String repeatResp = enableTool.execute(Map.of("names", List.of("mcp_linear_search")));
+        assertFalse(repeatResp.startsWith("ERROR:"), repeatResp);
+        assertFalse(repeatResp.contains("已打开：mcp_linear_search"), repeatResp);
+        assertTrue(repeatResp.contains("此前已打开，可直接调用（无需重复 enable_tools）：mcp_linear_search"), repeatResp);
+        assertEquals(List.of("mcp_linear_search"), registry.enabledDeferredTools());
+        assertEquals(List.of("read_file", "mcp_linear_search"),
+            registry.definitions().stream().map(ToolDefinition::name).toList());
+
         // 请求已默认就绪的内置核心工具：返回清晰友好的已就绪提示而非报错，且 query 检索核心工具也能明确告知可直接调用
         registry.register(tool("run_command", "运行命令"));
         String coreReady = enableTool.execute(Map.of("names", List.of("run_command")));
