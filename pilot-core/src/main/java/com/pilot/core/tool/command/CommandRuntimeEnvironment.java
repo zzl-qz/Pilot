@@ -85,6 +85,7 @@ final class CommandRuntimeEnvironment {
         }
 
         applyWorkspaceLocalBins(environment, workspace, workdir, pathKey, windows);
+        applyNodePnpmSandboxGuard(environment, workspace, workdir);
 
         if (managedServiceMode) {
             removeIgnoreCase(environment, "CI");
@@ -146,6 +147,39 @@ final class CommandRuntimeEnvironment {
             prependPath(environment, pathKey, venvRoot.resolve(binDir).toString());
             environment.putIfAbsent("VIRTUAL_ENV", venvRoot.toString());
         }
+    }
+
+    private static void applyNodePnpmSandboxGuard(Map<String, String> environment, Path workspace, Path workdir) {
+        if (!isNodePnpmWorkspace(workspace, workdir)) {
+            return;
+        }
+        if (!containsKeyIgnoreCase(environment, "npm_config_verify_deps_before_run")) {
+            environment.put("npm_config_verify_deps_before_run", "false");
+        }
+    }
+
+    private static boolean isNodePnpmWorkspace(Path workspace, Path workdir) {
+        for (Path dir : List.of(workspace == null ? Path.of("") : workspace, workdir == null ? Path.of("") : workdir)) {
+            if (dir.toString().isEmpty() || !Files.isDirectory(dir)) {
+                continue;
+            }
+            if (Files.isRegularFile(dir.resolve("pnpm-lock.yaml"))
+                || Files.isRegularFile(dir.resolve("pnpm-workspace.yaml"))
+                || (Files.isRegularFile(dir.resolve("package.json"))
+                    && Files.isDirectory(dir.resolve("node_modules")))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean containsKeyIgnoreCase(Map<String, String> environment, String targetKey) {
+        for (String key : environment.keySet()) {
+            if (targetKey.equalsIgnoreCase(key)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static String resolveHomeDirectory(Map<String, String> environment, boolean windows) {

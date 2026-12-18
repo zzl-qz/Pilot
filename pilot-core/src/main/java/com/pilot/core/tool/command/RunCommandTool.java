@@ -1720,7 +1720,8 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             if (!sandboxHint.isEmpty()) {
                 out.append(sandboxHint).append('\n');
             } else if (!unsandboxed) {
-                String escalationHint = CommandToolSupport.sandboxEscalationHint(output, exitCode, workspace);
+                String escalationHint =
+                    CommandToolSupport.sandboxEscalationHint(displayCommand, output, exitCode, workspace);
                 if (!escalationHint.isEmpty()) {
                     out.append(escalationHint).append('\n');
                 }

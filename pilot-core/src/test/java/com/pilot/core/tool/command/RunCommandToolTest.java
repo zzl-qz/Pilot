@@ -620,9 +620,30 @@ class RunCommandToolTest {
 
         String m2Denied =
             "[ERROR] Could not transfer artifact org.foo:bar:1.0 to /Users/smt/.m2/repository/org/foo (Operation not permitted)";
-        String m2Hint = CommandToolSupport.sandboxEscalationHint(m2Denied, 1, workspace);
+        String m2Hint = CommandToolSupport.sandboxEscalationHint("mvn test", m2Denied, 1, workspace);
         assertTrue(m2Hint.contains("[SANDBOX_DENIED] resource=host-cache"), m2Hint);
+        assertTrue(m2Hint.contains("mvn -o") && m2Hint.contains("-Dmaven.repo.local=.m2"), m2Hint);
         assertTrue(m2Hint.contains("unsandboxed=true"), m2Hint);
+
+        String pnpmDenied =
+            "[WARN] Issue while reading \"/Users/smt/.npmrc\". EPERM: operation not permitted, open '/Users/smt/.npmrc'";
+        String pnpmHint = CommandToolSupport.sandboxEscalationHint("pnpm exec biome check .", pnpmDenied, 1, workspace);
+        assertTrue(pnpmHint.contains("[SANDBOX_DENIED] resource=host-cache"), pnpmHint);
+        assertTrue(pnpmHint.contains("--config.verify-deps-before-run=false") && pnpmHint.contains("node_modules/.bin"),
+            pnpmHint);
+        assertFalse(pnpmHint.contains("mvn -o"), "Node/pnpm 沙箱提示不得出现 Maven 建议: " + pnpmHint);
+
+        String pyDenied = "PermissionError: [Errno 1] Operation not permitted: '/Users/smt/.cache/pip/http'";
+        String pyHint = CommandToolSupport.sandboxEscalationHint("pip install -e .", pyDenied, 1, workspace);
+        assertTrue(pyHint.contains("[SANDBOX_DENIED] resource=host-cache"), pyHint);
+        assertTrue(pyHint.contains(".venv/bin/pytest") && pyHint.contains(".venv\\Scripts\\pytest.exe"), pyHint);
+        assertFalse(pyHint.contains("mvn -o"), pyHint);
+
+        String cargoDenied = "error: failed to create directory `/Users/smt/.cargo/registry`: Operation not permitted";
+        String cargoHint = CommandToolSupport.sandboxEscalationHint("cargo test", cargoDenied, 101, workspace);
+        assertTrue(cargoHint.contains("[SANDBOX_DENIED] resource=host-cache"), cargoHint);
+        assertTrue(cargoHint.contains("cargo --offline"), cargoHint);
+        assertFalse(cargoHint.contains("mvn -o"), cargoHint);
 
         String seatbeltOutside = "touch: /Users/smt/Desktop/outside.txt: Operation not permitted";
         String seatbeltHint = CommandToolSupport.sandboxEscalationHint(seatbeltOutside, 1, workspace);

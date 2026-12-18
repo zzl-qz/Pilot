@@ -112,7 +112,7 @@ public final class VerificationFailureExtractor {
 
         collectRegexFailures(PYTEST_FAILED_PATTERN, text, "pytest", collected);
         collectRegexFailures(GO_FAIL_PATTERN, text, "go-test", collected);
-        collectSurefireConsoleFailures(text, collected);
+        collectSurefireConsoleFailures(checkSummary, text, collected);
 
         if (collected.isEmpty() && workspace != null && shouldInspectMavenSurefire(checkSummary, text)
             && new MavenSurefireAdapter().canVerifyWorkspace(workspace)) {
@@ -159,7 +159,12 @@ public final class VerificationFailureExtractor {
         }
     }
 
-    private static void collectSurefireConsoleFailures(String text, List<TestFailureDetail> target) {
+    private static void collectSurefireConsoleFailures(String checkSummary, String text, List<TestFailureDetail> target) {
+        String suite = detectToolSuite(checkSummary, text);
+        if (!"maven".equals(suite)) {
+            collectTaggedErrorLines(text, suite, target);
+            return;
+        }
         Matcher matcher = SUREFIRE_ERROR_LINE.matcher(text);
         List<TestFailureDetail> details = new ArrayList<>();
         List<TestFailureDetail> headers = new ArrayList<>();
@@ -197,6 +202,116 @@ public final class VerificationFailureExtractor {
                 target.add(header);
             }
         }
+    }
+
+    private static void collectTaggedErrorLines(String text, String suite, List<TestFailureDetail> target) {
+        for (String raw : text.lines().toList()) {
+            if (target.size() >= MAX_ITEMS * 2) {
+                break;
+            }
+            String trimmed = raw.strip();
+            if (!trimmed.startsWith("[ERROR]")) {
+                continue;
+            }
+            String body = trimmed.substring("[ERROR]".length()).strip();
+            if (!body.isEmpty()) {
+                target.add(new TestFailureDetail(suite, "", "", 0, body));
+            }
+        }
+    }
+
+    /** 按命令摘要与输出特征识别工具栈名，绝不对非 Maven 生态硬编码输出 maven#...。 */
+    static String detectToolSuite(String checkSummary, String text) {
+        String fromCommand = detectToolFromCommand(checkSummary);
+        if (!fromCommand.isEmpty()) {
+            return fromCommand;
+        }
+        String lower = Copies.text(text).toLowerCase(Locale.ROOT);
+        if (containsAny(lower, List.of("pnpm install", "err_pnpm_", "pnpm-lock"))) {
+            return "pnpm";
+        }
+        if (containsAny(lower, List.of("npm err!", "npm error"))) {
+            return "npm";
+        }
+        if (containsAny(lower, List.of("yarn run", "yarnpkg"))) {
+            return "yarn";
+        }
+        if (containsAny(lower, List.of("pytest", "short test summary info"))) {
+            return "pytest";
+        }
+        if (containsAny(lower, List.of("cargo", "error[e"))) {
+            return "cargo";
+        }
+        if (containsAny(lower, List.of("> task :", "gradle"))) {
+            return "gradle";
+        }
+        if (containsAny(lower, List.of("maven-surefire-plugin", "maven-compiler-plugin", "surefire-reports",
+            "failsafe-reports", "build failure", "<<< failure!", "<<< error!", "[info] --- "))) {
+            return "maven";
+        }
+        return "command";
+    }
+
+    private static boolean containsAny(String haystack, List<String> markers) {
+        for (String marker : markers) {
+            if (haystack.contains(marker)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String detectToolFromCommand(String checkSummary) {
+        if (checkSummary == null || checkSummary.isBlank()) {
+            return "";
+        }
+        int arrow = checkSummary.indexOf('→');
+        String cmd = (arrow >= 0 ? checkSummary.substring(0, arrow) : checkSummary).strip().toLowerCase(Locale.ROOT);
+        if (cmd.isEmpty()) {
+            return "";
+        }
+        String found = "";
+        for (String raw : cmd.split("\\s+")) {
+            String leaf = stripPathAndExe(raw);
+            if ("pytest".equals(leaf)) {
+                return "pytest";
+            }
+            if (found.isEmpty()) {
+                found = mapToolLeaf(leaf);
+            }
+        }
+        return found;
+    }
+
+    private static String mapToolLeaf(String leaf) {
+        return switch (leaf) {
+            case "mvn", "mvnw" -> "maven";
+            case "gradle", "gradlew" -> "gradle";
+            case "pnpm" -> "pnpm";
+            case "npm", "npx" -> "npm";
+            case "yarn" -> "yarn";
+            case "bun" -> "bun";
+            case "biome" -> "biome";
+            case "tsc" -> "tsc";
+            case "vitest" -> "vitest";
+            case "jest" -> "jest";
+            case "python", "python3", "uv", "poetry", "pip", "pip3" -> "python";
+            case "cargo" -> "cargo";
+            case "go" -> "go";
+            default -> leaf.startsWith("python3.") ? "python" : "";
+        };
+    }
+
+    private static String stripPathAndExe(String token) {
+        String clean = token.replace("\"", "").replace("'", "").replace('\\', '/');
+        int slash = clean.lastIndexOf('/');
+        String leaf = slash >= 0 && slash + 1 < clean.length() ? clean.substring(slash + 1) : clean;
+        for (String ext : List.of(".exe", ".cmd", ".bat")) {
+            if (leaf.endsWith(ext) && leaf.length() > ext.length()) {
+                return leaf.substring(0, leaf.length() - ext.length());
+            }
+        }
+        return leaf;
     }
 
     private static boolean isMavenBoilerplateLine(String token, String detail) {

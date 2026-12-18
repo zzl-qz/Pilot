@@ -175,4 +175,34 @@ class VerificationFailureExtractorTest {
             "uv : The term 'uv' is not recognized as the name of a cmdlet, function, script file");
         assertEquals(TestFailureClassifier.Category.ENVIRONMENT_OR_DEPENDENCY, winPwsh.category());
     }
+
+    @Test
+    void labelsTaggedErrorsWithActualToolchainInsteadOfHardcodedMaven() {
+        String pnpmOutput = """
+            [WARN] Issue while reading "/Users/smt/.npmrc". EPERM: operation not permitted
+            [ERROR] Command failed with exit code 255: pnpm install
+            """;
+        VerificationFailureExtractor.FailureDigest pnpm = VerificationFailureExtractor.extract(null,
+            "pnpm exec biome check src/App.tsx → exit 1", pnpmOutput);
+        assertTrue(pnpm.hasDetails());
+        assertFalse(pnpm.formatted().contains("maven#"), "非 Maven 命令绝不能硬编码 maven# 标签: " + pnpm.formatted());
+        assertTrue(pnpm.formatted().contains("pnpm: Command failed with exit code 255: pnpm install"),
+            pnpm.formatted());
+
+        // 无命令摘要时按输出特征识别 pnpm 而非 maven
+        VerificationFailureExtractor.FailureDigest pnpmNoSummary =
+            VerificationFailureExtractor.extractForExitCode(null, pnpmOutput, 1);
+        assertFalse(pnpmNoSummary.formatted().contains("maven#"), pnpmNoSummary.formatted());
+        assertTrue(pnpmNoSummary.formatted().contains("pnpm:"), pnpmNoSummary.formatted());
+
+        VerificationFailureExtractor.FailureDigest rust = VerificationFailureExtractor.extract(null,
+            "cargo test → exit 101", "[ERROR] workspace metadata mismatch\n");
+        assertFalse(rust.formatted().contains("maven#"), rust.formatted());
+        assertTrue(rust.formatted().contains("cargo: workspace metadata mismatch"), rust.formatted());
+
+        VerificationFailureExtractor.FailureDigest generic = VerificationFailureExtractor.extract(null,
+            "custom-tool --check → exit 2", "[ERROR] invalid config\n");
+        assertFalse(generic.formatted().contains("maven#"), generic.formatted());
+        assertTrue(generic.formatted().contains("command: invalid config"), generic.formatted());
+    }
 }

@@ -68,8 +68,8 @@ final class CommandToolSupport {
             + "\\beacces\\b|errsecauthfailed)");
     private static final Pattern HOST_CACHE_CONTEXT =
         Pattern.compile("(?i)(?:[/\\\\]\\.m2(?:[/\\\\]|\\b)|\\.m2/repository|[/\\\\]\\.gradle(?:[/\\\\]|\\b)|"
-            + "[/\\\\]\\.npm(?:[/\\\\]|\\b)|[/\\\\]\\.cargo(?:[/\\\\]|\\b)|[/\\\\]\\.nuget(?:[/\\\\]|\\b)|"
-            + "library/caches|[/\\\\]\\.cache[/\\\\])");
+            + "[/\\\\]\\.npm(?:rc)?(?:[/\\\\]|\\b)|[/\\\\]\\.pnpm(?:[/\\\\]|\\b)|[/\\\\]\\.yarn(?:[/\\\\]|\\b)|"
+            + "[/\\\\]\\.cargo(?:[/\\\\]|\\b)|[/\\\\]\\.nuget(?:[/\\\\]|\\b)|library/caches|[/\\\\]\\.cache[/\\\\])");
     private static final Pattern HOST_INSTALL_CONTEXT = Pattern
         .compile("(?i)(?:/opt/homebrew|/usr/local|/usr/lib|/usr/bin|/library|\\\\appdata\\\\|program files|programdata|"
             + "site-packages|homebrew|cellar|caskroom|\\bbrew\\b|npm err!|\\bpnpm\\b|\\byarn\\b|\\bwinget\\b|"
@@ -210,10 +210,14 @@ final class CommandToolSupport {
 
     /** 区分真实 OS 沙箱拒绝（Docker socket、Keychain、构建缓存、系统安装目录、工作区外路径或嵌套 sandbox_apply）与普通命令失败。 */
     static SandboxDenial classifySandboxDenial(String output, Integer exitCode) {
-        return classifySandboxDenial(output, exitCode, null);
+        return classifySandboxDenial(null, output, exitCode, null);
     }
 
     static SandboxDenial classifySandboxDenial(String output, Integer exitCode, Path workspace) {
+        return classifySandboxDenial(null, output, exitCode, workspace);
+    }
+
+    static SandboxDenial classifySandboxDenial(String command, String output, Integer exitCode, Path workspace) {
         if (output == null || output.isBlank() || exitCode == null || exitCode == 0) {
             return null;
         }
@@ -239,11 +243,7 @@ final class CommandToolSupport {
         }
         boolean hasDenialErr = SANDBOX_DENIAL_ERR.matcher(output).find();
         if (HOST_CACHE_CONTEXT.matcher(output).find() && (hasDenialErr || CACHE_WRITE_ERR.matcher(output).find())) {
-            return new SandboxDenial("host-cache",
-                "OS 沙箱阻止写入宿主机本地构建缓存（如 ~/.m2/repository、~/.npm 或 ~/.cargo，可能处于只读沙箱或缓存指向工作区外）",
-                "不要原样重试；可优先使用离线模式（如 mvn -o）或将仓库指到工作区内（如 -Dmaven.repo.local=.m2），"
-                    + "或仅重试一次 run_command(unsandboxed=true, escalation_reason=\"写入宿主机本地构建缓存\")（需用户审批）。",
-                true);
+            return hostCacheDenial(command, lower);
         }
         if (hasDenialErr && HOST_INSTALL_CONTEXT.matcher(output).find()) {
             return new SandboxDenial("host-install", "OS 沙箱阻止写入宿主机系统目录或全局工具路径", "不要在沙箱内重复安装；如为用户需要的系统工具或全局包，请仅重试一次 "
@@ -259,19 +259,69 @@ final class CommandToolSupport {
         return null;
     }
 
+    private static SandboxDenial hostCacheDenial(String command, String lowerOutput) {
+        String ctx = (command == null ? "" : command.toLowerCase(Locale.ROOT)) + "\n" + lowerOutput;
+        if (containsAnyToken(ctx, List.of("pnpm", "npm", "yarn", ".npmrc", "node_modules"))) {
+            return new SandboxDenial("host-cache", "OS 沙箱阻止访问或写入宿主机 Node/包管理器缓存或用户配置（如 ~/.npmrc、~/.npm、pnpm store）",
+                "不要原样重试；优先改用 pnpm --config.verify-deps-before-run=false、npm run <script> 或直接调用 ./node_modules/.bin/<tool>，"
+                    + "或仅重试一次 run_command(unsandboxed=true, escalation_reason=\"访问宿主机 Node 本地缓存\")（需用户审批）。",
+                true);
+        }
+        if (containsAnyToken(ctx, List.of("pytest", "python", "pip", "uv ", "poetry"))) {
+            return new SandboxDenial("host-cache", "OS 沙箱阻止写入宿主机 Python 缓存目录（如 ~/.cache/pip、~/.cache/uv）",
+                "不要原样重试；优先直接使用工作区虚拟环境（.venv/bin/pytest、.venv/bin/python 或 Windows 的 .venv\\Scripts\\pytest.exe），"
+                    + "或仅重试一次 run_command(unsandboxed=true, escalation_reason=\"写入宿主机 Python 缓存\")（需用户审批）。",
+                true);
+        }
+        if (containsAnyToken(ctx, List.of("cargo", "/.cargo", "\\.cargo"))) {
+            return new SandboxDenial("host-cache", "OS 沙箱阻止写入宿主机 Cargo 缓存（~/.cargo）",
+                "不要原样重试；可优先使用离线模式（cargo --offline）或将 CARGO_HOME 指到工作区内，"
+                    + "或仅重试一次 run_command(unsandboxed=true, escalation_reason=\"写入宿主机 Cargo 缓存\")（需用户审批）。",
+                true);
+        }
+        if (containsAnyToken(ctx, List.of("gradle", "/.gradle", "\\.gradle"))) {
+            return new SandboxDenial("host-cache", "OS 沙箱阻止写入宿主机 Gradle 缓存（~/.gradle）",
+                "不要原样重试；可优先使用离线模式（gradlew --offline）或指定工作区缓存目录（-g .gradle-cache），"
+                    + "或仅重试一次 run_command(unsandboxed=true, escalation_reason=\"写入宿主机 Gradle 缓存\")（需用户审批）。",
+                true);
+        }
+        if (containsAnyToken(ctx, List.of("mvn", "/.m2", "\\.m2"))) {
+            return new SandboxDenial("host-cache", "OS 沙箱阻止写入宿主机 Maven 本地仓库缓存（~/.m2/repository）",
+                "不要原样重试；可优先使用离线模式（mvn -o）或将仓库指到工作区内（-Dmaven.repo.local=.m2），"
+                    + "或仅重试一次 run_command(unsandboxed=true, escalation_reason=\"写入宿主机 Maven 本地缓存\")（需用户审批）。",
+                true);
+        }
+        return new SandboxDenial("host-cache", "OS 沙箱阻止写入宿主机本地构建缓存（可能处于只读沙箱或缓存指向工作区外）",
+            "不要原样重试；可优先使用离线模式或将缓存目录指到工作区内，或仅重试一次 run_command(unsandboxed=true, escalation_reason=\"写入宿主机本地构建缓存\")（需用户审批）。",
+            true);
+    }
+
+    private static boolean containsAnyToken(String text, List<String> markers) {
+        for (String marker : markers) {
+            if (text.contains(marker)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** 沙箱内命令被 OS 沙箱明确拒绝时，返回结构化 [SANDBOX_DENIED] 诊断块与可执行下一步，避免盲目循环重试。 */
     static String sandboxEscalationHint(String output, Integer exitCode) {
-        return sandboxEscalationHint(output, exitCode, null);
+        return sandboxEscalationHint(null, output, exitCode, null);
     }
 
     static String sandboxEscalationHint(String output, Integer exitCode, Path workspace) {
+        return sandboxEscalationHint(null, output, exitCode, workspace);
+    }
+
+    static String sandboxEscalationHint(String command, String output, Integer exitCode, Path workspace) {
         if (output == null || output.isBlank() || exitCode == null || exitCode == 0) {
             return "";
         }
         if (!nestedSandboxHint(output, exitCode).isEmpty()) {
             return "";
         }
-        SandboxDenial denial = classifySandboxDenial(output, exitCode, workspace);
+        SandboxDenial denial = classifySandboxDenial(command, output, exitCode, workspace);
         return denial == null ? "" : denial.formatBlock();
     }
 
@@ -284,7 +334,7 @@ final class CommandToolSupport {
             return "";
         }
         LogTail tail = readLogTail(tasks, task, null, SANDBOX_LOG_TAIL_CHARS);
-        return tail == null ? "" : sandboxEscalationHint(tail.text(), task.exitCode(), workspace);
+        return tail == null ? "" : sandboxEscalationHint(task.command(), tail.text(), task.exitCode(), workspace);
     }
 
     /** 即使命令已脱离沙箱，宿主机 Docker 守护进程仍不可用时也直接引导回退到本地源码构建，防止死循环重试 docker。 */
