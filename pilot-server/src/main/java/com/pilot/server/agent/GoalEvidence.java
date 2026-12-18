@@ -312,18 +312,20 @@ final class GoalEvidence {
         return !result.isBlank() && (literal.isEmpty() || result.contains(literal));
     }
 
-    /** 按规范化工作目录和检查类别核对历史记录。 */
-    static String verificationScope(TaskControlService.Evidence evidence) {
+    /** 规范化验证命令的工作目录（不含检查类别），供更宽生命周期验证跨 Kind（如 compile -> test）安全覆盖。 */
+    private static String verificationTarget(TaskControlService.Evidence evidence) {
         String target = Objects.toString(evidence == null ? "" : evidence.target(), "").replace('\\', '/').strip();
         while (target.startsWith("./")) {
             target = target.substring(2);
         }
-        if (target.isEmpty()) {
-            target = ".";
-        }
+        return target.isEmpty() ? "." : target;
+    }
+
+    /** 按规范化工作目录和检查类别核对历史记录。 */
+    static String verificationScope(TaskControlService.Evidence evidence) {
         VerificationCheck.Kind kind =
             VerificationCheck.classifyCommand(commandFromCheck(evidence).toLowerCase(Locale.ROOT));
-        return target + "|" + kind.name();
+        return verificationTarget(evidence) + "|" + kind.name();
     }
 
     /**
@@ -343,7 +345,7 @@ final class GoalEvidence {
     static boolean recovered(TaskControlService.Evidence failure, Iterable<TaskControlService.Evidence> latest) {
         String subject = verificationSubject(failure);
         String failureCmd = commandFromCheck(failure);
-        String failureScope = verificationScope(failure);
+        String failureTarget = verificationTarget(failure);
         boolean failureTruncated = failureCmd.isEmpty() || failureCmd.contains("…") || failureCmd.contains("...");
         String failureKey = failureTruncated ? "" : VerificationCheck.commandKey(failureCmd);
         for (TaskControlService.Evidence candidate : latest) {
@@ -354,7 +356,7 @@ final class GoalEvidence {
             if (subject.equals(verificationSubject(candidate))) {
                 return true;
             }
-            if (!failureTruncated && failureScope.equals(verificationScope(candidate))) {
+            if (!failureTruncated && failureTarget.equals(verificationTarget(candidate))) {
                 String candCmd = commandFromCheck(candidate);
                 if (!candCmd.isEmpty() && !candCmd.contains("…") && !candCmd.contains("...")
                     && VerificationCheck.supersedes(VerificationCheck.commandKey(candCmd), failureKey)) {

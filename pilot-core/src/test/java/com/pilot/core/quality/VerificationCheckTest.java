@@ -341,4 +341,60 @@ class VerificationCheckTest {
         assertFalse(
             VerificationCheck.updateCommandStatuses(statuses, List.of("mvn -pl rover-gateway-core -am test → exit 0")));
     }
+
+    @Test
+    void mavenSupersedesEnforcesLifecycleHierarchyValueFlagsAndEnvParity() {
+        // 严格生命周期等级：test / surefire:test 绝不能覆盖失败的 verify / package / install，或漏掉自定义插件目标
+        assertFalse(VerificationCheck.supersedes("mvn test", "mvn verify"));
+        assertFalse(VerificationCheck.supersedes("mvn surefire:test", "mvn verify"));
+        assertFalse(VerificationCheck.supersedes("mvn surefire:test", "mvn test"));
+        assertFalse(VerificationCheck.supersedes("mvn test", "mvn package"));
+        assertFalse(VerificationCheck.supersedes("mvn test", "mvn test checkstyle:check"));
+        assertTrue(VerificationCheck.supersedes("mvn verify", "mvn test"));
+        assertTrue(VerificationCheck.supersedes("mvn verify", "mvn compile"));
+        assertTrue(VerificationCheck.supersedes("mvn -pl mod -am verify", "mvn -pl mod package"));
+
+        // 带值选项（-f / -P / -s）绝不能跨 POM 或跨 profile 误覆盖
+        assertFalse(VerificationCheck.supersedes("mvn -f a/pom.xml test", "mvn -f b/pom.xml test"));
+        assertFalse(VerificationCheck.supersedes("mvn -P fast test", "mvn -P full test"));
+        assertFalse(VerificationCheck.supersedes("mvn -s a.xml test", "mvn -s b.xml test"));
+        assertTrue(VerificationCheck.supersedes("mvn -f a/pom.xml -pl mod -am test", "mvn -f a/pom.xml -pl mod test"));
+
+        // 环境变量前缀一致时允许覆盖（如 JAVA_HOME=/jdk17），不一致时严格拒绝；支持 -pl=mod、引号与类覆盖单测方法
+        assertTrue(VerificationCheck.supersedes("JAVA_HOME=/jdk17 mvn -pl=mod -am test",
+            "JAVA_HOME=/jdk17 mvn -pl mod -Dtest=\"FooTest#bar\" test"));
+        assertTrue(
+            VerificationCheck.supersedes("mvn -pl mod -Dtest=FooTest test", "mvn -pl mod -Dtest=FooTest#bar test"));
+        assertFalse(VerificationCheck.supersedes("JAVA_HOME=/jdk17 mvn test", "JAVA_HOME=/jdk25 mvn test"));
+        assertTrue(VerificationCheck.supersedes("cd sub && mvn -pl mod -am test", "cd sub && mvn -pl mod test"));
+        assertFalse(VerificationCheck.supersedes("cd sub-a && mvn test", "cd sub-b && mvn test"));
+    }
+
+    @Test
+    void supersedesSupportsGradlePytestGoAndCargoNarrowToBroadRecovery() {
+        // Gradle
+        assertTrue(VerificationCheck.supersedes("./gradlew test", "./gradlew :core:test"));
+        assertTrue(
+            VerificationCheck.supersedes("./gradlew :core:test", "./gradlew :core:test --tests com.demo.Foo.bar"));
+        assertTrue(VerificationCheck.supersedes("./gradlew check", "./gradlew :core:test"));
+        assertFalse(VerificationCheck.supersedes("./gradlew check -x test", "./gradlew test"));
+        assertFalse(VerificationCheck.supersedes("./gradlew :web:test", "./gradlew :core:test"));
+
+        // Pytest
+        assertTrue(VerificationCheck.supersedes("pytest", "pytest tests/test_auth.py::test_login"));
+        assertTrue(VerificationCheck.supersedes("pytest tests/", "pytest tests/test_auth.py"));
+        assertTrue(VerificationCheck.supersedes("python3 -m pytest", "python3 -m pytest -k login tests/test_auth.py"));
+        assertFalse(VerificationCheck.supersedes("pytest -k other", "pytest tests/test_auth.py"));
+
+        // Go
+        assertTrue(VerificationCheck.supersedes("go test ./...", "go test ./pkg/auth"));
+        assertTrue(VerificationCheck.supersedes("go test ./...", "go test -run TestLogin ./pkg/auth"));
+        assertFalse(VerificationCheck.supersedes("go test ./...", "go test -race ./..."));
+
+        // Cargo
+        assertTrue(VerificationCheck.supersedes("cargo test", "cargo test -p core auth::login"));
+        assertTrue(VerificationCheck.supersedes("cargo test -p core", "cargo test -p core auth::login"));
+        assertFalse(VerificationCheck.supersedes("cargo test", "cargo test --features tls"));
+        assertFalse(VerificationCheck.supersedes("cargo test -p web", "cargo test -p core"));
+    }
 }

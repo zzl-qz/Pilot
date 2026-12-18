@@ -143,4 +143,19 @@ class GoalEvidenceTest {
             GoalEvidence.browserRuntimeVerificationGap(mapper, List.of(successPageMentioningUnavailable), "v1"),
             "含 consoleErrors 的 SUCCESS 观测仍必须被门禁拦截");
     }
+
+    @Test
+    void recoveredSupportsCrossKindBroaderLifecycleAndRejectsNarrowerPass() {
+        var compileFail = new TaskControlService.Evidence("c1", ToolNames.RUN_COMMAND, ".", "err", "v1",
+            "mvn -pl mod compile → exit 1", EvidenceStatus.PERMANENT_FAILURE.name(), "v1", "v1", 10L, "cmd:c1");
+        var testPass = new TaskControlService.Evidence("c2", ToolNames.RUN_COMMAND, ".", "ok", "v1",
+            "mvn -pl mod -am test → exit 0", EvidenceStatus.SUCCESS.name(), "v1", "v1", 20L, "cmd:c2");
+        assertTrue(GoalEvidence.recovered(compileFail, List.of(compileFail, testPass)),
+            "同目录下后续通过的 mvn -pl mod -am test（Kind.TEST）应覆盖前序 mvn -pl mod compile（Kind.BUILD）失败");
+
+        var verifyFail = new TaskControlService.Evidence("v1", ToolNames.RUN_COMMAND, ".", "checkstyle err", "v1",
+            "mvn -pl mod verify → exit 1", EvidenceStatus.PERMANENT_FAILURE.name(), "v1", "v1", 10L, "cmd:v1");
+        assertFalse(GoalEvidence.recovered(verifyFail, List.of(verifyFail, testPass)),
+            "仅通过 mvn test 不得覆盖前序失败的 mvn verify");
+    }
 }
