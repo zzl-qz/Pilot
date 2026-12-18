@@ -339,14 +339,27 @@ final class GoalEvidence {
         return verificationScope(evidence) + "|" + VerificationCheck.commandKey(command);
     }
 
-    /** 同一验证目标之后有更新的合格通过时，先前那条失败不再代表当前结论。 */
+    /** 同一验证目标（或严格更宽的验证范围）之后有更新的合格通过时，先前那条失败不再代表当前结论。 */
     static boolean recovered(TaskControlService.Evidence failure, Iterable<TaskControlService.Evidence> latest) {
         String subject = verificationSubject(failure);
+        String failureCmd = commandFromCheck(failure);
+        String failureScope = verificationScope(failure);
+        boolean failureTruncated = failureCmd.isEmpty() || failureCmd.contains("…") || failureCmd.contains("...");
+        String failureKey = failureTruncated ? "" : VerificationCheck.commandKey(failureCmd);
         for (TaskControlService.Evidence candidate : latest) {
-            if (isQualifyingVerification(candidate)
-                && candidate.observedAtEpochMillis() > failure.observedAtEpochMillis()
-                && subject.equals(verificationSubject(candidate))) {
+            if (!isQualifyingVerification(candidate)
+                || candidate.observedAtEpochMillis() <= failure.observedAtEpochMillis()) {
+                continue;
+            }
+            if (subject.equals(verificationSubject(candidate))) {
                 return true;
+            }
+            if (!failureTruncated && failureScope.equals(verificationScope(candidate))) {
+                String candCmd = commandFromCheck(candidate);
+                if (!candCmd.isEmpty() && !candCmd.contains("…") && !candCmd.contains("...")
+                    && VerificationCheck.supersedes(VerificationCheck.commandKey(candCmd), failureKey)) {
+                    return true;
+                }
             }
         }
         return false;

@@ -148,10 +148,113 @@ public final class VerificationCheck {
                     statusByCommand.put(key, false);
                 } else if (passingKind(line).qualifies()) {
                     statusByCommand.put(key, true);
+                    // 后续通过的同级或更宽覆盖命令（如补上 -am 或跑通整模块测试）自然覆盖同范围的前序失败，
+                    // 避免 `mvn -pl mod test` 因缺 -am 失败后，即便 `mvn -pl mod -am test` 全绿仍被死锁。
+                    for (Map.Entry<String, Boolean> entry : statusByCommand.entrySet()) {
+                        if (Boolean.FALSE.equals(entry.getValue()) && supersedes(key, entry.getKey())) {
+                            entry.setValue(true);
+                        }
+                    }
                 }
             }
         }
         return statusByCommand.values().stream().anyMatch(passed -> !passed);
+    }
+
+    /** 判断一次已通过的验证命令键是否严格覆盖（等同或更宽范围）先前失败的验证命令键。 */
+    public static boolean supersedes(String passingKey, String failingKey) {
+        if (passingKey == null || failingKey == null || passingKey.isBlank() || failingKey.isBlank()) {
+            return false;
+        }
+        if (passingKey.equals(failingKey)) {
+            return true;
+        }
+        MavenScope passing = parseMavenScope(passingKey);
+        MavenScope failing = parseMavenScope(failingKey);
+        if (passing == null || failing == null || passing.rank < failing.rank) {
+            return false;
+        }
+        boolean modulesCovered =
+            passing.modules.isEmpty() || (!failing.modules.isEmpty() && passing.modules.containsAll(failing.modules));
+        if (!modulesCovered || !passing.extraOptions.equals(failing.extraOptions)) {
+            return false;
+        }
+        return passing.testSelector.isEmpty() || passing.testSelector.equals(failing.testSelector);
+    }
+
+    private record MavenScope(int rank, Set<String> modules, String testSelector, Set<String> extraOptions) {
+    }
+
+    private static final Set<String> MAVEN_BROADENING_OPTIONS =
+        Set.of("-am", "--also-make", "-amd", "--also-make-dependents");
+
+    private static MavenScope parseMavenScope(String command) {
+        if (hasShellMetachars(command)) {
+            return null;
+        }
+        String[] tokens = command.strip().split("\\s+");
+        if (tokens.length < 2 || !Set.of("mvn", "mvnw").contains(bare(tokens[0].toLowerCase(Locale.ROOT)))) {
+            return null;
+        }
+        int rank = 0;
+        boolean skipTests = false;
+        Set<String> modules = new HashSet<>();
+        Set<String> extraOptions = new HashSet<>();
+        String testSelector = "";
+        for (int i = 1; i < tokens.length; i++) {
+            String tok = tokens[i];
+            String lower = tok.toLowerCase(Locale.ROOT);
+            if (isMavenSkipTestFlag(lower)) {
+                skipTests = true;
+            } else if (isIgnorableMavenScopeFlag(tok)) {
+                // -am/-amd 只会扩大或等同构建覆盖，不缩小已选模块的测试范围。
+            } else if ("-pl".equals(tok) || "--projects".equals(tok)) {
+                if (i + 1 >= tokens.length) {
+                    return null;
+                }
+                addCsvTokens(modules, tokens[++i]);
+            } else if (tok.startsWith("-Dtest=") || tok.startsWith("-Dit.test=")) {
+                testSelector = tok;
+            } else if (tok.startsWith("-")) {
+                extraOptions.add(tok);
+            } else {
+                rank = Math.max(rank, mavenGoalRank(lower));
+            }
+        }
+        int effectiveRank = skipTests && rank >= 3 ? 2 : rank;
+        return effectiveRank > 0
+            ? new MavenScope(effectiveRank, Set.copyOf(modules), testSelector, Set.copyOf(extraOptions)) : null;
+    }
+
+    private static boolean hasShellMetachars(String command) {
+        return command.contains("&&") || command.contains("||") || command.contains(";") || command.contains("|")
+            || command.contains("\"") || command.contains("'");
+    }
+
+    private static boolean isMavenSkipTestFlag(String lower) {
+        return MAVEN_SKIP_TEST_FLAGS.contains(lower) || SKIP_TESTS.matcher(lower).matches();
+    }
+
+    private static boolean isIgnorableMavenScopeFlag(String tok) {
+        return MAVEN_BROADENING_OPTIONS.contains(tok) || MAVEN_OUTPUT_OPTIONS.contains(tok);
+    }
+
+    private static void addCsvTokens(Set<String> target, String csv) {
+        for (String item : csv.split(",")) {
+            String trimmed = item.strip();
+            if (!trimmed.isEmpty()) {
+                target.add(trimmed);
+            }
+        }
+    }
+
+    private static int mavenGoalRank(String goal) {
+        return switch (goal) {
+            case "test", "package", "verify", "install", "surefire:test" -> 3;
+            case "test-compile" -> 2;
+            case "compile" -> 1;
+            default -> 0;
+        };
     }
 
     /** 判断任务目标是否属于纯 Git/VCS 操作（提交、拆分提交、推送、合分支等），未包含编码修改或排障诊断意图。 */

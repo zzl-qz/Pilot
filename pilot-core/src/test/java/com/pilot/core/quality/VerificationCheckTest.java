@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
@@ -319,5 +320,25 @@ class VerificationCheckTest {
         assertFalse(VerificationCheck.isLocalRuntimeConfigPath("config/application.yml"));
         assertFalse(VerificationCheck.isVerifiableFile(".local-run/gateway/config/rover-gateway.yml"));
         assertEquals(null, VerificationCheck.scratchToken(".local-run/gateway/config/rover-gateway.yml"));
+    }
+
+    @Test
+    void broaderPassingMavenRunSupersedesEarlierNarrowOrMissingAlsoMakeFailure() {
+        assertTrue(
+            VerificationCheck.supersedes("mvn -pl rover-gateway-core -am test", "mvn -pl rover-gateway-core test"));
+        assertTrue(VerificationCheck.supersedes("mvn -pl rover-gateway-core -am test",
+            "mvn -pl rover-gateway-core -Dtest=GatewayConfigActionStoreTest test"));
+        assertTrue(VerificationCheck.supersedes("mvn test", "mvn -pl rover-gateway-core test"));
+        assertFalse(VerificationCheck.supersedes("mvn -pl rover-common test", "mvn -pl rover-gateway-core test"));
+        assertFalse(VerificationCheck.supersedes("mvn -pl rover-gateway-core -Dtest=OtherTest test",
+            "mvn -pl rover-gateway-core -Dtest=GatewayConfigActionStoreTest test"));
+        assertFalse(VerificationCheck.supersedes("mvn -pl rover-gateway-core -DskipTests package",
+            "mvn -pl rover-gateway-core test"));
+
+        Map<String, Boolean> statuses = new LinkedHashMap<>();
+        assertTrue(
+            VerificationCheck.updateCommandStatuses(statuses, List.of("mvn -pl rover-gateway-core test → exit 1")));
+        assertFalse(
+            VerificationCheck.updateCommandStatuses(statuses, List.of("mvn -pl rover-gateway-core -am test → exit 0")));
     }
 }
