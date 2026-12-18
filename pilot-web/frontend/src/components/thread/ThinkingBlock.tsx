@@ -1,10 +1,12 @@
 import { memo, useEffect, useState } from 'react';
 import type { Thinking } from '../../types/thread.js';
+import { formatReasoningMarkdown, summarizeThoughtPreview } from '../../lib/inline-thoughts.js';
 import { useStore } from '../../store.js';
+import { MarkdownBody } from '../MarkdownBody.jsx';
 import { ProcessChevron, elapsedSeconds, useSecondTick } from './process-helpers.js';
 import { ProcessScrollViewport } from './ProcessScrollViewport.js';
 
-/** 思考块：实时思考时附带 2 行轻预览与克制流光；完成后自动收起为单行耗时摘要，展开呈柔和左竖线正文。 */
+/** 思考块：实时思考时附带 1-2 行清爽标题预览与克制流光；完成后自动收起为单行耗时摘要，展开呈 Markdown 排版正文。 */
 export const ThinkingBlock = memo(function ThinkingBlock({ thinking }: { thinking: Thinking }) {
   const threadDensity = useStore((state) => state.ui.threadDensity || 'normal');
   const [open, setOpen] = useState(() => threadDensity !== 'normal');
@@ -13,14 +15,13 @@ export const ThinkingBlock = memo(function ThinkingBlock({ thinking }: { thinkin
   }, [threadDensity]);
   const live = Boolean(thinking.live);
   useSecondTick(live);
-  if (!live && !thinking.text.trim()) return null;
+  const formattedText = formatReasoningMarkdown(thinking.text);
+  if (!live && !formattedText.trim()) return null;
   const seconds = elapsedSeconds(thinking.startedAt, thinking.finishedAt);
   const hasDuration = thinking.startedAt != null && (live || thinking.finishedAt != null) && seconds >= 1;
   const duration = hasDuration ? ` ${seconds}s` : '';
   const action = thinking.action ? ` · ${thinking.action}` : '';
-  const liveSnippet = live && !open && thinking.text.trim()
-    ? thinking.text.trim().split(/\r?\n/).filter(Boolean).slice(-2).join(' ')
-    : '';
+  const liveSnippet = live && !open ? summarizeThoughtPreview(formattedText, true) : '';
   return (
     <div className="process-live-shell">
       <details
@@ -41,10 +42,10 @@ export const ThinkingBlock = memo(function ThinkingBlock({ thinking }: { thinkin
             active
             className="think-body"
             autoFollow={live}
-            followKey={thinking.text.length}
+            followKey={formattedText.length}
             tabIndex={0}
           >
-            {thinking.text}
+            <MarkdownBody text={formattedText} streaming={live} />
           </ProcessScrollViewport>
         )}
       </details>

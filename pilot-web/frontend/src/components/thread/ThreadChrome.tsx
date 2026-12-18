@@ -51,7 +51,7 @@ export function ThreadBottomButton({ visible, hasNewer = false, hint, onJump, on
             label="回到底部"
             onClick={onJump}
             icon={(
-              <svg viewBox="0 0 20 20" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true">
                 <path d="M10 3.5v12M5.5 11l4.5 4.5 4.5-4.5" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
             )}

@@ -4,6 +4,7 @@ import { Spinner } from '@astryxdesign/core/Spinner';
 import { StatusDot } from '@astryxdesign/core/StatusDot';
 import type { ToolRow as ToolView } from '../../types/thread.js';
 import type { ProcessTimelineStep } from '../../lib/assistant-blocks.js';
+import { formatReasoningMarkdown, summarizeThoughtPreview } from '../../lib/inline-thoughts.js';
 import { useStore } from '../../store.js';
 import { api } from '../../api.js';
 import {
@@ -178,7 +179,8 @@ const ThinkingStepRow = memo(function ThinkingStepRow({
   useEffect(() => {
     setOpen(threadDensity !== 'normal');
   }, [threadDensity]);
-  const preview = text.trim().split(/\r?\n/).find(Boolean) || '思考笔记';
+  const formatted = formatReasoningMarkdown(text);
+  const preview = summarizeThoughtPreview(formatted) || '思考笔记';
   const sec = elapsedSeconds(startedAt, finishedAt);
   const dur = startedAt != null && finishedAt != null && sec >= 1 ? formatProcessDuration(sec) : '';
   return (
@@ -194,7 +196,9 @@ const ThinkingStepRow = memo(function ThinkingStepRow({
         {dur && <span className="process-step-thinking-dur tabular-nums">{dur}</span>}
         <span className="tool-row-chevron" aria-hidden="true"><ProcessChevron /></span>
       </summary>
-      <div className="process-step-thinking-body">{text}</div>
+      <div className="process-step-thinking-body">
+        <MarkdownBody text={formatted} />
+      </div>
     </details>
   );
 });

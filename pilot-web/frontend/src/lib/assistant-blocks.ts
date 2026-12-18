@@ -1,5 +1,6 @@
 import type { AssistantBlock, ToolRow, TurnRow } from '../types/thread.js';
 import type { AssistantBlockEvent, AssistantBlockKind, AssistantBlockPreview, AssistantBlockSnapshot } from '../types/server.js';
+import { containsInlineThoughtTag, formatReasoningMarkdown, splitInlineThoughts } from './inline-thoughts.js';
 
 function isValidKind(kind: unknown): kind is AssistantBlockKind {
   return kind === 'text' || kind === 'reasoning' || kind === 'tool';
@@ -622,7 +623,7 @@ function resolveToolRow(turn: TurnRow, item: AssistantBlock): ToolRow | null {
 }
 
 function buildThinkingSegment(grouped: AssistantBlock[], turn: TurnRow, live: boolean): TurnDisplaySegment {
-  const text = grouped.map(item => item.text || '').filter(Boolean).join('\n\n');
+  const text = grouped.map(item => formatReasoningMarkdown(item.text || '')).filter(Boolean).join('\n\n');
   const turnStartedAt = turn.thinking?.startedAt;
   const turnFinishedAt = turn.thinking?.finishedAt ?? null;
   const blockStart = grouped.find(item => item.startedAt != null)?.startedAt;
@@ -726,8 +727,42 @@ export function extractLegacyHaltChecks(text: string): LegacyHaltCheckSplit {
   return { bodyText, checks };
 }
 
+/** 将正文中混入的 `<think>`/`<thinking>`/`<thought>` 块拆成规范的 `reasoning` 块，避免历史或中转脏数据打碎过程折叠组。 */
+function normalizeInlineThoughtBlocks(blocks: readonly AssistantBlock[]): AssistantBlock[] {
+  let hasInlineTags = false;
+  for (let i = 0; i < blocks.length; i += 1) {
+    if (blocks[i].kind === 'text' && containsInlineThoughtTag(blocks[i].text)) {
+      hasInlineTags = true;
+      break;
+    }
+  }
+  if (!hasInlineTags) return blocks as AssistantBlock[];
+  const normalized: AssistantBlock[] = [];
+  for (const block of blocks) {
+    if (block.kind !== 'text' || !containsInlineThoughtTag(block.text)) {
+      normalized.push(block);
+      continue;
+    }
+    const parts = splitInlineThoughts(block.text);
+    let subIndex = 0;
+    for (const part of parts) {
+      if (!part.text.trim()) continue;
+      normalized.push({
+        ...block,
+        blockId: subIndex === 0 ? block.blockId : `${block.blockId}:thought:${subIndex}`,
+        kind: part.kind,
+        phase: part.kind === 'reasoning' ? null : block.phase,
+        text: part.text
+      });
+      subIndex += 1;
+    }
+  }
+  return normalized;
+}
+
 /** 把有序块聚合成渲染段：保持严格出现顺序，同时把未被可见正文打断的过程段合并为单组。 */
-export function groupBlocksForDisplay(blocks: readonly AssistantBlock[], turn: TurnRow): TurnDisplaySegment[] {
+export function groupBlocksForDisplay(rawBlocks: readonly AssistantBlock[], turn: TurnRow): TurnDisplaySegment[] {
+  const blocks = normalizeInlineThoughtBlocks(rawBlocks);
   const segments: TurnDisplaySegment[] = [];
   let index = 0;
 
@@ -761,7 +796,7 @@ export function groupBlocksForDisplay(blocks: readonly AssistantBlock[], turn: T
               cursor += 1;
               noteGroup.push(processBlocks[cursor]);
             }
-            const noteText = noteGroup.map(note => note.text || '').filter(Boolean).join('\n\n');
+            const noteText = noteGroup.map(note => formatReasoningMarkdown(note.text || '')).filter(Boolean).join('\n\n');
             if (noteText.trim()) {
               steps.push({
                 kind: 'thinking',
