@@ -30,7 +30,7 @@ public final class RecordHypothesisTool extends BoundTool.ReadOnly<RecordHypothe
     private static final Set<String> VALID_STATUSES = Set.of("OPEN", "TESTING", "CONFIRMED", "REFUTED");
     private static final Set<String> VERDICTS = Set.of("CONFIRMED", "REFUTED");
     private static final int MAX_OBSERVATION_CHARS = 4 * 1024 * 1024;
-    private static final Pattern COMMAND_OUTPUT_HEADER = Pattern.compile("(?m)^输出(?:（[^\\n]*）)?:\\n");
+    private static final Pattern COMMAND_OUTPUT_HEADER = Pattern.compile("(?m)^(?:(?:当前)?输出尾部|输出)(?:（[^\\n]*）)?:\\n");
 
     public record Args(@Param(desc = "更新时指定已有编号，新建可留空自动分配", required = false) String hypothesisId,
         @Param(desc = "新建时必填的假设论断，更新时省略的字段沿用原值", required = false) String title,
@@ -68,7 +68,7 @@ public final class RecordHypothesisTool extends BoundTool.ReadOnly<RecordHypothe
             }
             String normalizedPath = normalizePathText(path);
             String normalizedCitation = normalizePathText(citation);
-            int[] range = parseLineRange(normalizedPath, normalizedCitation);
+            LineRange range = parseLineRange(normalizedPath, normalizedCitation);
             String rangeStartBody = null;
             boolean rangeEndFound = false;
             // 只认 read_file 实际交付的编号行，跳过总行数提示、重复读取提示等元数据。
@@ -82,33 +82,38 @@ public final class RecordHypothesisTool extends BoundTool.ReadOnly<RecordHypothe
                 String body = line.substring(separator + 3).strip();
                 String location = path + ":" + lineNum;
                 String normalizedLocation = normalizedPath + ":" + lineNum;
+                String normalizedL = normalizedPath + ":L" + lineNum;
                 String cited = location + " " + body;
                 String normalizedCited = normalizedLocation + " " + body;
                 String normalizedColonCited = normalizedLocation + ": " + body;
                 String normalizedTightColonCited = normalizedLocation + ":" + body;
                 if (citation.equals(location) || citation.equals(cited) || citation.equals(line)
-                    || normalizedCitation.equals(normalizedLocation) || normalizedCitation.equals(normalizedCited)
-                    || normalizedCitation.equals(normalizedColonCited)
+                    || normalizedCitation.equals(normalizedLocation) || normalizedCitation.equals(normalizedL)
+                    || normalizedCitation.equals(normalizedCited) || normalizedCitation.equals(normalizedColonCited)
                     || normalizedCitation.equals(normalizedTightColonCited)) {
                     return cited;
                 }
                 if (range != null) {
                     int parsed = parsePositiveInt(lineNum);
-                    if (parsed == range[0]) {
+                    if (parsed == range.start()) {
                         rangeStartBody = body;
                     }
-                    if (parsed == range[1]) {
+                    if (parsed == range.end()) {
                         rangeEndFound = true;
                     }
                 }
             }
-            if (range != null && rangeStartBody != null && rangeEndFound) {
-                return path + ":" + range[0] + "-" + range[1] + " " + rangeStartBody;
+            if (range != null && rangeStartBody != null && rangeEndFound
+                && (range.expectedBody().isEmpty() || range.expectedBody().equals(rangeStartBody))) {
+                return path + ":" + range.start() + "-" + range.end() + " " + rangeStartBody;
             }
             return "";
         }
 
-        private static int[] parseLineRange(String normalizedPath, String normalizedCitation) {
+        private record LineRange(int start, int end, String expectedBody) {
+        }
+
+        private static LineRange parseLineRange(String normalizedPath, String normalizedCitation) {
             String prefix = normalizedPath + ":";
             if (!normalizedCitation.startsWith(prefix)) {
                 return null;
@@ -118,9 +123,39 @@ public final class RecordHypothesisTool extends BoundTool.ReadOnly<RecordHypothe
             if (dash <= 0 || dash >= rest.length() - 1) {
                 return null;
             }
-            int start = parsePositiveInt(rest.substring(0, dash));
-            int end = parsePositiveInt(rest.substring(dash + 1));
-            return start > 0 && end >= start ? new int[] {start, end} : null;
+            int start = parseLineNumberToken(rest.substring(0, dash));
+            String afterDash = rest.substring(dash + 1);
+            int split = findRangeBodySeparator(afterDash);
+            String endToken = split < 0 ? afterDash : afterDash.substring(0, split);
+            String expectedBody = split < 0 ? "" : stripRangeBodyPrefix(afterDash.substring(split));
+            int end = parseLineNumberToken(endToken);
+            return start > 0 && end >= start ? new LineRange(start, end, expectedBody) : null;
+        }
+
+        private static int parseLineNumberToken(String token) {
+            if (token == null || token.isEmpty()) {
+                return -1;
+            }
+            String digits = token.charAt(0) == 'L' || token.charAt(0) == 'l' ? token.substring(1) : token;
+            return parsePositiveInt(digits);
+        }
+
+        private static int findRangeBodySeparator(String text) {
+            for (int i = 0; i < text.length(); i++) {
+                char c = text.charAt(i);
+                if (c == ':' || Character.isWhitespace(c)) {
+                    return i;
+                }
+            }
+            return -1;
+        }
+
+        private static String stripRangeBodyPrefix(String raw) {
+            String text = raw.strip();
+            if (text.startsWith(":")) {
+                text = text.substring(1).strip();
+            }
+            return text;
         }
 
         private static int parsePositiveInt(String text) {
@@ -317,9 +352,10 @@ public final class RecordHypothesisTool extends BoundTool.ReadOnly<RecordHypothe
                     continue;
                 }
                 if (!source.isEmpty()) {
-                    boolean sameUnchangedFile =
-                        matchedObs != null && !matchedObs.path().isEmpty() && matchedObs.path().equals(candidate.path())
-                            && matchedObs.digest().equals(candidate.digest()) && matched.equals(quote);
+                    boolean sameUnchangedFile = matchedObs != null && !matchedObs.path().isEmpty()
+                        && normalizePathText(matchedObs.path()).equals(normalizePathText(candidate.path()))
+                        && matchedObs.digest().equals(candidate.digest())
+                        && normalizePathText(matched).equals(normalizePathText(quote));
                     if (!sameUnchangedFile) {
                         return "ERROR: 多次工具调用包含相同观察，请用 evidenceCallId 指定其中一次。";
                     }

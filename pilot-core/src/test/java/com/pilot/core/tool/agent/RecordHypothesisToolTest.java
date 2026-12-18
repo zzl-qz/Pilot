@@ -273,6 +273,28 @@ class RecordHypothesisToolTest {
         assertFalse(ledger.execute(Map.of("title", "后台空指针", "status", "CONFIRMED", "falsificationCriteria", "无空指针",
             "evidence", "NullPointerException at Pipe:42")).startsWith("ERROR:"));
 
+        // CommandStatusTool 正常完成时使用“输出尾部:\n”头，同样必须能被观察和引用
+        var bgPass = new ToolCall("c3", ToolNames.RUN_COMMAND, Map.of("command", "mvn test"));
+        ledger.observe(bgPass, "任务ID: cmd_bg_ok\n状态: RUNNING", true);
+        var statusOk = new ToolCall("s3", ToolNames.COMMAND_STATUS, Map.of("taskId", "cmd_bg_ok"));
+        ledger.observe(statusOk,
+            "任务ID: cmd_bg_ok\n状态: COMPLETED\n退出码: 0\n输出尾部:\n[INFO] Tests run: 12, Failures: 0, Errors: 0, Skipped: 0\n",
+            false);
+        assertFalse(ledger.execute(Map.of("title", "后台单测全绿", "status", "CONFIRMED", "falsificationCriteria", "存在失败用例",
+            "evidence", "Tests run: 12, Failures: 0, Errors: 0, Skipped: 0")).startsWith("ERROR:"));
+
+        // 支持 path:L1、path:1-2: 首行代码，同时拒绝正文不匹配的伪造范围引用；不同路径写法重复读同一未变文件不误报冲突
+        assertFalse(ledger.execute(Map.of("title", "L 行号引用", "status", "CONFIRMED", "falsificationCriteria", "非 3",
+            "evidence", "src/App.java:L1")).startsWith("ERROR:"));
+        assertFalse(ledger.execute(Map.of("title", "带首行代码的范围引用", "status", "CONFIRMED", "falsificationCriteria", "非 3",
+            "evidence", "src/App.java:1-2: int retries = 3;")).startsWith("ERROR:"));
+        assertTrue(ledger.execute(Map.of("title", "伪造首行代码的范围引用应被拒绝", "status", "CONFIRMED", "falsificationCriteria",
+            "非 9", "evidence", "src/App.java:1-2: int retries = 9;")).startsWith("ERROR:"));
+        var readCallDup = new ToolCall("r2", ToolNames.READ_FILE, Map.of("path", "./src/App.java"));
+        ledger.observe(readCallDup, reader.execute(readCallDup.args()), false);
+        assertFalse(ledger.execute(Map.of("title", "归一化路径去重", "status", "CONFIRMED", "falsificationCriteria", "非 3",
+            "evidence", "src/App.java:1")).startsWith("ERROR:"));
+
         var foreignStatus = new ToolCall("s2", ToolNames.COMMAND_STATUS, Map.of("taskId", "unknown_task"));
         ledger.observe(foreignStatus, "任务ID: unknown_task\n状态: COMPLETED\n输出:\nforeign=1\n", false);
         assertTrue(ledger
