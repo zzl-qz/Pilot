@@ -23,8 +23,8 @@ import com.pilot.core.workspace.PathValidator;
 final class CommandPolicy {
     /** 只读的查看类工具：不改任何文件。 */
     static final Set<String> INSPECTION = Set.of("ls", "cat", "head", "tail", "wc", "rg", "grep", "find", "tree", "pwd",
-        "stat", "file", "du", "diff", "sort", "uniq", "which", "echo", "jq", "ps", "dirname", "basename", "cut", "tr",
-        "uname", "nproc", "realpath", "md5sum", "shasum", "sha256sum",
+        "stat", "file", "du", "diff", "sort", "uniq", "which", "where", "echo", "printenv", "jq", "ps", "dirname",
+        "basename", "cut", "tr", "uname", "nproc", "realpath", "md5sum", "shasum", "sha256sum",
         // 端口/进程观察：用于发现端口占用、确认自己启动的后台任务，不负责杀进程。
         "netstat", "lsof", "ss", "tasklist");
     /** 会写文件的基础工具：变更由命令前后快照追踪，路径同样限定在工作区内。 */
@@ -48,7 +48,7 @@ final class CommandPolicy {
     static final Set<String> GIT_MUTATING = Set.of("push", "reset", "clean", "checkout", "switch", "restore", "rebase",
         "merge", "pull", "fetch", "stash", "tag", "cherry-pick", "revert");
     static final Set<String> INSPECTION_FLAGS =
-        Set.of("-v", "--version", "-version", "version", "-h", "--help", "help");
+        Set.of("-v", "-V", "--version", "-version", "version", "-h", "--help", "help");
     private static final Set<String> INSPECTION_FLAG_DASHED_TOOLS =
         Set.of("git", "gh", "java", "javac", "mvn", "gradle", "sbt", "bazel", "node", "npm", "npx", "pnpm", "yarn",
             "bun", "deno", "tsc", "biome", "eslint", "turbo", "nx", "python", "python3", "pip", "pip3", "pipx", "uv",
@@ -673,6 +673,9 @@ final class CommandPolicy {
         if (INSPECTION.contains(executable)) {
             return true;
         }
+        if (isSafeReadOnlyDiagnostic(tokens, executable)) {
+            return true;
+        }
         if (executable.equals("git")) {
             int subIndex = CommandRiskGuard.gitSubcommandIndex(tokens);
             if (subIndex <= 0) {
@@ -703,6 +706,87 @@ final class CommandPolicy {
             return INSPECTION.contains(executable) || INSPECTION_FLAG_DASHED_TOOLS.contains(executable);
         }
         return INSPECTION_SUBCOMMAND_TOOLS.contains(executable);
+    }
+
+    /** 识别不改文件、不执行任意脚本的安全环境诊断命令，使 RESEARCH 只读模式可正常核查工具链与依赖。 */
+    private static boolean isSafeReadOnlyDiagnostic(List<String> tokens, String executable) {
+        String rawHead = tokens.getFirst();
+        if (rawHead.contains("/") || rawHead.contains("\\")) {
+            return false;
+        }
+        if ("env".equals(executable)) {
+            return tokens.size() == 1;
+        }
+        if ("command".equals(executable)) {
+            return isCommandLookupOnly(tokens);
+        }
+        if ("python".equals(executable) || "python3".equals(executable)) {
+            return isSafePythonModuleDiagnostic(tokens);
+        }
+        if ("pip".equals(executable) || "pip3".equals(executable)) {
+            return isSafePipReadSubcommand(tokens, 1);
+        }
+        if ("uv".equals(executable)) {
+            return isSafeUvReadSubcommand(tokens);
+        }
+        if (Set.of("npm", "pnpm", "yarn").contains(executable)) {
+            return tokens.size() >= 2 && Set.of("ls", "list").contains(tokens.get(1).toLowerCase(Locale.ROOT));
+        }
+        return false;
+    }
+
+    private static boolean isCommandLookupOnly(List<String> tokens) {
+        boolean sawLookupFlag = false;
+        for (int i = 1; i < tokens.size(); i++) {
+            String tok = tokens.get(i);
+            if ("-v".equals(tok) || "-V".equals(tok)) {
+                sawLookupFlag = true;
+            } else if ("--".equals(tok)) {
+                return sawLookupFlag && i + 1 < tokens.size();
+            } else if (tok.startsWith("-")) {
+                return false;
+            } else {
+                return sawLookupFlag;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isSafePythonModuleDiagnostic(List<String> tokens) {
+        if (tokens.size() < 3 || !"-m".equals(tokens.get(1))) {
+            return false;
+        }
+        String module = tokens.get(2).toLowerCase(Locale.ROOT);
+        if ("site".equals(module)) {
+            return tokens.size() == 3;
+        }
+        if ("pytest".equals(module)) {
+            return tokens.size() == 4 && Set.of("--version", "-V", "--help", "-h").contains(tokens.get(3));
+        }
+        if ("pip".equals(module)) {
+            return (tokens.size() == 4 && Set.of("--version", "-V", "--help", "-h").contains(tokens.get(3)))
+                || isSafePipReadSubcommand(tokens, 3);
+        }
+        return false;
+    }
+
+    private static boolean isSafePipReadSubcommand(List<String> tokens, int subIndex) {
+        if (subIndex >= tokens.size()) {
+            return false;
+        }
+        String sub = tokens.get(subIndex).toLowerCase(Locale.ROOT);
+        return "list".equals(sub) || "freeze".equals(sub) || ("show".equals(sub) && subIndex + 1 < tokens.size());
+    }
+
+    private static boolean isSafeUvReadSubcommand(List<String> tokens) {
+        if (tokens.size() < 3) {
+            return false;
+        }
+        String first = tokens.get(1).toLowerCase(Locale.ROOT);
+        if ("pip".equals(first)) {
+            return isSafePipReadSubcommand(tokens, 2);
+        }
+        return "python".equals(first) && "list".equalsIgnoreCase(tokens.get(2));
     }
 
     /** git 的只读子命令里仍有会写东西的参数形态，这里逐个排除。 */

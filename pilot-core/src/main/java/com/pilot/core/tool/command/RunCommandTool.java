@@ -1158,6 +1158,9 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         }
         boolean segmentReadOnly = redirect == null && confirmReason == null && CommandPolicy.readOnly(tokens)
             && CommandPolicy.readOnly(effectiveTokens);
+        if (segmentReadOnly) {
+            trackChanges = false;
+        }
         return new SegmentCheck(tokens, effectiveTokens, prefix.env(), segmentReadOnly, trackChanges, redirect,
             segment.append(), hostInstallReason, confirmReason, null);
     }

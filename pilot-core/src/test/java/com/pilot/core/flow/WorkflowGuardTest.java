@@ -248,6 +248,14 @@ class WorkflowGuardTest {
         assertTrue(WorkflowGuard
             .startAt(WorkflowGuard.Phase.READ_ONLY_ANSWER, RESEARCH, workspace, "ro-start", "只读分析", null, null)
             .isConfirmedReadOnly());
+        var researchGuard = WorkflowGuard.startAt(WorkflowGuard.Phase.READ_ONLY_ANSWER, RESEARCH, workspace,
+            "ro-diag", "这是一次环境诊断，不要修改任何文件", null, null);
+        assertNull(researchGuard.checkToolCall(ToolNames.RUN_COMMAND, false, true,
+            Map.of("command", "pytest --version")), "RESEARCH 阶段应放行安全只读诊断命令");
+        String blockedMutation = researchGuard.checkToolCall(ToolNames.RUN_COMMAND, false, false,
+            Map.of("command", "python3 -c \"print(1)\""));
+        assertNotNull(blockedMutation);
+        assertTrue(blockedMutation.contains("仅放行安全只读诊断命令"), blockedMutation);
         assertTrue(WorkflowGuard
             .startAt(WorkflowGuard.Phase.PLAN_ONLY, COMPLEX_CODING, workspace, "plan-start", "只读规划", null, null)
             .isConfirmedReadOnly());

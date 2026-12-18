@@ -123,8 +123,11 @@ final class WorkflowToolRules {
         return switch (current) {
             case CLASSIFYING -> "ERROR: [工作流硬门禁·入口分流] 当前尚未完成请求分类，严禁调用写入或修改工具（" + toolName
                 + "）。请先调用 classify_request 判断任务类型（PURE_QA / RESEARCH / NEEDS_CLARIFICATION / SIMPLE_EDIT / COMPLEX_CODING）。";
-            case READ_ONLY_ANSWER -> "ERROR: [工作流硬门禁·只读模式] 本任务已分类为 " + category + "（无需修改代码），全程禁止调用写文件或修改命令（" + toolName
-                + "）。请直接基于只读查询结果回答用户。";
+            case READ_ONLY_ANSWER -> ToolNames.RUN_COMMAND.equals(toolName)
+                ? "ERROR: [工作流硬门禁·只读模式] 本任务已分类为 " + category
+                    + "（无需修改代码），禁止执行可能修改工作区的命令；仅放行安全只读诊断命令（如 which/where/command -v、--version/-V、pip list、git status/diff/log 等）。请改用只读诊断命令或只读文件工具完成排查。"
+                : "ERROR: [工作流硬门禁·只读模式] 本任务已分类为 " + category + "（无需修改代码），全程禁止调用写文件或修改命令（" + toolName
+                    + "）。请直接基于只读查询结果回答用户。";
             case CLARIFYING -> "ERROR: [工作流硬门禁·待澄清] 本任务边界模糊（NEEDS_CLARIFICATION），严禁擅自修改文件或执行写命令（" + toolName
                 + "）。请直接向用户提出明确的澄清问题并等待回复。";
             case PLAN_ONLY -> "ERROR: [工作流硬门禁·只读规划模式] 当前处于只读 /plan 规划模式，禁止修改文件或执行副作用工具（" + toolName

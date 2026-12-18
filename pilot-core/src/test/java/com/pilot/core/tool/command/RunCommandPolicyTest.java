@@ -228,6 +228,16 @@ class RunCommandPolicyTest {
         assertTrue(readOnly("git --version"));
         assertTrue(readOnly("node --version"));
         assertTrue(readOnly("python3 --help"));
+        for (String command : new String[] {"pytest --version", "python3 -V", "python3 -m pytest --version",
+            "python3 -m pip --version", "python3 -m pip list", "python3 -m site", "pip list", "pip show click",
+            "uv pip list", "uv python list", "pnpm list --depth 0", "npm ls", "command -v python3", "where python",
+            "printenv", "env"}) {
+            assertTrue(readOnly(command), "安全只读诊断命令应放行: " + command);
+        }
+        for (String command : new String[] {"python3 -c \"print(1)\"", "pip install click", "python3 -m pip install x",
+            "command mkdir sub", "env FOO=1 mkdir sub", "./.venv/bin/pytest --version", "uv run pytest"}) {
+            assertFalse(readOnly(command), "可执行任意脚本或修改工作区的命令不得判为只读: " + command);
+        }
     }
 
     @Test
