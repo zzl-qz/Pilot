@@ -103,6 +103,12 @@ class WorkflowGuardTest {
         assertNotNull(guard.checkToolCall(ToolNames.APPLY_PATCH, true, false, target));
         assertNotNull(guard.checkToolCall(ToolNames.DELETE_FILE, true, false, target));
         assertNotNull(guard.checkToolCall(ToolNames.SPAWN_AGENT, false, true, Map.of("mode", "write")));
+        assertNull(guard.checkToolCall(ToolNames.SPAWN_AGENT, false, true, Map.of("agent", "explorer")),
+            "内置只读探索子代理在只读/受限阶段不应被误拦");
+        assertNull(guard.checkToolCall(ToolNames.SPAWN_AGENT, false, true, Map.of("agent", "reviewer")),
+            "内置只读审查子代理在只读/受限阶段不应被误拦");
+        assertNotNull(guard.checkToolCall(ToolNames.SPAWN_AGENT, false, true, Map.of("agent", "coder")),
+            "非只读角色在未显式指定 mode=read 时仍应拦截");
         assertNotNull(guard.checkToolCall(ToolNames.RUN_COMMAND, false, false, Map.of("command", "git push")));
         assertNull(guard.checkToolCall(ToolNames.RUN_COMMAND, false, false, Map.of("command", "npm test")),
             "限定小改仍应允许模型运行项目验证命令");

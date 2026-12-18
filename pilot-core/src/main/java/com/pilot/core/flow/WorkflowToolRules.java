@@ -163,6 +163,10 @@ final class WorkflowToolRules {
         return "implementation_plan".equals(kind) || "task_list".equals(kind);
     }
 
+    private static final Set<String> READ_ONLY_SPAWN_MODES = Set.of("read", "readonly", "read_only");
+    private static final Set<String> READ_ONLY_BUILTIN_AGENTS =
+        Set.of("explorer", "research", "researcher", "reviewer", "auditor", "readonly", "read_only");
+
     private static boolean isMutatingSpawn(Map<String, Object> args) {
         if (args == null) {
             return false;
@@ -179,7 +183,7 @@ final class WorkflowToolRules {
             return true;
         }
         String agent = lowerArg(args, "agent");
-        if (!agent.isEmpty() && !"read".equals(mode)) {
+        if (!agent.isEmpty() && !READ_ONLY_SPAWN_MODES.contains(mode) && !READ_ONLY_BUILTIN_AGENTS.contains(agent)) {
             return true;
         }
         return !lowerArg(args, "resumeAgentId").isEmpty() || !lowerArg(args, "resume_agent_id").isEmpty();
