@@ -97,9 +97,12 @@ final class SubagentPolicySupport {
                 + "（可读全仓作参考，禁止修改范围外的文件，如需改公共文件请在结论中向父代理说明）。";
         }
         if (swarmActive) {
-            prompt = prompt
-                + "\n[蜂群消息板已启用] 可调用 swarm_board(action=\"status\"|\"claim_task\"|\"post\"|\"complete_task\") 与对等子代理及 @coordinator 协同；你的成员标识为 "
-                + plan.agentId() + "。";
+            String identity = plan.displayName() != null && !plan.displayName().isBlank()
+                && !plan.displayName().equalsIgnoreCase(plan.agentId())
+                    ? plan.agentId() + "（别名 " + plan.displayName() + "）" : plan.agentId();
+            prompt = prompt + "\n[蜂群消息板已启用] 先调用 swarm_board(action=\"status\") 查看共享契约与任务，并用 claim_task 认领子任务；"
+                + "遇阻塞或接口变更立即 post(..., content=\"@coordinator ...\")，无法继续时 release_task 释放，完成后务必调用 complete_task 汇报精炼验证结论；"
+                + "你的成员标识为 " + identity + "。";
         }
         return prompt;
     }

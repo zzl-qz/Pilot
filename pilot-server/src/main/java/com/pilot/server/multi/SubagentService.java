@@ -71,6 +71,7 @@ import com.pilot.core.loop.ToolExecutor;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.model.ModelClient;
+import com.pilot.core.model.diagnostics.ModelRequestScope;
 import com.pilot.core.multi.profile.AgentProfile;
 import com.pilot.core.multi.profile.AgentProfileCatalog;
 import com.pilot.core.multi.swarm.SwarmBoardService;
@@ -842,17 +843,21 @@ public class SubagentService {
         }
 
         StringBuilder report = new StringBuilder();
+        StringBuilder indexSummary = new StringBuilder();
+        RunSession runSession = sessionFor(ctx.parentRunId());
         LinkedHashSet<String> allChanged = new LinkedHashSet<>();
         LinkedHashSet<String> allChecks = new LinkedHashSet<>();
         int pendingCount = 0;
         for (String id : targetIds) {
             if (unknownIds.contains(id)) {
+                indexSummary.append("- ").append(id).append(" [missing]\n");
                 report.append("### ").append(id).append("（不存在）\n\n");
                 continue;
             }
             LiveAgent live = tracked.getOrDefault(id, liveAgents.get(id));
             if (live != null && !live.completion.isDone()) {
                 pendingCount++;
+                indexSummary.append("- ").append(id).append(" [running]\n");
                 report.append("### ").append(id)
                     .append("（仍在运行）\n- 状态：running（等待超时或提前返回，可稍后再次 wait_agents 或 close_agent）\n\n");
                 continue;
@@ -864,6 +869,8 @@ public class SubagentService {
                     if (canForwardChecks(ctx, live.parentRunId, outcome.status())) {
                         allChecks.addAll(outcome.toolResult().checks());
                     }
+                    appendAgentIndexLine(indexSummary, id, store.find(id).orElse(null), outcome.status(),
+                        runSession.reviewedRevisions.get(id));
                     report.append("### ").append(id).append("（").append(outcome.status()).append("）\n")
                         .append(outcome.toolResult().text()).append("\n\n");
                     continue;
@@ -886,15 +893,38 @@ public class SubagentService {
                         report.append("\nworktree_branch: ").append(record.worktreeBranch())
                             .append("\n无法核实当前差异，请检查独立工作区后重新预览。");
                     } else {
-                        report.append(worktreeReport(sessionFor(ctx.parentRunId()), record, preview));
+                        report.append(worktreeReport(runSession, record, preview));
                     }
                 }
+                appendAgentIndexLine(indexSummary, id, record, record.status(), runSession.reviewedRevisions.get(id));
                 report.append("\n\n");
             }
         }
         String header = pendingCount == 0 ? "已回收 " + targetIds.size() + " 个子代理结果：\n\n"
             : "子代理等待返回（仍有 " + pendingCount + " 个在运行）：\n\n";
-        return new ToolResult(header + report.toString().strip(), List.copyOf(allChanged), List.copyOf(allChecks));
+        // 多子代理并发回收时，全文可能被首尾截断；把各子代理的状态与 preview_revision 置顶，避免中段 Diff 省略导致合入校验丢失 revision。
+        String summaryBlock = targetIds.size() > 1 && !indexSummary.isEmpty() ? "子代理总览：\n" + indexSummary + "\n" : "";
+        String boardSummary = swarmBoard == null ? ""
+            : swarmBoard.summaryLine(ctx.nesting().effectiveRootSessionId(ctx.parentSessionId()));
+        String footer = boardSummary.isEmpty() ? "" : "\n\n" + boardSummary;
+        return new ToolResult(header + summaryBlock + report.toString().strip() + footer, List.copyOf(allChanged),
+            List.copyOf(allChecks));
+    }
+
+    private static void appendAgentIndexLine(StringBuilder out, String agentId, SubagentRecord record, String status,
+        String previewRevision) {
+        out.append("- ").append(agentId);
+        if (record != null && !record.name().isBlank()) {
+            out.append(" (").append(record.name()).append(')');
+        }
+        out.append(" [").append(status).append(']');
+        if (record != null && !record.changedFiles().isEmpty()) {
+            out.append(" files=").append(record.changedFiles());
+        }
+        if (previewRevision != null && !previewRevision.isBlank()) {
+            out.append(" preview_revision=").append(previewRevision);
+        }
+        out.append('\n');
     }
 
     /** 旧运行和未成功结束的检查仅保留在子代理历史，不能作为当前主工作区的验收证据。 */
@@ -1208,9 +1238,11 @@ public class SubagentService {
                 plan.childSessionId(), plan.role(), plan.mode(), plan.isolation(), plan.worktreeBranch(),
                 plan.background(), plan.ownedPaths()));
 
+        String inheritedEffort = ModelRequestScope.current().reasoningEffort();
         if (plan.background()) {
             try {
-                backgroundPool.submit(() -> executeInternal(ctx, runSession, plan, live, startContext));
+                backgroundPool
+                    .submit(() -> executeInternal(ctx, runSession, plan, live, startContext, inheritedEffort));
             } catch (RuntimeException submitFailure) {
                 if (plan.sharedWriterAcquired()) {
                     releaseSharedWriter(rootSessionId, plan.agentId());
@@ -1232,6 +1264,9 @@ public class SubagentService {
             StringBuilder note = new StringBuilder();
             note.append("子代理已在后台启动。\n");
             note.append("agent_id: ").append(plan.agentId()).append('\n');
+            if (!plan.displayName().isBlank()) {
+                note.append("name: ").append(plan.displayName()).append('\n');
+            }
             if (!plan.childSessionId().isEmpty()) {
                 note.append("child_session_id: ").append(plan.childSessionId()).append('\n');
             }
@@ -1249,12 +1284,12 @@ public class SubagentService {
             note.append("\n可继续主线工作，用 send_agent_message 中途纠偏，并在收尾前用 wait_agents 回收结果或 close_agent 终止。");
             return ToolResult.text(note.toString());
         }
-        SubagentOutcome outcome = executeInternal(ctx, runSession, plan, live, startContext);
+        SubagentOutcome outcome = executeInternal(ctx, runSession, plan, live, startContext, inheritedEffort);
         return outcome.toolResult();
     }
 
     private SubagentOutcome executeInternal(RunContext ctx, RunSession runSession, ExecutionPlan plan, LiveAgent live,
-        String startContext) {
+        String startContext, String inheritedEffort) {
         // 后台子代理拥有独占线程，前台子代理则可能跑在 ToolTurn 的虚拟线程上：两种情况下
         // close_agent/取消都必须能登记到当前执行线程并打断它，但父运行自身的线程绝不登记（会连带打断父 AgentLoop）。
         if (plan.background() || !ctx.parentWorkerThread().equals(Thread.currentThread())) {
@@ -1268,7 +1303,7 @@ public class SubagentService {
             state.slotHeld = true;
             live.currentStep = "思考中";
             ChildRuntime runtime = prepareChildRuntime(ctx, runSession, plan, live, state);
-            AgentLoop.Result result = runChildLoop(plan, ctx, live, runtime, startContext);
+            AgentLoop.Result result = runChildLoop(plan, ctx, live, runtime, startContext, inheritedEffort);
             settleLoopResult(ctx, runSession, plan, state, runtime, result);
         } catch (SlotCancelledException e) {
             handleCancelledExecution(ctx, runSession, plan, state, "CANCELLED", "子代理等待并发槽位时已取消。");
@@ -1304,8 +1339,11 @@ public class SubagentService {
         registerChildE2eTools(ctx, plan, state,
             new ChildE2eBinding(childTools, effectiveScope, childExtraRoots, sandboxEnabled, sandboxMode));
         if (swarmBoard != null) {
+            boolean swarmOn = ctx.nesting().swarmActive() || swarmBoard.hasActivity(rootSessionId);
             childTools.register(new SwarmBoardTool(swarmBoard, rootSessionId, plan.agentId()));
-            childTools.enable(List.of(ToolNames.SWARM_BOARD));
+            if (swarmOn) {
+                childTools.enable(List.of(ToolNames.SWARM_BOARD));
+            }
         }
         PermissionGate baseChildGate =
             scopedPermissionGate(ctx.permissionGate(), effectiveScope, plan.role(), allowNestedSpawn);
@@ -1407,7 +1445,7 @@ public class SubagentService {
     }
 
     private AgentLoop.Result runChildLoop(ExecutionPlan plan, RunContext ctx, LiveAgent live, ChildRuntime runtime,
-        String startContext) throws InterruptedException {
+        String startContext, String inheritedEffort) throws InterruptedException {
         List<Message> prior = loadPriorMessages(plan.childSessionId());
         boolean swarmOn =
             ctx.nesting().swarmActive() || (swarmBoard != null && swarmBoard.hasActivity(runtime.rootSessionId()));
@@ -1420,7 +1458,7 @@ public class SubagentService {
             live.updateMessages(msgs);
             saveConversation(plan.childSessionId(), msgs);
         };
-        AgentLoop.Result result = runWithSnapshotScope(ctx, runtime, prompt, prior, checkpoint);
+        AgentLoop.Result result = runWithSnapshotScope(ctx, runtime, prompt, prior, checkpoint, inheritedEffort);
         if (result != null && result.conversation() != null && !result.conversation().isEmpty()) {
             saveConversation(plan.childSessionId(), result.conversation());
         }
@@ -1435,14 +1473,16 @@ public class SubagentService {
     }
 
     private AgentLoop.Result runWithSnapshotScope(RunContext ctx, ChildRuntime runtime, String prompt,
-        List<Message> prior, Consumer<List<Message>> checkpoint) throws InterruptedException {
+        List<Message> prior, Consumer<List<Message>> checkpoint, String inheritedEffort) throws InterruptedException {
         // 非隔离写入子代理在主工作区落盘，必须挂到父 run 的撤销快照作用域：快照上下文按线程绑定，
         // 前台子代理跑在 ToolTurn 虚拟线程上，不显式 attach 就会在无上下文线程上写盘从而漏掉撤销快照。
         AutoCloseable snapshotScope =
             !runtime.isolatedSnapshots() ? toolFactory.attachSnapshotScope(ctx.snapshotRunId()) : () -> {
             };
         try (AutoCloseable attachedSnapshot = snapshotScope) {
-            return runtime.loop().run(prompt, prior, runtime.childSink(), checkpoint);
+            return ModelRequestScope.withReasoningEffort(
+                inheritedEffort == null || inheritedEffort.isBlank() ? null : inheritedEffort,
+                () -> runtime.loop().run(prompt, prior, runtime.childSink(), checkpoint));
         } catch (Exception scopeCloseError) {
             if (scopeCloseError instanceof RuntimeException runtimeError) {
                 throw runtimeError;
@@ -1586,8 +1626,13 @@ public class SubagentService {
         if (state.slotHeld) {
             depthSlots.release();
         }
+        String rootSessionId = ctx.nesting().effectiveRootSessionId(ctx.parentSessionId());
         if (plan.sharedWriterAcquired()) {
-            releaseSharedWriter(ctx.nesting().effectiveRootSessionId(ctx.parentSessionId()), plan.agentId());
+            releaseSharedWriter(rootSessionId, plan.agentId());
+        }
+        if (swarmBoard != null && ("failed".equals(state.finalStatus) || "stopped".equals(state.finalStatus))) {
+            swarmBoard.releaseOwnedTasks(rootSessionId, plan.agentId(), "子代理 " + plan.agentId() + " 已以 "
+                + state.finalStatus + " 退出（" + state.finalStopReason + "），任务已自动释放回 open");
         }
         live.clearPendingApprovals("子代理已结束");
         live.currentStep = "";
@@ -1635,8 +1680,9 @@ public class SubagentService {
     private ToolResult rollbackVetoedLaunch(RunContext ctx, RunSession runSession, ExecutionPlan plan,
         String rawReason) {
         String reason = rawReason == null || rawReason.isBlank() ? "SubagentStart 钩子阻止了子代理启动" : rawReason.strip();
+        String rootSessionId = ctx.nesting().effectiveRootSessionId(ctx.parentSessionId());
         if (plan.sharedWriterAcquired()) {
-            releaseSharedWriter(ctx.nesting().effectiveRootSessionId(ctx.parentSessionId()), plan.agentId());
+            releaseSharedWriter(rootSessionId, plan.agentId());
         }
         if (!plan.resuming()) {
             runSession.runSpawns.decrementAndGet();

@@ -68,6 +68,19 @@ class SwarmAndTeamworkTest {
             .execute(new SwarmBoardTool.Args("status", null, null, null, null, null, null, null, null, null));
         assertTrue(snapshot.contains("[done] task_1"));
         assertTrue(snapshot.contains("@coordinator"));
+
+        // 测试 auto-claim 与 release_task
+        coordinator.execute(new SwarmBoardTool.Args("create_task", null, null, "补充监控指标", null, null,
+            List.of("pilot-core/metrics"), null, null, null));
+        String autoClaimed = workerB
+            .execute(new SwarmBoardTool.Args("claim_task", null, null, null, null, null, null, null, null, null));
+        assertTrue(autoClaimed.contains("已认领子任务 task_2"), autoClaimed);
+        String released = workerB.execute(
+            new SwarmBoardTool.Args("release_task", "暂由其他成员接手", null, null, "task_2", null, null, null, null, null));
+        assertTrue(released.contains("已释放子任务 task_2 回 open"), released);
+        String reclaimed = workerA
+            .execute(new SwarmBoardTool.Args("claim_task", null, null, null, "task_2", null, null, null, null, null));
+        assertTrue(reclaimed.contains("已认领子任务 task_2"), reclaimed);
     }
 
     @Test

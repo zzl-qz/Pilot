@@ -78,10 +78,12 @@ public final class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
         ToolNames.RUN_PIPELINE, ToolNames.MAP_REDUCE);
     private static final PromptLibrary PROMPTS = PromptLibrary.standard();
 
-    /** 子代理单轮预算：支持大型多模块仓库按需调优，同时测试可压小步数快速验证边界。 */
+    /** 子代理单轮预算：支持大型多模块仓库按需调优（GOAL 与 SWARM 放宽并发与请求池）。 */
     public record Budget(int maxSteps, int maxSpawnsPerRun, int maxRequestsPerRun) {
         public static final Budget DEFAULT =
             new Budget(DEFAULT_MAX_SUBAGENT_STEPS, DEFAULT_MAX_SPAWNS_PER_RUN, DEFAULT_MAX_SUBAGENT_REQUESTS_PER_RUN);
+        public static final Budget GOAL = new Budget(20, 8, 96);
+        public static final Budget SWARM = new Budget(24, 12, 180);
 
         public Budget {
             maxSteps = maxSteps < 2 ? DEFAULT_MAX_SUBAGENT_STEPS : Math.min(maxSteps, 60);

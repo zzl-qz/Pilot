@@ -22,12 +22,13 @@ import com.pilot.kit.tool.ToolMeta;
 @ToolMeta(name = ToolNames.SWARM_BOARD, readOnly = true, parallelSafe = true)
 public final class SwarmBoardTool extends BoundTool.ParallelReadOnly<SwarmBoardTool.Args> {
     public record Args(@Param(
-        desc = "操作类型：status（查看任务与最新消息）、post（发消息，支持 @成员/@all/@coordinator）、read（读消息）、create_task（建子任务）、claim_task（原子认领子任务）、complete_task（标记完成或阻塞）") String action,
-        @Param(desc = "post 时的消息正文（可用 @all / @coordinator / @agentId 提醒对等成员）或 complete_task 的精炼结论摘要",
+        desc = "操作类型：status（查看任务与最新消息）、post（发消息，支持 @成员/@all/@coordinator）、read（读消息）、create_task（建子任务）、claim_task（原子认领子任务，留空 task_id 自动认领首个 open 任务）、release_task（释放已认领/阻塞子任务回 open）、complete_task（标记完成或阻塞）") String action,
+        @Param(desc = "post 时的消息正文（可用 @all / @coordinator / @agentId 提醒对等成员），或 release_task / complete_task 的精炼说明摘要",
             required = false) String content,
         @Param(desc = "post 时的消息主题：update / question / blocker / handoff / decision", required = false) String topic,
         @Param(desc = "create_task 时的子任务标题", required = false) String title,
-        @Param(desc = "claim_task / complete_task 时的任务编号（如 task_1）", required = false) String task_id,
+        @Param(desc = "claim_task / release_task / complete_task 时的任务编号（如 task_1；claim_task 留空时自动认领首个 open 任务）",
+            required = false) String task_id,
         @Param(desc = "complete_task 时的状态：done（默认）或 blocked", required = false) String status,
         @Param(desc = "create_task 时声明的负责路径列表（避免并行改冲突）", required = false) List<String> owned_paths,
         @Param(desc = "read 时只返回 seq 大于此值的新消息", required = false) Long since_seq,
@@ -69,13 +70,17 @@ public final class SwarmBoardTool extends BoundTool.ParallelReadOnly<SwarmBoardT
                     yield outcome.claimed() ? "已认领子任务 " + outcome.task().id() + "（owner=" + outcome.task().owner()
                         + "）：" + outcome.task().title() : "ERROR: 认领失败：" + outcome.reason();
                 }
+                case "release_task" -> {
+                    SwarmTask released = board.releaseTask(sessionId, args.task_id(), actor, args.content());
+                    yield "已释放子任务 " + released.id() + " 回 open：" + released.title();
+                }
                 case "complete_task" -> {
                     SwarmTask done =
                         board.completeTask(sessionId, args.task_id(), actor, args.status(), args.content());
                     yield "已更新子任务 " + done.id() + " 为 " + done.status() + "（owner=" + done.owner() + "）";
                 }
                 default -> "ERROR: 不支持的 swarm_board action：" + action
-                    + "；可用：status / post / read / create_task / claim_task / complete_task";
+                    + "；可用：status / post / read / create_task / claim_task / release_task / complete_task";
             };
         } catch (IllegalArgumentException | IllegalStateException e) {
             return "ERROR: " + e.getMessage();

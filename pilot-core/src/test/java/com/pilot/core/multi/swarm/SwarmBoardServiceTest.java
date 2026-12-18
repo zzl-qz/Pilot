@@ -9,6 +9,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 class SwarmBoardServiceTest {
@@ -77,5 +78,41 @@ class SwarmBoardServiceTest {
         board.clearSession("ses_a");
         assertFalse(board.hasActivity("ses_a"));
         assertTrue(board.hasActivity("ses_b"), "清理单个会话不应影响其他会话");
+    }
+
+    @Test
+    void supportsAutoClaimReleaseOwnerGuardAndFailureAutoReopen() {
+        SwarmBoardService board = new SwarmBoardService();
+        board.createTask("ses_r", "模块 A 改造", List.of("mod-a"));
+        board.createTask("ses_r", "模块 B 改造", List.of("mod-b"));
+
+        // 省略 task_id 时原子认领首个 open 子任务
+        SwarmBoardService.ClaimOutcome first = board.claimTask("ses_r", "", "worker_1");
+        assertTrue(first.claimed());
+        assertEquals("task_1", first.task().id());
+        SwarmBoardService.ClaimOutcome second = board.claimTask("ses_r", null, "worker_2");
+        assertTrue(second.claimed());
+        assertEquals("task_2", second.task().id());
+        assertFalse(board.claimTask("ses_r", "", "worker_3").claimed());
+
+        // 非认领者且非 coordinator 不能强行释放或覆盖完成他人认领中的任务
+        Assertions.assertThrows(IllegalStateException.class,
+            () -> board.releaseTask("ses_r", "task_1", "worker_2", "越权释放"));
+        Assertions.assertThrows(IllegalStateException.class,
+            () -> board.completeTask("ses_r", "task_1", "worker_2", "done", "越权完成"));
+
+        // 认领者主动释放回 open 后可被他人认领
+        SwarmBoardService.SwarmTask released = board.releaseTask("ses_r", "task_1", "worker_1", "需切换依赖");
+        assertEquals(SwarmBoardService.STATUS_OPEN, released.status());
+        assertEquals("", released.owner());
+        assertTrue(board.claimTask("ses_r", "task_1", "worker_3").claimed());
+
+        // 成员异常退出自动释放其名下所有 claimed 任务回 open
+        List<SwarmBoardService.SwarmTask> autoReleased = board.releaseOwnedTasks("ses_r", "worker_3", "子代理异常退出");
+        assertEquals(1, autoReleased.size());
+        assertEquals("task_1", autoReleased.getFirst().id());
+        assertEquals(SwarmBoardService.STATUS_OPEN, autoReleased.getFirst().status());
+        assertTrue(board.summaryLine("ses_r").contains("open=1, claimed=1, done=0, blocked=0"),
+            board.summaryLine("ses_r"));
     }
 }

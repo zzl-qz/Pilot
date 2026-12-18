@@ -159,16 +159,26 @@ public final class SwarmBoardService {
     /** 原子认领共享任务：若已被其他并行子代理认领或已完成则立即拒绝，避免重复劳动。 */
     public ClaimOutcome claimTask(String sessionId, String rawTaskId, String rawWorker) {
         String key = requireSession(sessionId);
-        String taskId = Checks.isNotBlank(rawTaskId, () -> new IllegalArgumentException("task_id 不能为空")).strip();
         String worker = Checks.isNotBlank(rawWorker, () -> new IllegalArgumentException("worker 不能为空")).strip();
+        String taskId = rawTaskId == null ? "" : rawTaskId.strip();
         SessionBoard board = boards.get(key);
         if (board == null) {
             return new ClaimOutcome(false, null, "当前会话尚无共享任务板");
         }
         synchronized (board) {
-            SwarmTask existing = board.tasks.get(taskId);
-            if (existing == null) {
-                return new ClaimOutcome(false, null, "未找到子任务：" + taskId);
+            SwarmTask existing;
+            if (taskId.isEmpty()) {
+                existing =
+                    board.tasks.values().stream().filter(t -> STATUS_OPEN.equals(t.status())).findFirst().orElse(null);
+                if (existing == null) {
+                    return new ClaimOutcome(false, null, "当前任务板没有可认领的 open 子任务");
+                }
+                taskId = existing.id();
+            } else {
+                existing = board.tasks.get(taskId);
+                if (existing == null) {
+                    return new ClaimOutcome(false, null, "未找到子任务：" + taskId);
+                }
             }
             if (STATUS_DONE.equals(existing.status())) {
                 return new ClaimOutcome(false, existing, "子任务 " + taskId + " 已由 " + existing.owner() + " 完成");
@@ -181,6 +191,68 @@ public final class SwarmBoardService {
             board.tasks.put(taskId, claimed);
             return new ClaimOutcome(true, claimed, "");
         }
+    }
+
+    /** 释放子任务回 open，便于其他并行成员接手（仅当前 owner 或 coordinator 可操作）。 */
+    public SwarmTask releaseTask(String sessionId, String rawTaskId, String rawActor, String rawReason) {
+        String key = requireSession(sessionId);
+        String taskId = Checks.isNotBlank(rawTaskId, () -> new IllegalArgumentException("task_id 不能为空")).strip();
+        String actor = Checks.isNotBlank(rawActor, () -> new IllegalArgumentException("actor 不能为空")).strip();
+        String reason = rawReason == null ? "" : rawReason.strip();
+        if (reason.length() > MAX_CONTENT_CHARS) {
+            reason = reason.substring(0, MAX_CONTENT_CHARS) + "…（已截断）";
+        }
+        SessionBoard board = boards.get(key);
+        Checks.isNotNull(board, () -> new IllegalArgumentException("当前会话尚无共享任务板"));
+        SwarmTask released;
+        synchronized (board) {
+            SwarmTask existing =
+                Checks.isNotNull(board.tasks.get(taskId), () -> new IllegalArgumentException("未找到子任务：" + taskId));
+            Checks.isTrue(!STATUS_DONE.equals(existing.status()),
+                () -> new IllegalStateException("子任务 " + taskId + " 已完成，不能释放"));
+            boolean allowed = "coordinator".equalsIgnoreCase(actor) || existing.owner().isEmpty()
+                || existing.owner().equalsIgnoreCase(actor);
+            Checks.isTrue(allowed, () -> new IllegalStateException(
+                "子任务 " + taskId + " 当前由 " + existing.owner() + " 持有，仅当前认领者或 coordinator 可释放"));
+            released = new SwarmTask(existing.id(), existing.title(), "", STATUS_OPEN, reason, existing.ownedPaths(),
+                Instant.now());
+            board.tasks.put(taskId, released);
+        }
+        String note = "[" + taskId + " released->open] " + released.title() + (reason.isEmpty() ? "" : " — " + reason)
+            + " @coordinator";
+        post(key, actor, "handoff", note);
+        return released;
+    }
+
+    /** 子代理异常终止/中止时自动释放其仍持有的 claimed 子任务回 open，防止看板出现永久僵尸任务。 */
+    public List<SwarmTask> releaseOwnedTasks(String sessionId, String rawWorker, String rawReason) {
+        String key = normalizeSession(sessionId);
+        String worker = rawWorker == null ? "" : rawWorker.strip();
+        if (key.isEmpty() || worker.isEmpty()) {
+            return List.of();
+        }
+        SessionBoard board = boards.get(key);
+        if (board == null) {
+            return List.of();
+        }
+        String reason = rawReason == null ? "成员已退出，任务已自动释放待重新认领" : rawReason.strip();
+        List<SwarmTask> released = new ArrayList<>();
+        synchronized (board) {
+            for (Map.Entry<String, SwarmTask> entry : board.tasks.entrySet()) {
+                SwarmTask task = entry.getValue();
+                if (STATUS_CLAIMED.equals(task.status()) && worker.equalsIgnoreCase(task.owner())) {
+                    SwarmTask reopened = new SwarmTask(task.id(), task.title(), "", STATUS_OPEN, reason,
+                        task.ownedPaths(), Instant.now());
+                    entry.setValue(reopened);
+                    released.add(reopened);
+                }
+            }
+        }
+        for (SwarmTask task : released) {
+            post(key, worker, "blocker",
+                "[" + task.id() + " auto-released->open] " + task.title() + " — " + reason + " @coordinator");
+        }
+        return List.copyOf(released);
     }
 
     /** 标记子任务完成或阻塞，并自动向共享消息板广播精炼结果摘要。 */
@@ -201,6 +273,10 @@ public final class SwarmBoardService {
         synchronized (board) {
             SwarmTask existing =
                 Checks.isNotNull(board.tasks.get(taskId), () -> new IllegalArgumentException("未找到子任务：" + taskId));
+            boolean ownedByOther = STATUS_CLAIMED.equals(existing.status()) && !existing.owner().isEmpty()
+                && !existing.owner().equalsIgnoreCase(worker) && !"coordinator".equalsIgnoreCase(worker);
+            Checks.isTrue(!ownedByOther, () -> new IllegalStateException(
+                "子任务 " + taskId + " 当前由 " + existing.owner() + " 认领，无法由 " + worker + " 标记为 " + status));
             updated = new SwarmTask(existing.id(), existing.title(), worker, status, summary, existing.ownedPaths(),
                 Instant.now());
             board.tasks.put(taskId, updated);
@@ -209,6 +285,36 @@ public final class SwarmBoardService {
             + " @coordinator";
         post(key, worker, STATUS_BLOCKED.equals(status) ? "blocker" : "update", note);
         return updated;
+    }
+
+    /** 返回精炼的一行任务板状态摘要，供 wait_agents 汇总时顺带提示协调者，无任务时返回空串。 */
+    public String summaryLine(String sessionId) {
+        String key = normalizeSession(sessionId);
+        SessionBoard board = key.isEmpty() ? null : boards.get(key);
+        if (board == null) {
+            return "";
+        }
+        synchronized (board) {
+            if (board.tasks.isEmpty()) {
+                return "";
+            }
+            int open = 0;
+            int claimed = 0;
+            int done = 0;
+            int blocked = 0;
+            for (SwarmTask task : board.tasks.values()) {
+                switch (task.status()) {
+                    case STATUS_OPEN -> open++;
+                    case STATUS_CLAIMED -> claimed++;
+                    case STATUS_DONE -> done++;
+                    case STATUS_BLOCKED -> blocked++;
+                    default -> {
+                    }
+                }
+            }
+            return "蜂群任务板汇总：共 " + board.tasks.size() + " 项（open=" + open + ", claimed=" + claimed + ", done=" + done
+                + ", blocked=" + blocked + "）";
+        }
     }
 
     public boolean hasActivity(String sessionId) {
