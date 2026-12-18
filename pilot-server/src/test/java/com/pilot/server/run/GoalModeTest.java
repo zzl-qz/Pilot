@@ -77,4 +77,36 @@ class GoalModeTest {
         assertTrue(withFullWidthColon.active());
         assertEquals("评估数据库迁移方案", withFullWidthColon.prompt());
     }
+
+    @Test
+    void parsesBoostSwarmColonAndComposableLeadingModePrefixes() {
+        BoostMode boostColon = BoostMode.parse("/boost: 排查 Netty 流式请求体");
+        assertTrue(boostColon.active());
+        assertEquals("排查 Netty 流式请求体", boostColon.goal());
+        assertTrue(BoostMode.parse("/BOOST：排查死锁").active());
+        assertFalse(BoostMode.parse("/boostx 排查").active());
+
+        SwarmMode swarmColon = SwarmMode.parse("/swarm: 拆分三模块并行重构");
+        assertTrue(swarmColon.active());
+        assertEquals("拆分三模块并行重构", swarmColon.prompt());
+        assertTrue(SwarmMode.parse("/SWARM：多代理协同").active());
+        assertFalse(SwarmMode.parse("/swarmx 忽略").active());
+
+        // 支持开头连续组合 /goal /boost 或 /goal /swarm，且提取纯净正文；句中出现不误触发
+        String combo = "/goal /boost 修好并发竞态并补齐单测";
+        assertTrue(GoalMode.parse(combo).active());
+        assertTrue(BoostMode.parse(combo).active());
+        assertEquals("修好并发竞态并补齐单测", GoalMode.parse(combo).prompt());
+        assertEquals("修好并发竞态并补齐单测", BoostMode.parse(combo).goal());
+
+        String swarmCombo = "/swarm /goal: 跨模块升级认证体系";
+        assertTrue(SwarmMode.parse(swarmCombo).active());
+        assertTrue(GoalMode.parse(swarmCombo).active());
+        assertEquals("跨模块升级认证体系", SwarmMode.parse(swarmCombo).prompt());
+        assertEquals("跨模块升级认证体系", GoalMode.parse(swarmCombo).prompt());
+
+        String midSentence = "/goal 修复 /boost 路由解析问题";
+        assertTrue(GoalMode.parse(midSentence).active());
+        assertFalse(BoostMode.parse(midSentence).active(), "正文中间出现的 /boost 不应误触发 BoostMode");
+    }
 }

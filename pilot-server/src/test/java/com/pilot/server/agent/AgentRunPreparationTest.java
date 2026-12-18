@@ -1148,4 +1148,76 @@ class AgentRunPreparationTest {
             commandTasks.close();
         }
     }
+
+    @Test
+    void swarmBoostAndComposableModesSurviveContinuationAndEnableCleanToolSets() {
+        JsonMapper mapper = JsonMapper.builder().build();
+        SessionService sessions = new SessionService();
+        String sessionId = sessions.createSession("modes-test", workspace.toString()).id();
+        AgentProperties properties = new AgentProperties(workspace.toString(), null, 8, 3, 5, 300, 1, 60_000, false,
+            false, null, null, null, null, null, null, null, null, null, null);
+        WorkspaceToolFactory toolFactory = mock(WorkspaceToolFactory.class);
+        when(toolFactory.resolve(anyString())).thenReturn(workspace);
+        when(toolFactory.registryFor(anyString(), anyList(), any(PlanSink.class))).thenAnswer(inv -> {
+            ToolRegistry reg = new ToolRegistry();
+            PathValidator validator = new PathValidator(workspace);
+            reg.register(new ReadFileTool(validator));
+            reg.register(new EditFileTool(validator));
+            return reg;
+        });
+        when(toolFactory.sessionExtras(anyString(), anyString())).thenReturn(List.of());
+        PilotDataDir dataDir = new PilotDataDir(workspace.toString());
+        var commandTasks = new CommandTaskManager(workspace.resolve("commands"), mapper);
+        AgentRunPreparation preparation =
+            new AgentRunPreparation(sessions, toolFactory, properties, new TaskControlService(mapper, dataDir),
+                commandTasks, new RunSnapshotService(mapper, dataDir), new InMemoryPlanRepository(), mapper,
+                new SkillService(new SkillProperties(false, null), properties, dataDir));
+
+        try {
+            // 1. /swarm 首轮与续跑均保持 swarmMode=true、systemPrompt 逐字节一致且预激活 swarm_board
+            var swarmTurn1 =
+                preparation.prepare(new AgentRunPreparation.PreparationInput(sessionId, "r_s1", "/swarm 拆分三模块并行改造",
+                    null, false, List.of(), false, null, false, Set.of(), List.of()), (items, explanation) -> {
+                    }, ignored -> {
+                    });
+            assertTrue(swarmTurn1.swarmMode());
+            assertTrue(swarmTurn1.inheritedDeferredTools().contains(ToolNames.SWARM_BOARD));
+            assertTrue(swarmTurn1.inheritedDeferredTools().contains(ToolNames.WAIT_AGENTS));
+            var swarmContinue = preparation.prepare(new AgentRunPreparation.PreparationInput(sessionId, "r_s2", null,
+                null, true, List.of(), false, "/swarm 拆分三模块并行改造", false, Set.of(), List.of()), (items, explanation) -> {
+                }, ignored -> {
+                });
+            assertTrue(swarmContinue.swarmMode(), "/swarm 续跑必须继续保持 swarmMode");
+            assertEquals(swarmTurn1.systemPrompt(), swarmContinue.systemPrompt());
+
+            // 2. /boost 激活 boost/protocol.md、包含 record_hypothesis 与 command_logs，且不污染 swarm_board
+            var boostTurn =
+                preparation.prepare(new AgentRunPreparation.PreparationInput(sessionId, "r_b1", "/boost: 排查流式请求体丢失",
+                    null, false, List.of(), false, null, false, Set.of(), List.of()), (items, explanation) -> {
+                    }, ignored -> {
+                    });
+            assertTrue(boostTurn.boostMode());
+            assertFalse(boostTurn.swarmMode());
+            assertTrue(boostTurn.systemPrompt().contains("/boost` 深度多假设排障与对抗复核协议"));
+            assertTrue(boostTurn.availableTools().contains(ToolNames.RECORD_HYPOTHESIS));
+            assertTrue(boostTurn.inheritedDeferredTools().contains(ToolNames.COMMAND_LOGS));
+            assertFalse(boostTurn.inheritedDeferredTools().contains(ToolNames.SWARM_BOARD),
+                "/boost 不应默认把 swarm_board 混入工具表");
+
+            // 3. /goal 预激活完整子代理协作工具与 promote_goal
+            var goalTurn = preparation.prepare(new AgentRunPreparation.PreparationInput(sessionId, "r_g1",
+                "/goal /boost 完成认证升级并验证", null, false, List.of(), false, null, false, Set.of(), List.of()),
+                (items, explanation) -> {
+                }, ignored -> {
+                });
+            assertTrue(goalTurn.goalMode().active());
+            assertTrue(goalTurn.boostMode());
+            assertEquals("完成认证升级并验证", goalTurn.goalMode().prompt());
+            assertTrue(goalTurn.inheritedDeferredTools().contains(ToolNames.PROMOTE_GOAL));
+            assertTrue(goalTurn.inheritedDeferredTools().contains(ToolNames.WAIT_AGENTS));
+            assertTrue(goalTurn.inheritedDeferredTools().contains(ToolNames.MERGE_AGENT_WORKTREE));
+        } finally {
+            commandTasks.close();
+        }
+    }
 }

@@ -734,6 +734,7 @@ public class AgentRunService implements RunStarter {
                     if (previous != null) {
                         plans.delete(sessionId);
                     }
+                    preparation.clearSwarmBoard(sessionId);
                     com.pilot.core.flow.WorkflowRecordStore.clearState(sessionWorkspace(sessionId), sessionId);
                     taskControls.start(sessionId, input, requirements == null ? List.of() : requirements.constraints(),
                         requirements == null ? List.of() : requirements.acceptance());

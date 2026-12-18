@@ -10,7 +10,7 @@ public record TeamworkMode(boolean active, String prompt) {
     private static final String PREFIX = "/teamwork";
 
     public static TeamworkMode parse(String input) {
-        String prompt = SlashPrefix.rest(input, PREFIX, false);
+        String prompt = SlashPrefix.composableRest(input, PREFIX);
         return prompt == null ? new TeamworkMode(false, "") : new TeamworkMode(true, prompt);
     }
 }

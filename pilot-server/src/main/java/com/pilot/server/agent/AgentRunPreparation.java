@@ -294,6 +294,13 @@ public final class AgentRunPreparation {
         this.swarmBoard = swarmBoard;
     }
 
+    /** 开启全新顶层任务时清理旧会话遗留的蜂群任务板与消息，防止历史任务污染新一轮 /swarm 协同。 */
+    void clearSwarmBoard(String sessionId) {
+        if (swarmBoard != null && sessionId != null && !sessionId.isBlank()) {
+            swarmBoard.clearSession(sessionId);
+        }
+    }
+
     @Autowired(required = false)
     public void setPipelines(PipelineStore pipelineStore, PipelineRunner pipelineRunner) {
         this.pipelineStore = pipelineStore;
@@ -607,23 +614,39 @@ public final class AgentRunPreparation {
     }
 
     private List<String> resolveModeDeferredTools(PreparationInput input, String rawInput, boolean reviewActive,
-        boolean browserModeActive, boolean multiAgentActive, boolean goalModeActive, boolean pipelineModeActive) {
+        boolean browserModeActive, boolean swarmOrTeamworkActive, boolean boostModeActive, boolean goalModeActive,
+        boolean pipelineModeActive) {
         List<String> base =
             reviewActive ? List.of() : inheritedDeferredTools(input.deferredToolSnapshot(), input.history());
         ArrayList<String> combined = new ArrayList<>(base);
         if (browserModeActive && !combined.contains(ToolNames.BROWSER_AGENT)) {
             combined.add(ToolNames.BROWSER_AGENT);
         }
-        if ((multiAgentActive || goalModeActive) && !combined.contains(ToolNames.SPAWN_AGENT)) {
-            combined.add(ToolNames.SPAWN_AGENT);
-        }
-        if (multiAgentActive) {
-            for (String toolName : List.of(ToolNames.SEND_AGENT_MESSAGE, ToolNames.WAIT_AGENTS, ToolNames.CLOSE_AGENT,
-                ToolNames.MERGE_AGENT_WORKTREE, ToolNames.SWARM_BOARD)) {
+        if (swarmOrTeamworkActive || goalModeActive || boostModeActive) {
+            if (!combined.contains(ToolNames.SPAWN_AGENT)) {
+                combined.add(ToolNames.SPAWN_AGENT);
+            }
+            for (String toolName : List.of(ToolNames.WAIT_AGENTS, ToolNames.CLOSE_AGENT)) {
                 if (!combined.contains(toolName)) {
                     combined.add(toolName);
                 }
             }
+        }
+        if (swarmOrTeamworkActive || goalModeActive) {
+            for (String toolName : List.of(ToolNames.SEND_AGENT_MESSAGE, ToolNames.MERGE_AGENT_WORKTREE)) {
+                if (!combined.contains(toolName)) {
+                    combined.add(toolName);
+                }
+            }
+        }
+        if (swarmOrTeamworkActive && !combined.contains(ToolNames.SWARM_BOARD)) {
+            combined.add(ToolNames.SWARM_BOARD);
+        }
+        if (goalModeActive && !combined.contains(ToolNames.PROMOTE_GOAL)) {
+            combined.add(ToolNames.PROMOTE_GOAL);
+        }
+        if ((boostModeActive || goalModeActive) && !combined.contains(ToolNames.COMMAND_LOGS)) {
+            combined.add(ToolNames.COMMAND_LOGS);
         }
         if (pipelineModeActive && !combined.contains(ToolNames.RUN_PIPELINE)) {
             combined.add(ToolNames.RUN_PIPELINE);
@@ -656,16 +679,16 @@ public final class AgentRunPreparation {
         List<Path> extraRoots = projectFolders(input.sessionId(), resolvedWorkspace, this.worktrees);
         PathValidator workspaceValidator = new PathValidator(resolvedWorkspace, extraRoots);
         String rawInput = input.unattended() ? input.automationGoal() : input.input();
+        String modeSource = rawInput != null ? rawInput : (input.continuation() ? input.automationGoal() : null);
         ReviewMode review = ReviewMode.parse(rawInput);
         PlanSlashMode planSlash = PlanSlashMode.parse(rawInput);
         GrillMode grillMode = GrillMode.parse(rawInput, input.requestedSkill());
-        BoostMode boostMode = BoostMode.parse(rawInput);
+        BoostMode boostMode = BoostMode.parse(modeSource);
         BrowserMode browserMode = BrowserMode.parse(rawInput, input.requestedSkill());
-        TeamworkMode teamworkMode = TeamworkMode.parse(rawInput);
-        SwarmMode swarmMode = SwarmMode.parse(rawInput);
+        TeamworkMode teamworkMode = TeamworkMode.parse(modeSource);
+        SwarmMode swarmMode = SwarmMode.parse(modeSource);
         PipelineMode pipelineMode = PipelineMode.parse(rawInput);
-        String goalSource = rawInput != null ? rawInput : (input.continuation() ? input.automationGoal() : null);
-        GoalMode parsedGoal = GoalMode.parse(goalSource);
+        GoalMode parsedGoal = GoalMode.parse(modeSource);
         // 侧边旁路问答（/btw）与 /grill-me 面试阶段强锁只读，绝不越权修改文件或阻塞主工作区写锁。
         boolean planMode =
             (requestedPlanMode || planSlash.active() || sideSession || grillMode.active()) && !review.active();
@@ -684,7 +707,7 @@ public final class AgentRunPreparation {
             : sessionTools(input.sessionId(), input.runId(), workspace, planSink, extraRoots);
         bindSessionAttachmentRoot(tools, input.sessionId());
         List<String> inheritedDeferred = resolveModeDeferredTools(input, rawInput, review.active(), browserModeActive,
-            teamworkModeActive || swarmModeActive || boostActive, goalModeActive, pipelineModeActive);
+            teamworkModeActive || swarmModeActive, boostActive, goalModeActive, pipelineModeActive);
         tools.enable(inheritedDeferred);
         var workspaceRules = PermissionRuleStore.cachedRules(resolvedWorkspace);
         tools.withDeclarationDenials(() -> workspaceRules.get().denyRules());
@@ -702,6 +725,9 @@ public final class AgentRunPreparation {
 
         Set<String> availableTools =
             new LinkedHashSet<>(review.active() ? tools.names() : sessionTools(tools, planMode, browserModeActive));
+        if (boostActive) {
+            availableTools.add(ToolNames.RECORD_HYPOTHESIS);
+        }
         // 会话预告的子代理等工具稍后才注册，提示词也应跳过明确拒绝的能力。
         var denied = tools.declarationFilter().negate();
         Set<NativeCapability> allowedNative = permittedNativeTools(workspaceRules.get());
@@ -848,6 +874,8 @@ public final class AgentRunPreparation {
                 subagents.registerCoordinator(sessionId, runId, parentNotifier);
             }
             boolean swarmActive = ctx.prepared().swarmMode() || ctx.prepared().teamworkMode();
+            SpawnAgentTool.Budget subagentBudget = swarmActive ? SpawnAgentTool.Budget.SWARM
+                : (ctx.prepared().goalMode().active() ? SpawnAgentTool.Budget.GOAL : SpawnAgentTool.Budget.DEFAULT);
             SubagentService.Nesting rootNesting =
                 SubagentService.Nesting.root(parentNotifier, sessionId, ctx.writesAllowed(), swarmActive)
                     .withE2eSupport(subagentE2eSupport(ctx));
@@ -856,7 +884,7 @@ public final class AgentRunPreparation {
                 ctx.routedChild() == null ? () -> "" : () -> ctx.modelSettings().snapshot().childModel(),
                 ctx.routedChild() == null ? name -> null : ctx.routedChild(), tools, ctx.sessionGate(), ctx.approvals(),
                 ctx.config(), () -> ctx.conversations().load(sessionId), ctx.sink(), ctx.cancelled(), ctx.childUsage(),
-                ctx.profiles(), SpawnAgentTool.Budget.DEFAULT, childGuard, rootNesting, null, ctx.activeLoop());
+                ctx.profiles(), subagentBudget, childGuard, rootNesting, null, ctx.activeLoop());
             pipelineSubagentCtx = new SubagentService.RunContext(sessionId, runId + ":pipeline", workspace, extraRoots,
                 planMode, ctx.measuredChild(), Map.of(),
                 ctx.routedChild() == null ? () -> "" : () -> ctx.modelSettings().snapshot().childModel(),
@@ -1452,14 +1480,8 @@ public final class AgentRunPreparation {
             staticParts.add(new ContextComposition.Source("system", PROMPTS.render("goal/protocol", Map.of()).strip()));
         }
         if (modes.boostMode()) {
-            staticParts.add(new ContextComposition.Source("system", """
-                /boost 深度排障
-                存在多个合理解释时，用 record_hypothesis 登记竞争假设和各自的证伪条件。简单错误直接核对即可。
-                先找能区分这些解释的最小实验。尽量在改动前复现，偶发问题记录种子或时序，再用相同条件验证修复。
-                CONFIRMED 或 REFUTED 需要 evidence 引用 read_file 实际读到的文件路径:行号，或命令输出中的一行原文。
-                引用有歧义时填写 evidenceCallId，推断放在 reason。改动或纠偏后重新取证，重开或改判要提高 round 并说明理由。
-                复核时主动寻找能推翻结论的反例。最终区分现象、直接证据、推断与未排除项，无法复现时保留不确定性。
-                """.strip()));
+            staticParts
+                .add(new ContextComposition.Source("system", PROMPTS.render("boost/protocol", Map.of()).strip()));
         }
         if (modes.pipelineMode() != null && modes.pipelineMode().active()) {
             String target = modes.pipelineMode().pipelineName();

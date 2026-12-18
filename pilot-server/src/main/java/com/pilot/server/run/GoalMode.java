@@ -12,7 +12,7 @@ public record GoalMode(boolean active, String prompt) {
 
     /** @param input 用户消息原文；null 安全 */
     public static GoalMode parse(String input) {
-        String prompt = SlashPrefix.rest(input, PREFIX, true);
+        String prompt = SlashPrefix.composableRest(input, PREFIX);
         return prompt == null ? new GoalMode(false, "") : new GoalMode(true, prompt);
     }
 }

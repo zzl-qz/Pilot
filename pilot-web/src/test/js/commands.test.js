@@ -5,6 +5,7 @@ import {
   expandQuickCommand,
   filterPaletteActions,
   filterQuickCommands,
+  hasLeadingComposableMode,
   parseSlashCommand,
   QUICK_COMMANDS,
   resolveActiveSlashMode,
@@ -93,15 +94,23 @@ test('parseSlashCommand 与 resolveActiveSlashMode 严格遵守词边界与大�
 
   assert.equal(resolveActiveSlashMode('/goal ')?.badge, '目标模式');
   assert.equal(resolveActiveSlashMode('/GOAL 实现功能')?.command, '/goal');
+  assert.equal(resolveActiveSlashMode('/goal: 冒号写法')?.command, '/goal');
+  assert.equal(resolveActiveSlashMode('/boost 排查并发竞态')?.badge, '深度推理');
+  assert.equal(resolveActiveSlashMode('/BOOST：排查死锁')?.command, '/boost');
   assert.equal(resolveActiveSlashMode('/plan')?.badge, '只读规划');
   assert.equal(resolveActiveSlashMode('/review src/')?.badge, '独立审查');
   assert.equal(resolveActiveSlashMode('/browser https://a.test')?.badge, '浏览器任务');
   assert.equal(resolveActiveSlashMode('/ego-browser https://a.test')?.badge, 'Ego Lite 浏览器');
   assert.equal(resolveActiveSlashMode('/teamwork 并行拆分')?.badge, '团队分工');
   assert.equal(resolveActiveSlashMode('/swarm 多模块')?.badge, '蜂群协同');
+  assert.equal(resolveActiveSlashMode('/swarm: 拆分三模块')?.command, '/swarm');
   assert.equal(resolveActiveSlashMode('/pipeline review')?.badge, '流水线编排');
   assert.equal(resolveActiveSlashMode('/compact 保留重点')?.badge, '压缩上下文');
   assert.equal(resolveActiveSlashMode('/schedule')?.badge, '定时任务');
+
+  assert.equal(hasLeadingComposableMode('/goal /boost 排查 bug', '/boost'), true);
+  assert.equal(hasLeadingComposableMode('/swarm /goal: 跨模块重构', '/goal'), true);
+  assert.equal(hasLeadingComposableMode('/goal 修复 /boost 路由问题', '/boost'), false);
 
   assert.equal(resolveActiveSlashMode('/goalx 测试'), null);
   assert.equal(resolveActiveSlashMode('/planner 方案'), null);
@@ -109,6 +118,7 @@ test('parseSlashCommand 与 resolveActiveSlashMode 严格遵守词边界与大�
   assert.equal(resolveActiveSlashMode('/test'), null);
 
   assert.equal(stripSlashCommandPrefix('/goal 完成迁移'), '完成迁移');
+  assert.equal(stripSlashCommandPrefix('/goal: 完成迁移'), '完成迁移');
   assert.equal(stripSlashCommandPrefix('/goal '), '');
   assert.equal(stripSlashCommandPrefix('/plan\n第一行\n第二行'), '第一行\n第二行');
 });

@@ -225,16 +225,17 @@ export interface ParsedSlashCommand {
  */
 export function parseSlashCommand(text: unknown): ParsedSlashCommand | null {
   const trimmed = String(text || '').trim();
-  const match = /^\/([a-zA-Z0-9_-]+)(?:\s+([\s\S]*))?$/.exec(trimmed);
+  const match = /^\/([a-zA-Z0-9_-]+)(?:[:：]\s*([\s\S]*)|\s+([\s\S]*))?$/.exec(trimmed);
   if (!match) return null;
   return {
     command: `/${match[1].toLowerCase()}`,
-    args: (match[2] || '').trim()
+    args: (match[2] ?? match[3] ?? '').trim()
   };
 }
 
 export type SlashModeCommand =
   | '/goal'
+  | '/boost'
   | '/plan'
   | '/review'
   | '/browser'
@@ -253,67 +254,33 @@ export interface ActiveSlashMode {
 }
 
 const ACTIVE_SLASH_MODES: Readonly<Record<SlashModeCommand, ActiveSlashMode>> = {
-  '/goal': {
-    command: '/goal',
-    badge: '目标模式',
-    summary: '将自动拆解步骤并持续推进直至验证完成',
-    tone: 'accent'
-  },
-  '/plan': {
-    command: '/plan',
-    badge: '只读规划',
-    summary: '先梳理现状并拟定可执行计划，批准后再改代码',
-    tone: 'warn'
-  },
-  '/review': {
-    command: '/review',
-    badge: '独立审查',
-    summary: '固定审查协议与只读工具，按风险审阅改动',
-    tone: 'neutral'
-  },
-  '/browser': {
-    command: '/browser',
-    badge: '浏览器任务',
-    summary: '启用浏览器与独立子代理完成网页操作或验收',
-    tone: 'accent'
-  },
-  '/ego-browser': {
-    command: '/ego-browser',
-    badge: 'Ego Lite 浏览器',
-    summary: '本轮定向路由至本机 Ego Lite 浏览器，保留 Pilot 审批与证据链',
-    tone: 'accent'
-  },
-  '/teamwork': {
-    command: '/teamwork',
-    badge: '团队分工',
-    summary: '多子代理在隔离 Worktree 中分工编码、串行合入并独立审查',
-    tone: 'accent'
-  },
-  '/swarm': {
-    command: '/swarm',
-    badge: '蜂群协同',
-    summary: '主协调者与子代理通过共享消息板协同推进多模块任务',
-    tone: 'accent'
-  },
-  '/pipeline': {
-    command: '/pipeline',
-    badge: '流水线编排',
-    summary: '按预设或自定义 YAML 流水线执行多 Agent 审查与验证',
-    tone: 'accent'
-  },
-  '/compact': {
-    command: '/compact',
-    badge: '压缩上下文',
-    summary: '立即整理当前会话上下文，释放窗口额度',
-    tone: 'neutral'
-  },
-  '/schedule': {
-    command: '/schedule',
-    badge: '定时任务',
-    summary: '留空打开定时管理，附带要求则直接规划定时任务',
-    tone: 'neutral'
-  }
+  '/goal': { command: '/goal', badge: '目标模式', summary: '将自动拆解步骤并持续推进直至验证完成', tone: 'accent' },
+  '/boost': { command: '/boost', badge: '深度推理', summary: '多假设对照取证、高推理力度与对抗复核验证', tone: 'accent' },
+  '/plan': { command: '/plan', badge: '只读规划', summary: '先梳理现状并拟定可执行计划，批准后再改代码', tone: 'warn' },
+  '/review': { command: '/review', badge: '独立审查', summary: '固定审查协议与只读工具，按风险审阅改动', tone: 'neutral' },
+  '/browser': { command: '/browser', badge: '浏览器任务', summary: '启用浏览器与独立子代理完成网页操作或验收', tone: 'accent' },
+  '/ego-browser': { command: '/ego-browser', badge: 'Ego Lite 浏览器', summary: '本轮定向路由至本机 Ego Lite 浏览器，保留 Pilot 审批与证据链', tone: 'accent' },
+  '/teamwork': { command: '/teamwork', badge: '团队分工', summary: '多子代理在隔离 Worktree 中分工编码、串行合入并独立审查', tone: 'accent' },
+  '/swarm': { command: '/swarm', badge: '蜂群协同', summary: '主协调者与子代理通过共享消息板协同推进多模块任务', tone: 'accent' },
+  '/pipeline': { command: '/pipeline', badge: '流水线编排', summary: '按预设或自定义 YAML 流水线执行多 Agent 审查与验证', tone: 'accent' },
+  '/compact': { command: '/compact', badge: '压缩上下文', summary: '立即整理当前会话上下文，释放窗口额度', tone: 'neutral' },
+  '/schedule': { command: '/schedule', badge: '定时任务', summary: '留空打开定时管理，附带要求则直接规划定时任务', tone: 'neutral' }
 };
+
+const COMPOSABLE_SLASH_MODES = new Set(['/goal', '/boost', '/swarm', '/teamwork', '/browser', '/ego-browser']);
+
+/** 仅检查消息最前端连续出现的可组合模式前缀（如 `/goal /boost 任务`），不误命中正文中的斜杠词。 */
+export function hasLeadingComposableMode(text: unknown, targetMode: string): boolean {
+  const needle = targetMode.toLowerCase();
+  let rest = String(text || '').trim();
+  while (rest.startsWith('/')) {
+    const parsed = parseSlashCommand(rest);
+    if (!parsed || !COMPOSABLE_SLASH_MODES.has(parsed.command)) break;
+    if (parsed.command === needle) return true;
+    rest = parsed.args;
+  }
+  return false;
+}
 
 /** 识别草稿首词是否命中显式斜杠模式（词边界、忽略大小写）。 */
 export function resolveActiveSlashMode(text: unknown): ActiveSlashMode | null {
@@ -322,9 +289,9 @@ export function resolveActiveSlashMode(text: unknown): ActiveSlashMode | null {
   return ACTIVE_SLASH_MODES[parsed.command as SlashModeCommand] || null;
 }
 
-/** 去掉草稿开头的斜杠命令前缀与紧随空白，保留后续正文。 */
+/** 去掉草稿开头的斜杠命令前缀与紧随冒号或空白，保留后续正文。 */
 export function stripSlashCommandPrefix(text: unknown): string {
-  return String(text || '').replace(/^\s*\/[a-zA-Z0-9_-]+(?:[ \t]+|\r?\n)?/, '');
+  return String(text || '').replace(/^\s*\/[a-zA-Z0-9_-]+(?:[:：][ \t]*|[ \t]+|\r?\n)?/, '');
 }
 
 export function filterPaletteActions(query: unknown) {

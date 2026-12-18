@@ -9,7 +9,7 @@ import { appendUserRow } from '../thread-reducer.js';
 import { rememberInput } from '../lib/input-history.js';
 import { dropDraft, readDraft } from '../lib/drafts.js';
 import { DEFAULT_SKILL_CONTENT, resolveSkillCommand, toSkillCommands } from '../lib/skills.js';
-import { parseSlashCommand } from '../lib/commands.js';
+import { hasLeadingComposableMode, parseSlashCommand } from '../lib/commands.js';
 import { sameUserInput } from '../thread-utils.js';
 import { DRAFT_STORAGE } from '../lib/drafts.js';
 
@@ -194,7 +194,8 @@ export function createInputActions({ set, get }: StoreContext): StoreSlice<'regi
         mode = options?.mode ?? 'plan';
         payloadContent = text;
       } else if (slashCall?.command === '/goal' || slashCall?.command === '/browser'
-        || slashCall?.command === '/ego-browser' || slashCall?.command === '/boost') {
+        || slashCall?.command === '/ego-browser' || slashCall?.command === '/boost'
+        || slashCall?.command === '/swarm' || slashCall?.command === '/teamwork') {
         mode = options?.mode ?? 'act';
         payloadContent = text;
       } else {
@@ -205,7 +206,7 @@ export function createInputActions({ set, get }: StoreContext): StoreSlice<'regi
       if (uiEffort) {
         body.reasoningEffort = uiEffort;
       }
-      if (slashCall?.command === '/boost') {
+      if (slashCall?.command === '/boost' || hasLeadingComposableMode(payloadContent, '/boost')) {
         body.boost = true;
       }
       if (skillCall) {
